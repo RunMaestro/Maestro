@@ -10,7 +10,9 @@ import {
 	ChevronDown,
 	ChevronRight,
 	Clock,
+	PauseCircle,
 	Search,
+	ShieldAlert,
 	X,
 	Zap,
 	ChevronsDownUp,
@@ -35,6 +37,8 @@ interface ActivityLogProps {
 	searchQuery: string;
 	setSearchQuery: (q: string) => void;
 	searchInputRef: React.RefObject<HTMLInputElement>;
+	/** Optional callback to open the Safety tab focused on a policy receipt. */
+	onOpenPolicyReceipt?: (receiptId: string) => void;
 }
 
 function buildHaystack(
@@ -47,6 +51,10 @@ function buildHaystack(
 		entry.pipelineName ?? '',
 		entry.event.type,
 		entry.status,
+		entry.status === 'paused_policy' ? 'paused by guardrail' : '',
+		entry.status === 'blocked_policy' ? 'blocked by policy' : '',
+		entry.policyId ?? '',
+		entry.policyReceiptId ?? '',
 	];
 	const pipeline = subscriptionPipelineMap.get(entry.subscriptionName);
 	if (pipeline) parts.push(pipeline.name);
@@ -92,6 +100,7 @@ export function ActivityLog({
 	searchQuery,
 	setSearchQuery,
 	searchInputRef,
+	onOpenPolicyReceipt,
 }: ActivityLogProps) {
 	const [visibleCount, setVisibleCount] = useState(100);
 	const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set());
@@ -398,6 +407,46 @@ export function ActivityLog({
 													)}
 													{isFailed ? (
 														<span style={{ color: theme.colors.error }}>{entry.status} ✗</span>
+													) : entry.status === 'blocked_policy' ? (
+														<span
+															className="inline-flex items-center gap-1 font-medium"
+															style={{ color: theme.colors.error }}
+															data-testid="activity-status-blocked-policy"
+														>
+															<ShieldAlert className="w-3 h-3" />
+															Blocked by Policy
+															{entry.policyReceiptId && (
+																<span
+																	className="font-mono text-2xs px-1 py-0.5 rounded"
+																	style={{
+																		backgroundColor: `${theme.colors.error}15`,
+																		color: theme.colors.error,
+																	}}
+																>
+																	{entry.policyReceiptId.slice(0, 12)}
+																</span>
+															)}
+														</span>
+													) : entry.status === 'paused_policy' ? (
+														<span
+															className="inline-flex items-center gap-1 font-medium"
+															style={{ color: theme.colors.warning }}
+															data-testid="activity-status-paused-policy"
+														>
+															<PauseCircle className="w-3 h-3" />
+															Paused by Guardrail
+															{entry.policyReceiptId && (
+																<span
+																	className="font-mono text-2xs px-1 py-0.5 rounded"
+																	style={{
+																		backgroundColor: `${theme.colors.warning}15`,
+																		color: theme.colors.warning,
+																	}}
+																>
+																	{entry.policyReceiptId.slice(0, 12)}
+																</span>
+															)}
+														</span>
 													) : entry.status === 'stopped' ? (
 														<span style={{ color: theme.colors.warning }}>stopped</span>
 													) : (
@@ -411,7 +460,11 @@ export function ActivityLog({
 										{isExpanded && (
 											<tr>
 												<td colSpan={6} className="px-2 pb-2">
-													<ActivityLogDetail entry={entry} theme={theme} />
+													<ActivityLogDetail
+														entry={entry}
+														theme={theme}
+														onOpenPolicyReceipt={onOpenPolicyReceipt}
+													/>
 												</td>
 											</tr>
 										)}

@@ -60,14 +60,18 @@ vi.mock('../../../../main/cue/cue-github-webhook', () => ({
 }));
 
 let susFactorAllows = true;
-vi.mock('../../../../main/cue/cue-susfactor', () => ({
-	guardGitHubEvent: vi.fn(async () => susFactorAllows),
-	extractGitHubScorableText: () => 'third-party text',
-	extractWebhookScorableText: vi.fn(),
-	guardWebhookEvent: vi.fn(),
-	// Scoring "would run", so every event goes through the async guard above.
-	wouldScoreText: () => true,
-}));
+vi.mock('../../../../main/cue/cue-susfactor', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/cue/cue-susfactor')>();
+	return {
+		...actual,
+		guardGitHubEvent: vi.fn(async () => susFactorAllows),
+		extractGitHubScorableText: () => 'third-party text',
+		extractWebhookScorableText: vi.fn(),
+		guardWebhookEvent: vi.fn(),
+		// Scoring "would run", so every event goes through the async guard above.
+		wouldScoreText: () => true,
+	};
+});
 
 import {
 	createCueGitHubPollerTriggerSource,

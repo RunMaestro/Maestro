@@ -254,7 +254,8 @@ describe('createCueDispatchService', () => {
 				undefined, // parentEventId
 				undefined, // notify
 				undefined, // autoRun
-				undefined // turnSettings
+				undefined, // turnSettings
+				{ sourceSessionId: 'owner' } // dispatchPolicy
 			);
 		});
 
@@ -285,7 +286,8 @@ describe('createCueDispatchService', () => {
 				undefined, // parentEventId
 				undefined, // notify
 				undefined, // autoRun
-				undefined // turnSettings
+				undefined, // turnSettings
+				{ sourceSessionId: 'owner' } // dispatchPolicy
 			);
 		});
 	});

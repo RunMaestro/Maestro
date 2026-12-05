@@ -155,6 +155,12 @@ export async function executeCueRunAction(
 		notify,
 		autoRun,
 		turnSettings,
+		permissionMode,
+		webhookBodyMaxChars,
+		susfactorEnabled,
+		susfactorMaxChars,
+		sourceSessionId,
+		sourceProjectRoot,
 		signal,
 	}: OnCueRunParams
 ): Promise<CueRunResult> {
@@ -325,6 +331,9 @@ export async function executeCueRunAction(
 			prompt,
 			action,
 			command,
+			...(command.mode === 'shell' && command.shell_arg_mode
+				? { shell_arg_mode: command.shell_arg_mode }
+				: {}),
 		};
 		// History reads Cue runs from `cue_events`, not the JSONL file -
 		// see the note on the notify path above.
@@ -363,6 +372,7 @@ export async function executeCueRunAction(
 					// sessions managed by this app), so SSH wrapping would
 					// point at the wrong daemon and `maestro-cli.js` may not
 					// exist on the remote host.
+					isServerMode: deps.isServerMode,
 					signal,
 				});
 	}
@@ -434,6 +444,17 @@ export async function executeCueRunAction(
 		else deps.onLog('cue', line);
 	}
 
+	const policySession =
+		sourceSessionId && sourceSessionId !== storedSession.id
+			? deps.findSession(sourceSessionId)
+			: undefined;
+	const policySessionId = sourceSessionId ?? storedSession.id;
+	const policyProjectRoot = sourceProjectRoot ?? policySession?.projectRoot ?? projectRoot;
+	const policyAutoRunFolderPath =
+		policySessionId === storedSession.id
+			? storedSession.autoRunFolderPath
+			: policySession?.autoRunFolderPath;
+
 	const result = await deps.executeCuePrompt({
 		runId,
 		session: sessionInfo,
@@ -442,6 +463,8 @@ export async function executeCueRunAction(
 			event: event.type,
 			enabled: true,
 			prompt,
+			...(permissionMode ? { permission_mode: permissionMode } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
 		},
 		event,
 		promptPath: prompt,
@@ -468,6 +491,14 @@ export async function executeCueRunAction(
 		onRunTranscript: deps.getOnRunTranscript?.(storedSession.id),
 		appendSystemPrompt,
 		isServerMode: deps.isServerMode,
+		permissionMode,
+		susfactorEnabled,
+		susfactorMaxChars,
+		...(sourceSessionId ? { policySessionId } : {}),
+		...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+		...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+			? { policyAutoRunFolderPath }
+			: {}),
 		signal,
 	});
 

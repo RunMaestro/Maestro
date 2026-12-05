@@ -30,12 +30,16 @@ let susFactorAllows = true;
 // Scoring "would run" by default, so every event goes through the async guard.
 let susFactorConfigured = true;
 const mockNoteSusFactorUnconfigured = vi.fn();
-vi.mock('../../../../main/cue/cue-susfactor', () => ({
-	guardGitHubEvent: vi.fn(async () => susFactorAllows),
-	extractGitHubScorableText: () => 'third-party text',
-	wouldScoreText: () => susFactorConfigured,
-	noteSusFactorUnconfigured: (...a: unknown[]) => mockNoteSusFactorUnconfigured(...a),
-}));
+vi.mock('../../../../main/cue/cue-susfactor', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../../main/cue/cue-susfactor')>();
+	return {
+		...actual,
+		guardGitHubEvent: vi.fn(async () => susFactorAllows),
+		extractGitHubScorableText: () => 'third-party text',
+		wouldScoreText: () => susFactorConfigured,
+		noteSusFactorUnconfigured: (...a: unknown[]) => mockNoteSusFactorUnconfigured(...a),
+	};
+});
 import type { CueEvent, CueEventType, CueSubscription } from '../../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../../shared/types';
 

@@ -529,6 +529,208 @@ describe('cue-shell-executor', () => {
 			expect(result.stderr).toMatch(/\{\{CUE_GH_TITLE\}\} is inside a quoted heredoc/);
 			expect(onLog).toHaveBeenCalledWith('error', expect.stringContaining('quoted heredoc'));
 		});
+
+		it('populates sanitized CUE_* env vars (stripping NULs and capping at 32KB) and strips inherited loader vars', async () => {
+			vi.stubEnv('LD_PRELOAD', '/tmp/evil.so');
+			vi.stubEnv('DYLD_INSERT_LIBRARIES', '/tmp/evil.dylib');
+			vi.stubEnv('BASH_ENV', '/tmp/evil.sh');
+			vi.stubEnv('NODE_OPTIONS', '--require /tmp/evil.js');
+			vi.stubEnv('ELECTRON_RUN_AS_NODE', '1');
+			vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
+			vi.stubEnv('HOME', '/Users/tester');
+			try {
+				const longTitle = 'A'.repeat(40_000) + '\0trailing';
+				const promise = executeCueShell(
+					createConfig({
+						event: prEvent(longTitle),
+						shellCommand: 'printf "%s" "$CUE_GH_TITLE"',
+					}) as any
+				);
+				await vi.advanceTimersByTimeAsync(0);
+
+				const [, , opts] = mockSpawn.mock.calls[0] as [
+					string,
+					string[],
+					{ env: Record<string, string> },
+				];
+				expect(opts.env.CUE_GH_TITLE).toHaveLength(32 * 1024);
+				expect(opts.env.CUE_GH_TITLE).not.toContain('\0');
+				expect(opts.env.CUE_EVENT_TYPE).toBe('github.pull_request');
+				expect(opts.env.CUE_RUN_ID).toBe('run-1');
+				expect(opts.env.HOME).toBe('/Users/tester');
+				expect(opts.env.PATH).toBe('/login/shell/bin:/usr/bin:/bin');
+				expect(opts.env.LD_PRELOAD).toBeUndefined();
+				expect(opts.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+				expect(opts.env.BASH_ENV).toBeUndefined();
+				expect(opts.env.NODE_OPTIONS).toBeUndefined();
+				expect(opts.env.ELECTRON_RUN_AS_NODE).toBeUndefined();
+				expect(opts.env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
+
+				mockChild.emit('close', 0);
+				await promise;
+			} finally {
+				vi.unstubAllEnvs();
+			}
+		});
+
+		it('rejects %COMSPEC% and cmd.exe metacharacters interpolated on local Windows even via non-GitHub vars', async () => {
+			mockIsWindows.mockReturnValue(true);
+			const onLog = vi.fn();
+			const result = await executeCueShell(
+				createConfig({
+					event: {
+						id: 'evt-file',
+						type: 'file.changed',
+						timestamp: '2026-04-16T10:00:00.000Z',
+						triggerName: 'shell-test',
+						payload: { filename: '%COMSPEC% & calc.exe' },
+					},
+					shellCommand: 'echo {{CUE_FILE_NAME}}',
+					onLog,
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.executionStarted).toBe(false);
+			expect(result.stderr).toContain('cue.floor.shell-arg-safety');
+			expect(result.stderr).toContain('{{CUE_FILE_NAME}}');
+		});
+
+		it('rejects shell_arg_mode "posix-quoted" on local Windows cmd.exe (Tier 0 hard floor)', async () => {
+			mockIsWindows.mockReturnValue(true);
+			const onLog = vi.fn();
+			const result = await executeCueShell(
+				createConfig({
+					event: prEvent('%COMSPEC% & calc'),
+					subscription: createSubscription({
+						shell_arg_mode: 'posix-quoted',
+						command: {
+							mode: 'shell',
+							shell: 'echo {{CUE_GH_TITLE}}',
+							shell_arg_mode: 'posix-quoted',
+						},
+					}),
+					shellCommand: 'echo {{CUE_GH_TITLE}}',
+					onLog,
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.executionStarted).toBe(false);
+			expect(result.stderr).toContain('cue.floor.shell-arg-safety');
+			expect(result.stderr).toContain('posix-quoted');
+			expect(result.stderr).toContain('Windows cmd.exe');
+		});
+
+		it('rejects shell_arg_mode "raw-legacy" fail-closed without a policy waiver', async () => {
+			const onLog = vi.fn();
+			const result = await executeCueShell(
+				createConfig({
+					event: prEvent('$(id)'),
+					subscription: createSubscription({ shell_arg_mode: 'raw-legacy' }),
+					shellCommand: 'echo {{CUE_GH_TITLE}}',
+					onLog,
+				}) as any
+			);
+
+			expect(mockSpawn).not.toHaveBeenCalled();
+			expect(result.status).toBe('failed');
+			expect(result.executionStarted).toBe(false);
+			expect(result.stderr).toContain('raw-legacy');
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'strictly POSIX single-quotes payloads in explicit posix-quoted mode without executing syntax',
+			async () => {
+				const { spawnSync } =
+					await vi.importActual<typeof import('child_process')>('child_process');
+				const fs = await vi.importActual<typeof import('fs')>('fs');
+				const os = await vi.importActual<typeof import('os')>('os');
+				const path = await vi.importActual<typeof import('path')>('path');
+				const scratch = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-shell-posix-quoted-'));
+				const marker = path.join(scratch, 'pwned');
+				try {
+					for (const title of [
+						`$(touch ${marker})`,
+						`\`touch ${marker}\``,
+						`; rm -rf / # 'quoted'`,
+						`it's $(id) & %COMSPEC%`,
+					]) {
+						for (const shellCommand of [
+							'printf "[%s]" {{CUE_GH_TITLE}}',
+							'printf "[%s]" "{{CUE_GH_TITLE}}"',
+							"printf '[%s]' '{{CUE_GH_TITLE}}'",
+						]) {
+							mockSpawn.mockClear();
+							const promise = executeCueShell(
+								createConfig({
+									event: prEvent(title),
+									subscription: createSubscription({ shell_arg_mode: 'posix-quoted' }),
+									shellCommand,
+								}) as any
+							);
+							await vi.advanceTimersByTimeAsync(0);
+
+							const [cmd, , opts] = mockSpawn.mock.calls[0] as [
+								string,
+								string[],
+								{ env: Record<string, string>; shell: boolean },
+							];
+							expect(opts.shell).toBe(true);
+							expect(opts.env.MAESTRO_VAR_CUE_GH_TITLE).toBeUndefined();
+							expect(opts.env.CUE_GH_TITLE).toBe(title);
+
+							const ran = spawnSync('/bin/sh', ['-c', cmd], {
+								encoding: 'utf8',
+								env: { ...opts.env, PATH: '/usr/bin:/bin' },
+							});
+							expect(ran.status).toBe(0);
+							expect(ran.stdout).toBe(`[${title}]`);
+							expect(fs.existsSync(marker)).toBe(false);
+
+							mockChild.emit('close', 0);
+							await promise;
+						}
+					}
+				} finally {
+					fs.rmSync(scratch, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('exports referenced $CUE_* env vars on SSH remote commands in env-only mode', async () => {
+			mockWrapSpawnWithSsh.mockResolvedValue({
+				command: 'ssh',
+				args: ['user@host', 'remote command'],
+				cwd: '/Users/local',
+				customEnvVars: undefined,
+				sshRemoteUsed: { id: 'remote-1', name: 'Server', host: 'host' },
+			});
+
+			const promise = executeCueShell(
+				createConfig({
+					event: prEvent('$(id); rm -rf /'),
+					shellCommand: 'printf "%s" "$CUE_GH_TITLE"',
+					sshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+					sshStore: { getSshRemotes: () => [] },
+				}) as any
+			);
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockWrapSpawnWithSsh).toHaveBeenCalledWith(
+				expect.objectContaining({
+					args: ['-c', 'printf "%s" "$CUE_GH_TITLE"'],
+					customEnvVars: { CUE_GH_TITLE: '$(id); rm -rf /' },
+				}),
+				expect.anything(),
+				expect.anything()
+			);
+
+			mockChild.emit('close', 0);
+			await promise;
+		});
 	});
 
 	it('returns a failed result without spawning when the command is empty', async () => {

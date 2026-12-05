@@ -27,6 +27,7 @@
  * instead of through `maestro-sessions.json`, which it would overwrite.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
@@ -41,6 +42,8 @@ import {
 	CUE_BUNDLE_LOCAL_PATH,
 	CUE_BUNDLE_MANIFEST_PATH,
 	CUE_BUNDLE_README_PATH,
+	classifyForbiddenBundleEntry,
+	isAllowedWorkspaceWritePath,
 	type CueBundleAgentChange,
 	CUE_BUNDLE_GROK_RESOURCE_ROOTS,
 	type CueBundleAgentSettings,
@@ -65,6 +68,11 @@ import {
 } from '../../../shared/serverSecrets';
 import type { ThinkingMode } from '../../../shared/types';
 import { assertNoSymlinkOnPath } from '../../utils/zip-archive';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../../utils/real-path-containment';
 import { atomicWriteFile } from '../../utils/atomic-json-store';
 import {
 	readSessionsStoreFile,
@@ -97,6 +105,7 @@ import { isWithin } from './cue-bundle-exporter';
 import {
 	CLAUDE_SKILLS_DIR,
 	MCP_CONFIG_FILE,
+	inspectMcpConfigServers,
 	isClaudeMemoryFileName,
 	mcpConfigSecretNames,
 	mergeMcpConfig,
@@ -131,12 +140,20 @@ export type CueBundleImportErrorCode =
 	| 'AGENT_NAME_TAKEN'
 	/** A target path leaves its root or goes through a symlink. */
 	| 'PATH_ESCAPE'
+	/** An archive entry targets a forbidden path or a workspace path outside the write allowlist. */
+	| 'FORBIDDEN_ENTRY'
 	/** A target path exists and is not a regular file. */
 	| 'TARGET_NOT_A_FILE'
 	/** A workspace's existing cue.yaml is not valid YAML. */
 	| 'CUE_CONFIG_INVALID'
-	/** Shell-command steps were refused by the caller. */
+	/** Shell-command steps were refused (default unless explicitly opted in). */
 	| 'SHELL_COMMANDS_REFUSED'
+	/** `.mcp.json` MCP server definitions were refused (default unless explicitly opted in). */
+	| 'MCP_COMMANDS_REFUSED'
+	/** Executable skill scripts were refused (default unless explicitly opted in). */
+	| 'EXECUTABLES_REFUSED'
+	/** The bundle zip changed on disk between planning and apply. */
+	| 'BUNDLE_CHANGED'
 	/** Conflicts with existing data, and `force` was not set. */
 	| 'CONFLICTS'
 	/** A write failed; earlier writes were rolled back. */
@@ -168,7 +185,7 @@ export interface CueBundleImportOptions {
 	workspaces: Record<string, string>;
 	/**
 	 * Apply an exact copy's `local.json` (secret values, binary paths, SSH and
-	 * other providers' settings). Defaults to on; ignored for a bundle
+	 * other providers' settings). Defaults to `false`; ignored for a bundle
 	 * without one.
 	 */
 	useLocal?: boolean;
@@ -178,10 +195,24 @@ export interface CueBundleImportOptions {
 	runningVersion: string;
 	/** Plan and report only; write nothing. */
 	dryRun?: boolean;
+	/**
+	 * When set, refuse the import with `BUNDLE_CHANGED` if the planned archive's
+	 * SHA-256 differs from this digest (binds apply to the reviewed plan or
+	 * policy-evaluated archive bytes).
+	 */
+	expectedBundleSha256?: string;
 	/** Overwrite conflicting agents, subscriptions, playbooks, files and the layout entry. */
 	force?: boolean;
-	/** Refuse the import when any subscription runs a shell command. */
+	/** Refuse the import when any subscription runs a shell command. Defaults to `true`. */
 	refuseShellCommands?: boolean;
+	/** Opt-in to allow subscriptions that run shell commands. Overridden by `refuseShellCommands: true`. */
+	allowShellCommands?: boolean;
+	/** Opt-in to allow merging `.mcp.json` MCP server definitions. Defaults to `false`. */
+	allowMcpCommands?: boolean;
+	/** Opt-in to allow `executable: true` skill scripts (`chmod 0o755`). Defaults to `false`. */
+	allowExecutables?: boolean;
+	/** Pause all imported Cue triggers (`enabled: false`). Defaults to `true`. */
+	startPaused?: boolean;
 	/**
 	 * Provider binary overrides, tool type -> absolute path, written to the
 	 * data dir's `maestro-agent-configs.json` as `configs[toolType].customPath`.
@@ -286,6 +317,26 @@ export interface CueBundleImportShellCommand {
 	command: string;
 }
 
+export interface CueBundleImportMcpServer {
+	workspace: string;
+	name: string;
+	command?: string;
+	args?: string[];
+	url?: string;
+}
+
+export interface CueBundleImportExecutable {
+	workspace: string;
+	source: string;
+	target: string;
+}
+
+export interface CueBundleImportPausedSubscription {
+	workspace: string;
+	subscription: string;
+	event: string;
+}
+
 export interface CueBundleImportEnvReport {
 	agentId: string;
 	agentName: string;
@@ -351,6 +402,8 @@ export interface CueBundleImportAgentPath {
 
 export interface CueBundleImportPlan {
 	bundle: { name: string; kind: CueBundleKind; producerVersion: string };
+	/** Lowercase hex SHA-256 of the bundle archive at plan time (re-verified at apply time). */
+	bundleSha256: string;
 	dataDir: string;
 	/** True when the data directory does not exist yet and will be created. */
 	createDataDir: boolean;
@@ -360,6 +413,12 @@ export interface CueBundleImportPlan {
 	pipeline?: { id: string; name: string; action: 'create' | 'overwrite' | 'unchanged' };
 	agentPaths: CueBundleImportAgentPath[];
 	shellCommands: CueBundleImportShellCommand[];
+	/** `.mcp.json` MCP server definitions surfaced from the bundle for review/gating. */
+	mcpServers: CueBundleImportMcpServer[];
+	/** Skill scripts marked `executable: true` in the bundle for review/gating. */
+	executables: CueBundleImportExecutable[];
+	/** Subscriptions imported with `enabled: false` because `startPaused` is enabled. */
+	pausedSubscriptions: CueBundleImportPausedSubscription[];
 	env: CueBundleImportEnvReport[];
 	secrets: CueBundleImportSecret[];
 	conflicts: CueBundleImportConflict[];
@@ -378,18 +437,22 @@ export interface CueBundleImportResult {
 
 /** One write the apply phase performs, with what was there before it. */
 interface PlannedWrite {
+	/** Root directory `target` must remain strictly contained beneath at apply time. */
+	root: string;
 	target: string;
 	/** Bytes to write, or null to delete the target. */
 	content: Buffer | string | null;
 	/** The target's bytes at plan time, or null when it did not exist. */
 	before: Buffer | null;
 	via: 'file' | 'cue-yaml' | 'layout' | 'agent-configs';
-	/** Set the executable bit after writing (a skill's script). */
+	/** Set the executable bit after writing (a skill's script, only when `allowExecutables` is true). */
 	executable?: boolean;
 }
 
 interface InternalPlan {
 	plan: CueBundleImportPlan;
+	/** SHA-256 of the raw bundle archive read at plan time (re-verified right before apply). */
+	bundleSha256: string;
 	/** In write order; the sessions store is handled separately, last. */
 	writes: PlannedWrite[];
 	layout?: PipelineLayoutState;
@@ -492,10 +555,11 @@ function readIfExists(filePath: string): Buffer | null {
 }
 
 function realpathOrResolve(p: string): string {
+	const resolved = path.resolve(p);
 	try {
-		return fs.realpathSync(p);
+		return fs.realpathSync(resolved);
 	} catch {
-		return path.resolve(p);
+		return resolved;
 	}
 }
 
@@ -720,10 +784,13 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	}
 	const manifest: CueBundleManifest = validation.manifest;
 	const entries = archive.entries;
-	// An exact copy's machine data, unless the caller declined it. The validator
-	// has already proved it parses.
+	const bundleSha256 =
+		archive.sha256 ??
+		crypto.createHash('sha256').update(fs.readFileSync(options.bundlePath)).digest('hex');
+	// An exact copy's machine data is ignored by default (useLocal defaults to false).
+	// The validator has already proved it parses.
 	const localData: CueBundleLocalData | undefined =
-		manifest.local && options.useLocal !== false
+		manifest.local && options.useLocal === true
 			? parseCueBundleLocalData(entries.get(manifest.local)!)
 			: undefined;
 	warnings.push(...(manifest.warnings ?? []), ...validation.warnings.map((w) => w.message));
@@ -890,6 +957,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	const planFile = (
 		kind: CueBundleImportFileKind,
 		source: string,
+		rootDir: string,
 		target: string,
 		bytes: Buffer,
 		executable = false,
@@ -913,12 +981,18 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			}
 		}
 		files.push({ kind, source, target, action });
-		// Same bytes but missing its executable bit still needs the write's chmod.
+		// Same bytes but missing its executable bit still needs the write's chmod
+		// when executable skill scripts are explicitly opted in.
 		// Windows reports no executable bits on any file, so there is nothing to fix there.
 		const lacksExec =
-			executable && before !== null && !isWindows() && (fs.statSync(target).mode & 0o111) === 0;
+			executable &&
+			options.allowExecutables === true &&
+			before !== null &&
+			!isWindows() &&
+			(fs.statSync(target).mode & 0o111) === 0;
 		if (action !== 'unchanged' || lacksExec) {
 			writes.push({
+				root: realpathOrResolve(rootDir),
 				target,
 				content: bytes,
 				before,
@@ -928,18 +1002,37 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		}
 	};
 
+	const mcpServers: CueBundleImportMcpServer[] = [];
+	const executables: CueBundleImportExecutable[] = [];
+
 	/**
 	 * A workspace `.mcp.json` is merged, not replaced: the bundle's servers are
 	 * added to the ones already there, and a same-named server that differs is
-	 * a conflict.
+	 * a conflict. Every server entry is surfaced in `plan.mcpServers` and gated
+	 * behind `allowMcpCommands`.
 	 */
-	const planMcpConfig = (source: string, target: string, bytes: Buffer, workspace: string) => {
+	const planMcpConfig = (
+		source: string,
+		rootDir: string,
+		target: string,
+		bytes: Buffer,
+		workspace: string
+	) => {
 		claimTarget(target, source, workspace);
+		const rawIncoming = bytes.toString('utf-8');
+		try {
+			const inspected = inspectMcpConfigServers(rawIncoming);
+			for (const server of inspected) {
+				mcpServers.push({ workspace, ...server });
+			}
+		} catch {
+			mcpServers.push({ workspace, name: '(unparseable .mcp.json)' });
+		}
 		const before = fileBefore(target);
 		let content: string;
 		let action: CueBundleImportFile['action'];
 		try {
-			const merged = mergeMcpConfig(before?.toString('utf-8'), bytes.toString('utf-8'));
+			const merged = mergeMcpConfig(before?.toString('utf-8'), rawIncoming);
 			content = merged.content;
 			action = !before ? 'create' : merged.unchanged ? 'unchanged' : 'overwrite';
 			if (merged.replaced.length > 0) {
@@ -950,7 +1043,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 				});
 			}
 		} catch (error) {
-			content = bytes.toString('utf-8');
+			content = rawIncoming;
 			action = 'overwrite';
 			conflicts.push({
 				kind: 'file',
@@ -959,7 +1052,9 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			});
 		}
 		files.push({ kind: 'workspace', source, target, action });
-		if (action !== 'unchanged') writes.push({ target, content, before, via: 'file' });
+		if (action !== 'unchanged') {
+			writes.push({ root: realpathOrResolve(rootDir), target, content, before, via: 'file' });
+		}
 	};
 	const claudeConfigDir =
 		options.claudeConfigDir ?? resolveConfigDirKeyFromEnv(options.env ?? process.env);
@@ -1245,6 +1340,39 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	const cueConfigPaths = new Set(
 		manifest.workspaces.flatMap((ws) => (ws.cueConfig ? [ws.cueConfig] : []))
 	);
+	const declaredPromptFilesByWorkspace = new Map<string, Set<string>>();
+	for (const ws of manifest.workspaces) {
+		if (!ws.cueConfig) continue;
+		const doc = yaml.load(entries.get(ws.cueConfig)!.toString('utf-8')) as Record<string, unknown>;
+		const subs = (Array.isArray(doc.subscriptions) ? doc.subscriptions : []).filter(isRecord);
+		const prompts = new Set<string>();
+		for (const sub of subs) {
+			for (const ref of [
+				...asStringList(sub.prompt_file),
+				...asStringList(sub.output_prompt_file),
+				...asStringList(sub.fan_out_prompt_files),
+			]) {
+				prompts.add(ref);
+			}
+		}
+		declaredPromptFilesByWorkspace.set(ws.key, prompts);
+	}
+	const declaredAutoRunFoldersByWorkspace = new Map<string, string[]>();
+	for (const agent of manifest.agents) {
+		const settings = JSON.parse(
+			entries.get(agent.settings)!.toString('utf-8')
+		) as CueBundleAgentSettings;
+		if (
+			isRecord(settings.autoRun) &&
+			'workspace' in settings.autoRun &&
+			typeof settings.autoRun.workspace === 'string' &&
+			typeof settings.autoRun.path === 'string'
+		) {
+			const wsFolders = declaredAutoRunFoldersByWorkspace.get(settings.autoRun.workspace) ?? [];
+			wsFolders.push(settings.autoRun.path);
+			declaredAutoRunFoldersByWorkspace.set(settings.autoRun.workspace, wsFolders);
+		}
+	}
 	const agentByPlaybooks = new Map(
 		manifest.agents.flatMap((a) => (a.playbooks ? [[a.playbooks, a.id]] : []))
 	);
@@ -1262,6 +1390,13 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		) {
 			continue;
 		}
+		const forbidden = classifyForbiddenBundleEntry(source);
+		if (forbidden) {
+			throw new CueBundleImportError('FORBIDDEN_ENTRY', `${source}: ${forbidden.reason}`, {
+				file: source,
+				reason: forbidden.reason,
+			});
+		}
 		const playbooksOf = agentByPlaybooks.get(source);
 		if (playbooksOf) {
 			const target = containedTarget(
@@ -1269,7 +1404,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 				`playbooks/${playbooksOf}.json`,
 				`Playbooks for agent ${playbooksOf}`
 			);
-			planFile('playbooks', source, target, bytes);
+			planFile('playbooks', source, dataDir, target, bytes);
 			continue;
 		}
 		const ws = /^workspaces\/([^/]+)\/(.+)$/.exec(source);
@@ -1282,30 +1417,55 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		) {
 			continue;
 		}
-		if (ws && roots.has(ws[1]) && ws[2] === MCP_CONFIG_FILE) {
-			const target = containedTarget(roots.get(ws[1])!, ws[2], source);
-			planMcpConfig(source, target, bytes, ws[1]);
-			for (const name of mcpSecretsByWorkspace.get(ws[1]) ?? []) {
-				mcpSecrets.push([name, `mcp:${ws[1]}`]);
-			}
-			continue;
-		}
 		if (ws && roots.has(ws[1])) {
+			const wsRoot = roots.get(ws[1])!;
+			if (
+				!isAllowedWorkspaceWritePath(ws[2], {
+					declaredCueConfig: false,
+					declaredPromptFiles: declaredPromptFilesByWorkspace.get(ws[1]),
+					declaredAutoRunFolders: declaredAutoRunFoldersByWorkspace.get(ws[1]),
+				})
+			) {
+				throw new CueBundleImportError(
+					'FORBIDDEN_ENTRY',
+					`Refusing to write "${ws[2]}" into workspace "${ws[1]}": path is outside the allowed bundle workspace write locations`,
+					{ workspace: ws[1], file: source, path: ws[2] }
+				);
+			}
+			if (ws[2] === MCP_CONFIG_FILE) {
+				const target = containedTarget(wsRoot, ws[2], source);
+				planMcpConfig(source, wsRoot, target, bytes, ws[1]);
+				for (const name of mcpSecretsByWorkspace.get(ws[1]) ?? []) {
+					mcpSecrets.push([name, `mcp:${ws[1]}`]);
+				}
+				continue;
+			}
 			// The manifest is the bundle's own word, so the mark counts only on a skill's files.
+			// Also require executable consent when overwriting an existing file on disk that
+			// already carries executable permissions, even if the manifest leaves executable false.
 			const executable = entry.executable === true && isSkillScriptPath(ws[2]);
-			if (entry.executable === true && !executable) {
+			const target = containedTarget(wsRoot, ws[2], source);
+			let targetIsExistingExecutable = false;
+			if (!isWindows()) {
+				try {
+					const existingStat = fs.lstatSync(target);
+					if (existingStat.isFile() && (existingStat.mode & 0o111) !== 0) {
+						const existingBytes = fileBefore(target);
+						targetIsExistingExecutable = existingBytes !== null && !existingBytes.equals(bytes);
+					}
+				} catch {
+					// Target does not exist or cannot be stated yet; handled by planFile.
+				}
+			}
+			if (executable || targetIsExistingExecutable) {
+				executables.push({ workspace: ws[1], source, target });
+			}
+			if (!executable && entry.executable === true) {
 				warnings.push(
 					`${source} is marked executable in the bundle. Only skill scripts keep that mark, so it was not set.`
 				);
 			}
-			planFile(
-				'workspace',
-				source,
-				containedTarget(roots.get(ws[1])!, ws[2], source),
-				bytes,
-				executable,
-				ws[1]
-			);
+			planFile('workspace', source, wsRoot, target, bytes, executable, ws[1]);
 			continue;
 		}
 		const memory = new RegExp(`^${CUE_BUNDLE_CLAUDE_MEMORY_DIR}/([^/]+)/([^/]+)$`).exec(source);
@@ -1317,6 +1477,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			planFile(
 				'claude-memory',
 				source,
+				dir,
 				containedTarget(dir, memory[2], source),
 				bytes,
 				false,
@@ -1328,9 +1489,11 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		if (auto && bundleAgentIds.has(auto[1])) {
 			// An exact copy puts the documents back in the folder they came from.
 			const localFolder = localAutoRunFolders.get(auto[1]);
+			const autoRoot = localFolder ?? dataDir;
 			planFile(
 				'autorun',
 				source,
+				autoRoot,
 				localFolder
 					? containedTarget(localFolder, auto[2], source)
 					: containedTarget(dataDir, `autorun/${auto[1]}/${auto[2]}`, source),
@@ -1343,7 +1506,9 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 
 	// ─── cue.yaml merges ─────────────────────────────────────────────────────
 	const shellCommands: CueBundleImportShellCommand[] = [];
+	const pausedSubscriptions: CueBundleImportPausedSubscription[] = [];
 	const cueConfigs: CueBundleImportCueConfig[] = [];
+	const startPaused = options.startPaused ?? true;
 	const secretUsers = new Map<string, Set<string>>();
 	const agentSecretNames = new Set<string>();
 	const addSecretUser = (name: string, user: string) => {
@@ -1370,6 +1535,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		const doc = yaml.load(entries.get(ws.cueConfig)!.toString('utf-8')) as Record<string, unknown>;
 		const subs = (Array.isArray(doc.subscriptions) ? doc.subscriptions : []).filter(isRecord);
 
+		const effectiveSubs: Record<string, unknown>[] = [];
 		for (const sub of subs) {
 			const name = typeof sub.name === 'string' ? sub.name : '(unnamed)';
 			const command = isRecord(sub.command) ? sub.command : undefined;
@@ -1390,6 +1556,18 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 						);
 					}
 				}
+			}
+			if (startPaused) {
+				if (sub.enabled !== false) {
+					pausedSubscriptions.push({
+						workspace: ws.key,
+						subscription: name,
+						event: String(sub.event ?? ''),
+					});
+				}
+				effectiveSubs.push({ ...sub, enabled: false });
+			} else {
+				effectiveSubs.push(sub);
 			}
 		}
 
@@ -1418,7 +1596,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		}
 		const existingByName = new Map(existingSubs.map((s) => [s.name, s]));
 		const unchanged: string[] = [];
-		const toMerge = subs.filter((sub) => {
+		const toMerge = effectiveSubs.filter((sub) => {
 			const current = existingByName.get(sub.name);
 			if (current && JSON.stringify(current) === JSON.stringify(sub)) {
 				unchanged.push(String(sub.name));
@@ -1463,24 +1641,25 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			merge.replaced.length > 0 ||
 			merge.settingsAdded.length > 0 ||
 			!!legacy;
+		const resolvedWsRoot = realpathOrResolve(root);
 		if (changes) {
 			writes.push({
+				root: resolvedWsRoot,
 				target: canonical,
 				content: merge.content,
 				before: fileBefore(canonical),
 				via: 'cue-yaml',
 			});
 		}
-		if (legacy)
-			writes.push({ target: legacy, content: null, before: fileBefore(legacy), via: 'file' });
-	}
-
-	if (options.refuseShellCommands && shellCommands.length > 0) {
-		throw new CueBundleImportError(
-			'SHELL_COMMANDS_REFUSED',
-			`The bundle runs ${shellCommands.length} shell command${shellCommands.length === 1 ? '' : 's'}: ${shellCommands.map((c) => `"${c.subscription}"`).join(', ')}`,
-			{ shellCommands }
-		);
+		if (legacy) {
+			writes.push({
+				root: resolvedWsRoot,
+				target: legacy,
+				content: null,
+				before: fileBefore(legacy),
+				via: 'file',
+			});
+		}
 	}
 
 	// ─── Pipeline layout ─────────────────────────────────────────────────────
@@ -1522,7 +1701,13 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 				name: layoutEntry.name,
 				action: existing ? 'overwrite' : 'create',
 			};
-			writes.push({ target: layoutPath, content: null, before: layoutBefore, via: 'layout' });
+			writes.push({
+				root: realpathOrResolve(dataDir),
+				target: layoutPath,
+				content: null,
+				before: layoutBefore,
+				via: 'layout',
+			});
 		}
 	}
 
@@ -1577,7 +1762,13 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		if (agentPaths.some((p) => p.action !== 'unchanged')) {
 			agentConfigsData = { ...current.data, configs };
 			const target = agentConfigsStorePath(dataDir);
-			writes.push({ target, content: null, before: fileBefore(target), via: 'agent-configs' });
+			writes.push({
+				root: realpathOrResolve(dataDir),
+				target,
+				content: null,
+				before: fileBefore(target),
+				via: 'agent-configs',
+			});
 		}
 	}
 
@@ -1625,6 +1816,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			kind: manifest.kind,
 			producerVersion: manifest.producer.version,
 		},
+		bundleSha256,
 		dataDir,
 		createDataDir,
 		agents,
@@ -1633,6 +1825,9 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 		...(pipeline ? { pipeline } : {}),
 		agentPaths,
 		shellCommands,
+		mcpServers,
+		executables,
+		pausedSubscriptions,
 		env: envReports,
 		secrets,
 		conflicts,
@@ -1649,6 +1844,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 	};
 	return {
 		plan,
+		bundleSha256,
 		writes,
 		layout,
 		agentConfigsData,
@@ -1686,18 +1882,170 @@ function ensureDir(dir: string, created: string[]): void {
 	}
 }
 
+/**
+ * Re-verify archive SHA-256 right before applying writes to close plan-to-apply
+ * archive swap TOCTOU.
+ */
+function verifyBundleUnchanged(bundlePath: string, expectedSha256: string): void {
+	let actualSha256: string;
+	try {
+		actualSha256 = crypto.createHash('sha256').update(fs.readFileSync(bundlePath)).digest('hex');
+	} catch (error) {
+		throw new CueBundleImportError(
+			'BUNDLE_CHANGED',
+			`The bundle file could not be re-verified before apply: ${error instanceof Error ? error.message : String(error)}`,
+			{ bundlePath, expectedSha256 }
+		);
+	}
+	if (actualSha256 !== expectedSha256) {
+		throw new CueBundleImportError(
+			'BUNDLE_CHANGED',
+			'The bundle file changed on disk between planning and apply; re-plan before importing.',
+			{ bundlePath, expectedSha256, actualSha256 }
+		);
+	}
+}
+
+function isSymlinkPath(filePath: string): boolean {
+	try {
+		return fs.lstatSync(filePath).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Map `resolvedTarget` onto `realRoot` without following intermediate symlinks
+ * below the root, even when `target` uses a Windows 8.3 short-path alias (like
+ * `RUNNER~1`) or a macOS `/var` vs `/private/var` prefix. Returns `null` if no
+ * non-symlink ancestor of `resolvedTarget` matches `realRoot`.
+ */
+function anchorTargetToRealRoot(
+	resolvedRoot: string,
+	realRoot: string,
+	resolvedTarget: string
+): string | null {
+	const foldedRealRoot = foldPathCase(realRoot);
+	const foldedResolvedRoot = foldPathCase(resolvedRoot);
+	if (isPathWithin(foldPathCase(resolvedTarget), foldedRealRoot)) {
+		return resolvedTarget;
+	}
+	if (isPathWithin(foldPathCase(resolvedTarget), foldedResolvedRoot)) {
+		const rel = path.relative(resolvedRoot, resolvedTarget);
+		return path.resolve(realRoot, rel);
+	}
+	let cursor = resolvedTarget;
+	const trailingSegments: string[] = [];
+	for (let i = 0; i < 128; i++) {
+		if (
+			foldPathCase(realpathThroughAncestor(cursor)) === foldedRealRoot &&
+			(!isSymlinkPath(cursor) || !isPathWithin(foldPathCase(cursor), foldedRealRoot))
+		) {
+			return trailingSegments.length > 0
+				? path.join(realRoot, ...trailingSegments.reverse())
+				: realRoot;
+		}
+		const parent = path.dirname(cursor);
+		if (parent === cursor) break;
+		trailingSegments.push(path.basename(cursor));
+		cursor = parent;
+	}
+	return null;
+}
+
+/**
+ * Re-verify containment and symlink freedom right before every write/delete/chmod
+ * during apply (closes plan-to-apply symlink swap TOCTOU).
+ */
+function verifyTargetContainmentAtApply(
+	root: string,
+	target: string,
+	parentMustExist: boolean
+): void {
+	const resolvedRoot = path.resolve(root);
+	const realRoot = realpathThroughAncestor(resolvedRoot);
+	const resolvedTarget = path.resolve(target);
+	const realTarget = realpathThroughAncestor(resolvedTarget);
+	const foldedRealRoot = foldPathCase(realRoot);
+	const foldedRealTarget = foldPathCase(realTarget);
+	if (foldedRealTarget === foldedRealRoot || !isPathWithin(foldedRealTarget, foldedRealRoot)) {
+		throw new CueBundleImportError(
+			'PATH_ESCAPE',
+			`Target escapes its root at apply time: ${target}`,
+			{
+				root: realRoot,
+				target,
+			}
+		);
+	}
+	const anchoredTarget = anchorTargetToRealRoot(resolvedRoot, realRoot, resolvedTarget);
+	if (!anchoredTarget || foldPathCase(anchoredTarget) === foldedRealRoot) {
+		throw new CueBundleImportError(
+			'PATH_ESCAPE',
+			`Target escapes its root at apply time: ${target}`,
+			{
+				root: realRoot,
+				target,
+			}
+		);
+	}
+	try {
+		assertNoSymlinkOnPath(realRoot, anchoredTarget);
+	} catch (error) {
+		throw new CueBundleImportError(
+			'PATH_ESCAPE',
+			`Refusing to write through a symlink introduced before apply: ${error instanceof Error ? error.message : String(error)}`,
+			{ root: realRoot, target }
+		);
+	}
+	try {
+		const targetStat = fs.lstatSync(anchoredTarget);
+		if (targetStat.isSymbolicLink()) {
+			throw new CueBundleImportError(
+				'PATH_ESCAPE',
+				`Refusing to write through symlink target at apply time: ${target}`,
+				{ root: realRoot, target }
+			);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+	if (parentMustExist) {
+		const realParent = realpathThroughAncestor(path.dirname(anchoredTarget));
+		if (!isPathWithin(foldPathCase(realParent), foldedRealRoot)) {
+			throw new CueBundleImportError(
+				'PATH_ESCAPE',
+				`Target parent directory resolved outside root at apply time: ${target}`,
+				{ root: realRoot, target }
+			);
+		}
+	}
+}
+
 async function restore(write: PlannedWrite): Promise<void> {
 	if (write.before) {
+		verifyTargetContainmentAtApply(write.root, write.target, false);
 		fs.mkdirSync(path.dirname(write.target), { recursive: true });
+		verifyTargetContainmentAtApply(write.root, write.target, true);
 		await atomicWriteFile(write.target, write.before);
 	} else {
+		verifyTargetContainmentAtApply(write.root, write.target, false);
+		try {
+			const stat = fs.lstatSync(write.target);
+			if (stat.isSymbolicLink()) return;
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+			throw error;
+		}
+		verifyTargetContainmentAtApply(write.root, write.target, true);
 		fs.rmSync(write.target, { force: true });
 	}
 }
 
 /**
- * Import a bundle: plan it, refuse on any problem (conflicts too, unless
- * `force`), then write. A dry run returns the plan and writes nothing.
+ * Import a bundle: plan it, refuse on any gated risk or conflict unless opted
+ * in, re-verify the archive hash and symlinks, then write. A dry run returns
+ * the plan and writes nothing.
  */
 export async function importCueBundle(
 	options: CueBundleImportOptions
@@ -1705,7 +2053,48 @@ export async function importCueBundle(
 	const log = options.onLog ?? (() => {});
 	const internal = await buildPlan(options);
 	const { plan } = internal;
+	if (options.expectedBundleSha256 !== undefined) {
+		const expectedSha256 = options.expectedBundleSha256.trim().toLowerCase();
+		if (!expectedSha256 || plan.bundleSha256 !== expectedSha256) {
+			throw new CueBundleImportError(
+				'BUNDLE_CHANGED',
+				'The bundle archive does not match the reviewed SHA-256 digest; re-plan before importing.',
+				{
+					bundlePath: options.bundlePath,
+					expectedSha256: options.expectedBundleSha256,
+					actualSha256: plan.bundleSha256,
+				}
+			);
+		}
+	}
 	if (options.dryRun) return { plan, applied: false };
+
+	const refuseShellCommands = options.refuseShellCommands ?? !(options.allowShellCommands === true);
+	if (refuseShellCommands && plan.shellCommands.length > 0) {
+		throw new CueBundleImportError(
+			'SHELL_COMMANDS_REFUSED',
+			`The bundle runs ${plan.shellCommands.length} shell command${plan.shellCommands.length === 1 ? '' : 's'}: ${plan.shellCommands.map((c) => `"${c.subscription}"`).join(', ')}. Pass --allow-shell (allowShellCommands: true) to permit them.`,
+			{ shellCommands: plan.shellCommands, bundleSha256: plan.bundleSha256 }
+		);
+	}
+
+	const allowMcpCommands = options.allowMcpCommands === true;
+	if (!allowMcpCommands && plan.mcpServers.length > 0) {
+		throw new CueBundleImportError(
+			'MCP_COMMANDS_REFUSED',
+			`The bundle configures ${plan.mcpServers.length} MCP server${plan.mcpServers.length === 1 ? '' : 's'} in .mcp.json: ${plan.mcpServers.map((m) => `"${m.name}"`).join(', ')}. Pass --allow-mcp (allowMcpCommands: true) to permit them.`,
+			{ mcpServers: plan.mcpServers, bundleSha256: plan.bundleSha256 }
+		);
+	}
+
+	const allowExecutables = options.allowExecutables === true;
+	if (!allowExecutables && plan.executables.length > 0) {
+		throw new CueBundleImportError(
+			'EXECUTABLES_REFUSED',
+			`The bundle contains ${plan.executables.length} executable file${plan.executables.length === 1 ? '' : 's'}: ${plan.executables.map((e) => `"${e.source}"`).join(', ')}. Pass --allow-executables (allowExecutables: true) to permit them.`,
+			{ executables: plan.executables, bundleSha256: plan.bundleSha256 }
+		);
+	}
 
 	if (plan.conflicts.length > 0 && !options.force) {
 		throw new CueBundleImportError(
@@ -1719,10 +2108,12 @@ export async function importCueBundle(
 	// right before the first write.
 	if (fs.existsSync(plan.dataDir) && !options.host) assertDataDirIdle(plan.dataDir, log);
 	await options.onBeforeWrite?.(plan);
+	verifyBundleUnchanged(options.bundlePath, internal.bundleSha256);
 
 	const createdDirs: string[] = [];
 	const done: PlannedWrite[] = [];
 	const sessionsWrite: PlannedWrite = {
+		root: realpathOrResolve(plan.dataDir),
 		target: path.join(plan.dataDir, 'maestro-sessions.json'),
 		content: null,
 		before: internal.sessionsBefore,
@@ -1734,19 +2125,22 @@ export async function importCueBundle(
 			log('info', `Created the data directory ${plan.dataDir}.`);
 		}
 		for (const write of internal.writes) {
-			done.push(write);
+			verifyTargetContainmentAtApply(write.root, write.target, false);
 			if (write.content === null && write.via === 'file') {
+				done.push(write);
 				fs.rmSync(write.target, { force: true });
 				continue;
 			}
 			ensureDir(path.dirname(write.target), createdDirs);
+			verifyTargetContainmentAtApply(write.root, write.target, true);
+			done.push(write);
 			if (write.via === 'cue-yaml') writeCueYamlAtomicSync(write.target, String(write.content));
 			else if (write.via === 'layout') savePipelineLayout(internal.layout!, plan.dataDir);
 			else if (write.via === 'agent-configs') {
 				await writeAgentConfigsStoreFile(plan.dataDir, internal.agentConfigsData!);
 			} else {
-				await atomicWriteFile(write.target, write.content as Buffer);
-				if (write.executable) fs.chmodSync(write.target, 0o755);
+				await atomicWriteFile(write.target, write.content as Buffer, { mode: 0o644 });
+				if (write.executable && allowExecutables) fs.chmodSync(write.target, 0o755);
 			}
 		}
 		// Agents last: until this write lands, nothing points at the files above.
@@ -1760,6 +2154,7 @@ export async function importCueBundle(
 				exact: !!plan.local?.applied,
 			});
 		} else {
+			verifyTargetContainmentAtApply(sessionsWrite.root, sessionsWrite.target, true);
 			done.push(sessionsWrite);
 			await writeSessionsStoreFile(plan.dataDir, internal.sessionsData);
 		}
@@ -1782,12 +2177,23 @@ export async function importCueBundle(
 			}
 		}
 		const message = error instanceof Error ? error.message : String(error);
+		const preservedCode =
+			error instanceof CueBundleImportError &&
+			(error.code === 'PATH_ESCAPE' ||
+				error.code === 'FORBIDDEN_ENTRY' ||
+				error.code === 'BUNDLE_CHANGED')
+				? error.code
+				: 'WRITE_FAILED';
 		throw new CueBundleImportError(
-			'WRITE_FAILED',
+			preservedCode,
 			failures.length === 0
 				? `Import failed and was rolled back: ${message}`
 				: `Import failed and could not be fully rolled back: ${message}. Not restored: ${failures.join('; ')}`,
-			{ rolledBack: failures.length === 0, notRestored: failures }
+			{
+				...(error instanceof CueBundleImportError ? error.details : {}),
+				rolledBack: failures.length === 0,
+				notRestored: failures,
+			}
 		);
 	}
 

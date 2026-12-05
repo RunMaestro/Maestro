@@ -38,10 +38,20 @@ interface RunMaestroCliSendResult {
 	stderr: string;
 	resolvedTarget: string;
 }
-const mockRunMaestroCliSend =
-	vi.fn<
-		(target: string, message: string, timeoutMs?: number) => Promise<RunMaestroCliSendResult>
-	>();
+const mockRunMaestroCliSend = vi.fn<
+	(
+		target: string,
+		message: string,
+		timeoutMs?: number,
+		runId?: string,
+		delivery?: unknown,
+		options?: {
+			signal?: AbortSignal;
+			isServerMode?: boolean;
+			extraEnv?: Record<string, string>;
+		}
+	) => Promise<RunMaestroCliSendResult & { cancelled?: boolean }>
+>();
 mockRunMaestroCliSend.mockResolvedValue({
 	ok: true,
 	exitCode: 0,
@@ -1455,7 +1465,7 @@ describe('createCueRunManager', () => {
 			});
 		});
 
-		it('triggers runMaestroCliSend with correct arguments when run succeeds', async () => {
+		it('triggers runMaestroCliSend with run tracking, delegation env, and abort signal when run succeeds', async () => {
 			const deps = createDeps();
 			const manager = createCueRunManager(deps);
 
@@ -1471,7 +1481,17 @@ describe('createCueRunManager', () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(mockRunMaestroCliSend).toHaveBeenCalledTimes(1);
-			expect(mockRunMaestroCliSend).toHaveBeenCalledWith('agent-42', 'output');
+			expect(mockRunMaestroCliSend).toHaveBeenCalledWith(
+				'agent-42',
+				'output',
+				undefined,
+				expect.any(String),
+				undefined,
+				expect.objectContaining({
+					signal: expect.any(AbortSignal),
+					extraEnv: { MAESTRO_CALLER_AGENT_ID: 'session-1' },
+				})
+			);
 		});
 
 		it('skips delivery when target resolves to empty string', async () => {
@@ -1548,7 +1568,17 @@ describe('createCueRunManager', () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(mockRunMaestroCliSend).toHaveBeenCalledTimes(1);
-			expect(mockRunMaestroCliSend).toHaveBeenCalledWith('resolved-agent-99', 'output');
+			expect(mockRunMaestroCliSend).toHaveBeenCalledWith(
+				'resolved-agent-99',
+				'output',
+				undefined,
+				expect.any(String),
+				undefined,
+				expect.objectContaining({
+					signal: expect.any(AbortSignal),
+					extraEnv: { MAESTRO_CALLER_AGENT_ID: 'session-1' },
+				})
+			);
 		});
 
 		it('is not called when cliOutput is not provided', async () => {
@@ -1578,7 +1608,17 @@ describe('createCueRunManager', () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(mockRunMaestroCliSend).toHaveBeenCalledTimes(1);
-			expect(mockRunMaestroCliSend).toHaveBeenCalledWith('agent-42', longOutput);
+			expect(mockRunMaestroCliSend).toHaveBeenCalledWith(
+				'agent-42',
+				longOutput,
+				undefined,
+				expect.any(String),
+				undefined,
+				expect.objectContaining({
+					signal: expect.any(AbortSignal),
+					extraEnv: { MAESTRO_CALLER_AGENT_ID: 'session-1' },
+				})
+			);
 		});
 
 		it('logs success message on delivery', async () => {
@@ -1608,6 +1648,108 @@ describe('createCueRunManager', () => {
 			await vi.advanceTimersByTimeAsync(0);
 
 			expect(deps.onLog).toHaveBeenCalledWith('cue', expect.stringContaining('Phase 3 skipped'));
+		});
+
+		it('blocks option-injected cli_output target via default cueCliRouteSupport admission', async () => {
+			const deps = createDeps();
+			const manager = createCueRunManager(deps);
+
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
+				target: '--force',
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockRunMaestroCliSend).not.toHaveBeenCalled();
+			expect(deps.onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('refused by admission')
+			);
+		});
+
+		it('honors injected cueCliRouteSupport admission denials and forwards isServerMode', async () => {
+			const cueCliRouteSupport = vi.fn(() => ({
+				supported: false,
+				reason: 'managed policy forbids legacy cli_output',
+			}));
+			const deps = createDeps({ cueCliRouteSupport, isServerMode: true });
+			const manager = createCueRunManager(deps);
+
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
+				target: 'agent-42',
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(cueCliRouteSupport).toHaveBeenCalledWith(
+				expect.objectContaining({
+					sessionId: 'session-1',
+					target: 'agent-42',
+					subscriptionName: 'test-sub',
+				})
+			);
+			expect(mockRunMaestroCliSend).not.toHaveBeenCalled();
+			expect(deps.onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('managed policy forbids legacy cli_output')
+			);
+
+			// When allowed, isServerMode is threaded into runMaestroCliSend options.
+			cueCliRouteSupport.mockReturnValue({ supported: true });
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
+				target: 'agent-42',
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(mockRunMaestroCliSend).toHaveBeenCalledWith(
+				'agent-42',
+				'output',
+				undefined,
+				expect.any(String),
+				undefined,
+				expect.objectContaining({ isServerMode: true })
+			);
+		});
+
+		it('aborts and tracks Phase 3 CLI delivery when stopRun is called in flight', async () => {
+			let resolveCliSend!: (res: RunMaestroCliSendResult & { cancelled?: boolean }) => void;
+			let capturedSignal: AbortSignal | undefined;
+			let capturedRunId: string | undefined;
+			mockRunMaestroCliSend.mockImplementationOnce(
+				(_target, _msg, _timeout, runId, _delivery, options) => {
+					capturedRunId = runId;
+					capturedSignal = options?.signal;
+					return new Promise((resolve) => {
+						resolveCliSend = resolve;
+					});
+				}
+			);
+			const deps = createDeps();
+			const manager = createCueRunManager(deps);
+
+			manager.execute('session-1', 'prompt', createEvent(), 'test-sub', undefined, undefined, {
+				target: 'agent-42',
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(capturedRunId).toBeTruthy();
+			expect(capturedSignal?.aborted).toBe(false);
+
+			const stopped = manager.stopRun(capturedRunId!);
+			expect(stopped).toBe(true);
+			expect(capturedSignal?.aborted).toBe(true);
+			expect(deps.onStopCueRun).toHaveBeenCalledWith(capturedRunId);
+
+			resolveCliSend({
+				ok: false,
+				exitCode: 'ABORTED',
+				stdout: '',
+				stderr: '',
+				resolvedTarget: 'agent-42',
+				cancelled: true,
+			});
+			await vi.advanceTimersByTimeAsync(0);
+
+			expect(deps.onRunStopped).toHaveBeenCalledTimes(1);
+			expect(deps.onRunCompleted).not.toHaveBeenCalled();
 		});
 	});
 

@@ -91,12 +91,14 @@ import { duplicateAgent } from '../../cli/commands/duplicate-agent';
 import { createGroup } from '../../cli/commands/create-group';
 import { createWorktree } from '../../cli/commands/create-worktree';
 import { cueEnable } from '../../cli/commands/cue-control';
+import { cueEngineDisable, cueEngineEnable } from '../../cli/commands/cue-engine';
 import { cueList } from '../../cli/commands/cue-list';
 import {
 	cuePipelineGet,
 	cuePipelineList,
 	cuePipelineRemove,
 } from '../../cli/commands/cue-pipeline';
+import { cueRunList, cueRunStop, cueRunStopAll } from '../../cli/commands/cue-run';
 import { cueTrigger } from '../../cli/commands/cue-trigger';
 import { directorNotesSynopsis } from '../../cli/commands/director-notes-synopsis';
 import { dispatch } from '../../cli/commands/dispatch';
@@ -255,6 +257,11 @@ const rows: Row[] = [
 	{ name: 'live status', run: (json) => liveStatus(j(json)) },
 	{ name: 'live on', run: (json) => liveOn(j(json)) },
 	{ name: 'live off', run: (json) => liveOff(j(json)) },
+	{ name: 'cue engine enable', run: (json) => cueEngineEnable(j(json)) },
+	{ name: 'cue engine disable', run: (json) => cueEngineDisable(j(json)) },
+	{ name: 'cue run list', run: (json) => cueRunList(j(json)) },
+	{ name: 'cue run stop', run: (json) => cueRunStop('run-1', j(json)) },
+	{ name: 'cue run stop-all', run: (json) => cueRunStopAll(j(json)) },
 	// local fail / emitError helpers
 	{ name: 'ask', run: (json) => ask('agent-2', 'What?', j(json)) },
 	{

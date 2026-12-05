@@ -29,6 +29,8 @@ Each subscription has a unique `name`, an `event` type, an `enabled` flag, a `pr
 | `github.label`        | A label is added to a PR or issue (polled, optionally also by webhook) | `repo`, `gh_label_target` (`pr`/`issue`/`both`), `gh_labels`, `poll_minutes`, `filter`, `webhook`              |
 | `task.pending`        | Pending `- [ ]` tasks detected in watched files                        | `watch`                                                                                                        |
 | `cli.trigger`         | Manually fired via `maestro-cli cue trigger`                           | -                                                                                                              |
+| `webhook.received`    | Inbound authenticated HTTP delivery on the local webhook listener      | `webhook` (`path`, `secret_env` or `secret`, optional `signature_header`)                                      |
+| `plugin.event`        | Durable event emitted by an installed Maestro plugin                   | `plugin_event`                                                                                                 |
 
 ### Scheduled Tasks (one-shot and repeating)
 
@@ -222,7 +224,7 @@ A **Command node** is a subscription that runs a shell command or invokes `maest
 
 ```yaml
 - name: <unique-within-file>
-  event: <any of the 10 event types - see Event Types table>
+  event: <any of the 13 event types - see Event Types table>
   enabled: true
   action: command # required to become a Command node
   command: # required when action: command
@@ -284,7 +286,7 @@ Cue substitutes event variables before delivery. Existing Maestro custom and pro
 - `mode: shell` honors the owning session's SSH remote config - runs on the remote host via `bash -c <substituted-command>` with the remote `projectRoot` as cwd.
 - `mode: cli` is intentionally **local-only**. `maestro-cli send` targets the local Maestro daemon, so SSH-wrapping it would point at the wrong daemon.
 
-**Trigger compatibility:** **All 10 event types can fire a Command node directly** (`app.startup`, `time.heartbeat`, `time.scheduled`, `file.changed`, `agent.completed`, `github.pull_request`, `github.issue`, `github.label`, `task.pending`, `cli.trigger`). Event-specific required fields (`interval_minutes`, `schedule_times`, `watch`, `repo`, `source_session`, etc.) apply normally regardless of `action`. The only `action: command`-specific restriction is the `fan_out` rejection above.
+**Trigger compatibility:** **All 13 event types can fire a Command node directly** (`app.startup`, `time.heartbeat`, `time.scheduled`, `time.once`, `file.changed`, `agent.completed`, `github.pull_request`, `github.issue`, `github.label`, `task.pending`, `cli.trigger`, `webhook.received`, `plugin.event`). Event-specific required fields (`interval_minutes`, `schedule_times`, `watch`, `repo`, `source_session`, etc.) apply normally regardless of `action`. The only `action: command`-specific restriction is the `fan_out` rejection above. Note that `action: command` (`mode: shell`) defaults to `shell_arg_mode: env-only` (reading `CUE_*` environment variables rather than raw template interpolation) and requires a Tier 2 policy waiver on external triggers (`github.*`, `webhook.received`).
 
 **Output exposure & chaining (READ THIS):** Command runs route through the **same** completion path as agent runs and emit `agent.completed`. Downstream subscriptions chain off Command nodes the exact same way they chain off prompt subs - there is **no** separate `{{CUE_COMMAND_OUTPUT}}` variable, no separate event type:
 
@@ -395,6 +397,21 @@ A subscription never overlaps itself in either lane.
     [-p, --prompt "custom prompt"] \
     [--source-agent-id {{AGENT_ID}}] \
     [--json]
+
+# Inspect and validate .maestro/cue.yaml (schema + boundary policies; exits 6 if policy-blocked)
+{{MAESTRO_CLI_PATH}} cue config show [--agent {{AGENT_ID}}] [--json]
+{{MAESTRO_CLI_PATH}} cue config validate [--agent {{AGENT_ID}}] [--json]
+
+# Manage global settings, desktop engine toggle, active runs, backups, and pipeline renames
+{{MAESTRO_CLI_PATH}} cue settings get|set [--max-concurrent <n>] [--json]
+{{MAESTRO_CLI_PATH}} cue engine enable|disable [--json]
+{{MAESTRO_CLI_PATH}} cue run list|stop <run-id>|stop-all [--json]
+{{MAESTRO_CLI_PATH}} cue backup create|list|inspect <id>|diff <id>|restore <id> [--file <rel>|--all]|delete <id> [--json]
+{{MAESTRO_CLI_PATH}} cue pipeline rename <old-name> <new-name> [--json]
+
+# Inspect and manage 4-tier Cue boundary policies, waivers, escalations, and SusFactor quarantine
+{{MAESTRO_CLI_PATH}} cue policy list|preset|waivers|waive|revoke|escalations|resolve|audit [--json]
+{{MAESTRO_CLI_PATH}} cue susfactor list|allow|dismiss [--json]
 ```
 
 Pass `--source-agent-id {{AGENT_ID}}` so a subscription with `cli_output` can route its result back to you as a reply.

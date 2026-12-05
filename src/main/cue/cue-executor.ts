@@ -11,6 +11,8 @@
 import * as path from 'path';
 import { getWakaTimeManager } from '../wakatime-instance';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import type { CuePolicyService } from './policy/cue-policy-service';
 import type { SessionInfo } from '../../shared/types';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
@@ -109,6 +111,20 @@ export interface CueExecutionConfig {
 	 * for agents that support it, embedded into the prompt otherwise.
 	 */
 	appendSystemPrompt?: string;
+	/** Optional explicit permission_mode override for this Cue run (defaults to subscription.permission_mode). */
+	permissionMode?: CuePermissionMode;
+	/** Optional policy service instance used to verify external-trigger full-access waivers. */
+	policyService?: CuePolicyService;
+	/** Whether SusFactor truncation alignment is active when rendering template context. */
+	susfactorEnabled?: boolean;
+	/** Max scored/injected characters for SusFactor truncation alignment. */
+	susfactorMaxChars?: number;
+	/** Owning/dispatching agent session ID for policy waiver evaluation (defaults to session.id). */
+	policySessionId?: string;
+	/** Owning/dispatching agent project root for policy hash & cue.yaml lookup (defaults to projectRoot). */
+	policyProjectRoot?: string;
+	/** Owning/dispatching agent Auto Run folder for policy hash lookup (defaults to session.autoRunFolderPath). */
+	policyAutoRunFolderPath?: string;
 }
 
 /**
@@ -183,7 +199,10 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	}
 
 	// 2. Build template context and substitute variables
-	templateContext.cue = buildCueTemplateContext(event, subscription, runId);
+	templateContext.cue = buildCueTemplateContext(event, subscription, runId, {
+		susfactorEnabled: config.susfactorEnabled ?? true,
+		susfactorMaxChars: config.susfactorMaxChars,
+	});
 	const substitutedPrompt = substituteTemplateVariables(trimmedPrompt, templateContext);
 
 	// Surface the "prompt was X, resolved to empty" case loudly. The most

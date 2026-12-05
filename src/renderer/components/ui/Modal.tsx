@@ -196,8 +196,11 @@ export interface ModalProps {
 	minSize?: Partial<ModalSize>;
 	/** Maximum resizable frame size in pixels before viewport clamping. */
 	maxSize?: Partial<ModalSize>;
-	/**
-	 * Render as a floating, non-blocking window instead of a centered dialog.
+	/** Dialog ARIA role. Defaults to 'dialog'. Use 'alertdialog' for security/critical consent modals. */
+	role?: 'dialog' | 'alertdialog';
+	/** Optional element ID describing the modal body (wired to aria-describedby). */
+	ariaDescribedBy?: string;
+	/** Render as a floating, non-blocking window instead of a centered dialog.
 	 * See ModalFloatingConfig. Pass `null`/omit for the normal docked dialog.
 	 */
 	floating?: ModalFloatingConfig | null;
@@ -265,6 +268,8 @@ export function Modal({
 	defaultSize,
 	minSize,
 	maxSize,
+	role = 'dialog',
+	ariaDescribedBy,
 	floating = null,
 }: ModalProps) {
 	const isFloating = floating !== null;
@@ -358,9 +363,10 @@ export function Modal({
 					: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
 			}
 			style={{ zIndex, ...(hidden ? { display: 'none' } : null) }}
-			role="dialog"
+			role={role}
 			aria-modal={isFloating ? undefined : 'true'}
 			aria-label={title}
+			aria-describedby={ariaDescribedBy}
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
 			tabIndex={-1}

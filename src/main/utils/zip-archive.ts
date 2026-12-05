@@ -51,7 +51,17 @@ export interface ReadZipArchiveOptions {
 	maxOriginalSize?: number;
 	/** Selected entry count. Defaults to 10_000. Pass `Infinity` to match an uncapped writer. */
 	maxEntries?: number;
+	/** Maximum uncompressed size in bytes for any single selected entry. */
+	maxEntrySize?: number;
+	/**
+	 * Maximum uncompressed-to-compressed ratio allowed for selected entries whose
+	 * uncompressed size is at least 64 KiB (avoids false positives on tiny text files).
+	 */
+	maxCompressionRatio?: number;
 }
+
+/** Minimum uncompressed size before compression-ratio zip-bomb checks apply (64 KiB). */
+const COMPRESSION_RATIO_MIN_BYTES = 64 * 1024;
 
 function normalizeZipEntryName(name: string): string {
 	return name.replace(/\\/g, '/').replace(/^\.\//, '');
@@ -85,20 +95,37 @@ function selectedForRead(
 	return true;
 }
 
+function exceedsCompressionRatio(
+	uncompressedBytes: number,
+	compressedBytes: number,
+	maxRatio: number
+): boolean {
+	if (uncompressedBytes < COMPRESSION_RATIO_MIN_BYTES) return false;
+	if (compressedBytes <= 0) return true;
+	return uncompressedBytes / compressedBytes > maxRatio;
+}
+
 /**
- * Load a zip from disk. Throws if the file is missing or not a zip, or if
- * selected entries exceed the size / count caps.
+ * Load a zip from an in-memory buffer. Throws if the bytes are not a zip, or if
+ * selected entries exceed the entry count, per-entry size, total size, or
+ * compression-ratio caps.
  */
-export function readZipArchive(filePath: string, options?: ReadZipArchiveOptions): ZipArchive {
-	const raw = fs.readFileSync(filePath);
+export function readZipArchiveBuffer(
+	raw: Uint8Array | Buffer,
+	options?: ReadZipArchiveOptions
+): ZipArchive {
 	const maxEntries = options?.maxEntries ?? DEFAULT_ZIP_MAX_ENTRIES;
 	const maxOriginalSize = options?.maxOriginalSize ?? DEFAULT_ZIP_MAX_ORIGINAL_SIZE;
+	const maxEntrySize = options?.maxEntrySize;
+	const maxCompressionRatio = options?.maxCompressionRatio;
 	const allowedNames = options?.names ? new Set(options.names.map(normalizeZipEntryName)) : null;
+	const compressedSizes = new Map<string, number>();
 	let selectedCount = 0;
 	let selectedOriginalSize = 0;
 	let refuse: Error | undefined;
 
-	const unzipped = unzipSync(new Uint8Array(raw), {
+	const view = raw instanceof Uint8Array && !Buffer.isBuffer(raw) ? raw : new Uint8Array(raw);
+	const unzipped = unzipSync(view, {
 		filter(file) {
 			if (refuse) return false;
 			if (!selectedForRead(file, allowedNames, options?.filter)) return false;
@@ -109,11 +136,27 @@ export function readZipArchive(filePath: string, options?: ReadZipArchiveOptions
 				return false;
 			}
 
+			if (maxEntrySize !== undefined && file.originalSize > maxEntrySize) {
+				refuse = new Error(`Refusing zip: entry "${file.name}" exceeds ${maxEntrySize} bytes`);
+				return false;
+			}
+
+			if (
+				maxCompressionRatio !== undefined &&
+				exceedsCompressionRatio(file.originalSize, file.size, maxCompressionRatio)
+			) {
+				refuse = new Error(
+					`Refusing zip: entry "${file.name}" exceeds compression ratio ${maxCompressionRatio}:1`
+				);
+				return false;
+			}
+
 			selectedOriginalSize += file.originalSize;
 			if (selectedOriginalSize > maxOriginalSize) {
 				refuse = new Error(`Refusing zip: expanded size exceeds ${maxOriginalSize} bytes`);
 				return false;
 			}
+			compressedSizes.set(normalizeZipEntryName(file.name), file.size);
 			return true;
 		},
 	});
@@ -125,6 +168,17 @@ export function readZipArchive(filePath: string, options?: ReadZipArchiveOptions
 	for (const [name, bytes] of Object.entries(unzipped)) {
 		const entryName = normalizeZipEntryName(name);
 		if (!entryName) continue;
+		if (maxEntrySize !== undefined && bytes.byteLength > maxEntrySize) {
+			throw new Error(`Refusing zip: entry "${entryName}" exceeds ${maxEntrySize} bytes`);
+		}
+		if (maxCompressionRatio !== undefined) {
+			const compressed = compressedSizes.get(entryName) ?? 0;
+			if (exceedsCompressionRatio(bytes.byteLength, compressed, maxCompressionRatio)) {
+				throw new Error(
+					`Refusing zip: entry "${entryName}" exceeds compression ratio ${maxCompressionRatio}:1`
+				);
+			}
+		}
 		inflatedBytes += bytes.byteLength;
 		if (inflatedBytes > maxOriginalSize) {
 			throw new Error(`Refusing zip: expanded size exceeds ${maxOriginalSize} bytes`);
@@ -140,6 +194,14 @@ export function readZipArchive(filePath: string, options?: ReadZipArchiveOptions
 			return byName.get(normalizeZipEntryName(name));
 		},
 	};
+}
+
+/**
+ * Load a zip from disk. Throws if the file is missing or not a zip, or if
+ * selected entries exceed the size / count caps.
+ */
+export function readZipArchive(filePath: string, options?: ReadZipArchiveOptions): ZipArchive {
+	return readZipArchiveBuffer(fs.readFileSync(filePath), options);
 }
 
 /**

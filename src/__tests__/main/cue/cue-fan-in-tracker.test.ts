@@ -10,7 +10,7 @@ import type {
 	CueSubscription,
 	AgentCompletionData,
 } from '../../../main/cue/cue-types';
-import { createCueFanInTracker } from '../../../main/cue/cue-fan-in-tracker';
+import { createCueFanInTracker, makeFanInKey } from '../../../main/cue/cue-fan-in-tracker';
 
 // ─── Helpers ─────────────────────────────────────────────────────────────────
 
@@ -98,7 +98,7 @@ describe('CueFanInTracker - new inspection methods', () => {
 				makeCompletion()
 			);
 
-			expect(tracker.getActiveTrackerKeys()).toEqual(['owner-session:fan-in-sub']);
+			expect(tracker.getActiveTrackerKeys()).toEqual([makeFanInKey('owner-session', 'fan-in-sub')]);
 		});
 
 		it('removes the key after all sources complete (fan-in fires)', () => {
@@ -153,7 +153,7 @@ describe('CueFanInTracker - new inspection methods', () => {
 				makeCompletion()
 			);
 
-			const createdAt = tracker.getTrackerCreatedAt('owner-session:fan-in-sub');
+			const createdAt = tracker.getTrackerCreatedAt(makeFanInKey('owner-session', 'fan-in-sub'));
 			expect(createdAt).toBeGreaterThanOrEqual(before);
 			expect(createdAt).toBeLessThanOrEqual(Date.now());
 		});
@@ -175,7 +175,7 @@ describe('CueFanInTracker - new inspection methods', () => {
 				makeCompletion()
 			);
 
-			const key = 'owner:fan-in-sub';
+			const key = makeFanInKey('owner', 'fan-in-sub');
 			expect(tracker.getActiveTrackerKeys()).toContain(key);
 
 			tracker.expireTracker(key);
@@ -207,11 +207,11 @@ describe('CueFanInTracker - new inspection methods', () => {
 				makeCompletion()
 			);
 
-			expect(tracker.getTrackerCreatedAt('owner:fan-in-sub')).toBeDefined();
+			expect(tracker.getTrackerCreatedAt(makeFanInKey('owner', 'fan-in-sub'))).toBeDefined();
 
 			tracker.clearForSession('owner');
 
-			expect(tracker.getTrackerCreatedAt('owner:fan-in-sub')).toBeUndefined();
+			expect(tracker.getTrackerCreatedAt(makeFanInKey('owner', 'fan-in-sub'))).toBeUndefined();
 			expect(tracker.getActiveTrackerKeys()).toEqual([]);
 		});
 	});
@@ -237,7 +237,7 @@ describe('CueFanInTracker - new inspection methods', () => {
 			tracker.reset();
 
 			expect(tracker.getActiveTrackerKeys()).toEqual([]);
-			expect(tracker.getTrackerCreatedAt('owner:fan-in-sub')).toBeUndefined();
+			expect(tracker.getTrackerCreatedAt(makeFanInKey('owner', 'fan-in-sub'))).toBeUndefined();
 		});
 	});
 
@@ -303,7 +303,7 @@ describe('CueFanInTracker - new inspection methods', () => {
 			});
 			expect(result).toHaveLength(1);
 			const entry = result[0];
-			expect(entry.key).toBe('owner:fan-in-sub');
+			expect(entry.key).toBe(makeFanInKey('owner', 'fan-in-sub'));
 			expect(entry.ownerSessionId).toBe('owner');
 			expect(entry.subscriptionName).toBe('fan-in-sub');
 			expect(entry.completedCount).toBe(1);

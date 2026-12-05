@@ -6,6 +6,7 @@
  * and atomic-write logic lives in exactly one place.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 
 /**
@@ -32,18 +33,31 @@ export function extractLeadingCommentBlock(raw: string): string {
 }
 
 /**
- * Write `content` to `filePath` atomically (synchronous): write to a sibling
- * `.tmp` file, then rename over the target. A crash mid-write leaves the
- * original file intact rather than a truncated, unparseable `cue.yaml`. On
- * failure the temp file is cleaned up on a best-effort basis and the error is
- * rethrown so the caller can surface it.
+ * Write `content` to `filePath` atomically (synchronous): create a unique
+ * sibling temp file with `O_CREAT | O_EXCL | O_WRONLY` (`'wx'`, mode `0o600`),
+ * write and `fsync` it, then rename over the target. Using a unique `O_EXCL`
+ * temp file prevents concurrent-writer `.tmp` collisions and symlink clobbers,
+ * and `0o600` keeps inline secrets private on POSIX before rename. On failure
+ * the temp file is cleaned up on a best-effort basis and the error is rethrown.
  */
 export function writeCueYamlAtomicSync(filePath: string, content: string): void {
-	const tmpPath = filePath + '.tmp';
+	const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+	let fd: number | null = null;
 	try {
-		fs.writeFileSync(tmpPath, content, 'utf-8');
+		fd = fs.openSync(tmpPath, 'wx', 0o600);
+		fs.writeFileSync(fd, content, 'utf-8');
+		fs.fsyncSync(fd);
+		fs.closeSync(fd);
+		fd = null;
 		fs.renameSync(tmpPath, filePath);
 	} catch (err) {
+		if (fd !== null) {
+			try {
+				fs.closeSync(fd);
+			} catch {
+				// ignore close error during cleanup
+			}
+		}
 		try {
 			fs.unlinkSync(tmpPath);
 		} catch {

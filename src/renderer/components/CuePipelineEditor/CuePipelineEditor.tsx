@@ -14,14 +14,27 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ReactFlowProvider, useReactFlow, useStore, type Node, type Edge } from 'reactflow';
 import type { Theme } from '../../types';
-import type { CueGraphSession } from '../../../shared/cue-pipeline-types';
+import type {
+	AgentNodeData,
+	CommandNodeData,
+	CueGraphSession,
+	CuePipeline,
+	TriggerNodeData,
+} from '../../../shared/cue-pipeline-types';
+import type { CuePermissionMode, CuePolicyViolation } from '../../../shared/cue/policy-contracts';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { flushAllPendingEdits } from '../../hooks/cue/pendingEditsRegistry';
 import {
 	convertToReactFlowNodes,
 	convertToReactFlowEdges,
 	computePipelineYOffsets,
 } from './utils/pipelineGraph';
+import { pipelineToYamlSubscriptions } from './utils/pipelineToYaml';
+import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
+import { CuePolicyCriticalModal } from '../CueModal/policy/CuePolicyCriticalModal';
 import {
 	pipelineAgentScopes,
 	resolvePipelineHomes,
@@ -46,7 +59,6 @@ import {
 } from './utils/pipelineAutoArrange';
 import { ConfirmModal } from '../ConfirmModal';
 import { LayoutGrid } from 'lucide-react';
-import type { TriggerNodeData } from '../../../shared/cue-pipeline-types';
 
 export { validatePipelines, DEFAULT_TRIGGER_LABELS } from '../../hooks/cue/usePipelineState';
 export type { SessionInfo, ActiveRunInfo } from '../../hooks/cue/usePipelineState';
@@ -426,6 +438,337 @@ function CuePipelineEditorInner({
 		scopeKey: activeScope?.sessionId ?? null,
 	});
 
+	// ─── Policy evaluation & save gate ──────────────────────────────────────
+	const [policyViolations, setPolicyViolations] = useState<CuePolicyViolation[]>([]);
+	const [policyChecking, setPolicyChecking] = useState(false);
+	const [policyError, setPolicyError] = useState<string | null>(null);
+	const [policyCheckNonce, setPolicyCheckNonce] = useState(0);
+	const [pendingPolicyReview, setPendingPolicyReview] = useState<{
+		violations: CuePolicyViolation[];
+		saveAfterGrant: boolean;
+		snapshot?: string;
+	} | null>(null);
+
+	const policyEvalTargets = useMemo(() => {
+		if (pipelineState.selectedPipelineId !== null) {
+			const selected = pipelineState.pipelines.find(
+				(p) => p.id === pipelineState.selectedPipelineId
+			);
+			return selected ? [selected] : [];
+		}
+		return visiblePipelines;
+	}, [pipelineState.pipelines, pipelineState.selectedPipelineId, visiblePipelines]);
+
+	const policyEvalTargetsRef = useRef(policyEvalTargets);
+	policyEvalTargetsRef.current = policyEvalTargets;
+	const sessionsRef = useRef(sessions);
+	sessionsRef.current = sessions;
+	const policyCheckNonceRef = useRef(policyCheckNonce);
+	policyCheckNonceRef.current = policyCheckNonce;
+	const policyMountedRef = useRef(true);
+	const policyEvalSeqRef = useRef(0);
+	const policyEvalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastEvaluatedPolicyRef = useRef<{
+		snapshot: string;
+		violations: CuePolicyViolation[];
+		error: string | null;
+	} | null>(null);
+
+	useEffect(() => {
+		policyMountedRef.current = true;
+		return () => {
+			policyMountedRef.current = false;
+			if (policyEvalTimerRef.current !== null) {
+				clearTimeout(policyEvalTimerRef.current);
+				policyEvalTimerRef.current = null;
+			}
+		};
+	}, []);
+
+	const buildPolicySnapshot = useCallback(
+		(targets: readonly CuePipeline[], currentSessions: readonly SessionInfo[], nonce: number) => {
+			const subscriptions = targets.flatMap((pipeline) => pipelineToYamlSubscriptions(pipeline));
+			const firstSessionRoot = currentSessions.find((s) => s.projectRoot)?.projectRoot;
+			const normalized = JSON.parse(
+				JSON.stringify({ projectRoot: firstSessionRoot ?? null, nonce, subscriptions })
+			);
+			return {
+				subscriptions,
+				firstSessionRoot,
+				snapshot: canonicalJson(normalized),
+			};
+		},
+		[]
+	);
+
+	const runPolicyEvaluationNow = useCallback(
+		async (
+			targets: readonly CuePipeline[],
+			currentSessions: readonly SessionInfo[],
+			nonce: number
+		): Promise<{
+			snapshot: string;
+			violations: CuePolicyViolation[];
+			error: string | null;
+		} | null> => {
+			if (policyEvalTimerRef.current !== null) {
+				clearTimeout(policyEvalTimerRef.current);
+				policyEvalTimerRef.current = null;
+			}
+			const seq = ++policyEvalSeqRef.current;
+			const { subscriptions, firstSessionRoot, snapshot } = buildPolicySnapshot(
+				targets,
+				currentSessions,
+				nonce
+			);
+			const evaluateConfig =
+				typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
+			if (!evaluateConfig || subscriptions.length === 0) {
+				const clean = { snapshot, violations: [] as CuePolicyViolation[], error: null };
+				lastEvaluatedPolicyRef.current = clean;
+				if (policyMountedRef.current) {
+					setPolicyViolations([]);
+					setPolicyError(null);
+					setPolicyChecking(false);
+				}
+				return clean;
+			}
+			if (policyMountedRef.current) {
+				setPolicyChecking(true);
+			}
+			try {
+				const result = await evaluateConfig({
+					config: { subscriptions },
+					projectRoot: firstSessionRoot,
+					chokePoint: 'config-save',
+				});
+				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
+					return null;
+				}
+				const violations = Array.isArray(result?.violations) ? result.violations : [];
+				const evaluated = { snapshot, violations, error: null };
+				lastEvaluatedPolicyRef.current = evaluated;
+				setPolicyViolations(violations);
+				setPolicyError(null);
+				setPolicyChecking(false);
+				return evaluated;
+			} catch (err: unknown) {
+				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
+					return null;
+				}
+				const message = err instanceof Error ? err.message : 'Policy evaluation failed';
+				const failed = { snapshot, violations: [] as CuePolicyViolation[], error: message };
+				lastEvaluatedPolicyRef.current = failed;
+				setPolicyViolations([]);
+				setPolicyError(message);
+				setPolicyChecking(false);
+				return failed;
+			}
+		},
+		[buildPolicySnapshot]
+	);
+
+	useEffect(() => {
+		const evaluateConfig =
+			typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
+		if (!evaluateConfig || policyEvalTargets.length === 0) {
+			const { snapshot } = buildPolicySnapshot(policyEvalTargets, sessions, policyCheckNonce);
+			lastEvaluatedPolicyRef.current = { snapshot, violations: [], error: null };
+			setPolicyViolations([]);
+			setPolicyError(null);
+			setPolicyChecking(false);
+			return;
+		}
+		setPolicyChecking(true);
+		const timer = setTimeout(() => {
+			policyEvalTimerRef.current = null;
+			void runPolicyEvaluationNow(policyEvalTargets, sessions, policyCheckNonce);
+		}, 500);
+		policyEvalTimerRef.current = timer;
+		return () => {
+			clearTimeout(timer);
+			if (policyEvalTimerRef.current === timer) {
+				policyEvalTimerRef.current = null;
+			}
+			policyEvalSeqRef.current += 1;
+		};
+	}, [policyEvalTargets, sessions, policyCheckNonce, buildPolicySnapshot, runPolicyEvaluationNow]);
+
+	// Map each policy violation to matching canvas node compositeIds (`pipelineId:nodeId`)
+	const nodePolicyViolations = useMemo(() => {
+		const map = new Map<string, CuePolicyViolation[]>();
+		if (policyViolations.length === 0) return map;
+
+		const addToNode = (compositeId: string, violation: CuePolicyViolation) => {
+			const existing = map.get(compositeId);
+			if (existing) existing.push(violation);
+			else map.set(compositeId, [violation]);
+		};
+
+		for (const violation of policyViolations) {
+			const targetSubs = new Set(violation.blastRadius?.affectedSubscriptions ?? []);
+			const targetKey = violation.nodeKey;
+			for (const pipeline of policyEvalTargets) {
+				for (const node of pipeline.nodes) {
+					const compositeId = `${pipeline.id}:${node.id}`;
+					if (node.type === 'agent') {
+						const data = node.data as AgentNodeData;
+						if (
+							(targetKey && (data.nodeKey === targetKey || node.id === targetKey)) ||
+							(violation.policyId === 'cue.critical.unattended-full-access' &&
+								data.permissionMode === 'full')
+						) {
+							addToNode(compositeId, violation);
+						}
+					} else if (node.type === 'command') {
+						const data = node.data as CommandNodeData;
+						if (
+							(targetKey && node.id === targetKey) ||
+							(data.name && targetSubs.has(data.name)) ||
+							(violation.policyId === 'cue.floor.shell-arg-safety' && data.mode === 'shell')
+						) {
+							addToNode(compositeId, violation);
+						}
+					} else if (node.type === 'trigger') {
+						const data = node.data as TriggerNodeData;
+						if (
+							(targetKey && node.id === targetKey) ||
+							(data.subscriptionName && targetSubs.has(data.subscriptionName)) ||
+							(targetSubs.has(pipeline.name) &&
+								(violation.policyId === 'cue.guard.heartbeat-interval' ||
+									violation.policyId === 'cue.risk.file-watcher-broad-glob' ||
+									violation.policyId === 'cue.risk.cost-or-rate-cap-bypass'))
+						) {
+							addToNode(compositeId, violation);
+						}
+					}
+				}
+			}
+		}
+		return map;
+	}, [policyViolations, policyEvalTargets]);
+
+	const handleSelectPolicyNode = useCallback(
+		(nodeKey: string) => {
+			for (const pipeline of policyEvalTargets) {
+				const found = pipeline.nodes.find((n) => {
+					if (n.id === nodeKey) return true;
+					if (n.type === 'agent' && (n.data as AgentNodeData).nodeKey === nodeKey) return true;
+					return false;
+				});
+				if (found) {
+					if (pipelineState.selectedPipelineId !== pipeline.id) {
+						handleSelectPipeline(pipeline.id);
+					}
+					setSelectedNodeId(`${pipeline.id}:${found.id}`);
+					return;
+				}
+			}
+		},
+		[policyEvalTargets, pipelineState.selectedPipelineId, handleSelectPipeline, setSelectedNodeId]
+	);
+
+	const handleApplyPolicySafeFix = useCallback(
+		(violation: CuePolicyViolation) => {
+			const patch = violation.safeFix?.patch;
+			if (!patch) return;
+			const targetSubs = new Set(violation.blastRadius?.affectedSubscriptions ?? []);
+			for (const pipeline of policyEvalTargets) {
+				for (const node of pipeline.nodes) {
+					if (node.type === 'command' && typeof patch.shell === 'string') {
+						const data = node.data as CommandNodeData;
+						if (data.mode === 'shell' && (!targetSubs.size || targetSubs.has(data.name))) {
+							onUpdateNode(node.id, { shell: patch.shell });
+							return;
+						}
+					} else if (node.type === 'agent' && typeof patch.permission_mode === 'string') {
+						const data = node.data as AgentNodeData;
+						if (
+							(violation.nodeKey && data.nodeKey === violation.nodeKey) ||
+							data.permissionMode === 'full'
+						) {
+							onUpdateNode(node.id, {
+								permissionMode: patch.permission_mode as CuePermissionMode,
+							});
+							return;
+						}
+					} else if (node.type === 'trigger') {
+						const data = node.data as TriggerNodeData;
+						const nextConfig = { ...data.config };
+						let changed = false;
+						if (typeof patch.interval_minutes === 'number') {
+							nextConfig.interval_minutes = patch.interval_minutes;
+							changed = true;
+						}
+						if (typeof patch.poll_minutes === 'number') {
+							nextConfig.poll_minutes = patch.poll_minutes;
+							changed = true;
+						}
+						if (typeof patch.max_notifications === 'number') {
+							nextConfig.max_notifications = patch.max_notifications;
+							changed = true;
+						}
+						if (changed) {
+							onUpdateNode(node.id, { config: nextConfig });
+							return;
+						}
+					}
+				}
+			}
+		},
+		[policyEvalTargets, onUpdateNode]
+	);
+
+	const elevatedViolations = useMemo(
+		() => policyViolations.filter((v) => v.tier >= 2),
+		[policyViolations]
+	);
+
+	const handleSaveWithPolicyCheck = useCallback(async () => {
+		let draftsValid = true;
+		flushSync(() => {
+			draftsValid = flushAllPendingEdits();
+		});
+		if (!draftsValid) {
+			await handleSave();
+			return;
+		}
+
+		const targets = policyEvalTargetsRef.current;
+		const currentSessions = sessionsRef.current;
+		const nonce = policyCheckNonceRef.current;
+		const { snapshot: currentSnapshot } = buildPolicySnapshot(targets, currentSessions, nonce);
+
+		const evaluated =
+			lastEvaluatedPolicyRef.current?.snapshot === currentSnapshot
+				? lastEvaluatedPolicyRef.current
+				: await runPolicyEvaluationNow(targets, currentSessions, nonce);
+
+		if (!evaluated) return;
+
+		// Ensure the draft did not change again while the policy check was in flight.
+		const { snapshot: latestSnapshot } = buildPolicySnapshot(
+			policyEvalTargetsRef.current,
+			sessionsRef.current,
+			policyCheckNonceRef.current
+		);
+		if (latestSnapshot !== currentSnapshot) return;
+
+		if (evaluated.error || evaluated.violations.some((v) => v.tier === 0)) {
+			return;
+		}
+		const elevated = evaluated.violations.filter((v) => v.tier >= 2);
+		if (elevated.length > 0) {
+			setPendingPolicyReview({
+				violations: elevated,
+				saveAfterGrant: true,
+				snapshot: currentSnapshot,
+			});
+			return;
+		}
+		await handleSave();
+	}, [buildPolicySnapshot, runPolicyEvaluationNow, handleSave]);
+
 	// ─── ReactFlow nodes/edges ──────────────────────────────────────────────
 
 	// Compute canonical nodes from pipeline state.
@@ -441,6 +784,7 @@ function CuePipelineEditorInner({
 					runningPipelineIds,
 					runningSubscriptionsByPipeline,
 					runningAgentsByPipeline,
+					nodePolicyViolations,
 				},
 				theme,
 				stableYOffsets,
@@ -462,6 +806,7 @@ function CuePipelineEditorInner({
 			runningPipelineIds,
 			runningSubscriptionsByPipeline,
 			runningAgentsByPipeline,
+			nodePolicyViolations,
 			theme,
 			stableYOffsets,
 			interactionMode,
@@ -885,7 +1230,7 @@ function CuePipelineEditorInner({
 		setTriggerDrawerOpen,
 		setAgentDrawerOpen,
 		setInteractionMode,
-		handleSave,
+		handleSave: handleSaveWithPolicyCheck,
 		zoomIn: reactFlowInstance.zoomIn,
 		zoomOut: reactFlowInstance.zoomOut,
 		fitView: reactFlowInstance.fitView,
@@ -959,9 +1304,24 @@ function CuePipelineEditorInner({
 				changePipelineColor={changePipelineColor}
 				isDirty={isDirty}
 				saveStatus={saveStatus}
-				handleSave={handleSave}
+				handleSave={handleSaveWithPolicyCheck}
 				handleDiscard={handleDiscard}
 				validationErrors={validationErrors}
+				policyViolations={policyViolations}
+				policyChecking={policyChecking}
+				policyError={policyError}
+				onRetryPolicyCheck={() => setPolicyCheckNonce((n) => n + 1)}
+				onSelectPolicyNode={handleSelectPolicyNode}
+				onApplyPolicySafeFix={handleApplyPolicySafeFix}
+				onReviewPolicyElevated={
+					elevatedViolations.length > 0
+						? () =>
+								setPendingPolicyReview({
+									violations: elevatedViolations,
+									saveAfterGrant: false,
+								})
+						: undefined
+				}
 			/>
 
 			<PipelineCanvas
@@ -1055,6 +1415,67 @@ function CuePipelineEditorInner({
 					onDismiss={() => setContextMenu(null)}
 				/>
 			)}
+
+			{pendingPolicyReview &&
+				(pendingPolicyReview.violations.some((v) => v.tier === 3) ? (
+					<CuePolicyCriticalModal
+						theme={theme}
+						violations={pendingPolicyReview.violations}
+						targetLabel={
+							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
+						}
+						onApplySaferAlternative={(violation) => {
+							handleApplyPolicySafeFix(violation);
+							setPendingPolicyReview(null);
+						}}
+						onGranted={() => {
+							const shouldSave = pendingPolicyReview.saveAfterGrant;
+							const reviewedSnapshot = pendingPolicyReview.snapshot;
+							setPendingPolicyReview(null);
+							setPolicyCheckNonce((n) => n + 1);
+							if (shouldSave) {
+								const { snapshot: latestSnapshot } = buildPolicySnapshot(
+									policyEvalTargetsRef.current,
+									sessionsRef.current,
+									policyCheckNonceRef.current
+								);
+								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
+									void handleSave();
+								}
+							}
+						}}
+						onClose={() => setPendingPolicyReview(null)}
+					/>
+				) : (
+					<CuePolicyRiskModal
+						theme={theme}
+						violations={pendingPolicyReview.violations}
+						targetLabel={
+							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
+						}
+						onApplySaferAlternative={(violation) => {
+							handleApplyPolicySafeFix(violation);
+							setPendingPolicyReview(null);
+						}}
+						onGranted={() => {
+							const shouldSave = pendingPolicyReview.saveAfterGrant;
+							const reviewedSnapshot = pendingPolicyReview.snapshot;
+							setPendingPolicyReview(null);
+							setPolicyCheckNonce((n) => n + 1);
+							if (shouldSave) {
+								const { snapshot: latestSnapshot } = buildPolicySnapshot(
+									policyEvalTargetsRef.current,
+									sessionsRef.current,
+									policyCheckNonceRef.current
+								);
+								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
+									void handleSave();
+								}
+							}
+						}}
+						onClose={() => setPendingPolicyReview(null)}
+					/>
+				))}
 		</div>
 	);
 }

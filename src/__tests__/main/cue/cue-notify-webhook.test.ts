@@ -36,9 +36,12 @@ describe('parseNotifyWebhookUrl', () => {
 			display: 'https://hooks.example.com/maestro/in',
 			authorization: `Basic ${Buffer.from('hook-user:hook-pass').toString('base64')}`,
 		});
-		expect(parseNotifyWebhookUrl('http://127.0.0.1:9000/x').display).toBe(
-			'http://127.0.0.1:9000/x'
+		expect(() => parseNotifyWebhookUrl('http://127.0.0.1:9000/x')).toThrow(
+			/private, loopback, or link-local/
 		);
+		expect(
+			parseNotifyWebhookUrl('http://127.0.0.1:9000/x', { allowPrivateTargets: true }).display
+		).toBe('http://127.0.0.1:9000/x');
 	});
 
 	it('rejects other schemes and garbage without echoing the value', () => {

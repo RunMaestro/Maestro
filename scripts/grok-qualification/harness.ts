@@ -17395,7 +17395,10 @@ const COURIER_STAND_IN_SOURCE = [
 	"const keys = ['MAESTRO_QUERY_SOURCE', 'MAESTRO_CALLER_AGENT_ID', 'MAESTRO_DELEGATION_CONTEXT', 'MAESTRO_USER_DATA'];",
 	'const env = {};',
 	'for (const k of keys) env[k] = process.env[k] === undefined ? null : process.env[k];',
-	'const line = JSON.stringify({ verb: process.argv[2] || null, target: process.argv[3] || null, env });',
+	'const rest = process.argv.slice(3);',
+	"const sep = rest.indexOf('--');",
+	"const target = (sep >= 0 ? rest[sep + 1] : rest.find((a) => !a.startsWith('-'))) || null;",
+	'const line = JSON.stringify({ verb: process.argv[2] || null, target, env });',
 	"fs.appendFileSync(path.join(__dirname, 'courier.jsonl'), line + '\\n');",
 	'',
 ].join('\n');
@@ -20741,6 +20744,7 @@ export async function runBundleLeg(
 			env: {},
 			runSecretsDir: null,
 			claudeConfigDir: claudeDir,
+			allowMcpCommands: true,
 		};
 		const plan = await planCueBundleImport(opts);
 		await importCueBundle(opts);
