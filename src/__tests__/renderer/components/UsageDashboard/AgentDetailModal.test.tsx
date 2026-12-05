@@ -307,11 +307,11 @@ describe('AgentDetailModal tokens and cost', () => {
 
 		renderModal({ session: lifetimeSession, data });
 
-		// Codex, model unknown: GPT-5 rates, cache inside input.
-		// 100K uncached at $1.25/M + 900K cached at $0.125/M = $0.2375.
+		// Codex, model unknown: its default model (gpt-6.2-sol), cache inside input.
+		// 100K uncached at $2/M + 900K cached at $0.10/M = $0.29.
 		const cost = screen.getByTestId('agent-detail-range-cost');
 		expect(cost).toHaveTextContent('Est. Cost');
-		expect(cost).toHaveTextContent('~$0.24');
+		expect(cost).toHaveTextContent('~$0.29');
 	});
 
 	it('omits the range KPIs when no query in the range reported usage', async () => {
