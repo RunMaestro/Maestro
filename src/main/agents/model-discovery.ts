@@ -9,7 +9,11 @@
  */
 
 import { AGENT_DEFINITIONS } from './definitions';
-import { parseOpenCodeConfig, extractModelsFromConfig } from './opencode-config';
+import {
+	parseOpenCodeConfig,
+	extractModelsFromConfig,
+	withOpenCodeJsoncVariants,
+} from './opencode-config';
 import type { AgentDetector } from './detector';
 import { logger } from '../utils/logger';
 import {
@@ -35,8 +39,9 @@ export const SSH_MODEL_TIMEOUT_MS = 10000;
 /**
  * Read OpenCode config files from a remote SSH host and extract model IDs.
  *
- * Probes the same config paths OpenCode uses on POSIX systems:
- *   ~/.opencode/opencode.json, ~/.opencode.json, ~/.config/opencode/opencode.json
+ * Probes the same config paths OpenCode uses on POSIX systems, each as
+ * opencode.json and opencode.jsonc:
+ *   ~/.opencode/opencode.json(c), ~/.opencode.json, ~/.config/opencode/opencode.json(c)
  *
  * Uses a single SSH command with a shell script that cats each file, avoiding
  * multiple round-trips. Returns unique model IDs in provider/model format.
@@ -44,11 +49,11 @@ export const SSH_MODEL_TIMEOUT_MS = 10000;
 async function discoverModelsFromRemoteConfigs(sshRemote: SshRemoteConfig): Promise<string[]> {
 	// Shell script that probes each config path and prints its content with delimiters.
 	// We use a delimiter so we can split multiple config files from a single stdout.
-	const configPaths = [
+	const configPaths = withOpenCodeJsoncVariants([
 		'~/.opencode/opencode.json',
 		'~/.opencode.json',
 		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
-	];
+	]);
 
 	// Build a script that cats each config file if it exists
 	const catScript = configPaths
