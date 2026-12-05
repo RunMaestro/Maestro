@@ -210,7 +210,7 @@ describe('aggregateRangeUsage', () => {
 		expect(agg.totalTokens).toBe(1000);
 	});
 
-	it('prices a Codex session with no known model at GPT-5 rates, not Sonnet', () => {
+	it("prices a Codex session with no known model at Codex's default model rates, not Sonnet", () => {
 		// The agent has no customModel (or was deleted): the resolver knows nothing.
 		const agg = aggregateRangeUsage(
 			{
@@ -224,8 +224,8 @@ describe('aggregateRangeUsage', () => {
 			() => undefined
 		);
 
-		// 100K uncached at $1.25/M + 900K cached at $0.125/M + 100K out at $10/M.
-		expect(agg.costUsd).toBeCloseTo(0.125 + 0.1125 + 1, 6);
+		// gpt-6.2-sol: 100K uncached at $2/M + 900K cached at $0.10/M + 100K out at $10/M.
+		expect(agg.costUsd).toBeCloseTo(0.2 + 0.09 + 1, 6);
 		expect(agg.costEstimated).toBe(true);
 	});
 
@@ -242,9 +242,9 @@ describe('aggregateRangeUsage', () => {
 			() => undefined
 		);
 
-		// Cache is beside input for Antigravity: $2 in + $0.20 cache + $12 out.
+		// gemini-4-hydrogen, cache beside input: $1.50 in + $0.075 cache + $7.50 out.
 		expect(agg.inputTokens).toBe(1_000_000);
-		expect(agg.costUsd).toBeCloseTo(14.2, 6);
+		expect(agg.costUsd).toBeCloseTo(9.075, 6);
 	});
 
 	it('lets a known model beat the provider default', () => {

@@ -13,8 +13,13 @@ import {
 	DEFAULT_MODEL_PRICING,
 	MODEL_PRICING,
 	resolveAgentPricing,
+	resolvePriceKey,
 	billableInputTokens,
+	buildPricing,
+	PRICE_OVERRIDES,
+	type ModelRates,
 } from '../../shared/modelPricing';
+import pricingSnapshot from '../../shared/modelPricing.generated.json';
 
 describe('resolveModelPricing', () => {
 	it('resolves exact current-gen models to their tier', () => {
@@ -51,11 +56,13 @@ describe('resolveModelPricing', () => {
 		expect(resolveModelPricing('Claude-Opus-4-8')).toBe(resolveModelPricing('claude-opus-4-8'));
 	});
 
-	it('falls back to the family tier for unknown versioned IDs', () => {
-		// A future opus version not in the table should still price at the opus tier.
-		expect(resolveModelPricing('claude-opus-4-9').INPUT_PER_MILLION).toBe(5);
-		expect(resolveModelPricing('claude-fable-6').INPUT_PER_MILLION).toBe(10);
-		expect(resolveModelPricing('claude-haiku-9-0').INPUT_PER_MILLION).toBe(1);
+	it('falls back to the newest model of the family for unknown versioned IDs', () => {
+		// A future version not in the table prices like the newest of its line.
+		expect(resolveModelPricing('claude-opus-6')).toBe(MODEL_PRICING['claude-opus-5-5']);
+		expect(resolveModelPricing('claude-fable-6')).toBe(MODEL_PRICING['claude-fable-5-2']);
+		expect(resolveModelPricing('claude-mythos-6')).toBe(MODEL_PRICING['claude-fable-5-2']);
+		expect(resolveModelPricing('claude-haiku-9-0')).toBe(MODEL_PRICING['claude-haiku-5-5']);
+		expect(resolveModelPricing('claude-sonnet-6')).toBe(MODEL_PRICING['claude-sonnet-5-5']);
 	});
 
 	it('falls back to the default tier for unknown, family-less, or empty input', () => {
@@ -141,17 +148,17 @@ describe('computeClaudeUsageCost', () => {
 		expect(result.cacheCreationTokens).toBe(400);
 	});
 
-	it('ignores malformed lines, non-usage lines, and synthetic-model usage falls back to default', () => {
+	it('ignores malformed lines, non-usage lines, and prices synthetic-model usage at zero', () => {
 		const content = [
 			'not valid json at all',
 			JSON.stringify({ type: 'user', message: { content: 'hello' } }),
-			assistantLine('<synthetic>', { input_tokens: 1_000_000 }), // unknown -> default $3
+			assistantLine('<synthetic>', { input_tokens: 1_000_000 }), // no model produced it -> free
 			'',
 		].join('\n');
 
 		const result = computeClaudeUsageCost(content);
 		expect(result.inputTokens).toBe(1_000_000);
-		expect(result.costUsd).toBeCloseTo(3, 10); // default Sonnet input rate
+		expect(result.costUsd).toBe(0);
 	});
 
 	it('prices usage with a missing model field at the default tier', () => {
@@ -304,14 +311,30 @@ describe('createClaudeUsageAccumulator', () => {
 });
 
 describe('OpenAI (Codex) pricing', () => {
-	it('resolves gpt slugs to the OpenAI tier instead of the Anthropic default', () => {
-		expect(resolveModelPricing('gpt-5-codex').INPUT_PER_MILLION).toBe(1.25);
-		expect(resolveModelPricing('gpt-5-codex').OUTPUT_PER_MILLION).toBe(10);
-		// Point releases Codex discovers at runtime inherit the family rate.
-		expect(resolveModelPricing('gpt-5.4').INPUT_PER_MILLION).toBe(1.25);
-		expect(resolveModelPricing('gpt-5.6-sol').OUTPUT_PER_MILLION).toBe(10);
-		expect(resolveModelPricing('gpt-5.4-mini').INPUT_PER_MILLION).toBe(0.25);
-		expect(resolveModelPricing('gpt-5-nano').INPUT_PER_MILLION).toBe(0.05);
+	it('resolves the slugs Codex ships to their own table entries', () => {
+		for (const slug of [
+			'gpt-5-codex',
+			'gpt-5.4',
+			'gpt-5.5',
+			'gpt-5.6-sol',
+			'gpt-6-astra',
+			'gpt-6.1-terra',
+			'gpt-6.2-sol',
+			'gpt-daybreak-blue-latest',
+		]) {
+			expect(resolvePriceKey(slug)).toBe(slug);
+		}
+	});
+
+	it('prices an unknown Codex slug like the newest model of its size class', () => {
+		expect(resolvePriceKey('gpt-6.3-sol')).toBe('gpt-6.2-sol');
+		expect(resolvePriceKey('gpt-6.3-terra')).toBe('gpt-6.1-terra');
+		expect(resolvePriceKey('gpt-6.3-luna')).toBe('gpt-6-luna');
+		expect(resolvePriceKey('gpt-6.3-astra')).toBe('gpt-6.2-astra');
+		expect(resolvePriceKey('gpt-6.3-mini')).toBe('gpt-5.4-mini');
+		expect(resolvePriceKey('gpt-6.3-nano')).toBe('gpt-5.4-nano');
+		expect(resolvePriceKey('gpt-reserve')).toBe('gpt-6.2-sol');
+		expect(resolvePriceKey('codex-auto-review')).toBe('gpt-6.2-sol');
 	});
 
 	it('never prices a gpt model at the Sonnet default', () => {
@@ -350,14 +373,226 @@ describe('OpenAI (Codex) pricing', () => {
 describe('MODEL_PRICING table', () => {
 	it('covers the current generation of models', () => {
 		for (const id of [
+			'claude-fable-5-2',
+			'claude-fable-5-1',
+			'claude-fable-5',
+			'claude-opus-5-5',
+			'claude-opus-5',
+			'claude-opus-4-8',
+			'claude-sonnet-5-5',
+			'claude-sonnet-5',
+			'claude-sonnet-4-6',
+			'claude-haiku-5-5',
+			'claude-haiku-4-5',
+			'gpt-6.2-sol',
+			'gemini-4-hydrogen',
+			'grok-4.5',
+		]) {
+			expect(MODEL_PRICING[id]).toBeDefined();
+		}
+	});
+
+	it('every family fallback and provider default names a real table entry', () => {
+		// The fallbacks name keys by string; a typo would silently price at the default.
+		for (const probe of [
+			'gpt-6.9-sol',
+			'gpt-6.9-terra',
+			'gpt-6.9-luna',
+			'gpt-6.9-astra',
+			'gpt-6.9-mini',
+			'gpt-6.9-nano',
+			'gemini-9',
+			'gemini-9-flash',
+			'gemini-9-flash-lite',
+			'grok-9',
+			'deepseek-v9',
+			'deepseek-v9-flash',
+			'claude-fable-9',
+			'claude-opus-9',
+			'claude-sonnet-9',
+			'claude-haiku-9',
+			'opus',
+			'sonnet',
+			'haiku',
+			'fable',
+		]) {
+			const key = resolvePriceKey(probe);
+			expect(key, probe).not.toBeNull();
+			expect(MODEL_PRICING[key!], probe).toBeDefined();
+		}
+		for (const agent of ['codex', 'antigravity', 'grok']) {
+			expect(resolveAgentPricing(undefined, agent), agent).not.toBe(DEFAULT_MODEL_PRICING);
+		}
+	});
+});
+
+describe('generated price snapshot', () => {
+	const models = (pricingSnapshot as unknown as { models: Record<string, ModelRates> }).models;
+
+	it('holds only finite, non-negative, sane prices', () => {
+		for (const [id, rates] of Object.entries(models)) {
+			for (const field of ['input', 'output', 'cacheRead', 'cacheWrite', 'cacheWrite1h'] as const) {
+				const value = rates[field];
+				if (value === undefined) continue;
+				expect(Number.isFinite(value), `${id}.${field}`).toBe(true);
+				expect(value, `${id}.${field}`).toBeGreaterThanOrEqual(0);
+				expect(value, `${id}.${field}`).toBeLessThanOrEqual(1000);
+			}
+			expect(['anthropic', 'openai', 'google', 'xai', 'deepseek'], id).toContain(rates.provider);
+		}
+	});
+
+	it('is what MODEL_PRICING is built from', () => {
+		for (const [id, rates] of Object.entries(models)) {
+			if (PRICE_OVERRIDES[id]) continue;
+			expect(MODEL_PRICING[id], id).toEqual(buildPricing(rates));
+		}
+	});
+});
+
+describe('PRICE_OVERRIDES', () => {
+	it('win over the snapshot', () => {
+		for (const [id, rates] of Object.entries(PRICE_OVERRIDES)) {
+			expect(MODEL_PRICING[id], id).toEqual(buildPricing(rates));
+		}
+	});
+
+	it('cover the retired Claude models old transcripts name', () => {
+		expect(resolveModelPricing('claude-opus-4-1').INPUT_PER_MILLION).toBe(15);
+		expect(resolveModelPricing('claude-opus-4-20250514')).toBe(MODEL_PRICING['claude-opus-4-0']);
+		expect(resolveModelPricing('claude-sonnet-4-20250514')).toBe(
+			MODEL_PRICING['claude-sonnet-4-0']
+		);
+		expect(resolveModelPricing('claude-3-5-haiku-20241022').INPUT_PER_MILLION).toBe(0.8);
+	});
+});
+
+describe('buildPricing (provider semantics)', () => {
+	it('derives missing Anthropic cache rates from input: read 0.1x, write 1.25x, 1-hour 2x', () => {
+		const p = buildPricing({ provider: 'anthropic', input: 10, output: 50 });
+		expect(p.CACHE_READ_PER_MILLION).toBe(1);
+		expect(p.CACHE_CREATION_PER_MILLION).toBe(12.5);
+		expect(p.CACHE_CREATION_1H_PER_MILLION).toBe(20);
+		expect(p.CACHE_READ_SUBSET_OF_INPUT).toBeUndefined();
+	});
+
+	it('keeps a published cache rate over the multiplier', () => {
+		// Opus 5.5 bills cache hits at 0.05x, not 0.1x.
+		const p = buildPricing({ provider: 'anthropic', input: 4, output: 20, cacheRead: 0.2 });
+		expect(p.CACHE_READ_PER_MILLION).toBe(0.2);
+	});
+
+	it('counts OpenAI and xAI cache reads inside input, with no 1-hour tier', () => {
+		for (const provider of ['openai', 'xai'] as const) {
+			const p = buildPricing({ provider, input: 2, output: 10 });
+			expect(p.CACHE_READ_SUBSET_OF_INPUT, provider).toBe(true);
+			expect(p.CACHE_CREATION_PER_MILLION, provider).toBe(0);
+			expect(p.CACHE_CREATION_1H_PER_MILLION, provider).toBeUndefined();
+		}
+	});
+
+	it('counts Gemini and DeepSeek cache reads beside input, with no write charge', () => {
+		for (const provider of ['google', 'deepseek'] as const) {
+			const p = buildPricing({ provider, input: 1.5, output: 7.5, cacheRead: 0.075 });
+			expect(p.CACHE_READ_SUBSET_OF_INPUT, provider).toBeUndefined();
+			expect(p.CACHE_CREATION_PER_MILLION, provider).toBe(0);
+		}
+	});
+});
+
+describe('model id mapping', () => {
+	it('maps Claude Code shorthands to the current generation', () => {
+		expect(resolvePriceKey('opus')).toBe('claude-opus-5-5');
+		expect(resolvePriceKey('opus[1m]')).toBe('claude-opus-5-5');
+		expect(resolvePriceKey('sonnet')).toBe('claude-sonnet-5-5');
+		expect(resolvePriceKey('haiku')).toBe('claude-haiku-5-5');
+		expect(resolvePriceKey('fable')).toBe('claude-fable-5-2');
+	});
+
+	it('strips vendor prefixes, Ollama tags and Vertex snapshots', () => {
+		expect(resolvePriceKey('anthropic/claude-opus-5')).toBe('claude-opus-5');
+		expect(resolvePriceKey('claude-opus-4-5@20251101')).toBe('claude-opus-4-5');
+		expect(resolvePriceKey('ollama/deepseek-v4.1-flash:cloud')).toBe('deepseek-flash');
+		expect(resolvePriceKey('deepseek-v4.1-flash')).toBe('deepseek-flash');
+	});
+
+	it("reads Copilot's dotted Claude versions as the API's dashed ones", () => {
+		expect(resolvePriceKey('claude-sonnet-4.5')).toBe('claude-sonnet-4-5');
+		expect(resolvePriceKey('claude-haiku-5.5')).toBe('claude-haiku-5-5');
+	});
+
+	it('prices local models at zero', () => {
+		for (const id of [
+			'qwen3:latest',
+			'ollama/gpt-oss:latest',
+			'qwen3-1.7b-instruct-q4km',
+			'llama-3-8b-q4_k_m',
+			'<synthetic>',
+		]) {
+			expect(calculateModelCost({ inputTokens: 1_000_000, outputTokens: 1_000_000 }, id), id).toBe(
+				0
+			);
+		}
+	});
+
+	it('prices an Ollama Cloud model, which is not local', () => {
+		expect(
+			calculateModelCost({ inputTokens: 1_000_000, outputTokens: 0 }, 'deepseek-v4.1-flash:cloud')
+		).toBeGreaterThan(0);
+	});
+
+	it('never prices a model seen in real stats or transcripts at the Sonnet default', () => {
+		// Every model id found in the local stats DB, Claude / Codex / Antigravity
+		// transcripts and agent configs on 2026-12-05, plus the Grok CLI's options.
+		for (const id of [
+			'claude-opus-5-5',
+			'claude-opus-5-5[1m]',
+			'claude-opus-5',
+			'claude-opus-5[1m]',
+			'claude-sonnet-5-5',
+			'claude-sonnet-5',
+			'claude-haiku-5-5',
+			'claude-fable-5-2',
+			'claude-fable-5-1',
 			'claude-fable-5',
 			'claude-opus-4-8',
 			'claude-opus-4-7',
-			'claude-opus-4-6',
-			'claude-sonnet-4-6',
-			'claude-haiku-4-5',
+			'claude-opus-4-5-20251101',
+			'claude-haiku-4-5-20251001',
+			'claude-sonnet-4-5-20250929',
+			'deepseek-v4.1-flash',
+			'deepseek-v4.1-flash:cloud',
+			'gpt-daybreak-blue-latest',
+			'gpt-6.2-sol',
+			'gpt-6.2-astra',
+			'gpt-6.1-terra',
+			'gpt-6.1-sol',
+			'gpt-6-astra',
+			'gpt-6-sol',
+			'gpt-6-luna',
+			'gpt-5.6-sol',
+			'gpt-5.6-terra',
+			'gpt-5.6-luna',
+			'gpt-5.5',
+			'gpt-5.4',
+			'gpt-reserve',
+			'codex-auto-review',
+			'gemini-4-hydrogen-low',
+			'gemini-4-hydrogen-high',
+			'gemini-4-carbon',
+			'gemini-4-neon',
+			'gemini-3.8-flash-low',
+			'grok-4.5',
+			'grok-composer-2.5-fast',
+			'opus',
+			'opus[1m]',
+			'sonnet',
+			'haiku',
+			'fable',
+			'anthropic/claude-opus-5',
+			'anthropic/claude-opus-4-5',
 		]) {
-			expect(MODEL_PRICING[id]).toBeDefined();
+			expect(resolveModelPricing(id), id).not.toBe(DEFAULT_MODEL_PRICING);
 		}
 	});
 });
@@ -421,16 +656,23 @@ describe('1-hour cache writes', () => {
 });
 
 describe('Gemini pricing', () => {
-	it('resolves gemini slugs by size class instead of the Sonnet default', () => {
-		expect(resolveModelPricing('gemini-4-hydrogen-low').INPUT_PER_MILLION).toBe(2);
-		expect(resolveModelPricing('gemini-3.8-flash').INPUT_PER_MILLION).toBe(0.75);
+	it("strips Antigravity's effort suffix to find the model", () => {
+		expect(resolvePriceKey('gemini-4-hydrogen-low')).toBe('gemini-4-hydrogen');
+		expect(resolvePriceKey('gemini-4-hydrogen-xhigh')).toBe('gemini-4-hydrogen');
+		expect(resolvePriceKey('gemini-3.8-flash-low')).toBe('gemini-3.8-flash');
+	});
+
+	it('prices an unknown gemini slug by size class instead of the Sonnet default', () => {
+		expect(resolvePriceKey('gemini-4-boron')).toBe('gemini-4-hydrogen');
+		expect(resolvePriceKey('gemini-3.9-flash')).toBe('gemini-3.8-flash');
+		expect(resolvePriceKey('gemini-3.9-flash-lite')).toBe('gemini-3.5-flash-lite');
 	});
 
 	it('reports cache reads beside input and charges nothing to write them', () => {
-		const pro = resolveModelPricing('gemini-4-hydrogen');
-		expect(pro.CACHE_READ_SUBSET_OF_INPUT).toBeFalsy();
-		expect(pro.CACHE_CREATION_PER_MILLION).toBe(0);
-		expect(pro.CACHE_READ_PER_MILLION).toBeCloseTo(0.2, 10);
+		const hydrogen = resolveModelPricing('gemini-4-hydrogen');
+		expect(hydrogen.CACHE_READ_SUBSET_OF_INPUT).toBeFalsy();
+		expect(hydrogen.CACHE_CREATION_PER_MILLION).toBe(0);
+		expect(hydrogen.CACHE_CREATION_1H_PER_MILLION).toBeUndefined();
 	});
 });
 
@@ -441,12 +683,13 @@ describe('resolveAgentPricing', () => {
 		);
 	});
 
-	it('falls back to the provider default when the model is unknown', () => {
-		expect(resolveAgentPricing(undefined, 'codex')).toBe(resolveModelPricing('gpt-5'));
-		expect(resolveAgentPricing('some-new-model', 'codex')).toBe(resolveModelPricing('gpt-5'));
-		expect(resolveAgentPricing(undefined, 'antigravity')).toBe(
-			resolveModelPricing('gemini-4-hydrogen')
-		);
+	it("falls back to the provider's default model when the model is unknown", () => {
+		expect(resolveAgentPricing(undefined, 'codex')).toBe(MODEL_PRICING['gpt-6.2-sol']);
+		expect(resolveAgentPricing('some-new-model', 'codex')).toBe(MODEL_PRICING['gpt-6.2-sol']);
+		expect(resolveAgentPricing(undefined, 'antigravity')).toBe(MODEL_PRICING['gemini-4-hydrogen']);
+		// `auto` is an Antigravity setting, not a model id.
+		expect(resolveAgentPricing('auto', 'antigravity')).toBe(MODEL_PRICING['gemini-4-hydrogen']);
+		expect(resolveAgentPricing(undefined, 'grok')).toBe(MODEL_PRICING['grok-4.5']);
 	});
 
 	it('takes the default tier for a provider with no default of its own', () => {
