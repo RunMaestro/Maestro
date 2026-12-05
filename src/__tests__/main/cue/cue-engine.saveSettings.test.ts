@@ -129,6 +129,44 @@ function startEngineWithSessions(
 }
 
 describe('CueEngine.saveSettings', () => {
+	it("leaves a cue.yaml that holds only another install's subscriptions untouched", () => {
+		// The file's settings belong to the machine that runs those
+		// subscriptions; rewriting it here would change its bytes and its limits.
+		const engine = startEngineWithSessions([
+			{ id: 's1', projectRoot: '/foreign', config: createMockConfig() },
+			{ id: 's2', projectRoot: '/mixed', config: createMockConfig() },
+		]);
+		const foreignSub = {
+			name: 'theirs',
+			event: 'time.heartbeat',
+			agent_id: 'agent-on-another-mac',
+		};
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yaml.dump({
+				settings: { max_concurrent: 2 },
+				subscriptions:
+					root === '/foreign'
+						? [foreignSub]
+						: [foreignSub, { name: 'ours', event: 'time.heartbeat', agent_id: 's2' }],
+			}),
+		}));
+
+		const result = engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 4,
+			queue_size: 10,
+		});
+
+		expect(result.writtenRoots).toEqual(['/mixed']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		const written = yaml.load(mockWriteCueConfigFile.mock.calls[0][1]) as {
+			subscriptions: unknown[];
+		};
+		expect(written.subscriptions).toContainEqual(foreignSub);
+	});
+
 	it('writes the settings block to every unique config root', () => {
 		const cfg1 = createMockConfig();
 		const cfg2 = createMockConfig();

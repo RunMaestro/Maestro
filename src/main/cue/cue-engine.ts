@@ -94,6 +94,7 @@ import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { holdCueWebhookListener } from './cue-webhook-server';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
+import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
 import * as yaml from 'js-yaml';
 import { cueDebugLog } from '../../shared/cueDebug';
 import { captureException } from '../utils/sentry';
@@ -1677,12 +1678,19 @@ export class CueEngine {
 			if (root) roots.add(root);
 		}
 
+		// A file holding only another install's subscriptions is not this
+		// install's to reformat: its settings belong to the machine that runs
+		// those subscriptions, and the file must stay byte-for-byte.
+		const knownAgentIds = new Set(sessions.map((s) => s.id));
 		const writtenRoots: string[] = [];
 		for (const root of roots) {
 			try {
 				const file = readCueConfigFile(root);
 				if (!file) continue;
 				const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
+				const subs = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
+				const { local, foreign } = partitionForeignSubscriptions(subs, knownAgentIds);
+				if (foreign.length > 0 && local.length === 0) continue;
 				const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
 				const mergedSettings: Record<string, unknown> = {
 					...existingSettings,

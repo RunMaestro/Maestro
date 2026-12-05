@@ -27,6 +27,11 @@ import {
 	writeCueConfigFile,
 	writeCuePromptFile,
 } from '../../cue/config/cue-config-repository';
+import {
+	mergeForeignSubscriptions,
+	planForeignAwareDelete,
+} from '../../cue/config/cue-foreign-preservation';
+import { collectPromptFileRefs } from '../../../shared/cue/foreign-subscriptions';
 import { setCueActive } from '../../cue/cue-active-state';
 import {
 	cancelScheduledTask,
@@ -94,6 +99,25 @@ function filesystemRoot(options: { projectRoot: string; sessionId?: string }): s
 		options.sessionId
 	);
 }
+/**
+ * Ids of every agent on THIS install. A cue.yaml subscription whose owner is
+ * not in this set belongs to another machine and must survive every write
+ * (see `src/shared/cue/foreign-subscriptions.ts`).
+ */
+function readKnownAgentIds(): Set<string> {
+	const stored = getSessionsStore().get('sessions', []);
+	return new Set(stored.map((session) => session.id).filter(Boolean));
+}
+
+/** Read a root's cue.yaml text, or `null` when it is missing or unreadable. */
+function readExistingCueYaml(projectRoot: string): string | null {
+	try {
+		return readCueConfigFile(projectRoot)?.raw ?? null;
+	} catch {
+		return null;
+	}
+}
+
 /**
  * Dependencies required for Cue handler registration
  */
@@ -411,6 +435,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 
 	// Write YAML content to .maestro/cue.yaml (canonical path, creates .maestro/ if needed)
 	// Optionally writes external prompt files alongside the YAML.
+	//
+	// `preserveForeign` (default true) carries every subscription the existing
+	// file holds for an agent on ANOTHER install into the written file, so the
+	// pipeline editor's full-overwrite save never drops them or prunes their
+	// prompt files. Only the raw Edit YAML editor passes false: it shows the
+	// whole file and writes exactly what the user typed. The result's `content`
+	// is the text now on disk, for the caller's read-back check.
 	ipcMain.handle(
 		'cue:writeYaml',
 		withIpcErrorLogging(
@@ -420,7 +451,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				sessionId?: string;
 				content: string;
 				promptFiles?: Record<string, string>;
-			}): Promise<{ changed: boolean }> => {
+				preserveForeign?: boolean;
+			}): Promise<{ changed: boolean; content: string }> => {
 				requireCue();
 				const projectRoot = filesystemRoot(options);
 				cueDebugLog('main:writeYaml:received', {
@@ -436,15 +468,14 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// and report `changed: false` so the renderer skips the engine
 				// refresh that would otherwise re-arm triggers and re-execute the
 				// pipeline.
-				let existingYaml: string | null = null;
-				try {
-					existingYaml = readCueConfigFile(projectRoot)?.raw ?? null;
-				} catch {
-					// Existing file unreadable for some reason → assume changed so the
-					// write proceeds and the engine refreshes (conservative default).
-					existingYaml = null;
-				}
-				const yamlChanged = existingYaml !== options.content;
+				// An unreadable existing file reads as null → assume changed so the
+				// write proceeds and the engine refreshes (conservative default).
+				const existingYaml = readExistingCueYaml(projectRoot);
+				const content =
+					options.preserveForeign === false
+						? options.content
+						: mergeForeignSubscriptions(existingYaml, options.content, readKnownAgentIds()).content;
+				const yamlChanged = existingYaml !== content;
 				let promptsChanged = false;
 				const keepPaths = new Set<string>();
 				if (options.promptFiles) {
@@ -521,34 +552,17 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					| null
 					| undefined;
 				try {
-					parsed = yaml.load(options.content) as
+					parsed = yaml.load(content) as
 						| { subscriptions?: Array<Record<string, unknown>>; settings?: Record<string, unknown> }
 						| null
 						| undefined;
+					// Every prompt the written YAML references survives the prune,
+					// including each positional `fan_out_prompt_files` entry and
+					// every file a preserved foreign subscription points at.
 					const subs = parsed?.subscriptions;
 					if (Array.isArray(subs)) {
-						for (const sub of subs) {
-							if (!sub || typeof sub !== 'object') continue;
-							const rec = sub as Record<string, unknown>;
-							const pf = rec.prompt_file;
-							const opf = rec.output_prompt_file;
-							if (typeof pf === 'string' && pf.length > 0 && !path.isAbsolute(pf)) {
-								keepPaths.add(pf);
-							}
-							if (typeof opf === 'string' && opf.length > 0 && !path.isAbsolute(opf)) {
-								keepPaths.add(opf);
-							}
-							// `fan_out_prompt_files` is a positional array of per-agent
-							// prompt files. Each entry must survive the prune or the
-							// next save would re-create it unnecessarily.
-							const fopf = rec.fan_out_prompt_files;
-							if (Array.isArray(fopf)) {
-								for (const entry of fopf) {
-									if (typeof entry === 'string' && entry.length > 0 && !path.isAbsolute(entry)) {
-										keepPaths.add(entry);
-									}
-								}
-							}
+						for (const ref of collectPromptFileRefs(subs)) {
+							if (!path.isAbsolute(ref)) keepPaths.add(ref);
 						}
 					}
 				} catch (parseErr) {
@@ -563,7 +577,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// identical bytes still bumps mtime and wakes the config watcher,
 				// which refreshes the session and re-arms its triggers.
 				if (yamlChanged) {
-					writeCueConfigFile(projectRoot, options.content);
+					writeCueConfigFile(projectRoot, content);
 				}
 
 				try {
@@ -614,7 +628,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// `changed` drives whether the renderer refreshes the affected
 				// session(s). Deleting an orphaned prompt is itself a content change
 				// (a downstream agent's prompt_file vanished), so a prune counts.
-				return { changed: yamlChanged || promptsChanged || prunedCount > 0 };
+				return { changed: yamlChanged || promptsChanged || prunedCount > 0, content };
 			}
 		)
 	);
@@ -625,13 +639,32 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	// directory if it ends up empty. Without this, "Remove Cue configuration"
 	// left orphaned prompt files behind and the `.maestro` footprint never
 	// shrank.
+	//
+	// A file that holds subscriptions for an agent on ANOTHER install is never
+	// deleted: only this install's subscriptions are removed (the file is left
+	// byte-for-byte when it has none), and only prompts no foreign
+	// subscription references are pruned. `preservedForeign` counts the
+	// subscriptions kept, so the caller can tell "kept on purpose" from "the
+	// delete silently failed".
 	ipcMain.handle(
 		'cue:deleteYaml',
 		withIpcErrorLogging(
 			handlerOpts('deleteYaml'),
-			async (options: { projectRoot: string; sessionId?: string }): Promise<boolean> => {
+			async (options: {
+				projectRoot: string;
+				sessionId?: string;
+			}): Promise<{ deleted: boolean; preservedForeign: number }> => {
 				requireCue();
 				const projectRoot = filesystemRoot(options);
+				const plan = planForeignAwareDelete(readExistingCueYaml(projectRoot), readKnownAgentIds());
+				if (plan.action === 'keep') {
+					return { deleted: false, preservedForeign: plan.foreignCount };
+				}
+				if (plan.action === 'rewrite') {
+					writeCueConfigFile(projectRoot, plan.content);
+					pruneOrphanedPromptFiles(projectRoot, plan.keepPromptFiles);
+					return { deleted: false, preservedForeign: plan.foreignCount };
+				}
 				const deleted = deleteCueConfigFile(projectRoot);
 				// Run prompt cleanup regardless of whether the yaml file was
 				// present - if the user deleted cue.yaml by hand and then
@@ -640,7 +673,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				removeEmptyPromptsDir(projectRoot);
 				// Collapse .maestro/ itself if nothing else lives there.
 				removeEmptyMaestroDir(projectRoot);
-				return deleted;
+				return { deleted, preservedForeign: 0 };
 			}
 		)
 	);
