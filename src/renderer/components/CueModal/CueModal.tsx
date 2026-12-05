@@ -236,7 +236,14 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 				`Remove Cue configuration for "${session.sessionName}"?\n\nThis will delete the cue.yaml file from this project. This cannot be undone.`,
 				async () => {
 					try {
-						await cueService.deleteYaml(session.projectRoot);
+						const { preservedForeign } = await cueService.deleteYaml(session.projectRoot);
+						if (preservedForeign > 0) {
+							notifyToast({
+								title: "Kept another computer's pipelines",
+								message: `cue.yaml stays: ${preservedForeign} subscription${preservedForeign === 1 ? '' : 's'} in it belong to an agent on another computer. Only this computer's subscriptions were removed.`,
+								type: 'info',
+							});
+						}
 					} catch (err) {
 						captureException(err, {
 							extra: { context: 'handleRemoveCue', projectRoot: session.projectRoot },

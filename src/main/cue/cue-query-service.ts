@@ -1,5 +1,6 @@
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
+import { isForeignSubscription } from '../../shared/cue/foreign-subscriptions';
 import {
 	DEFAULT_CUE_SETTINGS,
 	type CueConfig,
@@ -116,6 +117,18 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 			const result: CueGraphSession[] = [];
 			const allSessions = deps.getAllSessions();
 			const reportedSessionIds = new Set<string>();
+			// A subscription owned by an agent on another install is never part
+			// of this install's graph, even when its fan_out names a local agent:
+			// the pipeline editor builds editable pipelines from this data, and
+			// a foreign subscription must never be edited or re-owned here.
+			const knownAgentIds = new Set(allSessions.map((s) => s.id));
+			const isLocalParticipant = (
+				sub: CueConfig['subscriptions'][number],
+				sessionId: string,
+				sessionName: string
+			) =>
+				!isForeignSubscription(sub, knownAgentIds) &&
+				isSubscriptionParticipant(sub, sessionId, sessionName);
 
 			for (const [sessionId, state] of deps.getSessionStates()) {
 				const session = allSessions.find((candidate) => candidate.id === sessionId);
@@ -133,7 +146,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 					// participating agent with Status=Active and a Run Now button -
 					// otherwise a 1-trigger → N-agents pipeline shows only the owner.
 					subscriptions: state.config.subscriptions.filter((sub) =>
-						isSubscriptionParticipant(sub, sessionId, session.name)
+						isLocalParticipant(sub, sessionId, session.name)
 					),
 				});
 			}
@@ -148,7 +161,7 @@ export function createCueQueryService(deps: CueQueryServiceDeps): CueQueryServic
 					sessionName: session.name,
 					toolType: session.toolType,
 					subscriptions: config.subscriptions.filter((sub) =>
-						isSubscriptionParticipant(sub, session.id, session.name)
+						isLocalParticipant(sub, session.id, session.name)
 					),
 				});
 			}
