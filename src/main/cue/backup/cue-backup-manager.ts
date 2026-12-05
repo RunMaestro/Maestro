@@ -47,10 +47,19 @@ export const CUE_BACKUP_MAX_ENTRY_SIZE = 2 * 1024 * 1024;
 /**
  * Bounded per-entry recovery ceiling for pre-upgrade backup snapshots that
  * predate the 2 MiB creation cap (manifests without a `maxEntrySize` marker).
- * Entry count, aggregate size, and compression ratio caps still apply strictly.
+ * Entry count and aggregate size caps still apply strictly.
  */
 export const CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE = 16 * 1024 * 1024;
 export const CUE_BACKUP_MAX_COMPRESSION_RATIO = 100;
+/**
+ * Bounded compression-ratio recovery ceiling for pre-upgrade backup snapshots
+ * (manifests without a `maxEntrySize` marker). Legitimate multi-megabyte
+ * repetitive Markdown prompts deflated at zlib level 6/9 routinely exceed
+ * 100:1 (typically 250:1-600:1), while keeping recovery strictly bounded below
+ * DEFLATE's ~1032:1 degenerate all-zero zip-bomb ceiling alongside
+ * `CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE` and `CUE_BACKUP_MAX_ORIGINAL_SIZE`.
+ */
+export const CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO = 1000;
 
 type StoredCueBackupManifest = CueBackupManifest & {
 	maxEntrySize?: number;
@@ -376,6 +385,10 @@ function readManifestFromZip(zip: ZipArchive): StoredCueBackupManifest | null {
 	}
 }
 
+function isLegacyUnstampedManifest(manifest: StoredCueBackupManifest | null): boolean {
+	return manifest !== null && manifest.maxEntrySize === undefined;
+}
+
 function resolveEffectiveMaxEntrySize(manifest: StoredCueBackupManifest | null): number {
 	if (!manifest) return CUE_BACKUP_MAX_ENTRY_SIZE;
 	if (manifest.maxEntrySize === undefined) {
@@ -391,6 +404,12 @@ function resolveEffectiveMaxEntrySize(manifest: StoredCueBackupManifest | null):
 	return CUE_BACKUP_MAX_ENTRY_SIZE;
 }
 
+function resolveEffectiveMaxCompressionRatio(manifest: StoredCueBackupManifest | null): number {
+	return isLegacyUnstampedManifest(manifest)
+		? CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO
+		: CUE_BACKUP_MAX_COMPRESSION_RATIO;
+}
+
 function readCueBackupZip(
 	safePath: string,
 	names?: readonly string[]
@@ -398,9 +417,11 @@ function readCueBackupZip(
 	const manifestZip = readZipArchive(safePath, MANIFEST_ONLY);
 	const manifest = readManifestFromZip(manifestZip);
 	const maxEntrySize = resolveEffectiveMaxEntrySize(manifest);
+	const maxCompressionRatio = resolveEffectiveMaxCompressionRatio(manifest);
 	const zip = readZipArchive(safePath, {
 		...CUE_BACKUP_FULL_READ,
 		maxEntrySize,
+		maxCompressionRatio,
 		...(names ? { names } : {}),
 	});
 	return { zip, manifest };

@@ -22,6 +22,8 @@ import {
 	buildExpandedPath,
 	buildExpandedEnv,
 	encodeClaudeProjectPath,
+	realpathThroughAncestor,
+	realpathThroughAncestorStrict,
 } from '../../shared/pathUtils';
 
 // Mock os.homedir for consistent test behavior
@@ -438,5 +440,90 @@ describe('encodeClaudeProjectPath', () => {
 
 	it('should handle an empty path', () => {
 		expect(encodeClaudeProjectPath('')).toBe('');
+	});
+});
+
+describe('realpathThroughAncestor and realpathThroughAncestorStrict', () => {
+	let tempRoot: string;
+
+	beforeEach(() => {
+		const realTempParent = fs.realpathSync(process.env.TEMP ?? process.env.TMP ?? process.cwd());
+		tempRoot = fs.mkdtempSync(path.join(realTempParent, 'maestro-realpath-'));
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		fs.rmSync(tempRoot, { recursive: true, force: true });
+	});
+
+	it('resolves missing descendants through a symlinked ancestor in both permissive and strict modes', () => {
+		const realDir = path.join(tempRoot, 'real-dir');
+		const linkDir = path.join(tempRoot, 'link-dir');
+		fs.mkdirSync(realDir, { recursive: true });
+		const linkType = process.platform === 'win32' ? 'junction' : 'dir';
+		fs.symlinkSync(realDir, linkDir, linkType);
+
+		const target = path.join(linkDir, 'missing-sub', 'note.md');
+		const expected = path.join(fs.realpathSync.native(realDir), 'missing-sub', 'note.md');
+
+		expect(realpathThroughAncestor(target)).toBe(expected);
+		expect(realpathThroughAncestorStrict(target)).toBe(expected);
+	});
+
+	it('walks upward past ENOTDIR when a non-directory file appears as a parent segment', () => {
+		const realFile = path.join(tempRoot, 'existing.txt');
+		fs.writeFileSync(realFile, 'content', 'utf-8');
+		const expected = path.join(fs.realpathSync.native(realFile), 'nested', 'leaf.md');
+		const target = path.join(realFile, 'nested', 'leaf.md');
+
+		expect(realpathThroughAncestor(target)).toBe(expected);
+		expect(realpathThroughAncestorStrict(target)).toBe(expected);
+	});
+
+	it('fails closed (returns null) in strict mode on EACCES/ELOOP while permissive mode falls back', () => {
+		const realDir = fs.realpathSync.native(tempRoot);
+		const restrictedDir = path.join(realDir, 'restricted');
+		const nestedMissing = path.join(restrictedDir, 'missing', 'note.md');
+
+		const nativeSpy = vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => {
+			const candidate = String(p);
+			if (candidate === nestedMissing || candidate === path.join(restrictedDir, 'missing')) {
+				const err = new Error('not found') as NodeJS.ErrnoException;
+				err.code = 'ENOENT';
+				throw err;
+			}
+			if (candidate === restrictedDir) {
+				const err = new Error('permission denied') as NodeJS.ErrnoException;
+				err.code = 'EACCES';
+				throw err;
+			}
+			return realDir;
+		});
+
+		expect(realpathThroughAncestorStrict(nestedMissing)).toBeNull();
+		// Permissive variant continues climbing to the accessible ancestor.
+		expect(realpathThroughAncestor(nestedMissing)).toBe(
+			path.join(realDir, 'restricted', 'missing', 'note.md')
+		);
+
+		nativeSpy.mockImplementation(() => {
+			const err = new Error('too many symbolic links') as NodeJS.ErrnoException;
+			err.code = 'ELOOP';
+			throw err;
+		});
+		expect(realpathThroughAncestorStrict(nestedMissing)).toBeNull();
+		expect(realpathThroughAncestor(nestedMissing)).toBe(nestedMissing);
+	});
+
+	it('returns null in strict mode when reaching the filesystem root without resolving', () => {
+		vi.spyOn(fs.realpathSync, 'native').mockImplementation(() => {
+			const err = new Error('not found') as NodeJS.ErrnoException;
+			err.code = 'ENOENT';
+			throw err;
+		});
+
+		const candidate = path.join(tempRoot, 'a', 'b');
+		expect(realpathThroughAncestorStrict(candidate)).toBeNull();
+		expect(realpathThroughAncestor(candidate)).toBe(candidate);
 	});
 });

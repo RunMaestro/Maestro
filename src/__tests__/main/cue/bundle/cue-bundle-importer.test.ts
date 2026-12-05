@@ -12,6 +12,34 @@ import * as path from 'path';
 import { spawnSync } from 'child_process';
 import * as yaml from 'js-yaml';
 
+const fsOverrides = vi.hoisted(() => ({
+	lstatSync: null as
+		| ((
+				actual: typeof import('fs').lstatSync,
+				...args: Parameters<typeof import('fs').lstatSync>
+		  ) => ReturnType<typeof import('fs').lstatSync>)
+		| null,
+	readFileSync: null as
+		| ((
+				actual: typeof import('fs').readFileSync,
+				...args: Parameters<typeof import('fs').readFileSync>
+		  ) => ReturnType<typeof import('fs').readFileSync>)
+		| null,
+}));
+
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const lstatSync = ((...args: Parameters<typeof actual.lstatSync>) =>
+		fsOverrides.lstatSync
+			? fsOverrides.lstatSync(actual.lstatSync, ...args)
+			: actual.lstatSync(...args)) as typeof actual.lstatSync;
+	const readFileSync = ((...args: Parameters<typeof actual.readFileSync>) =>
+		fsOverrides.readFileSync
+			? fsOverrides.readFileSync(actual.readFileSync, ...args)
+			: actual.readFileSync(...args)) as typeof actual.readFileSync;
+	return { ...actual, lstatSync, readFileSync, default: { ...actual, lstatSync, readFileSync } };
+});
+
 vi.mock('../../../../main/stores/sessions-store-file', async (importOriginal) => {
 	const actual =
 		await importOriginal<typeof import('../../../../main/stores/sessions-store-file')>();
@@ -53,6 +81,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	fsOverrides.lstatSync = null;
+	fsOverrides.readFileSync = null;
 	if (originalUserData === undefined) delete process.env.MAESTRO_USER_DATA;
 	else process.env.MAESTRO_USER_DATA = originalUserData;
 	fs.rmSync(tmp, { recursive: true, force: true });
@@ -1446,6 +1476,114 @@ describe('importCueBundle against a fixture bundle', () => {
 			);
 			expect(allowed.applied).toBe(true);
 			expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho replaced\n');
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'imports a non-executable skill script cleanly when the target file is absent (ENOENT)',
+		async () => {
+			const targetScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			expect(fs.existsSync(targetScript)).toBe(false);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho fresh\n'
+					);
+				},
+			};
+
+			const result = await importCueBundle(options(skillPatch));
+			expect(result.applied).toBe(true);
+			expect(result.plan.executables).toEqual([]);
+			expect(fs.readFileSync(targetScript, 'utf-8')).toBe('#!/bin/sh\necho fresh\n');
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		're-throws unexpected lstatSync errors (e.g. EIO) during existing-executable inspection instead of bypassing consent',
+		async () => {
+			const existingScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			write(existingScript, '#!/bin/sh\necho old\n');
+			fs.chmodSync(existingScript, 0o755);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho replaced\n'
+					);
+				},
+			};
+
+			let targetLstatCalls = 0;
+			fsOverrides.lstatSync = (actual, ...args) => {
+				if (String(args[0]) === existingScript) {
+					targetLstatCalls += 1;
+					// Call 1 is containedTarget -> assertNoSymlinkOnPath; call 2 is the executable-target check.
+					// Failing only call 2 simulates a transient EIO where planFile would otherwise succeed.
+					if (targetLstatCalls === 2) {
+						const err = new Error('simulated transient I/O error') as NodeJS.ErrnoException;
+						err.code = 'EIO';
+						throw err;
+					}
+				}
+				return actual(...args);
+			};
+
+			try {
+				await expect(importCueBundle(options(skillPatch, { force: true }))).rejects.toMatchObject({
+					code: 'EIO',
+				});
+				expect(targetLstatCalls).toBe(2);
+				expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho old\n');
+			} finally {
+				fsOverrides.lstatSync = null;
+			}
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		're-throws unexpected fileBefore read errors (e.g. EIO) during existing-executable inspection instead of bypassing consent',
+		async () => {
+			const existingScript = path.join(projRoot, '.claude/skills/deploy/scripts/run.sh');
+			write(existingScript, '#!/bin/sh\necho old\n');
+			fs.chmodSync(existingScript, 0o755);
+
+			const skillPatch = {
+				files: (files: Map<string, string>) => {
+					files.set(
+						'workspaces/proj/.claude/skills/deploy/scripts/run.sh',
+						'#!/bin/sh\necho replaced\n'
+					);
+				},
+			};
+
+			let targetReadCalls = 0;
+			fsOverrides.readFileSync = (actual, ...args) => {
+				if (String(args[0]) === existingScript) {
+					targetReadCalls += 1;
+					// Call 1 is fileBefore() inside the executable-target check; failing only call 1
+					// simulates a transient EIO where planFile's read would otherwise succeed.
+					if (targetReadCalls === 1) {
+						const err = new Error('simulated transient read I/O error') as NodeJS.ErrnoException;
+						err.code = 'EIO';
+						throw err;
+					}
+				}
+				return actual(...args);
+			};
+
+			try {
+				await expect(importCueBundle(options(skillPatch, { force: true }))).rejects.toMatchObject({
+					code: 'EIO',
+				});
+				expect(targetReadCalls).toBe(1);
+				expect(fs.readFileSync(existingScript, 'utf-8')).toBe('#!/bin/sh\necho old\n');
+			} finally {
+				fsOverrides.readFileSync = null;
+			}
 		}
 	);
 });

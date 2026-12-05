@@ -12,6 +12,7 @@ import type {
 import { recordTriggerFired } from './cue-telemetry';
 import { findFanOutTarget } from '../../shared/cue/fan-out-target';
 import { cueTurnSettingsOf, type CueTurnSettings } from '../../shared/cue/turn-settings';
+import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 
 export type { CueDispatchPolicyContext };
@@ -127,6 +128,8 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			const ownerSession = allSessions.find((s) => s.id === ownerSessionId);
 			const ownerSettings = deps.getSessionSettings?.(ownerSessionId);
 			const effectiveMaxRunsPerHour = sub.max_runs_per_hour ?? ownerSettings?.max_runs_per_hour;
+			const hasExplicitSourceOutputMaxChars =
+				sub.max_output_chars !== undefined || sub.source_output_max_chars !== undefined;
 			const baseDispatchPolicy: CueDispatchPolicyContext = {
 				sourceSessionId: ownerSessionId,
 				...(ownerSession?.projectRoot ? { sourceProjectRoot: ownerSession.projectRoot } : {}),
@@ -137,11 +140,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 				...(effectiveMaxRunsPerHour !== undefined
 					? { maxRunsPerHour: effectiveMaxRunsPerHour }
 					: {}),
-				...(sub.source_output_max_chars !== undefined
-					? { sourceOutputMaxChars: sub.source_output_max_chars }
-					: sub.max_output_chars !== undefined
-						? { sourceOutputMaxChars: sub.max_output_chars }
-						: {}),
+				...(hasExplicitSourceOutputMaxChars
+					? { sourceOutputMaxChars: resolveSourceOutputMaxChars(sub) }
+					: {}),
 				...(sub.cli_send_timeout_ms !== undefined
 					? { cliSendTimeoutMs: sub.cli_send_timeout_ms }
 					: {}),

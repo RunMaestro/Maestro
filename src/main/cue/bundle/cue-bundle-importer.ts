@@ -1453,8 +1453,8 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 						const existingBytes = fileBefore(target);
 						targetIsExistingExecutable = existingBytes !== null && !existingBytes.equals(bytes);
 					}
-				} catch {
-					// Target does not exist or cannot be stated yet; handled by planFile.
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') throw error;
 				}
 			}
 			if (executable || targetIsExistingExecutable) {

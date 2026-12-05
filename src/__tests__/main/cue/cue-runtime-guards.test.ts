@@ -905,3 +905,217 @@ describe('CB-03-02: Fan-in filter, lineage, \\u0000 keys, filter prototype safet
 		expect(GITHUB_CLI_MAX_BUFFER_BYTES).toBeGreaterThanOrEqual(16 * 1024 * 1024);
 	});
 });
+
+describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily budget bumps', () => {
+	const BASE_NOW = 1_700_000_000_000;
+	const MIN = 60_000;
+
+	it.each(['long-then-short', 'short-then-long'] as const)(
+		'tracks hourly rate limit bump expiries independently (%s)',
+		(order) => {
+			const guards = new CueRuntimeGuards();
+			const subKey = 's1\u0000hourly-sub';
+			const baseLimit = 2;
+
+			if (order === 'long-then-short') {
+				guards.grantRateLimitBump(subKey, 1, 60 * MIN, BASE_NOW);
+				guards.grantRateLimitBump(subKey, 10, 5 * MIN, BASE_NOW);
+			} else {
+				guards.grantRateLimitBump(subKey, 10, 5 * MIN, BASE_NOW);
+				guards.grantRateLimitBump(subKey, 1, 60 * MIN, BASE_NOW);
+			}
+
+			// Record base + 1 (3) runs at t = 0: within base + 11 (13) before 5m.
+			for (let i = 0; i < 3; i++) {
+				guards.recordSubscriptionRunStart(subKey, BASE_NOW + i);
+			}
+
+			// Before 5m: effective limit is 2 + 11 = 13 -> 3 runs allowed, 12 runs allowed, 13 blocked.
+			expect(guards.checkRateLimit(subKey, baseLimit, BASE_NOW + 4 * MIN).allowed).toBe(true);
+			for (let i = 3; i < 12; i++) {
+				guards.recordSubscriptionRunStart(subKey, BASE_NOW + i);
+			}
+			expect(guards.checkRateLimit(subKey, baseLimit, BASE_NOW + 4 * MIN).allowed).toBe(true);
+			guards.recordSubscriptionRunStart(subKey, BASE_NOW + 12);
+			const blockedBefore5m = guards.checkRateLimit(subKey, baseLimit, BASE_NOW + 4 * MIN);
+			expect(blockedBefore5m.allowed).toBe(false);
+			expect(blockedBefore5m.code).toBe('RATE_LIMIT_EXCEEDED');
+			expect(blockedBefore5m.reason).toContain('13/13');
+
+			// After 5m (before 60m): short +10 grant expired, only long +1 remains (effective limit = 3).
+			const afterShortExpiry = BASE_NOW + 5 * MIN;
+			const blockedAfter5m = guards.checkRateLimit(subKey, baseLimit, afterShortExpiry);
+			expect(blockedAfter5m.allowed).toBe(false);
+			expect(blockedAfter5m.code).toBe('RATE_LIMIT_EXCEEDED');
+			expect(blockedAfter5m.reason).toContain('13/3');
+
+			// Verify with a fresh key that 2 runs are still allowed (2 < 2 + 1) and 3rd is blocked after 5m.
+			const subKey2 = 's1\u0000hourly-sub-2';
+			if (order === 'long-then-short') {
+				guards.grantRateLimitBump(subKey2, 1, 60 * MIN, BASE_NOW);
+				guards.grantRateLimitBump(subKey2, 10, 5 * MIN, BASE_NOW);
+			} else {
+				guards.grantRateLimitBump(subKey2, 10, 5 * MIN, BASE_NOW);
+				guards.grantRateLimitBump(subKey2, 1, 60 * MIN, BASE_NOW);
+			}
+			guards.recordSubscriptionRunStart(subKey2, BASE_NOW + 1 * MIN);
+			guards.recordSubscriptionRunStart(subKey2, BASE_NOW + 2 * MIN);
+			expect(guards.checkRateLimit(subKey2, baseLimit, afterShortExpiry).allowed).toBe(true);
+			guards.recordSubscriptionRunStart(subKey2, afterShortExpiry + 1_000);
+			const hitLongCap = guards.checkRateLimit(subKey2, baseLimit, afterShortExpiry + 2_000);
+			expect(hitLongCap.allowed).toBe(false);
+			expect(hitLongCap.reason).toContain('3/3');
+
+			// After 60m: long +1 grant also expired, effective limit drops back to base (2).
+			const afterLongExpiry = BASE_NOW + 60 * MIN;
+			guards.recordSubscriptionRunStart(subKey2, afterLongExpiry - 2 * MIN);
+			guards.recordSubscriptionRunStart(subKey2, afterLongExpiry - 1 * MIN);
+			const hitBaseCap = guards.checkRateLimit(subKey2, baseLimit, afterLongExpiry);
+			expect(hitBaseCap.allowed).toBe(false);
+			expect(hitBaseCap.reason).toContain('/2 runs');
+		}
+	);
+
+	it.each(['long-then-short', 'short-then-long'] as const)(
+		'tracks daily USD budget bump expiries independently (%s)',
+		(order) => {
+			const baseUsd = 5;
+			const applyGrants = (g: CueRuntimeGuards) => {
+				if (order === 'long-then-short') {
+					g.grantDailyBudgetBump({ extraCostUsd: 1, ttlMs: 60 * MIN }, BASE_NOW);
+					g.grantDailyBudgetBump({ extraCostUsd: 10, ttlMs: 5 * MIN }, BASE_NOW);
+				} else {
+					g.grantDailyBudgetBump({ extraCostUsd: 10, ttlMs: 5 * MIN }, BASE_NOW);
+					g.grantDailyBudgetBump({ extraCostUsd: 1, ttlMs: 60 * MIN }, BASE_NOW);
+				}
+			};
+
+			// 1. Spend $10.50: allowed before 5m ($10.50 < $5 + $11), blocked at 5m ($10.50 >= $5 + $1).
+			const guards = new CueRuntimeGuards();
+			applyGrants(guards);
+			guards.recordUsage({ costUsd: 10.5, totalTokens: 100, timestamp: BASE_NOW }, BASE_NOW);
+			expect(
+				guards.checkDailyBudget({ maxCostUsdPerDay: baseUsd, now: BASE_NOW + 4 * MIN }).allowed
+			).toBe(true);
+
+			const blockedAfter5m = guards.checkDailyBudget({
+				maxCostUsdPerDay: baseUsd,
+				now: BASE_NOW + 5 * MIN,
+			});
+			expect(blockedAfter5m.allowed).toBe(false);
+			expect(blockedAfter5m.code).toBe('DAILY_COST_CAP_EXCEEDED');
+			expect(blockedAfter5m.reason).toContain('$10.50 / $6.00');
+
+			// 2. Spend $5.50: still allowed at 5m ($5.50 < $5 + $1), then blocked at 60m ($5.50 >= $5).
+			const guardsLongOnly = new CueRuntimeGuards();
+			applyGrants(guardsLongOnly);
+			guardsLongOnly.recordUsage({ costUsd: 5.5, totalTokens: 100, timestamp: BASE_NOW }, BASE_NOW);
+			expect(
+				guardsLongOnly.checkDailyBudget({ maxCostUsdPerDay: baseUsd, now: BASE_NOW + 5 * MIN })
+					.allowed
+			).toBe(true);
+
+			const blockedAfter60m = guardsLongOnly.checkDailyBudget({
+				maxCostUsdPerDay: baseUsd,
+				now: BASE_NOW + 60 * MIN,
+			});
+			expect(blockedAfter60m.allowed).toBe(false);
+			expect(blockedAfter60m.code).toBe('DAILY_COST_CAP_EXCEEDED');
+			expect(blockedAfter60m.reason).toContain('$5.50 / $5.00');
+		}
+	);
+
+	it.each(['long-then-short', 'short-then-long'] as const)(
+		'tracks daily token budget bump expiries independently (%s)',
+		(order) => {
+			const baseTokens = 5_000;
+			const applyGrants = (g: CueRuntimeGuards) => {
+				if (order === 'long-then-short') {
+					g.grantDailyBudgetBump({ extraTokens: 1_000, ttlMs: 60 * MIN }, BASE_NOW);
+					g.grantDailyBudgetBump({ extraTokens: 10_000, ttlMs: 5 * MIN }, BASE_NOW);
+				} else {
+					g.grantDailyBudgetBump({ extraTokens: 10_000, ttlMs: 5 * MIN }, BASE_NOW);
+					g.grantDailyBudgetBump({ extraTokens: 1_000, ttlMs: 60 * MIN }, BASE_NOW);
+				}
+			};
+
+			// 1. Record 10,500 tokens: allowed before 5m (10,500 < 16,000), blocked at 5m (10,500 >= 6,000).
+			const guards = new CueRuntimeGuards();
+			applyGrants(guards);
+			guards.recordUsage({ costUsd: null, totalTokens: 10_500, timestamp: BASE_NOW }, BASE_NOW);
+			expect(
+				guards.checkDailyBudget({ maxTokensPerDay: baseTokens, now: BASE_NOW + 4 * MIN }).allowed
+			).toBe(true);
+
+			const blockedAfter5m = guards.checkDailyBudget({
+				maxTokensPerDay: baseTokens,
+				now: BASE_NOW + 5 * MIN,
+			});
+			expect(blockedAfter5m.allowed).toBe(false);
+			expect(blockedAfter5m.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
+			expect(blockedAfter5m.reason).toContain('10,500');
+			expect(blockedAfter5m.reason).toContain('6,000');
+
+			// 2. Record 5,500 tokens: still allowed at 5m (5,500 < 6,000), then blocked at 60m (5,500 >= 5,000).
+			const guardsLongOnly = new CueRuntimeGuards();
+			applyGrants(guardsLongOnly);
+			guardsLongOnly.recordUsage(
+				{ costUsd: null, totalTokens: 5_500, timestamp: BASE_NOW },
+				BASE_NOW
+			);
+			expect(
+				guardsLongOnly.checkDailyBudget({ maxTokensPerDay: baseTokens, now: BASE_NOW + 5 * MIN })
+					.allowed
+			).toBe(true);
+
+			const blockedAfter60m = guardsLongOnly.checkDailyBudget({
+				maxTokensPerDay: baseTokens,
+				now: BASE_NOW + 60 * MIN,
+			});
+			expect(blockedAfter60m.allowed).toBe(false);
+			expect(blockedAfter60m.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
+			expect(blockedAfter60m.reason).toContain('5,500');
+			expect(blockedAfter60m.reason).toContain('5,000');
+		}
+	);
+
+	it('coalesces identical-expiry grants, prunes expired grants, and clears grants on reset()', () => {
+		const guards = new CueRuntimeGuards();
+		const subKey = 's1\u0000same-expiry';
+		const expiry = BASE_NOW + 10 * MIN;
+
+		// Two grants with the exact same expiresAt sum cleanly.
+		guards.grantRateLimitBump(subKey, 2, 0, BASE_NOW, expiry);
+		guards.grantRateLimitBump(subKey, 3, 0, BASE_NOW, expiry);
+		guards.grantDailyBudgetBump({ extraCostUsd: 2, extraTokens: 200, expiresAt: expiry }, BASE_NOW);
+		guards.grantDailyBudgetBump({ extraCostUsd: 3, extraTokens: 300, expiresAt: expiry }, BASE_NOW);
+
+		for (let i = 0; i < 5; i++) {
+			guards.recordSubscriptionRunStart(subKey, BASE_NOW + i);
+		}
+		guards.recordUsage({ costUsd: 5.5, totalTokens: 550, timestamp: BASE_NOW }, BASE_NOW);
+
+		// Base 1 + 5 = 6 runs allowed; base $1 + $5 = $6 allowed; base 100 + 500 = 600 tokens allowed.
+		expect(guards.checkRateLimit(subKey, 1, BASE_NOW + MIN).allowed).toBe(true);
+		expect(
+			guards.checkDailyBudget({ maxCostUsdPerDay: 1, maxTokensPerDay: 100, now: BASE_NOW + MIN })
+				.allowed
+		).toBe(true);
+
+		// After reset(), all active grants and recorded counters/usage are cleared.
+		guards.reset();
+		guards.recordSubscriptionRunStart(subKey, BASE_NOW + MIN);
+		expect(guards.checkRateLimit(subKey, 1, BASE_NOW + MIN).allowed).toBe(false);
+
+		guards.recordUsage(
+			{ costUsd: 1.5, totalTokens: 150, timestamp: BASE_NOW + MIN },
+			BASE_NOW + MIN
+		);
+		expect(guards.checkDailyBudget({ maxCostUsdPerDay: 1, now: BASE_NOW + MIN }).allowed).toBe(
+			false
+		);
+		expect(guards.checkDailyBudget({ maxTokensPerDay: 100, now: BASE_NOW + MIN }).allowed).toBe(
+			false
+		);
+	});
+});

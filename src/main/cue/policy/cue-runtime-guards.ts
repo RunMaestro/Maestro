@@ -12,6 +12,7 @@ const ONE_HOUR_MS = 60 * 60 * 1000;
 const ONE_DAY_MS = 24 * 60 * 60 * 1000;
 const CHAIN_COUNTER_TTL_MS = 24 * 60 * 60 * 1000;
 const MAX_CHAIN_COUNTERS = 10_000;
+const MAX_RATE_LIMIT_BONUS_KEYS = 10_000;
 
 export const DEFAULT_MAX_CHAIN_RUNS = 25;
 export const DEFAULT_MAX_RUNS_PER_HOUR = 60;
@@ -80,17 +81,53 @@ interface StoredDailyUsageSample {
 	totalTokens: number;
 }
 
+interface TimedGrant {
+	amount: number;
+	expiresAt: number;
+}
+
+function pruneAndSumTimedGrants(grants: TimedGrant[], now: number): number {
+	let writeIdx = 0;
+	let total = 0;
+	for (let i = 0; i < grants.length; i++) {
+		const grant = grants[i];
+		if (grant.expiresAt > now) {
+			grants[writeIdx++] = grant;
+			total += grant.amount;
+		}
+	}
+	grants.length = writeIdx;
+	return total;
+}
+
+function addTimedGrant(grants: TimedGrant[], amount: number, expiresAt: number, now: number): void {
+	let writeIdx = 0;
+	let merged = false;
+	for (let i = 0; i < grants.length; i++) {
+		const grant = grants[i];
+		if (grant.expiresAt > now) {
+			if (grant.expiresAt === expiresAt) {
+				grant.amount += amount;
+				merged = true;
+			}
+			grants[writeIdx++] = grant;
+		}
+	}
+	grants.length = writeIdx;
+	if (!merged) {
+		grants.push({ amount, expiresAt });
+	}
+}
+
 export class CueRuntimeGuards {
 	private readonly chainRuns = new Map<string, { count: number; updatedAt: number }>();
 	private readonly chainRunBonus = new Map<string, number>();
 	private readonly hourlyStarts = new Map<string, number[]>();
-	private readonly rateLimitBonus = new Map<string, { extra: number; expiresAt: number }>();
+	private readonly rateLimitBonus = new Map<string, TimedGrant[]>();
 	private readonly circuitBreakers = new Map<string, CircuitBreakerState>();
 	private readonly dailyUsage: StoredDailyUsageSample[] = [];
-	private dailyCostBumpUsd = 0;
-	private dailyCostBumpExpiresAt = 0;
-	private dailyTokenBump = 0;
-	private dailyTokenBumpExpiresAt = 0;
+	private readonly dailyCostBumps: TimedGrant[] = [];
+	private readonly dailyTokenBumps: TimedGrant[] = [];
 	private readonly activeRunsByRoot = new Map<string, number>();
 	private readonly lastRunEndedByRoot = new Map<string, number>();
 
@@ -217,11 +254,7 @@ export class CueRuntimeGuards {
 		} else {
 			this.hourlyStarts.set(subKey, recent);
 		}
-		const bonus = this.rateLimitBonus.get(subKey);
-		const extraRuns = bonus && bonus.expiresAt > now ? bonus.extra : 0;
-		if (bonus && bonus.expiresAt <= now) {
-			this.rateLimitBonus.delete(subKey);
-		}
+		const extraRuns = this.getActiveRateLimitBonus(subKey, now);
 		const effectiveLimit = maxRunsPerHour + extraRuns;
 		if (recent.length >= effectiveLimit) {
 			let oldestTs = recent[0];
@@ -250,17 +283,38 @@ export class CueRuntimeGuards {
 		expiresAtOverride?: number
 	): void {
 		if (!subKey || !Number.isFinite(extraRuns) || extraRuns <= 0) return;
+		const flooredExtra = Math.floor(extraRuns);
+		if (flooredExtra <= 0) return;
 		const targetExpiry =
 			typeof expiresAtOverride === 'number' && Number.isFinite(expiresAtOverride)
 				? expiresAtOverride
 				: now + Math.max(60_000, ttlMs);
-		if (targetExpiry <= now) return;
-		const prev = this.rateLimitBonus.get(subKey);
-		const activePrev = prev && prev.expiresAt > now ? prev.extra : 0;
-		this.rateLimitBonus.set(subKey, {
-			extra: activePrev + Math.floor(extraRuns),
-			expiresAt: Math.max(prev?.expiresAt ?? 0, targetExpiry),
-		});
+		if (!Number.isFinite(targetExpiry) || targetExpiry <= now) return;
+		if (!this.rateLimitBonus.has(subKey) && this.rateLimitBonus.size >= MAX_RATE_LIMIT_BONUS_KEYS) {
+			this.pruneExpiredRateLimitBonuses(now);
+		}
+		const grants = this.rateLimitBonus.get(subKey) ?? [];
+		addTimedGrant(grants, flooredExtra, targetExpiry, now);
+		this.rateLimitBonus.set(subKey, grants);
+	}
+
+	private getActiveRateLimitBonus(subKey: string, now: number): number {
+		const grants = this.rateLimitBonus.get(subKey);
+		if (!grants) return 0;
+		const total = pruneAndSumTimedGrants(grants, now);
+		if (grants.length === 0) {
+			this.rateLimitBonus.delete(subKey);
+		}
+		return total;
+	}
+
+	private pruneExpiredRateLimitBonuses(now: number): void {
+		for (const [key, grants] of this.rateLimitBonus) {
+			pruneAndSumTimedGrants(grants, now);
+			if (grants.length === 0) {
+				this.rateLimitBonus.delete(key);
+			}
+		}
 	}
 
 	recordSubscriptionRunStart(subKey: string, now: number = Date.now()): void {
@@ -400,8 +454,8 @@ export class CueRuntimeGuards {
 		const now = limits.now ?? Date.now();
 		const totals = this.getDailyUsageTotals(now);
 
-		const costBump = this.dailyCostBumpExpiresAt > now ? this.dailyCostBumpUsd : 0;
-		const tokenBump = this.dailyTokenBumpExpiresAt > now ? this.dailyTokenBump : 0;
+		const costBump = pruneAndSumTimedGrants(this.dailyCostBumps, now);
+		const tokenBump = pruneAndSumTimedGrants(this.dailyTokenBumps, now);
 
 		if (
 			typeof limits.maxCostUsdPerDay === 'number' &&
@@ -463,24 +517,23 @@ export class CueRuntimeGuards {
 			typeof bump.expiresAt === 'number' && Number.isFinite(bump.expiresAt)
 				? bump.expiresAt
 				: now + Math.max(60_000, bump.ttlMs ?? ONE_DAY_MS);
-		if (targetExpiry <= now) return;
+		if (!Number.isFinite(targetExpiry) || targetExpiry <= now) return;
 		if (
 			typeof bump.extraCostUsd === 'number' &&
 			Number.isFinite(bump.extraCostUsd) &&
 			bump.extraCostUsd > 0
 		) {
-			const active = this.dailyCostBumpExpiresAt > now ? this.dailyCostBumpUsd : 0;
-			this.dailyCostBumpUsd = active + bump.extraCostUsd;
-			this.dailyCostBumpExpiresAt = Math.max(this.dailyCostBumpExpiresAt, targetExpiry);
+			addTimedGrant(this.dailyCostBumps, bump.extraCostUsd, targetExpiry, now);
 		}
 		if (
 			typeof bump.extraTokens === 'number' &&
 			Number.isFinite(bump.extraTokens) &&
 			bump.extraTokens > 0
 		) {
-			const active = this.dailyTokenBumpExpiresAt > now ? this.dailyTokenBump : 0;
-			this.dailyTokenBump = active + Math.floor(bump.extraTokens);
-			this.dailyTokenBumpExpiresAt = Math.max(this.dailyTokenBumpExpiresAt, targetExpiry);
+			const flooredTokens = Math.floor(bump.extraTokens);
+			if (flooredTokens > 0) {
+				addTimedGrant(this.dailyTokenBumps, flooredTokens, targetExpiry, now);
+			}
 		}
 	}
 
@@ -601,10 +654,8 @@ export class CueRuntimeGuards {
 		this.rateLimitBonus.clear();
 		this.circuitBreakers.clear();
 		this.dailyUsage.length = 0;
-		this.dailyCostBumpUsd = 0;
-		this.dailyCostBumpExpiresAt = 0;
-		this.dailyTokenBump = 0;
-		this.dailyTokenBumpExpiresAt = 0;
+		this.dailyCostBumps.length = 0;
+		this.dailyTokenBumps.length = 0;
 		this.activeRunsByRoot.clear();
 		this.lastRunEndedByRoot.clear();
 	}

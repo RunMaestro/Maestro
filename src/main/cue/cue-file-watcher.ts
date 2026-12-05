@@ -10,6 +10,7 @@ import * as path from 'path';
 import * as chokidar from 'chokidar';
 import picomatch from 'picomatch';
 import { isMacOS, isWindows } from '../../shared/platformDetection';
+import { realpathThroughAncestorStrict } from '../../shared/pathUtils';
 import { createCueEvent, type CueEvent } from './cue-types';
 import { LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
 import { SHALLOW_WATCH_OPTIONS, ignoreUnderRoot } from '../utils/watcher-ignore';
@@ -214,24 +215,7 @@ const MISSING_COMPONENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
  * by returning `null`.
  */
 function resolveRealPathAllowMissing(targetPath: string): string | null {
-	let current = path.resolve(targetPath);
-	const rest: string[] = [];
-	for (let i = 0; i < 64; i++) {
-		try {
-			const real = fs.realpathSync.native(current);
-			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
-		} catch (err) {
-			const code = errorCode(err);
-			if (!code || !MISSING_COMPONENT_CODES.has(code)) {
-				return null;
-			}
-			const parent = path.dirname(current);
-			if (parent === current) return null;
-			rest.push(path.basename(current));
-			current = parent;
-		}
-	}
-	return null;
+	return realpathThroughAncestorStrict(targetPath);
 }
 
 /**

@@ -575,4 +575,183 @@ describe('CueEngine.saveSettings', () => {
 		expect(registry.get('s2')?.config.settings.timeout_minutes).toBe(45);
 		expect(registry.get('s2')?.config.settings.max_concurrent).toBe(2);
 	});
+
+	it('updates the new live registry entry and drains queues when a session re-registers while awaiting the YAML lock', async () => {
+		const initialCfg = createMockConfig({
+			settings: {
+				timeout_minutes: 30,
+				timeout_on_fail: 'break',
+				max_concurrent: 1,
+				queue_size: 10,
+				max_concurrent_commands: 4,
+			},
+		});
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/proj', config: initialCfg },
+		]);
+
+		mockReadCueConfigFile.mockReturnValue({
+			filePath: '/proj/.maestro/cue.yaml',
+			raw: yaml.dump({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 4,
+				},
+				subscriptions: [],
+			}),
+		});
+
+		let releaseLock!: () => void;
+		let lockEntered!: () => void;
+		const lockEnteredPromise = new Promise<void>((resolve) => {
+			lockEntered = resolve;
+		});
+		const lockGate = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		mockWithCueYamlLock.mockImplementation(async <T>(_root: string, work: () => T | Promise<T>) => {
+			lockEntered();
+			await lockGate;
+			return work();
+		});
+
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+		const runManager = (engine as unknown as { runManager: { drainAllQueues: () => void } })
+			.runManager;
+
+		const originalState = registry.get('s1');
+		expect(originalState).toBeDefined();
+
+		// Start saveSettings (absent max_concurrent_commands must preserve the root's lane).
+		const savePromise = engine.saveSettings({
+			timeout_minutes: 45,
+			timeout_on_fail: 'break',
+			max_concurrent: 2,
+			queue_size: 10,
+		});
+		await lockEnteredPromise;
+
+		// Simulate a session reload reading stale YAML before our write lands,
+		// replacing the registry entry with a brand-new SessionState object.
+		mockLoadCueConfig.mockImplementation(() =>
+			createMockConfig({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 4,
+				},
+			})
+		);
+		await engine.refreshSession('s1', '/proj');
+
+		const liveState = registry.get('s1');
+		expect(liveState).toBeDefined();
+		expect(liveState).not.toBe(originalState);
+		expect(liveState?.config.settings.max_concurrent).toBe(1);
+
+		let maxConcurrentAtDrain: number | undefined;
+		const drainSpy = vi.spyOn(runManager, 'drainAllQueues').mockImplementation(() => {
+			maxConcurrentAtDrain = registry.get('s1')?.config.settings.max_concurrent;
+		});
+
+		releaseLock();
+		const result = await savePromise;
+
+		expect(result.writtenRoots).toEqual(['/proj']);
+		expect(registry.get('s1')).toBe(liveState);
+		expect(liveState?.config.settings.max_concurrent).toBe(2);
+		expect(liveState?.config.settings.timeout_minutes).toBe(45);
+		expect(liveState?.config.settings.max_concurrent_commands).toBe(4);
+		// The detached pre-wait state object was not mutated.
+		expect(originalState?.config.settings.max_concurrent).toBe(1);
+		expect(drainSpy).toHaveBeenCalledTimes(1);
+		expect(maxConcurrentAtDrain).toBe(2);
+	});
+
+	it('skips removed sessions and applies saved settings to sessions registered on a written root during the lock wait', async () => {
+		const sessions = [createMockSession({ id: 's1', projectRoot: '/proj' })];
+		mockLoadCueConfig.mockImplementation(() =>
+			createMockConfig({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 5,
+				},
+			})
+		);
+		const deps = createMockDeps({ getSessions: vi.fn(() => sessions) });
+		const engine = new CueEngine(deps);
+		await engine.start();
+
+		mockReadCueConfigFile.mockReturnValue({
+			filePath: '/proj/.maestro/cue.yaml',
+			raw: yaml.dump({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 5,
+				},
+				subscriptions: [],
+			}),
+		});
+
+		let releaseLock!: () => void;
+		let lockEntered!: () => void;
+		const lockEnteredPromise = new Promise<void>((resolve) => {
+			lockEntered = resolve;
+		});
+		const lockGate = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		mockWithCueYamlLock.mockImplementation(async <T>(_root: string, work: () => T | Promise<T>) => {
+			lockEntered();
+			await lockGate;
+			return work();
+		});
+
+		const savePromise = engine.saveSettings({
+			timeout_minutes: 60,
+			timeout_on_fail: 'continue',
+			max_concurrent: 3,
+			queue_size: 20,
+			max_concurrent_commands: 0,
+		});
+		await lockEnteredPromise;
+
+		// Remove s1 and register a brand-new session s2 on the same root while waiting.
+		sessions.splice(0, sessions.length, createMockSession({ id: 's2', projectRoot: '/proj' }));
+		engine.removeSession('s1');
+		await engine.refreshSession('s2', '/proj');
+
+		releaseLock();
+		const result = await savePromise;
+
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+		expect(result.writtenRoots).toEqual(['/proj']);
+		expect(registry.get('s1')).toBeUndefined();
+		expect(registry.get('s2')?.config.settings).toMatchObject({
+			timeout_minutes: 60,
+			timeout_on_fail: 'continue',
+			max_concurrent: 3,
+			queue_size: 20,
+		});
+		expect('max_concurrent_commands' in (registry.get('s2')?.config.settings ?? {})).toBe(false);
+	});
 });

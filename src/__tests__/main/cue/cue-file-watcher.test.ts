@@ -589,5 +589,90 @@ describe('cue-file-watcher', () => {
 				fs.rmSync(tmpDir, { recursive: true, force: true });
 			}
 		});
+
+		it('fails closed when a missing descendant (ENOENT) climbs into an ancestor failing with EACCES', () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-nested-eacces-'));
+			const realProj = path.join(tmpDir, 'real-proj');
+			fs.mkdirSync(realProj, { recursive: true });
+			const realRoot = fs.realpathSync.native(realProj);
+			const nativeSpy = vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => {
+				const str = String(p);
+				if (str.includes('missing-sub')) {
+					const err = new Error('no such file') as NodeJS.ErrnoException;
+					err.code = 'ENOENT';
+					throw err;
+				}
+				if (str.includes('locked-dir')) {
+					const err = new Error('permission denied') as NodeJS.ErrnoException;
+					err.code = 'EACCES';
+					throw err;
+				}
+				return realRoot;
+			});
+
+			const onEvent = vi.fn();
+			const onLog = vi.fn();
+			const cleanup = createCueFileWatcher({
+				watchGlob: '**/*.md',
+				projectRoot: realProj,
+				debounceMs: 50,
+				onEvent,
+				onLog,
+				triggerName: 'nested-eacces-unlink',
+			});
+
+			try {
+				const unlinkHandler = mockOn.mock.calls.find((c) => c[0] === 'unlink')![1];
+				unlinkHandler('locked-dir/missing-sub/note.md');
+				vi.advanceTimersByTime(50);
+
+				expect(onEvent).not.toHaveBeenCalled();
+				expect(onLog).toHaveBeenCalledWith(
+					'warn',
+					expect.stringContaining('Dropped file event outside projectRoot')
+				);
+			} finally {
+				cleanup();
+				nativeSpy.mockRestore();
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
+		});
+
+		it('handles ENOTDIR ancestor walks while still containing events within projectRoot', () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-enotdir-'));
+			try {
+				const realProj = path.join(tmpDir, 'real-proj');
+				fs.mkdirSync(realProj, { recursive: true });
+				// Create a regular file where a directory segment appears so realpath throws ENOTDIR.
+				fs.writeFileSync(path.join(realProj, 'as-file'), 'data', 'utf-8');
+
+				const onEvent = vi.fn();
+				const onLog = vi.fn();
+				const cleanup = createCueFileWatcher({
+					watchGlob: '**/*.md',
+					projectRoot: realProj,
+					debounceMs: 50,
+					onEvent,
+					onLog,
+					triggerName: 'enotdir-unlink',
+				});
+
+				try {
+					const unlinkHandler = mockOn.mock.calls.find((c) => c[0] === 'unlink')![1];
+					unlinkHandler('as-file/note.md');
+					vi.advanceTimersByTime(50);
+
+					expect(onLog).not.toHaveBeenCalledWith(
+						'warn',
+						expect.stringContaining('Dropped file event outside projectRoot')
+					);
+					expect(onEvent).toHaveBeenCalledTimes(1);
+				} finally {
+					cleanup();
+				}
+			} finally {
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
+		});
 	});
 });

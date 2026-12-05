@@ -10,9 +10,11 @@ import { describe, it, expect, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { zipSync, strToU8 } from 'fflate';
+import { zipSync, unzipSync, strToU8 } from 'fflate';
 import {
+	CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO,
 	CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE,
+	CUE_BACKUP_MAX_COMPRESSION_RATIO,
 	CUE_BACKUP_MAX_ENTRIES,
 	CUE_BACKUP_MAX_ENTRY_SIZE,
 	createCueBackup,
@@ -495,6 +497,144 @@ describe('cue-backup-manager zip-bomb caps (F-02)', () => {
 		);
 		await expect(restoreCueBackupAll(overLegacyCapZip, { backupsDir })).rejects.toThrow(
 			new RegExp(`exceeds ${CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE} bytes`, 'i')
+		);
+	});
+
+	it('recovers deflate-compressed legacy snapshots with >3 MiB highly compressible Markdown prompts in both restore modes while retaining strict normal limits', async () => {
+		// >3 MiB realistic repetitive Markdown prompt that compresses well past 100:1 (~290:1)
+		const legacyMarkdown =
+			'# Cue Prompt Section\n\nThis is a repeated markdown prompt line for legacy backup recovery.\n'.repeat(
+				42_000
+			);
+		expect(Buffer.byteLength(legacyMarkdown, 'utf-8')).toBeGreaterThan(3 * 1024 * 1024);
+		const cueYaml = 'subscriptions: []\n';
+
+		const legacyCompressedZip = makeZip(
+			'legacy-compressed-markdown.zip',
+			{
+				'manifest.json': makeManifest(
+					[
+						{
+							id: 'ws_legacy_comp',
+							cwd: workspaceDir,
+							agents: [],
+							files: [
+								{ relativePath: 'cue.yaml', size: cueYaml.length },
+								{
+									relativePath: 'prompts/legacy-compressed.md',
+									size: Buffer.byteLength(legacyMarkdown, 'utf-8'),
+								},
+							],
+						},
+					],
+					{ includeMaxEntrySize: false }
+				),
+				'workspaces/ws_legacy_comp/cue.yaml': cueYaml,
+				'workspaces/ws_legacy_comp/prompts/legacy-compressed.md': legacyMarkdown,
+			},
+			9
+		);
+
+		// Confirm the compressed test archive genuinely exceeds the normal 100:1 ratio cap.
+		let compressedEntryRatio = 0;
+		unzipSync(new Uint8Array(fs.readFileSync(legacyCompressedZip)), {
+			filter(file) {
+				if (file.name === 'workspaces/ws_legacy_comp/prompts/legacy-compressed.md') {
+					compressedEntryRatio = file.originalSize / file.size;
+				}
+				return false;
+			},
+		});
+		expect(compressedEntryRatio).toBeGreaterThan(CUE_BACKUP_MAX_COMPRESSION_RATIO);
+		expect(compressedEntryRatio).toBeLessThanOrEqual(CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO);
+
+		// Inspect/read/diff all work on the compressed legacy snapshot.
+		expect(
+			readCueBackupFile(legacyCompressedZip, 'ws_legacy_comp', 'prompts/legacy-compressed.md', {
+				backupsDir,
+			})
+		).toBe(legacyMarkdown);
+		expect(getCueBackupDiffStatus(legacyCompressedZip, { backupsDir })).toEqual({
+			'ws_legacy_comp::cue.yaml': 'missing-live',
+			'ws_legacy_comp::prompts/legacy-compressed.md': 'missing-live',
+		});
+
+		// Restore mode 1: single-file restore (restoreCueBackupFile).
+		await restoreCueBackupFile(
+			legacyCompressedZip,
+			'ws_legacy_comp',
+			'prompts/legacy-compressed.md',
+			{ backupsDir }
+		);
+		expect(readLiveCueFile(workspaceDir, 'prompts/legacy-compressed.md')).toBe(legacyMarkdown);
+
+		// Restore mode 2: full restore (restoreCueBackupAll).
+		fs.rmSync(path.join(workspaceDir, '.maestro'), { recursive: true, force: true });
+		const restoredAll = await restoreCueBackupAll(legacyCompressedZip, { backupsDir });
+		expect(restoredAll.written).toBe(2);
+		expect(restoredAll.skipped).toEqual([]);
+		expect(readLiveCueFile(workspaceDir, 'cue.yaml')).toBe(cueYaml);
+		expect(readLiveCueFile(workspaceDir, 'prompts/legacy-compressed.md')).toBe(legacyMarkdown);
+
+		// Normal stamped archives STILL enforce the strict 100:1 compression ratio in both restore modes.
+		const stampedCompressible =
+			'# Cue Prompt Section\n\nThis is a repeated markdown prompt line for normal limit testing.\n'.repeat(
+				7_000
+			);
+		const stampedZip = makeZip(
+			'stamped-high-ratio.zip',
+			{
+				'manifest.json': makeManifest([
+					{
+						id: 'ws_stamped',
+						cwd: workspaceDir,
+						agents: [],
+						files: [
+							{
+								relativePath: 'prompts/compressible.md',
+								size: Buffer.byteLength(stampedCompressible, 'utf-8'),
+							},
+						],
+					},
+				]),
+				'workspaces/ws_stamped/prompts/compressible.md': stampedCompressible,
+			},
+			6
+		);
+		await expect(
+			restoreCueBackupFile(stampedZip, 'ws_stamped', 'prompts/compressible.md', { backupsDir })
+		).rejects.toThrow(new RegExp(`compression ratio ${CUE_BACKUP_MAX_COMPRESSION_RATIO}:1`, 'i'));
+		await expect(restoreCueBackupAll(stampedZip, { backupsDir })).rejects.toThrow(
+			new RegExp(`compression ratio ${CUE_BACKUP_MAX_COMPRESSION_RATIO}:1`, 'i')
+		);
+
+		// Legacy unstamped archives remain bounded and still reject degenerate zip bombs (> 1000:1).
+		const legacyBomb = new Uint8Array(1024 * 1024);
+		const legacyBombZip = makeZip(
+			'legacy-ratio-bomb.zip',
+			{
+				'manifest.json': makeManifest(
+					[
+						{
+							id: 'ws_legacy_bomb',
+							cwd: workspaceDir,
+							agents: [],
+							files: [{ relativePath: 'prompts/bomb.md', size: legacyBomb.length }],
+						},
+					],
+					{ includeMaxEntrySize: false }
+				),
+				'workspaces/ws_legacy_bomb/prompts/bomb.md': legacyBomb,
+			},
+			9
+		);
+		await expect(
+			restoreCueBackupFile(legacyBombZip, 'ws_legacy_bomb', 'prompts/bomb.md', { backupsDir })
+		).rejects.toThrow(
+			new RegExp(`compression ratio ${CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO}:1`, 'i')
+		);
+		await expect(restoreCueBackupAll(legacyBombZip, { backupsDir })).rejects.toThrow(
+			new RegExp(`compression ratio ${CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO}:1`, 'i')
 		);
 	});
 

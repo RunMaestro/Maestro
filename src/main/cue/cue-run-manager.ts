@@ -1265,10 +1265,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			typeof event.payload?.policyReceiptId === 'string' ? event.payload.policyReceiptId : null;
 		const eventPolicyId =
 			typeof event.payload?.policyId === 'string' ? event.payload.policyId : null;
-		const persistedEventPayload =
-			dispatchPolicy?.sourceSessionId && dispatchPolicy.sourceSessionId !== sessionId
-				? { ...(event.payload ?? {}), sourceSessionId: dispatchPolicy.sourceSessionId }
-				: event.payload;
+		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const persistedEventPayload = {
+			...(event.payload ?? {}),
+			policyOwnerSessionId: policySessionId,
+		};
 		safeRecordCueEvent({
 			id: runId,
 			type: event.type,
@@ -1295,7 +1296,6 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority()))
 				return;
 			executorMayHaveStarted = true;
-			const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
 			const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
 			const liveSettings = deps.getSessionSettings(policySessionId);
 			const sourceProjectRoot =

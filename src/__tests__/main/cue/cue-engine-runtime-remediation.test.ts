@@ -2584,5 +2584,375 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				await runtime.dispose();
 			}
 		});
+
+		it('hydrates self-owned agent.completed firings to owner B while preserving upstream A for {{fromAgent}}', async () => {
+			const dbPath = path.join(tmpDir, 'cue-self-owned-hydration.db');
+			initCueDb(undefined, dbPath);
+
+			const subB: CueSubscription = {
+				name: 'review',
+				event: 'agent.completed',
+				source_session: ['Agent A'],
+				prompt: 'review output from {{fromAgent}}',
+				max_runs_per_hour: 1,
+				enabled: true,
+			};
+			const sessions = [
+				{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/a' },
+				{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
+			];
+			const seenFromAgents: string[] = [];
+			const rm = createCueRunManager({
+				getSessions: () => sessions,
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				getSubscription: (sid, name) => (sid === 'sess-b' && name === 'review' ? subB : undefined),
+				onCueRun: vi.fn(async (req) => {
+					const ctx = buildCueTemplateContext(req.event, subB, req.runId);
+					seenFromAgents.push(ctx.fromAgent);
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Agent B',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'done',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			const dispatch = createCueDispatchService({
+				getSessions: () => sessions,
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				executeRun: (
+					sessionId,
+					prompt,
+					event,
+					subscriptionName,
+					pipelineName,
+					outputPrompt,
+					chainDepth,
+					cliOutput,
+					action,
+					command,
+					chainRootId,
+					parentEventId,
+					notify,
+					autoRun,
+					turnSettings,
+					dispatchPolicy
+				) =>
+					rm.execute(
+						sessionId,
+						prompt,
+						event,
+						subscriptionName,
+						outputPrompt,
+						chainDepth,
+						cliOutput,
+						action,
+						command,
+						undefined,
+						pipelineName,
+						chainRootId,
+						parentEventId,
+						notify,
+						autoRun,
+						turnSettings,
+						undefined,
+						dispatchPolicy
+					),
+				onLog: vi.fn(),
+			});
+
+			const completionEvent = createCueEvent('agent.completed', 'review', {
+				sourceSession: 'Agent A',
+				sourceSessionId: 'sess-a',
+				sourceOutput: 'upstream result',
+			});
+			expect(dispatch.dispatchSubscription('sess-b', subB, completionEvent, 'Agent A')).toBe(1);
+			await new Promise<void>((resolve) => setTimeout(resolve, 30));
+
+			// {{fromAgent}} must still observe upstream completing session A
+			expect(seenFromAgents).toEqual(['sess-a']);
+
+			// Restart hydration must charge the firing to subscription owner B, NOT upstream A
+			const now = Date.now() + 1000;
+			const history = getCueRuntimeGuardHistory(now);
+			expect(history.firingEvents).toHaveLength(1);
+			expect(history.firingEvents[0]).toMatchObject({
+				sessionId: 'sess-b',
+				sourceSessionId: 'sess-b',
+				subscriptionName: 'review',
+			});
+
+			const freshGuards = new CueRuntimeGuards();
+			freshGuards.hydrateFromHistory(
+				{
+					usageSamples: [],
+					firingTimestamps: history.firingEvents.map((row) => ({
+						subKey: `${row.sourceSessionId ?? row.sessionId}\u0000${row.subscriptionName}`,
+						timestamp: row.timestamp,
+					})),
+				},
+				now
+			);
+			expect(freshGuards.checkRateLimit('sess-b\u0000review', 1, now).allowed).toBe(false);
+			expect(freshGuards.checkRateLimit('sess-a\u0000review', 1, now).allowed).toBe(true);
+		});
+
+		it('hydrates cross-session fan-out firings to owner A while preserving upstream sourceSessionId', async () => {
+			const dbPath = path.join(tmpDir, 'cue-fanout-hydration.db');
+			initCueDb(undefined, dbPath);
+
+			const subA: CueSubscription = {
+				name: 'review',
+				event: 'agent.completed',
+				source_session: ['Agent X'],
+				fan_out: ['Agent B'],
+				fan_out_ids: ['sess-b'],
+				prompt: 'fanout review from {{fromAgent}}',
+				max_runs_per_hour: 1,
+				enabled: true,
+			};
+			const sessions = [
+				{ id: 'sess-x', name: 'Agent X', projectRoot: '/tmp/x' },
+				{ id: 'sess-a', name: 'Agent A', projectRoot: '/tmp/a' },
+				{ id: 'sess-b', name: 'Agent B', projectRoot: '/tmp/b' },
+			];
+			const seenFromAgents: string[] = [];
+			const rm = createCueRunManager({
+				getSessions: () => sessions,
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				getSubscription: (sid, name) => (sid === 'sess-a' && name === 'review' ? subA : undefined),
+				onCueRun: vi.fn(async (req) => {
+					const ctx = buildCueTemplateContext(req.event, subA, req.runId);
+					seenFromAgents.push(ctx.fromAgent);
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Agent B',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'done',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			const dispatch = createCueDispatchService({
+				getSessions: () => sessions,
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				executeRun: (
+					sessionId,
+					prompt,
+					event,
+					subscriptionName,
+					pipelineName,
+					outputPrompt,
+					chainDepth,
+					cliOutput,
+					action,
+					command,
+					chainRootId,
+					parentEventId,
+					notify,
+					autoRun,
+					turnSettings,
+					dispatchPolicy
+				) =>
+					rm.execute(
+						sessionId,
+						prompt,
+						event,
+						subscriptionName,
+						outputPrompt,
+						chainDepth,
+						cliOutput,
+						action,
+						command,
+						undefined,
+						pipelineName,
+						chainRootId,
+						parentEventId,
+						notify,
+						autoRun,
+						turnSettings,
+						undefined,
+						dispatchPolicy
+					),
+				onLog: vi.fn(),
+			});
+
+			const completionEvent = createCueEvent('agent.completed', 'review', {
+				sourceSession: 'Agent X',
+				sourceSessionId: 'sess-x',
+				sourceOutput: 'upstream result',
+			});
+			expect(dispatch.dispatchSubscription('sess-a', subA, completionEvent, 'Agent A')).toBe(1);
+			await new Promise<void>((resolve) => setTimeout(resolve, 30));
+
+			// {{fromAgent}} must still observe upstream completing session X
+			expect(seenFromAgents).toEqual(['sess-x']);
+
+			// Restart hydration must charge owner A, NOT target B and NOT upstream X
+			const now = Date.now() + 1000;
+			const history = getCueRuntimeGuardHistory(now);
+			expect(history.firingEvents).toHaveLength(1);
+			expect(history.firingEvents[0]).toMatchObject({
+				sessionId: 'sess-b',
+				sourceSessionId: 'sess-a',
+				subscriptionName: 'review',
+			});
+
+			const freshGuards = new CueRuntimeGuards();
+			freshGuards.hydrateFromHistory(
+				{
+					usageSamples: [],
+					firingTimestamps: history.firingEvents.map((row) => ({
+						subKey: `${row.sourceSessionId ?? row.sessionId}\u0000${row.subscriptionName}`,
+						timestamp: row.timestamp,
+					})),
+				},
+				now
+			);
+			expect(freshGuards.checkRateLimit('sess-a\u0000review', 1, now).allowed).toBe(false);
+			expect(freshGuards.checkRateLimit('sess-b\u0000review', 1, now).allowed).toBe(true);
+			expect(freshGuards.checkRateLimit('sess-x\u0000review', 1, now).allowed).toBe(true);
+		});
+
+		it('falls back to row.session_id for pre-fix cue_events rows lacking policyOwnerSessionId', () => {
+			const dbPath = path.join(tmpDir, 'cue-legacy-hydration.db');
+			initCueDb(undefined, dbPath);
+
+			recordCueEvent({
+				id: 'legacy-agent-completed-1',
+				type: 'agent.completed',
+				triggerName: 'review',
+				sessionId: 'sess-b',
+				subscriptionName: 'review',
+				status: 'completed',
+				payload: JSON.stringify({
+					sourceSession: 'Agent A',
+					sourceSessionId: 'sess-a',
+				}),
+			});
+
+			const now = Date.now() + 1000;
+			const history = getCueRuntimeGuardHistory(now);
+			expect(history.firingEvents).toHaveLength(1);
+			expect(history.firingEvents[0].sessionId).toBe('sess-b');
+			expect(history.firingEvents[0].sourceSessionId).toBeUndefined();
+		});
+
+		it('slices output_prompt to max_output_chars when both max_output_chars and source_output_max_chars are set', async () => {
+			const sub: CueSubscription = {
+				name: 'dual-cap-sub',
+				event: 'file.changed',
+				prompt: 'main',
+				output_prompt: 'summarize output',
+				max_output_chars: 40,
+				source_output_max_chars: 400,
+				enabled: true,
+			};
+			const sessions = [{ id: 'sess-o', name: 'Output Agent', projectRoot: '/tmp/o' }];
+			const promptsSeen: string[] = [];
+			const rm = createCueRunManager({
+				getSessions: () => sessions,
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				getSubscription: () => sub,
+				onCueRun: vi.fn(async (req) => {
+					promptsSeen.push(req.prompt);
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Output Agent',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'X'.repeat(500),
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				}),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			const dispatch = createCueDispatchService({
+				getSessions: () => sessions,
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				executeRun: (
+					sessionId,
+					prompt,
+					event,
+					subscriptionName,
+					pipelineName,
+					outputPrompt,
+					chainDepth,
+					cliOutput,
+					action,
+					command,
+					chainRootId,
+					parentEventId,
+					notify,
+					autoRun,
+					turnSettings,
+					dispatchPolicy
+				) =>
+					rm.execute(
+						sessionId,
+						prompt,
+						event,
+						subscriptionName,
+						outputPrompt,
+						chainDepth,
+						cliOutput,
+						action,
+						command,
+						undefined,
+						pipelineName,
+						chainRootId,
+						parentEventId,
+						notify,
+						autoRun,
+						turnSettings,
+						undefined,
+						dispatchPolicy
+					),
+				onLog: vi.fn(),
+			});
+
+			expect(
+				dispatch.dispatchSubscription(
+					'sess-o',
+					sub,
+					createCueEvent('file.changed', 'dual-cap-sub', {}),
+					'Output Agent'
+				)
+			).toBe(1);
+			await new Promise<void>((resolve) => setTimeout(resolve, 30));
+
+			expect(promptsSeen).toHaveLength(2);
+			expect(promptsSeen[1]).toContain('X'.repeat(40));
+			expect(promptsSeen[1]).not.toContain('X'.repeat(41));
+		});
 	});
 });

@@ -9,6 +9,12 @@ import * as path from 'node:path';
 import type * as http from 'node:http';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+vi.mock('../../../main/utils/sentry', () => ({
+	captureException: vi.fn(async () => undefined),
+}));
+
+import { captureException } from '../../../main/utils/sentry';
 import {
 	closeCueDb,
 	getCueDbHandle,
@@ -20,6 +26,8 @@ import {
 	isWebhookDeliveryClaimed,
 	listWebhookPendingScores,
 } from '../../../main/cue/cue-db';
+import { createCueQueuePersistence } from '../../../main/cue/cue-queue-persistence';
+import { resolveCueSpawnPermissionMode } from '../../../main/cue/cue-spawn-builder';
 import {
 	CueEscalationGate,
 	ESCALATION_DEFAULT_TTL_MS,
@@ -195,6 +203,7 @@ describe('CP5 CueEscalationGate & Durable Async Webhook Scoring (PR-3A)', () => 
 	}
 
 	beforeEach(async () => {
+		vi.mocked(captureException).mockClear();
 		tempDir = makeTempDir();
 		prevUserDataEnv = process.env.MAESTRO_USER_DATA;
 		process.env.MAESTRO_USER_DATA = tempDir;
@@ -1438,5 +1447,506 @@ subscriptions:
 			escalationId: parkedA.escalation.escalationId,
 			overrideValue: 5,
 		});
+	});
+
+	it('fails closed in isGuardBypassActive when DB is null, mirror row is missing, query throws, or waiver is revoked/expired', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		// (a) getDb() === null returns false
+		const nullDbGate = new CueEscalationGate({
+			policyService,
+			getDb: () => null,
+			now: () => clockMs,
+		});
+		expect(nullDbGate.isGuardBypassActive({ waiverId: 'waiver-missing-db' })).toBe(false);
+
+		// (b) Missing mirror row in cue_policy_waivers returns false
+		expect(gate.isGuardBypassActive({ waiverId: 'waiver-does-not-exist' })).toBe(false);
+
+		// (c) DB query throwing returns false AND calls captureException
+		const dbError = new Error('SQLITE_CORRUPT: simulated query failure');
+		const throwingDb = {
+			prepare: () => {
+				throw dbError;
+			},
+		} as unknown as NonNullable<ReturnType<typeof getCueDbHandle>>;
+		const throwingGate = new CueEscalationGate({
+			policyService,
+			getDb: () => throwingDb,
+			now: () => clockMs,
+		});
+		vi.mocked(captureException).mockClear();
+		expect(
+			throwingGate.isGuardBypassActive({
+				escalationId: 'esc-throw',
+				waiverId: 'waiver-throw',
+			})
+		).toBe(false);
+		expect(captureException).toHaveBeenCalledTimes(1);
+		expect(captureException).toHaveBeenCalledWith(
+			dbError,
+			expect.objectContaining({
+				operation: 'cue.escalation.isGuardBypassActive',
+				extra: expect.objectContaining({
+					escalationId: 'esc-throw',
+					waiverId: 'waiver-throw',
+				}),
+			})
+		);
+
+		// Seed active, expiring, and revoked waivers via real approval + revocation
+		const parkedActive = await gate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'active-sub',
+				dispatchContext: { prompt: 'Active run', guardKind: 'rate_limit' },
+			})
+		);
+		const approvedActive = await gate.approveEscalation({
+			escalationId: parkedActive.escalation.escalationId,
+			correlationToken: parkedActive.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 5 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 10,
+		});
+
+		// (e) Active, unrevoked, unexpired mirror row returns true
+		expect(
+			gate.isGuardBypassActive({
+				escalationId: parkedActive.escalation.escalationId,
+				waiverId: approvedActive.waiverId,
+			})
+		).toBe(true);
+
+		// (d1) Expired mirror row returns false (without passing approvedWaiverExpiresAt so mirror check decides)
+		clockMs += 5 * 60_000;
+		expect(
+			gate.isGuardBypassActive({
+				escalationId: parkedActive.escalation.escalationId,
+				waiverId: approvedActive.waiverId,
+			})
+		).toBe(false);
+
+		// (d2) Revoked mirror row returns false
+		clockMs -= 4 * 60_000; // back inside expiry window
+		await policyService.revokeWaiver(approvedActive.waiverId!, {
+			actorSurface: 'desktop-ui',
+			reason: 'Revoked for guard bypass check',
+		});
+		expect(
+			gate.isGuardBypassActive({
+				escalationId: parkedActive.escalation.escalationId,
+				waiverId: approvedActive.waiverId,
+			})
+		).toBe(false);
+	});
+
+	it('does not reinstate a waiver revoked during reconcileInFlight audit repair await or around Phase 3 commit', async () => {
+		// Case 1: revokeWaiver lands during hasApprovalAudit await (between initial ledger read and Phase 3)
+		const crashingGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			beforePhase3Commit: () => {
+				throw new Error('CRASH_BEFORE_PHASE_3');
+			},
+		});
+
+		const parked1 = await crashingGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'race-audit-sub',
+				dispatchContext: { prompt: 'Run raced during audit', guardKind: 'rate_limit' },
+			})
+		);
+		const esc1 = parked1.escalation;
+		const waiverId1 = computeDeterministicEscalationWaiverId(
+			esc1.escalationId,
+			esc1.correlationToken
+		);
+
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: esc1.escalationId,
+				correlationToken: esc1.correlationToken,
+				scope: 'duration',
+				durationMs: 10 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 15,
+			})
+		).rejects.toThrow('CRASH_BEFORE_PHASE_3');
+		expect(getPendingEscalation(esc1.escalationId)?.status).toBe('approving');
+
+		const origListAudit = policyService.listAudit.bind(policyService);
+		let revokedDuringAudit = false;
+		const listAuditSpy = vi.spyOn(policyService, 'listAudit').mockImplementation(async (opts) => {
+			if (!revokedDuringAudit) {
+				revokedDuringAudit = true;
+				await policyService.revokeWaiver(waiverId1, {
+					actorSurface: 'desktop-ui',
+					reason: 'Revoked concurrently during startup recovery audit check',
+				});
+			}
+			return origListAudit(opts);
+		});
+
+		const recoveredOverrides1: unknown[] = [];
+		const recoveryGate1 = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 1_000,
+			onApplyRuntimeOverride: (info) => recoveredOverrides1.push(info),
+		});
+
+		try {
+			const summary1 = await recoveryGate1.reconcileInFlight();
+			expect(summary1.completed).toBe(1);
+		} finally {
+			listAuditSpy.mockRestore();
+		}
+
+		// Mirror row in cue.db MUST remain revoked, runtime override MUST NOT apply, bypass MUST be false
+		const mirror1 = getCuePolicyWaiverRow(waiverId1);
+		expect(mirror1?.revokedAt).not.toBeNull();
+		const db = getCueDbHandle()!;
+		const rawMirror1 = db
+			.prepare(`SELECT revoked_at FROM cue_policy_waivers WHERE waiver_id = ?`)
+			.get(waiverId1) as { revoked_at: number | null } | undefined;
+		expect(rawMirror1?.revoked_at).not.toBeNull();
+		expect(recoveredOverrides1).toHaveLength(0);
+		expect(
+			recoveryGate1.isGuardBypassActive({
+				escalationId: esc1.escalationId,
+				waiverId: waiverId1,
+			})
+		).toBe(false);
+		const queued1 = db
+			.prepare(`SELECT event_json FROM cue_event_queue WHERE id = ?`)
+			.get(escalationQueueRowId(esc1.escalationId)) as { event_json: string } | undefined;
+		expect(queued1).toBeDefined();
+		expect(JSON.parse(queued1!.event_json).payload.approvedGuardKind).toBeUndefined();
+
+		// Case 2: revokeWaiver lands concurrently right between pre-commit read and post-commit check
+		const parked2 = await crashingGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'cost_cap',
+				subscriptionName: 'race-postcommit-sub',
+				dispatchContext: { prompt: 'Run raced around Phase 3', guardKind: 'cost_cap' },
+			})
+		);
+		const esc2 = parked2.escalation;
+		const waiverId2 = computeDeterministicEscalationWaiverId(
+			esc2.escalationId,
+			esc2.correlationToken
+		);
+
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: esc2.escalationId,
+				correlationToken: esc2.correlationToken,
+				scope: 'duration',
+				durationMs: 10 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 20,
+			})
+		).rejects.toThrow('CRASH_BEFORE_PHASE_3');
+
+		const origGetLedgerWaiver = policyService.getLedgerWaiver.bind(policyService);
+		let getLedgerCallsForEsc2 = 0;
+		const getWaiverSpy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockImplementation(async (waiverId: string) => {
+				if (waiverId === waiverId2) {
+					getLedgerCallsForEsc2 += 1;
+					// Call 1 = initial read, Call 2 = pre-commit read, Call 3 = post-commit read.
+					// Simulate revocation committing in the ledger right after Phase 3 commit!
+					if (getLedgerCallsForEsc2 === 3) {
+						await policyService.revokeWaiver(waiverId2, {
+							actorSurface: 'desktop-ui',
+							reason: 'Revoked concurrently around Phase 3 commit',
+						});
+					}
+				}
+				return origGetLedgerWaiver(waiverId);
+			});
+
+		const recoveredOverrides2: unknown[] = [];
+		const recoveryGate2 = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 2_000,
+			onApplyRuntimeOverride: (info) => recoveredOverrides2.push(info),
+		});
+
+		try {
+			const summary2 = await recoveryGate2.reconcileInFlight();
+			expect(summary2.completed).toBe(1);
+		} finally {
+			getWaiverSpy.mockRestore();
+		}
+
+		// Revocation synced into cue.db, runtime override NOT applied, guard bypass stripped & inactive
+		const mirror2 = getCuePolicyWaiverRow(waiverId2);
+		expect(mirror2?.revokedAt).not.toBeNull();
+		const rawMirror2 = db
+			.prepare(`SELECT revoked_at FROM cue_policy_waivers WHERE waiver_id = ?`)
+			.get(waiverId2) as { revoked_at: number | null } | undefined;
+		expect(rawMirror2?.revoked_at).not.toBeNull();
+		expect(recoveredOverrides2).toHaveLength(0);
+		expect(
+			recoveryGate2.isGuardBypassActive({
+				escalationId: esc2.escalationId,
+				waiverId: waiverId2,
+			})
+		).toBe(false);
+		const queued2 = db
+			.prepare(`SELECT event_json FROM cue_event_queue WHERE id = ?`)
+			.get(escalationQueueRowId(esc2.escalationId)) as { event_json: string } | undefined;
+		expect(queued2).toBeDefined();
+		expect(JSON.parse(queued2!.event_json).payload.approvedGuardKind).toBeUndefined();
+
+		// Case 3: commitPhase3Transaction itself preserves an already-revoked cue_policy_waivers
+		// mirror row even if the pre-commit ledger snapshot passed to Phase 3 was stale/unrevoked.
+		const parked3 = await crashingGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'race-mirror-preserve-sub',
+				dispatchContext: { prompt: 'Run with already-revoked mirror', guardKind: 'rate_limit' },
+			})
+		);
+		const esc3 = parked3.escalation;
+		const waiverId3 = computeDeterministicEscalationWaiverId(
+			esc3.escalationId,
+			esc3.correlationToken
+		);
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: esc3.escalationId,
+				correlationToken: esc3.correlationToken,
+				scope: 'duration',
+				durationMs: 10 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 12,
+			})
+		).rejects.toThrow('CRASH_BEFORE_PHASE_3');
+
+		const staleSnapshot3 = await policyService.getLedgerWaiver(waiverId3);
+		expect(staleSnapshot3?.revokedAt).toBeNull();
+		// Revoke waiver (which writes revoked_at into both ledger and cue_policy_waivers mirror)
+		await policyService.revokeWaiver(waiverId3, {
+			actorSurface: 'desktop-ui',
+			reason: 'Revoked before Phase 3 TX ran',
+		});
+
+		// Force initial & pre-commit reads to return the stale unrevoked snapshot so Phase 3 TX
+		// itself must preserve the existing mirror revocation atomically.
+		let callsForEsc3 = 0;
+		const staleSpy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockImplementation(async (waiverId: string) => {
+				if (waiverId === waiverId3) {
+					callsForEsc3 += 1;
+					if (callsForEsc3 <= 2) return staleSnapshot3;
+				}
+				return origGetLedgerWaiver(waiverId);
+			});
+
+		const recoveredOverrides3: unknown[] = [];
+		const recoveryGate3 = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 3_000,
+			onApplyRuntimeOverride: (info) => recoveredOverrides3.push(info),
+		});
+
+		try {
+			const summary3 = await recoveryGate3.reconcileInFlight();
+			expect(summary3.completed).toBe(1);
+		} finally {
+			staleSpy.mockRestore();
+		}
+
+		expect(getCuePolicyWaiverRow(waiverId3)?.revokedAt).not.toBeNull();
+		expect(recoveredOverrides3).toHaveLength(0);
+		expect(
+			recoveryGate3.isGuardBypassActive({
+				escalationId: esc3.escalationId,
+				waiverId: waiverId3,
+			})
+		).toBe(false);
+		const queued3 = db
+			.prepare(`SELECT event_json FROM cue_event_queue WHERE id = ?`)
+			.get(escalationQueueRowId(esc3.escalationId)) as { event_json: string } | undefined;
+		expect(queued3).toBeDefined();
+		expect(JSON.parse(queued3!.event_json).payload.approvedGuardKind).toBeUndefined();
+	});
+
+	it('binds cross-session fan-out waiver to policy owner session A while queueing execution for target session B so resumed run succeeds', async () => {
+		const projectA = path.join(tempDir, 'project-a');
+		const projectB = path.join(tempDir, 'project-b');
+		fs.mkdirSync(path.join(projectA, '.maestro'), { recursive: true });
+		fs.mkdirSync(path.join(projectB, '.maestro'), { recursive: true });
+		fs.writeFileSync(
+			path.join(projectA, '.maestro', 'cue.yaml'),
+			`settings:
+  max_concurrent: 2
+subscriptions:
+  - name: fanout-full-access
+    event: webhook.received
+    permission_mode: full
+    prompt: "Execute fan-out task on B"
+`,
+			'utf8'
+		);
+
+		const approvedCallbacks: Array<{
+			sessionId: string;
+			sourceSessionId?: string;
+			queueRowId: string;
+		}> = [];
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onApprovedQueued: (info) => {
+				approvedCallbacks.push({
+					sessionId: info.sessionId,
+					sourceSessionId: info.sourceSessionId,
+					queueRowId: info.queueRowId,
+				});
+			},
+		});
+		setDesktopCuePolicyService(policyService);
+		setActiveCueEscalationGate(gate);
+
+		const externalEvent = createCueEvent('webhook.received', 'fanout-full-access', {
+			body: { action: 'opened' },
+		});
+
+		// 1. Agent A's subscription fans out to Agent B with permission_mode: 'full' on an external trigger
+		const initialDecision = await resolveCueSpawnPermissionMode({
+			runId: 'run-fanout-1',
+			session: {
+				id: 'agent-B',
+				name: 'WorkerB',
+				toolType: 'claude-code',
+				projectRoot: projectB,
+			},
+			subscription: {
+				name: 'fanout-full-access',
+				event: 'webhook.received',
+				enabled: true,
+				permission_mode: 'full',
+				prompt: 'Execute fan-out task on B',
+			},
+			event: externalEvent,
+			promptPath: 'Execute fan-out task on B',
+			toolType: 'claude-code',
+			projectRoot: projectB,
+			templateContext: {} as never,
+			timeoutMs: 60_000,
+			permissionMode: 'full',
+			policySessionId: 'agent-A',
+			policyProjectRoot: projectA,
+			policyService,
+		});
+
+		expect(initialDecision.ok).toBe(false);
+
+		const pending = await gate.listPending();
+		expect(pending).toHaveLength(1);
+		expect(pending[0].policyId).toBe('cue.critical.unattended-full-access');
+		expect(pending[0].sessionId).toBe('agent-B');
+		expect(pending[0].subscriptionName).toBe('fanout-full-access');
+
+		// 2. Approve escalation: waiver MUST bind to owner A, queue row MUST target executor B
+		const approved = await gate.approveEscalation({
+			escalationId: pending[0].escalationId,
+			correlationToken: pending[0].correlationToken,
+			scope: 'once',
+			actorSurface: 'desktop-ui',
+			reason: 'Approve fan-out full access for trusted webhook',
+			confirmPhrase: 'ALLOW FULL ACCESS fanout-full-access',
+		});
+
+		expect(approved.ok).toBe(true);
+		expect(approved.waiverId).toBeTruthy();
+
+		const ledgerWaiver = await policyService.getLedgerWaiver(approved.waiverId!);
+		expect(ledgerWaiver?.sessionId).toBe('agent-A');
+		expect(ledgerWaiver?.projectRoot).toBe(projectA);
+
+		expect(getQueuedEvents('agent-A')).toHaveLength(0);
+		expect(getQueuedEvents('agent-B')).toHaveLength(1);
+		expect(approvedCallbacks).toEqual([
+			{
+				sessionId: 'agent-B',
+				sourceSessionId: 'agent-A',
+				queueRowId: escalationQueueRowId(pending[0].escalationId),
+			},
+		]);
+
+		// 3. Restore queued row through CueQueuePersistence and verify dispatchPolicy survived
+		const persistence = createCueQueuePersistence({
+			onLog: () => {},
+			getSessionTimeoutMs: () => 30 * 60_000,
+			knownSessionIds: () => new Set(['agent-A', 'agent-B']),
+			now: () => clockMs + 1_000,
+		});
+		const restored = persistence.restoreAll(
+			new Set([escalationQueueRowId(pending[0].escalationId)])
+		);
+		expect(restored).not.toBeNull();
+		const restoredForB = restored!.get('agent-B') ?? [];
+		expect(restoredForB).toHaveLength(1);
+		expect(restoredForB[0].dispatchPolicy).toMatchObject({
+			sourceSessionId: 'agent-A',
+			sourceProjectRoot: projectA,
+			permissionMode: 'full',
+		});
+
+		// 4. Resumed run executes on Agent B using restored dispatchPolicy (policySessionId = A) and SUCCEEDS
+		const resumedDecision = await resolveCueSpawnPermissionMode({
+			runId: 'run-fanout-2',
+			session: {
+				id: 'agent-B',
+				name: 'WorkerB',
+				toolType: 'claude-code',
+				projectRoot: projectB,
+			},
+			subscription: {
+				name: restoredForB[0].subscriptionName,
+				event: restoredForB[0].event.type,
+				enabled: true,
+				permission_mode: restoredForB[0].dispatchPolicy?.permissionMode,
+				prompt: restoredForB[0].prompt,
+			},
+			event: restoredForB[0].event,
+			promptPath: restoredForB[0].prompt,
+			toolType: 'claude-code',
+			projectRoot: projectB,
+			templateContext: {} as never,
+			timeoutMs: 60_000,
+			permissionMode: restoredForB[0].dispatchPolicy?.permissionMode,
+			policySessionId: restoredForB[0].dispatchPolicy?.sourceSessionId,
+			policyProjectRoot: restoredForB[0].dispatchPolicy?.sourceProjectRoot,
+			policyService,
+		});
+
+		expect(resumedDecision).toEqual({
+			ok: true,
+			mode: 'full',
+			policyReceiptId: approved.policyReceiptId,
+		});
+
+		// No second escalation was parked
+		expect(await gate.listPending()).toEqual([]);
 	});
 });

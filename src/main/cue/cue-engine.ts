@@ -2111,12 +2111,13 @@ export class CueEngine {
 		// Dedupe by config root so two sessions sharing the same cue.yaml don't
 		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
 		// case) over the session's own projectRoot.
-		const states = this.registry.snapshot();
-		const sessions = this.deps.getSessions();
-		const projectRootById = new Map(sessions.map((s) => [s.id, s.projectRoot]));
+		const initialStates = this.registry.snapshot();
+		const initialProjectRootById = new Map(
+			this.deps.getSessions().map((s) => [s.id, s.projectRoot])
+		);
 		const roots = new Set<string>();
-		for (const [sessionId, state] of states) {
-			const root = state.configRoot ?? projectRootById.get(sessionId);
+		for (const [sessionId, state] of initialStates) {
+			const root = state.configRoot ?? initialProjectRootById.get(sessionId);
 			if (root) roots.add(root);
 		}
 
@@ -2152,14 +2153,24 @@ export class CueEngine {
 			}
 		}
 
-		// Mirror the new settings into in-memory state only for roots whose YAML
-		// actually saved, so failed roots remain consistent with disk.
-		const writtenRootSet = new Set(writtenRoots);
-		for (const [sessionId, state] of states) {
-			const root = state.configRoot ?? projectRootById.get(sessionId);
-			if (!root || !writtenRootSet.has(root)) continue;
-			state.config.settings = { ...state.config.settings, ...globalSettings };
-			if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
+		// Mirror the new settings into live in-memory state only for roots whose
+		// YAML actually saved, so failed roots remain consistent with disk.
+		// Re-read the live registry and session list after the async YAML writes:
+		// a session may have re-registered (replacing its SessionState object),
+		// been removed, or newly registered on a written root while awaiting the
+		// lock. Mutating the pre-wait snapshot would leave the live entry stale.
+		if (writtenRoots.length > 0) {
+			const writtenRootSet = new Set(writtenRoots);
+			const liveStates = this.registry.snapshot();
+			const liveProjectRootById = new Map(
+				this.deps.getSessions().map((s) => [s.id, s.projectRoot])
+			);
+			for (const [sessionId, state] of liveStates) {
+				const root = state.configRoot ?? liveProjectRootById.get(sessionId);
+				if (!root || !writtenRootSet.has(root)) continue;
+				state.config.settings = { ...state.config.settings, ...globalSettings };
+				if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
+			}
 		}
 
 		// A settings change can free capacity with no run finishing (the

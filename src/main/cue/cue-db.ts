@@ -3091,6 +3091,7 @@ export interface CueRuntimeGuardHistory {
 	usageSamples: Array<{ timestamp: number; streamUsageJson: string }>;
 	firingEvents: Array<{
 		sessionId: string;
+		/** Persisted subscription owner (`policyOwnerSessionId`) for hourly rate-limit attribution. */
 		sourceSessionId?: string;
 		subscriptionName: string;
 		timestamp: number;
@@ -3144,10 +3145,10 @@ export function getCueRuntimeGuardHistory(now: number = Date.now()): CueRuntimeG
 				if (parsed && parsed.droppedFromQueue === true) continue;
 				if (
 					parsed &&
-					typeof parsed.sourceSessionId === 'string' &&
-					parsed.sourceSessionId.length > 0
+					typeof parsed.policyOwnerSessionId === 'string' &&
+					parsed.policyOwnerSessionId.length > 0
 				) {
-					sourceSessionId = parsed.sourceSessionId;
+					sourceSessionId = parsed.policyOwnerSessionId;
 				}
 			} catch {
 				// Non-JSON payload: keep as a real run firing.
