@@ -146,6 +146,107 @@ describe('CueRuntimeAlertBanner', () => {
 		fireEvent.click(screen.getByTestId('banner-switch-fail-closed'));
 		await waitFor(() => expect(onSwitch).toHaveBeenCalledTimes(1));
 	});
+
+	it('continues Stop All after an individual abort failure and reports which runs failed', async () => {
+		const onAbort = vi
+			.fn()
+			.mockResolvedValueOnce({ ok: true })
+			.mockRejectedValueOnce(new Error('IPC timeout'))
+			.mockResolvedValueOnce({ ok: true });
+		const escA = makeEscalation({
+			escalationId: 'esc-a',
+			correlationToken: 'tok-a',
+			tier: 3,
+			subscriptionName: 'deploy-prod',
+			policyId: 'cue.critical.unattended-full-access',
+		});
+		const escB = makeEscalation({
+			escalationId: 'esc-b',
+			correlationToken: 'tok-b',
+			tier: 2,
+			subscriptionName: 'pr-webhook',
+			policyId: 'cue.risk.susfactor-bypass',
+		});
+		const escC = makeEscalation({
+			escalationId: 'esc-c',
+			correlationToken: 'tok-c',
+			tier: 1,
+			subscriptionName: 'ci-loop',
+			policyId: 'cue.guard.chain-depth',
+		});
+
+		render(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[escC, escB, escA]}
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={vi.fn()}
+				onAbortEscalation={onAbort}
+				webDesktopOverride={false}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('banner-stop-all-paused'));
+		await waitFor(() => {
+			expect(onAbort).toHaveBeenCalledTimes(3);
+			expect(onAbort).toHaveBeenNthCalledWith(
+				1,
+				expect.objectContaining({ escalationId: 'esc-a', correlationToken: 'tok-a' })
+			);
+			expect(onAbort).toHaveBeenNthCalledWith(
+				2,
+				expect.objectContaining({ escalationId: 'esc-b', correlationToken: 'tok-b' })
+			);
+			expect(onAbort).toHaveBeenNthCalledWith(
+				3,
+				expect.objectContaining({ escalationId: 'esc-c', correlationToken: 'tok-c' })
+			);
+		});
+		expect(screen.getByText(/Could not stop "pr-webhook" \(IPC timeout\)/)).toBeInTheDocument();
+	});
+
+	it('identifies the target chain name on Allow +25 when higher-tier escalations occupy the headline', async () => {
+		const onApprove = vi.fn().mockResolvedValue({ ok: true });
+		const escA = makeEscalation({
+			escalationId: 'esc-a',
+			tier: 3,
+			subscriptionName: 'deploy-prod',
+			policyId: 'cue.critical.unattended-full-access',
+		});
+		const escB = makeEscalation({
+			escalationId: 'esc-b',
+			tier: 2,
+			subscriptionName: 'pr-webhook',
+			policyId: 'cue.risk.susfactor-bypass',
+		});
+		const escC = makeEscalation({
+			escalationId: 'esc-c',
+			correlationToken: 'tok-c',
+			tier: 1,
+			subscriptionName: 'nightly-chain',
+			policyId: 'cue.guard.chain-depth',
+		});
+
+		render(
+			<CueRuntimeAlertBanner
+				theme={mockTheme}
+				escalations={[escA, escB, escC]}
+				onInspectEscalations={vi.fn()}
+				onApproveEscalation={onApprove}
+				onAbortEscalation={vi.fn()}
+				webDesktopOverride={false}
+			/>
+		);
+
+		const allowBtn = screen.getByTestId('banner-allow-plus-25');
+		expect(allowBtn).toHaveTextContent('Allow +25 (nightly-chain)');
+		fireEvent.click(allowBtn);
+		await waitFor(() => {
+			expect(onApprove).toHaveBeenCalledWith(
+				expect.objectContaining({ escalationId: 'esc-c', correlationToken: 'tok-c' })
+			);
+		});
+	});
 });
 
 describe('CueSafetyHeaderPill', () => {

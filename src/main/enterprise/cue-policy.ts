@@ -106,6 +106,47 @@ export interface ComposedCuePolicyRule extends CuePolicyRule {
 	readonly enterpriseLocked: boolean;
 	/** Human-readable explanation when `enterpriseLocked` is true. */
 	readonly enterpriseReason?: string;
+	/** True when contradictory managed bounds (`min > max`) leave no satisfiable value. */
+	readonly boundsUnsatisfiable?: boolean;
+}
+
+/** Process-scoped provider supplying live managed policy status and installed Cue ceiling. */
+export interface InstalledCueEnterprisePolicyProvider {
+	getStatus: () => ManagedPolicyStatusLike | null | undefined;
+	getInstalledCeiling?: () => CuePolicyCeiling | null | undefined;
+}
+
+let installedCueEnterpriseProvider: InstalledCueEnterprisePolicyProvider | null = null;
+
+/**
+ * Register (or clear with `null`) the host's installed managed Cue enterprise policy provider.
+ * Used by desktop boot and standalone managed host adapters so `CuePolicyService`,
+ * `cue-policy-runtime`, and `evaluateConfigReadOnlyInMemory` all enforce the active ceiling
+ * by default unless a caller explicitly injects a custom `getEnterpriseCeiling`.
+ */
+export function setInstalledCueEnterprisePolicyProvider(
+	provider: InstalledCueEnterprisePolicyProvider | null
+): void {
+	installedCueEnterpriseProvider = provider;
+}
+
+/** Return the currently registered installed managed Cue enterprise policy provider, if any. */
+export function getInstalledCueEnterprisePolicyProvider(): InstalledCueEnterprisePolicyProvider | null {
+	return installedCueEnterpriseProvider;
+}
+
+/**
+ * Read the effective Cue enterprise ceiling from the installed managed policy provider.
+ * Returns the unmanaged state when no managed policy provider is installed.
+ */
+export function readInstalledCueEnterpriseCeiling(): ResolvedCueEnterpriseCeiling {
+	if (!installedCueEnterpriseProvider) {
+		return resolveEffectiveCueCeiling({ status: null, installedCeiling: null });
+	}
+	return resolveEffectiveCueCeiling({
+		status: installedCueEnterpriseProvider.getStatus(),
+		installedCeiling: installedCueEnterpriseProvider.getInstalledCeiling?.() ?? null,
+	});
 }
 
 /** Resolved enterprise standing + effective Cue ceiling for a host. */
@@ -438,6 +479,7 @@ export function composeCuePolicyCeiling(
 
 	// Narrow bounds monotonically.
 	let composedBounds: CuePolicyNumericBounds | undefined = rule.bounds;
+	let boundsUnsatisfiable = false;
 	if (rule.bounds) {
 		const minAllowed = Math.max(rule.bounds.minAllowed, override.minValue ?? -Infinity);
 		const maxAllowed = Math.min(rule.bounds.maxAllowed, override.maxValue ?? Infinity);
@@ -448,12 +490,14 @@ export function composeCuePolicyCeiling(
 			reasons.push(`maximum capped at ${maxAllowed}`);
 		}
 		if (minAllowed > maxAllowed) {
-			// Contradictory range fails closed so no waiver can widen past the ceiling.
+			// Contradictory range fails closed: preserve the inverted bounds and flag
+			// `boundsUnsatisfiable` so no value or waiver can silently satisfy an endpoint.
 			overridable = false;
-			reasons.push('managed bounds leave no overridable range');
+			boundsUnsatisfiable = true;
+			reasons.push(`managed bounds are contradictory (${minAllowed} > ${maxAllowed})`);
 			composedBounds = {
 				...rule.bounds,
-				minAllowed: maxAllowed,
+				minAllowed,
 				maxAllowed,
 			};
 		} else {
@@ -543,6 +587,7 @@ export function composeCuePolicyCeiling(
 		...(minReasonLength !== undefined ? { minReasonLength } : {}),
 		allowRemoteGrant,
 		...(composedBounds ? { bounds: composedBounds } : {}),
+		...(boundsUnsatisfiable ? { boundsUnsatisfiable: true } : {}),
 		...(confirmPhraseTemplate ? { confirmPhraseTemplate } : {}),
 		enterpriseLocked,
 		...(enterpriseLocked

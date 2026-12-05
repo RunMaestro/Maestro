@@ -32,6 +32,7 @@ import {
 import type { CueStatusServerHandle } from '../../main/cue/cue-status-server';
 import { createSystemdNotifier, watchdogIntervalMs } from '../../main/cue/cue-systemd-notify';
 import { createCueNotifyWebhook, parseNotifyWebhookUrl } from '../../main/cue/cue-notify-webhook';
+import { createCuePolicyServiceForDataDir } from '../../main/cue/policy/cue-policy-runtime';
 import {
 	consoleCueLog,
 	createStandaloneCueEngine,
@@ -241,11 +242,39 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 	// handed, so refuse a missing one first.
 	requireDataDirOrExit({ json: options.json, log });
 	// Fail fast on a bad --notify-webhook, with our own message: commander's
-	// would quote the raw value, credentials and all.
+	// would quote the raw value, credentials and all. Derive the outbound
+	// webhook target waiver once so both URL parsing and pinned delivery honor
+	// an active `cue.risk.outbound-webhook-target` waiver (and stay blocked without one).
 	let webhookTarget: ReturnType<typeof parseNotifyWebhookUrl> | undefined;
+	let allowPrivateNotifyWebhookTargets = false;
 	if (options.notifyWebhook !== undefined) {
 		try {
-			webhookTarget = parseNotifyWebhookUrl(options.notifyWebhook);
+			let parsedOrigin: string | undefined;
+			try {
+				parsedOrigin = new URL(options.notifyWebhook).origin;
+			} catch {
+				parsedOrigin = undefined;
+			}
+			const handle = await createCuePolicyServiceForDataDir({ dataDir: dataDir.dir });
+			try {
+				const decision = await handle.service.evaluateAction({
+					policyId: 'cue.risk.outbound-webhook-target',
+					actorSurface: 'standalone-engine',
+					chokePoint: 'config-load',
+					...(parsedOrigin ? { targetOrigin: parsedOrigin } : {}),
+				});
+				allowPrivateNotifyWebhookTargets = decision.allowed;
+			} finally {
+				await handle.dispose();
+			}
+		} catch {
+			allowPrivateNotifyWebhookTargets = false;
+		}
+		try {
+			webhookTarget = parseNotifyWebhookUrl(options.notifyWebhook, {
+				allowPrivateTargets: allowPrivateNotifyWebhookTargets,
+				allowInsecureBasicAuth: allowPrivateNotifyWebhookTargets,
+			});
 		} catch (err) {
 			const message = (err as Error).message;
 			if (options.json) {
@@ -342,7 +371,11 @@ export async function cueEngineStart(options: CueEngineStartOptions = {}): Promi
 	}
 
 	const webhook = webhookTarget
-		? createCueNotifyWebhook({ target: webhookTarget, onLog: log })
+		? createCueNotifyWebhook({
+				target: webhookTarget,
+				onLog: log,
+				allowPrivateTargets: allowPrivateNotifyWebhookTargets,
+			})
 		: null;
 	if (webhook) log('info', `Notify webhook: ${webhook.display}`);
 

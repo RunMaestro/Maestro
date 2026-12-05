@@ -440,7 +440,10 @@ export interface CueSubscriptionHashInput {
 	promptFileHashes?: Record<string, string>;
 	/** SHA-256 digests of every `.md` path in `auto_run.documents` bytes on disk. */
 	autoRunDocHashes?: Record<string, string>;
+	agent_id?: string;
 	fan_out?: string[];
+	fan_out_ids?: string[];
+	fan_out_prompts?: string[];
 	auto_run?: unknown;
 	webhook?: unknown;
 	watch?: string;
@@ -453,8 +456,9 @@ export interface CueSubscriptionHashInput {
 /**
  * Build the deterministic RFC 8785 canonical JSON payload hashed for `subscriptionHash`.
  * Visual-only fields (`pipeline_color`, `target_node_key`, `fan_out_node_keys`) are
- * intentionally omitted so canvas edits do not break security waivers, while external
- * prompt and Auto Run document digests are included so file edits invalidate waivers.
+ * intentionally omitted so canvas edits do not break security waivers, while stable
+ * execution targets (`agent_id`, `fan_out_ids`, `fan_out_prompts`) and external
+ * prompt / Auto Run document digests are included so target or file edits invalidate waivers.
  */
 export function canonicalSubscriptionHashPayload(input: CueSubscriptionHashInput): string {
 	return canonicalJson({
@@ -466,7 +470,10 @@ export function canonicalSubscriptionHashPayload(input: CueSubscriptionHashInput
 		output_prompt: input.output_prompt ?? null,
 		promptFileHashes: input.promptFileHashes ?? {},
 		autoRunDocHashes: input.autoRunDocHashes ?? {},
+		agent_id: input.agent_id ?? null,
 		fan_out: input.fan_out ?? null,
+		fan_out_ids: input.fan_out_ids ?? null,
+		fan_out_prompts: input.fan_out_prompts ?? null,
 		auto_run: input.auto_run ?? null,
 		webhook: input.webhook ?? null,
 		watch: input.watch ?? null,

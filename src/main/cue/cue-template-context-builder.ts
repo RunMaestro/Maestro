@@ -248,16 +248,23 @@ enricherRegistry.set('webhook.received', (event, subscription, _runId, options) 
 			: MAX_WEBHOOK_BODY_CHARS;
 
 	const payloadCap =
-		typeof event.payload._susfactorMaxChars === 'number'
-			? event.payload._susfactorMaxChars
+		typeof event.payload._susfactorMaxChars === 'number' &&
+		Number.isFinite(event.payload._susfactorMaxChars) &&
+		event.payload._susfactorMaxChars >= 1
+			? resolveSusFactorMaxChars(event.payload._susfactorMaxChars)
+			: undefined;
+	const liveCap =
+		typeof options?.susfactorMaxChars === 'number' &&
+		Number.isFinite(options.susfactorMaxChars) &&
+		options.susfactorMaxChars >= 1
+			? resolveSusFactorMaxChars(options.susfactorMaxChars)
 			: undefined;
 	const susfactorActive = options?.susfactorEnabled !== false || payloadCap !== undefined;
-	const effectiveCap = susfactorActive
-		? Math.min(
-				configuredBodyCap,
-				resolveSusFactorMaxChars(options?.susfactorMaxChars ?? payloadCap ?? MAX_SCORED_CHARS)
-			)
-		: configuredBodyCap;
+	const scanCap =
+		payloadCap !== undefined && liveCap !== undefined
+			? Math.min(payloadCap, liveCap)
+			: (payloadCap ?? liveCap ?? MAX_SCORED_CHARS);
+	const effectiveCap = susfactorActive ? Math.min(configuredBodyCap, scanCap) : configuredBodyCap;
 
 	return {
 		webhookPath: String(event.payload.path ?? ''),
@@ -346,25 +353,39 @@ const CUE_CONTEXT_TO_ENV_NAME: ReadonlyArray<readonly [keyof CueTemplateContext,
 	['webhookHeaders', 'CUE_WEBHOOK_HEADERS'],
 ];
 
+export interface BuildCueEnvVarsOptions {
+	/** Optional caller-configured value cap (clamped to 100,000 chars). */
+	maxValueChars?: number;
+}
+
 /**
  * Project a built `CueTemplateContext` into sanitized `CUE_*` environment
- * variables (NUL-stripped, capped at 32 KB each). Non-empty values only so
+ * variables (NUL-stripped, capped at `maxValueChars` or 32 KB by default). Non-empty values only so
  * scripts see clean unset checks for fields unrelated to the triggering event.
  */
-export function buildCueEnvVars(cue: CueTemplateContext | undefined): Record<string, string> {
+export function buildCueEnvVars(
+	cue: CueTemplateContext | undefined,
+	options?: BuildCueEnvVarsOptions
+): Record<string, string> {
 	if (!cue) return {};
+	const maxChars =
+		typeof options?.maxValueChars === 'number' &&
+		Number.isFinite(options.maxValueChars) &&
+		options.maxValueChars >= 1
+			? Math.min(MAX_CONFIGURABLE_WEBHOOK_BODY_CHARS, Math.floor(options.maxValueChars))
+			: MAX_CUE_ENV_VAR_CHARS;
 	const env: Record<string, string> = {};
 	for (const [key, envName] of CUE_CONTEXT_TO_ENV_NAME) {
 		const raw = cue[key];
 		if (typeof raw === 'string' && raw.length > 0) {
-			env[envName] = sanitizeCueEnvValue(raw);
+			env[envName] = sanitizeCueEnvValue(raw, maxChars);
 		}
 	}
 	for (const [key, raw] of Object.entries(cue as Record<string, unknown>)) {
 		if (typeof raw !== 'string' || raw.length === 0) continue;
 		if (key.startsWith('output_') || key.startsWith('forwarded_')) {
 			const safeSuffix = key.toUpperCase().replace(/[^A-Z0-9_]/g, '_');
-			env[`CUE_${safeSuffix}`] = sanitizeCueEnvValue(raw);
+			env[`CUE_${safeSuffix}`] = sanitizeCueEnvValue(raw, maxChars);
 		}
 	}
 	return env;

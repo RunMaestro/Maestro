@@ -373,6 +373,15 @@ export async function cuePolicyWaive(
 		options.overrideValue !== undefined ? parseCliJsonOrScalar(options.overrideValue) : undefined;
 	const targetLabel = options.subscription ?? options.pipeline ?? projectRoot ?? 'cue';
 
+	let precomputedSubscriptionHash: string | undefined;
+	if (projectRoot && options.subscription) {
+		const sub = readProjectSubscription(projectRoot, options.subscription);
+		if (sub) {
+			const { computeSubscriptionHash } = await import('../../main/cue/policy/cue-policy-service');
+			precomputedSubscriptionHash = computeSubscriptionHash(sub, { projectRoot });
+		}
+	}
+
 	const request: Omit<CueGrantWaiverRequest, 'actorSurface'> = {
 		policyId,
 		scope,
@@ -380,6 +389,9 @@ export async function cuePolicyWaive(
 		...(overrideValue !== undefined ? { overrideValue } : {}),
 		...(projectRoot !== undefined ? { projectRoot } : {}),
 		...(options.subscription !== undefined ? { subscriptionName: options.subscription } : {}),
+		...(precomputedSubscriptionHash !== undefined
+			? { subscriptionHash: precomputedSubscriptionHash }
+			: {}),
 		...(options.pipeline !== undefined ? { pipelineName: options.pipeline } : {}),
 		targetLabel,
 		...(options.reason !== undefined ? { reason: options.reason } : {}),
@@ -391,8 +403,8 @@ export async function cuePolicyWaive(
 			'cue_policy_waive',
 			{ request },
 			async ({ service }) => {
-				let subscriptionHash: string | undefined;
-				if (projectRoot && options.subscription) {
+				let subscriptionHash = precomputedSubscriptionHash;
+				if (!subscriptionHash && projectRoot && options.subscription) {
 					const sub = readProjectSubscription(projectRoot, options.subscription);
 					if (sub) {
 						subscriptionHash = service.computeSubscriptionHash(sub, { projectRoot });

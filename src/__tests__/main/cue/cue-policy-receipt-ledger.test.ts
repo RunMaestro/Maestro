@@ -482,3 +482,92 @@ describe('CuePolicyReceiptStore real worker-thread transport', () => {
 		}
 	});
 });
+
+describe('Full ledger integrity, POSIX key permissions, and atomic anchor sentinel', () => {
+	it('verifyIntegrity() detects corruption of an ordinary waiver row outside metadata buckets', () => {
+		const anchor = fakeAnchor({ value: null });
+		const ledger = new CuePolicyReceiptLedger({
+			baseDir: policyDir,
+			keyringAnchor: anchor,
+		});
+
+		ledger.putWaiver(makeWaiver('waiver-corrupt-1'));
+		expect(ledger.verifyIntegrity().ok).toBe(true);
+
+		// Directly tamper with the waiver payload in policy-receipts.sqlite while keeping row count identical.
+		const rawDb = new Database(path.join(policyDir, 'policy-receipts.sqlite'));
+		try {
+			const row = rawDb
+				.prepare('SELECT key, value FROM entries WHERE key = ?')
+				.get(`${CUE_POLICY_WAIVER_KEY_PREFIX}waiver-corrupt-1`) as { key: string; value: string };
+			const tampered = JSON.parse(row.value) as Record<string, unknown>;
+			tampered.reason = 'Tampered without updating HMAC or Merkle tree';
+			rawDb
+				.prepare('UPDATE entries SET value = ? WHERE key = ?')
+				.run(JSON.stringify(tampered), row.key);
+		} finally {
+			rawDb.close();
+		}
+
+		// A fresh ledger instance MUST fail verifyIntegrity() on the corrupted waiver row.
+		const verifyLedger = new CuePolicyReceiptLedger({
+			baseDir: policyDir,
+			keyringAnchor: anchor,
+		});
+		expect(() => verifyLedger.verifyIntegrity()).toThrow(
+			expect.objectContaining({ code: 'CUE_SAFETY_FLOOR_VIOLATION' })
+		);
+	});
+
+	it('rejects an existing POSIX local anchor key file with group/other permissions (0644) before reading', () => {
+		if (process.platform === 'win32') return;
+		const keyFile = path.join(dir, 'weak-policy.key');
+		const ledgerDir = path.join(dir, 'weak-key-ledger');
+
+		// First initialize cleanly (writes 0600 key file).
+		const initLedger = new CuePolicyReceiptLedger({
+			baseDir: ledgerDir,
+			keyringAnchor: noAnchor(),
+			policyKeyFilePath: keyFile,
+		});
+		expect(initLedger.anchorInfo().allowsTier3).toBe(true);
+
+		// Loosen permissions to 0644 -> subsequent open MUST fail closed.
+		fs.chmodSync(keyFile, 0o644);
+		const reopened = new CuePolicyReceiptLedger({
+			baseDir: ledgerDir,
+			keyringAnchor: noAnchor(),
+			policyKeyFilePath: keyFile,
+		});
+		expect(() => reopened.anchorInfo()).toThrow(
+			expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+		);
+
+		// Also reject a brand-new ledger pointed at a pre-existing 0644 key file.
+		const freshDir = path.join(dir, 'fresh-weak-key-ledger');
+		const freshLedger = new CuePolicyReceiptLedger({
+			baseDir: freshDir,
+			keyringAnchor: noAnchor(),
+			policyKeyFilePath: keyFile,
+		});
+		expect(() => freshLedger.anchorInfo()).toThrow(
+			expect.objectContaining({ code: 'CUE_ANCHOR_UNAVAILABLE' })
+		);
+	});
+
+	it('publishes anchor.meta.json atomically and leaves no leftover temp files', () => {
+		const metaLedgerDir = path.join(dir, 'atomic-meta-ledger');
+		const anchor = fakeAnchor({ value: null });
+		const ledger = new CuePolicyReceiptLedger({
+			baseDir: metaLedgerDir,
+			keyringAnchor: anchor,
+		});
+
+		const info = ledger.anchorInfo();
+		expect(info.anchorKind).toBe('keyring');
+
+		const files = fs.readdirSync(metaLedgerDir);
+		expect(files).toContain('anchor.meta.json');
+		expect(files.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+	});
+});

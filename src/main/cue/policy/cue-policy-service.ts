@@ -60,10 +60,15 @@ import {
 	clampPresetToCeiling,
 	composeCuePolicyCeiling,
 	effectiveSusFactorFailMode,
+	readInstalledCueEnterpriseCeiling,
 	type ComposedCuePolicyRule,
 	type ResolvedCueEnterpriseCeiling,
 } from '../../enterprise/cue-policy';
-import { foldPathCase, isPathWithin } from '../../utils/real-path-containment';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../../utils/real-path-containment';
 import {
 	allowSusFactorBlock as allowDbSusFactorBlock,
 	dismissSusFactorBlock as dismissDbSusFactorBlock,
@@ -80,14 +85,6 @@ const SUB_NAME_SAFE_REGEX = /^[^:\r\n\u0000-\u001f\u007f]{1,128}$/;
 const BROAD_WATCH_GLOBS = new Set(['*', '**', '**/*', './*', './**', './**/*']);
 const DEFAULT_SELF_EDIT_COOLDOWN_MS = 3_000;
 const MIN_WEBHOOK_SECRET_LENGTH = 16;
-const UNMANAGED_ENTERPRISE_STATE: ResolvedCueEnterpriseCeiling = Object.freeze({
-	managed: false,
-	onlineReady: false,
-	policyRevision: null,
-	ceiling: null,
-	defaultedToStrict: false,
-	failClosedForNewElevatedWaivers: false,
-});
 
 /** Subscription shape accepted by CP1 evaluation and canonical hashing. */
 export type CueSubscriptionPolicyInput = Omit<Partial<CueSubscription>, 'fan_out_prompt_files'> & {
@@ -108,6 +105,7 @@ export interface CueConfigPolicyInput {
 export interface CueHashOptions {
 	projectRoot?: string;
 	autoRunFolderPath?: string;
+	platform?: NodeJS.Platform;
 	fileReader?: (resolvedPath: string) => Buffer | null;
 }
 
@@ -140,6 +138,8 @@ export interface CueActionEvaluationRequest {
 	targetOrigin?: string;
 	currentValue?: unknown;
 	limitValue?: unknown;
+	/** Optional bounds selector for multi-metric rules (e.g. `max_chain_runs` up to 250 on `cue.risk.high-fanout-amplification`). */
+	overrideBoundsKind?: 'chain-runs';
 	message?: string;
 	blastRadius?: Partial<CueBlastRadiusPreview>;
 	safeFix?: CuePolicySafeFix;
@@ -241,6 +241,7 @@ export interface CueSusFactorBlockActionResult {
 	policyReceiptId?: string;
 	waiverId?: string;
 	dispatched?: boolean;
+	error?: string;
 }
 
 export interface CuePolicyServiceOptions {
@@ -314,21 +315,46 @@ function defaultReadFileBytes(filePath: string): Buffer | null {
 
 function resolvePromptFileForHash(
 	rawPath: string,
-	projectRoot: string | undefined,
-	fileReader: (resolvedPath: string) => Buffer | null
+	baseDir: string | undefined,
+	fileReader: (resolvedPath: string) => Buffer | null,
+	options: { enforceContainment?: boolean; platform?: NodeJS.Platform } = {}
 ): string {
-	const resolved = projectRoot
+	const platform = options.platform ?? process.platform;
+	const enforceContainment = options.enforceContainment === true;
+
+	if (enforceContainment && hasLexicalTraversalOrAbsolute(rawPath)) {
+		return `rejected:outside-root:${rawPath}`;
+	}
+
+	const resolved = baseDir
 		? path.isAbsolute(rawPath)
 			? path.resolve(rawPath)
-			: path.resolve(projectRoot, rawPath)
+			: path.resolve(baseDir, rawPath)
 		: path.resolve(rawPath);
 
-	// Prefer canonical realpath when file exists on disk so symlink targets are hashed faithfully.
 	let targetPath = resolved;
-	try {
-		targetPath = fs.realpathSync.native(resolved);
-	} catch {
-		/* fall back to resolved path for custom fileReader or missing file sentinel */
+	if (enforceContainment && baseDir) {
+		if (fs.existsSync(resolved)) {
+			const check = isPathInsideTrustedRoots(resolved, [baseDir], platform);
+			if (!check.contained || !check.realPath) {
+				return `rejected:outside-root:${rawPath}`;
+			}
+			targetPath = check.realPath;
+		} else {
+			const realBase = realpathThroughAncestor(baseDir);
+			const realCandidate = realpathThroughAncestor(resolved);
+			if (!isPathWithin(foldPathCase(realCandidate, platform), foldPathCase(realBase, platform))) {
+				return `rejected:outside-root:${rawPath}`;
+			}
+			targetPath = realCandidate;
+		}
+	} else {
+		// Prefer canonical realpath when file exists on disk so symlink targets are hashed faithfully.
+		try {
+			targetPath = fs.realpathSync.native(resolved);
+		} catch {
+			/* fall back to resolved path for custom fileReader or missing file sentinel */
+		}
 	}
 
 	const bytes = fileReader(targetPath);
@@ -349,6 +375,7 @@ export function computeSubscriptionHash(
 ): string {
 	const fileReader = options.fileReader ?? defaultReadFileBytes;
 	const projectRoot = options.projectRoot;
+	const platform = options.platform ?? process.platform;
 
 	const promptFileHashes: Record<string, string> = {};
 	const promptFile = sub.prompt_file ?? sub.promptSpec?.file;
@@ -356,7 +383,8 @@ export function computeSubscriptionHash(
 		promptFileHashes[`prompt_file:${promptFile}`] = resolvePromptFileForHash(
 			promptFile,
 			projectRoot,
-			fileReader
+			fileReader,
+			{ enforceContainment: true, platform }
 		);
 	}
 
@@ -365,7 +393,8 @@ export function computeSubscriptionHash(
 		promptFileHashes[`output_prompt_file:${outputPromptFile}`] = resolvePromptFileForHash(
 			outputPromptFile,
 			projectRoot,
-			fileReader
+			fileReader,
+			{ enforceContainment: true, platform }
 		);
 	}
 
@@ -380,7 +409,8 @@ export function computeSubscriptionHash(
 				promptFileHashes[`fan_out_prompt_file:${target}:${fileRef}`] = resolvePromptFileForHash(
 					fileRef,
 					projectRoot,
-					fileReader
+					fileReader,
+					{ enforceContainment: true, platform }
 				);
 			}
 		}
@@ -392,7 +422,10 @@ export function computeSubscriptionHash(
 		const docBaseDir = options.autoRunFolderPath ?? projectRoot;
 		for (const docPath of docs) {
 			if (typeof docPath === 'string' && docPath.trim().length > 0) {
-				autoRunDocHashes[docPath] = resolvePromptFileForHash(docPath, docBaseDir, fileReader);
+				autoRunDocHashes[docPath] = resolvePromptFileForHash(docPath, docBaseDir, fileReader, {
+					enforceContainment: false,
+					platform,
+				});
 			}
 		}
 	}
@@ -406,7 +439,10 @@ export function computeSubscriptionHash(
 		output_prompt: sub.output_prompt,
 		promptFileHashes,
 		autoRunDocHashes,
+		agent_id: sub.agent_id,
 		fan_out: sub.fan_out,
+		fan_out_ids: sub.fan_out_ids,
+		fan_out_prompts: sub.fan_out_prompts,
 		auto_run: sub.auto_run,
 		webhook: sub.webhook,
 		watch: sub.watch,
@@ -421,6 +457,18 @@ export function computeSubscriptionHash(
 	return `sha256:${sha256Hex(payload)}`;
 }
 
+/** Build canonical SHA-256 `configHash` from precomputed subscription hashes (single snapshot). */
+export function computeConfigHashFromSubscriptionHashes(
+	settings: Record<string, unknown>,
+	subscriptionHashes: ReadonlyArray<{ name: string; hash: string }>
+): string {
+	const payload = canonicalConfigHashPayload({
+		settings,
+		subscriptionHashes,
+	});
+	return `sha256:${sha256Hex(payload)}`;
+}
+
 /** Compute canonical SHA-256 `configHash` over settings and sorted subscription hashes. */
 export function computeConfigHash(
 	config: CueConfigPolicyInput,
@@ -430,11 +478,10 @@ export function computeConfigHash(
 		name: sub.name,
 		hash: computeSubscriptionHash(sub, options),
 	}));
-	const payload = canonicalConfigHashPayload({
-		settings: (config.settings ?? {}) as Record<string, unknown>,
-		subscriptionHashes,
-	});
-	return `sha256:${sha256Hex(payload)}`;
+	return computeConfigHashFromSubscriptionHashes(
+		(config.settings ?? {}) as Record<string, unknown>,
+		subscriptionHashes
+	);
 }
 
 /** Compute canonical SHA-256 `contentHash` aligned to `maxChars`. */
@@ -765,6 +812,41 @@ function isWithinOverrideValue(
 	return overrideValue === currentValue;
 }
 
+function isNonEmptyTarget(value: string | undefined): value is string {
+	return typeof value === 'string' && value.trim().length > 0;
+}
+
+function resolveEffectivePolicyBounds(
+	composed: ComposedCuePolicyRule,
+	enterprise: ResolvedCueEnterpriseCeiling,
+	overrideBoundsKind?: 'chain-runs'
+): { minAllowed: number; maxAllowed: number; unsatisfiable: boolean } | undefined {
+	if (
+		overrideBoundsKind === 'chain-runs' &&
+		(composed.policyId === 'cue.guard.chain-depth' ||
+			composed.policyId === 'cue.risk.high-fanout-amplification')
+	) {
+		const ruleOverride = enterprise.ceiling?.rules?.[composed.policyId];
+		const minAllowed = Math.max(
+			CUE_CHAIN_RUNS_BOUNDS.minAllowed,
+			ruleOverride?.minValue ?? -Infinity
+		);
+		const maxAllowed = Math.min(
+			CUE_CHAIN_RUNS_BOUNDS.maxAllowed,
+			ruleOverride?.maxValue ?? Infinity
+		);
+		return { minAllowed, maxAllowed, unsatisfiable: minAllowed > maxAllowed };
+	}
+	if (!composed.bounds) return undefined;
+	return {
+		minAllowed: composed.bounds.minAllowed,
+		maxAllowed: composed.bounds.maxAllowed,
+		unsatisfiable:
+			composed.boundsUnsatisfiable === true ||
+			composed.bounds.minAllowed > composed.bounds.maxAllowed,
+	};
+}
+
 function checkWaiverAgainstContext(
 	waiver: CueWaiverRecord,
 	ctx: WaiverMatchContext
@@ -774,25 +856,29 @@ function checkWaiverAgainstContext(
 	if (waiver.expiresAt !== null && ctx.now >= waiver.expiresAt) return { matched: false };
 	if (waiver.remainingUses !== null && waiver.remainingUses <= 0) return { matched: false };
 
-	// Scope containment check.
+	// Strict session binding: whenever a waiver records a sessionId, require exact equality.
+	if (isNonEmptyTarget(waiver.sessionId) && ctx.sessionId !== waiver.sessionId) {
+		return { matched: false };
+	}
+
+	// Scope containment check. Incomplete legacy records missing their scope target fail closed.
 	switch (waiver.scope) {
 		case 'global':
 			break;
 		case 'project':
-			if (waiver.projectRoot && waiver.projectRoot !== ctx.projectRoot) return { matched: false };
+			if (!isNonEmptyTarget(waiver.projectRoot)) return { matched: false };
+			if (waiver.projectRoot !== ctx.projectRoot) return { matched: false };
 			break;
 		case 'pipeline':
-			if (waiver.pipelineName && waiver.pipelineName !== ctx.pipelineName) {
-				return { matched: false };
-			}
+			if (!isNonEmptyTarget(waiver.pipelineName)) return { matched: false };
+			if (waiver.pipelineName !== ctx.pipelineName) return { matched: false };
 			if (waiver.projectRoot && ctx.projectRoot && waiver.projectRoot !== ctx.projectRoot) {
 				return { matched: false };
 			}
 			break;
 		case 'subscription':
-			if (waiver.subscriptionName && waiver.subscriptionName !== ctx.subscriptionName) {
-				return { matched: false };
-			}
+			if (!isNonEmptyTarget(waiver.subscriptionName)) return { matched: false };
+			if (waiver.subscriptionName !== ctx.subscriptionName) return { matched: false };
 			if (waiver.projectRoot && ctx.projectRoot && waiver.projectRoot !== ctx.projectRoot) {
 				return { matched: false };
 			}
@@ -886,7 +972,7 @@ export class CuePolicyService {
 				inMemoryPreset = next;
 			},
 		};
-		this.getEnterpriseCeiling = options.getEnterpriseCeiling ?? (() => UNMANAGED_ENTERPRISE_STATE);
+		this.getEnterpriseCeiling = options.getEnterpriseCeiling ?? readInstalledCueEnterpriseCeiling;
 		this.headless = options.headless === true;
 		this.platform = options.platform ?? process.platform;
 		this.now = options.now ?? (() => Date.now());
@@ -970,19 +1056,37 @@ export class CuePolicyService {
 
 		const previous = this.presetStore.getPreset();
 		this.presetStore.setPreset(preset);
-		await this.receipts.appendAudit({
-			kind: 'preset_changed',
-			policyId: 'cue.floor.ipc-and-managed-fence',
-			tier: 1,
-			chokePoint: 'config-save',
-			actorSurface: options.actorSurface,
-			managedPolicyRevision: enterprise.policyRevision,
-			details: {
-				previousPreset: previous,
-				nextPreset: preset,
-				actorId: options.actorId ?? null,
-			},
-		});
+		try {
+			await this.receipts.appendAudit({
+				kind: 'preset_changed',
+				policyId: 'cue.floor.ipc-and-managed-fence',
+				tier: 1,
+				chokePoint: 'config-save',
+				actorSurface: options.actorSurface,
+				managedPolicyRevision: enterprise.policyRevision,
+				details: {
+					previousPreset: previous,
+					nextPreset: preset,
+					actorId: options.actorId ?? null,
+				},
+			});
+		} catch (auditErr) {
+			try {
+				this.presetStore.setPreset(previous);
+			} catch (rollbackErr) {
+				throw new CuePolicyError(
+					'CUE_SAFETY_FLOOR_VIOLATION',
+					`Failed to persist preset_changed audit receipt and failed to roll back preset from '${preset}' to '${previous}': ${rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr)}`,
+					{
+						actualPreset: preset,
+						previousPreset: previous,
+						auditError: auditErr instanceof Error ? auditErr.message : String(auditErr),
+						rollbackError: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+					}
+				);
+			}
+			throw auditErr;
+		}
 		return this.getPreset();
 	}
 
@@ -1158,16 +1262,23 @@ export class CuePolicyService {
 		const hashOpts: CueHashOptions = {
 			projectRoot: input.projectRoot,
 			autoRunFolderPath: input.autoRunFolderPath,
+			platform,
 			fileReader: input.fileReader,
 		};
 
 		const subHashes = new Map<string, string>();
+		const configSubHashes: Array<{ name: string; hash: string }> = [];
 		for (const sub of parsedConfig.subscriptions) {
+			const hash = computeSubscriptionHash(sub, hashOpts);
+			configSubHashes.push({ name: sub.name, hash });
 			if (sub.name) {
-				subHashes.set(sub.name, computeSubscriptionHash(sub, hashOpts));
+				subHashes.set(sub.name, hash);
 			}
 		}
-		const configHash = computeConfigHash(parsedConfig, hashOpts);
+		const configHash = computeConfigHashFromSubscriptionHashes(
+			(parsedConfig.settings ?? {}) as Record<string, unknown>,
+			configSubHashes
+		);
 
 		// Pre-load verified waivers once for the config evaluation.
 		const allWaivers = await this.waiverStore.listWaivers({ now: evaluatedAt });
@@ -1325,28 +1436,41 @@ export class CuePolicyService {
 			const rule = composeRule('cue.guard.max-concurrent');
 			const minAllowed = rule.bounds?.minAllowed ?? 1;
 			const maxAllowed = rule.bounds?.maxAllowed ?? 16;
-			if (maxConcurrent < minAllowed || maxConcurrent > maxAllowed) {
+			if (rule.boundsUnsatisfiable || maxConcurrent < minAllowed || maxConcurrent > maxAllowed) {
 				await evaluateCandidate({
 					policyId: 'cue.guard.max-concurrent',
 					severity: 'block',
 					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
-					message: `settings.max_concurrent (${maxConcurrent}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
+					message: rule.boundsUnsatisfiable
+						? `settings.max_concurrent (${maxConcurrent}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+						: `settings.max_concurrent (${maxConcurrent}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
 					currentValue: maxConcurrent,
 					limitValue: maxAllowed,
 					line: lineIndex.settingsLines.get('max_concurrent'),
-					safeFix: {
-						label: `Set max_concurrent to ${Math.min(presetConfig.max_concurrent, maxAllowed)}`,
-						patch: {
-							settings: { max_concurrent: Math.min(presetConfig.max_concurrent, maxAllowed) },
-						},
-					},
+					...(rule.boundsUnsatisfiable
+						? {}
+						: {
+								safeFix: {
+									label: `Set max_concurrent to ${Math.max(minAllowed, Math.min(presetConfig.max_concurrent, maxAllowed))}`,
+									patch: {
+										settings: {
+											max_concurrent: Math.max(
+												minAllowed,
+												Math.min(presetConfig.max_concurrent, maxAllowed)
+											),
+										},
+									},
+								},
+							}),
 					blastRadius: {
 						summary: `Allows up to ${maxConcurrent} concurrent Cue runs per agent.`,
 						affectedAgents: [],
 						affectedSubscriptions: allSubNames,
 						estimatedMaxParallelRuns: maxConcurrent,
 					},
-					remediationSummary: `Keep settings.max_concurrent within ${minAllowed}..${maxAllowed}.`,
+					remediationSummary: rule.boundsUnsatisfiable
+						? 'Contradictory managed policy bounds forbid all values for settings.max_concurrent.'
+						: `Keep settings.max_concurrent within ${minAllowed}..${maxAllowed}.`,
 					forceUnoverridable: true,
 				});
 			} else if (maxConcurrent > presetConfig.max_concurrent) {
@@ -1430,25 +1554,35 @@ export class CuePolicyService {
 		const queueSize = typeof settings.queue_size === 'number' ? settings.queue_size : undefined;
 		if (queueSize !== undefined) {
 			const rule = composeRule('cue.guard.queue-size');
+			const minAllowed = rule.bounds?.minAllowed ?? 0;
 			const maxAllowed = rule.bounds?.maxAllowed ?? 5_000;
-			if (queueSize < 0 || queueSize > maxAllowed) {
+			if (rule.boundsUnsatisfiable || queueSize < minAllowed || queueSize > maxAllowed) {
 				await evaluateCandidate({
 					policyId: 'cue.guard.queue-size',
 					severity: 'block',
-					message: `settings.queue_size (${queueSize}) is outside allowed bounds (0..${maxAllowed}).`,
+					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
+					message: rule.boundsUnsatisfiable
+						? `settings.queue_size (${queueSize}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+						: `settings.queue_size (${queueSize}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
 					currentValue: queueSize,
 					limitValue: maxAllowed,
 					line: lineIndex.settingsLines.get('queue_size'),
-					safeFix: {
-						label: 'Reset queue_size to 512',
-						patch: { settings: { queue_size: 512 } },
-					},
+					...(rule.boundsUnsatisfiable
+						? {}
+						: {
+								safeFix: {
+									label: 'Reset queue_size to 512',
+									patch: { settings: { queue_size: 512 } },
+								},
+							}),
 					blastRadius: {
 						summary: `Persisted queue size ${queueSize}.`,
 						affectedAgents: [],
 						affectedSubscriptions: allSubNames,
 					},
-					remediationSummary: `Keep settings.queue_size between 0 and ${maxAllowed}.`,
+					remediationSummary: rule.boundsUnsatisfiable
+						? 'Contradictory managed policy bounds forbid all values for settings.queue_size.'
+						: `Keep settings.queue_size between ${minAllowed} and ${maxAllowed}.`,
 					forceUnoverridable: true,
 				});
 			} else if (queueSize === 0 || queueSize > 1_000) {
@@ -1481,25 +1615,35 @@ export class CuePolicyService {
 			typeof settings.max_chain_depth === 'number' ? settings.max_chain_depth : undefined;
 		if (maxChainDepth !== undefined) {
 			const rule = composeRule('cue.guard.chain-depth');
+			const minAllowed = rule.bounds?.minAllowed ?? 1;
 			const maxAllowed = rule.bounds?.maxAllowed ?? 15;
-			if (maxChainDepth < 1 || maxChainDepth > maxAllowed) {
+			if (rule.boundsUnsatisfiable || maxChainDepth < minAllowed || maxChainDepth > maxAllowed) {
 				await evaluateCandidate({
 					policyId: 'cue.guard.chain-depth',
 					severity: 'block',
-					message: `settings.max_chain_depth (${maxChainDepth}) is outside allowed bounds (1..${maxAllowed}).`,
+					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
+					message: rule.boundsUnsatisfiable
+						? `settings.max_chain_depth (${maxChainDepth}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+						: `settings.max_chain_depth (${maxChainDepth}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
 					currentValue: maxChainDepth,
 					limitValue: maxAllowed,
 					line: lineIndex.settingsLines.get('max_chain_depth'),
-					safeFix: {
-						label: `Set max_chain_depth to ${presetConfig.max_chain_depth}`,
-						patch: { settings: { max_chain_depth: presetConfig.max_chain_depth } },
-					},
+					...(rule.boundsUnsatisfiable
+						? {}
+						: {
+								safeFix: {
+									label: `Set max_chain_depth to ${presetConfig.max_chain_depth}`,
+									patch: { settings: { max_chain_depth: presetConfig.max_chain_depth } },
+								},
+							}),
 					blastRadius: {
 						summary: `Allows chain depth up to ${maxChainDepth} hops.`,
 						affectedAgents: [],
 						affectedSubscriptions: allSubNames,
 					},
-					remediationSummary: `Keep settings.max_chain_depth between 1 and ${maxAllowed}.`,
+					remediationSummary: rule.boundsUnsatisfiable
+						? 'Contradictory managed policy bounds forbid all values for settings.max_chain_depth.'
+						: `Keep settings.max_chain_depth between ${minAllowed} and ${maxAllowed}.`,
 					forceUnoverridable: true,
 				});
 			} else if (maxChainDepth > presetConfig.max_chain_depth) {
@@ -1593,25 +1737,35 @@ export class CuePolicyService {
 			typeof settings.timeout_minutes === 'number' ? settings.timeout_minutes : undefined;
 		if (timeoutMinutes !== undefined) {
 			const rule = composeRule('cue.guard.timeout-minutes');
+			const minAllowed = rule.bounds?.minAllowed ?? 1;
 			const maxAllowed = rule.bounds?.maxAllowed ?? 480;
-			if (timeoutMinutes < 1 || timeoutMinutes > maxAllowed) {
+			if (rule.boundsUnsatisfiable || timeoutMinutes < minAllowed || timeoutMinutes > maxAllowed) {
 				await evaluateCandidate({
 					policyId: 'cue.guard.timeout-minutes',
 					severity: 'block',
-					message: `settings.timeout_minutes (${timeoutMinutes}) is outside allowed bounds (1..${maxAllowed}).`,
+					code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
+					message: rule.boundsUnsatisfiable
+						? `settings.timeout_minutes (${timeoutMinutes}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+						: `settings.timeout_minutes (${timeoutMinutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
 					currentValue: timeoutMinutes,
 					limitValue: maxAllowed,
 					line: lineIndex.settingsLines.get('timeout_minutes'),
-					safeFix: {
-						label: 'Set timeout_minutes to 30',
-						patch: { settings: { timeout_minutes: 30 } },
-					},
+					...(rule.boundsUnsatisfiable
+						? {}
+						: {
+								safeFix: {
+									label: 'Set timeout_minutes to 30',
+									patch: { settings: { timeout_minutes: 30 } },
+								},
+							}),
 					blastRadius: {
 						summary: `Per-run timeout set to ${timeoutMinutes} minutes.`,
 						affectedAgents: [],
 						affectedSubscriptions: allSubNames,
 					},
-					remediationSummary: `Keep settings.timeout_minutes between 1 and ${maxAllowed}.`,
+					remediationSummary: rule.boundsUnsatisfiable
+						? 'Contradictory managed policy bounds forbid all values for settings.timeout_minutes.'
+						: `Keep settings.timeout_minutes between ${minAllowed} and ${maxAllowed}.`,
 					forceUnoverridable: true,
 				});
 			} else if (timeoutMinutes > 120) {
@@ -1914,8 +2068,16 @@ export class CuePolicyService {
 				if (!escapes && input.projectRoot) {
 					const resolved = path.resolve(input.projectRoot, ref.filePath);
 					if (fs.existsSync(resolved)) {
-						const roots = [input.projectRoot, path.join(input.projectRoot, '.maestro')];
-						escapes = !isPathInsideTrustedRoots(resolved, roots, platform).contained;
+						// Validate against canonical projectRoot only (a regular .maestro dir
+						// inside projectRoot passes; a symlinked .maestro escaping outside fails).
+						escapes = !isPathInsideTrustedRoots(resolved, [input.projectRoot], platform).contained;
+					} else {
+						const realBase = realpathThroughAncestor(input.projectRoot);
+						const realCandidate = realpathThroughAncestor(resolved);
+						escapes = !isPathWithin(
+							foldPathCase(realCandidate, platform),
+							foldPathCase(realBase, platform)
+						);
 					}
 				}
 				if (escapes) {
@@ -2040,24 +2202,37 @@ export class CuePolicyService {
 				const rule = composeRule('cue.guard.heartbeat-interval');
 				const minAllowed = rule.bounds?.minAllowed ?? 0.25;
 				const maxAllowed = rule.bounds?.maxAllowed ?? 10_080;
-				if (sub.interval_minutes < minAllowed || sub.interval_minutes > maxAllowed) {
+				if (
+					rule.boundsUnsatisfiable ||
+					sub.interval_minutes < minAllowed ||
+					sub.interval_minutes > maxAllowed
+				) {
 					await evaluateCandidate({
 						policyId: 'cue.guard.heartbeat-interval',
 						severity: 'block',
+						code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
 						subscriptionName: subName,
 						pipelineName: sub.pipeline_name,
 						line: lookupSubLine(lineIndex, subName, 'interval_minutes'),
 						nodeKey,
-						message: `Subscription "${subName}" interval_minutes (${sub.interval_minutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
+						message: rule.boundsUnsatisfiable
+							? `Subscription "${subName}" interval_minutes (${sub.interval_minutes}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+							: `Subscription "${subName}" interval_minutes (${sub.interval_minutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
 						currentValue: sub.interval_minutes,
 						limitValue: minAllowed,
-						safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+						...(rule.boundsUnsatisfiable
+							? {}
+							: {
+									safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+								}),
 						blastRadius: {
 							summary: `Heartbeat fires every ${sub.interval_minutes} minutes.`,
 							affectedAgents,
 							affectedSubscriptions: [subName],
 						},
-						remediationSummary: `Keep interval_minutes within ${minAllowed}..${maxAllowed}.`,
+						remediationSummary: rule.boundsUnsatisfiable
+							? 'Contradictory managed policy bounds forbid all values for interval_minutes.'
+							: `Keep interval_minutes within ${minAllowed}..${maxAllowed}.`,
 						forceUnoverridable: true,
 					});
 				} else if (sub.interval_minutes < 1 || !Number.isInteger(sub.interval_minutes)) {
@@ -2108,24 +2283,35 @@ export class CuePolicyService {
 				const rule = composeRule('cue.guard.poll-interval');
 				const minAllowed = rule.bounds?.minAllowed ?? 1;
 				const maxAllowed = rule.bounds?.maxAllowed ?? 1_440;
-				if (sub.poll_minutes < minAllowed || sub.poll_minutes > maxAllowed) {
+				if (
+					rule.boundsUnsatisfiable ||
+					sub.poll_minutes < minAllowed ||
+					sub.poll_minutes > maxAllowed
+				) {
 					await evaluateCandidate({
 						policyId: 'cue.guard.poll-interval',
 						severity: 'block',
+						code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
 						subscriptionName: subName,
 						pipelineName: sub.pipeline_name,
 						line: lookupSubLine(lineIndex, subName, 'poll_minutes'),
 						nodeKey,
-						message: `Subscription "${subName}" poll_minutes (${sub.poll_minutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
+						message: rule.boundsUnsatisfiable
+							? `Subscription "${subName}" poll_minutes (${sub.poll_minutes}) cannot satisfy contradictory managed bounds (${minAllowed}..${maxAllowed}).`
+							: `Subscription "${subName}" poll_minutes (${sub.poll_minutes}) is outside allowed bounds (${minAllowed}..${maxAllowed}).`,
 						currentValue: sub.poll_minutes,
 						limitValue: minAllowed,
-						safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } },
+						...(rule.boundsUnsatisfiable
+							? {}
+							: { safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } } }),
 						blastRadius: {
 							summary: `Polls GitHub API every ${sub.poll_minutes} minutes.`,
 							affectedAgents,
 							affectedSubscriptions: [subName],
 						},
-						remediationSummary: `Keep poll_minutes within ${minAllowed}..${maxAllowed}.`,
+						remediationSummary: rule.boundsUnsatisfiable
+							? 'Contradictory managed policy bounds forbid all values for poll_minutes.'
+							: `Keep poll_minutes within ${minAllowed}..${maxAllowed}.`,
 						forceUnoverridable: true,
 					});
 				} else if (sub.poll_minutes < 5) {
@@ -2228,9 +2414,13 @@ export class CuePolicyService {
 			if (Array.isArray(sub.fan_out) && sub.fan_out.length > 5) {
 				const rule = composeRule('cue.risk.high-fanout-amplification');
 				const maxAllowed = rule.bounds?.maxAllowed ?? 25;
+				const exceedsHard = rule.boundsUnsatisfiable || sub.fan_out.length > maxAllowed;
 				await evaluateCandidate({
 					policyId: 'cue.risk.high-fanout-amplification',
-					severity: sub.fan_out.length > maxAllowed ? 'block' : 'escalate',
+					severity: exceedsHard ? 'block' : 'escalate',
+					...(exceedsHard && rule.enterpriseLocked
+						? { code: 'CUE_MANAGED_CEILING_EXCEEDED' as const }
+						: {}),
 					subscriptionName: subName,
 					pipelineName: sub.pipeline_name,
 					line: lookupSubLine(lineIndex, subName, 'fan_out'),
@@ -2245,7 +2435,7 @@ export class CuePolicyService {
 						estimatedMaxParallelRuns: sub.fan_out.length,
 					},
 					remediationSummary: `Reduce fan_out to <= 5 targets or grant a Tier 2 waiver (up to ${maxAllowed}).`,
-					forceUnoverridable: sub.fan_out.length > maxAllowed,
+					forceUnoverridable: exceedsHard,
 				});
 			}
 
@@ -2337,17 +2527,19 @@ export class CuePolicyService {
 				if (input.projectRoot) allowedRoots.push(input.projectRoot);
 				if (input.autoRunFolderPath) allowedRoots.push(input.autoRunFolderPath);
 				if (allowedRoots.length > 0) {
+					// Match the exact root used when hashing and executing relative Auto Run docs.
+					const docBaseDir = input.autoRunFolderPath ?? input.projectRoot!;
 					const externalDocs: string[] = [];
 					for (const docPath of sub.auto_run.documents) {
 						const absDoc = path.isAbsolute(docPath)
 							? path.resolve(docPath)
-							: path.resolve(allowedRoots[0], docPath);
+							: path.resolve(docBaseDir, docPath);
 						const inside = fs.existsSync(absDoc)
 							? isPathInsideTrustedRoots(absDoc, allowedRoots, platform).contained
 							: allowedRoots.some((root) =>
 									isPathWithin(
-										foldPathCase(absDoc, platform),
-										foldPathCase(path.resolve(root), platform)
+										foldPathCase(realpathThroughAncestor(absDoc), platform),
+										foldPathCase(realpathThroughAncestor(root), platform)
 									)
 								);
 						if (!inside) {
@@ -2632,13 +2824,19 @@ export class CuePolicyService {
 			return { allowed: false, outcome: 'block', evaluation };
 		}
 
-		// Check enterprise hard prohibition before looking up waivers.
+		// Check enterprise hard prohibition before looking up waivers (using override-kind-aware bounds).
+		const effectiveActionBounds = resolveEffectivePolicyBounds(
+			composed,
+			enterprise,
+			request.overrideBoundsKind
+		);
 		const enterpriseHardBlock =
 			!composed.overridable ||
-			(composed.bounds !== undefined &&
-				typeof request.currentValue === 'number' &&
-				(request.currentValue > composed.bounds.maxAllowed ||
-					request.currentValue < composed.bounds.minAllowed));
+			(effectiveActionBounds !== undefined &&
+				(effectiveActionBounds.unsatisfiable ||
+					(typeof request.currentValue === 'number' &&
+						(request.currentValue > effectiveActionBounds.maxAllowed ||
+							request.currentValue < effectiveActionBounds.minAllowed))));
 
 		if (!enterpriseHardBlock) {
 			const waivers = await this.waiverStore.listWaivers({
@@ -2841,20 +3039,31 @@ export class CuePolicyService {
 				`Scope '${request.scope}' is not allowed for ${composed.policyId} (allowed: ${composed.allowedScopes.join(', ')}).`
 			);
 		}
+		if (request.scope === 'project' && !isNonEmptyTarget(request.projectRoot)) {
+			throw new CuePolicyError(
+				'CUE_WAIVER_INVALID',
+				`Scope 'project' for ${composed.policyId} requires a non-empty projectRoot.`
+			);
+		}
+		if (request.scope === 'pipeline' && !isNonEmptyTarget(request.pipelineName)) {
+			throw new CuePolicyError(
+				'CUE_WAIVER_INVALID',
+				`Scope 'pipeline' for ${composed.policyId} requires a non-empty pipelineName.`
+			);
+		}
+		if (request.scope === 'subscription' && !isNonEmptyTarget(request.subscriptionName)) {
+			throw new CuePolicyError(
+				'CUE_WAIVER_INVALID',
+				`Scope 'subscription' for ${composed.policyId} requires a non-empty subscriptionName.`
+			);
+		}
 
 		// Override value validation against composed bounds.
-		const effectiveBounds =
-			request.overrideBoundsKind === 'chain-runs' &&
-			(composed.policyId === 'cue.guard.chain-depth' ||
-				composed.policyId === 'cue.risk.high-fanout-amplification')
-				? {
-						...CUE_CHAIN_RUNS_BOUNDS,
-						maxAllowed: Math.min(
-							CUE_CHAIN_RUNS_BOUNDS.maxAllowed,
-							enterprise.ceiling?.rules?.[composed.policyId]?.maxValue ?? Infinity
-						),
-					}
-				: composed.bounds;
+		const effectiveBounds = resolveEffectivePolicyBounds(
+			composed,
+			enterprise,
+			request.overrideBoundsKind
+		);
 		if (request.overrideValue !== undefined && effectiveBounds) {
 			if (typeof request.overrideValue !== 'number' || !Number.isFinite(request.overrideValue)) {
 				throw new CuePolicyError(
@@ -2863,6 +3072,7 @@ export class CuePolicyService {
 				);
 			}
 			if (
+				effectiveBounds.unsatisfiable ||
 				request.overrideValue < effectiveBounds.minAllowed ||
 				request.overrideValue > effectiveBounds.maxAllowed
 			) {
@@ -3102,28 +3312,54 @@ export class CuePolicyService {
 
 		const batchId = randomUUID();
 		const granted: CueWaiverRecord[] = [];
-		for (const item of preparedList) {
-			const stored = await this.waiverStore.putWaiver(item.record);
-			await this.receipts.appendAudit({
-				kind: 'waiver_granted',
-				policyId: stored.policyId,
-				tier: stored.tier,
-				chokePoint: item.chokePoint,
-				actorSurface: stored.actorSurface,
-				waiverId: stored.waiverId,
-				sessionId: stored.sessionId,
-				subscriptionName: stored.subscriptionName,
-				managedPolicyRevision: stored.managedPolicyRevision,
-				details: {
-					batchId,
-					scope: stored.scope,
-					expiresAt: stored.expiresAt,
-					confirmPhraseVerified: stored.confirmPhraseVerified,
-				},
-			});
-			granted.push(stored);
+		try {
+			for (const item of preparedList) {
+				const stored = await this.waiverStore.putWaiver(item.record);
+				granted.push(stored);
+				await this.receipts.appendAudit({
+					kind: 'waiver_granted',
+					policyId: stored.policyId,
+					tier: stored.tier,
+					chokePoint: item.chokePoint,
+					actorSurface: stored.actorSurface,
+					waiverId: stored.waiverId,
+					sessionId: stored.sessionId,
+					subscriptionName: stored.subscriptionName,
+					managedPolicyRevision: stored.managedPolicyRevision,
+					details: {
+						batchId,
+						scope: stored.scope,
+						expiresAt: stored.expiresAt,
+						confirmPhraseVerified: stored.confirmPhraseVerified,
+					},
+				});
+			}
+			return granted;
+		} catch (err) {
+			// Roll back every waiver already persisted in this batch so a failed write
+			// leaves zero partial active waivers behind.
+			for (let i = granted.length - 1; i >= 0; i--) {
+				const written = granted[i];
+				try {
+					await this.waiverStore.casWaiver(written.waiverId, written, null);
+				} catch {
+					try {
+						const current = await this.waiverStore.verifyWaiver(written.waiverId);
+						if (current && current.revokedAt === null) {
+							await this.waiverStore.casWaiver(written.waiverId, current, {
+								...current,
+								revokedAt: this.now(),
+								revokedBy: 'system',
+								revokeReason: `Batch grant ${batchId} rolled back after write failure`,
+							});
+						}
+					} catch {
+						/* best-effort rollback */
+					}
+				}
+			}
+			throw err;
 		}
-		return granted;
 	}
 
 	/** Revoke a single waiver by ID (safe on both Desktop/CLI and remote web-desktop). */
@@ -3288,6 +3524,123 @@ export class CuePolicyService {
 	}
 
 	/**
+	 * Verify and atomically consume an active, unrevoked `cue.risk.susfactor-bypass`
+	 * waiver bound to the exact `(sessionId, subscriptionName, contentHash)` (and
+	 * optional `waiverId`). Used at SusFactor admission time so revoking a waiver or
+	 * invoking "Revert All Safety Overrides" immediately restores protection instead
+	 * of trusting a permanent `cue_susfactor_blocks.allowed` flag.
+	 */
+	async verifyAndConsumeSusFactorWaiver(input: {
+		sessionId: string;
+		subscriptionName: string;
+		contentHash: string;
+		waiverId?: string;
+	}): Promise<{
+		allowed: boolean;
+		waiverId?: string;
+		receiptId?: string;
+		policyReceiptId?: string;
+	}> {
+		if (
+			!isNonEmptyTarget(input.sessionId) ||
+			!isNonEmptyTarget(input.subscriptionName) ||
+			!isNonEmptyTarget(input.contentHash)
+		) {
+			return { allowed: false };
+		}
+
+		const now = this.now();
+		const enterprise = this.getEnterpriseCeiling();
+		const baseRule = getCuePolicyRule('cue.risk.susfactor-bypass');
+		if (!baseRule) return { allowed: false };
+		const composed = composeCuePolicyCeiling(baseRule, enterprise.ceiling);
+		if (!composed.overridable) {
+			return { allowed: false };
+		}
+
+		let candidates: CueWaiverRecord[];
+		if (isNonEmptyTarget(input.waiverId)) {
+			const exact = await this.waiverStore.verifyWaiver(input.waiverId);
+			candidates = exact ? [exact] : [];
+		} else {
+			candidates = await this.waiverStore.listWaivers({
+				policyId: 'cue.risk.susfactor-bypass',
+				subscriptionName: input.subscriptionName,
+				activeOnly: true,
+				now,
+			});
+		}
+
+		for (const waiver of candidates) {
+			if (
+				waiver.sessionId !== input.sessionId ||
+				waiver.subscriptionName !== input.subscriptionName ||
+				waiver.contentHash !== input.contentHash
+			) {
+				continue;
+			}
+			const check = checkWaiverAgainstContext(waiver, {
+				policyId: 'cue.risk.susfactor-bypass',
+				sessionId: input.sessionId,
+				subscriptionName: input.subscriptionName,
+				contentHash: input.contentHash,
+				managedPolicyRevision: enterprise.policyRevision,
+				now,
+			});
+			if (check.matched) {
+				let effective = check.waiver;
+				if (effective.remainingUses !== null) {
+					try {
+						effective = await this.waiverStore.consumeOnce(effective);
+					} catch (err) {
+						if (
+							err instanceof CuePolicyError &&
+							(err.code === 'CUE_ESCALATION_CONFLICT' || err.code === 'CUE_WAIVER_INVALID')
+						) {
+							continue;
+						}
+						throw err;
+					}
+					await this.receipts.appendAudit({
+						kind: 'waiver_consumed',
+						policyId: 'cue.risk.susfactor-bypass',
+						tier: composed.tier,
+						chokePoint: 'trigger-admit',
+						actorSurface: 'system',
+						waiverId: effective.waiverId,
+						sessionId: input.sessionId,
+						subscriptionName: input.subscriptionName,
+						managedPolicyRevision: enterprise.policyRevision,
+						details: {
+							scope: effective.scope,
+							remainingUses: effective.remainingUses,
+							contentHash: input.contentHash,
+						},
+					});
+				}
+				return {
+					allowed: true,
+					waiverId: effective.waiverId,
+					receiptId: effective.receiptId,
+					policyReceiptId: effective.receiptId,
+				};
+			}
+			if (check.driftReason && check.waiver) {
+				await this.recordDriftOnce(
+					check.waiver,
+					check.driftReason,
+					'trigger-admit',
+					'system',
+					enterprise.policyRevision,
+					input.contentHash
+				);
+			}
+		}
+
+		return { allowed: false };
+	}
+
+	/**
 	 * Approve a quarantined SusFactor block scoped to `(subscriptionId, contentHash)`.
 	 *
 	 * Backed by a `'once'` `cue.risk.susfactor-bypass` waiver receipt in
@@ -3307,7 +3660,17 @@ export class CuePolicyService {
 
 		const existing = getDbSusFactorBlock(request.subscriptionId, request.contentHash);
 		if (!existing) {
-			return { ok: false };
+			return { ok: false, error: 'Quarantined SusFactor block was not found.' };
+		}
+
+		const dispatcher = request.dispatchBlockedEvent ?? this.dispatchBlockedEvent;
+		if (request.dispatch && !dispatcher) {
+			return {
+				ok: false,
+				dispatched: false,
+				error:
+					'Cannot dispatch quarantined SusFactor event: no live event dispatcher is installed.',
+			};
 		}
 
 		const waiver = await this.grantWaiver({
@@ -3332,14 +3695,25 @@ export class CuePolicyService {
 				ok: false,
 				policyReceiptId: waiver.receiptId,
 				waiverId: waiver.waiverId,
+				dispatched: false,
+				error: 'Failed to update quarantined SusFactor block record.',
 			};
 		}
 
 		const enterprise = this.getEnterpriseCeiling();
 		let dispatched = false;
-		const dispatcher = request.dispatchBlockedEvent ?? this.dispatchBlockedEvent;
+		let dispatchError: string | undefined;
 		if (request.dispatch && dispatcher) {
-			dispatched = Boolean(await dispatcher(updated));
+			try {
+				dispatched = Boolean(await dispatcher(updated));
+				if (!dispatched) {
+					dispatchError = 'SusFactor event could not be dispatched by the live Cue engine.';
+				}
+			} catch (err) {
+				dispatched = false;
+				dispatchError =
+					err instanceof Error ? err.message : 'SusFactor event dispatch failed unexpectedly.';
+			}
 		}
 
 		await this.receipts.appendAudit({
@@ -3356,9 +3730,21 @@ export class CuePolicyService {
 				subscriptionId: updated.subscriptionId,
 				contentHash: updated.contentHash,
 				dispatched,
+				...(dispatchError ? { dispatchError: dispatchError.slice(0, 256) } : {}),
 				reason: waiver.reason,
 			},
 		});
+
+		if (request.dispatch && !dispatched) {
+			return {
+				ok: false,
+				block: updated,
+				policyReceiptId: waiver.receiptId,
+				waiverId: waiver.waiverId,
+				dispatched: false,
+				error: dispatchError ?? 'SusFactor event dispatch failed.',
+			};
+		}
 
 		return {
 			ok: true,

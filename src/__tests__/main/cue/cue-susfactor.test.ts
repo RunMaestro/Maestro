@@ -236,13 +236,36 @@ describe('guardGitHubEvent', () => {
 		expect(notifier).not.toHaveBeenCalled();
 	});
 
-	it('lets an overridden item through', async () => {
+	it('lets an overridden item through only when its backing waiver receipt verifies and consumes', async () => {
+		const { setSusFactorWaiverVerifier } = await import('../../../main/cue/cue-susfactor');
 		getSusFactorBlock.mockReturnValue({ allowed: true, score: 0.99 });
 		mockApi(() => 0.99);
 
-		const allowed = await guardGitHubEvent(guardParams({ body: 'evil', repo: 'o/r', number: 12 }));
-		expect(allowed).toBe(true);
-		expect(fetchWithTimeout).not.toHaveBeenCalled();
+		// Without a verified backing waiver receipt, prior.allowed must fail closed.
+		setSusFactorWaiverVerifier(null);
+		const unverified = await guardGitHubEvent(
+			guardParams({ body: 'evil', repo: 'o/r', number: 12 })
+		);
+		expect(unverified).toBe(false);
+
+		// With an active verified waiver, admit once; a revoked/consumed second check fails closed.
+		const verifier = vi
+			.fn()
+			.mockResolvedValueOnce({ allowed: true, policyReceiptId: 'rec-1' })
+			.mockResolvedValueOnce({ allowed: false });
+		setSusFactorWaiverVerifier(verifier);
+		try {
+			const first = await guardGitHubEvent(guardParams({ body: 'evil', repo: 'o/r', number: 12 }));
+			expect(first).toBe(true);
+			expect(verifier).toHaveBeenCalledTimes(1);
+			expect(fetchWithTimeout).not.toHaveBeenCalled();
+
+			const second = await guardGitHubEvent(guardParams({ body: 'evil', repo: 'o/r', number: 12 }));
+			expect(second).toBe(false);
+			expect(verifier).toHaveBeenCalledTimes(2);
+		} finally {
+			setSusFactorWaiverVerifier(null);
+		}
 	});
 
 	it('fails open when ODIN_API_TOKEN is unset', async () => {
@@ -515,5 +538,77 @@ describe('status notices', () => {
 			await guardGitHubEvent(guardParams({ body: `fail ${i}`, repo: 'o/r', number: 80 + i }));
 		}
 		expect(status).not.toHaveBeenCalled();
+	});
+});
+
+describe('PR #2252 SusFactor regression guards (incomplete chunks & budget abort)', () => {
+	it('fails closed on missing chunk score when failMode is closed, but keeps block if another chunk hit threshold', async () => {
+		const { guardGitHubEventDetailed } = await import('../../../main/cue/cue-susfactor');
+		const twoChunkBody = 'A'.repeat(450);
+
+		// Chunk 1 low (0.1), chunk 2 returns non-numeric/null -> must NOT pass under failMode: closed
+		let call = 0;
+		fetchWithTimeout.mockImplementation(async (url: string) => {
+			if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
+			call++;
+			return call === 1 ? jsonResponse({ score: 0.1 }) : jsonResponse({ score: null });
+		});
+		const incomplete = await guardGitHubEventDetailed({
+			...guardParams({ body: twoChunkBody, repo: 'o/r', number: 90 }),
+			failMode: 'closed',
+		});
+		expect(incomplete.allowed).toBe(false);
+		expect(incomplete.reason).toBe('no-usable-score');
+
+		// Chunk 1 >= threshold (0.99), chunk 2 returns null -> MUST still block as suspicious
+		call = 0;
+		fetchWithTimeout.mockImplementation(async (url: string) => {
+			if (url === TOKEN_URL) return jsonResponse({ token: 'jwt-123', expires_in: 900 });
+			call++;
+			return call === 1 ? jsonResponse({ score: 0.99 }) : jsonResponse({ score: null });
+		});
+		const suspicious = await guardGitHubEventDetailed({
+			...guardParams({ body: twoChunkBody, repo: 'o/r', number: 91 }),
+			failMode: 'closed',
+		});
+		expect(suspicious.allowed).toBe(false);
+		expect(suspicious.reason).toBe('suspicious');
+	});
+
+	it('aborts in-flight classifier requests and stops remaining chunks when scoring budget expires', async () => {
+		vi.useFakeTimers();
+		try {
+			const { guardGitHubEventDetailed, SUSFACTOR_TOTAL_BUDGET_MS } =
+				await import('../../../main/cue/cue-susfactor');
+			const manyChunks = 'B'.repeat(3000); // > 8 chunks (concurrency = 4)
+			const signals: AbortSignal[] = [];
+			let susCalls = 0;
+
+			fetchWithTimeout.mockImplementation((url: string, init?: RequestInit) => {
+				if (url === TOKEN_URL)
+					return Promise.resolve(jsonResponse({ token: 'jwt-123', expires_in: 900 }));
+				susCalls++;
+				const sig = init?.signal as AbortSignal | undefined;
+				if (sig) signals.push(sig);
+				return new Promise((_resolve, reject) => {
+					sig?.addEventListener('abort', () => reject(new Error('aborted')), { once: true });
+				});
+			});
+
+			const promise = guardGitHubEventDetailed({
+				...guardParams({ body: manyChunks, repo: 'o/r', number: 92 }),
+				failMode: 'closed',
+			});
+			await vi.advanceTimersByTimeAsync(SUSFACTOR_TOTAL_BUDGET_MS + 50);
+			const result = await promise;
+
+			expect(result.allowed).toBe(false);
+			expect(signals.length).toBeGreaterThan(0);
+			expect(signals.every((s) => s.aborted)).toBe(true);
+			// Must NOT have started chunks beyond the initial concurrency batch of 4
+			expect(susCalls).toBeLessThanOrEqual(4);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

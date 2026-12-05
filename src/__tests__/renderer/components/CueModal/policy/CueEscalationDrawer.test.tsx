@@ -196,7 +196,8 @@ describe('CueEscalationDrawer', () => {
 		});
 	});
 
-	it('on web-desktop keeps Abort, Tier 1 flex, and Copy CLI active while disabling Tier 2/3 review', async () => {
+	it('on web-desktop keeps Abort, Tier 1 escalation resolution, and Copy CLI active while disabling Tier 2/3 review', async () => {
+		const onApprove = vi.fn().mockResolvedValue({ ok: true, status: 'approved' });
 		const onAbort = vi.fn().mockResolvedValue({ ok: true, status: 'aborted' });
 		const onGrantTier1 = vi.fn().mockResolvedValue({ waiverId: 'w-t1' });
 		const t1 = makeEscalation({ escalationId: 'esc-t1', tier: 1, correlationToken: 'tok-1' });
@@ -207,7 +208,7 @@ describe('CueEscalationDrawer', () => {
 				theme={mockTheme}
 				escalations={[t1, t2]}
 				nowMs={NOW}
-				onApproveEscalation={vi.fn()}
+				onApproveEscalation={onApprove}
 				onAbortEscalation={onAbort}
 				onGrantTier1Waiver={onGrantTier1}
 				onClose={vi.fn()}
@@ -235,15 +236,75 @@ describe('CueEscalationDrawer', () => {
 			);
 		});
 
-		// Tier 1 flex stays active via grantTier1Waiver
+		// Tier 1 Allow Once resolves the exact escalation via remote-safe onGrantTier1Waiver
+		// WITH escalationId + correlationToken so the server resolves the card without opening approveEscalation to web
 		fireEvent.click(screen.getByTestId('escalation-flex-esc-t1'));
 		await waitFor(() => {
 			expect(onGrantTier1).toHaveBeenCalledWith(
 				expect.objectContaining({
 					policyId: 'cue.guard.chain-depth',
-					overrideValue: 50,
+					escalationId: 'esc-t1',
+					correlationToken: 'tok-1',
+					scope: 'once',
+					overrideValue: { max_chain_runs: 50 },
 				})
 			);
+		});
+		expect(onApprove).not.toHaveBeenCalled();
+	});
+
+	it('disables Allow Once on pending cards while Stop All Paused is running and re-enables on completion', async () => {
+		let resolveFirstAbort: ((value: { ok: boolean; status: string }) => void) | null = null;
+		const onAbort = vi
+			.fn()
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveFirstAbort = resolve;
+					})
+			)
+			.mockRejectedValueOnce(new Error('Second abort failed'));
+		const onApprove = vi.fn().mockResolvedValue({ ok: true, status: 'approved' });
+		const t1A = makeEscalation({
+			escalationId: 'esc-a',
+			tier: 1,
+			correlationToken: 'tok-a',
+			createdAt: NOW - 1_000,
+		});
+		const t1B = makeEscalation({
+			escalationId: 'esc-b',
+			tier: 1,
+			correlationToken: 'tok-b',
+			createdAt: NOW - 2_000,
+		});
+
+		render(
+			<CueEscalationDrawer
+				theme={mockTheme}
+				escalations={[t1A, t1B]}
+				nowMs={NOW}
+				onApproveEscalation={onApprove}
+				onAbortEscalation={onAbort}
+				onClose={vi.fn()}
+				webDesktopOverride={false}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('escalation-drawer-stop-all'));
+
+		// While Stop All waits on card A, card B's Allow Once must be disabled
+		await waitFor(() => {
+			expect(screen.getByTestId('escalation-flex-esc-b')).toBeDisabled();
+			expect(screen.getByTestId('escalation-flex-esc-a')).toBeDisabled();
+		});
+		fireEvent.click(screen.getByTestId('escalation-flex-esc-b'));
+		expect(onApprove).not.toHaveBeenCalled();
+
+		// Finish Stop All: failed card B re-enables its Allow Once button once the batch ends
+		resolveFirstAbort!({ ok: true, status: 'aborted' });
+		await waitFor(() => {
+			expect(screen.getByTestId('escalation-error-esc-b')).toHaveTextContent('Second abort failed');
+			expect(screen.getByTestId('escalation-flex-esc-b')).not.toBeDisabled();
 		});
 	});
 

@@ -65,6 +65,7 @@ export function CueYamlEditor({
 	const [pendingPolicyReview, setPendingPolicyReview] = useState<{
 		violations: CuePolicyViolation[];
 		saveAfterGrant: boolean;
+		yamlSnapshot?: string;
 	} | null>(null);
 	const [confirmDialog, setConfirmDialog] = useState<{
 		title: string;
@@ -74,19 +75,130 @@ export function CueYamlEditor({
 	} | null>(null);
 
 	const validateTimerRef = useRef<ReturnType<typeof setTimeout>>();
+	const yamlContentRef = useRef(yamlContent);
+	yamlContentRef.current = yamlContent;
+	const isValidRef = useRef(isValid);
+	isValidRef.current = isValid;
+	const validationErrorsRef = useRef(validationErrors);
+	validationErrorsRef.current = validationErrors;
+	const mountedRef = useRef(true);
+	const evalSeqRef = useRef(0);
+	const lastEvaluatedRef = useRef<{
+		content: string;
+		valid: boolean;
+		errors: string[];
+		violations: CuePolicyViolation[];
+		policyError: string | null;
+	} | null>(null);
+
+	useEffect(() => {
+		mountedRef.current = true;
+		return () => {
+			mountedRef.current = false;
+		};
+	}, []);
 
 	const session = useSessionStore(selectSessionById(sessionId));
 
-	const runPolicyEvaluation = useCallback(
-		async (content: string) => {
+	const evaluateDraft = useCallback(
+		async (
+			content: string,
+			options?: {
+				skipValidate?: boolean;
+				knownValid?: boolean;
+				knownErrors?: string[];
+				logOperation?: string;
+			}
+		): Promise<{
+			content: string;
+			valid: boolean;
+			errors: string[];
+			violations: CuePolicyViolation[];
+			policyError: string | null;
+		} | null> => {
+			if (validateTimerRef.current) {
+				clearTimeout(validateTimerRef.current);
+				validateTimerRef.current = undefined;
+			}
+			const seq = ++evalSeqRef.current;
+
+			let valid = options?.knownValid ?? isValidRef.current;
+			let errors = options?.knownErrors ?? validationErrorsRef.current;
+
+			if (!options?.skipValidate) {
+				try {
+					const validationResult = await cueService.validateYaml(content);
+					valid = validationResult.valid;
+					errors = validationResult.errors;
+				} catch (err: unknown) {
+					if (options?.logOperation) {
+						captureException(err, {
+							extra: { operation: options.logOperation, projectRoot },
+						});
+					}
+					valid = false;
+					errors = options?.logOperation
+						? [`Failed to validate YAML: ${err instanceof Error ? err.message : String(err)}`]
+						: ['Failed to validate YAML'];
+					if (
+						!mountedRef.current ||
+						seq !== evalSeqRef.current ||
+						yamlContentRef.current !== content
+					) {
+						return null;
+					}
+					isValidRef.current = valid;
+					validationErrorsRef.current = errors;
+					setIsValid(valid);
+					setValidationErrors(errors);
+					setPolicyChecking(false);
+					const failedValidation = {
+						content,
+						valid,
+						errors,
+						violations: [] as CuePolicyViolation[],
+						policyError: null,
+					};
+					lastEvaluatedRef.current = failedValidation;
+					return failedValidation;
+				}
+				if (
+					!mountedRef.current ||
+					seq !== evalSeqRef.current ||
+					yamlContentRef.current !== content
+				) {
+					return null;
+				}
+				isValidRef.current = valid;
+				validationErrorsRef.current = errors;
+				setIsValid(valid);
+				setValidationErrors(errors);
+			}
+
 			const evaluateConfig =
 				typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
 			if (!evaluateConfig) {
+				if (
+					!mountedRef.current ||
+					seq !== evalSeqRef.current ||
+					yamlContentRef.current !== content
+				) {
+					return null;
+				}
+				const clean = {
+					content,
+					valid,
+					errors,
+					violations: [] as CuePolicyViolation[],
+					policyError: null,
+				};
+				lastEvaluatedRef.current = clean;
 				setPolicyViolations([]);
 				setPolicyError(null);
 				setPolicyChecking(false);
-				return;
+				return clean;
 			}
+
 			setPolicyChecking(true);
 			try {
 				const result = await evaluateConfig({
@@ -94,15 +206,61 @@ export function CueYamlEditor({
 					projectRoot,
 					chokePoint: 'config-save',
 				});
-				setPolicyViolations(Array.isArray(result?.violations) ? result.violations : []);
+				if (
+					!mountedRef.current ||
+					seq !== evalSeqRef.current ||
+					yamlContentRef.current !== content
+				) {
+					return null;
+				}
+				const violations = Array.isArray(result?.violations) ? result.violations : [];
+				const evaluated = {
+					content,
+					valid,
+					errors,
+					violations,
+					policyError: null,
+				};
+				lastEvaluatedRef.current = evaluated;
+				setPolicyViolations(violations);
 				setPolicyError(null);
-			} catch (err: unknown) {
-				setPolicyError(err instanceof Error ? err.message : 'Policy verification failed');
-			} finally {
 				setPolicyChecking(false);
+				return evaluated;
+			} catch (err: unknown) {
+				if (
+					!mountedRef.current ||
+					seq !== evalSeqRef.current ||
+					yamlContentRef.current !== content
+				) {
+					return null;
+				}
+				const message = err instanceof Error ? err.message : 'Policy verification failed';
+				const failed = {
+					content,
+					valid,
+					errors,
+					violations: [] as CuePolicyViolation[],
+					policyError: message,
+				};
+				lastEvaluatedRef.current = failed;
+				setPolicyViolations([]);
+				setPolicyError(message);
+				setPolicyChecking(false);
+				return failed;
 			}
 		},
 		[projectRoot]
+	);
+
+	const runPolicyEvaluation = useCallback(
+		async (content: string) => {
+			await evaluateDraft(content, {
+				skipValidate: true,
+				knownValid: isValidRef.current,
+				knownErrors: validationErrorsRef.current,
+			});
+		},
+		[evaluateDraft]
 	);
 
 	// If the CueModal dashboard is NOT open, we were opened directly (e.g., from agent context menu).
@@ -121,37 +279,16 @@ export function CueYamlEditor({
 				const content = await cueService.readYaml(projectRoot, sessionId);
 				if (cancelled) return;
 				const initial = content ?? CUE_YAML_TEMPLATE;
+				yamlContentRef.current = initial;
+				lastEvaluatedRef.current = null;
 				setYamlContent(initial);
 				setOriginalContent(initial);
-				try {
-					const validationResult = await cueService.validateYaml(initial);
-					if (!cancelled) {
-						setIsValid(validationResult.valid);
-						setValidationErrors(validationResult.errors);
-					}
-					if (!cancelled) {
-						await runPolicyEvaluation(initial);
-					}
-				} catch (err: unknown) {
-					// Gate the Save button when validation fails to actually run -
-					// otherwise isValid keeps its initial `true` and the user
-					// could save unvalidated YAML. Surface the error to telemetry
-					// AND to the user via setValidationErrors so they know what
-					// happened. Not re-thrown: the outer catch handles readYaml
-					// failures, not validateYaml; consolidating recovery here.
-					captureException(err, {
-						extra: { operation: 'cueYamlEditor.loadValidate', projectRoot },
-					});
-					if (!cancelled) {
-						setIsValid(false);
-						setValidationErrors([
-							`Failed to validate YAML: ${err instanceof Error ? err.message : String(err)}`,
-						]);
-					}
-				}
+				await evaluateDraft(initial, { logOperation: 'cueYamlEditor.loadValidate' });
 			} catch (err: unknown) {
 				if (cancelled) return;
 				captureException(err, { extra: { operation: 'cueYamlEditor.loadRead', projectRoot } });
+				yamlContentRef.current = CUE_YAML_TEMPLATE;
+				lastEvaluatedRef.current = null;
 				setYamlContent(CUE_YAML_TEMPLATE);
 				setOriginalContent(CUE_YAML_TEMPLATE);
 			} finally {
@@ -163,27 +300,20 @@ export function CueYamlEditor({
 		return () => {
 			cancelled = true;
 		};
-	}, [isOpen, projectRoot, sessionId]);
+	}, [isOpen, projectRoot, sessionId, evaluateDraft]);
 
-	// Debounced validation
+	// Debounced validation + policy evaluation
 	const validateYaml = useCallback(
 		(content: string) => {
 			if (validateTimerRef.current) {
 				clearTimeout(validateTimerRef.current);
 			}
-			validateTimerRef.current = setTimeout(async () => {
-				try {
-					const result = await cueService.validateYaml(content);
-					setIsValid(result.valid);
-					setValidationErrors(result.errors);
-				} catch {
-					setIsValid(false);
-					setValidationErrors(['Failed to validate YAML']);
-				}
-				await runPolicyEvaluation(content);
+			validateTimerRef.current = setTimeout(() => {
+				validateTimerRef.current = undefined;
+				void evaluateDraft(content);
 			}, 500);
 		},
-		[runPolicyEvaluation]
+		[evaluateDraft]
 	);
 
 	// Cleanup validation timer
@@ -197,6 +327,9 @@ export function CueYamlEditor({
 
 	const handleYamlChange = useCallback(
 		(value: string) => {
+			yamlContentRef.current = value;
+			// Invalidate any in-flight evaluation for the previous draft.
+			evalSeqRef.current += 1;
 			setYamlContent(value);
 			validateYaml(value);
 		},
@@ -212,58 +345,74 @@ export function CueYamlEditor({
 		[policyViolations]
 	);
 
-	const executeWriteAndClose = useCallback(async () => {
-		await cueService.writeYaml(projectRoot, yamlContent, undefined, sessionId);
-		// Write succeeded, so the YAML IS on disk - but if refreshSession
-		// fails the engine keeps serving the stale config until the next app
-		// start. Surface that as a toast so the user knows to retry rather
-		// than thinking the save silently reverted.
-		try {
-			await cueService.refreshSession(sessionId, projectRoot);
-		} catch (err) {
-			captureException(err, {
-				extra: { operation: 'cueYamlEditor.refreshSession', projectRoot, sessionId },
-			});
-			notifyToast({
-				type: 'warning',
-				title: 'Cue config saved but engine did not reload',
-				message:
-					err instanceof Error
-						? `${err.message} - reopen the editor to retry.`
-						: 'Reopen the editor to retry the reload.',
-			});
-		}
-		onClose();
-	}, [projectRoot, yamlContent, sessionId, onClose]);
+	const executeWriteAndClose = useCallback(
+		async (contentToWrite?: string) => {
+			const content = contentToWrite ?? yamlContentRef.current;
+			await cueService.writeYaml(projectRoot, content, undefined, sessionId);
+			// Write succeeded, so the YAML IS on disk - but if refreshSession
+			// fails the engine keeps serving the stale config until the next app
+			// start. Surface that as a toast so the user knows to retry rather
+			// than thinking the save silently reverted.
+			try {
+				await cueService.refreshSession(sessionId, projectRoot);
+			} catch (err) {
+				captureException(err, {
+					extra: { operation: 'cueYamlEditor.refreshSession', projectRoot, sessionId },
+				});
+				notifyToast({
+					type: 'warning',
+					title: 'Cue config saved but engine did not reload',
+					message:
+						err instanceof Error
+							? `${err.message} - reopen the editor to retry.`
+							: 'Reopen the editor to retry the reload.',
+				});
+			}
+			onClose();
+		},
+		[projectRoot, sessionId, onClose]
+	);
 
 	const handleSave = useCallback(async () => {
-		if (!isValid || policyError || floorViolations.length > 0) return;
-		if (elevatedViolations.length > 0) {
-			setPendingPolicyReview({ violations: elevatedViolations, saveAfterGrant: true });
+		const draftToSave = yamlContentRef.current;
+		const evalResult =
+			lastEvaluatedRef.current && lastEvaluatedRef.current.content === draftToSave
+				? lastEvaluatedRef.current
+				: await evaluateDraft(draftToSave);
+		if (!evalResult || yamlContentRef.current !== draftToSave) {
 			return;
 		}
-		await executeWriteAndClose();
-	}, [isValid, policyError, floorViolations.length, elevatedViolations, executeWriteAndClose]);
+		if (
+			!evalResult.valid ||
+			evalResult.policyError ||
+			evalResult.violations.some((v) => v.tier === 0)
+		) {
+			return;
+		}
+		const currentElevated = evalResult.violations.filter((v) => v.tier >= 2);
+		if (currentElevated.length > 0) {
+			setPendingPolicyReview({
+				violations: currentElevated,
+				saveAfterGrant: true,
+				yamlSnapshot: draftToSave,
+			});
+			return;
+		}
+		await executeWriteAndClose(draftToSave);
+	}, [evaluateDraft, executeWriteAndClose]);
 
 	const handleApplySafeFix = useCallback(
 		(violation: CuePolicyViolation) => {
-			const patched = applyYamlSafeFix(yamlContent, violation);
-			if (patched !== yamlContent) {
+			const current = yamlContentRef.current;
+			const patched = applyYamlSafeFix(current, violation);
+			if (patched !== current) {
+				yamlContentRef.current = patched;
+				evalSeqRef.current += 1;
 				setYamlContent(patched);
-				void (async () => {
-					try {
-						const result = await cueService.validateYaml(patched);
-						setIsValid(result.valid);
-						setValidationErrors(result.errors);
-					} catch {
-						setIsValid(false);
-						setValidationErrors(['Failed to validate YAML']);
-					}
-					await runPolicyEvaluation(patched);
-				})();
+				void evaluateDraft(patched);
 			}
 		},
-		[yamlContent, runPolicyEvaluation]
+		[evaluateDraft]
 	);
 
 	const handleFlexTier1 = useCallback(
@@ -312,30 +461,16 @@ export function CueYamlEditor({
 			// should still trigger state updates and revalidation. Only skip
 			// when the read returned null (no file on disk).
 			if (content != null) {
+				yamlContentRef.current = content;
+				lastEvaluatedRef.current = null;
 				setYamlContent(content);
 				setOriginalContent(content);
-				try {
-					const result = await cueService.validateYaml(content);
-					setIsValid(result.valid);
-					setValidationErrors(result.errors);
-					await runPolicyEvaluation(content);
-				} catch (err: unknown) {
-					// Same gating as loadValidate: don't leave isValid=true after
-					// a validation failure or the user could save unvalidated
-					// content from a refresh.
-					captureException(err, {
-						extra: { operation: 'cueYamlEditor.refreshValidate', projectRoot },
-					});
-					setIsValid(false);
-					setValidationErrors([
-						`Failed to validate YAML: ${err instanceof Error ? err.message : String(err)}`,
-					]);
-				}
+				await evaluateDraft(content, { logOperation: 'cueYamlEditor.refreshValidate' });
 			}
 		} catch (err: unknown) {
 			captureException(err, { extra: { operation: 'cueYamlEditor.refreshRead', projectRoot } });
 		}
-	}, [projectRoot, sessionId]);
+	}, [projectRoot, sessionId, evaluateDraft]);
 
 	// AI chat hook
 	const {
@@ -626,11 +761,14 @@ export function CueYamlEditor({
 						}}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
+							const reviewedSnapshot = pendingPolicyReview.yamlSnapshot;
 							setPendingPolicyReview(null);
 							if (shouldSave) {
-								void executeWriteAndClose();
+								if (!reviewedSnapshot || yamlContentRef.current === reviewedSnapshot) {
+									void executeWriteAndClose(reviewedSnapshot ?? yamlContentRef.current);
+								}
 							} else {
-								void runPolicyEvaluation(yamlContent);
+								void runPolicyEvaluation(yamlContentRef.current);
 							}
 						}}
 						onClose={() => setPendingPolicyReview(null)}
@@ -647,11 +785,14 @@ export function CueYamlEditor({
 						}}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
+							const reviewedSnapshot = pendingPolicyReview.yamlSnapshot;
 							setPendingPolicyReview(null);
 							if (shouldSave) {
-								void executeWriteAndClose();
+								if (!reviewedSnapshot || yamlContentRef.current === reviewedSnapshot) {
+									void executeWriteAndClose(reviewedSnapshot ?? yamlContentRef.current);
+								}
 							} else {
-								void runPolicyEvaluation(yamlContent);
+								void runPolicyEvaluation(yamlContentRef.current);
 							}
 						}}
 						onClose={() => setPendingPolicyReview(null)}

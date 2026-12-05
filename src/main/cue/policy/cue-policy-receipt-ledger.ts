@@ -212,6 +212,22 @@ function atomicWritePrivateFile(filePath: string, content: string, mode = 0o600)
 	}
 }
 
+function assertStrictPrivateKeyFile(candidate: string): void {
+	assertPrivatePath(candidate, false);
+	if (process.platform === 'win32') return;
+	try {
+		const stat = fs.lstatSync(candidate);
+		if ((stat.mode & 0o077) !== 0) {
+			throw new CuePolicyError(
+				'CUE_SAFETY_FLOOR_VIOLATION',
+				`Policy receipt local key file has overly permissive permissions (mode ${(stat.mode & 0o777).toString(8).padStart(4, '0')}; require 0600 or 0400): ${path.basename(candidate)}`
+			);
+		}
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+	}
+}
+
 /**
  * Local-file `AnchorStore` used on headless servers without an OS keyring or
  * managed attestation (`0o600`, no symlinks, atomic temp-file writes).
@@ -222,7 +238,7 @@ export function createLocalFileAnchor(keyFilePath: string): AnchorStore {
 		available: () => {
 			try {
 				assertPrivatePath(path.dirname(resolved), true);
-				assertPrivatePath(resolved, false);
+				assertStrictPrivateKeyFile(resolved);
 				return true;
 			} catch {
 				return false;
@@ -230,7 +246,7 @@ export function createLocalFileAnchor(keyFilePath: string): AnchorStore {
 		},
 		read: () => {
 			try {
-				assertPrivatePath(resolved, false);
+				assertStrictPrivateKeyFile(resolved);
 				const raw = fs.readFileSync(resolved, 'utf-8');
 				const parsed: unknown = JSON.parse(raw);
 				if (
@@ -312,12 +328,55 @@ function writeAnchorMetaExclusive(metaPath: string, meta: CuePolicyAnchorMeta): 
 	fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
 	assertPrivatePath(dir, true);
 	assertPrivatePath(metaPath, false);
-	const fd = fs.openSync(metaPath, 'wx', 0o600);
+	const payload = canonicalJson(meta);
+	const tmpPath = `${metaPath}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+	const fd = fs.openSync(tmpPath, 'wx', 0o600);
 	try {
-		fs.writeFileSync(fd, canonicalJson(meta), { encoding: 'utf-8' });
+		fs.writeFileSync(fd, payload, { encoding: 'utf-8' });
 		fs.fsyncSync(fd);
+	} catch (err) {
+		try {
+			fs.closeSync(fd);
+		} catch {
+			/* ignore close error after write failure */
+		}
+		try {
+			fs.rmSync(tmpPath, { force: true });
+		} catch {
+			/* best-effort temp cleanup */
+		}
+		throw err;
+	}
+	fs.closeSync(fd);
+
+	try {
+		// Atomic exclusive publish: hard-link fails with EEXIST if metaPath already exists.
+		fs.linkSync(tmpPath, metaPath);
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === 'EXDEV' || code === 'EPERM' || code === 'ENOTSUP' || code === 'ENOSYS') {
+			// Fallback on filesystems without hard-link support: exclusive create without overwrite.
+			const exclusiveFd = fs.openSync(metaPath, 'wx', 0o600);
+			try {
+				fs.writeFileSync(exclusiveFd, payload, { encoding: 'utf-8' });
+				fs.fsyncSync(exclusiveFd);
+			} finally {
+				fs.closeSync(exclusiveFd);
+			}
+		} else {
+			throw err;
+		}
 	} finally {
-		fs.closeSync(fd);
+		try {
+			fs.unlinkSync(tmpPath);
+		} catch {
+			/* best-effort temp cleanup */
+		}
+	}
+	try {
+		fs.chmodSync(metaPath, 0o600);
+	} catch {
+		/* best-effort on NTFS / non-POSIX filesystems */
 	}
 }
 
@@ -1181,18 +1240,99 @@ export class CuePolicyReceiptLedger {
 	verifyIntegrity(): CuePolicyIntegrityReport {
 		return this.use(({ db, checkpoint, epoch, anchorInfo }) => {
 			const counts = this.readCounts(db, checkpoint);
-			const actualNonSystemCount = (
-				db.prepare("SELECT COUNT(*) AS n FROM entries WHERE kind != 'system'").get() as {
-					n: number;
+			const allRows = db
+				.prepare('SELECT key, kind, value, proof, bucket FROM entries ORDER BY bucket ASC, key ASC')
+				.all() as EntryRow[];
+
+			const observed: CountsState = { total: 0, waiver: 0, audit: 0, meta: 0 };
+			const byBucket = new Map<number, EntryRow[]>();
+
+			for (const row of allRows) {
+				const expectedBucket = parseInt(this.route(row.key), 2);
+				if (
+					row.bucket !== expectedBucket ||
+					this.digest(checkpoint, row.key, row.kind, row.value) !== row.proof
+				) {
+					this.failed = true;
+					throw new CuePolicyError(
+						'CUE_SAFETY_FLOOR_VIOLATION',
+						'Policy receipt entry HMAC or bucket routing integrity failure'
+					);
 				}
-			).n;
-			if (actualNonSystemCount !== counts.total) {
+
+				if (row.kind !== 'system') {
+					observed.total += 1;
+					if (row.kind === 'waiver') observed.waiver += 1;
+					else if (row.kind === 'audit') observed.audit += 1;
+					else if (row.kind === 'meta') observed.meta += 1;
+				}
+
+				let bucketRows = byBucket.get(row.bucket);
+				if (!bucketRows) {
+					bucketRows = [];
+					byBucket.set(row.bucket, bucketRows);
+				}
+				bucketRows.push(row);
+			}
+
+			if (
+				observed.total !== counts.total ||
+				observed.waiver !== counts.waiver ||
+				observed.audit !== counts.audit ||
+				observed.meta !== counts.meta
+			) {
 				this.failed = true;
 				throw new CuePolicyError(
 					'CUE_SAFETY_FLOOR_VIOLATION',
 					'Policy receipt entry count integrity failure'
 				);
 			}
+
+			// Reconstruct the full 16-level sparse Merkle tree from all verified entries
+			// instead of trusting stored intermediate nodes in the `tree` table.
+			let level = new Map<number, string>();
+			for (const [bucket, bucketRows] of byBucket) {
+				if (bucketRows.length > this.limits.bucketEntries) {
+					this.failed = true;
+					throw new CuePolicyError(
+						'CUE_SAFETY_FLOOR_VIOLATION',
+						'Policy receipt index bucket capacity exceeded'
+					);
+				}
+				const leafHash = createHash('sha256')
+					.update(canonicalJson(['cue-policy-bucket-v1', bucketRows.map((r) => [r.key, r.proof])]))
+					.digest('hex');
+				if (leafHash !== this.empty[16]) {
+					level.set(bucket, leafHash);
+				}
+			}
+
+			for (let depth = 15; depth >= 0; depth--) {
+				const nextLevel = new Map<number, string>();
+				const parents = new Set<number>();
+				for (const idx of level.keys()) {
+					parents.add(idx >> 1);
+				}
+				for (const parent of parents) {
+					const left = level.get(parent << 1) ?? this.empty[depth + 1];
+					const right = level.get((parent << 1) | 1) ?? this.empty[depth + 1];
+					const hash = this.node(left, right);
+					if (hash !== this.empty[depth]) {
+						nextLevel.set(parent, hash);
+					}
+				}
+				level = nextLevel;
+			}
+
+			const reconstructedRoot = level.get(0) ?? this.empty[0];
+			if (reconstructedRoot !== checkpoint.root) {
+				this.failed = true;
+				throw new CuePolicyError(
+					'CUE_SAFETY_FLOOR_VIOLATION',
+					'Policy receipt full Merkle root reconstruction mismatch'
+				);
+			}
+
 			const headRow = this.verifyKey(db, checkpoint, CUE_POLICY_META_AUDIT_HEAD_KEY);
 			const head: AuditHeadState = headRow
 				? (JSON.parse(headRow.value) as AuditHeadState)

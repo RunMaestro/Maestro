@@ -517,6 +517,49 @@ export async function runProcess(
 	const stdoutBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
 	const stderrBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
 	const capture = new CueRunStreamCapture(toolType);
+	// Preserve complete raw stdout separately ONLY when transcript recording is
+	// enabled, keeping live polling buffers (`stdoutBuf`/`stderrBuf`) strictly bounded.
+	const rawStdoutChunks: string[] | null = onRawStdout ? [] : null;
+	// Retain bounded head prefixes + incremental mid-stream provider error excerpts so a
+	// >512 KB stderr or plain-text stdout tail never evicts an earlier provider error
+	// (such as an auth failure) before exit classification runs.
+	const EARLY_HEAD_MAX_CHARS = 64 * 1024;
+	const EARLY_WINDOW_MAX_CHARS = 8 * 1024;
+	let stdoutHead = '';
+	let stderrHead = '';
+	let stdoutScanWindow = '';
+	let stderrScanWindow = '';
+	let capturedMidStreamStderrExcerpt: string | null = null;
+	let capturedMidStreamStdoutExcerpt: string | null = null;
+	const isSpecificProviderError = (err: AgentError | null | undefined): boolean =>
+		Boolean(err && err.type !== 'unknown' && err.type !== 'agent_crashed');
+	const scanEarlyStreamError = (stream: 'stdout' | 'stderr', text: string): void => {
+		const detect = capture.parser?.detectErrorFromExit;
+		if (typeof detect !== 'function') return;
+		if (stream === 'stderr') {
+			if (capturedMidStreamStderrExcerpt !== null) return;
+			stderrScanWindow = (stderrScanWindow + text).slice(-EARLY_WINDOW_MAX_CHARS);
+			try {
+				const detected = detect.call(capture.parser, 1, stderrScanWindow, '');
+				if (isSpecificProviderError(detected)) {
+					capturedMidStreamStderrExcerpt = stderrScanWindow;
+				}
+			} catch {
+				// Never let an early heuristic probe disrupt live streaming.
+			}
+		} else {
+			if (capturedMidStreamStdoutExcerpt !== null) return;
+			stdoutScanWindow = (stdoutScanWindow + text).slice(-EARLY_WINDOW_MAX_CHARS);
+			try {
+				const detected = detect.call(capture.parser, 1, '', stdoutScanWindow);
+				if (isSpecificProviderError(detected)) {
+					capturedMidStreamStdoutExcerpt = stdoutScanWindow;
+				}
+			} catch {
+				// Never let an early heuristic probe disrupt live streaming.
+			}
+		}
+	};
 
 	// What travels on stdin: the full bash script for an SSH run, else a prompt
 	// the launch plan moved off the command line (SSH small-prompt mode, or a
@@ -585,11 +628,20 @@ export async function runProcess(
 			{
 				onStdout: (text) => {
 					stdoutBuf.append(text);
+					if (rawStdoutChunks) rawStdoutChunks.push(text);
+					if (stdoutHead.length < EARLY_HEAD_MAX_CHARS) {
+						stdoutHead += text.slice(0, EARLY_HEAD_MAX_CHARS - stdoutHead.length);
+					}
+					scanEarlyStreamError('stdout', text);
 					capture.pushRaw(text);
 					onActivity?.();
 				},
 				onStderr: (text) => {
 					stderrBuf.append(text);
+					if (stderrHead.length < EARLY_HEAD_MAX_CHARS) {
+						stderrHead += text.slice(0, EARLY_HEAD_MAX_CHARS - stderrHead.length);
+					}
+					scanEarlyStreamError('stderr', text);
 					onActivity?.();
 				},
 				onEvent: (event) => capture.handleEvent(event),
@@ -691,11 +743,12 @@ export async function runProcess(
 		exitCode: number | null,
 		stderrOverride?: string
 	): ProcessRunResult => {
-		const rawStdout = stdoutBuf.toString();
 		const rawStderr = stderrOverride ?? stderrBuf.toString();
 		if (onRawStdout) {
+			const fullRawStdout = rawStdoutChunks ? rawStdoutChunks.join('') : stdoutBuf.toString();
+			if (rawStdoutChunks) rawStdoutChunks.length = 0;
 			try {
-				onRawStdout(rawStdout);
+				onRawStdout(fullRawStdout);
 			} catch {
 				// An observer of the raw stream must not be able to change the result.
 			}
@@ -734,13 +787,17 @@ export async function runProcess(
 	const parser = capture.parser;
 	const stdoutText = stdoutBuf.toString();
 	let stderrText = stderrBuf.toString();
+	const classificationStdout =
+		stdoutBuf.isTruncated && stdoutHead ? `${stdoutHead}\n${stdoutText}` : stdoutText;
+	const classificationStderr =
+		stderrBuf.isTruncated && stderrHead ? `${stderrHead}\n${stderrText}` : stderrText;
 	const { outcome, error: resolvedError } = resolveTurnOutcome(
 		{
 			exitCode: exit.exitCode,
 			signal: exit.signal,
 			interrupted: stopRequested || exit.interrupted,
-			stderrText,
-			stdoutText,
+			stderrText: classificationStderr,
+			stdoutText: classificationStdout,
 			explicitError: capture.inBandError,
 			stdinError: exit.stdinError,
 			capturedAnswerText: answerText,
@@ -748,10 +805,21 @@ export async function runProcess(
 		},
 		{
 			// Plain-text agents and command runs have no exit heuristic.
-			detectErrorFromExit: (exitCode, errText, outText) =>
-				typeof parser?.detectErrorFromExit === 'function'
-					? (parser.detectErrorFromExit(exitCode, errText, outText) ?? null)
-					: null,
+			detectErrorFromExit: (exitCode, errText, outText) => {
+				if (typeof parser?.detectErrorFromExit !== 'function') return null;
+				const primary = parser.detectErrorFromExit(exitCode, errText, outText) ?? null;
+				if (isSpecificProviderError(primary)) return primary;
+				if (capturedMidStreamStderrExcerpt !== null || capturedMidStreamStdoutExcerpt !== null) {
+					const midDetected =
+						parser.detectErrorFromExit(
+							exitCode,
+							capturedMidStreamStderrExcerpt ?? '',
+							capturedMidStreamStdoutExcerpt ?? ''
+						) ?? null;
+					if (isSpecificProviderError(midDetected)) return midDetected;
+				}
+				return primary;
+			},
 		},
 		{ providerId: toolType, sessionId: runId }
 	);

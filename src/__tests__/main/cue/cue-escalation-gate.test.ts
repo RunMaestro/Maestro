@@ -1016,4 +1016,143 @@ subscriptions:
 		expect(aborted.status).toBe('aborted');
 		expect(await adapter.listPending()).toEqual([]);
 	});
+
+	it('retains approving status when getLedgerWaiver throws after Phase 2 error instead of resetting to pending', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const parked = await gate.parkEscalation(buildSampleParkInput());
+		const esc = parked.escalation;
+		const expectedWaiverId = computeDeterministicEscalationWaiverId(
+			esc.escalationId,
+			esc.correlationToken
+		);
+
+		const putSpy = vi
+			.spyOn(policyService, 'putWaiverLedgerOnly')
+			.mockRejectedValueOnce(new Error('FINALIZE_IO_ERROR'));
+		const getSpy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockRejectedValueOnce(new Error('LEDGER_UNREADABLE'));
+
+		await expect(
+			gate.approveEscalation({
+				escalationId: esc.escalationId,
+				correlationToken: esc.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+				overrideValue: 25,
+			})
+		).rejects.toThrow('FINALIZE_IO_ERROR');
+
+		putSpy.mockRestore();
+		getSpy.mockRestore();
+
+		// Status MUST remain 'approving' with pendingWaiverId intact when ledger status was unknown!
+		const afterRow = getPendingEscalation(esc.escalationId);
+		expect(afterRow?.status).toBe('approving');
+		expect(afterRow?.pendingWaiverId).toBe(expectedWaiverId);
+	});
+
+	it('repairs missing escalation_approved audit idempotently during reconcileInFlight when putWaiverLedgerOnly succeeded but appendPolicyAudit failed', async () => {
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const parked = await gate.parkEscalation(buildSampleParkInput());
+		const esc = parked.escalation;
+
+		const auditSpy = vi
+			.spyOn(policyService, 'appendPolicyAudit')
+			.mockRejectedValueOnce(new Error('AUDIT_APPEND_FAILED'));
+
+		await expect(
+			gate.approveEscalation({
+				escalationId: esc.escalationId,
+				correlationToken: esc.correlationToken,
+				scope: 'once',
+				actorSurface: 'desktop-ui',
+				overrideValue: 25,
+			})
+		).rejects.toThrow('AUDIT_APPEND_FAILED');
+		auditSpy.mockRestore();
+
+		// Row stayed 'approving' because waiver committed; no escalation_approved audit exists yet.
+		expect(getPendingEscalation(esc.escalationId)?.status).toBe('approving');
+		const beforeAudits = await policyService.listAudit({ kind: 'escalation_approved' });
+		expect(beforeAudits.events.filter((e) => e.escalationId === esc.escalationId)).toHaveLength(0);
+
+		// reconcileInFlight repairs the missing audit AND completes Phase 3 idempotently.
+		const appliedOverrides: unknown[] = [];
+		const recoveredGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 1_000,
+			onApplyRuntimeOverride: (info) => appliedOverrides.push(info),
+		});
+
+		const summary = await recoveredGate.reconcileInFlight();
+		expect(summary).toEqual({ completed: 1, reverted: 0, expired: 0 });
+		expect(getPendingEscalation(esc.escalationId)?.status).toBe('approved');
+
+		const afterAudits = await policyService.listAudit({ kind: 'escalation_approved' });
+		const matching = afterAudits.events.filter((e) => e.escalationId === esc.escalationId);
+		expect(matching).toHaveLength(1);
+		expect(matching[0].details.repairedOnReconcile).toBe(true);
+
+		// Stored runtime override MUST be re-applied before restored queue dispatch!
+		expect(appliedOverrides).toHaveLength(1);
+		expect(appliedOverrides[0]).toMatchObject({
+			escalationId: esc.escalationId,
+			guardKind: 'max_chain_runs',
+			chainRootId: 'root-1',
+			overrideValue: 25,
+			applyOverrideOnly: true,
+		});
+
+		// Second reconcile pass MUST NOT duplicate audit or double-apply the runtime override.
+		await recoveredGate.reconcileInFlight();
+		expect(appliedOverrides).toHaveLength(1);
+		const finalAudits = await policyService.listAudit({ kind: 'escalation_approved' });
+		expect(finalAudits.events.filter((e) => e.escalationId === esc.escalationId)).toHaveLength(1);
+	});
+
+	it('re-applies stored policyOverrideValue runtime effect for already-approved queued runs during startup recovery', async () => {
+		const liveGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const parked = await liveGate.parkEscalation(buildSampleParkInput());
+		const esc = parked.escalation;
+		const approved = await liveGate.approveEscalation({
+			escalationId: esc.escalationId,
+			correlationToken: esc.correlationToken,
+			scope: 'once',
+			actorSurface: 'desktop-ui',
+			overrideValue: 40,
+		});
+		expect(approved.status).toBe('approved');
+		expect(getQueuedEvents('session-1')).toHaveLength(1);
+
+		// Simulate restart before the queued row was dispatched.
+		const recoveredOverrides: unknown[] = [];
+		const restartedGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 2_000,
+			onApprovedQueued: (info) => recoveredOverrides.push(info),
+		});
+		const summary = await restartedGate.reconcileInFlight();
+		expect(summary).toEqual({ completed: 0, reverted: 0, expired: 0 });
+		expect(recoveredOverrides).toHaveLength(1);
+		expect(recoveredOverrides[0]).toMatchObject({
+			escalationId: esc.escalationId,
+			guardKind: 'max_chain_runs',
+			chainRootId: 'root-1',
+			overrideValue: 40,
+			applyOverrideOnly: true,
+		});
+	});
 });

@@ -48,33 +48,62 @@ export interface CueCleanupService {
 
 export function createCueCleanupService(deps: CueCleanupServiceDeps): CueCleanupService {
 	let tickCount = 0;
+	/**
+	 * Remembers the effective timeout recorded for each live tracker `(key, createdAt)`
+	 * when the tracker itself does not expose `getTrackerTimeoutMs(key)` so a config
+	 * reload reducing the timeout cannot prematurely evict a still-armed tracker.
+	 */
+	const observedTrackerTimeouts = new Map<string, { createdAt: number; timeoutMs: number }>();
 
 	function sweep(): CueCleanupSweepResult {
 		let fanInEvicted = 0;
 		const activeSessions = new Set(deps.getSessions().map((s) => s.id));
+		const activeKeys = deps.fanInTracker.getActiveTrackerKeys();
+		const activeKeySet = new Set(activeKeys);
+		for (const trackedKey of observedTrackerTimeouts.keys()) {
+			if (!activeKeySet.has(trackedKey)) {
+				observedTrackerTimeouts.delete(trackedKey);
+			}
+		}
 
-		for (const key of deps.fanInTracker.getActiveTrackerKeys()) {
+		const trackerWithTimeout = deps.fanInTracker as CueFanInTracker & {
+			getTrackerTimeoutMs?: (key: string) => number | undefined;
+		};
+
+		for (const key of activeKeys) {
 			// key format: "${ownerSessionId}\u0000${subName}" (with legacy ":" fallback)
 			const { ownerSessionId, subscriptionName } = parseFanInKey(key);
 
 			// Evict if the owning session is no longer registered
 			if (!activeSessions.has(ownerSessionId)) {
 				deps.fanInTracker.expireTracker(key);
+				observedTrackerTimeouts.delete(key);
 				fanInEvicted++;
 				deps.onLog('warn', `[CUE] Evicted stale fan-in tracker for removed session: ${key}`);
 				continue;
 			}
 
-			// Evict if the tracker has been open longer than 2x its fan-in timeout
-			// (honoring sub.fan_in_timeout_minutes when configured, falling back to session timeout).
+			// Evict if the tracker has been open longer than 2x its armed fan-in timeout.
+			// Prefer the tracker's own recorded armed timeout (so config reloads lowering
+			// the timeout cannot evict an active tracker mid-window).
 			const createdAt = deps.fanInTracker.getTrackerCreatedAt(key);
 			if (createdAt !== undefined) {
-				const timeoutMs =
-					deps.getFanInTimeoutMs?.(ownerSessionId, subscriptionName) ??
-					deps.getSessionTimeoutMs(ownerSessionId);
+				let timeoutMs = trackerWithTimeout.getTrackerTimeoutMs?.(key);
+				if (timeoutMs === undefined) {
+					const observed = observedTrackerTimeouts.get(key);
+					if (observed && observed.createdAt === createdAt) {
+						timeoutMs = observed.timeoutMs;
+					} else {
+						timeoutMs =
+							deps.getFanInTimeoutMs?.(ownerSessionId, subscriptionName) ??
+							deps.getSessionTimeoutMs(ownerSessionId);
+						observedTrackerTimeouts.set(key, { createdAt, timeoutMs });
+					}
+				}
 				const ageMs = Date.now() - createdAt;
 				if (ageMs > 2 * timeoutMs) {
 					deps.fanInTracker.expireTracker(key);
+					observedTrackerTimeouts.delete(key);
 					fanInEvicted++;
 					deps.onLog(
 						'warn',

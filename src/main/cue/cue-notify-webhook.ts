@@ -345,17 +345,54 @@ export function createPinnedWebhookAgent(
 	});
 }
 
+function makeWebhookTimeoutError(totalTimeoutMs: number): Error {
+	const err = new Error(`Request timed out after ${totalTimeoutMs}ms`);
+	err.name = 'TimeoutError';
+	return err;
+}
+
+function raceWithOverallDeadline<T>(
+	work: Promise<T>,
+	remainingMs: number,
+	totalTimeoutMs: number
+): Promise<T> {
+	if (remainingMs <= 0) {
+		return Promise.reject(makeWebhookTimeoutError(totalTimeoutMs));
+	}
+	return new Promise<T>((resolve, reject) => {
+		const timer = setTimeout(() => {
+			reject(makeWebhookTimeoutError(totalTimeoutMs));
+		}, remainingMs);
+		timer.unref?.();
+		work.then(
+			(value) => {
+				clearTimeout(timer);
+				resolve(value);
+			},
+			(err) => {
+				clearTimeout(timer);
+				reject(err);
+			}
+		);
+	});
+}
+
 /**
  * Execute an outbound POST pinned to `pinned` with strict 3xx redirect refusal
- * (`redirect: 'error'`) and timeout enforcement.
+ * (`redirect: 'error'`) and a single overall wall-clock deadline spanning the
+ * connection, upload, headers, and response completion.
  */
 async function postWithPinnedIp(
 	urlStr: string,
 	headers: Record<string, string>,
 	bodyText: string,
-	timeoutMs: number,
-	pinned: PinnedWebhookResolution
+	remainingTimeoutMs: number,
+	pinned: PinnedWebhookResolution,
+	totalTimeoutMs: number = remainingTimeoutMs
 ): Promise<Response> {
+	if (remainingTimeoutMs <= 0) {
+		throw makeWebhookTimeoutError(totalTimeoutMs);
+	}
 	const parsed = new URL(urlStr);
 	const protocol = parsed.protocol as 'http:' | 'https:';
 	const agent = createPinnedWebhookAgent(protocol, pinned);
@@ -364,9 +401,15 @@ async function postWithPinnedIp(
 
 	return new Promise<Response>((resolve, reject) => {
 		let settled = false;
+		let activeResponse: http.IncomingMessage | null = null;
+		let overallTimer: ReturnType<typeof setTimeout> | null = null;
 		const finish = (fn: () => void) => {
 			if (settled) return;
 			settled = true;
+			if (overallTimer) {
+				clearTimeout(overallTimer);
+				overallTimer = null;
+			}
 			agent.destroy();
 			fn();
 		};
@@ -379,7 +422,7 @@ async function postWithPinnedIp(
 				path: `${parsed.pathname}${parsed.search}`,
 				method: 'POST',
 				agent,
-				timeout: timeoutMs,
+				timeout: remainingTimeoutMs,
 				...(protocol === 'https:' ? { servername: pinned.hostname } : {}),
 				headers: {
 					...headers,
@@ -388,6 +431,7 @@ async function postWithPinnedIp(
 				},
 			},
 			(res) => {
+				activeResponse = res;
 				const status = res.statusCode ?? 0;
 				// Strict redirect: 'error' - never follow redirects (prevents redirect-to-metadata SSRF).
 				if (status >= 300 && status < 400) {
@@ -409,9 +453,17 @@ async function postWithPinnedIp(
 			}
 		);
 
+		overallTimer = setTimeout(() => {
+			const timeoutErr = makeWebhookTimeoutError(totalTimeoutMs);
+			activeResponse?.destroy(timeoutErr);
+			req.destroy(timeoutErr);
+			finish(() => reject(timeoutErr));
+		}, remainingTimeoutMs);
+		overallTimer.unref?.();
+
 		req.on('timeout', () => {
-			const timeoutErr = new Error(`Request timed out after ${timeoutMs}ms`);
-			timeoutErr.name = 'TimeoutError';
+			const timeoutErr = makeWebhookTimeoutError(totalTimeoutMs);
+			activeResponse?.destroy(timeoutErr);
 			req.destroy(timeoutErr);
 		});
 		req.on('error', (err) => finish(() => reject(err)));
@@ -515,6 +567,7 @@ export function createCueNotifyWebhook(options: {
 	}
 
 	async function sendOne(body: NotifyWebhookBody): Promise<Response> {
+		const deadlineAt = Date.now() + timeoutMs;
 		const headers: Record<string, string> = {
 			'Content-Type': 'application/json',
 			...(target.authorization ? { Authorization: target.authorization } : {}),
@@ -524,27 +577,39 @@ export function createCueNotifyWebhook(options: {
 		if (fetchImpl) {
 			// When a custom fetchImpl is injected (tests), enforce literal/DNS SSRF
 			// validation when lookupImpl is provided or hostname is a literal IP,
-			// and ALWAYS enforce redirect: 'error'.
+			// and ALWAYS enforce redirect: 'error' under the shared deadline.
 			const parsed = new URL(target.url);
 			const host = parsed.hostname.replace(/^\[|\]$/g, '');
 			if (lookupImpl) {
-				await resolveAndValidateWebhookTarget(target.url, {
-					allowPrivateTargets,
-					lookupImpl,
-				});
+				await raceWithOverallDeadline(
+					resolveAndValidateWebhookTarget(target.url, {
+						allowPrivateTargets,
+						lookupImpl,
+					}),
+					deadlineAt - Date.now(),
+					timeoutMs
+				);
 			} else if (!allowPrivateTargets && isBlockedHostnameLiteral(host)) {
 				throw new CueNotifyWebhookSsrfError(
 					`Blocked outbound webhook target host "${host}" (private/loopback/link-local)`
 				);
 			}
-			const response = await fetchImpl(
-				target.url,
-				{
-					method: 'POST',
-					redirect: 'error',
-					headers,
-					body: bodyText,
-				},
+			const remainingMs = deadlineAt - Date.now();
+			if (remainingMs <= 0) {
+				throw makeWebhookTimeoutError(timeoutMs);
+			}
+			const response = await raceWithOverallDeadline(
+				fetchImpl(
+					target.url,
+					{
+						method: 'POST',
+						redirect: 'error',
+						headers,
+						body: bodyText,
+					},
+					remainingMs
+				),
+				remainingMs,
 				timeoutMs
 			);
 			if (response.status >= 300 && response.status < 400) {
@@ -555,12 +620,20 @@ export function createCueNotifyWebhook(options: {
 			return response;
 		}
 
-		// Production path: resolve DNS, verify all records, and pin socket to validated IP.
-		const pinned = await resolveAndValidateWebhookTarget(target.url, {
-			allowPrivateTargets,
-			lookupImpl,
-		});
-		return postWithPinnedIp(target.url, headers, bodyText, timeoutMs, pinned);
+		// Production path: one overall deadline spans DNS resolution + pinned HTTP POST + response end.
+		const pinned = await raceWithOverallDeadline(
+			resolveAndValidateWebhookTarget(target.url, {
+				allowPrivateTargets,
+				lookupImpl,
+			}),
+			deadlineAt - Date.now(),
+			timeoutMs
+		);
+		const remainingMs = deadlineAt - Date.now();
+		if (remainingMs <= 0) {
+			throw makeWebhookTimeoutError(timeoutMs);
+		}
+		return postWithPinnedIp(target.url, headers, bodyText, remainingMs, pinned, timeoutMs);
 	}
 
 	function pump(): void {

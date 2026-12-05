@@ -29,7 +29,12 @@ import {
 	substituteShellTemplateVariables,
 } from '../../shared/shellTemplateVariables';
 import { isWindows } from '../../shared/platformDetection';
-import { buildCueEnvVars, buildCueTemplateContext } from './cue-template-context-builder';
+import {
+	buildCueEnvVars,
+	buildCueTemplateContext,
+	MAX_CUE_ENV_VAR_CHARS,
+} from './cue-template-context-builder';
+import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import { sanitizeInheritedEnv } from './cue-env-sanitizer';
 import { captureException, captureMessage } from '../utils/sentry';
 import {
@@ -149,8 +154,19 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		return failedResult(message);
 	}
 
+	const configuredMaxValueChars = Math.max(
+		MAX_CUE_ENV_VAR_CHARS,
+		resolveSourceOutputMaxChars(subscription),
+		typeof subscription.webhook_body_max_chars === 'number' &&
+			Number.isFinite(subscription.webhook_body_max_chars) &&
+			subscription.webhook_body_max_chars >= 1
+			? Math.floor(subscription.webhook_body_max_chars)
+			: 0
+	);
 	templateContext.cue = buildCueTemplateContext(event, subscription, runId);
-	const cueEnvVars = buildCueEnvVars(templateContext.cue);
+	const cueEnvVars = buildCueEnvVars(templateContext.cue, {
+		maxValueChars: configuredMaxValueChars,
+	});
 
 	const runsOnRemote = !!(sshRemoteConfig?.enabled && sshStore);
 	const shellArgMode: CueShellArgMode =
@@ -185,7 +201,9 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	let templateEnv: Record<string, string> = {};
 	if (shellArgMode === 'posix-quoted') {
 		try {
-			substitutedCommand = substitutePosixQuotedShellTemplateVariables(trimmed, templateContext);
+			substitutedCommand = substitutePosixQuotedShellTemplateVariables(trimmed, templateContext, {
+				maxValueChars: configuredMaxValueChars,
+			});
 		} catch (err) {
 			if (!(err instanceof ShellTemplateError)) throw err;
 			const message = `Cue subscription "${subscription.name}" not started: ${err.message}`;
@@ -228,10 +246,20 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 		}
 	} else {
 		try {
-			({ command: substitutedCommand, env: templateEnv } = substituteShellTemplateVariables(
-				trimmed,
-				templateContext
-			));
+			const substituted = substituteShellTemplateVariables(trimmed, templateContext, {
+				maxValueChars: configuredMaxValueChars,
+			});
+			substitutedCommand = substituted.command;
+			templateEnv = substituted.env;
+			if (substituted.truncated && substituted.truncated.length > 0) {
+				const summary = substituted.truncated
+					.map((t) => `${t.name} (${t.originalChars} -> ${t.maxChars} chars)`)
+					.join(', ');
+				onLog(
+					'warn',
+					`[CUE] "${subscription.name}" truncated shell template value(s) to safety limit: ${summary}`
+				);
+			}
 		} catch (err) {
 			if (!(err instanceof ShellTemplateError)) throw err;
 			const message = `Cue subscription "${subscription.name}" not started: ${err.message}`;
@@ -387,6 +415,7 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 			getStderr: () => stderrBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 		});
 		let settled = false;
+		let spawned = false;
 		let timedOut = false;
 		let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
 		let stopHandle: StopHandle | undefined;
@@ -413,8 +442,13 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 				durationMs: Date.now() - startTime,
 				startedAt,
 				endedAt: new Date().toISOString(),
+				executionStarted: spawned,
 			});
 		};
+
+		child.once('spawn', () => {
+			spawned = true;
+		});
 
 		child.stdout?.setEncoding('utf8');
 		child.stdout?.on('data', (data: string) => {

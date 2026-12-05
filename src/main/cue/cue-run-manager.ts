@@ -161,6 +161,8 @@ export interface QueuedEvent {
 	 *  becomes the `chainRootId` and `parentEventId` stays NULL). */
 	chainRootId?: string;
 	parentEventId?: string;
+	/** True when `execute()` reserved a `max_chain_runs` slot for this queued entry. */
+	chainSlotReserved?: boolean;
 }
 
 /** Request passed to managed CLI route admission checks for legacy `cli_output` Phase 3. */
@@ -597,6 +599,50 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		};
 	}
 
+	/** Per-session wakeup timers scheduled when `drainQueue` leaves an entry waiting on a timed runtime guard. */
+	const guardWakeupTimers = new Map<
+		string,
+		{ timer: ReturnType<typeof setTimeout>; fireAt: number }
+	>();
+
+	function clearGuardWakeup(sessionId: string): void {
+		const existing = guardWakeupTimers.get(sessionId);
+		if (!existing) return;
+		clearTimeout(existing.timer);
+		guardWakeupTimers.delete(sessionId);
+	}
+
+	function clearAllGuardWakeups(): void {
+		for (const existing of guardWakeupTimers.values()) {
+			clearTimeout(existing.timer);
+		}
+		guardWakeupTimers.clear();
+	}
+
+	function scheduleGuardWakeup(sessionId: string, retryAfterMs: number): void {
+		if (draining || !Number.isFinite(retryAfterMs)) return;
+		const delayMs = Math.max(1, Math.min(Math.ceil(retryAfterMs), 2_147_483_647));
+		const fireAt = Date.now() + delayMs;
+		const existing = guardWakeupTimers.get(sessionId);
+		if (existing && existing.fireAt <= fireAt) return;
+		if (existing) clearTimeout(existing.timer);
+		const timer = setTimeout(() => {
+			guardWakeupTimers.delete(sessionId);
+			if (!draining && eventQueue.has(sessionId)) {
+				drainQueue(sessionId);
+			}
+		}, delayMs);
+		timer.unref?.();
+		guardWakeupTimers.set(sessionId, { timer, fireAt });
+	}
+
+	function releaseQueuedChainSlot(entry: QueuedEvent): void {
+		if (entry.chainSlotReserved && entry.chainRootId) {
+			deps.runtimeGuards?.releaseChainRun(entry.chainRootId);
+			entry.chainSlotReserved = false;
+		}
+	}
+
 	/**
 	 * Evaluate hard pause/refusal guards before admitting a run (circuit breaker,
 	 * rolling 24h USD/token budget, per-subscription hourly rate limit).
@@ -610,6 +656,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	): {
 		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
 		reason: string;
+		retryAfterMs?: number;
 	} | null {
 		const guards = deps.runtimeGuards;
 		if (!guards) return null;
@@ -629,7 +676,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (!breakerDecision.allowed) {
 				const reason = breakerDecision.reason ?? 'Subscription paused by circuit breaker';
 				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${reason}`);
-				return { guardKind: 'circuit_breaker', reason };
+				return {
+					guardKind: 'circuit_breaker',
+					reason,
+					...(breakerDecision.retryAfterMs !== undefined
+						? { retryAfterMs: breakerDecision.retryAfterMs }
+						: {}),
+				};
 			}
 		}
 
@@ -650,7 +703,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (!rateDecision.allowed) {
 				const reason = rateDecision.reason ?? 'Subscription hourly rate limit exceeded';
 				deps.onLog('warn', `[CUE] "${subscriptionName}" rate limited: ${reason}`);
-				return { guardKind: 'rate_limit', reason };
+				return {
+					guardKind: 'rate_limit',
+					reason,
+					...(rateDecision.retryAfterMs !== undefined
+						? { retryAfterMs: rateDecision.retryAfterMs }
+						: {}),
+				};
 			}
 		}
 
@@ -677,9 +736,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	 * engine so they re-enter the deferred-owner restore set on the next start.
 	 */
 	function forgetQueue(): void {
+		clearAllGuardWakeups();
 		for (const [sessionId, queue] of eventQueue) {
 			const durable: QueuedEvent[] = [];
 			for (const entry of queue) {
+				releaseQueuedChainSlot(entry);
 				if (!entry.persistId) continue;
 				if (isDurableCueEvent(entry.event)) {
 					durable.push(entry);
@@ -752,6 +813,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		// may skip over a blocked entry to dispatch a later one, so we walk the
 		// queue and splice out whatever we consume rather than always taking
 		// queue[0].
+		let earliestRetryAfterMs: number | undefined;
 		let i = 0;
 		while (i < queue.length) {
 			if (lanes.every(laneFull)) break;
@@ -769,6 +831,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Check for stale events
 			if (!isDurableCueEvent(entry.event) && ageMs > timeoutMs) {
 				queue.splice(i, 1);
+				releaseQueuedChainSlot(entry);
 				const ageMinutes = Math.round(ageMs / 60000);
 				// Remove the persisted copy - this runtime drain path is the
 				// second half of the stale-drop handling (restore has its own).
@@ -823,6 +886,12 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				settings
 			);
 			if (guardHit) {
+				if (
+					guardHit.retryAfterMs !== undefined &&
+					(earliestRetryAfterMs === undefined || guardHit.retryAfterMs < earliestRetryAfterMs)
+				) {
+					earliestRetryAfterMs = guardHit.retryAfterMs;
+				}
 				i++;
 				continue;
 			}
@@ -832,9 +901,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// cycle and we must not leave a ghost row referencing an in-flight run.
 			queue.splice(i, 1);
 			if (!authorizePluginCueEvent(entry.event, sessionId, entry.subscriptionName)) {
+				releaseQueuedChainSlot(entry);
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
 				continue;
 			}
+			entry.chainSlotReserved = false;
 			if (entry.persistId && !isDurableCueEvent(entry.event))
 				deps.queuePersistence?.remove(entry.persistId);
 			deps.runtimeGuards?.recordSubscriptionRunStart(
@@ -866,9 +937,12 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				);
 		}
 
-		// Clean up empty queue
+		// Clean up empty queue or schedule a wakeup when an entry is held by a timed guard.
 		if (queue.length === 0) {
 			eventQueue.delete(sessionId);
+			clearGuardWakeup(sessionId);
+		} else if (earliestRetryAfterMs !== undefined) {
+			scheduleGuardWakeup(sessionId, earliestRetryAfterMs);
 		}
 	}
 
@@ -1052,6 +1126,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		} satisfies CueLogPayload);
 		deps.onRunStarted?.({ runId, sessionId, subscriptionName });
 
+		let mainUsageRecorded = false;
 		try {
 			if (!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority()))
 				return;
@@ -1140,6 +1215,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Usage follows the same rule: this is the MAIN task's, and the
 			// output phase does not fold its tokens in here.
 			result.usage = runResult.usage;
+			if (deps.runtimeGuards && result.usage) {
+				deps.runtimeGuards.recordUsage(extractRunBudgetContribution(result.usage));
+				mainUsageRecorded = true;
+			}
 
 			// Execute output prompt if the main task succeeded and an output prompt is configured.
 			// Skipped for `action: command` runs - output_prompt is an AI follow-up, not a
@@ -1236,6 +1315,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					}
 					outputStatus = outputResult.status;
 				} finally {
+					// Charge output-phase model usage to the daily budget guard
+					// regardless of whether the output phase succeeded or failed.
+					if (deps.runtimeGuards && outputResult?.usage) {
+						deps.runtimeGuards.recordUsage(extractRunBudgetContribution(outputResult.usage));
+					}
 					// Use the raw (throwing) updateCueEventStatus with our own
 					// try/catch so the Sentry `operation` tag is specific to
 					// this call site - distinguishing "output-phase finalize
@@ -1468,8 +1552,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						// breaker) BEFORE draining so a tripped breaker or exhausted budget
 						// immediately halts queued follow-up runs.
 						if (deps.runtimeGuards) {
-							const budgetSample = extractRunBudgetContribution(result.usage);
-							deps.runtimeGuards.recordUsage(budgetSample);
+							if (!mainUsageRecorded && result.usage) {
+								const budgetSample = extractRunBudgetContribution(result.usage);
+								deps.runtimeGuards.recordUsage(budgetSample);
+							}
 							const subKey = subscriptionGuardKey(sessionId, subscriptionName);
 							const breakerOutcome = deps.runtimeGuards.recordRunOutcome(subKey, result.status, {
 								failureThreshold:
@@ -1596,6 +1682,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 			// Enforce non-queueable runtime guards before buffering or starting
 			// (skip during drain/restore deferral so persisted work is not lost).
+			let reservedChainRootId: string | undefined;
+			const releaseReservedChain = () => {
+				if (reservedChainRootId) {
+					deps.runtimeGuards?.releaseChainRun(reservedChainRootId);
+					reservedChainRootId = undefined;
+				}
+			};
 			if (!draining && exemptFromQueueCap !== true && deps.runtimeGuards) {
 				const guardHit = checkExecutionAdmissionGuards(
 					sessionId,
@@ -1659,6 +1752,9 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						});
 						return false;
 					}
+					if (!approvedMaxChain) {
+						reservedChainRootId = chainRootId;
+					}
 				}
 			}
 
@@ -1691,6 +1787,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				// empty queue and crashes. Treat the incoming event itself as
 				// dropped (not the non-existent oldest) and return early.
 				if (queueSize <= 0 && !uncapped) {
+					releaseReservedChain();
 					deps.onQueueOverflow?.({
 						sessionId,
 						sessionName,
@@ -1716,6 +1813,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					// invisible except to someone scraping logs.
 					const dropped = queue[0];
 					if (isDurableCueEvent(event) || isDurableCueEvent(dropped.event)) {
+						releaseReservedChain();
 						deps.onQueueOverflow?.({
 							sessionId,
 							sessionName,
@@ -1739,6 +1837,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					// Remove the persisted row before shifting from memory so
 					// persistence and in-memory stay in lockstep.
 					if (dropped.persistId) deps.queuePersistence?.remove(dropped.persistId);
+					releaseQueuedChainSlot(dropped);
 					queue.shift();
 					logBurst(
 						`${sessionId}:oldest-evicted`,
@@ -1769,6 +1868,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					persistId,
 					chainRootId,
 					parentEventId,
+					chainSlotReserved: reservedChainRootId !== undefined,
 				};
 				queue.push(queuedEntry);
 
@@ -1784,6 +1884,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					if (isDurableCueEvent(event) && persisted !== true) {
 						queue.splice(queue.indexOf(queuedEntry), 1);
 						deps.queuePersistence.remove(persistId);
+						releaseQueuedChainSlot(queuedEntry);
 						return false;
 					}
 				}
@@ -1796,6 +1897,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				);
 				if (isDurableCueEvent(event) && !deps.queuePersistence) {
 					queue.splice(queue.indexOf(queuedEntry), 1);
+					releaseQueuedChainSlot(queuedEntry);
 					return false;
 				}
 				return true;
@@ -1804,7 +1906,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Slot available - dispatch immediately
 			let durablePersistId: string | undefined;
 			if (isDurableCueEvent(event)) {
-				if (!deps.queuePersistence) return false;
+				if (!deps.queuePersistence) {
+					releaseReservedChain();
+					return false;
+				}
 				durablePersistId = crypto.randomUUID();
 				const persisted = deps.queuePersistence.persist(sessionId, durablePersistId, {
 					event,
@@ -1824,6 +1929,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				});
 				if (persisted !== true || !authorizePluginCueEvent(event, sessionId, subscriptionName)) {
 					deps.queuePersistence.remove(durablePersistId);
+					releaseReservedChain();
 					return false;
 				}
 			}
@@ -1932,6 +2038,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		setDraining(on: boolean): void {
 			draining = on;
+			if (on) clearAllGuardWakeups();
 		},
 
 		whenIdle(): Promise<void> {
@@ -1959,6 +2066,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		discardInMemory(): void {
 			burstLog.flush();
+			clearAllGuardWakeups();
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);
 				deps.onAllowSleep?.(`cue:run:${runId}`);
@@ -2010,12 +2118,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Ordinary drops are terminal. Acknowledged durable rows remain on
 			// disk and must re-enter the engine's deferred-owner restore set.
 			for (const entry of queue) {
-				if (keep(entry) || !entry.persistId) continue;
+				if (keep(entry)) continue;
+				releaseQueuedChainSlot(entry);
+				if (!entry.persistId) continue;
 				if (isDurableCueEvent(entry.event)) detached.push(entry);
 				else deps.queuePersistence?.remove(entry.persistId);
 			}
 			if (kept.length === 0) {
 				eventQueue.delete(sessionId);
+				clearGuardWakeup(sessionId);
 			} else {
 				eventQueue.set(sessionId, kept);
 			}
@@ -2037,11 +2148,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					continue;
 				}
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+				releaseQueuedChainSlot(entry);
 				recordDroppedEntry(sessionId, entry, { reason });
 				droppedByReason.set(reason, (droppedByReason.get(reason) ?? 0) + 1);
 			}
 			if (kept.length === 0) {
 				eventQueue.delete(sessionId);
+				clearGuardWakeup(sessionId);
 			} else {
 				eventQueue.set(sessionId, kept);
 			}
@@ -2074,6 +2187,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		reset(): void {
 			burstLog.flush();
+			clearAllGuardWakeups();
 			// A run forgotten here must not start a process afterwards either.
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);

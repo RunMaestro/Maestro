@@ -334,20 +334,30 @@ function authenticates(
 	return authenticatesDirectSecret(reg, headers);
 }
 
-/** Copy request headers, dropping auth material and this registration's
- *  signature header so nothing sensitive reaches the event payload. */
+/** Build the lowercase set of custom signature headers across all registrations sharing a route. */
+function buildRouteRedactedHeaders(registrations: readonly CueWebhookRegistration[]): Set<string> {
+	const extra = new Set<string>();
+	for (const reg of registrations) {
+		if (reg.signatureHeader) {
+			extra.add(reg.signatureHeader.toLowerCase());
+		}
+	}
+	return extra;
+}
+
+/** Copy request headers, dropping auth material and every signature header
+ *  configured on the route so nothing sensitive reaches any event payload. */
 function sanitizeHeaders(
 	headers: http.IncomingHttpHeaders,
-	signatureHeader: string | undefined
+	routeRedactedHeaders: ReadonlySet<string>
 ): Record<string, string> {
-	const signature = signatureHeader?.toLowerCase();
 	const out: Record<string, string> = {};
 	for (const [key, value] of Object.entries(headers)) {
 		if (value === undefined) continue;
 		const lower = key.toLowerCase();
 		if (
 			REDACTED_HEADERS.has(lower) ||
-			lower === signature ||
+			routeRedactedHeaders.has(lower) ||
 			SENSITIVE_HEADER_PATTERN.test(lower)
 		) {
 			continue;
@@ -425,11 +435,14 @@ function trackBackgroundScore(
 	path: string,
 	deliveryId: string,
 	sessionId: string,
-	subscriptionName: string
+	subscriptionName: string,
+	options: { hasPendingRow?: boolean } = {}
 ): void {
+	const hasPendingRow = options.hasPendingRow !== false;
 	const bg = Promise.resolve(pending)
 		.then(
 			() => {
+				if (!hasPendingRow) return;
 				try {
 					if (isCueDbReady()) {
 						deleteWebhookPendingScore(path, deliveryId, sessionId, subscriptionName);
@@ -515,6 +528,7 @@ async function deliverTo(
 		);
 	}
 	let recorded = false;
+	let holdInFlightUntilSettled: Promise<void> | null = null;
 	const accepted = () => {
 		if (recorded || !dedupe) return;
 		recorded = true;
@@ -550,14 +564,31 @@ async function deliverTo(
 					const { sessionId, subscriptionName } = resolveRegistrationOwner(reg);
 					// Durably commit BOTH `cue_webhook_deliveries` and `cue_webhook_pending_scores`
 					// in a single SQLite transaction BEFORE returning `202 Accepted`.
-					claimWebhookDeliveryAndPersistPendingScore(scope, delivery.deliveryId, {
-						path,
-						deliveryId: delivery.deliveryId,
-						sessionId,
-						subscriptionName,
-						deliveryJson: JSON.stringify(delivery),
-						receivedAt: Date.now(),
-					});
+					try {
+						claimWebhookDeliveryAndPersistPendingScore(scope, delivery.deliveryId, {
+							path,
+							deliveryId: delivery.deliveryId,
+							sessionId,
+							subscriptionName,
+							deliveryJson: JSON.stringify(delivery),
+							receivedAt: Date.now(),
+						});
+					} catch (persistErr) {
+						// The first scorer is already running in the background. Keep the
+						// in-flight dedupe gate held AND track the scorer until it settles
+						// so a sender retry cannot spawn a duplicate concurrent scorer.
+						holdInFlightUntilSettled = pendingPromise;
+						trackBackgroundScore(
+							pendingPromise,
+							reg,
+							path,
+							delivery.deliveryId,
+							sessionId,
+							subscriptionName,
+							{ hasPendingRow: false }
+						);
+						throw persistErr;
+					}
 					recorded = true;
 					reg.onLog(
 						'info',
@@ -595,8 +626,16 @@ async function deliverTo(
 		return 'failed';
 	} finally {
 		if (dedupe) {
-			inFlightDeliveries.delete(key);
-			finished();
+			const releaseGate = () => {
+				inFlightDeliveries.delete(key);
+				finished();
+			};
+			const waitPromise = holdInFlightUntilSettled as Promise<void> | null;
+			if (waitPromise) {
+				void waitPromise.then(releaseGate, releaseGate);
+			} else {
+				releaseGate();
+			}
 		}
 	}
 }
@@ -804,6 +843,9 @@ export async function handleCueWebhookRequest(
 	// A redelivery (same sender-chosen id within 24 hours) reaches only the
 	// subscribers that have not taken it; when none are left it is
 	// acknowledged with a 2xx so the sender stops retrying, and fires nothing.
+	const routeRedactedHeaders = buildRouteRedactedHeaders(targets);
+	const sanitizedHeaders = sanitizeHeaders(req.headers, routeRedactedHeaders);
+
 	const results = await Promise.all(
 		authenticated.map((reg) =>
 			deliverTo(
@@ -814,7 +856,7 @@ export async function handleCueWebhookRequest(
 					event,
 					deliveryId,
 					receivedAt,
-					headers: sanitizeHeaders(req.headers, reg.signatureHeader),
+					headers: { ...sanitizedHeaders },
 					body: parsed,
 					rawBody: truncatedRaw,
 				},

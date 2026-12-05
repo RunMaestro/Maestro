@@ -244,7 +244,13 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 									'error',
 									`[CUE] "${ctx.subscription.name}" failed to park SusFactor escalation: ${err instanceof Error ? err.message : String(err)}`
 								);
-								return finish('blocked', options);
+								void captureException(err, {
+									operation: 'cue:parkSusFactorEscalation',
+									sessionId: ctx.session.id,
+									subscriptionName: ctx.subscription.name,
+									eventType: eventToEmit.type,
+								});
+								return finish('dispatch-failed', options);
 							}
 						}
 					}

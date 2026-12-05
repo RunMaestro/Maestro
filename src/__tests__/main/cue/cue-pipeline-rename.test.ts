@@ -354,8 +354,34 @@ describe('cue-pipeline-rename', () => {
 			const result = await renamePipelineOnDisk([bad, good], 'Old', 'New');
 
 			expect(result.renamed).toBe(true);
+			expect(result.partialFailure).toBe(true);
 			expect(result.warnings.some((w) => w.includes('could not parse'))).toBe(true);
 			expect(readSubs(good)[0].pipeline_name).toBe('New');
+		});
+
+		it('serializes overlapping multi-root renames so a pipeline is never split across roots', async () => {
+			const rootX = makeRoot();
+			const rootY = makeRoot();
+			for (const root of [rootX, rootY]) {
+				writeConfig(
+					root,
+					yaml.dump({
+						subscriptions: [
+							{ name: `sub-${path.basename(root)}`, event: 'time.scheduled', pipeline_name: 'A' },
+						],
+					})
+				);
+			}
+
+			await Promise.all([
+				renamePipelineOnDisk([rootX, rootY], 'A', 'B'),
+				renamePipelineOnDisk([rootY, rootX], 'B', 'C'),
+			]);
+
+			const finalX = readSubs(rootX)[0].pipeline_name;
+			const finalY = readSubs(rootY)[0].pipeline_name;
+			expect(finalX).toBe(finalY);
+			expect(['B', 'C']).toContain(finalX);
 		});
 
 		it('skips a root with no cue.yaml without warning about it', async () => {

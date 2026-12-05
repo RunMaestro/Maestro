@@ -27,6 +27,11 @@ import {
 } from '../../cue/policy/cue-policy-runtime';
 import { requireEncoreFeature } from '../../../shared/encoreFeatureDefaults';
 import { resolveHostProjectRoot } from '../../../shared/hostVisibleProjectRoot';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../../utils/real-path-containment';
 import type { StoredSession } from '../../stores/types';
 import type { CueSettings } from '../../../shared/cue/contracts';
 
@@ -149,6 +154,28 @@ export function registerCueCallbacks(
 			}
 			return root;
 		};
+		const getAllowedProjectRoots = (): string[] => {
+			const roots = new Set<string>();
+			const sessions = readStoredSessions();
+			const remotes = deps.settingsStore.get('sshRemotes', []) as Parameters<
+				typeof resolveHostProjectRoot
+			>[2];
+			for (const s of sessions) {
+				const resolved = resolveHostProjectRoot(s.projectRoot || s.cwd, sessions, remotes, s.id);
+				if (resolved) roots.add(resolved);
+				if (typeof s.projectRoot === 'string' && s.projectRoot.length > 0) roots.add(s.projectRoot);
+				if (typeof s.cwd === 'string' && s.cwd.length > 0) roots.add(s.cwd);
+			}
+			const engine = deps.getCueEngine?.() ?? null;
+			if (engine) {
+				for (const s of engine.getStatus()) {
+					if (typeof s.projectRoot === 'string' && s.projectRoot.length > 0) {
+						roots.add(s.projectRoot);
+					}
+				}
+			}
+			return Array.from(roots);
+		};
 
 		switch (action) {
 			case 'cue_settings_get': {
@@ -227,10 +254,14 @@ export function registerCueCallbacks(
 			case 'cue_backup_restore': {
 				const id = typeof payload.id === 'string' ? payload.id : '';
 				const filePath = resolveCueBackupIdentifier(id, backupOpts());
+				if (
+					payload.relativePath !== undefined &&
+					(typeof payload.relativePath !== 'string' || payload.relativePath.trim().length === 0)
+				) {
+					throw new Error('relativePath must be a non-empty string when provided');
+				}
 				const relativePath =
-					typeof payload.relativePath === 'string' && payload.relativePath.trim().length > 0
-						? payload.relativePath.trim()
-						: undefined;
+					typeof payload.relativePath === 'string' ? payload.relativePath.trim() : undefined;
 				if (relativePath) {
 					const manifest = inspectCueBackup(filePath, backupOpts());
 					const requestedWorkspace =
@@ -337,6 +368,7 @@ export function registerCueCallbacks(
 				let rawContent = typeof payload.content === 'string' ? payload.content : null;
 
 				if (
+					!projectRoot &&
 					!rawContent &&
 					!configPath &&
 					typeof payload.agentId === 'string' &&
@@ -346,12 +378,35 @@ export function registerCueCallbacks(
 				}
 				if (rawContent === null) {
 					if (configPath) {
-						if (!fs.existsSync(configPath)) {
+						let targetConfigPath = path.isAbsolute(configPath)
+							? path.resolve(configPath)
+							: projectRoot
+								? path.resolve(projectRoot, configPath)
+								: path.resolve(configPath);
+						if (!actor.cli) {
+							const allowedRoots = getAllowedProjectRoots();
+							const realTarget = realpathThroughAncestor(targetConfigPath);
+							const foldedTarget = foldPathCase(realTarget);
+							const withinAllowedRoot = allowedRoots.some((root) =>
+								isPathWithin(foldedTarget, foldPathCase(realpathThroughAncestor(root)))
+							);
+							const withinExplicitRoot =
+								!projectRoot ||
+								isPathWithin(foldedTarget, foldPathCase(realpathThroughAncestor(projectRoot)));
+							if (!withinAllowedRoot || !withinExplicitRoot) {
+								throw new Error(
+									'Access denied: filePath must be contained within an allowed project or agent root'
+								);
+							}
+							targetConfigPath = realTarget;
+						}
+						if (!fs.existsSync(targetConfigPath)) {
 							throw new Error(`Cue config file not found: ${configPath}`);
 						}
-						rawContent = fs.readFileSync(configPath, 'utf-8');
+						rawContent = fs.readFileSync(targetConfigPath, 'utf-8');
+						configPath = targetConfigPath;
 						if (!projectRoot) {
-							const dir = path.dirname(configPath);
+							const dir = path.dirname(targetConfigPath);
 							projectRoot = path.basename(dir) === '.maestro' ? path.dirname(dir) : dir;
 						}
 					} else if (projectRoot) {

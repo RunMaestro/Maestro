@@ -92,27 +92,79 @@ export function CuePolicyCriticalModal({
 	const reasonInputId = useId();
 	const phraseInputId = useId();
 	const reasonInputRef = useRef<HTMLInputElement>(null);
+	const pendingRef = useRef(false);
 
 	const webDesktop = webDesktopOverride ?? isWebDesktop();
 	const isTouch = isCoarsePointer();
 
 	const primary = violations.find((v) => v.tier === 3) ?? violations[0];
-	const scopeChoices = useMemo(() => buildScopeChoices(violations), [violations]);
-	const [selectedScopeKey, setSelectedScopeKey] = useState<string>(
-		() => scopeChoices[0]?.key ?? 'once'
+	const commonScopeChoices = useMemo(
+		() =>
+			buildScopeChoices(violations).filter((choice) =>
+				violations.every((v) => v.allowedScopes.includes(choice.scope))
+			),
+		[violations]
 	);
+	const perViolationScopeChoices = useMemo(
+		() =>
+			violations.map((v) =>
+				buildScopeChoices([v]).filter((choice) => v.allowedScopes.includes(choice.scope))
+			),
+		[violations]
+	);
+	const usesPerViolationScopes = violations.length > 1 && commonScopeChoices.length === 0;
+	const [selectedScopeKey, setSelectedScopeKey] = useState<string>(
+		() => commonScopeChoices[0]?.key ?? 'once'
+	);
+	const [perViolationScopeKeys, setPerViolationScopeKeys] = useState<Record<number, string>>({});
 	const [reason, setReason] = useState('');
-	const [typedPhrase, setTypedPhrase] = useState('');
+	const [typedPhrases, setTypedPhrases] = useState<Record<string, string>>({});
 	const [submitting, setSubmitting] = useState(false);
 	const [applyingSafeFix, setApplyingSafeFix] = useState(false);
 	const [errorMessage, setErrorMessage] = useState<string | null>(null);
 	const [copiedCli, setCopiedCli] = useState(false);
 	const [expandedBatchIndex, setExpandedBatchIndex] = useState<number>(0);
 
+	const requiredPhraseEntries = useMemo(() => {
+		const byPhrase = new Map<string, { phrase: string; labels: string[] }>();
+		for (const v of violations) {
+			const phrase = v.expectedConfirmPhrase ?? '';
+			if (!v.requireConfirmPhrase && phrase.length === 0) continue;
+			if (phrase.length === 0) continue;
+			const target = v.blastRadius.affectedSubscriptions[0] ?? v.policyId;
+			const label = target !== v.policyId ? `${v.policyId} (${target})` : v.policyId;
+			const existing = byPhrase.get(phrase);
+			if (existing) {
+				if (!existing.labels.includes(label)) existing.labels.push(label);
+			} else {
+				byPhrase.set(phrase, { phrase, labels: [label] });
+			}
+		}
+		return Array.from(byPhrase.values());
+	}, [violations]);
+
 	if (!primary) return null;
 
-	const selectedChoice =
-		scopeChoices.find((choice) => choice.key === selectedScopeKey) ?? scopeChoices[0];
+	const isPending = submitting || applyingSafeFix;
+	const handleUserClose = () => {
+		if (pendingRef.current || submitting || applyingSafeFix) return;
+		onClose();
+	};
+
+	const selectedCommonChoice =
+		commonScopeChoices.find((choice) => choice.key === selectedScopeKey) ?? commonScopeChoices[0];
+	const resolvedPerViolationChoices = violations.map((_v, idx) => {
+		const options = perViolationScopeChoices[idx] ?? [];
+		const pickedKey = perViolationScopeKeys[idx];
+		return options.find((choice) => choice.key === pickedKey) ?? options[0];
+	});
+	const scopesValid = usesPerViolationScopes
+		? resolvedPerViolationChoices.every((choice) => Boolean(choice))
+		: Boolean(selectedCommonChoice);
+	const selectedChoice = usesPerViolationScopes
+		? resolvedPerViolationChoices[0]
+		: selectedCommonChoice;
+
 	const anyEnterpriseLocked = violations.some((v) => v.enterpriseLocked);
 	const enterpriseReason = violations.find((v) => v.enterpriseLocked)?.enterpriseReason;
 
@@ -123,10 +175,15 @@ export function CuePolicyCriticalModal({
 	const trimmedReason = reason.trim();
 	const reasonValid = trimmedReason.length >= minReasonLength;
 
-	const expectedPhrase = primary.expectedConfirmPhrase ?? '';
-	const phraseRequired = primary.requireConfirmPhrase || expectedPhrase.length > 0;
-	const phraseMatches =
-		!phraseRequired || (expectedPhrase.length > 0 && typedPhrase.trim() === expectedPhrase);
+	const missingExpectedPhrase = violations.some(
+		(v) =>
+			v.requireConfirmPhrase && !(v.expectedConfirmPhrase && v.expectedConfirmPhrase.length > 0)
+	);
+	const allPhrasesMatch =
+		!missingExpectedPhrase &&
+		requiredPhraseEntries.every(
+			(entry) => (typedPhrases[entry.phrase] ?? '').trim() === entry.phrase
+		);
 
 	const cliCommands = violations
 		.map((v) => v.remediation.cliCommand)
@@ -142,31 +199,38 @@ export function CuePolicyCriticalModal({
 				primary.policyId));
 
 	const grantDisabled =
-		submitting ||
-		applyingSafeFix ||
+		isPending ||
 		webDesktop ||
 		anyEnterpriseLocked ||
+		!scopesValid ||
 		!selectedChoice ||
 		!reasonValid ||
-		!phraseMatches;
+		!allPhrasesMatch;
 
 	const buildRequests = (): CuePolicyGrantRequest[] => {
-		const choice = selectedChoice;
-		return violations.map((v) => {
-			const effectiveScope =
-				choice && v.allowedScopes.includes(choice.scope)
-					? choice.scope
-					: (v.allowedScopes[0] ?? 'once');
+		return violations.map((v, idx) => {
+			const choice = usesPerViolationScopes
+				? resolvedPerViolationChoices[idx]
+				: selectedCommonChoice;
+			if (!choice || !v.allowedScopes.includes(choice.scope)) {
+				throw new Error(`No valid override scope selected for ${v.policyId}.`);
+			}
+			const effectiveScope = choice.scope;
 			const effectiveDurationMs =
 				effectiveScope === 'duration' || effectiveScope === 'subscription'
-					? choice?.durationMs
+					? choice.durationMs
+					: undefined;
+			const expected = v.expectedConfirmPhrase ?? '';
+			const confirmPhrase =
+				v.requireConfirmPhrase || expected.length > 0
+					? (typedPhrases[expected] ?? '').trim()
 					: undefined;
 			return {
 				policyId: v.policyId,
 				scope: effectiveScope,
 				durationMs: effectiveDurationMs,
 				reason: trimmedReason,
-				confirmPhrase: v.requireConfirmPhrase ? typedPhrase.trim() : undefined,
+				confirmPhrase,
 				projectRoot: context?.projectRoot,
 				sessionId: context?.sessionId,
 				subscriptionName: context?.subscriptionName ?? v.blastRadius.affectedSubscriptions[0],
@@ -181,13 +245,16 @@ export function CuePolicyCriticalModal({
 	};
 
 	const handleConfirm = async () => {
-		if (grantDisabled || !selectedChoice) return;
+		if (grantDisabled || !selectedChoice || pendingRef.current) return;
+		pendingRef.current = true;
 		setSubmitting(true);
 		setErrorMessage(null);
 		try {
 			const requests = buildRequests();
+			const primaryPhrase = primary.expectedConfirmPhrase ?? requiredPhraseEntries[0]?.phrase ?? '';
+			const primaryTypedPhrase = (typedPhrases[primaryPhrase] ?? '').trim();
 			if (onConfirm) {
-				await onConfirm(requests, selectedChoice, typedPhrase.trim());
+				await onConfirm(requests, selectedChoice, primaryTypedPhrase);
 			} else if (requests.length === 1) {
 				const waiver = await window.maestro.cuePolicy.grantWaiver(requests[0]);
 				onGranted?.([waiver]);
@@ -195,10 +262,12 @@ export function CuePolicyCriticalModal({
 				const granted = await window.maestro.cuePolicy.batchGrantWaivers(requests);
 				onGranted?.(granted);
 			}
+			pendingRef.current = false;
 			onClose();
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : 'Failed to grant critical override.');
 		} finally {
+			pendingRef.current = false;
 			setSubmitting(false);
 		}
 	};
@@ -213,15 +282,18 @@ export function CuePolicyCriticalModal({
 	};
 
 	const handleSafeAlternative = async () => {
-		if (!onApplySaferAlternative || applyingSafeFix) return;
+		if (!onApplySaferAlternative || isPending || pendingRef.current) return;
+		pendingRef.current = true;
 		setApplyingSafeFix(true);
 		setErrorMessage(null);
 		try {
 			await onApplySaferAlternative(primary);
+			pendingRef.current = false;
 			onClose();
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : 'Could not apply safer alternative.');
 		} finally {
+			pendingRef.current = false;
 			setApplyingSafeFix(false);
 		}
 	};
@@ -242,7 +314,12 @@ export function CuePolicyCriticalModal({
 				<AlertOctagon className="w-3 h-3 shrink-0" />
 				CRITICAL · TIER 3
 			</span>
-			<EscCloseButton theme={theme} onClose={onClose} />
+			<EscCloseButton
+				theme={theme}
+				onClose={handleUserClose}
+				style={isPending ? { opacity: 0.4, pointerEvents: 'none' } : undefined}
+				testId="critical-modal-esc-close"
+			/>
 		</div>
 	);
 
@@ -282,8 +359,9 @@ export function CuePolicyCriticalModal({
 			<div className="flex items-center gap-2">
 				<button
 					type="button"
-					onClick={onClose}
-					className={`${MODAL_BUTTON_SECONDARY_CLASS} cursor-pointer ${touchClass}`}
+					onClick={handleUserClose}
+					disabled={isPending}
+					className={`${MODAL_BUTTON_SECONDARY_CLASS} cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${touchClass}`}
 					style={{
 						borderColor: theme.colors.border,
 						color: theme.colors.textMain,
@@ -321,7 +399,7 @@ export function CuePolicyCriticalModal({
 			ariaDescribedBy={summaryId}
 			portal
 			closeOnBackdropClick={false}
-			onClose={onClose}
+			onClose={handleUserClose}
 			headerIcon={
 				<AlertOctagon className="w-4 h-4 shrink-0" style={{ color: theme.colors.error }} />
 			}
@@ -589,9 +667,106 @@ export function CuePolicyCriticalModal({
 					{/* Mandatory Scope Selector */}
 					<div className="space-y-1.5">
 						<label className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
-							Bounded Scope
+							{usesPerViolationScopes ? 'Per-Policy Bounded Scopes' : 'Bounded Scope'}
 						</label>
-						{scopeChoices.length === 1 ? (
+						{usesPerViolationScopes ? (
+							<div className="space-y-2" data-testid="critical-modal-per-policy-scopes">
+								<p className="text-xs-plus" style={{ color: theme.colors.textDim }}>
+									These policies allow different waiver scopes. Review the exact scope that will be
+									granted for each rule:
+								</p>
+								{violations.map((v, idx) => {
+									const choices = perViolationScopeChoices[idx] ?? [];
+									const picked = resolvedPerViolationChoices[idx];
+									const target = v.blastRadius.affectedSubscriptions[0];
+									return (
+										<div
+											key={`${v.policyId}-scope-${idx}`}
+											className="rounded border px-2.5 py-2 space-y-1.5"
+											style={{
+												backgroundColor: theme.colors.bgActivity,
+												borderColor: theme.colors.border,
+											}}
+											data-testid={`critical-modal-policy-scope-${idx}`}
+										>
+											<div className="flex items-center justify-between gap-2 text-xs-plus">
+												<span
+													className="font-mono font-semibold"
+													style={{ color: theme.colors.textMain }}
+												>
+													{v.policyId}
+												</span>
+												{target && (
+													<span className="truncate" style={{ color: theme.colors.textDim }}>
+														{target}
+													</span>
+												)}
+											</div>
+											{choices.length === 0 ? (
+												<p className="text-xs-plus" style={{ color: theme.colors.error }}>
+													No valid override scope available for this policy.
+												</p>
+											) : choices.length === 1 ? (
+												<div
+													className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-xs-plus font-medium"
+													style={{
+														backgroundColor: theme.colors.bgMain,
+														borderColor: theme.colors.border,
+														color: theme.colors.textMain,
+													}}
+												>
+													<Lock
+														className="w-3 h-3 shrink-0"
+														style={{ color: theme.colors.textDim }}
+													/>
+													{choices[0].label}
+												</div>
+											) : (
+												<div
+													role="radiogroup"
+													aria-label={`Override scope for ${v.policyId}`}
+													className="flex flex-wrap gap-1.5"
+												>
+													{choices.map((choice) => {
+														const active = picked?.key === choice.key;
+														return (
+															<button
+																key={choice.key}
+																type="button"
+																role="radio"
+																aria-checked={active}
+																onClick={() =>
+																	setPerViolationScopeKeys((prev) => ({
+																		...prev,
+																		[idx]: choice.key,
+																	}))
+																}
+																className="px-2 py-0.5 rounded border text-xs-plus transition-colors cursor-pointer"
+																style={
+																	active
+																		? {
+																				backgroundColor: `${theme.colors.error}20`,
+																				borderColor: theme.colors.error,
+																				color: theme.colors.error,
+																			}
+																		: {
+																				backgroundColor: theme.colors.bgMain,
+																				borderColor: theme.colors.border,
+																				color: theme.colors.textDim,
+																			}
+																}
+															>
+																{choice.label}
+															</button>
+														);
+													})}
+												</div>
+											)}
+										</div>
+									);
+								})}
+							</div>
+						) : commonScopeChoices.length === 1 ? (
 							<div
 								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium"
 								style={{
@@ -602,13 +777,13 @@ export function CuePolicyCriticalModal({
 								data-testid="critical-modal-locked-scope"
 							>
 								<Lock className="w-3 h-3 shrink-0" style={{ color: theme.colors.textDim }} />
-								{scopeChoices[0].label}
+								{commonScopeChoices[0].label}
 							</div>
-						) : scopeChoices.length <= 4 ? (
+						) : commonScopeChoices.length <= 4 ? (
 							<SegmentedControl
-								value={selectedChoice?.key ?? ''}
+								value={selectedCommonChoice?.key ?? ''}
 								onChange={setSelectedScopeKey}
-								options={scopeChoices.map((choice) => ({
+								options={commonScopeChoices.map((choice) => ({
 									value: choice.key,
 									label: choice.label,
 									shortLabel: choice.shortLabel,
@@ -624,8 +799,8 @@ export function CuePolicyCriticalModal({
 								className="flex flex-wrap gap-1.5"
 								data-testid="critical-modal-scope"
 							>
-								{scopeChoices.map((choice) => {
-									const active = selectedChoice?.key === choice.key;
+								{commonScopeChoices.map((choice) => {
+									const active = selectedCommonChoice?.key === choice.key;
 									return (
 										<button
 											key={choice.key}
@@ -655,9 +830,9 @@ export function CuePolicyCriticalModal({
 								})}
 							</div>
 						)}
-						{selectedChoice && (
+						{!usesPerViolationScopes && selectedCommonChoice && (
 							<p className="text-xs-plus" style={{ color: theme.colors.textDim }}>
-								{selectedChoice.helperNote}
+								{selectedCommonChoice.helperNote}
 							</p>
 						)}
 					</div>
@@ -708,70 +883,98 @@ export function CuePolicyCriticalModal({
 						/>
 					</div>
 
-					{/* Dynamic Typed Confirmation Phrase */}
-					{phraseRequired && expectedPhrase && (
-						<div className="space-y-1.5">
-							<div className="flex items-center justify-between gap-2">
-								<label
-									htmlFor={phraseInputId}
-									className="text-xs font-semibold"
-									style={{ color: theme.colors.textMain }}
-								>
-									Type confirmation phrase to unlock{' '}
-									<span style={{ color: theme.colors.error }}>*</span>
-								</label>
-								<span
-									className="inline-flex items-center gap-1 text-xs-plus font-medium"
-									style={{
-										color: phraseMatches ? theme.colors.success : theme.colors.textDim,
-									}}
-									data-testid="critical-modal-phrase-status"
-								>
-									{phraseMatches && <Check className="w-3 h-3" />}
-									{phraseMatches ? 'Matches' : 'Type phrase above to unlock'}
-								</span>
-							</div>
-							<div
-								className="px-3 py-1.5 rounded border font-mono text-xs select-all"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: `${theme.colors.error}60`,
-									color: theme.colors.textMain,
-								}}
-								data-testid="critical-modal-expected-phrase"
-							>
-								{expectedPhrase}
-							</div>
-							<input
-								id={phraseInputId}
-								type="text"
-								value={typedPhrase}
-								onChange={(e) => setTypedPhrase(e.target.value)}
-								onKeyDown={(e) => {
-									if (isImeComposing(e)) return;
-									if (e.key === 'Enter') {
-										e.preventDefault();
-										if (!grantDisabled) {
-											void handleConfirm();
-										}
-									}
-								}}
-								placeholder={expectedPhrase}
-								autoComplete="off"
-								spellCheck={false}
-								className="w-full px-3 py-1.5 rounded border font-mono text-xs outline-none focus:ring-2"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor:
-										typedPhrase.length > 0
-											? phraseMatches
-												? theme.colors.success
-												: theme.colors.error
-											: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-								data-testid="critical-modal-phrase-input"
-							/>
+					{/* Dynamic Typed Confirmation Phrase(s) */}
+					{requiredPhraseEntries.length > 0 && (
+						<div className="space-y-2.5">
+							{requiredPhraseEntries.map((entry, idx) => {
+								const inputId = idx === 0 ? phraseInputId : `${phraseInputId}-${idx}`;
+								const value = typedPhrases[entry.phrase] ?? '';
+								const matches = value.trim() === entry.phrase;
+								return (
+									<div key={entry.phrase} className="space-y-1.5">
+										<div className="flex items-center justify-between gap-2">
+											<label
+												htmlFor={inputId}
+												className="text-xs font-semibold"
+												style={{ color: theme.colors.textMain }}
+											>
+												{requiredPhraseEntries.length > 1
+													? `Type confirmation phrase (${idx + 1} of ${requiredPhraseEntries.length}: ${entry.labels.join(', ')}) `
+													: 'Type confirmation phrase to unlock '}
+												<span style={{ color: theme.colors.error }}>*</span>
+											</label>
+											<span
+												className="inline-flex items-center gap-1 text-xs-plus font-medium shrink-0"
+												style={{
+													color: matches ? theme.colors.success : theme.colors.textDim,
+												}}
+												data-testid={
+													idx === 0
+														? 'critical-modal-phrase-status'
+														: `critical-modal-phrase-status-${idx}`
+												}
+											>
+												{matches && <Check className="w-3 h-3" />}
+												{matches ? 'Matches' : 'Type phrase above to unlock'}
+											</span>
+										</div>
+										<div
+											className="px-3 py-1.5 rounded border font-mono text-xs select-all"
+											style={{
+												backgroundColor: theme.colors.bgActivity,
+												borderColor: `${theme.colors.error}60`,
+												color: theme.colors.textMain,
+											}}
+											data-testid={
+												idx === 0
+													? 'critical-modal-expected-phrase'
+													: `critical-modal-expected-phrase-${idx}`
+											}
+										>
+											{entry.phrase}
+										</div>
+										<input
+											id={inputId}
+											type="text"
+											value={value}
+											onChange={(e) =>
+												setTypedPhrases((prev) => ({
+													...prev,
+													[entry.phrase]: e.target.value,
+												}))
+											}
+											onKeyDown={(e) => {
+												if (isImeComposing(e)) return;
+												if (e.key === 'Enter') {
+													e.preventDefault();
+													if (!grantDisabled) {
+														void handleConfirm();
+													}
+												}
+											}}
+											placeholder={entry.phrase}
+											autoComplete="off"
+											spellCheck={false}
+											className="w-full px-3 py-1.5 rounded border font-mono text-xs outline-none focus:ring-2"
+											style={{
+												backgroundColor: theme.colors.bgActivity,
+												borderColor:
+													value.length > 0
+														? matches
+															? theme.colors.success
+															: theme.colors.error
+														: theme.colors.border,
+												color: theme.colors.textMain,
+											}}
+											data-testid={
+												idx === 0
+													? 'critical-modal-phrase-input'
+													: `critical-modal-phrase-input-${idx}`
+											}
+										/>
+									</div>
+								);
+							})}
 							<p className="text-xs-plus" style={{ color: theme.colors.textDim }}>
 								Recorded as a tamper-evident audit receipt. Auto-revokes on expiry or YAML/prompt
 								change.

@@ -204,6 +204,88 @@ describe('Cue Policy split IPC handlers & callingLocalEffectActor (PM-04)', () =
 		).rejects.toMatchObject({ code: 'CUE_SAFETY_FLOOR_VIOLATION' });
 	});
 
+	it('ignores caller-supplied actorId on bridge/web calls to grantTier1Waiver and abortEscalation', async () => {
+		const abortEscalation = vi.fn(async (opts: { actorId?: string; actorSurface: string }) => ({
+			ok: true as const,
+			escalationId: 'esc-1',
+			status: 'aborted' as const,
+			actorId: opts.actorId,
+		}));
+		registerCuePolicyHandlers({
+			getPolicyService: () => policyService,
+			getEscalationGate: () => ({
+				listPending: vi.fn(async () => []),
+				approveEscalation: vi.fn(),
+				abortEscalation,
+			}),
+		});
+
+		const grantTier1 = invokeHandlers.get('cuePolicy:grantTier1Waiver')!;
+		const abortHandler = invokeHandlers.get('cuePolicy:abortEscalation')!;
+
+		// Browser caller attempts to spoof actorId: 'spoofed-admin' -> MUST record authenticated 'alice'.
+		const waiver = (await runWithLocalEffectActor(
+			{ actor: 'browser', clientId: 'web-9', userId: 'alice' },
+			() =>
+				grantTier1(
+					{},
+					{
+						policyId: 'cue.guard.max-concurrent',
+						scope: 'once',
+						overrideValue: 6,
+						actorId: 'spoofed-admin',
+					}
+				)
+		)) as { actorId?: string; actorSurface: string };
+		expect(waiver.actorSurface).toBe('web-desktop');
+		expect(waiver.actorId).toBe('alice');
+
+		// Browser caller without userId/clientId still cannot spoof actorId.
+		const anonWaiver = (await runWithLocalEffectActor({ actor: 'browser' }, () =>
+			grantTier1(
+				{},
+				{
+					policyId: 'cue.guard.max-concurrent',
+					scope: 'once',
+					overrideValue: 6,
+					actorId: 'spoofed-admin',
+				}
+			)
+		)) as { actorId?: string };
+		expect(anonWaiver.actorId).toBeUndefined();
+
+		// abortEscalation over bridge also ignores payload actorId and uses authenticated context.
+		await runWithLocalEffectActor({ actor: 'browser', clientId: 'web-9', userId: 'bob' }, () =>
+			abortHandler(
+				{},
+				{
+					escalationId: 'esc-1',
+					correlationToken: 'tok-1',
+					actorId: 'spoofed-admin',
+				}
+			)
+		);
+		expect(abortEscalation).toHaveBeenCalledWith(
+			expect.objectContaining({
+				actorSurface: 'web-desktop',
+				actorId: 'bob',
+			})
+		);
+
+		// Local desktop caller retains its explicit label if supplied.
+		const desktopWaiver = (await grantTier1(
+			{},
+			{
+				policyId: 'cue.guard.max-concurrent',
+				scope: 'once',
+				overrideValue: 6,
+				actorId: 'desktop-operator',
+			}
+		)) as { actorId?: string; actorSurface: string };
+		expect(desktopWaiver.actorSurface).toBe('desktop-ui');
+		expect(desktopWaiver.actorId).toBe('desktop-operator');
+	});
+
 	it('captures callingLocalEffectActor shape accurately across desktop, browser, and cli', () => {
 		expect(callingLocalEffectActor()).toEqual({ actor: 'desktop' });
 		expect(

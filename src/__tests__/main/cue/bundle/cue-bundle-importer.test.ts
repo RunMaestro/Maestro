@@ -1366,4 +1366,58 @@ describe('importCueBundle against a fixture bundle', () => {
 		expect(snapshot(projRoot)).toEqual(projBefore);
 		expect(fs.existsSync(freshData)).toBe(false);
 	});
+
+	it('refuses with BUNDLE_CHANGED when expectedBundleSha256 does not match the archive', async () => {
+		const opts = options({});
+		const plan = await planCueBundleImport(opts);
+		const mismatch = await importError({
+			...opts,
+			expectedBundleSha256: '0'.repeat(64),
+		});
+		expect(mismatch.code).toBe('BUNDLE_CHANGED');
+		expect(fs.existsSync(path.join(projRoot, '.maestro', 'cue.yaml'))).toBe(false);
+
+		const matched = await importCueBundle({
+			...opts,
+			expectedBundleSha256: plan.bundleSha256,
+		});
+		expect(matched.applied).toBe(true);
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		'handles symlinked ancestor workspace aliases cleanly at apply time',
+		async () => {
+			const realWorkspace = path.join(tmp, 'real-ws');
+			fs.mkdirSync(realWorkspace, { recursive: true });
+			const aliasWorkspace = path.join(tmp, 'alias-ws');
+			fs.symlinkSync(realWorkspace, aliasWorkspace);
+
+			const result = await importCueBundle(options({}, { workspaces: { proj: aliasWorkspace } }));
+			expect(result.applied).toBe(true);
+			expect(fs.existsSync(path.join(realWorkspace, '.maestro', 'cue.yaml'))).toBe(true);
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses rollback mutation through a symlinked parent directory introduced mid-apply',
+		async () => {
+			const outsideDir = path.join(tmp, 'rollback-outside');
+			fs.mkdirSync(outsideDir, { recursive: true });
+			const victim = path.join(outsideDir, 'cue.yaml');
+			fs.writeFileSync(victim, 'DO-NOT-TOUCH', 'utf-8');
+
+			vi.mocked(writeSessionsStoreFile).mockImplementationOnce(async () => {
+				// Simulate a local attacker replacing `.maestro` with a symlink outside the root
+				// between the cue.yaml write and the failing sessions write.
+				fs.rmSync(path.join(projRoot, '.maestro'), { recursive: true, force: true });
+				fs.symlinkSync(outsideDir, path.join(projRoot, '.maestro'));
+				throw new Error('simulated sessions failure');
+			});
+
+			const error = await importError(options({}));
+			expect(error.code).toBe('WRITE_FAILED');
+			expect(error.details.rolledBack).toBe(false);
+			expect(fs.readFileSync(victim, 'utf-8')).toBe('DO-NOT-TOUCH');
+		}
+	);
 });

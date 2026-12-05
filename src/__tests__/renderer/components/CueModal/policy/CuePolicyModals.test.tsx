@@ -269,6 +269,90 @@ describe('CuePolicyRiskModal (Tier 2)', () => {
 		expect(screen.getByTestId('risk-modal-allow')).toBeDisabled();
 		expect(screen.getByTestId('risk-modal-copy-cli')).not.toBeDisabled();
 	});
+
+	it('blocks all user dismissal paths while approval is pending and restores dismissal after rejection', async () => {
+		let rejectRequest: ((err: Error) => void) | null = null;
+		const onConfirm = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					rejectRequest = reject;
+				})
+		);
+		const onClose = vi.fn();
+
+		render(
+			<CuePolicyRiskModal
+				theme={mockTheme}
+				violations={[makeTier2Violation()]}
+				onConfirm={onConfirm}
+				onClose={onClose}
+				webDesktopOverride={false}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('risk-modal-allow'));
+
+		await waitFor(() => {
+			expect(screen.getByTestId('risk-modal-cancel')).toBeDisabled();
+		});
+
+		// Cancel button, header ESC button, and registered Escape handler all refuse dismissal while pending
+		fireEvent.click(screen.getByTestId('risk-modal-cancel'));
+		fireEvent.click(screen.getByTestId('risk-modal-esc-close'));
+		const latestEscapeHandler =
+			mockUpdateLayerHandler.mock.calls.at(-1)?.[1] ??
+			mockRegisterLayer.mock.calls.at(-1)?.[0]?.onEscape;
+		latestEscapeHandler?.();
+		expect(onClose).not.toHaveBeenCalled();
+
+		// Rejection surfaces error and restores dismissal
+		rejectRequest!(new Error('IPC write failed'));
+		expect(await screen.findByTestId('risk-modal-error')).toHaveTextContent('IPC write failed');
+		expect(screen.getByTestId('risk-modal-cancel')).not.toBeDisabled();
+		fireEvent.click(screen.getByTestId('risk-modal-cancel'));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('shows explicit per-policy scopes instead of falling back to Once when batch violations have disjoint allowedScopes', async () => {
+		const onConfirm = vi.fn().mockResolvedValue(undefined);
+		const vOnce = makeTier2Violation({
+			policyId: 'cue.risk.susfactor-bypass',
+			allowedScopes: ['once'],
+		});
+		const vSubOnly = makeTier2Violation({
+			policyId: 'cue.risk.outbound-webhook-target',
+			allowedScopes: ['subscription'],
+		});
+
+		render(
+			<CuePolicyRiskModal
+				theme={mockTheme}
+				violations={[vOnce, vSubOnly]}
+				onConfirm={onConfirm}
+				onClose={vi.fn()}
+				webDesktopOverride={false}
+			/>
+		);
+
+		expect(screen.getByTestId('risk-modal-per-policy-scopes')).toBeInTheDocument();
+		expect(screen.getByTestId('risk-modal-policy-scope-0')).toHaveTextContent('Just Once');
+		expect(screen.getByTestId('risk-modal-policy-scope-1')).toHaveTextContent('This Subscription');
+		expect(screen.getByTestId('risk-modal-allow')).toHaveTextContent('Allow (Per-Policy Scopes)');
+
+		fireEvent.click(screen.getByTestId('risk-modal-allow'));
+		await waitFor(() => {
+			expect(onConfirm).toHaveBeenCalledTimes(1);
+			const [requests] = onConfirm.mock.calls[0];
+			expect(requests[0]).toMatchObject({
+				policyId: 'cue.risk.susfactor-bypass',
+				scope: 'once',
+			});
+			expect(requests[1]).toMatchObject({
+				policyId: 'cue.risk.outbound-webhook-target',
+				scope: 'subscription',
+			});
+		});
+	});
 });
 
 describe('CuePolicyCriticalModal (Tier 3)', () => {
@@ -417,5 +501,141 @@ describe('CuePolicyCriticalModal (Tier 3)', () => {
 		);
 		expect(screen.queryByTestId('critical-modal-phrase-input')).not.toBeInTheDocument();
 		expect(screen.getByTestId('critical-modal-grant')).toBeDisabled();
+	});
+
+	it('blocks all user dismissal paths while critical grant is pending and restores dismissal after rejection', async () => {
+		let rejectRequest: ((err: Error) => void) | null = null;
+		const onConfirm = vi.fn(
+			() =>
+				new Promise<void>((_resolve, reject) => {
+					rejectRequest = reject;
+				})
+		);
+		const onClose = vi.fn();
+
+		render(
+			<CuePolicyCriticalModal
+				theme={mockTheme}
+				violations={[makeTier3Violation()]}
+				onConfirm={onConfirm}
+				onClose={onClose}
+				webDesktopOverride={false}
+			/>
+		);
+
+		fireEvent.change(screen.getByTestId('critical-modal-reason'), {
+			target: { value: 'Audited deployment pipeline change' },
+		});
+		fireEvent.change(screen.getByTestId('critical-modal-phrase-input'), {
+			target: { value: 'ALLOW FULL ACCESS pr-triage' },
+		});
+		fireEvent.click(screen.getByTestId('critical-modal-grant'));
+
+		await waitFor(() => {
+			expect(screen.getByTestId('critical-modal-cancel')).toBeDisabled();
+		});
+
+		fireEvent.click(screen.getByTestId('critical-modal-cancel'));
+		fireEvent.click(screen.getByTestId('critical-modal-esc-close'));
+		const latestEscapeHandler =
+			mockUpdateLayerHandler.mock.calls.at(-1)?.[1] ??
+			mockRegisterLayer.mock.calls.at(-1)?.[0]?.onEscape;
+		latestEscapeHandler?.();
+		expect(onClose).not.toHaveBeenCalled();
+
+		rejectRequest!(new Error('Receipt anchor unavailable'));
+		expect(await screen.findByTestId('critical-modal-error')).toHaveTextContent(
+			'Receipt anchor unavailable'
+		);
+		expect(screen.getByTestId('critical-modal-cancel')).not.toBeDisabled();
+		fireEvent.click(screen.getByTestId('critical-modal-cancel'));
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
+	it('collects every distinct Tier 3 confirmation phrase in a batch and sends each with its own request', async () => {
+		const mockBatchGrant = vi.fn().mockResolvedValue([
+			{ waiverId: 'w-1', receiptId: 'rcpt-1' },
+			{ waiverId: 'w-2', receiptId: 'rcpt-2' },
+		]);
+		(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+			grantWaiver: mockGrantWaiver,
+			batchGrantWaivers: mockBatchGrant,
+		};
+
+		const v1 = makeTier3Violation({
+			policyId: 'cue.critical.unattended-full-access',
+			expectedConfirmPhrase: 'ALLOW FULL ACCESS sub-alpha',
+			allowedScopes: ['once'],
+			blastRadius: {
+				summary: 'Sub alpha full access',
+				affectedAgents: ['a1'],
+				affectedSubscriptions: ['sub-alpha'],
+			},
+		});
+		const v2 = makeTier3Violation({
+			policyId: 'cue.critical.destructive-action',
+			expectedConfirmPhrase: 'ALLOW DESTRUCTIVE sub-beta',
+			allowedScopes: ['subscription'],
+			blastRadius: {
+				summary: 'Sub beta destructive action',
+				affectedAgents: ['a2'],
+				affectedSubscriptions: ['sub-beta'],
+			},
+		});
+
+		render(
+			<CuePolicyCriticalModal
+				theme={mockTheme}
+				violations={[v1, v2]}
+				onClose={vi.fn()}
+				webDesktopOverride={false}
+			/>
+		);
+
+		// Disjoint scopes render per-policy scopes explicitly
+		expect(screen.getByTestId('critical-modal-per-policy-scopes')).toBeInTheDocument();
+		expect(screen.getByTestId('critical-modal-policy-scope-0')).toHaveTextContent('Just Once');
+		expect(screen.getByTestId('critical-modal-policy-scope-1')).toHaveTextContent(
+			'This Subscription'
+		);
+
+		// Both distinct phrases are shown
+		expect(screen.getByTestId('critical-modal-expected-phrase')).toHaveTextContent(
+			'ALLOW FULL ACCESS sub-alpha'
+		);
+		expect(screen.getByTestId('critical-modal-expected-phrase-1')).toHaveTextContent(
+			'ALLOW DESTRUCTIVE sub-beta'
+		);
+
+		fireEvent.change(screen.getByTestId('critical-modal-reason'), {
+			target: { value: 'Verified dual critical override for release' },
+		});
+		// Typing only the first phrase keeps Grant disabled
+		fireEvent.change(screen.getByTestId('critical-modal-phrase-input'), {
+			target: { value: 'ALLOW FULL ACCESS sub-alpha' },
+		});
+		expect(screen.getByTestId('critical-modal-grant')).toBeDisabled();
+
+		// Typing the second phrase unlocks Grant and submits each phrase + scope with its own request
+		fireEvent.change(screen.getByTestId('critical-modal-phrase-input-1'), {
+			target: { value: 'ALLOW DESTRUCTIVE sub-beta' },
+		});
+		expect(screen.getByTestId('critical-modal-grant')).not.toBeDisabled();
+
+		fireEvent.click(screen.getByTestId('critical-modal-grant'));
+		await waitFor(() => {
+			expect(mockBatchGrant).toHaveBeenCalledTimes(1);
+			const [requests] = mockBatchGrant.mock.calls[0];
+			expect(requests[0]).toMatchObject({
+				policyId: 'cue.critical.unattended-full-access',
+				scope: 'once',
+				confirmPhrase: 'ALLOW FULL ACCESS sub-alpha',
+			});
+			expect(requests[1]).toMatchObject({
+				policyId: 'cue.critical.destructive-action',
+				scope: 'subscription',
+				confirmPhrase: 'ALLOW DESTRUCTIVE sub-beta',
+			});
+		});
 	});
 });

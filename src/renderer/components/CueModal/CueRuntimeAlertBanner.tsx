@@ -146,16 +146,24 @@ function CueRuntimeAlertBannerInner({
 	const handleStopAll = async () => {
 		setBusyKey('stop-all');
 		setActionError(null);
+		const failures: string[] = [];
 		try {
 			for (const item of pending) {
-				await onAbortEscalation({
-					escalationId: item.escalationId,
-					correlationToken: item.correlationToken,
-					reason: 'Stopped all paused escalations from Cue runtime banner',
-				});
+				try {
+					await onAbortEscalation({
+						escalationId: item.escalationId,
+						correlationToken: item.correlationToken,
+						reason: 'Stopped all paused escalations from Cue runtime banner',
+					});
+				} catch (err) {
+					const label = item.subscriptionName || item.escalationId;
+					const detail = err instanceof Error ? err.message : 'abort failed';
+					failures.push(`"${label}" (${detail})`);
+				}
 			}
-		} catch (err) {
-			setActionError(err instanceof Error ? err.message : 'Could not stop all paused runs');
+			if (failures.length > 0) {
+				setActionError(`Could not stop ${failures.join(', ')}`);
+			}
 		} finally {
 			setBusyKey(null);
 		}
@@ -243,6 +251,8 @@ function CueRuntimeAlertBannerInner({
 								type="button"
 								disabled={busyKey !== null}
 								onClick={() => void handleAllowChainPlus25(firstTier1Chain)}
+								aria-label={`Allow +${CHAIN_RUNS_STEP} runs for ${firstTier1Chain.subscriptionName}`}
+								title={`Allow +${CHAIN_RUNS_STEP} more chain runs for "${firstTier1Chain.subscriptionName}"`}
 								className={`${buttonSizeClass} inline-flex items-center gap-1 rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-50 cursor-pointer`}
 								style={{
 									backgroundColor: theme.colors.accent,
@@ -255,7 +265,9 @@ function CueRuntimeAlertBannerInner({
 								{busyKey === `allow:${firstTier1Chain.escalationId}` && (
 									<Loader2 className="w-3 h-3 animate-spin" />
 								)}
-								Allow +{CHAIN_RUNS_STEP}
+								{firstTier1Chain.escalationId === primary.escalationId
+									? `Allow +${CHAIN_RUNS_STEP}`
+									: `Allow +${CHAIN_RUNS_STEP} (${firstTier1Chain.subscriptionName})`}
 							</button>
 						)}
 

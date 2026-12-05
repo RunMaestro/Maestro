@@ -20,7 +20,7 @@ import {
 import type { CueSusFactorFailMode } from '../../shared/cue/policy-contracts';
 import { readCueConfigFile, writeCueConfigFile } from '../../main/cue/config/cue-config-repository';
 import { validateSettings } from '../../main/cue/config/cue-config-validator';
-import { withCueYamlLock } from '../../main/cue/config/cue-yaml-lock';
+import { withCueYamlLocks } from '../../main/cue/config/cue-yaml-lock';
 import { loadCueConfigDetailed } from '../../main/cue/cue-yaml-loader';
 import { ExitCode } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
@@ -106,8 +106,10 @@ function collectProjectRootsFromDisk(): string[] {
 	return Array.from(roots);
 }
 
-function readSettingsFromDisk(): CueSettings {
-	for (const root of collectProjectRootsFromDisk()) {
+function readSettingsFromDisk(
+	roots: readonly string[] = collectProjectRootsFromDisk()
+): CueSettings {
+	for (const root of roots) {
 		const loaded = loadCueConfigDetailed(root);
 		if (loaded.ok && loaded.config) {
 			return withoutPerRootCueSettings({
@@ -119,28 +121,21 @@ function readSettingsFromDisk(): CueSettings {
 	return { ...DEFAULT_CUE_SETTINGS };
 }
 
-async function saveSettingsToDisk(settings: CueSettings): Promise<{ writtenRoots: string[] }> {
-	const globalSettings = withoutPerRootCueSettings(settings);
-	const writtenRoots: string[] = [];
-	for (const root of collectProjectRootsFromDisk()) {
-		await withCueYamlLock(root, () => {
-			const file = readCueConfigFile(root);
-			if (!file) return;
-			const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
-			const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
-			parsed.settings = { ...existingSettings, ...globalSettings };
-			const dumped = yaml.dump(parsed, {
-				indent: 2,
-				lineWidth: 120,
-				noRefs: true,
-				quotingType: "'",
-				forceQuotes: false,
-			});
-			writeCueConfigFile(root, dumped);
-			writtenRoots.push(root);
-		});
-	}
-	return { writtenRoots };
+interface PlannedOfflineRootWrite {
+	root: string;
+	parsed: Record<string, unknown>;
+	nextSettings: Record<string, unknown>;
+	effectiveGlobalSettings: CueSettings;
+}
+
+function dumpCueConfigYaml(parsed: Record<string, unknown>): string {
+	return yaml.dump(parsed, {
+		indent: 2,
+		lineWidth: 120,
+		noRefs: true,
+		quotingType: "'",
+		forceQuotes: false,
+	});
 }
 
 async function callParitySettingsWs<T>(
@@ -334,73 +329,185 @@ export async function cueSettingsSet(options: CueSettingsSetOptions): Promise<vo
 		json: options.json,
 	});
 
-	let current: CueSettings;
+	let desktopCurrent: CueSettings | undefined;
 	let via: 'app' | 'offline' = 'offline';
-	try {
-		if (useDesktop) {
-			try {
-				current = await callParitySettingsWs<CueSettings>('cue_settings_get', {});
-				via = 'app';
-			} catch (error) {
-				if (!(error instanceof MaestroNotRunningError)) throw error;
-				current = readSettingsFromDisk();
+	if (useDesktop) {
+		try {
+			desktopCurrent = await callParitySettingsWs<CueSettings>('cue_settings_get', {});
+			via = 'app';
+		} catch (error) {
+			if (!(error instanceof MaestroNotRunningError)) {
+				reportPolicyErrorAndExit(error, options);
 			}
-		} else {
-			current = readSettingsFromDisk();
 		}
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
 	}
 
-	const merged: CueSettings = withoutPerRootCueSettings({ ...current, ...patch });
-	const validationErrors = validateSettings(merged);
-	if (validationErrors.length > 0) {
-		failUsage(`Invalid Cue settings: ${validationErrors.join('; ')}`, options);
-	}
+	if (via === 'app') {
+		const merged: CueSettings = withoutPerRootCueSettings({
+			...(desktopCurrent ?? DEFAULT_CUE_SETTINGS),
+			...patch,
+		});
+		const validationErrors = validateSettings(merged);
+		if (validationErrors.length > 0) {
+			failUsage(`Invalid Cue settings: ${validationErrors.join('; ')}`, options);
+		}
 
-	// CP1 policy gate: enforces Tier 0 floors, Tier 1/2/3 guardrails, and inline override flags.
-	await enforceConfigPolicyWithInlineFlags(
-		{
-			chokePoint: 'config-save',
-			config: {
-				settings: merged as Partial<CueSettings> & Record<string, unknown>,
-				subscriptions: [],
+		// CP1 policy gate: enforces Tier 0 floors, Tier 1/2/3 guardrails, and inline override flags.
+		await enforceConfigPolicyWithInlineFlags(
+			{
+				chokePoint: 'config-save',
+				config: {
+					settings: merged as Partial<CueSettings> & Record<string, unknown>,
+					subscriptions: [],
+				},
 			},
-		},
-		{
-			...options,
-			actorSurface: via === 'app' ? 'cli-ws' : 'cli-offline',
-			forceOffline: via !== 'app',
-		}
-	);
+			{
+				...options,
+				actorSurface: 'cli-ws',
+				forceOffline: false,
+			}
+		);
 
-	try {
-		let savedSettings: CueSettings = merged;
-		let writtenRoots: string[] = [];
-
-		if (via === 'app') {
+		try {
 			const res = await callParitySettingsWs<{ settings: CueSettings; writtenRoots: string[] }>(
 				'cue_settings_set',
 				{ settings: merged }
 			);
-			savedSettings = res.settings;
-			writtenRoots = res.writtenRoots;
-		} else {
-			const res = await saveSettingsToDisk(merged);
-			writtenRoots = res.writtenRoots;
-		}
-
-		if (options.json) {
+			if (options.json) {
+				console.log(
+					JSON.stringify(
+						{ ok: true, via, settings: res.settings, writtenRoots: res.writtenRoots },
+						null,
+						2
+					)
+				);
+				return;
+			}
 			console.log(
-				JSON.stringify({ ok: true, via, settings: savedSettings, writtenRoots }, null, 2)
+				`Updated Cue settings across ${res.writtenRoots.length} config root${res.writtenRoots.length === 1 ? '' : 's'}.`
 			);
-			return;
+			console.log(formatSettingsTable(res.settings));
+		} catch (error) {
+			reportPolicyErrorAndExit(error, options);
 		}
-		console.log(
-			`Updated Cue settings across ${writtenRoots.length} config root${writtenRoots.length === 1 ? '' : 's'}.`
-		);
-		console.log(formatSettingsTable(savedSettings));
-	} catch (error) {
-		reportPolicyErrorAndExit(error, options);
+		return;
 	}
+
+	// Offline path: hold locks across all participating roots for the entire
+	// read -> patch merge -> validation -> policy gate -> write sequence so
+	// concurrent offline invocations never drop sibling field updates.
+	const globalPatch = withoutPerRootCueSettings(patch as CueSettings);
+	const roots = collectProjectRootsFromDisk();
+
+	type OfflineOutcome =
+		| { kind: 'invalid'; errors: string[] }
+		| { kind: 'error'; error: unknown }
+		| { kind: 'ok'; savedSettings: CueSettings; writtenRoots: string[] };
+
+	const offlineOutcome: OfflineOutcome = await withCueYamlLocks(
+		roots,
+		async (): Promise<OfflineOutcome> => {
+			const plannedWrites: PlannedOfflineRootWrite[] = [];
+			try {
+				for (const root of roots) {
+					const file = readCueConfigFile(root);
+					if (!file) continue;
+					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
+					const existingSettings =
+						parsed.settings &&
+						typeof parsed.settings === 'object' &&
+						!Array.isArray(parsed.settings)
+							? (parsed.settings as Record<string, unknown>)
+							: {};
+					const nextSettings = { ...existingSettings, ...globalPatch };
+					const effectiveGlobalSettings = withoutPerRootCueSettings({
+						...DEFAULT_CUE_SETTINGS,
+						...(nextSettings as Partial<CueSettings>),
+					});
+					const rootErrors = validateSettings(effectiveGlobalSettings);
+					if (rootErrors.length > 0) {
+						return { kind: 'invalid', errors: rootErrors };
+					}
+					plannedWrites.push({ root, parsed, nextSettings, effectiveGlobalSettings });
+				}
+			} catch (error) {
+				return { kind: 'error', error };
+			}
+
+			let merged: CueSettings;
+			try {
+				merged =
+					plannedWrites.length > 0
+						? plannedWrites[0].effectiveGlobalSettings
+						: withoutPerRootCueSettings({
+								...readSettingsFromDisk(roots),
+								...globalPatch,
+							});
+			} catch (error) {
+				return { kind: 'error', error };
+			}
+			const validationErrors = validateSettings(merged);
+			if (validationErrors.length > 0) {
+				return { kind: 'invalid', errors: validationErrors };
+			}
+
+			// Evaluate CP1 policy on every distinct merged settings object that will be written.
+			// Do not wrap in reportPolicyErrorAndExit: enforceConfigPolicyWithInlineFlags handles
+			// its own exit and JSON output.
+			const evaluatedKeys = new Set<string>();
+			const settingsToCheck: CueSettings[] = [
+				merged,
+				...plannedWrites.map((w) => w.effectiveGlobalSettings),
+			];
+			for (const candidateSettings of settingsToCheck) {
+				const key = JSON.stringify(candidateSettings);
+				if (evaluatedKeys.has(key)) continue;
+				evaluatedKeys.add(key);
+				await enforceConfigPolicyWithInlineFlags(
+					{
+						chokePoint: 'config-save',
+						config: {
+							settings: candidateSettings as Partial<CueSettings> & Record<string, unknown>,
+							subscriptions: [],
+						},
+					},
+					{
+						...options,
+						actorSurface: 'cli-offline',
+						forceOffline: true,
+					}
+				);
+			}
+
+			const writtenRoots: string[] = [];
+			try {
+				for (const plan of plannedWrites) {
+					plan.parsed.settings = plan.nextSettings;
+					writeCueConfigFile(plan.root, dumpCueConfigYaml(plan.parsed));
+					writtenRoots.push(plan.root);
+				}
+			} catch (error) {
+				return { kind: 'error', error };
+			}
+
+			return { kind: 'ok', savedSettings: merged, writtenRoots };
+		}
+	);
+
+	if (offlineOutcome.kind === 'error') {
+		reportPolicyErrorAndExit(offlineOutcome.error, options);
+	}
+	if (offlineOutcome.kind === 'invalid') {
+		failUsage(`Invalid Cue settings: ${offlineOutcome.errors.join('; ')}`, options);
+	}
+
+	const { savedSettings, writtenRoots } = offlineOutcome;
+	if (options.json) {
+		console.log(JSON.stringify({ ok: true, via, settings: savedSettings, writtenRoots }, null, 2));
+		return;
+	}
+	console.log(
+		`Updated Cue settings across ${writtenRoots.length} config root${writtenRoots.length === 1 ? '' : 's'}.`
+	);
+	console.log(formatSettingsTable(savedSettings));
 }

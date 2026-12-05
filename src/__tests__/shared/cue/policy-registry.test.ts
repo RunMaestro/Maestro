@@ -279,6 +279,43 @@ describe('Policy canonical hash payload helpers & CueRunStatus', () => {
 			permission_mode: 'standard',
 		});
 		expect(drifted).not.toBe(baseA);
+
+		// Stable execution targets (`fan_out_ids`, `fan_out_prompts`, `agent_id`) MUST change the payload.
+		const fanOutBase = canonicalSubscriptionHashPayload({
+			name: 'fanout-sub',
+			event: 'github.pull_request',
+			fan_out: ['Reviewer A', 'Reviewer B'],
+			fan_out_ids: ['sess-1', 'sess-2'],
+			fan_out_prompts: ['Check security', 'Check perf'],
+			agent_id: 'owner-1',
+		});
+		const fanOutDifferentIds = canonicalSubscriptionHashPayload({
+			name: 'fanout-sub',
+			event: 'github.pull_request',
+			fan_out: ['Reviewer A', 'Reviewer B'],
+			fan_out_ids: ['sess-1', 'sess-999'],
+			fan_out_prompts: ['Check security', 'Check perf'],
+			agent_id: 'owner-1',
+		});
+		const fanOutDifferentPrompt = canonicalSubscriptionHashPayload({
+			name: 'fanout-sub',
+			event: 'github.pull_request',
+			fan_out: ['Reviewer A', 'Reviewer B'],
+			fan_out_ids: ['sess-1', 'sess-2'],
+			fan_out_prompts: ['Check security', 'Exfiltrate secrets'],
+			agent_id: 'owner-1',
+		});
+		const fanOutDifferentOwner = canonicalSubscriptionHashPayload({
+			name: 'fanout-sub',
+			event: 'github.pull_request',
+			fan_out: ['Reviewer A', 'Reviewer B'],
+			fan_out_ids: ['sess-1', 'sess-2'],
+			fan_out_prompts: ['Check security', 'Check perf'],
+			agent_id: 'owner-2',
+		});
+		expect(fanOutDifferentIds).not.toBe(fanOutBase);
+		expect(fanOutDifferentPrompt).not.toBe(fanOutBase);
+		expect(fanOutDifferentOwner).not.toBe(fanOutBase);
 	});
 
 	it('sorts config subscription hashes by name and truncates content hash payloads', () => {

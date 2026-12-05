@@ -418,11 +418,15 @@ export function pipelineToYamlSubscriptions(
 		//     read back as the user having dragged one agent in twice.
 		const hasNotifyBranch = branches.some((b) => !!b.edge.notify);
 		const hasDuplicateTarget = new Set(workTargets.map((n) => n.id)).size < workTargets.length;
-		// One `fan_out` sub carries ONE tier / model / effort for every target.
-		// Agents that disagree fall through to per-branch emission, one sub
-		// each, so no node's model choice is overwritten by a sibling's.
-		const sharesTurnSettings = workTargets.every((n) =>
-			sameCueTurnSettings(n.data as AgentNodeData, workTargets[0].data as AgentNodeData)
+		// One `fan_out` sub carries ONE tier / model / effort / permission_mode for
+		// every target. Agents that disagree fall through to per-branch emission,
+		// one sub each, so no node's model or permission mode is overwritten by a
+		// sibling's.
+		const sharesTurnSettings = workTargets.every(
+			(n) =>
+				sameCueTurnSettings(n.data as AgentNodeData, workTargets[0].data as AgentNodeData) &&
+				(n.data as AgentNodeData).permissionMode ===
+					(workTargets[0].data as AgentNodeData).permissionMode
 		);
 
 		if (branches.length === 1) {

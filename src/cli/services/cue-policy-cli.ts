@@ -12,6 +12,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import * as yaml from 'js-yaml';
 import type { Command } from 'commander';
 import {
 	CUE_WAIVER_SCOPES,
@@ -38,7 +39,13 @@ import type {
 } from '../../main/cue/policy/cue-policy-service';
 import { ExitCode, PolicyBlockedError, isPolicyBlockedError } from '../exit-codes';
 import { applyDataDirOption, requireDataDirOrExit } from './data-dir-option';
-import { withMaestroClient, MaestroNotRunningError } from './maestro-client';
+import {
+	CommandTimeoutError,
+	MaestroNotRunningError,
+	UnsupportedCommandError,
+	withMaestroClient,
+} from './maestro-client';
+import { ConnectionClosedError } from '../../shared/maestro-lib/client/bridge-connection';
 import { resolveCliPath } from '../utils/parse';
 
 /** Timeout for desktop policy WS calls (ms). */
@@ -278,7 +285,11 @@ export function reportPolicyErrorAndExit(
 		typeof (error as { details?: unknown }).details === 'object'
 			? ((error as { details: Record<string, unknown> }).details as Record<string, unknown>)
 			: undefined;
-	const exitCode = isPolicyBlockedError(error) ? ExitCode.PolicyBlocked : fallbackCode;
+	const exitCode = isPolicyBlockedError(error)
+		? ExitCode.PolicyBlocked
+		: error instanceof CommandTimeoutError && fallbackCode === ExitCode.GeneralError
+			? ExitCode.Timeout
+			: fallbackCode;
 
 	if (options.json) {
 		console.log(
@@ -380,13 +391,91 @@ export async function withOfflineCuePolicyService<T>(
 	}
 }
 
-function isBridgeUnavailableOrUnsupportedError(error: unknown): boolean {
+/**
+ * Mutating desktop policy/SusFactor bridge actions that MUST NOT be blindly
+ * replayed offline after a post-send timeout or dropped socket (because the
+ * desktop app may already have committed the mutation).
+ */
+const MUTATING_POLICY_BRIDGE_ACTIONS: ReadonlySet<string> = new Set([
+	'cue_policy_preset_set',
+	'cue_policy_waive',
+	'cue_policy_batch_waive',
+	'cue_policy_revoke',
+	'cue_policy_revoke_all',
+	'cue_policy_escalation_approve',
+	'cue_policy_escalation_abort',
+	'cue_susfactor_allow',
+	'cue_susfactor_dismiss',
+]);
+
+/**
+ * True ONLY when the error proves the desktop bridge never accepted/executed
+ * the request (desktop not running, connection refused before send, or command
+ * echoed back unhandled by an older/headless peer). Post-send timeouts and
+ * closed connections return false so mutating requests are never replayed.
+ */
+function isBridgeUnavailableBeforeExecutionError(error: unknown): boolean {
 	if (error instanceof MaestroNotRunningError) return true;
+	if (error instanceof UnsupportedCommandError) return true;
+	if (error instanceof CommandTimeoutError) return false;
+	if (error instanceof ConnectionClosedError) return false;
 	if (error instanceof CuePolicyError) return false;
 	const message = error instanceof Error ? error.message : String(error);
-	return /unknown message type|unsupported|not supported|timed out|timeout|econnrefused|socket hang up|connection closed|not connected/i.test(
-		message
-	);
+	if (/timed out|timeout|socket hang up|connection closed/i.test(message)) {
+		return false;
+	}
+	return /unknown message type|unsupported|not supported|econnrefused|not connected/i.test(message);
+}
+
+function isBridgeUnavailableOrUnsupportedError(error: unknown): boolean {
+	if (isBridgeUnavailableBeforeExecutionError(error)) return true;
+	if (error instanceof CuePolicyError) return false;
+	const message = error instanceof Error ? error.message : String(error);
+	return /timed out|timeout|socket hang up|connection closed/i.test(message);
+}
+
+/**
+ * Extract explicit `pipeline_name` metadata per subscription from a policy
+ * evaluation input (`config.subscriptions` or `yamlText`) so `--scope pipeline`
+ * waivers always bind to the violating pipeline.
+ */
+function resolveSubscriptionPipelineMap(input: CueEvaluateConfigInput): {
+	bySubscription: Map<string, string>;
+	singlePipelineName?: string;
+} {
+	const bySubscription = new Map<string, string>();
+	const distinctPipelines = new Set<string>();
+	const collect = (subs: readonly unknown[]) => {
+		for (const raw of subs) {
+			if (!raw || typeof raw !== 'object' || Array.isArray(raw)) continue;
+			const sub = raw as { name?: unknown; pipeline_name?: unknown };
+			if (typeof sub.pipeline_name === 'string' && sub.pipeline_name.trim().length > 0) {
+				const pipelineName = sub.pipeline_name.trim();
+				distinctPipelines.add(pipelineName);
+				if (typeof sub.name === 'string' && sub.name.length > 0) {
+					bySubscription.set(sub.name, pipelineName);
+				}
+			}
+		}
+	};
+	if (Array.isArray(input.config?.subscriptions)) {
+		collect(input.config.subscriptions);
+	}
+	if (bySubscription.size === 0 && typeof input.yamlText === 'string' && input.yamlText.trim()) {
+		try {
+			const parsed = yaml.load(input.yamlText);
+			if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+				const subs = (parsed as { subscriptions?: unknown }).subscriptions;
+				if (Array.isArray(subs)) collect(subs);
+			}
+		} catch {
+			// Malformed YAML is handled by CuePolicyService.
+		}
+	}
+	return {
+		bySubscription,
+		singlePipelineName: distinctPipelines.size === 1 ? [...distinctPipelines][0] : undefined,
+	};
 }
 
 /**
@@ -394,6 +483,9 @@ function isBridgeUnavailableOrUnsupportedError(error: unknown): boolean {
  * WebSocket bridge when running, transparently falling back to the Electron-free
  * in-process `CuePolicyService` when the desktop app is closed, older than the
  * CLI, or `--data-dir` is set.
+ *
+ * For mutating actions, post-send timeouts and dropped connections do NOT fall
+ * back offline, preventing duplicate waiver grants or conflicting mutations.
  */
 export async function callCuePolicyBackend<T>(
 	action: string,
@@ -422,11 +514,14 @@ export async function callCuePolicyBackend<T>(
 			}
 			return { data: response.data as T, via: 'app' };
 		} catch (error) {
-			if (!isBridgeUnavailableOrUnsupportedError(error)) {
+			const canFallback = MUTATING_POLICY_BRIDGE_ACTIONS.has(action)
+				? isBridgeUnavailableBeforeExecutionError(error)
+				: isBridgeUnavailableOrUnsupportedError(error);
+			if (!canFallback) {
 				throw error;
 			}
-			// App exited between discovery check and connect, or is an older build
-			// without `cue_policy_*` WS handlers; fall through to offline mode.
+			// App exited before accepting the request, or is an older/headless build
+			// without this `cue_policy_*` WS handler; fall through to offline mode.
 		}
 	}
 
@@ -616,6 +711,8 @@ export async function enforceConfigPolicyWithInlineFlags(
 				allBlocking: CuePolicyViolation[];
 		  };
 
+	const pipelineMap = resolveSubscriptionPipelineMap(input);
+
 	const runAgainstService = async (
 		evaluateFn: () => Promise<CuePolicyEvaluation>,
 		batchGrantFn: (
@@ -643,16 +740,35 @@ export async function enforceConfigPolicyWithInlineFlags(
 			return { blocked: true, primary: unmatched, allBlocking: blocking };
 		}
 
-		const requests: Array<Omit<CueGrantWaiverRequest, 'actorSurface'>> = blocking.map((v) => {
+		const requests: Array<Omit<CueGrantWaiverRequest, 'actorSurface'>> = [];
+		for (const v of blocking) {
 			const subscriptionName = v.blastRadius.affectedSubscriptions[0];
+			const pipelineName =
+				(subscriptionName ? pipelineMap.bySubscription.get(subscriptionName) : undefined) ??
+				pipelineMap.singlePipelineName;
+			if (scope === 'pipeline' && !pipelineName) {
+				return {
+					blocked: true,
+					primary: {
+						...v,
+						message: `Scope "pipeline" requires a pipeline_name on the violating subscription${subscriptionName ? ` "${subscriptionName}"` : ''}.`,
+					},
+					allBlocking: blocking,
+				};
+			}
 			const overrideValue = overrides.has(v.policyId) ? overrides.get(v.policyId) : undefined;
-			return {
+			requests.push({
 				policyId: v.policyId,
 				scope,
 				...(durationMs !== undefined ? { durationMs } : {}),
 				...(overrideValue !== undefined ? { overrideValue } : {}),
 				...(input.projectRoot ? { projectRoot: input.projectRoot } : {}),
-				...(subscriptionName ? { subscriptionName, targetLabel: subscriptionName } : {}),
+				...(pipelineName ? { pipelineName } : {}),
+				...(subscriptionName
+					? { subscriptionName, targetLabel: subscriptionName }
+					: pipelineName
+						? { targetLabel: pipelineName }
+						: {}),
 				...(v.configHash ? { configHash: v.configHash } : {}),
 				...(v.subscriptionHash ? { subscriptionHash: v.subscriptionHash } : {}),
 				...(v.bundleHash ? { bundleHash: v.bundleHash } : {}),
@@ -660,8 +776,8 @@ export async function enforceConfigPolicyWithInlineFlags(
 				...(options.reason !== undefined ? { reason: options.reason } : {}),
 				...(options.confirmPhrase !== undefined ? { confirmPhrase: options.confirmPhrase } : {}),
 				chokePoint: input.chokePoint ?? 'config-save',
-			};
-		});
+			});
+		}
 
 		let grantedWaivers: CueWaiverRecord[];
 		try {
@@ -689,35 +805,61 @@ export async function enforceConfigPolicyWithInlineFlags(
 		return { blocked: false, evaluation: recheck, grantedWaivers };
 	};
 
+	const callBridgeActionStrict = async <T>(
+		action: string,
+		wsPayload: Record<string, unknown>
+	): Promise<T> => {
+		const response = await withMaestroClient((client) =>
+			client.sendCommand<{
+				type: string;
+				ok: boolean;
+				data?: T;
+				code?: string;
+				details?: Record<string, unknown>;
+				error?: string;
+			}>({ type: action, ...wsPayload }, `${action}_result`, POLICY_WS_TIMEOUT_MS)
+		);
+		if (!response.ok) {
+			const message = response.error || `Cue policy action "${action}" failed`;
+			if (response.code && VALID_POLICY_ERROR_CODES.has(response.code)) {
+				throw new CuePolicyError(response.code as CuePolicyErrorCode, message, response.details);
+			}
+			throw new Error(message);
+		}
+		return response.data as T;
+	};
+
 	let result: RunResult;
 	try {
 		if (useDesktopBridge) {
+			let grantDispatchedOnBridge = false;
+			let grantCommittedOnBridge = false;
 			try {
 				result = await runAgainstService(
 					async () =>
-						(
-							await callCuePolicyBackend<CuePolicyEvaluation>(
-								'cue_policy_evaluate_config',
-								{ input: { ...input, actorSurface: 'cli-ws' } },
-								async ({ service }) => service.evaluateConfig({ ...input, actorSurface: 'cli-ws' }),
-								transportOpts
-							)
-						).data,
-					async (requests) =>
-						(
-							await callCuePolicyBackend<CueWaiverRecord[]>(
-								'cue_policy_batch_waive',
-								{ requests },
-								async ({ service }) =>
-									service.batchGrantWaivers(
-										requests.map((r) => ({ ...r, actorSurface: 'cli-ws' as const }))
-									),
-								transportOpts
-							)
-						).data
+						callBridgeActionStrict<CuePolicyEvaluation>('cue_policy_evaluate_config', {
+							input: { ...input, actorSurface: 'cli-ws' },
+						}),
+					async (requests) => {
+						grantDispatchedOnBridge = true;
+						const granted = await callBridgeActionStrict<CueWaiverRecord[]>(
+							'cue_policy_batch_waive',
+							{ requests }
+						);
+						grantCommittedOnBridge = true;
+						return granted;
+					}
 				);
 			} catch (error) {
-				if (!isBridgeUnavailableOrUnsupportedError(error)) {
+				// Never replay a mutating batch grant offline after the request may have
+				// reached the desktop app (e.g. post-send timeout or closed socket), or
+				// after the batch grant already committed on the desktop.
+				const canFallbackOffline =
+					!grantCommittedOnBridge &&
+					(grantDispatchedOnBridge
+						? isBridgeUnavailableBeforeExecutionError(error)
+						: isBridgeUnavailableOrUnsupportedError(error));
+				if (!canFallbackOffline) {
 					throw error;
 				}
 				result = await withOfflineCuePolicyService(transportOpts, async ({ service }) =>

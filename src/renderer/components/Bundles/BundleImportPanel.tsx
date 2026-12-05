@@ -24,6 +24,8 @@ import type { CueBundleManifest } from '../../../shared/cue-bundle-types';
 import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import type { CueBundleFailure, CueBundleInspectOutcome } from '../../../main/cue-bundle-service';
 import type { CueBundleImportPlan } from '../../../main/cue/bundle/cue-bundle-importer';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { shellEscape } from '../../../shared/maestro-lib/launch/shell-escape';
 import { cueBundleService } from '../../services/cueBundle';
 import { notifyToast } from '../../stores/notificationStore';
 import { captureException } from '../../utils/sentry';
@@ -74,6 +76,11 @@ function claudeSummary(manifest: CueBundleManifest): string[] {
 	return lines;
 }
 
+/**
+ * Build a POSIX shell (bash/zsh/sh) CLI command for importing the bundle.
+ * Uses single-quote POSIX shell escaping (`shellEscape`) so `$VAR`, `$(...)`,
+ * backticks, and whitespace in `bundlePath` are passed literally.
+ */
 function buildBundleCliCommand(
 	bundlePath: string,
 	consent: BundleConsentState,
@@ -85,7 +92,7 @@ function buildBundleCliCommand(
 	if (consent.allowExecutables) flags.push('--allow-executables');
 	if (isExactCopy && consent.useLocal) flags.push('--use-local');
 	if (!consent.startPaused) flags.push('--start-active');
-	return `maestro-cli bundle import ${JSON.stringify(bundlePath)}${flags.length ? ` ${flags.join(' ')}` : ''}`;
+	return `maestro-cli bundle import ${shellEscape(bundlePath)}${flags.length ? ` ${flags.join(' ')}` : ''}`;
 }
 
 function buildBundleRiskViolation(
@@ -159,6 +166,7 @@ export function BundleImportPanel({
 	const [folders, setFolders] = useState<Record<string, string>>({});
 	const [consent, setConsent] = useState<BundleConsentState>({ ...DEFAULT_BUNDLE_CONSENT_STATE });
 	const [plan, setPlan] = useState<CueBundleImportPlan | null>(null);
+	const [plannedInputKey, setPlannedInputKey] = useState<string | null>(null);
 	const [failure, setFailure] = useState<CueBundleFailure | null>(null);
 	const [force, setForce] = useState(false);
 	const [busy, setBusy] = useState<'inspect' | 'plan' | 'import' | null>(null);
@@ -203,8 +211,18 @@ export function BundleImportPanel({
 		[groupId, isExactCopy, consent]
 	);
 
+	const planInputKey = useMemo(() => {
+		if (!inspection?.valid || !allMapped) return null;
+		return canonicalJson({
+			bundlePath: inspection.bundlePath,
+			workspaces: effectiveFolders,
+			...requestExtras,
+		});
+	}, [inspection, allMapped, effectiveFolders, requestExtras]);
+
 	const reset = () => {
 		setPlan(null);
+		setPlannedInputKey(null);
 		setFailure(null);
 		setForce(false);
 		setImported(null);
@@ -250,26 +268,39 @@ export function BundleImportPanel({
 
 	// Dry run whenever the bundle and its folders are all known.
 	useEffect(() => {
-		if (!inspection?.valid || !allMapped) {
+		if (!inspection?.valid || !allMapped || !planInputKey) {
 			setPlan(null);
+			setPlannedInputKey(null);
+			setReviewingRisk(false);
 			return;
 		}
 		let cancelled = false;
 		setBusy('plan');
 		setFailure(null);
 		setImported(null);
+		setReviewingRisk(false);
+		// Invalidate any prior plan's authorization key until this target's dry run succeeds.
+		setPlannedInputKey(null);
 		// Approval to overwrite covers the conflicts the user saw, not a new plan's.
 		setForce(false);
 		cueBundleService
 			.plan({ bundlePath: inspection.bundlePath, workspaces: effectiveFolders, ...requestExtras })
 			.then((outcome) => {
 				if (cancelled) return;
-				if (outcome.ok) setPlan(outcome.plan);
-				else setFailure(outcome);
+				if (outcome.ok) {
+					setPlan(outcome.plan);
+					setPlannedInputKey(planInputKey);
+				} else {
+					setPlan(null);
+					setPlannedInputKey(null);
+					setFailure(outcome);
+				}
 			})
 			.catch((error) => {
 				if (cancelled) return;
 				captureException(error, { extra: { context: 'BundleImportPanel.plan' } });
+				setPlan(null);
+				setPlannedInputKey(null);
 				setFailure(asFailure(error, 'WRITE_FAILED'));
 			})
 			.finally(() => {
@@ -278,11 +309,14 @@ export function BundleImportPanel({
 		return () => {
 			cancelled = true;
 		};
-	}, [inspection, allMapped, effectiveFolders, requestExtras]);
+	}, [inspection, allMapped, effectiveFolders, requestExtras, planInputKey]);
+
+	const planMatchesCurrentInputs =
+		!!plan && planInputKey !== null && plannedInputKey === planInputKey;
 
 	const executeImport = useCallback(
 		async (overrideConsent?: BundleConsentState) => {
-			if (!inspection) return;
+			if (!inspection || !plan || !planMatchesCurrentInputs) return;
 			const activeConsent = overrideConsent ?? consent;
 			const extras = {
 				...(groupId ? { groupId } : {}),
@@ -296,18 +330,21 @@ export function BundleImportPanel({
 			setBusy('import');
 			setFailure(null);
 			try {
-				const outcome = await cueBundleService.import({
+				const importRequest = {
 					bundlePath: inspection.bundlePath,
 					workspaces: effectiveFolders,
 					force,
+					expectedBundleSha256: plan.bundleSha256,
 					...extras,
-				});
+				};
+				const outcome = await cueBundleService.import(importRequest);
 				if (!outcome.ok) {
 					setFailure(outcome);
 					return;
 				}
 				setImported(outcome.plan);
 				setPlan(null);
+				setPlannedInputKey(null);
 				notifyToast({
 					color: 'green',
 					title: 'Bundle imported',
@@ -321,7 +358,17 @@ export function BundleImportPanel({
 				setBusy(null);
 			}
 		},
-		[inspection, consent, groupId, isExactCopy, effectiveFolders, force, onImported]
+		[
+			inspection,
+			plan,
+			planMatchesCurrentInputs,
+			consent,
+			groupId,
+			isExactCopy,
+			effectiveFolders,
+			force,
+			onImported,
+		]
 	);
 
 	const riskyOptInCount = useMemo(() => {
@@ -334,17 +381,20 @@ export function BundleImportPanel({
 	}, [consent, plan, isExactCopy]);
 
 	const handleImportClick = useCallback(() => {
-		if (!plan || !inspection) return;
+		if (!plan || !inspection || !planMatchesCurrentInputs) return;
 		if (riskyOptInCount > 0) {
 			setReviewingRisk(true);
 			return;
 		}
 		void executeImport();
-	}, [plan, inspection, riskyOptInCount, executeImport]);
+	}, [plan, inspection, planMatchesCurrentInputs, riskyOptInCount, executeImport]);
 
-	const conflicts = plan?.conflicts ?? [];
+	const conflicts = planMatchesCurrentInputs ? (plan?.conflicts ?? []) : [];
 	const canImport =
-		!!plan && !busy && inspection?.valid === true && (conflicts.length === 0 || force);
+		planMatchesCurrentInputs &&
+		!busy &&
+		inspection?.valid === true &&
+		(conflicts.length === 0 || force);
 	const shaBadge = shortHash(plan?.bundleSha256);
 
 	return (
@@ -544,6 +594,7 @@ export function BundleImportPanel({
 							borderColor: theme.colors.border,
 							color: theme.colors.textDim,
 						}}
+						title="Copy POSIX shell (bash/zsh) CLI command"
 						data-testid="bundle-copy-cli-btn"
 					>
 						<Copy className="w-3.5 h-3.5" />
@@ -585,7 +636,7 @@ export function BundleImportPanel({
 				</div>
 			)}
 
-			{reviewingRisk && plan && inspection && (
+			{reviewingRisk && plan && inspection && planMatchesCurrentInputs && (
 				<CuePolicyRiskModal
 					theme={theme}
 					violations={[buildBundleRiskViolation(inspection.bundlePath, plan, consent, isExactCopy)]}

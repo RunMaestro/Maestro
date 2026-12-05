@@ -24,9 +24,11 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
-import { withCueYamlLock } from './config/cue-yaml-lock';
+import { realpathThroughAncestor } from '../../shared/pathUtils';
+import { withCueYamlLocks } from './config/cue-yaml-lock';
 import { resolveCueConfigPath } from './cue-yaml-loader';
 import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
 import { loadPipelineLayout, savePipelineLayout } from './pipeline-layout-store';
@@ -37,6 +39,11 @@ export const MAX_PIPELINE_NAME_LENGTH = 120;
 
 export interface RenamePipelineResult {
 	renamed: boolean;
+	/**
+	 * True when at least one root was rewritten, but one or more other roots
+	 * failed to read, parse, or write so the rename is incomplete across roots.
+	 */
+	partialFailure?: boolean;
 	/** Number of subscriptions whose `pipeline_name` was rewritten. */
 	subscriptionsUpdated: number;
 	/** Config files actually written. */
@@ -116,36 +123,54 @@ export async function renamePipelineOnDisk(
 		};
 	}
 
-	// De-duplicate roots: two agents can share one project root, and rewriting
-	// the same file twice would double-count the subscriptions.
-	for (const projectRoot of Array.from(new Set(projectRoots))) {
-		await withCueYamlLock(projectRoot, () => {
+	// De-duplicate roots canonically: two agents can share one project root (or
+	// symlink/alias to it), and rewriting the same file twice would double-count
+	// subscriptions. Hold locks for ALL affected roots in deterministic sorted
+	// order across the entire rename so overlapping renames cannot interleave and
+	// split a pipeline across roots.
+	const seenRootKeys = new Set<string>();
+	const uniqueRoots: string[] = [];
+	for (const projectRoot of projectRoots) {
+		if (!projectRoot) continue;
+		const canonical = realpathThroughAncestor(path.resolve(projectRoot));
+		if (seenRootKeys.has(canonical)) continue;
+		seenRootKeys.add(canonical);
+		uniqueRoots.push(projectRoot);
+	}
+
+	let rootFailures = 0;
+
+	await withCueYamlLocks(uniqueRoots, () => {
+		for (const projectRoot of uniqueRoots) {
 			const configPath = resolveCueConfigPath(projectRoot);
-			if (!configPath) return;
+			if (!configPath) continue;
 
 			let raw: string;
 			try {
 				raw = fs.readFileSync(configPath, 'utf-8');
 			} catch (err) {
+				rootFailures++;
 				warnings.push(`could not read ${configPath}: ${errText(err)}`);
-				return;
+				continue;
 			}
 
 			let parsed: unknown;
 			try {
 				parsed = yaml.load(raw);
 			} catch (err) {
+				rootFailures++;
 				warnings.push(`could not parse ${configPath}: ${errText(err)}`);
-				return;
+				continue;
 			}
 			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+				rootFailures++;
 				warnings.push(`${configPath}: root is not a mapping`);
-				return;
+				continue;
 			}
 
 			const root = parsed as Record<string, unknown>;
 			const subs = root.subscriptions;
-			if (!Array.isArray(subs)) return;
+			if (!Array.isArray(subs)) continue;
 
 			let touched = 0;
 			for (const entry of subs) {
@@ -165,7 +190,7 @@ export async function renamePipelineOnDisk(
 				touched++;
 			}
 
-			if (touched === 0) return;
+			if (touched === 0) continue;
 
 			// The leading comment block carries the `# Pipeline: Name (color: #hex)`
 			// header for hand-authored files. Rewrite the name inside it so the file
@@ -179,17 +204,19 @@ export async function renamePipelineOnDisk(
 			try {
 				writeCueYamlAtomicSync(configPath, header + dumped);
 			} catch (err) {
+				rootFailures++;
 				warnings.push(`could not write ${configPath}: ${errText(err)}`);
-				return;
+				continue;
 			}
 			filesWritten.push(configPath);
 			subscriptionsUpdated += touched;
-		});
-	}
+		}
+	});
 
 	if (subscriptionsUpdated === 0) {
 		return {
 			renamed: false,
+			partialFailure: false,
 			subscriptionsUpdated: 0,
 			filesWritten,
 			reason: `no subscriptions found for pipeline "${oldName}"`,
@@ -200,7 +227,13 @@ export async function renamePipelineOnDisk(
 	const layoutWarning = renamePipelineInLayout(oldName, trimmedNew, options?.dataDir);
 	if (layoutWarning) warnings.push(layoutWarning);
 
-	return { renamed: true, subscriptionsUpdated, filesWritten, warnings };
+	return {
+		renamed: true,
+		partialFailure: rootFailures > 0,
+		subscriptionsUpdated,
+		filesWritten,
+		warnings,
+	};
 }
 
 /**

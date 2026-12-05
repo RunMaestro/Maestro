@@ -33,6 +33,12 @@ import type {
 } from '../cue/policy/cue-policy-runtime';
 
 export type CuePolicyGrantRequest = Omit<CueGrantWaiverRequest, 'actorSurface'>;
+export type CueTier1GrantRequest = CuePolicyGrantRequest & {
+	/** Optional Tier 1 pending escalation ID to resolve atomically via CueEscalationGate. */
+	escalationId?: string;
+	/** Correlation token binding the approval to the exact pending Tier 1 escalation. */
+	correlationToken?: string;
+};
 export type CuePolicyApproveEscalationInput = Omit<CueEscalationApproveInput, 'actorSurface'>;
 export type CuePolicyAbortEscalationInput = Omit<CueEscalationAbortInput, 'actorSurface'>;
 export type CueSusFactorAllowRequest = Omit<CueSusFactorAllowInput, 'actorSurface'>;
@@ -66,7 +72,7 @@ export function createCuePolicyApi() {
 		setPreset: (preset: CueBoundaryPreset): Promise<CuePresetState> =>
 			ipcRenderer.invoke('cuePolicy:setPreset', { preset }),
 
-		grantTier1Waiver: (request: CuePolicyGrantRequest): Promise<CueWaiverRecord> =>
+		grantTier1Waiver: (request: CueTier1GrantRequest): Promise<CueWaiverRecord> =>
 			ipcRenderer.invoke('cuePolicy:grantTier1Waiver', request),
 
 		grantWaiver: (request: CuePolicyGrantRequest): Promise<CueWaiverRecord> =>

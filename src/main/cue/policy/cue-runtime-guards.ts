@@ -30,6 +30,7 @@ export interface CueRuntimeGuardDecision {
 		| 'DAILY_COST_CAP_EXCEEDED'
 		| 'DAILY_TOKEN_CAP_EXCEEDED';
 	cooldownUntil?: number;
+	retryAfterMs?: number;
 	consecutiveFailures?: number;
 }
 
@@ -62,6 +63,11 @@ export interface CueCircuitBreakerConfig {
 	failureThreshold?: number;
 	cooldownMs?: number;
 	now?: number;
+}
+
+export interface CueRuntimeGuardHydrationData {
+	usageSamples?: CueUsageBudgetSample[];
+	firingTimestamps?: Array<{ subKey: string; timestamp: number }>;
 }
 
 function normalizeRootKey(projectRoot: string): string {
@@ -120,19 +126,50 @@ export class CueRuntimeGuards {
 		if (!chainRootId || !Number.isFinite(maxChainRuns) || maxChainRuns <= 0) {
 			return { allowed: true };
 		}
-		this.pruneStaleChains(now);
-		const entry = this.chainRuns.get(chainRootId);
-		const current = entry ? entry.count : 0;
-		const effectiveMax = maxChainRuns + (this.chainRunBonus.get(chainRootId) ?? 0);
-		if (current >= effectiveMax) {
-			return {
-				allowed: false,
-				code: 'MAX_CHAIN_RUNS',
-				reason: `Chain "${chainRootId}" reached max_chain_runs (${effectiveMax}) - pausing further dispatches`,
-			};
+		const cutoff = now - CHAIN_COUNTER_TTL_MS;
+		const existing = this.chainRuns.get(chainRootId);
+		if (existing && existing.updatedAt >= cutoff) {
+			const effectiveMax = maxChainRuns + (this.chainRunBonus.get(chainRootId) ?? 0);
+			if (existing.count >= effectiveMax) {
+				return {
+					allowed: false,
+					code: 'MAX_CHAIN_RUNS',
+					reason: `Chain "${chainRootId}" reached max_chain_runs (${effectiveMax}) - pausing further dispatches`,
+				};
+			}
+			this.chainRuns.set(chainRootId, { count: existing.count + 1, updatedAt: now });
+			return { allowed: true };
 		}
-		this.chainRuns.set(chainRootId, { count: current + 1, updatedAt: now });
+		if (existing) {
+			this.chainRuns.delete(chainRootId);
+		}
+
+		// New chain: prune expired entries only. Never evict a live counter to
+		// admit a new chain (fail closed if capacity is full of live counters).
+		if (this.chainRuns.size >= MAX_CHAIN_COUNTERS) {
+			this.pruneExpiredChains(now);
+			if (this.chainRuns.size >= MAX_CHAIN_COUNTERS) {
+				return {
+					allowed: false,
+					code: 'MAX_CHAIN_RUNS',
+					reason: `Active chain counter capacity (${MAX_CHAIN_COUNTERS}) reached - refusing new chain "${chainRootId}" until live counters expire`,
+				};
+			}
+		}
+		this.chainRuns.set(chainRootId, { count: 1, updatedAt: now });
 		return { allowed: true };
+	}
+
+	/** Release a previously reserved chain-run slot when admission rejects or drops queued work without executing it. */
+	releaseChainRun(chainRootId: string | undefined): void {
+		if (!chainRootId) return;
+		const existing = this.chainRuns.get(chainRootId);
+		if (!existing) return;
+		if (existing.count <= 1) {
+			this.chainRuns.delete(chainRootId);
+		} else {
+			this.chainRuns.set(chainRootId, { count: existing.count - 1, updatedAt: existing.updatedAt });
+		}
 	}
 
 	/** Grant additional chain runs to `chainRootId` after an approved escalation (e.g. +25 runs). */
@@ -146,19 +183,12 @@ export class CueRuntimeGuards {
 		return this.chainRuns.get(chainRootId)?.count ?? 0;
 	}
 
-	private pruneStaleChains(now: number): void {
-		if (this.chainRuns.size < MAX_CHAIN_COUNTERS) return;
+	private pruneExpiredChains(now: number): void {
 		const cutoff = now - CHAIN_COUNTER_TTL_MS;
 		for (const [key, entry] of this.chainRuns) {
 			if (entry.updatedAt < cutoff) {
 				this.chainRuns.delete(key);
 			}
-		}
-		// Hard bound fallback: drop oldest entries if still over limit.
-		while (this.chainRuns.size >= MAX_CHAIN_COUNTERS) {
-			const oldestKey = this.chainRuns.keys().next().value;
-			if (oldestKey === undefined) break;
-			this.chainRuns.delete(oldestKey);
 		}
 	}
 
@@ -192,9 +222,17 @@ export class CueRuntimeGuards {
 		}
 		const effectiveLimit = maxRunsPerHour + extraRuns;
 		if (recent.length >= effectiveLimit) {
+			let oldestTs = recent[0];
+			for (let i = 1; i < recent.length; i++) {
+				if (recent[i] < oldestTs) oldestTs = recent[i];
+			}
+			const cooldownUntil = oldestTs + ONE_HOUR_MS;
+			const retryAfterMs = Math.max(1, cooldownUntil - now);
 			return {
 				allowed: false,
 				code: 'RATE_LIMIT_EXCEEDED',
+				cooldownUntil,
+				retryAfterMs,
 				reason: `Subscription rate limit exceeded (${recent.length}/${effectiveLimit} runs in the last hour)`,
 			};
 		}
@@ -236,6 +274,7 @@ export class CueRuntimeGuards {
 				code: 'CIRCUIT_BREAKER_OPEN',
 				consecutiveFailures: state.consecutiveFailures,
 				cooldownUntil: state.openUntil,
+				retryAfterMs: Math.max(1, state.openUntil - now),
 				reason: `Subscription auto-paused by circuit breaker after ${state.consecutiveFailures} consecutive failures (cooldown until ${new Date(state.openUntil).toISOString()})`,
 			};
 		}
@@ -415,8 +454,60 @@ export class CueRuntimeGuards {
 
 	private pruneOldUsage(now: number): void {
 		const cutoff = now - ONE_DAY_MS;
-		while (this.dailyUsage.length > 0 && this.dailyUsage[0].timestamp < cutoff) {
-			this.dailyUsage.shift();
+		if (this.dailyUsage.length === 0) return;
+		let writeIdx = 0;
+		for (let i = 0; i < this.dailyUsage.length; i++) {
+			const item = this.dailyUsage[i];
+			if (item.timestamp >= cutoff) {
+				this.dailyUsage[writeIdx++] = item;
+			}
+		}
+		this.dailyUsage.length = writeIdx;
+	}
+
+	/**
+	 * Reload rolling 24h usage totals and rolling 1h per-subscription firing
+	 * timestamps from persisted `cue_events` history on engine startup so
+	 * restarts never clear active spending or rate windows.
+	 */
+	hydrateFromHistory(data: CueRuntimeGuardHydrationData, now: number = Date.now()): void {
+		const usageCutoff = now - ONE_DAY_MS;
+		this.dailyUsage.length = 0;
+		if (Array.isArray(data.usageSamples)) {
+			for (const sample of data.usageSamples) {
+				const ts = sample.timestamp ?? now;
+				if (!Number.isFinite(ts) || ts < usageCutoff) continue;
+				const costUsd =
+					typeof sample.costUsd === 'number' &&
+					Number.isFinite(sample.costUsd) &&
+					sample.costUsd >= 0
+						? sample.costUsd
+						: null;
+				const totalTokens =
+					typeof sample.totalTokens === 'number' &&
+					Number.isFinite(sample.totalTokens) &&
+					sample.totalTokens > 0
+						? Math.floor(sample.totalTokens)
+						: 0;
+				if (costUsd === null && totalTokens === 0) continue;
+				this.dailyUsage.push({ timestamp: ts, costUsd, totalTokens });
+			}
+		}
+
+		const hourlyCutoff = now - ONE_HOUR_MS;
+		this.hourlyStarts.clear();
+		if (Array.isArray(data.firingTimestamps)) {
+			for (const entry of data.firingTimestamps) {
+				if (!entry.subKey || !Number.isFinite(entry.timestamp) || entry.timestamp <= hourlyCutoff) {
+					continue;
+				}
+				const list = this.hourlyStarts.get(entry.subKey);
+				if (list) {
+					list.push(entry.timestamp);
+				} else {
+					this.hourlyStarts.set(entry.subKey, [entry.timestamp]);
+				}
+			}
 		}
 	}
 

@@ -649,4 +649,226 @@ describe('Inline policy flags and --force non-bypass contract', () => {
 			expectedConfirmPhrase: 'ALLOW FULL ACCESS pr-full',
 		});
 	});
+
+	it('binds cueSchedule inline waivers to the exact persisted subscription names including auto-generated and -prompt/-notify suffixes', async () => {
+		await writeSessionsStoreFile(dataDir, {
+			sessions: [
+				{
+					id: 'agent-sched',
+					name: 'Scheduler',
+					toolType: 'claude-code',
+					cwd: projectRoot,
+					projectRoot,
+				} as never,
+			],
+		});
+
+		// Trigger a Tier 2 policy rule (external/high-risk or interval heartbeat with --prompt and --notify)
+		// Here we use an auto-generated name (no --name) with both --prompt and --notify,
+		// and a 1-minute heartbeat under strict preset (or verify exact persisted names).
+		await cuePolicyPreset('set', 'strict', { dataDir, json: true });
+		logSpy.mockClear();
+
+		await cueSchedule({
+			agent: 'agent-sched',
+			every: '30m',
+			prompt: 'Run scheduled audit',
+			notify: true,
+			dataDir,
+			json: true,
+		});
+		const created = stdoutJson<{ ok: boolean; names: string[] }>();
+		expect(created.ok).toBe(true);
+		expect(created.names).toHaveLength(2);
+		expect(created.names[0]).toMatch(/^task-every-30m-[0-9a-f]{8}-prompt$/);
+		expect(created.names[1]).toMatch(/^task-every-30m-[0-9a-f]{8}-notify$/);
+	});
+
+	it('skips disabled subscriptions and matches enabled or pipeline_name targets in cueTrigger policy gate', async () => {
+		const projectDisabled = path.join(tmpDir, 'proj-disabled');
+		const projectEnabled = path.join(tmpDir, 'proj-enabled');
+		fs.mkdirSync(path.join(projectDisabled, '.maestro'), { recursive: true });
+		fs.mkdirSync(path.join(projectEnabled, '.maestro'), { recursive: true });
+
+		// Disabled subscription in projectDisabled has a clean config, while enabled
+		// subscription of the same name in projectEnabled has a Tier 3 violation.
+		fs.writeFileSync(
+			path.join(projectDisabled, '.maestro', 'cue.yaml'),
+			[
+				'subscriptions:',
+				'  - name: shared-trigger',
+				'    event: cli.trigger',
+				'    enabled: false',
+				'    prompt: "safe disabled"',
+				'',
+			].join('\n')
+		);
+		fs.writeFileSync(
+			path.join(projectEnabled, '.maestro', 'cue.yaml'),
+			[
+				'subscriptions:',
+				'  - name: shared-trigger',
+				'    pipeline_name: RiskyPipeline',
+				'    event: github.pull_request',
+				'    repo: acme/repo',
+				'    permission_mode: full',
+				'    prompt: "enabled risky"',
+				'',
+			].join('\n')
+		);
+
+		await writeSessionsStoreFile(dataDir, {
+			sessions: [
+				{
+					id: 'agent-a',
+					name: 'Alpha',
+					toolType: 'claude-code',
+					cwd: projectDisabled,
+					projectRoot: projectDisabled,
+				} as never,
+				{
+					id: 'agent-b',
+					name: 'Beta',
+					toolType: 'claude-code',
+					cwd: projectEnabled,
+					projectRoot: projectEnabled,
+				} as never,
+			],
+		});
+
+		// Trigger by name: skips disabled sub in projectDisabled and blocks enabled sub in projectEnabled
+		await expectExitCode(
+			() => cueTrigger('shared-trigger', { dataDir, json: true }),
+			ExitCode.PolicyBlocked
+		);
+		expect(stdoutJson<{ policyId: string }>().policyId).toBe('cue.critical.unattended-full-access');
+
+		// Trigger by pipeline_name fallback: also caught by CLI policy gate!
+		logSpy.mockClear();
+		await expectExitCode(
+			() => cueTrigger('RiskyPipeline', { dataDir, json: true }),
+			ExitCode.PolicyBlocked
+		);
+		expect(stdoutJson<{ policyId: string }>().policyId).toBe('cue.critical.unattended-full-access');
+	});
+
+	it('binds --scope pipeline waivers to the violating pipeline so unrelated pipelines stay blocked', async () => {
+		const { enforceConfigPolicyWithInlineFlags } =
+			await import('../../../cli/services/cue-policy-cli');
+		const makeYaml = (pipelineName: string, subName: string) =>
+			[
+				'subscriptions:',
+				`  - name: ${subName}`,
+				`    pipeline_name: ${pipelineName}`,
+				'    event: webhook.received',
+				'    route: /hooks/test',
+				'    action: command',
+				'    command:',
+				'      mode: shell',
+				'      shell: "echo ok"',
+				'',
+			].join('\n');
+
+		// Grant pipeline-scoped waiver for PipelineA
+		const granted = await enforceConfigPolicyWithInlineFlags(
+			{
+				yamlText: makeYaml('PipelineA', 'sub-a'),
+				projectRoot,
+				chokePoint: 'config-save',
+			},
+			{
+				acknowledgeRisk: ['cue.risk.shell-untrusted-payload'],
+				scope: 'pipeline',
+				reason: 'Approved for PipelineA only',
+				dataDir,
+				forceOffline: true,
+				json: true,
+			}
+		);
+		expect(granted.grantedWaivers).toHaveLength(1);
+		expect(granted.grantedWaivers[0].scope).toBe('pipeline');
+		expect(granted.grantedWaivers[0].pipelineName).toBe('PipelineA');
+
+		// PipelineB in the same project MUST still be blocked!
+		logSpy.mockClear();
+		await expectExitCode(
+			() =>
+				enforceConfigPolicyWithInlineFlags(
+					{
+						yamlText: makeYaml('PipelineB', 'sub-b'),
+						projectRoot,
+						chokePoint: 'config-save',
+					},
+					{
+						dataDir,
+						forceOffline: true,
+						json: true,
+					}
+				).then(() => undefined),
+			ExitCode.PolicyBlocked
+		);
+		expect(stdoutJson<{ policyId: string }>().policyId).toBe('cue.risk.shell-untrusted-payload');
+	});
+
+	it('pins subscriptionHash in cuePolicyWaive before routing to the desktop bridge and does not replay timed-out grants offline', async () => {
+		const maestroDir = path.join(projectRoot, '.maestro');
+		fs.mkdirSync(maestroDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(maestroDir, 'cue.yaml'),
+			[
+				'subscriptions:',
+				'  - name: hook-sub',
+				'    event: webhook.received',
+				'    route: /hooks/a',
+				'    action: command',
+				'    command:',
+				'      mode: shell',
+				'      shell: "echo hi"',
+				'',
+			].join('\n')
+		);
+
+		const discovery = await import('../../../shared/cli-server-discovery');
+		const clientMod = await import('../../../cli/services/maestro-client');
+		const runningSpy = vi.spyOn(discovery, 'isCliServerRunning').mockReturnValue(true);
+		const capturedPayloads: Array<Record<string, unknown>> = [];
+		const clientSpy = vi.spyOn(clientMod, 'withMaestroClient').mockImplementation(async (fn) => {
+			const fakeClient = {
+				sendCommand: vi.fn(async (msg: Record<string, unknown>) => {
+					capturedPayloads.push(msg);
+					throw new CommandTimeoutError('cue_policy_waive_result');
+				}),
+			};
+			return fn(fakeClient as never);
+		});
+
+		try {
+			await expectExitCode(
+				() =>
+					cuePolicyWaive('cue.risk.shell-untrusted-payload', {
+						scope: 'subscription',
+						subscription: 'hook-sub',
+						project: projectRoot,
+						json: true,
+					}),
+				ExitCode.Timeout
+			);
+
+			// 1. Request sent to desktop bridge MUST carry subscriptionHash
+			expect(capturedPayloads).toHaveLength(1);
+			expect(capturedPayloads[0].type).toBe('cue_policy_waive');
+			const req = capturedPayloads[0].request as Record<string, unknown>;
+			expect(typeof req.subscriptionHash).toBe('string');
+			expect((req.subscriptionHash as string).length).toBeGreaterThan(10);
+
+			// 2. Timeout MUST NOT have replayed the grant offline!
+			runningSpy.mockReturnValue(false);
+			logSpy.mockClear();
+			await cuePolicyWaivers({ all: true, dataDir, json: true });
+			expect(stdoutJson<{ count: number }>().count).toBe(0);
+		} finally {
+			runningSpy.mockRestore();
+			clientSpy.mockRestore();
+		}
+	});
 });

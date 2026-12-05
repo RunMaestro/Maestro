@@ -497,4 +497,28 @@ describe('validateCueBundle - paths no bundle may write', () => {
 			}),
 		]);
 	});
+
+	it.each([
+		['string autoRun', (base: Record<string, unknown>) => ({ ...base, autoRun: 'docs' })],
+		['array autoRun', (base: Record<string, unknown>) => ({ ...base, autoRun: ['docs'] })],
+		[
+			'malformed object autoRun',
+			(base: Record<string, unknown>) => ({ ...base, autoRun: { workspace: 123 } }),
+		],
+		['primitive settings JSON', () => 'not-an-object'],
+		['null settings JSON', () => null],
+	])('reports settings-invalid without throwing for %s', async (_label, mutate) => {
+		const result = await validate({
+			files: (files) => {
+				const base = JSON.parse(files.get('agents/agent-a.json')!) as Record<string, unknown>;
+				files.set('agents/agent-a.json', JSON.stringify(mutate(base)));
+			},
+		});
+		expect(result.valid).toBe(false);
+		expect(result.errors).toEqual(
+			expect.arrayContaining([
+				expect.objectContaining({ code: 'settings-invalid', file: 'agents/agent-a.json' }),
+			])
+		);
+	});
 });

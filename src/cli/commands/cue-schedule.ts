@@ -28,9 +28,12 @@ import { formatTextTable } from '../output/formatter';
 import { humanizeDuration, DURATION_LADDER_DAYS } from '../../shared/duration';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
+	buildScheduledTaskSubscriptions,
 	cancelScheduledTask,
 	collectScheduledTasks,
 	createScheduledTask,
+	formatOnceTaskName,
+	formatRecurringTaskName,
 	updateScheduledTask,
 	type ScheduledTaskAgent,
 } from '../../main/cue/cue-scheduled-tasks';
@@ -897,6 +900,20 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		(hasPrompt ? promptText : undefined) ??
 		'Task fired';
 
+	// Resolve the exact base name once BEFORE the policy gate so the evaluated
+	// candidate subscription(s) (including auto-generated names and `-prompt` /
+	// `-notify` suffixes) match the exact subscription identities written to disk.
+	const resolvedBaseName = options.name?.length
+		? options.name
+		: timing.kind === 'once'
+			? formatOnceTaskName(new Date(Date.parse(timing.fireAt!)))
+			: formatRecurringTaskName({
+					agentId: agent.id,
+					kind: timing.kind,
+					scheduleTimes: timing.scheduleTimes,
+					intervalMinutes: timing.intervalMinutes,
+				});
+
 	const input: ScheduledTaskCreateInput = {
 		agentId: agent.id,
 		kind: timing.kind,
@@ -907,7 +924,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		prompt: hasPrompt ? promptText : undefined,
 		notify: hasNotify ? { message: notifyMessage, sticky: options.sticky === true } : undefined,
 		autoRun,
-		name: options.name,
+		name: resolvedBaseName,
 		label: options.label,
 		pipelineName: options.pipeline,
 		graceMinutes,
@@ -921,23 +938,19 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		tabId,
 	};
 
-	const candidateEvent =
-		timing.kind === 'once'
-			? 'time.once'
-			: timing.kind === 'daily'
-				? 'time.scheduled'
-				: 'time.heartbeat';
-	const candidateSub: CueSubscriptionPolicyInput = {
-		name: options.name ?? `scheduled-${timing.kind}`,
-		event: candidateEvent,
-		action: autoRun ? 'autorun' : hasPrompt ? 'prompt' : 'notify',
-		...(timing.intervalMinutes !== undefined ? { interval_minutes: timing.intervalMinutes } : {}),
-		...(autoRun ? { auto_run: autoRun } : {}),
-		...(hasPrompt ? { prompt: promptText } : {}),
-	};
+	const taskAgent = toTaskAgent(agent);
+	let candidateSubs: CueSubscriptionPolicyInput[];
+	try {
+		candidateSubs = buildScheduledTaskSubscriptions(
+			taskAgent,
+			input
+		) as unknown as CueSubscriptionPolicyInput[];
+	} catch (err) {
+		errorOut(err instanceof Error ? err.message : String(err), options, 'INVALID_SCHEDULE');
+	}
 	await enforceConfigPolicyWithInlineFlags(
 		{
-			config: { subscriptions: [candidateSub] },
+			config: { subscriptions: candidateSubs },
 			projectRoot: agent.projectRoot,
 			chokePoint: 'config-save',
 		},
@@ -946,7 +959,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 
 	let names: string[];
 	try {
-		names = (await createScheduledTask(toTaskAgent(agent), input)).names;
+		names = (await createScheduledTask(taskAgent, input)).names;
 	} catch (err) {
 		errorOut(
 			`failed to write cue.yaml: ${err instanceof Error ? err.message : String(err)}`,

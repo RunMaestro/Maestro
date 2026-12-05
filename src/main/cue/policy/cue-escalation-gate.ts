@@ -154,6 +154,12 @@ export interface CueEscalationApprovedQueueInfo {
 	overrideValue?: unknown;
 	durationMs?: number;
 	policyReceiptId: string;
+	/**
+	 * True when invoked from startup crash recovery (`reconcileInFlight`) so the
+	 * engine applies the stored runtime override effect without prematurely draining
+	 * the queue before sessions finish initializing.
+	 */
+	applyOverrideOnly?: boolean;
 }
 
 export interface CueEscalationGateOptions {
@@ -173,6 +179,12 @@ export interface CueEscalationGateOptions {
 	onExternalNotification?: (notification: CueExternalNotification) => void;
 	/** Called outside Phase 3 TX after an approved escalation is durably inserted into `cue_event_queue`. */
 	onApprovedQueued?: (info: CueEscalationApprovedQueueInfo) => void;
+	/**
+	 * Optional hook called during startup crash recovery (`reconcileInFlight`) to
+	 * re-apply a recovered approval's runtime override effect before restored queue
+	 * dispatch runs. Falls back to `onApprovedQueued` with `applyOverrideOnly: true`.
+	 */
+	onApplyRuntimeOverride?: (info: CueEscalationApprovedQueueInfo) => void;
 	/** Optional live hash re-verifier run before Phase 1 CAS on approval. */
 	verifyHashes?: (
 		row: CuePendingEscalationRecord
@@ -377,6 +389,8 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 	private readonly onEscalationResolved?: (event: CueEscalationResolvedPayload) => void;
 	private readonly onExternalNotification?: (notification: CueExternalNotification) => void;
 	private readonly onApprovedQueued?: (info: CueEscalationApprovedQueueInfo) => void;
+	private readonly onApplyRuntimeOverride?: (info: CueEscalationApprovedQueueInfo) => void;
+	private readonly appliedRecoveredEscalationIds = new Set<string>();
 	private readonly verifyHashes?: (
 		row: CuePendingEscalationRecord
 	) => Promise<{ ok: boolean; reason?: string }> | { ok: boolean; reason?: string };
@@ -399,6 +413,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		this.onEscalationResolved = options.onEscalationResolved;
 		this.onExternalNotification = options.onExternalNotification;
 		this.onApprovedQueued = options.onApprovedQueued;
+		this.onApplyRuntimeOverride = options.onApplyRuntimeOverride;
 		this.verifyHashes = options.verifyHashes;
 		this.beforePhase3Commit = options.beforePhase3Commit;
 	}
@@ -857,14 +872,16 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 				},
 			});
 		} catch (err) {
-			let landedInLedger = false;
+			// Only revert Phase 1 back to 'pending' when a successful ledger lookup
+			// confirms the waiver did NOT commit. If the lookup itself fails, ledger
+			// status is unknown so retain 'approving' for later deterministic recovery.
+			let confirmedAbsent = false;
 			try {
-				landedInLedger = (await service.getLedgerWaiver(waiverId)) !== null;
+				confirmedAbsent = (await service.getLedgerWaiver(waiverId)) === null;
 			} catch {
-				landedInLedger = false;
+				confirmedAbsent = false;
 			}
-			if (!landedInLedger) {
-				// Safe to revert Phase 1 so the user can retry cleanly.
+			if (confirmedAbsent) {
 				db.prepare(
 					`UPDATE cue_pending_escalations
 					 SET status = 'pending', pending_waiver_id = NULL
@@ -1071,14 +1088,56 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		};
 	}
 
+	private async hasApprovalAudit(
+		service: CuePolicyService,
+		escalationId: string,
+		waiverId: string,
+		policyId: string
+	): Promise<boolean> {
+		let cursor: string | undefined;
+		for (;;) {
+			const page = await service.listAudit({
+				kind: 'escalation_approved',
+				policyId,
+				limit: 100,
+				cursor,
+			});
+			if (page.events.some((ev) => ev.escalationId === escalationId && ev.waiverId === waiverId)) {
+				return true;
+			}
+			if (!page.nextCursor) return false;
+			cursor = page.nextCursor;
+		}
+	}
+
+	private applyRecoveredOverride(info: CueEscalationApprovedQueueInfo): void {
+		if (this.appliedRecoveredEscalationIds.has(info.escalationId)) return;
+		this.appliedRecoveredEscalationIds.add(info.escalationId);
+		const recoveredInfo: CueEscalationApprovedQueueInfo = {
+			...info,
+			applyOverrideOnly: true,
+		};
+		try {
+			if (this.onApplyRuntimeOverride) {
+				this.onApplyRuntimeOverride(recoveredInfo);
+			} else if (!this.isDraining()) {
+				this.onApprovedQueued?.(recoveredInfo);
+			}
+		} catch {
+			/* best-effort runtime override re-application during recovery */
+		}
+	}
+
 	/**
 	 * Startup crash recovery (`PM-03`): inspect any rows stuck in `'approving'`
 	 * from a prior process crash and reconcile deterministically against
 	 * `policy-receipts.sqlite`:
-	 * - If the ledger holds `pending_waiver_id`, complete Phase 3 idempotently
-	 *   (mirror waiver + mark `'approved'` + insert into `cue_event_queue`).
+	 * - If the ledger holds `pending_waiver_id`, repair any missing `escalation_approved`
+	 *   audit entry idempotently, complete Phase 3 (mirror waiver + mark `'approved'` +
+	 *   insert into `cue_event_queue`), and re-apply the stored runtime override effect.
 	 * - Otherwise revert to `'pending'` (or `'expired'` if `expires_at <= now`).
-	 * Also expires any stale `'pending'` rows.
+	 * Also re-applies runtime overrides for already-approved queued runs awaiting
+	 * startup restore and expires any stale `'pending'` rows.
 	 */
 	async reconcileInFlight(): Promise<CueEscalationReconcileSummary> {
 		const db = this.getDb();
@@ -1098,6 +1157,40 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 					computeDeterministicEscalationWaiverId(row.escalationId, row.correlationToken);
 				const ledgerWaiver = await service.getLedgerWaiver(pendingWaiverId);
 				if (ledgerWaiver) {
+					// If Phase 2 committed the waiver but failed before appending the
+					// `escalation_approved` audit record, repair it idempotently before Phase 3.
+					const auditExists = await this.hasApprovalAudit(
+						service,
+						row.escalationId,
+						ledgerWaiver.waiverId,
+						row.policyId
+					);
+					if (!auditExists) {
+						await service.appendPolicyAudit({
+							kind: 'escalation_approved',
+							policyId: row.policyId,
+							tier: row.tier,
+							chokePoint: 'escalation-resolve',
+							actorSurface: ledgerWaiver.actorSurface,
+							waiverId: ledgerWaiver.waiverId,
+							escalationId: row.escalationId,
+							sessionId: row.sessionId,
+							subscriptionName: row.subscriptionName,
+							details: {
+								scope: ledgerWaiver.scope,
+								expiresAt: ledgerWaiver.expiresAt,
+								overrideValue:
+									typeof ledgerWaiver.overrideValue === 'number' ||
+									typeof ledgerWaiver.overrideValue === 'string' ||
+									typeof ledgerWaiver.overrideValue === 'boolean'
+										? ledgerWaiver.overrideValue
+										: null,
+								confirmPhraseVerified: ledgerWaiver.confirmPhraseVerified,
+								repairedOnReconcile: true,
+							},
+						});
+					}
+
 					const dispatchCtx = parseDispatchContext(row.dispatchContextJson);
 					const queueRecord = buildEscalationQueueRecord(
 						row,
@@ -1108,6 +1201,28 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 					);
 					this.commitPhase3Transaction(db, row, ledgerWaiver, queueRecord, now);
 					completed++;
+
+					// Re-apply the stored runtime override effect before restored queue dispatch.
+					const remainingDurationMs =
+						ledgerWaiver.expiresAt !== null ? Math.max(0, ledgerWaiver.expiresAt - now) : undefined;
+					const parsedQueuedEvent = JSON.parse(queueRecord.eventJson) as CueEvent;
+					const storedOverride =
+						parsedQueuedEvent.payload && typeof parsedQueuedEvent.payload === 'object'
+							? (parsedQueuedEvent.payload as Record<string, unknown>).policyOverrideValue
+							: undefined;
+					this.applyRecoveredOverride({
+						sessionId: row.sessionId,
+						queueRowId: queueRecord.id,
+						escalationId: row.escalationId,
+						policyId: row.policyId,
+						subscriptionName: row.subscriptionName,
+						guardKind: dispatchCtx.guardKind,
+						chainRootId: dispatchCtx.chainRootId,
+						overrideValue: storedOverride ?? ledgerWaiver.overrideValue,
+						durationMs: remainingDurationMs,
+						policyReceiptId: ledgerWaiver.receiptId,
+					});
+
 					try {
 						this.onEscalationResolved?.({
 							escalationId: row.escalationId,
@@ -1141,6 +1256,63 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 					reverted++;
 				}
 			}
+		}
+
+		// Also re-apply runtime override effects for any already-approved escalation
+		// queue rows still pending startup restore (e.g. crash after Phase 3 commit).
+		try {
+			const pendingApprovedRows = db
+				.prepare(
+					`SELECT id, session_id, subscription_name, event_json, chain_root_id
+					 FROM cue_event_queue
+					 WHERE id LIKE 'esc-q-%'`
+				)
+				.all() as Array<{
+				id: string;
+				session_id: string;
+				subscription_name: string;
+				event_json: string;
+				chain_root_id: string | null;
+			}>;
+			for (const qRow of pendingApprovedRows) {
+				let parsedEvent: CueEvent | null = null;
+				try {
+					parsedEvent = JSON.parse(qRow.event_json) as CueEvent;
+				} catch {
+					parsedEvent = null;
+				}
+				const payload =
+					parsedEvent && parsedEvent.payload && typeof parsedEvent.payload === 'object'
+						? (parsedEvent.payload as Record<string, unknown>)
+						: null;
+				if (!payload || payload.escalationApproved !== true) continue;
+				const escalationId =
+					typeof payload.approvedEscalationId === 'string'
+						? payload.approvedEscalationId
+						: qRow.id.slice('esc-q-'.length);
+				if (this.appliedRecoveredEscalationIds.has(escalationId)) continue;
+				const policyId = typeof payload.policyId === 'string' ? payload.policyId : '';
+				const policyReceiptId =
+					typeof payload.policyReceiptId === 'string' ? payload.policyReceiptId : '';
+				const guardKind =
+					typeof payload.approvedGuardKind === 'string'
+						? (payload.approvedGuardKind as CueEscalationGuardKind)
+						: undefined;
+				const overrideValue = payload.policyOverrideValue;
+				this.applyRecoveredOverride({
+					sessionId: qRow.session_id,
+					queueRowId: qRow.id,
+					escalationId,
+					policyId,
+					subscriptionName: qRow.subscription_name,
+					guardKind,
+					chainRootId: qRow.chain_root_id ?? undefined,
+					overrideValue,
+					policyReceiptId,
+				});
+			}
+		} catch {
+			/* queue table may be absent in minimal unit tests */
 		}
 
 		expired += this.expireStale(now);

@@ -195,6 +195,12 @@ export interface CueBundleImportOptions {
 	runningVersion: string;
 	/** Plan and report only; write nothing. */
 	dryRun?: boolean;
+	/**
+	 * When set, refuse the import with `BUNDLE_CHANGED` if the planned archive's
+	 * SHA-256 differs from this digest (binds apply to the reviewed plan or
+	 * policy-evaluated archive bytes).
+	 */
+	expectedBundleSha256?: string;
 	/** Overwrite conflicting agents, subscriptions, playbooks, files and the layout entry. */
 	force?: boolean;
 	/** Refuse the import when any subscription runs a shell command. Defaults to `true`. */
@@ -549,11 +555,7 @@ function readIfExists(filePath: string): Buffer | null {
 }
 
 function realpathOrResolve(p: string): string {
-	try {
-		return fs.realpathSync(p);
-	} catch {
-		return path.resolve(p);
-	}
+	return realpathThroughAncestor(path.resolve(p));
 }
 
 /** True when `a` and `b` name the same path under `isWithin`'s rules (case folded on win32). */
@@ -1356,7 +1358,7 @@ async function buildPlan(options: CueBundleImportOptions): Promise<InternalPlan>
 			entries.get(agent.settings)!.toString('utf-8')
 		) as CueBundleAgentSettings;
 		if (
-			settings.autoRun &&
+			isRecord(settings.autoRun) &&
 			'workspace' in settings.autoRun &&
 			typeof settings.autoRun.workspace === 'string' &&
 			typeof settings.autoRun.path === 'string'
@@ -1884,6 +1886,53 @@ function verifyBundleUnchanged(bundlePath: string, expectedSha256: string): void
 	}
 }
 
+function isSymlinkPath(filePath: string): boolean {
+	try {
+		return fs.lstatSync(filePath).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+/**
+ * Map `resolvedTarget` onto `realRoot` without following intermediate symlinks
+ * below the root, even when `target` uses a Windows 8.3 short-path alias (like
+ * `RUNNER~1`) or a macOS `/var` vs `/private/var` prefix. Returns `null` if no
+ * non-symlink ancestor of `resolvedTarget` matches `realRoot`.
+ */
+function anchorTargetToRealRoot(
+	resolvedRoot: string,
+	realRoot: string,
+	resolvedTarget: string
+): string | null {
+	const foldedRealRoot = foldPathCase(realRoot);
+	const foldedResolvedRoot = foldPathCase(resolvedRoot);
+	if (isPathWithin(foldPathCase(resolvedTarget), foldedRealRoot)) {
+		return resolvedTarget;
+	}
+	if (isPathWithin(foldPathCase(resolvedTarget), foldedResolvedRoot)) {
+		const rel = path.relative(resolvedRoot, resolvedTarget);
+		return path.resolve(realRoot, rel);
+	}
+	let cursor = resolvedTarget;
+	const trailingSegments: string[] = [];
+	for (let i = 0; i < 128; i++) {
+		if (
+			foldPathCase(realpathThroughAncestor(cursor)) === foldedRealRoot &&
+			(!isSymlinkPath(cursor) || !isPathWithin(foldPathCase(cursor), foldedRealRoot))
+		) {
+			return trailingSegments.length > 0
+				? path.join(realRoot, ...trailingSegments.reverse())
+				: realRoot;
+		}
+		const parent = path.dirname(cursor);
+		if (parent === cursor) break;
+		trailingSegments.push(path.basename(cursor));
+		cursor = parent;
+	}
+	return null;
+}
+
 /**
  * Re-verify containment and symlink freedom right before every write/delete/chmod
  * during apply (closes plan-to-apply symlink swap TOCTOU).
@@ -1893,12 +1942,24 @@ function verifyTargetContainmentAtApply(
 	target: string,
 	parentMustExist: boolean
 ): void {
-	const realRoot = realpathThroughAncestor(root);
+	const resolvedRoot = path.resolve(root);
+	const realRoot = realpathThroughAncestor(resolvedRoot);
 	const resolvedTarget = path.resolve(target);
-	if (
-		foldPathCase(resolvedTarget) === foldPathCase(realRoot) ||
-		!isPathWithin(foldPathCase(resolvedTarget), foldPathCase(realRoot))
-	) {
+	const realTarget = realpathThroughAncestor(resolvedTarget);
+	const foldedRealRoot = foldPathCase(realRoot);
+	const foldedRealTarget = foldPathCase(realTarget);
+	if (foldedRealTarget === foldedRealRoot || !isPathWithin(foldedRealTarget, foldedRealRoot)) {
+		throw new CueBundleImportError(
+			'PATH_ESCAPE',
+			`Target escapes its root at apply time: ${target}`,
+			{
+				root: realRoot,
+				target,
+			}
+		);
+	}
+	const anchoredTarget = anchorTargetToRealRoot(resolvedRoot, realRoot, resolvedTarget);
+	if (!anchoredTarget || foldPathCase(anchoredTarget) === foldedRealRoot) {
 		throw new CueBundleImportError(
 			'PATH_ESCAPE',
 			`Target escapes its root at apply time: ${target}`,
@@ -1909,7 +1970,7 @@ function verifyTargetContainmentAtApply(
 		);
 	}
 	try {
-		assertNoSymlinkOnPath(realRoot, resolvedTarget);
+		assertNoSymlinkOnPath(realRoot, anchoredTarget);
 	} catch (error) {
 		throw new CueBundleImportError(
 			'PATH_ESCAPE',
@@ -1918,7 +1979,7 @@ function verifyTargetContainmentAtApply(
 		);
 	}
 	try {
-		const targetStat = fs.lstatSync(resolvedTarget);
+		const targetStat = fs.lstatSync(anchoredTarget);
 		if (targetStat.isSymbolicLink()) {
 			throw new CueBundleImportError(
 				'PATH_ESCAPE',
@@ -1930,8 +1991,8 @@ function verifyTargetContainmentAtApply(
 		if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
 	}
 	if (parentMustExist) {
-		const realParent = fs.realpathSync(path.dirname(resolvedTarget));
-		if (!isPathWithin(foldPathCase(realParent), foldPathCase(realRoot))) {
+		const realParent = realpathThroughAncestor(path.dirname(anchoredTarget));
+		if (!isPathWithin(foldPathCase(realParent), foldedRealRoot)) {
 			throw new CueBundleImportError(
 				'PATH_ESCAPE',
 				`Target parent directory resolved outside root at apply time: ${target}`,
@@ -1943,10 +2004,12 @@ function verifyTargetContainmentAtApply(
 
 async function restore(write: PlannedWrite): Promise<void> {
 	if (write.before) {
+		verifyTargetContainmentAtApply(write.root, write.target, false);
 		fs.mkdirSync(path.dirname(write.target), { recursive: true });
 		verifyTargetContainmentAtApply(write.root, write.target, true);
 		await atomicWriteFile(write.target, write.before);
 	} else {
+		verifyTargetContainmentAtApply(write.root, write.target, false);
 		try {
 			const stat = fs.lstatSync(write.target);
 			if (stat.isSymbolicLink()) return;
@@ -1954,6 +2017,7 @@ async function restore(write: PlannedWrite): Promise<void> {
 			if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
 			throw error;
 		}
+		verifyTargetContainmentAtApply(write.root, write.target, true);
 		fs.rmSync(write.target, { force: true });
 	}
 }
@@ -1969,6 +2033,20 @@ export async function importCueBundle(
 	const log = options.onLog ?? (() => {});
 	const internal = await buildPlan(options);
 	const { plan } = internal;
+	if (options.expectedBundleSha256 !== undefined) {
+		const expectedSha256 = options.expectedBundleSha256.trim().toLowerCase();
+		if (!expectedSha256 || plan.bundleSha256 !== expectedSha256) {
+			throw new CueBundleImportError(
+				'BUNDLE_CHANGED',
+				'The bundle archive does not match the reviewed SHA-256 digest; re-plan before importing.',
+				{
+					bundlePath: options.bundlePath,
+					expectedSha256: options.expectedBundleSha256,
+					actualSha256: plan.bundleSha256,
+				}
+			);
+		}
+	}
 	if (options.dryRun) return { plan, applied: false };
 
 	const refuseShellCommands = options.refuseShellCommands ?? !(options.allowShellCommands === true);

@@ -59,9 +59,6 @@ const CUE_BACKUP_FULL_READ = {
 	maxCompressionRatio: CUE_BACKUP_MAX_COMPRESSION_RATIO,
 } as const;
 
-/** Strict allowlist for prompt filenames inside `.maestro/prompts/`. */
-const BACKUP_PROMPT_RELATIVE_RE = /^prompts\/[A-Za-z0-9._-]+\.md$/;
-
 export interface CueBackupOptions {
 	/** Directory storing backup zips. Defaults to `<resolveUserDataDir()>/cue-backups`. */
 	backupsDir?: string;
@@ -78,17 +75,40 @@ function assertValidWorkspaceId(workspaceId: string): void {
 	}
 }
 
+/**
+ * Validate a backup-relative file path by segment rather than a rigid filename
+ * character set. Accepts `cue.yaml` or a single regular `.md` filename directly
+ * under `prompts/` (including ordinary spaces/punctuation like
+ * `prompts/review notes.md` or `prompts/team (v2).md`), while rejecting path
+ * traversal (`..`), null bytes, control characters, nested directories, and
+ * non-`.md` files.
+ */
 function assertValidBackupRelativePath(relativePath: string): void {
 	if (relativePath === 'cue.yaml') return;
 	if (
-		!relativePath.includes('\0') &&
-		!relativePath.includes('\\') &&
-		!relativePath.includes('..') &&
-		BACKUP_PROMPT_RELATIVE_RE.test(relativePath)
+		!relativePath ||
+		relativePath.includes('\0') ||
+		relativePath.includes('\\') ||
+		/[\u0000-\u001f\u007f]/.test(relativePath)
 	) {
-		return;
+		throw new Error(`Unsupported backup relative path: ${relativePath}`);
 	}
-	throw new Error(`Unsupported backup relative path: ${relativePath}`);
+	const segments = relativePath.split('/');
+	if (segments.length !== 2 || segments[0] !== 'prompts') {
+		throw new Error(`Unsupported backup relative path: ${relativePath}`);
+	}
+	const fileName = segments[1];
+	if (
+		!fileName ||
+		fileName.trim().length === 0 ||
+		fileName === '.' ||
+		fileName === '..' ||
+		fileName.includes('..') ||
+		fileName === '.md' ||
+		!fileName.endsWith('.md')
+	) {
+		throw new Error(`Unsupported backup relative path: ${relativePath}`);
+	}
 }
 
 function workspaceZipEntryName(workspaceId: string, relativePath: string): string {
@@ -222,6 +242,7 @@ export async function createCueBackup(
 		workspaceId: string;
 		absolutePath: string;
 		relativePath: string;
+		size: number;
 	}> = [];
 
 	for (const { cwd, agents } of grouped.values()) {
@@ -229,18 +250,34 @@ export async function createCueBackup(
 		if (files.length === 0) continue;
 
 		const id = workspaceIdFor(cwd);
-		const fileEntries: CueBackupFileEntry[] = files.map((f) => ({
-			relativePath: f.relativePath,
-			size: f.size,
-		}));
+		const fileEntries: CueBackupFileEntry[] = files.map((f) => {
+			assertValidBackupRelativePath(f.relativePath);
+			if (f.size > CUE_BACKUP_MAX_ENTRY_SIZE) {
+				throw new Error(
+					`Cannot create backup: file "${f.relativePath}" (${f.size} bytes) exceeds per-entry limit of ${CUE_BACKUP_MAX_ENTRY_SIZE} bytes`
+				);
+			}
+			return {
+				relativePath: f.relativePath,
+				size: f.size,
+			};
+		});
 		workspaces.push({ id, cwd, agents, files: fileEntries });
 		for (const f of files) {
 			filesToZip.push({
 				workspaceId: id,
 				absolutePath: f.absolutePath,
 				relativePath: f.relativePath,
+				size: f.size,
 			});
 		}
+	}
+
+	const totalEntries = 1 + filesToZip.length;
+	if (totalEntries > CUE_BACKUP_MAX_ENTRIES) {
+		throw new Error(
+			`Cannot create backup: ${totalEntries} entries exceeds maximum limit of ${CUE_BACKUP_MAX_ENTRIES} entries`
+		);
 	}
 
 	const manifest: CueBackupManifest = {
@@ -249,26 +286,51 @@ export async function createCueBackup(
 		appVersion: options?.appVersion ?? 'unknown',
 		workspaces,
 	};
+	const manifestJson = JSON.stringify(manifest, null, 2);
+	const manifestBytes = Buffer.byteLength(manifestJson, 'utf-8');
+	if (manifestBytes > CUE_BACKUP_MAX_ENTRY_SIZE) {
+		throw new Error(
+			`Cannot create backup: manifest.json (${manifestBytes} bytes) exceeds per-entry limit of ${CUE_BACKUP_MAX_ENTRY_SIZE} bytes`
+		);
+	}
+	const totalOriginalSize = manifestBytes + filesToZip.reduce((sum, file) => sum + file.size, 0);
+	if (totalOriginalSize > CUE_BACKUP_MAX_ORIGINAL_SIZE) {
+		throw new Error(
+			`Cannot create backup: total uncompressed size (${totalOriginalSize} bytes) exceeds maximum limit of ${CUE_BACKUP_MAX_ORIGINAL_SIZE} bytes`
+		);
+	}
 
 	const fileName = `cue-backup-${timestampForFilename()}.zip`;
 	const filePath = path.join(resolveBackupsDir(options), fileName);
 
-	await new Promise<void>((resolve, reject) => {
-		const output = fs.createWriteStream(filePath);
-		const archive = archiver('zip', { zlib: { level: 9 } });
-		output.on('close', () => resolve());
-		output.on('error', reject);
-		archive.on('error', reject);
-		archive.pipe(output);
+	try {
+		await new Promise<void>((resolve, reject) => {
+			const output = fs.createWriteStream(filePath);
+			const archive = archiver('zip', { zlib: { level: 6 } });
+			output.on('close', () => resolve());
+			output.on('error', reject);
+			archive.on('error', reject);
+			archive.pipe(output);
 
-		archive.append(JSON.stringify(manifest, null, 2), { name: MANIFEST_NAME });
-		for (const f of filesToZip) {
-			archive.file(f.absolutePath, {
-				name: `workspaces/${f.workspaceId}/${f.relativePath}`,
-			});
+			archive.append(manifestJson, { name: MANIFEST_NAME });
+			for (const f of filesToZip) {
+				const entryName = `workspaces/${f.workspaceId}/${f.relativePath}`.replace(/\\/g, '/');
+				archive.file(f.absolutePath, { name: entryName });
+			}
+			archive.finalize().catch(reject);
+		});
+
+		// Verify the finished archive satisfies the exact same zip-bomb and size
+		// limits enforced by restore before claiming success.
+		readZipArchive(filePath, CUE_BACKUP_FULL_READ);
+	} catch (err) {
+		try {
+			fs.rmSync(filePath, { force: true });
+		} catch {
+			// Best-effort cleanup of incomplete or invalid backup archive.
 		}
-		archive.finalize().catch(reject);
-	});
+		throw err;
+	}
 
 	const stat = fs.statSync(filePath);
 	logger.info('createCueBackup success', LOG_CONTEXT, {
@@ -331,12 +393,54 @@ export function listCueBackups(options?: CueBackupOptions): CueBackupSummary[] {
 	return summaries;
 }
 
+function isSymlinkPath(filePath: string): boolean {
+	try {
+		return fs.lstatSync(filePath).isSymbolicLink();
+	} catch {
+		return false;
+	}
+}
+
+function anchorTargetToRealDir(
+	resolvedDir: string,
+	realDir: string,
+	resolvedTarget: string
+): string | null {
+	const foldedRealDir = foldPathCase(realDir);
+	const foldedResolvedDir = foldPathCase(resolvedDir);
+	if (isPathWithin(foldPathCase(resolvedTarget), foldedRealDir)) {
+		return resolvedTarget;
+	}
+	if (isPathWithin(foldPathCase(resolvedTarget), foldedResolvedDir)) {
+		const rel = path.relative(resolvedDir, resolvedTarget);
+		return path.resolve(realDir, rel);
+	}
+	let cursor = resolvedTarget;
+	const trailingSegments: string[] = [];
+	for (let i = 0; i < 128; i++) {
+		if (
+			foldPathCase(realpathThroughAncestor(cursor)) === foldedRealDir &&
+			(!isSymlinkPath(cursor) || !isPathWithin(foldPathCase(cursor), foldedRealDir))
+		) {
+			return trailingSegments.length > 0
+				? path.join(realDir, ...trailingSegments.reverse())
+				: realDir;
+		}
+		const parent = path.dirname(cursor);
+		if (parent === cursor) break;
+		trailingSegments.push(path.basename(cursor));
+		cursor = parent;
+	}
+	return null;
+}
+
 function assertBackupPath(filePath: string, options?: CueBackupOptions): string {
 	if (!filePath || filePath.includes('\0')) {
 		throw new Error('Backup path must be inside the cue-backups directory');
 	}
 	const dir = resolveBackupsDir(options);
-	const realDir = fs.realpathSync(dir);
+	const resolvedDir = path.resolve(dir);
+	const realDir = realpathThroughAncestor(resolvedDir);
 	const resolvedInput = path.resolve(filePath);
 	try {
 		if (fs.lstatSync(resolvedInput).isSymbolicLink()) {
@@ -351,11 +455,11 @@ function assertBackupPath(filePath: string, options?: CueBackupOptions): string 
 	if (foldedTarget === foldedDir || !isPathWithin(foldedTarget, foldedDir)) {
 		throw new Error('Backup path must be inside the cue-backups directory');
 	}
-	const resolvedDir = path.resolve(dir);
-	if (isPathWithin(foldPathCase(resolvedInput), foldPathCase(resolvedDir))) {
-		const relFromDir = path.relative(resolvedDir, resolvedInput);
-		assertNoSymlinkOnPath(realDir, path.resolve(realDir, relFromDir));
+	const anchoredTarget = anchorTargetToRealDir(resolvedDir, realDir, resolvedInput);
+	if (!anchoredTarget || foldPathCase(anchoredTarget) === foldedDir) {
+		throw new Error('Backup path must be inside the cue-backups directory');
 	}
+	assertNoSymlinkOnPath(realDir, anchoredTarget);
 	assertNoSymlinkOnPath(realDir, realTarget);
 	return realTarget;
 }
@@ -457,7 +561,7 @@ function liveAbsolutePath(cwd: string, relativePath: string): string {
 			? path.resolve(resolvedCwd, CUE_CONFIG_PATH)
 			: path.resolve(resolvedCwd, MAESTRO_DIR, relativePath);
 	}
-	const realCwd = fs.realpathSync(resolvedCwd);
+	const realCwd = realpathThroughAncestor(resolvedCwd);
 	const maestroDir = path.resolve(realCwd, MAESTRO_DIR);
 	const target =
 		relativePath === 'cue.yaml'
@@ -475,7 +579,7 @@ function liveAbsolutePath(cwd: string, relativePath: string): string {
 	assertNoSymlinkOnPath(realCwd, target);
 
 	if (fs.existsSync(maestroDir)) {
-		const realMaestroDir = fs.realpathSync(maestroDir);
+		const realMaestroDir = realpathThroughAncestor(maestroDir);
 		if (!isPathWithin(foldPathCase(realMaestroDir), foldPathCase(realCwd))) {
 			throw new Error(`Backup .maestro directory escapes workspace root: ${cwd}`);
 		}

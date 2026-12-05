@@ -144,6 +144,7 @@ describe('BundleImportPanel safe-by-default consent wizard', () => {
 			expect(api().import).toHaveBeenCalledWith(
 				expect.objectContaining({
 					bundlePath: '/tmp/pr-reviewer.zip',
+					expectedBundleSha256: riskyPlan.bundleSha256,
 					refuseShellCommands: false,
 					allowShellCommands: true,
 					allowMcpCommands: true,
@@ -153,5 +154,66 @@ describe('BundleImportPanel safe-by-default consent wizard', () => {
 				})
 			)
 		);
+	});
+
+	it('invalidates the previous workspace plan when switching workspaces fails re-planning', async () => {
+		render(
+			<LayerStackProvider>
+				<BundleImportPanel theme={theme} chooseOnMount />
+			</LayerStackProvider>
+		);
+
+		// Plan succeeds for Workspace A (/srv/app)
+		fireEvent.click(
+			await screen.findByRole('button', { name: 'Choose the folder for workspace app' })
+		);
+		expect(await screen.findByTestId('bundle-import-submit-btn')).not.toBeDisabled();
+
+		// Switch to Workspace B (/srv/other) where planning fails
+		vi.mocked(window.maestro.dialog.selectFolder).mockResolvedValueOnce('/srv/other');
+		api().import.mockResolvedValueOnce({
+			ok: false,
+			code: 'PERMISSION_DENIED',
+			message: 'Cannot read target workspace /srv/other',
+		});
+
+		fireEvent.click(screen.getByRole('button', { name: 'Choose the folder for workspace app' }));
+
+		expect(await screen.findByText('Cannot read target workspace /srv/other')).toBeInTheDocument();
+		// Stale Workspace A plan must be cleared so Import cannot run against Workspace B
+		expect(screen.queryByTestId('bundle-import-submit-btn')).not.toBeInTheDocument();
+	});
+
+	it('quotes archive paths with POSIX single-quote escaping when copying the CLI command', async () => {
+		const dangerousPath = "/tmp/$(whoami)/$HOME/it's-bundle.zip";
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.assign(navigator, { clipboard: { writeText } });
+		api().chooseFile.mockResolvedValue(dangerousPath);
+		api().inspect.mockResolvedValue({
+			ok: true,
+			bundlePath: dangerousPath,
+			manifest,
+			valid: true,
+			errors: [],
+			warnings: [],
+		});
+
+		render(
+			<LayerStackProvider>
+				<BundleImportPanel theme={theme} chooseOnMount />
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(
+			await screen.findByRole('button', { name: 'Choose the folder for workspace app' })
+		);
+		const copyBtn = await screen.findByTestId('bundle-copy-cli-btn');
+		fireEvent.click(copyBtn);
+
+		await waitFor(() => {
+			expect(writeText).toHaveBeenCalledWith(
+				"maestro-cli bundle import '/tmp/$(whoami)/$HOME/it'\\''s-bundle.zip'"
+			);
+		});
 	});
 });

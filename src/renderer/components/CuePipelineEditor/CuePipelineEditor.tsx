@@ -14,15 +14,19 @@
  */
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { flushSync } from 'react-dom';
 import { ReactFlowProvider, useReactFlow, useStore, type Node, type Edge } from 'reactflow';
 import type { Theme } from '../../types';
 import type {
 	AgentNodeData,
 	CommandNodeData,
 	CueGraphSession,
+	CuePipeline,
 	TriggerNodeData,
 } from '../../../shared/cue-pipeline-types';
 import type { CuePermissionMode, CuePolicyViolation } from '../../../shared/cue/policy-contracts';
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { flushAllPendingEdits } from '../../hooks/cue/pendingEditsRegistry';
 import {
 	convertToReactFlowNodes,
 	convertToReactFlowEdges,
@@ -442,6 +446,7 @@ function CuePipelineEditorInner({
 	const [pendingPolicyReview, setPendingPolicyReview] = useState<{
 		violations: CuePolicyViolation[];
 		saveAfterGrant: boolean;
+		snapshot?: string;
 	} | null>(null);
 
 	const policyEvalTargets = useMemo(() => {
@@ -454,53 +459,140 @@ function CuePipelineEditorInner({
 		return visiblePipelines;
 	}, [pipelineState.pipelines, pipelineState.selectedPipelineId, visiblePipelines]);
 
+	const policyEvalTargetsRef = useRef(policyEvalTargets);
+	policyEvalTargetsRef.current = policyEvalTargets;
+	const sessionsRef = useRef(sessions);
+	sessionsRef.current = sessions;
+	const policyCheckNonceRef = useRef(policyCheckNonce);
+	policyCheckNonceRef.current = policyCheckNonce;
+	const policyMountedRef = useRef(true);
+	const policyEvalSeqRef = useRef(0);
+	const policyEvalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+	const lastEvaluatedPolicyRef = useRef<{
+		snapshot: string;
+		violations: CuePolicyViolation[];
+		error: string | null;
+	} | null>(null);
+
+	useEffect(() => {
+		policyMountedRef.current = true;
+		return () => {
+			policyMountedRef.current = false;
+			if (policyEvalTimerRef.current !== null) {
+				clearTimeout(policyEvalTimerRef.current);
+				policyEvalTimerRef.current = null;
+			}
+		};
+	}, []);
+
+	const buildPolicySnapshot = useCallback(
+		(targets: readonly CuePipeline[], currentSessions: readonly SessionInfo[], nonce: number) => {
+			const subscriptions = targets.flatMap((pipeline) => pipelineToYamlSubscriptions(pipeline));
+			const firstSessionRoot = currentSessions.find((s) => s.projectRoot)?.projectRoot;
+			const normalized = JSON.parse(
+				JSON.stringify({ projectRoot: firstSessionRoot ?? null, nonce, subscriptions })
+			);
+			return {
+				subscriptions,
+				firstSessionRoot,
+				snapshot: canonicalJson(normalized),
+			};
+		},
+		[]
+	);
+
+	const runPolicyEvaluationNow = useCallback(
+		async (
+			targets: readonly CuePipeline[],
+			currentSessions: readonly SessionInfo[],
+			nonce: number
+		): Promise<{
+			snapshot: string;
+			violations: CuePolicyViolation[];
+			error: string | null;
+		} | null> => {
+			if (policyEvalTimerRef.current !== null) {
+				clearTimeout(policyEvalTimerRef.current);
+				policyEvalTimerRef.current = null;
+			}
+			const seq = ++policyEvalSeqRef.current;
+			const { subscriptions, firstSessionRoot, snapshot } = buildPolicySnapshot(
+				targets,
+				currentSessions,
+				nonce
+			);
+			const evaluateConfig =
+				typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
+			if (!evaluateConfig || subscriptions.length === 0) {
+				const clean = { snapshot, violations: [] as CuePolicyViolation[], error: null };
+				lastEvaluatedPolicyRef.current = clean;
+				if (policyMountedRef.current) {
+					setPolicyViolations([]);
+					setPolicyError(null);
+					setPolicyChecking(false);
+				}
+				return clean;
+			}
+			if (policyMountedRef.current) {
+				setPolicyChecking(true);
+			}
+			try {
+				const result = await evaluateConfig({
+					config: { subscriptions },
+					projectRoot: firstSessionRoot,
+					chokePoint: 'config-save',
+				});
+				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
+					return null;
+				}
+				const violations = Array.isArray(result?.violations) ? result.violations : [];
+				const evaluated = { snapshot, violations, error: null };
+				lastEvaluatedPolicyRef.current = evaluated;
+				setPolicyViolations(violations);
+				setPolicyError(null);
+				setPolicyChecking(false);
+				return evaluated;
+			} catch (err: unknown) {
+				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
+					return null;
+				}
+				const message = err instanceof Error ? err.message : 'Policy evaluation failed';
+				const failed = { snapshot, violations: [] as CuePolicyViolation[], error: message };
+				lastEvaluatedPolicyRef.current = failed;
+				setPolicyViolations([]);
+				setPolicyError(message);
+				setPolicyChecking(false);
+				return failed;
+			}
+		},
+		[buildPolicySnapshot]
+	);
+
 	useEffect(() => {
 		const evaluateConfig =
 			typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
 		if (!evaluateConfig || policyEvalTargets.length === 0) {
+			const { snapshot } = buildPolicySnapshot(policyEvalTargets, sessions, policyCheckNonce);
+			lastEvaluatedPolicyRef.current = { snapshot, violations: [], error: null };
 			setPolicyViolations([]);
 			setPolicyError(null);
 			setPolicyChecking(false);
 			return;
 		}
-		let cancelled = false;
 		setPolicyChecking(true);
 		const timer = setTimeout(() => {
-			const subscriptions = policyEvalTargets.flatMap((pipeline) =>
-				pipelineToYamlSubscriptions(pipeline)
-			);
-			if (subscriptions.length === 0) {
-				if (!cancelled) {
-					setPolicyViolations([]);
-					setPolicyError(null);
-					setPolicyChecking(false);
-				}
-				return;
-			}
-			const firstSessionRoot = sessions.find((s) => s.projectRoot)?.projectRoot;
-			void evaluateConfig({
-				config: { subscriptions },
-				projectRoot: firstSessionRoot,
-				chokePoint: 'config-save',
-			})
-				.then((result) => {
-					if (cancelled) return;
-					setPolicyViolations(Array.isArray(result?.violations) ? result.violations : []);
-					setPolicyError(null);
-				})
-				.catch((err: unknown) => {
-					if (cancelled) return;
-					setPolicyError(err instanceof Error ? err.message : 'Policy evaluation failed');
-				})
-				.finally(() => {
-					if (!cancelled) setPolicyChecking(false);
-				});
+			policyEvalTimerRef.current = null;
+			void runPolicyEvaluationNow(policyEvalTargets, sessions, policyCheckNonce);
 		}, 500);
+		policyEvalTimerRef.current = timer;
 		return () => {
-			cancelled = true;
 			clearTimeout(timer);
+			if (policyEvalTimerRef.current === timer) {
+				policyEvalTimerRef.current = null;
+			}
+			policyEvalSeqRef.current += 1;
 		};
-	}, [policyEvalTargets, sessions, policyCheckNonce]);
+	}, [policyEvalTargets, sessions, policyCheckNonce, buildPolicySnapshot, runPolicyEvaluationNow]);
 
 	// Map each policy violation to matching canvas node compositeIds (`pipelineId:nodeId`)
 	const nodePolicyViolations = useMemo(() => {
@@ -632,16 +724,50 @@ function CuePipelineEditorInner({
 		[policyViolations]
 	);
 
-	const handleSaveWithPolicyCheck = useCallback(() => {
-		if (policyError || policyViolations.some((v) => v.tier === 0)) {
+	const handleSaveWithPolicyCheck = useCallback(async () => {
+		let draftsValid = true;
+		flushSync(() => {
+			draftsValid = flushAllPendingEdits();
+		});
+		if (!draftsValid) {
+			await handleSave();
 			return;
 		}
-		if (elevatedViolations.length > 0) {
-			setPendingPolicyReview({ violations: elevatedViolations, saveAfterGrant: true });
+
+		const targets = policyEvalTargetsRef.current;
+		const currentSessions = sessionsRef.current;
+		const nonce = policyCheckNonceRef.current;
+		const { snapshot: currentSnapshot } = buildPolicySnapshot(targets, currentSessions, nonce);
+
+		const evaluated =
+			lastEvaluatedPolicyRef.current?.snapshot === currentSnapshot
+				? lastEvaluatedPolicyRef.current
+				: await runPolicyEvaluationNow(targets, currentSessions, nonce);
+
+		if (!evaluated) return;
+
+		// Ensure the draft did not change again while the policy check was in flight.
+		const { snapshot: latestSnapshot } = buildPolicySnapshot(
+			policyEvalTargetsRef.current,
+			sessionsRef.current,
+			policyCheckNonceRef.current
+		);
+		if (latestSnapshot !== currentSnapshot) return;
+
+		if (evaluated.error || evaluated.violations.some((v) => v.tier === 0)) {
 			return;
 		}
-		handleSave();
-	}, [policyError, policyViolations, elevatedViolations, handleSave]);
+		const elevated = evaluated.violations.filter((v) => v.tier >= 2);
+		if (elevated.length > 0) {
+			setPendingPolicyReview({
+				violations: elevated,
+				saveAfterGrant: true,
+				snapshot: currentSnapshot,
+			});
+			return;
+		}
+		await handleSave();
+	}, [buildPolicySnapshot, runPolicyEvaluationNow, handleSave]);
 
 	// ─── ReactFlow nodes/edges ──────────────────────────────────────────────
 
@@ -1104,7 +1230,7 @@ function CuePipelineEditorInner({
 		setTriggerDrawerOpen,
 		setAgentDrawerOpen,
 		setInteractionMode,
-		handleSave,
+		handleSave: handleSaveWithPolicyCheck,
 		zoomIn: reactFlowInstance.zoomIn,
 		zoomOut: reactFlowInstance.zoomOut,
 		fitView: reactFlowInstance.fitView,
@@ -1304,9 +1430,19 @@ function CuePipelineEditorInner({
 						}}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
+							const reviewedSnapshot = pendingPolicyReview.snapshot;
 							setPendingPolicyReview(null);
 							setPolicyCheckNonce((n) => n + 1);
-							if (shouldSave) handleSave();
+							if (shouldSave) {
+								const { snapshot: latestSnapshot } = buildPolicySnapshot(
+									policyEvalTargetsRef.current,
+									sessionsRef.current,
+									policyCheckNonceRef.current
+								);
+								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
+									void handleSave();
+								}
+							}
 						}}
 						onClose={() => setPendingPolicyReview(null)}
 					/>
@@ -1323,9 +1459,19 @@ function CuePipelineEditorInner({
 						}}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
+							const reviewedSnapshot = pendingPolicyReview.snapshot;
 							setPendingPolicyReview(null);
 							setPolicyCheckNonce((n) => n + 1);
-							if (shouldSave) handleSave();
+							if (shouldSave) {
+								const { snapshot: latestSnapshot } = buildPolicySnapshot(
+									policyEvalTargetsRef.current,
+									sessionsRef.current,
+									policyCheckNonceRef.current
+								);
+								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
+									void handleSave();
+								}
+							}
 						}}
 						onClose={() => setPendingPolicyReview(null)}
 					/>

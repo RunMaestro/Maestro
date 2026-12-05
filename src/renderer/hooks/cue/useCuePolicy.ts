@@ -34,6 +34,7 @@ import type {
 	CuePolicyGrantRequest,
 	CueSusFactorAllowRequest,
 	CueSusFactorDismissRequest,
+	CueTier1GrantRequest,
 } from '../../../main/preload/cuePolicy';
 import { isWebDesktop } from '../../utils/runtimeContext';
 
@@ -73,7 +74,7 @@ export interface UseCuePolicyReturn {
 	loadMoreAudit: (options?: Omit<CueAuditQueryOptions, 'cursor'>) => Promise<void>;
 	evaluateConfig: (input: CueEvaluateConfigInput) => Promise<CuePolicyEvaluation>;
 	setPreset: (preset: CueBoundaryPreset) => Promise<CuePresetState>;
-	grantTier1Waiver: (request: CuePolicyGrantRequest) => Promise<CueWaiverRecord>;
+	grantTier1Waiver: (request: CueTier1GrantRequest) => Promise<CueWaiverRecord>;
 	grantWaiver: (request: CuePolicyGrantRequest) => Promise<CueWaiverRecord>;
 	batchGrantWaivers: (requests: CuePolicyGrantRequest[]) => Promise<CueWaiverRecord[]>;
 	revokeWaiver: (waiverId: string, reason?: string) => Promise<CueWaiverRecord | null>;
@@ -124,11 +125,32 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 	const [nowMs, setNowMs] = useState<number>(() => Date.now());
 
 	const mountedRef = useRef(true);
+	const liveSeqRef = useRef(0);
+	const refreshSeqRef = useRef(0);
+	const liveOpenedRef = useRef<
+		Map<string, { seq: number; escalation: CuePendingEscalationSummary }>
+	>(new Map());
+	const liveResolvedRef = useRef<Map<string, { seq: number; event: CueEscalationResolvedEvent }>>(
+		new Map()
+	);
+
 	useEffect(() => {
 		mountedRef.current = true;
 		return () => {
 			mountedRef.current = false;
 		};
+	}, []);
+
+	const recordLiveOpened = useCallback((escalation: CuePendingEscalationSummary) => {
+		const seq = ++liveSeqRef.current;
+		liveOpenedRef.current.set(escalation.escalationId, { seq, escalation });
+		liveResolvedRef.current.delete(escalation.escalationId);
+	}, []);
+
+	const recordLiveResolved = useCallback((event: CueEscalationResolvedEvent) => {
+		const seq = ++liveSeqRef.current;
+		liveResolvedRef.current.set(event.escalationId, { seq, event });
+		liveOpenedRef.current.delete(event.escalationId);
 	}, []);
 
 	const webDesktop = isWebDesktop();
@@ -157,6 +179,9 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 			return;
 		}
 
+		const myRefreshSeq = ++refreshSeqRef.current;
+		const startLiveSeq = liveSeqRef.current;
+
 		try {
 			setError(null);
 			const [presetData, rulesData, waiversData, escalationsData, auditData, blocksData] =
@@ -168,20 +193,43 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 					policyApi.listAudit({ limit: auditLimit }),
 					susFactorApi ? susFactorApi.listBlocks({ allowed: false, dismissed: false }) : [],
 				]);
-			if (!mountedRef.current) return;
+			if (!mountedRef.current || myRefreshSeq !== refreshSeqRef.current) return;
+
+			// Reconcile the fetched escalations snapshot with any live opened/resolved
+			// events that arrived while this refresh was in flight so a concurrent
+			// refresh never drops a newly opened pending escalation or resurrects a
+			// resolved one.
+			let mergedEscalations = Array.isArray(escalationsData) ? [...escalationsData] : [];
+			for (const [id, entry] of liveResolvedRef.current.entries()) {
+				if (entry.seq > startLiveSeq) {
+					mergedEscalations = mergedEscalations.map((item) =>
+						item.escalationId === id ? { ...item, status: entry.event.status } : item
+					);
+				} else {
+					liveResolvedRef.current.delete(id);
+				}
+			}
+			for (const [id, entry] of liveOpenedRef.current.entries()) {
+				if (entry.seq > startLiveSeq) {
+					mergedEscalations = upsertEscalation(mergedEscalations, entry.escalation);
+				} else {
+					liveOpenedRef.current.delete(id);
+				}
+			}
+
 			setPresetState(presetData);
 			setRules(Array.isArray(rulesData) ? rulesData : []);
 			setWaivers(Array.isArray(waiversData) ? waiversData : []);
-			setEscalations(Array.isArray(escalationsData) ? escalationsData : []);
+			setEscalations(mergedEscalations);
 			setAuditEvents(Array.isArray(auditData?.events) ? auditData.events : []);
 			setAuditNextCursor(auditData?.nextCursor ?? null);
 			setSusFactorBlocks(Array.isArray(blocksData) ? blocksData : []);
 			setNowMs(Date.now());
 		} catch (err) {
-			if (!mountedRef.current) return;
+			if (!mountedRef.current || myRefreshSeq !== refreshSeqRef.current) return;
 			setError(err instanceof Error ? err.message : 'Failed to load Cue safety policy state');
 		} finally {
-			if (mountedRef.current) {
+			if (mountedRef.current && myRefreshSeq === refreshSeqRef.current) {
 				setLoading(false);
 			}
 		}
@@ -200,6 +248,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 
 		const unsubOpened = policyApi?.onEscalationOpened?.((escalation) => {
 			if (!mountedRef.current) return;
+			recordLiveOpened(escalation);
 			setEscalations((prev) => upsertEscalation(prev, escalation));
 			setResolvedEscalations((prev) => {
 				if (!(escalation.escalationId in prev)) return prev;
@@ -212,6 +261,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 
 		const unsubResolved = policyApi?.onEscalationResolved?.((event) => {
 			if (!mountedRef.current) return;
+			recordLiveResolved(event);
 			setEscalations((prev) =>
 				prev.map((item) =>
 					item.escalationId === event.escalationId ? { ...item, status: event.status } : item
@@ -227,6 +277,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 		const unsubActivity = cueApi?.onActivityUpdate?.((payload) => {
 			if (!mountedRef.current || !payload) return;
 			if (payload.type === 'policyEscalation') {
+				recordLiveOpened(payload.escalation);
 				setEscalations((prev) => upsertEscalation(prev, payload.escalation));
 				setNowMs(Date.now());
 			} else if (payload.type === 'policyBlocked') {
@@ -239,7 +290,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 			unsubResolved?.();
 			unsubActivity?.();
 		};
-	}, [enabled, refresh]);
+	}, [enabled, refresh, recordLiveOpened, recordLiveResolved]);
 
 	// 1-second TTL countdown ticker only while timed waivers or pending escalations exist
 	const hasActiveTimedItems = useMemo(() => {
@@ -291,7 +342,7 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 	);
 
 	const grantTier1Waiver = useCallback(
-		async (request: CuePolicyGrantRequest) => {
+		async (request: CueTier1GrantRequest) => {
 			const waiver = await window.maestro.cuePolicy.grantTier1Waiver(request);
 			await refresh();
 			return waiver;
@@ -339,38 +390,42 @@ export function useCuePolicy(options: UseCuePolicyOptions = {}): UseCuePolicyRet
 		async (input: CuePolicyApproveEscalationInput) => {
 			const result = await window.maestro.cuePolicy.approveEscalation(input);
 			if (mountedRef.current) {
+				const resolvedEvent: CueEscalationResolvedEvent = {
+					escalationId: input.escalationId,
+					status: 'approved',
+					policyReceiptId: result.policyReceiptId,
+				};
+				recordLiveResolved(resolvedEvent);
 				setResolvedEscalations((prev) => ({
 					...prev,
-					[input.escalationId]: {
-						escalationId: input.escalationId,
-						status: 'approved',
-						policyReceiptId: result.policyReceiptId,
-					},
+					[input.escalationId]: resolvedEvent,
 				}));
 			}
 			await refresh();
 			return result;
 		},
-		[refresh]
+		[refresh, recordLiveResolved]
 	);
 
 	const abortEscalation = useCallback(
 		async (input: CuePolicyAbortEscalationInput) => {
 			const result = await window.maestro.cuePolicy.abortEscalation(input);
 			if (mountedRef.current) {
+				const resolvedEvent: CueEscalationResolvedEvent = {
+					escalationId: input.escalationId,
+					status: 'aborted',
+					policyReceiptId: result.policyReceiptId,
+				};
+				recordLiveResolved(resolvedEvent);
 				setResolvedEscalations((prev) => ({
 					...prev,
-					[input.escalationId]: {
-						escalationId: input.escalationId,
-						status: 'aborted',
-						policyReceiptId: result.policyReceiptId,
-					},
+					[input.escalationId]: resolvedEvent,
 				}));
 			}
 			await refresh();
 			return result;
 		},
-		[refresh]
+		[refresh, recordLiveResolved]
 	);
 
 	const allowSusFactorBlock = useCallback(

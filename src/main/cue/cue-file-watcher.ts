@@ -253,6 +253,17 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 	};
 
 	const handleEvent = (changeType: 'change' | 'add' | 'unlink') => (filePath: string) => {
+		// Self-edit loop guard (F-05): check immediately when the watcher observes
+		// the change (before entering the debounce queue), because a fast Cue run +
+		// cooldown (default 2s) can expire before the 5s debounce fires.
+		if (!config.allowSelfRetrigger && config.isSelfEditSuppressed?.()) {
+			config.onLog?.(
+				'cue',
+				`[CUE] Suppressed self-retriggering file event (${changeType}: ${filePath}) during active run/cooldown (trigger: ${triggerName})`
+			);
+			return;
+		}
+
 		const existingTimer = debounceTimers.get(filePath);
 		if (existingTimer) {
 			clearTimeout(existingTimer);

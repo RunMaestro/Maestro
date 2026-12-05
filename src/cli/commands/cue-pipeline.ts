@@ -324,13 +324,23 @@ export async function cuePipelineRename(
 		reportError(error instanceof Error ? error.message : String(error), options);
 	}
 
+	const succeeded = result.renamed && !result.partialFailure;
 	if (options.json) {
-		console.log(JSON.stringify({ ok: result.renamed, via, oldName, newName, ...result }, null, 2));
-		if (!result.renamed) process.exit(1);
+		console.log(JSON.stringify({ ok: succeeded, via, oldName, newName, ...result }, null, 2));
+		if (!succeeded) process.exit(1);
 		return;
 	}
 	if (!result.renamed) {
 		reportError(result.reason || `Could not rename pipeline "${oldName}"`, options);
+	}
+	if (result.partialFailure) {
+		console.error(
+			`Error: Partially renamed pipeline "${oldName}" to "${newName}" (${result.subscriptionsUpdated} subscription(s) across ${result.filesWritten.length} file(s)), but one or more project roots failed.`
+		);
+		for (const warning of result.warnings) {
+			console.error(`Warning: ${warning}`);
+		}
+		process.exit(1);
 	}
 	console.log(
 		`Renamed pipeline "${oldName}" to "${newName}" (${result.subscriptionsUpdated} subscription(s) across ${result.filesWritten.length} file(s)).`

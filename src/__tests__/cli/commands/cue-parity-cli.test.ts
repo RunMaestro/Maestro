@@ -220,6 +220,23 @@ describe('maestro-cli cue settings get|set', () => {
 		await expectExitCode(() => cueSettingsSet({ dataDir, json: true }), ExitCode.InvalidUsage);
 		expect(stdoutJson<{ code: string }>().code).toBe('INVALID_USAGE');
 	});
+
+	it('preserves sibling settings across concurrent offline cueSettingsSet invocations', async () => {
+		await seedTwoProjectSessions();
+		writeProjectCueYaml(
+			projectA,
+			`settings:\n  max_concurrent: 1\n  queue_size: 512\nsubscriptions: []\n`
+		);
+
+		await Promise.all([
+			cueSettingsSet({ dataDir, maxConcurrent: '2', json: true }),
+			cueSettingsSet({ dataDir, queueSize: '256', json: true }),
+		]);
+
+		const yamlText = fs.readFileSync(path.join(projectA, '.maestro', 'cue.yaml'), 'utf-8');
+		expect(yamlText).toContain('max_concurrent: 2');
+		expect(yamlText).toContain('queue_size: 256');
+	});
 });
 
 describe('maestro-cli cue engine enable|disable', () => {
@@ -543,6 +560,42 @@ describe('maestro-cli cue pipeline rename', () => {
 			ExitCode.GeneralError
 		);
 		expect(stdoutJson<{ ok: boolean }>().ok).toBe(false);
+	});
+
+	it('exits nonzero with ok: false on partial rename failure while retaining written files and warnings', async () => {
+		await seedTwoProjectSessions();
+		writeProjectCueYaml(
+			projectA,
+			`subscriptions:\n  - name: Split\n    pipeline_name: Split\n    event: app.startup\n    prompt: run A\n`
+		);
+		// Corrupt projectB YAML so projectA succeeds while projectB fails.
+		writeProjectCueYaml(projectB, 'subscriptions: [broken\n  bad: : yaml');
+
+		await expectExitCode(
+			() => cuePipelineRename('Split', 'Unified', { dataDir, json: true }),
+			ExitCode.GeneralError
+		);
+		const jsonRes = stdoutJson<{
+			ok: boolean;
+			renamed: boolean;
+			partialFailure: boolean;
+			filesWritten: string[];
+			warnings: string[];
+		}>();
+		expect(jsonRes.ok).toBe(false);
+		expect(jsonRes.renamed).toBe(true);
+		expect(jsonRes.partialFailure).toBe(true);
+		expect(jsonRes.filesWritten).toHaveLength(1);
+		expect(jsonRes.warnings.some((w) => w.includes('could not parse'))).toBe(true);
+
+		// Also verify human-readable mode exits nonzero on partial failure.
+		clearOutput();
+		await expectExitCode(
+			() => cuePipelineRename('Unified', 'Final', { dataDir }),
+			ExitCode.GeneralError
+		);
+		expect(stderrText()).toContain('Partially renamed pipeline');
+		expect(stderrText()).toContain('Warning:');
 	});
 });
 

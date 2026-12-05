@@ -167,6 +167,7 @@ export function createCueApi() {
 			newName: string
 		): Promise<{
 			renamed: boolean;
+			partialFailure?: boolean;
 			subscriptionsUpdated: number;
 			filesWritten: string[];
 			reason?: string;

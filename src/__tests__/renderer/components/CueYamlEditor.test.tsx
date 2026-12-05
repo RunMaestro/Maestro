@@ -13,6 +13,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { CueYamlEditor } from '../../../renderer/components/CueYamlEditor';
+import { applyYamlSafeFix } from '../../../renderer/components/CueYamlEditor/YamlPolicyPanel';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../renderer/types';
 
 import { mockTheme } from '../../helpers/mockTheme';
@@ -927,6 +929,167 @@ describe('CueYamlEditor', () => {
 			await waitFor(() => {
 				expect(screen.queryByTestId('yaml-policy-panel')).not.toBeInTheDocument();
 			});
+		});
+
+		it('evaluates the exact current draft on Save during the 500ms debounce and ignores stale async completions', async () => {
+			let resolveFirstEval: ((res: unknown) => void) | null = null;
+			const mockEvaluateConfig = vi.fn().mockImplementation((input: { yamlText?: string }) => {
+				const text = input.yamlText ?? '';
+				if (text.includes('stale-draft')) {
+					return new Promise((resolve) => {
+						resolveFirstEval = resolve;
+					});
+				}
+				if (text.includes('permission_mode: full')) {
+					return Promise.resolve({
+						ok: false,
+						outcome: 'escalate',
+						chokePoint: 'config-save',
+						preset: 'balanced',
+						managedPolicyRevision: null,
+						appliedWaivers: [],
+						evaluatedAt: Date.now(),
+						violations: [
+							{
+								policyId: 'cue.risk.shell-untrusted-payload',
+								tier: 2,
+								outcome: 'escalate',
+								code: 'CUE_POLICY_BLOCKED',
+								message: 'High-risk draft requires consent.',
+								overridable: true,
+								allowedScopes: ['once'],
+								maxDurationMs: null,
+								requireConfirmPhrase: false,
+								requireReason: false,
+								enterpriseLocked: false,
+								blastRadius: {
+									summary: 'High-risk change',
+									affectedAgents: ['Agent'],
+									affectedSubscriptions: ['risky'],
+								},
+								remediation: { summary: 'Review before saving.' },
+							},
+						],
+					});
+				}
+				return Promise.resolve({
+					ok: true,
+					outcome: 'allow',
+					chokePoint: 'config-save',
+					preset: 'balanced',
+					managedPolicyRevision: null,
+					appliedWaivers: [],
+					evaluatedAt: Date.now(),
+					violations: [],
+				});
+			});
+
+			(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+				evaluateConfig: mockEvaluateConfig,
+			};
+
+			mockReadYaml.mockResolvedValue('subscriptions:\n  - name: clean\n    event: time.heartbeat');
+			render(<CueYamlEditor {...defaultProps} />);
+			await waitFor(() => {
+				expect(screen.getByTestId('yaml-editor')).toBeInTheDocument();
+			});
+
+			// Trigger an edit whose evaluation is still pending, then immediately edit to a risky draft and click Save within the 500ms debounce
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: { value: 'subscriptions:\n  - name: stale-draft\n    event: time.heartbeat' },
+			});
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: {
+					value:
+						'subscriptions:\n  - name: risky\n    event: github.issue\n    permission_mode: full',
+				},
+			});
+
+			// Click Save immediately (before the 500ms debounce has fired)
+			fireEvent.click(screen.getByText('Save'));
+
+			// Must evaluate the new draft and open the consent modal rather than writing unreviewed YAML
+			expect(await screen.findByTestId('cue-policy-risk-modal')).toBeInTheDocument();
+			expect(mockWriteYaml).not.toHaveBeenCalled();
+
+			// Late completion for the superseded stale-draft must not overwrite current violations
+			if (resolveFirstEval) {
+				act(() => {
+					resolveFirstEval!({
+						ok: true,
+						outcome: 'allow',
+						chokePoint: 'config-save',
+						preset: 'balanced',
+						managedPolicyRevision: null,
+						appliedWaivers: [],
+						evaluatedAt: Date.now(),
+						violations: [],
+					});
+				});
+			}
+			expect(screen.getByTestId('yaml-policy-panel')).toBeInTheDocument();
+		});
+
+		it('applyYamlSafeFix updates list-header permission_mode and restricts fallback scans to the flagged subscription block', () => {
+			const headerYaml = [
+				'subscriptions:',
+				'  - name: safe-sub',
+				'    event: time.heartbeat',
+				'    permission_mode: readonly',
+				'  - permission_mode: full',
+				'    name: risky-sub',
+				'    event: github.issue',
+			].join('\n');
+
+			const baseViolation: CuePolicyViolation = {
+				policyId: 'cue.critical.unattended-full-access',
+				tier: 3,
+				outcome: 'escalate',
+				code: 'CUE_POLICY_BLOCKED',
+				message: 'Full access on external trigger.',
+				overridable: true,
+				allowedScopes: ['once'],
+				maxDurationMs: null,
+				requireConfirmPhrase: true,
+				requireReason: true,
+				enterpriseLocked: false,
+				line: 5,
+				safeFix: {
+					label: 'Use standard permission mode',
+					patch: { permission_mode: 'standard' },
+				},
+				blastRadius: {
+					summary: 'Full access on risky-sub',
+					affectedAgents: ['Agent'],
+					affectedSubscriptions: ['risky-sub'],
+				},
+				remediation: { summary: 'Switch to standard.' },
+			};
+
+			// Case 1: line points at `- permission_mode: full` list-item header
+			const fixedHeader = applyYamlSafeFix(headerYaml, baseViolation);
+			expect(fixedHeader).toContain('    permission_mode: readonly');
+			expect(fixedHeader).toContain('  - permission_mode: standard');
+
+			// Case 2: line is omitted -> fallback scans ONLY inside risky-sub's block, preserving safe-sub's readonly
+			const fixedWithoutLine = applyYamlSafeFix(headerYaml, {
+				...baseViolation,
+				line: undefined,
+			});
+			expect(fixedWithoutLine).toContain('    permission_mode: readonly');
+			expect(fixedWithoutLine).toContain('  - permission_mode: standard');
+
+			// Case 3: flagged subscription has no permission_mode line -> must NOT mutate safe-sub
+			const noPermOnFlagged = [
+				'subscriptions:',
+				'  - name: safe-sub',
+				'    permission_mode: readonly',
+				'  - name: risky-sub',
+				'    event: github.issue',
+			].join('\n');
+			expect(applyYamlSafeFix(noPermOnFlagged, { ...baseViolation, line: undefined })).toBe(
+				noPermOnFlagged
+			);
 		});
 	});
 

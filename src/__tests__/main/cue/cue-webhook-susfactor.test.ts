@@ -77,34 +77,25 @@ function prBody(overrides: Record<string, unknown> = {}) {
 }
 
 describe('extractWebhookScorableText', () => {
-	it('reads issue, pull request, review.body, head branch, labels, comment, and commit text', () => {
-		const text = extractWebhookScorableText({
-			body: {
-				issue: { title: 'Issue title', body: 'Issue body', labels: [{ name: 'triage' }] },
-				pull_request: {
-					title: 'PR title',
-					body: 'PR body',
-					head: { ref: 'feat/pr-branch' },
-					labels: [{ name: 'urgent' }],
-				},
-				review: { body: 'Review body text' },
-				comment: { body: 'Comment body' },
-				commits: [{ message: 'first commit' }, { message: 'second commit' }, { id: 'x' }],
+	it('scores the exact rendered JSON body in original field order (including GitHub and extra fields)', () => {
+		const body = {
+			issue: { title: 'Issue title', body: 'Issue body', labels: [{ name: 'triage' }] },
+			pull_request: {
+				title: 'PR title',
+				body: 'PR body',
+				head: { ref: 'feat/pr-branch' },
+				labels: [{ name: 'urgent' }],
 			},
-		});
-		expect(text.split('\n\n')).toEqual([
-			'Issue title',
-			'triage',
-			'Issue body',
-			'PR title',
-			'feat/pr-branch',
-			'urgent',
-			'PR body',
-			'Review body text',
-			'Comment body',
-			'first commit',
-			'second commit',
-		]);
+			review: { body: 'Review body text' },
+			comment: { body: 'Comment body' },
+			commits: [{ message: 'first commit' }, { message: 'second commit' }, { id: 'x' }],
+			extra_note: 'attacker controlled top-level field',
+		};
+		const text = extractWebhookScorableText({ body });
+		expect(text).toBe(JSON.stringify(body, null, 2));
+		expect(text).toContain('Issue title');
+		expect(text).toContain('feat/pr-branch');
+		expect(text).toContain('attacker controlled top-level field');
 	});
 
 	it('stringifies non-GitHub JSON webhook payloads so they cannot bypass scanning (F-04)', () => {
@@ -123,12 +114,11 @@ describe('extractWebhookScorableText', () => {
 		expect(extractWebhookScorableText({ body: null, raw_body: '   ' })).toBe('');
 	});
 
-	it('skips blank and non-string fields', () => {
-		expect(
-			extractWebhookScorableText({
-				body: { issue: { title: '   ', body: 7 }, comment: { body: 'real' } },
-			})
-		).toBe('real');
+	it('returns empty string for empty object or array bodies while keeping non-empty rendered JSON', () => {
+		expect(extractWebhookScorableText({ body: {} })).toBe('');
+		expect(extractWebhookScorableText({ body: [] })).toBe('');
+		const body = { issue: { title: '   ', body: 7 }, comment: { body: 'real' } };
+		expect(extractWebhookScorableText({ body })).toBe(JSON.stringify(body, null, 2));
 	});
 });
 
@@ -194,13 +184,12 @@ describe('guardWebhookEvent', () => {
 		expect(notifier).toHaveBeenCalledWith(expect.objectContaining({ itemRef: 'octo/repo#42' }));
 	});
 
-	it('only ever sends the GitHub fields to 0DIN', async () => {
+	it('scores every field rendered into CUE_WEBHOOK_BODY including extra top-level keys on GitHub-shaped payloads', async () => {
 		const scored = mockApi(() => 0.01);
 		await guardWebhookEvent(
-			params({ ...prBody(), message: 'SECRET-GENERIC-MESSAGE', sender: { login: 'mallory' } })
+			params({ ...prBody(), text: 'EXTRA-INJECTION-PAYLOAD', sender: { login: 'mallory' } })
 		);
-		expect(scored.join('')).not.toContain('SECRET-GENERIC-MESSAGE');
-		expect(scored.join('')).not.toContain('mallory');
+		expect(scored.join('')).toContain('EXTRA-INJECTION-PAYLOAD');
 		expect(scored.join('')).toContain('Add feature');
 	});
 

@@ -43,7 +43,11 @@ import {
 } from './cue-types';
 import { getCueRunLiveOutput } from './cue-executor';
 import { withCueYamlLock } from './config/cue-yaml-lock';
-import { scanTaskFilesNow, buildTaskPendingPayload } from './cue-task-scanner';
+import {
+	scanTaskFilesNow,
+	scanTaskFilesNowDetailed,
+	buildTaskPendingPayload,
+} from './cue-task-scanner';
 import { createCueActivityLog } from './cue-activity-log';
 import {
 	createCueFailureStreakTracker,
@@ -60,7 +64,15 @@ import { createCueHeartbeat } from './cue-heartbeat';
 import type { CueHeartbeat } from './cue-heartbeat';
 import { createCueFanInTracker, parseFanInKey } from './cue-fan-in-tracker';
 import type { CueFanInTracker } from './cue-fan-in-tracker';
-import { CueRuntimeGuards } from './policy/cue-runtime-guards';
+import {
+	CueRuntimeGuards,
+	extractRunBudgetContribution,
+	type CueBudgetUsageLike,
+} from './policy/cue-runtime-guards';
+import {
+	getDesktopCuePolicyService,
+	setCueSusFactorDispatchHandler,
+} from './policy/cue-policy-runtime';
 import {
 	buildRuntimeEscalationViolation,
 	type CueEscalationApprovedQueueInfo,
@@ -99,7 +111,13 @@ import {
 	type RestoredQueueEntry,
 	type DurableRestoreState,
 } from './cue-queue-persistence';
-import { countCueEvents, getCueFailureStreakRecords, getRecentCueEvents } from './cue-db';
+import {
+	countCueEvents,
+	getCueFailureStreakRecords,
+	getCueRuntimeGuardHistory,
+	getRecentCueEvents,
+	type CueSusFactorBlock,
+} from './cue-db';
 import { CUE_ACTIVITY_LOG_MAX, cueEventRecordsToRunResults } from './cue-activity-entries';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import {
@@ -935,9 +953,13 @@ export class CueEngine {
 		// recoveryService.init() (which opens the DB and prunes 7-day-old rows)
 		// and before live runs start pushing to the in-memory log.
 		this.hydrateActivityLogFromDb();
+		// Reload rolling 24h spending and 1h rate windows from persisted
+		// cue_events BEFORE admitting any work so restarts never bypass limits.
+		this.hydrateRuntimeGuardsFromDb();
 
 		this.startReason = reason === 'system-boot' ? 'system-boot' : null;
 		this.enabled = true;
+		setCueSusFactorDispatchHandler((block) => this.dispatchApprovedSusFactorBlock(block));
 		this.pendingPluginRestoreIds = new Set();
 		this.deferredPluginRestoreOwners.clear();
 		this.confirmedRemovedCueOwners.clear();
@@ -1146,6 +1168,7 @@ export class CueEngine {
 
 		this.startGeneration++;
 		this.enabled = false;
+		setCueSusFactorDispatchHandler(null);
 		// Report drops still inside a coalescing window before going quiet.
 		this.overflowCoalescer.flush();
 		this.pendingPluginRestoreIds = new Set();
@@ -1257,6 +1280,78 @@ export class CueEngine {
 	}
 
 	/**
+	 * Dispatch a quarantined SusFactor block approved with `dispatch: true`.
+	 * Verifies and consumes the backing `cue.risk.susfactor-bypass` waiver receipt
+	 * when a policy service is active so a once-approval can never run twice.
+	 */
+	async dispatchApprovedSusFactorBlock(block: CueSusFactorBlock): Promise<boolean> {
+		if (!this.enabled || this.drainInProgress) return false;
+		const state = this.registry.get(block.sessionId);
+		if (!state) return false;
+		const sub = state.config.subscriptions.find(
+			(s) => s.name === block.subscriptionName && s.enabled !== false
+		);
+		if (!sub) return false;
+
+		let parsedEvent: CueEvent;
+		try {
+			const raw = JSON.parse(block.eventJson) as unknown;
+			if (!raw || typeof raw !== 'object' || typeof (raw as CueEvent).type !== 'string') {
+				return false;
+			}
+			parsedEvent = raw as CueEvent;
+		} catch {
+			return false;
+		}
+
+		const policyService = getDesktopCuePolicyService();
+		if (policyService) {
+			const svcWithVerify = policyService as typeof policyService & {
+				verifyAndConsumeSusFactorWaiver?: (input: {
+					sessionId: string;
+					subscriptionName: string;
+					contentHash: string;
+				}) => Promise<{ allowed: boolean; policyReceiptId?: string }>;
+			};
+			if (typeof svcWithVerify.verifyAndConsumeSusFactorWaiver === 'function') {
+				const verified = await svcWithVerify.verifyAndConsumeSusFactorWaiver({
+					sessionId: block.sessionId,
+					subscriptionName: block.subscriptionName,
+					contentHash: block.contentHash,
+				});
+				if (!verified.allowed) return false;
+			} else {
+				const decision = await policyService.evaluateAction({
+					policyId: 'cue.risk.susfactor-bypass',
+					chokePoint: 'trigger-admit',
+					sessionId: block.sessionId,
+					subscriptionName: block.subscriptionName,
+					contentHash: block.contentHash,
+					consumeOnceWaiver: true,
+				});
+				if (!decision.allowed) return false;
+			}
+		}
+
+		const approvedEvent: CueEvent = {
+			...parsedEvent,
+			payload: {
+				...(parsedEvent.payload ?? {}),
+				susfactorApproved: true,
+				susfactorContentHash: block.contentHash,
+				...(block.policyReceiptId ? { policyReceiptId: block.policyReceiptId } : {}),
+			},
+		};
+		const dispatched = this.dispatchService.dispatchSubscription(
+			block.sessionId,
+			sub,
+			approvedEvent,
+			'susfactor-override'
+		);
+		return dispatched > 0;
+	}
+
+	/**
 	 * Apply any runtime guard override (e.g. +25 chain runs, budget bump, breaker reset)
 	 * and dispatch an approved CP5 escalation row from `cue_event_queue`.
 	 * Skipped cleanly when the engine is stopped or draining (the durable queue row
@@ -1284,6 +1379,7 @@ export class CueEngine {
 			}
 		}
 
+		if (info.applyOverrideOnly) return;
 		if (!this.enabled || this.drainInProgress) return;
 
 		const restored = this.queuePersistence.restoreAll(new Set([info.queueRowId]));
@@ -1447,6 +1543,7 @@ export class CueEngine {
 		// the process exits, as stop() does.
 		this.overflowCoalescer.flush();
 		this.enabled = false;
+		setCueSusFactorDispatchHandler(null);
 		this.startReason = null;
 		if (this.lockHeartbeat) {
 			clearInterval(this.lockHeartbeat);
@@ -2196,10 +2293,24 @@ export class CueEngine {
 		if (!projectRoot) return {};
 
 		try {
-			const scanned = scanTaskFilesNow(projectRoot, watchGlob);
-			if (scanned.length === 0) return {};
-			const first = scanned[0];
-			return buildTaskPendingPayload(first.absPath, first.relPath, first.content, first.tasks);
+			const scanResult =
+				typeof scanTaskFilesNowDetailed === 'function'
+					? scanTaskFilesNowDetailed(projectRoot, watchGlob)
+					: { files: scanTaskFilesNow(projectRoot, watchGlob), truncated: false };
+			if (scanResult.truncated) {
+				this.deps.onLog(
+					'warn',
+					`[CUE] Manual task scan for "${watchGlob}" hit the per-pass file cap; matching files beyond the cap were not scanned`
+				);
+			}
+			if (scanResult.files.length === 0) {
+				return scanResult.truncated ? { scanTruncated: true } : {};
+			}
+			const first = scanResult.files[0];
+			return {
+				...buildTaskPendingPayload(first.absPath, first.relPath, first.content, first.tasks),
+				...(scanResult.truncated ? { scanTruncated: true } : {}),
+			};
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			this.deps.onLog('error', `[CUE] Manual task scan failed for "${watchGlob}": ${message}`);
@@ -2375,6 +2486,48 @@ export class CueEngine {
 			);
 		} catch (err) {
 			captureException(err, { operation: 'cue:failureStreakSeed' });
+		}
+	}
+
+	/**
+	 * Reload rolling 24h usage and 1h subscription firing history from `cue_events`
+	 * so engine stops/restarts do not reset active daily spend or hourly rate caps.
+	 */
+	private hydrateRuntimeGuardsFromDb(): void {
+		try {
+			if (typeof getCueRuntimeGuardHistory !== 'function') return;
+			const now = Date.now();
+			const history = getCueRuntimeGuardHistory(now);
+			const usageSamples: Array<{
+				costUsd: number | null;
+				totalTokens: number;
+				timestamp: number;
+			}> = [];
+			for (const row of history.usageSamples) {
+				try {
+					const parsed = JSON.parse(row.streamUsageJson) as CueBudgetUsageLike;
+					const contribution = extractRunBudgetContribution(parsed);
+					if (contribution.costUsd !== null || contribution.totalTokens > 0) {
+						usageSamples.push({
+							...contribution,
+							timestamp: row.timestamp,
+						});
+					}
+				} catch {
+					// Ignore malformed historical usage JSON rows.
+				}
+			}
+			const firingTimestamps = history.firingEvents.map((row) => ({
+				subKey: `${row.sessionId}\u0000${row.subscriptionName}`,
+				timestamp: row.timestamp,
+			}));
+			this.runtimeGuards.hydrateFromHistory({ usageSamples, firingTimestamps }, now);
+		} catch (err) {
+			this.meteredOnLog(
+				'warn',
+				`[CUE] Runtime guard history hydrate failed: ${err instanceof Error ? err.message : String(err)}`
+			);
+			captureException(err, { operation: 'cue:hydrateRuntimeGuardsFromDb' });
 		}
 	}
 

@@ -39,6 +39,13 @@ import { captureException } from '../utils/sentry';
 import { redactedErrorFields } from '../../shared/processErrors';
 import os from 'os';
 import path from 'path';
+import * as yaml from 'js-yaml';
+import { readCueConfigFile } from './config/cue-config-repository';
+import type {
+	CueConfigPolicyInput,
+	CuePolicyService,
+	CueSubscriptionPolicyInput,
+} from './policy/cue-policy-service';
 import {
 	buildMcpInjection,
 	mergeMcpInjectionArgs,
@@ -83,6 +90,66 @@ export function normalizeCuePermissionMode(raw: unknown): CuePermissionMode | un
 export type CueSpawnPermissionResolution =
 	| { ok: true; mode: CuePermissionMode; policyReceiptId?: string }
 	| { ok: false; message: string };
+
+function resolveSavedSubscriptionPolicyIdentity(
+	config: CueExecutionConfig,
+	policyService: CuePolicyService
+): {
+	subscriptionName: string;
+	pipelineName?: string;
+	subscriptionHash: string;
+	configHash?: string;
+} {
+	const hashOpts = {
+		projectRoot: config.projectRoot,
+		autoRunFolderPath: config.session.autoRunFolderPath,
+	};
+	const rawName = config.subscription.name;
+	const baseName = rawName.endsWith(':output') ? rawName.slice(0, -':output'.length) : rawName;
+
+	if (config.projectRoot) {
+		try {
+			const file = readCueConfigFile(config.projectRoot);
+			if (file) {
+				const loaded = yaml.load(file.raw);
+				if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
+					const doc = loaded as Record<string, unknown>;
+					const subs = Array.isArray(doc.subscriptions)
+						? (doc.subscriptions.filter(
+								(s) => s && typeof s === 'object' && !Array.isArray(s)
+							) as CueSubscriptionPolicyInput[])
+						: [];
+					const parsedConfig: CueConfigPolicyInput = {
+						settings:
+							doc.settings && typeof doc.settings === 'object' && !Array.isArray(doc.settings)
+								? (doc.settings as CueConfigPolicyInput['settings'])
+								: {},
+						subscriptions: subs,
+					};
+					const savedSub =
+						subs.find((s) => s.name === rawName) ??
+						(baseName !== rawName ? subs.find((s) => s.name === baseName) : undefined);
+					if (savedSub && savedSub.name) {
+						return {
+							subscriptionName: savedSub.name,
+							pipelineName: savedSub.pipeline_name ?? config.subscription.pipeline_name,
+							subscriptionHash: policyService.computeSubscriptionHash(savedSub, hashOpts),
+							configHash: policyService.computeConfigHash(parsedConfig, hashOpts),
+						};
+					}
+				}
+			}
+		} catch {
+			// Fall back to the in-memory subscription when cue.yaml cannot be read or parsed.
+		}
+	}
+
+	return {
+		subscriptionName: rawName,
+		pipelineName: config.subscription.pipeline_name,
+		subscriptionHash: policyService.computeSubscriptionHash(config.subscription, hashOpts),
+	};
+}
 
 /**
  * Resolve the effective `permission_mode` for a Cue prompt spawn (F-04).
@@ -147,24 +214,24 @@ export async function resolveCueSpawnPermissionMode(
 		};
 	}
 
-	const subscriptionHash = policyService.computeSubscriptionHash(config.subscription, {
-		projectRoot: config.projectRoot,
-	});
+	const { subscriptionName, pipelineName, subscriptionHash, configHash } =
+		resolveSavedSubscriptionPolicyIdentity(config, policyService);
 	const decision = await policyService.evaluateAction({
 		policyId: 'cue.critical.unattended-full-access',
 		chokePoint: 'execute',
 		projectRoot: config.projectRoot,
 		sessionId: config.session.id,
-		subscriptionName: config.subscription.name,
-		pipelineName: config.subscription.pipeline_name,
+		subscriptionName,
+		pipelineName,
 		subscriptionHash,
+		...(configHash ? { configHash } : {}),
 		currentValue: 'full',
 		consumeOnceWaiver: true,
 		runId: config.runId,
 		blastRadius: {
-			summary: `Unattended external trigger "${eventType}" running with permission_mode=full on "${config.subscription.name}"`,
+			summary: `Unattended external trigger "${eventType}" running with permission_mode=full on "${subscriptionName}"`,
 			affectedAgents: [config.session.name || config.session.id],
-			affectedSubscriptions: [config.subscription.name],
+			affectedSubscriptions: [subscriptionName],
 			triggerSource: eventType,
 			permissionMode: 'full',
 		},
@@ -174,7 +241,7 @@ export async function resolveCueSpawnPermissionMode(
 		const primaryViolation = decision.evaluation.violations[0];
 		const reason =
 			primaryViolation?.message ??
-			`External trigger "${eventType}" on "${config.subscription.name}" requires an active Tier 3 cue.critical.unattended-full-access waiver for permission_mode: 'full'.`;
+			`External trigger "${eventType}" on "${subscriptionName}" requires an active Tier 3 cue.critical.unattended-full-access waiver for permission_mode: 'full'.`;
 
 		// Route runtime unattended-full-access block to CP5 escalation gate (parks on Desktop,
 		// fails closed + notifies webhook on standalone headless) without ever spawning unguarded.
@@ -185,10 +252,11 @@ export async function resolveCueSpawnPermissionMode(
 				: buildRuntimeEscalationViolation({
 						policyId: 'cue.critical.unattended-full-access',
 						message: reason,
-						subscriptionName: config.subscription.name,
+						subscriptionName,
 						sessionName: config.session.name,
 						triggerSource: eventType,
 						subscriptionHash,
+						...(configHash ? { configHash } : {}),
 					});
 			await gate
 				.parkOrBlock({
@@ -198,8 +266,8 @@ export async function resolveCueSpawnPermissionMode(
 					sessionId: config.session.id,
 					sessionName: config.session.name,
 					toolType: config.session.toolType,
-					subscriptionName: config.subscription.name,
-					pipelineName: config.subscription.pipeline_name,
+					subscriptionName,
+					pipelineName,
 					projectRoot: config.projectRoot,
 					event: config.event,
 					dispatchContext: {
@@ -215,6 +283,7 @@ export async function resolveCueSpawnPermissionMode(
 					},
 					violation,
 					subscriptionHash,
+					...(configHash ? { configHash } : {}),
 					guardKind: 'unattended_full_access',
 				})
 				.catch(() => {

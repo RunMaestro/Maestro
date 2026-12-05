@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, afterEach } from 'vitest';
 import {
 	DEFAULT_MANAGED_STRICT_CEILING,
 	clampPermissionModeToCeiling,
@@ -6,11 +6,14 @@ import {
 	composeCuePolicyCeiling,
 	defaultManagedStrictCeiling,
 	effectiveSusFactorFailMode,
+	getInstalledCueEnterprisePolicyProvider,
 	isManagedOnlineReady,
 	mergeCuePolicyCeilings,
 	parseCuePolicyCeiling,
 	parseOptionalCueCeilingFromProjection,
+	readInstalledCueEnterpriseCeiling,
 	resolveEffectiveCueCeiling,
+	setInstalledCueEnterprisePolicyProvider,
 	type ManagedPolicyStatusLike,
 } from '../../../main/enterprise/cue-policy';
 import {
@@ -294,6 +297,19 @@ describe('Monotone ceiling composition (INV-CUE-POL-03)', () => {
 		expect(contradictory.overridable).toBe(false);
 		expect(contradictory.allowedScopes).toEqual([]);
 		expect(contradictory.enterpriseLocked).toBe(true);
+		expect(contradictory.boundsUnsatisfiable).toBe(true);
+		expect(contradictory.bounds?.minAllowed).toBe(50);
+		expect(contradictory.bounds?.maxAllowed).toBe(16);
+
+		// Contradictory minValue: 8 > maxValue: 4 MUST NOT collapse to [4, 4] and admit 4.
+		const contradictoryPair = composeCuePolicyCeiling(
+			maxConcurrent,
+			makeCeiling({ rules: { 'cue.guard.max-concurrent': { minValue: 8, maxValue: 4 } } })
+		);
+		expect(contradictoryPair.overridable).toBe(false);
+		expect(contradictoryPair.boundsUnsatisfiable).toBe(true);
+		expect(contradictoryPair.bounds?.minAllowed).toBe(8);
+		expect(contradictoryPair.bounds?.maxAllowed).toBe(4);
 	});
 
 	it('caps per-scope TTL on Tier 3 unattended-full-access and disables duration when maxWaiverDurationMs is 0', () => {
@@ -374,5 +390,28 @@ describe('Monotone ceiling composition (INV-CUE-POL-03)', () => {
 
 		expect(effectiveSusFactorFailMode('open', merged)).toBe('closed');
 		expect(effectiveSusFactorFailMode('escalate', base)).toBe('escalate');
+	});
+});
+
+describe('Installed managed Cue enterprise policy provider', () => {
+	afterEach(() => {
+		setInstalledCueEnterprisePolicyProvider(null);
+	});
+
+	it('returns unmanaged by default and resolves the installed provider when registered', () => {
+		expect(getInstalledCueEnterprisePolicyProvider()).toBeNull();
+		expect(readInstalledCueEnterpriseCeiling().managed).toBe(false);
+		expect(readInstalledCueEnterpriseCeiling().ceiling).toBeNull();
+
+		const installed = makeCeiling({ policyRevision: 14, maxPreset: 'strict' });
+		setInstalledCueEnterprisePolicyProvider({
+			getStatus: () => makeStatus({ appliedRevision: 14 }),
+			getInstalledCeiling: () => installed,
+		});
+
+		const resolved = readInstalledCueEnterpriseCeiling();
+		expect(resolved.managed).toBe(true);
+		expect(resolved.policyRevision).toBe(14);
+		expect(resolved.ceiling?.maxPreset).toBe('strict');
 	});
 });

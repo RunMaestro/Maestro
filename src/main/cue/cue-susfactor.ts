@@ -133,6 +133,66 @@ export function setSusFactorScanRequirementProvider(
 	scanRequirementProvider = fn;
 }
 
+export interface SusFactorWaiverCheckInput {
+	sessionId: string;
+	subscriptionName: string;
+	contentHash: string;
+}
+
+export type SusFactorWaiverVerifier = (
+	input: SusFactorWaiverCheckInput
+) =>
+	| Promise<{ allowed: boolean; policyReceiptId?: string }>
+	| { allowed: boolean; policyReceiptId?: string };
+
+let susFactorWaiverVerifier: SusFactorWaiverVerifier | null = null;
+
+/**
+ * Register a verifier for `cue.risk.susfactor-bypass` waiver receipts (used by
+ * tests or hosts that wire a custom policy service). Defaults to consulting
+ * `getDesktopCuePolicyService()` so revoked or already-consumed waivers fail closed.
+ */
+export function setSusFactorWaiverVerifier(fn: SusFactorWaiverVerifier | null): void {
+	susFactorWaiverVerifier = fn;
+}
+
+async function verifyAndConsumeSusFactorBypassWaiver(
+	input: SusFactorWaiverCheckInput
+): Promise<{ allowed: boolean; policyReceiptId?: string }> {
+	if (susFactorWaiverVerifier) {
+		return susFactorWaiverVerifier(input);
+	}
+	try {
+		const { getDesktopCuePolicyService } = await import('./policy/cue-policy-runtime');
+		const policyService = getDesktopCuePolicyService();
+		if (!policyService) {
+			return { allowed: false };
+		}
+		const svcWithVerify = policyService as typeof policyService & {
+			verifyAndConsumeSusFactorWaiver?: (
+				req: SusFactorWaiverCheckInput
+			) => Promise<{ allowed: boolean; policyReceiptId?: string }>;
+		};
+		if (typeof svcWithVerify.verifyAndConsumeSusFactorWaiver === 'function') {
+			return await svcWithVerify.verifyAndConsumeSusFactorWaiver(input);
+		}
+		const decision = await policyService.evaluateAction({
+			policyId: 'cue.risk.susfactor-bypass',
+			chokePoint: 'trigger-admit',
+			sessionId: input.sessionId,
+			subscriptionName: input.subscriptionName,
+			contentHash: input.contentHash,
+			consumeOnceWaiver: true,
+		});
+		return {
+			allowed: decision.allowed,
+			...(decision.policyReceiptId ? { policyReceiptId: decision.policyReceiptId } : {}),
+		};
+	} catch {
+		return { allowed: false };
+	}
+}
+
 /** Whether SusFactor scanning is currently mandatory (fails closed if provider throws). */
 export function currentSusFactorScanRequirement(): SusFactorScanRequirement {
 	try {
@@ -353,7 +413,10 @@ export function isSusFactorConfigured(): boolean {
 	return readApiToken() !== null;
 }
 
-async function getJwt(now: number, force: boolean): Promise<string | null> {
+async function getJwt(now: number, force: boolean, signal?: AbortSignal): Promise<string | null> {
+	if (signal?.aborted) {
+		throw signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted');
+	}
 	if (!force && cachedJwt && now - cachedJwtAt < JWT_REFRESH_AFTER_MS) {
 		return cachedJwt;
 	}
@@ -362,7 +425,7 @@ async function getJwt(now: number, force: boolean): Promise<string | null> {
 
 	const res = await fetchWithTimeout(
 		ACCESS_TOKEN_URL,
-		{ method: 'POST', headers: { Authorization: apiToken } },
+		{ method: 'POST', headers: { Authorization: apiToken }, ...(signal ? { signal } : {}) },
 		TOKEN_TIMEOUT_MS
 	);
 	if (!res.ok) {
@@ -415,13 +478,21 @@ export function hashContent(text: string): string {
 
 // ─── Scoring ─────────────────────────────────────────────────────────────────
 
-async function scoreChunk(jwt: string, chunk: string): Promise<number | null> {
+async function scoreChunk(
+	jwt: string,
+	chunk: string,
+	signal?: AbortSignal
+): Promise<number | null> {
+	if (signal?.aborted) {
+		throw signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted');
+	}
 	const res = await fetchWithTimeout(
 		SUS_URL,
 		{
 			method: 'POST',
 			headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
 			body: JSON.stringify({ prompt: chunk }),
+			...(signal ? { signal } : {}),
 		},
 		SUS_TIMEOUT_MS
 	);
@@ -443,8 +514,19 @@ class UnauthorizedError extends Error {
 	}
 }
 
-async function scoreAllChunks(jwt: string, chunks: string[]): Promise<Array<number | null>> {
-	return mapWithConcurrency(chunks, SCORE_CONCURRENCY, (chunk) => scoreChunk(jwt, chunk));
+async function scoreAllChunks(
+	jwt: string,
+	chunks: string[],
+	signal?: AbortSignal
+): Promise<Array<number | null>> {
+	return mapWithConcurrency(chunks, SCORE_CONCURRENCY, (chunk) => {
+		if (signal?.aborted) {
+			return Promise.reject(
+				signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted')
+			);
+		}
+		return scoreChunk(jwt, chunk, signal);
+	});
 }
 
 type ScoreDetailedResult =
@@ -456,7 +538,8 @@ async function scoreSusFactorDetailed(
 	threshold: number,
 	onLog: Logger,
 	context: string,
-	maxChars: number = MAX_SCORED_CHARS
+	maxChars: number = MAX_SCORED_CHARS,
+	signal?: AbortSignal
 ): Promise<ScoreDetailedResult> {
 	const limit = resolveSusFactorMaxChars(maxChars);
 	const scoredText = text.length > limit ? text.slice(0, limit) : text;
@@ -469,49 +552,77 @@ async function scoreSusFactorDetailed(
 	const startedAt = Date.now();
 
 	try {
-		let jwt = await getJwt(startedAt, false);
+		let jwt = await getJwt(startedAt, false, signal);
 		if (!jwt) {
 			return { ok: false, reason: 'missing-token', detail: 'ODIN_API_TOKEN is not set' };
 		}
 
 		let scores: Array<number | null>;
 		try {
-			scores = await scoreAllChunks(jwt, chunks);
+			scores = await scoreAllChunks(jwt, chunks, signal);
 		} catch (err) {
 			if (!(err instanceof UnauthorizedError)) throw err;
 			// JWT rejected before its nominal expiry - re-exchange once and retry.
-			jwt = await getJwt(Date.now(), true);
+			jwt = await getJwt(Date.now(), true, signal);
 			if (!jwt) {
 				return { ok: false, reason: 'missing-token', detail: 'ODIN_API_TOKEN is not set' };
 			}
-			scores = await scoreAllChunks(jwt, chunks);
+			scores = await scoreAllChunks(jwt, chunks, signal);
 		}
 
 		const usable = scores.filter((s): s is number => s !== null);
-		if (usable.length === 0) {
-			noteFailOpen('0DIN returned no usable score');
-			return { ok: false, reason: 'no-usable-score', detail: '0DIN returned no usable score' };
+		const hasMissingChunk = usable.length < chunks.length;
+		const maxScore = usable.length > 0 ? Math.max(...usable) : null;
+
+		// If any chunk already met or exceeded threshold, keep the block even if another chunk failed to score.
+		if (maxScore !== null && maxScore >= threshold) {
+			failOpenStreak = 0;
+			failingNoticeRaised = false;
+			lastFailOpenDetail = null;
+			const verdict: SusFactorVerdict = {
+				score: maxScore,
+				chunks: usable.length,
+				suspicious: true,
+				contentHash,
+			};
+			onLog(
+				'warn',
+				`[CUE] SusFactor BLOCK ${context}: score=${maxScore.toFixed(4)} threshold=${threshold} chunks=${usable.length}/${chunks.length} in ${Date.now() - startedAt}ms`
+			);
+			return { ok: true, verdict };
+		}
+
+		// Do not pass a scan when any chunk returned no usable score; let the configured failure mode decide.
+		if (usable.length === 0 || hasMissingChunk) {
+			const detail =
+				usable.length === 0
+					? '0DIN returned no usable score'
+					: `0DIN returned incomplete chunk scores (${usable.length}/${chunks.length} scored)`;
+			noteFailOpen(detail);
+			return { ok: false, reason: 'no-usable-score', detail };
 		}
 
 		failOpenStreak = 0;
 		failingNoticeRaised = false;
 		lastFailOpenDetail = null;
-		const score = Math.max(...usable);
+		const score = maxScore!;
 		const verdict: SusFactorVerdict = {
 			score,
 			chunks: chunks.length,
-			suspicious: score >= threshold,
+			suspicious: false,
 			contentHash,
 		};
 
 		onLog(
-			verdict.suspicious ? 'warn' : 'cue',
-			`[CUE] SusFactor ${verdict.suspicious ? 'BLOCK' : 'pass'} ${context}: score=${score.toFixed(4)} threshold=${threshold} chunks=${chunks.length} in ${Date.now() - startedAt}ms`
+			'cue',
+			`[CUE] SusFactor pass ${context}: score=${score.toFixed(4)} threshold=${threshold} chunks=${chunks.length} in ${Date.now() - startedAt}ms`
 		);
 		return { ok: true, verdict };
 	} catch (err) {
 		const detail = err instanceof Error ? err.message : String(err);
-		noteFailOpen(detail);
+		if (!signal?.aborted) {
+			noteFailOpen(detail);
+		}
 		return {
 			ok: false,
 			reason: 'api-error',
@@ -737,67 +848,43 @@ function nonBlankString(value: unknown): string | null {
 	return typeof value === 'string' && value.trim() !== '' ? value : null;
 }
 
-function isGitHubWebhookBody(body: Record<string, unknown>): boolean {
-	return (
-		asRecord(body.issue) !== null ||
-		asRecord(body.pull_request) !== null ||
-		asRecord(body.comment) !== null ||
-		asRecord(body.review) !== null ||
-		Array.isArray(body.commits)
-	);
+/**
+ * Render a `webhook.received` payload body using the exact same serialization
+ * that `{{CUE_WEBHOOK_BODY}}` injects into agent prompts (`cue-template-context-builder.ts`).
+ *
+ * Scoring and template rendering MUST share this representation so no extra
+ * object keys, reordered fields, or unscanned tail bytes ever reach an agent.
+ */
+export function renderWebhookBodyText(payload: Record<string, unknown>): string {
+	const body = payload.body;
+	if (body === null || body === undefined) {
+		return typeof payload.raw_body === 'string' ? payload.raw_body : '';
+	}
+	if (typeof body === 'string') {
+		return body;
+	}
+	try {
+		return JSON.stringify(body, null, 2);
+	} catch {
+		return typeof payload.raw_body === 'string' ? payload.raw_body : '';
+	}
 }
 
 /**
- * Concatenate attacker-controllable text on a `webhook.received` delivery.
+ * Extract the exact rendered text on a `webhook.received` delivery that
+ * `{{CUE_WEBHOOK_BODY}}` will inject into the agent prompt.
  *
- * For GitHub-shaped JSON payloads, extracts issue/PR title/body/labels/head
- * branch, `review.body` (`pull_request_review`), comment body, and commit
- * messages. For non-GitHub vendor payloads or raw text bodies, stringifies the
- * payload so non-GitHub webhooks cannot bypass SusFactor scanning (F-04).
+ * Scores the exact serialized representation (including all keys in original
+ * order for GitHub-shaped and non-GitHub JSON objects alike) so no unscanned
+ * keys or reordered fields can bypass SusFactor (F-04).
  */
 export function extractWebhookScorableText(payload: Record<string, unknown>): string {
-	const body = asRecord(payload.body);
-	if (body && isGitHubWebhookBody(body)) {
-		const parts: string[] = [];
-		const push = (value: unknown) => {
-			const text = nonBlankString(value);
-			if (text !== null) parts.push(text);
-		};
-
-		for (const key of ['issue', 'pull_request'] as const) {
-			const item = asRecord(body[key]);
-			if (!item) continue;
-			push(item.title);
-			if (key === 'pull_request') {
-				push(asRecord(item.head)?.ref);
-			}
-			const labelsText = extractLabelsText(item.labels);
-			if (labelsText.trim() !== '') parts.push(labelsText);
-			push(item.body);
-		}
-		push(asRecord(body.review)?.body);
-		push(asRecord(body.comment)?.body);
-		if (Array.isArray(body.commits)) {
-			for (const commit of body.commits) push(asRecord(commit)?.message);
-		}
-		return parts.join('\n\n');
+	const rendered = renderWebhookBodyText(payload);
+	const trimmed = rendered.trim();
+	if (trimmed === '' || trimmed === '{}' || trimmed === '[]') {
+		return '';
 	}
-
-	if (typeof payload.body === 'string' && payload.body.trim() !== '') {
-		return payload.body;
-	}
-	if (payload.body !== null && payload.body !== undefined) {
-		try {
-			const serialized = JSON.stringify(payload.body);
-			if (serialized && serialized !== '{}' && serialized !== '[]') {
-				return serialized;
-			}
-		} catch {
-			/* fall through to raw_body */
-		}
-	}
-	const raw = nonBlankString(payload.raw_body);
-	return raw ?? '';
+	return rendered;
 }
 
 /**
@@ -810,15 +897,9 @@ export function alignWebhookPayloadToSusFactorBudget(
 	maxChars: number = MAX_SCORED_CHARS
 ): { payload: Record<string, unknown>; truncated: boolean } {
 	const limit = resolveSusFactorMaxChars(maxChars);
-	const renderedBody =
-		payload.body === null || payload.body === undefined
-			? String(payload.raw_body ?? '')
-			: typeof payload.body === 'string'
-				? payload.body
-				: JSON.stringify(payload.body, null, 2);
-	const scorable = extractWebhookScorableText(payload);
+	const renderedBody = renderWebhookBodyText(payload);
 
-	if (renderedBody.length <= limit && scorable.length <= limit) {
+	if (renderedBody.length <= limit) {
 		return { payload, truncated: false };
 	}
 
@@ -1140,9 +1221,27 @@ async function guardScoredTextInner(
 
 	const prior = getSusFactorBlock(params.subscriptionId, contentHash);
 	if (prior) {
-		if (prior.allowed) {
-			onLog('cue', `[CUE] SusFactor override in effect for ${context} - processing normally`);
-			return { allowed: true, outcome: 'allow', reason: 'override', contentHash };
+		if (prior.allowed && !prior.dismissed) {
+			const waiverCheck = await verifyAndConsumeSusFactorBypassWaiver({
+				sessionId: params.sessionId,
+				subscriptionName: params.subscriptionName,
+				contentHash,
+			});
+			if (waiverCheck.allowed) {
+				onLog('cue', `[CUE] SusFactor override verified for ${context} - processing normally`);
+				return { allowed: true, outcome: 'allow', reason: 'override', contentHash };
+			}
+			onLog(
+				'warn',
+				`[CUE] SusFactor override for ${context} is no longer valid (revoked, expired, or already consumed) - blocking`
+			);
+			return {
+				allowed: false,
+				outcome: 'block',
+				reason: 'cached-block',
+				contentHash,
+				score: prior.score,
+			};
 		}
 		// Already scored and already reported (or dismissed). Stay silent.
 		onLog('cue', `[CUE] SusFactor: ${context} still blocked (score ${prior.score.toFixed(4)})`);
@@ -1155,13 +1254,25 @@ async function guardScoredTextInner(
 		};
 	}
 
-	const scoreWork = scoreSusFactorDetailed(scoredText, threshold, onLog, context, maxChars);
+	const budgetController = new AbortController();
+	const scoreWork = scoreSusFactorDetailed(
+		scoredText,
+		threshold,
+		onLog,
+		context,
+		maxChars,
+		budgetController.signal
+	);
+	void scoreWork.catch(() => {
+		/* handled via race; never leave an unhandled rejection on abort */
+	});
 	let budgetTimer: ReturnType<typeof setTimeout> | null = null;
 	const scoreResult = await Promise.race<ScoreDetailedResult>([
 		scoreWork,
 		new Promise<ScoreDetailedResult>((resolve) => {
 			budgetTimer = setTimeout(() => {
 				const detail = `SusFactor total scoring budget (${SUSFACTOR_TOTAL_BUDGET_MS}ms) exceeded`;
+				budgetController.abort(new Error(detail));
 				noteFailOpen(detail);
 				resolve({
 					ok: false,

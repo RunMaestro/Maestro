@@ -115,6 +115,20 @@ function actorIdFromEffectActor(actor: BrowserEffectActor): string | undefined {
 	return undefined;
 }
 
+/**
+ * Derive acting identity for audit/waiver records: bridge/web/CLI callers ALWAYS
+ * use their authenticated transport identity so caller payloads cannot spoof actors.
+ */
+function resolveAuditActorId(
+	actor: BrowserEffectActor,
+	payloadActorId?: string
+): string | undefined {
+	if (actor.actor !== 'desktop') {
+		return actorIdFromEffectActor(actor);
+	}
+	return payloadActorId;
+}
+
 function withPolicyIpcLogging<TArgs extends unknown[], TResult>(
 	operation: string,
 	handler: (event: IpcMainInvokeEvent, ...args: TArgs) => Promise<TResult>
@@ -214,7 +228,10 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 			'grantTier1Waiver',
 			async (
 				event,
-				request: Omit<CueGrantWaiverRequest, 'actorSurface'>
+				request: Omit<CueGrantWaiverRequest, 'actorSurface'> & {
+					escalationId?: string;
+					correlationToken?: string;
+				}
 			): Promise<CueWaiverRecord> => {
 				const actor = callingLocalEffectActor(event);
 				const service = await resolveService();
@@ -234,10 +251,74 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 						`cuePolicy:grantTier1Waiver only permits Tier 1 guardrails; "${composed.policyId}" is Tier ${composed.tier}.`
 					);
 				}
+				const actorSurface = actorSurfaceFromEffectActor(actor);
+				const actorId = resolveAuditActorId(actor, request.actorId);
+				if (typeof request.escalationId === 'string' && request.escalationId.trim().length > 0) {
+					if (
+						typeof request.correlationToken !== 'string' ||
+						request.correlationToken.trim().length === 0
+					) {
+						throw new CuePolicyError(
+							'CUE_WAIVER_INVALID',
+							'correlationToken is required when resolving an escalation via cuePolicy:grantTier1Waiver.'
+						);
+					}
+					const gate = resolveEscalationGate();
+					const pending = (await gate.listPending()).find(
+						(item) => item.escalationId === request.escalationId
+					);
+					if (!pending) {
+						throw new CuePolicyError(
+							'CUE_WAIVER_INVALID',
+							`Pending escalation "${request.escalationId}" not found or already resolved.`
+						);
+					}
+					if (pending.tier !== 1 || pending.policyId !== composed.policyId) {
+						throw new CuePolicyError(
+							'CUE_REMOTE_ACTOR_FORBIDDEN',
+							`cuePolicy:grantTier1Waiver can only resolve Tier 1 escalations for "${composed.policyId}".`
+						);
+					}
+					const resolved = await gate.approveEscalation({
+						escalationId: request.escalationId,
+						correlationToken: request.correlationToken,
+						scope: request.scope,
+						overrideValue: request.overrideValue,
+						reason: request.reason,
+						actorSurface,
+						actorId,
+					});
+					const matchedWaiver = resolved.waiverId
+						? (await service.listWaivers({ activeOnly: false })).find(
+								(w) => w.waiverId === resolved.waiverId
+							)
+						: undefined;
+					if (matchedWaiver) return matchedWaiver;
+					return {
+						waiverId: resolved.waiverId ?? request.escalationId,
+						receiptId: resolved.policyReceiptId ?? resolved.waiverId ?? request.escalationId,
+						policyId: composed.policyId,
+						tier: 1,
+						scope: request.scope,
+						sessionId: pending.sessionId,
+						subscriptionName: pending.subscriptionName,
+						overrideValue: request.overrideValue,
+						managedPolicyRevision: null,
+						actorSurface,
+						actorId,
+						reason: request.reason ?? 'Allowed Tier 1 escalation once',
+						confirmPhraseVerified: false,
+						anchorKind: 'local-file',
+						createdAt: Date.now(),
+						expiresAt: null,
+						remainingUses: request.scope === 'once' ? 1 : null,
+						revokedAt: null,
+					};
+				}
 				return service.grantWaiver({
 					...request,
-					actorSurface: actorSurfaceFromEffectActor(actor),
-					actorId: request.actorId ?? actorIdFromEffectActor(actor),
+					actorSurface,
+					actorId,
 				});
 			}
 		)
@@ -281,7 +362,7 @@ export function registerCuePolicyHandlers(deps: CuePolicyHandlerDependencies = {
 				return resolveEscalationGate().abortEscalation({
 					...options,
 					actorSurface: actorSurfaceFromEffectActor(actor),
-					actorId: options.actorId ?? actorIdFromEffectActor(actor),
+					actorId: resolveAuditActorId(actor, options.actorId),
 				});
 			}
 		)

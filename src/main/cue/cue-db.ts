@@ -18,6 +18,7 @@ import { captureException } from '../utils/sentry';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
+import type { CueRunStatus } from '../../shared/cue/contracts';
 import type {
 	CuePendingEscalationStatus,
 	CuePolicyChokePoint,
@@ -265,9 +266,18 @@ const CREATE_CUE_FAN_IN_STATE_SQL = `
     chain_depth INTEGER NOT NULL DEFAULT 0,
     started_at INTEGER NOT NULL,
     completed_at INTEGER NOT NULL,
+    status TEXT,
+    chain_root_id TEXT,
+    parent_event_id TEXT,
     PRIMARY KEY (owner_session_id, subscription_name, source_session_id)
   )
 `;
+
+const CUE_FAN_IN_STATE_ADDITIVE_COLUMNS = [
+	{ name: 'status', type: 'TEXT' },
+	{ name: 'chain_root_id', type: 'TEXT' },
+	{ name: 'parent_event_id', type: 'TEXT' },
+] as const;
 
 // Telemetry outbox - buffers telemetry events between flushes. Rows are
 // inserted from the dispatch / run-completion hot paths, read in batches by
@@ -543,6 +553,7 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 			.run();
 	}
 	database.prepare(CREATE_CUE_FAN_IN_STATE_SQL).run();
+	migrateCueFanInStateAdditiveColumns(database);
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
@@ -940,6 +951,21 @@ function migrateCueEventsAdditiveColumns(database: Database.Database): void {
 	for (const column of CUE_EVENTS_ADDITIVE_COLUMNS) {
 		if (!existingNames.has(column.name)) {
 			database.prepare(`ALTER TABLE cue_events ADD COLUMN ${column.name} ${column.type}`).run();
+		}
+	}
+}
+
+function migrateCueFanInStateAdditiveColumns(database: Database.Database): void {
+	const existing = database.pragma('table_info(cue_fan_in_state)') as
+		| Array<{ name: string }>
+		| undefined;
+	if (!Array.isArray(existing) || existing.length === 0) return;
+	const existingNames = new Set(existing.map((row) => row.name));
+	for (const column of CUE_FAN_IN_STATE_ADDITIVE_COLUMNS) {
+		if (!existingNames.has(column.name)) {
+			database
+				.prepare(`ALTER TABLE cue_fan_in_state ADD COLUMN ${column.name} ${column.type}`)
+				.run();
 		}
 	}
 }
@@ -2532,6 +2558,9 @@ export interface CueFanInStateRecord {
 	/** When the fan-in's FIRST source completed; its timeout counts from here. */
 	startedAt: number;
 	completedAt: number;
+	status?: CueRunStatus;
+	chainRootId?: string;
+	parentEventId?: string;
 }
 
 /** Upsert one completed fan-in source. Throws on DB failure; see the safe wrapper. */
@@ -2540,8 +2569,9 @@ export function persistFanInSource(record: CueFanInStateRecord): void {
 		.prepare(
 			`INSERT OR REPLACE INTO cue_fan_in_state
 			 (owner_session_id, subscription_name, source_session_id, source_session_name,
-			  output, truncated, chain_depth, started_at, completed_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			  output, truncated, chain_depth, started_at, completed_at,
+			  status, chain_root_id, parent_event_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			record.ownerSessionId,
@@ -2552,7 +2582,10 @@ export function persistFanInSource(record: CueFanInStateRecord): void {
 			record.truncated ? 1 : 0,
 			record.chainDepth,
 			record.startedAt,
-			record.completedAt
+			record.completedAt,
+			record.status ?? null,
+			record.chainRootId ?? null,
+			record.parentEventId ?? null
 		);
 }
 
@@ -2577,6 +2610,9 @@ export function getFanInState(): CueFanInStateRecord[] {
 		chain_depth: number;
 		started_at: number;
 		completed_at: number;
+		status?: string | null;
+		chain_root_id?: string | null;
+		parent_event_id?: string | null;
 	}>;
 	return rows.map((row) => ({
 		ownerSessionId: row.owner_session_id,
@@ -2588,6 +2624,9 @@ export function getFanInState(): CueFanInStateRecord[] {
 		chainDepth: row.chain_depth,
 		startedAt: row.started_at,
 		completedAt: row.completed_at,
+		...(row.status ? { status: row.status as CueRunStatus } : {}),
+		...(row.chain_root_id ? { chainRootId: row.chain_root_id } : {}),
+		...(row.parent_event_id ? { parentEventId: row.parent_event_id } : {}),
 	}));
 }
 
@@ -2948,7 +2987,11 @@ export function dismissSusFactorBlock(
 			 SET dismissed = 1,
 			     dismissed_at = ?,
 			     policy_receipt_id = COALESCE(?, policy_receipt_id),
-			     dismissed_by = COALESCE(?, dismissed_by)
+			     dismissed_by = COALESCE(?, dismissed_by),
+			     allowed = 0,
+			     allowed_at = NULL,
+			     allowed_by = NULL,
+			     allowed_reason = NULL
 			 WHERE subscription_id = ? AND content_hash = ?`
 		)
 		.run(
@@ -2968,6 +3011,136 @@ export function listSusFactorBlocks(limit: number = 50): CueSusFactorBlock[] {
 		.prepare(`SELECT * FROM cue_susfactor_blocks ORDER BY blocked_at DESC LIMIT ?`)
 		.all(limit) as SusFactorBlockRow[];
 	return rows.map(toSusFactorBlock);
+}
+
+export interface ListSusFactorBlocksFilter {
+	sessionId?: string;
+	subscriptionId?: string;
+	subscriptionName?: string;
+	allowed?: boolean;
+	dismissed?: boolean;
+	includeAllowed?: boolean;
+	includeDismissed?: boolean;
+	limit?: number;
+}
+
+/**
+ * Filter quarantined SusFactor blocks in SQL BEFORE applying `ORDER BY blocked_at DESC LIMIT ?`,
+ * so newer blocks from other sessions/subscriptions never hide matching rows.
+ */
+export function listSusFactorBlocksFiltered(
+	filter: ListSusFactorBlocksFilter = {}
+): CueSusFactorBlock[] {
+	if (!db) return [];
+	const conditions: string[] = [];
+	const params: unknown[] = [];
+
+	if (filter.sessionId !== undefined) {
+		conditions.push('session_id = ?');
+		params.push(filter.sessionId);
+	}
+	if (filter.subscriptionId !== undefined) {
+		conditions.push('subscription_id = ?');
+		params.push(filter.subscriptionId);
+	}
+	if (filter.subscriptionName !== undefined) {
+		conditions.push('subscription_name = ?');
+		params.push(filter.subscriptionName);
+	}
+	if (filter.allowed !== undefined) {
+		conditions.push('allowed = ?');
+		params.push(filter.allowed ? 1 : 0);
+	} else if (filter.includeAllowed === false) {
+		conditions.push('allowed = 0');
+	}
+	if (filter.dismissed !== undefined) {
+		conditions.push('dismissed = ?');
+		params.push(filter.dismissed ? 1 : 0);
+	} else if (filter.includeDismissed === false) {
+		conditions.push('dismissed = 0');
+	}
+
+	const limit =
+		typeof filter.limit === 'number' && Number.isFinite(filter.limit)
+			? Math.max(1, Math.min(500, Math.floor(filter.limit)))
+			: 50;
+	const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+	params.push(limit);
+
+	const rows = getDb()
+		.prepare(`SELECT * FROM cue_susfactor_blocks ${where} ORDER BY blocked_at DESC LIMIT ?`)
+		.all(...params) as SusFactorBlockRow[];
+	return rows.map(toSusFactorBlock);
+}
+
+export interface CueRuntimeGuardHistory {
+	usageSamples: Array<{ timestamp: number; streamUsageJson: string }>;
+	firingEvents: Array<{ sessionId: string; subscriptionName: string; timestamp: number }>;
+}
+
+/**
+ * Read rolling 24h run usage rows and rolling 1h subscription firing timestamps
+ * from `cue_events` so `CueRuntimeGuards` restores spending and rate windows
+ * across restarts before admitting any work.
+ */
+export function getCueRuntimeGuardHistory(now: number = Date.now()): CueRuntimeGuardHistory {
+	if (!db) return { usageSamples: [], firingEvents: [] };
+	const database = getDb();
+	const usageCutoff = now - 24 * 60 * 60 * 1000;
+	const hourlyCutoff = now - 60 * 60 * 1000;
+
+	const usageRows = database
+		.prepare(
+			`SELECT COALESCE(completed_at, created_at) AS ts, stream_usage_json
+			 FROM cue_events
+			 WHERE stream_usage_json IS NOT NULL
+			   AND COALESCE(completed_at, created_at) >= ?
+			 ORDER BY ts ASC`
+		)
+		.all(usageCutoff) as Array<{ ts: number; stream_usage_json: string }>;
+
+	const firingRows = database
+		.prepare(
+			`SELECT session_id, subscription_name, created_at, status, payload
+			 FROM cue_events
+			 WHERE created_at > ?
+			   AND subscription_name NOT LIKE '%:output'
+			 ORDER BY created_at ASC`
+		)
+		.all(hourlyCutoff) as Array<{
+		session_id: string;
+		subscription_name: string;
+		created_at: number;
+		status: string;
+		payload: string | null;
+	}>;
+
+	const firingEvents: Array<{ sessionId: string; subscriptionName: string; timestamp: number }> =
+		[];
+	for (const row of firingRows) {
+		if (row.status === 'blocked' || row.status === 'escalated') continue;
+		if (row.payload) {
+			try {
+				const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+				if (parsed && parsed.droppedFromQueue === true) continue;
+			} catch {
+				// Non-JSON payload: keep as a real run firing.
+			}
+		}
+		firingEvents.push({
+			sessionId: row.session_id,
+			subscriptionName: row.subscription_name,
+			timestamp: row.created_at,
+		});
+	}
+
+	return {
+		usageSamples: usageRows.map((row) => ({
+			timestamp: row.ts,
+			streamUsageJson: row.stream_usage_json,
+		})),
+		firingEvents,
+	};
 }
 
 export function pruneSusFactorBlocks(olderThanMs: number): void {

@@ -170,4 +170,73 @@ describe('useCuePolicy', () => {
 		});
 		expect(result.current.error).toBe('Policy receipt ledger locked');
 	});
+
+	it('reconciles live escalationOpened events arriving while refresh() is in flight without dropping them or hiding initial-load escalations', async () => {
+		let resolveListEscalations: ((list: CuePendingEscalationSummary[]) => void) | null = null;
+		mockPolicyApi.listEscalations.mockImplementationOnce(
+			() =>
+				new Promise<CuePendingEscalationSummary[]>((resolve) => {
+					resolveListEscalations = resolve;
+				})
+		);
+
+		const makeEsc = (id: string): CuePendingEscalationSummary => ({
+			escalationId: id,
+			correlationToken: `tok-${id}`,
+			policyId: 'cue.risk.susfactor-bypass',
+			tier: 2,
+			chokePoint: 'trigger-admit',
+			sessionId: 'sess-1',
+			subscriptionName: `sub-${id}`,
+			status: 'pending',
+			createdAt: Date.now(),
+			expiresAt: Date.now() + 60_000,
+			violation: {
+				policyId: 'cue.risk.susfactor-bypass',
+				tier: 2,
+				outcome: 'escalate',
+				code: 'CUE_POLICY_BLOCKED',
+				message: `Escalation ${id}`,
+				overridable: true,
+				allowedScopes: ['once'],
+				maxDurationMs: null,
+				requireConfirmPhrase: false,
+				requireReason: false,
+				enterpriseLocked: false,
+				blastRadius: {
+					summary: 'PR #418',
+					affectedAgents: ['agent-1'],
+					affectedSubscriptions: [`sub-${id}`],
+				},
+				remediation: { summary: 'Review SusFactor block.' },
+			},
+		});
+
+		const { result } = renderHook(() => useCuePolicy());
+
+		// Wait until subscriptions are attached while initial refresh() is still in flight
+		await waitFor(() => {
+			expect(escalationOpenedCb).toBeTruthy();
+		});
+
+		const liveEsc = makeEsc('esc-live-in-flight');
+		act(() => {
+			escalationOpenedCb?.(liveEsc);
+		});
+		expect(result.current.escalations.map((e) => e.escalationId)).toEqual(['esc-live-in-flight']);
+
+		// Now the initial refresh snapshot resolves without liveEsc (predating it), containing only esc-initial
+		const initialEsc = makeEsc('esc-initial');
+		await act(async () => {
+			resolveListEscalations!([initialEsc]);
+		});
+
+		await waitFor(() => {
+			expect(result.current.loading).toBe(false);
+		});
+
+		// Both the live-opened escalation AND the initial-load escalation remain visible!
+		const ids = result.current.escalations.map((e) => e.escalationId).sort();
+		expect(ids).toEqual(['esc-initial', 'esc-live-in-flight']);
+	});
 });

@@ -301,4 +301,98 @@ describe('cue-backup-manager zip-bomb caps (F-02)', () => {
 		);
 		expect(() => restoreCueBackupAll(zipPath, { backupsDir })).toThrow(/compression ratio 100:1/i);
 	});
+
+	it('backs up, diffs, and restores ordinary prompt filenames containing spaces and punctuation', async () => {
+		const cueYaml = 'subscriptions: []\n';
+		const reviewPrompt = '# Review notes\n';
+		const teamPrompt = '# Team v2 prompt\n';
+		write(path.join(workspaceDir, '.maestro', 'cue.yaml'), cueYaml);
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'review notes.md'), reviewPrompt);
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'team (v2).md'), teamPrompt);
+
+		const sessions = [
+			{
+				id: 'agent-spaces',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				cwd: workspaceDir,
+				projectRoot: workspaceDir,
+			},
+		] as StoredSession[];
+
+		const created = await createCueBackup(sessions, { backupsDir });
+		const wsId = created.manifest.workspaces[0].id;
+		expect(
+			readCueBackupFile(created.filePath, wsId, 'prompts/review notes.md', { backupsDir })
+		).toBe(reviewPrompt);
+		expect(readCueBackupFile(created.filePath, wsId, 'prompts/team (v2).md', { backupsDir })).toBe(
+			teamPrompt
+		);
+
+		fs.rmSync(path.join(workspaceDir, '.maestro'), { recursive: true, force: true });
+		const restored = restoreCueBackupAll(created.filePath, { backupsDir });
+		expect(restored.written).toBe(3);
+		expect(restored.skipped).toEqual([]);
+		expect(readLiveCueFile(workspaceDir, 'prompts/review notes.md')).toBe(reviewPrompt);
+		expect(readLiveCueFile(workspaceDir, 'prompts/team (v2).md')).toBe(teamPrompt);
+	});
+
+	it('enforces per-entry size and compression-ratio limits during createCueBackup and cleans up rejected archives', async () => {
+		const sessions = [
+			{
+				id: 'agent-limits',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				cwd: workspaceDir,
+				projectRoot: workspaceDir,
+			},
+		] as StoredSession[];
+
+		// 1. Oversized single prompt (> 2 MiB)
+		const big = Buffer.alloc(CUE_BACKUP_MAX_ENTRY_SIZE + 512, 0x41);
+		fs.mkdirSync(path.join(workspaceDir, '.maestro', 'prompts'), { recursive: true });
+		fs.writeFileSync(path.join(workspaceDir, '.maestro', 'prompts', 'huge.md'), big);
+
+		await expect(createCueBackup(sessions, { backupsDir })).rejects.toThrow(/per-entry limit/i);
+		expect(fs.readdirSync(backupsDir)).toEqual([]);
+
+		// 2. Highly compressible 512 KiB zero-filled prompt trips the 100:1 post-write validation
+		fs.rmSync(path.join(workspaceDir, '.maestro', 'prompts', 'huge.md'));
+		fs.writeFileSync(
+			path.join(workspaceDir, '.maestro', 'prompts', 'compressible.md'),
+			Buffer.alloc(512 * 1024, 0x20)
+		);
+		await expect(createCueBackup(sessions, { backupsDir })).rejects.toThrow(
+			/compression ratio 100:1/i
+		);
+		expect(fs.readdirSync(backupsDir)).toEqual([]);
+	});
+
+	it.skipIf(process.platform === 'win32')(
+		'canonicalizes symlinked backupsDir and workspaceDir aliases consistently',
+		async () => {
+			write(path.join(workspaceDir, '.maestro', 'cue.yaml'), 'subscriptions: []\n');
+			const aliasBackupsDir = path.join(tmp, 'backups-alias');
+			const aliasWorkspaceDir = path.join(tmp, 'workspace-alias');
+			fs.symlinkSync(backupsDir, aliasBackupsDir);
+			fs.symlinkSync(workspaceDir, aliasWorkspaceDir);
+
+			const sessions = [
+				{
+					id: 'agent-alias',
+					name: 'Alpha',
+					toolType: 'claude-code',
+					cwd: aliasWorkspaceDir,
+					projectRoot: aliasWorkspaceDir,
+				},
+			] as StoredSession[];
+
+			const created = await createCueBackup(sessions, { backupsDir: aliasBackupsDir });
+			expect(inspectCueBackup(created.filePath, { backupsDir }).workspaces).toHaveLength(1);
+			expect(
+				inspectCueBackup(path.join(backupsDir, created.fileName), { backupsDir: aliasBackupsDir })
+					.workspaces
+			).toHaveLength(1);
+		}
+	);
 });

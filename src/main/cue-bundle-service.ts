@@ -130,6 +130,11 @@ export interface CueBundleImportRequest {
 	useLocal?: boolean;
 	/** Left Bar group the created agents go in. */
 	groupId?: string;
+	/**
+	 * SHA-256 of the reviewed/policy-checked archive. When set, apply refuses
+	 * with `BUNDLE_CHANGED` if the file on disk no longer matches this digest.
+	 */
+	expectedBundleSha256?: string;
 	/** Plan only. */
 	dryRun?: boolean;
 }
@@ -253,6 +258,9 @@ function importOptions(
 		startPaused: request.startPaused,
 		useLocal: request.useLocal,
 		groupId: request.groupId,
+		...(request.expectedBundleSha256 !== undefined
+			? { expectedBundleSha256: request.expectedBundleSha256 }
+			: {}),
 		host: {
 			sessions: ctx.getSessions(),
 			applyAgents: (change) => ctx.applyAgents(change),

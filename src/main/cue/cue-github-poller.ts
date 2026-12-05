@@ -482,12 +482,18 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 	 * a re-fire. Rate limit errors bubble up so the outer doPoll can apply
 	 * exponential backoff.
 	 */
+	interface FetchedCommentsResult {
+		comments: GitHubComment[];
+		omitted: boolean;
+		lastIncludedCreatedAt: string | null;
+	}
+
 	async function fetchNewComments(
 		itemType: 'pr' | 'issue',
 		repo: string,
 		itemNumber: number,
 		sinceIso: string | null
-	): Promise<GitHubComment[] | null> {
+	): Promise<FetchedCommentsResult | null> {
 		try {
 			const { stdout } = await runGh(
 				ghCommand!,
@@ -510,30 +516,49 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 					body: (c.body ?? '').slice(0, 5000),
 					createdAt: c.createdAt ?? '',
 					url: c.url ?? '',
-				}));
+				}))
+				.sort((a, b) => Date.parse(a.createdAt) - Date.parse(b.createdAt));
 			if (config.susfactorEnabled === false) {
-				return mapped;
+				return {
+					comments: mapped,
+					omitted: false,
+					lastIncludedCreatedAt: mapped.length > 0 ? mapped[mapped.length - 1].createdAt : null,
+				};
 			}
 			// Bound cumulative comment bytes to the active SusFactor scan budget
 			// so unscanned tail comments cannot ride past MAX_SCORED_CHARS (F-04).
+			// Track when comments are omitted so the retrigger cursor does not
+			// advance past unread comments.
 			let remaining = resolveSusFactorMaxChars(config.susfactorMaxChars);
 			const bounded: GitHubComment[] = [];
-			for (const comment of mapped) {
+			let omitted = false;
+			for (let i = 0; i < mapped.length; i++) {
+				const comment = mapped[i];
 				if (comment.body.length === 0) {
 					bounded.push(comment);
 					continue;
 				}
-				if (remaining <= 0) break;
+				if (remaining <= 0) {
+					omitted = true;
+					break;
+				}
 				if (comment.body.length <= remaining) {
 					bounded.push(comment);
 					remaining -= comment.body.length;
 				} else {
 					bounded.push({ ...comment, body: comment.body.slice(0, remaining) });
 					remaining = 0;
+					if (i + 1 < mapped.length) {
+						omitted = true;
+					}
 					break;
 				}
 			}
-			return bounded;
+			return {
+				comments: bounded,
+				omitted,
+				lastIncludedCreatedAt: bounded.length > 0 ? bounded[bounded.length - 1].createdAt : null,
+			};
 		} catch (err) {
 			if (isGitHubRateLimitError(err)) throw err;
 			const message = err instanceof Error ? err.message : String(err);
@@ -576,13 +601,17 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 
 		if (decision.kind === 'retrigger') {
 			// Held from the decision on, so a webhook cannot fire the same change
-			// while the comments load or the event is scored.
+			// while the comments load or the event is scored. When the SusFactor
+			// comment batch budget omits later comments, advance the cursor only
+			// to the last included comment so omitted comments are delivered on
+			// the next poll instead of falling behind `updatedAt`.
+			let recordedRevision = updatedAt;
 			const reservation = reserveGitHubChange(subscriptionId, itemKey, () =>
-				recordGitHubRetrigger(subscriptionId, itemKey, updatedAt)
+				recordGitHubRetrigger(subscriptionId, itemKey, recordedRevision)
 			);
-			let newComments: GitHubComment[] | null;
+			let fetched: FetchedCommentsResult | null;
 			try {
-				newComments = await fetchNewComments(
+				fetched = await fetchNewComments(
 					itemEventType === 'github.pull_request' ? 'pr' : 'issue',
 					repo,
 					item.number,
@@ -591,6 +620,16 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			} catch (err) {
 				reservation.release();
 				throw err;
+			}
+			if (fetched?.omitted && fetched.lastIncludedCreatedAt) {
+				const lastIncludedMs = Date.parse(fetched.lastIncludedCreatedAt);
+				const updatedAtMs = Date.parse(updatedAt);
+				if (
+					Number.isFinite(lastIncludedMs) &&
+					(!Number.isFinite(updatedAtMs) || lastIncludedMs < updatedAtMs)
+				) {
+					recordedRevision = fetched.lastIncludedCreatedAt;
+				}
 			}
 			const current = getGitHubItemState(subscriptionId, itemKey);
 			if (
@@ -605,7 +644,7 @@ export function createCueGitHubPoller(config: CueGitHubPollerConfig): () => void
 			fire(
 				buildGitHubItemEvent(itemEventType, triggerName, repo, item, {
 					retriggerCount: current.fireCount + 1,
-					newComments: newComments ?? [],
+					newComments: fetched?.comments ?? [],
 				}),
 				reservation
 			);

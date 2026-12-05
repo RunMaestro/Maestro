@@ -15,12 +15,46 @@
  * etc.) without crashing the run.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { withCueYamlLock } from './config/cue-yaml-lock';
 import { resolveCueConfigPath } from './cue-yaml-loader';
-import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
+import { extractLeadingCommentBlock } from './cue-yaml-write';
+
+/**
+ * Asynchronous atomic file write: creates an exclusive sibling temp file
+ * (`wx`, mode `0o600`), writes and fsyncs via `fs.promises`, closes, then
+ * renames over `filePath`. Cleans up the temp file on failure without
+ * blocking the engine event loop on mounted or slow workspaces.
+ */
+async function writeCueYamlAtomicAsync(filePath: string, content: string): Promise<void> {
+	const tmpPath = `${filePath}.${process.pid}.${crypto.randomBytes(6).toString('hex')}.tmp`;
+	let handle: fs.promises.FileHandle | null = null;
+	try {
+		handle = await fs.promises.open(tmpPath, 'wx', 0o600);
+		await handle.writeFile(content, 'utf-8');
+		await handle.sync();
+		await handle.close();
+		handle = null;
+		await fs.promises.rename(tmpPath, filePath);
+	} catch (err) {
+		if (handle !== null) {
+			try {
+				await handle.close();
+			} catch {
+				// ignore close error during cleanup
+			}
+		}
+		try {
+			await fs.promises.unlink(tmpPath);
+		} catch {
+			// ignore - original file is still intact
+		}
+		throw err;
+	}
+}
 
 export interface SelfDestructResult {
 	removed: boolean;
@@ -90,7 +124,7 @@ export async function removeSubscriptionFromYaml(
 		const output = header + dumped;
 
 		try {
-			writeCueYamlAtomicSync(configPath, output);
+			await writeCueYamlAtomicAsync(configPath, output);
 		} catch (err) {
 			const message = err instanceof Error ? err.message : String(err);
 			return { removed: false, reason: `write failed: ${message}` };

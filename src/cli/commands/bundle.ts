@@ -11,6 +11,7 @@
 // reader are loaded with a dynamic `import()` so archiver, js-yaml, and the
 // Cue config reader stay out of every other command's startup path.
 
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import { assertUserDataDirExists, resolveUserDataDir } from '../../shared/userDataDir';
 import { resolveAgentId, resolveGroupId } from '../services/storage';
@@ -717,16 +718,22 @@ export async function bundleImport(
 	const startPaused = options.startActive !== true;
 
 	// Evaluate bundled cue.yaml configs against CuePolicyService before writing.
+	// Read the archive bytes once and pin `evaluatedBundleSha256` into the import
+	// request so an archive swap between policy evaluation and apply is refused
+	// with `BUNDLE_CHANGED`.
 	// `--force` only applies to merge conflicts and NEVER satisfies Tier 2/3 risk
 	// acknowledgements (`--acknowledge-risk` / `--override` / `--confirm-phrase`).
+	let evaluatedBundleSha256: string | undefined;
 	if (!options.dryRun) {
 		const resolvedBundlePath = resolveCliPath(bundlePath);
 		if (fs.existsSync(resolvedBundlePath)) {
 			const cueYamlEntryRegex = /^workspaces\/([^/]+)\/(?:\.maestro\/cue\.yaml|cue\.yaml)$/;
 			let cueEntries: Array<{ workspaceKey: string; yamlText: string }> = [];
 			try {
-				const { readZipArchive } = await import('../../main/utils/zip-archive');
-				const archive = readZipArchive(resolvedBundlePath, {
+				const rawArchive = fs.readFileSync(resolvedBundlePath);
+				evaluatedBundleSha256 = crypto.createHash('sha256').update(rawArchive).digest('hex');
+				const { readZipArchiveBuffer } = await import('../../main/utils/zip-archive');
+				const archive = readZipArchiveBuffer(rawArchive, {
 					filter: (file) => cueYamlEntryRegex.test(file.name),
 				});
 				cueEntries = archive
@@ -781,6 +788,7 @@ export async function bundleImport(
 			startPaused,
 			useLocal,
 			...(groupId ? { groupId } : {}),
+			...(evaluatedBundleSha256 ? { expectedBundleSha256: evaluatedBundleSha256 } : {}),
 			dryRun: options.dryRun,
 		};
 		const send = async (req: CueBundleImportRequest) => {
@@ -871,6 +879,7 @@ export async function bundleImport(
 			startPaused,
 			useLocal,
 			groupId,
+			...(evaluatedBundleSha256 ? { expectedBundleSha256: evaluatedBundleSha256 } : {}),
 			// The plan, shell commands included, goes out before the first write.
 			// The write applies this same plan; it is not planned again.
 			onBeforeWrite: options.json

@@ -97,15 +97,31 @@ export function CuePolicyRiskModal({
 	const summaryId = useId();
 	const reasonInputId = useId();
 	const cancelButtonRef = useRef<HTMLButtonElement>(null);
+	const pendingRef = useRef(false);
 
 	const webDesktop = webDesktopOverride ?? isWebDesktop();
 	const isTouch = isCoarsePointer();
 	const primary = violations[0];
 
-	const scopeChoices = useMemo(() => buildScopeChoices(violations), [violations]);
-	const [selectedScopeKey, setSelectedScopeKey] = useState<string>(
-		() => scopeChoices[0]?.key ?? 'once'
+	const commonScopeChoices = useMemo(
+		() =>
+			buildScopeChoices(violations).filter((choice) =>
+				violations.every((v) => v.allowedScopes.includes(choice.scope))
+			),
+		[violations]
 	);
+	const perViolationScopeChoices = useMemo(
+		() =>
+			violations.map((v) =>
+				buildScopeChoices([v]).filter((choice) => v.allowedScopes.includes(choice.scope))
+			),
+		[violations]
+	);
+	const usesPerViolationScopes = violations.length > 1 && commonScopeChoices.length === 0;
+	const [selectedScopeKey, setSelectedScopeKey] = useState<string>(
+		() => commonScopeChoices[0]?.key ?? 'once'
+	);
+	const [perViolationScopeKeys, setPerViolationScopeKeys] = useState<Record<number, string>>({});
 	const [reason, setReason] = useState('');
 	const [submitting, setSubmitting] = useState(false);
 	const [applyingSafeFix, setApplyingSafeFix] = useState(false);
@@ -115,8 +131,26 @@ export function CuePolicyRiskModal({
 
 	if (!primary) return null;
 
-	const selectedChoice =
-		scopeChoices.find((choice) => choice.key === selectedScopeKey) ?? scopeChoices[0];
+	const isPending = submitting || applyingSafeFix;
+	const handleUserClose = () => {
+		if (pendingRef.current || submitting || applyingSafeFix) return;
+		onClose();
+	};
+
+	const selectedCommonChoice =
+		commonScopeChoices.find((choice) => choice.key === selectedScopeKey) ?? commonScopeChoices[0];
+	const resolvedPerViolationChoices = violations.map((_v, idx) => {
+		const options = perViolationScopeChoices[idx] ?? [];
+		const pickedKey = perViolationScopeKeys[idx];
+		return options.find((choice) => choice.key === pickedKey) ?? options[0];
+	});
+	const scopesValid = usesPerViolationScopes
+		? resolvedPerViolationChoices.every((choice) => Boolean(choice))
+		: Boolean(selectedCommonChoice);
+	const selectedChoice = usesPerViolationScopes
+		? resolvedPerViolationChoices[0]
+		: selectedCommonChoice;
+
 	const anyEnterpriseLocked = violations.some((v) => v.enterpriseLocked);
 	const enterpriseReason = violations.find((v) => v.enterpriseLocked)?.enterpriseReason;
 
@@ -134,25 +168,26 @@ export function CuePolicyRiskModal({
 				primary.policyId));
 
 	const allowDisabled =
-		submitting ||
-		applyingSafeFix ||
+		isPending ||
 		previewLoading ||
 		webDesktop ||
 		anyEnterpriseLocked ||
+		!scopesValid ||
 		!selectedChoice;
 
 	const buildRequests = (): CuePolicyGrantRequest[] => {
 		const trimmedReason = reason.trim();
-		const choice = selectedChoice;
-		return violations.map((v) => {
-			// Ensure each violation in a batch uses a scope allowed by that rule
-			const effectiveScope =
-				choice && v.allowedScopes.includes(choice.scope)
-					? choice.scope
-					: (v.allowedScopes[0] ?? 'once');
+		return violations.map((v, idx) => {
+			const choice = usesPerViolationScopes
+				? resolvedPerViolationChoices[idx]
+				: selectedCommonChoice;
+			if (!choice || !v.allowedScopes.includes(choice.scope)) {
+				throw new Error(`No valid override scope selected for ${v.policyId}.`);
+			}
+			const effectiveScope = choice.scope;
 			const effectiveDurationMs =
 				effectiveScope === 'duration' || effectiveScope === 'subscription'
-					? choice?.durationMs
+					? choice.durationMs
 					: undefined;
 			return {
 				policyId: v.policyId,
@@ -173,7 +208,8 @@ export function CuePolicyRiskModal({
 	};
 
 	const handleConfirm = async () => {
-		if (allowDisabled || !selectedChoice) return;
+		if (allowDisabled || !selectedChoice || pendingRef.current) return;
+		pendingRef.current = true;
 		setSubmitting(true);
 		setErrorMessage(null);
 		try {
@@ -187,10 +223,12 @@ export function CuePolicyRiskModal({
 				const granted = await window.maestro.cuePolicy.batchGrantWaivers(requests);
 				onGranted?.(granted);
 			}
+			pendingRef.current = false;
 			onClose();
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : 'Failed to grant policy waiver.');
 		} finally {
+			pendingRef.current = false;
 			setSubmitting(false);
 		}
 	};
@@ -205,15 +243,18 @@ export function CuePolicyRiskModal({
 	};
 
 	const handleSafeAlternative = async () => {
-		if (!onApplySaferAlternative || applyingSafeFix) return;
+		if (!onApplySaferAlternative || isPending || pendingRef.current) return;
+		pendingRef.current = true;
 		setApplyingSafeFix(true);
 		setErrorMessage(null);
 		try {
 			await onApplySaferAlternative(primary);
+			pendingRef.current = false;
 			onClose();
 		} catch (err) {
 			setErrorMessage(err instanceof Error ? err.message : 'Could not apply safer alternative.');
 		} finally {
+			pendingRef.current = false;
 			setApplyingSafeFix(false);
 		}
 	};
@@ -223,9 +264,11 @@ export function CuePolicyRiskModal({
 		? 'Granting...'
 		: previewLoading
 			? 'Checking target...'
-			: selectedChoice
-				? `Allow (${selectedChoice.shortLabel ?? selectedChoice.label})`
-				: 'Allow';
+			: usesPerViolationScopes
+				? 'Allow (Per-Policy Scopes)'
+				: selectedCommonChoice
+					? `Allow (${selectedCommonChoice.shortLabel ?? selectedCommonChoice.label})`
+					: 'Allow';
 
 	const headerActions = (
 		<div className="flex items-center gap-2">
@@ -254,7 +297,12 @@ export function CuePolicyRiskModal({
 			>
 				{violations.length > 1 ? `${violations.length} policies` : primary.policyId}
 			</span>
-			<EscCloseButton theme={theme} onClose={onClose} />
+			<EscCloseButton
+				theme={theme}
+				onClose={handleUserClose}
+				style={isPending ? { opacity: 0.4, pointerEvents: 'none' } : undefined}
+				testId="risk-modal-esc-close"
+			/>
 		</div>
 	);
 
@@ -295,8 +343,9 @@ export function CuePolicyRiskModal({
 				<button
 					ref={cancelButtonRef}
 					type="button"
-					onClick={onClose}
-					className={`${MODAL_BUTTON_SECONDARY_CLASS} cursor-pointer ${touchClass}`}
+					onClick={handleUserClose}
+					disabled={isPending}
+					className={`${MODAL_BUTTON_SECONDARY_CLASS} cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${touchClass}`}
 					style={{
 						borderColor: theme.colors.border,
 						color: theme.colors.textMain,
@@ -334,7 +383,7 @@ export function CuePolicyRiskModal({
 			ariaDescribedBy={summaryId}
 			portal
 			closeOnBackdropClick={false}
-			onClose={onClose}
+			onClose={handleUserClose}
 			headerIcon={
 				<ShieldAlert className="w-4 h-4 shrink-0" style={{ color: theme.colors.warning }} />
 			}
@@ -587,18 +636,115 @@ export function CuePolicyRiskModal({
 					<div className="space-y-1.5">
 						<div className="flex items-center justify-between gap-2">
 							<label className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
-								Override Scope
+								{usesPerViolationScopes ? 'Per-Policy Override Scopes' : 'Override Scope'}
 							</label>
 							<span className="text-xs-plus" style={{ color: theme.colors.textDim }}>
 								Auto-revokes on drift or expiry
 							</span>
 						</div>
 
-						{scopeChoices.length <= 4 ? (
+						{usesPerViolationScopes ? (
+							<div className="space-y-2" data-testid="risk-modal-per-policy-scopes">
+								<p className="text-xs-plus" style={{ color: theme.colors.textDim }}>
+									These policies allow different waiver scopes. Review the exact scope that will be
+									granted for each rule:
+								</p>
+								{violations.map((v, idx) => {
+									const choices = perViolationScopeChoices[idx] ?? [];
+									const picked = resolvedPerViolationChoices[idx];
+									const target = v.blastRadius.affectedSubscriptions[0];
+									return (
+										<div
+											key={`${v.policyId}-scope-${idx}`}
+											className="rounded border px-2.5 py-2 space-y-1.5"
+											style={{
+												backgroundColor: theme.colors.bgActivity,
+												borderColor: theme.colors.border,
+											}}
+											data-testid={`risk-modal-policy-scope-${idx}`}
+										>
+											<div className="flex items-center justify-between gap-2 text-xs-plus">
+												<span
+													className="font-mono font-semibold"
+													style={{ color: theme.colors.textMain }}
+												>
+													{v.policyId}
+												</span>
+												{target && (
+													<span className="truncate" style={{ color: theme.colors.textDim }}>
+														{target}
+													</span>
+												)}
+											</div>
+											{choices.length === 0 ? (
+												<p className="text-xs-plus" style={{ color: theme.colors.error }}>
+													No valid override scope available for this policy.
+												</p>
+											) : choices.length === 1 ? (
+												<div
+													className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-xs-plus font-medium"
+													style={{
+														backgroundColor: theme.colors.bgMain,
+														borderColor: theme.colors.border,
+														color: theme.colors.textMain,
+													}}
+												>
+													<Lock
+														className="w-3 h-3 shrink-0"
+														style={{ color: theme.colors.textDim }}
+													/>
+													{choices[0].label}
+												</div>
+											) : (
+												<div
+													role="radiogroup"
+													aria-label={`Override scope for ${v.policyId}`}
+													className="flex flex-wrap gap-1.5"
+												>
+													{choices.map((choice) => {
+														const active = picked?.key === choice.key;
+														return (
+															<button
+																key={choice.key}
+																type="button"
+																role="radio"
+																aria-checked={active}
+																onClick={() =>
+																	setPerViolationScopeKeys((prev) => ({
+																		...prev,
+																		[idx]: choice.key,
+																	}))
+																}
+																className="px-2 py-0.5 rounded border text-xs-plus transition-colors cursor-pointer"
+																style={
+																	active
+																		? {
+																				backgroundColor: `${theme.colors.accent}20`,
+																				borderColor: theme.colors.accent,
+																				color: theme.colors.accent,
+																			}
+																		: {
+																				backgroundColor: theme.colors.bgMain,
+																				borderColor: theme.colors.border,
+																				color: theme.colors.textDim,
+																			}
+																}
+															>
+																{choice.label}
+															</button>
+														);
+													})}
+												</div>
+											)}
+										</div>
+									);
+								})}
+							</div>
+						) : commonScopeChoices.length <= 4 ? (
 							<SegmentedControl
-								value={selectedChoice?.key ?? ''}
+								value={selectedCommonChoice?.key ?? ''}
 								onChange={setSelectedScopeKey}
-								options={scopeChoices.map((choice) => ({
+								options={commonScopeChoices.map((choice) => ({
 									value: choice.key,
 									label: choice.label,
 									shortLabel: choice.shortLabel,
@@ -614,8 +760,8 @@ export function CuePolicyRiskModal({
 								className="flex flex-wrap gap-1.5"
 								data-testid="risk-modal-scope"
 							>
-								{scopeChoices.map((choice) => {
-									const active = selectedChoice?.key === choice.key;
+								{commonScopeChoices.map((choice) => {
+									const active = selectedCommonChoice?.key === choice.key;
 									return (
 										<button
 											key={choice.key}
@@ -646,9 +792,9 @@ export function CuePolicyRiskModal({
 							</div>
 						)}
 
-						{selectedChoice && (
+						{!usesPerViolationScopes && selectedCommonChoice && (
 							<p className="text-xs-plus" style={{ color: theme.colors.textDim }}>
-								{selectedChoice.helperNote}
+								{selectedCommonChoice.helperNote}
 							</p>
 						)}
 					</div>

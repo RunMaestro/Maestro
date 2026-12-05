@@ -22,10 +22,14 @@ import { resolveUserDataDir } from '../../../shared/userDataDir';
 import {
 	getCueDbHandle,
 	initCueDb,
-	listSusFactorBlocks as listDbSusFactorBlocks,
+	listSusFactorBlocksFiltered,
 	type CueSusFactorBlock,
 } from '../cue-db';
-import type { ResolvedCueEnterpriseCeiling } from '../../enterprise/cue-policy';
+import {
+	readInstalledCueEnterpriseCeiling,
+	type ResolvedCueEnterpriseCeiling,
+} from '../../enterprise/cue-policy';
+import { foldPathCase, realpathThroughAncestor } from '../../utils/real-path-containment';
 import {
 	CuePolicyError,
 	CuePolicyReceiptLedger,
@@ -79,9 +83,12 @@ export interface CueEscalationGateAdapter {
 
 export interface CueSusFactorListFilter {
 	sessionId?: string;
+	subscriptionId?: string;
 	subscriptionName?: string;
 	allowed?: boolean;
 	dismissed?: boolean;
+	includeAllowed?: boolean;
+	includeDismissed?: boolean;
 	limit?: number;
 }
 
@@ -108,6 +115,7 @@ export interface CueSusFactorActionResult {
 	policyReceiptId?: string;
 	waiverId?: string;
 	dispatched?: boolean;
+	error?: string;
 }
 
 /** Pluggable SusFactor quarantine adapter (extended by PR-2A composite PK + dismiss). */
@@ -145,15 +153,20 @@ function normalizeBoundaryPreset(raw: unknown): CueBoundaryPreset {
 export function createSettingsFilePresetStore(dataDir: string): CuePresetStore {
 	const settingsFile = path.join(dataDir, 'maestro-settings.json');
 	const readObj = (): Record<string, unknown> => {
+		let raw: string;
 		try {
-			const raw = fs.readFileSync(settingsFile, 'utf8');
-			const parsed = JSON.parse(raw);
-			return parsed && typeof parsed === 'object' && !Array.isArray(parsed)
-				? (parsed as Record<string, unknown>)
-				: {};
-		} catch {
-			return {};
+			raw = fs.readFileSync(settingsFile, 'utf8');
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
+				return {};
+			}
+			throw err;
 		}
+		const parsed: unknown = JSON.parse(raw);
+		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+			throw new Error(`Invalid settings JSON in ${settingsFile}: expected a JSON object`);
+		}
+		return parsed as Record<string, unknown>;
 	};
 
 	return {
@@ -194,6 +207,39 @@ export function createSettingsStorePresetAdapter(settingsStore: {
 	};
 }
 
+function resolveSqliteMainDbPath(handle: Database.Database): string | null {
+	try {
+		const rows = handle.pragma('database_list') as Array<{ name?: string; file?: string }>;
+		const main = Array.isArray(rows) ? rows.find((r) => r.name === 'main') : undefined;
+		if (main && typeof main.file === 'string' && main.file.length > 0) {
+			return path.resolve(main.file);
+		}
+	} catch {
+		/* fall back to better-sqlite3 db.name */
+	}
+	const maybeName = (handle as unknown as { name?: unknown }).name;
+	if (typeof maybeName === 'string' && maybeName.length > 0 && maybeName !== ':memory:') {
+		return path.resolve(maybeName);
+	}
+	return null;
+}
+
+function assertDbMatchesRequestedPath(
+	handle: Database.Database,
+	expectedCueDbPath: string,
+	requestedDataDir: string
+): void {
+	const openPath = resolveSqliteMainDbPath(handle);
+	const expectedCanonical = foldPathCase(realpathThroughAncestor(expectedCueDbPath));
+	const actualCanonical = openPath ? foldPathCase(realpathThroughAncestor(openPath)) : null;
+	if (!actualCanonical || actualCanonical !== expectedCanonical) {
+		throw new CuePolicyError(
+			'CUE_SAFETY_FLOOR_VIOLATION',
+			`Global cue.db handle (${openPath ?? ':memory:'}) does not match requested dataDir (${requestedDataDir}); refusing cross-directory waiver mirror binding.`
+		);
+	}
+}
+
 /**
  * Instantiate and optionally initialize a `CuePolicyService` for a Maestro data directory.
  */
@@ -206,6 +252,22 @@ export async function createCuePolicyServiceForDataDir(
 
 	if (options.initCueDb && !getCueDbHandle()) {
 		initCueDb(undefined, cueDbPath);
+	}
+
+	let boundGetDb: () => Database.Database | null;
+	if (options.getDb) {
+		boundGetDb = options.getDb;
+	} else {
+		const existingGlobal = getCueDbHandle();
+		if (existingGlobal) {
+			assertDbMatchesRequestedPath(existingGlobal, cueDbPath, dataDir);
+		}
+		boundGetDb = () => {
+			const handle = getCueDbHandle();
+			if (!handle) return null;
+			assertDbMatchesRequestedPath(handle, cueDbPath, dataDir);
+			return handle;
+		};
 	}
 
 	const workerScript = path.join(__dirname, 'cue-policy-receipt-worker.js');
@@ -230,12 +292,13 @@ export async function createCuePolicyServiceForDataDir(
 			);
 
 	const presetStore = options.presetStore ?? createSettingsFilePresetStore(dataDir);
+	const boundHandleReady = boundGetDb() !== null;
 	const service = new CuePolicyService({
 		receipts,
-		getDb: options.getDb ?? getCueDbHandle,
-		cueDbPath: fs.existsSync(cueDbPath) || getCueDbHandle() ? cueDbPath : undefined,
+		getDb: boundGetDb,
+		cueDbPath: fs.existsSync(cueDbPath) || boundHandleReady ? cueDbPath : undefined,
 		presetStore,
-		getEnterpriseCeiling: options.getEnterpriseCeiling,
+		getEnterpriseCeiling: options.getEnterpriseCeiling ?? readInstalledCueEnterpriseCeiling,
 		headless: options.headless,
 	});
 
@@ -293,22 +356,26 @@ export function createDefaultSusFactorAdapter(
 	return {
 		async listBlocks(filter: CueSusFactorListFilter = {}): Promise<CueSusFactorBlock[]> {
 			const limit = Math.max(1, Math.min(500, Math.floor(filter.limit ?? 50)));
-			let rows = listDbSusFactorBlocks(limit * 4);
-			if (filter.sessionId !== undefined) {
-				rows = rows.filter((r) => r.sessionId === filter.sessionId);
-			}
-			if (filter.subscriptionName !== undefined) {
-				rows = rows.filter((r) => r.subscriptionName === filter.subscriptionName);
-			}
-			if (filter.allowed !== undefined) {
-				rows = rows.filter((r) => r.allowed === filter.allowed);
-			}
-			if (filter.dismissed !== undefined) {
-				rows = rows.filter((r) => r.dismissed === filter.dismissed);
-			}
-			return rows.slice(0, limit);
+			return listSusFactorBlocksFiltered({
+				sessionId: filter.sessionId,
+				subscriptionId: filter.subscriptionId,
+				subscriptionName: filter.subscriptionName,
+				allowed: filter.allowed,
+				dismissed: filter.dismissed,
+				includeAllowed: filter.includeAllowed,
+				includeDismissed: filter.includeDismissed,
+				limit,
+			});
 		},
 		async allowBlock(input: CueSusFactorAllowInput): Promise<CueSusFactorActionResult> {
+			if (input.dispatch && !susFactorDispatchHandler) {
+				return {
+					ok: false,
+					dispatched: false,
+					error:
+						'Cannot dispatch quarantined SusFactor event: no live event dispatcher is installed.',
+				};
+			}
 			const service = await getPolicyService();
 			return service.allowSusFactorBlock({
 				...input,
@@ -328,6 +395,11 @@ export function setDesktopCuePolicyService(service: CuePolicyService | null): vo
 }
 
 export function getDesktopCuePolicyService(): CuePolicyService | null {
+	return desktopPolicyService;
+}
+
+/** Alias for `getDesktopCuePolicyService()` used by runtime admission guards (e.g. SusFactor). */
+export function getCuePolicyService(): CuePolicyService | null {
 	return desktopPolicyService;
 }
 

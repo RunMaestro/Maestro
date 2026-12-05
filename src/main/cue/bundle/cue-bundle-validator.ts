@@ -32,7 +32,6 @@ import {
 	CUE_BUNDLE_VERSION,
 	classifyForbiddenBundleEntry,
 	isAllowedWorkspaceWritePath,
-	type CueBundleAgentSettings,
 	type CueBundleLocalData,
 	type CueBundleManifest,
 } from '../../../shared/cue-bundle-types';
@@ -363,24 +362,44 @@ export function validateCueBundleArchive(
 		) {
 			continue;
 		}
-		let settings: CueBundleAgentSettings;
+		let parsedSettings: unknown;
 		try {
-			settings = JSON.parse(entries.get(agent.settings)!.toString('utf-8'));
+			parsedSettings = JSON.parse(entries.get(agent.settings)!.toString('utf-8'));
 		} catch {
 			error('settings-invalid', 'Agent settings are not valid JSON', agent.settings);
 			continue;
 		}
-		if (
-			settings.autoRun &&
-			'workspace' in settings.autoRun &&
-			typeof settings.autoRun.workspace === 'string' &&
-			typeof settings.autoRun.path === 'string'
-		) {
-			const wsFolders = declaredAutoRunFoldersByWorkspace.get(settings.autoRun.workspace) ?? [];
-			wsFolders.push(settings.autoRun.path);
-			declaredAutoRunFoldersByWorkspace.set(settings.autoRun.workspace, wsFolders);
+		if (!isRecord(parsedSettings)) {
+			error('settings-invalid', 'Agent settings must be a JSON object', agent.settings);
+			continue;
 		}
-		for (const key of asStringList(settings.env?.required)) {
+		if (parsedSettings.autoRun !== undefined) {
+			if (!isRecord(parsedSettings.autoRun)) {
+				error('settings-invalid', 'Agent settings autoRun must be an object', agent.settings);
+			} else if (
+				'workspace' in parsedSettings.autoRun &&
+				typeof parsedSettings.autoRun.workspace === 'string' &&
+				typeof parsedSettings.autoRun.path === 'string'
+			) {
+				const wsFolders =
+					declaredAutoRunFoldersByWorkspace.get(parsedSettings.autoRun.workspace) ?? [];
+				wsFolders.push(parsedSettings.autoRun.path);
+				declaredAutoRunFoldersByWorkspace.set(parsedSettings.autoRun.workspace, wsFolders);
+			} else if (
+				!(
+					'bundlePath' in parsedSettings.autoRun &&
+					typeof parsedSettings.autoRun.bundlePath === 'string'
+				)
+			) {
+				error(
+					'settings-invalid',
+					'Agent settings autoRun must specify { workspace, path } or { bundlePath }',
+					agent.settings
+				);
+			}
+		}
+		const settingsEnv = isRecord(parsedSettings.env) ? parsedSettings.env : undefined;
+		for (const key of asStringList(settingsEnv?.required)) {
 			if (!secrets.has(key)) {
 				error(
 					'secret-not-declared',

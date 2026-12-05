@@ -13,7 +13,7 @@ import {
 	extractLeadingCommentBlock,
 	writeCueYamlAtomicSync,
 } from '../../../main/cue/cue-yaml-write';
-import { withCueYamlLock } from '../../../main/cue/config/cue-yaml-lock';
+import { withCueYamlLock, withCueYamlLocks } from '../../../main/cue/config/cue-yaml-lock';
 
 describe('extractLeadingCommentBlock', () => {
 	it('captures the leading comment + blank lines including the trailing newline', () => {
@@ -122,5 +122,92 @@ describe('withCueYamlLock', () => {
 
 		await expect(failing).rejects.toThrow('boom');
 		await expect(succeeding).resolves.toBe('recovered');
+	});
+
+	it('expires AsyncLocalStorage re-entry permission once the owning acquisition finishes', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-lock-expire-'));
+		try {
+			const order: string[] = [];
+			let detachedPromise: Promise<void> | undefined;
+
+			await withCueYamlLock(root, async () => {
+				order.push('ownerA:start');
+				// Schedule a detached callback that inherits ownerA's AsyncLocalStorage
+				// context but runs AFTER ownerA has released the lock.
+				detachedPromise = new Promise<void>((resolve, reject) => {
+					setTimeout(() => {
+						withCueYamlLock(root, async () => {
+							order.push('detachedA:run');
+						}).then(resolve, reject);
+					}, 15);
+				});
+				order.push('ownerA:end');
+			});
+
+			// Acquire ownerB immediately; ownerB holds the lock across the timer firing.
+			await withCueYamlLock(root, async () => {
+				order.push('ownerB:start');
+				await new Promise((resolve) => setTimeout(resolve, 45));
+				order.push('ownerB:end');
+			});
+
+			await detachedPromise;
+			expect(order).toEqual([
+				'ownerA:start',
+				'ownerA:end',
+				'ownerB:start',
+				'ownerB:end',
+				'detachedA:run',
+			]);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('recovers stale cross-process lock files and removes lock files on release', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-lock-stale-'));
+		try {
+			const maestroDir = path.join(root, '.maestro');
+			fs.mkdirSync(maestroDir, { recursive: true });
+			const lockPath = path.join(maestroDir, '.cue-yaml.lock');
+			// Dead PID + expired timestamp -> must be recovered cleanly.
+			fs.writeFileSync(
+				lockPath,
+				JSON.stringify({ pid: 99999999, token: 'stale', acquiredAt: Date.now() - 120_000 }),
+				'utf-8'
+			);
+
+			let lockExistsDuringWork = false;
+			await withCueYamlLock(root, () => {
+				lockExistsDuringWork = fs.existsSync(lockPath);
+			});
+
+			expect(lockExistsDuringWork).toBe(true);
+			expect(fs.existsSync(lockPath)).toBe(false);
+		} finally {
+			fs.rmSync(root, { recursive: true, force: true });
+		}
+	});
+
+	it('acquires multiple root locks in sorted order without deadlocking on reversed inputs', async () => {
+		const rootA = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-lock-multi-a-'));
+		const rootB = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-lock-multi-b-'));
+		try {
+			const events: string[] = [];
+			const job1 = withCueYamlLocks([rootA, rootB], async () => {
+				events.push('job1:start');
+				await new Promise((resolve) => setTimeout(resolve, 25));
+				events.push('job1:end');
+			});
+			const job2 = withCueYamlLocks([rootB, rootA], async () => {
+				events.push('job2:start');
+				events.push('job2:end');
+			});
+			await Promise.all([job1, job2]);
+			expect(events).toEqual(['job1:start', 'job1:end', 'job2:start', 'job2:end']);
+		} finally {
+			fs.rmSync(rootA, { recursive: true, force: true });
+			fs.rmSync(rootB, { recursive: true, force: true });
+		}
 	});
 });

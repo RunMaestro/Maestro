@@ -122,6 +122,16 @@ interface MatchingFiles {
 	unreadableDirs: string[];
 	/** True when the walk stopped early because `maxFiles` was reached. */
 	fileCapHit: boolean;
+	/** POSIX-normalized relative path of the last file collected in this pass, when any. */
+	lastVisitedPosix?: string;
+}
+
+function compareDirentsByName(a: fs.Dirent, b: fs.Dirent): number {
+	return a.name < b.name ? -1 : a.name > b.name ? 1 : 0;
+}
+
+function toPosixRelPath(relPath: string): string {
+	return relPath.split(path.sep).join('/');
 }
 
 function listMatchingFilesSync(
@@ -148,7 +158,7 @@ function listMatchingFilesSync(
 		if (results.fileCapHit) return;
 		let entries: fs.Dirent[];
 		try {
-			entries = fs.readdirSync(dir, { withFileTypes: true });
+			entries = fs.readdirSync(dir, { withFileTypes: true }).sort(compareDirentsByName);
 		} catch (err) {
 			if (dir === rootAbs) throw err;
 			// A static folder that does not exist yet holds nothing to remember.
@@ -165,13 +175,15 @@ function listMatchingFilesSync(
 				walk(fullPath);
 			} else if (entry.isFile()) {
 				const relPath = path.relative(rootAbs, fullPath);
+				const relPosix = toPosixRelPath(relPath);
 				// Globs use forward slashes; keep native paths for reads and hash tracking.
-				if (isMatch(relPath.split(path.sep).join('/'))) {
+				if (isMatch(relPosix)) {
 					if (results.files.length >= maxFiles) {
 						results.fileCapHit = true;
 						return;
 					}
 					results.files.push(relPath);
+					results.lastVisitedPosix = relPosix;
 				}
 			}
 		}
@@ -185,7 +197,8 @@ async function listMatchingFilesAsync(
 	projectRoot: string,
 	watchGlob: string,
 	maxFiles: number,
-	isStopped?: () => boolean
+	isStopped?: () => boolean,
+	startAfterPosix?: string
 ): Promise<MatchingFiles> {
 	const rootAbs = path.resolve(projectRoot);
 	const isMatch = picomatch(watchGlob);
@@ -206,7 +219,9 @@ async function listMatchingFilesAsync(
 		if (results.fileCapHit || isStopped?.()) return;
 		let entries: fs.Dirent[];
 		try {
-			entries = await fs.promises.readdir(dir, { withFileTypes: true });
+			entries = (await fs.promises.readdir(dir, { withFileTypes: true })).sort(
+				compareDirentsByName
+			);
 		} catch (err) {
 			if (dir === rootAbs) throw err;
 			// A static folder that does not exist yet holds nothing to remember.
@@ -223,13 +238,18 @@ async function listMatchingFilesAsync(
 				await walk(fullPath);
 			} else if (entry.isFile()) {
 				const relPath = path.relative(rootAbs, fullPath);
+				const relPosix = toPosixRelPath(relPath);
 				// Globs use forward slashes; keep native paths for reads and hash tracking.
-				if (isMatch(relPath.split(path.sep).join('/'))) {
+				if (isMatch(relPosix)) {
+					if (startAfterPosix !== undefined && relPosix <= startAfterPosix) {
+						continue;
+					}
 					if (results.files.length >= maxFiles) {
 						results.fileCapHit = true;
 						return;
 					}
 					results.files.push(relPath);
+					results.lastVisitedPosix = relPosix;
 				}
 			}
 		}
@@ -245,6 +265,47 @@ export interface ScannedTaskFile {
 	absPath: string;
 	content: string;
 	tasks: PendingTask[];
+}
+
+export interface TaskScanNowResult {
+	files: ScannedTaskFile[];
+	/** True when the scan stopped at `maxFiles` before visiting all matching files. */
+	truncated: boolean;
+}
+
+/**
+ * Walk `projectRoot`, match files against `watchGlob`, and return every file
+ * that currently has at least one pending task along with whether the file cap
+ * truncated the walk.
+ */
+export function scanTaskFilesNowDetailed(
+	projectRoot: string,
+	watchGlob: string,
+	bounds: CueTaskScannerBounds = {}
+): TaskScanNowResult {
+	const maxFiles = bounds.maxFiles ?? TASK_SCANNER_MAX_FILES;
+	const maxFileBytes = bounds.maxFileBytes ?? TASK_SCANNER_MAX_FILE_BYTES;
+	const results: ScannedTaskFile[] = [];
+	const matched = listMatchingFilesSync(projectRoot, watchGlob, maxFiles);
+
+	for (const relPath of matched.files) {
+		const absPath = path.resolve(projectRoot, relPath);
+		let content: string;
+		try {
+			const stat = fs.statSync(absPath);
+			if (stat.size > maxFileBytes) continue;
+			content = fs.readFileSync(absPath, 'utf-8');
+		} catch {
+			continue;
+		}
+
+		const tasks = extractPendingTasks(content);
+		if (tasks.length === 0) continue;
+
+		results.push({ relPath, absPath, content, tasks });
+	}
+
+	return { files: results, truncated: matched.fileCapHit };
 }
 
 /**
@@ -263,28 +324,7 @@ export function scanTaskFilesNow(
 	watchGlob: string,
 	bounds: CueTaskScannerBounds = {}
 ): ScannedTaskFile[] {
-	const maxFiles = bounds.maxFiles ?? TASK_SCANNER_MAX_FILES;
-	const maxFileBytes = bounds.maxFileBytes ?? TASK_SCANNER_MAX_FILE_BYTES;
-	const results: ScannedTaskFile[] = [];
-
-	for (const relPath of listMatchingFilesSync(projectRoot, watchGlob, maxFiles).files) {
-		const absPath = path.resolve(projectRoot, relPath);
-		let content: string;
-		try {
-			const stat = fs.statSync(absPath);
-			if (stat.size > maxFileBytes) continue;
-			content = fs.readFileSync(absPath, 'utf-8');
-		} catch {
-			continue;
-		}
-
-		const tasks = extractPendingTasks(content);
-		if (tasks.length === 0) continue;
-
-		results.push({ relPath, absPath, content, tasks });
-	}
-
-	return results;
+	return scanTaskFilesNowDetailed(projectRoot, watchGlob, bounds).files;
 }
 
 /**
@@ -306,6 +346,11 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 	// Track content hashes per file to only trigger on changes
 	const fileHashes = new Map<string, string>();
 	let initialScanComplete = false;
+	// Rotation cursor when a scan hits `maxFiles`: the next poll continues past
+	// this POSIX-normalized path so files beyond the cap are never starved.
+	let nextPassCursor: string | undefined;
+	const cycleSeen = new Set<string>();
+	const cycleUnreadableDirs = new Set<string>();
 
 	function hashContent(content: string): string {
 		return crypto.createHash('sha256').update(content).digest('hex');
@@ -320,31 +365,46 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 		scanInProgress = true;
 		try {
+			const startingFreshCycle = nextPassCursor === undefined;
+			if (startingFreshCycle) {
+				cycleSeen.clear();
+				cycleUnreadableDirs.clear();
+			}
 			const {
 				files: matchedFiles,
 				unreadableDirs,
 				fileCapHit,
-			} = await listMatchingFilesAsync(projectRoot, watchGlob, maxFiles, () => stopped);
+				lastVisitedPosix,
+			} = await listMatchingFilesAsync(
+				projectRoot,
+				watchGlob,
+				maxFiles,
+				() => stopped,
+				nextPassCursor
+			);
 			if (stopped) return;
 
-			if (fileCapHit) {
+			for (const relPath of matchedFiles) cycleSeen.add(relPath);
+			for (const dir of unreadableDirs) cycleUnreadableDirs.add(dir);
+
+			if (fileCapHit && lastVisitedPosix !== undefined) {
+				nextPassCursor = lastVisitedPosix;
+				onLog(
+					'warn',
+					`[CUE] "${triggerName}" task scan hit max file cap (${maxFiles}); continuing past "${lastVisitedPosix}" on next poll`
+				);
+			} else if (fileCapHit) {
 				onLog(
 					'warn',
 					`[CUE] "${triggerName}" task scan hit max file cap (${maxFiles}); remaining matching files skipped`
 				);
-			}
-
-			// Forget files that no longer match so the hash map cannot only grow.
-			// A file under a folder that could not be listed this time keeps its
-			// hash: after a transient error, unchanged files must stay quiet and
-			// changed files must still compare against their previous contents.
-			// Likewise, if we stopped early due to the file cap, skip pruning so
-			// truncated files don't thrash their hashes on the next pass.
-			if (!fileCapHit) {
-				const present = new Set(matchedFiles);
-				const unknownPrefixes = unreadableDirs.map((dir) => dir + path.sep);
+			} else {
+				// Completed a full walk (or finished the tail of a rotated cycle):
+				// reset cursor to the start and prune files absent from the whole cycle.
+				nextPassCursor = undefined;
+				const unknownPrefixes = [...cycleUnreadableDirs].map((dir) => dir + path.sep);
 				for (const relPath of fileHashes.keys()) {
-					if (present.has(relPath)) continue;
+					if (cycleSeen.has(relPath)) continue;
 					if (unknownPrefixes.some((prefix) => relPath.startsWith(prefix))) continue;
 					fileHashes.delete(relPath);
 				}

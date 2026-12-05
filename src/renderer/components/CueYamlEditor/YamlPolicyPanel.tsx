@@ -23,10 +23,108 @@ import type { Theme } from '../../types';
 
 const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
 
+interface SubscriptionBlockRange {
+	start: number;
+	end: number;
+	name?: string;
+}
+
+const SUB_NAME_LINE_REGEX =
+	/^\s*(?:-\s+)?name\s*:\s*(?:"([^"]*)"|'([^']*)'|([^#\s][^#]*?))\s*(?:#.*)?$/;
+
+function findSubscriptionBlockRanges(lines: readonly string[]): SubscriptionBlockRange[] {
+	let subsHeaderIdx = -1;
+	let subsIndent = 0;
+	for (let i = 0; i < lines.length; i++) {
+		const m = lines[i].match(/^(\s*)subscriptions\s*:/);
+		if (m) {
+			subsHeaderIdx = i;
+			subsIndent = m[1].length;
+			break;
+		}
+	}
+	if (subsHeaderIdx === -1) return [];
+
+	let sectionEnd = lines.length - 1;
+	let itemIndent: number | null = null;
+	const itemStarts: number[] = [];
+
+	for (let i = subsHeaderIdx + 1; i < lines.length; i++) {
+		const line = lines[i];
+		const trimmed = line.trim();
+		if (trimmed.length === 0 || trimmed.startsWith('#')) continue;
+
+		const leadingSpaces = line.match(/^(\s*)/)?.[1].length ?? 0;
+		if (leadingSpaces <= subsIndent && !trimmed.startsWith('-')) {
+			sectionEnd = i - 1;
+			break;
+		}
+		const dashMatch = line.match(/^(\s*)-(?:\s|$)/);
+		if (dashMatch) {
+			const dashIndent = dashMatch[1].length;
+			if (itemIndent === null) {
+				itemIndent = dashIndent;
+			}
+			if (dashIndent === itemIndent) {
+				itemStarts.push(i);
+			}
+		}
+	}
+
+	return itemStarts.map((start, idx) => {
+		const end = idx + 1 < itemStarts.length ? itemStarts[idx + 1] - 1 : sectionEnd;
+		let name: string | undefined;
+		for (let i = start; i <= end; i++) {
+			const nameMatch = lines[i].match(SUB_NAME_LINE_REGEX);
+			if (nameMatch) {
+				name = (nameMatch[1] ?? nameMatch[2] ?? nameMatch[3] ?? '').trim();
+				break;
+			}
+		}
+		return { start, end, name };
+	});
+}
+
+function resolveFallbackScanRange(
+	lines: readonly string[],
+	violation: CuePolicyViolation,
+	targetIdx: number
+): [number, number] | null {
+	const blocks = findSubscriptionBlockRanges(lines);
+	const targetSubName = violation.blastRadius?.affectedSubscriptions?.[0];
+
+	if (targetSubName) {
+		if (targetIdx >= 0) {
+			const containing = blocks.find((b) => targetIdx >= b.start && targetIdx <= b.end);
+			if (containing && (!containing.name || containing.name === targetSubName)) {
+				return [containing.start, containing.end];
+			}
+		}
+		const matched = blocks.find((b) => b.name === targetSubName);
+		if (matched) {
+			return [matched.start, matched.end];
+		}
+		// Never fall back to a document-wide scan when subscriptions exist and the
+		// flagged subscription's block could not be located.
+		return blocks.length > 0 ? null : [0, lines.length - 1];
+	}
+
+	if (targetIdx >= 0) {
+		const containing = blocks.find((b) => targetIdx >= b.start && targetIdx <= b.end);
+		if (containing) {
+			return [containing.start, containing.end];
+		}
+	}
+
+	return [0, lines.length - 1];
+}
+
 /**
  * Apply a violation's `safeFix.patch` directly to raw `cue.yaml` text,
  * targeting `violation.line` (1-based) when available so comments and
- * surrounding formatting stay intact.
+ * surrounding formatting stay intact. Fallback scans are strictly bounded to
+ * the flagged subscription's YAML block so a fix can never mutate another
+ * subscription.
  */
 export function applyYamlSafeFix(yamlText: string, violation: CuePolicyViolation): string {
 	const patch = violation.safeFix?.patch;
@@ -37,6 +135,7 @@ export function applyYamlSafeFix(yamlText: string, violation: CuePolicyViolation
 		typeof violation.line === 'number' && violation.line >= 1 && violation.line <= lines.length
 			? violation.line - 1
 			: -1;
+	const scanRange = resolveFallbackScanRange(lines, violation, targetIdx);
 
 	// 1. Shell arg safety: rewrite {{CUE_VAR}} -> "$CUE_VAR"
 	if (
@@ -53,12 +152,23 @@ export function applyYamlSafeFix(yamlText: string, violation: CuePolicyViolation
 			return lines.join('\n');
 		}
 		RAW_SHELL_TEMPLATE_REGEX.lastIndex = 0;
-		if (RAW_SHELL_TEMPLATE_REGEX.test(yamlText)) {
-			RAW_SHELL_TEMPLATE_REGEX.lastIndex = 0;
-			return yamlText.replace(RAW_SHELL_TEMPLATE_REGEX, (_m, varName: string) => `"$${varName}"`);
+		if (scanRange) {
+			let replacedInBlock = false;
+			for (let i = scanRange[0]; i <= scanRange[1]; i++) {
+				if (RAW_SHELL_TEMPLATE_REGEX.test(lines[i])) {
+					RAW_SHELL_TEMPLATE_REGEX.lastIndex = 0;
+					lines[i] = lines[i].replace(
+						RAW_SHELL_TEMPLATE_REGEX,
+						(_m, varName: string) => `"$${varName}"`
+					);
+					replacedInBlock = true;
+				}
+				RAW_SHELL_TEMPLATE_REGEX.lastIndex = 0;
+			}
+			if (replacedInBlock) return lines.join('\n');
 		}
 		if (typeof patch.shell === 'string' && targetIdx >= 0) {
-			const match = lines[targetIdx].match(/^(\s*(?:shell|command)\s*:\s*).*$/);
+			const match = lines[targetIdx].match(/^(\s*(?:-\s+)?(?:shell|command)\s*:\s*).*$/);
 			if (match) {
 				lines[targetIdx] = `${match[1]}${JSON.stringify(patch.shell)}`;
 				return lines.join('\n');
@@ -70,7 +180,7 @@ export function applyYamlSafeFix(yamlText: string, violation: CuePolicyViolation
 	if (typeof patch.secret_env === 'string' || typeof patch.webhook_secret_env === 'string') {
 		const envName = String(patch.secret_env ?? patch.webhook_secret_env);
 		const replaceSecretLine = (line: string) => {
-			const m = line.match(/^(\s*)secret\s*:.*$/);
+			const m = line.match(/^(\s*(?:-\s+)?)secret\s*:.*$/);
 			if (m) return `${m[1]}secret_env: ${envName}`;
 			return line;
 		};
@@ -81,11 +191,13 @@ export function applyYamlSafeFix(yamlText: string, violation: CuePolicyViolation
 				return lines.join('\n');
 			}
 		}
-		for (let i = 0; i < lines.length; i++) {
-			const updated = replaceSecretLine(lines[i]);
-			if (updated !== lines[i]) {
-				lines[i] = updated;
-				return lines.join('\n');
+		if (scanRange) {
+			for (let i = scanRange[0]; i <= scanRange[1]; i++) {
+				const updated = replaceSecretLine(lines[i]);
+				if (updated !== lines[i]) {
+					lines[i] = updated;
+					return lines.join('\n');
+				}
 			}
 		}
 	}
@@ -98,18 +210,22 @@ export function applyYamlSafeFix(yamlText: string, violation: CuePolicyViolation
 			typeof rawValue === 'string' || typeof rawValue === 'number' || typeof rawValue === 'boolean'
 				? String(rawValue)
 				: JSON.stringify(rawValue);
-		const keyRegex = new RegExp(`^(\\s*${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*).*$`);
+		const keyRegex = new RegExp(
+			`^(\\s*(?:-\\s+)?${key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}\\s*:\\s*).*$`
+		);
 
 		if (targetIdx >= 0 && keyRegex.test(lines[targetIdx])) {
 			lines[targetIdx] = lines[targetIdx].replace(keyRegex, `$1${formattedValue}`);
 			modified = true;
 			continue;
 		}
-		for (let i = 0; i < lines.length; i++) {
-			if (keyRegex.test(lines[i])) {
-				lines[i] = lines[i].replace(keyRegex, `$1${formattedValue}`);
-				modified = true;
-				break;
+		if (scanRange) {
+			for (let i = scanRange[0]; i <= scanRange[1]; i++) {
+				if (keyRegex.test(lines[i])) {
+					lines[i] = lines[i].replace(keyRegex, `$1${formattedValue}`);
+					modified = true;
+					break;
+				}
 			}
 		}
 	}

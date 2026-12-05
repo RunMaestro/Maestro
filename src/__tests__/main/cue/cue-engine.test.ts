@@ -64,6 +64,10 @@ vi.mock('../../../main/cue/cue-task-scanner', async () => {
 		createCueTaskScanner: (...args: unknown[]) => mockCreateCueTaskScanner(args[0]),
 		scanTaskFilesNow: (projectRoot: string, watchGlob: string) =>
 			mockScanTaskFilesNow(projectRoot, watchGlob),
+		scanTaskFilesNowDetailed: (projectRoot: string, watchGlob: string) => ({
+			files: mockScanTaskFilesNow(projectRoot, watchGlob),
+			truncated: false,
+		}),
 		buildTaskPendingPayload: actual.buildTaskPendingPayload,
 	};
 });
@@ -93,6 +97,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
 	getCueFailureStreakRecords: (orphanedMessage: string) =>
 		mockGetCueFailureStreakRecords(orphanedMessage),
+	getCueRuntimeGuardHistory: () => ({ usageSamples: [], firingEvents: [] }),
 	failOrphanedRunningEvents: () => 0,
 	isCueDbReady: () => true,
 	recordCueEvent: vi.fn(),

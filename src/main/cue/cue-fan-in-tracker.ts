@@ -162,6 +162,8 @@ export interface CueFanInTracker {
 	getActiveTrackerKeys(): string[];
 	/** Returns the ms timestamp when the first completion arrived for a tracker, or undefined if not found. */
 	getTrackerCreatedAt(key: string): number | undefined;
+	/** Returns the effective timeout (ms) that armed a tracker's timer, or undefined if not found. */
+	getTrackerTimeoutMs(key: string): number | undefined;
 	/** Force-expire a tracker by key without dispatching or waiting for timeout. Used by the cleanup service. */
 	expireTracker(key: string): void;
 	/**
@@ -177,6 +179,8 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 	const fanInTimers = new Map<string, ReturnType<typeof setTimeout>>();
 	/** Tracks when the first completion arrived for each tracker key (for cleanup staleness checks). */
 	const fanInCreatedAt = new Map<string, number>();
+	/** Effective timeout (ms) that armed each live tracker timer, preserved across config reloads. */
+	const fanInTimeoutMs = new Map<string, number>();
 	/** Owner and subscription per tracker key, so persisted rows can be addressed without re-splitting the key. */
 	const fanInOwners = new Map<string, { ownerSessionId: string; subscriptionName: string }>();
 
@@ -185,6 +189,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 		const owner = fanInOwners.get(key);
 		fanInTrackers.delete(key);
 		fanInCreatedAt.delete(key);
+		fanInTimeoutMs.delete(key);
 		fanInOwners.delete(key);
 		const timer = fanInTimers.get(key);
 		if (timer) {
@@ -411,13 +416,12 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 
 			// Start timeout timer on first source completion
 			if (tracker.size === 1 && !fanInTimers.has(key)) {
+				const armedTimeoutMs = timeoutMsFor(sub, settings);
 				fanInCreatedAt.set(key, Date.now());
-				const timer = setTimeout(
-					() => {
-						handleFanInTimeout(key, ownerSessionId, settings, sub, sources);
-					},
-					timeoutMsFor(sub, settings)
-				);
+				fanInTimeoutMs.set(key, armedTimeoutMs);
+				const timer = setTimeout(() => {
+					handleFanInTimeout(key, ownerSessionId, settings, sub, sources);
+				}, armedTimeoutMs);
 				fanInTimers.set(key, timer);
 			}
 
@@ -433,6 +437,9 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 				output: completion.output,
 				truncated: completion.truncated,
 				chainDepth: completion.chainDepth,
+				...(completion.status ? { status: completion.status } : {}),
+				...(completion.chainRootId ? { chainRootId: completion.chainRootId } : {}),
+				...(completion.parentEventId ? { parentEventId: completion.parentEventId } : {}),
 				startedAt: fanInCreatedAt.get(key) ?? now,
 				completedAt: now,
 			});
@@ -473,6 +480,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 			}
 			fanInTimers.clear();
 			fanInCreatedAt.clear();
+			fanInTimeoutMs.clear();
 		},
 
 		forgetInMemory(): void {
@@ -481,6 +489,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 				clearTimeout(timer);
 			}
 			fanInTimers.clear();
+			fanInTimeoutMs.clear();
 		},
 
 		restore(rows, lookup, now = Date.now()): FanInRestoreResult {
@@ -519,11 +528,16 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 						output: row.output,
 						truncated: row.truncated,
 						chainDepth: row.chainDepth,
+						...(row.status ? { status: row.status } : {}),
+						...(row.chainRootId ? { chainRootId: row.chainRootId } : {}),
+						...(row.parentEventId ? { parentEventId: row.parentEventId } : {}),
 					});
 				}
 				const startedAt = Math.min(...group.map((row) => row.startedAt));
+				const armedTimeoutMs = timeoutMsFor(sub, settings);
 				fanInTrackers.set(key, tracker);
 				fanInCreatedAt.set(key, startedAt);
+				fanInTimeoutMs.set(key, armedTimeoutMs);
 				fanInOwners.set(key, { ownerSessionId, subscriptionName });
 
 				if ([...resolved].every((id) => tracker.has(id))) {
@@ -532,7 +546,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 					continue;
 				}
 
-				const remainingMs = timeoutMsFor(sub, settings) - (now - startedAt);
+				const remainingMs = armedTimeoutMs - (now - startedAt);
 				if (remainingMs <= 0) {
 					result.expired++;
 					deps.onLog(
@@ -560,6 +574,10 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 			return fanInCreatedAt.get(key);
 		},
 
+		getTrackerTimeoutMs(key: string): number | undefined {
+			return fanInTimeoutMs.get(key);
+		},
+
 		expireTracker(key: string): void {
 			forgetTracker(key);
 		},
@@ -582,8 +600,7 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 				if (!lookup) continue;
 
 				const { sub, settings, sources } = lookup;
-				const timeoutMs =
-					(sub.fan_in_timeout_minutes ?? settings.timeout_minutes ?? 30) * 60 * 1000;
+				const timeoutMs = fanInTimeoutMs.get(key) ?? timeoutMsFor(sub, settings);
 				// Clamp clock-backward cases to 0 so we never report phantom negative stalls.
 				const elapsedMs = Math.max(0, now - createdAt);
 				const percentElapsed = timeoutMs > 0 ? (elapsedMs / timeoutMs) * 100 : 0;

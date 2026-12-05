@@ -29,6 +29,7 @@ import {
 } from '../../../../shared/cue';
 import { applyWebhookToTriggerConfig } from './webhookTriggerConfig';
 import { cueTurnSettingsOf } from '../../../../shared/cue/turn-settings';
+import type { CuePermissionMode } from '../../../../shared/cue/policy-contracts';
 import type { EffortLevel, ModelTier } from '../../../../shared/modelTiers';
 
 /** Minimal graph session input - compatible with both local and cue-types CueGraphSession */
@@ -401,20 +402,34 @@ function getOrCreateAgentNode(
 	position: { x: number; y: number },
 	forceNew?: boolean,
 	nodeKey?: string,
-	nodeKeyToNode?: Map<string, PipelineNode>
+	nodeKeyToNode?: Map<string, PipelineNode>,
+	permissionMode?: CuePermissionMode
 ): PipelineNode {
 	if (nodeKey && nodeKeyToNode) {
 		const existing = nodeKeyToNode.get(nodeKey);
-		if (existing && existing.type === 'agent') return existing;
+		if (
+			existing &&
+			existing.type === 'agent' &&
+			(existing.data as AgentNodeData).permissionMode === permissionMode
+		) {
+			return existing;
+		}
 	}
 
 	// Legacy dedup-by-sessionName path. Skip when we have an explicit key -
 	// the key-based path above is authoritative; falling through here for
 	// keyed subs would re-merge them by sessionName and re-introduce the
 	// "two trigger subs collapse into one node" bug we're fixing.
+	// Also keep separate nodes when two legacy subscriptions target the same
+	// session with different permission modes so opening and saving never
+	// elevates a readonly subscription to full access.
 	if (!forceNew && !nodeKey) {
 		for (const [, node] of nodeMap) {
-			if (node.type === 'agent' && (node.data as AgentNodeData).sessionName === sessionName) {
+			if (
+				node.type === 'agent' &&
+				(node.data as AgentNodeData).sessionName === sessionName &&
+				(node.data as AgentNodeData).permissionMode === permissionMode
+			) {
 				return node;
 			}
 		}
@@ -422,6 +437,7 @@ function getOrCreateAgentNode(
 
 	const session = sessions.find((s) => s.name === sessionName);
 	const nodeId = `agent-${sessionName}-${nodeMap.size}`;
+	const canBindNodeKey = Boolean(nodeKey && (!nodeKeyToNode || !nodeKeyToNode.has(nodeKey)));
 
 	const node: PipelineNode = {
 		id: nodeId,
@@ -431,12 +447,13 @@ function getOrCreateAgentNode(
 			sessionId: session?.id ?? sessionName,
 			sessionName,
 			toolType: session?.toolType ?? 'claude-code',
-			...(nodeKey ? { nodeKey } : {}),
+			...(canBindNodeKey && nodeKey ? { nodeKey } : {}),
+			...(permissionMode ? { permissionMode } : {}),
 		} as AgentNodeData,
 	};
 
 	nodeMap.set(nodeId, node);
-	if (nodeKey && nodeKeyToNode) nodeKeyToNode.set(nodeKey, node);
+	if (canBindNodeKey && nodeKey && nodeKeyToNode) nodeKeyToNode.set(nodeKey, node);
 	return node;
 }
 
@@ -746,7 +763,8 @@ export function subscriptionsToPipelines(
 							pos,
 							false,
 							fanOutNodeKeys?.[i],
-							nodeKeyToNode
+							nodeKeyToNode,
+							sub.permission_mode
 						);
 						sessionToNode.set(sessionName, agentNode);
 						sessionColumn.set(sessionName, 1);
@@ -861,7 +879,8 @@ export function subscriptionsToPipelines(
 						pos,
 						false,
 						sub.target_node_key,
-						nodeKeyToNode
+						nodeKeyToNode,
+						sub.permission_mode
 					);
 					sessionToNode.set(targetSessionName, agentNode);
 					subNameToNode.set(sub.name, agentNode);
@@ -1148,7 +1167,8 @@ export function subscriptionsToPipelines(
 					pos,
 					alreadyInChain,
 					sub.target_node_key,
-					nodeKeyToNode
+					nodeKeyToNode,
+					sub.permission_mode
 				);
 				sessionToNode.set(targetSessionName, targetNode);
 				subNameToNode.set(sub.name, targetNode);

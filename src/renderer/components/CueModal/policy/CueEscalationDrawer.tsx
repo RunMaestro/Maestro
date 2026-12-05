@@ -32,7 +32,7 @@ import type {
 	CueEscalationResolvedEvent,
 	CuePolicyAbortEscalationInput,
 	CuePolicyApproveEscalationInput,
-	CuePolicyGrantRequest,
+	CueTier1GrantRequest,
 } from '../../../../main/preload/cuePolicy';
 import type { Theme } from '../../../types';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
@@ -66,8 +66,8 @@ export interface CueEscalationDrawerProps {
 		input: CuePolicyApproveEscalationInput
 	) => Promise<CueEscalationResolveResult>;
 	onAbortEscalation: (input: CuePolicyAbortEscalationInput) => Promise<CueEscalationResolveResult>;
-	/** Remote-safe Tier 1 waiver grant (keeps Tier 1 flex working on web-desktop). */
-	onGrantTier1Waiver?: (request: CuePolicyGrantRequest) => Promise<CueWaiverRecord>;
+	/** Remote-safe Tier 1 waiver grant (resolves the Tier 1 escalation card on web-desktop). */
+	onGrantTier1Waiver?: (request: CueTier1GrantRequest) => Promise<CueWaiverRecord>;
 	/** Optional custom callback when Tier 2/3 review is requested; if omitted, drawer opens the modal itself. */
 	onReviewElevatedEscalation?: (escalation: CuePendingEscalationSummary) => void;
 	/** Optional action to jump to Audit Trail from the empty state. */
@@ -231,6 +231,7 @@ export function CueEscalationDrawer({
 	};
 
 	const handleTier1Flex = async (escalation: CuePendingEscalationSummary) => {
+		if (stoppingAll) return;
 		const id = escalation.escalationId;
 		setBusy(id, true);
 		clearError(id);
@@ -239,18 +240,28 @@ export function CueEscalationDrawer({
 			const nextChainRuns = isChainCap ? computeNextChainRunsOverride(escalation) : undefined;
 			const overrideValue = isChainCap ? { max_chain_runs: nextChainRuns } : undefined;
 
+			const reason = isChainCap
+				? webDesktop
+					? `Allowed +${CHAIN_RUNS_STEP} chain runs from web-desktop escalation drawer`
+					: `Allowed +${CHAIN_RUNS_STEP} chain runs from escalation drawer`
+				: webDesktop
+					? 'Allowed Tier 1 escalation once from web-desktop escalation drawer'
+					: 'Allowed Tier 1 escalation once';
+
+			// On web-desktop, cuePolicy:approveEscalation is desktop-only (PM-04);
+			// route Tier 1 Allow Once through the remote-safe grantTier1Waiver channel
+			// WITH escalationId + correlationToken so the server resolves this exact
+			// Tier 1 escalation card atomically.
 			if (webDesktop && onGrantTier1Waiver) {
 				await onGrantTier1Waiver({
 					policyId: escalation.policyId,
 					scope: 'once',
-					overrideValue: nextChainRuns,
-					overrideBoundsKind: isChainCap ? 'chain-runs' : undefined,
 					sessionId: escalation.sessionId,
 					subscriptionName: escalation.subscriptionName,
-					pipelineName: escalation.pipelineName,
-					reason: isChainCap
-						? `Allowed +${CHAIN_RUNS_STEP} chain runs from web-desktop escalation drawer`
-						: 'Flexed Tier 1 guardrail from web-desktop escalation drawer',
+					overrideValue,
+					reason,
+					escalationId: escalation.escalationId,
+					correlationToken: escalation.correlationToken,
 				});
 			} else {
 				await onApproveEscalation({
@@ -258,9 +269,7 @@ export function CueEscalationDrawer({
 					correlationToken: escalation.correlationToken,
 					scope: 'once',
 					overrideValue,
-					reason: isChainCap
-						? `Allowed +${CHAIN_RUNS_STEP} chain runs from escalation drawer`
-						: 'Allowed Tier 1 escalation once',
+					reason,
 				});
 			}
 		} catch (err) {
@@ -558,7 +567,7 @@ export function CueEscalationDrawer({
 												<button
 													type="button"
 													onClick={() => void handleTier1Flex(escalation)}
-													disabled={isBusy}
+													disabled={isBusy || stoppingAll}
 													className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 ${touchClass}`}
 													style={{
 														backgroundColor: theme.colors.accent,
@@ -573,7 +582,12 @@ export function CueEscalationDrawer({
 												<button
 													type="button"
 													onClick={() => handleOpenElevatedReview(escalation)}
-													disabled={isBusy || webDesktop || escalation.violation.enterpriseLocked}
+													disabled={
+														isBusy ||
+														stoppingAll ||
+														webDesktop ||
+														escalation.violation.enterpriseLocked
+													}
 													className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded text-xs font-semibold transition-colors cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed ${touchClass}`}
 													style={
 														escalation.tier === 3
@@ -596,7 +610,7 @@ export function CueEscalationDrawer({
 											<button
 												type="button"
 												onClick={() => void handleAbort(escalation)}
-												disabled={isBusy}
+												disabled={isBusy || stoppingAll}
 												className={`inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs font-medium transition-colors cursor-pointer disabled:opacity-50 ${touchClass}`}
 												style={{
 													backgroundColor: theme.colors.bgMain,
