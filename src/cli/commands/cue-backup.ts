@@ -277,7 +277,7 @@ export async function cueBackupRestore(
 				...(relativePath ? { relativePath } : {}),
 				...(options.workspace ? { workspaceId: options.workspace.trim() } : {}),
 			},
-			(backupsDir) => {
+			async (backupsDir) => {
 				const filePath = resolveCueBackupIdentifier(id, { backupsDir });
 				if (relativePath) {
 					const manifest = inspectCueBackup(filePath, { backupsDir });
@@ -299,7 +299,7 @@ export async function cueBackupRestore(
 						}
 						workspaceId = matching[0].id;
 					}
-					restoreCueBackupFile(filePath, workspaceId, relativePath, { backupsDir });
+					await restoreCueBackupFile(filePath, workspaceId, relativePath, { backupsDir });
 					return {
 						mode: 'file' as const,
 						filePath,
@@ -310,7 +310,7 @@ export async function cueBackupRestore(
 						skipped: [],
 					};
 				}
-				const restored = restoreCueBackupAll(filePath, { backupsDir });
+				const restored = await restoreCueBackupAll(filePath, { backupsDir });
 				return {
 					mode: 'all' as const,
 					filePath,

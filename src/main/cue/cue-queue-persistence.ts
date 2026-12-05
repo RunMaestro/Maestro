@@ -23,6 +23,7 @@ import type {
 	CueSubscription,
 } from './cue-types';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
 import {
 	getQueuedEvents,
 	removeQueuedEvent,
@@ -33,6 +34,25 @@ import {
 	type CueQueuedEventRecord,
 } from './cue-db';
 import { captureException } from '../utils/sentry';
+
+/**
+ * Dispatching subscription's source identity and policy fields carried across
+ * fan-out, in-memory queuing, and durable queue persistence/restore so
+ * execution and permission resolution always use the dispatching subscription's
+ * true owner project root and policy settings rather than looking up by name in
+ * the target agent's config.
+ */
+export interface CueDispatchPolicyContext {
+	sourceSessionId?: string;
+	sourceProjectRoot?: string;
+	permissionMode?: CuePermissionMode;
+	webhookBodyMaxChars?: number;
+	maxRunsPerHour?: number;
+	sourceOutputMaxChars?: number;
+	cliSendTimeoutMs?: number;
+	susfactorEnabled?: boolean;
+	susfactorMaxChars?: number;
+}
 
 /** Shape matching cue-run-manager's QueuedEvent (subset - only what's persisted). */
 export interface PersistableQueueEntry {
@@ -68,6 +88,8 @@ export interface PersistableQueueEntry {
 	notify?: CueNotifyConfig;
 	/** The subscription's model choice, so a restored run keeps it. */
 	turnSettings?: CueTurnSettings;
+	/** Dispatching subscription identity and policy fields (preserved across fan-out & restore). */
+	dispatchPolicy?: CueDispatchPolicyContext;
 }
 
 export type DurableRestoreState = 'ready' | 'deferred' | 'removed';
@@ -84,6 +106,7 @@ export interface RestoredQueueEntry extends PersistableQueueEntry {
  * and strips the key before the event reaches anything else.
  */
 const DRAINED_AT_KEY = 'maestroDrainedAt';
+const DISPATCH_POLICY_KEY = 'maestroDispatchPolicy';
 
 export interface CueQueuePersistence {
 	persist(sessionId: string, persistId: string, entry: PersistableQueueEntry): void | boolean;
@@ -142,15 +165,16 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 		entry: PersistableQueueEntry
 	): void | boolean {
 		currentStartWrites?.add(persistId);
+		const persistedEvent: Record<string, unknown> = { ...entry.event };
+		if (entry.drainedAt !== undefined) persistedEvent[DRAINED_AT_KEY] = entry.drainedAt;
+		if (entry.dispatchPolicy !== undefined) {
+			persistedEvent[DISPATCH_POLICY_KEY] = entry.dispatchPolicy;
+		}
 		const record: CueQueuedEventRecord = {
 			id: persistId,
 			sessionId,
 			subscriptionName: entry.subscriptionName,
-			eventJson: JSON.stringify(
-				entry.drainedAt !== undefined
-					? { ...entry.event, [DRAINED_AT_KEY]: entry.drainedAt }
-					: entry.event
-			),
+			eventJson: JSON.stringify(persistedEvent),
 			prompt: entry.prompt,
 			outputPrompt: entry.outputPrompt ?? null,
 			cliOutputJson: entry.cliOutput ? JSON.stringify(entry.cliOutput) : null,
@@ -322,13 +346,25 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 			let cliOutput: { target: string } | undefined;
 			let command: CueCommand | undefined;
 			let drainedAt: number | undefined;
+			let dispatchPolicy: CueDispatchPolicyContext | undefined;
 			let autoRun: CueAutoRunConfig | undefined;
 			let notify: CueNotifyConfig | undefined;
 			let turnSettings: CueTurnSettings | undefined;
 			try {
-				const parsed = JSON.parse(row.eventJson) as CueEvent & { [DRAINED_AT_KEY]?: unknown };
+				const parsed = JSON.parse(row.eventJson) as CueEvent & {
+					[DRAINED_AT_KEY]?: unknown;
+					[DISPATCH_POLICY_KEY]?: unknown;
+				};
 				if (typeof parsed[DRAINED_AT_KEY] === 'number') drainedAt = parsed[DRAINED_AT_KEY];
 				delete parsed[DRAINED_AT_KEY];
+				if (
+					parsed[DISPATCH_POLICY_KEY] &&
+					typeof parsed[DISPATCH_POLICY_KEY] === 'object' &&
+					!Array.isArray(parsed[DISPATCH_POLICY_KEY])
+				) {
+					dispatchPolicy = parsed[DISPATCH_POLICY_KEY] as CueDispatchPolicyContext;
+				}
+				delete parsed[DISPATCH_POLICY_KEY];
 				event = parsed;
 				cliOutput = row.cliOutputJson ? JSON.parse(row.cliOutputJson) : undefined;
 				command = row.commandJson ? JSON.parse(row.commandJson) : undefined;
@@ -405,6 +441,7 @@ export function createCueQueuePersistence(deps: CueQueuePersistenceDeps): CueQue
 				autoRun,
 				notify,
 				turnSettings,
+				...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
 				...(drainedAt !== undefined ? { drainedAt } : {}),
 			};
 			if (!restored.has(row.sessionId)) restored.set(row.sessionId, []);

@@ -22,8 +22,11 @@ import {
 	type CuePipelineSessionInfo as SessionInfo,
 	type PipelineNode,
 } from '../../../../shared/cue-pipeline-types';
+import { isWindows } from '../../../../shared/platformDetection';
 import { useDebouncedCallback } from '../../../hooks/utils';
 import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
 import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
@@ -170,12 +173,17 @@ export function CommandConfigPanel({
 		},
 		300
 	);
-	const { debouncedCallback: debouncedSetShell, flush: flushShell } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { shell: args[0] as string });
-		},
-		300
+	const {
+		debouncedCallback: debouncedSetShell,
+		flush: flushShell,
+		cancel: cancelShell,
+	} = useDebouncedCallback((...args: unknown[]) => {
+		onUpdateNode(node.id, { shell: args[0] as string });
+	}, 300);
+	const owningStoreSession = useSessionStore((state) =>
+		data.owningSessionId ? state.sessions.find((s) => s.id === data.owningSessionId) : undefined
 	);
+	const isPosixShellTarget = !isWindows() || isSessionRemote(owningStoreSession);
 	const { debouncedCallback: debouncedSetTarget, flush: flushTarget } = useDebouncedCallback(
 		(...args: unknown[]) => {
 			onUpdateNode(node.id, { cliTarget: args[0] as string });
@@ -482,7 +490,9 @@ export function CommandConfigPanel({
 						);
 						if (matches.length === 0) return null;
 						const firstVar = matches[0];
-						const fixedCommand = rewriteShellTemplateVarsToEnv(localShell);
+						const fixedCommand = isPosixShellTarget
+							? rewriteShellTemplateVarsToEnv(localShell)
+							: null;
 						const floorViolation: CuePolicyViolation = {
 							policyId: 'cue.floor.shell-arg-safety',
 							tier: 0,
@@ -495,10 +505,14 @@ export function CommandConfigPanel({
 							requireConfirmPhrase: false,
 							requireReason: false,
 							enterpriseLocked: false,
-							safeFix: {
-								label: `Replace with "$${firstVar}" env var`,
-								patch: { shell: fixedCommand },
-							},
+							...(fixedCommand !== null
+								? {
+										safeFix: {
+											label: `Replace with "$${firstVar}" env var`,
+											patch: { shell: fixedCommand },
+										},
+									}
+								: {}),
 							blastRadius: {
 								summary: 'Shell command interpolates untrusted template values directly.',
 								affectedAgents: data.owningSessionName ? [data.owningSessionName] : [],
@@ -506,7 +520,9 @@ export function CommandConfigPanel({
 								shellCommands: [localShell],
 							},
 							remediation: {
-								summary: `Reference the sanitized environment variable "$${firstVar}" instead of raw {{${firstVar}}} interpolation.`,
+								summary: isPosixShellTarget
+									? `Reference the sanitized environment variable "$${firstVar}" instead of raw {{${firstVar}}} interpolation.`
+									: `Read the sanitized ${firstVar} environment variable directly in your script or program (or use %${firstVar}% where safe in cmd.exe) instead of raw {{${firstVar}}} interpolation.`,
 							},
 						};
 						return (
@@ -515,10 +531,15 @@ export function CommandConfigPanel({
 								violation={floorViolation}
 								compact
 								testId="command-shell-floor-notice"
-								onApplySafeFix={() => {
-									setLocalShell(fixedCommand);
-									onUpdateNode(node.id, { shell: fixedCommand });
-								}}
+								onApplySafeFix={
+									fixedCommand !== null
+										? () => {
+												cancelShell();
+												setLocalShell(fixedCommand);
+												onUpdateNode(node.id, { shell: fixedCommand });
+											}
+										: undefined
+								}
 							/>
 						);
 					})()}
@@ -526,7 +547,11 @@ export function CommandConfigPanel({
 					<textarea
 						value={localShell}
 						onChange={handleShellChange}
-						placeholder='e.g. npm run lint -- "$CUE_FILE_PATH"'
+						placeholder={
+							isPosixShellTarget
+								? 'e.g. npm run lint -- "$CUE_FILE_PATH"'
+								: 'e.g. node scripts/lint.mjs "%CUE_FILE_PATH%"'
+						}
 						spellCheck={false}
 						style={{
 							...themedInputStyle,
@@ -545,10 +570,23 @@ export function CommandConfigPanel({
 							flexShrink: 0,
 						}}
 					>
-						Runs through the user&apos;s shell in the owning agent&apos;s project root. Reference
-						Cue values via sanitized environment variables (<code>&quot;$CUE_FILE_PATH&quot;</code>,{' '}
-						<code>&quot;$CUE_FROM_AGENT&quot;</code>, <code>&quot;$CUE_SOURCE_OUTPUT&quot;</code>)
-						rather than raw <code>{'{{CUE_*}}'}</code> interpolation to prevent shell injection.
+						{isPosixShellTarget ? (
+							<>
+								Runs through the user&apos;s shell in the owning agent&apos;s project root.
+								Reference Cue values via sanitized environment variables (
+								<code>&quot;$CUE_FILE_PATH&quot;</code>, <code>&quot;$CUE_FROM_AGENT&quot;</code>,{' '}
+								<code>&quot;$CUE_SOURCE_OUTPUT&quot;</code>) rather than raw{' '}
+								<code>{'{{CUE_*}}'}</code> interpolation to prevent shell injection.
+							</>
+						) : (
+							<>
+								Runs through Windows cmd.exe in the owning agent&apos;s project root. Read sanitized
+								Cue environment variables (<code>CUE_FILE_PATH</code>, <code>CUE_FROM_AGENT</code>,{' '}
+								<code>CUE_SOURCE_OUTPUT</code>) directly from your script or program (or{' '}
+								<code>%CUE_FILE_PATH%</code> where safe) rather than raw <code>{'{{CUE_*}}'}</code>{' '}
+								interpolation to prevent shell injection.
+							</>
+						)}
 					</div>
 				</div>
 			) : (

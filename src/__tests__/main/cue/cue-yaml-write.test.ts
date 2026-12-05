@@ -5,7 +5,7 @@
  * comment-preservation and atomic-write logic lives in one place.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
@@ -208,6 +208,63 @@ describe('withCueYamlLock', () => {
 		} finally {
 			fs.rmSync(rootA, { recursive: true, force: true });
 			fs.rmSync(rootB, { recursive: true, force: true });
+		}
+	});
+
+	it('keeps backoff sleep timers referenced while waiting on an active cross-process lock', async () => {
+		const root = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-lock-ref-'));
+		const maestroDir = path.join(root, '.maestro');
+		fs.mkdirSync(maestroDir, { recursive: true });
+		const lockPath = path.join(maestroDir, '.cue-yaml.lock');
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: process.pid, token: 'external-holder', acquiredAt: Date.now() }),
+			'utf-8'
+		);
+
+		const originalSetTimeout = globalThis.setTimeout;
+		const lockWaitTimers: ReturnType<typeof setTimeout>[] = [];
+		let unrefCalledCount = 0;
+
+		const releaseTimer = originalSetTimeout(() => {
+			try {
+				fs.unlinkSync(lockPath);
+			} catch {
+				// ignore
+			}
+		}, 35);
+
+		const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((
+			fn: (...args: unknown[]) => void,
+			delay?: number,
+			...args: unknown[]
+		) => {
+			const timer = originalSetTimeout(fn, delay, ...args);
+			const origUnref = timer.unref?.bind(timer);
+			if (origUnref) {
+				timer.unref = () => {
+					unrefCalledCount++;
+					return origUnref();
+				};
+			}
+			lockWaitTimers.push(timer);
+			return timer;
+		}) as typeof setTimeout);
+
+		try {
+			const ran = await withCueYamlLock(root, () => 'acquired-after-wait');
+			expect(ran).toBe('acquired-after-wait');
+			expect(lockWaitTimers.length).toBeGreaterThan(0);
+			expect(unrefCalledCount).toBe(0);
+			for (const timer of lockWaitTimers) {
+				if (typeof timer.hasRef === 'function') {
+					expect(timer.hasRef()).toBe(true);
+				}
+			}
+		} finally {
+			clearTimeout(releaseTimer);
+			setTimeoutSpy.mockRestore();
+			fs.rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

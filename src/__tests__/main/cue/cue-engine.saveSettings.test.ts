@@ -101,6 +101,13 @@ vi.mock('../../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
+const mockWithCueYamlLock = vi.fn(
+	async <T>(_root: string, work: () => T | Promise<T>): Promise<T> => work()
+);
+vi.mock('../../../main/cue/config/cue-yaml-lock', () => ({
+	withCueYamlLock: <T>(root: string, work: () => T | Promise<T>) => mockWithCueYamlLock(root, work),
+}));
+
 import { CueEngine } from '../../../main/cue/cue-engine';
 import { createMockSession, createMockConfig, createMockDeps } from './cue-test-helpers';
 
@@ -112,6 +119,9 @@ beforeEach(() => {
 	});
 	mockWatchCueYaml.mockReturnValue(() => {});
 	mockWriteCueConfigFile.mockReturnValue('/written');
+	mockWithCueYamlLock.mockImplementation(
+		async <T>(_root: string, work: () => T | Promise<T>): Promise<T> => work()
+	);
 });
 
 async function startEngineWithSessions(
@@ -499,6 +509,45 @@ describe('CueEngine.saveSettings', () => {
 		expect(ctx).toMatchObject({
 			operation: 'cue.saveSettings',
 			extra: { root: '/bad' },
+		});
+	});
+
+	it('isolates YAML lock acquisition failures per root and continues saving remaining roots', async () => {
+		const cfg = createMockConfig();
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/locked-root', config: cfg },
+			{ id: 's2', projectRoot: '/good-root', config: cfg },
+		]);
+
+		mockWithCueYamlLock.mockImplementation(async <T>(root: string, work: () => T | Promise<T>) => {
+			if (root === '/locked-root') {
+				throw new Error('Cue YAML lock timeout after 10000ms');
+			}
+			return work();
+		});
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yaml.dump({ settings: {}, subscriptions: [] }),
+		}));
+
+		mockCaptureException.mockClear();
+		const result = await engine.saveSettings({
+			timeout_minutes: 45,
+			timeout_on_fail: 'break',
+			max_concurrent: 2,
+			queue_size: 10,
+		});
+
+		expect(result.writtenRoots).toEqual(['/good-root']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/good-root', expect.any(String));
+		expect(mockCaptureException).toHaveBeenCalledTimes(1);
+		const [err, ctx] = mockCaptureException.mock.calls[0];
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message).toContain('lock timeout');
+		expect(ctx).toMatchObject({
+			operation: 'cue.saveSettings',
+			extra: { root: '/locked-root' },
 		});
 	});
 });

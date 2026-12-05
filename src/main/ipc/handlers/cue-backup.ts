@@ -109,7 +109,12 @@ export function registerCueBackupHandlers(deps: CueBackupHandlerDependencies): v
 				workspaceId: string;
 				relativePath: string;
 			}): Promise<void> => {
-				restoreCueBackupFile(args.filePath, args.workspaceId, args.relativePath, backupOpts());
+				await restoreCueBackupFile(
+					args.filePath,
+					args.workspaceId,
+					args.relativePath,
+					backupOpts()
+				);
 			}
 		)
 	);

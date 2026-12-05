@@ -31,6 +31,8 @@ import {
 } from '../../../shared/cue-backup-types';
 import type { StoredSession } from '../../stores/types';
 import { resolveCueConfigPath } from '../config/cue-config-repository';
+import { withCueYamlLock } from '../config/cue-yaml-lock';
+import { writeCueYamlAtomicSync } from '../cue-yaml-write';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 
@@ -42,7 +44,17 @@ const MANIFEST_NAME = 'manifest.json';
 export const CUE_BACKUP_MAX_ENTRIES = 2048;
 export const CUE_BACKUP_MAX_ORIGINAL_SIZE = 64 * 1024 * 1024;
 export const CUE_BACKUP_MAX_ENTRY_SIZE = 2 * 1024 * 1024;
+/**
+ * Bounded per-entry recovery ceiling for pre-upgrade backup snapshots that
+ * predate the 2 MiB creation cap (manifests without a `maxEntrySize` marker).
+ * Entry count, aggregate size, and compression ratio caps still apply strictly.
+ */
+export const CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE = 16 * 1024 * 1024;
 export const CUE_BACKUP_MAX_COMPRESSION_RATIO = 100;
+
+type StoredCueBackupManifest = CueBackupManifest & {
+	maxEntrySize?: number;
+};
 
 const MANIFEST_ONLY = {
 	names: [MANIFEST_NAME],
@@ -280,10 +292,11 @@ export async function createCueBackup(
 		);
 	}
 
-	const manifest: CueBackupManifest = {
+	const manifest: StoredCueBackupManifest = {
 		version: CUE_BACKUP_MANIFEST_VERSION,
 		createdAt: new Date().toISOString(),
 		appVersion: options?.appVersion ?? 'unknown',
+		maxEntrySize: CUE_BACKUP_MAX_ENTRY_SIZE,
 		workspaces,
 	};
 	const manifestJson = JSON.stringify(manifest, null, 2);
@@ -347,12 +360,12 @@ export async function createCueBackup(
 	};
 }
 
-function readManifestFromZip(zip: ZipArchive): CueBackupManifest | null {
+function readManifestFromZip(zip: ZipArchive): StoredCueBackupManifest | null {
 	const entry = zip.getEntry(MANIFEST_NAME);
 	if (!entry) return null;
 	try {
 		const raw = entry.getData().toString('utf-8');
-		const parsed = JSON.parse(raw) as CueBackupManifest;
+		const parsed = JSON.parse(raw) as StoredCueBackupManifest;
 		if (!parsed || typeof parsed !== 'object' || !Array.isArray(parsed.workspaces)) {
 			return null;
 		}
@@ -361,6 +374,36 @@ function readManifestFromZip(zip: ZipArchive): CueBackupManifest | null {
 		captureException(err, { extra: { context: 'readManifestFromZip' } });
 		return null;
 	}
+}
+
+function resolveEffectiveMaxEntrySize(manifest: StoredCueBackupManifest | null): number {
+	if (!manifest) return CUE_BACKUP_MAX_ENTRY_SIZE;
+	if (manifest.maxEntrySize === undefined) {
+		return CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE;
+	}
+	if (
+		typeof manifest.maxEntrySize === 'number' &&
+		Number.isFinite(manifest.maxEntrySize) &&
+		manifest.maxEntrySize > 0
+	) {
+		return Math.min(manifest.maxEntrySize, CUE_BACKUP_MAX_ENTRY_SIZE);
+	}
+	return CUE_BACKUP_MAX_ENTRY_SIZE;
+}
+
+function readCueBackupZip(
+	safePath: string,
+	names?: readonly string[]
+): { zip: ZipArchive; manifest: StoredCueBackupManifest | null } {
+	const manifestZip = readZipArchive(safePath, MANIFEST_ONLY);
+	const manifest = readManifestFromZip(manifestZip);
+	const maxEntrySize = resolveEffectiveMaxEntrySize(manifest);
+	const zip = readZipArchive(safePath, {
+		...CUE_BACKUP_FULL_READ,
+		maxEntrySize,
+		...(names ? { names } : {}),
+	});
+	return { zip, manifest };
 }
 
 /** List every backup zip in the user-data backup directory, newest first. */
@@ -523,10 +566,7 @@ export function readCueBackupFile(
 ): string | null {
 	const safePath = assertBackupPath(filePath, options);
 	const entryName = workspaceZipEntryName(workspaceId, relativePath);
-	const zip = readZipArchive(safePath, {
-		...CUE_BACKUP_FULL_READ,
-		names: [entryName],
-	});
+	const { zip } = readCueBackupZip(safePath, [entryName]);
 	return readZipWorkspaceFile(zip, workspaceId, relativePath);
 }
 
@@ -600,20 +640,36 @@ function ensureDir(dir: string): void {
 	if (!fs.existsSync(dir)) fs.mkdirSync(dir, { recursive: true });
 }
 
-function writeLiveCueFile(cwd: string, relativePath: string, contents: string): void {
-	const abs = liveAbsolutePath(cwd, relativePath);
-	ensureDir(path.dirname(abs));
-	// Re-verify realpath and symlink containment after creating parent directories.
-	const verifiedAbs = liveAbsolutePath(cwd, relativePath);
-	try {
-		const stat = fs.lstatSync(verifiedAbs);
-		if (stat.isSymbolicLink() || !stat.isFile()) {
-			throw new Error(`Refusing to overwrite non-regular live Cue file: ${relativePath}`);
+async function writeLiveCueFile(
+	cwd: string,
+	relativePath: string,
+	contents: string
+): Promise<void> {
+	const writeVerified = (): void => {
+		const abs = liveAbsolutePath(cwd, relativePath);
+		ensureDir(path.dirname(abs));
+		// Re-verify realpath and symlink containment after creating parent directories.
+		const verifiedAbs = liveAbsolutePath(cwd, relativePath);
+		try {
+			const stat = fs.lstatSync(verifiedAbs);
+			if (stat.isSymbolicLink() || !stat.isFile()) {
+				throw new Error(`Refusing to overwrite non-regular live Cue file: ${relativePath}`);
+			}
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
 		}
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code !== 'ENOENT') throw err;
+		if (relativePath === 'cue.yaml') {
+			writeCueYamlAtomicSync(verifiedAbs, contents);
+		} else {
+			fs.writeFileSync(verifiedAbs, contents, 'utf-8');
+		}
+	};
+
+	if (relativePath === 'cue.yaml') {
+		await withCueYamlLock(cwd, writeVerified);
+	} else {
+		writeVerified();
 	}
-	fs.writeFileSync(verifiedAbs, contents, 'utf-8');
 }
 
 /**
@@ -621,19 +677,15 @@ function writeLiveCueFile(cwd: string, relativePath: string, contents: string): 
  * location. Overwrites any existing file. Throws if the workspace cwd
  * does not exist on disk anymore (caller should handle gracefully).
  */
-export function restoreCueBackupFile(
+export async function restoreCueBackupFile(
 	filePath: string,
 	workspaceId: string,
 	relativePath: string,
 	options?: CueBackupOptions
-): void {
+): Promise<void> {
 	const safePath = assertBackupPath(filePath, options);
 	const entryName = workspaceZipEntryName(workspaceId, relativePath);
-	const zip = readZipArchive(safePath, {
-		...CUE_BACKUP_FULL_READ,
-		names: [MANIFEST_NAME, entryName],
-	});
-	const manifest = readManifestFromZip(zip);
+	const { zip, manifest } = readCueBackupZip(safePath, [MANIFEST_NAME, entryName]);
 	if (!manifest) {
 		throw new Error('Backup is missing or has an invalid manifest');
 	}
@@ -648,7 +700,7 @@ export function restoreCueBackupFile(
 	if (contents === null) {
 		throw new Error(`File not found in backup: ${relativePath}`);
 	}
-	writeLiveCueFile(ws.cwd, relativePath, contents);
+	await writeLiveCueFile(ws.cwd, relativePath, contents);
 	logger.info('restoreCueBackupFile success', LOG_CONTEXT, {
 		workspaceId,
 		relativePath,
@@ -664,13 +716,12 @@ export function restoreCueBackupFile(
  * backup, since destructive deletion is much harder to recover from than
  * an extra orphaned prompt.
  */
-export function restoreCueBackupAll(
+export async function restoreCueBackupAll(
 	filePath: string,
 	options?: CueBackupOptions
-): CueBackupRestoreResult {
+): Promise<CueBackupRestoreResult> {
 	const safePath = assertBackupPath(filePath, options);
-	const zip = readZipArchive(safePath, CUE_BACKUP_FULL_READ);
-	const manifest = readManifestFromZip(zip);
+	const { zip, manifest } = readCueBackupZip(safePath);
 	if (!manifest) {
 		throw new Error('Backup is missing or has an invalid manifest');
 	}
@@ -698,7 +749,7 @@ export function restoreCueBackupAll(
 					});
 					continue;
 				}
-				writeLiveCueFile(ws.cwd, f.relativePath, contents);
+				await writeLiveCueFile(ws.cwd, f.relativePath, contents);
 				result.written += 1;
 			} catch (err) {
 				captureException(err, {
@@ -735,8 +786,7 @@ export function getCueBackupDiffStatus(
 	options?: CueBackupOptions
 ): CueBackupDiffStatusMap {
 	const safePath = assertBackupPath(filePath, options);
-	const zip = readZipArchive(safePath, CUE_BACKUP_FULL_READ);
-	const manifest = readManifestFromZip(zip);
+	const { zip, manifest } = readCueBackupZip(safePath);
 	if (!manifest) {
 		throw new Error('Backup is missing or has an invalid manifest');
 	}

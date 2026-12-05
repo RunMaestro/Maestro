@@ -9,6 +9,8 @@
  * - Error handling
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
@@ -456,6 +458,91 @@ describe('cue-file-watcher', () => {
 			nativeError(limitError('EMFILE'));
 
 			expect(chokidar.watch).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('symlinked projectRoot unlink containment', () => {
+		it('accepts unlink events under a symlinked projectRoot even when the parent directory was also deleted', () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-symlink-'));
+			try {
+				const realProj = path.join(tmpDir, 'real-proj');
+				const linkProj = path.join(tmpDir, 'link-proj');
+				fs.mkdirSync(realProj, { recursive: true });
+				fs.symlinkSync(realProj, linkProj, 'dir');
+
+				const onEvent = vi.fn();
+				const onLog = vi.fn();
+				const cleanup = createCueFileWatcher({
+					watchGlob: '**/*.md',
+					projectRoot: linkProj,
+					debounceMs: 50,
+					onEvent,
+					onLog,
+					triggerName: 'symlink-unlink',
+				});
+
+				try {
+					const unlinkHandler = mockOn.mock.calls.find((c) => c[0] === 'unlink')![1];
+					// Neither `sub` nor `sub/note.md` exists on disk anymore, so
+					// fs.realpathSync(path.dirname(absolutePath)) throws ENOENT and
+					// containment must resolve via realpathThroughAncestor(absolutePath).
+					unlinkHandler('sub/note.md');
+					vi.advanceTimersByTime(50);
+
+					expect(onLog).not.toHaveBeenCalledWith(
+						'warn',
+						expect.stringContaining('Dropped file event outside projectRoot')
+					);
+					expect(onEvent).toHaveBeenCalledTimes(1);
+					expect(onEvent.mock.calls[0][0].payload).toMatchObject({
+						changeType: 'unlink',
+						filename: 'note.md',
+					});
+				} finally {
+					cleanup();
+				}
+			} finally {
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
+		});
+
+		it('still rejects unlink events through a symlinked subdir pointing outside projectRoot', () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-escape-'));
+			try {
+				const realProj = path.join(tmpDir, 'real-proj');
+				const outsideDir = path.join(tmpDir, 'outside');
+				fs.mkdirSync(realProj, { recursive: true });
+				fs.mkdirSync(outsideDir, { recursive: true });
+				fs.symlinkSync(outsideDir, path.join(realProj, 'escape'), 'dir');
+
+				const onEvent = vi.fn();
+				const onLog = vi.fn();
+				const cleanup = createCueFileWatcher({
+					watchGlob: '**/*.md',
+					projectRoot: realProj,
+					debounceMs: 50,
+					onEvent,
+					onLog,
+					triggerName: 'symlink-escape',
+				});
+
+				try {
+					const unlinkHandler = mockOn.mock.calls.find((c) => c[0] === 'unlink')![1];
+					// `escape` points outside realProj; `escape/gone/secret.md` resolves via ancestor `escape` -> outsideDir
+					unlinkHandler('escape/gone/secret.md');
+					vi.advanceTimersByTime(50);
+
+					expect(onEvent).not.toHaveBeenCalled();
+					expect(onLog).toHaveBeenCalledWith(
+						'warn',
+						expect.stringContaining('Dropped file event outside projectRoot')
+					);
+				} finally {
+					cleanup();
+				}
+			} finally {
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
 		});
 	});
 });

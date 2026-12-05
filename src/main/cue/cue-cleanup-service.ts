@@ -121,11 +121,17 @@ export function createCueCleanupService(deps: CueCleanupServiceDeps): CueCleanup
 
 		// Sweep expired CP5 pending escalations (PM-03) alongside read-time expiry checks.
 		if (deps.sweepExpiredEscalations) {
-			const escalationsExpired = deps.sweepExpiredEscalations();
-			if (escalationsExpired > 0) {
-				deps.onLog('info', `[CUE] Swept ${escalationsExpired} expired policy escalation(s)`);
+			try {
+				const escalationsExpired = deps.sweepExpiredEscalations();
+				if (escalationsExpired > 0) {
+					deps.onLog('info', `[CUE] Swept ${escalationsExpired} expired policy escalation(s)`);
+				}
+				return { fanInEvicted, scheduledKeysEvicted, escalationsExpired };
+			} catch (err) {
+				const message = err instanceof Error ? err.message : String(err);
+				deps.onLog('warn', `[CUE] Failed to sweep expired policy escalations: ${message}`);
+				return { fanInEvicted, scheduledKeysEvicted };
 			}
-			return { fanInEvicted, scheduledKeysEvicted, escalationsExpired };
 		}
 
 		return { fanInEvicted, scheduledKeysEvicted };

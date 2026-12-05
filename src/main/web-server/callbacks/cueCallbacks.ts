@@ -286,7 +286,7 @@ export function registerCueCallbacks(
 						}
 						workspaceId = matching[0].id;
 					}
-					restoreCueBackupFile(filePath, workspaceId, relativePath, backupOpts());
+					await restoreCueBackupFile(filePath, workspaceId, relativePath, backupOpts());
 					return {
 						mode: 'file' as const,
 						filePath,
@@ -297,7 +297,7 @@ export function registerCueCallbacks(
 						skipped: [],
 					};
 				}
-				const restored = restoreCueBackupAll(filePath, backupOpts());
+				const restored = await restoreCueBackupAll(filePath, backupOpts());
 				return {
 					mode: 'all' as const,
 					filePath,
@@ -378,11 +378,12 @@ export function registerCueCallbacks(
 				}
 				if (rawContent === null) {
 					if (configPath) {
-						let targetConfigPath = path.isAbsolute(configPath)
+						const targetConfigPath = path.isAbsolute(configPath)
 							? path.resolve(configPath)
 							: projectRoot
 								? path.resolve(projectRoot, configPath)
 								: path.resolve(configPath);
+						let readConfigPath = targetConfigPath;
 						if (!actor.cli) {
 							const allowedRoots = getAllowedProjectRoots();
 							const realTarget = realpathThroughAncestor(targetConfigPath);
@@ -398,12 +399,12 @@ export function registerCueCallbacks(
 									'Access denied: filePath must be contained within an allowed project or agent root'
 								);
 							}
-							targetConfigPath = realTarget;
+							readConfigPath = realTarget;
 						}
-						if (!fs.existsSync(targetConfigPath)) {
+						if (!fs.existsSync(readConfigPath)) {
 							throw new Error(`Cue config file not found: ${configPath}`);
 						}
-						rawContent = fs.readFileSync(targetConfigPath, 'utf-8');
+						rawContent = fs.readFileSync(readConfigPath, 'utf-8');
 						configPath = targetConfigPath;
 						if (!projectRoot) {
 							const dir = path.dirname(targetConfigPath);

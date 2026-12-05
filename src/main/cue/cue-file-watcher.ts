@@ -13,7 +13,11 @@ import { isMacOS, isWindows } from '../../shared/platformDetection';
 import { createCueEvent, type CueEvent } from './cue-types';
 import { LOCAL_IGNORE_DEFAULTS } from '../../shared/globUtils';
 import { SHALLOW_WATCH_OPTIONS, ignoreUnderRoot } from '../utils/watcher-ignore';
-import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
+import {
+	foldPathCase,
+	isPathWithin,
+	realpathThroughAncestor,
+} from '../utils/real-path-containment';
 
 export const MIN_FILE_DEBOUNCE_MS = 250;
 export const MAX_FILE_DEBOUNCE_MS = 60_000;
@@ -223,7 +227,7 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 		try {
 			return fs.realpathSync(projectRoot);
 		} catch {
-			return path.resolve(projectRoot);
+			return realpathThroughAncestor(path.resolve(projectRoot));
 		}
 	};
 	const isRealPathContained = (
@@ -237,16 +241,16 @@ export function createCueFileWatcher(config: CueFileWatcherConfig): () => void {
 				const candidate = foldPathCase(path.join(realParent, path.basename(absolutePath)));
 				return isPathWithin(candidate, realRoot);
 			} catch {
-				return isPathWithin(foldPathCase(absolutePath), realRoot);
+				return isPathWithin(foldPathCase(realpathThroughAncestor(absolutePath)), realRoot);
 			}
 		}
 		try {
 			const realTarget = foldPathCase(fs.realpathSync(absolutePath));
 			return isPathWithin(realTarget, realRoot);
 		} catch (err) {
-			// ENOENT occurs in virtual/mocked tests or raced deletes; lexical check above still applies.
+			// ENOENT occurs in virtual/mocked tests or raced deletes; resolve through nearest existing ancestor.
 			if ((err as NodeJS.ErrnoException)?.code === 'ENOENT') {
-				return isPathWithin(foldPathCase(absolutePath), realRoot);
+				return isPathWithin(foldPathCase(realpathThroughAncestor(absolutePath)), realRoot);
 			}
 			return false;
 		}

@@ -259,6 +259,76 @@ async function listMatchingFilesAsync(
 	return results;
 }
 
+type BoundedReadResult =
+	| { ok: true; content: string }
+	| { ok: false; reason: 'oversized'; observedBytes: number };
+
+const BOUNDED_READ_CHUNK_BYTES = 64 * 1024;
+
+/**
+ * Read a UTF-8 file while strictly enforcing `maxFileBytes` during the read
+ * itself (at most `maxFileBytes + 1` bytes are ever read into memory, so a file
+ * growing after `stat` cannot bypass the cap).
+ */
+function readBoundedUtf8Sync(absPath: string, maxFileBytes: number): BoundedReadResult {
+	const cap = Math.max(0, Math.floor(maxFileBytes));
+	const fd = fs.openSync(absPath, 'r');
+	try {
+		const stat = fs.fstatSync(fd);
+		if (stat.size > cap) {
+			return { ok: false, reason: 'oversized', observedBytes: stat.size };
+		}
+		const maxToRead = cap + 1;
+		const chunks: Buffer[] = [];
+		let totalBytes = 0;
+		const chunkBuf = Buffer.allocUnsafe(Math.min(maxToRead, BOUNDED_READ_CHUNK_BYTES));
+		while (totalBytes < maxToRead) {
+			const toRead = Math.min(chunkBuf.length, maxToRead - totalBytes);
+			const bytesRead = fs.readSync(fd, chunkBuf, 0, toRead, null);
+			if (bytesRead === 0) break;
+			totalBytes += bytesRead;
+			if (totalBytes > cap) {
+				return { ok: false, reason: 'oversized', observedBytes: totalBytes };
+			}
+			chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
+		}
+		return { ok: true, content: Buffer.concat(chunks, totalBytes).toString('utf-8') };
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+async function readBoundedUtf8Async(
+	absPath: string,
+	maxFileBytes: number
+): Promise<BoundedReadResult> {
+	const cap = Math.max(0, Math.floor(maxFileBytes));
+	const handle = await fs.promises.open(absPath, 'r');
+	try {
+		const stat = await handle.stat();
+		if (stat.size > cap) {
+			return { ok: false, reason: 'oversized', observedBytes: stat.size };
+		}
+		const maxToRead = cap + 1;
+		const chunks: Buffer[] = [];
+		let totalBytes = 0;
+		const chunkBuf = Buffer.allocUnsafe(Math.min(maxToRead, BOUNDED_READ_CHUNK_BYTES));
+		while (totalBytes < maxToRead) {
+			const toRead = Math.min(chunkBuf.length, maxToRead - totalBytes);
+			const { bytesRead } = await handle.read(chunkBuf, 0, toRead, null);
+			if (bytesRead === 0) break;
+			totalBytes += bytesRead;
+			if (totalBytes > cap) {
+				return { ok: false, reason: 'oversized', observedBytes: totalBytes };
+			}
+			chunks.push(Buffer.from(chunkBuf.subarray(0, bytesRead)));
+		}
+		return { ok: true, content: Buffer.concat(chunks, totalBytes).toString('utf-8') };
+	} finally {
+		await handle.close();
+	}
+}
+
 /** A markdown file under the project root that currently has pending tasks. */
 export interface ScannedTaskFile {
 	relPath: string;
@@ -292,9 +362,9 @@ export function scanTaskFilesNowDetailed(
 		const absPath = path.resolve(projectRoot, relPath);
 		let content: string;
 		try {
-			const stat = fs.statSync(absPath);
-			if (stat.size > maxFileBytes) continue;
-			content = fs.readFileSync(absPath, 'utf-8');
+			const readRes = readBoundedUtf8Sync(absPath, maxFileBytes);
+			if (!readRes.ok) continue;
+			content = readRes.content;
 		} catch {
 			continue;
 		}
@@ -417,15 +487,15 @@ export function createCueTaskScanner(config: CueTaskScannerConfig): () => void {
 
 				let content: string;
 				try {
-					const stat = await fs.promises.stat(absPath);
-					if (stat.size > maxFileBytes) {
+					const readRes = await readBoundedUtf8Async(absPath, maxFileBytes);
+					if (!readRes.ok) {
 						onLog(
 							'warn',
-							`[CUE] "${triggerName}" skipped oversized task file ${relPath} (${stat.size} bytes > ${maxFileBytes} byte cap)`
+							`[CUE] "${triggerName}" skipped oversized task file ${relPath} (${readRes.observedBytes} bytes > ${maxFileBytes} byte cap)`
 						);
 						continue;
 					}
-					content = await fs.promises.readFile(absPath, 'utf-8');
+					content = readRes.content;
 				} catch {
 					continue;
 				}

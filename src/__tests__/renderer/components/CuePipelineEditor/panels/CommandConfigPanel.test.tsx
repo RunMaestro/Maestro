@@ -1,4 +1,4 @@
-import { describe, it, expect, vi } from 'vitest';
+import { describe, it, expect, vi, afterEach } from 'vitest';
 import { act, render, screen, fireEvent } from '@testing-library/react';
 import {
 	CommandConfigPanel,
@@ -6,6 +6,8 @@ import {
 } from '../../../../../renderer/components/CuePipelineEditor/panels/CommandConfigPanel';
 import { THEMES } from '../../../../../renderer/constants/themes';
 import { flushAllPendingEdits } from '../../../../../renderer/hooks/cue/pendingEditsRegistry';
+import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import type { Session } from '../../../../../renderer/types';
 import type {
 	CommandNodeData,
 	CuePipelineSessionInfo,
@@ -384,6 +386,119 @@ describe('CommandConfigPanel quote-aware shell template safe fix', () => {
 		fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
 		expect(onUpdateNode).toHaveBeenCalledWith('cmd-1', {
 			shell: `echo 'file '"$CUE_FILE_PATH"''`,
+		});
+	});
+
+	it('cancels pending debounced shell edits when applying the safe fix so neither timer nor flush reverts it', () => {
+		vi.useFakeTimers();
+		const onUpdateNode = vi.fn();
+		try {
+			render(
+				<CommandConfigPanel
+					node={makeCommandNode({
+						mode: 'shell',
+						shell: '',
+						owningSessionId: 'sess-a',
+						owningSessionName: 'Alpha',
+					})}
+					theme={theme}
+					sessions={sessions}
+					onUpdateNode={onUpdateNode}
+				/>
+			);
+
+			const textarea = screen.getByPlaceholderText(/CUE_FILE_PATH/);
+			fireEvent.change(textarea, {
+				target: { value: 'npm run lint -- {{CUE_FILE_PATH}}' },
+			});
+			// Apply safe fix BEFORE the 300ms debounce fires
+			fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
+
+			expect(onUpdateNode).toHaveBeenCalledTimes(1);
+			expect(onUpdateNode).toHaveBeenLastCalledWith('cmd-1', {
+				shell: 'npm run lint -- "$CUE_FILE_PATH"',
+			});
+
+			// Neither advancing past 300ms nor flushing pending edits on Save may revert the fix
+			act(() => {
+				vi.advanceTimersByTime(500);
+				flushAllPendingEdits();
+			});
+			expect(onUpdateNode).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	describe('platform-aware shell guidance and safe-fix gating', () => {
+		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+
+		afterEach(() => {
+			if (originalPlatformDescriptor) {
+				Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+			}
+			act(() => {
+				useSessionStore.setState({ sessions: [] });
+			});
+		});
+
+		it('hides POSIX safe-fix button and shows Windows cmd.exe env var guidance for local Windows targets', () => {
+			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+			render(
+				<CommandConfigPanel
+					node={makeCommandNode({
+						mode: 'shell',
+						shell: 'npm run lint -- {{CUE_FILE_PATH}}',
+						owningSessionId: 'sess-a',
+						owningSessionName: 'Alpha',
+					})}
+					theme={theme}
+					sessions={sessions}
+					onUpdateNode={vi.fn()}
+				/>
+			);
+
+			expect(screen.getByTestId('command-shell-floor-notice')).toBeInTheDocument();
+			expect(screen.queryByTestId('cue-policy-floor-safe-fix')).not.toBeInTheDocument();
+			expect(screen.getByText(/Windows cmd\.exe/i)).toBeInTheDocument();
+			expect(screen.getAllByText(/%CUE_FILE_PATH%/).length).toBeGreaterThanOrEqual(1);
+			expect(screen.queryByText('"$CUE_FILE_PATH"')).not.toBeInTheDocument();
+		});
+
+		it('retains POSIX safe-fix button on Windows hosts when the owning session runs on an SSH remote', () => {
+			Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+			useSessionStore.setState({
+				sessions: [
+					{
+						id: 'sess-ssh',
+						name: 'RemoteLinux',
+						toolType: 'claude-code',
+						sshRemoteId: 'remote-1',
+					} as unknown as Session,
+				],
+			});
+
+			const onUpdateNode = vi.fn();
+			render(
+				<CommandConfigPanel
+					node={makeCommandNode({
+						mode: 'shell',
+						shell: 'npm run lint -- {{CUE_FILE_PATH}}',
+						owningSessionId: 'sess-ssh',
+						owningSessionName: 'RemoteLinux',
+					})}
+					theme={theme}
+					sessions={[...sessions, { id: 'sess-ssh', name: 'RemoteLinux', toolType: 'claude-code' }]}
+					onUpdateNode={onUpdateNode}
+				/>
+			);
+
+			expect(screen.getByTestId('cue-policy-floor-safe-fix')).toBeInTheDocument();
+			expect(screen.getByText('"$CUE_FILE_PATH"')).toBeInTheDocument();
+			fireEvent.click(screen.getByTestId('cue-policy-floor-safe-fix'));
+			expect(onUpdateNode).toHaveBeenCalledWith('cmd-1', {
+				shell: 'npm run lint -- "$CUE_FILE_PATH"',
+			});
 		});
 	});
 });

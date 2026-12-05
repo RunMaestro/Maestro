@@ -66,8 +66,7 @@ function normalizeRootKey(projectRoot: string): string {
 
 function sleep(ms: number): Promise<void> {
 	return new Promise((resolve) => {
-		const timer = setTimeout(resolve, ms);
-		timer.unref?.();
+		setTimeout(resolve, ms);
 	});
 }
 

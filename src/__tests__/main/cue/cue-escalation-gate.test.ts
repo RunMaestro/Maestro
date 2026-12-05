@@ -1155,4 +1155,124 @@ subscriptions:
 			applyOverrideOnly: true,
 		});
 	});
+
+	it('passes remaining waiver lifetime during crash recovery and skips expired or revoked waivers', async () => {
+		const liveGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+		});
+
+		const rateInput = buildSampleParkInput({
+			policyId: 'cue.risk.cost-or-rate-cap-bypass',
+			tier: 2,
+			guardKind: 'rate_limit',
+			subscriptionName: 'rate-sub',
+			dispatchContext: {
+				prompt: 'Run rate-limited job',
+				guardKind: 'rate_limit',
+			},
+		});
+
+		// 1. Active duration waiver approved for 10 minutes; restart after 4 minutes -> 6 minutes left.
+		const parkedPartial = await liveGate.parkEscalation(rateInput);
+		const approvedPartial = await liveGate.approveEscalation({
+			escalationId: parkedPartial.escalation.escalationId,
+			correlationToken: parkedPartial.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 20,
+		});
+		expect(approvedPartial.waiverId).toBeTruthy();
+
+		// 2. Duration waiver that will be revoked before restart.
+		const parkedRevoked = await liveGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'cost_cap',
+				subscriptionName: 'revoked-sub',
+				dispatchContext: {
+					prompt: 'Run cost-capped job',
+					guardKind: 'cost_cap',
+				},
+			})
+		);
+		const approvedRevoked = await liveGate.approveEscalation({
+			escalationId: parkedRevoked.escalation.escalationId,
+			correlationToken: parkedRevoked.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 5,
+		});
+		await policyService.revokeWaiver(approvedRevoked.waiverId!, {
+			actorSurface: 'desktop-ui',
+			reason: 'Operator revoked before restart',
+		});
+
+		// 3. In-flight 'approving' crash whose duration waiver already expired while offline.
+		const parkedApprovingExpired = await liveGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'approving-expired-sub',
+				dispatchContext: {
+					prompt: 'Run expired approving job',
+					guardKind: 'rate_limit',
+				},
+			})
+		);
+		const crashingGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			beforePhase3Commit: () => {
+				throw new Error('CRASH_BEFORE_PHASE_3');
+			},
+		});
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: parkedApprovingExpired.escalation.escalationId,
+				correlationToken: parkedApprovingExpired.escalation.correlationToken,
+				scope: 'duration',
+				durationMs: 2 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 15,
+			})
+		).rejects.toThrow('CRASH_BEFORE_PHASE_3');
+
+		// Restart at +4 minutes:
+		// - #1 (10m TTL) has 6m remaining -> MUST apply with durationMs === 6 * 60_000
+		// - #2 (revoked) -> MUST NOT apply
+		// - #3 (2m TTL, stuck in 'approving') expired -> completes Phase 3 but MUST NOT apply override
+		const recoveredAt4m: Array<Record<string, unknown>> = [];
+		const restartedAt4m = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 4 * 60_000,
+			onApplyRuntimeOverride: (info) =>
+				recoveredAt4m.push(info as unknown as Record<string, unknown>),
+		});
+		const summaryAt4m = await restartedAt4m.reconcileInFlight();
+		expect(summaryAt4m.completed).toBe(1);
+		expect(recoveredAt4m).toHaveLength(1);
+		expect(recoveredAt4m[0]).toMatchObject({
+			escalationId: parkedPartial.escalation.escalationId,
+			guardKind: 'rate_limit',
+			overrideValue: 20,
+			durationMs: 6 * 60_000,
+			applyOverrideOnly: true,
+		});
+
+		// Restart at +12 minutes (after #1's 10m TTL has expired) -> NO overrides re-applied!
+		const recoveredAt12m: Array<Record<string, unknown>> = [];
+		const restartedAt12m = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 12 * 60_000,
+			onApplyRuntimeOverride: (info) =>
+				recoveredAt12m.push(info as unknown as Record<string, unknown>),
+		});
+		await restartedAt12m.reconcileInFlight();
+		expect(recoveredAt12m).toHaveLength(0);
+	});
 });

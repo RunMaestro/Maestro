@@ -555,7 +555,12 @@ function readIfExists(filePath: string): Buffer | null {
 }
 
 function realpathOrResolve(p: string): string {
-	return realpathThroughAncestor(path.resolve(p));
+	const resolved = path.resolve(p);
+	try {
+		return fs.realpathSync(resolved);
+	} catch {
+		return resolved;
+	}
 }
 
 /** True when `a` and `b` name the same path under `isWithin`'s rules (case folded on win32). */

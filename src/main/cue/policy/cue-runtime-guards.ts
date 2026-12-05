@@ -402,9 +402,20 @@ export class CueRuntimeGuards {
 			totals.totalCostUsd >= limits.maxCostUsdPerDay + costBump
 		) {
 			const effectiveUsd = limits.maxCostUsdPerDay + costBump;
+			const oldestCostTs = this.findOldestUsageTimestamp(
+				(item) => item.costUsd !== null && item.costUsd > 0
+			);
+			const retryInfo =
+				oldestCostTs !== undefined
+					? {
+							cooldownUntil: oldestCostTs + ONE_DAY_MS,
+							retryAfterMs: Math.max(1, oldestCostTs + ONE_DAY_MS - now),
+						}
+					: {};
 			return {
 				allowed: false,
 				code: 'DAILY_COST_CAP_EXCEEDED',
+				...retryInfo,
 				reason: `Daily Cue spend cap reached ($${totals.totalCostUsd.toFixed(2)} / $${effectiveUsd.toFixed(2)})`,
 			};
 		}
@@ -416,9 +427,18 @@ export class CueRuntimeGuards {
 			totals.totalTokens >= limits.maxTokensPerDay + tokenBump
 		) {
 			const effectiveTokens = limits.maxTokensPerDay + tokenBump;
+			const oldestTokenTs = this.findOldestUsageTimestamp((item) => item.totalTokens > 0);
+			const retryInfo =
+				oldestTokenTs !== undefined
+					? {
+							cooldownUntil: oldestTokenTs + ONE_DAY_MS,
+							retryAfterMs: Math.max(1, oldestTokenTs + ONE_DAY_MS - now),
+						}
+					: {};
 			return {
 				allowed: false,
 				code: 'DAILY_TOKEN_CAP_EXCEEDED',
+				...retryInfo,
 				reason: `Daily Cue token budget cap reached (${totals.totalTokens.toLocaleString()} / ${effectiveTokens.toLocaleString()} tokens)`,
 			};
 		}
@@ -452,13 +472,29 @@ export class CueRuntimeGuards {
 		}
 	}
 
+	private findOldestUsageTimestamp(
+		predicate: (item: { timestamp: number; costUsd: number | null; totalTokens: number }) => boolean
+	): number | undefined {
+		let oldestMatching: number | undefined;
+		let oldestAny: number | undefined;
+		for (const item of this.dailyUsage) {
+			if (oldestAny === undefined || item.timestamp < oldestAny) {
+				oldestAny = item.timestamp;
+			}
+			if (predicate(item) && (oldestMatching === undefined || item.timestamp < oldestMatching)) {
+				oldestMatching = item.timestamp;
+			}
+		}
+		return oldestMatching ?? oldestAny;
+	}
+
 	private pruneOldUsage(now: number): void {
 		const cutoff = now - ONE_DAY_MS;
 		if (this.dailyUsage.length === 0) return;
 		let writeIdx = 0;
 		for (let i = 0; i < this.dailyUsage.length; i++) {
 			const item = this.dailyUsage[i];
-			if (item.timestamp >= cutoff) {
+			if (item.timestamp > cutoff) {
 				this.dailyUsage[writeIdx++] = item;
 			}
 		}
@@ -476,7 +512,7 @@ export class CueRuntimeGuards {
 		if (Array.isArray(data.usageSamples)) {
 			for (const sample of data.usageSamples) {
 				const ts = sample.timestamp ?? now;
-				if (!Number.isFinite(ts) || ts < usageCutoff) continue;
+				if (!Number.isFinite(ts) || ts <= usageCutoff) continue;
 				const costUsd =
 					typeof sample.costUsd === 'number' &&
 					Number.isFinite(sample.costUsd) &&

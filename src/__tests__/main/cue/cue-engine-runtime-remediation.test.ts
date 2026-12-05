@@ -19,9 +19,14 @@ import {
 	persistFanInSource,
 	getFanInState,
 	removeFanInState,
+	claimWebhookDeliveryAndPersistPendingScore,
+	listWebhookPendingScores,
 } from '../../../main/cue/cue-db';
 import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
 import { createCueRunManager } from '../../../main/cue/cue-run-manager';
+import { createCueDispatchService } from '../../../main/cue/cue-dispatch-service';
+import { createCueQueuePersistence } from '../../../main/cue/cue-queue-persistence';
+import { createCueFanInTracker } from '../../../main/cue/cue-fan-in-tracker';
 import { resolveCueSpawnPermissionMode } from '../../../main/cue/cue-spawn-builder';
 import {
 	createCuePolicyServiceForDataDir,
@@ -1128,20 +1133,36 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				onLog: (_lvl, msg) => logs.push(msg),
 			});
 			try {
-				// Pass 1 (initial seed after 2s) scans a.md and b.md; wait for real fs.promises pass to finish
+				const waitForRealCondition = async (
+					predicate: () => boolean,
+					label: string,
+					timeoutMs = 5_000
+				) => {
+					const deadline = Date.now() + timeoutMs;
+					while (!predicate()) {
+						if (Date.now() >= deadline) {
+							throw new Error(`Timed out waiting for: ${label}`);
+						}
+						await new Promise<void>((resolve) => setImmediate(resolve));
+					}
+				};
+				// Pass 1 (initial seed after 2s) scans a.md and b.md. Wait via real
+				// setImmediate (not faked vi.waitFor/setInterval) until BOTH the cap
+				// log appears AND doScan() finishes registering pollInterval.
 				await vi.advanceTimersByTimeAsync(2_100);
-				await vi.waitFor(() =>
-					expect(logs.some((m) => m.includes('continuing past "b.md"'))).toBe(true)
+				await waitForRealCondition(
+					() => logs.some((m) => m.includes('continuing past "b.md"')) && vi.getTimerCount() > 0,
+					'pass 1 completion and pollInterval registration'
 				);
-				// Yield one microtask so `doScan().then(() => { pollInterval = setInterval(...) })` registers
-				await Promise.resolve();
 				expect(events).toHaveLength(0);
 				// Pass 2 (after 1m poll) continues past b.md -> scans c.md and emits task.pending!
 				await vi.advanceTimersByTimeAsync(60_500);
-				await vi.waitFor(() => expect(events).toHaveLength(1));
+				await waitForRealCondition(() => events.length === 1, 'pass 2 task.pending event');
+				expect(events).toHaveLength(1);
 				expect(events[0].payload.filename).toBe('c.md');
 			} finally {
 				stop();
+				vi.useRealTimers();
 			}
 		});
 	});
@@ -1268,6 +1289,666 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				engine.stop();
 				await runtime.dispose();
 			}
+		});
+	});
+
+	describe('Round 3 review fixes', () => {
+		it('checkDailyBudget reports retryAfterMs until oldest 24h sample expires and drainQueue wakes up cleanly', async () => {
+			const guards = new CueRuntimeGuards();
+			const baseNow = 1_700_000_000_000;
+			const dayMs = 24 * 60 * 60 * 1000;
+
+			// Cost cap: oldest sample expires in 5000ms
+			guards.recordUsage(
+				{ costUsd: 6, totalTokens: 100, timestamp: baseNow - dayMs + 5_000 },
+				baseNow
+			);
+			guards.recordUsage({ costUsd: 5, totalTokens: 100, timestamp: baseNow - 1_000 }, baseNow);
+			const costHit = guards.checkDailyBudget({ maxCostUsdPerDay: 10, now: baseNow });
+			expect(costHit.allowed).toBe(false);
+			expect(costHit.code).toBe('DAILY_COST_CAP_EXCEEDED');
+			expect(costHit.retryAfterMs).toBe(5_000);
+			expect(costHit.cooldownUntil).toBe(baseNow + 5_000);
+
+			// Exactly at expiration, oldest sample drops and budget is allowed again
+			expect(guards.checkDailyBudget({ maxCostUsdPerDay: 10, now: baseNow + 5_000 }).allowed).toBe(
+				true
+			);
+
+			// Token cap: oldest sample expires in 3000ms
+			const tokenGuards = new CueRuntimeGuards();
+			tokenGuards.recordUsage(
+				{ costUsd: null, totalTokens: 600, timestamp: baseNow - dayMs + 3_000 },
+				baseNow
+			);
+			tokenGuards.recordUsage(
+				{ costUsd: null, totalTokens: 500, timestamp: baseNow - 500 },
+				baseNow
+			);
+			const tokenHit = tokenGuards.checkDailyBudget({ maxTokensPerDay: 1_000, now: baseNow });
+			expect(tokenHit.allowed).toBe(false);
+			expect(tokenHit.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
+			expect(tokenHit.retryAfterMs).toBe(3_000);
+			expect(
+				tokenGuards.checkDailyBudget({ maxTokensPerDay: 1_000, now: baseNow + 3_000 }).allowed
+			).toBe(true);
+		});
+
+		it('drainQueue parks or drops untimed runtime guard hits instead of stranding queued entries', async () => {
+			let resolveFirst!: (res: CueRunResult) => void;
+			const removedPersistIds: string[] = [];
+			const parkedHits: Array<{ guardKind: string; subscriptionName: string }> = [];
+			const guards = new CueRuntimeGuards();
+
+			const makeManager = (withParkCallback: boolean) =>
+				createCueRunManager({
+					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
+					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_cost_usd_per_day: 1 }),
+					runtimeGuards: guards,
+					queuePersistence: {
+						persist: () => true,
+						remove: (id) => {
+							removedPersistIds.push(id);
+						},
+						clearSession: () => {},
+						clearAll: () => {},
+						beginRestoreEpoch: () => {},
+						persistedIds: () => new Set(),
+						restoreAll: () => new Map(),
+					},
+					...(withParkCallback
+						? {
+								parkQueuedGuardHit: (hit) => {
+									parkedHits.push({
+										guardKind: hit.guardKind,
+										subscriptionName: hit.subscriptionName,
+									});
+								},
+							}
+						: {}),
+					onCueRun: async (req) => {
+						if (req.prompt === 'first') {
+							return await new Promise<CueRunResult>((resolve) => {
+								resolveFirst = resolve;
+							});
+						}
+						return {
+							runId: req.runId,
+							sessionId: req.sessionId,
+							sessionName: 'Agent 1',
+							subscriptionName: req.subscriptionName,
+							event: req.event,
+							status: 'completed',
+							stdout: '',
+							stderr: '',
+							exitCode: 0,
+							durationMs: 1,
+							startedAt: new Date().toISOString(),
+							endedAt: new Date().toISOString(),
+						};
+					},
+					onLog: vi.fn(),
+					onRunCompleted: vi.fn(),
+					onRunStopped: vi.fn(),
+				});
+
+			// Case 1: With parkQueuedGuardHit installed, untimed guard splices out & parks
+			const rmWithGate = makeManager(true);
+			rmWithGate.execute('s1', 'first', createCueEvent('time.heartbeat', 'sub-1'), 'sub-1');
+			rmWithGate.execute('s1', 'second', createCueEvent('time.heartbeat', 'sub-1'), 'sub-1');
+			expect(rmWithGate.getQueueStatus().get('s1')).toBe(1);
+
+			// Simulate an untimed guard decision (no retryAfterMs)
+			const spy = vi.spyOn(guards, 'checkDailyBudget').mockReturnValue({
+				allowed: false,
+				code: 'DAILY_COST_CAP_EXCEEDED',
+				reason: 'Zero budget with no expiring samples',
+			});
+
+			resolveFirst({
+				runId: 'r1',
+				sessionId: 's1',
+				sessionName: 'Agent 1',
+				subscriptionName: 'sub-1',
+				event: createCueEvent('time.heartbeat', 'sub-1'),
+				status: 'completed',
+				stdout: '',
+				stderr: '',
+				exitCode: 0,
+				durationMs: 1,
+				startedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+			});
+			await new Promise<void>((resolve) => setImmediate(resolve));
+
+			expect(rmWithGate.getQueueStatus().size).toBe(0);
+			expect(removedPersistIds).toHaveLength(1);
+			expect(parkedHits).toEqual([{ guardKind: 'cost_cap', subscriptionName: 'sub-1' }]);
+
+			// Case 2: Without gate, untimed guard splices out & drops cleanly (never strands)
+			removedPersistIds.length = 0;
+			spy.mockRestore();
+			const rmNoGate = makeManager(false);
+			rmNoGate.execute('s1', 'first', createCueEvent('time.heartbeat', 'sub-1'), 'sub-1');
+			rmNoGate.execute('s1', 'second', createCueEvent('time.heartbeat', 'sub-1'), 'sub-1');
+			expect(rmNoGate.getQueueStatus().get('s1')).toBe(1);
+
+			const spy2 = vi.spyOn(guards, 'checkDailyBudget').mockReturnValue({
+				allowed: false,
+				code: 'DAILY_COST_CAP_EXCEEDED',
+				reason: 'Zero budget with no expiring samples',
+			});
+
+			resolveFirst({
+				runId: 'r2',
+				sessionId: 's1',
+				sessionName: 'Agent 1',
+				subscriptionName: 'sub-1',
+				event: createCueEvent('time.heartbeat', 'sub-1'),
+				status: 'completed',
+				stdout: '',
+				stderr: '',
+				exitCode: 0,
+				durationMs: 1,
+				startedAt: new Date().toISOString(),
+				endedAt: new Date().toISOString(),
+			});
+			await new Promise<void>((resolve) => setImmediate(resolve));
+
+			expect(rmNoGate.getQueueStatus().size).toBe(0);
+			expect(removedPersistIds).toHaveLength(1);
+			spy2.mockRestore();
+		});
+
+		it('carries dispatching subscription source identity and policy fields through fan-out and queue restore', async () => {
+			const dbPath = path.join(tmpDir, 'fanout-policy.db');
+			initCueDb(undefined, dbPath);
+
+			const sessions = [
+				{ id: 'agent-a', name: 'Agent A', projectRoot: '/proj-a' },
+				{ id: 'agent-b', name: 'Agent B', projectRoot: '/proj-b' },
+			];
+			const subsBySession: Record<string, Record<string, CueSubscription>> = {
+				'agent-a': {
+					'shared-name': {
+						name: 'shared-name',
+						event: 'webhook.received',
+						enabled: true,
+						prompt: 'from A',
+						fan_out: ['Agent B'],
+						permission_mode: 'readonly',
+						webhook_body_max_chars: 2048,
+					},
+				},
+				'agent-b': {
+					// Unrelated subscription on B with the same name and permissive settings!
+					'shared-name': {
+						name: 'shared-name',
+						event: 'webhook.received',
+						enabled: true,
+						prompt: 'unrelated B',
+						permission_mode: 'full',
+						webhook_body_max_chars: 99999,
+					},
+				},
+			};
+			const settingsBySession: Record<
+				string,
+				{
+					max_concurrent: number;
+					queue_size: number;
+					susfactor_enabled: boolean;
+					susfactor_max_chars: number;
+				}
+			> = {
+				'agent-a': {
+					max_concurrent: 1,
+					queue_size: 5,
+					susfactor_enabled: true,
+					susfactor_max_chars: 1500,
+				},
+				'agent-b': {
+					max_concurrent: 1,
+					queue_size: 5,
+					susfactor_enabled: false,
+					susfactor_max_chars: 9000,
+				},
+			};
+
+			const observedRequests: Array<Record<string, unknown>> = [];
+			const queuePersistence = createCueQueuePersistence({
+				onLog: vi.fn(),
+				getSessionTimeoutMs: () => 60_000,
+				knownSessionIds: () => new Set(['agent-a', 'agent-b']),
+			});
+
+			const runManager = createCueRunManager({
+				getSessions: () => sessions,
+				getSessionSettings: (id) => settingsBySession[id],
+				getSubscription: (id, name) => subsBySession[id]?.[name],
+				queuePersistence,
+				onCueRun: async (req) => {
+					observedRequests.push({
+						sessionId: req.sessionId,
+						sourceSessionId: req.sourceSessionId,
+						sourceProjectRoot: req.sourceProjectRoot,
+						permissionMode: req.permissionMode,
+						webhookBodyMaxChars: req.webhookBodyMaxChars,
+						susfactorEnabled: req.susfactorEnabled,
+						susfactorMaxChars: req.susfactorMaxChars,
+					});
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Agent B',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed',
+						stdout: 'ok',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				},
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+
+			const dispatch = createCueDispatchService({
+				getSessions: () => sessions,
+				getSessionSettings: (id) => settingsBySession[id],
+				executeRun: (
+					sessionId,
+					prompt,
+					event,
+					subscriptionName,
+					pipelineName,
+					outputPrompt,
+					chainDepth,
+					cliOutput,
+					action,
+					command,
+					chainRootId,
+					parentEventId,
+					notify,
+					autoRun,
+					turnSettings,
+					dispatchPolicy
+				) =>
+					runManager.execute(
+						sessionId,
+						prompt,
+						event,
+						subscriptionName,
+						outputPrompt,
+						chainDepth,
+						cliOutput,
+						action,
+						command,
+						undefined,
+						pipelineName,
+						chainRootId,
+						parentEventId,
+						notify,
+						autoRun,
+						turnSettings,
+						undefined,
+						dispatchPolicy
+					),
+				onLog: vi.fn(),
+			});
+
+			// 1. Immediate fan-out from A -> B uses A's policy fields, never B's same-named sub
+			const subA = subsBySession['agent-a']['shared-name'];
+			dispatch.dispatchSubscription(
+				'agent-a',
+				subA,
+				createCueEvent('webhook.received', 'shared-name'),
+				'Agent A'
+			);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+
+			expect(observedRequests).toHaveLength(1);
+			expect(observedRequests[0]).toEqual({
+				sessionId: 'agent-b',
+				sourceSessionId: 'agent-a',
+				sourceProjectRoot: '/proj-a',
+				permissionMode: 'readonly',
+				webhookBodyMaxChars: 2048,
+				susfactorEnabled: true,
+				susfactorMaxChars: 1500,
+			});
+
+			// 2. Drained / persisted fan-out entry round-trips dispatchPolicy through cue_event_queue
+			runManager.setDraining(true);
+			dispatch.dispatchSubscription(
+				'agent-a',
+				subA,
+				createCueEvent('webhook.received', 'shared-name'),
+				'Agent A'
+			);
+			runManager.persistQueueForRestart(Date.now());
+			runManager.discardInMemory();
+			runManager.setDraining(false);
+
+			const restored = queuePersistence.restoreAll();
+			expect(restored).not.toBeNull();
+			const bEntries = restored!.get('agent-b') ?? [];
+			expect(bEntries).toHaveLength(1);
+			expect(
+				(bEntries[0].event as unknown as Record<string, unknown>).maestroDispatchPolicy
+			).toBeUndefined();
+			expect(bEntries[0].dispatchPolicy).toMatchObject({
+				sourceSessionId: 'agent-a',
+				sourceProjectRoot: '/proj-a',
+				permissionMode: 'readonly',
+				webhookBodyMaxChars: 2048,
+				susfactorEnabled: true,
+				susfactorMaxChars: 1500,
+			});
+
+			// Re-executing the restored entry preserves A's policy even if A's config is now gone!
+			delete subsBySession['agent-a'];
+			runManager.execute(
+				'agent-b',
+				bEntries[0].prompt,
+				bEntries[0].event,
+				bEntries[0].subscriptionName,
+				bEntries[0].outputPrompt,
+				bEntries[0].chainDepth,
+				bEntries[0].cliOutput,
+				bEntries[0].action,
+				bEntries[0].command,
+				bEntries[0].queuedAt,
+				undefined,
+				bEntries[0].chainRootId,
+				bEntries[0].parentEventId,
+				bEntries[0].notify,
+				bEntries[0].autoRun,
+				bEntries[0].turnSettings,
+				true,
+				bEntries[0].dispatchPolicy
+			);
+			await new Promise<void>((resolve) => setImmediate(resolve));
+
+			expect(observedRequests).toHaveLength(2);
+			expect(observedRequests[1]).toEqual({
+				sessionId: 'agent-b',
+				sourceSessionId: 'agent-a',
+				sourceProjectRoot: '/proj-a',
+				permissionMode: 'readonly',
+				webhookBodyMaxChars: 2048,
+				susfactorEnabled: true,
+				susfactorMaxChars: 1500,
+			});
+		});
+
+		it('prevents stale CueEngine.start() from initializing sessions after stop()+start() during reconcileInFlight()', async () => {
+			const projectDir = path.join(tmpDir, 'race-proj');
+			const dataDir = path.join(tmpDir, 'race-data');
+			fs.mkdirSync(path.join(projectDir, '.maestro'), { recursive: true });
+			fs.mkdirSync(dataDir, { recursive: true });
+			process.env.MAESTRO_USER_DATA = dataDir;
+			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+
+			fs.writeFileSync(
+				path.join(projectDir, '.maestro', 'cue.yaml'),
+				[
+					'subscriptions:',
+					'  - name: boot-job',
+					'    event: app.startup',
+					'    prompt: "hello"',
+					'',
+				].join('\n'),
+				'utf-8'
+			);
+
+			let resolveFirstReconcile!: () => void;
+			let reconcileCalls = 0;
+			const fakeGate = {
+				reconcileInFlight: vi.fn(async () => {
+					reconcileCalls++;
+					if (reconcileCalls === 1) {
+						await new Promise<void>((resolve) => {
+							resolveFirstReconcile = resolve;
+						});
+					}
+					return { completed: 0, reverted: 0, expired: 0 };
+				}),
+				expireStale: vi.fn(() => 0),
+				parkOrBlock: vi.fn(async () => ({ outcome: 'blocked' as const })),
+			};
+
+			const logs: string[] = [];
+			const engine = new CueEngine({
+				getSessions: () => [
+					{
+						id: 'sess-race',
+						name: 'Race Agent',
+						toolType: 'claude-code',
+						cwd: projectDir,
+						projectRoot: projectDir,
+					},
+				],
+				onCueRun: vi.fn(async (req) => ({
+					runId: req.runId,
+					sessionId: req.sessionId,
+					sessionName: 'Race Agent',
+					subscriptionName: req.subscriptionName,
+					event: req.event,
+					status: 'completed' as const,
+					stdout: '',
+					stderr: '',
+					exitCode: 0,
+					durationMs: 1,
+					startedAt: new Date().toISOString(),
+					endedAt: new Date().toISOString(),
+				})),
+				onLog: (_lvl, msg) => logs.push(msg),
+				escalationGate: fakeGate as unknown as ConstructorParameters<
+					typeof CueEngine
+				>[0]['escalationGate'],
+			});
+
+			try {
+				const firstStart = engine.start('user-toggle');
+				// Wait until first start is suspended inside reconcileInFlight()
+				while (reconcileCalls < 1) {
+					await new Promise<void>((resolve) => setImmediate(resolve));
+				}
+
+				// Stop and start a new engine generation while first start is still awaiting reconcileInFlight
+				engine.stop();
+				await engine.start('user-toggle');
+
+				// Now let the stale first start resume
+				resolveFirstReconcile();
+				await firstStart;
+
+				const initLogs = logs.filter((m) => m.includes('Initialized session "Race Agent"'));
+				expect(initLogs).toHaveLength(1);
+				expect(logs.some((m) => m.includes('already-initialized session'))).toBe(false);
+			} finally {
+				engine.stop();
+			}
+		});
+
+		it('retries persisted pending webhook scores once a late-loading session becomes live without double-scoring', async () => {
+			const lateDir = path.join(tmpDir, 'late-webhook-proj');
+			const dataDir = path.join(tmpDir, 'late-webhook-data');
+			fs.mkdirSync(path.join(lateDir, '.maestro'), { recursive: true });
+			fs.mkdirSync(dataDir, { recursive: true });
+			process.env.MAESTRO_USER_DATA = dataDir;
+			process.env.MAESTRO_CUE_WEBHOOK_PORT = '0';
+			const dbPath = path.join(dataDir, 'cue.db');
+			initCueDb(undefined, dbPath);
+
+			fs.writeFileSync(
+				path.join(lateDir, '.maestro', 'cue.yaml'),
+				[
+					'subscriptions:',
+					'  - name: late-hook',
+					'    event: webhook.received',
+					'    webhook:',
+					'      path: late-hook-path',
+					'      secret: top-secret-value-1234',
+					'    prompt: "Process webhook"',
+					'',
+				].join('\n'),
+				'utf-8'
+			);
+
+			// Seed a persisted pending webhook score for an agent not yet loaded at startup
+			claimWebhookDeliveryAndPersistPendingScore('late-hook-path#sess-late:late-hook', 'deliv-1', {
+				path: 'late-hook-path',
+				deliveryId: 'deliv-1',
+				sessionId: 'sess-late',
+				subscriptionName: 'late-hook',
+				deliveryJson: JSON.stringify({
+					path: 'late-hook-path',
+					event: 'push',
+					deliveryId: 'deliv-1',
+					receivedAt: new Date().toISOString(),
+					headers: {},
+					body: { ok: true },
+					rawBody: '{"ok":true}',
+				}),
+				receivedAt: Date.now(),
+			});
+
+			let liveSessions: Array<{
+				id: string;
+				name: string;
+				toolType: 'claude-code';
+				cwd: string;
+				projectRoot: string;
+			}> = [];
+			const ranDeliveries: string[] = [];
+			const engine = new CueEngine({
+				getSessions: () => liveSessions,
+				onCueRun: async (req) => {
+					ranDeliveries.push(String(req.event.payload?.delivery_id ?? 'unknown'));
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Late Agent',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed',
+						stdout: 'done',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				},
+				onLog: vi.fn(),
+			});
+
+			try {
+				// Start engine with 0 sessions loaded: pending row stays on disk
+				await engine.start('user-toggle');
+				expect(listWebhookPendingScores()).toHaveLength(1);
+				expect(ranDeliveries).toEqual([]);
+
+				// Now agent loads after startup; overlapping refreshSession calls replay once without double-scoring
+				liveSessions = [
+					{
+						id: 'sess-late',
+						name: 'Late Agent',
+						toolType: 'claude-code',
+						cwd: lateDir,
+						projectRoot: lateDir,
+					},
+				];
+				await Promise.all([
+					engine.refreshSession('sess-late', lateDir),
+					engine.refreshSession('sess-late', lateDir),
+				]);
+
+				const deadline = Date.now() + 5_000;
+				while (listWebhookPendingScores().length > 0 && Date.now() < deadline) {
+					await new Promise<void>((resolve) => setTimeout(resolve, 25));
+				}
+
+				expect(listWebhookPendingScores()).toHaveLength(0);
+				expect(ranDeliveries).toEqual(['deliv-1']);
+			} finally {
+				engine.stop();
+				delete process.env.MAESTRO_CUE_WEBHOOK_PORT;
+			}
+		});
+
+		it('fan-in resolveMergedLineage keeps chainRootId and parentEventId from the same source completion', () => {
+			const dispatched: Array<{ chainRootId?: string; parentEventId?: string }> = [];
+			const tracker = createCueFanInTracker({
+				onLog: vi.fn(),
+				getSessions: () => [
+					{
+						id: 'src-1',
+						name: 'Source 1',
+						toolType: 'claude-code',
+						cwd: '/p1',
+						projectRoot: '/p1',
+					},
+					{
+						id: 'src-2',
+						name: 'Source 2',
+						toolType: 'claude-code',
+						cwd: '/p2',
+						projectRoot: '/p2',
+					},
+				],
+				dispatchSubscription: (
+					_owner,
+					_sub,
+					_event,
+					_srcName,
+					_depth,
+					_override,
+					chainRootId,
+					parentEventId
+				) => {
+					dispatched.push({ chainRootId, parentEventId });
+					return 1;
+				},
+			});
+
+			const sub: CueSubscription = {
+				name: 'merge-two-chains',
+				event: 'agent.completed',
+				source_session: ['Source 1', 'Source 2'],
+				enabled: true,
+				prompt: 'merge',
+			};
+
+			// Source 1 from Chain A, Source 2 from independent Chain B
+			tracker.handleCompletion('owner', {}, sub, ['Source 1', 'Source 2'], 'src-1', 'Source 1', {
+				sessionName: 'Source 1',
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'from A',
+				chainDepth: 1,
+				chainRootId: 'root-chain-A',
+				parentRunId: 'run-chain-A',
+			});
+			tracker.handleCompletion('owner', {}, sub, ['Source 1', 'Source 2'], 'src-2', 'Source 2', {
+				sessionName: 'Source 2',
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'from B',
+				chainDepth: 1,
+				chainRootId: 'root-chain-B',
+				parentRunId: 'run-chain-B',
+			});
+
+			expect(dispatched).toEqual([{ chainRootId: 'root-chain-B', parentEventId: 'run-chain-B' }]);
 		});
 	});
 });

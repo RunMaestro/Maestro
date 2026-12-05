@@ -209,11 +209,14 @@ export function createCueFanInTracker(deps: CueFanInDeps): CueFanInTracker {
 		chainRootId?: string;
 		parentEventId?: string;
 	} {
-		const withRoot = completions.find((c) => c.chainRootId);
-		const withParent = [...completions].reverse().find((c) => c.parentEventId);
+		// Pick one source completion so chainRootId and parentEventId never come
+		// from two different chains feeding the same fan-in.
+		const reversed = [...completions].reverse();
+		const chosen = reversed.find((c) => c.chainRootId) ?? reversed.find((c) => c.parentEventId);
+		if (!chosen) return {};
 		return {
-			...(withRoot?.chainRootId ? { chainRootId: withRoot.chainRootId } : {}),
-			...(withParent?.parentEventId ? { parentEventId: withParent.parentEventId } : {}),
+			...(chosen.chainRootId ? { chainRootId: chosen.chainRootId } : {}),
+			...(chosen.parentEventId ? { parentEventId: chosen.parentEventId } : {}),
 		};
 	}
 
