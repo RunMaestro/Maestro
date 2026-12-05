@@ -12,7 +12,7 @@
  * On macOS it is a `panel`: it shows without activating Maestro, so summoning
  * it from another app does not pull the main Maestro window forward. It follows
  * the user across ordinary desktops, but enters a full-screen app's space only
- * when the hotkey summons it there (see joinSpaces).
+ * when the hotkey summons it there (see src/main/utils/summoned-spaces.ts).
  *
  * The user can resize it and move it, and both survive a restart (see
  * `QuickChatWindowBounds`). Width resizes in both shapes; height only in the
@@ -21,7 +21,7 @@
  * grows and shrinks (see setQuickChatCompactHeight).
  */
 
-import { BrowserWindow, screen, systemPreferences } from 'electron';
+import { BrowserWindow, screen } from 'electron';
 import { isMacOS } from '../../shared/platformDetection';
 import {
 	QUICK_CHAT_COMPACT_HEIGHT as COMPACT_HEIGHT,
@@ -46,6 +46,7 @@ import {
 } from '../floating-widgets/window-bounds';
 import { debounce, type DebouncedFunction } from '../utils/debounce';
 import { logger } from '../utils/logger';
+import { followSpacesWhenSummoned, type SummonedSpaces } from '../utils/summoned-spaces';
 import type { WindowRegistry } from '../window-registry';
 import { WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
 
@@ -105,8 +106,8 @@ let pendingSave: DebouncedFunction<[Electron.Rectangle, QuickChatLayout, boolean
  * user's, and are never saved.
  */
 let fullViewRestore: { bounds: Electron.Rectangle; layout: QuickChatLayout } | null = null;
-/** The macOS active-space subscription that drops the window out of full-screen spaces. */
-let spaceChangeSubscription: number | null = null;
+/** Which spaces the live window appears in (see followSpacesWhenSummoned). */
+let quickWindowSpaces: SummonedSpaces | null = null;
 
 /** The Quick Chat window, or null when it has not been created (or was closed). */
 export function getQuickChatWindow(): BrowserWindow | null {
@@ -296,19 +297,7 @@ function createQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 	});
 
 	win.setAlwaysOnTop(saved?.pinned !== false, 'floating');
-	joinSpaces(win, false);
-	// A summon lets the window into the full-screen space it was summoned in.
-	// Once the user moves to another space it leaves full-screen spaces again,
-	// so a window left open does not follow them into every full-screen app.
-	if (isMacOS() && spaceChangeSubscription === null) {
-		spaceChangeSubscription = systemPreferences.subscribeWorkspaceNotification(
-			'NSWorkspaceActiveSpaceDidChangeNotification',
-			() => {
-				const current = getQuickChatWindow();
-				if (current) joinSpaces(current, false);
-			}
-		);
-	}
+	quickWindowSpaces = followSpacesWhenSummoned(win);
 	applyLayout(win, layout, win.getBounds());
 
 	const url = withQuickChatFlag(
@@ -355,10 +344,7 @@ function createQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 		}
 		quickWindow = null;
 		revealPending = false;
-		if (spaceChangeSubscription !== null) {
-			systemPreferences.unsubscribeWorkspaceNotification(spaceChangeSubscription);
-			spaceChangeSubscription = null;
-		}
+		quickWindowSpaces = null;
 		fullViewRestore = null;
 		// The next window reloads the store, so a spot the user chose survives a
 		// close (feature toggled off and on) the same way it survives a restart.
@@ -378,19 +364,6 @@ function createQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 		mode: deps.isDevelopment ? 'development' : 'production',
 	});
 	return win;
-}
-
-/**
- * Put the window on every ordinary desktop, and into full-screen spaces only
- * when `fullScreen` is set. Without skipTransformProcessType, Electron 41 turns
- * the whole app into a UIElement process (no Dock icon, no menu bar, no main
- * window) whenever full-screen visibility is switched on.
- */
-function joinSpaces(win: BrowserWindow, fullScreen: boolean): void {
-	win.setVisibleOnAllWorkspaces(true, {
-		visibleOnFullScreen: fullScreen,
-		skipTransformProcessType: true,
-	});
 }
 
 /**
@@ -426,7 +399,7 @@ export function showQuickChatWindow(deps: QuickChatWindowDeps): BrowserWindow {
 		if (saved?.pinned === false) floatUntilBlur(win);
 		// Summoned over a full-screen app, the window must show in that app's
 		// space, not on a desktop the user cannot see.
-		joinSpaces(win, true);
+		quickWindowSpaces?.summon();
 		win.show();
 		win.focus();
 		win.webContents.send('quickChat:focusInput');

@@ -47,7 +47,7 @@ Files on an [SSH remote](/ssh-remote-execution) also fall through to that previe
 
 ## Moving it around
 
-In the desktop app the player is its own desktop-level window. It floats over every app, on every Space (full-screen apps included), and across monitors, so it stays in view when Maestro is minimized or behind another app. In a browser attached through [Remote Control](/remote-control), it floats inside the Maestro page instead.
+In the desktop app the player is its own desktop-level window. It floats over every app, on every desktop and across monitors, so it stays in view when Maestro is minimized or behind another app. It appears over a full-screen app only when it is opened while that app is in front, and leaves full-screen spaces again once you switch to another space. In a browser attached through [Remote Control](/remote-control), it floats inside the Maestro page instead.
 
 **Drag the title bar** to move the player anywhere on screen. The grip on the left is the affordance, but the whole bar is grabbable, including the filename. If the monitor it was on is gone at the next launch, it opens on a display you still have.
 
