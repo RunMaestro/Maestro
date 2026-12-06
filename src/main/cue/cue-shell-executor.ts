@@ -223,8 +223,16 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 
 		const policySessionId = config.policySessionId ?? session.id;
 		const policyProjectRoot = config.policyProjectRoot ?? projectRoot;
-		const { subscriptionName, pipelineName, subscriptionHash, configHash } =
+		const { subscriptionName, pipelineName, subscriptionHash, configHash, savedMismatch } =
 			resolveSavedSubscriptionPolicyIdentity(config, policyService);
+		if (savedMismatch) {
+			const message =
+				`Cue subscription "${subscriptionName}" not started (cue.risk.shell-untrusted-payload): ` +
+				`queued shell_arg_mode "raw-legacy" command no longer matches the saved subscription in cue.yaml ` +
+				`and cannot reuse its policy approval.`;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
 		const refusalFallback =
 			`Cue subscription "${subscriptionName}" not started (cue.risk.shell-untrusted-payload): ` +
 			`shell_arg_mode "raw-legacy" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +

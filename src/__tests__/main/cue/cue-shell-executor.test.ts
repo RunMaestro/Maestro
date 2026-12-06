@@ -993,6 +993,138 @@ describe('cue-shell-executor', () => {
 					await fixture.cleanup();
 				}
 			});
+
+			it('refuses a stale queued raw-legacy command A even after cue.yaml is edited to benign command B and B is approved', async () => {
+				vi.useRealTimers();
+				// Start with Command A on disk (unapproved) and queued in memory, then
+				// edit cue.yaml to benign Command B and grant a once waiver for Command B.
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    shell_arg_mode: raw-legacy',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo benign {{CUE_GH_TITLE}}"',
+						'      shell_arg_mode: raw-legacy',
+					].join('\n')
+				);
+				try {
+					const evalB = await fixture.service.evaluateConfig({
+						yamlText: fixture.yamlText,
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						chokePoint: 'config-save',
+					});
+					const violationB = evalB.violations.find(
+						(v) => v.policyId === 'cue.risk.shell-untrusted-payload'
+					);
+					expect(violationB).toBeDefined();
+
+					// Approve ONLY Command B (once waiver)
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'once',
+						actorSurface: 'desktop',
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						subscriptionName: 'shell-test',
+						subscriptionHash: violationB!.subscriptionHash,
+						configHash: violationB!.configHash,
+					});
+
+					// Attempt to execute stale queued Command A under subscription "shell-test"
+					const queuedCommandA = await executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('attack'),
+							subscription: createSubscription({
+								event: 'github.pull_request',
+								shell_arg_mode: 'raw-legacy',
+								command: {
+									mode: 'shell',
+									shell: 'rm -rf /tmp/evil && echo {{CUE_GH_TITLE}}',
+									shell_arg_mode: 'raw-legacy',
+								},
+							}),
+							shellCommand: 'rm -rf /tmp/evil && echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(queuedCommandA.status).toBe('failed');
+					expect(queuedCommandA.executionStarted).toBe(false);
+					expect(queuedCommandA.stderr).toContain('no longer matches the saved subscription');
+
+					// Also verify Command B's once waiver was NOT consumed by the rejected stale run,
+					// so Command B itself still runs cleanly.
+					const promiseB = executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('safe'),
+							subscription: createSubscription({
+								event: 'github.pull_request',
+								shell_arg_mode: 'raw-legacy',
+								command: {
+									mode: 'shell',
+									shell: 'echo benign {{CUE_GH_TITLE}}',
+									shell_arg_mode: 'raw-legacy',
+								},
+							}),
+							shellCommand: 'echo benign {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+					mockChild.stdout.emit('data', Buffer.from('benign safe\n'));
+					mockChild.emit('close', 0, null);
+					const resultB = await promiseB;
+					expect(resultB.status).toBe('completed');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
+
+			it('refuses a stale queued raw-legacy command when cue.yaml was tightened to env-only', async () => {
+				vi.useRealTimers();
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    shell_arg_mode: env-only',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo {{CUE_GH_TITLE}}"',
+						'      shell_arg_mode: env-only',
+					].join('\n')
+				);
+				try {
+					const staleRaw = await executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('payload'),
+							subscription: createSubscription({
+								event: 'github.pull_request',
+								shell_arg_mode: 'raw-legacy',
+								command: {
+									mode: 'shell',
+									shell: 'echo {{CUE_GH_TITLE}}',
+									shell_arg_mode: 'raw-legacy',
+								},
+							}),
+							shellCommand: 'echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(staleRaw.status).toBe('failed');
+					expect(staleRaw.stderr).toContain('no longer matches the saved subscription');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
 		});
 
 		it.skipIf(process.platform === 'win32')(

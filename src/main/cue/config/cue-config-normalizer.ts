@@ -48,7 +48,10 @@ export interface CueConfigDocument {
 	no_ancestor_fallback?: boolean;
 }
 
-function readPromptFile(projectRoot: string, promptFile: string): string | undefined {
+export function readContainedCuePromptFile(
+	projectRoot: string,
+	promptFile: string
+): string | undefined {
 	// Defense-in-depth path containment: the YAML that specifies `prompt_file`
 	// is project-owned, but a typo or hand-edit of `../../etc/passwd` should not
 	// cause an arbitrary host file to be slurped and later substituted into an
@@ -393,7 +396,7 @@ function normalizeSubscription(
 
 	const resolvedPrompt =
 		promptSpec.inline ??
-		(promptSpec.file ? (readPromptFile(projectRoot, promptSpec.file) ?? '') : '');
+		(promptSpec.file ? (readContainedCuePromptFile(projectRoot, promptSpec.file) ?? '') : '');
 	// For command actions, the dispatcher uses `prompt` only as a sentinel that
 	// the subscription has work to do. Back-fill from the command spec so the
 	// subscription isn't silently dropped by the "no prompt → skip" gate.
@@ -415,7 +418,9 @@ function normalizeSubscription(
 				: resolvedPrompt;
 	const outputPrompt =
 		outputPromptSpec?.inline ??
-		(outputPromptSpec?.file ? readPromptFile(projectRoot, outputPromptSpec.file) : undefined);
+		(outputPromptSpec?.file
+			? readContainedCuePromptFile(projectRoot, outputPromptSpec.file)
+			: undefined);
 
 	// Resolve per-agent fan-out prompts. `fan_out_prompt_files` takes
 	// precedence over inline `fan_out_prompts` - each slot is expanded from
@@ -436,7 +441,7 @@ function normalizeSubscription(
 			: undefined;
 	const resolvedFanOutPrompts = fanOutPromptFiles
 		? fanOutPromptFiles.map((filePath, i) => {
-				const fromFile = readPromptFile(projectRoot, filePath);
+				const fromFile = readContainedCuePromptFile(projectRoot, filePath);
 				if (typeof fromFile === 'string') return fromFile;
 				// File missing/unreadable - fall back to the inline array at
 				// the same index (if a caller dual-wrote both) or an empty

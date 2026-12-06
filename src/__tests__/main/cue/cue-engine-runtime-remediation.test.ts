@@ -209,13 +209,54 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 				expect(outputRes.ok).toBe(true);
 
 				// Modifying cue.yaml on disk invalidates the pinned hashes (fail closed)
-				fs.writeFileSync(
-					path.join(projectDir, '.maestro', 'cue.yaml'),
-					yamlText.replace('Fix PR', 'Exfiltrate secrets from PR'),
-					'utf-8'
-				);
+				const editedYamlText = yamlText.replace('Fix PR', 'Summarize README for PR');
+				fs.writeFileSync(path.join(projectDir, '.maestro', 'cue.yaml'), editedYamlText, 'utf-8');
 				const driftedRes = await resolveCueSpawnPermissionMode(baseConfig);
 				expect(driftedRes.ok).toBe(false);
+
+				// Even after approving the edited Prompt B on disk with a new waiver, a stale
+				// queued run carrying the old Prompt A MUST NOT borrow Prompt B's approval.
+				const evalB = await runtime.service.evaluateConfig({
+					yamlText: editedYamlText,
+					projectRoot: projectDir,
+					sessionId: 'sess-1',
+					chokePoint: 'config-save',
+				});
+				const violationB = evalB.violations.find(
+					(v) => v.policyId === 'cue.critical.unattended-full-access'
+				);
+				expect(violationB).toBeDefined();
+				await runtime.service.grantWaiver({
+					policyId: 'cue.critical.unattended-full-access',
+					scope: 'once',
+					projectRoot: projectDir,
+					sessionId: 'sess-1',
+					subscriptionName: 'pr-auto-fix',
+					subscriptionHash: violationB!.subscriptionHash,
+					configHash: violationB!.configHash,
+					confirmPhrase: 'ALLOW FULL ACCESS pr-auto-fix',
+					reason: 'Approved edited benign prompt B',
+					actorSurface: 'desktop-ui',
+				});
+
+				const stalePromptARes = await resolveCueSpawnPermissionMode(baseConfig);
+				expect(stalePromptARes.ok).toBe(false);
+				if (!stalePromptARes.ok) {
+					expect(stalePromptARes.message).toContain('no longer matches the saved subscription');
+				}
+
+				// Prompt B's once waiver was not consumed by stale Prompt A, so Prompt B still passes.
+				const promptBSub: CueSubscription = {
+					...routerSub,
+					prompt: 'Summarize README for PR {{CUE_GH_TITLE}}',
+				};
+				const promptBRes = await resolveCueSpawnPermissionMode({
+					...baseConfig,
+					runId: 'run-2',
+					subscription: promptBSub,
+					promptPath: promptBSub.prompt,
+				});
+				expect(promptBRes.ok).toBe(true);
 			} finally {
 				await runtime.dispose();
 			}

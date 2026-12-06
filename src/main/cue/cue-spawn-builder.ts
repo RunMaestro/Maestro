@@ -44,6 +44,7 @@ import os from 'os';
 import path from 'path';
 import * as yaml from 'js-yaml';
 import { readCueConfigFile } from './config/cue-config-repository';
+import { readContainedCuePromptFile } from './config/cue-config-normalizer';
 import type {
 	CueConfigPolicyInput,
 	CuePolicyService,
@@ -98,9 +99,145 @@ export interface CuePolicyIdentityInput {
 	session: Pick<SessionInfo, 'id' | 'autoRunFolderPath'>;
 	projectRoot: string;
 	pipelineName?: string;
+	shellCommand?: string;
+	promptPath?: string;
+	permissionMode?: CuePermissionMode;
 	policySessionId?: string;
 	policyProjectRoot?: string;
 	policyAutoRunFolderPath?: string;
+}
+
+function collectSavedPromptBodies(
+	savedSub: CueSubscriptionPolicyInput,
+	policyProjectRoot: string | undefined,
+	isOutputPhase: boolean
+): Set<string> {
+	const allowed = new Set<string>();
+	const addNonEmpty = (value: unknown): void => {
+		if (typeof value === 'string' && value.length > 0) {
+			allowed.add(value);
+		}
+	};
+	const addFromFile = (fileRef: unknown): void => {
+		if (typeof fileRef !== 'string' || fileRef.trim().length === 0 || !policyProjectRoot) return;
+		const content = readContainedCuePromptFile(policyProjectRoot, fileRef);
+		if (typeof content === 'string' && content.length > 0) {
+			allowed.add(content);
+		}
+	};
+
+	if (typeof savedSub.prompt === 'string' && savedSub.prompt.length > 0) {
+		allowed.add(savedSub.prompt);
+	} else {
+		addFromFile(savedSub.prompt_file ?? savedSub.promptSpec?.file);
+	}
+
+	if (isOutputPhase) {
+		if (typeof savedSub.output_prompt === 'string' && savedSub.output_prompt.length > 0) {
+			allowed.add(savedSub.output_prompt);
+		} else {
+			addFromFile(savedSub.output_prompt_file ?? savedSub.outputPromptSpec?.file);
+		}
+	}
+
+	const fanOutFiles = savedSub.fan_out_prompt_files;
+	if (Array.isArray(fanOutFiles)) {
+		for (const fileRef of fanOutFiles) addFromFile(fileRef);
+	} else if (fanOutFiles && typeof fanOutFiles === 'object') {
+		for (const fileRef of Object.values(fanOutFiles)) addFromFile(fileRef);
+	}
+
+	const fanOutInline = savedSub.fan_out_prompts;
+	if (Array.isArray(fanOutInline)) {
+		for (const promptText of fanOutInline) addNonEmpty(promptText);
+	} else if (fanOutInline && typeof fanOutInline === 'object') {
+		for (const promptText of Object.values(fanOutInline)) addNonEmpty(promptText);
+	}
+
+	return allowed;
+}
+
+/**
+ * Verify that an in-flight/queued execution payload still matches the saved
+ * subscription currently stored in `.maestro/cue.yaml` before borrowing that
+ * saved subscription's policy hashes. Prevents an older queued command or prompt
+ * from reusing an approval granted after the subscription was edited on disk.
+ */
+function savedSubscriptionMatchesExecution(
+	config: CuePolicyIdentityInput,
+	savedSub: CueSubscriptionPolicyInput,
+	policyProjectRoot: string | undefined,
+	isOutputPhase: boolean
+): boolean {
+	if (
+		typeof savedSub.event === 'string' &&
+		savedSub.event.length > 0 &&
+		config.subscription.event &&
+		savedSub.event !== config.subscription.event
+	) {
+		return false;
+	}
+
+	const isShellExecution =
+		config.shellCommand !== undefined ||
+		(config.subscription.action === 'command' && config.subscription.command?.mode === 'shell');
+	if (isShellExecution) {
+		if (savedSub.action !== 'command') return false;
+		const savedCmd = savedSub.command as Record<string, unknown> | undefined;
+		if (!savedCmd || typeof savedCmd !== 'object' || Array.isArray(savedCmd)) return false;
+		if (savedCmd.mode !== 'shell' || typeof savedCmd.shell !== 'string') return false;
+
+		const queuedShell =
+			config.shellCommand ??
+			(config.subscription.command?.mode === 'shell'
+				? config.subscription.command.shell
+				: undefined);
+		if (typeof queuedShell !== 'string' || queuedShell !== savedCmd.shell) {
+			return false;
+		}
+
+		const queuedMode =
+			config.subscription.shell_arg_mode ??
+			(config.subscription.command?.mode === 'shell'
+				? config.subscription.command.shell_arg_mode
+				: undefined) ??
+			'env-only';
+		const savedMode =
+			(typeof savedSub.shell_arg_mode === 'string' ? savedSub.shell_arg_mode : undefined) ??
+			(typeof savedCmd.shell_arg_mode === 'string' ? savedCmd.shell_arg_mode : undefined) ??
+			'env-only';
+		if (queuedMode !== savedMode) {
+			return false;
+		}
+		return true;
+	}
+
+	if (config.subscription.action === undefined || config.subscription.action === 'prompt') {
+		if (savedSub.action !== undefined && savedSub.action !== 'prompt') {
+			return false;
+		}
+		const queuedPerm = normalizeCuePermissionMode(
+			config.permissionMode ?? config.subscription.permission_mode
+		);
+		const savedPerm = normalizeCuePermissionMode(savedSub.permission_mode);
+		if (queuedPerm === 'full' && savedPerm !== 'full') {
+			return false;
+		}
+		if (queuedPerm !== undefined && savedPerm !== undefined && queuedPerm !== savedPerm) {
+			return false;
+		}
+
+		const queuedPrompt = config.subscription.prompt || config.promptPath || '';
+		if (queuedPrompt.length > 0) {
+			const allowedPrompts = collectSavedPromptBodies(savedSub, policyProjectRoot, isOutputPhase);
+			if (!allowedPrompts.has(queuedPrompt)) {
+				return false;
+			}
+		}
+		return true;
+	}
+
+	return true;
 }
 
 export function resolveSavedSubscriptionPolicyIdentity(
@@ -111,6 +248,13 @@ export function resolveSavedSubscriptionPolicyIdentity(
 	pipelineName?: string;
 	subscriptionHash: string;
 	configHash?: string;
+	/**
+	 * True when `.maestro/cue.yaml` holds a subscription with the same name
+	 * whose saved command/mode/prompt/permission_mode/event no longer matches
+	 * this queued execution payload. Callers must fail closed rather than letting
+	 * stale queued work reuse the edited subscription's approval.
+	 */
+	savedMismatch: boolean;
 } {
 	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
 	const policyAutoRunFolderPath =
@@ -123,7 +267,9 @@ export function resolveSavedSubscriptionPolicyIdentity(
 		autoRunFolderPath: policyAutoRunFolderPath,
 	};
 	const rawName = config.subscription.name;
-	const baseName = rawName.endsWith(':output') ? rawName.slice(0, -':output'.length) : rawName;
+	const isOutputPhase = rawName.endsWith(':output');
+	const baseName = isOutputPhase ? rawName.slice(0, -':output'.length) : rawName;
+	let savedMismatch = false;
 
 	if (policyProjectRoot) {
 		try {
@@ -148,13 +294,21 @@ export function resolveSavedSubscriptionPolicyIdentity(
 						subs.find((s) => s.name === rawName) ??
 						(baseName !== rawName ? subs.find((s) => s.name === baseName) : undefined);
 					if (savedSub && savedSub.name) {
-						return {
-							subscriptionName: savedSub.name,
-							pipelineName:
-								savedSub.pipeline_name ?? config.pipelineName ?? config.subscription.pipeline_name,
-							subscriptionHash: policyService.computeSubscriptionHash(savedSub, hashOpts),
-							configHash: policyService.computeConfigHash(parsedConfig, hashOpts),
-						};
+						if (
+							savedSubscriptionMatchesExecution(config, savedSub, policyProjectRoot, isOutputPhase)
+						) {
+							return {
+								subscriptionName: savedSub.name,
+								pipelineName:
+									savedSub.pipeline_name ??
+									config.pipelineName ??
+									config.subscription.pipeline_name,
+								subscriptionHash: policyService.computeSubscriptionHash(savedSub, hashOpts),
+								configHash: policyService.computeConfigHash(parsedConfig, hashOpts),
+								savedMismatch: false,
+							};
+						}
+						savedMismatch = true;
 					}
 				}
 			}
@@ -163,10 +317,29 @@ export function resolveSavedSubscriptionPolicyIdentity(
 		}
 	}
 
+	const fallbackSub: CueSubscriptionPolicyInput =
+		config.shellCommand !== undefined
+			? {
+					...config.subscription,
+					action: 'command',
+					command: {
+						mode: 'shell',
+						shell: config.shellCommand,
+						...(config.subscription.shell_arg_mode
+							? { shell_arg_mode: config.subscription.shell_arg_mode }
+							: config.subscription.command?.mode === 'shell' &&
+								  config.subscription.command.shell_arg_mode
+								? { shell_arg_mode: config.subscription.command.shell_arg_mode }
+								: {}),
+					},
+				}
+			: config.subscription;
+
 	return {
 		subscriptionName: rawName,
 		pipelineName: config.pipelineName ?? config.subscription.pipeline_name,
-		subscriptionHash: policyService.computeSubscriptionHash(config.subscription, hashOpts),
+		subscriptionHash: policyService.computeSubscriptionHash(fallbackSub, hashOpts),
+		savedMismatch,
 	};
 }
 
@@ -235,8 +408,14 @@ export async function resolveCueSpawnPermissionMode(
 
 	const policySessionId = config.policySessionId ?? config.session.id;
 	const policyProjectRoot = config.policyProjectRoot ?? config.projectRoot;
-	const { subscriptionName, pipelineName, subscriptionHash, configHash } =
+	const { subscriptionName, pipelineName, subscriptionHash, configHash, savedMismatch } =
 		resolveSavedSubscriptionPolicyIdentity(config, policyService);
+	if (savedMismatch) {
+		return {
+			ok: false,
+			message: `External trigger "${eventType}" on "${subscriptionName}" cannot run with permission_mode: 'full' because the queued prompt or permission mode no longer matches the saved subscription in cue.yaml.`,
+		};
+	}
 	const decision = await policyService.evaluateAction({
 		policyId: 'cue.critical.unattended-full-access',
 		chokePoint: 'execute',
