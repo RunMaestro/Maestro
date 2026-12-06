@@ -438,20 +438,25 @@ describe('DidYouKnowModal', () => {
 		expect(dialog.querySelector('.dyk-copy.dyk-enter')).toHaveAttribute('data-tip-id', order[1].id);
 	});
 
-	it('reserves every placard in the same grid while exposing only the current copy', () => {
+	it('holds only the current placard, plus the outgoing one while it fades', () => {
 		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={vi.fn()} />, {
 			wrapper: LayerStackProvider,
 		});
-		const cards = screen.getByRole('dialog').querySelectorAll('.dyk-copy-stack > .dyk-copy');
-		expect(cards).toHaveLength(order.length);
+		const stack = screen.getByRole('dialog').querySelector('.dyk-copy-stack')!;
+		// The frame fixes the height: no placard is reserved for tips not on screen.
+		expect(stack.querySelectorAll('.dyk-copy')).toHaveLength(1);
+		expect(stack.querySelector('.dyk-copy')).toHaveAttribute('data-tip-id', order[0].id);
+		expect(stack.querySelector('.dyk-copy')).not.toHaveAttribute('aria-hidden');
+		fireEvent.click(screen.getByRole('button', { name: 'Next tip' }));
+		const cards = stack.querySelectorAll('.dyk-copy');
+		expect([...cards].map((card) => card.getAttribute('data-tip-id'))).toEqual([
+			order[0].id,
+			order[1].id,
+		]);
+		expect(cards[0]).toHaveAttribute('aria-hidden', 'true');
+		expect(cards[0]).toHaveAttribute('inert');
 		expect(screen.getAllByRole('heading', { level: 2 })).toHaveLength(1);
-		for (const card of cards) {
-			if (card.getAttribute('data-tip-id') === order[0].id) continue;
-			expect(card).toHaveAttribute('aria-hidden', 'true');
-			expect(card).toHaveAttribute('inert');
-			expect(card).toHaveStyle({ visibility: 'hidden' });
-		}
-		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual([order[0].id]);
+		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual([order[0].id, order[1].id]);
 	});
 
 	it('skips both transition layers when reduced motion is requested, including after opening', () => {

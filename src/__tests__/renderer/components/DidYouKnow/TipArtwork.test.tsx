@@ -32,6 +32,12 @@ describe('TipArtwork', () => {
 		}
 	});
 
+	it.each(DID_YOU_KNOW_TIPS)('$id ships its painting', (tip) => {
+		// A new tip without art would quietly fall back to the plate; fail instead.
+		expect(Object.prototype.hasOwnProperty.call(TIP_ART, tip.id)).toBe(true);
+		expect(TIP_ART[tip.id]).toContain(`did-you-know/${tip.id}.webp`);
+	});
+
 	it.each(['UnknownIcon', 'constructor', 'toString'])('falls back for unknown icon %s', (icon) => {
 		const { container } = render(
 			<TipArtwork tip={{ ...DID_YOU_KNOW_TIPS[0], id: 'no-painting', icon }} theme={mockTheme} />

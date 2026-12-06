@@ -24,6 +24,27 @@ import {
 	type LucideIcon,
 } from 'lucide-react';
 import type { DidYouKnowTip } from '../../../shared/didYouKnow';
+import agentResilienceArt from '../../assets/did-you-know/agent-resilience.webp';
+import autoRunArt from '../../assets/did-you-know/auto-run.webp';
+import commandModesArt from '../../assets/did-you-know/command-modes.webp';
+import contextTransferArt from '../../assets/did-you-know/context-transfer.webp';
+import crossAgentMentionsArt from '../../assets/did-you-know/cross-agent-mentions.webp';
+import directorNotesArt from '../../assets/did-you-know/director-notes.webp';
+import documentGraphArt from '../../assets/did-you-know/document-graph.webp';
+import executionQueueArt from '../../assets/did-you-know/execution-queue.webp';
+import gitWorktreesArt from '../../assets/did-you-know/git-worktrees.webp';
+import groupChatArt from '../../assets/did-you-know/group-chat.webp';
+import imageAnnotatorArt from '../../assets/did-you-know/image-annotator.webp';
+import justAskYourAgentArt from '../../assets/did-you-know/just-ask-your-agent.webp';
+import keyboardFirstArt from '../../assets/did-you-know/keyboard-first.webp';
+import maestroCueArt from '../../assets/did-you-know/maestro-cue.webp';
+import mediaPlayerArt from '../../assets/did-you-know/media-player.webp';
+import playbookExchangeArt from '../../assets/did-you-know/playbook-exchange.webp';
+import remoteAgentsArt from '../../assets/did-you-know/remote-agents.webp';
+import remoteControlArt from '../../assets/did-you-know/remote-control.webp';
+import snoozeTabsArt from '../../assets/did-you-know/snooze-tabs.webp';
+import symphonyArt from '../../assets/did-you-know/symphony.webp';
+import usageDashboardArt from '../../assets/did-you-know/usage-dashboard.webp';
 import type { Theme } from '../../types';
 
 /**
@@ -32,7 +53,29 @@ import type { Theme } from '../../types';
  * Add a named import from ../../assets/did-you-know/ per tip so Vite bundles it;
  * a tip without an entry shows its icon plate instead.
  */
-export const TIP_ART: Record<string, string> = {};
+export const TIP_ART: Record<string, string> = {
+	'agent-resilience': agentResilienceArt,
+	'auto-run': autoRunArt,
+	'command-modes': commandModesArt,
+	'context-transfer': contextTransferArt,
+	'cross-agent-mentions': crossAgentMentionsArt,
+	'director-notes': directorNotesArt,
+	'document-graph': documentGraphArt,
+	'execution-queue': executionQueueArt,
+	'git-worktrees': gitWorktreesArt,
+	'group-chat': groupChatArt,
+	'image-annotator': imageAnnotatorArt,
+	'just-ask-your-agent': justAskYourAgentArt,
+	'keyboard-first': keyboardFirstArt,
+	'maestro-cue': maestroCueArt,
+	'media-player': mediaPlayerArt,
+	'playbook-exchange': playbookExchangeArt,
+	'remote-agents': remoteAgentsArt,
+	'remote-control': remoteControlArt,
+	'snooze-tabs': snoozeTabsArt,
+	symphony: symphonyArt,
+	'usage-dashboard': usageDashboardArt,
+};
 
 export const TIP_ICONS: Record<string, LucideIcon> = {
 	ArrowRightLeft,

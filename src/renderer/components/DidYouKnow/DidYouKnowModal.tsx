@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState, type CSSProperties } from 'react';
 import { getElementRect, getSpotlightClipPath } from '../../utils/spotlight';
-import { DID_YOU_KNOW_TIPS, type DidYouKnowTip } from '../../../shared/didYouKnow';
+import type { DidYouKnowTip } from '../../../shared/didYouKnow';
 import './tipTransition.css';
 import { createPortal } from 'react-dom';
 import { ArrowLeft, ArrowRight, Lightbulb } from 'lucide-react';
@@ -465,19 +465,19 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 						<div className="dyk-scrim" aria-hidden />
 						<div className="dyk-pane">
 							{header}
-							{/* One grid cell sizes itself to the tallest placard at the actual width/font.
-							    Hidden cards remain in layout, but are inert and absent from the accessibility tree. */}
+							{/* The frame fixes the height, so only the current placard and, mid
+							    cross-fade, the outgoing one share the grid cell. The outgoing copy
+							    is inert and absent from the accessibility tree. */}
 							<div className="dyk-copy-stack">
-								{DID_YOU_KNOW_TIPS.map((entry) => {
+								{[outgoingTip, tip].map((entry) => {
+									if (!entry) return null;
 									const active = entry.id === tip.id;
-									const outgoing = outgoingTip && entry.id === outgoingTip.id;
 									return (
 										<div
 											key={entry.id}
 											data-tip-id={entry.id}
 											data-direction={transition.direction}
-											className={`dyk-copy ${active && outgoingTip ? 'dyk-enter' : outgoing ? 'dyk-exit' : ''}`}
-											style={{ visibility: active || outgoing ? undefined : 'hidden' }}
+											className={`dyk-copy ${!outgoingTip ? '' : active ? 'dyk-enter' : 'dyk-exit'}`}
 											aria-hidden={!active || undefined}
 											{...(!active && { inert: '' as unknown as boolean })}
 										>

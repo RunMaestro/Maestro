@@ -31,9 +31,11 @@ export function TipCard({ tip, theme, shortcuts, tabShortcuts, encoreFeatures }:
 
 	return (
 		<div className="dyk-placard select-text">
-			<div className="flex flex-wrap items-center gap-2">
+			{/* The shortcut rides on the title line: a row of its own would not fit a small frame. */}
+			<div className="flex flex-wrap items-center gap-x-3 gap-y-1">
 				<h2 className="dyk-title">{tip.title}</h2>
 				{showEncore && <span className="dyk-encore">Encore</span>}
+				{!!keys?.length && <ShortcutKeys theme={theme} keys={keys} size="md" />}
 			</div>
 			<p className="dyk-headline">{tip.headline}</p>
 			<p className="dyk-summary">{tip.summary}</p>
@@ -43,7 +45,6 @@ export function TipCard({ tip, theme, shortcuts, tabShortcuts, encoreFeatures }:
 					<blockquote>{`“${tip.ask}”`}</blockquote>
 				</figure>
 			)}
-			{!!keys?.length && <ShortcutKeys theme={theme} keys={keys} size="md" />}
 		</div>
 	);
 }

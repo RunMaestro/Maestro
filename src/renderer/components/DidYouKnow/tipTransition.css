@@ -207,13 +207,17 @@
 	position: absolute;
 	inset: 0;
 	pointer-events: none;
-	background: linear-gradient(
-		90deg,
-		rgb(10 6 20 / 88%) 0%,
-		rgb(10 6 20 / 72%) 42%,
-		rgb(10 6 20 / 20%) 68%,
-		rgb(10 6 20 / 0%) 82%
-	);
+	background:
+		/* Bands under the header and the controls, which run the full width. */
+		linear-gradient(180deg, rgb(10 6 20 / 60%) 0%, rgb(10 6 20 / 0%) 18%),
+		linear-gradient(0deg, rgb(10 6 20 / 85%) 0%, rgb(10 6 20 / 0%) 24%),
+		linear-gradient(
+			90deg,
+			rgb(10 6 20 / 92%) 0%,
+			rgb(10 6 20 / 82%) 46%,
+			rgb(10 6 20 / 25%) 62%,
+			rgb(10 6 20 / 0%) 76%
+		);
 }
 
 .dyk-pane {
@@ -223,7 +227,7 @@
 	inset: 0;
 	display: flex;
 	flex-direction: column;
-	gap: clamp(0.4rem, 2.2cqw, 1.25rem);
+	gap: clamp(0.35rem, 1.4cqw, 0.9rem);
 	padding: clamp(0.6rem, 3cqw, 1.75rem) clamp(0.75rem, 3.6cqw, 2.25rem);
 	overflow: hidden;
 	color: var(--dyk-ink);
@@ -235,7 +239,8 @@
 }
 
 .dyk-pane .dyk-count {
-	color: var(--dyk-ink-dim);
+	color: rgb(236 228 250 / 88%);
+	text-shadow: 0 1px 3px rgb(0 0 0 / 80%);
 }
 
 /* Only the copy scrolls when a small window squeezes the frame: the header and the
@@ -245,7 +250,7 @@
 	min-height: 0;
 	overflow-y: auto;
 	align-content: center;
-	max-width: 60%;
+	max-width: 52%;
 }
 
 .dyk-pane .dyk-footer {
@@ -255,7 +260,7 @@
 .dyk-placard {
 	display: flex;
 	flex-direction: column;
-	gap: clamp(0.3rem, 1.3cqw, 0.75rem);
+	gap: clamp(0.25rem, 0.9cqw, 0.6rem);
 }
 
 .dyk-title {
@@ -306,11 +311,15 @@
 	line-height: 1.4;
 }
 
-/* A small frame keeps the headline and the ask line, the two things worth reading,
-   and leaves the summary to Read more. */
-@container dyk-pane (max-width: 46rem) {
-	.dyk-pane .dyk-summary {
+/* A small frame keeps the title, headline and ask line, the things worth reading,
+   and leaves the summary and the keys to Read more and the shortcut list. */
+@container dyk-pane (max-width: 40rem) {
+	.dyk-pane .dyk-summary,
+	.dyk-pane .dyk-placard [data-shortcut-keys] {
 		display: none;
+	}
+	.dyk-pane .dyk-copy-stack {
+		max-width: 58%;
 	}
 }
 
