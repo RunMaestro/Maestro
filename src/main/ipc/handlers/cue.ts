@@ -16,6 +16,11 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import { validateCueConfig } from '../../cue/cue-yaml-loader';
+import {
+	CueYamlConflictError,
+	guardedCueYamlWriteSync,
+	readCurrentCueYaml,
+} from '../../cue/cue-yaml-write';
 import { cueDebugLog } from '../../../shared/cueDebug';
 import {
 	deleteCueConfigFile,
@@ -412,6 +417,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	// prompt files. Only the raw Edit YAML editor passes false: it shows the
 	// whole file and writes exactly what the user typed. The result's `content`
 	// is the text now on disk, for the caller's read-back check.
+	//
+	// `baseContent` is the cue.yaml text the caller's document was built from
+	// (`null`: no file existed). When it is given and the file on disk no longer
+	// holds it, nothing is written and the result carries `conflict: true`, so an
+	// editor opened before another writer changed the file cannot overwrite that
+	// change. The body runs synchronously from the read to the write, so no other
+	// writer in this process can land in between.
 	ipcMain.handle(
 		'cue:writeYaml',
 		withIpcErrorLogging(
@@ -421,7 +433,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				content: string;
 				promptFiles?: Record<string, string>;
 				preserveForeign?: boolean;
-			}): Promise<{ changed: boolean; content: string }> => {
+				baseContent?: string | null;
+			}): Promise<{ changed: boolean; content: string; conflict?: boolean }> => {
 				cueDebugLog('main:writeYaml:received', {
 					projectRoot: options.projectRoot,
 					yamlBytes: options.content.length,
@@ -437,7 +450,22 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// pipeline.
 				// An unreadable existing file reads as null → assume changed so the
 				// write proceeds and the engine refreshes (conservative default).
-				const existingYaml = readExistingCueYaml(options.projectRoot);
+				let existingYaml: string | null;
+				try {
+					existingYaml = readCurrentCueYaml(options.projectRoot);
+				} catch {
+					// Unreadable is not absent. A checked save cannot prove its base is
+					// still current, so it is a conflict; a null base must not pass here.
+					if (options.baseContent !== undefined) {
+						cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
+						return { changed: false, content: '', conflict: true };
+					}
+					existingYaml = null; // unchecked save: assume changed, the write proceeds
+				}
+				if (options.baseContent !== undefined && options.baseContent !== existingYaml) {
+					cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
+					return { changed: false, content: existingYaml ?? '', conflict: true };
+				}
 				const content =
 					options.preserveForeign === false
 						? options.content
@@ -445,6 +473,9 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				const yamlChanged = existingYaml !== content;
 				let promptsChanged = false;
 				const keepPaths = new Set<string>();
+				// Prompt files are written with the cue.yaml write, under the same guard,
+				// so a conflict leaves both the YAML and the prompt files unchanged.
+				const pendingPromptWrites: Array<[string, string]> = [];
 				if (options.promptFiles) {
 					const promptsBase = path.resolve(options.projectRoot, '.maestro/prompts');
 					for (const [relativePath, content] of Object.entries(options.promptFiles)) {
@@ -498,7 +529,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 						// content - avoids an mtime bump that would wake the prompt
 						// watcher and trigger a needless reload/re-execution.
 						if (readCuePromptFile(options.projectRoot, normalizedKey) !== content) {
-							writeCuePromptFile(options.projectRoot, normalizedKey, content);
+							pendingPromptWrites.push([normalizedKey, content]);
 							promptsChanged = true;
 						}
 						keepPaths.add(normalizedKey);
@@ -543,8 +574,31 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// Only rewrite cue.yaml when its content actually changed. Writing
 				// identical bytes still bumps mtime and wakes the config watcher,
 				// which refreshes the session and re-arms its triggers.
-				if (yamlChanged) {
-					writeCueConfigFile(options.projectRoot, content);
+				const saveFiles = (): void => {
+					for (const [key, text] of pendingPromptWrites) {
+						writeCuePromptFile(options.projectRoot, key, text);
+					}
+					if (yamlChanged) writeCueConfigFile(options.projectRoot, content);
+				};
+				if (yamlChanged || pendingPromptWrites.length > 0) {
+					// The check above runs before any write; re-check under the cross-process
+					// lock so a CLI or scheduler write landing since then is reported as a
+					// conflict. The prompt files and cue.yaml are written under that same guard.
+					try {
+						if (options.baseContent === undefined) {
+							saveFiles();
+						} else {
+							guardedCueYamlWriteSync(options.projectRoot, options.baseContent, saveFiles);
+						}
+					} catch (err) {
+						if (!(err instanceof CueYamlConflictError)) throw err;
+						cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
+						return {
+							changed: false,
+							content: readExistingCueYaml(options.projectRoot) ?? '',
+							conflict: true,
+						};
+					}
 				}
 
 				try {
