@@ -37,6 +37,7 @@ describe('Did You Know tip model', () => {
 			title: string;
 			headline: string;
 			summary: string;
+			ask: string;
 			icon: string;
 		}>().toExtend<DidYouKnowTip>();
 		expectTypeOf<DidYouKnowTip['encore']>().toEqualTypeOf<UiSurfaceEncoreFlag | undefined>();
@@ -51,37 +52,28 @@ describe('Did You Know tip model', () => {
 		expect(new Set(DID_YOU_KNOW_TIPS.map((tip) => tip.id)).size).toBe(DID_YOU_KNOW_TIPS.length);
 	});
 
-	it('includes the first five rotation tips after the editorial pins', () => {
-		expect(
-			DID_YOU_KNOW_TIPS.slice(PINNED_TIP_IDS.length, PINNED_TIP_IDS.length + 5).map((tip) => tip.id)
-		).toEqual([
+	it('follows the pins with the rest of the registry in editorial order', () => {
+		expect(DID_YOU_KNOW_TIPS.slice(PINNED_TIP_IDS.length).map((tip) => tip.id)).toEqual([
 			'remote-control',
+			'search-past-work',
+			'scheduled-tasks',
+			'new-agents',
 			'git-worktrees',
 			'command-modes',
 			'execution-queue',
 			'context-transfer',
-		]);
-	});
-
-	it('includes the next five rotation tips after the first eleven', () => {
-		expect(DID_YOU_KNOW_TIPS.slice(11, 16).map((tip) => tip.id)).toEqual([
 			'director-notes',
 			'usage-dashboard',
 			'symphony',
 			'document-graph',
 			'snooze-tabs',
-		]);
-	});
-
-	it('completes the 21-tip registry with the final five rotation tips', () => {
-		expect(DID_YOU_KNOW_TIPS).toHaveLength(21);
-		expect(DID_YOU_KNOW_TIPS.slice(16).map((tip) => tip.id)).toEqual([
 			'image-annotator',
 			'playbook-exchange',
 			'agent-resilience',
 			'keyboard-first',
 			'media-player',
 		]);
+		expect(DID_YOU_KNOW_TIPS).toHaveLength(24);
 		for (const id of PINNED_TIP_IDS) {
 			expect(getTipById(id)).toBeDefined();
 		}

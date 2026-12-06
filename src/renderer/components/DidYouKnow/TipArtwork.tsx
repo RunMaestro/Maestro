@@ -1,4 +1,5 @@
 import {
+	AlarmClock,
 	ArrowRightLeft,
 	AtSign,
 	BarChart3,
@@ -14,11 +15,12 @@ import {
 	MessagesSquare,
 	Music,
 	Play,
+	Search,
 	Server,
 	ShieldCheck,
 	Store,
-	Terminal,
 	TowerControl,
+	UserPlus,
 	Workflow,
 	Zap,
 	type LucideIcon,
@@ -39,9 +41,12 @@ import justAskYourAgentArt from '../../assets/did-you-know/just-ask-your-agent.w
 import keyboardFirstArt from '../../assets/did-you-know/keyboard-first.webp';
 import maestroCueArt from '../../assets/did-you-know/maestro-cue.webp';
 import mediaPlayerArt from '../../assets/did-you-know/media-player.webp';
+import newAgentsArt from '../../assets/did-you-know/new-agents.webp';
 import playbookExchangeArt from '../../assets/did-you-know/playbook-exchange.webp';
 import remoteAgentsArt from '../../assets/did-you-know/remote-agents.webp';
 import remoteControlArt from '../../assets/did-you-know/remote-control.webp';
+import scheduledTasksArt from '../../assets/did-you-know/scheduled-tasks.webp';
+import searchPastWorkArt from '../../assets/did-you-know/search-past-work.webp';
 import snoozeTabsArt from '../../assets/did-you-know/snooze-tabs.webp';
 import symphonyArt from '../../assets/did-you-know/symphony.webp';
 import usageDashboardArt from '../../assets/did-you-know/usage-dashboard.webp';
@@ -73,11 +78,15 @@ export const TIP_ART: Record<string, string> = {
 	'remote-agents': remoteAgentsArt,
 	'remote-control': remoteControlArt,
 	'snooze-tabs': snoozeTabsArt,
+	'new-agents': newAgentsArt,
+	'scheduled-tasks': scheduledTasksArt,
+	'search-past-work': searchPastWorkArt,
 	symphony: symphonyArt,
 	'usage-dashboard': usageDashboardArt,
 };
 
 export const TIP_ICONS: Record<string, LucideIcon> = {
+	AlarmClock,
 	ArrowRightLeft,
 	AtSign,
 	BarChart3,
@@ -93,11 +102,12 @@ export const TIP_ICONS: Record<string, LucideIcon> = {
 	MessagesSquare,
 	Music,
 	Play,
+	Search,
 	Server,
 	ShieldCheck,
 	Store,
-	Terminal,
 	TowerControl,
+	UserPlus,
 	Workflow,
 	Zap,
 };

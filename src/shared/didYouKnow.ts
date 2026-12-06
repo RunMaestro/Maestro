@@ -116,6 +116,41 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		spotlightSelector: '[data-tour="remote-control"]',
 	},
 	{
+		id: 'search-past-work',
+		title: 'Search Past Work',
+		headline: 'Find the thing you did last month.',
+		summary:
+			'History keeps every turn, Auto Run task, and Cue run. Your agent can search it across all your agents, even by meaning.',
+		ask: 'Find where we decided how to handle rate limits',
+		icon: 'Search',
+		shortcutId: 'goToHistory',
+		docsSlug: 'history',
+	},
+	{
+		id: 'scheduled-tasks',
+		title: 'Scheduled Tasks',
+		headline: 'Tell an agent to come back to something later.',
+		summary:
+			'Run a prompt once at a set time or on repeat: in 20 minutes, every weekday at 9am, or every half hour.',
+		ask: 'In 20 minutes, check whether the deploy finished',
+		icon: 'AlarmClock',
+		surface: 'cue',
+		shortcutId: 'openCue',
+		docsSlug: 'maestro-cue',
+		encore: 'maestroCue',
+	},
+	{
+		id: 'new-agents',
+		title: 'New Agents',
+		headline: 'An agent for every project, set up for you.',
+		summary:
+			'Pick a provider, a folder, and a group. Each agent keeps its own tabs, history, and settings, here or over SSH.',
+		ask: 'Create a Codex agent for ~/Projects/site in the Web group',
+		icon: 'UserPlus',
+		shortcutId: 'newInstance',
+		docsSlug: 'getting-started',
+	},
+	{
 		id: 'git-worktrees',
 		title: 'Git Worktrees',
 		headline: 'Give every agent its own branch and its own checkout.',
