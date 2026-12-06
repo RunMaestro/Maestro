@@ -61,6 +61,7 @@ import { reference } from './commands/reference';
 import { autoRun } from './commands/auto-run';
 import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
+import { cueStatus } from './commands/cue-status';
 import { cueEnable, cueDisable, cueActivity } from './commands/cue-control';
 import { marketplaceList, marketplaceShow, marketplaceImport } from './commands/marketplace';
 import { cueSchedule } from './commands/cue-schedule';
@@ -1425,6 +1426,12 @@ cue
 	.description('List all Cue subscriptions across agents')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cueList);
+
+cue
+	.command('status')
+	.description('Show whether the Cue engine is running, stopped, or blocked by a lease')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueStatus);
 
 // Read or change the model one subscription runs on. No setting flag = read.
 // Works with the desktop app closed; the engine's YAML watcher picks it up.

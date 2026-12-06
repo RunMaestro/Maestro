@@ -72,6 +72,7 @@ A `github.pull_request` event for a chained subscription, traced from trigger to
 
 `start(reason)` runs in this order - order matters:
 
+0. `engineLease.acquire()` (when the `engineLease` dep is wired, which `index.ts` always does) - takes `<userData>/cue-engine.lock` so only ONE process runs Cue per data directory. Returns early with a warning if another live Maestro holds it. See [Cross-process engine lease](#cross-process-engine-lease).
 1. `recoveryService.init()` - opens the SQLite DB, prunes `cue_events` rows older than the user's `cueHistoryRetentionDays` setting (read fresh on every init; default 14 days, options 7/14/30/60/90/365 in `src/shared/cue/retention.ts`; `EVENT_PRUNE_AGE_MS` in `cue-recovery-service.ts` is only the fallback when the setting is unusable). Returns early if init fails.
 2. `hydrateActivityLogFromDb()` - rehydrates the in-memory activity log from `cue_events` so the Cue Modal shows recent runs after a restart. Must run after the DB is open and before live runs push to the log.
 3. Set `enabled = true`, reset metrics so uptime reflects this start.
@@ -81,7 +82,22 @@ A `github.pull_request` event for a chained subscription, traced from trigger to
 7. `recoveryService.detectSleepAndReconcile()` - see [Sleep/wake](#sleepwake-reconciliation).
 8. `heartbeat.start()` - 30s interval writes `cue_heartbeat.last_seen` (`HEARTBEAT_INTERVAL_MS`, `cue-heartbeat.ts`).
 
-`stop()` reverses everything: clears heartbeat timer, tears down trigger sources, stops active runs, but **does not clear the persisted queue** - it survives across stops so the next `start()` can replay.
+`stop()` reverses everything: clears heartbeat timer, tears down trigger sources, stops active runs (via `runManager.reset()`, which calls `queuePersistence.clearAll()`), and releases the engine lease. When stopping because the engine lost the lease (`stopInternal({ preserveSharedQueue: true })`), it skips `clearAll()` so the new owner's shared `cue_event_queue` rows survive.
+
+### Cross-process engine lease
+
+`cue-engine-lease.ts`. Two processes on one data directory (two `npm run dev` windows, which skip the single-instance lock, or `dev:prod-data` beside production) used to each run an engine: every subscription fired twice, and each engine's heartbeat hid the other's sleep gaps. The lease file records `{ pid, startToken, instanceId, acquiredAt, heartbeatAt, version }`.
+
+- Complete records are guaranteed when published via a unique sibling temp file and `fs.linkSync` (no-replace on POSIX and NTFS); where hard links are unavailable, the `wx` fallback creates the file before writing and an abrupt exit can leave an incomplete lease (reclaimed as unparseable). `acquire()`, `renew()`, and `release()` are serialized under a short sibling guard lock (`${lockPath}.guard`: 500ms timeout for `acquire()`/`renew()`, 2,000ms for `release()`). Worst-case main-thread `sleepSync` wait is 500ms on POSIX (650ms with Windows rename retries) for `acquire()`/`renew()`, and 2,000ms on POSIX (2,150ms with Windows unlink retries) for `release()`. If `release()` times out at runtime, it skips the unlink and a verified-token lease blocks other instances until this process exits (while a tokenless lease becomes reclaimable once `leaseTtlMs` expires).
+- It is reclaimed only from a holder that cannot be running an engine: proven dead (ESRCH or a recycled pid, via `probeProcess()` in `src/shared/processIdentity.ts`), this same process, an unparseable/corrupt record, or an inconclusive (`'unknown'`) probe when we hold Electron's single-instance lock (`app.hasSingleInstanceLock()`). A verified live holder is **never** reclaimed on heartbeat age, so a long sleep cannot hand the lease away. A live PID without a start token (Windows) falls back to `CUE_ENGINE_LEASE_TTL_MS` regardless of the Electron lock.
+- Renewed on every heartbeat tick and at the top of `reconcileAfterWake()`. A renewal that finds another `instanceId` stops this engine, because the peer is the engine now.
+- An I/O error reading an existing lease file returns a retryable blocked result and schedules `scheduleLeaseRetry()`; an unwritable data directory with no lease file logs and fails open (pre-lease behavior).
+
+#### Known limits
+
+- `reclaimStaleLock` (`src/shared/crossProcessLock.ts`) can displace a fresh lock under crash plus three-way contention.
+- The `wx` fallback (`src/main/cue/cue-engine-lease.ts`) on filesystems without hard links is safe only while the guard lock holds.
+- `reset()` (`src/main/cue/cue-engine.ts`) drops in-flight runs after a lease takeover, and an ordinary `stop()` that runs before the takeover is detected can also clear the new owner's queued rows from `cue_event_queue`.
 
 ## Session lifecycle and ownership
 
