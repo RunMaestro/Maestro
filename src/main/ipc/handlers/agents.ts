@@ -16,6 +16,7 @@ import {
 	parseCodexMarkdownDoc,
 } from '../../agents';
 import { capabilitySnapshots } from '../../agents/capability-snapshot';
+import { resolveLiveAgentAccountDir } from '../../agents/provider-account-dirs';
 import type { AgentCapabilitiesSnapshotMap } from '../../../shared/agentCapabilities';
 import { probeRemoteMaestroP, ensureRemoteMaestroPProbed } from '../../agents/probeRemoteMaestroP';
 import { execFileNoThrow } from '../../utils/execFile';
@@ -52,6 +53,17 @@ import {
 	getRetainedCodexUsageSnapshots,
 	resolveCodexHomeKey,
 } from '../../stores/codexUsageStore';
+import {
+	carryProviderSession,
+	hasDefaultClaudeLogin,
+	readProviderAccountIdentities,
+} from '../../agents/provider-account-switch';
+import { getAccountKeyHelpers } from '../../../shared/providerProfiles';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../../../shared/providerAccountSwitch';
 import {
 	dropSnapshotsForMissingAccounts,
 	pruneMissingQuotaAccounts,
@@ -150,6 +162,41 @@ function collectKnownAuthPaths(
 	return Array.from(pathsByKey.values()).sort((a, b) => a.localeCompare(b));
 }
 /** One env-var record off a config or session, active or parked. */
+/**
+ * Every Claude account this machine has: the `~/.claude-*` dirs on disk plus
+ * the ones Maestro has actually sampled (`quotaAccountsStore`). The second
+ * source is what keeps an account the discovery sweep cannot see - symlinked,
+ * outside $HOME, or named like a backup - listed once its agents move away.
+ * Remembered accounts whose dir is gone are forgotten here.
+ */
+async function listClaudeAccountKeys(): Promise<string[]> {
+	const configDirs = await discoverClaudeConfigDirs();
+	const keys = new Set(
+		configDirs.map((configDir) => resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }))
+	);
+	// The implicit default account needs no usage sample before it can be switched
+	// to, so it is listed as soon as its login file exists.
+	if (await hasDefaultClaudeLogin(os.homedir())) {
+		keys.add(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: path.join(os.homedir(), '.claude') }));
+	}
+	for (const key of await pruneMissingQuotaAccounts('claude-code')) {
+		keys.add(key);
+	}
+	return Array.from(keys);
+}
+
+/** Discovered `~/.codex-*` homes plus the ones Maestro has sampled before. */
+async function listCodexAccountKeys(): Promise<string[]> {
+	const codexHomes = await discoverCodexHomes();
+	const keys = new Set(
+		codexHomes.map((codexHome) => resolveCodexHomeKey({ CODEX_HOME: codexHome }))
+	);
+	for (const key of await pruneMissingQuotaAccounts('codex')) {
+		keys.add(key);
+	}
+	return Array.from(keys);
+}
+
 function envVarRecord(value: unknown, field: string): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || !(field in value)) return {};
 	const record = (value as Record<string, unknown>)[field];
@@ -1716,23 +1763,10 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 		)
 	);
 
-	// Every Claude account this machine has: the `~/.claude-*` dirs on disk plus
-	// the ones Maestro has actually sampled (`quotaAccountsStore`). The second
-	// source is what keeps an account the discovery sweep cannot see - symlinked,
-	// outside $HOME, or named like a backup - on the dashboard once its agents
-	// move away. Remembered accounts whose dir is gone are forgotten here.
+	// Every Claude account this machine has (see listClaudeAccountKeys).
 	ipcMain.handle(
 		'agents:getClaudeUsageAccountKeys',
-		withIpcErrorLogging(handlerOpts('getClaudeUsageAccountKeys'), async (): Promise<string[]> => {
-			const configDirs = await discoverClaudeConfigDirs();
-			const keys = new Set(
-				configDirs.map((configDir) => resolveConfigDirKey({ CLAUDE_CONFIG_DIR: configDir }))
-			);
-			for (const key of await pruneMissingQuotaAccounts('claude-code')) {
-				keys.add(key);
-			}
-			return Array.from(keys);
-		})
+		withIpcErrorLogging(handlerOpts('getClaudeUsageAccountKeys'), listClaudeAccountKeys)
 	);
 
 	// Best-effort estimate of when a paused agent's provider limit window reopens,
@@ -1914,16 +1948,62 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// an account keeps its dashboard row after its last agent moves off it.
 	ipcMain.handle(
 		'agents:getCodexUsageAccountKeys',
-		withIpcErrorLogging(handlerOpts('getCodexUsageAccountKeys'), async (): Promise<string[]> => {
-			const codexHomes = await discoverCodexHomes();
-			const keys = new Set(
-				codexHomes.map((codexHome) => resolveCodexHomeKey({ CODEX_HOME: codexHome }))
-			);
-			for (const key of await pruneMissingQuotaAccounts('codex')) {
-				keys.add(key);
+		withIpcErrorLogging(handlerOpts('getCodexUsageAccountKeys'), listCodexAccountKeys)
+	);
+
+	// Account switcher: every account dir for a provider (the same list the Usage
+	// Dashboard samples), with who is signed into each one. Identity is read
+	// here rather than taken from the usage snapshots, because a dir that has
+	// never been sampled still has to show an email, not just its name.
+	ipcMain.handle(
+		'agents:getProviderAccounts',
+		withIpcErrorLogging(
+			handlerOpts('getProviderAccounts'),
+			async (toolType: string): Promise<ProviderAccountIdentity[]> => {
+				const keys =
+					toolType === 'claude-code'
+						? await listClaudeAccountKeys()
+						: toolType === 'codex'
+							? await listCodexAccountKeys()
+							: [];
+				return readProviderAccountIdentities(toolType, keys, os.homedir());
 			}
-			return Array.from(keys);
-		})
+		)
+	);
+
+	// The account a live agent's spawn runs under. Read here, not in the renderer:
+	// an inherited CLAUDE_CONFIG_DIR / CODEX_HOME lives in Maestro's process env,
+	// which only this side can see.
+	ipcMain.handle(
+		'agents:resolveAccountDir',
+		withIpcErrorLogging(
+			handlerOpts('resolveAccountDir'),
+			async (input: {
+				toolType: string;
+				customEnvVars?: Record<string, string>;
+				sshRemote?: boolean;
+			}): Promise<string | null> => resolveLiveAgentAccountDir(input) ?? null
+		)
+	);
+
+	// Make a tab's provider session resumable from the account it is switching to.
+	ipcMain.handle(
+		'agents:carryProviderSession',
+		withIpcErrorLogging(
+			handlerOpts('carryProviderSession'),
+			async (req: CarryProviderSessionRequest): Promise<CarryProviderSessionResult> => {
+				// Copies are only ever written into an account Maestro lists, so the
+				// renderer cannot aim a copy at an arbitrary directory.
+				const known = new Set(
+					req.toolType === 'codex' ? await listCodexAccountKeys() : await listClaudeAccountKeys()
+				);
+				const target = getAccountKeyHelpers(req.toolType)?.normalizeKey(req.toAccountKey);
+				if (!target || !known.has(target)) {
+					throw new Error(`${req.toAccountKey} is not a known account`);
+				}
+				return carryProviderSession(req);
+			}
+		)
 	);
 
 	ipcMain.handle(

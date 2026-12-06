@@ -24,6 +24,7 @@ import {
 	snoozeTabCommand,
 	snoozeWake,
 } from './commands/snooze';
+import { accountList, accountSwitch } from './commands/account';
 import { windowList, windowMoveAgent, windowMoveGroup } from './commands/window';
 import { sessionList, sessionShow } from './commands/session';
 import { listSessions } from './commands/list-sessions';
@@ -641,6 +642,28 @@ windowCmd
 	.option('--to <window>', '"new", "main", a window number, a window id, or a window name')
 	.option('--json', 'Output as JSON')
 	.action(windowMoveGroup);
+
+// Provider accounts - the CLI half of the Switch Account modal. `list` shows the
+// login accounts an agent can run as; `switch` moves the agent onto one without
+// logging in again.
+const account = program
+	.command('account')
+	.description("List an agent's provider accounts, or switch the agent to another");
+
+account
+	.command('list')
+	.description('List the provider accounts an agent can run as, with who is signed in')
+	.requiredOption('-a, --agent <id>', 'Agent to list accounts for')
+	.option('--json', 'Output as JSON')
+	.action(accountList);
+
+account
+	.command('switch')
+	.description('Run an agent as another provider account (no login; open conversations carry over)')
+	.requiredOption('-a, --agent <id>', 'Agent to switch')
+	.requiredOption('--to <accountKey>', 'Account directory to switch to (see `account list`)')
+	.option('--json', 'Output as JSON')
+	.action(accountSwitch);
 
 // Snooze commands - the CLI half of the Snooze dialog (Opt+Cmd+S), the Snoozed
 // Tabs list, and its history log. `<when>` takes the same expressions the dialog

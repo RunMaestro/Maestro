@@ -31,6 +31,8 @@ import { runRemoteFileReviewCommand } from '../../services/fileReview';
 import { runRemoteDesignPickCommand } from '../../services/designModePick';
 import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands';
 import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
+import type { AccountCommandResult } from '../../../shared/agentAccountCommands';
+import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import type { ReopenClosedTabResult } from '../../../shared/reopenClosedTab';
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
@@ -1012,6 +1014,18 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// `maestro-cli account` - list provider accounts, or switch the agent to one.
+		// The service decides; this only relays the answer back to the waiting caller.
+		const unsubscribeAccountCommand = window.maestro.process.onRemoteAccountCommand(
+			(request, responseChannel) => {
+				const reply = (result: AccountCommandResult) =>
+					window.maestro.process.sendRemoteAccountCommandResponse(responseChannel, result);
+				runRemoteAccountCommand(request).then(reply, (error: unknown) =>
+					reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+				);
+			}
+		);
+
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
 			(sessionId: string, fromIndex: number, toIndex: number) => {
@@ -1233,6 +1247,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeStarTab();
 			unsubscribeReopenClosedTab();
 			unsubscribeSnoozeCommand();
+			unsubscribeAccountCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();

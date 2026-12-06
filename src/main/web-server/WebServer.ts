@@ -99,6 +99,7 @@ import type {
 	StarTabCallback,
 	ReopenClosedTabCallback,
 	SnoozeCommandCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -208,6 +209,7 @@ import type {
 	GetSessionHistoryCallback,
 } from './types';
 import type { SnoozeCommandRequest } from '../../shared/snoozeCommands';
+import type { AccountCommandRequest } from '../../shared/agentAccountCommands';
 import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
 import type { DiffReviewCommandRequest } from '../../shared/diffReviewCommands';
 import type { WindowCommandRequest } from '../../shared/windowCommands';
@@ -571,6 +573,10 @@ export class WebServer {
 
 	setReopenClosedTabCallback(callback: ReopenClosedTabCallback): void {
 		this.callbackRegistry.setReopenClosedTabCallback(callback);
+	}
+
+	setAccountCommandCallback(callback: AccountCommandCallback): void {
+		this.callbackRegistry.setAccountCommandCallback(callback);
 	}
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
@@ -1259,6 +1265,8 @@ export class WebServer {
 				this.callbackRegistry.reopenClosedTab(sessionId, background),
 			snoozeCommand: async (request: SnoozeCommandRequest) =>
 				this.callbackRegistry.snoozeCommand(request),
+			accountCommand: async (request: AccountCommandRequest) =>
+				this.callbackRegistry.accountCommand(request),
 			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>
 				this.callbackRegistry.autoRunSteeringCommand(request),
 			diffReviewCommand: async (request: DiffReviewCommandRequest) =>

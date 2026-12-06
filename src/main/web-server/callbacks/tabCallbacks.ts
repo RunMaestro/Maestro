@@ -8,6 +8,11 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { requestFromRenderer } from './remoteRequest';
 import {
+	normalizeAccountCommandResult,
+	type AccountCommandRequest,
+	type AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
+import {
 	normalizeSnoozeCommandResult,
 	type SnoozeCommandRequest,
 	type SnoozeCommandResult,
@@ -24,6 +29,8 @@ import {
  * a budget for how long a rename may legitimately take.
  */
 const RENAME_CONFIRMATION_RELEASE_MS = 60_000;
+/** Reply window for an account switch: long enough for its transcript copies. */
+const ACCOUNT_COMMAND_TIMEOUT_MS = 120_000;
 
 export function registerTabCallbacks(
 	server: WebServer,
@@ -266,6 +273,28 @@ export function registerTabCallbacks(
 	// list. The window is resolved from the request's own agent so a snooze
 	// driven at an agent living in a second window is applied by that window,
 	// which is the one holding its tabs.
+	server.setAccountCommandCallback(async (request: AccountCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for accountCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		// A switch copies every open conversation's transcript before it commits, so
+		// the renderer can take well past the default reply window. A reply that
+		// arrives after the window closes would report failure for a switch that
+		// still completes, so the window covers the copies.
+		return requestFromRenderer<AccountCommandResult>(targetWindow, 'remote:accountCommand', {
+			fallback: {
+				success: false,
+				error:
+					'Maestro did not answer the account request in time. The switch may still finish; check `account list`.',
+			},
+			parse: normalizeAccountCommandResult,
+			timeoutMs: ACCOUNT_COMMAND_TIMEOUT_MS,
+			args: [request],
+		});
+	});
+
 	server.setSnoozeCommandCallback(async (request: SnoozeCommandRequest) => {
 		// `list` and `history` are app-wide reads with no agent of their own.
 		const targetWindow = request.sessionId
