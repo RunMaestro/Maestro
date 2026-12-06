@@ -287,7 +287,11 @@ export const AGENT_CAPABILITIES: Record<string, AgentCapabilities> = {
 		supportsSessionId: true, // conversation_id on init/step_update/result
 		supportsImageInput: true, // Verified (agy 1.2.16): image path in the prompt, opened with view_file
 		supportsImageInputOnResume: true, // Verified: same prompt path works with --conversation <id>
-		supportsSlashCommands: false, // Slash commands are TUI-only, not exposed to headless runs
+		// Skills, listed by `agy -p /skills --output-format json` (answered by the CLI,
+		// no model turn) and expanded by agy when a message starts with `/<skill>`
+		// (verified agy 1.5.24). The TUI's own commands (`/clear`, `/compact`) are not
+		// offered: print mode refuses them or sends them to the model as text.
+		supportsSlashCommands: true,
 		supportsSessionStorage: true, // AntigravitySessionStorage reads conversation_summaries.db + conversations/<id>.db (local only)
 		supportsCostTracking: false, // usage reports tokens only, no cost
 		supportsUsageStats: true, // usage: input/output/thinking/cache_read/total tokens

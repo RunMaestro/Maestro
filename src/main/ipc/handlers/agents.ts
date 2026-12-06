@@ -40,6 +40,10 @@ import {
 	probeClaudeSlashCommands,
 	probeClaudeSlashCommandsRemoteCached,
 } from '../../agents/claude-slash-command-probe';
+import {
+	probeAntigravitySkillsCached,
+	probeAntigravitySkillsRemoteCached,
+} from '../../agents/antigravity-skills';
 import { logger } from '../../utils/logger';
 import { getWhichCommand } from '../../../shared/platformDetection';
 import {
@@ -2176,10 +2180,13 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				}
 
 				// SSH remote (an SSH agent, or a hosted one, which keeps its remote):
-				// Claude and Codex commands live on the machine that runs the CLI, so
-				// discovery runs there, over SSH. It never falls back to this
+				// Claude, Codex and Antigravity commands live on the machine that runs the
+				// CLI, so discovery runs there, over SSH. It never falls back to this
 				// machine: a command the remote has never heard of is worse than none.
-				if (sshRemoteId && (agentId === 'claude-code' || agentId === 'codex')) {
+				if (
+					sshRemoteId &&
+					(agentId === 'claude-code' || agentId === 'codex' || agentId === 'antigravity')
+				) {
 					const sshRemote = getSshRemoteById(settingsStore, sshRemoteId);
 					// A remote the user switched off is not asked: no SSH connection starts.
 					if (sshRemote?.enabled === false) {
@@ -2204,6 +2211,20 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					// dropped only once the layers are merged (in the probe).
 					const providerEnv = agentConfigsStore.get('configs', {})[agentId]?.customEnvVars;
 					const remoteEnv = effectiveAgentCustomEnvVars(customEnvVars, providerEnv);
+					if (agentId === 'antigravity') {
+						const skills = await probeAntigravitySkillsRemoteCached(
+							sshRemote,
+							binary,
+							cwd,
+							remoteEnv
+						);
+						if (!skills) return null;
+						logger.info(
+							`Discovered ${skills.length} skills for ${agentId} on ${sshRemote.name}`,
+							LOG_CONTEXT
+						);
+						return skills;
+					}
 					if (agentId === 'claude-code') {
 						const names = await probeClaudeSlashCommandsRemoteCached(
 							sshRemote,
@@ -2248,6 +2269,34 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						settingsStore?.get('shellEnvVars', {})
 					);
 					return discoverCodexSlashCommands(cwd, commandPath, env);
+				}
+				// Antigravity answers `/skills` itself, without a model turn; see antigravity-skills.ts.
+				// Like Codex, an agy found only at the agent's custom path still counts.
+				if (agentId === 'antigravity') {
+					let commandPath = agent?.available ? agent.path || agent.command : undefined;
+					if (customPath) {
+						const detection = await checkCustomPath(customPath);
+						if (detection.exists && detection.path) commandPath = detection.path;
+					}
+					if (!commandPath) {
+						logger.warn(`Agent ${agentId} not available for slash command discovery`, LOG_CONTEXT);
+						return null;
+					}
+					// The agent's own vars, as its turns get them (they can point agy elsewhere).
+					const agentEnv = effectiveAgentCustomEnvVars(
+						customEnvVars,
+						agentConfigsStore.get('configs', {}).antigravity?.customEnvVars
+					);
+					const shellEnvVars = settingsStore?.get('shellEnvVars', {}) ?? {};
+					const skills = await probeAntigravitySkillsCached(
+						commandPath,
+						cwd,
+						buildChildProcessEnv(agentEnv, false, shellEnvVars),
+						{ agentEnv, shellEnvVars }
+					);
+					if (!skills) return null;
+					logger.info(`Discovered ${skills.length} skills for ${agentId}`, LOG_CONTEXT);
+					return skills;
 				}
 				if (!agent?.available) {
 					logger.warn(`Agent ${agentId} not available for slash command discovery`, LOG_CONTEXT);
