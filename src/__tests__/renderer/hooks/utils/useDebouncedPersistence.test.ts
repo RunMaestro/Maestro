@@ -351,6 +351,21 @@ describe('useDebouncedPersistence', () => {
 			await second;
 			expect(secondDone).toBe(true);
 		});
+
+		it('resolves true once the snapshot is on disk, and a mid-write caller gets the rerun outcome', async () => {
+			const releases = gateWrites();
+			const hook = renderPersistence(makeInitialLoadRef(true));
+			const session = makeSession();
+
+			const first = hook.result.current.flushNow([session]);
+			await vi.waitFor(() => expect(releases).toHaveLength(1));
+			const second = hook.result.current.flushNow([{ ...session, name: 'Renamed' }]);
+			releases[0]();
+			await expect(first).resolves.toBe(true);
+			await vi.waitFor(() => expect(releases).toHaveLength(2));
+			releases[1]();
+			await expect(second).resolves.toBe(true);
+		});
 	});
 
 	// -----------------------------------------------------------------------
@@ -3113,13 +3128,16 @@ describe('useDebouncedPersistence', () => {
 			seedSessions([session]);
 			const { result } = renderPersistence(initialLoadRef);
 
+			let persisted: boolean | undefined;
 			await act(async () => {
-				result.current.flushNow([session]);
+				void result.current.flushNow([session]).then((value) => (persisted = value));
 				await vi.runAllTimersAsync();
 			});
 
 			expect(window.maestro.sessions.setAll).toHaveBeenCalled();
 			expect(captureExceptionMock).not.toHaveBeenCalled();
+			// A refused write is never reported as saved.
+			expect(persisted).toBe(false);
 		});
 
 		it('reports a genuine flush failure to Sentry', async () => {

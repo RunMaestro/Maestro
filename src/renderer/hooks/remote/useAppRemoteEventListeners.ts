@@ -2058,27 +2058,24 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		// Memory Agent: `maestro-cli create-agent --memory` takes the naming
 		// line back out when binding the memory failed. It is stripped from the CURRENT
-		// message, so an edit made in the meantime is kept. The tracked flush goes first (it
-		// owns the stored baselines), then a direct save confirms it, the same way a new
-		// worktree agent is confirmed above. That save's baseline is the record from just
-		// before the strip, so the message is the only field it can change, and a refused
-		// save is reported instead of passing for saved.
+		// message, so an edit made in the meantime is kept. Only the tracked flush writes it
+		// (it owns the stored baselines and their merge), and its confirmed result is the
+		// answer: an unconfirmed write stays pending for the next flush and is reported.
 		if (patchObj.stripMemoryNamingLine === true) {
 			try {
-				const before = selectSessionById(sessionId)(useSessionStore.getState());
 				updateSessionWith(sessionId, (s) => ({
 					...s,
 					newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
 				}));
-				await flushSessionPersistenceNow(useSessionStore.getState().sessions);
-				const stripped = selectSessionById(sessionId)(useSessionStore.getState());
-				const saved =
-					!before ||
-					!stripped ||
-					(await window.maestro.sessions.setMany([stripped as any], [], [before as any])) !== false;
+				const saved = await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
 					responseChannel,
-					saved ? { success: true } : { success: false, error: 'the change could not be saved' }
+					saved
+						? { success: true }
+						: {
+								success: false,
+								error: 'the change is not saved yet; it stays pending for the next save',
+							}
 				);
 			} catch (error) {
 				captureException(error, {

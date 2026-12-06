@@ -12,6 +12,7 @@ import { renderHook, act, cleanup } from '@testing-library/react';
 import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import type { Session } from '../../../renderer/types';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { MEMORY_AGENT_SSH_REFUSAL, memoryAgentSessionMessage } from '../../../shared/memoryKit';
 
@@ -331,7 +332,7 @@ describe('remoteUpdateSessionConfig - taking the memory naming line back out', (
 		(window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>)
 			.sendRemoteUpdateSessionConfigResponse;
 
-	async function strip(session: Session) {
+	async function strip(session: Session, settle: () => Promise<void> = async () => {}) {
 		useSessionStore.setState({ sessions: [session] } as never);
 		renderHook(() => useAppRemoteEventListeners(makeDeps(session)));
 		await act(async () => {
@@ -344,36 +345,59 @@ describe('remoteUpdateSessionConfig - taking the memory naming line back out', (
 					},
 				})
 			);
+			await settle();
 			await Promise.resolve();
 			await Promise.resolve();
 		});
 	}
 
 	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
+	afterEach(() => registerSessionPersistenceFlush(null));
 
-	it('strips only the naming line and confirms the save with the pre-strip baseline', async () => {
-		const session = makeSession({ newSessionMessage: `${naming}\n\nBe terse.` });
-		await strip(session);
+	it('strips only the naming line and answers with the tracked flush, never a raw write', async () => {
+		const flush = vi.fn().mockResolvedValue(true);
+		registerSessionPersistenceFlush(flush);
+		await strip(makeSession({ newSessionMessage: `${naming}\n\nBe terse.` }));
 		expect(useSessionStore.getState().sessions[0].newSessionMessage).toBe('Be terse.');
-		// The baseline is the record from just before the strip: only the message differs.
-		const [updates, removeIds, baselines] = vi.mocked(window.maestro.sessions.setMany).mock
-			.calls[0] as unknown as [Session[], string[], Session[]];
-		expect(removeIds).toEqual([]);
-		expect(updates[0].newSessionMessage).toBe('Be terse.');
-		expect(baselines[0].newSessionMessage).toBe(`${naming}\n\nBe terse.`);
-		expect({ ...updates[0], newSessionMessage: undefined }).toEqual({
-			...baselines[0],
-			newSessionMessage: undefined,
-		});
+		expect((flush.mock.calls[0][0] as Session[])[0].newSessionMessage).toBe('Be terse.');
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
 		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
 	});
 
-	it('reports a refused save instead of answering success', async () => {
-		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false as never);
+	it('reports an unconfirmed flush instead of answering success', async () => {
+		registerSessionPersistenceFlush(vi.fn().mockResolvedValue(false));
 		await strip(makeSession({ newSessionMessage: naming }));
 		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
 			success: false,
-			error: 'the change could not be saved',
+			error: 'the change is not saved yet; it stays pending for the next save',
 		});
+	});
+
+	it('reports failure when no tracked flush is registered', async () => {
+		await strip(makeSession({ newSessionMessage: naming }));
+		expect(respond()).toHaveBeenCalledWith(
+			RESPONSE_CHANNEL,
+			expect.objectContaining({ success: false })
+		);
+	});
+
+	it('never writes a draft edited while the flush waits outside the tracked baseline', async () => {
+		let release!: (persisted: boolean) => void;
+		registerSessionPersistenceFlush(
+			vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)))
+		);
+		await strip(makeSession({ newSessionMessage: naming }), async () => {
+			// A draft edit lands while the tracked flush is still writing, then is undone.
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({ ...s, name: 'Draft' })),
+			}));
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({ ...s, name: 'Agent' })),
+			}));
+			release(true);
+		});
+		// Only the tracked flush (which owns the baselines) ever writes; no direct save follows it.
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
 	});
 });
