@@ -8,11 +8,10 @@
  * It also owns the coordination every read-modify-write of `cue.yaml` shares,
  * so two writers can never silently discard each other's change:
  *
- * - {@link assertCueYamlUnchanged}: every writer re-reads the file right before
- *   it writes and refuses with {@link CueYamlConflictError} when the text is no
- *   longer what it read. The check and the write run synchronously, so no other
- *   writer in this process can slip between them; it also catches a write made
- *   by another process (`maestro-cli` with the desktop app open).
+ * - {@link guardedCueYamlWriteSync}: every synchronous writer re-reads the file
+ *   and refuses with {@link CueYamlConflictError} when the text is no longer what
+ *   it read. The check and the write run under a cross-process lock file, so a
+ *   `maestro-cli` process (desktop app open) cannot slip between them either.
  * - {@link updateCueYaml}: an async read-modify-write runs under one per-root
  *   lock ({@link withCueYamlLock}) and is re-run on fresh text when the check
  *   refuses, so a synchronous writer that lands between its read and its write
@@ -108,6 +107,84 @@ export function readCurrentCueYaml(projectRoot: string): string | null {
 export function assertCueYamlUnchanged(projectRoot: string, expectedRaw: string | null): void {
 	if (readCurrentCueYaml(projectRoot) !== expectedRaw) {
 		throw new CueYamlConflictError(projectRoot);
+	}
+}
+
+/**
+ * A writer could not take the cross-process lock within its wait budget. The
+ * write was not made; the caller reports it like any failed save.
+ */
+export class CueYamlLockBusyError extends Error {
+	readonly code = 'CUE_YAML_LOCKED';
+	constructor(readonly projectRoot: string) {
+		super(`cue.yaml in ${projectRoot} is locked by another writer; try again`);
+		this.name = 'CueYamlLockBusyError';
+	}
+}
+
+/** A lock file older than this belonged to a writer that died holding it. */
+const CUE_YAML_LOCK_STALE_MS = 10_000;
+/** How long a synchronous writer waits for another process's lock before giving up. */
+const CUE_YAML_LOCK_WAIT_MS = 2_000;
+const lockSleepCell = new Int32Array(new SharedArrayBuffer(4));
+
+/**
+ * Take the cross-process lock on a project's `cue.yaml` (`.maestro/cue.yaml.lock`,
+ * created with `O_EXCL`). The in-process queue cannot see `maestro-cli` writing
+ * the same file, so every writer also holds this file lock across its check and
+ * its write. Blocks synchronously; a stale lock from a crashed writer is taken over.
+ * Returns `null` when the `.maestro` folder does not exist: the write creates the
+ * file, so there is no existing file to race (the legacy root file is not locked).
+ */
+function acquireCueYamlFileLockSync(projectRoot: string): string | null {
+	const lockPath = path.join(projectRoot, '.maestro', 'cue.yaml.lock');
+	const deadline = Date.now() + CUE_YAML_LOCK_WAIT_MS;
+	for (;;) {
+		try {
+			fs.closeSync(fs.openSync(lockPath, 'wx'));
+			return lockPath;
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (code === 'ENOENT') return null;
+			if (code !== 'EEXIST') throw err;
+		}
+		try {
+			if (Date.now() - fs.statSync(lockPath).mtimeMs > CUE_YAML_LOCK_STALE_MS) {
+				fs.unlinkSync(lockPath);
+				continue;
+			}
+		} catch {
+			continue; // the holder released it between the open and the stat
+		}
+		if (Date.now() >= deadline) throw new CueYamlLockBusyError(projectRoot);
+		Atomics.wait(lockSleepCell, 0, 0, 10);
+	}
+}
+
+/**
+ * Run one synchronous `cue.yaml` write under the cross-process file lock: refuse
+ * with {@link CueYamlConflictError} when the file no longer holds `expectedRaw`,
+ * otherwise call `write`. Every writer that rewrites `cue.yaml` must use this
+ * rather than pairing {@link assertCueYamlUnchanged} with a write, because a
+ * `maestro-cli` process can change the file between those two calls.
+ */
+export function guardedCueYamlWriteSync(
+	projectRoot: string,
+	expectedRaw: string | null,
+	write: () => void
+): void {
+	const lockPath = acquireCueYamlFileLockSync(projectRoot);
+	try {
+		assertCueYamlUnchanged(projectRoot, expectedRaw);
+		write();
+	} finally {
+		if (lockPath !== null) {
+			try {
+				fs.unlinkSync(lockPath);
+			} catch {
+				// already gone (taken over as stale): nothing to release
+			}
+		}
 	}
 }
 

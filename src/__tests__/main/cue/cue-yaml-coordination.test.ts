@@ -21,6 +21,8 @@ import {
 	assertCueYamlUnchanged,
 	CueYamlConflictError,
 	CUE_YAML_UPDATE_MAX_ATTEMPTS,
+	CueYamlLockBusyError,
+	guardedCueYamlWriteSync,
 	readCurrentCueYaml,
 	updateCueYaml,
 	withCueYamlLock,
@@ -324,5 +326,53 @@ describe('cue.yaml write coordination', () => {
 			expect(subs[0].label).toBe('Morning');
 			expect(subs[1].effort).toBe('low');
 		});
+	});
+
+	describe('the cross-process file lock on cue.yaml', () => {
+		const lockFile = () => path.join(root, '.maestro', 'cue.yaml.lock');
+
+		it('writes under the lock and releases it afterwards', () => {
+			writeCanonical(root, [task]);
+			const raw = readCurrentCueYaml(root);
+			let wrote = false;
+			guardedCueYamlWriteSync(root, raw, () => {
+				wrote = true;
+				expect(fs.existsSync(lockFile())).toBe(true);
+			});
+			expect(wrote).toBe(true);
+			expect(fs.existsSync(lockFile())).toBe(false);
+		});
+
+		it('refuses a stale read under the lock and leaves the lock released', () => {
+			writeCanonical(root, [task]);
+			const stale = readCurrentCueYaml(root);
+			writeCanonical(root, [task, once]);
+			const write = vi.fn();
+			expect(() => guardedCueYamlWriteSync(root, stale, write)).toThrow(CueYamlConflictError);
+			expect(write).not.toHaveBeenCalled();
+			expect(fs.existsSync(lockFile())).toBe(false);
+		});
+
+		it('takes over a lock left behind by a writer that died', () => {
+			writeCanonical(root, [task]);
+			fs.writeFileSync(lockFile(), '');
+			const old = new Date(Date.now() - 60_000);
+			fs.utimesSync(lockFile(), old, old);
+			const raw = readCurrentCueYaml(root);
+			const write = vi.fn();
+			guardedCueYamlWriteSync(root, raw, write);
+			expect(write).toHaveBeenCalledOnce();
+			expect(fs.existsSync(lockFile())).toBe(false);
+		});
+
+		it('refuses to write while another process holds a fresh lock', () => {
+			writeCanonical(root, [task]);
+			fs.writeFileSync(lockFile(), '');
+			const raw = readCurrentCueYaml(root);
+			const write = vi.fn();
+			expect(() => guardedCueYamlWriteSync(root, raw, write)).toThrow(CueYamlLockBusyError);
+			expect(write).not.toHaveBeenCalled();
+			expect(fs.existsSync(lockFile())).toBe(true);
+		}, 10_000);
 	});
 });

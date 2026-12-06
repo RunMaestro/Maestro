@@ -610,6 +610,24 @@ describe('CueYamlEditor', () => {
 			expect(screen.getByText('Save')).toBeDisabled();
 		});
 
+		it('should keep Save disabled after a failed read even when the template is edited', async () => {
+			mockReadYaml.mockRejectedValue(new Error('File read error'));
+
+			render(<CueYamlEditor {...defaultProps} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId('yaml-editor')).toBeInTheDocument();
+			});
+
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: { value: 'edited template' },
+			});
+
+			expect(screen.getByText('Save')).toBeDisabled();
+			fireEvent.click(screen.getByText('Save'));
+			expect(mockWriteYaml).not.toHaveBeenCalled();
+		});
+
 		it('should enable Save when content is modified and valid', async () => {
 			mockReadYaml.mockResolvedValue('original content');
 

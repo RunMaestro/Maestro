@@ -28,8 +28,8 @@ import * as yaml from 'js-yaml';
 import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
 import { resolveCueConfigPath } from './cue-yaml-loader';
 import {
-	assertCueYamlUnchanged,
 	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
 	writeCueYamlAtomicSync,
 } from './cue-yaml-write';
 import { loadPipelineLayout, savePipelineLayout } from './pipeline-layout-store';
@@ -178,8 +178,9 @@ export function renamePipelineOnDisk(
 		);
 		const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
 		try {
-			assertCueYamlUnchanged(projectRoot, raw);
-			writeCueYamlAtomicSync(configPath, header + dumped);
+			guardedCueYamlWriteSync(projectRoot, raw, () =>
+				writeCueYamlAtomicSync(configPath, header + dumped)
+			);
 		} catch (err) {
 			warnings.push(`could not write ${configPath}: ${errText(err)}`);
 			continue;

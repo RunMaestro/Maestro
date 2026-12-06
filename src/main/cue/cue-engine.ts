@@ -85,7 +85,7 @@ import {
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
-import { assertCueYamlUnchanged, CueYamlConflictError, updateCueYaml } from './cue-yaml-write';
+import { CueYamlConflictError, guardedCueYamlWriteSync, updateCueYaml } from './cue-yaml-write';
 import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
 import * as yaml from 'js-yaml';
 import { cueDebugLog } from '../../shared/cueDebug';
@@ -892,11 +892,14 @@ export class CueEngine {
 		if (!found) return false;
 
 		// Throws CueYamlConflictError on a stale read: updateCueYaml re-runs us.
-		assertCueYamlUnchanged(projectRoot, file.raw);
 		try {
 			const serialized = yaml.dump(parsed, { lineWidth: -1, noRefs: true });
-			writeCueConfigFile(projectRoot, serialized);
+			guardedCueYamlWriteSync(projectRoot, file.raw, () =>
+				writeCueConfigFile(projectRoot, serialized)
+			);
 		} catch (err) {
+			// A stale read is retried by updateCueYaml, not reported as a write failure.
+			if (err instanceof CueYamlConflictError) throw err;
 			captureException(err, { operation: 'setSubscriptionEnabled:yamlWrite', sessionId });
 			return false;
 		}
@@ -1101,8 +1104,7 @@ export class CueEngine {
 					quotingType: "'",
 					forceQuotes: false,
 				});
-				assertCueYamlUnchanged(root, file.raw);
-				writeCueConfigFile(root, dumped);
+				guardedCueYamlWriteSync(root, file.raw, () => writeCueConfigFile(root, dumped));
 				writtenRoots.push(root);
 			} catch (err) {
 				void captureException(err, {

@@ -34,8 +34,8 @@ import { applyCueTurnSettingsPatch, cueTurnSettingsOf } from '../../shared/cue/t
 import { patchSubscriptionInYaml } from './cue-subscription-edit';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import {
-	assertCueYamlUnchanged,
 	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
 	writeCueYamlAtomicSync,
 } from './cue-yaml-write';
 import { removeSubscriptionFromYaml } from './cue-self-destruct';
@@ -152,10 +152,9 @@ export function appendSubscriptionsToYaml(
 	if (!fs.existsSync(maestroDir)) {
 		fs.mkdirSync(maestroDir, { recursive: true });
 	}
-	// Read to write is synchronous, so only another process can change the file
-	// in between; refuse rather than drop that change.
-	assertCueYamlUnchanged(projectRoot, raw);
-	writeCueYamlAtomicSync(canonicalPath, output);
+	// Refuse rather than drop a change another writer (or maestro-cli) landed
+	// between the read above and this write.
+	guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(canonicalPath, output));
 
 	// Migrate off the legacy path on the same write so two competing config
 	// files can't linger. The canonical file already wins on read, so a failed

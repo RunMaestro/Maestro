@@ -16,6 +16,7 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import { validateCueConfig } from '../../cue/cue-yaml-loader';
+import { CueYamlConflictError, guardedCueYamlWriteSync } from '../../cue/cue-yaml-write';
 import { cueDebugLog } from '../../../shared/cueDebug';
 import {
 	deleteCueConfigFile,
@@ -556,7 +557,26 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// identical bytes still bumps mtime and wakes the config watcher,
 				// which refreshes the session and re-arms its triggers.
 				if (yamlChanged) {
-					writeCueConfigFile(options.projectRoot, content);
+					// The check above runs before the prompt-file writes; re-check under the
+					// cross-process lock so a CLI or scheduler write landing since then is
+					// reported as a conflict instead of overwritten.
+					try {
+						if (options.baseContent === undefined) {
+							writeCueConfigFile(options.projectRoot, content);
+						} else {
+							guardedCueYamlWriteSync(options.projectRoot, options.baseContent, () =>
+								writeCueConfigFile(options.projectRoot, content)
+							);
+						}
+					} catch (err) {
+						if (!(err instanceof CueYamlConflictError)) throw err;
+						cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
+						return {
+							changed: false,
+							content: readExistingCueYaml(options.projectRoot) ?? '',
+							conflict: true,
+						};
+					}
 				}
 
 				try {

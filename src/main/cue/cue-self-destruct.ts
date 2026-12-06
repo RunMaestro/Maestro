@@ -20,9 +20,9 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { resolveCueConfigPath } from './cue-yaml-loader';
 import {
-	assertCueYamlUnchanged,
 	CueYamlConflictError,
 	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
 	updateCueYaml,
 	writeCueYamlAtomicSync,
 } from './cue-yaml-write';
@@ -110,12 +110,12 @@ async function removeOnce(
 	const header = extractLeadingCommentBlock(raw);
 	const output = header + dumped;
 
-	// Synchronous from the check to the rename: nothing in this process can
-	// change the file in between. `writeCueYamlAtomicSync` cleans up its temp file.
-	assertCueYamlUnchanged(projectRoot, raw);
+	// The check and the rename run under the cross-process cue.yaml lock.
+	// `writeCueYamlAtomicSync` cleans up its temp file.
 	try {
-		writeCueYamlAtomicSync(configPath, output);
+		guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(configPath, output));
 	} catch (err) {
+		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
 		const message = err instanceof Error ? err.message : String(err);
 		return { removed: false, reason: `write failed: ${message}` };
 	}

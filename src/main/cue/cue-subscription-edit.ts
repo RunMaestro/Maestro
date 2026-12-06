@@ -24,9 +24,9 @@ import {
 } from '../../shared/cue/turn-settings';
 import { loadCueConfigDetailed, resolveCueConfigPath } from './cue-yaml-loader';
 import {
-	assertCueYamlUnchanged,
 	CueYamlConflictError,
 	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
 	updateCueYaml,
 	writeCueYamlAtomicSync,
 } from './cue-yaml-write';
@@ -102,10 +102,12 @@ async function patchOnce(
 
 	const header = extractLeadingCommentBlock(raw);
 	const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
-	assertCueYamlUnchanged(projectRoot, raw);
 	try {
-		writeCueYamlAtomicSync(configPath, header + dumped);
+		guardedCueYamlWriteSync(projectRoot, raw, () =>
+			writeCueYamlAtomicSync(configPath, header + dumped)
+		);
 	} catch (err) {
+		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
 		return { updated: false, reason: `write failed: ${errText(err)}` };
 	}
 	return { updated: true };
