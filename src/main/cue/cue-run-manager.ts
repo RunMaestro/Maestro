@@ -1015,39 +1015,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				queue.splice(i, 1);
 				releaseQueuedChainSlot(entry);
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
-				const parkCallback = deps.parkQueuedGuardHit ?? deps.onRuntimeGuardHit;
-				if (parkCallback) {
-					parkCallback({
-						guardKind: guardHit.guardKind,
-						reason: guardHit.reason,
-						sessionId,
-						subscriptionName: entry.subscriptionName,
-						pipelineName: entry.pipelineName,
-						event: entry.event,
-						prompt: entry.prompt,
-						outputPrompt: entry.outputPrompt,
-						cliOutput: entry.cliOutput,
-						action: entry.action,
-						command: entry.command,
-						chainDepth: entry.chainDepth,
-						chainRootId: entry.chainRootId,
-						parentEventId: entry.parentEventId,
-						notify: entry.notify,
-						autoRun: entry.autoRun,
-						turnSettings: entry.turnSettings,
-						dispatchPolicy: entry.dispatchPolicy,
-					});
-				} else {
-					recordDroppedEntry(sessionId, entry, {
-						reason: 'runtime-guard',
-						guardKind: guardHit.guardKind,
-						guardReason: guardHit.reason,
-					});
-					deps.onLog(
-						'warn',
-						`[CUE] Dropped queued event for "${sessionName}" ("${entry.subscriptionName}") blocked by untimed runtime guard (${guardHit.guardKind}): ${guardHit.reason}`
-					);
-				}
+				handleUntimedGuardBlock(sessionId, sessionName, entry, guardHit.guardKind, guardHit.reason);
 				continue;
 			}
 
@@ -1059,6 +1027,29 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				releaseQueuedChainSlot(entry);
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
 				continue;
+			}
+			// Re-enforce `max_chain_runs` for unreserved descendants whose initial
+			// bypass waiver may have expired or been revoked while queued (or that
+			// were deferred during drain / timed-guard backoff).
+			if (deps.runtimeGuards && entry.chainRootId && !entry.chainSlotReserved) {
+				const approvedMaxChain = resolveActiveApprovedGuard(entry.event) === 'max_chain_runs';
+				if (!approvedMaxChain) {
+					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+					const chainDecision = deps.runtimeGuards.tryConsumeChainRun(
+						entry.chainRootId,
+						maxChainRuns
+					);
+					if (!chainDecision.allowed) {
+						const reason =
+							chainDecision.reason ??
+							`Chain "${entry.chainRootId}" reached max_chain_runs (${maxChainRuns})`;
+						deps.onLog('error', `[CUE] "${entry.subscriptionName}" blocked: ${reason}`);
+						if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+						handleUntimedGuardBlock(sessionId, sessionName, entry, 'max_chain_runs', reason);
+						continue;
+					}
+					entry.chainSlotReserved = true;
+				}
 			}
 			entry.chainSlotReserved = false;
 			if (entry.persistId && !isDurableCueEvent(entry.event))
@@ -1106,13 +1097,80 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	}
 
 	/**
+	 * Handle an untimed runtime guard denial for accepted/queued work: hand off to
+	 * the escalation gate when installed, or record the drop cleanly so the entry
+	 * neither starts unguarded nor strands silently in the queue.
+	 */
+	function handleUntimedGuardBlock(
+		sessionId: string,
+		sessionName: string,
+		entry: Pick<
+			QueuedEvent,
+			| 'event'
+			| 'subscriptionName'
+			| 'pipelineName'
+			| 'prompt'
+			| 'outputPrompt'
+			| 'cliOutput'
+			| 'action'
+			| 'command'
+			| 'chainDepth'
+			| 'chainRootId'
+			| 'parentEventId'
+			| 'notify'
+			| 'autoRun'
+			| 'turnSettings'
+			| 'dispatchPolicy'
+		>,
+		guardKind: CueRuntimeGuardHit['guardKind'],
+		reason: string
+	): void {
+		const parkCallback = deps.parkQueuedGuardHit ?? deps.onRuntimeGuardHit;
+		if (parkCallback) {
+			parkCallback({
+				guardKind,
+				reason,
+				sessionId,
+				subscriptionName: entry.subscriptionName,
+				pipelineName: entry.pipelineName,
+				event: entry.event,
+				prompt: entry.prompt,
+				outputPrompt: entry.outputPrompt,
+				cliOutput: entry.cliOutput,
+				action: entry.action,
+				command: entry.command,
+				chainDepth: entry.chainDepth,
+				chainRootId: entry.chainRootId,
+				parentEventId: entry.parentEventId,
+				notify: entry.notify,
+				autoRun: entry.autoRun,
+				turnSettings: entry.turnSettings,
+				dispatchPolicy: entry.dispatchPolicy,
+			});
+		} else {
+			recordDroppedEntry(sessionId, entry, {
+				reason: 'runtime-guard',
+				guardKind,
+				guardReason: reason,
+			});
+			deps.onLog(
+				'warn',
+				`[CUE] Dropped queued event for "${sessionName}" ("${entry.subscriptionName}") blocked by untimed runtime guard (${guardKind}): ${reason}`
+			);
+		}
+	}
+
+	/**
 	 * Record a queued event that will never run. The row is born finalized as
 	 * `timeout` (no running→timeout flip), with `droppedFromQueue` and `details`
 	 * merged into the event payload so the activity log can say why.
 	 */
 	function recordDroppedEntry(
 		sessionId: string,
-		entry: QueuedEvent,
+		entry: Pick<
+			QueuedEvent,
+			'event' | 'subscriptionName' | 'pipelineName' | 'chainRootId' | 'parentEventId'
+		>,
 		details: Record<string, unknown>
 	): void {
 		const droppedRunId = crypto.randomUUID();
@@ -1868,16 +1926,21 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			const globalCount = getTotalActiveRunCount();
 			const globalAtCap = maxGlobalConcurrent !== undefined && globalCount >= maxGlobalConcurrent;
 
-			// Enforce non-queueable runtime guards before buffering or starting
-			// (skip during drain/restore deferral so persisted work is not lost).
+			// Enforce runtime guards before starting (only skipped while actively
+			// draining to defer incoming work for restart). Restored drained entries
+			// (`exemptFromQueueCap === true`) are still checked: timed guards defer
+			// them into the uncapped queue with a wakeup timer instead of starting
+			// unguarded or losing accepted work, while untimed guards hand off to the
+			// escalation gate (or record a clean drop when no gate is installed).
 			let reservedChainRootId: string | undefined;
+			let deferredGuardRetryAfterMs: number | undefined;
 			const releaseReservedChain = () => {
 				if (reservedChainRootId) {
 					deps.runtimeGuards?.releaseChainRun(reservedChainRootId);
 					reservedChainRootId = undefined;
 				}
 			};
-			if (!draining && exemptFromQueueCap !== true && deps.runtimeGuards) {
+			if (!draining && deps.runtimeGuards) {
 				const guardHit = checkExecutionAdmissionGuards(
 					sessionId,
 					subscriptionName,
@@ -1886,42 +1949,41 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					dispatchPolicy
 				);
 				if (guardHit) {
-					deps.onRuntimeGuardHit?.({
-						guardKind: guardHit.guardKind,
-						reason: guardHit.reason,
-						sessionId,
-						subscriptionName,
-						pipelineName,
-						event,
-						prompt,
-						outputPrompt,
-						cliOutput,
-						action,
-						command,
-						chainDepth,
-						chainRootId,
-						parentEventId,
-						notify,
-						autoRun,
-						turnSettings,
-						dispatchPolicy,
-					});
-					return false;
-				}
-				if (chainRootId) {
-					const approvedMaxChain = resolveActiveApprovedGuard(event) === 'max_chain_runs';
-					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
-					const chainDecision = approvedMaxChain
-						? { allowed: true }
-						: deps.runtimeGuards.tryConsumeChainRun(chainRootId, maxChainRuns);
-					if (!chainDecision.allowed) {
-						const reason =
-							chainDecision.reason ??
-							`Chain "${chainRootId}" reached max_chain_runs (${maxChainRuns})`;
-						deps.onLog('error', `[CUE] "${subscriptionName}" blocked: ${reason}`);
+					const hasTimedRetry =
+						typeof guardHit.retryAfterMs === 'number' &&
+						Number.isFinite(guardHit.retryAfterMs) &&
+						guardHit.retryAfterMs > 0;
+					if (exemptFromQueueCap === true && hasTimedRetry) {
+						deferredGuardRetryAfterMs = guardHit.retryAfterMs;
+					} else if (exemptFromQueueCap === true) {
+						handleUntimedGuardBlock(
+							sessionId,
+							getSessionName(sessionId),
+							{
+								event,
+								subscriptionName,
+								pipelineName,
+								prompt,
+								outputPrompt,
+								cliOutput,
+								action,
+								command,
+								chainDepth,
+								chainRootId,
+								parentEventId,
+								notify,
+								autoRun,
+								turnSettings,
+								dispatchPolicy,
+							},
+							guardHit.guardKind,
+							guardHit.reason
+						);
+						return false;
+					} else {
 						deps.onRuntimeGuardHit?.({
-							guardKind: 'max_chain_runs',
-							reason,
+							guardKind: guardHit.guardKind,
+							reason: guardHit.reason,
 							sessionId,
 							subscriptionName,
 							pipelineName,
@@ -1941,6 +2003,66 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						});
 						return false;
 					}
+				}
+				if (deferredGuardRetryAfterMs === undefined && chainRootId) {
+					const approvedMaxChain = resolveActiveApprovedGuard(event) === 'max_chain_runs';
+					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+					const chainDecision = approvedMaxChain
+						? { allowed: true }
+						: deps.runtimeGuards.tryConsumeChainRun(chainRootId, maxChainRuns);
+					if (!chainDecision.allowed) {
+						const reason =
+							chainDecision.reason ??
+							`Chain "${chainRootId}" reached max_chain_runs (${maxChainRuns})`;
+						deps.onLog('error', `[CUE] "${subscriptionName}" blocked: ${reason}`);
+						if (exemptFromQueueCap === true) {
+							handleUntimedGuardBlock(
+								sessionId,
+								getSessionName(sessionId),
+								{
+									event,
+									subscriptionName,
+									pipelineName,
+									prompt,
+									outputPrompt,
+									cliOutput,
+									action,
+									command,
+									chainDepth,
+									chainRootId,
+									parentEventId,
+									notify,
+									autoRun,
+									turnSettings,
+									dispatchPolicy,
+								},
+								'max_chain_runs',
+								reason
+							);
+						} else {
+							deps.onRuntimeGuardHit?.({
+								guardKind: 'max_chain_runs',
+								reason,
+								sessionId,
+								subscriptionName,
+								pipelineName,
+								event,
+								prompt,
+								outputPrompt,
+								cliOutput,
+								action,
+								command,
+								chainDepth,
+								chainRootId,
+								parentEventId,
+								notify,
+								autoRun,
+								turnSettings,
+								dispatchPolicy,
+							});
+						}
+						return false;
+					}
 					if (!approvedMaxChain) {
 						reservedChainRootId = chainRootId;
 					}
@@ -1956,15 +2078,27 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			const incomingRootKey = rootKeyFor(sessionId, subscriptionName, chainDepth);
 			const sameRootActive = incomingRootKey ? activeRootKeys.has(incomingRootKey) : false;
 
-			if (draining || currentCount >= maxConcurrent || globalAtCap || sameRootActive) {
-				// At concurrency limit (or blocked by an in-flight same-root run) -
-				// queue the event.
+			if (
+				draining ||
+				deferredGuardRetryAfterMs !== undefined ||
+				currentCount >= maxConcurrent ||
+				globalAtCap ||
+				sameRootActive
+			) {
+				// At concurrency limit (or blocked by an in-flight same-root run, or
+				// a restored drained entry waiting on a timed runtime guard) - queue
+				// the event.
 				const sessionName = getSessionName(sessionId);
 
 				// Note in the log when the queueing is purely due to the
 				// self-overlap guard (a slot was free) so the wait isn't
 				// mistaken for a concurrency-limit backlog.
-				if (!draining && sameRootActive && currentCount < maxConcurrent) {
+				if (
+					!draining &&
+					deferredGuardRetryAfterMs === undefined &&
+					sameRootActive &&
+					currentCount < maxConcurrent
+				) {
 					logBurst(
 						`${sessionId}:serializing:${subscriptionName}`,
 						`[CUE] "${subscriptionName}" already running - serializing re-trigger (slot free, same-subscription overlap blocked)`
@@ -2079,16 +2213,21 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					}
 				}
 
-				logBurst(
-					`${sessionId}:${draining ? 'deferred' : 'queued'}`,
-					draining
-						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
-						: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
-				);
 				if (isDurableCueEvent(event) && !deps.queuePersistence) {
 					queue.splice(queue.indexOf(queuedEntry), 1);
 					releaseQueuedChainSlot(queuedEntry);
 					return false;
+				}
+				logBurst(
+					`${sessionId}:${draining ? 'deferred' : deferredGuardRetryAfterMs !== undefined ? 'guard-deferred' : 'queued'}`,
+					draining
+						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
+						: deferredGuardRetryAfterMs !== undefined
+							? `[CUE] Restored event deferred for "${sessionName}" (waiting on runtime guard, ${queue.length} in queue)`
+							: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
+				);
+				if (deferredGuardRetryAfterMs !== undefined) {
+					scheduleGuardWakeup(sessionId, deferredGuardRetryAfterMs);
 				}
 				return true;
 			}

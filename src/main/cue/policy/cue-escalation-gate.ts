@@ -162,6 +162,8 @@ export interface CueEscalationApprovedQueueInfo {
 	durationMs?: number;
 	/** Absolute waiver expiry epoch ms when the underlying waiver is time-bounded. */
 	expiresAt?: number;
+	/** Deterministic waiver ID backing this approval, used to invalidate timed runtime grants on revocation. */
+	waiverId?: string;
 	policyReceiptId: string;
 	/**
 	 * True when invoked from startup crash recovery (`reconcileInFlight`) so the
@@ -981,19 +983,26 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 
 		// Re-read the ledger after async awaits (`appendPolicyAudit` / `beforePhase3Commit`)
 		// so a concurrent revocation is never overwritten by the earlier Phase 2 snapshot.
-		let preCommitWaiver: CueWaiverRecord = storedWaiver;
+		// Never fall back to the pre-await `storedWaiver` as active if the ledger read fails
+		// or returns null (a concurrent `revokeWaiver` may have written the ledger before its
+		// mirror update). Rethrowing on read error preserves `'approving'` for `reconcileInFlight`.
+		let freshLedger: CueWaiverRecord | null;
 		try {
-			const freshLedger = await service.getLedgerWaiver(waiverId);
-			if (freshLedger) {
-				preCommitWaiver = freshLedger;
-			}
-		} catch {
-			/* fall back to storedWaiver; commitPhase3Transaction still preserves any mirror revocation */
+			freshLedger = await service.getLedgerWaiver(waiverId);
+		} catch (err) {
+			void captureException(err, {
+				operation: 'cue.escalation.approvePostPhase2WaiverCheck',
+				extra: { escalationId: row.escalationId, waiverId },
+			});
+			throw err;
 		}
+		const preCommitWaiver: CueWaiverRecord = freshLedger ?? storedWaiver;
 
 		// Phase 3: Single atomic `cue.db` TX: mirror waiver + `approving -> approved` + queue insert.
 		const resolvedAt = this.now();
-		const preCommitStatus = this.getActiveRecoveredWaiverLifetime(preCommitWaiver, resolvedAt);
+		const preCommitStatus = freshLedger
+			? this.getActiveRecoveredWaiverLifetime(freshLedger, resolvedAt)
+			: ({ active: false } as const);
 		const queueRecord = buildEscalationQueueRecord(
 			row,
 			dispatchCtx,
@@ -1002,7 +1011,9 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 			input.overrideValue,
 			{ allowGuardBypass: preCommitStatus.active }
 		);
-		const phase3 = this.commitPhase3Transaction(db, row, preCommitWaiver, queueRecord, resolvedAt);
+		const phase3 = this.commitPhase3Transaction(db, row, preCommitWaiver, queueRecord, resolvedAt, {
+			mirrorWaiver: freshLedger !== null,
+		});
 		const queuedEntryId = phase3.rowId;
 		const waiverActiveAfterCommit = preCommitStatus.active && !phase3.mirrorRevoked;
 		if (!waiverActiveAfterCommit) {
@@ -1041,6 +1052,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 						: {}),
 					chainRootId: dispatchCtx.chainRootId,
 					...(preCommitWaiver.expiresAt !== null ? { expiresAt: preCommitWaiver.expiresAt } : {}),
+					waiverId: preCommitWaiver.waiverId,
 					policyReceiptId: preCommitWaiver.receiptId,
 				});
 			} catch {
@@ -1119,7 +1131,8 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 		row: CuePendingEscalationRecord,
 		waiver: CueWaiverRecord,
 		queueRecord: CueQueuedEventRecord,
-		resolvedAt: number
+		resolvedAt: number,
+		options: { mirrorWaiver?: boolean } = {}
 	): { rowId: number; mirrorRevoked: boolean } {
 		return db.transaction(() => {
 			let effectiveWaiver = waiver;
@@ -1148,7 +1161,9 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 				effectiveQueueRecord = stripGuardBypassFromQueueRecord(effectiveQueueRecord);
 			}
 
-			upsertCuePolicyWaiverRow(effectiveWaiver, db);
+			if (options.mirrorWaiver !== false) {
+				upsertCuePolicyWaiverRow(effectiveWaiver, db);
+			}
 			const updated = db
 				.prepare(
 					`UPDATE cue_pending_escalations
@@ -1447,174 +1462,190 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 				const pendingWaiverId =
 					row.pendingWaiverId ??
 					computeDeterministicEscalationWaiverId(row.escalationId, row.correlationToken);
-				const initialLedgerWaiver = await service.getLedgerWaiver(pendingWaiverId);
-				if (initialLedgerWaiver) {
-					const dispatchCtx = parseDispatchContext(row.dispatchContextJson);
-					const policySessionId = resolvePolicySessionId(row.sessionId, dispatchCtx);
+				try {
+					const initialLedgerWaiver = await service.getLedgerWaiver(pendingWaiverId);
+					if (initialLedgerWaiver) {
+						const dispatchCtx = parseDispatchContext(row.dispatchContextJson);
+						const policySessionId = resolvePolicySessionId(row.sessionId, dispatchCtx);
 
-					// If Phase 2 committed the waiver but failed before appending the
-					// `escalation_approved` audit record, repair it idempotently before Phase 3.
-					const auditExists = await this.hasApprovalAudit(
-						service,
-						row.escalationId,
-						initialLedgerWaiver.waiverId,
-						row.policyId
-					);
-					if (!auditExists) {
-						await service.appendPolicyAudit({
-							kind: 'escalation_approved',
-							policyId: row.policyId,
-							tier: row.tier,
-							chokePoint: 'escalation-resolve',
-							actorSurface: initialLedgerWaiver.actorSurface,
-							waiverId: initialLedgerWaiver.waiverId,
-							escalationId: row.escalationId,
-							sessionId: initialLedgerWaiver.sessionId ?? policySessionId,
-							subscriptionName: row.subscriptionName,
-							details: {
-								scope: initialLedgerWaiver.scope,
-								expiresAt: initialLedgerWaiver.expiresAt,
-								overrideValue:
-									typeof initialLedgerWaiver.overrideValue === 'number' ||
-									typeof initialLedgerWaiver.overrideValue === 'string' ||
-									typeof initialLedgerWaiver.overrideValue === 'boolean'
-										? initialLedgerWaiver.overrideValue
-										: null,
-								confirmPhraseVerified: initialLedgerWaiver.confirmPhraseVerified,
-								repairedOnReconcile: true,
-								...(policySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
-							},
-						});
-					}
+						// If Phase 2 committed the waiver but failed before appending the
+						// `escalation_approved` audit record, repair it idempotently before Phase 3.
+						const auditExists = await this.hasApprovalAudit(
+							service,
+							row.escalationId,
+							initialLedgerWaiver.waiverId,
+							row.policyId
+						);
+						if (!auditExists) {
+							await service.appendPolicyAudit({
+								kind: 'escalation_approved',
+								policyId: row.policyId,
+								tier: row.tier,
+								chokePoint: 'escalation-resolve',
+								actorSurface: initialLedgerWaiver.actorSurface,
+								waiverId: initialLedgerWaiver.waiverId,
+								escalationId: row.escalationId,
+								sessionId: initialLedgerWaiver.sessionId ?? policySessionId,
+								subscriptionName: row.subscriptionName,
+								details: {
+									scope: initialLedgerWaiver.scope,
+									expiresAt: initialLedgerWaiver.expiresAt,
+									overrideValue:
+										typeof initialLedgerWaiver.overrideValue === 'number' ||
+										typeof initialLedgerWaiver.overrideValue === 'string' ||
+										typeof initialLedgerWaiver.overrideValue === 'boolean'
+											? initialLedgerWaiver.overrideValue
+											: null,
+									confirmPhraseVerified: initialLedgerWaiver.confirmPhraseVerified,
+									repairedOnReconcile: true,
+									...(policySessionId !== row.sessionId ? { targetSessionId: row.sessionId } : {}),
+								},
+							});
+						}
 
-					// Re-read the authoritative ledger waiver AFTER all async awaits
-					// (`hasApprovalAudit` / `appendPolicyAudit`) and before Phase 3 commit so a
-					// concurrent `revokeWaiver` is never overwritten with a stale snapshot.
-					const preCommitLedgerWaiver = await service.getLedgerWaiver(pendingWaiverId);
-					const ledgerWaiver = preCommitLedgerWaiver ?? initialLedgerWaiver;
-					const applyNow = this.now();
-					const preCommitStatus = this.getActiveRecoveredWaiverLifetime(
-						preCommitLedgerWaiver,
-						applyNow
-					);
-					const queueRecord = buildEscalationQueueRecord(
-						row,
-						dispatchCtx,
-						ledgerWaiver,
-						applyNow,
-						ledgerWaiver.overrideValue,
-						{ allowGuardBypass: preCommitStatus.active }
-					);
-					const phase3 = this.commitPhase3Transaction(db, row, ledgerWaiver, queueRecord, applyNow);
-					completed++;
+						// Re-read the authoritative ledger waiver AFTER all async awaits
+						// (`hasApprovalAudit` / `appendPolicyAudit`) and before Phase 3 commit so a
+						// concurrent `revokeWaiver` is never overwritten with a stale snapshot.
+						const preCommitLedgerWaiver = await service.getLedgerWaiver(pendingWaiverId);
+						const ledgerWaiver = preCommitLedgerWaiver ?? initialLedgerWaiver;
+						const applyNow = this.now();
+						const preCommitStatus = this.getActiveRecoveredWaiverLifetime(
+							preCommitLedgerWaiver,
+							applyNow
+						);
+						const queueRecord = buildEscalationQueueRecord(
+							row,
+							dispatchCtx,
+							ledgerWaiver,
+							applyNow,
+							ledgerWaiver.overrideValue,
+							{ allowGuardBypass: preCommitStatus.active }
+						);
+						const phase3 = this.commitPhase3Transaction(
+							db,
+							row,
+							ledgerWaiver,
+							queueRecord,
+							applyNow,
+							{ mirrorWaiver: preCommitLedgerWaiver !== null }
+						);
+						completed++;
 
-					// Cross-store verification: `policy-receipts.sqlite` and `cue.db` are separate
-					// stores, so re-read the authoritative ledger AFTER Phase 3 commits and BEFORE
-					// applying any runtime override. If revoked/inactive, immediately sync the
-					// revocation into `cue.db`, strip the queued guard bypass, and skip override.
-					let postCommitWaiver: CueWaiverRecord | null;
-					try {
-						postCommitWaiver = await service.getLedgerWaiver(pendingWaiverId);
-					} catch (err) {
-						void captureException(err, {
-							operation: 'cue.escalation.reconcilePostCommitWaiver',
-							extra: { escalationId: row.escalationId, waiverId: pendingWaiverId },
-						});
-						postCommitWaiver = null;
-					}
-					let mirrorNowRevoked = phase3.mirrorRevoked;
-					if (!mirrorNowRevoked) {
+						// Cross-store verification: `policy-receipts.sqlite` and `cue.db` are separate
+						// stores, so re-read the authoritative ledger AFTER Phase 3 commits and BEFORE
+						// applying any runtime override. If revoked/inactive, immediately sync the
+						// revocation into `cue.db`, strip the queued guard bypass, and skip override.
+						let postCommitWaiver: CueWaiverRecord | null;
 						try {
-							mirrorNowRevoked =
-								this.readMirrorRevocationState(db, pendingWaiverId)?.revokedAt != null;
+							postCommitWaiver = await service.getLedgerWaiver(pendingWaiverId);
 						} catch (err) {
 							void captureException(err, {
-								operation: 'cue.escalation.reconcilePostCommitMirrorCheck',
+								operation: 'cue.escalation.reconcilePostCommitWaiver',
 								extra: { escalationId: row.escalationId, waiverId: pendingWaiverId },
 							});
-							mirrorNowRevoked = true;
+							postCommitWaiver = null;
 						}
-					}
-					const postCommitNow = this.now();
-					const postCommitStatus = mirrorNowRevoked
-						? ({ active: false } as const)
-						: this.getActiveRecoveredWaiverLifetime(postCommitWaiver, postCommitNow);
-
-					// Re-apply the stored runtime override effect only while the saved waiver
-					// remains active (not revoked and not expired), using its absolute expiry.
-					if (postCommitStatus.active && postCommitWaiver) {
-						const parsedQueuedEvent = JSON.parse(queueRecord.eventJson) as CueEvent;
-						const storedOverride =
-							parsedQueuedEvent.payload && typeof parsedQueuedEvent.payload === 'object'
-								? (parsedQueuedEvent.payload as Record<string, unknown>).policyOverrideValue
-								: undefined;
-						this.applyRecoveredOverride({
-							sessionId: row.sessionId,
-							...(dispatchCtx.dispatchPolicy?.sourceSessionId
-								? { sourceSessionId: dispatchCtx.dispatchPolicy.sourceSessionId }
-								: {}),
-							queueRowId: queueRecord.id,
-							escalationId: row.escalationId,
-							policyId: row.policyId,
-							subscriptionName: row.subscriptionName,
-							guardKind: dispatchCtx.guardKind,
-							chainRootId: dispatchCtx.chainRootId,
-							overrideValue: storedOverride ?? postCommitWaiver.overrideValue,
-							...(postCommitStatus.durationMs !== undefined
-								? { durationMs: postCommitStatus.durationMs }
-								: {}),
-							...(postCommitStatus.expiresAt !== undefined
-								? { expiresAt: postCommitStatus.expiresAt }
-								: {}),
-							policyReceiptId: postCommitWaiver.receiptId,
-						});
-					} else {
-						if (postCommitWaiver && postCommitWaiver.revokedAt !== null) {
+						let mirrorNowRevoked = phase3.mirrorRevoked;
+						if (!mirrorNowRevoked) {
 							try {
-								upsertCuePolicyWaiverRow(postCommitWaiver, db);
+								mirrorNowRevoked =
+									this.readMirrorRevocationState(db, pendingWaiverId)?.revokedAt != null;
 							} catch (err) {
 								void captureException(err, {
-									operation: 'cue.escalation.syncRevokedWaiverMirror',
+									operation: 'cue.escalation.reconcilePostCommitMirrorCheck',
 									extra: { escalationId: row.escalationId, waiverId: pendingWaiverId },
 								});
+								mirrorNowRevoked = true;
 							}
 						}
-						this.inactiveGuardBypassEscalationIds.add(row.escalationId);
-						this.appliedRecoveredEscalationIds.add(row.escalationId);
-						this.stripGuardBypassInQueueRow(db, queueRecord.id, row.escalationId);
-					}
+						const postCommitNow = this.now();
+						const postCommitStatus = mirrorNowRevoked
+							? ({ active: false } as const)
+							: this.getActiveRecoveredWaiverLifetime(postCommitWaiver, postCommitNow);
 
-					try {
-						this.onEscalationResolved?.({
-							escalationId: row.escalationId,
-							status: 'approved',
-							policyReceiptId: ledgerWaiver.receiptId,
-						});
-					} catch {
-						/* best-effort */
+						// Re-apply the stored runtime override effect only while the saved waiver
+						// remains active (not revoked and not expired), using its absolute expiry.
+						if (postCommitStatus.active && postCommitWaiver) {
+							const parsedQueuedEvent = JSON.parse(queueRecord.eventJson) as CueEvent;
+							const storedOverride =
+								parsedQueuedEvent.payload && typeof parsedQueuedEvent.payload === 'object'
+									? (parsedQueuedEvent.payload as Record<string, unknown>).policyOverrideValue
+									: undefined;
+							this.applyRecoveredOverride({
+								sessionId: row.sessionId,
+								...(dispatchCtx.dispatchPolicy?.sourceSessionId
+									? { sourceSessionId: dispatchCtx.dispatchPolicy.sourceSessionId }
+									: {}),
+								queueRowId: queueRecord.id,
+								escalationId: row.escalationId,
+								policyId: row.policyId,
+								subscriptionName: row.subscriptionName,
+								guardKind: dispatchCtx.guardKind,
+								chainRootId: dispatchCtx.chainRootId,
+								overrideValue: storedOverride ?? postCommitWaiver.overrideValue,
+								...(postCommitStatus.durationMs !== undefined
+									? { durationMs: postCommitStatus.durationMs }
+									: {}),
+								...(postCommitStatus.expiresAt !== undefined
+									? { expiresAt: postCommitStatus.expiresAt }
+									: {}),
+								waiverId: postCommitWaiver.waiverId,
+								policyReceiptId: postCommitWaiver.receiptId,
+							});
+						} else {
+							if (postCommitWaiver && postCommitWaiver.revokedAt !== null) {
+								try {
+									upsertCuePolicyWaiverRow(postCommitWaiver, db);
+								} catch (err) {
+									void captureException(err, {
+										operation: 'cue.escalation.syncRevokedWaiverMirror',
+										extra: { escalationId: row.escalationId, waiverId: pendingWaiverId },
+									});
+								}
+							}
+							this.inactiveGuardBypassEscalationIds.add(row.escalationId);
+							this.appliedRecoveredEscalationIds.add(row.escalationId);
+							this.stripGuardBypassInQueueRow(db, queueRecord.id, row.escalationId);
+						}
+
+						try {
+							this.onEscalationResolved?.({
+								escalationId: row.escalationId,
+								status: 'approved',
+								policyReceiptId: ledgerWaiver.receiptId,
+							});
+						} catch {
+							/* best-effort */
+						}
+					} else if (row.expiresAt <= now) {
+						db.prepare(
+							`UPDATE cue_pending_escalations
+							 SET status = 'expired', pending_waiver_id = NULL, resolved_at = ?
+							 WHERE escalation_id = ? AND status = 'approving'`
+						).run(now, row.escalationId);
+						expired++;
+						try {
+							this.onEscalationResolved?.({
+								escalationId: row.escalationId,
+								status: 'expired',
+							});
+						} catch {
+							/* best-effort */
+						}
+					} else {
+						db.prepare(
+							`UPDATE cue_pending_escalations
+							 SET status = 'pending', pending_waiver_id = NULL
+							 WHERE escalation_id = ? AND status = 'approving'`
+						).run(row.escalationId);
+						reverted++;
 					}
-				} else if (row.expiresAt <= now) {
-					db.prepare(
-						`UPDATE cue_pending_escalations
-						 SET status = 'expired', pending_waiver_id = NULL, resolved_at = ?
-						 WHERE escalation_id = ? AND status = 'approving'`
-					).run(now, row.escalationId);
-					expired++;
-					try {
-						this.onEscalationResolved?.({
-							escalationId: row.escalationId,
-							status: 'expired',
-						});
-					} catch {
-						/* best-effort */
-					}
-				} else {
-					db.prepare(
-						`UPDATE cue_pending_escalations
-						 SET status = 'pending', pending_waiver_id = NULL
-						 WHERE escalation_id = ? AND status = 'approving'`
-					).run(row.escalationId);
-					reverted++;
+				} catch (err) {
+					void captureException(err, {
+						operation: 'cue.escalation.reconcileApprovingRow',
+						extra: { escalationId: row.escalationId, waiverId: pendingWaiverId },
+					});
+					continue;
 				}
 			}
 		}
@@ -1742,6 +1773,7 @@ export class CueEscalationGate implements CueEscalationGateAdapter {
 							? { durationMs: waiverStatus.durationMs }
 							: {}),
 						...(waiverStatus.expiresAt !== undefined ? { expiresAt: waiverStatus.expiresAt } : {}),
+						waiverId: ledgerWaiver.waiverId,
 						policyReceiptId: policyReceiptId || ledgerWaiver.receiptId,
 					});
 				}

@@ -67,6 +67,7 @@ import {
 } from '../../../main/cue/cue-notify-webhook';
 import { createCueEvent } from '../../../main/cue/cue-types';
 import { CueEngine } from '../../../main/cue/cue-engine';
+import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
 import { createCueGuardedEmitter } from '../../../main/cue/triggers/cue-guarded-emit';
 import { createCueSessionRegistry } from '../../../main/cue/cue-session-registry';
 import type { CueTriggerSourceContext } from '../../../main/cue/triggers/cue-trigger-source';
@@ -1613,12 +1614,14 @@ subscriptions:
 
 		// Mirror row in cue.db MUST remain revoked, runtime override MUST NOT apply, bypass MUST be false
 		const mirror1 = getCuePolicyWaiverRow(waiverId1);
-		expect(mirror1?.revokedAt).not.toBeNull();
+		expect(mirror1).toBeDefined();
+		expect(mirror1?.revokedAt).toEqual(expect.any(Number));
 		const db = getCueDbHandle()!;
 		const rawMirror1 = db
 			.prepare(`SELECT revoked_at FROM cue_policy_waivers WHERE waiver_id = ?`)
 			.get(waiverId1) as { revoked_at: number | null } | undefined;
-		expect(rawMirror1?.revoked_at).not.toBeNull();
+		expect(rawMirror1).toBeDefined();
+		expect(rawMirror1?.revoked_at).toEqual(expect.any(Number));
 		expect(recoveredOverrides1).toHaveLength(0);
 		expect(
 			recoveryGate1.isGuardBypassActive({
@@ -1694,11 +1697,13 @@ subscriptions:
 
 		// Revocation synced into cue.db, runtime override NOT applied, guard bypass stripped & inactive
 		const mirror2 = getCuePolicyWaiverRow(waiverId2);
-		expect(mirror2?.revokedAt).not.toBeNull();
+		expect(mirror2).toBeDefined();
+		expect(mirror2?.revokedAt).toEqual(expect.any(Number));
 		const rawMirror2 = db
 			.prepare(`SELECT revoked_at FROM cue_policy_waivers WHERE waiver_id = ?`)
 			.get(waiverId2) as { revoked_at: number | null } | undefined;
-		expect(rawMirror2?.revoked_at).not.toBeNull();
+		expect(rawMirror2).toBeDefined();
+		expect(rawMirror2?.revoked_at).toEqual(expect.any(Number));
 		expect(recoveredOverrides2).toHaveLength(0);
 		expect(
 			recoveryGate2.isGuardBypassActive({
@@ -1774,7 +1779,14 @@ subscriptions:
 			staleSpy.mockRestore();
 		}
 
-		expect(getCuePolicyWaiverRow(waiverId3)?.revokedAt).not.toBeNull();
+		const mirror3 = getCuePolicyWaiverRow(waiverId3);
+		expect(mirror3).toBeDefined();
+		expect(mirror3?.revokedAt).toEqual(expect.any(Number));
+		const rawMirror3 = db
+			.prepare(`SELECT revoked_at FROM cue_policy_waivers WHERE waiver_id = ?`)
+			.get(waiverId3) as { revoked_at: number | null } | undefined;
+		expect(rawMirror3).toBeDefined();
+		expect(rawMirror3?.revoked_at).toEqual(expect.any(Number));
 		expect(recoveredOverrides3).toHaveLength(0);
 		expect(
 			recoveryGate3.isGuardBypassActive({
@@ -1948,5 +1960,356 @@ subscriptions:
 
 		// No second escalation was parked
 		expect(await gate.listPending()).toEqual([]);
+	});
+
+	it('does not fall back to storedWaiver when post-Phase 2 getLedgerWaiver throws or returns null', async () => {
+		const captureMock = vi.mocked(captureException);
+		captureMock.mockClear();
+
+		// Case 1: post-Phase 2 getLedgerWaiver throws (e.g. after concurrent revocation wrote ledger)
+		const approvedCallbacks1: Array<Record<string, unknown>> = [];
+		const gate1 = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onApprovedQueued: (info) =>
+				approvedCallbacks1.push(info as unknown as Record<string, unknown>),
+		});
+
+		const parked1 = await gate1.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'post-phase2-throw-sub',
+				dispatchContext: { prompt: 'Run throwing post-Phase 2', guardKind: 'rate_limit' },
+			})
+		);
+		const esc1 = parked1.escalation;
+		const waiverId1 = computeDeterministicEscalationWaiverId(
+			esc1.escalationId,
+			esc1.correlationToken
+		);
+
+		const origGetLedgerWaiver = policyService.getLedgerWaiver.bind(policyService);
+		const throwSpy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockImplementation(async (waiverId: string) => {
+				if (waiverId === waiverId1) {
+					throw new Error('LEDGER_READ_TRANSIENT_FAILURE');
+				}
+				return origGetLedgerWaiver(waiverId);
+			});
+
+		try {
+			await expect(
+				gate1.approveEscalation({
+					escalationId: esc1.escalationId,
+					correlationToken: esc1.correlationToken,
+					scope: 'duration',
+					durationMs: 10 * 60_000,
+					actorSurface: 'desktop-ui',
+					overrideValue: 25,
+				})
+			).rejects.toThrow('LEDGER_READ_TRANSIENT_FAILURE');
+		} finally {
+			throwSpy.mockRestore();
+		}
+
+		expect(captureMock).toHaveBeenCalledWith(
+			expect.objectContaining({ message: 'LEDGER_READ_TRANSIENT_FAILURE' }),
+			expect.objectContaining({
+				operation: 'cue.escalation.approvePostPhase2WaiverCheck',
+				extra: expect.objectContaining({
+					escalationId: esc1.escalationId,
+					waiverId: waiverId1,
+				}),
+			})
+		);
+		// Row stays in 'approving', no stale mirror committed, no queue row inserted, no override granted
+		expect(getPendingEscalation(esc1.escalationId)?.status).toBe('approving');
+		expect(getCuePolicyWaiverRow(waiverId1)).toBeNull();
+		expect(getQueuedEvents('session-1')).toHaveLength(0);
+		expect(approvedCallbacks1).toHaveLength(0);
+
+		// Case 2: post-Phase 2 getLedgerWaiver returns null -> no override, no guard bypass, no active mirror
+		const approvedCallbacks2: Array<Record<string, unknown>> = [];
+		const gate2 = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			onApprovedQueued: (info) =>
+				approvedCallbacks2.push(info as unknown as Record<string, unknown>),
+		});
+
+		const parked2 = await gate2.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'cost_cap',
+				subscriptionName: 'post-phase2-null-sub',
+				dispatchContext: { prompt: 'Run null post-Phase 2', guardKind: 'cost_cap' },
+			})
+		);
+		const esc2 = parked2.escalation;
+		const waiverId2 = computeDeterministicEscalationWaiverId(
+			esc2.escalationId,
+			esc2.correlationToken
+		);
+
+		const nullSpy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockImplementation(async (waiverId: string) => {
+				if (waiverId === waiverId2) return null;
+				return origGetLedgerWaiver(waiverId);
+			});
+
+		try {
+			const result2 = await gate2.approveEscalation({
+				escalationId: esc2.escalationId,
+				correlationToken: esc2.correlationToken,
+				scope: 'duration',
+				durationMs: 10 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 50,
+			});
+			expect(result2.ok).toBe(true);
+		} finally {
+			nullSpy.mockRestore();
+		}
+
+		expect(getCuePolicyWaiverRow(waiverId2)).toBeNull();
+		expect(approvedCallbacks2).toHaveLength(1);
+		expect(approvedCallbacks2[0].guardKind).toBeUndefined();
+		expect(approvedCallbacks2[0].overrideValue).toBeUndefined();
+		expect(approvedCallbacks2[0].durationMs).toBeUndefined();
+		expect(
+			gate2.isGuardBypassActive({
+				escalationId: esc2.escalationId,
+				waiverId: waiverId2,
+			})
+		).toBe(false);
+		const db = getCueDbHandle()!;
+		const queued2 = db
+			.prepare(`SELECT event_json FROM cue_event_queue WHERE id = ?`)
+			.get(escalationQueueRowId(esc2.escalationId)) as { event_json: string } | undefined;
+		expect(queued2).toBeDefined();
+		expect(JSON.parse(queued2!.event_json).payload.approvedGuardKind).toBeUndefined();
+	});
+
+	it('isolates per-row errors in reconcileInFlight approving loop so healthy approving rows still recover', async () => {
+		const captureMock = vi.mocked(captureException);
+		captureMock.mockClear();
+
+		const crashingGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs,
+			beforePhase3Commit: () => {
+				throw new Error('CRASH_BEFORE_PHASE_3');
+			},
+		});
+
+		const parked1 = await crashingGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'approving-fail-sub',
+				dispatchContext: { prompt: 'Failing approving row', guardKind: 'rate_limit' },
+			})
+		);
+		const parked2 = await crashingGate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'approving-healthy-sub',
+				dispatchContext: { prompt: 'Healthy approving row', guardKind: 'rate_limit' },
+			})
+		);
+		const esc1 = parked1.escalation;
+		const esc2 = parked2.escalation;
+		const waiverId1 = computeDeterministicEscalationWaiverId(
+			esc1.escalationId,
+			esc1.correlationToken
+		);
+		const waiverId2 = computeDeterministicEscalationWaiverId(
+			esc2.escalationId,
+			esc2.correlationToken
+		);
+
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: esc1.escalationId,
+				correlationToken: esc1.correlationToken,
+				scope: 'duration',
+				durationMs: 10 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 11,
+			})
+		).rejects.toThrow('CRASH_BEFORE_PHASE_3');
+		await expect(
+			crashingGate.approveEscalation({
+				escalationId: esc2.escalationId,
+				correlationToken: esc2.correlationToken,
+				scope: 'duration',
+				durationMs: 10 * 60_000,
+				actorSurface: 'desktop-ui',
+				overrideValue: 22,
+			})
+		).rejects.toThrow('CRASH_BEFORE_PHASE_3');
+
+		expect(getPendingEscalation(esc1.escalationId)?.status).toBe('approving');
+		expect(getPendingEscalation(esc2.escalationId)?.status).toBe('approving');
+
+		// Make row 1's pre-commit getLedgerWaiver (2nd call for waiverId1) reject while row 2 stays healthy
+		const origGetLedgerWaiver = policyService.getLedgerWaiver.bind(policyService);
+		let callsForRow1 = 0;
+		const spy = vi
+			.spyOn(policyService, 'getLedgerWaiver')
+			.mockImplementation(async (waiverId: string) => {
+				if (waiverId === waiverId1) {
+					callsForRow1 += 1;
+					if (callsForRow1 === 2) {
+						throw new Error('PRE_COMMIT_LEDGER_ERROR');
+					}
+				}
+				return origGetLedgerWaiver(waiverId);
+			});
+
+		const recoveredOverrides: Array<Record<string, unknown>> = [];
+		const recoveryGate = new CueEscalationGate({
+			policyService,
+			now: () => clockMs + 1_000,
+			onApplyRuntimeOverride: (info) =>
+				recoveredOverrides.push(info as unknown as Record<string, unknown>),
+		});
+
+		let summary: { completed: number; reverted: number; expired: number };
+		try {
+			summary = await recoveryGate.reconcileInFlight();
+		} finally {
+			spy.mockRestore();
+		}
+
+		expect(summary).toEqual({ completed: 1, reverted: 0, expired: 0 });
+		// Row 1 stayed in 'approving' for retry (not committed with stale snapshot); Row 2 committed cleanly
+		expect(getPendingEscalation(esc1.escalationId)?.status).toBe('approving');
+		expect(getPendingEscalation(esc2.escalationId)?.status).toBe('approved');
+		expect(recoveredOverrides).toHaveLength(1);
+		expect(recoveredOverrides[0]).toMatchObject({
+			escalationId: esc2.escalationId,
+			waiverId: waiverId2,
+			overrideValue: 22,
+		});
+		expect(captureMock).toHaveBeenCalledWith(
+			expect.objectContaining({ message: 'PRE_COMMIT_LEDGER_ERROR' }),
+			expect.objectContaining({
+				operation: 'cue.escalation.reconcileApprovingRow',
+				extra: expect.objectContaining({
+					escalationId: esc1.escalationId,
+					waiverId: waiverId1,
+				}),
+			})
+		);
+	});
+
+	it('stops revoked waivers from raising CueRuntimeGuards rate-limit and daily-budget limits immediately', async () => {
+		const liveNow = Date.now();
+		const emittedInfos: Array<
+			import('../../../main/cue/policy/cue-escalation-gate').CueEscalationApprovedQueueInfo
+		> = [];
+		const gate = new CueEscalationGate({
+			policyService,
+			now: () => liveNow,
+			onApprovedQueued: (info) => emittedInfos.push(info),
+		});
+		const engine = new CueEngine({
+			getSessions: () => [],
+			onCueRun: async () => {
+				throw new Error('unused');
+			},
+			onLog: () => {},
+			escalationGate: gate,
+		});
+		const guards = (engine as unknown as { runtimeGuards: CueRuntimeGuards }).runtimeGuards;
+
+		// 1. Approve a rate-limit escalation (+5 runs/hour for 10m)
+		const parkedRate = await gate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'rate_limit',
+				subscriptionName: 'revoke-rate-sub',
+				dispatchContext: { prompt: 'Run rate bumped', guardKind: 'rate_limit' },
+			})
+		);
+		const approvedRate = await gate.approveEscalation({
+			escalationId: parkedRate.escalation.escalationId,
+			correlationToken: parkedRate.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 5,
+		});
+		const rateInfo = emittedInfos[0];
+		expect(rateInfo.waiverId).toBe(approvedRate.waiverId);
+
+		// Route through CueEngine.resumeApprovedEscalation to verify end-to-end wiring
+		engine.resumeApprovedEscalation({ ...rateInfo, applyOverrideOnly: true });
+		const subKey = `${rateInfo.sessionId}\u0000${rateInfo.subscriptionName}`;
+		// Record 3 runs (exceeds base limit of 2, allowed under 2 + 5 = 7)
+		for (let i = 0; i < 3; i++) {
+			guards.recordSubscriptionRunStart(subKey, liveNow + i);
+		}
+		expect(guards.checkRateLimit(subKey, 2, liveNow + 1_000).allowed).toBe(true);
+
+		// 2. Approve a cost-cap escalation (+$10/day for 10m)
+		const parkedCost = await gate.parkEscalation(
+			buildSampleParkInput({
+				policyId: 'cue.risk.cost-or-rate-cap-bypass',
+				tier: 2,
+				guardKind: 'cost_cap',
+				subscriptionName: 'revoke-cost-sub',
+				dispatchContext: { prompt: 'Run cost bumped', guardKind: 'cost_cap' },
+			})
+		);
+		const approvedCost = await gate.approveEscalation({
+			escalationId: parkedCost.escalation.escalationId,
+			correlationToken: parkedCost.escalation.correlationToken,
+			scope: 'duration',
+			durationMs: 10 * 60_000,
+			actorSurface: 'desktop-ui',
+			overrideValue: 10,
+		});
+		const costInfo = emittedInfos[1];
+		expect(costInfo.waiverId).toBe(approvedCost.waiverId);
+
+		engine.resumeApprovedEscalation({ ...costInfo, applyOverrideOnly: true });
+		guards.recordUsage({ costUsd: 8, totalTokens: 100, timestamp: liveNow }, liveNow);
+		expect(guards.checkDailyBudget({ maxCostUsdPerDay: 5, now: liveNow + 1_000 }).allowed).toBe(
+			true
+		);
+
+		// 3. Revoke both waivers BEFORE expiry -> limits immediately drop back to base
+		await policyService.revokeWaiver(approvedRate.waiverId!, {
+			actorSurface: 'desktop-ui',
+			reason: 'Revoke rate bump early',
+		});
+		await policyService.revokeWaiver(approvedCost.waiverId!, {
+			actorSurface: 'desktop-ui',
+			reason: 'Revoke cost bump early',
+		});
+
+		const rateAfterRevoke = guards.checkRateLimit(subKey, 2, liveNow + 2_000);
+		expect(rateAfterRevoke.allowed).toBe(false);
+		expect(rateAfterRevoke.code).toBe('RATE_LIMIT_EXCEEDED');
+		expect(rateAfterRevoke.reason).toContain('3/2');
+
+		const costAfterRevoke = guards.checkDailyBudget({
+			maxCostUsdPerDay: 5,
+			now: liveNow + 2_000,
+		});
+		expect(costAfterRevoke.allowed).toBe(false);
+		expect(costAfterRevoke.code).toBe('DAILY_COST_CAP_EXCEEDED');
+		expect(costAfterRevoke.reason).toContain('$8.00 / $5.00');
 	});
 });

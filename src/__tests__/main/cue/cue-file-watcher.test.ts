@@ -14,6 +14,24 @@ import * as os from 'os';
 import * as path from 'path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
+const fsOverrides = vi.hoisted(() => ({
+	lstatSync: null as
+		| ((
+				actual: typeof import('fs').lstatSync,
+				...args: Parameters<typeof import('fs').lstatSync>
+		  ) => ReturnType<typeof import('fs').lstatSync>)
+		| null,
+}));
+
+vi.mock('fs', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('fs')>();
+	const lstatSync = ((...args: Parameters<typeof actual.lstatSync>) =>
+		fsOverrides.lstatSync
+			? fsOverrides.lstatSync(actual.lstatSync, ...args)
+			: actual.lstatSync(...args)) as typeof actual.lstatSync;
+	return { ...actual, lstatSync, default: { ...actual, lstatSync } };
+});
+
 // Mock crypto.randomUUID
 vi.mock('crypto', () => ({
 	randomUUID: vi.fn(() => 'test-uuid-1234'),
@@ -43,6 +61,7 @@ describe('cue-file-watcher', () => {
 	});
 
 	afterEach(() => {
+		fsOverrides.lstatSync = null;
 		vi.useRealTimers();
 	});
 
@@ -671,6 +690,166 @@ describe('cue-file-watcher', () => {
 					cleanup();
 				}
 			} finally {
+				fs.rmSync(tmpDir, { recursive: true, force: true });
+			}
+		});
+
+		it.skipIf(process.platform === 'win32')(
+			'rejects events for a direct dangling symlink inside projectRoot pointing outside',
+			() => {
+				const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-dangling-'));
+				try {
+					const realProj = path.join(tmpDir, 'real-proj');
+					const outsideDir = path.join(tmpDir, 'outside');
+					fs.mkdirSync(realProj, { recursive: true });
+					fs.mkdirSync(outsideDir, { recursive: true });
+					fs.symlinkSync(path.join(outsideDir, 'missing.md'), path.join(realProj, 'escape.md'));
+
+					const onEvent = vi.fn();
+					const onLog = vi.fn();
+					const cleanup = createCueFileWatcher({
+						watchGlob: '**/*.md',
+						projectRoot: realProj,
+						debounceMs: 50,
+						onEvent,
+						onLog,
+						triggerName: 'dangling-symlink',
+					});
+
+					try {
+						const addHandler = mockOn.mock.calls.find((c) => c[0] === 'add')![1];
+						const changeHandler = mockOn.mock.calls.find((c) => c[0] === 'change')![1];
+
+						addHandler('escape.md');
+						vi.advanceTimersByTime(50);
+						changeHandler('escape.md');
+						vi.advanceTimersByTime(50);
+
+						expect(onEvent).not.toHaveBeenCalled();
+						expect(onLog).toHaveBeenCalledWith(
+							'warn',
+							expect.stringContaining('Dropped file event outside projectRoot')
+						);
+					} finally {
+						cleanup();
+					}
+				} finally {
+					fs.rmSync(tmpDir, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it.skipIf(process.platform === 'win32')(
+			'rejects events for descendant paths beneath a dangling directory symlink inside projectRoot',
+			() => {
+				const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-dangling-dir-'));
+				try {
+					const realProj = path.join(tmpDir, 'real-proj');
+					fs.mkdirSync(realProj, { recursive: true });
+					fs.symlinkSync(
+						path.join(tmpDir, 'outside', 'missing-dir'),
+						path.join(realProj, 'escape-dir')
+					);
+
+					const onEvent = vi.fn();
+					const onLog = vi.fn();
+					const cleanup = createCueFileWatcher({
+						watchGlob: '**/*.md',
+						projectRoot: realProj,
+						debounceMs: 50,
+						onEvent,
+						onLog,
+						triggerName: 'dangling-dir-symlink',
+					});
+
+					try {
+						const changeHandler = mockOn.mock.calls.find((c) => c[0] === 'change')![1];
+						const unlinkHandler = mockOn.mock.calls.find((c) => c[0] === 'unlink')![1];
+
+						changeHandler('escape-dir/sub/secret.md');
+						vi.advanceTimersByTime(50);
+						unlinkHandler('escape-dir/sub/secret.md');
+						vi.advanceTimersByTime(50);
+
+						expect(onEvent).not.toHaveBeenCalled();
+						expect(onLog).toHaveBeenCalledWith(
+							'warn',
+							expect.stringContaining('Dropped file event outside projectRoot')
+						);
+					} finally {
+						cleanup();
+					}
+				} finally {
+					fs.rmSync(tmpDir, { recursive: true, force: true });
+				}
+			}
+		);
+
+		it('fails closed on dangling symlink and lstatSync EACCES (platform-independent)', () => {
+			const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-fw-dangling-mock-'));
+			const realProj = path.join(tmpDir, 'real-proj');
+			fs.mkdirSync(realProj, { recursive: true });
+			const realRoot = fs.realpathSync.native(realProj);
+			const danglingPath = path.resolve(realProj, 'escape.md');
+			const eaccesPath = path.resolve(realProj, 'restricted.md');
+			const makeErr = (code: string) => {
+				const err = new Error(code) as NodeJS.ErrnoException;
+				err.code = code;
+				return err;
+			};
+
+			const nativeSpy = vi.spyOn(fs.realpathSync, 'native').mockImplementation((p) => {
+				const candidate = String(p);
+				if (candidate === realProj || candidate === realRoot) return realRoot;
+				throw makeErr('ENOENT');
+			});
+			fsOverrides.lstatSync = (_actual, p) => {
+				const candidate = String(p);
+				if (candidate === danglingPath) {
+					return {} as fs.Stats;
+				}
+				if (candidate === eaccesPath) {
+					throw makeErr('EACCES');
+				}
+				throw makeErr('ENOENT');
+			};
+
+			const onEvent = vi.fn();
+			const onLog = vi.fn();
+			const cleanup = createCueFileWatcher({
+				watchGlob: '**/*.md',
+				projectRoot: realProj,
+				debounceMs: 50,
+				onEvent,
+				onLog,
+				triggerName: 'dangling-mock',
+			});
+
+			try {
+				const changeHandler = mockOn.mock.calls.find((c) => c[0] === 'change')![1];
+
+				changeHandler('escape.md');
+				vi.advanceTimersByTime(50);
+				expect(onEvent).not.toHaveBeenCalled();
+
+				changeHandler('restricted.md');
+				vi.advanceTimersByTime(50);
+				expect(onEvent).not.toHaveBeenCalled();
+
+				expect(onLog).toHaveBeenCalledWith(
+					'warn',
+					expect.stringContaining('Dropped file event outside projectRoot')
+				);
+
+				// Truly absent path under realProj still passes containment and dispatches.
+				changeHandler('new-dir/new-file.md');
+				vi.advanceTimersByTime(50);
+				expect(onEvent).toHaveBeenCalledTimes(1);
+				expect(onEvent.mock.calls[0][0].payload.filename).toBe('new-file.md');
+			} finally {
+				cleanup();
+				nativeSpy.mockRestore();
+				fsOverrides.lstatSync = null;
 				fs.rmSync(tmpDir, { recursive: true, force: true });
 			}
 		});

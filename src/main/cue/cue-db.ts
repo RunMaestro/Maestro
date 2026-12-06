@@ -3098,6 +3098,14 @@ export interface CueRuntimeGuardHistory {
 	}>;
 }
 
+/** Statuses written to `cue_events` for work that never started a run (policy parks/refusals). */
+const NON_FIRING_EVENT_STATUSES = new Set([
+	'blocked',
+	'escalated',
+	'paused_policy',
+	'blocked_policy',
+]);
+
 /**
  * Read rolling 24h run usage rows and rolling 1h subscription firing timestamps
  * from `cue_events` so `CueRuntimeGuards` restores spending and rate windows
@@ -3137,7 +3145,7 @@ export function getCueRuntimeGuardHistory(now: number = Date.now()): CueRuntimeG
 
 	const firingEvents: CueRuntimeGuardHistory['firingEvents'] = [];
 	for (const row of firingRows) {
-		if (row.status === 'blocked' || row.status === 'escalated') continue;
+		if (NON_FIRING_EVENT_STATUSES.has(row.status)) continue;
 		let sourceSessionId: string | undefined;
 		if (row.payload) {
 			try {

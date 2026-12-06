@@ -94,6 +94,18 @@ function walkRealpathThroughAncestor(startPath: string, strictMissingOnly: boole
 				if (typeof code !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(code)) {
 					return null;
 				}
+				try {
+					fs.lstatSync(current);
+					// An entry exists at `current` (e.g., a dangling symlink or a symlink
+					// whose target traverses a non-directory) yet realpath could not resolve
+					// it. Fail closed instead of climbing past the unresolved entry.
+					return null;
+				} catch (lstatErr) {
+					const lstatCode = (lstatErr as { code?: unknown } | null)?.code;
+					if (typeof lstatCode !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(lstatCode)) {
+						return null;
+					}
+				}
 			}
 			const parent = path.dirname(current);
 			if (parent === current) return null;
@@ -119,8 +131,10 @@ export function realpathThroughAncestor(p: string): string {
 
 /**
  * Strict variant of {@link realpathThroughAncestor} that normalizes via `path.resolve(p)`
- * and walks upward ONLY when each unresolved component fails with `ENOENT` or `ENOTDIR`.
- * Inconclusive filesystem errors (`EACCES`, `ELOOP`, `EIO`, etc.), reaching the filesystem
+ * and walks upward ONLY when each unresolved component is confirmed absent (`ENOENT` or
+ * `ENOTDIR` from both `fs.realpathSync.native` and `fs.lstatSync`). Existing entries that
+ * cannot be resolved (such as dangling symlinks or symlinks traversing a non-directory),
+ * inconclusive filesystem errors (`EACCES`, `ELOOP`, `EIO`, etc.), reaching the filesystem
  * root without resolving, or exceeding the traversal cap fail closed by returning `null`.
  */
 export function realpathThroughAncestorStrict(p: string): string | null {

@@ -6,11 +6,17 @@
  * the source cwd for each workspace so restore can map files back.
  */
 
-import * as fs from 'fs';
+import fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
 import archiver from 'archiver';
-import { assertNoSymlinkOnPath, readZipArchive, type ZipArchive } from '../../utils/zip-archive';
+import {
+	assertNoSymlinkOnPath,
+	readZipArchive,
+	readZipArchiveBuffer,
+	readZipFileBytes,
+	type ZipArchive,
+} from '../../utils/zip-archive';
 import {
 	foldPathCase,
 	isPathWithin,
@@ -39,10 +45,19 @@ import { captureException } from '../../utils/sentry';
 const LOG_CONTEXT = '[CueBackup]';
 const BACKUP_DIR_NAME = 'cue-backups';
 const MANIFEST_NAME = 'manifest.json';
+const TEMP_BACKUP_PREFIX = '.tmp-';
+const MAX_PUBLISH_ATTEMPTS = 1000;
 
 /** Bounded zip-bomb caps enforced on every backup read (Tier 0 hard floor). */
 export const CUE_BACKUP_MAX_ENTRIES = 2048;
 export const CUE_BACKUP_MAX_ORIGINAL_SIZE = 64 * 1024 * 1024;
+/**
+ * Maximum compressed backup zip file size read into memory (Tier 0 hard floor).
+ * Sized slightly above `CUE_BACKUP_MAX_ORIGINAL_SIZE` so a legitimate stored
+ * (uncompressed) backup at the full 64 MiB payload cap plus zip headers is
+ * accepted while rejecting oversized archives before reading bytes into memory.
+ */
+export const CUE_BACKUP_MAX_ARCHIVE_BYTES = CUE_BACKUP_MAX_ORIGINAL_SIZE + 4 * 1024 * 1024;
 export const CUE_BACKUP_MAX_ENTRY_SIZE = 2 * 1024 * 1024;
 /**
  * Bounded per-entry recovery ceiling for pre-upgrade backup snapshots that
@@ -67,6 +82,7 @@ type StoredCueBackupManifest = CueBackupManifest & {
 
 const MANIFEST_ONLY = {
 	names: [MANIFEST_NAME],
+	maxFileSize: CUE_BACKUP_MAX_ARCHIVE_BYTES,
 	maxEntries: 1,
 	maxOriginalSize: CUE_BACKUP_MAX_ENTRY_SIZE,
 	maxEntrySize: CUE_BACKUP_MAX_ENTRY_SIZE,
@@ -74,6 +90,7 @@ const MANIFEST_ONLY = {
 } as const;
 
 const CUE_BACKUP_FULL_READ = {
+	maxFileSize: CUE_BACKUP_MAX_ARCHIVE_BYTES,
 	maxEntries: CUE_BACKUP_MAX_ENTRIES,
 	maxOriginalSize: CUE_BACKUP_MAX_ORIGINAL_SIZE,
 	maxEntrySize: CUE_BACKUP_MAX_ENTRY_SIZE,
@@ -301,9 +318,10 @@ export async function createCueBackup(
 		);
 	}
 
+	const now = new Date();
 	const manifest: StoredCueBackupManifest = {
 		version: CUE_BACKUP_MANIFEST_VERSION,
-		createdAt: new Date().toISOString(),
+		createdAt: now.toISOString(),
 		appVersion: options?.appVersion ?? 'unknown',
 		maxEntrySize: CUE_BACKUP_MAX_ENTRY_SIZE,
 		workspaces,
@@ -322,16 +340,33 @@ export async function createCueBackup(
 		);
 	}
 
-	const fileName = `cue-backup-${timestampForFilename()}.zip`;
-	const filePath = path.join(resolveBackupsDir(options), fileName);
+	const backupsDir = resolveBackupsDir(options);
+	const timestamp = timestampForFilename(now);
+	const tmpPath = path.join(
+		backupsDir,
+		`${TEMP_BACKUP_PREFIX}cue-backup-${timestamp}-${crypto.randomUUID()}.zip`
+	);
 
+	let published: { fileName: string; filePath: string };
 	try {
 		await new Promise<void>((resolve, reject) => {
-			const output = fs.createWriteStream(filePath);
+			let settled = false;
+			const output = fs.createWriteStream(tmpPath, { flags: 'wx' });
 			const archive = archiver('zip', { zlib: { level: 6 } });
-			output.on('close', () => resolve());
-			output.on('error', reject);
-			archive.on('error', reject);
+			const fail = (err: unknown) => {
+				if (settled) return;
+				settled = true;
+				output.destroy();
+				reject(err);
+			};
+			output.on('close', () => {
+				if (!settled) {
+					settled = true;
+					resolve();
+				}
+			});
+			output.on('error', fail);
+			archive.on('error', fail);
 			archive.pipe(output);
 
 			archive.append(manifestJson, { name: MANIFEST_NAME });
@@ -339,21 +374,23 @@ export async function createCueBackup(
 				const entryName = `workspaces/${f.workspaceId}/${f.relativePath}`.replace(/\\/g, '/');
 				archive.file(f.absolutePath, { name: entryName });
 			}
-			archive.finalize().catch(reject);
+			archive.finalize().catch(fail);
 		});
 
-		// Verify the finished archive satisfies the exact same zip-bomb and size
-		// limits enforced by restore before claiming success.
-		readZipArchive(filePath, CUE_BACKUP_FULL_READ);
-	} catch (err) {
+		// Verify the staged archive satisfies the exact same zip-bomb and size
+		// limits enforced by restore before publishing to a final filename.
+		readZipArchive(tmpPath, CUE_BACKUP_FULL_READ);
+
+		published = publishBackupArchive(tmpPath, backupsDir, timestamp);
+	} finally {
 		try {
-			fs.rmSync(filePath, { force: true });
+			fs.rmSync(tmpPath, { force: true });
 		} catch {
-			// Best-effort cleanup of incomplete or invalid backup archive.
+			// Best-effort cleanup of staging archive (already published on success or abandoned on failure).
 		}
-		throw err;
 	}
 
+	const { fileName, filePath } = published;
 	const stat = fs.statSync(filePath);
 	logger.info('createCueBackup success', LOG_CONTEXT, {
 		filePath,
@@ -367,6 +404,64 @@ export async function createCueBackup(
 		size: stat.size,
 		manifest,
 	};
+}
+
+function linkOrCopyExclusive(srcPath: string, destPath: string): void {
+	try {
+		fs.linkSync(srcPath, destPath);
+		return;
+	} catch (err) {
+		const code = (err as NodeJS.ErrnoException).code;
+		if (code === 'EEXIST') {
+			throw err;
+		}
+		if (code !== 'EXDEV' && code !== 'EPERM' && code !== 'ENOTSUP' && code !== 'ENOSYS') {
+			throw err;
+		}
+	}
+
+	// Fallback for filesystems where hard links are unsupported (e.g. FAT32/exFAT/FUSE):
+	// open exclusively with 'wx' so an existing backup can never be overwritten.
+	const fd = fs.openSync(destPath, 'wx');
+	let wrote = false;
+	try {
+		const bytes = readZipFileBytes(srcPath, CUE_BACKUP_MAX_ARCHIVE_BYTES);
+		fs.writeFileSync(fd, bytes);
+		wrote = true;
+	} finally {
+		fs.closeSync(fd);
+		if (!wrote) {
+			try {
+				fs.rmSync(destPath, { force: true });
+			} catch {
+				// Best-effort cleanup of partial destination file.
+			}
+		}
+	}
+}
+
+function publishBackupArchive(
+	tmpPath: string,
+	backupsDir: string,
+	timestamp: string
+): { fileName: string; filePath: string } {
+	for (let attempt = 0; attempt < MAX_PUBLISH_ATTEMPTS; attempt += 1) {
+		const suffix = attempt === 0 ? '' : `-${attempt}`;
+		const fileName = `cue-backup-${timestamp}${suffix}.zip`;
+		const filePath = path.join(backupsDir, fileName);
+		try {
+			linkOrCopyExclusive(tmpPath, filePath);
+			return { fileName, filePath };
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'EEXIST') {
+				continue;
+			}
+			throw err;
+		}
+	}
+	throw new Error(
+		`Cannot create backup: exhausted ${MAX_PUBLISH_ATTEMPTS} filename attempts for ${timestamp}`
+	);
 }
 
 function readManifestFromZip(zip: ZipArchive): StoredCueBackupManifest | null {
@@ -414,11 +509,14 @@ function readCueBackupZip(
 	safePath: string,
 	names?: readonly string[]
 ): { zip: ZipArchive; manifest: StoredCueBackupManifest | null } {
-	const manifestZip = readZipArchive(safePath, MANIFEST_ONLY);
+	// Read the archive once via a single bounded file descriptor so manifest
+	// policy resolution and entry extraction inspect the exact same snapshot.
+	const raw = readZipFileBytes(safePath, CUE_BACKUP_MAX_ARCHIVE_BYTES);
+	const manifestZip = readZipArchiveBuffer(raw, MANIFEST_ONLY);
 	const manifest = readManifestFromZip(manifestZip);
 	const maxEntrySize = resolveEffectiveMaxEntrySize(manifest);
 	const maxCompressionRatio = resolveEffectiveMaxCompressionRatio(manifest);
-	const zip = readZipArchive(safePath, {
+	const zip = readZipArchiveBuffer(raw, {
 		...CUE_BACKUP_FULL_READ,
 		maxEntrySize,
 		maxCompressionRatio,
@@ -432,7 +530,7 @@ export function listCueBackups(options?: CueBackupOptions): CueBackupSummary[] {
 	const dir = resolveBackupsDir(options);
 	const entries = fs
 		.readdirSync(dir, { withFileTypes: true })
-		.filter((e) => e.isFile() && e.name.endsWith('.zip'));
+		.filter((e) => e.isFile() && !e.name.startsWith(TEMP_BACKUP_PREFIX) && e.name.endsWith('.zip'));
 
 	const summaries: CueBackupSummary[] = [];
 	for (const entry of entries) {
@@ -453,7 +551,11 @@ export function listCueBackups(options?: CueBackupOptions): CueBackupSummary[] {
 		}
 	}
 
-	summaries.sort((a, b) => b.manifest.createdAt.localeCompare(a.manifest.createdAt));
+	summaries.sort(
+		(a, b) =>
+			b.manifest.createdAt.localeCompare(a.manifest.createdAt) ||
+			b.fileName.localeCompare(a.fileName)
+	);
 	return summaries;
 }
 

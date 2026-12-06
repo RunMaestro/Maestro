@@ -1053,8 +1053,8 @@ describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily 
 			});
 			expect(blockedAfter5m.allowed).toBe(false);
 			expect(blockedAfter5m.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
-			expect(blockedAfter5m.reason).toContain('10,500');
-			expect(blockedAfter5m.reason).toContain('6,000');
+			expect(blockedAfter5m.reason).toContain((10_500).toLocaleString());
+			expect(blockedAfter5m.reason).toContain((6_000).toLocaleString());
 
 			// 2. Record 5,500 tokens: still allowed at 5m (5,500 < 6,000), then blocked at 60m (5,500 >= 5,000).
 			const guardsLongOnly = new CueRuntimeGuards();
@@ -1074,8 +1074,8 @@ describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily 
 			});
 			expect(blockedAfter60m.allowed).toBe(false);
 			expect(blockedAfter60m.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
-			expect(blockedAfter60m.reason).toContain('5,500');
-			expect(blockedAfter60m.reason).toContain('5,000');
+			expect(blockedAfter60m.reason).toContain((5_500).toLocaleString());
+			expect(blockedAfter60m.reason).toContain((5_000).toLocaleString());
 		}
 	);
 
@@ -1117,5 +1117,131 @@ describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily 
 		expect(guards.checkDailyBudget({ maxTokensPerDay: 100, now: BASE_NOW + MIN }).allowed).toBe(
 			false
 		);
+	});
+
+	it('excludes revoked waiver rate-limit grants independently even when expiries match', () => {
+		const activeWaivers = new Set(['w1', 'w2']);
+		const guards = new CueRuntimeGuards({
+			isWaiverActive: (waiverId) => activeWaivers.has(waiverId),
+		});
+		const subKey = 's1\u0000waiver-rate-sub';
+		const sharedExpiry = BASE_NOW + 30 * MIN;
+
+		// Two distinct waivers with IDENTICAL expiry must not coalesce together
+		guards.grantRateLimitBump(subKey, 4, 0, BASE_NOW, sharedExpiry, 'w1');
+		guards.grantRateLimitBump(subKey, 2, 0, BASE_NOW, sharedExpiry, 'w2');
+
+		// Base limit = 1; combined effective limit = 1 + 4 + 2 = 7
+		for (let i = 0; i < 4; i++) {
+			guards.recordSubscriptionRunStart(subKey, BASE_NOW + i);
+		}
+		expect(guards.checkRateLimit(subKey, 1, BASE_NOW + MIN).allowed).toBe(true);
+
+		// Revoke w1: ONLY w1 (+4) stops counting; w2 (+2) remains active -> effective limit = 1 + 2 = 3
+		activeWaivers.delete('w1');
+		const blockedAfterW1 = guards.checkRateLimit(subKey, 1, BASE_NOW + MIN);
+		expect(blockedAfterW1.allowed).toBe(false);
+		expect(blockedAfterW1.code).toBe('RATE_LIMIT_EXCEEDED');
+		expect(blockedAfterW1.reason).toContain('4/3');
+
+		// Fresh key with 2 runs: allowed with w2 (+2 -> limit 3), blocked once w2 is also revoked (limit 1)
+		const subKey2 = 's1\u0000waiver-rate-sub-2';
+		guards.grantRateLimitBump(subKey2, 4, 0, BASE_NOW, sharedExpiry, 'w1');
+		guards.grantRateLimitBump(subKey2, 2, 0, BASE_NOW, sharedExpiry, 'w2');
+		guards.recordSubscriptionRunStart(subKey2, BASE_NOW + 1);
+		guards.recordSubscriptionRunStart(subKey2, BASE_NOW + 2);
+		expect(guards.checkRateLimit(subKey2, 1, BASE_NOW + MIN).allowed).toBe(true);
+
+		activeWaivers.delete('w2');
+		const blockedAfterW2 = guards.checkRateLimit(subKey2, 1, BASE_NOW + MIN);
+		expect(blockedAfterW2.allowed).toBe(false);
+		expect(blockedAfterW2.code).toBe('RATE_LIMIT_EXCEEDED');
+		expect(blockedAfterW2.reason).toContain('2/1');
+	});
+
+	it('excludes revoked waiver daily USD and token budget grants independently even when expiries match', () => {
+		const activeWaivers = new Set(['w1', 'w2']);
+		const guards = new CueRuntimeGuards({
+			isWaiverActive: (waiverId) => activeWaivers.has(waiverId),
+		});
+		const sharedExpiry = BASE_NOW + 30 * MIN;
+
+		// Two distinct waivers with IDENTICAL expiry for both USD and token bumps
+		guards.grantDailyBudgetBump(
+			{ extraCostUsd: 10, extraTokens: 10_000, expiresAt: sharedExpiry, waiverId: 'w1' },
+			BASE_NOW
+		);
+		guards.grantDailyBudgetBump(
+			{ extraCostUsd: 3, extraTokens: 3_000, expiresAt: sharedExpiry, waiverId: 'w2' },
+			BASE_NOW
+		);
+
+		// Base limits: $5 USD, 5,000 tokens. Combined: $18 USD, 18,000 tokens.
+		// Usage: $10 USD, 10,000 tokens -> allowed while both waivers are active.
+		guards.recordUsage({ costUsd: 10, totalTokens: 10_000, timestamp: BASE_NOW }, BASE_NOW);
+		expect(
+			guards.checkDailyBudget({
+				maxCostUsdPerDay: 5,
+				maxTokensPerDay: 5_000,
+				now: BASE_NOW + MIN,
+			}).allowed
+		).toBe(true);
+
+		// Revoke w1: ONLY w1 stops counting; w2 remains active -> effective caps become $8 USD and 8,000 tokens.
+		activeWaivers.delete('w1');
+		const usdBlockedAfterW1 = guards.checkDailyBudget({
+			maxCostUsdPerDay: 5,
+			now: BASE_NOW + MIN,
+		});
+		expect(usdBlockedAfterW1.allowed).toBe(false);
+		expect(usdBlockedAfterW1.code).toBe('DAILY_COST_CAP_EXCEEDED');
+		expect(usdBlockedAfterW1.reason).toContain('$10.00 / $8.00');
+
+		const tokensBlockedAfterW1 = guards.checkDailyBudget({
+			maxTokensPerDay: 5_000,
+			now: BASE_NOW + MIN,
+		});
+		expect(tokensBlockedAfterW1.allowed).toBe(false);
+		expect(tokensBlockedAfterW1.code).toBe('DAILY_TOKEN_CAP_EXCEEDED');
+		expect(tokensBlockedAfterW1.reason).toContain((10_000).toLocaleString());
+		expect(tokensBlockedAfterW1.reason).toContain((8_000).toLocaleString());
+
+		// Usage below w2's remaining effective caps ($7 < $8, 7,000 < 8,000) is still allowed until w2 is revoked
+		const guardsW2Only = new CueRuntimeGuards({
+			isWaiverActive: (waiverId) => activeWaivers.has(waiverId),
+		});
+		guardsW2Only.grantDailyBudgetBump(
+			{ extraCostUsd: 10, extraTokens: 10_000, expiresAt: sharedExpiry, waiverId: 'w1' },
+			BASE_NOW
+		);
+		guardsW2Only.grantDailyBudgetBump(
+			{ extraCostUsd: 3, extraTokens: 3_000, expiresAt: sharedExpiry, waiverId: 'w2' },
+			BASE_NOW
+		);
+		guardsW2Only.recordUsage({ costUsd: 7, totalTokens: 7_000, timestamp: BASE_NOW }, BASE_NOW);
+		expect(
+			guardsW2Only.checkDailyBudget({
+				maxCostUsdPerDay: 5,
+				maxTokensPerDay: 5_000,
+				now: BASE_NOW + MIN,
+			}).allowed
+		).toBe(true);
+
+		// Revoke w2 -> effective caps drop to base ($5 USD, 5,000 tokens)
+		activeWaivers.delete('w2');
+		const usdBlockedAfterW2 = guardsW2Only.checkDailyBudget({
+			maxCostUsdPerDay: 5,
+			now: BASE_NOW + MIN,
+		});
+		expect(usdBlockedAfterW2.allowed).toBe(false);
+		expect(usdBlockedAfterW2.reason).toContain('$7.00 / $5.00');
+
+		const tokensBlockedAfterW2 = guardsW2Only.checkDailyBudget({
+			maxTokensPerDay: 5_000,
+			now: BASE_NOW + MIN,
+		});
+		expect(tokensBlockedAfterW2.allowed).toBe(false);
+		expect(tokensBlockedAfterW2.reason).toContain((7_000).toLocaleString());
+		expect(tokensBlockedAfterW2.reason).toContain((5_000).toLocaleString());
 	});
 });

@@ -71,6 +71,16 @@ export interface CueRuntimeGuardHydrationData {
 	firingTimestamps?: Array<{ subKey: string; timestamp: number }>;
 }
 
+export interface CueRuntimeGuardsOptions {
+	/**
+	 * Optional synchronous predicate validating whether a waiver backing a timed
+	 * runtime-guard grant is still active (unrevoked, unexpired). When provided
+	 * and returning `false` for a grant's `waiverId`, the grant is excluded from
+	 * effective runtime limits immediately.
+	 */
+	isWaiverActive?: (waiverId: string) => boolean;
+}
+
 function normalizeRootKey(projectRoot: string): string {
 	return path.resolve(projectRoot);
 }
@@ -84,15 +94,35 @@ interface StoredDailyUsageSample {
 interface TimedGrant {
 	amount: number;
 	expiresAt: number;
+	waiverId?: string;
 }
 
-function pruneAndSumTimedGrants(grants: TimedGrant[], now: number): number {
+function normalizeWaiverId(waiverId?: string): string | undefined {
+	return typeof waiverId === 'string' && waiverId.length > 0 ? waiverId : undefined;
+}
+
+function pruneAndSumTimedGrants(
+	grants: TimedGrant[],
+	now: number,
+	isWaiverActive?: (waiverId: string) => boolean
+): number {
 	let writeIdx = 0;
 	let total = 0;
 	for (let i = 0; i < grants.length; i++) {
 		const grant = grants[i];
 		if (grant.expiresAt > now) {
 			grants[writeIdx++] = grant;
+			if (grant.waiverId && isWaiverActive) {
+				let active = false;
+				try {
+					active = isWaiverActive(grant.waiverId);
+				} catch {
+					active = false;
+				}
+				if (!active) {
+					continue;
+				}
+			}
 			total += grant.amount;
 		}
 	}
@@ -100,13 +130,19 @@ function pruneAndSumTimedGrants(grants: TimedGrant[], now: number): number {
 	return total;
 }
 
-function addTimedGrant(grants: TimedGrant[], amount: number, expiresAt: number, now: number): void {
+function addTimedGrant(
+	grants: TimedGrant[],
+	amount: number,
+	expiresAt: number,
+	now: number,
+	waiverId?: string
+): void {
 	let writeIdx = 0;
 	let merged = false;
 	for (let i = 0; i < grants.length; i++) {
 		const grant = grants[i];
 		if (grant.expiresAt > now) {
-			if (grant.expiresAt === expiresAt) {
+			if (grant.expiresAt === expiresAt && grant.waiverId === waiverId) {
 				grant.amount += amount;
 				merged = true;
 			}
@@ -115,11 +151,12 @@ function addTimedGrant(grants: TimedGrant[], amount: number, expiresAt: number, 
 	}
 	grants.length = writeIdx;
 	if (!merged) {
-		grants.push({ amount, expiresAt });
+		grants.push(waiverId !== undefined ? { amount, expiresAt, waiverId } : { amount, expiresAt });
 	}
 }
 
 export class CueRuntimeGuards {
+	private readonly isWaiverActive?: (waiverId: string) => boolean;
 	private readonly chainRuns = new Map<string, { count: number; updatedAt: number }>();
 	private readonly chainRunBonus = new Map<string, number>();
 	private readonly hourlyStarts = new Map<string, number[]>();
@@ -130,6 +167,10 @@ export class CueRuntimeGuards {
 	private readonly dailyTokenBumps: TimedGrant[] = [];
 	private readonly activeRunsByRoot = new Map<string, number>();
 	private readonly lastRunEndedByRoot = new Map<string, number>();
+
+	constructor(options?: CueRuntimeGuardsOptions) {
+		this.isWaiverActive = options?.isWaiverActive;
+	}
 
 	/** Check whether admitting a new run would exceed the global concurrency cap. */
 	checkGlobalConcurrency(
@@ -280,7 +321,8 @@ export class CueRuntimeGuards {
 		extraRuns: number,
 		ttlMs: number = ONE_HOUR_MS,
 		now: number = Date.now(),
-		expiresAtOverride?: number
+		expiresAtOverride?: number,
+		waiverId?: string
 	): void {
 		if (!subKey || !Number.isFinite(extraRuns) || extraRuns <= 0) return;
 		const flooredExtra = Math.floor(extraRuns);
@@ -294,14 +336,14 @@ export class CueRuntimeGuards {
 			this.pruneExpiredRateLimitBonuses(now);
 		}
 		const grants = this.rateLimitBonus.get(subKey) ?? [];
-		addTimedGrant(grants, flooredExtra, targetExpiry, now);
+		addTimedGrant(grants, flooredExtra, targetExpiry, now, normalizeWaiverId(waiverId));
 		this.rateLimitBonus.set(subKey, grants);
 	}
 
 	private getActiveRateLimitBonus(subKey: string, now: number): number {
 		const grants = this.rateLimitBonus.get(subKey);
 		if (!grants) return 0;
-		const total = pruneAndSumTimedGrants(grants, now);
+		const total = pruneAndSumTimedGrants(grants, now, this.isWaiverActive);
 		if (grants.length === 0) {
 			this.rateLimitBonus.delete(subKey);
 		}
@@ -454,8 +496,8 @@ export class CueRuntimeGuards {
 		const now = limits.now ?? Date.now();
 		const totals = this.getDailyUsageTotals(now);
 
-		const costBump = pruneAndSumTimedGrants(this.dailyCostBumps, now);
-		const tokenBump = pruneAndSumTimedGrants(this.dailyTokenBumps, now);
+		const costBump = pruneAndSumTimedGrants(this.dailyCostBumps, now, this.isWaiverActive);
+		const tokenBump = pruneAndSumTimedGrants(this.dailyTokenBumps, now, this.isWaiverActive);
 
 		if (
 			typeof limits.maxCostUsdPerDay === 'number' &&
@@ -510,7 +552,13 @@ export class CueRuntimeGuards {
 
 	/** Grant a temporary rolling-24h USD and/or token budget bump after an approved escalation. */
 	grantDailyBudgetBump(
-		bump: { extraCostUsd?: number; extraTokens?: number; ttlMs?: number; expiresAt?: number },
+		bump: {
+			extraCostUsd?: number;
+			extraTokens?: number;
+			ttlMs?: number;
+			expiresAt?: number;
+			waiverId?: string;
+		},
 		now: number = Date.now()
 	): void {
 		const targetExpiry =
@@ -518,12 +566,13 @@ export class CueRuntimeGuards {
 				? bump.expiresAt
 				: now + Math.max(60_000, bump.ttlMs ?? ONE_DAY_MS);
 		if (!Number.isFinite(targetExpiry) || targetExpiry <= now) return;
+		const normalizedWaiverId = normalizeWaiverId(bump.waiverId);
 		if (
 			typeof bump.extraCostUsd === 'number' &&
 			Number.isFinite(bump.extraCostUsd) &&
 			bump.extraCostUsd > 0
 		) {
-			addTimedGrant(this.dailyCostBumps, bump.extraCostUsd, targetExpiry, now);
+			addTimedGrant(this.dailyCostBumps, bump.extraCostUsd, targetExpiry, now, normalizedWaiverId);
 		}
 		if (
 			typeof bump.extraTokens === 'number' &&
@@ -532,7 +581,7 @@ export class CueRuntimeGuards {
 		) {
 			const flooredTokens = Math.floor(bump.extraTokens);
 			if (flooredTokens > 0) {
-				addTimedGrant(this.dailyTokenBumps, flooredTokens, targetExpiry, now);
+				addTimedGrant(this.dailyTokenBumps, flooredTokens, targetExpiry, now, normalizedWaiverId);
 			}
 		}
 	}

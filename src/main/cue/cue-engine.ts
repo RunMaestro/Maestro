@@ -335,7 +335,7 @@ export class CueEngine {
 	private sessionRuntimeService: CueSessionRuntimeService;
 	private recoveryService: CueRecoveryService;
 	private cleanupService: CueCleanupService;
-	private runtimeGuards: CueRuntimeGuards = new CueRuntimeGuards();
+	private runtimeGuards: CueRuntimeGuards;
 	/** Tracks projectRoot per active runId so markRunStartedInRoot/Ended always balance. */
 	private activeRunRoots = new Map<string, string>();
 	private metrics: CueMetricsCollector = createCueMetrics();
@@ -429,6 +429,14 @@ export class CueEngine {
 	constructor(deps: CueEngineDeps) {
 		this.deps = deps;
 		this.registry = createCueSessionRegistry();
+		this.runtimeGuards = new CueRuntimeGuards({
+			isWaiverActive: deps.escalationGate
+				? (waiverId) =>
+						typeof deps.escalationGate?.isGuardBypassActive === 'function'
+							? deps.escalationGate.isGuardBypassActive({ waiverId })
+							: false
+				: undefined,
+		});
 		const meteredOnLog = this.meteredOnLog;
 
 		// Phase 12A - queue persistence façade. Wired up-front so the run
@@ -1498,7 +1506,8 @@ export class CueEngine {
 				numericOverride ?? 10,
 				info.durationMs,
 				undefined,
-				info.expiresAt
+				info.expiresAt,
+				info.waiverId
 			);
 		} else if (info.guardKind === 'cost_cap') {
 			if (numericOverride !== undefined && numericOverride > 0) {
@@ -1506,6 +1515,7 @@ export class CueEngine {
 					extraCostUsd: numericOverride,
 					ttlMs: info.durationMs,
 					expiresAt: info.expiresAt,
+					waiverId: info.waiverId,
 				});
 			}
 		}

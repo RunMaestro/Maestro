@@ -792,4 +792,130 @@ describe('CueEngine.saveSettings', () => {
 		});
 		expect('max_concurrent_commands' in (registry.get('s2')?.config.settings ?? {})).toBe(false);
 	});
+
+	it('does not let an older save blocked on root Y overwrite root X after root X re-registers and a newer save writes root X', async () => {
+		const initialSettings = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+		const engine = await startEngineWithSessions([
+			{
+				id: 'sx-anchor',
+				projectRoot: '/root-x',
+				config: createMockConfig({ settings: initialSettings }),
+			},
+			{ id: 'sx', projectRoot: '/root-x', config: createMockConfig({ settings: initialSettings }) },
+			{ id: 'sy', projectRoot: '/root-y', config: createMockConfig({ settings: initialSettings }) },
+		]);
+
+		const yamlByRoot = new Map<string, string>([
+			['/root-x', yaml.dump({ settings: initialSettings, subscriptions: [] })],
+			['/root-y', yaml.dump({ settings: initialSettings, subscriptions: [] })],
+		]);
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yamlByRoot.get(root) ?? yaml.dump({ settings: initialSettings, subscriptions: [] }),
+		}));
+		mockWriteCueConfigFile.mockImplementation((root: string, content: string) => {
+			yamlByRoot.set(root, content);
+			return `${root}/.maestro/cue.yaml`;
+		});
+
+		// Block Save 1 on /root-y AFTER Save 1 finishes writing /root-x,
+		// and pause Save 2 on /root-y so we can inspect live state right after Save 1 completes.
+		let rootYSave1Blocked!: () => void;
+		let releaseRootYSave1!: () => void;
+		let releaseRootYSave2!: () => void;
+		const rootYSave1BlockedPromise = new Promise<void>((resolve) => {
+			rootYSave1Blocked = resolve;
+		});
+		const rootYSave1Gate = new Promise<void>((resolve) => {
+			releaseRootYSave1 = resolve;
+		});
+		const rootYSave2Gate = new Promise<void>((resolve) => {
+			releaseRootYSave2 = resolve;
+		});
+		let rootYLockCount = 0;
+		const rootChains = new Map<string, Promise<unknown>>();
+		mockWithCueYamlLock.mockImplementation(
+			async <T>(root: string, work: () => T | Promise<T>): Promise<T> => {
+				const prev = rootChains.get(root) ?? Promise.resolve();
+				const next = prev.then(async () => {
+					if (root === '/root-y') {
+						rootYLockCount += 1;
+						if (rootYLockCount === 1) {
+							rootYSave1Blocked();
+							await rootYSave1Gate;
+						} else if (rootYLockCount === 2) {
+							await rootYSave2Gate;
+						}
+					}
+					return work();
+				});
+				rootChains.set(
+					root,
+					next.catch(() => undefined)
+				);
+				return next;
+			}
+		);
+
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+
+		// Save 1 sets max_concurrent: 2; writes /root-x immediately, then blocks on /root-y.
+		const save1Promise = engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 2,
+			queue_size: 10,
+		});
+		await rootYSave1BlockedPromise;
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(2);
+
+		// While Save 1 is blocked on /root-y, root X re-registers and Save 2 writes max_concurrent: 5 to /root-x.
+		mockLoadCueConfig.mockImplementation((root: string) => {
+			const raw = yamlByRoot.get(root);
+			if (!raw) return null;
+			const parsed = yaml.load(raw) as { settings: CueConfig['settings'] };
+			return createMockConfig({ settings: parsed.settings });
+		});
+		const preRefreshState = registry.get('sx');
+		await engine.refreshSession('sx', '/root-x');
+		expect(registry.get('sx')).not.toBe(preRefreshState);
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(2);
+
+		// Save 2 writes /root-x with max_concurrent: 5 and queues behind Save 1 on /root-y.
+		const save2Promise = engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 5,
+			queue_size: 10,
+		});
+
+		// Wait until Save 2 has written /root-x and updated sx's live max_concurrent to 5.
+		await vi.waitFor(() => {
+			expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
+		});
+
+		// Release Save 1 on /root-y while Save 2 is still gated on /root-y.
+		releaseRootYSave1();
+		await save1Promise;
+
+		// Root X's live max_concurrent MUST still be 5 (Save 1 must not overwrite it back to 2).
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
+		expect(registry.get('sx-anchor')?.config.settings.max_concurrent).toBe(5);
+		expect(registry.get('sy')?.config.settings.max_concurrent).toBe(2);
+
+		// Now release Save 2 on /root-y and verify both roots converge on 5.
+		releaseRootYSave2();
+		await save2Promise;
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
+		expect(registry.get('sy')?.config.settings.max_concurrent).toBe(5);
+	});
 });

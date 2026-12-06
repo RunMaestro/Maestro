@@ -13,12 +13,13 @@
  * default original-size / entry-count caps refuse a zip bomb before the
  * bytes land in the main process.
  *
- * Caps bound inflation of selected entries, not ingest. The compressed
- * file is read with readFileSync before any cap runs. That is fine for a
- * zip already sitting on disk.
+ * Caps bound both compressed archive ingest (`maxFileSize`, checked via
+ * `fstatSync` plus a bounded read loop on a single file descriptor) and
+ * inflation of selected entries (`maxEntries`, `maxOriginalSize`,
+ * `maxEntrySize`, `maxCompressionRatio`).
  */
 
-import * as fs from 'fs';
+import fs from 'fs';
 import * as path from 'path';
 import { unzipSync, type UnzipFileInfo } from 'fflate';
 
@@ -47,6 +48,8 @@ export interface ReadZipArchiveOptions {
 	names?: readonly string[];
 	/** Predicate over zip metadata. Runs before inflation. Combined with `names`. */
 	filter?: (file: UnzipFileInfo) => boolean;
+	/** Maximum compressed archive size in bytes before reading/inflating. */
+	maxFileSize?: number;
 	/** Aggregate `originalSize` of selected entries. Defaults to 256 MiB. Pass `Infinity` for a first-party archive the caller already wrote without a create-time cap. */
 	maxOriginalSize?: number;
 	/** Selected entry count. Defaults to 10_000. Pass `Infinity` to match an uncapped writer. */
@@ -114,6 +117,10 @@ export function readZipArchiveBuffer(
 	raw: Uint8Array | Buffer,
 	options?: ReadZipArchiveOptions
 ): ZipArchive {
+	const maxFileSize = options?.maxFileSize;
+	if (maxFileSize !== undefined && Number.isFinite(maxFileSize) && raw.byteLength > maxFileSize) {
+		throw new Error(`Refusing zip: archive size exceeds ${maxFileSize} bytes`);
+	}
 	const maxEntries = options?.maxEntries ?? DEFAULT_ZIP_MAX_ENTRIES;
 	const maxOriginalSize = options?.maxOriginalSize ?? DEFAULT_ZIP_MAX_ORIGINAL_SIZE;
 	const maxEntrySize = options?.maxEntrySize;
@@ -197,11 +204,52 @@ export function readZipArchiveBuffer(
 }
 
 /**
+ * Read a zip archive file from disk via a single file descriptor so callers
+ * that perform multiple passes (e.g. manifest inspection followed by entry
+ * extraction) operate on one atomic inode snapshot without TOCTOU races.
+ * When `maxFileSize` is finite, validates `fstatSync(fd).size` before reading
+ * and bounds the read loop so concurrent file growth cannot read unbounded
+ * bytes into memory.
+ */
+export function readZipFileBytes(filePath: string, maxFileSize?: number): Buffer {
+	const fd = fs.openSync(filePath, 'r');
+	try {
+		const stat = fs.fstatSync(fd);
+		if (!stat.isFile()) {
+			throw new Error('Refusing zip: path is not a regular file');
+		}
+		if (maxFileSize !== undefined && Number.isFinite(maxFileSize) && stat.size > maxFileSize) {
+			throw new Error(`Refusing zip: archive size exceeds ${maxFileSize} bytes`);
+		}
+		if (maxFileSize === undefined || !Number.isFinite(maxFileSize)) {
+			return fs.readFileSync(fd);
+		}
+		const chunks: Buffer[] = [];
+		let total = 0;
+		const targetChunk = stat.size > 0 ? Math.min(stat.size + 1, 256 * 1024) : 4096;
+		while (true) {
+			const remaining = maxFileSize - total + 1;
+			const buf = Buffer.allocUnsafe(Math.min(targetChunk, remaining));
+			const bytesRead = fs.readSync(fd, buf, 0, buf.length, null);
+			if (bytesRead === 0) break;
+			total += bytesRead;
+			if (total > maxFileSize) {
+				throw new Error(`Refusing zip: archive size exceeds ${maxFileSize} bytes`);
+			}
+			chunks.push(bytesRead === buf.length ? buf : buf.subarray(0, bytesRead));
+		}
+		return chunks.length === 1 ? chunks[0] : Buffer.concat(chunks, total);
+	} finally {
+		fs.closeSync(fd);
+	}
+}
+
+/**
  * Load a zip from disk. Throws if the file is missing or not a zip, or if
- * selected entries exceed the size / count caps.
+ * the archive file size or selected entries exceed the configured caps.
  */
 export function readZipArchive(filePath: string, options?: ReadZipArchiveOptions): ZipArchive {
-	return readZipArchiveBuffer(fs.readFileSync(filePath), options);
+	return readZipArchiveBuffer(readZipFileBytes(filePath, options?.maxFileSize), options);
 }
 
 /**

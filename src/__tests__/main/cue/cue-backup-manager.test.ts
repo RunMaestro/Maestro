@@ -6,14 +6,15 @@
  * refusal on read and restore, and bounded zip-bomb limits replacing `Infinity`.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import * as fs from 'fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { zipSync, unzipSync, strToU8 } from 'fflate';
 import {
 	CUE_BACKUP_LEGACY_MAX_COMPRESSION_RATIO,
 	CUE_BACKUP_LEGACY_MAX_ENTRY_SIZE,
+	CUE_BACKUP_MAX_ARCHIVE_BYTES,
 	CUE_BACKUP_MAX_COMPRESSION_RATIO,
 	CUE_BACKUP_MAX_ENTRIES,
 	CUE_BACKUP_MAX_ENTRY_SIZE,
@@ -24,6 +25,7 @@ import {
 	listCueBackups,
 	readCueBackupFile,
 	readLiveCueFile,
+	resolveCueBackupIdentifier,
 	restoreCueBackupAll,
 	restoreCueBackupFile,
 } from '../../../main/cue/backup/cue-backup-manager';
@@ -81,6 +83,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+	vi.useRealTimers();
+	vi.restoreAllMocks();
 	fs.rmSync(tmp, { recursive: true, force: true });
 });
 
@@ -686,5 +690,216 @@ describe('cue-backup-manager zip-bomb caps (F-02)', () => {
 		await Promise.all([holdLock2, restoreAllPromise]);
 		expect(eventsAll).toEqual(['lock2:start', 'lock2:end', 'restoreAll:done']);
 		expect(readLiveCueFile(workspaceDir, 'cue.yaml')).toBe(originalYaml);
+	});
+});
+
+describe('cue-backup-manager atomic staging & single-snapshot reads', () => {
+	it('creates distinct backups when invoked multiple times in the same second and preserves both', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date(2026, 3, 12, 10, 30, 45, 0));
+
+		const sessions = [
+			{
+				id: 'agent-same-sec',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				cwd: workspaceDir,
+				projectRoot: workspaceDir,
+			},
+		] as StoredSession[];
+
+		write(path.join(workspaceDir, '.maestro', 'cue.yaml'), 'subscriptions: []\n');
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'tick.md'), '# Version 1\n');
+		const first = await createCueBackup(sessions, { backupsDir });
+
+		// Update prompt content and create a second backup within the exact same second.
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'tick.md'), '# Version 2\n');
+		const second = await createCueBackup(sessions, { backupsDir });
+
+		expect(first.fileName).toBe('cue-backup-2026-04-12_103045.zip');
+		expect(second.fileName).toBe('cue-backup-2026-04-12_103045-1.zip');
+		expect(first.filePath).not.toBe(second.filePath);
+
+		// A stale staging temp file must be ignored by listCueBackups.
+		fs.writeFileSync(
+			path.join(backupsDir, '.tmp-cue-backup-2026-04-12_103045-stale.zip'),
+			fs.readFileSync(first.filePath)
+		);
+		const listed = listCueBackups({ backupsDir });
+		expect(listed.map((b) => b.fileName).sort()).toEqual([first.fileName, second.fileName].sort());
+
+		const wsId = first.manifest.workspaces[0].id;
+		expect(readCueBackupFile(first.filePath, wsId, 'prompts/tick.md', { backupsDir })).toBe(
+			'# Version 1\n'
+		);
+		expect(readCueBackupFile(second.filePath, wsId, 'prompts/tick.md', { backupsDir })).toBe(
+			'# Version 2\n'
+		);
+
+		// Identifier resolution and restore both work on the suffixed filename.
+		expect(resolveCueBackupIdentifier(second.fileName, { backupsDir })).toBe(second.filePath);
+		await restoreCueBackupFile(first.filePath, wsId, 'prompts/tick.md', { backupsDir });
+		expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe('# Version 1\n');
+		await restoreCueBackupAll(second.filePath, { backupsDir });
+		expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe('# Version 2\n');
+
+		deleteCueBackup(second.filePath, { backupsDir });
+		expect(listCueBackups({ backupsDir }).map((b) => b.fileName)).toEqual([first.fileName]);
+	});
+
+	it('preserves an existing same-second backup and leaves no temp file when a subsequent backup fails validation', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		vi.setSystemTime(new Date(2026, 3, 12, 10, 30, 45, 0));
+
+		const sessions = [
+			{
+				id: 'agent-fail-second',
+				name: 'Alpha',
+				toolType: 'claude-code',
+				cwd: workspaceDir,
+				projectRoot: workspaceDir,
+			},
+		] as StoredSession[];
+
+		write(path.join(workspaceDir, '.maestro', 'cue.yaml'), 'subscriptions: []\n');
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'good.md'), '# Good backup\n');
+		const first = await createCueBackup(sessions, { backupsDir });
+		const firstBytes = fs.readFileSync(first.filePath);
+
+		// Add a highly compressible prompt that fails post-write 100:1 compression ratio check.
+		fs.writeFileSync(
+			path.join(workspaceDir, '.maestro', 'prompts', 'bomb.md'),
+			Buffer.alloc(512 * 1024, 0x20)
+		);
+		await expect(createCueBackup(sessions, { backupsDir })).rejects.toThrow(
+			/compression ratio 100:1/i
+		);
+
+		// First backup must remain intact on disk with identical bytes and no .tmp-* leftovers.
+		expect(fs.readdirSync(backupsDir)).toEqual([first.fileName]);
+		expect(fs.readFileSync(first.filePath)).toEqual(firstBytes);
+		const wsId = first.manifest.workspaces[0].id;
+		expect(readCueBackupFile(first.filePath, wsId, 'prompts/good.md', { backupsDir })).toBe(
+			'# Good backup\n'
+		);
+
+		// Also verify fallback exclusive publish works when linkSync is unsupported (EXDEV).
+		fs.rmSync(path.join(workspaceDir, '.maestro', 'prompts', 'bomb.md'));
+		write(path.join(workspaceDir, '.maestro', 'prompts', 'good.md'), '# Fallback copy\n');
+		const linkSpy = vi.spyOn(fs, 'linkSync').mockImplementation(() => {
+			const err = new Error('EXDEV') as NodeJS.ErrnoException;
+			err.code = 'EXDEV';
+			throw err;
+		});
+		try {
+			const second = await createCueBackup(sessions, { backupsDir });
+			expect(second.fileName).toBe('cue-backup-2026-04-12_103045-1.zip');
+			expect(fs.readFileSync(first.filePath)).toEqual(firstBytes);
+			expect(readCueBackupFile(second.filePath, wsId, 'prompts/good.md', { backupsDir })).toBe(
+				'# Fallback copy\n'
+			);
+			expect(fs.readdirSync(backupsDir).filter((name) => name.startsWith('.tmp-'))).toEqual([]);
+		} finally {
+			linkSpy.mockRestore();
+		}
+	});
+
+	it('reads the archive file only once per readCueBackupZip operation and is immune to mid-read replacement', async () => {
+		const zipPath = makeZip('snapshot-toctou.zip', {
+			'manifest.json': makeManifest([
+				{
+					id: 'ws_snap',
+					cwd: workspaceDir,
+					agents: [],
+					files: [{ relativePath: 'prompts/tick.md', size: 11 }],
+				},
+			]),
+			'workspaces/ws_snap/prompts/tick.md': 'SNAPSHOT-V1',
+		});
+
+		const replacementBytes = zipSync({
+			'manifest.json': strToU8(
+				makeManifest([
+					{
+						id: 'ws_snap',
+						cwd: workspaceDir,
+						agents: [],
+						files: [{ relativePath: 'prompts/tick.md', size: 10 }],
+					},
+				])
+			),
+			'workspaces/ws_snap/prompts/tick.md': strToU8('SWAPPED-V2'),
+		});
+
+		const replacementPath = path.join(tmp, 'replacement-toctou.zip');
+		fs.writeFileSync(replacementPath, replacementBytes);
+
+		const realCloseSync = fs.closeSync.bind(fs);
+		const openSpy = vi.spyOn(fs, 'openSync');
+		const readFileSpy = vi.spyOn(fs, 'readFileSync');
+
+		let swapped = false;
+		const closeSpy = vi.spyOn(fs, 'closeSync').mockImplementation((fd) => {
+			realCloseSync(fd);
+			// Immediately after the single fd snapshot is closed, atomically replace the archive on disk.
+			if (!swapped) {
+				swapped = true;
+				fs.renameSync(replacementPath, zipPath);
+			}
+		});
+
+		try {
+			const content = readCueBackupFile(zipPath, 'ws_snap', 'prompts/tick.md', { backupsDir });
+			expect(content).toBe('SNAPSHOT-V1');
+			expect(swapped).toBe(true);
+			const zipOpens = openSpy.mock.calls.filter(([p]) => String(p) === zipPath);
+			expect(zipOpens).toHaveLength(1);
+			const zipReadFiles = readFileSpy.mock.calls.filter(([p]) => String(p) === zipPath);
+			expect(zipReadFiles).toHaveLength(0);
+		} finally {
+			closeSpy.mockRestore();
+			openSpy.mockRestore();
+			readFileSpy.mockRestore();
+		}
+
+		// Verify restoreCueBackupFile and restoreCueBackupAll also open the archive only once.
+		const restoreOpenSpy = vi.spyOn(fs, 'openSync');
+		try {
+			await restoreCueBackupFile(zipPath, 'ws_snap', 'prompts/tick.md', { backupsDir });
+			expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe('SWAPPED-V2');
+			expect(restoreOpenSpy.mock.calls.filter(([p]) => String(p) === zipPath)).toHaveLength(1);
+
+			restoreOpenSpy.mockClear();
+			const result = await restoreCueBackupAll(zipPath, { backupsDir });
+			expect(result.written).toBe(1);
+			expect(restoreOpenSpy.mock.calls.filter(([p]) => String(p) === zipPath)).toHaveLength(1);
+		} finally {
+			restoreOpenSpy.mockRestore();
+		}
+	});
+
+	it('rejects oversized backup archive files before reading unbounded bytes into memory', async () => {
+		const oversizedPath = path.join(backupsDir, 'oversized-archive.zip');
+		fs.writeFileSync(oversizedPath, '');
+		fs.truncateSync(oversizedPath, CUE_BACKUP_MAX_ARCHIVE_BYTES + 1);
+
+		const readSyncSpy = vi.spyOn(fs, 'readSync');
+		const readFileSpy = vi.spyOn(fs, 'readFileSync');
+		try {
+			expect(() => inspectCueBackup(oversizedPath, { backupsDir })).toThrow(
+				new RegExp(`archive size exceeds ${CUE_BACKUP_MAX_ARCHIVE_BYTES} bytes`, 'i')
+			);
+			expect(() => readCueBackupFile(oversizedPath, 'ws_1', 'cue.yaml', { backupsDir })).toThrow(
+				new RegExp(`archive size exceeds ${CUE_BACKUP_MAX_ARCHIVE_BYTES} bytes`, 'i')
+			);
+			await expect(restoreCueBackupAll(oversizedPath, { backupsDir })).rejects.toThrow(
+				new RegExp(`archive size exceeds ${CUE_BACKUP_MAX_ARCHIVE_BYTES} bytes`, 'i')
+			);
+			expect(readSyncSpy).not.toHaveBeenCalled();
+			expect(readFileSpy).not.toHaveBeenCalled();
+		} finally {
+			readSyncSpy.mockRestore();
+			readFileSpy.mockRestore();
+		}
 	});
 });

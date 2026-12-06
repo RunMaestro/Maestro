@@ -2955,4 +2955,607 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			expect(promptsSeen[1]).not.toContain('X'.repeat(41));
 		});
 	});
+
+	describe('Round 4 CodeRabbit fixes: guard history, queued chain recheck, and restored drain guards', () => {
+		it('getCueRuntimeGuardHistory excludes paused_policy and blocked_policy rows while retaining real run rows', () => {
+			const dbPath = path.join(tmpDir, 'cue-policy-history.db');
+			initCueDb(undefined, dbPath);
+
+			const now = Date.now();
+			for (const status of ['paused_policy', 'blocked_policy', 'blocked', 'escalated']) {
+				recordCueEvent({
+					id: `non-firing-${status}`,
+					type: 'webhook.received',
+					triggerName: 'sub-policy',
+					sessionId: 'sess-1',
+					subscriptionName: 'sub-policy',
+					status,
+					payload: JSON.stringify({ policyBlocked: true }),
+				});
+			}
+
+			// Parked / refused events must never consume the hourly rate-limit window on restart
+			const beforeRunHistory = getCueRuntimeGuardHistory(now + 1000);
+			expect(beforeRunHistory.firingEvents).toHaveLength(0);
+
+			const guardsBeforeRun = new CueRuntimeGuards();
+			guardsBeforeRun.hydrateFromHistory(
+				{
+					usageSamples: [],
+					firingTimestamps: beforeRunHistory.firingEvents.map((e) => ({
+						subKey: `${e.sourceSessionId ?? e.sessionId}\u0000${e.subscriptionName}`,
+						timestamp: e.timestamp,
+					})),
+				},
+				now + 1000
+			);
+			expect(guardsBeforeRun.checkRateLimit('sess-1\u0000sub-policy', 1, now + 1000).allowed).toBe(
+				true
+			);
+
+			// Once real runs execute for the same subscription, retain them (still excluding dropped-from-queue rows)
+			for (const status of ['running', 'completed', 'failed', 'stopped', 'timeout']) {
+				recordCueEvent({
+					id: `real-run-${status}`,
+					type: 'webhook.received',
+					triggerName: 'sub-policy',
+					sessionId: 'sess-1',
+					subscriptionName: 'sub-policy',
+					status,
+					payload: JSON.stringify({ ok: true }),
+				});
+			}
+			recordCueEvent({
+				id: 'dropped-queue-row',
+				type: 'webhook.received',
+				triggerName: 'sub-policy',
+				sessionId: 'sess-1',
+				subscriptionName: 'sub-policy',
+				status: 'timeout',
+				payload: JSON.stringify({ droppedFromQueue: true, reason: 'stale' }),
+			});
+
+			const afterRunHistory = getCueRuntimeGuardHistory(now + 2000);
+			expect(afterRunHistory.firingEvents).toHaveLength(5);
+
+			const guardsAfterRun = new CueRuntimeGuards();
+			guardsAfterRun.hydrateFromHistory(
+				{
+					usageSamples: [],
+					firingTimestamps: afterRunHistory.firingEvents.map((e) => ({
+						subKey: `${e.sourceSessionId ?? e.sessionId}\u0000${e.subscriptionName}`,
+						timestamp: e.timestamp,
+					})),
+				},
+				now + 2000
+			);
+			expect(guardsAfterRun.checkRateLimit('sess-1\u0000sub-policy', 5, now + 2000).allowed).toBe(
+				false
+			);
+			expect(guardsAfterRun.checkRateLimit('sess-1\u0000sub-policy', 6, now + 2000).allowed).toBe(
+				true
+			);
+		});
+
+		it('drainQueue rechecks max_chain_runs for unreserved descendants whose waiver was revoked or expired while queued', async () => {
+			vi.useFakeTimers();
+			try {
+				const baseTime = 1_750_000_000_000;
+				vi.setSystemTime(baseTime);
+
+				let resolveBlocking!: (res: CueRunResult) => void;
+				const startedPrompts: string[] = [];
+				const parkedHits: Array<{ guardKind: string; prompt: string; chainRootId?: string }> = [];
+				const removedPersistIds: string[] = [];
+				const revokedWaivers = new Set<string>();
+				const guards = new CueRuntimeGuards();
+				// Exhaust chain-root-1 (1/1)
+				expect(guards.tryConsumeChainRun('chain-root-1', 1, baseTime).allowed).toBe(true);
+
+				const rm = createCueRunManager({
+					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
+					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_chain_runs: 1 }),
+					runtimeGuards: guards,
+					isGuardBypassValid: ({ waiverId }) => !waiverId || !revokedWaivers.has(waiverId),
+					parkQueuedGuardHit: (hit) => {
+						parkedHits.push({
+							guardKind: hit.guardKind,
+							prompt: hit.prompt,
+							chainRootId: hit.chainRootId,
+						});
+					},
+					queuePersistence: {
+						persist: () => true,
+						remove: (id) => {
+							removedPersistIds.push(id);
+						},
+						clearSession: () => {},
+						clearAll: () => {},
+						beginRestoreEpoch: () => {},
+						persistedIds: () => new Set(),
+						restoreAll: () => new Map(),
+					},
+					onCueRun: async (req) => {
+						startedPrompts.push(req.prompt);
+						if (req.prompt === 'blocking-root') {
+							return await new Promise<CueRunResult>((resolve) => {
+								resolveBlocking = resolve;
+							});
+						}
+						return {
+							runId: req.runId,
+							sessionId: req.sessionId,
+							sessionName: 'Agent 1',
+							subscriptionName: req.subscriptionName,
+							event: req.event,
+							status: 'completed',
+							stdout: '',
+							stderr: '',
+							exitCode: 0,
+							durationMs: 1,
+							startedAt: new Date().toISOString(),
+							endedAt: new Date().toISOString(),
+						};
+					},
+					onLog: vi.fn(),
+					onRunCompleted: vi.fn(),
+					onRunStopped: vi.fn(),
+				});
+
+				// Occupy the single concurrency slot
+				rm.execute('s1', 'blocking-root', createCueEvent('time.heartbeat', 'sub-root'), 'sub-root');
+				expect(startedPrompts).toEqual(['blocking-root']);
+
+				// Queue descendant #1 with a valid max_chain_runs waiver (unreserved)
+				const revokedEvent = createCueEvent('agent.completed', 'sub-chain', {
+					escalationApproved: true,
+					approvedGuardKind: 'max_chain_runs',
+					waiverId: 'waiver-revoked',
+					approvedWaiverExpiresAt: baseTime + 60_000,
+				});
+				expect(
+					rm.execute(
+						's1',
+						'descendant-revoked',
+						revokedEvent,
+						'sub-chain',
+						undefined,
+						1,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'chain-root-1'
+					)
+				).toBe(true);
+
+				// Queue descendant #2 with a short-lived max_chain_runs waiver (unreserved)
+				const expiringEvent = createCueEvent('agent.completed', 'sub-chain', {
+					escalationApproved: true,
+					approvedGuardKind: 'max_chain_runs',
+					waiverId: 'waiver-expiring',
+					approvedWaiverExpiresAt: baseTime + 5_000,
+				});
+				expect(
+					rm.execute(
+						's1',
+						'descendant-expired',
+						expiringEvent,
+						'sub-chain',
+						undefined,
+						1,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'chain-root-1'
+					)
+				).toBe(true);
+
+				expect(rm.getQueueStatus().get('s1')).toBe(2);
+
+				// Revoke waiver #1 and let waiver #2 expire before the slot frees
+				revokedWaivers.add('waiver-revoked');
+				vi.advanceTimersByTime(6_000);
+
+				resolveBlocking({
+					runId: 'blocking-1',
+					sessionId: 's1',
+					sessionName: 'Agent 1',
+					subscriptionName: 'sub-root',
+					event: createCueEvent('time.heartbeat', 'sub-root'),
+					status: 'completed',
+					stdout: '',
+					stderr: '',
+					exitCode: 0,
+					durationMs: 1,
+					startedAt: new Date().toISOString(),
+					endedAt: new Date().toISOString(),
+				});
+				await vi.advanceTimersByTimeAsync(0);
+
+				// Neither unreserved descendant may start; both must be removed & handed off
+				expect(startedPrompts).toEqual(['blocking-root']);
+				expect(rm.getQueueStatus().size).toBe(0);
+				expect(removedPersistIds).toHaveLength(2);
+				expect(parkedHits).toEqual([
+					{
+						guardKind: 'max_chain_runs',
+						prompt: 'descendant-revoked',
+						chainRootId: 'chain-root-1',
+					},
+					{
+						guardKind: 'max_chain_runs',
+						prompt: 'descendant-expired',
+						chainRootId: 'chain-root-1',
+					},
+				]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('drainQueue starts an unreserved descendant when its max_chain_runs waiver stays valid and preserves already-reserved chain slots', async () => {
+			vi.useFakeTimers();
+			try {
+				const baseTime = 1_750_000_000_000;
+				vi.setSystemTime(baseTime);
+
+				let resolveBlocking!: (res: CueRunResult) => void;
+				const startedPrompts: string[] = [];
+				const parkedHits: unknown[] = [];
+				const guards = new CueRuntimeGuards();
+				// Chain A is already full (2/2); Chain B has 1/2 used (room for 1 reserved descendant)
+				expect(guards.tryConsumeChainRun('chain-a', 2, baseTime).allowed).toBe(true);
+				expect(guards.tryConsumeChainRun('chain-a', 2, baseTime).allowed).toBe(true);
+				expect(guards.tryConsumeChainRun('chain-b', 2, baseTime).allowed).toBe(true);
+
+				const rm = createCueRunManager({
+					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
+					getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5, max_chain_runs: 2 }),
+					runtimeGuards: guards,
+					isGuardBypassValid: () => true,
+					parkQueuedGuardHit: (hit) => parkedHits.push(hit),
+					onCueRun: async (req) => {
+						startedPrompts.push(req.prompt);
+						if (req.prompt === 'blocking-root') {
+							return await new Promise<CueRunResult>((resolve) => {
+								resolveBlocking = resolve;
+							});
+						}
+						return {
+							runId: req.runId,
+							sessionId: req.sessionId,
+							sessionName: 'Agent 1',
+							subscriptionName: req.subscriptionName,
+							event: req.event,
+							status: 'completed',
+							stdout: '',
+							stderr: '',
+							exitCode: 0,
+							durationMs: 1,
+							startedAt: new Date().toISOString(),
+							endedAt: new Date().toISOString(),
+						};
+					},
+					onLog: vi.fn(),
+					onRunCompleted: vi.fn(),
+					onRunStopped: vi.fn(),
+				});
+
+				rm.execute('s1', 'blocking-root', createCueEvent('time.heartbeat', 'sub-root'), 'sub-root');
+
+				// 1) Unreserved descendant on full chain-a with STILL-VALID waiver
+				const validWaiverEvent = createCueEvent('agent.completed', 'sub-chain-a', {
+					escalationApproved: true,
+					approvedGuardKind: 'max_chain_runs',
+					waiverId: 'waiver-valid',
+					approvedWaiverExpiresAt: baseTime + 60_000,
+				});
+				expect(
+					rm.execute(
+						's1',
+						'waived-descendant',
+						validWaiverEvent,
+						'sub-chain-a',
+						undefined,
+						1,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'chain-a'
+					)
+				).toBe(true);
+
+				// 2) Already-reserved descendant on chain-b (consumes slot 2/2 at enqueue)
+				expect(
+					rm.execute(
+						's1',
+						'reserved-descendant',
+						createCueEvent('agent.completed', 'sub-chain-b'),
+						'sub-chain-b',
+						undefined,
+						1,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'chain-b'
+					)
+				).toBe(true);
+				expect(guards.getChainRunCount('chain-b')).toBe(2);
+
+				resolveBlocking({
+					runId: 'blocking-1',
+					sessionId: 's1',
+					sessionName: 'Agent 1',
+					subscriptionName: 'sub-root',
+					event: createCueEvent('time.heartbeat', 'sub-root'),
+					status: 'completed',
+					stdout: '',
+					stderr: '',
+					exitCode: 0,
+					durationMs: 1,
+					startedAt: new Date().toISOString(),
+					endedAt: new Date().toISOString(),
+				});
+				await vi.advanceTimersByTimeAsync(10);
+
+				expect(startedPrompts).toEqual([
+					'blocking-root',
+					'waived-descendant',
+					'reserved-descendant',
+				]);
+				expect(parkedHits).toHaveLength(0);
+				// Existing reservation on chain-b was NOT charged a second time, and waived chain-a stayed at 2
+				expect(guards.getChainRunCount('chain-b')).toBe(2);
+				expect(guards.getChainRunCount('chain-a')).toBe(2);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('execute enforces hourly rate limit on restored drained entries (exemptFromQueueCap), preserves past queue_size: 0, and wakes up when the window opens', async () => {
+			vi.useFakeTimers();
+			try {
+				const baseTime = 1_750_000_000_000;
+				vi.setSystemTime(baseTime);
+
+				const guards = new CueRuntimeGuards();
+				// Fill the 1/hour window with a firing 59m55s ago (5s left until window opens)
+				guards.hydrateFromHistory(
+					{
+						usageSamples: [],
+						firingTimestamps: [
+							{
+								subKey: 's1\u0000sub-rate',
+								timestamp: baseTime - (60 * 60 * 1000 - 5_000),
+							},
+						],
+					},
+					baseTime
+				);
+
+				const persistedRows = new Map<string, unknown>();
+				const startedPrompts: string[] = [];
+				const rm = createCueRunManager({
+					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
+					// Free concurrency slot (max_concurrent: 2), zero queue cap (queue_size: 0)
+					getSessionSettings: () => ({
+						max_concurrent: 2,
+						queue_size: 0,
+						max_runs_per_hour: 1,
+					}),
+					runtimeGuards: guards,
+					queuePersistence: {
+						persist: (_sid, id, entry) => {
+							persistedRows.set(id, entry);
+							return true;
+						},
+						remove: (id) => {
+							persistedRows.delete(id);
+						},
+						clearSession: () => {},
+						clearAll: () => {},
+						beginRestoreEpoch: () => {},
+						persistedIds: () => new Set(persistedRows.keys()),
+						restoreAll: () => new Map(),
+					},
+					onCueRun: async (req) => {
+						startedPrompts.push(req.prompt);
+						return {
+							runId: req.runId,
+							sessionId: req.sessionId,
+							sessionName: 'Agent 1',
+							subscriptionName: req.subscriptionName,
+							event: req.event,
+							status: 'completed',
+							stdout: '',
+							stderr: '',
+							exitCode: 0,
+							durationMs: 1,
+							startedAt: new Date().toISOString(),
+							endedAt: new Date().toISOString(),
+						};
+					},
+					onLog: vi.fn(),
+					onRunCompleted: vi.fn(),
+					onRunStopped: vi.fn(),
+				});
+
+				// Restore drained entry with exemptFromQueueCap: true while concurrency slot is free
+				const accepted = rm.execute(
+					's1',
+					'drained-rate-limited',
+					createCueEvent('webhook.received', 'sub-rate'),
+					'sub-rate',
+					undefined,
+					0,
+					undefined,
+					undefined,
+					undefined,
+					baseTime,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					true
+				);
+
+				expect(accepted).toBe(true);
+				// Must NOT start immediately while rate limit is full
+				expect(startedPrompts).toEqual([]);
+				// Must be preserved in uncapped queue & persisted despite queue_size: 0
+				expect(rm.getQueueStatus().get('s1')).toBe(1);
+				expect(persistedRows.size).toBe(1);
+
+				// Advance past the 5s remaining in the hourly window -> wakeup timer starts it
+				await vi.advanceTimersByTimeAsync(5_100);
+				expect(startedPrompts).toEqual(['drained-rate-limited']);
+				expect(rm.getQueueStatus().size).toBe(0);
+				expect(persistedRows.size).toBe(0);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('execute enforces untimed runtime guards on restored drained entries (exemptFromQueueCap) and hands off to escalation gate', async () => {
+			const dataDir = path.join(tmpDir, 'drained-esc-data');
+			fs.mkdirSync(dataDir, { recursive: true });
+			process.env.MAESTRO_USER_DATA = dataDir;
+			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+			const runtime = await createCuePolicyServiceForDataDir({
+				dataDir,
+				policyKeyFilePath: path.join(dataDir, 'policy.key'),
+				useWorker: false,
+			});
+			try {
+				const gate = new CueEscalationGate({
+					policyService: runtime.service,
+					headless: false,
+				});
+
+				const guards = new CueRuntimeGuards();
+				// Exhaust chain-root-drained (1/1)
+				expect(guards.tryConsumeChainRun('chain-root-drained', 1).allowed).toBe(true);
+
+				const startedPrompts: string[] = [];
+				const parkPromises: Array<Promise<unknown>> = [];
+				const rm = createCueRunManager({
+					getSessions: () => [{ id: 's1', name: 'Agent 1', projectRoot: '/proj-1' }],
+					getSessionSettings: () => ({
+						max_concurrent: 2,
+						queue_size: 0,
+						max_chain_runs: 1,
+					}),
+					runtimeGuards: guards,
+					parkQueuedGuardHit: (hit) => {
+						parkPromises.push(
+							gate.parkOrBlock({
+								policyId: 'cue.guard.chain-depth',
+								tier: 1,
+								chokePoint: 'execute',
+								sessionId: hit.sessionId,
+								sessionName: 'Agent 1',
+								subscriptionName: hit.subscriptionName,
+								projectRoot: '/proj-1',
+								event: hit.event,
+								dispatchContext: {
+									prompt: hit.prompt,
+									chainDepth: hit.chainDepth,
+									chainRootId: hit.chainRootId,
+									guardKind: hit.guardKind,
+								},
+								violation: {
+									policyId: 'cue.guard.chain-depth',
+									tier: 1,
+									outcome: 'escalate',
+									code: 'CUE_POLICY_BLOCKED',
+									message: hit.reason,
+									overridable: true,
+									allowedScopes: ['once'],
+									maxDurationMs: null,
+									requireConfirmPhrase: false,
+									requireReason: false,
+									enterpriseLocked: false,
+									blastRadius: {
+										summary: hit.reason,
+										affectedAgents: ['Agent 1'],
+										affectedSubscriptions: [hit.subscriptionName],
+									},
+									remediation: { summary: 'Approve escalation' },
+								},
+								guardKind: hit.guardKind,
+							})
+						);
+					},
+					onCueRun: async (req) => {
+						startedPrompts.push(req.prompt);
+						return {
+							runId: req.runId,
+							sessionId: req.sessionId,
+							sessionName: 'Agent 1',
+							subscriptionName: req.subscriptionName,
+							event: req.event,
+							status: 'completed',
+							stdout: '',
+							stderr: '',
+							exitCode: 0,
+							durationMs: 1,
+							startedAt: new Date().toISOString(),
+							endedAt: new Date().toISOString(),
+						};
+					},
+					onLog: vi.fn(),
+					onRunCompleted: vi.fn(),
+					onRunStopped: vi.fn(),
+				});
+
+				const accepted = rm.execute(
+					's1',
+					'drained-chain-descendant',
+					createCueEvent('agent.completed', 'sub-chain'),
+					'sub-chain',
+					undefined,
+					1,
+					undefined,
+					undefined,
+					undefined,
+					Date.now(),
+					undefined,
+					'chain-root-drained',
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					true
+				);
+
+				expect(accepted).toBe(false);
+				expect(startedPrompts).toEqual([]);
+				expect(parkPromises).toHaveLength(1);
+				await Promise.all(parkPromises);
+
+				const pending = await gate.listPending();
+				expect(pending).toHaveLength(1);
+				expect(pending[0]).toMatchObject({
+					policyId: 'cue.guard.chain-depth',
+					sessionId: 's1',
+					subscriptionName: 'sub-chain',
+					status: 'pending',
+				});
+				// Parked `paused_policy` row must not count as a firing in guard history
+				expect(getCueRuntimeGuardHistory(Date.now() + 1000).firingEvents).toHaveLength(0);
+			} finally {
+				await runtime.dispose();
+			}
+		});
+	});
 });
