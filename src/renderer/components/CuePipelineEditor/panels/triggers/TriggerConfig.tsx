@@ -7,6 +7,7 @@ import { pluginJson } from '../../../../../shared/plugins/plugin-json';
  */
 
 import { useState, useEffect, useCallback, useRef } from 'react';
+import { ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import type { Theme } from '../../../../types';
 import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
@@ -254,9 +255,26 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						/>
 					</label>
 					{localConfig.webhook_secret && !localConfig.webhook_secret_env && (
-						<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-							This trigger uses a literal secret written directly in cue.yaml. Set an environment
-							variable above to move it out of the committed file.
+						<div
+							role="status"
+							style={{
+								display: 'flex',
+								alignItems: 'flex-start',
+								gap: 6,
+								padding: '6px 8px',
+								borderRadius: 6,
+								fontSize: 11,
+								backgroundColor: `${theme.colors.warning}15`,
+								border: `1px solid ${theme.colors.warning}60`,
+								color: theme.colors.warning,
+							}}
+							data-testid="webhook-literal-secret-advisory"
+						>
+							<ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+							<span>
+								Literal secret stored in cue.yaml. Move it to an environment variable above so the
+								secret is never committed to git.
+							</span>
 						</div>
 					)}
 					<div style={{ color: theme.colors.textDim, fontSize: 12 }}>
@@ -285,7 +303,10 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	);
 
 	switch (data.eventType) {
-		case 'time.heartbeat':
+		case 'time.heartbeat': {
+			const intervalVal = localConfig.interval_minutes;
+			const isFastHeartbeat = typeof intervalVal === 'number' && intervalVal > 0 && intervalVal < 5;
+			const runsPerDay = isFastHeartbeat ? Math.round(1440 / intervalVal) : 0;
 			return (
 				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
 					{nameField}
@@ -300,8 +321,49 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 							style={themedInputStyle}
 						/>
 					</label>
+					{isFastHeartbeat && (
+						<div
+							role="status"
+							data-testid="heartbeat-guardrail-advisory"
+							style={{
+								display: 'flex',
+								alignItems: 'center',
+								justifyContent: 'space-between',
+								gap: 8,
+								padding: '6px 8px',
+								borderRadius: 6,
+								fontSize: 11,
+								backgroundColor: `${theme.colors.warning}15`,
+								border: `1px dashed ${theme.colors.warning}60`,
+								color: theme.colors.warning,
+							}}
+						>
+							<span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+								<SlidersHorizontal size={12} />
+								Heartbeat of {intervalVal}m runs ~{runsPerDay} times/day (Tier 1 guardrail).
+							</span>
+							<button
+								type="button"
+								onClick={() => updateNumericConfig('interval_minutes', '5')}
+								style={{
+									padding: '2px 8px',
+									borderRadius: 4,
+									fontSize: 10,
+									fontWeight: 600,
+									backgroundColor: theme.colors.bgMain,
+									border: `1px solid ${theme.colors.warning}60`,
+									color: theme.colors.warning,
+									cursor: 'pointer',
+									flexShrink: 0,
+								}}
+							>
+								Keep 5m
+							</button>
+						</div>
+					)}
 				</div>
 			);
+		}
 		case 'time.scheduled':
 			return (
 				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -362,7 +424,15 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					</label>
 				</div>
 			);
-		case 'file.changed':
+		case 'file.changed': {
+			const trimmedWatch = (localConfig.watch ?? '').trim();
+			const isBroadGlob =
+				trimmedWatch === '*' ||
+				trimmedWatch === '**' ||
+				trimmedWatch === '**/*' ||
+				trimmedWatch === './*' ||
+				trimmedWatch === './**' ||
+				trimmedWatch === './**/*';
 			return (
 				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
 					{nameField}
@@ -376,6 +446,30 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 							style={themedInputStyle}
 						/>
 					</label>
+					{isBroadGlob && (
+						<div
+							role="status"
+							data-testid="file-watcher-broad-glob-advisory"
+							style={{
+								display: 'flex',
+								alignItems: 'flex-start',
+								gap: 6,
+								padding: '6px 8px',
+								borderRadius: 6,
+								fontSize: 11,
+								backgroundColor: `${theme.colors.warning}15`,
+								border: `1px solid ${theme.colors.warning}60`,
+								color: theme.colors.warning,
+							}}
+						>
+							<ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+							<span>
+								Broad glob &ldquo;{trimmedWatch}&rdquo; can trigger event storms or self-edit
+								feedback loops (Tier 2). Narrow to a specific folder or extension such as{' '}
+								<code>src/**/*.ts</code>.
+							</span>
+						</div>
+					)}
 					<label htmlFor="cue-change-type-select" style={themedLabelStyle}>
 						Change type
 						<CueSelect
@@ -393,6 +487,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					</label>
 				</div>
 			);
+		}
 		case 'agent.completed':
 			return (
 				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
@@ -669,9 +764,26 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 						/>
 					</label>
 					{localConfig.webhook_secret && !localConfig.webhook_secret_env && (
-						<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
-							This trigger uses a literal secret written directly in cue.yaml. Set an environment
-							variable above to move it out of the committed file.
+						<div
+							role="status"
+							style={{
+								display: 'flex',
+								alignItems: 'flex-start',
+								gap: 6,
+								padding: '6px 8px',
+								borderRadius: 6,
+								fontSize: 11,
+								backgroundColor: `${theme.colors.warning}15`,
+								border: `1px solid ${theme.colors.warning}60`,
+								color: theme.colors.warning,
+							}}
+							data-testid="webhook-literal-secret-advisory"
+						>
+							<ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+							<span>
+								Literal secret stored in cue.yaml. Move it to an environment variable above so the
+								secret is never committed to git.
+							</span>
 						</div>
 					)}
 					<label style={themedLabelStyle}>
@@ -763,7 +875,7 @@ function MaxNotificationsControl({
 				<span
 					style={{
 						fontVariantNumeric: 'tabular-nums',
-						color: isInfinite ? theme.colors.accent : theme.colors.textMain,
+						color: isInfinite ? theme.colors.warning : theme.colors.textMain,
 						fontSize: 14,
 					}}
 				>
@@ -812,6 +924,51 @@ function MaxNotificationsControl({
 				/>
 				<span>Infinite</span>
 			</label>
+			{isInfinite && (
+				<div
+					role="alert"
+					data-testid="infinite-retrigger-warning"
+					style={{
+						marginTop: 6,
+						padding: '6px 8px',
+						borderRadius: 6,
+						fontSize: 11,
+						display: 'flex',
+						alignItems: 'center',
+						justifyContent: 'space-between',
+						gap: 8,
+						backgroundColor: `${theme.colors.warning}15`,
+						border: `1px solid ${theme.colors.warning}60`,
+						color: theme.colors.warning,
+					}}
+				>
+					<span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+						<ShieldAlert size={13} style={{ flexShrink: 0 }} />
+						<span>
+							<strong>HIGH RISK:</strong> Infinite re-triggers per {entityLabel} can cause runaway
+							loops and unbounded token spend (requires Tier 2 consent).
+						</span>
+					</span>
+					<button
+						type="button"
+						onClick={() => onChange(DEFAULT_MAX_NOTIFICATIONS)}
+						style={{
+							padding: '2px 8px',
+							borderRadius: 4,
+							fontSize: 10,
+							fontWeight: 600,
+							backgroundColor: theme.colors.bgMain,
+							border: `1px solid ${theme.colors.warning}60`,
+							color: theme.colors.warning,
+							cursor: 'pointer',
+							flexShrink: 0,
+						}}
+						data-testid="infinite-retrigger-safe-cap-btn"
+					>
+						Set Safe Cap ({DEFAULT_MAX_NOTIFICATIONS})
+					</button>
+				</div>
+			)}
 		</div>
 	);
 }

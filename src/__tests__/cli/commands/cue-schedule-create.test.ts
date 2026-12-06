@@ -70,6 +70,8 @@ const TZ_SUFFIX_REGEX = /[+-]\d{2}:?\d{2}$|Z$/;
 
 describe('cue schedule (create)', () => {
 	let projectRoot = '';
+	let userDataDir = '';
+	let prevUserData: string | undefined;
 	let consoleSpy: MockInstance;
 	let consoleErrorSpy: MockInstance;
 	let processExitSpy: MockInstance;
@@ -77,6 +79,9 @@ describe('cue schedule (create)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-create-'));
+		userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-userdata-'));
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
 		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
@@ -84,8 +89,16 @@ describe('cue schedule (create)', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		if (projectRoot && fs.existsSync(projectRoot)) {
 			fs.rmSync(projectRoot, { recursive: true, force: true });
+		}
+		if (userDataDir && fs.existsSync(userDataDir)) {
+			fs.rmSync(userDataDir, { recursive: true, force: true });
 		}
 	});
 

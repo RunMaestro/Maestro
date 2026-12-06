@@ -2,7 +2,9 @@ import { memo } from 'react';
 import { Handle, Position, type NodeProps } from 'reactflow';
 import { Terminal, GripVertical, Settings, Send } from 'lucide-react';
 import type { Theme } from '../../../types';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import { COMMAND_NODE_COLOR, type CueCommandMode } from '../../../../shared/cue-pipeline-types';
+import { NodePolicyBadge } from './NodePolicyBadge';
 
 export interface CommandNodeDataProps {
 	compositeId: string;
@@ -15,6 +17,7 @@ export interface CommandNodeDataProps {
 	pipelineCount: number;
 	pipelineColors: string[];
 	onConfigure?: (compositeId: string) => void;
+	policyViolations?: CuePolicyViolation[];
 	theme?: Theme;
 }
 
@@ -50,6 +53,12 @@ export const CommandNode = memo(function CommandNode({
 				position: 'relative',
 			}}
 		>
+			<NodePolicyBadge
+				violations={data.policyViolations}
+				theme={theme}
+				onClick={data.onConfigure ? () => data.onConfigure?.(data.compositeId) : undefined}
+			/>
+
 			{/* Drag handle */}
 			<div
 				className="drag-handle"

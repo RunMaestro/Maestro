@@ -10,6 +10,7 @@ import {
 	subscriptionsToPipelines,
 	graphSessionsToPipelines,
 } from '../../../../../renderer/components/CuePipelineEditor/utils/yamlToPipeline';
+import { pipelineToYamlSubscriptions } from '../../../../../renderer/components/CuePipelineEditor/utils/pipelineToYaml';
 import type { CueSubscription, CueGraphSession } from '../../../../../main/cue/cue-types';
 import type { SessionInfo } from '../../../../../shared/types';
 import type {
@@ -1959,5 +1960,46 @@ describe('subscriptionsToPipelines - chain subs resolve upstream via source_sub'
 		expect(edgeExists(cmdB, a2)).toBe(true);
 		expect(edgeExists(a1, main)).toBe(true);
 		expect(edgeExists(a2, main)).toBe(true);
+	});
+
+	it('keeps separate agent nodes for legacy subscriptions targeting the same session with different permission modes', () => {
+		const subs: CueSubscription[] = [
+			{
+				name: 'mixed-perms-readonly',
+				event: 'github.issue',
+				enabled: true,
+				prompt: 'Triage issue read-only',
+				repo: 'acme/app',
+				agent_id: 'session-0',
+				pipeline_name: 'mixed-perms',
+				permission_mode: 'readonly',
+			},
+			{
+				name: 'mixed-perms-full',
+				event: 'time.heartbeat',
+				enabled: true,
+				prompt: 'Run trusted maintenance',
+				interval_minutes: 60,
+				agent_id: 'session-0',
+				pipeline_name: 'mixed-perms',
+				permission_mode: 'full',
+			},
+		];
+		const sessions = makeSessions('Worker');
+
+		const pipelines = subscriptionsToPipelines(subs, sessions);
+		expect(pipelines).toHaveLength(1);
+
+		const agents = pipelines[0].nodes.filter((n) => n.type === 'agent');
+		expect(agents).toHaveLength(2);
+		const modes = agents.map((a) => (a.data as AgentNodeData).permissionMode).sort();
+		expect(modes).toEqual(['full', 'readonly']);
+
+		// Round-tripping back to YAML must NOT elevate the readonly subscription to full
+		const roundTripped = pipelineToYamlSubscriptions(pipelines[0]);
+		const issueSub = roundTripped.find((s) => s.event === 'github.issue');
+		const heartbeatSub = roundTripped.find((s) => s.event === 'time.heartbeat');
+		expect(issueSub?.permission_mode).toBe('readonly');
+		expect(heartbeatSub?.permission_mode).toBe('full');
 	});
 });

@@ -20,12 +20,14 @@ import { mockTheme } from '../../helpers/mockTheme';
 // Mock LayerStackContext
 const mockRegisterLayer = vi.fn(() => 'layer-cue-modal');
 const mockUnregisterLayer = vi.fn();
+const mockGetTopLayer = vi.fn<() => { priority: number } | undefined>(() => ({ priority: 460 }));
 
 vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 	useLayerStack: () => ({
 		registerLayer: mockRegisterLayer,
 		unregisterLayer: mockUnregisterLayer,
 		updateLayerHandler: vi.fn(),
+		getTopLayer: mockGetTopLayer,
 	}),
 }));
 
@@ -33,8 +35,11 @@ vi.mock('../../../renderer/contexts/LayerStackContext', () => ({
 vi.mock('../../../renderer/constants/modalPriorities', () => ({
 	MODAL_PRIORITIES: {
 		CUE_MODAL: 460,
-		CUE_YAML_EDITOR: 463,
-		CUE_HELP: 465,
+		CUE_YAML_EDITOR: 464,
+		CUE_HELP: 466,
+		CUE_ESCALATION_DRAWER: 471,
+		CUE_POLICY_RISK_REVIEW: 1006,
+		CUE_POLICY_CRITICAL_CONFIRM: 1007,
 	},
 }));
 
@@ -88,7 +93,7 @@ vi.mock('../../../renderer/stores/sessionStore', () => ({
 // `mockCueModalData` is the modal's `data` payload (i.e. `initialTab`). Hoisted
 // so the vi.mock factory can close over it, and mutable so a test can deep-link.
 const mockCueModalData = vi.hoisted(() => ({
-	value: undefined as { initialTab?: string } | undefined,
+	value: undefined as { initialTab?: string; escalationId?: string } | undefined,
 }));
 const mockOpenCueYamlEditor = vi.fn();
 const mockShowConfirmation = vi.fn();
@@ -794,7 +799,7 @@ describe('CueModal', () => {
 				useCueDirtyStore.getState().setPipelineSaving(true);
 			});
 
-			const closeButton = screen.getByLabelText('Close');
+			const closeButton = screen.getByLabelText('Close (Esc)');
 			fireEvent.click(closeButton);
 
 			expect(mockShowConfirmation).not.toHaveBeenCalled();
@@ -960,6 +965,52 @@ describe('CueModal', () => {
 			expect(mockShowConfirmation).not.toHaveBeenCalled();
 			expect(mockOnClose).not.toHaveBeenCalled();
 			expect(screen.queryByText('Maestro Cue Guide')).not.toBeInTheDocument();
+		});
+	});
+
+	describe('safety deep-links and tab cycling gates', () => {
+		it('deep-links to Safety tab and opens CueEscalationDrawer when cueModalData updates while already mounted', () => {
+			mockGetTopLayer.mockReturnValue({ priority: 460 });
+			mockCueModalData.value = { initialTab: 'dashboard' };
+
+			const { rerender } = render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			expect(screen.queryByTestId('cue-safety-tab')).not.toBeInTheDocument();
+			expect(screen.queryByTestId('cue-escalation-drawer')).not.toBeInTheDocument();
+
+			// Simulate toast click or CLI deep-link updating cueModalData while mounted
+			mockCueModalData.value = { initialTab: 'safety', escalationId: 'esc-live-99' };
+			rerender(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
+			expect(screen.getByTestId('cue-escalation-drawer')).toBeInTheDocument();
+		});
+
+		it('gates Cmd/Ctrl+Shift+[/] tab cycling while CueEscalationDrawer or higher-priority policy modals are open', () => {
+			mockGetTopLayer.mockReturnValue({ priority: 460 });
+			mockCueModalData.value = { initialTab: 'safety' };
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
+
+			// Open escalation drawer: Cmd+Shift+] must NOT switch away from Safety
+			fireEvent.click(screen.getByTestId('open-escalation-drawer-btn'));
+			expect(screen.getByTestId('cue-escalation-drawer')).toBeInTheDocument();
+
+			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
+
+			// Close escalation drawer, then simulate Tier 2 risk review modal on top of layer stack
+			fireEvent.click(screen.getByTestId('escalation-drawer-close'));
+			expect(screen.queryByTestId('cue-escalation-drawer')).not.toBeInTheDocument();
+
+			mockGetTopLayer.mockReturnValue({ priority: 1006 });
+			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
+			expect(screen.getByTestId('cue-safety-tab')).toBeInTheDocument();
+
+			// Restore CueModal as top layer: Cmd+Shift+] now cycles forward to Dashboard
+			mockGetTopLayer.mockReturnValue({ priority: 460 });
+			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
+			expect(screen.queryByTestId('cue-safety-tab')).not.toBeInTheDocument();
 		});
 	});
 });

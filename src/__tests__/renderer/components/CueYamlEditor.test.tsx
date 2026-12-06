@@ -13,6 +13,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { CueYamlEditor } from '../../../renderer/components/CueYamlEditor';
+import { applyYamlSafeFix } from '../../../renderer/components/CueYamlEditor/YamlPolicyPanel';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../renderer/types';
 
 import { mockTheme } from '../../helpers/mockTheme';
@@ -53,7 +55,7 @@ vi.mock('../../../renderer/components/ui/Modal', () => ({
 		onConfirm: () => void;
 		confirmLabel: string;
 		cancelLabel?: string;
-		confirmDisabled: boolean;
+		confirmDisabled?: boolean;
 		theme: Theme;
 	}) => (
 		<>
@@ -63,6 +65,8 @@ vi.mock('../../../renderer/components/ui/Modal', () => ({
 			</button>
 		</>
 	),
+	MODAL_BUTTON_BASE_CLASS: 'px-3 py-1.5 rounded text-xs',
+	MODAL_BUTTON_SECONDARY_CLASS: 'border',
 }));
 
 // Mock modal priorities
@@ -70,6 +74,9 @@ vi.mock('../../../renderer/constants/modalPriorities', () => ({
 	MODAL_PRIORITIES: {
 		CUE_YAML_EDITOR: 463,
 		CUE_PATTERN_PREVIEW: 464,
+		CONFIRM: 1000,
+		CUE_POLICY_RISK_REVIEW: 1006,
+		CUE_POLICY_CRITICAL_CONFIRM: 1007,
 	},
 }));
 
@@ -725,8 +732,8 @@ describe('CueYamlEditor', () => {
 			expect(defaultProps.onClose).toHaveBeenCalledOnce();
 		});
 
-		it('should prompt for confirmation when Exit is clicked with dirty content', async () => {
-			const mockConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+		it('should prompt for confirmation via ConfirmModal when Exit is clicked with dirty content (no window.confirm)', async () => {
+			const mockWindowConfirm = vi.spyOn(window, 'confirm');
 			mockReadYaml.mockResolvedValue('original');
 
 			render(<CueYamlEditor {...defaultProps} />);
@@ -741,14 +748,15 @@ describe('CueYamlEditor', () => {
 
 			fireEvent.click(screen.getByText('Exit'));
 
-			expect(mockConfirm).toHaveBeenCalledWith('You have unsaved changes. Discard them?');
+			expect(mockWindowConfirm).not.toHaveBeenCalled();
+			expect(screen.getByText('You have unsaved changes. Discard them?')).toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 			expect(defaultProps.onClose).not.toHaveBeenCalled();
 
-			mockConfirm.mockRestore();
+			mockWindowConfirm.mockRestore();
 		});
 
-		it('should close when user confirms discard on Exit', async () => {
-			const mockConfirm = vi.spyOn(window, 'confirm').mockReturnValue(true);
+		it('should close when user confirms discard in ConfirmModal on Exit', async () => {
 			mockReadYaml.mockResolvedValue('original');
 
 			render(<CueYamlEditor {...defaultProps} />);
@@ -762,10 +770,10 @@ describe('CueYamlEditor', () => {
 			});
 
 			fireEvent.click(screen.getByText('Exit'));
+			expect(screen.getByText('You have unsaved changes. Discard them?')).toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'Discard' }));
 
 			expect(defaultProps.onClose).toHaveBeenCalledOnce();
-
-			mockConfirm.mockRestore();
 		});
 	});
 
@@ -820,9 +828,9 @@ describe('CueYamlEditor', () => {
 			expect(mockOpenCueModalWithTab).toHaveBeenCalledWith('pipeline');
 		});
 
-		it('should prompt for confirmation when navigating with unsaved changes', async () => {
+		it('should prompt for confirmation via ConfirmModal when navigating with unsaved changes', async () => {
 			mockCueModalOpen = false;
-			const mockConfirm = vi.spyOn(window, 'confirm').mockReturnValue(false);
+			const mockWindowConfirm = vi.spyOn(window, 'confirm');
 			mockReadYaml.mockResolvedValue('original');
 
 			render(<CueYamlEditor {...defaultProps} />);
@@ -837,11 +845,283 @@ describe('CueYamlEditor', () => {
 
 			fireEvent.click(screen.getByText('Dashboard'));
 
-			expect(mockConfirm).toHaveBeenCalledWith('You have unsaved changes. Discard them?');
+			expect(mockWindowConfirm).not.toHaveBeenCalled();
+			expect(screen.getByText('You have unsaved changes. Discard them?')).toBeInTheDocument();
+			fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 			expect(defaultProps.onClose).not.toHaveBeenCalled();
 			expect(mockOpenCueModalWithTab).not.toHaveBeenCalled();
 
-			mockConfirm.mockRestore();
+			mockWindowConfirm.mockRestore();
+		});
+	});
+
+	describe('policy diagnostics & 1-click safe fixes', () => {
+		it('displays YamlPolicyPanel for Tier 0 floors, disables Save, and applies 1-click safeFix', async () => {
+			const mockEvaluateConfig = vi
+				.fn()
+				.mockResolvedValueOnce({
+					ok: false,
+					outcome: 'block',
+					chokePoint: 'config-save',
+					preset: 'balanced',
+					managedPolicyRevision: null,
+					appliedWaivers: [],
+					evaluatedAt: Date.now(),
+					violations: [
+						{
+							policyId: 'cue.floor.shell-arg-safety',
+							tier: 0,
+							outcome: 'block',
+							code: 'CUE_SAFETY_FLOOR_VIOLATION',
+							message: 'Raw {{CUE_FILE_PATH}} inside shell command.',
+							overridable: false,
+							allowedScopes: [],
+							maxDurationMs: null,
+							requireConfirmPhrase: false,
+							requireReason: false,
+							enterpriseLocked: false,
+							line: 3,
+							safeFix: {
+								label: 'Use "$CUE_FILE_PATH"',
+								patch: { shell_arg_mode: 'env-only' },
+							},
+							blastRadius: {
+								summary: 'Shell injection',
+								affectedAgents: ['Agent'],
+								affectedSubscriptions: ['lint'],
+							},
+							remediation: {
+								summary: 'Use "$CUE_FILE_PATH" instead.',
+							},
+						},
+					],
+				})
+				.mockResolvedValue({
+					ok: true,
+					outcome: 'allow',
+					chokePoint: 'config-save',
+					preset: 'balanced',
+					managedPolicyRevision: null,
+					appliedWaivers: [],
+					evaluatedAt: Date.now(),
+					violations: [],
+				});
+
+			(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+				evaluateConfig: mockEvaluateConfig,
+			};
+
+			mockReadYaml.mockResolvedValue(
+				'subscriptions:\n  - name: lint\n    command: "eslint {{CUE_FILE_PATH}}"'
+			);
+
+			render(<CueYamlEditor {...defaultProps} />);
+
+			expect(await screen.findByTestId('yaml-policy-panel')).toBeInTheDocument();
+			expect(screen.getByText(/1 Hard Floor \(blocks save\)/i)).toBeInTheDocument();
+			expect(screen.getByRole('button', { name: 'Fix 1 hard floor to save' })).toBeDisabled();
+
+			// Apply 1-click safe fix rewrites {{CUE_FILE_PATH}} -> "$CUE_FILE_PATH"
+			fireEvent.click(screen.getByTestId('yaml-policy-fix-cue.floor.shell-arg-safety'));
+			await waitFor(() => {
+				expect((screen.getByTestId('yaml-editor') as HTMLTextAreaElement).value).toContain(
+					'"$CUE_FILE_PATH"'
+				);
+			});
+			await waitFor(() => {
+				expect(screen.queryByTestId('yaml-policy-panel')).not.toBeInTheDocument();
+			});
+		});
+
+		it('evaluates the exact current draft on Save during the 500ms debounce and ignores stale async completions', async () => {
+			let resolveFirstEval: ((res: unknown) => void) | null = null;
+			const mockEvaluateConfig = vi.fn().mockImplementation((input: { yamlText?: string }) => {
+				const text = input.yamlText ?? '';
+				if (text.includes('stale-draft')) {
+					return new Promise((resolve) => {
+						resolveFirstEval = resolve;
+					});
+				}
+				if (text.includes('permission_mode: full')) {
+					return Promise.resolve({
+						ok: false,
+						outcome: 'escalate',
+						chokePoint: 'config-save',
+						preset: 'balanced',
+						managedPolicyRevision: null,
+						appliedWaivers: [],
+						evaluatedAt: Date.now(),
+						violations: [
+							{
+								policyId: 'cue.risk.shell-untrusted-payload',
+								tier: 2,
+								outcome: 'escalate',
+								code: 'CUE_POLICY_BLOCKED',
+								message: 'High-risk draft requires consent.',
+								overridable: true,
+								allowedScopes: ['once'],
+								maxDurationMs: null,
+								requireConfirmPhrase: false,
+								requireReason: false,
+								enterpriseLocked: false,
+								blastRadius: {
+									summary: 'High-risk change',
+									affectedAgents: ['Agent'],
+									affectedSubscriptions: ['risky'],
+								},
+								remediation: { summary: 'Review before saving.' },
+							},
+						],
+					});
+				}
+				return Promise.resolve({
+					ok: true,
+					outcome: 'allow',
+					chokePoint: 'config-save',
+					preset: 'balanced',
+					managedPolicyRevision: null,
+					appliedWaivers: [],
+					evaluatedAt: Date.now(),
+					violations: [],
+				});
+			});
+
+			(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+				evaluateConfig: mockEvaluateConfig,
+			};
+
+			mockReadYaml.mockResolvedValue('subscriptions:\n  - name: clean\n    event: time.heartbeat');
+			render(<CueYamlEditor {...defaultProps} />);
+			await waitFor(() => {
+				expect(screen.getByTestId('yaml-editor')).toBeInTheDocument();
+			});
+
+			// Trigger an edit whose evaluation is still pending, then immediately edit to a risky draft and click Save within the 500ms debounce
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: { value: 'subscriptions:\n  - name: stale-draft\n    event: time.heartbeat' },
+			});
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: {
+					value:
+						'subscriptions:\n  - name: risky\n    event: github.issue\n    permission_mode: full',
+				},
+			});
+
+			// Click Save immediately (before the 500ms debounce has fired)
+			fireEvent.click(screen.getByText('Save'));
+
+			// Must evaluate the new draft and open the consent modal rather than writing unreviewed YAML
+			expect(await screen.findByTestId('cue-policy-risk-modal')).toBeInTheDocument();
+			expect(mockWriteYaml).not.toHaveBeenCalled();
+
+			// Late completion for the superseded stale-draft must not overwrite current violations
+			if (resolveFirstEval) {
+				act(() => {
+					resolveFirstEval!({
+						ok: true,
+						outcome: 'allow',
+						chokePoint: 'config-save',
+						preset: 'balanced',
+						managedPolicyRevision: null,
+						appliedWaivers: [],
+						evaluatedAt: Date.now(),
+						violations: [],
+					});
+				});
+			}
+			expect(screen.getByTestId('yaml-policy-panel')).toBeInTheDocument();
+		});
+
+		it('passes the owning sessionId to evaluateConfig so session-bound waivers clear inline and on reopen', async () => {
+			const mockEvaluateConfig = vi.fn().mockResolvedValue({
+				ok: true,
+				outcome: 'allow',
+				chokePoint: 'config-save',
+				preset: 'balanced',
+				managedPolicyRevision: null,
+				appliedWaivers: [],
+				evaluatedAt: Date.now(),
+				violations: [],
+			});
+
+			(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+				evaluateConfig: mockEvaluateConfig,
+			};
+
+			mockReadYaml.mockResolvedValue('subscriptions:\n  - name: clean\n    event: time.heartbeat');
+			render(<CueYamlEditor {...defaultProps} />);
+
+			await waitFor(() => {
+				expect(mockEvaluateConfig).toHaveBeenCalledWith(
+					expect.objectContaining({
+						projectRoot: defaultProps.projectRoot,
+						sessionId: defaultProps.sessionId,
+						chokePoint: 'config-save',
+					})
+				);
+			});
+		});
+
+		it('applyYamlSafeFix updates list-header permission_mode and restricts fallback scans to the flagged subscription block', () => {
+			const headerYaml = [
+				'subscriptions:',
+				'  - name: safe-sub',
+				'    event: time.heartbeat',
+				'    permission_mode: readonly',
+				'  - permission_mode: full',
+				'    name: risky-sub',
+				'    event: github.issue',
+			].join('\n');
+
+			const baseViolation: CuePolicyViolation = {
+				policyId: 'cue.critical.unattended-full-access',
+				tier: 3,
+				outcome: 'escalate',
+				code: 'CUE_POLICY_BLOCKED',
+				message: 'Full access on external trigger.',
+				overridable: true,
+				allowedScopes: ['once'],
+				maxDurationMs: null,
+				requireConfirmPhrase: true,
+				requireReason: true,
+				enterpriseLocked: false,
+				line: 5,
+				safeFix: {
+					label: 'Use standard permission mode',
+					patch: { permission_mode: 'standard' },
+				},
+				blastRadius: {
+					summary: 'Full access on risky-sub',
+					affectedAgents: ['Agent'],
+					affectedSubscriptions: ['risky-sub'],
+				},
+				remediation: { summary: 'Switch to standard.' },
+			};
+
+			// Case 1: line points at `- permission_mode: full` list-item header
+			const fixedHeader = applyYamlSafeFix(headerYaml, baseViolation);
+			expect(fixedHeader).toContain('    permission_mode: readonly');
+			expect(fixedHeader).toContain('  - permission_mode: standard');
+
+			// Case 2: line is omitted -> fallback scans ONLY inside risky-sub's block, preserving safe-sub's readonly
+			const fixedWithoutLine = applyYamlSafeFix(headerYaml, {
+				...baseViolation,
+				line: undefined,
+			});
+			expect(fixedWithoutLine).toContain('    permission_mode: readonly');
+			expect(fixedWithoutLine).toContain('  - permission_mode: standard');
+
+			// Case 3: flagged subscription has no permission_mode line -> must NOT mutate safe-sub
+			const noPermOnFlagged = [
+				'subscriptions:',
+				'  - name: safe-sub',
+				'    permission_mode: readonly',
+				'  - name: risky-sub',
+				'    event: github.issue',
+			].join('\n');
+			expect(applyYamlSafeFix(noPermOnFlagged, { ...baseViolation, line: undefined })).toBe(
+				noPermOnFlagged
+			);
 		});
 	});
 

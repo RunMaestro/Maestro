@@ -25,17 +25,36 @@
  */
 
 import type { MainLogLevel } from '../../../shared/logger-types';
+import type { CueSusFactorFailMode } from '../../../shared/cue/policy-contracts';
 import {
+	alignEventPayloadForSusFactor,
+	currentSusFactorScanRequirement,
+	extractGitHubScorableText,
+	extractWebhookScorableText,
 	noteSusFactorUnconfigured,
+	resolveSusFactorMaxChars,
 	wouldScoreText,
 	type GuardGitHubEventParams,
+	type SusFactorEscalationNotice,
+	type SusFactorScanRequirement,
 } from '../cue-susfactor';
+import {
+	getActiveCueEscalationGate,
+	getDesktopCuePolicyService,
+} from '../policy/cue-policy-runtime';
+import { buildRuntimeEscalationViolation } from '../policy/cue-escalation-gate';
 import { DEFAULT_CUE_SETTINGS, type CueEvent } from '../cue-types';
 import { captureException } from '../../utils/sentry';
 import { passesFilter } from './cue-trigger-filter';
 import type { CueTriggerSourceContext } from './cue-trigger-source';
 
-export type CueEmitOutcome = 'emitted' | 'filtered' | 'blocked' | 'not-running' | 'dispatch-failed';
+export type CueEmitOutcome =
+	| 'emitted'
+	| 'filtered'
+	| 'blocked'
+	| 'escalated'
+	| 'not-running'
+	| 'dispatch-failed';
 
 /** True for an outcome after which the event must not be fired again. */
 export function isFinalEmitOutcome(outcome: CueEmitOutcome): boolean {
@@ -106,8 +125,45 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 
 			const settings = ctx.registry.get(ctx.session.id)?.config.settings;
 			const enabled = settings?.susfactor_enabled !== false;
-			if (!wouldScoreText(enabled, options.scorableText)) {
-				if (enabled && options.scorableText.trim() !== '') {
+			const maxScoredChars = resolveSusFactorMaxChars(settings?.susfactor_max_chars);
+
+			const policyService = getDesktopCuePolicyService();
+			let failMode: CueSusFactorFailMode;
+			let requirement: SusFactorScanRequirement = currentSusFactorScanRequirement();
+			if (policyService) {
+				const resolved = policyService.resolveSusFactorFailMode(settings?.susfactor_fail_mode);
+				failMode = resolved.failMode;
+				if (resolved.required) requirement = 'required';
+			} else {
+				failMode =
+					requirement === 'required' ? 'closed' : (settings?.susfactor_fail_mode ?? 'open');
+			}
+
+			// Close the >20K truncation bypass (F-04): when SusFactor is active,
+			// align the event payload to `maxScoredChars` BEFORE both scoring and
+			// emitting so the agent never receives unscanned tail bytes.
+			let eventToEmit = event;
+			let scorableText = options.scorableText;
+			if (enabled || requirement === 'required') {
+				const aligned = alignEventPayloadForSusFactor(event, maxScoredChars);
+				if (aligned.truncated) {
+					eventToEmit = aligned.event;
+					if (eventToEmit.type === 'webhook.received') {
+						scorableText = extractWebhookScorableText(eventToEmit.payload);
+					} else if (
+						eventToEmit.type === 'github.pull_request' ||
+						eventToEmit.type === 'github.issue' ||
+						eventToEmit.type === 'github.label'
+					) {
+						scorableText = extractGitHubScorableText(eventToEmit.payload);
+					} else if (scorableText.length > maxScoredChars) {
+						scorableText = scorableText.slice(0, maxScoredChars);
+					}
+				}
+			}
+
+			if (!wouldScoreText(enabled, scorableText, { failMode, requirement })) {
+				if (enabled && scorableText.trim() !== '') {
 					// Enabled, third-party text, no token: say so once, then fail open.
 					noteSusFactorUnconfigured({
 						sessionId: ctx.session.id,
@@ -115,23 +171,91 @@ export function createCueGuardedEmitter(ctx: CueTriggerSourceContext): CueGuarde
 						onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
 					});
 				}
-				return Promise.resolve(dispatch(event, options));
+				return Promise.resolve(dispatch(eventToEmit, options));
 			}
 
+			let escalatedNotice: SusFactorEscalationNotice | null = null;
 			const work = options
 				.guard({
-					event,
+					event: eventToEmit,
 					sessionId: ctx.session.id,
 					subscriptionId: `${ctx.session.id}:${ctx.subscription.name}`,
 					subscriptionName: ctx.subscription.name,
 					enabled,
 					threshold:
 						settings?.susfactor_threshold ?? DEFAULT_CUE_SETTINGS.susfactor_threshold ?? 0.95,
+					failMode,
+					requirement,
+					maxScoredChars,
+					onEscalate: (notice) => {
+						escalatedNotice = notice;
+					},
 					onLog: (level, message) => ctx.onLog(level as MainLogLevel, message),
 				})
-				// The guard fails open by contract; a rejection is treated the same.
-				.catch(() => true)
-				.then((allowed) => (allowed ? dispatch(event, options) : finish('blocked', options)))
+				.catch(() => failMode === 'open' && requirement !== 'required')
+				.then(async (allowed): Promise<CueEmitOutcome> => {
+					if (allowed) {
+						return dispatch(eventToEmit, options);
+					}
+					if (escalatedNotice) {
+						const gate = getActiveCueEscalationGate();
+						if (gate) {
+							const notice = escalatedNotice;
+							const violation = buildRuntimeEscalationViolation({
+								policyId: 'cue.risk.susfactor-bypass',
+								message: `SusFactor unavailable (${notice.reason}) for ${notice.itemRef}${notice.detail ? `: ${notice.detail}` : ''}`,
+								subscriptionName: ctx.subscription.name,
+								sessionName: ctx.session.name,
+								triggerSource: eventToEmit.type,
+								contentHash: notice.contentHash,
+								remediationSummary:
+									'Approve this delivery once via the Escalation Drawer or configure ODIN_API_TOKEN.',
+							});
+							try {
+								const result = await gate.parkOrBlock({
+									policyId: 'cue.risk.susfactor-bypass',
+									tier: 2,
+									chokePoint: 'trigger-admit',
+									sessionId: ctx.session.id,
+									sessionName: ctx.session.name,
+									toolType: ctx.session.toolType,
+									subscriptionName: ctx.subscription.name,
+									pipelineName: ctx.subscription.pipeline_name,
+									projectRoot: ctx.session.projectRoot,
+									event: eventToEmit,
+									dispatchContext: {
+										prompt: ctx.subscription.prompt ?? '',
+										outputPrompt: ctx.subscription.output_prompt,
+										cliOutput: ctx.subscription.cli_output,
+										action: ctx.subscription.action,
+										command: ctx.subscription.command,
+										notify: ctx.subscription.notify,
+										autoRun: ctx.subscription.auto_run,
+										projectRoot: ctx.session.projectRoot,
+										guardKind: 'susfactor',
+									},
+									violation,
+									contentHash: notice.contentHash,
+									guardKind: 'susfactor',
+								});
+								return finish(result.outcome === 'escalated' ? 'escalated' : 'blocked', options);
+							} catch (err) {
+								ctx.onLog(
+									'error',
+									`[CUE] "${ctx.subscription.name}" failed to park SusFactor escalation: ${err instanceof Error ? err.message : String(err)}`
+								);
+								void captureException(err, {
+									operation: 'cue:parkSusFactorEscalation',
+									sessionId: ctx.session.id,
+									subscriptionName: ctx.subscription.name,
+									eventType: eventToEmit.type,
+								});
+								return finish('dispatch-failed', options);
+							}
+						}
+					}
+					return finish('blocked', options);
+				})
 				.finally(() => {
 					pending.delete(work);
 				});

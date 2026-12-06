@@ -195,6 +195,13 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Maestro Cue',
 		keys: ['Alt', 'q'],
 	},
+	// S for Safety. Opt+Cmd+Shift+S avoids bare Opt+letter text entry on macOS
+	// and avoids Cmd+Shift+S (Toggle Tab Star) and Opt+Cmd+S (Snooze Tab).
+	openCueSafety: {
+		id: 'openCueSafety',
+		label: 'Maestro Cue Safety & Overrides',
+		keys: ['Alt', 'Meta', 'Shift', 's'],
+	},
 	// Ctrl+Cmd, not Opt+Cmd: Opt+Cmd+H is the macOS "Hide Others" chord.
 	computerHistory: {
 		id: 'computerHistory',

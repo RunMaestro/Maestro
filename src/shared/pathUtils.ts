@@ -79,6 +79,43 @@ function stripTrailingSeparators(filePath: string): string {
 	return trimmed;
 }
 
+const MISSING_PATH_COMPONENT_CODES = new Set(['ENOENT', 'ENOTDIR']);
+
+function walkRealpathThroughAncestor(startPath: string, strictMissingOnly: boolean): string | null {
+	let current = startPath;
+	const rest: string[] = [];
+	for (let i = 0; i < 64; i++) {
+		try {
+			const real = fs.realpathSync.native(current);
+			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
+		} catch (err) {
+			if (strictMissingOnly) {
+				const code = (err as { code?: unknown } | null)?.code;
+				if (typeof code !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(code)) {
+					return null;
+				}
+				try {
+					fs.lstatSync(current);
+					// An entry exists at `current` (e.g., a dangling symlink or a symlink
+					// whose target traverses a non-directory) yet realpath could not resolve
+					// it. Fail closed instead of climbing past the unresolved entry.
+					return null;
+				} catch (lstatErr) {
+					const lstatCode = (lstatErr as { code?: unknown } | null)?.code;
+					if (typeof lstatCode !== 'string' || !MISSING_PATH_COMPONENT_CODES.has(lstatCode)) {
+						return null;
+					}
+				}
+			}
+			const parent = path.dirname(current);
+			if (parent === current) return null;
+			rest.push(path.basename(current));
+			current = parent;
+		}
+	}
+	return null;
+}
+
 /**
  * Resolve symlinks through the nearest existing ancestor (sync), so a path that is not created yet resolves
  * to where it would land. `p` unchanged when nothing on it resolves.
@@ -89,20 +126,19 @@ function stripTrailingSeparators(filePath: string): string {
  * `src/shared/maestro-lib/translation/memory.ts` both judge a path through it.
  */
 export function realpathThroughAncestor(p: string): string {
-	let current = p;
-	const rest: string[] = [];
-	for (let i = 0; i < 64; i++) {
-		try {
-			const real = fs.realpathSync.native(current);
-			return rest.length > 0 ? path.join(real, ...rest.reverse()) : real;
-		} catch {
-			const parent = path.dirname(current);
-			if (parent === current) return p;
-			rest.push(path.basename(current));
-			current = parent;
-		}
-	}
-	return p;
+	return walkRealpathThroughAncestor(p, false) ?? p;
+}
+
+/**
+ * Strict variant of {@link realpathThroughAncestor} that normalizes via `path.resolve(p)`
+ * and walks upward ONLY when each unresolved component is confirmed absent (`ENOENT` or
+ * `ENOTDIR` from both `fs.realpathSync.native` and `fs.lstatSync`). Existing entries that
+ * cannot be resolved (such as dangling symlinks or symlinks traversing a non-directory),
+ * inconclusive filesystem errors (`EACCES`, `ELOOP`, `EIO`, etc.), reaching the filesystem
+ * root without resolving, or exceeding the traversal cap fail closed by returning `null`.
+ */
+export function realpathThroughAncestorStrict(p: string): string | null {
+	return walkRealpathThroughAncestor(path.resolve(p), true);
 }
 
 /**

@@ -28,9 +28,12 @@ import { formatTextTable } from '../output/formatter';
 import { humanizeDuration, DURATION_LADDER_DAYS } from '../../shared/duration';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import {
+	buildScheduledTaskSubscriptions,
 	cancelScheduledTask,
 	collectScheduledTasks,
 	createScheduledTask,
+	formatOnceTaskName,
+	formatRecurringTaskName,
 	updateScheduledTask,
 	type ScheduledTaskAgent,
 } from '../../main/cue/cue-scheduled-tasks';
@@ -55,8 +58,14 @@ import type {
 import { parseCueAutoRunWorktree } from '../../shared/cue/autorun-worktree';
 import { formatCueTurnSettings, parseCueTurnSettingsInput } from '../../shared/cue/turn-settings';
 import type { SessionInfo } from '../../shared/types';
+import type { CueSubscriptionPolicyInput } from '../../main/cue/policy/cue-policy-service';
+import { applyDataDirOption } from '../services/data-dir-option';
+import {
+	enforceConfigPolicyWithInlineFlags,
+	type InlineCuePolicyOptions,
+} from '../services/cue-policy-cli';
 
-export interface CueScheduleOptions {
+export interface CueScheduleOptions extends InlineCuePolicyOptions {
 	in?: string;
 	at?: string;
 	every?: string;
@@ -767,6 +776,9 @@ function resolveTargetTab(options: CueScheduleOptions): {
 }
 
 async function runCreate(options: CueScheduleOptions): Promise<void> {
+	if (options.dataDir !== undefined) {
+		applyDataDirOption(options.dataDir);
+	}
 	const timing = parseTiming(options);
 	const target = resolveTargetTab(options);
 
@@ -888,6 +900,20 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		(hasPrompt ? promptText : undefined) ??
 		'Task fired';
 
+	// Resolve the exact base name once BEFORE the policy gate so the evaluated
+	// candidate subscription(s) (including auto-generated names and `-prompt` /
+	// `-notify` suffixes) match the exact subscription identities written to disk.
+	const resolvedBaseName = options.name?.length
+		? options.name
+		: timing.kind === 'once'
+			? formatOnceTaskName(new Date(Date.parse(timing.fireAt!)))
+			: formatRecurringTaskName({
+					agentId: agent.id,
+					kind: timing.kind,
+					scheduleTimes: timing.scheduleTimes,
+					intervalMinutes: timing.intervalMinutes,
+				});
+
 	const input: ScheduledTaskCreateInput = {
 		agentId: agent.id,
 		kind: timing.kind,
@@ -898,7 +924,7 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		prompt: hasPrompt ? promptText : undefined,
 		notify: hasNotify ? { message: notifyMessage, sticky: options.sticky === true } : undefined,
 		autoRun,
-		name: options.name,
+		name: resolvedBaseName,
 		label: options.label,
 		pipelineName: options.pipeline,
 		graceMinutes,
@@ -912,9 +938,28 @@ async function runCreate(options: CueScheduleOptions): Promise<void> {
 		tabId,
 	};
 
+	const taskAgent = toTaskAgent(agent);
+	let candidateSubs: CueSubscriptionPolicyInput[];
+	try {
+		candidateSubs = buildScheduledTaskSubscriptions(
+			taskAgent,
+			input
+		) as unknown as CueSubscriptionPolicyInput[];
+	} catch (err) {
+		errorOut(err instanceof Error ? err.message : String(err), options, 'INVALID_SCHEDULE');
+	}
+	await enforceConfigPolicyWithInlineFlags(
+		{
+			config: { subscriptions: candidateSubs },
+			projectRoot: agent.projectRoot,
+			chokePoint: 'config-save',
+		},
+		options
+	);
+
 	let names: string[];
 	try {
-		names = createScheduledTask(toTaskAgent(agent), input).names;
+		names = (await createScheduledTask(taskAgent, input)).names;
 	} catch (err) {
 		errorOut(
 			`failed to write cue.yaml: ${err instanceof Error ? err.message : String(err)}`,

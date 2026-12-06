@@ -245,4 +245,48 @@ describe('createCueCleanupService', () => {
 			expect(registry.sweepStaleScheduledKeys).toHaveBeenCalledTimes(1);
 		});
 	});
+
+	describe('sweep - expired escalations resilience', () => {
+		it('reports expired escalation count and logs when sweepExpiredEscalations succeeds', () => {
+			const sweepExpiredEscalations = vi.fn(() => 2);
+			const deps = makeDeps({ sweepExpiredEscalations });
+			const service = createCueCleanupService(deps);
+
+			const result = service.sweep();
+
+			expect(sweepExpiredEscalations).toHaveBeenCalledTimes(1);
+			expect(result).toEqual({
+				fanInEvicted: 0,
+				scheduledKeysEvicted: 0,
+				escalationsExpired: 2,
+			});
+			expect(deps.onLog).toHaveBeenCalledWith(
+				'info',
+				expect.stringContaining('2 expired policy escalation')
+			);
+		});
+
+		it('catches transient DB errors from sweepExpiredEscalations, logs a warning, and omits escalationsExpired', () => {
+			const sweepExpiredEscalations = vi.fn(() => {
+				throw new Error('SQLITE_BUSY: database is locked');
+			});
+			const deps = makeDeps({ sweepExpiredEscalations });
+			const service = createCueCleanupService(deps);
+
+			// Must not throw from sweep() or onTick() so heartbeat callbacks keep running.
+			const result = service.sweep();
+			expect(result).toEqual({ fanInEvicted: 0, scheduledKeysEvicted: 0 });
+			expect('escalationsExpired' in result).toBe(false);
+			expect(deps.onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('SQLITE_BUSY: database is locked')
+			);
+
+			expect(() => {
+				for (let i = 0; i < CLEANUP_INTERVAL_TICKS; i++) {
+					service.onTick();
+				}
+			}).not.toThrow();
+		});
+	});
 });

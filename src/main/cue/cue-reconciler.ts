@@ -14,12 +14,24 @@
  * via `pollNow()` rather than synthesizing events here.
  */
 
+import type { MainLogLevel } from '../../shared/logger-types';
 import type { CueSessionRegistry } from './cue-session-registry';
 import { createCueEvent, type CueConfig, type CueEvent, type CueSubscription } from './cue-types';
+import { passesFilter } from './triggers/cue-trigger-filter';
+
+/**
+ * Hard ceiling on the sleep/downtime window reconciled in one pass (30 days).
+ * Prevents a corrupted or epoch-zero `last_seen` heartbeat in SQLite from
+ * driving an unbounded day-walk loop in `collectMissedScheduledSlots` or
+ * computing absurd `missedCount` values.
+ */
+export const MAX_RECONCILE_GAP_MS = 30 * 24 * 60 * 60 * 1000;
 
 export interface ReconcileSessionInfo {
 	config: CueConfig;
 	sessionName: string;
+	/** Present when this session shares a `cue.yaml` root with another owning session. */
+	ownershipWarning?: string;
 }
 
 export interface ReconcileConfig {
@@ -70,20 +82,36 @@ const DAY_NAMES = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'] as const;
 export function reconcileMissedTimeEvents(config: ReconcileConfig): void {
 	const { sleepStartMs, wakeTimeMs, sessions, onDispatch, onLog, skipHeartbeats, firedRecord } =
 		config;
-	const gapMs = wakeTimeMs - sleepStartMs;
 
-	if (gapMs <= 0) return;
+	// Guard corrupted, negative, or non-finite timestamps before any math or loops.
+	if (!Number.isFinite(sleepStartMs) || !Number.isFinite(wakeTimeMs)) return;
+	if (sleepStartMs <= 0 || wakeTimeMs <= sleepStartMs) return;
+
+	const rawGapMs = wakeTimeMs - sleepStartMs;
+	const effectiveGapMs = Math.min(rawGapMs, MAX_RECONCILE_GAP_MS);
+	const effectiveSleepStartMs = wakeTimeMs - effectiveGapMs;
+	if (rawGapMs > MAX_RECONCILE_GAP_MS) {
+		onLog(
+			'warn',
+			`[CUE] Sleep gap (${Math.round(rawGapMs / 86_400_000)}d) exceeds max reconcile window (30d); clamping to last 30 days`
+		);
+	}
 
 	for (const [sessionId, sessionInfo] of sessions) {
 		for (const sub of sessionInfo.config.subscriptions) {
 			if (sub.enabled === false) continue;
+			// Enforce shared-root ownership and explicit agent_id targeting, matching
+			// cue-session-runtime-service.ts and cue-completion-service.ts so non-owner
+			// sessions sharing a cue.yaml never amplify catch-up dispatches.
+			if (sub.agent_id && sub.agent_id !== sessionId) continue;
+			if (!sub.agent_id && sessionInfo.ownershipWarning) continue;
 
 			if (sub.event === 'time.heartbeat') {
 				if (skipHeartbeats) continue;
 				reconcileHeartbeat(
 					sessionId,
 					sub,
-					sleepStartMs,
+					effectiveSleepStartMs,
 					wakeTimeMs,
 					onDispatch,
 					onLog,
@@ -93,7 +121,7 @@ export function reconcileMissedTimeEvents(config: ReconcileConfig): void {
 				reconcileScheduled(
 					sessionId,
 					sub,
-					sleepStartMs,
+					effectiveSleepStartMs,
 					wakeTimeMs,
 					onDispatch,
 					onLog,
@@ -132,12 +160,6 @@ function reconcileHeartbeat(
 			return;
 		}
 	}
-	firedRecord?.markHeartbeatFired(sessionId, sub.name, wakeTimeMs);
-
-	onLog(
-		'cue',
-		`[CUE] Reconciling "${sub.name}": ${missedCount} interval(s) missed during sleep, firing catch-up`
-	);
 
 	const event = createCueEvent('time.heartbeat', sub.name, {
 		interval_minutes: sub.interval_minutes,
@@ -145,6 +167,17 @@ function reconcileHeartbeat(
 		missedCount,
 		sleepDurationMs: gapMs,
 	});
+
+	if (!passesFilter(sub, event, (level: MainLogLevel, msg: string) => onLog(level, msg))) {
+		return;
+	}
+
+	firedRecord?.markHeartbeatFired(sessionId, sub.name, wakeTimeMs);
+
+	onLog(
+		'cue',
+		`[CUE] Reconciling "${sub.name}": ${missedCount} interval(s) missed during sleep, firing catch-up`
+	);
 
 	onDispatch(sessionId, sub, event);
 }
@@ -173,6 +206,21 @@ function reconcileScheduled(
 	const matchedTime = `${pad2(mostRecentDate.getHours())}:${pad2(mostRecentDate.getMinutes())}`;
 	const matchedDay = DAY_NAMES[mostRecentDate.getDay()];
 
+	const event = createCueEvent('time.scheduled', sub.name, {
+		schedule_times: times,
+		schedule_days: days,
+		matched_time: matchedTime,
+		matched_day: matchedDay,
+		reconciled: true,
+		missedCount,
+		mostRecentSlotMs,
+		sleepDurationMs: wakeTimeMs - sleepStartMs,
+	});
+
+	if (!passesFilter(sub, event, (level: MainLogLevel, msg: string) => onLog(level, msg))) {
+		return;
+	}
+
 	// A slot in the wake's own minute is one the live poll can still match (a
 	// slot is on :00, so the wake is in its minute when less than 60s later).
 	if (
@@ -189,17 +237,6 @@ function reconcileScheduled(
 		`[CUE] Reconciling "${sub.name}": ${missedCount} scheduled slot(s) missed during sleep, firing catch-up for most recent (${matchedTime})`
 	);
 
-	const event = createCueEvent('time.scheduled', sub.name, {
-		schedule_times: times,
-		schedule_days: days,
-		matched_time: matchedTime,
-		matched_day: matchedDay,
-		reconciled: true,
-		missedCount,
-		mostRecentSlotMs,
-		sleepDurationMs: wakeTimeMs - sleepStartMs,
-	});
-
 	onDispatch(sessionId, sub, event);
 }
 
@@ -208,23 +245,29 @@ function reconcileScheduled(
  * `[sleepStartMs, wakeTimeMs)`. Upper bound is exclusive so a wake that lands
  * exactly on a slot boundary lets the live trigger source fire it instead of
  * the reconciler - prevents double-fires.
+ *
+ * Clamped to {@link MAX_RECONCILE_GAP_MS} (30 days) so a corrupted or
+ * epoch-zero `sleepStartMs` can never drive an unbounded day-walk loop.
  */
-function collectMissedScheduledSlots(
+export function collectMissedScheduledSlots(
 	times: string[],
 	days: string[] | undefined,
 	sleepStartMs: number,
 	wakeTimeMs: number
 ): number[] {
+	if (!Number.isFinite(sleepStartMs) || !Number.isFinite(wakeTimeMs)) return [];
+	if (wakeTimeMs <= sleepStartMs) return [];
+
+	const effectiveSleepStartMs = Math.max(sleepStartMs, wakeTimeMs - MAX_RECONCILE_GAP_MS);
 	const dayFilter = days && days.length > 0 ? new Set(days) : null;
 	const slots: number[] = [];
 
-	const start = new Date(sleepStartMs);
+	const start = new Date(effectiveSleepStartMs);
 	const cursor = new Date(start.getFullYear(), start.getMonth(), start.getDate());
 	const endExclusive = wakeTimeMs;
 
-	// Walk day-by-day from sleep-start's local midnight through wake. Multi-day
-	// sleeps are bounded by real-world sleep durations (days, not years), so the
-	// linear walk is fine.
+	// Walk day-by-day from sleep-start's local midnight through wake (at most
+	// 31-32 iterations because the window is clamped to MAX_RECONCILE_GAP_MS).
 	while (cursor.getTime() < endExclusive) {
 		const dayName = DAY_NAMES[cursor.getDay()];
 		if (!dayFilter || dayFilter.has(dayName)) {
@@ -238,7 +281,7 @@ function collectMissedScheduledSlots(
 				const slot = new Date(cursor);
 				slot.setHours(hour, min, 0, 0);
 				const slotMs = slot.getTime();
-				if (slotMs >= sleepStartMs && slotMs < endExclusive) {
+				if (slotMs >= effectiveSleepStartMs && slotMs < endExclusive) {
 					slots.push(slotMs);
 				}
 			}

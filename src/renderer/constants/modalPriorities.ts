@@ -60,6 +60,12 @@ export const MODAL_PRIORITIES = {
 	/** Claude Code standard-mode permission prompt - blocks until the user decides */
 	PERMISSION_PROMPT: 1008,
 
+	/** Maestro Cue Tier 3 critical typed-confirmation modal (above Tier 2 review, below PERMISSION_PROMPT) */
+	CUE_POLICY_CRITICAL_CONFIRM: 1007,
+
+	/** Maestro Cue Tier 2 high-risk policy consent modal (above AGENT_IMPORT 829 & CONFIRM 1000) */
+	CUE_POLICY_RISK_REVIEW: 1006,
+
 	/** Forced parallel execution warning - one-time acknowledgment */
 	FORCED_PARALLEL_WARNING: 1005,
 
@@ -353,6 +359,9 @@ export const MODAL_PRIORITIES = {
 
 	/** System log viewer overlay */
 	LOG_VIEWER: 500,
+
+	/** Maestro Cue runtime escalation slide-over drawer (above all Cue tabs & sub-modals) */
+	CUE_ESCALATION_DRAWER: 471,
 
 	/** Maestro Cue backup diff viewer (above Cue modal + help) */
 	CUE_BACKUP_DIFF: 470,
