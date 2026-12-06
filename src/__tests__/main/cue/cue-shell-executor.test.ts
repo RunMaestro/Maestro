@@ -639,6 +639,360 @@ describe('cue-shell-executor', () => {
 			expect(result.status).toBe('failed');
 			expect(result.executionStarted).toBe(false);
 			expect(result.stderr).toContain('raw-legacy');
+			expect(result.stderr).toContain('cue.risk.shell-untrusted-payload');
+		});
+
+		describe('shell_arg_mode "raw-legacy" policy waiver enforcement', () => {
+			async function setupPolicyFixture(yamlSubscriptions: string) {
+				const fs = await vi.importActual<typeof import('node:fs')>('node:fs');
+				const os = await vi.importActual<typeof import('node:os')>('node:os');
+				const path = await vi.importActual<typeof import('node:path')>('node:path');
+				const { initCueDb, closeCueDb } = await import('../../../main/cue/cue-db');
+				const { createCuePolicyServiceForDataDir } =
+					await import('../../../main/cue/policy/cue-policy-runtime');
+
+				const tmpDir = fs.realpathSync.native(
+					fs.mkdtempSync(path.join(os.tmpdir(), 'cue-shell-raw-legacy-'))
+				);
+				const projectDir = path.join(tmpDir, 'proj');
+				const dataDir = path.join(tmpDir, 'data');
+				fs.mkdirSync(path.join(projectDir, '.maestro'), { recursive: true });
+				fs.mkdirSync(dataDir, { recursive: true });
+				initCueDb(undefined, path.join(dataDir, 'cue.db'));
+
+				const yamlText = `settings:\n  max_concurrent: 2\nsubscriptions:\n${yamlSubscriptions}\n`;
+				const yamlPath = path.join(projectDir, '.maestro', 'cue.yaml');
+				fs.writeFileSync(yamlPath, yamlText, 'utf-8');
+
+				const runtime = await createCuePolicyServiceForDataDir({
+					dataDir,
+					policyKeyFilePath: path.join(dataDir, 'policy.key'),
+					useWorker: false,
+				});
+
+				return {
+					fs,
+					tmpDir,
+					projectDir,
+					yamlPath,
+					yamlText,
+					service: runtime.service,
+					cleanup: async () => {
+						await runtime.dispose();
+						closeCueDb();
+						fs.rmSync(tmpDir, { recursive: true, force: true });
+					},
+				};
+			}
+
+			it('refuses raw-legacy when policyService is present but has no matching waiver', async () => {
+				vi.useRealTimers();
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    shell_arg_mode: raw-legacy',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo {{CUE_GH_TITLE}}"',
+						'      shell_arg_mode: raw-legacy',
+					].join('\n')
+				);
+				try {
+					const result = await executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('hello-raw'),
+							subscription: createSubscription({
+								event: 'github.pull_request',
+								shell_arg_mode: 'raw-legacy',
+								command: {
+									mode: 'shell',
+									shell: 'echo {{CUE_GH_TITLE}}',
+									shell_arg_mode: 'raw-legacy',
+								},
+							}),
+							shellCommand: 'echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(result.status).toBe('failed');
+					expect(result.executionStarted).toBe(false);
+					expect(result.stderr).toContain('cue.risk.shell-untrusted-payload');
+					expect(result.stderr).toContain('raw-legacy');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
+
+			it('executes raw-substituted command when an active matching cue.risk.shell-untrusted-payload waiver exists', async () => {
+				vi.useRealTimers();
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    shell_arg_mode: raw-legacy',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo {{CUE_GH_TITLE}}"',
+						'      shell_arg_mode: raw-legacy',
+					].join('\n')
+				);
+				try {
+					const evalResult = await fixture.service.evaluateConfig({
+						yamlText: fixture.yamlText,
+						projectRoot: fixture.projectDir,
+						chokePoint: 'config-save',
+					});
+					const violation = evalResult.violations.find(
+						(v) => v.policyId === 'cue.risk.shell-untrusted-payload'
+					);
+					expect(violation).toBeDefined();
+
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'subscription',
+						actorSurface: 'desktop',
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						subscriptionName: 'shell-test',
+						subscriptionHash: violation!.subscriptionHash,
+						configHash: violation!.configHash,
+					});
+
+					const promise = executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('hello world'),
+							subscription: createSubscription({
+								event: 'github.pull_request',
+								shell_arg_mode: 'raw-legacy',
+								command: {
+									mode: 'shell',
+									shell: 'echo {{CUE_GH_TITLE}}',
+									shell_arg_mode: 'raw-legacy',
+								},
+							}),
+							shellCommand: 'echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+
+					await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+					const [cmd, , opts] = mockSpawn.mock.calls[0] as [
+						string,
+						string[],
+						{ env: Record<string, string>; shell: boolean },
+					];
+					expect(cmd).toBe('echo hello world');
+					expect(opts.shell).toBe(true);
+					expect(opts.env.MAESTRO_VAR_CUE_GH_TITLE).toBeUndefined();
+
+					mockChild.emit('spawn');
+					mockChild.emit('close', 0);
+					const result = await promise;
+					expect(result.status).toBe('completed');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
+
+			it('consumes a once waiver on first execution and refuses the second execution', async () => {
+				vi.useRealTimers();
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    shell_arg_mode: raw-legacy',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo {{CUE_GH_TITLE}}"',
+						'      shell_arg_mode: raw-legacy',
+					].join('\n')
+				);
+				try {
+					const evalResult = await fixture.service.evaluateConfig({
+						yamlText: fixture.yamlText,
+						projectRoot: fixture.projectDir,
+						chokePoint: 'config-save',
+					});
+					const violation = evalResult.violations.find(
+						(v) => v.policyId === 'cue.risk.shell-untrusted-payload'
+					);
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'once',
+						actorSurface: 'desktop',
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						subscriptionName: 'shell-test',
+						subscriptionHash: violation!.subscriptionHash,
+						configHash: violation!.configHash,
+					});
+
+					const sub = createSubscription({
+						event: 'github.pull_request',
+						shell_arg_mode: 'raw-legacy',
+						command: {
+							mode: 'shell',
+							shell: 'echo {{CUE_GH_TITLE}}',
+							shell_arg_mode: 'raw-legacy',
+						},
+					});
+
+					// First execution succeeds and consumes the once waiver
+					const firstPromise = executeCueShell(
+						createConfig({
+							runId: 'run-once-1',
+							projectRoot: fixture.projectDir,
+							event: prEvent('first-run'),
+							subscription: sub,
+							shellCommand: 'echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					await vi.waitFor(() => expect(mockSpawn).toHaveBeenCalledTimes(1));
+					mockChild.emit('spawn');
+					mockChild.emit('close', 0);
+					const first = await firstPromise;
+					expect(first.status).toBe('completed');
+
+					// Second execution fails closed because the once waiver was consumed
+					mockSpawn.mockClear();
+					const second = await executeCueShell(
+						createConfig({
+							runId: 'run-once-2',
+							projectRoot: fixture.projectDir,
+							event: prEvent('second-run'),
+							subscription: sub,
+							shellCommand: 'echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(second.status).toBe('failed');
+					expect(second.stderr).toContain('cue.risk.shell-untrusted-payload');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
+
+			it('rejects waivers bound to a different session, different subscription, or drifted YAML hash', async () => {
+				vi.useRealTimers();
+				const fixture = await setupPolicyFixture(
+					[
+						'  - name: shell-test',
+						'    event: github.pull_request',
+						'    action: command',
+						'    shell_arg_mode: raw-legacy',
+						'    command:',
+						'      mode: shell',
+						'      shell: "echo {{CUE_GH_TITLE}}"',
+						'      shell_arg_mode: raw-legacy',
+					].join('\n')
+				);
+				try {
+					const evalResult = await fixture.service.evaluateConfig({
+						yamlText: fixture.yamlText,
+						projectRoot: fixture.projectDir,
+						chokePoint: 'config-save',
+					});
+					const violation = evalResult.violations.find(
+						(v) => v.policyId === 'cue.risk.shell-untrusted-payload'
+					);
+
+					// 1. Waiver bound to a different session and different subscription
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'subscription',
+						actorSurface: 'desktop',
+						projectRoot: fixture.projectDir,
+						sessionId: 'other-session',
+						subscriptionName: 'shell-test',
+						subscriptionHash: violation!.subscriptionHash,
+						configHash: violation!.configHash,
+					});
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'subscription',
+						actorSurface: 'desktop',
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						subscriptionName: 'other-sub',
+						subscriptionHash: violation!.subscriptionHash,
+						configHash: violation!.configHash,
+					});
+
+					const sub = createSubscription({
+						event: 'github.pull_request',
+						shell_arg_mode: 'raw-legacy',
+						command: {
+							mode: 'shell',
+							shell: 'echo {{CUE_GH_TITLE}}',
+							shell_arg_mode: 'raw-legacy',
+						},
+					});
+
+					const wrongTarget = await executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('blocked'),
+							subscription: sub,
+							shellCommand: 'echo {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(wrongTarget.status).toBe('failed');
+
+					// 2. Grant matching waiver, then drift cue.yaml on disk
+					await fixture.service.grantWaiver({
+						policyId: 'cue.risk.shell-untrusted-payload',
+						scope: 'subscription',
+						actorSurface: 'desktop',
+						projectRoot: fixture.projectDir,
+						sessionId: 'session-1',
+						subscriptionName: 'shell-test',
+						subscriptionHash: violation!.subscriptionHash,
+						configHash: violation!.configHash,
+					});
+					fixture.fs.writeFileSync(
+						fixture.yamlPath,
+						[
+							'settings:',
+							'  max_concurrent: 2',
+							'subscriptions:',
+							'  - name: shell-test',
+							'    event: github.pull_request',
+							'    action: command',
+							'    shell_arg_mode: raw-legacy',
+							'    command:',
+							'      mode: shell',
+							'      shell: "printf %s {{CUE_GH_TITLE}}"',
+							'      shell_arg_mode: raw-legacy',
+						].join('\n'),
+						'utf-8'
+					);
+
+					const drifted = await executeCueShell(
+						createConfig({
+							projectRoot: fixture.projectDir,
+							event: prEvent('drifted'),
+							subscription: sub,
+							shellCommand: 'printf %s {{CUE_GH_TITLE}}',
+							policyService: fixture.service,
+						}) as any
+					);
+					expect(mockSpawn).not.toHaveBeenCalled();
+					expect(drifted.status).toBe('failed');
+				} finally {
+					await fixture.cleanup();
+				}
+			});
 		});
 
 		it.skipIf(process.platform === 'win32')(

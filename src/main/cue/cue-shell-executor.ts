@@ -56,6 +56,9 @@ import {
 import type { StopHandle } from '../../shared/maestro-lib/control/termination';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
+import type { CuePolicyService } from './policy/cue-policy-service';
+import { getDesktopCuePolicyService } from './policy/cue-policy-runtime';
+import { resolveSavedSubscriptionPolicyIdentity } from './cue-spawn-builder';
 
 export interface CueShellExecutionConfig {
 	runId: string;
@@ -80,6 +83,14 @@ export interface CueShellExecutionConfig {
 	isServerMode?: boolean;
 	/** Aborted when the run is stopped: a command not yet spawned returns `stopped` (see cue-launch-cancel.ts). */
 	signal?: AbortSignal;
+	/** Optional policy service instance used to verify waivers (e.g. `shell_arg_mode: 'raw-legacy'`). */
+	policyService?: CuePolicyService;
+	/** Owning/dispatching agent session ID for policy waiver evaluation (defaults to session.id). */
+	policySessionId?: string;
+	/** Owning/dispatching agent project root for policy hash & cue.yaml lookup (defaults to projectRoot). */
+	policyProjectRoot?: string;
+	/** Owning/dispatching agent Auto Run folder for policy hash lookup (defaults to session.autoRunFolderPath). */
+	policyAutoRunFolderPath?: string;
 }
 
 const WINDOWS_CMD_UNSAFE_VALUE_REGEX = /[%&|<>^\r\n\0]/;
@@ -188,18 +199,78 @@ export async function executeCueShell(config: CueShellExecutionConfig): Promise<
 	}
 
 	if (shellArgMode === 'raw-legacy') {
-		const message =
-			`Cue subscription "${subscription.name}" not started (cue.floor.shell-arg-safety): ` +
-			`shell_arg_mode "raw-legacy" is refused without an active policy waiver. ` +
+		if (isLaunchCancelled(signal)) {
+			return stoppedBeforeLaunchResult({
+				runId,
+				sessionId: session.id,
+				sessionName: session.name,
+				subscriptionName: subscription.name,
+				pipelineName: subscription.pipeline_name,
+				event,
+				startedAt,
+			});
+		}
+
+		const policyService = config.policyService ?? getDesktopCuePolicyService();
+		if (!policyService) {
+			const message =
+				`Cue subscription "${subscription.name}" not started (cue.risk.shell-untrusted-payload): ` +
+				`shell_arg_mode "raw-legacy" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +
+				`Use "env-only" (default) or "posix-quoted" on POSIX shells.`;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
+
+		const policySessionId = config.policySessionId ?? session.id;
+		const policyProjectRoot = config.policyProjectRoot ?? projectRoot;
+		const { subscriptionName, pipelineName, subscriptionHash, configHash } =
+			resolveSavedSubscriptionPolicyIdentity(config, policyService);
+		const refusalFallback =
+			`Cue subscription "${subscriptionName}" not started (cue.risk.shell-untrusted-payload): ` +
+			`shell_arg_mode "raw-legacy" is refused without an active policy waiver for cue.risk.shell-untrusted-payload. ` +
 			`Use "env-only" (default) or "posix-quoted" on POSIX shells.`;
-		onLog('error', `[CUE] ${message}`);
-		return failedResult(message);
+		const decision = await policyService.evaluateAction({
+			policyId: 'cue.risk.shell-untrusted-payload',
+			chokePoint: 'execute',
+			projectRoot: policyProjectRoot,
+			sessionId: policySessionId,
+			subscriptionName,
+			pipelineName,
+			subscriptionHash,
+			...(configHash ? { configHash } : {}),
+			currentValue: 'raw-legacy',
+			limitValue: 'env-only',
+			message: refusalFallback,
+			consumeOnceWaiver: true,
+			runId,
+			blastRadius: {
+				summary: `Shell command subscription "${subscriptionName}" running with shell_arg_mode=raw-legacy`,
+				affectedAgents: [session.name || session.id],
+				affectedSubscriptions: [subscriptionName],
+				triggerSource: event.type,
+				shellCommands: [trimmed],
+			},
+		});
+		if (!decision.allowed) {
+			const message = decision.evaluation.violations[0]?.message ?? refusalFallback;
+			onLog('error', `[CUE] ${message}`);
+			return failedResult(message);
+		}
 	}
 
 	let substitutedCommand: string;
 	/** The template values, under the names `substitutedCommand` expands. */
 	let templateEnv: Record<string, string> = {};
-	if (shellArgMode === 'posix-quoted') {
+	if (shellArgMode === 'raw-legacy') {
+		substitutedCommand = substituteTemplateVariables(trimmed, templateContext, {
+			renderValue: (value) => {
+				const withoutNul = value.includes('\0') ? value.replace(/\0/g, '') : value;
+				return withoutNul.length > configuredMaxValueChars
+					? withoutNul.slice(0, configuredMaxValueChars)
+					: withoutNul;
+			},
+		});
+	} else if (shellArgMode === 'posix-quoted') {
 		try {
 			substitutedCommand = substitutePosixQuotedShellTemplateVariables(trimmed, templateContext, {
 				maxValueChars: configuredMaxValueChars,

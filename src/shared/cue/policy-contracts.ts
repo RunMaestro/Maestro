@@ -251,6 +251,8 @@ export interface CuePolicyViolation {
 	line?: number;
 	/** Optional Pipeline Editor canvas node key for inline badges. */
 	nodeKey?: string;
+	/** Optional owning session/agent ID associated with this violation. */
+	sessionId?: string;
 	/** Optional 1-click safe alternative fix for Tier 0/1/2 authoring surfaces. */
 	safeFix?: CuePolicySafeFix;
 	configHash?: string;

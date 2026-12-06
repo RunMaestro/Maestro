@@ -155,6 +155,13 @@ export async function executeCueRunAction(
 		notify,
 		autoRun,
 		turnSettings,
+		outputPrompt,
+		cliOutput,
+		pipelineName,
+		chainDepth,
+		chainRootId,
+		parentEventId,
+		dispatchPolicy,
 		permissionMode,
 		webhookBodyMaxChars,
 		susfactorEnabled,
@@ -313,6 +320,17 @@ export async function executeCueRunAction(
 		});
 	}
 
+	const policySession =
+		sourceSessionId && sourceSessionId !== storedSession.id
+			? deps.findSession(sourceSessionId)
+			: undefined;
+	const policySessionId = sourceSessionId ?? storedSession.id;
+	const policyProjectRoot = sourceProjectRoot ?? policySession?.projectRoot ?? projectRoot;
+	const policyAutoRunFolderPath =
+		policySessionId === storedSession.id
+			? storedSession.autoRunFolderPath
+			: policySession?.autoRunFolderPath;
+
 	// `action: command` runs a shell command or maestro-cli call instead of an
 	// AI prompt - skip agent path resolution and SSH wrapping.
 	if (action === 'command') {
@@ -331,6 +349,8 @@ export async function executeCueRunAction(
 			prompt,
 			action,
 			command,
+			...(pipelineName ? { pipeline_name: pipelineName } : {}),
+			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
 			...(command.mode === 'shell' && command.shell_arg_mode
 				? { shell_arg_mode: command.shell_arg_mode }
 				: {}),
@@ -353,6 +373,11 @@ export async function executeCueRunAction(
 					sshRemoteConfig: storedSession.sessionSshRemoteConfig,
 					sshStore: deps.sshStore,
 					isServerMode: deps.isServerMode,
+					...(sourceSessionId ? { policySessionId } : {}),
+					...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
+					...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id
+						? { policyAutoRunFolderPath }
+						: {}),
 					signal,
 				})
 			: deps.executeCueCli({
@@ -444,17 +469,6 @@ export async function executeCueRunAction(
 		else deps.onLog('cue', line);
 	}
 
-	const policySession =
-		sourceSessionId && sourceSessionId !== storedSession.id
-			? deps.findSession(sourceSessionId)
-			: undefined;
-	const policySessionId = sourceSessionId ?? storedSession.id;
-	const policyProjectRoot = sourceProjectRoot ?? policySession?.projectRoot ?? projectRoot;
-	const policyAutoRunFolderPath =
-		policySessionId === storedSession.id
-			? storedSession.autoRunFolderPath
-			: policySession?.autoRunFolderPath;
-
 	const result = await deps.executeCuePrompt({
 		runId,
 		session: sessionInfo,
@@ -463,6 +477,9 @@ export async function executeCueRunAction(
 			event: event.type,
 			enabled: true,
 			prompt,
+			...(pipelineName ? { pipeline_name: pipelineName } : {}),
+			...(outputPrompt !== undefined ? { output_prompt: outputPrompt } : {}),
+			...(cliOutput !== undefined ? { cli_output: cliOutput } : {}),
 			...(permissionMode ? { permission_mode: permissionMode } : {}),
 			...(webhookBodyMaxChars !== undefined ? { webhook_body_max_chars: webhookBodyMaxChars } : {}),
 		},
@@ -494,6 +511,14 @@ export async function executeCueRunAction(
 		permissionMode,
 		susfactorEnabled,
 		susfactorMaxChars,
+		...(outputPrompt !== undefined ? { outputPrompt } : {}),
+		...(cliOutput !== undefined ? { cliOutput } : {}),
+		...(turnSettings !== undefined ? { turnSettings } : {}),
+		...(chainDepth !== undefined ? { chainDepth } : {}),
+		...(chainRootId !== undefined ? { chainRootId } : {}),
+		...(parentEventId !== undefined ? { parentEventId } : {}),
+		...(pipelineName !== undefined ? { pipelineName } : {}),
+		...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
 		...(sourceSessionId ? { policySessionId } : {}),
 		...(sourceProjectRoot || policySession?.projectRoot ? { policyProjectRoot } : {}),
 		...(policyAutoRunFolderPath !== undefined && policySessionId !== storedSession.id

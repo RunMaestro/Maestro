@@ -30,6 +30,7 @@ import {
 	restoreCueBackupFile,
 } from '../../../main/cue/backup/cue-backup-manager';
 import { withCueYamlLock } from '../../../main/cue/config/cue-yaml-lock';
+import { foldPathCase } from '../../../main/utils/real-path-containment';
 import {
 	CUE_BACKUP_MANIFEST_VERSION,
 	type CueBackupManifest,
@@ -72,8 +73,23 @@ function makeManifest(
 	return JSON.stringify(manifest);
 }
 
+function sameRealPath(candidate: unknown, targetPath: string): boolean {
+	if (typeof candidate !== 'string' && !Buffer.isBuffer(candidate)) {
+		return false;
+	}
+	const raw = Buffer.isBuffer(candidate) ? candidate.toString('utf-8') : candidate;
+	const canonicalize = (filePath: string): string => {
+		try {
+			return fs.realpathSync.native(filePath);
+		} catch {
+			return path.resolve(filePath);
+		}
+	};
+	return foldPathCase(canonicalize(raw)) === foldPathCase(canonicalize(targetPath));
+}
+
 beforeEach(() => {
-	tmp = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'cue-backup-sec-')));
+	tmp = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'cue-backup-sec-')));
 	backupsDir = path.join(tmp, 'cue-backups');
 	workspaceDir = path.join(tmp, 'workspace');
 	outsideDir = path.join(tmp, 'outside');
@@ -852,9 +868,9 @@ describe('cue-backup-manager atomic staging & single-snapshot reads', () => {
 			const content = readCueBackupFile(zipPath, 'ws_snap', 'prompts/tick.md', { backupsDir });
 			expect(content).toBe('SNAPSHOT-V1');
 			expect(swapped).toBe(true);
-			const zipOpens = openSpy.mock.calls.filter(([p]) => String(p) === zipPath);
+			const zipOpens = openSpy.mock.calls.filter(([p]) => sameRealPath(p, zipPath));
 			expect(zipOpens).toHaveLength(1);
-			const zipReadFiles = readFileSpy.mock.calls.filter(([p]) => String(p) === zipPath);
+			const zipReadFiles = readFileSpy.mock.calls.filter(([p]) => sameRealPath(p, zipPath));
 			expect(zipReadFiles).toHaveLength(0);
 		} finally {
 			closeSpy.mockRestore();
@@ -867,12 +883,12 @@ describe('cue-backup-manager atomic staging & single-snapshot reads', () => {
 		try {
 			await restoreCueBackupFile(zipPath, 'ws_snap', 'prompts/tick.md', { backupsDir });
 			expect(readLiveCueFile(workspaceDir, 'prompts/tick.md')).toBe('SWAPPED-V2');
-			expect(restoreOpenSpy.mock.calls.filter(([p]) => String(p) === zipPath)).toHaveLength(1);
+			expect(restoreOpenSpy.mock.calls.filter(([p]) => sameRealPath(p, zipPath))).toHaveLength(1);
 
 			restoreOpenSpy.mockClear();
 			const result = await restoreCueBackupAll(zipPath, { backupsDir });
 			expect(result.written).toBe(1);
-			expect(restoreOpenSpy.mock.calls.filter(([p]) => String(p) === zipPath)).toHaveLength(1);
+			expect(restoreOpenSpy.mock.calls.filter(([p]) => sameRealPath(p, zipPath))).toHaveLength(1);
 		} finally {
 			restoreOpenSpy.mockRestore();
 		}

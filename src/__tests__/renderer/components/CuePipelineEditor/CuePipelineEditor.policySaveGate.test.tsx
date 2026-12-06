@@ -327,6 +327,16 @@ describe('CuePipelineEditor policy save gate', () => {
 		await waitFor(() => {
 			expect(screen.getByText('Review High-Risk Action')).toBeInTheDocument();
 		});
+		expect(mockEvaluateConfig).toHaveBeenCalledWith(
+			expect.objectContaining({
+				projectRoot: '/repo',
+				sessionId: 's1',
+				chokePoint: 'config-save',
+				config: expect.objectContaining({
+					subscriptions: [expect.objectContaining({ name: 'lint-pr', agent_id: 's1' })],
+				}),
+			})
+		);
 		expect(mockRawHandleSave).not.toHaveBeenCalled();
 	});
 });

@@ -204,6 +204,7 @@ export function CueYamlEditor({
 				const result = await evaluateConfig({
 					yamlText: content,
 					projectRoot,
+					sessionId,
 					chokePoint: 'config-save',
 				});
 				if (
@@ -249,7 +250,7 @@ export function CueYamlEditor({
 				return failed;
 			}
 		},
-		[projectRoot]
+		[projectRoot, sessionId]
 	);
 
 	const runPolicyEvaluation = useCallback(
@@ -344,6 +345,19 @@ export function CueYamlEditor({
 		() => policyViolations.filter((v) => v.tier >= 2),
 		[policyViolations]
 	);
+	const pendingModalSessionId = useMemo(() => {
+		if (!pendingPolicyReview) return sessionId;
+		const violationSessionIds = Array.from(
+			new Set(
+				pendingPolicyReview.violations
+					.map((v) => v.sessionId?.trim())
+					.filter((id): id is string => Boolean(id))
+			)
+		);
+		if (violationSessionIds.length === 1) return violationSessionIds[0];
+		if (violationSessionIds.length > 1) return undefined;
+		return sessionId;
+	}, [pendingPolicyReview, sessionId]);
 
 	const executeWriteAndClose = useCallback(
 		async (contentToWrite?: string) => {
@@ -430,7 +444,7 @@ export function CueYamlEditor({
 						? 'subscription'
 						: (violation.allowedScopes[0] ?? 'once'),
 					projectRoot,
-					sessionId,
+					sessionId: violation.sessionId ?? sessionId,
 					subscriptionName: violation.blastRadius.affectedSubscriptions[0],
 					configHash: violation.configHash,
 					subscriptionHash: violation.subscriptionHash,
@@ -758,7 +772,7 @@ export function CueYamlEditor({
 						theme={theme}
 						violations={pendingPolicyReview.violations}
 						targetLabel={session?.name ?? projectRoot}
-						context={{ projectRoot, sessionId }}
+						context={{ projectRoot, sessionId: pendingModalSessionId }}
 						onApplySaferAlternative={(v) => {
 							handleApplySafeFix(v);
 							setPendingPolicyReview(null);
@@ -782,7 +796,7 @@ export function CueYamlEditor({
 						theme={theme}
 						violations={pendingPolicyReview.violations}
 						targetLabel={session?.name ?? projectRoot}
-						context={{ projectRoot, sessionId }}
+						context={{ projectRoot, sessionId: pendingModalSessionId }}
 						onApplySaferAlternative={(v) => {
 							handleApplySafeFix(v);
 							setPendingPolicyReview(null);

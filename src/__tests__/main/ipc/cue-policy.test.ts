@@ -164,6 +164,60 @@ describe('Cue Policy split IPC handlers & callingLocalEffectActor (PM-04)', () =
 		expect(waiver.policyId).toBe('cue.risk.shell-untrusted-payload');
 	});
 
+	it('forwards sessionId through cuePolicy:evaluateConfig so session-bound waivers match consistently', async () => {
+		registerCuePolicyHandlers({ getPolicyService: () => policyService });
+
+		const evaluateConfig = invokeHandlers.get('cuePolicy:evaluateConfig')!;
+		const grantWaiver = invokeHandlers.get('cuePolicy:grantWaiver')!;
+		const yamlText = [
+			'subscriptions:',
+			'  - name: pr-shell',
+			'    event: github.pull_request',
+			'    action: command',
+			'    command:',
+			'      mode: shell',
+			'      shell: npm test',
+		].join('\n');
+
+		const initial = (await evaluateConfig(
+			{},
+			{ yamlText, projectRoot: tmpDir, sessionId: 'sess-ipc-1', chokePoint: 'config-save' }
+		)) as {
+			ok: boolean;
+			violations: Array<{ policyId: string; sessionId?: string; subscriptionHash?: string }>;
+		};
+		expect(initial.ok).toBe(false);
+		expect(initial.violations).toHaveLength(1);
+		expect(initial.violations[0].sessionId).toBe('sess-ipc-1');
+
+		await grantWaiver(
+			{},
+			{
+				policyId: initial.violations[0].policyId,
+				scope: 'subscription',
+				projectRoot: tmpDir,
+				sessionId: 'sess-ipc-1',
+				subscriptionName: 'pr-shell',
+				subscriptionHash: initial.violations[0].subscriptionHash,
+			}
+		);
+
+		const matched = (await evaluateConfig(
+			{},
+			{ yamlText, projectRoot: tmpDir, sessionId: 'sess-ipc-1', chokePoint: 'config-save' }
+		)) as { ok: boolean; violations: unknown[]; appliedWaivers: Array<{ policyId: string }> };
+		expect(matched.ok).toBe(true);
+		expect(matched.violations).toHaveLength(0);
+		expect(matched.appliedWaivers).toHaveLength(1);
+
+		const wrongSession = (await evaluateConfig(
+			{},
+			{ yamlText, projectRoot: tmpDir, sessionId: 'sess-ipc-2', chokePoint: 'config-save' }
+		)) as { ok: boolean; violations: unknown[] };
+		expect(wrongSession.ok).toBe(false);
+		expect(wrongSession.violations).toHaveLength(1);
+	});
+
 	it('restricts cuePolicy:grantTier1Waiver to Tier 1 only and attributes remote actor as web-desktop', async () => {
 		registerCuePolicyHandlers({ getPolicyService: () => policyService });
 		const grantTier1 = invokeHandlers.get('cuePolicy:grantTier1Waiver')!;

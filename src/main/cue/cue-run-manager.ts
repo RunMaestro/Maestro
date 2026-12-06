@@ -303,6 +303,13 @@ export interface CueRunManagerDeps {
 		signal?: AbortSignal;
 		autoRun?: CueAutoRunConfig;
 		turnSettings?: CueTurnSettings;
+		outputPrompt?: string;
+		cliOutput?: { target: string };
+		pipelineName?: string;
+		chainDepth?: number;
+		chainRootId?: string;
+		parentEventId?: string;
+		dispatchPolicy?: CueDispatchPolicyContext;
 		permissionMode?: CuePermissionMode;
 		webhookBodyMaxChars?: number;
 		susfactorEnabled?: boolean;
@@ -1370,6 +1377,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				dispatchPolicy?.susfactorEnabled ?? liveSettings?.susfactor_enabled;
 			const effectiveSusfactorMaxChars =
 				dispatchPolicy?.susfactorMaxChars ?? liveSettings?.susfactor_max_chars;
+			const effectiveDispatchPolicy: CueDispatchPolicyContext | undefined = dispatchPolicy
+				? (() => {
+						const { permissionMode: _staleMode, ...rest } = dispatchPolicy;
+						return {
+							...rest,
+							...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+						};
+					})()
+				: undefined;
 			const runPolicyHints = {
 				...(dispatchPolicy?.sourceSessionId
 					? { sourceSessionId: dispatchPolicy.sourceSessionId }
@@ -1385,12 +1401,21 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				...(effectiveSusfactorMaxChars !== undefined
 					? { susfactorMaxChars: effectiveSusfactorMaxChars }
 					: {}),
+				...(effectiveDispatchPolicy !== undefined
+					? { dispatchPolicy: effectiveDispatchPolicy }
+					: {}),
 			};
 			const runResult = await deps.onCueRun({
 				runId,
 				sessionId,
 				prompt,
 				subscriptionName,
+				...(pipelineName !== undefined ? { pipelineName } : {}),
+				...(outputPrompt !== undefined ? { outputPrompt } : {}),
+				...(cliOutput !== undefined ? { cliOutput } : {}),
+				...(chainDepth !== undefined ? { chainDepth } : {}),
+				...(incomingChainRootId !== undefined ? { chainRootId: incomingChainRootId } : {}),
+				...(parentEventId !== undefined ? { parentEventId } : {}),
 				event,
 				timeoutMs,
 				action,
@@ -1541,6 +1566,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						sessionId,
 						prompt: contextPrompt,
 						subscriptionName: `${subscriptionName}:output`,
+						...(pipelineName !== undefined ? { pipelineName } : {}),
+						...(chainDepth !== undefined ? { chainDepth } : {}),
+						chainRootId: effectiveChainRootId,
+						parentEventId: runId,
 						event: outputEvent,
 						timeoutMs,
 						// Same agent, same subscription: the follow-up runs on the

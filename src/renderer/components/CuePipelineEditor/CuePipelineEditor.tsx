@@ -24,6 +24,7 @@ import type {
 	CuePipeline,
 	TriggerNodeData,
 } from '../../../shared/cue-pipeline-types';
+import type { CueSubscription } from '../../../shared/cue/contracts';
 import type { CuePermissionMode, CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { flushAllPendingEdits } from '../../hooks/cue/pendingEditsRegistry';
@@ -32,7 +33,7 @@ import {
 	convertToReactFlowEdges,
 	computePipelineYOffsets,
 } from './utils/pipelineGraph';
-import { pipelineToYamlSubscriptions } from './utils/pipelineToYaml';
+import { pipelineToYamlSubscriptions, type SubscriptionOwner } from './utils/pipelineToYaml';
 import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
 import { CuePolicyCriticalModal } from '../CueModal/policy/CuePolicyCriticalModal';
 import {
@@ -465,6 +466,9 @@ function CuePipelineEditorInner({
 	sessionsRef.current = sessions;
 	const policyCheckNonceRef = useRef(policyCheckNonce);
 	policyCheckNonceRef.current = policyCheckNonce;
+	const activeScopeSessionId = activeScope?.sessionId;
+	const activeScopeSessionIdRef = useRef(activeScopeSessionId);
+	activeScopeSessionIdRef.current = activeScopeSessionId;
 	const policyMountedRef = useRef(true);
 	const policyEvalSeqRef = useRef(0);
 	const policyEvalTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -486,15 +490,56 @@ function CuePipelineEditorInner({
 	}, []);
 
 	const buildPolicySnapshot = useCallback(
-		(targets: readonly CuePipeline[], currentSessions: readonly SessionInfo[], nonce: number) => {
-			const subscriptions = targets.flatMap((pipeline) => pipelineToYamlSubscriptions(pipeline));
-			const firstSessionRoot = currentSessions.find((s) => s.projectRoot)?.projectRoot;
+		(
+			targets: readonly CuePipeline[],
+			currentSessions: readonly SessionInfo[],
+			nonce: number,
+			scopeSessionId?: string
+		) => {
+			const subscriptions = targets.flatMap((pipeline) => {
+				const owners = new Map<CueSubscription, SubscriptionOwner>();
+				const subs = pipelineToYamlSubscriptions(pipeline, owners);
+				return subs.map((sub) => {
+					const owner = owners.get(sub);
+					const resolvedOwnerId =
+						owner?.id?.trim() ||
+						(owner?.name ? currentSessions.find((s) => s.name === owner.name)?.id : undefined);
+					return {
+						...sub,
+						...(resolvedOwnerId && !sub.agent_id ? { agent_id: resolvedOwnerId } : {}),
+						...(pipeline.name && !sub.pipeline_name ? { pipeline_name: pipeline.name } : {}),
+					};
+				});
+			});
+			const ownerIds = Array.from(
+				new Set(
+					subscriptions.map((sub) => sub.agent_id?.trim()).filter((id): id is string => Boolean(id))
+				)
+			);
+			const owningSessionId =
+				scopeSessionId ??
+				(ownerIds.length === 1
+					? ownerIds[0]
+					: ownerIds.length === 0
+						? currentSessions[0]?.id
+						: undefined);
+			const owningSession = owningSessionId
+				? currentSessions.find((s) => s.id === owningSessionId)
+				: undefined;
+			const firstSessionRoot =
+				owningSession?.projectRoot ?? currentSessions.find((s) => s.projectRoot)?.projectRoot;
 			const normalized = JSON.parse(
-				JSON.stringify({ projectRoot: firstSessionRoot ?? null, nonce, subscriptions })
+				JSON.stringify({
+					projectRoot: firstSessionRoot ?? null,
+					sessionId: owningSessionId ?? null,
+					nonce,
+					subscriptions,
+				})
 			);
 			return {
 				subscriptions,
 				firstSessionRoot,
+				owningSessionId,
 				snapshot: canonicalJson(normalized),
 			};
 		},
@@ -505,7 +550,8 @@ function CuePipelineEditorInner({
 		async (
 			targets: readonly CuePipeline[],
 			currentSessions: readonly SessionInfo[],
-			nonce: number
+			nonce: number,
+			scopeSessionId?: string
 		): Promise<{
 			snapshot: string;
 			violations: CuePolicyViolation[];
@@ -516,10 +562,11 @@ function CuePipelineEditorInner({
 				policyEvalTimerRef.current = null;
 			}
 			const seq = ++policyEvalSeqRef.current;
-			const { subscriptions, firstSessionRoot, snapshot } = buildPolicySnapshot(
+			const { subscriptions, firstSessionRoot, owningSessionId, snapshot } = buildPolicySnapshot(
 				targets,
 				currentSessions,
-				nonce
+				nonce,
+				scopeSessionId
 			);
 			const evaluateConfig =
 				typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
@@ -540,6 +587,7 @@ function CuePipelineEditorInner({
 				const result = await evaluateConfig({
 					config: { subscriptions },
 					projectRoot: firstSessionRoot,
+					...(owningSessionId ? { sessionId: owningSessionId } : {}),
 					chokePoint: 'config-save',
 				});
 				if (!policyMountedRef.current || seq !== policyEvalSeqRef.current) {
@@ -572,7 +620,12 @@ function CuePipelineEditorInner({
 		const evaluateConfig =
 			typeof window !== 'undefined' ? window.maestro?.cuePolicy?.evaluateConfig : undefined;
 		if (!evaluateConfig || policyEvalTargets.length === 0) {
-			const { snapshot } = buildPolicySnapshot(policyEvalTargets, sessions, policyCheckNonce);
+			const { snapshot } = buildPolicySnapshot(
+				policyEvalTargets,
+				sessions,
+				policyCheckNonce,
+				activeScopeSessionId
+			);
 			lastEvaluatedPolicyRef.current = { snapshot, violations: [], error: null };
 			setPolicyViolations([]);
 			setPolicyError(null);
@@ -582,7 +635,12 @@ function CuePipelineEditorInner({
 		setPolicyChecking(true);
 		const timer = setTimeout(() => {
 			policyEvalTimerRef.current = null;
-			void runPolicyEvaluationNow(policyEvalTargets, sessions, policyCheckNonce);
+			void runPolicyEvaluationNow(
+				policyEvalTargets,
+				sessions,
+				policyCheckNonce,
+				activeScopeSessionId
+			);
 		}, 500);
 		policyEvalTimerRef.current = timer;
 		return () => {
@@ -592,7 +650,14 @@ function CuePipelineEditorInner({
 			}
 			policyEvalSeqRef.current += 1;
 		};
-	}, [policyEvalTargets, sessions, policyCheckNonce, buildPolicySnapshot, runPolicyEvaluationNow]);
+	}, [
+		policyEvalTargets,
+		sessions,
+		policyCheckNonce,
+		activeScopeSessionId,
+		buildPolicySnapshot,
+		runPolicyEvaluationNow,
+	]);
 
 	// Map each policy violation to matching canvas node compositeIds (`pipelineId:nodeId`)
 	const nodePolicyViolations = useMemo(() => {
@@ -724,6 +789,46 @@ function CuePipelineEditorInner({
 		[policyViolations]
 	);
 
+	const pendingPolicyModalContext = useMemo(() => {
+		if (!pendingPolicyReview) return undefined;
+		const violationSessionIds = Array.from(
+			new Set(
+				pendingPolicyReview.violations
+					.map((v) => v.sessionId?.trim())
+					.filter((id): id is string => Boolean(id))
+			)
+		);
+		const { owningSessionId, firstSessionRoot } = buildPolicySnapshot(
+			policyEvalTargets,
+			sessions,
+			policyCheckNonce,
+			activeScopeSessionId
+		);
+		const resolvedSessionId =
+			violationSessionIds.length === 1
+				? violationSessionIds[0]
+				: violationSessionIds.length > 1
+					? undefined
+					: owningSessionId;
+		const resolvedSession = resolvedSessionId
+			? sessions.find((s) => s.id === resolvedSessionId)
+			: undefined;
+		const resolvedProjectRoot = resolvedSession?.projectRoot ?? firstSessionRoot;
+		const pipelineName = policyEvalTargets.length === 1 ? policyEvalTargets[0].name : undefined;
+		return {
+			projectRoot: resolvedProjectRoot,
+			sessionId: resolvedSessionId,
+			pipelineName,
+		};
+	}, [
+		pendingPolicyReview,
+		buildPolicySnapshot,
+		policyEvalTargets,
+		sessions,
+		policyCheckNonce,
+		activeScopeSessionId,
+	]);
+
 	const handleSaveWithPolicyCheck = useCallback(async () => {
 		let draftsValid = true;
 		flushSync(() => {
@@ -737,12 +842,18 @@ function CuePipelineEditorInner({
 		const targets = policyEvalTargetsRef.current;
 		const currentSessions = sessionsRef.current;
 		const nonce = policyCheckNonceRef.current;
-		const { snapshot: currentSnapshot } = buildPolicySnapshot(targets, currentSessions, nonce);
+		const scopeSessionId = activeScopeSessionIdRef.current;
+		const { snapshot: currentSnapshot } = buildPolicySnapshot(
+			targets,
+			currentSessions,
+			nonce,
+			scopeSessionId
+		);
 
 		const evaluated =
 			lastEvaluatedPolicyRef.current?.snapshot === currentSnapshot
 				? lastEvaluatedPolicyRef.current
-				: await runPolicyEvaluationNow(targets, currentSessions, nonce);
+				: await runPolicyEvaluationNow(targets, currentSessions, nonce, scopeSessionId);
 
 		if (!evaluated) return;
 
@@ -750,7 +861,8 @@ function CuePipelineEditorInner({
 		const { snapshot: latestSnapshot } = buildPolicySnapshot(
 			policyEvalTargetsRef.current,
 			sessionsRef.current,
-			policyCheckNonceRef.current
+			policyCheckNonceRef.current,
+			activeScopeSessionIdRef.current
 		);
 		if (latestSnapshot !== currentSnapshot) return;
 
@@ -1424,6 +1536,7 @@ function CuePipelineEditorInner({
 						targetLabel={
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
+						context={pendingPolicyModalContext}
 						onApplySaferAlternative={(violation) => {
 							handleApplyPolicySafeFix(violation);
 							setPendingPolicyReview(null);
@@ -1437,7 +1550,8 @@ function CuePipelineEditorInner({
 								const { snapshot: latestSnapshot } = buildPolicySnapshot(
 									policyEvalTargetsRef.current,
 									sessionsRef.current,
-									policyCheckNonceRef.current
+									policyCheckNonceRef.current,
+									activeScopeSessionIdRef.current
 								);
 								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
 									void handleSave();
@@ -1453,6 +1567,7 @@ function CuePipelineEditorInner({
 						targetLabel={
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
+						context={pendingPolicyModalContext}
 						onApplySaferAlternative={(violation) => {
 							handleApplyPolicySafeFix(violation);
 							setPendingPolicyReview(null);
@@ -1466,7 +1581,8 @@ function CuePipelineEditorInner({
 								const { snapshot: latestSnapshot } = buildPolicySnapshot(
 									policyEvalTargetsRef.current,
 									sessionsRef.current,
-									policyCheckNonceRef.current
+									policyCheckNonceRef.current,
+									activeScopeSessionIdRef.current
 								);
 								if (!reviewedSnapshot || latestSnapshot === reviewedSnapshot) {
 									void handleSave();

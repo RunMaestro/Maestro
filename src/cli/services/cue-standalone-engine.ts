@@ -64,6 +64,7 @@
 // imports defer that whole graph to the moment a subscription actually fires.
 import type { CueEngine, CueEngineDeps } from '../../main/cue/cue-engine';
 import type { CueEscalationGate } from '../../main/cue/policy/cue-escalation-gate';
+import type { CuePolicyService } from '../../main/cue/policy/cue-policy-service';
 import type { CueAutoRunLaunchParams } from '../../main/cue/cue-autorun-executor';
 import type { SshRemoteSettingsStore } from '../../main/utils/ssh-remote-resolver';
 // The one static VALUE import from that graph, and safe: the router takes
@@ -314,13 +315,26 @@ function buildOnCueRun(
 	onLog: StandaloneCueLog,
 	onExternalNotification: ((notification: CueExternalNotification) => void) | undefined,
 	runAutoRun: StandaloneCueAutoRun | undefined,
-	autoRunStops: Map<string, AbortController>
+	autoRunStops: Map<string, AbortController>,
+	policyService?: CuePolicyService
 ): CueEngineDeps['onCueRun'] {
 	return async (params) => {
 		const executors = await loadExecutors();
 		const deps: CueRunActionDeps = {
-			executeCuePrompt: executors.executeCuePrompt,
-			executeCueShell: executors.executeCueShell,
+			executeCuePrompt: policyService
+				? (config) =>
+						executors.executeCuePrompt({
+							...config,
+							policyService: config.policyService ?? policyService,
+						})
+				: executors.executeCuePrompt,
+			executeCueShell: policyService
+				? (config) =>
+						executors.executeCueShell({
+							...config,
+							policyService: config.policyService ?? policyService,
+						})
+				: executors.executeCueShell,
 			executeCueCli: executors.executeCueCli,
 			stopCueRun: executors.stopCueRun,
 			findSession: (sessionId) =>
@@ -423,10 +437,14 @@ export interface StandaloneCueEngineOptions {
 	 * inline with the run.
 	 */
 	onExternalNotification?: (notification: CueExternalNotification) => void;
+	/** Optional pre-built CuePolicyService override (primarily for tests or custom host wiring). */
+	policyService?: CuePolicyService;
 	/** Optional pre-built CP5 escalation gate override (primarily for tests). */
 	escalationGate?: CueEscalationGate;
 	/** How an `action: autorun` subscription runs. Absent means it cannot: the run fails and says why. */
 	runAutoRun?: StandaloneCueAutoRun;
+	/** Optional Maestro data directory override for policy runtime initialization (defaults to `resolveUserDataDir()`). */
+	dataDir?: string;
 }
 
 /** Build the full `CueEngineDeps` for a standalone runner. Exported separately from the engine construction so a caller (tests, `inspect`) can build deps without booting a real engine loop. */
@@ -443,7 +461,8 @@ export function buildStandaloneCueEngineDeps(
 			onLog,
 			options.onExternalNotification,
 			options.runAutoRun,
-			autoRunStops
+			autoRunStops,
+			options.policyService
 		),
 		onStopCueRun: (runId) => {
 			const autoRunStop = autoRunStops.get(runId);
@@ -496,19 +515,22 @@ export async function createStandaloneCueEngine(
 
 	const onLog = options.onLog ?? consoleCueLog;
 	let engineRef: CueEngine | null = null;
-	let policyServicePromise: ReturnType<
-		typeof policyRuntime.createCuePolicyServiceForDataDir
-	> | null = null;
-	const resolveStandalonePolicyService = async () => {
-		if (!policyServicePromise) {
-			policyServicePromise = policyRuntime.createCuePolicyServiceForDataDir({
+
+	// Eagerly initialize and install the headless policy service BEFORE creating
+	// the CueEngine or arming any trigger source so trigger guards (SusFactor
+	// fail-closed / enterprise ceiling), prompt execution (external permission
+	// defaults / managed ceiling), and the escalation gate all share one active
+	// policy authority.
+	const policyService: CuePolicyService =
+		options.policyService ??
+		(
+			await policyRuntime.createCuePolicyServiceForDataDir({
+				...(options.dataDir ? { dataDir: options.dataDir } : {}),
 				useWorker: false,
 				headless: true,
-			});
-		}
-		const runtime = await policyServicePromise;
-		return runtime.service;
-	};
+			})
+		).service;
+	policyRuntime.setDesktopCuePolicyService(policyService);
 
 	// Standalone headless runner ALWAYS fails closed on runtime boundary hits
 	// (never parks interactive escalations) and forwards structured escalation
@@ -516,7 +538,7 @@ export async function createStandaloneCueEngine(
 	const escalationGate =
 		options.escalationGate ??
 		new CueEscalationGateCtor({
-			policyService: resolveStandalonePolicyService,
+			policyService: async () => policyService,
 			headless: true,
 			isDraining: () => engineRef?.isDraining() ?? false,
 			onLog: (level, message, data) => onLog(level, message, data),
@@ -527,6 +549,7 @@ export async function createStandaloneCueEngine(
 	engineRef = new CueEngineCtor(
 		buildStandaloneCueEngineDeps({
 			...options,
+			policyService,
 			escalationGate,
 		})
 	);

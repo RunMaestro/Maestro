@@ -12,6 +12,8 @@ import * as path from 'path';
 import { getWakaTimeManager } from '../wakatime-instance';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
 import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CueDispatchPolicyContext } from './cue-queue-persistence';
 import type { CuePolicyService } from './policy/cue-policy-service';
 import type { SessionInfo } from '../../shared/types';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
@@ -125,6 +127,22 @@ export interface CueExecutionConfig {
 	policyProjectRoot?: string;
 	/** Owning/dispatching agent Auto Run folder for policy hash lookup (defaults to session.autoRunFolderPath). */
 	policyAutoRunFolderPath?: string;
+	/** Original output_prompt for two-phase runs (undefined during the :output phase itself). */
+	outputPrompt?: string;
+	/** Legacy cli_output delivery target carried for escalation park/resume fidelity. */
+	cliOutput?: { target: string };
+	/** Subscription turn settings (tier/model/effort) carried for escalation park/resume fidelity. */
+	turnSettings?: CueTurnSettings;
+	/** Chain hop depth carried for escalation park/resume fidelity. */
+	chainDepth?: number;
+	/** Chain root run ID carried for escalation park/resume fidelity. */
+	chainRootId?: string;
+	/** Immediate parent event/run ID carried for escalation park/resume fidelity. */
+	parentEventId?: string;
+	/** Pipeline display name carried for escalation park/resume fidelity. */
+	pipelineName?: string;
+	/** Full dispatching subscription policy context carried for escalation park/resume fidelity. */
+	dispatchPolicy?: CueDispatchPolicyContext;
 }
 
 /**

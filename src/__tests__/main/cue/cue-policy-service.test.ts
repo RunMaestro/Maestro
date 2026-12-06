@@ -1296,4 +1296,168 @@ describe('PR #2252 policy-core security & correctness regressions', () => {
 		expect(noHandlerRes.dispatched).toBe(false);
 		expect(noHandlerRes.error).toMatch(/dispatcher/i);
 	});
+
+	it('matches session-bound editor waivers in evaluateConfig when sessionId matches and rejects mismatched or omitted sessionId', async () => {
+		const { service } = buildService();
+		await service.init();
+
+		const yamlText = [
+			'settings:',
+			'  max_concurrent: 5',
+			'subscriptions:',
+			'  - name: pr-shell',
+			'    event: github.pull_request',
+			'    action: command',
+			'    command:',
+			'      mode: shell',
+			'      shell: npm test',
+		].join('\n');
+
+		// Initial evaluation surfaces both the Tier 1 settings guardrail and Tier 2 shell advisory
+		// and stamps the owning sessionId onto each violation.
+		const initial = await service.evaluateConfig({
+			yamlText,
+			projectRoot,
+			sessionId: 'sess-alpha',
+			chokePoint: 'config-save',
+		});
+		expect(initial.ok).toBe(false);
+		const tier1 = initial.violations.find((v) => v.policyId === 'cue.guard.max-concurrent');
+		const tier2 = initial.violations.find((v) => v.policyId === 'cue.risk.shell-untrusted-payload');
+		expect(tier1).toBeDefined();
+		expect(tier2).toBeDefined();
+		expect(tier1!.sessionId).toBe('sess-alpha');
+		expect(tier2!.sessionId).toBe('sess-alpha');
+
+		// Grant session-bound waivers exactly like CueYamlEditor inline flex + risk modal.
+		const tier1Waiver = await service.grantWaiver({
+			policyId: tier1!.policyId,
+			scope: 'project',
+			projectRoot,
+			sessionId: 'sess-alpha',
+			configHash: tier1!.configHash,
+			overrideValue: tier1!.currentValue,
+			actorSurface: 'desktop-ui',
+			reason: 'Flexed inline from YAML editor',
+		});
+		const tier2Waiver = await service.grantWaiver({
+			policyId: tier2!.policyId,
+			scope: 'subscription',
+			projectRoot,
+			sessionId: 'sess-alpha',
+			subscriptionName: 'pr-shell',
+			configHash: tier2!.configHash,
+			subscriptionHash: tier2!.subscriptionHash,
+			actorSurface: 'desktop-ui',
+			reason: 'Reviewed in YAML editor',
+		});
+
+		// Re-evaluating with the matching sessionId clears both violations and reports appliedWaivers.
+		const matched = await service.evaluateConfig({
+			yamlText,
+			projectRoot,
+			sessionId: 'sess-alpha',
+			chokePoint: 'config-save',
+		});
+		expect(matched.ok).toBe(true);
+		expect(matched.violations).toHaveLength(0);
+		expect(matched.appliedWaivers.map((w) => w.waiverId).sort()).toEqual(
+			[tier1Waiver.waiverId, tier2Waiver.waiverId].sort()
+		);
+
+		// Strict session binding: evaluating with a DIFFERENT sessionId MUST NOT apply sess-alpha waivers.
+		const wrongSession = await service.evaluateConfig({
+			yamlText,
+			projectRoot,
+			sessionId: 'sess-beta',
+			chokePoint: 'config-save',
+		});
+		expect(wrongSession.ok).toBe(false);
+		expect(wrongSession.appliedWaivers).toHaveLength(0);
+		expect(wrongSession.violations.map((v) => v.policyId).sort()).toEqual([
+			'cue.guard.max-concurrent',
+			'cue.risk.shell-untrusted-payload',
+		]);
+
+		// Strict session binding: omitting sessionId MUST ALSO NOT apply session-bound waivers.
+		const missingSession = await service.evaluateConfig({
+			yamlText,
+			projectRoot,
+			chokePoint: 'config-save',
+		});
+		expect(missingSession.ok).toBe(false);
+		expect(missingSession.appliedWaivers).toHaveLength(0);
+		expect(missingSession.violations.map((v) => v.policyId).sort()).toEqual([
+			'cue.guard.max-concurrent',
+			'cue.risk.shell-untrusted-payload',
+		]);
+	});
+
+	it('resolves subscription-level sessionId from explicit sub.agent_id before falling back to input.sessionId', async () => {
+		const { service } = buildService();
+		await service.init();
+
+		const config = {
+			settings: {},
+			subscriptions: [
+				{
+					name: 'owned-by-b',
+					agent_id: 'sess-b',
+					event: 'github.pull_request',
+					action: 'command' as const,
+					command: { mode: 'shell' as const, shell: 'npm test' },
+				},
+			],
+		};
+
+		// Evaluating from editor opened on sess-a still attributes the subscription violation to sess-b.
+		const initial = await service.evaluateConfig({
+			config,
+			projectRoot,
+			sessionId: 'sess-a',
+			chokePoint: 'config-save',
+		});
+		expect(initial.ok).toBe(false);
+		expect(initial.violations).toHaveLength(1);
+		expect(initial.violations[0].sessionId).toBe('sess-b');
+
+		// A waiver bound to sess-a MUST NOT clear a subscription owned by sess-b.
+		await service.grantWaiver({
+			policyId: 'cue.risk.shell-untrusted-payload',
+			scope: 'subscription',
+			projectRoot,
+			sessionId: 'sess-a',
+			subscriptionName: 'owned-by-b',
+			subscriptionHash: initial.violations[0].subscriptionHash,
+			actorSurface: 'desktop-ui',
+		});
+		const afterWrongOwner = await service.evaluateConfig({
+			config,
+			projectRoot,
+			sessionId: 'sess-a',
+			chokePoint: 'config-save',
+		});
+		expect(afterWrongOwner.ok).toBe(false);
+		expect(afterWrongOwner.violations).toHaveLength(1);
+
+		// A waiver bound to sess-b DOES clear the subscription even when evaluated from sess-a or without input.sessionId.
+		const ownerWaiver = await service.grantWaiver({
+			policyId: 'cue.risk.shell-untrusted-payload',
+			scope: 'subscription',
+			projectRoot,
+			sessionId: 'sess-b',
+			subscriptionName: 'owned-by-b',
+			subscriptionHash: initial.violations[0].subscriptionHash,
+			actorSurface: 'desktop-ui',
+		});
+		const afterOwnerWaiver = await service.evaluateConfig({
+			config,
+			projectRoot,
+			sessionId: 'sess-a',
+			chokePoint: 'config-save',
+		});
+		expect(afterOwnerWaiver.ok).toBe(true);
+		expect(afterOwnerWaiver.violations).toHaveLength(0);
+		expect(afterOwnerWaiver.appliedWaivers.map((w) => w.waiverId)).toEqual([ownerWaiver.waiverId]);
+	});
 });

@@ -1032,6 +1032,36 @@ describe('CueYamlEditor', () => {
 			expect(screen.getByTestId('yaml-policy-panel')).toBeInTheDocument();
 		});
 
+		it('passes the owning sessionId to evaluateConfig so session-bound waivers clear inline and on reopen', async () => {
+			const mockEvaluateConfig = vi.fn().mockResolvedValue({
+				ok: true,
+				outcome: 'allow',
+				chokePoint: 'config-save',
+				preset: 'balanced',
+				managedPolicyRevision: null,
+				appliedWaivers: [],
+				evaluatedAt: Date.now(),
+				violations: [],
+			});
+
+			(window as unknown as Record<string, Record<string, unknown>>).maestro.cuePolicy = {
+				evaluateConfig: mockEvaluateConfig,
+			};
+
+			mockReadYaml.mockResolvedValue('subscriptions:\n  - name: clean\n    event: time.heartbeat');
+			render(<CueYamlEditor {...defaultProps} />);
+
+			await waitFor(() => {
+				expect(mockEvaluateConfig).toHaveBeenCalledWith(
+					expect.objectContaining({
+						projectRoot: defaultProps.projectRoot,
+						sessionId: defaultProps.sessionId,
+						chokePoint: 'config-save',
+					})
+				);
+			});
+		});
+
 		it('applyYamlSafeFix updates list-header permission_mode and restricts fallback scans to the flagged subscription block', () => {
 			const headerYaml = [
 				'subscriptions:',

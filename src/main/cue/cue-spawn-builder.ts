@@ -8,6 +8,9 @@
  */
 
 import type { CueExecutionConfig } from './cue-executor';
+import type { CueSubscription } from './cue-types';
+import type { CueDispatchPolicyContext } from './cue-queue-persistence';
+import type { SessionInfo } from '../../shared/types';
 import { getAgentDefinition, getAgentCapabilities } from '../agents';
 import { buildAgentArgs, applyAgentConfigOverrides } from '../utils/agent-args';
 import {
@@ -90,8 +93,18 @@ export type CueSpawnPermissionResolution =
 	| { ok: true; mode: CuePermissionMode; policyReceiptId?: string }
 	| { ok: false; message: string };
 
-function resolveSavedSubscriptionPolicyIdentity(
-	config: CueExecutionConfig,
+export interface CuePolicyIdentityInput {
+	subscription: CueSubscription;
+	session: Pick<SessionInfo, 'id' | 'autoRunFolderPath'>;
+	projectRoot: string;
+	pipelineName?: string;
+	policySessionId?: string;
+	policyProjectRoot?: string;
+	policyAutoRunFolderPath?: string;
+}
+
+export function resolveSavedSubscriptionPolicyIdentity(
+	config: CuePolicyIdentityInput,
 	policyService: CuePolicyService
 ): {
 	subscriptionName: string;
@@ -137,7 +150,8 @@ function resolveSavedSubscriptionPolicyIdentity(
 					if (savedSub && savedSub.name) {
 						return {
 							subscriptionName: savedSub.name,
-							pipelineName: savedSub.pipeline_name ?? config.subscription.pipeline_name,
+							pipelineName:
+								savedSub.pipeline_name ?? config.pipelineName ?? config.subscription.pipeline_name,
 							subscriptionHash: policyService.computeSubscriptionHash(savedSub, hashOpts),
 							configHash: policyService.computeConfigHash(parsedConfig, hashOpts),
 						};
@@ -151,7 +165,7 @@ function resolveSavedSubscriptionPolicyIdentity(
 
 	return {
 		subscriptionName: rawName,
-		pipelineName: config.subscription.pipeline_name,
+		pipelineName: config.pipelineName ?? config.subscription.pipeline_name,
 		subscriptionHash: policyService.computeSubscriptionHash(config.subscription, hashOpts),
 	};
 }
@@ -265,14 +279,28 @@ export async function resolveCueSpawnPermissionMode(
 						subscriptionHash,
 						...(configHash ? { configHash } : {}),
 					});
-			const crossSessionPolicy =
-				policySessionId !== config.session.id || policyProjectRoot !== config.projectRoot
+			const isCrossSession =
+				policySessionId !== config.session.id || policyProjectRoot !== config.projectRoot;
+			const mergedDispatchPolicy: CueDispatchPolicyContext | undefined =
+				config.dispatchPolicy || isCrossSession
 					? {
-							sourceSessionId: policySessionId,
-							...(policyProjectRoot ? { sourceProjectRoot: policyProjectRoot } : {}),
-							permissionMode: 'full' as const,
+							...(config.dispatchPolicy ?? {}),
+							...(isCrossSession
+								? {
+										sourceSessionId: config.dispatchPolicy?.sourceSessionId ?? policySessionId,
+										...(config.dispatchPolicy?.sourceProjectRoot || policyProjectRoot
+											? {
+													sourceProjectRoot:
+														config.dispatchPolicy?.sourceProjectRoot ?? policyProjectRoot,
+												}
+											: {}),
+										permissionMode: config.dispatchPolicy?.permissionMode ?? ('full' as const),
+									}
+								: {}),
 						}
 					: undefined;
+			const resolvedOutputPrompt = config.outputPrompt ?? config.subscription.output_prompt;
+			const resolvedCliOutput = config.cliOutput ?? config.subscription.cli_output;
 			await gate
 				.parkOrBlock({
 					policyId: 'cue.critical.unattended-full-access',
@@ -282,20 +310,24 @@ export async function resolveCueSpawnPermissionMode(
 					sessionName: config.session.name,
 					toolType: config.session.toolType,
 					subscriptionName,
-					pipelineName,
+					pipelineName: config.pipelineName ?? pipelineName,
 					projectRoot: policyProjectRoot,
 					event: config.event,
 					dispatchContext: {
 						prompt: config.subscription.prompt ?? '',
-						outputPrompt: config.subscription.output_prompt,
-						cliOutput: config.subscription.cli_output,
+						...(resolvedOutputPrompt !== undefined ? { outputPrompt: resolvedOutputPrompt } : {}),
+						...(resolvedCliOutput !== undefined ? { cliOutput: resolvedCliOutput } : {}),
 						action: config.subscription.action,
 						command: config.subscription.command,
 						notify: config.subscription.notify,
 						autoRun: config.subscription.auto_run,
+						...(config.turnSettings !== undefined ? { turnSettings: config.turnSettings } : {}),
+						...(config.chainDepth !== undefined ? { chainDepth: config.chainDepth } : {}),
+						...(config.chainRootId !== undefined ? { chainRootId: config.chainRootId } : {}),
+						...(config.parentEventId !== undefined ? { parentEventId: config.parentEventId } : {}),
 						projectRoot: policyProjectRoot,
 						guardKind: 'unattended_full_access',
-						...(crossSessionPolicy ? { dispatchPolicy: crossSessionPolicy } : {}),
+						...(mergedDispatchPolicy ? { dispatchPolicy: mergedDispatchPolicy } : {}),
 					},
 					violation,
 					subscriptionHash,

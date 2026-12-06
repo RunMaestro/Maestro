@@ -448,10 +448,25 @@ export function registerCueCallbacks(
 								subscriptions?: Array<Record<string, unknown>>;
 							})
 						: {};
+				const rawSessionId =
+					typeof payload.sessionId === 'string' && payload.sessionId.trim().length > 0
+						? payload.sessionId.trim()
+						: undefined;
+				const rawAgentId =
+					typeof payload.agentId === 'string' && payload.agentId.trim().length > 0
+						? payload.agentId.trim()
+						: undefined;
+				const resolvedSessionId =
+					rawSessionId ??
+					(rawAgentId
+						? (readStoredSessions().find((s) => s.id === rawAgentId || s.name === rawAgentId)?.id ??
+							rawAgentId)
+						: undefined);
 				const policyEvaluation = await policyService.evaluateConfig({
 					chokePoint: 'config-load',
 					actorSurface: actor.cli ? 'cli-ws' : 'web-desktop',
 					projectRoot,
+					...(resolvedSessionId ? { sessionId: resolvedSessionId } : {}),
 					yamlText: rawContent,
 					config: {
 						settings: (parsedObj.settings ?? {}) as Partial<CueSettings> & Record<string, unknown>,

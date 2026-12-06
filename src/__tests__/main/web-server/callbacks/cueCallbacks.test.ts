@@ -156,6 +156,12 @@ describe('registerCueCallbacks security & parity regressions', () => {
 		expect(validateResult.projectRoot).toBe(projectA);
 		expect(validateResult.projectRoot).toBe(showResult.projectRoot);
 		expect(validateResult.configPath).toBe(path.join(projectA, '.maestro', 'cue.yaml'));
+		expect(mockEvaluateConfig).toHaveBeenCalledWith(
+			expect.objectContaining({
+				projectRoot: projectA,
+				sessionId: 'agent-b',
+			})
+		);
 
 		// Even with an unknown agentId, explicit projectRoot still wins without throwing.
 		const withUnknownAgent = (await parityHandler(

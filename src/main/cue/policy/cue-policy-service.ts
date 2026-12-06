@@ -115,6 +115,8 @@ export interface CueEvaluateConfigInput {
 	/** Pre-parsed config object (used directly when `yamlText` is omitted). */
 	config?: CueConfigPolicyInput;
 	projectRoot?: string;
+	/** Optional owning session/agent ID used to match session-bound waivers. */
+	sessionId?: string;
 	autoRunFolderPath?: string;
 	chokePoint?: 'config-load' | 'config-save';
 	actorSurface?: CueActorSurface;
@@ -1141,6 +1143,7 @@ export class CuePolicyService {
 		limitValue?: unknown;
 		line?: number;
 		nodeKey?: string;
+		sessionId?: string;
 		safeFix?: CuePolicySafeFix;
 		configHash?: string;
 		subscriptionHash?: string;
@@ -1188,6 +1191,7 @@ export class CuePolicyService {
 			...(composed.enterpriseReason ? { enterpriseReason: composed.enterpriseReason } : {}),
 			...(params.line !== undefined ? { line: params.line } : {}),
 			...(params.nodeKey !== undefined ? { nodeKey: params.nodeKey } : {}),
+			...(params.sessionId ? { sessionId: params.sessionId } : {}),
 			...(params.safeFix ? { safeFix: params.safeFix } : {}),
 			...(params.configHash ? { configHash: params.configHash } : {}),
 			...(params.subscriptionHash ? { subscriptionHash: params.subscriptionHash } : {}),
@@ -1276,12 +1280,16 @@ export class CuePolicyService {
 		};
 
 		const subHashes = new Map<string, string>();
+		const subSessionIds = new Map<string, string>();
 		const configSubHashes: Array<{ name: string; hash: string }> = [];
 		for (const sub of parsedConfig.subscriptions) {
 			const hash = computeSubscriptionHash(sub, hashOpts);
 			configSubHashes.push({ name: sub.name, hash });
 			if (sub.name) {
 				subHashes.set(sub.name, hash);
+				if (isNonEmptyTarget(sub.agent_id)) {
+					subSessionIds.set(sub.name, sub.agent_id);
+				}
 			}
 		}
 		const configHash = computeConfigHashFromSubscriptionHashes(
@@ -1310,6 +1318,7 @@ export class CuePolicyService {
 			severity: 'block' | 'escalate' | 'warn';
 			code?: CuePolicyViolationCode;
 			targetLabel?: string;
+			sessionId?: string;
 			subscriptionName?: string;
 			pipelineName?: string;
 			currentValue?: unknown;
@@ -1325,6 +1334,13 @@ export class CuePolicyService {
 			const subHash = candidate.subscriptionName
 				? subHashes.get(candidate.subscriptionName)
 				: undefined;
+			const candidateSessionId = isNonEmptyTarget(candidate.sessionId)
+				? candidate.sessionId
+				: candidate.subscriptionName && subSessionIds.has(candidate.subscriptionName)
+					? subSessionIds.get(candidate.subscriptionName)
+					: isNonEmptyTarget(input.sessionId)
+						? input.sessionId
+						: undefined;
 
 			// Tier 0 floors NEVER consult waivers (INV-CUE-POL-02).
 			if (composed.tier === 0) {
@@ -1339,6 +1355,7 @@ export class CuePolicyService {
 						limitValue: candidate.limitValue,
 						line: candidate.line,
 						nodeKey: candidate.nodeKey,
+						sessionId: candidateSessionId,
 						safeFix: candidate.safeFix,
 						configHash,
 						subscriptionHash: subHash,
@@ -1359,6 +1376,7 @@ export class CuePolicyService {
 					const check = checkWaiverAgainstContext(waiver, {
 						policyId: composed.policyId,
 						projectRoot: input.projectRoot,
+						sessionId: candidateSessionId,
 						subscriptionName: candidate.subscriptionName,
 						pipelineName: candidate.pipelineName,
 						configHash,
@@ -1421,6 +1439,7 @@ export class CuePolicyService {
 					limitValue: candidate.limitValue,
 					line: candidate.line,
 					nodeKey: candidate.nodeKey,
+					sessionId: candidateSessionId,
 					safeFix: candidate.safeFix,
 					configHash,
 					subscriptionHash: subHash,
@@ -1996,6 +2015,10 @@ export class CuePolicyService {
 		// ---------------------------------------------------------------------
 		for (const sub of parsedConfig.subscriptions) {
 			const subName = sub.name ?? '';
+			const subSessionId = isNonEmptyTarget(sub.agent_id) ? sub.agent_id : undefined;
+			const evaluateSubCandidate = (
+				candidate: Omit<Parameters<typeof evaluateCandidate>[0], 'sessionId'>
+			) => evaluateCandidate({ ...candidate, sessionId: subSessionId });
 			const nodeKey = sub.target_node_key ?? subName;
 			const external = isExternalTriggerEvent(sub.event ?? '');
 			const affectedAgents = [
@@ -2007,7 +2030,7 @@ export class CuePolicyService {
 			if (subName && !SUB_NAME_SAFE_REGEX.test(subName)) {
 				const sanitized =
 					subName.replace(/[:\r\n\u0000-\u001f\u007f]/g, '-').slice(0, 128) || 'sub';
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.floor.sub-name-identity',
 					severity: 'block',
 					subscriptionName: subName,
@@ -2032,7 +2055,7 @@ export class CuePolicyService {
 
 			// Tier 0: path-containment on watch / prompt files
 			if (typeof sub.watch === 'string' && hasLexicalTraversalOrAbsolute(sub.watch)) {
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.floor.path-containment',
 					severity: 'block',
 					subscriptionName: subName,
@@ -2090,7 +2113,7 @@ export class CuePolicyService {
 					}
 				}
 				if (escapes) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.floor.path-containment',
 						severity: 'block',
 						subscriptionName: subName,
@@ -2116,7 +2139,7 @@ export class CuePolicyService {
 				typeof sub.webhook.secret === 'string' &&
 				sub.webhook.secret.length < MIN_WEBHOOK_SECRET_LENGTH
 			) {
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.floor.secret-redaction',
 					severity: 'block',
 					subscriptionName: subName,
@@ -2145,7 +2168,7 @@ export class CuePolicyService {
 				'env-only';
 
 			if (isShellAction && effectiveShellArgMode === 'posix-quoted' && platform === 'win32') {
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.floor.shell-arg-safety',
 					severity: 'block',
 					subscriptionName: subName,
@@ -2175,7 +2198,7 @@ export class CuePolicyService {
 
 			if (isShellAction && (external || effectiveShellArgMode === 'raw-legacy')) {
 				const shellText = sub.command?.mode === 'shell' ? sub.command.shell : '';
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.risk.shell-untrusted-payload',
 					severity: 'escalate',
 					subscriptionName: subName,
@@ -2216,7 +2239,7 @@ export class CuePolicyService {
 					sub.interval_minutes < minAllowed ||
 					sub.interval_minutes > maxAllowed
 				) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.heartbeat-interval',
 						severity: 'block',
 						code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
@@ -2245,7 +2268,7 @@ export class CuePolicyService {
 						forceUnoverridable: true,
 					});
 				} else if (sub.interval_minutes < 1 || !Number.isInteger(sub.interval_minutes)) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.heartbeat-interval',
 						severity: 'escalate',
 						subscriptionName: subName,
@@ -2265,7 +2288,7 @@ export class CuePolicyService {
 							'Use integer interval_minutes >= 1 (recommended >= 5) or grant a Tier 1 waiver.',
 					});
 				} else if (sub.interval_minutes < 5) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.heartbeat-interval',
 						severity: 'warn',
 						subscriptionName: subName,
@@ -2297,7 +2320,7 @@ export class CuePolicyService {
 					sub.poll_minutes < minAllowed ||
 					sub.poll_minutes > maxAllowed
 				) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.poll-interval',
 						severity: 'block',
 						code: rule.enterpriseLocked ? 'CUE_MANAGED_CEILING_EXCEEDED' : 'CUE_POLICY_BLOCKED',
@@ -2324,7 +2347,7 @@ export class CuePolicyService {
 						forceUnoverridable: true,
 					});
 				} else if (sub.poll_minutes < 5) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.poll-interval',
 						severity: 'warn',
 						subscriptionName: subName,
@@ -2354,7 +2377,7 @@ export class CuePolicyService {
 				if (value === undefined) return;
 				const bounds = CUE_PAYLOAD_AND_DEBOUNCE_BOUNDS[field];
 				if (value < bounds.minAllowed || value > bounds.maxAllowed) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.payload-and-debounce-limits',
 						severity: 'block',
 						subscriptionName: subName,
@@ -2377,7 +2400,7 @@ export class CuePolicyService {
 						forceUnoverridable: true,
 					});
 				} else if (value > bounds.defaultValue) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.guard.payload-and-debounce-limits',
 						severity: 'warn',
 						subscriptionName: subName,
@@ -2424,7 +2447,7 @@ export class CuePolicyService {
 				const rule = composeRule('cue.risk.high-fanout-amplification');
 				const maxAllowed = rule.bounds?.maxAllowed ?? 25;
 				const exceedsHard = rule.boundsUnsatisfiable || sub.fan_out.length > maxAllowed;
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.risk.high-fanout-amplification',
 					severity: exceedsHard ? 'block' : 'escalate',
 					...(exceedsHard && rule.enterpriseLocked
@@ -2453,7 +2476,7 @@ export class CuePolicyService {
 				const combinedTier3 =
 					rateOrBudgetRaised || (maxConcurrent !== undefined && maxConcurrent >= 8);
 				if (combinedTier3) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.critical.disable-all-rate-limits',
 						severity: 'escalate',
 						subscriptionName: subName,
@@ -2478,7 +2501,7 @@ export class CuePolicyService {
 							'Set a finite max_notifications cap or grant a Tier 3 waiver with reason (>= 8 chars) and confirmation phrase.',
 					});
 				} else {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.risk.cost-or-rate-cap-bypass',
 						severity: 'escalate',
 						subscriptionName: subName,
@@ -2507,7 +2530,7 @@ export class CuePolicyService {
 				typeof sub.max_runs_per_hour === 'number' &&
 				sub.max_runs_per_hour > presetConfig.max_runs_per_hour
 			) {
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.risk.cost-or-rate-cap-bypass',
 					severity: 'escalate',
 					subscriptionName: subName,
@@ -2556,7 +2579,7 @@ export class CuePolicyService {
 						}
 					}
 					if (externalDocs.length > 0) {
-						await evaluateCandidate({
+						await evaluateSubCandidate({
 							policyId: 'cue.risk.autorun-external-doc',
 							severity: 'escalate',
 							subscriptionName: subName,
@@ -2588,7 +2611,7 @@ export class CuePolicyService {
 					Array.isArray(sub.watch_ignore) &&
 					sub.watch_ignore.length === 0;
 				if (sub.allow_self_retrigger === true || lowCooldown || broadWithEmptyIgnore) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.risk.file-watcher-broad-glob',
 						severity: 'escalate',
 						subscriptionName: subName,
@@ -2626,7 +2649,7 @@ export class CuePolicyService {
 			if (external && requestedPermission !== undefined) {
 				const clampedMode = clampPermissionModeToCeiling(requestedPermission, enterprise.ceiling);
 				if (clampedMode.clamped) {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.critical.unattended-full-access',
 						severity: 'block',
 						code: 'CUE_MANAGED_CEILING_EXCEEDED',
@@ -2653,7 +2676,7 @@ export class CuePolicyService {
 						forceUnoverridable: true,
 					});
 				} else if (requestedPermission === 'full') {
-					await evaluateCandidate({
+					await evaluateSubCandidate({
 						policyId: 'cue.critical.unattended-full-access',
 						severity: 'escalate',
 						subscriptionName: subName,
@@ -2681,7 +2704,7 @@ export class CuePolicyService {
 			}
 
 			if (external && sub.auto_run?.worktree?.create_pr === true) {
-				await evaluateCandidate({
+				await evaluateSubCandidate({
 					policyId: 'cue.critical.unattended-full-access',
 					severity: 'escalate',
 					subscriptionName: subName,
@@ -2801,6 +2824,7 @@ export class CuePolicyService {
 				bundleHash: request.bundleHash,
 				contentHash: request.contentHash,
 				projectRoot: request.projectRoot,
+				sessionId: request.sessionId,
 				subscriptionName: request.subscriptionName,
 				blastRadius,
 				remediationSummary: `Resolve the Tier 0 floor violation (${composed.policyId}); safety floors cannot be waived.`,
@@ -2956,6 +2980,7 @@ export class CuePolicyService {
 			bundleHash: request.bundleHash,
 			contentHash: request.contentHash,
 			projectRoot: request.projectRoot,
+			sessionId: request.sessionId,
 			subscriptionName: request.subscriptionName,
 			blastRadius,
 			remediationSummary: isEnterpriseBlocked

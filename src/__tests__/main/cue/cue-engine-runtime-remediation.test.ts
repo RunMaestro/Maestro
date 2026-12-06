@@ -8,6 +8,8 @@ import {
 	initCueDb,
 	closeCueDb,
 	getCueDbHandle,
+	getPendingEscalation,
+	getQueuedEvents,
 	recordCueEvent,
 	updateCueEventStatus,
 	getCueRuntimeGuardHistory,
@@ -25,7 +27,10 @@ import {
 import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
 import { createCueRunManager } from '../../../main/cue/cue-run-manager';
 import { createCueDispatchService } from '../../../main/cue/cue-dispatch-service';
-import { createCueQueuePersistence } from '../../../main/cue/cue-queue-persistence';
+import {
+	createCueQueuePersistence,
+	DISPATCH_POLICY_KEY,
+} from '../../../main/cue/cue-queue-persistence';
 import { createCueFanInTracker } from '../../../main/cue/cue-fan-in-tracker';
 import { resolveCueSpawnPermissionMode } from '../../../main/cue/cue-spawn-builder';
 import { executeCueRunAction } from '../../../main/cue/cue-run-router';
@@ -3556,6 +3561,291 @@ describe('PR #2252 engine-runtime remediation regressions', () => {
 			} finally {
 				await runtime.dispose();
 			}
+		});
+
+		it('preserves outputPrompt, cliOutput, turnSettings, chain lineage, pipelineName, and full dispatchPolicy across full-access escalation park and approval', async () => {
+			const dataDir = path.join(tmpDir, 'full-access-park-data');
+			const dirOwner = path.join(tmpDir, 'owner-proj');
+			const dirTarget = path.join(tmpDir, 'target-proj');
+			fs.mkdirSync(path.join(dirOwner, '.maestro'), { recursive: true });
+			fs.mkdirSync(dirTarget, { recursive: true });
+			fs.mkdirSync(dataDir, { recursive: true });
+			initCueDb(undefined, path.join(dataDir, 'cue.db'));
+
+			fs.writeFileSync(
+				path.join(dirOwner, '.maestro', 'cue.yaml'),
+				[
+					'settings:',
+					'  max_concurrent: 2',
+					'subscriptions:',
+					'  - name: gh-full-chain',
+					'    event: github.pull_request',
+					'    permission_mode: full',
+					'    pipeline_name: PR Triage Pipeline',
+					'    prompt: "Review PR {{CUE_GH_TITLE}}"',
+					'    output_prompt: "Summarize findings for handoff"',
+				].join('\n'),
+				'utf-8'
+			);
+
+			const runtime = await createCuePolicyServiceForDataDir({
+				dataDir,
+				policyKeyFilePath: path.join(dataDir, 'policy.key'),
+				useWorker: false,
+			});
+			try {
+				const gate = new CueEscalationGate({
+					policyService: runtime.service,
+					getDb: getCueDbHandle,
+				});
+				setActiveCueEscalationGate(gate);
+
+				const fullDispatchPolicy = {
+					sourceSessionId: 'sess-owner',
+					sourceProjectRoot: dirOwner,
+					permissionMode: 'full' as const,
+					sourceOutputMaxChars: 8_000,
+					maxRunsPerHour: 15,
+					webhookBodyMaxChars: 12_000,
+					cliSendTimeoutMs: 45_000,
+					susfactorEnabled: true,
+					susfactorMaxChars: 4_096,
+				};
+				const turnSettings = { tier: 'low' as const, model: 'sonnet', effort: 'high' as const };
+				const cliOutput = { target: 'agent-summary' };
+				const outputPrompt = 'Summarize findings for handoff';
+
+				let runDone!: () => void;
+				const runFinished = new Promise<void>((resolve) => {
+					runDone = resolve;
+				});
+
+				const rm = createCueRunManager({
+					getSessions: () => [
+						{ id: 'sess-owner', name: 'Owner Agent', projectRoot: dirOwner },
+						{ id: 'sess-target', name: 'Target Agent', projectRoot: dirTarget },
+					],
+					getSessionSettings: () => ({ max_concurrent: 2 }),
+					onCueRun: async (req) =>
+						executeCueRunAction(
+							{
+								executeCuePrompt: vi.fn(async (cfg) => {
+									const perm = await resolveCueSpawnPermissionMode({
+										...cfg,
+										policyService: runtime.service,
+									});
+									expect(perm.ok).toBe(false);
+									return {
+										runId: cfg.runId,
+										sessionId: cfg.session.id,
+										sessionName: cfg.session.name,
+										subscriptionName: cfg.subscription.name,
+										pipelineName: cfg.subscription.pipeline_name,
+										event: cfg.event,
+										status: 'failed' as const,
+										executionStarted: false,
+										stdout: '',
+										stderr: perm.ok ? '' : perm.message,
+										exitCode: null,
+										durationMs: 1,
+										startedAt: new Date().toISOString(),
+										endedAt: new Date().toISOString(),
+									};
+								}),
+								executeCueShell: vi.fn(),
+								executeCueCli: vi.fn(),
+								stopCueRun: vi.fn(),
+								findSession: (id) =>
+									id === 'sess-owner'
+										? {
+												id: 'sess-owner',
+												name: 'Owner Agent',
+												toolType: 'claude-code',
+												cwd: dirOwner,
+												projectRoot: dirOwner,
+											}
+										: id === 'sess-target'
+											? {
+													id: 'sess-target',
+													name: 'Target Agent',
+													toolType: 'claude-code',
+													cwd: dirTarget,
+													projectRoot: dirTarget,
+												}
+											: undefined,
+								sshStore: { getSshRemotes: () => [] },
+								getAgentConfigValues: () => ({}),
+								onLog: vi.fn(),
+								onNotify: vi.fn(),
+							},
+							req
+						),
+					onLog: vi.fn(),
+					onRunCompleted: () => runDone(),
+					onRunStopped: () => runDone(),
+				});
+
+				rm.execute(
+					'sess-target',
+					'Review PR {{CUE_GH_TITLE}}',
+					createCueEvent('github.pull_request', 'gh-full-chain', { number: 42 }),
+					'gh-full-chain',
+					outputPrompt,
+					2,
+					cliOutput,
+					'prompt',
+					undefined,
+					undefined,
+					'PR Triage Pipeline',
+					'root-chain-1',
+					'parent-ev-1',
+					undefined,
+					undefined,
+					turnSettings,
+					undefined,
+					fullDispatchPolicy
+				);
+
+				await runFinished;
+
+				const pending = await gate.listPending();
+				expect(pending).toHaveLength(1);
+				expect(pending[0].policyId).toBe('cue.critical.unattended-full-access');
+				expect(pending[0].pipelineName).toBe('PR Triage Pipeline');
+
+				const rawRow = getPendingEscalation(pending[0].escalationId, getCueDbHandle()!);
+				expect(rawRow).not.toBeNull();
+				const storedCtx = JSON.parse(rawRow!.dispatchContextJson);
+				expect(storedCtx).toMatchObject({
+					prompt: 'Review PR {{CUE_GH_TITLE}}',
+					outputPrompt,
+					cliOutput,
+					turnSettings,
+					chainDepth: 2,
+					chainRootId: 'root-chain-1',
+					parentEventId: 'parent-ev-1',
+					dispatchPolicy: fullDispatchPolicy,
+				});
+
+				// Approve escalation and inspect the resumed cue_event_queue row
+				const approved = await gate.approveEscalation({
+					escalationId: pending[0].escalationId,
+					correlationToken: pending[0].correlationToken,
+					scope: 'once',
+					actorSurface: 'desktop',
+					reason: 'Operator reviewed PR triage escalation',
+					confirmPhrase: pending[0].violation.expectedConfirmPhrase,
+				});
+				expect(approved.ok).toBe(true);
+
+				const queuedRows = getQueuedEvents();
+				expect(queuedRows).toHaveLength(1);
+				const resumedRow = queuedRows[0];
+				expect(resumedRow.prompt).toBe('Review PR {{CUE_GH_TITLE}}');
+				expect(resumedRow.outputPrompt).toBe(outputPrompt);
+				expect(JSON.parse(resumedRow.cliOutputJson!)).toEqual(cliOutput);
+				expect(JSON.parse(resumedRow.turnSettingsJson!)).toEqual(turnSettings);
+				expect(resumedRow.chainDepth).toBe(2);
+				expect(resumedRow.chainRootId).toBe('root-chain-1');
+				expect(resumedRow.parentEventId).toBe('parent-ev-1');
+				const resumedEvent = JSON.parse(resumedRow.eventJson);
+				expect(resumedEvent[DISPATCH_POLICY_KEY]).toEqual(fullDispatchPolicy);
+			} finally {
+				await runtime.dispose();
+			}
+		});
+
+		it('does not re-attach outputPrompt or cliOutput during the :output phase while preserving turnSettings, chain lineage, and dispatchPolicy', async () => {
+			const seenRequests: Array<Record<string, unknown>> = [];
+			let done!: () => void;
+			const finished = new Promise<void>((resolve) => {
+				done = resolve;
+			});
+
+			const fullDispatchPolicy = {
+				sourceSessionId: 'sess-out',
+				sourceProjectRoot: '/tmp/out-proj',
+				permissionMode: 'full' as const,
+				sourceOutputMaxChars: 6_000,
+				maxRunsPerHour: 20,
+				webhookBodyMaxChars: 10_000,
+				cliSendTimeoutMs: 30_000,
+				susfactorEnabled: true,
+				susfactorMaxChars: 4_000,
+			};
+			const turnSettings = { tier: 'low' as const, model: 'sonnet', effort: 'high' as const };
+
+			const rm = createCueRunManager({
+				getSessions: () => [{ id: 'sess-out', name: 'Output Agent', projectRoot: '/tmp/out-proj' }],
+				getSessionSettings: () => ({ max_concurrent: 2 }),
+				onCueRun: async (req) => {
+					seenRequests.push(req as unknown as Record<string, unknown>);
+					return {
+						runId: req.runId,
+						sessionId: req.sessionId,
+						sessionName: 'Output Agent',
+						subscriptionName: req.subscriptionName,
+						event: req.event,
+						status: 'completed' as const,
+						stdout: 'main phase output',
+						stderr: '',
+						exitCode: 0,
+						durationMs: 1,
+						startedAt: new Date().toISOString(),
+						endedAt: new Date().toISOString(),
+					};
+				},
+				onLog: vi.fn(),
+				onRunCompleted: () => done(),
+				onRunStopped: () => done(),
+			});
+
+			rm.execute(
+				'sess-out',
+				'main prompt',
+				createCueEvent('file.changed', 'two-phase-sub', {}),
+				'two-phase-sub',
+				'summarize output',
+				2,
+				{ target: 'agent-next' },
+				'prompt',
+				undefined,
+				undefined,
+				'Two Phase Pipeline',
+				'root-chain-2',
+				'parent-ev-2',
+				undefined,
+				undefined,
+				turnSettings,
+				undefined,
+				fullDispatchPolicy
+			);
+
+			await finished;
+
+			expect(seenRequests).toHaveLength(2);
+			const [mainReq, outputReq] = seenRequests;
+			// Main phase carries outputPrompt, cliOutput, turnSettings, lineage, pipelineName, and dispatchPolicy
+			expect(mainReq.subscriptionName).toBe('two-phase-sub');
+			expect(mainReq.outputPrompt).toBe('summarize output');
+			expect(mainReq.cliOutput).toEqual({ target: 'agent-next' });
+			expect(mainReq.turnSettings).toEqual(turnSettings);
+			expect(mainReq.chainDepth).toBe(2);
+			expect(mainReq.chainRootId).toBe('root-chain-2');
+			expect(mainReq.parentEventId).toBe('parent-ev-2');
+			expect(mainReq.pipelineName).toBe('Two Phase Pipeline');
+			expect(mainReq.dispatchPolicy).toEqual(fullDispatchPolicy);
+
+			// :output phase MUST NOT re-attach outputPrompt or cliOutput, while keeping lineage/settings/policy
+			expect(outputReq.subscriptionName).toBe('two-phase-sub:output');
+			expect(outputReq.outputPrompt).toBeUndefined();
+			expect(outputReq.cliOutput).toBeUndefined();
+			expect(outputReq.turnSettings).toEqual(turnSettings);
+			expect(outputReq.chainDepth).toBe(2);
+			expect(outputReq.chainRootId).toBe('root-chain-2');
+			expect(outputReq.parentEventId).toBe(mainReq.runId);
+			expect(outputReq.pipelineName).toBe('Two Phase Pipeline');
+			expect(outputReq.dispatchPolicy).toEqual(fullDispatchPolicy);
 		});
 	});
 });

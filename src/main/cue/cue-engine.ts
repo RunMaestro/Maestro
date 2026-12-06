@@ -108,6 +108,7 @@ import { createCueMetrics, type CueMetrics, type CueMetricsCollector } from './c
 import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 import {
 	createCueQueuePersistence,
+	type CueDispatchPolicyContext,
 	type CueQueuePersistence,
 	type RestoredQueueEntry,
 	type DurableRestoreState,
@@ -175,6 +176,13 @@ export interface CueEngineDeps {
 		/** The subscription's `tier` / `model` / `effort`; the host resolves it
 		 *  against the target agent (see `resolveCueTurnSettings`). */
 		turnSettings?: CueTurnSettings;
+		outputPrompt?: string;
+		cliOutput?: { target: string };
+		pipelineName?: string;
+		chainDepth?: number;
+		chainRootId?: string;
+		parentEventId?: string;
+		dispatchPolicy?: CueDispatchPolicyContext;
 		permissionMode?: CuePermissionMode;
 		webhookBodyMaxChars?: number;
 		susfactorEnabled?: boolean;
