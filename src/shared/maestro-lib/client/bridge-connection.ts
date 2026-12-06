@@ -154,6 +154,11 @@ export class BridgeConnection {
 
 	constructor(private readonly options: BridgeConnectionOptions = {}) {}
 
+	/** The kind of peer this connection reached (`'headless'` for `maestro-cli host`), once connected. */
+	get connectedHostKind(): CliServerInfo['hostKind'] {
+		return this.hostKind;
+	}
+
 	/**
 	 * Connect to the running Maestro app.
 	 * Throws `MaestroNotRunningError` when no host is running or reachable.

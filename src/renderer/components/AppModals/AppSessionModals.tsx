@@ -123,6 +123,8 @@ export interface AppSessionModalsProps {
 	// NewAgentChoiceModal
 	onOpenManualSetup: () => void;
 	onOpenWizardSetup: () => void;
+	/** Manual Setup that also installs agent-memory-kit for the new agent. */
+	onOpenMemorySetup?: () => void;
 	wizardAvailable: boolean;
 }
 
@@ -172,6 +174,7 @@ export const AppSessionModals = memo(function AppSessionModals({
 	// NewAgentChoiceModal
 	onOpenManualSetup,
 	onOpenWizardSetup,
+	onOpenMemorySetup,
 	wizardAvailable,
 }: AppSessionModalsProps) {
 	// Determine if the rename modal is for a terminal tab or an AI tab
@@ -203,6 +206,7 @@ export const AppSessionModals = memo(function AppSessionModals({
 					onClose={closeNewAgentChoice}
 					onManualSetup={onOpenManualSetup}
 					onWizardSetup={onOpenWizardSetup}
+					onMemorySetup={onOpenMemorySetup}
 					wizardAvailable={wizardAvailable}
 				/>
 			)}

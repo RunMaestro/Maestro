@@ -645,6 +645,9 @@ maestro-cli create-agent "Codex Worker" -d . -t codex --model gpt-5.3-codex --en
 # Create an agent with SSH remote execution
 maestro-cli create-agent "Remote Agent" -d /home/user/project -t claude-code --ssh-remote <remote-id>
 
+# Create a Memory Agent (its own memory bank in the project; local agents only)
+maestro-cli create-agent "API Tester" -d ~/code/api -t claude-code --memory
+
 # Create an agent with all options
 maestro-cli create-agent "Full Config" -d /workspace \
 	-t claude-code \
@@ -778,6 +781,7 @@ The flag table below covers `create-agent`:
 | `--auto-run-folder <path>`        | Auto Run / playbooks folder for this agent                                                                               | `<cwd>/.maestro/playbooks` |
 | `--background`                    | Create the agent without selecting it in the Left Bar                                                                    | -                          |
 | `--focus`                         | Select the new agent after creating it (default)                                                                         | -                          |
+| `--memory`                        | Create a [Memory Agent](./memory-agents): its own memory bank, rules, and Cue heartbeat/dream                            | -                          |
 | `--json`                          | Machine-readable JSON output                                                                                             | -                          |
 
 `duplicate-agent <agent>` copies what the Left Bar's **Duplicate...** copies, through the same rules the New Agent modal prefills from: provider, working directory, group, additional directories, nudge and new session messages, custom path, args, env vars, model, effort, context window and provider path, Adaptive Mode, Agent Resilience, Codex automatic resets and transport, and the SSH remote. It does not copy tabs, history, the Auto Run folder (the copy gets `<cwd>/.maestro/playbooks`), or SSH history-sync flags. A name already in use is refused, as in the modal; sharing the source's directory prints a warning. The Pianola manager cannot be duplicated. Read the copy back with `show-agent <new-id>`.

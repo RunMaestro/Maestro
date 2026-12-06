@@ -48,6 +48,7 @@ import { useSessionRestoration } from '../../../renderer/hooks/session/useSessio
 import { captureException } from '../../../renderer/utils/sentry';
 import { createGroupFromTabRefs } from '../../../renderer/utils/panelLayout';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
+import { MEMORY_AGENT_SSH_REFUSAL, memoryAgentSessionMessage } from '../../../shared/memoryKit';
 
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
 vi.mock('../../../renderer/utils/sentry', () => ({
@@ -208,6 +209,32 @@ describe('useSessionLifecycle', () => {
 				remoteId: 'remote-1',
 				workingDirOverride: '/remote',
 			});
+		});
+
+		it('refuses to put a Memory Agent on an SSH remote and leaves it unchanged', async () => {
+			const naming = memoryAgentSessionMessage('Agent');
+			const session = createMockSession({ id: 'session-1', newSessionMessage: naming });
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+
+			await expect(
+				result.current.handleSaveEditAgent(
+					'session-1',
+					'Agent',
+					undefined,
+					undefined,
+					naming,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					{ enabled: true, remoteId: 'remote-1' }
+				)
+			).rejects.toThrow(MEMORY_AGENT_SSH_REFUSAL);
+			expect(useSessionStore.getState().sessions[0].sessionSshRemoteConfig).toBeUndefined();
 		});
 
 		it('persists parked env vars alongside the live ones', () => {

@@ -15,7 +15,8 @@ import React from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
-import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
+import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
+import { memoryAgentSshRefusal, stripMemorySessionMessage } from '../../../shared/memoryKit';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
@@ -1819,6 +1820,15 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			enabled: merged.enabled ?? false,
 			remoteId: merged.remoteId ?? null,
 		};
+		// Memory Agents are local-only (`update-agent --ssh-remote` on one is refused).
+		const memoryRefusal = memoryAgentSshRefusal(session.newSessionMessage, normalized.enabled);
+		if (memoryRefusal) {
+			window.maestro.process.sendRemoteUpdateSessionSshResponse(responseChannel, {
+				success: false,
+				error: memoryRefusal,
+			});
+			return;
+		}
 
 		setSessions((prev: Session[]) =>
 			prev.map((s) => (s.id === sessionId ? { ...s, sessionSshRemoteConfig: normalized } : s))
@@ -2046,6 +2056,39 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			return;
 		}
 
+		// Memory Agent: `maestro-cli create-agent --memory` takes the naming
+		// line back out when binding the memory failed. It is stripped from the CURRENT
+		// message, so an edit made in the meantime is kept. Only the tracked flush writes it
+		// (it owns the stored baselines and their merge), and its confirmed result is the
+		// answer: an unconfirmed write stays pending for the next flush and is reported.
+		if (patchObj.stripMemoryNamingLine === true) {
+			try {
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
+				}));
+				const saved = await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
+					responseChannel,
+					saved
+						? { success: true }
+						: {
+								success: false,
+								error: 'the change is not saved yet; it stays pending for the next save',
+							}
+				);
+			} catch (error) {
+				captureException(error, {
+					extra: { sessionId, operation: 'stripMemoryNamingLine' },
+				});
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: error instanceof Error ? error.message : String(error),
+				});
+			}
+			return;
+		}
+
 		// A patch carrying a `tabId` targets one AI tab inside the agent rather
 		// than the agent itself. It rides this message (instead of a new one)
 		// because everything a scriptable write needs is already here: an
@@ -2225,6 +2268,23 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// inherits precedence nobody asked for (finding AD1).
 		if (patch.customContextWindow === null) {
 			updated.contextWindowSource = undefined;
+		}
+
+		// Memory Agents are local-only: the naming line never goes onto an SSH agent, counting
+		// the legacy session-wide `sshRemoteId` as SSH too (the same test as a tab's isRemote).
+		const memoryRefusal =
+			'newSessionMessage' in updated
+				? memoryAgentSshRefusal(
+						updated.newSessionMessage,
+						!!(session.sessionSshRemoteConfig?.enabled || session.sshRemoteId)
+					)
+				: undefined;
+		if (memoryRefusal) {
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+				success: false,
+				error: memoryRefusal,
+			});
+			return;
 		}
 
 		if (Object.keys(updated).length === 0) {

@@ -49,6 +49,7 @@
 					"prompt-customization",
 					"history",
 					"memories",
+					"memory-agents",
 					"context-management",
 					"document-graph",
 					"git-worktrees",

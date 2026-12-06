@@ -2,15 +2,19 @@
  * @file useAppRemoteEventListeners.configPatch.test.ts
  * @description Covers the `maestro:remoteUpdateSessionConfig` branch, which
  * applies `maestro-cli update-agent` patches to a session. Scoped to the
- * context-window provenance rules from finding AD1: the allowlist has to carry
- * `contextWindowSource`, and clearing the window has to clear its provenance.
+ * context-window provenance rules from finding AD1 (the allowlist has to carry
+ * `contextWindowSource`, and clearing the window has to clear its provenance), and
+ * the Memory Agent local-only refusals.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import type { Session } from '../../../renderer/types';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { MEMORY_AGENT_SSH_REFUSAL, memoryAgentSessionMessage } from '../../../shared/memoryKit';
 
 const RESPONSE_CHANNEL = 'remote:updateSessionConfig:response:test';
 
@@ -244,5 +248,156 @@ describe('remoteRenameSession during a Move Back restore (#2199)', () => {
 		);
 		expect(written.name).toBe('Renamed');
 		expect(written.liftedTo).toBeUndefined();
+	});
+});
+
+describe('Memory Agents stay local (update-agent)', () => {
+	const naming = memoryAgentSessionMessage('Agent');
+	const remote = () =>
+		window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+	beforeEach(() => {
+		remote().sendRemoteUpdateSessionSshResponse = vi.fn();
+	});
+
+	async function dispatch(session: Session, type: string, detail: Record<string, unknown>) {
+		const deps = makeDeps(session);
+		renderHook(() => useAppRemoteEventListeners(deps));
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent(type, {
+					detail: { sessionId: session.id, responseChannel: RESPONSE_CHANNEL, ...detail },
+				})
+			);
+			await Promise.resolve();
+		});
+		return (deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions;
+	}
+
+	it('refuses --ssh-remote on a Memory Agent and leaves it local', async () => {
+		const setSessions = await dispatch(
+			makeSession({ newSessionMessage: naming }),
+			'maestro:remoteUpdateSessionSsh',
+			{ sshPatch: { enabled: true, remoteId: 'remote-1' } }
+		);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(remote().sendRemoteUpdateSessionSshResponse).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: MEMORY_AGENT_SSH_REFUSAL,
+		});
+	});
+
+	it('refuses the memory naming line on an SSH agent', async () => {
+		const setSessions = await dispatch(
+			makeSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			} as unknown as Partial<Session>),
+			'maestro:remoteUpdateSessionConfig',
+			{ configPatch: { newSessionMessage: naming } }
+		);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(remote().sendRemoteUpdateSessionConfigResponse).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: MEMORY_AGENT_SSH_REFUSAL,
+		});
+	});
+
+	it('treats the legacy session-wide sshRemoteId as SSH too', async () => {
+		const setSessions = await dispatch(
+			makeSession({ sshRemoteId: 'remote-1' } as unknown as Partial<Session>),
+			'maestro:remoteUpdateSessionConfig',
+			{ configPatch: { newSessionMessage: naming } }
+		);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(remote().sendRemoteUpdateSessionConfigResponse).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: MEMORY_AGENT_SSH_REFUSAL,
+		});
+	});
+
+	it('still lets an ordinary SSH agent change its New Session Message', async () => {
+		const updated = await applyPatch(
+			makeSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			} as unknown as Partial<Session>),
+			{ newSessionMessage: 'Be terse.' }
+		);
+		expect(updated.newSessionMessage).toBe('Be terse.');
+	});
+});
+
+describe('remoteUpdateSessionConfig - taking the memory naming line back out', () => {
+	const naming = memoryAgentSessionMessage('Agent');
+	const respond = () =>
+		(window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>)
+			.sendRemoteUpdateSessionConfigResponse;
+
+	async function strip(session: Session, settle: () => Promise<void> = async () => {}) {
+		useSessionStore.setState({ sessions: [session] } as never);
+		renderHook(() => useAppRemoteEventListeners(makeDeps(session)));
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent('maestro:remoteUpdateSessionConfig', {
+					detail: {
+						sessionId: session.id,
+						configPatch: { stripMemoryNamingLine: true },
+						responseChannel: RESPONSE_CHANNEL,
+					},
+				})
+			);
+			await settle();
+			await Promise.resolve();
+			await Promise.resolve();
+		});
+	}
+
+	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
+	afterEach(() => registerSessionPersistenceFlush(null));
+
+	it('strips only the naming line and answers with the tracked flush, never a raw write', async () => {
+		const flush = vi.fn().mockResolvedValue(true);
+		registerSessionPersistenceFlush(flush);
+		await strip(makeSession({ newSessionMessage: `${naming}\n\nBe terse.` }));
+		expect(useSessionStore.getState().sessions[0].newSessionMessage).toBe('Be terse.');
+		expect((flush.mock.calls[0][0] as Session[])[0].newSessionMessage).toBe('Be terse.');
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
+	});
+
+	it('reports an unconfirmed flush instead of answering success', async () => {
+		registerSessionPersistenceFlush(vi.fn().mockResolvedValue(false));
+		await strip(makeSession({ newSessionMessage: naming }));
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: 'the change is not saved yet; it stays pending for the next save',
+		});
+	});
+
+	it('reports failure when no tracked flush is registered', async () => {
+		await strip(makeSession({ newSessionMessage: naming }));
+		expect(respond()).toHaveBeenCalledWith(
+			RESPONSE_CHANNEL,
+			expect.objectContaining({ success: false })
+		);
+	});
+
+	it('never writes a draft edited while the flush waits outside the tracked baseline', async () => {
+		let release!: (persisted: boolean) => void;
+		registerSessionPersistenceFlush(
+			vi.fn(() => new Promise<boolean>((resolve) => (release = resolve)))
+		);
+		await strip(makeSession({ newSessionMessage: naming }), async () => {
+			// A draft edit lands while the tracked flush is still writing, then is undone.
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({ ...s, name: 'Draft' })),
+			}));
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({ ...s, name: 'Agent' })),
+			}));
+			release(true);
+		});
+		// Only the tracked flush (which owns the baselines) ever writes; no direct save follows it.
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
 	});
 });

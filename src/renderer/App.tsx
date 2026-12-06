@@ -140,6 +140,8 @@ import {
 	// Session switching callbacks (navigate to session/tab from various UI surfaces)
 	useSessionSwitchCallbacks,
 } from './hooks';
+// Memory Agent (Manual Setup plus agent-memory-kit)
+import { useMemoryAgentCreate } from './hooks/session/useMemoryAgentCreate';
 import { SidebarNavSync } from './hooks/session/SidebarNavSync';
 import { usePluginFocusRequestListener } from './hooks/session/usePluginFocusRequestListener';
 import { useSidebarNavStore } from './stores/sidebarNavStore';
@@ -2699,6 +2701,8 @@ function MaestroConsoleInner() {
 		inputRef,
 		setCreateGroupModalOpen,
 	});
+	// A Memory Agent is created like Manual Setup, with agent-memory-kit around it.
+	const createNewSessionWithMemory = useMemoryAgentCreate(createNewSession);
 
 	const handleCloseGroupCreation = useCallback(() => {
 		clearPendingMoveToGroup();
@@ -3617,7 +3621,7 @@ function MaestroConsoleInner() {
 						activeBatchSessionIds={activeBatchSessionIds}
 						// AppSessionModals props
 						onCloseNewInstanceModal={handleCloseNewInstanceModal}
-						onCreateSession={createNewSession}
+						onCreateSession={createNewSessionWithMemory}
 						duplicatingSessionId={duplicatingSessionId}
 						newInstancePresetGroupId={newInstancePresetGroupId}
 						newInstancePresetWorkingDir={newInstancePresetWorkingDir}

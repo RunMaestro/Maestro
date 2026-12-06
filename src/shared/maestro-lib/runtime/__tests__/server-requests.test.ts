@@ -23,6 +23,7 @@ import type {
 import { createMaestroRuntime, type MaestroRuntime, type RuntimeDeps } from '../index';
 import { createRequestHandler, type RequestHandler } from '../server-requests';
 import type { WatchDirectory } from '../settings-watch';
+import { MEMORY_AGENT_HEADLESS_REFUSAL } from '../../../memoryKit';
 
 const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
 const fail = (code: ClientError['code'], message: string): ClientResult<never> => ({
@@ -513,6 +514,44 @@ function recordingClient(
 	const named = (method: string) => calls.filter((call) => call.method === method);
 	return { handle, calls, named };
 }
+
+describe('create_session', () => {
+	function creatingClient() {
+		const created: unknown[] = [];
+		const client = {
+			agents: {
+				create: async (input: unknown) => {
+					created.push(input);
+					return ok({ agentId: 'new-1' });
+				},
+			},
+		};
+		return { handle: createRequestHandler(client as unknown as MaestroClient), created };
+	}
+	const base = { type: 'create_session', name: 'Agent', toolType: 'claude-code', cwd: '/repo' };
+
+	it('creates an ordinary agent', async () => {
+		const host = creatingClient();
+		const reply = await host.handle(base);
+		expect(reply).toMatchObject({
+			type: 'create_session_result',
+			success: true,
+			sessionId: 'new-1',
+		});
+		expect(host.created).toHaveLength(1);
+	});
+
+	it('refuses a Memory Agent before any agent exists', async () => {
+		const host = creatingClient();
+		const reply = await host.handle({ ...base, memoryAgent: true });
+		expect(reply).toEqual({
+			type: 'create_session_result',
+			success: false,
+			error: MEMORY_AGENT_HEADLESS_REFUSAL,
+		});
+		expect(host.created).toHaveLength(0);
+	});
+});
 
 describe('configure_auto_run', () => {
 	const documents = [{ filename: '/docs/plan.md', resetOnCompletion: true }];
