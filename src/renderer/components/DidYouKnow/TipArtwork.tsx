@@ -26,9 +26,12 @@ import {
 import type { DidYouKnowTip } from '../../../shared/didYouKnow';
 import type { Theme } from '../../types';
 
-// Add named imports from ../../assets/did-you-know/ here as screenshots ship.
-// Keep filenames mapped to imported modules so Vite bundles the actual assets.
-// No screenshots are bundled yet; unmapped filenames use the icon plate.
+/**
+ * Paintings keyed by tip id. Each is a 21:9 Artlist painting in the house style,
+ * its subject in the right 40% so the placard can sit on the quiet left side.
+ * Add a named import from ../../assets/did-you-know/ per tip so Vite bundles it;
+ * a tip without an entry shows its icon plate instead.
+ */
 export const TIP_ART: Record<string, string> = {};
 
 export const TIP_ICONS: Record<string, LucideIcon> = {
@@ -56,6 +59,11 @@ export const TIP_ICONS: Record<string, LucideIcon> = {
 	Zap,
 };
 
+// The plate stands in for a painting, so it keeps the paintings' dark velvet in
+// every theme: the placard's light text sits on it the same way.
+const PLATE_VELVET = '#1c1030';
+const PLATE_VELVET_DEEP = '#0c0716';
+
 interface TipArtworkProps {
 	tip: DidYouKnowTip;
 	theme: Theme;
@@ -63,12 +71,20 @@ interface TipArtworkProps {
 
 /** Fills the aperture; OrnateFrame alone owns the artwork's aspect ratio. */
 export function TipArtwork({ tip, theme }: TipArtworkProps) {
-	const artSrc =
-		tip.art && Object.prototype.hasOwnProperty.call(TIP_ART, tip.art)
-			? TIP_ART[tip.art]
-			: undefined;
+	const artSrc = Object.prototype.hasOwnProperty.call(TIP_ART, tip.id)
+		? TIP_ART[tip.id]
+		: undefined;
 	if (artSrc) {
-		return <img src={artSrc} alt={tip.title} className="w-full h-full object-cover" />;
+		// Decorative: the placard beside it carries the tip's words.
+		return (
+			<img
+				src={artSrc}
+				alt=""
+				aria-hidden
+				draggable={false}
+				className="w-full h-full object-cover object-right"
+			/>
+		);
 	}
 
 	const Icon = Object.prototype.hasOwnProperty.call(TIP_ICONS, tip.icon)
@@ -77,14 +93,13 @@ export function TipArtwork({ tip, theme }: TipArtworkProps) {
 	return (
 		<div
 			aria-hidden
-			className="w-full h-full flex items-center justify-center"
+			className="dyk-plate w-full h-full flex items-center justify-end"
 			style={{
-				backgroundColor: theme.colors.bgMain,
-				backgroundImage: `radial-gradient(ellipse at center, transparent 30%, rgba(0, 0, 0, 0.08) 100%), linear-gradient(135deg, color-mix(in srgb, ${theme.colors.accent} 12%, transparent), color-mix(in srgb, ${theme.colors.accent} 4%, transparent))`,
+				backgroundImage: `radial-gradient(ellipse at 75% 50%, color-mix(in srgb, ${theme.colors.accent} 35%, ${PLATE_VELVET}) 0%, ${PLATE_VELVET} 55%, ${PLATE_VELVET_DEEP} 100%)`,
 				color: theme.colors.accent,
 			}}
 		>
-			<Icon style={{ height: '40%', width: 'auto' }} />
+			<Icon style={{ height: '40%', width: 'auto', marginRight: '14%' }} />
 		</div>
 	);
 }

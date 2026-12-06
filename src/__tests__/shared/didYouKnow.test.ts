@@ -20,8 +20,9 @@ import {
 } from '../../renderer/constants/shortcuts';
 
 describe('Did You Know tip model', () => {
-	it('preserves the editorial order and permanent ids of the five pinned tips', () => {
+	it('preserves the editorial order and permanent ids of the six pinned tips', () => {
 		expect(PINNED_TIP_IDS).toEqual([
+			'just-ask-your-agent',
 			'maestro-cue',
 			'auto-run',
 			'cross-agent-mentions',
@@ -35,7 +36,7 @@ describe('Did You Know tip model', () => {
 			id: string;
 			title: string;
 			headline: string;
-			body: string[];
+			summary: string;
 			icon: string;
 		}>().toExtend<DidYouKnowTip>();
 		expectTypeOf<DidYouKnowTip['encore']>().toEqualTypeOf<UiSurfaceEncoreFlag | undefined>();
@@ -43,7 +44,7 @@ describe('Did You Know tip model', () => {
 		expectTypeOf(PINNED_TIP_IDS).toEqualTypeOf<readonly string[]>();
 	});
 
-	it('starts the registry with all five pinned tips in editorial order', () => {
+	it('starts the registry with all six pinned tips in editorial order', () => {
 		expect(DID_YOU_KNOW_TIPS.slice(0, PINNED_TIP_IDS.length).map((tip) => tip.id)).toEqual(
 			PINNED_TIP_IDS
 		);
@@ -55,16 +56,15 @@ describe('Did You Know tip model', () => {
 			DID_YOU_KNOW_TIPS.slice(PINNED_TIP_IDS.length, PINNED_TIP_IDS.length + 5).map((tip) => tip.id)
 		).toEqual([
 			'remote-control',
-			'maestro-cli',
 			'git-worktrees',
 			'command-modes',
 			'execution-queue',
+			'context-transfer',
 		]);
 	});
 
-	it('includes the next six rotation tips after the first ten', () => {
-		expect(DID_YOU_KNOW_TIPS.slice(10, 16).map((tip) => tip.id)).toEqual([
-			'context-transfer',
+	it('includes the next five rotation tips after the first eleven', () => {
+		expect(DID_YOU_KNOW_TIPS.slice(11, 16).map((tip) => tip.id)).toEqual([
 			'director-notes',
 			'usage-dashboard',
 			'symphony',
@@ -91,11 +91,14 @@ describe('Did You Know tip model', () => {
 		expect(tip.id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 		expect(tip.title.trim()).not.toBe('');
 		expect(tip.headline.trim()).not.toBe('');
-		expect(tip.body.length).toBeGreaterThanOrEqual(2);
-		expect(tip.body.length).toBeLessThanOrEqual(4);
-		for (const paragraph of tip.body) {
-			expect(paragraph.trim()).not.toBe('');
-			expect(paragraph.length).toBeLessThan(220);
+		// The placard shares the frame with a painting: short form only, Read more has the rest.
+		expect(tip.summary.trim()).not.toBe('');
+		expect(tip.summary.length).toBeLessThanOrEqual(140);
+		if (tip.ask !== undefined) {
+			expect(tip.ask.trim()).not.toBe('');
+			expect(tip.ask.length).toBeLessThanOrEqual(80);
+			// The card adds the quotation marks.
+			expect(tip.ask).not.toMatch(/^["\u201C]|["\u201D]$/);
 		}
 		expect(JSON.stringify(tip)).not.toMatch(/[\u2013\u2014]/);
 		expect(icons).toHaveProperty(tip.icon);

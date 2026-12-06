@@ -31,8 +31,9 @@ one shown.
   and keep browsing tips. **Back to tips** restores the normal card view.
 - **Show me**, when available, spotlights the real control in the interface so
   you can see where to find it.
-- Drag the card's edges or corners to resize it. Its size is remembered when
-  you return from reading or reopen it; double-click a resize handle to reset it.
+- Each tip is a painting in a gilded frame, sized to fit your window. Most tips
+  end with something you can say to your agent instead, such as "Snooze this
+  tab until Monday morning": your agent can do it for you.
 - **Don't show this again** closes the card and turns off tips on launch.
 
 Manage tips in **Settings → General → Discovery**. Turn launch tips back on

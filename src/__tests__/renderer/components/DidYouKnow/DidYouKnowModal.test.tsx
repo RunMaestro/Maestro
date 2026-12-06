@@ -139,25 +139,37 @@ describe('DidYouKnowModal', () => {
 		expect(screen.getByRole('heading', { level: 2 }).textContent).toBe(heading);
 	});
 
-	it('remembers a resized gallery and restores it after reading and reopening', async () => {
-		const props = { theme: mockTheme, isOpen: true, onClose: vi.fn() };
-		const { rerender } = render(<DidYouKnowModal {...props} />, { wrapper: LayerStackProvider });
+	it('draws the gallery as the frame itself, with every control inside its aperture', () => {
+		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={vi.fn()} />, {
+			wrapper: LayerStackProvider,
+		});
 		const dialog = screen.getByRole('dialog');
-		const initialWidth = parseFloat(dialog.style.width);
-		fireEvent.mouseDown(screen.getByTestId('modal-resize-handle-e'), { clientX: 500 });
-		fireEvent.mouseMove(document, { clientX: 520 });
-		fireEvent.mouseUp(document);
-		expect(useSettingsStore.getState().modalSizes.didYouKnow.width).toBe(initialWidth + 40);
-		const savedWidth = dialog.style.width;
-		await act(() => new Promise((resolve) => setTimeout(resolve, 0)));
-		fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+		// No card behind the frame: the frame art is the only background.
+		expect(dialog.style.backgroundColor).toBe('');
+		expect(dialog).not.toHaveClass('rounded-xl', 'shadow-2xl');
+		const frame = dialog.querySelector('.dyk-frame')!;
+		expect(frame.parentElement).toBe(dialog);
+		const pane = frame.querySelector('.overflow-hidden > .dyk-pane')!;
+		expect(pane).not.toBeNull();
+		expect(pane.querySelector('header')).toHaveTextContent('Did You Know?');
+		expect(pane).toContainElement(screen.getByRole('heading', { level: 2, name: order[0].title }));
+		expect(pane).toContainElement(screen.getByRole('button', { name: 'Next tip' }));
+		expect(pane).toContainElement(screen.getByRole('button', { name: "Don't show this again" }));
+		// The frame keeps its proportions, so it is sized to the window, not resized by hand.
 		expect(screen.queryByTestId('modal-resize-handle-e')).toBeNull();
+	});
+
+	it('returns to an ordinary themed card while reading the docs', () => {
+		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={vi.fn()} />, {
+			wrapper: LayerStackProvider,
+		});
+		fireEvent.click(screen.getByRole('button', { name: 'Read more' }));
+		const dialog = screen.getByRole('dialog');
+		expect(dialog.querySelector('.dyk-frame')).toBeNull();
+		expect(dialog).toHaveClass('rounded-xl');
+		expect(dialog).toHaveStyle({ backgroundColor: mockTheme.colors.bgMain });
 		fireEvent.click(screen.getByRole('button', { name: 'Back to tips' }));
-		expect(dialog.style.width).toBe(savedWidth);
-		rerender(<DidYouKnowModal {...props} isOpen={false} />);
-		rerender(<DidYouKnowModal {...props} />);
-		expect(screen.getByRole('dialog').style.width).toBe(savedWidth);
-		expect(screen.getByRole('dialog')).toHaveStyle({ maxWidth: '90vw', maxHeight: '90vh' });
+		expect(dialog.querySelector('.dyk-frame')).not.toBeNull();
 	});
 
 	describe('Show me spotlight', () => {
@@ -165,15 +177,14 @@ describe('DidYouKnowModal', () => {
 		afterEach(() => vi.useRealTimers());
 
 		it.each(DID_YOU_KNOW_TIPS.filter((tip) => tip.spotlightSelector))(
-			'keeps the icon plate and gates Show me on the live target for $id',
+			'keeps its artwork and gates Show me on the live target for $id',
 			(tip) => {
 				const { unmount } = render(
 					<DidYouKnowModal theme={mockTheme} isOpen startTipId={tip.id} onClose={vi.fn()} />,
 					{ wrapper: LayerStackProvider }
 				);
 				const aperture = document.querySelector('.overflow-hidden > .dyk-art');
-				expect(aperture?.querySelector('svg')).toBeInTheDocument();
-				expect(aperture?.querySelector('img')).toBeNull();
+				expect(aperture?.querySelector('img, .dyk-plate')).toBeInTheDocument();
 				expect(screen.queryByRole('button', { name: 'Show me' })).toBeNull();
 				const target = document.createElement('div');
 				// Current catalog targets are data-tour attributes; fail if a new shape needs a fixture.
@@ -311,7 +322,7 @@ describe('DidYouKnowModal', () => {
 		});
 		expect(dialog.querySelector('img')).toBeNull();
 		expect(screen.getByText(order[0].headline)).toBeInTheDocument();
-		expect(screen.queryByText(order[0].body[0])).toBeNull();
+		expect(screen.queryByText(order[0].summary)).toBeNull();
 		expect(screen.queryByRole('button', { name: "Don't show this again" })).toBeNull();
 		expect(screen.queryByRole('button', { name: /^(Open|Turn on) / })).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: 'Next tip' }));
@@ -323,7 +334,7 @@ describe('DidYouKnowModal', () => {
 		expect(dialog).toHaveAttribute('aria-modal', 'true');
 		expect(dialog.parentElement).toHaveAttribute('data-reading', 'false');
 		expect(dialog.querySelector('img')).not.toBeNull();
-		expect(screen.getByText(order[0].body[0])).toBeInTheDocument();
+		expect(screen.getByText(order[0].summary)).toBeInTheDocument();
 		expect(result.current.getTopLayer()).toMatchObject({
 			blocksLowerLayers: true,
 			capturesFocus: true,
@@ -405,7 +416,7 @@ describe('DidYouKnowModal', () => {
 			wrapper: LayerStackProvider,
 		});
 		const dialog = screen.getByRole('dialog');
-		const frame = dialog.querySelector('img[aria-hidden]')!.parentElement!;
+		const frame = dialog.querySelector('.dyk-frame')!;
 		expect(dialog.querySelector('.dyk-enter')).toBeNull();
 		fireEvent.click(screen.getByRole('button', { name: 'Next tip' }));
 		expect(dialog.querySelectorAll('.dyk-enter')).toHaveLength(2);
@@ -419,7 +430,7 @@ describe('DidYouKnowModal', () => {
 		for (const entry of dialog.querySelectorAll('.dyk-enter, .dyk-exit')) {
 			expect(entry).toHaveAttribute('data-direction', 'back');
 		}
-		expect(dialog.querySelector('img[aria-hidden]')!.parentElement).toBe(frame);
+		expect(dialog.querySelector('.dyk-frame')).toBe(frame);
 		expect(frame).not.toHaveClass('dyk-enter', 'dyk-exit');
 		// Reversing again before the animation ends leaves only one outgoing pair.
 		fireEvent.keyDown(window, { key: 'ArrowRight' });
