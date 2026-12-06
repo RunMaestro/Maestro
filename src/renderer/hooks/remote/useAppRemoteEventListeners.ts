@@ -2058,20 +2058,28 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		// Memory Agent: `maestro-cli create-agent --memory` takes the naming
 		// line back out when binding the memory failed. It is stripped from the CURRENT
-		// message, so an edit made in the meantime is kept. It is saved through the tracked
-		// persistence flush, which owns the stored baselines and their three-way merge, so the
-		// message is the only field this write changes (a raw setMany would leave the baseline
-		// behind). A failed write stays pending and is retried like any other edit.
+		// message, so an edit made in the meantime is kept. The tracked flush goes first (it
+		// owns the stored baselines), then a direct save confirms it, the same way a new
+		// worktree agent is confirmed above. That save's baseline is the record from just
+		// before the strip, so the message is the only field it can change, and a refused
+		// save is reported instead of passing for saved.
 		if (patchObj.stripMemoryNamingLine === true) {
 			try {
+				const before = selectSessionById(sessionId)(useSessionStore.getState());
 				updateSessionWith(sessionId, (s) => ({
 					...s,
 					newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
 				}));
 				await flushSessionPersistenceNow(useSessionStore.getState().sessions);
-				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
-					success: true,
-				});
+				const stripped = selectSessionById(sessionId)(useSessionStore.getState());
+				const saved =
+					!before ||
+					!stripped ||
+					(await window.maestro.sessions.setMany([stripped as any], [], [before as any])) !== false;
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
+					responseChannel,
+					saved ? { success: true } : { success: false, error: 'the change could not be saved' }
+				);
 			} catch (error) {
 				captureException(error, {
 					extra: { sessionId, operation: 'stripMemoryNamingLine' },
@@ -2265,10 +2273,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			updated.contextWindowSource = undefined;
 		}
 
-		// Memory Agents are local-only: the naming line never goes onto an SSH agent.
+		// Memory Agents are local-only: the naming line never goes onto an SSH agent, counting
+		// the legacy session-wide `sshRemoteId` as SSH too (the same test as a tab's isRemote).
 		const memoryRefusal =
 			'newSessionMessage' in updated
-				? memoryAgentSshRefusal(updated.newSessionMessage, session.sessionSshRemoteConfig?.enabled)
+				? memoryAgentSshRefusal(
+						updated.newSessionMessage,
+						!!(session.sessionSshRemoteConfig?.enabled || session.sshRemoteId)
+					)
 				: undefined;
 		if (memoryRefusal) {
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {

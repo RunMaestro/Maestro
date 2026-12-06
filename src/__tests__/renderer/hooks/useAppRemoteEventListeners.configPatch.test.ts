@@ -301,6 +301,19 @@ describe('Memory Agents stay local (update-agent)', () => {
 		});
 	});
 
+	it('treats the legacy session-wide sshRemoteId as SSH too', async () => {
+		const setSessions = await dispatch(
+			makeSession({ sshRemoteId: 'remote-1' } as unknown as Partial<Session>),
+			'maestro:remoteUpdateSessionConfig',
+			{ configPatch: { newSessionMessage: naming } }
+		);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(remote().sendRemoteUpdateSessionConfigResponse).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: MEMORY_AGENT_SSH_REFUSAL,
+		});
+	});
+
 	it('still lets an ordinary SSH agent change its New Session Message', async () => {
 		const updated = await applyPatch(
 			makeSession({
@@ -313,11 +326,13 @@ describe('Memory Agents stay local (update-agent)', () => {
 });
 
 describe('remoteUpdateSessionConfig - taking the memory naming line back out', () => {
-	it('strips only the naming line from the current message and answers success', async () => {
-		const naming = memoryAgentSessionMessage('Agent');
-		const session = makeSession({ newSessionMessage: `${naming}\n\nBe terse.` });
+	const naming = memoryAgentSessionMessage('Agent');
+	const respond = () =>
+		(window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>)
+			.sendRemoteUpdateSessionConfigResponse;
+
+	async function strip(session: Session) {
 		useSessionStore.setState({ sessions: [session] } as never);
-		vi.mocked(window.maestro.sessions.setMany).mockClear();
 		renderHook(() => useAppRemoteEventListeners(makeDeps(session)));
 		await act(async () => {
 			window.dispatchEvent(
@@ -330,13 +345,35 @@ describe('remoteUpdateSessionConfig - taking the memory naming line back out', (
 				})
 			);
 			await Promise.resolve();
+			await Promise.resolve();
 		});
+	}
+
+	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
+
+	it('strips only the naming line and confirms the save with the pre-strip baseline', async () => {
+		const session = makeSession({ newSessionMessage: `${naming}\n\nBe terse.` });
+		await strip(session);
 		expect(useSessionStore.getState().sessions[0].newSessionMessage).toBe('Be terse.');
-		// Saved through the tracked persistence flush, never a raw write that skips its baseline.
-		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
-		expect(
-			(window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>)
-				.sendRemoteUpdateSessionConfigResponse
-		).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
+		// The baseline is the record from just before the strip: only the message differs.
+		const [updates, removeIds, baselines] = vi.mocked(window.maestro.sessions.setMany).mock
+			.calls[0] as unknown as [Session[], string[], Session[]];
+		expect(removeIds).toEqual([]);
+		expect(updates[0].newSessionMessage).toBe('Be terse.');
+		expect(baselines[0].newSessionMessage).toBe(`${naming}\n\nBe terse.`);
+		expect({ ...updates[0], newSessionMessage: undefined }).toEqual({
+			...baselines[0],
+			newSessionMessage: undefined,
+		});
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
+	});
+
+	it('reports a refused save instead of answering success', async () => {
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false as never);
+		await strip(makeSession({ newSessionMessage: naming }));
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: 'the change could not be saved',
+		});
 	});
 });
