@@ -33,7 +33,7 @@ The reply carries a `memory` field with the memory name the agent uses. Read the
 | `CLAUDE.local.md`                     | The rules block, between `agent-memory-kit` markers (Claude Code agents only); the rest of the file is kept                                                         |
 | `.maestro/cue.yaml`                   | Two subscriptions for this agent: a heartbeat on weekdays at 09:00, 13:00, and 17:00, and a nightly dream at 02:30                                                  |
 
-`.maestro/memory/` and `CLAUDE.local.md` are added to the repository's `.git/info/exclude`, so memory never shows up in `git status`. The project's own `.maestro/` files stay visible to git.
+`.maestro/memory/` and `CLAUDE.local.md` are added to the repository's `.git/info/exclude`, so they stay out of `git status` while git does not track them. An exclude does not hide a file git already tracks: if the project commits a `CLAUDE.local.md`, the rules block shows up as a change to it, so leave that block out of commits. The project's own `.maestro/` files stay visible to git.
 
 ## How the Agent Uses Its Memory
 
@@ -45,7 +45,7 @@ The New Session Message names the agent ("Your memory agent name is ...") and th
 
 Say **"save memory"** to make it save now, or **"update memory"** to have it review every file and fix what is stale.
 
-Every write happens under a per-agent lock (`mem lock` / `mem unlock`), so several sessions of the same agent never overwrite each other, while different agents never wait on each other. A lock held for more than 10 minutes is cleared with a warning.
+Every write happens under a per-agent lock (`mem lock` / `mem unlock`): sessions of the same agent take it in turn, while different agents never wait on each other. The lock is advisory. It serializes sessions that follow the rules; nothing stops a write made without it. A lock held for more than 10 minutes counts as abandoned and is cleared with a warning, so a session that paused that long while holding it is no longer protected. It learns this at `mem unlock`, which refuses, and the rules tell it to re-read the files it edited and redo any edit that was lost.
 
 ## Several Agents in One Folder
 
@@ -61,7 +61,8 @@ If the project tracks `.maestro/cue.yaml` in git, these subscriptions land in th
 
 ## Limits
 
-- **Local agents only.** The memory lives in the project folder on this machine, so a Memory Agent cannot run on an SSH remote (the New Agent form and `create-agent --memory` refuse one) and is never a Federation hosted agent.
+- **Local agents only.** The memory lives in the project folder on this machine, so a Memory Agent cannot run on an SSH remote and is never a Federation hosted agent. `create-agent --memory --ssh-remote` is refused before anything is created; the Memory Agent tile creates an SSH agent without memory and says so; Edit Agent and `update-agent` refuse to turn on SSH for a Memory Agent, or to give an SSH agent the naming line.
+- **Desktop app only.** The headless host (`maestro-cli host`) cannot create a Memory Agent; `create-agent --memory` against it is refused and nothing is created.
 - **macOS and Linux.** The installer needs bash; Windows is not supported yet.
-- **File system.** Memory files are published with hard links and locks are symlinks, so the project must be on a file system that supports both (APFS, HFS+, ext4, XFS, btrfs, and the like). FAT, exFAT, and some network shares do not; `mem init` stops with the reason.
-- **A damaged `CLAUDE.local.md`.** When the file has a broken `agent-memory-kit` block (a missing begin or end marker), creation stops before anything is written. Fix the block by hand and try again.
+- **File system.** Memory files are published with hard links and the lock guards are symlinks, so the project must be on a file system that supports both (APFS, HFS+, ext4, XFS, btrfs, and the like). FAT, exFAT, and some network shares do not; `mem init` stops with the reason.
+- **A damaged `CLAUDE.local.md`.** When the file has a broken `agent-memory-kit` block (a missing begin or end marker), memory setup stops before it writes anything. The agent is still created, without memory, and Maestro says why. Fix the block by hand before you create another Memory Agent in that folder.

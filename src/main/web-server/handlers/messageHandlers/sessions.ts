@@ -20,6 +20,7 @@ import { captureException } from '../../../utils/sentry';
 import { finishMemoryKit, prepareMemoryKit } from '../../../memory-kit';
 import {
 	combineSessionMessages,
+	MEMORY_AGENT_SSH_REFUSAL,
 	memoryAgentSessionMessage,
 	stripMemorySessionMessage,
 } from '../../../../shared/memoryKit';
@@ -199,7 +200,8 @@ interface MemoryCreateOutcome {
  * `maestro-cli create-agent --memory`. prepareMemoryKit() reserves the name
  * and installs the files before the agent exists, the agent is created with the naming
  * line first in its New Session Message, then finishMemoryKit() binds the name to its
- * id. A failed prepare still creates the agent (without memory) and reports why.
+ * id. A failed prepare still creates the agent (without memory) and reports why. An SSH
+ * agent is refused before anything is created (Memory Agents are local-only).
  */
 async function createMemoryAgent(
 	ctx: MessageHandlerContext,
@@ -209,16 +211,12 @@ async function createMemoryAgent(
 	config: CreateSessionConfig,
 	create: () => Promise<{ sessionId: string } | null>
 ): Promise<{ result: { sessionId: string } | null; memory: MemoryCreateOutcome }> {
-	if (config.sessionSshRemoteConfig?.enabled) {
-		return {
-			result: await create(),
-			memory: {
-				success: false,
-				error: 'Memory Agents are local-only; the agent runs on an SSH remote',
-			},
-		};
-	}
-	const original = config.newSessionMessage;
+	// Refused before anything is created, so a failed command never leaves an agent behind.
+	if (config.sessionSshRemoteConfig?.enabled) throw new Error(MEMORY_AGENT_SSH_REFUSAL);
+	// A copied naming line is never kept: only a prepared memory name adds one.
+	const original = stripMemorySessionMessage(config.newSessionMessage);
+	if (original !== undefined) config.newSessionMessage = original;
+	else delete config.newSessionMessage;
 	const prepared = await prepareMemoryKit({ cwd, agentName: name, toolType });
 	if (!prepared.success) {
 		return { result: await create(), memory: { success: false, error: prepared.error } };
@@ -251,12 +249,18 @@ async function createMemoryAgent(
 
 	// Take only the naming line back out of the agent's CURRENT message (the desktop strips
 	// it there), so an edit the user made while finish ran is kept.
+	// A rejected cleanup is reported with the rest; the reply still carries the new agent's id,
+	// so a retry never creates a second agent.
 	let restoreError: string | undefined;
 	if (ctx.callbacks.updateSessionConfig) {
-		const patched = await ctx.callbacks.updateSessionConfig(result.sessionId, {
-			stripMemoryNamingLine: true,
-		});
-		if (!patched.success) restoreError = patched.error ?? 'unknown error';
+		try {
+			const patched = await ctx.callbacks.updateSessionConfig(result.sessionId, {
+				stripMemoryNamingLine: true,
+			});
+			if (!patched.success) restoreError = patched.error ?? 'unknown error';
+		} catch (error) {
+			restoreError = error instanceof Error ? error.message : String(error);
+		}
 	} else {
 		restoreError = 'session config updates not configured';
 	}

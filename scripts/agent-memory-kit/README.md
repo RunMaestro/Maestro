@@ -28,12 +28,15 @@ printed by the installer, or applied with --agent-id <uuid> --apply-session-mess
 
 ## Lock
 
-Per agent: `mem lock <agent>` (prints TOKEN=...) / `mem unlock <agent> <token>` (atomic mkdir at agents/<agent>/.lock) so
-parallel sessions of the SAME agent never clobber each other, while different agents never block.
-A lock older than 10 minutes (MEM_LOCK_STALE_SECS) is force-cleared with a warning on stderr and
-in agents/<agent>/lock-warnings.log. Stale reclaim is serialized under a short guard (cleared
-only when the process holding it is gone, one session at a time); a holder whose lock was
-force-cleared gets an error from `unlock`. The installer refuses symlinks inside the project and
+Per agent: `mem lock <agent>` (prints TOKEN=...) / `mem unlock <agent> <token>` (atomic mkdir at agents/<agent>/.lock), so
+parallel sessions of the SAME agent take turns writing, while different agents never block.
+The lock is advisory: it serializes sessions that follow the rules, and nothing stops a write made
+without it. A lock older than 10 minutes (MEM_LOCK_STALE_SECS) counts as abandoned and is
+force-cleared with a warning on stderr and in agents/<agent>/lock-warnings.log, so a holder that
+paused that long is no longer protected; it learns this at `unlock`, which refuses, and the rules
+tell it to re-read and redo its edits. Taking, releasing and reclaiming the lock happen under a
+short guard (cleared only when the process holding it is gone; every removal of the guard is
+serialized, so a clearer never removes a guard a new session just took). The installer refuses symlinks inside the project and
 never writes outside it.
 
 ## Session lifecycle (enforced by the rules block)

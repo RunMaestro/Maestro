@@ -40,7 +40,10 @@ import {
 } from '../../main/memory-kit';
 import {
 	combineSessionMessages,
+	MEMORY_AGENT_SSH_REFUSAL,
 	memoryAgentSessionMessage,
+	memoryAgentSshRefusal,
+	memoryNameInSessionMessage,
 	stripMemorySessionMessage,
 } from '../../shared/memoryKit';
 
@@ -125,6 +128,16 @@ describe('memory-kit helpers', () => {
 		expect(stripMemorySessionMessage(`${line} Be terse.`)).toBe('Be terse.');
 		const lookalike = line.replace('mem init Dev', 'mem init Other');
 		expect(stripMemorySessionMessage(lookalike)).toBe(lookalike);
+	});
+
+	it('finds a Memory Agent by its naming line and refuses one on an SSH remote', () => {
+		const line = memoryAgentSessionMessage('Dev');
+		expect(memoryNameInSessionMessage(combineSessionMessages(line, 'Be terse.'))).toBe('Dev');
+		expect(memoryNameInSessionMessage('Be terse.')).toBeUndefined();
+		expect(memoryNameInSessionMessage(undefined)).toBeUndefined();
+		expect(memoryAgentSshRefusal(line, true)).toBe(MEMORY_AGENT_SSH_REFUSAL);
+		expect(memoryAgentSshRefusal(line, false)).toBeUndefined();
+		expect(memoryAgentSshRefusal('Be terse.', true)).toBeUndefined();
 	});
 
 	it('gives Claude Code the CLAUDE.local.md route and everyone else the session message route', () => {
@@ -350,7 +363,7 @@ describe.skipIf(process.platform === 'win32')(
 	{ timeout: SPAWN_TEST_TIMEOUT_MS },
 	() => {
 		/** The installer the way a user runs it, without python3 (Codex provider, no CLAUDE.local.md). */
-		const install = (repo: string, env: Record<string, string> = {}) =>
+		const install = (repo: string, env: Record<string, string> = {}, extra: string[] = []) =>
 			spawnSync(
 				'bash',
 				[
@@ -361,6 +374,7 @@ describe.skipIf(process.platform === 'win32')(
 					'--provider',
 					'codex',
 					'--no-claude-local',
+					...extra,
 				],
 				{ encoding: 'utf8', env: { ...process.env, ...env } }
 			);
@@ -548,6 +562,32 @@ describe.skipIf(process.platform === 'win32')(
 			expect(result.stderr).toMatch(/another memory install is running/);
 			expect(fs.readdirSync(outside)).toEqual([]);
 			expect(fs.existsSync(path.join(repo, '.maestro', 'memory'))).toBe(false);
+		});
+
+		it('refuses a symlinked git exclude and leaves its target alone', () => {
+			const repo = tempRepo();
+			const outside = tempDir('memory-kit-outside-');
+			const victim = path.join(outside, 'exclude');
+			fs.writeFileSync(victim, 'original\n');
+			const exclude = path.join(repo, '.git', 'info', 'exclude');
+			fs.mkdirSync(path.dirname(exclude), { recursive: true });
+			fs.rmSync(exclude, { force: true });
+			fs.symlinkSync(victim, exclude);
+			const result = install(repo);
+			expect(result.status).toBe(3);
+			expect(result.stderr).toMatch(/refusing to follow symlink/);
+			expect(fs.readFileSync(victim, 'utf8')).toBe('original\n');
+			expect(fs.existsSync(path.join(repo, '.maestro', 'memory'))).toBe(false);
+		});
+
+		it('refuses an empty heartbeat time before any write', () => {
+			const repo = tempRepo();
+			for (const heartbeat of ['09:00,,13:00', ',09:00', '09:00,']) {
+				const result = install(repo, {}, ['--heartbeat', heartbeat]);
+				expect(result.status).toBe(3);
+				expect(result.stderr).toMatch(/invalid --heartbeat/);
+			}
+			expect(fs.existsSync(path.join(repo, '.maestro'))).toBe(false);
 		});
 
 		it('treats a directory at the install lock as held and never writes into it', () => {
@@ -845,6 +885,30 @@ describe.skipIf(process.platform === 'win32')(
 			expect(locked.status).toBe(0);
 			expect(run(mem, ['unlock', 'Dev', token(locked.stdout)]).status).toBe(0);
 			expect(fs.lstatSync(guard, { throwIfNoEntry: false })).toBeUndefined();
+		});
+
+		it('drops its guard only once a clearer has let go of the break lock', async () => {
+			const { mem, lockDir } = await installedMem();
+			const guard = `${lockDir}-guard`;
+			// A clearer is checking the guard: the holder waits instead of removing it under it.
+			fs.mkdirSync(`${guard}.break`);
+			const waited = await new Promise<{ status: number | null; stdout: string }>((resolve) => {
+				const child = require('child_process').spawn('bash', [mem, 'lock', 'Dev', '0'], {
+					env: { ...process.env, MEM_GUARD_TRIES: '100' },
+				});
+				let stdout = '';
+				child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
+				setTimeout(() => fs.rmdirSync(`${guard}.break`), 500);
+				child.on('close', (status: number | null) => resolve({ status, stdout }));
+			});
+			expect(waited.status).toBe(0);
+			expect(fs.lstatSync(guard, { throwIfNoEntry: false })).toBeUndefined();
+			expect(run(mem, ['unlock', 'Dev', token(waited.stdout)]).status).toBe(0);
+			// A break lock that never goes away is reported, not ignored.
+			fs.mkdirSync(`${guard}.break`);
+			const stuck = run(mem, ['lock', 'Dev', '0'], { MEM_GUARD_TRIES: '2' });
+			expect(stuck.status).not.toBe(0);
+			expect(stuck.stderr).toMatch(/cannot release the memory guard of Dev/);
 		});
 
 		it('init copes with templates swapped while it reads them', async () => {

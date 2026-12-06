@@ -24,7 +24,7 @@ import type {
 	WebClientMessage,
 	MessageHandlerContext,
 } from '../../../../main/web-server/handlers/messageHandlers/types';
-import { memoryAgentSessionMessage } from '../../../../shared/memoryKit';
+import { MEMORY_AGENT_SSH_REFUSAL, memoryAgentSessionMessage } from '../../../../shared/memoryKit';
 
 const NSM = memoryAgentSessionMessage('Agent');
 let createSession: ReturnType<typeof vi.fn>;
@@ -101,14 +101,14 @@ describe('handleCreateSession - memoryAgent', () => {
 		});
 	});
 
-	it('still creates the agent when prepare fails, and reports why', async () => {
+	it('still creates the agent when prepare fails, without a copied naming line, and reports why', async () => {
 		prepareMemoryKit.mockResolvedValue({
 			success: false,
 			memoryName: 'Agent',
 			output: '',
 			error: 'nope',
 		});
-		const reply = await create({ memoryAgent: true, newSessionMessage: 'Be terse.' });
+		const reply = await create({ memoryAgent: true, newSessionMessage: `${NSM}\n\nBe terse.` });
 		expect(createdConfig()?.newSessionMessage).toBe('Be terse.');
 		expect(finishMemoryKit).not.toHaveBeenCalled();
 		expect(reply).toMatchObject({ success: true, memory: { success: false, error: 'nope' } });
@@ -126,15 +126,29 @@ describe('handleCreateSession - memoryAgent', () => {
 		expect(reply).toMatchObject({ success: true, memory: { success: false, error: 'boom' } });
 	});
 
-	it('refuses memory for an SSH remote agent and creates it unchanged', async () => {
+	it('still replies with the created id when taking the naming line out throws', async () => {
+		finishMemoryKit.mockResolvedValue({
+			success: false,
+			memoryName: 'Agent',
+			output: '',
+			error: 'boom',
+		});
+		updateSessionConfig.mockRejectedValue(new Error('renderer gone'));
+		const reply = await create({ memoryAgent: true, newSessionMessage: 'Be terse.' });
+		expect(reply).toMatchObject({ success: true, sessionId: 'new-1' });
+		expect(reply.memory).toMatchObject({ success: false });
+		expect(String((reply.memory as { error?: string }).error)).toContain('renderer gone');
+	});
+
+	it('refuses a Memory Agent on an SSH remote before anything is created', async () => {
 		const reply = await create({
 			memoryAgent: true,
 			newSessionMessage: 'Be terse.',
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'r' },
 		});
 		expect(prepareMemoryKit).not.toHaveBeenCalled();
-		expect(createdConfig()?.newSessionMessage).toBe('Be terse.');
-		expect(reply.memory).toMatchObject({ success: false });
+		expect(createSession).not.toHaveBeenCalled();
+		expect(reply).toMatchObject({ success: false, error: MEMORY_AGENT_SSH_REFUSAL });
 	});
 
 	it('keeps the reserved name when creation is not confirmed (null is also a timeout)', async () => {

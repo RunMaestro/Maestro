@@ -61,8 +61,10 @@ new_token() { printf '%s-%s-%s' "$(now)" "$$" "${RANDOM}${RANDOM}"; }
 # guard, so a release or a stale reclaim can never delete a lock another session just took.
 # The guard is a symlink whose target names its holder (pid, host, token): created in one
 # atomic step, so it never exists without an owner. It is cleared only when its holder's
-# process is gone (never by age, so a holder suspended mid-step keeps it), one clearer at a
-# time ($GUARD.break) with the owner re-read under it. A session only drops its own guard.
+# process is gone (never by age, so a holder suspended mid-step keeps it). A session only
+# drops its own guard. Every removal of the guard, by its holder or by a clearer, happens
+# under $GUARD.break, so while a clearer holds it the guard can neither go away nor be
+# replaced by a new holder's: the link whose dead owner it checked is the link it removes.
 owner_field() { printf '%s\n' "$1" | tr ',' '\n' | sed -n "s/^$2=//p"; }
 # kill -0 is a bash builtin (no ps needed); "not permitted" means the process exists.
 pid_alive() { local e; e="$(LC_ALL=C kill -0 "$1" 2>&1)" && return 0; case "$e" in *ermitted*) return 0 ;; esac; return 1; }
@@ -102,7 +104,14 @@ guard_clear_if_abandoned() {
 	rmdir "$GUARD.break" 2>/dev/null || true
 }
 guard_drop() {
+	local tries=0
+	until mkdir "$GUARD.break" 2>/dev/null; do
+		tries=$((tries + 1))
+		[ "$tries" -le "$GUARD_TRIES" ] || die "cannot release the memory guard of $GUARD_AGENT: $GUARD.break stays in place; if no mem command is running, remove $GUARD.break (rmdir)"
+		sleep 0.1
+	done
 	if [ "$(readlink "$GUARD" 2>/dev/null || true)" = "$GUARD_VALUE" ]; then rm -f "$GUARD"; fi
+	rmdir "$GUARD.break" 2>/dev/null || true
 }
 
 # Append to the agent's warning log, never through a symlink planted in its place.

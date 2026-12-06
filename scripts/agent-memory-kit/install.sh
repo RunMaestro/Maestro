@@ -44,6 +44,7 @@ die() { echo "install: $*" >&2; exit 3; }
 case "$AGENT" in ""|.|..|*[!A-Za-z0-9._-]*) die "agent name: use letters, digits, . _ - only" ;; esac
 case "$PROVIDER" in claude|codex) ;; *) die "--provider must be claude or codex" ;; esac
 case "$AGENT_ID" in *[!A-Za-z0-9._-]*) die "--agent-id: letters, digits, . _ - only" ;; esac
+case "$HEARTBEAT" in ""|,*|*,|*,,*) die "invalid --heartbeat '$HEARTBEAT' (use HH:MM[,HH:MM...])" ;; esac
 for t in ${HEARTBEAT//,/ } $DREAM; do
 	[[ "$t" =~ ^([01][0-9]|2[0-3]):[0-5][0-9]$ ]] || die "invalid time '$t' (use HH:MM)"
 done
@@ -65,6 +66,17 @@ for p in "$MAESTRO" "$MEM" "$MEM/.kit" "$MEM/bin" "$MEM/prompts" "$MEM/agents" "
 	"$MEM/prompts/$AGENT-dream.md" "$MAESTRO/cue.yaml" "$PROJECT/CLAUDE.local.md"; do
 	[ ! -L "$p" ] || die "refusing to follow symlink: $p"
 done
+# Git's exclude file, found now so a symlink there stops the install before any write, like
+# every destination above. Its folder may lie outside the project (a worktree's git dir), but
+# neither the file nor its folder may be a link.
+EXCL=""
+if command -v git >/dev/null && git -C "$PROJECT" rev-parse --git-dir >/dev/null 2>&1; then
+	EXCL="$(git -C "$PROJECT" rev-parse --git-path info/exclude)"
+	case "$EXCL" in /*) ;; *) EXCL="$PROJECT/$EXCL" ;; esac
+	for p in "$EXCL" "$(dirname "$EXCL")"; do
+		[ ! -L "$p" ] || die "refusing to follow symlink: $p"
+	done
+fi
 if [ "$WRITE_CLAUDE_LOCAL" -eq 1 ] && [ -f "$PROJECT/CLAUDE.local.md" ]; then
 	nb="$(grep -c 'agent-memory-kit:begin' "$PROJECT/CLAUDE.local.md" || true)"
 	ne="$(grep -c 'agent-memory-kit:end' "$PROJECT/CLAUDE.local.md" || true)"
@@ -158,9 +170,7 @@ mv "$STAGE" "$MEM/.kit"; STAGE=""
 for p in heartbeat dream; do sub "$KIT/templates/prompts/$p.md" | put "$MEM/prompts/$AGENT-$p.md"; done
 
 # Keep everything out of git.
-if command -v git >/dev/null && git -C "$PROJECT" rev-parse --git-dir >/dev/null 2>&1; then
-	EXCL="$(git -C "$PROJECT" rev-parse --git-path info/exclude)"
-	case "$EXCL" in /*) ;; *) EXCL="$PROJECT/$EXCL" ;; esac
+if [ -n "$EXCL" ]; then
 	mkdir -p "$(dirname "$EXCL")"; touch "$EXCL"
 	# Only what the kit owns, anchored at this project's place in the repository; the
 	# project's own .maestro/ (playbooks, history, cue.yaml) stays visible to git.
@@ -203,7 +213,11 @@ PY
 fi
 NSM="Your memory agent name is $AGENT. Follow the memory rules in .maestro/memory/RULES.md: run .maestro/memory/bin/mem init $AGENT now, read your own memory under .maestro/memory/agents/$AGENT/ (never another agent's), learn as you go, and save memory before you finish."
 if [ "$APPLY_NSM" -eq 1 ] && [ -n "$AGENT_ID" ] && command -v maestro-cli >/dev/null 2>&1; then
-	maestro-cli update-agent "$AGENT_ID" --new-session-message "$NSM" >/dev/null && echo "set New Session Message on agent $AGENT_ID"
+	if maestro-cli update-agent "$AGENT_ID" --new-session-message "$NSM" >/dev/null; then
+		echo "set New Session Message on agent $AGENT_ID"
+	else
+		printf '\n==> Could not set the New Session Message on agent %s; set it by hand (Edit Agent):\n%s\n\n' "$AGENT_ID" "$NSM" >&2
+	fi
 else
 	printf '\n==> Set this as the agent'"'"'s New Session Message (Edit Agent), or re-run with --agent-id <uuid> --apply-session-message:\n%s\n\n' "$NSM"
 fi

@@ -135,21 +135,26 @@ describe('useMemoryAgentCreate', () => {
 		expect(finish).toHaveBeenCalledWith({ cwd: '/repo', memoryName: 'Dev', agentId: 'new-agent' });
 	});
 
-	it('skips memory for an SSH remote agent and creates it unchanged', async () => {
+	it('skips memory for an SSH remote agent and creates it without a copied naming line', async () => {
 		openAsMemoryAgent();
 		const { result } = renderHook(() => useMemoryAgentCreate(fakeCreate));
 		await act(() =>
-			result.current(...args({ 4: 'Be terse.', 11: { enabled: true, remoteId: 'r1' } }))
+			result.current(
+				...args({
+					4: combineSessionMessages(NSM, 'Be terse.'),
+					11: { enabled: true, remoteId: 'r1' },
+				})
+			)
 		);
 		expect(prepare).not.toHaveBeenCalled();
 		expect(fakeCreate.mock.calls[0][4]).toBe('Be terse.');
 	});
 
-	it('creates the agent without memory when prepare fails', async () => {
+	it('creates the agent without memory (or a copied naming line) when prepare fails', async () => {
 		openAsMemoryAgent();
 		prepare.mockResolvedValue({ success: false, memoryName: '', output: '', error: 'no bash' });
 		const { result } = renderHook(() => useMemoryAgentCreate(fakeCreate));
-		await act(() => result.current(...args({ 4: 'Be terse.' })));
+		await act(() => result.current(...args({ 4: combineSessionMessages(NSM, 'Be terse.') })));
 		expect(fakeCreate.mock.calls[0][4]).toBe('Be terse.');
 		expect(finish).not.toHaveBeenCalled();
 	});

@@ -25,6 +25,7 @@ import { AGENT_IDS } from '../../../shared/agentIds';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
 import { formatError, formatSuccess } from '../../../cli/output/formatter';
 import { resolveSshRemoteId } from '../../../cli/services/storage';
+import { MEMORY_AGENT_HEADLESS_REFUSAL, MEMORY_AGENT_SSH_REFUSAL } from '../../../shared/memoryKit';
 import {
 	AGENT_CREATION_CLI_TIMEOUT_MS,
 	AGENT_CREATION_REPLY_MS,
@@ -633,5 +634,70 @@ describe('create-agent --codex-transport', () => {
 		expect(consoleErrorSpy).toHaveBeenCalledWith(
 			expect.stringContaining('--codex-transport expects')
 		);
+	});
+
+	describe('--memory', () => {
+		it('refuses --memory with --ssh-remote before calling the bridge', async () => {
+			processExitSpy.mockImplementation(() => {
+				throw new Error('exit');
+			});
+			await expect(
+				createAgent('Remote Memory', {
+					cwd: '/srv/app',
+					type: 'claude-code',
+					sshRemote: 'remote-id-123',
+					memory: true,
+					json: true,
+				})
+			).rejects.toThrow('exit');
+
+			expect(withMaestroClient).not.toHaveBeenCalled();
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			const parsed = JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+			expect(parsed).toEqual({
+				success: false,
+				error: `--memory cannot be combined with --ssh-remote. ${MEMORY_AGENT_SSH_REFUSAL}`,
+			});
+		});
+
+		it('refuses a Memory Agent on a headless host without sending the request', async () => {
+			const sendCommand = vi.fn();
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand, connectedHostKind: 'headless' } as never)
+			);
+
+			await createAgent('Memory', {
+				cwd: '/tmp/project',
+				type: 'claude-code',
+				memory: true,
+				json: true,
+			});
+
+			expect(sendCommand).not.toHaveBeenCalled();
+			expect(processExitSpy).toHaveBeenCalledWith(1);
+			const parsed = JSON.parse(String(consoleSpy.mock.calls.at(-1)?.[0]));
+			expect(parsed).toEqual({ success: false, error: MEMORY_AGENT_HEADLESS_REFUSAL });
+		});
+
+		it('sends memoryAgent to the desktop app', async () => {
+			const sendCommand = vi.fn().mockResolvedValue({
+				type: 'create_session_result',
+				success: true,
+				sessionId: 'mem-1',
+				memory: { success: true, memoryName: 'Memory' },
+			});
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand, connectedHostKind: 'desktop' } as never)
+			);
+
+			await createAgent('Memory', { cwd: '/tmp/project', type: 'claude-code', memory: true });
+
+			expect(sendCommand).toHaveBeenCalledWith(
+				expect.objectContaining({ type: 'create_session', memoryAgent: true }),
+				'create_session_result',
+				expect.any(Number)
+			);
+			expect(processExitSpy).not.toHaveBeenCalled();
+		});
 	});
 });

@@ -2,8 +2,9 @@
  * @file useAppRemoteEventListeners.configPatch.test.ts
  * @description Covers the `maestro:remoteUpdateSessionConfig` branch, which
  * applies `maestro-cli update-agent` patches to a session. Scoped to the
- * context-window provenance rules from finding AD1: the allowlist has to carry
- * `contextWindowSource`, and clearing the window has to clear its provenance.
+ * context-window provenance rules from finding AD1 (the allowlist has to carry
+ * `contextWindowSource`, and clearing the window has to clear its provenance), and
+ * the Memory Agent local-only refusals.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -11,6 +12,7 @@ import { renderHook, act, cleanup } from '@testing-library/react';
 import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import type { Session } from '../../../renderer/types';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import { MEMORY_AGENT_SSH_REFUSAL, memoryAgentSessionMessage } from '../../../shared/memoryKit';
 
 const RESPONSE_CHANNEL = 'remote:updateSessionConfig:response:test';
 
@@ -244,5 +246,67 @@ describe('remoteRenameSession during a Move Back restore (#2199)', () => {
 		);
 		expect(written.name).toBe('Renamed');
 		expect(written.liftedTo).toBeUndefined();
+	});
+});
+
+describe('Memory Agents stay local (update-agent)', () => {
+	const naming = memoryAgentSessionMessage('Agent');
+	const remote = () =>
+		window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>;
+
+	beforeEach(() => {
+		remote().sendRemoteUpdateSessionSshResponse = vi.fn();
+	});
+
+	async function dispatch(session: Session, type: string, detail: Record<string, unknown>) {
+		const deps = makeDeps(session);
+		renderHook(() => useAppRemoteEventListeners(deps));
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent(type, {
+					detail: { sessionId: session.id, responseChannel: RESPONSE_CHANNEL, ...detail },
+				})
+			);
+			await Promise.resolve();
+		});
+		return (deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions;
+	}
+
+	it('refuses --ssh-remote on a Memory Agent and leaves it local', async () => {
+		const setSessions = await dispatch(
+			makeSession({ newSessionMessage: naming }),
+			'maestro:remoteUpdateSessionSsh',
+			{ sshPatch: { enabled: true, remoteId: 'remote-1' } }
+		);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(remote().sendRemoteUpdateSessionSshResponse).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: MEMORY_AGENT_SSH_REFUSAL,
+		});
+	});
+
+	it('refuses the memory naming line on an SSH agent', async () => {
+		const setSessions = await dispatch(
+			makeSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			} as unknown as Partial<Session>),
+			'maestro:remoteUpdateSessionConfig',
+			{ configPatch: { newSessionMessage: naming } }
+		);
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(remote().sendRemoteUpdateSessionConfigResponse).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: MEMORY_AGENT_SSH_REFUSAL,
+		});
+	});
+
+	it('still lets an ordinary SSH agent change its New Session Message', async () => {
+		const updated = await applyPatch(
+			makeSession({
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			} as unknown as Partial<Session>),
+			{ newSessionMessage: 'Be terse.' }
+		);
+		expect(updated.newSessionMessage).toBe('Be terse.');
 	});
 });

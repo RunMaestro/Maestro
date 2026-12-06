@@ -61,3 +61,31 @@ export function stripMemorySessionMessage(message?: string): string | undefined 
 	if (stripped === message) return message;
 	return stripped.trim() ? stripped : undefined;
 }
+
+/** The memory name a New Session Message gives its agent, or undefined when it names none. */
+export function memoryNameInSessionMessage(message?: string): string | undefined {
+	return message ? MEMORY_LINE.exec(message.trimStart())?.[1] : undefined;
+}
+
+/** Why a Memory Agent cannot run over SSH (at creation, and when SSH is turned on later). */
+export const MEMORY_AGENT_SSH_REFUSAL =
+	'Memory Agents are local-only: the memory is a folder on this machine, so a Memory Agent cannot run on an SSH remote. ' +
+	'To run this agent over SSH, first remove the "Your memory agent name is ..." line from its New Session Message.';
+
+/** Why `create-agent --memory` is refused by a headless host (`maestro-cli host`). */
+export const MEMORY_AGENT_HEADLESS_REFUSAL =
+	'Memory Agents need the Maestro desktop app; the headless host (maestro-cli host) cannot create one. No agent was created.';
+
+/**
+ * Why an agent whose New Session Message is `newSessionMessage` may not have SSH turned
+ * on, or undefined when it may. An agent is a Memory Agent while its message names its
+ * memory (the line its sessions follow); removing that line detaches it.
+ */
+export function memoryAgentSshRefusal(
+	newSessionMessage: string | undefined,
+	sshEnabled: boolean | undefined
+): string | undefined {
+	return sshEnabled && memoryNameInSessionMessage(newSessionMessage)
+		? MEMORY_AGENT_SSH_REFUSAL
+		: undefined;
+}

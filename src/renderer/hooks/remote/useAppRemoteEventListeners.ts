@@ -16,7 +16,7 @@ import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
-import { stripMemorySessionMessage } from '../../../shared/memoryKit';
+import { memoryAgentSshRefusal, stripMemorySessionMessage } from '../../../shared/memoryKit';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
@@ -1820,6 +1820,15 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			enabled: merged.enabled ?? false,
 			remoteId: merged.remoteId ?? null,
 		};
+		// Memory Agents are local-only (`update-agent --ssh-remote` on one is refused).
+		const memoryRefusal = memoryAgentSshRefusal(session.newSessionMessage, normalized.enabled);
+		if (memoryRefusal) {
+			window.maestro.process.sendRemoteUpdateSessionSshResponse(responseChannel, {
+				success: false,
+				error: memoryRefusal,
+			});
+			return;
+		}
 
 		setSessions((prev: Session[]) =>
 			prev.map((s) => (s.id === sessionId ? { ...s, sessionSshRemoteConfig: normalized } : s))
@@ -2049,8 +2058,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		// Memory Agent: `maestro-cli create-agent --memory` takes the naming
 		// line back out when binding the memory failed. It is stripped from the CURRENT
-		// message, so an edit made in the meantime is kept.
+		// message, so an edit made in the meantime is kept. The record read before the strip
+		// is the write's baseline, so only the message is written over what is stored.
 		if (patchObj.stripMemoryNamingLine === true) {
+			const before = selectSessionById(sessionId)(useSessionStore.getState());
 			updateSessionWith(sessionId, (s) => ({
 				...s,
 				newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
@@ -2058,7 +2069,11 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			const stripped = selectSessionById(sessionId)(useSessionStore.getState());
 			try {
 				const saved = stripped
-					? await window.maestro.sessions.setMany([stripped as any], [])
+					? await window.maestro.sessions.setMany(
+							[stripped as any],
+							[],
+							before ? [before as any] : undefined
+						)
 					: true;
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
 					responseChannel,
@@ -2067,6 +2082,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						: { success: true }
 				);
 			} catch (error) {
+				captureException(error, {
+					extra: { sessionId, operation: 'stripMemoryNamingLine' },
+				});
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: false,
 					error: error instanceof Error ? error.message : String(error),
@@ -2254,6 +2272,19 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		// inherits precedence nobody asked for (finding AD1).
 		if (patch.customContextWindow === null) {
 			updated.contextWindowSource = undefined;
+		}
+
+		// Memory Agents are local-only: the naming line never goes onto an SSH agent.
+		const memoryRefusal =
+			'newSessionMessage' in updated
+				? memoryAgentSshRefusal(updated.newSessionMessage, session.sessionSshRemoteConfig?.enabled)
+				: undefined;
+		if (memoryRefusal) {
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+				success: false,
+				error: memoryRefusal,
+			});
+			return;
 		}
 
 		if (Object.keys(updated).length === 0) {

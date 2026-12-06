@@ -17,6 +17,7 @@ import { parseCliBool, resolveAgentCwdArg } from '../utils/parse';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import { exitIfMaestroNotRunning } from '../services/session-command';
 import { resolveSshRemoteId } from '../services/storage';
+import { MEMORY_AGENT_HEADLESS_REFUSAL, MEMORY_AGENT_SSH_REFUSAL } from '../../shared/memoryKit';
 
 /**
  * Every provider ID `create-agent --type` accepts, in registry order. The
@@ -69,13 +70,18 @@ export async function sendCreateSession(
 	payload: Record<string, unknown>,
 	timeoutMs?: number
 ): Promise<CreateSessionReply> {
-	return withMaestroClient((client) =>
-		client.sendCommand<CreateSessionReply & { type: string }>(
+	return withMaestroClient((client) => {
+		// A headless host has no memory kit; an older one would create a plain agent and
+		// drop the flag, so a Memory Agent request never reaches it.
+		if (payload.memoryAgent === true && client.connectedHostKind === 'headless') {
+			throw new Error(MEMORY_AGENT_HEADLESS_REFUSAL);
+		}
+		return client.sendCommand<CreateSessionReply & { type: string }>(
 			{ ...payload, type: 'create_session' },
 			'create_session_result',
 			timeoutMs ?? AGENT_CREATION_CLI_TIMEOUT_MS
-		)
-	);
+		);
+	});
 }
 
 /**
@@ -87,6 +93,18 @@ const MEMORY_CREATE_TIMEOUT_MS = AGENT_CREATION_CLI_TIMEOUT_MS + 75_000;
 export async function createAgent(name: string, options: CreateAgentOptions): Promise<void> {
 	if (!VALID_TYPES.has(options.type)) {
 		const msg = `Invalid agent type "${options.type}". Must be one of: ${[...VALID_TYPES].join(', ')}`;
+		if (options.json) {
+			console.log(JSON.stringify({ success: false, error: msg }));
+		} else {
+			console.error(formatError(msg));
+		}
+		process.exit(1);
+	}
+
+	// Memory Agents are local-only: refuse the combination before anything is sent, so the
+	// command never leaves an SSH agent behind.
+	if (options.memory && options.sshRemote) {
+		const msg = `--memory cannot be combined with --ssh-remote. ${MEMORY_AGENT_SSH_REFUSAL}`;
 		if (options.json) {
 			console.log(JSON.stringify({ success: false, error: msg }));
 		} else {

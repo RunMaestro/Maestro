@@ -19,6 +19,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
 import { ipcErrorMessage } from '../../../shared/serializeError';
 import {
 	combineSessionMessages,
@@ -65,6 +66,7 @@ export async function finishMemoryForNewAgent(
 		result = await window.maestro.memoryKit.finish({ cwd, memoryName, agentId });
 	} catch (error) {
 		logger.error('[MemoryKit] finish threw', undefined, error);
+		captureException(error, { extra: { operation: 'memoryKit.finish', agentId, memoryName } });
 		result = {
 			success: false,
 			memoryName,
@@ -92,11 +94,10 @@ export async function finishMemoryForNewAgent(
 export function useMemoryAgentCreate(createSession: CreateSession): CreateSession {
 	return useCallback(
 		async (...args: CreateSessionArgs) => {
-			const original = args[NEW_SESSION_MESSAGE_ARG];
+			// A copied naming line is never kept: only a prepared memory name adds one.
+			const original = stripMemorySessionMessage(args[NEW_SESSION_MESSAGE_ARG]);
 			// Read the flag before anything awaits: the modal clears its data when it closes.
-			if (!isMemoryAgentCreate()) {
-				return createSession(...withMessage(args, stripMemorySessionMessage(original)));
-			}
+			if (!isMemoryAgentCreate()) return createSession(...withMessage(args, original));
 
 			const [toolType, workingDir, name] = args;
 			if (args[SSH_REMOTE_ARG]?.enabled) {
@@ -105,7 +106,7 @@ export function useMemoryAgentCreate(createSession: CreateSession): CreateSessio
 					title: 'Memory Not Added',
 					message: `${name} runs on an SSH remote; Memory Agents are local-only for now.`,
 				});
-				return createSession(...args);
+				return createSession(...withMessage(args, original));
 			}
 
 			let prepared: Awaited<ReturnType<typeof window.maestro.memoryKit.prepare>>;
@@ -117,6 +118,7 @@ export function useMemoryAgentCreate(createSession: CreateSession): CreateSessio
 				});
 			} catch (error) {
 				logger.error('[MemoryKit] prepare threw', undefined, error);
+				captureException(error, { extra: { operation: 'memoryKit.prepare' } });
 				prepared = {
 					success: false,
 					memoryName: '',
@@ -126,7 +128,7 @@ export function useMemoryAgentCreate(createSession: CreateSession): CreateSessio
 			}
 			if (!prepared.success) {
 				logger.warn('[MemoryKit] prepare failed', undefined, { error: prepared.error });
-				const createdId = await createSession(...args);
+				const createdId = await createSession(...withMessage(args, original));
 				if (createdId) failed(name, prepared.error ?? 'unknown error');
 				return createdId;
 			}
@@ -152,7 +154,12 @@ export function useMemoryAgentCreate(createSession: CreateSession): CreateSessio
 				if (!createdId) {
 					await window.maestro.memoryKit
 						.release({ cwd: workingDir, memoryName: prepared.memoryName })
-						.catch((error) => logger.warn('[MemoryKit] release threw', undefined, error));
+						.catch((error) => {
+							logger.warn('[MemoryKit] release threw', undefined, error);
+							captureException(error, {
+								extra: { operation: 'memoryKit.release', memoryName: prepared.memoryName },
+							});
+						});
 					if (createError) throw createError;
 					return createdId;
 				}

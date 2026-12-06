@@ -24,7 +24,7 @@ This section applies only to a session whose first message names it ("Your memor
 
 1. Run `.maestro/memory/bin/mem init <agent>`. It creates any missing bank and agent files from templates and never overwrites.
 2. Read `agents/<agent>/bank/projectbrief.md`, `agents/<agent>/bank/activeContext.md`, and `agents/<agent>/MEMORY.md`.
-3. Read today's and yesterday's `agents/<agent>/daily/` files if they exist (`mem today <agent>` prints today's path).
+3. Read today's and yesterday's `agents/<agent>/daily/` files if they exist (`.maestro/memory/bin/mem today <agent>` prints today's path).
 4. Read your other bank files only when the task touches their area (architecture -> systemPatterns, writing code -> designPrinciples and lessons, building/running -> techContext).
 5. If a file is still a template, fill in only the part the current task needs, from the code. Never do a big up-front survey.
 
@@ -51,10 +51,10 @@ This section applies only to a session whose first message names it ("Your memor
 
 ### Before the session ends, and before compacting context (always save)
 
-1. `mem lock <agent>` (note the TOKEN).
+1. `.maestro/memory/bin/mem lock <agent>` (note the TOKEN).
 2. Update `agents/<agent>/bank/activeContext.md` and `agents/<agent>/bank/progress.md` if your work changed them; record new lessons, patterns, and principles you have not saved yet.
 3. Append a 2-5 line summary of the session to today's `daily/` file.
-4. `mem unlock <agent> <TOKEN>`.
+4. `.maestro/memory/bin/mem unlock <agent> <TOKEN>`.
 
 - When the user says **"update memory"**: do the same, but review every bank file and your `MEMORY.md`, fix what is stale, and say what changed.
 - When the user says **"save memory"** or signals the session is ending ("done", "bye", "close"), run the save steps before replying.

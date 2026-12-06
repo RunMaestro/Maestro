@@ -50,6 +50,7 @@ import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
 import { killAgentAiProcesses } from '../../services/process';
+import { memoryAgentSshRefusal } from '../../../shared/memoryKit';
 import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
@@ -218,6 +219,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 			/** On a provider change: convert memory and session history (opt-in) or switch plainly. */
 			convertProviderHistory?: boolean
 		) => {
+			// Memory Agents are local-only: refused before anything changes (the dialog shows it).
+			const sshRefusal = memoryAgentSshRefusal(newSessionMessage, sessionSshRemoteConfig?.enabled);
+			if (sshRefusal) throw new Error(sshRefusal);
 			const before = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const switchingProvider = !!toolType && !!before && toolType !== before.toolType;
 			const converting = switchingProvider && convertProviderHistory === true;
