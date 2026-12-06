@@ -370,6 +370,29 @@ describe('Cue IPC Handlers', () => {
 			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
 		});
 
+		it('leaves prompt files unwritten when the base changes between check and write', async () => {
+			// The first read (the early check) still matches the base; every later read
+			// is the other writer's newer text, seen by the guard under the lock.
+			const base = 'subscriptions: []';
+			const newer = 'subscriptions:\n  - name: heartbeat';
+			vi.mocked(readCueConfigFile)
+				.mockReturnValueOnce({ filePath: '/projects/test/.maestro/cue.yaml', raw: base })
+				.mockReturnValue({ filePath: '/projects/test/.maestro/cue.yaml', raw: newer });
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content: 'subscriptions:\n  - name: mine',
+				promptFiles: { '.maestro/prompts/mine.md': 'body' },
+				baseContent: base,
+			});
+
+			expect(result).toEqual(expect.objectContaining({ changed: false, conflict: true }));
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
+		});
+
 		it('refuses a save whose base said "no file" once a file exists', async () => {
 			vi.mocked(readCueConfigFile).mockReturnValue({
 				filePath: '/projects/test/maestro-cue.yaml',

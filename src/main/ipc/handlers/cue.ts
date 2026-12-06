@@ -473,6 +473,9 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				const yamlChanged = existingYaml !== content;
 				let promptsChanged = false;
 				const keepPaths = new Set<string>();
+				// Prompt files are written with the cue.yaml write, under the same guard,
+				// so a conflict leaves both the YAML and the prompt files unchanged.
+				const pendingPromptWrites: Array<[string, string]> = [];
 				if (options.promptFiles) {
 					const promptsBase = path.resolve(options.projectRoot, '.maestro/prompts');
 					for (const [relativePath, content] of Object.entries(options.promptFiles)) {
@@ -526,7 +529,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 						// content - avoids an mtime bump that would wake the prompt
 						// watcher and trigger a needless reload/re-execution.
 						if (readCuePromptFile(options.projectRoot, normalizedKey) !== content) {
-							writeCuePromptFile(options.projectRoot, normalizedKey, content);
+							pendingPromptWrites.push([normalizedKey, content]);
 							promptsChanged = true;
 						}
 						keepPaths.add(normalizedKey);
@@ -571,17 +574,21 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// Only rewrite cue.yaml when its content actually changed. Writing
 				// identical bytes still bumps mtime and wakes the config watcher,
 				// which refreshes the session and re-arms its triggers.
-				if (yamlChanged) {
-					// The check above runs before the prompt-file writes; re-check under the
-					// cross-process lock so a CLI or scheduler write landing since then is
-					// reported as a conflict instead of overwritten.
+				const saveFiles = (): void => {
+					for (const [key, text] of pendingPromptWrites) {
+						writeCuePromptFile(options.projectRoot, key, text);
+					}
+					if (yamlChanged) writeCueConfigFile(options.projectRoot, content);
+				};
+				if (yamlChanged || pendingPromptWrites.length > 0) {
+					// The check above runs before any write; re-check under the cross-process
+					// lock so a CLI or scheduler write landing since then is reported as a
+					// conflict. The prompt files and cue.yaml are written under that same guard.
 					try {
 						if (options.baseContent === undefined) {
-							writeCueConfigFile(options.projectRoot, content);
+							saveFiles();
 						} else {
-							guardedCueYamlWriteSync(options.projectRoot, options.baseContent, () =>
-								writeCueConfigFile(options.projectRoot, content)
-							);
+							guardedCueYamlWriteSync(options.projectRoot, options.baseContent, saveFiles);
 						}
 					} catch (err) {
 						if (!(err instanceof CueYamlConflictError)) throw err;
