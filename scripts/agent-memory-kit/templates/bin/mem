@@ -103,15 +103,26 @@ guard_clear_if_abandoned() {
 	if holder_gone "$GUARD"; then rm -f "$GUARD"; fi
 	rmdir "$GUARD.break" 2>/dev/null || true
 }
+# Fails (the guard stays held) when $GUARD.break never goes away; the caller decides what that means.
 guard_drop() {
 	local tries=0
 	until mkdir "$GUARD.break" 2>/dev/null; do
 		tries=$((tries + 1))
-		[ "$tries" -le "$GUARD_TRIES" ] || die "cannot release the memory guard of $GUARD_AGENT: $GUARD.break stays in place; if no mem command is running, remove $GUARD.break (rmdir)"
+		[ "$tries" -le "$GUARD_TRIES" ] || return 1
 		sleep 0.1
 	done
 	if [ "$(readlink "$GUARD" 2>/dev/null || true)" = "$GUARD_VALUE" ]; then rm -f "$GUARD"; fi
 	rmdir "$GUARD.break" 2>/dev/null || true
+}
+guard_stuck() {
+	echo "cannot release the memory guard of $GUARD_AGENT: $GUARD.break stays in place; if no mem command is running, remove $GUARD.break (rmdir)"
+}
+# The lock was just taken with the guard still held: release the guard, or give the lock back
+# (still under the guard) so a failed mem lock never leaves a lock nobody has the token for.
+guard_drop_after_lock() {
+	guard_drop && return 0
+	rm -rf "$LOCK"
+	die "lock not taken, the lock was given back: $(guard_stuck)"
 }
 
 # Append to the agent's warning log, never through a symlink planted in its place.
@@ -132,15 +143,15 @@ cmd_lock() {
 	LOCK="$dir/.lock"; GUARD="$dir/.lock-guard"; GUARD_AGENT="$holder"; WARNLOG="$dir/lock-warnings.log"
 	while :; do
 		guard_take
-		if mkdir "$LOCK" 2>/dev/null; then write_lock "$holder"; guard_drop; break; fi
+		if mkdir "$LOCK" 2>/dev/null; then write_lock "$holder"; guard_drop_after_lock; break; fi
 		if [ "$(lock_age)" -ge "$STALE" ]; then
 			local msg
 			msg="$(stamp) WARNING: force-cleared stale memory lock of agent '$holder' (held $(lock_age)s, limit ${STALE}s, since $(field since))"
 			warn_log "$msg"
 			rm -rf "$LOCK"
-			mkdir "$LOCK"; write_lock "$holder"; guard_drop; break
+			mkdir "$LOCK"; write_lock "$holder"; guard_drop_after_lock; break
 		fi
-		guard_drop
+		guard_drop || die "$(guard_stuck)"
 		[ "$waited" -ge "$wait" ] && die "lock busy: $holder's memory is locked for $(lock_age)s by another session; gave up after ${wait}s"
 		sleep 2; waited=$((waited + 2))
 	done
@@ -156,13 +167,16 @@ cmd_unlock() {
 	[ -n "$token" ] || die "usage: mem unlock <agent> <token> (the TOKEN printed by mem lock)"
 	guard_take
 	if [ ! -d "$LOCK" ]; then
-		guard_drop; die "not locked: $holder's lock was already released or force-cleared; your last edits were not protected"
+		guard_drop || echo "mem: $(guard_stuck)" >&2
+		die "not locked: $holder's lock was already released or force-cleared; your last edits were not protected"
 	fi
 	if [ "$(field token)" != "$token" ]; then
-		guard_drop; die "lock is held by another session (yours was force-cleared after ${STALE}s); not releasing"
+		guard_drop || echo "mem: $(guard_stuck)" >&2
+		die "lock is held by another session (yours was force-cleared after ${STALE}s); not releasing"
 	fi
 	rm -rf "$LOCK"
-	guard_drop
+	# The lock is released either way; a guard that cannot be released only needs cleaning up.
+	guard_drop || echo "mem: WARNING: $(guard_stuck)" >&2
 	echo "UNLOCKED memory of $holder"
 }
 

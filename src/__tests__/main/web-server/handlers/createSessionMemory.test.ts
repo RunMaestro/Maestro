@@ -18,6 +18,12 @@ vi.mock('../../../../main/memory-kit', () => ({
 	releaseMemoryKit: (...args: unknown[]) => releaseMemoryKit(...args),
 }));
 
+const captureException = vi.fn();
+vi.mock('../../../../main/utils/sentry', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/utils/sentry')>()),
+	captureException: (...args: unknown[]) => captureException(...args),
+}));
+
 import { handleCreateSession } from '../../../../main/web-server/handlers/messageHandlers/sessions';
 import type {
 	WebClient,
@@ -138,6 +144,12 @@ describe('handleCreateSession - memoryAgent', () => {
 		expect(reply).toMatchObject({ success: true, sessionId: 'new-1' });
 		expect(reply.memory).toMatchObject({ success: false });
 		expect(String((reply.memory as { error?: string }).error)).toContain('renderer gone');
+		expect(captureException).toHaveBeenCalledWith(
+			expect.objectContaining({ message: 'renderer gone' }),
+			expect.objectContaining({
+				extra: expect.objectContaining({ operation: 'stripMemoryNamingLine', agentId: 'new-1' }),
+			})
+		);
 	});
 
 	it('refuses a Memory Agent on an SSH remote before anything is created', async () => {

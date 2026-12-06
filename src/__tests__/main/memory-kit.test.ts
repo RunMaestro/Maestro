@@ -890,25 +890,67 @@ describe.skipIf(process.platform === 'win32')(
 		it('drops its guard only once a clearer has let go of the break lock', async () => {
 			const { mem, lockDir } = await installedMem();
 			const guard = `${lockDir}-guard`;
+			const exists = (p: string) => fs.lstatSync(p, { throwIfNoEntry: false }) !== undefined;
 			// A clearer is checking the guard: the holder waits instead of removing it under it.
 			fs.mkdirSync(`${guard}.break`);
-			const waited = await new Promise<{ status: number | null; stdout: string }>((resolve) => {
+			const waited = await new Promise<{
+				status: number | null;
+				stdout: string;
+				waitedInDrop: boolean;
+			}>((resolve) => {
 				const child = require('child_process').spawn('bash', [mem, 'lock', 'Dev', '0'], {
-					env: { ...process.env, MEM_GUARD_TRIES: '100' },
+					env: { ...process.env, MEM_GUARD_TRIES: '200' },
 				});
 				let stdout = '';
+				let closed = false;
+				let waitedInDrop = false;
 				child.stdout.on('data', (chunk: Buffer) => (stdout += chunk.toString()));
-				setTimeout(() => fs.rmdirSync(`${guard}.break`), 500);
-				child.on('close', (status: number | null) => resolve({ status, stdout }));
+				child.on('close', (status: number | null) => {
+					closed = true;
+					resolve({ status, stdout, waitedInDrop });
+				});
+				// The lock is written while the guard is held, so lock info plus the guard means the
+				// child reached guard_drop. Held a while longer, it must still be waiting there.
+				const poll = () => {
+					if (closed) return;
+					if (!exists(path.join(lockDir, 'info')) || !exists(guard)) {
+						setTimeout(poll, 20);
+						return;
+					}
+					setTimeout(() => {
+						waitedInDrop = !closed && exists(guard) && !/TOKEN=/.test(stdout);
+						fs.rmdirSync(`${guard}.break`);
+					}, 300);
+				};
+				poll();
 			});
+			expect(waited.waitedInDrop).toBe(true);
 			expect(waited.status).toBe(0);
-			expect(fs.lstatSync(guard, { throwIfNoEntry: false })).toBeUndefined();
+			expect(exists(guard)).toBe(false);
 			expect(run(mem, ['unlock', 'Dev', token(waited.stdout)]).status).toBe(0);
-			// A break lock that never goes away is reported, not ignored.
+
+			// A break lock that never goes away: mem lock gives the lock back and says why,
+			// so no lock is left that nobody has the token for.
 			fs.mkdirSync(`${guard}.break`);
 			const stuck = run(mem, ['lock', 'Dev', '0'], { MEM_GUARD_TRIES: '2' });
 			expect(stuck.status).not.toBe(0);
+			expect(stuck.stdout).not.toMatch(/TOKEN=/);
+			expect(stuck.stderr).toMatch(/lock not taken, the lock was given back/);
 			expect(stuck.stderr).toMatch(/cannot release the memory guard of Dev/);
+			expect(run(mem, ['status', 'Dev']).stdout).toContain('Dev: free');
+
+			// Once it is removed, the guard the failed lock left behind is cleared as abandoned.
+			fs.rmdirSync(`${guard}.break`);
+			const locked = run(mem, ['lock', 'Dev', '0']);
+			expect(locked.status).toBe(0);
+			// An unlock still releases the lock when only the guard cannot be released, and warns.
+			fs.mkdirSync(`${guard}.break`);
+			const unlocked = run(mem, ['unlock', 'Dev', token(locked.stdout)], { MEM_GUARD_TRIES: '2' });
+			expect(unlocked.status).toBe(0);
+			expect(unlocked.stdout).toContain('UNLOCKED memory of Dev');
+			expect(unlocked.stderr).toMatch(/WARNING: cannot release the memory guard of Dev/);
+			expect(run(mem, ['status', 'Dev']).stdout).toContain('Dev: free');
+			fs.rmdirSync(`${guard}.break`);
 		});
 
 		it('init copes with templates swapped while it reads them', async () => {

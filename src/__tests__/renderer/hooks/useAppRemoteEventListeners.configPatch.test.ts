@@ -11,6 +11,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
 import type { Session } from '../../../renderer/types';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { MEMORY_AGENT_SSH_REFUSAL, memoryAgentSessionMessage } from '../../../shared/memoryKit';
 
@@ -308,5 +309,34 @@ describe('Memory Agents stay local (update-agent)', () => {
 			{ newSessionMessage: 'Be terse.' }
 		);
 		expect(updated.newSessionMessage).toBe('Be terse.');
+	});
+});
+
+describe('remoteUpdateSessionConfig - taking the memory naming line back out', () => {
+	it('strips only the naming line from the current message and answers success', async () => {
+		const naming = memoryAgentSessionMessage('Agent');
+		const session = makeSession({ newSessionMessage: `${naming}\n\nBe terse.` });
+		useSessionStore.setState({ sessions: [session] } as never);
+		vi.mocked(window.maestro.sessions.setMany).mockClear();
+		renderHook(() => useAppRemoteEventListeners(makeDeps(session)));
+		await act(async () => {
+			window.dispatchEvent(
+				new CustomEvent('maestro:remoteUpdateSessionConfig', {
+					detail: {
+						sessionId: session.id,
+						configPatch: { stripMemoryNamingLine: true },
+						responseChannel: RESPONSE_CHANNEL,
+					},
+				})
+			);
+			await Promise.resolve();
+		});
+		expect(useSessionStore.getState().sessions[0].newSessionMessage).toBe('Be terse.');
+		// Saved through the tracked persistence flush, never a raw write that skips its baseline.
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		expect(
+			(window.maestro.process as unknown as Record<string, ReturnType<typeof vi.fn>>)
+				.sendRemoteUpdateSessionConfigResponse
+		).toHaveBeenCalledWith(RESPONSE_CHANNEL, { success: true });
 	});
 });

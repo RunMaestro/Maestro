@@ -259,6 +259,15 @@ async function createMemoryAgent(
 			});
 			if (!patched.success) restoreError = patched.error ?? 'unknown error';
 		} catch (error) {
+			// The agent exists, so the reply still carries its id; the failure is reported too.
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				extra: {
+					area: 'web-server',
+					handler: 'create_session',
+					operation: 'stripMemoryNamingLine',
+					agentId: result.sessionId,
+				},
+			});
 			restoreError = error instanceof Error ? error.message : String(error);
 		}
 	} else {

@@ -2058,29 +2058,20 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		// Memory Agent: `maestro-cli create-agent --memory` takes the naming
 		// line back out when binding the memory failed. It is stripped from the CURRENT
-		// message, so an edit made in the meantime is kept. The record read before the strip
-		// is the write's baseline, so only the message is written over what is stored.
+		// message, so an edit made in the meantime is kept. It is saved through the tracked
+		// persistence flush, which owns the stored baselines and their three-way merge, so the
+		// message is the only field this write changes (a raw setMany would leave the baseline
+		// behind). A failed write stays pending and is retried like any other edit.
 		if (patchObj.stripMemoryNamingLine === true) {
-			const before = selectSessionById(sessionId)(useSessionStore.getState());
-			updateSessionWith(sessionId, (s) => ({
-				...s,
-				newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
-			}));
-			const stripped = selectSessionById(sessionId)(useSessionStore.getState());
 			try {
-				const saved = stripped
-					? await window.maestro.sessions.setMany(
-							[stripped as any],
-							[],
-							before ? [before as any] : undefined
-						)
-					: true;
-				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
-					responseChannel,
-					saved === false
-						? { success: false, error: 'the change could not be saved' }
-						: { success: true }
-				);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
+				}));
+				await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: true,
+				});
 			} catch (error) {
 				captureException(error, {
 					extra: { sessionId, operation: 'stripMemoryNamingLine' },
