@@ -26,6 +26,7 @@ interface BuildGitWorktreeCommandsArgs {
 		gitPush?: QuickAction['shortcut'];
 		gitChangeBranch?: QuickAction['shortcut'];
 		gitCreatePR?: QuickAction['shortcut'];
+		gitCheckpoints?: QuickAction['shortcut'];
 		refreshGitFileState?: QuickAction['shortcut'];
 	};
 	gitService: {
@@ -128,6 +129,17 @@ export function buildGitWorktreeCommands({
 			shortcut: shortcuts.gitChangeBranch,
 			action: () => {
 				gitActions.switchBranch();
+				setQuickActionOpen(false);
+			},
+		});
+
+		commands.push({
+			id: 'checkpoints',
+			label: 'Git: Checkpoints',
+			subtext: 'Snapshot this working tree, or roll it back to an earlier one',
+			shortcut: shortcuts.gitCheckpoints,
+			action: () => {
+				gitActions.viewCheckpoints();
 				setQuickActionOpen(false);
 			},
 		});
