@@ -4708,8 +4708,8 @@ interface MaestroAPI {
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
-			options?: { preserveForeign?: boolean }
-		) => Promise<{ changed: boolean; content: string }>;
+			options?: { preserveForeign?: boolean; baseContent?: string | null }
+		) => Promise<{ changed: boolean; content: string; conflict?: boolean }>;
 		deleteYaml: (projectRoot: string) => Promise<{ deleted: boolean; preservedForeign: number }>;
 		renamePipeline: (
 			oldName: string,

@@ -347,6 +347,66 @@ describe('Cue IPC Handlers', () => {
 			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
+		it('refuses a save built from a stale base and writes nothing (conflict)', async () => {
+			// The editor loaded 'subscriptions: []'; a Scheduled Tasks edit or a
+			// Memory Agent setup has since added a subscription on disk.
+			const newer = 'subscriptions:\n  - name: heartbeat';
+			vi.mocked(readCueConfigFile).mockReturnValue({
+				filePath: '/projects/test/.maestro/cue.yaml',
+				raw: newer,
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content: 'subscriptions:\n  - name: mine',
+				promptFiles: { '.maestro/prompts/mine.md': 'body' },
+				baseContent: 'subscriptions: []',
+			});
+
+			expect(result).toEqual({ changed: false, content: newer, conflict: true });
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
+		});
+
+		it('refuses a save whose base said "no file" once a file exists', async () => {
+			vi.mocked(readCueConfigFile).mockReturnValue({
+				filePath: '/projects/test/maestro-cue.yaml',
+				raw: 'subscriptions:\n  - name: legacy',
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content: 'subscriptions:\n  - name: mine',
+				baseContent: null,
+			});
+
+			expect(result).toEqual(expect.objectContaining({ changed: false, conflict: true }));
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+		});
+
+		it('writes when the base still matches the file on disk', async () => {
+			const base = 'subscriptions: []';
+			vi.mocked(readCueConfigFile).mockReturnValue({
+				filePath: '/projects/test/.maestro/cue.yaml',
+				raw: base,
+			});
+			const content = 'subscriptions:\n  - name: mine';
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, {
+				projectRoot: '/projects/test',
+				content,
+				baseContent: base,
+				preserveForeign: false,
+			});
+
+			expect(writeCueConfigFile).toHaveBeenCalledWith('/projects/test', content);
+			expect(result).toEqual({ changed: true, content });
+		});
+
 		it('skips the write and returns changed=false when YAML is byte-identical (layout-only save)', async () => {
 			const content = 'subscriptions:\n  - name: same';
 			vi.mocked(readCueConfigFile).mockReturnValue({

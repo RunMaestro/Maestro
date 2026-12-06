@@ -1227,10 +1227,12 @@ describe('CueEngine', () => {
 			]);
 			expect(a).toBe(true);
 			expect(b).toBe(true);
-			// Strict alternation - the second read happens AFTER the first
-			// write. Interleaved `read, read, write, write` would surface a
+			// Strict alternation - the second toggle's reads happen AFTER the
+			// first write. Each toggle reads twice: once to mutate, once for the
+			// stale-read check right before its write (`assertCueYamlUnchanged`).
+			// Interleaved reads before the first write would surface a
 			// regression of the unguarded race window.
-			expect(callLog).toEqual(['read', 'write', 'read', 'write']);
+			expect(callLog).toEqual(['read', 'read', 'write', 'read', 'read', 'write']);
 		});
 	});
 

@@ -151,18 +151,21 @@ export function createCueApi() {
 		// Write YAML content to a session's maestro-cue.yaml (with optional external prompt files)
 		// `content` in the result is the text now on disk: unless
 		// `options.preserveForeign` is false, subscriptions the existing file
-		// holds for agents on another install are carried into it.
+		// holds for agents on another install are carried into it. With
+		// `options.baseContent` (the text the document was built from, `null` for
+		// no file), a file changed since then is left alone and `conflict` is true.
 		writeYaml: (
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
-			options?: { preserveForeign?: boolean }
-		): Promise<{ changed: boolean; content: string }> =>
+			options?: { preserveForeign?: boolean; baseContent?: string | null }
+		): Promise<{ changed: boolean; content: string; conflict?: boolean }> =>
 			ipcRenderer.invoke('cue:writeYaml', {
 				projectRoot,
 				content,
 				promptFiles,
 				preserveForeign: options?.preserveForeign,
+				baseContent: options?.baseContent,
 			}),
 
 		// Delete a session's cue.yaml config file. A file that holds another

@@ -85,6 +85,7 @@ import {
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
+import { assertCueYamlUnchanged, CueYamlConflictError, updateCueYaml } from './cue-yaml-write';
 import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
 import * as yaml from 'js-yaml';
 import { cueDebugLog } from '../../shared/cueDebug';
@@ -194,17 +195,6 @@ export class CueEngine {
 	private metrics: CueMetricsCollector = createCueMetrics();
 	private queuePersistence: CueQueuePersistence;
 	private deps: CueEngineDeps;
-	/**
-	 * Per-`projectRoot` chain of pending YAML mutations. `setSubscriptionEnabled`
-	 * does a read → mutate → write cycle that is not atomic on the filesystem;
-	 * two concurrent toggles (e.g. rapid web-UI clicks, or a toggle racing the
-	 * pipeline editor's save) would otherwise silently overwrite each other.
-	 * Each call appends to the project's pending chain, so the writes serialise
-	 * per file even under concurrent invocation. The map entry is dropped when
-	 * the chain settles to keep this from growing unbounded across the lifetime
-	 * of the engine.
-	 */
-	private yamlWriteChains: Map<string, Promise<unknown>> = new Map();
 
 	/**
 	 * Intercept all onLog calls to route structured payloads into metrics.
@@ -808,7 +798,7 @@ export class CueEngine {
 	 * of silently doing nothing.
 	 *
 	 * Concurrency: the read-modify-write cycle is serialised per `projectRoot`
-	 * via `yamlWriteChains`. Two concurrent toggles for subs in the same
+	 * via the shared cue.yaml lock (`updateCueYaml` in `cue-yaml-write.ts`). Two concurrent toggles for subs in the same
 	 * project (rapid web-UI clicks, a toggle racing a pipeline-editor save)
 	 * would otherwise let whichever write lands second silently discard the
 	 * first one's `enabled` flip. The chain also re-reads the YAML immediately
@@ -832,49 +822,31 @@ export class CueEngine {
 		const projectRoot = session.projectRoot;
 		if (!projectRoot) return false;
 
-		// Serialise per projectRoot so concurrent toggles and `time.once`
-		// self-destructs can't trample each other's read-modify-write cycle.
-		return await this.enqueueYamlWrite(projectRoot, () =>
-			this.runSubscriptionEnabledWrite(sessionId, projectRoot, targetPipeline, subName, enabled)
-		);
-	}
-
-	/**
-	 * Serialise a cue.yaml mutation for `projectRoot` against the per-root write
-	 * chain. Both `setSubscriptionEnabled` (remote toggle) and `time.once`
-	 * self-destruct route through here, so a self-destruct can't race a toggle
-	 * (or another self-destruct) on the same file and silently clobber the other
-	 * write. A rejected earlier job does not poison later ones - each runs
-	 * regardless of how the previous settled and reports its own pass/fail.
-	 */
-	private async enqueueYamlWrite<T>(projectRoot: string, work: () => T | Promise<T>): Promise<T> {
-		const prev = this.yamlWriteChains.get(projectRoot) ?? Promise.resolve();
-		const next = prev.then(work, work);
-		this.yamlWriteChains.set(projectRoot, next);
+		// The shared per-root cue.yaml lock (and re-run on a stale read) keeps a
+		// toggle, a `time.once` self-destruct, a Scheduled Tasks edit, and any
+		// other writer from trampling each other's read-modify-write cycle.
 		try {
-			return await next;
-		} finally {
-			// Drop the entry once the chain has settled to ours - guard against
-			// dropping a later writer's promise that already replaced ours.
-			if (this.yamlWriteChains.get(projectRoot) === next) {
-				this.yamlWriteChains.delete(projectRoot);
-			}
+			return await updateCueYaml(projectRoot, () =>
+				this.runSubscriptionEnabledWrite(sessionId, projectRoot, targetPipeline, subName, enabled)
+			);
+		} catch (err) {
+			if (err instanceof CueYamlConflictError) return false;
+			throw err;
 		}
 	}
 
 	/**
-	 * Remove a subscription from cue.yaml, serialised against the per-root write
-	 * chain (see {@link enqueueYamlWrite}). The single serialised entry point for
-	 * both the run-completion self-destruct path and the trigger-source
+	 * Remove a subscription from cue.yaml. `removeSubscriptionFromYaml` takes the
+	 * shared per-root cue.yaml lock itself, so it is NOT wrapped in another one
+	 * here (the lock is not re-entrant). The single entry point for both the
+	 * run-completion self-destruct path and the trigger-source
 	 * `requestSelfDestruct` callback wired into the runtime service.
 	 */
 	private selfDestructSubscription(
 		projectRoot: string,
 		subscriptionName: string
 	): Promise<SelfDestructResult> {
-		return this.enqueueYamlWrite(projectRoot, () =>
-			removeSubscriptionFromYaml(projectRoot, subscriptionName)
-		);
+		return removeSubscriptionFromYaml(projectRoot, subscriptionName);
 	}
 
 	private runSubscriptionEnabledWrite(
@@ -919,6 +891,8 @@ export class CueEngine {
 		}
 		if (!found) return false;
 
+		// Throws CueYamlConflictError on a stale read: updateCueYaml re-runs us.
+		assertCueYamlUnchanged(projectRoot, file.raw);
 		try {
 			const serialized = yaml.dump(parsed, { lineWidth: -1, noRefs: true });
 			writeCueConfigFile(projectRoot, serialized);
@@ -1127,6 +1101,7 @@ export class CueEngine {
 					quotingType: "'",
 					forceQuotes: false,
 				});
+				assertCueYamlUnchanged(root, file.raw);
 				writeCueConfigFile(root, dumped);
 				writtenRoots.push(root);
 			} catch (err) {

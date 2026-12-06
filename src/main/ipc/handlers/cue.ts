@@ -412,6 +412,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	// prompt files. Only the raw Edit YAML editor passes false: it shows the
 	// whole file and writes exactly what the user typed. The result's `content`
 	// is the text now on disk, for the caller's read-back check.
+	//
+	// `baseContent` is the cue.yaml text the caller's document was built from
+	// (`null`: no file existed). When it is given and the file on disk no longer
+	// holds it, nothing is written and the result carries `conflict: true`, so an
+	// editor opened before another writer changed the file cannot overwrite that
+	// change. The body runs synchronously from the read to the write, so no other
+	// writer in this process can land in between.
 	ipcMain.handle(
 		'cue:writeYaml',
 		withIpcErrorLogging(
@@ -421,7 +428,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				content: string;
 				promptFiles?: Record<string, string>;
 				preserveForeign?: boolean;
-			}): Promise<{ changed: boolean; content: string }> => {
+				baseContent?: string | null;
+			}): Promise<{ changed: boolean; content: string; conflict?: boolean }> => {
 				cueDebugLog('main:writeYaml:received', {
 					projectRoot: options.projectRoot,
 					yamlBytes: options.content.length,
@@ -438,6 +446,10 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// An unreadable existing file reads as null → assume changed so the
 				// write proceeds and the engine refreshes (conservative default).
 				const existingYaml = readExistingCueYaml(options.projectRoot);
+				if (options.baseContent !== undefined && options.baseContent !== existingYaml) {
+					cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
+					return { changed: false, content: existingYaml ?? '', conflict: true };
+				}
 				const content =
 					options.preserveForeign === false
 						? options.content

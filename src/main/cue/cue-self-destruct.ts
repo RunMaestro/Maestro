@@ -19,14 +19,37 @@ import * as fs from 'fs';
 import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { resolveCueConfigPath } from './cue-yaml-loader';
-import { extractLeadingCommentBlock } from './cue-yaml-write';
+import {
+	assertCueYamlUnchanged,
+	CueYamlConflictError,
+	extractLeadingCommentBlock,
+	updateCueYaml,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 
 export interface SelfDestructResult {
 	removed: boolean;
 	reason?: string;
 }
 
+/**
+ * Remove the subscription named `subscriptionName`. Runs through
+ * {@link updateCueYaml}, so a write another writer lands between this read and
+ * this write is kept rather than overwritten.
+ */
 export async function removeSubscriptionFromYaml(
+	projectRoot: string,
+	subscriptionName: string
+): Promise<SelfDestructResult> {
+	try {
+		return await updateCueYaml(projectRoot, () => removeOnce(projectRoot, subscriptionName));
+	} catch (err) {
+		if (err instanceof CueYamlConflictError) return { removed: false, reason: err.message };
+		throw err;
+	}
+}
+
+async function removeOnce(
 	projectRoot: string,
 	subscriptionName: string
 ): Promise<SelfDestructResult> {
@@ -87,18 +110,13 @@ export async function removeSubscriptionFromYaml(
 	const header = extractLeadingCommentBlock(raw);
 	const output = header + dumped;
 
-	const tmpPath = configPath + '.tmp';
+	// Synchronous from the check to the rename: nothing in this process can
+	// change the file in between. `writeCueYamlAtomicSync` cleans up its temp file.
+	assertCueYamlUnchanged(projectRoot, raw);
 	try {
-		await fs.promises.writeFile(tmpPath, output, 'utf-8');
-		await fs.promises.rename(tmpPath, configPath);
+		writeCueYamlAtomicSync(configPath, output);
 	} catch (err) {
 		const message = err instanceof Error ? err.message : String(err);
-		// Best-effort cleanup of a half-written temp file.
-		try {
-			await fs.promises.unlink(tmpPath);
-		} catch {
-			// ignore - original file is still intact
-		}
 		return { removed: false, reason: `write failed: ${message}` };
 	}
 
