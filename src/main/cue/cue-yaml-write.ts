@@ -12,6 +12,9 @@
  *   and refuses with {@link CueYamlConflictError} when the text is no longer what
  *   it read. The check and the write run under a cross-process lock file, so a
  *   `maestro-cli` process (desktop app open) cannot slip between them either.
+ *   The check detects changes completed before it runs. A writer that skips
+ *   the lock (an unchecked save with no `baseContent`, or an external editor)
+ *   can still change the file between the check and the rename.
  * - {@link updateCueYaml}: an async read-modify-write runs under one per-root
  *   lock ({@link withCueYamlLock}) and is re-run on fresh text when the check
  *   refuses, so a synchronous writer that lands between its read and its write
@@ -148,17 +151,35 @@ function acquireCueYamlFileLockSync(projectRoot: string): string | null {
 			if (code === 'ENOENT') return null;
 			if (code !== 'EEXIST') throw err;
 		}
-		try {
-			if (Date.now() - fs.statSync(lockPath).mtimeMs > CUE_YAML_LOCK_STALE_MS) {
-				fs.unlinkSync(lockPath);
-				continue;
-			}
-		} catch {
-			continue; // the holder released it between the open and the stat
-		}
+		if (removeStaleCueYamlLockSync(lockPath)) continue;
 		if (Date.now() >= deadline) throw new CueYamlLockBusyError(projectRoot);
 		Atomics.wait(lockSleepCell, 0, 0, 10);
 	}
+}
+
+/**
+ * Remove the lock file when it is older than {@link CUE_YAML_LOCK_STALE_MS}.
+ * Returns `true` only when this call removed it, so the caller retries at once.
+ * A lock that vanished meanwhile means its holder released it, which is not an
+ * error. Any other filesystem error (for example a read-only `.maestro` folder)
+ * is rethrown so the save fails instead of spinning until the caller gives up.
+ */
+function removeStaleCueYamlLockSync(lockPath: string): boolean {
+	let ageMs: number;
+	try {
+		ageMs = Date.now() - fs.statSync(lockPath).mtimeMs;
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+	if (ageMs <= CUE_YAML_LOCK_STALE_MS) return false;
+	try {
+		fs.unlinkSync(lockPath);
+	} catch (err) {
+		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
+		throw err;
+	}
+	return true;
 }
 
 /**

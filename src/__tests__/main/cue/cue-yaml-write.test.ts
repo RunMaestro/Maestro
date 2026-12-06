@@ -5,12 +5,13 @@
  * comment-preservation and atomic-write logic lives in one place.
  */
 
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import {
 	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
 	writeCueYamlAtomicSync,
 } from '../../../main/cue/cue-yaml-write';
 
@@ -64,5 +65,44 @@ describe('writeCueYamlAtomicSync', () => {
 		expect(() => writeCueYamlAtomicSync(target, 'data\n')).toThrow();
 		expect(fs.existsSync(target)).toBe(false);
 		expect(fs.existsSync(target + '.tmp')).toBe(false);
+	});
+});
+
+describe('guardedCueYamlWriteSync stale lock', () => {
+	let dir = '';
+	let lockPath = '';
+
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-yaml-lock-'));
+		fs.mkdirSync(path.join(dir, '.maestro'));
+		lockPath = path.join(dir, '.maestro', 'cue.yaml.lock');
+		fs.writeFileSync(lockPath, '');
+		const old = new Date(Date.now() - 60_000);
+		fs.utimesSync(lockPath, old, old);
+	});
+
+	afterEach(() => {
+		if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('takes over a stale lock and performs the write', () => {
+		const write = vi.fn();
+		guardedCueYamlWriteSync(dir, null, write);
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('surfaces a failed stale-lock removal instead of retrying forever', () => {
+		// A directory at the lock path is EEXIST to open, stats as stale, and cannot be
+		// unlinked as a file on any platform: removal fails with a non-ENOENT error.
+		fs.rmSync(lockPath);
+		fs.mkdirSync(lockPath);
+		const old = new Date(Date.now() - 60_000);
+		fs.utimesSync(lockPath, old, old);
+		const write = vi.fn();
+		const started = Date.now();
+		expect(() => guardedCueYamlWriteSync(dir, null, write)).toThrow();
+		expect(Date.now() - started).toBeLessThan(1000);
+		expect(write).not.toHaveBeenCalled();
 	});
 });

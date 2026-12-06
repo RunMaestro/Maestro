@@ -103,9 +103,15 @@ async function patchOnce(
 	const header = extractLeadingCommentBlock(raw);
 	const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
 	try {
-		guardedCueYamlWriteSync(projectRoot, raw, () =>
-			writeCueYamlAtomicSync(configPath, header + dumped)
-		);
+		guardedCueYamlWriteSync(projectRoot, raw, () => {
+			// Same text is not same file: a canonical file created since the read
+			// (settings save) makes Cue read that one, so this legacy write would
+			// be silently ignored. Refuse so updateCueYaml re-reads the new target.
+			if (resolveCueConfigPath(projectRoot) !== configPath) {
+				throw new CueYamlConflictError(projectRoot);
+			}
+			writeCueYamlAtomicSync(configPath, header + dumped);
+		});
 	} catch (err) {
 		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
 		return { updated: false, reason: `write failed: ${errText(err)}` };

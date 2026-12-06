@@ -16,7 +16,11 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import { validateCueConfig } from '../../cue/cue-yaml-loader';
-import { CueYamlConflictError, guardedCueYamlWriteSync } from '../../cue/cue-yaml-write';
+import {
+	CueYamlConflictError,
+	guardedCueYamlWriteSync,
+	readCurrentCueYaml,
+} from '../../cue/cue-yaml-write';
 import { cueDebugLog } from '../../../shared/cueDebug';
 import {
 	deleteCueConfigFile,
@@ -446,7 +450,18 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				// pipeline.
 				// An unreadable existing file reads as null → assume changed so the
 				// write proceeds and the engine refreshes (conservative default).
-				const existingYaml = readExistingCueYaml(options.projectRoot);
+				let existingYaml: string | null;
+				try {
+					existingYaml = readCurrentCueYaml(options.projectRoot);
+				} catch {
+					// Unreadable is not absent. A checked save cannot prove its base is
+					// still current, so it is a conflict; a null base must not pass here.
+					if (options.baseContent !== undefined) {
+						cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
+						return { changed: false, content: '', conflict: true };
+					}
+					existingYaml = null; // unchecked save: assume changed, the write proceeds
+				}
 				if (options.baseContent !== undefined && options.baseContent !== existingYaml) {
 					cueDebugLog('main:writeYaml:conflict', { projectRoot: options.projectRoot });
 					return { changed: false, content: existingYaml ?? '', conflict: true };
