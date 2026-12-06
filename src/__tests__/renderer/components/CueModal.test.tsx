@@ -115,7 +115,7 @@ vi.mock('../../../renderer/stores/modalStore', async (importOriginal) => ({
 
 // Mock window.maestro.cue
 const mockGetGraphData = vi.fn().mockResolvedValue([]);
-const mockDeleteYaml = vi.fn().mockResolvedValue(undefined);
+const mockDeleteYaml = vi.fn().mockResolvedValue({ deleted: true, preservedForeign: 0 });
 if (!window.maestro) {
 	(window as unknown as Record<string, unknown>).maestro = {};
 }

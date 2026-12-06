@@ -130,6 +130,7 @@ import {
 } from './cue-webhook-server';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
+import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
 import * as yaml from 'js-yaml';
 import { cueDebugLog } from '../../shared/cueDebug';
 import { captureException } from '../utils/sentry';
@@ -2112,15 +2113,17 @@ export class CueEngine {
 		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
 		// case) over the session's own projectRoot.
 		const initialStates = this.registry.snapshot();
-		const initialProjectRootById = new Map(
-			this.deps.getSessions().map((s) => [s.id, s.projectRoot])
-		);
+		const initialSessions = this.deps.getSessions();
+		const initialProjectRootById = new Map(initialSessions.map((s) => [s.id, s.projectRoot]));
 		const roots = new Set<string>();
 		for (const [sessionId, state] of initialStates) {
 			const root = state.configRoot ?? initialProjectRootById.get(sessionId);
 			if (root) roots.add(root);
 		}
 
+		// A file holding only another install's subscriptions is not this
+		// install's to reformat: its settings belong to the machine that runs
+		// those subscriptions, and the file must stay byte-for-byte.
 		const writtenRoots: string[] = [];
 		for (const root of roots) {
 			try {
@@ -2128,6 +2131,11 @@ export class CueEngine {
 					const file = readCueConfigFile(root);
 					if (!file) return;
 					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
+					const subs = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
+					const liveSessions = this.deps.getSessions();
+					const knownAgentIds = new Set(liveSessions.map((s) => s.id));
+					const { local, foreign } = partitionForeignSubscriptions(subs, knownAgentIds);
+					if (foreign.length > 0 && local.length === 0) return;
 					const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
 					const mergedSettings: Record<string, unknown> = {
 						...existingSettings,
@@ -2144,32 +2152,26 @@ export class CueEngine {
 					});
 					writeCueConfigFile(root, dumped);
 					writtenRoots.push(root);
+
+					// Mirror the new settings into live in-memory state for this root
+					// INSIDE its YAML lock before releasing, so an older save waiting on
+					// another root cannot later overwrite a newer save's live settings,
+					// while sessions that re-registered before this write still receive
+					// the saved settings.
+					const liveStates = this.registry.snapshot();
+					const liveProjectRootById = new Map(liveSessions.map((s) => [s.id, s.projectRoot]));
+					for (const [sessionId, state] of liveStates) {
+						const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
+						if (stateRoot !== root) continue;
+						state.config.settings = { ...state.config.settings, ...globalSettings };
+						if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
+					}
 				});
 			} catch (err) {
 				void captureException(err, {
 					operation: 'cue.saveSettings',
 					extra: { root },
 				});
-			}
-		}
-
-		// Mirror the new settings into live in-memory state only for roots whose
-		// YAML actually saved, so failed roots remain consistent with disk.
-		// Re-read the live registry and session list after the async YAML writes:
-		// a session may have re-registered (replacing its SessionState object),
-		// been removed, or newly registered on a written root while awaiting the
-		// lock. Mutating the pre-wait snapshot would leave the live entry stale.
-		if (writtenRoots.length > 0) {
-			const writtenRootSet = new Set(writtenRoots);
-			const liveStates = this.registry.snapshot();
-			const liveProjectRootById = new Map(
-				this.deps.getSessions().map((s) => [s.id, s.projectRoot])
-			);
-			for (const [sessionId, state] of liveStates) {
-				const root = state.configRoot ?? liveProjectRootById.get(sessionId);
-				if (!root || !writtenRootSet.has(root)) continue;
-				state.config.settings = { ...state.config.settings, ...globalSettings };
-				if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
 			}
 		}
 

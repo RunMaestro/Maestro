@@ -68,6 +68,8 @@ const storedReadiness = vi.hoisted(() => ({
 	sessions: [] as unknown[],
 	configs: {} as Record<string, unknown>,
 }));
+// writeYaml / deleteYaml also read the local agent ids here to recognise
+// subscriptions owned by another install; these suites keep none on disk.
 vi.mock('../../../main/stores', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/stores')>()),
 	getSessionsStore: () => ({
@@ -535,7 +537,7 @@ describe('Cue IPC Handlers', () => {
 			const result = await handler(null, { projectRoot: '/projects/test', content });
 
 			expect(writeCueConfigFile).toHaveBeenCalledWith('/projects/test', content);
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('skips the write and returns changed=false when YAML is byte-identical (layout-only save)', async () => {
@@ -551,7 +553,7 @@ describe('Cue IPC Handlers', () => {
 			// Identical content must NOT touch cue.yaml: no mtime bump → the config
 			// watcher stays quiet → the session never re-arms → no re-execution.
 			expect(writeCueConfigFile).not.toHaveBeenCalled();
-			expect(result).toEqual({ changed: false });
+			expect(result).toEqual(expect.objectContaining({ changed: false }));
 		});
 
 		it('skips an identical prompt file but still reports changed when YAML differs', async () => {
@@ -569,7 +571,7 @@ describe('Cue IPC Handlers', () => {
 			});
 
 			expect(writeCuePromptFile).not.toHaveBeenCalled();
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('returns changed=true when only a prompt file changed (YAML identical)', async () => {
@@ -593,7 +595,7 @@ describe('Cue IPC Handlers', () => {
 				'.maestro/prompts/sub-1.md',
 				'new body'
 			);
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('adds fan_out_prompt_files entries to the prune keep-set', async () => {
@@ -865,7 +867,7 @@ describe('Cue IPC Handlers', () => {
 
 			const handler = registerAndGetHandler('cue:deleteYaml');
 			const result = await handler(null, { projectRoot: '/projects/test' });
-			expect(result).toBe(true);
+			expect(result).toEqual({ deleted: true, preservedForeign: 0 });
 			expect(deleteCueConfigFile).toHaveBeenCalledWith('/projects/test');
 		});
 
@@ -874,7 +876,7 @@ describe('Cue IPC Handlers', () => {
 
 			const handler = registerAndGetHandler('cue:deleteYaml');
 			const result = await handler(null, { projectRoot: '/projects/test' });
-			expect(result).toBe(false);
+			expect(result).toEqual({ deleted: false, preservedForeign: 0 });
 		});
 
 		it('prunes all .md prompt files and removes the empty prompts dir', async () => {

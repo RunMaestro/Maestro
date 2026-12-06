@@ -1,6 +1,7 @@
 export * from './contracts';
 export * from './cue-summary';
 export * from './failure-streak';
+export * from './foreign-subscriptions';
 export * from './policy-contracts';
 export * from './policy-registry';
 export * from './retention';

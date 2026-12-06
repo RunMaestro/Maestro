@@ -51,9 +51,13 @@ function loadTimeRequires(file: string): string[] {
 	return [...output.matchAll(/^\S.*?\brequire\("([^"]+)"\)/gm)].map((match) => match[1]);
 }
 
+/** A file the walker transpiles. A data module (`.json`) requires nothing, so it is a leaf. */
+const CODE_FILE = /\.[cm]?[jt]sx?$/;
+
 function resolveRelative(fromFile: string, specifier: string): string | null {
 	const base = path.resolve(path.dirname(fromFile), specifier);
 	for (const candidate of [`${base}.ts`, `${base}.tsx`, path.join(base, 'index.ts'), base]) {
+		if (!CODE_FILE.test(candidate)) continue;
 		if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) return candidate;
 	}
 	return null;
@@ -106,9 +110,11 @@ describe('worker thread entries never load electron', () => {
 				path.join(dir, 'eager.ts'),
 				"import { app } from 'electron';\nexport const p = () => app.getPath('userData');\n"
 			);
+			// A JSON import (a price snapshot) is data: never transpiled, never a chain.
+			fs.writeFileSync(path.join(dir, 'prices.json'), '{ "electron": "not a module" }\n');
 			fs.writeFileSync(
 				path.join(dir, 'entry.ts'),
-				"import { f } from './lazy';\nimport { s } from './typeonly';\nimport { p } from './eager';\nexport default [f, s, p];\n"
+				"import { f } from './lazy';\nimport { s } from './typeonly';\nimport { p } from './eager';\nimport prices from './prices.json';\nexport default [f, s, p, prices];\n"
 			);
 			const chains = electronChains(path.join(dir, 'entry.ts'));
 			expect(chains).toHaveLength(1);

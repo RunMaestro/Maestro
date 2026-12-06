@@ -34,7 +34,12 @@ import {
 	formatRelativeTime,
 	formatTokensCompact,
 } from '../../../shared/formatters';
-import { hasUsage, resolveUsageCost, sumUsageTokens } from '../../../shared/usageStats';
+import {
+	hasUsage,
+	resolveSessionRangeUsage,
+	resolveUsageCost,
+	sumUsageTokens,
+} from '../../../shared/usageStats';
 import { Modal } from '../ui/Modal';
 import { HeaderActionButton } from '../ui/HeaderActionButton';
 import { jumpToAgent, openAgentSettings } from '../../services/agentNavigation';
@@ -134,21 +139,27 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 		};
 	}, [data, session.id]);
 
-	// Token/cost for the selected range, from the per-turn stats rows.
+	// Token/cost for the selected range, from the per-turn stats rows. Resolved
+	// the same way as the Overview's Tokens and Cost cards, so the drill-down
+	// agrees with the total it drills into (cached input counted once, an
+	// unreported cost estimated and marked).
 	const rangeUsage = useMemo(() => {
 		const t = data.bySessionTokens?.[session.id];
 		const pricedQueries = t?.pricedQueries ?? 0;
+		const resolved = t ? resolveSessionRangeUsage(t, session.customModel) : null;
 		return {
 			pricedQueries,
-			total: t ? t.inputTokens + t.outputTokens + t.cacheReadTokens + t.cacheCreationTokens : 0,
-			inputTokens: t?.inputTokens ?? 0,
-			outputTokens: t?.outputTokens ?? 0,
-			cacheReadTokens: t?.cacheReadTokens ?? 0,
-			// null: no turn in the range carried a charge figure (an unknown Grok cost).
-			costUsd: t ? t.costUsd : 0,
+			total: resolved?.totalTokens ?? 0,
+			inputTokens: resolved?.inputTokens ?? 0,
+			outputTokens: resolved?.outputTokens ?? 0,
+			cacheReadTokens: resolved?.cacheReadTokens ?? 0,
+			// null: no turn in the range carried a charge figure and the rate
+			// table could not estimate one either (an unknown Grok cost).
+			costUsd: t?.costUsd === null && !resolved?.estimated ? null : (resolved?.costUsd ?? 0),
+			costEstimated: resolved?.estimated ?? false,
 			note: usageCoverageNote(pricedQueries, aggregates.totalQueries),
 		};
-	}, [data, session.id, aggregates.totalQueries]);
+	}, [data, session.id, session.customModel, aggregates.totalQueries]);
 
 	// The agent's running lifetime total, accumulated turn by turn since it was
 	// created. Not range-scoped, so it is labelled as lifetime wherever shown.
@@ -346,8 +357,12 @@ export const AgentDetailModal = memo(function AgentDetailModal({
 									theme={theme}
 								/>
 								<Kpi
-									label="Cost"
-									value={rangeUsage.costUsd === null ? 'Unknown' : formatCost(rangeUsage.costUsd)}
+									label={rangeUsage.costEstimated ? 'Est. Cost' : 'Cost'}
+									value={
+										rangeUsage.costUsd === null
+											? 'Unknown'
+											: `${rangeUsage.costEstimated ? '~' : ''}${formatCost(rangeUsage.costUsd)}`
+									}
 									title={rangeUsage.note}
 									theme={theme}
 									testId="agent-detail-range-cost"

@@ -149,16 +149,30 @@ export function createCueApi() {
 			ipcRenderer.invoke('cue:readYaml', { projectRoot, sessionId }),
 
 		// Write YAML content to a session's maestro-cue.yaml (with optional external prompt files)
+		// `content` in the result is the text now on disk: unless
+		// `options.preserveForeign` is false, subscriptions the existing file
+		// holds for agents on another install are carried into it.
 		writeYaml: (
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
-			sessionId?: string
-		): Promise<{ changed: boolean }> =>
-			ipcRenderer.invoke('cue:writeYaml', { projectRoot, content, promptFiles, sessionId }),
+			sessionId?: string,
+			options?: { preserveForeign?: boolean }
+		): Promise<{ changed: boolean; content: string }> =>
+			ipcRenderer.invoke('cue:writeYaml', {
+				projectRoot,
+				content,
+				promptFiles,
+				sessionId,
+				preserveForeign: options?.preserveForeign,
+			}),
 
-		// Delete a session's cue.yaml config file
-		deleteYaml: (projectRoot: string, sessionId?: string): Promise<boolean> =>
+		// Delete a session's cue.yaml config file. A file that holds another
+		// install's subscriptions is kept (`preservedForeign` > 0).
+		deleteYaml: (
+			projectRoot: string,
+			sessionId?: string
+		): Promise<{ deleted: boolean; preservedForeign: number }> =>
 			ipcRenderer.invoke('cue:deleteYaml', { projectRoot, sessionId }),
 
 		// Rename a pipeline across every cue.yaml it spans

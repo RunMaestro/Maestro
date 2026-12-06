@@ -221,6 +221,73 @@ describe('AntigravityOutputParser', () => {
 		});
 	});
 
+	it('counts a turn once: the steps sum to the result, and only the result reports it', () => {
+		const parser = new AntigravityOutputParser();
+		// Captured from a live `agy` 1.5.20 run (gemini-4-hydrogen-low): two
+		// agent_response steps, then a result whose usage is their exact sum.
+		const lines = [
+			{
+				event: 'step_update',
+				step_update: {
+					conversation_id: 'c',
+					step_index: 1,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: {
+						input_tokens: 15017,
+						output_tokens: 121,
+						thinking_tokens: 69,
+						cache_read_tokens: 0,
+						total_tokens: 15138,
+					},
+				},
+			},
+			{
+				event: 'step_update',
+				step_update: {
+					conversation_id: 'c',
+					step_index: 3,
+					state: 'DONE',
+					step_type: 'agent_response',
+					usage: {
+						input_tokens: 2209,
+						output_tokens: 39,
+						thinking_tokens: 37,
+						cache_read_tokens: 12968,
+						total_tokens: 2248,
+					},
+				},
+			},
+			{
+				event: 'result',
+				result: {
+					conversation_id: 'c',
+					status: 'SUCCESS',
+					response: 'Two',
+					usage: {
+						input_tokens: 17226,
+						output_tokens: 160,
+						thinking_tokens: 106,
+						cache_read_tokens: 12968,
+						total_tokens: 17386,
+					},
+				},
+			},
+		];
+
+		const totals = { inputTokens: 0, outputTokens: 0, cacheReadTokens: 0 };
+		for (const line of lines) {
+			const event = parser.parseJsonObject(line);
+			const usage = event ? parser.extractUsage(event) : null;
+			if (!usage) continue;
+			totals.inputTokens += usage.inputTokens;
+			totals.outputTokens += usage.outputTokens;
+			totals.cacheReadTokens += usage.cacheReadTokens ?? 0;
+		}
+
+		expect(totals).toEqual({ inputTokens: 17226, outputTokens: 160, cacheReadTokens: 12968 });
+	});
+
 	it('leaves contextWindow unset so the configured window drives the meter', () => {
 		const parser = new AntigravityOutputParser();
 
