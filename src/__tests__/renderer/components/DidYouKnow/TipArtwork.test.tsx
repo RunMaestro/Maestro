@@ -53,7 +53,8 @@ describe('TipArtwork', () => {
 		expect(plate).toHaveAttribute('aria-hidden', 'true');
 		expect(plate).toHaveStyle({ color: mockTheme.colors.accent });
 		expect(plate.style.backgroundImage).toContain('radial-gradient');
-		expect(plate.style.backgroundImage).toContain('#1c1030');
+		// #1c1030, the velvet, as the DOM serializes it.
+		expect(plate.style.backgroundImage).toContain('rgb(28, 16, 48)');
 		expect(plate.style.aspectRatio).toBe('');
 		// A light theme still gets the dark plate: the placard's light text sits on it.
 		const theme = createMockTheme({ colors: { accent: '#126789', bgMain: '#ffffff' } });

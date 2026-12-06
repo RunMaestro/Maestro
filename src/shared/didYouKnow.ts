@@ -18,9 +18,10 @@ export interface DidYouKnowTip {
 	summary: string;
 	/**
 	 * A request the user can type or say to their agent to do this for them,
-	 * without quotes. Only for actions an agent can really take (maestro-cli).
+	 * without quotes. Every tip has one: the gallery's point is that the agent
+	 * can drive Maestro. Only for actions an agent can really take (maestro-cli).
 	 */
-	ask?: string;
+	ask: string;
 	/** Label above the ask line, when the default would repeat the tip itself. */
 	askCaption?: string;
 	/** lucide-react export name, the icon plate shown until the tip's painting ships. */
@@ -130,6 +131,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		headline: 'The composer is a shell too.',
 		summary:
 			'Type ! in an empty composer to run a shell command. Type ! again to describe the command you want instead.',
+		ask: 'Open a terminal tab here and start the dev server',
 		icon: 'ChevronRightSquare',
 		docsSlug: 'general-usage',
 		spotlightSelector: '[data-tour="input-area"]',
@@ -187,6 +189,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		headline: 'Your spare tokens can ship open source.',
 		summary:
 			"Pick an open-source project's playbook and let your agent work it. Your first commit opens a draft pull request.",
+		ask: 'Open Maestro Symphony so I can pick a project to help',
 		icon: 'Music',
 		surface: 'symphony',
 		shortcutId: 'openSymphony',
@@ -220,6 +223,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		headline: 'Paste a screenshot, circle the bug, send it.',
 		summary:
 			'Hover a pasted image and click the pencil to draw arrows, boxes, and notes before you send it.',
+		ask: 'Save the screenshot I just pasted to docs/images/login-bug.png',
 		icon: 'Highlighter',
 		docsSlug: 'image-annotator',
 		shortcutId: 'editClipboardImage',
@@ -240,6 +244,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		headline: 'A rate limit does not have to cost you the run.',
 		summary:
 			'On an overload or quota error, Maestro resends the prompt for you, and Auto Runs wait out the outage.',
+		ask: 'Stop retrying on the Backend agent and show me the error',
 		icon: 'ShieldCheck',
 		docsSlug: 'agent-resilience',
 	},
@@ -249,6 +254,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		headline: 'Maestro is meant to be driven without the mouse.',
 		summary:
 			'Find any action by name in the Command Palette, and rebind the shortcuts you use most.',
+		ask: 'Show me the shortcuts I never use',
 		icon: 'Keyboard',
 		surface: 'shortcuts',
 		shortcutId: 'help',

@@ -22,16 +22,14 @@ describe('TipCard', () => {
 		expect(screen.queryByRole('button')).toBeNull();
 	});
 
-	it('quotes what to ask the agent, and leaves the line out when a tip has none', () => {
-		const { container, rerender } = render(<TipCard tip={tip} theme={mockTheme} />);
+	it('quotes what to ask the agent', () => {
+		const { container } = render(<TipCard tip={tip} theme={mockTheme} />);
 		expect(container.querySelector('.dyk-ask figcaption')).toHaveTextContent(
 			'Or just ask your agent'
 		);
 		expect(container.querySelector('.dyk-ask blockquote')).toHaveTextContent(
 			`\u201C${tip.ask}\u201D`
 		);
-		rerender(<TipCard tip={{ ...tip, ask: undefined }} theme={mockTheme} />);
-		expect(container.querySelector('.dyk-ask')).toBeNull();
 	});
 
 	it('leads the rotation with the tip that teaches asking the agent, captioned for itself', () => {

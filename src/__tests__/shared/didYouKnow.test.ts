@@ -94,12 +94,11 @@ describe('Did You Know tip model', () => {
 		// The placard shares the frame with a painting: short form only, Read more has the rest.
 		expect(tip.summary.trim()).not.toBe('');
 		expect(tip.summary.length).toBeLessThanOrEqual(140);
-		if (tip.ask !== undefined) {
-			expect(tip.ask.trim()).not.toBe('');
-			expect(tip.ask.length).toBeLessThanOrEqual(80);
-			// The card adds the quotation marks.
-			expect(tip.ask).not.toMatch(/^["\u201C]|["\u201D]$/);
-		}
+		// Every tip ends on what to ask your agent instead.
+		expect(tip.ask.trim()).not.toBe('');
+		expect(tip.ask.length).toBeLessThanOrEqual(80);
+		// The card adds the quotation marks.
+		expect(tip.ask).not.toMatch(/^["\u201C]|["\u201D]$/);
 		expect(JSON.stringify(tip)).not.toMatch(/[\u2013\u2014]/);
 		expect(icons).toHaveProperty(tip.icon);
 	});

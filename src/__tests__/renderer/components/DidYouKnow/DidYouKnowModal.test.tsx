@@ -197,11 +197,11 @@ describe('DidYouKnowModal', () => {
 					act(() => vi.advanceTimersByTime(150));
 					fireEvent.click(screen.getByRole('button', { name: 'Show me' }));
 					expect(document.querySelector('.dyk-spotlight[data-active="true"]')).toBeInTheDocument();
-					expect(aperture?.querySelector('svg')).toBeInTheDocument();
+					expect(aperture?.querySelector('img, .dyk-plate')).toBeInTheDocument();
 					target.remove();
 					act(() => vi.advanceTimersByTime(150));
 					expect(screen.queryByRole('button', { name: 'Show me' })).toBeNull();
-					expect(aperture?.querySelector('svg')).toBeInTheDocument();
+					expect(aperture?.querySelector('img, .dyk-plate')).toBeInTheDocument();
 				} finally {
 					target.remove();
 					unmount();
@@ -486,11 +486,11 @@ describe('DidYouKnowModal', () => {
 		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={onClose} />, {
 			wrapper: LayerStackProvider,
 		});
-		fireEvent.keyDown(window, { key: 'ArrowRight' });
+		// The first pinned tip has no surface; the second is Cue.
 		expect(screen.queryByRole('button', { name: /^(Open|Turn on) / })).toBeNull();
 		expect(fireEvent.keyDown(window, { key: 'Enter' })).toBe(true);
 		expect(openModal).not.toHaveBeenCalled();
-		fireEvent.keyDown(window, { key: 'ArrowLeft' });
+		fireEvent.keyDown(window, { key: 'ArrowRight' });
 		expect(fireEvent.keyDown(window, { key: 'Enter' })).toBe(false);
 		expect(onClose).toHaveBeenCalledOnce();
 		expect(openModal).toHaveBeenCalledExactlyOnceWith('cueModal');
@@ -504,9 +504,12 @@ describe('DidYouKnowModal', () => {
 		useSettingsStore.setState({
 			encoreFeatures: { ...useSettingsStore.getState().encoreFeatures, maestroCue: false },
 		});
-		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={onClose} />, {
-			wrapper: LayerStackProvider,
-		});
+		render(
+			<DidYouKnowModal theme={mockTheme} isOpen startTipId="maestro-cue" onClose={onClose} />,
+			{
+				wrapper: LayerStackProvider,
+			}
+		);
 		expect(screen.getByRole('button', { name: 'Turn on Maestro Cue' })).toBeInTheDocument();
 		expect(fireEvent.keyDown(window, { key: 'Enter' })).toBe(true);
 		expect(useSettingsStore.getState().encoreFeatures.maestroCue).toBe(false);
@@ -619,6 +622,7 @@ describe('DidYouKnowModal', () => {
 		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={vi.fn()} />, {
 			wrapper: LayerStackProvider,
 		});
+		fireEvent.keyDown(window, { key: 'ArrowRight' });
 		expect(screen.getByText('Encore')).toBeInTheDocument();
 		expect(screen.getByRole('button', { name: 'Turn on Maestro Cue' })).toBeEnabled();
 		expect(screen.getByRole('button', { name: 'Read more' })).toBeEnabled();
@@ -637,8 +641,8 @@ describe('DidYouKnowModal', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Next tip' }));
 		expect(screen.queryByRole('button', { name: 'Open Maestro Cue' })).toBeNull();
 		const withoutDocsIndex = order.findIndex((tip) => !tip.docsSlug);
-		expect(withoutDocsIndex).toBeGreaterThan(1);
-		for (let index = 1; index < withoutDocsIndex; index++) {
+		expect(withoutDocsIndex).toBeGreaterThan(2);
+		for (let index = 2; index < withoutDocsIndex; index++) {
 			fireEvent.click(screen.getByRole('button', { name: 'Next tip' }));
 		}
 		expect(screen.queryByRole('button', { name: 'Read more' })).toBeNull();
@@ -657,9 +661,12 @@ describe('DidYouKnowModal', () => {
 			expect(useSettingsStore.getState().encoreFeatures.maestroCue).toBe(true);
 			expect(openModal).not.toHaveBeenCalled();
 		});
-		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={onClose} />, {
-			wrapper: LayerStackProvider,
-		});
+		render(
+			<DidYouKnowModal theme={mockTheme} isOpen startTipId="maestro-cue" onClose={onClose} />,
+			{
+				wrapper: LayerStackProvider,
+			}
+		);
 		fireEvent.click(screen.getByRole('button', { name: 'Turn on Maestro Cue' }));
 		expect(useSettingsStore.getState().encoreFeatures).toEqual({ ...features, maestroCue: true });
 		expect(window.maestro.settings.set).toHaveBeenCalledWith('encoreFeatures', {
@@ -677,9 +684,12 @@ describe('DidYouKnowModal', () => {
 		const setEncoreFeatures = vi.spyOn(useSettingsStore.getState(), 'setEncoreFeatures');
 		const openModal = vi.spyOn(useModalStore.getState(), 'openModal');
 		const onClose = vi.fn(() => expect(openModal).not.toHaveBeenCalled());
-		render(<DidYouKnowModal theme={mockTheme} isOpen onClose={onClose} />, {
-			wrapper: LayerStackProvider,
-		});
+		render(
+			<DidYouKnowModal theme={mockTheme} isOpen startTipId="maestro-cue" onClose={onClose} />,
+			{
+				wrapper: LayerStackProvider,
+			}
+		);
 		fireEvent.click(screen.getByRole('button', { name: 'Open Maestro Cue' }));
 		expect(setEncoreFeatures).not.toHaveBeenCalled();
 		expect(onClose).toHaveBeenCalledOnce();

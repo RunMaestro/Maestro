@@ -39,12 +39,10 @@ export function TipCard({ tip, theme, shortcuts, tabShortcuts, encoreFeatures }:
 			</div>
 			<p className="dyk-headline">{tip.headline}</p>
 			<p className="dyk-summary">{tip.summary}</p>
-			{tip.ask && (
-				<figure className="dyk-ask">
-					<figcaption>{tip.askCaption ?? 'Or just ask your agent'}</figcaption>
-					<blockquote>{`“${tip.ask}”`}</blockquote>
-				</figure>
-			)}
+			<figure className="dyk-ask">
+				<figcaption>{tip.askCaption ?? 'Or just ask your agent'}</figcaption>
+				<blockquote>{`“${tip.ask}”`}</blockquote>
+			</figure>
 		</div>
 	);
 }

@@ -31,8 +31,8 @@ one shown.
   and keep browsing tips. **Back to tips** restores the normal card view.
 - **Show me**, when available, spotlights the real control in the interface so
   you can see where to find it.
-- Each tip is a painting in a gilded frame, sized to fit your window. Most tips
-  end with something you can say to your agent instead, such as "Snooze this
+- Each tip is a painting in a gilded frame, sized to fit your window. Every tip
+  ends with something you can say to your agent instead, such as "Snooze this
   tab until Monday morning": your agent can do it for you.
 - **Don't show this again** closes the card and turns off tips on launch.
 
