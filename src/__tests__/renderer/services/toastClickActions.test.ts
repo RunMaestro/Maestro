@@ -1,4 +1,3 @@
-import { selectModalData, useModalStore } from '../../../renderer/stores/modalStore';
 /**
  * Tests for renderer/services/toastClickActions.ts
  *
@@ -12,7 +11,7 @@ import { dispatchToastClickAction } from '../../../renderer/services/toastClickA
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore';
-import { useModalStore } from '../../../renderer/stores/modalStore';
+import { selectModalData, useModalStore } from '../../../renderer/stores/modalStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Session, TerminalTab } from '../../../renderer/types';
