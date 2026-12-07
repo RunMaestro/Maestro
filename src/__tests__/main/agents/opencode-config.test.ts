@@ -317,6 +317,15 @@ describe('opencode-config', () => {
 			const rules = await readOpenCodeDenyRules('/work/project');
 			expect(rules).toEqual([{ tool: 'bash', pattern: 'npm publish*' }]);
 		});
+		it('resolves a relative OPENCODE_CONFIG against the spawn cwd', async () => {
+			serveConfigs({
+				'project/policy/deny.json': { permission: { bash: { 'rm *': 'deny' } } },
+			});
+			const rules = await readOpenCodeDenyRules('/work/project', {
+				OPENCODE_CONFIG: 'policy/deny.json',
+			});
+			expect(rules).toEqual([{ tool: 'bash', pattern: 'rm *' }]);
+		});
 		it('appends the deny rules after the blanket allow so they match last', async () => {
 			serveConfigs({
 				'.config/opencode/opencode.json': {

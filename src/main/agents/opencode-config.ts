@@ -236,7 +236,12 @@ export async function discoverModelsFromLocalConfigs(cwd?: string): Promise<stri
  * in a parent directory applies to a project below it.
  */
 function getDenyRuleConfigPaths(cwd?: string, env?: Record<string, string | undefined>): string[] {
-	const paths = new Set(getOpenCodeConfigPaths(cwd, env));
+	// Resolve every candidate to one absolute form so the Set dedupes the same
+	// file. A relative OPENCODE_CONFIG resolves against the spawn cwd, where
+	// OpenCode reads it; with no cwd (shared server) it stays process-relative.
+	const paths = new Set(
+		getOpenCodeConfigPaths(cwd, env).map((p) => (cwd ? path.resolve(cwd, p) : path.resolve(p)))
+	);
 	if (cwd) {
 		for (let dir = path.resolve(cwd); ; ) {
 			paths.add(path.join(dir, 'opencode.json'));
