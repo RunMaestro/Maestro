@@ -412,8 +412,8 @@ describe('cue-scheduled-tasks', () => {
 			expect(tasks[0].agentName).toBe('Alpha');
 		});
 
-		it('reads a gate back, so one written by either surface can be checked', () => {
-			createScheduledTask(agent, {
+		it('reads a gate back, so one written by either surface can be checked', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -422,7 +422,7 @@ describe('cue-scheduled-tasks', () => {
 				gate: 'the build is red',
 				gateOnUnavailable: 'skip',
 			});
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 45,
