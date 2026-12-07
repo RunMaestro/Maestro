@@ -10,6 +10,7 @@
  *   so `maestro-cli crew` is invisible in `--help`, `reference`, and `completions` while off.
  */
 
+import * as crypto from 'crypto';
 import * as fs from 'fs';
 import * as path from 'path';
 import type { Command } from 'commander';
@@ -56,7 +57,7 @@ import type {
 	CrewWorkspaceScope,
 } from '../../shared/crew/types';
 import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
-import { CrewService, resolveCrewWorkspaceHash, type CrewCommandRunner } from '../../main/crew';
+import type { CrewCommandRunner } from '../../main/crew/crew-setup-service';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
 import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
@@ -185,6 +186,10 @@ function parsePositiveInt(
 	return num;
 }
 
+function computeWorkspaceHash(workspaceRoot: string): string {
+	return crypto.createHash('sha256').update(path.resolve(workspaceRoot)).digest('hex').slice(0, 16);
+}
+
 interface ResolvedWorkspaceFilter {
 	workspaceHash?: string;
 	workspaceScope?: CrewWorkspaceScope;
@@ -210,7 +215,7 @@ function resolveWorkspaceFilter(options: CrewCommonOptions): ResolvedWorkspaceFi
 	if (matchedSession && matchedSession.cwd) {
 		const root = path.resolve(matchedSession.cwd);
 		return {
-			workspaceHash: resolveCrewWorkspaceHash(root),
+			workspaceHash: computeWorkspaceHash(root),
 			workspaceScope: 'current',
 			explicitWorkspaceRoot: root,
 		};
@@ -219,7 +224,7 @@ function resolveWorkspaceFilter(options: CrewCommonOptions): ResolvedWorkspaceFi
 	const candidatePath = resolveCliPath(target);
 	if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isDirectory()) {
 		return {
-			workspaceHash: resolveCrewWorkspaceHash(candidatePath),
+			workspaceHash: computeWorkspaceHash(candidatePath),
 			workspaceScope: 'current',
 			explicitWorkspaceRoot: candidatePath,
 		};
@@ -273,6 +278,7 @@ async function runOfflineCrewAction<T>(
 		)
 	);
 
+	const { CrewService } = await import('../../main/crew/crew-service');
 	const service = new CrewService({
 		settingsStore: {
 			get: (key: string) => readSettingValue(key),
