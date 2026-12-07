@@ -57,6 +57,8 @@ import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
 import { CrewStageView } from './CrewStageView';
 import { CrewRosterView } from './CrewRosterView';
 import { CrewDossierModal } from './CrewDossierView';
+import { CrewSetupCard } from './CrewSetupCard';
+import { CrewWatercoolerView } from './CrewWatercoolerView';
 import type { CrewWorkspaceScope } from '../../../shared/crew/types';
 
 export const CREW_HQ_RESIZE_KEY = 'crew-hq';
@@ -386,7 +388,7 @@ export function CrewModal({
 				floating={floating ? { position, onMovePointerDown } : null}
 				portal
 			>
-				{setupBannerSlot}
+				{setupBannerSlot ?? <CrewSetupCard theme={theme} compactBanner />}
 
 				<main className="flex-1 min-h-0 overflow-hidden">
 					{activeTab === 'stage' && (
@@ -403,13 +405,7 @@ export function CrewModal({
 						(rosterTabSlot ?? <CrewRosterView theme={theme} colorBlindMode={colorBlindMode} />)}
 					{activeTab === 'watercooler' &&
 						(watercoolerTabSlot ?? (
-							<div
-								className="p-6 text-xs"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-watercooler-placeholder"
-							>
-								Watercooler and team controls load here.
-							</div>
+							<CrewWatercoolerView theme={theme} colorBlindMode={colorBlindMode} />
 						))}
 				</main>
 			</Modal>

@@ -5,6 +5,8 @@ export { CrewUmlDiagram } from './CrewUmlDiagram';
 export { CrewRosterView } from './CrewRosterView';
 export { CrewDossierView, CrewDossierModal } from './CrewDossierView';
 export { CrewHighlightCard } from './CrewHighlightCard';
+export { CrewSetupCard } from './CrewSetupCard';
+export { CrewWatercoolerView } from './CrewWatercoolerView';
 export {
 	CrewAvatar,
 	CrewGateLedgerIcon,

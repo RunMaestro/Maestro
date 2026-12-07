@@ -1,0 +1,767 @@
+/**
+ * CrewSetupCard - Shared Enablement Readiness & One-Click Install UI (board.md Post #19).
+ *
+ * Mounted in BOTH:
+ * 1. `CrewSettingsSection.tsx` (immediately visible when toggling Maestro Crew ON in Settings -> Plugins)
+ * 2. `CrewModal.tsx` as a collapsible top banner whenever `setupReadiness.ready !== true`
+ *
+ * Invariants:
+ * - Automatically probes `getSetupStatus()` on mount (fast, zero-network, read-only; NEVER silently installs).
+ * - Explicitly lists every missing component (`cli`, `repo`, `persona`, `harness`, `antigravity_drift`, `doctor`).
+ * - Primary "One-Click Install" (or "Install Missing Components") + expandable Customize & Preview (`--dry-run`) drawer.
+ * - Live phase progress bar (`Checking -> Downloading -> Installing Personas -> Configuring Harnesses -> Validating`),
+ *   bounded scrollable log drawer, and Cancel button (`AbortController`).
+ * - Collapses into compact green "Crew Ready" receipt when ready with Re-validate & Update Crew actions.
+ * - Plain-English error banner + recovery hints + Retry button on failure.
+ */
+
+import { useCallback, useEffect, useMemo, useState } from 'react';
+import {
+	AlertTriangle,
+	CheckCircle2,
+	ChevronDown,
+	ChevronRight,
+	Download,
+	Eye,
+	RefreshCw,
+	ShieldCheck,
+	SlidersHorizontal,
+	Square,
+	Terminal,
+} from 'lucide-react';
+import type { Theme } from '../../types';
+import type {
+	CrewAntigravityMode,
+	CrewSetupInstallOptions,
+	CrewSetupInstallPlan,
+	CrewSetupPhase,
+	CrewSetupPreset,
+	CrewSetupProgressEvent,
+	CrewSetupReadiness,
+	CrewSetupValidationReceipt,
+} from '../../../shared/crew/types';
+import type { CrewSetupUpdateOptions } from '../../../shared/crew/ipc';
+import {
+	CREW_BUILTIN_PERSONA_CATALOG,
+	CREW_SUPPORTED_HARNESSES,
+} from '../../../shared/crew/constants';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { Spinner } from '../ui/Spinner';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useCrewStore } from '../../stores/crewStore';
+import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+
+const PHASE_STEPS: ReadonlyArray<{ phase: CrewSetupPhase; label: string }> = [
+	{ phase: 'checking', label: 'Checking' },
+	{ phase: 'downloading', label: 'Downloading CrewFlashMob' },
+	{ phase: 'installing_personas', label: 'Installing Personas' },
+	{ phase: 'configuring_harnesses', label: 'Configuring Harnesses' },
+	{ phase: 'validating', label: 'Validating' },
+];
+
+export interface CrewSetupCardProps {
+	theme: Theme;
+	/** Compact banner presentation when mounted at the top of CrewModal. */
+	compactBanner?: boolean;
+	/** Optional overrides for isolated unit testing without IPC. */
+	readinessOverride?: CrewSetupReadiness | null;
+	progressOverride?: CrewSetupProgressEvent | null;
+	validationOverride?: CrewSetupValidationReceipt | null;
+	planOverride?: CrewSetupInstallPlan | null;
+	installingOverride?: boolean;
+	loadingOverride?: boolean;
+	errorOverride?: string | null;
+	onProbeStatus?: () => Promise<CrewSetupReadiness | null> | void;
+	onPreview?: (
+		opts: Partial<CrewSetupInstallOptions>
+	) => Promise<CrewSetupInstallPlan | null> | void;
+	onInstall?: (
+		opts: Partial<CrewSetupInstallOptions>
+	) => Promise<CrewSetupValidationReceipt | null> | void;
+	onUpdate?: (opts?: CrewSetupUpdateOptions) => Promise<CrewSetupValidationReceipt | null> | void;
+	onValidate?: () => Promise<CrewSetupValidationReceipt | null> | void;
+	onCancel?: () => Promise<boolean> | void;
+}
+
+export function CrewSetupCard({
+	theme,
+	compactBanner = false,
+	readinessOverride,
+	progressOverride,
+	validationOverride,
+	planOverride,
+	installingOverride,
+	loadingOverride,
+	errorOverride,
+	onProbeStatus,
+	onPreview,
+	onInstall,
+	onUpdate,
+	onValidate,
+	onCancel,
+}: CrewSetupCardProps) {
+	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+
+	const storeReadiness = useCrewStore((s) => s.setupReadiness);
+	const storeProgress = useCrewStore((s) => s.setupProgress);
+	const storeValidation = useCrewStore((s) => s.setupValidation);
+	const storePlan = useCrewStore((s) => s.setupPlan);
+	const storeInstalling = useCrewStore((s) => s.setupInstalling);
+	const storeLoading = useCrewStore((s) => s.setupLoading);
+	const storeError = useCrewStore((s) => s.setupError);
+	const storeLoadStatus = useCrewStore((s) => s.loadSetupStatus);
+	const storePreview = useCrewStore((s) => s.previewSetupInstall);
+	const storeInstall = useCrewStore((s) => s.installCrew);
+	const storeUpdate = useCrewStore((s) => s.updateCrew);
+	const storeValidate = useCrewStore((s) => s.validateCrewSetup);
+	const storeCancel = useCrewStore((s) => s.cancelSetupInstall);
+
+	const readiness = readinessOverride !== undefined ? readinessOverride : storeReadiness;
+	const progress = progressOverride !== undefined ? progressOverride : storeProgress;
+	const validation = validationOverride !== undefined ? validationOverride : storeValidation;
+	const plan = planOverride !== undefined ? planOverride : storePlan;
+	const installing = installingOverride !== undefined ? installingOverride : storeInstalling;
+	const loading = loadingOverride !== undefined ? loadingOverride : storeLoading;
+	const error = errorOverride !== undefined ? errorOverride : storeError;
+
+	const [customizeOpen, setCustomizeOpen] = useState(false);
+	const [logOpen, setLogOpen] = useState(false);
+	const [bannerDismissed, setBannerDismissed] = useState(false);
+	const [preset, setPreset] = useState<CrewSetupPreset>('all');
+	const [customPersonas, setCustomPersonas] = useState<string[]>(() =>
+		CREW_BUILTIN_PERSONA_CATALOG.slice(0, 5).map((p) => p.id)
+	);
+	const [selectedHarnesses, setSelectedHarnesses] = useState<string[] | null>(null);
+	const [antigravityMode, setAntigravityMode] = useState<CrewAntigravityMode>('skills');
+
+	// Auto-probe read-only readiness on mount (never silently installs).
+	useEffect(() => {
+		if (readinessOverride !== undefined) return;
+		if (onProbeStatus) {
+			void onProbeStatus();
+		} else {
+			void storeLoadStatus();
+		}
+	}, [readinessOverride, onProbeStatus, storeLoadStatus]);
+
+	// Pre-check detected Maestro harnesses once readiness arrives.
+	const effectiveHarnesses = useMemo(() => {
+		if (selectedHarnesses !== null) return selectedHarnesses;
+		const detected = readiness?.harnesses.filter((h) => h.detected).map((h) => h.harnessId) ?? [];
+		return detected.length > 0 ? detected : ['claude', 'codex', 'antigravity'];
+	}, [selectedHarnesses, readiness]);
+
+	const buildInstallOptions = useCallback(
+		(dryRun = false): CrewSetupInstallOptions => ({
+			preset,
+			personas: preset === 'custom' ? customPersonas : undefined,
+			harnesses: effectiveHarnesses,
+			antigravityMode,
+			dryRun,
+		}),
+		[preset, customPersonas, effectiveHarnesses, antigravityMode]
+	);
+
+	const handlePreview = useCallback(() => {
+		const opts = buildInstallOptions(true);
+		if (onPreview) void onPreview(opts);
+		else void storePreview(opts);
+	}, [buildInstallOptions, onPreview, storePreview]);
+
+	const handleInstall = useCallback(() => {
+		const opts = buildInstallOptions(false);
+		if (onInstall) void onInstall(opts);
+		else void storeInstall(opts);
+	}, [buildInstallOptions, onInstall, storeInstall]);
+
+	const handleUpdate = useCallback(() => {
+		const opts: CrewSetupUpdateOptions = {
+			harnesses: effectiveHarnesses,
+			antigravityMode,
+		};
+		if (onUpdate) void onUpdate(opts);
+		else void storeUpdate(opts);
+	}, [effectiveHarnesses, antigravityMode, onUpdate, storeUpdate]);
+
+	const handleValidate = useCallback(() => {
+		if (onValidate) void onValidate();
+		else void storeValidate();
+	}, [onValidate, storeValidate]);
+
+	const handleCancel = useCallback(() => {
+		if (onCancel) void onCancel();
+		else void storeCancel();
+	}, [onCancel, storeCancel]);
+
+	const handleProbeRefresh = useCallback(() => {
+		if (onProbeStatus) void onProbeStatus();
+		else void storeLoadStatus();
+	}, [onProbeStatus, storeLoadStatus]);
+
+	const toggleHarness = (harnessId: string) => {
+		setSelectedHarnesses((prev) => {
+			const current = prev ?? effectiveHarnesses;
+			return current.includes(harnessId)
+				? current.filter((h) => h !== harnessId)
+				: [...current, harnessId];
+		});
+	};
+
+	const toggleCustomPersona = (personaId: string) => {
+		setCustomPersonas((prev) =>
+			prev.includes(personaId) ? prev.filter((id) => id !== personaId) : [...prev, personaId]
+		);
+	};
+
+	// When mounted as a compact top banner in CrewModal, hide when ready (or user dismissed).
+	if (compactBanner && readiness?.ready && !installing && !error) {
+		return null;
+	}
+	if (compactBanner && bannerDismissed && !installing) {
+		return null;
+	}
+
+	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+
+	const isPartiallyInstalled = Boolean(
+		readiness &&
+		!readiness.ready &&
+		(readiness.cliInstalled || readiness.repoInstalled || readiness.installedPersonaIds.length > 0)
+	);
+	const syncedHarnessesCount = readiness?.harnesses.filter((h) => h.synced).length ?? 0;
+
+	// State: Ready (compact green receipt)
+	if (readiness?.ready && !installing && !error) {
+		return (
+			<section
+				aria-label="Crew setup readiness"
+				className="rounded-lg border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+				style={{
+					backgroundColor: theme.colors.bgSidebar,
+					borderColor: successColor,
+				}}
+				data-testid="crew-setup-ready"
+			>
+				<div className="flex flex-wrap items-center gap-2 min-w-0">
+					<CheckCircle2
+						className="w-4 h-4 shrink-0"
+						style={{ color: successColor }}
+						aria-hidden="true"
+					/>
+					<span className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+						Crew Ready
+					</span>
+					<span className="text-xs tabular-nums" style={{ color: theme.colors.textDim }}>
+						{readiness.installedPersonaIds.length}/{readiness.expectedPersonaCount} personas ·{' '}
+						{syncedHarnessesCount} harnesses synced ·{' '}
+						{readiness.antigravityDriftDetected
+							? 'Antigravity drift detected'
+							: 'Antigravity 1x verified'}{' '}
+						· {validation ? (validation.passed ? 'doctor PASS' : 'doctor WARN') : 'doctor PASS'}
+					</span>
+				</div>
+
+				<div className="flex items-center gap-1.5">
+					<button
+						type="button"
+						onClick={handleValidate}
+						disabled={loading}
+						className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+						data-testid="crew-setup-revalidate-btn"
+					>
+						<ShieldCheck className="w-3 h-3" aria-hidden="true" />
+						Re-validate
+					</button>
+					<button
+						type="button"
+						onClick={handleUpdate}
+						disabled={loading}
+						className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+							color: theme.colors.textMain,
+						}}
+						data-testid="crew-setup-update-btn"
+					>
+						<RefreshCw className="w-3 h-3" aria-hidden="true" />
+						Update Crew
+					</button>
+				</div>
+			</section>
+		);
+	}
+
+	return (
+		<section
+			aria-label="Crew setup and installation"
+			className={`${compactBanner ? 'mx-4 mt-3' : ''} rounded-lg border p-3.5 space-y-3`}
+			style={{
+				backgroundColor: theme.colors.bgSidebar,
+				borderColor: error ? errorColor : warningColor,
+			}}
+			data-testid="crew-setup-card"
+		>
+			{/* Header row */}
+			<div className="flex flex-wrap items-start justify-between gap-2">
+				<div className="space-y-0.5 min-w-0">
+					<div className="flex items-center gap-2">
+						{installing ? (
+							<Spinner size={14} color={accentColor} />
+						) : error ? (
+							<AlertTriangle
+								className="w-4 h-4 shrink-0"
+								style={{ color: errorColor }}
+								aria-hidden="true"
+							/>
+						) : (
+							<Download
+								className="w-4 h-4 shrink-0"
+								style={{ color: warningColor }}
+								aria-hidden="true"
+							/>
+						)}
+						<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
+							{installing
+								? 'Installing Maestro Crew...'
+								: error
+									? 'Crew Setup Needs Attention'
+									: isPartiallyInstalled
+										? 'Crew Components Missing'
+										: 'Crew Not Installed Yet'}
+						</h3>
+					</div>
+					<p className="text-xs" style={{ color: theme.colors.textDim }}>
+						{installing
+							? sanitizeBoardDisplayText(progress?.stepLabel ?? 'Running safe local setup...')
+							: 'Maestro never installs repositories silently. Review missing components below and run One-Click Install whenever you are ready.'}
+					</p>
+				</div>
+
+				<div className="flex items-center gap-1.5">
+					{!installing && (
+						<button
+							type="button"
+							onClick={handleProbeRefresh}
+							disabled={loading}
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							title="Re-check local Crew installation (read-only)"
+							data-testid="crew-setup-refresh-btn"
+						>
+							<RefreshCw
+								className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`}
+								aria-hidden="true"
+							/>
+							Re-check
+						</button>
+					)}
+					{compactBanner && !installing && (
+						<button
+							type="button"
+							onClick={() => setBannerDismissed(true)}
+							className="px-2 py-1 rounded border text-2xs"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+						>
+							Hide
+						</button>
+					)}
+				</div>
+			</div>
+
+			{/* Error alert + recovery guidance */}
+			{error && !installing && (
+				<div
+					className="rounded border p-2.5 space-y-1.5 text-xs"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: errorColor,
+					}}
+					role="alert"
+					data-testid="crew-setup-error"
+				>
+					<div className="font-semibold" style={{ color: errorColor }}>
+						{sanitizeBoardDisplayText(error)}
+					</div>
+					<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+						Recovery: Verify git and Node.js 18+ are on PATH, check network access to github.com, or
+						run Preview Plan (--dry-run) to inspect target directories before retrying.
+					</div>
+					<button
+						type="button"
+						onClick={handleInstall}
+						className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium"
+						style={{
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
+						}}
+						data-testid="crew-setup-retry-btn"
+					>
+						<RefreshCw className="w-3 h-3" aria-hidden="true" />
+						Retry Install
+					</button>
+				</div>
+			)}
+
+			{/* Installing progress state */}
+			{installing && (
+				<div className="space-y-2.5" data-testid="crew-setup-progress">
+					<div className="flex items-center justify-between text-xs tabular-nums">
+						<span style={{ color: theme.colors.textMain }}>
+							{sanitizeBoardDisplayText(progress?.stepLabel ?? 'Preparing setup...')}
+						</span>
+						<span style={{ color: theme.colors.textDim }}>
+							{Math.round(progress?.percent ?? 10)}%
+						</span>
+					</div>
+
+					{/* Phase step bar */}
+					<div className="grid grid-cols-5 gap-1">
+						{PHASE_STEPS.map((step, idx) => {
+							const activeIdx = PHASE_STEPS.findIndex((p) => p.phase === progress?.phase);
+							const done = activeIdx > idx || progress?.phase === 'ready';
+							const current = activeIdx === idx;
+							return (
+								<div key={step.phase} className="space-y-1">
+									<div
+										className="h-1.5 rounded-full"
+										style={{
+											backgroundColor: done
+												? successColor
+												: current
+													? accentColor
+													: theme.colors.bgActivity,
+										}}
+									/>
+									<div
+										className="text-2xs truncate"
+										style={{
+											color: current || done ? theme.colors.textMain : theme.colors.textDim,
+										}}
+										title={step.label}
+									>
+										{step.label}
+									</div>
+								</div>
+							);
+						})}
+					</div>
+
+					<div className="flex items-center justify-between gap-2">
+						<button
+							type="button"
+							onClick={() => setLogOpen((prev) => !prev)}
+							aria-expanded={logOpen}
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-setup-log-toggle"
+						>
+							{logOpen ? (
+								<ChevronDown className="w-3 h-3" aria-hidden="true" />
+							) : (
+								<ChevronRight className="w-3 h-3" aria-hidden="true" />
+							)}
+							<Terminal className="w-3 h-3" aria-hidden="true" />
+							Setup Log ({progress?.logTail.length ?? 0} lines)
+						</button>
+
+						<button
+							type="button"
+							onClick={handleCancel}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: errorColor,
+								color: errorColor,
+							}}
+							data-testid="crew-setup-cancel-btn"
+						>
+							<Square className="w-3 h-3" aria-hidden="true" />
+							Cancel
+						</button>
+					</div>
+
+					{logOpen && (
+						<pre
+							className="rounded border p-2.5 text-2xs font-mono overflow-auto max-h-40 whitespace-pre-wrap"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							data-testid="crew-setup-log-drawer"
+						>
+							{progress?.logTail.length
+								? progress.logTail.map((line) => sanitizeBoardDisplayText(line)).join('\n')
+								: 'Waiting for installer output...'}
+						</pre>
+					)}
+				</div>
+			)}
+
+			{/* Missing Components Checklist */}
+			{!installing && readiness && readiness.missingComponents.length > 0 && (
+				<div className="space-y-1.5" data-testid="crew-setup-missing-list">
+					<div
+						className="text-2xs font-semibold uppercase tracking-wide"
+						style={{ color: theme.colors.textDim }}
+					>
+						Missing or Out-of-Sync Components ({readiness.missingComponents.length})
+					</div>
+					<ul className="space-y-1">
+						{readiness.missingComponents.map((item) => (
+							<li
+								key={item.id}
+								className="flex items-start justify-between gap-2 px-2.5 py-1.5 rounded border text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+								}}
+								data-testid={`crew-missing-${item.id}`}
+							>
+								<div className="min-w-0">
+									<div className="font-medium" style={{ color: theme.colors.textMain }}>
+										{sanitizeBoardDisplayText(item.label)}
+									</div>
+									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+										{sanitizeBoardDisplayText(item.detail)}
+									</div>
+								</div>
+								<span
+									className="text-2xs px-1.5 py-0.5 rounded border shrink-0"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: item.required ? warningColor : theme.colors.border,
+										color: item.required ? warningColor : theme.colors.textDim,
+									}}
+								>
+									{item.required ? 'Required' : 'Recommended'}
+								</span>
+							</li>
+						))}
+					</ul>
+				</div>
+			)}
+
+			{/* Primary Install + Customize & Preview actions */}
+			{!installing && (
+				<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+					<div className="flex flex-wrap items-center gap-2">
+						<button
+							type="button"
+							onClick={handleInstall}
+							disabled={loading}
+							className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-semibold disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
+							}}
+							data-testid="crew-setup-install-btn"
+						>
+							<Download className="w-3.5 h-3.5" aria-hidden="true" />
+							{isPartiallyInstalled ? 'Install Missing Components' : 'One-Click Install'}
+						</button>
+
+						<button
+							type="button"
+							onClick={() => setCustomizeOpen((prev) => !prev)}
+							aria-expanded={customizeOpen}
+							className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded border text-xs"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-setup-customize-toggle"
+						>
+							<SlidersHorizontal className="w-3.5 h-3.5" aria-hidden="true" />
+							Customize &amp; Preview
+							{customizeOpen ? (
+								<ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+							) : (
+								<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+							)}
+						</button>
+					</div>
+
+					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+						Clones openasocket/CrewFlashMob via shell-free git + node scripts
+					</span>
+				</div>
+			)}
+
+			{/* Expandable Customize & Dry-Run Preview Drawer */}
+			{!installing && customizeOpen && (
+				<div
+					className="rounded border p-3 space-y-3"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-setup-customize-drawer"
+				>
+					<div className="space-y-1.5">
+						<div
+							className="text-2xs font-semibold uppercase"
+							style={{ color: theme.colors.textDim }}
+						>
+							Persona Preset
+						</div>
+						<SegmentedControl<'all' | 'founding-5' | 'custom'>
+							value={preset === 'founding-5' || preset === 'custom' ? preset : 'all'}
+							onChange={(next) => setPreset(next)}
+							theme={theme}
+							ariaLabel="Crew persona preset"
+							testId="crew-setup-preset"
+							options={[
+								{ value: 'all', label: 'All 15 Personas (Default)', shortLabel: 'All 15' },
+								{ value: 'founding-5', label: 'Founding 5' },
+								{ value: 'custom', label: 'Custom' },
+							]}
+						/>
+					</div>
+
+					{preset === 'custom' && (
+						<div className="flex flex-wrap gap-1.5">
+							{CREW_BUILTIN_PERSONA_CATALOG.map((persona) => {
+								const checked = customPersonas.includes(persona.id);
+								return (
+									<label
+										key={persona.id}
+										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs cursor-pointer"
+										style={{
+											backgroundColor: checked ? theme.colors.accentDim : theme.colors.bgSidebar,
+											borderColor: checked ? theme.colors.accent : theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+									>
+										<input
+											type="checkbox"
+											checked={checked}
+											onChange={() => toggleCustomPersona(persona.id)}
+										/>
+										{persona.displayName}
+									</label>
+								);
+							})}
+						</div>
+					)}
+
+					<div className="space-y-1.5">
+						<div
+							className="text-2xs font-semibold uppercase"
+							style={{ color: theme.colors.textDim }}
+						>
+							Target Maestro Harnesses
+						</div>
+						<div className="flex flex-wrap gap-1.5">
+							{CREW_SUPPORTED_HARNESSES.map((harnessId) => {
+								const status = readiness?.harnesses.find((h) => h.harnessId === harnessId);
+								const checked = effectiveHarnesses.includes(harnessId);
+								return (
+									<label
+										key={harnessId}
+										className="inline-flex items-center gap-1.5 px-2 py-1 rounded border text-2xs cursor-pointer"
+										style={{
+											backgroundColor: checked ? theme.colors.accentDim : theme.colors.bgSidebar,
+											borderColor: checked ? theme.colors.accent : theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+									>
+										<input
+											type="checkbox"
+											checked={checked}
+											onChange={() => toggleHarness(harnessId)}
+										/>
+										<span>{harnessId}</span>
+										{status?.detected && <span style={{ color: successColor }}>(detected)</span>}
+									</label>
+								);
+							})}
+						</div>
+					</div>
+
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<label
+							className="inline-flex items-center gap-2 text-xs cursor-pointer"
+							style={{ color: theme.colors.textMain }}
+						>
+							<input
+								type="checkbox"
+								checked={antigravityMode === 'skills'}
+								onChange={(e) => setAntigravityMode(e.target.checked ? 'skills' : 'agents')}
+								data-testid="crew-setup-antigravity-1x-toggle"
+							/>
+							<span>Antigravity 1x skills-only mode (prevents 4x context drift)</span>
+						</label>
+
+						<button
+							type="button"
+							onClick={handlePreview}
+							disabled={loading}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-setup-preview-btn"
+						>
+							<Eye className="w-3.5 h-3.5" aria-hidden="true" />
+							Preview Plan (--dry-run)
+						</button>
+					</div>
+
+					{plan && (
+						<div
+							className="rounded border p-2.5 space-y-1.5 text-2xs"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+							}}
+							data-testid="crew-setup-plan-preview"
+						>
+							<div className="font-semibold" style={{ color: theme.colors.textMain }}>
+								Dry-Run Plan ({plan.repoTargetLabel})
+							</div>
+							<div style={{ color: theme.colors.textDim }}>
+								Personas ({plan.personasToInstall.length}): {plan.personasToInstall.join(', ')}
+							</div>
+							<div style={{ color: theme.colors.textDim }}>
+								Harnesses: {plan.harnessesToConfigure.join(', ') || 'none selected'}
+							</div>
+							<ol
+								className="list-decimal list-inside space-y-0.5 font-mono"
+								style={{ color: theme.colors.textMain }}
+							>
+								{plan.steps.map((step, idx) => (
+									<li key={idx}>{sanitizeBoardDisplayText(step)}</li>
+								))}
+							</ol>
+						</div>
+					)}
+				</div>
+			)}
+		</section>
+	);
+}
