@@ -1,0 +1,1590 @@
+/**
+ * Maestro Crew CLI commands (`maestro-cli crew ...`, Phase 3-C).
+ *
+ * Constitutional parity rules (`docs/agent-guides/CLI-UI-PARITY.md` & `board.md` Post #18/#19):
+ * - One Implementation: routes live requests over WS `crew_command` -> `CrewService`,
+ *   and falls back seamlessly to the Electron-free `CrewService` when Maestro Desktop
+ *   is not running (zero duplicated business logic).
+ * - No Dialogs on CLI Path: every `--output` and `--repos-dir` resolves via `resolveCliPath()`.
+ * - Zero-Footprint Encore Gating: registered through `encoreCommand(program, 'crew', 'crew', flags)`
+ *   so `maestro-cli crew` is invisible in `--help`, `reference`, and `completions` while off.
+ */
+
+import * as fs from 'fs';
+import * as path from 'path';
+import type { Command } from 'commander';
+import {
+	CREW_WS_COMMAND_TYPE,
+	CREW_WS_RESULT_TYPE,
+	type CrewBanterHistoryFilter,
+	type CrewBanterRequest,
+	type CrewDiagramExportRequest,
+	type CrewDiagramExportResult,
+	type CrewDossierExportRequest,
+	type CrewDossierExportResult,
+	type CrewDossierRequest,
+	type CrewHighlightsRequest,
+	type CrewRefreshHighlightRequest,
+	type CrewRosterFilter,
+	type CrewSettingsPatch,
+	type CrewSetupUpdateOptions,
+	type CrewStatusRequest,
+	type CrewTaskGraphRequest,
+	type CrewTasksFilter,
+	type CrewWsCommandAction,
+	type CrewWsResultEnvelope,
+} from '../../shared/crew/ipc';
+import type {
+	CrewBanterEvent,
+	CrewBanterKind,
+	CrewBanterLevel,
+	CrewChaosDrillReport,
+	CrewContributionHighlight,
+	CrewContributionHorizon,
+	CrewDossier,
+	CrewPersonaProfile,
+	CrewRosterAction,
+	CrewSettings,
+	CrewSetupInstallOptions,
+	CrewSetupInstallPlan,
+	CrewSetupPreset,
+	CrewSetupReadiness,
+	CrewSetupValidationReceipt,
+	CrewStatusSummary,
+	CrewTaskSession,
+	CrewWindowMode,
+	CrewWorkspaceScope,
+} from '../../shared/crew/types';
+import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
+import { CrewService, resolveCrewWorkspaceHash, type CrewCommandRunner } from '../../main/crew';
+import { ExitCode, exitWith } from '../exit-codes';
+import { formatTextTable } from '../output/formatter';
+import { MaestroNotRunningError, withMaestroClient } from '../services/maestro-client';
+import { failFromError } from '../services/session-command';
+import {
+	getConfigDir,
+	readLiveSessions,
+	readSettingValue,
+	writeSettingValue,
+} from '../services/storage';
+import { encoreCommand, encoreDisabledCode, encoreDisabledMessage } from '../utils/encore-gate';
+import { resolveCliPath } from '../utils/parse';
+
+// ---------------------------------------------------------------------------
+// Constants & Normalization Helpers
+// ---------------------------------------------------------------------------
+
+const CREW_WS_TIMEOUT_MS = 2 * 60_000;
+
+const HORIZON_ALIASES: Readonly<Record<string, CrewContributionHorizon>> = {
+	day: 'day',
+	'1d': 'day',
+	week: 'week',
+	'1w': 'week',
+	month: 'month',
+	'1m': 'month',
+	quarter: 'quarter',
+	'1q': 'quarter',
+	year: 'year',
+	'1y': 'year',
+};
+
+const STAMP_ALIASES: Readonly<Record<string, 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>> = {
+	mvp: 'MVP',
+	'needs-coffee': 'Needs Coffee',
+	'on-watch': 'On Watch',
+	promoted: 'Promoted',
+};
+
+const BANTER_KINDS: ReadonlySet<CrewBanterKind> = new Set([
+	'poke',
+	'roast',
+	'hype',
+	'pip',
+	'watercooler',
+]);
+
+const BANTER_LEVELS: ReadonlySet<CrewBanterLevel> = new Set(['off', 'playful', 'unhinged-lite']);
+
+const SETUP_PRESETS: ReadonlySet<CrewSetupPreset> = new Set([
+	'all',
+	'founding-5',
+	'executive',
+	'build',
+	'ops',
+	'growth',
+]);
+
+export interface CrewCommonOptions {
+	workspace?: string;
+	allWorkspaces?: boolean;
+	sanitized?: boolean;
+	json?: boolean;
+}
+
+/** Optional test hook to inject a stub command runner into offline `CrewService` runs. */
+let offlineSetupRunnerOverride: CrewCommandRunner | undefined;
+let offlineHomeDirOverride: string | undefined;
+
+export function setCrewCliOfflineOverridesForTests(
+	overrides: { setupCommandRunner?: CrewCommandRunner; homeDir?: string } | null
+): void {
+	offlineSetupRunnerOverride = overrides?.setupCommandRunner;
+	offlineHomeDirOverride = overrides?.homeDir;
+}
+
+export function normalizeCrewHorizon(raw: string): CrewContributionHorizon | null {
+	const key = raw.trim().toLowerCase();
+	return HORIZON_ALIASES[key] ?? null;
+}
+
+export function normalizeCrewStamp(
+	raw: string
+): 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted' | null {
+	const key = raw.trim().toLowerCase();
+	return STAMP_ALIASES[key] ?? null;
+}
+
+function fail(
+	message: string,
+	options: { json?: boolean },
+	code: ExitCode = ExitCode.GeneralError,
+	extra: Record<string, unknown> = {}
+): never {
+	if (options.json) {
+		console.log(JSON.stringify({ success: false, error: message, ...extra }));
+	} else {
+		console.error(`Error: ${message}`);
+	}
+	return exitWith(code);
+}
+
+function parseCsv(value: string | undefined): string[] | undefined {
+	if (!value) return undefined;
+	const parts = value
+		.split(',')
+		.map((s) => s.trim())
+		.filter((s) => s.length > 0);
+	return parts.length > 0 ? parts : undefined;
+}
+
+function parsePositiveInt(
+	raw: string | undefined,
+	flagName: string,
+	options: { json?: boolean },
+	min = 1
+): number | undefined {
+	if (raw === undefined) return undefined;
+	if (!/^\d+$/.test(raw.trim())) {
+		fail(`${flagName} expects an integer >= ${min}, got "${raw}"`, options, ExitCode.InvalidUsage);
+	}
+	const num = Number(raw.trim());
+	if (!Number.isSafeInteger(num) || num < min) {
+		fail(`${flagName} expects an integer >= ${min}, got "${raw}"`, options, ExitCode.InvalidUsage);
+	}
+	return num;
+}
+
+interface ResolvedWorkspaceFilter {
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	explicitWorkspaceRoot?: string;
+}
+
+function resolveWorkspaceFilter(options: CrewCommonOptions): ResolvedWorkspaceFilter {
+	if (options.allWorkspaces) {
+		return { workspaceScope: 'all' };
+	}
+	if (!options.workspace) {
+		return { workspaceScope: 'current' };
+	}
+
+	const target = options.workspace.trim();
+	const sessions = readLiveSessions();
+	const matchedSession = sessions.find(
+		(s) =>
+			s.id === target ||
+			s.name.toLowerCase() === target.toLowerCase() ||
+			(s.cwd && path.resolve(s.cwd) === path.resolve(target))
+	);
+	if (matchedSession && matchedSession.cwd) {
+		const root = path.resolve(matchedSession.cwd);
+		return {
+			workspaceHash: resolveCrewWorkspaceHash(root),
+			workspaceScope: 'current',
+			explicitWorkspaceRoot: root,
+		};
+	}
+
+	const candidatePath = resolveCliPath(target);
+	if (fs.existsSync(candidatePath) && fs.statSync(candidatePath).isDirectory()) {
+		return {
+			workspaceHash: resolveCrewWorkspaceHash(candidatePath),
+			workspaceScope: 'current',
+			explicitWorkspaceRoot: candidatePath,
+		};
+	}
+
+	return {
+		workspaceHash: target,
+		workspaceScope: 'current',
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Transport: Live Desktop WS (`crew_command`) with Offline `CrewService` Fallback
+// ---------------------------------------------------------------------------
+
+async function runOfflineCrewAction<T>(
+	action: CrewWsCommandAction,
+	params: Record<string, unknown>,
+	explicitWorkspaceRoot?: string
+): Promise<T> {
+	const configDir = getConfigDir();
+	const sessions = readLiveSessions();
+	const workspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+	const seen = new Set<string>();
+
+	const pushWorkspace = (id: string, root: string) => {
+		const resolved = path.resolve(root);
+		if (seen.has(resolved)) return;
+		seen.add(resolved);
+		workspaces.push({ workspaceId: id, workspaceRoot: resolved });
+	};
+
+	if (explicitWorkspaceRoot) {
+		pushWorkspace('cli-workspace', explicitWorkspaceRoot);
+	}
+	for (const s of sessions) {
+		if (s.sessionSshRemoteConfig?.enabled) continue;
+		if (typeof s.cwd === 'string' && s.cwd.trim()) {
+			pushWorkspace(s.id, s.cwd);
+		}
+	}
+	if (workspaces.length === 0) {
+		pushWorkspace('cwd', process.cwd());
+	}
+
+	const detectedProviders = Array.from(
+		new Set(
+			sessions
+				.map((s) => (typeof s.toolType === 'string' ? s.toolType.trim() : ''))
+				.filter((t) => t.length > 0)
+		)
+	);
+
+	const service = new CrewService({
+		settingsStore: {
+			get: (key: string) => readSettingValue(key),
+			set: (key: string, value: unknown) => {
+				writeSettingValue(key, value);
+			},
+		},
+		cacheDbPath: path.join(configDir, 'crew-cache.sqlite'),
+		statsDbPath: path.join(configDir, 'stats.db'),
+		homeDir: offlineHomeDirOverride,
+		getActiveWorkspaces: () => workspaces,
+		getDetectedProviders: () => detectedProviders,
+		setupCommandRunner: offlineSetupRunnerOverride,
+		watchLedgerWal: false,
+	});
+
+	try {
+		switch (action) {
+			case 'status':
+				return (await service.getStatus(params as unknown as CrewStatusRequest)) as T;
+			case 'roster':
+				return service.getRoster(params as unknown as CrewRosterFilter) as T;
+			case 'dossier':
+				return (await service.getDossier(params as unknown as CrewDossierRequest)) as T;
+			case 'dossierExport':
+				return (await service.exportDossier(params as unknown as CrewDossierExportRequest)) as T;
+			case 'highlights':
+				return (await service.getHighlights(params as unknown as CrewHighlightsRequest)) as T;
+			case 'refreshHighlight':
+				return (await service.refreshHighlight(
+					params as unknown as CrewRefreshHighlightRequest
+				)) as T;
+			case 'tasks':
+				return service.listTasks(params as unknown as CrewTasksFilter) as T;
+			case 'taskGraph':
+				return service.getTaskGraph(params as unknown as CrewTaskGraphRequest) as T;
+			case 'diagramExport':
+				return service.exportDiagram(params as unknown as CrewDiagramExportRequest) as T;
+			case 'rosterAction':
+				return service.applyRosterAction(params as unknown as CrewRosterAction) as T;
+			case 'banter':
+				return (await service.triggerBanter(params as unknown as CrewBanterRequest)) as T;
+			case 'banterHistory':
+				return service.getBanterHistory(params as unknown as CrewBanterHistoryFilter) as T;
+			case 'settingsGet':
+				return service.getSettings() as T;
+			case 'settingsSet':
+				return service.updateSettings(params as unknown as CrewSettingsPatch) as T;
+			case 'chaosDrill':
+				return (await service.runChaosDrill()) as T;
+			case 'refresh':
+				return (await service.refresh()) as T;
+			case 'setupStatus':
+				return (await service.getSetupStatus()) as T;
+			case 'setupPreview':
+				return (await service.previewSetupInstall(
+					params as unknown as CrewSetupInstallOptions
+				)) as T;
+			case 'setupInstall':
+				return (await service.installCrew(params as unknown as CrewSetupInstallOptions)) as T;
+			case 'setupUpdate':
+				return (await service.updateCrew(params as unknown as CrewSetupUpdateOptions)) as T;
+			case 'setupValidate':
+				return (await service.validateCrewSetup()) as T;
+			case 'setupCancel':
+				return service.cancelSetupInstall() as T;
+		}
+	} finally {
+		service.stopAll();
+	}
+}
+
+async function callCrew<T>(
+	action: CrewWsCommandAction,
+	params: Record<string, unknown>,
+	options: { json?: boolean; explicitWorkspaceRoot?: string }
+): Promise<T> {
+	try {
+		const reply = await withMaestroClient((client) =>
+			client.sendCommand<CrewWsResultEnvelope<T>>(
+				{ type: CREW_WS_COMMAND_TYPE, action, params },
+				CREW_WS_RESULT_TYPE,
+				CREW_WS_TIMEOUT_MS
+			)
+		);
+		if (!reply.success) {
+			if (reply.code === 'CrewDisabled' || reply.error === 'CrewDisabled') {
+				fail(encoreDisabledMessage('crew'), options, ExitCode.GeneralError, {
+					code: encoreDisabledCode('crew'),
+				});
+			}
+			fail(reply.error || `crew ${action} failed`, options, ExitCode.GeneralError, {
+				...(reply.code ? { code: reply.code } : {}),
+			});
+		}
+		return reply.data;
+	} catch (error) {
+		if (error instanceof MaestroNotRunningError) {
+			try {
+				return await runOfflineCrewAction<T>(action, params, options.explicitWorkspaceRoot);
+			} catch (offlineErr) {
+				const msg = offlineErr instanceof Error ? offlineErr.message : String(offlineErr);
+				if (msg === 'CrewDisabled') {
+					fail(encoreDisabledMessage('crew'), options, ExitCode.GeneralError, {
+						code: encoreDisabledCode('crew'),
+					});
+				}
+				fail(msg, options);
+			}
+		}
+		failFromError(error, options.json);
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Formatting Helpers
+// ---------------------------------------------------------------------------
+
+function terminalWidth(): number | undefined {
+	return process.stdout.isTTY && process.stdout.columns ? process.stdout.columns : undefined;
+}
+
+function writeExportFile(outputPathRaw: string, content: string): string {
+	const resolved = resolveCliPath(outputPathRaw);
+	fs.mkdirSync(path.dirname(resolved), { recursive: true });
+	fs.writeFileSync(resolved, content, 'utf8');
+	return resolved;
+}
+
+// ---------------------------------------------------------------------------
+// Command Implementations
+// ---------------------------------------------------------------------------
+
+export async function crewStatus(options: CrewCommonOptions): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const status = await callCrew<CrewStatusSummary>(
+		'status',
+		{ workspaceHash: ws.workspaceHash, workspaceScope: ws.workspaceScope },
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(status, null, 2));
+		return;
+	}
+	console.log(`Maestro Crew: ${status.enabled ? 'ENABLED' : 'DISABLED'}`);
+	console.log(
+		`  Setup ready:        ${status.setupReady ? 'yes' : 'no (run `maestro-cli crew setup status`)'}`
+	);
+	console.log(`  Ledger connected:   ${status.ledgerConnected ? 'yes' : 'no'}`);
+	console.log(`  Watched workspaces: ${status.watchedWorkspaceCount}`);
+	console.log(`  Active tasks:       ${status.activeTaskCount}`);
+	console.log(`  Hired / Engaged:    ${status.hiredPersonaCount} / ${status.engagedPersonaCount}`);
+	console.log(
+		`  Audited VV:         ${status.reconciliation.totalAuditedVv.toFixed(2)} (Reconciled tokens: ${status.reconciliation.totalReconciledTokens.toLocaleString()})`
+	);
+}
+
+export async function crewRoster(
+	options: CrewCommonOptions & { installedOnly?: boolean; squad?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const roster = await callCrew<CrewPersonaProfile[]>(
+		'roster',
+		{
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			installedOnly: options.installedOnly === true,
+			...(options.squad ? { squad: options.squad } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(roster, null, 2));
+		return;
+	}
+	if (roster.length === 0) {
+		console.log('No Crew personas matched.');
+		return;
+	}
+	const rows = roster.map((p) => [
+		p.id,
+		p.nickname ? `${p.displayName} ("${p.nickname}")` : p.displayName,
+		p.squad,
+		p.hired ? 'hired' : 'benched',
+		p.engagementStatus,
+		p.installed ? 'yes' : 'no',
+		p.banterLevel,
+	]);
+	console.log(
+		formatTextTable(['ID', 'Name', 'Squad', 'Roster', 'Status', 'Installed', 'Banter'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
+}
+
+export async function crewDossier(
+	persona: string | undefined,
+	options: CrewCommonOptions & { horizon?: string; mode?: string }
+): Promise<void> {
+	if (!persona || !persona.trim()) {
+		fail(
+			'Missing <persona>. Example: maestro-cli crew dossier rainmaker',
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	let horizon: CrewContributionHorizon | undefined;
+	if (options.horizon !== undefined) {
+		const normalized = normalizeCrewHorizon(options.horizon);
+		if (!normalized) {
+			fail(
+				`Invalid --horizon "${options.horizon}". Use day|week|month|quarter|year (or 1d|1w|1m|1q|1y).`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		horizon = normalized;
+	}
+	const windowMode: CrewWindowMode | undefined =
+		options.mode === 'rolling' || options.mode === 'calendar' ? options.mode : undefined;
+	if (options.mode !== undefined && !windowMode) {
+		fail(
+			`Invalid --mode "${options.mode}". Use rolling or calendar.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const ws = resolveWorkspaceFilter(options);
+	const dossier = await callCrew<CrewDossier>(
+		'dossier',
+		{
+			personaId: persona.trim().toLowerCase(),
+			...(horizon ? { horizon } : {}),
+			...(windowMode ? { windowMode } : {}),
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(dossier, null, 2));
+		return;
+	}
+	const m = dossier.auditedMetrics;
+	const targetHorizon = horizon ?? 'week';
+	const hl = dossier.highlights[targetHorizon];
+	console.log(
+		`${dossier.profile.displayName} (${dossier.profile.handle}) - ${dossier.profile.squad}`
+	);
+	console.log(`  Audited VV:       ${m.totalAuditedVv.toFixed(2)}`);
+	console.log(
+		`  First-Pass Gate:  ${m.firstPassGateRatePct !== null ? `${m.firstPassGateRatePct.toFixed(1)}% (${m.firstPassGatePassedCount}/${m.firstPassGateEvaluatedCount})` : 'n/a'}`
+	);
+	console.log(`  VV / USD:         ${m.vvPerUsd !== null ? m.vvPerUsd.toFixed(2) : 'n/a'}`);
+	console.log(
+		`  Billable Tokens:  ${m.billableTokens.toLocaleString()} (Gross: ${m.grossTokens.toLocaleString()})`
+	);
+	console.log(`  Sample Tier:      ${m.sampleTier} (n=${m.verifiedRunsCount})`);
+	console.log(
+		`  Spotlight (${targetHorizon}): ${hl.title}${hl.cisScore !== null ? ` [CIS ${hl.cisScore}]` : ''} - ${hl.summary}`
+	);
+}
+
+export async function crewDossierExport(
+	persona: string,
+	options: CrewCommonOptions & {
+		output: string;
+		format?: string;
+		horizon?: string;
+		mode?: string;
+		includeBanter?: boolean;
+	}
+): Promise<void> {
+	if (!options.output || !options.output.trim()) {
+		fail('Missing required --output <path>.', options, ExitCode.InvalidUsage);
+	}
+	const resolvedOut = resolveCliPath(options.output);
+	let format: 'md' | 'json';
+	if (options.format !== undefined) {
+		const f = options.format.trim().toLowerCase();
+		if (f !== 'md' && f !== 'json') {
+			fail(`Invalid --format "${options.format}". Use md or json.`, options, ExitCode.InvalidUsage);
+		}
+		format = f;
+	} else {
+		format = resolvedOut.toLowerCase().endsWith('.json') ? 'json' : 'md';
+	}
+
+	let horizon: CrewContributionHorizon | undefined;
+	if (options.horizon !== undefined) {
+		const normalized = normalizeCrewHorizon(options.horizon);
+		if (!normalized) {
+			fail(
+				`Invalid --horizon "${options.horizon}". Use day|week|month|quarter|year (or 1d|1w|1m|1q|1y).`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		horizon = normalized;
+	}
+
+	const ws = resolveWorkspaceFilter(options);
+	const result = await callCrew<CrewDossierExportResult>(
+		'dossierExport',
+		{
+			personaId: persona.trim().toLowerCase(),
+			...(horizon ? { horizon } : {}),
+			...(options.mode === 'rolling' || options.mode === 'calendar'
+				? { windowMode: options.mode }
+				: {}),
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			format,
+			includeBanter: options.includeBanter === true,
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	const writtenPath = writeExportFile(resolvedOut, result.content);
+	if (options.json) {
+		console.log(
+			JSON.stringify(
+				{
+					success: true,
+					outputPath: writtenPath,
+					personaId: result.personaId,
+					format: result.format,
+					includeBanter: result.includeBanter,
+					sanitized: result.sanitized,
+					bytes: Buffer.byteLength(result.content, 'utf8'),
+					generatedAtMs: result.generatedAtMs,
+				},
+				null,
+				2
+			)
+		);
+		return;
+	}
+	console.log(`Exported ${result.personaId} dossier (${result.format}) to ${writtenPath}`);
+}
+
+export async function crewHighlight(
+	persona: string,
+	options: CrewCommonOptions & {
+		horizon?: string;
+		mode?: string;
+		refresh?: boolean;
+		ai?: boolean;
+	}
+): Promise<void> {
+	let horizon: CrewContributionHorizon | undefined;
+	if (options.horizon !== undefined) {
+		const normalized = normalizeCrewHorizon(options.horizon);
+		if (!normalized) {
+			fail(
+				`Invalid --horizon "${options.horizon}". Use day|week|month|quarter|year (or 1d|1w|1m|1q|1y).`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		horizon = normalized;
+	}
+	const windowMode: CrewWindowMode | undefined =
+		options.mode === 'rolling' || options.mode === 'calendar' ? options.mode : undefined;
+	if (options.mode !== undefined && !windowMode) {
+		fail(
+			`Invalid --mode "${options.mode}". Use rolling or calendar.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const ws = resolveWorkspaceFilter(options);
+	if (options.refresh) {
+		const targetHorizon = horizon ?? 'week';
+		const refreshed = await callCrew<CrewContributionHighlight>(
+			'refreshHighlight',
+			{
+				personaId: persona.trim().toLowerCase(),
+				horizon: targetHorizon,
+				...(windowMode ? { windowMode } : {}),
+				ai: options.ai === true,
+				workspaceHash: ws.workspaceHash,
+				workspaceScope: ws.workspaceScope,
+			},
+			{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+		);
+		if (options.json) {
+			console.log(JSON.stringify(refreshed, null, 2));
+			return;
+		}
+		console.log(
+			`[${refreshed.horizon.toUpperCase()}] ${refreshed.title}${refreshed.cisScore !== null ? ` (CIS ${refreshed.cisScore})` : ''}`
+		);
+		console.log(`  ${refreshed.summary}`);
+		return;
+	}
+
+	const all = await callCrew<Record<CrewContributionHorizon, CrewContributionHighlight>>(
+		'highlights',
+		{
+			personaId: persona.trim().toLowerCase(),
+			...(horizon ? { horizon } : {}),
+			...(windowMode ? { windowMode } : {}),
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (horizon) {
+		const item = all[horizon];
+		if (options.json) {
+			console.log(JSON.stringify(item, null, 2));
+			return;
+		}
+		console.log(
+			`[${item.horizon.toUpperCase()}] ${item.title}${item.cisScore !== null ? ` (CIS ${item.cisScore})` : ''}`
+		);
+		console.log(`  ${item.summary}`);
+		return;
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify(all, null, 2));
+		return;
+	}
+	for (const h of ['day', 'week', 'month', 'quarter', 'year'] as const) {
+		const item = all[h];
+		console.log(
+			`[${h.toUpperCase()}] ${item.title}${item.cisScore !== null ? ` (CIS ${item.cisScore})` : ''} - ${item.summary}`
+		);
+	}
+}
+
+export async function crewPinHighlight(
+	persona: string,
+	horizonRaw: string,
+	candidateIdRaw: string,
+	options: CrewCommonOptions
+): Promise<void> {
+	const horizon = normalizeCrewHorizon(horizonRaw);
+	if (!horizon) {
+		fail(
+			`Invalid horizon "${horizonRaw}". Use day|week|month|quarter|year (or 1d|1w|1m|1q|1y).`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const candidateId =
+		candidateIdRaw.trim().toLowerCase() === 'clear' ? null : candidateIdRaw.trim();
+	const ws = resolveWorkspaceFilter(options);
+	const profile = await callCrew<CrewPersonaProfile>(
+		'rosterAction',
+		{
+			action: 'pinHighlight',
+			personaId: persona.trim().toLowerCase(),
+			horizon,
+			candidateId,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(
+			JSON.stringify({ success: true, personaId: profile.id, horizon, candidateId }, null, 2)
+		);
+		return;
+	}
+	console.log(
+		candidateId
+			? `Pinned ${horizon} highlight for ${profile.displayName} to ${candidateId}.`
+			: `Cleared pinned ${horizon} highlight for ${profile.displayName}.`
+	);
+}
+
+export async function crewTasks(
+	options: CrewCommonOptions & { activeOnly?: boolean; limit?: string }
+): Promise<void> {
+	const limit = parsePositiveInt(options.limit, '--limit', options, 1);
+	const ws = resolveWorkspaceFilter(options);
+	const tasks = await callCrew<CrewTaskSession[]>(
+		'tasks',
+		{
+			activeOnly: options.activeOnly === true,
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			...(limit !== undefined ? { limit } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(tasks, null, 2));
+		return;
+	}
+	if (tasks.length === 0) {
+		console.log('No Crew tasks found.');
+		return;
+	}
+	const rows = tasks.map((t) => [
+		t.taskId,
+		t.title,
+		t.status,
+		`${t.progressPct}%`,
+		t.gateLedgerBadge,
+		t.engagedPersonaIds.join(', ') || '-',
+	]);
+	console.log(
+		formatTextTable(['Task ID', 'Title', 'Status', 'Progress', 'Gate Ledger', 'Personas'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
+}
+
+export async function crewDiagram(
+	taskId: string,
+	options: CrewCommonOptions & {
+		view?: string;
+		atStep?: string;
+		format?: string;
+		output?: string;
+	}
+): Promise<void> {
+	const viewRaw = (options.view ?? 'activity').trim().toLowerCase();
+	if (viewRaw !== 'sequence' && viewRaw !== 'activity') {
+		fail(
+			`Invalid --view "${options.view}". Use sequence or activity.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const formatRaw = (options.format ?? 'mermaid').trim().toLowerCase();
+	if (formatRaw !== 'json' && formatRaw !== 'mermaid' && formatRaw !== 'svg') {
+		fail(
+			`Invalid --format "${options.format}". Use json, mermaid, or svg.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const atStep = parsePositiveInt(options.atStep, '--at-step', options, 0);
+	const ws = resolveWorkspaceFilter(options);
+
+	const result = await callCrew<CrewDiagramExportResult>(
+		'diagramExport',
+		{
+			taskId: taskId.trim(),
+			view: viewRaw,
+			format: formatRaw,
+			...(atStep !== undefined ? { atStep } : {}),
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.output) {
+		const writtenPath = writeExportFile(options.output, result.content);
+		if (options.json) {
+			console.log(
+				JSON.stringify(
+					{
+						success: true,
+						outputPath: writtenPath,
+						taskId: result.taskId,
+						view: result.view,
+						format: result.format,
+						sanitized: result.sanitized,
+						bytes: Buffer.byteLength(result.content, 'utf8'),
+					},
+					null,
+					2
+				)
+			);
+			return;
+		}
+		console.log(`Exported ${result.view} diagram (${result.format}) to ${writtenPath}`);
+		return;
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify(result, null, 2));
+		return;
+	}
+	console.log(result.content);
+}
+
+export async function crewHireOrBench(
+	action: 'hire' | 'bench',
+	persona: string,
+	options: CrewCommonOptions
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const profile = await callCrew<CrewPersonaProfile>(
+		'rosterAction',
+		{
+			action,
+			personaId: persona.trim().toLowerCase(),
+			...(ws.workspaceHash ? { scopeKey: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(profile, null, 2));
+		return;
+	}
+	console.log(`${action === 'hire' ? 'Hired' : 'Benched'} ${profile.displayName} (${profile.id}).`);
+}
+
+export async function crewAlterEgo(
+	persona: string,
+	variant: string,
+	options: CrewCommonOptions
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const profile = await callCrew<CrewPersonaProfile>(
+		'rosterAction',
+		{
+			action: 'setAlterEgo',
+			personaId: persona.trim().toLowerCase(),
+			alterEgoId: variant.trim(),
+			...(ws.workspaceHash ? { scopeKey: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(profile, null, 2));
+		return;
+	}
+	console.log(
+		`Set alter-ego for ${profile.displayName} to ${profile.activeAlterEgoId ?? variant}.`
+	);
+}
+
+export async function crewNickname(
+	persona: string,
+	name: string,
+	options: CrewCommonOptions
+): Promise<void> {
+	const nickname = name.trim().toLowerCase() === 'clear' ? null : name.trim();
+	const ws = resolveWorkspaceFilter(options);
+	const profile = await callCrew<CrewPersonaProfile>(
+		'rosterAction',
+		{
+			action: 'setNickname',
+			personaId: persona.trim().toLowerCase(),
+			nickname,
+			...(ws.workspaceHash ? { scopeKey: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(profile, null, 2));
+		return;
+	}
+	console.log(
+		nickname
+			? `Set nickname for ${profile.displayName} to "${profile.nickname}".`
+			: `Cleared nickname for ${profile.displayName}.`
+	);
+}
+
+export async function crewKudos(
+	persona: string,
+	note: string,
+	options: CrewCommonOptions & { stamp?: string }
+): Promise<void> {
+	let stamp: 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted' | undefined;
+	if (options.stamp !== undefined) {
+		const parsed = normalizeCrewStamp(options.stamp);
+		if (!parsed) {
+			fail(
+				`Invalid --stamp "${options.stamp}". Use mvp, needs-coffee, on-watch, or promoted.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		stamp = parsed;
+	}
+	const ws = resolveWorkspaceFilter(options);
+	const profile = await callCrew<CrewPersonaProfile>(
+		'rosterAction',
+		{
+			action: 'kudos',
+			personaId: persona.trim().toLowerCase(),
+			note,
+			...(stamp ? { stamp } : {}),
+			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(
+			JSON.stringify({ success: true, profile, stamp: stamp ?? null, nonVvBadge: true }, null, 2)
+		);
+		return;
+	}
+	console.log(`Recorded non-VV kudos for ${profile.displayName}${stamp ? ` [${stamp}]` : ''}.`);
+}
+
+export async function crewBanter(
+	persona: string,
+	options: CrewCommonOptions & { kind?: string; target?: string; ai?: boolean }
+): Promise<void> {
+	const kind = (options.kind ?? 'poke').trim().toLowerCase() as CrewBanterKind;
+	if (!BANTER_KINDS.has(kind)) {
+		fail(
+			`Invalid --kind "${options.kind}". Use poke, roast, hype, pip, or watercooler.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const ws = resolveWorkspaceFilter(options);
+	const event = await callCrew<CrewBanterEvent>(
+		'banter',
+		{
+			kind,
+			personaId: persona.trim().toLowerCase(),
+			...(options.target ? { targetPersonaId: options.target.trim().toLowerCase() } : {}),
+			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
+			ai: options.ai === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(event, null, 2));
+		return;
+	}
+	console.log(`[${event.kind.toUpperCase()} | Non-VV] ${event.personaId}: ${event.reply}`);
+}
+
+export async function crewWatercooler(
+	options: CrewCommonOptions & { persona?: string; limit?: string }
+): Promise<void> {
+	const limit = parsePositiveInt(options.limit, '--limit', options, 1);
+	const ws = resolveWorkspaceFilter(options);
+	const events = await callCrew<CrewBanterEvent[]>(
+		'banterHistory',
+		{
+			...(options.persona ? { personaId: options.persona.trim().toLowerCase() } : {}),
+			...(limit !== undefined ? { limit } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(events, null, 2));
+		return;
+	}
+	if (events.length === 0) {
+		console.log('No watercooler banter recorded yet.');
+		return;
+	}
+	for (const ev of events) {
+		console.log(`[${ev.kind}] ${ev.personaId}: ${ev.reply}`);
+	}
+}
+
+export async function crewBanterLevel(
+	levelRaw: string | undefined,
+	options: CrewCommonOptions & { persona?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	if (!levelRaw) {
+		const settings = await callCrew<CrewSettings>(
+			'settingsGet',
+			{},
+			{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+		);
+		if (options.json) {
+			console.log(JSON.stringify({ banterLevel: settings.defaultBanterLevel }, null, 2));
+			return;
+		}
+		console.log(`Banter level: ${settings.defaultBanterLevel}`);
+		return;
+	}
+
+	const level = levelRaw.trim().toLowerCase() as CrewBanterLevel;
+	if (!BANTER_LEVELS.has(level)) {
+		fail(
+			`Invalid banter level "${levelRaw}". Use off, playful, or unhinged-lite.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	if (options.persona) {
+		const profile = await callCrew<CrewPersonaProfile>(
+			'rosterAction',
+			{
+				action: 'setBanterLevel',
+				personaId: options.persona.trim().toLowerCase(),
+				banterLevel: level,
+				...(ws.workspaceHash ? { scopeKey: ws.workspaceHash } : {}),
+			},
+			{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+		);
+		if (options.json) {
+			console.log(JSON.stringify(profile, null, 2));
+			return;
+		}
+		console.log(`Set banter level for ${profile.displayName} to ${profile.banterLevel}.`);
+		return;
+	}
+
+	const settings = await callCrew<CrewSettings>(
+		'settingsSet',
+		{ defaultBanterLevel: level },
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(settings, null, 2));
+		return;
+	}
+	console.log(`Set default Crew banter level to ${settings.defaultBanterLevel}.`);
+}
+
+function parseSettingPatch(
+	key: string,
+	rawValue: string,
+	options: { json?: boolean }
+): CrewSettingsPatch {
+	const parseBool = (v: string): boolean => {
+		const norm = v.trim().toLowerCase();
+		if (norm === 'true' || norm === '1' || norm === 'on') return true;
+		if (norm === 'false' || norm === '0' || norm === 'off') return false;
+		fail(`Setting "${key}" expects true or false, got "${v}".`, options, ExitCode.InvalidUsage);
+	};
+
+	switch (key) {
+		case 'configDirOverride':
+			return {
+				configDirOverride:
+					rawValue === 'null' || rawValue === 'clear' || !rawValue.trim()
+						? null
+						: resolveCliPath(rawValue),
+			};
+		case 'reposDirOverride':
+			return {
+				reposDirOverride:
+					rawValue === 'null' || rawValue === 'clear' || !rawValue.trim()
+						? null
+						: resolveCliPath(rawValue),
+			};
+		case 'defaultBanterLevel': {
+			const lvl = rawValue.trim().toLowerCase() as CrewBanterLevel;
+			if (!BANTER_LEVELS.has(lvl)) {
+				fail(`Invalid defaultBanterLevel "${rawValue}".`, options, ExitCode.InvalidUsage);
+			}
+			return { defaultBanterLevel: lvl };
+		}
+		case 'banterMode':
+			if (rawValue !== 'deterministic' && rawValue !== 'ai_spiced') {
+				fail(
+					`Invalid banterMode "${rawValue}". Use deterministic or ai_spiced.`,
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			return { banterMode: rawValue };
+		case 'spotlightAiPolishEnabled':
+			return { spotlightAiPolishEnabled: parseBool(rawValue) };
+		case 'spotlightProvider':
+			return { spotlightProvider: rawValue.trim() };
+		case 'workspaceScope':
+			if (rawValue !== 'current' && rawValue !== 'all') {
+				fail(
+					`Invalid workspaceScope "${rawValue}". Use current or all.`,
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			return { workspaceScope: rawValue };
+		case 'defaultWindowMode':
+			if (rawValue !== 'rolling' && rawValue !== 'calendar') {
+				fail(
+					`Invalid defaultWindowMode "${rawValue}". Use rolling or calendar.`,
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			return { defaultWindowMode: rawValue };
+		case 'showLiveStatusBarChip':
+			return { showLiveStatusBarChip: parseBool(rawValue) };
+		case 'notifyOnGateRejection':
+			return { notifyOnGateRejection: parseBool(rawValue) };
+		case 'autonomyLevel':
+			return fail('Setting "autonomyLevel" is read-only in MVP.', options, ExitCode.InvalidUsage);
+		default:
+			return fail(`Unknown Crew setting "${key}".`, options, ExitCode.InvalidUsage);
+	}
+}
+
+export async function crewSettingsGet(options: CrewCommonOptions): Promise<void> {
+	const settings = await callCrew<CrewSettings>('settingsGet', {}, { json: options.json });
+	if (options.json) {
+		console.log(JSON.stringify(settings, null, 2));
+		return;
+	}
+	for (const [k, v] of Object.entries(settings)) {
+		console.log(`${k}: ${v === null ? 'null' : String(v)}`);
+	}
+}
+
+export async function crewSettingsSet(
+	key: string,
+	value: string,
+	options: CrewCommonOptions
+): Promise<void> {
+	const patch = parseSettingPatch(key, value, options);
+	const updated = await callCrew<CrewSettings>('settingsSet', patch as Record<string, unknown>, {
+		json: options.json,
+	});
+	if (options.json) {
+		console.log(JSON.stringify(updated, null, 2));
+		return;
+	}
+	console.log(`Updated Crew setting ${key}.`);
+}
+
+export async function crewSetupStatus(options: { json?: boolean }): Promise<void> {
+	const readiness = await callCrew<CrewSetupReadiness>('setupStatus', {}, { json: options.json });
+	if (options.json) {
+		console.log(JSON.stringify(readiness, null, 2));
+		return;
+	}
+	console.log(`Crew Setup Readiness: ${readiness.ready ? 'READY' : 'INCOMPLETE'}`);
+	console.log(`  git:                ${readiness.hasGit ? 'ok' : 'missing'}`);
+	console.log(`  node >= 18:         ${readiness.hasNode18Plus ? 'ok' : 'missing/unsupported'}`);
+	console.log(`  crew-flashmob CLI:  ${readiness.cliInstalled ? 'ok' : 'missing'}`);
+	console.log(
+		`  Personas installed: ${readiness.installedPersonaIds.length} / ${readiness.expectedPersonaCount}`
+	);
+	if (readiness.missingComponents.length > 0) {
+		console.log('  Missing components:');
+		for (const item of readiness.missingComponents) {
+			console.log(`    - [${item.kind}] ${item.label}: ${item.detail}`);
+		}
+	}
+}
+
+export async function crewSetupInstall(options: {
+	preset?: string;
+	persona?: string;
+	harness?: string;
+	allHarnesses?: boolean;
+	antigravityMode?: string;
+	reposDir?: string;
+	dryRun?: boolean;
+	json?: boolean;
+}): Promise<void> {
+	const presetRaw = (options.preset ?? 'all').trim().toLowerCase() as CrewSetupPreset;
+	if (!SETUP_PRESETS.has(presetRaw)) {
+		fail(
+			`Invalid --preset "${options.preset}". Use all|founding-5|executive|build|ops|growth.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const agMode = (options.antigravityMode ?? 'skills').trim().toLowerCase();
+	if (agMode !== 'skills' && agMode !== 'agents') {
+		fail(
+			`Invalid --antigravity-mode "${options.antigravityMode}". Use skills or agents.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const installOpts: CrewSetupInstallOptions = {
+		preset: presetRaw,
+		personas: parseCsv(options.persona),
+		harnesses: parseCsv(options.harness),
+		allHarnesses: options.allHarnesses === true,
+		antigravityMode: agMode,
+		reposDir: options.reposDir ? resolveCliPath(options.reposDir) : undefined,
+		dryRun: options.dryRun === true,
+	};
+
+	if (options.dryRun) {
+		const plan = await callCrew<CrewSetupInstallPlan>(
+			'setupPreview',
+			installOpts as unknown as Record<string, unknown>,
+			{ json: options.json }
+		);
+		if (options.json) {
+			console.log(JSON.stringify(plan, null, 2));
+			return;
+		}
+		console.log(
+			`Crew Setup Dry-Run Plan (preset=${plan.options.preset}, antigravity=${plan.options.antigravityMode})`
+		);
+		console.log(`  Target repo: ${plan.repoTargetLabel}`);
+		console.log(`  Personas:    ${plan.personasToInstall.join(', ') || '(none)'}`);
+		console.log(`  Harnesses:   ${plan.harnessesToConfigure.join(', ') || '(none)'}`);
+		return;
+	}
+
+	const receipt = await callCrew<CrewSetupValidationReceipt>(
+		'setupInstall',
+		installOpts as unknown as Record<string, unknown>,
+		{ json: options.json }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+	console.log(`Crew Setup Install: ${receipt.passed ? 'VERIFIED READY' : 'NEEDS ATTENTION'}`);
+	for (const check of receipt.checks) {
+		console.log(`  [${check.passed ? 'PASS' : 'FAIL'}] ${check.label}: ${check.detail}`);
+	}
+	if (receipt.chaosDrill) {
+		console.log(`  Chaos drill: ${receipt.chaosDrill.passed ? 'BULLETPROOF' : 'FAULT'}`);
+	}
+}
+
+export async function crewSetupUpdate(options: {
+	harness?: string;
+	allHarnesses?: boolean;
+	antigravityMode?: string;
+	reposDir?: string;
+	dryRun?: boolean;
+	json?: boolean;
+}): Promise<void> {
+	let agMode: 'skills' | 'agents' | undefined;
+	if (options.antigravityMode !== undefined) {
+		const normalized = options.antigravityMode.trim().toLowerCase();
+		if (normalized !== 'skills' && normalized !== 'agents') {
+			fail(
+				`Invalid --antigravity-mode "${options.antigravityMode}". Use skills or agents.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		agMode = normalized;
+	}
+
+	const updateOpts: CrewSetupUpdateOptions = {
+		harnesses: parseCsv(options.harness),
+		allHarnesses: options.allHarnesses === true,
+		...(agMode ? { antigravityMode: agMode } : {}),
+		reposDir: options.reposDir ? resolveCliPath(options.reposDir) : undefined,
+		dryRun: options.dryRun === true,
+	};
+
+	const receipt = await callCrew<CrewSetupValidationReceipt>(
+		'setupUpdate',
+		updateOpts as unknown as Record<string, unknown>,
+		{ json: options.json }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+	console.log(`Crew Setup Update: ${receipt.passed ? 'VERIFIED READY' : 'NEEDS ATTENTION'}`);
+}
+
+export async function crewSetupValidate(options: { json?: boolean }): Promise<void> {
+	const receipt = await callCrew<CrewSetupValidationReceipt>(
+		'setupValidate',
+		{},
+		{ json: options.json }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+	console.log(`Crew Setup Validation: ${receipt.passed ? 'VERIFIED READY' : 'FAILED'}`);
+	for (const check of receipt.checks) {
+		console.log(`  [${check.passed ? 'PASS' : 'FAIL'}] ${check.label}: ${check.detail}`);
+	}
+	if (receipt.chaosDrill) {
+		console.log(`  Chaos drill: ${receipt.chaosDrill.passed ? 'BULLETPROOF' : 'FAULT'}`);
+	}
+}
+
+export async function crewChaosDrill(options: { json?: boolean }): Promise<void> {
+	const report = await callCrew<CrewChaosDrillReport>('chaosDrill', {}, { json: options.json });
+	if (options.json) {
+		console.log(JSON.stringify(report, null, 2));
+		return;
+	}
+	console.log(`Chaos Drill: ${report.passed ? 'BULLETPROOF' : 'FAULT'} (${report.durationMs}ms)`);
+	for (const check of report.checks) {
+		console.log(`  [${check.passed ? 'PASS' : 'FAIL'}] ${check.id}: ${check.detail}`);
+	}
+}
+
+export async function crewRefresh(options: CrewCommonOptions): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const status = await callCrew<CrewStatusSummary>(
+		'refresh',
+		{},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(status, null, 2));
+		return;
+	}
+	console.log(
+		`Refreshed Crew telemetry (tasks: ${status.activeTaskCount}, hired: ${status.hiredPersonaCount}, audited VV: ${status.reconciliation.totalAuditedVv.toFixed(2)}).`
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Commander Registration (`encoreCommand` gated on `encoreFeatures.crew`)
+// ---------------------------------------------------------------------------
+
+function addScopeOptions(cmd: Command): Command {
+	return cmd
+		.option('--workspace <id>', 'Scope to a specific workspace ID, agent name, or local path')
+		.option('--all-workspaces', 'Include telemetry across all workspaces')
+		.option('--sanitized', 'Redact workspace names/codenames with DLP verification stamp')
+		.option('--json', 'Output as JSON (for scripting)');
+}
+
+/**
+ * Register the entire `maestro-cli crew` command tree behind `encoreCommand()`.
+ * Hidden from `--help`, `reference`, and `completions` while `encoreFeatures.crew` is off.
+ */
+export function registerCrewCommands(
+	program: Command,
+	encoreFlags: EncoreFeatureDefaults
+): Command {
+	const crewCmd = encoreCommand(program, 'crew', 'crew', encoreFlags).description(
+		'Maestro Crew: live FlashMob UML diagrams, audited persona dossiers, spotlights, banter, and One-Click Setup'
+	);
+
+	addScopeOptions(
+		crewCmd.command('status').description('Show Crew plugin status, setup readiness, and VV totals')
+	).action((options) => crewStatus(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('roster')
+			.description('List Crew personas with hired/benched and live engagement status')
+			.option('--installed-only', 'Show only locally installed personas')
+			.option('--squad <squad>', 'Filter by squad name')
+	).action((options) => crewRoster(options));
+
+	const dossierCmd = addScopeOptions(
+		crewCmd
+			.command('dossier [persona]')
+			.description('Inspect an audited persona dossier with 5-horizon contribution spotlights')
+			.option('--horizon <horizon>', 'Focus horizon: day|week|month|quarter|year|1d|1w|1m|1q|1y')
+			.option('--mode <mode>', 'Window mode: rolling | calendar')
+	).action((persona, options) => crewDossier(persona, options));
+
+	addScopeOptions(
+		dossierCmd
+			.command('export <persona>')
+			.description('Export a persona dossier to Markdown or JSON without UI dialogs')
+			.requiredOption('-o, --output <path>', 'Output file path (resolved against shell cwd)')
+			.option('--format <format>', 'Output format: md | json')
+			.option('--horizon <horizon>', 'Focus horizon: day|week|month|quarter|year|1d|1w|1m|1q|1y')
+			.option('--mode <mode>', 'Window mode: rolling | calendar')
+			.option('--include-banter', 'Append non-audited banter/kudos section (INV-CREW-FUN-01)')
+	).action((persona, options) => crewDossierExport(persona, { ...dossierCmd.opts(), ...options }));
+
+	addScopeOptions(
+		crewCmd
+			.command('highlight <persona>')
+			.description('Show or refresh 5-horizon CIS contribution spotlights for a persona')
+			.option('--horizon <horizon>', 'Horizon: day|week|month|quarter|year|1d|1w|1m|1q|1y')
+			.option('--mode <mode>', 'Window mode: rolling | calendar')
+			.option('--refresh', 'Force recomputation of the selected horizon')
+			.option('--ai', 'Request opt-in fail-closed zero-tool AI polish when refreshing')
+	).action((persona, options) => crewHighlight(persona, options));
+
+	addScopeOptions(
+		crewCmd
+			.command('pin-highlight <persona> <horizon> <candidate-id>')
+			.description('Pin a spotlight candidate ID (or "clear" to unpin; never alters VV)')
+	).action((persona, horizon, candidateId, options) =>
+		crewPinHighlight(persona, horizon, candidateId, options)
+	);
+
+	addScopeOptions(
+		crewCmd
+			.command('tasks')
+			.description('List discovered Crew / FlashMob task sessions')
+			.option('--active-only', 'Show only non-completed tasks')
+			.option('--limit <n>', 'Maximum tasks to return (1..200)')
+	).action((options) => crewTasks(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('diagram <task-id>')
+			.description('Project or export a task UML diagram (sequence or activity view)')
+			.option('--view <view>', 'Diagram view: sequence | activity (default: activity)')
+			.option('--at-step <n>', 'Replay diagram state at step index <n>')
+			.option('--format <format>', 'Output format: json | mermaid | svg (default: mermaid)')
+			.option('-o, --output <path>', 'Write diagram output to a file path (no dialogs)')
+	).action((taskId, options) => crewDiagram(taskId, options));
+
+	addScopeOptions(
+		crewCmd.command('hire <persona>').description('Hire a Crew persona onto the active roster')
+	).action((persona, options) => crewHireOrBench('hire', persona, options));
+
+	addScopeOptions(
+		crewCmd.command('bench <persona>').description('Bench a Crew persona on the active roster')
+	).action((persona, options) => crewHireOrBench('bench', persona, options));
+
+	addScopeOptions(
+		crewCmd
+			.command('alter-ego <persona> <variant>')
+			.description('Switch a persona to one of its registered alter-egos')
+	).action((persona, variant, options) => crewAlterEgo(persona, variant, options));
+
+	addScopeOptions(
+		crewCmd
+			.command('nickname <persona> <name>')
+			.description('Set a persona nickname (or "clear" to remove it)')
+	).action((persona, name, options) => crewNickname(persona, name, options));
+
+	addScopeOptions(
+		crewCmd
+			.command('kudos <persona> <note>')
+			.description('Record non-VV manager kudos and optional stamp for a persona')
+			.option('--stamp <stamp>', 'Optional manager stamp: mvp|needs-coffee|on-watch|promoted')
+	).action((persona, note, options) => crewKudos(persona, note, options));
+
+	addScopeOptions(
+		crewCmd
+			.command('banter <persona>')
+			.description('Trigger an in-character playful banter interaction (INV-CREW-FUN-01)')
+			.option('--kind <kind>', 'Banter kind: poke | roast | hype | pip | watercooler', 'poke')
+			.option('--target <persona>', 'Optional second persona for cross-banter')
+			.option('--ai', 'Request opt-in fail-closed AI-spiced banter when enabled')
+	).action((persona, options) => crewBanter(persona, options));
+
+	addScopeOptions(
+		crewCmd
+			.command('watercooler')
+			.description('Show recent Crew watercooler banter history')
+			.option('--persona <persona>', 'Filter history to one persona')
+			.option('--limit <n>', 'Maximum banter entries to display')
+	).action((options) => crewWatercooler(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('banter-level [level]')
+			.description('Get or set banter level: off | playful | unhinged-lite')
+			.option('--persona <persona>', 'Target a single persona instead of the global default')
+	).action((level, options) => crewBanterLevel(level, options));
+
+	const settingsCmd = crewCmd
+		.command('settings')
+		.description('Read or update Maestro Crew plugin settings');
+
+	settingsCmd
+		.command('get')
+		.description('Read current Crew plugin settings')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewSettingsGet(options));
+
+	settingsCmd
+		.command('set <key> <value>')
+		.description('Update one mutable Crew plugin setting')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((key, value, options) => crewSettingsSet(key, value, options));
+
+	const setupCmd = crewCmd
+		.command('setup')
+		.description('Check readiness, install, update, and validate local Crew & harnesses');
+
+	setupCmd
+		.command('status')
+		.description('Run a fast read-only readiness probe listing any missing Crew components')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewSetupStatus(options));
+
+	setupCmd
+		.command('install')
+		.description('Install CrewFlashMob, personas, and harness sync (use --dry-run to preview)')
+		.option('--preset <preset>', 'Persona preset: all|founding-5|executive|build|ops|growth', 'all')
+		.option('--persona <csv>', 'Comma-separated persona IDs to install')
+		.option('--harness <csv>', 'Comma-separated harness IDs to sync')
+		.option('--all-harnesses', 'Sync all supported local harnesses')
+		.option('--antigravity-mode <mode>', 'Antigravity mode: skills (1x) | agents (4x)', 'skills')
+		.option('--repos-dir <path>', 'Target directory for CrewFlashMob checkout')
+		.option('--dry-run', 'Preview target repos, personas, and paths without mutating disk')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewSetupInstall(options));
+
+	setupCmd
+		.command('update')
+		.description('Fast-forward update local CrewFlashMob checkout and re-sync harnesses')
+		.option('--harness <csv>', 'Comma-separated harness IDs to re-sync')
+		.option('--all-harnesses', 'Re-sync all supported local harnesses')
+		.option('--antigravity-mode <mode>', 'Antigravity mode: skills (1x) | agents (4x)')
+		.option('--repos-dir <path>', 'Target directory for CrewFlashMob checkout')
+		.option('--dry-run', 'Preview update without mutating disk')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewSetupUpdate(options));
+
+	setupCmd
+		.command('validate')
+		.description('Run doctor, status, plan smoke check, and Maestro chaos-drill')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewSetupValidate(options));
+
+	crewCmd
+		.command('chaos-drill')
+		.description('Run the ephemeral adversarial security self-test against the Crew pipeline')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewChaosDrill(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('refresh')
+			.description('Force a fresh Crew snapshot across ledger, workspaces, and Maestro stats')
+	).action((options) => crewRefresh(options));
+
+	return crewCmd;
+}

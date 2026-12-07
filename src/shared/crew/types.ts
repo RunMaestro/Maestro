@@ -523,7 +523,14 @@ export type CrewRosterAction =
 	| { action: 'setAlterEgo'; personaId: string; alterEgoId: string; scopeKey?: string }
 	| { action: 'setBanterLevel'; personaId: string; banterLevel: CrewBanterLevel; scopeKey?: string }
 	| { action: 'setNickname'; personaId: string; nickname: string | null; scopeKey?: string }
-	| { action: 'kudos'; personaId: string; note: string; taskId?: string; workspaceHash?: string }
+	| {
+			action: 'kudos';
+			personaId: string;
+			note: string;
+			stamp?: 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted' | null;
+			taskId?: string;
+			workspaceHash?: string;
+	  }
 	| {
 			action: 'pinHighlight';
 			personaId: string;

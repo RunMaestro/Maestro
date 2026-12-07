@@ -1519,6 +1519,10 @@ export function handleOpenModal(
 	const surfaceName = typeof message.surface === 'string' ? message.surface : '';
 	const tabName =
 		typeof message.tab === 'string' && message.tab.length > 0 ? message.tab : undefined;
+	const personaId =
+		typeof message.persona === 'string' && message.persona.trim().length > 0
+			? message.persona.trim().toLowerCase()
+			: undefined;
 
 	const sendResult = (success: boolean, error?: string) => {
 		ctx.send(client, {
@@ -1577,7 +1581,11 @@ export function handleOpenModal(
 	}
 
 	ctx.callbacks
-		.openModal({ surface: surface.id, tab: tabId })
+		.openModal({
+			surface: surface.id,
+			tab: tabId,
+			...(surface.id === 'crew' && personaId ? { persona: personaId } : {}),
+		})
 		.then((success) => sendResult(success, success ? undefined : 'Maestro window is not available'))
 		.catch((error) => sendResult(false, `Failed to open ${surface.label}: ${error.message}`));
 }

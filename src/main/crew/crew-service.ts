@@ -1144,6 +1144,7 @@ export class CrewService {
 				return this.setNickname(action.personaId, action.nickname, action.scopeKey);
 			case 'kudos':
 				return this.addKudos(action.personaId, action.note, {
+					stamp: action.stamp,
 					taskId: action.taskId,
 					workspaceHash: action.workspaceHash,
 				});

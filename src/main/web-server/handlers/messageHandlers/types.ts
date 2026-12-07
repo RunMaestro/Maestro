@@ -211,7 +211,7 @@ export interface MessageHandlerCallbacks {
 	designPickCommand?: DesignPickCommandCallback;
 	/** Open a modal/dashboard by `UiSurface.id`, optionally on a validated tab id. */
 	notificationInbox?: (request: NotificationInboxRequest) => Promise<NotificationInboxResult>;
-	openModal: (params: { surface: string; tab?: string }) => Promise<boolean>;
+	openModal: (params: { surface: string; tab?: string; persona?: string }) => Promise<boolean>;
 	/** Render the Document Graph over an explicit file set or directory. */
 	openDocumentGraph: (params: {
 		sessionId: string;
