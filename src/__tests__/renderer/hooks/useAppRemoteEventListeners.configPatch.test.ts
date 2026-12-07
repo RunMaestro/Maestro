@@ -351,7 +351,13 @@ describe('remoteUpdateSessionConfig - taking the memory naming line back out', (
 		});
 	}
 
-	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
+	// What is stored after the flush; by default the store's own (stripped) records.
+	const getAll = vi.fn();
+	beforeEach(() => {
+		vi.mocked(window.maestro.sessions.setMany).mockClear();
+		getAll.mockReset().mockImplementation(async () => useSessionStore.getState().sessions);
+		(window.maestro.sessions as unknown as Record<string, unknown>).getAll = getAll;
+	});
 	afterEach(() => registerSessionPersistenceFlush(null));
 
 	it('strips only the naming line and answers with the tracked flush, never a raw write', async () => {
@@ -379,6 +385,28 @@ describe('remoteUpdateSessionConfig - taking the memory naming line back out', (
 			RESPONSE_CHANNEL,
 			expect.objectContaining({ success: false })
 		);
+	});
+
+	it('reports a naming line another save kept, read back from what is stored', async () => {
+		registerSessionPersistenceFlush(vi.fn().mockResolvedValue(true));
+		// A conflicting save from another window won the merge and still carries the line.
+		getAll.mockResolvedValue([{ id: 'session-1', newSessionMessage: naming }]);
+		await strip(makeSession({ newSessionMessage: naming }));
+		expect(getAll).toHaveBeenCalled();
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: 'another save kept the naming line; remove it in Edit Agent',
+		});
+	});
+
+	it('reports an agent missing from the stored sessions', async () => {
+		registerSessionPersistenceFlush(vi.fn().mockResolvedValue(true));
+		getAll.mockResolvedValue([]);
+		await strip(makeSession({ newSessionMessage: naming }));
+		expect(respond()).toHaveBeenCalledWith(RESPONSE_CHANNEL, {
+			success: false,
+			error: 'the agent is not in the stored sessions',
+		});
 	});
 
 	it('never writes a draft edited while the flush waits outside the tracked baseline', async () => {

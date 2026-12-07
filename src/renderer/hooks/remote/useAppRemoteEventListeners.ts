@@ -16,7 +16,11 @@ import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
-import { memoryAgentSshRefusal, stripMemorySessionMessage } from '../../../shared/memoryKit';
+import {
+	memoryAgentSshRefusal,
+	memoryNameInSessionMessage,
+	stripMemorySessionMessage,
+} from '../../../shared/memoryKit';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
@@ -2068,14 +2072,30 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					newSessionMessage: stripMemorySessionMessage(s.newSessionMessage),
 				}));
 				const saved = await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+				if (!saved) {
+					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+						success: false,
+						error: 'the change is not saved yet; it stays pending for the next save',
+					});
+					return;
+				}
+				// The store keeps the newer stored value on a conflict, so a save another window
+				// made in the meantime can keep the line. Read back what is stored: it confirms the
+				// value at this moment (a later save can still change it, like any field).
+				const stored = (await window.maestro.sessions.getAll()).find(
+					(record: { id?: string }) => record?.id === sessionId
+				) as { newSessionMessage?: string } | undefined;
+				const kept = !stored || memoryNameInSessionMessage(stored.newSessionMessage) !== undefined;
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(
 					responseChannel,
-					saved
-						? { success: true }
-						: {
+					kept
+						? {
 								success: false,
-								error: 'the change is not saved yet; it stays pending for the next save',
+								error: stored
+									? 'another save kept the naming line; remove it in Edit Agent'
+									: 'the agent is not in the stored sessions',
 							}
+						: { success: true }
 				);
 			} catch (error) {
 				captureException(error, {
