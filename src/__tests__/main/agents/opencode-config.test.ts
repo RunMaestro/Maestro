@@ -364,5 +364,17 @@ describe('opencode-config', () => {
 
 			expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).permission.edit).toEqual({ '*': 'deny' });
 		});
+
+		it('reads OPENCODE_CONFIG from the global shell env, with ~ expanded', async () => {
+			serveConfigs({ 'custom/opencode.json': { permission: { edit: 'deny' } } });
+
+			const env = await withOpenCodeUserDenyRules(
+				{ OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT },
+				'/work/project',
+				{ OPENCODE_CONFIG: '~/custom/opencode.json' }
+			);
+
+			expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).permission.edit).toEqual({ '*': 'deny' });
+		});
 	});
 });

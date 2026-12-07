@@ -10,6 +10,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { isWindows } from '../../shared/platformDetection';
+import { expandTilde } from '../../shared/pathUtils';
 import { logger } from '../utils/logger';
 import {
 	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
@@ -46,7 +47,8 @@ export function getOpenCodeConfigPaths(
 	const paths: string[] = [];
 
 	if (effectiveEnv.OPENCODE_CONFIG) {
-		paths.push(effectiveEnv.OPENCODE_CONFIG);
+		// Spawned env values get `~/` expanded (buildExpandedEnv), so the path must too.
+		paths.push(expandTilde(effectiveEnv.OPENCODE_CONFIG));
 	}
 
 	const projectLocal = cwd ? path.join(cwd, 'opencode.json') : null;
@@ -271,13 +273,22 @@ export async function readOpenCodeDenyRules(
  * Any other value (the user set their own inline config) is returned as is.
  *
  * Local only: an SSH spawn's OpenCode reads the remote host's config files.
+ *
+ * `shellEnv` is the global Settings env the child also receives. It sits
+ * between the process env and `envVars`, the same precedence the spawn uses,
+ * so an `OPENCODE_CONFIG` set there picks the file the child really reads.
  */
 export async function withOpenCodeUserDenyRules<T extends Record<string, string | undefined>>(
 	envVars: T,
-	cwd?: string
+	cwd?: string,
+	shellEnv?: Record<string, string | undefined>
 ): Promise<T> {
 	if (envVars.OPENCODE_CONFIG_CONTENT !== OPENCODE_AUTO_APPROVE_CONFIG_CONTENT) return envVars;
-	const denyRules = await readOpenCodeDenyRules(cwd, { ...process.env, ...envVars });
+	const denyRules = await readOpenCodeDenyRules(cwd, {
+		...process.env,
+		...shellEnv,
+		...envVars,
+	});
 	if (denyRules.length === 0) return envVars;
 	logger.info(
 		`Keeping ${denyRules.length} OpenCode deny rule(s) from the user's config in force`,

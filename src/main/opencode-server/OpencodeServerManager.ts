@@ -76,6 +76,8 @@ class OpencodeServerManager {
 	/** Startup child processes not yet promoted to `servers`, so shutdown can kill
 	 *  a server still waiting on its readiness banner. */
 	private startupChildren = new Set<ChildProcess>();
+	/** Bumped by shutdown(), so a startup that was awaiting when it ran does not spawn. */
+	private shutdownGeneration = 0;
 
 	/**
 	 * Ensure a server for the given binary + environment is running and return its
@@ -107,6 +109,7 @@ class OpencodeServerManager {
 
 	private async startServer(opts: EnsureServerOptions, key: string): Promise<ServerInstance> {
 		const hostname = '127.0.0.1';
+		const generation = this.shutdownGeneration;
 		const env = buildChildProcessEnv(
 			opts.customEnvVars,
 			false,
@@ -126,6 +129,12 @@ class OpencodeServerManager {
 				OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 			})
 		).OPENCODE_CONFIG_CONTENT;
+
+		// The config read above is async: shutdown() may have run meanwhile and
+		// would not see a child that is not spawned yet. Stop before spawning.
+		if (generation !== this.shutdownGeneration) {
+			throw new Error('OpenCode server shut down while starting');
+		}
 
 		logger.info('[OpencodeServer] Starting shared server', 'OpencodeServer', {
 			binaryPath: opts.binaryPath,
@@ -265,6 +274,7 @@ class OpencodeServerManager {
 
 	/** Kill every running server and any still-starting child. Called on app shutdown. */
 	shutdown(): void {
+		this.shutdownGeneration++;
 		for (const [key, instance] of this.servers) {
 			try {
 				instance.process.kill();

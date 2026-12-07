@@ -109,7 +109,7 @@ export function composeOpencodeAutoApproveConfig(denyRules: readonly OpencodeDen
 	const permission: Record<string, string | Record<string, string>> = {
 		...OPENCODE_AUTO_APPROVE_PERMISSION,
 	};
-	for (const { tool, pattern } of denyRules) {
+	const addDeny = (tool: string, pattern: string): void => {
 		const current = permission[tool];
 		// Keep Maestro's own action for the tool as the first pattern, so the
 		// deny patterns added after it are the ones that match last.
@@ -119,6 +119,16 @@ export function composeOpencodeAutoApproveConfig(denyRules: readonly OpencodeDen
 		delete patterns[pattern];
 		patterns[pattern] = 'deny';
 		permission[tool] = patterns;
+	};
+	for (const { tool, pattern } of denyRules) addDeny(tool, pattern);
+	// Keys are matched in order, so a deny on every tool ('*') sits ahead of
+	// Maestro's per-tool allows (external_directory). Repeat it at the end of
+	// each other tool so it is the last match there too.
+	for (const { tool, pattern } of denyRules) {
+		if (tool !== '*') continue;
+		for (const other of Object.keys(permission)) {
+			if (other !== '*') addDeny(other, pattern);
+		}
 	}
 
 	return JSON.stringify({ permission, tools: OPENCODE_DISABLED_TOOLS });

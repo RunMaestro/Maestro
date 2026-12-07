@@ -292,7 +292,11 @@ export async function handleProcessSpawn(
 		effectiveCustomEnvVars &&
 		!config.sessionSshRemoteConfig?.enabled
 	) {
-		effectiveCustomEnvVars = await withOpenCodeUserDenyRules(effectiveCustomEnvVars, config.cwd);
+		effectiveCustomEnvVars = await withOpenCodeUserDenyRules(
+			effectiveCustomEnvVars,
+			config.cwd,
+			globalShellEnvVars
+		);
 	}
 	if (configResolution.customEnvSource !== 'none' && effectiveCustomEnvVars) {
 		logger.debug(

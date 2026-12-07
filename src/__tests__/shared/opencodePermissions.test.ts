@@ -108,5 +108,22 @@ describe('opencodePermissions (#2265)', () => {
 				['/a/**', 'deny'],
 			]);
 		});
+
+		it('repeats a deny on every tool after the per-tool allows (wildcard folder deny)', () => {
+			const config = JSON.parse(
+				composeOpencodeAutoApproveConfig([{ tool: '*', pattern: '/sensitive/**' }])
+			);
+
+			// external_directory's blanket allow is a later key, so the wildcard deny
+			// is repeated at the end of it to stay the last match for /sensitive/**.
+			expect(Object.entries(config.permission.external_directory)).toEqual([
+				['*', 'allow'],
+				['/sensitive/**', 'deny'],
+			]);
+			expect(Object.entries(config.permission['*'])).toEqual([
+				['*', 'allow'],
+				['/sensitive/**', 'deny'],
+			]);
+		});
 	});
 });
