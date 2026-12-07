@@ -124,6 +124,28 @@ describe('submitLeaderboardTimeDelta', () => {
 		expect(outbox()).toHaveLength(0);
 	});
 
+	it('submits every profile handle in the registration', async () => {
+		// The server treats a submission that carries any handle as the whole
+		// profile, so a handle missing here is cleared on runmaestro.ai.
+		const handles = {
+			githubUsername: 'octocat',
+			twitterHandle: 'tweeter',
+			linkedinHandle: 'linked',
+			discordUsername: 'discorder',
+			blueskyHandle: 'user.bsky.social',
+		};
+		mockState.leaderboardRegistration = {
+			...(mockState.leaderboardRegistration as object),
+			...handles,
+		};
+
+		await submitLeaderboardTimeDelta({ deltaMs: 60_000, deltaRuns: 1, source: 'cue' });
+
+		expect(submit).toHaveBeenCalledWith(
+			expect.objectContaining({ email: 'user@example.com', displayName: 'User', ...handles })
+		);
+	});
+
 	it('leaves the outbox empty on success', async () => {
 		await submitLeaderboardTimeDelta({ deltaMs: 60_000, deltaRuns: 1 });
 
