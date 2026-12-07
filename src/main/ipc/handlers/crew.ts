@@ -24,7 +24,12 @@ import {
 	type CrewDiagramExportRequest,
 	type CrewDossierExportRequest,
 	type CrewDossierRequest,
+	type CrewDraftSquadRequest,
 	type CrewHighlightsRequest,
+	type CrewMeterRequest,
+	type CrewPostureGetRequest,
+	type CrewPostureSetRequest,
+	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
 	type CrewRosterFilter,
 	type CrewSetVisibilityRequest,
@@ -34,8 +39,13 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewWatchdogAckRequest,
 } from '../../../shared/crew/ipc';
-import type { CrewRosterAction, CrewSetupInstallOptions } from '../../../shared/crew/types';
+import type {
+	CrewPushbackResolveRequest,
+	CrewRosterAction,
+	CrewSetupInstallOptions,
+} from '../../../shared/crew/types';
 import { getCrewService, type CrewService } from '../../crew/crew-service';
 
 const LOG_CONTEXT = '[Crew]';
@@ -187,6 +197,31 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.setupCancel, 'setupCancel', () =>
 		requireService().cancelSetupInstall()
+	);
+
+	// Phase 6 Operational Control Loop & Watchdog (CP-07-03)
+	registerGated(CREW_IPC_CHANNELS.draftSquad, 'draftSquad', (req?: CrewDraftSquadRequest) =>
+		requireService().draftSquad(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.pushbackList, 'pushbackList', (req?: CrewPushbackListRequest) =>
+		requireService().listPushbacks(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.pushbackResolve,
+		'pushbackResolve',
+		(req: CrewPushbackResolveRequest) => requireService().resolvePushback(req, 'human-desktop')
+	);
+	registerGated(CREW_IPC_CHANNELS.postureGet, 'postureGet', (req?: CrewPostureGetRequest) =>
+		requireService().getPosture(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.postureSet, 'postureSet', (req: CrewPostureSetRequest) =>
+		requireService().setPosture(req ?? {}, 'human-desktop')
+	);
+	registerGated(CREW_IPC_CHANNELS.meterGet, 'meterGet', (req?: CrewMeterRequest) =>
+		requireService().getMeter(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.watchdogAck, 'watchdogAck', (req: CrewWatchdogAckRequest) =>
+		requireService().acknowledgeWatchdogAlert(req)
 	);
 
 	// Forward throttled state deltas and setup progress events to renderer windows

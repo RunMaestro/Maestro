@@ -14,10 +14,12 @@
 
 import { logger } from '../../../utils/logger';
 import { getSettingsStore } from '../../../stores';
+import { hostCallerRuns } from '../../../agent-run/caller-identity';
 import { isEncoreFeatureEnabled } from '../../../../shared/encoreFeatureDefaults';
 import { serializedJsonByteLength } from '../../../../shared/jsonUtils';
 import { MAX_IPC_PAYLOAD_BYTES } from '../../../../shared/crew/constants';
 import {
+	CREW_AGENT_BLOCKED_WS_ACTIONS,
 	CREW_WS_RESULT_TYPE,
 	isCrewWsCommandAction,
 	type CrewBanterHistoryFilter,
@@ -25,7 +27,12 @@ import {
 	type CrewDiagramExportRequest,
 	type CrewDossierExportRequest,
 	type CrewDossierRequest,
+	type CrewDraftSquadRequest,
 	type CrewHighlightsRequest,
+	type CrewMeterRequest,
+	type CrewPostureGetRequest,
+	type CrewPostureSetRequest,
+	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
 	type CrewRosterFilter,
 	type CrewSettingsPatch,
@@ -33,9 +40,14 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewWatchdogAckRequest,
 	type CrewWsCommandAction,
 } from '../../../../shared/crew/ipc';
-import type { CrewRosterAction, CrewSetupInstallOptions } from '../../../../shared/crew/types';
+import type {
+	CrewPushbackResolveRequest,
+	CrewRosterAction,
+	CrewSetupInstallOptions,
+} from '../../../../shared/crew/types';
 import { getCrewService, type CrewService } from '../../../crew/crew-service';
 import { LOG_CONTEXT } from './shared';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
@@ -46,6 +58,9 @@ const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommand
 	'setupUpdate',
 	'setupCancel',
 ]);
+
+/** Floor #6 (P0): Crew mutation actions strictly blocked for agent-spawned CLI callers. */
+const AGENT_BLOCKED_ACTIONS: ReadonlySet<string> = new Set<string>(CREW_AGENT_BLOCKED_WS_ACTIONS);
 
 const DEFAULT_SETUP_INSTALL_OPTIONS: CrewSetupInstallOptions = {
 	preset: 'all',
@@ -119,6 +134,22 @@ async function dispatchCrewAction(
 			return service.validateCrewSetup();
 		case 'setupCancel':
 			return service.cancelSetupInstall();
+		case 'draftSquad':
+			return service.draftSquad(params as unknown as CrewDraftSquadRequest);
+		case 'pushbackList':
+			return service.listPushbacks(params as unknown as CrewPushbackListRequest);
+		case 'pushbackResolve':
+			return service.resolvePushback(params as unknown as CrewPushbackResolveRequest, 'human-cli');
+		case 'postureGet':
+			return service.getPosture(params as unknown as CrewPostureGetRequest);
+		case 'postureSet':
+		case 'rigorSet':
+		case 'autonomySet':
+			return service.setPosture(params as unknown as CrewPostureSetRequest, 'human-cli');
+		case 'meterGet':
+			return service.getMeter(params as unknown as CrewMeterRequest);
+		case 'watchdogAck':
+			return service.acknowledgeWatchdogAlert(params as unknown as CrewWatchdogAckRequest);
 	}
 }
 
@@ -167,7 +198,22 @@ export async function handleCrewCommand(
 		return;
 	}
 
-	// 4. Restrict host-mutating setup actions to authenticated CLI clients
+	// 4. Floor #6 (P0): Block agent-spawned CLI callers from pushback/posture mutations
+	if (AGENT_BLOCKED_ACTIONS.has(action) && hostCallerRuns.isRunClient(client)) {
+		logger.warn(
+			`[Web] Blocked agent-caller Crew mutation action=${action} client=${client.id} (POLICY_DENIED)`,
+			LOG_CONTEXT
+		);
+		reply({
+			success: false,
+			status: 403,
+			error: `POLICY_DENIED: Agent-spawned callers cannot invoke Crew ${action}`,
+			code: 'POLICY_DENIED',
+		});
+		return;
+	}
+
+	// 5. Restrict host-mutating setup actions to authenticated CLI clients
 	if (CLI_ONLY_ACTIONS.has(action) && client.cli !== true) {
 		reply({
 			success: false,

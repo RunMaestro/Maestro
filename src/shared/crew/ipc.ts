@@ -67,6 +67,13 @@ export const CREW_IPC_CHANNELS = {
 	setupUpdate: 'crew:setup-update',
 	setupValidate: 'crew:setup-validate',
 	setupCancel: 'crew:setup-cancel',
+	draftSquad: 'crew:draft-squad',
+	pushbackList: 'crew:pushback-list',
+	pushbackResolve: 'crew:pushback-resolve',
+	postureGet: 'crew:posture-get',
+	postureSet: 'crew:posture-set',
+	meterGet: 'crew:meter-get',
+	watchdogAck: 'crew:watchdog-ack',
 } as const;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
@@ -425,6 +432,34 @@ export interface CrewIpcChannelMap {
 		request: undefined;
 		response: CrewSetupCancelResult;
 	};
+	[CREW_IPC_CHANNELS.draftSquad]: {
+		request: CrewDraftSquadRequest;
+		response: CrewSquadDraft;
+	};
+	[CREW_IPC_CHANNELS.pushbackList]: {
+		request: CrewPushbackListRequest | undefined;
+		response: CrewPushbackItem[];
+	};
+	[CREW_IPC_CHANNELS.pushbackResolve]: {
+		request: CrewPushbackResolveRequest;
+		response: CrewPushbackReceipt;
+	};
+	[CREW_IPC_CHANNELS.postureGet]: {
+		request: CrewPostureGetRequest | undefined;
+		response: CrewPostureConfig;
+	};
+	[CREW_IPC_CHANNELS.postureSet]: {
+		request: CrewPostureSetRequest;
+		response: CrewPostureConfig;
+	};
+	[CREW_IPC_CHANNELS.meterGet]: {
+		request: CrewMeterRequest | undefined;
+		response: CrewMeterSnapshot;
+	};
+	[CREW_IPC_CHANNELS.watchdogAck]: {
+		request: CrewWatchdogAckRequest;
+		response: CrewWatchdogAckResult;
+	};
 }
 
 export interface CrewIpcEventPayloadMap {
@@ -462,6 +497,15 @@ export const CREW_WS_ACTIONS = [
 	'setupUpdate',
 	'setupValidate',
 	'setupCancel',
+	'draftSquad',
+	'pushbackList',
+	'pushbackResolve',
+	'postureGet',
+	'postureSet',
+	'rigorSet',
+	'autonomySet',
+	'meterGet',
+	'watchdogAck',
 ] as const;
 
 export type CrewWsCommandAction = (typeof CREW_WS_ACTIONS)[number];

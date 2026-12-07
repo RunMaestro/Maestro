@@ -26,6 +26,15 @@ vi.mock('../../../main/stores', () => ({
 	}),
 }));
 
+const runClients = new WeakSet<object>();
+
+vi.mock('../../../main/agent-run/caller-identity', () => ({
+	hostCallerRuns: {
+		isRunClient: (client: object) => runClients.has(client),
+		resolve: () => null,
+	},
+}));
+
 const mockCrewService = {
 	getStatus: vi.fn(async () => ({ enabled: true, activeTaskCount: 1 })),
 	getRoster: vi.fn(() => [{ id: 'rainmaker', hired: true }]),
@@ -49,6 +58,25 @@ const mockCrewService = {
 	updateCrew: vi.fn(async () => ({ ok: true })),
 	validateCrewSetup: vi.fn(async () => ({ ok: true })),
 	cancelSetupInstall: vi.fn(() => ({ cancelled: true })),
+	draftSquad: vi.fn(() => ({
+		presetId: 'founding-5',
+		personas: ['rainmaker'],
+		preamble: '[CREW-DRAFT]',
+	})),
+	listPushbacks: vi.fn(() => []),
+	resolvePushback: vi.fn(async () => ({
+		ok: true,
+		status: 'approved',
+		persistedTo: 'maestro_local_journal',
+	})),
+	getPosture: vi.fn(() => ({ workspaceId: 'default', rigor: 'full', autonomy: 'critical-only' })),
+	setPosture: vi.fn(async () => ({
+		workspaceId: 'default',
+		rigor: 'paranoid',
+		autonomy: 'strategic',
+	})),
+	getMeter: vi.fn(() => ({ meters: [], alerts: [], updatedAtMs: 123 })),
+	acknowledgeWatchdogAlert: vi.fn(() => ({ acknowledged: true, alertId: 'wd_1' })),
 };
 
 let serviceAvailable = true;
@@ -64,6 +92,7 @@ import {
 	isRemoteEventAllowed,
 	isRemoteMethodAllowed,
 } from '../../../main/web-server/handlers/bridgeDenyList';
+import { handleBridgeInvoke } from '../../../main/web-server/handlers/bridgeHandlers';
 
 function createMockClient(cli = false): WebClient {
 	return {
@@ -234,6 +263,13 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.setupStatus,
 			CREW_IPC_CHANNELS.setupPreview,
 			CREW_IPC_CHANNELS.setupValidate,
+			CREW_IPC_CHANNELS.draftSquad,
+			CREW_IPC_CHANNELS.pushbackList,
+			CREW_IPC_CHANNELS.pushbackResolve,
+			CREW_IPC_CHANNELS.postureGet,
+			CREW_IPC_CHANNELS.postureSet,
+			CREW_IPC_CHANNELS.meterGet,
+			CREW_IPC_CHANNELS.watchdogAck,
 		];
 		for (const ch of allowedChannels) {
 			expect(isRemoteMethodAllowed(ch), `${ch} should be allowed`).toBe(true);
@@ -254,5 +290,70 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		// Push events are allowlisted
 		expect(isRemoteEventAllowed(CREW_IPC_EVENTS.stateChanged)).toBe(true);
 		expect(isRemoteEventAllowed(CREW_IPC_EVENTS.setupProgress)).toBe(true);
+	});
+
+	it('Floor #6 (P0): blocks agent-spawned CLI callers with 403 / POLICY_DENIED on pushbackResolve, postureSet, rigorSet, and autonomySet (both WS and bridgeHandlers)', async () => {
+		const agentClient = createMockClient(true);
+		runClients.add(agentClient);
+
+		for (const action of ['pushbackResolve', 'postureSet', 'rigorSet', 'autonomySet'] as const) {
+			handler.handleMessage(agentClient, {
+				type: 'crew_command',
+				requestId: `agent-${action}`,
+				action,
+				params: { pushbackId: 'PB-1', action: 'approve', rigor: 'off', autonomy: 'autopilot' },
+			});
+			await flush();
+
+			expect(lastReply(agentClient)).toMatchObject({
+				type: 'crew_result',
+				requestId: `agent-${action}`,
+				success: false,
+				status: 403,
+				code: 'POLICY_DENIED',
+			});
+		}
+		expect(mockCrewService.resolvePushback).not.toHaveBeenCalled();
+		expect(mockCrewService.setPosture).not.toHaveBeenCalled();
+
+		// Read-only actions still succeed for agent callers
+		handler.handleMessage(agentClient, {
+			type: 'crew_command',
+			requestId: 'agent-posture-get',
+			action: 'postureGet',
+		});
+		await flush();
+		expect(lastReply(agentClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'agent-posture-get',
+			success: true,
+		});
+
+		// bridgeHandlers.ts ALSO blocks agent-spawned callers on crew:pushback-resolve & crew:posture-set
+		const bridgeReplies: Array<Record<string, unknown>> = [];
+		const sendBridge = (_c: WebClient, payload: Record<string, unknown>) => {
+			bridgeReplies.push(payload);
+		};
+		for (const ch of [
+			'crew:pushback-resolve',
+			'crew:posture-set',
+			'crew:rigor-set',
+			'crew:autonomy-set',
+		]) {
+			await handleBridgeInvoke(
+				agentClient,
+				{ type: 'bridge.invoke', requestId: `b-${ch}`, channel: ch, args: [{}] },
+				sendBridge as never
+			);
+		}
+		expect(bridgeReplies).toHaveLength(4);
+		for (const rep of bridgeReplies) {
+			expect(rep).toMatchObject({
+				type: 'bridge.response',
+				ok: false,
+				status: 403,
+				code: 'POLICY_DENIED',
+			});
+		}
 	});
 });

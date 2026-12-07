@@ -24,7 +24,12 @@ import {
 	type CrewDossierExportRequest,
 	type CrewDossierExportResult,
 	type CrewDossierRequest,
+	type CrewDraftSquadRequest,
 	type CrewHighlightsRequest,
+	type CrewMeterRequest,
+	type CrewPostureGetRequest,
+	type CrewPostureSetRequest,
+	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
 	type CrewRosterFilter,
 	type CrewSettingsPatch,
@@ -32,9 +37,16 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewWatchdogAckRequest,
 	type CrewWsCommandAction,
 	type CrewWsResultEnvelope,
 } from '../../shared/crew/ipc';
+import {
+	isCrewPostureAutonomyLevel,
+	isCrewRigorLevel,
+	isCrewSquadDraftPreset,
+	normalizeCrewPostureAutonomy,
+} from '../../shared/crew/constants';
 import type {
 	CrewBanterEvent,
 	CrewBanterKind,
@@ -43,7 +55,14 @@ import type {
 	CrewContributionHighlight,
 	CrewContributionHorizon,
 	CrewDossier,
+	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPostureAutonomyLevel,
+	CrewPostureConfig,
+	CrewPushbackItem,
+	CrewPushbackReceipt,
+	CrewPushbackResolveRequest,
+	CrewRigorLevel,
 	CrewRosterAction,
 	CrewSettings,
 	CrewSetupInstallOptions,
@@ -51,6 +70,9 @@ import type {
 	CrewSetupPreset,
 	CrewSetupReadiness,
 	CrewSetupValidationReceipt,
+	CrewSquadDraft,
+	CrewSquadDraftPreset,
+	CrewSquadVerificationMode,
 	CrewStatusSummary,
 	CrewTaskSession,
 	CrewWindowMode,
@@ -345,6 +367,28 @@ async function runOfflineCrewAction<T>(
 				return (await service.validateCrewSetup()) as T;
 			case 'setupCancel':
 				return service.cancelSetupInstall() as T;
+			case 'draftSquad':
+				return service.draftSquad(params as unknown as CrewDraftSquadRequest) as T;
+			case 'pushbackList':
+				return service.listPushbacks(params as unknown as CrewPushbackListRequest) as T;
+			case 'pushbackResolve':
+				return (await service.resolvePushback(
+					params as unknown as CrewPushbackResolveRequest,
+					'human-cli'
+				)) as T;
+			case 'postureGet':
+				return service.getPosture(params as unknown as CrewPostureGetRequest) as T;
+			case 'postureSet':
+			case 'rigorSet':
+			case 'autonomySet':
+				return (await service.setPosture(
+					params as unknown as CrewPostureSetRequest,
+					'human-cli'
+				)) as T;
+			case 'meterGet':
+				return service.getMeter(params as unknown as CrewMeterRequest) as T;
+			case 'watchdogAck':
+				return service.acknowledgeWatchdogAlert(params as unknown as CrewWatchdogAckRequest) as T;
 		}
 	} finally {
 		service.stopAll();
@@ -1592,5 +1636,425 @@ export function registerCrewCommands(
 			.description('Force a fresh Crew snapshot across ledger, workspaces, and Maestro stats')
 	).action((options) => crewRefresh(options));
 
+	// Phase 6 Operational Control Loop & Watchdog Parity Verbs (CP-07-03)
+	addScopeOptions(
+		crewCmd
+			.command('draft')
+			.description(
+				'Compute a pre-flight squad draft, relative token weight, and [CREW-DRAFT] preamble'
+			)
+			.option(
+				'--preset <id>',
+				'Squad preset: founding-5|core-build|fast-spike|security-red-team|ops|growth|all|custom'
+			)
+			.option('--personas <csv>', 'Comma-separated persona slugs (1..8)')
+			.option(
+				'--verify <mode>',
+				'Verification mode: none|single_verifier|cross_family_verifier|full_3_gate_flashmob'
+			)
+			.option('--waves <n>', 'Expected wave count (1..5)')
+			.option('--autonomy <level>', 'Autonomy level: autopilot|critical-only|strategic|boardroom')
+			.option('--mode <mode>', 'Target mode: composer | autorun', 'composer')
+	).action((options) => crewDraft(options));
+
+	const pushbackCmd = crewCmd
+		.command('pushback')
+		.description('List and resolve [CREW-PUSHBACK] decision cards (SafeGate hard-blocks locked)');
+
+	addScopeOptions(
+		pushbackCmd
+			.command('list')
+			.description('List open (or all) Crew pushback decision cards')
+			.option('--include-resolved', 'Include previously resolved pushbacks')
+	).action((options) => crewPushbackList(options));
+
+	addScopeOptions(
+		pushbackCmd
+			.command('approve <id>')
+			.description('Approve a Crew pushback decision card')
+			.option('--persona <slug>', 'Persona slug that raised the pushback')
+			.option('--reason <text>', 'Optional approval note (<= 500 chars)')
+	).action((id, options) => crewPushbackResolve('approve', id, options));
+
+	addScopeOptions(
+		pushbackCmd
+			.command('override <id>')
+			.description('Override a non-SafeGate pushback decision card (requires --reason)')
+			.requiredOption('--reason <text>', 'Mandatory override rationale (<= 500 chars)')
+			.option('--persona <slug>', 'Persona slug that raised the pushback')
+	).action((id, options) => crewPushbackResolve('override', id, options));
+
+	const postureCmd = crewCmd
+		.command('posture')
+		.description('Inspect or update editable Crew Rigor & Autonomy posture overrides');
+
+	addScopeOptions(
+		postureCmd
+			.command('get')
+			.description('Read effective workspace Rigor & Autonomy posture')
+			.option('--persona <slug>', 'Inspect overrides including a specific persona')
+	).action((options) => crewPostureGet(options));
+
+	addScopeOptions(
+		postureCmd
+			.command('set')
+			.description('Persist workspace or per-persona Rigor/Autonomy overrides in Maestro cache')
+			.option('--rigor <level>', 'Rigor level: off | lite | full | paranoid')
+			.option(
+				'--autonomy <level>',
+				'Autonomy level: autopilot | critical-only | strategic | boardroom'
+			)
+			.option('--persona <slug>', 'Scope rigor override to one persona')
+			.option('--clear', 'Clear override and inherit default posture')
+	).action((options) => crewPostureSet(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('meter')
+			.description('Show live [crew-meter] token burn projections and Watchdog alerts')
+			.option('--watch', 'Stream periodic meter snapshots until interrupted')
+			.option('--interval <ms>', 'Polling interval in ms when --watch is set (default: 2000)')
+			.option('--persona <slug>', 'Filter meters and alerts to one persona')
+			.option('--include-acknowledged', 'Include acknowledged Watchdog alerts')
+	).action((options) => crewMeter(options));
+
 	return crewCmd;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 Control Loop & Watchdog Command Handlers (CP-07-03)
+// ---------------------------------------------------------------------------
+
+export async function crewDraft(
+	options: CrewCommonOptions & {
+		preset?: string;
+		personas?: string;
+		verify?: string;
+		waves?: string;
+		autonomy?: string;
+		mode?: string;
+	}
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	let presetId: CrewSquadDraftPreset | undefined;
+	if (options.preset) {
+		const raw = options.preset.trim().toLowerCase();
+		if (!isCrewSquadDraftPreset(raw)) {
+			fail(
+				`Invalid --preset "${options.preset}". Use founding-5, core-build, fast-spike, security-red-team, ops, growth, all, or custom.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		presetId = raw;
+	}
+
+	const personas = options.personas
+		? options.personas
+				.split(',')
+				.map((s) => s.trim().toLowerCase())
+				.filter(Boolean)
+		: undefined;
+
+	let autonomy: CrewPostureAutonomyLevel | undefined;
+	if (options.autonomy) {
+		const raw = options.autonomy.trim().toLowerCase().replace(/_/g, '-');
+		if (!isCrewPostureAutonomyLevel(raw)) {
+			fail(
+				`Invalid --autonomy "${options.autonomy}". Use autopilot, critical-only, strategic, or boardroom.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		autonomy = raw;
+	}
+
+	const waves = parsePositiveInt(options.waves, '--waves', options, 1);
+	const targetMode = options.mode === 'autorun' ? 'autorun' : 'composer';
+
+	const draft = await callCrew<CrewSquadDraft>(
+		'draftSquad',
+		{
+			...(presetId ? { presetId } : {}),
+			...(personas ? { personas } : {}),
+			...(options.verify ? { verificationMode: options.verify as CrewSquadVerificationMode } : {}),
+			...(waves !== undefined ? { expectedWaves: waves } : {}),
+			...(autonomy ? { autonomy } : {}),
+			targetMode,
+			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(draft, null, 2));
+		return;
+	}
+
+	console.log(
+		`Squad Draft (${draft.presetId}): ${draft.personas.join(', ')} | ${draft.weightEstimate.label}: ~${draft.weightEstimate.relativeWeight.toFixed(1)}x (${draft.weightEstimate.weightTier}, ${draft.weightEstimate.confidence})`
+	);
+	if (draft.weightEstimate.historicalCostBandNote) {
+		console.log(draft.weightEstimate.historicalCostBandNote);
+	}
+	console.log('\nPreamble:');
+	console.log(draft.preamble);
+}
+
+export async function crewPushbackList(
+	options: CrewCommonOptions & { includeResolved?: boolean }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const items = await callCrew<CrewPushbackItem[]>(
+		'pushbackList',
+		{
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			includeResolved: options.includeResolved === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(items, null, 2));
+		return;
+	}
+
+	if (items.length === 0) {
+		console.log('No Crew pushbacks found.');
+		return;
+	}
+
+	const rows = items.map((item) => [
+		item.pushbackId,
+		item.personaId,
+		item.safeGateHardBlock ? `${item.severity} (SafeGate)` : item.severity,
+		item.status,
+		item.askSummary.slice(0, 80),
+	]);
+	console.log(
+		formatTextTable(['ID', 'Persona', 'Severity', 'Status', 'Summary'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
+}
+
+export async function crewPushbackResolve(
+	action: 'approve' | 'override',
+	id: string,
+	options: CrewCommonOptions & { persona?: string; reason?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const reason = options.reason?.trim();
+	if (action === 'override' && !reason) {
+		fail('Override requires a non-empty --reason explanation.', options, ExitCode.InvalidUsage);
+	}
+
+	const receipt = await callCrew<CrewPushbackReceipt>(
+		'pushbackResolve',
+		{
+			pushbackId: id.trim(),
+			action,
+			expectedStatus: 'open',
+			...(reason ? { reason } : {}),
+			...(options.persona ? { personaId: options.persona.trim().toLowerCase() } : {}),
+			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (!receipt.ok) {
+		fail(
+			receipt.error || `Pushback ${action} failed (${receipt.errorCode ?? 'ERROR'})`,
+			options,
+			ExitCode.GeneralError,
+			{ ...(receipt.errorCode ? { code: receipt.errorCode } : {}) }
+		);
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+
+	console.log(
+		`Pushback ${receipt.pushbackId} ${receipt.status} (persisted to ${receipt.persistedTo}${receipt.crewCliSynced ? ', synced via crew CLI' : ', local journal'}).`
+	);
+}
+
+export async function crewPostureGet(
+	options: CrewCommonOptions & { persona?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const posture = await callCrew<CrewPostureConfig>(
+		'postureGet',
+		{
+			...(ws.workspaceHash ? { workspaceId: ws.workspaceHash } : {}),
+			...(options.persona ? { personaId: options.persona.trim().toLowerCase() } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(posture, null, 2));
+		return;
+	}
+
+	console.log(
+		`Crew Posture (${posture.workspaceId}): rigor=${posture.rigor} | autonomy=${posture.autonomy} | source=${posture.source} (${posture.persistenceTarget})`
+	);
+	const overrides = Object.entries(posture.personaRigorOverrides);
+	if (overrides.length > 0) {
+		console.log(
+			`Per-persona rigor overrides: ${overrides.map(([p, r]) => `${p}=${r}`).join(', ')}`
+		);
+	}
+}
+
+export async function crewPostureSet(
+	options: CrewCommonOptions & {
+		rigor?: string;
+		autonomy?: string;
+		persona?: string;
+		clear?: boolean;
+	}
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	let rigor: CrewRigorLevel | undefined;
+	if (options.rigor !== undefined) {
+		const raw = options.rigor.trim().toLowerCase();
+		if (!isCrewRigorLevel(raw)) {
+			fail(
+				`Invalid --rigor "${options.rigor}". Use off, lite, full, or paranoid.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		rigor = raw;
+	}
+
+	let autonomy: CrewPostureAutonomyLevel | undefined;
+	if (options.autonomy !== undefined) {
+		const raw = options.autonomy.trim().toLowerCase().replace(/_/g, '-');
+		if (!isCrewPostureAutonomyLevel(raw)) {
+			fail(
+				`Invalid --autonomy "${options.autonomy}". Use autopilot, critical-only, strategic, or boardroom.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		autonomy = normalizeCrewPostureAutonomy(raw);
+	}
+
+	if (!options.clear && rigor === undefined && autonomy === undefined) {
+		fail(
+			'Specify --rigor <level>, --autonomy <level>, or --clear.',
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const action: CrewWsCommandAction =
+		rigor !== undefined && autonomy === undefined
+			? 'rigorSet'
+			: autonomy !== undefined && rigor === undefined
+				? 'autonomySet'
+				: 'postureSet';
+
+	const updated = await callCrew<CrewPostureConfig>(
+		action,
+		{
+			...(ws.workspaceHash ? { workspaceId: ws.workspaceHash } : {}),
+			...(options.persona ? { personaId: options.persona.trim().toLowerCase() } : {}),
+			...(rigor !== undefined ? { rigor } : {}),
+			...(autonomy !== undefined ? { autonomy } : {}),
+			...(options.clear ? { clearOverride: true } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(updated, null, 2));
+		return;
+	}
+
+	console.log(
+		`Updated Crew Posture (${updated.workspaceId}): rigor=${updated.rigor} | autonomy=${updated.autonomy} (${updated.persistenceTarget}).`
+	);
+}
+
+export async function crewMeter(
+	options: CrewCommonOptions & {
+		watch?: boolean;
+		interval?: string;
+		persona?: string;
+		includeAcknowledged?: boolean;
+		maxIterations?: number;
+	}
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const intervalMs = parsePositiveInt(options.interval, '--interval', options, 250) ?? 2000;
+
+	const renderOnce = async (): Promise<void> => {
+		const snapshot = await callCrew<CrewMeterSnapshot>(
+			'meterGet',
+			{
+				workspaceId: ws.workspaceHash,
+				workspaceScope: ws.workspaceScope,
+				...(options.persona ? { personaId: options.persona.trim().toLowerCase() } : {}),
+				includeAcknowledged: options.includeAcknowledged === true,
+			},
+			{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+		);
+
+		if (options.json) {
+			console.log(JSON.stringify(snapshot, null, 2));
+			return;
+		}
+
+		if (snapshot.meters.length === 0 && snapshot.alerts.length === 0) {
+			console.log('No active [crew-meter] streams or Watchdog alerts.');
+			return;
+		}
+
+		if (snapshot.meters.length > 0) {
+			const rows = snapshot.meters.map((m) => [
+				m.personaId,
+				m.runOrSliceKey,
+				String(m.kTurns),
+				m.observedBillableTokens.toLocaleString(),
+				m.billableTokensPerMin !== null ? `${m.billableTokensPerMin}/m` : 'warming',
+				m.estimatedCostUsd !== null ? `$${m.estimatedCostUsd.toFixed(2)}` : 'Unpriced model',
+			]);
+			console.log(
+				formatTextTable(
+					['Persona', 'Run / Slice', 'Turns', 'Billable Tok', 'Burn Rate', 'Projected +3T'],
+					rows,
+					{ maxWidth: terminalWidth() }
+				)
+			);
+		}
+
+		if (snapshot.alerts.length > 0) {
+			console.log('\nActive Watchdog Alerts:');
+			for (const alert of snapshot.alerts) {
+				const reason = alert.invLlm07Reason ?? alert.triggeredRules.join(', ');
+				console.log(
+					`- [${alert.severity.toUpperCase()}] ${alert.personaId} (${alert.runOrSliceKey}): ${reason}`
+				);
+			}
+		}
+	};
+
+	await renderOnce();
+
+	if (options.watch) {
+		const maxLoops = options.maxIterations ?? Number.POSITIVE_INFINITY;
+		let count = 1;
+		while (count < maxLoops) {
+			await new Promise<void>((resolve) => setTimeout(resolve, intervalMs));
+			await renderOnce();
+			count += 1;
+		}
+	}
 }

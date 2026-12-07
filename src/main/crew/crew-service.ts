@@ -24,7 +24,9 @@ import * as path from 'path';
 import {
 	CREW_CONTRIBUTION_HORIZONS,
 	IPC_THROTTLE_MS,
+	isValidCrewPersonaId,
 	MAX_IPC_PAYLOAD_BYTES,
+	normalizeCrewPostureAutonomy,
 } from '../../shared/crew/constants';
 import type {
 	CrewBanterHistoryFilter,
@@ -34,7 +36,12 @@ import type {
 	CrewDossierExportRequest,
 	CrewDossierExportResult,
 	CrewDossierRequest,
+	CrewDraftSquadRequest,
 	CrewHighlightsRequest,
+	CrewMeterRequest,
+	CrewPostureGetRequest,
+	CrewPostureSetRequest,
+	CrewPushbackListRequest,
 	CrewRefreshHighlightRequest,
 	CrewRosterFilter,
 	CrewSettingsPatch,
@@ -43,11 +50,14 @@ import type {
 	CrewStatusRequest,
 	CrewTaskGraphRequest,
 	CrewTasksFilter,
+	CrewWatchdogAckRequest,
+	CrewWatchdogAckResult,
 } from '../../shared/crew/ipc';
 import {
 	stripSocialStatsForExecutiveExport,
 	type CrewBanterEvent,
 	type CrewBanterLevel,
+	type CrewBurnAnomalyAlert,
 	type CrewChaosDrillReport,
 	type CrewContributionHighlight,
 	type CrewContributionHorizon,
@@ -55,7 +65,14 @@ import {
 	type CrewDossierAuditedMetrics,
 	type CrewEngagementStatus,
 	type CrewGraphModel,
+	type CrewMeterSnapshot,
 	type CrewPersonaProfile,
+	type CrewPostureConfig,
+	type CrewPushbackItem,
+	type CrewPushbackReceipt,
+	type CrewPushbackResolveRequest,
+	type CrewPushbackSeverity,
+	type CrewPushbackStatus,
 	type CrewRosterAction,
 	type CrewSettings,
 	type CrewSetupInstallOptions,
@@ -63,6 +80,7 @@ import {
 	type CrewSetupProgressEvent,
 	type CrewSetupReadiness,
 	type CrewSetupValidationReceipt,
+	type CrewSquadDraft,
 	type CrewStateDelta,
 	type CrewStatusSummary,
 	type CrewTaskSession,
@@ -73,9 +91,17 @@ import {
 	type EncoreSettingsReader,
 } from '../../shared/encoreFeatureDefaults';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
+import type { NotificationHistoryRecord } from '../../shared/notificationHistory';
+import {
+	CrewAnomalyWatchdog,
+	type WatchdogBaselineSample,
+	type WatchdogEvaluateTurnInput,
+	type WatchdogEvaluationResult,
+} from './anomaly-watchdog';
 import { CrewBanterEngine, type ZeroToolSynthesizer } from './banter-engine';
 import { runCrewChaosDrill } from './chaos-drill';
 import { CrewCacheDB } from './crew-cache-db';
+import { CrewCliBridge, type CrewCliExecRunner } from './crew-cli-bridge';
 import { CrewSetupService, type CrewCommandRunner } from './crew-setup-service';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
 import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
@@ -108,6 +134,7 @@ import {
 	type AddKudosOptions,
 } from './roster-service';
 import { CrewSpotlightEngine } from './spotlight-engine';
+import { SquadDraftService, type HistoricalSliceWeightSample } from './squad-draft-service';
 import {
 	unifyCrewTelemetry,
 	type UnifierWorkspaceInput,
@@ -162,6 +189,12 @@ export interface CrewServiceOptions {
 	synthesizer?: ZeroToolSynthesizer | null;
 	/** Optional command runner override for `CrewSetupService` (useful in tests). */
 	setupCommandRunner?: CrewCommandRunner;
+	/** Optional exec runner override for `CrewCliBridge` pushback dispatch (useful in tests). */
+	cliBridgeExecRunner?: CrewCliExecRunner;
+	/** Optional explicit non-symlink `crew` binary path override for `CrewCliBridge`. */
+	crewBinaryPath?: string | null;
+	/** Optional host notification sink mirroring open pushbacks and watchdog alerts into Notification Center. */
+	pushNotification?: (record: NotificationHistoryRecord) => void;
 	/** Optional flag to skip watching `$CREW_CONFIG_DIR/ledger.db-wal` in tests. */
 	watchLedgerWal?: boolean;
 	/** Coalescing throttle interval in ms (clamped >= IPC_THROTTLE_MS = 250ms). */
@@ -263,9 +296,14 @@ export class CrewService {
 	private readonly banterEngine: CrewBanterEngine;
 	private readonly spotlightEngine: CrewSpotlightEngine;
 	private readonly setupService: CrewSetupService;
+	private readonly cliBridge: CrewCliBridge;
+	private readonly anomalyWatchdog: CrewAnomalyWatchdog;
+	private readonly squadDraftService: SquadDraftService;
 
 	private readonly getActiveWorkspaces: () => readonly WatchedWorkspaceTarget[];
 	private readonly getPluginPersonaPacks: () => readonly CrewPluginPersonaPackEntry[];
+	private readonly pushNotification?: (record: NotificationHistoryRecord) => void;
+	private readonly notifiedEntities = new Set<string>();
 	private readonly throttleMs: number;
 	private readonly now: () => number;
 
@@ -286,6 +324,7 @@ export class CrewService {
 		this.settingsStore = options.settingsStore;
 		this.getActiveWorkspaces = options.getActiveWorkspaces ?? (() => []);
 		this.getPluginPersonaPacks = options.getPluginPersonaPacks ?? (() => []);
+		this.pushNotification = options.pushNotification;
 		this.throttleMs = Math.max(IPC_THROTTLE_MS, options.throttleMs ?? IPC_THROTTLE_MS);
 		this.now = options.now ?? (() => Date.now());
 
@@ -339,6 +378,24 @@ export class CrewService {
 			commandRunner: options.setupCommandRunner,
 			getDetectedProviders: options.getDetectedProviders,
 			runChaosDrill: () => runCrewChaosDrill({ now: this.now }),
+			now: this.now,
+		});
+		this.cliBridge = new CrewCliBridge({
+			cacheDb: this.cacheDb,
+			configDir,
+			crewBinaryPath: options.crewBinaryPath,
+			execRunner: options.cliBridgeExecRunner,
+			resolvePushbackMeta: (pushbackId) =>
+				this.collectPushbackItems({ includeResolved: true }).find(
+					(p) => p.pushbackId === pushbackId
+				) ?? null,
+			now: this.now,
+		});
+		this.anomalyWatchdog = new CrewAnomalyWatchdog({
+			cacheDb: this.cacheDb,
+			now: this.now,
+		});
+		this.squadDraftService = new SquadDraftService({
 			now: this.now,
 		});
 	}
@@ -418,6 +475,8 @@ export class CrewService {
 		this.sessionTap.stopAll();
 		this.ledgerReader.close();
 		this.setupService.cancelInstall();
+		this.anomalyWatchdog.clearRuntimeState();
+		this.notifiedEntities.clear();
 		this.cacheDb.close();
 	}
 
@@ -1352,6 +1411,396 @@ export class CrewService {
 	cancelSetupInstall(): CrewSetupCancelResult {
 		this.requireCrew();
 		return this.setupService.cancelInstall();
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 6 Operational Control Loop & Cost Brake Verbs (CP-07-03)
+	// -----------------------------------------------------------------------
+
+	/**
+	 * Build a validated pre-flight squad draft with `Estimated Relative Weight`
+	 * and visible host-templated `[CREW-DRAFT]` prompt preamble.
+	 */
+	draftSquad(req: CrewDraftSquadRequest = {}): CrewSquadDraft {
+		this.requireCrew();
+		this.ensureCacheOpen();
+
+		const workspaceId = req.workspaceHash ?? this.cachedWorkspaces[0]?.workspaceHash ?? 'default';
+		const effectivePosture = this.getPosture({ workspaceId });
+
+		const historicalSlices: HistoricalSliceWeightSample[] = [];
+		const unified = this.getUnifiedTelemetry({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceHash ? 'current' : 'all',
+		});
+		for (const personaResult of Object.values(unified.byPersona)) {
+			for (const candidate of personaResult.candidates) {
+				if (candidate.billableTokens > 0) {
+					historicalSlices.push({
+						personaId: candidate.personaId,
+						billableTokens: candidate.billableTokens,
+						costUsd: candidate.costUsd,
+						timestampMs: candidate.timestampMs,
+						retryChurn: candidate.retryCount > 0,
+						reviewRounds: Math.max(1, candidate.retryCount + 1),
+					});
+				}
+			}
+		}
+
+		const draft = this.squadDraftService.createDraft({
+			presetId: req.presetId,
+			personas: req.personas,
+			alterEgoSelections: req.alterEgoSelections,
+			rigorOverrides: req.rigorOverrides ?? effectivePosture.personaRigorOverrides,
+			autonomy: req.autonomy ?? effectivePosture.autonomy,
+			verificationMode: req.verificationMode,
+			expectedWaves: req.expectedWaves,
+			targetMode: req.targetMode,
+			workspaceHash: req.workspaceHash,
+			historicalSlices,
+			nowMs: this.now(),
+		});
+
+		return this.scrub(draft, false);
+	}
+
+	/**
+	 * List open (or all) `[CREW-PUSHBACK]` decision cards extracted from watched
+	 * FlashMob boards and joined against Maestro's append-only `crew_decision_journal`.
+	 * Mirrors newly discovered open pushback cards into Maestro's Notification Center.
+	 */
+	listPushbacks(req: CrewPushbackListRequest = {}): CrewPushbackItem[] {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		if (this.cachedWorkspaces.length === 0) {
+			this.collectWorkspaceRuntimeData();
+		}
+		const items = this.collectPushbackItems(req);
+		for (const item of items) {
+			if (item.status === 'open') {
+				this.mirrorPushbackNotification(item);
+			}
+		}
+		return this.scrub(items, false);
+	}
+
+	/**
+	 * Resolve a `[CREW-PUSHBACK]` decision card via `CrewCliBridge` (`execFile`, `shell: false`,
+	 * SafeGate lock, DLP scrubbing, append-only `crew_decision_journal` fallback).
+	 */
+	async resolvePushback(
+		req: CrewPushbackResolveRequest,
+		actor = 'human-desktop'
+	): Promise<CrewPushbackReceipt> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		if (this.cachedWorkspaces.length === 0) {
+			this.collectWorkspaceRuntimeData();
+		}
+		const receipt = await this.cliBridge.resolvePushback(req, actor);
+		if (receipt.ok) {
+			this.scheduleDelta({
+				kind: 'pushback_updated',
+				taskId: receipt.item?.taskId,
+				personaId: receipt.item?.personaId,
+			});
+		}
+		return this.scrub(receipt, false);
+	}
+
+	/**
+	 * Read effective workspace Rigor & Autonomy posture (combining Maestro `crew-cache.sqlite` v2
+	 * overrides with read-only workspace sidecar defaults; never mutates external Crew files).
+	 */
+	getPosture(req: CrewPostureGetRequest = {}): CrewPostureConfig {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const workspaceId =
+			(req.workspaceId ?? '').trim() || this.cachedWorkspaces[0]?.workspaceHash || 'default';
+		const matchingWs =
+			this.cachedWorkspaces.find((w) => w.workspaceHash === workspaceId) ??
+			this.cachedWorkspaces[0];
+		const readOnlyBadges = extractReadOnlyPostureBadges(matchingWs?.sidecars ?? null, {
+			autonomyLevel: this.readSettingsInternal().autonomyLevel,
+		});
+		const posture = this.cliBridge.getPosture(workspaceId, {
+			rigor: readOnlyBadges.rigorLevel,
+			autonomy: normalizeCrewPostureAutonomy(readOnlyBadges.autonomyLevel, 'critical-only'),
+			source: matchingWs?.sidecars?.crewConfig ? 'crew_workspace_policy' : 'default',
+		});
+		return this.scrub(posture, false);
+	}
+
+	/**
+	 * Persist editable Rigor and/or Autonomy posture overrides strictly in Maestro's
+	 * `crew-cache.sqlite` v2 (`crew_posture_overrides`).
+	 */
+	async setPosture(
+		req: CrewPostureSetRequest,
+		actor = 'human-desktop'
+	): Promise<CrewPostureConfig> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const workspaceId =
+			(req.workspaceId ?? '').trim() || this.cachedWorkspaces[0]?.workspaceHash || 'default';
+		const matchingWs =
+			this.cachedWorkspaces.find((w) => w.workspaceHash === workspaceId) ??
+			this.cachedWorkspaces[0];
+		const readOnlyBadges = extractReadOnlyPostureBadges(matchingWs?.sidecars ?? null, {
+			autonomyLevel: this.readSettingsInternal().autonomyLevel,
+		});
+		const updated = await this.cliBridge.setPosture(
+			{
+				workspaceId,
+				personaId: req.personaId,
+				rigor: req.rigor,
+				autonomy: req.autonomy,
+				clearOverride: req.clearOverride,
+				actor,
+			},
+			{
+				rigor: readOnlyBadges.rigorLevel,
+				autonomy: normalizeCrewPostureAutonomy(readOnlyBadges.autonomyLevel, 'critical-only'),
+				source: matchingWs?.sidecars?.crewConfig ? 'crew_workspace_policy' : 'default',
+			}
+		);
+		this.scheduleDelta({
+			kind: 'posture_updated',
+			personaId: req.personaId,
+		});
+		return this.scrub(updated, false);
+	}
+
+	/**
+	 * Return active `[crew-meter]` live cost/token projections and non-blocking Watchdog alerts.
+	 */
+	getMeter(req: CrewMeterRequest = {}): CrewMeterSnapshot {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const filterWorkspace = req.workspaceScope === 'all' ? undefined : req.workspaceId;
+		const meters = this.anomalyWatchdog.getMeters({
+			workspaceId: filterWorkspace,
+			personaId: req.personaId,
+		});
+		const alerts = this.anomalyWatchdog.getAlerts({
+			workspaceId: filterWorkspace,
+			personaId: req.personaId,
+			includeAcknowledged: req.includeAcknowledged === true,
+		});
+		return this.scrub(
+			{
+				meters,
+				alerts,
+				updatedAtMs: this.now(),
+			},
+			false
+		);
+	}
+
+	/**
+	 * Evaluate a live turn against the rolling 30d per-persona baseline and `INV-LLM-07` rules,
+	 * mirroring any fired alert into Maestro's Notification Center and emitting `anomaly_alert`.
+	 */
+	evaluateWatchdogTurn(
+		input: Omit<WatchdogEvaluateTurnInput, 'baselineSamples'> & {
+			baselineSamples?: readonly WatchdogBaselineSample[];
+		}
+	): WatchdogEvaluationResult {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const baselineSamples =
+			input.baselineSamples ?? this.collectWatchdogBaselineSamples(input.workspaceId);
+		const result = this.anomalyWatchdog.evaluateTurn({
+			...input,
+			baselineSamples,
+		});
+		if (result.alert) {
+			this.mirrorWatchdogNotification(result.alert);
+			this.scheduleDelta({
+				kind: 'anomaly_alert',
+				personaId: result.alert.personaId,
+				taskId: result.alert.runOrSliceKey,
+			});
+		}
+		return result;
+	}
+
+	/** Acknowledge/snooze a Watchdog alert for the rest of its active run. */
+	acknowledgeWatchdogAlert(req: CrewWatchdogAckRequest): CrewWatchdogAckResult {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const acknowledged = this.anomalyWatchdog.acknowledgeAlert(req.alertId, {
+			runOrSliceKey: req.runOrSliceKey,
+			personaId: req.personaId,
+			workspaceId: req.workspaceId,
+		});
+		if (acknowledged) {
+			this.scheduleDelta({
+				kind: 'anomaly_alert',
+				personaId: req.personaId,
+				taskId: req.runOrSliceKey,
+			});
+		}
+		return { acknowledged, alertId: req.alertId };
+	}
+
+	private collectWatchdogBaselineSamples(workspaceId?: string): WatchdogBaselineSample[] {
+		const samples: WatchdogBaselineSample[] = [];
+		const unified = this.getUnifiedTelemetry({
+			workspaceHash: workspaceId,
+			workspaceScope: workspaceId ? 'current' : 'all',
+		});
+		for (const personaResult of Object.values(unified.byPersona)) {
+			for (const c of personaResult.candidates) {
+				if (c.billableTokens > 0) {
+					samples.push({
+						personaId: c.personaId,
+						workspaceId: c.workspaceHash,
+						billableTokens: c.billableTokens,
+						timestampMs: c.timestampMs,
+					});
+				}
+			}
+		}
+		return samples;
+	}
+
+	private collectPushbackItems(req: CrewPushbackListRequest = {}): CrewPushbackItem[] {
+		const scopeAll = req.workspaceScope === 'all';
+		const targetWs = req.workspaceHash;
+		const items: CrewPushbackItem[] = [];
+
+		for (const ws of this.cachedWorkspaces) {
+			if (!scopeAll && targetWs && ws.workspaceHash !== targetWs) continue;
+			for (const board of ws.boards) {
+				const taskId = `flashmob:${ws.workspaceHash}:${board.slug}`;
+				for (const post of board.posts) {
+					const hasPushbackTag = post.wireTags.some((tag) =>
+						tag.toUpperCase().includes('PUSHBACK')
+					);
+					if (!hasPushbackTag) continue;
+
+					const idMatch = /\bid=([A-Za-z0-9][A-Za-z0-9._:-]{0,63})\b/.exec(post.body);
+					const pushbackId = idMatch
+						? idMatch[1]
+						: `PB-${board.slug}-${post.postNumber}`.slice(0, 64);
+
+					const lowerBody = post.body.toLowerCase();
+					const safeGateHardBlock =
+						lowerBody.includes('safegate') ||
+						lowerBody.includes('safe_gate') ||
+						lowerBody.includes('hard-block') ||
+						lowerBody.includes('hard_block');
+					const severity: CrewPushbackSeverity = safeGateHardBlock
+						? 'hard-block'
+						: lowerBody.includes('strategic')
+							? 'strategic'
+							: 'critical';
+
+					const rawFrom = post.from.trim().toLowerCase();
+					const personaId = isValidCrewPersonaId(rawFrom) ? rawFrom : 'edgelord';
+
+					const journal = this.cacheDb.isOpen()
+						? this.cacheDb.getLatestDecisionForPushback(pushbackId)
+						: null;
+					const status: CrewPushbackStatus = journal
+						? journal.action === 'approve'
+							? 'approved'
+							: journal.action === 'override'
+								? 'overridden'
+								: 'guidance_sent'
+						: 'open';
+
+					if (!req.includeResolved && status !== 'open') continue;
+
+					const lines = post.body
+						.split(/\r?\n/)
+						.map((l) => l.trim())
+						.filter(Boolean);
+					const summaryLine =
+						lines.find((l) => !l.startsWith('[')) ?? lines[0] ?? 'Crew pushback raised.';
+
+					items.push({
+						pushbackId,
+						taskId,
+						effortId: board.slug,
+						workspaceHash: ws.workspaceHash,
+						workspaceLabel: ws.workspaceLabel,
+						personaId,
+						severity,
+						safeGateHardBlock,
+						title: `${personaId} pushback (${board.slug} #${post.postNumber})`,
+						askSummary: redactCrewText(summaryLine.slice(0, 240)).text,
+						recommendedCall: safeGateHardBlock
+							? 'Approve SafeGate block (non-overridable).'
+							: 'Review evidence and Approve or Override with reason.',
+						status,
+						resolutionReason: journal?.reasonRedacted ?? null,
+						resolutionSource: journal?.persistedTo ?? null,
+						createdAtMs: this.now(),
+						resolvedAtMs: journal?.createdAtMs ?? null,
+					});
+				}
+			}
+		}
+
+		// Sort hard-block first, then critical, then strategic, then newest first
+		const severityRank: Record<CrewPushbackSeverity, number> = {
+			'hard-block': 0,
+			critical: 1,
+			strategic: 2,
+		};
+		return items.sort(
+			(a, b) => severityRank[a.severity] - severityRank[b.severity] || b.createdAtMs - a.createdAtMs
+		);
+	}
+
+	private mirrorPushbackNotification(item: CrewPushbackItem): void {
+		if (!this.pushNotification) return;
+		const dedupKey = `pushback:${item.pushbackId}`;
+		if (this.notifiedEntities.has(dedupKey)) return;
+		this.notifiedEntities.add(dedupKey);
+
+		const isHardBlock = item.safeGateHardBlock || item.severity === 'hard-block';
+		const title = redactCrewText(`Crew Pushback: ${item.personaId}`).text;
+		const message = redactCrewText(item.askSummary.slice(0, 240)).text;
+		this.pushNotification({
+			id: `crew-pushback-${item.pushbackId}`,
+			color: isHardBlock ? 'red' : 'orange',
+			type: isHardBlock ? 'error' : 'warning',
+			title,
+			message,
+			project: item.workspaceLabel,
+			timestamp: this.now(),
+			read: false,
+			actionLabel: 'Review Pushback',
+			actionUrl: `maestro://crew/stage?pushback=${encodeURIComponent(item.pushbackId)}`,
+		});
+	}
+
+	private mirrorWatchdogNotification(alert: CrewBurnAnomalyAlert): void {
+		if (!this.pushNotification) return;
+		const dedupKey = `watchdog:${alert.alertId}`;
+		if (this.notifiedEntities.has(dedupKey)) return;
+		this.notifiedEntities.add(dedupKey);
+
+		const isCritical = alert.severity === 'critical';
+		const reasonText =
+			alert.invLlm07Reason ??
+			`Turn burned ${alert.observedTurnBillable.toLocaleString()} billable tokens (${alert.triggeredRules.join(', ')})`;
+		this.pushNotification({
+			id: `crew-watchdog-${alert.alertId}`,
+			color: isCritical ? 'red' : 'yellow',
+			type: isCritical ? 'error' : 'warning',
+			title: redactCrewText(`Crew Watchdog: ${alert.personaId}`).text,
+			message: redactCrewText(reasonText.slice(0, 240)).text,
+			project: alert.workspaceId,
+			timestamp: alert.emittedAtMs,
+			read: false,
+			actionLabel: 'Inspect Meter',
+			actionUrl: `maestro://crew/stage?watchdog=${encodeURIComponent(alert.alertId)}`,
+		});
 	}
 }
 

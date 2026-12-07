@@ -417,6 +417,87 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		expect(validation.chaosDrill.passed).toBe(true);
 	});
 
+	it('supports Phase 6 control loop parity verbs (draft, pushback, posture, meter) with --json', async () => {
+		// crew draft
+		const draftJson = JSON.parse(
+			await runCli(['crew', 'draft', '--preset', 'founding-5', '--json'])
+		) as {
+			presetId: string;
+			personas: string[];
+			preamble: string;
+			weightEstimate: { label: string; relativeWeight: number };
+		};
+		expect(draftJson.presetId).toBe('founding-5');
+		expect(draftJson.personas).toHaveLength(5);
+		expect(draftJson.preamble).toContain('[CREW-DRAFT ');
+		expect(draftJson.weightEstimate.label).toBe('Estimated Relative Weight');
+
+		const customDraft = JSON.parse(
+			await runCli(['crew', 'draft', '--personas', 'neckbeard,edgelord', '--json'])
+		) as { personas: string[] };
+		expect(customDraft.personas).toEqual(['neckbeard', 'edgelord']);
+
+		// crew pushback list | approve | override
+		const pbList = JSON.parse(await runCli(['crew', 'pushback', 'list', '--json'])) as unknown[];
+		expect(Array.isArray(pbList)).toBe(true);
+
+		const approved = JSON.parse(
+			await runCli(['crew', 'pushback', 'approve', 'PB-CLI-1', '--persona', 'edgelord', '--json'])
+		) as { ok: boolean; status: string; pushbackId: string };
+		expect(approved).toMatchObject({ ok: true, status: 'approved', pushbackId: 'PB-CLI-1' });
+
+		const overridden = JSON.parse(
+			await runCli([
+				'crew',
+				'pushback',
+				'override',
+				'PB-CLI-2',
+				'--reason',
+				'Approved behind feature flag',
+				'--persona',
+				'rainmaker',
+				'--json',
+			])
+		) as { ok: boolean; status: string; pushbackId: string };
+		expect(overridden).toMatchObject({ ok: true, status: 'overridden', pushbackId: 'PB-CLI-2' });
+
+		// crew posture get | set
+		const postureSet = JSON.parse(
+			await runCli([
+				'crew',
+				'posture',
+				'set',
+				'--rigor',
+				'paranoid',
+				'--autonomy',
+				'strategic',
+				'--json',
+			])
+		) as { rigor: string; autonomy: string; persistenceTarget: string };
+		expect(postureSet).toMatchObject({
+			rigor: 'paranoid',
+			autonomy: 'strategic',
+			persistenceTarget: 'maestro-cache',
+		});
+
+		const postureGet = JSON.parse(await runCli(['crew', 'posture', 'get', '--json'])) as {
+			rigor: string;
+			autonomy: string;
+		};
+		expect(postureGet.rigor).toBe('paranoid');
+		expect(postureGet.autonomy).toBe('strategic');
+
+		// crew meter
+		const meter = JSON.parse(await runCli(['crew', 'meter', '--json'])) as {
+			meters: unknown[];
+			alerts: unknown[];
+			updatedAtMs: number;
+		};
+		expect(Array.isArray(meter.meters)).toBe(true);
+		expect(Array.isArray(meter.alerts)).toBe(true);
+		expect(typeof meter.updatedAtMs).toBe('number');
+	});
+
 	it('routes live desktop calls over WS crew_command and supports `open crew --tab --persona` via UI_SURFACES', async () => {
 		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
 			if (msg.type === 'crew_command') {

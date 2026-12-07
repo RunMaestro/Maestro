@@ -17,7 +17,12 @@ import {
 	type CrewDossierExportRequest,
 	type CrewDossierExportResult,
 	type CrewDossierRequest,
+	type CrewDraftSquadRequest,
 	type CrewHighlightsRequest,
+	type CrewMeterRequest,
+	type CrewPostureGetRequest,
+	type CrewPostureSetRequest,
+	type CrewPushbackListRequest,
 	type CrewRefreshHighlightRequest,
 	type CrewRosterFilter,
 	type CrewSetVisibilityRequest,
@@ -28,6 +33,8 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewWatchdogAckRequest,
+	type CrewWatchdogAckResult,
 } from '../../shared/crew/ipc';
 import type {
 	CrewBanterEvent,
@@ -36,7 +43,12 @@ import type {
 	CrewContributionHorizon,
 	CrewDossier,
 	CrewGraphModel,
+	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPostureConfig,
+	CrewPushbackItem,
+	CrewPushbackReceipt,
+	CrewPushbackResolveRequest,
 	CrewRosterAction,
 	CrewSettings,
 	CrewSetupInstallOptions,
@@ -44,6 +56,7 @@ import type {
 	CrewSetupProgressEvent,
 	CrewSetupReadiness,
 	CrewSetupValidationReceipt,
+	CrewSquadDraft,
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
@@ -151,6 +164,34 @@ export function createCrewApi() {
 		/** Cancel an in-flight One-Click Crew install/update via `AbortController`. */
 		cancelSetupInstall: (): Promise<CrewSetupCancelResult> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupCancel),
+
+		/** Compute a validated pre-flight squad draft with Estimated Relative Weight & `[CREW-DRAFT]` preamble. */
+		draftSquad: (req?: CrewDraftSquadRequest): Promise<CrewSquadDraft> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.draftSquad, req),
+
+		/** List open (or all) `[CREW-PUSHBACK]` decision cards. */
+		listPushbacks: (req?: CrewPushbackListRequest): Promise<CrewPushbackItem[]> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.pushbackList, req),
+
+		/** Resolve a `[CREW-PUSHBACK]` card via the single-writer Crew CLI bridge (with local journal fallback). */
+		resolvePushback: (req: CrewPushbackResolveRequest): Promise<CrewPushbackReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.pushbackResolve, req),
+
+		/** Read effective workspace Rigor & Autonomy posture overrides. */
+		getPosture: (req?: CrewPostureGetRequest): Promise<CrewPostureConfig> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.postureGet, req),
+
+		/** Persist editable workspace or per-persona Rigor/Autonomy overrides in Maestro cache. */
+		setPosture: (req: CrewPostureSetRequest): Promise<CrewPostureConfig> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.postureSet, req),
+
+		/** Read live `[crew-meter]` cost/token projections and Watchdog burn/INV-LLM-07 alerts. */
+		getMeter: (req?: CrewMeterRequest): Promise<CrewMeterSnapshot> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.meterGet, req),
+
+		/** Acknowledge/snooze a Watchdog alert for the remainder of its active run. */
+		acknowledgeWatchdogAlert: (req: CrewWatchdogAckRequest): Promise<CrewWatchdogAckResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.watchdogAck, req),
 
 		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
 		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {

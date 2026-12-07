@@ -92,6 +92,7 @@ import {
 	initCrewService,
 	type MaestroTapCallbacks,
 } from './crew';
+import { appendNotificationHistoryRecord } from './ipc/handlers/notification-history';
 import {
 	getPeerMirrorService,
 	noteHostedAgentsChanged,
@@ -2118,6 +2119,7 @@ app
 				return Array.from(detected);
 			},
 			tapCallbacks: crewTapCallbacks,
+			pushNotification: appendNotificationHistoryRecord,
 		});
 
 		// Plugin manager: discovers installed community plugins, tracks their

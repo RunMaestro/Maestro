@@ -209,6 +209,29 @@ export async function handleBridgeInvoke<
 		return;
 	}
 
+	// EdgeLord Floor #6 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
+	// MUST NEVER self-approve Crew pushbacks or mutate rigor/autonomy posture.
+	if (
+		hostCallerRuns.isRunClient(client) &&
+		['crew:pushback-resolve', 'crew:posture-set', 'crew:rigor-set', 'crew:autonomy-set'].includes(
+			channel
+		)
+	) {
+		logger.warn(
+			`Refused agent-caller Crew mutation "${channel}" from ${client.id} (POLICY_DENIED)`,
+			LOG_CONTEXT
+		);
+		send(client, {
+			type: 'bridge.response',
+			requestId,
+			ok: false,
+			status: 403,
+			code: 'POLICY_DENIED',
+			error: `POLICY_DENIED: Agent-spawned callers cannot invoke "${channel}"`,
+		});
+		return;
+	}
+
 	// Default deny, including any subsequently registered host-only channel.
 	if (
 		!isRemoteMethodAllowed(channel) ||

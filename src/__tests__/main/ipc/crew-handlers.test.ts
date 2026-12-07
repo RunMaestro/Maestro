@@ -299,6 +299,41 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 
 		const updateReceipt = await api.updateCrew({ dryRun: true });
 		expect(updateReceipt.readiness).toBeDefined();
+
+		// Phase 6 Control Loop & Watchdog IPC parity (CP-07-03)
+		const draft = await api.draftSquad({ presetId: 'founding-5', targetMode: 'composer' });
+		expect(draft.personas).toHaveLength(5);
+		expect(draft.preamble).toContain('[CREW-DRAFT ');
+
+		const pushbacks = await api.listPushbacks();
+		expect(Array.isArray(pushbacks)).toBe(true);
+
+		const resolvedPb = await api.resolvePushback({
+			pushbackId: 'PB-IPC-1',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'rainmaker',
+		});
+		expect(resolvedPb.ok).toBe(true);
+		expect(resolvedPb.status).toBe('approved');
+
+		const postureInitial = await api.getPosture({ workspaceId: 'ws-ipc' });
+		expect(postureInitial.persistenceTarget).toBe('maestro-cache');
+
+		const postureUpdated = await api.setPosture({
+			workspaceId: 'ws-ipc',
+			rigor: 'paranoid',
+			autonomy: 'strategic',
+		});
+		expect(postureUpdated.rigor).toBe('paranoid');
+		expect(postureUpdated.autonomy).toBe('strategic');
+
+		const meter = await api.getMeter({ workspaceId: 'ws-ipc' });
+		expect(Array.isArray(meter.meters)).toBe(true);
+		expect(Array.isArray(meter.alerts)).toBe(true);
+
+		const ack = await api.acknowledgeWatchdogAlert({ alertId: 'wd_nonexistent' });
+		expect(ack.alertId).toBe('wd_nonexistent');
 	});
 
 	it('forwards throttled crew:state-changed and crew:setup-progress events and cleans up on unsubscribe', async () => {
