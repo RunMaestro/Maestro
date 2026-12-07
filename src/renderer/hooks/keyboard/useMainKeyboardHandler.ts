@@ -10,6 +10,7 @@ import {
 import { DESTINATION_SHORTCUT_IDS, getModalActions, useModalStore } from '../../stores/modalStore';
 import { toggleAllCadenzas } from '../../stores/cadenzaStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
+import { useCrewStore } from '../../stores/crewStore';
 import { reopenDesktopTabIfNeeded } from '../../services/desktopTabClose';
 import { isPromptLinksEnabled, openPromptLinks } from '../../services/promptLinks';
 import { requestEditLastQueuedMessage } from '../../services/editQueuedMessage';
@@ -332,7 +333,11 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				// to spell.
 				let isDestinationSurfaceShortcut = false;
 				for (const id of DESTINATION_SHORTCUT_IDS) {
-					if (ctx.isShortcut(e, id)) {
+					const matched =
+						id === 'computerHistory' || id === 'openCrew'
+							? ctx.isPaneShortcut(e, id)
+							: ctx.isShortcut(e, id);
+					if (matched) {
 						isDestinationSurfaceShortcut = true;
 						break;
 					}
@@ -407,6 +412,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				const isConcertoToggleShortcut =
 					(ctx.isShortcut(e, 'toggleConcerto') || ctx.isShortcut(e, 'toggleCadenzas')) &&
 					ctx.encoreFeatures?.concerto === true;
+				// Crew HQ uses Ctrl+Cmd+C, matched strictly via isPaneShortcut so plain
+				// Cmd+C / Ctrl+C copy is never intercepted.
+				const isCrewToggleShortcut =
+					ctx.isPaneShortcut(e, 'openCrew') && ctx.encoreFeatures?.crew === true;
 				// Allow the zoom shortcuts (Cmd+=/+, Cmd+-, Cmd+Shift+0) even when
 				// modals/overlays are open. `=`/`-` take no Shift (matching the
 				// in/out handler below); `+` is included regardless of Shift because
@@ -468,6 +477,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isMarkdownToggleShortcut &&
 						!isFontSizeShortcut &&
 						!isConcertoToggleShortcut &&
+						!isCrewToggleShortcut &&
 						!isPromptComposerCycleShortcut
 					) {
 						return;
@@ -501,6 +511,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						!isOutputSearchGlobalShortcut &&
 						!isOutputSearchRefocusShortcut &&
 						!isConcertoToggleShortcut &&
+						!isCrewToggleShortcut &&
 						!isFontSizeShortcut
 					) {
 						return;
@@ -1116,6 +1127,23 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				toggleAllCadenzas();
 				trackShortcut('toggleCadenzas');
+			} else if (ctx.isPaneShortcut(e, 'openCrew') && ctx.encoreFeatures?.crew) {
+				// Ctrl+Cmd+C: matched strictly via isPaneShortcut (NEVER isShortcut) so
+				// plain Cmd+C / Ctrl+C copy is never intercepted.
+				e.preventDefault();
+				getModalActions().toggleCrewHq();
+				trackShortcut('openCrew');
+			} else if (ctx.isShortcut(e, 'openCrewDossiers') && ctx.encoreFeatures?.crew) {
+				e.preventDefault();
+				useCrewStore.getState().setActiveTab('roster');
+				getModalActions().setCrewHqOpen(true);
+				trackShortcut('openCrewDossiers');
+			} else if (ctx.isShortcut(e, 'toggleCrewFloating') && ctx.encoreFeatures?.crew) {
+				e.preventDefault();
+				const crewState = useCrewStore.getState();
+				crewState.setFloating(!crewState.floating);
+				getModalActions().setCrewHqOpen(true);
+				trackShortcut('toggleCrewFloating');
 			} else if (
 				ctx.isShortcut(e, 'toggleThroughputGauge') &&
 				ctx.encoreFeatures?.throughputGauge

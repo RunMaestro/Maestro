@@ -593,6 +593,10 @@ function MaestroConsoleInner() {
 		if (!encoreFeatures.concerto) getModalActions().setConcertoStageOpen(false);
 	}, [encoreFeatures.concerto]);
 
+	useEffect(() => {
+		if (!encoreFeatures.crew) getModalActions().setCrewHqOpen(false);
+	}, [encoreFeatures.crew]);
+
 	// --- KEYBOARD SHORTCUT HELPERS ---
 	const { isShortcut, isTabShortcut, isPaneShortcut } = useKeyboardShortcutHelpers({
 		shortcuts,

@@ -9,14 +9,23 @@
  */
 
 import { useCallback, useEffect, useState } from 'react';
-import { CheckCircle2, FolderLock, ShieldAlert, ShieldCheck, Sparkles } from 'lucide-react';
+import {
+	CheckCircle2,
+	Compass,
+	FolderLock,
+	ShieldAlert,
+	ShieldCheck,
+	Sparkles,
+} from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CrewBanterLevel, CrewWorkspaceScope } from '../../../shared/crew/types';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { Spinner } from '../ui/Spinner';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { getModalActions } from '../../stores/modalStore';
 import { useCrewStore } from '../../stores/crewStore';
+import { launchFromSettings } from '../../utils/launchFromSettings';
 import { CrewSetupCard } from '../Crew/CrewSetupCard';
 import { getCrewSemanticColor, sanitizeBoardDisplayText } from '../Crew/crewTheme';
 
@@ -56,6 +65,26 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 	return (
 		<div data-setting-id="encore-crew" className="space-y-4 pt-3">
+			<div className="flex items-center justify-between gap-2">
+				<div className="text-xs" style={{ color: theme.colors.textDim }}>
+					Open Crew HQ to view Live Stage UML diagrams, Team Roster dossiers, and Watercooler
+					controls.
+				</div>
+				<button
+					type="button"
+					onClick={() => launchFromSettings(() => getModalActions().setCrewHqOpen(true))}
+					className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium shrink-0"
+					style={{
+						backgroundColor: theme.colors.accent,
+						color: theme.colors.accentForeground,
+					}}
+					data-testid="crew-settings-open-hq-btn"
+				>
+					<Compass className="w-3.5 h-3.5" aria-hidden="true" />
+					Open Crew HQ
+				</button>
+			</div>
+
 			{/* Setup & One-Click Install + Read-only config dir override */}
 			<div data-setting-id="encore-crew-setup" className="space-y-3">
 				<CrewSetupCard theme={theme} />

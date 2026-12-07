@@ -308,9 +308,10 @@ export function createTabRemoteApi() {
 		 * the main process.
 		 */
 		onRemoteOpenModal: (
-			callback: (params: { surface: string; tab?: string }) => void
+			callback: (params: { surface: string; tab?: string; persona?: string }) => void
 		): (() => void) => {
-			const handler = (_: unknown, params: { surface: string; tab?: string }) => callback(params);
+			const handler = (_: unknown, params: { surface: string; tab?: string; persona?: string }) =>
+				callback(params);
 			ipcRenderer.on('remote:openModal', handler);
 			return () => ipcRenderer.removeListener('remote:openModal', handler);
 		},

@@ -2,6 +2,7 @@ import { NotificationCenterHost } from './NotificationCenter';
 import { useSettingsStore } from '../stores/settingsStore';
 import { lazy, memo, Suspense, useMemo } from 'react';
 import {
+	getModalActions,
 	useModalActions,
 	useModalStore,
 	selectModalOpen,
@@ -92,6 +93,7 @@ const PianolaModal = lazy(() =>
 const ComputerHistoryViewer = lazy(() =>
 	import('./ComputerHistory').then((m) => ({ default: m.ComputerHistoryViewer }))
 );
+const CrewModal = lazy(() => import('./Crew/CrewModal').then((m) => ({ default: m.CrewModal })));
 
 /**
  * Props for the AppStandaloneModals component.
@@ -302,6 +304,7 @@ function AppStandaloneModalsInner({
 	} = useModalActions();
 	const didYouKnowOpen = useModalStore(selectModalOpen('didYouKnow'));
 	const didYouKnowData = useModalStore(selectModalData('didYouKnow'));
+	const crewHqOpen = useModalStore(selectModalOpen('crewHq'));
 
 	// Self-source file explorer state
 	const isGraphViewOpen = useFileExplorerStore((s) => s.isGraphViewOpen);
@@ -509,6 +512,17 @@ function AppStandaloneModalsInner({
 			{canOpenComputerHistory(encoreFeatures) && computerHistoryOpen && (
 				<Suspense fallback={null}>
 					<ComputerHistoryViewer theme={theme} onClose={() => setComputerHistoryOpen(false)} />
+				</Suspense>
+			)}
+
+			{/* --- MAESTRO CREW HQ (parked while Encore crew is enabled, outside MainPanel isolation) --- */}
+			{encoreFeatures.crew && (
+				<Suspense fallback={null}>
+					<CrewModal
+						theme={theme}
+						isOpen={crewHqOpen}
+						onClose={() => getModalActions().setCrewHqOpen(false)}
+					/>
 				</Suspense>
 			)}
 

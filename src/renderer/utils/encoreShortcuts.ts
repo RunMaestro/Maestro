@@ -24,6 +24,9 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	toggleCadenzas: 'concerto',
 	toggleThroughputGauge: 'throughputGauge',
 	openPromptLinks: 'promptLinks',
+	openCrew: 'crew',
+	openCrewDossiers: 'crew',
+	toggleCrewFloating: 'crew',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

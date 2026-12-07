@@ -826,7 +826,7 @@ interface MaestroAPI {
 				| Promise<import('../shared/notificationInbox').NotificationInboxResult>
 		) => () => void;
 		onRemoteOpenModal: (
-			callback: (params: { surface: string; tab?: string }) => void
+			callback: (params: { surface: string; tab?: string; persona?: string }) => void
 		) => () => void;
 		onRemoteOpenDocumentGraph: (
 			callback: (params: {

@@ -16,6 +16,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 import { useUIStore } from '../stores/uiStore';
 import { useFeedbackDraftStore } from '../stores/feedbackDraftStore';
 import { useThroughputGaugeStore } from '../stores/throughputGaugeStore';
+import { useCrewStore, type CrewModalTab } from '../stores/crewStore';
 import { notifyToast, useNotificationStore } from '../stores/notificationStore';
 import { resolveUiSurface, resolveUiSurfaceTab, uiSurfaceRefusal } from '../../shared/uiSurfaces';
 import { isWebDesktop } from './runtimeContext';
@@ -38,7 +39,11 @@ export interface OpenUiSurfaceResult {
  * a setting the user never touched. (`maestro-cli open` gets the same refusal
  * from the main process, which checks before the renderer is asked.)
  */
-export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceResult {
+export function openUiSurface(
+	surfaceId: string,
+	tabId?: string,
+	options?: { persona?: string }
+): OpenUiSurfaceResult {
 	const surface = resolveUiSurface(surfaceId);
 	if (!surface) return { ok: false, error: `Unknown surface "${surfaceId}"` };
 
@@ -69,6 +74,19 @@ export function openUiSurface(surfaceId: string, tabId?: string): OpenUiSurfaceR
 		case 'settings':
 			actions.openSettings(tab ? (tab.id as SettingsTab) : undefined);
 			return { ok: true };
+		case 'crew': {
+			const crewStore = useCrewStore.getState();
+			if (tab) {
+				crewStore.setActiveTab(tab.id as CrewModalTab);
+			} else if (options?.persona) {
+				crewStore.setActiveTab('roster');
+			}
+			if (options?.persona) {
+				crewStore.setSelectedPersonaId(options.persona);
+			}
+			actions.setCrewHqOpen(true);
+			return { ok: true };
+		}
 		case 'cue':
 			if (tab) actions.openCueModalWithTab(tab.id as NonNullable<CueModalData['initialTab']>);
 			else actions.setCueModalOpen(true);

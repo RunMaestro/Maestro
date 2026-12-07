@@ -91,7 +91,6 @@ export const UI_SURFACES: UiSurface[] = [
 		encore: 'promptLinks',
 	},
 	{
-		// `shortcutId: 'openCrew'` lands in Phase 4 when `openCrew` is added to DEFAULT_SHORTCUTS.
 		id: 'crew',
 		label: 'Crew HQ',
 		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
@@ -103,8 +102,9 @@ export const UI_SURFACES: UiSurface[] = [
 			{ id: 'roster', label: 'Team & Dossiers' },
 			{ id: 'watercooler', label: 'Management & Watercooler' },
 		],
-		commandPalette: 'Crew: Open Live Stage',
-		click: 'Crew HQ in the Left Bar hamburger menu',
+		shortcutId: 'openCrew',
+		commandPalette: 'Crew: Open Crew HQ',
+		click: 'Crew HQ in the Left Bar hamburger menu or Left Bar footer',
 		encore: 'crew',
 	},
 	{
