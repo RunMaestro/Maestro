@@ -276,6 +276,33 @@ describe('cue-presence-trigger-source', () => {
 			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
 		});
 
+		it('does not fire the same absence again after a reload rebuilds the source', () => {
+			const os = installFakeProvider();
+			const first = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			vi.advanceTimersByTime(15 * MIN);
+			expect(first.emit).toHaveBeenCalledTimes(1);
+
+			first.source.stop();
+			const reloaded = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
+			vi.advanceTimersByTime(60 * MIN);
+			expect(reloaded.emit).not.toHaveBeenCalled();
+		});
+
+		it('keeps a leave timer longer than the 32-bit timer limit from firing early', () => {
+			const os = installFakeProvider();
+			const { emit } = startSource(
+				makeSub({ event: 'presence.leave', away_minutes: 40 * 24 * 60 })
+			);
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			vi.advanceTimersByTime(30 * 24 * 60 * MIN);
+			expect(emit).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(11 * 24 * 60 * MIN);
+			expect(emit).toHaveBeenCalledTimes(1);
+		});
+
 		it('arms the leave timer when started while the user is already away', () => {
 			const os = installFakeProvider();
 			// Another subscription keeps the shared monitor active, so this source's

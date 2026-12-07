@@ -33,6 +33,27 @@ const LEAVE_LATE_TOLERANCE_MS = 60_000;
 
 const MINUTE_MS = 60_000;
 
+/** Largest delay `setTimeout` honors; a longer one fires after 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/**
+ * The absence each `presence.leave` subscription last fired for, keyed by
+ * session and subscription name, per monitor. A YAML reload rebuilds the
+ * source, and the rebuilt one would otherwise fire the same absence again.
+ * Held beside the monitor, so it outlives the source and resets with the
+ * monitor; a new absence has a new `awaySince`, so it never blocks.
+ */
+const firedLeavesByMonitor = new WeakMap<object, Map<string, number>>();
+
+function firedLeavesFor(monitor: object): Map<string, number> {
+	let fired = firedLeavesByMonitor.get(monitor);
+	if (!fired) {
+		fired = new Map();
+		firedLeavesByMonitor.set(monitor, fired);
+	}
+	return fired;
+}
+
 export function createCuePresenceTriggerSource(
 	ctx: CueTriggerSourceContext
 ): CueTriggerSource | null {
@@ -54,6 +75,8 @@ export function createCuePresenceTriggerSource(
 			? subscription.away_minutes
 			: DEFAULT_PRESENCE_AWAY_MINUTES;
 	const awayMs = awayMinutes * MINUTE_MS;
+	const leaveKey = `${ctx.session.id}\u0000${subscription.name}`;
+	const firedLeaves = firedLeavesFor(monitor);
 	const settleMs =
 		typeof subscription.settle_minutes === 'number' && subscription.settle_minutes > 0
 			? subscription.settle_minutes * MINUTE_MS
@@ -83,10 +106,16 @@ export function createCuePresenceTriggerSource(
 		timer = setTimeout(
 			() => {
 				timer = null;
+				// A threshold more than MAX_TIMER_MS away is armed in slices; wake
+				// and re-arm until the real due time.
+				if (Date.now() < dueAt) {
+					arm(dueAt, onFire);
+					return;
+				}
 				timerDueAt = null;
 				onFire();
 			},
-			Math.max(0, dueAt - Date.now())
+			Math.min(Math.max(0, dueAt - Date.now()), MAX_TIMER_MS)
 		);
 	}
 
@@ -114,6 +143,7 @@ export function createCuePresenceTriggerSource(
 			clearTimer();
 			return;
 		}
+		if (firedLeaves.get(leaveKey) === t.awaySince) return;
 		const dueAt = t.awaySince + awayMs;
 		// A threshold already behind us (the absence began before it was noticed)
 		// fires straight away; lateness is measured from when it was meant to run.
@@ -124,6 +154,9 @@ export function createCuePresenceTriggerSource(
 			const now = Date.now();
 			const snapshot = monitor!.getSnapshot();
 			if (!snapshot.away || snapshot.awaySince !== t.awaySince) return;
+			// Consumed either way: a skipped absence must not be re-judged after a
+			// reload, where its late-timer check would pass against a fresh schedule.
+			firedLeaves.set(leaveKey, t.awaySince);
 			// A sleep that crossed the due time froze the timer, even when it wakes
 			// within the tolerance below. A due time already behind us at arm time
 			// predates this timer, so only the lateness check applies to it.
@@ -135,6 +168,11 @@ export function createCuePresenceTriggerSource(
 				);
 				return;
 			}
+			// The cached `away` flag only moves on a poll; read idle time now so a
+			// user who came back since the last poll does not get a leave.
+			monitor!.refresh();
+			const refreshed = monitor!.getSnapshot();
+			if (!refreshed.away || refreshed.awaySince !== t.awaySince) return;
 			fire(
 				{
 					presence: 'leave',
@@ -168,13 +206,20 @@ export function createCuePresenceTriggerSource(
 		}
 		pendingReturn = { awaySince, returnedAt: t.at, reason: t.reason };
 		arm(t.at + settleMs, () => {
-			const settled = pendingReturn;
-			pendingReturn = null;
 			// The cached `away` flag only moves on a poll, and the monitor polls
 			// every 15s while present. Read idle time now so a return that is
-			// already walking away again inside the window is dropped.
+			// already walking away again inside the window is dropped. The pending
+			// return stays set through the refresh: an away transition it emits
+			// carries the absence forward itself, and the check below covers a
+			// refresh that changes nothing.
 			monitor!.refresh();
-			if (!settled || monitor!.getSnapshot().away) return;
+			const settled = pendingReturn;
+			pendingReturn = null;
+			if (!settled) return;
+			if (monitor!.getSnapshot().away) {
+				carriedAwaySince = settled.awaySince;
+				return;
+			}
 			fire(returnPayload(settled.awaySince, settled.returnedAt, settled.reason), settled.reason);
 		});
 	}

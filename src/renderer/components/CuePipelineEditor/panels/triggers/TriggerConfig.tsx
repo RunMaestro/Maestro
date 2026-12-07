@@ -133,12 +133,12 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	 * the index signature happy without enumerating each one.
 	 */
 	const updateNumericConfig = useCallback(
-		(key: keyof TriggerNodeData['config'], raw: string) => {
+		(key: keyof TriggerNodeData['config'], raw: string, fractional = false) => {
 			const next = { ...localConfig } as Record<string, unknown>;
 			if (raw === '') {
 				delete next[key as string];
 			} else {
-				const parsed = parseInt(raw, 10);
+				const parsed = fractional ? Number.parseFloat(raw) : parseInt(raw, 10);
 				if (!Number.isFinite(parsed)) return;
 				next[key as string] = parsed;
 			}
@@ -458,7 +458,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 								type="number"
 								min={0}
 								value={localConfig.settle_minutes ?? ''}
-								onChange={(e) => updateNumericConfig('settle_minutes', e.target.value)}
+								onChange={(e) => updateNumericConfig('settle_minutes', e.target.value, true)}
 								placeholder="0"
 								style={themedInputStyle}
 							/>
@@ -467,7 +467,7 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
 						{isReturn
 							? 'Fires when you come back to this machine (unlock, or the first keystroke after going idle) from an absence at least this long. A settle window waits that long after you return and drops the event if you lock or leave again first.'
-							: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A machine that goes to sleep before then fires nothing.'}
+							: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A sleep that covers that mark cancels the leave; a short sleep before it does not.'}
 					</div>
 				</div>
 			);

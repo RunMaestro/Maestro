@@ -646,9 +646,27 @@ Fire on **you**: `presence.return` when you come back to the machine Maestro run
 
 **Behavior:**
 
-- `presence.leave` fires only while the machine is awake. A laptop that goes to sleep before `away_minutes` runs out fires nothing, and the leave is not replayed on wake (you are back by then).
+- `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark: the leave is not replayed on wake (you are back by then). A short sleep that starts and ends before the mark does not cancel it, and the leave still fires on time.
+- Each absence fires a `presence.leave` at most once per subscription, including across a YAML reload while you are still away.
 - With `settle_minutes`, a return that is followed by a lock, sleep, or a minute of idleness inside the window is dropped. The absence carries over: two hours away broken by a ten-second glance still counts as two hours when you come back for real.
 - Presence is always measured on the machine running Maestro, even for agents that run on an SSH remote.
+
+**Example:**
+
+```yaml
+subscriptions:
+  - name: welcome-back
+    event: presence.return
+    away_minutes: 30
+    settle_minutes: 2
+    prompt: |
+      I was away for {{CUE_AWAY_MINUTES}} minutes (since {{CUE_AWAY_SINCE}}).
+      Summarize what changed in this project while I was gone.
+  - name: stepped-away
+    event: presence.leave
+    away_minutes: 15
+    prompt: I stepped away. Leave a status note on anything waiting for my review.
+```
 
 ---
 
@@ -700,19 +718,6 @@ With `signature_header`, the sender signs the raw body with HMAC-SHA256 and send
 
 ```yaml
 subscriptions:
-  - name: welcome-back
-    event: presence.return
-    away_minutes: 30
-    settle_minutes: 2
-    prompt: |
-      I was away for {{CUE_AWAY_MINUTES}} minutes (since {{CUE_AWAY_SINCE}}).
-      Summarize what changed in this project while I was gone.
-
-  - name: stepped-away
-    event: presence.leave
-    away_minutes: 15
-    prompt: I stepped away. Leave a status note on anything waiting for my review.
-
   - name: pr-opened
     event: webhook.received
     webhook:

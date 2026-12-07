@@ -361,9 +361,9 @@ A subscription never overlaps itself in either lane.
 
 **`time.once`:** `{{CUE_FIRE_AT}}` (the originally-scheduled fire timestamp, ISO-8601 with timezone - handy for "you asked me to remind you at {{CUE_FIRE_AT}}" phrasing in notify messages or prompts)
 
-**`presence.return` / `presence.leave`:** `{{CUE_PRESENCE_REASON}}` (`unlock`, `input`, `session-active` on a return; `lock`, `idle`, `suspend`, `session-inactive` on a leave), `{{CUE_AWAY_SINCE}}` (ISO timestamp of the user's last input before the absence), `{{CUE_AWAY_MINUTES}}` (whole minutes away)
+**`presence.return` / `presence.leave`:** `{{CUE_PRESENCE_REASON}}` (`unlock`, `input`, `session-active` on a return; `lock`, `idle`, `suspend`, `session-inactive` on a leave), `{{CUE_AWAY_SINCE}}` (ISO timestamp of the user's last input before the absence; on a return that a settle window carried forward, the start of the original absence), `{{CUE_AWAY_MINUTES}}` (whole minutes away)
 
-Presence is measured on the machine running Maestro, never on an SSH remote. Reach for it when the user says "when I get back", "when I sit down", "when I step away", or "when I leave my desk" - not for a fixed clock time, which is `time.scheduled`. A `presence.leave` fires only while the machine is awake: a laptop that goes to sleep before `away_minutes` runs out fires nothing. With `settle_minutes`, a return waits that long and is dropped if the user locks or goes idle again first, so a quick glance at the screen does not fire it.
+Presence is measured on the machine running Maestro, never on an SSH remote. Reach for it when the user says "when I get back", "when I sit down", "when I step away", or "when I leave my desk" - not for a fixed clock time, which is `time.scheduled`. A `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark; a short sleep before the mark does not cancel it. With `settle_minutes`, a return waits that long and is dropped if the user locks or goes idle again first, so a quick glance at the screen does not fire it.
 
 ### CLI
 

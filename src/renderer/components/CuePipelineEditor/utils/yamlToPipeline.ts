@@ -326,6 +326,7 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 		case 'presence.leave':
 			if (sub.away_minutes != null) config.away_minutes = sub.away_minutes;
 			if (sub.settle_minutes != null) config.settle_minutes = sub.settle_minutes;
+			if (sub.filter != null) config.filter = sub.filter;
 			break;
 		case 'webhook.received':
 			// A literal `secret` is hydrated (and re-emitted on save) purely so

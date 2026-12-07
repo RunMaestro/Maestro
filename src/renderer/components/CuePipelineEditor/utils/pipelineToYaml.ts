@@ -231,6 +231,9 @@ function applyTriggerEventConfig(sub: CueSubscription, triggerData: TriggerNodeD
 			) {
 				sub.settle_minutes = triggerData.config.settle_minutes;
 			}
+			if (triggerData.config.filter) {
+				sub.filter = triggerData.config.filter;
+			}
 			break;
 		case 'webhook.received': {
 			// `secret` and `secret_env` are mutually exclusive in the schema, so

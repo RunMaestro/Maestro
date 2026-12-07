@@ -51,7 +51,9 @@ export function triggerGroupKey(sub: CueSubscription): string {
 		retrigger_on_comments: sub.retrigger_on_comments ?? null,
 		max_notifications: sub.max_notifications ?? null,
 		away_minutes: sub.away_minutes ?? null,
-		settle_minutes: sub.settle_minutes ?? null,
+		// 0 is the runtime default and is never written to YAML, so an explicit 0
+		// and an omitted value are the same trigger.
+		settle_minutes: sub.settle_minutes ? sub.settle_minutes : null,
 		// Without the webhook block, two `webhook.received` subs on different
 		// paths (or different secrets) collapse into one visual trigger, and the
 		// next save rewrites both to whichever config won - silently breaking a
