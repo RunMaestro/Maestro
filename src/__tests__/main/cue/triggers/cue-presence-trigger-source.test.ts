@@ -276,8 +276,43 @@ describe('cue-presence-trigger-source', () => {
 			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
 		});
 
+		it('fires a leave whose timer a short sleep delayed, when the sleep ended before the mark', () => {
+			const os = installFakeProvider();
+			const { emit, onLog } = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			vi.advanceTimersByTime(5 * MIN);
+			// Two-minute sleep inside the countdown. The monotonic timer does not
+			// run while asleep, so it fires two minutes after the wall-clock mark.
+			os.signal('suspend');
+			vi.setSystemTime(Date.now() + 2 * MIN);
+			os.signal('resume');
+			vi.advanceTimersByTime(10 * MIN);
+			expect(emit).toHaveBeenCalledTimes(1);
+			expect(onLog).not.toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
+		});
+
+		it('drops a late-started leave when a sleep covered the mark before the source started', () => {
+			const os = installFakeProvider();
+			// Another subscription keeps the shared monitor active across the sleep.
+			getCuePresenceMonitor()!.subscribe(vi.fn());
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			os.signal('suspend');
+			vi.setSystemTime(Date.now() + 5 * MIN);
+			os.signal('resume');
+			// The 1-minute mark passed during the sleep; the source starts after it.
+			const { emit, onLog } = startSource(makeSub({ event: 'presence.leave', away_minutes: 1 }));
+			vi.advanceTimersByTime(MIN);
+			expect(emit).not.toHaveBeenCalled();
+			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
+		});
+
 		it('does not fire the same absence again after a reload rebuilds the source', () => {
 			const os = installFakeProvider();
+			// Another subscription keeps the monitor active across the reload, so the
+			// absence survives it and only the fired-leave record can stop a repeat.
+			getCuePresenceMonitor()!.subscribe(vi.fn());
 			const first = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
 			os.setIdleSeconds(0);
 			os.signal('lock-screen');

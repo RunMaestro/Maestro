@@ -158,10 +158,14 @@ export function createCuePresenceTriggerSource(
 			// reload, where its late-timer check would pass against a fresh schedule.
 			firedLeaves.set(leaveKey, t.awaySince);
 			// A sleep that crossed the due time froze the timer, even when it wakes
-			// within the tolerance below. A due time already behind us at arm time
-			// predates this timer, so only the lateness check applies to it.
-			const sleptThrough = dueAt > armedAt && monitor!.sleptAcross(dueAt);
-			if (sleptThrough || now - scheduledFor > LEAVE_LATE_TOLERANCE_MS) {
+			// within the tolerance below. This holds for a late start too: a sleep
+			// that covered the mark cancels the leave whenever the source started.
+			const sleptThrough = monitor!.sleptAcross(dueAt);
+			// A sleep that began during the countdown and ended before the due time
+			// also delays the timer by its length. The leave still belongs at the
+			// mark, so that delay is not a reason to drop it.
+			const delayedBySleep = monitor!.sleptSince(armedAt);
+			if (sleptThrough || (now - scheduledFor > LEAVE_LATE_TOLERANCE_MS && !delayedBySleep)) {
 				ctx.onLog(
 					'cue',
 					`[CUE] "${subscription.name}" skipped: the machine slept through the ${awayMinutes}m away threshold`

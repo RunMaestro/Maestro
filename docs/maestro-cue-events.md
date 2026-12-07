@@ -647,7 +647,7 @@ Fire on **you**: `presence.return` when you come back to the machine Maestro run
 **Behavior:**
 
 - `presence.leave` is cancelled by a sleep that covers the `away_minutes` mark: the leave is not replayed on wake (you are back by then). A short sleep that starts and ends before the mark does not cancel it, and the leave still fires on time.
-- Each absence fires a `presence.leave` at most once per subscription, including across a YAML reload while you are still away.
+- Each absence fires a `presence.leave` at most once per subscription, including across a YAML reload while you are still away, as long as another presence subscription keeps the monitor running. When a reload stops the monitor, the absence is measured again from your last input, so it can fire once more.
 - With `settle_minutes`, a return that is followed by a lock, sleep, or a minute of idleness inside the window is dropped. The absence carries over: two hours away broken by a ten-second glance still counts as two hours when you come back for real.
 - Presence is always measured on the machine running Maestro, even for agents that run on an SSH remote.
 

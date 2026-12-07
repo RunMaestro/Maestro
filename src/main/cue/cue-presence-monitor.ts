@@ -156,6 +156,14 @@ export class CuePresenceMonitor {
 		);
 	}
 
+	/**
+	 * True when the most recent sleep began at or after `t`. A timer armed at `t`
+	 * was frozen by it, so its lateness is the sleep, not a stalled callback.
+	 */
+	sleptSince(t: number): boolean {
+		return this.suspendedAt !== null && this.suspendedAt >= t;
+	}
+
 	/** Exposed for tests and for the provider adapter; normally driven by the provider. */
 	handleSignal(signal: PresenceSignal): void {
 		const now = Date.now();
