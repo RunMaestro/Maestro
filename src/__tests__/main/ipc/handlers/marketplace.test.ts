@@ -14,11 +14,11 @@ import { ipcMain, App } from 'electron';
 import fs from 'fs/promises';
 import crypto from 'crypto';
 import path from 'path';
-import Store from 'electron-store';
 import {
 	registerMarketplaceHandlers,
 	MarketplaceHandlerDependencies,
 } from '../../../../main/ipc/handlers/marketplace';
+import { getSshRemoteById } from '../../../../main/stores';
 import { rebaseAssetReferences } from '../../../../main/services/marketplace-service';
 import type { MarketplaceManifest, MarketplaceCache } from '../../../../shared/marketplace-types';
 import type { SshRemoteConfig } from '../../../../shared/types';
@@ -33,6 +33,11 @@ vi.mock('electron', () => ({
 		getPath: vi.fn(),
 		on: vi.fn(),
 	},
+}));
+
+// Mock stores
+vi.mock('../../../../main/stores', () => ({
+	getSshRemoteById: vi.fn(),
 }));
 
 // Mock fs/promises
@@ -171,22 +176,14 @@ describe('marketplace IPC handlers', () => {
 			getVersion: vi.fn().mockReturnValue('999.0.0'),
 		} as unknown as App;
 
-		// Setup mock settings store for SSH remote lookup
-		// The get function is called with (key, defaultValue) - we mock it to return sshRemotes
-		mockSettingsStore = {
-			get: vi.fn().mockImplementation((key: string, defaultValue?: unknown) => {
-				if (key === 'sshRemotes') {
-					return [sampleSshRemote];
-				}
-				return defaultValue;
-			}),
-			set: vi.fn(),
-		};
+		// Configure shared SSH remote lookup mock
+		vi.mocked(getSshRemoteById).mockImplementation((id: string) =>
+			id === sampleSshRemote.id ? sampleSshRemote : undefined
+		);
 
 		// Setup dependencies
 		mockDeps = {
 			app: mockApp,
-			settingsStore: mockSettingsStore as unknown as Store,
 		};
 
 		// Default mock for crypto.randomUUID
@@ -1365,10 +1362,7 @@ describe('marketplace IPC handlers', () => {
 				// The user explicitly opted into SSH; silently importing
 				// locally would land on the wrong host. The handler must
 				// reject before any filesystem call.
-				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
-					if (key === 'sshRemotes') return [];
-					return defaultValue;
-				});
+				vi.mocked(getSshRemoteById).mockReturnValue(undefined);
 
 				const handler = handlers.get('marketplace:importPlaybook');
 				const result = await handler!(
@@ -1388,10 +1382,7 @@ describe('marketplace IPC handlers', () => {
 			});
 
 			it('should fail loudly when SSH remote is disabled', async () => {
-				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
-					if (key === 'sshRemotes') return [{ ...sampleSshRemote, enabled: false }];
-					return defaultValue;
-				});
+				vi.mocked(getSshRemoteById).mockReturnValue({ ...sampleSshRemote, enabled: false });
 
 				const handler = handlers.get('marketplace:importPlaybook');
 				const result = await handler!(
