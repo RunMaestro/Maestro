@@ -173,6 +173,25 @@ This is different from **Context: Compact** above. The automatic path keeps you 
 
 Auto Run tasks are not compacted automatically.
 
+### Your Prompts After a Compaction
+
+A compaction in place replaces the conversation with a summary. A summary can paraphrase what you asked, or drop the request that was in progress. Here is how each provider handles your own prompts:
+
+| Provider            | Your prompts after a compaction                                                                                                                                                                     |
+| ------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Claude Code**     | Maestro gives them back. A small hook in the Claude sessions Maestro starts adds your prompts back word for word: your last 12 (about 6,000 characters), plus every prompt that starts with `pin:`. |
+| **Codex**           | Built in. Codex keeps your newest messages word for word through a compaction, up to about 20,000 tokens.                                                                                           |
+| **Other providers** | Not covered. They may keep only the summary.                                                                                                                                                        |
+
+About the Claude Code hook:
+
+- It lives in Maestro's data folder, under `claude-hooks/`, and Maestro rewrites it when it updates.
+- It loads only in the Claude sessions Maestro starts, through Claude's `--settings` flag. Your own `~/.claude/settings.json` and the Claude sessions you start yourself are not changed.
+- It runs only after a compaction. It adds back only what you typed (no tool output or shell commands) and tells the model these are your earlier words, not new requests.
+- It never blocks a compaction. If it fails, the compaction goes ahead as before.
+- It covers compactions in place: Claude's own and Maestro's Automatic Compaction. **Context: Compact** opens a new tab from a summary, so it is not covered.
+- It applies to agents the Maestro desktop app starts on this computer. Agents on an SSH remote, Cue runs, and a headless `maestro-cli host` do not get it. An agent whose Custom Arguments already pass `--settings` keeps its own settings instead.
+
 ### How Compaction Works
 
 Compaction uses a multi-pass approach to handle conversations of any size:

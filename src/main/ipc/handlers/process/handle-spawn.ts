@@ -136,6 +136,7 @@ import {
 	applyCopilotPreamble,
 } from '../../../../shared/maestro-lib/turns/args';
 import { cleanupSessionRelay, preparePermissionRelayArgs } from '../../../permission-relay';
+import { ensureCompactRefeedHook, withCompactRefeedSettings } from '../../../claude-compact-refeed';
 import {
 	primeOmpModelCatalog,
 	computeOmpCatalogKey,
@@ -1113,6 +1114,16 @@ async function handleProcessSpawnImpl(
 		);
 		cleanupRunProofs();
 		return { success: false, pid: 0 };
+	}
+
+	// Claude Code (local, print or maestro-p): load the hook that hands the
+	// user's own prompts back after a compaction, through `--settings`, so it
+	// reaches only the Claude sessions Maestro launches. Codex keeps the newest
+	// user messages through compaction on its own. An unavailable hook never
+	// stops the spawn.
+	if (agent?.id === 'claude-code' && !isSshEnabled && harnessControlMode !== 'native') {
+		const refeedSettings = await ensureCompactRefeedHook(app.getPath('userData'));
+		if (refeedSettings) finalArgs = withCompactRefeedSettings(finalArgs, refeedSettings);
 	}
 
 	signal.throwIfAborted();

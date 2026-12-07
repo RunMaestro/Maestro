@@ -59,6 +59,12 @@ vi.mock('../../../main/cue/cue-cli-executor', () => ({
 	resolveMaestroCliScriptPath: () => '/opt/maestro/maestro-cli.js',
 }));
 vi.mock('../../../main/permission-relay', () => ({ preparePermissionRelayArgs: vi.fn() }));
+// The compact re-feed hook is a file on the desktop's own machine, loaded with `--settings`
+// only on desktop launches (see handle-spawn); the shared turn assembly does not carry it.
+vi.mock('../../../main/claude-compact-refeed', () => ({
+	ensureCompactRefeedHook: vi.fn(async () => null),
+	withCompactRefeedSettings: (args: string[]) => args,
+}));
 vi.mock('../../../main/power-manager', () => ({
 	powerManager: { addBlockReason: vi.fn(), removeBlockReason: vi.fn() },
 }));
