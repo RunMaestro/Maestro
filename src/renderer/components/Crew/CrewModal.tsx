@@ -55,6 +55,8 @@ import {
 } from '../../utils/modalSizing';
 import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
 import { CrewStageView } from './CrewStageView';
+import { CrewRosterView } from './CrewRosterView';
+import { CrewDossierModal } from './CrewDossierView';
 import type { CrewWorkspaceScope } from '../../../shared/crew/types';
 
 export const CREW_HQ_RESIZE_KEY = 'crew-hq';
@@ -96,7 +98,22 @@ export function CrewModal({
 	const setFloating = useCrewStore((s) => s.setFloating);
 	const savedPosition = useCrewStore((s) => s.floatingPosition);
 	const persistPosition = useCrewStore((s) => s.setFloatingPosition);
+	const dossierModalPersonaId = useCrewStore((s) => s.dossierModalPersonaId);
 	const setDossierModalPersonaId = useCrewStore((s) => s.setDossierModalPersonaId);
+	const dossier = useCrewStore((s) => s.dossier);
+	const dossierLoading = useCrewStore((s) => s.dossierLoading);
+	const dossierError = useCrewStore((s) => s.dossierError);
+	const dossierHorizon = useCrewStore((s) => s.dossierHorizon);
+	const setDossierHorizon = useCrewStore((s) => s.setDossierHorizon);
+	const dossierWindowMode = useCrewStore((s) => s.dossierWindowMode);
+	const setDossierWindowMode = useCrewStore((s) => s.setDossierWindowMode);
+	const roster = useCrewStore((s) => s.roster);
+	const settings = useCrewStore((s) => s.settings);
+	const applyRosterAction = useCrewStore((s) => s.applyRosterAction);
+	const triggerBanter = useCrewStore((s) => s.triggerBanter);
+	const refreshHighlight = useCrewStore((s) => s.refreshHighlight);
+	const exportDossier = useCrewStore((s) => s.exportDossier);
+	const loadDossier = useCrewStore((s) => s.loadDossier);
 	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const loadSetupStatus = useCrewStore((s) => s.loadSetupStatus);
 	const forceRefresh = useCrewStore((s) => s.forceRefresh);
@@ -383,15 +400,7 @@ export function CrewModal({
 						/>
 					)}
 					{activeTab === 'roster' &&
-						(rosterTabSlot ?? (
-							<div
-								className="p-6 text-xs"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-roster-placeholder"
-							>
-								Team Roster and Agent Dossiers load here.
-							</div>
-						))}
+						(rosterTabSlot ?? <CrewRosterView theme={theme} colorBlindMode={colorBlindMode} />)}
 					{activeTab === 'watercooler' &&
 						(watercoolerTabSlot ?? (
 							<div
@@ -405,7 +414,34 @@ export function CrewModal({
 				</main>
 			</Modal>
 
-			{dossierDetailModalSlot}
+			{dossierDetailModalSlot ?? (
+				<CrewDossierModal
+					isOpen={Boolean(isOpen && dossierModalPersonaId)}
+					onClose={() => setDossierModalPersonaId(null)}
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					dossier={dossier?.profile.id === dossierModalPersonaId ? dossier : null}
+					roster={roster}
+					autonomyLevel={settings?.autonomyLevel ?? 'critical_only'}
+					banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
+					aiPolishEnabled={settings?.spotlightAiPolishEnabled ?? false}
+					sanitizedShareMode={sanitizedShareMode}
+					horizon={dossierHorizon}
+					onHorizonChange={setDossierHorizon}
+					windowMode={dossierWindowMode}
+					onWindowModeChange={setDossierWindowMode}
+					loading={dossierLoading}
+					error={dossierError}
+					onRetry={() => {
+						if (dossierModalPersonaId) void loadDossier(dossierModalPersonaId);
+					}}
+					onRosterAction={applyRosterAction}
+					onTriggerBanter={(kind, pid) => triggerBanter(kind, pid)}
+					onRefreshHighlight={(pid, h, ai) => refreshHighlight(pid, h, ai)}
+					onExportDossier={(pid, fmt) => exportDossier(pid, fmt, false)}
+					onSelectTeammate={(pid) => setDossierModalPersonaId(pid)}
+				/>
+			)}
 		</>
 	);
 }

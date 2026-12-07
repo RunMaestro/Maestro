@@ -1,0 +1,592 @@
+/**
+ * CrewRosterView - Surface 2 ("Team Roster & Browseable Agent Dossiers").
+ *
+ * Displays all 13+ Universal Personas + discovered DomainCraft/session drop-ins with:
+ * - `<FilterInput>` searching persona name, alter-ego, role, gates, squad
+ * - Squad `<SegmentedControl>` (`All | Governance | Core Build | Ops | Growth`)
+ * - Cards vs Table view toggle (`<SortableTh>` + `useTableSort`)
+ * - Toolbar `<Pager>` (`usePagination`, pageSize = 32, hidden when single page)
+ * - Hired/engaged vs standby icon+text status pills, 1-click Hire/Bench actions,
+ *   and inline Dossier drill-down (`CrewDossierView`).
+ */
+
+import { useCallback, useMemo, useState } from 'react';
+import { LayoutGrid, Table2, UserMinus, UserPlus } from 'lucide-react';
+import type { Theme } from '../../types';
+import type { CrewPersonaProfile } from '../../../shared/crew/types';
+import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
+import { FilterInput } from '../ui/FilterInput';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { SortableTh } from '../ui/SortableTh';
+import { Pager } from '../ui/Pager';
+import { SkeletonBox } from '../ui/SkeletonBox';
+import { Sparkline } from '../widgets';
+import { useTableSort } from '../../hooks/ui/useTableSort';
+import { usePagination } from '../../hooks/ui/usePagination';
+import { useCrewStore } from '../../stores/crewStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { CrewDossierView } from './CrewDossierView';
+import {
+	CrewAvatar,
+	CrewStatusIcon,
+	getCrewEngagementVisual,
+	getCrewSquadColor,
+	getPersonaSubtitle,
+} from './crewTheme';
+
+export interface CrewRosterViewProps {
+	theme: Theme;
+	colorBlindMode: boolean;
+}
+
+type RosterSortKey = 'name' | 'squad' | 'status' | 'rigor';
+type RosterViewMode = 'cards' | 'table';
+type SquadFilter = 'all' | 'governance' | 'build' | 'ops' | 'growth';
+
+const ROSTER_PAGE_SIZE = 32;
+
+function buildFallbackCatalogProfiles(): CrewPersonaProfile[] {
+	return CREW_BUILTIN_PERSONA_CATALOG.map((entry, idx) => ({
+		id: entry.id,
+		handle: entry.handle,
+		displayName: entry.displayName,
+		version: 'catalog',
+		kind: entry.kind,
+		squad: entry.squad,
+		roleSummary: entry.roleSummary,
+		wireEnvelope: entry.wireEnvelope,
+		storeFile: entry.storeFile,
+		skills: [entry.id],
+		gates: [...entry.gates],
+		pushbackDomain: entry.pushbackDomain,
+		alterEgos: entry.alterEgos.map((a) => ({ ...a })),
+		activeAlterEgoId: entry.alterEgos[0]?.id ?? null,
+		avatarDataUrl: null,
+		accentColor: String(idx),
+		installed: false,
+		hired: false,
+		engagementStatus: 'idle',
+		rigorLevel: 'full',
+		banterLevel: 'playful',
+		nickname: null,
+		source: 'builtin_fallback',
+	}));
+}
+
+export function CrewRosterView({ theme, colorBlindMode }: CrewRosterViewProps) {
+	const roster = useCrewStore((s) => s.roster);
+	const loading = useCrewStore((s) => s.loading);
+	const selectedPersonaId = useCrewStore((s) => s.selectedPersonaId);
+	const setSelectedPersonaId = useCrewStore((s) => s.setSelectedPersonaId);
+	const dossier = useCrewStore((s) => s.dossier);
+	const dossierLoading = useCrewStore((s) => s.dossierLoading);
+	const dossierError = useCrewStore((s) => s.dossierError);
+	const dossierHorizon = useCrewStore((s) => s.dossierHorizon);
+	const setDossierHorizon = useCrewStore((s) => s.setDossierHorizon);
+	const dossierWindowMode = useCrewStore((s) => s.dossierWindowMode);
+	const setDossierWindowMode = useCrewStore((s) => s.setDossierWindowMode);
+	const settings = useCrewStore((s) => s.settings);
+	const sanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
+	const rosterFilterQuery = useCrewStore((s) => s.rosterFilterQuery);
+	const setRosterFilterQuery = useCrewStore((s) => s.setRosterFilterQuery);
+	const rosterSquadFilter = useCrewStore((s) => s.rosterSquadFilter);
+	const setRosterSquadFilter = useCrewStore((s) => s.setRosterSquadFilter);
+	const applyRosterAction = useCrewStore((s) => s.applyRosterAction);
+	const triggerBanter = useCrewStore((s) => s.triggerBanter);
+	const refreshHighlight = useCrewStore((s) => s.refreshHighlight);
+	const exportDossier = useCrewStore((s) => s.exportDossier);
+	const loadDossier = useCrewStore((s) => s.loadDossier);
+
+	const [viewMode, setViewMode] = useState<RosterViewMode>('cards');
+
+	const { sortKey, direction, isDescending, toggleSort } = useTableSort<RosterSortKey>('status', {
+		defaultDirectionFor: (key) => (key === 'name' || key === 'squad' ? 'asc' : 'desc'),
+	});
+
+	const effectiveRoster = useMemo(
+		() => (roster.length > 0 ? roster : buildFallbackCatalogProfiles()),
+		[roster]
+	);
+
+	const filteredSorted = useMemo(() => {
+		const q = rosterFilterQuery.trim().toLowerCase();
+		const filtered = effectiveRoster.filter((p) => {
+			if (rosterSquadFilter !== 'all' && p.squad.toLowerCase() !== rosterSquadFilter) {
+				return false;
+			}
+			if (!q) return true;
+			const haystack = [
+				p.id,
+				p.displayName,
+				p.handle,
+				p.squad,
+				p.roleSummary,
+				p.nickname ?? '',
+				...p.gates,
+				...p.alterEgos.map((a) => a.name),
+			]
+				.join(' ')
+				.toLowerCase();
+			return haystack.includes(q);
+		});
+
+		const statusRank = (p: CrewPersonaProfile): number => {
+			if (p.engagementStatus === 'engaged') return 5;
+			if (p.engagementStatus === 'verifying') return 4;
+			if (p.engagementStatus === 'blocked') return 3;
+			if (p.hired) return 2;
+			if (p.installed) return 1;
+			return 0;
+		};
+
+		return [...filtered].sort((a, b) => {
+			let diff = 0;
+			if (sortKey === 'name') {
+				diff = a.displayName.localeCompare(b.displayName);
+			} else if (sortKey === 'squad') {
+				diff = a.squad.localeCompare(b.squad);
+			} else if (sortKey === 'rigor') {
+				diff = a.rigorLevel.localeCompare(b.rigorLevel);
+			} else {
+				diff = statusRank(a) - statusRank(b);
+				if (diff === 0) diff = b.displayName.localeCompare(a.displayName);
+			}
+			return isDescending ? -diff : diff;
+		});
+	}, [effectiveRoster, rosterFilterQuery, rosterSquadFilter, sortKey, isDescending]);
+
+	const pager = usePagination(
+		filteredSorted,
+		ROSTER_PAGE_SIZE,
+		`${rosterFilterQuery}:${rosterSquadFilter}:${sortKey}:${direction}`
+	);
+
+	const handleExportDossier = useCallback(
+		async (personaId: string, format: 'md' | 'json') => {
+			const res = await exportDossier(personaId, format, false);
+			if (!res) return;
+			try {
+				if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+					await navigator.clipboard.writeText(res.content);
+					notifyToast({
+						color: 'green',
+						title: 'Dossier Exported',
+						message: `Copied audited dossier${res.sanitized ? ' (sanitized share card)' : ''} to clipboard.`,
+					});
+				}
+			} catch {
+				notifyToast({
+					color: 'green',
+					title: 'Dossier Exported',
+					message: `Generated ${res.format.toUpperCase()} dossier (${res.content.length} chars).`,
+				});
+			}
+		},
+		[exportDossier]
+	);
+
+	// Inline Dossier View when a persona is selected
+	if (selectedPersonaId) {
+		return (
+			<CrewDossierView
+				theme={theme}
+				colorBlindMode={colorBlindMode}
+				dossier={dossier?.profile.id === selectedPersonaId ? dossier : null}
+				roster={effectiveRoster}
+				autonomyLevel={settings?.autonomyLevel ?? 'critical_only'}
+				banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
+				aiPolishEnabled={settings?.spotlightAiPolishEnabled ?? false}
+				sanitizedShareMode={sanitizedShareMode}
+				horizon={dossierHorizon}
+				onHorizonChange={setDossierHorizon}
+				windowMode={dossierWindowMode}
+				onWindowModeChange={setDossierWindowMode}
+				loading={dossierLoading}
+				error={dossierError}
+				onRetry={() => void loadDossier(selectedPersonaId)}
+				onBack={() => setSelectedPersonaId(null)}
+				onRosterAction={applyRosterAction}
+				onTriggerBanter={(kind, pid) => triggerBanter(kind, pid)}
+				onRefreshHighlight={(pid, h, ai) => refreshHighlight(pid, h, ai)}
+				onExportDossier={handleExportDossier}
+				onSelectTeammate={(pid) => setSelectedPersonaId(pid)}
+			/>
+		);
+	}
+
+	return (
+		<div className="flex flex-col gap-3 p-4 overflow-y-auto h-full" data-testid="crew-roster-view">
+			{/* Unified Single-Row Toolbar */}
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex flex-wrap items-center gap-2">
+					<FilterInput
+						theme={theme}
+						value={rosterFilterQuery}
+						onChange={setRosterFilterQuery}
+						placeholder="Filter personas, gates, squad..."
+						ariaLabel="Filter Crew roster"
+						width={220}
+						resultLabel={`${filteredSorted.length} of ${effectiveRoster.length}`}
+					/>
+
+					<SegmentedControl<SquadFilter>
+						value={(rosterSquadFilter as SquadFilter) || 'all'}
+						onChange={(sq) => setRosterSquadFilter(sq)}
+						theme={theme}
+						ariaLabel="Filter by squad"
+						testId="crew-roster-squad-filter"
+						options={[
+							{ value: 'all', label: 'All' },
+							{ value: 'governance', label: 'Governance', shortLabel: 'Gov' },
+							{ value: 'build', label: 'Core Build', shortLabel: 'Build' },
+							{ value: 'ops', label: 'Ops' },
+							{ value: 'growth', label: 'Growth' },
+						]}
+					/>
+				</div>
+
+				<div className="flex items-center gap-2">
+					{pager.isPaginated && (
+						<Pager
+							theme={theme}
+							page={pager.page}
+							totalPages={pager.totalPages}
+							onPrev={pager.prevPage}
+							onNext={pager.nextPage}
+							canGoPrev={pager.canGoPrev}
+							canGoNext={pager.canGoNext}
+							ariaLabel="Crew roster pages"
+							testId="crew-roster-pager"
+						/>
+					)}
+
+					<SegmentedControl<RosterViewMode>
+						value={viewMode}
+						onChange={setViewMode}
+						theme={theme}
+						ariaLabel="Roster layout"
+						testId="crew-roster-view-mode"
+						iconOnly
+						options={[
+							{
+								value: 'cards',
+								label: 'Card Grid',
+								icon: <LayoutGrid className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+							{
+								value: 'table',
+								label: 'Comparison Table',
+								icon: <Table2 className="w-3.5 h-3.5" aria-hidden="true" />,
+							},
+						]}
+					/>
+				</div>
+			</div>
+
+			{roster.length === 0 && !loading && (
+				<div
+					className="rounded border px-3 py-2 text-xs"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+						color: theme.colors.textDim,
+					}}
+					data-testid="crew-roster-empty-notice"
+				>
+					Showing built-in Universal Persona catalog. Verified Value (VV) and contribution
+					spotlights populate automatically after your first verified Crew run.
+				</div>
+			)}
+
+			{loading && roster.length === 0 ? (
+				<div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3" aria-busy="true">
+					{Array.from({ length: 6 }, (_, i) => (
+						<SkeletonBox key={i} theme={theme} style={{ height: 132 }} />
+					))}
+				</div>
+			) : viewMode === 'cards' ? (
+				<div
+					className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3"
+					data-testid="crew-roster-cards"
+				>
+					{pager.pageItems.map((profile) => {
+						const visual = getCrewEngagementVisual(profile.engagementStatus, theme, colorBlindMode);
+						const squadColor = getCrewSquadColor(profile.squad, theme, colorBlindMode);
+						return (
+							<article
+								key={profile.id}
+								className="rounded-lg border p-3.5 flex flex-col justify-between gap-3 transition-colors"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+								}}
+								data-testid={`crew-roster-card-${profile.id}`}
+							>
+								<div className="space-y-2">
+									<div className="flex items-start justify-between gap-2">
+										<button
+											type="button"
+											onClick={() => setSelectedPersonaId(profile.id)}
+											className="flex items-center gap-2.5 text-left min-w-0 flex-1"
+										>
+											<CrewAvatar
+												profile={profile}
+												theme={theme}
+												colorBlindMode={colorBlindMode}
+												size={44}
+											/>
+											<div className="min-w-0">
+												<div
+													className="text-sm font-semibold truncate"
+													style={{ color: theme.colors.textMain }}
+												>
+													{profile.displayName}
+												</div>
+												<div className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+													{getPersonaSubtitle(profile)}
+												</div>
+											</div>
+										</button>
+
+										<span
+											className="inline-flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded border shrink-0 font-medium"
+											style={{
+												backgroundColor: theme.colors.bgMain,
+												borderColor: theme.colors.border,
+												color: visual.color,
+											}}
+										>
+											<CrewStatusIcon
+												tone={visual.tone}
+												color={visual.color}
+												className="w-2.5 h-2.5"
+											/>
+											{visual.label}
+										</span>
+									</div>
+
+									<p className="text-xs line-clamp-2" style={{ color: theme.colors.textDim }}>
+										{profile.roleSummary}
+									</p>
+
+									<div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+										<span
+											className="text-2xs px-1.5 py-0.5 rounded border"
+											style={{
+												backgroundColor: theme.colors.bgMain,
+												borderColor: theme.colors.border,
+												color: squadColor,
+											}}
+										>
+											{profile.squad}
+										</span>
+										<Sparkline
+											data={profile.hired ? [1, 2, 2, 3] : []}
+											width={64}
+											height={18}
+											color={squadColor}
+											showEndDot={false}
+										/>
+									</div>
+								</div>
+
+								<div
+									className="flex items-center justify-between gap-2 pt-2 border-t"
+									style={{ borderColor: theme.colors.border }}
+								>
+									<button
+										type="button"
+										onClick={() => setSelectedPersonaId(profile.id)}
+										className="text-xs font-medium hover:underline"
+										style={{ color: theme.colors.accent }}
+										data-testid={`crew-open-dossier-${profile.id}`}
+									>
+										Open Dossier
+									</button>
+
+									<button
+										type="button"
+										onClick={() =>
+											void applyRosterAction({
+												action: profile.hired ? 'bench' : 'hire',
+												personaId: profile.id,
+											})
+										}
+										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+										style={{
+											backgroundColor: profile.hired
+												? theme.colors.bgActivity
+												: theme.colors.accent,
+											borderColor: profile.hired ? theme.colors.border : theme.colors.accent,
+											color: profile.hired ? theme.colors.textMain : theme.colors.accentForeground,
+										}}
+										data-testid={`crew-hire-btn-${profile.id}`}
+									>
+										{profile.hired ? (
+											<>
+												<UserMinus className="w-3 h-3" aria-hidden="true" />
+												Bench
+											</>
+										) : (
+											<>
+												<UserPlus className="w-3 h-3" aria-hidden="true" />
+												Hire
+											</>
+										)}
+									</button>
+								</div>
+							</article>
+						);
+					})}
+				</div>
+			) : (
+				<div
+					className="rounded-lg border overflow-x-auto"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-roster-table"
+				>
+					<table className="w-full text-left border-collapse text-xs">
+						<thead>
+							<tr
+								className="border-b"
+								style={{
+									borderColor: theme.colors.border,
+									backgroundColor: theme.colors.bgMain,
+								}}
+							>
+								<SortableTh
+									columnKey="name"
+									label="Persona"
+									sortKey={sortKey}
+									direction={direction}
+									onSort={toggleSort}
+									theme={theme}
+									className="py-2 px-3"
+								/>
+								<SortableTh
+									columnKey="squad"
+									label="Squad"
+									sortKey={sortKey}
+									direction={direction}
+									onSort={toggleSort}
+									theme={theme}
+									className="py-2 px-3"
+								/>
+								<SortableTh
+									columnKey="status"
+									label="Status"
+									sortKey={sortKey}
+									direction={direction}
+									onSort={toggleSort}
+									theme={theme}
+									className="py-2 px-3"
+								/>
+								<SortableTh
+									columnKey="rigor"
+									label="Rigor"
+									sortKey={sortKey}
+									direction={direction}
+									onSort={toggleSort}
+									theme={theme}
+									className="py-2 px-3"
+								/>
+								<th
+									className="py-2 px-3 font-medium text-right"
+									style={{ color: theme.colors.textDim }}
+								>
+									Actions
+								</th>
+							</tr>
+						</thead>
+						<tbody>
+							{pager.pageItems.map((profile) => {
+								const visual = getCrewEngagementVisual(
+									profile.engagementStatus,
+									theme,
+									colorBlindMode
+								);
+								return (
+									<tr
+										key={profile.id}
+										className="border-b last:border-b-0"
+										style={{ borderColor: theme.colors.border }}
+									>
+										<td className="py-2 px-3">
+											<button
+												type="button"
+												onClick={() => setSelectedPersonaId(profile.id)}
+												className="flex items-center gap-2 text-left"
+											>
+												<CrewAvatar
+													profile={profile}
+													theme={theme}
+													colorBlindMode={colorBlindMode}
+													size={26}
+												/>
+												<div>
+													<div className="font-semibold" style={{ color: theme.colors.textMain }}>
+														{profile.displayName}
+													</div>
+													<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+														{getPersonaSubtitle(profile)}
+													</div>
+												</div>
+											</button>
+										</td>
+										<td className="py-2 px-3" style={{ color: theme.colors.textDim }}>
+											{profile.squad}
+										</td>
+										<td className="py-2 px-3">
+											<span
+												className="inline-flex items-center gap-1 text-2xs font-medium"
+												style={{ color: visual.color }}
+											>
+												<CrewStatusIcon tone={visual.tone} color={visual.color} />
+												{visual.label}
+											</span>
+										</td>
+										<td className="py-2 px-3 text-2xs" style={{ color: theme.colors.textDim }}>
+											{profile.rigorLevel}
+										</td>
+										<td className="py-2 px-3 text-right">
+											<div className="inline-flex items-center gap-2">
+												<button
+													type="button"
+													onClick={() => setSelectedPersonaId(profile.id)}
+													className="text-2xs font-medium hover:underline"
+													style={{ color: theme.colors.accent }}
+												>
+													Dossier
+												</button>
+												<button
+													type="button"
+													onClick={() =>
+														void applyRosterAction({
+															action: profile.hired ? 'bench' : 'hire',
+															personaId: profile.id,
+														})
+													}
+													className="px-2 py-0.5 rounded border text-2xs"
+													style={{
+														backgroundColor: theme.colors.bgActivity,
+														borderColor: theme.colors.border,
+														color: theme.colors.textMain,
+													}}
+												>
+													{profile.hired ? 'Bench' : 'Hire'}
+												</button>
+											</div>
+										</td>
+									</tr>
+								);
+							})}
+						</tbody>
+					</table>
+				</div>
+			)}
+		</div>
+	);
+}
