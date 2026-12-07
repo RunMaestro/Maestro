@@ -7,6 +7,7 @@ export * from './banter-engine';
 export * from './banter-templates';
 export * from './chaos-drill';
 export * from './crew-cache-db';
+export * from './crew-cli-bridge';
 export * from './crew-service';
 export * from './crew-setup-service';
 export * from './crew-supervisor';

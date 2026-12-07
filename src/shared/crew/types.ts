@@ -15,9 +15,15 @@ import {
 	CREW_BANTER_KINDS,
 	CREW_BANTER_LEVELS,
 	CREW_CONTRIBUTION_HORIZONS,
+	CREW_POSTURE_AUTONOMY_LEVELS,
+	CREW_PUSHBACK_ACTIONS,
+	CREW_PUSHBACK_SEVERITIES,
+	CREW_PUSHBACK_STATUSES,
 	CREW_SAMPLE_TIERS,
 	CREW_SETUP_PHASES,
 	CREW_SETUP_PRESETS,
+	CREW_SQUAD_DRAFT_PRESETS,
+	CREW_SQUAD_VERIFICATION_MODES,
 	CREW_WINDOW_MODES,
 	FORBIDDEN_CREW_DTO_KEYS,
 } from './constants';
@@ -598,7 +604,10 @@ export interface CrewStateDelta {
 		| 'roster_updated'
 		| 'dossier_invalidated'
 		| 'banter_added'
-		| 'setup_updated';
+		| 'setup_updated'
+		| 'pushback_updated'
+		| 'posture_updated'
+		| 'anomaly_alert';
 	taskId?: string;
 	personaId?: string;
 }
@@ -698,6 +707,199 @@ export interface CrewSetupInstallPlan {
 	harnessesToConfigure: string[];
 	steps: string[];
 	dryRun: true;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 6 Operational Control Loop & Cost Brake Contracts (expansion-board.md Post #18)
+// ---------------------------------------------------------------------------
+
+/** Canonical editable Autonomy level (matches Crew EscalationThreshold). */
+export type CrewPostureAutonomyLevel = (typeof CREW_POSTURE_AUTONOMY_LEVELS)[number];
+
+export type CrewSquadDraftPreset = (typeof CREW_SQUAD_DRAFT_PRESETS)[number];
+
+export type CrewSquadVerificationMode = (typeof CREW_SQUAD_VERIFICATION_MODES)[number];
+
+export type CrewSquadDraftPersonaRole =
+	| 'writer'
+	| 'verifier'
+	| 'auditor'
+	| 'coordinator'
+	| 'specialist';
+
+export interface CrewSquadDraftPersonaWeight {
+	personaId: string;
+	role: CrewSquadDraftPersonaRole;
+	factor: number;
+	basis: 'historical_median' | 'role_prior';
+	sampleN: number;
+}
+
+/**
+ * Transparent pre-flight relative token weight estimate (`1.0x`..`3x+`).
+ * Never emits a fabricated point USD prediction (Floor #10 & MeasureUp Section 6).
+ */
+export interface CrewRelativeWeightEstimate {
+	label: 'Estimated Relative Weight';
+	relativeWeight: number;
+	weightTier: 'light' | 'moderate' | 'heavy' | 'swarm';
+	confidence: 'historical' | 'mixed' | 'heuristic_prior';
+	verificationMode: CrewSquadVerificationMode;
+	verificationMultiplier: number;
+	expectedWaves: number;
+	waveMultiplier: number;
+	historicalMedianTokensPerSlice: number | null;
+	personas: CrewSquadDraftPersonaWeight[];
+	historicalCostBandNote: string | null;
+	disclaimer: string;
+}
+
+export interface CrewSquadDraft {
+	presetId: CrewSquadDraftPreset;
+	/** Validated canonical persona slugs (`1 <= personas.length <= 8`). */
+	personas: string[];
+	alterEgoSelections?: Record<string, string>;
+	rigorOverrides?: Record<string, CrewRigorLevel>;
+	autonomy?: CrewPostureAutonomyLevel;
+	verificationMode: CrewSquadVerificationMode;
+	expectedWaves: number;
+	targetMode: 'composer' | 'autorun';
+	weightEstimate: CrewRelativeWeightEstimate;
+	/** Visible, inspectable host-templated `[CREW-DRAFT]` prompt preamble (<= 1024 bytes). */
+	preamble: string;
+	workspaceHash?: string;
+	generatedAtMs: number;
+}
+
+export type CrewPushbackSeverity = (typeof CREW_PUSHBACK_SEVERITIES)[number];
+
+export type CrewPushbackAction = (typeof CREW_PUSHBACK_ACTIONS)[number];
+
+export type CrewPushbackStatus = (typeof CREW_PUSHBACK_STATUSES)[number];
+
+export interface CrewPushbackItem {
+	pushbackId: string;
+	taskId: string;
+	effortId: string | null;
+	workspaceHash: string;
+	/** Basename / display label only (INV-13). */
+	workspaceLabel: string;
+	personaId: string;
+	severity: CrewPushbackSeverity;
+	/** True for SafeGate / hard-block cards: strictly non-overridable (Floor #6). */
+	safeGateHardBlock: boolean;
+	title: string;
+	askSummary: string;
+	recommendedCall: string;
+	status: CrewPushbackStatus;
+	resolutionReason: string | null;
+	resolutionSource: 'crew_cli' | 'maestro_local_journal' | null;
+	createdAtMs: number;
+	resolvedAtMs: number | null;
+}
+
+export interface CrewPushbackResolveRequest {
+	pushbackId: string;
+	action: CrewPushbackAction;
+	reason?: string;
+	/** Optimistic concurrency guard: pushback must still be `'open'`. */
+	expectedStatus: 'open';
+	personaId?: string;
+	effortId?: string;
+	workspaceHash?: string;
+	severity?: CrewPushbackSeverity;
+	safeGateHardBlock?: boolean;
+}
+
+export type CrewPushbackErrorCode =
+	| 'SAFEGATE_NON_OVERRIDABLE'
+	| 'CONFLICT'
+	| 'INVALID_INPUT'
+	| 'NOT_FOUND'
+	| 'CLI_ERROR'
+	| 'TIMEOUT'
+	| 'POLICY_DENIED';
+
+export interface CrewPushbackReceipt {
+	ok: boolean;
+	journalId: string | null;
+	pushbackId: string;
+	action: CrewPushbackAction;
+	status: CrewPushbackStatus;
+	persistedTo: 'crew_cli' | 'maestro_local_journal' | 'none';
+	crewCliSynced: boolean;
+	cliExitCode: number | null;
+	reasonRedacted: string | null;
+	actor: string;
+	resolvedAtMs: number;
+	item: CrewPushbackItem | null;
+	errorCode?: CrewPushbackErrorCode;
+	error?: string;
+}
+
+export interface CrewPostureConfig {
+	workspaceId: string;
+	rigor: CrewRigorLevel;
+	autonomy: CrewPostureAutonomyLevel;
+	personaRigorOverrides: Record<string, CrewRigorLevel>;
+	persistenceTarget: 'maestro-cache' | 'crew-cli';
+	source: 'maestro_override' | 'crew_workspace_policy' | 'default';
+	updatedAtMs: number | null;
+	updatedBy: string | null;
+}
+
+export type CrewWatchdogRuleId =
+	| 'iqr_outlier'
+	| 'p95_tail_spike'
+	| 'inv_llm_07_retry_loop'
+	| 'inv_llm_07_slice_stall';
+
+export type CrewMeterPricingStatus = 'priced' | 'unpriced_model';
+
+export interface CrewLiveMeter {
+	runOrSliceKey: string;
+	personaId: string;
+	workspaceId: string;
+	kTurns: number;
+	elapsedActiveMs: number;
+	observedBillableTokens: number;
+	billableTokensPerMin: number | null;
+	projectedNext3TurnsBillable: number;
+	pricingStatus: CrewMeterPricingStatus;
+	/** Strictly `null` whenever model pricing is unpriced (never fake `$0.00`). */
+	estimatedCostUsd: number | null;
+	observedCostUsd: number | null;
+	costBurnRateUsdPerHr: number | null;
+	projectedNext3TurnsCostUsd: number | null;
+	updatedAtMs: number;
+}
+
+export interface CrewBurnAnomalyAlert {
+	alertId: string;
+	runOrSliceKey: string;
+	personaId: string;
+	workspaceId: string;
+	severity: 'warning' | 'critical';
+	triggeredRules: CrewWatchdogRuleId[];
+	/** Structured INV-LLM-07 churn reason when retry/stall fired, else `null`. */
+	invLlm07Reason: string | null;
+	baselineN: number;
+	baselineP50Billable: number | null;
+	baselineEffectiveIqr: number | null;
+	iqrThresholdBillable: number | null;
+	p95ThresholdBillable: number | null;
+	observedTurnBillable: number;
+	attemptCount: number;
+	stallDurationMs: number | null;
+	meter: CrewLiveMeter;
+	acknowledged: boolean;
+	emittedAtMs: number;
+}
+
+export interface CrewMeterSnapshot {
+	meters: CrewLiveMeter[];
+	alerts: CrewBurnAnomalyAlert[];
+	updatedAtMs: number;
 }
 
 // ---------------------------------------------------------------------------

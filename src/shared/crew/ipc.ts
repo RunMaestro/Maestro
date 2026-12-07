@@ -8,12 +8,20 @@
 import type {
 	CrewBanterEvent,
 	CrewBanterKind,
+	CrewBurnAnomalyAlert,
 	CrewChaosDrillReport,
 	CrewContributionHighlight,
 	CrewContributionHorizon,
 	CrewDossier,
 	CrewGraphModel,
+	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPostureAutonomyLevel,
+	CrewPostureConfig,
+	CrewPushbackItem,
+	CrewPushbackReceipt,
+	CrewPushbackResolveRequest,
+	CrewRigorLevel,
 	CrewRosterAction,
 	CrewSettings,
 	CrewSetupInstallOptions,
@@ -21,6 +29,9 @@ import type {
 	CrewSetupProgressEvent,
 	CrewSetupReadiness,
 	CrewSetupValidationReceipt,
+	CrewSquadDraft,
+	CrewSquadDraftPreset,
+	CrewSquadVerificationMode,
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
@@ -194,6 +205,132 @@ export interface CrewSetVisibilityRequest {
 export interface CrewSetVisibilityResult {
 	paused: boolean;
 }
+
+// ---------------------------------------------------------------------------
+// Phase 6 Operational Control Loop & Watchdog Wire Contracts (CP-07-01)
+// ---------------------------------------------------------------------------
+
+export const CREW_CONTROL_IPC_CHANNELS = {
+	draftSquad: 'crew:draft-squad',
+	pushbackList: 'crew:pushback-list',
+	pushbackResolve: 'crew:pushback-resolve',
+	postureGet: 'crew:posture-get',
+	postureSet: 'crew:posture-set',
+	meterGet: 'crew:meter-get',
+	watchdogAck: 'crew:watchdog-ack',
+} as const;
+
+export type CrewControlIpcChannel =
+	(typeof CREW_CONTROL_IPC_CHANNELS)[keyof typeof CREW_CONTROL_IPC_CHANNELS];
+
+export const CREW_CONTROL_WS_ACTIONS = [
+	'draftSquad',
+	'pushbackList',
+	'pushbackResolve',
+	'postureGet',
+	'postureSet',
+	'rigorSet',
+	'autonomySet',
+	'meterGet',
+	'watchdogAck',
+] as const;
+
+export type CrewControlWsAction = (typeof CREW_CONTROL_WS_ACTIONS)[number];
+
+/**
+ * EdgeLord Floor #6 (P0): Mutation actions strictly blocked when invoked by an
+ * agent-spawned CLI client (`hostCallerRuns.isRunClient(client) === true`).
+ */
+export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
+	'pushbackResolve',
+	'postureSet',
+	'rigorSet',
+	'autonomySet',
+] as const;
+
+export interface CrewDraftSquadRequest {
+	presetId?: CrewSquadDraftPreset;
+	personas?: string[];
+	alterEgoSelections?: Record<string, string>;
+	rigorOverrides?: Record<string, CrewRigorLevel>;
+	autonomy?: CrewPostureAutonomyLevel;
+	verificationMode?: CrewSquadVerificationMode;
+	expectedWaves?: number;
+	targetMode?: 'composer' | 'autorun';
+	workspaceHash?: string;
+}
+
+export interface CrewPushbackListRequest {
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	includeResolved?: boolean;
+}
+
+export interface CrewPostureGetRequest {
+	workspaceId?: string;
+	personaId?: string;
+}
+
+export interface CrewPostureSetRequest {
+	workspaceId?: string;
+	personaId?: string;
+	rigor?: CrewRigorLevel;
+	autonomy?: CrewPostureAutonomyLevel;
+	clearOverride?: boolean;
+	confirmedEscalation?: boolean;
+}
+
+export interface CrewMeterRequest {
+	workspaceId?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	personaId?: string;
+	includeAcknowledged?: boolean;
+}
+
+export interface CrewWatchdogAckRequest {
+	alertId: string;
+	runOrSliceKey?: string;
+	personaId?: string;
+	workspaceId?: string;
+}
+
+export interface CrewWatchdogAckResult {
+	acknowledged: boolean;
+	alertId: string;
+}
+
+export interface CrewControlIpcChannelMap {
+	[CREW_CONTROL_IPC_CHANNELS.draftSquad]: {
+		request: CrewDraftSquadRequest;
+		response: CrewSquadDraft;
+	};
+	[CREW_CONTROL_IPC_CHANNELS.pushbackList]: {
+		request: CrewPushbackListRequest | undefined;
+		response: CrewPushbackItem[];
+	};
+	[CREW_CONTROL_IPC_CHANNELS.pushbackResolve]: {
+		request: CrewPushbackResolveRequest;
+		response: CrewPushbackReceipt;
+	};
+	[CREW_CONTROL_IPC_CHANNELS.postureGet]: {
+		request: CrewPostureGetRequest | undefined;
+		response: CrewPostureConfig;
+	};
+	[CREW_CONTROL_IPC_CHANNELS.postureSet]: {
+		request: CrewPostureSetRequest;
+		response: CrewPostureConfig;
+	};
+	[CREW_CONTROL_IPC_CHANNELS.meterGet]: {
+		request: CrewMeterRequest | undefined;
+		response: CrewMeterSnapshot;
+	};
+	[CREW_CONTROL_IPC_CHANNELS.watchdogAck]: {
+		request: CrewWatchdogAckRequest;
+		response: CrewWatchdogAckResult;
+	};
+}
+
+export type { CrewBurnAnomalyAlert };
 
 export interface CrewIpcChannelMap {
 	[CREW_IPC_CHANNELS.status]: {

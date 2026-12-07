@@ -520,3 +520,150 @@ export const FORBIDDEN_CREW_DTO_KEYS: readonly string[] = [
 	'workspace_root_canonical',
 	'workspaceRootCanonical',
 ] as const;
+
+// ---------------------------------------------------------------------------
+// Phase 6 Control Loop & Cost Brake Constants (expansion-board.md Post #18)
+// ---------------------------------------------------------------------------
+
+/** Canonical editable Rigor posture levels (matches Crew PersonaRigorLevel). */
+export const CREW_RIGOR_LEVELS = ['off', 'lite', 'full', 'paranoid'] as const;
+export type CrewRigorLevelValue = (typeof CREW_RIGOR_LEVELS)[number];
+
+export function isCrewRigorLevel(value: unknown): value is CrewRigorLevelValue {
+	return typeof value === 'string' && (CREW_RIGOR_LEVELS as readonly string[]).includes(value);
+}
+
+/** Canonical editable Autonomy posture levels (matches Crew EscalationThreshold). */
+export const CREW_POSTURE_AUTONOMY_LEVELS = [
+	'autopilot',
+	'critical-only',
+	'strategic',
+	'boardroom',
+] as const;
+export type CrewPostureAutonomyLevelValue = (typeof CREW_POSTURE_AUTONOMY_LEVELS)[number];
+
+export function isCrewPostureAutonomyLevel(value: unknown): value is CrewPostureAutonomyLevelValue {
+	return (
+		typeof value === 'string' && (CREW_POSTURE_AUTONOMY_LEVELS as readonly string[]).includes(value)
+	);
+}
+
+/**
+ * Normalize legacy underscore (`critical_only`) or canonical hyphenated (`critical-only`)
+ * autonomy strings into `CrewPostureAutonomyLevelValue`.
+ */
+export function normalizeCrewPostureAutonomy(
+	value: unknown,
+	fallback: CrewPostureAutonomyLevelValue = 'critical-only'
+): CrewPostureAutonomyLevelValue {
+	if (typeof value !== 'string') return fallback;
+	const trimmed = value.trim().toLowerCase().replace(/_/g, '-');
+	if (isCrewPostureAutonomyLevel(trimmed)) return trimmed;
+	return fallback;
+}
+
+/** Map canonical hyphenated autonomy into legacy `CrewAutonomyLevel` (`critical_only`). */
+export function toLegacyCrewAutonomy(
+	value: CrewPostureAutonomyLevelValue
+): 'autopilot' | 'critical_only' | 'strategic' | 'boardroom' {
+	return value === 'critical-only' ? 'critical_only' : value;
+}
+
+/** Strict regex for pushback card IDs (disallows leading `-` to prevent flag injection). */
+export const CREW_PUSHBACK_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+
+export function isValidCrewPushbackId(value: unknown): value is string {
+	return typeof value === 'string' && CREW_PUSHBACK_ID_RE.test(value);
+}
+
+/** Strict regex for effort IDs passed to Crew CLI. */
+export const CREW_EFFORT_ID_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/;
+
+export function isValidCrewEffortId(value: unknown): value is string {
+	return typeof value === 'string' && CREW_EFFORT_ID_RE.test(value);
+}
+
+export const CREW_PUSHBACK_SEVERITIES = ['critical', 'strategic', 'hard-block'] as const;
+export const CREW_PUSHBACK_ACTIONS = ['approve', 'override', 'guidance'] as const;
+export const CREW_PUSHBACK_STATUSES = ['open', 'approved', 'overridden', 'guidance_sent'] as const;
+
+/** Hard cap on user-supplied pushback resolution reason length. */
+export const MAX_PUSHBACK_REASON_CHARS = 500;
+/** Hard timeout cap (ms) on single-writer Crew CLI bridge invocations (Floor #6). */
+export const CREW_CLI_BRIDGE_TIMEOUT_MS = 15_000;
+/** Hard stdout cap (bytes) parsed from Crew CLI bridge responses. */
+export const CREW_CLI_BRIDGE_MAX_STDOUT_BYTES = 128 * 1024;
+
+/** Canonical Squad Draft presets (CP-07-02 & expansion-board.md Post #18). */
+export const CREW_SQUAD_DRAFT_PRESETS = [
+	'founding-5',
+	'core-build',
+	'fast-spike',
+	'security-red-team',
+	'ops',
+	'growth',
+	'all',
+	'custom',
+] as const;
+export type CrewSquadDraftPresetValue = (typeof CREW_SQUAD_DRAFT_PRESETS)[number];
+
+export function isCrewSquadDraftPreset(value: unknown): value is CrewSquadDraftPresetValue {
+	return (
+		typeof value === 'string' && (CREW_SQUAD_DRAFT_PRESETS as readonly string[]).includes(value)
+	);
+}
+
+/** Hard ceiling on drafted personas per Composer / Auto Run turn (Floor #10). */
+export const MAX_SQUAD_DRAFT_PERSONAS = 8;
+/** Hard byte ceiling on the generated host-templated `[CREW-DRAFT]` preamble. */
+export const MAX_SQUAD_DRAFT_PREAMBLE_BYTES = 1024;
+/** Minimum historical slices per persona required before replacing role priors with medians. */
+export const MIN_DRAFT_HISTORICAL_SAMPLES = 5;
+/** Minimum fleet slices required before replacing role priors with empirical ratios. */
+export const MIN_DRAFT_FLEET_SAMPLES = 10;
+
+/** Curated validated persona slugs for each named Squad Draft preset (all `<= 8` cap). */
+export const CREW_SQUAD_DRAFT_PRESET_MEMBERS: Readonly<
+	Record<Exclude<CrewSquadDraftPresetValue, 'custom'>, readonly string[]>
+> = {
+	'founding-5': ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+	'core-build': ['propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+	'fast-spike': ['neckbeard', 'hipster'],
+	'security-red-team': ['edgelord', 'tinfoil', 'redline', 'neckbeard'],
+	ops: ['infrasmith', 'pacemaker', 'userchamp', 'edgelord'],
+	growth: ['rainmaker', 'storyteller', 'cloutchaser', 'measureup', 'dealmaker'],
+	all: [
+		'headhoncho',
+		'rainmaker',
+		'propellerhead',
+		'neckbeard',
+		'hipster',
+		'edgelord',
+		'infrasmith',
+		'measureup',
+	],
+} as const;
+
+export const CREW_SQUAD_VERIFICATION_MODES = [
+	'none',
+	'single_verifier',
+	'cross_family_verifier',
+	'full_3_gate_flashmob',
+] as const;
+export type CrewSquadVerificationModeValue = (typeof CREW_SQUAD_VERIFICATION_MODES)[number];
+
+/** Reconciled Watchdog constants (expansion-board.md Post #18 Sections 2-3 & Floor #12). */
+export const WATCHDOG_BASELINE_WINDOW_DAYS = 30;
+export const WATCHDOG_MIN_BASELINE_TURNS = 20;
+export const WATCHDOG_MIN_ANOMALY_BILLABLE_TOKENS = 25_000;
+export const WATCHDOG_TURN1_MIN_ANOMALY_BILLABLE_TOKENS = 50_000;
+export const WATCHDOG_IQR_MIN_RATIO_OF_P50 = 0.25;
+export const WATCHDOG_IQR_ABSOLUTE_FLOOR_TOKENS = 5_000;
+export const WATCHDOG_INV_LLM_07_MAX_ATTEMPTS = 3;
+export const WATCHDOG_STALL_THRESHOLD_MS = 20 * 60 * 1000;
+export const WATCHDOG_COOLDOWN_MS = 15 * 60 * 1000;
+export const WATCHDOG_COOLDOWN_MIN_TURNS = 3;
+export const WATCHDOG_FUTURE_CLOCK_SKEW_MS = 300_000;
+export const WATCHDOG_MAX_BASELINE_ROWS = 1000;
+export const WATCHDOG_METER_TOKEN_WARMUP_MS = 10_000;
+export const WATCHDOG_METER_COST_WARMUP_MS = 30_000;

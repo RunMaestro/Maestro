@@ -21,6 +21,9 @@ import type {
 	CrewBanterLevel,
 	CrewContributionHorizon,
 	CrewDataProvenance,
+	CrewPostureAutonomyLevel,
+	CrewPushbackAction,
+	CrewRigorLevel,
 	CrewWindowMode,
 } from '../../shared/crew/types';
 import { isSqliteCorruptionError } from '../../shared/sqliteErrors';
@@ -31,7 +34,7 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 // ---------------------------------------------------------------------------
 
 export const CREW_CACHE_DB_FILENAME = 'crew-cache.sqlite';
-export const CREW_CACHE_SCHEMA_VERSION = 1;
+export const CREW_CACHE_SCHEMA_VERSION = 2;
 const CREW_CACHE_BUSY_TIMEOUT_MS = 3000;
 
 // ---------------------------------------------------------------------------
@@ -169,6 +172,41 @@ export interface CrewBanterHistoryRow {
 	receiptRefsJson: string;
 	nonVvBadge: true;
 	createdAtMs: number;
+}
+
+/** Append-only audit receipt & offline fallback row for pushback decisions (v2). */
+export interface CrewDecisionJournalRow {
+	id: string;
+	pushbackId: string;
+	workspaceId: string;
+	actor: string;
+	action: CrewPushbackAction;
+	reasonRedacted: string | null;
+	cliExitCode: number | null;
+	persistedTo: 'crew_cli' | 'maestro_local_journal';
+	createdAtMs: number;
+}
+
+/** Workspace- and persona-scoped Rigor / Autonomy posture override row (v2). */
+export interface CrewPostureOverrideRow {
+	workspaceId: string;
+	/** Empty string `''` for workspace-level posture; validated persona slug for per-persona rigor. */
+	personaId: string;
+	rigor: CrewRigorLevel | null;
+	autonomy: CrewPostureAutonomyLevel | null;
+	updatedAtMs: number;
+	updatedBy: string;
+}
+
+/** Per-persona Watchdog cooldown & turn counter row (v2). */
+export interface CrewWatchdogCooldownRow {
+	personaId: string;
+	workspaceId: string;
+	lastAlertMs: number;
+	turnsSinceAlert: number;
+	lastRuleId: string | null;
+	lastSeverity: 'warning' | 'critical' | null;
+	acknowledgedRunKey: string | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -334,6 +372,60 @@ CREATE TABLE IF NOT EXISTS crew_banter_history (
 	created_at_ms INTEGER NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_crew_banter_persona_time ON crew_banter_history(persona_id, created_at_ms DESC);
+`,
+	},
+	{
+		version: 2,
+		description:
+			'Phase 6 control loop schema: append-only crew_decision_journal, crew_posture_overrides, and crew_watchdog_cooldowns',
+		sql: `
+CREATE TABLE IF NOT EXISTS crew_decision_journal (
+	id TEXT PRIMARY KEY,
+	pushback_id TEXT NOT NULL,
+	workspace_id TEXT NOT NULL,
+	actor TEXT NOT NULL,
+	action TEXT NOT NULL CHECK (action IN ('approve', 'override', 'guidance')),
+	reason_redacted TEXT,
+	cli_exit_code INTEGER,
+	persisted_to TEXT NOT NULL DEFAULT 'maestro_local_journal' CHECK (persisted_to IN ('crew_cli', 'maestro_local_journal')),
+	created_at_ms INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_pushback ON crew_decision_journal(pushback_id, created_at_ms DESC);
+CREATE INDEX IF NOT EXISTS idx_crew_decision_journal_workspace ON crew_decision_journal(workspace_id, created_at_ms DESC);
+
+CREATE TRIGGER IF NOT EXISTS trg_crew_decision_journal_no_update
+BEFORE UPDATE ON crew_decision_journal
+BEGIN
+	SELECT RAISE(ABORT, 'crew_decision_journal is append-only');
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_crew_decision_journal_no_delete
+BEFORE DELETE ON crew_decision_journal
+BEGIN
+	SELECT RAISE(ABORT, 'crew_decision_journal is append-only');
+END;
+
+CREATE TABLE IF NOT EXISTS crew_posture_overrides (
+	workspace_id TEXT NOT NULL,
+	persona_id TEXT NOT NULL DEFAULT '',
+	rigor TEXT CHECK (rigor IS NULL OR rigor IN ('off', 'lite', 'full', 'paranoid')),
+	autonomy TEXT CHECK (autonomy IS NULL OR autonomy IN ('autopilot', 'critical-only', 'strategic', 'boardroom')),
+	updated_at_ms INTEGER NOT NULL,
+	updated_by TEXT NOT NULL,
+	PRIMARY KEY (workspace_id, persona_id)
+);
+CREATE INDEX IF NOT EXISTS idx_crew_posture_overrides_workspace ON crew_posture_overrides(workspace_id, updated_at_ms DESC);
+
+CREATE TABLE IF NOT EXISTS crew_watchdog_cooldowns (
+	persona_id TEXT NOT NULL,
+	workspace_id TEXT NOT NULL,
+	last_alert_ms INTEGER NOT NULL,
+	turns_since_alert INTEGER NOT NULL DEFAULT 0 CHECK (turns_since_alert >= 0),
+	last_rule_id TEXT,
+	last_severity TEXT CHECK (last_severity IS NULL OR last_severity IN ('warning', 'critical')),
+	acknowledged_run_key TEXT,
+	PRIMARY KEY (persona_id, workspace_id)
+);
 `,
 	},
 ];
@@ -993,5 +1085,175 @@ export class CrewCacheDB {
 			nonVvBadge: true,
 			createdAtMs: Number(r.created_at_ms),
 		}));
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 6 Control Loop Tables (v2):
+	// `crew_decision_journal` (append-only), `crew_posture_overrides`, `crew_watchdog_cooldowns`
+	// -----------------------------------------------------------------------
+
+	appendDecisionJournal(row: CrewDecisionJournalRow): CrewDecisionJournalRow {
+		this.database
+			.prepare(
+				`INSERT INTO crew_decision_journal (
+					id, pushback_id, workspace_id, actor, action, reason_redacted, cli_exit_code, persisted_to, created_at_ms
+				) VALUES (
+					@id, @pushbackId, @workspaceId, @actor, @action, @reasonRedacted, @cliExitCode, @persistedTo, @createdAtMs
+				)`
+			)
+			.run(row);
+		return row;
+	}
+
+	getLatestDecisionForPushback(pushbackId: string): CrewDecisionJournalRow | null {
+		const r = this.database
+			.prepare(
+				`SELECT * FROM crew_decision_journal
+				 WHERE pushback_id = ?
+				 ORDER BY created_at_ms DESC, rowid DESC
+				 LIMIT 1`
+			)
+			.get(pushbackId) as Record<string, unknown> | undefined;
+		return r ? this.mapDecisionJournalRow(r) : null;
+	}
+
+	listDecisionJournal(
+		options: { workspaceId?: string; pushbackId?: string; limit?: number } = {}
+	): CrewDecisionJournalRow[] {
+		const clauses: string[] = [];
+		const params: unknown[] = [];
+		if (options.workspaceId) {
+			clauses.push('workspace_id = ?');
+			params.push(options.workspaceId);
+		}
+		if (options.pushbackId) {
+			clauses.push('pushback_id = ?');
+			params.push(options.pushbackId);
+		}
+		const where = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+		const capped = Math.max(1, Math.min(options.limit ?? 100, 1000));
+		params.push(capped);
+		const rows = this.database
+			.prepare(
+				`SELECT * FROM crew_decision_journal ${where} ORDER BY created_at_ms DESC, rowid DESC LIMIT ?`
+			)
+			.all(...params) as Array<Record<string, unknown>>;
+		return rows.map((r) => this.mapDecisionJournalRow(r));
+	}
+
+	private mapDecisionJournalRow(r: Record<string, unknown>): CrewDecisionJournalRow {
+		return {
+			id: String(r.id),
+			pushbackId: String(r.pushback_id),
+			workspaceId: String(r.workspace_id),
+			actor: String(r.actor),
+			action: String(r.action) as CrewPushbackAction,
+			reasonRedacted: r.reason_redacted === null ? null : String(r.reason_redacted),
+			cliExitCode: r.cli_exit_code === null ? null : Number(r.cli_exit_code),
+			persistedTo: String(r.persisted_to) as 'crew_cli' | 'maestro_local_journal',
+			createdAtMs: Number(r.created_at_ms),
+		};
+	}
+
+	upsertPostureOverride(row: CrewPostureOverrideRow): void {
+		this.database
+			.prepare(
+				`INSERT INTO crew_posture_overrides (
+					workspace_id, persona_id, rigor, autonomy, updated_at_ms, updated_by
+				) VALUES (
+					@workspaceId, @personaId, @rigor, @autonomy, @updatedAtMs, @updatedBy
+				)
+				ON CONFLICT(workspace_id, persona_id) DO UPDATE SET
+					rigor = excluded.rigor,
+					autonomy = excluded.autonomy,
+					updated_at_ms = excluded.updated_at_ms,
+					updated_by = excluded.updated_by`
+			)
+			.run(row);
+	}
+
+	getPostureOverride(workspaceId: string, personaId = ''): CrewPostureOverrideRow | null {
+		const r = this.database
+			.prepare('SELECT * FROM crew_posture_overrides WHERE workspace_id = ? AND persona_id = ?')
+			.get(workspaceId, personaId) as Record<string, unknown> | undefined;
+		return r ? this.mapPostureOverrideRow(r) : null;
+	}
+
+	listPostureOverrides(workspaceId?: string): CrewPostureOverrideRow[] {
+		const rows = workspaceId
+			? (this.database
+					.prepare(
+						'SELECT * FROM crew_posture_overrides WHERE workspace_id = ? ORDER BY persona_id ASC'
+					)
+					.all(workspaceId) as Array<Record<string, unknown>>)
+			: (this.database
+					.prepare('SELECT * FROM crew_posture_overrides ORDER BY workspace_id ASC, persona_id ASC')
+					.all() as Array<Record<string, unknown>>);
+		return rows.map((r) => this.mapPostureOverrideRow(r));
+	}
+
+	deletePostureOverride(workspaceId: string, personaId = ''): boolean {
+		const res = this.database
+			.prepare('DELETE FROM crew_posture_overrides WHERE workspace_id = ? AND persona_id = ?')
+			.run(workspaceId, personaId);
+		return res.changes > 0;
+	}
+
+	private mapPostureOverrideRow(r: Record<string, unknown>): CrewPostureOverrideRow {
+		return {
+			workspaceId: String(r.workspace_id),
+			personaId: String(r.persona_id),
+			rigor: r.rigor === null ? null : (String(r.rigor) as CrewRigorLevel),
+			autonomy: r.autonomy === null ? null : (String(r.autonomy) as CrewPostureAutonomyLevel),
+			updatedAtMs: Number(r.updated_at_ms),
+			updatedBy: String(r.updated_by),
+		};
+	}
+
+	upsertWatchdogCooldown(row: CrewWatchdogCooldownRow): void {
+		this.database
+			.prepare(
+				`INSERT INTO crew_watchdog_cooldowns (
+					persona_id, workspace_id, last_alert_ms, turns_since_alert, last_rule_id, last_severity, acknowledged_run_key
+				) VALUES (
+					@personaId, @workspaceId, @lastAlertMs, @turnsSinceAlert, @lastRuleId, @lastSeverity, @acknowledgedRunKey
+				)
+				ON CONFLICT(persona_id, workspace_id) DO UPDATE SET
+					last_alert_ms = excluded.last_alert_ms,
+					turns_since_alert = excluded.turns_since_alert,
+					last_rule_id = excluded.last_rule_id,
+					last_severity = excluded.last_severity,
+					acknowledged_run_key = excluded.acknowledged_run_key`
+			)
+			.run(row);
+	}
+
+	getWatchdogCooldown(personaId: string, workspaceId: string): CrewWatchdogCooldownRow | null {
+		const r = this.database
+			.prepare('SELECT * FROM crew_watchdog_cooldowns WHERE persona_id = ? AND workspace_id = ?')
+			.get(personaId, workspaceId) as Record<string, unknown> | undefined;
+		if (!r) return null;
+		return {
+			personaId: String(r.persona_id),
+			workspaceId: String(r.workspace_id),
+			lastAlertMs: Number(r.last_alert_ms),
+			turnsSinceAlert: Number(r.turns_since_alert),
+			lastRuleId: r.last_rule_id === null ? null : String(r.last_rule_id),
+			lastSeverity:
+				r.last_severity === null ? null : (String(r.last_severity) as 'warning' | 'critical'),
+			acknowledgedRunKey: r.acknowledged_run_key === null ? null : String(r.acknowledged_run_key),
+		};
+	}
+
+	incrementWatchdogCooldownTurns(personaId: string, workspaceId: string): number {
+		const existing = this.getWatchdogCooldown(personaId, workspaceId);
+		if (!existing) return 0;
+		const nextTurns = existing.turnsSinceAlert + 1;
+		this.database
+			.prepare(
+				'UPDATE crew_watchdog_cooldowns SET turns_since_alert = ? WHERE persona_id = ? AND workspace_id = ?'
+			)
+			.run(nextTurns, personaId, workspaceId);
+		return nextTurns;
 	}
 }

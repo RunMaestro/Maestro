@@ -1633,6 +1633,12 @@ export const CREW_FIRST_PARTY_PLUGIN_PERMISSIONS: readonly PermissionRequest[] =
 	// COWORKING_FIRST_PARTY_PLUGIN and USAGE_STATS_FIRST_PARTY_PLUGIN):
 	// - One-Click Setup runs host-owned `execFile` with `shell: false`, fixed argv, and
 	//   scrubbed env (never `curl|sh` or shell interpolation).
+	// - User-initiated `[CREW-PUSHBACK]` resolution dispatches host-owned `execFile`
+	//   (`shell: false`, non-symlink binary, fixed `crew --json mission resolve` argv,
+	//   scrubbed `PATH`/`HOME`/`CREW_CONFIG_DIR` env, 15s timeout, serialized per config
+	//   dir, SafeGate hard-block overrides rejected), falling back to Maestro's local
+	//   append-only `crew_decision_journal` when the `crew` CLI is absent. Agent-spawned
+	//   CLI callers are blocked from pushback and posture mutations (POLICY_DENIED).
 	// - Optional Stage 2 AI spotlight narrative polish and AI-spiced banter run via
 	//   host-owned zero-tool `groomContext` in an isolated `os.tmpdir()` directory,
 	//   failing closed to $0 deterministic copy unless `agent.noToolsArgs` is defined.
@@ -1726,6 +1732,7 @@ export const CREW_FIRST_PARTY_PLUGIN: FirstPartyPluginDefinition = {
 		notes: [
 			'Enabling Maestro Crew never downloads repositories or modifies ~/.claude, ~/.codex, or ~/.gemini silently. One-Click Setup runs only when you explicitly start it.',
 			'External Crew ledger.db and wave-telemetry.sqlite databases are opened strictly read-only with short snapshots so Crew Desktop WAL checkpoints are never blocked.',
+			'User-initiated pushback decisions execute strictly via host-owned execFile (shell: false) dispatch to the local crew CLI with a scrubbed environment, falling back to Maestro\u2019s local append-only decision journal when the CLI is absent. SafeGate hard-block cards cannot be overridden, and agent-spawned callers cannot self-approve pushbacks or mutate rigor/autonomy posture.',
 			'Contribution spotlights and playful Watercooler banter run locally at $0 token cost by default. Manager Kudos and banter are strictly firewalled from Audited VV and rankings.',
 			'Turning Maestro Crew off stops crew.observer watchers and releases every file handle immediately while preserving your local cache and Crew install.',
 		],
