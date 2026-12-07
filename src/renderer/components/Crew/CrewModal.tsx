@@ -130,6 +130,10 @@ export function CrewModal({
 	const loadPushbacks = useCrewStore((s) => s.loadPushbacks);
 	const loadPosture = useCrewStore((s) => s.loadPosture);
 	const loadMeter = useCrewStore((s) => s.loadMeter);
+	const loadFederationPeers = useCrewStore((s) => s.loadFederationPeers);
+	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
+	const federationPeers = useCrewStore((s) => s.federationPeers);
+	const selectedHostedPeer = federationPeers.find((p) => p.peerId === selectedPeerId) ?? null;
 	const posture = useCrewStore((s) => s.posture);
 	const postureSaving = useCrewStore((s) => s.postureSaving);
 	const postureError = useCrewStore((s) => s.postureError);
@@ -191,7 +195,16 @@ export function CrewModal({
 		void loadPushbacks();
 		void loadPosture();
 		void loadMeter();
-	}, [isOpen, loadSnapshot, loadSetupStatus, loadPushbacks, loadPosture, loadMeter]);
+		void loadFederationPeers();
+	}, [
+		isOpen,
+		loadSnapshot,
+		loadSetupStatus,
+		loadPushbacks,
+		loadPosture,
+		loadMeter,
+		loadFederationPeers,
+	]);
 
 	const onMovePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
@@ -355,6 +368,12 @@ export function CrewModal({
 							error={postureError}
 							variant="compact"
 							onUpdatePosture={setPosture}
+							readOnly={Boolean(selectedPeerId)}
+							readOnlyReason={
+								selectedHostedPeer
+									? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
+									: undefined
+							}
 						/>
 
 						<button

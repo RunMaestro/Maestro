@@ -15,6 +15,7 @@ export * from './crew-setup-service';
 export * from './crew-supervisor';
 export * from './diff-attribution';
 export * from './dlp-redactor';
+export * from './federation-crew-mirror';
 export * from './ingestors/board-parser';
 export * from './ingestors/crew-ledger-reader';
 export * from './ingestors/crew-registry-reader';

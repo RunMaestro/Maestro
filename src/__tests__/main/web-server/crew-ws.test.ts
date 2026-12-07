@@ -144,6 +144,22 @@ const mockCrewService = {
 		active: optedIn,
 		provenanceBadge: 'Community / Unverified',
 	})),
+	listFederationPeers: vi.fn(() => []),
+	getFederationPeerSnapshot: vi.fn(async (req: { peerId?: string }) => ({
+		peerId: req?.peerId ?? 'peer-1',
+		hostLabel: 'studio-mac',
+		connectionState: 'connected',
+		stale: false,
+		offline: false,
+		readOnly: true,
+		latencyMs: 12,
+		syncedAtMs: 1_700_000_000_000,
+		tasks: [],
+		roster: [],
+		alerts: [],
+		graphsByTaskId: {},
+		quarantinedEnclaveCount: 0,
+	})),
 };
 
 let serviceAvailable = true;

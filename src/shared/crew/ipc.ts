@@ -18,6 +18,8 @@ import type {
 	CrewDossier,
 	CrewExecutiveReview,
 	CrewExecutiveReviewFormat,
+	CrewFederationPeerSnapshot,
+	CrewFederationPeerSummary,
 	CrewFileAttribution,
 	CrewGraphModel,
 	CrewMeterSnapshot,
@@ -102,6 +104,17 @@ export const CREW_IPC_CHANNELS = {
 	packsList: 'crew:packs-list',
 	packOptIn: 'crew:pack-opt-in',
 	packOptOut: 'crew:pack-opt-out',
+	federationPeers: 'crew:federation-peers',
+	federationSnapshot: 'crew:federation-snapshot',
+} as const;
+
+/**
+ * Floor #7 (P0): Desktop-only Federation Crew Mirror IPC channels.
+ * MUST remain ABSENT from `bridgeDenyList.ts` and registered with `markDesktopOnlyChannel`.
+ */
+export const CREW_FEDERATION_IPC_CHANNELS = {
+	federationPeers: 'crew:federation-peers',
+	federationSnapshot: 'crew:federation-snapshot',
 } as const;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
@@ -469,9 +482,6 @@ export const CREW_EXPORT_IPC_CHANNELS = {
 	exportPlaybook: 'crew:export-playbook',
 	exportReview: 'crew:export-review',
 	exportYearbook: 'crew:export-yearbook',
-	packsList: 'crew:packs-list',
-	packOptIn: 'crew:pack-opt-in',
-	packOptOut: 'crew:pack-opt-out',
 } as const;
 
 export type CrewExportIpcChannel =
@@ -482,9 +492,6 @@ export const CREW_EXPORT_WS_ACTIONS = [
 	'exportPlaybook',
 	'exportReview',
 	'exportYearbook',
-	'packsList',
-	'packOptIn',
-	'packOptOut',
 ] as const;
 
 export type CrewExportWsAction = (typeof CREW_EXPORT_WS_ACTIONS)[number];
@@ -547,6 +554,10 @@ export interface CrewExportIpcChannelMap {
 
 export interface CrewPersonaPackToggleRequest {
 	packId: string;
+}
+
+export interface CrewFederationSnapshotRequest {
+	peerId: string;
 }
 
 export interface CrewIpcChannelMap {
@@ -718,6 +729,14 @@ export interface CrewIpcChannelMap {
 		request: CrewPersonaPackToggleRequest;
 		response: CrewPersonaPackSummary;
 	};
+	[CREW_IPC_CHANNELS.federationPeers]: {
+		request: undefined;
+		response: CrewFederationPeerSummary[];
+	};
+	[CREW_IPC_CHANNELS.federationSnapshot]: {
+		request: CrewFederationSnapshotRequest;
+		response: CrewFederationPeerSnapshot | null;
+	};
 }
 
 export interface CrewIpcEventPayloadMap {
@@ -776,6 +795,8 @@ export const CREW_WS_ACTIONS = [
 	'packsList',
 	'packOptIn',
 	'packOptOut',
+	'federationPeers',
+	'federationSnapshot',
 ] as const;
 
 export type CrewWsCommandAction = (typeof CREW_WS_ACTIONS)[number];

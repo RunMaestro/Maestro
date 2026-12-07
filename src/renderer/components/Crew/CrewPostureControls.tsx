@@ -32,6 +32,9 @@ export interface CrewPostureControlsProps {
 	variant: 'compact' | 'panel';
 	personaId?: string;
 	onUpdatePosture: (req: CrewPostureSetRequest) => Promise<CrewPostureConfig | null>;
+	/** Floor #7: lock posture edits while inspecting a read-only hosted peer mirror. */
+	readOnly?: boolean;
+	readOnlyReason?: string;
 }
 
 const AUTONOMY_LABELS: Record<CrewPostureAutonomyLevel, string> = {
@@ -75,6 +78,8 @@ export function CrewPostureControls({
 	variant,
 	personaId,
 	onUpdatePosture,
+	readOnly = false,
+	readOnlyReason,
 }: CrewPostureControlsProps) {
 	const [menuOpen, setMenuOpen] = useState(false);
 	const [pendingAutonomyConfirm, setPendingAutonomyConfirm] =
@@ -260,15 +265,22 @@ export function CrewPostureControls({
 			<div ref={containerRef} className="relative" data-testid="crew-posture-compact">
 				<button
 					type="button"
-					onClick={() => setMenuOpen((prev) => !prev)}
+					disabled={readOnly}
+					onClick={() => {
+						if (!readOnly) setMenuOpen((prev) => !prev);
+					}}
 					aria-expanded={menuOpen}
-					className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+					className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50 disabled:cursor-not-allowed"
 					style={{
 						backgroundColor: theme.colors.bgActivity,
 						borderColor: menuOpen ? theme.colors.accent : theme.colors.border,
 						color: theme.colors.textMain,
 					}}
-					title="Edit workspace Rigor & Autonomy posture overrides"
+					title={
+						readOnly
+							? (readOnlyReason ?? 'Read-only hosted mirror. Manage posture directly on that host.')
+							: 'Edit workspace Rigor & Autonomy posture overrides'
+					}
 					data-testid="crew-posture-compact-trigger"
 				>
 					<SlidersHorizontal

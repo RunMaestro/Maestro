@@ -121,6 +121,7 @@ export type ClientMethod =
 	| 'history.remove'
 	| 'history.update'
 	| 'usage.projectTokens'
+	| 'crewMirror.getSnapshot'
 	| 'autoRun.launch'
 	| 'autoRun.launchGoal'
 	| 'autoRun.stop'
@@ -1277,6 +1278,18 @@ export interface UsageApi {
 	): Promise<ClientResult<ProjectTokenUsage>>;
 }
 
+export interface CrewMirrorApi {
+	/**
+	 * Fetch a bounded (`<= 256 KB`), read-only, DLP-scrubbed Crew mirror snapshot from a
+	 * federated remote Maestro host. Older hosts without the handler return `unsupported`.
+	 */
+	getSnapshot(options?: {
+		maxTasks?: number;
+		includeRoster?: boolean;
+		timeoutMs?: number;
+	}): Promise<ClientResult<{ supported: boolean; snapshot?: Record<string, unknown> }>>;
+}
+
 export interface MaestroClient {
 	readonly connection: ConnectionApi;
 	readonly agents: AgentsApi;
@@ -1289,6 +1302,8 @@ export interface MaestroClient {
 	readonly history: HistoryApi;
 	/** Served by the WebSocket client; an in-process runtime has no remote usage to read. */
 	readonly usage?: UsageApi;
+	/** Served by the WebSocket client for read-only Federation Crew mirroring (Floor #7). */
+	readonly crewMirror?: CrewMirrorApi;
 	readonly settings: SettingsApi;
 	readonly providers: ProvidersApi;
 	readonly events: EventsApi;

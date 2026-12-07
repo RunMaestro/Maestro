@@ -40,6 +40,7 @@ import type {
 	CrewDossierRequest,
 	CrewDraftSquadRequest,
 	CrewExecutiveReviewRequest,
+	CrewFederationSnapshotRequest,
 	CrewHighlightsRequest,
 	CrewMeterRequest,
 	CrewPersonaPackToggleRequest,
@@ -75,6 +76,8 @@ import {
 	type CrewDossierAuditedMetrics,
 	type CrewEngagementStatus,
 	type CrewExecutiveReview,
+	type CrewFederationPeerSnapshot,
+	type CrewFederationPeerSummary,
 	type CrewGraphModel,
 	type CrewMeterSnapshot,
 	type CrewPersonaPackSummary,
@@ -122,6 +125,11 @@ import {
 } from './anomaly-watchdog';
 import { CrewBanterEngine, type ZeroToolSynthesizer } from './banter-engine';
 import { runCrewChaosDrill } from './chaos-drill';
+import {
+	buildLocalCrewMirrorEgressPayload,
+	FederationCrewMirror,
+	type FederationPeerClientSource,
+} from './federation-crew-mirror';
 import { CrewCacheDB } from './crew-cache-db';
 import { CrewCliBridge, type CrewCliExecRunner } from './crew-cli-bridge';
 import { CrewSetupService, type CrewCommandRunner } from './crew-setup-service';
@@ -223,6 +231,8 @@ export interface CrewServiceOptions {
 	getPluginPersonaPacks?: () => readonly CrewPluginPersonaPackEntry[];
 	/** Optional provider returning installed Tier-0 `crewPersonaPacks` with signature trust metadata. */
 	getRegisteredPersonaPacks?: () => readonly CrewRegisteredPersonaPackSource[];
+	/** Optional provider returning connected read-only SSH-forwarded Federation peer clients (Floor #7). */
+	getFederationPeerClients?: () => readonly FederationPeerClientSource[];
 	/** Optional injectable live Maestro ProcessManager / HistoryManager callbacks. */
 	tapCallbacks?: MaestroTapCallbacks;
 	/** Optional fail-closed zero-tool AI synthesizer adapter. */
@@ -339,6 +349,7 @@ export class CrewService {
 	private readonly cliBridge: CrewCliBridge;
 	private readonly anomalyWatchdog: CrewAnomalyWatchdog;
 	private readonly squadDraftService: SquadDraftService;
+	private readonly federationMirror: FederationCrewMirror;
 
 	private readonly getActiveWorkspaces: () => readonly WatchedWorkspaceTarget[];
 	private readonly getPluginPersonaPacks: () => readonly CrewPluginPersonaPackEntry[];
@@ -444,6 +455,14 @@ export class CrewService {
 		this.squadDraftService = new SquadDraftService({
 			now: this.now,
 		});
+
+		this.federationMirror = new FederationCrewMirror({
+			getPeerClients: options.getFederationPeerClients,
+			now: this.now,
+			onChange: () => {
+				this.scheduleDelta({ kind: 'task_updated' });
+			},
+		});
 	}
 
 	// -----------------------------------------------------------------------
@@ -498,6 +517,7 @@ export class CrewService {
 		this.ensureCacheOpen();
 		this.sessionTap.attach();
 		this.watcher.setWorkspaces(this.getActiveWorkspaces());
+		this.federationMirror.start();
 		this.started = true;
 
 		// Read-only readiness probe ONLY (zero network, zero disk mutation)
@@ -522,6 +542,7 @@ export class CrewService {
 		this.ledgerReader.close();
 		this.setupService.cancelInstall();
 		this.anomalyWatchdog.clearRuntimeState();
+		this.federationMirror.stop();
 		this.notifiedEntities.clear();
 		this.cacheDb.close();
 	}
@@ -532,6 +553,7 @@ export class CrewService {
 	setVisibilityPaused(paused: boolean): void {
 		this.requireCrew();
 		this.visibilityPaused = paused;
+		this.federationMirror.setVisibilityPaused(paused);
 		if (paused) {
 			this.watcher.pause();
 			if (this.deltaTimer !== null) {
@@ -2364,6 +2386,74 @@ export class CrewService {
 		});
 		this.scheduleDelta({ kind: 'roster_updated' });
 		return this.scrub(this.toPersonaPackSummary(source, row), false);
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 9: Cross-Machine Read-Only Federation Crew Mirror (Floor #7)
+	// -----------------------------------------------------------------------
+
+	/** List configured/connected remote hosted peers (memory-only, read-only). */
+	listFederationPeers(): CrewFederationPeerSummary[] {
+		this.requireCrew();
+		return this.federationMirror.listPeers();
+	}
+
+	/**
+	 * Fetch or return the memory-only read-only Crew snapshot for one hosted remote peer.
+	 * NEVER persists to `crew-cache.sqlite` and performs zero remote write RPCs (Floor #7).
+	 */
+	async getFederationPeerSnapshot(
+		req: CrewFederationSnapshotRequest
+	): Promise<CrewFederationPeerSnapshot | null> {
+		this.requireCrew();
+		const peerId = typeof req?.peerId === 'string' ? req.peerId.trim() : '';
+		if (!peerId) {
+			throw new Error('peerId is required');
+		}
+		const cached = this.federationMirror.getPeerSnapshot(peerId);
+		if (cached && !cached.stale && !cached.offline) {
+			return cached;
+		}
+		// Refresh on-demand via pollAllPeers if this peer is connected
+		await this.federationMirror.pollAllPeers();
+		return this.federationMirror.getPeerSnapshot(peerId);
+	}
+
+	/** Direct access to the memory-only `FederationCrewMirror` instance (for tests/diagnostics). */
+	getFederationMirror(): FederationCrewMirror {
+		return this.federationMirror;
+	}
+
+	/**
+	 * Build a bounded (`<= 256 KB`), DLP-scrubbed, commercial-only Crew mirror snapshot
+	 * for egress over Maestro's authenticated SSH-forwarded WS host (`CrewMirrorProvider`).
+	 */
+	buildLocalMirrorEgressSnapshot(
+		options: {
+			maxTasks?: number;
+			includeRoster?: boolean;
+		} = {}
+	): Record<string, unknown> {
+		this.requireCrew();
+		const tasks = this.listTasks({ limit: options.maxTasks ?? 16 });
+		const roster = options.includeRoster === false ? [] : this.buildMergedRoster();
+		const meter = this.getMeter({ includeAcknowledged: false });
+		const graphsByTaskId: Record<string, CrewGraphModel> = {};
+		for (const task of tasks.slice(0, 8)) {
+			const graph = this.getTaskGraph({ taskId: task.taskId, sanitized: true });
+			if (graph) {
+				graphsByTaskId[task.taskId] = graph;
+			}
+		}
+		return buildLocalCrewMirrorEgressPayload({
+			tasks,
+			roster,
+			alerts: meter.alerts,
+			graphsByTaskId,
+			maxTasks: options.maxTasks,
+			includeRoster: options.includeRoster,
+			nowMs: this.now(),
+		});
 	}
 }
 

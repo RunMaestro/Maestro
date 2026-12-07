@@ -351,6 +351,29 @@ export class PeerMirrorService {
 	}
 
 	/**
+	 * Minimal read-only accessor for Federation Crew Mirror (Floor #7).
+	 * Exposes local authoritative SSH `peerId` + `hostLabel` alongside the held
+	 * `MaestroClient` without exposing any mutation or persistence handles.
+	 */
+	getConnectedPeerClients(): Array<{
+		peerId: string;
+		hostLabel: string;
+		connection: MirroredPeer['connection'];
+		client: MaestroClient | null;
+		error?: string;
+	}> {
+		return [...this.entries.values()]
+			.filter((entry) => !entry.dropped)
+			.map((entry) => ({
+				peerId: entry.state.peerId,
+				hostLabel: entry.state.name,
+				connection: entry.state.connection,
+				client: entry.connection?.client ?? null,
+				...(entry.state.error ? { error: entry.state.error } : {}),
+			}));
+	}
+
+	/**
 	 * A tab's transcript as the host persisted it, newest `tail` entries. Clears the tab's stale
 	 * mark. A peer that is not attached is an error that names it.
 	 */

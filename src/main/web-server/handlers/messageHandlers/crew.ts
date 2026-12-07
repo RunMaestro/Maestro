@@ -31,6 +31,7 @@ import {
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
 	type CrewExecutiveReviewRequest,
+	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPersonaPackToggleRequest,
@@ -61,11 +62,13 @@ import { getCrewService, type CrewService } from '../../../crew/crew-service';
 import { LOG_CONTEXT } from './shared';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
 
-/** Host-mutating One-Click Setup actions that answer authenticated `maestro-cli` clients only. */
+/** Host-mutating One-Click Setup & desktop-only Federation mirror actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
 const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
 	'setupInstall',
 	'setupUpdate',
 	'setupCancel',
+	'federationPeers',
+	'federationSnapshot',
 ]);
 
 /** Floor #6 (P0): Crew mutation actions strictly blocked for agent-spawned CLI callers. */
@@ -191,6 +194,10 @@ async function dispatchCrewAction(
 				false,
 				'human-cli'
 			);
+		case 'federationPeers':
+			return service.listFederationPeers();
+		case 'federationSnapshot':
+			return service.getFederationPeerSnapshot(params as unknown as CrewFederationSnapshotRequest);
 	}
 }
 

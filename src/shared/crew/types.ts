@@ -1570,6 +1570,65 @@ export interface CrewPersonaPackSummary {
 	updatedAtMs: number | null;
 }
 
+// ---------------------------------------------------------------------------
+// Phase 9 Cross-Machine Read-Only Federation Crew Mirror (Floor #7)
+// ---------------------------------------------------------------------------
+
+export const CREW_FEDERATION_MAX_FRAME_BYTES = 256 * 1024;
+export const CREW_FEDERATION_MAX_NODES = 64;
+export const CREW_FEDERATION_MAX_EDGES = 256;
+export const CREW_FEDERATION_MAX_PEERS = 8;
+export const CREW_FEDERATION_MIN_PEER_INTERVAL_MS = 1000;
+export const CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS = 250;
+export const CREW_FEDERATION_STALE_MS = 15_000;
+
+export const CREW_MIRROR_REQUEST_TYPE = 'crew_mirror_request' as const;
+export const CREW_MIRROR_RESULT_TYPE = 'crew_mirror_result' as const;
+
+export type CrewFederationPeerConnectionState = 'connected' | 'stale' | 'offline' | 'unsupported';
+
+export interface CrewFederationPeerSummary {
+	/** Authoritative local SSH remote peer ID (stamped locally, never trusted from remote). */
+	peerId: string;
+	/** Friendly local host label (e.g. `studio-mac`). */
+	hostLabel: string;
+	connectionState: CrewFederationPeerConnectionState;
+	stale: boolean;
+	offline: boolean;
+	/** Floor #7: Federation Crew mirrors are strictly read-only (zero remote write RPCs). */
+	readOnly: true;
+	latencyMs: number | null;
+	lastSyncedAtMs: number | null;
+	activeTaskCount: number;
+	alertCount: number;
+	error?: string;
+}
+
+export interface CrewFederationPeerSnapshot {
+	/** Authoritative local SSH remote peer ID (stamped locally, never trusted from remote). */
+	peerId: string;
+	/** Friendly local host label (e.g. `studio-mac`). */
+	hostLabel: string;
+	connectionState: CrewFederationPeerConnectionState;
+	stale: boolean;
+	offline: boolean;
+	/** Floor #7: strictly read-only mirror (never written to local `crew-cache.sqlite`). */
+	readOnly: true;
+	latencyMs: number | null;
+	syncedAtMs: number | null;
+	/** Bounded, DLP-scrubbed remote Crew tasks (zero `workspace_root_canonical`). */
+	tasks: CrewTaskSession[];
+	/** Bounded, DLP-scrubbed remote Crew roster (<= 64). */
+	roster: CrewPersonaProfile[];
+	/** Bounded, DLP-scrubbed remote burn/INV-LLM-07 alerts. */
+	alerts: CrewBurnAnomalyAlert[];
+	/** Bounded per-task graphs enforcing total nodes <= 64 and total edges <= 256 across snapshot. */
+	graphsByTaskId: Record<string, CrewGraphModel>;
+	/** Count of non-commercial / regulated enclave records quarantined on ingress. */
+	quarantinedEnclaveCount: number;
+	error?: string;
+}
+
 /**
  * Recursively scan any DTO payload to confirm forbidden canonical workspace root keys
  * (`workspace_root_canonical`, `workspaceRootCanonical`) never leak across IPC/WS/CLI (INV-13).

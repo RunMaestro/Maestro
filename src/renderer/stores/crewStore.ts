@@ -14,6 +14,8 @@ import type {
 	CrewChaosDrillReport,
 	CrewContributionHorizon,
 	CrewDossier,
+	CrewFederationPeerSnapshot,
+	CrewFederationPeerSummary,
 	CrewGraphModel,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
@@ -635,6 +637,12 @@ export interface CrewStoreState {
 	postureError: string | null;
 	meterSnapshot: CrewMeterSnapshot | null;
 
+	// Phase 9 Cross-Machine Read-Only Federation Crew Mirror (Floor #7, memory-only)
+	federationPeers: CrewFederationPeerSummary[];
+	selectedPeerId: string | null;
+	federationSnapshot: CrewFederationPeerSnapshot | null;
+	federationLoading: boolean;
+
 	// Phase 6 Control Loop & Watchdog actions
 	requestDraftSquad: (req: CrewDraftSquadRequest) => Promise<CrewSquadDraft | null>;
 	setActiveDraft: (draft: CrewSquadDraft | null) => void;
@@ -647,6 +655,10 @@ export interface CrewStoreState {
 	setPosture: (req: CrewPostureSetRequest) => Promise<CrewPostureConfig | null>;
 	loadMeter: () => Promise<CrewMeterSnapshot | null>;
 	acknowledgeWatchdogAlert: (req: CrewWatchdogAckRequest) => Promise<boolean>;
+
+	// Phase 9 Federation mirror read-only actions
+	loadFederationPeers: () => Promise<CrewFederationPeerSummary[]>;
+	selectFederationPeer: (peerId: string | null) => Promise<CrewFederationPeerSnapshot | null>;
 
 	// Event bridge
 	handleStateDelta: (delta: CrewStateDelta) => void;
@@ -715,6 +727,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	postureSaving: false,
 	postureError: null,
 	meterSnapshot: null,
+	federationPeers: [],
+	selectedPeerId: null,
+	federationSnapshot: null,
+	federationLoading: false,
 
 	setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -1460,6 +1476,39 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			return res.acknowledged;
 		} catch {
 			return false;
+		}
+	},
+
+	loadFederationPeers: async () => {
+		const bridge = getCrewBridge();
+		if (!bridge?.listFederationPeers) return [];
+		try {
+			const peers = await bridge.listFederationPeers();
+			set({ federationPeers: peers });
+			return peers;
+		} catch {
+			return get().federationPeers;
+		}
+	},
+
+	selectFederationPeer: async (peerId) => {
+		if (!peerId) {
+			set({ selectedPeerId: null, federationSnapshot: null, federationLoading: false });
+			return null;
+		}
+		set({ selectedPeerId: peerId, federationLoading: true });
+		const bridge = getCrewBridge();
+		if (!bridge?.getFederationSnapshot) {
+			set({ federationLoading: false });
+			return null;
+		}
+		try {
+			const snapshot = await bridge.getFederationSnapshot({ peerId });
+			set({ federationSnapshot: snapshot, federationLoading: false });
+			return snapshot;
+		} catch {
+			set({ federationLoading: false });
+			return get().federationSnapshot;
 		}
 	},
 

@@ -14,9 +14,11 @@
 
 import { ipcMain } from 'electron';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import { markDesktopOnlyChannel } from '../desktop-only-channels';
 import type { SafeSendFn } from '../../utils/safe-send';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
 import {
+	CREW_FEDERATION_IPC_CHANNELS,
 	CREW_IPC_CHANNELS,
 	CREW_IPC_EVENTS,
 	type CrewAnalyticsRequest,
@@ -28,6 +30,7 @@ import {
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
 	type CrewExecutiveReviewRequest,
+	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPersonaPackToggleRequest,
@@ -287,6 +290,18 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.packOptOut, 'packOptOut', (req: CrewPersonaPackToggleRequest) =>
 		requireService().setPersonaPackOptIn(req, false, 'human-desktop')
+	);
+
+	// Phase 9 Cross-Machine Read-Only Federation Crew Mirror (CP-10-02, Floor #7 P0: desktop-only)
+	markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationPeers);
+	markDesktopOnlyChannel(CREW_FEDERATION_IPC_CHANNELS.federationSnapshot);
+	registerGated(CREW_FEDERATION_IPC_CHANNELS.federationPeers, 'federationPeers', () =>
+		requireService().listFederationPeers()
+	);
+	registerGated(
+		CREW_FEDERATION_IPC_CHANNELS.federationSnapshot,
+		'federationSnapshot',
+		(req: CrewFederationSnapshotRequest) => requireService().getFederationPeerSnapshot(req)
 	);
 
 	// Forward throttled state deltas and setup progress events to renderer windows

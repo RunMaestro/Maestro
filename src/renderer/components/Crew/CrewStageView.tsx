@@ -17,11 +17,14 @@ import {
 	BookmarkPlus,
 	ChevronDown,
 	ChevronRight,
+	Clock,
+	Eye,
 	ExternalLink,
 	FileText,
 	MessageSquare,
 	Sparkles,
 	UserRound,
+	WifiOff,
 	X,
 } from 'lucide-react';
 import type { Theme } from '../../types';
@@ -112,6 +115,19 @@ export function CrewStageView({
 	const resolvePushback = useCrewStore((s) => s.resolvePushback);
 	const meterSnapshot = useCrewStore((s) => s.meterSnapshot);
 	const acknowledgeWatchdogAlert = useCrewStore((s) => s.acknowledgeWatchdogAlert);
+	const federationPeers = useCrewStore((s) => s.federationPeers);
+	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
+	const federationSnapshot = useCrewStore((s) => s.federationSnapshot);
+	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
+
+	const isViewingHostedPeer = Boolean(selectedPeerId);
+	const activeHostedPeer = useMemo(
+		() => federationPeers.find((p) => p.peerId === selectedPeerId) ?? null,
+		[federationPeers, selectedPeerId]
+	);
+	const hostedReadOnlyReason = activeHostedPeer
+		? `Hosted on ${activeHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
+		: 'Hosted read-only mirror. Manage Crew directly on that host.';
 
 	const [rosterExpanded, setRosterExpanded] = useState(false);
 	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
@@ -131,16 +147,23 @@ export function CrewStageView({
 		[sampleRunActive]
 	);
 
+	const effectiveTasks: CrewTaskSession[] = useMemo(() => {
+		if (sampleTask) return [sampleTask];
+		if (isViewingHostedPeer) return federationSnapshot?.tasks ?? [];
+		return tasks;
+	}, [sampleTask, isViewingHostedPeer, federationSnapshot, tasks]);
+
 	const activeTask: CrewTaskSession | null = useMemo(() => {
 		if (sampleTask) return sampleTask;
 		if (selectedTaskId) {
-			return tasks.find((t) => t.taskId === selectedTaskId) ?? tasks[0] ?? null;
+			return effectiveTasks.find((t) => t.taskId === selectedTaskId) ?? effectiveTasks[0] ?? null;
 		}
-		return tasks[0] ?? null;
-	}, [sampleTask, selectedTaskId, tasks]);
+		return effectiveTasks[0] ?? null;
+	}, [sampleTask, selectedTaskId, effectiveTasks]);
 
 	const displayedRoster: CrewPersonaProfile[] = useMemo(() => {
-		const source = sampleRoster ?? roster;
+		const source =
+			sampleRoster ?? (isViewingHostedPeer ? (federationSnapshot?.roster ?? []) : roster);
 		const hiredOrEngaged = source.filter(
 			(p) =>
 				p.hired ||
@@ -149,7 +172,7 @@ export function CrewStageView({
 				p.engagementStatus === 'blocked'
 		);
 		return hiredOrEngaged.length > 0 ? hiredOrEngaged : source.slice(0, 5);
-	}, [sampleRoster, roster]);
+	}, [sampleRoster, isViewingHostedPeer, federationSnapshot, roster]);
 
 	const visibleRosterChips = rosterExpanded
 		? displayedRoster
@@ -274,11 +297,105 @@ export function CrewStageView({
 		}
 	}, [activeTask, sampleRunActive, loadTaskGraph, atStep, loadSnapshot]);
 
-	const effectiveGraph: CrewGraphModel | null = graph;
-	const banterEnabled = (settings?.defaultBanterLevel ?? 'playful') !== 'off';
+	const effectiveGraph: CrewGraphModel | null =
+		isViewingHostedPeer && activeTask
+			? (federationSnapshot?.graphsByTaskId?.[activeTask.taskId] ?? null)
+			: graph;
+	const banterEnabled =
+		!isViewingHostedPeer && (settings?.defaultBanterLevel ?? 'playful') !== 'off';
 
 	return (
 		<div className="flex flex-col gap-3 p-4 overflow-y-auto h-full" data-testid="crew-stage-view">
+			{/* Feature #11 (Floor #7): Compact HOSTED remote filter pill (zero clutter when 0 peers) */}
+			{federationPeers.length > 0 && (
+				<div
+					className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-hosted-filter-bar"
+				>
+					<div className="flex flex-wrap items-center gap-1.5">
+						<button
+							type="button"
+							onClick={() => void selectFederationPeer(null)}
+							className="px-2 py-0.5 rounded border text-2xs font-semibold"
+							style={{
+								backgroundColor: !isViewingHostedPeer
+									? theme.colors.accentDim
+									: theme.colors.bgActivity,
+								borderColor: !isViewingHostedPeer ? theme.colors.accent : theme.colors.border,
+								color: !isViewingHostedPeer ? theme.colors.accent : theme.colors.textDim,
+							}}
+							data-testid="crew-source-local-btn"
+						>
+							Local
+						</button>
+						{federationPeers.map((peer) => {
+							const isSelected = selectedPeerId === peer.peerId;
+							const toneColor = peer.offline
+								? getCrewSemanticColor('error', theme, colorBlindMode)
+								: peer.stale
+									? getCrewSemanticColor('warning', theme, colorBlindMode)
+									: theme.colors.accent;
+							return (
+								<button
+									key={peer.peerId}
+									type="button"
+									onClick={() => void selectFederationPeer(peer.peerId)}
+									className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-2xs font-semibold"
+									style={{
+										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgActivity,
+										borderColor: isSelected ? toneColor : theme.colors.border,
+										color: toneColor,
+									}}
+									title={`Hosted on ${peer.hostLabel} (read-only mirror)`}
+									data-testid={`crew-hosted-peer-pill-${peer.peerId}`}
+								>
+									<span>HOSTED</span>
+									<span style={{ color: theme.colors.textMain }}>· {peer.hostLabel}</span>
+									{peer.offline ? (
+										<span
+											className="inline-flex items-center gap-0.5"
+											data-testid="crew-hosted-offline-indicator"
+										>
+											<WifiOff className="w-2.5 h-2.5" aria-hidden="true" />
+											Offline
+										</span>
+									) : peer.stale ? (
+										<span
+											className="inline-flex items-center gap-0.5"
+											data-testid="crew-hosted-stale-indicator"
+										>
+											<Clock className="w-2.5 h-2.5" aria-hidden="true" />
+											Stale
+										</span>
+									) : peer.latencyMs !== null ? (
+										<span className="tabular-nums opacity-75">{peer.latencyMs}ms</span>
+									) : null}
+								</button>
+							);
+						})}
+					</div>
+
+					{isViewingHostedPeer && (
+						<span
+							className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							title={hostedReadOnlyReason}
+							data-testid="crew-hosted-readonly-badge"
+						>
+							<Eye className="w-3 h-3" aria-hidden="true" />
+							Read-Only Mirror
+						</span>
+					)}
+				</div>
+			)}
 			{/* Hired / Engaged Roster Strip */}
 			<section
 				aria-label="Hired and engaged Crew roster"
@@ -444,7 +561,7 @@ export function CrewStageView({
 			</section>
 
 			{/* Task selector strip (multiple tasks or Sample Run exit pill) */}
-			{(tasks.length > 1 || sampleRunActive) && (
+			{(effectiveTasks.length > 1 || sampleRunActive) && (
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="flex flex-wrap items-center gap-1.5">
 						{sampleRunActive ? (
@@ -460,7 +577,7 @@ export function CrewStageView({
 								Sandboxed Sample Run Preview (read-only, never writes to ledger)
 							</span>
 						) : (
-							tasks.slice(0, 6).map((t) => {
+							effectiveTasks.slice(0, 6).map((t) => {
 								const isActive = t.taskId === activeTask?.taskId;
 								return (
 									<button
@@ -511,6 +628,7 @@ export function CrewStageView({
 							/>
 						</div>
 						{!sampleRunActive &&
+							!isViewingHostedPeer &&
 							activeTask.status === 'completed' &&
 							activeTask.boardAuditGates.disjointOwnership !== 'fail' &&
 							activeTask.boardAuditGates.verified1to4 !== 'fail' &&
@@ -709,6 +827,8 @@ export function CrewStageView({
 				focusedPushbackId={focusedPushbackId}
 				lastReceipt={lastPushbackReceipt}
 				onResolve={resolvePushback}
+				readOnly={isViewingHostedPeer}
+				readOnlyReason={hostedReadOnlyReason}
 				onJumpToNode={(personaId) => {
 					const matchingNode = effectiveGraph?.nodes.find((n) => n.personaId === personaId);
 					if (matchingNode) {

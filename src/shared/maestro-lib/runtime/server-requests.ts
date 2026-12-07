@@ -25,6 +25,13 @@ import {
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
+import { serializedJsonByteLength } from '../../jsonUtils';
+import {
+	CREW_FEDERATION_MAX_FRAME_BYTES,
+	CREW_MIRROR_REQUEST_TYPE,
+	CREW_MIRROR_RESULT_TYPE,
+} from '../../crew/types';
+import { getCrewMirrorSnapshot } from '../host';
 import type { ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
@@ -1180,6 +1187,38 @@ export function createRequestHandler(
 					await cancel({ askerKey: str(message.askerKey) ?? '' }),
 					(value) => ({ canceled: value.canceled })
 				);
+			}
+
+			// Floor #7: Read-only Cross-Machine Federation Crew Mirror snapshot (<= 256 KB, zero write RPCs).
+			case CREW_MIRROR_REQUEST_TYPE: {
+				const maxTasksRaw = num(message.maxTasks);
+				const maxTasks =
+					maxTasksRaw !== undefined
+						? Math.max(1, Math.min(32, Math.floor(maxTasksRaw)))
+						: undefined;
+				const includeRoster = bool(message.includeRoster);
+				const res = await getCrewMirrorSnapshot({ maxTasks, includeRoster });
+				if (!res.supported || !res.snapshot) {
+					return refusal(
+						CREW_MIRROR_RESULT_TYPE,
+						res.error ?? 'Crew mirror is not enabled on this host.',
+						{ supported: false }
+					);
+				}
+				const payloadBytes = serializedJsonByteLength(res.snapshot);
+				if (payloadBytes === null || payloadBytes > CREW_FEDERATION_MAX_FRAME_BYTES) {
+					return refusal(
+						CREW_MIRROR_RESULT_TYPE,
+						`Crew mirror snapshot exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte limit.`,
+						{ supported: true }
+					);
+				}
+				return {
+					type: CREW_MIRROR_RESULT_TYPE,
+					success: true,
+					supported: true,
+					snapshot: res.snapshot,
+				};
 			}
 
 			default:

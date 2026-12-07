@@ -21,6 +21,7 @@ import {
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
 	type CrewExecutiveReviewRequest,
+	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPersonaPackToggleRequest,
@@ -53,6 +54,8 @@ import type {
 	CrewDiffAttributionMap,
 	CrewDossier,
 	CrewExecutiveReview,
+	CrewFederationPeerSnapshot,
+	CrewFederationPeerSummary,
 	CrewGraphModel,
 	CrewMeterSnapshot,
 	CrewPersonaPackSummary,
@@ -261,6 +264,16 @@ export function createCrewApi() {
 		/** Explicitly opt out a Tier-0 community `crewPersonaPacks` pack in `crew-cache.sqlite`. */
 		optOutPersonaPack: (req: CrewPersonaPackToggleRequest): Promise<CrewPersonaPackSummary> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.packOptOut, req),
+
+		/** List read-only hosted remote peers (desktop-only, Floor #7). */
+		listFederationPeers: (): Promise<CrewFederationPeerSummary[]> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.federationPeers),
+
+		/** Fetch bounded memory-only read-only Crew snapshot for one hosted remote peer (desktop-only, Floor #7). */
+		getFederationSnapshot: (
+			req: CrewFederationSnapshotRequest
+		): Promise<CrewFederationPeerSnapshot | null> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.federationSnapshot, req),
 
 		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
 		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {

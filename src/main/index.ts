@@ -105,6 +105,7 @@ import { PluginManager } from './plugins/plugin-manager';
 import { PluginToolRunProofFiles } from './plugins/plugin-tool-run-proof-file';
 import { getRecord, type PluginRecord } from '../shared/plugins/plugin-registry';
 import { collectContributions } from '../shared/plugins/contributions';
+import { setMaestroLibCrewMirrorProvider } from '../shared/maestro-lib/host';
 import { isValidAgentId } from '../shared/agentIds';
 import { RELAY_PLUGIN_ID } from '../shared/plugins/relay-identity';
 import { resolveTrustedKeys } from '../shared/plugins/publisher-keys';
@@ -2146,6 +2147,23 @@ app
 				}
 				return sources;
 			},
+			getFederationPeerClients: () => getPeerMirrorService()?.getConnectedPeerClients() ?? [],
+		});
+
+		// Floor #7: Register read-only CrewMirrorProvider so federated remote peers can fetch
+		// bounded (<= 256 KB), DLP-scrubbed, commercial-only Crew snapshots over SSH-forwarded WS.
+		setMaestroLibCrewMirrorProvider((opts) => {
+			if (!isEncoreFeatureEnabled(store, 'crew')) {
+				return { supported: false, error: 'Crew is disabled on this host.' };
+			}
+			const svc = getCrewService();
+			if (!svc) {
+				return { supported: false, error: 'CrewService is not initialized.' };
+			}
+			return {
+				supported: true,
+				snapshot: svc.buildLocalMirrorEgressSnapshot(opts),
+			};
 		});
 
 		// Plugin manager: discovers installed community plugins, tracks their

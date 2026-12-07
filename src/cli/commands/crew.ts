@@ -28,6 +28,7 @@ import {
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
 	type CrewExecutiveReviewRequest,
+	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPersonaPackToggleRequest,
@@ -71,6 +72,7 @@ import type {
 	CrewDossier,
 	CrewExecutiveReview,
 	CrewExecutiveReviewFormat,
+	CrewFederationPeerSnapshot,
 	CrewMeterSnapshot,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
@@ -504,6 +506,12 @@ async function runOfflineCrewAction<T>(
 					false,
 					'human-cli'
 				) as T;
+			case 'federationPeers':
+				return service.listFederationPeers() as T;
+			case 'federationSnapshot':
+				return (await service.getFederationPeerSnapshot(
+					params as unknown as CrewFederationSnapshotRequest
+				)) as T;
 		}
 	} finally {
 		service.stopAll();
@@ -571,7 +579,42 @@ function writeExportFile(outputPathRaw: string, content: string): string {
 // Command Implementations
 // ---------------------------------------------------------------------------
 
-export async function crewStatus(options: CrewCommonOptions): Promise<void> {
+export async function crewStatus(options: CrewCommonOptions & { remote?: string }): Promise<void> {
+	if (options.remote) {
+		const peerId = options.remote.trim();
+		if (!peerId) {
+			fail('A non-empty peer ID is required for --remote.', options, ExitCode.InvalidUsage);
+		}
+		const snapshot = await callCrew<CrewFederationPeerSnapshot | null>(
+			'federationSnapshot',
+			{ peerId },
+			{ json: options.json }
+		);
+		if (!snapshot) {
+			fail(
+				`No hosted remote Crew mirror found for peer "${peerId}".`,
+				options,
+				ExitCode.GeneralError
+			);
+		}
+		if (options.json) {
+			console.log(JSON.stringify(snapshot, null, 2));
+			return;
+		}
+		console.log(`Maestro Crew (HOSTED · ${snapshot.hostLabel}, Read-Only Mirror):`);
+		console.log(`  Peer ID:            ${snapshot.peerId}`);
+		console.log(
+			`  Connection:         ${snapshot.connectionState}${snapshot.stale ? ' (stale)' : ''}${snapshot.offline ? ' (offline)' : ''}`
+		);
+		console.log(
+			`  Latency:            ${snapshot.latencyMs !== null ? `${snapshot.latencyMs}ms` : '--'}`
+		);
+		console.log(`  Mirrored tasks:     ${snapshot.tasks.length}`);
+		console.log(`  Mirrored roster:    ${snapshot.roster.length}`);
+		console.log(`  Active alerts:      ${snapshot.alerts.length}`);
+		return;
+	}
+
 	const ws = resolveWorkspaceFilter(options);
 	const status = await callCrew<CrewStatusSummary>(
 		'status',
@@ -1566,7 +1609,10 @@ export function registerCrewCommands(
 	);
 
 	addScopeOptions(
-		crewCmd.command('status').description('Show Crew plugin status, setup readiness, and VV totals')
+		crewCmd
+			.command('status')
+			.description('Show Crew plugin status, setup readiness, and VV totals')
+			.option('--remote <peer-id>', 'Inspect read-only hosted Crew mirror status for a remote peer')
 	).action((options) => crewStatus(options));
 
 	addScopeOptions(

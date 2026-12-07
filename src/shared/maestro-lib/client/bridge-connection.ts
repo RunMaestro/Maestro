@@ -22,6 +22,7 @@ import {
 	type ExplicitHostEndpoint,
 } from './discovery';
 import { CLI_SECRET_HEADER } from '../../webLogin';
+import { CREW_FEDERATION_MAX_FRAME_BYTES, CREW_MIRROR_RESULT_TYPE } from '../../crew/types';
 import { MaestroNotRunningError } from './not-running';
 
 const CONNECT_TIMEOUT_MS = 5000;
@@ -362,6 +363,39 @@ export class BridgeConnection {
 		});
 
 		this.ws.on('message', (data) => {
+			// Floor #7 (P0): Reject incoming Crew mirror frames > 256 KB strictly PRE-PARSE
+			// (never letting RuntimeServer's 32 MB ceiling reach JSON.parse for Crew mirrors).
+			const rawByteLength = Buffer.isBuffer(data)
+				? data.byteLength
+				: Array.isArray(data)
+					? data.reduce((sum, chunk) => sum + chunk.byteLength, 0)
+					: data instanceof ArrayBuffer
+						? data.byteLength
+						: Buffer.byteLength(String(data), 'utf8');
+			if (rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES) {
+				const head = Buffer.isBuffer(data)
+					? data.subarray(0, 512).toString('utf8')
+					: Array.isArray(data)
+						? Buffer.concat(data, Math.min(rawByteLength, 512)).toString('utf8')
+						: data instanceof ArrayBuffer
+							? Buffer.from(data, 0, Math.min(rawByteLength, 512)).toString('utf8')
+							: String(data).slice(0, 512);
+				if (head.includes(CREW_MIRROR_RESULT_TYPE)) {
+					for (const [reqId, pending] of this.pendingRequests) {
+						if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
+							clearTimeout(pending.timeout);
+							this.pendingRequests.delete(reqId);
+							pending.reject(
+								new Error(
+									`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
+								)
+							);
+						}
+					}
+					return;
+				}
+			}
+
 			let msg: Record<string, unknown>;
 			try {
 				msg = JSON.parse(data.toString()) as Record<string, unknown>;

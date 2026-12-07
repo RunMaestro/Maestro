@@ -47,6 +47,9 @@ export interface CrewPushbackStripProps {
 	}) => Promise<CrewPushbackReceipt | null>;
 	onJumpToNode?: (personaId: string) => void;
 	onOpenSetup?: () => void;
+	/** Floor #7: disable pushback mutations when viewing a read-only hosted peer mirror. */
+	readOnly?: boolean;
+	readOnlyReason?: string;
 }
 
 export function CrewPushbackStrip({
@@ -59,6 +62,8 @@ export function CrewPushbackStrip({
 	onResolve,
 	onJumpToNode,
 	onOpenSetup,
+	readOnly = false,
+	readOnlyReason,
 }: CrewPushbackStripProps) {
 	const openPushbacks = useMemo(() => pushbacks.filter((pb) => pb.status === 'open'), [pushbacks]);
 
@@ -299,7 +304,8 @@ export function CrewPushbackStrip({
 			<div className="flex flex-wrap items-center gap-2 pt-0.5">
 				<button
 					type="button"
-					disabled={isBusy}
+					disabled={isBusy || readOnly}
+					title={readOnly ? readOnlyReason : undefined}
 					onClick={() => void handleApprove()}
 					className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium disabled:opacity-50"
 					style={{
@@ -319,7 +325,8 @@ export function CrewPushbackStrip({
 				{!isSafeGate ? (
 					<button
 						type="button"
-						disabled={isBusy}
+						disabled={isBusy || readOnly}
+						title={readOnly ? readOnlyReason : undefined}
 						onClick={() => {
 							setOverrideOpen((prev) => !prev);
 							setInlineError(null);
