@@ -107,6 +107,9 @@ export class CuePresenceMonitor {
 	private awayReason: PresenceAwayReason | null = null;
 	/** When idle time was last read (ms since epoch). Input since then is what counts as a return. */
 	private lastReadAt = 0;
+	/** When the system last went to sleep, and when it woke (null while still asleep). */
+	private suspendedAt: number | null = null;
+	private resumedAt: number | null = null;
 
 	constructor(private readonly provider: PresenceSignalProvider) {}
 
@@ -140,6 +143,19 @@ export class CuePresenceMonitor {
 		this.poll();
 	}
 
+	/**
+	 * True when the most recent sleep began at or before `t` and ended at or
+	 * after it (or has not ended yet). A timer due at `t` that fires after such a
+	 * sleep was frozen by it, whatever its lateness.
+	 */
+	sleptAcross(t: number): boolean {
+		return (
+			this.suspendedAt !== null &&
+			this.suspendedAt <= t &&
+			(this.resumedAt === null || this.resumedAt >= t)
+		);
+	}
+
 	/** Exposed for tests and for the provider adapter; normally driven by the provider. */
 	handleSignal(signal: PresenceSignal): void {
 		const now = Date.now();
@@ -154,6 +170,8 @@ export class CuePresenceMonitor {
 				break;
 			case 'suspend':
 				this.suspended = true;
+				this.suspendedAt = now;
+				this.resumedAt = null;
 				this.goAway(now, 'suspend');
 				break;
 			case 'unlock-screen':
@@ -169,6 +187,7 @@ export class CuePresenceMonitor {
 				// keyboard, and a locked screen still has to be unlocked. Read idle
 				// time now - a lid opened by a person resets it.
 				this.suspended = false;
+				this.resumedAt = now;
 				this.poll();
 				break;
 		}

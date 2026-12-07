@@ -7,8 +7,9 @@
  *  - `presence.leave` fires once the user has been away `away_minutes`. The
  *    clock starts at their last input (a lock, an idle stretch, a suspend),
  *    and a return before it runs out cancels it. A timer that wakes far later
- *    than it was due means the machine slept through the threshold; nobody is
- *    around to act on a "left" event delivered at wake, so it is dropped.
+ *    than it was due, or a sleep covered the due time, means the machine slept
+ *    through the threshold; nobody is around to act on a "left" event delivered
+ *    at wake, so it is dropped.
  *  - `presence.return` fires when the user comes back from an absence of at
  *    least `away_minutes`. With `settle_minutes > 0` it waits that long first
  *    and fires only if the user is still there - a quick unlock, glance, and
@@ -116,13 +117,18 @@ export function createCuePresenceTriggerSource(
 		const dueAt = t.awaySince + awayMs;
 		// A threshold already behind us (the absence began before it was noticed)
 		// fires straight away; lateness is measured from when it was meant to run.
-		const scheduledFor = Math.max(dueAt, Date.now());
+		const armedAt = Date.now();
+		const scheduledFor = Math.max(dueAt, armedAt);
 		const reason = t.reason;
 		arm(dueAt, () => {
 			const now = Date.now();
 			const snapshot = monitor!.getSnapshot();
 			if (!snapshot.away || snapshot.awaySince !== t.awaySince) return;
-			if (now - scheduledFor > LEAVE_LATE_TOLERANCE_MS) {
+			// A sleep that crossed the due time froze the timer, even when it wakes
+			// within the tolerance below. A due time already behind us at arm time
+			// predates this timer, so only the lateness check applies to it.
+			const sleptThrough = dueAt > armedAt && monitor!.sleptAcross(dueAt);
+			if (sleptThrough || now - scheduledFor > LEAVE_LATE_TOLERANCE_MS) {
 				ctx.onLog(
 					'cue',
 					`[CUE] "${subscription.name}" skipped: the machine slept through the ${awayMinutes}m away threshold`

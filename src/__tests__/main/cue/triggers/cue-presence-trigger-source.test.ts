@@ -260,6 +260,22 @@ describe('cue-presence-trigger-source', () => {
 			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
 		});
 
+		it('drops a leave whose sleep crossed the threshold, even when the timer wakes inside the tolerance', () => {
+			const os = installFakeProvider();
+			const { emit, onLog } = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			// Sleep 30s before the due time and wake 30s after it: the timer fires
+			// 60s late, which the lateness check alone would accept.
+			vi.advanceTimersByTime(15 * MIN - 30_000);
+			os.signal('suspend');
+			vi.setSystemTime(Date.now() + 60_000);
+			os.signal('resume');
+			vi.advanceTimersByTime(30_000);
+			expect(emit).not.toHaveBeenCalled();
+			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
+		});
+
 		it('arms the leave timer when started while the user is already away', () => {
 			const os = installFakeProvider();
 			// Another subscription keeps the shared monitor active, so this source's
