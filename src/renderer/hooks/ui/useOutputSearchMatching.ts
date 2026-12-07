@@ -7,6 +7,29 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 const HIGHLIGHT_ALL = 'terminal-search-all';
 const HIGHLIGHT_CURRENT = 'terminal-search-current';
 
+/**
+ * Open every closed `<details>` that hides the range, the way the browser's
+ * own find does. The text walker counts text in a collapsed body, but that
+ * text is not painted: it gets no highlight and measures 0 px, so the scroll
+ * below skips it and the find bar reports a match the user cannot see.
+ * A match in a `<summary>` is visible already, so its `<details>` stays closed.
+ */
+export function revealCollapsedAncestors(range: Range): void {
+	let child: Node | null = range.startContainer;
+	let node: Node | null = child.parentNode;
+	while (node) {
+		if (
+			node instanceof HTMLDetailsElement &&
+			!node.open &&
+			!(child instanceof HTMLElement && child.tagName === 'SUMMARY')
+		) {
+			node.open = true;
+		}
+		child = node;
+		node = node.parentNode;
+	}
+}
+
 export interface UseOutputSearchMatchingOptions {
 	containerRef: React.RefObject<HTMLElement | null>;
 	outputSearchOpen: boolean;
@@ -144,9 +167,14 @@ export function useOutputSearchMatching({
 	]);
 
 	useEffect(() => {
+		const ranges = matchRangesRef.current;
+		// Runs before the highlight check: an unpainted match is invisible
+		// whether or not the browser can highlight it.
+		if (currentMatchIndex >= 0 && currentMatchIndex < ranges.length) {
+			revealCollapsedAncestors(ranges[currentMatchIndex]);
+		}
 		if (!('highlights' in CSS)) return;
 		const highlights = (CSS as unknown as { highlights: Map<string, unknown> }).highlights;
-		const ranges = matchRangesRef.current;
 		if (ranges.length === 0 || currentMatchIndex < 0 || currentMatchIndex >= ranges.length) {
 			highlights.delete(HIGHLIGHT_CURRENT);
 			return;
