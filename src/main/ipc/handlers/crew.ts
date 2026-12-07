@@ -1,0 +1,220 @@
+/**
+ * Crew IPC Handlers (`crew:*`, Phase 3-A).
+ *
+ * Thin validated pass-throughs to the single Electron-free `CrewService` facade.
+ * Every channel is gated OUTSIDE `withIpcErrorLogging` on `encoreFeatures.crew`,
+ * throwing the exact sentinel `'CrewDisabled'` when disabled so expected off-state
+ * probes are never logged as unexpected IPC failures (matching `plugins:*`).
+ *
+ * Event forwarding:
+ * - `crew:state-changed` (coalesced <= 4 Hz / 250ms, <= 256 KB) via `safeSend`
+ * - `crew:setup-progress` (DLP-scrubbed phased install/update progress) via `safeSend`
+ * - `crew:set-visibility` pauses/resumes live watcher & coalesced broadcasts when parked/blurred.
+ */
+
+import { ipcMain } from 'electron';
+import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
+import type { SafeSendFn } from '../../utils/safe-send';
+import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
+import {
+	CREW_IPC_CHANNELS,
+	CREW_IPC_EVENTS,
+	type CrewBanterHistoryFilter,
+	type CrewBanterRequest,
+	type CrewDiagramExportRequest,
+	type CrewDossierExportRequest,
+	type CrewDossierRequest,
+	type CrewHighlightsRequest,
+	type CrewRefreshHighlightRequest,
+	type CrewRosterFilter,
+	type CrewSetVisibilityRequest,
+	type CrewSetVisibilityResult,
+	type CrewSettingsPatch,
+	type CrewSetupUpdateOptions,
+	type CrewStatusRequest,
+	type CrewTaskGraphRequest,
+	type CrewTasksFilter,
+} from '../../../shared/crew/ipc';
+import type { CrewRosterAction, CrewSetupInstallOptions } from '../../../shared/crew/types';
+import { getCrewService, type CrewService } from '../../crew/crew-service';
+
+const LOG_CONTEXT = '[Crew]';
+
+const DEFAULT_SETUP_INSTALL_OPTIONS: CrewSetupInstallOptions = {
+	preset: 'all',
+	antigravityMode: 'skills',
+};
+
+const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 'operation'> => ({
+	context: LOG_CONTEXT,
+	operation,
+});
+
+export interface CrewHandlerDependencies {
+	settingsStore: {
+		get: (key: string) => unknown;
+	};
+	safeSend: SafeSendFn;
+	/** Optional service getter override (defaults to process-wide `getCrewService`). */
+	getService?: () => CrewService | null;
+}
+
+/** True only when `encoreFeatures.crew` is explicitly enabled. Read live per call. */
+function isCrewEnabled(settingsStore: { get: (key: string) => unknown }): boolean {
+	return resolveEncoreFeatures(settingsStore.get('encoreFeatures')).crew === true;
+}
+
+let activeEventCleanup: (() => void) | null = null;
+
+/**
+ * Register all Encore-gated `crew:*` IPC handlers and forward throttled state/setup events.
+ * Returns a cleanup function that detaches event subscriptions (used in tests/re-registration).
+ */
+export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void {
+	const { settingsStore, safeSend } = deps;
+	const resolveService = deps.getService ?? getCrewService;
+
+	const requireService = (): CrewService => {
+		const service = resolveService();
+		if (!service) {
+			throw new Error('CrewServiceUnavailable');
+		}
+		return service;
+	};
+
+	const registerGated = <TArgs extends unknown[], TResult>(
+		channel: string,
+		operation: string,
+		handler: (...args: TArgs) => Promise<TResult> | TResult
+	): void => {
+		const wrapped = withIpcErrorLogging(handlerOpts(operation), async (...args: TArgs) =>
+			handler(...args)
+		);
+		// Encore gate runs OUTSIDE withIpcErrorLogging so `'CrewDisabled'` is never
+		// logged as an unexpected IPC error.
+		ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<TResult> => {
+			if (!isCrewEnabled(settingsStore)) {
+				throw new Error('CrewDisabled');
+			}
+			return wrapped(event, ...(args as TArgs));
+		});
+	};
+
+	// Core Status, Roster, Dossier & Highlights
+	registerGated(CREW_IPC_CHANNELS.status, 'status', (req?: CrewStatusRequest) =>
+		requireService().getStatus(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.roster, 'roster', (filter?: CrewRosterFilter) =>
+		requireService().getRoster(filter ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.dossier, 'dossier', (req: CrewDossierRequest) =>
+		requireService().getDossier(req)
+	);
+	registerGated(CREW_IPC_CHANNELS.dossierExport, 'dossierExport', (req: CrewDossierExportRequest) =>
+		requireService().exportDossier(req)
+	);
+	registerGated(CREW_IPC_CHANNELS.highlights, 'highlights', (req: CrewHighlightsRequest) =>
+		requireService().getHighlights(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.refreshHighlight,
+		'refreshHighlight',
+		(req: CrewRefreshHighlightRequest) => requireService().refreshHighlight(req)
+	);
+
+	// Live Tasks & Deterministic UML Graphs
+	registerGated(CREW_IPC_CHANNELS.tasks, 'tasks', (filter?: CrewTasksFilter) =>
+		requireService().listTasks(filter ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.taskGraph, 'taskGraph', (req: CrewTaskGraphRequest) =>
+		requireService().getTaskGraph(req)
+	);
+	registerGated(CREW_IPC_CHANNELS.diagramExport, 'diagramExport', (req: CrewDiagramExportRequest) =>
+		requireService().exportDiagram(req)
+	);
+
+	// Roster Mutations & Playful Banter (INV-CREW-FUN-01)
+	registerGated(CREW_IPC_CHANNELS.rosterAction, 'rosterAction', (action: CrewRosterAction) =>
+		requireService().applyRosterAction(action)
+	);
+	registerGated(CREW_IPC_CHANNELS.banter, 'banter', (req: CrewBanterRequest) =>
+		requireService().triggerBanter(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.banterHistory,
+		'banterHistory',
+		(filter?: CrewBanterHistoryFilter) => requireService().getBanterHistory(filter ?? {})
+	);
+
+	// Settings, Chaos Drill, Refresh & UI Visibility Pause
+	registerGated(CREW_IPC_CHANNELS.settingsGet, 'settingsGet', () => requireService().getSettings());
+	registerGated(CREW_IPC_CHANNELS.settingsSet, 'settingsSet', (patch: CrewSettingsPatch) =>
+		requireService().updateSettings(patch ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.chaosDrill, 'chaosDrill', () => requireService().runChaosDrill());
+	registerGated(CREW_IPC_CHANNELS.refresh, 'refresh', () => requireService().refresh());
+	registerGated(
+		CREW_IPC_CHANNELS.setVisibility,
+		'setVisibility',
+		(req?: CrewSetVisibilityRequest): CrewSetVisibilityResult => {
+			const paused = Boolean(req?.paused);
+			requireService().setVisibilityPaused(paused);
+			return { paused };
+		}
+	);
+
+	// Enablement Readiness & One-Click Crew Setup (Post #19)
+	registerGated(CREW_IPC_CHANNELS.setupStatus, 'setupStatus', () =>
+		requireService().getSetupStatus()
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.setupPreview,
+		'setupPreview',
+		(opts?: Partial<CrewSetupInstallOptions>) =>
+			requireService().previewSetupInstall({ ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts })
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.setupInstall,
+		'setupInstall',
+		(opts?: Partial<CrewSetupInstallOptions>) =>
+			requireService().installCrew({ ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts })
+	);
+	registerGated(CREW_IPC_CHANNELS.setupUpdate, 'setupUpdate', (opts?: CrewSetupUpdateOptions) =>
+		requireService().updateCrew(opts)
+	);
+	registerGated(CREW_IPC_CHANNELS.setupValidate, 'setupValidate', () =>
+		requireService().validateCrewSetup()
+	);
+	registerGated(CREW_IPC_CHANNELS.setupCancel, 'setupCancel', () =>
+		requireService().cancelSetupInstall()
+	);
+
+	// Forward throttled state deltas and setup progress events to renderer windows
+	if (activeEventCleanup) {
+		activeEventCleanup();
+		activeEventCleanup = null;
+	}
+
+	const service = resolveService();
+	if (service) {
+		const unsubState = service.onChange((delta) => {
+			if (!isCrewEnabled(settingsStore)) return;
+			safeSend(CREW_IPC_EVENTS.stateChanged, delta);
+		});
+		const unsubProgress = service.onSetupProgress((event) => {
+			if (!isCrewEnabled(settingsStore)) return;
+			safeSend(CREW_IPC_EVENTS.setupProgress, event);
+		});
+		activeEventCleanup = () => {
+			unsubState();
+			unsubProgress();
+		};
+	}
+
+	return () => {
+		if (activeEventCleanup) {
+			activeEventCleanup();
+			activeEventCleanup = null;
+		}
+	};
+}

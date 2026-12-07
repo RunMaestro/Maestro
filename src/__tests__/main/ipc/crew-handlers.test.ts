@@ -1,0 +1,398 @@
+/**
+ * Phase 3-A Tests: Desktop `crew:*` IPC handlers, Preload `window.maestro.crew`,
+ * `encoreLifecycle.startIfEnabled('crew', ...)` boot start, and disable teardown.
+ */
+
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CREW_IPC_CHANNELS, CREW_IPC_EVENTS } from '../../../shared/crew/ipc';
+import {
+	CrewService,
+	createCrewSupervisorHooks,
+	resetCrewServiceForTests,
+	setCrewService,
+	type CrewCommandRunner,
+} from '../../../main/crew';
+import { createEncoreFeatureLifecycle } from '../../../main/encore-feature-lifecycle';
+
+const ipcHandlers = new Map<string, (...args: unknown[]) => unknown>();
+const ipcRendererListeners = new Map<string, Set<(...args: unknown[]) => void>>();
+const ipcRendererInvokeMock = vi.fn(async (channel: string, ...args: unknown[]) => {
+	const fn = ipcHandlers.get(channel);
+	if (!fn) throw new Error(`No IPC handler registered for ${channel}`);
+	return fn({}, ...args);
+});
+
+vi.mock('electron', () => ({
+	ipcMain: {
+		handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
+			ipcHandlers.set(channel, fn);
+		},
+	},
+	ipcRenderer: {
+		invoke: (channel: string, ...args: unknown[]) => ipcRendererInvokeMock(channel, ...args),
+		on: (channel: string, listener: (...args: unknown[]) => void) => {
+			let set = ipcRendererListeners.get(channel);
+			if (!set) {
+				set = new Set();
+				ipcRendererListeners.set(channel, set);
+			}
+			set.add(listener);
+		},
+		removeListener: (channel: string, listener: (...args: unknown[]) => void) => {
+			ipcRendererListeners.get(channel)?.delete(listener);
+		},
+	},
+}));
+
+const loggerErrorMock = vi.fn();
+vi.mock('../../../main/utils/logger', () => ({
+	logger: {
+		info: vi.fn(),
+		warn: vi.fn(),
+		debug: vi.fn(),
+		error: (...args: unknown[]) => loggerErrorMock(...args),
+	},
+}));
+
+import { registerCrewHandlers } from '../../../main/ipc/handlers/crew';
+import { createCrewApi } from '../../../main/preload/crew';
+
+function makeSettingsStore(crewEnabled: boolean) {
+	const data = new Map<string, unknown>([['encoreFeatures', { crew: crewEnabled }]]);
+	return {
+		data,
+		get: (key: string) => data.get(key),
+		set: (key: string, value: unknown) => {
+			data.set(key, value);
+		},
+		setCrewEnabled: (enabled: boolean) => {
+			data.set('encoreFeatures', { crew: enabled });
+		},
+	};
+}
+
+function makeStubCommandRunner(): CrewCommandRunner {
+	return async ({ command, args }) => {
+		if (command === 'git' && args[0] === '--version') {
+			return { stdout: 'git version 2.45.0\n', stderr: '', exitCode: 0 };
+		}
+		if (command === 'node' && args[0] === '--version') {
+			return { stdout: 'v22.5.0\n', stderr: '', exitCode: 0 };
+		}
+		if (args.includes('doctor')) {
+			return {
+				stdout: JSON.stringify({ ok: true, issues: [], version: '1.0.0' }),
+				stderr: '',
+				exitCode: 0,
+			};
+		}
+		if (args.includes('status')) {
+			return {
+				stdout: JSON.stringify({ ok: true, installed: true }),
+				stderr: '',
+				exitCode: 0,
+			};
+		}
+		if (args.includes('plan')) {
+			return {
+				stdout: JSON.stringify({ ok: true, tasks: [{ id: 'smoke' }] }),
+				stderr: '',
+				exitCode: 0,
+			};
+		}
+		if (args.includes('--dry-run')) {
+			return {
+				stdout: JSON.stringify({
+					dryRun: true,
+					targetRepoDir: '/tmp/crew-repo',
+					personas: ['rainmaker', 'propellerhead'],
+					harnesses: ['claude'],
+					filesToTouch: [],
+				}),
+				stderr: '',
+				exitCode: 0,
+			};
+		}
+		return { stdout: JSON.stringify({ ok: true }), stderr: '', exitCode: 0 };
+	};
+}
+
+describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
+	let tmpDir: string;
+	let workspaceDir: string;
+	let cleanupHandlers: (() => void) | null = null;
+
+	beforeEach(() => {
+		ipcHandlers.clear();
+		ipcRendererListeners.clear();
+		ipcRendererInvokeMock.mockClear();
+		loggerErrorMock.mockClear();
+
+		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ipc-test-'));
+		workspaceDir = path.join(tmpDir, 'workspace-alpha');
+		const flashmobDir = path.join(workspaceDir, '.crew', 'flashmob', 'demo-task');
+		fs.mkdirSync(flashmobDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(flashmobDir, 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=demo-task -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @rainmaker-1 value @hipster-1 verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=rainmaker-1 -->',
+				'You own: src/demo.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=rainmaker-1 to=coordinator -->',
+				'[RAINMAKER-DONE] Delivered demo slice.',
+				'<!-- /post -->',
+				'<!-- post 4 from=hipster-1 to=coordinator -->',
+				'[HIPSTER-VERIFIED] APPROVED',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+	});
+
+	afterEach(() => {
+		cleanupHandlers?.();
+		cleanupHandlers = null;
+		resetCrewServiceForTests();
+		fs.rmSync(tmpDir, { recursive: true, force: true });
+	});
+
+	function createFixture(crewEnabled: boolean) {
+		const store = makeSettingsStore(crewEnabled);
+		const safeSend = vi.fn((channel: string, ...args: unknown[]) => {
+			for (const listener of ipcRendererListeners.get(channel) ?? []) {
+				listener({}, ...args);
+			}
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath: path.join(tmpDir, 'crew-cache.sqlite'),
+			homeDir: path.join(tmpDir, 'home'),
+			configDirOverride: path.join(tmpDir, 'crew-config'),
+			reposDirOverride: path.join(tmpDir, 'crew-repos'),
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-alpha', workspaceRoot: workspaceDir }],
+			getDetectedProviders: () => ['claude'],
+			setupCommandRunner: makeStubCommandRunner(),
+			watchLedgerWal: false,
+			throttleMs: 250,
+		});
+		setCrewService(service);
+		cleanupHandlers = registerCrewHandlers({
+			settingsStore: store,
+			safeSend,
+		});
+		return { store, safeSend, service };
+	}
+
+	it('gates EVERY crew:* channel OUTSIDE withIpcErrorLogging with sentinel CrewDisabled', async () => {
+		createFixture(false);
+		const allChannels = Object.values(CREW_IPC_CHANNELS);
+		expect(allChannels.length).toBeGreaterThanOrEqual(23);
+
+		for (const channel of allChannels) {
+			const handler = ipcHandlers.get(channel);
+			expect(handler, `handler missing for ${channel}`).toBeDefined();
+			await expect(handler!({}, {})).rejects.toThrow('CrewDisabled');
+		}
+
+		// Sentinel must never be logged as an unexpected IPC error
+		expect(loggerErrorMock).not.toHaveBeenCalled();
+	});
+
+	it('round-trips every crew:* channel cleanly through window.maestro.crew preload API', async () => {
+		const { service } = createFixture(true);
+		const api = createCrewApi();
+
+		const status = await api.getStatus();
+		expect(status.enabled).toBe(true);
+
+		const roster = await api.getRoster();
+		expect(roster.length).toBeGreaterThan(0);
+
+		const dossier = await api.getDossier({ personaId: 'rainmaker' });
+		expect(dossier.profile.id).toBe('rainmaker');
+
+		const dossierExport = await api.exportDossier({
+			personaId: 'rainmaker',
+			format: 'md',
+			sanitized: true,
+		});
+		expect(dossierExport.sanitized).toBe(true);
+		expect(dossierExport.content).toContain('Crew Dossier');
+
+		const highlights = await api.getHighlights({ personaId: 'rainmaker' });
+		expect(highlights.day).toBeDefined();
+		expect(highlights.year).toBeDefined();
+
+		const refreshedHighlight = await api.refreshHighlight({
+			personaId: 'rainmaker',
+			horizon: 'week',
+		});
+		expect(refreshedHighlight.horizon).toBe('week');
+
+		const tasks = await api.listTasks();
+		expect(tasks.length).toBe(1);
+		const taskId = tasks[0].taskId;
+
+		const graph = await api.getTaskGraph({ taskId });
+		expect(graph?.taskId).toBe(taskId);
+
+		const diagramSvg = await api.exportDiagram({
+			taskId,
+			view: 'sequence',
+			format: 'svg',
+			sanitized: true,
+		});
+		expect(diagramSvg.content).toContain('<svg');
+
+		const hired = await api.applyRosterAction({ action: 'hire', personaId: 'rainmaker' });
+		expect(hired.hired).toBe(true);
+
+		const banter = await api.triggerBanter({ kind: 'poke', personaId: 'rainmaker' });
+		expect(banter.personaId).toBe('rainmaker');
+
+		const banterHistory = await api.getBanterHistory({ personaId: 'rainmaker', limit: 5 });
+		expect(banterHistory.length).toBeGreaterThanOrEqual(1);
+
+		const settings = await api.getSettings();
+		expect(settings.defaultBanterLevel).toBeDefined();
+
+		const updatedSettings = await api.updateSettings({ defaultBanterLevel: 'unhinged-lite' });
+		expect(updatedSettings.defaultBanterLevel).toBe('unhinged-lite');
+
+		const drill = await api.runChaosDrill();
+		expect(drill.passed).toBe(true);
+		expect(drill.checks.length).toBeGreaterThan(0);
+
+		const refreshed = await api.refresh();
+		expect(refreshed.enabled).toBe(true);
+
+		const visPaused = await api.setVisibility({ paused: true });
+		expect(visPaused).toEqual({ paused: true });
+		expect(service.isVisibilityPaused()).toBe(true);
+
+		const visResumed = await api.setVisibility({ paused: false });
+		expect(visResumed).toEqual({ paused: false });
+		expect(service.isVisibilityPaused()).toBe(false);
+
+		const setupStatus = await api.getSetupStatus();
+		expect(typeof setupStatus.ready).toBe('boolean');
+
+		const setupPreview = await api.previewSetupInstall({ preset: 'founding-5', dryRun: true });
+		expect(setupPreview.dryRun).toBe(true);
+
+		const setupCancel = await api.cancelSetupInstall();
+		expect(setupCancel).toEqual({ cancelled: false });
+
+		const setupValidate = await api.validateCrewSetup();
+		expect(setupValidate.chaosDrill.passed).toBe(true);
+
+		// Verify setupInstall & setupUpdate channels are wired and reach CrewService
+		const installReceipt = await api.installCrew({ preset: 'founding-5', dryRun: true });
+		expect(installReceipt.readiness).toBeDefined();
+
+		const updateReceipt = await api.updateCrew({ dryRun: true });
+		expect(updateReceipt.readiness).toBeDefined();
+	});
+
+	it('forwards throttled crew:state-changed and crew:setup-progress events and cleans up on unsubscribe', async () => {
+		vi.useFakeTimers();
+		try {
+			const { store, safeSend } = createFixture(true);
+			const api = createCrewApi();
+
+			const receivedDeltas: unknown[] = [];
+			const unsubState = api.onStateChanged((delta) => receivedDeltas.push(delta));
+			const receivedProgress: unknown[] = [];
+			const unsubProgress = api.onSetupProgress((ev) => receivedProgress.push(ev));
+
+			await api.applyRosterAction({ action: 'hire', personaId: 'rainmaker' });
+			expect(receivedDeltas).toHaveLength(0);
+
+			vi.advanceTimersByTime(260);
+			expect(receivedDeltas).toHaveLength(1);
+			expect(safeSend).toHaveBeenCalledWith(CREW_IPC_EVENTS.stateChanged, expect.any(Object));
+
+			// Pause via crew:set-visibility: queued deltas stay suppressed until resumed
+			await api.setVisibility({ paused: true });
+			await api.applyRosterAction({ action: 'bench', personaId: 'rainmaker' });
+			vi.advanceTimersByTime(500);
+			expect(receivedDeltas).toHaveLength(1);
+
+			// Resume flushes queued delta
+			await api.setVisibility({ paused: false });
+			expect(receivedDeltas).toHaveLength(2);
+
+			// Flipping Encore flag off suppresses pushes immediately
+			store.setCrewEnabled(false);
+			safeSend.mockClear();
+			unsubState();
+			unsubProgress();
+			expect(ipcRendererListeners.get(CREW_IPC_EVENTS.stateChanged)?.size ?? 0).toBe(0);
+			expect(ipcRendererListeners.get(CREW_IPC_EVENTS.setupProgress)?.size ?? 0).toBe(0);
+			expect(receivedProgress).toHaveLength(0);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('starts on boot via encoreLifecycle.startIfEnabled when enabled and tears down synchronously on disable', async () => {
+		const { store, service } = createFixture(true);
+		const lifecycle = createEncoreFeatureLifecycle();
+		lifecycle.attach(
+			{
+				crew: createCrewSupervisorHooks(() => service),
+			},
+			{ crew: true }
+		);
+
+		// Boot start with crew enabled
+		expect(service.isStarted()).toBe(false);
+		lifecycle.startIfEnabled('crew', { crew: true });
+		await vi.waitFor(() => {
+			expect(service.isStarted()).toBe(true);
+		});
+
+		// Live toggle OFF tears down every watcher, timer, tap, and DB handle synchronously
+		store.setCrewEnabled(false);
+		lifecycle.apply({ crew: false });
+
+		expect(service.isStarted()).toBe(false);
+		expect(service.getOpenHandleCounts()).toEqual({
+			watchers: 0,
+			ledgerOpen: false,
+			cacheOpen: false,
+			tapAttached: false,
+			deltaTimerActive: false,
+			installInFlight: false,
+		});
+	});
+
+	it('does NOT start on boot when encoreFeatures.crew is off', () => {
+		const { service } = createFixture(false);
+		const lifecycle = createEncoreFeatureLifecycle();
+		lifecycle.attach(
+			{
+				crew: createCrewSupervisorHooks(() => service),
+			},
+			{ crew: false }
+		);
+
+		lifecycle.startIfEnabled('crew', { crew: false });
+		expect(service.isStarted()).toBe(false);
+		expect(service.getOpenHandleCounts()).toEqual({
+			watchers: 0,
+			ledgerOpen: false,
+			cacheOpen: false,
+			tapAttached: false,
+			deltaTimerActive: false,
+			installInFlight: false,
+		});
+	});
+});

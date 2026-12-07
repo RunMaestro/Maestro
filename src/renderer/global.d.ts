@@ -331,6 +331,7 @@ import type { FederationApi } from '../main/preload/federation';
 import type { MaestroRunApi } from '../main/preload/maestroRun';
 import type { JourneyApi } from '../main/preload/journey';
 import type { DataviewApi } from '../main/preload/dataview';
+import type { CrewApi } from '../main/preload/crew';
 import type {
 	PromptLinkCreateInput,
 	PromptLinkCreated,
@@ -2307,6 +2308,11 @@ interface MaestroAPI {
 	 * rebuild, and the `dataview:changed` push). The web-desktop bridge forwards it.
 	 */
 	dataview: DataviewApi;
+	/**
+	 * Maestro Crew (`com.maestro.crew`, Encore-gated). Live UML task projection,
+	 * persona dossiers, 5-horizon spotlights, banter, and One-Click Crew setup.
+	 */
+	crew: CrewApi;
 	/**
 	 * Prompt Links (`maestro://run/<token>`). Desktop-only: the web-desktop
 	 * bridge refuses every `promptLinks:*` channel. `create` returns the URL

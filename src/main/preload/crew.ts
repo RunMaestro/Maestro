@@ -1,0 +1,176 @@
+/**
+ * Preload API for Maestro Crew (`window.maestro.crew`, Phase 3-A).
+ *
+ * Mirrors every channel in `CREW_IPC_CHANNELS` and push event in `CREW_IPC_EVENTS`
+ * from `src/shared/crew/ipc.ts`. All channels are Encore-gated in the main process
+ * on `encoreFeatures.crew` (rejecting with `'CrewDisabled'` while off).
+ */
+
+import { ipcRenderer } from 'electron';
+import {
+	CREW_IPC_CHANNELS,
+	CREW_IPC_EVENTS,
+	type CrewBanterHistoryFilter,
+	type CrewBanterRequest,
+	type CrewDiagramExportRequest,
+	type CrewDiagramExportResult,
+	type CrewDossierExportRequest,
+	type CrewDossierExportResult,
+	type CrewDossierRequest,
+	type CrewHighlightsRequest,
+	type CrewRefreshHighlightRequest,
+	type CrewRosterFilter,
+	type CrewSetVisibilityRequest,
+	type CrewSetVisibilityResult,
+	type CrewSettingsPatch,
+	type CrewSetupCancelResult,
+	type CrewSetupUpdateOptions,
+	type CrewStatusRequest,
+	type CrewTaskGraphRequest,
+	type CrewTasksFilter,
+} from '../../shared/crew/ipc';
+import type {
+	CrewBanterEvent,
+	CrewChaosDrillReport,
+	CrewContributionHighlight,
+	CrewContributionHorizon,
+	CrewDossier,
+	CrewGraphModel,
+	CrewPersonaProfile,
+	CrewRosterAction,
+	CrewSettings,
+	CrewSetupInstallOptions,
+	CrewSetupInstallPlan,
+	CrewSetupProgressEvent,
+	CrewSetupReadiness,
+	CrewSetupValidationReceipt,
+	CrewStateDelta,
+	CrewStatusSummary,
+	CrewTaskSession,
+} from '../../shared/crew/types';
+
+/** Creates the Maestro Crew API namespace exposed as `window.maestro.crew`. */
+export function createCrewApi() {
+	return {
+		/** High-level Crew plugin & reconciliation status summary. */
+		getStatus: (req?: CrewStatusRequest): Promise<CrewStatusSummary> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.status, req),
+
+		/** Merged roster of Crew personas with hired/benched and live engagement state. */
+		getRoster: (filter?: CrewRosterFilter): Promise<CrewPersonaProfile[]> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.roster, filter),
+
+		/** Full persona dossier fusing audited KPIs, 5-horizon highlights, and non-VV social stats. */
+		getDossier: (req: CrewDossierRequest): Promise<CrewDossier> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.dossier, req),
+
+		/** Export persona dossier as Markdown or JSON (INV-CREW-FUN-01 executive firewall). */
+		exportDossier: (req: CrewDossierExportRequest): Promise<CrewDossierExportResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.dossierExport, req),
+
+		/** Compute all 5 contribution spotlight horizons for a persona. */
+		getHighlights: (
+			req: CrewHighlightsRequest
+		): Promise<Record<CrewContributionHorizon, CrewContributionHighlight>> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.highlights, req),
+
+		/** Re-evaluate one spotlight horizon (with optional fail-closed zero-tool AI polish). */
+		refreshHighlight: (req: CrewRefreshHighlightRequest): Promise<CrewContributionHighlight> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.refreshHighlight, req),
+
+		/** List discovered Crew / FlashMob task sessions. */
+		listTasks: (filter?: CrewTasksFilter): Promise<CrewTaskSession[]> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.tasks, filter),
+
+		/** Project deterministic live progress & UML graph for one task (supports `atStep` replay). */
+		getTaskGraph: (req: CrewTaskGraphRequest): Promise<CrewGraphModel | null> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.taskGraph, req),
+
+		/** Export a task diagram as JSON, Mermaid `.mmd`, or safe XML-escaped standalone SVG. */
+		exportDiagram: (req: CrewDiagramExportRequest): Promise<CrewDiagramExportResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.diagramExport, req),
+
+		/** Apply an explicit roster mutation (`hire`, `bench`, `setAlterEgo`, `setNickname`, `setBanterLevel`, `kudos`, `pinHighlight`). */
+		applyRosterAction: (action: CrewRosterAction): Promise<CrewPersonaProfile> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.rosterAction, action),
+
+		/** Trigger a playful banter interaction (`poke`, `roast`, `hype`, `pip`, `watercooler`). */
+		triggerBanter: (req: CrewBanterRequest): Promise<CrewBanterEvent> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.banter, req),
+
+		/** Retrieve recent watercooler / banter history. */
+		getBanterHistory: (filter?: CrewBanterHistoryFilter): Promise<CrewBanterEvent[]> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.banterHistory, filter),
+
+		/** Read Crew plugin settings (with read-only posture badge). */
+		getSettings: (): Promise<CrewSettings> => ipcRenderer.invoke(CREW_IPC_CHANNELS.settingsGet),
+
+		/** Update mutable Crew plugin settings. */
+		updateSettings: (patch: CrewSettingsPatch): Promise<CrewSettings> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.settingsSet, patch),
+
+		/** Execute the ephemeral Chaos Drill adversarial security self-test. */
+		runChaosDrill: (): Promise<CrewChaosDrillReport> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.chaosDrill),
+
+		/** Force a fresh ingestion snapshot across ledger, workspaces, and Maestro stats. */
+		refresh: (): Promise<CrewStatusSummary> => ipcRenderer.invoke(CREW_IPC_CHANNELS.refresh),
+
+		/** Pause or resume live watchers and coalesced broadcasts when the Crew UI is parked/blurred. */
+		setVisibility: (req: CrewSetVisibilityRequest): Promise<CrewSetVisibilityResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setVisibility, req),
+
+		/** Fast, zero-network read-only readiness probe listing any missing Crew components. */
+		getSetupStatus: (): Promise<CrewSetupReadiness> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupStatus),
+
+		/** Dry-run preview of target repos, personas, and harness config paths without mutating disk. */
+		previewSetupInstall: (opts?: Partial<CrewSetupInstallOptions>): Promise<CrewSetupInstallPlan> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupPreview, {
+				preset: 'all',
+				antigravityMode: 'skills',
+				...opts,
+			}),
+
+		/** Run host-owned One-Click Crew install (`shell: false`) followed by end-to-end validation. */
+		installCrew: (opts?: Partial<CrewSetupInstallOptions>): Promise<CrewSetupValidationReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupInstall, {
+				preset: 'all',
+				antigravityMode: 'skills',
+				...opts,
+			}),
+
+		/** Fast-forward update local CrewFlashMob checkout and re-sync selected harnesses. */
+		updateCrew: (opts?: CrewSetupUpdateOptions): Promise<CrewSetupValidationReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupUpdate, opts),
+
+		/** Run post-install validation (`doctor`, `status`, `plan`, and `chaos-drill`). */
+		validateCrewSetup: (): Promise<CrewSetupValidationReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupValidate),
+
+		/** Cancel an in-flight One-Click Crew install/update via `AbortController`. */
+		cancelSetupInstall: (): Promise<CrewSetupCancelResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.setupCancel),
+
+		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
+		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {
+			const wrapped = (_event: Electron.IpcRendererEvent, delta: CrewStateDelta) => handler(delta);
+			ipcRenderer.on(CREW_IPC_EVENTS.stateChanged, wrapped);
+			return () => {
+				ipcRenderer.removeListener(CREW_IPC_EVENTS.stateChanged, wrapped);
+			};
+		},
+
+		/** Subscribe to phased One-Click Crew setup progress events. Returns unsubscribe fn. */
+		onSetupProgress: (handler: (event: CrewSetupProgressEvent) => void): (() => void) => {
+			const wrapped = (_event: Electron.IpcRendererEvent, progress: CrewSetupProgressEvent) =>
+				handler(progress);
+			ipcRenderer.on(CREW_IPC_EVENTS.setupProgress, wrapped);
+			return () => {
+				ipcRenderer.removeListener(CREW_IPC_EVENTS.setupProgress, wrapped);
+			};
+		},
+	};
+}
+
+export type CrewApi = ReturnType<typeof createCrewApi>;

@@ -736,6 +736,14 @@ export class AgentDetector {
 	}
 
 	/**
+	 * Return IDs of agents already detected as available without spawning any probes.
+	 */
+	getCachedAvailableAgentIds(): string[] {
+		if (!this.cachedAgents) return [];
+		return this.cachedAgents.filter((a) => a.available).map((a) => a.id);
+	}
+
+	/**
 	 * Clear the cache (useful if PATH changes)
 	 */
 	clearCache(): void {

@@ -87,6 +87,12 @@ import { getMaestroRunService } from './maestro-run';
 import { createMaestroRunForApp } from './maestro-run/bootstrap';
 import { createDataviewSupervisorHooks } from './dataview/dataview-service';
 import {
+	createCrewSupervisorHooks,
+	getCrewService,
+	initCrewService,
+	type MaestroTapCallbacks,
+} from './crew';
+import {
 	getPeerMirrorService,
 	noteHostedAgentsChanged,
 	onMirrorPush,
@@ -1936,6 +1942,184 @@ app
 			safeSend,
 		});
 
+		// Maestro Crew (`com.maestro.crew`): single Electron-free service backing IPC,
+		// WS bridge, and first-party supervisor hooks. Does zero work until started via
+		// `encoreLifecycle.startIfEnabled('crew', ...)` or the Extensions toggle.
+		const resolveLocalSessionCwd = (sessionId: string): string | null => {
+			const proc = processManager?.get(sessionId);
+			if (proc && typeof proc.cwd === 'string' && proc.cwd.length > 0) {
+				return proc.cwd;
+			}
+			const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+				id?: string;
+				cwd?: string;
+				sessionSshRemoteConfig?: { enabled?: boolean };
+			}>;
+			const baseId = sessionId.includes('-ai-') ? sessionId.split('-ai-')[0] : sessionId;
+			const match = sessions.find((s) => s.id === sessionId || s.id === baseId);
+			if (!match || match.sessionSshRemoteConfig?.enabled) return null;
+			return typeof match.cwd === 'string' && match.cwd.length > 0 ? match.cwd : null;
+		};
+		const crewTapCallbacks: MaestroTapCallbacks = {
+			subscribeProcessChunk: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onData = (sessionId: string, chunk: unknown) => {
+					if (typeof chunk !== 'string' || chunk.length === 0) return;
+					listener({
+						sessionId,
+						projectPath: resolveLocalSessionCwd(sessionId),
+						chunk,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('data', onData);
+				return () => {
+					pm.off('data', onData);
+				};
+			},
+			subscribeToolExecution: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onTool = (sessionId: string, toolEvent: unknown) => {
+					if (!toolEvent || typeof toolEvent !== 'object') return;
+					const ev = toolEvent as { toolName?: unknown; name?: unknown; input?: unknown };
+					const toolName =
+						typeof ev.toolName === 'string'
+							? ev.toolName
+							: typeof ev.name === 'string'
+								? ev.name
+								: '';
+					if (!toolName) return;
+					const inputText =
+						typeof ev.input === 'string'
+							? ev.input
+							: ev.input !== undefined
+								? JSON.stringify(ev.input).slice(0, 1024)
+								: undefined;
+					listener({
+						sessionId,
+						projectPath: resolveLocalSessionCwd(sessionId),
+						toolName,
+						inputText,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('tool-execution', onTool);
+				return () => {
+					pm.off('tool-execution', onTool);
+				};
+			},
+			subscribeUsage: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onUsage = (sessionId: string, usage: unknown) => {
+					if (!usage || typeof usage !== 'object') return;
+					const u = usage as Record<string, unknown>;
+					listener({
+						sessionId,
+						projectPath: resolveLocalSessionCwd(sessionId),
+						inputTokens: typeof u.inputTokens === 'number' ? u.inputTokens : null,
+						outputTokens: typeof u.outputTokens === 'number' ? u.outputTokens : null,
+						cacheReadTokens:
+							typeof u.cacheReadInputTokens === 'number'
+								? u.cacheReadInputTokens
+								: typeof u.cacheReadTokens === 'number'
+									? u.cacheReadTokens
+									: null,
+						cacheCreationTokens:
+							typeof u.cacheCreationInputTokens === 'number'
+								? u.cacheCreationInputTokens
+								: typeof u.cacheCreationTokens === 'number'
+									? u.cacheCreationTokens
+									: null,
+						costUsd:
+							typeof u.totalCostUsd === 'number'
+								? u.totalCostUsd
+								: typeof u.costUsd === 'number'
+									? u.costUsd
+									: null,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('usage', onUsage);
+				return () => {
+					pm.off('usage', onUsage);
+				};
+			},
+			subscribeHistoryAdded: (listener) =>
+				getHistoryManager().onEntryAdded((sessionId, entry) => {
+					listener({
+						entryId: entry.id,
+						sessionId,
+						projectPath: entry.projectPath ?? resolveLocalSessionCwd(sessionId),
+						summary: entry.summary,
+						fullResponse: entry.fullResponse,
+						inputTokens: entry.usageStats?.inputTokens ?? null,
+						outputTokens: entry.usageStats?.outputTokens ?? null,
+						cacheReadTokens: entry.usageStats?.cacheReadInputTokens ?? null,
+						cacheCreationTokens: entry.usageStats?.cacheCreationInputTokens ?? null,
+						costUsd: entry.usageStats?.totalCostUsd ?? null,
+						durationMs: entry.elapsedTimeMs,
+						timestampMs: entry.timestamp,
+					});
+				}),
+			subscribeSessionExit: (listener) => {
+				const pm = processManager;
+				if (!pm) return () => {};
+				const onExit = (sessionId: string, code: unknown) => {
+					listener({
+						sessionId,
+						exitCode: typeof code === 'number' ? code : null,
+						timestampMs: Date.now(),
+					});
+				};
+				pm.on('exit', onExit);
+				return () => {
+					pm.off('exit', onExit);
+				};
+			},
+		};
+		initCrewService({
+			settingsStore: store as unknown as {
+				get: (key: string) => unknown;
+				set: (key: string, value: unknown) => void;
+			},
+			cacheDbPath: path.join(app.getPath('userData'), 'crew-cache.sqlite'),
+			statsDbPath: path.join(app.getPath('userData'), 'stats.db'),
+			getActiveWorkspaces: () => {
+				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+					id?: string;
+					cwd?: string;
+					sessionSshRemoteConfig?: { enabled?: boolean };
+				}>;
+				const seen = new Set<string>();
+				const targets: Array<{ workspaceId: string; workspaceRoot: string }> = [];
+				for (const s of sessions) {
+					if (s.sessionSshRemoteConfig?.enabled) continue;
+					if (typeof s.id !== 'string' || typeof s.cwd !== 'string' || !s.cwd.trim()) continue;
+					const resolved = path.resolve(s.cwd);
+					if (seen.has(resolved)) continue;
+					seen.add(resolved);
+					targets.push({ workspaceId: s.id, workspaceRoot: resolved });
+				}
+				return targets;
+			},
+			getDetectedProviders: () => {
+				const detected = new Set<string>(agentDetector?.getCachedAvailableAgentIds() ?? []);
+				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
+					toolType?: unknown;
+				}>;
+				for (const s of sessions) {
+					if (typeof s.toolType === 'string' && s.toolType.trim().length > 0) {
+						detected.add(s.toolType.trim());
+					}
+				}
+				return Array.from(detected);
+			},
+			tapCallbacks: crewTapCallbacks,
+		});
+
 		// Plugin manager: discovers installed community plugins, tracks their
 		// enable state, verifies signatures, and (tier 1) runs their sandboxed
 		// code. Self-gates on encoreFeatures.plugins. The permission broker is the
@@ -2152,6 +2336,15 @@ app
 			// Dataview: `dataview.index` - every open vault index with its watcher
 			// or poller and idle timer. Indexes open on demand; off disposes them.
 			dataview: createDataviewSupervisorHooks(),
+			// Maestro Crew: supervised workspace/WAL watchers, live Maestro taps,
+			// read-only SQLite handles, and setup install AbortController. On enable,
+			// runs ONLY the read-only readiness probe; disable tears everything down.
+			crew: createCrewSupervisorHooks(() => getCrewService(), {
+				onError: (operation, err) => {
+					void captureException(err, { operation: `crew:${operation}` });
+					logger.error(`Crew supervisor ${operation} failed: ${err}`, 'Crew');
+				},
+			}),
 			// MaestroRun: no long-running service, only the bounded poll that
 			// watches for the Full Disk Access grant. Disable/revoke stops it.
 			maestroRun: {
@@ -4046,6 +4239,7 @@ app
 		const bootEncoreFeatures = store.get('encoreFeatures');
 		encoreLifecycle.startIfEnabled('pianola', bootEncoreFeatures);
 		encoreLifecycle.startIfEnabled('plugins', bootEncoreFeatures);
+		encoreLifecycle.startIfEnabled('crew', bootEncoreFeatures);
 		// Federation runs only while hosted agents are on: then the peer mirror probes each
 		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
 		// a host. Off (the default), it is never built and no remote is dialed.

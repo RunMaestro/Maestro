@@ -45,6 +45,7 @@ import {
 	registerFederationHandlers,
 	registerMaestroRunHandlers,
 	registerDataviewHandlers,
+	registerCrewHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
 	registerNotificationsHandlers,
@@ -177,6 +178,13 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.
 	registerDataviewHandlers({ safeSend: deps.safeSend });
+
+	// Maestro Crew - Encore-gated first-party plugin IPC (`crew:*`) and throttled
+	// state/setup progress pushes. See src/main/ipc/handlers/crew.ts.
+	registerCrewHandlers({
+		settingsStore: deps.settingsStore,
+		safeSend: deps.safeSend,
+	});
 
 	// Prompt Links (`maestro://run/<token>`) - desktop-only, the bridge refuses
 	// every `promptLinks:*` channel. See src/main/ipc/handlers/promptLinks.ts.

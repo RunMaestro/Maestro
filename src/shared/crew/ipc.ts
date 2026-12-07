@@ -49,6 +49,7 @@ export const CREW_IPC_CHANNELS = {
 	settingsSet: 'crew:settings-set',
 	chaosDrill: 'crew:chaos-drill',
 	refresh: 'crew:refresh',
+	setVisibility: 'crew:set-visibility',
 	setupStatus: 'crew:setup-status',
 	setupPreview: 'crew:setup-preview',
 	setupInstall: 'crew:setup-install',
@@ -186,6 +187,14 @@ export interface CrewSetupCancelResult {
 	cancelled: boolean;
 }
 
+export interface CrewSetVisibilityRequest {
+	paused: boolean;
+}
+
+export interface CrewSetVisibilityResult {
+	paused: boolean;
+}
+
 export interface CrewIpcChannelMap {
 	[CREW_IPC_CHANNELS.status]: {
 		request: CrewStatusRequest | undefined;
@@ -250,6 +259,10 @@ export interface CrewIpcChannelMap {
 	[CREW_IPC_CHANNELS.refresh]: {
 		request: undefined;
 		response: CrewStatusSummary;
+	};
+	[CREW_IPC_CHANNELS.setVisibility]: {
+		request: CrewSetVisibilityRequest;
+		response: CrewSetVisibilityResult;
 	};
 	[CREW_IPC_CHANNELS.setupStatus]: {
 		request: undefined;

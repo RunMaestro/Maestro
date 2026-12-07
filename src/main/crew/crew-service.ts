@@ -1360,3 +1360,36 @@ export class CrewService {
 export function resolveCrewWorkspaceHash(workspaceRoot: string): string {
 	return hashWorkspacePath(path.resolve(workspaceRoot));
 }
+
+// ---------------------------------------------------------------------------
+// Process-Wide Electron-Free Singleton Accessors
+// ---------------------------------------------------------------------------
+
+let activeCrewService: CrewService | null = null;
+
+/** Initialize (or replace) the single process-wide `CrewService` instance. */
+export function initCrewService(options: CrewServiceOptions): CrewService {
+	if (activeCrewService) {
+		activeCrewService.stopAll();
+	}
+	activeCrewService = new CrewService(options);
+	return activeCrewService;
+}
+
+/** Return the active `CrewService` singleton, or `null` if not yet initialized. */
+export function getCrewService(): CrewService | null {
+	return activeCrewService;
+}
+
+/** Override the active `CrewService` singleton (useful in bootstrap and tests). */
+export function setCrewService(service: CrewService | null): void {
+	activeCrewService = service;
+}
+
+/** Synchronously stop and clear the singleton (for tests and shutdown). */
+export function resetCrewServiceForTests(): void {
+	if (activeCrewService) {
+		activeCrewService.stopAll();
+		activeCrewService = null;
+	}
+}
