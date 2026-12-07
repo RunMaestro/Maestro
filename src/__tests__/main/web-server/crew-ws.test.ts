@@ -77,6 +77,43 @@ const mockCrewService = {
 	})),
 	getMeter: vi.fn(() => ({ meters: [], alerts: [], updatedAtMs: 123 })),
 	acknowledgeWatchdogAlert: vi.fn(() => ({ acknowledged: true, alertId: 'wd_1' })),
+	getDiffAttribution: vi.fn(async () => ({
+		workspaceHash: 'ws-1',
+		workspaceLabel: 'demo',
+		ref: null,
+		headSha: null,
+		generatedAtMs: 123,
+		sanitized: false,
+		fileCap: 200,
+		totalFilesInspected: 0,
+		truncatedCount: 0,
+		files: {},
+	})),
+	validateRepoFilePath: vi.fn(() => ({
+		ok: true,
+		relPath: 'src/a.ts',
+		resolvedPath: '/repo/src/a.ts',
+	})),
+	getEfficiencyQuadrant: vi.fn(() => ({
+		xAxisMode: 'vv_per_dollar',
+		points: [],
+		lowSampleBench: [],
+		maxPointsCap: 200,
+	})),
+	getChemistryMatrix: vi.fn(() => ({
+		writers: [],
+		verifiers: [],
+		cells: [],
+		maxPersonasCap: 32,
+		maxCellsCap: 496,
+		uiDefaultCap: 16,
+	})),
+	getTrophyCase: vi.fn((req: { personaId: string }) => ({
+		personaId: req.personaId,
+		trophies: [],
+		unlockedCount: 0,
+		totalCount: 5,
+	})),
 };
 
 let serviceAvailable = true;
@@ -270,6 +307,11 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.postureSet,
 			CREW_IPC_CHANNELS.meterGet,
 			CREW_IPC_CHANNELS.watchdogAck,
+			CREW_IPC_CHANNELS.diffAttribution,
+			CREW_IPC_CHANNELS.validateRepoFilePath,
+			CREW_IPC_CHANNELS.analyticsQuadrant,
+			CREW_IPC_CHANNELS.analyticsChemistry,
+			CREW_IPC_CHANNELS.trophies,
 		];
 		for (const ch of allowedChannels) {
 			expect(isRemoteMethodAllowed(ch), `${ch} should be allowed`).toBe(true);

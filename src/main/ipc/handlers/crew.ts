@@ -19,9 +19,11 @@ import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
 import {
 	CREW_IPC_CHANNELS,
 	CREW_IPC_EVENTS,
+	type CrewAnalyticsRequest,
 	type CrewBanterHistoryFilter,
 	type CrewBanterRequest,
 	type CrewDiagramExportRequest,
+	type CrewDiffAttributionRequest,
 	type CrewDossierExportRequest,
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
@@ -39,6 +41,8 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewTrophiesRequest,
+	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
 } from '../../../shared/crew/ipc';
 import type {
@@ -222,6 +226,31 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.watchdogAck, 'watchdogAck', (req: CrewWatchdogAckRequest) =>
 		requireService().acknowledgeWatchdogAlert(req)
+	);
+
+	// Phase 7 Local Analytics, Diff Attribution & Trophy Case (CP-08-03)
+	registerGated(
+		CREW_IPC_CHANNELS.diffAttribution,
+		'diffAttribution',
+		(req?: CrewDiffAttributionRequest) => requireService().getDiffAttribution(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.validateRepoFilePath,
+		'validateRepoFilePath',
+		(req: CrewValidateRepoFilePathRequest) => requireService().validateRepoFilePath(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.analyticsQuadrant,
+		'analyticsQuadrant',
+		(req?: CrewAnalyticsRequest) => requireService().getEfficiencyQuadrant(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.analyticsChemistry,
+		'analyticsChemistry',
+		(req?: CrewAnalyticsRequest) => requireService().getChemistryMatrix(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.trophies, 'trophies', (req: CrewTrophiesRequest) =>
+		requireService().getTrophyCase(req)
 	);
 
 	// Forward throttled state deltas and setup progress events to renderer windows

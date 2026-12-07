@@ -81,6 +81,11 @@ export const CREW_IPC_CHANNELS = {
 	postureSet: 'crew:posture-set',
 	meterGet: 'crew:meter-get',
 	watchdogAck: 'crew:watchdog-ack',
+	diffAttribution: 'crew:diff-attribution',
+	validateRepoFilePath: 'crew:validate-repo-file-path',
+	analyticsQuadrant: 'crew:analytics-quadrant',
+	analyticsChemistry: 'crew:analytics-chemistry',
+	trophies: 'crew:trophies',
 } as const;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
@@ -232,6 +237,11 @@ export const CREW_CONTROL_IPC_CHANNELS = {
 	postureSet: 'crew:posture-set',
 	meterGet: 'crew:meter-get',
 	watchdogAck: 'crew:watchdog-ack',
+	diffAttribution: 'crew:diff-attribution',
+	validateRepoFilePath: 'crew:validate-repo-file-path',
+	analyticsQuadrant: 'crew:analytics-quadrant',
+	analyticsChemistry: 'crew:analytics-chemistry',
+	trophies: 'crew:trophies',
 } as const;
 
 export type CrewControlIpcChannel =
@@ -247,6 +257,11 @@ export const CREW_CONTROL_WS_ACTIONS = [
 	'autonomySet',
 	'meterGet',
 	'watchdogAck',
+	'diffAttribution',
+	'validateRepoFilePath',
+	'analyticsQuadrant',
+	'analyticsChemistry',
+	'trophies',
 ] as const;
 
 export type CrewControlWsAction = (typeof CREW_CONTROL_WS_ACTIONS)[number];
@@ -547,6 +562,26 @@ export interface CrewIpcChannelMap {
 		request: CrewWatchdogAckRequest;
 		response: CrewWatchdogAckResult;
 	};
+	[CREW_IPC_CHANNELS.diffAttribution]: {
+		request: CrewDiffAttributionRequest | undefined;
+		response: CrewDiffAttributionMap;
+	};
+	[CREW_IPC_CHANNELS.validateRepoFilePath]: {
+		request: CrewValidateRepoFilePathRequest;
+		response: CrewSafeRepoPathCheckResult;
+	};
+	[CREW_IPC_CHANNELS.analyticsQuadrant]: {
+		request: CrewAnalyticsRequest | undefined;
+		response: CrewQuadrantReport;
+	};
+	[CREW_IPC_CHANNELS.analyticsChemistry]: {
+		request: CrewAnalyticsRequest | undefined;
+		response: CrewChemistryReport;
+	};
+	[CREW_IPC_CHANNELS.trophies]: {
+		request: CrewTrophiesRequest;
+		response: CrewTrophyCase;
+	};
 }
 
 export interface CrewIpcEventPayloadMap {
@@ -593,6 +628,11 @@ export const CREW_WS_ACTIONS = [
 	'autonomySet',
 	'meterGet',
 	'watchdogAck',
+	'diffAttribution',
+	'validateRepoFilePath',
+	'analyticsQuadrant',
+	'analyticsChemistry',
+	'trophies',
 ] as const;
 
 export type CrewWsCommandAction = (typeof CREW_WS_ACTIONS)[number];

@@ -29,10 +29,12 @@ import {
 	normalizeCrewPostureAutonomy,
 } from '../../shared/crew/constants';
 import type {
+	CrewAnalyticsRequest,
 	CrewBanterHistoryFilter,
 	CrewBanterRequest,
 	CrewDiagramExportRequest,
 	CrewDiagramExportResult,
+	CrewDiffAttributionRequest,
 	CrewDossierExportRequest,
 	CrewDossierExportResult,
 	CrewDossierRequest,
@@ -50,6 +52,8 @@ import type {
 	CrewStatusRequest,
 	CrewTaskGraphRequest,
 	CrewTasksFilter,
+	CrewTrophiesRequest,
+	CrewValidateRepoFilePathRequest,
 	CrewWatchdogAckRequest,
 	CrewWatchdogAckResult,
 } from '../../shared/crew/ipc';
@@ -59,8 +63,10 @@ import {
 	type CrewBanterLevel,
 	type CrewBurnAnomalyAlert,
 	type CrewChaosDrillReport,
+	type CrewChemistryReport,
 	type CrewContributionHighlight,
 	type CrewContributionHorizon,
+	type CrewDiffAttributionMap,
 	type CrewDossier,
 	type CrewDossierAuditedMetrics,
 	type CrewEngagementStatus,
@@ -73,7 +79,9 @@ import {
 	type CrewPushbackResolveRequest,
 	type CrewPushbackSeverity,
 	type CrewPushbackStatus,
+	type CrewQuadrantReport,
 	type CrewRosterAction,
+	type CrewSafeRepoPathCheckResult,
 	type CrewSettings,
 	type CrewSetupInstallOptions,
 	type CrewSetupInstallPlan,
@@ -84,6 +92,7 @@ import {
 	type CrewStateDelta,
 	type CrewStatusSummary,
 	type CrewTaskSession,
+	type CrewTrophyCase,
 	type CrewWindowMode,
 } from '../../shared/crew/types';
 import {
@@ -92,6 +101,7 @@ import {
 } from '../../shared/encoreFeatureDefaults';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
 import type { NotificationHistoryRecord } from '../../shared/notificationHistory';
+import { computeChemistryMatrix, computeEfficiencyQuadrant } from './analytics-engine';
 import {
 	CrewAnomalyWatchdog,
 	type WatchdogBaselineSample,
@@ -103,6 +113,7 @@ import { runCrewChaosDrill } from './chaos-drill';
 import { CrewCacheDB } from './crew-cache-db';
 import { CrewCliBridge, type CrewCliExecRunner } from './crew-cli-bridge';
 import { CrewSetupService, type CrewCommandRunner } from './crew-setup-service';
+import { resolveDiffAttribution, resolveSafeRepoFilePath } from './diff-attribution';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
 import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
 import { CrewLedgerReader, type CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
@@ -135,6 +146,7 @@ import {
 } from './roster-service';
 import { CrewSpotlightEngine } from './spotlight-engine';
 import { SquadDraftService, type HistoricalSliceWeightSample } from './squad-draft-service';
+import { evaluatePersonaTrophyCase } from './trophy-evaluator';
 import {
 	unifyCrewTelemetry,
 	type UnifierWorkspaceInput,
@@ -1800,6 +1812,202 @@ export class CrewService {
 			read: false,
 			actionLabel: 'Inspect Meter',
 			actionUrl: `maestro://crew/stage?watchdog=${encodeURIComponent(alert.alertId)}`,
+		});
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 7 Local Analytics, Diff Attribution & Trophy Case (CP-08-03)
+	// -----------------------------------------------------------------------
+
+	private ensureAnalyticsInputsLoaded(enclaveId?: string | null): void {
+		this.ensureCacheOpen();
+		if (
+			!this.cachedLedger ||
+			(enclaveId !== undefined && this.cachedLedger.activeEnclaveId !== (enclaveId ?? null))
+		) {
+			this.cachedLedger = this.ledgerReader.readSnapshot({ enclaveId: enclaveId ?? null });
+		}
+		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
+			this.collectWorkspaceRuntimeData();
+		}
+		if (!this.cachedMaestroStats) {
+			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
+				explicitAttributions: persistedAttributions,
+			});
+		}
+	}
+
+	/**
+	 * Resolve bounded per-file Crew attribution (`ledger_verified` > `board_slice` >
+	 * `git_trailer_unverified` > `unattributed`) for a workspace/ref (`<= 200` files).
+	 */
+	async getDiffAttribution(req: CrewDiffAttributionRequest = {}): Promise<CrewDiffAttributionMap> {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded();
+
+		const explicitCwd =
+			typeof req.cwd === 'string' && req.cwd.trim() ? path.resolve(req.cwd) : null;
+		const explicitHash = explicitCwd ? hashWorkspacePath(explicitCwd) : (req.workspaceHash ?? null);
+
+		const matchedWorkspace =
+			this.cachedWorkspaces.find(
+				(w) =>
+					(explicitCwd && path.resolve(w.workspaceRoot) === explicitCwd) ||
+					(explicitHash && w.workspaceHash === explicitHash)
+			) ?? this.cachedWorkspaces[0];
+
+		const workspaceRoot = explicitCwd ?? matchedWorkspace?.workspaceRoot;
+		const workspaceHash =
+			explicitHash ??
+			matchedWorkspace?.workspaceHash ??
+			(workspaceRoot ? hashWorkspacePath(workspaceRoot) : 'unknown-workspace');
+		const workspaceLabel =
+			matchedWorkspace?.workspaceLabel ??
+			(workspaceRoot ? safeWorkspaceLabel(workspaceRoot) : 'workspace');
+
+		let boards = matchedWorkspace?.boards ?? [];
+		let waveTelemetry = matchedWorkspace?.waveTelemetry ?? [];
+		if (!matchedWorkspace && workspaceRoot) {
+			try {
+				boards = scanWorkspaceFlashMobs(workspaceRoot).boards;
+			} catch {
+				boards = [];
+			}
+			try {
+				waveTelemetry = readWorkspaceWaveTelemetry(workspaceRoot).events;
+			} catch {
+				waveTelemetry = [];
+			}
+		}
+
+		return resolveDiffAttribution({
+			workspaceRoot,
+			workspaceHash,
+			workspaceLabel,
+			ref: req.ref ?? null,
+			files: req.files,
+			boards,
+			ledger: this.cachedLedger,
+			waveTelemetry,
+			sanitized: req.sanitized === true,
+			nowMs: this.now(),
+		});
+	}
+
+	/**
+	 * Floor #11 canonical repo-root containment guard before opening diff files in preview.
+	 */
+	validateRepoFilePath(req: CrewValidateRepoFilePathRequest): CrewSafeRepoPathCheckResult {
+		this.requireCrew();
+		return resolveSafeRepoFilePath(req.repoRoot, req.relPath);
+	}
+
+	/**
+	 * Compute `$0` local Cost-to-VV Efficiency Quadrant report.
+	 */
+	getEfficiencyQuadrant(req: CrewAnalyticsRequest = {}): CrewQuadrantReport {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			req.allWorkspaces === true
+				? 'all'
+				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
+
+		const catalog = new Map<string, { displayName: string; squad: string }>();
+		for (const p of this.buildMergedRoster({})) {
+			catalog.set(p.id, { displayName: p.displayName, squad: p.squad });
+		}
+
+		return computeEfficiencyQuadrant({
+			ledger: this.cachedLedger,
+			workspaces: this.cachedWorkspaces.map((w) => ({
+				workspaceHash: w.workspaceHash,
+				workspaceLabel: w.workspaceLabel,
+				boards: w.boards,
+				waveTelemetry: w.waveTelemetry,
+			})),
+			maestroStats: this.cachedMaestroStats,
+			personaCatalog: catalog,
+			workspaceHash,
+			workspaceScope,
+			allWorkspaces: req.allWorkspaces === true,
+			enclaveId: req.enclaveId ?? null,
+			horizon: req.horizon ?? '1m',
+			windowMode: req.windowMode ?? settings.defaultWindowMode ?? 'rolling',
+			sanitized: req.sanitized === true,
+			nowMs: this.now(),
+		});
+	}
+
+	/**
+	 * Compute `$0` local Writer x Verifier Team Chemistry & Friction Matrix report.
+	 */
+	getChemistryMatrix(req: CrewAnalyticsRequest = {}): CrewChemistryReport {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			req.allWorkspaces === true
+				? 'all'
+				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
+
+		return computeChemistryMatrix({
+			ledger: this.cachedLedger,
+			workspaces: this.cachedWorkspaces.map((w) => ({
+				workspaceHash: w.workspaceHash,
+				workspaceLabel: w.workspaceLabel,
+				boards: w.boards,
+				waveTelemetry: w.waveTelemetry,
+			})),
+			workspaceHash,
+			workspaceScope,
+			allWorkspaces: req.allWorkspaces === true,
+			enclaveId: req.enclaveId ?? null,
+			horizon: req.horizon ?? '1m',
+			windowMode: req.windowMode ?? settings.defaultWindowMode ?? 'rolling',
+			sanitized: req.sanitized === true,
+			nowMs: this.now(),
+		});
+	}
+
+	/**
+	 * Compute the 5 canonical evidence-grounded personal records/milestones for a persona.
+	 */
+	getTrophyCase(req: CrewTrophiesRequest): CrewTrophyCase {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			req.allWorkspaces === true
+				? 'all'
+				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
+
+		return evaluatePersonaTrophyCase({
+			personaId: req.personaId,
+			ledger: this.cachedLedger,
+			workspaces: this.cachedWorkspaces.map((w) => ({
+				workspaceHash: w.workspaceHash,
+				workspaceLabel: w.workspaceLabel,
+				boards: w.boards,
+				waveTelemetry: w.waveTelemetry,
+			})),
+			workspaceHash,
+			workspaceScope,
+			allWorkspaces: req.allWorkspaces === true,
+			enclaveId: req.enclaveId ?? null,
+			sanitized: req.sanitized === true,
+			nowMs: this.now(),
 		});
 	}
 }

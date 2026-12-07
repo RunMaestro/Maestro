@@ -22,9 +22,11 @@ import {
 	CREW_AGENT_BLOCKED_WS_ACTIONS,
 	CREW_WS_RESULT_TYPE,
 	isCrewWsCommandAction,
+	type CrewAnalyticsRequest,
 	type CrewBanterHistoryFilter,
 	type CrewBanterRequest,
 	type CrewDiagramExportRequest,
+	type CrewDiffAttributionRequest,
 	type CrewDossierExportRequest,
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
@@ -40,6 +42,8 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewTrophiesRequest,
+	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
 	type CrewWsCommandAction,
 } from '../../../../shared/crew/ipc';
@@ -150,6 +154,16 @@ async function dispatchCrewAction(
 			return service.getMeter(params as unknown as CrewMeterRequest);
 		case 'watchdogAck':
 			return service.acknowledgeWatchdogAlert(params as unknown as CrewWatchdogAckRequest);
+		case 'diffAttribution':
+			return service.getDiffAttribution(params as unknown as CrewDiffAttributionRequest);
+		case 'validateRepoFilePath':
+			return service.validateRepoFilePath(params as unknown as CrewValidateRepoFilePathRequest);
+		case 'analyticsQuadrant':
+			return service.getEfficiencyQuadrant(params as unknown as CrewAnalyticsRequest);
+		case 'analyticsChemistry':
+			return service.getChemistryMatrix(params as unknown as CrewAnalyticsRequest);
+		case 'trophies':
+			return service.getTrophyCase(params as unknown as CrewTrophiesRequest);
 	}
 }
 

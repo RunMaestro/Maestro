@@ -498,6 +498,78 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		expect(typeof meter.updatedAtMs).toBe('number');
 	});
 
+	it('supports Phase 7 analytics, diff-attribution, and trophies CLI parity verbs with --json', async () => {
+		const diffJson = JSON.parse(
+			await runCli(['crew', 'diff-attribution', '--files', 'src/demo.ts', '--sanitized', '--json'])
+		) as {
+			sanitized: boolean;
+			fileCap: number;
+			files: Record<string, { provenance: string }>;
+		};
+		expect(diffJson.sanitized).toBe(true);
+		expect(diffJson.fileCap).toBe(200);
+		expect(diffJson.files['src/demo.ts']?.provenance).toBe('unattributed');
+
+		const quadJson = JSON.parse(
+			await runCli([
+				'crew',
+				'analytics',
+				'quadrant',
+				'--horizon',
+				'1q',
+				'--all-workspaces',
+				'--sanitized',
+				'--json',
+			])
+		) as {
+			scope: { horizon: string; workspaceScope: string; enclaveIsolationNotice: string | null };
+			maxPointsCap: number;
+			points: unknown[];
+			lowSampleBench: unknown[];
+			sanitized: boolean;
+		};
+		expect(quadJson.scope.horizon).toBe('1q');
+		expect(quadJson.scope.workspaceScope).toBe('all');
+		expect(quadJson.scope.enclaveIsolationNotice).toContain('regulated enclaves excluded');
+		expect(quadJson.maxPointsCap).toBe(200);
+		expect(quadJson.sanitized).toBe(true);
+
+		const chemJson = JSON.parse(
+			await runCli([
+				'crew',
+				'analytics',
+				'chemistry',
+				'--horizon',
+				'1m',
+				'--all-workspaces',
+				'--json',
+			])
+		) as {
+			scope: { horizon: string; workspaceScope: string };
+			maxPersonasCap: number;
+			maxCellsCap: number;
+			uiDefaultCap: number;
+			cells: unknown[];
+		};
+		expect(chemJson.scope.horizon).toBe('1m');
+		expect(chemJson.maxPersonasCap).toBe(32);
+		expect(chemJson.maxCellsCap).toBe(496);
+		expect(chemJson.uiDefaultCap).toBe(16);
+
+		const trophiesJson = JSON.parse(
+			await runCli(['crew', 'trophies', 'edgelord', '--sanitized', '--json'])
+		) as {
+			personaId: string;
+			totalCount: number;
+			trophies: Array<{ trophyId: string }>;
+			sanitized: boolean;
+		};
+		expect(trophiesJson.personaId).toBe('edgelord');
+		expect(trophiesJson.totalCount).toBe(5);
+		expect(trophiesJson.trophies).toHaveLength(5);
+		expect(trophiesJson.sanitized).toBe(true);
+	});
+
 	it('routes live desktop calls over WS crew_command and supports `open crew --tab --persona` via UI_SURFACES', async () => {
 		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
 			if (msg.type === 'crew_command') {

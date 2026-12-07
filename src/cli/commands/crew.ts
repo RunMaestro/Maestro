@@ -17,10 +17,12 @@ import type { Command } from 'commander';
 import {
 	CREW_WS_COMMAND_TYPE,
 	CREW_WS_RESULT_TYPE,
+	type CrewAnalyticsRequest,
 	type CrewBanterHistoryFilter,
 	type CrewBanterRequest,
 	type CrewDiagramExportRequest,
 	type CrewDiagramExportResult,
+	type CrewDiffAttributionRequest,
 	type CrewDossierExportRequest,
 	type CrewDossierExportResult,
 	type CrewDossierRequest,
@@ -37,6 +39,8 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewTrophiesRequest,
+	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
 	type CrewWsCommandAction,
 	type CrewWsResultEnvelope,
@@ -48,12 +52,15 @@ import {
 	normalizeCrewPostureAutonomy,
 } from '../../shared/crew/constants';
 import type {
+	CrewAnalyticsHorizon,
 	CrewBanterEvent,
 	CrewBanterKind,
 	CrewBanterLevel,
 	CrewChaosDrillReport,
+	CrewChemistryReport,
 	CrewContributionHighlight,
 	CrewContributionHorizon,
+	CrewDiffAttributionMap,
 	CrewDossier,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
@@ -62,6 +69,7 @@ import type {
 	CrewPushbackItem,
 	CrewPushbackReceipt,
 	CrewPushbackResolveRequest,
+	CrewQuadrantReport,
 	CrewRigorLevel,
 	CrewRosterAction,
 	CrewSettings,
@@ -75,6 +83,7 @@ import type {
 	CrewSquadVerificationMode,
 	CrewStatusSummary,
 	CrewTaskSession,
+	CrewTrophyCase,
 	CrewWindowMode,
 	CrewWorkspaceScope,
 } from '../../shared/crew/types';
@@ -110,6 +119,18 @@ const HORIZON_ALIASES: Readonly<Record<string, CrewContributionHorizon>> = {
 	'1q': 'quarter',
 	year: 'year',
 	'1y': 'year',
+};
+
+const ANALYTICS_HORIZON_ALIASES: Readonly<Record<string, CrewAnalyticsHorizon>> = {
+	'1w': '1w',
+	week: '1w',
+	'1m': '1m',
+	month: '1m',
+	'1q': '1q',
+	quarter: '1q',
+	'1y': '1y',
+	year: '1y',
+	all: 'all',
 };
 
 const STAMP_ALIASES: Readonly<Record<string, 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>> = {
@@ -389,6 +410,20 @@ async function runOfflineCrewAction<T>(
 				return service.getMeter(params as unknown as CrewMeterRequest) as T;
 			case 'watchdogAck':
 				return service.acknowledgeWatchdogAlert(params as unknown as CrewWatchdogAckRequest) as T;
+			case 'diffAttribution':
+				return (await service.getDiffAttribution(
+					params as unknown as CrewDiffAttributionRequest
+				)) as T;
+			case 'validateRepoFilePath':
+				return service.validateRepoFilePath(
+					params as unknown as CrewValidateRepoFilePathRequest
+				) as T;
+			case 'analyticsQuadrant':
+				return service.getEfficiencyQuadrant(params as unknown as CrewAnalyticsRequest) as T;
+			case 'analyticsChemistry':
+				return service.getChemistryMatrix(params as unknown as CrewAnalyticsRequest) as T;
+			case 'trophies':
+				return service.getTrophyCase(params as unknown as CrewTrophiesRequest) as T;
 		}
 	} finally {
 		service.stopAll();
@@ -1718,6 +1753,44 @@ export function registerCrewCommands(
 			.option('--include-acknowledged', 'Include acknowledged Watchdog alerts')
 	).action((options) => crewMeter(options));
 
+	// Phase 7 Local Analytics, Diff Attribution & Trophy Case Parity Verbs (CP-08-03)
+	addScopeOptions(
+		crewCmd
+			.command('diff-attribution')
+			.description('Resolve per-file Crew attribution for a git diff (<= 200 files)')
+			.option('--ref <rev>', 'Git ref or commit range to inspect')
+			.option('--files <csv>', 'Comma-separated repo-relative file paths to attribute')
+	).action((options) => crewDiffAttribution(options));
+
+	const analyticsCmd = crewCmd
+		.command('analytics')
+		.description('$0 local Crew analytics (Cost-to-VV Quadrant & Team Chemistry Matrix)');
+
+	addScopeOptions(
+		analyticsCmd
+			.command('quadrant')
+			.description('Compute the Cost-to-VV Efficiency Quadrant scatter report')
+			.option('--horizon <horizon>', 'Horizon: 1w | 1m | 1q | 1y | all', '1m')
+			.option('--mode <mode>', 'Window mode: rolling | calendar', 'rolling')
+			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+	).action((options) => crewAnalyticsQuadrant(options));
+
+	addScopeOptions(
+		analyticsCmd
+			.command('chemistry')
+			.description('Compute the Writer x Verifier Team Chemistry & Friction Matrix')
+			.option('--horizon <horizon>', 'Horizon: 1w | 1m | 1q | 1y | all', '1m')
+			.option('--mode <mode>', 'Window mode: rolling | calendar', 'rolling')
+			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+	).action((options) => crewAnalyticsChemistry(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('trophies <persona>')
+			.description('Show the 5 canonical receipt-backed personal milestones for a persona')
+			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+	).action((persona, options) => crewTrophies(persona, options));
+
 	return crewCmd;
 }
 
@@ -2057,4 +2130,240 @@ export async function crewMeter(
 			count += 1;
 		}
 	}
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7 Local Analytics, Diff Attribution & Trophy Handlers (CP-08-03)
+// ---------------------------------------------------------------------------
+
+function normalizeAnalyticsHorizon(
+	raw: string | undefined,
+	options: { json?: boolean }
+): CrewAnalyticsHorizon {
+	if (!raw) return '1m';
+	const key = raw.trim().toLowerCase();
+	const mapped = ANALYTICS_HORIZON_ALIASES[key];
+	if (!mapped) {
+		fail(`Invalid --horizon "${raw}". Use 1w, 1m, 1q, 1y, or all.`, options, ExitCode.InvalidUsage);
+	}
+	return mapped;
+}
+
+function normalizeAnalyticsWindowMode(
+	raw: string | undefined,
+	options: { json?: boolean }
+): CrewWindowMode {
+	if (!raw) return 'rolling';
+	const key = raw.trim().toLowerCase();
+	if (key !== 'rolling' && key !== 'calendar') {
+		fail(`Invalid --mode "${raw}". Use rolling or calendar.`, options, ExitCode.InvalidUsage);
+	}
+	return key;
+}
+
+export async function crewDiffAttribution(
+	options: CrewCommonOptions & { ref?: string; files?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const files = parseCsv(options.files);
+	const map = await callCrew<CrewDiffAttributionMap>(
+		'diffAttribution',
+		{
+			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
+			...(ws.explicitWorkspaceRoot ? { cwd: ws.explicitWorkspaceRoot } : {}),
+			...(options.ref ? { ref: options.ref.trim() } : {}),
+			...(files ? { files } : {}),
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(map, null, 2));
+		return;
+	}
+
+	const entries = Object.values(map.files);
+	if (entries.length === 0) {
+		console.log('No diff files found for Crew attribution.');
+		return;
+	}
+
+	const rows = entries.map((f) => [
+		f.relPath,
+		f.provenance,
+		f.authorPersonaId ?? '-',
+		f.verifierPersonaId ?? '-',
+		f.receiptRef ?? '-',
+	]);
+	console.log(
+		formatTextTable(['File', 'Provenance', 'Author', 'Verifier', 'Receipt'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
+	if (map.truncatedCount > 0) {
+		console.log(`Note: ${map.truncatedCount} additional files omitted (cap: ${map.fileCap}).`);
+	}
+}
+
+export async function crewAnalyticsQuadrant(
+	options: CrewCommonOptions & { horizon?: string; mode?: string; enclave?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const horizon = normalizeAnalyticsHorizon(options.horizon, options);
+	const windowMode = normalizeAnalyticsWindowMode(options.mode, options);
+
+	const report = await callCrew<CrewQuadrantReport>(
+		'analyticsQuadrant',
+		{
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+			horizon,
+			windowMode,
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(report, null, 2));
+		return;
+	}
+
+	console.log(
+		`Crew Cost-to-VV Quadrant (${report.scope.horizon}, ${report.xAxisMode}, threshold=${report.thresholdMode})`
+	);
+	if (report.scope.enclaveIsolationNotice) {
+		console.log(`Scope: ${report.scope.enclaveIsolationNotice}`);
+	}
+
+	if (report.points.length === 0) {
+		console.log(
+			`No personas meet the n >= 5 verified run threshold yet (${report.lowSampleBench.length} on Low-Sample Bench).`
+		);
+		return;
+	}
+
+	const rows = report.points.map((p) => [
+		p.displayName,
+		p.archetype,
+		String(p.nEvaluated),
+		p.xValue.toFixed(2),
+		`${p.firstPassGateRatePct.toFixed(1)}%`,
+		p.totalAuditedVv.toFixed(1),
+	]);
+	console.log(
+		formatTextTable(
+			['Persona', 'Archetype', 'Runs (n)', 'X Yield', '1st-Pass', 'Audited VV'],
+			rows,
+			{
+				maxWidth: terminalWidth(),
+			}
+		)
+	);
+	if (report.lowSampleBench.length > 0) {
+		console.log(
+			`Low-Sample Bench (n < 5): ${report.lowSampleBench.map((b) => `${b.personaId}(${b.nEvaluated})`).join(', ')}`
+		);
+	}
+}
+
+export async function crewAnalyticsChemistry(
+	options: CrewCommonOptions & { horizon?: string; mode?: string; enclave?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const horizon = normalizeAnalyticsHorizon(options.horizon, options);
+	const windowMode = normalizeAnalyticsWindowMode(options.mode, options);
+
+	const report = await callCrew<CrewChemistryReport>(
+		'analyticsChemistry',
+		{
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+			horizon,
+			windowMode,
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(report, null, 2));
+		return;
+	}
+
+	console.log(
+		`Crew Chemistry Matrix (${report.scope.horizon}, ${report.cells.length} directed pairs)`
+	);
+	if (report.scope.enclaveIsolationNotice) {
+		console.log(`Scope: ${report.scope.enclaveIsolationNotice}`);
+	}
+
+	if (report.cells.length === 0) {
+		console.log('No directed Writer x Verifier pairs recorded in this window.');
+		return;
+	}
+
+	const rows = report.cells.map((c) => [
+		`${c.writerPersonaId} -> ${c.verifierPersonaId}`,
+		String(c.sharedSlices),
+		c.pairFirstPassRatePct !== null ? `${c.pairFirstPassRatePct.toFixed(1)}%` : 'n/a',
+		c.combinedCostPerAcceptedSliceUsd !== null
+			? `$${c.combinedCostPerAcceptedSliceUsd.toFixed(2)}`
+			: 'n/a',
+		c.rubberStampBadge ?? c.sampleTier,
+	]);
+	console.log(
+		formatTextTable(['Writer -> Verifier', 'Slices', '1st-Pass', 'Cost/Slice', 'Signal'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
+	if (report.bestDuo) {
+		console.log(
+			`Best Duo: ${report.bestDuo.writerPersonaId} -> ${report.bestDuo.verifierPersonaId} (${report.bestDuo.reason})`
+		);
+	}
+}
+
+export async function crewTrophies(
+	persona: string,
+	options: CrewCommonOptions & { enclave?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const trophyCase = await callCrew<CrewTrophyCase>(
+		'trophies',
+		{
+			personaId: persona.trim().toLowerCase(),
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(trophyCase, null, 2));
+		return;
+	}
+
+	console.log(
+		`Crew Trophy Case for ${trophyCase.personaId} (${trophyCase.unlockedCount}/${trophyCase.totalCount} unlocked)`
+	);
+	const rows = trophyCase.trophies.map((t) => [
+		t.title,
+		t.unlocked ? 'UNLOCKED' : `${Math.round(t.progressPct)}%`,
+		t.summaryLine,
+		String(t.proofIds.length),
+	]);
+	console.log(
+		formatTextTable(['Milestone', 'Status', 'Evidence', 'Receipts'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
 }

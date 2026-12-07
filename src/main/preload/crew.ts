@@ -10,10 +10,12 @@ import { ipcRenderer } from 'electron';
 import {
 	CREW_IPC_CHANNELS,
 	CREW_IPC_EVENTS,
+	type CrewAnalyticsRequest,
 	type CrewBanterHistoryFilter,
 	type CrewBanterRequest,
 	type CrewDiagramExportRequest,
 	type CrewDiagramExportResult,
+	type CrewDiffAttributionRequest,
 	type CrewDossierExportRequest,
 	type CrewDossierExportResult,
 	type CrewDossierRequest,
@@ -33,14 +35,18 @@ import {
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
+	type CrewTrophiesRequest,
+	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
 	type CrewWatchdogAckResult,
 } from '../../shared/crew/ipc';
 import type {
 	CrewBanterEvent,
 	CrewChaosDrillReport,
+	CrewChemistryReport,
 	CrewContributionHighlight,
 	CrewContributionHorizon,
+	CrewDiffAttributionMap,
 	CrewDossier,
 	CrewGraphModel,
 	CrewMeterSnapshot,
@@ -49,7 +55,9 @@ import type {
 	CrewPushbackItem,
 	CrewPushbackReceipt,
 	CrewPushbackResolveRequest,
+	CrewQuadrantReport,
 	CrewRosterAction,
+	CrewSafeRepoPathCheckResult,
 	CrewSettings,
 	CrewSetupInstallOptions,
 	CrewSetupInstallPlan,
@@ -60,6 +68,7 @@ import type {
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
+	CrewTrophyCase,
 } from '../../shared/crew/types';
 
 /** Creates the Maestro Crew API namespace exposed as `window.maestro.crew`. */
@@ -192,6 +201,28 @@ export function createCrewApi() {
 		/** Acknowledge/snooze a Watchdog alert for the remainder of its active run. */
 		acknowledgeWatchdogAlert: (req: CrewWatchdogAckRequest): Promise<CrewWatchdogAckResult> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.watchdogAck, req),
+
+		/** Resolve per-file Crew attribution for a git diff (Floor #11, <= 200 files). */
+		getDiffAttribution: (req?: CrewDiffAttributionRequest): Promise<CrewDiffAttributionMap> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.diffAttribution, req),
+
+		/** Canonical repo-root containment check before opening diff files in preview (Floor #11). */
+		validateRepoFilePath: (
+			req: CrewValidateRepoFilePathRequest
+		): Promise<CrewSafeRepoPathCheckResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.validateRepoFilePath, req),
+
+		/** Compute `$0` local Cost-to-VV Efficiency Quadrant scatter report. */
+		getEfficiencyQuadrant: (req?: CrewAnalyticsRequest): Promise<CrewQuadrantReport> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.analyticsQuadrant, req),
+
+		/** Compute `$0` local Writer x Verifier Chemistry & Friction Matrix report. */
+		getChemistryMatrix: (req?: CrewAnalyticsRequest): Promise<CrewChemistryReport> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.analyticsChemistry, req),
+
+		/** Compute the 5 canonical receipt-backed personal records/milestones for a persona. */
+		getTrophyCase: (req: CrewTrophiesRequest): Promise<CrewTrophyCase> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.trophies, req),
 
 		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
 		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {

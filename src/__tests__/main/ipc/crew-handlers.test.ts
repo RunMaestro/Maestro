@@ -334,6 +334,35 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 
 		const ack = await api.acknowledgeWatchdogAlert({ alertId: 'wd_nonexistent' });
 		expect(ack.alertId).toBe('wd_nonexistent');
+
+		// Phase 7 local analytics, diff attribution, containment check, and trophies (CP-08-03)
+		const diffAttr = await api.getDiffAttribution({
+			files: ['src/demo.ts', 'unowned/other.ts'],
+		});
+		expect(diffAttr.fileCap).toBe(200);
+		expect(diffAttr.files['src/demo.ts']?.provenance).toBe('board_slice');
+		expect(diffAttr.files['unowned/other.ts']?.provenance).toBe('unattributed');
+
+		const safeCheck = await api.validateRepoFilePath({
+			repoRoot: tmpDir,
+			relPath: '../escape.txt',
+		});
+		expect(safeCheck).toMatchObject({ ok: false, reason: 'traversal' });
+
+		const quadrant = await api.getEfficiencyQuadrant({ horizon: '1m' });
+		expect(quadrant.scope.horizon).toBe('1m');
+		expect(Array.isArray(quadrant.points)).toBe(true);
+		expect(Array.isArray(quadrant.lowSampleBench)).toBe(true);
+
+		const chemistry = await api.getChemistryMatrix({ horizon: '1m' });
+		expect(chemistry.maxPersonasCap).toBe(32);
+		expect(chemistry.maxCellsCap).toBe(496);
+		expect(Array.isArray(chemistry.cells)).toBe(true);
+
+		const trophies = await api.getTrophyCase({ personaId: 'edgelord' });
+		expect(trophies.personaId).toBe('edgelord');
+		expect(trophies.totalCount).toBe(5);
+		expect(trophies.trophies).toHaveLength(5);
 	});
 
 	it('forwards throttled crew:state-changed and crew:setup-progress events and cleans up on unsubscribe', async () => {
