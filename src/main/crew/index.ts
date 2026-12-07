@@ -1,0 +1,25 @@
+/**
+ * Electron-free barrel export for Maestro Crew main-process modules (`src/main/crew/`).
+ * Shared identically by the Electron main process and `maestro-cli`.
+ */
+
+export * from './banter-engine';
+export * from './banter-templates';
+export * from './chaos-drill';
+export * from './crew-cache-db';
+export * from './crew-service';
+export * from './crew-setup-service';
+export * from './crew-supervisor';
+export * from './dlp-redactor';
+export * from './ingestors/board-parser';
+export * from './ingestors/crew-ledger-reader';
+export * from './ingestors/crew-registry-reader';
+export * from './ingestors/maestro-session-tap';
+export * from './ingestors/sidecar-reader';
+export * from './ingestors/wave-telemetry-reader';
+export * from './ingestors/workspace-watcher';
+export * from './path-safety';
+export * from './projection-engine';
+export * from './roster-service';
+export * from './spotlight-engine';
+export * from './unifier';

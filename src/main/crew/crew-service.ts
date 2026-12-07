@@ -1,0 +1,1362 @@
+/**
+ * Phase 2D: Single Electron-Free `CrewService` Facade (`src/main/crew/crew-service.ts`).
+ *
+ * Backs BOTH desktop IPC (`src/main/ipc/handlers/crew.ts`) and `maestro-cli` / WS bridge
+ * (`src/main/web-server/handlers/messageHandlers/crew.ts`) for every read, write, and
+ * One-Click Setup verb.
+ *
+ * Hard Invariants Enforced:
+ * - 100% Electron-free (zero `electron` imports).
+ * - Live `requireCrew()` Encore gate (`requireEncoreFeature(settingsStore, 'crew', 'CrewDisabled')`)
+ *   checked on EVERY method call.
+ * - Every outgoing string/DTO passed through `dlp-redactor.ts` (`redactCrewPayload`), with
+ *   `--sanitized` codename transform when requested and zero `workspace_root_canonical`.
+ * - `INV-CREW-FUN-01` firewall: executive dossier exports omit `socialStats` by default and
+ *   include them ONLY under a clearly labeled Non-Audited appendix when `includeBanter: true`.
+ * - Coalesced `onChange` emitter throttled at `250ms` (`<= 4 Hz`) with `<= 256 KB` payload cap;
+ *   pauses live watcher & delta broadcasts when hidden/blurred (`setVisibilityPaused(true)`).
+ * - On `start()` / enable: runs ONLY the read-only `checkReadiness()` probe (NEVER silently installs!).
+ * - On `stopAll()`: synchronously closes watchers, timers, SQLite read handles, active setup
+ *   installs, and cache handles (`0` leaked handles).
+ */
+
+import * as path from 'path';
+import {
+	CREW_CONTRIBUTION_HORIZONS,
+	IPC_THROTTLE_MS,
+	MAX_IPC_PAYLOAD_BYTES,
+} from '../../shared/crew/constants';
+import type {
+	CrewBanterHistoryFilter,
+	CrewBanterRequest,
+	CrewDiagramExportRequest,
+	CrewDiagramExportResult,
+	CrewDossierExportRequest,
+	CrewDossierExportResult,
+	CrewDossierRequest,
+	CrewHighlightsRequest,
+	CrewRefreshHighlightRequest,
+	CrewRosterFilter,
+	CrewSettingsPatch,
+	CrewSetupCancelResult,
+	CrewSetupUpdateOptions,
+	CrewStatusRequest,
+	CrewTaskGraphRequest,
+	CrewTasksFilter,
+} from '../../shared/crew/ipc';
+import {
+	stripSocialStatsForExecutiveExport,
+	type CrewBanterEvent,
+	type CrewBanterLevel,
+	type CrewChaosDrillReport,
+	type CrewContributionHighlight,
+	type CrewContributionHorizon,
+	type CrewDossier,
+	type CrewDossierAuditedMetrics,
+	type CrewEngagementStatus,
+	type CrewGraphModel,
+	type CrewPersonaProfile,
+	type CrewRosterAction,
+	type CrewSettings,
+	type CrewSetupInstallOptions,
+	type CrewSetupInstallPlan,
+	type CrewSetupProgressEvent,
+	type CrewSetupReadiness,
+	type CrewSetupValidationReceipt,
+	type CrewStateDelta,
+	type CrewStatusSummary,
+	type CrewTaskSession,
+	type CrewWindowMode,
+} from '../../shared/crew/types';
+import {
+	requireEncoreFeature,
+	type EncoreSettingsReader,
+} from '../../shared/encoreFeatureDefaults';
+import { serializedJsonByteLength } from '../../shared/jsonUtils';
+import { CrewBanterEngine, type ZeroToolSynthesizer } from './banter-engine';
+import { runCrewChaosDrill } from './chaos-drill';
+import { CrewCacheDB } from './crew-cache-db';
+import { CrewSetupService, type CrewCommandRunner } from './crew-setup-service';
+import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
+import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
+import { CrewLedgerReader, type CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
+import {
+	readCrewRegistry,
+	type CrewPluginPersonaPackEntry,
+} from './ingestors/crew-registry-reader';
+import {
+	hashWorkspacePath,
+	MaestroSessionTap,
+	safeWorkspaceLabel,
+	type MaestroTapCallbacks,
+	type TierCStatsSnapshot,
+} from './ingestors/maestro-session-tap';
+import { readWorkspaceSidecars, type WorkspaceSidecarsSnapshot } from './ingestors/sidecar-reader';
+import {
+	readWorkspaceWaveTelemetry,
+	type CrewWaveTelemetryEvent,
+} from './ingestors/wave-telemetry-reader';
+import { CrewWorkspaceWatcher, type WatchedWorkspaceTarget } from './ingestors/workspace-watcher';
+import {
+	exportCrewGraphToMermaid,
+	exportCrewGraphToSvg,
+	projectCrewTaskGraph,
+} from './projection-engine';
+import {
+	CrewRosterService,
+	extractReadOnlyPostureBadges,
+	type AddKudosOptions,
+} from './roster-service';
+import { CrewSpotlightEngine } from './spotlight-engine';
+import {
+	unifyCrewTelemetry,
+	type UnifierWorkspaceInput,
+	type UnifyCrewTelemetryOutput,
+} from './unifier';
+
+// ---------------------------------------------------------------------------
+// Constants & Types
+// ---------------------------------------------------------------------------
+
+const CREW_SETTINGS_KEY = 'crewSettings';
+
+export const DEFAULT_CREW_SETTINGS: CrewSettings = {
+	configDirOverride: null,
+	reposDirOverride: null,
+	defaultBanterLevel: 'playful',
+	banterMode: 'deterministic',
+	spotlightAiPolishEnabled: false,
+	spotlightProvider: 'auto',
+	workspaceScope: 'current',
+	defaultWindowMode: 'rolling',
+	autonomyLevel: 'strategic',
+	showLiveStatusBarChip: true,
+	notifyOnGateRejection: true,
+};
+
+export interface CrewSettingsStore extends EncoreSettingsReader {
+	set(key: string, value: unknown): void;
+}
+
+export interface CrewServiceOptions {
+	settingsStore: CrewSettingsStore;
+	/** Optional explicit path for `<userData>/crew-cache.sqlite`. */
+	cacheDbPath?: string;
+	/** Optional explicit path for Maestro `stats.db` (read-only). */
+	statsDbPath?: string;
+	/** Optional override for `$CREW_CONFIG_DIR`. */
+	configDirOverride?: string | null;
+	/** Optional override for CrewFlashMob repos dir. */
+	reposDirOverride?: string | null;
+	/** Optional home directory override (useful in tests). */
+	homeDir?: string;
+	/** Optional provider returning currently active local Maestro workspaces. */
+	getActiveWorkspaces?: () => readonly WatchedWorkspaceTarget[];
+	/** Optional provider returning detected local Maestro AI provider IDs. */
+	getDetectedProviders?: () => readonly string[];
+	/** Optional Tier-0 community plugin persona packs. */
+	getPluginPersonaPacks?: () => readonly CrewPluginPersonaPackEntry[];
+	/** Optional injectable live Maestro ProcessManager / HistoryManager callbacks. */
+	tapCallbacks?: MaestroTapCallbacks;
+	/** Optional fail-closed zero-tool AI synthesizer adapter. */
+	synthesizer?: ZeroToolSynthesizer | null;
+	/** Optional command runner override for `CrewSetupService` (useful in tests). */
+	setupCommandRunner?: CrewCommandRunner;
+	/** Optional flag to skip watching `$CREW_CONFIG_DIR/ledger.db-wal` in tests. */
+	watchLedgerWal?: boolean;
+	/** Coalescing throttle interval in ms (clamped >= IPC_THROTTLE_MS = 250ms). */
+	throttleMs?: number;
+	/** Optional clock override. */
+	now?: () => number;
+}
+
+interface WorkspaceRuntimeData {
+	workspaceId: string;
+	workspaceRoot: string;
+	workspaceHash: string;
+	workspaceLabel: string;
+	boards: ParsedFlashMobBoard[];
+	waveTelemetry: CrewWaveTelemetryEvent[];
+	sidecars: WorkspaceSidecarsSnapshot | null;
+}
+
+// ---------------------------------------------------------------------------
+// Empty Metrics Helper
+// ---------------------------------------------------------------------------
+
+function buildEmptyAuditedMetrics(): CrewDossierAuditedMetrics {
+	return {
+		runsCount: 0,
+		verifiedRunsCount: 0,
+		runsByTier: { tierA: 0, tierB: 0, tierC: 0 },
+		slicesOwned: 0,
+		verificationsPerformed: 0,
+		distinctEfforts: 0,
+		milestonesTouched: 0,
+		activeHours: null,
+		tokensInput: 0,
+		tokensOutput: 0,
+		tokensCacheRead: 0,
+		tokensCacheWrite: 0,
+		grossTokens: 0,
+		billableTokens: 0,
+		cacheHitPct: null,
+		cacheSavingsUsd: null,
+		totalCostUsd: null,
+		totalAuditedVv: 0,
+		vvPerUsd: null,
+		vvPerMillionBillableTokens: null,
+		vvPerMillionGrossTokens: null,
+		deliveryPaceVvPerHr: null,
+		firstPassGateRatePct: null,
+		firstPassGatePassedCount: 0,
+		firstPassGateEvaluatedCount: 0,
+		wilson95Ci: null,
+		sampleTier: 'no_data',
+		pricedTurnCoveragePct: null,
+		pricedTurnsCount: 0,
+		totalTurnsCount: 0,
+		retryChurnRunsCount: 0,
+		retryChurnRatePct: null,
+		retryTokenWastePct: null,
+		avgReviewRounds: null,
+		maxReviewRounds: 0,
+		openCriticalRisks: 0,
+		latencyDistribution: {
+			sampleCount: 0,
+			p50Ms: null,
+			p25Ms: null,
+			p75Ms: null,
+			iqrMs: null,
+			p95Ms: null,
+			minMs: null,
+			maxMs: null,
+			source: 'none',
+		},
+		unverifiedRunsCount: 0,
+		unverifiedCostUsd: null,
+		specialtyCounters: {
+			bloatCutUsd: 0,
+			slicesVerified: 0,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+		},
+		firstSeenAtMs: null,
+		lastActiveAtMs: null,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// CrewService
+// ---------------------------------------------------------------------------
+
+export class CrewService {
+	private readonly settingsStore: CrewSettingsStore;
+	private readonly cacheDb: CrewCacheDB;
+	private readonly ledgerReader: CrewLedgerReader;
+	private readonly sessionTap: MaestroSessionTap;
+	private readonly watcher: CrewWorkspaceWatcher;
+	private readonly rosterService: CrewRosterService;
+	private readonly banterEngine: CrewBanterEngine;
+	private readonly spotlightEngine: CrewSpotlightEngine;
+	private readonly setupService: CrewSetupService;
+
+	private readonly getActiveWorkspaces: () => readonly WatchedWorkspaceTarget[];
+	private readonly getPluginPersonaPacks: () => readonly CrewPluginPersonaPackEntry[];
+	private readonly throttleMs: number;
+	private readonly now: () => number;
+
+	private started = false;
+	private visibilityPaused = false;
+	private revision = 0;
+	private lastReadiness: CrewSetupReadiness | null = null;
+	private cachedLedger: CrewLedgerSnapshot | null = null;
+	private cachedMaestroStats: TierCStatsSnapshot | null = null;
+	private cachedWorkspaces: WorkspaceRuntimeData[] = [];
+
+	private readonly changeListeners = new Set<(delta: CrewStateDelta) => void>();
+	private readonly setupProgressListeners = new Set<(event: CrewSetupProgressEvent) => void>();
+	private pendingDelta: CrewStateDelta | null = null;
+	private deltaTimer: ReturnType<typeof setTimeout> | null = null;
+
+	constructor(options: CrewServiceOptions) {
+		this.settingsStore = options.settingsStore;
+		this.getActiveWorkspaces = options.getActiveWorkspaces ?? (() => []);
+		this.getPluginPersonaPacks = options.getPluginPersonaPacks ?? (() => []);
+		this.throttleMs = Math.max(IPC_THROTTLE_MS, options.throttleMs ?? IPC_THROTTLE_MS);
+		this.now = options.now ?? (() => Date.now());
+
+		const persisted = this.readSettingsInternal();
+		const configDir = options.configDirOverride ?? persisted.configDirOverride ?? undefined;
+		const reposDir = options.reposDirOverride ?? persisted.reposDirOverride ?? undefined;
+
+		this.cacheDb = new CrewCacheDB(options.cacheDbPath);
+		this.ledgerReader = new CrewLedgerReader({ configDirOverride: configDir });
+		this.sessionTap = new MaestroSessionTap({
+			statsDbPath: options.statsDbPath,
+			callbacks: options.tapCallbacks,
+			onAttribution: (attr) => {
+				if (this.cacheDb.isOpen()) {
+					try {
+						this.cacheDb.upsertSessionAttribution(attr);
+					} catch {
+						// Best-effort attribution persistence
+					}
+				}
+				this.scheduleDelta({ kind: 'task_updated', personaId: attr.personaId });
+			},
+		});
+
+		this.watcher = new CrewWorkspaceWatcher({
+			configDirOverride: configDir,
+			watchLedgerWal: options.watchLedgerWal ?? true,
+			onChange: (ev) => {
+				if (ev.kind === 'ledger') {
+					this.cachedLedger = null;
+					this.scheduleDelta({ kind: 'dossier_invalidated' });
+				} else {
+					this.scheduleDelta({ kind: 'graph_updated', taskId: ev.workspaceHash });
+				}
+			},
+		});
+
+		this.rosterService = new CrewRosterService(this.cacheDb);
+		this.banterEngine = new CrewBanterEngine({
+			cacheDb: this.cacheDb,
+			synthesizer: options.synthesizer,
+		});
+		this.spotlightEngine = new CrewSpotlightEngine({
+			cacheDb: this.cacheDb,
+			synthesizer: options.synthesizer,
+		});
+		this.setupService = new CrewSetupService({
+			homeDir: options.homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: options.setupCommandRunner,
+			getDetectedProviders: options.getDetectedProviders,
+			runChaosDrill: () => runCrewChaosDrill({ now: this.now }),
+			now: this.now,
+		});
+	}
+
+	// -----------------------------------------------------------------------
+	// Encore Live Gate & Lifecycle
+	// -----------------------------------------------------------------------
+
+	/** Enforce live `encoreFeatures.crew` Encore flag on every method call. */
+	private requireCrew(): void {
+		requireEncoreFeature(this.settingsStore, 'crew', 'CrewDisabled');
+	}
+
+	private ensureCacheOpen(): void {
+		if (!this.cacheDb.isOpen()) {
+			this.cacheDb.initialize();
+		}
+	}
+
+	isStarted(): boolean {
+		return this.started;
+	}
+
+	isVisibilityPaused(): boolean {
+		return this.visibilityPaused;
+	}
+
+	/** Diagnostic handle counters used by tests & supervisor to verify 0 leaked handles. */
+	getOpenHandleCounts(): {
+		watchers: number;
+		ledgerOpen: boolean;
+		cacheOpen: boolean;
+		tapAttached: boolean;
+		deltaTimerActive: boolean;
+		installInFlight: boolean;
+	} {
+		return {
+			watchers: this.watcher.getActiveHandleCount(),
+			ledgerOpen: this.ledgerReader.isOpen(),
+			cacheOpen: this.cacheDb.isOpen(),
+			tapAttached: this.sessionTap.isAttached(),
+			deltaTimerActive: this.deltaTimer !== null,
+			installInFlight: this.setupService.isInstallInFlight(),
+		};
+	}
+
+	/**
+	 * Start supervised Crew background observation.
+	 * Post #19 Hard Rule: On enable, runs ONLY the fast read-only `checkReadiness()` probe
+	 * (NEVER silently clones repos or installs personas/harnesses).
+	 */
+	async start(): Promise<CrewSetupReadiness | null> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.sessionTap.attach();
+		this.watcher.setWorkspaces(this.getActiveWorkspaces());
+		this.started = true;
+
+		// Read-only readiness probe ONLY (zero network, zero disk mutation)
+		this.lastReadiness = await this.setupService.checkReadiness();
+		this.scheduleDelta({ kind: 'setup_updated' });
+		return this.lastReadiness;
+	}
+
+	/**
+	 * Synchronously tear down EVERY watcher, timer, read-only SQLite handle, live tap,
+	 * active setup install (`AbortController`), and local cache handle (`0` leaked handles).
+	 */
+	stopAll(): void {
+		this.started = false;
+		if (this.deltaTimer !== null) {
+			clearTimeout(this.deltaTimer);
+			this.deltaTimer = null;
+		}
+		this.pendingDelta = null;
+		this.watcher.stopAll();
+		this.sessionTap.stopAll();
+		this.ledgerReader.close();
+		this.setupService.cancelInstall();
+		this.cacheDb.close();
+	}
+
+	/**
+	 * Pause or resume live watcher & coalesced `onChange` broadcasts when hidden/blurred.
+	 */
+	setVisibilityPaused(paused: boolean): void {
+		this.requireCrew();
+		this.visibilityPaused = paused;
+		if (paused) {
+			this.watcher.pause();
+			if (this.deltaTimer !== null) {
+				clearTimeout(this.deltaTimer);
+				this.deltaTimer = null;
+			}
+		} else {
+			this.watcher.resume();
+			if (this.pendingDelta) {
+				this.flushPendingDelta();
+			}
+		}
+	}
+
+	/** Subscribe to coalesced (`<= 4 Hz` / `250ms`, `<= 256 KB`) state change notifications. */
+	onChange(listener: (delta: CrewStateDelta) => void): () => void {
+		this.changeListeners.add(listener);
+		return () => {
+			this.changeListeners.delete(listener);
+		};
+	}
+
+	/** Subscribe to phased One-Click Setup progress events (`crew:setup-progress`). */
+	onSetupProgress(listener: (event: CrewSetupProgressEvent) => void): () => void {
+		this.setupProgressListeners.add(listener);
+		return () => {
+			this.setupProgressListeners.delete(listener);
+		};
+	}
+
+	/** Trigger an immediate coalesced delta (or queue while hidden/blurred). */
+	private scheduleDelta(partial: Omit<CrewStateDelta, 'revision' | 'timestampMs'>): void {
+		this.revision += 1;
+		const delta: CrewStateDelta = {
+			revision: this.revision,
+			timestampMs: this.now(),
+			...partial,
+		};
+
+		// Enforce <= 256 KB IPC payload ceiling (EdgeLord Floor #5)
+		const byteLen = serializedJsonByteLength(delta);
+		if (byteLen === null || byteLen > MAX_IPC_PAYLOAD_BYTES) {
+			this.pendingDelta = {
+				revision: delta.revision,
+				timestampMs: delta.timestampMs,
+				kind: 'snapshot',
+			};
+		} else {
+			this.pendingDelta = delta;
+		}
+
+		if (this.visibilityPaused) {
+			return;
+		}
+		if (this.deltaTimer !== null) {
+			return;
+		}
+		this.deltaTimer = setTimeout(() => {
+			this.deltaTimer = null;
+			this.flushPendingDelta();
+		}, this.throttleMs);
+		if (typeof this.deltaTimer.unref === 'function') {
+			this.deltaTimer.unref();
+		}
+	}
+
+	private flushPendingDelta(): void {
+		if (this.visibilityPaused || !this.pendingDelta) return;
+		const toSend = this.pendingDelta;
+		this.pendingDelta = null;
+		const scrubbed = this.scrub(toSend, false);
+		for (const listener of this.changeListeners) {
+			try {
+				listener(scrubbed);
+			} catch {
+				// Isolate listener faults
+			}
+		}
+	}
+
+	private emitSetupProgress(event: CrewSetupProgressEvent): void {
+		const scrubbed = this.scrub(event, false);
+		for (const listener of this.setupProgressListeners) {
+			try {
+				listener(scrubbed);
+			} catch {
+				// Isolate listener faults
+			}
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// Internal Data Ingestion & Unification
+	// -----------------------------------------------------------------------
+
+	private scrub<T>(payload: T, sanitized = false, workspaceHashSeed?: string): T {
+		return redactCrewPayload(payload, {
+			sanitized,
+			workspaceHashSeed,
+			nowMs: this.now(),
+		}).data;
+	}
+
+	private readSettingsInternal(): CrewSettings {
+		const raw = this.settingsStore.get(CREW_SETTINGS_KEY);
+		if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+			return { ...DEFAULT_CREW_SETTINGS };
+		}
+		const rec = raw as Partial<CrewSettings>;
+		return {
+			configDirOverride:
+				typeof rec.configDirOverride === 'string' && rec.configDirOverride.trim()
+					? rec.configDirOverride.trim()
+					: null,
+			reposDirOverride:
+				typeof rec.reposDirOverride === 'string' && rec.reposDirOverride.trim()
+					? rec.reposDirOverride.trim()
+					: null,
+			defaultBanterLevel:
+				rec.defaultBanterLevel === 'off' ||
+				rec.defaultBanterLevel === 'playful' ||
+				rec.defaultBanterLevel === 'unhinged-lite'
+					? rec.defaultBanterLevel
+					: DEFAULT_CREW_SETTINGS.defaultBanterLevel,
+			banterMode:
+				rec.banterMode === 'ai_spiced' || rec.banterMode === 'deterministic'
+					? rec.banterMode
+					: DEFAULT_CREW_SETTINGS.banterMode,
+			spotlightAiPolishEnabled: Boolean(rec.spotlightAiPolishEnabled),
+			spotlightProvider:
+				typeof rec.spotlightProvider === 'string' && rec.spotlightProvider.trim()
+					? rec.spotlightProvider.trim()
+					: DEFAULT_CREW_SETTINGS.spotlightProvider,
+			workspaceScope: rec.workspaceScope === 'all' ? 'all' : 'current',
+			defaultWindowMode: rec.defaultWindowMode === 'calendar' ? 'calendar' : 'rolling',
+			autonomyLevel: DEFAULT_CREW_SETTINGS.autonomyLevel,
+			showLiveStatusBarChip:
+				typeof rec.showLiveStatusBarChip === 'boolean'
+					? rec.showLiveStatusBarChip
+					: DEFAULT_CREW_SETTINGS.showLiveStatusBarChip,
+			notifyOnGateRejection:
+				typeof rec.notifyOnGateRejection === 'boolean'
+					? rec.notifyOnGateRejection
+					: DEFAULT_CREW_SETTINGS.notifyOnGateRejection,
+		};
+	}
+
+	private collectWorkspaceRuntimeData(): WorkspaceRuntimeData[] {
+		const targets = this.getActiveWorkspaces();
+		const out: WorkspaceRuntimeData[] = [];
+		for (const t of targets) {
+			const wsHash = hashWorkspacePath(t.workspaceRoot);
+			const wsLabel = safeWorkspaceLabel(t.workspaceRoot);
+			const scan = scanWorkspaceFlashMobs(t.workspaceRoot);
+			const wave = readWorkspaceWaveTelemetry(t.workspaceRoot);
+			const sidecars = readWorkspaceSidecars(t.workspaceRoot);
+			out.push({
+				workspaceId: t.workspaceId,
+				workspaceRoot: t.workspaceRoot,
+				workspaceHash: wsHash,
+				workspaceLabel: wsLabel,
+				boards: scan.boards,
+				waveTelemetry: wave.events,
+				sidecars,
+			});
+		}
+		this.cachedWorkspaces = out;
+		return out;
+	}
+
+	private getUnifiedTelemetry(
+		filter: { workspaceHash?: string; workspaceScope?: 'current' | 'all' } = {}
+	): UnifyCrewTelemetryOutput {
+		this.ensureCacheOpen();
+		if (!this.cachedLedger) {
+			this.cachedLedger = this.ledgerReader.readSnapshot();
+		}
+		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
+			this.collectWorkspaceRuntimeData();
+		}
+		if (!this.cachedMaestroStats) {
+			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
+				explicitAttributions: persistedAttributions,
+			});
+		}
+
+		const settings = this.readSettingsInternal();
+		const effectiveScope = filter.workspaceScope ?? settings.workspaceScope;
+		const defaultWsHash =
+			filter.workspaceHash ??
+			(effectiveScope === 'current' ? this.cachedWorkspaces[0]?.workspaceHash : undefined);
+
+		const wsInputs: UnifierWorkspaceInput[] = this.cachedWorkspaces.map((w) => ({
+			workspaceHash: w.workspaceHash,
+			workspaceLabel: w.workspaceLabel,
+			boards: w.boards,
+			waveTelemetry: w.waveTelemetry,
+			sidecars: w.sidecars,
+		}));
+
+		return unifyCrewTelemetry({
+			ledger: this.cachedLedger,
+			workspaces: wsInputs,
+			maestroStats: this.cachedMaestroStats,
+			localRuns: this.cacheDb.listLocalPersonaRuns({ limit: 500 }),
+			workspaceHash: defaultWsHash,
+			workspaceScope: effectiveScope,
+			allWorkspaces: effectiveScope === 'all',
+		});
+	}
+
+	private buildMergedRoster(filter: CrewRosterFilter = {}): CrewPersonaProfile[] {
+		this.ensureCacheOpen();
+		const settings = this.readSettingsInternal();
+		const registry = readCrewRegistry({
+			configDirOverride: settings.configDirOverride,
+			pluginPersonaPacks: this.getPluginPersonaPacks(),
+		});
+
+		const engagedMap: Record<string, CrewEngagementStatus> = {};
+		for (const obs of this.sessionTap.getRecentObservations(50)) {
+			engagedMap[obs.personaId] = 'engaged';
+		}
+
+		const activeSidecars = this.cachedWorkspaces[0]?.sidecars ?? null;
+		let profiles = this.rosterService.mergeRosterProfiles(registry.personas, {
+			scopeKey: filter.workspaceHash,
+			defaultBanterLevel: settings.defaultBanterLevel,
+			engagedStatusByPersona: engagedMap,
+			sidecars: activeSidecars,
+		});
+
+		if (filter.installedOnly) {
+			profiles = profiles.filter((p) => p.installed);
+		}
+		if (filter.squad) {
+			const sq = filter.squad.trim().toLowerCase();
+			profiles = profiles.filter((p) => p.squad.toLowerCase() === sq);
+		}
+		return profiles;
+	}
+
+	// -----------------------------------------------------------------------
+	// Public Service API (All Encore-Gated & DLP-Scrubbed)
+	// -----------------------------------------------------------------------
+
+	async getStatus(req: CrewStatusRequest = {}): Promise<CrewStatusSummary> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const unified = this.getUnifiedTelemetry(req);
+		const roster = this.buildMergedRoster({ workspaceHash: req.workspaceHash });
+		const tasks = this.listTasks({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+		});
+		const activeTaskCount = tasks.filter(
+			(t) => t.status === 'running' || t.status === 'waiting_review' || t.status === 'queued'
+		).length;
+
+		const summary: CrewStatusSummary = {
+			enabled: true,
+			setupReady: this.lastReadiness?.ready ?? false,
+			watchedWorkspaceCount: this.watcher.getWatchedWorkspaceIds().length,
+			activeTaskCount,
+			hiredPersonaCount: roster.filter((p) => p.hired).length,
+			engagedPersonaCount: roster.filter(
+				(p) => p.engagementStatus === 'engaged' || p.engagementStatus === 'verifying'
+			).length,
+			ledgerConnected: this.cachedLedger?.ledgerStatus === 'connected',
+			reconciliation: {
+				totalReconciledTokens: unified.reconciliation.totalReconciledTokens,
+				totalReconciledCostUsd: unified.reconciliation.totalReconciledCostUsd,
+				suppressedDuplicateTokens: unified.reconciliation.suppressedDuplicateTokens,
+				totalAuditedVv: unified.reconciliation.totalAuditedVv,
+				crossTeamVvGiven: unified.reconciliation.crossTeamVvGiven,
+				crossTeamVvReceived: unified.reconciliation.crossTeamVvReceived,
+			},
+			updatedAtMs: this.now(),
+		};
+
+		return this.scrub(summary, false);
+	}
+
+	getRoster(filter: CrewRosterFilter = {}): CrewPersonaProfile[] {
+		this.requireCrew();
+		return this.scrub(this.buildMergedRoster(filter), false);
+	}
+
+	listRoster(filter: CrewRosterFilter = {}): CrewPersonaProfile[] {
+		return this.getRoster(filter);
+	}
+
+	async getDossier(req: CrewDossierRequest): Promise<CrewDossier> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const personaId = req.personaId.trim().toLowerCase();
+		const roster = this.buildMergedRoster({ workspaceHash: req.workspaceHash });
+		const profile = roster.find((p) => p.id === personaId);
+		if (!profile) {
+			throw new Error(`Unknown Crew persona: "${req.personaId}"`);
+		}
+
+		const unified = this.getUnifiedTelemetry({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+		});
+		const personaData = unified.byPersona[personaId];
+		const settings = this.readSettingsInternal();
+		const windowMode: CrewWindowMode = req.windowMode ?? settings.defaultWindowMode;
+		const workspaceScopeKey =
+			req.workspaceScope === 'all' ? 'all' : (req.workspaceHash ?? 'current');
+
+		const highlights = await this.spotlightEngine.computeAllHorizons(personaData, {
+			personaId,
+			windowMode,
+			workspaceScopeKey,
+			sanitized: req.sanitized ?? false,
+			allowAiPolish: settings.spotlightAiPolishEnabled,
+			nowMs: this.now(),
+		});
+
+		const socialStats = this.rosterService.getSocialStats(personaId);
+		const dossier: CrewDossier = {
+			profile,
+			provenanceSources: personaData?.provenanceSources ?? [],
+			auditedMetrics: personaData?.auditedMetrics ?? buildEmptyAuditedMetrics(),
+			socialStats,
+			highlights,
+			recentEfforts: personaData?.recentEfforts ?? [],
+			sanitized: req.sanitized ?? false,
+		};
+
+		return this.scrub(dossier, req.sanitized ?? false, req.workspaceHash);
+	}
+
+	/**
+	 * Export a persona dossier as Markdown or JSON.
+	 * Enforces `INV-CREW-FUN-01`: omits `socialStats` by default; includes banter/kudos ONLY
+	 * when `includeBanter: true` under a clearly labeled Non-Audited section.
+	 */
+	async exportDossier(req: CrewDossierExportRequest): Promise<CrewDossierExportResult> {
+		this.requireCrew();
+		const format = req.format ?? 'md';
+		const includeBanter = req.includeBanter === true;
+		const sanitized = req.sanitized === true;
+		const dossier = await this.getDossier({
+			personaId: req.personaId,
+			horizon: req.horizon,
+			windowMode: req.windowMode,
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+			sanitized,
+		});
+
+		const generatedAtMs = this.now();
+		if (format === 'json') {
+			const exportObj = includeBanter
+				? {
+						...dossier,
+						...(sanitized ? { redactionStamp: CREW_REDACTION_VERIFIED_STAMP } : {}),
+					}
+				: {
+						...stripSocialStatsForExecutiveExport(dossier),
+						...(sanitized ? { redactionStamp: CREW_REDACTION_VERIFIED_STAMP } : {}),
+					};
+			return {
+				personaId: dossier.profile.id,
+				format: 'json',
+				includeBanter,
+				sanitized,
+				content: redactCrewText(JSON.stringify(exportObj, null, 2), { preserveNewlines: true })
+					.text,
+				generatedAtMs,
+			};
+		}
+
+		// Markdown Executive Dossier Export
+		const m = dossier.auditedMetrics;
+		const lines: string[] = [
+			`# Crew Dossier: ${dossier.profile.displayName} (${dossier.profile.handle})`,
+			...(sanitized ? [`> ${CREW_REDACTION_VERIFIED_STAMP} (Sanitized Share Card)`] : []),
+			'',
+			'## Audited Performance KPIs',
+			`- **Total Audited VV:** ${m.totalAuditedVv.toFixed(2)}`,
+			`- **First-Pass Gate Rate:** ${m.firstPassGateRatePct !== null ? `${m.firstPassGateRatePct.toFixed(1)}% (${m.firstPassGatePassedCount}/${m.firstPassGateEvaluatedCount})` : 'n/a'}`,
+			`- **VV / USD:** ${m.vvPerUsd !== null ? m.vvPerUsd.toFixed(2) : 'n/a'}`,
+			`- **Billable Tokens:** ${m.billableTokens.toLocaleString()} (Gross: ${m.grossTokens.toLocaleString()})`,
+			`- **Total Cost USD:** ${m.totalCostUsd !== null ? `$${m.totalCostUsd.toFixed(2)}` : 'n/a'}`,
+			`- **Sample Tier:** ${m.sampleTier} (n=${m.verifiedRunsCount} verified runs)`,
+			`- **Open Critical Risks:** ${m.openCriticalRisks}`,
+			'',
+			'## 5-Horizon Contribution Spotlights',
+		];
+
+		for (const h of CREW_CONTRIBUTION_HORIZONS) {
+			const hl = dossier.highlights[h];
+			lines.push(
+				`- **${h.toUpperCase()}:** ${hl.title}${hl.cisScore !== null ? ` (CIS ${hl.cisScore})` : ''} - ${hl.summary}`
+			);
+		}
+
+		if (includeBanter) {
+			lines.push('');
+			lines.push('## Team Banter & Commendations (Non-Audited)');
+			lines.push(`- **Kudos Count (Non-VV):** ${dossier.socialStats.kudosCount}`);
+			lines.push(`- **Roasts Survived (Non-VV):** ${dossier.socialStats.roastsSurvivedCount}`);
+			if (dossier.socialStats.managerStamp) {
+				lines.push(
+					`- **Manager Stamp (Non-VV):** ${dossier.socialStats.managerStamp.label} - ${dossier.socialStats.managerStamp.note}`
+				);
+			}
+		}
+
+		return {
+			personaId: dossier.profile.id,
+			format: 'md',
+			includeBanter,
+			sanitized,
+			content: redactCrewText(lines.join('\n'), { preserveNewlines: true }).text,
+			generatedAtMs,
+		};
+	}
+
+	async getHighlights(
+		req: CrewHighlightsRequest
+	): Promise<Record<CrewContributionHorizon, CrewContributionHighlight>> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const personaId = req.personaId.trim().toLowerCase();
+		const unified = this.getUnifiedTelemetry({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+		});
+		const settings = this.readSettingsInternal();
+		const all = await this.spotlightEngine.computeAllHorizons(unified.byPersona[personaId], {
+			personaId,
+			windowMode: req.windowMode ?? settings.defaultWindowMode,
+			workspaceScopeKey: req.workspaceScope === 'all' ? 'all' : (req.workspaceHash ?? 'current'),
+			sanitized: req.sanitized ?? false,
+			allowAiPolish: settings.spotlightAiPolishEnabled,
+			nowMs: this.now(),
+		});
+		return this.scrub(all, req.sanitized ?? false, req.workspaceHash);
+	}
+
+	async refreshHighlight(req: CrewRefreshHighlightRequest): Promise<CrewContributionHighlight> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const personaId = req.personaId.trim().toLowerCase();
+		const unified = this.getUnifiedTelemetry({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+		});
+		const settings = this.readSettingsInternal();
+		const hl = await this.spotlightEngine.computeHighlight(unified.byPersona[personaId], {
+			personaId,
+			horizon: req.horizon,
+			windowMode: req.windowMode ?? settings.defaultWindowMode,
+			workspaceScopeKey: req.workspaceScope === 'all' ? 'all' : (req.workspaceHash ?? 'current'),
+			allowAiPolish: req.ai ?? settings.spotlightAiPolishEnabled,
+			forceRefreshAi: req.ai === true,
+			nowMs: this.now(),
+		});
+		this.scheduleDelta({ kind: 'dossier_invalidated', personaId });
+		return this.scrub(hl, false, req.workspaceHash);
+	}
+
+	pinHighlight(
+		personaId: string,
+		horizon: CrewContributionHorizon,
+		candidateId: string | null,
+		opts: { windowMode?: CrewWindowMode; workspaceScopeKey?: string } = {}
+	): void {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.spotlightEngine.pinHighlight(personaId.trim().toLowerCase(), horizon, candidateId, {
+			...opts,
+			nowMs: this.now(),
+		});
+		this.scheduleDelta({ kind: 'dossier_invalidated', personaId: personaId.trim().toLowerCase() });
+	}
+
+	listTasks(filter: CrewTasksFilter = {}): CrewTaskSession[] {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
+			this.collectWorkspaceRuntimeData();
+		}
+
+		const tasks: CrewTaskSession[] = [];
+		const settings = this.readSettingsInternal();
+		const scope = filter.workspaceScope ?? settings.workspaceScope;
+		const targetHash =
+			scope === 'all'
+				? null
+				: (filter.workspaceHash ?? this.cachedWorkspaces[0]?.workspaceHash ?? null);
+
+		for (const ws of this.cachedWorkspaces) {
+			if (targetHash !== null && ws.workspaceHash !== targetHash) continue;
+			for (const board of ws.boards) {
+				const graph = projectCrewTaskGraph({
+					taskId: `${ws.workspaceHash}:${board.slug}`,
+					workspaceHash: ws.workspaceHash,
+					workspaceLabel: ws.workspaceLabel,
+					board,
+					waveTelemetry: ws.waveTelemetry.filter((e) => e.flashmobSlug === board.slug),
+					sidecars: ws.sidecars,
+				});
+				const status: CrewTaskSession['status'] =
+					graph.overallProgressPct >= 100
+						? 'completed'
+						: graph.activePhaseLabel.includes('Blocked')
+							? 'blocked'
+							: graph.activePhaseLabel.includes('Verifying') ||
+								  graph.activePhaseLabel.includes('Critic')
+								? 'waiting_review'
+								: graph.overallProgressPct > 0
+									? 'running'
+									: 'queued';
+
+				const engagedPersonaIds = Array.from(
+					new Set(
+						graph.nodes
+							.map((n) => n.personaId)
+							.filter((id): id is string => typeof id === 'string' && id.length > 0)
+					)
+				);
+				const hasFault =
+					board.auditGates.disjointOwnership === 'fail' ||
+					board.auditGates.verified1to4 === 'fail' ||
+					board.auditGates.idempotentBoard === 'fail';
+
+				tasks.push({
+					taskId: graph.taskId,
+					workspaceHash: ws.workspaceHash,
+					workspaceLabel: ws.workspaceLabel,
+					maestroSessionId: null,
+					maestroTabId: null,
+					flashmobSlug: board.slug,
+					effortId: null,
+					provenance: 'flashmob_telemetry',
+					title: board.plan?.title ?? board.slug,
+					promptPreview: board.posts[0]?.body.slice(0, 140) ?? '',
+					status,
+					progressPct: graph.overallProgressPct,
+					engagedPersonaIds,
+					hiredPersonaIds: engagedPersonaIds,
+					tokensInput: 0,
+					tokensOutput: 0,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: null,
+					vvProduced: 0,
+					startedAtMs: this.now(),
+					updatedAtMs: this.now(),
+					endedAtMs: status === 'completed' ? this.now() : null,
+					boardAuditGates: board.auditGates,
+					gateLedgerBadge: hasFault
+						? 'FAULT'
+						: status === 'completed'
+							? 'BULLETPROOF'
+							: 'UNVERIFIED',
+				});
+			}
+		}
+
+		const filtered = filter.activeOnly
+			? tasks.filter((t) => t.status !== 'completed' && t.status !== 'failed')
+			: tasks;
+		const limit = Math.max(1, Math.min(filter.limit ?? 50, 200));
+		return this.scrub(filtered.slice(0, limit), false);
+	}
+
+	getTaskGraph(req: CrewTaskGraphRequest): CrewGraphModel | null {
+		this.requireCrew();
+		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
+			this.collectWorkspaceRuntimeData();
+		}
+		for (const ws of this.cachedWorkspaces) {
+			for (const board of ws.boards) {
+				const candidateTaskId = `${ws.workspaceHash}:${board.slug}`;
+				if (candidateTaskId === req.taskId || board.slug === req.taskId) {
+					return projectCrewTaskGraph(
+						{
+							taskId: candidateTaskId,
+							workspaceHash: ws.workspaceHash,
+							workspaceLabel: ws.workspaceLabel,
+							board,
+							waveTelemetry: ws.waveTelemetry.filter((e) => e.flashmobSlug === board.slug),
+							sidecars: ws.sidecars,
+						},
+						{
+							atStep: req.atStep,
+							sanitized: req.sanitized ?? false,
+							revision: this.revision,
+							nowMs: this.now(),
+						}
+					);
+				}
+			}
+		}
+		return null;
+	}
+
+	getDiagram(req: CrewTaskGraphRequest): CrewGraphModel | null {
+		return this.getTaskGraph(req);
+	}
+
+	exportDiagram(req: CrewDiagramExportRequest): CrewDiagramExportResult {
+		this.requireCrew();
+		const view = req.view ?? 'activity';
+		const sanitized = req.sanitized ?? false;
+		const model = this.getTaskGraph({
+			taskId: req.taskId,
+			atStep: req.atStep,
+			sanitized,
+		});
+		if (!model) {
+			throw new Error(`Crew task graph not found for taskId "${req.taskId}"`);
+		}
+
+		let content: string;
+		if (req.format === 'json') {
+			content = redactCrewText(JSON.stringify(model, null, 2), { preserveNewlines: true }).text;
+		} else if (req.format === 'mermaid') {
+			content = exportCrewGraphToMermaid(model, { view, sanitized });
+		} else {
+			content = exportCrewGraphToSvg(model, { view, sanitized });
+		}
+
+		return {
+			taskId: model.taskId,
+			view,
+			format: req.format,
+			sanitized,
+			content,
+			generatedAtMs: this.now(),
+		};
+	}
+
+	// -----------------------------------------------------------------------
+	// Roster Management Verbs
+	// -----------------------------------------------------------------------
+
+	hire(personaId: string, workspaceId?: string): CrewPersonaProfile {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.rosterService.hire(personaId, workspaceId, this.now());
+		this.scheduleDelta({ kind: 'roster_updated', personaId });
+		return this.requirePersonaProfile(personaId, workspaceId);
+	}
+
+	bench(personaId: string, workspaceId?: string): CrewPersonaProfile {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.rosterService.bench(personaId, workspaceId, this.now());
+		this.scheduleDelta({ kind: 'roster_updated', personaId });
+		return this.requirePersonaProfile(personaId, workspaceId);
+	}
+
+	setAlterEgo(personaId: string, variant: string, workspaceId?: string): CrewPersonaProfile {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const profile = this.requirePersonaProfile(personaId, workspaceId);
+		this.rosterService.setAlterEgo(personaId, variant, profile, workspaceId, this.now());
+		this.scheduleDelta({ kind: 'roster_updated', personaId });
+		return this.requirePersonaProfile(personaId, workspaceId);
+	}
+
+	setNickname(
+		personaId: string,
+		nickname: string | null,
+		workspaceId?: string
+	): CrewPersonaProfile {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.rosterService.setNickname(personaId, nickname, workspaceId, this.now());
+		this.scheduleDelta({ kind: 'roster_updated', personaId });
+		return this.requirePersonaProfile(personaId, workspaceId);
+	}
+
+	setBanterLevel(
+		personaId: string,
+		level: CrewBanterLevel,
+		workspaceId?: string
+	): CrewPersonaProfile {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.rosterService.setBanterLevel(personaId, level, workspaceId, this.now());
+		this.scheduleDelta({ kind: 'roster_updated', personaId });
+		return this.requirePersonaProfile(personaId, workspaceId);
+	}
+
+	addKudos(personaId: string, note: string, options: AddKudosOptions = {}): CrewPersonaProfile {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.rosterService.addKudos(personaId, note, { ...options, nowMs: this.now() });
+		this.scheduleDelta({ kind: 'roster_updated', personaId });
+		return this.requirePersonaProfile(personaId, options.workspaceHash ?? undefined);
+	}
+
+	applyRosterAction(action: CrewRosterAction): CrewPersonaProfile {
+		this.requireCrew();
+		switch (action.action) {
+			case 'hire':
+				return this.hire(action.personaId, action.scopeKey);
+			case 'bench':
+				return this.bench(action.personaId, action.scopeKey);
+			case 'setAlterEgo':
+				return this.setAlterEgo(action.personaId, action.alterEgoId, action.scopeKey);
+			case 'setBanterLevel':
+				return this.setBanterLevel(action.personaId, action.banterLevel, action.scopeKey);
+			case 'setNickname':
+				return this.setNickname(action.personaId, action.nickname, action.scopeKey);
+			case 'kudos':
+				return this.addKudos(action.personaId, action.note, {
+					taskId: action.taskId,
+					workspaceHash: action.workspaceHash,
+				});
+			case 'pinHighlight':
+				this.pinHighlight(action.personaId, action.horizon, action.candidateId);
+				return this.requirePersonaProfile(action.personaId);
+		}
+	}
+
+	private requirePersonaProfile(personaId: string, scopeKey?: string): CrewPersonaProfile {
+		const id = personaId.trim().toLowerCase();
+		const match = this.buildMergedRoster({ workspaceHash: scopeKey }).find((p) => p.id === id);
+		if (!match) {
+			throw new Error(`Unknown Crew persona: "${personaId}"`);
+		}
+		return this.scrub(match, false);
+	}
+
+	// -----------------------------------------------------------------------
+	// Playful Banter & Watercooler Verbs (INV-CREW-FUN-01)
+	// -----------------------------------------------------------------------
+
+	async triggerBanter(req: CrewBanterRequest): Promise<CrewBanterEvent> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const roster = this.buildMergedRoster({ workspaceHash: req.workspaceHash });
+		const persona = req.personaId
+			? roster.find((p) => p.id === req.personaId?.trim().toLowerCase())
+			: (roster.find((p) => p.hired) ?? roster[0]);
+		if (!persona) {
+			throw new Error(`Unknown Crew persona for banter: "${req.personaId ?? ''}"`);
+		}
+		const targetPersona = req.targetPersonaId
+			? (roster.find((p) => p.id === req.targetPersonaId?.trim().toLowerCase()) ?? null)
+			: null;
+
+		const settings = this.readSettingsInternal();
+		const unified = this.getUnifiedTelemetry({ workspaceHash: req.workspaceHash });
+		const metrics = unified.byPersona[persona.id]?.auditedMetrics ?? null;
+
+		const result = await this.banterEngine.generate({
+			kind: req.kind,
+			persona,
+			targetPersona,
+			metrics,
+			globalBanterLevel: settings.defaultBanterLevel,
+			allowAiBanter: settings.banterMode === 'ai_spiced',
+			requestAi: req.ai === true,
+			nowMs: this.now(),
+		});
+
+		if (!result.ok) {
+			throw new Error(result.detail);
+		}
+
+		this.scheduleDelta({ kind: 'banter_added', personaId: persona.id });
+		return this.scrub(result.event, false);
+	}
+
+	getBanterHistory(filter: CrewBanterHistoryFilter = {}): CrewBanterEvent[] {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const rows = this.cacheDb.listBanterHistory(filter.personaId, filter.limit ?? 50);
+		const events: CrewBanterEvent[] = rows.map((b) => {
+			let receiptRefs: string[] = [];
+			try {
+				const parsed: unknown = JSON.parse(b.receiptRefsJson);
+				if (Array.isArray(parsed)) {
+					receiptRefs = parsed.filter((x): x is string => typeof x === 'string');
+				}
+			} catch {
+				receiptRefs = [];
+			}
+			return {
+				banterId: b.banterId,
+				personaId: b.personaId,
+				alterEgoId: b.alterEgoId,
+				kind: b.kind,
+				mode: b.mode,
+				promptLabel: b.promptLabel,
+				reply: b.reply,
+				receiptRefs,
+				nonVvBadge: true,
+				createdAtMs: b.createdAtMs,
+			};
+		});
+		return this.scrub(events, false);
+	}
+
+	getWatercooler(filter: CrewBanterHistoryFilter = {}): CrewBanterEvent[] {
+		return this.getBanterHistory(filter);
+	}
+
+	// -----------------------------------------------------------------------
+	// Settings, Chaos Drill & Refresh
+	// -----------------------------------------------------------------------
+
+	getSettings(): CrewSettings {
+		this.requireCrew();
+		const settings = this.readSettingsInternal();
+		const posture = extractReadOnlyPostureBadges(this.cachedWorkspaces[0]?.sidecars ?? null, {
+			autonomyLevel: settings.autonomyLevel,
+		});
+		return this.scrub({ ...settings, autonomyLevel: posture.autonomyLevel }, false);
+	}
+
+	updateSettings(patch: CrewSettingsPatch): CrewSettings {
+		this.requireCrew();
+		const current = this.readSettingsInternal();
+		const next: CrewSettings = {
+			...current,
+			...(patch.configDirOverride !== undefined
+				? { configDirOverride: patch.configDirOverride }
+				: {}),
+			...(patch.reposDirOverride !== undefined ? { reposDirOverride: patch.reposDirOverride } : {}),
+			...(patch.defaultBanterLevel !== undefined
+				? { defaultBanterLevel: patch.defaultBanterLevel }
+				: {}),
+			...(patch.banterMode !== undefined ? { banterMode: patch.banterMode } : {}),
+			...(patch.spotlightAiPolishEnabled !== undefined
+				? { spotlightAiPolishEnabled: patch.spotlightAiPolishEnabled }
+				: {}),
+			...(patch.spotlightProvider !== undefined
+				? { spotlightProvider: patch.spotlightProvider }
+				: {}),
+			...(patch.workspaceScope !== undefined ? { workspaceScope: patch.workspaceScope } : {}),
+			...(patch.defaultWindowMode !== undefined
+				? { defaultWindowMode: patch.defaultWindowMode }
+				: {}),
+			...(patch.showLiveStatusBarChip !== undefined
+				? { showLiveStatusBarChip: patch.showLiveStatusBarChip }
+				: {}),
+			...(patch.notifyOnGateRejection !== undefined
+				? { notifyOnGateRejection: patch.notifyOnGateRejection }
+				: {}),
+			// Autonomy remains strictly read-only in MVP
+			autonomyLevel: current.autonomyLevel,
+		};
+		this.settingsStore.set(CREW_SETTINGS_KEY, next);
+		this.scheduleDelta({ kind: 'snapshot' });
+		return this.scrub(next, false);
+	}
+
+	async runChaosDrill(): Promise<CrewChaosDrillReport> {
+		this.requireCrew();
+		const report = await runCrewChaosDrill({ now: this.now });
+		return this.scrub(report, false);
+	}
+
+	async refresh(): Promise<CrewStatusSummary> {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		this.cachedLedger = this.ledgerReader.readSnapshot();
+		this.collectWorkspaceRuntimeData();
+		const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+		this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
+			explicitAttributions: persistedAttributions,
+		});
+		this.watcher.setWorkspaces(this.getActiveWorkspaces());
+		this.lastReadiness = await this.setupService.checkReadiness();
+		this.scheduleDelta({ kind: 'snapshot' });
+		return this.getStatus();
+	}
+
+	// -----------------------------------------------------------------------
+	// Enablement Readiness & One-Click Setup Verbs (Post #19)
+	// -----------------------------------------------------------------------
+
+	async getSetupStatus(): Promise<CrewSetupReadiness> {
+		this.requireCrew();
+		this.lastReadiness = await this.setupService.checkReadiness();
+		return this.scrub(this.lastReadiness, false);
+	}
+
+	async previewSetupInstall(opts: CrewSetupInstallOptions): Promise<CrewSetupInstallPlan> {
+		this.requireCrew();
+		const plan = await this.setupService.previewInstall(opts);
+		return this.scrub(plan, false);
+	}
+
+	async installCrew(opts: CrewSetupInstallOptions): Promise<CrewSetupValidationReceipt> {
+		this.requireCrew();
+		const receipt = await this.setupService.install(opts, (ev) => this.emitSetupProgress(ev));
+		this.lastReadiness = receipt.readiness;
+		this.scheduleDelta({ kind: 'setup_updated' });
+		return this.scrub(receipt, false);
+	}
+
+	async updateCrew(opts?: CrewSetupUpdateOptions): Promise<CrewSetupValidationReceipt> {
+		this.requireCrew();
+		const receipt = await this.setupService.update(opts, (ev) => this.emitSetupProgress(ev));
+		this.lastReadiness = receipt.readiness;
+		this.scheduleDelta({ kind: 'setup_updated' });
+		return this.scrub(receipt, false);
+	}
+
+	async validateCrewSetup(): Promise<CrewSetupValidationReceipt> {
+		this.requireCrew();
+		const receipt = await this.setupService.validate();
+		this.lastReadiness = receipt.readiness;
+		this.scheduleDelta({ kind: 'setup_updated' });
+		return this.scrub(receipt, false);
+	}
+
+	cancelSetupInstall(): CrewSetupCancelResult {
+		this.requireCrew();
+		return this.setupService.cancelInstall();
+	}
+}
+
+/**
+ * Convenience helper to compute the canonical workspace hash for a local path without Electron.
+ */
+export function resolveCrewWorkspaceHash(workspaceRoot: string): string {
+	return hashWorkspacePath(path.resolve(workspaceRoot));
+}
