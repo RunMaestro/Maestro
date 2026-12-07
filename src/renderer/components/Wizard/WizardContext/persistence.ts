@@ -13,6 +13,7 @@ export function buildSerializableWizardState(state: WizardState): SerializableWi
 		peerAgents: state.peerAgents,
 		groupPeerAccess: state.groupPeerAccess,
 		worktreePeerAccess: state.worktreePeerAccess,
+		allPeerAccess: state.allPeerAccess,
 		isGitRepo: state.isGitRepo,
 		conversationHistory: state.conversationHistory,
 		confidenceLevel: state.confidenceLevel,

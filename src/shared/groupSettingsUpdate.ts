@@ -56,6 +56,7 @@ export const GROUP_SETTINGS_PATCH_KEYS = [
 	'peerAgentEdits',
 	'groupPeerAccess',
 	'worktreePeerAccess',
+	'allPeerAccess',
 ] as const;
 
 export type GroupSettingsPatchKey = (typeof GROUP_SETTINGS_PATCH_KEYS)[number];

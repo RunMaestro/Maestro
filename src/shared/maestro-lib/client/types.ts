@@ -355,6 +355,8 @@ export interface AgentPatch {
 	groupPeerAccess?: PeerAccess | null;
 	/** The worktree grant: the worktree family on the host. `null` is off. */
 	worktreePeerAccess?: PeerAccess | null;
+	/** The all-agents grant: every other agent on the host. `null` is off. */
+	allPeerAccess?: PeerAccess | null;
 	/** How peers see this agent: its advertised specialty. */
 	peerDescription?: string | null;
 }

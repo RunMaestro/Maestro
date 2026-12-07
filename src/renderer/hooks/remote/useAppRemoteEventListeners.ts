@@ -26,6 +26,7 @@ import {
 	parsePeerAgentEdits,
 	parsePeerAgentRows,
 	parsePeerGrantValue,
+	PEER_GRANT_FIELDS,
 	peerAgentEditsProblem,
 } from '../../../shared/peerAgents';
 import { applyAgentConfigExtras } from '../../../shared/agentConfigExtras';
@@ -2397,11 +2398,10 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			'tokenProxyRetrieval',
 			// System One opt-out (`update-agent --system-one`). Validated below.
 			'systemOneOptOut',
-			// The two derived peer grants (`update-agent --group-peers` and
-			// `--worktree-peers`). Validated below. The explicit rows are not a key
-			// here: `peerAgentEdits` is a patch, applied below.
-			'groupPeerAccess',
-			'worktreePeerAccess',
+			// The derived peer grants (`update-agent --group-peers`,
+			// `--worktree-peers` and `--all-peers`). Validated below. The explicit
+			// rows are not a key here: `peerAgentEdits` is a patch, applied below.
+			...PEER_GRANT_FIELDS,
 			// A Federation host taking a hosted agent's Peers tab: the rows replaced whole
 			// (validated below) and the advertised specialty. `peerAgentEdits` stays the
 			// CLI's row-by-row patch.
@@ -2670,9 +2670,9 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			updated.systemOneOptOut = edit.optOut;
 		}
 
-		// Peer grants (`update-agent --group-peers`, `--worktree-peers`) are `null`
-		// (off) or a pair with a bit set, never an arbitrary object.
-		for (const key of ['groupPeerAccess', 'worktreePeerAccess'] as const) {
+		// Peer grants (`update-agent --group-peers`, `--worktree-peers`, `--all-peers`)
+		// are `null` (off) or a pair with a bit set, never an arbitrary object.
+		for (const key of PEER_GRANT_FIELDS) {
 			if (!(key in patch)) continue;
 			const grant = parsePeerGrantValue(patch[key]);
 			if (!grant.ok) {

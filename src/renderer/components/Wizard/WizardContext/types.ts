@@ -78,6 +78,7 @@ export interface WizardState {
 	peerAgents: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	detectedAgentPath: string | null;
 	directoryError: string | null;
@@ -128,6 +129,7 @@ export type WizardAction =
 	| { type: 'SET_PEER_AGENTS'; peers: PeerAgent[] }
 	| { type: 'SET_GROUP_PEER_ACCESS'; access: PeerAccess | undefined }
 	| { type: 'SET_WORKTREE_PEER_ACCESS'; access: PeerAccess | undefined }
+	| { type: 'SET_ALL_PEER_ACCESS'; access: PeerAccess | undefined }
 	| { type: 'SET_IS_GIT_REPO'; isGitRepo: boolean }
 	| { type: 'SET_DETECTED_AGENT_PATH'; path: string | null }
 	| { type: 'SET_DIRECTORY_ERROR'; error: string | null }
@@ -158,6 +160,7 @@ export interface SerializableWizardState {
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	conversationHistory: WizardMessage[];
 	confidenceLevel: number;
@@ -203,6 +206,7 @@ export interface WizardContextAPI {
 	setPeerAgents: (peers: PeerAgent[]) => void;
 	setGroupPeerAccess: (access: PeerAccess | undefined) => void;
 	setWorktreePeerAccess: (access: PeerAccess | undefined) => void;
+	setAllPeerAccess: (access: PeerAccess | undefined) => void;
 	setIsGitRepo: (isGitRepo: boolean) => void;
 	setDetectedAgentPath: (path: string | null) => void;
 	setDirectoryError: (error: string | null) => void;

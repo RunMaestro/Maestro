@@ -126,6 +126,7 @@ const EVERY_DEFAULT: Required<GroupAgentDefaults> = {
 	peerAgents: [{ sessionId: 'agent-docs', read: true, write: false, description: 'Docs owner' }],
 	groupPeerAccess: { read: true, write: false },
 	worktreePeerAccess: { read: false, write: false },
+	allPeerAccess: { read: true, write: true },
 	// SSH
 	sessionSshRemoteConfig: {
 		enabled: true,

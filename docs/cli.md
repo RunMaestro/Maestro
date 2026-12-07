@@ -766,6 +766,7 @@ maestro-cli update-agent <agent-id> --peer-note "docs-agent:Ask about public API
 maestro-cli update-agent <agent-id> --peer legacy-agent:none     # exclude it from a group grant
 maestro-cli update-agent <agent-id> --remove-peer docs-agent     # delete the row
 maestro-cli update-agent <agent-id> --group-peers rw --worktree-peers r
+maestro-cli update-agent <agent-id> --all-peers r
 maestro-cli update-agent <agent-id> --group-peers off
 
 # This agent's own specialty, shown to every agent that can reach it ("" clears)
@@ -866,6 +867,7 @@ Read a tab's provider back with `maestro-cli tab show <tab-id>`. The **Provider*
 | `--remove-peer <agent>`                 | Delete a peer row (repeatable). Not the same as `none`: a deleted row lets the group and worktree grants apply again                                                                            | -       |
 | `--group-peers <r\|w\|rw\|off>`         | Grant access to every other agent in the same group, resolved live. `off` clears                                                                                                                | -       |
 | `--worktree-peers <r\|w\|rw\|off>`      | Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live. `off` clears                                                                                   | -       |
+| `--all-peers <r\|w\|rw\|off>`           | Grant access to every other agent, including agents created later, resolved live. `off` clears                                                                                                  |
 | `--peer-description <text>`             | This agent's own specialty, the **How peers see this agent** field of the Peers tab. Every agent that can reach it reads it. Empty text clears                                                  | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (`true` or `false`)                                                                                                                                          | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded. `default` drops the choice, which is on                                                                                     | -       |
@@ -913,6 +915,7 @@ The flag table below covers `create-agent`:
 | `--peer-note <agent:text>`         | Set the note on a peer row (repeatable)                                                                                                                                                                                          | -                          |
 | `--group-peers <r\|w\|rw\|off>`    | Grant access to every other agent in the same group, resolved live                                                                                                                                                               | -                          |
 | `--worktree-peers <r\|w\|rw\|off>` | Grant access to the agent's worktree family, resolved live                                                                                                                                                                       | -                          |
+| `--all-peers <r\|w\|rw\|off>`      | Grant access to every other agent, including agents created later, resolved live                                                                                                                                                 |
 | `--background`                     | Create the agent without selecting it in the Left Bar                                                                                                                                                                            | -                          |
 | `--focus`                          | Select the new agent after creating it (default)                                                                                                                                                                                 | -                          |
 | `--json`                           | Machine-readable JSON output                                                                                                                                                                                                     | -                          |

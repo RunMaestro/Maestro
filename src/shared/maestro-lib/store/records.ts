@@ -119,6 +119,7 @@ export interface AgentRecord extends UnknownFields {
 	peerAgents?: import('../../types').PeerAgent[];
 	groupPeerAccess?: import('../../types').PeerAccess;
 	worktreePeerAccess?: import('../../types').PeerAccess;
+	allPeerAccess?: import('../../types').PeerAccess;
 	id: string;
 	name: string;
 	/** Provider id (`claude-code`, `codex`, ...). Kept as a string on purpose. */

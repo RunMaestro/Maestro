@@ -215,9 +215,10 @@ describe('hasPeerGrant', () => {
 		expect(hasPeerGrant({ id: 'me', peerAgents: [{ sessionId: 'a', ...W }] })).toBe(true);
 	});
 
-	it('is true for a group grant or a worktree grant that grants access', () => {
+	it('is true for a group, worktree or all-agents grant that grants access', () => {
 		expect(hasPeerGrant({ id: 'me', groupPeerAccess: R })).toBe(true);
 		expect(hasPeerGrant({ id: 'me', worktreePeerAccess: W })).toBe(true);
+		expect(hasPeerGrant({ id: 'me', allPeerAccess: RW })).toBe(true);
 	});
 
 	it('is false when every source grants nothing', () => {
@@ -227,6 +228,7 @@ describe('hasPeerGrant', () => {
 				peerAgents: [{ sessionId: 'a', ...NONE }],
 				groupPeerAccess: NONE,
 				worktreePeerAccess: NONE,
+				allPeerAccess: NONE,
 			})
 		).toBe(false);
 	});
@@ -361,6 +363,66 @@ describe('resolvePeerRoster', () => {
 			const me = agent('me', 'Me', { worktreePeerAccess: RW });
 			const all = [me, agent('a', 'Alpha'), agent('b', 'Bravo')];
 			expect(resolvePeerRoster(me, all)).toEqual([]);
+		});
+	});
+
+	describe('all-agents grant', () => {
+		it('picks up every other agent, in any group or none, and excludes the agent itself', () => {
+			const me = agent('me', 'Me', { groupId: 'g1', allPeerAccess: R });
+			const all = [
+				me,
+				agent('a', 'Alpha', { groupId: 'g1' }),
+				agent('b', 'Bravo', { groupId: 'g2' }),
+				agent('c', 'Charlie'),
+				agent('kid', 'Kid', { parentSessionId: 'someone' }),
+			];
+			expect(resolvePeerRoster(me, all)).toEqual([
+				{ sessionId: 'a', name: 'Alpha', read: true, write: false, source: 'all' },
+				{ sessionId: 'b', name: 'Bravo', read: true, write: false, source: 'all' },
+				{ sessionId: 'c', name: 'Charlie', read: true, write: false, source: 'all' },
+				{ sessionId: 'kid', name: 'Kid', read: true, write: false, source: 'all' },
+			]);
+		});
+
+		it('adds no peer when the grant is present with neither bit set', () => {
+			const me = agent('me', 'Me', { allPeerAccess: NONE });
+			expect(resolvePeerRoster(me, [me, agent('a', 'Alpha')])).toEqual([]);
+		});
+
+		it('unions with a narrower grant and keeps the narrower source', () => {
+			const me = agent('me', 'Me', {
+				groupId: 'g1',
+				parentSessionId: 'parent',
+				groupPeerAccess: R,
+				worktreePeerAccess: R,
+				allPeerAccess: W,
+			});
+			const all = [
+				me,
+				agent('parent', 'Parent'),
+				agent('mate', 'Mate', { groupId: 'g1' }),
+				agent('far', 'Far', { groupId: 'g9' }),
+			];
+			expect(resolvePeerRoster(me, all)).toEqual([
+				{ sessionId: 'far', name: 'Far', read: false, write: true, source: 'all' },
+				{ sessionId: 'mate', name: 'Mate', read: true, write: true, source: 'group' },
+				{ sessionId: 'parent', name: 'Parent', read: true, write: true, source: 'worktree' },
+			]);
+		});
+
+		it('lets an explicit row lower or exclude a peer it covers', () => {
+			const me = agent('me', 'Me', {
+				allPeerAccess: RW,
+				peerAgents: [
+					{ sessionId: 'a', ...R },
+					{ sessionId: 'b', ...NONE },
+				],
+			});
+			const all = [me, agent('a', 'Alpha'), agent('b', 'Bravo'), agent('c', 'Charlie')];
+			expect(resolvePeerRoster(me, all)).toEqual([
+				{ sessionId: 'a', name: 'Alpha', read: true, write: false, source: 'explicit' },
+				{ sessionId: 'c', name: 'Charlie', read: true, write: true, source: 'all' },
+			]);
 		});
 	});
 
@@ -604,6 +666,17 @@ describe('resolveGrantedPeer', () => {
 		expect(resolveGrantedPeer(me, all, 'a')).toMatchObject({ ...RW, source: 'group' });
 	});
 
+	it('names the all-agents grant under an exclusion row for a peer only it reaches', () => {
+		const me = agent('me', 'Me', { allPeerAccess: R, peerAgents: [{ sessionId: 'a', ...NONE }] });
+		expect(resolveGrantedPeer(me, [me, agent('a', 'Alpha')], 'a')).toEqual({
+			sessionId: 'a',
+			name: 'Alpha',
+			read: true,
+			write: false,
+			source: 'all',
+		});
+	});
+
 	it('names the worktree grant for a peer only that grant reaches', () => {
 		const me = agent('me', 'Me', { parentSessionId: 'parent', worktreePeerAccess: W });
 		const all = [me, agent('parent', 'Parent')];
@@ -642,6 +715,7 @@ describe('describePeerConfiguration', () => {
 			rows: [],
 			groupGrant: { on: false, read: false, write: false, access: 'Off' },
 			worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+			allGrant: { on: false, read: false, write: false, access: 'Off' },
 			roster: [],
 		});
 	});

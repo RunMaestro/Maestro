@@ -65,9 +65,10 @@ The agent resolves names to agent IDs, checks existing grants, applies the autho
 
 ## Where Peers Come From
 
-Open **Edit Agent** (right-click an agent in the Left Bar, or `Cmd+K` then "Edit Agent") and go to the **Peers** tab. The same tab is in the New Agent dialog. Three sources feed a roster, and the tab has one control for each:
+Open **Edit Agent** (right-click an agent in the Left Bar, or `Cmd+K` then "Edit Agent") and go to the **Peers** tab. The same tab is in the New Agent dialog. Four sources feed a roster, and the tab has one control for each:
 
 - **Add Peer** adds an **explicit row**. Pick the agent, light R and/or W, and optionally write a note.
+- **All agents** is the **all-agents grant**: it covers every other agent, in any group or none, including agents you create later. Use it for an agent that coordinates the whole fleet.
 - **Peers in my group** is one checkbox with its own R and W squares. It is the **group grant**: it covers every other agent in the same group.
 - **Worktree family** is the **worktree grant**, the same idea for worktrees: the worktree parent, the sibling worktrees, and this agent's own worktree children.
 
@@ -76,7 +77,7 @@ The **note** on an explicit row is the hint the agent reads for when to reach th
 A row picks one agent from a filterable list, and each agent can have only one row. **Add Peer** is disabled when there is nobody left to add: its tooltip reads "There are no other agents yet" or "Every other agent already has a row". The trash button on a row is **Remove peer**. Two row states carry a warning under the row:
 
 - A row for an agent that was deleted shows "Agent no longer exists" in the picker, and the warning "This agent no longer exists - the row grants nothing. Remove it or pick another agent."
-- A row with neither square lit shows "No access selected - this row excludes the agent, even when a group or worktree grant covers it." See [Precedence and Exclusions](#precedence-and-exclusions).
+- A row with neither square lit shows "No access selected - this row excludes the agent, even when a grant above covers it." See [Precedence and Exclusions](#precedence-and-exclusions).
 
 ### How peers see this agent
 
@@ -95,15 +96,16 @@ The group and worktree checkboxes do not copy a list of agents. They store a gra
 - A group grant covers the agent's own group only. A group nested inside another is a separate team, and neither the parent group nor a child group is reached.
 - An agent that is in no group has nobody for the group grant to cover. The checkbox says so.
 
-When the group grant and the worktree grant both cover one peer, the peer gets the union of the two, so either one granting a square grants it.
+When more than one grant covers one peer, the peer gets the union of them, so any one granting a square grants it.
 
 ## Precedence and Exclusions
 
-The three sources are applied in this order:
+The four sources are applied in this order:
 
 1. The **group grant** adds every other agent in the agent's group.
 2. The **worktree grant** adds the worktree family, merged with the group grant by union.
-3. An **explicit row** then **replaces** whatever the grants gave that peer. It does not add to them.
+3. The **all-agents grant** adds every other agent, merged with the two grants above by union.
+4. An **explicit row** then **replaces** whatever the grants gave that peer. It does not add to them.
 
 Because a row replaces rather than adds, one row can both raise and lower access:
 
@@ -336,22 +338,26 @@ maestro-cli update-agent Backend --peer-note "Frontend:owns the checkout flow"
 # Delete a row. This is not the same as :none
 maestro-cli update-agent Backend --remove-peer Docs
 
-# The two derived grants: r, w, rw, or off
+# The derived grants: r, w, rw, or off
 maestro-cli update-agent Backend --group-peers r --worktree-peers rw
+
+# Every other agent, now and later
+maestro-cli update-agent Coordinator --all-peers r
 ```
 
 | Flag                               | Does                                                                                     |
 | ---------------------------------- | ---------------------------------------------------------------------------------------- |
 | `--peer <agent>:<r\|w\|rw\|none>`  | Sets one explicit row. Repeatable.                                                       |
 | `--peer-note <agent>:<text>`       | Sets the note on a row. Repeatable. Needs a row, and empty text clears it.               |
-| `--remove-peer <agent>`            | Deletes a row, so the group and worktree grants apply to that agent again. Repeatable.   |
+| `--remove-peer <agent>`            | Deletes a row, so the grants apply to that agent again. Repeatable.                      |
 | `--group-peers <r\|w\|rw\|off>`    | Sets the group grant. `off` clears it.                                                   |
 | `--worktree-peers <r\|w\|rw\|off>` | Sets the worktree grant. `off` clears it.                                                |
+| `--all-peers <r\|w\|rw\|off>`      | Sets the all-agents grant. `off` clears it.                                              |
 | `--peer-description <text>`        | Sets this agent's own [specialty](#how-peers-see-this-agent). An empty string clears it. |
 
 These flags are a **patch**: naming one peer leaves the other rows alone. The roster flags (all but `--peer-description`) work on `update-group-settings` too, so a [group's defaults](#a-roster-for-new-agents) can be set the same way.
 
-`create-agent` takes `--peer`, `--peer-note`, `--group-peers`, and `--worktree-peers` for the roster a new agent starts with. With `--group <group-id>`, the new agent starts from that group's defaults, its peers included, and the flags you pass override them. Add `--no-group-defaults` to create a bare agent in the group instead. `create-agent` has no `--peer-description`; set the specialty with `update-agent` after the agent exists.
+`create-agent` takes `--peer`, `--peer-note`, `--group-peers`, `--worktree-peers`, and `--all-peers` for the roster a new agent starts with. With `--group <group-id>`, the new agent starts from that group's defaults, its peers included, and the flags you pass override them. Add `--no-group-defaults` to create a bare agent in the group instead. `create-agent` has no `--peer-description`; set the specialty with `update-agent` after the agent exists.
 
 An edit that cannot be applied is refused, and nothing is written. The refusal is one of these:
 

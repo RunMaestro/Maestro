@@ -301,7 +301,7 @@ export function DelegationEdgeEditor({
 						}
 						title={
 							existing.source === 'explicit'
-								? `Removes the row for ${targetName} from the Peers of ${sourceName}. A group or worktree grant that covers ${targetName} then applies again`
+								? `Removes the row for ${targetName} from the Peers of ${sourceName}. A group, worktree or all-agents grant that covers ${targetName} then applies again`
 								: `The "${PEER_GRANT_LABELS[existing.source]}" grant of ${sourceName} made this edge, so there is no row to delete. This writes a row with no access for ${targetName}, which excludes it from the grant`
 						}
 						className="mr-auto"

@@ -306,6 +306,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					peerDescription: peerGrants ? peerGrants.peerDescription : s.peerDescription,
 					groupPeerAccess: peerGrants?.groupPeerAccess,
 					worktreePeerAccess: peerGrants?.worktreePeerAccess,
+					allPeerAccess: peerGrants?.allPeerAccess,
 					customPath,
 					customArgs,
 					// A conversion leaves the host-resolved account variables on the

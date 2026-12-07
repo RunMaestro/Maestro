@@ -1723,6 +1723,9 @@ export interface Session {
 	// "Worktree family": the agent's worktree parent and sibling worktree children
 	// are peers at this access. Absent means the checkbox is off.
 	worktreePeerAccess?: PeerAccess;
+	// "All agents": every other agent in the fleet is a peer at this access,
+	// including agents created later. Absent means the checkbox is off.
+	allPeerAccess?: PeerAccess;
 	/**
 	 * The Additional Directory the Files panel is browsing, or undefined for the
 	 * working directory. View state only: the agent still runs in `cwd`. Honored

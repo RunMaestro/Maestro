@@ -6,10 +6,10 @@ import type { TranslationReport } from '../../shared/maestro-lib/translation/typ
 // `--group none` (or `--group ""`) to ungroup. `--cwd <path>` resolves to an
 // absolute path and routes through the `update_session_cwd` WS message.
 //
-// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers` and `--worktree-peers`
-// are the Peers tab: they ride in the `update_session_config` patch as
+// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`
+// and `--all-peers` are the Peers tab: they ride in the `update_session_config` patch as
 // `peerAgentEdits` (a patch on the explicit rows, merged by the app onto the
-// rows it holds) and the two derived grants. See `services/peer-flags.ts`.
+// rows it holds) and the derived grants. See `services/peer-flags.ts`.
 //
 // The editable setting flags and the SSH flags are read by
 // `services/agent-setting-flags.ts`, which `update-group-settings` shares.
@@ -59,7 +59,12 @@ import {
 	TOKEN_PROXY_RETRIEVAL_DESCRIPTIONS,
 	TOKEN_PROXY_RETRIEVAL_NEEDS_COMPRESSION,
 } from '../../shared/local-models/token-proxy';
-import { applyPeerAgentEdits, peerAccessLabel, type PeerAgentEdits } from '../../shared/peerAgents';
+import {
+	applyPeerAgentEdits,
+	PEER_GRANT_FIELDS,
+	peerAccessLabel,
+	type PeerAgentEdits,
+} from '../../shared/peerAgents';
 import type { AdditionalDirectory, PeerAccess } from '../../shared/types';
 import type { EnvParkEdits } from '../../shared/agentConfigExtras';
 import { hasPeerFlags, readPeerFlags, type PeerFlagOptions } from '../services/peer-flags';
@@ -338,6 +343,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		systemOneOptOut: 'System One',
 		groupPeerAccess: 'Peers in my group',
 		worktreePeerAccess: 'Worktree family peers',
+		allPeerAccess: 'All agents as peers',
 		customModel: 'Model',
 		customEffort: 'Effort',
 		customContextWindow: 'Context window',
@@ -391,7 +397,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 			for (const line of describePeerAgentEdits(value as PeerAgentEdits)) {
 				console.log(`  ${line}`);
 			}
-		} else if (key === 'groupPeerAccess' || key === 'worktreePeerAccess') {
+		} else if ((PEER_GRANT_FIELDS as readonly string[]).includes(key)) {
 			// Off is not "unset" for a grant, it is the checkbox switched off.
 			console.log(`  ${label}: ${value ? peerAccessLabel(value as PeerAccess) : 'off'}`);
 		} else if (key === 'envParkEdits') {
@@ -464,7 +470,7 @@ export async function updateAgent(agentId: string, options: UpdateAgentOptions):
 	const session = getSessionById(sessionId);
 	const currentToolType = session?.toolType;
 
-	// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`:
+	// `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`, `--all-peers`:
 	// the Peers tab. Agents are resolved here, so a name works where an id does,
 	// and the edit is applied to the rows this record holds, so a note on a peer
 	// with no row is refused before it reaches the app. The patch is sent as

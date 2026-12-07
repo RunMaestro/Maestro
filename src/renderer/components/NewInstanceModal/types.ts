@@ -73,6 +73,7 @@ export type AgentSeed = Partial<
 		| 'peerDescription'
 		| 'groupPeerAccess'
 		| 'worktreePeerAccess'
+		| 'allPeerAccess'
 		| 'nudgeMessage'
 		| 'newSessionMessage'
 		| 'customPath'

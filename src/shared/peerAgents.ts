@@ -17,10 +17,10 @@
  *      de-duped by session id).
  *   2. `peerAccessLabel` / `hasAnyPeerAccess` / `mergePeerAccess` - the words
  *      and the bit arithmetic for one access pair, shared by explicit rows and
- *      by the group and worktree grants.
+ *      by the group, worktree and all-agents grants.
  *   3. `resolvePeerRoster` - who an agent's peers are right now. The one place
- *      the precedence between explicit rows, the group grant, and the worktree
- *      grant lives. `hasPeerGrant` is its cheap pre-check, and
+ *      the precedence between explicit rows and the three grants (group,
+ *      worktree, all agents) lives. `hasPeerGrant` is its cheap pre-check, and
  *      `resolvePeerRosterForPrompt` is the one call every system prompt
  *      builder makes, so the builders cannot disagree either.
  *   4. `formatPeerAgentsForPrompt` - the markdown block substituted into
@@ -30,8 +30,8 @@
  *      (`./consultBudget`) when the builder knows it.
  *
  * Unlike an Additional Directory, an explicit row with NEITHER bit set is not
- * inert. It is an exclusion: it overrides a group or worktree grant that would
- * otherwise cover that peer. Nothing here may drop such a row.
+ * inert. It is an exclusion: it overrides a group, worktree or all-agents grant
+ * that would otherwise cover that peer. Nothing here may drop such a row.
  *
  * This module is bundled into the renderer, so it imports nothing that reaches
  * `fs`, `os`, or Electron.
@@ -47,8 +47,8 @@ import type { PeerAccess, PeerAgent } from './types';
  * row's squares survive).
  *
  * Rows with neither `read` nor `write` are KEPT. Here they are meaningful: an
- * explicit row with no access excludes that peer from a group or worktree
- * grant, so dropping it would silently hand the access back.
+ * explicit row with no access excludes that peer from a group, worktree or
+ * all-agents grant, so dropping it would silently hand the access back.
  *
  * Returns undefined when nothing survives, so the session field stays absent
  * rather than persisting an empty array on every agent.
@@ -89,8 +89,8 @@ export function hasAnyPeerAccess(access: PeerAccess): boolean {
 }
 
 /**
- * Union two access pairs. Used where the group grant and the worktree grant
- * both cover one peer: each is an additive statement by the same user about
+ * Union two access pairs. Used where more than one grant (group, worktree, all
+ * agents) covers one peer: each is an additive statement by the same user about
  * the same peer, so either one granting a bit grants it.
  */
 export function mergePeerAccess(a: PeerAccess, b: PeerAccess): PeerAccess {
@@ -152,7 +152,7 @@ export function parsePeerAccessWord(word: string): PeerAccess | undefined {
 }
 
 /**
- * Read the word a derived grant (the group or the worktree checkbox) takes:
+ * Read the word a derived grant (the group, worktree or all-agents checkbox) takes:
  * `r`, `w`, `rw`, or `off`. `off` is `null`, which clears the field. A grant
  * with neither bit set would grant nothing, so `none` is not a grant word.
  * Returns undefined for anything else.
@@ -176,7 +176,7 @@ export interface PeerAgentEdits {
 	notes?: Array<{ sessionId: string; description: string }>;
 	/**
 	 * Rows to delete outright. Unlike a row with no access, which excludes the
-	 * peer, deleting restores whatever a group or worktree grant says.
+	 * peer, deleting restores whatever a group, worktree or all-agents grant says.
 	 */
 	remove?: string[];
 }
@@ -418,7 +418,7 @@ export interface ResolvedPeer extends PeerAccess {
 	/** The peer's own advertised specialty, separate from the caller's note. */
 	peerDescription?: string;
 	/** Which grant produced this peer, for UI provenance and logging. */
-	source: 'explicit' | 'group' | 'worktree';
+	source: 'explicit' | 'group' | 'worktree' | 'all';
 }
 
 /**
@@ -429,6 +429,7 @@ export interface ResolvedPeer extends PeerAccess {
 export const PEER_GRANT_LABELS: Record<PeerGrantSource, string> = {
 	group: 'Peers in my group',
 	worktree: 'Worktree family',
+	all: 'All agents',
 };
 
 /** A derived grant: a source of peers that has no row behind it. */
@@ -450,19 +451,34 @@ export interface PeerRosterInput {
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 }
 
 /**
- * The three stored sources of an agent's peer roster, as a settings form hands
- * them to a save: the explicit rows (already through `normalizePeerAgents`),
- * the group grant and the worktree grant. An absent field means that source
- * is off, so a save writes all three and a cleared one is removed. The agent's
+ * The stored sources of an agent's peer roster, as a settings form hands them
+ * to a save: the explicit rows (already through `normalizePeerAgents`), the
+ * group grant, the worktree grant and the all-agents grant. An absent field
+ * means that source is off, so a save writes every one and a cleared one is
+ * removed. The agent's
  * own advertised specialty travels with these fields from the Peers tab.
  */
 export type PeerGrants = Pick<
 	PeerRosterInput,
-	'peerAgents' | 'groupPeerAccess' | 'worktreePeerAccess' | 'peerDescription'
+	'peerAgents' | 'groupPeerAccess' | 'worktreePeerAccess' | 'allPeerAccess' | 'peerDescription'
 >;
+
+/**
+ * The stored grant fields, one per derived source. Code that walks the grants
+ * (validation, sync, equality) reads this list, so a new grant is one entry.
+ */
+export const PEER_GRANT_FIELDS = [
+	'groupPeerAccess',
+	'worktreePeerAccess',
+	'allPeerAccess',
+] as const;
+
+/** One stored grant field of an agent. */
+export type PeerGrantField = (typeof PEER_GRANT_FIELDS)[number];
 
 /**
  * The agent a roster is resolved FOR. Its own name is never read (a roster
@@ -472,8 +488,8 @@ export type PeerGrants = Pick<
 export type PeerRosterSubject = Omit<PeerRosterInput, 'name'>;
 
 /**
- * Whether any of an agent's three sources could put a peer in its roster: an
- * explicit row with access, or a group or worktree grant with access. A row
+ * Whether any of an agent's sources could put a peer in its roster: an
+ * explicit row with access, or a group, worktree or all-agents grant with access. A row
  * with neither bit set does not count by itself, because an exclusion with no
  * grant to exclude from yields nobody.
  *
@@ -484,14 +500,15 @@ export type PeerRosterSubject = Omit<PeerRosterInput, 'name'>;
 export function hasPeerGrant(session: PeerRosterSubject): boolean {
 	return (
 		!!session.peerAgents?.some(hasAnyPeerAccess) ||
-		(!!session.groupPeerAccess && hasAnyPeerAccess(session.groupPeerAccess)) ||
-		(!!session.worktreePeerAccess && hasAnyPeerAccess(session.worktreePeerAccess))
+		PEER_GRANT_FIELDS.some((field) => {
+			const grant = session[field];
+			return !!grant && hasAnyPeerAccess(grant);
+		})
 	);
 }
 
 /**
- * Resolve the peers an agent may reach right now, from its three stored
- * sources and the live agent list. Nothing here is persisted: the roster is
+ * Resolve the peers an agent may reach right now, from its stored sources and the live agent list. Nothing here is persisted: the roster is
  * rebuilt each time, so moving an agent into a group, renaming it, or deleting
  * it reshapes the roster with no further configuration.
  *
@@ -502,10 +519,13 @@ export function hasPeerGrant(session: PeerRosterSubject): boolean {
  *      parent, its sibling worktree children, and its own worktree children.
  *      A peer both grants cover gets the UNION of the two access pairs and
  *      keeps `source: 'group'`.
- *   3. An explicit row REPLACES whatever the grants gave that peer. It does
+ *   3. The all-agents grant adds every other agent, including agents created
+ *      after it was set. A peer a narrower grant already covers gets the UNION
+ *      and keeps the narrower source, so provenance names the specific grant.
+ *   4. An explicit row REPLACES whatever the grants gave that peer. It does
  *      not union with them. That is what lets a row lower a peer's access, and
  *      what makes a row with neither bit set an exclusion.
- *   4. A peer left with no access is dropped, and so is the agent itself.
+ *   5. A peer left with no access is dropped, and so is the agent itself.
  *
  * A row whose session id matches no live agent is dropped instead of rendered
  * as a dead name. The result is sorted by name so the prompt table is stable.
@@ -524,7 +544,7 @@ export function resolvePeerRoster(
 	const roster = new Map<string, ResolvedPeer>();
 	const others = allSessions.filter((other) => other.id !== session.id);
 
-	const { groupId, groupPeerAccess, worktreePeerAccess, parentSessionId } = session;
+	const { groupId, groupPeerAccess, worktreePeerAccess, allPeerAccess, parentSessionId } = session;
 
 	if (groupPeerAccess && groupId) {
 		for (const other of others) {
@@ -564,6 +584,24 @@ export function resolvePeerRoster(
 		}
 	}
 
+	if (allPeerAccess) {
+		for (const other of others) {
+			const narrower = roster.get(other.id);
+			roster.set(
+				other.id,
+				narrower
+					? { ...narrower, ...mergePeerAccess(narrower, allPeerAccess) }
+					: {
+							sessionId: other.id,
+							name: other.name,
+							read: allPeerAccess.read,
+							write: allPeerAccess.write,
+							source: 'all',
+						}
+			);
+		}
+	}
+
 	// Explicit rows go last and replace the whole entry. Normalized first, so a
 	// list that was never cleaned resolves the way its persisted form would.
 	const liveById = new Map(others.map((other) => [other.id, other]));
@@ -590,7 +628,7 @@ export function resolvePeerRoster(
 }
 
 /**
- * What the group and worktree grants ALONE give an agent for one peer: its
+ * What the derived grants (group, worktree, all agents) ALONE give an agent for one peer: its
  * roster with the explicit rows set aside. Undefined when no grant reaches
  * that peer.
  *
@@ -643,7 +681,7 @@ export interface PeerConfigurationRow extends PeerAccess {
 	description: string | null;
 }
 
-/** One derived grant (group or worktree) as stored. */
+/** One derived grant (group, worktree or all agents) as stored. */
 export interface PeerGrantReport extends PeerAccess {
 	/** True when the grant is set and carries at least one bit. */
 	on: boolean;
@@ -668,6 +706,7 @@ export interface PeerConfigurationReport {
 	rows: PeerConfigurationRow[];
 	groupGrant: PeerGrantReport;
 	worktreeGrant: PeerGrantReport;
+	allGrant: PeerGrantReport;
 	roster: ResolvedPeerReport[];
 }
 
@@ -709,6 +748,7 @@ export function describePeerConfiguration(
 		rows,
 		groupGrant: describePeerGrant(session.groupPeerAccess),
 		worktreeGrant: describePeerGrant(session.worktreePeerAccess),
+		allGrant: describePeerGrant(session.allPeerAccess),
 		roster,
 	};
 }

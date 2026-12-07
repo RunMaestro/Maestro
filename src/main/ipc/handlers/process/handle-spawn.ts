@@ -556,10 +556,11 @@ async function handleProcessSpawnImpl(
 			providerOverrides?: ProviderSwitchAgent['providerOverrides'];
 			gatewayUrl?: string;
 			runOn?: unknown;
-			// The three sources of its peer roster (see the consult chain below).
+			// The sources of its peer roster (see the consult chain below).
 			peerAgents?: PeerAgent[];
 			groupPeerAccess?: PeerAccess;
 			worktreePeerAccess?: PeerAccess;
+			allPeerAccess?: PeerAccess;
 		}>
 	).find((s) => s?.id === launchAgentId);
 	const launchTabId = config.sessionId.startsWith(`${launchAgentId}-ai-`)

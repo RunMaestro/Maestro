@@ -1302,6 +1302,7 @@ describe('formatter', () => {
 					],
 					groupGrant: { on: true, read: true, write: true, access: 'Consult + Delegate' },
 					worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+					allGrant: { on: false, read: false, write: false, access: 'Off' },
 					roster: [
 						{
 							sessionId: 'a-1',
@@ -1343,6 +1344,7 @@ describe('formatter', () => {
 					rows: [],
 					groupGrant: { on: true, read: true, write: false, access: 'Consult only' },
 					worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+					allGrant: { on: false, read: false, write: false, access: 'Off' },
 					roster: [],
 				},
 			});
@@ -1356,6 +1358,7 @@ describe('formatter', () => {
 				rows: [],
 				groupGrant: { on: false, read: false, write: false, access: 'Off' },
 				worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+				allGrant: { on: false, read: false, write: false, access: 'Off' },
 				roster: [],
 			};
 			expect(formatAgentDetail(baseAgent)).not.toContain('PEERS');

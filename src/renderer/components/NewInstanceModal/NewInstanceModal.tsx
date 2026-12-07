@@ -142,6 +142,7 @@ export function NewInstanceModal({
 	const [peerDescription, setPeerDescription] = useState('');
 	const [groupPeerAccess, setGroupPeerAccess] = useState<PeerAccess | undefined>(undefined);
 	const [worktreePeerAccess, setWorktreePeerAccess] = useState<PeerAccess | undefined>(undefined);
+	const [allPeerAccess, setAllPeerAccess] = useState<PeerAccess | undefined>(undefined);
 	const [instanceName, setInstanceName] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [newSessionMessage, setNewSessionMessage] = useState('');
@@ -583,6 +584,7 @@ export function NewInstanceModal({
 				setPeerDescription(source.peerDescription ?? '');
 				setGroupPeerAccess(source.groupPeerAccess && { ...source.groupPeerAccess });
 				setWorktreePeerAccess(source.worktreePeerAccess && { ...source.worktreePeerAccess });
+				setAllPeerAccess(source.allPeerAccess && { ...source.allPeerAccess });
 				if (source.name !== undefined) {
 					setInstanceName(sparse ? `${source.name} (Copy)` : source.name);
 				}
@@ -1315,6 +1317,7 @@ export function NewInstanceModal({
 				peerDescription: peerDescription.trim() || undefined,
 				groupPeerAccess,
 				worktreePeerAccess,
+				allPeerAccess,
 			},
 			// The group defaults the form has no control for. Absent for a form that
 			// was not seeded from a group, and for a seed that holds none.
@@ -1331,6 +1334,7 @@ export function NewInstanceModal({
 		setPeerDescription('');
 		setGroupPeerAccess(undefined);
 		setWorktreePeerAccess(undefined);
+		setAllPeerAccess(undefined);
 		setNudgeMessage('');
 		setNewSessionMessage('');
 		// Reset per-agent config for selected agent
@@ -1388,6 +1392,7 @@ export function NewInstanceModal({
 		peerDescription,
 		groupPeerAccess,
 		worktreePeerAccess,
+		allPeerAccess,
 		homeDir,
 		nudgeMessage,
 		newSessionMessage,
@@ -2414,6 +2419,8 @@ export function NewInstanceModal({
 								onGroupAccessChange={setGroupPeerAccess}
 								worktreeAccess={worktreePeerAccess}
 								onWorktreeAccessChange={setWorktreePeerAccess}
+								allAccess={allPeerAccess}
+								onAllAccessChange={setAllPeerAccess}
 								{...peerFleet}
 								groupId={peerGroupId}
 							/>

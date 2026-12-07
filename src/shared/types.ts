@@ -336,6 +336,7 @@ export type GroupAgentDefaults = Partial<
 		| 'peerAgents'
 		| 'groupPeerAccess'
 		| 'worktreePeerAccess'
+		| 'allPeerAccess'
 		// SSH
 		| 'sessionSshRemoteConfig'
 	>
@@ -414,7 +415,8 @@ export interface SessionInfo {
 	fileTreeRoot?: string;
 	/**
 	 * Peer Agents: the stored sources of the agents this one may reach on its
-	 * own (explicit rows, the group grant, the worktree family grant). The roster
+	 * own (explicit rows, the group grant, the worktree family grant, the
+	 * all-agents grant). The roster
 	 * is resolved from them at prompt-build time by `resolvePeerRosterForPrompt`
 	 * (see `shared/peerAgents.ts`); the desktop `Session` documents each field.
 	 */
@@ -423,6 +425,7 @@ export interface SessionInfo {
 	peerDescription?: string;
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	allPeerAccess?: PeerAccess;
 	/** Set on a worktree child: the id of the parent agent. Read by the worktree family grant. */
 	parentSessionId?: string;
 	/**

@@ -25,6 +25,7 @@ function renderTab(overrides: Partial<PeersTabProps> = {}) {
 		onChange: vi.fn(),
 		onGroupAccessChange: vi.fn(),
 		onWorktreeAccessChange: vi.fn(),
+		onAllAccessChange: vi.fn(),
 		availableAgents: FLEET,
 		selfSessionId: 'self',
 		groupId: 'g-backend',

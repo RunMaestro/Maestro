@@ -39,6 +39,7 @@ export function DirectorySelectionScreen({
 		setPeerAgents,
 		setGroupPeerAccess,
 		setWorktreePeerAccess,
+		setAllPeerAccess,
 		setIsGitRepo,
 		setDirectoryError,
 		setHasExistingAutoRunDocs,
@@ -214,6 +215,8 @@ export function DirectorySelectionScreen({
 							onGroupAccessChange={setGroupPeerAccess}
 							worktreeAccess={state.worktreePeerAccess}
 							onWorktreeAccessChange={setWorktreePeerAccess}
+							allAccess={state.allPeerAccess}
+							onAllAccessChange={setAllPeerAccess}
 							{...peerFleet}
 						/>
 					</div>

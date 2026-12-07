@@ -229,6 +229,10 @@ export function WizardProvider({ children }: WizardProviderProps) {
 		dispatch({ type: 'SET_WORKTREE_PEER_ACCESS', access });
 	}, []);
 
+	const setAllPeerAccess = useCallback((access: PeerAccess | undefined) => {
+		dispatch({ type: 'SET_ALL_PEER_ACCESS', access });
+	}, []);
+
 	const setIsGitRepo = useCallback((isGitRepo: boolean) => {
 		dispatch({ type: 'SET_IS_GIT_REPO', isGitRepo });
 	}, []);
@@ -407,6 +411,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setPeerAgents,
 			setGroupPeerAccess,
 			setWorktreePeerAccess,
+			setAllPeerAccess,
 			setIsGitRepo,
 			setDetectedAgentPath,
 			setDirectoryError,
@@ -462,6 +467,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setPeerAgents,
 			setGroupPeerAccess,
 			setWorktreePeerAccess,
+			setAllPeerAccess,
 			setIsGitRepo,
 			setDetectedAgentPath,
 			setDirectoryError,

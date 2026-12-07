@@ -23,6 +23,7 @@ describe('hasPeerFlags', () => {
 		{ removePeer: ['a'] },
 		{ groupPeers: 'off' },
 		{ worktreePeers: 'r' },
+		{ allPeers: 'rw' },
 	])('is true for %j', (options) => {
 		expect(hasPeerFlags(options)).toBe(true);
 	});
@@ -47,6 +48,7 @@ describe('readPeerFlags', () => {
 				removePeer: ['c'],
 				groupPeers: 'r',
 				worktreePeers: 'off',
+				allPeers: 'w',
 			})
 		).toEqual({
 			peerAgentEdits: {
@@ -59,6 +61,7 @@ describe('readPeerFlags', () => {
 			},
 			groupPeerAccess: { read: true, write: false },
 			worktreePeerAccess: null,
+			allPeerAccess: { read: false, write: true },
 		});
 	});
 

@@ -3322,7 +3322,7 @@ program
 	// The Peers tab of the New Agent dialog, spelled as on update-agent.
 	.option(
 		'--peer <agent:access>',
-		'Set one explicit peer row (repeatable): <agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group or worktree grant)',
+		'Set one explicit peer row (repeatable): <agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)',
 		collectRepeatable,
 		[] as string[]
 	)
@@ -3339,6 +3339,10 @@ program
 	.option(
 		'--worktree-peers <r|w|rw|off>',
 		"Grant access to the agent's worktree family, resolved live"
+	)
+	.option(
+		'--all-peers <r|w|rw|off>',
+		'Grant access to every other agent, including agents created later, resolved live'
 	)
 	.option('--background', 'Create the agent without selecting it (Left Bar selection stays put)')
 	.option('--focus', 'Select the new agent after creating it (default)')
@@ -3558,6 +3562,7 @@ program
 	)
 	.option('--group-peers <r|w|rw|off>', 'Grant access to every other agent in the same group')
 	.option('--worktree-peers <r|w|rw|off>', "Grant access to the agent's worktree family")
+	.option('--all-peers <r|w|rw|off>', 'Grant access to every other agent')
 	.option(
 		'--model <model>',
 		'Default model ("auto" lets the model router pick; empty string clears)'
@@ -3770,7 +3775,7 @@ program
 	// The Peers tab. An agent is named by id, unique id prefix, or display name.
 	.option(
 		'--peer <agent:access>',
-		'Set one explicit peer row (repeatable): <agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group or worktree grant)',
+		'Set one explicit peer row (repeatable): <agent>:r (consult), :w (delegate), :rw, or :none (exclude the peer from a group, worktree or all-agents grant)',
 		collectRepeatable,
 		[] as string[]
 	)
@@ -3793,6 +3798,10 @@ program
 	.option(
 		'--worktree-peers <r|w|rw|off>',
 		"Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live (off clears)"
+	)
+	.option(
+		'--all-peers <r|w|rw|off>',
+		'Grant access to every other agent, including agents created later, resolved live (off clears)'
 	)
 	.option(
 		'--model <model>',

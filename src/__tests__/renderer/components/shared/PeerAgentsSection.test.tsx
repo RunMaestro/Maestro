@@ -41,6 +41,7 @@ function renderSection(overrides: Partial<PeerAgentsSectionProps> = {}) {
 		onChange: vi.fn(),
 		onGroupAccessChange: vi.fn(),
 		onWorktreeAccessChange: vi.fn(),
+		onAllAccessChange: vi.fn(),
 		availableAgents: FLEET,
 		selfSessionId: 'self',
 		groupId: 'g-backend',
@@ -53,6 +54,7 @@ function renderSection(overrides: Partial<PeerAgentsSectionProps> = {}) {
 
 const groupCheckbox = () => screen.getByRole('checkbox', { name: /Peers in my group/ });
 const worktreeCheckbox = () => screen.getByRole('checkbox', { name: /Worktree family/ });
+const allCheckbox = () => screen.getByRole('checkbox', { name: /All agents/ });
 const square = (name: string) => screen.getByRole('switch', { name });
 const pickers = () => screen.getAllByRole('button', { name: 'Peer agent' });
 
@@ -73,16 +75,15 @@ describe('PeerAgentsSection', () => {
 			expect(copy).toHaveTextContent('R lets it consult a peer');
 			expect(copy).toHaveTextContent("the peer's open tab is not touched");
 			expect(copy).toHaveTextContent("W lets it delegate: the work lands in the peer's live tab");
-			expect(copy).toHaveTextContent(
-				'A row for a named agent overrides the group and worktree grants'
-			);
+			expect(copy).toHaveTextContent('A row for a named agent overrides the grants above it');
 			expect(copy).toHaveTextContent('a row with neither square lit excludes that agent');
 		});
 
-		it('draws the two grants above the explicit rows, the broader statement first', () => {
+		it('draws the three grants above the explicit rows, the broadest statement first', () => {
 			renderSection({ peers: [DOCS_ROW] });
 
 			const order = [
+				allCheckbox(),
 				groupCheckbox(),
 				worktreeCheckbox(),
 				pickers()[0],
@@ -447,6 +448,43 @@ describe('PeerAgentsSection', () => {
 			renderSection({ worktreeAccess: { read: false, write: false } });
 
 			expect(screen.getByText(/this grants nothing/)).toBeInTheDocument();
+		});
+	});
+
+	describe('all-agents grant', () => {
+		it('counts every other agent, in any group or none, and says later agents are covered', () => {
+			renderSection({ groupId: undefined, groupName: undefined });
+
+			expect(allCheckbox()).toBeEnabled();
+			expect(
+				screen.getByText('Every other agent, 4 today. Agents created later are covered too.')
+			).toBeInTheDocument();
+		});
+
+		it('emits a consult-only grant when checked, and touches no other grant', () => {
+			const { onAllAccessChange, onGroupAccessChange, onWorktreeAccessChange } = renderSection();
+
+			fireEvent.click(allCheckbox());
+
+			expect(onAllAccessChange).toHaveBeenCalledWith({ read: true, write: false });
+			expect(onGroupAccessChange).not.toHaveBeenCalled();
+			expect(onWorktreeAccessChange).not.toHaveBeenCalled();
+		});
+
+		it('emits undefined when unchecked, not a pair of false bits', () => {
+			const { onAllAccessChange } = renderSection({ allAccess: { read: true, write: false } });
+
+			fireEvent.click(allCheckbox());
+
+			expect(vi.mocked(onAllAccessChange).mock.calls[0]).toEqual([undefined]);
+		});
+
+		it('turns on with delegate from a click on W while it is off', () => {
+			const { onAllAccessChange } = renderSection();
+
+			fireEvent.click(square('Delegate to every other agent'));
+
+			expect(onAllAccessChange).toHaveBeenLastCalledWith({ read: false, write: true });
 		});
 	});
 });

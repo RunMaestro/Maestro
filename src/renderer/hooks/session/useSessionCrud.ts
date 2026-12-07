@@ -332,6 +332,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					peerDescription: peerGrants?.peerDescription,
 					groupPeerAccess: peerGrants?.groupPeerAccess,
 					worktreePeerAccess: peerGrants?.worktreePeerAccess,
+					allPeerAccess: peerGrants?.allPeerAccess,
 					// Group defaults the New Agent form has no control for, copied from
 					// the group the agent was created in. The token proxy mode and its
 					// background requests target are not among them: they are applied

@@ -91,6 +91,7 @@ export interface GroupDefaultsForm {
 	peerAgents: PeerAgent[];
 	groupPeerAccess: PeerAccess | undefined;
 	worktreePeerAccess: PeerAccess | undefined;
+	allPeerAccess: PeerAccess | undefined;
 
 	// SSH
 	sshRemoteConfig: AgentSshRemoteConfig | undefined;
@@ -166,6 +167,7 @@ export function groupDefaultsToForm(defaults: GroupAgentDefaults | undefined): G
 		peerAgents: (stored.peerAgents ?? []).map((peer) => ({ ...peer })),
 		groupPeerAccess: stored.groupPeerAccess && { ...stored.groupPeerAccess },
 		worktreePeerAccess: stored.worktreePeerAccess && { ...stored.worktreePeerAccess },
+		allPeerAccess: stored.allPeerAccess && { ...stored.allPeerAccess },
 
 		sshRemoteConfig: sshRemoteConfigToForm(stored.sessionSshRemoteConfig),
 	};
@@ -375,6 +377,7 @@ export function buildGroupDefaults(
 	if (peerAgents) defaults.peerAgents = peerAgents;
 	if (form.groupPeerAccess) defaults.groupPeerAccess = { ...form.groupPeerAccess };
 	if (form.worktreePeerAccess) defaults.worktreePeerAccess = { ...form.worktreePeerAccess };
+	if (form.allPeerAccess) defaults.allPeerAccess = { ...form.allPeerAccess };
 
 	// --- SSH ---
 	const ssh = form.sshRemoteConfig;

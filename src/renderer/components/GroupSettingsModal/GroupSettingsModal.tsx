@@ -925,6 +925,8 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 							onGroupAccessChange={(access) => setField('groupPeerAccess', access)}
 							worktreeAccess={own.worktreePeerAccess}
 							onWorktreeAccessChange={(access) => setField('worktreePeerAccess', access)}
+							allAccess={own.allPeerAccess}
+							onAllAccessChange={(access) => setField('allPeerAccess', access)}
 							availableAgents={peerFleet.availableAgents}
 							groupId={group.id}
 							groupName={group.name}

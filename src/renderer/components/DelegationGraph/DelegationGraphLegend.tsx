@@ -176,7 +176,7 @@ export const DelegationGraphLegend = memo(function DelegationGraphLegend({
 						))}
 						<li className="flex items-center gap-2">
 							<EdgeSample kind="delegate" theme={theme} faint />
-							<span style={text}>Fainter: from a group or worktree grant</span>
+							<span style={text}>Fainter: from a group, worktree or all-agents grant</span>
 						</li>
 					</ul>
 					<p className="mt-1.5" style={heading}>

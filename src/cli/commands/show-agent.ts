@@ -41,7 +41,7 @@ import {
 	parseBackgroundRequests,
 } from '../../shared/local-models/background-requests';
 import { agentTierRows, tierHarnessProblem, tierRowRecord } from '../../shared/modelTiers';
-import { describePeerConfiguration } from '../../shared/peerAgents';
+import { describePeerConfiguration, PEER_GRANT_FIELDS } from '../../shared/peerAgents';
 import { failCommand } from '../services/session-command';
 import { readAgentSessionSettings } from '../services/agent-settings';
 import {
@@ -206,7 +206,7 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 		// they resolve to. The agent list is read only for an agent that has peer
 		// configuration, the same guard the prompt builders use.
 		const hasPeerConfig =
-			!!agent.peerAgents?.length || !!agent.groupPeerAccess || !!agent.worktreePeerAccess;
+			!!agent.peerAgents?.length || PEER_GRANT_FIELDS.some((field) => !!agent[field]);
 		const peers = describePeerConfiguration(agent, hasPeerConfig ? readSessions() : []);
 
 		// What the agent is spawned with, and the layer each value came from: the
@@ -287,8 +287,8 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 				: null,
 			backgroundRequestsProblem: background.ok ? null : background.error,
 			// Peer agents (settable with `update-agent --peer`, `--peer-note`,
-			// `--remove-peer`, `--group-peers`, `--worktree-peers`). `rows` and the two
-			// grants are what is stored; `roster` is who the agent can reach now,
+			// `--remove-peer`, `--group-peers`, `--worktree-peers`, `--all-peers`). `rows`
+			// and the three grants are what is stored; `roster` is who the agent can reach now,
 			// each with the grant (`source`) that produced it.
 			peers,
 			// System One switch (settable with `update-agent --system-one on|off`).

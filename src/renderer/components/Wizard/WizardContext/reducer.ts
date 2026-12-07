@@ -22,6 +22,7 @@ export const initialState: WizardState = {
 	peerAgents: [],
 	groupPeerAccess: undefined,
 	worktreePeerAccess: undefined,
+	allPeerAccess: undefined,
 	isGitRepo: false,
 	detectedAgentPath: null,
 	directoryError: null,
@@ -98,6 +99,8 @@ export function wizardReducer(state: WizardState, action: WizardAction): WizardS
 			return { ...state, groupPeerAccess: action.access };
 		case 'SET_WORKTREE_PEER_ACCESS':
 			return { ...state, worktreePeerAccess: action.access };
+		case 'SET_ALL_PEER_ACCESS':
+			return { ...state, allPeerAccess: action.access };
 		case 'SET_IS_GIT_REPO':
 			return { ...state, isGitRepo: action.isGitRepo };
 		case 'SET_DETECTED_AGENT_PATH':

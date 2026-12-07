@@ -69,6 +69,14 @@ describe('WizardContext reducer internals', () => {
 		expect(withBoth.peerAgents).toBe(peers);
 		expect(withBoth.groupPeerAccess).toEqual({ read: true, write: true });
 		expect(withBoth.worktreePeerAccess).toEqual({ read: true, write: false });
+		expect(withBoth.allPeerAccess).toBeUndefined();
+
+		const withAll = wizardReducer(withBoth, {
+			type: 'SET_ALL_PEER_ACCESS',
+			access: { read: false, write: true },
+		});
+		expect(withAll.allPeerAccess).toEqual({ read: false, write: true });
+		expect(withAll.worktreePeerAccess).toEqual({ read: true, write: false });
 	});
 
 	it('switches a grant off by storing it as absent', () => {
@@ -89,7 +97,11 @@ describe('WizardContext reducer internals', () => {
 			}),
 			{ type: 'SET_WORKTREE_PEER_ACCESS', access: { read: true, write: false } }
 		);
+		const dirtier = wizardReducer(dirty, {
+			type: 'SET_ALL_PEER_ACCESS',
+			access: { read: true, write: true },
+		});
 
-		expect(wizardReducer(dirty, { type: 'RESET_WIZARD' })).toEqual(initialState);
+		expect(wizardReducer(dirtier, { type: 'RESET_WIZARD' })).toEqual(initialState);
 	});
 });

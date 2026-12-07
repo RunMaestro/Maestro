@@ -40,6 +40,7 @@ import {
 	applyPeerAgentEdits,
 	parsePeerAgentEdits,
 	parsePeerGrantValue,
+	PEER_GRANT_FIELDS,
 	peerAgentEditsProblem,
 } from '../../../shared/peerAgents';
 import { GROUP_SETTINGS_SSH_PATCH_KEYS } from '../../../shared/groupSettingsUpdate';
@@ -428,7 +429,7 @@ export function applyGroupDefaultsPatch(
 	}
 
 	// --- Peers ---
-	for (const key of ['groupPeerAccess', 'worktreePeerAccess'] as const) {
+	for (const key of PEER_GRANT_FIELDS) {
 		if (!(key in patch)) continue;
 		const grant = parsePeerGrantValue(patch[key]);
 		if (!grant.ok) return fail(`${key}: ${grant.error}`);

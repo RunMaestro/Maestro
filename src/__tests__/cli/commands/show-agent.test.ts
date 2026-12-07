@@ -528,6 +528,7 @@ describe('show-agent command', () => {
 				rows: [],
 				groupGrant: { on: false, read: false, write: false, access: 'Off' },
 				worktreeGrant: { on: false, read: false, write: false, access: 'Off' },
+				allGrant: { on: false, read: false, write: false, access: 'Off' },
 				roster: [],
 			});
 			expect(readSessions).not.toHaveBeenCalled();

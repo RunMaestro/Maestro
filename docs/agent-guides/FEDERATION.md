@@ -73,15 +73,15 @@ A hosted agent's state is not in `sessionStore`; it is in the peer mirror, and i
 
 acappella carries settings rc does not have yet. Each is decided, and the badge on its Edit Agent field shows the decision:
 
-| Setting                                                                  | Decision                                                                 | Where                            |
-| ------------------------------------------------------------------------ | ------------------------------------------------------------------------ | -------------------------------- |
-| `peerAgents`, `groupPeerAccess`, `worktreePeerAccess`, `peerDescription` | `shared`, synced (`AgentPatch`, `applyAgentConfigPatch()`, desktop host) | `AGENT_PATCH_FEDERATION`         |
-| `tierTargets`                                                            | Not synced yet: a tier can name this machine's Local Models sources      | `HOSTED_SETTINGS_NOT_YET_SYNCED` |
-| `gatewayUrl`, `runOn`                                                    | `machine`: a Local Models server or source as this machine reaches it    | `CONDUCTOR_ONLY_SETTINGS`        |
-| `tokenProxyMode`, `backgroundRequests`, `tokenProxyRetrieval`            | `machine`: the token proxy runs in this machine's Maestro                | `CONDUCTOR_ONLY_SETTINGS`        |
-| `systemOneOptOut`                                                        | `machine`: a hosted agent's turns ask System One on the host             | `CONDUCTOR_ONLY_SETTINGS`        |
-| Voice wake phrase                                                        | `machine`: heard by this machine's microphone                            | `CONDUCTOR_ONLY_SETTINGS`        |
-| Provider config options (other than model, effort, context window)       | `machine`: kept per provider on this machine                             | `CONDUCTOR_ONLY_SETTINGS`        |
+| Setting                                                                                   | Decision                                                                 | Where                            |
+| ----------------------------------------------------------------------------------------- | ------------------------------------------------------------------------ | -------------------------------- |
+| `peerAgents`, `groupPeerAccess`, `worktreePeerAccess`, `allPeerAccess`, `peerDescription` | `shared`, synced (`AgentPatch`, `applyAgentConfigPatch()`, desktop host) | `AGENT_PATCH_FEDERATION`         |
+| `tierTargets`                                                                             | Not synced yet: a tier can name this machine's Local Models sources      | `HOSTED_SETTINGS_NOT_YET_SYNCED` |
+| `gatewayUrl`, `runOn`                                                                     | `machine`: a Local Models server or source as this machine reaches it    | `CONDUCTOR_ONLY_SETTINGS`        |
+| `tokenProxyMode`, `backgroundRequests`, `tokenProxyRetrieval`                             | `machine`: the token proxy runs in this machine's Maestro                | `CONDUCTOR_ONLY_SETTINGS`        |
+| `systemOneOptOut`                                                                         | `machine`: a hosted agent's turns ask System One on the host             | `CONDUCTOR_ONLY_SETTINGS`        |
+| Voice wake phrase                                                                         | `machine`: heard by this machine's microphone                            | `CONDUCTOR_ONLY_SETTINGS`        |
+| Provider config options (other than model, effort, context window)                        | `machine`: kept per provider on this machine                             | `CONDUCTOR_ONLY_SETTINGS`        |
 
 How the branch-only semantics are met:
 

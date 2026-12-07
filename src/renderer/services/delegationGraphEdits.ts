@@ -230,6 +230,6 @@ export function describeDelegationEdgeRemoval(
 		title: 'Peer excluded, not removed',
 		message: removed.overrides
 			? `The "${PEER_GRANT_LABELS[removed.overrides]}" grant of ${sourceName} is still in force, so there was no row to delete. A row with no access was written for ${targetName} in the Peers of ${sourceName}, and it overrides the grant for this one agent. To let the grant reach ${targetName} again, delete that row on the Peers tab.`
-			: `The row for ${targetName} stays in the Peers of ${sourceName}, with no access. No group or worktree grant of ${sourceName} will reach ${targetName} while the row is there. To remove the row, delete it on the Peers tab.`,
+			: `The row for ${targetName} stays in the Peers of ${sourceName}, with no access. No group, worktree or all-agents grant of ${sourceName} will reach ${targetName} while the row is there. To remove the row, delete it on the Peers tab.`,
 	};
 }

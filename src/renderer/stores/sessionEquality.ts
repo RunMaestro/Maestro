@@ -426,6 +426,7 @@ export function delegationRosterEquality(a: Session[], b: Session[]): boolean {
 			x.peerDescription !== y.peerDescription ||
 			!peerAccessEqual(x.groupPeerAccess, y.groupPeerAccess) ||
 			!peerAccessEqual(x.worktreePeerAccess, y.worktreePeerAccess) ||
+			!peerAccessEqual(x.allPeerAccess, y.allPeerAccess) ||
 			!peerAgentsEqual(x.peerAgents, y.peerAgents)
 		) {
 			return false;

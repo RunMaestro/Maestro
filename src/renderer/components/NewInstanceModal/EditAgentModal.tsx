@@ -154,6 +154,7 @@ export function EditAgentModal({
 	const [peerDescription, setPeerDescription] = useState('');
 	const [groupPeerAccess, setGroupPeerAccess] = useState<PeerAccess | undefined>(undefined);
 	const [worktreePeerAccess, setWorktreePeerAccess] = useState<PeerAccess | undefined>(undefined);
+	const [allPeerAccess, setAllPeerAccess] = useState<PeerAccess | undefined>(undefined);
 	const homeDir = useHomeDir();
 	const [agent, setAgent] = useState<AgentConfig | null>(null);
 	const [agentConfig, setAgentConfig] = useState<Record<string, any>>({});
@@ -607,6 +608,7 @@ export function EditAgentModal({
 			setGroupPeerAccess(session.groupPeerAccess && { ...session.groupPeerAccess });
 			setPeerDescription(session.peerDescription ?? '');
 			setWorktreePeerAccess(session.worktreePeerAccess && { ...session.worktreePeerAccess });
+			setAllPeerAccess(session.allPeerAccess && { ...session.allPeerAccess });
 			// Only reset if different to avoid re-triggering the config loading effect
 			setSelectedToolType((prev) => (prev === session.toolType ? prev : session.toolType));
 			setProjectResourcesIntoRepo(false);
@@ -1063,6 +1065,7 @@ export function EditAgentModal({
 					peerDescription: peerDescription.trim() || undefined,
 					groupPeerAccess,
 					worktreePeerAccess,
+					allPeerAccess,
 				},
 			];
 			if (harnessControlMode === 'native') saveArguments[32] = 'native';
@@ -1106,6 +1109,7 @@ export function EditAgentModal({
 		peerDescription,
 		groupPeerAccess,
 		worktreePeerAccess,
+		allPeerAccess,
 		customPath,
 		customArgs,
 		draftEnvVars,
@@ -1922,6 +1926,8 @@ export function EditAgentModal({
 							onGroupAccessChange={setGroupPeerAccess}
 							worktreeAccess={worktreePeerAccess}
 							onWorktreeAccessChange={setWorktreePeerAccess}
+							allAccess={allPeerAccess}
+							onAllAccessChange={setAllPeerAccess}
 							{...peerFleet}
 							selfSessionId={session.id}
 							groupId={peerGroupId}

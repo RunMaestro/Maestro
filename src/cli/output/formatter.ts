@@ -916,8 +916,8 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	// different lists (a grant adds no row, an exclusion row removes a peer), so
 	// both are printed. Skipped for an agent with no peer configuration at all.
 	if (agent.peers) {
-		const { rows, groupGrant, worktreeGrant, roster } = agent.peers;
-		if (rows.length > 0 || groupGrant.on || worktreeGrant.on) {
+		const { rows, groupGrant, worktreeGrant, allGrant, roster } = agent.peers;
+		if (rows.length > 0 || groupGrant.on || worktreeGrant.on || allGrant.on) {
 			lines.push('');
 			lines.push(bold(c('cyan', 'PEERS')));
 			lines.push('');
@@ -927,6 +927,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 			);
 			lines.push(
 				`  ${c('white', 'Worktree peers:')}  ${worktreeGrant.on ? worktreeGrant.access : dim('off')}`
+			);
+			lines.push(
+				`  ${c('white', 'All agents:')}      ${allGrant.on ? allGrant.access : dim('off')}`
 			);
 			if (rows.length > 0) {
 				lines.push('');
@@ -2585,6 +2588,7 @@ export function describeGroupDefaultValue(
 		}
 		case 'groupPeerAccess':
 		case 'worktreePeerAccess':
+		case 'allPeerAccess':
 			return value ? peerAccessLabel(value as { read: boolean; write: boolean }) : 'off';
 		case 'additionalDirectories': {
 			const dirs = (value ?? []) as NonNullable<GroupAgentDefaults['additionalDirectories']>;

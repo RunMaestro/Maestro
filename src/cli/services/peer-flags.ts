@@ -7,6 +7,7 @@
  *   --remove-peer <agent>          delete the row outright (repeatable)
  *   --group-peers <r|w|rw|off>     the "peers in my group" grant
  *   --worktree-peers <r|w|rw|off>  the "worktree family" grant
+ *   --all-peers <r|w|rw|off>       the "all agents" grant
  *
  * An agent is named by id, a unique id prefix, or its display name
  * (`resolveAgentId`). The meaning of the words lives in `shared/peerAgents.ts`,
@@ -28,6 +29,7 @@ export interface PeerFlagOptions {
 	removePeer?: string[];
 	groupPeers?: string;
 	worktreePeers?: string;
+	allPeers?: string;
 }
 
 /** What the flags ask for. A key is present only when its flag was passed. */
@@ -36,6 +38,7 @@ export interface PeerFlagPatch {
 	/** `null` is `off`. */
 	groupPeerAccess?: PeerAccess | null;
 	worktreePeerAccess?: PeerAccess | null;
+	allPeerAccess?: PeerAccess | null;
 }
 
 /** Whether any peer flag was passed. */
@@ -45,7 +48,8 @@ export function hasPeerFlags(options: PeerFlagOptions): boolean {
 		(options.peerNote?.length ?? 0) > 0 ||
 		(options.removePeer?.length ?? 0) > 0 ||
 		options.groupPeers !== undefined ||
-		options.worktreePeers !== undefined
+		options.worktreePeers !== undefined ||
+		options.allPeers !== undefined
 	);
 }
 
@@ -125,6 +129,9 @@ export function readPeerFlags(options: PeerFlagOptions, selfId?: string): PeerFl
 	}
 	if (options.worktreePeers !== undefined) {
 		patch.worktreePeerAccess = readGrant('--worktree-peers', options.worktreePeers);
+	}
+	if (options.allPeers !== undefined) {
+		patch.allPeerAccess = readGrant('--all-peers', options.allPeers);
 	}
 	return patch;
 }

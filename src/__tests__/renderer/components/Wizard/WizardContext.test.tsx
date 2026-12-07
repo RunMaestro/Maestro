@@ -193,6 +193,7 @@ describe('WizardContext', () => {
 			expect(typeof result.current.setPeerAgents).toBe('function');
 			expect(typeof result.current.setGroupPeerAccess).toBe('function');
 			expect(typeof result.current.setWorktreePeerAccess).toBe('function');
+			expect(typeof result.current.setAllPeerAccess).toBe('function');
 
 			// Conversation
 			expect(typeof result.current.addMessage).toBe('function');

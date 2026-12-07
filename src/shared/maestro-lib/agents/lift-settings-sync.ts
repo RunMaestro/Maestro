@@ -39,7 +39,12 @@
 import { isSecretEnvKey, isBlankEnvKey, isBlankEnvValue } from '../../agentEnvironment';
 import { canonicalJson } from '../../canonicalJson';
 import { isCodexTransport } from '../../codexTransport';
-import { normalizePeerAgents, parsePeerAgentRows, parsePeerGrantValue } from '../../peerAgents';
+import {
+	normalizePeerAgents,
+	parsePeerAgentRows,
+	parsePeerGrantValue,
+	type PeerGrantField,
+} from '../../peerAgents';
 import type { PeerAccess, PeerAgent } from '../../types';
 import type { PeerAgentAction } from '../client/peer-actions';
 import type { AgentPatch, AgentPatchField, TabPatch, TurnOverrides } from '../client/types';
@@ -277,10 +282,7 @@ function decodePeerGrant(value: SyncValue): PeerAccess | undefined {
 	return undefined;
 }
 
-function peerGrantSpec(
-	key: 'groupPeerAccess' | 'worktreePeerAccess',
-	label: string
-): AgentFieldSpec {
+function peerGrantSpec(key: PeerGrantField, label: string): AgentFieldSpec {
 	return {
 		key,
 		field: key,
@@ -390,6 +392,7 @@ const AGENT_FIELDS: readonly AgentFieldSpec[] = [
 	},
 	peerGrantSpec('groupPeerAccess', 'Group peer grant'),
 	peerGrantSpec('worktreePeerAccess', 'Worktree peer grant'),
+	peerGrantSpec('allPeerAccess', 'All-agents peer grant'),
 	nullable('peerDescription', 'peerDescription', 'How peers see this agent', str, true),
 ];
 
@@ -472,6 +475,10 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 	worktreePeerAccess: {
 		scope: 'shared',
 		why: "The host's turns reach this agent's worktree family on the host.",
+	},
+	allPeerAccess: {
+		scope: 'shared',
+		why: "The host's turns reach every other agent on the host.",
 	},
 	peerDescription: { scope: 'shared', why: 'Every agent that reaches this one reads it.' },
 };
@@ -697,6 +704,7 @@ const IMPORT_GAP_KEYS: ReadonlySet<string> = new Set([
 	'peerAgents',
 	'groupPeerAccess',
 	'worktreePeerAccess',
+	'allPeerAccess',
 	'peerDescription',
 ]);
 

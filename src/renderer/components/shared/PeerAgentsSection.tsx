@@ -3,8 +3,8 @@
  * without the user typing an `@mention`.
  *
  * Shared by the create (NewInstanceModal), edit (EditAgentModal), and Wizard
- * surfaces so all three produce the same three session fields: `peerAgents`,
- * `groupPeerAccess` and `worktreePeerAccess`. It reads no store: the fleet and
+ * surfaces so all three produce the same session fields: `peerAgents`,
+ * `groupPeerAccess`, `worktreePeerAccess` and `allPeerAccess`. It reads no store: the fleet and
  * the id of the agent being edited come in as props, so a surface that edits a
  * seed and not a live agent (Group Settings) can mount it too.
  *
@@ -15,17 +15,18 @@
  *   - W = may DELEGATE to the peer: the work lands in the peer's live tab
  *     (`maestro-cli dispatch ... --notify-on-complete <me>`).
  *
- * There are three sources, drawn broadest first:
+ * There are four sources, drawn broadest first:
  *
- *   1. The group grant: every other agent in this agent's own group.
- *   2. The worktree grant: the worktree parent, the sibling worktrees and this
+ *   1. The all-agents grant: every other agent, including agents created later.
+ *   2. The group grant: every other agent in this agent's own group.
+ *   3. The worktree grant: the worktree parent, the sibling worktrees and this
  *      agent's own worktree children.
- *   3. Explicit rows: one named agent each.
+ *   4. Explicit rows: one named agent each.
  *
- * An explicit row OVERRIDES what the two grants gave that agent. It does not
+ * An explicit row OVERRIDES what the grants gave that agent. It does not
  * add to them. So, unlike an Additional Directory, a row with NEITHER square
- * lit is not inert: it is an exclusion, and it removes that agent from a group
- * or worktree grant that would otherwise cover it. Nothing here may drop such a
+ * lit is not inert: it is an exclusion, and it removes that agent from a grant
+ * that would otherwise cover it. Nothing here may drop such a
  * row. A grant is different: a checked box with neither square lit grants
  * nothing, and the row says so.
  *
@@ -33,7 +34,7 @@
  * false }`. Absent is what the data model uses for "off".
  *
  * The precedence itself lives in `resolvePeerRoster` (`src/shared/peerAgents.ts`).
- * This component only edits the three stored sources.
+ * This component only edits the stored sources.
  *
  * On a Federation hosted agent each source carries its badge (`FederationFieldBadge`,
  * which renders nothing elsewhere), and `rowNotice` says which rows the host
@@ -41,7 +42,7 @@
  */
 
 import React, { useCallback, useMemo } from 'react';
-import { GitBranch, Plus, Trash2, Users } from 'lucide-react';
+import { GitBranch, Network, Plus, Trash2, Users } from 'lucide-react';
 
 import {
 	DEFAULT_PEER_ACCESS,
@@ -76,7 +77,9 @@ export interface PeerAgentsSectionProps {
 	onGroupAccessChange: (access: PeerAccess | undefined) => void;
 	worktreeAccess?: PeerAccess;
 	onWorktreeAccessChange: (access: PeerAccess | undefined) => void;
-	/** Live fleet for the picker and for the "N agents in this group" hint. */
+	allAccess?: PeerAccess;
+	onAllAccessChange: (access: PeerAccess | undefined) => void;
+	/** Live fleet for the picker and for the "N agents" hints. */
 	availableAgents: PeerAgentOption[];
 	/** The agent being edited; excluded from the picker. Absent on create. */
 	selfSessionId?: string;
@@ -187,6 +190,12 @@ function PeerGrantRow({
 }
 
 /** "5 other agents in Backend", for the group checkbox. */
+function allAgentsHint(count: number): string {
+	const covered = 'Agents created later are covered too.';
+	if (count === 0) return `No other agents yet. ${covered}`;
+	return `Every other agent, ${count} today. ${covered}`;
+}
+
 function groupCountHint(count: number, groupName: string | undefined): string {
 	const where = groupName?.trim() ? `in ${groupName.trim()}` : 'in this group';
 	if (count === 0) return `No other agents ${where} yet. Agents that join it are covered.`;
@@ -201,6 +210,8 @@ export function PeerAgentsSection({
 	onGroupAccessChange,
 	worktreeAccess,
 	onWorktreeAccessChange,
+	allAccess,
+	onAllAccessChange,
 	availableAgents,
 	selfSessionId,
 	groupId,
@@ -282,10 +293,21 @@ export function PeerAgentsSection({
 				<span className="font-bold">R</span> lets it consult a peer: it asks a question and gets the
 				answer back, and the peer's open tab is not touched. <span className="font-bold">W</span>{' '}
 				lets it delegate: the work lands in the peer's live tab. A row for a named agent overrides
-				the group and worktree grants, so a row with neither square lit excludes that agent.
+				the grants above it, so a row with neither square lit excludes that agent.
 			</p>
 
 			<div className="space-y-2">
+				<PeerGrantRow
+					theme={theme}
+					icon={<Network className="w-3 h-3" />}
+					label={PEER_GRANT_LABELS.all}
+					hint={allAgentsHint(pickable.length)}
+					access={allAccess}
+					onChange={onAllAccessChange}
+					consultTitle="Consult every other agent"
+					delegateTitle="Delegate to every other agent"
+					federationField="allPeerAccess"
+				/>
 				<PeerGrantRow
 					theme={theme}
 					icon={<Users className="w-3 h-3" />}
@@ -369,8 +391,8 @@ export function PeerAgentsSection({
 							)}
 							{excluded && (
 								<p className="mt-1 text-xs" style={{ color: theme.colors.warning }}>
-									No access selected - this row excludes the agent, even when a group or worktree
-									grant covers it.
+									No access selected - this row excludes the agent, even when a grant above covers
+									it.
 								</p>
 							)}
 							{notice && (

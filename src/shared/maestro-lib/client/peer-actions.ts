@@ -872,6 +872,7 @@ const AGENT_PATCH_CHECKS: Partial<Record<AgentPatchField, FieldCheck>> = {
 	peerAgents: (value) => parsePeerAgentRows(value).ok,
 	groupPeerAccess: (value) => parsePeerGrantValue(value).ok,
 	worktreePeerAccess: (value) => parsePeerGrantValue(value).ok,
+	allPeerAccess: (value) => parsePeerGrantValue(value).ok,
 	peerDescription: orNull(isString),
 };
 

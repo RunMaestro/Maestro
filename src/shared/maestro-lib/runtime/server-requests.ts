@@ -131,6 +131,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('peerAgents', 'peerAgents');
 	take('groupPeerAccess', 'groupPeerAccess');
 	take('worktreePeerAccess', 'worktreePeerAccess');
+	take('allPeerAccess', 'allPeerAccess');
 	take('peerDescription', 'peerDescription');
 	return patch as AgentPatch;
 }

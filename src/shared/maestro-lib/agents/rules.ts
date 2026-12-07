@@ -21,7 +21,7 @@ import { isSameDirectory, rebasePathOntoRoot } from '../../agentWorkingDirectory
 import { canonicalJson } from '../../canonicalJson';
 import { isCodexTransport } from '../../codexTransport';
 import { isHarnessControlMode } from '../providers/native-control';
-import { parsePeerAgentRows, parsePeerGrantValue } from '../../peerAgents';
+import { PEER_GRANT_FIELDS, parsePeerAgentRows, parsePeerGrantValue } from '../../peerAgents';
 import { validateGroupAppearance } from '../../groupAppearance';
 import { canCreateGroupInside, removeGroupAndPromoteChildren } from '../../groupHierarchy';
 import { PLAYBOOKS_DIR } from '../../maestro-paths';
@@ -1625,6 +1625,7 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'peerAgents',
 	'groupPeerAccess',
 	'worktreePeerAccess',
+	'allPeerAccess',
 	'peerDescription',
 ]);
 
@@ -1671,11 +1672,8 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
 	if (patch.harnessControlMode !== undefined)
 		put('harnessControlMode', 'harnessControlMode', patch.harnessControlMode);
 	if (patch.peerAgents !== undefined) put('peerAgents', 'peerAgents', patch.peerAgents);
-	if (patch.groupPeerAccess !== undefined) {
-		put('groupPeerAccess', 'groupPeerAccess', patch.groupPeerAccess);
-	}
-	if (patch.worktreePeerAccess !== undefined) {
-		put('worktreePeerAccess', 'worktreePeerAccess', patch.worktreePeerAccess);
+	for (const key of PEER_GRANT_FIELDS) {
+		if (patch[key] !== undefined) put(key, key, patch[key]);
 	}
 	if (patch.peerDescription !== undefined) {
 		put('peerDescription', 'peerDescription', patch.peerDescription);
@@ -1692,7 +1690,7 @@ export function buildAgentConfigPatch(patch: AgentPatch): {
  *
  * `codexTransport` is validated: only a known transport is written, and `exec`,
  * the default, is stored the way the Edit Agent form stores it, as an unset
- * field. The peer rows and the two peer grants are read the way the Peers tab
+ * field. The peer rows and the peer grants are read the way the Peers tab
  * saves them (`parsePeerAgentRows()`, `parsePeerGrantValue()`). Anything else
  * fails the whole patch, before any key is applied.
  */
@@ -1715,7 +1713,7 @@ export function applyAgentConfigPatch(
 		if (!rows.ok) return invalid(rows.error);
 		peerValues.peerAgents = rows.peerAgents;
 	}
-	for (const key of ['groupPeerAccess', 'worktreePeerAccess'] as const) {
+	for (const key of PEER_GRANT_FIELDS) {
 		if (patch[key] === undefined) continue;
 		const grant = parsePeerGrantValue(patch[key]);
 		if (!grant.ok) return invalid(`${key}: ${grant.error}`);
