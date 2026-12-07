@@ -33,7 +33,8 @@ export type UiSurfaceEncoreFlag =
 	| 'computerHistory'
 	| 'quickChat'
 	| 'throughputGauge'
-	| 'promptLinks';
+	| 'promptLinks'
+	| 'crew';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -88,6 +89,23 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Prompt Links',
 		click: 'Prompt Links in the Left Bar hamburger menu, or Create Prompt Link in an AI tab menu',
 		encore: 'promptLinks',
+	},
+	{
+		// `shortcutId: 'openCrew'` lands in Phase 4 when `openCrew` is added to DEFAULT_SHORTCUTS.
+		id: 'crew',
+		label: 'Crew HQ',
+		aliases: ['crew-hq', 'flashmob', 'dossier', 'roster', 'crew-stage'],
+		modal: 'crewHq',
+		description:
+			'Live Crew FlashMob stage, UML handoff diagrams, audited agent dossiers, and team controls.',
+		tabs: [
+			{ id: 'stage', label: 'Live Stage' },
+			{ id: 'roster', label: 'Team & Dossiers' },
+			{ id: 'watercooler', label: 'Management & Watercooler' },
+		],
+		commandPalette: 'Crew: Open Live Stage',
+		click: 'Crew HQ in the Left Bar hamburger menu',
+		encore: 'crew',
 	},
 	{
 		id: 'concerto',
