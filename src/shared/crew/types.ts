@@ -1,0 +1,761 @@
+/**
+ * Pure, bundle-safe TypeScript contracts for Maestro Crew (`com.maestro.crew`).
+ *
+ * Reconciled against board.md Post #18 and Post #19:
+ * - Zero Electron, zero Node `fs`, zero React imports.
+ * - `personaId` is always an open `string` (validated at runtime by `CREW_PERSONA_ID_RE`),
+ *   never a closed union, so dynamic registry and DomainCraft personas load cleanly.
+ * - Hard `INV-CREW-FUN-01` DTO separation between `CrewDossier.auditedMetrics` and
+ *   `CrewDossier.socialStats`.
+ * - `workspace_root_canonical` is explicitly omitted from every shared DTO type (INV-13).
+ */
+
+import {
+	CREW_ANTIGRAVITY_MODES,
+	CREW_BANTER_KINDS,
+	CREW_BANTER_LEVELS,
+	CREW_CONTRIBUTION_HORIZONS,
+	CREW_SAMPLE_TIERS,
+	CREW_SETUP_PHASES,
+	CREW_SETUP_PRESETS,
+	CREW_WINDOW_MODES,
+	FORBIDDEN_CREW_DTO_KEYS,
+} from './constants';
+
+// ---------------------------------------------------------------------------
+// Core Enum / Primitive Unions
+// ---------------------------------------------------------------------------
+
+export type CrewDataProvenance = 'crew_ledger' | 'flashmob_telemetry' | 'maestro_live' | 'merged';
+
+export type CrewContributionHorizon = (typeof CREW_CONTRIBUTION_HORIZONS)[number];
+
+export type CrewWindowMode = (typeof CREW_WINDOW_MODES)[number];
+
+export type CrewBanterLevel = (typeof CREW_BANTER_LEVELS)[number];
+
+export type CrewBanterKind = (typeof CREW_BANTER_KINDS)[number];
+
+export type CrewSampleTier = (typeof CREW_SAMPLE_TIERS)[number];
+
+export type CrewPersonaKind =
+	| 'core'
+	| 'specialist'
+	| 'domaincraft'
+	| 'session_ephemeral'
+	| 'plugin_pack';
+
+export type CrewEngagementStatus =
+	| 'idle'
+	| 'hired'
+	| 'engaged'
+	| 'verifying'
+	| 'blocked'
+	| 'benched';
+
+export type CrewRigorLevel = 'lite' | 'full' | 'paranoid' | 'off';
+
+export type CrewAutonomyLevel = 'autopilot' | 'critical_only' | 'strategic' | 'boardroom';
+
+export type CrewGateAuditState = 'pass' | 'fail' | 'unknown';
+
+export type CrewGateLedgerBadge = 'BULLETPROOF' | 'FAULT' | 'UNVERIFIED';
+
+export type CrewCisWeightProfile = 'standard_delivery' | 'gate_specialist';
+
+export type CrewAcceptanceAuthority = 'executive' | 'rainmaker';
+
+export type CrewWorkspaceScope = 'current' | 'all';
+
+// ---------------------------------------------------------------------------
+// Persona Profile & Roster
+// ---------------------------------------------------------------------------
+
+export interface CrewAlterEgo {
+	id: string;
+	name: string;
+}
+
+export interface CrewPersonaProfile {
+	/** Open persona ID validated by `CREW_PERSONA_ID_RE` (never a closed union). */
+	id: string;
+	handle: string;
+	displayName: string;
+	version: string;
+	kind: CrewPersonaKind;
+	squad: string;
+	roleSummary: string;
+	wireEnvelope: string | null;
+	storeFile: string | null;
+	skills: string[];
+	gates: string[];
+	pushbackDomain: string;
+	alterEgos: CrewAlterEgo[];
+	activeAlterEgoId: string | null;
+	avatarDataUrl: string | null;
+	accentColor: string;
+	installed: boolean;
+	hired: boolean;
+	engagementStatus: CrewEngagementStatus;
+	/** Read-only posture badge in MVP (editable writes deferred to Phase 2). */
+	rigorLevel: CrewRigorLevel;
+	banterLevel: CrewBanterLevel;
+	nickname: string | null;
+	source: 'crew_registry' | 'workspace_manifest' | 'plugin_pack' | 'builtin_fallback' | 'ephemeral';
+}
+
+// ---------------------------------------------------------------------------
+// Live Task Session & Graph / UML Model
+// ---------------------------------------------------------------------------
+
+export interface CrewBoardAuditGates {
+	disjointOwnership: CrewGateAuditState;
+	verified1to4: CrewGateAuditState;
+	idempotentBoard: CrewGateAuditState;
+}
+
+export interface CrewTaskSession {
+	taskId: string;
+	workspaceHash: string;
+	/** Basename / display label only (INV-13: no raw canonical workspace path). */
+	workspaceLabel: string;
+	maestroSessionId: string | null;
+	maestroTabId: string | null;
+	flashmobSlug: string | null;
+	effortId: string | null;
+	provenance: CrewDataProvenance;
+	title: string;
+	promptPreview: string;
+	status: 'queued' | 'running' | 'waiting_review' | 'completed' | 'blocked' | 'failed';
+	progressPct: number;
+	engagedPersonaIds: string[];
+	hiredPersonaIds: string[];
+	tokensInput: number;
+	tokensOutput: number;
+	tokensCacheRead: number;
+	tokensCacheWrite: number;
+	costUsd: number | null;
+	vvProduced: number;
+	startedAtMs: number;
+	updatedAtMs: number;
+	endedAtMs: number | null;
+	boardAuditGates: CrewBoardAuditGates;
+	gateLedgerBadge: CrewGateLedgerBadge;
+}
+
+export type CrewNodeStatus =
+	| 'queued'
+	| 'dispatched'
+	| 'working'
+	| 'in_review'
+	| 'changes_requested'
+	| 'verified'
+	| 'blocked'
+	| 'failed';
+
+export interface CrewGraphNode {
+	id: string;
+	personaId: string | null;
+	displayName: string;
+	role: string;
+	kind: 'coordinator' | 'worker' | 'verifier' | 'monitor';
+	status: CrewNodeStatus;
+	progressPct: number;
+	ownedPaths: string[];
+	checksHandles: string[];
+	waveNumber: number;
+	layer: number;
+	laneIndex: number;
+	tokensTotal: number;
+	costUsd: number | null;
+	vvProduced: number;
+	reviewRounds: number;
+	maxReviewRounds: number;
+	lastActivityAtMs: number | null;
+	clusterId: string | null;
+}
+
+export type CrewEdgeKind =
+	| 'brief'
+	| 'owns_slice'
+	| 'verifies'
+	| 'depends_on'
+	| 'handoff'
+	| 'review_pass'
+	| 'review_reject'
+	| 'pushback'
+	| 'sync';
+
+export interface CrewGraphEdge {
+	id: string;
+	fromNodeId: string;
+	toNodeId: string;
+	kind: CrewEdgeKind;
+	label: string;
+	active: boolean;
+	postNumber: number | null;
+	timestampMs: number | null;
+}
+
+export interface CrewSequenceStep {
+	stepIndex: number;
+	postNumber: number | null;
+	fromNodeId: string;
+	toNodeId: string;
+	kind: CrewEdgeKind | 'banter' | 'tool_event';
+	wireTag: string | null;
+	summary: string;
+	verdict: 'pass' | 'reject' | 'info' | 'blocked';
+	timestampMs: number | null;
+	latencyMs: number | null;
+}
+
+export interface CrewProgressSegment {
+	nodeId: string;
+	personaId: string | null;
+	label: string;
+	status: CrewNodeStatus;
+	weight: number;
+	completionPct: number;
+}
+
+export interface CrewGraphOverflowCluster {
+	clusterId: string;
+	label: string;
+	phase: string;
+	memberNodeIds: string[];
+	memberCount: number;
+	status: CrewNodeStatus;
+	expanded: boolean;
+}
+
+export interface CrewGraphModel {
+	taskId: string;
+	revision: number;
+	generatedAtMs: number;
+	overallProgressPct: number;
+	activePhaseLabel: string;
+	/** Step index when replaying history (`null` means live head). */
+	atStep: number | null;
+	/** Total available sequence steps for time-travel replay scrubbing. */
+	totalSteps: number;
+	/** Live 3-gate board-audit health pills surfaced beside the progress bar. */
+	boardAuditGates: CrewBoardAuditGates;
+	segments: CrewProgressSegment[];
+	nodes: CrewGraphNode[];
+	edges: CrewGraphEdge[];
+	sequenceSteps: CrewSequenceStep[];
+	overflowClusters: CrewGraphOverflowCluster[];
+	truncated: {
+		nodesOmitted: number;
+		edgesOmitted: number;
+		stepsOmitted: number;
+	};
+	boardParseWarning: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// Audited Dossier Metrics vs. Social Stats (INV-CREW-FUN-01 Hard Separation)
+// ---------------------------------------------------------------------------
+
+export interface CrewLatencyDistribution {
+	sampleCount: number;
+	p50Ms: number | null;
+	p25Ms: number | null;
+	p75Ms: number | null;
+	iqrMs: number | null;
+	/** Gated at `sampleCount >= 20`; `null` when underpowered. */
+	p95Ms: number | null;
+	minMs: number | null;
+	maxMs: number | null;
+	source: 'raw_turns' | 'run_level_p95' | 'none';
+}
+
+export interface CrewSpecialtyCounters {
+	bloatCutUsd: number;
+	slicesVerified: number;
+	frictionRemoved: number;
+	vectorsBlocked: number;
+	invariantsLocked: number;
+	rootCausesResolved: number;
+	liveGlassProofs: number;
+}
+
+/**
+ * Strictly audited quantitative KPIs (INV-CREW-FUN-01).
+ * Cost, VV yield, and rate fields are nullable so `n = 0` or unpriced turns
+ * never render fabricated `0` or `$0.00` values.
+ * Cross-team VV lives on Team/Fleet rollups and is never folded into a single
+ * persona's `totalAuditedVv` or `vvPerUsd`.
+ */
+export interface CrewDossierAuditedMetrics {
+	runsCount: number;
+	verifiedRunsCount: number;
+	runsByTier: {
+		tierA: number;
+		tierB: number;
+		tierC: number;
+	};
+	slicesOwned: number;
+	verificationsPerformed: number;
+	distinctEfforts: number;
+	milestonesTouched: number;
+	activeHours: number | null;
+	tokensInput: number;
+	tokensOutput: number;
+	tokensCacheRead: number;
+	tokensCacheWrite: number;
+	grossTokens: number;
+	billableTokens: number;
+	cacheHitPct: number | null;
+	cacheSavingsUsd: number | null;
+	totalCostUsd: number | null;
+	totalAuditedVv: number;
+	vvPerUsd: number | null;
+	vvPerMillionBillableTokens: number | null;
+	vvPerMillionGrossTokens: number | null;
+	deliveryPaceVvPerHr: number | null;
+	firstPassGateRatePct: number | null;
+	firstPassGatePassedCount: number;
+	firstPassGateEvaluatedCount: number;
+	wilson95Ci: [number, number] | null;
+	sampleTier: CrewSampleTier;
+	pricedTurnCoveragePct: number | null;
+	pricedTurnsCount: number;
+	totalTurnsCount: number;
+	retryChurnRunsCount: number;
+	retryChurnRatePct: number | null;
+	retryTokenWastePct: number | null;
+	avgReviewRounds: number | null;
+	maxReviewRounds: number;
+	/** Point-in-time gauge: latest stat_id per active effort only (never summed over history). */
+	openCriticalRisks: number;
+	latencyDistribution: CrewLatencyDistribution;
+	unverifiedRunsCount: number;
+	unverifiedCostUsd: number | null;
+	specialtyCounters: CrewSpecialtyCounters;
+	firstSeenAtMs: number | null;
+	lastActiveAtMs: number | null;
+}
+
+export interface CrewManagerStamp {
+	stampId: string;
+	label: string;
+	note: string;
+	/** Always true so UI and exports explicitly distinguish Non-VV fun stamps. */
+	nonVvBadge: true;
+	createdAtMs: number;
+}
+
+export interface CrewCommendation {
+	commendationId: string;
+	personaId: string;
+	workspaceHash: string | null;
+	taskId: string | null;
+	note: string;
+	nonVvBadge: true;
+	createdAtMs: number;
+}
+
+export interface CrewBanterEvent {
+	banterId: string;
+	personaId: string;
+	alterEgoId: string | null;
+	kind: CrewBanterKind;
+	mode: 'deterministic' | 'ai_spiced';
+	promptLabel: string;
+	/** Plain-text reply capped at `MAX_BANTER_CHARS` (280 chars). */
+	reply: string;
+	receiptRefs: string[];
+	nonVvBadge: true;
+	createdAtMs: number;
+}
+
+/**
+ * Strictly non-audited social and playful metrics (INV-CREW-FUN-01).
+ * Never enters VV accounting, CIS ranking, or default executive exports.
+ */
+export interface CrewDossierSocialStats {
+	kudosCount: number;
+	roastsSurvivedCount: number;
+	banterCount: number;
+	managerStamp: CrewManagerStamp | null;
+	commendations: CrewCommendation[];
+	recentBanter: CrewBanterEvent[];
+}
+
+export interface CrewDossierEffortSummary {
+	effortId: string;
+	title: string;
+	/** Basename / label only (INV-13). */
+	projectName: string;
+	status: string;
+	runs: number;
+	vvProduced: number;
+	tokensTotal: number;
+	costUsd: number | null;
+	lastActiveAtMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// 5-Horizon Contribution Spotlight Contracts
+// ---------------------------------------------------------------------------
+
+/**
+ * Verifiable evidence receipt with INV-13 basename-only fields
+ * (zero raw host paths or canonical workspace roots).
+ */
+export interface CrewContributionReceipt {
+	receiptId: string;
+	sourceTier: 'A' | 'B';
+	sourceKind: CrewDataProvenance;
+	effortId: string | null;
+	effortTitle: string;
+	/** Basename only (INV-13). */
+	projectName: string;
+	runId: string | null;
+	statId: number | null;
+	flashmobSlug: string | null;
+	postNumber: number | null;
+	sliceId: string | null;
+	milestoneId: string | null;
+	releaseVersion: string | null;
+	commitSha: string | null;
+	vvAwarded: number;
+	vvTier: 'tier_a_ledger' | 'tier_b_board' | 'unscored_board_approved';
+	tokensUsed: {
+		input: number;
+		output: number;
+		cacheRead: number;
+		cacheWrite: number;
+		billable: number;
+	};
+	costUsd: number | null;
+	retryCount: number;
+	gatePassed: boolean;
+	acceptedBy: CrewAcceptanceAuthority | null;
+	checkerHandle: string | null;
+	vibesSealVerified: boolean | null;
+	domainSignals: Partial<CrewSpecialtyCounters>;
+	timestampMs: number;
+	/** Bounded <= 240 chars, DLP-sanitized. */
+	evidenceSnippet: string;
+}
+
+export interface CrewContributionScoreBreakdown {
+	totalCis: number;
+	weightProfile: CrewCisWeightProfile;
+	sVv: number;
+	sEffort: number;
+	sLeverage: number;
+	sEfficiency: number;
+	candidateCountInWindow: number;
+	tieBreakerUsed: string | null;
+}
+
+export interface CrewContributionRunnerUp {
+	rank: 2 | 3;
+	candidateId: string;
+	title: string;
+	cisScore: number;
+	weightProfile: CrewCisWeightProfile;
+	vvAwarded: number;
+	receipt: CrewContributionReceipt;
+}
+
+export type CrewContributionHighlightStatus =
+	| 'verified_highlight'
+	| 'unverified_activity_only'
+	| 'no_activity';
+
+export interface CrewContributionHighlight {
+	personaId: string;
+	horizon: CrewContributionHorizon;
+	windowMode: CrewWindowMode;
+	windowStartMs: number;
+	windowEndMs: number;
+	timezone: string;
+	status: CrewContributionHighlightStatus;
+	candidateId: string | null;
+	title: string;
+	effortTitle: string | null;
+	summary: string;
+	whyItMattered: string;
+	cisScore: number | null;
+	weightProfile: CrewCisWeightProfile | null;
+	scoreBreakdown: CrewContributionScoreBreakdown | null;
+	receipt: CrewContributionReceipt | null;
+	runnersUp: CrewContributionRunnerUp[];
+	pinned: boolean;
+	pinnedCandidateId: string | null;
+	narrativeSource: 'deterministic' | 'ai_cached';
+	aiModelUsed: string | null;
+	fingerprintHash: string | null;
+	computedAtMs: number;
+	unverifiedRunsCount: number;
+	unverifiedTokens: number;
+	nearestVerifiedHorizon: CrewContributionHorizon | null;
+	sampleNote: 'single_candidate_in_window' | null;
+}
+
+export interface CrewDossier {
+	profile: CrewPersonaProfile;
+	provenanceSources: CrewDataProvenance[];
+	/** Strictly audited performance & VV KPIs (INV-CREW-FUN-01). */
+	auditedMetrics: CrewDossierAuditedMetrics;
+	/** Strictly isolated non-VV kudos, banter, and manager stamp (INV-CREW-FUN-01). */
+	socialStats: CrewDossierSocialStats;
+	highlights: Record<CrewContributionHorizon, CrewContributionHighlight>;
+	recentEfforts: CrewDossierEffortSummary[];
+	sanitized: boolean;
+}
+
+/** Executive export DTO with `socialStats` structurally omitted (INV-CREW-FUN-01). */
+export type CrewExecutiveDossierExport = Omit<CrewDossier, 'socialStats'>;
+
+// ---------------------------------------------------------------------------
+// Roster Actions, Settings, Status, Chaos Drill & Live Deltas
+// ---------------------------------------------------------------------------
+
+export type CrewRosterAction =
+	| { action: 'hire'; personaId: string; scopeKey?: string }
+	| { action: 'bench'; personaId: string; scopeKey?: string }
+	| { action: 'setAlterEgo'; personaId: string; alterEgoId: string; scopeKey?: string }
+	| { action: 'setBanterLevel'; personaId: string; banterLevel: CrewBanterLevel; scopeKey?: string }
+	| { action: 'setNickname'; personaId: string; nickname: string | null; scopeKey?: string }
+	| { action: 'kudos'; personaId: string; note: string; taskId?: string; workspaceHash?: string }
+	| {
+			action: 'pinHighlight';
+			personaId: string;
+			horizon: CrewContributionHorizon;
+			candidateId: string | null;
+	  };
+
+export interface CrewSettings {
+	configDirOverride: string | null;
+	reposDirOverride: string | null;
+	defaultBanterLevel: CrewBanterLevel;
+	banterMode: 'deterministic' | 'ai_spiced';
+	spotlightAiPolishEnabled: boolean;
+	spotlightProvider: string;
+	workspaceScope: CrewWorkspaceScope;
+	defaultWindowMode: CrewWindowMode;
+	/** Read-only posture badge in MVP (editable writes deferred to Phase 2). */
+	autonomyLevel: CrewAutonomyLevel;
+	showLiveStatusBarChip: boolean;
+	notifyOnGateRejection: boolean;
+}
+
+export interface CrewChaosDrillCheck {
+	id: string;
+	label: string;
+	passed: boolean;
+	detail: string;
+	durationMs: number;
+}
+
+export interface CrewChaosDrillReport {
+	passed: boolean;
+	ranAtMs: number;
+	durationMs: number;
+	checks: CrewChaosDrillCheck[];
+	summary: string;
+}
+
+export interface CrewStatusSummary {
+	enabled: boolean;
+	setupReady: boolean;
+	watchedWorkspaceCount: number;
+	activeTaskCount: number;
+	hiredPersonaCount: number;
+	engagedPersonaCount: number;
+	ledgerConnected: boolean;
+	reconciliation: {
+		totalReconciledTokens: number;
+		totalReconciledCostUsd: number | null;
+		suppressedDuplicateTokens: number;
+		totalAuditedVv: number;
+		crossTeamVvGiven: number;
+		crossTeamVvReceived: number;
+	};
+	updatedAtMs: number;
+}
+
+export interface CrewStateDelta {
+	revision: number;
+	timestampMs: number;
+	kind:
+		| 'snapshot'
+		| 'task_updated'
+		| 'graph_updated'
+		| 'roster_updated'
+		| 'dossier_invalidated'
+		| 'banter_added'
+		| 'setup_updated';
+	taskId?: string;
+	personaId?: string;
+}
+
+// ---------------------------------------------------------------------------
+// Enablement Readiness & One-Click Install Contracts (board.md Post #19)
+// ---------------------------------------------------------------------------
+
+export type CrewMissingComponentKind =
+	| 'prereq'
+	| 'cli'
+	| 'repo'
+	| 'persona'
+	| 'harness'
+	| 'antigravity_drift'
+	| 'doctor';
+
+export interface CrewMissingComponent {
+	id: string;
+	kind: CrewMissingComponentKind;
+	label: string;
+	detail: string;
+	required: boolean;
+}
+
+export interface CrewHarnessSyncStatus {
+	harnessId: string;
+	detected: boolean;
+	synced: boolean;
+	mode?: CrewAntigravityMode;
+	detail?: string;
+}
+
+export interface CrewSetupReadiness {
+	ready: boolean;
+	checkedAtMs: number;
+	hasGit: boolean;
+	hasNode18Plus: boolean;
+	nodeVersion: string | null;
+	cliInstalled: boolean;
+	cliVersion: string | null;
+	repoInstalled: boolean;
+	installedPersonaIds: string[];
+	expectedPersonaCount: number;
+	harnesses: CrewHarnessSyncStatus[];
+	antigravityDriftDetected: boolean;
+	ledgerDbPresent: boolean;
+	missingComponents: CrewMissingComponent[];
+}
+
+export type CrewSetupPreset = (typeof CREW_SETUP_PRESETS)[number];
+
+export type CrewAntigravityMode = (typeof CREW_ANTIGRAVITY_MODES)[number];
+
+export interface CrewSetupInstallOptions {
+	preset: CrewSetupPreset;
+	personas?: string[];
+	harnesses?: string[];
+	allHarnesses?: boolean;
+	antigravityMode: CrewAntigravityMode;
+	reposDir?: string;
+	dryRun?: boolean;
+}
+
+export type CrewSetupPhase = (typeof CREW_SETUP_PHASES)[number];
+
+export interface CrewSetupProgressEvent {
+	phase: CrewSetupPhase;
+	percent: number;
+	stepLabel: string;
+	logTail: string[];
+	timestampMs: number;
+	error?: string;
+}
+
+export interface CrewSetupValidationCheck {
+	id: string;
+	label: string;
+	passed: boolean;
+	detail: string;
+}
+
+export interface CrewSetupValidationReceipt {
+	passed: boolean;
+	validatedAtMs: number;
+	checks: CrewSetupValidationCheck[];
+	readiness: CrewSetupReadiness;
+	chaosDrill: CrewChaosDrillReport | null;
+	summary: string;
+}
+
+export interface CrewSetupInstallPlan {
+	options: CrewSetupInstallOptions;
+	/** Basename / safe display label of target repo directory (never leaked raw secrets). */
+	repoTargetLabel: string;
+	personasToInstall: string[];
+	harnessesToConfigure: string[];
+	steps: string[];
+	dryRun: true;
+}
+
+// ---------------------------------------------------------------------------
+// INV-CREW-FUN-01 & INV-13 Runtime Firewall Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * Strip `socialStats` from a `CrewDossier` for default executive exports
+ * (INV-CREW-FUN-01). Returns a shallow-cloned object without the social rail.
+ */
+export function stripSocialStatsForExecutiveExport(
+	dossier: CrewDossier
+): CrewExecutiveDossierExport {
+	const { socialStats: _omitted, ...audited } = dossier;
+	return audited;
+}
+
+/**
+ * Runtime verification that a `CrewDossier` preserves the INV-CREW-FUN-01
+ * firewall between `auditedMetrics` and `socialStats`.
+ */
+export function isCrewDossierFirewallIntact(dossier: CrewDossier): boolean {
+	const auditedObj = dossier.auditedMetrics as unknown as Record<string, unknown>;
+	const socialObj = dossier.socialStats as unknown as Record<string, unknown>;
+	const socialOnlyKeys = [
+		'kudosCount',
+		'roastsSurvivedCount',
+		'banterCount',
+		'managerStamp',
+		'commendations',
+		'recentBanter',
+	];
+	const auditedOnlyKeys = [
+		'totalAuditedVv',
+		'vvPerUsd',
+		'vvPerMillionBillableTokens',
+		'vvPerMillionGrossTokens',
+		'firstPassGateRatePct',
+		'wilson95Ci',
+		'totalCostUsd',
+	];
+	if (socialOnlyKeys.some((key) => key in auditedObj)) return false;
+	if (auditedOnlyKeys.some((key) => key in socialObj)) return false;
+	if (dossier.socialStats.managerStamp && dossier.socialStats.managerStamp.nonVvBadge !== true) {
+		return false;
+	}
+	if (dossier.socialStats.commendations.some((c) => c.nonVvBadge !== true)) return false;
+	if (dossier.socialStats.recentBanter.some((b) => b.nonVvBadge !== true)) return false;
+	return true;
+}
+
+/**
+ * Recursively scan any DTO payload to confirm forbidden canonical workspace root keys
+ * (`workspace_root_canonical`, `workspaceRootCanonical`) never leak across IPC/WS/CLI (INV-13).
+ */
+export function hasForbiddenCrewDtoKeys(value: unknown, seen = new Set<unknown>()): boolean {
+	if (value === null || typeof value !== 'object') return false;
+	if (seen.has(value)) return false;
+	seen.add(value);
+	if (Array.isArray(value)) {
+		return value.some((item) => hasForbiddenCrewDtoKeys(item, seen));
+	}
+	for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
+		if (FORBIDDEN_CREW_DTO_KEYS.includes(key)) return true;
+		if (hasForbiddenCrewDtoKeys(entry, seen)) return true;
+	}
+	return false;
+}

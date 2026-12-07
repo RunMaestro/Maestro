@@ -1,0 +1,522 @@
+/**
+ * Pure, bundle-safe Crew plugin constants, hard ceilings, and runtime validators.
+ *
+ * Reconciled against the canonical CrewFlashMob contract (board.md Posts #18-#19):
+ * - Open string persona IDs (never a closed union) so $CREW_CONFIG_DIR/registry/personas/*.json
+ *   and DomainCraft drop-ins load cleanly.
+ * - Strict ingestion, SQLite, watcher, IPC, banter, and graph cardinality ceilings.
+ * - Canonical banter levels, time horizons, and CLI alias parsers.
+ */
+
+export interface CrewBuiltinAlterEgo {
+	readonly id: string;
+	readonly name: string;
+}
+
+export interface CrewBuiltinPersonaCatalogEntry {
+	readonly id: string;
+	readonly handle: string;
+	readonly displayName: string;
+	readonly kind: 'core' | 'specialist';
+	readonly squad: 'governance' | 'build' | 'ops' | 'growth';
+	readonly roleSummary: string;
+	readonly wireEnvelope: string;
+	readonly storeFile: string;
+	readonly gates: readonly string[];
+	readonly pushbackDomain: string;
+	readonly alterEgos: readonly CrewBuiltinAlterEgo[];
+}
+
+/**
+ * Open string persona ID pattern matching Crew ledger.rs `CHECK (length(persona_id) BETWEEN 2 AND 48)`.
+ * Persona IDs are NEVER narrowed to a closed TypeScript union so drop-in and DomainCraft personas
+ * load cleanly without code changes.
+ */
+export const CREW_PERSONA_ID_RE = /^[a-z0-9][a-z0-9_-]{1,47}$/;
+
+/** Runtime guard validating an untrusted persona ID against `CREW_PERSONA_ID_RE`. */
+export function isValidCrewPersonaId(value: unknown): value is string {
+	return typeof value === 'string' && CREW_PERSONA_ID_RE.test(value);
+}
+
+/**
+ * Canonical fallback catalog for the 13 Universal Personas plus `pacemaker` and `tinfoil`
+ * (15 public personas total). Used only as fallback defaults when `$CREW_CONFIG_DIR/registry`
+ * is absent or omits a field.
+ */
+export const CREW_BUILTIN_PERSONA_CATALOG: readonly CrewBuiltinPersonaCatalogEntry[] = [
+	{
+		id: 'headhoncho',
+		handle: 'HeadHoncho',
+		displayName: 'HeadHoncho',
+		kind: 'core',
+		squad: 'governance',
+		roleSummary: 'Executive tie-breaker, charter arbitration, and final decision authority.',
+		wireEnvelope: '[HEADHONCHO-DECISION]',
+		storeFile: '.headhoncho.json',
+		gates: ['Charter-Aligned', 'Deadlock-Resolved', 'Decision-Logged'],
+		pushbackDomain: 'executive_arbitration',
+		alterEgos: [
+			{ id: 'chief-chad', name: 'Chief Chad' },
+			{ id: 'chief-chloe', name: 'Chief Chloe' },
+		],
+	},
+	{
+		id: 'rainmaker',
+		handle: 'RainMaker',
+		displayName: 'RainMaker',
+		kind: 'core',
+		squad: 'governance',
+		roleSummary: 'Product ROI, 80% MVP cutline enforcement, and North Star value discipline.',
+		wireEnvelope: '[RAINMAKER-TASK]',
+		storeFile: '.rainmaker.json',
+		gates: ['Value-Proven', 'Cutline-Locked', 'Zero-Bloat'],
+		pushbackDomain: 'product_value',
+		alterEgos: [
+			{ id: 'value-val', name: 'Value Val' },
+			{ id: 'value-valentino', name: 'Value Valentino' },
+		],
+	},
+	{
+		id: 'propellerhead',
+		handle: 'PropellerHead',
+		displayName: 'PropellerHead',
+		kind: 'core',
+		squad: 'build',
+		roleSummary: 'Systems decomposition, disjoint DAG slicing, and architectural invariants.',
+		wireEnvelope: '[PROPELLERHEAD-SPEC]',
+		storeFile: '.propellerhead.json',
+		gates: ['Disjoint-DAG', 'Invariants-Locked', 'Root-Cause-Immunized'],
+		pushbackDomain: 'architecture',
+		alterEgos: [
+			{ id: 'decomp-danny', name: 'Decomp Danny' },
+			{ id: 'decomp-dani', name: 'Decomp Dani' },
+		],
+	},
+	{
+		id: 'neckbeard',
+		handle: 'NeckBeard',
+		displayName: 'NeckBeard',
+		kind: 'core',
+		squad: 'build',
+		roleSummary: 'Core engineering correctness, boundary safety, scale proofs, and hostile tests.',
+		wireEnvelope: '[NECKBEARD-DONE]',
+		storeFile: '.neckbeard.json',
+		gates: ['Safe', 'Fast and scalable at the named number', 'Done'],
+		pushbackDomain: 'engineering_correctness',
+		alterEgos: [
+			{ id: 'ashy-larry', name: 'Ashy Larry' },
+			{ id: 'ashy-lari', name: 'Ashy Lari' },
+		],
+	},
+	{
+		id: 'hipster',
+		handle: 'Hipster',
+		displayName: 'Hipster',
+		kind: 'core',
+		squad: 'build',
+		roleSummary: 'UX/DX craft, 5-second visual hierarchy, accessibility, and Live Glass proofs.',
+		wireEnvelope: '[HIPSTER-VERIFIED]',
+		storeFile: '.hipster.json',
+		gates: ['Obvious', 'Polished', 'Live-Verified'],
+		pushbackDomain: 'ux_experience',
+		alterEgos: [
+			{ id: 'slick-sammy', name: 'Slick Sammy' },
+			{ id: 'slick-samantha', name: 'Slick Samantha' },
+		],
+	},
+	{
+		id: 'edgelord',
+		handle: 'EdgeLord',
+		displayName: 'EdgeLord',
+		kind: 'core',
+		squad: 'build',
+		roleSummary: 'Adversarial security red-teaming, trust boundaries, race storms, and DLP floors.',
+		wireEnvelope: '[EDGELORD-REPORT]',
+		storeFile: '.edgelord.json',
+		gates: ['Threat-Modeled', 'Fail-Closed', 'Bulletproof'],
+		pushbackDomain: 'security_redteam',
+		alterEgos: [
+			{ id: 'ruckus-ronnie', name: 'Ruckus Ronnie' },
+			{ id: 'ruckus-ronica', name: 'Ruckus Ronica' },
+		],
+	},
+	{
+		id: 'infrasmith',
+		handle: 'InfraSmith',
+		displayName: 'InfraSmith',
+		kind: 'specialist',
+		squad: 'ops',
+		roleSummary:
+			'Infrastructure as code, rollback verification, deployment safety, and FinOps caps.',
+		wireEnvelope: '[INFRASMITH-PLAN]',
+		storeFile: '.infrasmith.json',
+		gates: ['Rollback-Verified', 'IaC-Validated', 'FinOps-Capped'],
+		pushbackDomain: 'infrastructure_ops',
+		alterEgos: [
+			{ id: 'iron-ike', name: 'Iron Ike' },
+			{ id: 'iron-iris', name: 'Iron Iris' },
+		],
+	},
+	{
+		id: 'userchamp',
+		handle: 'UserChamp',
+		displayName: 'UserChamp',
+		kind: 'specialist',
+		squad: 'ops',
+		roleSummary: 'Customer advocacy, bug reproduction verification, and closed-loop triage.',
+		wireEnvelope: '[USERCHAMP-TRIAGE]',
+		storeFile: '.userchamp.json',
+		gates: ['Repro-Verified', 'Closed-Loop', 'User-Clear'],
+		pushbackDomain: 'customer_support',
+		alterEgos: [
+			{ id: 'champ-charlie', name: 'Champ Charlie' },
+			{ id: 'champ-charlotte', name: 'Champ Charlotte' },
+		],
+	},
+	{
+		id: 'redline',
+		handle: 'RedLine',
+		displayName: 'RedLine',
+		kind: 'specialist',
+		squad: 'governance',
+		roleSummary: 'Legal, licensing, privacy, and compliance policy-to-code verification.',
+		wireEnvelope: '[REDLINE-REVIEW]',
+		storeFile: '.redline.json',
+		gates: ['License-Clean', 'Policy-Enforced', 'Compliance-Signed'],
+		pushbackDomain: 'legal_compliance',
+		alterEgos: [
+			{ id: 'clause-carl', name: 'Clause Carl' },
+			{ id: 'clause-claire', name: 'Clause Claire' },
+		],
+	},
+	{
+		id: 'storyteller',
+		handle: 'StoryTeller',
+		displayName: 'StoryTeller',
+		kind: 'specialist',
+		squad: 'growth',
+		roleSummary: 'Proof-backed product messaging, release narratives, and documentation clarity.',
+		wireEnvelope: '[STORYTELLER-COPY]',
+		storeFile: '.storyteller.json',
+		gates: ['Proof-Backed', 'Jargon-Free', 'Launch-Ready'],
+		pushbackDomain: 'narrative_comms',
+		alterEgos: [
+			{ id: 'scribe-sam', name: 'Scribe Sam' },
+			{ id: 'scribe-sara', name: 'Scribe Sara' },
+		],
+	},
+	{
+		id: 'cloutchaser',
+		handle: 'CloutChaser',
+		displayName: 'CloutChaser',
+		kind: 'specialist',
+		squad: 'growth',
+		roleSummary: 'Distribution, community engagement, launch safety checks, and social reach.',
+		wireEnvelope: '[CLOUTCHASER-DROP]',
+		storeFile: '.cloutchaser.json',
+		gates: ['Brand-Safe', 'Audience-Fit', 'Receipt-Linked'],
+		pushbackDomain: 'distribution_growth',
+		alterEgos: [
+			{ id: 'hype-hank', name: 'Hype Hank' },
+			{ id: 'hype-hannah', name: 'Hype Hannah' },
+		],
+	},
+	{
+		id: 'measureup',
+		handle: 'MeasureUp',
+		displayName: 'MeasureUp',
+		kind: 'specialist',
+		squad: 'growth',
+		roleSummary: 'Verified Value accounting, statistical rigor, unit economics, and anti-gaming.',
+		wireEnvelope: '[MEASUREUP-AUDIT]',
+		storeFile: '.measureup.json',
+		gates: ['Instrumented-Clean', 'Statistically-Honest', 'Margin-Positive'],
+		pushbackDomain: 'metrics_analytics',
+		alterEgos: [
+			{ id: 'delta-dave', name: 'Delta Dave' },
+			{ id: 'delta-dana', name: 'Delta Dana' },
+		],
+	},
+	{
+		id: 'dealmaker',
+		handle: 'DealMaker',
+		displayName: 'DealMaker',
+		kind: 'specialist',
+		squad: 'growth',
+		roleSummary: 'Enterprise positioning, ICP proposals, commercial qualification, and ROI proofs.',
+		wireEnvelope: '[DEALMAKER-BRIEF]',
+		storeFile: '.dealmaker.json',
+		gates: ['ICP-Verified', 'ROI-Grounded', 'Scope-Bounded'],
+		pushbackDomain: 'commercial_deals',
+		alterEgos: [
+			{ id: 'closer-mike', name: 'Closer Mike' },
+			{ id: 'closer-michele', name: 'Closer Michele' },
+		],
+	},
+	{
+		id: 'pacemaker',
+		handle: 'PaceMaker',
+		displayName: 'PaceMaker',
+		kind: 'specialist',
+		squad: 'ops',
+		roleSummary:
+			'Wave cadence monitoring, stall detection, SLA pacing, and unsticking coordination.',
+		wireEnvelope: '[PACEMAKER-PULSE]',
+		storeFile: '.pacemaker.json',
+		gates: ['Cadence-Healthy', 'No-Silent-Stalls', 'Escalation-Clean'],
+		pushbackDomain: 'execution_cadence',
+		alterEgos: [
+			{ id: 'tempo-tom', name: 'Tempo Tom' },
+			{ id: 'tempo-tessa', name: 'Tempo Tessa' },
+		],
+	},
+	{
+		id: 'tinfoil',
+		handle: 'TinFoil',
+		displayName: 'TinFoil',
+		kind: 'specialist',
+		squad: 'governance',
+		roleSummary:
+			'Privacy threat modeling, enclave compartment checks, and zero-exfiltration audits.',
+		wireEnvelope: '[TINFOIL-SHIELD]',
+		storeFile: '.tinfoil.json',
+		gates: ['Zero-Leak', 'Enclave-Isolated', 'DLP-Verified'],
+		pushbackDomain: 'privacy_enclave',
+		alterEgos: [
+			{ id: 'cipher-sid', name: 'Cipher Sid' },
+			{ id: 'cipher-sylvia', name: 'Cipher Sylvia' },
+		],
+	},
+] as const;
+
+export const CREW_UNIVERSAL_PERSONA_IDS: readonly string[] = [
+	'headhoncho',
+	'rainmaker',
+	'propellerhead',
+	'neckbeard',
+	'hipster',
+	'edgelord',
+	'infrasmith',
+	'userchamp',
+	'redline',
+	'storyteller',
+	'cloutchaser',
+	'measureup',
+	'dealmaker',
+] as const;
+
+export const CREW_PUBLIC_PERSONA_IDS: readonly string[] = CREW_BUILTIN_PERSONA_CATALOG.map(
+	(entry) => entry.id
+);
+
+export const CREW_FOUNDING_FIVE_IDS: readonly string[] = [
+	'rainmaker',
+	'propellerhead',
+	'neckbeard',
+	'hipster',
+	'edgelord',
+] as const;
+
+export const CREW_BUILTIN_PERSONA_MAP: Readonly<Record<string, CrewBuiltinPersonaCatalogEntry>> =
+	Object.fromEntries(CREW_BUILTIN_PERSONA_CATALOG.map((entry) => [entry.id, entry]));
+
+// ---------------------------------------------------------------------------
+// Reconciled Hard Ceilings (board.md Post #18)
+// ---------------------------------------------------------------------------
+
+/** Max bytes read from any single workspace persona JSON sidecar (512 KiB). */
+export const MAX_SIDECAR_BYTES = 512 * 1024;
+/** Max bytes parsed from any FlashMob board.md file (1 MiB). */
+export const MAX_BOARD_BYTES = 1024 * 1024;
+/** Max bytes tailed from board.md for live stage streaming (256 KiB). */
+export const MAX_BOARD_LIVE_TAIL_BYTES = 256 * 1024;
+/** Max FlashMob directories scanned per watched workspace. */
+export const MAX_FLASHMOB_DIRS = 64;
+/** Max concurrently watched local Maestro workspaces. */
+export const MAX_WATCHED_WORKSPACES = 4;
+/** Maximum directory depth for targeted workspace watchers. */
+export const WATCHER_MAX_DEPTH = 2;
+/** Minimum debounce interval (ms) for workspace filesystem events. */
+export const WATCHER_DEBOUNCE_MS = 250;
+/** Minimum coalescing interval (ms) for IPC delta pushes (max 4 Hz). */
+export const IPC_THROTTLE_MS = 250;
+/** Maximum serialized byte length for any single Crew IPC push payload (256 KiB). */
+export const MAX_IPC_PAYLOAD_BYTES = 256 * 1024;
+/** Read-only SQLite busy timeout (ms) when reading external Crew/FlashMob databases. */
+export const SQLITE_BUSY_TIMEOUT_MS = 1500;
+/** Maximum rows returned by any single read-only SQLite snapshot query. */
+export const SQLITE_MAX_QUERY_ROWS = 1000;
+/** Idle timeout (ms) before closing a read-only external SQLite handle. */
+export const SQLITE_IDLE_CLOSE_MS = 10_000;
+/** Max graph nodes ingested into CrewGraphModel before deterministic truncation. */
+export const MAX_INGESTED_GRAPH_NODES = 64;
+/** Max graph edges ingested into CrewGraphModel before deterministic truncation. */
+export const MAX_INGESTED_GRAPH_EDGES = 256;
+/** Max visible nodes rendered in expanded UML diagram view before +N overflow clustering. */
+export const MAX_VISIBLE_GRAPH_NODES = 32;
+/** Max visible edges rendered in expanded UML diagram view before +N overflow clustering. */
+export const MAX_VISIBLE_GRAPH_EDGES = 64;
+/** Max nodes shown in overview mode before auto-clustering into Phase Cluster Nodes. */
+export const OVERVIEW_CLUSTER_MAX_NODES = 9;
+/** Max connectors shown in overview mode before auto-clustering. */
+export const OVERVIEW_CLUSTER_MAX_EDGES = 12;
+/** Max sequence steps retained in a single CrewGraphModel snapshot. */
+export const MAX_SEQUENCE_STEPS = 200;
+/** Max plain-text characters permitted in any banter reply. */
+export const MAX_BANTER_CHARS = 280;
+/** Max characters permitted in a persona nickname. */
+export const MAX_NICKNAME_CHARS = 40;
+/** Max characters permitted in a Manager Kudos commendation note. */
+export const MAX_COMMENDATION_CHARS = 280;
+/** Max characters permitted in a contribution receipt evidence snippet. */
+export const MAX_EVIDENCE_SNIPPET_CHARS = 240;
+/** Max bounded bytes retained in the One-Click Setup log ring buffer (256 KiB). */
+export const MAX_SETUP_LOG_TAIL_BYTES = 256 * 1024;
+/** Max idle gap (ms) merged into active compute time (25 min, parity with telemetry.rs). */
+export const MAX_ACTIVE_TURN_GAP_MS = 25 * 60 * 1000;
+
+/** Sample-size thresholds for MeasureUp statistical honesty tiers. */
+export const MIN_SAMPLE_SIZE_DEVELOPING = 5;
+export const MIN_SAMPLE_SIZE_ESTABLISHED = 20;
+/** Threshold below which Dossier surfaces an explicit priced-turn coverage warning badge. */
+export const PRICED_TURN_COVERAGE_WARNING_PCT = 80;
+
+// ---------------------------------------------------------------------------
+// Canonical Enums & Parsers
+// ---------------------------------------------------------------------------
+
+/** Canonical Banter Level enum (board.md Post #18). */
+export const CREW_BANTER_LEVELS = ['off', 'playful', 'unhinged-lite'] as const;
+export type CrewBanterLevelValue = (typeof CREW_BANTER_LEVELS)[number];
+
+export function isCrewBanterLevel(value: unknown): value is CrewBanterLevelValue {
+	return typeof value === 'string' && (CREW_BANTER_LEVELS as readonly string[]).includes(value);
+}
+
+/** Canonical playful interaction kinds. */
+export const CREW_BANTER_KINDS = ['poke', 'roast', 'hype', 'pip', 'watercooler'] as const;
+export type CrewBanterKindValue = (typeof CREW_BANTER_KINDS)[number];
+
+/** Canonical Contribution Spotlight time horizon keys. */
+export const CREW_CONTRIBUTION_HORIZONS = ['day', 'week', 'month', 'quarter', 'year'] as const;
+export type CrewContributionHorizonValue = (typeof CREW_CONTRIBUTION_HORIZONS)[number];
+
+/** Short CLI aliases mapped to canonical Contribution Spotlight horizon keys. */
+export const CREW_HORIZON_SHORT_ALIASES: Readonly<Record<string, CrewContributionHorizonValue>> = {
+	'1d': 'day',
+	'1w': 'week',
+	'1m': 'month',
+	'1q': 'quarter',
+	'1y': 'year',
+};
+
+/** Rolling window length in days for each canonical horizon. */
+export const CREW_HORIZON_ROLLING_DAYS: Readonly<Record<CrewContributionHorizonValue, number>> = {
+	day: 1,
+	week: 7,
+	month: 30,
+	quarter: 90,
+	year: 365,
+};
+
+/** Compact UI pill label for each canonical horizon. */
+export const CREW_HORIZON_SHORT_LABELS: Readonly<Record<CrewContributionHorizonValue, string>> = {
+	day: '1D',
+	week: '1W',
+	month: '1M',
+	quarter: '1Q',
+	year: '1Y',
+};
+
+/**
+ * Parse a canonical horizon name (`day`..`year`) or short CLI alias (`1d`..`1y`),
+ * case-insensitively. Returns `null` for unrecognized input.
+ */
+export function parseCrewHorizon(input: unknown): CrewContributionHorizonValue | null {
+	if (typeof input !== 'string') return null;
+	const normalized = input.trim().toLowerCase();
+	if (normalized.length === 0) return null;
+	if ((CREW_CONTRIBUTION_HORIZONS as readonly string[]).includes(normalized)) {
+		return normalized as CrewContributionHorizonValue;
+	}
+	return CREW_HORIZON_SHORT_ALIASES[normalized] ?? null;
+}
+
+/** Canonical window modes for Contribution Spotlight calculations. */
+export const CREW_WINDOW_MODES = ['rolling', 'calendar'] as const;
+
+/** Canonical statistical sample-size honesty tiers. */
+export const CREW_SAMPLE_TIERS = ['no_data', 'early_signal', 'developing', 'established'] as const;
+export type CrewSampleTierValue = (typeof CREW_SAMPLE_TIERS)[number];
+
+/** Classify verified sample size `n` into MeasureUp's canonical sample tier. */
+export function classifyCrewSampleTier(verifiedRunsCount: number): CrewSampleTierValue {
+	if (!Number.isFinite(verifiedRunsCount) || verifiedRunsCount <= 0) return 'no_data';
+	if (verifiedRunsCount < MIN_SAMPLE_SIZE_DEVELOPING) return 'early_signal';
+	if (verifiedRunsCount < MIN_SAMPLE_SIZE_ESTABLISHED) return 'developing';
+	return 'established';
+}
+
+/** Reconciled monotonic CIS weight profiles (board.md Post #18 Section 3). */
+export const CREW_CIS_WEIGHT_PROFILES = {
+	standard_delivery: {
+		vv: 0.45,
+		effort: 0.2,
+		leverage: 0.2,
+		efficiency: 0.15,
+	},
+	gate_specialist: {
+		vv: 0.0,
+		effort: 0.3,
+		leverage: 0.5,
+		efficiency: 0.2,
+	},
+} as const;
+
+/** Canonical One-Click Setup presets (board.md Post #19). */
+export const CREW_SETUP_PRESETS = [
+	'all',
+	'founding-5',
+	'executive',
+	'build',
+	'ops',
+	'growth',
+	'custom',
+] as const;
+
+/** Supported local harness identifiers probed by CrewSetupService. */
+export const CREW_SUPPORTED_HARNESSES = [
+	'claude',
+	'codex',
+	'antigravity',
+	'opencode',
+	'grok',
+	'copilot',
+	'pi',
+	'gemini',
+] as const;
+
+/** Antigravity persona install modes (`skills` = 1x default; `agents` = legacy/explicit). */
+export const CREW_ANTIGRAVITY_MODES = ['skills', 'agents'] as const;
+
+/** Ordered One-Click Setup lifecycle phases (board.md Post #19). */
+export const CREW_SETUP_PHASES = [
+	'checking',
+	'downloading',
+	'installing_personas',
+	'configuring_harnesses',
+	'validating',
+	'ready',
+	'failed',
+	'cancelled',
+] as const;
+
+/**
+ * Forbidden canonical workspace path keys that MUST NEVER appear on any shared Crew DTO
+ * crossing IPC, WebSocket, or CLI boundaries (INV-13 / EdgeLord Floor #1 & #4).
+ */
+export const FORBIDDEN_CREW_DTO_KEYS: readonly string[] = [
+	'workspace_root_canonical',
+	'workspaceRootCanonical',
+] as const;
