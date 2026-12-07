@@ -98,6 +98,13 @@ export interface FeedbackSubmitResponse {
 	error?: string;
 	issueUrl?: string;
 	/**
+	 * Parts of the report that were dropped so the rest could be filed: a
+	 * screenshot that could not be uploaded, or a support package or performance
+	 * trace that could not be built. The issue exists; these say what is missing
+	 * from it.
+	 */
+	warnings?: string[];
+	/**
 	 * gh refused the request in a way signing in again can fix (expired or
 	 * revoked token, org OAuth restriction, missing scope).
 	 */
@@ -137,6 +144,61 @@ export interface FeedbackConversationSubmitPayload {
 	attachments?: FeedbackAttachmentPayload[];
 	/** Generate a support package and link it from the issue. */
 	includeDebugPackage?: boolean;
+	/**
+	 * Absolute path to a temp performance-trace .zip captured via
+	 * debug:stopProfilingToFile. When present, it is uploaded and linked in the
+	 * issue body, then deleted.
+	 */
+	performanceTracePath?: string;
+	/**
+	 * Identity of this report as the user last reviewed it, from
+	 * `feedbackReportFingerprint()`. The service refuses to file when the
+	 * payload no longer matches, so a report cannot change between review and
+	 * submit. Omit it when there is no separate review step (the CLI).
+	 */
+	reviewedFingerprint?: string;
+}
+
+/** The part of an attachment that identifies it in a report fingerprint. */
+export interface FeedbackAttachmentIdentity {
+	name: string;
+}
+
+/** What identifies one structured report, as the renderer and main agree on it. */
+export interface FeedbackReportFingerprintInput {
+	category: FeedbackCategory;
+	summary: string;
+	expectedBehavior: string;
+	actualBehavior: string;
+	reproductionSteps?: string;
+	additionalContext?: string;
+	includeDebugPackage?: boolean;
+	attachments?: ReadonlyArray<FeedbackAttachmentIdentity>;
+}
+
+/**
+ * Canonical identity of a structured report.
+ *
+ * Used to refuse a report that changed after the user reviewed it, and to
+ * refuse filing the same report twice. Normalizes line endings and surrounding
+ * whitespace per field so the renderer and the main process agree on the same
+ * report, and scopes the identity to what the user wrote: text, attachment
+ * names, and the support-package choice. Temp paths (the performance trace) are
+ * deliberately excluded because they change on every capture.
+ */
+export function feedbackReportFingerprint(input: FeedbackReportFingerprintInput): string {
+	const field = (value: string | undefined) =>
+		(value ?? '').replace(/\r\n/g, '\n').replace(/\r/g, '\n').trim();
+	return [
+		input.category,
+		field(input.summary),
+		field(input.expectedBehavior),
+		field(input.actualBehavior),
+		field(input.reproductionSteps),
+		field(input.additionalContext),
+		input.includeDebugPackage ? 'debug-package' : '',
+		(input.attachments ?? []).map((attachment) => field(attachment.name)).join('\u0000'),
+	].join('\u0001');
 }
 
 /** One possible duplicate returned by the issue search. */
@@ -153,4 +215,69 @@ export interface FeedbackIssueMatch {
 
 export interface FeedbackIssueSearchResponse {
 	issues: FeedbackIssueMatch[];
+}
+
+export interface FeedbackDraftAttachment {
+	id: string;
+	name: string;
+	dataUrl: string;
+	sizeBytes: number;
+}
+
+export interface FeedbackDraftMessage {
+	role: 'user' | 'assistant' | 'system';
+	content: string;
+	timestamp: number;
+	confidence?: number;
+	category?: FeedbackCategory;
+	summary?: string;
+}
+
+export interface FeedbackDraftStructured {
+	expectedBehavior: string;
+	actualBehavior: string;
+	reproductionSteps: string;
+	additionalContext: string;
+}
+
+/**
+ * The parsed assistant response captured when a draft reaches the submit-ready
+ * state. Persisting it lets a resumed draft stay submittable without forcing
+ * the user to send another message to regenerate the structured fields.
+ */
+export interface FeedbackDraftResponse {
+	confidence: number;
+	ready: boolean;
+	message: string;
+	category: FeedbackCategory;
+	summary: string;
+	structured: FeedbackDraftStructured;
+}
+
+/** A persisted, resumable Send Feedback conversation. */
+export interface FeedbackDraft {
+	id: string;
+	suggestedName: string;
+	category: FeedbackCategory;
+	summary: string;
+	confidence: number;
+	agentType: string;
+	messages: FeedbackDraftMessage[];
+	attachments: FeedbackDraftAttachment[];
+	inputDraft: string;
+	includeDebugPackage: boolean;
+	createdAt: number;
+	updatedAt: number;
+	lastResponse?: FeedbackDraftResponse | null;
+}
+
+/** One issue the user filed, kept locally so the modal can list its state. */
+export interface SubmittedIssue {
+	number: number;
+	url: string;
+	title: string;
+	category: FeedbackCategory;
+	submittedAt: number;
+	state: 'open' | 'closed';
+	lastCheckedAt: number;
 }

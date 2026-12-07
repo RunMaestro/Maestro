@@ -18,7 +18,18 @@ import { findHits } from './searchHits';
 import { buildRangeAtOffset, scrollRangeIntoView } from '../search/scrollToOffset';
 import { FAST_BLOCK_CLASS, generateProseCss } from './proseStyles';
 import { ACTIVE_HEADING_FOLD_PX } from '../shared/headings';
+import { FLOATING_CONTROLS_CLEARANCE_PX } from '../shared/floatingControls';
 import type { MarkdownBlock, MarkdownPreviewFastHandle, MarkdownPreviewFastProps } from './types';
+
+/**
+ * Trailing space after the last block so it scrolls clear of the pane's
+ * floating controls. Module-level so Virtuoso gets a stable component.
+ */
+function FloatingControlsClearance() {
+	return <div aria-hidden style={{ height: FLOATING_CONTROLS_CLEARANCE_PX }} />;
+}
+
+const VIRTUOSO_COMPONENTS = { Footer: FloatingControlsClearance };
 
 /**
  * Threshold above which parsing is deferred to a microtask so the first frame
@@ -287,7 +298,7 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 				{blocks.length === 0 ? (
 					<div
 						data-testid="markdown-fast-skeleton"
-						style={{ padding: '24px', color: theme.colors.textDim, fontSize: '13px' }}
+						style={{ padding: '24px', color: theme.colors.textDim, fontSize: '0.8125rem' }}
 					>
 						Parsing large markdown…
 					</div>
@@ -296,6 +307,7 @@ export const MarkdownPreviewFast = forwardRef<MarkdownPreviewFastHandle, Markdow
 						ref={virtuosoRef}
 						data={blocks}
 						itemContent={renderBlock}
+						components={VIRTUOSO_COMPONENTS}
 						style={{ flex: 1, padding: '0 24px' }}
 						increaseViewportBy={{ top: VIRTUOSO_OVERSCAN_PX, bottom: VIRTUOSO_OVERSCAN_PX }}
 					/>

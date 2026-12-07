@@ -507,6 +507,75 @@ describe('useAutoRunDocumentLoader', () => {
 
 			expect(useBatchStore.getState().documentTree).toEqual([]);
 		});
+
+		it('still loads the list when the selected file changes while the list is loading', async () => {
+			// Switching to an agent mid-run: auto-follow selects the active document
+			// while the first list load is still in flight, which cancels that load.
+			// The next pass must reload the list rather than fetch only the file.
+			let resolveFirstList: (v: any) => void;
+			mockListDocs
+				.mockReturnValueOnce(
+					new Promise((res) => {
+						resolveFirstList = res;
+					})
+				)
+				.mockResolvedValue({ success: true, files: ['doc-a', 'doc-b'], tree: [] });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/docs',
+				autoRunSelectedFile: 'doc-a',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+			await waitFor(() => expect(mockListDocs).toHaveBeenCalledTimes(1));
+
+			act(() => {
+				useSessionStore.setState({
+					sessions: [{ ...session, autoRunSelectedFile: 'doc-b' }],
+				});
+			});
+
+			await act(async () => {
+				resolveFirstList!({ success: true, files: ['doc-a', 'doc-b'], tree: [] });
+			});
+
+			await waitFor(() => {
+				expect(useBatchStore.getState().documentList).toEqual(['doc-a', 'doc-b']);
+			});
+			expect(mockListDocs).toHaveBeenCalledTimes(2);
+			expect(useBatchStore.getState().isLoadingDocuments).toBe(false);
+		});
+
+		it('fetches only the file when the selection changes after the list has loaded', async () => {
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a', 'doc-b'], tree: [] });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/docs',
+				autoRunSelectedFile: 'doc-a',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+			await waitFor(() => {
+				expect(useBatchStore.getState().documentList).toEqual(['doc-a', 'doc-b']);
+			});
+
+			const readsBefore = mockReadDoc.mock.calls.length;
+			act(() => {
+				useSessionStore.setState({
+					sessions: [{ ...useSessionStore.getState().sessions[0], autoRunSelectedFile: 'doc-b' }],
+				});
+			});
+
+			await waitFor(() => {
+				expect(mockReadDoc.mock.calls.length).toBe(readsBefore + 1);
+			});
+			expect(mockReadDoc.mock.calls[readsBefore]).toEqual(['/docs', 'doc-b.md', undefined]);
+			expect(mockListDocs).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	// ========================================================================
@@ -916,6 +985,87 @@ describe('useAutoRunDocumentLoader', () => {
 
 			// listDocs should not have been called again
 			expect(mockListDocs.mock.calls.length).toBe(callCountBefore);
+		});
+
+		it('coalesces a burst of file change events into one trailing refresh (#2208)', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/burst/folder',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+			});
+
+			const callCountBefore = mockListDocs.mock.calls.length;
+
+			// The watcher flushes one event per file. Fire 200 at once, as a copy
+			// of 200 documents would.
+			await act(async () => {
+				await Promise.all(
+					Array.from({ length: 200 }, (_, i) =>
+						fileChangedCallback!({ folderPath: '/burst/folder', filename: `doc-${i}` })
+					)
+				);
+			});
+
+			// One refresh for the first event, one trailing refresh for the rest.
+			expect(mockListDocs.mock.calls.length - callCountBefore).toBe(2);
+		});
+
+		it('still runs the queued trailing refresh when the in-flight one fails', async () => {
+			let fileChangedCallback: ((data: any) => Promise<void>) | null = null;
+			mockOnFileChanged.mockImplementation((cb) => {
+				fileChangedCallback = cb;
+				return vi.fn();
+			});
+
+			mockListDocs.mockResolvedValue({ success: true, files: ['doc-a'], tree: [] });
+			mockReadDoc.mockResolvedValue({ success: true, content: '' });
+
+			const session = createMockSession({
+				id: 'session-1',
+				autoRunFolderPath: '/failing/folder',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+
+			renderHook(() => useAutoRunDocumentLoader());
+
+			await waitFor(() => {
+				expect(fileChangedCallback).not.toBeNull();
+			});
+
+			const callCountBefore = mockListDocs.mock.calls.length;
+			mockListDocs.mockRejectedValueOnce(new Error('listing failed'));
+
+			let firstEventError: unknown;
+			await act(async () => {
+				const first = fileChangedCallback!({
+					folderPath: '/failing/folder',
+					filename: 'doc-1',
+				}).catch((err: unknown) => {
+					firstEventError = err;
+				});
+				// Lands while the first refresh is in flight, so it is queued.
+				const second = fileChangedCallback!({ folderPath: '/failing/folder', filename: 'doc-2' });
+				await Promise.all([first, second]);
+			});
+
+			// The failed pass plus the queued trailing pass, and the failure still surfaces.
+			expect(mockListDocs.mock.calls.length - callCountBefore).toBe(2);
+			expect(firstEventError).toBeInstanceOf(Error);
 		});
 
 		it('reloads selected file content when changed file matches autoRunSelectedFile', async () => {

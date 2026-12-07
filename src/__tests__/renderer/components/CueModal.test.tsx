@@ -86,7 +86,11 @@ const mockCueModalData = vi.hoisted(() => ({
 }));
 const mockOpenCueYamlEditor = vi.fn();
 const mockShowConfirmation = vi.fn();
-vi.mock('../../../renderer/stores/modalStore', () => ({
+// Spread the real module so a new modalStore export cannot break this mock at
+// import time. `fileExplorerStore` calls `registerExternalDestination` at module
+// scope, and a factory mock that omits it throws before any test runs.
+vi.mock('../../../renderer/stores/modalStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/modalStore')>()),
 	getModalActions: () => ({
 		openCueYamlEditor: mockOpenCueYamlEditor,
 		showConfirmation: mockShowConfirmation,
@@ -100,7 +104,7 @@ vi.mock('../../../renderer/stores/modalStore', () => ({
 
 // Mock window.maestro.cue
 const mockGetGraphData = vi.fn().mockResolvedValue([]);
-const mockDeleteYaml = vi.fn().mockResolvedValue(undefined);
+const mockDeleteYaml = vi.fn().mockResolvedValue({ deleted: true, preservedForeign: 0 });
 if (!window.maestro) {
 	(window as unknown as Record<string, unknown>).maestro = {};
 }

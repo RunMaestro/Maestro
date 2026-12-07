@@ -194,9 +194,9 @@ function makePipeline(overrides?: Partial<CuePipeline>): CuePipeline {
 // ─── DEFAULT_TRIGGER_LABELS ──────────────────────────────────────────────────
 
 describe('DEFAULT_TRIGGER_LABELS', () => {
-	it('has entries for all thirteen event types', () => {
+	it('has entries for all fourteen event types', () => {
 		const keys = Object.keys(DEFAULT_TRIGGER_LABELS);
-		expect(keys).toHaveLength(13);
+		expect(keys).toHaveLength(14);
 		expect(keys).toContain('app.startup');
 		expect(keys).toContain('time.heartbeat');
 		expect(keys).toContain('time.scheduled');
@@ -210,6 +210,8 @@ describe('DEFAULT_TRIGGER_LABELS', () => {
 		expect(keys).toContain('cli.trigger');
 		expect(keys).toContain('presence.return');
 		expect(keys).toContain('presence.leave');
+
+		expect(keys).toContain('webhook.received');
 	});
 });
 
@@ -1130,7 +1132,9 @@ describe('usePipelineState', () => {
 		});
 
 		expect(result.current.validationErrors).toEqual([]);
-		expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'test', {});
+		// Fourth arg is the writeYaml options; the editor keeps the default
+		// (preserve another install's subscriptions).
+		expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'test', {}, undefined);
 		expect(result.current.saveStatus).toBe('success');
 		expect(result.current.isDirty).toBe(false);
 	});

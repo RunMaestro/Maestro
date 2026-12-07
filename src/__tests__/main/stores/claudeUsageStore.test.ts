@@ -56,18 +56,23 @@ vi.mock('os', async () => {
 	};
 });
 
+import * as os from 'os';
+import * as path from 'path';
 import {
 	setSnapshot,
 	getSnapshot,
 	getAllSnapshots,
 	getRetainedSnapshots,
+	forgetSnapshots,
 	clear,
+	getStoredExplicitConfigDir,
 	resolveConfigDirKey,
 	SNAPSHOT_RETENTION_MS,
 	SNAPSHOT_TTL_MS,
 	__resetForTests,
 	type UsageSnapshot,
 } from '../../../main/stores/claudeUsageStore';
+import { canonKey } from '../../helpers/pathExpect';
 
 const FROZEN_NOW = new Date('2026-05-15T12:00:00.000Z').getTime();
 
@@ -319,6 +324,30 @@ describe('claudeUsageStore', () => {
 		});
 	});
 
+	describe('forgetSnapshots', () => {
+		it('drops only the named keys, expired ones included', () => {
+			setSnapshot(makeSnapshot({ configDirKey: '/a' }));
+			setSnapshot(
+				makeSnapshot({
+					configDirKey: '/b',
+					sampledAt: new Date(FROZEN_NOW - SNAPSHOT_TTL_MS - 1000).toISOString(),
+				})
+			);
+			setSnapshot(makeSnapshot({ configDirKey: '/c' }));
+
+			forgetSnapshots(['/b', '/c']);
+
+			expect(Object.keys(getRetainedSnapshots())).toEqual(['/a']);
+		});
+
+		it('is a no-op for unknown keys and an empty list', () => {
+			setSnapshot(makeSnapshot({ configDirKey: '/a' }));
+			forgetSnapshots([]);
+			forgetSnapshots(['/nope']);
+			expect(Object.keys(getRetainedSnapshots())).toEqual(['/a']);
+		});
+	});
+
 	describe('clear', () => {
 		it('drops every snapshot', () => {
 			setSnapshot(makeSnapshot({ configDirKey: '/a' }));
@@ -338,28 +367,50 @@ describe('claudeUsageStore', () => {
 	describe('resolveConfigDirKey', () => {
 		it('returns the canonical resolved path when CLAUDE_CONFIG_DIR is set', () => {
 			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: '/Users/test/.claude-gmail' })).toBe(
-				'/Users/test/.claude-gmail'
+				canonKey('/Users/test/.claude-gmail')
 			);
 		});
 
 		it('falls back to ~/.claude when CLAUDE_CONFIG_DIR is unset', () => {
-			expect(resolveConfigDirKey({})).toBe('/Users/test/.claude');
+			expect(resolveConfigDirKey({})).toBe(canonKey(path.join(os.homedir(), '.claude')));
 		});
 
 		it('canonicalizes redundant separators and trailing slashes', () => {
 			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: '/Users/test/./.claude-gmail/' })).toBe(
-				'/Users/test/.claude-gmail'
+				canonKey('/Users/test/.claude-gmail')
 			);
 		});
 
 		it('canonicalizes ".." segments', () => {
 			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: '/Users/test/foo/../.claude-smash' })).toBe(
-				'/Users/test/.claude-smash'
+				canonKey('/Users/test/.claude-smash')
 			);
 		});
 
 		it('treats CLAUDE_CONFIG_DIR=undefined identically to unset', () => {
-			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: undefined })).toBe('/Users/test/.claude');
+			expect(resolveConfigDirKey({ CLAUDE_CONFIG_DIR: undefined })).toBe(
+				canonKey(path.join(os.homedir(), '.claude'))
+			);
+		});
+	});
+
+	describe('getStoredExplicitConfigDir', () => {
+		it('preserves explicitConfigDir from retained snapshots even after the 24h TTL', () => {
+			const defaultKey = resolveConfigDirKey({});
+			const expiredAt = new Date(Date.now() - SNAPSHOT_TTL_MS - 60_000).toISOString();
+			setSnapshot({
+				...makeSnapshot({ configDirKey: defaultKey }),
+				sampledAt: expiredAt,
+				explicitConfigDir: true,
+			});
+
+			expect(getSnapshot(defaultKey)).toBeNull();
+			expect(getStoredExplicitConfigDir(defaultKey)).toBe(true);
+		});
+
+		it('returns undefined for unknown ~/.claude and true for non-default dirs', () => {
+			expect(getStoredExplicitConfigDir(resolveConfigDirKey({}))).toBeUndefined();
+			expect(getStoredExplicitConfigDir(canonKey('/Users/test/.claude-work'))).toBe(true);
 		});
 	});
 });

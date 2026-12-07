@@ -4,9 +4,13 @@
  */
 
 import { app, ipcMain, BrowserWindow } from 'electron';
+import type Store from 'electron-store';
 import { logger } from '../utils/logger';
 import type { ProcessManager } from '../process-manager';
 import type { WebServer } from '../web-server';
+import type { WindowState } from '../stores/types';
+import type { WindowRegistry } from '../window-registry';
+import { saveAllWindowStates } from '../window-state-persistence';
 import { tunnelManager as tunnelManagerInstance } from '../tunnel-manager';
 import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
@@ -15,7 +19,7 @@ import { stopAllCueRuns } from '../cue/cue-executor';
 import { flushTelemetry } from '../cue/cue-telemetry';
 import { captureException } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
-import { isMacOS } from '../../shared/platformDetection';
+import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 
@@ -38,15 +42,18 @@ const QUIT_CONFIRMATION_TIMEOUT_MS = 5000;
 const FORCE_EXIT_GRACE_MS = 750;
 
 /**
- * Grace window for the macOS update-install path before hard-exiting.
+ * Grace window for the macOS and Linux update-install paths before hard-exiting.
  *
  * By the time before-quit fires, `autoUpdater.quitAndInstall()` has already
- * spawned Squirrel.Mac's ShipIt helper, which only waits for our PID to die
- * before swapping the .app bundle and relaunching - it needs nothing from our
- * in-process teardown. We give the spawned helper a slightly longer settle
- * window than a normal quit (the cost of a failed update is high), then
- * hardExit() to dodge the native-addon finalizer deadlock that the *graceful*
- * teardown hits (see hardExit() and the before-quit handler).
+ * done its part: on macOS it spawned Squirrel.Mac's ShipIt helper, which only
+ * waits for our PID to die before swapping the .app bundle and relaunching. On
+ * Linux the .deb/.rpm/pacman updaters ran the package manager synchronously and
+ * armed `app.relaunch()` (a helper that waits for our PID), and the AppImage
+ * updater moved the new file into place and spawned it. None of them needs our
+ * in-process teardown. We give them a slightly longer settle window than a
+ * normal quit (the cost of a failed update is high), then hardExit() to dodge
+ * the native-addon finalizer deadlock that the *graceful* teardown hits (see
+ * hardExit() and the before-quit handler).
  */
 const UPDATE_EXIT_GRACE_MS = 2000;
 
@@ -92,10 +99,6 @@ export interface QuitHandlerDependencies {
 	getHistoryManager: () => HistoryManager;
 	/** Tunnel manager instance */
 	tunnelManager: typeof tunnelManagerInstance;
-	/** Function to get active grooming session count */
-	getActiveGroomingSessionCount: () => number;
-	/** Function to cleanup all grooming sessions */
-	cleanupAllGroomingSessions: (pm: ProcessManager) => Promise<void>;
 	/** Function to close the stats database */
 	closeStatsDB: () => void;
 	/** Function to stop CLI watcher (optional, may not be started yet) */
@@ -111,6 +114,16 @@ export interface QuitHandlerDependencies {
 	 * flush every open starred tab's transcript to Maestro's mirror before exit.
 	 */
 	getPersistedSessions?: () => Array<Record<string, unknown>>;
+	/**
+	 * Window-state store. When provided alongside {@link getWindowRegistry}, the
+	 * full multi-window layout (bounds, display mode, owned agents, panel state)
+	 * is snapshotted to it during quit cleanup so the next launch can restore it.
+	 * Optional for the phased multi-window rollout and for tests that don't
+	 * exercise persistence.
+	 */
+	windowStateStore?: Store<WindowState>;
+	/** Registry of every open window, the source of truth for the saved layout. */
+	getWindowRegistry?: () => WindowRegistry | null;
 }
 
 /** Quit handler state */
@@ -122,10 +135,9 @@ interface QuitHandlerState {
 	/** Safety timeout for quit confirmation - forces quit if renderer never responds */
 	confirmationTimeout: ReturnType<typeof setTimeout> | null;
 	/**
-	 * Whether this quit is the auto-updater installing an update. On that path we
-	 * must let Electron's graceful will-quit/quit teardown run so electron-updater
-	 * can apply the update (Squirrel.Mac install-on-quit, the Windows NSIS handoff).
-	 * The force-exit fallback is skipped when this is set.
+	 * Whether this quit is the auto-updater installing an update. On macOS and
+	 * Linux it hard-exits after {@link UPDATE_EXIT_GRACE_MS}; on Windows the
+	 * graceful will-quit/quit teardown runs for the NSIS handoff.
 	 */
 	installingUpdate: boolean;
 	/** Guards against re-entrant before-quit running cleanup / arming the timer twice. */
@@ -162,14 +174,14 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		getWebServer,
 		getHistoryManager,
 		tunnelManager,
-		getActiveGroomingSessionCount,
-		cleanupAllGroomingSessions,
 		closeStatsDB,
 		stopCliWatcher,
 		stopSettingsWatcher,
 		powerManager,
 		stopSessionCleanup,
 		getPersistedSessions,
+		windowStateStore,
+		getWindowRegistry,
 	} = deps;
 
 	const state: QuitHandlerState = {
@@ -205,7 +217,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// repeat quit attempts stay suppressed; the eventual confirm/cancel from
 			// the modal clears it.
 			ipcMain.on('app:quitConfirmationPending', () => {
-				logger.info('Quit confirmation pending — user deciding, disarming timeout', 'Window');
+				logger.info('Quit confirmation pending - user deciding, disarming timeout', 'Window');
 				clearConfirmationTimeout();
 			});
 
@@ -238,7 +250,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 						state.confirmationTimeout = setTimeout(() => {
 							if (state.isRequestingConfirmation) {
 								logger.warn(
-									'Quit confirmation timed out — renderer did not respond, forcing quit',
+									'Quit confirmation timed out - renderer did not respond, forcing quit',
 									'Window'
 								);
 								state.isRequestingConfirmation = false;
@@ -282,16 +294,23 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 				// through the graceful path instead reintroduced the very deadlock the
 				// hardExit() change was made to avoid, leaving "Maestro (not responding)"
 				// after "Restart to Update" until the user force-quit. So on macOS we
-				// hard-exit here too (after a longer settle window). Windows/Linux keep
-				// the graceful teardown their updater handoffs are written against.
-				const forceExitOnInstall = state.installingUpdate && isMacOS();
+				// hard-exit here too (after a longer settle window).
+				//
+				// Linux is the same: its updaters finish their work inside
+				// quitAndInstall (package manager run + app.relaunch() armed, or the
+				// new AppImage spawned). The graceful path only added ways to fail:
+				// Electron cancels the quit when any window's close is refused (a
+				// page's beforeunload), leaving the update modal open and Maestro
+				// running (#2223), and the teardown can hit the same deadlock.
+				// Windows keeps the graceful teardown its NSIS handoff is written against.
+				const forceExitOnInstall = state.installingUpdate && (isMacOS() || isLinux());
 				if (!state.installingUpdate || forceExitOnInstall) {
 					event.preventDefault();
 					const graceMs = state.installingUpdate ? UPDATE_EXIT_GRACE_MS : FORCE_EXIT_GRACE_MS;
 					setTimeout(() => {
 						logger.info(
 							forceExitOnInstall
-								? 'Hard-exiting after update-install grace window (ShipIt armed; dodging teardown deadlock)'
+								? 'Hard-exiting after update-install grace window (installer handoff armed; dodging teardown deadlock)'
 								: 'Hard-exiting after cleanup grace window',
 							'Shutdown'
 						);
@@ -309,8 +328,8 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			// confirmQuit() is only invoked from the auto-updater's
 			// onBeforeQuitAndInstall hook (the renderer's user-quit path goes through
 			// the 'app:quitConfirmed' IPC handler instead). Mark this so the
-			// before-quit handler skips the force-exit and lets the updater apply the
-			// update via the graceful will-quit/quit teardown.
+			// before-quit handler uses the update grace window (macOS, Linux) or the
+			// graceful will-quit/quit teardown (Windows).
 			state.installingUpdate = true;
 		},
 	};
@@ -339,6 +358,16 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			flushPendingSessionWritesSync();
 		} catch (err) {
 			logger.error(`Error flushing sessions on quit: ${err}`, 'Shutdown');
+		}
+
+		// Snapshot the multi-window layout while every window is still open and its
+		// bounds are valid (windows are destroyed after before-quit). This is
+		// additive to the legacy per-window 'close' save in window-manager.ts and
+		// never throws, so it can't disrupt the rest of cleanup. Skipped when the
+		// window-state store / registry weren't injected (phased rollout, tests).
+		const windowRegistry = getWindowRegistry?.();
+		if (windowStateStore && windowRegistry) {
+			saveAllWindowStates(windowStateStore, windowRegistry);
 		}
 
 		// Stop history manager watcher
@@ -371,17 +400,6 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 			stopSessionCleanup();
 		}
 
-		// Clean up active grooming sessions (context merge/transfer operations)
-		const processManager = getProcessManager();
-		const groomingSessionCount = getActiveGroomingSessionCount();
-		if (groomingSessionCount > 0 && processManager) {
-			logger.info(`Cleaning up ${groomingSessionCount} active grooming session(s)`, 'Shutdown');
-			// Fire and forget - don't await
-			cleanupAllGroomingSessions(processManager).catch((err) => {
-				logger.error(`Error cleaning up grooming sessions: ${err}`, 'Shutdown');
-			});
-		}
-
 		// Kill all active Cue processes (tracked separately from ProcessManager)
 		logger.info('Killing active Cue processes', 'Shutdown');
 		stopAllCueRuns();
@@ -408,7 +426,7 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// underlying mutex is already gone, aborting the main process
 		// (Sentry MAESTRO-3B).
 		logger.info('Killing all running processes', 'Shutdown');
-		processManager?.killAll({ shutdown: true });
+		getProcessManager()?.killAll({ shutdown: true });
 
 		// Clear power save blocker AFTER killAll() to prevent late process output
 		// from re-arming the blocker via addBlockReason()

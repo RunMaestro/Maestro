@@ -48,6 +48,8 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	initCueDb: vi.fn(),
 	closeCueDb: vi.fn(),
 	pruneCueEvents: vi.fn(),
+	failOrphanedRunningEvents: vi.fn(() => 0),
+	getCueFailureStreakRecords: vi.fn(() => []),
 	isCueDbReady: () => true,
 	recordCueEvent: vi.fn(),
 	updateCueEventStatus: vi.fn(),
@@ -115,6 +117,44 @@ function startEngineWithSessions(
 }
 
 describe('CueEngine.saveSettings', () => {
+	it("leaves a cue.yaml that holds only another install's subscriptions untouched", () => {
+		// The file's settings belong to the machine that runs those
+		// subscriptions; rewriting it here would change its bytes and its limits.
+		const engine = startEngineWithSessions([
+			{ id: 's1', projectRoot: '/foreign', config: createMockConfig() },
+			{ id: 's2', projectRoot: '/mixed', config: createMockConfig() },
+		]);
+		const foreignSub = {
+			name: 'theirs',
+			event: 'time.heartbeat',
+			agent_id: 'agent-on-another-mac',
+		};
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yaml.dump({
+				settings: { max_concurrent: 2 },
+				subscriptions:
+					root === '/foreign'
+						? [foreignSub]
+						: [foreignSub, { name: 'ours', event: 'time.heartbeat', agent_id: 's2' }],
+			}),
+		}));
+
+		const result = engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 4,
+			queue_size: 10,
+		});
+
+		expect(result.writtenRoots).toEqual(['/mixed']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		const written = yaml.load(mockWriteCueConfigFile.mock.calls[0][1]) as {
+			subscriptions: unknown[];
+		};
+		expect(written.subscriptions).toContainEqual(foreignSub);
+	});
+
 	it('writes the settings block to every unique config root', () => {
 		const cfg1 = createMockConfig();
 		const cfg2 = createMockConfig();
@@ -169,6 +209,85 @@ describe('CueEngine.saveSettings', () => {
 
 		expect(result.writtenRoots).toEqual(['/shared']);
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+	});
+
+	describe('max_concurrent_commands (command lane)', () => {
+		const base = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+
+		function writtenSettings(callIndex: number): Record<string, unknown> {
+			const written = yaml.load(mockWriteCueConfigFile.mock.calls[callIndex][1]) as {
+				settings: Record<string, unknown>;
+			};
+			return written.settings;
+		}
+
+		it('writes the cap when set and clears it on an explicit 0', () => {
+			const cfg = createMockConfig();
+			const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({ settings: base, subscriptions: [] }),
+			});
+
+			engine.saveSettings({ ...base, max_concurrent_commands: 6 });
+			expect(writtenSettings(0).max_concurrent_commands).toBe(6);
+			expect(engine.getSettings().max_concurrent_commands).toBe(6);
+
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({ settings: writtenSettings(0), subscriptions: [] }),
+			});
+			engine.saveSettings({ ...base, max_concurrent_commands: 0 });
+			expect('max_concurrent_commands' in writtenSettings(1)).toBe(false);
+			expect('max_concurrent_commands' in engine.getSettings()).toBe(false);
+		});
+
+		it("an absent key never wipes another root's lane (only an explicit 0 clears)", () => {
+			const engine = startEngineWithSessions([
+				{ id: 's1', projectRoot: '/proj1', config: createMockConfig() },
+				{ id: 's2', projectRoot: '/proj2', config: createMockConfig() },
+			]);
+			// /proj1 has no lane (the panel reads this one); /proj2 opted in.
+			mockReadCueConfigFile.mockImplementation((root: string) => ({
+				filePath: `${root}/.maestro/cue.yaml`,
+				raw: yaml.dump({
+					settings: root === '/proj2' ? { ...base, max_concurrent_commands: 4 } : base,
+					subscriptions: [],
+				}),
+			}));
+
+			// Editing an unrelated field: the patch has no max_concurrent_commands.
+			engine.saveSettings({ ...base, queue_size: 99 });
+
+			const byRoot = new Map(
+				mockWriteCueConfigFile.mock.calls.map((call, i) => [call[0], writtenSettings(i)])
+			);
+			expect(byRoot.get('/proj2')?.max_concurrent_commands).toBe(4);
+			expect(byRoot.get('/proj2')?.queue_size).toBe(99);
+			expect('max_concurrent_commands' in (byRoot.get('/proj1') ?? {})).toBe(false);
+		});
+
+		it('drains queued runs after saving, so turning the lane on starts waiting commands', () => {
+			const engine = startEngineWithSessions([
+				{ id: 's1', projectRoot: '/proj', config: createMockConfig() },
+			]);
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({ settings: base, subscriptions: [] }),
+			});
+			const runManager = (engine as unknown as { runManager: { drainAllQueues: () => void } })
+				.runManager;
+			const drainSpy = vi.spyOn(runManager, 'drainAllQueues');
+
+			engine.saveSettings({ ...base, max_concurrent_commands: 2 });
+
+			expect(drainSpy).toHaveBeenCalledTimes(1);
+		});
 	});
 
 	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', () => {
@@ -255,6 +374,45 @@ describe('CueEngine.saveSettings', () => {
 		expect(reparsed.settings.timeout_minutes).toBe(60);
 		// ...but the root keeps its OWN owner, not the foreign one we passed in.
 		expect(reparsed.settings.owner_agent_id).toBe('this-roots-own-owner');
+	});
+
+	it('never propagates failure_alert_threshold, and writes none into a root that had none', () => {
+		// The Encore panel saves the whole settings object it read from the FIRST
+		// agent. Broadcasting this per-project value would replace another
+		// project's `0` opt-out with `3`.
+		const engine = startEngineWithSessions([
+			{ id: 's1', projectRoot: '/opted-out', config: createMockConfig() },
+			{ id: 's2', projectRoot: '/unset', config: createMockConfig() },
+		]);
+		const files: Record<string, string> = {
+			'/opted-out': yaml.dump({ settings: { timeout_minutes: 30, failure_alert_threshold: 0 } }),
+			'/unset': yaml.dump({ settings: { timeout_minutes: 30 } }),
+		};
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: files[root],
+		}));
+
+		engine.saveSettings({
+			timeout_minutes: 45,
+			timeout_on_fail: 'break',
+			max_concurrent: 1,
+			queue_size: 10,
+			failure_alert_threshold: 3,
+		});
+
+		const written = Object.fromEntries(
+			mockWriteCueConfigFile.mock.calls.map(([root, content]) => [
+				root,
+				(yaml.load(content) as { settings: Record<string, unknown> }).settings,
+			])
+		);
+		expect(written['/opted-out']).toMatchObject({
+			timeout_minutes: 45,
+			failure_alert_threshold: 0,
+		});
+		expect(written['/unset'].timeout_minutes).toBe(45);
+		expect(written['/unset']).not.toHaveProperty('failure_alert_threshold');
 	});
 
 	it('mirrors new settings into in-memory state so getSettings() returns them immediately', () => {

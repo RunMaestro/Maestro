@@ -72,6 +72,30 @@ describe('jumpToAgent', () => {
 		expect(useGroupChatStore.getState().activeGroupChatId).toBeNull();
 	});
 
+	it('closes the left drawer that would cover the agent on a narrow viewport', () => {
+		const originalWidth = window.innerWidth;
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 390 });
+		seed();
+		useUIStore.setState({ leftSidebarOpen: true });
+
+		jumpToAgent(SESSION_ID);
+
+		expect(useUIStore.getState().leftSidebarOpen).toBe(false);
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+	});
+
+	it('leaves the Left Bar open when it is a permanent column', () => {
+		const originalWidth = window.innerWidth;
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: 1440 });
+		seed();
+		useUIStore.setState({ leftSidebarOpen: true });
+
+		jumpToAgent(SESSION_ID);
+
+		expect(useUIStore.getState().leftSidebarOpen).toBe(true);
+		Object.defineProperty(window, 'innerWidth', { configurable: true, value: originalWidth });
+	});
+
 	it('closes the Document Graph overlay that would cover the agent', () => {
 		seed();
 		useFileExplorerStore.setState({ isGraphViewOpen: true } as never);
@@ -87,6 +111,75 @@ describe('jumpToAgent', () => {
 		jumpToAgent(SESSION_ID, { tabId: 'tab-b' });
 
 		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('tab-b');
+	});
+
+	describe('stayInTiledGroup', () => {
+		const tiled = {
+			activeGroupId: 'g1',
+			tabGroups: [
+				{
+					id: 'g1',
+					layout: {
+						kind: 'split',
+						id: 'root',
+						children: [
+							{ kind: 'leaf', id: 'l1', tab: { type: 'file', id: 'file-1' } },
+							{ kind: 'leaf', id: 'l2', tab: { type: 'ai', id: 'tab-b' } },
+						],
+					},
+				},
+			],
+			aiTabs: [createMockAITab({ id: 'tab-a' }), createMockAITab({ id: 'tab-b' })],
+		} as unknown as Partial<Session>;
+
+		it('makes a pane of the active group active and keeps the split up', () => {
+			seed(tiled);
+			useFileExplorerStore.setState({ isGraphViewOpen: true } as never);
+
+			jumpToAgent(SESSION_ID, { tabId: 'tab-b', stayInTiledGroup: true });
+
+			const session = useSessionStore.getState().sessions[0];
+			expect(session.activeGroupId).toBe('g1');
+			expect(session.activeTabId).toBe('tab-b');
+			// Still dismisses what would cover the agent.
+			expect(useGroupChatStore.getState().activeGroupChatId).toBeNull();
+			expect(useFileExplorerStore.getState().isGraphViewOpen).toBe(false);
+		});
+
+		it('moves focus off a focused file pane, which would hide the composer', () => {
+			seed({
+				...tiled,
+				tabGroups: [{ ...(tiled.tabGroups as never[])[0], focusedPaneId: 'l1' }],
+			} as unknown as Partial<Session>);
+			jumpToAgent(SESSION_ID, { tabId: 'tab-b', stayInTiledGroup: true });
+			const session = useSessionStore.getState().sessions[0];
+			expect(session.tabGroups?.[0].focusedPaneId).toBe('l2');
+			expect(session.activeTabId).toBe('tab-b');
+			expect(session.inputMode).toBe('ai');
+			expect(session.activeGroupId).toBe('g1');
+		});
+
+		it('clears a zoom on another pane, which would hide the target pane', () => {
+			seed(tiled);
+			useUIStore.setState({ zoomedPaneId: 'l1' } as never);
+			jumpToAgent(SESSION_ID, { tabId: 'tab-b', stayInTiledGroup: true });
+			expect(useUIStore.getState().zoomedPaneId).toBeNull();
+		});
+
+		it('keeps a zoom that is already on the target pane', () => {
+			seed(tiled);
+			useUIStore.setState({ zoomedPaneId: 'l2' } as never);
+			jumpToAgent(SESSION_ID, { tabId: 'tab-b', stayInTiledGroup: true });
+			expect(useUIStore.getState().zoomedPaneId).toBe('l2');
+		});
+
+		it('leaves the group for a tab that is not one of its panes', () => {
+			seed(tiled);
+			jumpToAgent(SESSION_ID, { tabId: 'tab-a', stayInTiledGroup: true });
+			const session = useSessionStore.getState().sessions[0];
+			expect(session.activeGroupId).toBeNull();
+			expect(session.activeTabId).toBe('tab-a');
+		});
 	});
 
 	it('ignores a tab id the agent no longer has', () => {

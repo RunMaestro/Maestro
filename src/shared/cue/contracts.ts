@@ -4,6 +4,9 @@
  * Keep these types runtime-agnostic and free of Node/Electron dependencies.
  */
 
+import type { EffortLevel, ModelTier } from '../modelTiers';
+import type { CueFailureStreak } from './failure-streak';
+
 /** Days of the week for scheduled triggers */
 export type CueScheduleDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
 
@@ -32,7 +35,8 @@ export type CueEventType =
 	| 'task.pending'
 	| 'cli.trigger'
 	| 'presence.return'
-	| 'presence.leave';
+	| 'presence.leave'
+	| 'webhook.received';
 
 /** All valid event type values */
 export const CUE_EVENT_TYPES: CueEventType[] = [
@@ -49,10 +53,59 @@ export const CUE_EVENT_TYPES: CueEventType[] = [
 	'cli.trigger',
 	'presence.return',
 	'presence.leave',
+	'webhook.received',
 ];
 
 /** Default `away_minutes` for `presence.*` subscriptions that omit it. */
 export const DEFAULT_PRESENCE_AWAY_MINUTES = 10;
+
+/**
+ * Per-subscription config for `webhook.received` triggers.
+ *
+ * Maestro runs one local HTTP listener (loopback-only by default) shared by
+ * every `webhook.received` subscription across every agent. Each subscription
+ * claims a path segment under `/cue/` and authenticates deliveries with its
+ * own shared secret, so two projects can never read each other's payloads.
+ *
+ * Delivery URL: `http://127.0.0.1:<port>/cue/<path>`. Port and bind host come
+ * from `MAESTRO_CUE_WEBHOOK_PORT` / `MAESTRO_CUE_WEBHOOK_HOST`; to accept
+ * deliveries from the public internet, point a tunnel (ngrok, cloudflared) or
+ * a reverse proxy at the loopback port rather than binding it to 0.0.0.0.
+ */
+export interface CueWebhookConfig {
+	/** URL path segment under `/cue/`. Defaults to a slug of the subscription
+	 *  name when omitted. Multiple subscriptions may share a path - every
+	 *  matching subscription that authenticates receives the delivery. */
+	path?: string;
+	/** Literal shared secret. Discouraged: `cue.yaml` is normally committed.
+	 *  Prefer {@link secret_env}. Exactly one of the two is required. */
+	secret?: string;
+	/** Name of an environment variable holding the shared secret. Read from
+	 *  the Maestro process environment at delivery time, so rotating the
+	 *  secret does not require a config edit. */
+	secret_env?: string;
+	/** When set, deliveries authenticate by HMAC-SHA256 over the raw request
+	 *  body instead of by presenting the secret directly. The header value may
+	 *  be bare hex or `sha256=<hex>` (GitHub / GitLab style). */
+	signature_header?: string;
+}
+
+/**
+ * Normalize a user-supplied webhook path (or a subscription name used as the
+ * fallback) into a URL segment: lowercase, non-alphanumerics collapsed to
+ * single hyphens, trimmed. Returns an empty string when nothing usable
+ * survives, which the config validator reports as an error.
+ *
+ * Lives in the shared contract rather than the listener so the validator can
+ * check a config without pulling the HTTP server into its import graph.
+ */
+export function normalizeWebhookPath(raw: string): string {
+	return raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9]+/g, '-')
+		.replace(/^-+|-+$/g, '');
+}
 
 /** Valid GitHub state filters for polling triggers */
 export type CueGitHubState = 'open' | 'closed' | 'merged' | 'all';
@@ -100,6 +153,14 @@ export interface CueCommandCliCall {
 	target: string;
 	/** Message body. Defaults to `{{CUE_SOURCE_OUTPUT}}` when omitted. */
 	message?: string;
+	/**
+	 * AI tab id (or template variable) within `target` to deliver into. The
+	 * message waits behind a busy turn in that tab (`dispatch --tab --queue`),
+	 * never moves the user's view, and the reply marks the tab unread. A tab
+	 * that is gone when the run fires falls back to a new tab plus a toast, so
+	 * the prompt is never dropped. Omitted: the agent's active tab.
+	 */
+	tab?: string;
 }
 
 /**
@@ -242,6 +303,9 @@ export interface CueSubscription {
 	 *  freezes its tracked revision so raising the cap later resumes from
 	 *  the right point instead of replaying stale activity. */
 	max_notifications?: number;
+	/** Listener config for `webhook.received` events. Required for that event
+	 *  type; ignored for all others. See {@link CueWebhookConfig}. */
+	webhook?: CueWebhookConfig;
 	agent_id?: string;
 	label?: string;
 	fan_in_timeout_minutes?: number;
@@ -256,6 +320,19 @@ export interface CueSubscription {
 	 *  agents later in the chain can access it via per-source template variables
 	 *  like {{CUE_OUTPUT_<NAME>}}. */
 	forward_output_from?: string[];
+	/** Model tier for the agent run (`low | medium | high`), mapped per provider
+	 *  by `resolveTierModel` (Claude: `high` -> `opus`). Mutually exclusive with
+	 *  `model`. Omitted = the agent's configured model. Fan-out targets share it.
+	 *  Ignored by `action: command` and `action: notify`. */
+	tier?: ModelTier;
+	/** Exact model id handed to the agent verbatim. For a model a tier cannot
+	 *  name, or a provider with no tier table (Codex, OpenCode). Mutually
+	 *  exclusive with `tier`. */
+	model?: string;
+	/** Effort level (`low | medium | high`), mapped to the provider's own ladder
+	 *  by `resolveEffortLevel` (Claude: `high` -> `max`). Omitted = the agent's
+	 *  configured effort. */
+	effort?: EffortLevel;
 	/**
 	 * @deprecated Replaced by a downstream `action: command` subscription with
 	 * `command: { mode: 'cli', cli: { command: 'send', target } }`. The
@@ -302,6 +379,20 @@ export interface CueSettings {
 	timeout_minutes: number;
 	timeout_on_fail: 'break' | 'continue';
 	max_concurrent: number;
+	/**
+	 * Opt-in separate lane for `action: command` runs (1-10). When set, command
+	 * runs are counted against this cap on their own per-agent counter, and
+	 * `max_concurrent` covers only the remaining (agent prompt and notify)
+	 * runs, so a long agent prompt cannot delay a shell job that must start on
+	 * time.
+	 *
+	 * Unset (the default) keeps commands in the shared `max_concurrent` slots.
+	 * In memory the key is ABSENT when off, never `undefined`: the settings
+	 * block is dumped back to YAML and js-yaml refuses an `undefined` value.
+	 * `0` is accepted in YAML and from the Settings panel as an explicit "off";
+	 * the normalizer drops it, and `saveSettings` treats it as a clear.
+	 */
+	max_concurrent_commands?: number;
 	queue_size: number;
 	/**
 	 * When multiple agents share the same projectRoot, the config is otherwise
@@ -335,6 +426,34 @@ export interface CueSettings {
 	 * ordinary security-flavored text such as "stop logging the bearer token".
 	 */
 	susfactor_threshold?: number;
+	/**
+	 * Consecutive failed (or timed-out) runs of one subscription before it
+	 * reads as failing: a red toast names the subscription and agent, and the
+	 * dashboard and `cue list` show it as failing until a run succeeds. A
+	 * second alert fires at ten times this count; nothing more until recovery.
+	 * `0` turns the alert off.
+	 *
+	 * Defaults to 3 (`DEFAULT_CUE_FAILURE_ALERT_THRESHOLD`).
+	 */
+	failure_alert_threshold?: number;
+}
+
+/** Highest accepted `settings.max_concurrent_commands`. */
+export const MAX_CUE_CONCURRENT_COMMANDS = 10;
+
+/**
+ * The command-lane cap a raw `settings.max_concurrent_commands` value turns
+ * on, or `undefined` when it leaves the lane off: unset, `0`, or anything that
+ * is not an integer in 1..`MAX_CUE_CONCURRENT_COMMANDS`. An invalid value
+ * falls back to the shared-slot behavior instead of a lane that never admits.
+ */
+export function resolveCommandLaneCap(raw: unknown): number | undefined {
+	return typeof raw === 'number' &&
+		Number.isInteger(raw) &&
+		raw >= 1 &&
+		raw <= MAX_CUE_CONCURRENT_COMMANDS
+		? raw
+		: undefined;
 }
 
 /** Default Cue settings */
@@ -345,7 +464,24 @@ export const DEFAULT_CUE_SETTINGS: CueSettings = {
 	queue_size: 512,
 	susfactor_enabled: true,
 	susfactor_threshold: 0.95,
+	failure_alert_threshold: 3,
 };
+
+/**
+ * Drop the settings that belong to ONE cue.yaml from a settings object, so the
+ * Settings -> Encore Features -> Maestro Cue panel neither reads nor writes
+ * them. That panel reads the first agent's settings and saves the whole object
+ * into EVERY cue.yaml, so a per-root value carried through it would overwrite
+ * every other project's own choice:
+ * - `owner_agent_id` names an agent at that root only (a broadcast owner flags
+ *   every other project with a bogus ownership warning).
+ * - `failure_alert_threshold` is a per-project choice the panel does not show
+ *   (a broadcast would replace one project's `0` opt-out with another's `3`).
+ */
+export function withoutPerRootCueSettings(settings: CueSettings): CueSettings {
+	const { owner_agent_id: _owner, failure_alert_threshold: _threshold, ...global } = settings;
+	return global;
+}
 
 /** Top-level Cue configuration */
 export interface CueConfig {
@@ -420,6 +556,10 @@ export interface CueSessionStatus {
 	 *  projectRoot) or unresolvable (owner_agent_id matches no agent). The
 	 *  dashboard renders a red indicator with this text as the tooltip. */
 	ownershipWarning?: string;
+	/** Subscriptions on this agent whose consecutive-failure streak reached the
+	 *  alert threshold. Omitted when none are failing. The dashboard shows the
+	 *  agent as Failing (red) instead of Active while this is non-empty. */
+	failingSubscriptions?: CueFailureStreak[];
 }
 
 /** Session data with subscriptions for the Cue graph visualization */

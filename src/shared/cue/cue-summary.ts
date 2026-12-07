@@ -33,6 +33,7 @@ export const CUE_EVENT_LABELS: Record<CueEventType, string> = {
 	'cli.trigger': 'CLI Trigger',
 	'presence.return': 'User Returned',
 	'presence.leave': 'User Left',
+	'webhook.received': 'Webhook',
 };
 
 /**

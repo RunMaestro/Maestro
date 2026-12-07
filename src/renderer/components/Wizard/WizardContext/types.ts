@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import type { ToolType, AgentConfig } from '../../../types';
+import type { AdditionalDirectory, ToolType, AgentConfig } from '../../../types';
 
 export type WizardStep =
 	| 'agent-selection'
@@ -56,6 +56,8 @@ export interface WizardState {
 	plannerModel?: string;
 	sessionSshRemoteConfig?: WizardSessionSshRemoteConfig;
 	directoryPath: string;
+	/** Extra directories granted beyond the working directory (prompt-level grants). */
+	additionalDirectories: AdditionalDirectory[];
 	isGitRepo: boolean;
 	detectedAgentPath: string | null;
 	directoryError: string | null;
@@ -100,6 +102,7 @@ export type WizardAction =
 			config: WizardSessionSshRemoteConfig | undefined;
 	  }
 	| { type: 'SET_DIRECTORY_PATH'; path: string }
+	| { type: 'SET_ADDITIONAL_DIRECTORIES'; directories: AdditionalDirectory[] }
 	| { type: 'SET_IS_GIT_REPO'; isGitRepo: boolean }
 	| { type: 'SET_DETECTED_AGENT_PATH'; path: string | null }
 	| { type: 'SET_DIRECTORY_ERROR'; error: string | null }
@@ -126,6 +129,7 @@ export interface SerializableWizardState {
 	selectedAgent: ToolType | null;
 	agentName: string;
 	directoryPath: string;
+	additionalDirectories?: AdditionalDirectory[];
 	isGitRepo: boolean;
 	conversationHistory: WizardMessage[];
 	confidenceLevel: number;
@@ -146,6 +150,12 @@ export interface WizardContextAPI {
 	nextStep: () => void;
 	previousStep: () => void;
 	canProceedToNext: () => boolean;
+	/**
+	 * The existing agent's name when `state.agentName` is already taken (case
+	 * and surrounding spaces ignored), else null. Blocks the agent-selection
+	 * step, since launch would refuse the name anyway.
+	 */
+	duplicateAgentName: string | null;
 	getCurrentStepNumber: () => number;
 	setSelectedAgent: (agent: ToolType | null) => void;
 	setAvailableAgents: (agents: AgentConfig[]) => void;
@@ -159,6 +169,7 @@ export interface WizardContextAPI {
 	setPlannerModel: (model: string | undefined) => void;
 	setSessionSshRemoteConfig: (config: WizardSessionSshRemoteConfig | undefined) => void;
 	setDirectoryPath: (path: string) => void;
+	setAdditionalDirectories: (directories: AdditionalDirectory[]) => void;
 	setIsGitRepo: (isGitRepo: boolean) => void;
 	setDetectedAgentPath: (path: string | null) => void;
 	setDirectoryError: (error: string | null) => void;

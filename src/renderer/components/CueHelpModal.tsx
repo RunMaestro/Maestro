@@ -564,6 +564,56 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							.
 						</p>
 					</div>
+					<div>
+						<p>
+							<strong style={{ color: theme.colors.textMain }}>Webhook</strong>{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								webhook.received
+							</code>
+						</p>
+						<p className="mt-1">
+							Fires when an external service POSTs to Maestro's local webhook listener (default{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								127.0.0.1:17997
+							</code>
+							) at{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								/cue/&lt;path&gt;
+							</code>
+							. Works with GitHub, GitLab, Slack, CI systems, or any script that can send an HTTP
+							request. Every subscription needs a secret - set{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								webhook.secret_env
+							</code>{' '}
+							to keep it out of the committed file, or{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								webhook.signature_header
+							</code>{' '}
+							for senders that sign the body. The payload is exposed as{' '}
+							<code
+								className="px-1 rounded text-xs"
+								style={{ backgroundColor: theme.colors.bgActivity }}
+							>
+								{'{{CUE_WEBHOOK_BODY}}'}
+							</code>
+							.
+						</p>
+					</div>
 					<div
 						className="font-mono text-xs p-3 rounded border space-y-3"
 						style={{
@@ -787,7 +837,7 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TYPE}}'}</code> - Event
 							type (app.startup, time.heartbeat, time.scheduled, file.changed, agent.completed,
 							github.pull_request, github.issue, github.label, task.pending, cli.trigger,
-							presence.return, presence.leave)
+							presence.return, presence.leave, webhook.received)
 						</div>
 						<div>
 							<code style={{ color: theme.colors.accent }}>{'{{CUE_EVENT_TIMESTAMP}}'}</code> -
@@ -1297,6 +1347,11 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						to 10) and processed as slots free.
 					</p>
 					<p>Stale queued events (older than the timeout) are automatically dropped.</p>
+					<p>
+						Command subscriptions share those slots unless you set{' '}
+						<code>max_concurrent_commands</code>. With it set, commands run in their own lane, so a
+						long agent prompt cannot delay a scheduled shell job.
+					</p>
 					<div
 						className="font-mono text-xs p-3 rounded border"
 						style={{
@@ -1307,6 +1362,8 @@ export function CueHelpContent({ theme, cueShortcutKeys }: CueHelpContentProps) 
 						settings:
 						<br />
 						{'  '}max_concurrent: 3{'    '}# Up to 3 parallel runs
+						<br />
+						{'  '}max_concurrent_commands: 6{'  '}# Optional: separate lane for commands
 						<br />
 						{'  '}queue_size: 20{'       '}# Queue up to 20 events
 						<br />

@@ -90,6 +90,9 @@ export interface InMemoryCueQueueRow {
 	 *  before usageStats was enabled. */
 	chainRootId: string | null;
 	parentEventId: string | null;
+	/** JSON of the subscription's tier / model / effort. Optional so rows
+	 *  built by older tests (and pre-column databases) stay valid. */
+	turnSettingsJson?: string | null;
 }
 
 export interface InMemoryCueDbState {
@@ -141,6 +144,7 @@ export interface InMemoryCueDb {
 	getLastHeartbeat(): number | null;
 	// Housekeeping
 	pruneCueEvents(olderThanMs: number): void;
+	failOrphanedRunningEvents(message: string): number;
 	// GitHub seen set
 	isGitHubItemSeen(subscriptionId: string, itemKey: string): boolean;
 	markGitHubItemSeen(subscriptionId: string, itemKey: string): void;
@@ -322,6 +326,19 @@ export function createInMemoryCueDb(): InMemoryCueDb {
 			return state.heartbeat;
 		},
 
+		failOrphanedRunningEvents(message) {
+			requireReady();
+			let changed = 0;
+			for (const row of state.events.values()) {
+				if (row.status !== 'running') continue;
+				row.status = 'failed';
+				row.completedAt = now();
+				row.errorMessage = row.errorMessage ?? message;
+				changed++;
+			}
+			return changed;
+		},
+
 		pruneCueEvents(olderThanMs) {
 			requireReady();
 			const cutoff = now() - olderThanMs;
@@ -478,6 +495,8 @@ export function buildCueDbModuleMock(getDb: () => InMemoryCueDb) {
 			failure?: { errorMessage?: string | null; exitCode?: number | null }
 		) => getDb().updateCueEventStatus(id, status, providerSessionId, failure),
 		getRecentCueEvents: (since: number, limit?: number) => getDb().getRecentCueEvents(since, limit),
+		// Streak seeding reads real SQL the mirror does not model; start with none.
+		getCueFailureStreakRecords: () => [],
 		getHistoricalConductorCreditMs: () => getDb().getHistoricalConductorCreditMs(),
 		safeRecordCueEvent: (event: Parameters<InMemoryCueDb['recordCueEvent']>[0]) =>
 			getDb().safeRecordCueEvent(event),
@@ -490,6 +509,7 @@ export function buildCueDbModuleMock(getDb: () => InMemoryCueDb) {
 		updateHeartbeat: () => getDb().updateHeartbeat(),
 		getLastHeartbeat: () => getDb().getLastHeartbeat(),
 		pruneCueEvents: (olderThanMs: number) => getDb().pruneCueEvents(olderThanMs),
+		failOrphanedRunningEvents: (message: string) => getDb().failOrphanedRunningEvents(message),
 		isGitHubItemSeen: (subscriptionId: string, itemKey: string) =>
 			getDb().isGitHubItemSeen(subscriptionId, itemKey),
 		markGitHubItemSeen: (subscriptionId: string, itemKey: string) =>

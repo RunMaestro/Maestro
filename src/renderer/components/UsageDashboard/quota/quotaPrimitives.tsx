@@ -1,15 +1,25 @@
 /**
- * Presentational building blocks shared by the provider quota panels
- * (`ClaudePlanUsage`, `CodexPlanUsage`). Each piece is provider-agnostic and
- * parameterized only by labels / `data-testid` prefixes, so the two panels
- * stay pixel-identical without copy-pasting markup.
+ * Presentational building blocks of the provider quota panel
+ * (`PlanUsagePanel`). Each piece is provider-agnostic and parameterized only by
+ * labels / `data-testid` prefixes.
  */
 
-import { memo } from 'react';
-import { ChevronDown, Clock, Eye, EyeOff, Link2, Loader2, RefreshCw, Users } from 'lucide-react';
+import { memo, type ReactNode } from 'react';
+import {
+	ChevronDown,
+	Clock,
+	Eye,
+	EyeOff,
+	KeyRound,
+	Link2,
+	Loader2,
+	RefreshCw,
+	Users,
+} from 'lucide-react';
 import type { Theme } from '../../../types';
 import { formatFutureTime, formatTimestamp } from '../../../../shared/formatters';
 import {
+	isQuotaWindowReset,
 	isSampleBehindLatest,
 	isSampleExpired,
 	QUOTA_REFRESH_OPTIONS,
@@ -28,6 +38,10 @@ interface QuotaBarRowProps {
 /**
  * One horizontal usage bar: label, fill (color-coded by threshold), inside or
  * trailing percent text, and a reset-time caption. Percent is clamped 0-100.
+ *
+ * A window whose reset time has passed draws at 0% with "reset, awaiting
+ * sample": the sampled percentage belongs to a window that has since rolled
+ * over, and showing it would report a limit the account is no longer near.
  */
 export const QuotaBarRow = memo(function QuotaBarRow({
 	label,
@@ -35,21 +49,28 @@ export const QuotaBarRow = memo(function QuotaBarRow({
 	resetsAt,
 	theme,
 }: QuotaBarRowProps) {
-	const clampedPercent = Math.min(100, Math.max(0, percent));
+	const hasReset = isQuotaWindowReset(resetsAt);
+	const clampedPercent = hasReset ? 0 : Math.min(100, Math.max(0, percent));
 	const fillColor = resolveQuotaFillColor(clampedPercent, theme);
 	const showInsideLabel = clampedPercent >= 22;
 	const displayPercent = Math.round(clampedPercent);
 
 	return (
-		<div className="flex items-center gap-4">
+		// Narrow (a phone): the label and the reset caption share the first line
+		// and the bar takes the whole of a second one. The row used to be one
+		// unbreakable line - a 176px label, a 192px `whitespace-nowrap` reset
+		// caption, and 32px of gaps - which is 400px of fixed width before the
+		// bar gets any, so on a 390px phone the bar was squeezed to nothing and
+		// the one number this panel exists to show was invisible.
+		<div className="flex flex-wrap items-center gap-x-4 gap-y-1 sm:flex-nowrap">
 			<div
-				className="w-44 text-sm whitespace-nowrap flex-shrink-0"
+				className="min-w-0 truncate text-sm sm:w-44 sm:flex-shrink-0 sm:whitespace-nowrap"
 				style={{ color: theme.colors.textMain }}
 			>
 				{label}
 			</div>
 			<div
-				className="flex-1 h-7 rounded overflow-hidden relative"
+				className="order-last h-7 w-full rounded overflow-hidden relative sm:order-none sm:w-auto sm:flex-1"
 				style={{ backgroundColor: theme.colors.border }}
 				role="progressbar"
 				aria-label={`${label}: ${displayPercent}%`}
@@ -93,23 +114,28 @@ export const QuotaBarRow = memo(function QuotaBarRow({
 				)}
 			</div>
 			<div
-				className="text-xs text-left whitespace-nowrap flex-shrink-0 ml-auto"
-				style={{ color: theme.colors.textDim, minWidth: '12rem' }}
+				className="text-xs text-left whitespace-nowrap flex-shrink-0 ml-auto sm:min-w-[12rem]"
+				style={{ color: theme.colors.textDim }}
 				title={
-					resetsAt
-						? `Resets at ${new Date(resetsAt).toLocaleString()}`
-						: clampedPercent === 0
-							? 'No window is running yet, so there is no reset time. The window starts with the next request.'
-							: undefined
+					hasReset && resetsAt
+						? `This window reset at ${new Date(resetsAt).toLocaleString()}, after it was last sampled at ${Math.round(percent)}%. It shows 0% until the next sample.`
+						: resetsAt
+							? `Resets at ${new Date(resetsAt).toLocaleString()}`
+							: clampedPercent === 0
+								? 'No window is running yet, so there is no reset time. The window starts with the next request.'
+								: undefined
 				}
+				data-reset={hasReset || undefined}
 			>
 				{/* A 0% window with no reset is idle, not unparsed: claude paints no
 				    "Resets" row until a request opens the window. */}
-				{resetsAt
-					? `resets ${formatFutureTime(resetsAt)}`
-					: clampedPercent === 0
-						? 'not started'
-						: 'reset unknown'}
+				{hasReset
+					? 'reset, awaiting sample'
+					: resetsAt
+						? `resets ${formatFutureTime(resetsAt)}`
+						: clampedPercent === 0
+							? 'not started'
+							: 'reset unknown'}
 			</div>
 		</div>
 	);
@@ -417,7 +443,7 @@ export const QuotaRefreshControls = memo(function QuotaRefreshControls({
 	showHotkeyHint?: boolean;
 }) {
 	return (
-		<div className="flex flex-wrap items-center justify-end gap-2">
+		<div className="flex flex-wrap items-center justify-start gap-2 sm:justify-end">
 			<label className="relative flex items-center">
 				<Clock
 					className="w-3.5 h-3.5 absolute left-2.5 pointer-events-none"
@@ -576,99 +602,53 @@ export const QuotaShowAllToggle = memo(function QuotaShowAllToggle({
 	);
 });
 
-/** Per-tab status dot state. `warning` = needs attention, `pending` = unsampled. */
-export type QuotaTabStatus = 'warning' | 'pending' | 'none';
-
 /**
- * Horizontal account selector tab bar. The status dot logic is provider-specific
- * (what counts as a "warning" differs), so the panel supplies `getTabStatus`
- * and the `warningTitle` tooltip.
+ * Warning strip shown in place of an account's bars when it cannot be sampled.
+ * Given `onLogin`, it carries a "Log in" button that opens the provider login
+ * for this account (see `useQuotaAccountLogin`), so a logged-out row is fixed
+ * where it is reported instead of by hunting for a terminal.
  */
-export const QuotaAccountTabs = memo(function QuotaAccountTabs({
+export const QuotaAuthNotice = memo(function QuotaAuthNotice({
 	theme,
-	accountKeys,
-	effectiveSelectedKey,
-	onSelect,
-	testIdPrefix,
-	ariaLabel,
-	warningTitle,
-	deriveShortName,
-	deriveDisplayName,
-	getTabStatus,
-	getTabTitle,
+	message,
+	testId,
+	onLogin,
 }: {
 	theme: Theme;
-	accountKeys: string[];
-	effectiveSelectedKey: string | null;
-	onSelect: (key: string) => void;
-	testIdPrefix: string;
-	ariaLabel: string;
-	warningTitle: string;
-	deriveShortName: (key: string | undefined) => string;
-	deriveDisplayName: (key: string | undefined) => string;
-	getTabStatus: (key: string) => QuotaTabStatus;
-	/**
-	 * Hover text for a tab. Defaults to the raw account key. Providers that can
-	 * resolve the account's real identity override this so a tab named after a
-	 * config directory still reveals which login it belongs to - two tabs can
-	 * be the same account, and the tab strip has no room to say so inline.
-	 */
-	getTabTitle?: (key: string) => string;
+	message: ReactNode;
+	testId: string;
+	onLogin?: () => void;
 }) {
+	const tone = theme.colors.warning ?? theme.colors.accent;
 	return (
 		<div
-			className="flex items-center gap-1 mb-4 border-b"
-			style={{ borderColor: theme.colors.border }}
-			role="tablist"
-			aria-label={ariaLabel}
-			data-testid={`${testIdPrefix}-account-tabs`}
+			className="flex items-center gap-2 px-3 py-2 rounded text-xs"
+			style={{
+				backgroundColor: `${tone}15`,
+				color: theme.colors.textMain,
+				border: `1px solid ${tone}40`,
+			}}
+			data-testid={testId}
 		>
-			{accountKeys.map((key) => {
-				const shortName = deriveShortName(key);
-				const isActive = effectiveSelectedKey === key;
-				const status = getTabStatus(key);
-				return (
-					<button
-						key={key}
-						type="button"
-						role="tab"
-						aria-selected={isActive}
-						onClick={() => onSelect(key)}
-						className="px-3 py-1.5 text-sm font-medium transition-colors relative -mb-px"
-						style={{
-							color: isActive ? theme.colors.accent : theme.colors.textDim,
-							borderBottom: `2px solid ${isActive ? theme.colors.accent : 'transparent'}`,
-						}}
-						title={getTabTitle ? getTabTitle(key) : key}
-						data-testid={`${testIdPrefix}-tab-${shortName}`}
-					>
-						<span className="flex items-center gap-1.5">
-							{deriveDisplayName(key)}
-							{/* Status dot:
-							    - warning = provider-specific "needs attention"
-							    - pending = no snapshot yet, hit Refresh
-							    - none    = snapshot present + healthy */}
-							{status === 'warning' ? (
-								<span
-									className="text-2xs"
-									style={{ color: theme.colors.warning ?? theme.colors.accent }}
-									title={warningTitle}
-								>
-									●
-								</span>
-							) : status === 'pending' ? (
-								<span
-									className="text-2xs"
-									style={{ color: theme.colors.textDim, opacity: 0.6 }}
-									title="No snapshot yet - hit Refresh"
-								>
-									○
-								</span>
-							) : null}
-						</span>
-					</button>
-				);
-			})}
+			<span style={{ color: tone }}>●</span>
+			<span className="flex-1 min-w-0">{message}</span>
+			{onLogin && (
+				<button
+					type="button"
+					onClick={onLogin}
+					className="flex items-center gap-1.5 px-2 py-1 rounded text-xs font-medium transition-colors hover:opacity-80 shrink-0"
+					style={{
+						backgroundColor: `${theme.colors.accent}22`,
+						color: theme.colors.accent,
+						border: `1px solid ${theme.colors.accent}40`,
+					}}
+					data-testid={`${testId}-login`}
+					title="Run the provider login for this account, then re-sample it"
+				>
+					<KeyRound className="w-3 h-3" aria-hidden="true" />
+					Log in
+				</button>
+			)}
 		</div>
 	);
 });

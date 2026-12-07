@@ -17,6 +17,7 @@ import {
 	Terminal,
 	UserCheck,
 	UserX,
+	Webhook,
 } from 'lucide-react';
 import type { CueEventType } from '../../../shared/cue-pipeline-types';
 import { CUE_EVENT_LABELS } from '../../../shared/cue/cue-summary';
@@ -36,6 +37,7 @@ export const EVENT_ICONS: Record<CueEventType, typeof Clock> = {
 	'cli.trigger': Terminal,
 	'presence.return': UserCheck,
 	'presence.leave': UserX,
+	'webhook.received': Webhook,
 };
 
 /**
@@ -82,6 +84,9 @@ All labels: {{CUE_GH_LABELS}}
 	'agent.completed': '{{CUE_SOURCE_OUTPUT}}\n\n',
 	'task.pending': 'Pending tasks in {{CUE_TASK_FILE}}:\n{{CUE_TASK_LIST}}\n\n',
 	'cli.trigger': '{{CUE_CLI_PROMPT}}\n\n',
+	'webhook.received': `Webhook: {{CUE_WEBHOOK_PATH}} ({{CUE_WEBHOOK_EVENT}})
+
+{{CUE_WEBHOOK_BODY}}`,
 	'time.heartbeat': '',
 	'time.scheduled': '',
 	'time.once': '',
@@ -115,4 +120,5 @@ export const EVENT_COLORS: Record<CueEventType, string> = {
 	'cli.trigger': '#64748b',
 	'presence.return': '#84cc16',
 	'presence.leave': '#f43f5e',
+	'webhook.received': '#ec4899',
 };

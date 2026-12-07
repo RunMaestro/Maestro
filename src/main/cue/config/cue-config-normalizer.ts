@@ -11,11 +11,15 @@ import {
 	type CueScheduleDay,
 	type CueSettings,
 	type CueSubscription,
+	type CueWebhookConfig,
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_SETTINGS,
+	resolveCommandLaneCap,
+	resolveFailureAlertThreshold,
 } from '../../../shared/cue';
+import { asTierLevel } from '../../../shared/modelTiers';
 
 export interface PromptSpec {
 	inline?: string;
@@ -140,6 +144,32 @@ function normalizeFilter(
 }
 
 /**
+ * Read the `webhook` block off a raw YAML subscription.
+ *
+ * Every field is optional at this layer - the validator is what rejects a
+ * `webhook.received` subscription with no secret. Returning a partially
+ * populated object keeps the two concerns separate: the normalizer only
+ * guarantees the shape, never the semantics.
+ */
+function normalizeWebhook(webhookValue: unknown): CueWebhookConfig | undefined {
+	if (!webhookValue || typeof webhookValue !== 'object' || Array.isArray(webhookValue)) {
+		return undefined;
+	}
+	const raw = webhookValue as Record<string, unknown>;
+	const readString = (key: string): string | undefined => {
+		const value = raw[key];
+		return typeof value === 'string' && value.trim().length > 0 ? value.trim() : undefined;
+	};
+
+	return {
+		path: readString('path'),
+		secret: readString('secret'),
+		secret_env: readString('secret_env'),
+		signature_header: readString('signature_header'),
+	};
+}
+
+/**
  * Read a `command` field from a raw YAML subscription. Returns the parsed
  * CueCommand or undefined if the field is missing or shaped incorrectly (the
  * validator will flag invalid shapes; we just don't surface garbage).
@@ -165,6 +195,7 @@ function normalizeCommand(rawCommand: unknown): CueCommand | undefined {
 					command: 'send',
 					target: cli.target,
 					message: typeof cli.message === 'string' ? cli.message : undefined,
+					...(typeof cli.tab === 'string' && cli.tab.trim().length > 0 ? { tab: cli.tab } : {}),
 				},
 			};
 		}
@@ -314,6 +345,7 @@ function normalizeSubscription(
 			typeof sub.gh_state === 'string' && CUE_GITHUB_STATES.includes(sub.gh_state as CueGitHubState)
 				? (sub.gh_state as CueGitHubState)
 				: undefined,
+		webhook: normalizeWebhook(sub.webhook),
 		gh_label_target:
 			typeof sub.gh_label_target === 'string' &&
 			CUE_GITHUB_LABEL_TARGETS.includes(sub.gh_label_target as CueGitHubLabelTarget)
@@ -379,6 +411,11 @@ function normalizeSubscription(
 			sub.forward_output_from.every((value: unknown) => typeof value === 'string')
 				? (sub.forward_output_from as string[])
 				: undefined,
+		// The run's model choice. Dropping these here would silently run every
+		// subscription on the agent's default model while the YAML says otherwise.
+		tier: asTierLevel(sub.tier),
+		model: typeof sub.model === 'string' && sub.model.trim() ? sub.model.trim() : undefined,
+		effort: asTierLevel(sub.effort),
 		cli_output:
 			typeof sub.cli_output === 'object' &&
 			sub.cli_output !== null &&
@@ -421,6 +458,7 @@ function normalizeSubscription(
 }
 
 function normalizeSettings(rawSettings: Record<string, unknown> | undefined): CueSettings {
+	const commandLaneCap = resolveCommandLaneCap(rawSettings?.max_concurrent_commands);
 	return {
 		// Reject non-positive / non-finite / non-integer values defensively. The
 		// validator rejects them too, but `loadCueConfig` (the legacy entry point)
@@ -441,6 +479,9 @@ function normalizeSettings(rawSettings: Record<string, unknown> | undefined): Cu
 			typeof rawSettings?.max_concurrent === 'number'
 				? rawSettings.max_concurrent
 				: DEFAULT_CUE_SETTINGS.max_concurrent,
+		// Opt-in command lane. Spread so the key is ABSENT when off (unset, 0,
+		// or out of range; `loadCueConfig` skips validation).
+		...(commandLaneCap === undefined ? {} : { max_concurrent_commands: commandLaneCap }),
 		queue_size:
 			typeof rawSettings?.queue_size === 'number'
 				? rawSettings.queue_size
@@ -468,6 +509,11 @@ function normalizeSettings(rawSettings: Record<string, unknown> | undefined): Cu
 			rawSettings.susfactor_threshold <= 1
 				? rawSettings.susfactor_threshold
 				: DEFAULT_CUE_SETTINGS.susfactor_threshold,
+		// Same defensive fallback: a negative or fractional count would make the
+		// failure alert fire never or on a run count that cannot occur.
+		failure_alert_threshold: resolveFailureAlertThreshold(
+			rawSettings as Partial<CueSettings> | undefined
+		),
 	};
 }
 

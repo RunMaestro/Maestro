@@ -4,7 +4,10 @@
  */
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { buildWorktreeSession } from '../../../renderer/utils/worktreeSession';
+import {
+	buildWorktreeSession,
+	recordWorktreeAgentsCreated,
+} from '../../../renderer/utils/worktreeSession';
 import type { Session } from '../../../renderer/types';
 
 // Mock generateId for deterministic IDs
@@ -30,6 +33,7 @@ const createMockParentSession = (overrides: Partial<Session> = {}): Session =>
 		customEnvVarsDisabled: { PARKED: 'later' },
 		customModel: 'opus',
 		customContextWindow: 200000,
+		contextWindowSource: 'user-edited' as const,
 		nudgeMessage: 'Keep going',
 		newSessionMessage: 'Init context',
 		autoRunFolderPath: '/autorun/docs',
@@ -75,6 +79,11 @@ describe('buildWorktreeSession', () => {
 		expect(session.customEnvVarsDisabled).toEqual({ PARKED: 'later' });
 		expect(session.customModel).toBe('opus');
 		expect(session.customContextWindow).toBe(200000);
+		// Provenance travels with the value (finding AD1): inheriting the number
+		// alone would demote the parent's deliberate budget to unknown provenance
+		// here, so a provider report would override it in the worktree while still
+		// being outranked in the parent.
+		expect(session.contextWindowSource).toBe('user-edited');
 		expect(session.nudgeMessage).toBe('Keep going');
 		expect(session.newSessionMessage).toBe('Init context');
 		expect(session.autoRunFolderPath).toBe('/autorun/docs');
@@ -97,6 +106,7 @@ describe('buildWorktreeSession', () => {
 		expect(session.worktreeParentPath).toBe('/projects');
 		expect(session.inputMode).toBe('terminal'); // inherited directly
 		expect(session.customContextWindow).toBeUndefined();
+		expect(session.contextWindowSource).toBeUndefined();
 		expect(session.nudgeMessage).toBeUndefined();
 		expect(session.newSessionMessage).toBeUndefined();
 		expect(session.autoRunFolderPath).toBeUndefined();
@@ -178,5 +188,42 @@ describe('buildWorktreeSession', () => {
 		expect(session.activeTerminalTabId).toBeNull();
 		expect(session.unifiedTabOrder).toHaveLength(1);
 		expect(session.unifiedTabOrder[0].type).toBe('ai');
+	});
+});
+
+describe('recordWorktreeAgentsCreated', () => {
+	beforeEach(() => {
+		vi.mocked(window.maestro.stats.recordSessionCreated).mockClear();
+	});
+
+	it('records one worktree lifecycle row per added agent', () => {
+		recordWorktreeAgentsCreated([
+			{
+				id: 'wt-1',
+				toolType: 'codex',
+				cwd: '/repo/wt-1',
+				createdAt: 1234,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			} as Session,
+			{ id: 'wt-2', toolType: 'claude-code', cwd: '/repo/wt-2', createdAt: 5678 } as Session,
+		]);
+
+		expect(window.maestro.stats.recordSessionCreated).toHaveBeenCalledTimes(2);
+		expect(window.maestro.stats.recordSessionCreated).toHaveBeenCalledWith({
+			sessionId: 'wt-1',
+			agentType: 'codex',
+			projectPath: '/repo/wt-1',
+			createdAt: 1234,
+			isRemote: true,
+			isWorktree: true,
+		});
+		expect(window.maestro.stats.recordSessionCreated).toHaveBeenCalledWith(
+			expect.objectContaining({ sessionId: 'wt-2', isRemote: false, isWorktree: true })
+		);
+	});
+
+	it('records nothing for an empty list', () => {
+		recordWorktreeAgentsCreated([]);
+		expect(window.maestro.stats.recordSessionCreated).not.toHaveBeenCalled();
 	});
 });

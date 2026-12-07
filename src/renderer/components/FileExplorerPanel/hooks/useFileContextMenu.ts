@@ -18,10 +18,12 @@ import {
 } from '../../../utils/autoRunStaging';
 import { captureException } from '../../../utils/sentry';
 import { shouldOpenExternally } from '../../../utils/fileExplorer';
+import { joinPath } from '../../../../shared/formatters';
 import type { ContextMenuState, MultiDeleteModalState } from '../types';
 import { PREVIEW_ALL_CONFIRM_THRESHOLD } from '../types';
 import { collectPreviewableFiles, findNodeAtPath } from '../utils/pathHelpers';
 import type { FileTreeChanges } from '../../../utils/fileExplorer';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface UseFileContextMenuArgs {
 	session: Session;
@@ -49,7 +51,14 @@ interface UseFileContextMenuResult {
 	multiDeleteModal: MultiDeleteModalState | null;
 	isMultiDeleting: boolean;
 	contextMenuRef: React.RefObject<HTMLDivElement>;
-	contextMenuPos: { top: number; left: number; ready?: boolean };
+	contextMenuPos: { top: number; left: number; maxHeight: number; ready?: boolean };
+	openContextMenuAt: (
+		x: number,
+		y: number,
+		node: FileNode,
+		path: string,
+		globalIndex: number
+	) => void;
 	openContextMenu: (e: React.MouseEvent, node: FileNode, path: string, globalIndex: number) => void;
 	openRootContextMenu: (e: React.MouseEvent) => void;
 	closeContextMenu: () => void;
@@ -61,6 +70,7 @@ interface UseFileContextMenuResult {
 	handleOpenInExplorer: () => void;
 	handleOpenNewFile: () => void;
 	handleOpenNewFolder: () => void;
+	handleNewAgentHere: () => void;
 	handleCompressFolder: () => Promise<void>;
 	handleOpenRename: () => void;
 	handleOpenDelete: () => Promise<void>;
@@ -115,6 +125,9 @@ export function useFileContextMenu({
 	refreshFileTree,
 	sshRemoteId,
 }: UseFileContextMenuArgs): UseFileContextMenuResult {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	const [contextMenu, setContextMenu] = useState<ContextMenuState | null>(null);
 	const [multiDeleteModal, setMultiDeleteModal] = useState<MultiDeleteModalState | null>(null);
 	const [isMultiDeleting, setIsMultiDeleting] = useState(false);
@@ -144,17 +157,24 @@ export function useFileContextMenu({
 		{ enabled: contextMenu !== null }
 	);
 
-	const openContextMenu = useCallback(
-		(e: React.MouseEvent, node: FileNode, path: string, globalIndex: number) => {
-			e.preventDefault();
-			e.stopPropagation();
+	const openContextMenuAt = useCallback(
+		(x: number, y: number, node: FileNode, path: string, globalIndex: number) => {
 			setSelectedFileIndex(globalIndex);
 			if (selectedPathsRef.current.size > 0 && !selectedPathsRef.current.has(path)) {
 				setSelectedPaths(new Set());
 			}
-			setContextMenu({ x: e.clientX, y: e.clientY, node, path });
+			setContextMenu({ x, y, node, path });
 		},
 		[setSelectedFileIndex, selectedPathsRef, setSelectedPaths]
+	);
+
+	const openContextMenu = useCallback(
+		(e: React.MouseEvent, node: FileNode, path: string, globalIndex: number) => {
+			e.preventDefault();
+			e.stopPropagation();
+			openContextMenuAt(e.clientX, e.clientY, node, path, globalIndex);
+		},
+		[openContextMenuAt]
 	);
 
 	// Right-click on the panel's empty space (no row under the cursor). Opens a
@@ -345,7 +365,7 @@ export function useFileContextMenu({
 		if (!autoRunFolderPath) return [];
 
 		const docsForNode = (node: FileNode, path: string): string[] => {
-			const absolutePath = `${session.fullPath}/${path}`;
+			const absolutePath = `${treeRoot}/${path}`;
 			if (node.type === 'folder') {
 				const relativeFolder = relativeToAutoRunFolder(absolutePath, autoRunFolderPath);
 				return relativeFolder === null
@@ -369,13 +389,7 @@ export function useFileContextMenu({
 		const wanted = new Set(targets.flatMap(({ node, path }) => docsForNode(node, path)));
 		if (wanted.size === 0) return [];
 		return autoRunDocumentList.filter((doc) => wanted.has(doc));
-	}, [
-		contextMenu,
-		resolveSelectedNodes,
-		session.fullPath,
-		session.autoRunFolderPath,
-		autoRunDocumentList,
-	]);
+	}, [contextMenu, resolveSelectedNodes, treeRoot, session.autoRunFolderPath, autoRunDocumentList]);
 
 	const handleStageForAutoRun = useCallback(() => {
 		const docs = autoRunStagedDocs;
@@ -486,7 +500,7 @@ export function useFileContextMenu({
 
 		const openAll = () => {
 			for (const file of files) {
-				const absolutePath = `${session.fullPath}/${file.path}`;
+				const absolutePath = `${treeRoot}/${file.path}`;
 				void window.maestro?.shell?.openPath(absolutePath);
 			}
 			onShowFlash?.(`Opened ${files.length} file${files.length !== 1 ? 's' : ''}`);
@@ -500,7 +514,7 @@ export function useFileContextMenu({
 			return;
 		}
 		openAll();
-	}, [resolveSelectedNodes, session.fullPath, onShowFlash]);
+	}, [resolveSelectedNodes, treeRoot, onShowFlash]);
 
 	const handleOpenDeleteMulti = useCallback(() => {
 		const nodes = resolveSelectedNodes();
@@ -533,7 +547,7 @@ export function useFileContextMenu({
 			// of every file, so the cost scaled with the slowest volume rather
 			// than with the work: 125 files took over 30 seconds (issue #1423).
 			const nodesByAbsolutePath = new Map(
-				multiDeleteModal.nodes.map((item) => [`${session.fullPath}/${item.path}`, item])
+				multiDeleteModal.nodes.map((item) => [`${treeRoot}/${item.path}`, item])
 			);
 			const { results } = await window.maestro.fs.deleteMany([...nodesByAbsolutePath.keys()], {
 				sshRemoteId,
@@ -590,7 +604,7 @@ export function useFileContextMenu({
 		}
 	}, [
 		multiDeleteModal,
-		session.fullPath,
+		treeRoot,
 		session.id,
 		sshRemoteId,
 		refreshFileTree,
@@ -600,11 +614,11 @@ export function useFileContextMenu({
 
 	const handleCopyPath = useCallback(() => {
 		if (contextMenu) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
+			const absolutePath = `${treeRoot}/${contextMenu.path}`;
 			safeClipboardWrite(absolutePath);
 		}
 		setContextMenu(null);
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot]);
 
 	const handleCopyFileName = useCallback(() => {
 		if (contextMenu) {
@@ -624,7 +638,7 @@ export function useFileContextMenu({
 		setContextMenu(null);
 		if (!menu || !menu.node || menu.node.type !== 'file' || !sshRemoteId) return;
 
-		const remotePath = `${session.fullPath}/${menu.path}`;
+		const remotePath = `${treeRoot}/${menu.path}`;
 		const fileName = menu.node.name;
 		try {
 			const destPath = await window.maestro.dialog.saveFile({
@@ -649,19 +663,19 @@ export function useFileContextMenu({
 			});
 			onShowFlash?.(`Download failed: ${error instanceof Error ? error.message : 'Unknown error'}`);
 		}
-	}, [contextMenu, session.fullPath, session.id, sshRemoteId, onShowFlash]);
+	}, [contextMenu, treeRoot, session.id, sshRemoteId, onShowFlash]);
 
 	const handleOpenInDefaultApp = useCallback(() => {
 		if (contextMenu) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
+			const absolutePath = `${treeRoot}/${contextMenu.path}`;
 			window.maestro?.shell?.openPath(absolutePath);
 		}
 		setContextMenu(null);
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot]);
 
 	const handleOpenInMaestroBrowser = useCallback(() => {
 		if (contextMenu && contextMenu.node && contextMenu.node.type === 'file' && onOpenBrowserTabAt) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
+			const absolutePath = `${treeRoot}/${contextMenu.path}`;
 			const normalizedPath = absolutePath.replace(/\\/g, '/');
 			const isWindowsDrivePath = /^[A-Za-z]:/.test(normalizedPath);
 			const pathForUrl = isWindowsDrivePath ? `/${normalizedPath}` : normalizedPath;
@@ -673,15 +687,29 @@ export function useFileContextMenu({
 			onOpenBrowserTabAt(url, { title: contextMenu.node.name });
 		}
 		setContextMenu(null);
-	}, [contextMenu, onOpenBrowserTabAt, session.fullPath]);
+	}, [contextMenu, onOpenBrowserTabAt, treeRoot]);
 
 	const handleOpenInExplorer = useCallback(() => {
 		if (contextMenu) {
-			const absolutePath = `${session.fullPath}/${contextMenu.path}`;
+			const absolutePath = `${treeRoot}/${contextMenu.path}`;
 			window.maestro?.shell?.showItemInFolder(absolutePath);
 		}
 		setContextMenu(null);
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot]);
+
+	// Open the New Agent modal pre-seeded with this folder as the working
+	// directory, giving a one-click path from browsing files to an agent scoped
+	// to a subfolder. Mirrors how the Left Bar's group menu opens the same modal
+	// with preset data rather than threading a callback down from App.
+	const handleNewAgentHere = useCallback(() => {
+		const menu = contextMenu;
+		setContextMenu(null);
+		if (!menu || !menu.node || menu.node.type !== 'folder') return;
+		useModalStore.getState().openModal('newInstance', {
+			duplicatingSessionId: null,
+			presetWorkingDir: joinPath(treeRoot, menu.path),
+		});
+	}, [contextMenu, treeRoot]);
 
 	// Resolve the folder that a "New File"/"New Folder" action should target from
 	// the current menu context. A folder row creates inside that folder; a file
@@ -699,9 +727,9 @@ export function useFileContextMenu({
 				: path.includes('/')
 					? path.slice(0, path.lastIndexOf('/'))
 					: '';
-		const parentAbsolutePath = parentPath ? `${session.fullPath}/${parentPath}` : session.fullPath;
+		const parentAbsolutePath = parentPath ? `${treeRoot}/${parentPath}` : treeRoot;
 		return { parentPath, parentAbsolutePath };
-	}, [contextMenu, session.fullPath]);
+	}, [contextMenu, treeRoot]);
 
 	const handleOpenNewFile = useCallback(() => {
 		const target = resolveCreateParent();
@@ -728,7 +756,7 @@ export function useFileContextMenu({
 		if (!menu || !menu.node || menu.node.type !== 'folder') return;
 
 		const folderName = menu.node.name;
-		const absolutePath = `${session.fullPath}/${menu.path}`;
+		const absolutePath = `${treeRoot}/${menu.path}`;
 		try {
 			const result = await window.maestro.fs.compressFolder(absolutePath, { sshRemoteId });
 			notifyToast({
@@ -755,7 +783,7 @@ export function useFileContextMenu({
 				message: `Could not compress "${folderName}": ${error instanceof Error ? error.message : 'Unknown error'}`,
 			});
 		}
-	}, [contextMenu, session.fullPath, session.id, sshRemoteId, refreshFileTree]);
+	}, [contextMenu, treeRoot, session.id, sshRemoteId, refreshFileTree]);
 
 	const handleOpenRename = useCallback(() => {
 		if (contextMenu && contextMenu.node) {
@@ -777,6 +805,7 @@ export function useFileContextMenu({
 		isMultiDeleting,
 		contextMenuRef,
 		contextMenuPos,
+		openContextMenuAt,
 		openContextMenu,
 		openRootContextMenu,
 		closeContextMenu,
@@ -788,6 +817,7 @@ export function useFileContextMenu({
 		handleOpenInExplorer,
 		handleOpenNewFile,
 		handleOpenNewFolder,
+		handleNewAgentHere,
 		handleCompressFolder,
 		handleOpenRename,
 		handleOpenDelete,

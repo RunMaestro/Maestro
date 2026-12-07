@@ -1,6 +1,7 @@
 import { useMemo, useCallback } from 'react';
 import type { Session, FilePreviewTab } from '../../types';
-import { useSessionStore } from '../../stores/sessionStore';
+import { updateFileTab } from '../../stores/sessionStore';
+import { getFileTabFileName } from '../../utils/tabHelpers';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
 
 interface UseFilePreviewHandlersParams {
@@ -42,7 +43,7 @@ export function useFilePreviewHandlers({
 	const memoizedFilePreviewFile = useMemo(() => {
 		if (!activeFileTab) return null;
 		return {
-			name: activeFileTab.name + activeFileTab.extension,
+			name: getFileTabFileName(activeFileTab),
 			content: activeFileTab.content,
 			path: activeFileTab.path,
 		};
@@ -95,16 +96,12 @@ export function useFilePreviewHandlers({
 				// renamed, or deleted on disk since it was opened. A blind writeFile
 				// would silently recreate a ghost at the old location. Stat first; if
 				// it's gone, prompt for a destination instead of resurrecting it.
-				let stillExists = true;
-				try {
-					// stat returns null for a missing path (ENOENT) and throws only on
-					// genuine errors; treat both as "gone" so we never resurrect a ghost.
-					const st = await window.maestro.fs.stat(path, filePreviewSshRemoteId);
-					if (!st) stillExists = false;
-				} catch {
-					stillExists = false;
-				}
-				if (!stillExists) {
+				// stat returns null for a missing path (ENOENT) and throws only on a
+				// genuine error. Let a throw fail the save: over SSH it means the host
+				// is unreachable ("Unable to connect to ... over SSH"), and reading that
+				// as "file deleted" offered a LOCAL save dialog for a remote file.
+				const st = await window.maestro.fs.stat(path, filePreviewSshRemoteId);
+				if (!st) {
 					const chosen = await window.maestro.dialog.saveFile({
 						title: 'File moved or deleted on disk - choose where to save',
 						defaultPath: path,
@@ -136,29 +133,18 @@ export function useFilePreviewHandlers({
 					const fileName = savePath.split('/').pop() || 'Untitled';
 					const ext = fileName.includes('.') ? '.' + fileName.split('.').pop() : '';
 					const nameWithoutExt = ext ? fileName.slice(0, -ext.length) : fileName;
-					const { setSessions } = useSessionStore.getState();
 					const sessionId = activeSession?.id;
-					setSessions((prev: Session[]) =>
-						prev.map((s) => {
-							if (s.id !== sessionId) return s;
-							return {
-								...s,
-								filePreviewTabs: s.filePreviewTabs.map((tab) =>
-									tab.id === activeFileTabId
-										? {
-												...tab,
-												path: savePath,
-												name: nameWithoutExt,
-												extension: ext,
-												content,
-												editContent: undefined,
-												lastModified: savedMtime,
-											}
-										: tab
-								),
-							};
-						})
-					);
+					if (sessionId) {
+						updateFileTab(sessionId, activeFileTabId, (tab) => ({
+							...tab,
+							path: savePath,
+							name: nameWithoutExt,
+							extension: ext,
+							content,
+							editContent: undefined,
+							lastModified: savedMtime,
+						}));
+					}
 
 					// A file just landed at a new on-disk location (untitled save, or
 					// redirect after a move/delete). The Files panel won't show it until

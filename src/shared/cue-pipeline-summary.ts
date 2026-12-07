@@ -12,7 +12,11 @@
  *   - `derivePipelineHealth(...)`   → whether it is working (status + detail)
  */
 
-import { DEFAULT_PRESENCE_AWAY_MINUTES, type CueRunResult } from './cue/contracts';
+import {
+	DEFAULT_PRESENCE_AWAY_MINUTES,
+	normalizeWebhookPath,
+	type CueRunResult,
+} from './cue/contracts';
 import { parseSubscriptionName, CUE_EVENT_LABELS } from './cue/cue-summary';
 import type {
 	AgentNodeData,
@@ -68,6 +72,11 @@ export function getTriggerConfigSummary(data: TriggerNodeData): string {
 		}
 		case 'presence.leave':
 			return `away ${config.away_minutes ?? DEFAULT_PRESENCE_AWAY_MINUTES}m`;
+		case 'webhook.received':
+			// Mirror TriggerConfig: an unset path defaults to a slug of the
+			// trigger's label, so the node should show the URL that will
+			// actually be served rather than a bare `/cue/`.
+			return `/cue/${normalizeWebhookPath(config.webhook_path || data.customLabel || data.label || '')}`;
 		default:
 			return '';
 	}

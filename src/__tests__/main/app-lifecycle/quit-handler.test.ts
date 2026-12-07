@@ -73,13 +73,22 @@ vi.mock('../../../main/cue/cue-executor', () => ({
 	stopAllCueRuns: (...args: unknown[]) => mockStopAllCueRuns(...args),
 }));
 
-// Platform is controllable per-test: the update-install hard-exit only applies
-// on macOS (Squirrel.Mac/ShipIt), while Windows/Linux keep the graceful path.
+// Mock the multi-window persistence helper so we can assert the quit handler
+// snapshots the layout during cleanup without exercising the helper internals
+// (those are covered by window-state-persistence.test.ts).
+const mockSaveAllWindowStates = vi.fn();
+vi.mock('../../../main/window-state-persistence', () => ({
+	saveAllWindowStates: (...args: unknown[]) => mockSaveAllWindowStates(...args),
+}));
+
+// Platform is controllable per-test: the update-install hard-exit applies on
+// macOS (Squirrel.Mac/ShipIt) and Linux, while Windows keeps the graceful path.
 let mockIsMacOS = true;
+let mockIsLinux = false;
 vi.mock('../../../shared/platformDetection', () => ({
 	isMacOS: () => mockIsMacOS,
-	isWindows: () => false,
-	isLinux: () => false,
+	isWindows: () => !mockIsMacOS && !mockIsLinux,
+	isLinux: () => mockIsLinux,
 }));
 
 describe('app-lifecycle/quit-handler', () => {
@@ -110,8 +119,6 @@ describe('app-lifecycle/quit-handler', () => {
 		getWebServer: ReturnType<typeof vi.fn>;
 		getHistoryManager: ReturnType<typeof vi.fn>;
 		tunnelManager: typeof mockTunnelManager;
-		getActiveGroomingSessionCount: ReturnType<typeof vi.fn>;
-		cleanupAllGroomingSessions: ReturnType<typeof vi.fn>;
 		closeStatsDB: ReturnType<typeof vi.fn>;
 		stopCliWatcher: ReturnType<typeof vi.fn>;
 		powerManager: typeof mockPowerManager;
@@ -123,6 +130,7 @@ describe('app-lifecycle/quit-handler', () => {
 		beforeQuitHandler = null;
 		ipcHandlers.clear();
 		mockIsMacOS = true;
+		mockIsLinux = false;
 
 		// Stub process.kill so the production hardExit() (SIGKILL to self) never
 		// actually terminates the test runner. Restored by vi.restoreAllMocks().
@@ -154,8 +162,6 @@ describe('app-lifecycle/quit-handler', () => {
 			getWebServer: vi.fn().mockReturnValue(mockWebServer),
 			getHistoryManager: vi.fn().mockReturnValue(mockHistoryManager),
 			tunnelManager: mockTunnelManager,
-			getActiveGroomingSessionCount: vi.fn().mockReturnValue(0),
-			cleanupAllGroomingSessions: vi.fn().mockResolvedValue(undefined),
 			closeStatsDB: vi.fn(),
 			stopCliWatcher: vi.fn(),
 			powerManager: mockPowerManager,
@@ -336,21 +342,49 @@ describe('app-lifecycle/quit-handler', () => {
 			vi.useRealTimers();
 		});
 
-		it('should perform cleanup on the update-install path without force-exiting off macOS', async () => {
+		it('should hard-exit on the Linux update-install path after the grace window', async () => {
 			mockIsMacOS = false;
+			mockIsLinux = true;
 			vi.useFakeTimers();
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
 
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
-			// confirmQuit() is the auto-updater path - on Windows/Linux the graceful
-			// teardown must proceed so electron-updater can apply the update.
+			// The Linux updaters finish inside quitAndInstall (package manager run and
+			// app.relaunch() armed, or the new AppImage spawned). The graceful quit
+			// could be cancelled by a refused window close, leaving Maestro running
+			// with the update modal open (#2223), so Linux hard-exits like macOS.
 			quitHandler.confirmQuit();
 
 			const mockEvent = { preventDefault: vi.fn() };
 			beforeQuitHandler!(mockEvent);
 
-			// Off macOS we must NOT hold the loop open or hard-exit, so the native
+			expect(mockEvent.preventDefault).toHaveBeenCalled();
+			expect(mockProcessManager.killAll).toHaveBeenCalled();
+			vi.advanceTimersByTime(1999);
+			expect(process.kill).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(process.kill).toHaveBeenCalledWith(process.pid, 'SIGKILL');
+			expect(mockExit).not.toHaveBeenCalled();
+			vi.useRealTimers();
+		});
+
+		it('should perform cleanup on the update-install path without force-exiting on Windows', async () => {
+			mockIsMacOS = false;
+			mockIsLinux = false;
+			vi.useFakeTimers();
+			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
+
+			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			quitHandler.setup();
+			// confirmQuit() is the auto-updater path - on Windows the graceful
+			// teardown must proceed so the NSIS installer handoff can run.
+			quitHandler.confirmQuit();
+
+			const mockEvent = { preventDefault: vi.fn() };
+			beforeQuitHandler!(mockEvent);
+
+			// On Windows we must NOT hold the loop open or hard-exit, so the native
 			// will-quit/quit teardown can run the installer handoff.
 			expect(mockEvent.preventDefault).not.toHaveBeenCalled();
 			vi.advanceTimersByTime(60_000);
@@ -378,34 +412,40 @@ describe('app-lifecycle/quit-handler', () => {
 			expect(deps.closeStatsDB).toHaveBeenCalled();
 		});
 
-		it('should cleanup grooming sessions if any are active', async () => {
-			deps.getActiveGroomingSessionCount.mockReturnValue(3);
-
+		it('saves the multi-window layout during cleanup, before processes are torn down', async () => {
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
 
-			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
+			const fakeStore = { set: vi.fn() };
+			const fakeRegistry = { getAll: vi.fn(() => []) };
+			const quitHandler = createQuitHandler({
+				...deps,
+				windowStateStore: fakeStore,
+				getWindowRegistry: () => fakeRegistry,
+			} as unknown as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
 			quitHandler.confirmQuit();
 
-			const mockEvent = { preventDefault: vi.fn() };
-			beforeQuitHandler!(mockEvent);
+			beforeQuitHandler!({ preventDefault: vi.fn() });
 
-			expect(deps.cleanupAllGroomingSessions).toHaveBeenCalledWith(mockProcessManager);
+			// The layout is snapshotted with the injected store + registry...
+			expect(mockSaveAllWindowStates).toHaveBeenCalledWith(fakeStore, fakeRegistry);
+			// ...and it happens before ProcessManager.killAll() destroys the windows
+			// (whose bounds the snapshot needs to still be valid).
+			const saveOrder = mockSaveAllWindowStates.mock.invocationCallOrder[0];
+			const killOrder = mockProcessManager.killAll.mock.invocationCallOrder[0];
+			expect(saveOrder).toBeLessThan(killOrder);
 		});
 
-		it('should not cleanup grooming sessions if none are active', async () => {
-			deps.getActiveGroomingSessionCount.mockReturnValue(0);
-
+		it('skips the window-state save when the store/registry are not injected', async () => {
 			const { createQuitHandler } = await import('../../../main/app-lifecycle/quit-handler');
 
+			// deps omits windowStateStore / getWindowRegistry (phased rollout).
 			const quitHandler = createQuitHandler(deps as Parameters<typeof createQuitHandler>[0]);
 			quitHandler.setup();
 			quitHandler.confirmQuit();
 
-			const mockEvent = { preventDefault: vi.fn() };
-			beforeQuitHandler!(mockEvent);
-
-			expect(deps.cleanupAllGroomingSessions).not.toHaveBeenCalled();
+			expect(() => beforeQuitHandler!({ preventDefault: vi.fn() })).not.toThrow();
+			expect(mockSaveAllWindowStates).not.toHaveBeenCalled();
 		});
 
 		it('should handle null process manager gracefully', async () => {

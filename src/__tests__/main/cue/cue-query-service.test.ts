@@ -37,7 +37,6 @@ function makeState(config?: CueConfig): SessionState {
 	return {
 		config: config ?? makeConfig(),
 		triggerSources: [],
-		yamlWatchers: [],
 		sleepPrevented: false,
 	};
 }
@@ -170,11 +169,99 @@ describe('getStatus', () => {
 		expect(result.find((r) => r.sessionId === 'a1')?.enabled).toBe(true);
 		expect(result.find((r) => r.sessionId === 'd1')?.enabled).toBe(false);
 	});
+
+	describe('failingSubscriptions', () => {
+		const streak = (subscriptionName: string, failing: boolean) => ({
+			sessionId: 's1',
+			sessionName: 'Session-s1',
+			subscriptionName,
+			consecutiveFailures: failing ? 5 : 1,
+			firstFailedAt: '2026-11-17T03:00:00.000Z',
+			lastFailedAt: '2026-11-17T04:00:00.000Z',
+			lastStatus: 'failed' as const,
+			alertThreshold: 3,
+			failing,
+		});
+		const sub = (name: string, extra: Partial<CueSubscription> = {}): CueSubscription => ({
+			name,
+			event: 'time.heartbeat',
+			enabled: true,
+			prompt: 'p',
+			interval_minutes: 60,
+			...extra,
+		});
+
+		it('lists only streaks past the threshold for subscriptions the agent still runs', () => {
+			const state = makeState(
+				makeConfig([sub('broken'), sub('flaky'), sub('paused', { enabled: false })])
+			);
+			const svc = createCueQueryService(
+				makeDeps({
+					getAllSessions: () => [makeSession('s1')],
+					getSessionStates: () => new Map([['s1', state]]),
+					getFailureStreaks: () => [
+						streak('broken', true),
+						streak('flaky', false),
+						streak('paused', true),
+						streak('renamed-away', true),
+					],
+				})
+			);
+			const [status] = svc.getStatus();
+			expect(status.failingSubscriptions?.map((f) => f.subscriptionName)).toEqual(['broken']);
+		});
+
+		it('omits the field when nothing is failing', () => {
+			const svc = createCueQueryService(
+				makeDeps({
+					getAllSessions: () => [makeSession('s1')],
+					getSessionStates: () => new Map([['s1', makeState(makeConfig([sub('ok')]))]]),
+					getFailureStreaks: () => [streak('ok', false)],
+				})
+			);
+			expect(svc.getStatus()[0]).not.toHaveProperty('failingSubscriptions');
+		});
+	});
 });
 
 // ─── getGraphData ─────────────────────────────────────────────────────────────
 
 describe('getGraphData', () => {
+	it('never reports a subscription owned by an agent on another install, even one fanning out to a local agent', () => {
+		// A repo that is an agent on two machines carries the other machine's
+		// subscriptions in its cue.yaml. The pipeline editor builds editable
+		// pipelines from this data, so a foreign subscription must not appear
+		// here or a save would re-own it to the local agent.
+		const session = makeSession('local', 'Substrate');
+		const foreignFanOut: CueSubscription = {
+			name: 'foreign-fan',
+			event: 'time.heartbeat',
+			enabled: true,
+			prompt: 'p',
+			interval_minutes: 60,
+			agent_id: 'agent-on-another-mac',
+			fan_out: ['Substrate'],
+		};
+		const ownedHere: CueSubscription = {
+			name: 'mine',
+			event: 'time.heartbeat',
+			enabled: true,
+			prompt: 'p',
+			interval_minutes: 60,
+			agent_id: 'local',
+		};
+		const config = makeConfig([foreignFanOut, ownedHere]);
+		const deps = makeDeps({
+			getAllSessions: () => [session],
+			getSessionStates: () => new Map([['local', makeState(config)]]),
+			loadConfigForProjectRoot: () => config,
+		});
+
+		const result = createCueQueryService(deps).getGraphData();
+
+		expect(result[0].subscriptions.map((sub) => sub.name)).toEqual(['mine']);
+	});
+
 	it('returns dormant session subscriptions when engine is running but session not initialized', () => {
 		const session = makeSession('s1', 'Agent1');
 		const sub: CueSubscription = {
@@ -314,6 +401,23 @@ describe('getSettings', () => {
 		const settings = createCueQueryService(deps).getSettings();
 
 		expect(settings).toEqual(DEFAULT_CUE_SETTINGS);
+	});
+
+	it('strips per-root failure_alert_threshold so the Encore panel cannot broadcast it', () => {
+		const state = makeState(
+			makeConfig([], {
+				timeout_minutes: 60,
+				timeout_on_fail: 'continue',
+				max_concurrent: 1,
+				queue_size: 50,
+				failure_alert_threshold: 0,
+			})
+		);
+		const deps = makeDeps({ getSessionStates: () => new Map([['s1', state]]) });
+		const settings = createCueQueryService(deps).getSettings();
+
+		expect(settings).not.toHaveProperty('failure_alert_threshold');
+		expect(settings.timeout_minutes).toBe(60);
 	});
 
 	it('strips per-root owner_agent_id so it is never exposed as a global setting', () => {

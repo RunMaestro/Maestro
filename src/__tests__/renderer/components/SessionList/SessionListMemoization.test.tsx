@@ -242,16 +242,21 @@ describe('SessionList memoization (#1186)', () => {
 				],
 				activeItemId: 's1::/f/a.mp3',
 				dismissed: true,
+				// Explicit: a dormant queue (one restored from disk, untouched this
+				// session) deliberately earns no pill, so leaving this to the default
+				// lets one test that parks a dormant queue suppress the next one's.
+				dormant: false,
 				playing: true,
 			});
 		});
 
-		it('is absent from the collapsed rail', () => {
-			// The rail is a 64px icon strip; a media control there competes with the
-			// agent pills for the only thing it is for.
-			useUIStore.setState({ leftSidebarOpen: false });
+		it('stays off the collapsed rail, even while minimized', () => {
+			// The rail is an icon strip for agents; the minimized player is
+			// restored from the expanded Left Bar instead.
+			useUIStore.setState({ leftSidebarOpen: false, leftSidebarHidden: false });
 			const { queryByTestId } = render(<SessionList {...createProps([])} />);
 			expect(queryByTestId('now-playing-indicator')).toBeNull();
+			expect(queryByTestId('now-playing-restore')).toBeNull();
 		});
 
 		it('shows on the expanded sidebar, with its filename when there is room', () => {

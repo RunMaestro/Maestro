@@ -27,10 +27,16 @@ import {
 	formatEnterToSend,
 	formatEnterToSendTooltip,
 } from '../utils/shortcutFormatter';
-import { normalizeMentionName } from '../utils/participantColors';
+import {
+	normalizeMentionName,
+	getMentionNameForContext,
+	formatGroupMentionExpansion,
+} from '../utils/participantColors';
+import { formatFileMention } from '../../shared/mentionPatterns';
 import { useAtMentionCompletion } from '../hooks/input/useAtMentionCompletion';
 import { useModalStore } from '../stores/modalStore';
 import { ResizeHandles } from './ui/ResizeHandles';
+import { displayImageSrc } from '../utils/sessionImageSrc';
 
 const EMPTY_STAGED_IMAGES: string[] = [];
 
@@ -42,7 +48,8 @@ type MentionItem =
 			group: Group;
 			mentionName: string;
 			memberCount: number;
-			memberMentions: string[];
+			/** Insert-ready expansion: every member's `@name` token (see `formatGroupMentionExpansion`). */
+			memberMentions: string;
 	  }
 	| {
 			type: 'file';
@@ -176,6 +183,9 @@ export function PromptComposerModal({
 	const agentMentionItems = useMemo(() => {
 		if (!sessions) return [];
 		const items: MentionItem[] = [];
+		const sessionNamesForMentions = sessions
+			.filter((s) => s.toolType !== 'terminal')
+			.map((s) => s.name);
 		if (groups) {
 			for (const group of groups) {
 				const members = sessions.filter((s) => s.groupId === group.id && s.toolType !== 'terminal');
@@ -185,7 +195,10 @@ export function PromptComposerModal({
 						group,
 						mentionName: normalizeMentionName(group.name),
 						memberCount: members.length,
-						memberMentions: members.map((m) => `@${normalizeMentionName(m.name)}`),
+						memberMentions: formatGroupMentionExpansion(
+							members.map((m) => m.name),
+							sessionNamesForMentions
+						),
 					});
 				}
 			}
@@ -195,7 +208,7 @@ export function PromptComposerModal({
 				items.push({
 					type: 'agent',
 					name: s.name,
-					mentionName: normalizeMentionName(s.name),
+					mentionName: getMentionNameForContext(s.name, sessionNamesForMentions),
 					agentId: s.toolType,
 					sessionId: s.id,
 				});
@@ -260,9 +273,9 @@ export function PromptComposerModal({
 			const prefix = value.slice(0, lastAtIndex);
 			let insertion: string;
 			if (item.type === 'group') {
-				insertion = item.memberMentions.join(' ') + ' ';
+				insertion = item.memberMentions;
 			} else if (item.type === 'file') {
-				insertion = `@${item.fullPath} `;
+				insertion = `${formatFileMention(item.fullPath)} `;
 			} else {
 				insertion = `@${item.mentionName} `;
 			}
@@ -401,33 +414,12 @@ export function PromptComposerModal({
 		}
 	};
 
-	// Handle paste for images and text (with whitespace trimming)
+	// Handle paste for images. Text pastes land verbatim (native paste, no
+	// trimming).
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
 		const items = e.clipboardData.items;
 		const hasImage = Array.from(items).some((item) => item.type.startsWith('image/'));
-
-		// Handle text paste with whitespace trimming (when no images)
-		if (!hasImage) {
-			const text = e.clipboardData.getData('text/plain');
-			if (text) {
-				const trimmedText = text.trim();
-				// Only intercept if trimming actually changed the text
-				if (trimmedText !== text) {
-					e.preventDefault();
-					const target = e.target as HTMLTextAreaElement;
-					const start = target.selectionStart ?? 0;
-					const end = target.selectionEnd ?? 0;
-					const currentValue = target.value;
-					const pastedValue = currentValue.slice(0, start) + trimmedText + currentValue.slice(end);
-					handleValueChange(pastedValue);
-					// Set cursor position after the pasted text
-					requestAnimationFrame(() => {
-						target.selectionStart = target.selectionEnd = start + trimmedText.length;
-					});
-				}
-			}
-			return;
-		}
+		if (!hasImage) return;
 
 		if (!setStagedImages) {
 			if (hasImage) {
@@ -559,7 +551,7 @@ export function PromptComposerModal({
 						{stagedImages.map((img, idx) => (
 							<div key={img} className="relative group shrink-0">
 								<img
-									src={img}
+									src={displayImageSrc(img)}
 									alt={`Prompt composer staged image ${idx + 1}`}
 									className="h-16 rounded border cursor-pointer hover:opacity-80 transition-opacity"
 									style={{

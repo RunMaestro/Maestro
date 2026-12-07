@@ -219,6 +219,31 @@ describe('useAgentConfiguration', () => {
 			expect(result.current.detectedAgents).toEqual([]);
 			consoleSpy.mockRestore();
 		});
+
+		it("drops the previous host's agents when detection on a new SSH remote fails", async () => {
+			mockDetect.mockImplementation((remoteId?: string) =>
+				remoteId === 'remote-1'
+					? Promise.reject(new Error('Host unreachable'))
+					: Promise.resolve([agentClaude, agentCodex])
+			);
+			const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+
+			const { result } = renderHook(() => useAgentConfiguration({ enabled: true }));
+			await waitFor(() => {
+				expect(result.current.detectedAgents).toHaveLength(2);
+			});
+
+			act(() => {
+				result.current.setSshRemoteConfig({ enabled: true, remoteId: 'remote-1' } as any);
+			});
+
+			await waitFor(() => {
+				expect(mockDetect).toHaveBeenCalledWith('remote-1');
+				expect(result.current.isDetecting).toBe(false);
+			});
+			expect(result.current.detectedAgents).toEqual([]);
+			consoleSpy.mockRestore();
+		});
 	});
 
 	describe('config expansion', () => {
@@ -414,6 +439,47 @@ describe('useAgentConfiguration', () => {
 			});
 
 			expect(result.current.detectedAgents).toHaveLength(3);
+			expect(result.current.refreshingAgent).toBe(false);
+		});
+
+		it('drops a refresh that finishes after the SSH remote changed', async () => {
+			const { result } = renderHook(() =>
+				useAgentConfiguration({ enabled: true, autoSelect: false })
+			);
+
+			await waitFor(() => {
+				expect(result.current.isDetecting).toBe(false);
+			});
+
+			// A local refresh is still running when the user picks a remote.
+			let resolveLocalRefresh: (agents: AgentConfig[]) => void = () => {};
+			mockDetect.mockImplementation((remoteId?: string) =>
+				remoteId === 'remote-1'
+					? Promise.resolve([agentCodex])
+					: new Promise((resolve) => {
+							resolveLocalRefresh = resolve;
+						})
+			);
+
+			let refresh: Promise<void> = Promise.resolve();
+			act(() => {
+				refresh = result.current.refreshAgent();
+			});
+			act(() => {
+				result.current.setSshRemoteConfig({ enabled: true, remoteId: 'remote-1' } as any);
+			});
+
+			await waitFor(() => {
+				expect(result.current.detectedAgents).toEqual([agentCodex]);
+			});
+
+			await act(async () => {
+				resolveLocalRefresh([agentClaude, agentCodex]);
+				await refresh;
+			});
+
+			// The remote's list stands; the late local refresh does not overwrite it.
+			expect(result.current.detectedAgents).toEqual([agentCodex]);
 			expect(result.current.refreshingAgent).toBe(false);
 		});
 	});

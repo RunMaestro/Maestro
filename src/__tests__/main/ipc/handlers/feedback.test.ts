@@ -20,15 +20,20 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('fs/promises', () => ({
-	default: {
+vi.mock('fs/promises', () => {
+	const mock = {
 		readFile: vi.fn(),
 		writeFile: vi.fn(),
 		unlink: vi.fn(),
+		mkdir: vi.fn(),
+		rename: vi.fn(),
 		access: vi.fn(),
 		readdir: vi.fn(),
-	},
-}));
+	};
+	// Provide both default (feedback.ts) and named (atomic-json-store) shapes,
+	// sharing the same vi.fn instances so assertions see every write.
+	return { ...mock, default: mock };
+});
 
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
@@ -89,7 +94,8 @@ import {
 	saveImageToTempFile,
 } from '../../../../main/process-manager/utils/imageUtils';
 import { registerFeedbackHandlers } from '../../../../main/ipc/handlers/feedback';
-import { clearFeedbackRepoVerdicts } from '../../../../main/feedback';
+import { clearFeedbackRepoVerdicts, resetFeedbackSubmissionGuard } from '../../../../main/feedback';
+import { feedbackReportFingerprint } from '../../../../shared/feedback';
 
 /** `gh auth status` for a signed-in account, in gh 2.40+ wording. */
 const statusOk = () => ({
@@ -105,9 +111,69 @@ const probeAllowed = () => ({
 	stderr: 'gh: Invalid request.\n\n"title" wasn\'t supplied. (HTTP 422)',
 });
 
+/** One screenshot upload's outcome, in attachment order. */
+interface MockUploadResult {
+	ok: boolean;
+	downloadUrl?: string;
+}
+
+interface MockConversationGhOptions {
+	uploadResults?: MockUploadResult[];
+	issueUrl?: string;
+	issueCreateFails?: boolean;
+}
+
+/**
+ * Route the gh calls one conversational submit makes: resolve the login, check
+ * the attachments repo, check the label, then upload each screenshot (one result
+ * per attachment, in order), then create the issue. Anything else succeeds.
+ */
+function mockConversationGh(options?: MockConversationGhOptions): void {
+	let uploadIndex = 0;
+	vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) => {
+		const argv = (args ?? []) as string[];
+		const joined = argv.join(' ');
+		if (joined.includes('api user --jq .login')) {
+			return { exitCode: 0, stdout: 'octocat\n', stderr: '' } as any;
+		}
+		if (joined.includes('maestro-feedback-attachments') && !joined.includes('contents/')) {
+			return { exitCode: 0, stdout: '', stderr: '' } as any;
+		}
+		if (joined.includes('repos/RunMaestro/Maestro/labels/Maestro-feedback')) {
+			return { exitCode: 0, stdout: '', stderr: '' } as any;
+		}
+		if (joined.includes('contents/feedback/')) {
+			const upload = options?.uploadResults?.[uploadIndex++] ?? { ok: true };
+			return upload.ok
+				? ({
+						exitCode: 0,
+						stdout: JSON.stringify({
+							content: {
+								download_url: upload.downloadUrl ?? 'https://raw.githubusercontent.com/x/y',
+							},
+						}),
+						stderr: '',
+					} as any)
+				: ({ exitCode: 1, stdout: '', stderr: 'upload failed' } as any);
+		}
+		if (argv[0] === 'issue' && argv[1] === 'create') {
+			if (options?.issueCreateFails) {
+				return { exitCode: 1, stdout: '', stderr: 'gh exploded' } as any;
+			}
+			return {
+				exitCode: 0,
+				stdout: `${options?.issueUrl ?? 'https://github.com/RunMaestro/Maestro/issues/2000'}\n`,
+				stderr: '',
+			} as any;
+		}
+		return { exitCode: 0, stdout: '', stderr: '' } as any;
+	});
+}
+
 describe('feedback handlers', () => {
 	beforeEach(() => {
 		clearFeedbackRepoVerdicts();
+		resetFeedbackSubmissionGuard();
 		vi.clearAllMocks();
 		registeredHandlers.clear();
 		mockProcessManager.write.mockReset();
@@ -756,6 +822,371 @@ describe('feedback handlers', () => {
 		expect(result).toMatchObject({ success: false, needsGhLogin: true });
 	});
 
+	describe('submitting a report', () => {
+		const submit = (payload: Record<string, unknown>) =>
+			registeredHandlers.get('feedback:submit-conversation')!({}, payload);
+
+		const bodyWrites = () =>
+			vi
+				.mocked(fs.writeFile)
+				.mock.calls.filter(([target]) => String(target).endsWith('.md'))
+				.map(([target, contents]) => ({ path: String(target), contents: String(contents) }));
+
+		const issueCreateArgs = () =>
+			vi
+				.mocked(execFileNoThrow)
+				.mock.calls.map(([, args]) => (args ?? []) as string[])
+				.filter((args) => args[0] === 'issue' && args[1] === 'create');
+
+		beforeEach(() => {
+			vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+			vi.mocked(fs.unlink).mockResolvedValue(undefined);
+		});
+
+		it('gives two concurrent submissions their own temp files and upload paths', async () => {
+			mockConversationGh({
+				uploadResults: [
+					{ ok: true, downloadUrl: 'https://raw.example/a.png' },
+					{ ok: true, downloadUrl: 'https://raw.example/b.png' },
+				],
+			});
+
+			const screenshot = (base64: string) => [
+				{ name: 'shot.png', dataUrl: `data:image/png;base64,${base64}` },
+			];
+			const [first, second] = await Promise.all([
+				submit({
+					category: 'bug_report',
+					summary: 'First report',
+					expectedBehavior: 'e1',
+					actualBehavior: 'a1',
+					attachments: screenshot('AAA'),
+				}),
+				submit({
+					category: 'bug_report',
+					summary: 'Second report',
+					expectedBehavior: 'e2',
+					actualBehavior: 'a2',
+					attachments: screenshot('BBB'),
+				}),
+			]);
+
+			expect(first.success).toBe(true);
+			expect(second.success).toBe(true);
+
+			const uploadPayloadPaths = vi
+				.mocked(fs.writeFile)
+				.mock.calls.map(([target]) => String(target))
+				.filter((target) => target.includes('maestro-feedback-upload-'));
+			expect(new Set(uploadPayloadPaths).size).toBe(2);
+
+			const repoPaths = vi
+				.mocked(execFileNoThrow)
+				.mock.calls.map(([, args]) => (args ?? []) as string[])
+				.filter((args) => args.join(' ').includes('contents/feedback/'))
+				.map((args) => args.find((arg) => arg.includes('contents/feedback/'))!);
+			expect(repoPaths).toHaveLength(2);
+			expect(repoPaths[0]).not.toBe(repoPaths[1]);
+
+			const bodies = bodyWrites();
+			expect(new Set(bodies.map((body) => body.path)).size).toBe(2);
+			expect(bodies.some((body) => body.contents.includes('First report'))).toBe(true);
+			expect(bodies.some((body) => body.contents.includes('Second report'))).toBe(true);
+		});
+
+		it('refuses either report after two file concurrently', async () => {
+			mockConversationGh();
+			const reportA = {
+				category: 'bug_report',
+				summary: 'Concurrent A',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+			};
+			const reportB = { ...reportA, summary: 'Concurrent B' };
+
+			const [firstA, firstB] = await Promise.all([submit(reportA), submit(reportB)]);
+			expect(firstA.success).toBe(true);
+			expect(firstB.success).toBe(true);
+
+			const secondA = await submit(reportA);
+			const secondB = await submit(reportB);
+			expect(secondA).toMatchObject({ success: false });
+			expect(secondA.error).toContain('already been filed');
+			expect(secondB).toMatchObject({ success: false });
+			expect(secondB.error).toContain('already been filed');
+			expect(issueCreateArgs()).toHaveLength(2);
+		});
+
+		it('keeps the screenshots that uploaded when a later one fails, and warns', async () => {
+			mockConversationGh({
+				uploadResults: [{ ok: true, downloadUrl: 'https://raw.example/first.png' }, { ok: false }],
+			});
+
+			const result = await submit({
+				category: 'bug_report',
+				summary: 'Two screenshots',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+				attachments: [
+					{ name: 'first.png', dataUrl: 'data:image/png;base64,AAA' },
+					{ name: 'second.png', dataUrl: 'data:image/png;base64,BBB' },
+				],
+			});
+
+			expect(result).toMatchObject({ success: true });
+			expect(result.warnings).toHaveLength(1);
+			expect(result.warnings?.[0]).toContain('second.png');
+
+			const body = bodyWrites()[0].contents;
+			expect(body).toContain('![first.png](https://raw.example/first.png)');
+			expect(body).not.toContain('second.png');
+		});
+
+		it('does not claim the issue was filed when upload and issue creation both fail', async () => {
+			mockConversationGh({ uploadResults: [{ ok: false }], issueCreateFails: true });
+
+			const result = await submit({
+				category: 'bug_report',
+				summary: 'Nothing was filed',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+				attachments: [{ name: 'shot.png', dataUrl: 'data:image/png;base64,AAA' }],
+			});
+
+			expect(result.success).toBe(false);
+			expect(result.warnings).toHaveLength(1);
+			expect(result.warnings?.[0]).toContain('could not be uploaded');
+			expect(result.warnings?.[0]).not.toContain('filed');
+		});
+
+		it('refuses a report that changed after the user reviewed it', async () => {
+			const reviewedFingerprint = feedbackReportFingerprint({
+				category: 'bug_report',
+				summary: 'Old summary',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+			});
+
+			const result = await submit({
+				category: 'bug_report',
+				summary: 'New summary',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+				reviewedFingerprint,
+			});
+
+			expect(result).toMatchObject({ success: false });
+			expect(result.error).toContain('changed');
+			expect(execFileNoThrow).not.toHaveBeenCalled();
+		});
+
+		it('refuses to file the same report twice in one session', async () => {
+			mockConversationGh();
+			const payload = {
+				category: 'bug_report',
+				summary: 'Only once',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+			};
+
+			const first = await submit(payload);
+			const second = await submit(payload);
+
+			expect(first.success).toBe(true);
+			expect(second).toMatchObject({ success: false });
+			expect(second.error).toContain('already been filed');
+			expect(issueCreateArgs()).toHaveLength(1);
+		});
+
+		it('refuses a second submit of a report that is still being filed', async () => {
+			let releaseIssueCreate!: () => void;
+			const issueCreateGate = new Promise<void>((resolve) => {
+				releaseIssueCreate = resolve;
+			});
+			let markIssueCreateStarted!: () => void;
+			const issueCreateStarted = new Promise<void>((resolve) => {
+				markIssueCreateStarted = resolve;
+			});
+			vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) => {
+				const argv = (args ?? []) as string[];
+				if (argv[0] === 'issue' && argv[1] === 'create') {
+					markIssueCreateStarted();
+					await issueCreateGate;
+					return {
+						exitCode: 0,
+						stdout: 'https://github.com/RunMaestro/Maestro/issues/2001\n',
+						stderr: '',
+					} as any;
+				}
+				return { exitCode: 0, stdout: '', stderr: '' } as any;
+			});
+			const payload = {
+				category: 'bug_report',
+				summary: 'Held while filing',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+			};
+
+			const firstPromise = submit(payload);
+			await issueCreateStarted;
+
+			const second = await submit(payload);
+			expect(second).toMatchObject({ success: false });
+			expect(second.error).toContain('already being filed');
+
+			releaseIssueCreate();
+			const first = await firstPromise;
+			expect(first.success).toBe(true);
+			expect(issueCreateArgs()).toHaveLength(1);
+		});
+
+		it('releases the claim when the first submit fails, so a retry can file', async () => {
+			let createCount = 0;
+			vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) => {
+				const argv = (args ?? []) as string[];
+				if (argv[0] === 'issue' && argv[1] === 'create') {
+					createCount += 1;
+					return createCount === 1
+						? ({ exitCode: 1, stdout: '', stderr: 'gh exploded' } as any)
+						: ({
+								exitCode: 0,
+								stdout: 'https://github.com/RunMaestro/Maestro/issues/2002\n',
+								stderr: '',
+							} as any);
+				}
+				return { exitCode: 0, stdout: '', stderr: '' } as any;
+			});
+			const payload = {
+				category: 'bug_report',
+				summary: 'Retry after failure',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+			};
+
+			const first = await submit(payload);
+			const second = await submit(payload);
+
+			expect(first).toMatchObject({ success: false });
+			expect(second.success).toBe(true);
+			expect(issueCreateArgs()).toHaveLength(2);
+		});
+
+		it('tracks different reports filing at once without overwriting their claims', async () => {
+			let release!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				release = resolve;
+			});
+			let started = 0;
+			let markBothStarted!: () => void;
+			const bothStarted = new Promise<void>((resolve) => {
+				markBothStarted = resolve;
+			});
+			let created = 0;
+			vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) => {
+				const argv = (args ?? []) as string[];
+				if (argv[0] === 'issue' && argv[1] === 'create') {
+					started += 1;
+					if (started === 2) markBothStarted();
+					await gate;
+					created += 1;
+					return {
+						exitCode: 0,
+						stdout: `https://github.com/RunMaestro/Maestro/issues/${3000 + created}\n`,
+						stderr: '',
+					} as any;
+				}
+				return { exitCode: 0, stdout: '', stderr: '' } as any;
+			});
+			const reportA = {
+				category: 'bug_report',
+				summary: 'Report A',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+			};
+			const reportB = { ...reportA, summary: 'Report B' };
+
+			const firstA = submit(reportA);
+			const firstB = submit(reportB);
+			await bothStarted;
+
+			const secondA = await submit(reportA);
+			expect(secondA).toMatchObject({ success: false });
+			expect(secondA.error).toContain('already being filed');
+
+			release();
+			const [a, b] = await Promise.all([firstA, firstB]);
+			expect(a.success).toBe(true);
+			expect(b.success).toBe(true);
+			expect(issueCreateArgs()).toHaveLength(2);
+		});
+
+		it('keeps the performance trace when issue creation fails, then deletes it on success', async () => {
+			const tracePath = '/tmp/held-trace.zip';
+			vi.mocked(fs.readFile).mockResolvedValue(Buffer.from('zip-data'));
+			let createCalls = 0;
+			vi.mocked(execFileNoThrow).mockImplementation(async (_command, args) => {
+				const argv = (args ?? []) as string[];
+				const joined = argv.join(' ');
+				if (argv[0] === 'issue' && argv[1] === 'create') {
+					createCalls += 1;
+					return createCalls === 1
+						? ({ exitCode: 1, stdout: '', stderr: 'gh exploded' } as any)
+						: ({
+								exitCode: 0,
+								stdout: 'https://github.com/RunMaestro/Maestro/issues/2003\n',
+								stderr: '',
+							} as any);
+				}
+				if (joined.includes('contents/feedback/')) {
+					return {
+						exitCode: 0,
+						stdout: JSON.stringify({
+							content: { download_url: 'https://raw.example/trace.zip' },
+						}),
+						stderr: '',
+					} as any;
+				}
+				return { exitCode: 0, stdout: '', stderr: '' } as any;
+			});
+			const payload = {
+				category: 'bug_report',
+				summary: 'Trace attached',
+				expectedBehavior: 'e',
+				actualBehavior: 'a',
+				performanceTracePath: tracePath,
+			};
+			const unlinked = () => vi.mocked(fs.unlink).mock.calls.map(([target]) => String(target));
+
+			const first = await submit(payload);
+			expect(first.success).toBe(false);
+			expect(unlinked()).not.toContain(tracePath);
+
+			const second = await submit(payload);
+			expect(second.success).toBe(true);
+			expect(unlinked()).toContain(tracePath);
+		});
+
+		it('files a report longer than the Windows command line limit whole, via --body-file', async () => {
+			mockConversationGh();
+			const long = 'x'.repeat(4990);
+
+			const result = await submit({
+				category: 'bug_report',
+				summary: 'Long report',
+				expectedBehavior: long,
+				actualBehavior: long,
+				additionalContext: long,
+			});
+
+			expect(result).toMatchObject({ success: true });
+			expect(bodyWrites()[0].contents).toContain(long);
+
+			const createArgs = issueCreateArgs()[0];
+			expect(createArgs).toContain('--body-file');
+			expect(createArgs).not.toContain('--body');
+		});
+	});
+
 	it('falls back to which-based detection when no custom path is configured', async () => {
 		vi.mocked(getSettingsStore).mockReturnValue({ get: vi.fn(() => '   ') } as any);
 		vi.mocked(getCachedGhStatus).mockReturnValue(null);
@@ -898,5 +1329,394 @@ describe('feedback handlers', () => {
 			expect(environment).toContain('Maestro version: 0.15.3');
 			expect(environment).not.toContain('maestro-cli:');
 		});
+	});
+});
+
+describe('feedback drafts handlers', () => {
+	const sampleDraft = {
+		id: 'draft-1',
+		suggestedName: 'App crashes on save',
+		category: 'bug_report' as const,
+		summary: 'App crashes on save',
+		confidence: 80,
+		agentType: 'claude-code',
+		messages: [{ role: 'user' as const, content: 'It crashes when I save', timestamp: 1000 }],
+		attachments: [
+			{ id: 'a1', name: 'shot.png', dataUrl: 'data:image/png;base64,abc123', sizeBytes: 42 },
+		],
+		inputDraft: 'more details to add',
+		includeDebugPackage: false,
+		createdAt: 1000,
+		updatedAt: 1000,
+	};
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		registeredHandlers.clear();
+		registerFeedbackHandlers({
+			getProcessManager: () => mockProcessManager as any,
+		});
+	});
+
+	it('registers the drafts list/save/delete handlers', () => {
+		expect(ipcMain.handle).toHaveBeenCalledWith('feedback:drafts:list', expect.any(Function));
+		expect(ipcMain.handle).toHaveBeenCalledWith('feedback:drafts:save', expect.any(Function));
+		expect(ipcMain.handle).toHaveBeenCalledWith('feedback:drafts:delete', expect.any(Function));
+	});
+
+	it('returns an empty list when the drafts file is missing', async () => {
+		vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+
+		const handler = registeredHandlers.get('feedback:drafts:list');
+		const result = await handler!({});
+
+		expect(result).toEqual({ drafts: [] });
+	});
+
+	it('lists drafts sorted by updatedAt descending', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(
+			JSON.stringify({
+				drafts: [
+					{ ...sampleDraft, id: 'older', updatedAt: 100 },
+					{ ...sampleDraft, id: 'newer', updatedAt: 900 },
+				],
+			}) as any
+		);
+
+		const handler = registeredHandlers.get('feedback:drafts:list');
+		const result = await handler!({});
+
+		expect(result.drafts.map((d: { id: string }) => d.id)).toEqual(['newer', 'older']);
+	});
+
+	it('saves a new draft and writes it with timestamps', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		const result = await handler!({}, sampleDraft);
+
+		expect(result.draft.id).toBe('draft-1');
+		expect(result.draft.updatedAt).toBeGreaterThan(0);
+
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-drafts.json'));
+		expect(writeCall).toBeDefined();
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.drafts).toHaveLength(1);
+		expect(written.drafts[0].id).toBe('draft-1');
+		expect(written.drafts[0].suggestedName).toBe('App crashes on save');
+		expect(written.drafts[0].attachments).toHaveLength(1);
+	});
+
+	it('upserts an existing draft instead of duplicating it', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [sampleDraft] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		await handler!({}, { ...sampleDraft, summary: 'Updated summary' });
+
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-drafts.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.drafts).toHaveLength(1);
+		expect(written.drafts[0].id).toBe('draft-1');
+		expect(written.drafts[0].summary).toBe('Updated summary');
+		expect(written.drafts[0].createdAt).toBe(1000);
+	});
+
+	it('deletes a draft by id and writes the remaining list', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [sampleDraft] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:delete');
+		const result = await handler!({}, { id: 'draft-1' });
+
+		expect(result).toEqual({});
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-drafts.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.drafts).toEqual([]);
+	});
+
+	it('persists and clamps the submit-ready response on save', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		const result = await handler!(
+			{},
+			{
+				...sampleDraft,
+				lastResponse: {
+					confidence: 95,
+					ready: true,
+					message: 'Looks good',
+					category: 'bug_report',
+					summary: 'Crash on save',
+					structured: {
+						expectedBehavior: 'no crash',
+						actualBehavior: 'crash',
+						reproductionSteps: 'save',
+						additionalContext: '',
+					},
+				},
+			}
+		);
+
+		expect(result.draft.lastResponse?.ready).toBe(true);
+		expect(result.draft.lastResponse?.structured.expectedBehavior).toBe('no crash');
+
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-drafts.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.drafts[0].lastResponse.ready).toBe(true);
+		expect(written.drafts[0].lastResponse.structured.actualBehavior).toBe('crash');
+	});
+
+	it('normalizes a malformed lastResponse to null', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		const result = await handler!({}, { ...sampleDraft, lastResponse: 'not-an-object' });
+
+		expect(result.draft.lastResponse).toBeNull();
+	});
+
+	it('serializes overlapping saves so neither draft is lost (read-modify-write race)', async () => {
+		// Back the mocked fs with an in-memory file so an unserialized
+		// read-modify-write would clobber: both saves would read the empty base
+		// and the later write would drop the earlier draft.
+		const norm = (p: unknown): string => String(p).replace(/\\/g, '/');
+		const draftsFile = '/mock/userData/feedback-drafts.json';
+		const files = new Map<string, string>([[draftsFile, JSON.stringify({ drafts: [] })]]);
+		const tmps = new Map<string, string>();
+		vi.mocked(fs.mkdir).mockResolvedValue(undefined as any);
+		vi.mocked(fs.readFile).mockImplementation(async (p: any) => {
+			await new Promise((r) => setTimeout(r, 0));
+			const content = files.get(norm(p));
+			if (content === undefined) throw new Error('ENOENT');
+			return content as any;
+		});
+		vi.mocked(fs.writeFile).mockImplementation(async (p: any, data: any) => {
+			await new Promise((r) => setTimeout(r, 0));
+			tmps.set(norm(p), String(data));
+			return undefined as any;
+		});
+		vi.mocked(fs.rename).mockImplementation(async (from: any, to: any) => {
+			const content = tmps.get(norm(from));
+			if (content !== undefined) files.set(norm(to), content);
+			tmps.delete(norm(from));
+			return undefined as any;
+		});
+
+		const save = registeredHandlers.get('feedback:drafts:save');
+		await Promise.all([
+			save!({}, { ...sampleDraft, id: 'first' }),
+			save!({}, { ...sampleDraft, id: 'second' }),
+		]);
+
+		const ids = JSON.parse(String(files.get(draftsFile)))
+			.drafts.map((d: { id: string }) => d.id)
+			.sort();
+		expect(ids).toEqual(['first', 'second']);
+	});
+
+	it('keeps the newest messages when trimming beyond the cap', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+
+		// 205 messages: only the last 200 (MAX_DRAFT_MESSAGES) survive, and they
+		// must be the newest ones, not the oldest. Trimming from the front would
+		// drop a user's most recent exchange on resume.
+		const messages = Array.from({ length: 205 }, (_, i) => ({
+			role: 'user' as const,
+			content: `msg-${i}`,
+			timestamp: 1000 + i,
+		}));
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+		const result = await handler!({}, { ...sampleDraft, messages });
+
+		expect(result.draft.messages).toHaveLength(200);
+		// Oldest five (msg-0..msg-4) dropped; newest message survives at the end.
+		expect(result.draft.messages[0].content).toBe('msg-5');
+		expect(result.draft.messages[199].content).toBe('msg-204');
+	});
+
+	it('preserves long unsent composer input up to the draft message cap', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ drafts: [] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:drafts:save');
+
+		// 8000 chars exceeds the 5000 field cap but fits the 20000 message cap:
+		// composer text in that range must survive a save/resume round-trip
+		// instead of being silently truncated to the field limit.
+		const longInput = 'a'.repeat(8000);
+		const result = await handler!({}, { ...sampleDraft, inputDraft: longInput });
+		expect(result.draft.inputDraft).toHaveLength(8000);
+
+		// Beyond the message cap it is still clamped to MAX_DRAFT_MESSAGE_LENGTH.
+		const hugeInput = 'a'.repeat(25000);
+		const clamped = await handler!({}, { ...sampleDraft, inputDraft: hugeInput });
+		expect(clamped.draft.inputDraft).toHaveLength(20000);
+	});
+
+	const sampleIssue = {
+		number: 101,
+		url: 'https://github.com/RunMaestro/Maestro/issues/101',
+		title: 'Bug: Feedback modal crashes',
+		category: 'bug_report' as const,
+		submittedAt: 1000,
+		state: 'open' as const,
+		lastCheckedAt: 1000,
+	};
+
+	it('registers the submitted-issue history handlers', () => {
+		expect(ipcMain.handle).toHaveBeenCalledWith('feedback:issues:list', expect.any(Function));
+		expect(ipcMain.handle).toHaveBeenCalledWith('feedback:issues:delete', expect.any(Function));
+		expect(ipcMain.handle).toHaveBeenCalledWith(
+			'feedback:issues:refresh-states',
+			expect.any(Function)
+		);
+	});
+
+	it('returns an empty issue history when the file is missing', async () => {
+		vi.mocked(fs.readFile).mockRejectedValue(new Error('ENOENT'));
+
+		const handler = registeredHandlers.get('feedback:issues:list');
+		const result = await handler!({});
+
+		expect(result).toEqual({ issues: [] });
+	});
+
+	it('lists submitted issues sorted by submittedAt descending', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(
+			JSON.stringify({
+				issues: [
+					{ ...sampleIssue, number: 1, submittedAt: 100 },
+					{ ...sampleIssue, number: 2, submittedAt: 900 },
+				],
+			}) as any
+		);
+
+		const handler = registeredHandlers.get('feedback:issues:list');
+		const result = await handler!({});
+
+		expect(result.issues.map((i: { number: number }) => i.number)).toEqual([2, 1]);
+	});
+
+	it('deletes a submitted issue by number and writes the remaining list', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(
+			JSON.stringify({ issues: [sampleIssue, { ...sampleIssue, number: 202 }] }) as any
+		);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+
+		const handler = registeredHandlers.get('feedback:issues:delete');
+		const result = await handler!({}, { number: 101 });
+
+		expect(result).toEqual({});
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-submitted-issues.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.issues.map((i: { number: number }) => i.number)).toEqual([202]);
+	});
+
+	it('refresh-states updates open/closed from a gh GraphQL response', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ issues: [sampleIssue] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+		vi.mocked(execFileNoThrow).mockResolvedValue({
+			exitCode: 0,
+			stdout: JSON.stringify({ data: { repository: { i101: { number: 101, state: 'CLOSED' } } } }),
+			stderr: '',
+		} as any);
+
+		const handler = registeredHandlers.get('feedback:issues:refresh-states');
+		const result = await handler!({});
+
+		expect(result.issues[0].state).toBe('closed');
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-submitted-issues.json'));
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.issues[0].state).toBe('closed');
+	});
+
+	it('refresh-states returns the cached list unchanged when gh fails', async () => {
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ issues: [sampleIssue] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(execFileNoThrow).mockResolvedValue({
+			exitCode: 1,
+			stdout: '',
+			stderr: 'gh: not authenticated',
+		} as any);
+
+		const handler = registeredHandlers.get('feedback:issues:refresh-states');
+		const result = await handler!({});
+
+		expect(result.issues[0].state).toBe('open');
+		// No persistence when the refresh could not resolve any state.
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-submitted-issues.json'));
+		expect(writeCall).toBeUndefined();
+	});
+
+	it('records a submitted issue after a successful submit', async () => {
+		// The issue-history file starts empty; the submit path appends to it.
+		vi.mocked(fs.readFile).mockResolvedValue(JSON.stringify({ issues: [] }) as any);
+		vi.mocked(fs.writeFile).mockResolvedValue(undefined);
+		vi.mocked(fs.unlink).mockResolvedValue(undefined);
+		vi.mocked(fs.rename).mockResolvedValue(undefined);
+		// Args-aware so the test does not depend on the exact pre-create gh call
+		// count: the issue-create call returns the URL, everything else succeeds.
+		vi.mocked(execFileNoThrow).mockImplementation((_cmd: any, args: any) => {
+			const argv: string[] = Array.isArray(args) ? args : [];
+			if (argv.includes('issue') && argv.includes('create')) {
+				return Promise.resolve({
+					exitCode: 0,
+					stdout: 'https://github.com/RunMaestro/Maestro/issues/456',
+					stderr: '',
+				} as any);
+			}
+			return Promise.resolve({ exitCode: 0, stdout: '{}', stderr: '' } as any);
+		});
+
+		const handler = registeredHandlers.get('feedback:submit');
+		const result = await handler!(
+			{},
+			{
+				sessionId: 'session-1',
+				category: 'bug_report',
+				summary: 'Something broke',
+				expectedBehavior: 'It should work.',
+				details: 'It did not work.',
+				reproductionSteps: '1. Do the thing\n2. Watch it break',
+			}
+		);
+
+		expect(result.success).toBe(true);
+		const writeCall = vi
+			.mocked(fs.writeFile)
+			.mock.calls.find(([p]) => String(p).includes('feedback-submitted-issues.json'));
+		expect(writeCall).toBeDefined();
+		const written = JSON.parse(String(writeCall?.[1]));
+		expect(written.issues).toHaveLength(1);
+		expect(written.issues[0].number).toBe(456);
+		expect(written.issues[0].state).toBe('open');
+		expect(written.issues[0].url).toBe('https://github.com/RunMaestro/Maestro/issues/456');
 	});
 });

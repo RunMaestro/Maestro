@@ -52,6 +52,14 @@ export function triggerGroupKey(sub: CueSubscription): string {
 		max_notifications: sub.max_notifications ?? null,
 		away_minutes: sub.away_minutes ?? null,
 		settle_minutes: sub.settle_minutes ?? null,
+		// Without the webhook block, two `webhook.received` subs on different
+		// paths (or different secrets) collapse into one visual trigger, and the
+		// next save rewrites both to whichever config won - silently breaking a
+		// working endpoint.
+		webhook_path: sub.webhook?.path ?? null,
+		webhook_secret: sub.webhook?.secret ?? null,
+		webhook_secret_env: sub.webhook?.secret_env ?? null,
+		webhook_signature_header: sub.webhook?.signature_header ?? null,
 		label: sub.label ?? null,
 		filter,
 	});

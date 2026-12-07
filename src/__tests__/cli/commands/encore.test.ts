@@ -51,7 +51,15 @@ describe('encore commands', () => {
 		encoreList({ json: true });
 		const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
 		expect(parsed.features.symphony).toBe(true);
-		expect(parsed.features.maestroCue).toBe(false);
+		expect(parsed.features.pianola).toBe(false);
+	});
+
+	it('list falls back to the shipped default for a flag never saved', () => {
+		vi.mocked(readSettingValue).mockReturnValue({ symphony: true, directorNotes: false });
+		encoreList({ json: true });
+		const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+		expect(parsed.features.maestroCue).toBe(true);
+		expect(parsed.features.directorNotes).toBe(false);
 	});
 
 	it('list falls back to the shipped defaults for keys the user never stored', () => {
@@ -60,11 +68,14 @@ describe('encore commands', () => {
 		vi.mocked(readSettingValue).mockReturnValue(undefined);
 		encoreList({ json: true });
 		const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+		// rc's CLI also exposes Pianola, which has not graduated and ships off.
 		expect(parsed.features).toEqual({
 			directorNotes: true,
 			usageStats: true,
 			symphony: true,
 			maestroCue: true,
+			pianola: false,
+			promptLinks: false,
 		});
 	});
 
@@ -77,16 +88,62 @@ describe('encore commands', () => {
 		expect(p.value).toMatchObject({ symphony: true, maestroCue: true });
 	});
 
+	it('keeps every flag it does not list when it writes one', async () => {
+		// set_setting REPLACES encoreFeatures, so writing only the listed flags
+		// used to reset Web Login, Concerto, and the rest to their defaults.
+		vi.mocked(readSettingValue).mockReturnValue({
+			symphony: true,
+			webLogin: true,
+			concerto: true,
+		});
+		const getPayload = mockSend({ success: true });
+		await encoreSet('maestroCue', false, {});
+		expect(getPayload().value).toMatchObject({
+			webLogin: true,
+			concerto: true,
+			maestroCue: false,
+		});
+	});
+
+	it('enables Prompt Links through its aliases', async () => {
+		const getPayload = mockSend({ success: true });
+		await encoreSet('prompt-links', true, {});
+		expect((getPayload().value as Record<string, boolean>).promptLinks).toBe(true);
+	});
+
 	it('disable flips a flag off', async () => {
 		const getPayload = mockSend({ success: true });
 		await encoreSet('symphony', false, {});
 		expect((getPayload().value as Record<string, boolean>).symphony).toBe(false);
 	});
 
-	it('resolves friendly aliases (e.g. "group-chat" -> symphony)', async () => {
+	it('resolves friendly aliases (e.g. "maestro-symphony" -> symphony)', async () => {
 		const getPayload = mockSend({ success: true });
-		await encoreSet('group-chat', true, {});
+		await encoreSet('maestro-symphony', true, {});
 		expect((getPayload().value as Record<string, boolean>).symphony).toBe(true);
+	});
+
+	it('does not map "group-chat" onto Symphony (Group Chat has no Encore flag)', async () => {
+		await expect(encoreSet('group-chat', false, {})).rejects.toThrow('__exit__');
+		expect(formatError).toHaveBeenCalledWith(expect.stringContaining('Unknown Encore feature'));
+		expect(withMaestroClient).not.toHaveBeenCalled();
+	});
+
+	it('lists pianola, defaulting off when unset', () => {
+		encoreList({ json: true });
+		const parsed = JSON.parse(consoleSpy.mock.calls[0][0]);
+		expect(parsed.features).toHaveProperty('pianola');
+		expect(parsed.features.pianola).toBe(false);
+	});
+
+	it('resolves pianola aliases (e.g. "auto-pilot" / "manager" -> pianola)', async () => {
+		const getPayload = mockSend({ success: true });
+		await encoreSet('auto-pilot', true, {});
+		expect((getPayload().value as Record<string, boolean>).pianola).toBe(true);
+
+		const getPayload2 = mockSend({ success: true });
+		await encoreSet('manager', true, {});
+		expect((getPayload2().value as Record<string, boolean>).pianola).toBe(true);
 	});
 
 	it('rejects an unknown feature without connecting', async () => {

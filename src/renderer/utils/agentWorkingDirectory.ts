@@ -11,42 +11,13 @@
  */
 
 import { joinPath } from '../../shared/formatters';
+import {
+	comparablePath,
+	isSameDirectory,
+	trimTrailingSeparators,
+} from '../../shared/sameDirectory';
+import { CLEARED_FILE_TREE_STATE } from './fileTreeRoot';
 import type { Session } from '../types';
-
-/**
- * Drop trailing separators so `/a/b/` and `/a/b` compare equal. A bare root
- * keeps one: `/` stays `/`, and `C:\` stays `C:\` rather than becoming the
- * drive-relative `C:`.
- */
-function trimTrailingSeparators(p: string): string {
-	const trimmed = p.replace(/[/\\]+$/, '');
-	if (!trimmed) return p;
-	if (/^[a-zA-Z]:$/.test(trimmed)) return trimmed + p.charAt(trimmed.length);
-	return trimmed;
-}
-
-/**
- * The form of a path used for comparison. A path that starts with `/` is
- * POSIX: case-sensitive, and a backslash in it is an ordinary character. Any
- * other path is Windows (`C:\...`, `\\server\share`): lowercased with forward
- * slashes, because Windows matches paths case-insensitively and accepts either
- * separator. Each mapping is one character to one, so a prefix length measured
- * here also holds for the original string.
- */
-function comparablePath(p: string): string {
-	const trimmed = trimTrailingSeparators(p);
-	return trimmed.startsWith('/') ? trimmed : trimmed.replace(/\\/g, '/').toLowerCase();
-}
-
-/**
- * Whether two paths name the same directory: trailing separators are ignored,
- * and Windows paths compare case-insensitively. Use this, not `===`, when
- * deciding whether a user-entered directory differs from the agent's current
- * one, so `/a/b/` is not reported as a move away from `/a/b`.
- */
-export function isSameDirectory(a: string | undefined, b: string | undefined): boolean {
-	return comparablePath(a ?? '') === comparablePath(b ?? '');
-}
 
 /**
  * Rebase `target` from under `oldRoot` onto `newRoot`. A path that does not
@@ -122,22 +93,10 @@ export function withWorkingDirectory(session: Session, newDir: string): Session 
 		// The remote cwd the agent last reported described the old project. New
 		// terminal tabs read it ahead of the override, so it must not survive.
 		remoteCwd: undefined,
-		fileTree: [],
-		// A load that was in flight for the old root must not be allowed to land.
-		// The auto-loader skips a session while `fileTreeLoading` is set, so the
-		// flag is cleared here so a fresh load starts. The loader itself refuses
-		// to write a scan whose root no longer matches the session, which covers
-		// the old request finishing before that fresh load begins.
-		fileTreeLoading: false,
-		fileTreeLoadingProgress: undefined,
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
-		fileTreeStats: undefined,
-		fileTreeError: undefined,
-		fileTreeRetryAt: undefined,
-		fileTreeTruncated: undefined,
-		fileTreeLoadedCap: undefined,
-		fileTreeLastScanTime: undefined,
+		...CLEARED_FILE_TREE_STATE,
+		// A relocated agent starts back on its own working directory in the Files
+		// panel rather than on whichever additional directory it was browsing.
+		fileTreeRoot: undefined,
 		changedFiles: [],
 		isGitRepo: false,
 		gitBranches: undefined,

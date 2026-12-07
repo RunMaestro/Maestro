@@ -12,6 +12,7 @@
 
 import type { GroupChatState } from '../../shared/group-chat-types';
 import { mentionMatches } from '../../shared/group-chat-types';
+import { ipcErrorMessage } from '../../shared/serializeError';
 import {
 	type RemoteGroupChatState,
 	toRemoteGroupChatState,
@@ -24,6 +25,8 @@ import { getAutoRunSessionsForGroupChat } from '../utils/groupChatAutoRunRegistr
 
 export interface RemoteStartGroupChatOptions {
 	moderatorAgentId?: string;
+	/** SSH remote the moderator runs on (`maestro-cli group-chat start --moderator-ssh-remote`). */
+	moderatorSshRemoteId?: string;
 	message?: string;
 }
 
@@ -41,9 +44,15 @@ function setChatState(chatId: string, state: GroupChatState): void {
 	if (activeGroupChatId === chatId) setGroupChatState(state);
 }
 
+function isChatUnread(chatId: string): boolean {
+	return useGroupChatStore.getState().unreadGroupChatIds.has(chatId);
+}
+
 export async function listRemoteGroupChats(): Promise<RemoteGroupChatState[]> {
 	const chats = await window.maestro.groupChat.list();
-	return chats.map((chat) => toRemoteGroupChatState(chat, chatState(chat.id)));
+	return chats.map((chat) =>
+		toRemoteGroupChatState(chat, chatState(chat.id), [], isChatUnread(chat.id))
+	);
 }
 
 export async function getRemoteGroupChatState(
@@ -52,7 +61,7 @@ export async function getRemoteGroupChatState(
 	const chat = await window.maestro.groupChat.load(chatId);
 	if (!chat) return null;
 	const messages = await window.maestro.groupChat.getMessages(chatId);
-	return toRemoteGroupChatState(chat, chatState(chatId), messages);
+	return toRemoteGroupChatState(chat, chatState(chatId), messages, isChatUnread(chatId));
 }
 
 /**
@@ -92,10 +101,15 @@ export async function startRemoteGroupChat(
 	const moderatorAgentId = options.moderatorAgentId ?? participants[0].toolType;
 	let chat;
 	try {
-		chat = await window.maestro.groupChat.create(topic, moderatorAgentId);
+		chat = await window.maestro.groupChat.create(
+			topic,
+			moderatorAgentId,
+			options.moderatorSshRemoteId
+				? { sshRemoteConfig: { enabled: true, remoteId: options.moderatorSshRemoteId } }
+				: undefined
+		);
 	} catch (err) {
-		const message = err instanceof Error ? err.message : String(err);
-		return { error: message.replace(/^Error invoking remote method '[^']+': /, '') };
+		return { error: ipcErrorMessage(err, String(err)) };
 	}
 	useGroupChatStore.getState().setGroupChats((prev) => [chat, ...prev]);
 
@@ -145,4 +159,38 @@ export async function stopGroupChatWork(chatId: string): Promise<void> {
 		useBatchStore.getState().dispatchBatch({ type: 'COMPLETE_BATCH', sessionId });
 	}
 	await window.maestro.groupChat.stopAll(chatId);
+}
+
+/**
+ * Archive (or restore) a group chat. Main stops the moderator and every
+ * participant before it flips the flag, so an archived chat holds no live
+ * process; the store update is what moves the chat out of the Left Bar's
+ * active list without a restart. Shared by the Left Bar menu and
+ * `maestro-cli group-chat archive`, so both leave the same state behind.
+ */
+export async function archiveGroupChat(chatId: string, archived: boolean): Promise<void> {
+	if (archived) {
+		for (const sessionId of getAutoRunSessionsForGroupChat(chatId)) {
+			useBatchStore.getState().dispatchBatch({ type: 'COMPLETE_BATCH', sessionId });
+		}
+	}
+	const updated = await window.maestro.groupChat.archive(chatId, archived);
+	useGroupChatStore
+		.getState()
+		.setGroupChats((prev) => prev.map((c) => (c.id === chatId ? updated : c)));
+}
+
+/**
+ * Set a room's unread dot (`maestro-cli group-chat unread|read`). The flag is
+ * renderer state, so this is the only place it can be written from outside the
+ * window; it lands on the same store the Left Bar menu and Cmd+Shift+U toggle.
+ * Returns false for a chat id that does not exist.
+ */
+export async function setRemoteGroupChatUnread(chatId: string, unread: boolean): Promise<boolean> {
+	const chat = await window.maestro.groupChat.load(chatId);
+	if (!chat) return false;
+	const { markGroupChatUnread, clearGroupChatUnread } = useGroupChatStore.getState();
+	if (unread) markGroupChatUnread(chatId);
+	else clearGroupChatUnread(chatId);
+	return true;
 }

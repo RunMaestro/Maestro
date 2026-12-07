@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
+import path from 'path';
 import { walkLocalFileTree } from '../../../main/utils/file-tree-walk';
+import { ALWAYS_VISIBLE_MAX_ENTRIES } from '../../../shared/globUtils';
 
 vi.mock('fs/promises', () => ({
 	default: {
@@ -26,12 +28,25 @@ const dirent = (entry: FakeEntry) => ({
 });
 
 /**
- * Point the mocked filesystem at a directory map keyed by absolute path.
+ * A path as this test writes it, whatever separator the walker produced.
+ *
+ * The walker descends with `path.join`, which emits backslashes on Windows, so
+ * a directory map keyed by a literal `/project/src` misses every lookup there
+ * and the whole tree reads as unreadable. Normalizing at the boundary keeps the
+ * fixtures readable and is a no-op on POSIX, where `path.sep` is already `/`.
+ */
+const toPosix = (p: string) => p.split(path.sep).join('/');
+
+/** Every directory the mocked `readdir` was asked for, in call order. */
+const scannedPaths = () => vi.mocked(fs.readdir).mock.calls.map((c) => toPosix(String(c[0])));
+
+/**
+ * Point the mocked filesystem at a directory map keyed by absolute POSIX path.
  * Any path missing from the map reads as an unreadable directory.
  */
 const mockTree = (dirs: Record<string, FakeEntry[]>) => {
 	vi.mocked(fs.readdir).mockImplementation((async (dirPath: string) => {
-		const entries = dirs[dirPath];
+		const entries = dirs[toPosix(dirPath)];
 		if (!entries) throw new Error(`ENOENT: ${dirPath}`);
 		return entries.map(dirent);
 	}) as never);
@@ -296,7 +311,7 @@ describe('walkLocalFileTree', () => {
 			const result = await walkLocalFileTree('/project', { maxDepth: 5, maxEntries: 2 });
 
 			expect(result.truncated).toBe(true);
-			expect(fs.readdir).not.toHaveBeenCalledWith('/project/skipped', expect.anything());
+			expect(scannedPaths()).not.toContain('/project/skipped');
 			expect(result.tree.find((n) => n.name === 'skipped')?.children).toEqual([]);
 		});
 
@@ -328,8 +343,7 @@ describe('walkLocalFileTree', () => {
 
 			await walkLocalFileTree('/project', { maxDepth: 5 });
 
-			const paths = vi.mocked(fs.readdir).mock.calls.map((c) => c[0]);
-			expect(paths).toEqual(['/project', '/project/.maestro', '/project/src']);
+			expect(scannedPaths()).toEqual(['/project', '/project/.maestro', '/project/src']);
 		});
 
 		it('loads .maestro in full even past the entry cap', async () => {
@@ -395,6 +409,29 @@ describe('walkLocalFileTree', () => {
 
 			const maestro = result.tree.find((n) => n.name === '.maestro');
 			expect(maestro?.children?.find((n) => n.name === 'playbooks')?.children).toHaveLength(3);
+		});
+
+		it('stops .maestro at the hard ALWAYS_VISIBLE_MAX_ENTRIES ceiling (#2208)', async () => {
+			const overflow = ALWAYS_VISIBLE_MAX_ENTRIES + 5;
+			mockTree({
+				'/project': [{ name: '.maestro', kind: 'dir' }],
+				'/project/.maestro': [
+					...Array.from({ length: overflow }, (_, i) => ({
+						name: `f${i}.md`,
+						kind: 'file' as const,
+					})),
+					{ name: 'zz-nested', kind: 'dir' as const },
+				],
+				'/project/.maestro/zz-nested': [{ name: 'never.md', kind: 'file' }],
+			});
+
+			const result = await walkLocalFileTree('/project', { maxDepth: 5 });
+
+			const maestro = result.tree.find((n) => n.name === '.maestro');
+			const files = maestro?.children?.filter((n) => n.type === 'file') ?? [];
+			expect(files).toHaveLength(ALWAYS_VISIBLE_MAX_ENTRIES);
+			expect(maestro?.children?.find((n) => n.name === 'zz-nested')?.children).toEqual([]);
+			expect(result.truncated).toBe(true);
 		});
 	});
 });

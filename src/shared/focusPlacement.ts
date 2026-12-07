@@ -70,8 +70,21 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	'open-terminal': false,
 	/** maestro-cli open-browser - focuses today; `--background` already existed. */
 	'open-browser': false,
+	/**
+	 * maestro-cli browser-pick - focuses like a click in Design Mode: the element
+	 * lands in the agent's composer and the view switches to that AI tab.
+	 * `--background` stages it without moving the user. `--queue` sends it as its
+	 * own queued message and never moves the user, so it leaves the flag nothing
+	 * to decide.
+	 */
+	'browser-pick': false,
 	/** maestro-cli tab new [--prompt] - focuses today. */
 	'tab-new': false,
+	/**
+	 * maestro-cli tab reopen - focuses, like Cmd+Shift+T. `--background` restores
+	 * the tab into the strip and leaves the agent's visible tab where it was.
+	 */
+	'tab-reopen': false,
 	/**
 	 * maestro-cli dispatch --new-tab - the one verb that is ALREADY background by
 	 * default, with `--focus` to opt out. Leaving it alone is the same
@@ -119,6 +132,37 @@ export const CLI_BACKGROUND_DEFAULTS = {
 	 * and only bites when the target is the agent on screen.
 	 */
 	'switch-mode': false,
+	/**
+	 * maestro-cli snooze - parks a tab and flashes "Snoozed until ...".
+	 *
+	 * The tab LEAVING the tab bar is inherent to the verb rather than placement,
+	 * and if it was the active tab its neighbour is selected the same way closing
+	 * it would select one. `--background` therefore suppresses the notice only:
+	 * the flash exists so a tab that vanishes is explained, and an agent parking
+	 * a tab on an agent the human is not looking at has nothing to explain.
+	 */
+	snooze: false,
+	/** maestro-cli snooze dismiss - raises the "Snooze dismissed" toast today. */
+	'snooze-dismiss': false,
+	/**
+	 * maestro-cli steer-auto-run send - flashes "Steering note queued".
+	 *
+	 * Nothing is created and no selection moves; the flash is the only thing on
+	 * screen. `--background` suppresses it and nothing else: the note is parked
+	 * for the next task either way.
+	 */
+	'steer-auto-run': false,
+	/**
+	 * maestro-cli diff-review send - NEW verb, so it has no "today" to keep.
+	 *
+	 * The Send Review button jumps to the agent and flashes "Review sent", because
+	 * the human clicking it wants to watch the agent act. A CLI caller is usually
+	 * another agent, so the review is queued (or placed in the composer) without
+	 * moving the view; `--focus` asks for the button's behaviour.
+	 */
+	'diff-review-send': true,
+	/** maestro-cli file-review send - same verb, same reasoning, for a file's review. */
+	'file-review-send': true,
 } as const;
 
 /** A CLI verb whose placement can be negotiated. */
@@ -192,7 +236,34 @@ export function readSwitchToAgentField(message: { switchToAgent?: unknown }): bo
  * starts meaning something - the surface stays the same, so nothing calling it
  * has to change.
  */
-export const ALREADY_QUIET_VERBS = ['refresh-files'] as const;
+export const ALREADY_QUIET_VERBS = [
+	'refresh-files',
+	// Switching which directory the Files panel lists changes that panel only.
+	'files-root',
+	// The four snooze verbs that render nothing and select nothing. `wake`
+	// restores a tab WITHOUT focusing it (unlike the Snoozed Tabs list, which
+	// jumps to it), so it belongs here rather than in the table above.
+	'snooze-list',
+	'snooze-wake',
+	'snooze-reschedule',
+	'snooze-history',
+	// Reading the notes and taking one back render nothing.
+	'steer-auto-run-list',
+	'steer-auto-run-cancel',
+	// Pending review comments live in renderer memory; an open Git Diff viewer
+	// or file tab redraws its tray, but nothing is selected or announced.
+	'diff-review-list',
+	'diff-review-add',
+	'diff-review-edit',
+	'diff-review-remove',
+	'diff-review-clear',
+	// The same, for the File Preview's line comments.
+	'file-review-list',
+	'file-review-add',
+	'file-review-edit',
+	'file-review-remove',
+	'file-review-clear',
+] as const;
 
 /** A verb that accepts `--background` purely so the flag is always safe to pass. */
 export type AlreadyQuietVerb = (typeof ALREADY_QUIET_VERBS)[number];

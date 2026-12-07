@@ -12,7 +12,10 @@ import {
 	substituteTemplateVariables,
 	type TemplateContext,
 } from '../../../utils/templateVariables';
-import { getStdinFlags } from '../../../utils/spawnHelpers';
+import { createGenericErrorMessage } from './wizardErrorDetection';
+import type { AdditionalDirectory } from '../../../../shared/types';
+import { formatAdditionalDirectoriesForPrompt } from '../../../../shared/additionalDirectories';
+import { resolveWizardReadableDirectories, wizardReadableDirectories } from './wizardPrompts';
 
 let cachedPhaseGenDocPrompt: string | null = null;
 let phaseGeneratorPromptsLoaded = false;
@@ -60,6 +63,10 @@ export interface GenerationConfig {
 		remoteId: string | null;
 		workingDirOverride?: string;
 	};
+	/** The Claude token source picked for the new agent, so a TUI pick plans through maestro-p */
+	claudeTokenSource?: ClaudeTokenSourceFields;
+	/** Extra folders granted on the Directory screen ("Add Different Folder") */
+	additionalDirectories?: AdditionalDirectory[];
 }
 
 /**
@@ -173,6 +180,10 @@ interface ParsedDocument {
 import { PLAYBOOKS_DIR } from '../../../../shared/maestro-paths';
 import { logger } from '../../../utils/logger';
 import { createPlaybookDocumentEmitter } from '../../../services/inlineWizardDocumentGeneration';
+import {
+	getClaudeTokenSourceFields,
+	type ClaudeTokenSourceFields,
+} from '../../../../shared/claudeTokenMode';
 
 /**
  * Sanitize a filename to prevent path traversal attacks.
@@ -351,7 +362,8 @@ export const wizardDebugLogger = new WizardDebugLogger();
  * - Name files as Phase-XX-Description.md
  */
 export function generateDocumentGenerationPrompt(config: GenerationConfig): string {
-	const { projectName, directoryPath, conversationHistory, subfolder } = config;
+	const { projectName, directoryPath, conversationHistory, subfolder, additionalDirectories } =
+		config;
 	const projectDisplay = projectName || 'this project';
 
 	// Build conversation summary
@@ -388,6 +400,14 @@ export function generateDocumentGenerationPrompt(config: GenerationConfig): stri
 
 	// Substitute any remaining template variables using the central function
 	prompt = substituteTemplateVariables(prompt, templateContext);
+
+	// The plan was discussed against these folders; keep them readable here too.
+	const additionalDirsSection = formatAdditionalDirectoriesForPrompt(
+		wizardReadableDirectories(additionalDirectories)
+	);
+	if (additionalDirsSection) {
+		prompt += `\n\n${additionalDirsSection}\n`;
+	}
 
 	return prompt;
 }
@@ -582,8 +602,11 @@ export function deriveSshRemoteId(sshConfig?: {
 class PhaseGenerator {
 	private isGenerating = false;
 	private outputBuffer = '';
+	/** stderr for the current run: the only place a CLI that fails on startup says why (#1983). */
+	private stderrBuffer = '';
 	private dataListenerCleanup?: () => void;
 	private exitListenerCleanup?: () => void;
+	private stderrListenerCleanup?: () => void;
 	private currentWatchPath?: string;
 	private pollIntervalId?: ReturnType<typeof setInterval>;
 
@@ -604,6 +627,7 @@ class PhaseGenerator {
 
 		this.isGenerating = true;
 		this.outputBuffer = '';
+		this.stderrBuffer = '';
 
 		// Start debug logging session
 		wizardDebugLogger.startSession(config);
@@ -670,8 +694,18 @@ class PhaseGenerator {
 				argsCount: agent.args?.length || 0,
 			});
 
+			// Resolve the extra folders once, so the prompt and the native grant
+			// flags name the same paths.
+			const runConfig: GenerationConfig = {
+				...config,
+				additionalDirectories: await resolveWizardReadableDirectories(
+					config.additionalDirectories,
+					config.sshRemoteConfig
+				),
+			};
+
 			// Generate the prompt
-			const prompt = generateDocumentGenerationPrompt(config);
+			const prompt = generateDocumentGenerationPrompt(runConfig);
 			wizardDebugLogger.log('info', 'Document generation prompt created', {
 				promptLength: prompt.length,
 				promptPreview: prompt.slice(0, 200),
@@ -681,7 +715,7 @@ class PhaseGenerator {
 
 			// Spawn the agent and wait for completion
 			wizardDebugLogger.log('info', 'Starting agent run');
-			const result = await this.runAgent(agent, config, prompt, callbacks);
+			const result = await this.runAgent(agent, runConfig, prompt, callbacks);
 
 			if (!result.success) {
 				wizardDebugLogger.log('error', 'Agent run failed', {
@@ -952,6 +986,13 @@ class PhaseGenerator {
 				}
 			});
 
+			// Set up stderr listener (kept out of outputBuffer so it never reaches the parser)
+			this.stderrListenerCleanup = window.maestro.process.onStderr((sid: string, data: string) => {
+				if (sid === sessionId) {
+					this.stderrBuffer += data;
+				}
+			});
+
 			// Set up exit listener
 			this.exitListenerCleanup = window.maestro.process.onExit((sid: string, code: number) => {
 				if (sid === sessionId) {
@@ -1007,11 +1048,15 @@ class PhaseGenerator {
 						wizardDebugLogger.log('error', `Agent failed with exit code ${code}`, {
 							exitCode: code,
 							bufferPreview: this.outputBuffer.slice(0, 1000),
+							stderrLength: this.stderrBuffer.length,
+							stderrPreview: this.stderrBuffer.slice(-1000),
 						});
 
 						resolve({
 							success: false,
-							error: `Agent exited with code ${code}`,
+							error: this.stderrBuffer.trim()
+								? createGenericErrorMessage(this.stderrBuffer, code)
+								: `Agent exited with code ${code}`,
 							rawOutput: this.outputBuffer,
 						});
 					}
@@ -1140,14 +1185,6 @@ class PhaseGenerator {
 			// This is critical for packaged Electron apps where PATH may not include agent locations
 			const commandToUse = agent.path || agent.command;
 
-			const isSshSession = Boolean(config.sshRemoteConfig?.enabled);
-			const { sendPromptViaStdin: sendViaStdin, sendPromptViaStdinRaw: sendViaStdinRaw } =
-				getStdinFlags({
-					isSshSession,
-					supportsStreamJsonInput: agent?.capabilities?.supportsStreamJsonInput ?? false,
-					hasImages: false, // Document generation never sends images
-				});
-
 			wizardDebugLogger.log('spawn', 'Calling process.spawn', {
 				sessionId,
 				toolType: config.agentType,
@@ -1170,10 +1207,12 @@ class PhaseGenerator {
 					prompt,
 					// Planning model for this run (see applyAgentConfigOverrides).
 					sessionCustomModel: config.model,
-					sendPromptViaStdin: sendViaStdin,
-					sendPromptViaStdinRaw: sendViaStdinRaw,
 					// Pass SSH configuration for remote execution
 					sessionSshRemoteConfig: config.sshRemoteConfig,
+					// Native read grants for the Directory screen's extra folders,
+					// already resolved by generateDocuments.
+					sessionAdditionalDirectories: config.additionalDirectories,
+					...getClaudeTokenSourceFields(config.claudeTokenSource),
 				})
 				.then(() => {
 					logger.info('[PhaseGenerator] Agent spawned successfully');
@@ -1271,6 +1310,10 @@ class PhaseGenerator {
 		if (this.exitListenerCleanup) {
 			this.exitListenerCleanup();
 			this.exitListenerCleanup = undefined;
+		}
+		if (this.stderrListenerCleanup) {
+			this.stderrListenerCleanup();
+			this.stderrListenerCleanup = undefined;
 		}
 		// Stop watching the Auto Run folder
 		if (this.currentWatchPath) {

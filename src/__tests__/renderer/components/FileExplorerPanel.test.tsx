@@ -3,11 +3,14 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { FileExplorerPanel } from '../../../renderer/components/FileExplorerPanel';
+import { TRUNCATION_BANNER_DISMISSED_KEY } from '../../../renderer/components/FileExplorerPanel/FileExplorerPanel';
 import type { Session, Theme } from '../../../renderer/types';
 import { createMockSession as baseCreateMockSession } from '../../helpers/mockSession';
 
 import { mockTheme } from '../../helpers/mockTheme';
+import { installLocalStorageMock } from '../../helpers/mockLocalStorage';
 import { spyOnListeners, expectAllListenersRemoved } from '../../helpers/listenerLeakAssertions';
+import { getElevatedSurfaceColors } from '../../../renderer/utils/elevatedSurface';
 // Mock lucide-react
 vi.mock('lucide-react', () => ({
 	ChevronRight: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
@@ -160,6 +163,11 @@ vi.mock('lucide-react', () => ({
 			📁
 		</span>
 	),
+	Bot: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<span data-testid="bot-icon" className={className} style={style}>
+			🤖
+		</span>
+	),
 	Network: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
 		<span data-testid="network-icon" className={className} style={style}>
 			🕸️
@@ -168,6 +176,11 @@ vi.mock('lucide-react', () => ({
 	Files: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
 		<span data-testid="files-icon" className={className} style={style}>
 			🗂️
+		</span>
+	),
+	HardDrive: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
+		<span data-testid="hard-drive-icon" className={className} style={style}>
+			💾
 		</span>
 	),
 	FileArchive: ({ className, style }: { className?: string; style?: React.CSSProperties }) => (
@@ -408,6 +421,53 @@ describe('FileExplorerPanel', () => {
 			const { container } = render(<FileExplorerPanel {...defaultProps} />);
 			const header = container.querySelector('.sticky');
 			expect(header).toHaveStyle({ backgroundColor: mockTheme.colors.bgSidebar });
+		});
+	});
+
+	describe('Truncated tree banner', () => {
+		const truncatedSession = () =>
+			createMockSession({ fileTreeTruncated: true, fileTreeLoadedCap: 100_000 });
+
+		beforeEach(() => {
+			// jsdom here ships no working Storage; the shared stand-in also resets
+			// the store between tests.
+			installLocalStorageMock();
+		});
+
+		it('shows the banner until it is dismissed', () => {
+			render(<FileExplorerPanel {...defaultProps} session={truncatedSession()} />);
+			expect(screen.getByText('Unable to load all files into the file panel.')).toBeInTheDocument();
+			expect(screen.queryByLabelText('Show file scan warning')).not.toBeInTheDocument();
+		});
+
+		it('stays dismissed across remounts and other agents once dismissed', () => {
+			const { unmount } = render(
+				<FileExplorerPanel {...defaultProps} session={truncatedSession()} />
+			);
+			fireEvent.click(screen.getByLabelText('Minimize file scan warning'));
+			expect(
+				screen.queryByText('Unable to load all files into the file panel.')
+			).not.toBeInTheDocument();
+			expect(screen.getByLabelText('Show file scan warning')).toBeInTheDocument();
+			unmount();
+
+			render(
+				<FileExplorerPanel
+					{...defaultProps}
+					session={{ ...truncatedSession(), id: 'another-agent' }}
+				/>
+			);
+			expect(
+				screen.queryByText('Unable to load all files into the file panel.')
+			).not.toBeInTheDocument();
+			expect(screen.getByLabelText('Show file scan warning')).toBeInTheDocument();
+		});
+
+		it('reopens the banner from the hazard icon', () => {
+			window.localStorage.setItem(TRUNCATION_BANNER_DISMISSED_KEY, 'true');
+			render(<FileExplorerPanel {...defaultProps} session={truncatedSession()} />);
+			fireEvent.click(screen.getByLabelText('Show file scan warning'));
+			expect(screen.getByText('Unable to load all files into the file panel.')).toBeInTheDocument();
 		});
 	});
 
@@ -1589,7 +1649,7 @@ describe('FileExplorerPanel', () => {
 	});
 
 	describe('Theme Styling', () => {
-		it('applies bgSidebar to overlay background', async () => {
+		it('applies the elevated fill to overlay background', async () => {
 			render(<FileExplorerPanel {...defaultProps} />);
 			const refreshButton = screen.getByTitle('Refresh file tree');
 
@@ -1599,7 +1659,9 @@ describe('FileExplorerPanel', () => {
 			});
 
 			const overlay = screen.getByText('Auto-refresh').closest('.fixed');
-			expect(overlay).toHaveStyle({ backgroundColor: mockTheme.colors.bgSidebar });
+			expect(overlay).toHaveStyle({
+				backgroundColor: getElevatedSurfaceColors(mockTheme.colors).background,
+			});
 		});
 
 		it('applies border color to overlay', async () => {
@@ -1612,7 +1674,9 @@ describe('FileExplorerPanel', () => {
 			});
 
 			const overlay = screen.getByText('Auto-refresh').closest('.fixed');
-			expect(overlay).toHaveStyle({ borderColor: mockTheme.colors.border });
+			expect(overlay).toHaveStyle({
+				borderColor: getElevatedSurfaceColors(mockTheme.colors).border,
+			});
 		});
 
 		it('applies bgActivity to overlay header', async () => {
@@ -3776,7 +3840,10 @@ describe('FileExplorerPanel', () => {
 			);
 			fireEvent.contextMenu(fileItem!, { clientX: 100, clientY: 200 });
 			fireEvent.keyDown(window, { key: 'Escape' });
-			expectAllListenersRemoved(spies.addSpy, spies.removeSpy);
+			// Scoped to keydown: the panel is still mounted here, so the viewport
+			// hook's resize/orientationchange subscriptions are live by design. The
+			// unmount case below is the unscoped, stricter check.
+			expectAllListenersRemoved(spies.addSpy, spies.removeSpy, ['keydown']);
 			spies.restore();
 		});
 
@@ -3790,6 +3857,42 @@ describe('FileExplorerPanel', () => {
 			unmount();
 			expectAllListenersRemoved(spies.addSpy, spies.removeSpy);
 			spies.restore();
+		});
+	});
+
+	describe('Stats bar (files/folders/size footer)', () => {
+		const statsSession = () =>
+			createMockSession({
+				fileTreeStats: { fileCount: 3356, folderCount: 398, totalSize: 111 * 1024 * 1024 },
+			});
+
+		it('renders counts, labels, and the responsive class hooks', () => {
+			const { container } = render(
+				<FileExplorerPanel {...defaultProps} session={statsSession()} />
+			);
+			// The container-query wrapper drives the narrow-width icon swap in index.css
+			const bar = container.querySelector('.file-stats-container');
+			expect(bar).not.toBeNull();
+			expect(bar!.textContent).toContain('3,356');
+			expect(bar!.textContent).toContain('398');
+			// Label words carry the drop class; icons carry the show class
+			expect(bar!.querySelectorAll('.file-stats-label').length).toBe(3);
+			expect(bar!.querySelectorAll('.file-stats-icon').length).toBe(3);
+		});
+
+		it('gives each stats segment a tooltip so icon-only mode stays legible', () => {
+			const { container } = render(
+				<FileExplorerPanel {...defaultProps} session={statsSession()} />
+			);
+			const bar = container.querySelector('.file-stats-container')!;
+			expect(bar.querySelector('[title="3,356 files"]')).not.toBeNull();
+			expect(bar.querySelector('[title="398 folders"]')).not.toBeNull();
+			expect(bar.querySelector('[title^="Total size:"]')).not.toBeNull();
+		});
+
+		it('does not render the stats bar without fileTreeStats', () => {
+			const { container } = render(<FileExplorerPanel {...defaultProps} />);
+			expect(container.querySelector('.file-stats-container')).toBeNull();
 		});
 	});
 });

@@ -1,7 +1,9 @@
 import { useCallback, useRef } from 'react';
 import type { Session } from '../../../types';
 import { captureException } from '../../../utils/sentry';
+import { isWebDesktop } from '../../../utils/runtimeContext';
 import { basenameOf, findNodeAtPath } from '../utils/pathHelpers';
+import { resolveFileTreeRoot } from '../../../../shared/fileTreeRoot';
 
 interface UseOsFileDragOutArgs {
 	session: Session;
@@ -37,6 +39,9 @@ export function useOsFileDragOut({
 	sshRemoteId,
 	onShowFlash,
 }: UseOsFileDragOutArgs): UseOsFileDragOutResult {
+	// Tree paths are relative to the directory the Files panel shows, which
+	// may be an additional directory rather than the working directory.
+	const treeRoot = resolveFileTreeRoot(session);
 	// Maps a remote workspace-relative path -> the local temp path it was
 	// downloaded to. Lives for the panel's lifetime so a second Option-drag of
 	// the same file is instant. Keyed by relative path (stable per session).
@@ -44,6 +49,13 @@ export function useOsFileDragOut({
 
 	const handleOsDragStart = useCallback(
 		(e: React.DragEvent, relSources: string[]): boolean => {
+			// OS drag-out fires `fs:startDragOut`, an ipcMain.on channel the
+			// web-server bridge cannot dispatch (it only handles invoke-style
+			// handlers). In the web-desktop build there is also no host desktop to
+			// drop onto, so never take over the gesture: fall through to the normal
+			// in-app drag so the interaction fails silently instead of erroring.
+			if (isWebDesktop()) return false;
+
 			// Only Option/Alt initiates an OS drag-out; anything else is a normal
 			// in-app drag and must fall through untouched.
 			if (!e.altKey) return false;
@@ -53,7 +65,7 @@ export function useOsFileDragOut({
 			e.preventDefault();
 			e.stopPropagation();
 
-			const fullPath = session.fullPath;
+			const fullPath = treeRoot;
 
 			// Local: hand the real absolute paths straight to the OS. Files and
 			// folders both drag out fine.
@@ -120,7 +132,7 @@ export function useOsFileDragOut({
 			})();
 			return true;
 		},
-		[session.fullPath, session.fileTree, sshRemoteId, onShowFlash]
+		[treeRoot, session.fileTree, sshRemoteId, onShowFlash]
 	);
 
 	return { handleOsDragStart };

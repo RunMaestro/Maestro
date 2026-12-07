@@ -35,6 +35,14 @@ const renderControl = (value: Mode, onChange = vi.fn()) => {
 };
 
 describe('SegmentedControl', () => {
+	it('marks only the chosen segment for the bar to scroll into view', () => {
+		renderControl('queries');
+
+		expect(screen.getByTestId('sort-queries')).toHaveAttribute('data-reveal-active', 'true');
+		expect(screen.getByTestId('sort-name')).not.toHaveAttribute('data-reveal-active');
+		expect(screen.getByTestId('sort-created')).not.toHaveAttribute('data-reveal-active');
+	});
+
 	it('renders one segment per option inside a labelled radiogroup', () => {
 		renderControl('name');
 
@@ -99,6 +107,21 @@ describe('SegmentedControl', () => {
 		expect(onChange).not.toHaveBeenCalled();
 	});
 
+	// A bar wider than its row used to lose its last segments outright:
+	// `overflow-hidden` clipped them, so they were invisible AND unclickable
+	// with no scrollbar to hint they were there. On a phone the five-way sort
+	// bar lost two options.
+	it('scrolls sideways rather than clipping the segments it cannot fit', () => {
+		renderControl('name');
+
+		const group = screen.getByRole('radiogroup');
+		expect(group).toHaveClass('overflow-x-auto', 'overflow-y-hidden', 'max-w-full', 'min-w-0');
+		expect(group).not.toHaveClass('overflow-hidden');
+		// Every segment keeps its width inside that scroller - a squeezed
+		// segment reads as a different label, not a narrower one.
+		expect(screen.getByTestId('sort-name')).toHaveClass('shrink-0');
+	});
+
 	it('surfaces the optional per-segment tooltip', () => {
 		renderControl('name');
 
@@ -128,5 +151,72 @@ describe('SegmentedControl', () => {
 		renderControl('name');
 
 		expect(screen.getByTestId('sort-name').querySelector('.segmented-label-full')).toBeNull();
+	});
+
+	describe('icons', () => {
+		const ICON_OPTIONS = [
+			{ value: 'wide', label: 'Wide', icon: <svg data-testid="icon-wide" /> },
+			{
+				value: 'narrow',
+				label: 'Narrow',
+				title: 'A narrow page',
+				icon: <svg data-testid="icon-narrow" />,
+			},
+		];
+
+		const renderIcons = (iconOnly: boolean, onChange = vi.fn()) => {
+			render(
+				<SegmentedControl
+					value="wide"
+					onChange={onChange}
+					options={ICON_OPTIONS}
+					theme={mockTheme}
+					ariaLabel="Width"
+					testId="width"
+					iconOnly={iconOnly}
+				/>
+			);
+			return onChange;
+		};
+
+		it('draws an option icon before its label', () => {
+			renderIcons(false);
+
+			const segment = screen.getByTestId('width-wide');
+			expect(segment).toHaveTextContent('Wide');
+			expect(segment.firstElementChild).toBe(screen.getByTestId('icon-wide'));
+			expect(segment).not.toHaveAttribute('aria-label');
+		});
+
+		it('with iconOnly draws the icon and no text, and still names the segment', () => {
+			renderIcons(true);
+
+			const segment = screen.getByTestId('width-wide');
+			expect(segment).toHaveTextContent('');
+			expect(screen.getByTestId('icon-wide')).toBeInTheDocument();
+			expect(screen.getByRole('radio', { name: 'Wide' })).toBe(segment);
+		});
+
+		it('with iconOnly shows the label as the tooltip, unless the option sets its own title', () => {
+			renderIcons(true);
+
+			expect(screen.getByTestId('width-wide')).toHaveAttribute('title', 'Wide');
+			expect(screen.getByTestId('width-narrow')).toHaveAttribute('title', 'A narrow page');
+		});
+
+		it('keeps the radio behavior of a text bar', () => {
+			const onChange = renderIcons(true);
+
+			fireEvent.click(screen.getByTestId('width-narrow'));
+			expect(onChange).toHaveBeenCalledWith('narrow');
+			expect(screen.getByTestId('width-wide')).toHaveAttribute('aria-checked', 'true');
+			expect(screen.getByTestId('width-wide')).toHaveAttribute('tabindex', '0');
+		});
+
+		it('leaves a segment without an icon laid out as before', () => {
+			renderControl('name');
+
+			expect(screen.getByTestId('sort-name')).not.toHaveClass('inline-flex');
+		});
 	});
 });

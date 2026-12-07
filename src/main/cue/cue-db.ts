@@ -9,7 +9,8 @@
 import Database from 'better-sqlite3';
 import * as path from 'path';
 import * as fs from 'fs';
-import { app } from 'electron';
+import { resolveUserDataDir } from '../../shared/userDataDir';
+import { fileTimestampSlug } from '../../shared/formatters';
 import { captureException } from '../utils/sentry';
 
 const LOG_CONTEXT = '[CueDB]';
@@ -50,7 +51,9 @@ export interface CueEventRecord {
 	/**
 	 * Process exit code the run terminated with. For agent runs through
 	 * maestro-p this is the distinguishing signal (3 = idle timeout, 4 =
-	 * ready_timeout, 5 = first_byte_timeout, 6 = prompt_truncated, 1 =
+	 * ready_timeout, 5 = first_byte_timeout, 6 = prompt_truncated, 7 =
+	 * workspace_untrusted, 8 = terminal API error such as an unknown model, 9 =
+	 * resumed session has no transcript on this host, 1 =
 	 * tui_exited, 2 = limit, 0 = success). NULL when the run never produced an exit code (spawn error,
 	 * still running) or for status flips that aren't run completions.
 	 */
@@ -179,7 +182,8 @@ const CREATE_CUE_EVENT_QUEUE_SQL = `
     chain_depth INTEGER DEFAULT 0,
     queued_at INTEGER NOT NULL,
     chain_root_id TEXT,
-    parent_event_id TEXT
+    parent_event_id TEXT,
+    turn_settings_json TEXT
   )
 `;
 
@@ -187,7 +191,13 @@ const CREATE_CUE_EVENT_QUEUE_SQL = `
 // `cue_events` additive set because the two tables migrate independently:
 // queue rows are transient (deleted on dispatch), so the migration only needs
 // to keep schema in sync without backfilling values.
-const CUE_EVENT_QUEUE_ADDITIVE_COLUMNS = ['chain_root_id', 'parent_event_id'] as const;
+// `turn_settings_json` carries the subscription's tier / model / effort so a
+// run restored after a crash spawns on the model it was queued with.
+const CUE_EVENT_QUEUE_ADDITIVE_COLUMNS = [
+	'chain_root_id',
+	'parent_event_id',
+	'turn_settings_json',
+] as const;
 
 const CREATE_CUE_EVENT_QUEUE_INDEXES_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_event_queue_session ON cue_event_queue(session_id);
@@ -275,14 +285,36 @@ export function initCueDb(
 
 	if (onLog) logFn = onLog;
 
-	const dbPath = dbPathOverride ?? path.join(app.getPath('userData'), 'cue.db');
+	const dbPath = resolveCueDbPath(dbPathOverride);
 	const dir = path.dirname(dbPath);
 	if (!fs.existsSync(dir)) {
 		fs.mkdirSync(dir, { recursive: true });
 	}
 
-	db = new Database(dbPath);
+	const opened = new Database(dbPath);
+	try {
+		prepareCueDb(opened, dbPath);
+	} catch (err) {
+		// A half-prepared handle must not stay live. Left in place, `isCueDbReady()`
+		// reports true and every later caller (telemetry flush, GitHub poller) hits
+		// the same broken file, and a retry of initCueDb() returns early on it.
+		try {
+			opened.close();
+		} catch {
+			// The handle is already unusable; the original error is the one to report.
+		}
+		throw err;
+	}
+	db = opened;
 
+	log('info', `Cue database initialized at ${dbPath}`);
+}
+
+function resolveCueDbPath(dbPathOverride?: string): string {
+	return dbPathOverride ?? path.join(resolveUserDataDir(), 'cue.db');
+}
+
+function prepareCueDb(database: Database.Database, dbPath: string): void {
 	// Tighten permissions so only the current user can read/write the DB. On
 	// NTFS/Windows POSIX modes are largely ignored (near no-op); on network
 	// mounts without POSIX support chmod can throw EPERM/ENOTSUP. Either way
@@ -296,29 +328,27 @@ export function initCueDb(
 		);
 	}
 
-	db.pragma('journal_mode = WAL');
+	database.pragma('journal_mode = WAL');
 
 	// Create tables
-	db.prepare(CREATE_CUE_EVENTS_SQL).run();
-	migrateCueEventsAdditiveColumns(db);
+	database.prepare(CREATE_CUE_EVENTS_SQL).run();
+	migrateCueEventsAdditiveColumns(database);
 	for (const sql of CREATE_CUE_EVENTS_INDEXES_SQL.split(';').filter((s) => s.trim())) {
-		db.prepare(sql).run();
+		database.prepare(sql).run();
 	}
-	db.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
-	db.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
-	migrateCueGitHubSeenAdditiveColumns(db);
-	db.prepare(CREATE_CUE_GITHUB_SEEN_INDEX_SQL).run();
-	db.prepare(CREATE_CUE_EVENT_QUEUE_SQL).run();
-	migrateCueEventQueueAdditiveColumns(db);
+	database.prepare(CREATE_CUE_HEARTBEAT_SQL).run();
+	database.prepare(CREATE_CUE_GITHUB_SEEN_SQL).run();
+	migrateCueGitHubSeenAdditiveColumns(database);
+	database.prepare(CREATE_CUE_GITHUB_SEEN_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_EVENT_QUEUE_SQL).run();
+	migrateCueEventQueueAdditiveColumns(database);
 	for (const sql of CREATE_CUE_EVENT_QUEUE_INDEXES_SQL.split(';').filter((s) => s.trim())) {
-		db.prepare(sql).run();
+		database.prepare(sql).run();
 	}
-	db.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
-	db.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
-	db.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
-	db.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
-
-	log('info', `Cue database initialized at ${dbPath}`);
+	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
+	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
+	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
 }
 
 /**
@@ -337,6 +367,115 @@ export function closeCueDb(): void {
  */
 export function isCueDbReady(): boolean {
 	return db !== null;
+}
+
+/**
+ * True when `err` is SQLite saying the file itself is damaged: `SQLITE_CORRUPT`
+ * ("database disk image is malformed", plus its extended codes) or
+ * `SQLITE_NOTADB` ("file is not a database"). better-sqlite3 puts the result
+ * code on `SqliteError.code`.
+ *
+ * These do not heal on a retry or a restart: the same bytes fail the same way
+ * on every boot. Lock contention (`SQLITE_BUSY`), a full disk or a permission
+ * error are not corruption and stay out of this set.
+ */
+export function isCueDbCorruptionError(err: unknown): boolean {
+	const code = (err as { code?: unknown } | null)?.code;
+	if (typeof code !== 'string') return false;
+	return (
+		code === 'SQLITE_NOTADB' || code === 'SQLITE_CORRUPT' || code.startsWith('SQLITE_CORRUPT_')
+	);
+}
+
+/**
+ * Move a damaged Cue database aside so the next initCueDb() starts clean.
+ *
+ * Closes the live handle first, then renames `cue.db` and its `-wal` / `-shm`
+ * companions to `cue.corrupt-<stamp>.db[-wal|-shm]`. The WAL has to move with
+ * the main file: SQLite would replay a stale WAL into the new database. Renamed,
+ * not deleted, so the event history is still on disk for anyone who wants it.
+ * The stamp keeps a second incident from overwriting the first.
+ *
+ * What a fresh database loses is recoverable by design: event history and the
+ * heartbeat are bookkeeping, the GitHub pollers re-seed an empty seen table
+ * without firing, and the telemetry outbox and persisted queue are best-effort.
+ *
+ * @returns the quarantined main-file path, or null when it could not be moved
+ *   or a `-wal` / `-shm` beside it could be neither moved nor removed (the main
+ *   file is then put back, because a fresh database would replay that WAL)
+ */
+export function quarantineCorruptCueDb(dbPathOverride?: string): string | null {
+	if (db) {
+		try {
+			db.close();
+		} catch {
+			// A corrupt handle may refuse to close cleanly; it is discarded either way.
+		}
+		db = null;
+	}
+
+	const dbPath = resolveCueDbPath(dbPathOverride);
+	const quarantinedPath = unusedQuarantinePath(dbPath);
+
+	try {
+		fs.renameSync(dbPath, quarantinedPath);
+	} catch (err) {
+		log('error', `Could not move corrupt database ${dbPath} aside: ${errorMessage(err)}`);
+		return null;
+	}
+
+	for (const suffix of CUE_DB_SIDECARS) {
+		const sidecar = `${dbPath}${suffix}`;
+		try {
+			fs.renameSync(sidecar, `${quarantinedPath}${suffix}`);
+			continue;
+		} catch (err) {
+			if ((err as NodeJS.ErrnoException).code === 'ENOENT') continue;
+		}
+		// A WAL left beside a fresh cue.db would be replayed into it, so remove it.
+		try {
+			fs.rmSync(sidecar, { force: true });
+		} catch {
+			// Checked below.
+		}
+		if (fs.existsSync(sidecar)) {
+			// Starting fresh beside this file would defeat the quarantine. Put the
+			// main file back so the next boot meets the same, honest failure.
+			log('error', `Could not clear ${sidecar}; leaving the corrupt database in place`);
+			try {
+				fs.renameSync(quarantinedPath, dbPath);
+			} catch (err) {
+				log('error', `Could not restore ${dbPath}: ${errorMessage(err)}`);
+			}
+			return null;
+		}
+	}
+
+	log('warn', `Corrupt database moved to ${path.basename(quarantinedPath)}; starting a new one`);
+	return quarantinedPath;
+}
+
+const CUE_DB_SIDECARS = ['-wal', '-shm'] as const;
+
+function errorMessage(err: unknown): string {
+	return err instanceof Error ? err.message : String(err);
+}
+
+/**
+ * `cue.corrupt-<stamp>.db`, plus `-2`, `-3`, ... when that name (or one of its
+ * sidecars) is already taken. The stamp has whole-second resolution, so two
+ * quarantines in one second would otherwise rename onto the earlier copy.
+ */
+function unusedQuarantinePath(dbPath: string): string {
+	const dir = path.dirname(dbPath);
+	const stem = `${path.basename(dbPath, '.db')}.corrupt-${fileTimestampSlug()}`;
+	const taken = (candidate: string) =>
+		fs.existsSync(candidate) || CUE_DB_SIDECARS.some((s) => fs.existsSync(`${candidate}${s}`));
+	let candidate = path.join(dir, `${stem}.db`);
+	for (let n = 2; taken(candidate); n++) {
+		candidate = path.join(dir, `${stem}-${n}.db`);
+	}
+	return candidate;
 }
 
 // ============================================================================
@@ -777,6 +916,131 @@ export function getCueEventGroupCounts(options: {
 	}));
 }
 
+/** How often one subscription has fired, for `maestro-cli cue list`. */
+export interface CueSubscriptionTriggerStat {
+	sessionId: string;
+	/** Raw `subscription_name`, as the YAML names it. */
+	subscriptionName: string;
+	/** Every recorded run, whatever its outcome. */
+	triggerCount: number;
+	/** `created_at` of the newest run (epoch ms). */
+	lastTriggered: number;
+}
+
+/**
+ * Rows a queue cleanup wrote for work it discarded without running it (stale,
+ * malformed, or whose agent is gone). Both cleanup paths (`cue-run-manager.ts`
+ * and `cue-queue-persistence.ts`) mark them `droppedFromQueue: true` in the
+ * payload and stamp them with the cleanup time. A real run that timed out
+ * carries no such flag. `json_valid` guards `json_extract`, which throws on a
+ * payload that is not JSON, and `IS 1` (not `= 1`) keeps rows with no flag:
+ * `= 1` on a missing key is NULL, and `NOT NULL` would drop the row.
+ */
+const CUE_EVENT_DROPPED_FROM_QUEUE_SQL = `(payload IS NOT NULL AND json_valid(payload) AND json_extract(payload, '$.droppedFromQueue') IS 1)`;
+
+/**
+ * Per-subscription trigger counts and last-trigger times across all retained
+ * Cue history. Unlike {@link getCueEventGroupCounts}, this does NOT apply
+ * {@link CUE_EVENT_WORTH_SHOWING_SQL}: a quiet heartbeat that completes with
+ * no output still fired, and `cue list` must say so. It does exclude
+ * {@link CUE_EVENT_DROPPED_FROM_QUEUE_SQL}: discarding queued work is not a
+ * trigger, and counting it would report a fresh last-trigger time for a run
+ * that never happened.
+ *
+ * Returns `[]` when the DB is not initialized, so `cue list` falls back to
+ * "never triggered" instead of throwing.
+ */
+export function getCueSubscriptionTriggerStats(): CueSubscriptionTriggerStat[] {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT session_id, subscription_name,
+				COUNT(*) AS trigger_count,
+				MAX(created_at) AS last_triggered
+			FROM cue_events
+			WHERE NOT ${CUE_EVENT_DROPPED_FROM_QUEUE_SQL}
+			GROUP BY session_id, subscription_name`
+		)
+		.all() as Array<{
+		session_id: string;
+		subscription_name: string;
+		trigger_count: number;
+		last_triggered: number;
+	}>;
+	return rows.map((row) => ({
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		triggerCount: row.trigger_count,
+		lastTriggered: row.last_triggered,
+	}));
+}
+
+/**
+ * Cue's contribution to the delegation split: how many runs finished and how
+ * much wall-clock time they took, over all retained history or since `sinceMs`.
+ *
+ * Only naturally-completed runs count, matching the crediting rule the engine
+ * and `getHistoricalConductorCreditMs` already use. A failed or killed run has
+ * a `completed_at` too, so including them would credit hours of hung processes
+ * as delegated work - the dashboard's Cue duration total already does that, and
+ * it is why that figure reads so much higher than the Conductor card's.
+ *
+ * Unlike the Conductor credit, durations are NOT floored to whole minutes: this
+ * feeds a ratio against per-turn query durations, most of which are seconds, so
+ * flooring would drop the short runs entirely and skew the ratio.
+ *
+ * Returns zeroes when the DB hasn't been initialized, the same tolerance as the
+ * other read paths, so a delegation surface renders "no Cue history" instead of
+ * throwing.
+ */
+export function getCueRunTotals(sinceMs = 0): { count: number; durationMs: number } {
+	if (!db) return { count: 0, durationMs: 0 };
+	const row = db
+		.prepare(
+			`SELECT COUNT(*) AS count, COALESCE(SUM(completed_at - created_at), 0) AS duration_ms
+			 FROM cue_events
+			 WHERE status = 'completed'
+			   AND completed_at IS NOT NULL
+			   AND completed_at >= created_at
+			   AND created_at >= ?`
+		)
+		.get(sinceMs) as { count: number; duration_ms: number } | undefined;
+	return { count: row?.count ?? 0, durationMs: Math.max(0, row?.duration_ms ?? 0) };
+}
+
+/**
+ * The same completed-run totals, bucketed by local-time day so the delegation
+ * trend chart can lay Cue runs alongside the per-day query series.
+ *
+ * Bucketing is by `created_at` (when the run started), matching how the stats
+ * DB buckets a query by its start time - a run that crosses midnight belongs to
+ * the day it was triggered on.
+ */
+export function getCueRunTotalsByDay(
+	sinceMs = 0
+): Array<{ date: string; count: number; durationMs: number }> {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT date(created_at / 1000, 'unixepoch', 'localtime') AS date,
+			        COUNT(*) AS count,
+			        COALESCE(SUM(completed_at - created_at), 0) AS duration_ms
+			 FROM cue_events
+			 WHERE status = 'completed'
+			   AND completed_at IS NOT NULL
+			   AND completed_at >= created_at
+			   AND created_at >= ?
+			 GROUP BY date(created_at / 1000, 'unixepoch', 'localtime')
+			 ORDER BY date ASC`
+		)
+		.all(sinceMs) as Array<{ date: string; count: number; duration_ms: number }>;
+	return rows.map((row) => ({
+		date: row.date,
+		count: row.count,
+		durationMs: Math.max(0, row.duration_ms),
+	}));
+}
+
 /**
  * Bucket width the activity-graph counts are grouped to in SQL.
  *
@@ -913,6 +1177,184 @@ export function getRecentCueEvents(since: number, limit?: number): CueEventRecor
 }
 
 /**
+ * The columns the Usage Dashboard's Cue aggregation reads, one row per run.
+ * Leaves out the payload and the stored output (`full_output` can be tens of
+ * KB per run), which the aggregation never looks at.
+ */
+export type CueStatsEventRecord = Pick<
+	CueEventRecord,
+	| 'id'
+	| 'type'
+	| 'sessionId'
+	| 'subscriptionName'
+	| 'status'
+	| 'createdAt'
+	| 'completedAt'
+	| 'pipelineId'
+	| 'chainRootId'
+	| 'parentEventId'
+	| 'providerSessionId'
+> & {
+	/**
+	 * True when the engine-start sweep settled this run (`failOrphanedRunningEvents`):
+	 * its `completed_at` is when the NEXT engine started, so its "duration" is
+	 * downtime, not run time.
+	 */
+	orphaned?: boolean;
+};
+
+/**
+ * Cue runs created at or after `since`, newest first, with only the columns
+ * the stats aggregation needs. `orphanedMessage` is the error message the
+ * engine-start sweep stamps on runs it settled; rows carrying it come back
+ * flagged `orphaned`.
+ *
+ * Returns `[]` when the DB is not initialized, like {@link getRecentCueEvents}.
+ */
+export function getCueEventsForStats(
+	since: number,
+	orphanedMessage: string
+): CueStatsEventRecord[] {
+	if (!db) return [];
+	const rows = db
+		.prepare(
+			`SELECT id, type, session_id, subscription_name, status, created_at, completed_at,
+			        pipeline_id, chain_root_id, parent_event_id, provider_session_id,
+			        CASE WHEN error_message = ? THEN 1 ELSE 0 END AS orphaned
+			 FROM cue_events
+			 WHERE created_at >= ?
+			 ORDER BY created_at DESC`
+		)
+		.all(orphanedMessage, since) as Array<
+		Pick<
+			CueEventRow,
+			| 'id'
+			| 'type'
+			| 'session_id'
+			| 'subscription_name'
+			| 'status'
+			| 'created_at'
+			| 'completed_at'
+			| 'pipeline_id'
+			| 'chain_root_id'
+			| 'parent_event_id'
+			| 'provider_session_id'
+		> & { orphaned: number }
+	>;
+	return rows.map((row) => ({
+		id: row.id,
+		type: row.type,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		status: row.status,
+		createdAt: row.created_at,
+		completedAt: row.completed_at,
+		pipelineId: row.pipeline_id,
+		chainRootId: row.chain_root_id,
+		parentEventId: row.parent_event_id,
+		providerSessionId: row.provider_session_id,
+		orphaned: row.orphaned === 1,
+	}));
+}
+
+/** One subscription's open failure streak as recorded in `cue_events`. */
+export interface CueFailureStreakRecord {
+	sessionId: string;
+	subscriptionName: string;
+	consecutiveFailures: number;
+	/** Epoch ms the first failure of the streak ended. */
+	firstFailedAt: number;
+	/** Epoch ms the newest failure ended. */
+	lastFailedAt: number;
+	lastStatus: 'failed' | 'timeout';
+	lastError: string | null;
+}
+
+/**
+ * Every open failure streak: per (agent, subscription), the `failed` /
+ * `timeout` runs that ended after that subscription's last `completed` run.
+ * Read once at engine start so a restart neither forgets a failing
+ * subscription nor re-alerts for it. Mirrors the live tracker in
+ * `cue-failure-streak.ts`:
+ * - Runs are ordered by when they ENDED, the order the live tracker sees
+ *   them in: a failure that started before a success but finished after it
+ *   still counts. A failure that ends in the same millisecond as the last
+ *   success cannot be ordered from the row (completed_at is all we have), so
+ *   it is kept: hiding a real failure is the bug this alert exists to stop.
+ * - `stopped` rows neither count nor reset (they are simply not selected).
+ * - Generated output-phase rows (`<name>:output` with `outputPromptPhase` in
+ *   the payload) are skipped: live tracking sees only the parent run, which
+ *   keeps its own status when the output phase fails. A subscription the user
+ *   named `x:output` is an ordinary run and is kept.
+ * - Rows carrying `orphanedMessage` (settled by the engine-start sweep because
+ *   the previous engine died mid-run) are skipped: a quit is not a failure.
+ *
+ * Unlike the activity log's 1000-row window, this covers the whole retention
+ * period, so a busy agent cannot push a failing subscription out of view.
+ * Returns `[]` when the DB is not initialized.
+ */
+export function getCueFailureStreakRecords(orphanedMessage: string): CueFailureStreakRecord[] {
+	if (!db) return [];
+	// CASE, not AND: SQLite does not promise to short-circuit AND, and
+	// json_extract raises on a malformed payload.
+	const rows = db
+		.prepare(
+			`WITH runs AS (
+			   SELECT rowid AS seq, session_id, subscription_name, status, error_message,
+			          COALESCE(completed_at, created_at) AS ended_at
+			   FROM cue_events
+			   WHERE CASE
+			           WHEN subscription_name LIKE '%:output' AND json_valid(payload)
+			             THEN COALESCE(json_extract(payload, '$.outputPromptPhase'), 0)
+			           ELSE 0
+			         END = 0
+			 ),
+			 last_ok AS (
+			   SELECT session_id, subscription_name, MAX(ended_at) AS ok_at
+			   FROM runs
+			   WHERE status = 'completed'
+			   GROUP BY session_id, subscription_name
+			 ),
+			 streak AS (
+			   SELECT r.session_id, r.subscription_name, r.status, r.error_message, r.ended_at,
+			          COUNT(*) OVER (PARTITION BY r.session_id, r.subscription_name) AS failures,
+			          MIN(r.ended_at) OVER (PARTITION BY r.session_id, r.subscription_name) AS first_at,
+			          ROW_NUMBER() OVER (
+			            PARTITION BY r.session_id, r.subscription_name
+			            ORDER BY r.ended_at DESC, r.seq DESC
+			          ) AS newest
+			   FROM runs r
+			   LEFT JOIN last_ok l
+			     ON l.session_id = r.session_id AND l.subscription_name = r.subscription_name
+			   WHERE r.status IN ('failed', 'timeout')
+			     AND (r.error_message IS NULL OR r.error_message <> ?)
+			     AND (l.ok_at IS NULL OR r.ended_at >= l.ok_at)
+			 )
+			 SELECT session_id, subscription_name, status, error_message, ended_at, failures, first_at
+			 FROM streak
+			 WHERE newest = 1`
+		)
+		.all(orphanedMessage) as Array<{
+		session_id: string;
+		subscription_name: string;
+		status: 'failed' | 'timeout';
+		error_message: string | null;
+		ended_at: number;
+		failures: number;
+		first_at: number;
+	}>;
+	return rows.map((row) => ({
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		consecutiveFailures: row.failures,
+		firstFailedAt: row.first_at,
+		lastFailedAt: row.ended_at,
+		lastStatus: row.status,
+		lastError: row.error_message,
+	}));
+}
+
+/**
  * Total Conductor time that Cue runs recorded in this database would have
  * credited, using the engine's live crediting rule (see cue-engine.ts): only
  * naturally-completed runs count, and each is floored to whole minutes.
@@ -985,6 +1427,25 @@ export function pruneCueEvents(olderThanMs: number): void {
 	if (result.changes > 0) {
 		log('info', `Pruned ${result.changes} old Cue event(s)`);
 	}
+}
+
+/**
+ * Settle every run a previous engine left `running`. Only called at engine
+ * start, and the single-instance desktop app is the only process that runs a
+ * Cue engine over this data directory, so no live engine can own one of these
+ * rows: its engine was killed (SIGKILL, crash, power loss) before the run
+ * finished. Left alone, the row reads as in progress
+ * forever. The run's own process may have outlived the engine and finished,
+ * but nothing recorded how, so `failed` with an explanation is the honest
+ * status. Returns how many rows were settled.
+ */
+export function failOrphanedRunningEvents(message: string): number {
+	const result = getDb()
+		.prepare(
+			`UPDATE cue_events SET status = 'failed', completed_at = ?, error_message = COALESCE(error_message, ?) WHERE status = 'running'`
+		)
+		.run(Date.now(), message);
+	return result.changes;
 }
 
 // ============================================================================
@@ -1170,6 +1631,8 @@ export interface CueQueuedEventRecord {
 	chainRootId: string | null;
 	/** Phase 01 - immediate parent's runId, NULL for roots. */
 	parentEventId: string | null;
+	/** JSON of the subscription's `CueTurnSettings`, NULL when it sets none. */
+	turnSettingsJson: string | null;
 }
 
 /** Persist a queued event. Throws on DB failure - use safePersistQueuedEvent for
@@ -1180,8 +1643,8 @@ export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 			`INSERT OR REPLACE INTO cue_event_queue
 			 (id, session_id, subscription_name, event_json, prompt, output_prompt,
 			  cli_output_json, action, command_json, chain_depth, queued_at,
-			  chain_root_id, parent_event_id)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			  chain_root_id, parent_event_id, turn_settings_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			record.id,
@@ -1196,7 +1659,8 @@ export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 			record.chainDepth,
 			record.queuedAt,
 			record.chainRootId,
-			record.parentEventId
+			record.parentEventId,
+			record.turnSettingsJson ?? null
 		);
 }
 
@@ -1230,6 +1694,7 @@ export function getQueuedEvents(sessionId?: string): CueQueuedEventRecord[] {
 		queued_at: number;
 		chain_root_id: string | null;
 		parent_event_id: string | null;
+		turn_settings_json: string | null;
 	}>;
 
 	return rows.map((row) => ({
@@ -1246,6 +1711,7 @@ export function getQueuedEvents(sessionId?: string): CueQueuedEventRecord[] {
 		queuedAt: row.queued_at,
 		chainRootId: row.chain_root_id,
 		parentEventId: row.parent_event_id,
+		turnSettingsJson: row.turn_settings_json ?? null,
 	}));
 }
 

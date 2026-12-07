@@ -9,16 +9,26 @@
  * - Track Auto Run sessions and individual tasks
  * - Query stats with time range and filter support
  * - Aggregated statistics for dashboard display
- * - CSV export for data analysis
+ * - Usage export (JSON, or a zip of CSVs) for data analysis
  */
 
 import { ipcMain, BrowserWindow, app } from 'electron';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandler';
+import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
+import { isStatsCollectionEnabled } from '../../stats/utils';
 import { flushTelemetry } from '../../cue/cue-telemetry';
-import { enqueueQueryEvent, flushQueryEventsSync } from '../../stats/query-events-buffer';
+import { exportUsageData } from '../../stats/usage-export';
+import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
+import {
+	enqueueQueryEvent,
+	flushQueryEventsSync,
+	setQueryEventsFlushListener,
+} from '../../stats/query-events-buffer';
+import { getActingUser } from '../../web-server/auth/acting-user';
+import { resolveTurnActor } from '../../web-server/auth/turn-attribution';
 import {
 	QueryEvent,
 	AutoRunSession,
@@ -27,8 +37,20 @@ import {
 	ResilienceEvent,
 	WizardRun,
 	StatsTimeRange,
+	StatsTable,
 	StatsFilters,
+	UsageExportFormat,
+	UsageExportResult,
 } from '../../../shared/stats-types';
+import type { DelegationDay, DelegationTotals } from '../../../shared/delegation';
+import type { TokenUsageQuery } from '../../../shared/tokenUsage';
+import { getTokenUsageAggregate } from '../../stats/token-usage/token-usage-accessor';
+import {
+	STATS_INDEXING_CHANNEL,
+	getStatsIndexingState,
+	setStatsIndexingBroadcaster,
+} from '../../stats/stats-indexing';
+import type { StatsIndexingState } from '../../../shared/statsIndexing';
 
 const LOG_CONTEXT = '[Stats]';
 
@@ -42,30 +64,18 @@ const handlerOpts = (operation: string): Pick<CreateHandlerOptions, 'context' | 
  * Dependencies for stats handlers
  */
 export interface StatsHandlerDependencies {
-	getMainWindow: () => BrowserWindow | null;
 	settingsStore?: {
 		get: (key: string) => unknown;
 	};
 }
 
 /**
- * Check if stats collection is enabled
+ * Broadcast a stats update to every window and web-desktop bridge client,
+ * naming the table that changed so a dashboard panel can skip refetches for
+ * tables it does not read.
  */
-function isStatsCollectionEnabled(settingsStore?: { get: (key: string) => unknown }): boolean {
-	if (!settingsStore) return true; // Default to enabled if no settings store
-	const enabled = settingsStore.get('statsCollectionEnabled');
-	// Default to true if not explicitly set to false
-	return enabled !== false;
-}
-
-/**
- * Broadcast stats update to renderer
- */
-function broadcastStatsUpdate(getMainWindow: () => BrowserWindow | null): void {
-	const mainWindow = getMainWindow();
-	if (mainWindow && !mainWindow.isDestroyed()) {
-		mainWindow.webContents.send('stats:updated');
-	}
+function broadcastStatsUpdate(safeSend: SafeSendFn, table: StatsTable): void {
+	safeSend('stats:updated', table);
 }
 
 /**
@@ -77,10 +87,21 @@ function broadcastStatsUpdate(getMainWindow: () => BrowserWindow | null): void {
  * - Record individual Auto Run tasks
  * - Get stats with filtering and time range
  * - Get aggregated stats for dashboard
- * - Export stats to CSV
+ * - Export every stats table for a range (JSON, or a zip of CSVs)
  */
 export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
-	const { getMainWindow, settingsStore } = deps;
+	const { settingsStore } = deps;
+
+	// Every window (and web-desktop client) can open the Usage Dashboard, so
+	// stats updates and indexing progress reach all of them, not just the main
+	// window.
+	const broadcastToAllWindows = createSafeSend(() => BrowserWindow.getAllWindows());
+	const safeSend = broadcastToAllWindows;
+	setStatsIndexingBroadcaster((state) => broadcastToAllWindows(STATS_INDEXING_CHANNEL, state));
+
+	// Query events are buffered, so the update is announced when the batch is
+	// committed: a dashboard that refetches on the event then reads the new rows.
+	setQueryEventsFlushListener(() => broadcastStatsUpdate(safeSend, 'query_events'));
 
 	// PR-B 1.5: flush any buffered query events synchronously before the app
 	// exits so we don't drop them. The handler is fire-and-forget - if it
@@ -115,18 +136,31 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				return null;
 			}
 
+			// Web Login attribution. Like the History entry, this row is written
+			// by the DESKTOP renderer's exit listener even when a browser sent
+			// the turn, so `getActingUser()` is undefined here and the account
+			// comes from what the spawn noted (web-server/auth/turn-attribution).
+			// A call carrying an acting user came over the bridge, and that user
+			// wins whatever the payload claims: a browser must not file its turns
+			// under another account. Only the desktop's own calls may name one.
+			const attributed = ((): Omit<QueryEvent, 'id'> => {
+				const acting = getActingUser();
+				if (!acting && event.userName) return event;
+				const username =
+					acting?.username ?? resolveTurnActor(event.sessionId, event.tabId)?.username;
+				return username ? { ...event, userName: username } : event;
+			})();
+
 			const db = getStatsDB();
-			const id = enqueueQueryEvent(db.database, event);
+			const id = enqueueQueryEvent(db.database, attributed);
 			logger.debug(`Buffered query event: ${id}`, LOG_CONTEXT, {
 				sessionId: event.sessionId,
 				agentType: event.agentType,
 				source: event.source,
 				duration: event.duration,
 			});
-			// Notify renderer that stats may have changed soon. The actual
-			// write happens asynchronously; the dashboard is best-effort
-			// realtime, so a small lag (≤500ms) is acceptable.
-			broadcastStatsUpdate(getMainWindow);
+			// No broadcast here: the flush listener announces the write once the
+			// batch is committed (at most QUERY_EVENT_FLUSH_INTERVAL_MS later).
 			return id;
 		})
 	);
@@ -153,7 +187,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 					sessionId: session.sessionId,
 					documentPath: session.documentPath,
 				});
-				broadcastStatsUpdate(getMainWindow);
+				broadcastStatsUpdate(safeSend, 'auto_run');
 				return id;
 			}
 		)
@@ -164,9 +198,16 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		'stats:end-autorun',
 		withIpcErrorLogging(
 			handlerOpts('endAutoRun'),
-			async (id: string, duration: number, tasksCompleted: number) => {
+			async (id: string, duration: number, tasksCompleted: number, tasksTotal?: number) => {
 				const db = getStatsDB();
-				const updated = db.updateAutoRunSession(id, { duration, tasksCompleted });
+				// Raises tasks_total to at least tasks_completed, so a looping run
+				// cannot report more than 100% done (see finishAutoRunSession).
+				const updated = db.finishAutoRunSession(
+					id,
+					duration,
+					tasksCompleted,
+					typeof tasksTotal === 'number' && Number.isFinite(tasksTotal) ? tasksTotal : undefined
+				);
 				if (updated) {
 					logger.info(`Ended Auto Run session: ${id}`, LOG_CONTEXT, {
 						duration,
@@ -175,7 +216,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				} else {
 					logger.warn(`Auto Run session not found: ${id}`, LOG_CONTEXT);
 				}
-				broadcastStatsUpdate(getMainWindow);
+				broadcastStatsUpdate(safeSend, 'auto_run');
 
 				// Cue telemetry - autorun completion is the user's natural quiet
 				// window, so we flush the outbox here. Fire-and-forget: a failed
@@ -210,7 +251,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				taskIndex: task.taskIndex,
 				success: task.success,
 			});
-			broadcastStatsUpdate(getMainWindow);
+			broadcastStatsUpdate(safeSend, 'auto_run');
 			return id;
 		})
 	);
@@ -236,12 +277,13 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		})
 	);
 
-	// Get tasks for a specific Auto Run session
+	// Auto Run agent turns per local hour of day over a range, in one grouped
+	// query (24 entries, zero-filled).
 	ipcMain.handle(
-		'stats:get-autorun-tasks',
-		withIpcErrorLogging(handlerOpts('getAutoRunTasks'), async (autoRunSessionId: string) => {
+		'stats:get-autorun-turns-by-hour',
+		withIpcErrorLogging(handlerOpts('getAutoRunTurnsByHour'), async (range: StatsTimeRange) => {
 			const db = getStatsDB();
-			return db.getAutoRunTasks(autoRunSessionId);
+			return db.getAutoRunTurnsByHour(range);
 		})
 	);
 
@@ -254,27 +296,71 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		})
 	);
 
-	// Export query events to CSV
+	// Interactive vs autonomous (Auto Run + Cue) split for the delegation
+	// surfaces. The merge of the two stats systems lives in
+	// usage-dashboard-reads.ts so `maestro-cli stats-delegation` reads the same
+	// function.
 	ipcMain.handle(
-		'stats:export-csv',
-		withIpcErrorLogging(handlerOpts('exportCsv'), async (range: StatsTimeRange) => {
-			const db = getStatsDB();
-			return db.exportToCsv(range);
+		'stats:get-delegation-totals',
+		withIpcErrorLogging(
+			handlerOpts('getDelegationTotals'),
+			async (range: StatsTimeRange = 'all'): Promise<DelegationTotals> => getDelegationTotals(range)
+		)
+	);
+
+	// The same split bucketed by local-time day, for the Activity trend chart.
+	// Days with no activity in either system are omitted - the renderer
+	// zero-fills so the axis stays calendar-true.
+	ipcMain.handle(
+		'stats:get-delegation-by-day',
+		withIpcErrorLogging(
+			handlerOpts('getDelegationByDay'),
+			async (range: StatsTimeRange = 'all'): Promise<DelegationDay[]> => getDelegationByDay(range)
+		)
+	);
+
+	// Progress of the long transcript scans behind the usage caches (version
+	// upgrades and first indexing). Pushed on `stats:indexingUpdate` as it moves;
+	// this read is for a surface that mounts mid-scan.
+	ipcMain.handle(
+		'stats:get-indexing-state',
+		withIpcErrorLogging(handlerOpts('getIndexingState'), async (): Promise<StatsIndexingState> => {
+			return getStatsIndexingState();
 		})
 	);
 
-	// Clear old stats data (older than specified number of days)
+	// Token & cost usage aggregate for the Cost & Tokens dashboard. Reads each
+	// agent's on-disk session storage (not the stats DB), served through a
+	// per-session incremental cache. `force` bypasses the in-memory memo.
 	ipcMain.handle(
-		'stats:clear-old-data',
-		withIpcErrorLogging(handlerOpts('clearOldData'), async (olderThanDays: number) => {
-			const db = getStatsDB();
-			const result = db.clearOldData(olderThanDays);
-			if (result.success) {
-				// Broadcast update so any open dashboards refresh
-				broadcastStatsUpdate(getMainWindow);
+		'stats:get-token-usage',
+		withIpcErrorLogging(
+			handlerOpts('getTokenUsage'),
+			async (query: TokenUsageQuery = {}, force = false) => {
+				return getTokenUsageAggregate(query, force);
 			}
-			return result;
-		})
+		)
+	);
+
+	// Export everything the Usage Dashboard reads for a range. The work lives in
+	// usage-export.ts so `maestro-cli stats-export` runs the same function.
+	ipcMain.handle(
+		'stats:export',
+		withIpcErrorLogging(
+			handlerOpts('export'),
+			async (
+				range: StatsTimeRange,
+				format: UsageExportFormat,
+				filePath: string
+			): Promise<UsageExportResult> =>
+				exportUsageData({
+					range,
+					format,
+					filePath,
+					settingsStore: settingsStore ?? { get: () => undefined },
+					appVersion: app.getVersion(),
+				})
+		)
 	);
 
 	// Get database size (for UI display)
@@ -312,7 +398,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 					agentType: event.agentType,
 					projectPath: event.projectPath,
 				});
-				broadcastStatsUpdate(getMainWindow);
+				broadcastStatsUpdate(safeSend, 'session_lifecycle');
 				return id;
 			}
 		)
@@ -335,13 +421,12 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				if (updated) {
 					logger.debug(`Recorded session closed: ${sessionId}`, LOG_CONTEXT);
 				}
-				broadcastStatsUpdate(getMainWindow);
+				broadcastStatsUpdate(safeSend, 'session_lifecycle');
 				return updated;
 			}
 		)
 	);
 
-	// Get session lifecycle events within a time range
 	// Agent Resilience: record a RESOLVED outage (recovered or user-stopped).
 	// Called fire-and-forget from the renderer's retryStore at resolution time;
 	// live countdowns are never recorded.
@@ -353,7 +438,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				return null;
 			}
 			const db = getStatsDB();
-			return db.recordResilienceEvent(event);
+			const id = db.recordResilienceEvent(event);
+			broadcastStatsUpdate(safeSend, 'resilience');
+			return id;
 		})
 	);
 
@@ -376,7 +463,9 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				return null;
 			}
 			const db = getStatsDB();
-			return db.recordWizardRun(run);
+			const id = db.recordWizardRun(run);
+			broadcastStatsUpdate(safeSend, 'wizard_runs');
+			return id;
 		})
 	);
 
@@ -388,6 +477,7 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		})
 	);
 
+	// Get session lifecycle events within a time range
 	ipcMain.handle(
 		'stats:get-session-lifecycle',
 		withIpcErrorLogging(handlerOpts('getSessionLifecycle'), async (range: StatsTimeRange) => {
@@ -401,24 +491,30 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 	// every invocation increments the daily counter by 1.
 	ipcMain.handle(
 		'stats:record-shortcut-usage',
-		withIpcErrorLogging(handlerOpts('recordShortcutUsage'), async (firedAt: number) => {
-			if (!isStatsCollectionEnabled(settingsStore)) {
-				return null;
-			}
+		withIpcErrorLogging(
+			handlerOpts('recordShortcutUsage'),
+			async (firedAt: number, shortcutId?: unknown) => {
+				if (!isStatsCollectionEnabled(settingsStore)) {
+					return null;
+				}
 
-			const db = getStatsDB();
-			// Shortcut usage is fire-and-forget analytics. A shortcut can fire
-			// during early startup before the stats DB has finished initializing;
-			// skip silently in that window rather than throwing "Database not
-			// initialized" - an unactionable error that otherwise propagates
-			// across the IPC bridge and into Sentry. (MAESTRO-SP)
-			if (!db.isReady()) {
-				return null;
+				const db = getStatsDB();
+				// Shortcut usage is fire-and-forget analytics. A shortcut can fire
+				// during early startup before the stats DB has finished initializing;
+				// skip silently in that window rather than throwing "Database not
+				// initialized" - an unactionable error that otherwise propagates
+				// across the IPC bridge and into Sentry. (MAESTRO-SP)
+				if (!db.isReady()) {
+					return null;
+				}
+				const date = db.incrementShortcutUsage(
+					firedAt,
+					typeof shortcutId === 'string' && shortcutId.length > 0 ? shortcutId : undefined
+				);
+				broadcastStatsUpdate(safeSend, 'shortcut_usage');
+				return date;
 			}
-			const date = db.incrementShortcutUsage(firedAt);
-			broadcastStatsUpdate(getMainWindow);
-			return date;
-		})
+		)
 	);
 
 	// Get per-day shortcut usage counts within a time range
@@ -439,6 +535,18 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 		})
 	);
 
+	// Firings per shortcut id within a time range, most used first
+	ipcMain.handle(
+		'stats:get-shortcut-usage-by-shortcut',
+		withIpcErrorLogging(
+			handlerOpts('getShortcutUsageByShortcut'),
+			async (range: StatsTimeRange) => {
+				const db = getStatsDB();
+				return db.getShortcutUsageByShortcut(range);
+			}
+		)
+	);
+
 	// Record an image annotation save event
 	ipcMain.handle(
 		'stats:record-image-annotation',
@@ -451,35 +559,27 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 			const db = getStatsDB();
 			const id = db.insertImageAnnotation(createdAt);
 			logger.debug(`Recorded image annotation: ${id}`, LOG_CONTEXT);
-			broadcastStatsUpdate(getMainWindow);
+			broadcastStatsUpdate(safeSend, 'image_annotations');
 			return id;
 		})
 	);
 
-	// Get earliest timestamp across all stats tables
-	ipcMain.handle(
-		'stats:get-earliest-timestamp',
-		withIpcErrorLogging(handlerOpts('getEarliestTimestamp'), async () => {
-			const db = getStatsDB();
-			return db.getEarliestTimestamp();
-		})
-	);
-
-	// Get initialization result (for showing database reset notification)
+	// What opening the database had to do to a damaged file (restored from a
+	// backup, or started fresh), for the renderer's one-shot warning toast.
+	// Null when it opened cleanly or the notice was already shown.
 	ipcMain.handle(
 		'stats:get-initialization-result',
 		withIpcErrorLogging(handlerOpts('getInitializationResult'), async () => {
-			// This feature is not yet implemented - return null for now
-			// Future implementation would track if DB was reset due to corruption
-			return null;
+			return getStatsDB().getInitializationResult();
 		})
 	);
 
-	// Clear initialization result (after user has acknowledged the notification)
+	// Clear the initialization result once the renderer has shown it, so a
+	// second window (or a reload) does not repeat the toast.
 	ipcMain.handle(
 		'stats:clear-initialization-result',
 		withIpcErrorLogging(handlerOpts('clearInitializationResult'), async () => {
-			// This feature is not yet implemented - return true for now
+			getStatsDB().clearInitializationResult();
 			return true;
 		})
 	);

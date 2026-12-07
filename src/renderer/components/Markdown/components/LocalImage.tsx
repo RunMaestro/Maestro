@@ -13,6 +13,7 @@ import React, { memo, useEffect, useMemo, useRef, useState } from 'react';
 import { ImageOff } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import { safeDecodeURIComponent } from '../../../../shared/stringUtils';
+import { fileUrlToPath } from '../../../utils/openFileUrl';
 import type { Theme } from '../../../types';
 import { ExpandToViewerButton } from '../../ZoomViewer/ExpandToViewerButton';
 import { openZoomViewer } from '../../ZoomViewer/zoomViewerStore';
@@ -40,10 +41,12 @@ function cacheLocalImage(filePath: string, dataUrl: string): void {
  * reaches this component as `/a/Prop%20Firm/x.png`. Reading that literal string is
  * an ENOENT, which the loader reports as a broken image for a file that is right
  * there. Any path with a space, a `#`, or a non-ASCII character hits it.
+ *
+ * A `file://` URL goes through `fileUrlToPath`, which also drops the slash a
+ * Windows URL puts before its drive (`file:///D:/a.png` reads `D:/a.png`).
  */
 export function resolveLocalImagePath(src: string): string {
-	const withoutProtocol = src.startsWith('file://') ? src.slice('file://'.length) : src;
-	return safeDecodeURIComponent(withoutProtocol);
+	return fileUrlToPath(src) ?? safeDecodeURIComponent(src);
 }
 
 export interface LocalImageProps {
@@ -52,6 +55,10 @@ export interface LocalImageProps {
 	theme: Theme;
 	/** Optional width in pixels (from `![[image|300]]` syntax) */
 	width?: number;
+	/** Optional maximum height for compact surfaces such as Cadenza cards. */
+	maxHeight?: number;
+	/** Override native image dragging when the containing surface owns drag gestures. */
+	draggable?: boolean;
 	/** SSH remote ID for remote file operations */
 	sshRemoteId?: string;
 }
@@ -84,7 +91,8 @@ function getLocalImageInitialState(src: string | undefined) {
 	return { dataUrl: null, loading: true };
 }
 
-export const LocalImage = memo(({ src, alt, theme, width, sshRemoteId }: LocalImageProps) => {
+export const LocalImage = memo((props: LocalImageProps) => {
+	const { src, alt, theme, width, maxHeight, draggable, sshRemoteId } = props;
 	// Compute initial state synchronously from cache to prevent flicker
 	const initialState = useMemo(() => getLocalImageInitialState(src), [src]);
 
@@ -171,9 +179,12 @@ export const LocalImage = memo(({ src, alt, theme, width, sshRemoteId }: LocalIm
 	}
 
 	// Build style based on whether width is specified
-	const imageStyle: React.CSSProperties = width
-		? { width: `${width}px`, height: 'auto', borderRadius: '4px' }
-		: { maxWidth: '100%', height: 'auto', borderRadius: '4px' };
+	const imageStyle: React.CSSProperties = {
+		...(width ? { width: `${width}px` } : { maxWidth: '100%' }),
+		height: 'auto',
+		borderRadius: '4px',
+		...(maxHeight ? { maxHeight: `${maxHeight}px`, objectFit: 'contain' } : {}),
+	};
 
 	// Clicking the image opens the full-screen pan/zoom viewer, unless the image
 	// is a link: then the click belongs to the link and the corner button is
@@ -191,6 +202,7 @@ export const LocalImage = memo(({ src, alt, theme, width, sshRemoteId }: LocalIm
 				alt={alt || ''}
 				style={{ ...imageStyle, cursor: 'zoom-in' }}
 				onClick={handleClick}
+				draggable={draggable}
 			/>
 			<ExpandToViewerButton
 				theme={theme}
