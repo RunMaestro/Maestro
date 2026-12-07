@@ -58,7 +58,7 @@ import {
 	resolveFailureAlertThreshold,
 	type CueFailureStreak,
 } from '../../shared/cue/failure-streak';
-import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
+import { CLEARABLE_CUE_SETTING_KEYS, withoutPerRootCueSettings } from '../../shared/cue/contracts';
 import type { CueActivityLog } from './cue-activity-log';
 import { createCueHeartbeat } from './cue-heartbeat';
 import type { CueHeartbeat } from './cue-heartbeat';
@@ -2109,7 +2109,8 @@ export class CueEngine {
 	 * this state by inspecting the returned `writtenRoots` array.
 	 */
 	async saveSettings(
-		settings: import('./cue-types').CueSettings
+		settings: import('./cue-types').CueSettings,
+		clearKeys?: readonly import('../../shared/cue/contracts').ClearableCueSettingKey[]
 	): Promise<{ writtenRoots: string[] }> {
 		// Strip the PER-ROOT fields (`owner_agent_id`, `failure_alert_threshold`):
 		// they must never propagate across roots. Merging `owner_agent_id` into
@@ -2117,15 +2118,28 @@ export class CueEngine {
 		// with a bogus "settings.owner_agent_id ... does not match any agent"
 		// warning. Each file keeps its OWN existing values via the merge below.
 		const globalSettings = withoutPerRootCueSettings(settings);
+		const clearableSet = new Set<string>(CLEARABLE_CUE_SETTING_KEYS);
+		const keysToClear = new Set<string>();
+		if (Array.isArray(clearKeys)) {
+			for (const key of clearKeys) {
+				if (clearableSet.has(key)) keysToClear.add(key);
+			}
+		}
 		// `max_concurrent_commands` is off when the key is ABSENT, so "the panel
 		// object lacks it" must not mean "turn it off": the panel reads the first
 		// root's settings, and treating absence as a clear would wipe every other
 		// root's lane whenever any unrelated field was edited. Only an explicit
-		// `0` (the panel's empty field) clears it; absence leaves each file's own
-		// value alone. The key is never written as `undefined` (yaml.dump throws).
-		const clearCommandLane = globalSettings.max_concurrent_commands === 0;
-		if (globalSettings.max_concurrent_commands === undefined || clearCommandLane) {
-			delete globalSettings.max_concurrent_commands;
+		// `0` (the panel's empty field) or explicit `clearKeys` entry clears it;
+		// absence leaves each file's own value alone. Keys are never written as
+		// `undefined` (yaml.dump throws).
+		if (globalSettings.max_concurrent_commands === 0) {
+			keysToClear.add('max_concurrent_commands');
+		}
+		const globalRecord = globalSettings as unknown as Record<string, unknown>;
+		for (const key of Object.keys(globalRecord)) {
+			if (globalRecord[key] === undefined || keysToClear.has(key)) {
+				delete globalRecord[key];
+			}
 		}
 		// Dedupe by config root so two sessions sharing the same cue.yaml don't
 		// cause a double-write race. Prefer `configRoot` (config-from-ancestor
@@ -2159,7 +2173,7 @@ export class CueEngine {
 						...existingSettings,
 						...globalSettings,
 					};
-					if (clearCommandLane) delete mergedSettings.max_concurrent_commands;
+					for (const key of keysToClear) delete mergedSettings[key];
 					parsed.settings = mergedSettings;
 					const dumped = yaml.dump(parsed, {
 						indent: 2,
@@ -2182,7 +2196,8 @@ export class CueEngine {
 						const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
 						if (stateRoot !== root) continue;
 						state.config.settings = { ...state.config.settings, ...globalSettings };
-						if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
+						const stateSettings = state.config.settings as unknown as Record<string, unknown>;
+						for (const key of keysToClear) delete stateSettings[key];
 					}
 				});
 			} catch (err) {

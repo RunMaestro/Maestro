@@ -315,6 +315,47 @@ describe('EncoreTab section components', () => {
 		expect(screen.getByText(/Loading settings/)).toBeInTheDocument();
 	});
 
+	it('wires Cue Safety & Boundaries preset, SusFactor, and collapsible custom limits', () => {
+		const handlePresetChange = vi.fn().mockResolvedValue(undefined);
+		const handleSusFactorEnabledChange = vi.fn();
+		const handleSusFactorFailModeChange = vi.fn();
+		const handleBoundaryNumberChange = vi.fn();
+		const handleResetBoundaryLimits = vi.fn();
+
+		const state = cueState({
+			cueSettings: {
+				...cueState().cueSettings,
+				susfactor_enabled: true,
+				susfactor_fail_mode: 'open',
+				max_runs_per_hour: 120,
+			},
+			customBoundaryCount: 1,
+			handlePresetChange,
+			handleSusFactorEnabledChange,
+			handleSusFactorFailModeChange,
+			handleBoundaryNumberChange,
+			handleResetBoundaryLimits,
+		});
+
+		render(<CueSettingsSection theme={mockTheme} cueState={state} />);
+
+		expect(document.querySelector('[data-setting-id="encore-cue-safety"]')).toBeInTheDocument();
+		expect(screen.getByText(/External triggers will run unscreened/i)).toBeInTheDocument();
+		expect(screen.getByTestId('cue-settings-custom-limits-panel')).toBeInTheDocument();
+
+		fireEvent.click(screen.getByRole('button', { name: 'Strict' }));
+		expect(handlePresetChange).toHaveBeenCalledWith('strict');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Block' }));
+		expect(handleSusFactorFailModeChange).toHaveBeenCalledWith('closed');
+
+		fireEvent.change(screen.getByLabelText('Max runs per hour'), { target: { value: '90' } });
+		expect(handleBoundaryNumberChange).toHaveBeenCalledWith('max_runs_per_hour', '90');
+
+		fireEvent.click(screen.getByTestId('cue-settings-reset-limits-btn'));
+		expect(handleResetBoundaryLimits).toHaveBeenCalledTimes(1);
+	});
+
 	it('renders Director Notes provider options and lookback controls', () => {
 		const setDirectorNotesSettings = vi.fn();
 		const state = directorState();

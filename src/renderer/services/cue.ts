@@ -7,6 +7,7 @@
  */
 
 import type {
+	ClearableCueSettingKey,
 	CueSettings,
 	CueSessionStatus,
 	CueGraphSession,
@@ -31,9 +32,15 @@ export const cueService = {
 		});
 	},
 
-	async saveSettings(settings: CueSettings): Promise<{ writtenRoots: string[] }> {
+	async saveSettings(
+		settings: CueSettings,
+		clearKeys?: ClearableCueSettingKey[]
+	): Promise<{ writtenRoots: string[] }> {
 		return createIpcMethod({
-			call: () => window.maestro.cue.saveSettings(settings),
+			call: () =>
+				clearKeys && clearKeys.length > 0
+					? window.maestro.cue.saveSettings(settings, clearKeys)
+					: window.maestro.cue.saveSettings(settings),
 			errorContext: 'Cue saveSettings',
 			rethrow: true,
 		});

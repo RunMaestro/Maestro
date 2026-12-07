@@ -57,8 +57,14 @@ export function createCueApi() {
 		// refresh engine in-memory state. Returns the list of project roots
 		// that were actually written so callers can detect the "no sessions
 		// registered" case and warn the user.
-		saveSettings: (settings: CueSettings): Promise<{ writtenRoots: string[] }> =>
-			ipcRenderer.invoke('cue:saveSettings', { settings }),
+		saveSettings: (
+			settings: CueSettings,
+			clearKeys?: import('../../shared/cue/contracts').ClearableCueSettingKey[]
+		): Promise<{ writtenRoots: string[] }> =>
+			ipcRenderer.invoke('cue:saveSettings', {
+				settings,
+				...(clearKeys && clearKeys.length > 0 ? { clearKeys } : {}),
+			}),
 
 		// Get status of all Cue-enabled sessions
 		getStatus: (): Promise<CueSessionStatus[]> => ipcRenderer.invoke('cue:getStatus'),

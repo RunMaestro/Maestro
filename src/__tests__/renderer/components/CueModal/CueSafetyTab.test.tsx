@@ -275,4 +275,11 @@ describe('CueSafetyTab', () => {
 		// Single-waiver revoke remains active on web-desktop
 		expect(screen.getByTestId('revoke-waiver-waiv-1')).not.toBeDisabled();
 	});
+
+	it('wires Configure Limits button to open Safety & Boundaries settings', () => {
+		const onOpenSafetySettings = vi.fn();
+		renderTab({ onOpenSafetySettings });
+		fireEvent.click(screen.getByTestId('cue-safety-configure-limits-btn'));
+		expect(onOpenSafetySettings).toHaveBeenCalledTimes(1);
+	});
 });

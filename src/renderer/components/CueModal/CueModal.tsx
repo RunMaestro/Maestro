@@ -596,6 +596,10 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 								onDismissSusFactorBlock={cuePolicy.dismissSusFactorBlock}
 								onLoadMoreAudit={() => cuePolicy.loadMoreAudit()}
 								onOpenEscalations={() => handleOpenEscalationDrawer()}
+								onOpenSafetySettings={() => {
+									onCloseRef.current();
+									getModalActions().openSettings('encore', 'encore-cue-safety');
+								}}
 								auditSearchQuery={auditSearchQuery}
 								setAuditSearchQuery={setAuditSearchQuery}
 								auditSearchInputRef={auditSearchInputRef}

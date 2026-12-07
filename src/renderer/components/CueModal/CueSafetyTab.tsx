@@ -26,6 +26,7 @@ import {
 	Lock,
 	RefreshCw,
 	RotateCcw,
+	Settings,
 	Shield,
 	ShieldAlert,
 	ShieldCheck,
@@ -248,6 +249,8 @@ export interface CueSafetyTabProps {
 	onDismissSusFactorBlock: (input: CueSusFactorDismissRequest) => Promise<CueSusFactorActionResult>;
 	onLoadMoreAudit: () => Promise<void>;
 	onOpenEscalations?: () => void;
+	/** Optional deep-link into Settings -> Plugins -> Maestro Cue -> Safety & Boundaries. */
+	onOpenSafetySettings?: () => void;
 	/** Lifted audit filter state + ref so CueModal's Escape ladder clears the search first. */
 	auditSearchQuery?: string;
 	setAuditSearchQuery?: (query: string) => void;
@@ -275,6 +278,7 @@ function CueSafetyTabInner({
 	onDismissSusFactorBlock,
 	onLoadMoreAudit,
 	onOpenEscalations,
+	onOpenSafetySettings,
 	auditSearchQuery: controlledAuditSearch,
 	setAuditSearchQuery: setControlledAuditSearch,
 	auditSearchInputRef,
@@ -619,12 +623,31 @@ function CueSafetyTabInner({
 							Safety Posture
 						</h3>
 						<p className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Presets adjust Tier 1 soft limits and SusFactor failure posture. Tier 0 hard floors
-							and Tier 2/3 waivers are never auto-weakened.
+							Choose how tightly Cue limits concurrency, chains, spend, and external triggers. Hard
+							safety floors (path containment, shell escaping) are always enforced.
 						</p>
 					</div>
 
 					<div className="flex flex-wrap items-center gap-2">
+						{onOpenSafetySettings && (
+							<button
+								type="button"
+								onClick={onOpenSafetySettings}
+								className={`${btnClass} inline-flex items-center gap-1.5 rounded border font-medium cursor-pointer transition-colors hover:opacity-90`}
+								style={{
+									backgroundColor:
+										effectivePreset === 'custom' ? `${theme.colors.accent}15` : theme.colors.bgMain,
+									borderColor:
+										effectivePreset === 'custom' ? `${theme.colors.accent}60` : theme.colors.border,
+									color: effectivePreset === 'custom' ? theme.colors.accent : theme.colors.textMain,
+								}}
+								title="Open Safety & Boundaries settings to customize runtime limits"
+								data-testid="cue-safety-configure-limits-btn"
+							>
+								<Settings className="w-3.5 h-3.5" />
+								Configure Limits
+							</button>
+						)}
 						{onOpenEscalations && (
 							<button
 								type="button"
@@ -702,44 +725,51 @@ function CueSafetyTabInner({
 
 				{/* Preset picker row */}
 				<div
-					className="flex flex-wrap items-center justify-between gap-3 rounded-lg border px-3.5 py-2.5"
+					className="rounded-lg border px-3.5 py-2.5 space-y-2"
 					style={{
 						backgroundColor: theme.colors.bgActivity,
 						borderColor: theme.colors.border,
 					}}
 				>
-					<div className="flex flex-wrap items-center gap-2.5">
-						<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
-							Boundary Preset
-						</span>
-						<div className={webDesktop ? 'opacity-60 pointer-events-none' : undefined}>
-							<SegmentedControl<CueBoundaryPreset>
-								value={effectivePreset}
-								onChange={(next) => void handleSelectPreset(next)}
-								options={presetOptions}
-								theme={theme}
-								ariaLabel="Cue safety boundary preset"
-								testId="cue-safety-preset-control"
-							/>
+					<div className="flex flex-wrap items-center justify-between gap-3">
+						<div className="flex flex-wrap items-center gap-2.5">
+							<span className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+								Boundary Preset
+							</span>
+							<div className={webDesktop ? 'opacity-60 pointer-events-none' : undefined}>
+								<SegmentedControl<CueBoundaryPreset>
+									value={effectivePreset}
+									onChange={(next) => void handleSelectPreset(next)}
+									options={presetOptions}
+									theme={theme}
+									ariaLabel="Cue safety boundary preset"
+									testId="cue-safety-preset-control"
+								/>
+							</div>
 						</div>
+						{webDesktop && (
+							<button
+								type="button"
+								onClick={() =>
+									void copyCliRemediation(`maestro-cli cue policy preset set ${effectivePreset}`)
+								}
+								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-xs cursor-pointer"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							>
+								<Copy className="w-3 h-3" />
+								Copy CLI
+							</button>
+						)}
 					</div>
-					{webDesktop && (
-						<button
-							type="button"
-							onClick={() =>
-								void copyCliRemediation(`maestro-cli cue policy preset set ${effectivePreset}`)
-							}
-							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-xs cursor-pointer"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-						>
-							<Copy className="w-3 h-3" />
-							Copy CLI
-						</button>
-					)}
+					<p className="text-xs" style={{ color: theme.colors.textDim }}>
+						{effectivePreset === 'custom'
+							? 'Custom limits configured in Settings or cue.yaml override the Balanced defaults below.'
+							: presetConfig.summary}
+					</p>
 				</div>
 
 				{/* Enterprise managed ceiling notice */}
@@ -852,10 +882,10 @@ function CueSafetyTabInner({
 							className="text-sm font-semibold mt-1 tabular-nums"
 							style={{ color: theme.colors.textMain }}
 						>
-							{presetConfig.max_concurrent} per-agent / {presetConfig.max_global_concurrent} global
+							{presetConfig.max_concurrent} per agent · {presetConfig.max_global_concurrent} global
 						</div>
 						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Circuit breaker: {presetConfig.circuit_breaker_failures} fails
+							Pauses after {presetConfig.circuit_breaker_failures} consecutive failures
 						</div>
 					</div>
 
@@ -870,16 +900,16 @@ function CueSafetyTabInner({
 							className="text-2xs uppercase tracking-wider"
 							style={{ color: theme.colors.textDim }}
 						>
-							Chain Cap
+							Chain Limit
 						</div>
 						<div
 							className="text-sm font-semibold mt-1 tabular-nums"
 							style={{ color: theme.colors.textMain }}
 						>
-							{presetConfig.max_chain_runs} runs · depth {presetConfig.max_chain_depth}
+							{presetConfig.max_chain_runs} runs · {presetConfig.max_chain_depth} hops
 						</div>
 						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							Per root event tree
+							Max work per trigger event
 						</div>
 					</div>
 
@@ -894,7 +924,7 @@ function CueSafetyTabInner({
 							className="text-2xs uppercase tracking-wider"
 							style={{ color: theme.colors.textDim }}
 						>
-							Rate / Spend Cap
+							Rate &amp; Spend
 						</div>
 						<div
 							className="text-sm font-semibold mt-1 tabular-nums"
@@ -903,7 +933,7 @@ function CueSafetyTabInner({
 							{presetConfig.max_runs_per_hour}/hr · ${presetConfig.max_cost_usd_per_day}/day
 						</div>
 						<div className="text-2xs mt-0.5 tabular-nums" style={{ color: theme.colors.textDim }}>
-							{presetConfig.max_global_runs_per_hour}/hr global
+							{presetConfig.max_global_runs_per_hour}/hr across all agents
 						</div>
 					</div>
 
@@ -918,18 +948,23 @@ function CueSafetyTabInner({
 							className="text-2xs uppercase tracking-wider"
 							style={{ color: theme.colors.textDim }}
 						>
-							SusFactor &amp; External
+							External Triggers
 						</div>
 						<div
-							className="text-sm font-semibold mt-1 capitalize"
+							className="text-sm font-semibold mt-1"
 							style={{
 								color: susFactorFailOpen ? theme.colors.error : theme.colors.textMain,
 							}}
 						>
-							{presetConfig.susfactor_fail_mode_desktop} (desktop)
+							SusFactor:{' '}
+							{presetConfig.susfactor_fail_mode_desktop === 'escalate'
+								? 'Ask me'
+								: presetConfig.susfactor_fail_mode_desktop === 'closed'
+									? 'Block'
+									: 'Allow (open)'}
 						</div>
 						<div className="text-2xs mt-0.5" style={{ color: theme.colors.textDim }}>
-							External default: {presetConfig.external_trigger_permission_mode}
+							Default access: {presetConfig.external_trigger_permission_mode}
 						</div>
 					</div>
 				</div>
@@ -1099,32 +1134,9 @@ function CueSafetyTabInner({
 
 			{/* Section 3: SusFactor Quarantine */}
 			<section className="space-y-2.5" aria-label="SusFactor Quarantine">
-				<div className="flex items-center justify-between gap-2">
-					<h3
-						className="text-xs font-bold uppercase tracking-wider"
-						style={{ color: theme.colors.textDim }}
-					>
-						SusFactor Quarantine ({activeSusFactorBlocks.length} blocked)
-					</h3>
-					<span
-						className="text-2xs px-2 py-0.5 rounded border"
-						style={{
-							backgroundColor: susFactorFailOpen
-								? `${theme.colors.error}15`
-								: `${theme.colors.success}15`,
-							borderColor: susFactorFailOpen
-								? `${theme.colors.error}50`
-								: `${theme.colors.success}50`,
-							color: susFactorFailOpen ? theme.colors.error : theme.colors.success,
-						}}
-					>
-						Mode: {presetConfig.susfactor_fail_mode_desktop}
-					</span>
-				</div>
-
 				{activeSusFactorBlocks.length === 0 ? (
 					<div
-						className="rounded-lg border px-4 py-3 text-xs flex items-center gap-2"
+						className="rounded-lg border px-4 py-2.5 text-xs flex flex-wrap items-center justify-between gap-2"
 						style={{
 							backgroundColor: theme.colors.bgActivity,
 							borderColor: theme.colors.border,
@@ -1132,150 +1144,200 @@ function CueSafetyTabInner({
 						}}
 						data-testid="cue-safety-susfactor-empty"
 					>
-						<Shield className="w-3.5 h-3.5 shrink-0" />
-						<span>No quarantined SusFactor deliveries awaiting review.</span>
+						<div className="flex items-center gap-2">
+							<Shield className="w-3.5 h-3.5 shrink-0" />
+							<span>SusFactor Quarantine: no flagged external deliveries awaiting review.</span>
+						</div>
+						<span
+							className="text-2xs px-2 py-0.5 rounded border"
+							style={{
+								backgroundColor: susFactorFailOpen
+									? `${theme.colors.error}15`
+									: `${theme.colors.success}15`,
+								borderColor: susFactorFailOpen
+									? `${theme.colors.error}50`
+									: `${theme.colors.success}50`,
+								color: susFactorFailOpen ? theme.colors.error : theme.colors.success,
+							}}
+						>
+							Offline mode:{' '}
+							{presetConfig.susfactor_fail_mode_desktop === 'escalate'
+								? 'Ask me'
+								: presetConfig.susfactor_fail_mode_desktop === 'closed'
+									? 'Block'
+									: 'Allow'}
+						</span>
 					</div>
 				) : (
-					<div className="space-y-2" data-testid="cue-safety-susfactor-list">
-						{activeSusFactorBlocks.map((block) => {
-							const key = `${block.subscriptionId}:${block.contentHash}`;
-							const isExpanded = expandedBlockKeys.has(key);
-							const snippet = extractSusFactorSnippet(block);
-							const cliCmd = `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
-							const isDismissing = busyKey === `sf-dismiss:${key}`;
+					<>
+						<div className="flex items-center justify-between gap-2">
+							<h3
+								className="text-xs font-bold uppercase tracking-wider"
+								style={{ color: theme.colors.textDim }}
+							>
+								SusFactor Quarantine ({activeSusFactorBlocks.length} blocked)
+							</h3>
+							<span
+								className="text-2xs px-2 py-0.5 rounded border"
+								style={{
+									backgroundColor: susFactorFailOpen
+										? `${theme.colors.error}15`
+										: `${theme.colors.success}15`,
+									borderColor: susFactorFailOpen
+										? `${theme.colors.error}50`
+										: `${theme.colors.success}50`,
+									color: susFactorFailOpen ? theme.colors.error : theme.colors.success,
+								}}
+							>
+								Offline mode:{' '}
+								{presetConfig.susfactor_fail_mode_desktop === 'escalate'
+									? 'Ask me'
+									: presetConfig.susfactor_fail_mode_desktop === 'closed'
+										? 'Block'
+										: 'Allow'}
+							</span>
+						</div>
+						<div className="space-y-2" data-testid="cue-safety-susfactor-list">
+							{activeSusFactorBlocks.map((block) => {
+								const key = `${block.subscriptionId}:${block.contentHash}`;
+								const isExpanded = expandedBlockKeys.has(key);
+								const snippet = extractSusFactorSnippet(block);
+								const cliCmd = `maestro-cli cue susfactor allow ${block.subscriptionId} ${block.contentHash} --dispatch`;
+								const isDismissing = busyKey === `sf-dismiss:${key}`;
 
-							return (
-								<div
-									key={key}
-									className="rounded-lg border px-3.5 py-2.5 space-y-2 text-xs"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: `${theme.colors.warning}50`,
-									}}
-									data-testid={`susfactor-block-${block.contentHash}`}
-								>
-									<div className="flex flex-wrap items-center justify-between gap-2">
-										<div className="flex flex-wrap items-center gap-2 min-w-0">
-											<ShieldAlert
-												className="w-3.5 h-3.5 shrink-0"
-												style={{ color: theme.colors.warning }}
-											/>
-											<span className="font-semibold" style={{ color: theme.colors.textMain }}>
-												{block.itemRef}
-											</span>
-											<span style={{ color: theme.colors.textDim }}>·</span>
-											<span style={{ color: theme.colors.textMain }}>
-												sub &ldquo;{block.subscriptionName}&rdquo;
-											</span>
-											<span
-												className="font-mono text-2xs px-1.5 py-0.5 rounded tabular-nums"
-												style={{
-													backgroundColor: `${theme.colors.error}18`,
-													color: theme.colors.error,
-												}}
-											>
-												Score {formatSusFactorScore(block.score)}
-											</span>
-											<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-												{formatRelativeTime(block.blockedAt)}
-											</span>
-										</div>
+								return (
+									<div
+										key={key}
+										className="rounded-lg border px-3.5 py-2.5 space-y-2 text-xs"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: `${theme.colors.warning}50`,
+										}}
+										data-testid={`susfactor-block-${block.contentHash}`}
+									>
+										<div className="flex flex-wrap items-center justify-between gap-2">
+											<div className="flex flex-wrap items-center gap-2 min-w-0">
+												<ShieldAlert
+													className="w-3.5 h-3.5 shrink-0"
+													style={{ color: theme.colors.warning }}
+												/>
+												<span className="font-semibold" style={{ color: theme.colors.textMain }}>
+													{block.itemRef}
+												</span>
+												<span style={{ color: theme.colors.textDim }}>·</span>
+												<span style={{ color: theme.colors.textMain }}>
+													sub &ldquo;{block.subscriptionName}&rdquo;
+												</span>
+												<span
+													className="font-mono text-2xs px-1.5 py-0.5 rounded tabular-nums"
+													style={{
+														backgroundColor: `${theme.colors.error}18`,
+														color: theme.colors.error,
+													}}
+												>
+													Score {formatSusFactorScore(block.score)}
+												</span>
+												<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+													{formatRelativeTime(block.blockedAt)}
+												</span>
+											</div>
 
-										<div className="flex flex-wrap items-center gap-1.5 shrink-0">
-											{webDesktop && (
+											<div className="flex flex-wrap items-center gap-1.5 shrink-0">
+												{webDesktop && (
+													<button
+														type="button"
+														onClick={() => void copyCliRemediation(cliCmd)}
+														className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
+														style={{
+															backgroundColor: theme.colors.bgMain,
+															borderColor: theme.colors.border,
+															color: theme.colors.textMain,
+														}}
+													>
+														<Copy className="w-3 h-3" />
+														Copy CLI
+													</button>
+												)}
 												<button
 													type="button"
-													onClick={() => void copyCliRemediation(cliCmd)}
-													className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
+													disabled={webDesktop || busyKey !== null}
+													onClick={() => setReviewingBlock(block)}
+													className={`${btnClass} rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`}
+													style={{
+														backgroundColor: theme.colors.bgMain,
+														borderColor: `${theme.colors.warning}60`,
+														color: theme.colors.warning,
+													}}
+													title={
+														webDesktop
+															? 'Grant on Desktop or via local maestro-cli'
+															: 'Inspect full blast radius and allow once'
+													}
+													data-testid={`susfactor-allow-${block.contentHash}`}
+												>
+													Allow Once...
+												</button>
+												<button
+													type="button"
+													disabled={webDesktop || busyKey !== null}
+													onClick={() => void handleDismissSusFactor(block)}
+													className={`${btnClass} rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`}
 													style={{
 														backgroundColor: theme.colors.bgMain,
 														borderColor: theme.colors.border,
+														color: theme.colors.textDim,
+													}}
+													title={
+														webDesktop
+															? 'Grant on Desktop or via local maestro-cli'
+															: 'Keep blocked and dismiss from queue'
+													}
+													data-testid={`susfactor-dismiss-${block.contentHash}`}
+												>
+													{isDismissing ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Dismiss'}
+												</button>
+											</div>
+										</div>
+
+										<div>
+											<button
+												type="button"
+												aria-expanded={isExpanded}
+												onClick={() => toggleBlockRow(key)}
+												className="inline-flex items-center gap-1 text-2xs font-medium cursor-pointer"
+												style={{ color: theme.colors.textDim }}
+											>
+												{isExpanded ? (
+													<ChevronDown className="w-3 h-3" />
+												) : (
+													<ChevronRight className="w-3 h-3" />
+												)}
+												{isExpanded ? 'Hide flagged snippet' : 'Inspect flagged snippet'}
+											</button>
+											{isExpanded ? (
+												<pre
+													className="mt-1.5 rounded p-2 font-mono text-2xs whitespace-pre-wrap break-all max-h-40 overflow-y-auto"
+													style={{
+														backgroundColor: theme.colors.bgMain,
 														color: theme.colors.textMain,
 													}}
 												>
-													<Copy className="w-3 h-3" />
-													Copy CLI
-												</button>
+													{snippet}
+												</pre>
+											) : (
+												<div
+													className="mt-1 truncate font-mono text-2xs"
+													style={{ color: theme.colors.textDim }}
+												>
+													&ldquo;{snippet.slice(0, 140)}&rdquo;
+												</div>
 											)}
-											<button
-												type="button"
-												disabled={webDesktop || busyKey !== null}
-												onClick={() => setReviewingBlock(block)}
-												className={`${btnClass} rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`}
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													borderColor: `${theme.colors.warning}60`,
-													color: theme.colors.warning,
-												}}
-												title={
-													webDesktop
-														? 'Grant on Desktop or via local maestro-cli'
-														: 'Inspect full blast radius and allow once'
-												}
-												data-testid={`susfactor-allow-${block.contentHash}`}
-											>
-												Allow Once...
-											</button>
-											<button
-												type="button"
-												disabled={webDesktop || busyKey !== null}
-												onClick={() => void handleDismissSusFactor(block)}
-												className={`${btnClass} rounded border font-medium transition-colors hover:opacity-90 disabled:opacity-45 cursor-pointer`}
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													borderColor: theme.colors.border,
-													color: theme.colors.textDim,
-												}}
-												title={
-													webDesktop
-														? 'Grant on Desktop or via local maestro-cli'
-														: 'Keep blocked and dismiss from queue'
-												}
-												data-testid={`susfactor-dismiss-${block.contentHash}`}
-											>
-												{isDismissing ? <Loader2 className="w-3 h-3 animate-spin" /> : 'Dismiss'}
-											</button>
 										</div>
 									</div>
-
-									<div>
-										<button
-											type="button"
-											aria-expanded={isExpanded}
-											onClick={() => toggleBlockRow(key)}
-											className="inline-flex items-center gap-1 text-2xs font-medium cursor-pointer"
-											style={{ color: theme.colors.textDim }}
-										>
-											{isExpanded ? (
-												<ChevronDown className="w-3 h-3" />
-											) : (
-												<ChevronRight className="w-3 h-3" />
-											)}
-											{isExpanded ? 'Hide flagged snippet' : 'Inspect flagged snippet'}
-										</button>
-										{isExpanded ? (
-											<pre
-												className="mt-1.5 rounded p-2 font-mono text-2xs whitespace-pre-wrap break-all max-h-40 overflow-y-auto"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													color: theme.colors.textMain,
-												}}
-											>
-												{snippet}
-											</pre>
-										) : (
-											<div
-												className="mt-1 truncate font-mono text-2xs"
-												style={{ color: theme.colors.textDim }}
-											>
-												&ldquo;{snippet.slice(0, 140)}&rdquo;
-											</div>
-										)}
-									</div>
-								</div>
-							);
-						})}
-					</div>
+								);
+							})}
+						</div>
+					</>
 				)}
 			</section>
 

@@ -1,22 +1,43 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { DEFAULT_CUE_SETTINGS, type CueSettings } from '../../../../../../shared/cue';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+	DEFAULT_CUE_SETTINGS,
+	getCueBoundaryPresetConfig,
+	type ClearableCueSettingKey,
+	type CueBoundaryPreset,
+	type CueConcreteBoundaryPreset,
+	type CueSettings,
+	type CueSusFactorFailMode,
+} from '../../../../../../shared/cue';
+import type { CuePresetState } from '../../../../../../main/cue/policy/cue-policy-service';
 import { cueService } from '../../../../../services/cue';
 import { captureException } from '../../../../../utils/sentry';
 import { useDebouncedCallback } from '../../../../../hooks/utils/useThrottle';
 import type { CueSettingsState } from '../types';
 import {
+	CUE_BOUNDARY_NUMBER_KEYS,
+	boundaryNumberStringsFromSettings,
 	commandLaneInputText,
+	countCustomBoundaryLimits,
 	mergeCueSettings,
+	parseBoundaryNumberInput,
 	parseCommandLaneInput,
 	parseMaxConcurrentInput,
 	parseQueueSizeInput,
 	parseTimeoutMinutesInput,
+	type CueBoundaryNumberKey,
+	type CueBoundaryStringMap,
 } from '../utils';
 
 interface UseCueSettingsStateOptions {
 	isOpen: boolean;
 	maestroCueEnabled: boolean;
 }
+
+const PRESET_ORDER: Record<CueConcreteBoundaryPreset, number> = {
+	strict: 0,
+	balanced: 1,
+	'power-user': 2,
+};
 
 export function useCueSettingsState({
 	isOpen,
@@ -30,7 +51,15 @@ export function useCueSettingsState({
 	// Empty is a real value here: it means "off" (commands share the Max
 	// Concurrent Runs slots), so the field keeps its own text like queue size.
 	const [cueCommandLaneStr, setCueCommandLaneStr] = useState('');
+	const [boundaryStrings, setBoundaryStrings] = useState<CueBoundaryStringMap>(() =>
+		boundaryNumberStringsFromSettings(DEFAULT_CUE_SETTINGS)
+	);
+	const [presetState, setPresetState] = useState<CuePresetState | null>(null);
+	const [presetSaving, setPresetSaving] = useState(false);
+	const [presetError, setPresetError] = useState<string | null>(null);
+
 	const pendingCueSettingsRef = useRef<CueSettings | null>(null);
+	const pendingClearKeysRef = useRef<Set<ClearableCueSettingKey>>(new Set());
 
 	useEffect(() => {
 		if (!isOpen || !maestroCueEnabled) return;
@@ -43,35 +72,62 @@ export function useCueSettingsState({
 				setCueSettings(merged);
 				setCueQueueSizeStr(String(merged.queue_size));
 				setCueCommandLaneStr(commandLaneInputText(merged));
+				setBoundaryStrings(boundaryNumberStringsFromSettings(merged));
 			})
 			.finally(() => {
 				if (!cancelled) setCueSettingsLoaded(true);
 			});
+
+		const cuePolicyApi = window.maestro?.cuePolicy;
+		if (cuePolicyApi?.getPreset) {
+			cuePolicyApi
+				.getPreset()
+				.then((state) => {
+					if (!cancelled) {
+						setPresetState(state);
+						setPresetError(null);
+					}
+				})
+				.catch((err: unknown) => {
+					if (!cancelled) {
+						setPresetError(err instanceof Error ? err.message : 'Could not load safety preset.');
+					}
+				});
+		}
+
 		return () => {
 			cancelled = true;
 		};
 	}, [isOpen, maestroCueEnabled]);
 
-	const persistCueSettings = useCallback((next: CueSettings) => {
-		setCueSettingsSaveState('saving');
-		cueService
-			.saveSettings(next)
-			.then((result) => {
-				setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
-			})
-			.catch((err: unknown) => {
-				setCueSettingsSaveState('error');
-				captureException(err instanceof Error ? err : new Error(String(err)), {
-					extra: { context: 'EncoreTab.saveCueSettings' },
+	const persistCueSettings = useCallback(
+		(next: CueSettings, clearKeys?: ClearableCueSettingKey[]) => {
+			setCueSettingsSaveState('saving');
+			const savePromise =
+				clearKeys && clearKeys.length > 0
+					? cueService.saveSettings(next, clearKeys)
+					: cueService.saveSettings(next);
+			savePromise
+				.then((result) => {
+					setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
+				})
+				.catch((err: unknown) => {
+					setCueSettingsSaveState('error');
+					captureException(err instanceof Error ? err : new Error(String(err)), {
+						extra: { context: 'EncoreTab.saveCueSettings' },
+					});
 				});
-			});
-	}, []);
+		},
+		[]
+	);
 	const persistDebouncedCueSettings = useCallback(
 		(next: CueSettings) => {
+			const clearKeys = Array.from(pendingClearKeysRef.current);
 			if (pendingCueSettingsRef.current === next) {
 				pendingCueSettingsRef.current = null;
+				pendingClearKeysRef.current.clear();
 			}
-			persistCueSettings(next);
+			persistCueSettings(next, clearKeys);
 		},
 		[persistCueSettings]
 	);
@@ -82,9 +138,11 @@ export function useCueSettingsState({
 	const flushPendingCueSettings = useCallback(() => {
 		const pendingCueSettings = pendingCueSettingsRef.current;
 		if (!pendingCueSettings) return;
+		const clearKeys = Array.from(pendingClearKeysRef.current);
 		pendingCueSettingsRef.current = null;
+		pendingClearKeysRef.current.clear();
 		cancelDebouncedPersistCueSettings();
-		persistCueSettings(pendingCueSettings);
+		persistCueSettings(pendingCueSettings, clearKeys);
 	}, [cancelDebouncedPersistCueSettings, persistCueSettings]);
 
 	useEffect(() => {
@@ -98,16 +156,35 @@ export function useCueSettingsState({
 		};
 	}, [flushPendingCueSettings]);
 
-	const updateCueSettings = useCallback(
-		(patch: Partial<CueSettings>) => {
+	const applyCueSettingsMutation = useCallback(
+		(patch: Partial<CueSettings>, clearKeys: readonly ClearableCueSettingKey[] = []) => {
+			for (const key of Object.keys(patch) as Array<keyof CueSettings>) {
+				if (patch[key] !== undefined) {
+					pendingClearKeysRef.current.delete(key as ClearableCueSettingKey);
+				}
+			}
+			for (const key of clearKeys) {
+				pendingClearKeysRef.current.add(key);
+			}
 			setCueSettings((prev) => {
-				const next = { ...prev, ...patch };
+				const next: CueSettings = { ...prev, ...patch };
+				const nextRecord = next as unknown as Record<string, unknown>;
+				for (const key of clearKeys) {
+					delete nextRecord[key];
+				}
 				pendingCueSettingsRef.current = next;
 				debouncedPersistCueSettings(next);
 				return next;
 			});
 		},
 		[debouncedPersistCueSettings]
+	);
+
+	const updateCueSettings = useCallback(
+		(patch: Partial<CueSettings>) => {
+			applyCueSettingsMutation(patch);
+		},
+		[applyCueSettingsMutation]
 	);
 
 	const handleTimeoutMinutesChange = (value: string) => {
@@ -146,6 +223,98 @@ export function useCueSettingsState({
 		setCueCommandLaneStr(commandLaneInputText(cueSettings));
 	};
 
+	const handlePresetChange = useCallback(
+		async (nextPreset: CueBoundaryPreset) => {
+			const cuePolicyApi = window.maestro?.cuePolicy;
+			if (!cuePolicyApi?.setPreset) return;
+			const enterpriseMax = presetState?.enterpriseMaxPreset ?? 'power-user';
+			const hasCeiling = presetState?.managedPolicyRevision != null;
+			if (
+				hasCeiling &&
+				nextPreset !== 'custom' &&
+				PRESET_ORDER[nextPreset] > PRESET_ORDER[enterpriseMax]
+			) {
+				setPresetError(`Organization policy caps Cue boundary presets at "${enterpriseMax}".`);
+				return;
+			}
+			setPresetSaving(true);
+			setPresetError(null);
+			try {
+				const updated = await cuePolicyApi.setPreset(nextPreset);
+				setPresetState(updated);
+			} catch (err: unknown) {
+				setPresetError(err instanceof Error ? err.message : 'Could not update safety preset.');
+			} finally {
+				setPresetSaving(false);
+			}
+		},
+		[presetState?.enterpriseMaxPreset, presetState?.managedPolicyRevision]
+	);
+
+	const handleBoundaryNumberChange = useCallback(
+		(key: CueBoundaryNumberKey, value: string) => {
+			setBoundaryStrings((prev) => ({ ...prev, [key]: value }));
+			const parsed = parseBoundaryNumberInput(key, value);
+			if (parsed === 'invalid') return;
+			if (parsed === 'clear') {
+				applyCueSettingsMutation({}, [key]);
+				return;
+			}
+			// `validateSettings` requires `max_chain_runs` whenever `max_chain_depth > 10`.
+			if (key === 'max_chain_depth' && parsed > 10 && cueSettings.max_chain_runs === undefined) {
+				const fallbackChainRuns =
+					presetState?.config.max_chain_runs ??
+					getCueBoundaryPresetConfig('balanced').max_chain_runs;
+				setBoundaryStrings((prev) => ({
+					...prev,
+					max_chain_depth: value,
+					max_chain_runs: String(fallbackChainRuns),
+				}));
+				applyCueSettingsMutation({
+					max_chain_depth: parsed,
+					max_chain_runs: fallbackChainRuns,
+				});
+				return;
+			}
+			applyCueSettingsMutation({ [key]: parsed } as Partial<CueSettings>);
+		},
+		[applyCueSettingsMutation, cueSettings.max_chain_runs, presetState?.config.max_chain_runs]
+	);
+
+	const handleBoundaryNumberBlur = useCallback(
+		(key: CueBoundaryNumberKey) => {
+			const synced = boundaryNumberStringsFromSettings(cueSettings);
+			setBoundaryStrings((prev) => ({ ...prev, [key]: synced[key] }));
+		},
+		[cueSettings]
+	);
+
+	const handleSusFactorEnabledChange = useCallback(
+		(enabled: boolean) => {
+			updateCueSettings({ susfactor_enabled: enabled });
+		},
+		[updateCueSettings]
+	);
+
+	const handleSusFactorFailModeChange = useCallback(
+		(mode: CueSusFactorFailMode | 'preset') => {
+			if (mode === 'preset') {
+				applyCueSettingsMutation({}, ['susfactor_fail_mode']);
+				return;
+			}
+			applyCueSettingsMutation({ susfactor_fail_mode: mode });
+		},
+		[applyCueSettingsMutation]
+	);
+
+	const handleResetBoundaryLimits = useCallback(() => {
+		const clearKeys: ClearableCueSettingKey[] = [...CUE_BOUNDARY_NUMBER_KEYS];
+		setBoundaryStrings(boundaryNumberStringsFromSettings(DEFAULT_CUE_SETTINGS));
+		applyCueSettingsMutation({}, clearKeys);
+	}, [applyCueSettingsMutation]);
+
+	const customBoundaryCount = useMemo(() => countCustomBoundaryLimits(cueSettings), [cueSettings]);
+
 	return {
 		cueSettings,
 		cueSettingsLoaded,
@@ -160,5 +329,16 @@ export function useCueSettingsState({
 		handleQueueSizeBlur,
 		handleCommandLaneChange,
 		handleCommandLaneBlur,
+		presetState,
+		presetSaving,
+		presetError,
+		handlePresetChange,
+		boundaryStrings,
+		customBoundaryCount,
+		handleBoundaryNumberChange,
+		handleBoundaryNumberBlur,
+		handleSusFactorEnabledChange,
+		handleSusFactorFailModeChange,
+		handleResetBoundaryLimits,
 	};
 }

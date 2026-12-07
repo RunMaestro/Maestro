@@ -68,7 +68,6 @@ interface BuildFeatureCommandsArgs {
 		openSymphony?: QuickAction['shortcut'];
 		directorNotes?: QuickAction['shortcut'];
 		openCue?: QuickAction['shortcut'];
-		openCueSafety?: QuickAction['shortcut'];
 		computerHistory?: QuickAction['shortcut'];
 		fuzzyFileSearch?: QuickAction['shortcut'];
 		editClipboardImage?: QuickAction['shortcut'];
@@ -418,9 +417,8 @@ export function buildFeatureCommands({
 		});
 		commands.push({
 			id: 'maestro-cue-safety',
-			label: 'Maestro Cue: Safety & Active Overrides',
-			shortcut: shortcuts.openCueSafety,
-			subtext: 'Inspect boundary presets, active waivers, and pending escalations',
+			label: 'Maestro Cue: Safety & Overrides',
+			subtext: 'Inspect boundary presets, active overrides, and pending escalations',
 			action: () => {
 				getModalActions().openCueModalWithTab('safety');
 				setQuickActionOpen(false);

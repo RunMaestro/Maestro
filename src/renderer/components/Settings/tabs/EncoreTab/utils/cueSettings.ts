@@ -4,6 +4,33 @@ import {
 	type CueSettings,
 } from '../../../../../../shared/cue';
 
+export type CueBoundaryNumberKey =
+	| 'max_global_concurrent'
+	| 'max_runs_per_hour'
+	| 'max_chain_depth'
+	| 'max_chain_runs'
+	| 'circuit_breaker_failures'
+	| 'circuit_breaker_cooldown_minutes'
+	| 'max_cost_usd_per_day'
+	| 'max_tokens_per_day'
+	| 'susfactor_threshold'
+	| 'susfactor_max_chars';
+
+export type CueBoundaryStringMap = Record<CueBoundaryNumberKey, string>;
+
+export const CUE_BOUNDARY_NUMBER_KEYS: readonly CueBoundaryNumberKey[] = [
+	'max_global_concurrent',
+	'max_runs_per_hour',
+	'max_chain_depth',
+	'max_chain_runs',
+	'circuit_breaker_failures',
+	'circuit_breaker_cooldown_minutes',
+	'max_cost_usd_per_day',
+	'max_tokens_per_day',
+	'susfactor_threshold',
+	'susfactor_max_chars',
+] as const;
+
 export function mergeCueSettings(settings: Partial<CueSettings> | null | undefined): CueSettings {
 	return {
 		...DEFAULT_CUE_SETTINGS,
@@ -44,4 +71,92 @@ export function parseQueueSizeInput(value: string): number | null {
 	const parsed = value === '' ? 0 : parseInt(value, 10);
 	if (Number.isNaN(parsed)) return null;
 	return Math.min(10000, Math.max(0, parsed));
+}
+
+interface BoundaryNumericSpec {
+	min: number;
+	max: number;
+	integer: boolean;
+}
+
+const BOUNDARY_NUMERIC_SPECS: Record<CueBoundaryNumberKey, BoundaryNumericSpec> = {
+	max_global_concurrent: { min: 1, max: 32, integer: true },
+	max_runs_per_hour: { min: 1, max: 10_000, integer: true },
+	max_chain_depth: { min: 1, max: 15, integer: true },
+	max_chain_runs: { min: 1, max: 250, integer: true },
+	circuit_breaker_failures: { min: 1, max: 100, integer: true },
+	circuit_breaker_cooldown_minutes: { min: 1, max: 1440, integer: true },
+	max_cost_usd_per_day: { min: 0.01, max: 100_000, integer: false },
+	max_tokens_per_day: { min: 1_000, max: 1_000_000_000, integer: true },
+	susfactor_threshold: { min: 0.01, max: 1, integer: false },
+	susfactor_max_chars: { min: 1_000, max: 500_000, integer: true },
+};
+
+/**
+ * Parse an optional boundary numeric field:
+ * - `'clear'` when the input is blank (inherit preset/default)
+ * - `'invalid'` while the user is mid-typing a non-number or out-of-range partial
+ * - a clamped number when valid
+ */
+export function parseBoundaryNumberInput(
+	key: CueBoundaryNumberKey,
+	value: string
+): number | 'clear' | 'invalid' {
+	const trimmed = value.trim();
+	if (trimmed === '') return 'clear';
+	const spec = BOUNDARY_NUMERIC_SPECS[key];
+	const parsed = spec.integer ? Number.parseInt(trimmed, 10) : Number.parseFloat(trimmed);
+	if (!Number.isFinite(parsed)) return 'invalid';
+	if (spec.integer && !/^-?\d+$/.test(trimmed)) return 'invalid';
+	if (parsed < spec.min) return 'invalid';
+	return Math.min(spec.max, parsed);
+}
+
+/** Build the text-input map for optional boundary settings. */
+export function boundaryNumberStringsFromSettings(settings: CueSettings): CueBoundaryStringMap {
+	return {
+		max_global_concurrent:
+			settings.max_global_concurrent !== undefined ? String(settings.max_global_concurrent) : '',
+		max_runs_per_hour:
+			settings.max_runs_per_hour !== undefined ? String(settings.max_runs_per_hour) : '',
+		max_chain_depth: settings.max_chain_depth !== undefined ? String(settings.max_chain_depth) : '',
+		max_chain_runs: settings.max_chain_runs !== undefined ? String(settings.max_chain_runs) : '',
+		circuit_breaker_failures:
+			settings.circuit_breaker_failures !== undefined
+				? String(settings.circuit_breaker_failures)
+				: '',
+		circuit_breaker_cooldown_minutes:
+			settings.circuit_breaker_cooldown_minutes !== undefined
+				? String(settings.circuit_breaker_cooldown_minutes)
+				: '',
+		max_cost_usd_per_day:
+			settings.max_cost_usd_per_day !== undefined ? String(settings.max_cost_usd_per_day) : '',
+		max_tokens_per_day:
+			settings.max_tokens_per_day !== undefined ? String(settings.max_tokens_per_day) : '',
+		susfactor_threshold:
+			settings.susfactor_threshold !== undefined &&
+			settings.susfactor_threshold !== DEFAULT_CUE_SETTINGS.susfactor_threshold
+				? String(settings.susfactor_threshold)
+				: '',
+		susfactor_max_chars:
+			settings.susfactor_max_chars !== undefined ? String(settings.susfactor_max_chars) : '',
+	};
+}
+
+/** Count how many optional boundary overrides are actively customized. */
+export function countCustomBoundaryLimits(settings: CueSettings): number {
+	let count = 0;
+	for (const key of CUE_BOUNDARY_NUMBER_KEYS) {
+		if (key === 'susfactor_threshold') {
+			if (
+				settings.susfactor_threshold !== undefined &&
+				settings.susfactor_threshold !== DEFAULT_CUE_SETTINGS.susfactor_threshold
+			) {
+				count += 1;
+			}
+		} else if (settings[key] !== undefined) {
+			count += 1;
+		}
+	}
+	return count;
 }

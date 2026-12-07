@@ -635,6 +635,28 @@ export function withoutPerRootCueSettings(settings: CueSettings): CueSettings {
 	return global;
 }
 
+/**
+ * Optional global Cue settings that the Settings panel may explicitly clear
+ * back to unset (inheriting the active boundary preset or default). Never
+ * includes per-root keys (`owner_agent_id`, `failure_alert_threshold`).
+ */
+export const CLEARABLE_CUE_SETTING_KEYS = [
+	'max_concurrent_commands',
+	'max_global_concurrent',
+	'max_chain_depth',
+	'max_chain_runs',
+	'max_runs_per_hour',
+	'circuit_breaker_failures',
+	'circuit_breaker_cooldown_minutes',
+	'max_cost_usd_per_day',
+	'max_tokens_per_day',
+	'susfactor_threshold',
+	'susfactor_fail_mode',
+	'susfactor_max_chars',
+] as const;
+
+export type ClearableCueSettingKey = (typeof CLEARABLE_CUE_SETTING_KEYS)[number];
+
 /** Top-level Cue configuration */
 export interface CueConfig {
 	subscriptions: CueSubscription[];

@@ -312,6 +312,35 @@ describe('CueEngine.saveSettings', () => {
 
 			expect(drainSpy).toHaveBeenCalledTimes(1);
 		});
+
+		it('clears explicitly listed optional boundary keys while ignoring non-clearable keys', async () => {
+			const engine = await startEngineWithSessions([
+				{ id: 's1', projectRoot: '/proj', config: createMockConfig() },
+			]);
+			mockReadCueConfigFile.mockReturnValue({
+				filePath: '/proj/.maestro/cue.yaml',
+				raw: yaml.dump({
+					settings: {
+						...base,
+						owner_agent_id: 's1',
+						max_runs_per_hour: 120,
+						susfactor_fail_mode: 'open',
+					},
+					subscriptions: [],
+				}),
+			});
+
+			await engine.saveSettings({ ...base }, [
+				'max_runs_per_hour',
+				'susfactor_fail_mode',
+				'owner_agent_id' as never,
+			]);
+
+			const saved = writtenSettings(0);
+			expect('max_runs_per_hour' in saved).toBe(false);
+			expect('susfactor_fail_mode' in saved).toBe(false);
+			expect(saved.owner_agent_id).toBe('s1');
+		});
 	});
 
 	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', async () => {
