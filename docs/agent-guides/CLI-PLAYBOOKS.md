@@ -108,7 +108,7 @@ Do NOT re-implement the withMaestroClient + sendCommand + JSON/text + exit boile
 | `3`   | `NotRunning`   | The desktop app is not running or not reachable                                                         |
 | `4`   | `Unsupported`  | The running app is an older build without the command                                                   |
 | `5`   | `Timeout`      | The app was reachable and did not answer in time                                                        |
-| `6`   | `Refused`      | A switch or a budget declined the request (System One off, a task switched off). Do not retry           |
+| `8`   | `Refused`      | A switch or a budget declined the request (System One off, a task switched off). Do not retry           |
 | `7`   | `NoAnswer`     | It ran and has no answer (engine failed, a task unavailable, a long job incomplete)                     |
 | `130` | `Interrupted`  | The operator pressed Ctrl+C                                                                             |
 

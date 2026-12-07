@@ -234,6 +234,7 @@ import type {
 	SetCueSubscriptionInjectionScreenCallback,
 	TriggerCueSubscriptionCallback,
 	GetCueActivityCallback,
+	CueParityActionCallback,
 	CueActivityEntry,
 	CueSubscriptionInfo,
 	GetAchievementsCallback,
@@ -1150,6 +1151,10 @@ export class WebServer {
 		this.callbackRegistry.setTriggerCueSubscriptionCallback(callback);
 	}
 
+	setCueParityActionCallback(callback: CueParityActionCallback): void {
+		this.callbackRegistry.setCueParityActionCallback(callback);
+	}
+
 	setGetCueActivityCallback(callback: GetCueActivityCallback): void {
 		this.callbackRegistry.setGetCueActivityCallback(callback);
 	}
@@ -1821,6 +1826,8 @@ export class WebServer {
 				prompt?: string,
 				sourceAgentId?: string
 			) => this.callbackRegistry.triggerCueSubscription(subscriptionName, prompt, sourceAgentId),
+			cueParityAction: async (action, payload, actor) =>
+				this.callbackRegistry.cueParityAction(action, payload, actor),
 			// Cue pipeline-layout mutations operate directly on the
 			// main-process layout file via the mutation primitives - no
 			// renderer round-trip needed. The Pipeline Graph (when open)
@@ -1859,6 +1866,132 @@ export class WebServer {
 				const ctx = getCueBundleAppContext();
 				if (!ctx) throw new Error('Cue bundles are not ready yet');
 				return importBundleIntoApp(ctx, request);
+			},
+			cuePolicyAction: async (action, payload, actor) => {
+				const {
+					createSettingsStorePresetAdapter,
+					ensureDesktopCuePolicyService,
+					getCueEscalationGateAdapter,
+					getCueSusFactorAdapter,
+				} = await import('../cue/policy/cue-policy-runtime');
+				const { getSettingsStore } = await import('../stores');
+				const resolveService = () =>
+					ensureDesktopCuePolicyService({
+						useWorker: true,
+						presetStore: createSettingsStorePresetAdapter(getSettingsStore()),
+					});
+				const actorSurface = actor.cli ? ('cli-ws' as const) : ('web-desktop' as const);
+				const actorId = actor.clientId;
+				const service = await resolveService();
+				switch (action) {
+					case 'cue_policy_list':
+						return service.listRules(
+							typeof payload.tier === 'number' ? (payload.tier as 0 | 1 | 2 | 3) : undefined
+						);
+					case 'cue_policy_preset_get':
+						return service.getPreset();
+					case 'cue_policy_preset_set':
+						return service.setPreset(
+							payload.preset as import('../../shared/cue/policy-contracts').CueBoundaryPreset,
+							{ actorSurface, actorId }
+						);
+					case 'cue_policy_evaluate_config':
+						return service.evaluateConfig({
+							...(payload.input as import('../cue/policy/cue-policy-service').CueEvaluateConfigInput),
+							actorSurface,
+						});
+					case 'cue_policy_waivers_list':
+						return service.listWaivers(
+							(payload.filter as import('../cue/policy/cue-waiver-store').CueWaiverListFilter) ?? {}
+						);
+					case 'cue_policy_waive':
+						return service.grantWaiver({
+							...(payload.request as Omit<
+								import('../cue/policy/cue-policy-service').CueGrantWaiverRequest,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_policy_batch_waive': {
+						const requests = Array.isArray(payload.requests)
+							? (payload.requests as Array<
+									Omit<
+										import('../cue/policy/cue-policy-service').CueGrantWaiverRequest,
+										'actorSurface'
+									>
+								>)
+							: [];
+						return service.batchGrantWaivers(
+							requests.map((req) => ({ ...req, actorSurface, actorId }))
+						);
+					}
+					case 'cue_policy_revoke':
+						return service.revokeWaiver(String(payload.waiverId ?? ''), {
+							actorSurface,
+							actorId,
+							reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+						});
+					case 'cue_policy_revoke_all':
+						return service.revokeAllWaivers({
+							actorSurface,
+							actorId,
+							projectRoot:
+								typeof payload.projectRoot === 'string' ? payload.projectRoot : undefined,
+							tier: typeof payload.tier === 'number' ? (payload.tier as 1 | 2 | 3) : undefined,
+							reason: typeof payload.reason === 'string' ? payload.reason : undefined,
+						});
+					case 'cue_policy_audit':
+						return service.listAudit(
+							(payload.options as import('../cue/policy/cue-policy-service').CueAuditQueryOptions) ??
+								{}
+						);
+					case 'cue_policy_escalations_list':
+						return getCueEscalationGateAdapter().listPending();
+					case 'cue_policy_escalation_approve':
+						return getCueEscalationGateAdapter().approveEscalation({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueEscalationApproveInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_policy_escalation_abort':
+						return getCueEscalationGateAdapter().abortEscalation({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueEscalationAbortInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_susfactor_list':
+						return getCueSusFactorAdapter(resolveService).listBlocks(
+							(payload.filter as import('../cue/policy/cue-policy-runtime').CueSusFactorListFilter) ??
+								{}
+						);
+					case 'cue_susfactor_allow':
+						return getCueSusFactorAdapter(resolveService).allowBlock({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueSusFactorAllowInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					case 'cue_susfactor_dismiss':
+						return getCueSusFactorAdapter(resolveService).dismissBlock({
+							...(payload.input as Omit<
+								import('../cue/policy/cue-policy-runtime').CueSusFactorDismissInput,
+								'actorSurface'
+							>),
+							actorSurface,
+							actorId,
+						});
+					default:
+						throw new Error(`Unsupported Cue policy action: ${action}`);
+				}
 			},
 			getAchievements: async () => this.callbackRegistry.getAchievements(),
 			generateDirectorNotesSynopsis: async (lookbackDays: number, provider: string) =>

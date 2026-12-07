@@ -55,6 +55,7 @@ import {
 	CUE_BUNDLE_GROK_RESOURCES_FORMAT,
 	CUE_BUNDLE_GROK_RESOURCES_VERSION,
 	CUE_BUNDLE_GROK_SCHEMA_SOURCE,
+	classifyForbiddenBundleEntry,
 	type CueBundleAgent,
 	type CueBundleAgentSettings,
 	type CueBundleClaudeAssetSelection,
@@ -461,6 +462,12 @@ class BundleBuilder {
 	readonly executables = new Set<string>();
 
 	add(archivePath: string, content: Buffer | string): void {
+		const forbidden = classifyForbiddenBundleEntry(archivePath);
+		if (forbidden) {
+			throw new Error(
+				`Refusing to pack forbidden bundle path "${archivePath}": ${forbidden.reason}`
+			);
+		}
 		const buf = typeof content === 'string' ? Buffer.from(content, 'utf-8') : content;
 		const existing = this.files.get(archivePath);
 		if (existing && !existing.equals(buf)) {

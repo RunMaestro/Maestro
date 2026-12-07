@@ -509,3 +509,85 @@ describe('executeCueRunAction turn settings', () => {
 		expect(promptCall(deps).customModel).toBe('haiku');
 	});
 });
+
+describe('executeCueRunAction policy and dispatch context forwarding', () => {
+	it('forwards policy ownership fields to executeCueShell on cross-session shell commands', async () => {
+		const ownerSession: CueRunSessionRecord = {
+			id: 'owner-1',
+			name: 'Owner',
+			toolType: 'claude-code',
+			projectRoot: '/work/owner',
+			autoRunFolderPath: '/work/owner/autorun',
+		};
+		const deps = makeDeps({
+			findSession: vi.fn((id: string) =>
+				id === SESSION.id ? SESSION : id === ownerSession.id ? ownerSession : undefined
+			),
+		});
+
+		await executeCueRunAction(
+			deps,
+			params({
+				action: 'command',
+				command: { mode: 'shell', shell: 'echo {{CUE_GH_TITLE}}', shell_arg_mode: 'raw-legacy' },
+				pipelineName: 'Shell Pipeline',
+				webhookBodyMaxChars: 12_000,
+				sourceSessionId: ownerSession.id,
+				sourceProjectRoot: ownerSession.projectRoot,
+			})
+		);
+
+		expect(deps.executeCueShell).toHaveBeenCalledTimes(1);
+		const call = deps.executeCueShell.mock.calls[0][0] as Record<string, any>;
+		expect(call.policySessionId).toBe('owner-1');
+		expect(call.policyProjectRoot).toBe('/work/owner');
+		expect(call.policyAutoRunFolderPath).toBe('/work/owner/autorun');
+		expect(call.subscription.pipeline_name).toBe('Shell Pipeline');
+		expect(call.subscription.webhook_body_max_chars).toBe(12_000);
+		expect(call.subscription.shell_arg_mode).toBe('raw-legacy');
+	});
+
+	it('forwards full dispatch context fields to executeCuePrompt for escalation parking', async () => {
+		const deps = makeDeps();
+		const dispatchPolicy = {
+			sourceSessionId: 'agent-1',
+			sourceProjectRoot: '/work/project',
+			permissionMode: 'full' as const,
+			sourceOutputMaxChars: 8_000,
+			maxRunsPerHour: 15,
+			webhookBodyMaxChars: 12_000,
+			cliSendTimeoutMs: 45_000,
+			susfactorEnabled: true,
+			susfactorMaxChars: 4_096,
+		};
+
+		await executeCueRunAction(
+			deps,
+			params({
+				outputPrompt: 'Summarize for handoff',
+				cliOutput: { target: 'agent-summary' },
+				turnSettings: { tier: 'low', model: 'sonnet', effort: 'high' },
+				chainDepth: 2,
+				chainRootId: 'root-chain-1',
+				parentEventId: 'parent-ev-1',
+				pipelineName: 'Triage Pipeline',
+				permissionMode: 'full',
+				dispatchPolicy,
+			})
+		);
+
+		expect(deps.executeCuePrompt).toHaveBeenCalledTimes(1);
+		const call = deps.executeCuePrompt.mock.calls[0][0] as Record<string, any>;
+		expect(call.outputPrompt).toBe('Summarize for handoff');
+		expect(call.cliOutput).toEqual({ target: 'agent-summary' });
+		expect(call.turnSettings).toEqual({ tier: 'low', model: 'sonnet', effort: 'high' });
+		expect(call.chainDepth).toBe(2);
+		expect(call.chainRootId).toBe('root-chain-1');
+		expect(call.parentEventId).toBe('parent-ev-1');
+		expect(call.pipelineName).toBe('Triage Pipeline');
+		expect(call.dispatchPolicy).toEqual(dispatchPolicy);
+		expect(call.subscription.output_prompt).toBe('Summarize for handoff');
+		expect(call.subscription.cli_output).toEqual({ target: 'agent-summary' });
+		expect(call.subscription.pipeline_name).toBe('Triage Pipeline');
+	});
+});

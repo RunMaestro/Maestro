@@ -81,6 +81,7 @@ import { registerSideQuestionHandlers } from './sideQuestion';
 import { registerDirectorNotesHandlers, DirectorNotesHandlerDependencies } from './director-notes';
 import { registerCrossAgentHandlers } from './cross-agent';
 import { registerCueHandlers, CueHandlerDependencies } from './cue';
+import { registerCuePolicyHandlers, CuePolicyHandlerDependencies } from './cue-policy';
 import { registerCueBackupHandlers } from './cue-backup';
 import { registerCueBundleHandlers } from './cue-bundle';
 import { registerPianolaHandlers, PianolaHandlerDependencies } from './pianola';
@@ -185,6 +186,8 @@ export { registerDirectorNotesHandlers };
 export type { DirectorNotesHandlerDependencies };
 export { registerCueHandlers };
 export type { CueHandlerDependencies };
+export { registerCuePolicyHandlers };
+export type { CuePolicyHandlerDependencies };
 export { registerCueBackupHandlers };
 export { registerCueBundleHandlers };
 export { registerPianolaHandlers };
@@ -434,6 +437,9 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		getProcessManager: deps.getProcessManager,
 	});
 	// Register Cue Backup handlers (Cue modal Backup tab)
+	registerCuePolicyHandlers({
+		settingsStore: deps.settingsStore,
+	});
 	registerCueBackupHandlers({
 		sessionsStore: deps.sessionsStore,
 	});

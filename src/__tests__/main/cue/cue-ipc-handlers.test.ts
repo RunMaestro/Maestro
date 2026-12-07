@@ -68,6 +68,8 @@ const storedReadiness = vi.hoisted(() => ({
 	sessions: [] as unknown[],
 	configs: {} as Record<string, unknown>,
 }));
+// writeYaml / deleteYaml also read the local agent ids here to recognise
+// subscriptions owned by another install; these suites keep none on disk.
 vi.mock('../../../main/stores', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../main/stores')>()),
 	getSessionsStore: () => ({
@@ -133,6 +135,8 @@ function createMockEngine() {
 			max_concurrent: 1,
 			queue_size: 10,
 		}),
+		saveSettings: vi.fn().mockResolvedValue({ writtenRoots: ['/projects/test'] }),
+		getRunLiveOutput: vi.fn().mockReturnValue(null),
 		getStatus: vi.fn().mockReturnValue([]),
 		getActiveRuns: vi.fn().mockReturnValue([]),
 		getActivityLog: vi.fn().mockReturnValue([]),
@@ -169,6 +173,7 @@ describe('Cue IPC Handlers', () => {
 		// read mocks to their "nothing on disk" default each test.
 		vi.mocked(readCueConfigFile).mockReturnValue(null);
 		vi.mocked(readCuePromptFile).mockReturnValue(null);
+		vi.mocked(validateCueConfig).mockReturnValue({ valid: true, errors: [] });
 		mockEngine = createMockEngine();
 		encoreFeatures = undefined;
 	});
@@ -327,6 +332,7 @@ describe('Cue IPC Handlers', () => {
 
 		it.each([
 			['cue:enable', []],
+			['cue:saveSettings', [{ settings: {} }]],
 			['cue:triggerSubscription', [{ subscriptionName: 'my-sub' }]],
 			['cue:refreshSession', [{ sessionId: 's1', projectRoot: '/p' }]],
 			['cue:writeYaml', [{ projectRoot: '/p', content: 'subscriptions: []' }]],
@@ -531,7 +537,7 @@ describe('Cue IPC Handlers', () => {
 			const result = await handler(null, { projectRoot: '/projects/test', content });
 
 			expect(writeCueConfigFile).toHaveBeenCalledWith('/projects/test', content);
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('skips the write and returns changed=false when YAML is byte-identical (layout-only save)', async () => {
@@ -547,7 +553,7 @@ describe('Cue IPC Handlers', () => {
 			// Identical content must NOT touch cue.yaml: no mtime bump → the config
 			// watcher stays quiet → the session never re-arms → no re-execution.
 			expect(writeCueConfigFile).not.toHaveBeenCalled();
-			expect(result).toEqual({ changed: false });
+			expect(result).toEqual(expect.objectContaining({ changed: false }));
 		});
 
 		it('skips an identical prompt file but still reports changed when YAML differs', async () => {
@@ -565,7 +571,7 @@ describe('Cue IPC Handlers', () => {
 			});
 
 			expect(writeCuePromptFile).not.toHaveBeenCalled();
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('returns changed=true when only a prompt file changed (YAML identical)', async () => {
@@ -589,7 +595,7 @@ describe('Cue IPC Handlers', () => {
 				'.maestro/prompts/sub-1.md',
 				'new body'
 			);
-			expect(result).toEqual({ changed: true });
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
 		});
 
 		it('adds fan_out_prompt_files entries to the prune keep-set', async () => {
@@ -770,6 +776,89 @@ describe('Cue IPC Handlers', () => {
 				);
 			});
 		});
+
+		it('rejects malformed YAML before writing cue.yaml or prompt files', async () => {
+			vi.mocked(yaml.load).mockImplementationOnce(() => {
+				throw new Error('bad indentation');
+			});
+			const handler = registerAndGetHandler('cue:writeYaml');
+			await expect(
+				handler(null, {
+					projectRoot: '/projects/test',
+					content: '{{bad',
+					promptFiles: { '.maestro/prompts/sub.md': 'body' },
+				})
+			).rejects.toThrow(/invalid YAML: bad indentation/);
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+		});
+
+		it('rejects schema-invalid config before writing cue.yaml or prompt files', async () => {
+			vi.mocked(yaml.load).mockReturnValueOnce({ subscriptions: 'not-an-array' });
+			vi.mocked(validateCueConfig).mockReturnValueOnce({
+				valid: false,
+				errors: ['Config must have a "subscriptions" array'],
+			});
+			const handler = registerAndGetHandler('cue:writeYaml');
+			await expect(
+				handler(null, {
+					projectRoot: '/projects/test',
+					content: 'subscriptions: not-an-array',
+					promptFiles: { '.maestro/prompts/sub.md': 'body' },
+				})
+			).rejects.toThrow(/invalid Cue configuration/);
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('cue:saveSettings hardening (F-13)', () => {
+		it('validates settings before calling engine.saveSettings()', async () => {
+			const handler = registerAndGetHandler('cue:saveSettings');
+			await expect(
+				handler(null, {
+					settings: { timeout_minutes: 0 },
+				})
+			).rejects.toThrow(/Invalid Cue settings/);
+			expect(mockEngine.saveSettings).not.toHaveBeenCalled();
+		});
+
+		it('delegates valid settings to engine.saveSettings()', async () => {
+			const handler = registerAndGetHandler('cue:saveSettings');
+			const result = await handler(null, {
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 2,
+					queue_size: 10,
+				},
+			});
+			expect(result).toEqual({ writtenRoots: ['/projects/test'] });
+			expect(mockEngine.saveSettings).toHaveBeenCalledOnce();
+		});
+	});
+
+	describe('cue:getRunLiveOutput tail cap (F-07)', () => {
+		it('caps oversized stdout/stderr payloads to 64 KB with truncation marker', async () => {
+			mockEngine.getRunLiveOutput.mockReturnValue({
+				stdout: 'A'.repeat(200 * 1024) + 'STDOUT_END',
+				stderr: 'B'.repeat(200 * 1024) + 'STDERR_END',
+			});
+
+			const handler = registerAndGetHandler('cue:getRunLiveOutput');
+			const result = (await handler(null, { runId: 'run-1' })) as {
+				stdout: string;
+				stderr: string;
+			};
+
+			expect(result.stdout.startsWith('[truncated ')).toBe(true);
+			expect(result.stdout.endsWith('STDOUT_END')).toBe(true);
+			expect(Buffer.byteLength(result.stdout, 'utf8')).toBeLessThan(65 * 1024);
+
+			expect(result.stderr.startsWith('[truncated ')).toBe(true);
+			expect(result.stderr.endsWith('STDERR_END')).toBe(true);
+			expect(Buffer.byteLength(result.stderr, 'utf8')).toBeLessThan(65 * 1024);
+		});
 	});
 
 	describe('cue:deleteYaml', () => {
@@ -778,7 +867,7 @@ describe('Cue IPC Handlers', () => {
 
 			const handler = registerAndGetHandler('cue:deleteYaml');
 			const result = await handler(null, { projectRoot: '/projects/test' });
-			expect(result).toBe(true);
+			expect(result).toEqual({ deleted: true, preservedForeign: 0 });
 			expect(deleteCueConfigFile).toHaveBeenCalledWith('/projects/test');
 		});
 
@@ -787,7 +876,7 @@ describe('Cue IPC Handlers', () => {
 
 			const handler = registerAndGetHandler('cue:deleteYaml');
 			const result = await handler(null, { projectRoot: '/projects/test' });
-			expect(result).toBe(false);
+			expect(result).toEqual({ deleted: false, preservedForeign: 0 });
 		});
 
 		it('prunes all .md prompt files and removes the empty prompts dir', async () => {

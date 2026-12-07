@@ -34,6 +34,7 @@ import { parseCueAutoRunWorktree } from '../../shared/cue/autorun-worktree';
 import { readCueGateSetting, writeCueGateFields, type CueGateSetting } from '../../shared/cue/gate';
 import type { CueAction, CueSubscription } from '../../shared/cue/contracts';
 import { applyCueTurnSettingsPatch, cueTurnSettingsOf } from '../../shared/cue/turn-settings';
+import { withCueYamlLock } from './config/cue-yaml-lock';
 import { patchSubscriptionInYaml } from './cue-subscription-edit';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
 import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
@@ -551,12 +552,14 @@ export function buildScheduledTaskSubscriptions(
 }
 
 /** Create a task on `agent`. Returns the subscription names that were written. */
-export function createScheduledTask(
+export async function createScheduledTask(
 	agent: ScheduledTaskAgent,
 	input: ScheduledTaskCreateInput
-): { names: string[]; filePath: string } {
+): Promise<{ names: string[]; filePath: string }> {
 	const subs = buildScheduledTaskSubscriptions(agent, input);
-	const { filePath } = appendSubscriptionsToYaml(agent.projectRoot, subs);
+	const { filePath } = await withCueYamlLock(agent.projectRoot, () =>
+		appendSubscriptionsToYaml(agent.projectRoot, subs)
+	);
 	return { names: subs.map((sub) => sub.name as string), filePath };
 }
 

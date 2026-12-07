@@ -2605,4 +2605,68 @@ describe('subscription name stability across node reorder', () => {
 		expect(names).toContain('multi-chain-1');
 		expect(new Set(names).size).toBe(names.length); // all unique
 	});
+
+	it('emits per-branch subscriptions instead of a single fan_out when targets have different permissionMode values', () => {
+		const pipeline = makePipeline({
+			name: 'fanout-perms',
+			nodes: [
+				{
+					id: 'trig-1',
+					type: 'trigger',
+					position: { x: 0, y: 0 },
+					data: {
+						eventType: 'time.heartbeat',
+						label: 'Heartbeat',
+						config: { interval_minutes: 30 },
+					},
+				},
+				{
+					id: 'agent-full',
+					type: 'agent',
+					position: { x: 300, y: 0 },
+					data: {
+						sessionId: 'sess-full',
+						sessionName: 'Builder',
+						toolType: 'claude-code',
+						permissionMode: 'full',
+					},
+				},
+				{
+					id: 'agent-ro',
+					type: 'agent',
+					position: { x: 300, y: 200 },
+					data: {
+						sessionId: 'sess-ro',
+						sessionName: 'Auditor',
+						toolType: 'claude-code',
+						permissionMode: 'readonly',
+					},
+				},
+			],
+			edges: [
+				{
+					id: 'e-1',
+					source: 'trig-1',
+					target: 'agent-full',
+					mode: 'pass',
+					prompt: 'Build release',
+				},
+				{
+					id: 'e-2',
+					source: 'trig-1',
+					target: 'agent-ro',
+					mode: 'pass',
+					prompt: 'Audit release',
+				},
+			],
+		});
+
+		const subs = pipelineToYamlSubscriptions(pipeline);
+		expect(subs).toHaveLength(2);
+		expect(subs.every((s) => !s.fan_out)).toBe(true);
+		const builderSub = subs.find((s) => s.prompt === 'Build release');
+		const auditorSub = subs.find((s) => s.prompt === 'Audit release');
+		expect(builderSub?.permission_mode).toBe('full');
+		expect(auditorSub?.permission_mode).toBe('readonly');
+	});
 });

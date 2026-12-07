@@ -30,7 +30,7 @@
 		"dev:web-desktop": "vite --config vite.config.web-desktop.mts",
 		"build:web-desktop": "vite build --config vite.config.web-desktop.mts",
 		"dev:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/start-dev.ps1",
-		"build": "npm run build:main && npm run build:provenance && npm run build:renderer && npm run build:web-desktop && npm run build:cli && npm run build:maestro-p && npm run build:maestro-lib-run && npm run build:permission-relay-bridge",
+		"build": "npm run refresh-model-pricing && npm run build:main && npm run build:provenance && npm run build:renderer && npm run build:web-desktop && npm run build:cli && npm run build:maestro-p && npm run build:maestro-lib-run && npm run build:permission-relay-bridge",
 		"build:provenance": "node scripts/write-build-provenance.mjs",
 		"verify:provenance": "node scripts/write-build-provenance.mjs --verify",
 		"smoke:packaged": "node scripts/smoke-launch-packaged.mjs",
@@ -87,6 +87,7 @@
 		"refresh-openspec": "node scripts/refresh-openspec.mjs",
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
 		"refresh-codex-base-instructions": "node scripts/refresh-codex-base-instructions.mjs",
+		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},

@@ -70,6 +70,12 @@ import {
 	setGlobalShowHotkey,
 } from './global-hotkey-manager';
 import { CueEngine } from './cue/cue-engine';
+import { CueEscalationGate } from './cue/policy/cue-escalation-gate';
+import {
+	createSettingsStorePresetAdapter,
+	ensureDesktopCuePolicyService,
+	setActiveCueEscalationGate,
+} from './cue/policy/cue-policy-runtime';
 import { hostVisibleProjectRoot } from '../shared/hostVisibleProjectRoot';
 import type { SshRemoteConfig } from '../shared/types';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
@@ -1169,6 +1175,7 @@ const createWebServer = createWebServerFactory({
 	getWindowForSession: resolveWindowForSession,
 	deliverCadenza,
 	getProcessManager: () => processManager,
+	getCueEngine: () => cueEngine,
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
 	// feature. The web handler reports the thrown message to the caller.
@@ -1948,7 +1955,33 @@ app
 			}
 			return !seen.has(key);
 		};
+		const desktopCueEscalationGate = new CueEscalationGate({
+			policyService: () =>
+				ensureDesktopCuePolicyService({
+					useWorker: true,
+					presetStore: createSettingsStorePresetAdapter(store),
+				}),
+			headless: false,
+			isDraining: () => cueEngine?.isDraining() ?? false,
+			onLog: (_level, message, data) => {
+				logger.cue(message, 'Cue', data);
+				if (data) {
+					safeSend('cue:activityUpdate', data);
+				}
+			},
+			onEscalationOpened: (escalation) => {
+				safeSend('cuePolicy:escalationOpened', escalation);
+			},
+			onEscalationResolved: (event) => {
+				safeSend('cuePolicy:escalationResolved', event);
+			},
+			onApprovedQueued: (info) => {
+				cueEngine?.resumeApprovedEscalation(info);
+			},
+		});
+		setActiveCueEscalationGate(desktopCueEscalationGate);
 		cueEngine = new CueEngine({
+			escalationGate: desktopCueEscalationGate,
 			hasStoredSession: (id) => {
 				const stored = getSessionsStore().get('sessions', []);
 				return !Array.isArray(stored) || stored.some((session) => session.id === id);

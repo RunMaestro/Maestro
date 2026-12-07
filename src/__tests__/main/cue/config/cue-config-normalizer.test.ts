@@ -725,3 +725,106 @@ describe('plugin source normalization failures', () => {
 		}
 	);
 });
+
+describe('normalizer - policy and boundary field passthrough', () => {
+	it('passes through valid CueSettings and CueSubscription policy fields', () => {
+		const raw = yaml.dump({
+			settings: {
+				preset: 'strict',
+				max_global_concurrent: 4,
+				max_chain_depth: 6,
+				max_chain_runs: 15,
+				max_runs_per_hour: 30,
+				circuit_breaker_failures: 4,
+				circuit_breaker_cooldown_minutes: 10,
+				max_cost_usd_per_day: 12.5,
+				max_tokens_per_day: 750_000,
+				susfactor_fail_mode: 'closed',
+				susfactor_max_chars: 18_000,
+			},
+			subscriptions: [
+				{
+					name: 'pr-watch',
+					event: 'file.changed',
+					watch: 'src/**/*.ts',
+					prompt: 'Inspect change',
+					permission_mode: 'readonly',
+					shell_arg_mode: 'env-only',
+					source_output_max_chars: 12_000,
+					max_output_chars: 16_000,
+					webhook_body_max_chars: 20_000,
+					cli_send_timeout_ms: 45_000,
+					file_debounce_ms: 2_500,
+					debounce_ms: 2_500,
+					watch_ignore: ['dist/**', 'tmp/**'],
+					self_edit_cooldown_ms: 4_000,
+					allow_self_retrigger: false,
+					max_runs_per_hour: 25,
+				},
+			],
+		});
+
+		const doc = parseCueConfigDocument(raw, projectRoot);
+		const { config } = materializeCueConfig(doc!);
+		expect(config.settings).toMatchObject({
+			preset: 'strict',
+			max_global_concurrent: 4,
+			max_chain_depth: 6,
+			max_chain_runs: 15,
+			max_runs_per_hour: 30,
+			circuit_breaker_failures: 4,
+			circuit_breaker_cooldown_minutes: 10,
+			max_cost_usd_per_day: 12.5,
+			max_tokens_per_day: 750_000,
+			susfactor_fail_mode: 'closed',
+			susfactor_max_chars: 18_000,
+		});
+		expect(config.subscriptions[0]).toMatchObject({
+			permission_mode: 'readonly',
+			shell_arg_mode: 'env-only',
+			source_output_max_chars: 12_000,
+			max_output_chars: 16_000,
+			webhook_body_max_chars: 20_000,
+			cli_send_timeout_ms: 45_000,
+			file_debounce_ms: 2_500,
+			debounce_ms: 2_500,
+			watch_ignore: ['dist/**', 'tmp/**'],
+			self_edit_cooldown_ms: 4_000,
+			allow_self_retrigger: false,
+			max_runs_per_hour: 25,
+		});
+	});
+
+	it('drops invalid policy field values without breaking legacy subscriptions', () => {
+		const raw = yaml.dump({
+			settings: {
+				preset: 'unsafe',
+				max_global_concurrent: 0,
+				max_cost_usd_per_day: -5,
+				susfactor_fail_mode: 'ignore',
+			},
+			subscriptions: [
+				{
+					name: 'basic',
+					event: 'app.startup',
+					prompt: 'hello',
+					permission_mode: 'yolo',
+					webhook_body_max_chars: -10,
+					watch_ignore: [123],
+					allow_self_retrigger: 'yes',
+				},
+			],
+		});
+
+		const doc = parseCueConfigDocument(raw, projectRoot);
+		const { config } = materializeCueConfig(doc!);
+		expect(config.settings.preset).toBeUndefined();
+		expect(config.settings.max_global_concurrent).toBeUndefined();
+		expect(config.settings.max_cost_usd_per_day).toBeUndefined();
+		expect(config.settings.susfactor_fail_mode).toBeUndefined();
+		expect(config.subscriptions[0].permission_mode).toBeUndefined();
+		expect(config.subscriptions[0].webhook_body_max_chars).toBeUndefined();
+		expect(config.subscriptions[0].watch_ignore).toBeUndefined();
+		expect(config.subscriptions[0].allow_self_retrigger).toBeUndefined();
+	});
+});

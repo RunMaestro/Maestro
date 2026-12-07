@@ -24,8 +24,11 @@
  */
 
 import * as fs from 'fs';
+import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { pipelineKeyForSubscription } from '../../shared/cue/subscription-id';
+import { realpathThroughAncestor } from '../../shared/pathUtils';
+import { withCueYamlLocks } from './config/cue-yaml-lock';
 import { resolveCueConfigPath } from './cue-yaml-loader';
 import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
 import { loadPipelineLayout, savePipelineLayout } from './pipeline-layout-store';
@@ -36,6 +39,11 @@ export const MAX_PIPELINE_NAME_LENGTH = 120;
 
 export interface RenamePipelineResult {
 	renamed: boolean;
+	/**
+	 * True when at least one root was rewritten, but one or more other roots
+	 * failed to read, parse, or write so the rename is incomplete across roots.
+	 */
+	partialFailure?: boolean;
 	/** Number of subscriptions whose `pipeline_name` was rewritten. */
 	subscriptionsUpdated: number;
 	/** Config files actually written. */
@@ -84,11 +92,12 @@ export function validatePipelineName(name: string): { ok: true } | { ok: false; 
  * member of this pipeline, are skipped without being rewritten - an untouched
  * file should not get its formatting churned.
  */
-export function renamePipelineOnDisk(
+export async function renamePipelineOnDisk(
 	projectRoots: string[],
 	oldName: string,
-	newName: string
-): RenamePipelineResult {
+	newName: string,
+	options?: { dataDir?: string }
+): Promise<RenamePipelineResult> {
 	const warnings: string[] = [];
 	const filesWritten: string[] = [];
 	let subscriptionsUpdated = 0;
@@ -114,78 +123,100 @@ export function renamePipelineOnDisk(
 		};
 	}
 
-	// De-duplicate roots: two agents can share one project root, and rewriting
-	// the same file twice would double-count the subscriptions.
-	for (const projectRoot of Array.from(new Set(projectRoots))) {
-		const configPath = resolveCueConfigPath(projectRoot);
-		if (!configPath) continue;
-
-		let raw: string;
-		try {
-			raw = fs.readFileSync(configPath, 'utf-8');
-		} catch (err) {
-			warnings.push(`could not read ${configPath}: ${errText(err)}`);
-			continue;
-		}
-
-		let parsed: unknown;
-		try {
-			parsed = yaml.load(raw);
-		} catch (err) {
-			warnings.push(`could not parse ${configPath}: ${errText(err)}`);
-			continue;
-		}
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-			warnings.push(`${configPath}: root is not a mapping`);
-			continue;
-		}
-
-		const root = parsed as Record<string, unknown>;
-		const subs = root.subscriptions;
-		if (!Array.isArray(subs)) continue;
-
-		let touched = 0;
-		for (const entry of subs) {
-			if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
-			const sub = entry as Record<string, unknown>;
-			if (typeof sub.name !== 'string') continue;
-			const key = pipelineKeyForSubscription({
-				name: sub.name,
-				pipeline_name: typeof sub.pipeline_name === 'string' ? sub.pipeline_name : undefined,
-			});
-			if (key !== oldName) continue;
-			// Setting the field explicitly also UPGRADES a legacy member that was
-			// only grouped by its name suffix: after this write it is grouped by
-			// the authoritative field, which is what keeps it with the pipeline
-			// now that the name no longer matches the suffix convention.
-			sub.pipeline_name = trimmedNew;
-			touched++;
-		}
-
-		if (touched === 0) continue;
-
-		// The leading comment block carries the `# Pipeline: Name (color: #hex)`
-		// header for hand-authored files. Rewrite the name inside it so the file
-		// does not end up documenting a pipeline that no longer exists.
-		const header = renamePipelineCommentHeader(
-			extractLeadingCommentBlock(raw),
-			oldName,
-			trimmedNew
-		);
-		const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
-		try {
-			writeCueYamlAtomicSync(configPath, header + dumped);
-		} catch (err) {
-			warnings.push(`could not write ${configPath}: ${errText(err)}`);
-			continue;
-		}
-		filesWritten.push(configPath);
-		subscriptionsUpdated += touched;
+	// De-duplicate roots canonically: two agents can share one project root (or
+	// symlink/alias to it), and rewriting the same file twice would double-count
+	// subscriptions. Hold locks for ALL affected roots in deterministic sorted
+	// order across the entire rename so overlapping renames cannot interleave and
+	// split a pipeline across roots.
+	const seenRootKeys = new Set<string>();
+	const uniqueRoots: string[] = [];
+	for (const projectRoot of projectRoots) {
+		if (!projectRoot) continue;
+		const canonical = realpathThroughAncestor(path.resolve(projectRoot));
+		if (seenRootKeys.has(canonical)) continue;
+		seenRootKeys.add(canonical);
+		uniqueRoots.push(projectRoot);
 	}
+
+	let rootFailures = 0;
+
+	await withCueYamlLocks(uniqueRoots, () => {
+		for (const projectRoot of uniqueRoots) {
+			const configPath = resolveCueConfigPath(projectRoot);
+			if (!configPath) continue;
+
+			let raw: string;
+			try {
+				raw = fs.readFileSync(configPath, 'utf-8');
+			} catch (err) {
+				rootFailures++;
+				warnings.push(`could not read ${configPath}: ${errText(err)}`);
+				continue;
+			}
+
+			let parsed: unknown;
+			try {
+				parsed = yaml.load(raw);
+			} catch (err) {
+				rootFailures++;
+				warnings.push(`could not parse ${configPath}: ${errText(err)}`);
+				continue;
+			}
+			if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+				rootFailures++;
+				warnings.push(`${configPath}: root is not a mapping`);
+				continue;
+			}
+
+			const root = parsed as Record<string, unknown>;
+			const subs = root.subscriptions;
+			if (!Array.isArray(subs)) continue;
+
+			let touched = 0;
+			for (const entry of subs) {
+				if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+				const sub = entry as Record<string, unknown>;
+				if (typeof sub.name !== 'string') continue;
+				const key = pipelineKeyForSubscription({
+					name: sub.name,
+					pipeline_name: typeof sub.pipeline_name === 'string' ? sub.pipeline_name : undefined,
+				});
+				if (key !== oldName) continue;
+				// Setting the field explicitly also UPGRADES a legacy member that was
+				// only grouped by its name suffix: after this write it is grouped by
+				// the authoritative field, which is what keeps it with the pipeline
+				// now that the name no longer matches the suffix convention.
+				sub.pipeline_name = trimmedNew;
+				touched++;
+			}
+
+			if (touched === 0) continue;
+
+			// The leading comment block carries the `# Pipeline: Name (color: #hex)`
+			// header for hand-authored files. Rewrite the name inside it so the file
+			// does not end up documenting a pipeline that no longer exists.
+			const header = renamePipelineCommentHeader(
+				extractLeadingCommentBlock(raw),
+				oldName,
+				trimmedNew
+			);
+			const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
+			try {
+				writeCueYamlAtomicSync(configPath, header + dumped);
+			} catch (err) {
+				rootFailures++;
+				warnings.push(`could not write ${configPath}: ${errText(err)}`);
+				continue;
+			}
+			filesWritten.push(configPath);
+			subscriptionsUpdated += touched;
+		}
+	});
 
 	if (subscriptionsUpdated === 0) {
 		return {
 			renamed: false,
+			partialFailure: false,
 			subscriptionsUpdated: 0,
 			filesWritten,
 			reason: `no subscriptions found for pipeline "${oldName}"`,
@@ -193,10 +224,16 @@ export function renamePipelineOnDisk(
 		};
 	}
 
-	const layoutWarning = renamePipelineInLayout(oldName, trimmedNew);
+	const layoutWarning = renamePipelineInLayout(oldName, trimmedNew, options?.dataDir);
 	if (layoutWarning) warnings.push(layoutWarning);
 
-	return { renamed: true, subscriptionsUpdated, filesWritten, warnings };
+	return {
+		renamed: true,
+		partialFailure: rootFailures > 0,
+		subscriptionsUpdated,
+		filesWritten,
+		warnings,
+	};
 }
 
 /**
@@ -231,20 +268,23 @@ export function renamePipelineCommentHeader(
  * already succeeded at this point, and losing node positions is a far smaller
  * problem than reporting the whole rename as failed when it did happen.
  */
-function renamePipelineInLayout(oldName: string, newName: string): string | null {
+function renamePipelineInLayout(oldName: string, newName: string, dataDir?: string): string | null {
 	try {
-		const layout = loadPipelineLayout();
+		const layout = loadPipelineLayout(dataDir);
 		if (!layout) return null;
 		const entry = layout.pipelines.find(
 			(p) => p.name === oldName || p.id === `pipeline-${oldName}`
 		);
 		if (!entry) return null;
-		savePipelineLayout({
-			...layout,
-			pipelines: layout.pipelines.map((p) =>
-				p === entry ? { ...p, id: `pipeline-${newName}`, name: newName } : p
-			),
-		});
+		savePipelineLayout(
+			{
+				...layout,
+				pipelines: layout.pipelines.map((p) =>
+					p === entry ? { ...p, id: `pipeline-${newName}`, name: newName } : p
+				),
+			},
+			dataDir
+		);
 		return null;
 	} catch (err) {
 		return `pipeline renamed, but saved node positions could not be moved: ${errText(err)}`;

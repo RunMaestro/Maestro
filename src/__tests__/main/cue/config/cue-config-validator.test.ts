@@ -674,6 +674,14 @@ describe('validateSubscription - GitHub triggers with a webhook', () => {
 		const found = errs({ ...base, event: 'github.label', webhook: 'yes' });
 		expect(found.some((e) => /"webhook" must be an object for github.label/.test(e))).toBe(true);
 	});
+
+	it('rejects inline webhook.secret shorter than 16 characters and accepts >= 16', () => {
+		const shortErrs = errs({ ...base, webhook: { secret: '123456789012345' } });
+		expect(shortErrs.some((e) => /at least 16 characters/.test(e))).toBe(true);
+
+		const okErrs = errs({ ...base, webhook: { secret: '1234567890123456' } });
+		expect(okErrs).toEqual([]);
+	});
 });
 
 // ────────────────────────────────────────────────────────────────────────────

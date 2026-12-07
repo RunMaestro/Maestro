@@ -321,6 +321,7 @@ interface AgentRow {
 	cache_creation_tokens: number;
 	cost_usd: number | null;
 	priced_queries: number;
+	agent_type: string;
 }
 
 /**
@@ -352,7 +353,8 @@ const PER_AGENT_SQL = `
                   OR cache_creation_tokens IS NOT NULL
                   OR cost_usd IS NOT NULL
                 THEN 1 ELSE 0 END
-         ) AS priced_queries
+         ) AS priced_queries,
+         MIN(agent_type) AS agent_type
   FROM query_events
   WHERE start_time >= ?
   GROUP BY 1, 2, 3
@@ -394,6 +396,7 @@ function queryPerAgent(db: Database.Database, startTime: number): AgentRollup {
 			cacheCreationTokens: 0,
 			costUsd: null,
 			pricedQueries: 0,
+			agentType: row.agent_type,
 		};
 		total.inputTokens += row.input_tokens;
 		total.outputTokens += row.output_tokens;

@@ -151,4 +151,37 @@ describe('parseToastClickAction', () => {
 			);
 		});
 	});
+
+	describe('open-surface', () => {
+		it('accepts cue surface with optional tab and escalationId', () => {
+			expect(
+				parseToastClickAction({
+					kind: 'open-surface',
+					surface: 'cue',
+					tab: 'safety',
+					escalationId: 'esc-42',
+				}).action
+			).toEqual({
+				kind: 'open-surface',
+				surface: 'cue',
+				tab: 'safety',
+				escalationId: 'esc-42',
+			});
+			expect(parseToastClickAction({ kind: 'open-surface', surface: 'cue' }).action).toEqual({
+				kind: 'open-surface',
+				surface: 'cue',
+				tab: undefined,
+				escalationId: undefined,
+			});
+		});
+
+		it('rejects unknown surfaces and invalid Cue tab names', () => {
+			expect(parseToastClickAction({ kind: 'open-surface', surface: 'settings' }).error).toContain(
+				"requires surface 'cue'"
+			);
+			expect(
+				parseToastClickAction({ kind: 'open-surface', surface: 'cue', tab: 'nonexistent' }).error
+			).toContain('invalid tab');
+		});
+	});
 });

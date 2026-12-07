@@ -20,8 +20,9 @@ import {
 } from '../../renderer/constants/shortcuts';
 
 describe('Did You Know tip model', () => {
-	it('preserves the editorial order and permanent ids of the five pinned tips', () => {
+	it('preserves the editorial order and permanent ids of the six pinned tips', () => {
 		expect(PINNED_TIP_IDS).toEqual([
+			'just-ask-your-agent',
 			'maestro-cue',
 			'auto-run',
 			'cross-agent-mentions',
@@ -35,7 +36,8 @@ describe('Did You Know tip model', () => {
 			id: string;
 			title: string;
 			headline: string;
-			body: string[];
+			summary: string;
+			ask: string;
 			icon: string;
 		}>().toExtend<DidYouKnowTip>();
 		expectTypeOf<DidYouKnowTip['encore']>().toEqualTypeOf<UiSurfaceEncoreFlag | undefined>();
@@ -43,45 +45,35 @@ describe('Did You Know tip model', () => {
 		expectTypeOf(PINNED_TIP_IDS).toEqualTypeOf<readonly string[]>();
 	});
 
-	it('starts the registry with all five pinned tips in editorial order', () => {
+	it('starts the registry with all six pinned tips in editorial order', () => {
 		expect(DID_YOU_KNOW_TIPS.slice(0, PINNED_TIP_IDS.length).map((tip) => tip.id)).toEqual(
 			PINNED_TIP_IDS
 		);
 		expect(new Set(DID_YOU_KNOW_TIPS.map((tip) => tip.id)).size).toBe(DID_YOU_KNOW_TIPS.length);
 	});
 
-	it('includes the first five rotation tips after the editorial pins', () => {
-		expect(
-			DID_YOU_KNOW_TIPS.slice(PINNED_TIP_IDS.length, PINNED_TIP_IDS.length + 5).map((tip) => tip.id)
-		).toEqual([
+	it('follows the pins with the rest of the registry in editorial order', () => {
+		expect(DID_YOU_KNOW_TIPS.slice(PINNED_TIP_IDS.length).map((tip) => tip.id)).toEqual([
 			'remote-control',
-			'maestro-cli',
+			'search-past-work',
+			'scheduled-tasks',
+			'new-agents',
 			'git-worktrees',
 			'command-modes',
 			'execution-queue',
-		]);
-	});
-
-	it('includes the next six rotation tips after the first ten', () => {
-		expect(DID_YOU_KNOW_TIPS.slice(10, 16).map((tip) => tip.id)).toEqual([
 			'context-transfer',
 			'director-notes',
 			'usage-dashboard',
 			'symphony',
 			'document-graph',
 			'snooze-tabs',
-		]);
-	});
-
-	it('completes the 21-tip registry with the final five rotation tips', () => {
-		expect(DID_YOU_KNOW_TIPS).toHaveLength(21);
-		expect(DID_YOU_KNOW_TIPS.slice(16).map((tip) => tip.id)).toEqual([
 			'image-annotator',
 			'playbook-exchange',
 			'agent-resilience',
 			'keyboard-first',
 			'media-player',
 		]);
+		expect(DID_YOU_KNOW_TIPS).toHaveLength(24);
 		for (const id of PINNED_TIP_IDS) {
 			expect(getTipById(id)).toBeDefined();
 		}
@@ -91,12 +83,14 @@ describe('Did You Know tip model', () => {
 		expect(tip.id).toMatch(/^[a-z0-9]+(?:-[a-z0-9]+)*$/);
 		expect(tip.title.trim()).not.toBe('');
 		expect(tip.headline.trim()).not.toBe('');
-		expect(tip.body.length).toBeGreaterThanOrEqual(2);
-		expect(tip.body.length).toBeLessThanOrEqual(4);
-		for (const paragraph of tip.body) {
-			expect(paragraph.trim()).not.toBe('');
-			expect(paragraph.length).toBeLessThan(220);
-		}
+		// The placard shares the frame with a painting: short form only, Read more has the rest.
+		expect(tip.summary.trim()).not.toBe('');
+		expect(tip.summary.length).toBeLessThanOrEqual(140);
+		// Every tip ends on what to ask your agent instead.
+		expect(tip.ask.trim()).not.toBe('');
+		expect(tip.ask.length).toBeLessThanOrEqual(80);
+		// The card adds the quotation marks.
+		expect(tip.ask).not.toMatch(/^["\u201C]|["\u201D]$/);
 		expect(JSON.stringify(tip)).not.toMatch(/[\u2013\u2014]/);
 		expect(icons).toHaveProperty(tip.icon);
 	});

@@ -4,7 +4,16 @@
  * Shows metadata grid, event payload, stdout, and stderr.
  */
 
-import { Clock, Zap, Terminal, AlertTriangle, Filter, ShieldAlert } from 'lucide-react';
+import {
+	Clock,
+	Zap,
+	Terminal,
+	AlertTriangle,
+	Filter,
+	ShieldAlert,
+	PauseCircle,
+	FileCheck,
+} from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CueRunResult } from '../../hooks/useCue';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
@@ -40,9 +49,10 @@ function injectionOutcomeColor(outcome: CueInjectionRecord['outcome'], theme: Th
 interface ActivityLogDetailProps {
 	entry: CueRunResult;
 	theme: Theme;
+	onOpenPolicyReceipt?: (receiptId: string) => void;
 }
 
-export function ActivityLogDetail({ entry, theme }: ActivityLogDetailProps) {
+export function ActivityLogDetail({ entry, theme, onOpenPolicyReceipt }: ActivityLogDetailProps) {
 	const payloadEntries = formatPayloadEntries(entry.event.payload);
 	const gate = readCueGateRecord(entry.event.payload);
 	const injection = readCueInjectionRecord(entry.event.payload);
@@ -55,11 +65,101 @@ export function ActivityLogDetail({ entry, theme }: ActivityLogDetailProps) {
 	// screen section already shows. Nothing ran, so there are no other errors.
 	const hasStderr = displayStderr.trim().length > 0 && !isCueRunBlocked(entry.status);
 
+	const isPolicyPaused = entry.status === 'paused_policy';
+	const isPolicyBlocked = entry.status === 'blocked_policy';
+	const receiptId =
+		entry.policyReceiptId ??
+		(typeof entry.event.payload?.policyReceiptId === 'string'
+			? entry.event.payload.policyReceiptId
+			: null);
+	const policyId =
+		entry.policyId ??
+		(typeof entry.event.payload?.policyId === 'string' ? entry.event.payload.policyId : null);
+
 	return (
 		<div
 			className="mt-1 mb-2 rounded-md px-3 py-3 text-xs space-y-3"
 			style={{ backgroundColor: theme.colors.bgMain, border: `1px solid ${theme.colors.border}` }}
 		>
+			{(isPolicyPaused || isPolicyBlocked || receiptId || policyId) && (
+				<div
+					className="rounded px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 border"
+					style={{
+						backgroundColor: isPolicyBlocked
+							? `${theme.colors.error}15`
+							: `${theme.colors.warning}15`,
+						borderColor: isPolicyBlocked ? `${theme.colors.error}60` : `${theme.colors.warning}60`,
+					}}
+					data-testid="activity-policy-detail"
+				>
+					<div className="flex flex-wrap items-center gap-2 min-w-0">
+						{isPolicyBlocked ? (
+							<ShieldAlert className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.error }} />
+						) : isPolicyPaused ? (
+							<PauseCircle
+								className="w-3.5 h-3.5 shrink-0"
+								style={{ color: theme.colors.warning }}
+							/>
+						) : (
+							<FileCheck className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.accent }} />
+						)}
+						<span
+							className="font-semibold"
+							style={{
+								color: isPolicyBlocked
+									? theme.colors.error
+									: isPolicyPaused
+										? theme.colors.warning
+										: theme.colors.textMain,
+							}}
+						>
+							{isPolicyBlocked
+								? 'Blocked by Policy'
+								: isPolicyPaused
+									? 'Paused by Guardrail'
+									: 'Policy Receipt Linked'}
+						</span>
+						{policyId && (
+							<span
+								className="font-mono text-2xs px-1.5 py-0.5 rounded"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textMain,
+								}}
+							>
+								{policyId}
+							</span>
+						)}
+						{receiptId && (
+							<span
+								className="font-mono text-2xs px-1.5 py-0.5 rounded"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textDim,
+								}}
+								data-testid="activity-policy-receipt-id"
+							>
+								Receipt: {receiptId}
+							</span>
+						)}
+					</div>
+					{receiptId && onOpenPolicyReceipt && (
+						<button
+							type="button"
+							onClick={() => onOpenPolicyReceipt(receiptId)}
+							className="px-2 py-0.5 rounded text-2xs font-medium border transition-colors hover:opacity-90 cursor-pointer"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.accent,
+							}}
+						>
+							View in Safety Audit
+						</button>
+					)}
+				</div>
+			)}
+
 			{/* Execution metadata */}
 			<div className="grid grid-cols-2 gap-x-6 gap-y-1">
 				<div className="flex items-center gap-1.5">

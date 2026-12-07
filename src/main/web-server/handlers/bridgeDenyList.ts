@@ -37,6 +37,13 @@ const METHODS: Record<string, string> = {
 	// phone lock.
 	cue: 'cancelScheduledTask createScheduledTask deleteYaml disable enable getActiveRuns getActivityLog getEventCount getFanInHealth getGraphData getMetrics getQueueStatus getRunLiveOutput getSettings getStatus listScheduledTasks loadPipelineLayout readYaml refreshSession removeSession renamePipeline savePipelineLayout saveSettings stopAll stopRun triggerSubscription updateScheduledTask validateYaml writeYaml',
 	cueBackup: 'create delete getDiffStatus inspect list readFile readLive restoreAll restoreFile',
+	// Remote-safe read & low-risk policy controls only (PM-04). Tier 2/3 grants,
+	// batch grants, preset changes, escalation approvals, and revoke-all stay
+	// Desktop + local maestro-cli only.
+	cuePolicy:
+		'abortEscalation evaluateConfig getPreset grantTier1Waiver listAudit listEscalations listRules listWaivers queryAudit revokeWaiver',
+	// Read-only quarantine visibility; allowBlock and dismissBlock stay Desktop + CLI only.
+	cueSusFactor: 'listBlocks',
 	// DQL only (DV-14). DataviewJS reads and the trust list stay desktop and CLI only.
 	dataview: 'query queryInline rebuild status',
 	'director-notes':
@@ -119,6 +126,7 @@ const EVENTS: Record<string, string> = {
 	cli: 'activityChange',
 	'cross-agent': 'chunk',
 	cue: 'activityUpdate',
+	cuePolicy: 'escalationOpened escalationResolved',
 	dataview: 'changed',
 	'director-notes': 'synopsisProgress',
 	documentGraph: 'filesChanged',
@@ -194,7 +202,7 @@ export function isRemoteSettingReadable(key: unknown): key is string {
 export function isRemoteSettingWritable(key: unknown): key is string {
 	return (
 		isRemoteSettingReadable(key) &&
-		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration)/.test(
+		!/^(?:pianolaLearningIdentity|webAuth|webInterface|persistentWebLink|encoreFeatures|dataviewJs|installationId|globalShowHotkey|customSyncPath|iCloudSyncEnabled|sshRemotes|leaderboardRegistration|cueBoundaryPreset)/.test(
 			key
 		)
 	);

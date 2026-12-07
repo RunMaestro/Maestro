@@ -20,6 +20,10 @@ import { logger } from '../../utils/logger';
 import type { WebClient } from '../types';
 import type { BroadcastService } from '../services';
 import { runAsActingUser } from '../auth/acting-user';
+import {
+	runWithLocalEffectActor,
+	type BrowserEffectActor,
+} from '../../enterprise/local-effects-policy';
 import { isDesktopOnlyChannel } from '../../ipc/desktop-only-channels';
 import { bridgeGuardViolation } from './bridgePathGuard';
 import {
@@ -281,12 +285,21 @@ export async function handleBridgeInvoke<
 		// it grants no new authority: this same function already dispatches every
 		// registered invoke handler to an authenticated client, so a `send`
 		// listener is strictly less reachable than what is already exposed.
+		const bridgeActor: BrowserEffectActor = client.cli
+			? { actor: 'cli', clientId: client.id }
+			: {
+					actor: 'browser',
+					clientId: client.id,
+					...(client.user?.id ? { userId: client.user.id } : {}),
+				};
 		if (!desktopOnly && ipcMain.listenerCount(channel) > 0) {
 			try {
 				// Same acting-user context as the invoke path below: a `send`-style
 				// API mutates state too, and a turn started through one has to be
 				// attributed to the account that asked for it.
-				runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args));
+				runWithLocalEffectActor(bridgeActor, () =>
+					runAsActingUser(client.user, () => ipcMain.emit(channel, event, ...args))
+				);
 				send(client, { type: 'bridge.response', requestId, ok: true, result: undefined });
 			} catch (err) {
 				const error = err instanceof Error ? err.message : String(err);
@@ -334,7 +347,16 @@ export async function handleBridgeInvoke<
 			const existing = (await getConfig(event, args[0])) as Record<string, unknown>;
 			args = [args[0], { ...existing, ...incoming }];
 		}
-		const result = await runAsActingUser(client.user, () => handler(event, ...args));
+		const bridgeActor: BrowserEffectActor = client.cli
+			? { actor: 'cli', clientId: client.id }
+			: {
+					actor: 'browser',
+					clientId: client.id,
+					...(client.user?.id ? { userId: client.user.id } : {}),
+				};
+		const result = await runWithLocalEffectActor(bridgeActor, () =>
+			runAsActingUser(client.user, () => handler(event, ...args))
+		);
 		send(client, {
 			type: 'bridge.response',
 			requestId,

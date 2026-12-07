@@ -97,6 +97,7 @@ import {
 	cuePipelineGet,
 	cuePipelineList,
 	cuePipelineRemove,
+	cuePipelineRename,
 	cuePipelineReplace,
 } from './commands/cue-pipeline';
 import {
@@ -105,7 +106,32 @@ import {
 	cueEngineStop,
 	cueEngineStatus,
 	cueEngineInspect,
+	cueEngineEnable,
+	cueEngineDisable,
 } from './commands/cue-engine';
+import {
+	cuePolicyAudit,
+	cuePolicyEscalations,
+	cuePolicyList,
+	cuePolicyPreset,
+	cuePolicyResolve,
+	cuePolicyRevoke,
+	cuePolicyWaive,
+	cuePolicyWaivers,
+} from './commands/cue-policy';
+import { cueSusFactorAllow, cueSusFactorDismiss, cueSusFactorList } from './commands/cue-susfactor';
+import { cueSettingsGet, cueSettingsSet } from './commands/cue-settings';
+import { cueRunList, cueRunStop, cueRunStopAll } from './commands/cue-run';
+import {
+	cueBackupCreate,
+	cueBackupDelete,
+	cueBackupDiff,
+	cueBackupInspect,
+	cueBackupList,
+	cueBackupRestore,
+} from './commands/cue-backup';
+import { cueConfigShow, cueConfigValidate } from './commands/cue-config';
+import { addInlinePolicyOptions } from './services/cue-policy-cli';
 import { bundleExport, bundleImport, bundleInspect, bundleValidate } from './commands/bundle';
 import { hostEndpoint, hostStart, hostStatus, hostStop } from './commands/host';
 import {
@@ -1993,19 +2019,20 @@ const cue = encoreCommand(program, 'cue', 'maestroCue', encoreFlags).description
 	'Interact with Maestro Cue automation'
 );
 
-cue
-	.command('trigger <subscription-name>')
-	.description(
-		'Manually trigger a Cue subscription by name (pipeline siblings with identical trigger settings fire too)'
-	)
-	.option('-p, --prompt <text>', 'Override the subscription prompt with custom text')
-	.option('--json', 'Output as JSON (for scripting)')
-	.option('--source-agent-id <id>', 'Agent ID to pass as source context for write-back')
-	.option(
-		'--data-dir <path>',
-		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
-	)
-	.action(cueTrigger);
+addInlinePolicyOptions(
+	cue
+		.command('trigger <subscription-name>')
+		.description(
+			'Manually trigger a Cue subscription by name (pipeline siblings with identical trigger settings fire too)'
+		)
+		.option('-p, --prompt <text>', 'Override the subscription prompt with custom text')
+		.option('--json', 'Output as JSON (for scripting)')
+		.option('--source-agent-id <id>', 'Agent ID to pass as source context for write-back')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+).action(cueTrigger);
 
 cue
 	.command('list')
@@ -2117,103 +2144,114 @@ cue
 // so it works without the desktop app running. The same tasks are listed and
 // editable in the app under Maestro Cue → Scheduled Tasks. See
 // `cue-schedule.ts` for the full flag matrix.
-cue
-	.command('schedule')
-	.description('Create a scheduled task (or --list / --cancel / --reschedule / --pause)')
-	.option('--in <duration>', 'One-shot: fire after a relative delay (e.g. 30s, 20m, 2h, 1d)')
-	.option('--at <timestamp>', 'One-shot: fire at ISO-8601 timestamp or "YYYY-MM-DD HH:MM" (local)')
-	.option('--daily-at <times>', 'Repeating: comma-separated HH:MM times (e.g. 09:00,17:30)')
-	.option('--days <days>', 'Limit --daily-at to these days (e.g. mon,tue,wed,thu,fri)')
-	.option('--every <duration>', 'Repeating: fire on an interval (e.g. 30m, 2h, 1d)')
-	.option('--list', 'List scheduled tasks across agents')
-	.option('--kind <kind>', 'Filter --list by kind: once, daily, interval, all (default: all)')
-	.option('--cancel <name>', 'Cancel a scheduled task by name')
-	.option('--reschedule <name>', 'Change when an existing task fires (pass the timing flag too)')
-	.option('--pause <name>', 'Disable a task without deleting it')
-	.option('--resume <name>', 'Re-enable a paused task')
-	.option('-a, --agent <id-or-name>', 'Target agent (required when creating; scopes other modes)')
-	.option(
-		'-p, --prompt <text>',
-		'Prompt to send when the task fires. With --auto-run: extra instructions for the run'
-	)
-	.option(
-		'--auto-run <documents...>',
-		"Launch an Auto Run of these .md documents (inside the agent's Auto Run folder) instead of sending a prompt. Kept on a failed launch"
-	)
-	.option('--reset-on-completion', 'With --auto-run: uncheck every task when the run finishes')
-	.option('--loop', 'With --auto-run: re-run the documents once every task is checked off')
-	.option('--max-loops <n>', 'With --auto-run: loop ceiling (implies --loop)')
-	.option('--per-document', 'With --auto-run: one agent turn per document instead of one per task')
-	.option('--ignore-model-hints', "With --auto-run: ignore the documents' MAESTRO:MODEL hints")
-	.option(
-		'--model-source <target>',
-		'With --auto-run: where the run\'s model runs, <source id>:<model> or "provider" (as auto-run --model-source)'
-	)
-	.option(
-		'--model-source-context <tokens>',
-		'With --auto-run: context size for the model named by --model-source'
-	)
-	.option('--no-auto-resume', 'With --auto-run: stay paused after an agent error')
-	.option('--auto-resume-after <minutes>', 'With --auto-run: minutes between auto-resume attempts')
-	.option('--max-auto-resumes <n>', 'With --auto-run: auto-resume attempt ceiling')
-	.option(
-		'--worktree-branch <name>',
-		'With --auto-run: create a worktree on this branch when the run fires, and run there'
-	)
-	.option(
-		'--worktree-agent <id-or-name>',
-		'With --auto-run: run in this already-open worktree agent'
-	)
-	.option(
-		'--worktree-path <path>',
-		'With --auto-run: run in the worktree already on disk at this path'
-	)
-	.option(
-		'--base-branch <ref>',
-		'With a worktree flag: ref a new branch is cut from, and the pull request target'
-	)
-	.option('--create-pr', 'With a worktree flag: open a pull request when the run finishes')
-	.option(
-		'--tab <tab-id>',
-		'Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast)'
-	)
-	.option(
-		'--here',
-		'Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent'
-	)
-	.option('--notify', 'Show a toast notification when the task fires')
-	.option('--sticky', 'Make the notify toast sticky (requires --notify)')
-	.option('-m, --message <text>', 'Body for the notify toast (defaults to label/prompt)')
-	.option('-n, --name <name>', 'Custom subscription name (auto-generated when omitted)')
-	.option('-l, --label <text>', 'Human-readable label (defaults to truncated prompt)')
-	.option('--pipeline <name>', 'Pipeline name (default: Tasks)')
-	.option('--grace-minutes <n>', 'Override the default 360-minute grace window')
-	.option(
-		'--tier <level>',
-		'Model tier for the prompt run: low, medium, high (mapped per provider)'
-	)
-	.option(
-		'--model <id>',
-		'Exact model id for the prompt run (instead of --tier). With --auto-run: model for this run only'
-	)
-	.option(
-		'--effort <level>',
-		'Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only'
-	)
-	.option(
-		'--keep-on-failure',
-		'Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)'
-	)
-	.option(
-		'--gate <condition>',
-		'Only run when a local model says the fire meets this condition (edit later with `cue gate`)'
-	)
-	.option(
-		'--gate-on-unavailable <policy>',
-		'With --gate, when no model can answer: run (default) or skip'
-	)
-	.option('--json', 'Output as JSON (for scripting)')
-	.action(cueSchedule);
+addInlinePolicyOptions(
+	cue
+		.command('schedule')
+		.description('Create a scheduled task (or --list / --cancel / --reschedule / --pause)')
+		.option('--in <duration>', 'One-shot: fire after a relative delay (e.g. 30s, 20m, 2h, 1d)')
+		.option(
+			'--at <timestamp>',
+			'One-shot: fire at ISO-8601 timestamp or "YYYY-MM-DD HH:MM" (local)'
+		)
+		.option('--daily-at <times>', 'Repeating: comma-separated HH:MM times (e.g. 09:00,17:30)')
+		.option('--days <days>', 'Limit --daily-at to these days (e.g. mon,tue,wed,thu,fri)')
+		.option('--every <duration>', 'Repeating: fire on an interval (e.g. 30m, 2h, 1d)')
+		.option('--list', 'List scheduled tasks across agents')
+		.option('--kind <kind>', 'Filter --list by kind: once, daily, interval, all (default: all)')
+		.option('--cancel <name>', 'Cancel a scheduled task by name')
+		.option('--reschedule <name>', 'Change when an existing task fires (pass the timing flag too)')
+		.option('--pause <name>', 'Disable a task without deleting it')
+		.option('--resume <name>', 'Re-enable a paused task')
+		.option('-a, --agent <id-or-name>', 'Target agent (required when creating; scopes other modes)')
+		.option(
+			'-p, --prompt <text>',
+			'Prompt to send when the task fires. With --auto-run: extra instructions for the run'
+		)
+		.option(
+			'--auto-run <documents...>',
+			"Launch an Auto Run of these .md documents (inside the agent's Auto Run folder) instead of sending a prompt. Kept on a failed launch"
+		)
+		.option('--reset-on-completion', 'With --auto-run: uncheck every task when the run finishes')
+		.option('--loop', 'With --auto-run: re-run the documents once every task is checked off')
+		.option('--max-loops <n>', 'With --auto-run: loop ceiling (implies --loop)')
+		.option(
+			'--per-document',
+			'With --auto-run: one agent turn per document instead of one per task'
+		)
+		.option('--ignore-model-hints', "With --auto-run: ignore the documents' MAESTRO:MODEL hints")
+		.option(
+			'--model-source <target>',
+			'With --auto-run: where the run\'s model runs, <source id>:<model> or "provider" (as auto-run --model-source)'
+		)
+		.option(
+			'--model-source-context <tokens>',
+			'With --auto-run: context size for the model named by --model-source'
+		)
+		.option('--no-auto-resume', 'With --auto-run: stay paused after an agent error')
+		.option(
+			'--auto-resume-after <minutes>',
+			'With --auto-run: minutes between auto-resume attempts'
+		)
+		.option('--max-auto-resumes <n>', 'With --auto-run: auto-resume attempt ceiling')
+		.option(
+			'--worktree-branch <name>',
+			'With --auto-run: create a worktree on this branch when the run fires, and run there'
+		)
+		.option(
+			'--worktree-agent <id-or-name>',
+			'With --auto-run: run in this already-open worktree agent'
+		)
+		.option(
+			'--worktree-path <path>',
+			'With --auto-run: run in the worktree already on disk at this path'
+		)
+		.option(
+			'--base-branch <ref>',
+			'With a worktree flag: ref a new branch is cut from, and the pull request target'
+		)
+		.option('--create-pr', 'With a worktree flag: open a pull request when the run finishes')
+		.option(
+			'--tab <tab-id>',
+			'Deliver the prompt into this existing AI tab of --agent (waits behind a busy turn, marks the tab unread, never moves the view; a closed tab falls back to a new tab + toast)'
+		)
+		.option(
+			'--here',
+			'Like --tab, for the AI tab this command runs from (an agent scheduling its own follow-up); --agent defaults to that agent'
+		)
+		.option('--notify', 'Show a toast notification when the task fires')
+		.option('--sticky', 'Make the notify toast sticky (requires --notify)')
+		.option('-m, --message <text>', 'Body for the notify toast (defaults to label/prompt)')
+		.option('-n, --name <name>', 'Custom subscription name (auto-generated when omitted)')
+		.option('-l, --label <text>', 'Human-readable label (defaults to truncated prompt)')
+		.option('--pipeline <name>', 'Pipeline name (default: Tasks)')
+		.option('--grace-minutes <n>', 'Override the default 360-minute grace window')
+		.option(
+			'--tier <level>',
+			'Model tier for the prompt run: low, medium, high (mapped per provider)'
+		)
+		.option(
+			'--model <id>',
+			'Exact model id for the prompt run (instead of --tier). With --auto-run: model for this run only'
+		)
+		.option(
+			'--effort <level>',
+			'Effort for the prompt run: low, medium, high (mapped per provider). With --auto-run: reasoning effort for this run only'
+		)
+		.option(
+			'--keep-on-failure',
+			'Keep the subscription on a failed/timed-out run (default: self-destructs on both success and failure)'
+		)
+		.option(
+			'--gate <condition>',
+			'Only run when a local model says the fire meets this condition (edit later with `cue gate`)'
+		)
+		.option(
+			'--gate-on-unavailable <policy>',
+			'With --gate, when no model can answer: run (default) or skip'
+		)
+		.option('--data-dir <path>', 'Maestro data directory to use (overrides MAESTRO_USER_DATA)')
+		.option('--json', 'Output as JSON (for scripting)')
+).action(cueSchedule);
 
 // Cue pipeline subcommands - manage entries in cue-pipeline-layout.json.
 // Designed for batch scaffolding (e.g. PowerShell scripts that bootstrap
@@ -2263,6 +2301,16 @@ cuePipeline
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cuePipelineRemove);
 
+cuePipeline
+	.command('rename <old-name> <new-name>')
+	.description('Rename a Cue pipeline across every participating .maestro/cue.yaml and layout file')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePipelineRename);
+
 // Cue engine subcommands - run Maestro Cue unattended, without the desktop
 // app, and inspect/control that runner. See `cue-engine.ts` for what the
 // standalone engine can and cannot do relative to the desktop app's own
@@ -2272,56 +2320,57 @@ const cueEngine = cue
 	.command('engine')
 	.description('Run Maestro Cue unattended (no desktop app) and control that runner');
 
-cueEngine
-	.command('start')
-	.description(
-		'Start the Cue engine in this process and block until Ctrl+C / stopped. Agents inherit the whole environment unless MAESTRO_SERVER_MODE=1 (set by the server unit and image), which passes only the server allowlist plus MAESTRO_SERVER_ENV_ALLOW and declared secrets'
-	)
-	.option('--json', 'Print machine-readable start/failure status')
-	.option(
-		'--data-dir <path>',
-		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
-	)
-	.addOption(
-		new Option(
-			'--log-format <format>',
-			'Log line format: text, or one JSON object per line on stderr'
+addInlinePolicyOptions(
+	cueEngine
+		.command('start')
+		.description(
+			'Start the Cue engine in this process and block until Ctrl+C / stopped. Agents inherit the whole environment unless MAESTRO_SERVER_MODE=1 (set by the server unit and image), which passes only the server allowlist plus MAESTRO_SERVER_ENV_ALLOW and declared secrets'
 		)
-			.choices(['text', 'json'])
-			.default('text')
-	)
-	.option(
-		'--require-ready',
-		'Refuse to start (exit 1, nothing armed) when the readiness check finds any gap; see "cue engine check"'
-	)
-	.option(
-		'--status-port <port>',
-		'Serve /healthz, /readyz and /status on 127.0.0.1 at this port (documented port: 7433). Off unless given',
-		(value) => {
-			try {
-				return parseCliPort(value, '--status-port');
-			} catch (err) {
-				throw new InvalidArgumentError((err as Error).message);
+		.option('--json', 'Print machine-readable start/failure status')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.addOption(
+			new Option(
+				'--log-format <format>',
+				'Log line format: text, or one JSON object per line on stderr'
+			)
+				.choices(['text', 'json'])
+				.default('text')
+		)
+		.option(
+			'--require-ready',
+			'Refuse to start (exit 1, nothing armed) when the readiness check finds any gap; see "cue engine check"'
+		)
+		.option(
+			'--status-port <port>',
+			'Serve /healthz, /readyz and /status on 127.0.0.1 at this port (documented port: 7433). Off unless given',
+			(value) => {
+				try {
+					return parseCliPort(value, '--status-port');
+				} catch (err) {
+					throw new InvalidArgumentError((err as Error).message);
+				}
 			}
-		}
-	)
-	.option(
-		'--drain-timeout <seconds>',
-		'On SIGTERM/SIGINT, let runs in flight finish for this long before stopping them; a second signal stops at once',
-		(value) => {
-			try {
-				return parseCliSeconds(value, '--drain-timeout');
-			} catch (err) {
-				throw new InvalidArgumentError((err as Error).message);
-			}
-		},
-		90
-	)
-	.option(
-		'--notify-webhook <url>',
-		'POST a JSON notice for every notify action and every expired agent login to this http(s) URL'
-	)
-	.action((opts) => cueEngineStart({ ...opts, version: cliVersion }));
+		)
+		.option(
+			'--drain-timeout <seconds>',
+			'On SIGTERM/SIGINT, let runs in flight finish for this long before stopping them; a second signal stops at once',
+			(value) => {
+				try {
+					return parseCliSeconds(value, '--drain-timeout');
+				} catch (err) {
+					throw new InvalidArgumentError((err as Error).message);
+				}
+			},
+			90
+		)
+		.option(
+			'--notify-webhook <url>',
+			'POST a JSON notice for every notify action and every expired agent login to this http(s) URL'
+		)
+).action((opts) => cueEngineStart({ ...opts, version: cliVersion }));
 
 cueEngine
 	.command('check')
@@ -2371,6 +2420,410 @@ cueEngine
 		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
 	)
 	.action(cueEngineInspect);
+
+cueEngine
+	.command('enable')
+	.description('Start the Cue engine inside the running Maestro desktop app')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory whose desktop app is targeted (must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueEngineEnable);
+
+allowWhileEncoreOff(
+	cueEngine
+		.command('disable')
+		.description('Stop the Cue engine inside the running Maestro desktop app')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory whose desktop app is targeted (must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueEngineDisable)
+);
+
+// Cue boundary policy & waiver ledger management (PR-1C)
+const cuePolicy = cue
+	.command('policy')
+	.description(
+		'Inspect and manage Maestro Cue boundary rules, presets, waivers, escalations, and audit receipts'
+	);
+
+cuePolicy
+	.command('list')
+	.description('List canonical Cue boundary policy rules (optionally filtered by tier)')
+	.option('--tier <tier>', 'Filter by policy tier: 0, 1, 2, or 3')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyList);
+
+cuePolicy
+	.command('preset [action] [preset]')
+	.description(
+		'Get or set the host Cue boundary preset (get | set <strict|balanced|power-user|custom>)'
+	)
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((action, presetValue, opts) => cuePolicyPreset(action, presetValue, opts));
+
+cuePolicy
+	.command('waivers')
+	.description('List active (or all) Cue policy waivers')
+	.option('--active', 'Show active waivers only (default)')
+	.option('--all', 'Include expired, consumed, and revoked waivers')
+	.option('--policy <id>', 'Filter by policy ID')
+	.option('--project <path>', 'Filter by project root path')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyWaivers);
+
+cuePolicy
+	.command('waive <policy-id>')
+	.description('Grant a scoped waiver for an overridable Tier 1/2/3 Cue policy rule')
+	.requiredOption(
+		'--scope <scope>',
+		'Waiver scope: once, duration, subscription, pipeline, project, or global'
+	)
+	.option(
+		'--ttl <duration>',
+		'Duration for --scope duration or Tier 3 subscription (e.g. 15m, 1h, 24h, 7d)'
+	)
+	.option('--subscription <name>', 'Bind waiver to a specific subscription name')
+	.option('--pipeline <name>', 'Bind waiver to a specific pipeline name')
+	.option('--project <path>', 'Bind waiver to a project root path')
+	.option('--override-value <json>', 'Optional numeric or JSON override value for guardrail rules')
+	.option(
+		'--reason <text>',
+		'Reason recorded in the audit receipt (required >= 8 chars for Tier 3)'
+	)
+	.option('--confirm-phrase <exact>', 'Exact typed confirmation phrase required for Tier 3 rules')
+	.option(
+		'--policy-key-file <path>',
+		'Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable'
+	)
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyWaive);
+
+cuePolicy
+	.command('revoke [waiver-id]')
+	.description('Revoke one Cue policy waiver by ID or all active waivers with --all')
+	.option('--all', 'Revoke all active waivers (optionally scoped by --project or --tier)')
+	.option('--project <path>', 'With --all: only revoke waivers scoped to this project root')
+	.option('--tier <tier>', 'With --all: only revoke waivers of tier 1, 2, or 3')
+	.option('--reason <text>', 'Reason recorded in the audit receipt')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyRevoke);
+
+cuePolicy
+	.command('escalations')
+	.description('List pending runtime Cue policy escalations awaiting resolution')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyEscalations);
+
+cuePolicy
+	.command('resolve <escalation-id>')
+	.description(
+		'Approve or abort a parked Cue policy escalation using its single-use correlation token'
+	)
+	.option('--approve', 'Approve the escalation and resume the parked run')
+	.option('--abort', 'Abort the escalation without running')
+	.requiredOption('--token <tok>', 'Single-use correlation token from `cue policy escalations`')
+	.option('--scope <scope>', 'Waiver scope when approving (default: once)')
+	.option(
+		'--ttl <duration>',
+		'Waiver duration when approving with --scope duration (e.g. 15m, 1h, 24h, 7d)'
+	)
+	.option('--override-value <json>', 'Optional JSON override value when approving')
+	.option(
+		'--reason <text>',
+		'Reason recorded in the audit receipt (required >= 8 chars for Tier 3)'
+	)
+	.option(
+		'--confirm-phrase <exact>',
+		'Exact typed confirmation phrase required for Tier 3 approvals'
+	)
+	.option(
+		'--policy-key-file <path>',
+		'Explicit 0400/0600 key file for headless Tier 3 policy receipts when OS keyring is unavailable'
+	)
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyResolve);
+
+cuePolicy
+	.command('audit')
+	.description('Query the hash-chained Cue policy audit trail')
+	.option('-n, --limit <n>', 'Maximum audit events to return (default: 50)')
+	.option('--policy <id>', 'Filter by policy ID')
+	.option('--kind <kind>', 'Filter by audit event kind')
+	.option('--since <iso>', 'Only events at or after this ISO-8601 timestamp or epoch ms')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cuePolicyAudit);
+
+// Cue 0DIN SusFactor quarantine management (PR-1C)
+const cueSusFactor = cue
+	.command('susfactor')
+	.description('Inspect, allow, and dismiss quarantined 0DIN SusFactor prompt-injection blocks');
+
+cueSusFactor
+	.command('list')
+	.description('List quarantined SusFactor blocks')
+	.option('--session <id>', 'Filter by session/agent ID')
+	.option('--subscription <name>', 'Filter by subscription name')
+	.option('--all', 'Include previously allowed blocks')
+	.option('-n, --limit <n>', 'Maximum blocks to return')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueSusFactorList);
+
+cueSusFactor
+	.command('allow <subscription-id> <content-hash>')
+	.description('Allow a quarantined SusFactor item (writes a Tier 2 policy receipt)')
+	.option('--reason <text>', 'Optional reason recorded in the policy receipt')
+	.option('--dispatch', 'Re-dispatch the quarantined item immediately if supported')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueSusFactorAllow);
+
+cueSusFactor
+	.command('dismiss <subscription-id> <content-hash>')
+	.description('Dismiss a quarantined SusFactor item without running it')
+	.option('--reason <text>', 'Optional reason recorded in the audit trail')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueSusFactorDismiss);
+
+// Cue global settings management (PR-4)
+const cueSettings = cue
+	.command('settings')
+	.description('Read and update global Maestro Cue settings across participating cue.yaml files');
+
+cueSettings
+	.command('get')
+	.description('Show merged global Cue settings')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueSettingsGet);
+
+addInlinePolicyOptions(
+	cueSettings
+		.command('set')
+		.description('Update global Cue settings (policy-gated via CuePolicyService)')
+		.option('--timeout-minutes <n>', 'Run timeout in minutes')
+		.option('--timeout-on-fail <mode>', 'Fan-in timeout behavior: break or continue')
+		.option('--max-concurrent <n>', 'Max concurrent runs per session')
+		.option('--queue-size <n>', 'Per-session queue capacity (0 = no buffering)')
+		.option('--max-global-concurrent <n>', 'Max concurrent Cue runs across all agents')
+		.option('--max-chain-depth <n>', 'Max chain propagation hops from root trigger')
+		.option('--max-chain-runs <n>', 'Max total runs spawned per chain root')
+		.option('--max-runs-per-hour <n>', 'Sliding-window runs per hour cap per subscription')
+		.option(
+			'--circuit-breaker-failures <n>',
+			'Consecutive failures before tripping circuit breaker'
+		)
+		.option(
+			'--circuit-breaker-cooldown-minutes <n>',
+			'Cooldown in minutes after circuit breaker trips'
+		)
+		.option('--max-cost-usd-per-day <usd>', 'Rolling 24h USD spend cap across Cue runs')
+		.option('--max-tokens-per-day <n>', 'Rolling 24h token cap fallback when USD is omitted')
+		.option('--susfactor-enabled <bool>', 'Enable or disable 0DIN SusFactor scanning (true|false)')
+		.option('--susfactor-threshold <n>', 'SusFactor block threshold (0..1)')
+		.option('--susfactor-fail-mode <mode>', 'SusFactor fail mode: open, closed, or escalate')
+		.option('--susfactor-max-chars <n>', 'Max characters scored and injected for external bodies')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+).action(cueSettingsSet);
+
+// Cue live run management (PR-4)
+const cueRun = cue
+	.command('run')
+	.description('List and stop active Cue runs in the running Maestro desktop engine');
+
+cueRun
+	.command('list')
+	.description('List currently active Cue runs')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory whose desktop app is targeted (must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueRunList);
+
+allowWhileEncoreOff(
+	cueRun
+		.command('stop <run-id>')
+		.description('Stop a specific active Cue run by ID')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory whose desktop app is targeted (must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueRunStop)
+);
+
+allowWhileEncoreOff(
+	cueRun
+		.command('stop-all')
+		.description('Stop all currently active Cue runs')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory whose desktop app is targeted (must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueRunStopAll)
+);
+
+// Cue backup snapshot management (PR-4, Electron-free cue-backup-manager)
+const cueBackup = cue
+	.command('backup')
+	.description('Create, list, inspect, diff, restore, and delete Cue configuration backups');
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('create')
+		.description('Create a new zip backup of every workspace .maestro/cue.yaml and prompts')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupCreate)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('list')
+		.description('List Cue backups in the data directory, newest first')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupList)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('inspect <id>')
+		.description('Inspect a backup manifest (accepts filename, unique prefix, or path)')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupInspect)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('diff <id>')
+		.description('Compare every file in a backup against its live counterpart on disk')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupDiff)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('restore <id>')
+		.description('Restore a single file (--file <rel>) or all files (--all) from a backup')
+		.option('--file <rel>', 'Relative path inside .maestro/ to restore (e.g. cue.yaml)')
+		.option('--workspace <id>', 'Workspace ID when --file appears in multiple workspaces')
+		.option('--all', 'Restore every file in the backup (default when --file is omitted)')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupRestore)
+);
+
+allowWhileEncoreOff(
+	cueBackup
+		.command('delete <id>')
+		.description('Delete a backup zip from the cue-backups directory')
+		.option(
+			'--data-dir <path>',
+			'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+		)
+		.option('--json', 'Output as JSON (for scripting)')
+		.action(cueBackupDelete)
+);
+
+// Cue YAML config inspection and validation (PR-4)
+const cueConfig = cue
+	.command('config')
+	.description('Show and validate .maestro/cue.yaml files against schema and boundary policies');
+
+cueConfig
+	.command('show [agent-or-path]')
+	.description('Print the raw .maestro/cue.yaml for an agent or project directory')
+	.option('-a, --agent <id-or-name>', 'Agent ID or name whose cue.yaml to display')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueConfigShow);
+
+cueConfig
+	.command('validate [path-or-agent]')
+	.description('Validate a .maestro/cue.yaml file against Cue schema and boundary policies')
+	.option('-a, --agent <id-or-name>', 'Agent ID or name whose cue.yaml to validate')
+	.option(
+		'--data-dir <path>',
+		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueConfigValidate);
 
 // Bundle commands - pack a Cue pipeline or one agent into a portable zip, and
 // import one. With the app running (and no --data-dir), export and import go
@@ -2423,37 +2876,61 @@ bundle
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(bundleInspect);
 
-bundle
-	.command('import <bundle>')
-	.description(
-		'Import a bundle into the running app, or with it closed into a data directory, plus local workspace folders. Prints the plan, shell commands included, before the first write'
-	)
-	.option(
-		'-w, --workspace <key=path>',
-		'Map a bundle workspace to its own local folder (repeatable, one per workspace)',
-		(val: string, prev: string[]) => [...prev, val],
-		[] as string[]
-	)
-	.option(
-		'--agent-path <tool=path>',
-		'Set the binary a provider runs, e.g. claude-code=/usr/local/bin/claude (repeatable)',
-		(val: string, prev: string[]) => [...prev, val],
-		[] as string[]
-	)
-	.option('--data-dir <path>', 'Import into this Maestro data directory instead of the default')
-	.option('--dry-run', 'Report everything the import would do, including conflicts; write nothing')
-	.option('--force', 'Overwrite conflicting agents, subscriptions, playbooks, files, and paths')
-	.option('-g, --group <id>', 'Put the agents the import creates in this Left Bar group')
-	.option(
-		'--no-local',
-		"Ignore an exact copy's machine data (secret values, binary paths, SSH, folders)"
-	)
-	.option(
-		'--reject-shell-commands',
-		'Refuse the import, before anything is written, if any subscription runs a shell command'
-	)
-	.option('--json', 'Output as JSON (for scripting): one document, after the import')
-	.action((bundlePath, options) => bundleImport(cliVersion, bundlePath, options));
+addInlinePolicyOptions(
+	bundle
+		.command('import <bundle>')
+		.description(
+			'Import a bundle into the running app, or with it closed into a data directory, plus local workspace folders. Prints the plan, shell commands included, before the first write'
+		)
+		.option(
+			'-w, --workspace <key=path>',
+			'Map a bundle workspace to its own local folder (repeatable, one per workspace)',
+			(val: string, prev: string[]) => [...prev, val],
+			[] as string[]
+		)
+		.option(
+			'--agent-path <tool=path>',
+			'Set the binary a provider runs, e.g. claude-code=/usr/local/bin/claude (repeatable)',
+			(val: string, prev: string[]) => [...prev, val],
+			[] as string[]
+		)
+		.option('--data-dir <path>', 'Import into this Maestro data directory instead of the default')
+		.option(
+			'--dry-run',
+			'Report everything the import would do, including conflicts; write nothing'
+		)
+		.option('--force', 'Overwrite conflicting agents, subscriptions, playbooks, files, and paths')
+		.option('-g, --group <id>', 'Put the agents the import creates in this Left Bar group')
+		.option(
+			'--use-local',
+			"Apply an exact copy's machine data (secret values, binary paths, SSH, folders; off by default)"
+		)
+		.option(
+			'--no-local',
+			"Ignore an exact copy's machine data (secret values, binary paths, SSH, folders; default)"
+		)
+		.option(
+			'--allow-shell',
+			'Allow importing subscriptions that run shell commands (refused by default)'
+		)
+		.option(
+			'--reject-shell-commands',
+			'Refuse the import, before anything is written, if any subscription runs a shell command (default)'
+		)
+		.option(
+			'--allow-mcp',
+			'Allow importing or merging .mcp.json MCP server definitions (refused by default)'
+		)
+		.option(
+			'--allow-executables',
+			'Allow importing skill scripts with executable (0755) permissions (refused by default)'
+		)
+		.option(
+			'--start-active',
+			'Keep imported Cue triggers enabled instead of pausing them on import (paused by default)'
+		)
+		.option('--json', 'Output as JSON (for scripting): one document, after the import')
+).action((bundlePath, options) => bundleImport(cliVersion, bundlePath, options));
 
 // Director's Notes commands
 const directorNotes = encoreCommand(

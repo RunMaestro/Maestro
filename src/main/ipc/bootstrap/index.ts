@@ -57,6 +57,7 @@ import {
 	registerDirectorNotesHandlers,
 	registerCrossAgentHandlers,
 	registerCueHandlers,
+	registerCuePolicyHandlers,
 	registerCueBackupHandlers,
 	registerCueBundleHandlers,
 	registerWakatimeHandlers,
@@ -268,6 +269,11 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Cue - event-driven automation engine
 	registerCueHandlers({
 		getCueEngine: deps.getCueEngine,
+		settingsStore: deps.settingsStore,
+	});
+
+	// Cue Policy & SusFactor quarantine - split remote-safe vs Desktop/CLI-only channels
+	registerCuePolicyHandlers({
 		settingsStore: deps.settingsStore,
 	});
 

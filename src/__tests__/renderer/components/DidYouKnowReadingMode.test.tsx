@@ -84,7 +84,7 @@ describe('DidYouKnow reading mode', () => {
 		expect(dialog).toHaveAttribute('aria-modal', 'true');
 		expect(screen.getByRole('button', { name: 'Read more' })).toBeEnabled();
 		expect(screen.queryByRole('button', { name: 'Back to tips' })).not.toBeInTheDocument();
-		expect(screen.getByText(order[0].body[0])).toBeInTheDocument();
+		expect(screen.getByText(order[0].summary)).toBeInTheDocument();
 		expect(result.current.getTopLayer()).toMatchObject({ blocksLowerLayers: true });
 		expect(openBrowserTabAt).toHaveBeenCalledTimes(1);
 		expect(useSessionStore.getState().sessions[0].browserTabs).toBe(tabs);

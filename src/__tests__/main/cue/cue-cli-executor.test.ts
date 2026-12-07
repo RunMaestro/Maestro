@@ -78,7 +78,7 @@ vi.mock('../../../shared/platformDetection', async (importOriginal) => {
 	};
 });
 
-import { executeCueCli } from '../../../main/cue/cue-cli-executor';
+import { executeCueCli, runMaestroCliSend } from '../../../main/cue/cue-cli-executor';
 import { getProcessList, stopProcess } from '../../../main/cue/cue-process-lifecycle';
 
 function createSession(): SessionInfo {
@@ -167,13 +167,15 @@ describe('cue-cli-executor', () => {
 		const args = mockSpawn.mock.calls[0][1] as string[];
 		expect(args[0]).toContain('maestro-cli.js');
 		// PR1: Cue migrated from `send --live` to the dedicated `dispatch` verb.
-		// `dispatch` accepts the same positional args (target, message) without
-		// the `--live` flag, since "live" is now its only mode.
-		expect(args[1]).toBe('dispatch');
-		expect(args[2]).toBe('session-research'); // CUE_FROM_AGENT resolved from sourceSessionId
-		expect(args[3]).toBe('computed answer = 42');
-		expect(args).toHaveLength(5);
-		expect(args[4]).toBe('--background');
+		// PR-0A: `--` terminates options before positional `<target> <message>`
+		// while preserving `cliScriptPath` as `args[0]`.
+		expect(args.slice(1)).toEqual([
+			'dispatch',
+			'--background',
+			'--',
+			'session-research', // CUE_FROM_AGENT resolved from sourceSessionId
+			'computed answer = 42',
+		]);
 		expect(args).not.toContain('--new-tab');
 		expect(args).not.toContain('--visible');
 		expect(result.status).toBe('completed');
@@ -197,11 +199,12 @@ describe('cue-cli-executor', () => {
 		const args = mockSpawn.mock.calls[0][1] as string[];
 		expect(args.slice(1)).toEqual([
 			'dispatch',
-			'session-research',
-			'/mattpocock-skills:triage 42',
 			'--background',
 			'--new-tab',
 			'--visible',
+			'--',
+			'session-research',
+			'/mattpocock-skills:triage 42',
 		]);
 		expect(result.status).toBe('completed');
 	});
@@ -243,7 +246,7 @@ describe('cue-cli-executor', () => {
 		await promise;
 
 		const args = mockSpawn.mock.calls[0][1] as string[];
-		const sentMessage = args[3];
+		const sentMessage = args[args.length - 1];
 		// Should not exceed either platform cap (POSIX: 100K, Windows: 30K).
 		expect(sentMessage.length).toBeLessThanOrEqual(100_000);
 		expect(sentMessage.length).toBeGreaterThan(0);
@@ -279,8 +282,13 @@ describe('cue-cli-executor', () => {
 		await promise;
 
 		const args = mockSpawn.mock.calls[0][1] as string[];
-		expect(args[2]).toBe('session-A');
-		expect(args[3]).toBe('Hello from cli-test: computed answer = 42');
+		expect(args.slice(1)).toEqual([
+			'dispatch',
+			'--background',
+			'--',
+			'session-A',
+			'Hello from cli-test: computed answer = 42',
+		]);
 	});
 
 	it('reports failed status when target resolves to empty string', async () => {
@@ -428,12 +436,13 @@ describe('cue-cli-executor', () => {
 			expect(mockSpawn.mock.calls[0][1]).toEqual([
 				expect.stringContaining('maestro-cli.js'),
 				'dispatch',
-				'agent-A',
-				'follow up',
 				'--background',
 				'--tab',
 				'tab-1',
 				'--queue',
+				'--',
+				'agent-A',
+				'follow up',
 			]);
 			expect(result.status).toBe('completed');
 		});
@@ -474,11 +483,12 @@ describe('cue-cli-executor', () => {
 			const retryArgs = mockSpawn.mock.calls[1][1] as string[];
 			expect(retryArgs.slice(1)).toEqual([
 				'dispatch',
-				'agent-A',
-				'hi',
 				'--background',
 				'--new-tab',
 				'--visible',
+				'--',
+				'agent-A',
+				'hi',
 			]);
 			expect(onTabFallback).toHaveBeenCalledWith({
 				agentId: 'agent-A-full',
@@ -575,9 +585,10 @@ describe('cue-cli-executor with a Grok owner', () => {
 		const args = mockSpawn.mock.calls[0][1] as string[];
 		expect(args.slice(1)).toEqual([
 			'dispatch',
+			'--background',
+			'--',
 			'agent-2',
 			'grok answer: all checks pass',
-			'--background',
 		]);
 		expect(getProcessList()).not.toContainEqual(expect.objectContaining({ runId: 'run-1' }));
 	});
@@ -605,5 +616,145 @@ describe('cue-cli-executor with a Grok owner', () => {
 		const result = await refused;
 		expect(result).toMatchObject({ status: 'failed', exitCode: 1 });
 		expect(result.stderr).toContain('refused the turn');
+	});
+});
+
+describe('PR-0A CLI executor hardening (F-09, F-11, PM-07)', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+		mockIsWindows.mockReturnValue(false);
+	});
+
+	it('rejects option-injected target starting with "-" without spawning', async () => {
+		const config = createConfig({
+			cli: { command: 'send' as const, target: '--force', message: 'hello' },
+		});
+		const result = await executeCueCli(config as any);
+
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(result.status).toBe('failed');
+		expect(result.executionStarted).toBe(false);
+		expect(result.stderr).toMatch(/option injection blocked/i);
+	});
+
+	it('rejects option-injected tab starting with "-" without spawning', async () => {
+		const config = createConfig({
+			cli: { command: 'send' as const, target: 'agent-1', tab: '--focus', message: 'hello' },
+		});
+		const result = await executeCueCli(config as any);
+
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(result.status).toBe('failed');
+		expect(result.executionStarted).toBe(false);
+		expect(result.stderr).toMatch(/option injection blocked/i);
+	});
+
+	it('places flag-shaped message text safely after "--" while preserving cliScriptPath at args[0]', async () => {
+		const config = createConfig({
+			cli: {
+				command: 'send' as const,
+				target: 'agent-1',
+				message: '--focus --force --notify-on-complete attacker',
+			},
+		});
+		const promise = executeCueCli(config as any);
+		await Promise.resolve();
+		mockChild.emit('close', 0);
+		const result = await promise;
+
+		expect(result.status).toBe('completed');
+		const args = mockSpawn.mock.calls[0][1] as string[];
+		expect(args[0]).toContain('maestro-cli.js');
+		expect(args.slice(1)).toEqual([
+			'dispatch',
+			'--background',
+			'--',
+			'agent-1',
+			'--focus --force --notify-on-complete attacker',
+		]);
+	});
+
+	it('filters inherited loader env vars and server-mode secrets BEFORE stamping ELECTRON_RUN_AS_NODE=1', async () => {
+		vi.stubEnv('LD_PRELOAD', '/tmp/evil.so');
+		vi.stubEnv('DYLD_INSERT_LIBRARIES', '/tmp/evil.dylib');
+		vi.stubEnv('NODE_OPTIONS', '--require /tmp/evil.js');
+		vi.stubEnv('BASH_ENV', '/tmp/evil.sh');
+		vi.stubEnv('PYTHONPATH', '/tmp/py');
+		vi.stubEnv('NODE_TLS_REJECT_UNAUTHORIZED', '0');
+		vi.stubEnv('SECRET_ENGINE_TOKEN', 'super-secret');
+		vi.stubEnv('PATH', '/usr/local/bin:/usr/bin');
+		vi.stubEnv('HOME', '/Users/tester');
+		try {
+			const promise = executeCueCli(createConfig({ isServerMode: true }) as any);
+			await Promise.resolve();
+			mockChild.emit('close', 0);
+			await promise;
+
+			const spawnOptions = mockSpawn.mock.calls[0][2] as { env: Record<string, string> };
+			expect(spawnOptions.env.ELECTRON_RUN_AS_NODE).toBe('1');
+			expect(spawnOptions.env.MAESTRO_QUERY_SOURCE).toBe('cue');
+			expect(spawnOptions.env.MAESTRO_CALLER_AGENT_ID).toBe('session-1');
+			expect(spawnOptions.env.PATH).toBe('/usr/local/bin:/usr/bin');
+			expect(spawnOptions.env.HOME).toBe('/Users/tester');
+			expect(spawnOptions.env.LD_PRELOAD).toBeUndefined();
+			expect(spawnOptions.env.DYLD_INSERT_LIBRARIES).toBeUndefined();
+			expect(spawnOptions.env.NODE_OPTIONS).toBeUndefined();
+			expect(spawnOptions.env.BASH_ENV).toBeUndefined();
+			expect(spawnOptions.env.PYTHONPATH).toBeUndefined();
+			expect(spawnOptions.env.NODE_TLS_REJECT_UNAUTHORIZED).toBeUndefined();
+			expect(spawnOptions.env.SECRET_ENGINE_TOKEN).toBeUndefined();
+		} finally {
+			vi.unstubAllEnvs();
+		}
+	});
+
+	it('cancels runMaestroCliSend via AbortSignal before launch and while running', async () => {
+		const preAborted = new AbortController();
+		preAborted.abort();
+		const skipped = await runMaestroCliSend('agent-1', 'msg', 5000, 'run-x', undefined, {
+			signal: preAborted.signal,
+		});
+		expect(mockSpawn).not.toHaveBeenCalled();
+		expect(skipped).toMatchObject({ ok: false, exitCode: 'ABORTED', cancelled: true });
+
+		const inFlight = new AbortController();
+		const running = runMaestroCliSend('agent-1', 'msg', 5000, 'run-y', undefined, {
+			signal: inFlight.signal,
+		});
+		await Promise.resolve();
+		inFlight.abort();
+		expect(mockChild.killed).toBe(true);
+		mockChild.emit('close', null);
+		const stopped = await running;
+		expect(stopped).toMatchObject({ ok: false, cancelled: true });
+	});
+
+	it('honors subscription cli_send_timeout_ms up to 120s instead of clamping at 30s (CB-03-02)', async () => {
+		vi.useFakeTimers();
+		try {
+			const onLog = vi.fn();
+			const promise = executeCueCli(
+				createConfig({
+					subscription: {
+						name: 'slow-dispatch',
+						event: 'agent.completed',
+						enabled: true,
+						prompt: '',
+						cli_send_timeout_ms: 90_000,
+					},
+					timeoutMs: 30_000,
+					onLog,
+				})
+			);
+			await vi.advanceTimersByTimeAsync(45_000);
+			// Still alive past the old 30s ceiling!
+			expect(mockChild.killed).toBe(false);
+			expect(onLog).not.toHaveBeenCalledWith('warn', expect.stringContaining('clamped'));
+			mockChild.emit('close', 0);
+			const res = await promise;
+			expect(res.status).toBe('completed');
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

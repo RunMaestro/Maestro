@@ -5330,9 +5330,13 @@ interface MaestroAPI {
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
+			sessionId?: string,
+			options?: { preserveForeign?: boolean }
+		) => Promise<{ changed: boolean; content: string }>;
+		deleteYaml: (
+			projectRoot: string,
 			sessionId?: string
-		) => Promise<{ changed: boolean }>;
-		deleteYaml: (projectRoot: string, sessionId?: string) => Promise<boolean>;
+		) => Promise<{ deleted: boolean; preservedForeign: number }>;
 		renamePipeline: (
 			oldName: string,
 			newName: string
@@ -5372,6 +5376,10 @@ interface MaestroAPI {
 
 	// Cue Bundle API (export / import a pipeline or an agent as a portable zip)
 	cueBundle: import('../main/preload/cueBundle').CueBundleApi;
+
+	// Cue Policy & SusFactor quarantine APIs
+	cuePolicy: import('../main/preload/cuePolicy').CuePolicyApi;
+	cueSusFactor: import('../main/preload/cuePolicy').CueSusFactorApi;
 
 	// Pianola API (autonomous manager: rules + decision log)
 	// All channels reject with 'PianolaDisabled' when the Encore flag is off.

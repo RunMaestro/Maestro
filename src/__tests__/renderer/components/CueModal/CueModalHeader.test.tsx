@@ -118,7 +118,7 @@ describe('CueModalHeader', () => {
 	it('close button fires onClose', () => {
 		const props = makeProps();
 		render(<CueModalHeader {...props} />);
-		fireEvent.click(screen.getByTitle('Close'));
+		fireEvent.click(screen.getByTitle('Close (Esc)'));
 		expect(props.onClose).toHaveBeenCalled();
 	});
 });

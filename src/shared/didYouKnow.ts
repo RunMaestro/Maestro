@@ -12,14 +12,20 @@ export interface DidYouKnowTip {
 	id: string;
 	/** Feature name as spelled in the app. */
 	title: string;
-	/** One-sentence hook that works even if the body is never read. */
+	/** One-sentence hook that works even if nothing else is read. */
 	headline: string;
-	/** Two to four short paragraphs of plain text, without markdown. */
-	body: string[];
-	/** lucide-react export name, resolved by the card. */
+	/** One or two short sentences of plain text, without markdown. Read more holds the rest. */
+	summary: string;
+	/**
+	 * A request the user can type or say to their agent to do this for them,
+	 * without quotes. Every tip has one: the gallery's point is that the agent
+	 * can drive Maestro. Only for actions an agent can really take (maestro-cli).
+	 */
+	ask: string;
+	/** Label above the ask line, when the default would repeat the tip itself. */
+	askCaption?: string;
+	/** lucide-react export name, the icon plate shown until the tip's painting ships. */
 	icon: string;
-	/** Screenshot filename under src/renderer/assets/did-you-know/, cropped to the frame aperture aspect. Omit for an icon plate. */
-	art?: string;
 	/** Live element CSS selector, reusing data-tour attributes when a static image is less helpful. */
 	spotlightSelector?: string;
 	/** UiSurface.id used by the primary button. */
@@ -28,22 +34,29 @@ export interface DidYouKnowTip {
 	shortcutId?: string;
 	/** Page under docs/ without .md, opened by the in-app Read more action. */
 	docsSlug?: string;
-	/** Example maestro-cli invocation displayed as a copyable code chip. */
-	cli?: string;
 	/** When disabled, the card offers Turn it on instead of Open it. */
 	encore?: UiSurfaceEncoreFlag;
 }
 
 export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 	{
+		id: 'just-ask-your-agent',
+		title: 'Just Ask Your Agent',
+		headline: 'You never have to find the button.',
+		summary:
+			'Your agent drives all of Maestro for you: Cue pipelines, Auto Runs, snoozed tabs, other agents. Say what you want, typed or spoken.',
+		ask: "Every weekday at 9am, have the Docs agent summarize yesterday's commits",
+		askCaption: 'Try saying',
+		icon: 'MessagesSquare',
+		docsSlug: 'cli',
+	},
+	{
 		id: 'maestro-cue',
 		title: 'Maestro Cue',
 		headline: 'Your agents can start their own work.',
-		body: [
-			'Cue watches for things that happen (a file changing, a schedule firing, a GitHub PR opening, an unchecked task being found) and dispatches a prompt to the agent you choose.',
-			"Pipelines chain agents together, so one agent's finished work becomes another's trigger.",
-			'It is configured per project in .maestro/cue.yaml, and the Pipeline Graph draws the whole topology.',
-		],
+		summary:
+			'Cue sends a prompt when a file changes, a schedule fires, a pull request opens, or another agent finishes.',
+		ask: 'When a pull request opens here, have the Review agent check it',
 		icon: 'Zap',
 		surface: 'cue',
 		shortcutId: 'openCue',
@@ -54,23 +67,19 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'auto-run',
 		title: 'Auto Run',
 		headline: 'Hand an agent a checklist and walk away.',
-		body: [
-			'Spec-driven Auto Run works through unchecked tasks in Markdown. Choose Task mode for a fresh context per task, or Document mode to carry context through a document.',
-			'Goal-driven Auto Run takes an objective instead ("get coverage above 90%") and iterates until it completes, hits a blocker, reaches your iteration limit, or you stop it.',
-			'Both launch from the Auto Run panel or the CLI, and the Playbook Exchange has ready-made ones.',
-		],
+		summary:
+			'Auto Run works through a Markdown checklist one task at a time, or chases a goal until it is met.',
+		ask: 'Run the release checklist in Auto Run and stop if a test fails',
 		icon: 'Play',
 		docsSlug: 'autorun-playbooks',
-		cli: 'maestro-cli auto-run <doc.md> --launch --agent <id>',
 	},
 	{
 		id: 'cross-agent-mentions',
 		title: 'Cross-Agent Mentions',
 		headline: 'Ask another agent a question without leaving this one.',
-		body: [
-			'Type @ in the composer and pick another agent. Its answer arrives inline, with a copy saved in a consult tab on that agent and no unread badge.',
-			'You share your conversation with a specialist in another project. Ask again from the same tab and the consult carries forward your earlier exchanges.',
-		],
+		summary:
+			'Type @ and pick an agent. Its answer lands inline, and it sees your conversation as context.',
+		ask: 'Ask the Backend agent how token refresh works, then fix this bug',
 		icon: 'AtSign',
 		docsSlug: 'cross-agent-mentions',
 		spotlightSelector: '[data-tour="input-area"]',
@@ -79,11 +88,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'group-chat',
 		title: 'Group Chat',
 		headline: 'Let a moderator agent run the meeting.',
-		body: [
-			'A mention gets you one answer. A Group Chat appoints a moderator that keeps working on its own: routing the question, judging the replies, pushing back when one is thin.',
-			"It threads one agent's answer into another's prompt, and goes as many rounds as the problem needs before handing you a synthesis.",
-			'You stop being the router.',
-		],
+		summary:
+			'A moderator routes your question between agents, pushes back on thin answers, and hands you one synthesis.',
+		ask: 'Start a group chat with Frontend and Backend about the login bug',
 		icon: 'MessagesSquare',
 		docsSlug: 'group-chat',
 	},
@@ -91,10 +98,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'remote-agents',
 		title: 'Remote Agents',
 		headline: 'An agent does not have to run on this machine.',
-		body: [
-			'Point an agent at an SSH remote and its process, its shell, and its file tree all live on that host, while the transcript stays here.',
-			'Run big builds on the big machine while you keep the keyboard. Configure the host in Settings, then select it under SSH Remote Execution for your agent.',
-		],
+		summary:
+			'Point an agent at an SSH host. Its process, shell, and files live there, and the conversation stays here.',
+		ask: 'Create an agent on my build server in ~/src/app',
 		icon: 'Server',
 		docsSlug: 'ssh-remote-execution',
 	},
@@ -102,35 +108,55 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'remote-control',
 		title: 'Remote Control',
 		headline: 'You can take Maestro with you.',
-		body: [
-			'Click the OFFLINE button in the Left Bar header. It flips to LIVE and shows a QR code you can scan from your phone.',
-			'You can read transcripts, send prompts, and switch tabs from a mobile browser.',
-			'Add a Cloudflare tunnel to reach your agents from outside your network, not just the same WiFi.',
-		],
+		summary:
+			'Flip OFFLINE to LIVE in the Left Bar and scan the QR code to drive your agents from your phone.',
+		ask: 'Turn on Live mode so I can check in from my phone',
 		icon: 'TowerControl',
 		docsSlug: 'remote-control',
 		spotlightSelector: '[data-tour="remote-control"]',
 	},
 	{
-		id: 'maestro-cli',
-		title: 'Maestro CLI',
-		headline: 'Your agents can drive Maestro itself.',
-		body: [
-			'Your agents know about maestro-cli and can use it to open files, browser tabs, or terminals, dispatch work to another agent, create an agent, or launch an Auto Run.',
-			'You can let one agent hand a job to the fleet without copying anything between windows.',
-		],
-		icon: 'Terminal',
-		docsSlug: 'cli',
-		cli: 'maestro-cli dispatch <agent> "..." --background',
+		id: 'search-past-work',
+		title: 'Search Past Work',
+		headline: 'Find the thing you did last month.',
+		summary:
+			'History keeps every turn, Auto Run task, and Cue run. Your agent can search it across all your agents, even by meaning.',
+		ask: 'Find where we decided how to handle rate limits',
+		icon: 'Search',
+		shortcutId: 'goToHistory',
+		docsSlug: 'history',
+	},
+	{
+		id: 'scheduled-tasks',
+		title: 'Scheduled Tasks',
+		headline: 'Tell an agent to come back to something later.',
+		summary:
+			'Run a prompt once at a set time or on repeat: in 20 minutes, every weekday at 9am, or every half hour.',
+		ask: 'In 20 minutes, check whether the deploy finished',
+		icon: 'AlarmClock',
+		surface: 'cue',
+		shortcutId: 'openCue',
+		docsSlug: 'maestro-cue',
+		encore: 'maestroCue',
+	},
+	{
+		id: 'new-agents',
+		title: 'New Agents',
+		headline: 'An agent for every project, set up for you.',
+		summary:
+			'Pick a provider, a folder, and a group. Each agent keeps its own tabs, history, and settings, here or over SSH.',
+		ask: 'Create a Codex agent for ~/Projects/site in the Web group',
+		icon: 'UserPlus',
+		shortcutId: 'newInstance',
+		docsSlug: 'getting-started',
 	},
 	{
 		id: 'git-worktrees',
 		title: 'Git Worktrees',
 		headline: 'Give every agent its own branch and its own checkout.',
-		body: [
-			'You can give each worktree agent an isolated checkout on its own branch, so two agents can work in the same repository at once without stepping on each other.',
-			"When the work is done, ask your agent to commit it. Use the agent's git pill to review the diff or open a pull request.",
-		],
+		summary:
+			'Each worktree agent works in an isolated checkout, so two agents can change one repository at once.',
+		ask: 'Make a worktree for the billing fix and start a new agent in it',
 		icon: 'GitBranch',
 		docsSlug: 'git-worktrees',
 	},
@@ -138,11 +164,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'command-modes',
 		title: 'Command Mode',
 		headline: 'The composer is a shell too.',
-		body: [
-			"Type ! in an empty composer to run a shell command in your agent's working directory without leaving the conversation.",
-			'Press ! again on an empty command line for AI command mode: describe what you want and get a command back to review before it runs.',
-			'You can complete paths with Tab, exactly like a terminal.',
-		],
+		summary:
+			'Type ! in an empty composer to run a shell command. Type ! again to describe the command you want instead.',
+		ask: 'Open a terminal tab here and start the dev server',
 		icon: 'ChevronRightSquare',
 		docsSlug: 'general-usage',
 		spotlightSelector: '[data-tour="input-area"]',
@@ -151,10 +175,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'execution-queue',
 		title: 'Execution Queue',
 		headline: 'Do not wait for the agent to finish before you type.',
-		body: [
-			'Send while an agent is busy and your message queues instead of bouncing. Queue several and they run in order, each into the tab you aimed it at.',
-			'You can use the queue browser to reorder, hold, or edit queued messages before they reach the model.',
-		],
+		summary:
+			'Send while an agent is busy and your message waits its turn. Reorder, hold, or edit it in the queue.',
+		ask: 'Queue the docs update to run after this turn',
 		icon: 'ListOrdered',
 		surface: 'queue-browser',
 		shortcutId: 'executionQueue',
@@ -163,10 +186,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'context-transfer',
 		title: 'Context Transfer',
 		headline: 'Move a conversation to a different agent, or a different provider.',
-		body: [
-			"You can send a conversation's context to another agent and keep working where you left off, including across providers.",
-			'Use it when a conversation outgrows its model, when a run burns context on the wrong thing, or when you need a different specialist.',
-		],
+		summary:
+			'Send the whole conversation to another agent or model and pick up where you left off.',
+		ask: 'Send this conversation to the Codex agent so I can keep going there',
 		icon: 'ArrowRightLeft',
 		docsSlug: 'context-management',
 	},
@@ -174,10 +196,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'director-notes',
 		title: "Director's Notes",
 		headline: 'Ask what the whole fleet did while you were away.',
-		body: [
-			"You can ask Director's Notes to read your agents' history over a window you choose and write one narrative: what shipped, what stalled, what needs you.",
-			'When you come back to nine agents, you have a place to start instead of opening every conversation.',
-		],
+		summary:
+			'One narrative across all your agents: what shipped, what stalled, and what needs you.',
+		ask: 'What did my agents get done since yesterday?',
 		icon: 'ClipboardEdit',
 		surface: 'director-notes',
 		shortcutId: 'directorNotes',
@@ -188,10 +209,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'usage-dashboard',
 		title: 'Usage Dashboard',
 		headline: 'See exactly where your tokens went.',
-		body: [
-			'You can explore tokens, cost, and activity by agent and day, compare provider accounts, and review your Auto Runs. Costs are marked as estimates when the provider does not report them.',
-			'You can also see which keyboard shortcuts you actually use and find the ones you are missing without reading the whole shortcut list.',
-		],
+		summary:
+			'Tokens, cost, and activity by agent, day, and provider account, plus the shortcuts you never use.',
+		ask: 'How much did I spend on tokens this week, by agent?',
 		icon: 'BarChart3',
 		surface: 'usage-dashboard',
 		shortcutId: 'usageDashboard',
@@ -202,12 +222,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'symphony',
 		title: 'Maestro Symphony',
 		headline: 'Your spare tokens can ship open source.',
-		body: [
-			'You can contribute to open-source projects whose maintainers have written the work they want done as Auto Run documents.',
-			'Pick a project and an issue, then choose your agent and model. Maestro clones the repository and starts working through the playbook.',
-			'Your first commit triggers a draft pull request so the maintainers can follow and review your contribution.',
-			"You need the GitHub CLI signed in with gh auth login and the project's build tools installed before you start.",
-		],
+		summary:
+			"Pick an open-source project's playbook and let your agent work it. Your first commit opens a draft pull request.",
+		ask: 'Open Maestro Symphony so I can pick a project to help',
 		icon: 'Music',
 		surface: 'symphony',
 		shortcutId: 'openSymphony',
@@ -218,10 +235,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'document-graph',
 		title: 'Document Graph',
 		headline: 'Your markdown is a graph, not a folder.',
-		body: [
-			'You can explore wiki-links between your specs, notes, or research files as a navigable map of how they reference each other.',
-			'Open the graph on one file to see its neighbourhood, or scope it to a whole directory to include documents with no links.',
-		],
+		summary:
+			"See how your markdown files link to each other: one file's neighbourhood or a whole folder.",
+		ask: 'Show me the document graph of the docs folder',
 		icon: 'Workflow',
 		docsSlug: 'document-graph',
 	},
@@ -229,10 +245,8 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'snooze-tabs',
 		title: 'Snoozed Tabs',
 		headline: 'Hide a tab until it is worth looking at again.',
-		body: [
-			'Snooze an AI tab and it leaves the tab strip until the time you picked, then comes back with its transcript intact.',
-			'Use it for work that is real but not now, instead of closing a tab you will regret closing.',
-		],
+		summary: 'A snoozed tab leaves the tab strip and comes back when you said, transcript intact.',
+		ask: 'Snooze this tab until Monday morning',
 		icon: 'Clock',
 		surface: 'snoozed-tabs',
 		shortcutId: 'snoozeTab',
@@ -242,10 +256,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'image-annotator',
 		title: 'Image Annotator',
 		headline: 'Paste a screenshot, circle the bug, send it.',
-		body: [
-			'You can annotate screenshots before you send them: hover a pasted image and click the pencil to add arrows, boxes, circles, or text.',
-			'Pointing at the broken pixel is faster than describing it. Save your annotations and the agent gets the same picture you are looking at.',
-		],
+		summary:
+			'Hover a pasted image and click the pencil to draw arrows, boxes, and notes before you send it.',
+		ask: 'Save the screenshot I just pasted to docs/images/login-bug.png',
 		icon: 'Highlighter',
 		docsSlug: 'image-annotator',
 		shortcutId: 'editClipboardImage',
@@ -254,10 +267,8 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'playbook-exchange',
 		title: 'Playbook Exchange',
 		headline: 'Someone already wrote the playbook you were about to write.',
-		body: [
-			'You can browse community playbooks in the Playbook Exchange, preview their Auto Run documents, and import them straight into your Auto Run folder.',
-			'Pick a playbook for the workflow you need, edit it to fit your project, and run it.',
-		],
+		summary: 'Browse community Auto Run playbooks, preview them, and import one into your folder.',
+		ask: 'Find a security audit playbook in the Playbook Exchange and import it',
 		icon: 'Store',
 		surface: 'marketplace',
 		docsSlug: 'playbook-exchange',
@@ -266,10 +277,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'agent-resilience',
 		title: 'Agent Resilience',
 		headline: 'A rate limit does not have to cost you the run.',
-		body: [
-			'When your provider returns an overload or quota error, Maestro can resend the failed prompt for you. You control both retry options in Edit Agent.',
-			'Your desktop Auto Runs can wait through the outage and resume automatically. Batches launched by the CLI report the failure instead.',
-		],
+		summary:
+			'On an overload or quota error, Maestro resends the prompt for you, and Auto Runs wait out the outage.',
+		ask: 'Stop retrying on the Backend agent and show me the error',
 		icon: 'ShieldCheck',
 		docsSlug: 'agent-resilience',
 	},
@@ -277,10 +287,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'keyboard-first',
 		title: 'Everything Has a Key',
 		headline: 'Maestro is meant to be driven without the mouse.',
-		body: [
-			'You can search the Command Palette for actions by name, including features you have not found yet.',
-			'Open the shortcut list to explore the keys, then rebind customizable shortcuts in Settings. Enable Usage Dashboard in Encore Features to see which shortcuts you actually use.',
-		],
+		summary:
+			'Find any action by name in the Command Palette, and rebind the shortcuts you use most.',
+		ask: 'Show me the shortcuts I never use',
 		icon: 'Keyboard',
 		surface: 'shortcuts',
 		shortcutId: 'help',
@@ -290,10 +299,9 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 		id: 'media-player',
 		title: 'Media Player',
 		headline: 'Maestro plays your audio and video, with a queue.',
-		body: [
-			'Open a supported local audio or video file and you get a floating player with playback controls, a play queue, and a remembered position.',
-			'Right-click media files in the Files pane and choose Add to Play Queue to line up what you want to hear or watch next.',
-		],
+		summary:
+			'Open an audio or video file for a floating player with a play queue and a remembered position.',
+		ask: 'Queue up every MP3 in ~/Music/focus and start playing',
 		icon: 'Headphones',
 		docsSlug: 'media-player',
 		shortcutId: 'openMediaPlayer',
@@ -301,6 +309,7 @@ export const DID_YOU_KNOW_TIPS: readonly DidYouKnowTip[] = [
 ];
 
 export const PINNED_TIP_IDS: readonly string[] = [
+	'just-ask-your-agent',
 	'maestro-cue',
 	'auto-run',
 	'cross-agent-mentions',

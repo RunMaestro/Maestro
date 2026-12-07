@@ -209,6 +209,8 @@ export interface MaestroSettings {
 	// When a finished turn is spoken about (off, unfocused, always). Declared
 	// explicitly because the main process reads it (local-models/spoken-notices.ts).
 	spokenNotices: SpokenNoticeMode;
+	// Active host-level Cue boundary preset ('strict' | 'balanced' | 'power-user' | 'custom').
+	cueBoundaryPreset?: import('../../shared/cue/policy-contracts').CueBoundaryPreset;
 	// Allow dynamic settings keys (electron-store is a key-value store
 	// with many settings not explicitly declared above)
 	[key: string]: any;

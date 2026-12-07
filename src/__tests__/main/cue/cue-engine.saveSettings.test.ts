@@ -101,6 +101,13 @@ vi.mock('../../../main/utils/sentry', () => ({
 	captureException: (...args: unknown[]) => mockCaptureException(...args),
 }));
 
+const mockWithCueYamlLock = vi.fn(
+	async <T>(_root: string, work: () => T | Promise<T>): Promise<T> => work()
+);
+vi.mock('../../../main/cue/config/cue-yaml-lock', () => ({
+	withCueYamlLock: <T>(root: string, work: () => T | Promise<T>) => mockWithCueYamlLock(root, work),
+}));
+
 import { CueEngine } from '../../../main/cue/cue-engine';
 import { createMockSession, createMockConfig, createMockDeps } from './cue-test-helpers';
 
@@ -112,9 +119,12 @@ beforeEach(() => {
 	});
 	mockWatchCueYaml.mockReturnValue(() => {});
 	mockWriteCueConfigFile.mockReturnValue('/written');
+	mockWithCueYamlLock.mockImplementation(
+		async <T>(_root: string, work: () => T | Promise<T>): Promise<T> => work()
+	);
 });
 
-function startEngineWithSessions(
+async function startEngineWithSessions(
 	sessions: Array<{ id: string; projectRoot: string; config: CueConfig | null }>
 ) {
 	const sessionInfos = sessions.map((s) =>
@@ -124,15 +134,53 @@ function startEngineWithSessions(
 	mockLoadCueConfig.mockImplementation((root: string) => configByRoot.get(root) ?? null);
 	const deps = createMockDeps({ getSessions: vi.fn(() => sessionInfos) });
 	const engine = new CueEngine(deps);
-	engine.start();
+	await engine.start();
 	return engine;
 }
 
 describe('CueEngine.saveSettings', () => {
-	it('writes the settings block to every unique config root', () => {
+	it("leaves a cue.yaml that holds only another install's subscriptions untouched", async () => {
+		// The file's settings belong to the machine that runs those
+		// subscriptions; rewriting it here would change its bytes and its limits.
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/foreign', config: createMockConfig() },
+			{ id: 's2', projectRoot: '/mixed', config: createMockConfig() },
+		]);
+		const foreignSub = {
+			name: 'theirs',
+			event: 'time.heartbeat',
+			agent_id: 'agent-on-another-mac',
+		};
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yaml.dump({
+				settings: { max_concurrent: 2 },
+				subscriptions:
+					root === '/foreign'
+						? [foreignSub]
+						: [foreignSub, { name: 'ours', event: 'time.heartbeat', agent_id: 's2' }],
+			}),
+		}));
+
+		const result = await engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 4,
+			queue_size: 10,
+		});
+
+		expect(result.writtenRoots).toEqual(['/mixed']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		const written = yaml.load(mockWriteCueConfigFile.mock.calls[0][1]) as {
+			subscriptions: unknown[];
+		};
+		expect(written.subscriptions).toContainEqual(foreignSub);
+	});
+
+	it('writes the settings block to every unique config root', async () => {
 		const cfg1 = createMockConfig();
 		const cfg2 = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/proj1', config: cfg1 },
 			{ id: 's2', projectRoot: '/proj2', config: cfg2 },
 		]);
@@ -150,7 +198,7 @@ describe('CueEngine.saveSettings', () => {
 			}),
 		}));
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 99,
 			timeout_on_fail: 'continue',
 			max_concurrent: 4,
@@ -162,9 +210,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(2);
 	});
 
-	it('dedupes when two sessions share the same projectRoot', () => {
+	it('dedupes when two sessions share the same projectRoot', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/shared', config: cfg },
 			{ id: 's2', projectRoot: '/shared', config: cfg },
 		]);
@@ -174,7 +222,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: yaml.dump({ settings: {}, subscriptions: [] }),
 		});
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 45,
 			timeout_on_fail: 'break',
 			max_concurrent: 2,
@@ -200,15 +248,17 @@ describe('CueEngine.saveSettings', () => {
 			return written.settings;
 		}
 
-		it('writes the cap when set and clears it on an explicit 0', () => {
+		it('writes the cap when set and clears it on an explicit 0', async () => {
 			const cfg = createMockConfig();
-			const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+			const engine = await startEngineWithSessions([
+				{ id: 's1', projectRoot: '/proj', config: cfg },
+			]);
 			mockReadCueConfigFile.mockReturnValue({
 				filePath: '/proj/.maestro/cue.yaml',
 				raw: yaml.dump({ settings: base, subscriptions: [] }),
 			});
 
-			engine.saveSettings({ ...base, max_concurrent_commands: 6 });
+			await engine.saveSettings({ ...base, max_concurrent_commands: 6 });
 			expect(writtenSettings(0).max_concurrent_commands).toBe(6);
 			expect(engine.getSettings().max_concurrent_commands).toBe(6);
 
@@ -216,13 +266,13 @@ describe('CueEngine.saveSettings', () => {
 				filePath: '/proj/.maestro/cue.yaml',
 				raw: yaml.dump({ settings: writtenSettings(0), subscriptions: [] }),
 			});
-			engine.saveSettings({ ...base, max_concurrent_commands: 0 });
+			await engine.saveSettings({ ...base, max_concurrent_commands: 0 });
 			expect('max_concurrent_commands' in writtenSettings(1)).toBe(false);
 			expect('max_concurrent_commands' in engine.getSettings()).toBe(false);
 		});
 
-		it("an absent key never wipes another root's lane (only an explicit 0 clears)", () => {
-			const engine = startEngineWithSessions([
+		it("an absent key never wipes another root's lane (only an explicit 0 clears)", async () => {
+			const engine = await startEngineWithSessions([
 				{ id: 's1', projectRoot: '/proj1', config: createMockConfig() },
 				{ id: 's2', projectRoot: '/proj2', config: createMockConfig() },
 			]);
@@ -236,7 +286,7 @@ describe('CueEngine.saveSettings', () => {
 			}));
 
 			// Editing an unrelated field: the patch has no max_concurrent_commands.
-			engine.saveSettings({ ...base, queue_size: 99 });
+			await engine.saveSettings({ ...base, queue_size: 99 });
 
 			const byRoot = new Map(
 				mockWriteCueConfigFile.mock.calls.map((call, i) => [call[0], writtenSettings(i)])
@@ -246,8 +296,8 @@ describe('CueEngine.saveSettings', () => {
 			expect('max_concurrent_commands' in (byRoot.get('/proj1') ?? {})).toBe(false);
 		});
 
-		it('drains queued runs after saving, so turning the lane on starts waiting commands', () => {
-			const engine = startEngineWithSessions([
+		it('drains queued runs after saving, so turning the lane on starts waiting commands', async () => {
+			const engine = await startEngineWithSessions([
 				{ id: 's1', projectRoot: '/proj', config: createMockConfig() },
 			]);
 			mockReadCueConfigFile.mockReturnValue({
@@ -258,15 +308,15 @@ describe('CueEngine.saveSettings', () => {
 				.runManager;
 			const drainSpy = vi.spyOn(runManager, 'drainAllQueues');
 
-			engine.saveSettings({ ...base, max_concurrent_commands: 2 });
+			await engine.saveSettings({ ...base, max_concurrent_commands: 2 });
 
 			expect(drainSpy).toHaveBeenCalledTimes(1);
 		});
 	});
 
-	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', () => {
+	it('preserves subscriptions: in the YAML round-trip and only mutates settings:', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+		const engine = await startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
 
 		const existingYaml = yaml.dump({
 			settings: {
@@ -285,7 +335,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: existingYaml,
 		});
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 60,
 			timeout_on_fail: 'continue',
 			max_concurrent: 3,
@@ -307,14 +357,14 @@ describe('CueEngine.saveSettings', () => {
 		expect(reparsed.no_ancestor_fallback).toBe(true);
 	});
 
-	it('never propagates owner_agent_id and preserves each root’s existing one', () => {
+	it('never propagates owner_agent_id and preserves each root’s existing one', async () => {
 		// Regression: owner_agent_id is per-root. Broadcasting an incoming
 		// owner_agent_id into every cue.yaml flagged unrelated single-agent
 		// projects with a bogus "does not match any agent" warning. saveSettings
 		// must strip it from the incoming settings and leave each file's own
 		// owner_agent_id untouched via the merge.
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+		const engine = await startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
 
 		const existingYaml = yaml.dump({
 			settings: {
@@ -333,7 +383,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: existingYaml,
 		});
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 60,
 			timeout_on_fail: 'continue',
 			max_concurrent: 3,
@@ -350,11 +400,11 @@ describe('CueEngine.saveSettings', () => {
 		expect(reparsed.settings.owner_agent_id).toBe('this-roots-own-owner');
 	});
 
-	it('never propagates failure_alert_threshold, and writes none into a root that had none', () => {
+	it('never propagates failure_alert_threshold, and writes none into a root that had none', async () => {
 		// The Encore panel saves the whole settings object it read from the FIRST
 		// agent. Broadcasting this per-project value would replace another
 		// project's `0` opt-out with `3`.
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/opted-out', config: createMockConfig() },
 			{ id: 's2', projectRoot: '/unset', config: createMockConfig() },
 		]);
@@ -367,7 +417,7 @@ describe('CueEngine.saveSettings', () => {
 			raw: files[root],
 		}));
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 45,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -389,7 +439,7 @@ describe('CueEngine.saveSettings', () => {
 		expect(written['/unset']).not.toHaveProperty('failure_alert_threshold');
 	});
 
-	it('mirrors new settings into in-memory state so getSettings() returns them immediately', () => {
+	it('mirrors new settings into in-memory state so getSettings() returns them immediately', async () => {
 		const cfg = createMockConfig({
 			settings: {
 				timeout_minutes: 30,
@@ -398,14 +448,14 @@ describe('CueEngine.saveSettings', () => {
 				queue_size: 10,
 			},
 		});
-		const engine = startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
+		const engine = await startEngineWithSessions([{ id: 's1', projectRoot: '/proj', config: cfg }]);
 
 		mockReadCueConfigFile.mockReturnValue({
 			filePath: '/proj/.maestro/cue.yaml',
 			raw: yaml.dump({ settings: {}, subscriptions: [] }),
 		});
 
-		engine.saveSettings({
+		await engine.saveSettings({
 			timeout_minutes: 77,
 			timeout_on_fail: 'continue',
 			max_concurrent: 5,
@@ -420,12 +470,12 @@ describe('CueEngine.saveSettings', () => {
 		});
 	});
 
-	it('returns an empty writtenRoots list when no sessions are registered', () => {
+	it('returns an empty writtenRoots list when no sessions are registered', async () => {
 		// Engine constructed but never started → registry empty.
 		const deps = createMockDeps({ getSessions: vi.fn(() => []) });
 		const engine = new CueEngine(deps);
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 30,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -437,9 +487,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).not.toHaveBeenCalled();
 	});
 
-	it('skips a root when readCueConfigFile returns null (no yaml on disk yet)', () => {
+	it('skips a root when readCueConfigFile returns null (no yaml on disk yet)', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/has-yaml', config: cfg },
 			{ id: 's2', projectRoot: '/no-yaml', config: cfg },
 		]);
@@ -452,7 +502,7 @@ describe('CueEngine.saveSettings', () => {
 			};
 		});
 
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 30,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -464,9 +514,9 @@ describe('CueEngine.saveSettings', () => {
 		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/has-yaml', expect.any(String));
 	});
 
-	it('isolates errors per root and reports the failure to sentry', () => {
+	it('isolates errors per root and reports the failure to sentry', async () => {
 		const cfg = createMockConfig();
-		const engine = startEngineWithSessions([
+		const engine = await startEngineWithSessions([
 			{ id: 's1', projectRoot: '/good', config: cfg },
 			{ id: 's2', projectRoot: '/bad', config: cfg },
 		]);
@@ -482,7 +532,7 @@ describe('CueEngine.saveSettings', () => {
 		// Reset before exercising saveSettings - captureException may be called
 		// during engine.start() bootstrap noise we don't care about here.
 		mockCaptureException.mockClear();
-		const result = engine.saveSettings({
+		const result = await engine.saveSettings({
 			timeout_minutes: 30,
 			timeout_on_fail: 'break',
 			max_concurrent: 1,
@@ -498,5 +548,374 @@ describe('CueEngine.saveSettings', () => {
 			operation: 'cue.saveSettings',
 			extra: { root: '/bad' },
 		});
+	});
+
+	it('isolates YAML lock acquisition failures per root and leaves failed roots on their previous live settings', async () => {
+		const lockedCfg = createMockConfig({
+			settings: {
+				timeout_minutes: 30,
+				timeout_on_fail: 'break',
+				max_concurrent: 1,
+				queue_size: 10,
+			},
+		});
+		const goodCfg = createMockConfig({
+			settings: {
+				timeout_minutes: 30,
+				timeout_on_fail: 'break',
+				max_concurrent: 1,
+				queue_size: 10,
+			},
+		});
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/locked-root', config: lockedCfg },
+			{ id: 's2', projectRoot: '/good-root', config: goodCfg },
+		]);
+
+		mockWithCueYamlLock.mockImplementation(async <T>(root: string, work: () => T | Promise<T>) => {
+			if (root === '/locked-root') {
+				throw new Error('Cue YAML lock timeout after 10000ms');
+			}
+			return work();
+		});
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yaml.dump({ settings: {}, subscriptions: [] }),
+		}));
+
+		mockCaptureException.mockClear();
+		const result = await engine.saveSettings({
+			timeout_minutes: 45,
+			timeout_on_fail: 'break',
+			max_concurrent: 2,
+			queue_size: 10,
+		});
+
+		expect(result.writtenRoots).toEqual(['/good-root']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/good-root', expect.any(String));
+		expect(mockCaptureException).toHaveBeenCalledTimes(1);
+		const [err, ctx] = mockCaptureException.mock.calls[0];
+		expect(err).toBeInstanceOf(Error);
+		expect((err as Error).message).toContain('lock timeout');
+		expect(ctx).toMatchObject({
+			operation: 'cue.saveSettings',
+			extra: { root: '/locked-root' },
+		});
+		// Failed root retains its prior live settings; succeeded root updates.
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+		expect(registry.get('s1')?.config.settings.timeout_minutes).toBe(30);
+		expect(registry.get('s1')?.config.settings.max_concurrent).toBe(1);
+		expect(registry.get('s2')?.config.settings.timeout_minutes).toBe(45);
+		expect(registry.get('s2')?.config.settings.max_concurrent).toBe(2);
+	});
+
+	it('updates the new live registry entry and drains queues when a session re-registers while awaiting the YAML lock', async () => {
+		const initialCfg = createMockConfig({
+			settings: {
+				timeout_minutes: 30,
+				timeout_on_fail: 'break',
+				max_concurrent: 1,
+				queue_size: 10,
+				max_concurrent_commands: 4,
+			},
+		});
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/proj', config: initialCfg },
+		]);
+
+		mockReadCueConfigFile.mockReturnValue({
+			filePath: '/proj/.maestro/cue.yaml',
+			raw: yaml.dump({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 4,
+				},
+				subscriptions: [],
+			}),
+		});
+
+		let releaseLock!: () => void;
+		let lockEntered!: () => void;
+		const lockEnteredPromise = new Promise<void>((resolve) => {
+			lockEntered = resolve;
+		});
+		const lockGate = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		mockWithCueYamlLock.mockImplementation(async <T>(_root: string, work: () => T | Promise<T>) => {
+			lockEntered();
+			await lockGate;
+			return work();
+		});
+
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+		const runManager = (engine as unknown as { runManager: { drainAllQueues: () => void } })
+			.runManager;
+
+		const originalState = registry.get('s1');
+		expect(originalState).toBeDefined();
+
+		// Start saveSettings (absent max_concurrent_commands must preserve the root's lane).
+		const savePromise = engine.saveSettings({
+			timeout_minutes: 45,
+			timeout_on_fail: 'break',
+			max_concurrent: 2,
+			queue_size: 10,
+		});
+		await lockEnteredPromise;
+
+		// Simulate a session reload reading stale YAML before our write lands,
+		// replacing the registry entry with a brand-new SessionState object.
+		mockLoadCueConfig.mockImplementation(() =>
+			createMockConfig({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 4,
+				},
+			})
+		);
+		await engine.refreshSession('s1', '/proj');
+
+		const liveState = registry.get('s1');
+		expect(liveState).toBeDefined();
+		expect(liveState).not.toBe(originalState);
+		expect(liveState?.config.settings.max_concurrent).toBe(1);
+
+		let maxConcurrentAtDrain: number | undefined;
+		const drainSpy = vi.spyOn(runManager, 'drainAllQueues').mockImplementation(() => {
+			maxConcurrentAtDrain = registry.get('s1')?.config.settings.max_concurrent;
+		});
+
+		releaseLock();
+		const result = await savePromise;
+
+		expect(result.writtenRoots).toEqual(['/proj']);
+		expect(registry.get('s1')).toBe(liveState);
+		expect(liveState?.config.settings.max_concurrent).toBe(2);
+		expect(liveState?.config.settings.timeout_minutes).toBe(45);
+		expect(liveState?.config.settings.max_concurrent_commands).toBe(4);
+		// The detached pre-wait state object was not mutated.
+		expect(originalState?.config.settings.max_concurrent).toBe(1);
+		expect(drainSpy).toHaveBeenCalledTimes(1);
+		expect(maxConcurrentAtDrain).toBe(2);
+	});
+
+	it('skips removed sessions and applies saved settings to sessions registered on a written root during the lock wait', async () => {
+		const sessions = [createMockSession({ id: 's1', projectRoot: '/proj' })];
+		mockLoadCueConfig.mockImplementation(() =>
+			createMockConfig({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 5,
+				},
+			})
+		);
+		const deps = createMockDeps({ getSessions: vi.fn(() => sessions) });
+		const engine = new CueEngine(deps);
+		await engine.start();
+
+		mockReadCueConfigFile.mockReturnValue({
+			filePath: '/proj/.maestro/cue.yaml',
+			raw: yaml.dump({
+				settings: {
+					timeout_minutes: 30,
+					timeout_on_fail: 'break',
+					max_concurrent: 1,
+					queue_size: 10,
+					max_concurrent_commands: 5,
+				},
+				subscriptions: [],
+			}),
+		});
+
+		let releaseLock!: () => void;
+		let lockEntered!: () => void;
+		const lockEnteredPromise = new Promise<void>((resolve) => {
+			lockEntered = resolve;
+		});
+		const lockGate = new Promise<void>((resolve) => {
+			releaseLock = resolve;
+		});
+		mockWithCueYamlLock.mockImplementation(async <T>(_root: string, work: () => T | Promise<T>) => {
+			lockEntered();
+			await lockGate;
+			return work();
+		});
+
+		const savePromise = engine.saveSettings({
+			timeout_minutes: 60,
+			timeout_on_fail: 'continue',
+			max_concurrent: 3,
+			queue_size: 20,
+			max_concurrent_commands: 0,
+		});
+		await lockEnteredPromise;
+
+		// Remove s1 and register a brand-new session s2 on the same root while waiting.
+		sessions.splice(0, sessions.length, createMockSession({ id: 's2', projectRoot: '/proj' }));
+		engine.removeSession('s1');
+		await engine.refreshSession('s2', '/proj');
+
+		releaseLock();
+		const result = await savePromise;
+
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+		expect(result.writtenRoots).toEqual(['/proj']);
+		expect(registry.get('s1')).toBeUndefined();
+		expect(registry.get('s2')?.config.settings).toMatchObject({
+			timeout_minutes: 60,
+			timeout_on_fail: 'continue',
+			max_concurrent: 3,
+			queue_size: 20,
+		});
+		expect('max_concurrent_commands' in (registry.get('s2')?.config.settings ?? {})).toBe(false);
+	});
+
+	it('does not let an older save blocked on root Y overwrite root X after root X re-registers and a newer save writes root X', async () => {
+		const initialSettings = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+		const engine = await startEngineWithSessions([
+			{
+				id: 'sx-anchor',
+				projectRoot: '/root-x',
+				config: createMockConfig({ settings: initialSettings }),
+			},
+			{ id: 'sx', projectRoot: '/root-x', config: createMockConfig({ settings: initialSettings }) },
+			{ id: 'sy', projectRoot: '/root-y', config: createMockConfig({ settings: initialSettings }) },
+		]);
+
+		const yamlByRoot = new Map<string, string>([
+			['/root-x', yaml.dump({ settings: initialSettings, subscriptions: [] })],
+			['/root-y', yaml.dump({ settings: initialSettings, subscriptions: [] })],
+		]);
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw: yamlByRoot.get(root) ?? yaml.dump({ settings: initialSettings, subscriptions: [] }),
+		}));
+		mockWriteCueConfigFile.mockImplementation((root: string, content: string) => {
+			yamlByRoot.set(root, content);
+			return `${root}/.maestro/cue.yaml`;
+		});
+
+		// Block Save 1 on /root-y AFTER Save 1 finishes writing /root-x,
+		// and pause Save 2 on /root-y so we can inspect live state right after Save 1 completes.
+		let rootYSave1Blocked!: () => void;
+		let releaseRootYSave1!: () => void;
+		let releaseRootYSave2!: () => void;
+		const rootYSave1BlockedPromise = new Promise<void>((resolve) => {
+			rootYSave1Blocked = resolve;
+		});
+		const rootYSave1Gate = new Promise<void>((resolve) => {
+			releaseRootYSave1 = resolve;
+		});
+		const rootYSave2Gate = new Promise<void>((resolve) => {
+			releaseRootYSave2 = resolve;
+		});
+		let rootYLockCount = 0;
+		const rootChains = new Map<string, Promise<unknown>>();
+		mockWithCueYamlLock.mockImplementation(
+			async <T>(root: string, work: () => T | Promise<T>): Promise<T> => {
+				const prev = rootChains.get(root) ?? Promise.resolve();
+				const next = prev.then(async () => {
+					if (root === '/root-y') {
+						rootYLockCount += 1;
+						if (rootYLockCount === 1) {
+							rootYSave1Blocked();
+							await rootYSave1Gate;
+						} else if (rootYLockCount === 2) {
+							await rootYSave2Gate;
+						}
+					}
+					return work();
+				});
+				rootChains.set(
+					root,
+					next.catch(() => undefined)
+				);
+				return next;
+			}
+		);
+
+		const registry = (
+			engine as unknown as {
+				registry: { get: (id: string) => { config: CueConfig } | undefined };
+			}
+		).registry;
+
+		// Save 1 sets max_concurrent: 2; writes /root-x immediately, then blocks on /root-y.
+		const save1Promise = engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 2,
+			queue_size: 10,
+		});
+		await rootYSave1BlockedPromise;
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(2);
+
+		// While Save 1 is blocked on /root-y, root X re-registers and Save 2 writes max_concurrent: 5 to /root-x.
+		mockLoadCueConfig.mockImplementation((root: string) => {
+			const raw = yamlByRoot.get(root);
+			if (!raw) return null;
+			const parsed = yaml.load(raw) as { settings: CueConfig['settings'] };
+			return createMockConfig({ settings: parsed.settings });
+		});
+		const preRefreshState = registry.get('sx');
+		await engine.refreshSession('sx', '/root-x');
+		expect(registry.get('sx')).not.toBe(preRefreshState);
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(2);
+
+		// Save 2 writes /root-x with max_concurrent: 5 and queues behind Save 1 on /root-y.
+		const save2Promise = engine.saveSettings({
+			timeout_minutes: 30,
+			timeout_on_fail: 'break',
+			max_concurrent: 5,
+			queue_size: 10,
+		});
+
+		// Wait until Save 2 has written /root-x and updated sx's live max_concurrent to 5.
+		await vi.waitFor(() => {
+			expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
+		});
+
+		// Release Save 1 on /root-y while Save 2 is still gated on /root-y.
+		releaseRootYSave1();
+		await save1Promise;
+
+		// Root X's live max_concurrent MUST still be 5 (Save 1 must not overwrite it back to 2).
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
+		expect(registry.get('sx-anchor')?.config.settings.max_concurrent).toBe(5);
+		expect(registry.get('sy')?.config.settings.max_concurrent).toBe(2);
+
+		// Now release Save 2 on /root-y and verify both roots converge on 5.
+		releaseRootYSave2();
+		await save2Promise;
+		expect(registry.get('sx')?.config.settings.max_concurrent).toBe(5);
+		expect(registry.get('sy')?.config.settings.max_concurrent).toBe(5);
 	});
 });
