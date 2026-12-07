@@ -151,6 +151,35 @@ describe('useOutputSearchMatching', () => {
 		container.remove();
 	});
 
+	it('expands every collapsed <details> holding a hit, not only the current one', async () => {
+		const container = mountContainer(
+			'<details id="a"><summary>one</summary><p>proposal</p></details>' +
+				'<details id="b"><summary>two</summary><p>proposal</p></details>' +
+				'<details id="c"><summary>three</summary><p>nothing here</p></details>'
+		);
+		const { result, unmount } = renderHook(() => {
+			const containerRef = useRef<HTMLElement | null>(container);
+			return useOutputSearchMatching({
+				containerRef,
+				outputSearchOpen: true,
+				outputSearchRegex: false,
+				debouncedSearchQuery: 'proposal',
+				contentRevision: 1,
+			});
+		});
+
+		await waitFor(() => {
+			expect(result.current.totalMatches).toBe(2);
+		});
+		expect(result.current.currentMatchIndex).toBe(0);
+		expect((container.querySelector('#a') as HTMLDetailsElement).open).toBe(true);
+		expect((container.querySelector('#b') as HTMLDetailsElement).open).toBe(true);
+		expect((container.querySelector('#c') as HTMLDetailsElement).open).toBe(false);
+
+		unmount();
+		container.remove();
+	});
+
 	it('leaves a <details> closed when the match is in its summary', async () => {
 		const container = mountContainer(
 			'<details id="d"><summary>proposal</summary><p>body</p></details>'

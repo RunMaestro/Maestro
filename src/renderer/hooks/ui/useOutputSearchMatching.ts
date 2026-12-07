@@ -11,7 +11,8 @@ const HIGHLIGHT_CURRENT = 'terminal-search-current';
  * Open every closed `<details>` that hides the range, the way the browser's
  * own find does. The text walker counts text in a collapsed body, but that
  * text is not painted: it gets no highlight and measures 0 px, so the scroll
- * below skips it and the find bar reports a match the user cannot see.
+ * skips it and the find bar reports a match the user cannot see. Called for
+ * every hit when the scan runs, and again for the current hit on navigation.
  * A match in a `<summary>` is visible already, so its `<details>` stays closed.
  */
 export function revealCollapsedAncestors(range: Range): void {
@@ -126,6 +127,11 @@ export function useOutputSearchMatching({
 			textNode = walker.nextNode();
 		}
 
+		// Expand every collapsed section that holds a hit, so all of them paint
+		// and highlight at once. Opening a <details> leaves its text nodes in
+		// place, so the ranges above stay valid.
+		for (const range of ranges) revealCollapsedAncestors(range);
+
 		matchRangesRef.current = ranges;
 		setTotalMatches(ranges.length);
 		setCurrentMatchIndex((prev) => (ranges.length === 0 ? 0 : Math.min(prev, ranges.length - 1)));
@@ -168,8 +174,9 @@ export function useOutputSearchMatching({
 
 	useEffect(() => {
 		const ranges = matchRangesRef.current;
-		// Runs before the highlight check: an unpainted match is invisible
-		// whether or not the browser can highlight it.
+		// The scan already expanded every hit, but the user may have collapsed a
+		// section since; reopen it so stepping to the match shows it. Runs before
+		// the highlight check: an unpainted match is invisible either way.
 		if (currentMatchIndex >= 0 && currentMatchIndex < ranges.length) {
 			revealCollapsedAncestors(ranges[currentMatchIndex]);
 		}
