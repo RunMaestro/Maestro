@@ -59,6 +59,10 @@ import {
 	type LocalTextOptions,
 } from '../../../main/local-models/text-gen';
 import { LocalModelError } from '../../../main/local-models/errors';
+import {
+	LlamaSessionFailure,
+	type LlamaTextHost,
+} from '../../../main/local-models/runtime/llama-text-session';
 import { LocalModelEndpointError } from '../../../main/local-models/errors';
 import {
 	getLocalModel,
@@ -546,6 +550,116 @@ describe('LocalTextEngine', () => {
 // ---------------------------------------------------------------------------
 // Resolving a catalog model
 // ---------------------------------------------------------------------------
+
+describe('LocalTextEngine on a host', () => {
+	function fakeHost(overrides: Partial<LlamaTextHost> = {}) {
+		const calls: string[] = [];
+		let resident: string | null = null;
+		const host: LlamaTextHost = {
+			get loadedModelId() {
+				return resident;
+			},
+			open: vi.fn(async (request) => {
+				calls.push(`open:${request.modelId}:${request.modelPath}:${request.contextTokens}`);
+				resident = request.modelId;
+			}),
+			growContext: vi.fn(async (contextTokens: number) => {
+				calls.push(`grow:${contextTokens}`);
+			}),
+			turn: vi.fn(async (request) => {
+				calls.push(`turn:${request.prompt}`);
+				return { text: 'from the host' };
+			}),
+			unload: vi.fn(async () => {
+				calls.push('unload');
+				resident = null;
+			}),
+			...overrides,
+		};
+		return { host, calls };
+	}
+
+	function engineOn(host: LlamaTextHost) {
+		return new LocalTextEngine({
+			host,
+			resolveModelPath: async (modelId) => `/models/${modelId}.gguf`,
+			idleUnloadMs: 0,
+		});
+	}
+
+	it('opens the model on the host, then runs every turn there', async () => {
+		const { host, calls } = fakeHost();
+		const engine = engineOn(host);
+		await expect(engine.generate(QWEN3_1_7B_ID, TURN)).resolves.toEqual({ text: 'from the host' });
+		await engine.generate(QWEN3_1_7B_ID, { ...TURN, contextTokens: 16_000 });
+		expect(calls).toEqual([
+			'unload',
+			`open:${QWEN3_1_7B_ID}:/models/${QWEN3_1_7B_ID}.gguf:${LOCAL_TEXT_CONTEXT_TOKENS}`,
+			'turn:name this tab',
+			'grow:16000',
+			'turn:name this tab',
+		]);
+		expect(engine.loadedModelId).toBe(QWEN3_1_7B_ID);
+		// The turn crosses a process boundary: no signal, no context size.
+		expect(vi.mocked(host.turn).mock.calls[0][0]).toEqual({
+			prompt: 'name this tab',
+			maxTokens: 32,
+			temperature: 0,
+		});
+	});
+
+	it('ends the host on unload', async () => {
+		const { host } = fakeHost();
+		const engine = engineOn(host);
+		await engine.generate(QWEN3_1_7B_ID, TURN);
+		await engine.unload(QWEN3_1_7B_ID);
+		expect(host.unload).toHaveBeenCalledTimes(2);
+		expect(engine.loadedModelId).toBeNull();
+	});
+
+	it.each([
+		[new LlamaSessionFailure('open', 'bad gguf'), /could not be opened/],
+		[
+			new LlamaSessionFailure('context', 'no memory', { contextTokens: 32_768 }),
+			/could not open a 32768-token context/,
+		],
+		[
+			new LlamaSessionFailure('turn', 'The llama host process stopped (exit code 134).'),
+			/exit code 134/,
+		],
+	])('words a host failure (%s) as a classified error', async (failure, message) => {
+		const fail = vi.fn(async () => {
+			throw failure;
+		});
+		const stage = failure.stage;
+		const { host } = fakeHost(
+			stage === 'open'
+				? { open: fail }
+				: stage === 'context'
+					? { growContext: fail }
+					: { turn: fail }
+		);
+		const engine = engineOn(host);
+		if (stage === 'context') await engine.generate(QWEN3_1_7B_ID, TURN);
+		const error = await engine
+			.generate(QWEN3_1_7B_ID, stage === 'context' ? { ...TURN, contextTokens: 32_768 } : TURN)
+			.catch((e: unknown) => e);
+		expect(error).toBeInstanceOf(LocalModelError);
+		expect(error).toMatchObject({ code: 'generation-failed', cause: failure });
+		expect((error as Error).message).toMatch(message);
+	});
+
+	it('reports a cancelled host turn as cancelled', async () => {
+		const { host } = fakeHost({
+			turn: vi.fn(async () => {
+				throw new LlamaSessionFailure('cancelled', 'Cancelled.');
+			}),
+		});
+		await expect(engineOn(host).generate(QWEN3_1_7B_ID, TURN)).rejects.toMatchObject({
+			code: 'cancelled',
+		});
+	});
+});
 
 describe('resolveInstalledTextModelPath', () => {
 	it('resolves an installed catalog text model to its GGUF', async () => {

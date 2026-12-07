@@ -548,6 +548,41 @@ the reply parsed), `source`, sleep-aware `durationMs`, and token counts when kno
 | Temperature defaults to 0               | Housekeeping output should be reproducible.                                                                                                                            |
 | Failures are classified, never swapped  | `LocalModelError` (`model-unsupported`, `model-not-installed`, `runtime-unavailable`, `generation-failed`, `cancelled`) or `LocalModelEndpointError`.                  |
 
+### Where the model runs: the llama host process
+
+Under Electron the resident model never lives in the main process. `LocalTextEngine` keeps the
+queue, the idle timer, model resolution and every error message, and hands the model itself to a
+`LlamaTextHost`:
+
+| Host                                      | Where                                          | Used                                                  |
+| ----------------------------------------- | ---------------------------------------------- | ----------------------------------------------------- |
+| `LlamaHostClient` (`llama-host-client`)   | A utilityProcess running `llama-host-entry.js` | The app (Electron main, `process.type === 'browser'`) |
+| `LlamaTextSession` (`llama-text-session`) | The calling process                            | Plain Node: unit tests and the on-device E2E suites   |
+
+Why: node-llama-cpp reports a loaded model's size to V8 as external memory
+(`AdjustExternalMemory`). V8 caps a heap's total, JS heap plus external, at a multiple of its JS heap
+limit, and Electron holds every JS heap at 4 GB. An 18.5 GB model (Qwen3-Coder 30B-A3B) in main
+sat past that cap, and V8 ran full garbage collections back to back for as long as it stayed
+loaded. Measured with the same model and the same synthetic main-process load (300 MB retained
+heap, steady allocation), 15 s windows:
+
+| Model held in | Main CPU | Main major GCs | Host major GCs |
+| ------------- | -------- | -------------- | -------------- |
+| Main process  | 357%     | 2557           | n/a            |
+| Host process  | 2%       | 0              | 1              |
+
+The host holds almost no JavaScript, so the same accounting costs it one collection per window even
+mid-generation. Raising a heap limit is not a fix: Electron clamps `--max-old-space-size` at 4 GB,
+and a utilityProcess ignores V8 flags passed as `execArgv`.
+
+The host process exists only while a model is resident. The first load starts it; idle unload, a
+swap to another model, and a model-server takeover end it, which also returns every byte of the
+model to the system. The runtime is validated and classified in main (`loadLocalRuntime`), then
+imported by the host from the same entry (`nativeRuntimeImportSpecifier()`). A host that dies fails
+the call in flight with the stage it was on (`open`, `context`, `turn`), worded by the engine as
+`generation-failed`, and the next call starts a fresh host. A llama.cpp crash no longer takes the
+app down with it.
+
 ## Embedding and classifier models
 
 Both kinds run on ONNX Runtime behind a tokenizer (`loadTokenizer()` in `tokenizer.ts`). An entry of

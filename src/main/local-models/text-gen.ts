@@ -16,6 +16,12 @@
  * different model unloads the resident one first: two at once is how a laptop
  * starts swapping.
  *
+ * **The model never lives in the main process.** In the app it is held by the
+ * llama host process (`runtime/llama-host-entry.ts`): node-llama-cpp reports a
+ * model's size to V8 as external memory, and an 18.5 GB model held in main
+ * pinned main's heap at V8's global limit and kept it in back-to-back full
+ * garbage collections. Idle unload ends that process.
+ *
  * **Calls are serialized.** The context has one sequence, and a second turn
  * started while the first holds it fails with "No sequences left". A queue in
  * front of the engine turns that crash into a short wait.
@@ -48,8 +54,18 @@ import {
 	throwIfLocalModelCancelled,
 } from './errors';
 import { isInstalled, modelFilePath } from './model-store';
-import { LLAMA_CHAT_WRAPPER_OPTIONS, LLAMA_GET_OPTIONS } from './runtime/llama-options';
+import { LlamaHostClient } from './runtime/llama-host-client';
+import {
+	isLlamaSessionFailure,
+	LlamaTextSession,
+	LOCAL_TEXT_CONTEXT_TOKENS,
+	type LlamaModule,
+	type LlamaTextHost,
+	type LlamaTurnReply,
+	type LlamaTurnRequest,
+} from './runtime/llama-text-session';
 import { loadLocalRuntime } from './runtime/load-runtime';
+import { nativeRuntimeImportSpecifier } from './runtime/native-loader';
 import { runtimeSetupLocation } from './runtime/runtime-consumers';
 import { loadedModelServerTarget } from './server/server-endpoint';
 import type { LocalModelSource } from './sources';
@@ -220,7 +236,7 @@ export const DEFAULT_IDLE_UNLOAD_MS = 5 * 60_000;
  * floor: a call that asks for more (`contextTokens`) grows the context, and a
  * call never gets less.
  */
-export const LOCAL_TEXT_CONTEXT_TOKENS = 4096;
+export { LOCAL_TEXT_CONTEXT_TOKENS };
 
 /**
  * The context to open for a call that asked for `requested` tokens on
@@ -241,100 +257,31 @@ const CONSUMER_ID = 'local-models:text-gen';
 /** The one queue key: there is one resident model, so there is one line. */
 const ENGINE_QUEUE_KEY = 'llama';
 
-/** The node-llama-cpp surface this engine uses, structurally. */
-interface LlamaGrammar {
-	readonly _grammar?: unknown;
-}
-
-interface LlamaTokenMeter {
-	usedInputTokens?: unknown;
-	usedOutputTokens?: unknown;
-}
-
-interface LlamaContextSequence {
-	tokenMeter?: LlamaTokenMeter;
-	/** Hands the sequence back to its context. Async: it waits on the context lock. */
-	dispose?(): Promise<void> | void;
-}
-
-interface LlamaChatSessionInstance {
-	prompt(text: string, options?: Record<string, unknown>): Promise<string>;
-	dispose?(): Promise<void> | void;
-}
-
-interface LlamaContextInstance {
-	/** The size it opened at; with a `{ min, max }` request, what fit in memory. */
-	readonly contextSize?: number;
-	getSequence(): unknown;
-	dispose?(): Promise<void> | void;
-}
-
-interface LlamaModelInstance {
-	createContext(options?: Record<string, unknown>): Promise<LlamaContextInstance>;
-	dispose?(): Promise<void> | void;
-}
-
-interface LlamaInstance {
-	loadModel(options: { modelPath: string }): Promise<LlamaModelInstance>;
-	createGrammarForJsonSchema(schema: unknown): Promise<LlamaGrammar>;
-}
-
-interface LlamaModule {
-	getLlama(options?: Record<string, unknown>): Promise<LlamaInstance>;
-	LlamaChatSession: new (options: Record<string, unknown>) => LlamaChatSessionInstance;
-	/** The chat format for a model. Optional: a session picks its own without it. */
-	resolveChatWrapper?(model: LlamaModelInstance, options: Record<string, unknown>): unknown;
-}
-
-/** Everything one resident model holds, so unloading is one object to drop. */
-interface LoadedModel {
-	modelId: string;
-	model: LlamaModelInstance;
-	context: LlamaContextInstance;
-	/** Tokens `context` holds. Grows when a call asks for more; never shrinks while loaded. */
-	contextSize: number;
-	ChatSession: LlamaModule['LlamaChatSession'];
-	/**
-	 * The model's chat format with reasoning switched off (see
-	 * `LLAMA_CHAT_WRAPPER_OPTIONS`), resolved once per load. Undefined when the
-	 * binding cannot resolve one; the session then picks its default.
-	 */
-	chatWrapper: unknown;
-	/** Compile a JSON-schema grammar on this load's llama instance. */
-	createGrammar(schema: unknown): Promise<LlamaGrammar | null>;
-	/**
-	 * Compiled grammars by schema, built once per schema per load: compiling one
-	 * is not free and a caller's schema rarely changes. `null` records a build
-	 * of llama.cpp that cannot compile JSON-schema grammars.
-	 */
-	grammars: Map<string, Promise<LlamaGrammar | null>>;
-}
-
 /** One turn's options, after `generateText` has applied its defaults. */
-export interface LocalTextOptions {
-	prompt: string;
-	system?: string;
-	maxTokens: number;
-	temperature: number;
-	jsonSchema?: Record<string, unknown>;
+export interface LocalTextOptions extends LlamaTurnRequest {
 	signal?: AbortSignal;
 	/** See {@link GenerateTextRequest.contextTokens}. */
 	contextTokens?: number;
 }
 
-export interface LocalTextReply {
-	text: string;
-	tokensIn?: number;
-	tokensOut?: number;
-}
+export type LocalTextReply = LlamaTurnReply;
 
 export interface LocalTextEngineOptions {
 	/** Idle time before the resident model is freed. 0 keeps it loaded forever. */
 	idleUnloadMs?: number;
-	/** Injected in tests; production goes through `native-loader.ts`. */
+	/**
+	 * Injected in tests; production goes through `native-loader.ts`. Given
+	 * without `host`, the model runs in this process on the injected runtime.
+	 */
 	loadRuntime?: typeof loadLocalRuntime;
 	/** Injected in tests; production resolves an installed catalog GGUF. */
 	resolveModelPath?: (modelId: string) => Promise<string>;
+	/**
+	 * Where the model runs. Defaults to the llama host process under Electron
+	 * (see `runtime/llama-host-entry.ts` for why), and to this process where
+	 * there is no Electron to fork it from (the on-device E2E suites).
+	 */
+	host?: LlamaTextHost;
 }
 
 /**
@@ -366,7 +313,20 @@ export async function resolveInstalledTextModelPath(modelId: string): Promise<st
 }
 
 /**
+ * True in the Electron main process, the only place a utilityProcess can be
+ * forked from. Plain Node (vitest, the E2E suites) runs the model in-process.
+ */
+function canForkLlamaHost(): boolean {
+	return (process as { type?: string }).type === 'browser';
+}
+
+/**
  * Holds the one resident llama model and runs turns against it, one at a time.
+ *
+ * The model itself lives in a {@link LlamaTextHost}: the llama host process in
+ * the app, so its memory never counts against the main process's V8 heap. This
+ * class owns everything around it: the queue, the idle unload, which model is
+ * installed where, and the words a person reads when something fails.
  *
  * Exported for tests and for consumers that need to inject one (the voice
  * provider's tests); production code shares {@link getLocalTextEngine}.
@@ -375,9 +335,9 @@ export class LocalTextEngine {
 	private readonly idleUnloadMs: number;
 	private readonly loadRuntime: typeof loadLocalRuntime;
 	private readonly resolveModelPath: (modelId: string) => Promise<string>;
+	private readonly host: LlamaTextHost;
 	private readonly queue = createKeyedWriteQueue();
 
-	private loaded: LoadedModel | null = null;
 	private idleTimer: ReturnType<typeof setTimeout> | null = null;
 	/**
 	 * Bumped when a turn STARTS. An idle unload captures it when scheduled and
@@ -390,11 +350,24 @@ export class LocalTextEngine {
 		this.idleUnloadMs = options.idleUnloadMs ?? DEFAULT_IDLE_UNLOAD_MS;
 		this.loadRuntime = options.loadRuntime ?? loadLocalRuntime;
 		this.resolveModelPath = options.resolveModelPath ?? resolveInstalledTextModelPath;
+		const loadModule = () => this.loadRuntime<LlamaModule>('llama', CONSUMER_ID);
+		this.host =
+			options.host ??
+			(options.loadRuntime === undefined && canForkLlamaHost()
+				? new LlamaHostClient({
+						// Validated and classified here, where the loader remembers a
+						// failure for the capability gate; imported again by the host.
+						prepareRuntime: async () => {
+							await loadModule();
+							return nativeRuntimeImportSpecifier('llama');
+						},
+					})
+				: new LlamaTextSession(loadModule));
 	}
 
 	/** The id of the resident model, or null when nothing is loaded. */
 	get loadedModelId(): string | null {
-		return this.loaded?.modelId ?? null;
+		return this.host.loadedModelId;
 	}
 
 	/** Run one turn on `modelId`, loading it (and unloading any other) first. */
@@ -406,11 +379,14 @@ export class LocalTextEngine {
 			this.useToken++;
 			this.clearIdleTimer();
 			try {
-				const loaded = await this.ensureLoaded(
-					modelId,
-					localTextContextFor(modelId, options.contextTokens)
-				);
-				return await this.runTurn(loaded, options);
+				await this.ensureLoaded(modelId, localTextContextFor(modelId, options.contextTokens));
+				const { signal, contextTokens: _contextTokens, ...turn } = options;
+				try {
+					return await this.host.turn(turn, signal);
+				} catch (error) {
+					if (signal?.aborted) throw cancelledError();
+					throw this.classify(modelId, error);
+				}
 			} finally {
 				// Restarted after every turn, not before: the clock runs from the last
 				// request, not from the start of a slow inference.
@@ -426,192 +402,79 @@ export class LocalTextEngine {
 	 */
 	unload(modelId?: string): Promise<void> {
 		return this.queue.enqueue(ENGINE_QUEUE_KEY, async () => {
-			if (modelId !== undefined && this.loaded?.modelId !== modelId) return;
+			if (modelId !== undefined && this.host.loadedModelId !== modelId) return;
 			this.clearIdleTimer();
-			await this.disposeLoaded();
+			await this.host.unload();
 		});
 	}
 
 	// -- Internals -----------------------------------------------------------
 
-	private async ensureLoaded(modelId: string, contextTokens: number): Promise<LoadedModel> {
-		if (this.loaded?.modelId === modelId) {
-			if (this.loaded.contextSize < contextTokens) {
-				await this.growContext(this.loaded, contextTokens);
+	private async ensureLoaded(modelId: string, contextTokens: number): Promise<void> {
+		if (this.host.loadedModelId === modelId) {
+			try {
+				await this.host.growContext(contextTokens);
+			} catch (error) {
+				throw this.classify(modelId, error);
 			}
-			return this.loaded;
+			return;
 		}
 		// One resident model: free the old one before opening the next, never after.
-		await this.disposeLoaded();
-
-		// Both throw classified errors of their own (runtime-unavailable,
-		// model-unsupported, model-not-installed); they pass through untouched.
+		await this.host.unload();
+		// Throws a classified refusal of its own (model-unsupported,
+		// model-not-installed); it passes through untouched, and so does a runtime
+		// that will not load (runtime-unavailable) from inside `open`.
 		const modelPath = await this.resolveModelPath(modelId);
-		const module = await this.loadRuntime<LlamaModule>('llama', CONSUMER_ID);
-
 		try {
-			const llama = await module.getLlama({ ...LLAMA_GET_OPTIONS });
-			const model = await llama.loadModel({ modelPath });
-			let opened: { context: LlamaContextInstance; size: number };
-			try {
-				opened = await openContext(model, contextTokens);
-			} catch (error) {
-				await safeDispose(() => model.dispose?.());
-				throw error;
-			}
-			this.loaded = {
-				modelId,
-				model,
-				context: opened.context,
-				contextSize: opened.size,
-				ChatSession: module.LlamaChatSession,
-				chatWrapper: module.resolveChatWrapper?.(model, { ...LLAMA_CHAT_WRAPPER_OPTIONS }),
-				createGrammar: (schema) =>
-					llama
-						.createGrammarForJsonSchema(schema)
-						// A build of llama.cpp without JSON-schema grammars still generates;
-						// it just relies on the prompt and the caller's parser instead of
-						// being unable to emit bad JSON.
-						.catch(() => null),
-				grammars: new Map(),
-			};
-			return this.loaded;
+			await this.host.open({ modelId, modelPath, contextTokens });
 		} catch (error) {
-			throw new LocalModelError(`${modelLabel(modelId)} could not be opened.`, {
-				code: 'generation-failed',
-				recovery: `Verify or re-download it in ${runtimeSetupLocation('llama')}.`,
-				consumerId: CONSUMER_ID,
-				cause: error,
-			});
+			throw this.classify(modelId, error);
 		}
 	}
 
-	/**
-	 * Replace the resident model's context with a larger one. A turn runs only
-	 * inside the engine queue, so nothing is using the old context. When the
-	 * larger one cannot be opened, the model is freed: the next call reloads it
-	 * at the size it asks for, instead of running on a context that is gone.
-	 */
-	private async growContext(loaded: LoadedModel, contextTokens: number): Promise<void> {
-		await safeDispose(() => loaded.context.dispose?.());
-		try {
-			const opened = await openContext(loaded.model, contextTokens);
-			loaded.context = opened.context;
-			loaded.contextSize = opened.size;
-		} catch (error) {
-			this.loaded = null;
-			await safeDispose(() => loaded.model.dispose?.());
-			throw new LocalModelError(
-				`${modelLabel(loaded.modelId)} could not open a ${contextTokens}-token context.`,
-				{
+	/** A host failure, worded for a person. Anything else passes through. */
+	private classify(modelId: string, error: unknown): unknown {
+		if (!isLlamaSessionFailure(error)) return error;
+		const label = modelLabel(modelId);
+		switch (error.stage) {
+			case 'cancelled':
+				return cancelledError();
+			case 'open':
+				return new LocalModelError(`${label} could not be opened.`, {
 					code: 'generation-failed',
-					recovery: 'Free some memory, or assign a smaller model to this task.',
+					recovery: `Verify or re-download it in ${runtimeSetupLocation('llama')}.`,
 					consumerId: CONSUMER_ID,
 					cause: error,
-				}
-			);
-		}
-	}
-
-	private grammarFor(
-		loaded: LoadedModel,
-		schema: Record<string, unknown>
-	): Promise<LlamaGrammar | null> {
-		const key = JSON.stringify(schema);
-		let grammar = loaded.grammars.get(key);
-		if (!grammar) {
-			grammar = loaded.createGrammar(schema);
-			loaded.grammars.set(key, grammar);
-		}
-		return grammar;
-	}
-
-	/**
-	 * One turn against the resident context.
-	 *
-	 * A fresh chat session per call, on the same context: no consumer wants
-	 * memory between calls (each prompt carries what it needs), and a session
-	 * that accumulated history would grow until it evicted the system prompt.
-	 */
-	private async runTurn(loaded: LoadedModel, options: LocalTextOptions): Promise<LocalTextReply> {
-		const grammar = options.jsonSchema ? await this.grammarFor(loaded, options.jsonSchema) : null;
-		const sequence = loaded.context.getSequence() as LlamaContextSequence;
-		let session: LlamaChatSessionInstance | null = null;
-
-		try {
-			// Inside the `try`: a session that cannot be built (a chat template the
-			// binding cannot read) must still give the sequence back.
-			session = new loaded.ChatSession({
-				contextSequence: sequence,
-				...(loaded.chatWrapper ? { chatWrapper: loaded.chatWrapper } : {}),
-				...(options.system ? { systemPrompt: options.system } : {}),
-			});
-			const text = await session.prompt(options.prompt, {
-				temperature: options.temperature,
-				maxTokens: options.maxTokens,
-				// No reasoning segment. A thinking model (Qwen3 is one) opens a
-				// free-text reply with a thought the chat session strips from what it
-				// returns, and that thought is charged against `maxTokens`: on real
-				// hardware a 400-token summary turn came back as an EMPTY string,
-				// because every token went to thinking. Every consumer here wants the
-				// answer, not the deliberation. This is the budget; the chat wrapper
-				// (`loaded.chatWrapper`) is what stops a Qwen reply from STARTING in a
-				// thought, which a budget alone does not.
-				budgets: { thoughtTokens: 0 },
-				...(grammar ? { grammar } : {}),
-				...(options.signal ? { signal: options.signal } : {}),
-			});
-			// Read before the session disposes the sequence. A fresh sequence per
-			// turn means the meter counts this turn only.
-			return {
-				text,
-				tokensIn: tokenCount(sequence.tokenMeter?.usedInputTokens),
-				tokensOut: tokenCount(sequence.tokenMeter?.usedOutputTokens),
-			};
-		} catch (error) {
-			if (options.signal?.aborted) throw cancelledError();
-			throw new LocalModelError(
-				`${modelLabel(loaded.modelId)} failed on this request: ${(error as Error).message}`,
-				{
+				});
+			case 'context':
+				return new LocalModelError(
+					`${label} could not open a ${error.contextTokens ?? 'larger'}-token context.`,
+					{
+						code: 'generation-failed',
+						recovery: 'Free some memory, or assign a smaller model to this task.',
+						consumerId: CONSUMER_ID,
+						cause: error,
+					}
+				);
+			case 'turn':
+				return new LocalModelError(`${label} failed on this request: ${error.message}`, {
 					code: 'generation-failed',
 					recovery: `Try again. If it keeps failing, verify the model in ${modelsSettingsLocation('library')}.`,
 					consumerId: CONSUMER_ID,
 					cause: error,
-				}
-			);
-		} finally {
-			await safeDispose(() => session?.dispose?.());
-			// The context has ONE sequence, and this turn must not end before it is
-			// back. The engine disposes it and WAITS, instead of asking the session
-			// to (`autoDisposeSequence`): the session starts the sequence's async
-			// dispose and returns at once, so the next turn races it. Qwen3 1.7B
-			// always won that race; Qwen3.5 (whose sequences keep checkpoints) lost
-			// it every time, and every turn after the first failed with "No
-			// sequences left". Both were found by the on-device E2E, which the
-			// mocked unit tests could not see.
-			await safeDispose(() => sequence.dispose?.());
+				});
 		}
-	}
-
-	private async disposeLoaded(): Promise<void> {
-		const loaded = this.loaded;
-		this.loaded = null;
-		if (!loaded) return;
-		// Innermost first: disposing a model out from under a live context is how
-		// llama.cpp gets a use-after-free instead of a clean shutdown.
-		await safeDispose(() => loaded.context.dispose?.());
-		await safeDispose(() => loaded.model.dispose?.());
 	}
 
 	private scheduleIdleUnload(): void {
 		this.clearIdleTimer();
-		if (this.idleUnloadMs <= 0 || !this.loaded) return;
+		if (this.idleUnloadMs <= 0 || !this.host.loadedModelId) return;
 		const token = this.useToken;
 		this.idleTimer = setTimeout(() => {
 			this.idleTimer = null;
 			void this.queue.enqueue(ENGINE_QUEUE_KEY, async () => {
 				if (this.useToken !== token) return;
-				await this.disposeLoaded();
+				await this.host.unload();
 			});
 		}, this.idleUnloadMs);
 		// The timer must never be the reason the app stays alive.
@@ -622,28 +485,6 @@ export class LocalTextEngine {
 		if (!this.idleTimer) return;
 		clearTimeout(this.idleTimer);
 		this.idleTimer = null;
-	}
-}
-
-/**
- * Open a context of `contextTokens` on `model`. A larger-than-default request
- * that does not fit in memory at that exact size is retried as a range, which
- * llama.cpp fills with the largest size that fits; the size it got is
- * returned so the engine knows what it holds.
- */
-async function openContext(
-	model: LlamaModelInstance,
-	contextTokens: number
-): Promise<{ context: LlamaContextInstance; size: number }> {
-	try {
-		const context = await model.createContext({ contextSize: contextTokens });
-		return { context, size: context.contextSize ?? contextTokens };
-	} catch (error) {
-		if (contextTokens <= LOCAL_TEXT_CONTEXT_TOKENS) throw error;
-		const context = await model.createContext({
-			contextSize: { min: LOCAL_TEXT_CONTEXT_TOKENS, max: contextTokens },
-		});
-		return { context, size: context.contextSize ?? LOCAL_TEXT_CONTEXT_TOKENS };
 	}
 }
 
@@ -673,17 +514,4 @@ function cancelledError(): LocalModelError {
 
 function throwIfCancelled(signal: AbortSignal | undefined): void {
 	throwIfLocalModelCancelled(signal, CONSUMER_ID);
-}
-
-function tokenCount(value: unknown): number | undefined {
-	return typeof value === 'number' && Number.isFinite(value) ? value : undefined;
-}
-
-/** Teardown must not throw: it runs from `finally` blocks and from disposal. */
-async function safeDispose(dispose: () => Promise<void> | void | undefined): Promise<void> {
-	try {
-		await dispose();
-	} catch {
-		/* best-effort */
-	}
 }
