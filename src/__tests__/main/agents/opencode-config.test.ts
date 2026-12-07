@@ -166,6 +166,10 @@ describe('opencode-config', () => {
 			expect(paths.every((p) => !p.includes('undefined'))).toBe(true);
 			expect(paths.length).toBe(3);
 		});
+		it('treats a blank XDG_CONFIG_HOME as unset', () => {
+			const paths = getOpenCodeConfigPaths('/work/project', { XDG_CONFIG_HOME: '   ' });
+			expect(paths.some((path) => path.includes('   '))).toBe(false);
+		});
 	});
 
 	describe('getOpenCodeCommandDirs', () => {
@@ -306,6 +310,13 @@ describe('opencode-config', () => {
 			expect(rules).toHaveLength(2);
 		});
 
+		it('reads deny rules from every ancestor directory of the project', async () => {
+			serveConfigs({
+				'work/opencode.json': { permission: { bash: { 'npm publish*': 'deny' } } },
+			});
+			const rules = await readOpenCodeDenyRules('/work/project');
+			expect(rules).toEqual([{ tool: 'bash', pattern: 'npm publish*' }]);
+		});
 		it('appends the deny rules after the blanket allow so they match last', async () => {
 			serveConfigs({
 				'.config/opencode/opencode.json': {

@@ -9,6 +9,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
 import { isWindows } from '../../shared/platformDetection';
 import { expandTilde } from '../../shared/pathUtils';
 import { logger } from '../utils/logger';
@@ -43,7 +44,9 @@ export function getOpenCodeConfigPaths(
 	const effectiveEnv = env ?? process.env;
 	const home = os.homedir();
 	const opencodeHome = path.join(home, '.opencode');
-	const globalConfigBase = effectiveEnv.XDG_CONFIG_HOME || path.join(home, '.config');
+	const xdgConfigHome = effectiveEnv.XDG_CONFIG_HOME;
+	const globalConfigBase =
+		xdgConfigHome && !isBlankEnvValue(xdgConfigHome) ? xdgConfigHome : path.join(home, '.config');
 	const paths: string[] = [];
 
 	if (effectiveEnv.OPENCODE_CONFIG) {
@@ -227,6 +230,25 @@ export async function discoverModelsFromLocalConfigs(cwd?: string): Promise<stri
 }
 
 /**
+ * The config files whose deny rules a local spawn in `cwd` inherits: the ones
+ * {@link getOpenCodeConfigPaths} probes, plus the opencode.json of every
+ * ancestor directory. OpenCode walks up to the filesystem root, so a deny rule
+ * in a parent directory applies to a project below it.
+ */
+function getDenyRuleConfigPaths(cwd?: string, env?: Record<string, string | undefined>): string[] {
+	const paths = new Set(getOpenCodeConfigPaths(cwd, env));
+	if (cwd) {
+		for (let dir = path.resolve(cwd); ; ) {
+			paths.add(path.join(dir, 'opencode.json'));
+			const parent = path.dirname(dir);
+			if (parent === dir) break;
+			dir = parent;
+		}
+	}
+	return [...paths];
+}
+
+/**
  * Read every deny rule from the local OpenCode config files a spawn in `cwd`
  * would load (see {@link getOpenCodeConfigPaths}). A missing file is skipped;
  * an unreadable or invalid one is logged and skipped, which leaves its rules
@@ -237,7 +259,7 @@ export async function readOpenCodeDenyRules(
 	env?: Record<string, string | undefined>
 ): Promise<OpencodeDenyRule[]> {
 	const rules: OpencodeDenyRule[] = [];
-	for (const configPath of getOpenCodeConfigPaths(cwd, env)) {
+	for (const configPath of getDenyRuleConfigPaths(cwd, env)) {
 		let content: string;
 		try {
 			content = await fs.promises.readFile(configPath, 'utf-8');
