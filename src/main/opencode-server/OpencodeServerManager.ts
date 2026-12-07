@@ -22,17 +22,8 @@ import { loadOpencodeSdk } from './sdk-loader';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
-
-/**
- * Auto-approve every tool. This mirrors the CLI path's `OPENCODE_CONFIG_CONTENT`
- * so the SDK migration is behavior-preserving: no permission prompts today. When
- * the permission-bubbling feature lands, this becomes per-tool `ask` and the
- * `permission.updated` SSE events get surfaced to the renderer.
- */
-const AUTO_APPROVE_CONFIG = {
-	permission: { '*': 'allow', external_directory: 'allow', question: 'deny' },
-	tools: { question: false },
-} as const;
+import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
+import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
 
 // COWORKING FOLLOW-UP (gated behind encoreFeatures.opencodeServer): the shared
 // serve process gets no per-session coworking env, so its env-less MCP
@@ -122,7 +113,19 @@ class OpencodeServerManager {
 			opts.shellEnvVars,
 			opts.extraPathDirs
 		);
-		env.OPENCODE_CONFIG_CONTENT = JSON.stringify(AUTO_APPROVE_CONFIG);
+		// Auto-approve every tool, mirroring the CLI path's `OPENCODE_CONFIG_CONTENT`:
+		// no permission prompts today. When the permission-bubbling feature lands,
+		// this becomes per-tool `ask` and the `permission.updated` SSE events get
+		// surfaced to the renderer. The user's own deny rules are appended after it
+		// (#2265). The server is shared across working directories, so only the
+		// global config files are read: one project's opencode.json must not apply
+		// its rules to every project.
+		env.OPENCODE_CONFIG_CONTENT = (
+			await withOpenCodeUserDenyRules({
+				...env,
+				OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+			})
+		).OPENCODE_CONFIG_CONTENT;
 
 		logger.info('[OpencodeServer] Starting shared server', 'OpencodeServer', {
 			binaryPath: opts.binaryPath,

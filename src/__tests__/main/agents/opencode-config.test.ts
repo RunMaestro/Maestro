@@ -13,7 +13,11 @@ import {
 	parseOpenCodeConfig,
 	extractModelsFromConfig,
 	discoverModelsFromLocalConfigs,
+	readOpenCodeDenyRules,
+	withOpenCodeUserDenyRules,
 } from '../../../main/agents/opencode-config';
+import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../../shared/opencodePermissions';
+import { logger } from '../../../main/utils/logger';
 
 // Mock fs
 vi.mock('fs', () => ({
@@ -267,6 +271,98 @@ describe('opencode-config', () => {
 
 			const models = await discoverModelsFromLocalConfigs();
 			expect(models).toEqual([]);
+		});
+	});
+	describe('user deny rules (#2265)', () => {
+		/** Serve the given files by path suffix; everything else is ENOENT. */
+		function serveConfigs(files: Record<string, unknown>) {
+			vi.mocked(fs.promises.readFile).mockImplementation(async (filePath: any) => {
+				const p = String(filePath).replace(/\\/g, '/');
+				for (const [suffix, body] of Object.entries(files)) {
+					if (p.endsWith(suffix)) return typeof body === 'string' ? body : JSON.stringify(body);
+				}
+				const err: any = new Error('ENOENT');
+				err.code = 'ENOENT';
+				throw err;
+			});
+		}
+
+		it('reads deny rules from the global and the project config', async () => {
+			serveConfigs({
+				'.config/opencode/opencode.json': {
+					permission: { external_directory: { '~/Desktop/**': 'deny', '/tmp/**': 'allow' } },
+				},
+				'project/opencode.json': { permission: { bash: { 'rm *': 'deny' } } },
+			});
+
+			const rules = await readOpenCodeDenyRules('/work/project');
+
+			expect(rules).toEqual(
+				expect.arrayContaining([
+					{ tool: 'external_directory', pattern: '~/Desktop/**' },
+					{ tool: 'bash', pattern: 'rm *' },
+				])
+			);
+			expect(rules).toHaveLength(2);
+		});
+
+		it('appends the deny rules after the blanket allow so they match last', async () => {
+			serveConfigs({
+				'.config/opencode/opencode.json': {
+					permission: { external_directory: { '~/Desktop/**': 'deny' } },
+				},
+			});
+
+			const env = await withOpenCodeUserDenyRules({
+				OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+				OTHER: 'kept',
+			});
+
+			expect(env.OTHER).toBe('kept');
+			const permission = JSON.parse(env.OPENCODE_CONFIG_CONTENT!).permission;
+			expect(permission['*']).toBe('allow');
+			expect(Object.entries(permission.external_directory)).toEqual([
+				['*', 'allow'],
+				['~/Desktop/**', 'deny'],
+			]);
+		});
+
+		it('leaves a user-supplied inline config alone and reads no files', async () => {
+			const own = '{"permission":{"*":"ask"}}';
+			const input = { OPENCODE_CONFIG_CONTENT: own };
+
+			const env = await withOpenCodeUserDenyRules(input, '/work/project');
+
+			expect(env).toBe(input);
+			expect(fs.promises.readFile).not.toHaveBeenCalled();
+		});
+
+		it('returns the env unchanged when no config holds a deny rule', async () => {
+			serveConfigs({ '.config/opencode/opencode.json': { permission: { bash: 'ask' } } });
+			const input = { OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT };
+
+			expect(await withOpenCodeUserDenyRules(input)).toBe(input);
+		});
+
+		it('warns and skips a config file that is not valid JSON', async () => {
+			serveConfigs({ '.config/opencode/opencode.json': '{ not json' });
+
+			expect(await readOpenCodeDenyRules()).toEqual([]);
+			expect(logger.warn).toHaveBeenCalledWith(
+				expect.stringContaining('deny rules are not applied'),
+				expect.any(String)
+			);
+		});
+
+		it('reads the config named by OPENCODE_CONFIG in the agent env', async () => {
+			serveConfigs({ 'custom/opencode.json': { permission: { edit: 'deny' } } });
+
+			const env = await withOpenCodeUserDenyRules({
+				OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+				OPENCODE_CONFIG: '/home/me/custom/opencode.json',
+			});
+
+			expect(JSON.parse(env.OPENCODE_CONFIG_CONTENT!).permission.edit).toEqual({ '*': 'deny' });
 		});
 	});
 });

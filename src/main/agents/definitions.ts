@@ -11,6 +11,7 @@ import type {
 	AgentConfig as BaseAgentConfig,
 } from '../../shared/types';
 import { isWindows } from '../../shared/platformDetection';
+import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
 import {
 	dirsWithAnyAccess,
 	dirsWithWriteAccess,
@@ -681,16 +682,16 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 		// - "question": false in tools block (original approach)
 		// The question tool waits for stdin input which hangs batch mode
 		// Users can override by setting customEnvVars in agent config
+		// The user's own deny rules from opencode.json are re-appended at local spawn
+		// time by withOpenCodeUserDenyRules(), so this blanket allow cannot override them (#2265).
 		defaultEnvVars: {
-			OPENCODE_CONFIG_CONTENT:
-				'{"permission":{"*":"allow","external_directory":"allow","question":"deny"},"tools":{"question":false}}',
+			OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 		},
 		// In read-only mode, keep blanket permission grants to prevent stdin prompts that hang batch mode.
 		// Read-only enforcement comes from --agent plan (readOnlyArgs), not env config.
 		// Keep question tool disabled to prevent stdin hangs in batch mode.
 		readOnlyEnvOverrides: {
-			OPENCODE_CONFIG_CONTENT:
-				'{"permission":{"*":"allow","external_directory":"allow","question":"deny"},"tools":{"question":false}}',
+			OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
 		},
 		// Agent-specific configuration options shown in UI
 		configOptions: [

@@ -11,6 +11,12 @@ import * as os from 'os';
 import * as path from 'path';
 import { isWindows } from '../../shared/platformDetection';
 import { logger } from '../utils/logger';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	collectOpencodeDenyRules,
+	composeOpencodeAutoApproveConfig,
+	type OpencodeDenyRule,
+} from '../../shared/opencodePermissions';
 
 const LOG_CONTEXT = 'OpenCodeConfig';
 
@@ -216,4 +222,69 @@ export async function discoverModelsFromLocalConfigs(cwd?: string): Promise<stri
 	}
 
 	return models;
+}
+
+/**
+ * Read every deny rule from the local OpenCode config files a spawn in `cwd`
+ * would load (see {@link getOpenCodeConfigPaths}). A missing file is skipped;
+ * an unreadable or invalid one is logged and skipped, which leaves its rules
+ * unenforced exactly as before this check existed.
+ */
+export async function readOpenCodeDenyRules(
+	cwd?: string,
+	env?: Record<string, string | undefined>
+): Promise<OpencodeDenyRule[]> {
+	const rules: OpencodeDenyRule[] = [];
+	for (const configPath of getOpenCodeConfigPaths(cwd, env)) {
+		let content: string;
+		try {
+			content = await fs.promises.readFile(configPath, 'utf-8');
+		} catch (error: any) {
+			if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
+				logger.warn(
+					`Cannot read OpenCode config ${configPath}; its deny rules are not applied: ${error?.code ?? error}`,
+					LOG_CONTEXT
+				);
+			}
+			continue;
+		}
+		const config = parseOpenCodeConfig(content);
+		if (!config) {
+			logger.warn(
+				`OpenCode config has invalid JSON; its deny rules are not applied: ${configPath}`,
+				LOG_CONTEXT
+			);
+			continue;
+		}
+		rules.push(...collectOpencodeDenyRules(config));
+	}
+	return rules;
+}
+
+/**
+ * Keep the user's own OpenCode deny rules in force on a LOCAL spawn (#2265).
+ *
+ * When `envVars.OPENCODE_CONFIG_CONTENT` is still Maestro's blanket
+ * auto-approve, it would override every deny rule in the user's opencode.json,
+ * because OpenCode loads the inline config last and the last matching rule
+ * wins. This returns a copy whose inline config ends with those deny rules.
+ * Any other value (the user set their own inline config) is returned as is.
+ *
+ * Local only: an SSH spawn's OpenCode reads the remote host's config files.
+ */
+export async function withOpenCodeUserDenyRules<T extends Record<string, string | undefined>>(
+	envVars: T,
+	cwd?: string
+): Promise<T> {
+	if (envVars.OPENCODE_CONFIG_CONTENT !== OPENCODE_AUTO_APPROVE_CONFIG_CONTENT) return envVars;
+	const denyRules = await readOpenCodeDenyRules(cwd, { ...process.env, ...envVars });
+	if (denyRules.length === 0) return envVars;
+	logger.info(
+		`Keeping ${denyRules.length} OpenCode deny rule(s) from the user's config in force`,
+		LOG_CONTEXT
+	);
+	return {
+		...envVars,
+		OPENCODE_CONFIG_CONTENT: composeOpencodeAutoApproveConfig(denyRules),
+	} as T;
 }
