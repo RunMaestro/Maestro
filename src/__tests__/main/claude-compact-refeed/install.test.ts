@@ -232,9 +232,11 @@ async function onPlatform<T>(windows: boolean, body: () => Promise<T>): Promise<
 
 describe('ensureCompactRefeedHook', () => {
 	// The platform is pinned, so both commands are checked on every OS the CI
-	// matrix runs, Windows included.
+	// matrix runs, Windows included. On a Windows host the temp path has
+	// backslashes, which the POSIX form escapes.
+	const posixQuoted = (value: string) => `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
 	it.each([
-		['POSIX', false, (script: string) => `"/usr/bin/node" "${script}"`],
+		['POSIX', false, (script: string) => `"/usr/bin/node" ${posixQuoted(script)}`],
 		['Windows', true, (script: string) => `node "${script.replace(/\\/g, '/')}"`],
 	])(
 		'writes the script and its settings under userData/claude-hooks, once per run (%s)',
