@@ -15,6 +15,8 @@ export { CrewDiffAttributionPill } from './CrewDiffAttributionPill';
 export { CrewEfficiencyQuadrant } from './CrewEfficiencyQuadrant';
 export { CrewChemistryMatrix } from './CrewChemistryMatrix';
 export { CrewTrophyCase } from './CrewTrophyCase';
+export { CrewStandupCard, CrewStandupModal } from './CrewStandupCard';
+export { CrewYearbookModal } from './CrewYearbookModal';
 export {
 	CrewAvatar,
 	CrewGateLedgerIcon,

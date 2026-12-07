@@ -13,6 +13,8 @@
 
 import { useCallback, useMemo, useState, type RefObject } from 'react';
 import {
+	AlertTriangle,
+	BookmarkPlus,
 	ChevronDown,
 	ChevronRight,
 	ExternalLink,
@@ -23,10 +25,12 @@ import {
 	X,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { PLAYBOOK_UNTRUSTED_HEADER } from '../../../shared/crew/constants';
 import type {
 	CrewGraphModel,
 	CrewGraphNode,
 	CrewPersonaProfile,
+	CrewPlaybookExportReceipt,
 	CrewTaskSession,
 } from '../../../shared/crew/types';
 import { formatCost, formatRelativeTime, formatTokensCompact } from '../../../shared/formatters';
@@ -41,6 +45,7 @@ import { CrewProgressBar } from './CrewProgressBar';
 import { CrewUmlDiagram } from './CrewUmlDiagram';
 import { CrewPushbackStrip } from './CrewPushbackStrip';
 import { CrewWatchdogBadge } from './CrewWatchdogBadge';
+import { PlaybookNameModal } from '../PlaybookNameModal';
 import {
 	CrewAvatar,
 	CrewStatusIcon,
@@ -110,6 +115,11 @@ export function CrewStageView({
 
 	const [rosterExpanded, setRosterExpanded] = useState(false);
 	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
+	const [playbookNameModalOpen, setPlaybookNameModalOpen] = useState(false);
+	const [draftPlaybookPreview, setDraftPlaybookPreview] =
+		useState<CrewPlaybookExportReceipt | null>(null);
+	const [pendingPlaybookName, setPendingPlaybookName] = useState<string>('');
+	const [exportingPlaybook, setExportingPlaybook] = useState(false);
 	const hasOpenPushbacks = useMemo(() => pushbacks.some((pb) => pb.status === 'open'), [pushbacks]);
 
 	const sampleTask = useMemo(
@@ -487,15 +497,207 @@ export function CrewStageView({
 				</div>
 			)}
 
-			{/* Segmented Task Progress Bar */}
+			{/* Segmented Task Progress Bar + Save Completed Passing DAG as Draft Playbook */}
 			{activeTask && (
-				<CrewProgressBar
-					theme={theme}
-					colorBlindMode={colorBlindMode}
-					task={activeTask}
-					graph={effectiveGraph}
-					onSelectNode={setSelectedNodeId}
-				/>
+				<div className="space-y-2">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex-1 min-w-0">
+							<CrewProgressBar
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								task={activeTask}
+								graph={effectiveGraph}
+								onSelectNode={setSelectedNodeId}
+							/>
+						</div>
+						{!sampleRunActive &&
+							activeTask.status === 'completed' &&
+							activeTask.boardAuditGates.disjointOwnership !== 'fail' &&
+							activeTask.boardAuditGates.verified1to4 !== 'fail' &&
+							activeTask.boardAuditGates.idempotentBoard !== 'fail' &&
+							!effectiveGraph?.nodes.some(
+								(n) =>
+									n.status === 'failed' ||
+									n.status === 'blocked' ||
+									n.status === 'changes_requested'
+							) && (
+								<button
+									type="button"
+									onClick={() => setPlaybookNameModalOpen(true)}
+									disabled={exportingPlaybook}
+									className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded border text-xs font-medium shrink-0"
+									style={{
+										backgroundColor: theme.colors.accentDim,
+										borderColor: theme.colors.accent,
+										color: theme.colors.accent,
+									}}
+									data-testid="crew-save-dag-playbook-btn"
+								>
+									<BookmarkPlus className="w-3.5 h-3.5" aria-hidden="true" />
+									Save DAG as Draft Playbook
+								</button>
+							)}
+					</div>
+
+					{/* Mandatory Floor #9 Draft Review Preview (NEVER offers 1-click Auto Run) */}
+					{draftPlaybookPreview && (
+						<div
+							className="p-3 rounded-lg border space-y-2.5"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.warning,
+							}}
+							data-testid="crew-draft-playbook-review"
+						>
+							<div className="flex items-center justify-between gap-2">
+								<div className="flex items-center gap-2">
+									<AlertTriangle
+										className="w-4 h-4 shrink-0"
+										style={{ color: theme.colors.warning }}
+										aria-hidden="true"
+									/>
+									<span
+										className="text-xs font-bold uppercase tracking-wide"
+										style={{ color: theme.colors.warning }}
+									>
+										{draftPlaybookPreview.untrustedBanner || PLAYBOOK_UNTRUSTED_HEADER}
+									</span>
+								</div>
+								<button
+									type="button"
+									onClick={() => setDraftPlaybookPreview(null)}
+									aria-label="Close draft playbook preview"
+									className="p-1 rounded"
+									style={{ color: theme.colors.textDim }}
+								>
+									<X className="w-3.5 h-3.5" aria-hidden="true" />
+								</button>
+							</div>
+
+							<div className="text-xs" style={{ color: theme.colors.textMain }}>
+								Draft Playbook <strong>{draftPlaybookPreview.playbookName}</strong> (
+								{draftPlaybookPreview.writtenFiles.length} file
+								{draftPlaybookPreview.writtenFiles.length === 1 ? '' : 's'},{' '}
+								{draftPlaybookPreview.totalTasks} tasks). Draft only - review generated tasks before
+								running in Auto Run.
+							</div>
+
+							<div className="space-y-1.5 max-h-48 overflow-y-auto">
+								{draftPlaybookPreview.writtenFiles.map((file) => (
+									<div
+										key={file.relativePath}
+										className="p-2 rounded border text-2xs font-mono whitespace-pre-wrap select-text"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+									>
+										<div className="font-semibold mb-1" style={{ color: theme.colors.accent }}>
+											{file.relativePath} ({file.taskCount} tasks)
+										</div>
+										{file.previewMarkdown}
+									</div>
+								))}
+							</div>
+
+							<div className="flex items-center justify-end gap-2">
+								<button
+									type="button"
+									onClick={() => setDraftPlaybookPreview(null)}
+									className="px-2.5 py-1 rounded border text-xs"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									Cancel
+								</button>
+								<button
+									type="button"
+									disabled={exportingPlaybook}
+									onClick={async () => {
+										const bridge = window.maestro?.crew;
+										if (!bridge?.exportDagAsPlaybook || !activeTask) return;
+										setExportingPlaybook(true);
+										try {
+											const saved = await bridge.exportDagAsPlaybook({
+												taskId: activeTask.taskId,
+												playbookName: pendingPlaybookName || draftPlaybookPreview.playbookName,
+												sessionId: activeTask.maestroSessionId ?? undefined,
+												dryRun: false,
+												sanitized: sanitizedShareMode,
+											});
+											if (saved.ok) {
+												notifyToast({
+													type: 'info',
+													title: 'Saved Draft Playbook',
+													message: `Saved Draft playbook "${saved.playbookName}" (${saved.totalTasks} tasks). Review before running.`,
+												});
+												setDraftPlaybookPreview(null);
+											} else {
+												notifyToast({
+													type: 'error',
+													title: 'Playbook Export Rejected',
+													message: saved.error ?? 'Unable to save Draft playbook.',
+												});
+											}
+										} finally {
+											setExportingPlaybook(false);
+										}
+									}}
+									className="px-2.5 py-1 rounded border text-xs font-medium"
+									style={{
+										backgroundColor: theme.colors.accentDim,
+										borderColor: theme.colors.accent,
+										color: theme.colors.accent,
+									}}
+									data-testid="crew-confirm-save-draft-playbook-btn"
+								>
+									Confirm Save Draft Playbook
+								</button>
+							</div>
+						</div>
+					)}
+
+					{playbookNameModalOpen && (
+						<PlaybookNameModal
+							theme={theme}
+							initialName={activeTask.title}
+							title="Save Crew DAG as Draft Playbook"
+							saveButtonText="Preview Draft"
+							onCancel={() => setPlaybookNameModalOpen(false)}
+							onSave={async (chosenName) => {
+								setPlaybookNameModalOpen(false);
+								setPendingPlaybookName(chosenName);
+								const bridge = window.maestro?.crew;
+								if (!bridge?.exportDagAsPlaybook) return;
+								setExportingPlaybook(true);
+								try {
+									const preview = await bridge.exportDagAsPlaybook({
+										taskId: activeTask.taskId,
+										playbookName: chosenName,
+										sessionId: activeTask.maestroSessionId ?? undefined,
+										dryRun: true,
+										sanitized: sanitizedShareMode,
+									});
+									if (preview.ok) {
+										setDraftPlaybookPreview(preview);
+									} else {
+										notifyToast({
+											type: 'error',
+											title: 'Cannot Export Draft Playbook',
+											message: preview.error ?? 'Crew DAG did not pass export checks.',
+										});
+									}
+								} finally {
+									setExportingPlaybook(false);
+								}
+							}}
+						/>
+					)}
+				</div>
 			)}
 
 			{/* Signal-only Pushback Decision Cards (0px steady-state height when 0 open pushbacks) */}

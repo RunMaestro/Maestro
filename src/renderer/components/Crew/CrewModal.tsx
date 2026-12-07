@@ -26,8 +26,10 @@ import {
 	type ReactNode,
 } from 'react';
 import {
+	Award,
 	Compass,
 	EyeOff,
+	FileText,
 	Globe,
 	Maximize2,
 	PictureInPicture2,
@@ -60,6 +62,8 @@ import { CrewDossierModal } from './CrewDossierView';
 import { CrewSetupCard } from './CrewSetupCard';
 import { CrewWatercoolerView } from './CrewWatercoolerView';
 import { CrewPostureControls } from './CrewPostureControls';
+import { CrewStandupModal } from './CrewStandupCard';
+import { CrewYearbookModal } from './CrewYearbookModal';
 import type { CrewWorkspaceScope } from '../../../shared/crew/types';
 
 export const CREW_HQ_RESIZE_KEY = 'crew-hq';
@@ -103,6 +107,10 @@ export function CrewModal({
 	const persistPosition = useCrewStore((s) => s.setFloatingPosition);
 	const dossierModalPersonaId = useCrewStore((s) => s.dossierModalPersonaId);
 	const setDossierModalPersonaId = useCrewStore((s) => s.setDossierModalPersonaId);
+	const standupModalOpen = useCrewStore((s) => s.standupModalOpen);
+	const setStandupModalOpen = useCrewStore((s) => s.setStandupModalOpen);
+	const yearbookModalOpen = useCrewStore((s) => s.yearbookModalOpen);
+	const setYearbookModalOpen = useCrewStore((s) => s.setYearbookModalOpen);
 	const dossier = useCrewStore((s) => s.dossier);
 	const dossierLoading = useCrewStore((s) => s.dossierLoading);
 	const dossierError = useCrewStore((s) => s.dossierError);
@@ -351,6 +359,38 @@ export function CrewModal({
 
 						<button
 							type="button"
+							onClick={() => setStandupModalOpen(true)}
+							title="Open Shift Handoff / Crew Standup ($0 deterministic)"
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-open-standup-btn"
+						>
+							<FileText className="w-3 h-3" aria-hidden="true" />
+							Standup
+						</button>
+
+						<button
+							type="button"
+							onClick={() => setYearbookModalOpen(true)}
+							title="Open Executive Impact Review & Crew Yearbook"
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-open-yearbook-btn"
+						>
+							<Award className="w-3 h-3" aria-hidden="true" />
+							Yearbook
+						</button>
+
+						<button
+							type="button"
 							onClick={() => setSanitizedShareMode(!sanitizedShareMode)}
 							aria-pressed={sanitizedShareMode}
 							title="Sanitized Share Mode: scrub identifiers and apply codenames + DLP watermark"
@@ -459,6 +499,21 @@ export function CrewModal({
 					onSelectTeammate={(pid) => setDossierModalPersonaId(pid)}
 				/>
 			)}
+			<CrewStandupModal
+				theme={theme}
+				isOpen={standupModalOpen}
+				onClose={() => setStandupModalOpen(false)}
+				workspaceScope={workspaceScope}
+				sanitized={sanitizedShareMode}
+			/>
+
+			<CrewYearbookModal
+				theme={theme}
+				isOpen={yearbookModalOpen}
+				onClose={() => setYearbookModalOpen(false)}
+				workspaceScope={workspaceScope}
+				banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
+			/>
 		</>
 	);
 }

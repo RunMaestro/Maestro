@@ -8,6 +8,10 @@ export interface BuildCrewCommandsArgs {
 	crewFloating: boolean;
 	/** Open Crew HQ (optionally switching to a specific tab). */
 	openCrewHq: (tab?: CrewModalTab) => void;
+	/** Open the Shift Handoff / Crew Standup modal. */
+	openCrewStandup?: () => void;
+	/** Open the Executive Impact Review & Crew Yearbook modal. */
+	openCrewYearbook?: () => void;
 	/** Toggle floating vs docked presentation of Crew HQ. */
 	toggleCrewFloating: () => void;
 	/** Trigger the Chaos Drill adversarial security self-test. */
@@ -30,6 +34,8 @@ export function buildCrewCommands({
 	crewEnabled,
 	crewFloating,
 	openCrewHq,
+	openCrewStandup,
+	openCrewYearbook,
 	toggleCrewFloating,
 	runCrewChaosDrill,
 	setQuickActionOpen,
@@ -73,6 +79,34 @@ export function buildCrewCommands({
 			subtext: 'Manage Banter Level, Desk Pokes, Diff Roasts, Mock PIP Cards, and Non-VV Kudos',
 			action: () => {
 				openCrewHq('watercooler');
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'crew-shift-handoff-standup',
+			label: 'Crew: Shift Handoff Standup',
+			subtext:
+				'Generate a $0 deterministic Shift Handoff digest with pushbacks, Audited VV, and Watchdog flags',
+			action: () => {
+				if (openCrewStandup) {
+					openCrewStandup();
+				} else {
+					openCrewHq('stage');
+				}
+				setQuickActionOpen(false);
+			},
+		},
+		{
+			id: 'crew-executive-review-yearbook',
+			label: 'Crew: Executive Review & Yearbook',
+			subtext:
+				'Export audited Executive Impact Reviews and DLP-sanitized Crew Yearbook share cards (1W/1M/1Q/1Y)',
+			action: () => {
+				if (openCrewYearbook) {
+					openCrewYearbook();
+				} else {
+					openCrewHq('roster');
+				}
 				setQuickActionOpen(false);
 			},
 		},

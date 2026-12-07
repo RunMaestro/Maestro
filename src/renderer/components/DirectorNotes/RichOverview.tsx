@@ -41,6 +41,7 @@ import { NarrativeSections } from './NarrativeSections';
 import { richSectionId } from './directorNotesToc';
 import { useNarrativeGroupLookup } from './useNarrativeGroupLookup';
 import { NarrativeParseError } from './NarrativeParseError';
+import { CrewStandupCard } from '../Crew/CrewStandupCard';
 import {
 	looksLikeStructuredOutput,
 	STRUCTURED_OUTPUT_UNPARSED_MESSAGE,
@@ -98,6 +99,7 @@ export function RichOverview({
 }: RichOverviewProps) {
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
 	const retentionLimit = useSettingsStore((s) => resolveHistoryEntryLimit(s.maxLogBuffer));
 	// Agent -> group mapping for narrative bucketing. Derived from live session
 	// state, never from the model.
@@ -303,6 +305,15 @@ export function RichOverview({
 						</ChartErrorBoundary>
 					</SectionCard>
 				</>
+			)}
+
+			{/* Crew Shift Handoff / Standup SectionCard ($0 deterministic default, Encore-gated) */}
+			{crewEnabled && (
+				<CrewStandupCard
+					theme={theme}
+					lookbackDays={lookbackDays}
+					sectionId={richSectionId('Crew Shift Handoff (Standup)')}
+				/>
 			)}
 
 			{/* AI narrative slot. Priority: structured narrative -> overt parse

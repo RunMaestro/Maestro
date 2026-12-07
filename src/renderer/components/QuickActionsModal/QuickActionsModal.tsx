@@ -311,6 +311,14 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		}
 		getModalActions().setCrewHqOpen(true);
 	}, []);
+	const openCrewStandup = useCallback(() => {
+		getModalActions().setCrewHqOpen(true);
+		useCrewStore.getState().setStandupModalOpen(true);
+	}, []);
+	const openCrewYearbook = useCallback(() => {
+		getModalActions().setCrewHqOpen(true);
+		useCrewStore.getState().setYearbookModalOpen(true);
+	}, []);
 	const toggleCrewFloating = useCallback(() => {
 		const crewState = useCrewStore.getState();
 		crewState.setFloating(!crewState.floating);
@@ -730,6 +738,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			crewEnabled,
 			crewFloating,
 			openCrewHq,
+			openCrewStandup,
+			openCrewYearbook,
 			toggleCrewFloating,
 			runCrewChaosDrill,
 			setQuickActionOpen,

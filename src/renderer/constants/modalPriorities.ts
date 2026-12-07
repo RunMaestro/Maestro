@@ -190,6 +190,9 @@ export const MODAL_PRIORITIES = {
 	/** Batch runner modal for scratchpad auto mode */
 	BATCH_RUNNER: 720,
 
+	/** Crew standalone Shift Handoff / Standup drawer when Director's Notes is not open */
+	CREW_STANDALONE_STANDUP: 721,
+
 	/** Document selector modal (opens from BatchRunner to add documents) */
 	DOCUMENT_SELECTOR: 725,
 
@@ -327,6 +330,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Process monitor modal */
 	PROCESS_MONITOR: 550,
+
+	/** Crew Executive Impact Review & Yearbook modal */
+	CREW_YEARBOOK: 552,
 
 	/** Crew HQ persona dossier detail sub-modal (above CREW_HQ so Escape unwinds Dossier -> Crew HQ) */
 	CREW_DOSSIER_DETAIL: 549,

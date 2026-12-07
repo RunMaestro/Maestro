@@ -502,6 +502,8 @@ export interface CrewStoreState {
 	selectedTaskId: string | null;
 	selectedPersonaId: string | null;
 	dossierModalPersonaId: string | null;
+	standupModalOpen: boolean;
+	yearbookModalOpen: boolean;
 	selectedNodeId: string | null;
 	diagramView: CrewDiagramView;
 	atStep: number | null;
@@ -552,6 +554,8 @@ export interface CrewStoreState {
 	setSelectedTaskId: (taskId: string | null) => void;
 	setSelectedPersonaId: (personaId: string | null) => void;
 	setDossierModalPersonaId: (personaId: string | null) => void;
+	setStandupModalOpen: (open: boolean) => void;
+	setYearbookModalOpen: (open: boolean) => void;
 	setSelectedNodeId: (nodeId: string | null) => void;
 	setDiagramView: (view: CrewDiagramView) => void;
 	setAtStep: (step: number | null) => void;
@@ -655,6 +659,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	selectedTaskId: null,
 	selectedPersonaId: null,
 	dossierModalPersonaId: null,
+	standupModalOpen: false,
+	yearbookModalOpen: false,
 	selectedNodeId: null,
 	diagramView: 'sequence',
 	atStep: null,
@@ -733,6 +739,14 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		if (personaId) {
 			void get().loadDossier(personaId);
 		}
+	},
+
+	setStandupModalOpen: (open) => {
+		set({ standupModalOpen: open });
+	},
+
+	setYearbookModalOpen: (open) => {
+		set({ yearbookModalOpen: open });
 	},
 
 	setSelectedNodeId: (nodeId) => set({ selectedNodeId: nodeId }),

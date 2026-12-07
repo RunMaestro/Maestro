@@ -113,6 +113,8 @@ describe('Crew Three-Ways-In / Two-Ways-Out & Encore Gating (CP-05-04)', () => {
 			'Crew: Live Stage',
 			'Crew: Team Roster & Dossiers',
 			'Crew: Watercooler',
+			'Crew: Shift Handoff Standup',
+			'Crew: Executive Review & Yearbook',
 			'Crew: Toggle Floating Stage',
 			'Crew: Run Chaos Drill',
 		]);
@@ -121,7 +123,7 @@ describe('Crew Three-Ways-In / Two-Ways-Out & Encore Gating (CP-05-04)', () => {
 		expect(openCrewHq).toHaveBeenCalledWith('roster');
 		expect(setQuickActionOpen).toHaveBeenCalledWith(false);
 
-		onCommands[5].action();
+		onCommands[7].action();
 		expect(runCrewChaosDrill).toHaveBeenCalledTimes(1);
 	});
 
