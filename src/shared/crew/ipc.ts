@@ -94,6 +94,10 @@ export const CREW_IPC_CHANNELS = {
 	analyticsQuadrant: 'crew:analytics-quadrant',
 	analyticsChemistry: 'crew:analytics-chemistry',
 	trophies: 'crew:trophies',
+	standupDigest: 'crew:standup-digest',
+	exportPlaybook: 'crew:export-playbook',
+	exportReview: 'crew:export-review',
+	exportYearbook: 'crew:export-yearbook',
 } as const;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
@@ -670,6 +674,22 @@ export interface CrewIpcChannelMap {
 		request: CrewTrophiesRequest;
 		response: CrewTrophyCase;
 	};
+	[CREW_IPC_CHANNELS.standupDigest]: {
+		request: CrewStandupDigestRequest | undefined;
+		response: CrewStandupDigest;
+	};
+	[CREW_IPC_CHANNELS.exportPlaybook]: {
+		request: CrewPlaybookExportRequest;
+		response: CrewPlaybookExportReceipt;
+	};
+	[CREW_IPC_CHANNELS.exportReview]: {
+		request: CrewExecutiveReviewRequest | undefined;
+		response: CrewExecutiveReview;
+	};
+	[CREW_IPC_CHANNELS.exportYearbook]: {
+		request: CrewYearbookRequest | undefined;
+		response: CrewYearbookCard;
+	};
 }
 
 export interface CrewIpcEventPayloadMap {
@@ -721,6 +741,10 @@ export const CREW_WS_ACTIONS = [
 	'analyticsQuadrant',
 	'analyticsChemistry',
 	'trophies',
+	'standupDigest',
+	'exportPlaybook',
+	'exportReview',
+	'exportYearbook',
 ] as const;
 
 export type CrewWsCommandAction = (typeof CREW_WS_ACTIONS)[number];

@@ -27,6 +27,7 @@ import {
 	type CrewDossierExportRequest,
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
+	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPostureGetRequest,
@@ -38,14 +39,17 @@ import {
 	type CrewSetVisibilityResult,
 	type CrewSettingsPatch,
 	type CrewSetupUpdateOptions,
+	type CrewStandupDigestRequest,
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
 	type CrewTrophiesRequest,
 	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
+	type CrewYearbookRequest,
 } from '../../../shared/crew/ipc';
 import type {
+	CrewPlaybookExportRequest,
 	CrewPushbackResolveRequest,
 	CrewRosterAction,
 	CrewSetupInstallOptions,
@@ -251,6 +255,26 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.trophies, 'trophies', (req: CrewTrophiesRequest) =>
 		requireService().getTrophyCase(req)
+	);
+
+	// Phase 8 Workflow Reuse & Sanitized Executive Exports (CP-09-02)
+	registerGated(
+		CREW_IPC_CHANNELS.standupDigest,
+		'standupDigest',
+		(req?: CrewStandupDigestRequest) => requireService().getStandupDigest(req ?? {})
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.exportPlaybook,
+		'exportPlaybook',
+		(req: CrewPlaybookExportRequest) => requireService().exportDagAsPlaybook(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.exportReview,
+		'exportReview',
+		(req?: CrewExecutiveReviewRequest) => requireService().exportExecutiveReview(req ?? {})
+	);
+	registerGated(CREW_IPC_CHANNELS.exportYearbook, 'exportYearbook', (req?: CrewYearbookRequest) =>
+		requireService().exportYearbook(req ?? {})
 	);
 
 	// Forward throttled state deltas and setup progress events to renderer windows

@@ -20,6 +20,7 @@ import {
 	type CrewDossierExportResult,
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
+	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPostureGetRequest,
@@ -32,6 +33,7 @@ import {
 	type CrewSettingsPatch,
 	type CrewSetupCancelResult,
 	type CrewSetupUpdateOptions,
+	type CrewStandupDigestRequest,
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
@@ -39,6 +41,7 @@ import {
 	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
 	type CrewWatchdogAckResult,
+	type CrewYearbookRequest,
 } from '../../shared/crew/ipc';
 import type {
 	CrewBanterEvent,
@@ -48,9 +51,12 @@ import type {
 	CrewContributionHorizon,
 	CrewDiffAttributionMap,
 	CrewDossier,
+	CrewExecutiveReview,
 	CrewGraphModel,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPlaybookExportReceipt,
+	CrewPlaybookExportRequest,
 	CrewPostureConfig,
 	CrewPushbackItem,
 	CrewPushbackReceipt,
@@ -65,10 +71,12 @@ import type {
 	CrewSetupReadiness,
 	CrewSetupValidationReceipt,
 	CrewSquadDraft,
+	CrewStandupDigest,
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
 	CrewTrophyCase,
+	CrewYearbookCard,
 } from '../../shared/crew/types';
 
 /** Creates the Maestro Crew API namespace exposed as `window.maestro.crew`. */
@@ -223,6 +231,22 @@ export function createCrewApi() {
 		/** Compute the 5 canonical receipt-backed personal records/milestones for a persona. */
 		getTrophyCase: (req: CrewTrophiesRequest): Promise<CrewTrophyCase> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.trophies, req),
+
+		/** Generate `$0` deterministic Shift Handoff / Crew Standup digest (optional zero-tool AI polish). */
+		getStandupDigest: (req?: CrewStandupDigestRequest): Promise<CrewStandupDigest> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.standupDigest, req),
+
+		/** Export a completed passing Crew DAG to a Draft Auto Run Playbook (Floor #9; never auto-runs). */
+		exportDagAsPlaybook: (req: CrewPlaybookExportRequest): Promise<CrewPlaybookExportReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.exportPlaybook, req),
+
+		/** Generate a strictly audited Executive Impact Review (`md` or `json`) across `1W | 1M | 1Q | 1Y`. */
+		exportExecutiveReview: (req?: CrewExecutiveReviewRequest): Promise<CrewExecutiveReview> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.exportReview, req),
+
+		/** Generate a Crew Yearbook Card (`md`, `svg`, or `json`; defaults to `sanitized: true`). */
+		exportYearbook: (req?: CrewYearbookRequest): Promise<CrewYearbookCard> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.exportYearbook, req),
 
 		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
 		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {

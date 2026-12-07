@@ -27,6 +27,7 @@ import {
 	type CrewDossierExportResult,
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
+	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPostureGetRequest,
@@ -36,6 +37,7 @@ import {
 	type CrewRosterFilter,
 	type CrewSettingsPatch,
 	type CrewSetupUpdateOptions,
+	type CrewStandupDigestRequest,
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
@@ -44,8 +46,12 @@ import {
 	type CrewWatchdogAckRequest,
 	type CrewWsCommandAction,
 	type CrewWsResultEnvelope,
+	type CrewYearbookRequest,
 } from '../../shared/crew/ipc';
 import {
+	CREW_REVIEW_EXPORT_FORMATS,
+	CREW_YEARBOOK_EXPORT_FORMATS,
+	CREW_YEARBOOK_HORIZONS,
 	isCrewPostureAutonomyLevel,
 	isCrewRigorLevel,
 	isCrewSquadDraftPreset,
@@ -62,8 +68,12 @@ import type {
 	CrewContributionHorizon,
 	CrewDiffAttributionMap,
 	CrewDossier,
+	CrewExecutiveReview,
+	CrewExecutiveReviewFormat,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPlaybookExportReceipt,
+	CrewPlaybookExportRequest,
 	CrewPostureAutonomyLevel,
 	CrewPostureConfig,
 	CrewPushbackItem,
@@ -81,11 +91,15 @@ import type {
 	CrewSquadDraft,
 	CrewSquadDraftPreset,
 	CrewSquadVerificationMode,
+	CrewStandupDigest,
 	CrewStatusSummary,
 	CrewTaskSession,
 	CrewTrophyCase,
 	CrewWindowMode,
 	CrewWorkspaceScope,
+	CrewYearbookCard,
+	CrewYearbookFormat,
+	CrewYearbookHorizon,
 } from '../../shared/crew/types';
 import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
 import type { CrewCommandRunner } from '../../main/crew/crew-setup-service';
@@ -424,6 +438,14 @@ async function runOfflineCrewAction<T>(
 				return service.getChemistryMatrix(params as unknown as CrewAnalyticsRequest) as T;
 			case 'trophies':
 				return service.getTrophyCase(params as unknown as CrewTrophiesRequest) as T;
+			case 'standupDigest':
+				return (await service.getStandupDigest(params as unknown as CrewStandupDigestRequest)) as T;
+			case 'exportPlaybook':
+				return service.exportDagAsPlaybook(params as unknown as CrewPlaybookExportRequest) as T;
+			case 'exportReview':
+				return service.exportExecutiveReview(params as unknown as CrewExecutiveReviewRequest) as T;
+			case 'exportYearbook':
+				return service.exportYearbook(params as unknown as CrewYearbookRequest) as T;
 		}
 	} finally {
 		service.stopAll();
@@ -1791,6 +1813,62 @@ export function registerCrewCommands(
 			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
 	).action((persona, options) => crewTrophies(persona, options));
 
+	// Phase 8 Workflow Reuse & Sanitized Executive Exports Parity Verbs (CP-09-02)
+	addScopeOptions(
+		crewCmd
+			.command('standup')
+			.description('Generate a $0 deterministic Shift Handoff / Crew Standup digest')
+			.option('--days <n>', 'Lookback window in days (1-30, default: 7)')
+			.option('--ai-polish', 'Opt-in fail-closed zero-tool AI polish (requires noToolsArgs)')
+			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+	).action((options) => crewStandup(options));
+
+	addScopeOptions(
+		crewCmd
+			.command('export-playbook <task-id>')
+			.description(
+				'Export a completed passing Crew DAG as a Draft Auto Run Markdown playbook (never auto-runs)'
+			)
+			.option('--output <path>', 'Output file path (resolved via resolveCliPath)')
+			.option('--name <name>', 'Optional Draft playbook display name')
+			.option('--dry-run', 'Preview generated playbook files without writing to disk')
+	).action((taskId, options) => crewExportPlaybook(taskId, options));
+
+	const exportCmd = crewCmd
+		.command('export')
+		.description('Export sanitized Crew Executive Impact Reviews and Yearbook Cards');
+
+	addScopeOptions(
+		exportCmd
+			.command('review')
+			.description('Export a strictly audited Executive Impact Review (md or json)')
+			.option('--horizon <horizon>', 'Horizon: 1w | 1m | 1q | 1y', '1q')
+			.option('--format <format>', 'Output format: md | json', 'md')
+			.option('--mode <mode>', 'Window mode: rolling | calendar', 'rolling')
+			.option('--output <path>', 'Output file path (resolved via resolveCliPath)')
+			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+	).action((options) => crewExportReview(options));
+
+	exportCmd
+		.command('yearbook')
+		.description('Export a Crew Yearbook Card (md, svg, or json; defaults to --sanitized)')
+		.option('--horizon <horizon>', 'Horizon: 1w | 1m | 1q | 1y', '1q')
+		.option('--format <format>', 'Output format: md | svg | json', 'md')
+		.option('--mode <mode>', 'Window mode: rolling | calendar', 'rolling')
+		.option('--output <path>', 'Output file path (resolved via resolveCliPath)')
+		.option(
+			'--sanitized',
+			'Redact project names, IDs, and secrets with REDACTION VERIFIED (default)'
+		)
+		.option('--unsanitized', 'Include raw workspace/effort names for internal local review')
+		.option('--no-blooper', 'Omit the Watercooler Non-VV Blooper Award section')
+		.option('--theme <polarity>', 'SVG theme polarity: dark | light', 'dark')
+		.option('--workspace <id>', 'Scope to a specific workspace ID, agent name, or local path')
+		.option('--all-workspaces', 'Include telemetry across all workspaces')
+		.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+		.option('--json', 'Output structured JSON receipt to stdout')
+		.action((options) => crewExportYearbook(options));
+
 	return crewCmd;
 }
 
@@ -2366,4 +2444,236 @@ export async function crewTrophies(
 			maxWidth: terminalWidth(),
 		})
 	);
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8 Workflow Reuse & Sanitized Executive Export Handlers (CP-09-02)
+// ---------------------------------------------------------------------------
+
+function normalizeYearbookHorizon(
+	raw: string | undefined,
+	options: { json?: boolean }
+): CrewYearbookHorizon {
+	const value = (raw ?? '1q').trim().toLowerCase();
+	if ((CREW_YEARBOOK_HORIZONS as readonly string[]).includes(value)) {
+		return value as CrewYearbookHorizon;
+	}
+	fail(
+		`Invalid --horizon "${raw}". Use one of: ${CREW_YEARBOOK_HORIZONS.join(', ')}.`,
+		options,
+		ExitCode.InvalidUsage
+	);
+}
+
+export async function crewStandup(
+	options: CrewCommonOptions & { days?: string; aiPolish?: boolean; enclave?: string }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	let days: number | undefined;
+	if (options.days !== undefined) {
+		const parsed = Number.parseInt(options.days, 10);
+		if (!Number.isFinite(parsed) || parsed < 1 || parsed > 30) {
+			fail(
+				'Invalid --days value. Must be an integer between 1 and 30.',
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		days = parsed;
+	}
+
+	const digest = await callCrew<CrewStandupDigest>(
+		'standupDigest',
+		{
+			...(days !== undefined ? { days } : {}),
+			aiPolish: options.aiPolish === true,
+			sanitized: options.sanitized === true,
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(digest, null, 2));
+		return;
+	}
+
+	console.log(digest.markdown.trimEnd());
+	if (digest.aiFallbackReason) {
+		console.log(`\nNote: ${digest.aiFallbackReason}`);
+	}
+}
+
+export async function crewExportPlaybook(
+	taskId: string,
+	options: CrewCommonOptions & { output?: string; name?: string; dryRun?: boolean }
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const resolvedOutput = options.output ? resolveCliPath(options.output) : undefined;
+	const receipt = await callCrew<CrewPlaybookExportReceipt>(
+		'exportPlaybook',
+		{
+			taskId: taskId.trim(),
+			...(resolvedOutput ? { outputPath: resolvedOutput } : {}),
+			...(options.name ? { playbookName: options.name.trim() } : {}),
+			dryRun: options.dryRun === true,
+			sanitized: options.sanitized === true,
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (!receipt.ok) {
+		fail(receipt.error ?? 'Failed to export Crew DAG playbook', options, ExitCode.GeneralError);
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+
+	console.log(
+		`Draft Playbook "${receipt.playbookName}" (${receipt.totalTasks} tasks across ${receipt.writtenFiles.length} file${receipt.writtenFiles.length === 1 ? '' : 's'})`
+	);
+	console.log(`Notice: ${receipt.untrustedBanner} (Draft only - never auto-run).`);
+	if (resolvedOutput) {
+		console.log(`Output: ${resolvedOutput}${receipt.dryRun ? ' (dry-run, not written)' : ''}`);
+	} else {
+		for (const file of receipt.writtenFiles) {
+			console.log(
+				`\n--- ${file.relativePath} (${file.taskCount} tasks) ---\n${file.previewMarkdown}`
+			);
+		}
+	}
+}
+
+export async function crewExportReview(
+	options: CrewCommonOptions & {
+		horizon?: string;
+		format?: string;
+		mode?: string;
+		output?: string;
+		enclave?: string;
+	}
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const horizon = normalizeYearbookHorizon(options.horizon, options);
+	const windowMode = normalizeAnalyticsWindowMode(options.mode, options);
+	const formatRaw = (options.format ?? 'md').trim().toLowerCase();
+	if (!(CREW_REVIEW_EXPORT_FORMATS as readonly string[]).includes(formatRaw)) {
+		fail(
+			`Invalid --format "${options.format}". Use one of: ${CREW_REVIEW_EXPORT_FORMATS.join(', ')}.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const format = formatRaw as CrewExecutiveReviewFormat;
+
+	const review = await callCrew<CrewExecutiveReview>(
+		'exportReview',
+		{
+			horizon,
+			windowMode,
+			format,
+			sanitized: options.sanitized === true,
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	let outputPath: string | null = null;
+	if (options.output) {
+		outputPath = resolveCliPath(options.output);
+		fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+		fs.writeFileSync(outputPath, review.renderedContent, 'utf-8');
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify(outputPath ? { ...review, outputPath } : review, null, 2));
+		return;
+	}
+
+	if (outputPath) {
+		console.log(
+			`Wrote Crew Executive Impact Review (${review.horizon}, ${review.format}) to ${outputPath}`
+		);
+		return;
+	}
+
+	console.log(review.renderedContent.trimEnd());
+}
+
+export async function crewExportYearbook(
+	options: CrewCommonOptions & {
+		horizon?: string;
+		format?: string;
+		mode?: string;
+		output?: string;
+		unsanitized?: boolean;
+		blooper?: boolean;
+		theme?: string;
+		enclave?: string;
+	}
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const horizon = normalizeYearbookHorizon(options.horizon, options);
+	const windowMode = normalizeAnalyticsWindowMode(options.mode, options);
+	const formatRaw = (options.format ?? 'md').trim().toLowerCase();
+	if (!(CREW_YEARBOOK_EXPORT_FORMATS as readonly string[]).includes(formatRaw)) {
+		fail(
+			`Invalid --format "${options.format}". Use one of: ${CREW_YEARBOOK_EXPORT_FORMATS.join(', ')}.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const format = formatRaw as CrewYearbookFormat;
+	const themeRaw = (options.theme ?? 'dark').trim().toLowerCase();
+	if (themeRaw !== 'dark' && themeRaw !== 'light') {
+		fail(`Invalid --theme "${options.theme}". Use dark or light.`, options, ExitCode.InvalidUsage);
+	}
+	// Privacy invariant: Yearbook defaults to sanitized=true unless --unsanitized is passed.
+	const sanitized = options.unsanitized === true && options.sanitized !== true ? false : true;
+
+	const card = await callCrew<CrewYearbookCard>(
+		'exportYearbook',
+		{
+			horizon,
+			windowMode,
+			format,
+			sanitized,
+			includeBlooper: options.blooper !== false,
+			themePolarity: themeRaw,
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	let outputPath: string | null = null;
+	if (options.output) {
+		outputPath = resolveCliPath(options.output);
+		fs.mkdirSync(path.dirname(outputPath), { recursive: true });
+		fs.writeFileSync(outputPath, card.renderedContent, 'utf-8');
+	}
+
+	if (options.json) {
+		console.log(JSON.stringify(outputPath ? { ...card, outputPath } : card, null, 2));
+		return;
+	}
+
+	if (outputPath) {
+		console.log(
+			`Wrote Crew Yearbook (${card.horizon}, ${card.format}, sanitized=${card.sanitized}) to ${outputPath}`
+		);
+		return;
+	}
+
+	console.log(card.renderedContent.trimEnd());
 }

@@ -209,13 +209,17 @@ export async function handleBridgeInvoke<
 		return;
 	}
 
-	// EdgeLord Floor #6 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
-	// MUST NEVER self-approve Crew pushbacks or mutate rigor/autonomy posture.
+	// EdgeLord Floor #6 & Floor #9 (P0): Agent-spawned CLI clients (`hostCallerRuns.isRunClient(client)`)
+	// MUST NEVER self-approve Crew pushbacks, mutate rigor/autonomy posture, or export playbooks.
 	if (
 		hostCallerRuns.isRunClient(client) &&
-		['crew:pushback-resolve', 'crew:posture-set', 'crew:rigor-set', 'crew:autonomy-set'].includes(
-			channel
-		)
+		[
+			'crew:pushback-resolve',
+			'crew:posture-set',
+			'crew:rigor-set',
+			'crew:autonomy-set',
+			'crew:export-playbook',
+		].includes(channel)
 	) {
 		logger.warn(
 			`Refused agent-caller Crew mutation "${channel}" from ${client.id} (POLICY_DENIED)`,

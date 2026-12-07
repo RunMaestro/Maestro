@@ -114,6 +114,29 @@ const mockCrewService = {
 		unlockedCount: 0,
 		totalCount: 5,
 	})),
+	getStandupDigest: vi.fn(async () => ({
+		days: 7,
+		narrativeSource: 'deterministic',
+		narrative: { version: 1, sections: [] },
+		markdown: '## Crew Shift Handoff',
+	})),
+	exportDagAsPlaybook: vi.fn(() => ({
+		ok: true,
+		draftOnly: true,
+		autoRunBlocked: true,
+		writtenFiles: [],
+	})),
+	exportExecutiveReview: vi.fn(() => ({
+		horizon: '1q',
+		format: 'md',
+		renderedContent: '# Review',
+	})),
+	exportYearbook: vi.fn(() => ({
+		horizon: '1q',
+		format: 'svg',
+		sanitized: true,
+		renderedContent: '<svg></svg>',
+	})),
 };
 
 let serviceAvailable = true;
@@ -312,6 +335,10 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.analyticsQuadrant,
 			CREW_IPC_CHANNELS.analyticsChemistry,
 			CREW_IPC_CHANNELS.trophies,
+			CREW_IPC_CHANNELS.standupDigest,
+			CREW_IPC_CHANNELS.exportPlaybook,
+			CREW_IPC_CHANNELS.exportReview,
+			CREW_IPC_CHANNELS.exportYearbook,
 		];
 		for (const ch of allowedChannels) {
 			expect(isRemoteMethodAllowed(ch), `${ch} should be allowed`).toBe(true);
@@ -334,16 +361,28 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(isRemoteEventAllowed(CREW_IPC_EVENTS.setupProgress)).toBe(true);
 	});
 
-	it('Floor #6 (P0): blocks agent-spawned CLI callers with 403 / POLICY_DENIED on pushbackResolve, postureSet, rigorSet, and autonomySet (both WS and bridgeHandlers)', async () => {
+	it('Floor #6 & Floor #9 (P0): blocks agent-spawned CLI callers with 403 / POLICY_DENIED on pushbackResolve, postureSet, rigorSet, autonomySet, and exportPlaybook (both WS and bridgeHandlers)', async () => {
 		const agentClient = createMockClient(true);
 		runClients.add(agentClient);
 
-		for (const action of ['pushbackResolve', 'postureSet', 'rigorSet', 'autonomySet'] as const) {
+		for (const action of [
+			'pushbackResolve',
+			'postureSet',
+			'rigorSet',
+			'autonomySet',
+			'exportPlaybook',
+		] as const) {
 			handler.handleMessage(agentClient, {
 				type: 'crew_command',
 				requestId: `agent-${action}`,
 				action,
-				params: { pushbackId: 'PB-1', action: 'approve', rigor: 'off', autonomy: 'autopilot' },
+				params: {
+					pushbackId: 'PB-1',
+					action: 'approve',
+					rigor: 'off',
+					autonomy: 'autopilot',
+					taskId: 'ws:demo',
+				},
 			});
 			await flush();
 
@@ -357,6 +396,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		}
 		expect(mockCrewService.resolvePushback).not.toHaveBeenCalled();
 		expect(mockCrewService.setPosture).not.toHaveBeenCalled();
+		expect(mockCrewService.exportDagAsPlaybook).not.toHaveBeenCalled();
 
 		// Read-only actions still succeed for agent callers
 		handler.handleMessage(agentClient, {
@@ -371,7 +411,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			success: true,
 		});
 
-		// bridgeHandlers.ts ALSO blocks agent-spawned callers on crew:pushback-resolve & crew:posture-set
+		// bridgeHandlers.ts ALSO blocks agent-spawned callers on crew:pushback-resolve, crew:posture-set, and crew:export-playbook
 		const bridgeReplies: Array<Record<string, unknown>> = [];
 		const sendBridge = (_c: WebClient, payload: Record<string, unknown>) => {
 			bridgeReplies.push(payload);
@@ -381,6 +421,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'crew:posture-set',
 			'crew:rigor-set',
 			'crew:autonomy-set',
+			'crew:export-playbook',
 		]) {
 			await handleBridgeInvoke(
 				agentClient,
@@ -388,7 +429,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 				sendBridge as never
 			);
 		}
-		expect(bridgeReplies).toHaveLength(4);
+		expect(bridgeReplies).toHaveLength(5);
 		for (const rep of bridgeReplies) {
 			expect(rep).toMatchObject({
 				type: 'bridge.response',

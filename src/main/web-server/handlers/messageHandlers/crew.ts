@@ -30,6 +30,7 @@ import {
 	type CrewDossierExportRequest,
 	type CrewDossierRequest,
 	type CrewDraftSquadRequest,
+	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
 	type CrewPostureGetRequest,
@@ -39,6 +40,7 @@ import {
 	type CrewRosterFilter,
 	type CrewSettingsPatch,
 	type CrewSetupUpdateOptions,
+	type CrewStandupDigestRequest,
 	type CrewStatusRequest,
 	type CrewTaskGraphRequest,
 	type CrewTasksFilter,
@@ -46,8 +48,10 @@ import {
 	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
 	type CrewWsCommandAction,
+	type CrewYearbookRequest,
 } from '../../../../shared/crew/ipc';
 import type {
+	CrewPlaybookExportRequest,
 	CrewPushbackResolveRequest,
 	CrewRosterAction,
 	CrewSetupInstallOptions,
@@ -164,6 +168,14 @@ async function dispatchCrewAction(
 			return service.getChemistryMatrix(params as unknown as CrewAnalyticsRequest);
 		case 'trophies':
 			return service.getTrophyCase(params as unknown as CrewTrophiesRequest);
+		case 'standupDigest':
+			return service.getStandupDigest(params as unknown as CrewStandupDigestRequest);
+		case 'exportPlaybook':
+			return service.exportDagAsPlaybook(params as unknown as CrewPlaybookExportRequest);
+		case 'exportReview':
+			return service.exportExecutiveReview(params as unknown as CrewExecutiveReviewRequest);
+		case 'exportYearbook':
+			return service.exportYearbook(params as unknown as CrewYearbookRequest);
 	}
 }
 

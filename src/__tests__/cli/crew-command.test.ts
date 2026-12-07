@@ -570,6 +570,152 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		expect(trophiesJson.sanitized).toBe(true);
 	});
 
+	it('supports Phase 8 standup, export-playbook, export review, and export yearbook CLI parity verbs with resolveCliPath output writes', async () => {
+		const standupJson = JSON.parse(
+			await runCli(['crew', 'standup', '--days', '7', '--sanitized', '--json'])
+		) as {
+			days: number;
+			narrativeSource: string;
+			sanitized: boolean;
+			narrative: { version: number; sections: unknown[] };
+		};
+		expect(standupJson.days).toBe(7);
+		expect(standupJson.narrativeSource).toBe('deterministic');
+		expect(standupJson.sanitized).toBe(true);
+		expect(standupJson.narrative.version).toBe(1);
+
+		const reviewOut = path.join(tmpDir, 'exports', 'q-review.md');
+		const reviewJson = JSON.parse(
+			await runCli([
+				'crew',
+				'export',
+				'review',
+				'--horizon',
+				'1q',
+				'--format',
+				'md',
+				'--output',
+				reviewOut,
+				'--sanitized',
+				'--json',
+			])
+		) as { horizon: string; format: string; sanitized: boolean; outputPath: string };
+		expect(reviewJson.horizon).toBe('1q');
+		expect(reviewJson.format).toBe('md');
+		expect(reviewJson.sanitized).toBe(true);
+		expect(fs.existsSync(reviewOut)).toBe(true);
+		expect(fs.readFileSync(reviewOut, 'utf-8')).toContain('REDACTION VERIFIED');
+
+		const yearbookSvgOut = path.join(tmpDir, 'exports', 'yearbook-1y.svg');
+		const ybSvgJson = JSON.parse(
+			await runCli([
+				'crew',
+				'export',
+				'yearbook',
+				'--horizon',
+				'1y',
+				'--format',
+				'svg',
+				'--output',
+				yearbookSvgOut,
+				'--json',
+			])
+		) as { horizon: string; format: string; sanitized: boolean; outputPath: string };
+		expect(ybSvgJson.horizon).toBe('1y');
+		expect(ybSvgJson.format).toBe('svg');
+		// Yearbook defaults to sanitized=true
+		expect(ybSvgJson.sanitized).toBe(true);
+		expect(fs.existsSync(yearbookSvgOut)).toBe(true);
+		const svgDisk = fs.readFileSync(yearbookSvgOut, 'utf-8');
+		expect(svgDisk).toContain('<svg ');
+		expect(svgDisk).toContain('REDACTION VERIFIED');
+
+		const ybUnsanitized = JSON.parse(
+			await runCli([
+				'crew',
+				'export',
+				'yearbook',
+				'--horizon',
+				'1m',
+				'--format',
+				'json',
+				'--unsanitized',
+				'--json',
+			])
+		) as { sanitized: boolean; format: string };
+		expect(ybUnsanitized.sanitized).toBe(false);
+		expect(ybUnsanitized.format).toBe('json');
+
+		// Verify export-playbook routes cleanly over WS / offline service with resolved output path
+		const tasksJson = JSON.parse(await runCli(['crew', 'tasks', '--json'])) as Array<{
+			taskId: string;
+		}>;
+		const pbOut = path.join(tmpDir, 'exports', 'draft-playbook.md');
+		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
+			if (msg.type === 'crew_command' && msg.action === 'exportPlaybook') {
+				return {
+					type: 'crew_result',
+					success: true,
+					data: {
+						ok: true,
+						draftOnly: true,
+						autoRunBlocked: true,
+						untrustedBanner: 'UNTRUSTED REPO SOURCE - REVIEW BEFORE RUNNING',
+						dryRun: true,
+						taskId: tasksJson[0]?.taskId ?? 'ws:demo',
+						sessionId: null,
+						playbookId: null,
+						playbookName: 'Demo Draft',
+						targetFolder: path.dirname(pbOut),
+						writtenFiles: [
+							{
+								filename: 'draft-playbook.md',
+								relativePath: 'draft-playbook.md',
+								taskCount: 2,
+								strippedMarkersCount: 0,
+								neutralizedCheckboxesCount: 0,
+								previewMarkdown: '# Draft',
+							},
+						],
+						totalTasks: 2,
+						strippedMarkersCount: 0,
+						neutralizedCheckboxesCount: 0,
+						redactedCount: 0,
+						generatedAtMs: Date.now(),
+					},
+				};
+			}
+			throw new MaestroNotRunningError('not running');
+		});
+		withMaestroClientMock.mockImplementationOnce(async (fn: (c: unknown) => Promise<unknown>) =>
+			fn({ sendCommand })
+		);
+
+		const pbJson = JSON.parse(
+			await runCli([
+				'crew',
+				'export-playbook',
+				tasksJson[0]?.taskId ?? 'ws:demo',
+				'--output',
+				pbOut,
+				'--dry-run',
+				'--json',
+			])
+		) as { ok: boolean; draftOnly: boolean; autoRunBlocked: boolean };
+		expect(pbJson.ok).toBe(true);
+		expect(pbJson.draftOnly).toBe(true);
+		expect(pbJson.autoRunBlocked).toBe(true);
+		expect(sendCommand).toHaveBeenCalledWith(
+			expect.objectContaining({
+				type: 'crew_command',
+				action: 'exportPlaybook',
+				params: expect.objectContaining({ outputPath: pbOut, dryRun: true }),
+			}),
+			'crew_result',
+			expect.any(Number)
+		);
+	});
+
 	it('routes live desktop calls over WS crew_command and supports `open crew --tab --persona` via UI_SURFACES', async () => {
 		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
 			if (msg.type === 'crew_command') {

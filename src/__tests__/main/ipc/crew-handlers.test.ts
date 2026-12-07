@@ -363,6 +363,43 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		expect(trophies.personaId).toBe('edgelord');
 		expect(trophies.totalCount).toBe(5);
 		expect(trophies.trophies).toHaveLength(5);
+
+		// Phase 8 workflow reuse & sanitized executive exports (CP-09-02)
+		const standup = await api.getStandupDigest({ days: 7, sanitized: true });
+		expect(standup.narrativeSource).toBe('deterministic');
+		expect(standup.narrative.version).toBe(1);
+		expect(standup.sanitized).toBe(true);
+		expect(standup.redactionStamp.status).toBe('REDACTION VERIFIED');
+
+		const playbookReceipt = await api.exportDagAsPlaybook({
+			taskId,
+			dryRun: true,
+			playbookName: 'IPC Draft Export',
+		});
+		expect(playbookReceipt.draftOnly).toBe(true);
+		expect(playbookReceipt.autoRunBlocked).toBe(true);
+		expect(playbookReceipt.untrustedBanner).toContain('UNTRUSTED REPO SOURCE');
+
+		const review = await api.exportExecutiveReview({
+			horizon: '1q',
+			format: 'md',
+			sanitized: true,
+		});
+		expect(review.horizon).toBe('1q');
+		expect(review.format).toBe('md');
+		expect(review.sanitized).toBe(true);
+		expect(review.renderedContent).toContain('REDACTION VERIFIED');
+
+		const yearbook = await api.exportYearbook({
+			horizon: '1q',
+			format: 'svg',
+		});
+		expect(yearbook.horizon).toBe('1q');
+		expect(yearbook.format).toBe('svg');
+		// Privacy default: Yearbook defaults to sanitized=true
+		expect(yearbook.sanitized).toBe(true);
+		expect(yearbook.renderedContent).toContain('<svg ');
+		expect(yearbook.renderedContent).toContain('REDACTION VERIFIED');
 	});
 
 	it('forwards throttled crew:state-changed and crew:setup-progress events and cleans up on unsubscribe', async () => {

@@ -39,6 +39,7 @@ import type {
 	CrewDossierExportResult,
 	CrewDossierRequest,
 	CrewDraftSquadRequest,
+	CrewExecutiveReviewRequest,
 	CrewHighlightsRequest,
 	CrewMeterRequest,
 	CrewPostureGetRequest,
@@ -49,6 +50,7 @@ import type {
 	CrewSettingsPatch,
 	CrewSetupCancelResult,
 	CrewSetupUpdateOptions,
+	CrewStandupDigestRequest,
 	CrewStatusRequest,
 	CrewTaskGraphRequest,
 	CrewTasksFilter,
@@ -56,6 +58,7 @@ import type {
 	CrewValidateRepoFilePathRequest,
 	CrewWatchdogAckRequest,
 	CrewWatchdogAckResult,
+	CrewYearbookRequest,
 } from '../../shared/crew/ipc';
 import {
 	stripSocialStatsForExecutiveExport,
@@ -70,9 +73,12 @@ import {
 	type CrewDossier,
 	type CrewDossierAuditedMetrics,
 	type CrewEngagementStatus,
+	type CrewExecutiveReview,
 	type CrewGraphModel,
 	type CrewMeterSnapshot,
 	type CrewPersonaProfile,
+	type CrewPlaybookExportReceipt,
+	type CrewPlaybookExportRequest,
 	type CrewPostureConfig,
 	type CrewPushbackItem,
 	type CrewPushbackReceipt,
@@ -89,11 +95,13 @@ import {
 	type CrewSetupReadiness,
 	type CrewSetupValidationReceipt,
 	type CrewSquadDraft,
+	type CrewStandupDigest,
 	type CrewStateDelta,
 	type CrewStatusSummary,
 	type CrewTaskSession,
 	type CrewTrophyCase,
 	type CrewWindowMode,
+	type CrewYearbookCard,
 } from '../../shared/crew/types';
 import {
 	requireEncoreFeature,
@@ -146,12 +154,15 @@ import {
 } from './roster-service';
 import { CrewSpotlightEngine } from './spotlight-engine';
 import { SquadDraftService, type HistoricalSliceWeightSample } from './squad-draft-service';
+import { exportCrewDagAsPlaybook } from './playbook-exporter';
+import { generateStandupDigest, type StandupAiPolishDeps } from './standup-service';
 import { evaluatePersonaTrophyCase } from './trophy-evaluator';
 import {
 	unifyCrewTelemetry,
 	type UnifierWorkspaceInput,
 	type UnifyCrewTelemetryOutput,
 } from './unifier';
+import { generateExecutiveReview, generateYearbookCard } from './yearbook-generator';
 
 // ---------------------------------------------------------------------------
 // Constants & Types
@@ -181,6 +192,10 @@ export interface CrewServiceOptions {
 	settingsStore: CrewSettingsStore;
 	/** Optional explicit path for `<userData>/crew-cache.sqlite`. */
 	cacheDbPath?: string;
+	/** Optional explicit Maestro `userData` directory (defaults to `path.dirname(cacheDb.path)`). */
+	userDataDir?: string;
+	/** Optional Stage 2 zero-tool AI polish dependencies for Shift Handoff standup. */
+	standupAiPolishDeps?: StandupAiPolishDeps;
 	/** Optional explicit path for Maestro `stats.db` (read-only). */
 	statsDbPath?: string;
 	/** Optional override for `$CREW_CONFIG_DIR`. */
@@ -318,6 +333,8 @@ export class CrewService {
 	private readonly notifiedEntities = new Set<string>();
 	private readonly throttleMs: number;
 	private readonly now: () => number;
+	private readonly explicitUserDataDir: string | null;
+	private readonly standupAiPolishDeps?: StandupAiPolishDeps;
 
 	private started = false;
 	private visibilityPaused = false;
@@ -339,6 +356,8 @@ export class CrewService {
 		this.pushNotification = options.pushNotification;
 		this.throttleMs = Math.max(IPC_THROTTLE_MS, options.throttleMs ?? IPC_THROTTLE_MS);
 		this.now = options.now ?? (() => Date.now());
+		this.explicitUserDataDir = options.userDataDir ?? null;
+		this.standupAiPolishDeps = options.standupAiPolishDeps;
 
 		const persisted = this.readSettingsInternal();
 		const configDir = options.configDirOverride ?? persisted.configDirOverride ?? undefined;
@@ -2008,6 +2027,198 @@ export class CrewService {
 			enclaveId: req.enclaveId ?? null,
 			sanitized: req.sanitized === true,
 			nowMs: this.now(),
+		});
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 8 Workflow Reuse & Sanitized Executive Exports (CP-09-02)
+	// -----------------------------------------------------------------------
+
+	/**
+	 * Generate a Shift Handoff / Crew Standup digest (`$0` deterministic default;
+	 * optional fail-closed zero-tool AI polish via `requireDisabledTools: true`).
+	 */
+	async getStandupDigest(req: CrewStandupDigestRequest = {}): Promise<CrewStandupDigest> {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			req.allWorkspaces === true
+				? 'all'
+				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
+
+		const tasks = this.listTasks({
+			workspaceHash: workspaceHash ?? undefined,
+			workspaceScope,
+			limit: 50,
+		});
+		const pushbacks = this.listPushbacks({
+			workspaceHash: workspaceHash ?? undefined,
+			workspaceScope,
+			includeResolved: true,
+		});
+		const meterSnapshot = this.getMeter({
+			workspaceId: workspaceHash ?? undefined,
+			workspaceScope,
+			includeAcknowledged: false,
+		});
+		const graphs: CrewGraphModel[] = [];
+		for (const t of tasks.slice(0, 12)) {
+			const g = this.getTaskGraph({ taskId: t.taskId, sanitized: req.sanitized === true });
+			if (g) graphs.push(g);
+		}
+		const localRuns = this.cacheDb.listLocalPersonaRuns({ limit: 500 });
+
+		return generateStandupDigest({
+			days: req.days,
+			aiPolish: req.aiPolish === true,
+			sanitized: req.sanitized === true,
+			workspaceHash,
+			workspaceScope,
+			allWorkspaces: req.allWorkspaces === true,
+			enclaveId: req.enclaveId ?? null,
+			nowMs: this.now(),
+			ledger: this.cachedLedger,
+			workspaces: this.cachedWorkspaces.map((w) => ({
+				workspaceHash: w.workspaceHash,
+				workspaceLabel: w.workspaceLabel,
+				boards: w.boards,
+				waveTelemetry: w.waveTelemetry,
+				sidecars: w.sidecars,
+			})),
+			maestroStats: this.cachedMaestroStats,
+			localRuns,
+			tasks,
+			pushbacks,
+			watchdogAlerts: meterSnapshot.alerts,
+			graphs,
+			aiPolishDeps: this.standupAiPolishDeps,
+		});
+	}
+
+	/**
+	 * Export a completed passing Crew DAG into a safe Draft Auto Run Playbook (Floor #9).
+	 * Strictly Draft-only (`draftOnly: true, autoRunBlocked: true`), never auto-launches.
+	 */
+	exportDagAsPlaybook(req: CrewPlaybookExportRequest): CrewPlaybookExportReceipt {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded();
+
+		const tasks = this.listTasks({ workspaceScope: 'all', limit: 200 });
+		const task = tasks.find((t) => t.taskId === req.taskId) ?? null;
+		const graph = task
+			? this.getTaskGraph({ taskId: task.taskId, sanitized: req.sanitized === true })
+			: null;
+
+		let matchingBoard: ParsedFlashMobBoard | null = null;
+		if (task?.flashmobSlug) {
+			for (const ws of this.cachedWorkspaces) {
+				const found = ws.boards.find((b) => b.slug === task.flashmobSlug);
+				if (found) {
+					matchingBoard = found;
+					break;
+				}
+			}
+		}
+
+		const userDataDir = this.explicitUserDataDir ?? path.dirname(this.cacheDb.path);
+
+		return exportCrewDagAsPlaybook({
+			...req,
+			task,
+			graph,
+			board: matchingBoard,
+			userDataDir,
+			nowMs: this.now(),
+		});
+	}
+
+	/**
+	 * Generate a strictly audited Executive Impact Review (`md` or `json`) across `1W | 1M | 1Q | 1Y`.
+	 */
+	exportExecutiveReview(req: CrewExecutiveReviewRequest = {}): CrewExecutiveReview {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			req.allWorkspaces === true
+				? 'all'
+				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
+		const localRuns = this.cacheDb.listLocalPersonaRuns({ limit: 500 });
+
+		return generateExecutiveReview({
+			horizon: req.horizon ?? '1q',
+			windowMode: req.windowMode ?? settings.defaultWindowMode ?? 'rolling',
+			format: req.format ?? 'md',
+			sanitized: req.sanitized === true,
+			workspaceHash,
+			workspaceScope,
+			allWorkspaces: req.allWorkspaces === true,
+			enclaveId: req.enclaveId ?? null,
+			allowEnclaveSanitized: req.allowEnclaveSanitized === true,
+			nowMs: this.now(),
+			ledger: this.cachedLedger,
+			workspaces: this.cachedWorkspaces.map((w) => ({
+				workspaceHash: w.workspaceHash,
+				workspaceLabel: w.workspaceLabel,
+				boards: w.boards,
+				waveTelemetry: w.waveTelemetry,
+			})),
+			maestroStats: this.cachedMaestroStats,
+			localRuns,
+		});
+	}
+
+	/**
+	 * Generate a Crew Yearbook Card (`md`, `svg`, or `json`) across `1W | 1M | 1Q | 1Y`.
+	 * Defaults to `sanitized: true` with `REDACTION VERIFIED` watermark and strict
+	 * `Watercooler · Non-VV` Blooper separation (`INV-CREW-FUN-01`).
+	 */
+	exportYearbook(req: CrewYearbookRequest = {}): CrewYearbookCard {
+		this.requireCrew();
+		this.ensureAnalyticsInputsLoaded(req.enclaveId ?? null);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			req.allWorkspaces === true
+				? 'all'
+				: (req.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash = workspaceScope === 'all' ? null : (req.workspaceHash ?? defaultWsHash);
+		const localRuns = this.cacheDb.listLocalPersonaRuns({ limit: 500 });
+		const banterHistory = this.cacheDb.listBanterHistory(undefined, 100);
+		const includeBlooper =
+			req.includeBlooper !== undefined ? req.includeBlooper : settings.defaultBanterLevel !== 'off';
+
+		return generateYearbookCard({
+			horizon: req.horizon ?? '1q',
+			windowMode: req.windowMode ?? settings.defaultWindowMode ?? 'rolling',
+			format: req.format ?? 'md',
+			sanitized: req.sanitized !== false,
+			includeBlooper,
+			themePolarity: req.themePolarity ?? 'dark',
+			workspaceHash,
+			workspaceScope,
+			allWorkspaces: req.allWorkspaces === true,
+			enclaveId: req.enclaveId ?? null,
+			allowEnclaveSanitized: req.allowEnclaveSanitized === true,
+			nowMs: this.now(),
+			ledger: this.cachedLedger,
+			workspaces: this.cachedWorkspaces.map((w) => ({
+				workspaceHash: w.workspaceHash,
+				workspaceLabel: w.workspaceLabel,
+				boards: w.boards,
+				waveTelemetry: w.waveTelemetry,
+			})),
+			maestroStats: this.cachedMaestroStats,
+			localRuns,
+			banterHistory,
 		});
 	}
 }
