@@ -210,6 +210,46 @@ describe('CuePresenceMonitor', () => {
 	});
 });
 
+describe('CuePresenceMonitor input after a zero idle reading', () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-10-07T09:00:00Z'));
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('returns on fresh input after a resume even when the reading at suspend was zero', () => {
+		const fake = makeProvider();
+		const monitor = new CuePresenceMonitor(fake.provider);
+		const seen: PresenceTransition[] = [];
+		monitor.subscribe((t) => seen.push(t));
+
+		fake.setIdleSeconds(0);
+		fake.signal('suspend');
+		expect(seen).toHaveLength(1);
+
+		// The lid opens and the person types straight away: idle reads 0 again.
+		vi.advanceTimersByTime(5 * 60_000);
+		fake.signal('resume');
+		expect(seen).toHaveLength(2);
+		expect(seen[1]).toMatchObject({ kind: 'return', reason: 'input' });
+		expect(monitor.getSnapshot().away).toBe(false);
+	});
+
+	it('refresh applies idle time immediately, without waiting for the next poll', () => {
+		const fake = makeProvider();
+		const monitor = new CuePresenceMonitor(fake.provider);
+		monitor.subscribe(vi.fn());
+
+		fake.setIdleSeconds(120);
+		expect(monitor.getSnapshot().away).toBe(false);
+		monitor.refresh();
+		expect(monitor.getSnapshot()).toMatchObject({ away: true, awayReason: 'idle' });
+	});
+});
+
 describe('createPowerMonitorPresenceProvider', () => {
 	it('maps powerMonitor events onto presence signals and removes every listener', () => {
 		const handlers = new Map<string, () => void>();

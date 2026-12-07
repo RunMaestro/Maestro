@@ -34,6 +34,8 @@
  * tests, a process without Electron) presence subscriptions simply never fire.
  */
 
+import { captureException } from '../utils/sentry';
+
 /** OS-level presence signals, normalized across platforms. */
 export type PresenceSignal =
 	| 'lock-screen'
@@ -87,6 +89,8 @@ export const PRESENCE_POLL_AWAY_MS = 2_000;
 export interface PresenceSnapshot {
 	away: boolean;
 	awaySince: number | null;
+	/** Why the current absence began; `null` when present. */
+	awayReason: PresenceAwayReason | null;
 	/** True while the screen is locked, the system is suspended, or the session is switched out. */
 	hardAway: boolean;
 }
@@ -100,8 +104,9 @@ export class CuePresenceMonitor {
 	private suspended = false;
 	private sessionInactive = false;
 	private awaySince: number | null = null;
-	/** Idle reading at the previous poll; a lower reading means there was input. */
-	private lastIdleMs = 0;
+	private awayReason: PresenceAwayReason | null = null;
+	/** When idle time was last read (ms since epoch). Input since then is what counts as a return. */
+	private lastReadAt = 0;
 
 	constructor(private readonly provider: PresenceSignalProvider) {}
 
@@ -122,8 +127,17 @@ export class CuePresenceMonitor {
 		return {
 			away: this.awaySince !== null,
 			awaySince: this.awaySince,
+			awayReason: this.awayReason,
 			hardAway: this.isHardAway(),
 		};
+	}
+
+	/**
+	 * Read idle time now and apply it, without waiting for the next poll. A
+	 * settle window calls this before it trusts the cached `away` flag.
+	 */
+	refresh(): void {
+		this.poll();
 	}
 
 	/** Exposed for tests and for the provider adapter; normally driven by the provider. */
@@ -169,7 +183,8 @@ export class CuePresenceMonitor {
 		this.suspended = false;
 		this.sessionInactive = false;
 		this.awaySince = null;
-		this.lastIdleMs = this.readIdleMs();
+		this.awayReason = null;
+		this.markRead(Date.now());
 		this.unsubscribeProvider = this.provider.subscribe((signal) => this.handleSignal(signal));
 		this.schedulePoll();
 	}
@@ -200,6 +215,16 @@ export class CuePresenceMonitor {
 		}, delay);
 	}
 
+	/**
+	 * Input happened since the previous read iff the last keystroke (`now -
+	 * idle`) is later than that read. Comparing idle readings instead misses a
+	 * return when the earlier reading was already 0: a user typing continuously
+	 * after a resume never shows a drop.
+	 */
+	private markRead(now: number): void {
+		this.lastReadAt = now;
+	}
+
 	private poll(): void {
 		if (this.listeners.size === 0) return;
 		if (!this.suspended) {
@@ -207,10 +232,10 @@ export class CuePresenceMonitor {
 			const idleMs = this.readIdleMs();
 			if (this.awaySince === null) {
 				if (idleMs >= PRESENCE_IDLE_AWAY_MS) this.goAway(now, 'idle', idleMs);
-			} else if (!this.isHardAway() && idleMs < this.lastIdleMs) {
+			} else if (!this.isHardAway() && now - idleMs > this.lastReadAt) {
 				this.comeBack(now, 'input');
 			}
-			this.lastIdleMs = idleMs;
+			this.markRead(now);
 		}
 		this.schedulePoll();
 	}
@@ -220,9 +245,10 @@ export class CuePresenceMonitor {
 		// the earlier point, and listeners have already heard about it.
 		if (this.awaySince !== null) return;
 		this.awaySince = now - idleMs;
-		// The baseline a later idle drop is measured against - including the
-		// first read after a resume, which compares to the reading at suspend.
-		this.lastIdleMs = idleMs;
+		this.awayReason = reason;
+		// The baseline a later input is measured against - including the first
+		// read after a resume, which compares to the moment of suspend.
+		this.markRead(now);
 		this.emit({ kind: 'away', at: now, awaySince: this.awaySince, reason });
 		this.schedulePoll();
 	}
@@ -236,7 +262,8 @@ export class CuePresenceMonitor {
 		const awaySince = this.awaySince;
 		if (awaySince === null) return;
 		this.awaySince = null;
-		this.lastIdleMs = this.readIdleMs();
+		this.awayReason = null;
+		this.markRead(now);
 		this.emit({ kind: 'return', at: now, awaySince, awayMs: Math.max(0, now - awaySince), reason });
 		this.schedulePoll();
 	}
@@ -247,6 +274,7 @@ export class CuePresenceMonitor {
 				listener(transition);
 			} catch (err) {
 				console.error('[CUE] presence listener threw:', err);
+				void captureException(err, { operation: 'cue:presence-listener' });
 			}
 		}
 	}

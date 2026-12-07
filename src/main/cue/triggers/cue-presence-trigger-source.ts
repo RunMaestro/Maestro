@@ -164,6 +164,10 @@ export function createCuePresenceTriggerSource(
 		arm(t.at + settleMs, () => {
 			const settled = pendingReturn;
 			pendingReturn = null;
+			// The cached `away` flag only moves on a poll, and the monitor polls
+			// every 15s while present. Read idle time now so a return that is
+			// already walking away again inside the window is dropped.
+			monitor!.refresh();
 			if (!settled || monitor!.getSnapshot().away) return;
 			fire(returnPayload(settled.awaySince, settled.returnedAt, settled.reason), settled.reason);
 		});
@@ -175,6 +179,18 @@ export function createCuePresenceTriggerSource(
 			unsubscribe = monitor.subscribe(
 				eventType === 'presence.leave' ? onLeaveTransition : onReturnTransition
 			);
+			// The monitor only reports transitions from now on. A source that starts
+			// while the user is already away (a YAML reload while another agent keeps
+			// the monitor active) would otherwise never arm its leave timer.
+			const snapshot = monitor.getSnapshot();
+			if (eventType === 'presence.leave' && snapshot.away && snapshot.awaySince !== null) {
+				onLeaveTransition({
+					kind: 'away',
+					at: Date.now(),
+					awaySince: snapshot.awaySince,
+					reason: snapshot.awayReason ?? 'idle',
+				});
+			}
 		},
 
 		stop() {

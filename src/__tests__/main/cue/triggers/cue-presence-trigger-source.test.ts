@@ -11,6 +11,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import { createCuePresenceTriggerSource } from '../../../../main/cue/triggers/cue-presence-trigger-source';
 import { createCueSessionRegistry } from '../../../../main/cue/cue-session-registry';
 import {
+	getCuePresenceMonitor,
 	installCuePresenceProvider,
 	resetCuePresenceMonitor,
 	type PresenceSignal,
@@ -257,6 +258,26 @@ describe('cue-presence-trigger-source', () => {
 			vi.advanceTimersByTime(15 * MIN);
 			expect(emit).not.toHaveBeenCalled();
 			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
+		});
+
+		it('arms the leave timer when started while the user is already away', () => {
+			const os = installFakeProvider();
+			// Another subscription keeps the shared monitor active, so this source's
+			// start() does not reset the absence in progress.
+			getCuePresenceMonitor()!.subscribe(vi.fn());
+			os.setIdleSeconds(20);
+			os.signal('lock-screen');
+
+			// Away since 20s ago, so a 1-minute threshold is due in 40s.
+			const { emit } = startSource(makeSub({ event: 'presence.leave', away_minutes: 1 }));
+			vi.advanceTimersByTime(39_000);
+			expect(emit).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(2_000);
+			expect(emit).toHaveBeenCalledTimes(1);
+			expect(emit.mock.calls[0][0].payload).toMatchObject({
+				presence: 'leave',
+				reason: 'lock',
+			});
 		});
 	});
 });
