@@ -13,6 +13,7 @@
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
 import { ExternalLink, Send, Terminal } from 'lucide-react';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
 import {
 	CUE_COLOR,
@@ -21,10 +22,121 @@ import {
 	type CuePipelineSessionInfo as SessionInfo,
 	type PipelineNode,
 } from '../../../../shared/cue-pipeline-types';
+import { isWindows } from '../../../../shared/platformDetection';
 import { useDebouncedCallback } from '../../../hooks/utils';
 import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
+import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
+
+const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
+const SHELL_WORD_BREAK = /[ \t\n;&|()<>]/;
+const SHELL_IDENT_CHAR = /[A-Za-z0-9_]/;
+
+/**
+ * Quote-aware rewrite of raw `{{CUE_*}}` shell template placeholders to POSIX
+ * environment variable expansions, matching `src/shared/shellTemplateVariables.ts`:
+ * - unquoted: `"$CUE_VAR"`
+ * - inside double quotes: `$CUE_VAR` (or `${CUE_VAR}` before identifier chars)
+ * - inside single quotes: `'"$CUE_VAR"'` (close single quote, expand in double quotes, reopen)
+ * - inside ANSI-C `$'...'` quotes: `'"$CUE_VAR"$'`
+ * - inside `#` comments: left untouched
+ */
+export function rewriteShellTemplateVarsToEnv(shell: string): string {
+	type QuoteMode = 'plain' | 'single' | 'double' | 'ansi' | 'comment';
+	const state: { mode: QuoteMode; prev: string; escaped: boolean; pos: number } = {
+		mode: 'plain',
+		prev: '\n',
+		escaped: false,
+		pos: 0,
+	};
+	let out = '';
+
+	const advanceTo = (end: number) => {
+		while (state.pos < end) {
+			const ch = shell[state.pos++];
+			if (state.mode === 'single') {
+				if (ch === "'") state.mode = 'plain';
+				state.prev = ch;
+				continue;
+			}
+			if (state.mode === 'comment') {
+				if (ch === '\n') state.mode = 'plain';
+				state.prev = ch;
+				continue;
+			}
+			if (state.mode === 'ansi') {
+				if (state.escaped) state.escaped = false;
+				else if (ch === '\\') state.escaped = true;
+				else if (ch === "'") state.mode = 'plain';
+				state.prev = ch;
+				continue;
+			}
+			if (state.mode === 'double') {
+				if (state.escaped) {
+					state.escaped = false;
+					state.prev = 'a';
+					continue;
+				}
+				if (ch === '\\') state.escaped = true;
+				else if (ch === '"') state.mode = 'plain';
+				state.prev = ch;
+				continue;
+			}
+			if (state.escaped) {
+				state.escaped = false;
+				state.prev = 'a';
+				continue;
+			}
+			if (ch === '\\') state.escaped = true;
+			else if (ch === "'") state.mode = state.prev === '$' ? 'ansi' : 'single';
+			else if (ch === '"') state.mode = 'double';
+			else if (ch === '#' && SHELL_WORD_BREAK.test(state.prev)) state.mode = 'comment';
+			state.prev = ch;
+		}
+	};
+
+	const regex = new RegExp(RAW_SHELL_TEMPLATE_REGEX.source, 'g');
+	let lastIndex = 0;
+	let match: RegExpExecArray | null;
+	while ((match = regex.exec(shell)) !== null) {
+		const start = match.index;
+		const end = start + match[0].length;
+		const varName = match[1];
+		advanceTo(start);
+		out += shell.slice(lastIndex, start);
+
+		const wasEscaped = state.escaped;
+		state.escaped = false;
+		const lead = wasEscaped ? '\\' : '';
+		const nextChar = shell[end] ?? '';
+		const envRef = SHELL_IDENT_CHAR.test(nextChar) ? `\${${varName}}` : `$${varName}`;
+
+		if (state.mode === 'comment') {
+			out += match[0];
+		} else if (state.mode === 'plain') {
+			out += `${lead}"$${varName}"`;
+			state.prev = 'a';
+		} else if (state.mode === 'double') {
+			out += `${lead}${envRef}`;
+			state.prev = 'a';
+		} else if (state.mode === 'single') {
+			out += `'"$${varName}"'`;
+			state.prev = 'a';
+		} else {
+			out += `${lead}'"$${varName}"$'`;
+			state.prev = 'a';
+		}
+
+		state.pos = end;
+		lastIndex = end;
+	}
+
+	out += shell.slice(lastIndex);
+	return out;
+}
 
 interface CommandConfigPanelProps {
 	node: PipelineNode;
@@ -61,12 +173,17 @@ export function CommandConfigPanel({
 		},
 		300
 	);
-	const { debouncedCallback: debouncedSetShell, flush: flushShell } = useDebouncedCallback(
-		(...args: unknown[]) => {
-			onUpdateNode(node.id, { shell: args[0] as string });
-		},
-		300
+	const {
+		debouncedCallback: debouncedSetShell,
+		flush: flushShell,
+		cancel: cancelShell,
+	} = useDebouncedCallback((...args: unknown[]) => {
+		onUpdateNode(node.id, { shell: args[0] as string });
+	}, 300);
+	const owningStoreSession = useSessionStore((state) =>
+		data.owningSessionId ? state.sessions.find((s) => s.id === data.owningSessionId) : undefined
 	);
+	const isPosixShellTarget = !isWindows() || isSessionRemote(owningStoreSession);
 	const { debouncedCallback: debouncedSetTarget, flush: flushTarget } = useDebouncedCallback(
 		(...args: unknown[]) => {
 			onUpdateNode(node.id, { cliTarget: args[0] as string });
@@ -364,13 +481,77 @@ export function CommandConfigPanel({
 						minHeight: 0,
 						display: 'flex',
 						flexDirection: 'column',
+						gap: 6,
 					}}
 				>
+					{(() => {
+						const matches = Array.from(localShell.matchAll(RAW_SHELL_TEMPLATE_REGEX)).map(
+							(m) => m[1]
+						);
+						if (matches.length === 0) return null;
+						const firstVar = matches[0];
+						const fixedCommand = isPosixShellTarget
+							? rewriteShellTemplateVarsToEnv(localShell)
+							: null;
+						const floorViolation: CuePolicyViolation = {
+							policyId: 'cue.floor.shell-arg-safety',
+							tier: 0,
+							outcome: 'block',
+							code: 'CUE_SAFETY_FLOOR_VIOLATION',
+							message: `Raw {{${firstVar}}} inside a shell string lets external filenames or event text execute arbitrary shell syntax.`,
+							overridable: false,
+							allowedScopes: [],
+							maxDurationMs: null,
+							requireConfirmPhrase: false,
+							requireReason: false,
+							enterpriseLocked: false,
+							...(fixedCommand !== null
+								? {
+										safeFix: {
+											label: `Replace with "$${firstVar}" env var`,
+											patch: { shell: fixedCommand },
+										},
+									}
+								: {}),
+							blastRadius: {
+								summary: 'Shell command interpolates untrusted template values directly.',
+								affectedAgents: data.owningSessionName ? [data.owningSessionName] : [],
+								affectedSubscriptions: [localName || 'command'],
+								shellCommands: [localShell],
+							},
+							remediation: {
+								summary: isPosixShellTarget
+									? `Reference the sanitized environment variable "$${firstVar}" instead of raw {{${firstVar}}} interpolation.`
+									: `Read the sanitized ${firstVar} environment variable directly in your script or program (or use %${firstVar}% where safe in cmd.exe) instead of raw {{${firstVar}}} interpolation.`,
+							},
+						};
+						return (
+							<CuePolicyFloorNotice
+								theme={theme}
+								violation={floorViolation}
+								compact
+								testId="command-shell-floor-notice"
+								onApplySafeFix={
+									fixedCommand !== null
+										? () => {
+												cancelShell();
+												setLocalShell(fixedCommand);
+												onUpdateNode(node.id, { shell: fixedCommand });
+											}
+										: undefined
+								}
+							/>
+						);
+					})()}
 					<label style={themedLabelStyle}>Shell command</label>
 					<textarea
 						value={localShell}
 						onChange={handleShellChange}
-						placeholder="e.g. npm run lint -- {{CUE_FILE_PATH}}"
+						placeholder={
+							isPosixShellTarget
+								? 'e.g. npm run lint -- "$CUE_FILE_PATH"'
+								: 'e.g. node scripts/lint.mjs "%CUE_FILE_PATH%"'
+						}
 						spellCheck={false}
 						style={{
 							...themedInputStyle,
@@ -385,13 +566,27 @@ export function CommandConfigPanel({
 						style={{
 							color: theme.colors.textDim,
 							fontSize: 10,
-							marginTop: 4,
+							marginTop: 2,
 							flexShrink: 0,
 						}}
 					>
-						Runs through the user&apos;s shell so PATH and quoting/pipes/globs work as in a
-						terminal. Cue template variables ({'{{CUE_FILE_PATH}}'}, {'{{CUE_FROM_AGENT}}'},{' '}
-						{'{{CUE_SOURCE_OUTPUT}}'}, etc.) are substituted before spawn.
+						{isPosixShellTarget ? (
+							<>
+								Runs through the user&apos;s shell in the owning agent&apos;s project root.
+								Reference Cue values via sanitized environment variables (
+								<code>&quot;$CUE_FILE_PATH&quot;</code>, <code>&quot;$CUE_FROM_AGENT&quot;</code>,{' '}
+								<code>&quot;$CUE_SOURCE_OUTPUT&quot;</code>) rather than raw{' '}
+								<code>{'{{CUE_*}}'}</code> interpolation to prevent shell injection.
+							</>
+						) : (
+							<>
+								Runs through Windows cmd.exe in the owning agent&apos;s project root. Read sanitized
+								Cue environment variables (<code>CUE_FILE_PATH</code>, <code>CUE_FROM_AGENT</code>,{' '}
+								<code>CUE_SOURCE_OUTPUT</code>) directly from your script or program (or{' '}
+								<code>%CUE_FILE_PATH%</code> where safe) rather than raw <code>{'{{CUE_*}}'}</code>{' '}
+								interpolation to prevent shell injection.
+							</>
+						)}
 					</div>
 				</div>
 			) : (

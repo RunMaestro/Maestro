@@ -11,6 +11,10 @@
 import * as path from 'path';
 import { getWakaTimeManager } from '../wakatime-instance';
 import type { CueEvent, CueRunResult, CueRunStatus, CueSubscription } from './cue-types';
+import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import type { CueTurnSettings } from '../../shared/cue/turn-settings';
+import type { CueDispatchPolicyContext } from './cue-queue-persistence';
+import type { CuePolicyService } from './policy/cue-policy-service';
 import type { SessionInfo } from '../../shared/types';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { prependNewSessionMessage } from '../../shared/newSessionMessage';
@@ -109,6 +113,36 @@ export interface CueExecutionConfig {
 	 * for agents that support it, embedded into the prompt otherwise.
 	 */
 	appendSystemPrompt?: string;
+	/** Optional explicit permission_mode override for this Cue run (defaults to subscription.permission_mode). */
+	permissionMode?: CuePermissionMode;
+	/** Optional policy service instance used to verify external-trigger full-access waivers. */
+	policyService?: CuePolicyService;
+	/** Whether SusFactor truncation alignment is active when rendering template context. */
+	susfactorEnabled?: boolean;
+	/** Max scored/injected characters for SusFactor truncation alignment. */
+	susfactorMaxChars?: number;
+	/** Owning/dispatching agent session ID for policy waiver evaluation (defaults to session.id). */
+	policySessionId?: string;
+	/** Owning/dispatching agent project root for policy hash & cue.yaml lookup (defaults to projectRoot). */
+	policyProjectRoot?: string;
+	/** Owning/dispatching agent Auto Run folder for policy hash lookup (defaults to session.autoRunFolderPath). */
+	policyAutoRunFolderPath?: string;
+	/** Original output_prompt for two-phase runs (undefined during the :output phase itself). */
+	outputPrompt?: string;
+	/** Legacy cli_output delivery target carried for escalation park/resume fidelity. */
+	cliOutput?: { target: string };
+	/** Subscription turn settings (tier/model/effort) carried for escalation park/resume fidelity. */
+	turnSettings?: CueTurnSettings;
+	/** Chain hop depth carried for escalation park/resume fidelity. */
+	chainDepth?: number;
+	/** Chain root run ID carried for escalation park/resume fidelity. */
+	chainRootId?: string;
+	/** Immediate parent event/run ID carried for escalation park/resume fidelity. */
+	parentEventId?: string;
+	/** Pipeline display name carried for escalation park/resume fidelity. */
+	pipelineName?: string;
+	/** Full dispatching subscription policy context carried for escalation park/resume fidelity. */
+	dispatchPolicy?: CueDispatchPolicyContext;
 }
 
 /**
@@ -183,7 +217,10 @@ export async function executeCuePrompt(config: CueExecutionConfig): Promise<CueR
 	}
 
 	// 2. Build template context and substitute variables
-	templateContext.cue = buildCueTemplateContext(event, subscription, runId);
+	templateContext.cue = buildCueTemplateContext(event, subscription, runId, {
+		susfactorEnabled: config.susfactorEnabled ?? true,
+		susfactorMaxChars: config.susfactorMaxChars,
+	});
 	const substitutedPrompt = substituteTemplateVariables(trimmedPrompt, templateContext);
 
 	// Surface the "prompt was X, resolved to empty" case loudly. The most

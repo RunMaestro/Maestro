@@ -162,6 +162,7 @@ export function createCueGitHubPollerTriggerSource(
 	return {
 		start() {
 			if (cleanup) return; // idempotent
+			const settings = ctx.registry.get(ctx.session.id)?.config.settings;
 			cleanup = createCueGitHubPoller({
 				eventType,
 				repo: ctx.subscription.repo,
@@ -176,6 +177,8 @@ export function createCueGitHubPollerTriggerSource(
 				watchLabels: ctx.subscription.gh_labels,
 				retriggerOnComments: ctx.subscription.retrigger_on_comments === true,
 				maxNotifications: ctx.subscription.max_notifications,
+				susfactorEnabled: settings?.susfactor_enabled !== false,
+				susfactorMaxChars: settings?.susfactor_max_chars,
 				onLog: (level, message) => ctx.onLog(level as Parameters<typeof ctx.onLog>[0], message),
 				isActive: isCueActive,
 				onEvent: dispatch,

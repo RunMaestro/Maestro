@@ -56,7 +56,10 @@ export type CueRecoveryInitResult = { ok: true } | { ok: false; error: Error };
 export interface CueRecoveryServiceDeps {
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 	/** Snapshot of current sessions, used by the reconciler to fire missed events. */
-	getSessions: () => Map<string, { config: CueConfig; sessionName: string }>;
+	getSessions: () => Map<
+		string,
+		{ config: CueConfig; sessionName: string; ownershipWarning?: string }
+	>;
 	/** Dispatch a missed event back through the engine's normal execution path. */
 	onDispatch: (sessionId: string, sub: CueSubscription, event: CueEvent) => void;
 	/**
@@ -177,6 +180,7 @@ export function createCueRecoveryService(deps: CueRecoveryServiceDeps): CueRecov
 				reconcileSessions.set(sessionId, {
 					config: state.config,
 					sessionName: state.sessionName,
+					ownershipWarning: state.ownershipWarning,
 				});
 			}
 

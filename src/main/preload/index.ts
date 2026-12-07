@@ -65,6 +65,7 @@ import { createAiCommandApi } from './aiCommand';
 import { createSideQuestionApi } from './sideQuestion';
 import { createDirectorNotesApi } from './directorNotes';
 import { createCueApi } from './cue';
+import { createCuePolicyApi, createCueSusFactorApi } from './cuePolicy';
 import { createCueBackupApi } from './cueBackup';
 import { createCueBundleApi } from './cueBundle';
 import { createPianolaApi } from './pianola';
@@ -281,6 +282,10 @@ contextBridge.exposeInMainWorld('maestro', {
 	// Cue API (event-driven automation)
 	cue: createCueApi(),
 
+	// Cue Policy & SusFactor quarantine APIs
+	cuePolicy: createCuePolicyApi(),
+	cueSusFactor: createCueSusFactorApi(),
+
 	// Cue Backup API (Cue modal Backup tab - snapshot/restore cue.yaml + prompts)
 	cueBackup: createCueBackupApi(),
 
@@ -418,6 +423,8 @@ export {
 	createDirectorNotesApi,
 	// Cue
 	createCueApi,
+	createCuePolicyApi,
+	createCueSusFactorApi,
 	// Cue Backup
 	createCueBackupApi,
 	// Cue Bundles
@@ -701,6 +708,17 @@ export type {
 	CueEventType,
 	CueRunStatus,
 } from './cue';
+export type {
+	// From cuePolicy
+	CuePolicyApi,
+	CueSusFactorApi,
+	CuePolicyGrantRequest,
+	CuePolicyApproveEscalationInput,
+	CuePolicyAbortEscalationInput,
+	CueSusFactorAllowRequest,
+	CueSusFactorDismissRequest,
+	CueEscalationResolvedEvent,
+} from './cuePolicy';
 export type {
 	// From pianola
 	PianolaApi,

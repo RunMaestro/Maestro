@@ -15,6 +15,7 @@ import type { ProcessManager } from '../process-manager';
 import type { SettingsStoreInterface as SettingsStore } from '../stores/types';
 import type { DebugPackageDependencies } from '../debug-package';
 import type { CueGraphSession, CueRunResult } from '../../shared/cue/contracts';
+import type { CueEngine } from '../cue/cue-engine';
 import type { CueSubscriptionTriggerStat } from '../cue/cue-db';
 import type { CueFailureStreak } from '../../shared/cue/failure-streak';
 import type { CadenzaPayload } from '../../shared/cadenza-types';
@@ -83,6 +84,8 @@ export interface WebServerFactoryDependencies {
 	deliverCadenza?: (payload: CadenzaPayload) => boolean;
 	/** Function to get the process manager reference */
 	getProcessManager: () => ProcessManager | null;
+	/** Live Cue engine accessor for settings, engine toggle, active runs, and pipeline rename parity. */
+	getCueEngine?: () => CueEngine | null;
 	/** Direct CUE subscription trigger - bypasses renderer IPC round-trip */
 	triggerCueSubscription?: (
 		subscriptionName: string,

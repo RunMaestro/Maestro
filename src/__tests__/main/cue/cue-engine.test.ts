@@ -32,9 +32,13 @@ vi.mock('../../../main/cue/cue-yaml-loader', () => ({
 
 // Mock the file watcher
 const mockCreateCueFileWatcher = vi.fn<(config: unknown) => () => void>();
-vi.mock('../../../main/cue/cue-file-watcher', () => ({
-	createCueFileWatcher: (...args: unknown[]) => mockCreateCueFileWatcher(args[0]),
-}));
+vi.mock('../../../main/cue/cue-file-watcher', async (importOriginal) => {
+	const actual = await importOriginal<typeof import('../../../main/cue/cue-file-watcher')>();
+	return {
+		...actual,
+		createCueFileWatcher: (...args: unknown[]) => mockCreateCueFileWatcher(args[0]),
+	};
+});
 
 // Mock the GitHub poller
 const mockCreateCueGitHubPoller = vi.fn<(config: unknown) => () => void>();
@@ -60,6 +64,10 @@ vi.mock('../../../main/cue/cue-task-scanner', async () => {
 		createCueTaskScanner: (...args: unknown[]) => mockCreateCueTaskScanner(args[0]),
 		scanTaskFilesNow: (projectRoot: string, watchGlob: string) =>
 			mockScanTaskFilesNow(projectRoot, watchGlob),
+		scanTaskFilesNowDetailed: (projectRoot: string, watchGlob: string) => ({
+			files: mockScanTaskFilesNow(projectRoot, watchGlob),
+			truncated: false,
+		}),
 		buildTaskPendingPayload: actual.buildTaskPendingPayload,
 	};
 });
@@ -89,6 +97,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
 	getCueFailureStreakRecords: (orphanedMessage: string) =>
 		mockGetCueFailureStreakRecords(orphanedMessage),
+	getCueRuntimeGuardHistory: () => ({ usageSamples: [], firingEvents: [] }),
 	failOrphanedRunningEvents: () => 0,
 	isCueDbReady: () => true,
 	recordCueEvent: vi.fn(),

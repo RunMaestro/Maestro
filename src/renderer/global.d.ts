@@ -5300,6 +5300,10 @@ interface MaestroAPI {
 	// Cue Bundle API (export / import a pipeline or an agent as a portable zip)
 	cueBundle: import('../main/preload/cueBundle').CueBundleApi;
 
+	// Cue Policy & SusFactor quarantine APIs
+	cuePolicy: import('../main/preload/cuePolicy').CuePolicyApi;
+	cueSusFactor: import('../main/preload/cuePolicy').CueSusFactorApi;
+
 	// Pianola API (autonomous manager: rules + decision log)
 	// All channels reject with 'PianolaDisabled' when the Encore flag is off.
 	pianola: {

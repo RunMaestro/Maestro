@@ -4,7 +4,9 @@ import { GripVertical, Settings, Zap, Play } from 'lucide-react';
 import { Spinner } from '../../ui/Spinner';
 import { CUE_COLOR, type CueEventType } from '../../../../shared/cue-pipeline-types';
 import { EVENT_COLORS, EVENT_ICONS } from '../cueEventConstants';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
+import { NodePolicyBadge } from './NodePolicyBadge';
 
 /** Footprint of the Play button (14px icon + 4px padding each side). The hidden
  *  placeholder and the live button share it so the node never changes width. */
@@ -32,6 +34,7 @@ export interface TriggerNodeDataProps {
 	isRunning?: boolean;
 	/** Number of fan-out targets (shown as badge when > 1) */
 	fanOutCount?: number;
+	policyViolations?: CuePolicyViolation[];
 	theme?: Theme;
 }
 
@@ -67,6 +70,12 @@ export const TriggerNode = memo(function TriggerNode({
 				position: 'relative',
 			}}
 		>
+			<NodePolicyBadge
+				violations={data.policyViolations}
+				theme={theme}
+				onClick={data.onConfigure ? () => data.onConfigure?.(data.compositeId) : undefined}
+			/>
+
 			{/* Drag handle */}
 			<div
 				className="drag-handle"

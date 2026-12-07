@@ -29,10 +29,24 @@ import {
 	WINDOWS_PROMPT_ARGV_MAX_CHARS,
 } from '../../shared/maestro-lib/launch/prompt-delivery';
 import { killCueProcess, trackCueProcess } from './cue-process-lifecycle';
+import {
+	BoundedRingBuffer,
+	CUE_LIVE_OUTPUT_IPC_MAX_BYTES,
+	CUE_LIVE_STREAM_MAX_BYTES,
+} from './cue-ring-buffer';
+import type { StopHandle } from '../../shared/maestro-lib/control/termination';
 import { isLaunchCancelled, stoppedBeforeLaunchResult } from './cue-launch-cancel';
+import { filterServerProcessEnv, isServerModeActive } from '../../shared/maestro-lib/launch/env';
+import { sanitizeInheritedEnv } from './cue-env-sanitizer';
+import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
+import { buildCallerIdentityEnv } from '../../shared/agentDelegation';
 
-/** Timeout for a single maestro-cli send invocation. */
+/** Default timeout for a single maestro-cli send invocation when unset. */
 const CLI_SEND_TIMEOUT_MS = 30_000;
+/** Hard upper bound for configurable CLI send timeout (120s). */
+export const MAX_CLI_SEND_TIMEOUT_MS = 120_000;
+/** Minimum configurable CLI send timeout (5s). */
+export const MIN_CLI_SEND_TIMEOUT_MS = 5_000;
 /**
  * Cap on how much of the source output we forward - protects the CLI argv.
  *
@@ -58,6 +72,8 @@ export interface CueCliExecutionConfig {
 	templateContext: TemplateContext;
 	timeoutMs: number;
 	onLog: (level: string, message: string) => void;
+	/** Inherit only the server-mode env allowlist (see `filterServerProcessEnv`). */
+	isServerMode?: boolean;
 	/** Aborted when the run is stopped: a call not yet spawned returns `stopped` (see cue-launch-cancel.ts). */
 	signal?: AbortSignal;
 	/**
@@ -73,15 +89,60 @@ export interface CueCliExecutionConfig {
 	}) => void;
 }
 
+export interface CliSendOptions {
+	/** Aborted when the run is stopped: cancels before spawn or kills child in flight. */
+	signal?: AbortSignal;
+	/** Inherit only the server-mode env allowlist (see `filterServerProcessEnv`). */
+	isServerMode?: boolean;
+	/** Internal Maestro env vars (e.g. delegation caller identity) stamped after filtering. */
+	extraEnv?: Record<string, string>;
+}
+
 export interface CliSendResult {
 	ok: boolean;
-	/** Exit code from execFileNoThrow - number when the process ran, string error code (e.g. 'ENOENT') when spawn failed. */
+	/** Exit code from child process - number when the process ran, string error code (e.g. 'ENOENT', 'EINVAL', 'ABORTED') when spawn was skipped or failed. */
 	exitCode: number | string;
 	stdout: string;
 	stderr: string;
 	resolvedTarget: string;
 	/** True when the run was killed by the timeout timer (vs exiting on its own). */
 	timedOut?: boolean;
+	/** True when cancelled via AbortSignal before or during execution. */
+	cancelled?: boolean;
+}
+
+/**
+ * Validate a `maestro-cli dispatch` target before spawning. Rejects empty
+ * values, leading `-` (option injection), and NUL/newline control chars.
+ */
+export function validateCliDispatchTarget(target: string): string | null {
+	if (!target || target.trim().length === 0) {
+		return 'CLI dispatch target must be a non-empty string';
+	}
+	if (target.startsWith('-')) {
+		return `CLI dispatch target "${target}" must not start with "-" (option injection blocked)`;
+	}
+	if (/[\0\r\n]/.test(target)) {
+		return 'CLI dispatch target must not contain NUL or newline characters';
+	}
+	return null;
+}
+
+/**
+ * Validate a `maestro-cli dispatch --tab <id>` value before spawning. Rejects
+ * empty values, leading `-` (option injection), and NUL/newline control chars.
+ */
+export function validateCliDispatchTab(tab: string): string | null {
+	if (!tab || tab.trim().length === 0) {
+		return 'CLI dispatch tab must be a non-empty string';
+	}
+	if (tab.startsWith('-')) {
+		return `CLI dispatch tab "${tab}" must not start with "-" (option injection blocked)`;
+	}
+	if (/[\0\r\n]/.test(tab)) {
+		return 'CLI dispatch tab must not contain NUL or newline characters';
+	}
+	return null;
 }
 
 /**
@@ -165,39 +226,83 @@ export function resolveMaestroCliScriptPath(): string {
 }
 
 /**
- * Spawn `node maestro-cli.js dispatch <target> <message> [delivery flags]`.
+ * Spawn `node maestro-cli.js dispatch --background [delivery flags] -- <target> <message>`.
  * Used by both the primary cli executor and the legacy cli_output Phase 3
  * path. When `runId` is provided, the child joins the shared Cue registry
  * ({@link trackCueProcess}) so the Process Monitor lists it and Stop reaches
- * it. The legacy cli_output Phase 3 path passes no runId: it is a side effect of
- * an already-completed run, so it stays untracked.
+ * it. Preserves `cliScriptPath` as `args[0]`, rejects leading-`-` targets/tabs,
+ * inserts `--` before positional arguments, and filters inherited `process.env`
+ * via `filterServerProcessEnv` / `sanitizeInheritedEnv` BEFORE stamping
+ * internal `ELECTRON_RUN_AS_NODE: '1'`.
  */
 export async function runMaestroCliSend(
 	target: string,
 	message: string,
 	timeoutMs: number = CLI_SEND_TIMEOUT_MS,
 	runId?: string,
-	delivery?: CliSendDelivery
+	delivery?: CliSendDelivery,
+	options?: CliSendOptions
 ): Promise<CliSendResult> {
+	const targetError = validateCliDispatchTarget(target);
+	if (targetError) {
+		return {
+			ok: false,
+			exitCode: 'EINVAL',
+			stdout: '',
+			stderr: targetError,
+			resolvedTarget: target,
+		};
+	}
+	if (delivery && 'tab' in delivery) {
+		const tabError = validateCliDispatchTab(delivery.tab);
+		if (tabError) {
+			return {
+				ok: false,
+				exitCode: 'EINVAL',
+				stdout: '',
+				stderr: tabError,
+				resolvedTarget: target,
+			};
+		}
+	}
+	if (isLaunchCancelled(options?.signal)) {
+		return {
+			ok: false,
+			exitCode: 'ABORTED',
+			stdout: '',
+			stderr: '',
+			resolvedTarget: target,
+			cancelled: true,
+		};
+	}
+
 	const cliScriptPath = resolveMaestroCliScriptPath();
 	const truncated = message.substring(0, CLI_SEND_OUTPUT_MAX_CHARS);
 	const effectiveTimeout = timeoutMs > 0 ? timeoutMs : CLI_SEND_TIMEOUT_MS;
 	const extraArgs = deliveryArgs(delivery);
+	const rawInheritedEnv = isServerModeActive(options?.isServerMode)
+		? filterServerProcessEnv(process.env)
+		: process.env;
+	const sanitizedInheritedEnv = sanitizeInheritedEnv(rawInheritedEnv).sanitized;
+	const spawnEnv: Record<string, string> = {
+		...sanitizedInheritedEnv,
+		...(options?.extraEnv ?? {}),
+		[QUERY_SOURCE_ENV_VAR]: 'cue',
+		// In packaged Electron, `process.execPath` is the app binary, not
+		// Node - without this flag the spawn would launch the app instead
+		// of running maestro-cli.js. Stamped AFTER filtering inherited loader
+		// vars so an untrusted inherited value never leaks through while
+		// Maestro's own internal CLI invocation always runs as Node.
+		ELECTRON_RUN_AS_NODE: '1',
+	};
 
 	return new Promise<CliSendResult>((resolve) => {
 		let child: ChildProcess;
+		const args = [cliScriptPath, 'dispatch', '--background', ...extraArgs, '--', target, truncated];
 		try {
-			const args = [cliScriptPath, 'dispatch', target, truncated, '--background', ...extraArgs];
 			child = spawn(process.execPath, args, {
 				stdio: ['ignore', 'pipe', 'pipe'],
-				// In packaged Electron, `process.execPath` is the app binary, not
-				// Node - without this flag the spawn would launch the app instead
-				// of running maestro-cli.js. Mirrors the shims emitted by
-				// maestro-cli-manager.ts for user-facing invocations.
-				env: {
-					...process.env,
-					ELECTRON_RUN_AS_NODE: '1',
-				},
+				env: spawnEnv,
 			});
 		} catch (err) {
 			// Synchronous spawn throw is an unexpected process-launch failure
@@ -223,48 +328,68 @@ export async function runMaestroCliSend(
 			return;
 		}
 
-		let stdout = '';
-		let stderr = '';
+		const stdoutBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
+		const stderrBuf = new BoundedRingBuffer(CUE_LIVE_STREAM_MAX_BYTES);
 
 		const untrack = runId
 			? trackCueProcess(runId, {
 					child,
 					command: process.execPath,
-					args: [cliScriptPath, 'dispatch', target, ...extraArgs],
+					args: [cliScriptPath, 'dispatch', '--background', ...extraArgs, '--', target],
 					cwd: process.cwd(),
 					toolType: 'terminal',
 					startTime: Date.now(),
-					getStdout: () => stdout,
-					getStderr: () => stderr,
+					getStdout: () => stdoutBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+					getStderr: () => stderrBuf.tail(CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
 				})
 			: undefined;
 		let settled = false;
 		let timedOut = false;
+		let cancelled = false;
 		let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+		let stopHandle: StopHandle | undefined;
+
+		const onAbort = () => {
+			if (settled) return;
+			cancelled = true;
+			stopHandle = killCueProcess(child);
+		};
+		if (options?.signal) {
+			if (options.signal.aborted) {
+				onAbort();
+			} else {
+				options.signal.addEventListener('abort', onAbort, { once: true });
+			}
+		}
 
 		const finish = (exitCode: number | string, sawError: Error | null) => {
 			if (settled) return;
 			settled = true;
 			untrack?.();
 			if (timeoutTimer) clearTimeout(timeoutTimer);
-			if (sawError) stderr = stderr ? `${stderr}\n${sawError.message}` : sawError.message;
+			stopHandle?.dispose();
+			options?.signal?.removeEventListener('abort', onAbort);
+			if (sawError) {
+				stderrBuf.append(stderrBuf.isEmpty ? sawError.message : `\n${sawError.message}`);
+			}
 			resolve({
-				ok: exitCode === 0,
+				ok: exitCode === 0 && !cancelled,
 				exitCode,
-				stdout,
-				stderr,
+				stdout: stdoutBuf.toString(),
+				stderr: stderrBuf.toString(),
 				resolvedTarget: target,
 				timedOut,
+				...(cancelled ? { cancelled: true } : {}),
 			});
 		};
 
 		child.stdout?.setEncoding('utf8');
 		child.stdout?.on('data', (data: string) => {
-			stdout += data;
+			stdoutBuf.append(data);
 		});
 		child.stderr?.setEncoding('utf8');
 		child.stderr?.on('data', (data: string) => {
-			stderr += data;
+			stderrBuf.append(data);
 		});
 
 		child.on('close', (code) => {
@@ -291,7 +416,7 @@ export async function runMaestroCliSend(
 			timeoutTimer = setTimeout(() => {
 				if (settled) return;
 				timedOut = true;
-				killCueProcess(child);
+				stopHandle = killCueProcess(child);
 			}, effectiveTimeout);
 		}
 	});
@@ -302,13 +427,24 @@ export async function runMaestroCliSend(
  * `target` + `message` with template variables then invokes maestro-cli.
  */
 export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueRunResult> {
-	const { runId, session, subscription, event, cli, templateContext, timeoutMs, onLog, signal } =
-		config;
+	const {
+		runId,
+		session,
+		subscription,
+		event,
+		cli,
+		templateContext,
+		timeoutMs,
+		onLog,
+		isServerMode,
+		signal,
+	} = config;
 
 	const startedAt = new Date().toISOString();
 	const startTime = Date.now();
 
-	const failedResult = (message: string): CueRunResult => ({
+	const failedResult = (message: string, executionStarted = false): CueRunResult => ({
+		executionStarted,
 		runId,
 		sessionId: session.id,
 		sessionName: session.name,
@@ -332,6 +468,12 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 		onLog('warn', message);
 		return failedResult(message);
 	}
+	const targetValidationError = validateCliDispatchTarget(resolvedTarget);
+	if (targetValidationError) {
+		const message = `Cue subscription "${subscription.name}" rejected: ${targetValidationError}`;
+		onLog('warn', `[CUE] ${message}`);
+		return failedResult(message);
+	}
 
 	const messageTemplate = cli.message ?? DEFAULT_CLI_MESSAGE_TEMPLATE;
 	const resolvedMessage = substituteTemplateVariables(messageTemplate, templateContext);
@@ -345,6 +487,12 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 		if (!resolvedTab) {
 			const message = `Cue subscription "${subscription.name}" cli tab resolved to empty string (raw="${cli.tab}")`;
 			onLog('warn', message);
+			return failedResult(message);
+		}
+		const tabValidationError = validateCliDispatchTab(resolvedTab);
+		if (tabValidationError) {
+			const message = `Cue subscription "${subscription.name}" rejected: ${tabValidationError}`;
+			onLog('warn', `[CUE] ${message}`);
 			return failedResult(message);
 		}
 	}
@@ -362,22 +510,28 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 	const tabNote = resolvedTab ? ` --tab ${resolvedTab} --queue` : '';
 	onLog(
 		'cue',
-		`[CUE] Executing cli run ${runId}: "${subscription.name}" → maestro-cli dispatch ${resolvedTarget}${tabNote} (message length=${resolvedMessage.length})`
+		`[CUE] Executing cli run ${runId}: "${subscription.name}" -> maestro-cli dispatch --background${tabNote} -- ${resolvedTarget} (message length=${resolvedMessage.length})`
 	);
 
 	try {
-		// Treat <=0 as "no explicit cap - use default" rather than clamping to
-		// 1ms (which would kill the process almost immediately). When the
-		// caller-supplied timeout exceeds our hard cap, log it so the clamp is
-		// observable - a silent reduction would mask a surprising kill.
-		if (timeoutMs > CLI_SEND_TIMEOUT_MS) {
+		// Respect subscription-configured `cli_send_timeout_ms` or caller-supplied
+		// subscription timeout (clamped to MAX_CLI_SEND_TIMEOUT_MS = 120s instead
+		// of the old rigid 30s ceiling). Treat <=0 as default 30s.
+		const requestedTimeout =
+			typeof subscription.cli_send_timeout_ms === 'number' &&
+			Number.isFinite(subscription.cli_send_timeout_ms) &&
+			subscription.cli_send_timeout_ms > 0
+				? Math.max(MIN_CLI_SEND_TIMEOUT_MS, Math.floor(subscription.cli_send_timeout_ms))
+				: timeoutMs > 0
+					? timeoutMs
+					: CLI_SEND_TIMEOUT_MS;
+		if (requestedTimeout > MAX_CLI_SEND_TIMEOUT_MS) {
 			onLog(
 				'warn',
-				`[CUE] "${subscription.name}" cli timeout ${timeoutMs}ms clamped to ${CLI_SEND_TIMEOUT_MS}ms`
+				`[CUE] "${subscription.name}" cli timeout ${requestedTimeout}ms clamped to ${MAX_CLI_SEND_TIMEOUT_MS}ms`
 			);
 		}
-		const clampedTimeout =
-			timeoutMs > 0 ? Math.min(timeoutMs, CLI_SEND_TIMEOUT_MS) : CLI_SEND_TIMEOUT_MS;
+		const clampedTimeout = Math.min(requestedTimeout, MAX_CLI_SEND_TIMEOUT_MS);
 		// Last check before the spawn: runMaestroCliSend spawns synchronously.
 		if (isLaunchCancelled(signal)) {
 			return stoppedBeforeLaunchResult({
@@ -396,12 +550,18 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 			: cli.new_tab
 				? { newTab: true }
 				: undefined;
+		const sendOptions: CliSendOptions = {
+			signal,
+			isServerMode,
+			extraEnv: buildCallerIdentityEnv(session.id),
+		};
 		let result = await runMaestroCliSend(
 			resolvedTarget,
 			resolvedMessage,
 			clampedTimeout,
 			runId,
-			delivery
+			delivery,
+			sendOptions
 		);
 		// The tab was closed between scheduling and firing. The prompt still has
 		// to land somewhere the user will see it: a new tab of the same agent,
@@ -410,6 +570,7 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 			resolvedTab &&
 			!result.ok &&
 			!result.timedOut &&
+			!result.cancelled &&
 			!isLaunchCancelled(signal) &&
 			parseDispatchOutput(result.stdout)?.code === 'TAB_NOT_FOUND'
 		) {
@@ -417,9 +578,14 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 				'warn',
 				`[CUE] "${subscription.name}" tab ${resolvedTab} no longer exists - delivering to a new tab`
 			);
-			result = await runMaestroCliSend(resolvedTarget, resolvedMessage, clampedTimeout, runId, {
-				newTab: true,
-			});
+			result = await runMaestroCliSend(
+				resolvedTarget,
+				resolvedMessage,
+				clampedTimeout,
+				runId,
+				{ newTab: true },
+				sendOptions
+			);
 			const fallback = result.ok ? parseDispatchOutput(result.stdout) : null;
 			config.onTabFallback?.({
 				agentId: fallback?.agentId ?? resolvedTarget,
@@ -427,7 +593,13 @@ export async function executeCueCli(config: CueCliExecutionConfig): Promise<CueR
 				newTabId: fallback?.tabId ?? null,
 			});
 		}
-		const status = result.timedOut ? 'timeout' : result.ok ? 'completed' : 'failed';
+		const status = result.timedOut
+			? 'timeout'
+			: result.cancelled
+				? 'stopped'
+				: result.ok
+					? 'completed'
+					: 'failed';
 		if (result.timedOut) {
 			onLog(
 				'warn',
