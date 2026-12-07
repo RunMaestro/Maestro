@@ -12,6 +12,7 @@ export * from './crew-cli-bridge';
 export * from './crew-service';
 export * from './crew-setup-service';
 export * from './crew-supervisor';
+export * from './diff-attribution';
 export * from './dlp-redactor';
 export * from './ingestors/board-parser';
 export * from './ingestors/crew-ledger-reader';

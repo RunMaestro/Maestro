@@ -667,3 +667,76 @@ export const WATCHDOG_FUTURE_CLOCK_SKEW_MS = 300_000;
 export const WATCHDOG_MAX_BASELINE_ROWS = 1000;
 export const WATCHDOG_METER_TOKEN_WARMUP_MS = 10_000;
 export const WATCHDOG_METER_COST_WARMUP_MS = 30_000;
+
+// ---------------------------------------------------------------------------
+// Phase 7 Local Analytics, Diff Attribution & Trophy Constants (CP-08-01 / 02)
+// ---------------------------------------------------------------------------
+
+/** Canonical diff attribution provenance tiers in strict descending precedence (Floor #11). */
+export const CREW_DIFF_PROVENANCES = [
+	'ledger_verified',
+	'board_slice',
+	'git_trailer_unverified',
+	'unattributed',
+] as const;
+
+export const DIFF_ATTRIBUTION_MAX_FILES = 200;
+export const DIFF_ATTRIBUTION_MAX_TRAILER_CHARS = 128;
+export const DIFF_ATTRIBUTION_MAX_TRAILERS_PER_COMMIT = 16;
+export const DIFF_ATTRIBUTION_MAX_GIT_COMMITS = 200;
+export const DIFF_ATTRIBUTION_MAX_GIT_STDOUT_BYTES = 512 * 1024;
+export const DIFF_ATTRIBUTION_GIT_TIMEOUT_MS = 5_000;
+
+/** Canonical Phase 7 analytics reporting horizons. */
+export const CREW_ANALYTICS_HORIZONS = ['1w', '1m', '1q', '1y', 'all'] as const;
+
+/** Shared poison filter future clock-skew tolerance (Floor #12 & MeasureUp Post #17). */
+export const ANALYTICS_FUTURE_CLOCK_SKEW_MS = 300_000;
+
+/** Cost-to-VV Efficiency Quadrant bounds and thresholds (expansion-board.md Post #18). */
+export const QUADRANT_MIN_VERIFIED_RUNS = 5;
+export const QUADRANT_ESTABLISHED_RUNS = 20;
+export const QUADRANT_MAX_POINTS = 200;
+export const QUADRANT_PRICED_COVERAGE_MIN_PCT = 80;
+export const QUADRANT_SMALL_FLEET_MAX_PERSONAS = 3;
+export const QUADRANT_SMALL_FLEET_Y_THRESHOLD_PCT = 75;
+export const QUADRANT_SMALL_FLEET_X_USD_ANCHOR = 2.0;
+export const QUADRANT_SMALL_FLEET_X_TOKEN_ANCHOR = 5.0;
+export const QUADRANT_ZERO_VV_X_USD_ANCHOR = 1.0;
+export const QUADRANT_ZERO_VV_X_TOKEN_ANCHOR = 2.0;
+export const QUADRANT_MEDIAN_Y_MIN_PCT = 70;
+export const QUADRANT_MEDIAN_Y_MAX_PCT = 85;
+export const QUADRANT_BUBBLE_MIN_RADIUS_PX = 8;
+export const QUADRANT_BUBBLE_MAX_RADIUS_PX = 28;
+
+/** Writer x Verifier Chemistry Matrix caps and gates (expansion-board.md Post #18). */
+export const CHEMISTRY_EARLY_SIGNAL_MIN_SLICES = 3;
+export const CHEMISTRY_RANKED_MIN_SLICES = 5;
+export const CHEMISTRY_ESTABLISHED_MIN_SLICES = 20;
+export const CHEMISTRY_MAX_PERSONAS = 32;
+export const CHEMISTRY_MAX_CELLS = 496;
+export const CHEMISTRY_UI_DEFAULT_CAP = 16;
+export const CHEMISTRY_PRICED_COVERAGE_MIN_PCT = 80;
+export const CHEMISTRY_RUBBER_STAMP_MIN_APPROVED_SLICES = 15;
+export const CHEMISTRY_ECHO_CHAMBER_MIN_SLICES = 15;
+export const CHEMISTRY_ECHO_CHAMBER_SAME_FAMILY_RATIO = 0.8;
+export const CHEMISTRY_ECHO_CHAMBER_MAX_REJECTION_PCT = 5;
+
+/** Evidence-Grounded Trophy Case constants (5 canonical milestones, <= 25 proof IDs). */
+export const CREW_CANONICAL_TROPHY_IDS = [
+	'clean_sweep_streak',
+	'cache_whisperer',
+	'shield_wall',
+	'bloat_slayer',
+	'personal_best_yield',
+] as const;
+
+export const TROPHY_MAX_PROOF_IDS = 25;
+export const TROPHY_CLEAN_SWEEP_TARGET = 10;
+export const TROPHY_CACHE_WHISPERER_MIN_RUNS = 20;
+export const TROPHY_CACHE_WHISPERER_MIN_HIT_PCT = 85;
+export const TROPHY_CACHE_WHISPERER_MIN_SAVINGS_USD = 25;
+export const TROPHY_SHIELD_WALL_TARGET = 10;
+export const TROPHY_BLOAT_SLAYER_TARGET_USD = 10_000;
+export const TROPHY_PERSONAL_BEST_MIN_VV = 5.0;
+export const TROPHY_PERSONAL_BEST_MIN_BILLABLE_TOKENS = 1_000;

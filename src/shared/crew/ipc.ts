@@ -6,13 +6,17 @@
  */
 
 import type {
+	CrewAnalyticsHorizon,
 	CrewBanterEvent,
 	CrewBanterKind,
 	CrewBurnAnomalyAlert,
 	CrewChaosDrillReport,
+	CrewChemistryReport,
 	CrewContributionHighlight,
 	CrewContributionHorizon,
+	CrewDiffAttributionMap,
 	CrewDossier,
+	CrewFileAttribution,
 	CrewGraphModel,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
@@ -21,8 +25,10 @@ import type {
 	CrewPushbackItem,
 	CrewPushbackReceipt,
 	CrewPushbackResolveRequest,
+	CrewQuadrantReport,
 	CrewRigorLevel,
 	CrewRosterAction,
+	CrewSafeRepoPathCheckResult,
 	CrewSettings,
 	CrewSetupInstallOptions,
 	CrewSetupInstallPlan,
@@ -35,6 +41,7 @@ import type {
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
+	CrewTrophyCase,
 	CrewWindowMode,
 	CrewWorkspaceScope,
 } from './types';
@@ -337,7 +344,87 @@ export interface CrewControlIpcChannelMap {
 	};
 }
 
-export type { CrewBurnAnomalyAlert };
+export type { CrewBurnAnomalyAlert, CrewFileAttribution };
+
+// ---------------------------------------------------------------------------
+// Phase 7 Local Analytics, Diff Attribution & Trophy Wire Contracts (CP-08-01)
+// ---------------------------------------------------------------------------
+
+export const CREW_ANALYTICS_IPC_CHANNELS = {
+	diffAttribution: 'crew:diff-attribution',
+	validateRepoFilePath: 'crew:validate-repo-file-path',
+	analyticsQuadrant: 'crew:analytics-quadrant',
+	analyticsChemistry: 'crew:analytics-chemistry',
+	trophies: 'crew:trophies',
+} as const;
+
+export type CrewAnalyticsIpcChannel =
+	(typeof CREW_ANALYTICS_IPC_CHANNELS)[keyof typeof CREW_ANALYTICS_IPC_CHANNELS];
+
+export const CREW_ANALYTICS_WS_ACTIONS = [
+	'diffAttribution',
+	'validateRepoFilePath',
+	'analyticsQuadrant',
+	'analyticsChemistry',
+	'trophies',
+] as const;
+
+export type CrewAnalyticsWsAction = (typeof CREW_ANALYTICS_WS_ACTIONS)[number];
+
+export interface CrewDiffAttributionRequest {
+	workspaceHash?: string;
+	cwd?: string;
+	ref?: string;
+	files?: string[];
+	sanitized?: boolean;
+}
+
+export interface CrewValidateRepoFilePathRequest {
+	repoRoot: string;
+	relPath: string;
+}
+
+export interface CrewAnalyticsRequest {
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	allWorkspaces?: boolean;
+	enclaveId?: string | null;
+	horizon?: CrewAnalyticsHorizon;
+	windowMode?: CrewWindowMode;
+	sanitized?: boolean;
+}
+
+export interface CrewTrophiesRequest {
+	personaId: string;
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	allWorkspaces?: boolean;
+	enclaveId?: string | null;
+	sanitized?: boolean;
+}
+
+export interface CrewAnalyticsIpcChannelMap {
+	[CREW_ANALYTICS_IPC_CHANNELS.diffAttribution]: {
+		request: CrewDiffAttributionRequest | undefined;
+		response: CrewDiffAttributionMap;
+	};
+	[CREW_ANALYTICS_IPC_CHANNELS.validateRepoFilePath]: {
+		request: CrewValidateRepoFilePathRequest;
+		response: CrewSafeRepoPathCheckResult;
+	};
+	[CREW_ANALYTICS_IPC_CHANNELS.analyticsQuadrant]: {
+		request: CrewAnalyticsRequest | undefined;
+		response: CrewQuadrantReport;
+	};
+	[CREW_ANALYTICS_IPC_CHANNELS.analyticsChemistry]: {
+		request: CrewAnalyticsRequest | undefined;
+		response: CrewChemistryReport;
+	};
+	[CREW_ANALYTICS_IPC_CHANNELS.trophies]: {
+		request: CrewTrophiesRequest;
+		response: CrewTrophyCase;
+	};
+}
 
 export interface CrewIpcChannelMap {
 	[CREW_IPC_CHANNELS.status]: {

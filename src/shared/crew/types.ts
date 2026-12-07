@@ -11,10 +11,13 @@
  */
 
 import {
+	CREW_ANALYTICS_HORIZONS,
 	CREW_ANTIGRAVITY_MODES,
 	CREW_BANTER_KINDS,
 	CREW_BANTER_LEVELS,
+	CREW_CANONICAL_TROPHY_IDS,
 	CREW_CONTRIBUTION_HORIZONS,
+	CREW_DIFF_PROVENANCES,
 	CREW_POSTURE_AUTONOMY_LEVELS,
 	CREW_PUSHBACK_ACTIONS,
 	CREW_PUSHBACK_SEVERITIES,
@@ -900,6 +903,271 @@ export interface CrewMeterSnapshot {
 	meters: CrewLiveMeter[];
 	alerts: CrewBurnAnomalyAlert[];
 	updatedAtMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 7 Local Analytics, Diff Attribution & Trophy Contracts (CP-08-01 / 02)
+// ---------------------------------------------------------------------------
+
+/** Diff-to-persona provenance tier in strict descending precedence (Floor #11). */
+export type CrewDiffProvenance = (typeof CREW_DIFF_PROVENANCES)[number];
+
+export type CrewDiffVerifierVerdict = 'pass' | 'reject' | 'pending' | null;
+
+export type CrewDiffUnattributedReason =
+	| 'no_matching_evidence'
+	| 'ambiguous_multi_owner'
+	| 'bare_timestamp_rejected'
+	| 'multi_persona_commit'
+	| 'file_cap_exceeded'
+	| 'invalid_path';
+
+export interface CrewFileAttribution {
+	/** POSIX-normalized repo-relative path (zero host path prefix; INV-13). */
+	relPath: string;
+	provenance: CrewDiffProvenance;
+	authorPersonaId?: string | null;
+	verifierPersonaId?: string | null;
+	verifierVerdict?: CrewDiffVerifierVerdict;
+	receiptRef?: string | null;
+	flashmobSlug?: string | null;
+	boardPostNumber?: number | null;
+	commitSha?: string | null;
+	commitSubject?: string | null;
+	unattributedReason?: CrewDiffUnattributedReason | null;
+	/** Diagnostic sanitized trailer personas when multiple personas appeared on one commit. */
+	trailerPersonas?: string[];
+}
+
+export interface CrewDiffAttributionMap {
+	workspaceHash: string;
+	/** Basename / display label only (INV-13). */
+	workspaceLabel: string;
+	ref: string | null;
+	headSha: string | null;
+	generatedAtMs: number;
+	sanitized: boolean;
+	fileCap: number;
+	totalFilesInspected: number;
+	truncatedCount: number;
+	files: Record<string, CrewFileAttribution>;
+}
+
+export type CrewSafeRepoPathFailureReason =
+	| 'invalid_path'
+	| 'absolute_path'
+	| 'traversal'
+	| 'url_scheme'
+	| 'symlink'
+	| 'outside_root'
+	| 'missing'
+	| 'io_error';
+
+export interface CrewSafeRepoPathCheckResult {
+	ok: boolean;
+	relPath: string;
+	resolvedPath?: string;
+	reason?: CrewSafeRepoPathFailureReason;
+	detail?: string;
+}
+
+export type CrewAnalyticsHorizon = (typeof CREW_ANALYTICS_HORIZONS)[number];
+
+export interface CrewAnalyticsScopeMeta {
+	workspaceScope: CrewWorkspaceScope;
+	workspaceHash: string | null;
+	enclaveId: string | null;
+	enclaveIsolationNotice: string | null;
+	regulatedRowsWithheldCount: number;
+	poisonedRowsRejectedCount: number;
+	horizon: CrewAnalyticsHorizon;
+	windowMode: CrewWindowMode;
+	windowStartMs: number | null;
+	windowEndMs: number;
+}
+
+export type CrewQuadrantXAxisMode = 'vv_per_dollar' | 'vv_per_1m_billable_tokens';
+
+export type CrewQuadrantArchetype =
+	| 'surgical_ace'
+	| 'heavy_lifter'
+	| 'volatile_bargain'
+	| 'retry_burner';
+
+export type CrewQuadrantBenchReason =
+	| 'insufficient_verified_runs'
+	| 'unscored_vv_only'
+	| 'tier_c_unverified_only'
+	| 'missing_token_telemetry'
+	| 'no_activity';
+
+export interface CrewQuadrantPoint {
+	personaId: string;
+	displayName: string;
+	squad: string;
+	nEvaluated: number;
+	scoredVvEligibleSlices: number;
+	sampleTier: 'developing' | 'established';
+	xValue: number;
+	vvPerDollar: number | null;
+	vvPer1mBillableTokens: number | null;
+	firstPassGateRatePct: number;
+	firstPassWilson95CiPct: [number, number];
+	totalAuditedVv: number;
+	/** Cost strictly scoped to `scoredVvEligibleSlices` (never dragged down by unscored Tier B/C). */
+	scoredCostUsd: number | null;
+	/** Billable tokens strictly scoped to `scoredVvEligibleSlices`. */
+	scoredBillableTokens: number;
+	pricedTurnCoveragePct: number;
+	archetype: CrewQuadrantArchetype;
+	/** Radius scaled by `sqrt(totalAuditedVv)` so bubble area is proportional to direct audited VV. */
+	bubbleRadiusPx: number;
+	zeroVvIndicator: boolean;
+}
+
+export interface CrewQuadrantBenchEntry {
+	personaId: string;
+	displayName: string;
+	squad: string;
+	nEvaluated: number;
+	scoredVvEligibleSlices: number;
+	tierCUnverifiedTurns: number;
+	firstPassGateRatePct: number | null;
+	totalAuditedVv: number;
+	scoredCostUsd: number | null;
+	benchReason: CrewQuadrantBenchReason;
+}
+
+export interface CrewQuadrantOverflowBucket {
+	omittedPersonaCount: number;
+	totalAuditedVv: number;
+	totalEvaluatedSlices: number;
+}
+
+export interface CrewQuadrantReport {
+	scope: CrewAnalyticsScopeMeta;
+	xAxisMode: CrewQuadrantXAxisMode;
+	xAxisFallbackReason: 'priced_turn_coverage_below_80pct' | 'unpriced_eligible_persona' | null;
+	fleetPricedTurnCoveragePct: number | null;
+	thresholdMode: 'no_eligible_personas' | 'absolute_small_fleet' | 'bounded_fleet_median';
+	xThreshold: number | null;
+	yThresholdPct: number;
+	maxPointsCap: number;
+	points: CrewQuadrantPoint[];
+	overflowBucket: CrewQuadrantOverflowBucket | null;
+	lowSampleBench: CrewQuadrantBenchEntry[];
+	sanitized: boolean;
+	generatedAtMs: number;
+}
+
+export type CrewRubberStampStatus =
+	| 'insufficient_sample'
+	| 'active_gatekeeping'
+	| 'low_friction_check_rigor'
+	| 'confirmed_rubber_stamp';
+
+export interface CrewChemistryPairCell {
+	writerPersonaId: string;
+	verifierPersonaId: string;
+	sharedSlices: number;
+	approvedSlices: number;
+	acceptedSlices: number;
+	firstPassSlices: number;
+	rejectedSlices: number;
+	meetsEarlySignal: boolean;
+	meetsMinSample: boolean;
+	sampleTier: 'insufficient' | 'early_signal' | 'developing' | 'established';
+	provenanceBreakdown: {
+		tierBExplicitSlices: number;
+		tierACooccurrenceSlices: number;
+	};
+	pairFirstPassRatePct: number | null;
+	pairFirstPassWilson95CiPct: [number, number] | null;
+	pairRejectionRatePct: number | null;
+	avgReviewRounds: number | null;
+	crossFamilySlices: number;
+	crossFamilyDefectCatchRatePct: number | null;
+	crossFamilyWilson95CiPct: [number, number] | null;
+	crossFamilySampleAdequate: boolean;
+	sameFamilySlices: number;
+	sameFamilyDefectCatchRatePct: number | null;
+	unverifiedModelFamilySlices: number;
+	combinedCostPerAcceptedSliceUsd: number | null;
+	combinedBillableTokensPerAcceptedSlice: number | null;
+	costCompleteness: 'writer_and_verifier' | 'writer_only' | 'unpriced';
+	pairPricedCoveragePct: number | null;
+	rubberStampStatus: CrewRubberStampStatus;
+	rubberStampBadge: 'Rubber-Stamp Alert' | 'Low-Friction / Check Rigor' | null;
+	downstreamDefectCanonicalIds: string[];
+	sameFamilyEchoChamber: boolean;
+	receiptRefs: string[];
+}
+
+export interface CrewVerifierRigorSummary {
+	verifierPersonaId: string;
+	evaluatedSlices: number;
+	approvedSlices: number;
+	rejectedSlices: number;
+	rejectionRatePct: number | null;
+	rubberStampStatus: CrewRubberStampStatus;
+	rubberStampBadge: 'Rubber-Stamp Alert' | 'Low-Friction / Check Rigor' | null;
+	downstreamDefectCanonicalIds: string[];
+	sameFamilyEchoChamber: boolean;
+}
+
+export interface CrewChemistryReport {
+	scope: CrewAnalyticsScopeMeta;
+	maxPersonasCap: number;
+	maxCellsCap: number;
+	uiDefaultCap: number;
+	writers: string[];
+	verifiers: string[];
+	omittedPersonaCount: number;
+	omittedCellCount: number;
+	cells: CrewChemistryPairCell[];
+	verifierRigor: CrewVerifierRigorSummary[];
+	bestDuo: { writerPersonaId: string; verifierPersonaId: string; reason: string } | null;
+	highestFrictionPair: {
+		writerPersonaId: string;
+		verifierPersonaId: string;
+		reason: string;
+	} | null;
+	selfChecksExcludedCount: number;
+	unmatchedMultiVerifierMilestones: number;
+	sanitized: boolean;
+	generatedAtMs: number;
+}
+
+export type CrewTrophyId = (typeof CREW_CANONICAL_TROPHY_IDS)[number];
+
+export interface CrewTrophyRecord {
+	trophyId: CrewTrophyId;
+	title: string;
+	description: string;
+	unlocked: boolean;
+	unlockedAtMs: number | null;
+	currentValue: number | null;
+	targetValue: number | null;
+	unit: 'slices' | 'usd' | 'vectors' | 'vv_per_1m_billable_tokens' | 'pct_and_usd';
+	progressPct: number;
+	/** Capped strictly at `<= 25` receipt IDs (Floor #12). */
+	proofIds: string[];
+	totalQualifyingReceipts: number;
+	proofHash: string | null;
+	/** Basename-only project names (INV-13). */
+	projectNames: string[];
+	summaryLine: string;
+	winningCanonicalId: string | null;
+}
+
+export interface CrewTrophyCase {
+	personaId: string;
+	scope: CrewAnalyticsScopeMeta;
+	trophies: CrewTrophyRecord[];
+	unlockedCount: number;
+	totalCount: 5;
+	sanitized: boolean;
+	generatedAtMs: number;
 }
 
 // ---------------------------------------------------------------------------
