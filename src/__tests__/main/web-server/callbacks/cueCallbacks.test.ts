@@ -91,6 +91,8 @@ describe('registerCueCallbacks security & parity regressions', () => {
 		const serverStub = {
 			setGetCueSubscriptionsCallback: vi.fn(),
 			setToggleCueSubscriptionCallback: vi.fn(),
+			setSetCueSubscriptionGateCallback: vi.fn(),
+			setSetCueSubscriptionInjectionScreenCallback: vi.fn(),
 			setGetCueActivityCallback: vi.fn(),
 			setTriggerCueSubscriptionCallback: vi.fn(),
 			setCueParityActionCallback: vi.fn((cb: CueParityActionCallback) => {
