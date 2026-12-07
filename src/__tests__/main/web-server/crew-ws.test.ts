@@ -1,0 +1,258 @@
+/**
+ * Phase 3-B Tests: WebSocket Bridge (`crew_command` -> `crew_result` via
+ * `WebSocketMessageHandler.ts`) and `bridgeDenyList.ts` policy for Crew.
+ */
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { WebSocket } from 'ws';
+import { CREW_IPC_CHANNELS, CREW_IPC_EVENTS, CREW_WS_ACTIONS } from '../../../shared/crew/ipc';
+import { MAX_IPC_PAYLOAD_BYTES } from '../../../shared/crew/constants';
+
+vi.mock('../../../main/utils/logger', () => ({
+	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
+}));
+
+vi.mock('../../../main/plugins/plugin-manager-singleton', () => ({
+	getPluginManager: () => null,
+	getActivePluginManager: () => null,
+	isPluginsFeatureEnabled: () => false,
+}));
+
+let crewEnabled = true;
+
+vi.mock('../../../main/stores', () => ({
+	getSettingsStore: () => ({
+		get: (key: string) => (key === 'encoreFeatures' ? { crew: crewEnabled } : undefined),
+	}),
+}));
+
+const mockCrewService = {
+	getStatus: vi.fn(async () => ({ enabled: true, activeTaskCount: 1 })),
+	getRoster: vi.fn(() => [{ id: 'rainmaker', hired: true }]),
+	getDossier: vi.fn(async (req: { personaId: string }) => ({ profile: { id: req.personaId } })),
+	exportDossier: vi.fn(async () => ({ format: 'md', content: '# Dossier' })),
+	getHighlights: vi.fn(async () => ({ day: { horizon: 'day' } })),
+	refreshHighlight: vi.fn(async () => ({ horizon: 'week' })),
+	listTasks: vi.fn(() => [{ taskId: 'ws:demo' }]),
+	getTaskGraph: vi.fn(() => ({ taskId: 'ws:demo', nodes: [] })),
+	exportDiagram: vi.fn(() => ({ format: 'svg', content: '<svg></svg>' })),
+	applyRosterAction: vi.fn(() => ({ id: 'rainmaker', hired: true })),
+	triggerBanter: vi.fn(async () => ({ banterId: 'b1', reply: 'Ship it.' })),
+	getBanterHistory: vi.fn(() => []),
+	getSettings: vi.fn(() => ({ defaultBanterLevel: 'playful' })),
+	updateSettings: vi.fn((patch: Record<string, unknown>) => ({ ...patch })),
+	runChaosDrill: vi.fn(async () => ({ passed: true, checks: [] })),
+	refresh: vi.fn(async () => ({ enabled: true })),
+	getSetupStatus: vi.fn(async () => ({ ready: true, missingComponents: [] })),
+	previewSetupInstall: vi.fn(async () => ({ dryRun: true, filesToTouch: [] })),
+	installCrew: vi.fn(async () => ({ ok: true })),
+	updateCrew: vi.fn(async () => ({ ok: true })),
+	validateCrewSetup: vi.fn(async () => ({ ok: true })),
+	cancelSetupInstall: vi.fn(() => ({ cancelled: true })),
+};
+
+let serviceAvailable = true;
+vi.mock('../../../main/crew/crew-service', () => ({
+	getCrewService: () => (serviceAvailable ? mockCrewService : null),
+}));
+
+import {
+	WebSocketMessageHandler,
+	type WebClient,
+} from '../../../main/web-server/handlers/messageHandlers';
+import {
+	isRemoteEventAllowed,
+	isRemoteMethodAllowed,
+} from '../../../main/web-server/handlers/bridgeDenyList';
+
+function createMockClient(cli = false): WebClient {
+	return {
+		socket: { readyState: WebSocket.OPEN, send: vi.fn() } as unknown as WebClient['socket'],
+		id: cli ? 'cli-1' : 'web-1',
+		connectedAt: 0,
+		...(cli ? { cli: true } : {}),
+	};
+}
+
+function lastReply(client: WebClient): Record<string, unknown> {
+	const calls = (client.socket.send as ReturnType<typeof vi.fn>).mock.calls;
+	return JSON.parse(calls[calls.length - 1][0] as string) as Record<string, unknown>;
+}
+
+const flush = () => new Promise((resolve) => setImmediate(resolve));
+
+describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
+	let handler: WebSocketMessageHandler;
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+		crewEnabled = true;
+		serviceAvailable = true;
+		handler = new WebSocketMessageHandler();
+	});
+
+	it('dispatches all 22 allowlisted crew_command actions to CrewService for CLI clients', async () => {
+		const cliClient = createMockClient(true);
+
+		for (const action of CREW_WS_ACTIONS) {
+			handler.handleMessage(cliClient, {
+				type: 'crew_command',
+				requestId: `req-${action}`,
+				action,
+				params: { personaId: 'rainmaker', taskId: 'ws:demo', horizon: 'week', format: 'svg' },
+			});
+			await flush();
+
+			const reply = lastReply(cliClient);
+			expect(reply.type, `action ${action}`).toBe('crew_result');
+			expect(reply.requestId, `action ${action}`).toBe(`req-${action}`);
+			expect(reply.success, `action ${action} failed: ${String(reply.error)}`).toBe(true);
+			expect(reply.data).toBeDefined();
+		}
+
+		expect(mockCrewService.getStatus).toHaveBeenCalledTimes(1);
+		expect(mockCrewService.installCrew).toHaveBeenCalledWith(
+			expect.objectContaining({ preset: 'all', antigravityMode: 'skills' })
+		);
+		expect(mockCrewService.validateCrewSetup).toHaveBeenCalledTimes(1);
+		expect(mockCrewService.cancelSetupInstall).toHaveBeenCalledTimes(1);
+	});
+
+	it('rejects unknown actions with InvalidAction without invoking CrewService', async () => {
+		const client = createMockClient(true);
+		handler.handleMessage(client, {
+			type: 'crew_command',
+			requestId: 'req-bad',
+			action: 'execShell',
+			params: {},
+		});
+		await flush();
+
+		expect(lastReply(client)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'req-bad',
+			success: false,
+			error: 'Unknown Crew action: execShell',
+			code: 'InvalidAction',
+		});
+		expect(mockCrewService.getStatus).not.toHaveBeenCalled();
+	});
+
+	it('refuses crew_command when encoreFeatures.crew is disabled', async () => {
+		crewEnabled = false;
+		const client = createMockClient(true);
+
+		handler.handleMessage(client, {
+			type: 'crew_command',
+			requestId: 'req-off',
+			action: 'status',
+		});
+		await flush();
+
+		expect(lastReply(client)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'req-off',
+			success: false,
+			error: 'CrewDisabled',
+			code: 'CrewDisabled',
+		});
+		expect(mockCrewService.getStatus).not.toHaveBeenCalled();
+	});
+
+	it('restricts host-mutating setup actions to CLI clients while allowing read-only setupStatus/Preview/Validate on web clients', async () => {
+		const webClient = createMockClient(false);
+
+		for (const action of ['setupInstall', 'setupUpdate', 'setupCancel'] as const) {
+			handler.handleMessage(webClient, {
+				type: 'crew_command',
+				requestId: `web-${action}`,
+				action,
+			});
+			await flush();
+			expect(lastReply(webClient)).toMatchObject({
+				type: 'crew_result',
+				requestId: `web-${action}`,
+				success: false,
+				code: 'CliOnlyAction',
+			});
+		}
+		expect(mockCrewService.installCrew).not.toHaveBeenCalled();
+		expect(mockCrewService.updateCrew).not.toHaveBeenCalled();
+		expect(mockCrewService.cancelSetupInstall).not.toHaveBeenCalled();
+
+		// Read-only setup probes are permitted on web clients
+		handler.handleMessage(webClient, {
+			type: 'crew_command',
+			requestId: 'web-setup-status',
+			action: 'setupStatus',
+		});
+		await flush();
+		expect(lastReply(webClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'web-setup-status',
+			success: true,
+		});
+	});
+
+	it('rejects oversized crew_command payloads exceeding 256 KiB', async () => {
+		const client = createMockClient(true);
+		handler.handleMessage(client, {
+			type: 'crew_command',
+			requestId: 'req-huge',
+			action: 'status',
+			params: { blob: 'x'.repeat(MAX_IPC_PAYLOAD_BYTES + 1024) },
+		});
+		await flush();
+
+		expect(lastReply(client)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'req-huge',
+			success: false,
+			code: 'PayloadTooLarge',
+		});
+		expect(mockCrewService.getStatus).not.toHaveBeenCalled();
+	});
+
+	it('enforces bridgeDenyList allowlist for safe crew:* channels and push events while denying host-only channels', () => {
+		const allowedChannels = [
+			CREW_IPC_CHANNELS.status,
+			CREW_IPC_CHANNELS.roster,
+			CREW_IPC_CHANNELS.dossier,
+			CREW_IPC_CHANNELS.dossierExport,
+			CREW_IPC_CHANNELS.highlights,
+			CREW_IPC_CHANNELS.refreshHighlight,
+			CREW_IPC_CHANNELS.tasks,
+			CREW_IPC_CHANNELS.taskGraph,
+			CREW_IPC_CHANNELS.diagramExport,
+			CREW_IPC_CHANNELS.rosterAction,
+			CREW_IPC_CHANNELS.banter,
+			CREW_IPC_CHANNELS.banterHistory,
+			CREW_IPC_CHANNELS.settingsGet,
+			CREW_IPC_CHANNELS.settingsSet,
+			CREW_IPC_CHANNELS.chaosDrill,
+			CREW_IPC_CHANNELS.refresh,
+			CREW_IPC_CHANNELS.setupStatus,
+			CREW_IPC_CHANNELS.setupPreview,
+			CREW_IPC_CHANNELS.setupValidate,
+		];
+		for (const ch of allowedChannels) {
+			expect(isRemoteMethodAllowed(ch), `${ch} should be allowed`).toBe(true);
+		}
+
+		// Host-only lifecycle / installer mutations remain denied on remote web bridge
+		const deniedChannels = [
+			CREW_IPC_CHANNELS.setVisibility,
+			CREW_IPC_CHANNELS.setupInstall,
+			CREW_IPC_CHANNELS.setupUpdate,
+			CREW_IPC_CHANNELS.setupCancel,
+			'crew:internal-exec',
+		];
+		for (const ch of deniedChannels) {
+			expect(isRemoteMethodAllowed(ch), `${ch} must be denied`).toBe(false);
+		}
+
+		// Push events are allowlisted
+		expect(isRemoteEventAllowed(CREW_IPC_EVENTS.stateChanged)).toBe(true);
+		expect(isRemoteEventAllowed(CREW_IPC_EVENTS.setupProgress)).toBe(true);
+	});
+});

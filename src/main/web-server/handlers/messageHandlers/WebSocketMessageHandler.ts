@@ -134,6 +134,7 @@ import { handleLiveCommand } from './live';
 import { handleFederationCommand } from './federation';
 import { handleMaestroRunCommand } from './maestroRun';
 import { handleDataviewCommand } from './dataview';
+import { handleCrewCommand } from './crew';
 import {
 	handleSqliteCountRows,
 	handleSqliteDeleteRow,
@@ -483,6 +484,10 @@ export class WebSocketMessageHandler {
 
 			case 'dataview_command':
 				void handleDataviewCommand(this.ctx, client, message);
+				break;
+
+			case 'crew_command':
+				void handleCrewCommand(this.ctx, client, message);
 				break;
 
 			case 'sqlite_read_summary':
