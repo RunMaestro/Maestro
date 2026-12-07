@@ -1,0 +1,194 @@
+import { execFileSync } from 'child_process';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+	assertPathContainedInRoot,
+	parseSafeJson,
+	readBoundedFileSync,
+	readBoundedJsonSync,
+	sanitizeUntrustedText,
+	validateSqliteDatabasePath,
+} from '../../../main/crew/path-safety';
+
+describe('Crew path-safety', () => {
+	let tempRoot: string;
+	let outsideRoot: string;
+
+	beforeEach(() => {
+		tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-path-safety-'));
+		outsideRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-outside-'));
+	});
+
+	afterEach(() => {
+		fs.rmSync(tempRoot, { recursive: true, force: true });
+		fs.rmSync(outsideRoot, { recursive: true, force: true });
+	});
+
+	it('has zero electron imports (Electron-free invariant)', () => {
+		const src = fs.readFileSync(
+			path.resolve(__dirname, '../../../main/crew/path-safety.ts'),
+			'utf8'
+		);
+		expect(src).not.toMatch(/from\s+['"]electron['"]/);
+		expect(src).not.toMatch(/require\(['"]electron['"]\)/);
+	});
+
+	it('reads a regular file inside allowedRoot cleanly and supports head/tail truncation', () => {
+		const target = path.join(tempRoot, 'board.md');
+		const body = '0123456789'.repeat(100); // 1000 bytes
+		fs.writeFileSync(target, body, 'utf8');
+
+		const full = readBoundedFileSync(target, { allowedRoot: tempRoot, maxBytes: 2048 });
+		expect(full.ok).toBe(true);
+		if (full.ok) {
+			expect(full.truncated).toBe(false);
+			expect(full.byteLength).toBe(1000);
+			expect(full.content).toBe(body);
+		}
+
+		const head = readBoundedFileSync(target, {
+			allowedRoot: tempRoot,
+			maxBytes: 25,
+			mode: 'head',
+		});
+		expect(head.ok).toBe(true);
+		if (head.ok) {
+			expect(head.truncated).toBe(true);
+			expect(head.byteLength).toBe(25);
+			expect(head.totalSize).toBe(1000);
+			expect(head.content).toBe(body.slice(0, 25));
+		}
+
+		const tail = readBoundedFileSync(target, {
+			allowedRoot: tempRoot,
+			maxBytes: 25,
+			mode: 'tail',
+		});
+		expect(tail.ok).toBe(true);
+		if (tail.ok) {
+			expect(tail.truncated).toBe(true);
+			expect(tail.byteLength).toBe(25);
+			expect(tail.content).toBe(body.slice(-25));
+		}
+	});
+
+	it('rejects leaf symlinks, intermediate directory symlinks, and root escapes', () => {
+		const secretOutside = path.join(outsideRoot, 'secret.txt');
+		fs.writeFileSync(secretOutside, 'top-secret', 'utf8');
+
+		const leafLink = path.join(tempRoot, 'link.json');
+		fs.symlinkSync(secretOutside, leafLink);
+
+		const leafRes = readBoundedFileSync(leafLink, { allowedRoot: tempRoot });
+		expect(leafRes.ok).toBe(false);
+		if (!leafRes.ok) {
+			expect(leafRes.reason).toBe('symlink');
+		}
+
+		const dirLink = path.join(tempRoot, 'linked-dir');
+		fs.symlinkSync(outsideRoot, dirLink);
+		const nestedViaDirLink = path.join(dirLink, 'secret.txt');
+		const dirRes = readBoundedFileSync(nestedViaDirLink, { allowedRoot: tempRoot });
+		expect(dirRes.ok).toBe(false);
+		if (!dirRes.ok) {
+			expect(dirRes.reason).toBe('symlink');
+		}
+
+		const escapeRes = assertPathContainedInRoot(
+			path.join(tempRoot, '..', path.basename(outsideRoot), 'secret.txt'),
+			tempRoot
+		);
+		expect(escapeRes.ok).toBe(false);
+		if (!escapeRes.ok) {
+			expect(escapeRes.reason).toBe('outside_root');
+		}
+	});
+
+	it('rejects directories and POSIX FIFOs without blocking', () => {
+		const subdir = path.join(tempRoot, 'subdir');
+		fs.mkdirSync(subdir);
+		const dirRes = readBoundedFileSync(subdir, { allowedRoot: tempRoot });
+		expect(dirRes.ok).toBe(false);
+		if (!dirRes.ok) {
+			expect(dirRes.reason).toBe('not_regular_file');
+		}
+
+		if (process.platform !== 'win32') {
+			const fifoPath = path.join(tempRoot, 'pipe.fifo');
+			execFileSync('mkfifo', [fifoPath]);
+			const fifoRes = readBoundedFileSync(fifoPath, { allowedRoot: tempRoot });
+			expect(fifoRes.ok).toBe(false);
+			if (!fifoRes.ok) {
+				expect(fifoRes.reason).toBe('not_regular_file');
+			}
+		}
+	});
+
+	it('strips __proto__, constructor, and prototype during JSON parsing and fails closed on oversized JSON', () => {
+		const malicious =
+			'{"safe": 1, "__proto__": {"polluted": true}, "constructor": {"prototype": {"x": 1}}, "nested": {"prototype": "bad", "ok": "yes"}}';
+		const parsed = parseSafeJson<Record<string, unknown>>(malicious);
+		expect(parsed.safe).toBe(1);
+		expect(Object.prototype.hasOwnProperty.call(parsed, '__proto__')).toBe(false);
+		expect(Object.prototype.hasOwnProperty.call(parsed, 'constructor')).toBe(false);
+		expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+		const nested = parsed.nested as Record<string, unknown>;
+		expect(nested.ok).toBe('yes');
+		expect(Object.prototype.hasOwnProperty.call(nested, 'prototype')).toBe(false);
+
+		const bigJsonPath = path.join(tempRoot, 'oversized.json');
+		fs.writeFileSync(bigJsonPath, JSON.stringify({ data: 'a'.repeat(400) }), 'utf8');
+		const oversizedRes = readBoundedJsonSync(bigJsonPath, {
+			allowedRoot: tempRoot,
+			maxBytes: 128,
+		});
+		expect(oversizedRes.ok).toBe(false);
+		if (!oversizedRes.ok) {
+			expect(oversizedRes.reason).toBe('invalid_json');
+		}
+	});
+
+	it('sanitizes bidi overrides and C0/C1 control characters cleanly', () => {
+		const trojan = 'ok\u202Eevil\u2066hidden\u2069\u0000\u0007\u001B[31m\r\nline2';
+		expect(sanitizeUntrustedText(trojan)).toBe('okevilhidden[31m\nline2');
+		expect(sanitizeUntrustedText(trojan, { preserveNewlines: false })).toBe(
+			'okevilhidden[31m line2'
+		);
+		expect(sanitizeUntrustedText('abcdef', { maxChars: 4 })).toBe('abcd');
+	});
+
+	it('validates SQLite database files and rejects symlinked DB or -wal/-shm/-journal sidecars', () => {
+		const dbPath = path.join(tempRoot, 'ledger.db');
+		fs.writeFileSync(dbPath, 'sqlite-bytes', 'utf8');
+		fs.writeFileSync(`${dbPath}-wal`, 'wal-bytes', 'utf8');
+
+		const okRes = validateSqliteDatabasePath(dbPath, { allowedRoot: tempRoot });
+		expect(okRes.ok).toBe(true);
+		if (okRes.ok) {
+			expect(okRes.sidecarsPresent).toHaveLength(1);
+		}
+
+		// Replace -wal sidecar with a symlink pointing outside
+		const externalFile = path.join(outsideRoot, 'evil.wal');
+		fs.writeFileSync(externalFile, 'evil', 'utf8');
+		fs.unlinkSync(`${dbPath}-wal`);
+		fs.symlinkSync(externalFile, `${dbPath}-wal`);
+
+		const walLinkRes = validateSqliteDatabasePath(dbPath, { allowedRoot: tempRoot });
+		expect(walLinkRes.ok).toBe(false);
+		if (!walLinkRes.ok) {
+			expect(walLinkRes.reason).toBe('sidecar_unsafe');
+		}
+
+		// Symlinked main DB file
+		const dbLink = path.join(tempRoot, 'linked.db');
+		fs.symlinkSync(externalFile, dbLink);
+		const dbLinkRes = validateSqliteDatabasePath(dbLink, { allowedRoot: tempRoot });
+		expect(dbLinkRes.ok).toBe(false);
+		if (!dbLinkRes.ok) {
+			expect(dbLinkRes.reason).toBe('symlink');
+		}
+	});
+});
