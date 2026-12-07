@@ -16,7 +16,7 @@
  * - Strictly isolated `Manager Kudos & Watercooler Stats (Non-VV)` rail (`INV-CREW-FUN-01`).
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
 	AlertTriangle,
 	ArrowLeft,
@@ -46,6 +46,8 @@ import type {
 	CrewGateLedgerBadge,
 	CrewPersonaProfile,
 	CrewRosterAction,
+	CrewTrophyCase as CrewTrophyCaseData,
+	CrewTrophyId,
 	CrewWindowMode,
 } from '../../../shared/crew/types';
 import {
@@ -76,6 +78,7 @@ import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { CrewHighlightCard } from './CrewHighlightCard';
 import { CrewPostureControls } from './CrewPostureControls';
+import { CrewTrophyCase } from './CrewTrophyCase';
 import { CrewWatchdogBadge } from './CrewWatchdogBadge';
 import { useCrewStore } from '../../stores/crewStore';
 import {
@@ -91,6 +94,9 @@ export interface CrewDossierViewProps {
 	theme: Theme;
 	colorBlindMode: boolean;
 	dossier: CrewDossier | null;
+	/** Optional preloaded Trophy Case (fetched automatically via IPC when omitted). */
+	trophyCase?: CrewTrophyCaseData | null;
+	onInspectTrophyReceipt?: (receiptId: string, trophyId: CrewTrophyId) => void;
 	roster?: CrewPersonaProfile[];
 	autonomyLevel?: CrewAutonomyLevel;
 	banterEnabled?: boolean;
@@ -150,6 +156,8 @@ export function CrewDossierView({
 	theme,
 	colorBlindMode,
 	dossier,
+	trophyCase: externalTrophyCase,
+	onInspectTrophyReceipt,
 	roster = [],
 	autonomyLevel = 'critical_only',
 	banterEnabled = true,
@@ -182,6 +190,42 @@ export function CrewDossierView({
 	const postureSaving = useCrewStore((s) => s.postureSaving);
 	const postureError = useCrewStore((s) => s.postureError);
 	const setPosture = useCrewStore((s) => s.setPosture);
+	const workspaceHash = useCrewStore((s) => s.workspaceHash);
+	const workspaceScope = useCrewStore((s) => s.workspaceScope);
+	const [fetchedTrophyCase, setFetchedTrophyCase] = useState<CrewTrophyCaseData | null>(null);
+	const [trophyLoading, setTrophyLoading] = useState(false);
+
+	const personaIdForTrophies = dossier?.profile.id ?? null;
+	useEffect(() => {
+		if (externalTrophyCase !== undefined || !personaIdForTrophies) return;
+		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
+		if (!bridge?.getTrophyCase) return;
+		let cancelled = false;
+		setTrophyLoading(true);
+		void bridge
+			.getTrophyCase({
+				personaId: personaIdForTrophies,
+				workspaceHash: workspaceScope === 'all' ? undefined : workspaceHash,
+				workspaceScope,
+				allWorkspaces: workspaceScope === 'all',
+				sanitized: sanitizedShareMode,
+			})
+			.then((res) => {
+				if (!cancelled) setFetchedTrophyCase(res);
+			})
+			.catch(() => {
+				if (!cancelled) setFetchedTrophyCase(null);
+			})
+			.finally(() => {
+				if (!cancelled) setTrophyLoading(false);
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [externalTrophyCase, personaIdForTrophies, workspaceHash, workspaceScope, sanitizedShareMode]);
+
+	const resolvedTrophyCase =
+		externalTrophyCase !== undefined ? externalTrophyCase : fetchedTrophyCase;
 
 	const { sortKey, direction, isDescending, toggleSort } = useTableSort<TeammateSortKey>(
 		'handoffs',
@@ -1160,6 +1204,15 @@ export function CrewDossierView({
 					)}
 				</div>
 			</div>
+
+			{/* Evidence-Grounded Trophy Case (strictly audited Tier A receipts; above Non-VV wall) */}
+			<CrewTrophyCase
+				theme={theme}
+				colorBlindMode={colorBlindMode}
+				trophyCase={resolvedTrophyCase}
+				loading={trophyLoading}
+				onInspectReceipt={onInspectTrophyReceipt}
+			/>
 
 			{/* INV-CREW-FUN-01 STRICTLY SEPARATED NON-VV SECTION */}
 			<section

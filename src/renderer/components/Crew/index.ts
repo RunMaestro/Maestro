@@ -11,6 +11,10 @@ export { CrewSquadDraftPicker } from './CrewSquadDraftPicker';
 export { CrewPushbackStrip } from './CrewPushbackStrip';
 export { CrewPostureControls } from './CrewPostureControls';
 export { CrewWatchdogBadge, formatCrewMeterUsd } from './CrewWatchdogBadge';
+export { CrewDiffAttributionPill } from './CrewDiffAttributionPill';
+export { CrewEfficiencyQuadrant } from './CrewEfficiencyQuadrant';
+export { CrewChemistryMatrix } from './CrewChemistryMatrix';
+export { CrewTrophyCase } from './CrewTrophyCase';
 export {
 	CrewAvatar,
 	CrewGateLedgerIcon,

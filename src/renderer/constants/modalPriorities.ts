@@ -455,6 +455,9 @@ export const MODAL_PRIORITIES = {
 	 * which is what launches a checkout that can spill into it. */
 	GIT_COMMAND_RUNNER: 215,
 
+	/** Crew diff-to-persona attribution popover inside GitDiffViewer (> GIT_DIFF: 200) */
+	CREW_DIFF_ATTRIBUTION_POPOVER: 201,
+
 	/** Git diff preview overlay */
 	GIT_DIFF: 200,
 
