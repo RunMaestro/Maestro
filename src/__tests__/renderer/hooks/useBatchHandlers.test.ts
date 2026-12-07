@@ -57,9 +57,13 @@ vi.mock('../../../renderer/hooks/batch/useBatchProcessor', () => ({
 const mockQueueLeaderboardDelta = vi.fn(() => Promise.resolve());
 const mockNoteAutoRunCreditSettled = vi.fn(() => Promise.resolve());
 
-vi.mock('../../../renderer/services/leaderboard', () => ({
+vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
 	queueLeaderboardDelta: (args: unknown) => mockQueueLeaderboardDelta(args as never),
 	noteAutoRunCreditSettled: (ms: unknown) => mockNoteAutoRunCreditSettled(ms as never),
+	// The real payload builder: the submit tests assert on what it produces.
+	leaderboardProfileFields: (
+		await importOriginal<typeof import('../../../renderer/services/leaderboard')>()
+	).leaderboardProfileFields,
 }));
 
 // ============================================================================
@@ -2045,6 +2049,31 @@ describe('useBatchHandlers', () => {
 				deltaRuns: 1,
 				source: 'auto-run',
 			});
+		});
+
+		it('submits every profile handle in the registration', async () => {
+			// The server treats a submission that carries any handle as the whole
+			// profile, so a handle missing here is cleared on runmaestro.ai.
+			const handles = {
+				githubUsername: 'octocat',
+				twitterHandle: 'tweeter',
+				linkedinHandle: 'linked',
+				discordUsername: 'discorder',
+				blueskyHandle: 'user.bsky.social',
+			};
+			vi.mocked(window.maestro.leaderboard.submit).mockResolvedValue({
+				success: true,
+			} as never);
+
+			await completeRun({ leaderboardRegistration: { ...REGISTRATION, ...handles } });
+
+			expect(window.maestro.leaderboard.submit).toHaveBeenCalledWith(
+				expect.objectContaining({
+					email: REGISTRATION.email,
+					displayName: REGISTRATION.displayName,
+					...handles,
+				})
+			);
 		});
 
 		it('queues the delta when the server rejects the submission', async () => {
