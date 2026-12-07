@@ -1,0 +1,1755 @@
+/**
+ * Phase 2A: 3-Tier + Intra-Tier-C Deduplicating Telemetry Unifier for Maestro Crew.
+ *
+ * 100% Electron-free (`src/main/crew/`) so both Electron main and `maestro-cli`
+ * compute identical audited KPIs and reconciliation checksums.
+ *
+ * Reconciled Invariants (board.md Post #18, metrics-and-vv-spec.md Sections 1-2):
+ * - Precedence: Tier A (Crew `ledger.db`) > Tier B (FlashMob `board.md` + `wave-telemetry.sqlite`)
+ *   > Tier C (Maestro `stats.db` `query_events` + `ledger.db` `harness_sessions_cache`).
+ * - Intra-Tier-C dedup between Maestro `stats.db` `query_events` and Crew `harness_sessions_cache`
+ *   prevents 2x token/cost inflation.
+ * - Dedup of `fast_runs.budget_spent_usd` against `runs(workflow_mode='fast')`.
+ * - INV-14 Honest VV: strictly `0.0 VV` on failed gates, unaccepted work, retry churn,
+ *   Go Fast runs, rejected/pending `team_contributions`, and ALL Tier C unverified turns.
+ * - `team_contributions` (`crossTeamVvGiven` / `crossTeamVvReceived`) stay strictly on Team/Fleet
+ *   rollups and are NEVER folded into single-persona `totalAuditedVv` or `vvPerUsd`.
+ * - `firstPassGateRatePct` computed strictly per unique slice (`COUNT(DISTINCT slice_key)`)
+ *   with 95% Wilson CI.
+ * - `openCriticalRisks` is a point-in-time latest-`stat_id` gauge across active efforts ONLY.
+ * - Raw turn `latencyDistribution` (`p50/p25/p75/iqr/p95` gated at `n >= 20`) reuses
+ *   `src/shared/percentiles.ts` (never averages run-level `latency_p95_ms`).
+ * - Default workspace scoping (`workspaceHash` filter) unless `allWorkspaces: true` / `workspaceScope: 'all'`,
+ *   plus regulated enclave compartment filtering.
+ */
+
+import {
+	classifyCrewSampleTier,
+	MAX_ACTIVE_TURN_GAP_MS,
+	MAX_EVIDENCE_SNIPPET_CHARS,
+	MIN_SAMPLE_SIZE_ESTABLISHED,
+} from '../../shared/crew/constants';
+import type {
+	CrewAcceptanceAuthority,
+	CrewDataProvenance,
+	CrewDossierAuditedMetrics,
+	CrewDossierEffortSummary,
+	CrewGateLedgerBadge,
+	CrewLatencyDistribution,
+	CrewSpecialtyCounters,
+	CrewWorkspaceScope,
+} from '../../shared/crew/types';
+import { percentileOfSorted, percentilesFromSorted } from '../../shared/percentiles';
+import type { CrewLocalPersonaRunRow } from './crew-cache-db';
+import { redactCrewText } from './dlp-redactor';
+import type { ParsedFlashMobBoard } from './ingestors/board-parser';
+import type {
+	CrewLedgerEffortRow,
+	CrewLedgerSnapshot,
+	CrewLedgerTeamRow,
+} from './ingestors/crew-ledger-reader';
+import type { TierCStatsSnapshot } from './ingestors/maestro-session-tap';
+import type { WorkspaceSidecarsSnapshot } from './ingestors/sidecar-reader';
+import type { CrewWaveTelemetryEvent } from './ingestors/wave-telemetry-reader';
+
+// ---------------------------------------------------------------------------
+// Constants
+// ---------------------------------------------------------------------------
+
+const INACTIVE_EFFORT_STATUSES = new Set([
+	'shipped_verified',
+	'archived',
+	'completed',
+	'cancelled',
+	'closed',
+]);
+
+const ACCEPTED_CONTRIBUTION_STATUSES = new Set(['verified', 'accepted']);
+
+const WILSON_Z_95 = 1.959963984540054;
+
+// ---------------------------------------------------------------------------
+// Exported Types
+// ---------------------------------------------------------------------------
+
+export interface UnifierWorkspaceInput {
+	workspaceHash: string;
+	workspaceLabel: string;
+	boards?: readonly ParsedFlashMobBoard[];
+	waveTelemetry?: readonly CrewWaveTelemetryEvent[];
+	sidecars?: WorkspaceSidecarsSnapshot | null;
+}
+
+export interface UnifyCrewTelemetryInput {
+	ledger?: CrewLedgerSnapshot | null;
+	workspaces?: readonly UnifierWorkspaceInput[];
+	maestroStats?: TierCStatsSnapshot | null;
+	localRuns?: readonly CrewLocalPersonaRunRow[];
+	/** Active workspace hash for default single-workspace scoping. */
+	workspaceHash?: string | null;
+	/** Explicit workspace scope (`'current'` default when `workspaceHash` is provided). */
+	workspaceScope?: CrewWorkspaceScope;
+	/** Convenience boolean equivalent to `workspaceScope: 'all'`. */
+	allWorkspaces?: boolean;
+	/** Enclave compartment filter (`null` = commercial compartment only; regulated withheld). */
+	enclaveId?: string | null;
+	/** Optional inclusive window start (ms). */
+	sinceMs?: number;
+	/** Optional inclusive window end (ms). */
+	untilMs?: number;
+}
+
+/**
+ * Normalized verified contribution candidate produced by the Unifier for
+ * the 5-Horizon Monotonic CIS Spotlight Engine (`spotlight-engine.ts`).
+ */
+export interface UnifiedContributionCandidate {
+	candidateId: string;
+	personaId: string;
+	sourceTier: 'A' | 'B';
+	sourceKind: CrewDataProvenance;
+	effortId: string | null;
+	effortTitle: string;
+	workspaceHash: string;
+	workspaceLabel: string;
+	runId: string | null;
+	statId: number | null;
+	flashmobSlug: string | null;
+	postNumber: number | null;
+	sliceId: string | null;
+	milestoneId: string | null;
+	releaseVersion: string | null;
+	commitSha: string | null;
+	effectiveVv: number;
+	vvTier: 'tier_a_ledger' | 'tier_b_board' | 'unscored_board_approved';
+	tokensInput: number;
+	tokensOutput: number;
+	tokensCacheRead: number;
+	tokensCacheWrite: number;
+	billableTokens: number;
+	costUsd: number | null;
+	retryCount: number;
+	gatePassed: boolean;
+	acceptedBy: CrewAcceptanceAuthority | null;
+	checkerHandle: string | null;
+	vibesSealVerified: boolean | null;
+	hasVerifiedRelease: boolean;
+	hasCanonOrTeamLink: boolean;
+	isMultiPersonaEffort: boolean;
+	isActiveOnTrackOrApproved: boolean;
+	domainSignals: Partial<CrewSpecialtyCounters>;
+	timestampMs: number;
+	evidenceSnippet: string;
+}
+
+export interface UnifiedPersonaResult {
+	personaId: string;
+	provenanceSources: CrewDataProvenance[];
+	auditedMetrics: CrewDossierAuditedMetrics;
+	gateLedgerBadge: CrewGateLedgerBadge;
+	candidates: UnifiedContributionCandidate[];
+	recentEfforts: CrewDossierEffortSummary[];
+	/** Raw unverified runs in window (used by Spotlight empty-state reporting). */
+	unverifiedEvents: Array<{
+		timestampMs: number;
+		tokensTotal: number;
+		costUsd: number | null;
+	}>;
+}
+
+export interface CrewFleetReconciliation {
+	totalReconciledTokens: number;
+	totalReconciledCostUsd: number | null;
+	suppressedDuplicateTokens: number;
+	suppressedDuplicateCostUsd: number;
+	totalAuditedVv: number;
+	/** Strictly Team/Fleet rollup (never folded into persona `totalAuditedVv`). */
+	crossTeamVvGiven: number;
+	/** Strictly Team/Fleet rollup (never folded into persona `totalAuditedVv`). */
+	crossTeamVvReceived: number;
+	fastRunBudgetSpentUsd: number;
+	fastRunDedupedCount: number;
+	intraTierCDedupedSessions: number;
+	unattributedTokens: number;
+	unattributedCostUsd: number;
+	regulatedEffortsWithheldCount: number;
+}
+
+export interface UnifyCrewTelemetryOutput {
+	byPersona: Record<string, UnifiedPersonaResult>;
+	reconciliation: CrewFleetReconciliation;
+	effortsGateBadges: Record<string, CrewGateLedgerBadge>;
+}
+
+// ---------------------------------------------------------------------------
+// Statistical & Pure Helpers
+// ---------------------------------------------------------------------------
+
+/**
+ * INV-14 parity effective Verified Value calculation (mirrors `ledger.rs::compute_verified_value`).
+ */
+export function computeEffectiveVerifiedValue(input: {
+	valueScore: number;
+	gatePassed: boolean;
+	acceptedBy: CrewAcceptanceAuthority | null;
+	isRetryChurn: boolean;
+	workflowMode?: 'standard' | 'fast';
+}): number {
+	if (
+		!input.gatePassed ||
+		input.acceptedBy === null ||
+		input.isRetryChurn ||
+		input.workflowMode === 'fast' ||
+		!Number.isFinite(input.valueScore) ||
+		input.valueScore <= 0
+	) {
+		return 0.0;
+	}
+	return input.valueScore;
+}
+
+/**
+ * 95% Wilson Score confidence interval for binomial gate-pass proportions (`[0..1]`).
+ * Returns `null` when `total <= 0`.
+ */
+export function wilson95Ci(successes: number, total: number): [number, number] | null {
+	if (!Number.isFinite(total) || total <= 0) return null;
+	const clampedSuccesses = Math.max(0, Math.min(successes, total));
+	const z2 = WILSON_Z_95 * WILSON_Z_95;
+	const p = clampedSuccesses / total;
+	const denom = 1 + z2 / total;
+	const center = (p + z2 / (2 * total)) / denom;
+	const half = (WILSON_Z_95 * Math.sqrt((p * (1 - p) + z2 / (4 * total)) / total)) / denom;
+	return [round4(Math.max(0, center - half)), round4(Math.min(1, center + half))];
+}
+
+/**
+ * Merge overlapping or closely spaced `[startMs, endMs]` active compute intervals.
+ * Caps any inter-turn idle gap at `maxGapMs` (`MAX_ACTIVE_TURN_GAP_MS = 25 min`).
+ */
+export function computeMergedActiveDurationMs(
+	intervals: ReadonlyArray<{ startMs: number; endMs: number }>,
+	maxGapMs = MAX_ACTIVE_TURN_GAP_MS
+): number {
+	const valid = intervals
+		.filter(
+			(i) =>
+				Number.isFinite(i.startMs) &&
+				Number.isFinite(i.endMs) &&
+				i.startMs > 0 &&
+				i.endMs >= i.startMs
+		)
+		.map((i) => ({
+			startMs: i.startMs,
+			endMs: Math.min(i.endMs, i.startMs + Math.max(maxGapMs, i.endMs - i.startMs)),
+		}))
+		.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
+
+	if (valid.length === 0) return 0;
+
+	let totalMs = 0;
+	let curStart = valid[0].startMs;
+	let curEnd = valid[0].endMs;
+
+	for (let idx = 1; idx < valid.length; idx++) {
+		const next = valid[idx];
+		if (next.startMs <= curEnd) {
+			curEnd = Math.max(curEnd, next.endMs);
+		} else if (next.startMs - curEnd <= maxGapMs) {
+			curEnd = Math.max(curEnd, next.endMs);
+		} else {
+			totalMs += Math.max(0, curEnd - curStart);
+			curStart = next.startMs;
+			curEnd = next.endMs;
+		}
+	}
+	totalMs += Math.max(0, curEnd - curStart);
+	return totalMs;
+}
+
+/**
+ * Build a statistically honest `CrewLatencyDistribution` via `src/shared/percentiles.ts`.
+ * `p95Ms` is strictly gated on `sampleCount >= 20` (`MIN_SAMPLE_SIZE_ESTABLISHED`).
+ */
+export function buildLatencyDistribution(
+	rawTurnDurationsMs: readonly number[],
+	runLevelP95SamplesMs: readonly number[] = []
+): CrewLatencyDistribution {
+	const cleanRaw = rawTurnDurationsMs
+		.filter((v) => Number.isFinite(v) && v >= 0)
+		.sort((a, b) => a - b);
+
+	if (cleanRaw.length > 0) {
+		const dist = percentilesFromSorted(cleanRaw);
+		const p25 = percentileOfSorted(cleanRaw, 25);
+		return {
+			sampleCount: dist.count,
+			p50Ms: dist.p50,
+			p25Ms: p25,
+			p75Ms: dist.p75,
+			iqrMs: Math.max(0, dist.p75 - p25),
+			p95Ms: dist.count >= MIN_SAMPLE_SIZE_ESTABLISHED ? dist.p95 : null,
+			minMs: dist.min,
+			maxMs: dist.max,
+			source: 'raw_turns',
+		};
+	}
+
+	const cleanRunP95 = runLevelP95SamplesMs
+		.filter((v) => Number.isFinite(v) && v >= 0)
+		.sort((a, b) => a - b);
+	if (cleanRunP95.length > 0) {
+		// Never average latency_p95_ms across runs: report median/range only and keep p95Ms gated
+		const dist = percentilesFromSorted(cleanRunP95);
+		const p25 = percentileOfSorted(cleanRunP95, 25);
+		return {
+			sampleCount: dist.count,
+			p50Ms: dist.p50,
+			p25Ms: p25,
+			p75Ms: dist.p75,
+			iqrMs: Math.max(0, dist.p75 - p25),
+			p95Ms: dist.count >= MIN_SAMPLE_SIZE_ESTABLISHED ? dist.p50 : null,
+			minMs: dist.min,
+			maxMs: dist.max,
+			source: 'run_level_p95',
+		};
+	}
+
+	return {
+		sampleCount: 0,
+		p50Ms: null,
+		p25Ms: null,
+		p75Ms: null,
+		iqrMs: null,
+		p95Ms: null,
+		minMs: null,
+		maxMs: null,
+		source: 'none',
+	};
+}
+
+function round2(n: number): number {
+	return Math.round(n * 100) / 100;
+}
+
+function round4(n: number): number {
+	return Math.round(n * 10_000) / 10_000;
+}
+
+function normalizeId(raw: string | null | undefined): string {
+	return (raw ?? '').trim().toLowerCase();
+}
+
+function inTimeRange(tsMs: number, sinceMs?: number, untilMs?: number): boolean {
+	if (typeof sinceMs === 'number' && tsMs > 0 && tsMs < sinceMs) return false;
+	if (typeof untilMs === 'number' && tsMs > 0 && tsMs > untilMs) return false;
+	return true;
+}
+
+function cleanSnippet(raw: string): string {
+	const scrubbed = redactCrewText(raw, { preserveNewlines: false }).text.trim();
+	return scrubbed.length > MAX_EVIDENCE_SNIPPET_CHARS
+		? scrubbed.slice(0, MAX_EVIDENCE_SNIPPET_CHARS)
+		: scrubbed;
+}
+
+function emptySpecialtyCounters(): CrewSpecialtyCounters {
+	return {
+		bloatCutUsd: 0,
+		slicesVerified: 0,
+		frictionRemoved: 0,
+		vectorsBlocked: 0,
+		invariantsLocked: 0,
+		rootCausesResolved: 0,
+		liveGlassProofs: 0,
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Internal Per-Persona Accumulator
+// ---------------------------------------------------------------------------
+
+interface SliceGateOutcome {
+	passedFirstPass: boolean;
+	hasAnyFailureOrRetry: boolean;
+}
+
+interface EffortAccumulator {
+	effortId: string;
+	title: string;
+	projectName: string;
+	status: string;
+	runs: number;
+	vvProduced: number;
+	tokensTotal: number;
+	costUsd: number;
+	hasPricedCost: boolean;
+	lastActiveAtMs: number;
+}
+
+interface PersonaAccumulator {
+	personaId: string;
+	provenance: Set<CrewDataProvenance>;
+	tierARuns: number;
+	tierBRuns: number;
+	tierCRuns: number;
+	verifiedRunsCount: number;
+	slicesOwnedKeys: Set<string>;
+	verificationsPerformed: number;
+	distinctEffortKeys: Set<string>;
+	milestones: Set<string>;
+	activeIntervals: Array<{ startMs: number; endMs: number }>;
+	tokensInput: number;
+	tokensOutput: number;
+	tokensCacheRead: number;
+	tokensCacheWrite: number;
+	cacheSavingsUsd: number;
+	hasCacheSavings: boolean;
+	totalCostUsd: number;
+	hasAnyPricedTurn: boolean;
+	pricedTurnsCount: number;
+	totalTurnsCount: number;
+	totalAuditedVv: number;
+	sliceGateOutcomes: Map<string, SliceGateOutcome>;
+	retryChurnRunsCount: number;
+	evaluatedGateRunsCount: number;
+	failedGateRunsCount: number;
+	retryBillableTokens: number;
+	reviewRoundsSamples: number[];
+	maxReviewRounds: number;
+	/** Latest statId per active effort for `openCriticalRisks` point-in-time gauge. */
+	latestRiskByActiveEffort: Map<
+		string,
+		{ statId: number; createdAtMs: number; openCriticalRisks: number }
+	>;
+	rawTurnDurationsMs: number[];
+	runLevelP95SamplesMs: number[];
+	unverifiedRunsCount: number;
+	unverifiedCostUsd: number;
+	hasUnverifiedCost: boolean;
+	specialtyCounters: CrewSpecialtyCounters;
+	firstSeenAtMs: number | null;
+	lastActiveAtMs: number | null;
+	candidates: UnifiedContributionCandidate[];
+	efforts: Map<string, EffortAccumulator>;
+	unverifiedEvents: Array<{ timestampMs: number; tokensTotal: number; costUsd: number | null }>;
+}
+
+function createPersonaAccumulator(personaId: string): PersonaAccumulator {
+	return {
+		personaId,
+		provenance: new Set(),
+		tierARuns: 0,
+		tierBRuns: 0,
+		tierCRuns: 0,
+		verifiedRunsCount: 0,
+		slicesOwnedKeys: new Set(),
+		verificationsPerformed: 0,
+		distinctEffortKeys: new Set(),
+		milestones: new Set(),
+		activeIntervals: [],
+		tokensInput: 0,
+		tokensOutput: 0,
+		tokensCacheRead: 0,
+		tokensCacheWrite: 0,
+		cacheSavingsUsd: 0,
+		hasCacheSavings: false,
+		totalCostUsd: 0,
+		hasAnyPricedTurn: false,
+		pricedTurnsCount: 0,
+		totalTurnsCount: 0,
+		totalAuditedVv: 0,
+		sliceGateOutcomes: new Map(),
+		retryChurnRunsCount: 0,
+		evaluatedGateRunsCount: 0,
+		failedGateRunsCount: 0,
+		retryBillableTokens: 0,
+		reviewRoundsSamples: [],
+		maxReviewRounds: 0,
+		latestRiskByActiveEffort: new Map(),
+		rawTurnDurationsMs: [],
+		runLevelP95SamplesMs: [],
+		unverifiedRunsCount: 0,
+		unverifiedCostUsd: 0,
+		hasUnverifiedCost: false,
+		specialtyCounters: emptySpecialtyCounters(),
+		firstSeenAtMs: null,
+		lastActiveAtMs: null,
+		candidates: [],
+		efforts: new Map(),
+		unverifiedEvents: [],
+	};
+}
+
+function recordTimestamp(acc: PersonaAccumulator, tsMs: number): void {
+	if (!Number.isFinite(tsMs) || tsMs <= 0) return;
+	if (acc.firstSeenAtMs === null || tsMs < acc.firstSeenAtMs) {
+		acc.firstSeenAtMs = tsMs;
+	}
+	if (acc.lastActiveAtMs === null || tsMs > acc.lastActiveAtMs) {
+		acc.lastActiveAtMs = tsMs;
+	}
+}
+
+function recordSliceGateOutcome(
+	acc: PersonaAccumulator,
+	sliceKey: string,
+	passedCleanFirstPass: boolean
+): void {
+	const existing = acc.sliceGateOutcomes.get(sliceKey);
+	if (!existing) {
+		acc.sliceGateOutcomes.set(sliceKey, {
+			passedFirstPass: passedCleanFirstPass,
+			hasAnyFailureOrRetry: !passedCleanFirstPass,
+		});
+		return;
+	}
+	if (!passedCleanFirstPass) {
+		existing.passedFirstPass = false;
+		existing.hasAnyFailureOrRetry = true;
+	}
+}
+
+function recordEffortTouch(
+	acc: PersonaAccumulator,
+	info: {
+		effortId: string;
+		title: string;
+		projectName: string;
+		status: string;
+		vv: number;
+		tokens: number;
+		costUsd: number | null;
+		timestampMs: number;
+	}
+): void {
+	const existing = acc.efforts.get(info.effortId);
+	if (!existing) {
+		acc.efforts.set(info.effortId, {
+			effortId: info.effortId,
+			title: info.title,
+			projectName: info.projectName,
+			status: info.status,
+			runs: 1,
+			vvProduced: info.vv,
+			tokensTotal: info.tokens,
+			costUsd: info.costUsd ?? 0,
+			hasPricedCost: info.costUsd !== null,
+			lastActiveAtMs: info.timestampMs,
+		});
+		return;
+	}
+	existing.runs += 1;
+	existing.vvProduced += info.vv;
+	existing.tokensTotal += info.tokens;
+	if (info.costUsd !== null) {
+		existing.costUsd += info.costUsd;
+		existing.hasPricedCost = true;
+	}
+	if (info.timestampMs > existing.lastActiveAtMs) {
+		existing.lastActiveAtMs = info.timestampMs;
+	}
+}
+
+// ---------------------------------------------------------------------------
+// Main Unifier Entry Point
+// ---------------------------------------------------------------------------
+
+/**
+ * Unify Tier A (`ledger.db`), Tier B (FlashMob `board.md`, `wave-telemetry.sqlite`, sidecars),
+ * and Tier C (Maestro `stats.db` `query_events`, `harness_sessions_cache`, local runs) into
+ * deduplicated per-persona `auditedMetrics`, verified contribution candidates, and fleet
+ * reconciliation checksums.
+ */
+export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTelemetryOutput {
+	const useAllWorkspaces =
+		input.allWorkspaces === true ||
+		input.workspaceScope === 'all' ||
+		!input.workspaceHash ||
+		input.workspaceHash.trim().length === 0;
+	const targetWorkspaceHash = useAllWorkspaces ? null : (input.workspaceHash?.trim() ?? null);
+	const targetEnclaveId = input.enclaveId?.trim() || null;
+
+	const personas = new Map<string, PersonaAccumulator>();
+	const getPersona = (rawId: string): PersonaAccumulator | null => {
+		const id = normalizeId(rawId);
+		if (!id) return null;
+		let acc = personas.get(id);
+		if (!acc) {
+			acc = createPersonaAccumulator(id);
+			personas.set(id, acc);
+		}
+		return acc;
+	};
+
+	let totalReconciledTokens = 0;
+	let totalReconciledCostSum = 0;
+	let hasAnyReconciledCost = false;
+	let suppressedDuplicateTokens = 0;
+	let suppressedDuplicateCostUsd = 0;
+	let totalAuditedVv = 0;
+	let crossTeamVvGiven = 0;
+	let crossTeamVvReceived = 0;
+	let fastRunBudgetSpentUsd = 0;
+	let fastRunDedupedCount = 0;
+	let intraTierCDedupedSessions = 0;
+	let regulatedEffortsWithheldCount = input.ledger?.regulatedEffortsWithheldCount ?? 0;
+
+	const effortsGateBadges: Record<string, CrewGateLedgerBadge> = {};
+	const effortFaults = new Set<string>();
+	const effortVerified = new Set<string>();
+
+	// Dedup indexes populated by higher tiers
+	const tierAIdempotencyKeys = new Set<string>();
+	const tierASliceKeys = new Set<string>(); // `${effortOrWs}::${sliceId}::${personaId}` and `slice::${sliceId}::${personaId}`
+	const tierAHarnessSessionRefs = new Set<string>(); // `${sessionRef}` and `${harnessType}::${sessionRef}::${personaId}`
+	const tierAFastRunIds = new Set<string>();
+	const tierBWaveWindows: Array<{
+		workspaceHash: string;
+		personaId: string;
+		startMs: number;
+		endMs: number;
+	}> = [];
+	const tierBBoardMetadataBySlice = new Map<
+		string,
+		{
+			flashmobSlug: string;
+			postNumber: number | null;
+			checkerHandle: string | null;
+			retryCount: number;
+			approvedOnBoard: boolean;
+			explicitVv: { vv: number; acceptedBy: CrewAcceptanceAuthority } | null;
+		}
+	>();
+
+	// -----------------------------------------------------------------------
+	// Pre-index Tier B board metadata so Tier A can enrich receipts with
+	// flashmobSlug / postNumber / checkerHandle without double-counting tokens
+	// -----------------------------------------------------------------------
+	const filteredWorkspaces = (input.workspaces ?? []).filter(
+		(ws) => targetWorkspaceHash === null || ws.workspaceHash === targetWorkspaceHash
+	);
+
+	for (const ws of filteredWorkspaces) {
+		for (const board of ws.boards ?? []) {
+			const gatesPass =
+				board.auditGates.disjointOwnership !== 'fail' &&
+				board.auditGates.verified1to4 !== 'fail' &&
+				board.auditGates.idempotentBoard !== 'fail';
+
+			if (
+				board.auditGates.disjointOwnership === 'fail' ||
+				board.auditGates.verified1to4 === 'fail' ||
+				board.auditGates.idempotentBoard === 'fail'
+			) {
+				effortFaults.add(`flashmob:${board.slug}`);
+			}
+
+			for (const post of board.posts) {
+				if (post.verdict === 'pass' && post.to !== 'all') {
+					const workerKey = normalizeId(post.to);
+					const sliceKey = `${ws.workspaceHash}::${board.slug}::${workerKey}`;
+					tierBBoardMetadataBySlice.set(sliceKey, {
+						flashmobSlug: board.slug,
+						postNumber: post.postNumber,
+						checkerHandle: post.from !== 'coordinator' ? post.from : null,
+						retryCount: Math.max(0, (board.reviewRoundsByWorker[post.to] ?? 1) - 1),
+						approvedOnBoard: gatesPass,
+						explicitVv: post.explicitVvAward,
+					});
+				}
+			}
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// TIER A: Authoritative Crew Ledger (`ledger.db`)
+	// -----------------------------------------------------------------------
+	const ledger = input.ledger;
+	const teamsById = new Map<string, CrewLedgerTeamRow>();
+	const permittedEffortsById = new Map<string, CrewLedgerEffortRow>();
+	const distinctPersonasPerEffort = new Map<string, Set<string>>();
+	const verifiedReleaseByEffort = new Map<
+		string,
+		{ versionLabel: string; vibesSealVerified: boolean }
+	>();
+	const activeCanonOwners = new Set<string>();
+	const verifiedContribEffortIds = new Set<string>();
+
+	if (ledger && ledger.ledgerStatus === 'connected') {
+		for (const team of ledger.teams) {
+			teamsById.set(team.teamId, team);
+		}
+
+		for (const effort of ledger.efforts) {
+			const team = effort.teamId ? teamsById.get(effort.teamId) : undefined;
+			const isRegulated = team?.isRegulated === true || effort.enclaveId !== null;
+			if (targetEnclaveId === null) {
+				if (isRegulated) {
+					regulatedEffortsWithheldCount += 1;
+					continue;
+				}
+			} else if (effort.enclaveId !== targetEnclaveId) {
+				if (isRegulated) regulatedEffortsWithheldCount += 1;
+				continue;
+			}
+
+			if (targetWorkspaceHash !== null && effort.workspaceHash !== targetWorkspaceHash) {
+				continue;
+			}
+			permittedEffortsById.set(effort.effortId, effort);
+		}
+
+		// Index verified releases, active canon decisions, and multi-persona efforts
+		for (const rel of ledger.effortReleases) {
+			if (!permittedEffortsById.has(rel.effortId)) continue;
+			if (rel.verdict.toLowerCase() === 'verified' && rel.vibesSealVerified) {
+				verifiedReleaseByEffort.set(rel.effortId, {
+					versionLabel: rel.versionLabel,
+					vibesSealVerified: true,
+				});
+			}
+		}
+
+		for (const canon of ledger.canonDecisions) {
+			if (canon.status.toLowerCase() === 'active') {
+				activeCanonOwners.add(normalizeId(canon.ownerSlug));
+			}
+		}
+
+		// Team Contributions: strictly Team/Fleet rollup (NEVER folded into persona totalAuditedVv)
+		for (const contrib of ledger.teamContributions) {
+			if (!inTimeRange(contrib.createdAtMs, input.sinceMs, input.untilMs)) continue;
+			if (contrib.toEffortId && !permittedEffortsById.has(contrib.toEffortId)) continue;
+			const status = contrib.status.trim().toLowerCase();
+			if (ACCEPTED_CONTRIBUTION_STATUSES.has(status) && contrib.vvContributed > 0) {
+				crossTeamVvGiven += contrib.vvContributed;
+				crossTeamVvReceived += contrib.vvContributed;
+				if (contrib.toEffortId) {
+					verifiedContribEffortIds.add(contrib.toEffortId);
+				}
+			}
+		}
+
+		// Index Tier A runs (for harness_session_ref dedup, fast run dedup, and active intervals)
+		const runsById = new Map<string, (typeof ledger.runs)[number]>();
+		for (const run of ledger.runs) {
+			if (ledger.efforts.length > 0 && run.effortId && !permittedEffortsById.has(run.effortId)) {
+				continue;
+			}
+			runsById.set(run.runId, run);
+			if (run.workflowMode === 'fast') {
+				tierAFastRunIds.add(run.runId);
+			}
+			if (run.harnessSessionRef) {
+				tierAHarnessSessionRefs.add(run.harnessSessionRef);
+				tierAHarnessSessionRefs.add(
+					`${normalizeId(run.harnessType)}::${run.harnessSessionRef}::${normalizeId(run.personaId)}`
+				);
+			}
+			if (run.effortId && run.personaId) {
+				const set = distinctPersonasPerEffort.get(run.effortId) ?? new Set();
+				set.add(normalizeId(run.personaId));
+				distinctPersonasPerEffort.set(run.effortId, set);
+			}
+		}
+
+		// Pre-scan stats for multi-persona effort membership
+		for (const stat of ledger.personaRunStats) {
+			if (ledger.efforts.length > 0 && stat.effortId && !permittedEffortsById.has(stat.effortId)) {
+				continue;
+			}
+			if (stat.effortId && stat.personaId) {
+				const set = distinctPersonasPerEffort.get(stat.effortId) ?? new Set();
+				set.add(normalizeId(stat.personaId));
+				distinctPersonasPerEffort.set(stat.effortId, set);
+			}
+		}
+
+		// Process Tier A persona_run_stats
+		for (const stat of ledger.personaRunStats) {
+			if (!inTimeRange(stat.createdAtMs, input.sinceMs, input.untilMs)) continue;
+			const effort = stat.effortId ? permittedEffortsById.get(stat.effortId) : undefined;
+			if (ledger.efforts.length > 0 && stat.effortId && !effort) {
+				continue;
+			}
+			const acc = getPersona(stat.personaId);
+			if (!acc) continue;
+
+			if (stat.idempotencyKey) {
+				if (tierAIdempotencyKeys.has(stat.idempotencyKey)) {
+					const dupTokens =
+						stat.tokensInput + stat.tokensOutput + stat.tokensCacheRead + stat.tokensCacheWrite;
+					suppressedDuplicateTokens += dupTokens;
+					if (stat.costUsd !== null) suppressedDuplicateCostUsd += stat.costUsd;
+					continue;
+				}
+				tierAIdempotencyKeys.add(stat.idempotencyKey);
+			}
+
+			const linkedRun = stat.runId ? runsById.get(stat.runId) : undefined;
+			const workflowMode: 'standard' | 'fast' =
+				stat.workflowMode === 'fast' || linkedRun?.workflowMode === 'fast' ? 'fast' : 'standard';
+
+			const effectiveVv = computeEffectiveVerifiedValue({
+				valueScore: stat.effectiveVerifiedValueVv || stat.rawVerifiedValueVv,
+				gatePassed: stat.gatePassed,
+				acceptedBy: stat.acceptedBy,
+				isRetryChurn: stat.isRetryChurn,
+				workflowMode,
+			});
+
+			const wsHash = effort?.workspaceHash ?? 'ledger-workspace';
+			const wsLabel = effort?.workspaceLabel ?? 'Workspace';
+			const effortTitle = effort?.title || stat.currentFocus || 'Crew Effort';
+			const sliceId = stat.sliceId ?? linkedRun?.sliceId ?? null;
+
+			if (sliceId) {
+				tierASliceKeys.add(`${wsHash}::${sliceId}::${acc.personaId}`);
+				tierASliceKeys.add(`${stat.effortId}::${sliceId}::${acc.personaId}`);
+				tierASliceKeys.add(`slice::${sliceId}::${acc.personaId}`);
+			}
+
+			acc.provenance.add('crew_ledger');
+			acc.tierARuns += 1;
+			acc.totalTurnsCount += 1;
+
+			const grossTok =
+				stat.tokensInput + stat.tokensOutput + stat.tokensCacheRead + stat.tokensCacheWrite;
+			const billableTok = stat.tokensInput + stat.tokensOutput + stat.tokensCacheWrite;
+			acc.tokensInput += stat.tokensInput;
+			acc.tokensOutput += stat.tokensOutput;
+			acc.tokensCacheRead += stat.tokensCacheRead;
+			acc.tokensCacheWrite += stat.tokensCacheWrite;
+			totalReconciledTokens += grossTok;
+
+			const isPriced = stat.costUsd !== null || grossTok > 0;
+			if (isPriced) {
+				acc.pricedTurnsCount += 1;
+			}
+			if (stat.costUsd !== null) {
+				acc.totalCostUsd += stat.costUsd;
+				acc.hasAnyPricedTurn = true;
+				totalReconciledCostSum += stat.costUsd;
+				hasAnyReconciledCost = true;
+			}
+			if (stat.cacheSavingsUsd !== null) {
+				acc.cacheSavingsUsd += stat.cacheSavingsUsd;
+				acc.hasCacheSavings = true;
+			}
+
+			if (stat.effortId) {
+				acc.distinctEffortKeys.add(`effort:${stat.effortId}`);
+			}
+			if (stat.milestoneId) {
+				acc.milestones.add(stat.milestoneId);
+			}
+			if (sliceId) {
+				acc.slicesOwnedKeys.add(`a:${stat.effortId}:${sliceId}`);
+			}
+
+			// Active interval (bounded by run start/end or stat duration)
+			if (linkedRun && linkedRun.startedAtMs > 0) {
+				const endMs =
+					linkedRun.endedAtMs && linkedRun.endedAtMs >= linkedRun.startedAtMs
+						? linkedRun.endedAtMs
+						: linkedRun.startedAtMs + Math.max(0, stat.durationMs);
+				acc.activeIntervals.push({ startMs: linkedRun.startedAtMs, endMs });
+			} else if (stat.createdAtMs > 0 && stat.durationMs > 0) {
+				acc.activeIntervals.push({
+					startMs: Math.max(1, stat.createdAtMs - stat.durationMs),
+					endMs: stat.createdAtMs,
+				});
+			}
+
+			if (stat.durationMs > 0) {
+				acc.rawTurnDurationsMs.push(stat.durationMs);
+			} else if (stat.latencyP95Ms !== null && stat.latencyP95Ms >= 0) {
+				acc.runLevelP95SamplesMs.push(stat.latencyP95Ms);
+			}
+
+			recordTimestamp(acc, stat.createdAtMs);
+
+			// Specialty counters
+			acc.specialtyCounters.bloatCutUsd += stat.bloatCutUsd;
+			acc.specialtyCounters.slicesVerified += stat.slicesVerified;
+			acc.specialtyCounters.frictionRemoved += stat.frictionRemoved;
+			acc.specialtyCounters.vectorsBlocked += stat.vectorsBlocked;
+			acc.verificationsPerformed += stat.slicesVerified;
+
+			// Point-in-time openCriticalRisks gauge over ACTIVE efforts ONLY
+			const effortStatus = (effort?.status ?? 'active').toLowerCase();
+			const isActiveEffort = !INACTIVE_EFFORT_STATUSES.has(effortStatus);
+			if (isActiveEffort && stat.effortId) {
+				const prev = acc.latestRiskByActiveEffort.get(stat.effortId);
+				if (
+					!prev ||
+					stat.statId > prev.statId ||
+					(stat.statId === prev.statId && stat.createdAtMs >= prev.createdAtMs)
+				) {
+					acc.latestRiskByActiveEffort.set(stat.effortId, {
+						statId: stat.statId,
+						createdAtMs: stat.createdAtMs,
+						openCriticalRisks: Math.max(0, stat.openCriticalRisks),
+					});
+				}
+			}
+
+			if (workflowMode === 'fast') {
+				acc.unverifiedRunsCount += 1;
+				if (stat.costUsd !== null) {
+					acc.unverifiedCostUsd += stat.costUsd;
+					acc.hasUnverifiedCost = true;
+				}
+				acc.unverifiedEvents.push({
+					timestampMs: stat.createdAtMs,
+					tokensTotal: grossTok,
+					costUsd: stat.costUsd,
+				});
+				if (stat.runId) tierAFastRunIds.add(stat.runId);
+			} else {
+				const uniqueSliceKey = sliceId ? `a:${stat.effortId}:${sliceId}` : `a:stat:${stat.statId}`;
+				const cleanFirstPass = stat.gatePassed && !stat.isRetryChurn;
+				recordSliceGateOutcome(acc, uniqueSliceKey, cleanFirstPass);
+
+				acc.evaluatedGateRunsCount += 1;
+				if (stat.isRetryChurn) {
+					acc.retryChurnRunsCount += 1;
+					acc.retryBillableTokens += billableTok;
+				} else if (!stat.gatePassed) {
+					acc.failedGateRunsCount += 1;
+					acc.retryBillableTokens += billableTok;
+					if (stat.effortId) effortFaults.add(stat.effortId);
+				}
+
+				if (stat.gatePassed && !stat.isRetryChurn) {
+					acc.verifiedRunsCount += 1;
+					if (stat.effortId) effortVerified.add(stat.effortId);
+				}
+
+				acc.totalAuditedVv += effectiveVv;
+				totalAuditedVv += effectiveVv;
+
+				// Eligible verified contribution candidate for Spotlight
+				const hasLeverage =
+					stat.bloatCutUsd > 0 ||
+					stat.slicesVerified > 0 ||
+					stat.frictionRemoved > 0 ||
+					stat.vectorsBlocked > 0;
+				if (stat.gatePassed && !stat.isRetryChurn && (effectiveVv > 0 || hasLeverage)) {
+					const verifiedRel = stat.effortId
+						? verifiedReleaseByEffort.get(stat.effortId)
+						: undefined;
+					const hasVerifiedRelease =
+						verifiedRel !== undefined || effortStatus === 'shipped_verified';
+					const hasCanonOrTeamLink =
+						activeCanonOwners.has(acc.personaId) ||
+						(stat.effortId !== '' && verifiedContribEffortIds.has(stat.effortId));
+					const isMultiPersonaEffort =
+						(distinctPersonasPerEffort.get(stat.effortId)?.size ?? 1) >= 2 ||
+						stat.milestoneId !== null;
+					const isActiveOnTrackOrApproved =
+						effortStatus === 'on_track' || effortStatus === 'active' || hasVerifiedRelease;
+
+					acc.candidates.push({
+						candidateId: `ledger:stat:${stat.statId}`,
+						personaId: acc.personaId,
+						sourceTier: 'A',
+						sourceKind: 'crew_ledger',
+						effortId: stat.effortId || null,
+						effortTitle,
+						workspaceHash: wsHash,
+						workspaceLabel: wsLabel,
+						runId: stat.runId,
+						statId: stat.statId,
+						flashmobSlug: null,
+						postNumber: null,
+						sliceId,
+						milestoneId: stat.milestoneId,
+						releaseVersion: verifiedRel?.versionLabel ?? effort?.latestReleaseVersion ?? null,
+						commitSha: null,
+						effectiveVv,
+						vvTier: 'tier_a_ledger',
+						tokensInput: stat.tokensInput,
+						tokensOutput: stat.tokensOutput,
+						tokensCacheRead: stat.tokensCacheRead,
+						tokensCacheWrite: stat.tokensCacheWrite,
+						billableTokens: billableTok,
+						costUsd: stat.costUsd,
+						retryCount: 0,
+						gatePassed: true,
+						acceptedBy: stat.acceptedBy,
+						checkerHandle: null,
+						vibesSealVerified: verifiedRel?.vibesSealVerified ?? null,
+						hasVerifiedRelease,
+						hasCanonOrTeamLink,
+						isMultiPersonaEffort,
+						isActiveOnTrackOrApproved,
+						domainSignals: {
+							...(stat.bloatCutUsd > 0 ? { bloatCutUsd: stat.bloatCutUsd } : {}),
+							...(stat.slicesVerified > 0 ? { slicesVerified: stat.slicesVerified } : {}),
+							...(stat.frictionRemoved > 0 ? { frictionRemoved: stat.frictionRemoved } : {}),
+							...(stat.vectorsBlocked > 0 ? { vectorsBlocked: stat.vectorsBlocked } : {}),
+						},
+						timestampMs: stat.createdAtMs,
+						evidenceSnippet: cleanSnippet(
+							stat.currentFocus || `${effortTitle}${sliceId ? ` (${sliceId})` : ''}`
+						),
+					});
+				}
+			}
+
+			if (stat.effortId) {
+				recordEffortTouch(acc, {
+					effortId: stat.effortId,
+					title: effortTitle,
+					projectName: wsLabel,
+					status: effort?.status ?? 'active',
+					vv: effectiveVv,
+					tokens: grossTok,
+					costUsd: stat.costUsd,
+					timestampMs: stat.createdAtMs,
+				});
+			}
+		}
+
+		// Dedup `fast_runs.budget_spent_usd` against `runs(workflow_mode='fast')`
+		const seenFastRunKeys = new Set<string>();
+		for (const fastRun of ledger.fastRuns) {
+			if (!inTimeRange(fastRun.createdAtMs, input.sinceMs, input.untilMs)) continue;
+			if (
+				fastRun.effortId &&
+				ledger.efforts.length > 0 &&
+				!permittedEffortsById.has(fastRun.effortId)
+			) {
+				continue;
+			}
+			const isCoveredByFastRunsTable =
+				(fastRun.runId !== null && tierAFastRunIds.has(fastRun.runId)) ||
+				seenFastRunKeys.has(fastRun.runId ?? fastRun.fastRunId);
+
+			if (isCoveredByFastRunsTable) {
+				fastRunDedupedCount += 1;
+				if (fastRun.budgetSpentUsd !== null) {
+					suppressedDuplicateCostUsd += fastRun.budgetSpentUsd;
+				}
+				continue;
+			}
+			seenFastRunKeys.add(fastRun.runId ?? fastRun.fastRunId);
+
+			if (fastRun.budgetSpentUsd !== null && fastRun.budgetSpentUsd > 0) {
+				fastRunBudgetSpentUsd += fastRun.budgetSpentUsd;
+				totalReconciledCostSum += fastRun.budgetSpentUsd;
+				hasAnyReconciledCost = true;
+			}
+			if (fastRun.personaId) {
+				const acc = getPersona(fastRun.personaId);
+				if (acc) {
+					acc.provenance.add('crew_ledger');
+					acc.unverifiedRunsCount += 1;
+					if (fastRun.budgetSpentUsd !== null) {
+						acc.unverifiedCostUsd += fastRun.budgetSpentUsd;
+						acc.hasUnverifiedCost = true;
+						acc.totalCostUsd += fastRun.budgetSpentUsd;
+						acc.hasAnyPricedTurn = true;
+					}
+					recordTimestamp(acc, fastRun.createdAtMs);
+				}
+			}
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// TIER B: FlashMob Workspace `wave-telemetry.sqlite`, `board.md`, sidecars
+	// -----------------------------------------------------------------------
+	const seenTierBWaveKeys = new Set<string>();
+	for (const ws of filteredWorkspaces) {
+		const boardBySlug = new Map<string, ParsedFlashMobBoard>();
+		for (const board of ws.boards ?? []) {
+			boardBySlug.set(board.slug, board);
+		}
+
+		// Record sidecar craft counters once per workspace (never inflating VV)
+		if (ws.sidecars) {
+			if (ws.sidecars.propellerhead) {
+				const ph = getPersona('propellerhead');
+				if (ph) {
+					ph.specialtyCounters.invariantsLocked += ws.sidecars.propellerhead.invariants.length;
+					ph.specialtyCounters.rootCausesResolved += ws.sidecars.propellerhead.rootCausesCount;
+				}
+			}
+			if (ws.sidecars.hipster) {
+				const hp = getPersona('hipster');
+				if (hp) {
+					hp.specialtyCounters.liveGlassProofs += ws.sidecars.hipster.liveProofsCount;
+					if (hp.specialtyCounters.frictionRemoved === 0) {
+						hp.specialtyCounters.frictionRemoved += ws.sidecars.hipster.frictionRemovedCount;
+					}
+				}
+			}
+			if (ws.sidecars.edgelord) {
+				const el = getPersona('edgelord');
+				if (el && el.specialtyCounters.vectorsBlocked === 0) {
+					el.specialtyCounters.vectorsBlocked += ws.sidecars.edgelord.shieldBlocksCount;
+				}
+			}
+		}
+
+		for (const ev of ws.waveTelemetry ?? []) {
+			if (!inTimeRange(ev.recordedAtMs, input.sinceMs, input.untilMs)) continue;
+			const acc = getPersona(ev.personaId);
+			if (!acc) continue;
+
+			// Intra-Tier-B dedup on repeated imports
+			const importKey = `${ws.workspaceHash}::${ev.flashmobSlug}::${ev.waveNumber}::${ev.sliceId}::${acc.personaId}::${ev.recordedAtMs}`;
+			if (seenTierBWaveKeys.has(importKey)) {
+				suppressedDuplicateTokens += ev.tokensInput + ev.tokensOutput + ev.tokensCacheRead;
+				if (ev.estimatedCostUsd !== null) suppressedDuplicateCostUsd += ev.estimatedCostUsd;
+				continue;
+			}
+			seenTierBWaveKeys.add(importKey);
+
+			// Record wave window for Tier C temporal overlap suppression
+			if (ev.recordedAtMs > 0) {
+				tierBWaveWindows.push({
+					workspaceHash: ws.workspaceHash,
+					personaId: acc.personaId,
+					startMs: Math.max(0, ev.recordedAtMs - Math.max(0, ev.latencyMs)),
+					endMs: ev.recordedAtMs,
+				});
+			}
+
+			// Check if Tier A already owns this slice's tokens/cost/VV
+			const matchedInTierA =
+				tierASliceKeys.has(`${ws.workspaceHash}::${ev.sliceId}::${acc.personaId}`) ||
+				tierASliceKeys.has(`slice::${ev.sliceId}::${acc.personaId}`);
+
+			const grossTok = ev.tokensInput + ev.tokensOutput + ev.tokensCacheRead;
+			const billableTok = ev.tokensInput + ev.tokensOutput;
+
+			// Review rounds are useful supplementary metadata even when Tier A owns tokens
+			const reviewRounds = 1 + Math.max(0, ev.retryCount);
+			acc.reviewRoundsSamples.push(reviewRounds);
+			if (reviewRounds > acc.maxReviewRounds) {
+				acc.maxReviewRounds = reviewRounds;
+			}
+
+			// Credit verifier persona if distinct checker performed verification
+			if (ev.checkerHandle && (ev.checkerVerdict === 'pass' || ev.checkerVerdict === 'reject')) {
+				const checkerPersonaId = resolvePersonaFromHandle(ev.checkerHandle);
+				if (checkerPersonaId && checkerPersonaId !== acc.personaId) {
+					const checkerAcc = getPersona(checkerPersonaId);
+					if (checkerAcc) {
+						checkerAcc.provenance.add('flashmob_telemetry');
+						checkerAcc.verificationsPerformed += 1;
+						if (ev.checkerVerdict === 'pass') {
+							checkerAcc.specialtyCounters.slicesVerified += 1;
+						}
+					}
+				}
+			}
+
+			if (matchedInTierA) {
+				suppressedDuplicateTokens += grossTok;
+				if (ev.estimatedCostUsd !== null) {
+					suppressedDuplicateCostUsd += ev.estimatedCostUsd;
+				}
+				// Enrich matching Tier A candidate with flashmobSlug / checkerHandle / retryCount
+				for (const cand of acc.candidates) {
+					if (cand.sliceId === ev.sliceId && cand.flashmobSlug === null) {
+						cand.flashmobSlug = ev.flashmobSlug || null;
+						cand.checkerHandle = ev.checkerHandle;
+						cand.retryCount = Math.max(cand.retryCount, ev.retryCount);
+					}
+				}
+				continue;
+			}
+
+			// Unmatched Tier B standalone FlashMob slice
+			acc.provenance.add('flashmob_telemetry');
+			acc.tierBRuns += 1;
+			acc.totalTurnsCount += 1;
+			acc.tokensInput += ev.tokensInput;
+			acc.tokensOutput += ev.tokensOutput;
+			acc.tokensCacheRead += ev.tokensCacheRead;
+			totalReconciledTokens += grossTok;
+
+			const isPriced = ev.estimatedCostUsd !== null || grossTok > 0;
+			if (isPriced) acc.pricedTurnsCount += 1;
+			if (ev.estimatedCostUsd !== null) {
+				acc.totalCostUsd += ev.estimatedCostUsd;
+				acc.hasAnyPricedTurn = true;
+				totalReconciledCostSum += ev.estimatedCostUsd;
+				hasAnyReconciledCost = true;
+			}
+
+			const sliceKey = `b:${ws.workspaceHash}:${ev.flashmobSlug}:${ev.sliceId}`;
+			acc.slicesOwnedKeys.add(sliceKey);
+			acc.distinctEffortKeys.add(`flashmob:${ws.workspaceHash}:${ev.flashmobSlug}`);
+
+			if (ev.recordedAtMs > 0 && ev.latencyMs > 0) {
+				acc.activeIntervals.push({
+					startMs: Math.max(1, ev.recordedAtMs - ev.latencyMs),
+					endMs: ev.recordedAtMs,
+				});
+				acc.rawTurnDurationsMs.push(ev.latencyMs);
+			}
+			recordTimestamp(acc, ev.recordedAtMs);
+
+			const board = boardBySlug.get(ev.flashmobSlug);
+			const boardMeta = tierBBoardMetadataBySlice.get(
+				`${ws.workspaceHash}::${ev.flashmobSlug}::${acc.personaId}`
+			);
+			const checkerIsDistinct =
+				ev.checkerHandle !== null &&
+				normalizeId(ev.checkerHandle) !== acc.personaId &&
+				resolvePersonaFromHandle(ev.checkerHandle) !== acc.personaId;
+
+			const boardGatesApproved = board
+				? board.auditGates.disjointOwnership !== 'fail' &&
+					board.auditGates.verified1to4 !== 'fail' &&
+					board.auditGates.idempotentBoard !== 'fail'
+				: true;
+			const slicePassed = ev.checkerVerdict === 'pass' && checkerIsDistinct && boardGatesApproved;
+
+			if (
+				ev.checkerVerdict === 'pass' ||
+				ev.checkerVerdict === 'reject' ||
+				ev.checkerVerdict === 'error'
+			) {
+				const cleanFirstPass = slicePassed && ev.retryCount === 0;
+				recordSliceGateOutcome(acc, sliceKey, cleanFirstPass);
+				acc.evaluatedGateRunsCount += 1;
+				if (ev.retryCount > 0) {
+					acc.retryChurnRunsCount += 1;
+					acc.retryBillableTokens += billableTok;
+				}
+				if (ev.checkerVerdict === 'reject' || ev.checkerVerdict === 'error') {
+					acc.failedGateRunsCount += 1;
+					acc.retryBillableTokens += billableTok;
+					effortFaults.add(`flashmob:${ev.flashmobSlug}`);
+				}
+			}
+
+			// Tier B Honest VV Rule: NEVER invent VV without explicit signed tag on APPROVED board
+			let provisionalVv = 0.0;
+			let vvTier: 'tier_b_board' | 'unscored_board_approved' = 'unscored_board_approved';
+			let acceptedBy: CrewAcceptanceAuthority | null = null;
+
+			if (slicePassed) {
+				acc.verifiedRunsCount += 1;
+				effortVerified.add(`flashmob:${ev.flashmobSlug}`);
+				if (boardMeta?.explicitVv && ev.retryCount === 0) {
+					provisionalVv = boardMeta.explicitVv.vv;
+					acceptedBy = boardMeta.explicitVv.acceptedBy;
+					vvTier = 'tier_b_board';
+					acc.totalAuditedVv += provisionalVv;
+					totalAuditedVv += provisionalVv;
+				}
+
+				const effortTitle = board?.plan?.title ?? ev.flashmobSlug;
+				acc.candidates.push({
+					candidateId: `flashmob:${ws.workspaceHash}:${ev.flashmobSlug}:${ev.sliceId}:w${ev.waveNumber}`,
+					personaId: acc.personaId,
+					sourceTier: 'B',
+					sourceKind: 'flashmob_telemetry',
+					effortId: `flashmob:${ev.flashmobSlug}`,
+					effortTitle,
+					workspaceHash: ws.workspaceHash,
+					workspaceLabel: ws.workspaceLabel,
+					runId: null,
+					statId: null,
+					flashmobSlug: ev.flashmobSlug,
+					postNumber: boardMeta?.postNumber ?? null,
+					sliceId: ev.sliceId || null,
+					milestoneId: null,
+					releaseVersion: null,
+					commitSha: null,
+					effectiveVv: provisionalVv,
+					vvTier,
+					tokensInput: ev.tokensInput,
+					tokensOutput: ev.tokensOutput,
+					tokensCacheRead: ev.tokensCacheRead,
+					tokensCacheWrite: 0,
+					billableTokens: billableTok,
+					costUsd: ev.estimatedCostUsd,
+					retryCount: ev.retryCount,
+					gatePassed: true,
+					acceptedBy,
+					checkerHandle: ev.checkerHandle,
+					vibesSealVerified: null,
+					hasVerifiedRelease: false,
+					hasCanonOrTeamLink: false,
+					isMultiPersonaEffort: (board?.roster.length ?? 0) >= 2,
+					isActiveOnTrackOrApproved: true,
+					domainSignals: { slicesVerified: 1 },
+					timestampMs: ev.recordedAtMs,
+					evidenceSnippet: cleanSnippet(
+						`FlashMob ${ev.flashmobSlug} slice ${ev.sliceId} verified by ${ev.checkerHandle ?? 'verifier'}`
+					),
+				});
+			}
+
+			recordEffortTouch(acc, {
+				effortId: `flashmob:${ev.flashmobSlug}`,
+				title: board?.plan?.title ?? ev.flashmobSlug,
+				projectName: ws.workspaceLabel,
+				status: slicePassed ? 'verified' : 'active',
+				vv: provisionalVv,
+				tokens: grossTok,
+				costUsd: ev.estimatedCostUsd,
+				timestampMs: ev.recordedAtMs,
+			});
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// TIER C1: Maestro `stats.db` Attributed Turns (strictly 0.0 VV, INV-14)
+	// -----------------------------------------------------------------------
+	const maestroCoveredSessionKeys = new Set<string>();
+	const maestroCoveredCompositeKeys = new Set<string>();
+	const maestroStats = input.maestroStats;
+
+	if (maestroStats && maestroStats.status === 'ok') {
+		for (const turn of maestroStats.attributedTurns) {
+			if (!inTimeRange(turn.startTimeMs, input.sinceMs, input.untilMs)) continue;
+			if (targetWorkspaceHash !== null && turn.workspaceHash !== targetWorkspaceHash) continue;
+
+			const acc = getPersona(turn.personaId);
+			if (!acc) continue;
+
+			const grossTok =
+				turn.tokensInput + turn.tokensOutput + turn.tokensCacheRead + turn.tokensCacheWrite;
+
+			// Track session coverage for intra-Tier-C dedup against `harness_sessions_cache`
+			maestroCoveredSessionKeys.add(turn.sessionId);
+			maestroCoveredCompositeKeys.add(
+				`${normalizeId(turn.agentType)}::${normalizeId(turn.workspaceLabel)}::${acc.personaId}`
+			);
+
+			// Priority 4a: Reconcile against Tier A `runs.harness_session_ref`
+			const matchedTierA =
+				tierAHarnessSessionRefs.has(turn.sessionId) ||
+				tierAHarnessSessionRefs.has(
+					`${normalizeId(turn.agentType)}::${turn.sessionId}::${acc.personaId}`
+				);
+			if (matchedTierA) {
+				suppressedDuplicateTokens += grossTok;
+				if (turn.costUsd !== null) suppressedDuplicateCostUsd += turn.costUsd;
+				continue;
+			}
+
+			// Priority 4b: Reconcile against Tier B wave overlap on same (workspaceHash, personaId)
+			const turnEndMs = turn.startTimeMs + Math.max(0, turn.durationMs);
+			const matchedTierB = tierBWaveWindows.some(
+				(w) =>
+					w.workspaceHash === turn.workspaceHash &&
+					w.personaId === acc.personaId &&
+					turn.startTimeMs <= w.endMs &&
+					turnEndMs >= w.startMs
+			);
+			if (matchedTierB) {
+				suppressedDuplicateTokens += grossTok;
+				if (turn.costUsd !== null) suppressedDuplicateCostUsd += turn.costUsd;
+				continue;
+			}
+
+			// Unmatched Tier C turn: strictly 0.0 VV (`Unverified / Pending Gate`)
+			acc.provenance.add('maestro_live');
+			acc.tierCRuns += 1;
+			acc.totalTurnsCount += 1;
+			acc.unverifiedRunsCount += 1;
+			acc.tokensInput += turn.tokensInput;
+			acc.tokensOutput += turn.tokensOutput;
+			acc.tokensCacheRead += turn.tokensCacheRead;
+			acc.tokensCacheWrite += turn.tokensCacheWrite;
+			totalReconciledTokens += grossTok;
+
+			if (turn.isPriced) {
+				acc.pricedTurnsCount += 1;
+			}
+			if (turn.costUsd !== null) {
+				acc.totalCostUsd += turn.costUsd;
+				acc.unverifiedCostUsd += turn.costUsd;
+				acc.hasAnyPricedTurn = true;
+				acc.hasUnverifiedCost = true;
+				totalReconciledCostSum += turn.costUsd;
+				hasAnyReconciledCost = true;
+			}
+
+			if (turn.startTimeMs > 0 && turn.durationMs > 0) {
+				acc.activeIntervals.push({
+					startMs: turn.startTimeMs,
+					endMs: turn.startTimeMs + turn.durationMs,
+				});
+				acc.rawTurnDurationsMs.push(turn.durationMs);
+			}
+			recordTimestamp(acc, turn.startTimeMs);
+			acc.unverifiedEvents.push({
+				timestampMs: turn.startTimeMs,
+				tokensTotal: grossTok,
+				costUsd: turn.costUsd,
+			});
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// TIER C2: Crew `ledger.db` `harness_sessions_cache` with INTRA-TIER-C DEDUP
+	// -----------------------------------------------------------------------
+	if (ledger && ledger.ledgerStatus === 'connected') {
+		for (const cachedSession of ledger.harnessSessionsCache) {
+			if (!inTimeRange(cachedSession.updatedAtMs, input.sinceMs, input.untilMs)) continue;
+			if (cachedSession.attributedPersonas.length === 0) continue;
+
+			const grossTok =
+				cachedSession.tokensInput +
+				cachedSession.tokensOutput +
+				cachedSession.tokensCacheRead +
+				cachedSession.tokensCacheWrite;
+
+			// 1. Suppress if already accounted for in Tier A `runs.harness_session_ref`
+			if (tierAHarnessSessionRefs.has(cachedSession.sessionKey)) {
+				suppressedDuplicateTokens += grossTok;
+				if (cachedSession.costUsd !== null) suppressedDuplicateCostUsd += cachedSession.costUsd;
+				continue;
+			}
+
+			// 2. INTRA-TIER-C DEDUP: suppress if Maestro `stats.db` `query_events` already covers this session
+			const matchedBySessionKey = maestroCoveredSessionKeys.has(cachedSession.sessionKey);
+			const matchedByComposite = cachedSession.attributedPersonas.some((pid) =>
+				maestroCoveredCompositeKeys.has(
+					`${normalizeId(cachedSession.harnessType)}::${normalizeId(cachedSession.workspaceLabel)}::${normalizeId(pid)}`
+				)
+			);
+			if (matchedBySessionKey || matchedByComposite) {
+				intraTierCDedupedSessions += 1;
+				suppressedDuplicateTokens += grossTok;
+				if (cachedSession.costUsd !== null) suppressedDuplicateCostUsd += cachedSession.costUsd;
+				continue;
+			}
+
+			// 3. Unmatched Tier C harness cache entry: conserve tokens/cost by splitting evenly across attributed personas
+			const uniquePersonas = Array.from(
+				new Set(cachedSession.attributedPersonas.map(normalizeId).filter(Boolean))
+			);
+			if (uniquePersonas.length === 0) continue;
+
+			const split = uniquePersonas.length;
+			totalReconciledTokens += grossTok;
+			if (cachedSession.costUsd !== null) {
+				totalReconciledCostSum += cachedSession.costUsd;
+				hasAnyReconciledCost = true;
+			}
+
+			for (const pid of uniquePersonas) {
+				const acc = getPersona(pid);
+				if (!acc) continue;
+				acc.provenance.add('maestro_live');
+				acc.tierCRuns += 1;
+				acc.totalTurnsCount += 1;
+				acc.unverifiedRunsCount += 1;
+				acc.tokensInput += Math.round(cachedSession.tokensInput / split);
+				acc.tokensOutput += Math.round(cachedSession.tokensOutput / split);
+				acc.tokensCacheRead += Math.round(cachedSession.tokensCacheRead / split);
+				acc.tokensCacheWrite += Math.round(cachedSession.tokensCacheWrite / split);
+				if (cachedSession.costUsd !== null || grossTok > 0) {
+					acc.pricedTurnsCount += 1;
+				}
+				if (cachedSession.costUsd !== null) {
+					const shareCost = cachedSession.costUsd / split;
+					acc.totalCostUsd += shareCost;
+					acc.unverifiedCostUsd += shareCost;
+					acc.hasAnyPricedTurn = true;
+					acc.hasUnverifiedCost = true;
+				}
+				recordTimestamp(acc, cachedSession.updatedAtMs);
+				acc.unverifiedEvents.push({
+					timestampMs: cachedSession.updatedAtMs,
+					tokensTotal: Math.round(grossTok / split),
+					costUsd: cachedSession.costUsd !== null ? cachedSession.costUsd / split : null,
+				});
+			}
+		}
+	}
+
+	// -----------------------------------------------------------------------
+	// Local Cached Runs (deduplicated against Tier A idempotency keys)
+	// -----------------------------------------------------------------------
+	for (const run of input.localRuns ?? []) {
+		if (!inTimeRange(run.createdAtMs, input.sinceMs, input.untilMs)) continue;
+		if (targetWorkspaceHash !== null && run.workspaceHash !== targetWorkspaceHash) continue;
+		if (run.idempotencyKey && tierAIdempotencyKeys.has(run.idempotencyKey)) {
+			const dupTok =
+				run.tokensInput + run.tokensOutput + run.tokensCacheRead + run.tokensCacheWrite;
+			suppressedDuplicateTokens += dupTok;
+			if (run.costUsd !== null) suppressedDuplicateCostUsd += run.costUsd;
+			continue;
+		}
+		const acc = getPersona(run.personaId);
+		if (!acc) continue;
+		const grossTok =
+			run.tokensInput + run.tokensOutput + run.tokensCacheRead + run.tokensCacheWrite;
+		acc.provenance.add('maestro_live');
+		acc.tierCRuns += 1;
+		acc.totalTurnsCount += 1;
+		acc.unverifiedRunsCount += 1;
+		acc.tokensInput += run.tokensInput;
+		acc.tokensOutput += run.tokensOutput;
+		acc.tokensCacheRead += run.tokensCacheRead;
+		acc.tokensCacheWrite += run.tokensCacheWrite;
+		totalReconciledTokens += grossTok;
+		if (run.costUsd !== null || grossTok > 0) acc.pricedTurnsCount += 1;
+		if (run.costUsd !== null) {
+			acc.totalCostUsd += run.costUsd;
+			acc.unverifiedCostUsd += run.costUsd;
+			acc.hasAnyPricedTurn = true;
+			acc.hasUnverifiedCost = true;
+			totalReconciledCostSum += run.costUsd;
+			hasAnyReconciledCost = true;
+		}
+		if (run.durationMs > 0) {
+			acc.rawTurnDurationsMs.push(run.durationMs);
+			if (run.createdAtMs > 0) {
+				acc.activeIntervals.push({
+					startMs: Math.max(1, run.createdAtMs - run.durationMs),
+					endMs: run.createdAtMs,
+				});
+			}
+		}
+		recordTimestamp(acc, run.createdAtMs);
+	}
+
+	// -----------------------------------------------------------------------
+	// Finalize Per-Persona Audited Metrics & Breach/Gate Ledger Badges
+	// -----------------------------------------------------------------------
+	const byPersona: Record<string, UnifiedPersonaResult> = {};
+
+	for (const [personaId, acc] of personas.entries()) {
+		const runsCount = acc.tierARuns + acc.tierBRuns + acc.tierCRuns;
+		const grossTokens =
+			acc.tokensInput + acc.tokensOutput + acc.tokensCacheRead + acc.tokensCacheWrite;
+		const billableTokens = acc.tokensInput + acc.tokensOutput + acc.tokensCacheWrite;
+		const cacheDenom = acc.tokensInput + acc.tokensCacheRead + acc.tokensCacheWrite;
+		const cacheHitPct =
+			cacheDenom > 0
+				? round2(Math.max(0, Math.min(100, (acc.tokensCacheRead / cacheDenom) * 100)))
+				: null;
+
+		const totalCostUsd = acc.hasAnyPricedTurn ? round4(acc.totalCostUsd) : null;
+		const cacheSavingsUsd = acc.hasCacheSavings ? round4(acc.cacheSavingsUsd) : null;
+		const unverifiedCostUsd = acc.hasUnverifiedCost ? round4(acc.unverifiedCostUsd) : null;
+
+		const activeDurationMs = computeMergedActiveDurationMs(acc.activeIntervals);
+		const activeHours = activeDurationMs > 0 ? round4(activeDurationMs / 3_600_000) : null;
+
+		const vvPerUsd =
+			totalCostUsd !== null && totalCostUsd > 0 && acc.pricedTurnsCount > 0
+				? round4(acc.totalAuditedVv / totalCostUsd)
+				: null;
+		const vvPerMillionBillableTokens =
+			billableTokens > 0 ? round4(acc.totalAuditedVv / (billableTokens / 1_000_000)) : null;
+		const vvPerMillionGrossTokens =
+			grossTokens > 0 ? round4(acc.totalAuditedVv / (grossTokens / 1_000_000)) : null;
+		const deliveryPaceVvPerHr =
+			activeHours !== null && activeHours > 0 ? round4(acc.totalAuditedVv / activeHours) : null;
+
+		// Unique-slice first-pass gate rate + 95% Wilson CI
+		const firstPassGateEvaluatedCount = acc.sliceGateOutcomes.size;
+		let firstPassGatePassedCount = 0;
+		for (const outcome of acc.sliceGateOutcomes.values()) {
+			if (outcome.passedFirstPass && !outcome.hasAnyFailureOrRetry) {
+				firstPassGatePassedCount += 1;
+			}
+		}
+		const firstPassGateRatePct =
+			firstPassGateEvaluatedCount > 0
+				? round2((firstPassGatePassedCount / firstPassGateEvaluatedCount) * 100)
+				: null;
+		const ci = wilson95Ci(firstPassGatePassedCount, firstPassGateEvaluatedCount);
+
+		const pricedTurnCoveragePct =
+			acc.totalTurnsCount > 0 ? round2((acc.pricedTurnsCount / acc.totalTurnsCount) * 100) : null;
+
+		const retryChurnRatePct =
+			acc.evaluatedGateRunsCount > 0
+				? round2((acc.retryChurnRunsCount / acc.evaluatedGateRunsCount) * 100)
+				: null;
+		const retryTokenWastePct =
+			billableTokens > 0 ? round2((acc.retryBillableTokens / billableTokens) * 100) : null;
+
+		const avgReviewRounds =
+			acc.reviewRoundsSamples.length > 0
+				? round2(
+						acc.reviewRoundsSamples.reduce((sum, v) => sum + v, 0) / acc.reviewRoundsSamples.length
+					)
+				: null;
+
+		// Point-in-time openCriticalRisks gauge (sum of latest stat_id across active efforts ONLY)
+		let openCriticalRisks = 0;
+		for (const latest of acc.latestRiskByActiveEffort.values()) {
+			openCriticalRisks += latest.openCriticalRisks;
+		}
+
+		const latencyDistribution = buildLatencyDistribution(
+			acc.rawTurnDurationsMs,
+			acc.runLevelP95SamplesMs
+		);
+
+		const auditedMetrics: CrewDossierAuditedMetrics = {
+			runsCount,
+			verifiedRunsCount: acc.verifiedRunsCount,
+			runsByTier: {
+				tierA: acc.tierARuns,
+				tierB: acc.tierBRuns,
+				tierC: acc.tierCRuns,
+			},
+			slicesOwned: acc.slicesOwnedKeys.size,
+			verificationsPerformed: acc.verificationsPerformed,
+			distinctEfforts: acc.distinctEffortKeys.size,
+			milestonesTouched: acc.milestones.size,
+			activeHours,
+			tokensInput: acc.tokensInput,
+			tokensOutput: acc.tokensOutput,
+			tokensCacheRead: acc.tokensCacheRead,
+			tokensCacheWrite: acc.tokensCacheWrite,
+			grossTokens,
+			billableTokens,
+			cacheHitPct,
+			cacheSavingsUsd,
+			totalCostUsd,
+			totalAuditedVv: round4(acc.totalAuditedVv),
+			vvPerUsd,
+			vvPerMillionBillableTokens,
+			vvPerMillionGrossTokens,
+			deliveryPaceVvPerHr,
+			firstPassGateRatePct,
+			firstPassGatePassedCount,
+			firstPassGateEvaluatedCount,
+			wilson95Ci: ci,
+			sampleTier: classifyCrewSampleTier(acc.verifiedRunsCount),
+			pricedTurnCoveragePct,
+			pricedTurnsCount: acc.pricedTurnsCount,
+			totalTurnsCount: acc.totalTurnsCount,
+			retryChurnRunsCount: acc.retryChurnRunsCount,
+			retryChurnRatePct,
+			retryTokenWastePct,
+			avgReviewRounds,
+			maxReviewRounds: acc.maxReviewRounds,
+			openCriticalRisks,
+			latencyDistribution,
+			unverifiedRunsCount: acc.unverifiedRunsCount,
+			unverifiedCostUsd,
+			specialtyCounters: {
+				...acc.specialtyCounters,
+				bloatCutUsd: round2(acc.specialtyCounters.bloatCutUsd),
+			},
+			firstSeenAtMs: acc.firstSeenAtMs,
+			lastActiveAtMs: acc.lastActiveAtMs,
+		};
+
+		// Breach & Gate Ledger badge
+		let gateLedgerBadge: CrewGateLedgerBadge = 'UNVERIFIED';
+		if (openCriticalRisks > 0 || acc.failedGateRunsCount > 0) {
+			gateLedgerBadge = 'FAULT';
+		} else if (acc.verifiedRunsCount > 0) {
+			gateLedgerBadge = 'BULLETPROOF';
+		}
+
+		const recentEfforts: CrewDossierEffortSummary[] = Array.from(acc.efforts.values())
+			.sort((a, b) => b.lastActiveAtMs - a.lastActiveAtMs)
+			.slice(0, 20)
+			.map((e) => ({
+				effortId: e.effortId,
+				title: e.title,
+				projectName: e.projectName,
+				status: e.status,
+				runs: e.runs,
+				vvProduced: round4(e.vvProduced),
+				tokensTotal: e.tokensTotal,
+				costUsd: e.hasPricedCost ? round4(e.costUsd) : null,
+				lastActiveAtMs: e.lastActiveAtMs,
+			}));
+
+		const provenanceSources: CrewDataProvenance[] =
+			acc.provenance.size > 1
+				? [...Array.from(acc.provenance), 'merged']
+				: Array.from(acc.provenance);
+
+		byPersona[personaId] = {
+			personaId,
+			provenanceSources,
+			auditedMetrics,
+			gateLedgerBadge,
+			candidates: acc.candidates,
+			recentEfforts,
+			unverifiedEvents: acc.unverifiedEvents,
+		};
+	}
+
+	// Build effort-level gate ledger badges
+	const allEffortIds = new Set([...effortFaults, ...effortVerified]);
+	for (const eid of allEffortIds) {
+		if (effortFaults.has(eid)) {
+			effortsGateBadges[eid] = 'FAULT';
+		} else if (effortVerified.has(eid)) {
+			effortsGateBadges[eid] = 'BULLETPROOF';
+		} else {
+			effortsGateBadges[eid] = 'UNVERIFIED';
+		}
+	}
+
+	const unattributedTokens = maestroStats?.unattributed.totalTokens ?? 0;
+	const unattributedCostUsd = round4(maestroStats?.unattributed.totalCostUsd ?? 0);
+
+	return {
+		byPersona,
+		reconciliation: {
+			totalReconciledTokens,
+			totalReconciledCostUsd: hasAnyReconciledCost ? round4(totalReconciledCostSum) : null,
+			suppressedDuplicateTokens,
+			suppressedDuplicateCostUsd: round4(suppressedDuplicateCostUsd),
+			totalAuditedVv: round4(totalAuditedVv),
+			crossTeamVvGiven: round4(crossTeamVvGiven),
+			crossTeamVvReceived: round4(crossTeamVvReceived),
+			fastRunBudgetSpentUsd: round4(fastRunBudgetSpentUsd),
+			fastRunDedupedCount,
+			intraTierCDedupedSessions,
+			unattributedTokens,
+			unattributedCostUsd,
+			regulatedEffortsWithheldCount,
+		},
+		effortsGateBadges,
+	};
+}
+
+/**
+ * Resolve a persona ID from a FlashMob handle like `@hipster-verifier`, `edgelord`,
+ * or `crew-security-audit` when crediting verifications.
+ */
+function resolvePersonaFromHandle(handle: string): string | null {
+	const cleaned = handle.trim().replace(/^@/, '').toLowerCase();
+	if (!cleaned) return null;
+	const known = [
+		'headhoncho',
+		'rainmaker',
+		'propellerhead',
+		'neckbeard',
+		'hipster',
+		'edgelord',
+		'infrasmith',
+		'userchamp',
+		'redline',
+		'storyteller',
+		'cloutchaser',
+		'measureup',
+		'dealmaker',
+		'pacemaker',
+		'tinfoil',
+	];
+	for (const id of known) {
+		if (cleaned === id || cleaned.startsWith(`${id}-`) || cleaned.endsWith(`-${id}`)) {
+			return id;
+		}
+	}
+	return null;
+}
