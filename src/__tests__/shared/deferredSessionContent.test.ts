@@ -1,5 +1,10 @@
 import { describe, it, expect } from 'vitest';
-import { mergeDeferredItems, mergeDeferredLogs } from '../../shared/deferredSessionContent';
+import {
+	MAX_PERSISTED_SESSION_LOGS,
+	mergeDeferredItems,
+	mergeDeferredLogs,
+	trimPersistedLogs,
+} from '../../shared/deferredSessionContent';
 
 describe('mergeDeferredLogs', () => {
 	it('puts older leftover rows from a phone before the host window, so the cap drops them', () => {
@@ -57,5 +62,54 @@ describe('mergeDeferredItems', () => {
 
 	it('treats missing sides as empty', () => {
 		expect(mergeDeferredItems<Item>(undefined, undefined, keyOf)).toEqual([]);
+	});
+});
+
+describe('trimPersistedLogs', () => {
+	const row = (id: string, source: string) => ({ id, source });
+	const ids = (logs: { id: string }[]) => logs.map((log) => log.id);
+
+	it('returns the same array when it is within the limit', () => {
+		const logs = [row('u1', 'user'), row('t1', 'tool')];
+		expect(trimPersistedLogs(logs, 2)).toBe(logs);
+	});
+
+	it('drops the oldest tool and thinking rows before any prompt or reply (#2266)', () => {
+		// One long turn with Show Thinking on: its activity rows used to push the
+		// earlier prompt and reply out of the stored window.
+		const logs = [
+			row('u1', 'user'),
+			row('a1', 'stdout'),
+			row('u2', 'user'),
+			row('k1', 'thinking'),
+			row('t1', 'tool'),
+			row('t2', 'tool'),
+			row('a2', 'stdout'),
+		];
+		expect(ids(trimPersistedLogs(logs, 5))).toEqual(['u1', 'a1', 'u2', 't2', 'a2']);
+	});
+
+	it('drops the oldest of the other rows once no tool or thinking row is left', () => {
+		const logs = [
+			row('t1', 'tool'),
+			row('u1', 'user'),
+			row('a1', 'stdout'),
+			row('u2', 'user'),
+			row('a2', 'stdout'),
+		];
+		expect(ids(trimPersistedLogs(logs, 3))).toEqual(['a1', 'u2', 'a2']);
+	});
+
+	it('keeps every prompt and reply of a tab whose overflow is all activity', () => {
+		const conversation = Array.from({ length: 20 }, (_, i) =>
+			row(`c${i}`, i % 2 ? 'stdout' : 'user')
+		);
+		const activity = Array.from({ length: MAX_PERSISTED_SESSION_LOGS }, (_, i) =>
+			row(`t${i}`, i % 3 ? 'tool' : 'thinking')
+		);
+		const trimmed = trimPersistedLogs([...conversation, ...activity]);
+		expect(trimmed).toHaveLength(MAX_PERSISTED_SESSION_LOGS);
+		expect(ids(trimmed.slice(0, 20))).toEqual(ids(conversation));
+		expect(ids(trimmed.slice(20))).toEqual(ids(activity.slice(20)));
 	});
 });

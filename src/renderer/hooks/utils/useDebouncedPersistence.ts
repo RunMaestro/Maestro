@@ -46,7 +46,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
-import { MAX_PERSISTED_SESSION_LOGS } from '../../../shared/deferredSessionContent';
+import { trimPersistedLogs } from '../../../shared/deferredSessionContent';
 import { closedTabHistoryContext, projectClosedTabHistory } from '../../../shared/closedTabHistory';
 import { persistClientSessionView } from '../../utils/activeSessionPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -83,7 +83,8 @@ const MAX_PERSISTED_PREVIEW_CONTENT = 256 * 1024;
 /**
  * Prepare a session for persistence by:
  * 1. Filtering out tabs with active wizard state (incomplete wizards should not persist)
- * 2. Truncating logs in each AI tab to MAX_PERSISTED_SESSION_LOGS entries
+ * 2. Truncating logs in each AI tab to MAX_PERSISTED_SESSION_LOGS entries (tool
+ *    and thinking rows go first, see trimPersistedLogs)
  * 3. Resetting runtime-only state (busy state, thinking time, etc.)
  * 4. Excluding runtime-only fields (closedTabHistory, agentError, etc.)
  * 5. Reducing the closed-tab stack (`unifiedClosedTabHistory`) to its stored
@@ -156,10 +157,7 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 	// Truncate logs and reset runtime state in each tab
 	const truncatedTabs = tabsToProcess.map((tab) => ({
 		...tab,
-		logs:
-			tab.logs.length > MAX_PERSISTED_SESSION_LOGS
-				? tab.logs.slice(-MAX_PERSISTED_SESSION_LOGS)
-				: tab.logs,
+		logs: trimPersistedLogs(tab.logs),
 		// Reset runtime-only tab state - processes don't survive app restart
 		state: 'idle' as const,
 		thinkingStartTime: undefined,
@@ -247,10 +245,7 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 					...entry,
 					tab: {
 						...entry.tab,
-						logs:
-							entry.tab.logs.length > MAX_PERSISTED_SESSION_LOGS
-								? entry.tab.logs.slice(-MAX_PERSISTED_SESSION_LOGS)
-								: entry.tab.logs,
+						logs: trimPersistedLogs(entry.tab.logs),
 						state: 'idle' as const,
 						thinkingStartTime: undefined,
 						agentError: undefined,

@@ -196,7 +196,6 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 		mainWindow: deps.getMainWindow(),
 		getMainWindow: deps.getMainWindow,
 		app: deps.app,
-		settingsStore: deps.settingsStore,
 	});
 
 	// Auto Runs saved across an update restart - src/main/autorun-restart-resume.ts
@@ -525,7 +524,6 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// Register Marketplace handlers for fetching and importing playbooks
 	registerMarketplaceHandlers({
 		app: deps.app,
-		settingsStore: deps.settingsStore,
 		getMainWindow: deps.getMainWindow,
 	});
 

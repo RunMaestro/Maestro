@@ -24,7 +24,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 
 import { MAX_CLOSED_TAB_HISTORY } from '../../closedTabHistory';
-import { MAX_PERSISTED_SESSION_LOGS } from '../../deferredSessionContent';
+import { trimPersistedLogs } from '../../deferredSessionContent';
 import { logger } from '../host';
 import { quarantineStoreFile, readStoreDocument, writeStoreDocument } from '../store/io';
 import type { ClosedTabRecord } from '../store/records';
@@ -57,8 +57,10 @@ export function closedTabsFile(syncDir: string, agentId: string): string {
 
 function capLogs(entry: ClosedTabRecord): ClosedTabRecord {
 	const logs = entry.tab.logs;
-	if (!Array.isArray(logs) || logs.length <= MAX_PERSISTED_SESSION_LOGS) return entry;
-	return { ...entry, tab: { ...entry.tab, logs: logs.slice(-MAX_PERSISTED_SESSION_LOGS) } };
+	if (!Array.isArray(logs)) return entry;
+	// Over the cap, tool and thinking rows go first (#2266).
+	const trimmed = trimPersistedLogs(logs as { source?: string }[]);
+	return trimmed === logs ? entry : { ...entry, tab: { ...entry.tab, logs: trimmed } };
 }
 
 /**

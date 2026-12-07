@@ -9,8 +9,8 @@
  *     a provider with `supportsSessionStorage`, an agent that is not SSH-remote):
  *     logs are dropped. Reopening reads the transcript back through
  *     `loadResumableSession()`.
- *   - Any other AI tab keeps its newest `MAX_PERSISTED_SESSION_LOGS` logs, as an
- *     open tab does, because nothing else holds them.
+ *   - Any other AI tab keeps up to `MAX_PERSISTED_SESSION_LOGS` logs through
+ *     `trimPersistedLogs()`, as an open tab does, because nothing else holds them.
  *   - File tab: content is dropped and re-read from disk on reopen.
  *   - Browser tab: page runtime is reset; an incognito tab is never stored.
  *   - Terminal tab: PTY runtime is reset; reopening starts a fresh shell.
@@ -30,7 +30,7 @@
  *   5. shape-preserving (untouched objects keep their reference and key order).
  */
 
-import { MAX_PERSISTED_SESSION_LOGS } from './deferredSessionContent';
+import { trimPersistedLogs } from './deferredSessionContent';
 import { isEphemeralBrowserTab } from './browserTabPartition';
 import { hasCapability } from './maestro-lib/providers/capabilities';
 import type { ClosedTabSummary, ClosedTabType } from './closedTabCommands';
@@ -116,10 +116,8 @@ function projectAiTab(tab: RecordData, context: ClosedTabHistoryContext): Record
 	let storedLogs: unknown[];
 	if (isClosedAiTabReloadable(coerced, context)) {
 		storedLogs = logs.length === 0 && Array.isArray(coerced.logs) ? coerced.logs : [];
-	} else if (logs.length > MAX_PERSISTED_SESSION_LOGS) {
-		storedLogs = logs.slice(-MAX_PERSISTED_SESSION_LOGS);
 	} else {
-		storedLogs = logs;
+		storedLogs = trimPersistedLogs(logs as { source?: string }[]);
 	}
 	return patch(coerced, { logs: storedLogs, state: 'idle' }, AI_RUNTIME_KEYS);
 }

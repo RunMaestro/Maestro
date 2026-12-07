@@ -931,6 +931,30 @@ describe('useDebouncedPersistence', () => {
 				expect(persisted[0].aiTabs[0].logs[0].id).toBe('log-50');
 			});
 
+			it('should drop tool and thinking rows before prompts and replies (#2266)', () => {
+				const prompt: LogEntry = { ...makeLog('prompt'), source: 'user' };
+				const reply: LogEntry = { ...makeLog('reply'), source: 'stdout' };
+				const activity = Array.from(
+					{ length: 120 },
+					(_, i): LogEntry => ({ ...makeLog(`act-${i}`), source: i % 2 ? 'tool' : 'thinking' })
+				);
+				const tab = makeTab({ id: 't', logs: [prompt, reply, ...activity] });
+				seedSessions([makeSession({ aiTabs: [tab], activeTabId: 't' })]);
+				const { result } = renderPersistence(makeInitialLoadRef(true));
+
+				act(() => {
+					result.current.flushNow(useSessionStore.getState().sessions);
+				});
+
+				const persisted = vi.mocked(window.maestro.sessions.setAll).mock.calls[0][0] as Session[];
+				const stored = persisted[0].aiTabs[0].logs;
+				expect(stored).toHaveLength(100);
+				expect(stored[0].id).toBe('prompt');
+				expect(stored[1].id).toBe('reply');
+				expect(stored[2].id).toBe('act-22');
+				expect(stored[99].id).toBe('act-119');
+			});
+
 			it('should not truncate logs with 100 or fewer entries', () => {
 				const logs = Array.from({ length: 100 }, (_, i) => makeLog(`log-${i}`));
 				const tab = makeTab({ id: 't', logs });
