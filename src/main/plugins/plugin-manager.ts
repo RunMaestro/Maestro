@@ -78,6 +78,14 @@ import {
 	type PluginToolRunAuthority,
 } from './plugin-tool-run-identity';
 import { PluginToolRunProofFiles, type PluginToolRunProofFile } from './plugin-tool-run-proof-file';
+
+/**
+ * Floor #8: Tier-0 plugins declaring `contributes.crewPersonaPacks` must NOT
+ * auto-enable when unsigned/untrusted; they require explicit user opt-in.
+ */
+function manifestHasCrewPersonaPacks(manifest: PluginManifest | null | undefined): boolean {
+	return Boolean(manifest?.contributes && manifest.contributes.crewPersonaPacks !== undefined);
+}
 import { assertPluginAuthority } from './plugin-authority';
 import { PluginAuthorityError } from './plugin-authority';
 
@@ -438,10 +446,13 @@ export class PluginManager {
 			const parsed = validatePluginManifest(rawManifest);
 			const id = parsed.manifest?.id;
 			const tier = parsed.manifest?.tier ?? 0;
-			// Default: tier 0 (data-only) auto-enables on discovery; tier >= 1 runs
-			// code, so it stays DISABLED until the user explicitly enables it (the
+			// Default: tier 0 (data-only) auto-enables on discovery EXCEPT unsigned/untrusted
+			// Tier-0 plugins declaring `crewPersonaPacks` (Floor #8 requires explicit user opt-in);
+			// tier >= 1 runs code, so it stays DISABLED until the user explicitly enables it (the
 			// consent gate). A stored toggle always wins over the default.
-			const enabled = id && id in state.plugins ? state.plugins[id].enabled : tier === 0;
+			const hasStoredToggle = Boolean(id && id in state.plugins);
+			const hasCrewPacks = manifestHasCrewPersonaPacks(parsed.manifest);
+			const enabled = hasStoredToggle ? state.plugins[id!].enabled : tier === 0 && !hasCrewPacks;
 			const record = buildRecord({
 				source,
 				folderName: folder,
@@ -464,6 +475,11 @@ export class PluginManager {
 				fingerprint = fileScan.fingerprint;
 				signed = {
 					...record,
+					// Trusted Tier-0 crewPersonaPacks follow the normal Tier-0 default when no
+					// stored toggle exists; unsigned/untrusted packs stay disabled until opted in.
+					...(tier === 0 && hasCrewPacks && !hasStoredToggle && check.status === 'trusted'
+						? { enabled: true }
+						: {}),
 					signature: {
 						status: check.status,
 						...(check.signerKey ? { signerKey: check.signerKey } : {}),
@@ -506,8 +522,14 @@ export class PluginManager {
 		// A canonical mutation source belongs to the currently active keyed owner.
 		// Queued successors cannot invalidate that lease before they execute.
 		// Discovery replacement, enable, trust, authorization and shutdown still can.
+		const scopedRecord = onlyPluginId !== undefined ? getRecord(next, onlyPluginId) : undefined;
 		const scopedDefault =
-			onlyPluginId !== undefined && (getRecord(next, onlyPluginId)?.manifest?.tier ?? 0) === 0;
+			onlyPluginId !== undefined &&
+			(scopedRecord?.manifest?.tier ?? 0) === 0 &&
+			!(
+				manifestHasCrewPersonaPacks(scopedRecord?.manifest) &&
+				scopedRecord?.signature?.status !== 'trusted'
+			);
 		if (
 			discoveryLifetime !== this.discoveryLifetime ||
 			!isCurrent() ||

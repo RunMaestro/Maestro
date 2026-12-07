@@ -18,6 +18,7 @@ import { useSettingsStore } from '../stores/settingsStore';
 const EMPTY: AggregatedContributions = {
 	themes: [],
 	iconPacks: [],
+	crewPersonaPacks: [],
 	prompts: [],
 	settings: [],
 	commandMacros: [],

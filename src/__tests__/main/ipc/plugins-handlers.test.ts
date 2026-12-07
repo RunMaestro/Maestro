@@ -46,6 +46,7 @@ import { registerPluginsHandlers } from '../../../main/ipc/handlers/plugins';
 const EMPTY: AggregatedContributions = {
 	themes: [],
 	iconPacks: [],
+	crewPersonaPacks: [],
 	prompts: [],
 	settings: [],
 	commandMacros: [],

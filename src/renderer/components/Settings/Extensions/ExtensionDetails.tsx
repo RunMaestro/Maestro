@@ -16,7 +16,14 @@
  */
 
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
-import { HelpCircle, Settings as SettingsIcon, Trash2, KeyRound, RefreshCw } from 'lucide-react';
+import {
+	HelpCircle,
+	Settings as SettingsIcon,
+	Trash2,
+	KeyRound,
+	RefreshCw,
+	ShieldCheck,
+} from 'lucide-react';
 import type { Theme } from '../../../types';
 import { capabilityRisk, describeCapability } from '../../../../shared/plugins/permissions';
 import { formatCalendarDay } from '../../../../shared/formatters';
@@ -69,6 +76,7 @@ const CONTRIB_BUCKETS: ReadonlyArray<{
 	pick: (c: AggregatedContributions) => ReadonlyArray<{ pluginId: string }>;
 }> = [
 	{ label: 'Themes', pick: (c) => c.themes },
+	{ label: 'Crew persona packs', pick: (c) => c.crewPersonaPacks },
 	{ label: 'Prompts', pick: (c) => c.prompts },
 	{ label: 'Settings', pick: (c) => c.settings },
 	{ label: 'Command macros', pick: (c) => c.commandMacros },
@@ -107,6 +115,8 @@ export function ExtensionDetails({
 	const grants = grantsState?.pluginId === ext.id ? grantsState.snapshot : null;
 	const [configureOpen, setConfigureOpen] = useState(false);
 	const [settingValues, setSettingValues] = useState<Record<string, boolean | string | number>>({});
+	const [packOptIns, setPackOptIns] = useState<Record<string, boolean>>({});
+	const [packBusyId, setPackBusyId] = useState<string | null>(null);
 	const [activeSubTab, setActiveSubTab] = useState<ExtensionSubTab>('help');
 	// Read when the user switches extensions, NOT a dependency of that reset:
 	// flipping the switch must never yank the user off the tab they are on.
@@ -169,6 +179,52 @@ export function ExtensionDetails({
 			? collectContributions(record.manifest)
 			: null;
 	const settingsPanels = declared?.panels.filter((panel) => panel.placement === 'settings') ?? [];
+	const declaredCrewPacks = declared?.crewPersonaPacks ?? [];
+
+	// Hydrate persisted per-pack opt-in state from CrewService (Floor #8).
+	useEffect(() => {
+		let cancelled = false;
+		if (!isPlugin || declaredCrewPacks.length === 0) {
+			setPackOptIns({});
+			return;
+		}
+		const crewApi = window.maestro?.crew;
+		if (!crewApi?.listPersonaPacks) return;
+		void crewApi
+			.listPersonaPacks()
+			.then((packs) => {
+				if (cancelled) return;
+				const next: Record<string, boolean> = {};
+				for (const pack of packs) {
+					if (pack.pluginId === ext.id) {
+						next[pack.packId] = pack.optedIn;
+					}
+				}
+				setPackOptIns(next);
+			})
+			.catch(() => {
+				// Crew Encore flag may be off; leave opt-ins default (false).
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [isPlugin, ext.id, declaredCrewPacks.length]);
+
+	const handleToggleCrewPackOptIn = useCallback(async (packId: string, nextOptIn: boolean) => {
+		const crewApi = window.maestro?.crew;
+		if (!crewApi) return;
+		setPackBusyId(packId);
+		try {
+			const updated = nextOptIn
+				? await crewApi.optInPersonaPack({ packId })
+				: await crewApi.optOutPersonaPack({ packId });
+			setPackOptIns((prev) => ({ ...prev, [packId]: updated.optedIn }));
+		} catch {
+			// Surface failure silently if Crew flag is off; keep previous state.
+		} finally {
+			setPackBusyId(null);
+		}
+	}, []);
 
 	const canConfigurePlugin = isPlugin && ext.state === 'enabled' && pluginSettings.length > 0;
 
@@ -465,6 +521,168 @@ export function ExtensionDetails({
 							{ext.name} does not ship a usage guide. The description above is everything its author
 							provided.
 						</p>
+					)}
+
+					{/* Floor #8: Tier-0 Crew Persona Flavor Packs host-owned preview & explicit opt-in */}
+					{isPlugin && declaredCrewPacks.length > 0 && (
+						<div
+							data-testid="crew-persona-packs-preview"
+							className="mt-4 rounded-lg border p-3 space-y-3"
+							style={{
+								borderColor: theme.colors.border,
+								backgroundColor: theme.colors.bgActivity,
+							}}
+						>
+							<div className="flex flex-wrap items-center justify-between gap-2">
+								<div
+									className="text-xs font-bold uppercase flex items-center gap-1.5"
+									style={{ color: theme.colors.textMain }}
+								>
+									<ShieldCheck className="w-3.5 h-3.5" style={{ color: theme.colors.success }} />
+									Crew Persona Flavor Packs
+								</div>
+								<div className="flex flex-wrap items-center gap-1.5">
+									<span
+										data-testid="crew-pack-builtin-lock-badge"
+										className="px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
+										style={{
+											backgroundColor: theme.colors.accent + '22',
+											color: theme.colors.accent,
+										}}
+									>
+										Built-In Precedence Locked
+									</span>
+									<span
+										data-testid="crew-pack-provenance-badge"
+										className="px-1.5 py-0.5 rounded text-3xs font-bold uppercase"
+										style={{
+											backgroundColor:
+												(ext.trust === 'trusted' ? theme.colors.success : theme.colors.warning) +
+												'22',
+											color: ext.trust === 'trusted' ? theme.colors.success : theme.colors.warning,
+										}}
+									>
+										{ext.trust === 'trusted' ? 'Verified Plugin' : 'Community / Unverified'}
+									</span>
+								</div>
+							</div>
+
+							<p className="text-2xs" style={{ color: theme.colors.textDim }}>
+								Built-in Crew personas always take precedence (all 15 slugs reserved). Tier-0 packs
+								customize icons and optional plain-text banter only; they cannot alter gates, VV
+								math, rigor, or prompts.
+							</p>
+
+							<div className="space-y-2.5">
+								{declaredCrewPacks.map((pack) => {
+									const isOptedIn = packOptIns[pack.id] === true;
+									const isPackBusy = packBusyId === pack.id;
+									return (
+										<div
+											key={pack.id}
+											data-testid="crew-persona-pack-card"
+											data-pack-id={pack.id}
+											className="rounded-md border p-2.5 space-y-2"
+											style={{
+												borderColor: theme.colors.border,
+												backgroundColor: theme.colors.bgMain,
+											}}
+										>
+											<div className="flex items-center justify-between gap-2">
+												<div className="min-w-0">
+													<div
+														className="text-xs font-semibold truncate"
+														style={{ color: theme.colors.textMain }}
+													>
+														{pack.label}
+													</div>
+													<div
+														className="text-2xs font-mono"
+														style={{ color: theme.colors.textDim }}
+													>
+														{pack.id} · {pack.personas.length} persona
+														{pack.personas.length === 1 ? '' : 's'}
+													</div>
+												</div>
+												<button
+													type="button"
+													role="switch"
+													aria-checked={isOptedIn}
+													aria-label={
+														isOptedIn
+															? `Opt out of Crew pack ${pack.label}`
+															: `Opt in to Crew pack ${pack.label}`
+													}
+													data-testid="crew-pack-opt-in-toggle"
+													data-pack-id={pack.id}
+													disabled={isPackBusy}
+													onClick={() => void handleToggleCrewPackOptIn(pack.id, !isOptedIn)}
+													className="flex items-center gap-1.5 px-2 py-1 rounded text-2xs font-semibold transition-colors disabled:opacity-50"
+													style={{
+														backgroundColor: isOptedIn
+															? theme.colors.success + '22'
+															: theme.colors.bgActivity,
+														color: isOptedIn ? theme.colors.success : theme.colors.textDim,
+													}}
+												>
+													<span>{isOptedIn ? 'Opted In' : 'Opt In'}</span>
+													<ToggleSwitchTrack
+														checked={isOptedIn}
+														theme={theme}
+														busy={isPackBusy}
+														activeColor={theme.colors.success}
+													/>
+												</button>
+											</div>
+
+											<div className="grid grid-cols-1 gap-1.5">
+												{pack.personas.map((persona) => {
+													const sampleLine = Object.values(persona.banter).flat()[0];
+													return (
+														<div
+															key={persona.id}
+															data-testid="crew-pack-persona-row"
+															className="flex items-center gap-2 rounded px-2 py-1.5"
+															style={{ backgroundColor: theme.colors.bgActivity }}
+														>
+															<svg
+																viewBox={persona.badgeIcon.viewBox}
+																className="w-5 h-5 flex-shrink-0"
+																aria-hidden="true"
+															>
+																<path d={persona.badgeIcon.path} fill={persona.accentColor} />
+															</svg>
+															<div className="min-w-0 flex-1">
+																<div
+																	className="text-xs font-medium truncate"
+																	style={{ color: theme.colors.textMain }}
+																>
+																	{persona.displayName}{' '}
+																	<span
+																		className="text-2xs font-mono"
+																		style={{ color: theme.colors.textDim }}
+																	>
+																		({persona.localId})
+																	</span>
+																</div>
+																{sampleLine && (
+																	<div
+																		className="text-2xs truncate"
+																		style={{ color: theme.colors.textDim }}
+																	>
+																		{sampleLine}
+																	</div>
+																)}
+															</div>
+														</div>
+													);
+												})}
+											</div>
+										</div>
+									);
+								})}
+							</div>
+						</div>
 					)}
 				</div>
 			)}

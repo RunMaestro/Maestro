@@ -2473,6 +2473,7 @@ describe('SettingsModal', () => {
 			vi.mocked(window.maestro.plugins.contributions).mockResolvedValue({
 				themes: [],
 				iconPacks: [],
+				crewPersonaPacks: [],
 				prompts: [],
 				settings: [
 					{
@@ -2565,6 +2566,7 @@ describe('SettingsModal', () => {
 			vi.mocked(window.maestro.plugins.contributions).mockResolvedValue({
 				themes: [],
 				iconPacks: [],
+				crewPersonaPacks: [],
 				prompts: [],
 				settings: [
 					{

@@ -86,6 +86,107 @@ export interface IconPackContribution {
 	colors: IconPackColorContribution[];
 }
 
+/**
+ * Reserved built-in Crew persona slugs (all 15 public personas).
+ * Floor #8: Community Tier-0 `crewPersonaPacks` may NEVER shadow, overwrite,
+ * or overlay any reserved built-in slug.
+ */
+export const CREW_RESERVED_BUILTIN_PERSONA_SLUGS = [
+	'headhoncho',
+	'rainmaker',
+	'propellerhead',
+	'neckbeard',
+	'hipster',
+	'edgelord',
+	'infrasmith',
+	'userchamp',
+	'redline',
+	'storyteller',
+	'cloutchaser',
+	'measureup',
+	'dealmaker',
+	'pacemaker',
+	'tinfoil',
+] as const;
+
+/** Allowed banter buckets for Tier-0 `crewPersonaPacks`. */
+export const CREW_PERSONA_PACK_BANTER_KINDS = [
+	'poke',
+	'roast',
+	'hype',
+	'pip',
+	'watercooler',
+] as const;
+
+export type CrewPersonaPackBanterKind = (typeof CREW_PERSONA_PACK_BANTER_KINDS)[number];
+
+/** Strict placeholder allowlist for Tier-0 `crewPersonaPacks` banter templates. */
+export const CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS = ['{persona}', '{count}', '{streak}'] as const;
+
+/** Floor #8 hard ceilings for Tier-0 `crewPersonaPacks`. */
+export const CREW_PERSONA_PACK_LIMITS = {
+	maxPacksPerPlugin: 4,
+	maxManifestBytes: 64 * 1024,
+	maxPersonasPerPack: 24,
+	maxBanterTemplatesPerPersona: 16,
+	maxBanterChars: 280,
+	maxSvgPathBytes: 2048,
+	maxSvgCommands: 128,
+	maxSvgArcs: 8,
+	maxViewBoxAbs: 4096,
+	maxAlterEgosPerPersona: 4,
+	maxLabelChars: 64,
+	maxRoleSummaryChars: 240,
+} as const;
+
+/** Safe host-owned SVG icon data for a community persona flavor entry. */
+export interface CrewPersonaPackIconContribution {
+	/** Validated SVG path `d` data only (<= 2048 bytes, <= 128 cmds, <= 8 arcs). */
+	path: string;
+	/** Validated bounded positive 4-number SVG viewBox (`width > 0 && height > 0 && max(|v|) <= 4096`). */
+	viewBox: string;
+}
+
+/** Optional alter-ego label for a community persona flavor entry. */
+export interface CrewPersonaPackAlterEgoContribution {
+	id: string;
+	name: string;
+}
+
+/** One data-only community persona entry inside a Tier-0 `crewPersonaPacks` contribution. */
+export interface CrewPersonaPackPersonaContribution {
+	/** Namespaced id: `<pluginId>/<packLocalId>/<personaLocalId>`. */
+	id: string;
+	/** Local slug (strictly validated and never one of the 15 reserved built-in Crew slugs). */
+	localId: string;
+	displayName: string;
+	handle?: string;
+	squad?: string;
+	roleSummary?: string;
+	/** Validated `#rrggbb` color value. */
+	accentColor: string;
+	/** Host-owned safe SVG path + bounded positive viewBox. */
+	badgeIcon: CrewPersonaPackIconContribution;
+	alterEgos: CrewPersonaPackAlterEgoContribution[];
+	/** Plain-text banter templates keyed by banter kind (<= 16 total, <= 280 chars each). */
+	banter: Partial<Record<CrewPersonaPackBanterKind, string[]>>;
+}
+
+/**
+ * A Tier-0 data-only community Crew persona flavor pack (`contributes.crewPersonaPacks`).
+ * Pure visual + banter flavor: ZERO prompts, skills, commands, VV hooks, or code.
+ * Unsigned/untrusted packs require explicit user opt-in before entering Crew Composer or banter.
+ */
+export interface CrewPersonaPackContribution {
+	/** Namespaced id: `<pluginId>/<localId>`. */
+	id: string;
+	localId: string;
+	pluginId: string;
+	label: string;
+	description?: string;
+	personas: CrewPersonaPackPersonaContribution[];
+}
+
 /** A reusable prompt a plugin adds to the prompt catalog. */
 export interface PromptContribution {
 	id: string;
@@ -446,6 +547,7 @@ export function groupingRuleMatches(session: GroupingSessionMetadata, rule: Grou
 export interface PluginContributions {
 	themes: ThemeContribution[];
 	iconPacks: IconPackContribution[];
+	crewPersonaPacks: CrewPersonaPackContribution[];
 	prompts: PromptContribution[];
 	settings: SettingContribution[];
 	commandMacros: CommandMacroContribution[];
@@ -466,6 +568,7 @@ export interface PluginContributions {
 export interface AggregatedContributions {
 	themes: ThemeContribution[];
 	iconPacks: IconPackContribution[];
+	crewPersonaPacks: CrewPersonaPackContribution[];
 	prompts: PromptContribution[];
 	settings: SettingContribution[];
 	commandMacros: CommandMacroContribution[];
@@ -510,6 +613,7 @@ export function collectContributions(manifest: PluginManifest): PluginContributi
 	const out: PluginContributions = {
 		themes: [],
 		iconPacks: [],
+		crewPersonaPacks: [],
 		prompts: [],
 		settings: [],
 		commandMacros: [],
@@ -537,6 +641,14 @@ export function collectContributions(manifest: PluginManifest): PluginContributi
 	for (const raw of asArray(contributes.iconPacks)) {
 		const pack = parseIconPack(pluginId, raw, out.errors);
 		if (pack) out.iconPacks.push(pack);
+	}
+	if (contributes.crewPersonaPacks !== undefined) {
+		collectCrewPersonaPacks(
+			pluginId,
+			contributes.crewPersonaPacks,
+			out.crewPersonaPacks,
+			out.errors
+		);
 	}
 	for (const raw of asArray(contributes.prompts)) {
 		const p = parsePrompt(pluginId, raw, out.errors);
@@ -642,6 +754,7 @@ export function aggregateContributions(
 	const agg: AggregatedContributions = {
 		themes: [],
 		iconPacks: [],
+		crewPersonaPacks: [],
 		prompts: [],
 		settings: [],
 		commandMacros: [],
@@ -686,6 +799,9 @@ export function aggregateContributions(
 		}
 		c.themes.forEach((t) => pushUnique('themes', agg.themes, t));
 		c.iconPacks.forEach((pack) => pushUnique('iconPacks', agg.iconPacks, pack));
+		c.crewPersonaPacks.forEach((pack) =>
+			pushUnique('crewPersonaPacks', agg.crewPersonaPacks, pack)
+		);
 		c.prompts.forEach((p) => pushUnique('prompts', agg.prompts, p));
 		c.settings.forEach((s) => pushUnique('settings', agg.settings, s));
 		c.commandMacros.forEach((m) => pushUnique('commandMacros', agg.commandMacros, m));
@@ -938,6 +1054,567 @@ function parseIconPack(
 		return null;
 	}
 	return { id, localId, pluginId, label: raw.label.trim(), icons, colors };
+}
+
+const CREW_RESERVED_SLUG_SET: ReadonlySet<string> = new Set<string>(
+	CREW_RESERVED_BUILTIN_PERSONA_SLUGS
+);
+const CREW_BANTER_KIND_SET: ReadonlySet<string> = new Set<string>(CREW_PERSONA_PACK_BANTER_KINDS);
+const CREW_ALLOWED_PLACEHOLDER_SET: ReadonlySet<string> = new Set<string>(
+	CREW_PERSONA_PACK_ALLOWED_PLACEHOLDERS
+);
+const CREW_PROTO_KEYS: ReadonlySet<string> = new Set(['__proto__', 'constructor', 'prototype']);
+const CREW_FORBIDDEN_PACK_KEYS: ReadonlySet<string> = new Set([
+	'prompt',
+	'prompts',
+	'systemprompt',
+	'system_prompt',
+	'skill',
+	'skills',
+	'command',
+	'commands',
+	'vv',
+	'vvweight',
+	'vv_weight',
+	'vvmultiplier',
+	'vv_multiplier',
+	'vvhook',
+	'vv_hook',
+	'vvhooks',
+	'vv_hooks',
+	'gate',
+	'gates',
+	'rigor',
+	'autonomy',
+	'hook',
+	'hooks',
+	'script',
+	'code',
+	'entry',
+	'flavortargetpersonaid',
+	'flavor_target_persona_id',
+	'overlaytarget',
+	'overlay_target',
+	'overrides',
+	'official',
+	'isofficial',
+	'is_official',
+	'verified',
+	'isverified',
+	'is_verified',
+	'builtin',
+	'isbuiltin',
+	'is_builtin',
+	'firstparty',
+	'first_party',
+	'badge',
+	'badges',
+	'trust',
+	'trustbadge',
+	'trust_badge',
+	'provenance',
+]);
+
+const CREW_BIDI_AND_CONTROL_RE =
+	/[\u0000-\u001F\u007F-\u009F\u061C\u200E\u200F\u202A-\u202E\u2066-\u2069]/g;
+const CREW_MARKDOWN_URL_RE = /!?\[[^\]]*\]\([^)]*\)/;
+const CREW_URL_SCHEME_RE = /\b(?:https?|ftp|file|data|javascript|vbscript):/i;
+const CREW_PERSONA_SLUG_PATTERN = /^[a-z0-9][a-z0-9_-]{1,47}$/;
+const CREW_SVG_COMMAND_RE = /[MmLlHhVvCcSsQqTtAaZz]/g;
+const CREW_SVG_ARC_RE = /[Aa]/g;
+
+function utf8ByteLength(value: string): number {
+	let bytes = 0;
+	for (let i = 0; i < value.length; i += 1) {
+		const cp = value.codePointAt(i);
+		if (cp === undefined) continue;
+		if (cp <= 0x7f) {
+			bytes += 1;
+		} else if (cp <= 0x7ff) {
+			bytes += 2;
+		} else if (cp <= 0xffff) {
+			bytes += 3;
+		} else {
+			bytes += 4;
+			i += 1;
+		}
+	}
+	return bytes;
+}
+
+function findPrototypePollutionKey(value: unknown, depth = 0): string | null {
+	if (depth > 16 || value === null || typeof value !== 'object') return null;
+	if (Array.isArray(value)) {
+		for (const item of value) {
+			const hit = findPrototypePollutionKey(item, depth + 1);
+			if (hit) return hit;
+		}
+		return null;
+	}
+	for (const key of Object.getOwnPropertyNames(value)) {
+		if (CREW_PROTO_KEYS.has(key)) return key;
+		const hit = findPrototypePollutionKey((value as Record<string, unknown>)[key], depth + 1);
+		if (hit) return hit;
+	}
+	return null;
+}
+
+function findForbiddenCrewPackField(obj: Record<string, unknown>): string | null {
+	for (const key of Object.getOwnPropertyNames(obj)) {
+		if (CREW_FORBIDDEN_PACK_KEYS.has(key.toLowerCase())) {
+			return key;
+		}
+	}
+	return null;
+}
+
+function stripBidiAndControl(value: string): string {
+	return value.replace(CREW_BIDI_AND_CONTROL_RE, '').trim();
+}
+
+function parseCrewPackSvgIcon(
+	pluginId: string,
+	packLocalId: string,
+	personaLocalId: string,
+	rawIcon: unknown,
+	errors: string[]
+): CrewPersonaPackIconContribution | null {
+	if (!isPlainObject(rawIcon)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon must be an object`
+		);
+		return null;
+	}
+	const forbidden = findForbiddenCrewPackField(rawIcon);
+	if (forbidden) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon contains forbidden field "${forbidden}"`
+		);
+		return null;
+	}
+	const rawPath = rawIcon.path ?? rawIcon.d;
+	if (!isNonEmptyString(rawPath)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon path is required`
+		);
+		return null;
+	}
+	const pathData = rawPath.trim();
+	if (utf8ByteLength(pathData) > CREW_PERSONA_PACK_LIMITS.maxSvgPathBytes) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon path exceeds ${CREW_PERSONA_PACK_LIMITS.maxSvgPathBytes} bytes`
+		);
+		return null;
+	}
+	if (!SVG_PATH_DATA_PATTERN.test(pathData)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon path must be safe SVG path data`
+		);
+		return null;
+	}
+	const commands = pathData.match(CREW_SVG_COMMAND_RE) ?? [];
+	if (commands.length === 0 || commands.length > CREW_PERSONA_PACK_LIMITS.maxSvgCommands) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon path must contain 1..${CREW_PERSONA_PACK_LIMITS.maxSvgCommands} SVG commands`
+		);
+		return null;
+	}
+	const arcs = pathData.match(CREW_SVG_ARC_RE) ?? [];
+	if (arcs.length > CREW_PERSONA_PACK_LIMITS.maxSvgArcs) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon path exceeds ${CREW_PERSONA_PACK_LIMITS.maxSvgArcs} arc commands`
+		);
+		return null;
+	}
+
+	let viewBox = '0 0 24 24';
+	if (rawIcon.viewBox !== undefined) {
+		if (typeof rawIcon.viewBox !== 'string') {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon viewBox must be four bounded numbers`
+			);
+			return null;
+		}
+		const trimmed = rawIcon.viewBox.trim();
+		const parts = trimmed.split(/[ ,]+/);
+		if (parts.length !== 4 || parts.some((part) => !SVG_NUMBER_PATTERN.test(part))) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon viewBox must be four bounded numbers`
+			);
+			return null;
+		}
+		const nums = parts.map((part) => Number(part));
+		const [minX, minY, width, height] = nums;
+		if (
+			nums.some(
+				(n) => !Number.isFinite(n) || Math.abs(n) > CREW_PERSONA_PACK_LIMITS.maxViewBoxAbs
+			) ||
+			width <= 0 ||
+			height <= 0
+		) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" badgeIcon viewBox must have positive dimensions and max(|v|) <= ${CREW_PERSONA_PACK_LIMITS.maxViewBoxAbs}`
+			);
+			return null;
+		}
+		viewBox = `${minX} ${minY} ${width} ${height}`;
+	}
+
+	return { path: pathData, viewBox };
+}
+
+function validateCrewPackBanterLine(
+	pluginId: string,
+	packLocalId: string,
+	personaLocalId: string,
+	rawLine: unknown,
+	errors: string[]
+): string | null {
+	if (typeof rawLine !== 'string') {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter entry must be a string`
+		);
+		return null;
+	}
+	const cleaned = stripBidiAndControl(rawLine);
+	if (cleaned.length === 0 || cleaned.length > CREW_PERSONA_PACK_LIMITS.maxBanterChars) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter line must be 1..${CREW_PERSONA_PACK_LIMITS.maxBanterChars} chars`
+		);
+		return null;
+	}
+	if (
+		cleaned.includes('<') ||
+		cleaned.includes('>') ||
+		CREW_MARKDOWN_URL_RE.test(cleaned) ||
+		CREW_URL_SCHEME_RE.test(cleaned)
+	) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter line must be plain text without HTML or URLs`
+		);
+		return null;
+	}
+	// Validate strict placeholder allowlist ({persona}, {count}, {streak} only) and reject stray braces.
+	const strippedPlaceholders = cleaned.replace(/\{[^}]*\}/g, (token) => {
+		return CREW_ALLOWED_PLACEHOLDER_SET.has(token) ? '' : '__DISALLOWED_PLACEHOLDER__';
+	});
+	if (
+		strippedPlaceholders.includes('__DISALLOWED_PLACEHOLDER__') ||
+		strippedPlaceholders.includes('{') ||
+		strippedPlaceholders.includes('}')
+	) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter line uses disallowed placeholder (allowed: {persona}, {count}, {streak})`
+		);
+		return null;
+	}
+	return cleaned;
+}
+
+function parseCrewPackBanter(
+	pluginId: string,
+	packLocalId: string,
+	personaLocalId: string,
+	rawBanter: unknown,
+	errors: string[]
+): Partial<Record<CrewPersonaPackBanterKind, string[]>> | null {
+	if (rawBanter === undefined) return {};
+	if (!isPlainObject(rawBanter)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter must be an object`
+		);
+		return null;
+	}
+	const forbidden = findForbiddenCrewPackField(rawBanter);
+	if (forbidden) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter contains forbidden field "${forbidden}"`
+		);
+		return null;
+	}
+
+	const byKind = new Map<CrewPersonaPackBanterKind, string[]>();
+	let totalCount = 0;
+
+	for (const key of Object.getOwnPropertyNames(rawBanter)) {
+		if (CREW_PROTO_KEYS.has(key)) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter contains forbidden prototype key "${key}"`
+			);
+			return null;
+		}
+		if (!CREW_BANTER_KIND_SET.has(key)) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter kind "${key}" is invalid`
+			);
+			continue;
+		}
+		const rawLines = rawBanter[key];
+		if (!Array.isArray(rawLines)) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" banter.${key} must be an array`
+			);
+			continue;
+		}
+		const validLines: string[] = [];
+		for (const item of rawLines) {
+			if (totalCount >= CREW_PERSONA_PACK_LIMITS.maxBanterTemplatesPerPersona) {
+				errors.push(
+					`[${pluginId}] crew persona pack "${packLocalId}" persona "${personaLocalId}" exceeds ${CREW_PERSONA_PACK_LIMITS.maxBanterTemplatesPerPersona} banter templates`
+				);
+				break;
+			}
+			const line = validateCrewPackBanterLine(pluginId, packLocalId, personaLocalId, item, errors);
+			if (line !== null) {
+				validLines.push(line);
+				totalCount += 1;
+			}
+		}
+		if (validLines.length > 0) {
+			byKind.set(key as CrewPersonaPackBanterKind, validLines);
+		}
+	}
+
+	const safeRecord = Object.create(null) as Partial<Record<CrewPersonaPackBanterKind, string[]>>;
+	for (const [kind, lines] of byKind.entries()) {
+		safeRecord[kind] = lines;
+	}
+	return Object.assign({}, safeRecord);
+}
+
+function parseCrewPersonaPackPersona(
+	pluginId: string,
+	packId: string,
+	packLocalId: string,
+	raw: unknown,
+	errors: string[]
+): CrewPersonaPackPersonaContribution | null {
+	if (!isPlainObject(raw)) {
+		errors.push(`[${pluginId}] crew persona pack "${packLocalId}" persona entry is not an object`);
+		return null;
+	}
+	const protoKey = findPrototypePollutionKey(raw);
+	if (protoKey) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona rejected forbidden prototype key "${protoKey}"`
+		);
+		return null;
+	}
+	const forbidden = findForbiddenCrewPackField(raw);
+	if (forbidden) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona rejected forbidden field "${forbidden}"`
+		);
+		return null;
+	}
+	const rawId = typeof raw.id === 'string' ? raw.id.trim().toLowerCase() : '';
+	if (!CREW_PERSONA_SLUG_PATTERN.test(rawId)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona id "${String(raw.id)}" is invalid`
+		);
+		return null;
+	}
+	if (CREW_RESERVED_SLUG_SET.has(rawId)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${rawId}" collides with a reserved built-in Crew slug and was rejected`
+		);
+		return null;
+	}
+	if (!isNonEmptyString(raw.displayName)) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${rawId}" is missing a displayName`
+		);
+		return null;
+	}
+	const displayName = stripBidiAndControl(raw.displayName).slice(
+		0,
+		CREW_PERSONA_PACK_LIMITS.maxLabelChars
+	);
+	if (!displayName) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${rawId}" displayName is empty after sanitization`
+		);
+		return null;
+	}
+	if (!isNonEmptyString(raw.accentColor) || !HEX_COLOR_PATTERN.test(raw.accentColor.trim())) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${packLocalId}" persona "${rawId}" accentColor must be #rrggbb`
+		);
+		return null;
+	}
+	const badgeIcon = parseCrewPackSvgIcon(pluginId, packLocalId, rawId, raw.badgeIcon, errors);
+	if (!badgeIcon) return null;
+
+	const banter = parseCrewPackBanter(
+		pluginId,
+		packLocalId,
+		rawId,
+		raw.banter ?? raw.banterLines,
+		errors
+	);
+	if (banter === null) return null;
+
+	const alterEgos: CrewPersonaPackAlterEgoContribution[] = [];
+	if (raw.alterEgos !== undefined) {
+		if (!Array.isArray(raw.alterEgos)) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${packLocalId}" persona "${rawId}" alterEgos must be an array`
+			);
+		} else {
+			for (const entry of raw.alterEgos.slice(0, CREW_PERSONA_PACK_LIMITS.maxAlterEgosPerPersona)) {
+				if (!isPlainObject(entry)) continue;
+				const alterForbidden = findForbiddenCrewPackField(entry);
+				if (alterForbidden) {
+					errors.push(
+						`[${pluginId}] crew persona pack "${packLocalId}" persona "${rawId}" alterEgo rejected forbidden field "${alterForbidden}"`
+					);
+					continue;
+				}
+				const aId = typeof entry.id === 'string' ? entry.id.trim().toLowerCase() : '';
+				const aName = typeof entry.name === 'string' ? stripBidiAndControl(entry.name) : '';
+				if (LOCAL_ID_PATTERN.test(aId) && aName.length > 0 && aName.length <= 40) {
+					alterEgos.push({ id: aId, name: aName });
+				}
+			}
+		}
+	}
+
+	const handle = isNonEmptyString(raw.handle)
+		? stripBidiAndControl(raw.handle).slice(0, CREW_PERSONA_PACK_LIMITS.maxLabelChars)
+		: undefined;
+	const squad = isNonEmptyString(raw.squad)
+		? stripBidiAndControl(raw.squad).slice(0, 48)
+		: undefined;
+	const roleSummary = isNonEmptyString(raw.roleSummary)
+		? stripBidiAndControl(raw.roleSummary).slice(0, CREW_PERSONA_PACK_LIMITS.maxRoleSummaryChars)
+		: undefined;
+
+	return {
+		id: namespaced(packId, rawId),
+		localId: rawId,
+		displayName,
+		...(handle ? { handle } : {}),
+		...(squad ? { squad } : {}),
+		...(roleSummary ? { roleSummary } : {}),
+		accentColor: raw.accentColor.trim(),
+		badgeIcon,
+		alterEgos,
+		banter,
+	};
+}
+
+function parseCrewPersonaPack(
+	pluginId: string,
+	raw: unknown,
+	errors: string[]
+): CrewPersonaPackContribution | null {
+	if (!isPlainObject(raw)) {
+		errors.push(`[${pluginId}] a crewPersonaPacks contribution is not an object`);
+		return null;
+	}
+	const protoKey = findPrototypePollutionKey(raw);
+	if (protoKey) {
+		errors.push(`[${pluginId}] crewPersonaPacks rejected forbidden prototype key "${protoKey}"`);
+		return null;
+	}
+	const byteLength = serializedJsonByteLength(raw);
+	if (byteLength === null || byteLength > CREW_PERSONA_PACK_LIMITS.maxManifestBytes) {
+		errors.push(
+			`[${pluginId}] crewPersonaPacks entry exceeds ${CREW_PERSONA_PACK_LIMITS.maxManifestBytes} byte cap`
+		);
+		return null;
+	}
+	const forbidden = findForbiddenCrewPackField(raw);
+	if (forbidden) {
+		errors.push(`[${pluginId}] crewPersonaPacks entry rejected forbidden field "${forbidden}"`);
+		return null;
+	}
+	const localId = parseLocalId(pluginId, raw, errors);
+	if (!localId) return null;
+	if (!isNonEmptyString(raw.label)) {
+		errors.push(`[${pluginId}] crew persona pack "${localId}" is missing a label`);
+		return null;
+	}
+	const label = stripBidiAndControl(raw.label).slice(0, CREW_PERSONA_PACK_LIMITS.maxLabelChars);
+	if (!label) {
+		errors.push(`[${pluginId}] crew persona pack "${localId}" label is empty after sanitization`);
+		return null;
+	}
+	if (!Array.isArray(raw.personas)) {
+		errors.push(`[${pluginId}] crew persona pack "${localId}" personas must be an array`);
+		return null;
+	}
+	if (raw.personas.length > CREW_PERSONA_PACK_LIMITS.maxPersonasPerPack) {
+		errors.push(
+			`[${pluginId}] crew persona pack "${localId}" exceeds ${CREW_PERSONA_PACK_LIMITS.maxPersonasPerPack} personas per pack`
+		);
+		return null;
+	}
+
+	const id = namespaced(pluginId, localId);
+	const personasBySlug = new Map<string, CrewPersonaPackPersonaContribution>();
+	for (const rawPersona of raw.personas) {
+		const parsed = parseCrewPersonaPackPersona(pluginId, id, localId, rawPersona, errors);
+		if (!parsed) continue;
+		if (personasBySlug.has(parsed.localId)) {
+			errors.push(
+				`[${pluginId}] crew persona pack "${localId}" has duplicate persona id "${parsed.localId}"`
+			);
+			continue;
+		}
+		personasBySlug.set(parsed.localId, parsed);
+	}
+
+	if (personasBySlug.size === 0) {
+		errors.push(`[${pluginId}] crew persona pack "${localId}" has no valid personas`);
+		return null;
+	}
+
+	const description = isNonEmptyString(raw.description)
+		? stripBidiAndControl(raw.description).slice(0, CREW_PERSONA_PACK_LIMITS.maxRoleSummaryChars)
+		: undefined;
+
+	return {
+		id,
+		localId,
+		pluginId,
+		label,
+		...(description ? { description } : {}),
+		personas: [...personasBySlug.values()],
+	};
+}
+
+function collectCrewPersonaPacks(
+	pluginId: string,
+	rawPacks: unknown,
+	out: CrewPersonaPackContribution[],
+	errors: string[]
+): void {
+	const protoKey = findPrototypePollutionKey(rawPacks);
+	if (protoKey) {
+		errors.push(`[${pluginId}] crewPersonaPacks rejected forbidden prototype key "${protoKey}"`);
+		return;
+	}
+	if (!Array.isArray(rawPacks)) {
+		errors.push(`[${pluginId}] crewPersonaPacks must be an array`);
+		return;
+	}
+	const totalBytes = serializedJsonByteLength(rawPacks);
+	if (totalBytes === null || totalBytes > CREW_PERSONA_PACK_LIMITS.maxManifestBytes) {
+		errors.push(
+			`[${pluginId}] crewPersonaPacks exceeds ${CREW_PERSONA_PACK_LIMITS.maxManifestBytes} byte manifest cap`
+		);
+		return;
+	}
+	if (rawPacks.length > CREW_PERSONA_PACK_LIMITS.maxPacksPerPlugin) {
+		errors.push(
+			`[${pluginId}] crewPersonaPacks exceeds ${CREW_PERSONA_PACK_LIMITS.maxPacksPerPlugin} packs per plugin`
+		);
+	}
+	for (const raw of rawPacks.slice(0, CREW_PERSONA_PACK_LIMITS.maxPacksPerPlugin)) {
+		const pack = parseCrewPersonaPack(pluginId, raw, errors);
+		if (pack) out.push(pack);
+	}
 }
 
 function parsePrompt(pluginId: string, raw: unknown, errors: string[]): PromptContribution | null {

@@ -104,6 +104,7 @@ import { execFile } from 'child_process';
 import { PluginManager } from './plugins/plugin-manager';
 import { PluginToolRunProofFiles } from './plugins/plugin-tool-run-proof-file';
 import { getRecord, type PluginRecord } from '../shared/plugins/plugin-registry';
+import { collectContributions } from '../shared/plugins/contributions';
 import { isValidAgentId } from '../shared/agentIds';
 import { RELAY_PLUGIN_ID } from '../shared/plugins/relay-identity';
 import { resolveTrustedKeys } from '../shared/plugins/publisher-keys';
@@ -2120,6 +2121,31 @@ app
 			},
 			tapCallbacks: crewTapCallbacks,
 			pushNotification: appendNotificationHistoryRecord,
+			getRegisteredPersonaPacks: () => {
+				const pm = getActivePluginManager();
+				if (!pm) return [];
+				const sources: Array<{
+					pack: ReturnType<typeof collectContributions>['crewPersonaPacks'][number];
+					pluginName: string;
+					trustStatus: 'trusted' | 'unsigned' | 'untrusted' | 'invalid';
+					pluginEnabled: boolean;
+				}> = [];
+				for (const record of pm.getRegistry().records) {
+					if (record.loadStatus !== 'ok' || !record.manifest) continue;
+					const trustStatus = record.signature?.status ?? 'unsigned';
+					if (trustStatus === 'invalid') continue;
+					const collected = collectContributions(record.manifest);
+					for (const pack of collected.crewPersonaPacks) {
+						sources.push({
+							pack,
+							pluginName: record.manifest.name,
+							trustStatus,
+							pluginEnabled: record.enabled,
+						});
+					}
+				}
+				return sources;
+			},
 		});
 
 		// Plugin manager: discovers installed community plugins, tracks their

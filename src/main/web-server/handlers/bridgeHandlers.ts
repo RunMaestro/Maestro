@@ -219,6 +219,8 @@ export async function handleBridgeInvoke<
 			'crew:rigor-set',
 			'crew:autonomy-set',
 			'crew:export-playbook',
+			'crew:pack-opt-in',
+			'crew:pack-opt-out',
 		].includes(channel)
 	) {
 		logger.warn(

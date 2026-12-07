@@ -42,6 +42,7 @@ import type {
 	CrewExecutiveReviewRequest,
 	CrewHighlightsRequest,
 	CrewMeterRequest,
+	CrewPersonaPackToggleRequest,
 	CrewPostureGetRequest,
 	CrewPostureSetRequest,
 	CrewPushbackListRequest,
@@ -76,6 +77,8 @@ import {
 	type CrewExecutiveReview,
 	type CrewGraphModel,
 	type CrewMeterSnapshot,
+	type CrewPersonaPackSummary,
+	type CrewPersonaPackTrustStatus,
 	type CrewPersonaProfile,
 	type CrewPlaybookExportReceipt,
 	type CrewPlaybookExportRequest,
@@ -108,6 +111,7 @@ import {
 	type EncoreSettingsReader,
 } from '../../shared/encoreFeatureDefaults';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
+import type { CrewPersonaPackContribution } from '../../shared/plugins/contributions';
 import type { NotificationHistoryRecord } from '../../shared/notificationHistory';
 import { computeChemistryMatrix, computeEfficiencyQuadrant } from './analytics-engine';
 import {
@@ -188,6 +192,13 @@ export interface CrewSettingsStore extends EncoreSettingsReader {
 	set(key: string, value: unknown): void;
 }
 
+export interface CrewRegisteredPersonaPackSource {
+	pack: CrewPersonaPackContribution;
+	pluginName: string;
+	trustStatus: CrewPersonaPackTrustStatus;
+	pluginEnabled: boolean;
+}
+
 export interface CrewServiceOptions {
 	settingsStore: CrewSettingsStore;
 	/** Optional explicit path for `<userData>/crew-cache.sqlite`. */
@@ -210,6 +221,8 @@ export interface CrewServiceOptions {
 	getDetectedProviders?: () => readonly string[];
 	/** Optional Tier-0 community plugin persona packs. */
 	getPluginPersonaPacks?: () => readonly CrewPluginPersonaPackEntry[];
+	/** Optional provider returning installed Tier-0 `crewPersonaPacks` with signature trust metadata. */
+	getRegisteredPersonaPacks?: () => readonly CrewRegisteredPersonaPackSource[];
 	/** Optional injectable live Maestro ProcessManager / HistoryManager callbacks. */
 	tapCallbacks?: MaestroTapCallbacks;
 	/** Optional fail-closed zero-tool AI synthesizer adapter. */
@@ -329,6 +342,7 @@ export class CrewService {
 
 	private readonly getActiveWorkspaces: () => readonly WatchedWorkspaceTarget[];
 	private readonly getPluginPersonaPacks: () => readonly CrewPluginPersonaPackEntry[];
+	private readonly getRegisteredPersonaPacks: () => readonly CrewRegisteredPersonaPackSource[];
 	private readonly pushNotification?: (record: NotificationHistoryRecord) => void;
 	private readonly notifiedEntities = new Set<string>();
 	private readonly throttleMs: number;
@@ -353,6 +367,7 @@ export class CrewService {
 		this.settingsStore = options.settingsStore;
 		this.getActiveWorkspaces = options.getActiveWorkspaces ?? (() => []);
 		this.getPluginPersonaPacks = options.getPluginPersonaPacks ?? (() => []);
+		this.getRegisteredPersonaPacks = options.getRegisteredPersonaPacks ?? (() => []);
 		this.pushNotification = options.pushNotification;
 		this.throttleMs = Math.max(IPC_THROTTLE_MS, options.throttleMs ?? IPC_THROTTLE_MS);
 		this.now = options.now ?? (() => Date.now());
@@ -729,12 +744,46 @@ export class CrewService {
 		});
 	}
 
+	private collectOptedInPluginPersonaEntries(): CrewPluginPersonaPackEntry[] {
+		const entries: CrewPluginPersonaPackEntry[] = [...this.getPluginPersonaPacks()];
+		const optInMap = new Map(this.cacheDb.listPersonaPackOptIns().map((row) => [row.packId, row]));
+		for (const source of this.getRegisteredPersonaPacks()) {
+			if (source.trustStatus === 'invalid') continue;
+			const optRow = optInMap.get(source.pack.id);
+			// Floor #8: unsigned/untrusted Tier-0 crewPersonaPacks NEVER auto-enable;
+			// require explicit persisted opt-in in crew-cache.sqlite.
+			const isActive =
+				source.trustStatus === 'trusted'
+					? source.pluginEnabled && optRow?.optedIn !== false
+					: optRow?.optedIn === true;
+			if (!isActive) continue;
+
+			for (const persona of source.pack.personas) {
+				entries.push({
+					id: persona.localId,
+					handle: persona.handle ?? persona.displayName,
+					displayName: persona.displayName,
+					squad: persona.squad ?? 'domaincraft',
+					roleSummary: persona.roleSummary ?? '',
+					accentColor: persona.accentColor,
+					badgeIcon: persona.badgeIcon,
+					alterEgos: persona.alterEgos,
+					pluginId: source.pack.pluginId,
+					packId: source.pack.id,
+					trustStatus: source.trustStatus,
+					optedIn: true,
+				});
+			}
+		}
+		return entries;
+	}
+
 	private buildMergedRoster(filter: CrewRosterFilter = {}): CrewPersonaProfile[] {
 		this.ensureCacheOpen();
 		const settings = this.readSettingsInternal();
 		const registry = readCrewRegistry({
 			configDirOverride: settings.configDirOverride,
-			pluginPersonaPacks: this.getPluginPersonaPacks(),
+			pluginPersonaPacks: this.collectOptedInPluginPersonaEntries(),
 		});
 
 		const engagedMap: Record<string, CrewEngagementStatus> = {};
@@ -2220,6 +2269,101 @@ export class CrewService {
 			localRuns,
 			banterHistory,
 		});
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 9: Tier-0 Community Persona Flavor Packs (Floor #8)
+	// -----------------------------------------------------------------------
+
+	private toPersonaPackSummary(
+		source: CrewRegisteredPersonaPackSource,
+		optInRow: { optedIn: boolean; updatedAtMs: number } | undefined
+	): CrewPersonaPackSummary {
+		const optedIn = optInRow?.optedIn === true;
+		const active =
+			source.trustStatus === 'invalid'
+				? false
+				: source.trustStatus === 'trusted'
+					? source.pluginEnabled && optInRow?.optedIn !== false
+					: optedIn;
+		return {
+			packId: source.pack.id,
+			localId: source.pack.localId,
+			pluginId: source.pack.pluginId,
+			pluginName: source.pluginName,
+			label: source.pack.label,
+			...(source.pack.description ? { description: source.pack.description } : {}),
+			trustStatus: source.trustStatus,
+			provenanceBadge:
+				source.trustStatus === 'trusted' ? 'Verified Plugin' : 'Community / Unverified',
+			optedIn,
+			active,
+			personaCount: source.pack.personas.length,
+			personas: source.pack.personas.map((persona) => {
+				const allBanter = Object.values(persona.banter).flatMap((lines) => lines ?? []);
+				return {
+					id: persona.id,
+					localId: persona.localId,
+					displayName: persona.displayName,
+					accentColor: persona.accentColor,
+					badgeIcon: {
+						path: persona.badgeIcon.path,
+						viewBox: persona.badgeIcon.viewBox,
+					},
+					banterCount: allBanter.length,
+					sampleBanter: allBanter.slice(0, 3),
+				};
+			}),
+			updatedAtMs: optInRow?.updatedAtMs ?? null,
+		};
+	}
+
+	/**
+	 * List all installed Tier-0 `crewPersonaPacks` with Floor #8 trust provenance and
+	 * persisted explicit opt-in state from `crew-cache.sqlite`.
+	 */
+	listPersonaPacks(): CrewPersonaPackSummary[] {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const optInMap = new Map(this.cacheDb.listPersonaPackOptIns().map((row) => [row.packId, row]));
+		const summaries = this.getRegisteredPersonaPacks()
+			.filter((source) => source.trustStatus !== 'invalid')
+			.map((source) => this.toPersonaPackSummary(source, optInMap.get(source.pack.id)));
+		return this.scrub(summaries, false);
+	}
+
+	/**
+	 * Explicitly opt in or opt out a Tier-0 `crewPersonaPacks` pack in `crew-cache.sqlite` (Floor #8).
+	 */
+	setPersonaPackOptIn(
+		req: CrewPersonaPackToggleRequest,
+		optedIn: boolean,
+		updatedBy = 'human-desktop'
+	): CrewPersonaPackSummary {
+		this.requireCrew();
+		this.ensureCacheOpen();
+		const packId = typeof req?.packId === 'string' ? req.packId.trim() : '';
+		if (!packId) {
+			throw new Error('packId is required');
+		}
+		const source = this.getRegisteredPersonaPacks().find((entry) => entry.pack.id === packId);
+		if (!source) {
+			throw new Error(`Crew persona pack not found: ${packId}`);
+		}
+		if (source.trustStatus === 'invalid') {
+			throw new Error(
+				`Crew persona pack "${packId}" has an invalid signature and cannot be enabled`
+			);
+		}
+		const row = this.cacheDb.setPersonaPackOptIn({
+			packId: source.pack.id,
+			pluginId: source.pack.pluginId,
+			optedIn,
+			updatedAtMs: this.now(),
+			updatedBy,
+		});
+		this.scheduleDelta({ kind: 'roster_updated' });
+		return this.scrub(this.toPersonaPackSummary(source, row), false);
 	}
 }
 

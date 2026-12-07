@@ -23,6 +23,7 @@ import {
 	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
+	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
@@ -54,6 +55,7 @@ import type {
 	CrewExecutiveReview,
 	CrewGraphModel,
 	CrewMeterSnapshot,
+	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
 	CrewPlaybookExportRequest,
@@ -247,6 +249,18 @@ export function createCrewApi() {
 		/** Generate a Crew Yearbook Card (`md`, `svg`, or `json`; defaults to `sanitized: true`). */
 		exportYearbook: (req?: CrewYearbookRequest): Promise<CrewYearbookCard> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.exportYearbook, req),
+
+		/** List installed Tier-0 `crewPersonaPacks` with Floor #8 provenance and opt-in state. */
+		listPersonaPacks: (): Promise<CrewPersonaPackSummary[]> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.packsList),
+
+		/** Explicitly opt in a Tier-0 community `crewPersonaPacks` pack in `crew-cache.sqlite`. */
+		optInPersonaPack: (req: CrewPersonaPackToggleRequest): Promise<CrewPersonaPackSummary> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.packOptIn, req),
+
+		/** Explicitly opt out a Tier-0 community `crewPersonaPacks` pack in `crew-cache.sqlite`. */
+		optOutPersonaPack: (req: CrewPersonaPackToggleRequest): Promise<CrewPersonaPackSummary> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.packOptOut, req),
 
 		/** Subscribe to coalesced (`<= 4 Hz` / `250ms`) Crew state delta pushes. Returns unsubscribe fn. */
 		onStateChanged: (handler: (delta: CrewStateDelta) => void): (() => void) => {

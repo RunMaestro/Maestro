@@ -15,7 +15,17 @@ import {
 	isValidCrewPersonaId,
 	MAX_SIDECAR_BYTES,
 } from '../../../shared/crew/constants';
-import type { CrewAlterEgo, CrewPersonaKind, CrewPersonaProfile } from '../../../shared/crew/types';
+import type {
+	CrewAlterEgo,
+	CrewPersonaKind,
+	CrewPersonaPackTrustStatus,
+	CrewPersonaProfile,
+} from '../../../shared/crew/types';
+import {
+	CREW_PERSONA_PACK_LIMITS,
+	CREW_RESERVED_BUILTIN_PERSONA_SLUGS,
+} from '../../../shared/plugins/contributions';
+import { mergeContributions } from '../../../shared/plugins/contribution-registry';
 import {
 	assertPathContainedInRoot,
 	readBoundedFileSync,
@@ -68,6 +78,16 @@ export interface CrewPluginPersonaPackEntry {
 	alterEgos?: CrewAlterEgo[];
 	accentColor?: string;
 	avatarDataUrl?: string | null;
+	/** Host-owned safe SVG icon data (Floor #8). */
+	badgeIcon?: { path: string; viewBox: string };
+	/** Owning plugin ID for non-suppressible provenance. */
+	pluginId?: string;
+	/** Fully-qualified pack ID (`<pluginId>/<packLocalId>`). */
+	packId?: string;
+	/** Signature trust status of the owning plugin. */
+	trustStatus?: CrewPersonaPackTrustStatus;
+	/** Explicit per-pack opt-in state from `crew-cache.sqlite` (Floor #8). */
+	optedIn?: boolean;
 }
 
 export interface CrewRegistryReadOptions {
@@ -284,10 +304,55 @@ function buildBuiltinProfile(
 // Main Registry Reader
 // ---------------------------------------------------------------------------
 
+const RESERVED_BUILTIN_SLUG_SET: ReadonlySet<string> = new Set<string>(
+	CREW_RESERVED_BUILTIN_PERSONA_SLUGS
+);
+const SAFE_PACK_SVG_PATH_RE = /^[MmLlHhVvCcSsQqTtAaZz0-9 ,.+\-eE]+$/;
+const SAFE_PACK_VIEWBOX_NUM_RE = /^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][+-]?\d+)?$/;
+
+function buildSafePackBadgeDataUrl(
+	badgeIcon: { path: string; viewBox: string } | undefined,
+	accentColor: string,
+	polarity: 'dark' | 'light'
+): string | null {
+	if (!badgeIcon || typeof badgeIcon.path !== 'string' || typeof badgeIcon.viewBox !== 'string') {
+		return null;
+	}
+	const pathData = badgeIcon.path.trim();
+	if (
+		!pathData ||
+		Buffer.byteLength(pathData, 'utf8') > CREW_PERSONA_PACK_LIMITS.maxSvgPathBytes ||
+		!SAFE_PACK_SVG_PATH_RE.test(pathData)
+	) {
+		return null;
+	}
+	const vbParts = badgeIcon.viewBox.trim().split(/[ ,]+/);
+	if (vbParts.length !== 4 || vbParts.some((p) => !SAFE_PACK_VIEWBOX_NUM_RE.test(p))) {
+		return null;
+	}
+	const nums = vbParts.map((p) => Number(p));
+	if (
+		nums.some((n) => !Number.isFinite(n) || Math.abs(n) > CREW_PERSONA_PACK_LIMITS.maxViewBoxAbs) ||
+		nums[2] <= 0 ||
+		nums[3] <= 0
+	) {
+		return null;
+	}
+	const safeColor = /^#[0-9a-fA-F]{6}$/.test(accentColor) ? accentColor : '#0891B2';
+	const bg = polarity === 'dark' ? '#18181B' : '#F4F4F5';
+	const vb = `${nums[0]} ${nums[1]} ${nums[2]} ${nums[3]}`;
+	const svg =
+		`<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="${vb}">` +
+		`<rect x="${nums[0]}" y="${nums[1]}" width="${nums[2]}" height="${nums[3]}" fill="${bg}"/>` +
+		`<path d="${pathData}" fill="${safeColor}"/>` +
+		`</svg>`;
+	return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
+}
+
 /**
  * Read `$CREW_CONFIG_DIR/registry.json` and `$CREW_CONFIG_DIR/registry/personas/*.json`
  * safely via `path-safety.ts` and merge with the canonical fallback catalog and any
- * Tier-0 plugin `crewPersonaPacks`.
+ * Tier-0 plugin `crewPersonaPacks` under strict Floor #8 built-in-wins precedence.
  */
 export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewRegistrySnapshot {
 	const polarity = options.polarity ?? 'dark';
@@ -300,84 +365,133 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 		byId.set(entry.id, buildBuiltinProfile(entry, polarity));
 	}
 
-	// 2. Merge optional Tier-0 plugin persona packs
-	if (options.pluginPersonaPacks) {
+	// Helper merging optional Tier-0 community plugin persona packs AFTER built-ins and
+	// `$CREW_CONFIG_DIR` registry personas so built-in/registry entries ALWAYS win (Floor #8).
+	const mergePluginPersonaPacks = (): void => {
+		if (!options.pluginPersonaPacks || options.pluginPersonaPacks.length === 0) return;
+
+		const grouped = new Map<string, CrewPersonaProfile[]>();
 		for (const pack of options.pluginPersonaPacks) {
 			const id = pack.id?.trim().toLowerCase();
 			if (!isValidCrewPersonaId(id)) continue;
-			const existing = byId.get(id);
-			const squad = sanitizeUntrustedText(pack.squad ?? existing?.squad ?? 'domaincraft', {
+
+			const pluginId = pack.pluginId?.trim() || 'community-plugin';
+			const packId = pack.packId?.trim() || `${pluginId}/pack`;
+			const trustStatus: CrewPersonaPackTrustStatus = pack.trustStatus ?? 'unsigned';
+
+			// Floor #8: tampered plugins are fully inert; unsigned/untrusted packs require explicit opt-in
+			// whenever trustStatus/optedIn is provided by the plugin registry loader.
+			if (trustStatus === 'invalid') {
+				warnings.push({
+					file: packId,
+					reason: `Rejected persona "${id}" from tampered plugin "${pluginId}"`,
+				});
+				continue;
+			}
+			if (pack.optedIn === false) {
+				continue;
+			}
+			if (
+				pack.trustStatus !== undefined &&
+				pack.trustStatus !== 'trusted' &&
+				pack.optedIn !== true
+			) {
+				warnings.push({
+					file: packId,
+					reason: `Skipped unsigned/untrusted persona "${id}" from "${packId}" (explicit opt-in required)`,
+				});
+				continue;
+			}
+
+			// Floor #8: Strictly reserve all 15 built-in Crew slugs (NO "Flavor Overlay on Built-In").
+			if (RESERVED_BUILTIN_SLUG_SET.has(id)) {
+				warnings.push({
+					file: packId,
+					reason: `Rejected persona "${id}" from "${packId}": reserved built-in Crew slug cannot be shadowed`,
+				});
+				continue;
+			}
+
+			const squad = sanitizeUntrustedText(pack.squad ?? 'domaincraft', {
 				preserveNewlines: false,
 				maxChars: 48,
 			});
 			const accentColor =
 				pack.accentColor && /^#[0-9a-fA-F]{6}$/.test(pack.accentColor)
 					? pack.accentColor
-					: (existing?.accentColor ?? SQUAD_ACCENT_COLORS[squad] ?? '#0891B2');
-			const displayName = sanitizeUntrustedText(
-				pack.displayName ?? pack.handle ?? existing?.displayName ?? id,
-				{ preserveNewlines: false, maxChars: 64 }
-			);
+					: (SQUAD_ACCENT_COLORS[squad] ?? '#0891B2');
+			const displayName = sanitizeUntrustedText(pack.displayName ?? pack.handle ?? id, {
+				preserveNewlines: false,
+				maxChars: 64,
+			});
 			const safeAvatar =
-				pack.avatarDataUrl &&
+				buildSafePackBadgeDataUrl(pack.badgeIcon, accentColor, polarity) ??
+				(pack.avatarDataUrl &&
 				/^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i.test(pack.avatarDataUrl)
 					? pack.avatarDataUrl
-					: (existing?.avatarDataUrl ??
-						buildDeterministicMonogramDataUrl(displayName, accentColor, polarity));
+					: buildDeterministicMonogramDataUrl(displayName, accentColor, polarity));
 
-			byId.set(id, {
+			const profile: CrewPersonaProfile = {
 				id,
-				handle: sanitizeUntrustedText(pack.handle ?? existing?.handle ?? displayName, {
+				handle: sanitizeUntrustedText(pack.handle ?? displayName, {
 					preserveNewlines: false,
 					maxChars: 64,
 				}),
 				displayName,
-				version: sanitizeUntrustedText(pack.version ?? existing?.version ?? '1.0.0', {
+				version: sanitizeUntrustedText(pack.version ?? '1.0.0', {
 					preserveNewlines: false,
 					maxChars: 32,
 				}),
-				kind: normalizePersonaKind(pack.kind, existing?.kind ?? 'plugin_pack'),
+				kind: normalizePersonaKind(pack.kind, 'plugin_pack'),
 				squad,
-				roleSummary: sanitizeUntrustedText(pack.roleSummary ?? existing?.roleSummary ?? '', {
+				roleSummary: sanitizeUntrustedText(pack.roleSummary ?? '', {
 					preserveNewlines: false,
 					maxChars: 240,
 				}),
-				wireEnvelope:
-					pack.wireEnvelope !== undefined
-						? pack.wireEnvelope
-							? sanitizeUntrustedText(pack.wireEnvelope, { preserveNewlines: false, maxChars: 64 })
-							: null
-						: (existing?.wireEnvelope ?? null),
-				storeFile:
-					pack.storeFile !== undefined
-						? pack.storeFile
-							? sanitizeUntrustedText(pack.storeFile, { preserveNewlines: false, maxChars: 64 })
-							: null
-						: (existing?.storeFile ?? null),
-				skills: pack.skills ? normalizeStringArray(pack.skills) : (existing?.skills ?? [id]),
-				gates: pack.gates ? normalizeStringArray(pack.gates) : (existing?.gates ?? []),
-				pushbackDomain: sanitizeUntrustedText(
-					pack.pushbackDomain ?? existing?.pushbackDomain ?? 'custom',
-					{ preserveNewlines: false, maxChars: 64 }
-				),
-				alterEgos: pack.alterEgos
-					? normalizeAlterEgos(pack.alterEgos)
-					: (existing?.alterEgos ?? []),
-				activeAlterEgoId: existing?.activeAlterEgoId ?? pack.alterEgos?.[0]?.id ?? null,
+				wireEnvelope: null,
+				storeFile: null,
+				skills: [],
+				gates: [],
+				pushbackDomain: 'custom',
+				alterEgos: pack.alterEgos ? normalizeAlterEgos(pack.alterEgos) : [],
+				activeAlterEgoId: pack.alterEgos?.[0]?.id ?? null,
 				avatarDataUrl: safeAvatar,
 				accentColor,
 				installed: true,
-				hired: existing?.hired ?? false,
-				engagementStatus: existing?.engagementStatus ?? 'idle',
-				rigorLevel: existing?.rigorLevel ?? 'full',
-				banterLevel: existing?.banterLevel ?? 'playful',
-				nickname: existing?.nickname ?? null,
+				hired: false,
+				engagementStatus: 'idle',
+				rigorLevel: 'full',
+				banterLevel: 'playful',
+				nickname: null,
 				source: 'plugin_pack',
-			});
-		}
-	}
+				packProvenance: {
+					pluginId,
+					packId,
+					trustStatus,
+					badge: trustStatus === 'trusted' ? 'Verified Plugin' : 'Community / Unverified',
+				},
+			};
 
-	// 3. Check `$CREW_CONFIG_DIR` existence cleanly
+			const bucket = grouped.get(pluginId) ?? [];
+			bucket.push(profile);
+			grouped.set(pluginId, bucket);
+		}
+
+		const merged = mergeContributions(
+			Array.from(byId.values()),
+			Array.from(grouped.entries()).map(([pluginId, items]) => ({ pluginId, items })),
+			{ reservedIds: RESERVED_BUILTIN_SLUG_SET }
+		);
+		for (const err of merged.errors) {
+			warnings.push({ file: 'crewPersonaPacks', reason: err });
+		}
+		byId.clear();
+		for (const entry of merged.items) {
+			byId.set(entry.item.id, entry.item);
+		}
+	};
+
+	// 2. Check `$CREW_CONFIG_DIR` existence cleanly
 	let configDirExists = false;
 	try {
 		const st = fs.lstatSync(configDir);
@@ -387,6 +501,7 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 	}
 
 	if (!configDirExists) {
+		mergePluginPersonaPacks();
 		const personas = Array.from(byId.values());
 		return {
 			configDirExists: false,
@@ -576,6 +691,7 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 		});
 	}
 
+	mergePluginPersonaPacks();
 	const personas = Array.from(byId.values());
 	return {
 		configDirExists: true,

@@ -137,6 +137,13 @@ const mockCrewService = {
 		sanitized: true,
 		renderedContent: '<svg></svg>',
 	})),
+	listPersonaPacks: vi.fn(() => []),
+	setPersonaPackOptIn: vi.fn((req: { packId?: string }, optedIn: boolean) => ({
+		packId: req?.packId ?? 'com.community/pack',
+		optedIn,
+		active: optedIn,
+		provenanceBadge: 'Community / Unverified',
+	})),
 };
 
 let serviceAvailable = true;

@@ -15,6 +15,7 @@ beforeEach(() => setPluginsEnabled(true));
 const EMPTY: AggregatedContributions = {
 	themes: [],
 	iconPacks: [],
+	crewPersonaPacks: [],
 	prompts: [],
 	settings: [],
 	commandMacros: [],

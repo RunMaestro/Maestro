@@ -30,7 +30,7 @@ const METHODS: Record<string, string> = {
 	// Safe Crew read/write channels for web-desktop. `set-visibility` stays desktop-only
 	// (a remote browser tab must not pause host watchers), and host-mutating setup actions
 	// (`setup-install`, `setup-update`, `setup-cancel`) stay desktop + CLI-only.
-	crew: 'analytics-chemistry analytics-quadrant banter banter-history chaos-drill diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight roster roster-action settings-get settings-set setup-preview setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
+	crew: 'analytics-chemistry analytics-quadrant banter banter-history chaos-drill diagram-export diff-attribution dossier dossier-export draft-squad export-playbook export-review export-yearbook highlights meter-get pack-opt-in pack-opt-out packs-list posture-get posture-set pushback-list pushback-resolve refresh refresh-highlight roster roster-action settings-get settings-set setup-preview setup-status setup-validate standup-digest status task-graph tasks trophies validate-repo-file-path watchdog-ack',
 	'cross-agent': 'cancel send',
 	'cue-stats': 'get-aggregation get-historical-conductor-credit',
 	// setActive is absent on purpose: it is one host-wide visibility flag, and a

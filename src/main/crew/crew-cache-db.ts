@@ -34,12 +34,20 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 // ---------------------------------------------------------------------------
 
 export const CREW_CACHE_DB_FILENAME = 'crew-cache.sqlite';
-export const CREW_CACHE_SCHEMA_VERSION = 2;
+export const CREW_CACHE_SCHEMA_VERSION = 3;
 const CREW_CACHE_BUSY_TIMEOUT_MS = 3000;
 
 // ---------------------------------------------------------------------------
 // Row Types
 // ---------------------------------------------------------------------------
+
+export interface CrewPersonaPackOptInRow {
+	packId: string;
+	pluginId: string;
+	optedIn: boolean;
+	updatedAtMs: number;
+	updatedBy: string;
+}
 
 export interface CrewCacheInitInfo {
 	dbPath: string;
@@ -426,6 +434,20 @@ CREATE TABLE IF NOT EXISTS crew_watchdog_cooldowns (
 	acknowledged_run_key TEXT,
 	PRIMARY KEY (persona_id, workspace_id)
 );
+`,
+	},
+	{
+		version: 3,
+		description: 'Phase 9 Tier-0 crewPersonaPacks explicit per-pack opt-in state (Floor #8)',
+		sql: `
+CREATE TABLE IF NOT EXISTS crew_persona_pack_opt_ins (
+	pack_id TEXT PRIMARY KEY,
+	plugin_id TEXT NOT NULL,
+	opted_in INTEGER NOT NULL DEFAULT 0 CHECK (opted_in IN (0, 1)),
+	updated_at_ms INTEGER NOT NULL,
+	updated_by TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_crew_persona_pack_opt_ins_plugin ON crew_persona_pack_opt_ins(plugin_id, updated_at_ms DESC);
 `,
 	},
 ];
@@ -1255,5 +1277,67 @@ export class CrewCacheDB {
 			)
 			.run(nextTurns, personaId, workspaceId);
 		return nextTurns;
+	}
+
+	// -----------------------------------------------------------------------
+	// Phase 9: Tier-0 crewPersonaPacks explicit opt-in state (Floor #8)
+	// -----------------------------------------------------------------------
+
+	getPersonaPackOptIn(packId: string): CrewPersonaPackOptInRow | null {
+		const r = this.database
+			.prepare('SELECT * FROM crew_persona_pack_opt_ins WHERE pack_id = ?')
+			.get(packId) as Record<string, unknown> | undefined;
+		if (!r) return null;
+		return {
+			packId: String(r.pack_id),
+			pluginId: String(r.plugin_id),
+			optedIn: Number(r.opted_in) === 1,
+			updatedAtMs: Number(r.updated_at_ms),
+			updatedBy: String(r.updated_by),
+		};
+	}
+
+	listPersonaPackOptIns(): CrewPersonaPackOptInRow[] {
+		const rows = this.database
+			.prepare('SELECT * FROM crew_persona_pack_opt_ins ORDER BY pack_id ASC')
+			.all() as Array<Record<string, unknown>>;
+		return rows.map((r) => ({
+			packId: String(r.pack_id),
+			pluginId: String(r.plugin_id),
+			optedIn: Number(r.opted_in) === 1,
+			updatedAtMs: Number(r.updated_at_ms),
+			updatedBy: String(r.updated_by),
+		}));
+	}
+
+	setPersonaPackOptIn(row: CrewPersonaPackOptInRow): CrewPersonaPackOptInRow {
+		this.database
+			.prepare(
+				`INSERT INTO crew_persona_pack_opt_ins (
+					pack_id, plugin_id, opted_in, updated_at_ms, updated_by
+				) VALUES (
+					@packId, @pluginId, @optedInInt, @updatedAtMs, @updatedBy
+				)
+				ON CONFLICT(pack_id) DO UPDATE SET
+					plugin_id = excluded.plugin_id,
+					opted_in = excluded.opted_in,
+					updated_at_ms = excluded.updated_at_ms,
+					updated_by = excluded.updated_by`
+			)
+			.run({
+				packId: row.packId,
+				pluginId: row.pluginId,
+				optedInInt: row.optedIn ? 1 : 0,
+				updatedAtMs: row.updatedAtMs,
+				updatedBy: row.updatedBy,
+			});
+		return row;
+	}
+
+	deletePersonaPackOptIn(packId: string): boolean {
+		const res = this.database
+			.prepare('DELETE FROM crew_persona_pack_opt_ins WHERE pack_id = ?')
+			.run(packId);
+		return res.changes > 0;
 	}
 }

@@ -117,6 +117,13 @@ export interface CrewPersonaProfile {
 	banterLevel: CrewBanterLevel;
 	nickname: string | null;
 	source: 'crew_registry' | 'workspace_manifest' | 'plugin_pack' | 'builtin_fallback' | 'ephemeral';
+	/** Optional provenance for Tier-0 community plugin persona packs (Floor #8). */
+	packProvenance?: {
+		pluginId: string;
+		packId: string;
+		trustStatus: CrewPersonaPackTrustStatus;
+		badge: 'Community / Unverified' | 'Verified Plugin';
+	} | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -1523,6 +1530,44 @@ export function isCrewDossierFirewallIntact(dossier: CrewDossier): boolean {
 	if (dossier.socialStats.commendations.some((c) => c.nonVvBadge !== true)) return false;
 	if (dossier.socialStats.recentBanter.some((b) => b.nonVvBadge !== true)) return false;
 	return true;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 9 Tier-0 Community Persona Flavor Packs (Floor #8)
+// ---------------------------------------------------------------------------
+
+export type CrewPersonaPackTrustStatus = 'trusted' | 'unsigned' | 'untrusted' | 'invalid';
+
+export interface CrewPersonaPackPersonaPreview {
+	id: string;
+	localId: string;
+	displayName: string;
+	accentColor: string;
+	badgeIcon: {
+		path: string;
+		viewBox: string;
+	};
+	banterCount: number;
+	sampleBanter: string[];
+}
+
+export interface CrewPersonaPackSummary {
+	packId: string;
+	localId: string;
+	pluginId: string;
+	pluginName: string;
+	label: string;
+	description?: string;
+	trustStatus: CrewPersonaPackTrustStatus;
+	/** Floor #8: unsigned/untrusted community packs always carry `Community / Unverified`. */
+	provenanceBadge: 'Community / Unverified' | 'Verified Plugin';
+	/** Persisted explicit user opt-in in `crew-cache.sqlite`. */
+	optedIn: boolean;
+	/** True when actively merged into Crew Composer & banter (requires explicit opt-in if unsigned/untrusted). */
+	active: boolean;
+	personaCount: number;
+	personas: CrewPersonaPackPersonaPreview[];
+	updatedAtMs: number | null;
 }
 
 /**

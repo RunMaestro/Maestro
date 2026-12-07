@@ -141,6 +141,7 @@ function contributionsWith(setting?: SettingContribution): AggregatedContributio
 	return {
 		themes: [],
 		iconPacks: [],
+		crewPersonaPacks: [],
 		prompts: [],
 		settings: setting ? [setting] : [],
 		commandMacros: [],
@@ -635,5 +636,149 @@ describe('ExtensionDetails sub-tabs - removed action-row affordances', () => {
 
 		fireEvent.click(screen.getByTestId('extension-subtab-permissions'));
 		expect(screen.queryByTestId('extension-configure')).not.toBeInTheDocument();
+	});
+});
+
+describe('ExtensionDetails - Tier-0 crewPersonaPacks preview & opt-in (Floor #8)', () => {
+	it('renders host-owned SVG path preview, Built-In Precedence Locked, Community / Unverified badge, and opt-in toggle', async () => {
+		const pluginId = 'com.community.arcade';
+		const packId = `${pluginId}/retro`;
+		const listPersonaPacks = vi.fn(async () => [
+			{
+				packId,
+				localId: 'retro',
+				pluginId,
+				pluginName: 'Arcade Pack',
+				label: 'Retro Arcade Crew',
+				trustStatus: 'unsigned' as const,
+				provenanceBadge: 'Community / Unverified' as const,
+				optedIn: false,
+				active: false,
+				personaCount: 1,
+				personas: [],
+				updatedAtMs: null,
+			},
+		]);
+		const optInPersonaPack = vi.fn(async () => ({
+			packId,
+			localId: 'retro',
+			pluginId,
+			pluginName: 'Arcade Pack',
+			label: 'Retro Arcade Crew',
+			trustStatus: 'unsigned' as const,
+			provenanceBadge: 'Community / Unverified' as const,
+			optedIn: true,
+			active: true,
+			personaCount: 1,
+			personas: [],
+			updatedAtMs: 123,
+		}));
+		const optOutPersonaPack = vi.fn(async () => ({
+			packId,
+			localId: 'retro',
+			pluginId,
+			pluginName: 'Arcade Pack',
+			label: 'Retro Arcade Crew',
+			trustStatus: 'unsigned' as const,
+			provenanceBadge: 'Community / Unverified' as const,
+			optedIn: false,
+			active: false,
+			personaCount: 1,
+			personas: [],
+			updatedAtMs: 124,
+		}));
+
+		const prevCrew = (window.maestro as unknown as Record<string, unknown>).crew;
+		(window.maestro as unknown as Record<string, unknown>).crew = {
+			listPersonaPacks,
+			optInPersonaPack,
+			optOutPersonaPack,
+		};
+
+		try {
+			const record: PluginRecord = {
+				id: pluginId,
+				source: `/plugins/${pluginId}`,
+				folderName: pluginId,
+				enabled: false,
+				loadStatus: 'ok',
+				signature: { status: 'unsigned' },
+				errors: [],
+				manifest: {
+					id: pluginId,
+					name: 'Arcade Pack',
+					version: '1.0.0',
+					tier: 0,
+					maestro: { minHostApi: '1.32.0' },
+					contributes: {
+						crewPersonaPacks: [
+							{
+								id: 'retro',
+								label: 'Retro Arcade Crew',
+								personas: [
+									{
+										id: 'pixel_ranger',
+										displayName: 'Pixel Ranger',
+										accentColor: '#3B82F6',
+										badgeIcon: {
+											path: 'M12 2L15 9L22 12L15 15L12 22Z',
+											viewBox: '0 0 24 24',
+										},
+										banter: {
+											poke: ['{persona} spotted {count} pixels.'],
+										},
+									},
+								],
+							},
+						],
+					},
+				},
+			};
+			const ext: UnifiedExtension = {
+				key: `plugin:${pluginId}`,
+				kind: 'plugin',
+				id: pluginId,
+				name: 'Arcade Pack',
+				description: 'Community flavor pack.',
+				category: 'ui',
+				state: 'disabled',
+				tier: 0,
+				trust: 'unsigned',
+				version: '1.0.0',
+				loadStatus: 'ok',
+				record,
+			} as UnifiedExtension;
+
+			renderDetails({ ext });
+
+			expect(screen.getByTestId('crew-persona-packs-preview')).toBeInTheDocument();
+			expect(screen.getByTestId('crew-pack-builtin-lock-badge')).toHaveTextContent(
+				'Built-In Precedence Locked'
+			);
+			expect(screen.getByTestId('crew-pack-provenance-badge')).toHaveTextContent(
+				'Community / Unverified'
+			);
+
+			const row = screen.getByTestId('crew-pack-persona-row');
+			const svgPath = row.querySelector('svg path');
+			expect(svgPath?.getAttribute('d')).toBe('M12 2L15 9L22 12L15 15L12 22Z');
+
+			const toggle = screen.getByTestId('crew-pack-opt-in-toggle');
+			expect(toggle).toHaveAttribute('aria-checked', 'false');
+
+			await act(async () => {
+				fireEvent.click(toggle);
+			});
+
+			await waitFor(() => {
+				expect(optInPersonaPack).toHaveBeenCalledWith({ packId });
+				expect(screen.getByTestId('crew-pack-opt-in-toggle')).toHaveAttribute(
+					'aria-checked',
+					'true'
+				);
+			});
+		} finally {
+			(window.maestro as unknown as Record<string, unknown>).crew = prevCrew;
+		}
 	});
 });

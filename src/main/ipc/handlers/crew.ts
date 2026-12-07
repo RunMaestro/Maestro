@@ -30,6 +30,7 @@ import {
 	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
+	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
@@ -275,6 +276,17 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.exportYearbook, 'exportYearbook', (req?: CrewYearbookRequest) =>
 		requireService().exportYearbook(req ?? {})
+	);
+
+	// Phase 9 Tier-0 Community Persona Flavor Packs (CP-10-01)
+	registerGated(CREW_IPC_CHANNELS.packsList, 'packsList', () =>
+		requireService().listPersonaPacks()
+	);
+	registerGated(CREW_IPC_CHANNELS.packOptIn, 'packOptIn', (req: CrewPersonaPackToggleRequest) =>
+		requireService().setPersonaPackOptIn(req, true, 'human-desktop')
+	);
+	registerGated(CREW_IPC_CHANNELS.packOptOut, 'packOptOut', (req: CrewPersonaPackToggleRequest) =>
+		requireService().setPersonaPackOptIn(req, false, 'human-desktop')
 	);
 
 	// Forward throttled state deltas and setup progress events to renderer windows

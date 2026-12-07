@@ -33,6 +33,7 @@ import {
 	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
+	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
@@ -176,6 +177,20 @@ async function dispatchCrewAction(
 			return service.exportExecutiveReview(params as unknown as CrewExecutiveReviewRequest);
 		case 'exportYearbook':
 			return service.exportYearbook(params as unknown as CrewYearbookRequest);
+		case 'packsList':
+			return service.listPersonaPacks();
+		case 'packOptIn':
+			return service.setPersonaPackOptIn(
+				params as unknown as CrewPersonaPackToggleRequest,
+				true,
+				'human-cli'
+			);
+		case 'packOptOut':
+			return service.setPersonaPackOptIn(
+				params as unknown as CrewPersonaPackToggleRequest,
+				false,
+				'human-cli'
+			);
 	}
 }
 

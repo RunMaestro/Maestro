@@ -30,6 +30,7 @@ import {
 	type CrewExecutiveReviewRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
+	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
 	type CrewPushbackListRequest,
@@ -71,6 +72,7 @@ import type {
 	CrewExecutiveReview,
 	CrewExecutiveReviewFormat,
 	CrewMeterSnapshot,
+	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
 	CrewPlaybookExportRequest,
@@ -102,6 +104,8 @@ import type {
 	CrewYearbookHorizon,
 } from '../../shared/crew/types';
 import type { EncoreFeatureDefaults } from '../../shared/encoreFeatureDefaults';
+import { collectContributions } from '../../shared/plugins/contributions';
+import { validatePluginManifest } from '../../shared/plugins/plugin-manifest';
 import type { CrewCommandRunner } from '../../main/crew/crew-setup-service';
 import { ExitCode, exitWith } from '../exit-codes';
 import { formatTextTable } from '../output/formatter';
@@ -335,6 +339,45 @@ async function runOfflineCrewAction<T>(
 		)
 	);
 
+	const discoverOfflinePersonaPacks = () => {
+		const pluginsRoot = path.join(configDir, 'plugins');
+		if (!fs.existsSync(pluginsRoot)) return [];
+		const sources: Array<{
+			pack: ReturnType<typeof collectContributions>['crewPersonaPacks'][number];
+			pluginName: string;
+			trustStatus: 'trusted' | 'unsigned' | 'untrusted' | 'invalid';
+			pluginEnabled: boolean;
+		}> = [];
+		let entries: fs.Dirent[] = [];
+		try {
+			entries = fs.readdirSync(pluginsRoot, { withFileTypes: true });
+		} catch {
+			return [];
+		}
+		for (const entry of entries) {
+			if (!entry.isDirectory() || entry.isSymbolicLink()) continue;
+			const manifestPath = path.join(pluginsRoot, entry.name, 'plugin.json');
+			if (!fs.existsSync(manifestPath)) continue;
+			try {
+				const raw: unknown = JSON.parse(fs.readFileSync(manifestPath, 'utf-8'));
+				const parsed = validatePluginManifest(raw);
+				if (!parsed.manifest) continue;
+				const collected = collectContributions(parsed.manifest);
+				for (const pack of collected.crewPersonaPacks) {
+					sources.push({
+						pack,
+						pluginName: parsed.manifest.name,
+						trustStatus: 'unsigned',
+						pluginEnabled: false,
+					});
+				}
+			} catch {
+				// Ignore unreadable plugin manifests in offline fallback
+			}
+		}
+		return sources;
+	};
+
 	const { CrewService } = await import('../../main/crew/crew-service');
 	const service = new CrewService({
 		settingsStore: {
@@ -348,6 +391,7 @@ async function runOfflineCrewAction<T>(
 		homeDir: offlineHomeDirOverride,
 		getActiveWorkspaces: () => workspaces,
 		getDetectedProviders: () => detectedProviders,
+		getRegisteredPersonaPacks: discoverOfflinePersonaPacks,
 		setupCommandRunner: offlineSetupRunnerOverride,
 		watchLedgerWal: false,
 	});
@@ -446,6 +490,20 @@ async function runOfflineCrewAction<T>(
 				return service.exportExecutiveReview(params as unknown as CrewExecutiveReviewRequest) as T;
 			case 'exportYearbook':
 				return service.exportYearbook(params as unknown as CrewYearbookRequest) as T;
+			case 'packsList':
+				return service.listPersonaPacks() as T;
+			case 'packOptIn':
+				return service.setPersonaPackOptIn(
+					params as unknown as CrewPersonaPackToggleRequest,
+					true,
+					'human-cli'
+				) as T;
+			case 'packOptOut':
+				return service.setPersonaPackOptIn(
+					params as unknown as CrewPersonaPackToggleRequest,
+					false,
+					'human-cli'
+				) as T;
 		}
 	} finally {
 		service.stopAll();
@@ -1869,6 +1927,31 @@ export function registerCrewCommands(
 		.option('--json', 'Output structured JSON receipt to stdout')
 		.action((options) => crewExportYearbook(options));
 
+	// Phase 9 Tier-0 Community Persona Flavor Packs (CP-10-01)
+	const packsCmd = crewCmd
+		.command('packs')
+		.description('List and manage explicit opt-in for Tier-0 Crew persona flavor packs');
+
+	packsCmd
+		.command('list')
+		.description(
+			'List installed Tier-0 Crew persona flavor packs with provenance and opt-in status'
+		)
+		.option('--json', 'Output structured JSON')
+		.action((options) => crewPacksList(options));
+
+	packsCmd
+		.command('opt-in <pack-id>')
+		.description('Explicitly opt in a Tier-0 community Crew persona flavor pack')
+		.option('--json', 'Output structured JSON')
+		.action((packId: string, options) => crewPackOptIn(packId, options));
+
+	packsCmd
+		.command('opt-out <pack-id>')
+		.description('Opt out a Tier-0 community Crew persona flavor pack')
+		.option('--json', 'Output structured JSON')
+		.action((packId: string, options) => crewPackOptOut(packId, options));
+
 	return crewCmd;
 }
 
@@ -2676,4 +2759,69 @@ export async function crewExportYearbook(
 	}
 
 	console.log(card.renderedContent.trimEnd());
+}
+
+// ---------------------------------------------------------------------------
+// Phase 9 Tier-0 Community Persona Flavor Packs Handlers (CP-10-01)
+// ---------------------------------------------------------------------------
+
+export async function crewPacksList(options: { json?: boolean }): Promise<void> {
+	const packs = await callCrew<CrewPersonaPackSummary[]>('packsList', {}, { json: options.json });
+	if (options.json) {
+		console.log(JSON.stringify(packs, null, 2));
+		return;
+	}
+	if (packs.length === 0) {
+		console.log('No Tier-0 Crew persona flavor packs installed.');
+		return;
+	}
+	const rows = packs.map((p) => [
+		p.packId,
+		p.label,
+		p.provenanceBadge,
+		p.optedIn ? 'opted-in' : 'disabled',
+		p.active ? 'active' : 'inactive',
+		String(p.personaCount),
+	]);
+	console.log(
+		formatTextTable(['Pack ID', 'Label', 'Provenance', 'Opt-In', 'Status', 'Personas'], rows)
+	);
+}
+
+export async function crewPackOptIn(packId: string, options: { json?: boolean }): Promise<void> {
+	const trimmed = packId.trim();
+	if (!trimmed) {
+		fail('A pack-id argument is required.', options, ExitCode.InvalidUsage);
+	}
+	const summary = await callCrew<CrewPersonaPackSummary>(
+		'packOptIn',
+		{ packId: trimmed },
+		{ json: options.json }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(summary, null, 2));
+		return;
+	}
+	console.log(
+		`Opted in Crew persona pack "${summary.packId}" (${summary.provenanceBadge}, active=${summary.active}).`
+	);
+}
+
+export async function crewPackOptOut(packId: string, options: { json?: boolean }): Promise<void> {
+	const trimmed = packId.trim();
+	if (!trimmed) {
+		fail('A pack-id argument is required.', options, ExitCode.InvalidUsage);
+	}
+	const summary = await callCrew<CrewPersonaPackSummary>(
+		'packOptOut',
+		{ packId: trimmed },
+		{ json: options.json }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(summary, null, 2));
+		return;
+	}
+	console.log(
+		`Opted out Crew persona pack "${summary.packId}" (${summary.provenanceBadge}, active=${summary.active}).`
+	);
 }

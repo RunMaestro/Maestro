@@ -21,6 +21,7 @@ import type {
 	CrewFileAttribution,
 	CrewGraphModel,
 	CrewMeterSnapshot,
+	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
 	CrewPlaybookExportRequest,
@@ -98,6 +99,9 @@ export const CREW_IPC_CHANNELS = {
 	exportPlaybook: 'crew:export-playbook',
 	exportReview: 'crew:export-review',
 	exportYearbook: 'crew:export-yearbook',
+	packsList: 'crew:packs-list',
+	packOptIn: 'crew:pack-opt-in',
+	packOptOut: 'crew:pack-opt-out',
 } as const;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
@@ -288,6 +292,8 @@ export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
 	'rigorSet',
 	'autonomySet',
 	'exportPlaybook',
+	'packOptIn',
+	'packOptOut',
 ] as const;
 
 export interface CrewDraftSquadRequest {
@@ -463,6 +469,9 @@ export const CREW_EXPORT_IPC_CHANNELS = {
 	exportPlaybook: 'crew:export-playbook',
 	exportReview: 'crew:export-review',
 	exportYearbook: 'crew:export-yearbook',
+	packsList: 'crew:packs-list',
+	packOptIn: 'crew:pack-opt-in',
+	packOptOut: 'crew:pack-opt-out',
 } as const;
 
 export type CrewExportIpcChannel =
@@ -473,6 +482,9 @@ export const CREW_EXPORT_WS_ACTIONS = [
 	'exportPlaybook',
 	'exportReview',
 	'exportYearbook',
+	'packsList',
+	'packOptIn',
+	'packOptOut',
 ] as const;
 
 export type CrewExportWsAction = (typeof CREW_EXPORT_WS_ACTIONS)[number];
@@ -531,6 +543,10 @@ export interface CrewExportIpcChannelMap {
 		request: CrewYearbookRequest | undefined;
 		response: CrewYearbookCard;
 	};
+}
+
+export interface CrewPersonaPackToggleRequest {
+	packId: string;
 }
 
 export interface CrewIpcChannelMap {
@@ -690,6 +706,18 @@ export interface CrewIpcChannelMap {
 		request: CrewYearbookRequest | undefined;
 		response: CrewYearbookCard;
 	};
+	[CREW_IPC_CHANNELS.packsList]: {
+		request: undefined;
+		response: CrewPersonaPackSummary[];
+	};
+	[CREW_IPC_CHANNELS.packOptIn]: {
+		request: CrewPersonaPackToggleRequest;
+		response: CrewPersonaPackSummary;
+	};
+	[CREW_IPC_CHANNELS.packOptOut]: {
+		request: CrewPersonaPackToggleRequest;
+		response: CrewPersonaPackSummary;
+	};
 }
 
 export interface CrewIpcEventPayloadMap {
@@ -745,6 +773,9 @@ export const CREW_WS_ACTIONS = [
 	'exportPlaybook',
 	'exportReview',
 	'exportYearbook',
+	'packsList',
+	'packOptIn',
+	'packOptOut',
 ] as const;
 
 export type CrewWsCommandAction = (typeof CREW_WS_ACTIONS)[number];
