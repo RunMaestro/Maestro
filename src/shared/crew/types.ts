@@ -10,6 +10,7 @@
  * - `workspace_root_canonical` is explicitly omitted from every shared DTO type (INV-13).
  */
 
+import type { DirectorNotesNarrative } from '../directorNotesNarrative';
 import {
 	CREW_ANALYTICS_HORIZONS,
 	CREW_ANTIGRAVITY_MODES,
@@ -22,13 +23,18 @@ import {
 	CREW_PUSHBACK_ACTIONS,
 	CREW_PUSHBACK_SEVERITIES,
 	CREW_PUSHBACK_STATUSES,
+	CREW_REVIEW_EXPORT_FORMATS,
 	CREW_SAMPLE_TIERS,
 	CREW_SETUP_PHASES,
 	CREW_SETUP_PRESETS,
 	CREW_SQUAD_DRAFT_PRESETS,
 	CREW_SQUAD_VERIFICATION_MODES,
 	CREW_WINDOW_MODES,
+	CREW_YEARBOOK_EXPORT_FORMATS,
+	CREW_YEARBOOK_HORIZONS,
 	FORBIDDEN_CREW_DTO_KEYS,
+	PLAYBOOK_UNTRUSTED_HEADER,
+	YEARBOOK_WATERCOOLER_BADGE,
 } from './constants';
 
 // ---------------------------------------------------------------------------
@@ -1167,6 +1173,306 @@ export interface CrewTrophyCase {
 	unlockedCount: number;
 	totalCount: 5;
 	sanitized: boolean;
+	generatedAtMs: number;
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8 Workflow Reuse & Sanitized Executive Export Contracts (CP-09-01)
+// ---------------------------------------------------------------------------
+
+export type CrewYearbookHorizon = (typeof CREW_YEARBOOK_HORIZONS)[number];
+
+export type CrewExecutiveReviewFormat = (typeof CREW_REVIEW_EXPORT_FORMATS)[number];
+
+export type CrewYearbookFormat = (typeof CREW_YEARBOOK_EXPORT_FORMATS)[number];
+
+export interface CrewStandupEffortHighlight {
+	effortId: string;
+	title: string;
+	/** Basename / codename only (INV-13). */
+	projectName: string;
+	auditedVv: number;
+	verifiedSlices: number;
+	receiptIds: string[];
+}
+
+export interface CrewStandupPushbackSummary {
+	pushbackId: string;
+	personaId: string;
+	title: string;
+	severity: CrewPushbackSeverity;
+	safeGateHardBlock: boolean;
+}
+
+export interface CrewStandupWatchdogFlag {
+	alertId: string;
+	personaId: string;
+	severity: 'warning' | 'critical';
+	triggeredRules: CrewWatchdogRuleId[];
+	summary: string;
+}
+
+export interface CrewStandupNextSlice {
+	sliceId: string;
+	title: string;
+	ownerPersonaId: string | null;
+	status: string;
+}
+
+export interface CrewStandupDigest {
+	days: number;
+	sinceWindow: string;
+	windowStartMs: number;
+	windowEndMs: number;
+	workspaceScope: CrewWorkspaceScope;
+	workspaceHash: string | null;
+	enclaveId: string | null;
+	enclaveIsolationNotice: string | null;
+	sanitized: boolean;
+	narrativeSource: 'deterministic' | 'ai_zero_tool';
+	aiRequested: boolean;
+	aiFallbackReason: string | null;
+	/** Directly compatible with Maestro Director's Notes `RichOverview`. */
+	narrative: DirectorNotesNarrative;
+	markdown: string;
+	stats: {
+		auditedVvDelta: number;
+		verifiedSlices: number;
+		completedEfforts: number;
+		openPushbacks: number;
+		resolvedPushbacks: number;
+		activeAnomalies: number;
+		openCriticalRisks: number;
+		queuedSlices: number;
+	};
+	topEfforts: CrewStandupEffortHighlight[];
+	openPushbackItems: CrewStandupPushbackSummary[];
+	activeWatchdogFlags: CrewStandupWatchdogFlag[];
+	nextUpSlices: CrewStandupNextSlice[];
+	redactionStamp: {
+		status: 'REDACTION VERIFIED';
+		sanitized: boolean;
+		redactionCount: number;
+		verifiedAtMs: number;
+	};
+	generatedAtMs: number;
+}
+
+export type CrewPlaybookExportErrorCode =
+	| 'INVALID_SESSION_ID'
+	| 'INVALID_FILENAME'
+	| 'PATH_TRAVERSAL'
+	| 'SYMLINK_REJECTED'
+	| 'TASK_NOT_FOUND'
+	| 'TASK_NOT_PASSING'
+	| 'POLICY_DENIED'
+	| 'IO_ERROR';
+
+export interface CrewPlaybookExportRequest {
+	taskId: string;
+	sessionId?: string;
+	playbookName?: string;
+	targetFolder?: string;
+	outputPath?: string;
+	dryRun?: boolean;
+	sanitized?: boolean;
+}
+
+export interface CrewPlaybookExportFile {
+	filename: string;
+	relativePath: string;
+	taskCount: number;
+	strippedMarkersCount: number;
+	neutralizedCheckboxesCount: number;
+	previewMarkdown: string;
+}
+
+export interface CrewPlaybookExportReceipt {
+	ok: boolean;
+	/** Floor #9 P0: exported playbooks ALWAYS open in Draft review mode and NEVER auto-run. */
+	draftOnly: true;
+	autoRunBlocked: true;
+	untrustedBanner: typeof PLAYBOOK_UNTRUSTED_HEADER;
+	dryRun: boolean;
+	taskId: string;
+	sessionId: string | null;
+	playbookId: string | null;
+	playbookName: string;
+	targetFolder: string | null;
+	writtenFiles: CrewPlaybookExportFile[];
+	totalTasks: number;
+	strippedMarkersCount: number;
+	neutralizedCheckboxesCount: number;
+	redactedCount: number;
+	generatedAtMs: number;
+	errorCode?: CrewPlaybookExportErrorCode;
+	error?: string;
+}
+
+export type CrewPeriodDeltaStatus =
+	| 'available'
+	| 'insufficient_baseline'
+	| 'unpriced_period'
+	| 'zero_denominator';
+
+export interface CrewPeriodDelta {
+	metricKey: string;
+	label: string;
+	currentValue: number | null;
+	previousValue: number | null;
+	deltaStatus: CrewPeriodDeltaStatus;
+	deltaAbs: number | null;
+	deltaPct: number | null;
+	currentSampleN: number;
+	previousSampleN: number;
+	displayText: string;
+}
+
+export interface CrewExecutiveReviewPersonaRow {
+	personaId: string;
+	displayName: string;
+	squad: string;
+	nEvaluated: number;
+	scoredSlices: number;
+	sampleTier: CrewSampleTier;
+	totalAuditedVv: number;
+	firstPassGateRatePct: number | null;
+	firstPassWilson95CiPct: [number, number] | null;
+	vvPerDollar: number | null;
+	yieldVvPer1mBillableTokens: number | null;
+	totalCostUsd: number | null;
+	billableTokens: number;
+}
+
+export interface CrewExecutiveReview {
+	scope: CrewAnalyticsScopeMeta;
+	horizon: CrewYearbookHorizon;
+	windowLabel: string;
+	sanitized: boolean;
+	dlpRedactorVersion: string;
+	watermark: string | null;
+	headline: {
+		totalAuditedVv: number;
+		crossTeamVvGiven: number;
+		crossTeamVvReceived: number;
+		verifiedEfforts: number;
+		verifiedSlices: number;
+		scoredSlices: number;
+		firstPassGateRatePct: number | null;
+		firstPassWilson95CiPct: [number, number] | null;
+		totalCostUsd: number | null;
+		vvPerDollar: number | null;
+		yieldVvPer1mBillableTokens: number | null;
+		costPerVerifiedSliceUsd: number | null;
+		cacheSavingsUsd: number;
+		retryTokenWastePct: number | null;
+		pricedTurnCoveragePct: number | null;
+		totalBillableTokens: number;
+		openCriticalRisks: number;
+	};
+	periodDeltas: CrewPeriodDelta[];
+	scorecard: CrewExecutiveReviewPersonaRow[];
+	topContributions: Array<{
+		personaId: string;
+		displayName: string;
+		title: string;
+		projectName: string;
+		vvDelivered: number;
+		cisScore: number;
+		receiptIds: string[];
+	}>;
+	quadrantSummary: {
+		xAxisMode: CrewQuadrantXAxisMode;
+		totalEligible: number;
+		benchCount: number;
+		archetypes: Record<CrewQuadrantArchetype, number>;
+	};
+	topChemistryDuos: Array<{
+		writerPersonaId: string;
+		verifierPersonaId: string;
+		sharedSlices: number;
+		pairFirstPassRatePct: number | null;
+		crossFamilyDefectCatchRatePct: number | null;
+		rubberStampBadge: 'Rubber-Stamp Alert' | 'Low-Friction / Check Rigor' | null;
+	}>;
+	reconciliation: {
+		tierATokens: number;
+		tierBUnmatchedTokens: number;
+		tierCUnmatchedTokens: number;
+		unattributedDirectHarnessCostUsd: number | null;
+		suppressedDupTokens: number;
+		enclaveCompartment: string;
+	};
+	format: CrewExecutiveReviewFormat;
+	renderedContent: string;
+	generatedAtMs: number;
+}
+
+export type CrewYearbookAwardId =
+	| 'hall_of_fame_team_mvp'
+	| 'hall_of_fame_top_contribution'
+	| 'hall_of_fame_biggest_scope_cut'
+	| 'hall_of_fame_most_brutal_save';
+
+export interface CrewYearbookAuditedAward {
+	awardId: CrewYearbookAwardId;
+	awardTitle: string;
+	status: 'awarded' | 'no_qualifying_candidate';
+	personaId: string | null;
+	displayName: string | null;
+	metricSummary: string;
+	score: number | null;
+	proofCanonicalIds: string[];
+	proof: Record<string, unknown> | null;
+}
+
+export interface CrewYearbookBlooperAward {
+	awardId: 'watercooler_blooper_award';
+	badge: typeof YEARBOOK_WATERCOOLER_BADGE;
+	sectionKind: 'watercooler_non_vv';
+	affectsVv: false;
+	affectsRankings: false;
+	status: 'awarded' | 'clean_period_no_bloopers';
+	personaId: string | null;
+	displayName: string | null;
+	factKind: 'retry_loop' | 'token_outlier' | 'wasted_retry_burn' | 'watercooler_banter' | null;
+	canonicalId: string | null;
+	retryCount: number | null;
+	billableTokens: number | null;
+	baselineP50Billable: number | null;
+	wastedCostUsd: number | null;
+	/** Plain text <= 280 chars, zero Markdown images. */
+	roastLine: string | null;
+}
+
+export interface CrewYearbookCard {
+	scope: CrewAnalyticsScopeMeta;
+	horizon: CrewYearbookHorizon;
+	windowLabel: string;
+	format: CrewYearbookFormat;
+	sanitized: boolean;
+	dlpRedactorVersion: string;
+	watermark: string | null;
+	svgThemePolarity: 'dark' | 'light';
+	headline: {
+		verifiedEfforts: number;
+		auditedVv: number;
+		totalCostUsd: number | null;
+		firstPassGateRatePct: number | null;
+		vvPerDollar: number | null;
+		yieldVvPer1mBillableTokens: number | null;
+		totalBillableTokens: number;
+	};
+	periodDeltas: CrewPeriodDelta[];
+	/** Strictly audited Hall of Fame awards (never polluted by Watercooler/Blooper). */
+	hallOfFame: CrewYearbookAuditedAward[];
+	/** INV-CREW-FUN-01: strictly isolated from `hallOfFame` and audited KPIs. */
+	watercoolerAwards: {
+		included: boolean;
+		badge: typeof YEARBOOK_WATERCOOLER_BADGE;
+		blooperAward: CrewYearbookBlooperAward | null;
+	};
+	renderedContent: string;
 	generatedAtMs: number;
 }
 

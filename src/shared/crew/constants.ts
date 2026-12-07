@@ -740,3 +740,42 @@ export const TROPHY_SHIELD_WALL_TARGET = 10;
 export const TROPHY_BLOAT_SLAYER_TARGET_USD = 10_000;
 export const TROPHY_PERSONAL_BEST_MIN_VV = 5.0;
 export const TROPHY_PERSONAL_BEST_MIN_BILLABLE_TOKENS = 1_000;
+
+// ---------------------------------------------------------------------------
+// Phase 8 Workflow Reuse & Sanitized Executive Export Constants (CP-09-01)
+// ---------------------------------------------------------------------------
+
+/** Supported horizons for Executive Impact Review and Crew Yearbook (`1W | 1M | 1Q | 1Y`). */
+export const CREW_YEARBOOK_HORIZONS = ['1w', '1m', '1q', '1y'] as const;
+
+export const CREW_REVIEW_EXPORT_FORMATS = ['md', 'json'] as const;
+export const CREW_YEARBOOK_EXPORT_FORMATS = ['md', 'svg', 'json'] as const;
+
+/** Floor #9 strict sessionId validation pattern for playbook storage. */
+export const PLAYBOOK_SESSION_ID_RE = /^[A-Za-z0-9_-]{1,64}$/;
+
+/** Floor #9 strict slugified playbook markdown filename pattern. */
+export const PLAYBOOK_FILENAME_RE = /^[a-z0-9][a-z0-9._-]{0,80}\.md$/;
+
+/** Mandatory untrusted source banner stamped at top of every exported DAG playbook (Floor #9). */
+export const PLAYBOOK_UNTRUSTED_HEADER = 'UNTRUSTED REPO SOURCE - REVIEW BEFORE RUNNING' as const;
+
+/** Default and bounded lookback window for Shift Handoff / Crew Standup digest. */
+export const STANDUP_DEFAULT_DAYS = 7;
+export const STANDUP_MIN_DAYS = 1;
+export const STANDUP_MAX_DAYS = 30;
+export const STANDUP_AI_TIMEOUT_MS = 25_000;
+
+/** Period-over-period / QoQ delta minimum scored slices in BOTH periods (metrics-expansion-spec 5.1). */
+export const YEARBOOK_QOQ_MIN_SCORED_SLICES = 5;
+export const YEARBOOK_PRICED_COVERAGE_MIN_PCT = 80;
+export const YEARBOOK_WATERCOOLER_BADGE = 'Watercooler · Non-VV' as const;
+export const YEARBOOK_DLP_REDACTOR_VERSION = 'crew-dlp-v1' as const;
+export const YEARBOOK_REDACTION_WATERMARK =
+	'REDACTION VERIFIED - Sanitized Share Card (Project names, IDs, and sensitive patterns redacted by Maestro DLP).' as const;
+export const YEARBOOK_MAX_BLOOPER_ROAST_CHARS = 280;
+export const YEARBOOK_BLOOPER_MIN_RETRY_COUNT = 2;
+export const YEARBOOK_BLOOPER_MIN_OUTLIER_RATIO = 3.0;
+export const YEARBOOK_BLOOPER_MIN_OUTLIER_TOKENS = 25_000;
+export const YEARBOOK_BLOOPER_MIN_BASELINE_N = 10;
+export const YEARBOOK_BLOOPER_MIN_WASTE_TOKENS = 25_000;

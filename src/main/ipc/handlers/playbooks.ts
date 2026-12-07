@@ -7,6 +7,10 @@ import archiver from 'archiver';
 import { readZipArchive } from '../../utils/zip-archive';
 import { logger } from '../../utils/logger';
 import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
+import {
+	resolvePlaybookDocumentPathLexical,
+	resolvePlaybooksJsonPathLexical,
+} from '../../playbooks/playbook-store';
 
 const LOG_CONTEXT = '[Playbooks]';
 
@@ -27,11 +31,12 @@ export interface PlaybooksHandlerDependencies {
 }
 
 /**
- * Get path to playbooks file for a session
+ * Get path to playbooks file for a session, enforcing Floor #9 sessionId validation
+ * and containment inside `<userData>/playbooks`.
  */
 function getPlaybooksFilePath(app: App, sessionId: string): string {
 	const userDataPath = app.getPath('userData');
-	return path.join(userDataPath, 'playbooks', `${sessionId}.json`);
+	return resolvePlaybooksJsonPathLexical(userDataPath, sessionId);
 }
 
 /**
@@ -309,7 +314,16 @@ export function registerPlaybooksHandlers(deps: PlaybooksHandlerDependencies): v
 
 				// Add each document markdown file
 				for (const doc of playbook.documents) {
-					const docPath = path.join(autoRunFolderPath, `${doc.filename}.md`);
+					let docPath: string;
+					try {
+						docPath = resolvePlaybookDocumentPathLexical(autoRunFolderPath, `${doc.filename}.md`);
+					} catch {
+						logger.warn(
+							`Rejected unsafe document path ${doc.filename}.md during export`,
+							LOG_CONTEXT
+						);
+						continue;
+					}
 					try {
 						const content = await fs.readFile(docPath, 'utf-8');
 						archive.append(content, { name: `documents/${doc.filename}.md` });

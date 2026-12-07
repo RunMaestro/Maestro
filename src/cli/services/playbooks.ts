@@ -5,6 +5,7 @@ import * as fs from 'fs';
 import * as path from 'path';
 import { getConfigDirectory } from './storage';
 import type { Playbook } from '../../shared/types';
+import { resolvePlaybooksJsonPathLexical } from '../../main/playbooks/playbook-store';
 
 // Playbook file structure
 interface PlaybooksFile {
@@ -19,10 +20,12 @@ function getPlaybooksDir(): string {
 }
 
 /**
- * Get the playbooks file path for a session
+ * Get the playbooks file path for a session with traversal/sibling containment.
  */
 function getPlaybooksFilePath(sessionId: string): string {
-	return path.join(getPlaybooksDir(), `${sessionId}.json`);
+	return resolvePlaybooksJsonPathLexical(getConfigDirectory(), sessionId, {
+		allowEmptyLegacy: true,
+	});
 }
 
 /**

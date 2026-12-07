@@ -16,10 +16,14 @@ import type {
 	CrewContributionHorizon,
 	CrewDiffAttributionMap,
 	CrewDossier,
+	CrewExecutiveReview,
+	CrewExecutiveReviewFormat,
 	CrewFileAttribution,
 	CrewGraphModel,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPlaybookExportReceipt,
+	CrewPlaybookExportRequest,
 	CrewPostureAutonomyLevel,
 	CrewPostureConfig,
 	CrewPushbackItem,
@@ -38,12 +42,16 @@ import type {
 	CrewSquadDraft,
 	CrewSquadDraftPreset,
 	CrewSquadVerificationMode,
+	CrewStandupDigest,
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
 	CrewTrophyCase,
 	CrewWindowMode,
 	CrewWorkspaceScope,
+	CrewYearbookCard,
+	CrewYearbookFormat,
+	CrewYearbookHorizon,
 } from './types';
 
 // ---------------------------------------------------------------------------
@@ -267,14 +275,15 @@ export const CREW_CONTROL_WS_ACTIONS = [
 export type CrewControlWsAction = (typeof CREW_CONTROL_WS_ACTIONS)[number];
 
 /**
- * EdgeLord Floor #6 (P0): Mutation actions strictly blocked when invoked by an
- * agent-spawned CLI client (`hostCallerRuns.isRunClient(client) === true`).
+ * EdgeLord Floor #6 & Floor #9 (P0): Mutation / Auto Run write actions strictly blocked
+ * when invoked by an agent-spawned CLI client (`hostCallerRuns.isRunClient(client) === true`).
  */
 export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
 	'pushbackResolve',
 	'postureSet',
 	'rigorSet',
 	'autonomySet',
+	'exportPlaybook',
 ] as const;
 
 export interface CrewDraftSquadRequest {
@@ -438,6 +447,85 @@ export interface CrewAnalyticsIpcChannelMap {
 	[CREW_ANALYTICS_IPC_CHANNELS.trophies]: {
 		request: CrewTrophiesRequest;
 		response: CrewTrophyCase;
+	};
+}
+
+// ---------------------------------------------------------------------------
+// Phase 8 Workflow Reuse & Sanitized Executive Export Wire Contracts (CP-09-01)
+// ---------------------------------------------------------------------------
+
+export const CREW_EXPORT_IPC_CHANNELS = {
+	standupDigest: 'crew:standup-digest',
+	exportPlaybook: 'crew:export-playbook',
+	exportReview: 'crew:export-review',
+	exportYearbook: 'crew:export-yearbook',
+} as const;
+
+export type CrewExportIpcChannel =
+	(typeof CREW_EXPORT_IPC_CHANNELS)[keyof typeof CREW_EXPORT_IPC_CHANNELS];
+
+export const CREW_EXPORT_WS_ACTIONS = [
+	'standupDigest',
+	'exportPlaybook',
+	'exportReview',
+	'exportYearbook',
+] as const;
+
+export type CrewExportWsAction = (typeof CREW_EXPORT_WS_ACTIONS)[number];
+
+export interface CrewStandupDigestRequest {
+	days?: number;
+	aiPolish?: boolean;
+	sanitized?: boolean;
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	allWorkspaces?: boolean;
+	enclaveId?: string | null;
+}
+
+export interface CrewExecutiveReviewRequest {
+	horizon?: CrewYearbookHorizon;
+	windowMode?: CrewWindowMode;
+	format?: CrewExecutiveReviewFormat;
+	sanitized?: boolean;
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	allWorkspaces?: boolean;
+	enclaveId?: string | null;
+	allowEnclaveSanitized?: boolean;
+}
+
+export interface CrewYearbookRequest {
+	horizon?: CrewYearbookHorizon;
+	windowMode?: CrewWindowMode;
+	format?: CrewYearbookFormat;
+	/** Yearbook defaults to `sanitized: true` (Floor #9 / Privacy invariant). */
+	sanitized?: boolean;
+	includeBlooper?: boolean;
+	themePolarity?: 'dark' | 'light';
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	allWorkspaces?: boolean;
+	enclaveId?: string | null;
+	allowEnclaveSanitized?: boolean;
+}
+
+export interface CrewExportIpcChannelMap {
+	[CREW_EXPORT_IPC_CHANNELS.standupDigest]: {
+		request: CrewStandupDigestRequest | undefined;
+		response: CrewStandupDigest;
+	};
+	[CREW_EXPORT_IPC_CHANNELS.exportPlaybook]: {
+		request: CrewPlaybookExportRequest;
+		response: CrewPlaybookExportReceipt;
+	};
+	[CREW_EXPORT_IPC_CHANNELS.exportReview]: {
+		request: CrewExecutiveReviewRequest | undefined;
+		response: CrewExecutiveReview;
+	};
+	[CREW_EXPORT_IPC_CHANNELS.exportYearbook]: {
+		request: CrewYearbookRequest | undefined;
+		response: CrewYearbookCard;
 	};
 }
 
