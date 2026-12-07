@@ -217,23 +217,46 @@ describe('withCompactRefeedSettings', () => {
 	);
 });
 
+/** Runs `body` with the install module believing it is (or is not) on Windows. */
+async function onPlatform<T>(windows: boolean, body: () => Promise<T>): Promise<T> {
+	vi.doMock('../../../shared/platformDetection', async (importOriginal) => ({
+		...(await importOriginal<typeof import('../../../shared/platformDetection')>()),
+		isWindows: () => windows,
+	}));
+	try {
+		return await body();
+	} finally {
+		vi.doUnmock('../../../shared/platformDetection');
+	}
+}
+
 describe('ensureCompactRefeedHook', () => {
-	it('writes the script and its settings under userData/claude-hooks, once per run', async () => {
-		resolveNodeCommand.mockResolvedValue({ command: '/usr/bin/node', runAsElectronNode: false });
-		const { ensureCompactRefeedHook, getCompactRefeedPaths } = await importFresh();
-		const paths = getCompactRefeedPaths(userData);
+	// The platform is pinned, so both commands are checked on every OS the CI
+	// matrix runs, Windows included.
+	it.each([
+		['POSIX', false, (script: string) => `"/usr/bin/node" "${script}"`],
+		['Windows', true, (script: string) => `node "${script.replace(/\\/g, '/')}"`],
+	])(
+		'writes the script and its settings under userData/claude-hooks, once per run (%s)',
+		async (_label, windows, expectedCommand) => {
+			resolveNodeCommand.mockResolvedValue({ command: '/usr/bin/node', runAsElectronNode: false });
+			await onPlatform(windows, async () => {
+				const { ensureCompactRefeedHook, getCompactRefeedPaths } = await importFresh();
+				const paths = getCompactRefeedPaths(userData);
 
-		expect(await ensureCompactRefeedHook(userData)).toBe(paths.settingsPath);
-		expect(paths.dir).toBe(path.join(userData, 'claude-hooks'));
-		expect(fs.readFileSync(paths.scriptPath, 'utf8')).toContain('re-feed the user');
-		const settings = JSON.parse(fs.readFileSync(paths.settingsPath, 'utf8'));
-		expect(settings.hooks.SessionStart[0].hooks[0].command).toBe(
-			`"/usr/bin/node" "${paths.scriptPath}"`
-		);
+				expect(await ensureCompactRefeedHook(userData)).toBe(paths.settingsPath);
+				expect(paths.dir).toBe(path.join(userData, 'claude-hooks'));
+				expect(fs.readFileSync(paths.scriptPath, 'utf8')).toContain('re-feed the user');
+				const settings = JSON.parse(fs.readFileSync(paths.settingsPath, 'utf8'));
+				expect(settings.hooks.SessionStart[0].hooks[0].command).toBe(
+					expectedCommand(paths.scriptPath)
+				);
 
-		expect(await ensureCompactRefeedHook(userData)).toBe(paths.settingsPath);
-		expect(resolveNodeCommand).toHaveBeenCalledTimes(1);
-	});
+				expect(await ensureCompactRefeedHook(userData)).toBe(paths.settingsPath);
+				expect(resolveNodeCommand).toHaveBeenCalledTimes(1);
+			});
+		}
+	);
 
 	it('rewrites a script an older Maestro left behind', async () => {
 		resolveNodeCommand.mockResolvedValue({ command: '/usr/bin/node', runAsElectronNode: false });
@@ -258,16 +281,10 @@ describe('ensureCompactRefeedHook', () => {
 
 	it('resolves null when no runtime can start the hook', async () => {
 		resolveNodeCommand.mockResolvedValue({ command: 'C:\\Maestro.exe', runAsElectronNode: true });
-		vi.doMock('../../../shared/platformDetection', async (importOriginal) => ({
-			...(await importOriginal<typeof import('../../../shared/platformDetection')>()),
-			isWindows: () => true,
-		}));
-		try {
+		await onPlatform(true, async () => {
 			const { ensureCompactRefeedHook } = await importFresh();
 			expect(await ensureCompactRefeedHook(userData)).toBeNull();
 			expect(fs.existsSync(path.join(userData, 'claude-hooks'))).toBe(false);
-		} finally {
-			vi.doUnmock('../../../shared/platformDetection');
-		}
+		});
 	});
 });
