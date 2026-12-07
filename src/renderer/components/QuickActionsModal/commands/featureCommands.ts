@@ -417,7 +417,7 @@ export function buildFeatureCommands({
 		});
 		commands.push({
 			id: 'maestro-cue-safety',
-			label: 'Maestro Cue: Safety & Overrides',
+			label: 'Maestro Cue: Safety & Active Overrides',
 			subtext: 'Inspect boundary presets, active overrides, and pending escalations',
 			action: () => {
 				getModalActions().openCueModalWithTab('safety');

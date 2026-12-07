@@ -53,6 +53,10 @@ export interface CueDispatchServiceDeps {
 	onTriggerFired?: (eventType: string) => void;
 }
 
+function asPositiveFinite(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
 /**
  * Resolve the toast body for an `action: notify` subscription using the
  * fallback chain: explicit `notify.message` → `label` → `prompt` → `name`.
@@ -127,7 +131,9 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			const allSessions = deps.getSessions();
 			const ownerSession = allSessions.find((s) => s.id === ownerSessionId);
 			const ownerSettings = deps.getSessionSettings?.(ownerSessionId);
-			const effectiveMaxRunsPerHour = sub.max_runs_per_hour ?? ownerSettings?.max_runs_per_hour;
+			const effectiveMaxRunsPerHour =
+				asPositiveFinite(sub.max_runs_per_hour) ??
+				asPositiveFinite(ownerSettings?.max_runs_per_hour);
 			const hasExplicitSourceOutputMaxChars =
 				sub.max_output_chars !== undefined || sub.source_output_max_chars !== undefined;
 			const baseDispatchPolicy: CueDispatchPolicyContext = {

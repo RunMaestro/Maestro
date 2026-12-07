@@ -89,7 +89,7 @@ const BOUNDARY_NUMERIC_SPECS: Record<CueBoundaryNumberKey, BoundaryNumericSpec> 
 	max_cost_usd_per_day: { min: 0.01, max: 100_000, integer: false },
 	max_tokens_per_day: { min: 1_000, max: 1_000_000_000, integer: true },
 	susfactor_threshold: { min: 0.01, max: 1, integer: false },
-	susfactor_max_chars: { min: 1_000, max: 500_000, integer: true },
+	susfactor_max_chars: { min: 1_000, max: 100_000, integer: true },
 };
 
 /**

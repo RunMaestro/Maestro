@@ -1,4 +1,5 @@
 import { parseCuePluginSource } from '../triggers/cue-plugin-trigger-source';
+import { MAX_CONFIGURABLE_SCORED_CHARS } from '../cue-susfactor';
 import picomatch from 'picomatch';
 import {
 	CUE_EVENT_TYPES,
@@ -1141,9 +1142,11 @@ export function validateSettings(rawSettings: unknown): string[] {
 			typeof settings.susfactor_max_chars !== 'number' ||
 			!Number.isInteger(settings.susfactor_max_chars) ||
 			settings.susfactor_max_chars < 1_000 ||
-			settings.susfactor_max_chars > 500_000
+			settings.susfactor_max_chars > MAX_CONFIGURABLE_SCORED_CHARS
 		) {
-			errors.push('"settings.susfactor_max_chars" must be an integer between 1000 and 500000');
+			errors.push(
+				`"settings.susfactor_max_chars" must be an integer between 1000 and ${MAX_CONFIGURABLE_SCORED_CHARS}`
+			);
 		}
 	}
 	if (settings.failure_alert_threshold !== undefined) {

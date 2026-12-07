@@ -330,6 +330,8 @@ describe('EncoreTab section components', () => {
 				max_runs_per_hour: 120,
 			},
 			customBoundaryCount: 1,
+			boundaryError:
+				'Max runs per chain is required while Max chain depth exceeds 10. Lower Max chain depth to 10 or less first.',
 			handlePresetChange,
 			handleSusFactorEnabledChange,
 			handleSusFactorFailModeChange,
@@ -339,9 +341,17 @@ describe('EncoreTab section components', () => {
 
 		render(<CueSettingsSection theme={mockTheme} cueState={state} />);
 
+		const cueRoot = document.querySelector('[data-setting-id="encore-cue"]');
+		expect(cueRoot).toBeInTheDocument();
+		expect(cueRoot).not.toHaveClass('pt-3');
 		expect(document.querySelector('[data-setting-id="encore-cue-safety"]')).toBeInTheDocument();
 		expect(screen.getByText(/External triggers will run unscreened/i)).toBeInTheDocument();
 		expect(screen.getByTestId('cue-settings-custom-limits-panel')).toBeInTheDocument();
+		expect(screen.getByTestId('cue-settings-boundary-error')).toHaveAttribute('role', 'alert');
+		expect(screen.getByTestId('cue-settings-boundary-error')).toHaveTextContent(
+			'Max runs per chain is required while Max chain depth exceeds 10.'
+		);
+		expect(screen.getByLabelText('External payload cap (chars)')).toHaveAttribute('max', '100000');
 
 		fireEvent.click(screen.getByRole('button', { name: 'Strict' }));
 		expect(handlePresetChange).toHaveBeenCalledWith('strict');

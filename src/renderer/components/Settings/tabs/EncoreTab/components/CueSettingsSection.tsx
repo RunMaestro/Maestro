@@ -185,7 +185,7 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 			label: 'External payload cap (chars)',
 			placeholder: '20000',
 			min: 1000,
-			max: 500000,
+			max: 100000,
 			step: 1000,
 			hint: 'Max characters scored and passed from external triggers.',
 		},
@@ -203,7 +203,7 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 	};
 
 	return (
-		<div data-setting-id="encore-cue" className="space-y-5 pt-3">
+		<div data-setting-id="encore-cue" className="space-y-5">
 			{/* Section 1: Safety & Boundaries */}
 			<div data-setting-id="encore-cue-safety">
 				<SettingsSectionHeading
@@ -373,6 +373,16 @@ export function CueSettingsSection({ theme, cueState }: CueSettingsSectionProps)
 										Override individual caps across your Cue configs. Leave any field blank to
 										inherit the active boundary preset.
 									</p>
+									{cueState.boundaryError && (
+										<div
+											role="alert"
+											className="text-xs"
+											style={{ color: theme.colors.error }}
+											data-testid="cue-settings-boundary-error"
+										>
+											{cueState.boundaryError}
+										</div>
+									)}
 									<div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
 										{boundaryFields.map((field) => (
 											<div key={field.key}>

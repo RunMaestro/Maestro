@@ -97,6 +97,7 @@ const mockCueModalData = vi.hoisted(() => ({
 }));
 const mockOpenCueYamlEditor = vi.fn();
 const mockShowConfirmation = vi.fn();
+const mockOpenSettings = vi.fn();
 // Spread the real module so a new modalStore export cannot break this mock at
 // import time. `fileExplorerStore` calls `registerExternalDestination` at module
 // scope, and a factory mock that omits it throws before any test runs.
@@ -105,6 +106,7 @@ vi.mock('../../../renderer/stores/modalStore', async (importOriginal) => ({
 	getModalActions: () => ({
 		openCueYamlEditor: mockOpenCueYamlEditor,
 		showConfirmation: mockShowConfirmation,
+		openSettings: mockOpenSettings,
 	}),
 	useModalStore: (selector: (s: any) => any) =>
 		selector({
@@ -1011,6 +1013,61 @@ describe('CueModal', () => {
 			mockGetTopLayer.mockReturnValue({ priority: 460 });
 			fireEvent.keyDown(window, { key: ']', metaKey: true, shiftKey: true });
 			expect(screen.queryByTestId('cue-safety-tab')).not.toBeInTheDocument();
+		});
+
+		it('opens Safety settings immediately from Configure Limits when pipeline has no unsaved changes', () => {
+			mockCueModalData.value = { initialTab: 'safety' };
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			fireEvent.click(screen.getByTestId('cue-safety-configure-limits-btn'));
+
+			expect(mockShowConfirmation).not.toHaveBeenCalled();
+			expect(mockOnClose).toHaveBeenCalledOnce();
+			expect(mockOpenSettings).toHaveBeenCalledWith('encore', 'encore-cue-safety');
+		});
+
+		it('prompts before discarding unsaved pipeline changes when Configure Limits is clicked', () => {
+			mockCueModalData.value = { initialTab: 'safety' };
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			act(() => {
+				useCueDirtyStore.getState().setPipelineDirty(true);
+				useCueDirtyStore.getState().setPipelineSaving(false);
+			});
+
+			fireEvent.click(screen.getByTestId('cue-safety-configure-limits-btn'));
+
+			expect(mockShowConfirmation).toHaveBeenCalledWith(
+				'You have unsaved changes in the pipeline editor. Discard and open Safety settings?',
+				expect.any(Function)
+			);
+			// Cancel (do not invoke confirm callback): stays open and does not jump to Settings
+			expect(mockOnClose).not.toHaveBeenCalled();
+			expect(mockOpenSettings).not.toHaveBeenCalled();
+
+			// Confirming closes CueModal and opens Safety settings
+			const onConfirm = mockShowConfirmation.mock.calls[0][1] as () => void;
+			act(() => {
+				onConfirm();
+			});
+			expect(mockOnClose).toHaveBeenCalledOnce();
+			expect(mockOpenSettings).toHaveBeenCalledWith('encore', 'encore-cue-safety');
+		});
+
+		it('opens Safety settings without prompting when a pipeline save is already in flight', () => {
+			mockCueModalData.value = { initialTab: 'safety' };
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+			act(() => {
+				useCueDirtyStore.getState().setPipelineDirty(true);
+				useCueDirtyStore.getState().setPipelineSaving(true);
+			});
+
+			fireEvent.click(screen.getByTestId('cue-safety-configure-limits-btn'));
+
+			expect(mockShowConfirmation).not.toHaveBeenCalled();
+			expect(mockOnClose).toHaveBeenCalledOnce();
+			expect(mockOpenSettings).toHaveBeenCalledWith('encore', 'encore-cue-safety');
 		});
 	});
 });

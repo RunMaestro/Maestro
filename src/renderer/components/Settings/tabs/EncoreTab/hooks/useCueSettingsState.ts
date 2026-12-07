@@ -54,20 +54,33 @@ export function useCueSettingsState({
 	const [boundaryStrings, setBoundaryStrings] = useState<CueBoundaryStringMap>(() =>
 		boundaryNumberStringsFromSettings(DEFAULT_CUE_SETTINGS)
 	);
+	const [boundaryError, setBoundaryError] = useState<string | null>(null);
 	const [presetState, setPresetState] = useState<CuePresetState | null>(null);
 	const [presetSaving, setPresetSaving] = useState(false);
 	const [presetError, setPresetError] = useState<string | null>(null);
 
 	const pendingCueSettingsRef = useRef<CueSettings | null>(null);
-	const pendingClearKeysRef = useRef<Set<ClearableCueSettingKey>>(new Set());
+	const pendingClearTokensRef = useRef<Map<ClearableCueSettingKey, number>>(new Map());
+	const mutationSeqRef = useRef(0);
+	const saveSeqRef = useRef(0);
 
 	useEffect(() => {
 		if (!isOpen || !maestroCueEnabled) return;
 		let cancelled = false;
+		const loadSeq = mutationSeqRef.current;
 		cueService
 			.getSettings()
 			.then((settings) => {
-				if (cancelled) return;
+				if (cancelled || mutationSeqRef.current > loadSeq) return;
+				for (const [key, token] of pendingClearTokensRef.current.entries()) {
+					if (token <= loadSeq) {
+						pendingClearTokensRef.current.delete(key);
+					}
+				}
+				pendingCueSettingsRef.current = null;
+				saveSeqRef.current += 1;
+				setCueSettingsSaveState('idle');
+				setBoundaryError(null);
 				const merged = mergeCueSettings(settings);
 				setCueSettings(merged);
 				setCueQueueSizeStr(String(merged.queue_size));
@@ -89,6 +102,9 @@ export function useCueSettingsState({
 					}
 				})
 				.catch((err: unknown) => {
+					captureException(err instanceof Error ? err : new Error(String(err)), {
+						extra: { context: 'EncoreTab.getCuePreset' },
+					});
 					if (!cancelled) {
 						setPresetError(err instanceof Error ? err.message : 'Could not load safety preset.');
 					}
@@ -101,18 +117,32 @@ export function useCueSettingsState({
 	}, [isOpen, maestroCueEnabled]);
 
 	const persistCueSettings = useCallback(
-		(next: CueSettings, clearKeys?: ClearableCueSettingKey[]) => {
+		(
+			next: CueSettings,
+			dispatchedClears: ReadonlyArray<readonly [ClearableCueSettingKey, number]> = []
+		) => {
+			const seq = ++saveSeqRef.current;
 			setCueSettingsSaveState('saving');
+			const clearKeys = dispatchedClears.map(([key]) => key);
 			const savePromise =
-				clearKeys && clearKeys.length > 0
+				clearKeys.length > 0
 					? cueService.saveSettings(next, clearKeys)
 					: cueService.saveSettings(next);
 			savePromise
 				.then((result) => {
-					setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
+					for (const [key, token] of dispatchedClears) {
+						if (pendingClearTokensRef.current.get(key) === token) {
+							pendingClearTokensRef.current.delete(key);
+						}
+					}
+					if (seq === saveSeqRef.current) {
+						setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
+					}
 				})
 				.catch((err: unknown) => {
-					setCueSettingsSaveState('error');
+					if (seq === saveSeqRef.current) {
+						setCueSettingsSaveState('error');
+					}
 					captureException(err instanceof Error ? err : new Error(String(err)), {
 						extra: { context: 'EncoreTab.saveCueSettings' },
 					});
@@ -122,12 +152,11 @@ export function useCueSettingsState({
 	);
 	const persistDebouncedCueSettings = useCallback(
 		(next: CueSettings) => {
-			const clearKeys = Array.from(pendingClearKeysRef.current);
+			const dispatchedClears = Array.from(pendingClearTokensRef.current.entries());
 			if (pendingCueSettingsRef.current === next) {
 				pendingCueSettingsRef.current = null;
-				pendingClearKeysRef.current.clear();
 			}
-			persistCueSettings(next, clearKeys);
+			persistCueSettings(next, dispatchedClears);
 		},
 		[persistCueSettings]
 	);
@@ -138,11 +167,10 @@ export function useCueSettingsState({
 	const flushPendingCueSettings = useCallback(() => {
 		const pendingCueSettings = pendingCueSettingsRef.current;
 		if (!pendingCueSettings) return;
-		const clearKeys = Array.from(pendingClearKeysRef.current);
+		const dispatchedClears = Array.from(pendingClearTokensRef.current.entries());
 		pendingCueSettingsRef.current = null;
-		pendingClearKeysRef.current.clear();
 		cancelDebouncedPersistCueSettings();
-		persistCueSettings(pendingCueSettings, clearKeys);
+		persistCueSettings(pendingCueSettings, dispatchedClears);
 	}, [cancelDebouncedPersistCueSettings, persistCueSettings]);
 
 	useEffect(() => {
@@ -158,13 +186,14 @@ export function useCueSettingsState({
 
 	const applyCueSettingsMutation = useCallback(
 		(patch: Partial<CueSettings>, clearKeys: readonly ClearableCueSettingKey[] = []) => {
+			const mutationToken = ++mutationSeqRef.current;
 			for (const key of Object.keys(patch) as Array<keyof CueSettings>) {
 				if (patch[key] !== undefined) {
-					pendingClearKeysRef.current.delete(key as ClearableCueSettingKey);
+					pendingClearTokensRef.current.delete(key as ClearableCueSettingKey);
 				}
 			}
 			for (const key of clearKeys) {
-				pendingClearKeysRef.current.add(key);
+				pendingClearTokensRef.current.set(key, mutationToken);
 			}
 			setCueSettings((prev) => {
 				const next: CueSettings = { ...prev, ...patch };
@@ -244,6 +273,9 @@ export function useCueSettingsState({
 				setPresetState(updated);
 			} catch (err: unknown) {
 				setPresetError(err instanceof Error ? err.message : 'Could not update safety preset.');
+				captureException(err instanceof Error ? err : new Error(String(err)), {
+					extra: { context: 'EncoreTab.setCuePreset' },
+				});
 			} finally {
 				setPresetSaving(false);
 			}
@@ -257,8 +289,24 @@ export function useCueSettingsState({
 			const parsed = parseBoundaryNumberInput(key, value);
 			if (parsed === 'invalid') return;
 			if (parsed === 'clear') {
+				if (
+					key === 'max_chain_runs' &&
+					cueSettings.max_chain_depth !== undefined &&
+					cueSettings.max_chain_depth > 10
+				) {
+					setBoundaryError(
+						'Max runs per chain is required while Max chain depth exceeds 10. Lower Max chain depth to 10 or less first.'
+					);
+					return;
+				}
+				if (key === 'max_chain_depth' || key === 'max_chain_runs') {
+					setBoundaryError(null);
+				}
 				applyCueSettingsMutation({}, [key]);
 				return;
+			}
+			if (key === 'max_chain_runs' || (key === 'max_chain_depth' && parsed <= 10)) {
+				setBoundaryError(null);
 			}
 			// `validateSettings` requires `max_chain_runs` whenever `max_chain_depth > 10`.
 			if (key === 'max_chain_depth' && parsed > 10 && cueSettings.max_chain_runs === undefined) {
@@ -278,7 +326,12 @@ export function useCueSettingsState({
 			}
 			applyCueSettingsMutation({ [key]: parsed } as Partial<CueSettings>);
 		},
-		[applyCueSettingsMutation, cueSettings.max_chain_runs, presetState?.config.max_chain_runs]
+		[
+			applyCueSettingsMutation,
+			cueSettings.max_chain_depth,
+			cueSettings.max_chain_runs,
+			presetState?.config.max_chain_runs,
+		]
 	);
 
 	const handleBoundaryNumberBlur = useCallback(
@@ -309,6 +362,7 @@ export function useCueSettingsState({
 
 	const handleResetBoundaryLimits = useCallback(() => {
 		const clearKeys: ClearableCueSettingKey[] = [...CUE_BOUNDARY_NUMBER_KEYS];
+		setBoundaryError(null);
 		setBoundaryStrings(boundaryNumberStringsFromSettings(DEFAULT_CUE_SETTINGS));
 		applyCueSettingsMutation({}, clearKeys);
 	}, [applyCueSettingsMutation]);
@@ -334,6 +388,7 @@ export function useCueSettingsState({
 		presetError,
 		handlePresetChange,
 		boundaryStrings,
+		boundaryError,
 		customBoundaryCount,
 		handleBoundaryNumberChange,
 		handleBoundaryNumberBlur,

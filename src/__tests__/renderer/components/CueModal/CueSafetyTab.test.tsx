@@ -282,4 +282,24 @@ describe('CueSafetyTab', () => {
 		fireEvent.click(screen.getByTestId('cue-safety-configure-limits-btn'));
 		expect(onOpenSafetySettings).toHaveBeenCalledTimes(1);
 	});
+
+	it('names the active preset template instead of hardcoding Balanced defaults for custom preset', () => {
+		renderTab({
+			presetState: {
+				preset: 'custom',
+				requestedPreset: 'custom',
+				enterpriseMaxPreset: 'power-user',
+				clamped: false,
+				config: getCueBoundaryPresetConfig('power-user'),
+				managedPolicyRevision: null,
+			},
+		});
+
+		expect(
+			screen.getByText(
+				'Custom limits configured in Settings or cue.yaml override the Power User defaults below.'
+			)
+		).toBeInTheDocument();
+		expect(screen.queryByText(/Balanced defaults/i)).not.toBeInTheDocument();
+	});
 });

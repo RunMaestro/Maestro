@@ -1,4 +1,5 @@
 import type { MainLogLevel } from '../../shared/logger-types';
+import type { CueBoundaryPresetConfig } from '../../shared/cue/policy-contracts';
 import { describeFilter, matchesFilter } from './cue-filter';
 import { type CueFanInTracker } from './cue-fan-in-tracker';
 import {
@@ -44,6 +45,7 @@ export interface CueCompletionServiceDeps {
 	) => void;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
 	maxChainDepth: number;
+	getBoundaryPresetConfig?: () => CueBoundaryPresetConfig;
 }
 
 export interface CueCompletionService {
@@ -133,12 +135,19 @@ export function createCueCompletionService(deps: CueCompletionServiceDeps): CueC
 
 			for (const [ownerSessionId, view] of deps.getSessionConfigs()) {
 				const config = view.config;
+				const presetMaxChainDepth = deps.getBoundaryPresetConfig?.().max_chain_depth;
+				const fallbackMaxChainDepth =
+					typeof presetMaxChainDepth === 'number' &&
+					Number.isFinite(presetMaxChainDepth) &&
+					presetMaxChainDepth >= 1
+						? Math.floor(presetMaxChainDepth)
+						: deps.maxChainDepth;
 				const effectiveMaxChainDepth =
-					typeof config.settings.max_chain_depth === 'number' &&
+					typeof config.settings?.max_chain_depth === 'number' &&
 					Number.isFinite(config.settings.max_chain_depth) &&
 					config.settings.max_chain_depth >= 1
 						? Math.floor(config.settings.max_chain_depth)
-						: deps.maxChainDepth;
+						: fallbackMaxChainDepth;
 				if (chainDepth >= effectiveMaxChainDepth) {
 					deps.onLog(
 						'error',

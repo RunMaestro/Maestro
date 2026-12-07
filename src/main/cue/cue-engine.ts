@@ -42,7 +42,7 @@ import {
 	type CueSubscription,
 } from './cue-types';
 import { getCueRunLiveOutput } from './cue-executor';
-import { withCueYamlLock } from './config/cue-yaml-lock';
+import { withCueYamlLock, withCueYamlLocks } from './config/cue-yaml-lock';
 import {
 	scanTaskFilesNow,
 	scanTaskFilesNowDetailed,
@@ -130,6 +130,7 @@ import {
 	settleWebhookAsyncScores,
 } from './cue-webhook-server';
 import { readCueConfigFile, writeCueConfigFile } from './config/cue-config-repository';
+import { validateSettings } from './config/cue-config-validator';
 import { removeSubscriptionFromYaml, type SelfDestructResult } from './cue-self-destruct';
 import { partitionForeignSubscriptions } from '../../shared/cue/foreign-subscriptions';
 import * as yaml from 'js-yaml';
@@ -152,8 +153,16 @@ import {
 } from './cue-engine-lock';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 import type { CuePermissionMode } from '../../shared/cue/policy-contracts';
+import { getCueBoundaryPresetConfig } from '../../shared/cue/policy-registry';
 
 const MAX_CHAIN_DEPTH = 10;
+
+class CueSettingsValidationError extends Error {
+	constructor(message: string) {
+		super(message);
+		this.name = 'CueSettingsValidationError';
+	}
+}
 
 /** Dependencies injected into the CueEngine */
 export interface CueEngineDeps {
@@ -526,6 +535,9 @@ export class CueEngine {
 				}
 			: undefined;
 
+		const getBoundaryPresetConfig = () =>
+			getDesktopCuePolicyService()?.getPreset().config ?? getCueBoundaryPresetConfig('balanced');
+
 		this.runManager = createCueRunManager({
 			getSessions: deps.getSessions,
 			getSessionSettings: (sessionId) => this.registry.get(sessionId)?.config.settings,
@@ -586,6 +598,7 @@ export class CueEngine {
 				if (maxCostUsdPerDay === undefined && maxTokensPerDay === undefined) return undefined;
 				return { maxCostUsdPerDay, maxTokensPerDay };
 			},
+			getBoundaryPresetConfig,
 			onRunStarted: (info) => {
 				const session = deps.getSessions().find((s) => s.id === info.sessionId);
 				if (session?.projectRoot) {
@@ -860,6 +873,7 @@ export class CueEngine {
 			},
 			onLog: meteredOnLog,
 			maxChainDepth: MAX_CHAIN_DEPTH,
+			getBoundaryPresetConfig,
 		});
 		this.queryService = createCueQueryService({
 			getAllSessions: () =>
@@ -2112,6 +2126,9 @@ export class CueEngine {
 		settings: import('./cue-types').CueSettings,
 		clearKeys?: readonly import('../../shared/cue/contracts').ClearableCueSettingKey[]
 	): Promise<{ writtenRoots: string[] }> {
+		if (!settings || typeof settings !== 'object' || Array.isArray(settings)) {
+			throw new CueSettingsValidationError('Invalid Cue settings: "settings" must be an object');
+		}
 		// Strip the PER-ROOT fields (`owner_agent_id`, `failure_alert_threshold`):
 		// they must never propagate across roots. Merging `owner_agent_id` into
 		// every cue.yaml here is exactly how every single-agent project ended up
@@ -2157,53 +2174,93 @@ export class CueEngine {
 		// install's to reformat: its settings belong to the machine that runs
 		// those subscriptions, and the file must stay byte-for-byte.
 		const writtenRoots: string[] = [];
-		for (const root of roots) {
+		const targetRoots = [...roots];
+		if (targetRoots.length > 0) {
 			try {
-				await this.enqueueYamlWrite(root, () => {
-					const file = readCueConfigFile(root);
-					if (!file) return;
-					const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
-					const subs = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
-					const liveSessions = this.deps.getSessions();
-					const knownAgentIds = new Set(liveSessions.map((s) => s.id));
-					const { local, foreign } = partitionForeignSubscriptions(subs, knownAgentIds);
-					if (foreign.length > 0 && local.length === 0) return;
-					const existingSettings = (parsed.settings ?? {}) as Record<string, unknown>;
-					const mergedSettings: Record<string, unknown> = {
-						...existingSettings,
-						...globalSettings,
-					};
-					for (const key of keysToClear) delete mergedSettings[key];
-					parsed.settings = mergedSettings;
-					const dumped = yaml.dump(parsed, {
-						indent: 2,
-						lineWidth: 120,
-						noRefs: true,
-						quotingType: "'",
-						forceQuotes: false,
-					});
-					writeCueConfigFile(root, dumped);
-					writtenRoots.push(root);
+				await withCueYamlLocks(targetRoots, () => {
+					// Phase 1: read, partition, merge, apply clearKeys, and validate every
+					// root before writing any file or mutating live state.
+					const plannedWrites: Array<{ root: string; dumped: string }> = [];
+					for (const root of targetRoots) {
+						try {
+							const file = readCueConfigFile(root);
+							if (!file) continue;
+							const parsed = (yaml.load(file.raw) ?? {}) as Record<string, unknown>;
+							const subs = Array.isArray(parsed.subscriptions) ? parsed.subscriptions : [];
+							const liveSessions = this.deps.getSessions();
+							const knownAgentIds = new Set(liveSessions.map((s) => s.id));
+							const { local, foreign } = partitionForeignSubscriptions(subs, knownAgentIds);
+							if (foreign.length > 0 && local.length === 0) continue;
+							const existingSettings =
+								parsed.settings &&
+								typeof parsed.settings === 'object' &&
+								!Array.isArray(parsed.settings)
+									? (parsed.settings as Record<string, unknown>)
+									: {};
+							const mergedSettings: Record<string, unknown> = {
+								...existingSettings,
+								...globalSettings,
+							};
+							for (const key of keysToClear) delete mergedSettings[key];
+							const validationErrors = validateSettings(mergedSettings);
+							if (validationErrors.length > 0) {
+								throw new CueSettingsValidationError(
+									`Invalid Cue settings for "${root}": ${validationErrors.join('; ')}`
+								);
+							}
+							parsed.settings = mergedSettings;
+							const dumped = yaml.dump(parsed, {
+								indent: 2,
+								lineWidth: 120,
+								noRefs: true,
+								quotingType: "'",
+								forceQuotes: false,
+							});
+							plannedWrites.push({ root, dumped });
+						} catch (err) {
+							if (err instanceof CueSettingsValidationError) {
+								throw err;
+							}
+							void captureException(err, {
+								operation: 'cue.saveSettings',
+								extra: { root },
+							});
+						}
+					}
 
-					// Mirror the new settings into live in-memory state for this root
-					// INSIDE its YAML lock before releasing, so an older save waiting on
-					// another root cannot later overwrite a newer save's live settings,
-					// while sessions that re-registered before this write still receive
-					// the saved settings.
-					const liveStates = this.registry.snapshot();
-					const liveProjectRootById = new Map(liveSessions.map((s) => [s.id, s.projectRoot]));
-					for (const [sessionId, state] of liveStates) {
-						const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
-						if (stateRoot !== root) continue;
-						state.config.settings = { ...state.config.settings, ...globalSettings };
-						const stateSettings = state.config.settings as unknown as Record<string, unknown>;
-						for (const key of keysToClear) delete stateSettings[key];
+					// Phase 2: write all validated YAML files and mirror live settings
+					// while holding all target root locks so no concurrent save can
+					// interleave or observe partial validation state.
+					for (const { root, dumped } of plannedWrites) {
+						try {
+							writeCueConfigFile(root, dumped);
+							writtenRoots.push(root);
+
+							const liveSessions = this.deps.getSessions();
+							const liveStates = this.registry.snapshot();
+							const liveProjectRootById = new Map(liveSessions.map((s) => [s.id, s.projectRoot]));
+							for (const [sessionId, state] of liveStates) {
+								const stateRoot = state.configRoot ?? liveProjectRootById.get(sessionId);
+								if (stateRoot !== root) continue;
+								state.config.settings = { ...state.config.settings, ...globalSettings };
+								const stateSettings = state.config.settings as unknown as Record<string, unknown>;
+								for (const key of keysToClear) delete stateSettings[key];
+							}
+						} catch (err) {
+							void captureException(err, {
+								operation: 'cue.saveSettings',
+								extra: { root },
+							});
+						}
 					}
 				});
 			} catch (err) {
+				if (err instanceof CueSettingsValidationError) {
+					throw err;
+				}
 				void captureException(err, {
 					operation: 'cue.saveSettings',
-					extra: { root },
+					extra: { roots: targetRoots },
 				});
 			}
 		}

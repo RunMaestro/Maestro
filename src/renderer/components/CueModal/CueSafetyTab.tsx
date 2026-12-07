@@ -767,7 +767,7 @@ function CueSafetyTabInner({
 					</div>
 					<p className="text-xs" style={{ color: theme.colors.textDim }}>
 						{effectivePreset === 'custom'
-							? 'Custom limits configured in Settings or cue.yaml override the Balanced defaults below.'
+							? `Custom limits configured in Settings or cue.yaml override the ${presetConfig.label} defaults below.`
 							: presetConfig.summary}
 					</p>
 				</div>

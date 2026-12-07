@@ -71,6 +71,7 @@ export interface CueSettingsState {
 	handlePresetChange?: (preset: CueBoundaryPreset) => Promise<void>;
 	/** Text state and handlers for optional boundary limit overrides. */
 	boundaryStrings?: CueBoundaryStringMap;
+	boundaryError?: string | null;
 	customBoundaryCount?: number;
 	handleBoundaryNumberChange?: (key: CueBoundaryNumberKey, value: string) => void;
 	handleBoundaryNumberBlur?: (key: CueBoundaryNumberKey) => void;
