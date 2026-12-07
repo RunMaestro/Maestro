@@ -7,10 +7,10 @@
  * flight. The transcript on disk still holds everything, so this hook (a
  * SessionStart hook with the `compact` matcher) reads it, keeps only what the
  * user typed, and returns it as `additionalContext`: the `pin:` prompts
- * (newest first within their budget, the rest counted), plus the newest
- * prompts within a budget, the latest always last as the current ask. A
- * scheduled task's prompt counts as the user's and is labeled. Slash-command
- * bookkeeping (`/compact` and the like) is not a prompt.
+ * (picked newest first within their budget, listed oldest first, the rest
+ * counted), plus the newest prompts within a budget, the latest always last as
+ * the current ask. A scheduled task's prompt counts as the user's and is
+ * labeled. Slash-command bookkeeping (`/compact` and the like) is not a prompt.
  *
  * Codex does this natively (its compaction keeps the newest user messages
  * verbatim), so only Claude Code gets the hook.
@@ -131,7 +131,8 @@ function render(prompts) {
 	prompts.forEach((text, i) => {
 		if (text.toLowerCase().startsWith('pin:')) pinIndexes.push(i);
 	});
-	// Pins: the newest first while they fit the budget (the newest always fits).
+	// Pins: picked newest first while they fit the budget (the newest always
+	// fits), and listed oldest first, like the prompts below.
 	const pinned = [];
 	let used = 0;
 	for (let k = pinIndexes.length - 1; k >= 0; k--) {

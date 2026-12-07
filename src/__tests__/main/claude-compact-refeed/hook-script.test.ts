@@ -186,6 +186,28 @@ describe('compact re-feed hook script', () => {
 		);
 	});
 
+	it('picks pins newest first and lists them oldest first', () => {
+		// Each pin takes a third of the budget, so the newest three fit and the
+		// oldest does not.
+		const size = Math.floor(COMPACT_REFEED_PIN_CHARS / 3) - 20;
+		const pin = (n: number) => `pin: rule ${n} ` + 'x'.repeat(size);
+		const later = Array.from({ length: COMPACT_REFEED_RECENT_MAX }, (_, i) => user(`later ${i}`));
+		const transcript = writeTranscript('pins-order.jsonl', [
+			user(pin(1)),
+			user(pin(2)),
+			user(pin(3)),
+			user(pin(4)),
+			...later,
+		]);
+
+		const listed = refed(transcript)
+			.split('\n')
+			.filter((line) => line.startsWith('- pin: '))
+			.map((line) => line.slice(0, '- pin: rule N'.length));
+
+		expect(listed).toEqual(['- pin: rule 2', '- pin: rule 3', '- pin: rule 4']);
+	});
+
 	it('keeps the latest prompt last as the current ask, even when it is a pin', () => {
 		const transcript = writeTranscript('latest-pin.jsonl', [
 			user('Explain design A'),

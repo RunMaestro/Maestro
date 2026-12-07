@@ -186,7 +186,7 @@ A compaction in place replaces the conversation with a summary. A summary can pa
 What the Claude Code hook adds back:
 
 - **Your last 12 prompts**, up to about 6,000 characters, oldest first. Your latest prompt is always last and marked as the current ask.
-- **Prompts that start with `pin:`**, listed apart. The newest pins come first, up to about 4,000 characters. An older pin that does not fit and is not among your last 12 prompts is counted in a note, so the model knows it exists. It stays in the transcript.
+- **Prompts that start with `pin:`**, listed apart. They are picked newest first, up to about 4,000 characters, and listed oldest first. An older pin that does not fit and is not among your last 12 prompts is counted in a note, so the model knows it exists. It stays in the transcript.
 - **Scheduled task prompts.** A prompt a scheduled task sent counts as yours, labeled `[scheduled task <id>]`.
 - Each prompt is cut at 2,500 characters, with a note that the full text is in the transcript.
 
