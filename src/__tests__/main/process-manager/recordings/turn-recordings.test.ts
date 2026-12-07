@@ -597,6 +597,36 @@ describe('captured turn recordings (real Claude Code, OpenCode and Antigravity o
 			state: { input: { CommandLine: 'sleep 41' }, output: 'interrupted' },
 		});
 	});
+
+	/** The same capture, its last line (the result) cut before its newline. */
+	function withoutFinalNewline(name: string): TurnRecording {
+		const recording = RECORDINGS[name];
+		const chunks = [...recording.chunks];
+		chunks[chunks.length - 1] = chunks[chunks.length - 1].replace(/\n$/, '');
+		return { ...recording, name: `${name}-unterminated`, chunks };
+	}
+
+	it('Antigravity killed, result line with no trailing newline: the exit-time flush settles the running tool too', async () => {
+		const events = await runRecording(withoutFinalNewline('captured-antigravity-killed-sigterm'));
+
+		expect(events.agentErrors).toHaveLength(1);
+		expect(events.agentErrors[0]?.message).toBe(
+			'Antigravity was interrupted before it finished. Please send your message again.'
+		);
+		const toolCallId = '12fb46a7-5a21-434c-b85e-bea6dee57cdb:2';
+		expect(events.tools.map((tool) => [tool.toolCallId, tool.state?.status])).toEqual([
+			[toolCallId, 'running'],
+			[toolCallId, 'failed'],
+		]);
+	});
+
+	it('Antigravity stopped, result line with no trailing newline: still a quiet stop that settles no tool', async () => {
+		const events = await runRecording(withoutFinalNewline('captured-antigravity-stopped-sigterm'));
+
+		expect(events.agentErrors).toEqual([]);
+		expect(events.settlements[0]?.outcome).toBe('interrupted');
+		expect(events.tools.map((tool) => tool.state?.status)).toEqual(['running']);
+	});
 });
 
 describe('documented-format turns (providers with no captured turn yet)', () => {

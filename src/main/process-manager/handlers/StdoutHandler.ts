@@ -292,6 +292,37 @@ function getEmittedToolCallIds(managedProcess: ManagedProcess): Set<string> {
 	return managedProcess.emittedToolCallIds;
 }
 
+/**
+ * Emit each tool result an event carries beside its own content, settling
+ * those calls. Claude Code bundles parallel tool results into one message;
+ * Antigravity puts the tools a failed turn left running on its error result.
+ * Shared with ExitHandler, which parses the last line when it has no newline.
+ */
+export function emitToolResultBlocks(
+	emitter: EventEmitter,
+	sessionId: string,
+	managedProcess: ManagedProcess,
+	event: ParsedEvent
+): void {
+	if (!event.toolResultBlocks?.length) return;
+	for (const result of event.toolResultBlocks) {
+		const status = getToolStatus(result.toolState);
+		if (
+			result.toolCallId &&
+			(status === 'completed' || status === 'failed' || status === 'error')
+		) {
+			getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
+		}
+		emitter.emit('tool-execution', sessionId, {
+			toolName: result.toolName,
+			state: result.toolState,
+			timestamp: Date.now(),
+			toolCallId: result.toolCallId,
+			parentToolUseId: result.parentToolUseId,
+		});
+	}
+}
+
 /** Drop the Copilot JSON remainder buffer if it exceeds the safety limit. Sets the corrupted flag and clears stale tool state. */
 function resetOversizedCopilotJsonBuffer(sessionId: string, managedProcess: ManagedProcess): void {
 	const bufferLength = managedProcess.jsonBuffer?.length || 0;
@@ -584,7 +615,7 @@ export class StdoutHandler {
 						);
 						// A failed result can also settle the tools the turn left running
 						// (Antigravity's do); ahead of the error, which ends the turn.
-						this.emitToolResultBlocks(sessionId, managedProcess, errorLineEvent);
+						emitToolResultBlocks(this.emitter, sessionId, managedProcess, errorLineEvent);
 					}
 				}
 				agentError.sessionId = sessionId;
@@ -881,35 +912,6 @@ export class StdoutHandler {
 	}
 
 	/**
-	 * Emit each tool result an event carries beside its own content, settling
-	 * those calls. Claude Code bundles parallel tool results into one message;
-	 * Antigravity puts the tools a failed turn left running on its error result.
-	 */
-	private emitToolResultBlocks(
-		sessionId: string,
-		managedProcess: ManagedProcess,
-		event: ParsedEvent
-	): void {
-		if (!event.toolResultBlocks?.length) return;
-		for (const result of event.toolResultBlocks) {
-			const status = getToolStatus(result.toolState);
-			if (
-				result.toolCallId &&
-				(status === 'completed' || status === 'failed' || status === 'error')
-			) {
-				getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
-			}
-			this.emitter.emit('tool-execution', sessionId, {
-				toolName: result.toolName,
-				state: result.toolState,
-				timestamp: Date.now(),
-				toolCallId: result.toolCallId,
-				parentToolUseId: result.parentToolUseId,
-			});
-		}
-	}
-
-	/**
 	 * Feed one raw stream event to the process's call timer and emit every model
 	 * call it finishes as `token-speed`. Runs before parsing so no event type the
 	 * parser drops is missed. Only for agents measured from the stream, and for
@@ -1083,7 +1085,8 @@ export class StdoutHandler {
 		// (the parser-error branch). One that gets here belongs to a turn the user
 		// stopped, whose tool rows the Stop already removed; settling them would
 		// draw them again under "Canceled by user".
-		if (event.type !== 'error') this.emitToolResultBlocks(sessionId, managedProcess, event);
+		if (event.type !== 'error')
+			emitToolResultBlocks(this.emitter, sessionId, managedProcess, event);
 
 		// Handle tool_use blocks embedded in text events (Claude Code mixed content)
 		if (event.toolUseBlocks?.length) {
