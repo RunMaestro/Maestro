@@ -1,0 +1,371 @@
+import Database from 'better-sqlite3';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { CrewLedgerReader } from '../../../main/crew/ingestors/crew-ledger-reader';
+import { hasForbiddenCrewDtoKeys } from '../../../shared/crew/types';
+
+function createFixtureLedgerDb(dbPath: string, journalMode: 'WAL' | 'DELETE' = 'WAL'): void {
+	const db = new Database(dbPath);
+	db.pragma(`journal_mode = ${journalMode}`);
+	db.pragma('user_version = 6');
+	db.exec(`
+		CREATE TABLE teams (
+			team_id TEXT PRIMARY KEY,
+			display_name TEXT NOT NULL,
+			compliance_posture TEXT NOT NULL,
+			member_persona_ids_json TEXT NOT NULL,
+			enclave_id TEXT
+		);
+		CREATE TABLE efforts (
+			effort_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			domain TEXT NOT NULL,
+			status TEXT NOT NULL,
+			north_star TEXT NOT NULL,
+			workspace_root_canonical TEXT NOT NULL,
+			workspace_label TEXT NOT NULL,
+			budget_cap_usd REAL,
+			spent_usd REAL,
+			tokens_input INTEGER,
+			tokens_output INTEGER,
+			tokens_cache_read INTEGER,
+			cache_savings_usd REAL,
+			verified_value_vv REAL,
+			active_persona TEXT,
+			active_harness TEXT,
+			latest_release_version TEXT,
+			latest_release_verdict TEXT,
+			team_id TEXT,
+			created_at_ms INTEGER,
+			updated_at_ms INTEGER
+		);
+		CREATE TABLE runs (
+			run_id TEXT PRIMARY KEY,
+			effort_id TEXT NOT NULL,
+			persona_id TEXT NOT NULL,
+			harness_type TEXT NOT NULL,
+			harness_session_ref TEXT,
+			slice_id TEXT,
+			status TEXT NOT NULL,
+			started_at_ms INTEGER NOT NULL,
+			ended_at_ms INTEGER,
+			exit_code INTEGER,
+			workflow_mode TEXT
+		);
+		CREATE TABLE persona_run_stats (
+			stat_id INTEGER PRIMARY KEY,
+			idempotency_key TEXT,
+			effort_id TEXT NOT NULL,
+			run_id TEXT,
+			persona_id TEXT NOT NULL,
+			harness_type TEXT NOT NULL,
+			milestone_id TEXT,
+			current_focus TEXT,
+			tokens_input INTEGER,
+			tokens_output INTEGER,
+			tokens_cache_read INTEGER,
+			cost_usd REAL,
+			cache_savings_usd REAL,
+			duration_ms INTEGER,
+			latency_p95_ms REAL,
+			verified_value_vv REAL,
+			accepted_by TEXT,
+			gate_passed INTEGER,
+			is_retry_churn INTEGER,
+			bloat_cut_usd REAL,
+			slices_verified INTEGER,
+			friction_removed INTEGER,
+			vectors_blocked INTEGER,
+			open_critical_risks INTEGER,
+			created_at_ms INTEGER
+		);
+		CREATE TABLE team_contributions (
+			contrib_id TEXT PRIMARY KEY,
+			from_team_slug TEXT NOT NULL,
+			to_project_slug TEXT NOT NULL,
+			to_effort_id TEXT,
+			canon_or_deliverable TEXT NOT NULL,
+			kind TEXT NOT NULL,
+			vv_contributed REAL NOT NULL,
+			est_hours_saved REAL NOT NULL,
+			est_budget_saved_usd REAL NOT NULL,
+			tokens_used INTEGER NOT NULL,
+			status TEXT NOT NULL,
+			created_at INTEGER NOT NULL
+		);
+		CREATE TABLE canon_decisions (
+			canon_id TEXT PRIMARY KEY,
+			title TEXT NOT NULL,
+			owner_slug TEXT NOT NULL,
+			summary TEXT NOT NULL,
+			status TEXT NOT NULL,
+			updated_at INTEGER NOT NULL
+		);
+		CREATE TABLE effort_releases (
+			release_id TEXT PRIMARY KEY,
+			effort_id TEXT NOT NULL,
+			version_label TEXT NOT NULL,
+			target_surface TEXT NOT NULL,
+			verdict TEXT NOT NULL,
+			vibes_seal_verified INTEGER NOT NULL,
+			vv_shipped REAL NOT NULL,
+			notes TEXT NOT NULL,
+			created_at_ms INTEGER NOT NULL
+		);
+		CREATE TABLE harness_sessions_cache (
+			session_key TEXT PRIMARY KEY,
+			harness_type TEXT NOT NULL,
+			workspace_root_canonical TEXT NOT NULL,
+			workspace_label TEXT NOT NULL,
+			attributed_personas_json TEXT NOT NULL,
+			tokens_input INTEGER NOT NULL,
+			tokens_output INTEGER NOT NULL,
+			tokens_cache_read INTEGER NOT NULL,
+			tokens_cache_write INTEGER NOT NULL,
+			cost_usd REAL,
+			updated_at_ms INTEGER NOT NULL
+		);
+	`);
+
+	// Teams: one commercial, one CMMC regulated enclave
+	db.prepare(
+		`INSERT INTO teams VALUES ('team-comm', 'Core Commercial', 'commercial', '["neckbeard","edgelord"]', NULL)`
+	).run();
+	db.prepare(
+		`INSERT INTO teams VALUES ('team-cmmc', 'Defense Enclave', 'cmmc', '["edgelord"]', 'enclave-cmmc-01')`
+	).run();
+
+	// Efforts: one commercial, one CMMC regulated (with sensitive title & canonical root)
+	db.prepare(
+		`INSERT INTO efforts VALUES (
+			'eff-comm', 'Maestro Crew Plugin', 'platform', 'on_track', 'Ship Crew HQ',
+			'/Users/alice/private/maestro-commercial-root', 'Maestro',
+			50.0, 12.5, 10000, 3000, 40000, 4.2, 24.0, 'neckbeard', 'claude-code',
+			'v1.0.0', 'verified', 'team-comm', 1700000000000, 1700000100000
+		)`
+	).run();
+	db.prepare(
+		`INSERT INTO efforts VALUES (
+			'eff-cmmc', 'CLASSIFIED-ITARS-RADAR-UPGRADE', 'defense', 'on_track', 'Classified Radar',
+			'/Users/alice/classified/cmmc-enclave-root', 'RadarEnclave',
+			500.0, 80.0, 50000, 9000, 100000, 10.0, 99.0, 'edgelord', 'claude-code',
+			'v0.1.0-cmmc', 'verified', 'team-cmmc', 1700000000000, 1700000200000
+		)`
+	).run();
+
+	// Runs: standard commercial run, fast commercial run, and regulated run
+	db.prepare(
+		`INSERT INTO runs VALUES ('run-std', 'eff-comm', 'neckbeard', 'claude-code', 'sess-1', 'slice-1', 'completed', 1700000010000, 1700000020000, 0, 'standard')`
+	).run();
+	db.prepare(
+		`INSERT INTO runs VALUES ('run-fast', 'eff-comm', 'neckbeard', 'claude-code', 'sess-2', 'slice-fast', 'completed', 1700000030000, 1700000040000, 0, 'fast')`
+	).run();
+	db.prepare(
+		`INSERT INTO runs VALUES ('run-cmmc', 'eff-cmmc', 'edgelord', 'claude-code', 'sess-cmmc', 'slice-cmmc', 'completed', 1700000050000, 1700000060000, 0, 'standard')`
+	).run();
+
+	// persona_run_stats:
+	// 1. Standard accepted run
+	db.prepare(
+		`INSERT INTO persona_run_stats VALUES (
+			1, 'idem-1', 'eff-comm', 'run-std', 'neckbeard', 'claude-code', 'm1', 'Built path safety',
+			4000, 1200, 15000, 1.25, 0.4, 10000, 2100, 12.0, 'rainmaker', 1, 0,
+			0, 3, 0, 1, 0, 1700000020000
+		)`
+	).run();
+	// 2. NULL run_id row (MUST NOT be dropped by LEFT JOIN runs!)
+	db.prepare(
+		`INSERT INTO persona_run_stats VALUES (
+			2, 'idem-null-run', 'eff-comm', NULL, 'edgelord', 'claude-code', 'm1', 'Manual security audit',
+			2000, 800, 8000, 0.75, 0.2, 6000, 1800, 8.0, 'executive', 1, 0,
+			0, 2, 0, 4, 1, 1700000025000
+		)`
+	).run();
+	// 3. Go Fast run (MUST be excluded by COALESCE(runs.workflow_mode, 'standard') != 'fast')
+	db.prepare(
+		`INSERT INTO persona_run_stats VALUES (
+			3, 'idem-fast', 'eff-comm', 'run-fast', 'neckbeard', 'claude-code', NULL, 'Fast spike',
+			1000, 400, 2000, 0.25, 0.1, 3000, 900, 5.0, 'rainmaker', 1, 0,
+			0, 0, 0, 0, 0, 1700000040000
+		)`
+	).run();
+	// 4. Retry churn row (INV-14 -> effectiveVerifiedValueVv MUST be 0.0)
+	db.prepare(
+		`INSERT INTO persona_run_stats VALUES (
+			4, 'idem-churn', 'eff-comm', 'run-std', 'neckbeard', 'claude-code', 'm1', 'Retry attempt',
+			1500, 500, 3000, 0.4, 0.1, 4000, 1200, 9.5, 'rainmaker', 1, 1,
+			0, 0, 0, 0, 0, 1700000045000
+		)`
+	).run();
+	// 5. Regulated enclave stat (MUST be withheld from commercial snapshot)
+	db.prepare(
+		`INSERT INTO persona_run_stats VALUES (
+			5, 'idem-cmmc', 'eff-cmmc', 'run-cmmc', 'edgelord', 'claude-code', 'm-cmmc', 'CLASSIFIED-RADAR-FIX',
+			9000, 3000, 20000, 3.5, 0.9, 15000, 3000, 40.0, 'executive', 1, 0,
+			0, 5, 0, 9, 0, 1700000060000
+		)`
+	).run();
+
+	// Team contributions (one verified, one pending -> pending yields 0.0)
+	db.prepare(
+		`INSERT INTO team_contributions VALUES ('tc-1', 'team-comm', 'Maestro', 'eff-comm', 'Shared Path Safety', 'library', 6.5, 4.0, 250.0, 5000, 'verified', 1700000050000)`
+	).run();
+	db.prepare(
+		`INSERT INTO team_contributions VALUES ('tc-2', 'team-comm', 'Maestro', 'eff-comm', 'Pending Draft', 'rfc', 9.0, 2.0, 100.0, 2000, 'pending', 1700000055000)`
+	).run();
+
+	// Canon decisions (matched via owner_slug)
+	db.prepare(
+		`INSERT INTO canon_decisions VALUES ('canon-1', 'Hard Privacy Floor', 'edgelord', 'Ban workspace_root_canonical from DTOs', 'active', 1700000060000)`
+	).run();
+
+	// Effort releases (one commercial, one regulated)
+	db.prepare(
+		`INSERT INTO effort_releases VALUES ('rel-1', 'eff-comm', 'v1.0.0', 'desktop', 'verified', 1, 20.0, 'Clean ship', 1700000070000)`
+	).run();
+	db.prepare(
+		`INSERT INTO effort_releases VALUES ('rel-cmmc', 'eff-cmmc', 'v0.1.0-cmmc', 'enclave', 'verified', 1, 40.0, 'CLASSIFIED-NOTES', 1700000075000)`
+	).run();
+
+	// Harness sessions cache
+	db.prepare(
+		`INSERT INTO harness_sessions_cache VALUES ('hs-1', 'claude-code', '/Users/alice/private/maestro-commercial-root', 'Maestro', '["neckbeard"]', 4000, 1200, 15000, 300, 1.25, 1700000080000)`
+	).run();
+
+	db.close();
+}
+
+describe('CrewLedgerReader (Source A1 Ingestor)', () => {
+	let tempDir: string;
+	let ledgerPath: string;
+	let reader: CrewLedgerReader;
+
+	beforeEach(() => {
+		tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ledger-reader-'));
+		ledgerPath = path.join(tempDir, 'ledger.db');
+	});
+
+	afterEach(() => {
+		reader?.close();
+		fs.rmSync(tempDir, { recursive: true, force: true });
+	});
+
+	it('has zero electron imports and never references workspace_root_canonical in executable SQL/code', () => {
+		const src = fs.readFileSync(
+			path.resolve(__dirname, '../../../main/crew/ingestors/crew-ledger-reader.ts'),
+			'utf8'
+		);
+		const codeOnly = src.replace(/\/\*[\s\S]*?\*\//g, '').replace(/\/\/.*$/gm, '');
+		expect(codeOnly).not.toMatch(/from\s+['"]electron['"]/);
+		expect(codeOnly).not.toMatch(/require\(['"]electron['"]\)/);
+		expect(codeOnly).not.toContain('workspace_root_canonical');
+	});
+
+	it('degrades cleanly to not-installed when ledger.db is absent and NEVER creates it', () => {
+		reader = new CrewLedgerReader({ configDirOverride: tempDir });
+		const snap = reader.readSnapshot();
+		expect(snap.ledgerStatus).toBe('not-installed');
+		expect(fs.existsSync(ledgerPath)).toBe(false);
+		expect(reader.isOpen()).toBe(false);
+	});
+
+	it('reads real SQLite WAL fixture read-only, preserves nullable run_id via LEFT JOIN, isolates regulated enclaves, and omits workspace_root_canonical', () => {
+		createFixtureLedgerDb(ledgerPath, 'WAL');
+		reader = new CrewLedgerReader({ configDirOverride: tempDir, idleCloseMs: 10_000 });
+
+		const commercial = reader.readSnapshot();
+		expect(commercial.ledgerStatus).toBe('connected');
+		expect(commercial.userVersion).toBe(6);
+		expect(commercial.regulatedEffortsWithheldCount).toBe(1);
+		expect(commercial.efforts).toHaveLength(1);
+		expect(commercial.efforts[0].effortId).toBe('eff-comm');
+		expect(commercial.efforts[0].workspaceLabel).toBe('Maestro');
+
+		// Regulated enclave wall: zero classified titles, notes, or canonical roots anywhere in commercial DTO!
+		const serialized = JSON.stringify(commercial);
+		expect(hasForbiddenCrewDtoKeys(commercial)).toBe(false);
+		expect(serialized).not.toContain('CLASSIFIED-ITARS-RADAR-UPGRADE');
+		expect(serialized).not.toContain('CLASSIFIED-RADAR-FIX');
+		expect(serialized).not.toContain('CLASSIFIED-NOTES');
+		expect(serialized).not.toContain('maestro-commercial-root');
+		expect(serialized).not.toContain('cmmc-enclave-root');
+
+		// Nullable run_id row (stat_id=2) MUST be preserved; fast run (stat_id=3) excluded; regulated (stat_id=5) excluded
+		const statIds = commercial.personaRunStats.map((s) => s.statId).sort((a, b) => a - b);
+		expect(statIds).toEqual([1, 2, 4]);
+
+		const nullRunStat = commercial.personaRunStats.find((s) => s.statId === 2);
+		expect(nullRunStat?.runId).toBeNull();
+		expect(nullRunStat?.effectiveVerifiedValueVv).toBe(8.0);
+
+		// Retry churn (stat_id=4) re-verified as 0.0 VV (INV-14)
+		const churnStat = commercial.personaRunStats.find((s) => s.statId === 4);
+		expect(churnStat?.effectiveVerifiedValueVv).toBe(0.0);
+
+		// Pending team contribution yields 0.0 VV; verified yields 6.5 VV
+		const tcVerified = commercial.teamContributions.find((c) => c.contribId === 'tc-1');
+		const tcPending = commercial.teamContributions.find((c) => c.contribId === 'tc-2');
+		expect(tcVerified?.vvContributed).toBe(6.5);
+		expect(tcPending?.vvContributed).toBe(0.0);
+
+		// Canon decision matched via owner_slug
+		expect(commercial.canonDecisions).toHaveLength(1);
+		expect(commercial.canonDecisions[0].ownerSlug).toBe('edgelord');
+
+		// Explicit enclave query sees ONLY that enclave compartment (never commercial)
+		const enclaveSnap = reader.readSnapshot({ enclaveId: 'enclave-cmmc-01' });
+		expect(enclaveSnap.ledgerStatus).toBe('connected');
+		expect(enclaveSnap.efforts).toHaveLength(1);
+		expect(enclaveSnap.efforts[0].effortId).toBe('eff-cmmc');
+		expect(enclaveSnap.personaRunStats.map((s) => s.statId)).toEqual([5]);
+		expect(hasForbiddenCrewDtoKeys(enclaveSnap)).toBe(false);
+
+		// Synchronous close releases handle cleanly
+		expect(reader.isOpen()).toBe(true);
+		reader.close();
+		expect(reader.isOpen()).toBe(false);
+	});
+
+	it('degrades cleanly to schema-newer when user_version exceeds supported ceiling', () => {
+		createFixtureLedgerDb(ledgerPath, 'WAL');
+		reader = new CrewLedgerReader({
+			configDirOverride: tempDir,
+			maxSupportedUserVersion: 3,
+		});
+		const snap = reader.readSnapshot();
+		expect(snap.ledgerStatus).toBe('schema-newer');
+		expect(snap.userVersion).toBe(6);
+		expect(reader.isOpen()).toBe(false);
+	});
+
+	it('degrades cleanly to busy when ledger.db is exclusively locked', () => {
+		createFixtureLedgerDb(ledgerPath, 'DELETE');
+		const locker = new Database(ledgerPath);
+		locker.exec('BEGIN EXCLUSIVE');
+		try {
+			reader = new CrewLedgerReader({ configDirOverride: tempDir });
+			const snap = reader.readSnapshot();
+			expect(snap.ledgerStatus).toBe('busy');
+		} finally {
+			locker.exec('ROLLBACK');
+			locker.close();
+		}
+	});
+
+	it('refuses symlinked ledger.db and symlinked -wal sidecars (unsafe-path)', () => {
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-outside-ledger-'));
+		try {
+			const realDb = path.join(outside, 'real.db');
+			createFixtureLedgerDb(realDb, 'WAL');
+			fs.symlinkSync(realDb, ledgerPath);
+
+			reader = new CrewLedgerReader({ configDirOverride: tempDir });
+			const snap = reader.readSnapshot();
+			expect(snap.ledgerStatus).toBe('unsafe-path');
+		} finally {
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+	});
+});
