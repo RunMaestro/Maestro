@@ -1888,6 +1888,11 @@ export type TriggerCueSubscriptionCallback = (
 	prompt?: string,
 	sourceAgentId?: string
 ) => Promise<boolean>;
+export type CueParityActionCallback = (
+	action: string,
+	payload: Record<string, unknown>,
+	actor: { cli: boolean; clientId?: string }
+) => Promise<unknown>;
 
 // =============================================================================
 // Usage Dashboard Types

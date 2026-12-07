@@ -1,6 +1,5 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest';
-import * as fs from 'node:fs';
-import { createWriteStream } from 'node:fs';
+import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
+import fs, { createWriteStream } from 'fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { zipSync } from 'fflate';
@@ -9,6 +8,8 @@ import {
 	extractZipTo,
 	isUnsafeZipEntryName,
 	readZipArchive,
+	readZipArchiveBuffer,
+	readZipFileBytes,
 } from '../../../main/utils/zip-archive';
 
 async function writeArchiverZip(
@@ -181,6 +182,36 @@ describe('zip-archive', () => {
 		});
 		expect(zip.getEntry('manifest.json')?.getData().toString('utf-8')).toBe('{}');
 		expect(zip.getEntry('huge.txt')).toBeUndefined();
+	});
+
+	it('enforces maxFileSize identically in readZipArchiveBuffer and readZipArchive before reading bytes', () => {
+		const zipPath = writeZip(tmp, {
+			'manifest.json': '{"hello":"world"}',
+		});
+		const raw = readZipFileBytes(zipPath);
+		expect(raw.byteLength).toBeGreaterThan(32);
+
+		const fromBuf = readZipArchiveBuffer(raw, { maxFileSize: raw.byteLength });
+		expect(fromBuf.getEntry('manifest.json')?.getData().toString('utf-8')).toBe(
+			'{"hello":"world"}'
+		);
+
+		expect(() => readZipArchiveBuffer(raw, { maxFileSize: raw.byteLength - 1 })).toThrow(
+			new RegExp(`archive size exceeds ${raw.byteLength - 1} bytes`, 'i')
+		);
+
+		const readSyncSpy = vi.spyOn(fs, 'readSync');
+		const readFileSyncSpy = vi.spyOn(fs, 'readFileSync');
+		try {
+			expect(() => readZipArchive(zipPath, { maxFileSize: raw.byteLength - 1 })).toThrow(
+				new RegExp(`archive size exceeds ${raw.byteLength - 1} bytes`, 'i')
+			);
+			expect(readSyncSpy).not.toHaveBeenCalled();
+			expect(readFileSyncSpy).not.toHaveBeenCalled();
+		} finally {
+			readSyncSpy.mockRestore();
+			readFileSyncSpy.mockRestore();
+		}
 	});
 
 	it('extracts files under the destination and skips directories', () => {

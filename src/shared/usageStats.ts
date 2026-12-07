@@ -16,7 +16,12 @@
 
 import type { UsageStats } from './types';
 import type { SessionTokenTotals } from './stats-types';
-import { calculateModelCost } from './modelPricing';
+import {
+	billableInputTokens,
+	calculateModelCost,
+	calculateWithPricing,
+	resolveAgentPricing,
+} from './modelPricing';
 
 /** Sum of the four token buckets (input + output + cache read + cache creation). */
 export function sumUsageTokens(usage?: UsageStats | null): number {
@@ -121,6 +126,67 @@ export interface RangeUsageAggregate extends UsageAggregate {
 	pricedQueries: number;
 }
 
+/** One session's range totals, normalized for display and priced. */
+export interface ResolvedSessionUsage {
+	/**
+	 * Input billed at the full rate, in Anthropic's sense: cache reads are NOT
+	 * inside it. A provider that reports cache reads inside input (Codex) has
+	 * them taken out here, so `input + cache` never counts a cache hit twice.
+	 */
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	cacheCreationTokens: number;
+	/** Sum of the four buckets above. */
+	totalTokens: number;
+	/**
+	 * Provider-reported cost when present, else the rate-table estimate, else 0
+	 * (an unknown charge with `estimate: false` adds no figure to a sum).
+	 */
+	costUsd: number;
+	/** True when `costUsd` came from the rate table rather than the provider. */
+	estimated: boolean;
+}
+
+/**
+ * Normalize and price one `SessionTokenTotals` entry. The single place that
+ * decides what a session's range tokens mean, so the Overview cards, the
+ * footer, the agent drill-down and the group rollup cannot disagree.
+ *
+ * Pricing resolves from `model` when known, else from the provider recorded on
+ * the stats rows (`totals.agentType`), else the default tier: see
+ * `resolveAgentPricing`. `estimate: false` reports provider cost only.
+ */
+export function resolveSessionRangeUsage(
+	totals: SessionTokenTotals,
+	model?: string | null,
+	{ estimate = true }: { estimate?: boolean } = {}
+): ResolvedSessionUsage {
+	const pricing = resolveAgentPricing(model, totals.agentType);
+	const raw = {
+		inputTokens: totals.inputTokens,
+		outputTokens: totals.outputTokens,
+		cacheReadTokens: totals.cacheReadTokens,
+		cacheCreationTokens: totals.cacheCreationTokens,
+	};
+	const inputTokens = billableInputTokens(raw, pricing);
+	// An unknown charge (null) is not a reported $0: it falls to the estimate,
+	// or adds nothing when `estimate` is off.
+	const reportedCost = totals.costUsd ?? 0;
+	const reported = reportedCost > 0;
+	const costUsd = reported ? reportedCost : estimate ? calculateWithPricing(raw, pricing) : 0;
+	return {
+		inputTokens,
+		outputTokens: totals.outputTokens,
+		cacheReadTokens: totals.cacheReadTokens,
+		cacheCreationTokens: totals.cacheCreationTokens,
+		totalTokens:
+			inputTokens + totals.outputTokens + totals.cacheReadTokens + totals.cacheCreationTokens,
+		costUsd,
+		estimated: !reported && costUsd > 0,
+	};
+}
+
 /**
  * Sum `StatsAggregation.bySessionTokens` into one total.
  *
@@ -133,9 +199,10 @@ export interface RangeUsageAggregate extends UsageAggregate {
  * `modelForSession` is optional and only affects COST. The stats DB stores the
  * provider-REPORTED cost per turn and nothing else, so a provider that prices
  * nothing itself leaves the column at zero; pass a model resolver and those
- * sessions fall back to the same rate-table estimate `resolveUsageCost` applies
- * to a live agent, with `costEstimated` set so the UI can mark it `~`. Omit it
- * and the total is reported cost only.
+ * sessions fall back to a rate-table estimate (the session's model when the
+ * resolver knows it, else its provider's default tier), with `costEstimated`
+ * set so the UI can mark it `~`. Omit it and the total is reported cost only.
+ * Tokens are normalized either way (see {@link resolveSessionRangeUsage}).
  */
 export function aggregateRangeUsage(
 	bySessionTokens: Readonly<Record<string, SessionTokenTotals>> | undefined,
@@ -143,31 +210,43 @@ export function aggregateRangeUsage(
 ): RangeUsageAggregate {
 	const agg: RangeUsageAggregate = { ...emptyAggregate(), pricedQueries: 0 };
 	for (const [sessionId, totals] of Object.entries(bySessionTokens ?? {})) {
-		agg.inputTokens += totals.inputTokens;
-		agg.outputTokens += totals.outputTokens;
-		agg.cacheReadInputTokens += totals.cacheReadTokens;
-		agg.cacheCreationInputTokens += totals.cacheCreationTokens;
+		const usage = resolveSessionRangeUsage(totals, modelForSession?.(sessionId), {
+			estimate: !!modelForSession,
+		});
+		agg.inputTokens += usage.inputTokens;
+		agg.outputTokens += usage.outputTokens;
+		agg.cacheReadInputTokens += usage.cacheReadTokens;
+		agg.cacheCreationInputTokens += usage.cacheCreationTokens;
 		agg.pricedQueries += totals.pricedQueries;
+		agg.costUsd += usage.costUsd;
+		if (usage.estimated) agg.costEstimated = true;
 		agg.count++;
-
-		if (totals.costUsd !== null && totals.costUsd > 0) {
-			agg.costUsd += totals.costUsd;
-			continue;
-		}
-		if (!modelForSession) continue;
-		const estimated = calculateModelCost(
-			{
-				inputTokens: totals.inputTokens,
-				outputTokens: totals.outputTokens,
-				cacheReadTokens: totals.cacheReadTokens,
-				cacheCreationTokens: totals.cacheCreationTokens,
-			},
-			modelForSession(sessionId)
-		);
-		agg.costUsd += estimated;
-		if (estimated > 0) agg.costEstimated = true;
 	}
 	agg.totalTokens =
 		agg.inputTokens + agg.outputTokens + agg.cacheReadInputTokens + agg.cacheCreationInputTokens;
 	return agg;
+}
+
+/**
+ * Providers that ran queries in the range but reported no token usage for any
+ * of them (Grok reports none at all; rows written before token recording also
+ * land here). Named on the Cost card so the unpriced remainder has a cause.
+ * Sorted by query count, busiest first.
+ */
+export function providersWithoutUsage(
+	byAgent: Readonly<Record<string, { count: number }>> | undefined,
+	bySessionTokens: Readonly<Record<string, SessionTokenTotals>> | undefined
+): string[] {
+	const priced = new Set<string>();
+	const entries = Object.values(bySessionTokens ?? {});
+	for (const totals of entries) {
+		if (totals.agentType && totals.pricedQueries > 0) priced.add(totals.agentType);
+	}
+	// A payload without provider attribution cannot answer; naming every
+	// provider as unpriced would be a confident wrong answer.
+	if (entries.length > 0 && priced.size === 0) return [];
+	return Object.entries(byAgent ?? {})
+		.filter(([agentType, { count }]) => count > 0 && !priced.has(agentType))
+		.sort(([, a], [, b]) => b.count - a.count)
+		.map(([agentType]) => agentType);
 }

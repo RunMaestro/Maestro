@@ -376,6 +376,29 @@ describe('buildStandaloneCueEngineDeps', () => {
 		});
 	});
 
+	it('forwards an injected policyService into prompt execution configs', async () => {
+		executeCuePrompt.mockClear();
+		const fakePolicyService = { tag: 'standalone-policy' } as unknown as NonNullable<
+			Parameters<typeof buildStandaloneCueEngineDeps>[0]
+		>['policyService'];
+		const deps = buildStandaloneCueEngineDeps({
+			onLog: vi.fn(),
+			policyService: fakePolicyService,
+		});
+
+		await deps.onCueRun({
+			runId: 'run-pol',
+			sessionId: 'agent-1',
+			prompt: 'Say pong',
+			subscriptionName: 'ask',
+			event,
+			timeoutMs: 1000,
+		} as CueRunRequest);
+
+		expect(executeCuePrompt).toHaveBeenCalledTimes(1);
+		expect(executeCuePrompt.mock.calls[0][0].policyService).toBe(fakePolicyService);
+	});
+
 	describe('which binary a prompt run executes, and with what system prompt', () => {
 		const run = async () => {
 			const onLog = vi.fn();

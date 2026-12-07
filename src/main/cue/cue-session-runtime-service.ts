@@ -125,6 +125,11 @@ export interface CueSessionRuntimeServiceDeps {
 	 * When omitted (standalone use / tests), the service writes directly.
 	 */
 	selfDestruct?: (projectRoot: string, subscriptionName: string) => Promise<SelfDestructResult>;
+	/**
+	 * Optional self-edit loop guard (`F-05`): returns true while a Cue run is
+	 * active in `projectRoot` or within its post-run cooldown window.
+	 */
+	isSelfEditSuppressed?: (projectRoot: string, cooldownMs?: number) => boolean;
 }
 
 /**
@@ -486,6 +491,7 @@ export function createCueSessionRuntimeService(
 					state.lastTriggered = event.timestamp;
 					return deps.dispatchSubscription(session.id, sub, event, session.name);
 				},
+				isSelfEditSuppressed: deps.isSelfEditSuppressed,
 				// The trigger source asks for the sub to be consumed (missed-grace,
 				// or - in theory - any other reason it decides not to fire). The
 				// runtime is the sole writer of cue.yaml on this path; the engine's

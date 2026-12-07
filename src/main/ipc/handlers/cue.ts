@@ -16,6 +16,9 @@ import * as path from 'path';
 import * as yaml from 'js-yaml';
 import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcHandler';
 import { validateCueConfig } from '../../cue/cue-yaml-loader';
+import { validateSettings } from '../../cue/config/cue-config-validator';
+import { withCueYamlLock } from '../../cue/config/cue-yaml-lock';
+import { CUE_LIVE_OUTPUT_IPC_MAX_BYTES, sliceLiveOutputTail } from '../../cue/cue-ring-buffer';
 import { cueDebugLog } from '../../../shared/cueDebug';
 import {
 	deleteCueConfigFile,
@@ -27,6 +30,11 @@ import {
 	writeCueConfigFile,
 	writeCuePromptFile,
 } from '../../cue/config/cue-config-repository';
+import {
+	mergeForeignSubscriptions,
+	planForeignAwareDelete,
+} from '../../cue/config/cue-foreign-preservation';
+import { collectPromptFileRefs } from '../../../shared/cue/foreign-subscriptions';
 import { setCueActive } from '../../cue/cue-active-state';
 import {
 	cancelScheduledTask,
@@ -95,6 +103,25 @@ function filesystemRoot(options: { projectRoot: string; sessionId?: string }): s
 	);
 }
 /**
+ * Ids of every agent on THIS install. A cue.yaml subscription whose owner is
+ * not in this set belongs to another machine and must survive every write
+ * (see `src/shared/cue/foreign-subscriptions.ts`).
+ */
+function readKnownAgentIds(): Set<string> {
+	const stored = getSessionsStore().get('sessions', []);
+	return new Set(stored.map((session) => session.id).filter(Boolean));
+}
+
+/** Read a root's cue.yaml text, or `null` when it is missing or unreadable. */
+function readExistingCueYaml(projectRoot: string): string | null {
+	try {
+		return readCueConfigFile(projectRoot)?.raw ?? null;
+	} catch {
+		return null;
+	}
+}
+
+/**
  * Dependencies required for Cue handler registration
  */
 export interface CueHandlerDependencies {
@@ -145,6 +172,11 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('saveSettings'),
 			async (options: { settings: CueSettings }): Promise<{ writtenRoots: string[] }> => {
+				requireCue();
+				const validationErrors = validateSettings(options.settings);
+				if (validationErrors.length > 0) {
+					throw new Error(`Invalid Cue settings: ${validationErrors.join('; ')}`);
+				}
 				return requireEngine().saveSettings(options.settings);
 			}
 		)
@@ -174,7 +206,12 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		withIpcErrorLogging(
 			handlerOpts('getRunLiveOutput'),
 			async (options: { runId: string }): Promise<{ stdout: string; stderr: string } | null> => {
-				return requireEngine().getRunLiveOutput(options.runId);
+				const live = requireEngine().getRunLiveOutput(options.runId);
+				if (!live) return null;
+				return {
+					stdout: sliceLiveOutputTail(live.stdout, CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+					stderr: sliceLiveOutputTail(live.stderr, CUE_LIVE_OUTPUT_IPC_MAX_BYTES),
+				};
 			}
 		)
 	);
@@ -362,7 +399,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				requireCue();
 				const agent = readTaskAgents().find((entry) => entry.id === options.input.agentId);
 				if (!agent) throw new Error(`Agent ${options.input.agentId} not found`);
-				const { names } = createScheduledTask(agent, options.input);
+				const { names } = await createScheduledTask(agent, options.input);
 				return { names };
 			}
 		)
@@ -411,6 +448,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 
 	// Write YAML content to .maestro/cue.yaml (canonical path, creates .maestro/ if needed)
 	// Optionally writes external prompt files alongside the YAML.
+	//
+	// `preserveForeign` (default true) carries every subscription the existing
+	// file holds for an agent on ANOTHER install into the written file, so the
+	// pipeline editor's full-overwrite save never drops them or prunes their
+	// prompt files. Only the raw Edit YAML editor passes false: it shows the
+	// whole file and writes exactly what the user typed. The result's `content`
+	// is the text now on disk, for the caller's read-back check.
 	ipcMain.handle(
 		'cue:writeYaml',
 		withIpcErrorLogging(
@@ -420,7 +464,8 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 				sessionId?: string;
 				content: string;
 				promptFiles?: Record<string, string>;
-			}): Promise<{ changed: boolean }> => {
+				preserveForeign?: boolean;
+			}): Promise<{ changed: boolean; content: string }> => {
 				requireCue();
 				const projectRoot = filesystemRoot(options);
 				cueDebugLog('main:writeYaml:received', {
@@ -428,25 +473,9 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					yamlBytes: options.content.length,
 					promptFileCount: Object.keys(options.promptFiles ?? {}).length,
 				});
-				// Snapshot what's already on disk BEFORE writing so we can tell the
-				// caller whether this save actually changed anything. A pipeline-
-				// editor save that only moved nodes (layout) emits byte-identical
-				// YAML and prompt files; in that case we skip the rewrites entirely
-				// (no mtime bump → the cue.yaml/prompt watchers don't fire a reload)
-				// and report `changed: false` so the renderer skips the engine
-				// refresh that would otherwise re-arm triggers and re-execute the
-				// pipeline.
-				let existingYaml: string | null = null;
-				try {
-					existingYaml = readCueConfigFile(projectRoot)?.raw ?? null;
-				} catch {
-					// Existing file unreadable for some reason → assume changed so the
-					// write proceeds and the engine refreshes (conservative default).
-					existingYaml = null;
-				}
-				const yamlChanged = existingYaml !== options.content;
-				let promptsChanged = false;
-				const keepPaths = new Set<string>();
+				// Validate prompt-file keys up front so malformed keys abort before
+				// touching disk or acquiring the lock.
+				const normalizedPromptFiles: Array<[string, string]> = [];
 				if (options.promptFiles) {
 					const promptsBase = path.resolve(projectRoot, '.maestro/prompts');
 					for (const [relativePath, content] of Object.entries(options.promptFiles)) {
@@ -496,26 +525,13 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 						if (path.extname(target).toLowerCase() !== '.md') {
 							throw new Error(`cue:writeYaml: promptFiles key "${relativePath}" must end with .md`);
 						}
-						// Skip the write when the prompt file already holds identical
-						// content - avoids an mtime bump that would wake the prompt
-						// watcher and trigger a needless reload/re-execution.
-						if (readCuePromptFile(projectRoot, normalizedKey) !== content) {
-							writeCuePromptFile(projectRoot, normalizedKey, content);
-							promptsChanged = true;
-						}
-						keepPaths.add(normalizedKey);
+						normalizedPromptFiles.push([normalizedKey, content]);
 					}
 				}
 
-				// Parse the YAML ONCE up front and reuse the result for the prune
-				// keep-set, validation, and debug logging below. Parsing is
-				// synchronous and blocks the main process, so the historical
-				// triple-parse added avoidable latency to every save. Deriving the
-				// keep-set up front also means a parse failure becomes a hard skip
-				// on pruning instead of a partial keep-set that could mass-delete
-				// prompt files referenced only inside options.content (and not
-				// duplicated in options.promptFiles).
-				let parseSucceeded = true;
+				// Parse and validate YAML BEFORE writing any files to disk so
+				// malformed or schema-invalid configs cannot overwrite a valid
+				// cue.yaml or orphan prompt files.
 				let parsed:
 					| { subscriptions?: Array<Record<string, unknown>>; settings?: Record<string, unknown> }
 					| null
@@ -525,96 +541,128 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 						| { subscriptions?: Array<Record<string, unknown>>; settings?: Record<string, unknown> }
 						| null
 						| undefined;
-					const subs = parsed?.subscriptions;
-					if (Array.isArray(subs)) {
-						for (const sub of subs) {
-							if (!sub || typeof sub !== 'object') continue;
-							const rec = sub as Record<string, unknown>;
-							const pf = rec.prompt_file;
-							const opf = rec.output_prompt_file;
-							if (typeof pf === 'string' && pf.length > 0 && !path.isAbsolute(pf)) {
-								keepPaths.add(pf);
-							}
-							if (typeof opf === 'string' && opf.length > 0 && !path.isAbsolute(opf)) {
-								keepPaths.add(opf);
-							}
-							// `fan_out_prompt_files` is a positional array of per-agent
-							// prompt files. Each entry must survive the prune or the
-							// next save would re-create it unnecessarily.
-							const fopf = rec.fan_out_prompt_files;
-							if (Array.isArray(fopf)) {
-								for (const entry of fopf) {
-									if (typeof entry === 'string' && entry.length > 0 && !path.isAbsolute(entry)) {
-										keepPaths.add(entry);
-									}
-								}
-							}
+				} catch (parseErr) {
+					captureException(parseErr, {
+						operation: 'cue:writeYaml.parse',
+						projectRoot,
+					});
+					const message = parseErr instanceof Error ? parseErr.message : String(parseErr);
+					throw new Error(`cue:writeYaml: invalid YAML: ${message}`);
+				}
+
+				const validation = validateCueConfig(parsed);
+				if (validation && !validation.valid) {
+					throw new Error(
+						`cue:writeYaml: invalid Cue configuration: ${validation.errors.join('; ')}`
+					);
+				}
+
+				return withCueYamlLock(projectRoot, () => {
+					// Snapshot what's already on disk BEFORE writing so we can tell the
+					// caller whether this save actually changed anything. A pipeline-
+					// editor save that only moved nodes (layout) emits byte-identical
+					// YAML and prompt files; in that case we skip the rewrites entirely
+					// (no mtime bump -> the cue.yaml/prompt watchers don't fire a reload)
+					// and report `changed: false` so the renderer skips the engine
+					// refresh that would otherwise re-arm triggers and re-execute the
+					// pipeline.
+					// An unreadable existing file reads as null -> assume changed so the
+					// write proceeds and the engine refreshes (conservative default).
+					const existingYaml = readExistingCueYaml(projectRoot);
+					const content =
+						options.preserveForeign === false
+							? options.content
+							: mergeForeignSubscriptions(existingYaml, options.content, readKnownAgentIds())
+									.content;
+					const yamlChanged = existingYaml !== content;
+					let promptsChanged = false;
+					const keepPaths = new Set<string>();
+
+					for (const [normalizedKey, promptContent] of normalizedPromptFiles) {
+						// Skip the write when the prompt file already holds identical
+						// content - avoids an mtime bump that would wake the prompt
+						// watcher and trigger a needless reload/re-execution.
+						if (readCuePromptFile(projectRoot, normalizedKey) !== promptContent) {
+							writeCuePromptFile(projectRoot, normalizedKey, promptContent);
+							promptsChanged = true;
+						}
+						keepPaths.add(normalizedKey);
+					}
+
+					// Every prompt the written YAML references survives the prune,
+					// including each positional `fan_out_prompt_files` entry and
+					// every file a preserved foreign subscription points at.
+					let writtenParsed = parsed;
+					if (content !== options.content) {
+						try {
+							writtenParsed = yaml.load(content) as
+								| {
+										subscriptions?: Array<Record<string, unknown>>;
+										settings?: Record<string, unknown>;
+								  }
+								| null
+								| undefined;
+						} catch {
+							writtenParsed = parsed;
 						}
 					}
-				} catch (parseErr) {
-					parseSucceeded = false;
-					captureException(parseErr, {
-						operation: 'cue:writeYaml.parseForPrune',
-						projectRoot,
-					});
-				}
+					const subs = writtenParsed?.subscriptions;
+					if (Array.isArray(subs)) {
+						for (const ref of collectPromptFileRefs(subs)) {
+							if (!path.isAbsolute(ref)) keepPaths.add(ref);
+						}
+					}
 
-				// Only rewrite cue.yaml when its content actually changed. Writing
-				// identical bytes still bumps mtime and wakes the config watcher,
-				// which refreshes the session and re-arms its triggers.
-				if (yamlChanged) {
-					writeCueConfigFile(projectRoot, options.content);
-				}
+					// Only rewrite cue.yaml when its content actually changed. Writing
+					// identical bytes still bumps mtime and wakes the config watcher,
+					// which refreshes the session and re-arms its triggers.
+					if (yamlChanged) {
+						writeCueConfigFile(projectRoot, content);
+					}
 
-				try {
-					const validation = validateCueConfig(parsed);
-					const subs = Array.isArray(parsed?.subscriptions) ? parsed!.subscriptions! : [];
-					cueDebugLog('main:writeYaml:parsed', {
-						projectRoot,
-						parseSucceeded,
-						validation,
-						subscriptionCount: subs.length,
-						subscriptions: subs.map((s) => {
-							const r = s as Record<string, unknown>;
-							return {
-								name: r.name,
-								event: r.event,
-								enabled: r.enabled,
-								agent_id: r.agent_id,
-								source_session: r.source_session,
-								fan_out: r.fan_out,
-								forward_output_from: r.forward_output_from,
-							};
-						}),
-						settings: parsed?.settings ?? null,
-					});
-				} catch (err) {
-					cueDebugLog('main:writeYaml:parsed:error', {
-						projectRoot,
-						message: err instanceof Error ? err.message : String(err),
-					});
-				}
+					try {
+						const subList = Array.isArray(writtenParsed?.subscriptions)
+							? writtenParsed!.subscriptions!
+							: [];
+						cueDebugLog('main:writeYaml:parsed', {
+							projectRoot,
+							parseSucceeded: true,
+							validation,
+							subscriptionCount: subList.length,
+							subscriptions: subList.map((s) => {
+								const r = s as Record<string, unknown>;
+								return {
+									name: r.name,
+									event: r.event,
+									enabled: r.enabled,
+									agent_id: r.agent_id,
+									source_session: r.source_session,
+									fan_out: r.fan_out,
+									forward_output_from: r.forward_output_from,
+								};
+							}),
+							settings: writtenParsed?.settings ?? null,
+						});
+					} catch (err) {
+						cueDebugLog('main:writeYaml:parsed:error', {
+							projectRoot,
+							message: err instanceof Error ? err.message : String(err),
+						});
+					}
 
-				// Only prune when we have an authoritative keep-set. If the YAML
-				// failed to parse, the keep-set may be missing prompt files the
-				// YAML actually references - running prune anyway risks
-				// mass-deleting files we'd lose forever. The next successful save
-				// (with valid YAML) will catch up.
-				let prunedCount = 0;
-				if (parseSucceeded) {
-					prunedCount = pruneOrphanedPromptFiles(projectRoot, keepPaths).length;
+					const prunedCount = pruneOrphanedPromptFiles(projectRoot, keepPaths).length;
 					// If the user saved an empty pipeline state (no prompts left)
 					// collapse `.maestro/prompts/` too so the on-disk footprint
 					// matches the empty UI. Non-empty dirs are left alone.
 					if (keepPaths.size === 0) {
 						removeEmptyPromptsDir(projectRoot);
 					}
-				}
 
-				// `changed` drives whether the renderer refreshes the affected
-				// session(s). Deleting an orphaned prompt is itself a content change
-				// (a downstream agent's prompt_file vanished), so a prune counts.
-				return { changed: yamlChanged || promptsChanged || prunedCount > 0 };
+					// `changed` drives whether the renderer refreshes the affected
+					// session(s). Deleting an orphaned prompt is itself a content change
+					// (a downstream agent's prompt_file vanished), so a prune counts.
+					return { changed: yamlChanged || promptsChanged || prunedCount > 0, content };
+				});
 			}
 		)
 	);
@@ -625,22 +673,46 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 	// directory if it ends up empty. Without this, "Remove Cue configuration"
 	// left orphaned prompt files behind and the `.maestro` footprint never
 	// shrank.
+	//
+	// A file that holds subscriptions for an agent on ANOTHER install is never
+	// deleted: only this install's subscriptions are removed (the file is left
+	// byte-for-byte when it has none), and only prompts no foreign
+	// subscription references are pruned. `preservedForeign` counts the
+	// subscriptions kept, so the caller can tell "kept on purpose" from "the
+	// delete silently failed".
 	ipcMain.handle(
 		'cue:deleteYaml',
 		withIpcErrorLogging(
 			handlerOpts('deleteYaml'),
-			async (options: { projectRoot: string; sessionId?: string }): Promise<boolean> => {
+			async (options: {
+				projectRoot: string;
+				sessionId?: string;
+			}): Promise<{ deleted: boolean; preservedForeign: number }> => {
 				requireCue();
 				const projectRoot = filesystemRoot(options);
-				const deleted = deleteCueConfigFile(projectRoot);
-				// Run prompt cleanup regardless of whether the yaml file was
-				// present - if the user deleted cue.yaml by hand and then
-				// invokes this, we still want orphaned prompts cleaned up.
-				pruneOrphanedPromptFiles(projectRoot, []);
-				removeEmptyPromptsDir(projectRoot);
-				// Collapse .maestro/ itself if nothing else lives there.
-				removeEmptyMaestroDir(projectRoot);
-				return deleted;
+				return withCueYamlLock(projectRoot, () => {
+					const plan = planForeignAwareDelete(
+						readExistingCueYaml(projectRoot),
+						readKnownAgentIds()
+					);
+					if (plan.action === 'keep') {
+						return { deleted: false, preservedForeign: plan.foreignCount };
+					}
+					if (plan.action === 'rewrite') {
+						writeCueConfigFile(projectRoot, plan.content);
+						pruneOrphanedPromptFiles(projectRoot, plan.keepPromptFiles);
+						return { deleted: false, preservedForeign: plan.foreignCount };
+					}
+					const deleted = deleteCueConfigFile(projectRoot);
+					// Run prompt cleanup regardless of whether the yaml file was
+					// present - if the user deleted cue.yaml by hand and then
+					// invokes this, we still want orphaned prompts cleaned up.
+					pruneOrphanedPromptFiles(projectRoot, []);
+					removeEmptyPromptsDir(projectRoot);
+					// Collapse .maestro/ itself if nothing else lives there.
+					removeEmptyMaestroDir(projectRoot);
+					return { deleted, preservedForeign: 0 };
+				});
 			}
 		)
 	);

@@ -289,6 +289,78 @@ describe('AgentDetailModal tokens and cost', () => {
 		expect(screen.getByRole('note')).toHaveTextContent('Covers 1 of 4 queries');
 	});
 
+	it('estimates and marks the range cost when the provider reported none', async () => {
+		const data = {
+			...buildData(),
+			bySessionTokens: {
+				'session-1': {
+					inputTokens: 1_000_000,
+					outputTokens: 0,
+					cacheReadTokens: 900_000,
+					cacheCreationTokens: 0,
+					costUsd: 0,
+					pricedQueries: 4,
+					agentType: 'codex',
+				},
+			},
+		} as unknown as StatsAggregation;
+
+		renderModal({ session: lifetimeSession, data });
+
+		// Codex, model unknown: its default model (gpt-6.2-sol), cache inside input.
+		// 100K uncached at $2/M + 900K cached at $0.10/M = $0.29.
+		const cost = screen.getByTestId('agent-detail-range-cost');
+		expect(cost).toHaveTextContent('Est. Cost');
+		expect(cost).toHaveTextContent('~$0.29');
+	});
+
+	it('estimates an unknown charge (null) from the tokens instead of showing Unknown', async () => {
+		const data = {
+			...buildData(),
+			bySessionTokens: {
+				'session-1': {
+					inputTokens: 1_000_000,
+					outputTokens: 0,
+					cacheReadTokens: 900_000,
+					cacheCreationTokens: 0,
+					costUsd: null,
+					pricedQueries: 4,
+					agentType: 'codex',
+				},
+			},
+		} as unknown as StatsAggregation;
+
+		renderModal({ session: lifetimeSession, data });
+
+		const cost = screen.getByTestId('agent-detail-range-cost');
+		// Same tokens as above: the null charge prices exactly like a reported 0.
+		expect(cost).toHaveTextContent('Est. Cost');
+		expect(cost).toHaveTextContent('~$0.29');
+	});
+
+	it('shows Unknown when no charge was reported and the tokens price to nothing', async () => {
+		const data = {
+			...buildData(),
+			bySessionTokens: {
+				'session-1': {
+					inputTokens: 0,
+					outputTokens: 0,
+					cacheReadTokens: 0,
+					cacheCreationTokens: 0,
+					costUsd: null,
+					pricedQueries: 1,
+					agentType: 'grok',
+				},
+			},
+		} as unknown as StatsAggregation;
+
+		renderModal({ session: lifetimeSession, data });
+
+		const cost = screen.getByTestId('agent-detail-range-cost');
+		expect(cost).toHaveTextContent('Cost');
+		expect(cost).toHaveTextContent('Unknown');
+	});
+
 	it('omits the range KPIs when no query in the range reported usage', async () => {
 		renderModal({ session: lifetimeSession });
 

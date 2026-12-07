@@ -178,6 +178,7 @@ import type {
 	SetCueSubscriptionInjectionScreenCallback,
 	GetCueActivityCallback,
 	TriggerCueSubscriptionCallback,
+	CueParityActionCallback,
 	CueSubscriptionInfo,
 	CueActivityEntry,
 	GetAchievementsCallback,
@@ -370,6 +371,7 @@ export interface WebServerCallbacks {
 	setCueSubscriptionInjectionScreen: SetCueSubscriptionInjectionScreenCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
 	triggerCueSubscription: TriggerCueSubscriptionCallback | null;
+	cueParityAction: CueParityActionCallback | null;
 	getAchievements: GetAchievementsCallback | null;
 	generateDirectorNotesSynopsis: GenerateDirectorNotesSynopsisCallback | null;
 	notifyToast: NotifyToastCallback | null;
@@ -499,6 +501,7 @@ export class CallbackRegistry {
 		setCueSubscriptionInjectionScreen: null,
 		getCueActivity: null,
 		triggerCueSubscription: null,
+		cueParityAction: null,
 		getAchievements: null,
 		generateDirectorNotesSynopsis: null,
 		notifyToast: null,
@@ -1398,6 +1401,17 @@ export class CallbackRegistry {
 		return this.callbacks.triggerCueSubscription(subscriptionName, prompt, sourceAgentId);
 	}
 
+	async cueParityAction(
+		action: string,
+		payload: Record<string, unknown>,
+		actor: { cli: boolean; clientId?: string }
+	): Promise<unknown> {
+		if (!this.callbacks.cueParityAction) {
+			throw new Error('Cue parity actions are not available');
+		}
+		return this.callbacks.cueParityAction(action, payload, actor);
+	}
+
 	async getAchievements(): Promise<AchievementData[]> {
 		if (!this.callbacks.getAchievements) return [];
 		return this.callbacks.getAchievements();
@@ -1945,6 +1959,10 @@ export class CallbackRegistry {
 
 	setTriggerCueSubscriptionCallback(callback: TriggerCueSubscriptionCallback): void {
 		this.callbacks.triggerCueSubscription = callback;
+	}
+
+	setCueParityActionCallback(callback: CueParityActionCallback): void {
+		this.callbacks.cueParityAction = callback;
 	}
 
 	setGetAchievementsCallback(callback: GetAchievementsCallback): void {

@@ -629,6 +629,7 @@ function agentRow(row: Partial<Row> & { session_id: string; date: string }): Row
 		cache_creation_tokens: 0,
 		cost_usd: 0,
 		priced_queries: 0,
+		agent_type: 'claude-code',
 		...row,
 	};
 }
@@ -871,6 +872,9 @@ describe('getAggregatedStats', () => {
 					cacheCreationTokens: 0,
 					costUsd: 0.5,
 					pricedQueries: 3,
+					// The provider rides along so an estimate can price a
+					// deleted agent by its provider instead of guessing.
+					agentType: 'claude-code',
 				},
 			});
 		});
@@ -922,29 +926,36 @@ describe('getAggregatedStats', () => {
 						session_id TEXT, start_time INTEGER, source TEXT, duration INTEGER,
 						input_tokens INTEGER, output_tokens INTEGER,
 						cache_read_tokens INTEGER, cache_creation_tokens INTEGER,
-						cost_usd REAL)`);
+						cost_usd REAL, agent_type TEXT NOT NULL)`);
 					const insert = real.prepare(
-						'INSERT INTO query_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)'
+						'INSERT INTO query_events VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)'
 					);
 					const at = now - 1000;
-					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.25);
-					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.5);
+					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.25, 'claude-code');
+					insert.run('priced', at, 'user', 10, 10, 5, 0, 0, 0.5, 'claude-code');
 					// Unknown charge: tokens reported, cost column NULL (usageStatsToTurnFields omits it).
-					insert.run('unknown', at, 'user', 10, 10, 5, 0, 0, null);
+					insert.run('unknown', at, 'user', 10, 10, 5, 0, 0, null, 'codex');
 					// Priced turn plus a partial-without-figure turn (also NULL).
-					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, 0.1);
-					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, null);
+					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, 0.1, 'claude-code');
+					insert.run('mixed', at, 'user', 10, 10, 5, 0, 0, null, 'claude-code');
 					// Pre-v9 row: nothing reported at all.
-					insert.run('legacy', at, 'user', 10, null, null, null, null, null);
+					insert.run('legacy', at, 'user', 10, null, null, null, null, null, 'claude-code');
 					const rows = real.prepare(sql!).all(0) as Row[];
 
 					const { db } = createAggregationDb({ perAgent: rows });
 					const { bySessionTokens } = getAggregatedStats(db, 'all', now);
-					expect(bySessionTokens.priced).toMatchObject({ costUsd: 0.75, pricedQueries: 2 });
+					expect(bySessionTokens.priced).toMatchObject({
+						costUsd: 0.75,
+						pricedQueries: 2,
+						agentType: 'claude-code',
+					});
+					// The provider survives an unknown charge, so the range estimate can
+					// price the session at its provider's rates.
 					expect(bySessionTokens.unknown).toMatchObject({
 						costUsd: null,
 						inputTokens: 10,
 						pricedQueries: 1,
+						agentType: 'codex',
 					});
 					expect(bySessionTokens.mixed).toMatchObject({ costUsd: 0.1, pricedQueries: 2 });
 					expect(bySessionTokens.legacy).toBeUndefined();

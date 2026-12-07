@@ -305,6 +305,41 @@ function scrubUrl(url: string, reference: (name: string) => string): string {
 	return out;
 }
 
+export interface McpServerCommandInfo {
+	name: string;
+	command?: string;
+	args?: string[];
+	url?: string;
+}
+
+/**
+ * Inspect a `.mcp.json` file and return every MCP server definition it declares
+ * (sorted by name) so bundle planning can surface server commands/args/URLs and
+ * gate them before merging. Throws if `raw` is not a JSON object.
+ */
+export function inspectMcpConfigServers(raw: string): McpServerCommandInfo[] {
+	const parsed: unknown = JSON.parse(raw);
+	if (!isRecord(parsed)) throw new Error('.mcp.json is not a JSON object');
+	const servers = isRecord(parsed.mcpServers) ? parsed.mcpServers : {};
+	return Object.keys(servers)
+		.sort()
+		.map((name) => {
+			const entry = servers[name];
+			if (!isRecord(entry)) return { name };
+			const info: McpServerCommandInfo = { name };
+			if (typeof entry.command === 'string' && entry.command) {
+				info.command = entry.command;
+			}
+			if (Array.isArray(entry.args)) {
+				info.args = entry.args.map((a) => String(a));
+			}
+			if (typeof entry.url === 'string' && entry.url) {
+				info.url = entry.url;
+			}
+			return info;
+		});
+}
+
 /**
  * Merge an incoming `.mcp.json` into the one already in a workspace: the
  * bundle's servers are added, a server of the same name is replaced, and

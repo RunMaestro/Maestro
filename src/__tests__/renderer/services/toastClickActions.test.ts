@@ -12,6 +12,8 @@ import { dispatchToastClickAction } from '../../../renderer/services/toastClickA
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { useFileExplorerStore } from '../../../renderer/stores/fileExplorerStore';
+import { useModalStore } from '../../../renderer/stores/modalStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { createMockSession } from '../../helpers/mockSession';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import type { BrowserTab } from '../../../shared/browserPage';
@@ -253,5 +255,52 @@ describe('dispatchToastClickAction', () => {
 		dispatchToastClickAction({ kind: 'open-terminal', sessionId: 's1', tabRef: 'term-1' });
 
 		expect(useFileExplorerStore.getState().isGraphViewOpen).toBe(false);
+	});
+
+	describe('open-surface', () => {
+		it('opens CueModal on safety tab with escalationId when maestroCue Encore is enabled', () => {
+			const prevEncore = useSettingsStore.getState().encoreFeatures;
+			useSettingsStore.setState({
+				encoreFeatures: { ...prevEncore, maestroCue: true },
+			});
+			useModalStore.getState().closeModal('cueModal');
+
+			const ok = dispatchToastClickAction({
+				kind: 'open-surface',
+				surface: 'cue',
+				tab: 'safety',
+				escalationId: 'esc-101',
+			});
+
+			expect(ok).toBe(true);
+			expect(useModalStore.getState().isOpen('cueModal')).toBe(true);
+			expect(useModalStore.getState().getData('cueModal')).toEqual({
+				initialTab: 'safety',
+				focusSessionId: undefined,
+				escalationId: 'esc-101',
+			});
+
+			useModalStore.getState().closeModal('cueModal');
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		});
+
+		it('refuses open-surface when maestroCue Encore is disabled', () => {
+			const prevEncore = useSettingsStore.getState().encoreFeatures;
+			useSettingsStore.setState({
+				encoreFeatures: { ...prevEncore, maestroCue: false },
+			});
+			useModalStore.getState().closeModal('cueModal');
+
+			const ok = dispatchToastClickAction({
+				kind: 'open-surface',
+				surface: 'cue',
+				tab: 'safety',
+				escalationId: 'esc-101',
+			});
+
+			expect(ok).toBe(false);
+			expect(useModalStore.getState().isOpen('cueModal')).toBe(false);
+			useSettingsStore.setState({ encoreFeatures: prevEncore });
+		});
 	});
 });

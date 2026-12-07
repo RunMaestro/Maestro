@@ -231,7 +231,7 @@ export function CueDashboard({
 					{activeRuns.length > 0 && (
 						<span
 							className="px-1.5 py-0.5 rounded-full text-2xs font-bold"
-							style={{ backgroundColor: CUE_COLOR, color: '#fff' }}
+							style={{ backgroundColor: CUE_COLOR, color: theme.colors.accentForeground }}
 						>
 							{activeRuns.length}
 						</span>

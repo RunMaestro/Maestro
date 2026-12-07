@@ -220,8 +220,8 @@ describe('cue-scheduled-tasks', () => {
 			).toThrow(/cannot also carry a prompt or a notification/);
 		});
 
-		it('round-trips an autorun task through cue.yaml', () => {
-			createScheduledTask(agent, {
+		it('round-trips an autorun task through cue.yaml', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2030-06-01T09:30:00.000Z',
@@ -338,8 +338,8 @@ describe('cue-scheduled-tasks', () => {
 			).toThrow(/needs a prompt/);
 		});
 
-		it('round-trips the model choice through cue.yaml into the task list', () => {
-			createScheduledTask(agent, {
+		it('round-trips the model choice through cue.yaml into the task list', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -379,22 +379,22 @@ describe('cue-scheduled-tasks', () => {
 	});
 
 	describe('collectScheduledTasks', () => {
-		it('lists all three clock events, sorted by next fire, ignoring other events', () => {
-			createScheduledTask(agent, {
+		it('lists all three clock events, sorted by next fire, ignoring other events', async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2030-01-01T10:00:00.000Z',
 				prompt: 'later',
 				name: 'later',
 			});
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2029-01-01T10:00:00.000Z',
 				prompt: 'sooner',
 				name: 'sooner',
 			});
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -456,8 +456,8 @@ describe('cue-scheduled-tasks', () => {
 	});
 
 	describe('updateScheduledTask', () => {
-		beforeEach(() => {
-			createScheduledTask(agent, {
+		beforeEach(async () => {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'daily',
 				scheduleTimes: ['09:00'],
@@ -572,7 +572,7 @@ describe('cue-scheduled-tasks', () => {
 		});
 
 		it('refuses a model choice on a notify task and applies none of the patch', async () => {
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'interval',
 				intervalMinutes: 30,
@@ -604,7 +604,7 @@ describe('cue-scheduled-tasks', () => {
 	});
 
 	describe('createScheduledTask / cancelScheduledTask', () => {
-		it('rejects a duplicate subscription name rather than writing two', () => {
+		it('rejects a duplicate subscription name rather than writing two', async () => {
 			const input = {
 				agentId: agent.id,
 				kind: 'once' as const,
@@ -612,13 +612,13 @@ describe('cue-scheduled-tasks', () => {
 				prompt: 'x',
 				name: 'dupe',
 			};
-			createScheduledTask(agent, input);
-			expect(() => createScheduledTask(agent, input)).toThrow(/already exists/);
+			await createScheduledTask(agent, input);
+			await expect(createScheduledTask(agent, input)).rejects.toThrow(/already exists/);
 			expect(readSubs(projectRoot)).toHaveLength(1);
 		});
 
 		it('removes a task by name and reports a miss without throwing', async () => {
-			createScheduledTask(agent, {
+			await createScheduledTask(agent, {
 				agentId: agent.id,
 				kind: 'once',
 				fireAt: '2030-01-01T10:00:00.000Z',
@@ -642,8 +642,8 @@ describe('cue-scheduled-tasks', () => {
 			tabId: 'tab-123',
 		};
 
-		it('writes one cli dispatch into the tab, holding the prompt once', () => {
-			createScheduledTask(agent, tabInput);
+		it('writes one cli dispatch into the tab, holding the prompt once', async () => {
+			await createScheduledTask(agent, tabInput);
 
 			const [sub] = readSubs(projectRoot);
 			expect(sub).toMatchObject({
@@ -663,8 +663,8 @@ describe('cue-scheduled-tasks', () => {
 			expect(sub.prompt).toBeUndefined();
 		});
 
-		it('lists the task with its tab and the dispatched message as the prompt', () => {
-			createScheduledTask(agent, tabInput);
+		it('lists the task with its tab and the dispatched message as the prompt', async () => {
+			await createScheduledTask(agent, tabInput);
 
 			const { tasks, warnings } = collectScheduledTasks([agent]);
 			expect(warnings).toEqual([]);
@@ -676,7 +676,7 @@ describe('cue-scheduled-tasks', () => {
 		});
 
 		it('edits the dispatched message, not a second prompt copy', async () => {
-			createScheduledTask(agent, tabInput);
+			await createScheduledTask(agent, tabInput);
 
 			const result = await updateScheduledTask(projectRoot, 'follow-up', { prompt: 'try again' });
 

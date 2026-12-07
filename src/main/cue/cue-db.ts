@@ -18,6 +18,12 @@ import { captureException } from '../utils/sentry';
 import { resolveUserDataDir } from '../../shared/userDataDir';
 import { buildCuePersistedOutput } from './cue-text-utils';
 import { PLUGIN_RECEIPT_KEY_PREFIX } from '../../shared/plugins/primitives';
+import type { CueRunStatus } from '../../shared/cue/contracts';
+import type {
+	CuePendingEscalationStatus,
+	CuePolicyChokePoint,
+	CueWaiverRecord,
+} from '../../shared/cue/policy-contracts';
 import { PluginAuthorityError } from '../plugins/plugin-authority';
 import type { AuthIdentity, AuthorizationStore } from '../plugins/authorization-ledger';
 
@@ -84,6 +90,10 @@ export interface CueEventRecord {
 	 * reach a session file that lives on the remote host.
 	 */
 	streamUsageJson?: string | null;
+	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy waiver or escalation authorized/governed this event. */
+	policyReceiptId?: string | null;
+	/** Canonical `policyId` associated with a policy-blocked, policy-paused, or waived event. */
+	policyId?: string | null;
 }
 
 // ============================================================================
@@ -109,7 +119,9 @@ const CREATE_CUE_EVENTS_SQL = `
     exit_code INTEGER,
     output_excerpt TEXT,
     full_output TEXT,
-    stream_usage_json TEXT
+    stream_usage_json TEXT,
+    policy_receipt_id TEXT,
+    policy_id TEXT
   )
 `;
 
@@ -137,6 +149,8 @@ const CUE_EVENTS_ADDITIVE_COLUMNS = [
 	{ name: 'output_excerpt', type: 'TEXT' },
 	{ name: 'full_output', type: 'TEXT' },
 	{ name: 'stream_usage_json', type: 'TEXT' },
+	{ name: 'policy_receipt_id', type: 'TEXT' },
+	{ name: 'policy_id', type: 'TEXT' },
 ] as const;
 
 const CREATE_CUE_EVENTS_INDEXES_SQL = `
@@ -252,9 +266,18 @@ const CREATE_CUE_FAN_IN_STATE_SQL = `
     chain_depth INTEGER NOT NULL DEFAULT 0,
     started_at INTEGER NOT NULL,
     completed_at INTEGER NOT NULL,
+    status TEXT,
+    chain_root_id TEXT,
+    parent_event_id TEXT,
     PRIMARY KEY (owner_session_id, subscription_name, source_session_id)
   )
 `;
+
+const CUE_FAN_IN_STATE_ADDITIVE_COLUMNS = [
+	{ name: 'status', type: 'TEXT' },
+	{ name: 'chain_root_id', type: 'TEXT' },
+	{ name: 'parent_event_id', type: 'TEXT' },
+] as const;
 
 // Telemetry outbox - buffers telemetry events between flushes. Rows are
 // inserted from the dispatch / run-completion hot paths, read in batches by
@@ -283,8 +306,8 @@ const CREATE_CUE_TELEMETRY_OUTBOX_SQL = `
  */
 const CREATE_CUE_SUSFACTOR_BLOCKS_SQL = `
   CREATE TABLE IF NOT EXISTS cue_susfactor_blocks (
-    content_hash TEXT PRIMARY KEY,
     subscription_id TEXT NOT NULL,
+    content_hash TEXT NOT NULL,
     session_id TEXT NOT NULL,
     subscription_name TEXT NOT NULL,
     event_type TEXT NOT NULL,
@@ -296,9 +319,34 @@ const CREATE_CUE_SUSFACTOR_BLOCKS_SQL = `
     blocked_at INTEGER NOT NULL,
     notified INTEGER NOT NULL DEFAULT 0,
     allowed INTEGER NOT NULL DEFAULT 0,
-    allowed_at INTEGER
+    allowed_at INTEGER,
+    policy_receipt_id TEXT,
+    allowed_by TEXT,
+    allowed_reason TEXT,
+    dismissed INTEGER NOT NULL DEFAULT 0,
+    dismissed_at INTEGER,
+    dismissed_by TEXT,
+    PRIMARY KEY (subscription_id, content_hash)
   )
 `;
+
+const CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS = [
+	{
+		name: 'policy_receipt_id',
+		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN policy_receipt_id TEXT',
+	},
+	{ name: 'allowed_by', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN allowed_by TEXT' },
+	{
+		name: 'allowed_reason',
+		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN allowed_reason TEXT',
+	},
+	{
+		name: 'dismissed',
+		sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed INTEGER NOT NULL DEFAULT 0',
+	},
+	{ name: 'dismissed_at', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed_at INTEGER' },
+	{ name: 'dismissed_by', sql: 'ALTER TABLE cue_susfactor_blocks ADD COLUMN dismissed_by TEXT' },
+] as const;
 
 const CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_susfactor_blocked_at ON cue_susfactor_blocks(blocked_at)
@@ -325,6 +373,64 @@ const CREATE_CUE_WEBHOOK_DELIVERIES_SQL = `
 
 const CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL = `
   CREATE INDEX IF NOT EXISTS idx_cue_webhook_deliveries_received ON cue_webhook_deliveries(received_at)
+`;
+
+/**
+ * Parked runtime policy escalations (CP5, PM-03).
+ *
+ * Runtime boundary hits park durably here with a single-use correlation token
+ * and a 15-minute TTL without holding any HTTP socket, concurrency slot,
+ * activeRootKeys lock, or drain barrier. Approval uses a 2-phase CAS
+ * (`pending -> approving -> approved`) coordinated with `policy-receipts.sqlite`.
+ */
+const CREATE_CUE_PENDING_ESCALATIONS_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_pending_escalations (
+    escalation_id TEXT PRIMARY KEY,
+    correlation_token TEXT NOT NULL UNIQUE,
+    policy_id TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    choke_point TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    pipeline_name TEXT,
+    status TEXT NOT NULL,
+    pending_waiver_id TEXT,
+    event_json TEXT NOT NULL,
+    dispatch_context_json TEXT NOT NULL,
+    violation_json TEXT NOT NULL,
+    config_hash TEXT,
+    subscription_hash TEXT,
+    content_hash TEXT,
+    policy_receipt_id TEXT,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER NOT NULL,
+    resolved_at INTEGER
+  )
+`;
+
+const CREATE_CUE_PENDING_ESCALATIONS_INDEX_SQL = `
+  CREATE INDEX IF NOT EXISTS idx_cue_escalations_status ON cue_pending_escalations(status, expires_at)
+`;
+
+/**
+ * Authenticated webhook deliveries whose SusFactor scoring exceeded the 4s
+ * synchronous response budget (`WEBHOOK_SYNC_SCORE_BUDGET_MS`, PM-03 / F-08).
+ *
+ * Persisted in the same SQLite transaction as `cue_webhook_deliveries` BEFORE
+ * replying `202 Accepted`, and deleted only after background scoring reaches a
+ * terminal outcome (`emitted`, `filtered`, `blocked`, or `escalated`). Any rows
+ * left behind by a crash or drain are replayed on the next engine start.
+ */
+const CREATE_CUE_WEBHOOK_PENDING_SCORES_SQL = `
+  CREATE TABLE IF NOT EXISTS cue_webhook_pending_scores (
+    path TEXT NOT NULL,
+    delivery_id TEXT NOT NULL,
+    session_id TEXT NOT NULL,
+    subscription_name TEXT NOT NULL,
+    delivery_json TEXT NOT NULL,
+    received_at INTEGER NOT NULL,
+    PRIMARY KEY (path, delivery_id, session_id, subscription_name)
+  )
 `;
 
 /** How long a webhook delivery id is remembered. */
@@ -447,12 +553,108 @@ function prepareCueDb(database: Database.Database, dbPath: string): void {
 			.run();
 	}
 	database.prepare(CREATE_CUE_FAN_IN_STATE_SQL).run();
+	migrateCueFanInStateAdditiveColumns(database);
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_SQL).run();
 	database.prepare(CREATE_CUE_TELEMETRY_OUTBOX_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_SQL).run();
+	migrateCueSusFactorBlocksTable(database);
 	database.prepare(CREATE_CUE_SUSFACTOR_BLOCKS_INDEX_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_SQL).run();
 	database.prepare(CREATE_CUE_WEBHOOK_DELIVERIES_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_PENDING_ESCALATIONS_SQL).run();
+	database.prepare(CREATE_CUE_PENDING_ESCALATIONS_INDEX_SQL).run();
+	database.prepare(CREATE_CUE_WEBHOOK_PENDING_SCORES_SQL).run();
+	// Ensure all four CUE_RECEIPT_GUARDED_TABLES exist physically before any
+	// `installCueReceiptReaderFloor(db)` call runs, on both plugin-free and
+	// plugin-enabled installs (PM-02 boot order lock).
+	ensureGuardedReceiptTables(database);
+}
+
+/**
+ * Ensure the physical backing tables and indexes for `cue_plugin_receipts`,
+ * `cue_plugin_legacy_receipts`, and `cue_policy_waivers` exist. Every DDL
+ * statement routes through `cuePhysicalTable(...)` so re-running after
+ * `installCueReceiptReaderFloor(db)` never attempts DDL on a SQLite VIEW.
+ */
+export function ensureGuardedReceiptTables(database: Database.Database): void {
+	const pluginReceiptsTable = cuePhysicalTable(database, 'cue_plugin_receipts');
+	database
+		.prepare(
+			`CREATE TABLE IF NOT EXISTS "${pluginReceiptsTable}" (
+    plugin_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    PRIMARY KEY (plugin_id, event_key)
+  )`
+		)
+		.run();
+
+	const legacyReceiptsTable = cuePhysicalTable(database, 'cue_plugin_legacy_receipts');
+	database
+		.prepare(
+			`CREATE TABLE IF NOT EXISTS "${legacyReceiptsTable}" (
+    plugin_id TEXT NOT NULL,
+    event_key TEXT NOT NULL,
+    receipt_id TEXT NOT NULL,
+    payload_hash TEXT NOT NULL,
+    proof TEXT NOT NULL,
+    identity_json TEXT NOT NULL,
+    PRIMARY KEY (plugin_id, event_key)
+  )`
+		)
+		.run();
+
+	ensureCuePolicyWaiversSchema(database);
+}
+
+/**
+ * Ensure the physical `cue_policy_waivers` mirror table and lookup index exist.
+ * Routes all DDL through `cuePhysicalTable(database, 'cue_policy_waivers')` so
+ * SQLite never attempts CREATE TABLE or CREATE INDEX on the guarded VIEW.
+ */
+export function ensureCuePolicyWaiversSchema(database: Database.Database): void {
+	const waiversTable = cuePhysicalTable(database, 'cue_policy_waivers');
+	database
+		.prepare(
+			`CREATE TABLE IF NOT EXISTS "${waiversTable}" (
+    waiver_id TEXT PRIMARY KEY,
+    receipt_id TEXT NOT NULL,
+    policy_id TEXT NOT NULL,
+    tier INTEGER NOT NULL,
+    scope TEXT NOT NULL,
+    project_root TEXT,
+    session_id TEXT,
+    subscription_name TEXT,
+    pipeline_name TEXT,
+    config_hash TEXT,
+    subscription_hash TEXT,
+    bundle_hash TEXT,
+    content_hash TEXT,
+    managed_policy_revision INTEGER,
+    created_at INTEGER NOT NULL,
+    expires_at INTEGER,
+    remaining_uses INTEGER,
+    revoked_at INTEGER,
+    record_json TEXT NOT NULL
+  )`
+		)
+		.run();
+	database
+		.prepare(
+			`CREATE INDEX IF NOT EXISTS idx_cue_policy_waivers_lookup ON "${waiversTable}"(policy_id, revoked_at, expires_at)`
+		)
+		.run();
+}
+
+/**
+ * Return the initialized Cue SQLite handle (or null before `initCueDb()`).
+ * Used by sibling main-process modules (`CueWaiverStore`, `CuePolicyService`)
+ * that share `cue.db` without duplicating connection management.
+ */
+export function getCueDbHandle(): Database.Database | null {
+	return db;
 }
 
 /**
@@ -753,6 +955,21 @@ function migrateCueEventsAdditiveColumns(database: Database.Database): void {
 	}
 }
 
+function migrateCueFanInStateAdditiveColumns(database: Database.Database): void {
+	const existing = database.pragma('table_info(cue_fan_in_state)') as
+		| Array<{ name: string }>
+		| undefined;
+	if (!Array.isArray(existing) || existing.length === 0) return;
+	const existingNames = new Set(existing.map((row) => row.name));
+	for (const column of CUE_FAN_IN_STATE_ADDITIVE_COLUMNS) {
+		if (!existingNames.has(column.name)) {
+			database
+				.prepare(`ALTER TABLE cue_fan_in_state ADD COLUMN ${column.name} ${column.type}`)
+				.run();
+		}
+	}
+}
+
 /**
  * A run that has output but no excerpt: exactly the rows the excerpt backfill
  * re-derives. One string so the partial index and the backfill query cannot
@@ -854,6 +1071,97 @@ function migrateCueGitHubSeenAdditiveColumns(database: Database.Database): void 
 	}
 }
 
+/**
+ * Idempotent migration: upgrades legacy `cue_susfactor_blocks` tables (whose
+ * primary key was global `content_hash`) to composite `PRIMARY KEY
+ * (subscription_id, content_hash)` so an override on one subscription never
+ * bleeds to another, and ensures all policy-receipt and dismissal columns
+ * exist.
+ */
+function migrateCueSusFactorBlocksTable(database: Database.Database): void {
+	const existing = database.pragma('table_info(cue_susfactor_blocks)') as
+		| Array<{
+				name: string;
+				pk: number;
+		  }>
+		| undefined;
+	if (!Array.isArray(existing) || existing.length === 0) return;
+
+	const existingNames = new Set(existing.map((row) => row.name));
+	const pkColumns = existing
+		.filter((row) => row.pk > 0)
+		.sort((a, b) => a.pk - b.pk)
+		.map((row) => row.name);
+	const hasCompositePk =
+		pkColumns.length === 2 && pkColumns[0] === 'subscription_id' && pkColumns[1] === 'content_hash';
+
+	if (!hasCompositePk) {
+		const colOrNull = (name: string, fallback: string) =>
+			existingNames.has(name) ? name : fallback;
+		database.transaction(() => {
+			database.prepare(`DROP TABLE IF EXISTS cue_susfactor_blocks_v2`).run();
+			database
+				.prepare(
+					`CREATE TABLE cue_susfactor_blocks_v2 (
+            subscription_id TEXT NOT NULL,
+            content_hash TEXT NOT NULL,
+            session_id TEXT NOT NULL,
+            subscription_name TEXT NOT NULL,
+            event_type TEXT NOT NULL,
+            item_ref TEXT NOT NULL,
+            url TEXT,
+            score REAL NOT NULL,
+            threshold REAL NOT NULL,
+            event_json TEXT NOT NULL,
+            blocked_at INTEGER NOT NULL,
+            notified INTEGER NOT NULL DEFAULT 0,
+            allowed INTEGER NOT NULL DEFAULT 0,
+            allowed_at INTEGER,
+            policy_receipt_id TEXT,
+            allowed_by TEXT,
+            allowed_reason TEXT,
+            dismissed INTEGER NOT NULL DEFAULT 0,
+            dismissed_at INTEGER,
+            dismissed_by TEXT,
+            PRIMARY KEY (subscription_id, content_hash)
+          )`
+				)
+				.run();
+			database
+				.prepare(
+					`INSERT OR IGNORE INTO cue_susfactor_blocks_v2 (
+            subscription_id, content_hash, session_id, subscription_name,
+            event_type, item_ref, url, score, threshold, event_json,
+            blocked_at, notified, allowed, allowed_at,
+            policy_receipt_id, allowed_by, allowed_reason,
+            dismissed, dismissed_at, dismissed_by
+          )
+          SELECT
+            subscription_id, content_hash, session_id, subscription_name,
+            event_type, item_ref, url, score, threshold, event_json,
+            blocked_at, notified, allowed, allowed_at,
+            ${colOrNull('policy_receipt_id', 'NULL')},
+            ${colOrNull('allowed_by', 'NULL')},
+            ${colOrNull('allowed_reason', 'NULL')},
+            ${colOrNull('dismissed', '0')},
+            ${colOrNull('dismissed_at', 'NULL')},
+            ${colOrNull('dismissed_by', 'NULL')}
+          FROM cue_susfactor_blocks`
+				)
+				.run();
+			database.prepare(`DROP TABLE cue_susfactor_blocks`).run();
+			database.prepare(`ALTER TABLE cue_susfactor_blocks_v2 RENAME TO cue_susfactor_blocks`).run();
+		})();
+		return;
+	}
+
+	for (const column of CUE_SUSFACTOR_BLOCKS_ADDITIVE_COLUMNS) {
+		if (!existingNames.has(column.name)) {
+			database.prepare(column.sql).run();
+		}
+	}
+}
+
 // ============================================================================
 // Event Journal
 // ============================================================================
@@ -878,11 +1186,13 @@ export function recordCueEvent(event: {
 	pipelineId?: string | null;
 	chainRootId?: string | null;
 	parentEventId?: string | null;
+	policyReceiptId?: string | null;
+	policyId?: string | null;
 }): void {
 	getDb()
 		.prepare(
-			`INSERT OR REPLACE INTO cue_events (id, type, trigger_name, session_id, subscription_name, status, created_at, payload, pipeline_id, chain_root_id, parent_event_id)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			`INSERT OR REPLACE INTO cue_events (id, type, trigger_name, session_id, subscription_name, status, created_at, payload, pipeline_id, chain_root_id, parent_event_id, policy_receipt_id, policy_id)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			event.id,
@@ -895,7 +1205,9 @@ export function recordCueEvent(event: {
 			event.payload ?? null,
 			event.pipelineId ?? null,
 			event.chainRootId ?? null,
-			event.parentEventId ?? null
+			event.parentEventId ?? null,
+			event.policyReceiptId ?? null,
+			event.policyId ?? null
 		);
 }
 
@@ -916,6 +1228,10 @@ export interface CueEventCompletionInfo {
 	fullOutput?: string | null;
 	/** Serialized `UsageStats` from the stdout stream; null when the run produced no usage events. See {@link CueEventRecord.streamUsageJson}. */
 	streamUsageJson?: string | null;
+	/** Optional policy receipt ID stamped when policy evaluation authorized or blocked the run. */
+	policyReceiptId?: string | null;
+	/** Optional canonical policyId associated with this event. */
+	policyId?: string | null;
 }
 
 /**
@@ -961,6 +1277,14 @@ export function updateCueEventStatus(
 		values.push(completion.fullOutput ?? null);
 		columns.push('stream_usage_json = ?');
 		values.push(completion.streamUsageJson ?? null);
+		if (completion.policyReceiptId !== undefined) {
+			columns.push('policy_receipt_id = ?');
+			values.push(completion.policyReceiptId);
+		}
+		if (completion.policyId !== undefined) {
+			columns.push('policy_id = ?');
+			values.push(completion.policyId);
+		}
 	}
 
 	values.push(id);
@@ -1072,6 +1396,8 @@ interface CueEventRow {
 	output_excerpt: string | null;
 	full_output: string | null;
 	stream_usage_json: string | null;
+	policy_receipt_id?: string | null;
+	policy_id?: string | null;
 }
 
 /** Single mapping from the on-disk row to {@link CueEventRecord}. */
@@ -1095,6 +1421,8 @@ function rowToCueEventRecord(row: CueEventRow): CueEventRecord {
 		outputExcerpt: row.output_excerpt,
 		fullOutput: row.full_output,
 		streamUsageJson: row.stream_usage_json,
+		policyReceiptId: row.policy_receipt_id,
+		policyId: row.policy_id,
 	};
 }
 
@@ -2079,6 +2407,65 @@ export function persistQueuedEvent(record: CueQueuedEventRecord): void {
 		);
 }
 
+/**
+ * Insert a queued event into `cuePhysicalTable(database, 'cue_event_queue')`
+ * if its `id` is not already present. Designed for idempotent Phase 3
+ * escalation commits inside an existing `database.transaction(...)` block.
+ */
+export function insertQueuedEventIfAbsent(
+	record: CueQueuedEventRecord,
+	database: Database.Database = getDb()
+): { inserted: boolean; rowId: number } {
+	const table = cuePhysicalTable(database, 'cue_event_queue');
+	const info = database
+		.prepare(
+			`INSERT OR IGNORE INTO "${table}"
+			 (id, session_id, subscription_name, event_json, prompt, output_prompt,
+			  cli_output_json, action, command_json, chain_depth, queued_at,
+			  chain_root_id, parent_event_id, auto_run_json, notify_json, turn_settings_json)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.id,
+			record.sessionId,
+			record.subscriptionName,
+			record.eventJson,
+			record.prompt,
+			record.outputPrompt,
+			record.cliOutputJson,
+			record.action,
+			record.commandJson,
+			record.chainDepth,
+			record.queuedAt,
+			record.chainRootId,
+			record.parentEventId,
+			record.autoRunJson,
+			record.notifyJson,
+			record.turnSettingsJson ?? null
+		);
+	if (info.changes > 0) {
+		return { inserted: true, rowId: Number(info.lastInsertRowid) };
+	}
+	const existing = database.prepare(`SELECT rowid FROM "${table}" WHERE id = ?`).get(record.id) as
+		| { rowid: number }
+		| undefined;
+	return { inserted: false, rowId: existing ? Number(existing.rowid) : 0 };
+}
+
+/**
+ * Update `event_json` on an existing `cue_event_queue` row via
+ * `cuePhysicalTable(database, 'cue_event_queue')`. Used by escalation recovery
+ * to strip an inactive guard-bypass marker while preserving the queued run.
+ */
+export function updateQueuedEventJson(
+	id: string,
+	eventJson: string,
+	database: Database.Database = getDb()
+): void {
+	const table = cuePhysicalTable(database, 'cue_event_queue');
+	database.prepare(`UPDATE "${table}" SET event_json = ? WHERE id = ?`).run(eventJson, id);
+}
+
 /** Remove a persisted queued event by id. Missing rows are a no-op (matches
  *  the in-memory queue's tolerance for races between persist and drain). */
 export function removeQueuedEvent(id: string): void {
@@ -2195,6 +2582,9 @@ export interface CueFanInStateRecord {
 	/** When the fan-in's FIRST source completed; its timeout counts from here. */
 	startedAt: number;
 	completedAt: number;
+	status?: CueRunStatus;
+	chainRootId?: string;
+	parentEventId?: string;
 }
 
 /** Upsert one completed fan-in source. Throws on DB failure; see the safe wrapper. */
@@ -2203,8 +2593,9 @@ export function persistFanInSource(record: CueFanInStateRecord): void {
 		.prepare(
 			`INSERT OR REPLACE INTO cue_fan_in_state
 			 (owner_session_id, subscription_name, source_session_id, source_session_name,
-			  output, truncated, chain_depth, started_at, completed_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`
+			  output, truncated, chain_depth, started_at, completed_at,
+			  status, chain_root_id, parent_event_id)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
 			record.ownerSessionId,
@@ -2215,7 +2606,10 @@ export function persistFanInSource(record: CueFanInStateRecord): void {
 			record.truncated ? 1 : 0,
 			record.chainDepth,
 			record.startedAt,
-			record.completedAt
+			record.completedAt,
+			record.status ?? null,
+			record.chainRootId ?? null,
+			record.parentEventId ?? null
 		);
 }
 
@@ -2240,6 +2634,9 @@ export function getFanInState(): CueFanInStateRecord[] {
 		chain_depth: number;
 		started_at: number;
 		completed_at: number;
+		status?: string | null;
+		chain_root_id?: string | null;
+		parent_event_id?: string | null;
 	}>;
 	return rows.map((row) => ({
 		ownerSessionId: row.owner_session_id,
@@ -2251,6 +2648,9 @@ export function getFanInState(): CueFanInStateRecord[] {
 		chainDepth: row.chain_depth,
 		startedAt: row.started_at,
 		completedAt: row.completed_at,
+		...(row.status ? { status: row.status as CueRunStatus } : {}),
+		...(row.chain_root_id ? { chainRootId: row.chain_root_id } : {}),
+		...(row.parent_event_id ? { parentEventId: row.parent_event_id } : {}),
 	}));
 }
 
@@ -2395,6 +2795,12 @@ export interface CueSusFactorBlock {
 	notified: boolean;
 	allowed: boolean;
 	allowedAt: number | null;
+	policyReceiptId: string | null;
+	allowedBy: string | null;
+	allowedReason: string | null;
+	dismissed: boolean;
+	dismissedAt: number | null;
+	dismissedBy: string | null;
 }
 
 interface SusFactorBlockRow {
@@ -2412,6 +2818,12 @@ interface SusFactorBlockRow {
 	notified: number;
 	allowed: number;
 	allowed_at: number | null;
+	policy_receipt_id: string | null;
+	allowed_by: string | null;
+	allowed_reason: string | null;
+	dismissed: number;
+	dismissed_at: number | null;
+	dismissed_by: string | null;
 }
 
 function toSusFactorBlock(row: SusFactorBlockRow): CueSusFactorBlock {
@@ -2430,29 +2842,60 @@ function toSusFactorBlock(row: SusFactorBlockRow): CueSusFactorBlock {
 		notified: row.notified === 1,
 		allowed: row.allowed === 1,
 		allowedAt: row.allowed_at,
+		policyReceiptId: row.policy_receipt_id ?? null,
+		allowedBy: row.allowed_by ?? null,
+		allowedReason: row.allowed_reason ?? null,
+		dismissed: row.dismissed === 1,
+		dismissedAt: row.dismissed_at ?? null,
+		dismissedBy: row.dismissed_by ?? null,
 	};
 }
 
 /**
- * Look up a prior verdict for this exact content. A hit means the item was
- * already scored and blocked, so the poller skips both the API call and the
- * notification - unless `allowed` is set, in which case the user overrode it.
+ * Look up a prior verdict scoped to `(subscriptionId, contentHash)` so an
+ * override on one subscription never bleeds globally across subscriptions.
  */
-export function getSusFactorBlock(contentHash: string): CueSusFactorBlock | null {
+export function getSusFactorBlock(
+	subscriptionId: string,
+	contentHash: string
+): CueSusFactorBlock | null {
 	if (!db) return null;
 	const row = getDb()
-		.prepare(`SELECT * FROM cue_susfactor_blocks WHERE content_hash = ?`)
-		.get(contentHash) as SusFactorBlockRow | undefined;
+		.prepare(`SELECT * FROM cue_susfactor_blocks WHERE subscription_id = ? AND content_hash = ?`)
+		.get(subscriptionId, contentHash) as SusFactorBlockRow | undefined;
 	return row ? toSusFactorBlock(row) : null;
 }
 
+export type RecordSusFactorBlockInput = Omit<
+	CueSusFactorBlock,
+	| 'notified'
+	| 'allowed'
+	| 'allowedAt'
+	| 'policyReceiptId'
+	| 'allowedBy'
+	| 'allowedReason'
+	| 'dismissed'
+	| 'dismissedAt'
+	| 'dismissedBy'
+> &
+	Partial<
+		Pick<
+			CueSusFactorBlock,
+			| 'policyReceiptId'
+			| 'allowedBy'
+			| 'allowedReason'
+			| 'dismissed'
+			| 'dismissedAt'
+			| 'dismissedBy'
+		>
+	>;
+
 /**
- * Persist a block. `INSERT OR IGNORE` so a concurrent re-poll cannot clobber
- * the `notified` / `allowed` flags on an existing row.
+ * Persist a block scoped to `(subscriptionId, contentHash)`. `INSERT OR IGNORE`
+ * so a concurrent re-poll cannot clobber `notified` / `allowed` / `dismissed`
+ * flags on an existing row.
  */
-export function recordSusFactorBlock(
-	block: Omit<CueSusFactorBlock, 'notified' | 'allowed' | 'allowedAt'>
-): void {
+export function recordSusFactorBlock(block: RecordSusFactorBlockInput): void {
 	if (!db) {
 		log(
 			'warn',
@@ -2463,13 +2906,14 @@ export function recordSusFactorBlock(
 	getDb()
 		.prepare(
 			`INSERT OR IGNORE INTO cue_susfactor_blocks
-			 (content_hash, subscription_id, session_id, subscription_name, event_type, item_ref, url,
-			  score, threshold, event_json, blocked_at, notified, allowed, allowed_at)
-			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL)`
+			 (subscription_id, content_hash, session_id, subscription_name, event_type, item_ref, url,
+			  score, threshold, event_json, blocked_at, notified, allowed, allowed_at,
+			  policy_receipt_id, allowed_by, allowed_reason, dismissed, dismissed_at, dismissed_by)
+			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, 0, NULL, ?, ?, ?, ?, ?, ?)`
 		)
 		.run(
-			block.contentHash,
 			block.subscriptionId,
+			block.contentHash,
 			block.sessionId,
 			block.subscriptionName,
 			block.eventType,
@@ -2478,30 +2922,110 @@ export function recordSusFactorBlock(
 			block.score,
 			block.threshold,
 			block.eventJson,
-			block.blockedAt
+			block.blockedAt,
+			block.policyReceiptId ?? null,
+			block.allowedBy ?? null,
+			block.allowedReason ?? null,
+			block.dismissed ? 1 : 0,
+			block.dismissedAt ?? null,
+			block.dismissedBy ?? null
 		);
 }
 
-/** Mark that the user has been told about this block, so we never re-toast it. */
-export function markSusFactorNotified(contentHash: string): void {
+/** Mark that the user has been told about this scoped block, so we never re-toast it. */
+export function markSusFactorNotified(subscriptionId: string, contentHash: string): void {
 	if (!db) return;
 	getDb()
-		.prepare(`UPDATE cue_susfactor_blocks SET notified = 1 WHERE content_hash = ?`)
-		.run(contentHash);
+		.prepare(
+			`UPDATE cue_susfactor_blocks SET notified = 1 WHERE subscription_id = ? AND content_hash = ?`
+		)
+		.run(subscriptionId, contentHash);
+}
+
+export interface AllowSusFactorBlockDbOptions {
+	policyReceiptId?: string | null;
+	allowedBy?: string | null;
+	allowedReason?: string | null;
 }
 
 /**
- * Override a block. Returns the row so the caller can re-dispatch the stored
- * event, or null when the hash is unknown. Idempotent.
+ * Override a scoped `(subscriptionId, contentHash)` block, stamping its
+ * authenticated `policyReceiptId` and actor metadata. Returns the updated row
+ * so the caller can optionally re-dispatch the stored event, or null when the
+ * scoped block is unknown.
  */
-export function allowSusFactorBlock(contentHash: string): CueSusFactorBlock | null {
+export function allowSusFactorBlock(
+	subscriptionId: string,
+	contentHash: string,
+	options: AllowSusFactorBlockDbOptions = {}
+): CueSusFactorBlock | null {
 	if (!db) return null;
-	const existing = getSusFactorBlock(contentHash);
+	const existing = getSusFactorBlock(subscriptionId, contentHash);
 	if (!existing) return null;
+	const now = Date.now();
 	getDb()
-		.prepare(`UPDATE cue_susfactor_blocks SET allowed = 1, allowed_at = ? WHERE content_hash = ?`)
-		.run(Date.now(), contentHash);
-	return { ...existing, allowed: true, allowedAt: Date.now() };
+		.prepare(
+			`UPDATE cue_susfactor_blocks
+			 SET allowed = 1,
+			     allowed_at = ?,
+			     policy_receipt_id = COALESCE(?, policy_receipt_id),
+			     allowed_by = COALESCE(?, allowed_by),
+			     allowed_reason = COALESCE(?, allowed_reason),
+			     dismissed = 0,
+			     dismissed_at = NULL,
+			     dismissed_by = NULL
+			 WHERE subscription_id = ? AND content_hash = ?`
+		)
+		.run(
+			now,
+			options.policyReceiptId ?? null,
+			options.allowedBy ?? null,
+			options.allowedReason ?? null,
+			subscriptionId,
+			contentHash
+		);
+	return getSusFactorBlock(subscriptionId, contentHash);
+}
+
+export interface DismissSusFactorBlockDbOptions {
+	policyReceiptId?: string | null;
+	dismissedBy?: string | null;
+}
+
+/**
+ * Permanently dismiss a quarantined `(subscriptionId, contentHash)` block
+ * without running it. Returns the updated row, or null when not found.
+ */
+export function dismissSusFactorBlock(
+	subscriptionId: string,
+	contentHash: string,
+	options: DismissSusFactorBlockDbOptions = {}
+): CueSusFactorBlock | null {
+	if (!db) return null;
+	const existing = getSusFactorBlock(subscriptionId, contentHash);
+	if (!existing) return null;
+	const now = Date.now();
+	getDb()
+		.prepare(
+			`UPDATE cue_susfactor_blocks
+			 SET dismissed = 1,
+			     dismissed_at = ?,
+			     policy_receipt_id = COALESCE(?, policy_receipt_id),
+			     dismissed_by = COALESCE(?, dismissed_by),
+			     allowed = 0,
+			     allowed_at = NULL,
+			     allowed_by = NULL,
+			     allowed_reason = NULL
+			 WHERE subscription_id = ? AND content_hash = ?`
+		)
+		.run(
+			now,
+			options.policyReceiptId ?? null,
+			options.dismissedBy ?? null,
+			subscriptionId,
+			contentHash
+		);
+	return getSusFactorBlock(subscriptionId, contentHash);
 }
 
 /** Most recent blocks first - backs the review/override surface. */
@@ -2511,6 +3035,158 @@ export function listSusFactorBlocks(limit: number = 50): CueSusFactorBlock[] {
 		.prepare(`SELECT * FROM cue_susfactor_blocks ORDER BY blocked_at DESC LIMIT ?`)
 		.all(limit) as SusFactorBlockRow[];
 	return rows.map(toSusFactorBlock);
+}
+
+export interface ListSusFactorBlocksFilter {
+	sessionId?: string;
+	subscriptionId?: string;
+	subscriptionName?: string;
+	allowed?: boolean;
+	dismissed?: boolean;
+	includeAllowed?: boolean;
+	includeDismissed?: boolean;
+	limit?: number;
+}
+
+/**
+ * Filter quarantined SusFactor blocks in SQL BEFORE applying `ORDER BY blocked_at DESC LIMIT ?`,
+ * so newer blocks from other sessions/subscriptions never hide matching rows.
+ */
+export function listSusFactorBlocksFiltered(
+	filter: ListSusFactorBlocksFilter = {}
+): CueSusFactorBlock[] {
+	if (!db) return [];
+	const conditions: string[] = [];
+	const params: unknown[] = [];
+
+	if (filter.sessionId !== undefined) {
+		conditions.push('session_id = ?');
+		params.push(filter.sessionId);
+	}
+	if (filter.subscriptionId !== undefined) {
+		conditions.push('subscription_id = ?');
+		params.push(filter.subscriptionId);
+	}
+	if (filter.subscriptionName !== undefined) {
+		conditions.push('subscription_name = ?');
+		params.push(filter.subscriptionName);
+	}
+	if (filter.allowed !== undefined) {
+		conditions.push('allowed = ?');
+		params.push(filter.allowed ? 1 : 0);
+	} else if (filter.includeAllowed === false) {
+		conditions.push('allowed = 0');
+	}
+	if (filter.dismissed !== undefined) {
+		conditions.push('dismissed = ?');
+		params.push(filter.dismissed ? 1 : 0);
+	} else if (filter.includeDismissed === false) {
+		conditions.push('dismissed = 0');
+	}
+
+	const limit =
+		typeof filter.limit === 'number' && Number.isFinite(filter.limit)
+			? Math.max(1, Math.min(500, Math.floor(filter.limit)))
+			: 50;
+	const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+	params.push(limit);
+
+	const rows = getDb()
+		.prepare(`SELECT * FROM cue_susfactor_blocks ${where} ORDER BY blocked_at DESC LIMIT ?`)
+		.all(...params) as SusFactorBlockRow[];
+	return rows.map(toSusFactorBlock);
+}
+
+export interface CueRuntimeGuardHistory {
+	usageSamples: Array<{ timestamp: number; streamUsageJson: string }>;
+	firingEvents: Array<{
+		sessionId: string;
+		/** Persisted subscription owner (`policyOwnerSessionId`) for hourly rate-limit attribution. */
+		sourceSessionId?: string;
+		subscriptionName: string;
+		timestamp: number;
+	}>;
+}
+
+/** Statuses written to `cue_events` for work that never started a run (policy parks/refusals). */
+const NON_FIRING_EVENT_STATUSES = new Set([
+	'blocked',
+	'escalated',
+	'paused_policy',
+	'blocked_policy',
+]);
+
+/**
+ * Read rolling 24h run usage rows and rolling 1h subscription firing timestamps
+ * from `cue_events` so `CueRuntimeGuards` restores spending and rate windows
+ * across restarts before admitting any work.
+ */
+export function getCueRuntimeGuardHistory(now: number = Date.now()): CueRuntimeGuardHistory {
+	if (!db) return { usageSamples: [], firingEvents: [] };
+	const database = getDb();
+	const usageCutoff = now - 24 * 60 * 60 * 1000;
+	const hourlyCutoff = now - 60 * 60 * 1000;
+
+	const usageRows = database
+		.prepare(
+			`SELECT COALESCE(completed_at, created_at) AS ts, stream_usage_json
+			 FROM cue_events
+			 WHERE stream_usage_json IS NOT NULL
+			   AND COALESCE(completed_at, created_at) >= ?
+			 ORDER BY ts ASC`
+		)
+		.all(usageCutoff) as Array<{ ts: number; stream_usage_json: string }>;
+
+	const firingRows = database
+		.prepare(
+			`SELECT session_id, subscription_name, created_at, status, payload
+			 FROM cue_events
+			 WHERE created_at > ?
+			   AND subscription_name NOT LIKE '%:output'
+			 ORDER BY created_at ASC`
+		)
+		.all(hourlyCutoff) as Array<{
+		session_id: string;
+		subscription_name: string;
+		created_at: number;
+		status: string;
+		payload: string | null;
+	}>;
+
+	const firingEvents: CueRuntimeGuardHistory['firingEvents'] = [];
+	for (const row of firingRows) {
+		if (NON_FIRING_EVENT_STATUSES.has(row.status)) continue;
+		let sourceSessionId: string | undefined;
+		if (row.payload) {
+			try {
+				const parsed = JSON.parse(row.payload) as Record<string, unknown>;
+				if (parsed && parsed.droppedFromQueue === true) continue;
+				if (
+					parsed &&
+					typeof parsed.policyOwnerSessionId === 'string' &&
+					parsed.policyOwnerSessionId.length > 0
+				) {
+					sourceSessionId = parsed.policyOwnerSessionId;
+				}
+			} catch {
+				// Non-JSON payload: keep as a real run firing.
+			}
+		}
+		firingEvents.push({
+			sessionId: row.session_id,
+			...(sourceSessionId ? { sourceSessionId } : {}),
+			subscriptionName: row.subscription_name,
+			timestamp: row.created_at,
+		});
+	}
+
+	return {
+		usageSamples: usageRows.map((row) => ({
+			timestamp: row.ts,
+			streamUsageJson: row.stream_usage_json,
+		})),
+		firingEvents,
+	};
 }
 
 export function pruneSusFactorBlocks(olderThanMs: number): void {
@@ -2799,4 +3475,405 @@ export async function authenticatedPluginReceiptBaseline(
 	} finally {
 		if (connection !== db) connection.close();
 	}
+}
+
+// ============================================================================
+// Guarded Policy Waivers Mirror (`cue_policy_waivers`)
+// ============================================================================
+
+/**
+ * Upsert a policy waiver mirror row into the physical `cue_policy_waivers`
+ * backing table (`cuePhysicalTable`), never targeting the guarded VIEW.
+ * Authoritative verification always happens against `policy-receipts.sqlite`.
+ */
+export function upsertCuePolicyWaiverRow(
+	record: CueWaiverRecord,
+	database: Database.Database = getDb()
+): void {
+	const table = cuePhysicalTable(database, 'cue_policy_waivers');
+	database
+		.prepare(
+			`INSERT OR REPLACE INTO "${table}" (
+				waiver_id, receipt_id, policy_id, tier, scope,
+				project_root, session_id, subscription_name, pipeline_name,
+				config_hash, subscription_hash, bundle_hash, content_hash,
+				managed_policy_revision, created_at, expires_at, remaining_uses,
+				revoked_at, record_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.waiverId,
+			record.receiptId,
+			record.policyId,
+			record.tier,
+			record.scope,
+			record.projectRoot ?? null,
+			record.sessionId ?? null,
+			record.subscriptionName ?? null,
+			record.pipelineName ?? null,
+			record.configHash ?? null,
+			record.subscriptionHash ?? null,
+			record.bundleHash ?? null,
+			record.contentHash ?? null,
+			record.managedPolicyRevision,
+			record.createdAt,
+			record.expiresAt,
+			record.remainingUses,
+			record.revokedAt,
+			canonicalJson(record)
+		);
+}
+
+/**
+ * Delete a policy waiver mirror row from the physical `cue_policy_waivers`
+ * backing table.
+ */
+export function deleteCuePolicyWaiverRow(
+	waiverId: string,
+	database: Database.Database = getDb()
+): void {
+	const table = cuePhysicalTable(database, 'cue_policy_waivers');
+	database.prepare(`DELETE FROM "${table}" WHERE waiver_id = ?`).run(waiverId);
+}
+
+/**
+ * Read a single policy waiver mirror row through the guarded `cue_policy_waivers`
+ * view (enforcing `maestro_cue_receipt_reader() = 1` once the floor is installed).
+ */
+export function getCuePolicyWaiverRow(
+	waiverId: string,
+	database: Database.Database = getDb()
+): CueWaiverRecord | null {
+	const row = database
+		.prepare(`SELECT record_json FROM cue_policy_waivers WHERE waiver_id = ?`)
+		.get(waiverId) as { record_json: string } | undefined;
+	return row ? (JSON.parse(row.record_json) as CueWaiverRecord) : null;
+}
+
+/**
+ * List policy waiver mirror rows through the guarded `cue_policy_waivers` view.
+ */
+export function listCuePolicyWaiverRows(
+	filters: {
+		policyId?: string;
+		tier?: 1 | 2 | 3;
+		projectRoot?: string;
+		subscriptionName?: string;
+		activeOnly?: boolean;
+		now?: number;
+	} = {},
+	database: Database.Database = getDb()
+): CueWaiverRecord[] {
+	const clauses: string[] = [];
+	const params: Array<string | number> = [];
+
+	if (filters.policyId !== undefined) {
+		clauses.push('policy_id = ?');
+		params.push(filters.policyId);
+	}
+	if (filters.tier !== undefined) {
+		clauses.push('tier = ?');
+		params.push(filters.tier);
+	}
+	if (filters.projectRoot !== undefined) {
+		clauses.push('project_root = ?');
+		params.push(filters.projectRoot);
+	}
+	if (filters.subscriptionName !== undefined) {
+		clauses.push('subscription_name = ?');
+		params.push(filters.subscriptionName);
+	}
+	if (filters.activeOnly) {
+		const now = filters.now ?? Date.now();
+		clauses.push('revoked_at IS NULL');
+		clauses.push('(expires_at IS NULL OR expires_at > ?)');
+		params.push(now);
+		clauses.push('(remaining_uses IS NULL OR remaining_uses > 0)');
+	}
+
+	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+	const rows = database
+		.prepare(`SELECT record_json FROM cue_policy_waivers ${whereSql} ORDER BY created_at DESC`)
+		.all(...params) as Array<{ record_json: string }>;
+	return rows.map((row) => JSON.parse(row.record_json) as CueWaiverRecord);
+}
+
+// ============================================================================
+// Pending Policy Escalations (`cue_pending_escalations`, CP5 / PM-03)
+// ============================================================================
+
+export interface CuePendingEscalationRecord {
+	escalationId: string;
+	correlationToken: string;
+	policyId: string;
+	tier: 1 | 2 | 3;
+	chokePoint: CuePolicyChokePoint;
+	sessionId: string;
+	subscriptionName: string;
+	pipelineName: string | null;
+	status: CuePendingEscalationStatus;
+	pendingWaiverId: string | null;
+	eventJson: string;
+	dispatchContextJson: string;
+	violationJson: string;
+	configHash: string | null;
+	subscriptionHash: string | null;
+	contentHash: string | null;
+	policyReceiptId: string | null;
+	createdAt: number;
+	expiresAt: number;
+	resolvedAt: number | null;
+}
+
+interface CuePendingEscalationDbRow {
+	escalation_id: string;
+	correlation_token: string;
+	policy_id: string;
+	tier: number;
+	choke_point: string;
+	session_id: string;
+	subscription_name: string;
+	pipeline_name: string | null;
+	status: string;
+	pending_waiver_id: string | null;
+	event_json: string;
+	dispatch_context_json: string;
+	violation_json: string;
+	config_hash: string | null;
+	subscription_hash: string | null;
+	content_hash: string | null;
+	policy_receipt_id: string | null;
+	created_at: number;
+	expires_at: number;
+	resolved_at: number | null;
+}
+
+function rowToPendingEscalationRecord(row: CuePendingEscalationDbRow): CuePendingEscalationRecord {
+	return {
+		escalationId: row.escalation_id,
+		correlationToken: row.correlation_token,
+		policyId: row.policy_id,
+		tier: row.tier as 1 | 2 | 3,
+		chokePoint: row.choke_point as CuePolicyChokePoint,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		pipelineName: row.pipeline_name,
+		status: row.status as CuePendingEscalationStatus,
+		pendingWaiverId: row.pending_waiver_id,
+		eventJson: row.event_json,
+		dispatchContextJson: row.dispatch_context_json,
+		violationJson: row.violation_json,
+		configHash: row.config_hash,
+		subscriptionHash: row.subscription_hash,
+		contentHash: row.content_hash,
+		policyReceiptId: row.policy_receipt_id,
+		createdAt: row.created_at,
+		expiresAt: row.expires_at,
+		resolvedAt: row.resolved_at,
+	};
+}
+
+export function insertPendingEscalation(
+	record: CuePendingEscalationRecord,
+	database: Database.Database = getDb()
+): void {
+	database
+		.prepare(
+			`INSERT INTO cue_pending_escalations (
+				escalation_id, correlation_token, policy_id, tier, choke_point,
+				session_id, subscription_name, pipeline_name, status, pending_waiver_id,
+				event_json, dispatch_context_json, violation_json,
+				config_hash, subscription_hash, content_hash, policy_receipt_id,
+				created_at, expires_at, resolved_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
+		)
+		.run(
+			record.escalationId,
+			record.correlationToken,
+			record.policyId,
+			record.tier,
+			record.chokePoint,
+			record.sessionId,
+			record.subscriptionName,
+			record.pipelineName,
+			record.status,
+			record.pendingWaiverId,
+			record.eventJson,
+			record.dispatchContextJson,
+			record.violationJson,
+			record.configHash,
+			record.subscriptionHash,
+			record.contentHash,
+			record.policyReceiptId,
+			record.createdAt,
+			record.expiresAt,
+			record.resolvedAt
+		);
+}
+
+export function getPendingEscalation(
+	escalationId: string,
+	database: Database.Database = getDb()
+): CuePendingEscalationRecord | null {
+	const row = database
+		.prepare(`SELECT * FROM cue_pending_escalations WHERE escalation_id = ?`)
+		.get(escalationId) as CuePendingEscalationDbRow | undefined;
+	return row ? rowToPendingEscalationRecord(row) : null;
+}
+
+export function listPendingEscalationRows(
+	options: {
+		status?: CuePendingEscalationStatus;
+		unexpiredAt?: number;
+	} = {},
+	database: Database.Database = getDb()
+): CuePendingEscalationRecord[] {
+	const clauses: string[] = [];
+	const params: Array<string | number> = [];
+	if (options.status !== undefined) {
+		clauses.push('status = ?');
+		params.push(options.status);
+	}
+	if (options.unexpiredAt !== undefined) {
+		clauses.push('expires_at > ?');
+		params.push(options.unexpiredAt);
+	}
+	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+	const rows = database
+		.prepare(`SELECT * FROM cue_pending_escalations ${whereSql} ORDER BY created_at DESC`)
+		.all(...params) as CuePendingEscalationDbRow[];
+	return rows.map(rowToPendingEscalationRecord);
+}
+
+export function expireStalePendingEscalations(
+	now: number = Date.now(),
+	database: Database.Database = getDb()
+): CuePendingEscalationRecord[] {
+	return database.transaction(() => {
+		const stale = database
+			.prepare(
+				`SELECT * FROM cue_pending_escalations WHERE status = 'pending' AND expires_at <= ? ORDER BY created_at ASC`
+			)
+			.all(now) as CuePendingEscalationDbRow[];
+		if (stale.length === 0) return [];
+		database
+			.prepare(
+				`UPDATE cue_pending_escalations
+				 SET status = 'expired', resolved_at = ?
+				 WHERE status = 'pending' AND expires_at <= ?`
+			)
+			.run(now, now);
+		return stale.map((row) => ({
+			...rowToPendingEscalationRecord(row),
+			status: 'expired' as const,
+			resolvedAt: now,
+		}));
+	})();
+}
+
+// ============================================================================
+// Durable Async Webhook Pending Scores (`cue_webhook_pending_scores`, PM-03)
+// ============================================================================
+
+export interface CueWebhookPendingScoreRecord {
+	path: string;
+	deliveryId: string;
+	sessionId: string;
+	subscriptionName: string;
+	deliveryJson: string;
+	receivedAt: number;
+}
+
+/**
+ * Atomically claim the webhook delivery in `cue_webhook_deliveries` AND persist
+ * its raw payload in `cue_webhook_pending_scores` inside a single SQLite
+ * transaction. Called BEFORE replying `202 Accepted` when synchronous SusFactor
+ * scoring exceeds `WEBHOOK_SYNC_SCORE_BUDGET_MS` (4s), ensuring no acknowledged
+ * delivery can vanish on crash.
+ */
+export function claimWebhookDeliveryAndPersistPendingScore(
+	scope: string,
+	deliveryId: string,
+	pending: CueWebhookPendingScoreRecord,
+	database: Database.Database = getDb()
+): boolean {
+	const now = Date.now();
+	const cutoff = now - WEBHOOK_DELIVERY_RETENTION_MS;
+	return database.transaction(() => {
+		database
+			.prepare(
+				`DELETE FROM cue_webhook_deliveries WHERE path = ? AND delivery_id = ? AND received_at < ?`
+			)
+			.run(scope, deliveryId, cutoff);
+		const claimRes = database
+			.prepare(
+				`INSERT OR IGNORE INTO cue_webhook_deliveries (path, delivery_id, received_at) VALUES (?, ?, ?)`
+			)
+			.run(scope, deliveryId, now);
+		database
+			.prepare(
+				`INSERT OR REPLACE INTO cue_webhook_pending_scores
+				 (path, delivery_id, session_id, subscription_name, delivery_json, received_at)
+				 VALUES (?, ?, ?, ?, ?, ?)`
+			)
+			.run(
+				pending.path,
+				pending.deliveryId,
+				pending.sessionId,
+				pending.subscriptionName,
+				pending.deliveryJson,
+				pending.receivedAt
+			);
+		return claimRes.changes > 0;
+	})();
+}
+
+export function deleteWebhookPendingScore(
+	webhookPath: string,
+	deliveryId: string,
+	sessionId: string,
+	subscriptionName: string,
+	database: Database.Database = getDb()
+): void {
+	database
+		.prepare(
+			`DELETE FROM cue_webhook_pending_scores
+			 WHERE path = ? AND delivery_id = ? AND session_id = ? AND subscription_name = ?`
+		)
+		.run(webhookPath, deliveryId, sessionId, subscriptionName);
+}
+
+export function listWebhookPendingScores(
+	filter: { sessionId?: string; subscriptionName?: string } = {},
+	database: Database.Database = getDb()
+): CueWebhookPendingScoreRecord[] {
+	const clauses: string[] = [];
+	const params: string[] = [];
+	if (filter.sessionId !== undefined) {
+		clauses.push('session_id = ?');
+		params.push(filter.sessionId);
+	}
+	if (filter.subscriptionName !== undefined) {
+		clauses.push('subscription_name = ?');
+		params.push(filter.subscriptionName);
+	}
+	const whereSql = clauses.length > 0 ? `WHERE ${clauses.join(' AND ')}` : '';
+	const rows = database
+		.prepare(`SELECT * FROM cue_webhook_pending_scores ${whereSql} ORDER BY received_at ASC`)
+		.all(...params) as Array<{
+		path: string;
+		delivery_id: string;
+		session_id: string;
+		subscription_name: string;
+		delivery_json: string;
+		received_at: number;
+	}>;
+	return rows.map((row) => ({
+		path: row.path,
+		deliveryId: row.delivery_id,
+		sessionId: row.session_id,
+		subscriptionName: row.subscription_name,
+		deliveryJson: row.delivery_json,
+		receivedAt: row.received_at,
+	}));
 }

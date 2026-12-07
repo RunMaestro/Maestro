@@ -536,6 +536,18 @@ export interface MessageHandlerCallbacks {
 	exportCueBundle: (request: CueBundleExportRequest) => Promise<CueBundleExportOutcome>;
 	/** Same function as the Export Agent and Import Agent modals; agents land in the running app. */
 	importCueBundle: (request: CueBundleImportRequest) => Promise<CueBundleImportOutcome>;
+	/** Unified Cue policy & SusFactor WS dispatcher for `maestro-cli cue policy` / `cue susfactor`. */
+	cuePolicyAction?: (
+		action: string,
+		payload: Record<string, unknown>,
+		actor: { cli: boolean; clientId?: string }
+	) => Promise<unknown>;
+	/** Unified Cue CLI parity WS dispatcher for settings, engine toggle, runs, backups, rename, config. */
+	cueParityAction?: (
+		action: string,
+		payload: Record<string, unknown>,
+		actor: { cli: boolean; clientId?: string }
+	) => Promise<unknown>;
 	getAchievements: () => Promise<AchievementData[]>;
 	generateDirectorNotesSynopsis: (
 		lookbackDays: number,

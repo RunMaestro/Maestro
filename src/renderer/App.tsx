@@ -162,6 +162,7 @@ import { useCueAutoDiscovery } from './hooks/useCueAutoDiscovery';
 import { usePromptLinksRendererReady } from './hooks/session/usePromptLinksRendererReady';
 import { useCueVisibilityWiring } from './hooks/cue/useCueVisibilityWiring';
 import { useCueBundleAgentSync } from './hooks/cue/useCueBundleAgentSync';
+import { useCuePolicyNotifications } from './hooks/cue/useCuePolicyNotifications';
 
 // Import contexts
 import { useLayerStack } from './contexts/LayerStackContext';
@@ -1145,6 +1146,8 @@ function MaestroConsoleInner() {
 	useCueVisibilityWiring(encoreFeatures.maestroCue);
 	// Adds the agents a bundle import brings (Import Agent modal or `maestro-cli bundle import`).
 	useCueBundleAgentSync();
+	// Surfaces non-intrusive toasts/Notification Center alerts for Cue policy hits when CueModal is closed.
+	useCuePolicyNotifications();
 
 	// --- TAB HANDLERS (extracted hook) ---
 	// PERF: Paint/derived tab state lives in MainPanel via getTabDerivedState.

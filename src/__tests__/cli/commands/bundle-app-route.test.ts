@@ -197,8 +197,12 @@ describe('bundle import through the running app', () => {
 					bundlePath: bundlePath(),
 					workspaces: { web: path.resolve('./web') },
 					force: undefined,
-					refuseShellCommands: undefined,
-					useLocal: true,
+					refuseShellCommands: true,
+					allowShellCommands: false,
+					allowMcpCommands: false,
+					allowExecutables: false,
+					startPaused: true,
+					useLocal: false,
 					dryRun: undefined,
 				},
 			},
@@ -220,7 +224,7 @@ describe('bundle import through the running app', () => {
 			};
 		});
 
-		await bundleImport('0.18.6', bundlePath(), { workspace: ['web=/w'] });
+		await bundleImport('0.18.6', bundlePath(), { workspace: ['web=/w'], allowShell: true });
 
 		expect(sendCommand.mock.calls.map((c) => c[0].request.dryRun)).toEqual([true, undefined]);
 		expect(printedBeforeWrite).toHaveLength(1);
@@ -232,7 +236,7 @@ describe('bundle import through the running app', () => {
 		expect(stdout()).not.toContain('The bundle changed after the preview');
 	});
 
-	it('passes --no-local through, so an exact copy imports like a portable bundle', async () => {
+	it('defaults useLocal to false and passes --use-local through when opted in', async () => {
 		sendCommand.mockResolvedValue({
 			type: 'cue_bundle_import_result',
 			outcome: { ok: true, applied: false, plan: plan() },
@@ -240,10 +244,18 @@ describe('bundle import through the running app', () => {
 		await bundleImport('0.18.6', bundlePath(), {
 			workspace: ['web=/w'],
 			dryRun: true,
-			local: false,
 			json: true,
 		});
 		expect(sendCommand.mock.calls[0][0].request).toMatchObject({ useLocal: false });
+
+		sendCommand.mockClear();
+		await bundleImport('0.18.6', bundlePath(), {
+			workspace: ['web=/w'],
+			dryRun: true,
+			useLocal: true,
+			json: true,
+		});
+		expect(sendCommand.mock.calls[0][0].request).toMatchObject({ useLocal: true });
 	});
 
 	it('marks JSON output as going through the app', async () => {

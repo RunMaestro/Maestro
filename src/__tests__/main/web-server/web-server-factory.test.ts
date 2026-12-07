@@ -167,6 +167,7 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setSetCueSubscriptionInjectionScreenCallback = vi.fn();
 			setGetCueActivityCallback = vi.fn();
 			setTriggerCueSubscriptionCallback = vi.fn();
+			setCueParityActionCallback = vi.fn();
 			setGetUsageDashboardCallback = vi.fn();
 			setGetAchievementsCallback = vi.fn();
 			setGenerateDirectorNotesSynopsisCallback = vi.fn();
