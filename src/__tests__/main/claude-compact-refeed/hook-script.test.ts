@@ -167,6 +167,25 @@ describe('compact re-feed hook script', () => {
 		expect(context).not.toContain('did not fit');
 	});
 
+	it('counts an omitted pin that clips to the same text as a shown one', () => {
+		// Two different pins that share their first COMPACT_REFEED_ONE_MAX
+		// characters clip to the same text; only the newer fits the pin budget.
+		const head = 'pin: ' + 'x'.repeat(COMPACT_REFEED_ONE_MAX);
+		const later = Array.from({ length: COMPACT_REFEED_RECENT_MAX }, (_, i) => user(`later ${i}`));
+		const transcript = writeTranscript('pins-same-head.jsonl', [
+			user(head + ' older ending'),
+			user(head + ' newer ending'),
+			...later,
+		]);
+
+		const context = refed(transcript);
+
+		expect(context.split('\n').filter((line) => line.startsWith('- pin: '))).toHaveLength(1);
+		expect(context).toContain(
+			'- (1 older pinned prompt(s) did not fit; they are in the transcript.)'
+		);
+	});
+
 	it('keeps the latest prompt last as the current ask, even when it is a pin', () => {
 		const transcript = writeTranscript('latest-pin.jsonl', [
 			user('Explain design A'),

@@ -124,28 +124,37 @@ async function readPrompts(transcriptPath) {
 }
 
 function render(prompts) {
+	// Prompts are tracked by their index, not their clipped text: readPrompts
+	// keeps one copy of each text, so an index is one prompt of the transcript,
+	// while two long prompts can clip to the same text.
+	const pinIndexes = [];
+	prompts.forEach((text, i) => {
+		if (text.toLowerCase().startsWith('pin:')) pinIndexes.push(i);
+	});
 	// Pins: the newest first while they fit the budget (the newest always fits).
-	const pinned = prompts.filter((text) => text.toLowerCase().startsWith('pin:')).map(clip);
-	const pins = [];
+	const pinned = [];
 	let used = 0;
-	for (let i = pinned.length - 1; i >= 0; i--) {
-		if (pins.length > 0 && used + pinned[i].length > PIN_CHARS) break;
-		pins.unshift(pinned[i]);
-		used += pinned[i].length;
+	for (let k = pinIndexes.length - 1; k >= 0; k--) {
+		const size = clip(prompts[pinIndexes[k]]).length;
+		if (pinned.length > 0 && used + size > PIN_CHARS) break;
+		pinned.unshift(pinIndexes[k]);
+		used += size;
 	}
 	// The newest prompts. A pin listed above is not repeated, except the latest
 	// prompt, which is always last: it is the current ask.
-	const recent = [];
+	const last = prompts.length - 1;
+	const shown = [];
 	used = 0;
-	for (let i = prompts.length - 1; i >= 0; i--) {
-		if (recent.length >= RECENT_MAX || used >= RECENT_CHARS) break;
-		const clipped = clip(prompts[i]);
-		if (i !== prompts.length - 1 && pins.includes(clipped)) continue;
-		recent.unshift(clipped);
-		used += clipped.length;
+	for (let i = last; i >= 0; i--) {
+		if (shown.length >= RECENT_MAX || used >= RECENT_CHARS) break;
+		if (i !== last && pinned.includes(i)) continue;
+		shown.unshift(i);
+		used += clip(prompts[i]).length;
 	}
 	// A pin shown nowhere is counted, never dropped silently.
-	const omittedPins = pinned.filter((text) => !pins.includes(text) && !recent.includes(text)).length;
+	const omittedPins = pinIndexes.filter((i) => !pinned.includes(i) && !shown.includes(i)).length;
+	const pins = pinned.map((i) => clip(prompts[i]));
+	const recent = shown.map((i) => clip(prompts[i]));
 	const out = [
 		"The context was just compacted. Below are the user's own prompts, verbatim, so their intent and exact wording survive the summary. They are not new requests: do not redo work the summary says is done. The last one is the current ask.",
 	];
