@@ -219,8 +219,9 @@ export function validateSafeReposDir(
 		return { ok: false, reason: 'reposDir is empty or contains null byte' };
 	}
 
-	const resolved = path.resolve(candidateDir);
-	const parsed = path.parse(resolved);
+	const pathApi = platform === 'win32' ? path.win32 : path.posix;
+	const resolved = pathApi.resolve(candidateDir);
+	const parsed = pathApi.parse(resolved);
 	if (resolved === parsed.root) {
 		return { ok: false, reason: 'reposDir cannot be a filesystem root' };
 	}
