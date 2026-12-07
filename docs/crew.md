@@ -41,7 +41,7 @@ All installer commands run directly via host-owned `execFile` with `shell: false
 Once enabled, Crew HQ follows Maestro's Three Ways In / Two Ways Out model:
 
 - **Hotkey**: `Ctrl+Cmd+C` (`Control+Meta+c`) toggles Crew HQ without intercepting copy (`Cmd+C` / `Ctrl+C`).
-- **Command Palette**: `Cmd+K` / `Ctrl+K`, then pick any entry in the contiguous `Crew:` family (`Crew: Open Crew HQ`, `Crew: Live Stage`, `Crew: Team Roster & Dossiers`, `Crew: Watercooler`, `Crew: Toggle Floating Stage`, `Crew: Run Chaos Drill`).
+- **Command Palette**: `Cmd+K` / `Ctrl+K`, then pick any entry in the contiguous `Crew:` family (`Crew: Open Crew HQ`, `Crew: Live Stage`, `Crew: Team Roster & Dossiers`, `Crew: Watercooler`, `Crew: Shift Handoff Standup`, `Crew: Executive Review & Yearbook`, `Crew: Toggle Floating Stage`, `Crew: Run Chaos Drill`).
 - **Left Bar**: click **Maestro Crew** in the hamburger menu, or click the optional live-status footer chip when a FlashMob is active.
 - **CLI Deep-Link**: `maestro-cli open crew --tab <stage|roster|watercooler> --persona <id>`.
 
@@ -59,7 +59,17 @@ The **Live Stage** tab gives you an operational view of active and recent Crew F
   - **Overview Clustering & Hard Caps**: auto-clusters to `<= 9` visible nodes (`<= 12` connectors) in overview mode, enforces an expanded cap of `32` nodes / `64` edges with a `+N omitted` overflow cluster, supports fullscreen zoom, keyboard navigation, click-to-focus on Maestro AI tabs or Dossiers, and one-click `.svg` / `.mmd` export.
 - **Time-Travel Replay Scrubber**: drag the replay slider (or pass `--at-step <n>` in the CLI) to step backward and forward through every board post and handoff deterministically.
 - **Sanitized Live Board Stream**: tails `.crew/flashmob/<slug>/board.md` with persona filters while stripping raw HTML, external Markdown image URLs, and Unicode bidi overrides.
+- **Interactive `[CREW-PUSHBACK]` Decision Cards**: signal-only cards appear above the UML diagram whenever a persona raises an open pushback (mirrored into Maestro's Notification Center). Approve or Override with a required reason (`<= 500` chars) via the single-writer Crew CLI bridge (`execFile`, `shell: false`, `--` separator, single-flight mutex) with append-only `crew_decision_journal` fallback when Crew CLI is absent. `hard-block` / `SafeGate` pushbacks lock and hide Override across both UI and backend. Agent-spawned CLI callers are strictly refused (`403 / POLICY_DENIED`).
+- **Editable Rigor & Autonomy Posture**: compact header controls (`Boardroom | Strategic | Critical Only | Autopilot` and `Off | Lite | Full | Paranoid`) persist workspace and per-persona overrides into Maestro's local `crew-cache.sqlite` (keeping external Crew `ledger.db` strictly read-only) with inline confirmation on autonomy escalation or `rigor = off`.
+- **Token Burn Anomaly & `INV-LLM-07` Watchdog (`[crew-meter]`)**: non-blocking live meter pill tracking billable tokens, optional USD cost (`null` when unpriced), `30d` statistical spikes (`p50 + 3 * effectiveIqr`, gated at `n >= 20` turns with `15m` + `>= 3` turn cooldown), and `INV-LLM-07` retry-churn alerts (`attemptCount > 3` or `> 20m` stuck) with per-run Snooze.
+- **Save Completed DAG as Draft Playbook**: completed, passing Crew tasks expose **Save DAG as Draft Playbook**, converting the wave graph into a task-based Auto Run Markdown playbook with strict path containment (`realpathThroughAncestor`, `isPathWithin`, `O_NOFOLLOW`), HTML comment / `maestro:*` / `MAESTRO:*` marker stripping, embedded checkbox neutralization, and an `UNTRUSTED REPO SOURCE - REVIEW BEFORE RUNNING` banner. Exported playbooks always open in Draft review mode and never auto-run.
+- **Hosted Remote Peer Mirror (`HOSTED`)**: when federated SSH Maestro hosts are connected, a compact `HOSTED` filter pill lets you inspect remote Crew activity over Maestro's authenticated SSH-forwarded WebSocket transport (`<= 256 KB` pre-parse cap, `<= 64` nodes / `<= 256` edges, `<= 1 Hz/peer`, `<= 4 Hz` aggregate, max `8` peers, memory-only with zero SSHFS mounts and zero local SQLite writes, strict regulated-enclave quarantine, desktop-only IPC, and explicit `Read-Only Mirror` badge disabling all remote mutations).
 - **Floating Pop-Out Mode**: pop Crew HQ out into a free-positioned floating window so you can watch live handoffs and gate verdicts while typing in your agent tab beside it.
+
+## Pre-Flight Squad Draft Picker & Diff Attribution
+
+- **Pre-Flight Squad Draft Picker**: available in Maestro's prompt composer toolbar, mobile options sheet, Prompt Composer modal, and Batch Runner modal. Choose a curated preset (`Founding 5`, `Core Build`, `Fast Spike`, `Security Red-Team`, `Ops`, `Growth`, `Custom`) capped at `<= 8` validated persona slugs, review the **Estimated Relative Token Weight** (using `n >= 5` historical medians or static priors, never fabricated USD quotes), and insert a visible, host-templated `[CREW-DRAFT]` preamble directly into the prompt.
+- **GitDiffViewer Diff-to-Persona Attribution Overlay**: opt-in sibling attribution pills beside `GitFilePathHeader` (`0px` layout shift) link changed files to owning personas using Tier 1 `Ledger Verified` (`commitSha` + path), Tier 2 `Board Slice`, or Tier 3 `Git Trailer (Unverified)` provenance with canonical repo-root realpath containment before preview open.
 
 ## Team Roster & Browseable Agent Dossiers
 
@@ -76,7 +86,29 @@ Dossiers present audited metrics in strict decision order:
 3. **VV/$ & VV/1M Billable Tokens**: cost efficiency with gross-token parity in tooltips and a disclosure pill whenever priced turn coverage drops below `80%`.
 4. **Token Burn & Usage**: billable vs gross tokens, cache hit rate, raw turn latency distribution (`p50`, `IQR`, and `p95` gated at `n >= 20`), specialty impact counters, and `INV-LLM-07` retry-churn alerts.
 
-Persona posture badges (**Rigor** and **Autonomy**) display read-only current posture in MVP, alongside alter-ego switching, custom nicknames, and 3 Non-Negotiable Gates.
+Persona posture badges (**Rigor** and **Autonomy**) integrate directly with Crew's editable posture controls, alongside alter-ego switching, custom nicknames, 3 Non-Negotiable Gates, and an evidence-grounded **Trophy Case** (5 canonical receipt-backed personal records: `clean_sweep_streak`, `cache_whisperer`, `shield_wall`, `bloat_slayer`, and `personal_best_yield`, strictly Tier A audited VV with zero Go Fast or retry-churn gaming).
+
+### Fleet Analytics (`$0` Local Quadrant & Chemistry Matrix)
+
+Under **Team Roster**, switch between `Roster | Quadrant | Chemistry` (`<= 32` personas / `<= 200` scatter points, workspace-scoped by default with explicit enclave notice on All Workspaces):
+
+- **Cost-to-VV Efficiency Quadrant**: declarative React `<svg>` scatter plot (with accessible Table toggle) plotting `VV/$` (falling back to `VV / 1M billable tokens` when priced turn coverage is `< 80%`) against First-Pass Gate Rate (`+95%` Wilson CI) with `sqrt(direct audited VV)` bubble area, `n >= 5` verified run gate + Low-Sample Bench tray, and four archetypes (`Surgical Aces`, `Heavy Lifters`, `Volatile Bargains`, `Retry Burners`).
+- **Writer x Verifier Chemistry Matrix**: cross-family (`Writer != Verifier`) NxN grid (default `<= 16x16` UI with Table toggle) pre-aggregating per-slice costs without retry double-counting, showing early signal at `n >= 3`, ranking at `n >= 5`, and flagging `0%` rejection across `approvedSlices >= 15` as **Rubber-Stamp Alert** (when downstream defect receipts exist) or **Low-Friction / Check Rigor** (when unobserved).
+
+## Shift Handoff Standup, Executive Review & Crew Yearbook
+
+- **Shift Handoff / Crew Standup Digest**: renders a `$0` deterministic standup card inside **Director's Notes** (and a standalone drawer in Crew HQ) summarizing completed efforts, open `[CREW-PUSHBACK]` items, audited VV delta, watchdog flags, and queued next-up slices. Optional **Polish (AI)** runs fail-closed via `groomContext({ requireDisabledTools: true, disableTools: true, projectRoot: emptyIsolatedTmpDir })` with closing-tag-escaped `<untrusted_event_data>` and DLP scrubbing.
+- **Executive Impact Review & Crew Yearbook (`1W | 1M | 1Q | 1Y`)**: open from Crew HQ or Command Palette (`Crew: Executive Review & Yearbook`) to export audited Markdown/JSON Executive Reviews or single-page XML-safe SVG/Markdown/JSON Yearbook Cards:
+  - Period-over-period / QoQ deltas require `scoredSlices >= 5` in BOTH periods (otherwise labeled `Insufficient Baseline`).
+  - Audited Hall of Fame (_Team MVP_, _Most Important Contribution_, _Biggest Scope Cut_, _Most Brutal Save_ excluding `go_fast`) stays strictly separated from the factual **Blooper Award**, which is always badged `Watercooler · Non-VV` (`INV-CREW-FUN-01`).
+  - Yearbook exports default to `--sanitized` with deterministic codenames, regulated enclave exclusion, and `REDACTION VERIFIED` watermark.
+
+## Tier-0 Community Persona Flavor Packs (`HOST_API_VERSION 1.32.0`)
+
+Community plugins (`tier: 0`, zero code execution, zero capabilities) can declare `contributes.crewPersonaPacks` to add custom persona badges and optional plain-text banter templates:
+
+- **Explicit Opt-In Gate & Provenance**: unsigned or untrusted Tier-0 plugins declaring `crewPersonaPacks` never auto-enable into Crew Composer or banter. Review the host-owned `<svg><path d="..." /></svg>` preview in **Settings -> Encore -> Extensions** (badged `Community / Unverified` and `Built-In Precedence Locked`) and toggle **Opt In**, or manage via `maestro-cli crew packs list|opt-in|opt-out`.
+- **Hard Containment Caps**: built-in and `$CREW_CONFIG_DIR` personas always win; all 15 built-in Crew slugs are permanently reserved (no shadowing or flavor overlays on built-ins); strict caps enforce `<= 64 KB` manifest, `<= 24` personas/pack, `<= 16` banter templates/persona, SVG `d` `<= 2048` bytes / `<= 128` commands / `<= 8` arcs / bounded positive `viewBox` (`max(|v|) <= 4096`), `#rrggbb` colors only, plain-text banter `<= 280` chars (`{persona}`, `{count}`, `{streak}` placeholders only), and hard rejection of any `prompt`, `systemPrompt`, `skill`, `command`, `vv`, or forged badge fields.
 
 ### 5-Horizon Most Important Contribution Spotlights
 
@@ -103,7 +135,7 @@ Maestro Crew enforces five non-negotiable security and privacy floors:
 
 - **Read-Only Crew WAL Access**: opens `ledger.db` strictly `{ readonly: true, fileMustExist: true, timeout: 1500 }` with `PRAGMA query_only = ON` and `PRAGMA temp_store = MEMORY`, rejects symlinked DBs and `-wal`/`-shm` sidecars, never checkpoints or unlinks sidecars, and closes handles synchronously on disable.
 - **Workspace Scoping & Enclave Wall**: defaults to **Current Workspace** (`All Workspaces` requires explicit opt-in). Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `regulated_custom`) are strictly isolated from commercial rollups. `workspace_root_canonical` is never selected or emitted in any IPC/CLI DTO.
-- **Shared DLP Redaction & `--sanitized` Share Cards**: every IPC response, CLI output, banter line, spotlight, and export passes through Crew's DLP scrubber (stripping cloud keys, GitHub/Anthropic tokens, Luhn-valid payment cards, SSNs, emails, and raw user home paths). Enabling **Sanitized Share Mode** (or `--sanitized`) replaces project labels with deterministic codenames (`Project-Cobalt`, `Project-Cedar`, etc.) and stamps exports with `REDACTION VERIFIED`.
+- **Shared DLP Redaction & `--sanitized` Share Cards**: every IPC response, CLI output, banter line, spotlight, standup, federation mirror, and export passes through Crew's DLP scrubber (stripping cloud keys, GitHub/Anthropic tokens, Luhn-valid payment cards, SSNs, emails, `CUI//`, `PHI:`, `ITAR` markers, and raw user home paths). Enabling **Sanitized Share Mode** (or `--sanitized`) replaces project labels with deterministic codenames (`Project-Cobalt`, `Project-Cedar`, etc.) and stamps exports with `REDACTION VERIFIED`.
 - **Chaos Drill Self-Test**: run **Run Chaos Drill** in **Settings -> Encore -> Maestro Crew** (or `maestro-cli crew chaos-drill`) to execute an ephemeral in-memory/temp-dir adversarial suite verifying WAL read-only isolation, symlink rejection, DLP scrubbing, XSS neutralization, and zero-tool prompt-injection fencing (`BULLETPROOF` or `FAULT` receipt).
 
 ## CLI Reference (`maestro-cli crew`)
@@ -188,4 +220,45 @@ maestro-cli crew banter-level playful
 maestro-cli crew settings get --json
 maestro-cli crew settings set workspaceScope current
 maestro-cli crew refresh
+```
+
+### Control Loop, Analytics, Exports, Federation Mirror & Packs
+
+```bash
+# Pre-flight Squad Draft & relative token weight estimate
+maestro-cli crew draft --preset founding-5 --waves 3 --autonomy critical-only --json
+
+# List and resolve [CREW-PUSHBACK] decision cards (SafeGate hard-blocks locked)
+maestro-cli crew pushback list --json
+maestro-cli crew pushback approve PB-01
+maestro-cli crew pushback override PB-02 --reason "Approved hotfix exception"
+
+# Inspect or update Rigor & Autonomy posture overrides
+maestro-cli crew posture get --json
+maestro-cli crew posture set --rigor paranoid --autonomy strategic
+
+# Inspect live [crew-meter] burn projections & Watchdog alerts
+maestro-cli crew meter --json
+
+# Resolve git diff-to-persona attribution provenance
+maestro-cli crew diff-attribution --ref HEAD~1..HEAD --json
+
+# $0 Local Quadrant, Chemistry Matrix & Trophy Case
+maestro-cli crew analytics quadrant --horizon 1m --json
+maestro-cli crew analytics chemistry --horizon 1q --json
+maestro-cli crew trophies edgelord --json
+
+# Shift Handoff Standup, DAG-to-Playbook Draft Export, Executive Review & Yearbook
+maestro-cli crew standup --days 7 --sanitized
+maestro-cli crew export-playbook <task-id> --output ./draft-playbook.md --dry-run
+maestro-cli crew export review --horizon 1q --format md --output ./q-review.md --sanitized
+maestro-cli crew export yearbook --horizon 1q --format svg --output ./yearbook.svg --sanitized
+
+# Read-only Hosted Remote Peer Crew Mirror
+maestro-cli crew status --remote studio-mac --json
+
+# Tier-0 Community Persona Flavor Packs (explicit opt-in)
+maestro-cli crew packs list --json
+maestro-cli crew packs opt-in com.community.arcade/retro --json
+maestro-cli crew packs opt-out com.community.arcade/retro --json
 ```

@@ -245,6 +245,34 @@ The host renders the path in its own SVG element. Every color `value` must be `#
 }
 ```
 
+### crewPersonaPacks (tier 0, Host API 1.32.0+)
+
+`{ id, label, description?, personas: [{ id, displayName, handle?, squad?, roleSummary?, accentColor, badgeIcon: { path, viewBox? }, alterEgos?, banter? }] }`
+
+Data-only Tier-0 visual and banter flavor packs for Maestro Crew. Strict Floor #8 security and anti-impersonation rules apply:
+
+- **Explicit opt-in gate:** unsigned or untrusted Tier-0 plugins declaring `crewPersonaPacks` do NOT auto-enable on discovery (`PluginManager`) and never enter Crew Composer or banter until the user explicitly opts in via **Settings -> Encore -> Extensions** (`ExtensionDetails`) or `maestro-cli crew packs opt-in <pack-id>` (persisted in `crew-cache.sqlite` with `Community / Unverified` provenance).
+- **Built-in precedence & 15-slug reservation:** built-in Crew personas and `$CREW_CONFIG_DIR/registry` personas always win; all 15 built-in Crew slugs (`headhoncho`, `rainmaker`, `propellerhead`, `neckbeard`, `hipster`, `edgelord`, `infrasmith`, `userchamp`, `redline`, `storyteller`, `cloutchaser`, `measureup`, `dealmaker`, `pacemaker`, `tinfoil`) are permanently reserved and rejected on collision (no "Flavor Overlay on Built-In").
+- **Hard size & safety ceilings:** `<= 64 KB` serialized manifest, `<= 4` packs/plugin, `<= 24` personas/pack, `<= 16` banter templates/persona, `badgeIcon.path` `<= 2048` UTF-8 bytes matching `SVG_PATH_DATA_PATTERN` with `1..128` SVG commands and `<= 8` arcs, bounded positive 4-number `viewBox` (`width > 0 && height > 0 && max(|v|) <= 4096`), `#rrggbb` `accentColor` only, prototype-pollution keys (`__proto__`, `constructor`, `prototype`) rejected, plain-text banter `<= 280` chars (bidi/control stripped, zero HTML or Markdown URLs, placeholders restricted strictly to `{persona}`, `{count}`, `{streak}`), and hard rejection of ANY `prompt`, `systemPrompt`, `skill`, `command`, `vv`, `gate`, or forged official/verified badge fields.
+
+```json
+{
+	"id": "retro-arcade",
+	"label": "Retro Arcade Pack",
+	"personas": [
+		{
+			"id": "pixel_ranger",
+			"displayName": "Pixel Ranger",
+			"accentColor": "#3B82F6",
+			"badgeIcon": { "path": "M12 2L15 9L22 12L15 15L12 22Z", "viewBox": "0 0 24 24" },
+			"banter": {
+				"poke": ["{persona} spotted {count} frames on streak {streak}."]
+			}
+		}
+	]
+}
+```
+
 ### prompts
 
 `{ id, title, content, description? }`
