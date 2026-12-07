@@ -578,9 +578,7 @@ export function createCueDispatchService(deps: CueDispatchServiceDeps): CueDispa
 			...(sub.webhook_body_max_chars !== undefined
 				? { webhookBodyMaxChars: sub.webhook_body_max_chars }
 				: {}),
-			...(effectiveMaxRunsPerHour !== undefined
-				? { maxRunsPerHour: effectiveMaxRunsPerHour }
-				: {}),
+			...(effectiveMaxRunsPerHour !== undefined ? { maxRunsPerHour: effectiveMaxRunsPerHour } : {}),
 			...(hasExplicitSourceOutputMaxChars
 				? { sourceOutputMaxChars: resolveSourceOutputMaxChars(sub) }
 				: {}),
