@@ -3,6 +3,7 @@
  * Shared identically by the Electron main process and `maestro-cli`.
  */
 
+export * from './analytics-engine';
 export * from './anomaly-watchdog';
 export * from './banter-engine';
 export * from './banter-templates';
@@ -26,4 +27,5 @@ export * from './projection-engine';
 export * from './roster-service';
 export * from './spotlight-engine';
 export * from './squad-draft-service';
+export * from './trophy-evaluator';
 export * from './unifier';

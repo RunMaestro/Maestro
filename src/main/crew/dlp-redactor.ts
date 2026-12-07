@@ -30,6 +30,7 @@ export const CREW_DLP_PLACEHOLDERS = {
 	ssn: '[REDACTED_SSN]',
 	email: '[REDACTED_EMAIL]',
 	path: '[REDACTED_PATH]',
+	regulated: '[REDACTED_REGULATED]',
 } as const;
 
 /**
@@ -98,6 +99,11 @@ const POSIX_HOME_PATH_RE =
 /** Windows user home directory paths (backslash or forward-slash forms). */
 const WINDOWS_HOME_PATH_RE =
 	/\b[A-Za-z]:(?:\\Users\\|\/Users\/)[^\s"'`<>|)\]},;:/\\]{1,128}(?:[\\/][^\s"'`<>|)\]},;:]*)?/gi;
+
+/** Floor #12 regulated enclave markings (`CUI//...`, `PHI:...`, `ITAR...`). */
+const REGULATED_CUI_RE = /\bCUI\/\/[^\n\r"'`<>|)\]},;]{1,128}/gi;
+const REGULATED_PHI_RE = /\bPHI:\s*[^\n\r"'`<>|)\]},;]{1,128}/gi;
+const REGULATED_ITAR_RE = /\bITAR\b(?:[:/\s-][^\n\r"'`<>|)\]},;]{0,128})?/gi;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -244,6 +250,20 @@ export function redactCrewText(
 			return CREW_DLP_PLACEHOLDERS.path;
 		});
 	}
+
+	// 7. Regulated enclave markings (CUI//, PHI:, ITAR - EdgeLord Floor #12).
+	out = out.replace(REGULATED_CUI_RE, () => {
+		redactionCount += 1;
+		return CREW_DLP_PLACEHOLDERS.regulated;
+	});
+	out = out.replace(REGULATED_PHI_RE, () => {
+		redactionCount += 1;
+		return CREW_DLP_PLACEHOLDERS.regulated;
+	});
+	out = out.replace(REGULATED_ITAR_RE, () => {
+		redactionCount += 1;
+		return CREW_DLP_PLACEHOLDERS.regulated;
+	});
 
 	return {
 		text: out,
