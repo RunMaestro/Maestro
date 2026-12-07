@@ -1,0 +1,411 @@
+/**
+ * CrewModal - Primary Maestro Crew HQ modal shell (Docked & Floating Pop-Out).
+ *
+ * Implements:
+ * - `MODAL_PRIORITIES.CREW_HQ = 548`, `resizeKey="crew-hq"`,
+ *   `useMemo(() => viewportModalSize({ width: 0.9, height: 0.88 }), [])` (ratios, not pixels),
+ *   `hidden={!isOpen}` parking so live state survives close/reopen.
+ * - Capture-phase 5-rung Escape ladder via `<Modal>` / `useModalLayer`:
+ *   Rung 1: dismiss Desk Poke bubble ->
+ *   Rung 2: blur focused FilterInput ->
+ *   Rung 3: clear active filter query ->
+ *   Rung 4: close open node/dossier drawer ->
+ *   Rung 5: park Crew HQ modal.
+ * - Concerto-style `floating` pop-out toggle on the SAME `<Modal>` element via `usePointerDrag`
+ *   (`ignoreButtons: true`) + `clampModalPosition()`.
+ * - Live IPC & SVG animation pause when hidden or window-blurred (`window.maestro.crew.setVisibility`).
+ */
+
+import {
+	useCallback,
+	useEffect,
+	useMemo,
+	useRef,
+	useState,
+	type PointerEvent as ReactPointerEvent,
+	type ReactNode,
+} from 'react';
+import {
+	Compass,
+	EyeOff,
+	Globe,
+	Maximize2,
+	PictureInPicture2,
+	RefreshCw,
+	Shield,
+	Users,
+	Coffee,
+	Activity,
+} from 'lucide-react';
+import type { Theme } from '../../types';
+import { Modal } from '../ui/Modal';
+import { EscCloseButton } from '../ui/EscCloseButton';
+import { GhostIconButton } from '../ui/GhostIconButton';
+import { SegmentedControl } from '../ui/SegmentedControl';
+import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { usePointerDrag } from '../../hooks/utils/usePointerDrag';
+import { useEventListener } from '../../hooks/utils/useEventListener';
+import {
+	clampModalPosition,
+	defaultModalFloatPosition,
+	resolveModalSize,
+	viewportModalSize,
+	type ModalPosition,
+} from '../../utils/modalSizing';
+import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
+import { CrewStageView } from './CrewStageView';
+import type { CrewWorkspaceScope } from '../../../shared/crew/types';
+
+export const CREW_HQ_RESIZE_KEY = 'crew-hq';
+const CREW_MIN_SIZE = { width: 640, height: 440 };
+
+export interface CrewModalProps {
+	theme: Theme;
+	isOpen: boolean;
+	onClose: () => void;
+	/** Optional setup readiness banner slot (wired in CP-05-03). */
+	setupBannerSlot?: ReactNode;
+	/** Optional roster tab content slot (wired in CP-05-02). */
+	rosterTabSlot?: ReactNode;
+	/** Optional watercooler tab content slot (wired in CP-05-03). */
+	watercoolerTabSlot?: ReactNode;
+	/** Optional standalone dossier detail modal slot (wired in CP-05-02). */
+	dossierDetailModalSlot?: ReactNode;
+}
+
+export function CrewModal({
+	theme,
+	isOpen,
+	onClose,
+	setupBannerSlot,
+	rosterTabSlot,
+	watercoolerTabSlot,
+	dossierDetailModalSlot,
+}: CrewModalProps) {
+	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const savedSize = useSettingsStore((s) => s.modalSizes[CREW_HQ_RESIZE_KEY]);
+
+	const activeTab = useCrewStore((s) => s.activeTab);
+	const setActiveTab = useCrewStore((s) => s.setActiveTab);
+	const workspaceScope = useCrewStore((s) => s.workspaceScope);
+	const setWorkspaceScope = useCrewStore((s) => s.setWorkspaceScope);
+	const sanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
+	const setSanitizedShareMode = useCrewStore((s) => s.setSanitizedShareMode);
+	const floating = useCrewStore((s) => s.floating);
+	const setFloating = useCrewStore((s) => s.setFloating);
+	const savedPosition = useCrewStore((s) => s.floatingPosition);
+	const persistPosition = useCrewStore((s) => s.setFloatingPosition);
+	const setDossierModalPersonaId = useCrewStore((s) => s.setDossierModalPersonaId);
+	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
+	const loadSetupStatus = useCrewStore((s) => s.loadSetupStatus);
+	const forceRefresh = useCrewStore((s) => s.forceRefresh);
+	const setVisibility = useCrewStore((s) => s.setVisibility);
+	const subscribeToEvents = useCrewStore((s) => s.subscribeToEvents);
+	const loading = useCrewStore((s) => s.loading);
+
+	const boardFilterInputRef = useRef<HTMLInputElement>(null);
+	const [windowBlurred, setWindowBlurred] = useState(false);
+
+	const defaultModalSize = useMemo(() => viewportModalSize({ width: 0.9, height: 0.88 }), []);
+
+	const [position, setPosition] = useState<ModalPosition>(() =>
+		savedPosition
+			? clampModalPosition(savedPosition)
+			: defaultModalFloatPosition(
+					resolveModalSize({
+						savedSize,
+						defaultSize: defaultModalSize,
+						minSize: CREW_MIN_SIZE,
+					})
+				)
+	);
+
+	useEffect(() => {
+		if (savedPosition) {
+			setPosition(clampModalPosition(savedPosition));
+		}
+	}, [savedPosition]);
+
+	const startDrag = usePointerDrag();
+
+	useEventListener('resize', () => setPosition((curr) => clampModalPosition(curr)), {
+		enabled: floating,
+	});
+
+	useEventListener('blur', () => setWindowBlurred(true));
+	useEventListener('focus', () => setWindowBlurred(false));
+
+	const isPaused = !isOpen || windowBlurred;
+
+	// Subscribe to main-process Crew IPC deltas & setup progress while mounted.
+	useEffect(() => {
+		return subscribeToEvents();
+	}, [subscribeToEvents]);
+
+	// Pause live IPC polling & SVG animations whenever Crew HQ is parked or window-blurred.
+	useEffect(() => {
+		void setVisibility(isPaused);
+	}, [isPaused, setVisibility]);
+
+	// Hydrate snapshot and read-only setup readiness whenever opened.
+	useEffect(() => {
+		if (!isOpen) return;
+		void loadSnapshot();
+		void loadSetupStatus();
+	}, [isOpen, loadSnapshot, loadSetupStatus]);
+
+	const onMovePointerDown = useCallback(
+		(event: ReactPointerEvent<HTMLDivElement>) => {
+			const origin = position;
+			let latest = origin;
+			startDrag(
+				event,
+				(dx, dy) => {
+					latest = clampModalPosition({ x: origin.x + dx, y: origin.y + dy });
+					setPosition(latest);
+				},
+				{ ignoreButtons: true, onEnd: () => persistPosition(latest) }
+			);
+		},
+		[persistPosition, position, startDrag]
+	);
+
+	const toggleFloating = useCallback(() => {
+		if (!floating && !savedPosition) {
+			setPosition(
+				defaultModalFloatPosition(
+					resolveModalSize({
+						savedSize,
+						defaultSize: defaultModalSize,
+						minSize: CREW_MIN_SIZE,
+					})
+				)
+			);
+		}
+		setFloating(!floating);
+	}, [floating, savedPosition, savedSize, defaultModalSize, setFloating]);
+
+	// Capture-phase 5-rung Escape ladder backed by live store state (zero stale closures).
+	const handleEscapeLadder = useCallback(() => {
+		const state = useCrewStore.getState();
+
+		// Rung 1: Dismiss any open Desk Poke bubble.
+		if (state.activePokeBubble) {
+			state.setActivePokeBubble(null);
+			return;
+		}
+
+		// Rung 2: Blur a focused filter input while keeping its query intact.
+		const activeEl = typeof document !== 'undefined' ? document.activeElement : null;
+		if (
+			activeEl &&
+			activeEl.tagName === 'INPUT' &&
+			(activeEl === boardFilterInputRef.current ||
+				(activeEl as HTMLInputElement).getAttribute('aria-label')?.toLowerCase().includes('filter'))
+		) {
+			(activeEl as HTMLElement).blur();
+			return;
+		}
+
+		// Rung 3: Clear active filter query for the current tab.
+		if (state.activeTab === 'stage' && state.boardFilterQuery) {
+			state.setBoardFilterQuery('');
+			return;
+		}
+		if (state.activeTab === 'roster' && state.rosterFilterQuery) {
+			state.setRosterFilterQuery('');
+			return;
+		}
+
+		// Rung 4: Close open node or slide-over detail drawer.
+		if (state.selectedNodeId) {
+			state.setSelectedNodeId(null);
+			return;
+		}
+		if (state.dossierModalPersonaId) {
+			state.setDossierModalPersonaId(null);
+			return;
+		}
+
+		// Rung 5: Park Crew HQ.
+		onClose();
+	}, [onClose]);
+
+	const handleOpenDossier = useCallback(
+		(personaId: string) => {
+			setDossierModalPersonaId(personaId);
+		},
+		[setDossierModalPersonaId]
+	);
+
+	const handleParkForTabJump = useCallback(() => {
+		if (!floating) {
+			onClose();
+		}
+	}, [floating, onClose]);
+
+	return (
+		<>
+			<Modal
+				theme={theme}
+				title="Crew HQ"
+				priority={MODAL_PRIORITIES.CREW_HQ}
+				onClose={handleEscapeLadder}
+				hidden={!isOpen}
+				headerIcon={<Compass className="w-4 h-4" style={{ color: theme.colors.accent }} />}
+				showCloseButton={false}
+				headerActions={
+					<div className="flex flex-wrap items-center gap-2">
+						<nav aria-label="Crew sections">
+							<SegmentedControl<CrewModalTab>
+								value={activeTab}
+								onChange={setActiveTab}
+								theme={theme}
+								ariaLabel="Crew HQ tabs"
+								testId="crew-modal-tabs"
+								options={[
+									{
+										value: 'stage',
+										label: 'Live Stage',
+										shortLabel: 'Stage',
+										icon: <Activity className="w-3.5 h-3.5" aria-hidden="true" />,
+									},
+									{
+										value: 'roster',
+										label: 'Team Roster',
+										shortLabel: 'Roster',
+										icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+									},
+									{
+										value: 'watercooler',
+										label: 'Watercooler',
+										shortLabel: 'Team',
+										icon: <Coffee className="w-3.5 h-3.5" aria-hidden="true" />,
+									},
+								]}
+							/>
+						</nav>
+
+						<SegmentedControl<CrewWorkspaceScope>
+							value={workspaceScope}
+							onChange={setWorkspaceScope}
+							theme={theme}
+							ariaLabel="Workspace scope"
+							testId="crew-workspace-scope"
+							options={[
+								{
+									value: 'current',
+									label: 'Current Workspace',
+									shortLabel: 'Current',
+									icon: <Shield className="w-3 h-3" aria-hidden="true" />,
+								},
+								{
+									value: 'all',
+									label: 'All Workspaces',
+									shortLabel: 'All',
+									icon: <Globe className="w-3 h-3" aria-hidden="true" />,
+								},
+							]}
+						/>
+
+						<button
+							type="button"
+							onClick={() => setSanitizedShareMode(!sanitizedShareMode)}
+							aria-pressed={sanitizedShareMode}
+							title="Sanitized Share Mode: scrub identifiers and apply codenames + DLP watermark"
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: sanitizedShareMode
+									? theme.colors.accentDim
+									: theme.colors.bgActivity,
+								borderColor: sanitizedShareMode ? theme.colors.accent : theme.colors.border,
+								color: sanitizedShareMode ? theme.colors.accent : theme.colors.textDim,
+							}}
+							data-testid="crew-sanitized-toggle"
+						>
+							<EyeOff className="w-3 h-3" aria-hidden="true" />
+							Sanitized
+						</button>
+
+						<GhostIconButton
+							onClick={() => void forceRefresh()}
+							disabled={loading}
+							ariaLabel="Refresh Crew telemetry"
+							title="Refresh Crew snapshot"
+							color={theme.colors.textDim}
+							testId="crew-refresh-btn"
+						>
+							<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+						</GhostIconButton>
+
+						<GhostIconButton
+							onClick={toggleFloating}
+							ariaLabel={floating ? 'Dock Crew HQ' : 'Pop Crew HQ out'}
+							title={
+								floating
+									? 'Dock Crew HQ back to the center'
+									: 'Pop out into a floating window and keep using Maestro'
+							}
+							color={theme.colors.textDim}
+							testId="crew-float-toggle"
+						>
+							{floating ? (
+								<Maximize2 className="w-4 h-4" />
+							) : (
+								<PictureInPicture2 className="w-4 h-4" />
+							)}
+						</GhostIconButton>
+
+						<EscCloseButton theme={theme} onClose={onClose} testId="crew-modal-esc" />
+					</div>
+				}
+				zIndex={9000}
+				resizeKey={CREW_HQ_RESIZE_KEY}
+				defaultSize={defaultModalSize}
+				minSize={CREW_MIN_SIZE}
+				contentClassName="flex-1 min-h-0 flex flex-col overflow-hidden"
+				testId="crew-hq-modal"
+				floating={floating ? { position, onMovePointerDown } : null}
+				portal
+			>
+				{setupBannerSlot}
+
+				<main className="flex-1 min-h-0 overflow-hidden">
+					{activeTab === 'stage' && (
+						<CrewStageView
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							paused={isPaused}
+							boardFilterInputRef={boardFilterInputRef}
+							onOpenDossier={handleOpenDossier}
+							onParkForTabJump={handleParkForTabJump}
+						/>
+					)}
+					{activeTab === 'roster' &&
+						(rosterTabSlot ?? (
+							<div
+								className="p-6 text-xs"
+								style={{ color: theme.colors.textDim }}
+								data-testid="crew-roster-placeholder"
+							>
+								Team Roster and Agent Dossiers load here.
+							</div>
+						))}
+					{activeTab === 'watercooler' &&
+						(watercoolerTabSlot ?? (
+							<div
+								className="p-6 text-xs"
+								style={{ color: theme.colors.textDim }}
+								data-testid="crew-watercooler-placeholder"
+							>
+								Watercooler and team controls load here.
+							</div>
+						))}
+				</main>
+			</Modal>
+
+			{dossierDetailModalSlot}
+		</>
+	);
+}

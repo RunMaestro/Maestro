@@ -325,6 +325,12 @@ export const MODAL_PRIORITIES = {
 	/** Process monitor modal */
 	PROCESS_MONITOR: 550,
 
+	/** Crew HQ persona dossier detail sub-modal (above CREW_HQ so Escape unwinds Dossier -> Crew HQ) */
+	CREW_DOSSIER_DETAIL: 549,
+
+	/** Crew HQ live stage, roster & watercooler modal */
+	CREW_HQ: 548,
+
 	/** Document Graph modal */
 	DOCUMENT_GRAPH: 545,
 
