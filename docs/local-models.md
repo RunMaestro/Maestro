@@ -497,7 +497,7 @@ Live dictation needs a microphone, so it has no command. An agent brings the aud
 maestro-cli models run dictation --audio <file.wav> [--json]
 ```
 
-The file must be a 16-bit PCM WAV, at most 512 MB. The desktop app must be running. The command prints the transcript, and exits with code 6 when the task is off and 7 when it is not ready, with the same reason the dimmed microphone shows.
+The file must be a 16-bit PCM WAV, at most 512 MB. The desktop app must be running. The command prints the transcript, and exits with code 8 when the task is off and 7 when it is not ready, with the same reason the dimmed microphone shows.
 
 ### Spoken notices
 
@@ -833,14 +833,14 @@ Exit codes let a shell test them:
 | 1    | No, uncertain, or under `--min-confidence`. Never an error              |
 | 2    | A wrong command line or request                                         |
 | 3-5  | The desktop app could not be reached, or does not know the verb         |
-| 6    | System One refused: a switch, or the budget. Do not retry               |
+| 8    | System One refused: a switch, or the budget. Do not retry               |
 | 7    | The engine gave no answer, or a `rank` or `batch` is incomplete         |
 
 #### The budget
 
 The **Daily budget (US dollars, all agents)** is a ceiling on what all agents spend on System One in a day. It is $1 by default, from 0 to 1000. An optional **Budget per agent (optional)** caps one agent inside it, with no cap by default (the field is empty).
 
-- A request is checked before it is sent. A request over budget is refused by name (exit 6) and the agent is told to continue without System One. The day starts at local midnight.
+- A request is checked before it is sent. A request over budget is refused by name (exit 8) and the agent is told to continue without System One. The day starts at local midnight.
 - A day can pass its budget by at most the requests already in flight, which is four requests of a few tenths of a cent each.
 - The count is kept in Maestro and seeded from the [decision ledger](#the-decision-ledger) once a day, so it survives a restart. While usage statistics are off the ledger keeps nothing new, and the count starts again when Maestro restarts.
 - OpenJev and the local judge cost nothing, so a dollar budget never stops them. A budget of 0 stops every agent.

@@ -34,7 +34,7 @@ export enum ExitCode {
 	 * The app declined the request by a switch or a budget (System One is off,
 	 * or today's budget is spent). Asking again will not help; go on without it.
 	 */
-	Refused = 6,
+	Refused = 8,
 	/**
 	 * The request was sent to what answers it and some or all of it has no
 	 * answer: the engine failed, or a long job is incomplete.

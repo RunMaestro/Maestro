@@ -193,14 +193,14 @@ describe('s1 route', () => {
 		expect(jsonOut().withinSendTimeout).toBe(true);
 	});
 
-	it('exits 6 when the router is off', async () => {
+	it('exits 8 when the router is off', async () => {
 		mockBridge(() => ({ success: true, result: skipped() }));
 
 		expect(await exitCode(() => systemOneRoute(PROMPT, {}))).toBe(ExitCode.Refused);
 		expect(printed()).toContain('Auto (router off): The model-routing task is off.');
 
 		logSpy.mockClear();
-		expect(await exitCode(() => systemOneRoute(PROMPT, { json: true }))).toBe(6);
+		expect(await exitCode(() => systemOneRoute(PROMPT, { json: true }))).toBe(ExitCode.Refused);
 		expect(jsonOut()).toMatchObject({
 			success: false,
 			skipped: 'off',

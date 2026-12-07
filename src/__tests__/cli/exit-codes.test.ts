@@ -36,3 +36,17 @@ describe('ExitCode.Interrupted', () => {
 		expect(SIGINT_EXIT_CODE).toBe(ExitCode.Interrupted);
 	});
 });
+
+describe('ExitCode uniqueness', () => {
+	it('assigns a distinct numeric value to every ExitCode member', () => {
+		const entries = Object.entries(ExitCode).filter(([, v]) => typeof v === 'number') as Array<
+			[string, number]
+		>;
+		const seen = new Map<number, string>();
+		for (const [name, value] of entries) {
+			const prior = seen.get(value);
+			expect(prior, `ExitCode.${name} collides with ExitCode.${prior} on ${value}`).toBeUndefined();
+			seen.set(value, name);
+		}
+	});
+});

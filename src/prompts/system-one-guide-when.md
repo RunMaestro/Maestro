@@ -85,7 +85,7 @@ System One reads literally. It answers the words, not the intent.
 
 ## When it says no
 
-- **"System One is off ..." or "... budget for today is spent ..." (exit 6):** a switch or the budget refused. Do the work without System One. Do not retry, and do not look for another way to the engine.
+- **"System One is off ..." or "... budget for today is spent ..." (exit 8):** a switch or the budget refused. Do the work without System One. Do not retry, and do not look for another way to the engine.
 - **Exit 7:** the engine gave no answer, or a `rank` or `batch` is incomplete. Run the same command again: what was answered is cached for 7 days and costs nothing the second time.
 
 ## Untrusted text stays untrusted
