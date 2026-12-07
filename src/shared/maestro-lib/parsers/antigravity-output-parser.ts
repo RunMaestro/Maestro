@@ -239,6 +239,22 @@ export class AntigravityOutputParser implements AgentOutputParser {
 	/** Conversations whose result was parsed; their next step starts a new turn. */
 	private readonly settledTurns = new Set<string>();
 
+	/**
+	 * Tool steps still ACTIVE in this turn, per conversation, keyed by tool call id.
+	 * A turn cut off mid-tool never settles them: on SIGINT or SIGTERM agy
+	 * (verified 1.5.25) ends the running command, writes an interrupted ERROR
+	 * result and exits, with no closing step for the tool. A failed result settles
+	 * what is left here; otherwise a tab that keeps its tool rows (Thinking
+	 * sticky) shows the badge running after a failed turn, and saves it that way.
+	 * A Stop the user pressed removes the rows itself, so StdoutHandler sends
+	 * these only with a turn's error. Kept across a repeated parse of the same
+	 * result line, cleared with the turn's usage.
+	 */
+	private readonly openToolSteps = new Map<
+		string,
+		Map<string, { toolName: string; input?: unknown }>
+	>();
+
 	constructor(private readonly stepStore: AntigravityStepStore = antigravityStepStore) {}
 
 	parseJsonLine(line: string): ParsedEvent | null {
@@ -309,7 +325,10 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		}
 
 		const sessionId = step.conversation_id;
-		if (sessionId && this.settledTurns.delete(sessionId)) this.turnStepUsage.delete(sessionId);
+		if (sessionId && this.settledTurns.delete(sessionId)) {
+			this.turnStepUsage.delete(sessionId);
+			this.openToolSteps.delete(sessionId);
+		}
 		if (step.usage && sessionId) {
 			this.lastStepUsage.set(sessionId, step.usage);
 			let steps = this.turnStepUsage.get(sessionId);
@@ -346,22 +365,26 @@ export class AntigravityOutputParser implements AgentOutputParser {
 				status === 'running'
 					? ''
 					: streamOutput || errorMessage || (stored ? storedResultSummary(stored) : '');
+			const toolName = toolInfo?.name || step.tool_name || 'tool';
+			// `step_index` is stable for the life of a step, but it is scoped to the
+			// CONVERSATION and restarts at 0 in the next one. The renderer keys tool
+			// entries `tool-${toolCallId}` across the whole tab and sticky tool logs
+			// outlive an exit, so a bare index lets a fresh conversation's step 0
+			// merge into the previous conversation's step 0 - one badge, two runs.
+			// Qualifying with `conversation_id` makes the id unique where it is used.
+			const toolCallId =
+				typeof step.step_index === 'number'
+					? sessionId
+						? `${sessionId}:${step.step_index}`
+						: String(step.step_index)
+					: undefined;
+			if (sessionId && toolCallId)
+				this.trackToolStep(sessionId, toolCallId, status, toolName, toolInfo);
 			return {
 				type: 'tool_use',
 				sessionId,
-				toolName: toolInfo?.name || step.tool_name || 'tool',
-				// `step_index` is stable for the life of a step, but it is scoped to the
-				// CONVERSATION and restarts at 0 in the next one. The renderer keys tool
-				// entries `tool-${toolCallId}` across the whole tab and sticky tool logs
-				// outlive an exit, so a bare index lets a fresh conversation's step 0
-				// merge into the previous conversation's step 0 - one badge, two runs.
-				// Qualifying with `conversation_id` makes the id unique where it is used.
-				toolCallId:
-					typeof step.step_index === 'number'
-						? sessionId
-							? `${sessionId}:${step.step_index}`
-							: String(step.step_index)
-						: undefined,
+				toolName,
+				toolCallId,
 				toolState: {
 					status,
 					// The parameters and output were being dropped on the floor: the
@@ -399,6 +422,44 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		return { type: 'system', sessionId, ...withReasoning, raw };
 	}
 
+	/** Remember a tool step while it runs; forget it once it settles. */
+	private trackToolStep(
+		conversationId: string,
+		toolCallId: string,
+		status: 'running' | 'completed' | 'failed',
+		toolName: string,
+		toolInfo: AntigravityStepUpdate['tool_info']
+	): void {
+		let open = this.openToolSteps.get(conversationId);
+		if (status !== 'running') {
+			open?.delete(toolCallId);
+			return;
+		}
+		if (!open) this.openToolSteps.set(conversationId, (open = new Map()));
+		open.set(toolCallId, {
+			toolName,
+			...(toolInfo?.parameters !== undefined ? { input: toolInfo.parameters } : {}),
+		});
+	}
+
+	/** The tool steps a failed turn left running, settled as failed with its error. */
+	private settleOpenToolSteps(
+		conversationId: string | undefined,
+		errorText: string
+	): ParsedEvent['toolResultBlocks'] {
+		const open = conversationId ? this.openToolSteps.get(conversationId) : undefined;
+		if (!open?.size) return undefined;
+		return [...open].map(([toolCallId, tool]) => ({
+			toolName: tool.toolName,
+			toolCallId,
+			toolState: {
+				status: 'failed',
+				...(tool.input !== undefined ? { input: tool.input } : {}),
+				output: errorText,
+			},
+		}));
+	}
+
 	/**
 	 * The stored thinking for a model step, the first time a line for that step
 	 * is seen (and once more at DONE if the first look found nothing).
@@ -432,11 +493,13 @@ export class AntigravityOutputParser implements AgentOutputParser {
 		const usage = this.turnUsage(result);
 		const errorText = this.extractErrorText(result);
 		if (errorText) {
+			const toolResultBlocks = this.settleOpenToolSteps(result?.conversation_id, errorText);
 			return {
 				type: 'error',
 				sessionId: result?.conversation_id,
 				text: errorText,
 				usage,
+				...(toolResultBlocks ? { toolResultBlocks } : {}),
 				raw,
 			};
 		}

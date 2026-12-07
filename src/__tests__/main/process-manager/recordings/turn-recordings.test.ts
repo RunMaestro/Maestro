@@ -9,8 +9,9 @@
  * stdout chunks to emitted events.
  *
  * See fixtures.ts for the hand-authored recordings (each pins one edge case
- * on purpose) and captured.ts for real Claude Code and OpenCode turns (normal,
- * resumed, stopped), which the second describe block below replays.
+ * on purpose) and captured.ts for real Claude Code, OpenCode and Antigravity
+ * turns (normal, resumed, stopped), which the second describe block below
+ * replays.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -57,7 +58,11 @@ import type {
 import { RECORDINGS, type TurnRecording } from './fixtures';
 import { DOCUMENTED_ANSWER, DOCUMENTED_RECORDINGS, DOCUMENTED_SESSION_IDS } from './documented';
 import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
-import { CAPTURED_CLAUDE_CODE_SESSION_ID, CAPTURED_OPENCODE_SESSION_ID } from './captured';
+import {
+	CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
+	CAPTURED_CLAUDE_CODE_SESSION_ID,
+	CAPTURED_OPENCODE_SESSION_ID,
+} from './captured';
 import {
 	GROK_SYNTHETIC_ROUNDS,
 	GROK_SYNTHETIC_SESSION_ID,
@@ -359,7 +364,7 @@ describe('in-band failures that exit 0', () => {
 	});
 });
 
-describe('captured turn recordings (real Claude Code and OpenCode output)', () => {
+describe('captured turn recordings (real Claude Code, OpenCode and Antigravity output)', () => {
 	beforeEach(() => {
 		resetSpawnGenerationsForTest();
 		// The Claude parser remembers each session's reported running total, so
@@ -502,6 +507,96 @@ describe('captured turn recordings (real Claude Code and OpenCode output)', () =
 		expect(events.exits).toEqual([0]);
 		expect(events.settlements[0]?.outcome).toBe('crashed');
 	});
+
+	it('Antigravity normal: conversation id, the answer, one usage event, no error', async () => {
+		const events = await runRecording(RECORDINGS['captured-antigravity-normal']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_ANTIGRAVITY_CONVERSATION_ID]);
+		// agy ends its answer with a newline (the last text delta is "\n").
+		expect(events.data.join('')).toBe('The capital of France is Paris.\n');
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 11697,
+			outputTokens: 43,
+			reasoningTokens: 35,
+		});
+		expect(events.tools).toEqual([]);
+		expect(events.agentErrors).toEqual([]);
+		expect(events.exits).toEqual([0]);
+		expect(events.settlements[0]?.outcome).toBe('completed');
+	});
+
+	it('Antigravity resumed: same conversation id, and the usage event is this turn alone', async () => {
+		const events = await runRecording(RECORDINGS['captured-antigravity-resumed']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_ANTIGRAVITY_CONVERSATION_ID]);
+		expect(events.data.join('')).toBe('Paris\n');
+		expect(events.agentErrors).toEqual([]);
+		// The result reports the whole conversation (num_turns 2, input 14006); the
+		// agent_response step counts this turn alone, and that is what is reported.
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 2309,
+			outputTokens: 55,
+			cacheReadInputTokens: 9648,
+		});
+	});
+
+	it.each([
+		[
+			'SIGINT (desktop Stop)',
+			'captured-antigravity-stopped-sigint',
+			'ec1ee5db-8730-461a-9124-21be43bc36c2',
+		],
+		[
+			'SIGTERM (CLI stop)',
+			'captured-antigravity-stopped-sigterm',
+			'12fb46a7-5a21-434c-b85e-bea6dee57cdb',
+		],
+	])(
+		'Antigravity stopped with %s: the interrupted result is a quiet stop that settles no tool',
+		async (_signal, name, conversationId) => {
+			const events = await runRecording(RECORDINGS[name]);
+
+			expect(events.sessionIds).toEqual([conversationId]);
+			expect(events.data).toEqual([]);
+			expect(events.agentErrors).toEqual([]);
+			// agy still reports the stopped turn's spend on its result.
+			expect(events.usages).toHaveLength(1);
+			expect(events.exits).toEqual([1]);
+			expect(events.settlements[0]?.outcome).toBe('interrupted');
+			// run_command only ever streamed ACTIVE. The Stop removes the tab's tool
+			// rows itself, so the result settles nothing: a settle here would draw
+			// the row again, failed, under "Canceled by user".
+			expect(events.tools.map((tool) => [tool.toolCallId, tool.state?.status])).toEqual([
+				[`${conversationId}:2`, 'running'],
+			]);
+		}
+	);
+
+	it('Antigravity killed with SIGTERM when nobody pressed Stop: a crash that says so, and the running tool settles', async () => {
+		const events = await runRecording(RECORDINGS['captured-antigravity-killed-sigterm']);
+
+		expect(events.agentErrors).toHaveLength(1);
+		expect(events.agentErrors[0]).toMatchObject({
+			type: 'agent_crashed',
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		});
+		expect(events.exits).toEqual([1]);
+		expect(events.settlements[0]?.outcome).toBe('crashed');
+		// Nobody stopped this turn, so its tool rows stay (Thinking sticky keeps
+		// them after the turn); without the settle run_command stays "running".
+		const toolCallId = '12fb46a7-5a21-434c-b85e-bea6dee57cdb:2';
+		expect(events.tools.map((tool) => [tool.toolCallId, tool.state?.status])).toEqual([
+			[toolCallId, 'running'],
+			[toolCallId, 'failed'],
+		]);
+		expect(events.tools[1]).toMatchObject({
+			toolName: 'run_command',
+			state: { input: { CommandLine: 'sleep 41' }, output: 'interrupted' },
+		});
+	});
 });
 
 describe('documented-format turns (providers with no captured turn yet)', () => {
@@ -544,11 +639,10 @@ describe('documented-format turns (providers with no captured turn yet)', () => 
 	});
 
 	it('covers every provider the pickers offer that has an output parser', () => {
-		// Claude Code and OpenCode have captured turns. Hermes has no parser.
+		// Claude Code, OpenCode and Antigravity have captured turns. Hermes has no parser.
+		const captured = ['claude-code', 'opencode', 'antigravity', 'hermes'];
 		const documented = Object.values(DOCUMENTED_RECORDINGS).map((recording) => recording.toolType);
-		const expected = PICKABLE_AGENT_IDS.filter(
-			(agentId) => agentId !== 'claude-code' && agentId !== 'opencode' && agentId !== 'hermes'
-		);
+		const expected = PICKABLE_AGENT_IDS.filter((agentId) => !captured.includes(agentId));
 
 		expect([...documented].sort()).toEqual([...expected].sort());
 	});

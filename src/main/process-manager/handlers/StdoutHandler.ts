@@ -582,6 +582,9 @@ export class StdoutHandler {
 							managedProcess,
 							outputParser.extractSessionId(errorLineEvent)
 						);
+						// A failed result can also settle the tools the turn left running
+						// (Antigravity's do); ahead of the error, which ends the turn.
+						this.emitToolResultBlocks(sessionId, managedProcess, errorLineEvent);
 					}
 				}
 				agentError.sessionId = sessionId;
@@ -878,6 +881,35 @@ export class StdoutHandler {
 	}
 
 	/**
+	 * Emit each tool result an event carries beside its own content, settling
+	 * those calls. Claude Code bundles parallel tool results into one message;
+	 * Antigravity puts the tools a failed turn left running on its error result.
+	 */
+	private emitToolResultBlocks(
+		sessionId: string,
+		managedProcess: ManagedProcess,
+		event: ParsedEvent
+	): void {
+		if (!event.toolResultBlocks?.length) return;
+		for (const result of event.toolResultBlocks) {
+			const status = getToolStatus(result.toolState);
+			if (
+				result.toolCallId &&
+				(status === 'completed' || status === 'failed' || status === 'error')
+			) {
+				getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
+			}
+			this.emitter.emit('tool-execution', sessionId, {
+				toolName: result.toolName,
+				state: result.toolState,
+				timestamp: Date.now(),
+				toolCallId: result.toolCallId,
+				parentToolUseId: result.parentToolUseId,
+			});
+		}
+	}
+
+	/**
 	 * Feed one raw stream event to the process's call timer and emit every model
 	 * call it finishes as `token-speed`. Runs before parsing so no event type the
 	 * parser drops is missed. Only for agents measured from the stream, and for
@@ -1047,24 +1079,11 @@ export class StdoutHandler {
 		// event (Claude Code bundles parallel tool_result blocks into one message).
 		// The primary result is emitted by the tool_use path above; these are the
 		// rest, each finalizing its own call so no parallel badge stays 'running'.
-		if (event.toolResultBlocks?.length) {
-			for (const result of event.toolResultBlocks) {
-				const status = getToolStatus(result.toolState);
-				if (
-					result.toolCallId &&
-					(status === 'completed' || status === 'failed' || status === 'error')
-				) {
-					getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
-				}
-				this.emitter.emit('tool-execution', sessionId, {
-					toolName: result.toolName,
-					state: result.toolState,
-					timestamp: Date.now(),
-					toolCallId: result.toolCallId,
-					parentToolUseId: result.parentToolUseId,
-				});
-			}
-		}
+		// Not for a failed result: a failing turn's settles go out with its error
+		// (the parser-error branch). One that gets here belongs to a turn the user
+		// stopped, whose tool rows the Stop already removed; settling them would
+		// draw them again under "Canceled by user".
+		if (event.type !== 'error') this.emitToolResultBlocks(sessionId, managedProcess, event);
 
 		// Handle tool_use blocks embedded in text events (Claude Code mixed content)
 		if (event.toolUseBlocks?.length) {
