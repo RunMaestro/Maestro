@@ -38,7 +38,7 @@ import {
 	formatTokensCompact,
 } from '../../../shared/formatters';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { aggregateRangeUsage } from '../../../shared/usageStats';
+import { aggregateRangeUsage, providersWithoutUsage } from '../../../shared/usageStats';
 import { countTabStrip, countUnreadStripTabs } from '../../../shared/tabStripMembership';
 import { countActiveAgents } from '../../../shared/statsActiveAgents';
 import { Sparkline } from '../widgets';
@@ -317,6 +317,8 @@ export interface MetricCardProps {
 	sparklineColor?: string;
 	/** Test id for the card root (defaults to `metric-card`). */
 	testId?: string;
+	/** Hover tooltip for the whole card: what the figure means and what it is not. */
+	hint?: string;
 }
 
 export const MetricCard = memo(function MetricCard({
@@ -336,6 +338,7 @@ export const MetricCard = memo(function MetricCard({
 	sparklineData,
 	sparklineColor,
 	testId = 'metric-card',
+	hint,
 }: MetricCardProps) {
 	const [hovered, setHovered] = useState(false);
 
@@ -349,6 +352,7 @@ export const MetricCard = memo(function MetricCard({
 				filter: hovered ? 'brightness(1.1)' : undefined,
 			}}
 			data-testid={testId}
+			title={hint}
 			role="group"
 			aria-label={`${label}${labelHint ? ` (${labelHint})` : ''}${unit ? ` ${unit}` : ''}: ${
 				secondary
@@ -440,6 +444,16 @@ function DetailLine({ theme, children }: { theme: Theme; children: React.ReactNo
 		</div>
 	);
 }
+
+/**
+ * What the Cost figure is. Every rate in `modelPricing` is an API list price,
+ * and Claude Code's own reported cost is too, so on a subscription plan the
+ * number is what the same work would cost on the API, not what was billed.
+ */
+export const COST_CARD_HINT =
+	'API list-price equivalent: what these tokens would cost on pay-as-you-go API rates. ' +
+	'A subscription plan bills a flat fee, not this. Turns whose provider reported no ' +
+	'cost are estimated from the model, or the provider default when the model is unknown.';
 
 export const SummaryCards = memo(function SummaryCards({
 	data,
@@ -621,6 +635,16 @@ export const SummaryCards = memo(function SummaryCards({
 			? `${formatNumber(usageAgg.pricedQueries)} of ${formatNumber(data.totalQueries)} queries priced`
 			: null;
 	const cacheTokens = usageAgg.cacheReadInputTokens + usageAgg.cacheCreationInputTokens;
+	// Providers that ran in range but reported no tokens (Grok reports none), so
+	// the unpriced remainder in the coverage line has a named cause.
+	const unpricedProviders = useMemo(
+		() => providersWithoutUsage(data.byAgent, data.bySessionTokens),
+		[data.byAgent, data.bySessionTokens]
+	);
+	const unpricedNote =
+		tokenCoverage && unpricedProviders.length > 0
+			? `No usage reported by ${unpricedProviders.map((id) => getAgentDisplayName(id)).join(', ')}`
+			: null;
 
 	const metrics: Array<{
 		icon: React.ReactNode;
@@ -629,6 +653,7 @@ export const SummaryCards = memo(function SummaryCards({
 		value: string;
 		extra?: React.ReactNode;
 		sparklineData?: number[];
+		hint?: string;
 	}> = [
 		{
 			icon: <Layers className="w-4 h-4" />,
@@ -687,8 +712,12 @@ export const SummaryCards = memo(function SummaryCards({
 					: EMPTY_VALUE,
 			extra:
 				usageAgg.costUsd > 0 && tokenCoverage ? (
-					<DetailLine theme={theme}>{tokenCoverage}</DetailLine>
+					<div data-testid="cost-card-detail">
+						<DetailLine theme={theme}>{tokenCoverage}</DetailLine>
+						{unpricedNote && <DetailLine theme={theme}>{unpricedNote}</DetailLine>}
+					</div>
 				) : undefined,
+			hint: COST_CARD_HINT,
 		},
 		{
 			icon: <Clock className="w-4 h-4" />,
@@ -806,6 +835,7 @@ export const SummaryCards = memo(function SummaryCards({
 					animationIndex={index}
 					extra={metric.extra}
 					sparklineData={metric.sparklineData}
+					hint={metric.hint}
 				/>
 			))}
 		</div>

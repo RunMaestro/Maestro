@@ -664,7 +664,10 @@ describe('CueYamlEditor', () => {
 			fireEvent.click(screen.getByText('Save'));
 
 			await waitFor(() => {
-				expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'new content', undefined);
+				// The raw editor writes exactly what was typed, foreign subs included.
+				expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'new content', undefined, {
+					preserveForeign: false,
+				});
 			});
 			expect(mockRefreshSession).toHaveBeenCalledWith('sess-1', '/test/project');
 			expect(defaultProps.onClose).toHaveBeenCalledOnce();

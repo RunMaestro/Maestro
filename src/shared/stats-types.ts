@@ -219,6 +219,13 @@ export interface SessionTokenTotals {
 	costUsd: number;
 	/** Number of queries in the range that reported any token usage. */
 	pricedQueries: number;
+	/**
+	 * The provider that ran this session's turns (`query_events.agent_type`).
+	 * Survives the agent being deleted, so a rate-table estimate can still use
+	 * the provider's pricing and token semantics instead of guessing. Optional
+	 * because older payloads and test fixtures predate it.
+	 */
+	agentType?: string;
 }
 
 /**

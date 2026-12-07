@@ -391,6 +391,11 @@ export function usePipelinePersistence({
 					});
 					const writeResult = await cueService.writeYaml(cwd, yamlContent, promptFilesObj);
 					if (writeResult?.changed) changedRoots.add(cwd);
+					// Main carries this root's foreign subscriptions (agents on
+					// another install) into the file, so the text on disk can be
+					// a superset of what the editor emitted. Verify against what
+					// main reports it wrote.
+					const expected = writeResult?.content ?? yamlContent;
 
 					// Write-back verification: read the YAML we just wrote and
 					// confirm our content is on disk. Guards against any silent
@@ -399,16 +404,16 @@ export function usePipelinePersistence({
 					const onDisk = await cueService.readYaml(cwd);
 					cueDebugLog('save:writeYaml:verify', {
 						root: cwd,
-						match: onDisk === yamlContent,
+						match: onDisk === expected,
 						diskBytes: onDisk?.length ?? null,
-						expectedBytes: yamlContent.length,
+						expectedBytes: expected.length,
 					});
 					if (onDisk === null) {
 						throw new Error(`writeYaml to "${cwd}" did not persist: no file on disk`);
 					}
-					if (onDisk !== yamlContent) {
+					if (onDisk !== expected) {
 						throw new Error(
-							`writeYaml to "${cwd}" did not persist the expected content (${onDisk.length} bytes on disk vs ${yamlContent.length} expected)`
+							`writeYaml to "${cwd}" did not persist the expected content (${onDisk.length} bytes on disk vs ${expected.length} expected)`
 						);
 					}
 				})
@@ -430,12 +435,19 @@ export function usePipelinePersistence({
 			// still referenced by error-node pipelines are preserved: the pipeline
 			// exists in the editor and becomes writable once the user fixes the
 			// unresolved agent references.
+			//
+			// A root whose cue.yaml also holds subscriptions for an agent on
+			// another install is never deleted: main removes only this install's
+			// subscriptions (leaving the file untouched when it has none) and
+			// reports `preservedForeign`. That root is kept on purpose, so it
+			// skips the "file is gone" check.
 			const rootsToClear = [...previousRoots].filter(
 				(root) => !currentRoots.has(root) && !errorPipelineRoots.has(root)
 			);
-			await Promise.all(
-				rootsToClear.map(async (root) => {
-					await cueService.deleteYaml(root);
+			const clearOutcomes = await Promise.all(
+				rootsToClear.map(async (root): Promise<'deleted' | 'preserved'> => {
+					const deleteResult = await cueService.deleteYaml(root);
+					if (deleteResult?.preservedForeign > 0) return 'preserved';
 					// Verify the file is gone so a silent IPC failure surfaces as an
 					// error instead of a ghost pipeline reappearing on next launch.
 					const onDisk = await cueService.readYaml(root);
@@ -444,11 +456,14 @@ export function usePipelinePersistence({
 							`deleteYaml of "${root}" did not remove the file - cue.yaml still present on disk`
 						);
 					}
+					return 'deleted';
 				})
 			);
-			rootsCleared = rootsToClear.length;
+			rootsCleared = clearOutcomes.filter((outcome) => outcome === 'deleted').length;
 			// A deleted cue.yaml is unambiguously a content change for that root,
 			// so its session must refresh to tear down the removed subscriptions.
+			// A preserved root may have lost this install's subscriptions, so it
+			// refreshes too; with none left to arm, the refresh fires nothing.
 			for (const root of rootsToClear) changedRoots.add(root);
 
 			// Refresh every session whose project root was touched so the engine
