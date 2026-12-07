@@ -678,6 +678,26 @@ export const ENCORE_SETTINGS: SearchableSetting[] = [
 		],
 	},
 	{
+		id: 'encore-crew-posture',
+		requiresEncore: 'crew',
+		tab: 'encore',
+		tabLabel: 'Plugins',
+		label: 'Crew Rigor & Autonomy Posture',
+		description:
+			'Configure editable workspace Rigor (Off, Lite, Full, Paranoid) and Autonomy Bar (Boardroom, Strategic, Critical Only, Autopilot) overrides',
+		keywords: [
+			'crew',
+			'posture',
+			'rigor',
+			'autonomy',
+			'paranoid',
+			'autopilot',
+			'critical-only',
+			'strategic',
+			'boardroom',
+		],
+	},
+	{
 		id: 'encore-crew-workspace-scope',
 		requiresEncore: 'crew',
 		tab: 'encore',

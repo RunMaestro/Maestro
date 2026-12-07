@@ -59,6 +59,7 @@ import { CrewRosterView } from './CrewRosterView';
 import { CrewDossierModal } from './CrewDossierView';
 import { CrewSetupCard } from './CrewSetupCard';
 import { CrewWatercoolerView } from './CrewWatercoolerView';
+import { CrewPostureControls } from './CrewPostureControls';
 import type { CrewWorkspaceScope } from '../../../shared/crew/types';
 
 export const CREW_HQ_RESIZE_KEY = 'crew-hq';
@@ -118,6 +119,13 @@ export function CrewModal({
 	const loadDossier = useCrewStore((s) => s.loadDossier);
 	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const loadSetupStatus = useCrewStore((s) => s.loadSetupStatus);
+	const loadPushbacks = useCrewStore((s) => s.loadPushbacks);
+	const loadPosture = useCrewStore((s) => s.loadPosture);
+	const loadMeter = useCrewStore((s) => s.loadMeter);
+	const posture = useCrewStore((s) => s.posture);
+	const postureSaving = useCrewStore((s) => s.postureSaving);
+	const postureError = useCrewStore((s) => s.postureError);
+	const setPosture = useCrewStore((s) => s.setPosture);
 	const forceRefresh = useCrewStore((s) => s.forceRefresh);
 	const setVisibility = useCrewStore((s) => s.setVisibility);
 	const subscribeToEvents = useCrewStore((s) => s.subscribeToEvents);
@@ -167,12 +175,15 @@ export function CrewModal({
 		void setVisibility(isPaused);
 	}, [isPaused, setVisibility]);
 
-	// Hydrate snapshot and read-only setup readiness whenever opened.
+	// Hydrate snapshot, read-only setup readiness, and Phase 6 control-loop state whenever opened.
 	useEffect(() => {
 		if (!isOpen) return;
 		void loadSnapshot();
 		void loadSetupStatus();
-	}, [isOpen, loadSnapshot, loadSetupStatus]);
+		void loadPushbacks();
+		void loadPosture();
+		void loadMeter();
+	}, [isOpen, loadSnapshot, loadSetupStatus, loadPushbacks, loadPosture, loadMeter]);
 
 	const onMovePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
@@ -326,6 +337,16 @@ export function CrewModal({
 									icon: <Globe className="w-3 h-3" aria-hidden="true" />,
 								},
 							]}
+						/>
+
+						<CrewPostureControls
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							posture={posture}
+							saving={postureSaving}
+							error={postureError}
+							variant="compact"
+							onUpdatePosture={setPosture}
 						/>
 
 						<button

@@ -27,6 +27,7 @@ import { getModalActions } from '../../stores/modalStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { launchFromSettings } from '../../utils/launchFromSettings';
 import { CrewSetupCard } from '../Crew/CrewSetupCard';
+import { CrewPostureControls } from '../Crew/CrewPostureControls';
 import { getCrewSemanticColor, sanitizeBoardDisplayText } from '../Crew/crewTheme';
 
 export interface CrewSettingsSectionProps {
@@ -40,6 +41,11 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const settings = useCrewStore((s) => s.settings);
 	const loadSettings = useCrewStore((s) => s.loadSettings);
 	const updateSettings = useCrewStore((s) => s.updateSettings);
+	const posture = useCrewStore((s) => s.posture);
+	const postureSaving = useCrewStore((s) => s.postureSaving);
+	const postureError = useCrewStore((s) => s.postureError);
+	const loadPosture = useCrewStore((s) => s.loadPosture);
+	const setPosture = useCrewStore((s) => s.setPosture);
 	const chaosDrillReport = useCrewStore((s) => s.chaosDrillReport);
 	const runChaosDrill = useCrewStore((s) => s.runChaosDrill);
 
@@ -48,7 +54,8 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	useEffect(() => {
 		if (!isOpen) return;
 		void loadSettings();
-	}, [isOpen, loadSettings]);
+		void loadPosture();
+	}, [isOpen, loadSettings, loadPosture]);
 
 	const handleRunChaosDrill = useCallback(async () => {
 		if (runningDrill) return;
@@ -117,6 +124,19 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 						Read-only WAL access
 					</span>
 				</div>
+			</div>
+
+			{/* Editable Rigor & Autonomy Posture Controls */}
+			<div data-setting-id="encore-crew-posture">
+				<CrewPostureControls
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					posture={posture}
+					saving={postureSaving}
+					error={postureError}
+					variant="panel"
+					onUpdatePosture={setPosture}
+				/>
 			</div>
 
 			{/* Default Workspace Scope */}

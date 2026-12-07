@@ -39,6 +39,11 @@ import { useInputAreaTextChange } from './hooks/useInputAreaTextChange';
 import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
+import {
+	applyCrewDraftPreamble,
+	CrewSquadDraftPicker,
+	stripCrewDraftPreamble,
+} from '../Crew/CrewSquadDraftPicker';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
@@ -473,6 +478,49 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
+	// Keep stable refs & memoized Crew Squad Draft extras so typing in the composer
+	// NEVER triggers ToolbarControls re-renders (preserves InputArea render budget).
+	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const inputValueRef = useRef(inputValue);
+	inputValueRef.current = inputValue;
+
+	const handleApplyCrewPreamble = useCallback(
+		(preamble: string) => {
+			setInputValue(applyCrewDraftPreamble(inputValueRef.current, preamble));
+		},
+		[setInputValue]
+	);
+
+	const handleClearCrewPreamble = useCallback(() => {
+		setInputValue(stripCrewDraftPreamble(inputValueRef.current));
+	}, [setInputValue]);
+
+	const crewToolbarExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="toolbar"
+					onApplyPreamble={handleApplyCrewPreamble}
+					onClearPreamble={handleClearCrewPreamble}
+				/>
+			) : undefined,
+		[crewEnabled, isTerminalMode, theme, handleApplyCrewPreamble, handleClearCrewPreamble]
+	);
+
+	const crewSheetExtra = useMemo(
+		() =>
+			crewEnabled && !isTerminalMode ? (
+				<CrewSquadDraftPicker
+					theme={theme}
+					surface="phone-sheet"
+					onApplyPreamble={handleApplyCrewPreamble}
+					onClearPreamble={handleClearCrewPreamble}
+				/>
+			) : undefined,
+		[crewEnabled, isTerminalMode, theme, handleApplyCrewPreamble, handleClearCrewPreamble]
+	);
+
 	// The AI-only toolbar fields. The toolbar is memoized field by field, so this
 	// bag's identity does not matter, only that each field is stable.
 	const toolbarProps: ChatComposerToolbarProps = {
@@ -824,6 +872,8 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			shortcuts={shortcuts}
 			showFlashNotification={showFlashNotification}
 			toolbarProps={toolbarProps}
+			toolbarExtras={crewToolbarExtra}
+			sheetExtras={crewSheetExtra}
 			onSend={processInput}
 			columnSendTitle={isTerminalMode ? 'Run command (Enter)' : 'Send message'}
 			sendMenu={sendMenu}

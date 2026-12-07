@@ -49,6 +49,11 @@ import { GoalConfigPanel } from './GoalConfigPanel';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
 import {
+	applyCrewDraftPreamble,
+	CrewSquadDraftPicker,
+	stripCrewDraftPreamble,
+} from './Crew/CrewSquadDraftPicker';
+import {
 	ScheduleRunSection,
 	fromDateTimeLocalValue,
 	validateScheduledStart,
@@ -1099,6 +1104,16 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 							cueEnabled={maestroCueEnabled}
 						/>
 					)}
+
+					{/* Crew Squad Draft Picker (Encore-gated on crew; lives here rather than AutoRunToolbar) */}
+					<CrewSquadDraftPicker
+						theme={theme}
+						surface="batch-section"
+						onApplyPreamble={(preamble) =>
+							setPrompt((curr) => applyCrewDraftPreamble(curr, preamble))
+						}
+						onClearPreamble={() => setPrompt((curr) => stripCrewDraftPreamble(curr))}
+					/>
 
 					{/* Spec-Driven config: Fresh-context selector + Agent Prompt. Hidden in
 					    goal mode, where the agent prompt is built internally by the goal

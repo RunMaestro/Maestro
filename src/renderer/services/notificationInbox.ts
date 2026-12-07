@@ -16,6 +16,8 @@ import {
 } from '../stores/notificationStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useSessionStore } from '../stores/sessionStore';
+import { useCrewStore } from '../stores/crewStore';
+import { getModalActions } from '../stores/modalStore';
 import { isWebDesktop } from '../utils/runtimeContext';
 import { logger } from '../utils/logger';
 import { jumpToAgent } from './agentNavigation';
@@ -35,6 +37,25 @@ function jumpToNotificationSource(sessionId: string, tabId?: string): boolean {
 	return false;
 }
 
+/** Open Crew HQ directly to the Stage tab when a notification links to `maestro://crew/stage`. */
+function tryOpenCrewStageNotification(actionUrl: string | undefined): boolean {
+	if (!actionUrl || !actionUrl.startsWith('maestro://crew/stage')) return false;
+	try {
+		const parsed = new URL(actionUrl);
+		const pushbackId = parsed.searchParams.get('pushback');
+		const crew = useCrewStore.getState();
+		crew.setActiveTab('stage');
+		if (pushbackId) {
+			crew.setFocusedPushbackId(pushbackId);
+		}
+		useNotificationStore.getState().setNotificationCenterOpen(false);
+		getModalActions().setCrewHqOpen(true);
+		return true;
+	} catch {
+		return false;
+	}
+}
+
 /**
  * Mark the entry read and run the same body action as its floating toast.
  * @returns Whether activation succeeded; a failed source keeps the inbox open.
@@ -42,6 +63,9 @@ function jumpToNotificationSource(sessionId: string, tabId?: string): boolean {
 export async function activateNotification(record: NotificationRecord): Promise<boolean> {
 	const store = useNotificationStore.getState();
 	store.markNotificationRead(record.id);
+	if (!record.onClick && !record.clickAction && tryOpenCrewStageNotification(record.actionUrl)) {
+		return true;
+	}
 	const action = record.clickAction;
 	const sessionId =
 		action && 'sessionId' in action ? action.sessionId : !action ? record.sessionId : undefined;
@@ -87,6 +111,9 @@ export async function activateNotification(record: NotificationRecord): Promise<
 export function openNotificationLink(record: NotificationRecord): void {
 	if (!record.actionUrl) return;
 	useNotificationStore.getState().markNotificationRead(record.id);
+	if (tryOpenCrewStageNotification(record.actionUrl)) {
+		return;
+	}
 	openUrl(record.actionUrl);
 }
 

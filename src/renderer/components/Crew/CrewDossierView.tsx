@@ -75,6 +75,9 @@ import {
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useTableSort } from '../../hooks/ui/useTableSort';
 import { CrewHighlightCard } from './CrewHighlightCard';
+import { CrewPostureControls } from './CrewPostureControls';
+import { CrewWatchdogBadge } from './CrewWatchdogBadge';
+import { useCrewStore } from '../../stores/crewStore';
 import {
 	CrewAvatar,
 	CrewGateLedgerIcon,
@@ -173,6 +176,12 @@ export function CrewDossierView({
 	const [kudosStamp, setKudosStamp] = useState<'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>(
 		'MVP'
 	);
+	const meterSnapshot = useCrewStore((s) => s.meterSnapshot);
+	const acknowledgeWatchdogAlert = useCrewStore((s) => s.acknowledgeWatchdogAlert);
+	const posture = useCrewStore((s) => s.posture);
+	const postureSaving = useCrewStore((s) => s.postureSaving);
+	const postureError = useCrewStore((s) => s.postureError);
+	const setPosture = useCrewStore((s) => s.setPosture);
 
 	const { sortKey, direction, isDescending, toggleSort } = useTableSort<TeammateSortKey>(
 		'handoffs',
@@ -424,6 +433,23 @@ export function CrewDossierView({
 
 	return (
 		<div className="p-4 space-y-4 overflow-y-auto h-full" data-testid="crew-dossier-view">
+			{meterSnapshot && (
+				<CrewWatchdogBadge
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					meters={meterSnapshot.meters}
+					alerts={meterSnapshot.alerts}
+					personaId={profile.id}
+					onAcknowledge={(alert) => {
+						void acknowledgeWatchdogAlert({
+							alertId: alert.alertId,
+							runOrSliceKey: alert.runOrSliceKey,
+							personaId: alert.personaId,
+							workspaceId: alert.workspaceId,
+						});
+					}}
+				/>
+			)}
 			{/* Optional back button + partial telemetry banner */}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				{onBack ? (
@@ -585,7 +611,7 @@ export function CrewDossierView({
 								{profile.roleSummary}
 							</p>
 
-							{/* Read-only MVP posture badges + Breach & Gate Ledger seal */}
+							{/* Live editable posture controls + Breach & Gate Ledger seal */}
 							<div className="flex flex-wrap items-center gap-1.5 pt-0.5">
 								<span
 									className="text-2xs px-2 py-0.5 rounded border"
@@ -604,10 +630,12 @@ export function CrewDossierView({
 										borderColor: theme.colors.border,
 										color: theme.colors.textDim,
 									}}
-									title="Read-only posture badge in MVP"
 									data-testid="crew-dossier-rigor-badge"
 								>
-									Rigor: {profile.rigorLevel} (read-only)
+									Rigor:{' '}
+									{posture?.personaRigorOverrides[profile.id] ??
+										posture?.rigor ??
+										profile.rigorLevel}
 								</span>
 								<span
 									className="text-2xs px-2 py-0.5 rounded border"
@@ -616,11 +644,20 @@ export function CrewDossierView({
 										borderColor: theme.colors.border,
 										color: theme.colors.textDim,
 									}}
-									title="Read-only autonomy posture in MVP"
 									data-testid="crew-dossier-autonomy-badge"
 								>
-									Autonomy: {autonomyLevel} (read-only)
+									Autonomy: {posture?.autonomy ?? autonomyLevel}
 								</span>
+								<CrewPostureControls
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									posture={posture}
+									saving={postureSaving}
+									error={postureError}
+									variant="compact"
+									personaId={profile.id}
+									onUpdatePosture={setPosture}
+								/>
 								<span
 									className="inline-flex items-center gap-1 text-2xs font-semibold px-2 py-0.5 rounded border"
 									style={{

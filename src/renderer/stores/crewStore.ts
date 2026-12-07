@@ -15,7 +15,12 @@ import type {
 	CrewContributionHorizon,
 	CrewDossier,
 	CrewGraphModel,
+	CrewMeterSnapshot,
 	CrewPersonaProfile,
+	CrewPostureConfig,
+	CrewPushbackItem,
+	CrewPushbackReceipt,
+	CrewPushbackResolveRequest,
 	CrewRosterAction,
 	CrewSettings,
 	CrewSetupInstallOptions,
@@ -23,6 +28,7 @@ import type {
 	CrewSetupProgressEvent,
 	CrewSetupReadiness,
 	CrewSetupValidationReceipt,
+	CrewSquadDraft,
 	CrewStateDelta,
 	CrewStatusSummary,
 	CrewTaskSession,
@@ -32,8 +38,11 @@ import type {
 import type {
 	CrewDiagramExportResult,
 	CrewDossierExportResult,
+	CrewDraftSquadRequest,
+	CrewPostureSetRequest,
 	CrewSettingsPatch,
 	CrewSetupUpdateOptions,
+	CrewWatchdogAckRequest,
 } from '../../shared/crew/ipc';
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../shared/crew/constants';
 import type { ModalPosition } from '../utils/modalSizing';
@@ -608,6 +617,33 @@ export interface CrewStoreState {
 	validateCrewSetup: () => Promise<CrewSetupValidationReceipt | null>;
 	cancelSetupInstall: () => Promise<boolean>;
 
+	// Phase 6 Control Loop & Watchdog state (CP-07-04)
+	activeDraft: CrewSquadDraft | null;
+	draftLoading: boolean;
+	draftError: string | null;
+	pushbacks: CrewPushbackItem[];
+	pushbacksLoading: boolean;
+	resolvingPushbackId: string | null;
+	lastPushbackReceipt: CrewPushbackReceipt | null;
+	focusedPushbackId: string | null;
+	posture: CrewPostureConfig | null;
+	postureSaving: boolean;
+	postureError: string | null;
+	meterSnapshot: CrewMeterSnapshot | null;
+
+	// Phase 6 Control Loop & Watchdog actions
+	requestDraftSquad: (req: CrewDraftSquadRequest) => Promise<CrewSquadDraft | null>;
+	setActiveDraft: (draft: CrewSquadDraft | null) => void;
+	setDraftPreamble: (preamble: string) => void;
+	clearActiveDraft: () => void;
+	loadPushbacks: (includeResolved?: boolean) => Promise<CrewPushbackItem[]>;
+	resolvePushback: (req: CrewPushbackResolveRequest) => Promise<CrewPushbackReceipt | null>;
+	setFocusedPushbackId: (pushbackId: string | null) => void;
+	loadPosture: (workspaceId?: string) => Promise<CrewPostureConfig | null>;
+	setPosture: (req: CrewPostureSetRequest) => Promise<CrewPostureConfig | null>;
+	loadMeter: () => Promise<CrewMeterSnapshot | null>;
+	acknowledgeWatchdogAlert: (req: CrewWatchdogAckRequest) => Promise<boolean>;
+
 	// Event bridge
 	handleStateDelta: (delta: CrewStateDelta) => void;
 	handleSetupProgress: (event: CrewSetupProgressEvent) => void;
@@ -660,6 +696,19 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	graphError: null,
 	dossierError: null,
 	setupError: null,
+
+	activeDraft: null,
+	draftLoading: false,
+	draftError: null,
+	pushbacks: [],
+	pushbacksLoading: false,
+	resolvingPushbackId: null,
+	lastPushbackReceipt: null,
+	focusedPushbackId: null,
+	posture: null,
+	postureSaving: false,
+	postureError: null,
+	meterSnapshot: null,
 
 	setActiveTab: (tab) => set({ activeTab: tab }),
 
@@ -1211,6 +1260,195 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
+	// Phase 6 Control Loop & Watchdog actions
+	requestDraftSquad: async (req) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.draftSquad) return null;
+		set({ draftLoading: true, draftError: null });
+		try {
+			const draft = await bridge.draftSquad({
+				workspaceHash: get().workspaceHash,
+				...req,
+			});
+			set({ activeDraft: draft, draftLoading: false, draftError: null });
+			return draft;
+		} catch (err) {
+			set({
+				draftLoading: false,
+				draftError: err instanceof Error ? err.message : String(err),
+			});
+			return null;
+		}
+	},
+
+	setActiveDraft: (draft) => set({ activeDraft: draft, draftError: null }),
+
+	setDraftPreamble: (preamble) =>
+		set((state) => (state.activeDraft ? { activeDraft: { ...state.activeDraft, preamble } } : {})),
+
+	clearActiveDraft: () => set({ activeDraft: null, draftError: null }),
+
+	loadPushbacks: async (includeResolved = false) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.listPushbacks) return [];
+		set({ pushbacksLoading: true });
+		try {
+			const items = await bridge.listPushbacks({
+				workspaceHash: get().workspaceHash,
+				workspaceScope: get().workspaceScope,
+				includeResolved,
+			});
+			set({ pushbacks: items, pushbacksLoading: false });
+			return items;
+		} catch {
+			set({ pushbacksLoading: false });
+			return get().pushbacks;
+		}
+	},
+
+	resolvePushback: async (req) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.resolvePushback) return null;
+		set({ resolvingPushbackId: req.pushbackId });
+		try {
+			const receipt = await bridge.resolvePushback(req);
+			set((state) => {
+				if (!receipt.ok) {
+					return { resolvingPushbackId: null, lastPushbackReceipt: receipt };
+				}
+				const nextPushbacks = state.pushbacks.map((pb) =>
+					pb.pushbackId === req.pushbackId
+						? {
+								...pb,
+								status: receipt.status,
+								resolutionReason: receipt.reasonRedacted,
+								resolutionSource: receipt.persistedTo === 'none' ? null : receipt.persistedTo,
+								resolvedAtMs: receipt.resolvedAtMs,
+							}
+						: pb
+				);
+				// Optimistic live UML node flip from blocked -> verified (approve) or working (override)
+				let nextGraph = state.graph;
+				if (state.graph) {
+					const targetPersona =
+						receipt.item?.personaId ??
+						state.pushbacks.find((pb) => pb.pushbackId === req.pushbackId)?.personaId ??
+						req.personaId;
+					if (targetPersona) {
+						nextGraph = {
+							...state.graph,
+							nodes: state.graph.nodes.map((node) =>
+								node.personaId === targetPersona && node.status === 'blocked'
+									? { ...node, status: req.action === 'approve' ? 'verified' : 'working' }
+									: node
+							),
+						};
+					}
+				}
+				return {
+					resolvingPushbackId: null,
+					lastPushbackReceipt: receipt,
+					pushbacks: nextPushbacks,
+					graph: nextGraph,
+				};
+			});
+			return receipt;
+		} catch (err) {
+			set({ resolvingPushbackId: null });
+			return {
+				ok: false,
+				journalId: null,
+				pushbackId: req.pushbackId,
+				action: req.action,
+				status: 'open',
+				persistedTo: 'none',
+				crewCliSynced: false,
+				cliExitCode: null,
+				reasonRedacted: null,
+				actor: 'human-desktop',
+				resolvedAtMs: Date.now(),
+				item: null,
+				errorCode: 'CLI_ERROR',
+				error: err instanceof Error ? err.message : String(err),
+			};
+		}
+	},
+
+	setFocusedPushbackId: (pushbackId) => set({ focusedPushbackId: pushbackId }),
+
+	loadPosture: async (workspaceId) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.getPosture) return null;
+		try {
+			const posture = await bridge.getPosture({
+				workspaceId: workspaceId ?? get().workspaceHash,
+			});
+			set({ posture, postureError: null });
+			return posture;
+		} catch (err) {
+			set({ postureError: err instanceof Error ? err.message : String(err) });
+			return null;
+		}
+	},
+
+	setPosture: async (req) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.setPosture) return null;
+		set({ postureSaving: true, postureError: null });
+		try {
+			const updated = await bridge.setPosture({
+				workspaceId: req.workspaceId ?? get().workspaceHash,
+				...req,
+			});
+			set({ posture: updated, postureSaving: false, postureError: null });
+			return updated;
+		} catch (err) {
+			set({
+				postureSaving: false,
+				postureError: err instanceof Error ? err.message : String(err),
+			});
+			return null;
+		}
+	},
+
+	loadMeter: async () => {
+		const bridge = getCrewBridge();
+		if (!bridge?.getMeter) return null;
+		try {
+			const snapshot = await bridge.getMeter({
+				workspaceId: get().workspaceHash,
+				workspaceScope: get().workspaceScope,
+			});
+			set({ meterSnapshot: snapshot });
+			return snapshot;
+		} catch {
+			return get().meterSnapshot;
+		}
+	},
+
+	acknowledgeWatchdogAlert: async (req) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.acknowledgeWatchdogAlert) return false;
+		try {
+			const res = await bridge.acknowledgeWatchdogAlert(req);
+			if (res.acknowledged) {
+				set((state) => ({
+					meterSnapshot: state.meterSnapshot
+						? {
+								...state.meterSnapshot,
+								alerts: state.meterSnapshot.alerts.map((a) =>
+									a.alertId === req.alertId ? { ...a, acknowledged: true } : a
+								),
+							}
+						: null,
+				}));
+			}
+			return res.acknowledged;
+		} catch {
+			return false;
+		}
+	},
+
 	handleStateDelta: (delta) => {
 		const state = get();
 		if (state.visibilityPaused) return;
@@ -1220,6 +1458,18 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 		if (delta.kind === 'banter_added') {
 			void state.loadBanterHistory();
+			return;
+		}
+		if (delta.kind === 'pushback_updated') {
+			void state.loadPushbacks();
+			return;
+		}
+		if (delta.kind === 'posture_updated') {
+			void state.loadPosture();
+			return;
+		}
+		if (delta.kind === 'anomaly_alert') {
+			void state.loadMeter();
 			return;
 		}
 		if (delta.kind === 'graph_updated' && delta.taskId && delta.taskId === state.selectedTaskId) {

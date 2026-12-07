@@ -7,6 +7,10 @@ export { CrewDossierView, CrewDossierModal } from './CrewDossierView';
 export { CrewHighlightCard } from './CrewHighlightCard';
 export { CrewSetupCard } from './CrewSetupCard';
 export { CrewWatercoolerView } from './CrewWatercoolerView';
+export { CrewSquadDraftPicker } from './CrewSquadDraftPicker';
+export { CrewPushbackStrip } from './CrewPushbackStrip';
+export { CrewPostureControls } from './CrewPostureControls';
+export { CrewWatchdogBadge, formatCrewMeterUsd } from './CrewWatchdogBadge';
 export {
 	CrewAvatar,
 	CrewGateLedgerIcon,

@@ -33,11 +33,14 @@ import { formatCost, formatRelativeTime, formatTokensCompact } from '../../../sh
 import { FilterInput } from '../ui/FilterInput';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { buildSampleCrewRoster, buildSampleCrewTask, useCrewStore } from '../../stores/crewStore';
+import { getModalActions } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { CrewProgressBar } from './CrewProgressBar';
 import { CrewUmlDiagram } from './CrewUmlDiagram';
+import { CrewPushbackStrip } from './CrewPushbackStrip';
+import { CrewWatchdogBadge } from './CrewWatchdogBadge';
 import {
 	CrewAvatar,
 	CrewStatusIcon,
@@ -97,9 +100,17 @@ export function CrewStageView({
 	const setBoardPersonaFilter = useCrewStore((s) => s.setBoardPersonaFilter);
 	const activePokeBubble = useCrewStore((s) => s.activePokeBubble);
 	const setActivePokeBubble = useCrewStore((s) => s.setActivePokeBubble);
+	const pushbacks = useCrewStore((s) => s.pushbacks);
+	const resolvingPushbackId = useCrewStore((s) => s.resolvingPushbackId);
+	const focusedPushbackId = useCrewStore((s) => s.focusedPushbackId);
+	const lastPushbackReceipt = useCrewStore((s) => s.lastPushbackReceipt);
+	const resolvePushback = useCrewStore((s) => s.resolvePushback);
+	const meterSnapshot = useCrewStore((s) => s.meterSnapshot);
+	const acknowledgeWatchdogAlert = useCrewStore((s) => s.acknowledgeWatchdogAlert);
 
 	const [rosterExpanded, setRosterExpanded] = useState(false);
 	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
+	const hasOpenPushbacks = useMemo(() => pushbacks.some((pb) => pb.status === 'open'), [pushbacks]);
 
 	const sampleTask = useMemo(
 		() => (sampleRunActive ? buildSampleCrewTask() : null),
@@ -388,8 +399,8 @@ export function CrewStageView({
 					})}
 				</div>
 
-				{/* Opaque Desk Poke popover bubble (dismissed by Escape Rung 1 or close button) */}
-				{activePokeBubble && (
+				{/* Opaque Desk Poke popover bubble (suppressed while open pushbacks demand focus) */}
+				{activePokeBubble && !hasOpenPushbacks && (
 					<div
 						className="flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs"
 						style={elevatedSurfaceStyle(theme)}
@@ -484,6 +495,42 @@ export function CrewStageView({
 					task={activeTask}
 					graph={effectiveGraph}
 					onSelectNode={setSelectedNodeId}
+				/>
+			)}
+
+			{/* Signal-only Pushback Decision Cards (0px steady-state height when 0 open pushbacks) */}
+			<CrewPushbackStrip
+				theme={theme}
+				colorBlindMode={colorBlindMode}
+				pushbacks={pushbacks}
+				resolvingPushbackId={resolvingPushbackId}
+				focusedPushbackId={focusedPushbackId}
+				lastReceipt={lastPushbackReceipt}
+				onResolve={resolvePushback}
+				onJumpToNode={(personaId) => {
+					const matchingNode = effectiveGraph?.nodes.find((n) => n.personaId === personaId);
+					if (matchingNode) {
+						setSelectedNodeId(matchingNode.id);
+					}
+				}}
+				onOpenSetup={() => getModalActions().openSettings('encore', 'encore-crew-setup')}
+			/>
+
+			{/* Non-blocking [crew-meter] Watchdog pill (0px when no active meters or alerts) */}
+			{meterSnapshot && (
+				<CrewWatchdogBadge
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					meters={meterSnapshot.meters}
+					alerts={meterSnapshot.alerts}
+					onAcknowledge={(alert) => {
+						void acknowledgeWatchdogAlert({
+							alertId: alert.alertId,
+							runOrSliceKey: alert.runOrSliceKey,
+							personaId: alert.personaId,
+							workspaceId: alert.workspaceId,
+						});
+					}}
 				/>
 			)}
 

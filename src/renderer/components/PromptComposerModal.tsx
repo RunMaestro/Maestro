@@ -20,6 +20,11 @@ import type { Theme, ThinkingMode, Session, Group } from '../types';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
+import {
+	applyCrewDraftPreamble,
+	CrewSquadDraftPicker,
+	stripCrewDraftPreamble,
+} from './Crew/CrewSquadDraftPicker';
 import { estimateTokenCount } from '../../shared/formatters';
 import { getReadOnlyModeLabel, getReadOnlyModeTooltip } from '../../shared/agentMetadata';
 import {
@@ -822,6 +827,16 @@ export function PromptComposerModal({
 								{tabShowThinking === 'sticky' && <Pin className="w-2.5 h-2.5" />}
 							</button>
 						)}
+
+						{/* Crew Squad Draft Picker (hidden unless encoreFeatures.crew is enabled) */}
+						<CrewSquadDraftPicker
+							theme={theme}
+							surface="prompt-modal"
+							onApplyPreamble={(preamble) =>
+								setValue((curr) => applyCrewDraftPreamble(curr, preamble))
+							}
+							onClearPreamble={() => setValue((curr) => stripCrewDraftPreamble(curr))}
+						/>
 
 						{/* Enter to send toggle */}
 						{onToggleEnterToSend && (

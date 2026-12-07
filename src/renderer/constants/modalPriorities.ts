@@ -218,6 +218,9 @@ export const MODAL_PRIORITIES = {
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
 
+	/** Crew Squad Draft Picker popover inside PromptComposerModal (> PROMPT_COMPOSER so Escape closes popover first) */
+	CREW_PROMPT_DRAFT_POPOVER: 726,
+
 	/** Agent prompt composer modal (opens from batch runner) */
 	AGENT_PROMPT_COMPOSER: 730,
 
@@ -470,6 +473,9 @@ export const MODAL_PRIORITIES = {
 
 	/** Image lightbox overlay */
 	LIGHTBOX: 150,
+
+	/** Crew Squad Draft Picker popover in the main AI composer toolbar */
+	CREW_DRAFT_POPOVER: 146,
 
 	/** Edit-queued-item modal (below lightbox/annotator so those open on top of it
 	 * and Escape closes them first while editing a queued message's images). */

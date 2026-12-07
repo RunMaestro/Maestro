@@ -1,0 +1,742 @@
+/**
+ * CrewSquadDraftPicker - Pre-Flight Crew Squad Draft Picker for Composer,
+ * Phone ComposerOptionsSheet, PromptComposerModal, and BatchRunnerModal.
+ *
+ * Reconciled against `expansion-board.md` Post #18 (Floor #10) & `ux-expansion-design.md`:
+ * - Completely hidden unless `encoreFeatures.crew === true`.
+ * - Presets (`founding-5`, `core-build`, `fast-spike`, `security-red-team`, `ops`, `growth`, `all`)
+ *   + custom persona chips strictly capped at `<= 8` personas.
+ * - Shows `Estimated Relative Weight` (`1.0x..3x+`) badge (never fake point USD quotes).
+ * - Renders the host-templated `[CREW-DRAFT]` preamble visibly so users can inspect,
+ *   edit, or remove it before sending.
+ * - Uses unique `MODAL_PRIORITIES.CREW_DRAFT_POPOVER` (146) or
+ *   `MODAL_PRIORITIES.CREW_PROMPT_DRAFT_POPOVER` (726) when open as a popover.
+ * - Zero hardcoded hex colors and zero raw HTML injection.
+ */
+
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { ChevronDown, ChevronRight, Compass, Trash2, Users, X } from 'lucide-react';
+import type { Theme } from '../../types';
+import {
+	CREW_BUILTIN_PERSONA_CATALOG,
+	CREW_SQUAD_DRAFT_PRESET_MEMBERS,
+	MAX_SQUAD_DRAFT_PERSONAS,
+} from '../../../shared/crew/constants';
+import type { CrewSquadDraft, CrewSquadDraftPreset } from '../../../shared/crew/types';
+import { useSettingsStore } from '../../stores/settingsStore';
+import { useCrewStore } from '../../stores/crewStore';
+import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
+import { useModalLayer } from '../../hooks/ui/useModalLayer';
+import { PhoneSheetOptionRow, PhoneSheetSection } from '../ui/PhoneSheetRows';
+import { CrewAvatar, getCrewSemanticColor } from './crewTheme';
+
+export type CrewSquadDraftSurface = 'toolbar' | 'prompt-modal' | 'phone-sheet' | 'batch-section';
+
+const CREW_DRAFT_BLOCK_RE =
+	/^\[CREW-DRAFT\s+[^\]]+\](?:\r?\nUse installed Crew persona skills for:[^\r\n]*)?\r?\n*/;
+
+/** Remove any leading host-templated `[CREW-DRAFT]` block from a prompt string. */
+export function stripCrewDraftPreamble(text: string): string {
+	return text.replace(CREW_DRAFT_BLOCK_RE, '');
+}
+
+/** Prepend or replace the visible `[CREW-DRAFT]` block at the top of a prompt string. */
+export function applyCrewDraftPreamble(currentText: string, preamble: string): string {
+	const cleaned = stripCrewDraftPreamble(currentText);
+	const trimmedPreamble = preamble.trim();
+	if (!trimmedPreamble) return cleaned;
+	return cleaned.length > 0 ? `${trimmedPreamble}\n\n${cleaned}` : `${trimmedPreamble}\n`;
+}
+
+export interface CrewSquadDraftPickerProps {
+	theme: Theme;
+	surface: CrewSquadDraftSurface;
+	/** Optional callback invoked when the user applies a visible `[CREW-DRAFT]` preamble. */
+	onApplyPreamble?: (preamble: string, draft: CrewSquadDraft) => void;
+	/** Optional callback invoked when the user clears the active draft preamble. */
+	onClearPreamble?: () => void;
+	/** Optional override for test environments. */
+	forceEnabled?: boolean;
+}
+
+interface PresetDescriptor {
+	id: Exclude<CrewSquadDraftPreset, 'custom'>;
+	label: string;
+	shortLabel: string;
+}
+
+const PRESET_OPTIONS: readonly PresetDescriptor[] = [
+	{ id: 'fast-spike', label: 'Fast Spike', shortLabel: 'Spike (2)' },
+	{ id: 'core-build', label: 'Core Build', shortLabel: 'Build (4)' },
+	{ id: 'founding-5', label: 'Founding 5', shortLabel: 'Core (5)' },
+	{ id: 'security-red-team', label: 'Security Red-Team', shortLabel: 'Red-Team (4)' },
+	{ id: 'ops', label: 'Ops Squad', shortLabel: 'Ops (4)' },
+	{ id: 'growth', label: 'Growth Squad', shortLabel: 'Growth (5)' },
+	{ id: 'all', label: 'All Core (8)', shortLabel: 'All (8)' },
+];
+
+/** Local fallback estimator when `window.maestro.crew.draftSquad` is unavailable (e.g. offline UI preview). */
+function buildLocalFallbackDraft(
+	presetId: CrewSquadDraftPreset,
+	personas: string[],
+	targetMode: 'composer' | 'autorun'
+): CrewSquadDraft {
+	const safePersonas = personas.slice(0, MAX_SQUAD_DRAFT_PERSONAS);
+	const verifyMode =
+		safePersonas.length >= 4
+			? 'full_3_gate_flashmob'
+			: safePersonas.length >= 2
+				? 'single_verifier'
+				: 'none';
+	const verifyMult =
+		verifyMode === 'full_3_gate_flashmob' ? 1.35 : verifyMode === 'single_verifier' ? 1.15 : 1.0;
+	const rawWeight = Math.max(1.0, Math.round(safePersonas.length * 0.78 * verifyMult * 10) / 10);
+	const weightTier =
+		rawWeight <= 1.5
+			? 'light'
+			: rawWeight <= 2.9
+				? 'moderate'
+				: rawWeight <= 4.9
+					? 'heavy'
+					: 'swarm';
+	const preamble = `[CREW-DRAFT preset=${presetId} personas=${safePersonas.join(',')} mode=${targetMode} autonomy=critical-only verify=${verifyMode} waves=1 weight=${rawWeight.toFixed(1)}x]\nUse installed Crew persona skills for: ${safePersonas.join(', ')} (autonomy=critical-only, verify=${verifyMode}).`;
+
+	return {
+		presetId,
+		personas: safePersonas,
+		autonomy: 'critical-only',
+		verificationMode: verifyMode,
+		expectedWaves: 1,
+		targetMode,
+		weightEstimate: {
+			label: 'Estimated Relative Weight',
+			relativeWeight: rawWeight,
+			weightTier,
+			confidence: 'heuristic_prior',
+			verificationMode: verifyMode,
+			verificationMultiplier: verifyMult,
+			expectedWaves: 1,
+			waveMultiplier: 1.0,
+			historicalMedianTokensPerSlice: null,
+			personas: safePersonas.map((personaId) => ({
+				personaId,
+				role: 'specialist',
+				factor: 0.85,
+				basis: 'role_prior',
+				sampleN: 0,
+			})),
+			historicalCostBandNote: null,
+			disclaimer:
+				'Estimated Relative Weight compares expected billable token load against a 1.0x solo turn. No exact USD guaranteed.',
+		},
+		preamble,
+		generatedAtMs: Date.now(),
+	};
+}
+
+function CrewDraftPopoverLayer({ priority, onClose }: { priority: number; onClose: () => void }) {
+	useModalLayer(priority, 'Crew Squad Draft Picker', onClose, {
+		focusTrap: 'none',
+		blocksLowerLayers: false,
+		capturesFocus: false,
+		blocksAppShortcuts: false,
+	});
+	return null;
+}
+
+export function CrewSquadDraftPicker({
+	theme,
+	surface,
+	onApplyPreamble,
+	onClearPreamble,
+	forceEnabled,
+}: CrewSquadDraftPickerProps) {
+	const encoreCrewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
+	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
+	const enabled = forceEnabled ?? encoreCrewEnabled;
+
+	const roster = useCrewStore((s) => s.roster);
+	const activeDraft = useCrewStore((s) => s.activeDraft);
+	const draftLoading = useCrewStore((s) => s.draftLoading);
+	const draftError = useCrewStore((s) => s.draftError);
+	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
+	const setActiveDraft = useCrewStore((s) => s.setActiveDraft);
+	const setDraftPreamble = useCrewStore((s) => s.setDraftPreamble);
+	const clearActiveDraft = useCrewStore((s) => s.clearActiveDraft);
+
+	const [open, setOpen] = useState(false);
+	const [customizeOpen, setCustomizeOpen] = useState(false);
+	const [editablePreamble, setEditablePreamble] = useState(activeDraft?.preamble ?? '');
+	const containerRef = useRef<HTMLDivElement | null>(null);
+
+	useEffect(() => {
+		setEditablePreamble(activeDraft?.preamble ?? '');
+	}, [activeDraft?.preamble]);
+
+	useEffect(() => {
+		if (!open || (surface !== 'toolbar' && surface !== 'prompt-modal')) return;
+		const onMouseDown = (event: MouseEvent) => {
+			if (containerRef.current && !containerRef.current.contains(event.target as Node)) {
+				setOpen(false);
+			}
+		};
+		document.addEventListener('mousedown', onMouseDown);
+		return () => document.removeEventListener('mousedown', onMouseDown);
+	}, [open, surface]);
+
+	const targetMode: 'composer' | 'autorun' = surface === 'batch-section' ? 'autorun' : 'composer';
+
+	const catalogEntries = useMemo(() => {
+		if (roster.length > 0) {
+			return roster.map((p) => ({
+				id: p.id,
+				displayName: p.displayName,
+				squad: p.squad,
+				alterEgoName:
+					p.alterEgos.find((a) => a.id === p.activeAlterEgoId)?.name ??
+					p.alterEgos[0]?.name ??
+					p.displayName,
+				avatarDataUrl: p.avatarDataUrl,
+			}));
+		}
+		return CREW_BUILTIN_PERSONA_CATALOG.map((c) => ({
+			id: c.id,
+			displayName: c.displayName,
+			squad: c.squad,
+			alterEgoName: c.alterEgos[0]?.name ?? c.displayName,
+			avatarDataUrl: null,
+		}));
+	}, [roster]);
+
+	const entryMap = useMemo(
+		() => new Map(catalogEntries.map((entry) => [entry.id, entry])),
+		[catalogEntries]
+	);
+
+	const selectPreset = useCallback(
+		async (presetId: Exclude<CrewSquadDraftPreset, 'custom'>) => {
+			const fallbackPersonas = [...CREW_SQUAD_DRAFT_PRESET_MEMBERS[presetId]];
+			const remote = await requestDraftSquad({ presetId, targetMode });
+			const resolved = remote ?? buildLocalFallbackDraft(presetId, fallbackPersonas, targetMode);
+			if (!remote) {
+				setActiveDraft(resolved);
+			}
+			setEditablePreamble(resolved.preamble);
+			if (surface === 'batch-section' || surface === 'phone-sheet') {
+				onApplyPreamble?.(resolved.preamble, resolved);
+			}
+		},
+		[onApplyPreamble, requestDraftSquad, setActiveDraft, surface, targetMode]
+	);
+
+	const togglePersona = useCallback(
+		async (personaId: string) => {
+			const current = activeDraft?.personas ?? [];
+			const exists = current.includes(personaId);
+			let next: string[];
+			if (exists) {
+				next = current.filter((id) => id !== personaId);
+				if (next.length === 0) {
+					clearActiveDraft();
+					onClearPreamble?.();
+					return;
+				}
+			} else {
+				if (current.length >= MAX_SQUAD_DRAFT_PERSONAS) {
+					return;
+				}
+				next = [...current, personaId];
+			}
+			const remote = await requestDraftSquad({
+				presetId: 'custom',
+				personas: next,
+				targetMode,
+			});
+			const resolved = remote ?? buildLocalFallbackDraft('custom', next, targetMode);
+			if (!remote) {
+				setActiveDraft(resolved);
+			}
+			setEditablePreamble(resolved.preamble);
+			if (surface === 'batch-section' || surface === 'phone-sheet') {
+				onApplyPreamble?.(resolved.preamble, resolved);
+			}
+		},
+		[
+			activeDraft?.personas,
+			clearActiveDraft,
+			onApplyPreamble,
+			onClearPreamble,
+			requestDraftSquad,
+			setActiveDraft,
+			surface,
+			targetMode,
+		]
+	);
+
+	const handleClear = useCallback(() => {
+		clearActiveDraft();
+		setEditablePreamble('');
+		onClearPreamble?.();
+	}, [clearActiveDraft, onClearPreamble]);
+
+	const handleApply = useCallback(() => {
+		if (!activeDraft) return;
+		const trimmed = editablePreamble.trim();
+		if (trimmed.length === 0) {
+			handleClear();
+			setOpen(false);
+			return;
+		}
+		setDraftPreamble(trimmed);
+		onApplyPreamble?.(trimmed, { ...activeDraft, preamble: trimmed });
+		setOpen(false);
+	}, [activeDraft, editablePreamble, handleClear, onApplyPreamble, setDraftPreamble]);
+
+	if (!enabled) return null;
+
+	const weightVal = activeDraft?.weightEstimate.relativeWeight ?? null;
+	const weightLabel = weightVal !== null ? `~${weightVal.toFixed(1)}x` : '1.0x';
+	const weightColor =
+		weightVal === null || weightVal <= 1.5
+			? theme.colors.textDim
+			: weightVal < 2.4
+				? theme.colors.accent
+				: getCrewSemanticColor('warning', theme, colorBlindMode);
+
+	// Phone ComposerOptionsSheet integration using Maestro's shared PhoneSheetRows vocabulary
+	if (surface === 'phone-sheet') {
+		return (
+			<PhoneSheetSection
+				icon={Compass}
+				label="Crew Squad"
+				value={
+					activeDraft
+						? `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
+						: 'Off'
+				}
+				accent={activeDraft ? theme.colors.accent : theme.colors.textDim}
+				expanded={open}
+				onToggle={() => setOpen((prev) => !prev)}
+				theme={theme}
+				testId="crew-draft-phone-section"
+			>
+				<PhoneSheetOptionRow
+					label="Off"
+					description="Single-agent prompt with zero Crew preamble overhead"
+					selected={!activeDraft}
+					accent={theme.colors.accent}
+					onSelect={() => {
+						handleClear();
+						setOpen(false);
+					}}
+					theme={theme}
+				/>
+				{PRESET_OPTIONS.map((preset) => (
+					<PhoneSheetOptionRow
+						key={preset.id}
+						label={preset.label}
+						description={`${CREW_SQUAD_DRAFT_PRESET_MEMBERS[preset.id].length} personas`}
+						selected={activeDraft?.presetId === preset.id}
+						accent={theme.colors.accent}
+						onSelect={() => {
+							void selectPreset(preset.id);
+						}}
+						theme={theme}
+					/>
+				))}
+			</PhoneSheetSection>
+		);
+	}
+
+	// Shared inner editor body for both Popover and BatchRunnerModal collapsible section
+	const draftEditorBody = (
+		<div className="space-y-2.5 text-xs" data-testid="crew-squad-draft-body">
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<span
+					className="text-2xs font-bold uppercase tracking-wide"
+					style={{ color: theme.colors.textDim }}
+				>
+					Draft Crew Squad
+				</span>
+				<span
+					className="text-2xs font-mono tabular-nums px-1.5 py-0.5 rounded border"
+					style={{
+						color: weightColor,
+						borderColor: theme.colors.border,
+						backgroundColor: theme.colors.bgMain,
+					}}
+					data-testid="crew-draft-weight-badge"
+				>
+					Estimated Relative Weight: {weightLabel}
+				</span>
+			</div>
+
+			{/* Preset pills */}
+			<div className="flex flex-wrap gap-1" role="group" aria-label="Crew squad presets">
+				<button
+					type="button"
+					onClick={handleClear}
+					className="px-2 py-1 rounded border text-2xs font-medium transition-colors"
+					style={{
+						backgroundColor: !activeDraft ? theme.colors.accentDim : theme.colors.bgMain,
+						borderColor: !activeDraft ? theme.colors.accent : theme.colors.border,
+						color: !activeDraft ? theme.colors.accent : theme.colors.textDim,
+					}}
+					data-testid="crew-draft-preset-off"
+				>
+					Off
+				</button>
+				{PRESET_OPTIONS.map((preset) => {
+					const isSelected = activeDraft?.presetId === preset.id;
+					return (
+						<button
+							key={preset.id}
+							type="button"
+							onClick={() => void selectPreset(preset.id)}
+							disabled={draftLoading}
+							className="px-2 py-1 rounded border text-2xs font-medium transition-colors"
+							style={{
+								backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgMain,
+								borderColor: isSelected ? theme.colors.accent : theme.colors.border,
+								color: isSelected ? theme.colors.accent : theme.colors.textMain,
+							}}
+							data-testid={`crew-draft-preset-${preset.id}`}
+						>
+							{preset.shortLabel}
+						</button>
+					);
+				})}
+			</div>
+
+			{/* Selected persona alter-ego chips */}
+			{activeDraft && (
+				<div
+					className="rounded border p-2 space-y-2"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: theme.colors.border,
+					}}
+				>
+					<div className="flex items-center justify-between gap-2">
+						<span className="text-2xs font-medium" style={{ color: theme.colors.textMain }}>
+							Lineup ({activeDraft.personas.length}/{MAX_SQUAD_DRAFT_PERSONAS})
+						</span>
+						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+							{activeDraft.weightEstimate.confidence === 'historical'
+								? 'Historical medians'
+								: activeDraft.weightEstimate.confidence === 'mixed'
+									? 'Mixed medians + priors'
+									: 'Static role priors'}
+						</span>
+					</div>
+
+					<div className="flex flex-wrap gap-1" data-testid="crew-draft-lineup-chips">
+						{activeDraft.personas.map((pid) => {
+							const info = entryMap.get(pid);
+							return (
+								<span
+									key={pid}
+									className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									<CrewAvatar
+										profile={{
+											id: pid,
+											displayName: info?.displayName ?? pid,
+											squad: info?.squad ?? 'build',
+											avatarDataUrl: info?.avatarDataUrl ?? null,
+										}}
+										theme={theme}
+										colorBlindMode={colorBlindMode}
+										size={16}
+									/>
+									<span>{info?.alterEgoName ?? pid}</span>
+									<button
+										type="button"
+										onClick={() => void togglePersona(pid)}
+										aria-label={`Remove ${pid} from draft`}
+										className="opacity-60 hover:opacity-100"
+									>
+										<X className="w-2.5 h-2.5" aria-hidden="true" />
+									</button>
+								</span>
+							);
+						})}
+					</div>
+
+					{activeDraft.personas.length > 6 && (
+						<div
+							className="text-2xs"
+							style={{ color: getCrewSemanticColor('warning', theme, colorBlindMode) }}
+						>
+							Large squads ({activeDraft.personas.length}/{MAX_SQUAD_DRAFT_PERSONAS}) increase
+							coordination latency and billable token load.
+						</div>
+					)}
+
+					{/* Visible, inspectable, editable/removable [CREW-DRAFT] preamble */}
+					<div className="space-y-1">
+						<div className="flex items-center justify-between">
+							<label
+								htmlFor={`crew-draft-preamble-${surface}`}
+								className="text-2xs font-medium"
+								style={{ color: theme.colors.textDim }}
+							>
+								Visible [CREW-DRAFT] Preamble (editable before send)
+							</label>
+							<button
+								type="button"
+								onClick={handleClear}
+								className="inline-flex items-center gap-1 text-2xs hover:underline"
+								style={{ color: theme.colors.textDim }}
+								data-testid="crew-draft-remove-preamble"
+							>
+								<Trash2 className="w-3 h-3" aria-hidden="true" />
+								Remove
+							</button>
+						</div>
+						<textarea
+							id={`crew-draft-preamble-${surface}`}
+							value={editablePreamble}
+							onChange={(e) => {
+								const nextValue = e.target.value;
+								setEditablePreamble(nextValue);
+								setDraftPreamble(nextValue);
+								if (surface === 'batch-section') {
+									const trimmed = nextValue.trim();
+									if (trimmed.length === 0) {
+										onClearPreamble?.();
+									} else {
+										onApplyPreamble?.(trimmed, { ...activeDraft, preamble: trimmed });
+									}
+								}
+							}}
+							rows={2}
+							className="w-full rounded border px-2 py-1 text-2xs font-mono resize-y"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-draft-preamble-input"
+						/>
+					</div>
+
+					{activeDraft.weightEstimate.historicalCostBandNote && (
+						<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+							{activeDraft.weightEstimate.historicalCostBandNote}
+						</div>
+					)}
+				</div>
+			)}
+
+			{/* Expandable custom persona toggle grid (strict <= 8 cap) */}
+			<div>
+				<button
+					type="button"
+					onClick={() => setCustomizeOpen((prev) => !prev)}
+					className="inline-flex items-center gap-1 text-2xs font-medium"
+					style={{ color: theme.colors.accent }}
+					data-testid="crew-draft-customize-toggle"
+				>
+					{customizeOpen ? (
+						<ChevronDown className="w-3 h-3" aria-hidden="true" />
+					) : (
+						<ChevronRight className="w-3 h-3" aria-hidden="true" />
+					)}
+					Customize Personas (max {MAX_SQUAD_DRAFT_PERSONAS})
+				</button>
+
+				{customizeOpen && (
+					<div
+						className="mt-1.5 flex flex-wrap gap-1 max-h-28 overflow-y-auto p-1.5 rounded border"
+						style={{
+							backgroundColor: theme.colors.bgMain,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-draft-custom-list"
+					>
+						{catalogEntries.map((entry) => {
+							const selected = activeDraft?.personas.includes(entry.id) ?? false;
+							const atCap =
+								!selected && (activeDraft?.personas.length ?? 0) >= MAX_SQUAD_DRAFT_PERSONAS;
+							return (
+								<button
+									key={entry.id}
+									type="button"
+									disabled={atCap}
+									onClick={() => void togglePersona(entry.id)}
+									className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs disabled:opacity-40"
+									style={{
+										backgroundColor: selected ? theme.colors.accentDim : theme.colors.bgActivity,
+										borderColor: selected ? theme.colors.accent : theme.colors.border,
+										color: selected ? theme.colors.accent : theme.colors.textMain,
+									}}
+									data-testid={`crew-draft-persona-${entry.id}`}
+								>
+									<span>{entry.displayName}</span>
+								</button>
+							);
+						})}
+					</div>
+				)}
+			</div>
+
+			{draftError && (
+				<div
+					className="text-2xs"
+					style={{ color: getCrewSemanticColor('error', theme, colorBlindMode) }}
+				>
+					{draftError}
+				</div>
+			)}
+
+			<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+				Estimated Relative Weight compares multi-persona review loops against a 1.0x solo turn. No
+				exact USD quote is guaranteed.
+			</div>
+
+			{surface !== 'batch-section' && (
+				<div className="flex items-center justify-end gap-2 pt-1">
+					<button
+						type="button"
+						onClick={handleClear}
+						className="px-2 py-1 rounded border text-2xs"
+						style={{
+							borderColor: theme.colors.border,
+							color: theme.colors.textDim,
+							backgroundColor: 'transparent',
+						}}
+					>
+						Clear
+					</button>
+					<button
+						type="button"
+						disabled={!activeDraft}
+						onClick={handleApply}
+						className="px-2.5 py-1 rounded text-2xs font-medium disabled:opacity-40"
+						style={{
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
+						}}
+						data-testid="crew-draft-apply-btn"
+					>
+						Apply Squad
+					</button>
+				</div>
+			)}
+		</div>
+	);
+
+	// Collapsible section inside BatchRunnerModal (never clutters AutoRunToolbar)
+	if (surface === 'batch-section') {
+		return (
+			<div
+				className="mb-4 rounded border"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					borderColor: theme.colors.border,
+				}}
+				data-testid="crew-batch-squad-section"
+			>
+				<button
+					type="button"
+					onClick={() => setOpen((prev) => !prev)}
+					aria-expanded={open}
+					className="w-full flex items-center justify-between gap-2 px-3 py-2 text-xs font-medium"
+					style={{ color: theme.colors.textMain }}
+					data-testid="crew-batch-squad-toggle"
+				>
+					<span className="inline-flex items-center gap-1.5">
+						<Users
+							className="w-3.5 h-3.5"
+							style={{ color: theme.colors.accent }}
+							aria-hidden="true"
+						/>
+						<span>Crew Squad Draft</span>
+					</span>
+					<span
+						className="inline-flex items-center gap-1.5 text-2xs"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span>
+							{activeDraft
+								? `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
+								: 'Off'}
+						</span>
+						{open ? (
+							<ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
+						) : (
+							<ChevronRight className="w-3.5 h-3.5" aria-hidden="true" />
+						)}
+					</span>
+				</button>
+				{open && (
+					<div className="px-3 pb-3 pt-1 border-t" style={{ borderColor: theme.colors.border }}>
+						{draftEditorBody}
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	// Desktop ToolbarControls or PromptComposerModal compact pill + anchored popover
+	const popoverPriority =
+		surface === 'prompt-modal'
+			? MODAL_PRIORITIES.CREW_PROMPT_DRAFT_POPOVER
+			: MODAL_PRIORITIES.CREW_DRAFT_POPOVER;
+
+	return (
+		<div
+			ref={containerRef}
+			className="relative inline-flex items-center"
+			data-testid={`crew-draft-pill-wrap-${surface}`}
+		>
+			<button
+				type="button"
+				onClick={() => setOpen((prev) => !prev)}
+				aria-expanded={open}
+				aria-haspopup="dialog"
+				className={`flex items-center gap-1 text-2xs px-2 py-1 rounded transition-colors ${
+					activeDraft ? '' : 'opacity-60 hover:opacity-100'
+				}`}
+				style={{
+					backgroundColor: activeDraft ? theme.colors.accentDim : 'transparent',
+					color: activeDraft ? theme.colors.accent : theme.colors.textDim,
+					border: `1px solid ${activeDraft ? theme.colors.accent : 'transparent'}`,
+				}}
+				title="Draft a pre-flight Crew squad and inspect its [CREW-DRAFT] preamble"
+				data-testid={`crew-draft-pill-${surface}`}
+			>
+				<Compass className="w-3 h-3" aria-hidden="true" />
+				<span>
+					{activeDraft
+						? `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
+						: 'Crew: Off'}
+				</span>
+			</button>
+
+			{open && (
+				<>
+					<CrewDraftPopoverLayer priority={popoverPriority} onClose={() => setOpen(false)} />
+					<div
+						role="dialog"
+						aria-label="Crew Squad Draft Picker"
+						className="absolute bottom-full right-0 mb-2 w-[360px] max-w-[90vw] rounded-lg border shadow-xl p-3 z-50"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+						}}
+						data-testid={`crew-draft-popover-${surface}`}
+					>
+						{draftEditorBody}
+					</div>
+				</>
+			)}
+		</div>
+	);
+}
