@@ -2,14 +2,13 @@ import { ipcMain, BrowserWindow, App } from 'electron';
 import fs from 'fs/promises';
 import path from 'path';
 import chokidar, { FSWatcher } from 'chokidar';
-import Store from 'electron-store';
 import { logger } from '../../utils/logger';
 import { createIpcHandler, CreateHandlerOptions } from '../../utils/ipcHandler';
 import { resolveDirentType } from '../../utils/dirent-utils';
 import { WINDOWS_LOCKED_SYSTEM_FILES, ignoreUnderRoot } from '../../utils/watcher-ignore';
 import { LOCAL_IGNORE_DEFAULTS } from '../../../shared/globUtils';
 import { SshRemoteConfig, PlaybookStatus } from '../../../shared/types';
-import { MaestroSettings } from './persistence';
+import { getSshRemoteById } from '../../stores';
 import { createSafeSend } from '../../utils/safe-send';
 import { captureException } from '../../utils/sentry';
 import {
@@ -44,28 +43,8 @@ const handlerOpts = (operation: string, logSuccess = true): CreateHandlerOptions
 
 /**
  * Dependencies required for Auto Run handler registration.
- * Optional for backward compatibility - SSH remote support requires settingsStore.
  */
-export interface AutorunHandlerDependencies {
-	/** The settings store (MaestroSettings) - required for SSH remote lookup */
-	settingsStore?: Store<MaestroSettings>;
-}
-
-/**
- * Get SSH remote configuration by ID from the settings store.
- * Returns undefined if not found or store not provided.
- */
-function getSshRemoteById(
-	store: Store<MaestroSettings> | undefined,
-	sshRemoteId: string
-): SshRemoteConfig | undefined {
-	if (!store) {
-		logger.warn(`${LOG_CONTEXT} Settings store not available for SSH remote lookup`, LOG_CONTEXT);
-		return undefined;
-	}
-	const sshRemotes = store.get('sshRemotes', []) as SshRemoteConfig[];
-	return sshRemotes.find((r) => r.id === sshRemoteId);
-}
+export interface AutorunHandlerDependencies {}
 
 // State managed by this module
 const autoRunWatchers = new Map<string, FSWatcher>();
@@ -407,7 +386,7 @@ export function registerAutorunHandlers(
 		app: App;
 	} & AutorunHandlerDependencies
 ): void {
-	const { getMainWindow, app, settingsStore } = deps;
+	const { getMainWindow, app } = deps;
 	const safeSend = createSafeSend(getMainWindow);
 
 	// List markdown files in a directory for Auto Run (with recursive subfolder support)
@@ -417,7 +396,7 @@ export function registerAutorunHandlers(
 		createIpcHandler(handlerOpts('listDocs'), async (folderPath: string, sshRemoteId?: string) => {
 			// SSH remote: dispatch to remote operations
 			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					throw new Error(`SSH remote not found: ${sshRemoteId}`);
 				}
@@ -488,7 +467,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -556,7 +535,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -652,7 +631,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -730,7 +709,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -801,7 +780,7 @@ export function registerAutorunHandlers(
 				const imageBuffer = Buffer.from(base64Data, 'base64');
 
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -862,7 +841,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -994,7 +973,7 @@ export function registerAutorunHandlers(
 				// SSH remote: Cannot use chokidar for remote directories
 				// Return success with isRemote flag so UI can fall back to polling
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -1139,7 +1118,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -1215,7 +1194,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -1319,7 +1298,7 @@ export function registerAutorunHandlers(
 
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
@@ -1406,7 +1385,7 @@ export function registerAutorunHandlers(
 			async (folderPath: string, sshRemoteId?: string) => {
 				// SSH remote: dispatch to remote operations
 				if (sshRemoteId) {
-					const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshConfig = getSshRemoteById(sshRemoteId);
 					if (!sshConfig) {
 						throw new Error(`SSH remote not found: ${sshRemoteId}`);
 					}
