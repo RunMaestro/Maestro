@@ -2425,6 +2425,8 @@ describe('process IPC handlers', () => {
 						assertActive: authority.assertActive,
 						dispose: vi.fn(),
 					}));
+				const refeedSettings = '/data/claude-hooks/compact-refeed-settings.json';
+				vi.mocked(ensureCompactRefeedHook).mockResolvedValueOnce(refeedSettings);
 				const releases: Array<() => void> = [];
 				let pending: Promise<void> | undefined;
 				let rotated: Promise<void> | undefined;
@@ -2479,6 +2481,9 @@ describe('process IPC handlers', () => {
 					}
 					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2);
 					expect(mockProcessManager.spawn.mock.calls[1][0].args).toContain('--print');
+					// The API replay keeps the compact re-feed hook the maestro-p turn had.
+					const replayArgs: string[] = mockProcessManager.spawn.mock.calls[1][0].args;
+					expect(replayArgs[replayArgs.indexOf('--settings') + 1]).toBe(refeedSettings);
 					expect(mockProcessManager.spawn.mock.calls[1][0].customEnvVars).not.toHaveProperty(
 						CALLER_RUN_PROOF_FILE_ENV_VAR
 					);

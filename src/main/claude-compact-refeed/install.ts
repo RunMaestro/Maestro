@@ -41,24 +41,32 @@ export function getCompactRefeedPaths(userDataDir: string): CompactRefeedPaths {
 	};
 }
 
-function quoteForShell(value: string, windows: boolean): string {
-	// A Windows path cannot hold a double quote, and a backslash in it must stay
-	// literal for cmd.exe; a POSIX shell needs ", \, $ and ` escaped.
-	return windows ? `"${value}"` : `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
+function quoteForPosixShell(value: string): string {
+	return `"${value.replace(/(["\\$`])/g, '\\$1')}"`;
 }
 
 /**
  * The shell command Claude Code runs for the hook, or null when this machine
- * has no way to run it: Electron-as-Node needs an environment variable set
- * inline, which only a POSIX shell can do.
+ * has no form of it every shell reads the same way.
+ *
+ * POSIX: the resolved runtime by absolute path; Electron-as-Node sets its
+ * variable inline. Windows: Claude Code runs a hook in Git Bash or PowerShell.
+ * A quoted program path needs PowerShell's call operator, which Git Bash
+ * rejects, so the hook starts `node` from PATH (where `resolveNodeCommand()`
+ * found it) and only the script path is quoted, with forward slashes. No form
+ * sets an environment variable in both shells, so Electron-as-Node is skipped
+ * there, and so is a path holding a character the two shells quote apart.
  */
 export function compactRefeedHookCommand(
 	runtime: ResolvedNodeRuntime,
 	scriptPath: string,
 	windows = isWindows()
 ): string | null {
-	if (runtime.runAsElectronNode && windows) return null;
-	const command = `${quoteForShell(runtime.command, windows)} ${quoteForShell(scriptPath, windows)}`;
+	if (windows) {
+		if (runtime.runAsElectronNode || /["$`]/.test(scriptPath)) return null;
+		return `node "${scriptPath.replace(/\\/g, '/')}"`;
+	}
+	const command = `${quoteForPosixShell(runtime.command)} ${quoteForPosixShell(scriptPath)}`;
 	return runtime.runAsElectronNode ? `ELECTRON_RUN_AS_NODE=1 ${command}` : command;
 }
 

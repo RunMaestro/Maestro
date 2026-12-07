@@ -7,6 +7,8 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { spawnSync } from 'child_process';
+import { getCompactRefeedHookScript } from '../../../main/claude-compact-refeed/hook-script';
 import type * as InstallModule from '../../../main/claude-compact-refeed/install';
 
 const { resolveNodeCommand } = vi.hoisted(() => ({ resolveNodeCommand: vi.fn() }));
@@ -71,24 +73,111 @@ describe('compactRefeedHookCommand', () => {
 		);
 	});
 
-	it('keeps Windows backslashes, and gives up on Windows without a system node', async () => {
+	it('starts node from PATH on Windows, the one form Git Bash and PowerShell both read', async () => {
 		const { compactRefeedHookCommand } = await importFresh();
 		expect(
 			compactRefeedHookCommand(
 				{ command: 'C:\\Program Files\\nodejs\\node.exe', runAsElectronNode: false },
-				'C:\\Users\\me\\AppData\\Roaming\\maestro\\claude-hooks\\compact-refeed.js',
+				"C:\\Users\\Jo O'Brien\\AppData\\Roaming\\maestro\\claude-hooks\\compact-refeed.js",
 				true
 			)
-		).toBe(
-			'"C:\\Program Files\\nodejs\\node.exe" "C:\\Users\\me\\AppData\\Roaming\\maestro\\claude-hooks\\compact-refeed.js"'
+		).toBe(`node "C:/Users/Jo O'Brien/AppData/Roaming/maestro/claude-hooks/compact-refeed.js"`);
+	});
+
+	it.each([
+		[
+			'without a system node',
+			{ command: 'C:\\Maestro\\Maestro.exe', runAsElectronNode: true },
+			'C:\\x.js',
+		],
+		[
+			'for a path the two shells quote apart',
+			{ command: 'node.exe', runAsElectronNode: false },
+			'C:\\a$b\\x.js',
+		],
+	])('gives up on Windows %s', async (_label, runtime, scriptPath) => {
+		const { compactRefeedHookCommand } = await importFresh();
+		expect(compactRefeedHookCommand(runtime, scriptPath, true)).toBeNull();
+	});
+});
+
+describe('the hook command, run by a shell', () => {
+	const transcriptLine = JSON.stringify({
+		type: 'user',
+		message: { role: 'user', content: 'shell ask' },
+	});
+
+	function hookFixture(): { scriptPath: string; input: string } {
+		const dir = path.join(userData, 'with space');
+		fs.mkdirSync(dir, { recursive: true });
+		const scriptPath = path.join(dir, 'compact-refeed.js');
+		fs.writeFileSync(scriptPath, getCompactRefeedHookScript());
+		const transcriptPath = path.join(dir, 't.jsonl');
+		fs.writeFileSync(transcriptPath, transcriptLine + '\n');
+		return {
+			scriptPath,
+			input: JSON.stringify({ source: 'compact', transcript_path: transcriptPath }),
+		};
+	}
+
+	function expectRefed(result: { status: number | null; stdout: string }) {
+		expect(result.status).toBe(0);
+		expect(JSON.parse(result.stdout).hookSpecificOutput.additionalContext).toContain(
+			'1. shell ask'
 		);
-		expect(
-			compactRefeedHookCommand(
-				{ command: 'C:\\Maestro\\Maestro.exe', runAsElectronNode: true },
-				'C:\\x.js',
+	}
+
+	it.skipIf(process.platform === 'win32').each([false, true])(
+		'runs under sh (Electron-as-Node form: %s)',
+		async (runAsElectronNode) => {
+			const { compactRefeedHookCommand } = await importFresh();
+			const { scriptPath, input } = hookFixture();
+			const command = compactRefeedHookCommand(
+				{ command: process.execPath, runAsElectronNode },
+				scriptPath,
+				false
+			);
+			expectRefed(spawnSync('/bin/sh', ['-c', command!], { input, encoding: 'utf8' }));
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'runs the Windows form under sh, as Git Bash reads it',
+		async () => {
+			const { compactRefeedHookCommand } = await importFresh();
+			const { scriptPath, input } = hookFixture();
+			const command = compactRefeedHookCommand(
+				{ command: process.execPath, runAsElectronNode: false },
+				scriptPath,
 				true
-			)
-		).toBeNull();
+			);
+			const env = {
+				...process.env,
+				PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}`,
+			};
+			expectRefed(spawnSync('/bin/sh', ['-c', command!], { input, encoding: 'utf8', env }));
+		}
+	);
+
+	it.runIf(process.platform === 'win32')('runs the Windows form under PowerShell', async () => {
+		const { compactRefeedHookCommand } = await importFresh();
+		const { scriptPath, input } = hookFixture();
+		const command = compactRefeedHookCommand(
+			{ command: process.execPath, runAsElectronNode: false },
+			scriptPath,
+			true
+		);
+		const env = {
+			...process.env,
+			PATH: `${path.dirname(process.execPath)}${path.delimiter}${process.env.PATH ?? ''}`,
+		};
+		expectRefed(
+			spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', command!], {
+				input,
+				encoding: 'utf8',
+				env,
+			})
+		);
 	});
 });
 

@@ -10,6 +10,7 @@ import * as os from 'os';
 import * as path from 'path';
 import {
 	COMPACT_REFEED_ONE_MAX,
+	COMPACT_REFEED_PIN_CHARS,
 	COMPACT_REFEED_RECENT_MAX,
 	getCompactRefeedHookScript,
 } from '../../../main/claude-compact-refeed/hook-script';
@@ -110,6 +111,74 @@ describe('compact re-feed hook script', () => {
 		expect(context).not.toContain('ask 8\n');
 		expect(context).toContain('ask 19');
 		expect(context).toContain('...[cut; full text in the transcript]');
+	});
+
+	it('leaves out slash-command bookkeeping such as /compact', () => {
+		const transcript = writeTranscript('commands.jsonl', [
+			user('fix the flaky test'),
+			user(
+				'<command-name>/compact</command-name>\n<command-message>compact</command-message>\n<command-args></command-args>'
+			),
+			user('<command-message>compact</command-message>'),
+			user('<local-command-stdout>Compacted</local-command-stdout>'),
+		]);
+
+		const context = refed(transcript);
+
+		expect(context).toContain("## The user's last 1 prompts");
+		expect(context).toContain('1. fix the flaky test');
+		expect(context).not.toContain('command-');
+	});
+
+	it('keeps the newest pins within the budget and counts the ones shown nowhere', () => {
+		const size = Math.floor(COMPACT_REFEED_PIN_CHARS / 2) + 100;
+		const pin = (n: number) => `pin: rule ${n} ` + 'x'.repeat(size);
+		const later = Array.from({ length: COMPACT_REFEED_RECENT_MAX }, (_, i) => user(`later ${i}`));
+		const transcript = writeTranscript('pins.jsonl', [
+			user(pin(1)),
+			user(pin(2)),
+			user(pin(3)),
+			...later,
+		]);
+
+		const context = refed(transcript);
+
+		expect(context).toContain('- pin: rule 3 ');
+		expect(context).not.toContain('pin: rule 2 ');
+		expect(context).not.toContain('pin: rule 1 ');
+		expect(context).toContain(
+			'- (2 older pinned prompt(s) did not fit; they are in the transcript.)'
+		);
+	});
+
+	it('shows an older pin among the newest prompts instead of counting it', () => {
+		const size = Math.floor(COMPACT_REFEED_PIN_CHARS / 2) + 100;
+		const pin = (n: number) => `pin: rule ${n} ` + 'x'.repeat(size);
+		const transcript = writeTranscript('pins-recent.jsonl', [
+			user(pin(1)),
+			user(pin(2)),
+			user('go'),
+		]);
+
+		const context = refed(transcript);
+
+		expect(context).toContain('- pin: rule 2 ');
+		expect(context).toContain('1. pin: rule 1 ');
+		expect(context).not.toContain('did not fit');
+	});
+
+	it('keeps the latest prompt last as the current ask, even when it is a pin', () => {
+		const transcript = writeTranscript('latest-pin.jsonl', [
+			user('Explain design A'),
+			user('pin: implement design B instead'),
+		]);
+
+		const context = refed(transcript);
+
+		expect(context).toContain(
+			'## Pinned prompts (always apply)\n- pin: implement design B instead'
+		);
+		expect(context).toMatch(/1\. Explain design A\n2\. pin: implement design B instead$/);
 	});
 
 	it.each([

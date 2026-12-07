@@ -6,8 +6,11 @@
  * summary can paraphrase the user's instructions or drop the ask that was in
  * flight. The transcript on disk still holds everything, so this hook (a
  * SessionStart hook with the `compact` matcher) reads it, keeps only what the
- * user typed, and returns it as `additionalContext`: every prompt that starts
- * with `pin:`, plus the newest prompts within a budget.
+ * user typed, and returns it as `additionalContext`: the `pin:` prompts
+ * (newest first within their budget, the rest counted), plus the newest
+ * prompts within a budget, the latest always last as the current ask. A
+ * scheduled task's prompt counts as the user's and is labeled. Slash-command
+ * bookkeeping (`/compact` and the like) is not a prompt.
  *
  * Codex does this natively (its compaction keeps the newest user messages
  * verbatim), so only Claude Code gets the hook.
@@ -16,6 +19,8 @@
  * `<userData>/claude-hooks/` by `ensureCompactRefeedHook()`. Any failure prints
  * nothing and exits 0, so it can never block or break a compaction.
  */
+
+import { COMMAND_LINE_PREFIXES } from '../../shared/claudeTranscriptMessages';
 
 /** Newest prompts returned, at most. */
 export const COMPACT_REFEED_RECENT_MAX = 12;
@@ -38,7 +43,7 @@ const RECENT_MAX = ${COMPACT_REFEED_RECENT_MAX};
 const RECENT_CHARS = ${COMPACT_REFEED_RECENT_CHARS};
 const PIN_CHARS = ${COMPACT_REFEED_PIN_CHARS};
 const ONE_MAX = ${COMPACT_REFEED_ONE_MAX};
-const SKIP_PREFIXES = [
+const SKIP_PREFIXES = ${JSON.stringify(COMMAND_LINE_PREFIXES)}.concat([
 	'<task-notification',
 	'<bash-input',
 	'<bash-stdout',
@@ -46,7 +51,7 @@ const SKIP_PREFIXES = [
 	'<local-command-',
 	'<system-reminder',
 	'[Request interrupted',
-];
+]);
 
 function textOf(content) {
 	if (typeof content === 'string') return content;
@@ -119,30 +124,37 @@ async function readPrompts(transcriptPath) {
 }
 
 function render(prompts) {
+	// Pins: the newest first while they fit the budget (the newest always fits).
+	const pinned = prompts.filter((text) => text.toLowerCase().startsWith('pin:')).map(clip);
 	const pins = [];
 	let used = 0;
-	for (const text of prompts) {
-		if (text.toLowerCase().startsWith('pin:') && used < PIN_CHARS) {
-			const clipped = clip(text);
-			pins.push(clipped);
-			used += clipped.length;
-		}
+	for (let i = pinned.length - 1; i >= 0; i--) {
+		if (pins.length > 0 && used + pinned[i].length > PIN_CHARS) break;
+		pins.unshift(pinned[i]);
+		used += pinned[i].length;
 	}
+	// The newest prompts. A pin listed above is not repeated, except the latest
+	// prompt, which is always last: it is the current ask.
 	const recent = [];
 	used = 0;
 	for (let i = prompts.length - 1; i >= 0; i--) {
 		if (recent.length >= RECENT_MAX || used >= RECENT_CHARS) break;
 		const clipped = clip(prompts[i]);
-		if (pins.includes(clipped)) continue;
+		if (i !== prompts.length - 1 && pins.includes(clipped)) continue;
 		recent.unshift(clipped);
 		used += clipped.length;
 	}
+	// A pin shown nowhere is counted, never dropped silently.
+	const omittedPins = pinned.filter((text) => !pins.includes(text) && !recent.includes(text)).length;
 	const out = [
 		"The context was just compacted. Below are the user's own prompts, verbatim, so their intent and exact wording survive the summary. They are not new requests: do not redo work the summary says is done. The last one is the current ask.",
 	];
 	if (pins.length > 0) {
 		out.push('', '## Pinned prompts (always apply)');
 		for (const pin of pins) out.push('- ' + pin);
+		if (omittedPins > 0) {
+			out.push('- (' + omittedPins + ' older pinned prompt(s) did not fit; they are in the transcript.)');
+		}
 	}
 	out.push('', "## The user's last " + recent.length + ' prompts, oldest first (the last one is the current ask)');
 	recent.forEach((text, i) => out.push(i + 1 + '. ' + text));

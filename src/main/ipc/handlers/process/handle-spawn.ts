@@ -1120,10 +1120,18 @@ async function handleProcessSpawnImpl(
 	// user's own prompts back after a compaction, through `--settings`, so it
 	// reaches only the Claude sessions Maestro launches. Codex keeps the newest
 	// user messages through compaction on its own. An unavailable hook never
-	// stops the spawn.
+	// stops the spawn. The path is kept only when this launch took it (an
+	// agent's own `--settings` wins), so the quota replay below matches.
+	let compactRefeedSettings: string | null = null;
 	if (agent?.id === 'claude-code' && !isSshEnabled && harnessControlMode !== 'native') {
 		const refeedSettings = await ensureCompactRefeedHook(app.getPath('userData'));
-		if (refeedSettings) finalArgs = withCompactRefeedSettings(finalArgs, refeedSettings);
+		const withRefeed = refeedSettings
+			? withCompactRefeedSettings(finalArgs, refeedSettings)
+			: finalArgs;
+		if (withRefeed !== finalArgs) {
+			finalArgs = withRefeed;
+			compactRefeedSettings = refeedSettings;
+		}
 	}
 
 	signal.throwIfAborted();
@@ -1857,6 +1865,9 @@ async function handleProcessSpawnImpl(
 		// spawn uses the same environment as the original turn even if settings
 		// change before the quota retry fires.
 		const originalGlobalShellEnvVars = globalShellEnvVars;
+		// The replay rebuilds its args from the agent's API args, which never
+		// held the compact re-feed settings this turn was launched with.
+		const originalCompactRefeedSettings = compactRefeedSettings;
 
 		deps.interactiveReplayController.registerInteractiveReplay(config.sessionId, {
 			configDirKey: resolvedConfigDirKey,
@@ -1925,7 +1936,9 @@ async function handleProcessSpawnImpl(
 					toolType: originalConfig.toolType,
 					cwd: originalConfig.cwd,
 					command: apiCommandToSpawn,
-					args: apiArgs,
+					args: originalCompactRefeedSettings
+						? withCompactRefeedSettings(apiArgs, originalCompactRefeedSettings)
+						: apiArgs,
 					prompt: originalEffectivePrompt,
 					requiresPty: originalAgent.requiresPty,
 					contextWindow: originalContextWindow,
