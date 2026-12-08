@@ -18,6 +18,11 @@ import {
 	type ClosedTabCommandResult,
 } from '../../../shared/closedTabCommands';
 import {
+	normalizeRecallCommandResult,
+	type RecallCommandRequest,
+	type RecallCommandResult,
+} from '../../../shared/recallCommands';
+import {
 	normalizeMessagePinCommandResult,
 	type MessagePinCommandRequest,
 	type MessagePinCommandResult,
@@ -28,6 +33,15 @@ import {
  * renderer's own content budget plus a flush, inside the CLI's 10 s deadline.
  */
 const CLOSED_TAB_REOPEN_REPLY_MS = 9_000;
+
+/**
+ * How long main waits for the renderer to answer a `recall search` or `recall
+ * open`. A search reads every agent's messages, and an open may reopen a closed
+ * tab first, so both get longer than a plain read. The CLI waits past this
+ * (`RECALL_CLI_REPLY_MS` in `src/cli/commands/recall.ts`) so this fallback is
+ * what it reports.
+ */
+const RECALL_REPLY_MS = 15_000;
 
 /**
  * How long a single remote rename may hold its per-tab queue slot without the
@@ -314,6 +328,24 @@ export function registerTabCallbacks(
 			fallback: { success: false, error: 'Maestro did not answer the closed-tab request' },
 			parse: normalizeClosedTabCommandResult,
 			timeoutMs: request.action === 'reopen' ? CLOSED_TAB_REOPEN_REPLY_MS : undefined,
+			args: [request],
+		});
+	});
+
+	// `maestro-cli recall`. The corpus is the renderer's. A search spans every
+	// agent and names none, so the main window answers it; an open is answered
+	// by the window that owns the agent, which is the one that can show it.
+	server.setRecallCommandCallback(async (request: RecallCommandRequest) => {
+		const targetWindow =
+			request.action === 'open' ? resolveSessionWindow(request.agentId) : getMainWindow();
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for recallCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		return requestFromRenderer<RecallCommandResult>(targetWindow, 'remote:recallCommand', {
+			fallback: { success: false, error: 'Maestro did not answer the Recall request' },
+			parse: normalizeRecallCommandResult,
+			timeoutMs: RECALL_REPLY_MS,
 			args: [request],
 		});
 	});
