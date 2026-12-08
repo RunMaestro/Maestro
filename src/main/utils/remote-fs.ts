@@ -2345,6 +2345,52 @@ export interface ListTreeOptions {
 }
 
 /**
+ * A `find -name` glob that matches exactly the names `shouldIgnore()` matches for `pattern`,
+ * which compares case-insensitively and reads only `*` and `?` as wildcards: an ASCII letter
+ * becomes a bracket of both cases (`[nN]`), and `[`, `]` and `\` are escaped so `find` reads
+ * them as the literal characters `shouldIgnore()` sees. A non-ASCII letter keeps its case: a
+ * bracket of multibyte characters means different things in different remote locales.
+ */
+export function caseFoldedFindGlob(pattern: string): string {
+	let glob = '';
+	for (const ch of pattern) {
+		if (/^[a-z]$/i.test(ch)) glob += `[${ch.toLowerCase()}${ch.toUpperCase()}]`;
+		else if (ch === '[' || ch === ']' || ch === '\\') glob += `\\${ch}`;
+		else glob += ch;
+	}
+	return glob;
+}
+
+/**
+ * The `find` expression that skips ignored names and excluded paths, ending in `-o` so the
+ * action that follows runs only on what survives (empty when nothing is skipped). A pruned
+ * directory is not entered, and a file whose name matches is not acted on.
+ *
+ * `ignorePatterns` go to `-name`, which matches base names only, so a pattern holding a `/` is
+ * dropped. With `foldCase` each one is matched as `shouldIgnore()` matches it
+ * ({@link caseFoldedFindGlob}); without it, verbatim and case-sensitively. `excludePaths` are
+ * root-relative and go to `-path`.
+ */
+function findPruneClause(
+	ignorePatterns: string[],
+	excludePaths: string[] = [],
+	options: { foldCase?: boolean } = {}
+): string {
+	const terms: string[] = [];
+	for (const pattern of ignorePatterns) {
+		if (!pattern || pattern.includes('/')) continue;
+		terms.push(`-name ${shellEscape(options.foldCase ? caseFoldedFindGlob(pattern) : pattern)}`);
+	}
+	for (const excludePath of excludePaths) {
+		// A leading `./`, so it matches the paths `find . -mindepth 1` produces.
+		const cleaned = excludePath.replace(/^\.?\/+/, '');
+		if (!cleaned) continue;
+		terms.push(`-path ${shellEscape(`./${cleaned}`)}`);
+	}
+	return terms.length > 0 ? `\\( ${terms.join(' -o ')} \\) -prune -o` : '';
+}
+
+/**
  * Whether one `find -L` error line (under `LC_ALL=C`) is a symlink-loop report, which the walk
  * already skipped. Read from the line's structure, never from words anywhere in it: a path is
  * remote text, and a folder named "causes a cycle" must not hide its own permission error.
@@ -2426,27 +2472,7 @@ export async function listTreeRemote(
 	const maxFiles = options.maxFiles;
 
 	const escapedRoot = shellEscapeRemotePath(rootPath);
-
-	// Single-quote each pattern for safe interpolation into the find command.
-	// Inside single quotes, the shell does not expand anything; embedded quotes
-	// are escaped with the standard '"'"' idiom.
-	const sqQuote = (s: string): string => `'${s.replace(/'/g, "'\\''")}'`;
-
-	const pruneTerms: string[] = [];
-	for (const pattern of rawIgnore) {
-		// `find -name` matches base names only; skip path-bearing patterns.
-		if (!pattern || pattern.includes('/')) continue;
-		pruneTerms.push(`-name ${sqQuote(pattern)}`);
-	}
-	for (const excludePath of rawExclude) {
-		// Normalize to a leading `./` so it matches the relative paths produced
-		// by `find . -mindepth 1`.
-		const cleaned = excludePath.replace(/^\.?\/+/, '');
-		if (!cleaned) continue;
-		pruneTerms.push(`-path ${sqQuote(`./${cleaned}`)}`);
-	}
-
-	const pruneClause = pruneTerms.length > 0 ? `\\( ${pruneTerms.join(' -o ')} \\) -prune -o` : '';
+	const pruneClause = findPruneClause(rawIgnore, rawExclude);
 
 	// Both finds walk the same tree with the same prune and depth, so the directory walk's
 	// errors are every unreadable folder. A strict walk keeps them (in a remote temp file, so they
@@ -2552,6 +2578,71 @@ export async function listTreeRemote(
 	return { success: true, data: { directories, files, truncated, fileSizes } };
 }
 
+/** Result of {@link treeTotalsRemote}. */
+export interface RemoteTreeTotals {
+	fileCount: number;
+	folderCount: number;
+	/** Sum of the counted files' sizes, in bytes. */
+	totalSize: number;
+}
+
+/**
+ * Count a remote tree's files and folders and sum the files' sizes, in one SSH round trip that
+ * sends back two lines however large the tree is. No path crosses the wire.
+ *
+ * The walk is {@link listTreeRemote}'s (`find -L`, the same depth), with every ignore pattern
+ * matched the way `shouldIgnore()` matches it, case-insensitively ({@link caseFoldedFindGlob}),
+ * so the totals are the ones a client-side `shouldIgnore()` pass over the full listing would
+ * give. Each entry is counted from a `stat` line of its own rather than from its path, so a name
+ * holding a newline still counts once. GNU `stat -c` is tried first, then BSD `stat -f` (macOS),
+ * as `listTreeRemote()` does; `awk` does the sums, and prints the byte total with `%.0f` so a
+ * large one is not written in exponent form.
+ */
+export async function treeTotalsRemote(
+	rootPath: string,
+	options: Pick<ListTreeOptions, 'maxDepth' | 'ignorePatterns'>,
+	sshRemote: SshRemoteConfig,
+	deps: RemoteFsDeps = defaultDeps
+): Promise<RemoteFsResult<RemoteTreeTotals>> {
+	const maxDepth = options.maxDepth ?? 5;
+	const prune = findPruneClause(options.ignorePatterns ?? [], [], { foldCase: true });
+	const walk = (type: 'd' | 'f') =>
+		`find -L . -mindepth 1 -maxdepth ${maxDepth} ${prune} -type ${type} -exec stat -L "$__o" "$__f" {} + 2>/dev/null`;
+	const DIRS = '__MAESTRO_TREE_DIRS__';
+	const FILES = '__MAESTRO_TREE_FILES__';
+	const remoteCommand =
+		`cd ${shellEscapeRemotePath(rootPath)} 2>/dev/null || { echo "__CD_ERROR__"; exit 0; }; ` +
+		`if stat -c %s . >/dev/null 2>&1; then __o=-c; __f=%s; else __o=-f; __f=%z; fi; ` +
+		`${walk('d')} | awk 'END { printf "${DIRS} %d\\n", NR }'; ` +
+		`${walk('f')} | awk '{ n++; s += $1 } END { printf "${FILES} %d %.0f\\n", n, s }'`;
+
+	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
+
+	if (result.stdout.startsWith('__CD_ERROR__')) {
+		return { success: false, error: `Directory not found or not accessible: ${rootPath}` };
+	}
+	if (result.exitCode !== 0) {
+		return {
+			success: false,
+			error: result.stderr || `find failed with exit code ${result.exitCode}`,
+		};
+	}
+
+	const dirs = new RegExp(`^${DIRS} (\\d+)\\r?$`, 'm').exec(result.stdout);
+	const files = new RegExp(`^${FILES} (\\d+) (\\d+)\\r?$`, 'm').exec(result.stdout);
+	if (!dirs || !files) {
+		return { success: false, error: `Could not read the totals of ${rootPath}` };
+	}
+	return {
+		success: true,
+		data: {
+			folderCount: parseInt(dirs[1], 10),
+			fileCount: parseInt(files[1], 10),
+			totalSize: Number(files[2]),
+		},
+	};
+}
+
 /** One regular file from {@link listFilesWithStatsRemote}. Times are milliseconds. */
 export interface RemoteFileWithStats {
 	/** Path relative to the listed root, `/`-separated, with no leading `./`. */
@@ -2587,10 +2678,8 @@ export async function listFilesWithStatsRemote(
 	sshRemote: SshRemoteConfig,
 	deps: RemoteFsDeps = defaultDeps
 ): Promise<RemoteFsResult<RemoteFileWithStats[]>> {
-	const pruneTerms = pruneNames
-		.filter((name) => name && !name.includes('/'))
-		.map((name) => `-name ${shellEscape(name)}`);
-	const pruneClause = pruneTerms.length > 0 ? `\\( ${pruneTerms.join(' -o ')} \\) -prune -o ` : '';
+	const prune = findPruneClause(pruneNames);
+	const pruneClause = prune ? `${prune} ` : '';
 
 	// Space-separated fields: the four numbers never contain a space, so the
 	// path is everything after the fourth one, spaces included.
