@@ -107,8 +107,10 @@ describe('openWritableSqliteTarget', () => {
 			const stat = await fs.stat(file);
 			vi.mocked(Database).mockClear();
 
+			// On 64-bit Windows NTFS, stat.ino can exceed Number.MAX_SAFE_INTEGER so `stat.ino + 1 === stat.ino`.
+			const differentIno = stat.ino === 1 ? 2 : 1;
 			expect(() =>
-				openWritableSqliteTarget({ filePath: file, dev: stat.dev, ino: stat.ino + 1 })
+				openWritableSqliteTarget({ filePath: file, dev: stat.dev, ino: differentIno })
 			).toThrow(sqliteFileReplacedMessage(file));
 			expect(Database).not.toHaveBeenCalled();
 		} finally {
