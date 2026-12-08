@@ -3168,6 +3168,7 @@ app
 				prepareMaestroSystemPromptCli(agent, {
 					readSystemOneAccess: localSystemOneAccess,
 					readAgents: () => sessionsStore.get('sessions', []) as SessionInfo[],
+					readGroups: () => groupsStore.get('groups', []),
 					consultChain,
 				}),
 			issueRunToken: (agentId, ttlMs, receiptToolId, unattended) =>

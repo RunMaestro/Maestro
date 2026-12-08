@@ -344,6 +344,8 @@ function printConfigLines(config: Record<string, unknown>): void {
 		groupPeerAccess: 'Peers in my group',
 		worktreePeerAccess: 'Worktree family peers',
 		allPeerAccess: 'All agents as peers',
+		leadPeerAccess: 'Group leads as peers',
+		subLeadPeerAccess: 'Sub-group leads as peers',
 		customModel: 'Model',
 		customEffort: 'Effort',
 		customContextWindow: 'Context window',

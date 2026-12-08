@@ -191,9 +191,7 @@ describe('WizardContext', () => {
 			expect(typeof result.current.setDetectedAgentPath).toBe('function');
 			expect(typeof result.current.setDirectoryError).toBe('function');
 			expect(typeof result.current.setPeerAgents).toBe('function');
-			expect(typeof result.current.setGroupPeerAccess).toBe('function');
-			expect(typeof result.current.setWorktreePeerAccess).toBe('function');
-			expect(typeof result.current.setAllPeerAccess).toBe('function');
+			expect(typeof result.current.setPeerGrant).toBe('function');
 
 			// Conversation
 			expect(typeof result.current.addMessage).toBe('function');
@@ -933,15 +931,15 @@ describe('WizardContext', () => {
 			const { result } = renderHook(() => useWizard(), { wrapper });
 
 			act(() => {
-				result.current.setGroupPeerAccess({ read: true, write: false });
-				result.current.setWorktreePeerAccess({ read: true, write: true });
+				result.current.setPeerGrant('groupPeerAccess', { read: true, write: false });
+				result.current.setPeerGrant('worktreePeerAccess', { read: true, write: true });
 			});
 			expect(result.current.state.groupPeerAccess).toEqual({ read: true, write: false });
 			expect(result.current.state.worktreePeerAccess).toEqual({ read: true, write: true });
 
 			act(() => {
-				result.current.setGroupPeerAccess(undefined);
-				result.current.setWorktreePeerAccess(undefined);
+				result.current.setPeerGrant('groupPeerAccess', undefined);
+				result.current.setPeerGrant('worktreePeerAccess', undefined);
 			});
 			expect(result.current.state.groupPeerAccess).toBeUndefined();
 			expect(result.current.state.worktreePeerAccess).toBeUndefined();
@@ -953,7 +951,7 @@ describe('WizardContext', () => {
 
 			act(() => {
 				result.current.setPeerAgents(peers);
-				result.current.setWorktreePeerAccess({ read: true, write: false });
+				result.current.setPeerGrant('worktreePeerAccess', { read: true, write: false });
 			});
 
 			expect(result.current.getSerializableState()).toEqual(
@@ -1361,8 +1359,6 @@ describe('WizardContext', () => {
 					directoryPath: '/test/path',
 					additionalDirectories: [],
 					peerAgents: [],
-					groupPeerAccess: undefined,
-					worktreePeerAccess: undefined,
 					isGitRepo: true,
 					conversationHistory: [],
 					confidenceLevel: 50,

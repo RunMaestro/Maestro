@@ -43,6 +43,7 @@ import {
 	normalizePeerAgents,
 	parsePeerAgentRows,
 	parsePeerGrantValue,
+	PEER_GRANT_FIELDS,
 	type PeerGrantField,
 } from '../../peerAgents';
 import type { PeerAccess, PeerAgent } from '../../types';
@@ -392,6 +393,8 @@ const AGENT_FIELDS: readonly AgentFieldSpec[] = [
 	},
 	peerGrantSpec('groupPeerAccess', 'Group peer grant'),
 	peerGrantSpec('worktreePeerAccess', 'Worktree peer grant'),
+	peerGrantSpec('subLeadPeerAccess', 'Sub-group leads peer grant'),
+	peerGrantSpec('leadPeerAccess', 'Group leads peer grant'),
 	peerGrantSpec('allPeerAccess', 'All-agents peer grant'),
 	nullable('peerDescription', 'peerDescription', 'How peers see this agent', str, true),
 ];
@@ -475,6 +478,14 @@ export const AGENT_PATCH_FEDERATION: Readonly<Record<AgentPatchField, Federation
 	worktreePeerAccess: {
 		scope: 'shared',
 		why: "The host's turns reach this agent's worktree family on the host.",
+	},
+	subLeadPeerAccess: {
+		scope: 'shared',
+		why: "The host's turns reach the leads of the groups nested in this agent's group on the host.",
+	},
+	leadPeerAccess: {
+		scope: 'shared',
+		why: "The host's turns reach the lead of every group on the host.",
 	},
 	allPeerAccess: {
 		scope: 'shared',
@@ -702,9 +713,7 @@ const IMPORT_GAP_KEYS: ReadonlySet<string> = new Set([
 	'harnessControlMode',
 	'contextWindowSource',
 	'peerAgents',
-	'groupPeerAccess',
-	'worktreePeerAccess',
-	'allPeerAccess',
+	...PEER_GRANT_FIELDS,
 	'peerDescription',
 ]);
 

@@ -144,6 +144,41 @@ describe('applyRemoteGroupSettings', () => {
 		});
 	});
 
+	describe('Group Lead', () => {
+		it('sets a member as lead, reports it, and clears it with null', async () => {
+			seed([group({ defaults: { nudgeMessage: 'N' } })], [member('bea'), member('bob')]);
+
+			const set = await applyRemoteGroupSettings(GROUP_ID, { leadAgentId: 'bea' });
+			expect(set).toMatchObject({ success: true, leadAgentId: 'bea', changed: ['Group Lead'] });
+			expect(storedGroup()).toMatchObject({ leadAgentId: 'bea', defaults: { nudgeMessage: 'N' } });
+
+			const cleared = await applyRemoteGroupSettings(GROUP_ID, { leadAgentId: null });
+			expect(cleared).toMatchObject({ success: true, leadAgentId: null });
+			expect('leadAgentId' in storedGroup()).toBe(false);
+		});
+
+		it('refuses an agent that is not a member, and writes nothing', async () => {
+			seed([group()], [member('bea'), member('fay', { groupId: 'other' })]);
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, { leadAgentId: 'fay' });
+			expect(result.success).toBe(false);
+			expect(result.error).toBe(
+				"fay is not in BACKEND. A group's lead must be one of its members."
+			);
+			expect(storedGroup().leadAgentId).toBeUndefined();
+		});
+
+		it('keeps the lead through a defaults-only write', async () => {
+			seed([group({ leadAgentId: 'bea' })], [member('bea')]);
+
+			const result = await applyRemoteGroupSettings(GROUP_ID, {
+				configPatch: { nudgeMessage: 'Be brief.' },
+			});
+			expect(result).toMatchObject({ success: true, leadAgentId: 'bea' });
+			expect(storedGroup().leadAgentId).toBe('bea');
+		});
+	});
+
 	describe('clearing', () => {
 		it('removes the defaults and keeps the label', async () => {
 			seed([group({ shortLabel: 'BE', defaults: { nudgeMessage: 'N' } })]);

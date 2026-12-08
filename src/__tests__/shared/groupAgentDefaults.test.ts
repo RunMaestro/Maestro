@@ -146,8 +146,8 @@ describe('PUBLISHABLE_KEYS and UNPUBLISHABLE_KEYS', () => {
 
 	it('puts every default in exactly one list', () => {
 		for (const key of UNPUBLISHABLE_KEYS) expect(PUBLISHABLE_KEYS).not.toContain(key);
-		// The full key list of `GroupAgentDefaults`, counted by hand: 30.
-		expect(PUBLISHABLE_KEYS.length + UNPUBLISHABLE_KEYS.length).toBe(30);
+		// The full key list of `GroupAgentDefaults`, counted by hand: 32.
+		expect(PUBLISHABLE_KEYS.length + UNPUBLISHABLE_KEYS.length).toBe(32);
 	});
 
 	it('does not list the pill label: it is not a default', () => {

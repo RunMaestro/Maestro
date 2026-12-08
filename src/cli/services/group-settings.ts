@@ -51,6 +51,7 @@ export interface GroupSettingsFlagOptions
 	modelSource?: string;
 	modelSourceContext?: string;
 	shortLabel?: string;
+	lead?: string;
 	clear?: boolean;
 	publish?: boolean;
 	onboarding?: string;
@@ -253,6 +254,11 @@ export function readGroupSettingsFlags(
 		}
 		request.shortLabel = label;
 	}
+	if (options.lead !== undefined) {
+		const raw = options.lead.trim();
+		// The app refuses an agent that is not a member (`groupLeadProblem()`).
+		request.leadAgentId = raw === '' || raw.toLowerCase() === 'none' ? null : resolveAgentId(raw);
+	}
 	if (options.clear) request.clearDefaults = true;
 	if (options.publish) request.publish = true;
 	const lifecyclePatch = readLifecycleFlags(options);
@@ -262,7 +268,7 @@ export function readGroupSettingsFlags(
 	if (!checked.ok) {
 		throw new Error(
 			checked.error === 'Nothing to update'
-				? 'Specify at least one field to update (e.g. --provider, --model, --env, --nudge, --peer, --short-label, --onboarding-prompt, --clear). Run "maestro-cli update-group-settings --help" for the full list.'
+				? 'Specify at least one field to update (e.g. --provider, --model, --env, --nudge, --peer, --short-label, --lead, --onboarding-prompt, --clear). Run "maestro-cli update-group-settings --help" for the full list.'
 				: checked.error
 		);
 	}
@@ -286,6 +292,12 @@ export interface GroupSettingsReport {
 	shortLabel: string | null;
 	/** What the Left Bar draws on a bookmarked agent's pill. */
 	badgeLabel: string;
+	/**
+	 * The Group Lead's agent id as stored, or `null` when the group names none.
+	 * A stored lead that has left the group is honored by nothing; `show agent`
+	 * and `list agents --reachable` read the live roster.
+	 */
+	leadAgentId: string | null;
 	/** `automatic`: Maestro abbreviated the name. */
 	badgeLabelSource: 'custom' | 'automatic';
 	/** The defaults a new agent in the group starts with, or `null` when none. */
@@ -304,6 +316,7 @@ export function describeGroupSettings(group: Group): GroupSettingsReport {
 		shortLabel,
 		badgeLabel: groupBadgeLabel(group),
 		badgeLabelSource: shortLabel ? 'custom' : 'automatic',
+		leadAgentId: group.leadAgentId || null,
 		defaults: group.defaults && Object.keys(group.defaults).length > 0 ? group.defaults : null,
 		lifecycle: normalizeGroupLifecycle(group.lifecycle) ?? null,
 	};
@@ -320,6 +333,8 @@ export function verifyPersistedGroupSettings(
 		shortLabel: string | null;
 		/** Checked only when the write reported it: an older app sends none. */
 		lifecycle?: GroupLifecycle | null;
+		/** Checked only when the write reported it: an older app sends none. */
+		leadAgentId?: string | null;
 	}
 ): string | null {
 	let stored: Group | undefined;
@@ -342,6 +357,11 @@ export function verifyPersistedGroupSettings(
 		canonicalJson(actual.lifecycle) !== canonicalJson(expected.lifecycle)
 	) {
 		mismatches.push('the lifecycle prompts on disk are not the ones the app reported storing');
+	}
+	if (expected.leadAgentId !== undefined && actual.leadAgentId !== expected.leadAgentId) {
+		mismatches.push(
+			`the Group Lead on disk is ${actual.leadAgentId ?? '(none)'}, expected ${expected.leadAgentId ?? '(none)'}`
+		);
 	}
 	if (actual.shortLabel !== expected.shortLabel) {
 		mismatches.push(

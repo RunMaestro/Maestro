@@ -1,4 +1,5 @@
 import { STEP_INDEX } from './constants';
+import { peerGrantAccessMap } from '../../../../shared/peerAgents';
 import type { SerializableWizardState, WizardState } from './types';
 
 const CANONICAL_WIZARD_STEPS = Object.keys(STEP_INDEX);
@@ -11,9 +12,7 @@ export function buildSerializableWizardState(state: WizardState): SerializableWi
 		directoryPath: state.directoryPath,
 		additionalDirectories: state.additionalDirectories,
 		peerAgents: state.peerAgents,
-		groupPeerAccess: state.groupPeerAccess,
-		worktreePeerAccess: state.worktreePeerAccess,
-		allPeerAccess: state.allPeerAccess,
+		...peerGrantAccessMap(state),
 		isGitRepo: state.isGitRepo,
 		conversationHistory: state.conversationHistory,
 		confidenceLevel: state.confidenceLevel,

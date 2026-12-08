@@ -59,11 +59,13 @@ describe('WizardContext reducer internals', () => {
 		expect(withRows.worktreePeerAccess).toBeUndefined();
 
 		const withGroup = wizardReducer(withRows, {
-			type: 'SET_GROUP_PEER_ACCESS',
+			type: 'SET_PEER_GRANT',
+			field: 'groupPeerAccess',
 			access: { read: true, write: true },
 		});
 		const withBoth = wizardReducer(withGroup, {
-			type: 'SET_WORKTREE_PEER_ACCESS',
+			type: 'SET_PEER_GRANT',
+			field: 'worktreePeerAccess',
 			access: { read: true, write: false },
 		});
 		expect(withBoth.peerAgents).toBe(peers);
@@ -72,19 +74,42 @@ describe('WizardContext reducer internals', () => {
 		expect(withBoth.allPeerAccess).toBeUndefined();
 
 		const withAll = wizardReducer(withBoth, {
-			type: 'SET_ALL_PEER_ACCESS',
+			type: 'SET_PEER_GRANT',
+			field: 'allPeerAccess',
 			access: { read: false, write: true },
 		});
 		expect(withAll.allPeerAccess).toEqual({ read: false, write: true });
 		expect(withAll.worktreePeerAccess).toEqual({ read: true, write: false });
 	});
 
-	it('switches a grant off by storing it as absent', () => {
-		const on = wizardReducer(initialState, {
-			type: 'SET_GROUP_PEER_ACCESS',
+	it('sets the lead grants like any other grant, one field at a time', () => {
+		const withLeads = wizardReducer(initialState, {
+			type: 'SET_PEER_GRANT',
+			field: 'leadPeerAccess',
 			access: { read: true, write: false },
 		});
-		const off = wizardReducer(on, { type: 'SET_GROUP_PEER_ACCESS', access: undefined });
+		const withSubLeads = wizardReducer(withLeads, {
+			type: 'SET_PEER_GRANT',
+			field: 'subLeadPeerAccess',
+			access: { read: true, write: true },
+		});
+
+		expect(withSubLeads.leadPeerAccess).toEqual({ read: true, write: false });
+		expect(withSubLeads.subLeadPeerAccess).toEqual({ read: true, write: true });
+		expect(withSubLeads.groupPeerAccess).toBeUndefined();
+	});
+
+	it('switches a grant off by storing it as absent', () => {
+		const on = wizardReducer(initialState, {
+			type: 'SET_PEER_GRANT',
+			field: 'groupPeerAccess',
+			access: { read: true, write: false },
+		});
+		const off = wizardReducer(on, {
+			type: 'SET_PEER_GRANT',
+			field: 'groupPeerAccess',
+			access: undefined,
+		});
 
 		expect(off.groupPeerAccess).toBeUndefined();
 	});
@@ -95,10 +120,11 @@ describe('WizardContext reducer internals', () => {
 				type: 'SET_PEER_AGENTS',
 				peers: [{ sessionId: 'agent-a', read: true, write: true }],
 			}),
-			{ type: 'SET_WORKTREE_PEER_ACCESS', access: { read: true, write: false } }
+			{ type: 'SET_PEER_GRANT', field: 'worktreePeerAccess', access: { read: true, write: false } }
 		);
 		const dirtier = wizardReducer(dirty, {
-			type: 'SET_ALL_PEER_ACCESS',
+			type: 'SET_PEER_GRANT',
+			field: 'allPeerAccess',
 			access: { read: true, write: true },
 		});
 

@@ -19,6 +19,9 @@
  * reaches the first, and the user put the second on the canvas and has not
  * connected it. The first edge turns a placed node into a spill node.
  *
+ * A Group Lead (`src/shared/groupLead.ts`) is drawn as a hub in any state: a
+ * thicker border and the lead mark before its name.
+ *
  * The node data holds an agent id and never a name. The name, the provider and
  * the group are read from the session store on every render, so a rename shows
  * at once and a stale name has nowhere to come from.
@@ -27,7 +30,7 @@
 import { memo, type CSSProperties } from 'react';
 import { Handle, Position, type NodeProps } from 'reactflow';
 import { useShallow } from 'zustand/react/shallow';
-import { ArrowUpRight, GripVertical, Unplug } from 'lucide-react';
+import { ArrowUpRight, Award, GripVertical, Unplug } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { DelegationGraphNode } from '../../../../shared/delegationGraph';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
@@ -157,6 +160,8 @@ export const AgentDelegationNode = memo(function AgentDelegationNode({
 		groupId ? store.groups.find((candidate) => candidate.id === groupId) : undefined
 	);
 
+	// The group names this agent, and the agent is in it: a live Group Lead.
+	const isLead = !!group && group.leadAgentId === sessionId;
 	const isSpill = state === 'spill';
 	const isIsolated = state === 'isolated';
 	const isPlaced = state === 'placed';
@@ -176,6 +181,7 @@ export const AgentDelegationNode = memo(function AgentDelegationNode({
 		name,
 		provider,
 		group?.name,
+		isLead ? `Group Lead of ${group?.name}` : undefined,
 		isOutside ? 'outside this group' : undefined,
 		isIsolated ? 'no peers' : undefined,
 		isPlaced ? 'no edge yet' : undefined,
@@ -187,6 +193,7 @@ export const AgentDelegationNode = memo(function AgentDelegationNode({
 		<div
 			data-testid="agent-delegation-node"
 			data-node-state={state}
+			data-group-lead={isLead || undefined}
 			title={summary}
 			style={{
 				minWidth: AGENT_DELEGATION_NODE_MIN_WIDTH,
@@ -195,7 +202,7 @@ export const AgentDelegationNode = memo(function AgentDelegationNode({
 				borderRadius: 8,
 				willChange: 'transform',
 				backgroundColor: colors.bgMain,
-				borderWidth: 2,
+				borderWidth: isLead ? 3 : 2,
 				borderStyle: AGENT_DELEGATION_NODE_BORDER_STYLE[state],
 				borderColor,
 				boxShadow: selected ? `0 4px 16px ${glowColor}30` : '0 2px 8px rgba(0,0,0,0.3)',
@@ -238,6 +245,14 @@ export const AgentDelegationNode = memo(function AgentDelegationNode({
 				}}
 			>
 				<div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+					{isLead && (
+						<Award
+							size={13}
+							aria-label="Group Lead"
+							data-testid="agent-delegation-node-lead"
+							style={{ color: colors.warning, flexShrink: 0 }}
+						/>
+					)}
 					<span
 						style={{
 							color: colors.textMain,

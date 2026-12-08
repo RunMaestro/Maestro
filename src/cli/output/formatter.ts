@@ -916,21 +916,26 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 	// different lists (a grant adds no row, an exclusion row removes a peer), so
 	// both are printed. Skipped for an agent with no peer configuration at all.
 	if (agent.peers) {
-		const { rows, groupGrant, worktreeGrant, allGrant, roster } = agent.peers;
-		if (rows.length > 0 || groupGrant.on || worktreeGrant.on || allGrant.on) {
+		const { rows, roster } = agent.peers;
+		// Every derived grant, in the Peers tab's words. A grant that needs a
+		// group says so when the agent is in none.
+		const grants = [
+			{ label: 'Group peers:', report: agent.peers.groupGrant, needsGroup: true },
+			{ label: 'Worktree peers:', report: agent.peers.worktreeGrant, needsGroup: false },
+			{ label: 'Sub-group leads:', report: agent.peers.subLeadGrant, needsGroup: true },
+			{ label: 'Group leads:', report: agent.peers.leadGrant, needsGroup: false },
+			{ label: 'All agents:', report: agent.peers.allGrant, needsGroup: false },
+		];
+		if (rows.length > 0 || grants.some(({ report }) => report?.on)) {
 			lines.push('');
 			lines.push(bold(c('cyan', 'PEERS')));
 			lines.push('');
-			lines.push(
-				`  ${c('white', 'Group peers:')}     ${groupGrant.on ? groupGrant.access : dim('off')}` +
-					(groupGrant.on && !agent.groupId ? dim(' (agent is in no group)') : '')
-			);
-			lines.push(
-				`  ${c('white', 'Worktree peers:')}  ${worktreeGrant.on ? worktreeGrant.access : dim('off')}`
-			);
-			lines.push(
-				`  ${c('white', 'All agents:')}      ${allGrant.on ? allGrant.access : dim('off')}`
-			);
+			for (const { label, report, needsGroup } of grants) {
+				lines.push(
+					`  ${c('white', label.padEnd(16))} ${report?.on ? report.access : dim('off')}` +
+						(report?.on && needsGroup && !agent.groupId ? dim(' (agent is in no group)') : '')
+				);
+			}
 			if (rows.length > 0) {
 				lines.push('');
 				lines.push(`  ${c('white', 'Explicit rows:')}`);
@@ -946,8 +951,9 @@ export function formatAgentDetail(agent: AgentDetailDisplay): string {
 			} else {
 				lines.push(`  ${c('white', 'Can reach:')}`);
 				for (const peer of roster) {
+					const lead = peer.leadOf ? ` ${c('yellow', `lead of ${peer.leadOf}`)}` : '';
 					lines.push(
-						`    ${peer.name} ${dim(`(${peer.sessionId})`)}  ${peer.access} ${dim(`[${peer.source}]`)}`
+						`    ${peer.name} ${dim(`(${peer.sessionId})`)}${lead}  ${peer.access} ${dim(`[${peer.source}]`)}`
 					);
 				}
 			}
@@ -2588,6 +2594,8 @@ export function describeGroupDefaultValue(
 		}
 		case 'groupPeerAccess':
 		case 'worktreePeerAccess':
+		case 'subLeadPeerAccess':
+		case 'leadPeerAccess':
 		case 'allPeerAccess':
 			return value ? peerAccessLabel(value as { read: boolean; write: boolean }) : 'off';
 		case 'additionalDirectories': {
@@ -2617,6 +2625,8 @@ export interface GroupSettingsView {
 	shortLabel: string | null;
 	badgeLabel: string;
 	badgeLabelSource: 'custom' | 'automatic';
+	/** The Group Lead's agent id. Absent on a view built before Group Leads existed. */
+	leadAgentId?: string | null;
 	defaults: GroupAgentDefaults | null;
 	/** Absent on a view built before lifecycle prompts existed. */
 	lifecycle?: GroupLifecycle | null;
@@ -2659,6 +2669,7 @@ export function formatGroupSettings(group: GroupSettingsView): string {
 		`  ${c('white', 'Pill label:')}  ${group.badgeLabel} ${dim(
 			group.badgeLabelSource === 'custom' ? '(custom)' : '(automatic, abbreviated from the name)'
 		)}`,
+		`  ${c('white', 'Group Lead:')}  ${group.leadAgentId ?? dim('none')}`,
 		'',
 	];
 	if (!group.defaults) {
@@ -2688,6 +2699,7 @@ export function formatGroupSettingsUpdate(
 	if (changed.length > 0) lines.push(`  Changed: ${changed.join(', ')}`);
 	else lines.push(dim('  The profile already held these values.'));
 	lines.push(`  Pill label: ${group.badgeLabel} ${dim(`(${group.badgeLabelSource})`)}`);
+	lines.push(`  Group Lead: ${group.leadAgentId ?? dim('none')}`);
 	if (publish) {
 		const count = publish.agents.length;
 		lines.push(

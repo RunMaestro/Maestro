@@ -55,6 +55,19 @@ describe('parseGroupSettingsUpdateRequest', () => {
 		});
 	});
 
+	it('reads a Group Lead on its own, and null as no lead', () => {
+		expect(parseGroupSettingsUpdateRequest({ leadAgentId: 'bea' })).toEqual({
+			ok: true,
+			request: { leadAgentId: 'bea' },
+		});
+		expect(parseGroupSettingsUpdateRequest({ leadAgentId: null })).toEqual({
+			ok: true,
+			request: { leadAgentId: null },
+		});
+		expect(parseGroupSettingsUpdateRequest({ leadAgentId: '' }).ok).toBe(false);
+		expect(parseGroupSettingsUpdateRequest({ leadAgentId: 7 }).ok).toBe(false);
+	});
+
 	it('rejects wrongly typed fields', () => {
 		expect(parseGroupSettingsUpdateRequest({ shortLabel: 3 }).ok).toBe(false);
 		expect(parseGroupSettingsUpdateRequest({ publish: 'yes' }).ok).toBe(false);

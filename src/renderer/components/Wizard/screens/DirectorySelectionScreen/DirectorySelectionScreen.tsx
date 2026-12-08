@@ -24,6 +24,7 @@ import {
 	useSkipPlaybookLaunch,
 } from './hooks';
 import type { DirectorySelectionScreenProps } from './types';
+import { peerGrantAccessMap } from '../../../../../shared/peerAgents';
 import { getWizardYoloFlag } from './utils/yoloFlag';
 
 export function DirectorySelectionScreen({
@@ -37,9 +38,7 @@ export function DirectorySelectionScreen({
 		setDirectoryPath,
 		setAdditionalDirectories,
 		setPeerAgents,
-		setGroupPeerAccess,
-		setWorktreePeerAccess,
-		setAllPeerAccess,
+		setPeerGrant,
 		setIsGitRepo,
 		setDirectoryError,
 		setHasExistingAutoRunDocs,
@@ -211,12 +210,8 @@ export function DirectorySelectionScreen({
 							theme={theme}
 							peers={state.peerAgents}
 							onChange={setPeerAgents}
-							groupAccess={state.groupPeerAccess}
-							onGroupAccessChange={setGroupPeerAccess}
-							worktreeAccess={state.worktreePeerAccess}
-							onWorktreeAccessChange={setWorktreePeerAccess}
-							allAccess={state.allPeerAccess}
-							onAllAccessChange={setAllPeerAccess}
+							grants={peerGrantAccessMap(state)}
+							onGrantChange={setPeerGrant}
 							{...peerFleet}
 						/>
 					</div>

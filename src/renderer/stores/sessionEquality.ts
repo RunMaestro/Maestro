@@ -1,4 +1,5 @@
 import type { AITab, PeerAccess, PeerAgent, Session } from '../types';
+import { PEER_GRANT_FIELDS } from '../../shared/peerAgents';
 
 // Parked token streaming does not change chrome. Compare the identity and
 // remembered selections so updates still reach provider-aware consumers.
@@ -424,9 +425,7 @@ export function delegationRosterEquality(a: Session[], b: Session[]): boolean {
 			x.groupId !== y.groupId ||
 			x.parentSessionId !== y.parentSessionId ||
 			x.peerDescription !== y.peerDescription ||
-			!peerAccessEqual(x.groupPeerAccess, y.groupPeerAccess) ||
-			!peerAccessEqual(x.worktreePeerAccess, y.worktreePeerAccess) ||
-			!peerAccessEqual(x.allPeerAccess, y.allPeerAccess) ||
+			PEER_GRANT_FIELDS.some((field) => !peerAccessEqual(x[field], y[field])) ||
 			!peerAgentsEqual(x.peerAgents, y.peerAgents)
 		) {
 			return false;

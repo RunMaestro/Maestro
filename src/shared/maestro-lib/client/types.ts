@@ -357,6 +357,10 @@ export interface AgentPatch {
 	worktreePeerAccess?: PeerAccess | null;
 	/** The all-agents grant: every other agent on the host. `null` is off. */
 	allPeerAccess?: PeerAccess | null;
+	/** The group leads grant: the lead of every group on the host. `null` is off. */
+	leadPeerAccess?: PeerAccess | null;
+	/** The sub-group leads grant: the leads of groups nested in this agent's group. `null` is off. */
+	subLeadPeerAccess?: PeerAccess | null;
 	/** How peers see this agent: its advertised specialty. */
 	peerDescription?: string | null;
 }

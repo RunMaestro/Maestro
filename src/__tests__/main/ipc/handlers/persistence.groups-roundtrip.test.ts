@@ -127,6 +127,8 @@ const EVERY_DEFAULT: Required<GroupAgentDefaults> = {
 	groupPeerAccess: { read: true, write: false },
 	worktreePeerAccess: { read: false, write: false },
 	allPeerAccess: { read: true, write: true },
+	leadPeerAccess: { read: true, write: false },
+	subLeadPeerAccess: { read: false, write: true },
 	// SSH
 	sessionSshRemoteConfig: {
 		enabled: true,

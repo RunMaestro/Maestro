@@ -75,6 +75,9 @@ import {
 	type GroupDefaultsForm,
 } from './groupDefaultsForm';
 import { GroupPillLabelField } from './GroupPillLabelField';
+import { GroupLeadField } from './GroupLeadField';
+import { withGroupLead } from '../../../shared/groupLead';
+import { peerGrantAccessMap } from '../../../shared/peerAgents';
 import { LifecycleTab, type LifecycleAgentOption } from './LifecycleTab';
 import { PublishDefaultsDialog, type PublishDialogMember } from './PublishDefaultsDialog';
 import { isImeComposing } from '../../utils/ime';
@@ -152,9 +155,10 @@ export interface GroupSettingsModalProps {
  * fields removed. Every Models control here is a plain form field: the ones in
  * Edit Agent that apply at once write to a live agent, and a group has none.
  *
- * One field is about the group itself: the pill label (`Group.shortLabel`). It
- * is saved in the same write as the defaults, but it is not one of them. It is
- * never copied into an agent and never published to one.
+ * Two fields are about the group itself: the pill label (`Group.shortLabel`)
+ * and the Group Lead (`Group.leadAgentId`). They are saved in the same write as
+ * the defaults, but they are not among them. They are never copied into an
+ * agent and never published to one.
  *
  * A save that changes a default an agent already in the group could take asks
  * first where the change goes (`PublishDefaultsDialog`). A publish is a
@@ -197,6 +201,8 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 	});
 	// The group's own pill label. Not a default, so it is held apart from the form.
 	const [shortLabel, setShortLabel] = useState(() => group.shortLabel ?? '');
+	// The group's lead. Not a default either: a property of the group.
+	const [leadAgentId, setLeadAgentId] = useState(() => group.leadAgentId);
 	// The Lifecycle tab's prompts. Not defaults either: read at the event, never copied.
 	const [lifecycleDraft, setLifecycleDraft] = useState(() => lifecycleDraftFrom(group.lifecycle));
 	const [lifecycleError, setLifecycleError] = useState<GroupLifecycleProblem | null>(null);
@@ -342,22 +348,25 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 		[sessions, groups, group.id]
 	);
 
-	// The profile and the pill label, in one write. A blank label removes
-	// `shortLabel`. The label is not a default: it is no part of the diff below.
+	// The profile, the pill label and the lead, in one write. A blank label
+	// removes `shortLabel`. Neither is a default: no part of the diff below.
 	const writeProfile = useCallback(
 		(defaults: GroupAgentDefaults | undefined) => {
 			setGroups((prev) =>
 				prev.map((g) =>
 					g.id === group.id
-						? withGroupLifecycle(
-								withGroupShortLabel(withGroupDefaults(g, defaults), shortLabel),
-								lifecycleDraft
+						? withGroupLead(
+								withGroupLifecycle(
+									withGroupShortLabel(withGroupDefaults(g, defaults), shortLabel),
+									lifecycleDraft
+								),
+								leadAgentId
 							)
 						: g
 				)
 			);
 		},
-		[setGroups, group.id, shortLabel, lifecycleDraft]
+		[setGroups, group.id, shortLabel, lifecycleDraft, leadAgentId]
 	);
 
 	// Save builds the profile with every blank or default-valued field omitted
@@ -621,15 +630,24 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 							theme={theme}
 							idPrefix={TAB_ID_PREFIX}
 							lead={
-								// First on the page: the one field here that is about the group
+								// First on the page: the two fields here that are about the group
 								// itself and not about its agents.
-								<GroupPillLabelField
-									theme={theme}
-									groupName={group.name}
-									value={shortLabel}
-									onChange={setShortLabel}
-									onLeaveForSettings={onClose}
-								/>
+								<div className="space-y-4">
+									<GroupPillLabelField
+										theme={theme}
+										groupName={group.name}
+										value={shortLabel}
+										onChange={setShortLabel}
+										onLeaveForSettings={onClose}
+									/>
+									<GroupLeadField
+										theme={theme}
+										groupId={group.id}
+										groupName={group.name}
+										value={leadAgentId}
+										onChange={setLeadAgentId}
+									/>
+								</div>
 							}
 							workingDirectory={
 								<FormInput
@@ -921,13 +939,10 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 							idPrefix={TAB_ID_PREFIX}
 							peers={own.peerAgents}
 							onChange={(peers) => setField('peerAgents', peers)}
-							groupAccess={own.groupPeerAccess}
-							onGroupAccessChange={(access) => setField('groupPeerAccess', access)}
-							worktreeAccess={own.worktreePeerAccess}
-							onWorktreeAccessChange={(access) => setField('worktreePeerAccess', access)}
-							allAccess={own.allPeerAccess}
-							onAllAccessChange={(access) => setField('allPeerAccess', access)}
+							grants={peerGrantAccessMap(own)}
+							onGrantChange={(field, access) => setField(field, access)}
 							availableAgents={peerFleet.availableAgents}
+							groups={peerFleet.groups}
 							groupId={group.id}
 							groupName={group.name}
 						/>

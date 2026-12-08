@@ -8,6 +8,7 @@ import {
 	AlertCircle,
 	FolderTree,
 	ChevronRight,
+	Award,
 	Crown,
 	Pin,
 } from 'lucide-react';
@@ -24,6 +25,8 @@ import { AgentModePill } from './SessionList/AgentModePill';
 import { AutoRunErrorBadge } from './SessionList/AutoRunErrorBadge';
 import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
 import { useSettingsStore } from '../stores/settingsStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { groupLedBy } from '../../shared/groupLead';
 import { useSessionHasActiveOutage } from '../stores/retryStore';
 import { useBatchStore } from '../stores/batchStore';
 import { useAutoResumeEntry } from '../stores/autoRunResumeStore';
@@ -259,6 +262,10 @@ export const SessionItem = memo(function SessionItem({
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures.maestroCue);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const isPrimaryAgent = useSettingsStore((s) => s.primaryAgentId === session.id);
+	// The Group Lead mark: the group names this agent and it is still a member.
+	const leadOfGroup = useSessionStore((s) =>
+		session.groupId ? groupLedBy(session, s.groups)?.name : undefined
+	);
 	// Phone: the row is the name and the status dot. The provider line, location
 	// pills, git count, bookmark toggle, and the Cue / startup-command glyphs all
 	// come off - on a 390px drawer they crowded the name down to a few characters,
@@ -472,6 +479,18 @@ export const SessionItem = memo(function SessionItem({
 								aria-label="Primary Agent"
 							>
 								<Crown size={11} style={{ color: theme.colors.accent }} />
+							</span>
+						)}
+						{/* Group Lead marker: this agent is its group's gateway
+						    (Group Settings > General > Group Lead). */}
+						{leadOfGroup && (
+							<span
+								className="shrink-0 inline-flex"
+								title={`Group Lead of ${leadOfGroup}`}
+								aria-label={`Group Lead of ${leadOfGroup}`}
+								data-testid="session-group-lead"
+							>
+								<Award size={11} style={{ color: theme.colors.warning }} />
 							</span>
 						)}
 						<span

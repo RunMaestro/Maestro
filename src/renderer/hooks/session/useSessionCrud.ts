@@ -33,7 +33,11 @@ import { applyDefaultAgentTokenProxy } from '../../services/agentGateway';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { isCodexTransport, type CodexTransport } from '../../../shared/codexTransport';
 import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
-import type { PeerGrants } from '../../../shared/peerAgents';
+import {
+	peerGrantAccessMap,
+	writtenPeerGrantFields,
+	type PeerGrants,
+} from '../../../shared/peerAgents';
 import type { GroupDefaultsCreateExtras } from '../../../shared/groupAgentDefaults';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { logger } from '../../utils/logger';
@@ -330,9 +334,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 					// it is on: an absent field is what the roster reads as off.
 					peerAgents: peerGrants?.peerAgents,
 					peerDescription: peerGrants?.peerDescription,
-					groupPeerAccess: peerGrants?.groupPeerAccess,
-					worktreePeerAccess: peerGrants?.worktreePeerAccess,
-					allPeerAccess: peerGrants?.allPeerAccess,
+					...writtenPeerGrantFields(peerGrantAccessMap(peerGrants)),
 					// Group defaults the New Agent form has no control for, copied from
 					// the group the agent was created in. The token proxy mode and its
 					// background requests target are not among them: they are applied

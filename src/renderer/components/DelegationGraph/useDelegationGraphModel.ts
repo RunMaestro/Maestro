@@ -51,6 +51,8 @@ export function useDelegationGraphModel(
 	placedIds: readonly string[] = NONE_PLACED
 ): DelegationGraphModel {
 	const sessions = useRosterSessions();
+	// The groups name the Group Leads: a new lead reshapes the lead edges.
+	const groups = useSessionStore((s) => s.groups);
 	// The scope is keyed by its one varying field, so a caller that builds a new
 	// scope object on every render does not rebuild the model.
 	const groupId = scope.kind === 'group' ? scope.groupId : undefined;
@@ -64,9 +66,9 @@ export function useDelegationGraphModel(
 						? { kind: 'all' }
 						: { kind: 'group', groupId },
 				sessions,
-				{ placedIds }
+				{ placedIds, groups }
 			),
-		[groupId, sessionId, sessions, placedIds]
+		[groupId, sessionId, sessions, placedIds, groups]
 	);
 }
 

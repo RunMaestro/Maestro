@@ -3344,6 +3344,14 @@ program
 		'--all-peers <r|w|rw|off>',
 		'Grant access to every other agent, including agents created later, resolved live'
 	)
+	.option(
+		'--lead-peers <r|w|rw|off>',
+		'Grant access to the Group Lead of every group, resolved live'
+	)
+	.option(
+		'--sub-lead-peers <r|w|rw|off>',
+		"Grant access to the leads of the groups nested in this agent's group, resolved live"
+	)
 	.option('--background', 'Create the agent without selecting it (Left Bar selection stays put)')
 	.option('--focus', 'Select the new agent after creating it (default)')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -3563,6 +3571,11 @@ program
 	.option('--group-peers <r|w|rw|off>', 'Grant access to every other agent in the same group')
 	.option('--worktree-peers <r|w|rw|off>', "Grant access to the agent's worktree family")
 	.option('--all-peers <r|w|rw|off>', 'Grant access to every other agent')
+	.option('--lead-peers <r|w|rw|off>', 'Grant access to the Group Lead of every group')
+	.option(
+		'--sub-lead-peers <r|w|rw|off>',
+		"Grant access to the leads of the groups nested in the agent's group"
+	)
 	.option(
 		'--model <model>',
 		'Default model ("auto" lets the model router pick; empty string clears)'
@@ -3590,6 +3603,10 @@ program
 	.option(
 		'--short-label <text>',
 		"Text for the pill drawn beside the group's bookmarked agents, at most 12 characters (empty string returns to the automatic abbreviation). Display only: never copied or published"
+	)
+	.option(
+		'--lead <agent|none>',
+		'Set the Group Lead: a member agent (id, id prefix or name), or "none" for no lead. A property of the group: never copied or published'
 	)
 	.option(
 		'--clear',
@@ -3802,6 +3819,14 @@ program
 	.option(
 		'--all-peers <r|w|rw|off>',
 		'Grant access to every other agent, including agents created later, resolved live (off clears)'
+	)
+	.option(
+		'--lead-peers <r|w|rw|off>',
+		'Grant access to the Group Lead of every group, resolved live (off clears)'
+	)
+	.option(
+		'--sub-lead-peers <r|w|rw|off>',
+		"Grant access to the leads of the groups nested in this agent's group, resolved live (off clears)"
 	)
 	.option(
 		'--model <model>',

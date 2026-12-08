@@ -72,7 +72,7 @@ src/cli/
 │   ├── maestro-bridge-errors.ts # MaestroNotRunningError / UnsupportedCommandError / CommandTimeoutError (no imports)
 │   ├── session-command.ts   # Shared helpers for desktop-driving commands (see below)
 │   ├── agent-setting-flags.ts # The per-agent setting flags shared by create-agent, update-agent, update-group-settings
-│   ├── peer-flags.ts        # --peer / --peer-note / --remove-peer / --group-peers / --worktree-peers / --all-peers
+│   ├── peer-flags.ts        # --peer / --peer-note / --remove-peer / the grant flags (PEER_GRANT_FLAGS)
 │   ├── playbooks.ts         # Playbook file management
 │   └── storage.ts           # Electron Store file reader + SSH remote helpers
 ├── utils/                  # Argument parsing shared by commands
@@ -417,7 +417,7 @@ The setting flags are read by `buildConfigPatch()` (`services/agent-setting-flag
 
 - `--proxy-mode <off|passthrough|compress|compress-early>`, `--gateway-url`, `--model-source`, `--model-source-context`, `--tier <tier=target>` (repeatable), `--background-requests <target|none>`, `--system-one <on|off>`, and `--model auto` are the Models tab.
 - `--retry-on-availability`, `--retry-on-token-exhaustion`, `--codex-auto-reset` (`true|false|default`), `--additional-dir <path[:rw]>`, `--clear-additional-dirs`, `--env-park KEY`, `--env-unpark KEY` and `--share-history-to-project-dir` are applied by `applyAgentConfigExtras()` in `src/shared/agentConfigExtras.ts`, over `setKeysParked()` (`src/shared/parkedRecords.ts`) and `normalizeAdditionalDirectories()`. `default` writes `null`, which the patch reads as "drop the choice" (the retries are on by default, which is why it is not `false`).
-- `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`, `--all-peers` are the Peers tab (`peerAgentEdits` in the same patch). `--peer x:none` excludes a peer from a grant; `--remove-peer x` deletes the row.
+- `--peer`, `--peer-note`, `--remove-peer`, `--group-peers`, `--worktree-peers`, `--sub-lead-peers`, `--lead-peers`, `--all-peers` are the Peers tab (`peerAgentEdits` in the same patch). `--peer x:none` excludes a peer from a grant; `--remove-peer x` deletes the row.
 - `--json` reports the patch it sent, not the stored result. Read the result with `show agent <id> --json`.
 
 - `--group <id>` sends a `move_session_to_group` message (reuses the same write path as drag-and-drop in the Left Bar). Pass `none`, `null`, or `""` to ungroup. Supports partial group IDs via `resolveGroupId()`.

@@ -267,6 +267,12 @@ export interface TemplateContext {
 	 */
 	consultBudget?: ConsultBudgetStatus;
 	/**
+	 * The name of the group the agent being spawned leads (`groupLedBy()` in
+	 * `src/shared/groupLead.ts`), said in {{PEER_AGENTS}}. Unset for every agent
+	 * that is not a Group Lead.
+	 */
+	peerLeadsGroup?: string;
+	/**
 	 * What the System One system-prompt section says about the engine and the
 	 * budget (`systemOnePromptVariables`). A builder sets it only while a System
 	 * One request from this agent would be answered, which is exactly when the
@@ -832,6 +838,7 @@ export function substituteTemplateVariables(
 			agentId: session.id,
 			cliCommand: maestroCliCommand,
 			budget: context.consultBudget,
+			leadsGroup: context.peerLeadsGroup,
 		}),
 		AUTORUN_FOLDER:
 			autoRunFolder ||

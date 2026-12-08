@@ -17,6 +17,9 @@
  * Nothing is written when any step fails, so a refused flag leaves the group
  * as it was.
  *
+ * The Group Lead (`leadAgentId`) rides in the same write too, refused by
+ * `groupLeadProblem()` (the dialog's own check) when the agent is not a member.
+ *
  * The group's Onboarding and Offboarding prompts (`lifecyclePatch`) ride in the
  * same write, checked with the dialog's own validator. A `runLifecycle` request
  * writes nothing: it runs one stage's stored prompt now, through the runner the
@@ -37,6 +40,7 @@ import {
 	type GroupSettingsUpdateResult,
 } from '../../shared/groupSettingsUpdate';
 import { isWorktreeGroup } from '../../shared/types';
+import { groupLeadProblem, withGroupLead } from '../../shared/groupLead';
 import {
 	applyGroupLifecyclePatch,
 	groupLifecycleProblem,
@@ -91,6 +95,7 @@ export async function applyRemoteGroupSettings(
 			success: true,
 			defaults: group.defaults ?? null,
 			shortLabel: group.shortLabel ?? null,
+			leadAgentId: group.leadAgentId ?? null,
 			lifecycle: normalizeGroupLifecycle(group.lifecycle) ?? null,
 			changed: [],
 			lifecycleRun: outcome.report,
@@ -112,6 +117,13 @@ export async function applyRemoteGroupSettings(
 			`--short-label is ${shortLabel.length} characters. The pill holds ${GROUP_SHORT_LABEL_MAX_LENGTH}.`
 		);
 	}
+
+	if (request.leadAgentId !== undefined) {
+		const problem = groupLeadProblem(group, request.leadAgentId, store.sessions);
+		if (problem) return refuse(problem);
+	}
+	const nextLeadAgentId =
+		request.leadAgentId === undefined ? group.leadAgentId : (request.leadAgentId ?? undefined);
 
 	let defaults = group.defaults;
 	if (request.clearDefaults) {
@@ -145,9 +157,12 @@ export async function applyRemoteGroupSettings(
 	store.setGroups((prev) =>
 		prev.map((candidate) =>
 			candidate.id === groupId
-				? withGroupLifecycle(
-						withGroupShortLabel(withGroupDefaults(candidate, defaults), nextShortLabel),
-						lifecycle
+				? withGroupLead(
+						withGroupLifecycle(
+							withGroupShortLabel(withGroupDefaults(candidate, defaults), nextShortLabel),
+							lifecycle
+						),
+						nextLeadAgentId
 					)
 				: candidate
 		)
@@ -159,10 +174,12 @@ export async function applyRemoteGroupSettings(
 		success: true,
 		defaults: defaults ?? null,
 		shortLabel: nextShortLabel ?? null,
+		leadAgentId: nextLeadAgentId ?? null,
 		lifecycle: lifecycle ?? null,
 		changed: [
 			...summary.changed,
 			...summary.unpublished,
+			...((group.leadAgentId ?? undefined) !== nextLeadAgentId ? ['Group Lead'] : []),
 			...(request.lifecyclePatch ? lifecycleChangeNames(group.lifecycle, lifecycle) : []),
 		],
 	};

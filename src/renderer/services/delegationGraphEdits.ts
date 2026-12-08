@@ -138,8 +138,8 @@ export function writeDelegationEdge(
 
 /**
  * Exclude `targetId` from the peers of `sourceId`: write a row with NEITHER
- * bit into the source's roster. That row overrides every group and worktree
- * grant for that one peer, and it stays when a grant is switched off and on
+ * bit into the source's roster. That row overrides every derived grant for
+ * that one peer, and it stays when a grant is switched off and on
  * again. It is not a delete: the row is still in the agent's settings, on the
  * Peers tab, until the user removes it there.
  *
@@ -151,7 +151,7 @@ export function excludeDelegationPeer(
 	targetId: string,
 	description?: string
 ): DelegationEdgeRemoval {
-	const { sessions } = useSessionStore.getState();
+	const { sessions, groups } = useSessionStore.getState();
 	const source = sessions.find((session) => session.id === sourceId);
 	if (!source) return { ok: false, error: AGENT_NOT_FOUND };
 
@@ -161,7 +161,7 @@ export function excludeDelegationPeer(
 	});
 	if (!applied.ok) return applied;
 
-	const overrides = resolveGrantedPeer(source, sessions, targetId)?.source;
+	const overrides = resolveGrantedPeer(source, sessions, targetId, groups)?.source;
 	return { ok: true, outcome: 'excluded', ...(overrides ? { overrides } : {}) };
 }
 
@@ -178,11 +178,11 @@ export function excludeDelegationPeer(
  * that peer: there is no edge to take away.
  */
 export function deleteDelegationEdge(sourceId: string, targetId: string): DelegationEdgeRemoval {
-	const { sessions } = useSessionStore.getState();
+	const { sessions, groups } = useSessionStore.getState();
 	const source = sessions.find((session) => session.id === sourceId);
 	if (!source) return { ok: false, error: AGENT_NOT_FOUND };
 
-	const peer = resolvePeerRoster(source, sessions).find(
+	const peer = resolvePeerRoster(source, sessions, groups).find(
 		(candidate) => candidate.sessionId === targetId
 	);
 	if (!peer) return { ok: false, error: DELEGATION_EDGE_NOT_FOUND };
@@ -191,7 +191,7 @@ export function deleteDelegationEdge(sourceId: string, targetId: string): Delega
 	const applied = applyRosterEdits(sourceId, { remove: [targetId] });
 	if (!applied.ok) return applied;
 
-	const restoredBy = resolveGrantedPeer(source, sessions, targetId)?.source;
+	const restoredBy = resolveGrantedPeer(source, sessions, targetId, groups)?.source;
 	return { ok: true, outcome: 'removed', ...(restoredBy ? { restoredBy } : {}) };
 }
 

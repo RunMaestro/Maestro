@@ -9,6 +9,7 @@
 
 import type { SessionInfo } from '../../shared/types';
 import { resolvePeerRosterForPrompt, type PeerRosterInput } from '../../shared/peerAgents';
+import { groupLedBy, type PeerRosterGroup } from '../../shared/groupLead';
 import {
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
 	normalizeMaxConsultationsPerTurn,
@@ -32,6 +33,7 @@ import { getCliPrompt } from './prompt-loader';
 import { readSystemOneAccessFromDesktop, type SystemOneAccessReader } from './system-one-access';
 import {
 	getConfigDirectory,
+	readGroups,
 	readSessions,
 	getJourneyFilePath,
 	readSettingValue,
@@ -85,6 +87,11 @@ export interface PrepareMaestroSystemPromptCliOptions {
 	 * Called only when the agent has a peer grant.
 	 */
 	readAgents?: () => readonly PeerRosterInput[];
+	/**
+	 * How to read every group, for the Group Lead parts of the roster. Defaults
+	 * to the groups file, the way `readAgents` defaults to the sessions file.
+	 */
+	readGroups?: () => readonly PeerRosterGroup[];
 	/**
 	 * The place the spawned turn takes in a consult chain (the chain
 	 * `admitCliConsult()` returned for a `send`). The Peer Agents block then
@@ -175,7 +182,14 @@ export async function prepareMaestroSystemPromptCli(
 
 	// {{PEER_AGENTS}}: the same call the desktop builders make, so a headless
 	// run and a desktop tab of one agent are told about the same peers.
-	const peerRoster = resolvePeerRosterForPrompt(session, options.readAgents ?? readSessions);
+	const readGroupList = options.readGroups ?? readGroups;
+	const peerRoster = resolvePeerRosterForPrompt(
+		session,
+		options.readAgents ?? readSessions,
+		readGroupList
+	);
+	// Only an agent in a group can lead one, so the groups are read only then.
+	const peerLeadsGroup = session.groupId ? groupLedBy(session, readGroupList())?.name : undefined;
 	// The budget sentence of that block: only for an agent that has peers, and
 	// only when the caller named the chain this spawn is in.
 	const consultBudget =
@@ -214,6 +228,7 @@ export async function prepareMaestroSystemPromptCli(
 			maestroRunPath,
 			peerRoster,
 			consultBudget,
+			peerLeadsGroup,
 			...coreSystemPromptContext(core),
 		},
 		roleSections,

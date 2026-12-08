@@ -1623,9 +1623,7 @@ export const AGENT_EDITABLE_KEYS: ReadonlySet<string> = new Set([
 	'bookmarked',
 	// Peer Agents. Validated in `applyAgentConfigPatch`: a malformed row must never reach a roster.
 	'peerAgents',
-	'groupPeerAccess',
-	'worktreePeerAccess',
-	'allPeerAccess',
+	...PEER_GRANT_FIELDS,
 	'peerDescription',
 ]);
 

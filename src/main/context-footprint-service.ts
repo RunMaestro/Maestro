@@ -6,7 +6,7 @@ import { prepareMaestroSystemPromptCli } from '../cli/services/system-prompt';
 import { collectContextFootprint, type FootprintTarget } from './context-footprint';
 import { resolveAgentAccountDir } from './agents/provider-account-dirs';
 import { resolveMemoryLayout } from './memory-location';
-import { getLiveSessions } from './stores/getters';
+import { getGroupsStore, getLiveSessions } from './stores/getters';
 import { execGitReadOnly } from './utils/remote-git';
 
 /** The only input is an exact stored identity, never renderer-supplied paths or environment. */
@@ -58,6 +58,7 @@ export async function auditStoredAgentContextFootprint(
 			{ ...stored, toolType: stored.toolType, projectRoot },
 			{
 				readAgents: () => sessions as SessionInfo[],
+				readGroups: () => getGroupsStore().get('groups', []),
 				readSystemOneAccess: async () => undefined,
 				gitInfo: { isRepo: git.exitCode === 0, branch: git.stdout.trim() || undefined },
 			}

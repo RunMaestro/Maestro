@@ -24,6 +24,7 @@ import {
 	type CoreSystemPromptInput,
 } from '../../shared/maestroSystemPrompt';
 import { resolvePeerRosterForPrompt } from '../../shared/peerAgents';
+import { groupLedBy } from '../../shared/groupLead';
 import {
 	MAX_CONSULTATIONS_PER_TURN_SETTING,
 	normalizeMaxConsultationsPerTurn,
@@ -34,7 +35,7 @@ import type { TemplateContext } from '../../shared/templateVariables';
 import type { StoredSession } from '../stores/types';
 import type { ToolType } from '../../shared/types';
 import { getPrompt } from '../prompt-manager';
-import { getSessionsStore, getSettingsStore } from '../stores/getters';
+import { getGroupsStore, getSessionsStore, getSettingsStore } from '../stores/getters';
 import { getHistoryManager } from '../history-manager';
 import { getSystemOneAgentAccess } from '../local-models/system-one/agent-service';
 import {
@@ -284,7 +285,14 @@ export async function buildMaestroSystemPromptForSession(
 	// {{PEER_AGENTS}}. The grants are read from `record`: the `session` literal
 	// below is hand-built and does not carry them. The agent list is read only
 	// when the agent has a grant.
-	const peerRoster = resolvePeerRosterForPrompt(record, () => readStoredSessions(record.id));
+	const readGroups = () => getGroupsStore().get('groups', []);
+	const peerRoster = resolvePeerRosterForPrompt(
+		record,
+		() => readStoredSessions(record.id),
+		readGroups
+	);
+	// Only an agent in a group can lead one, so the groups are read only then.
+	const peerLeadsGroup = record.groupId ? groupLedBy(record, readGroups())?.name : undefined;
 	// The budget sentence of that block: only for an agent that has peers, and
 	// only when the caller named the chain this spawn is in.
 	const consultBudget: ConsultBudgetStatus | undefined =
@@ -319,6 +327,7 @@ export async function buildMaestroSystemPromptForSession(
 		maestroCliPath: resolvedCliPath(),
 		peerRoster,
 		consultBudget,
+		peerLeadsGroup,
 		...coreSystemPromptContext(core),
 	};
 

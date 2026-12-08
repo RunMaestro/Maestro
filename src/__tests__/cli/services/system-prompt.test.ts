@@ -20,6 +20,7 @@ vi.mock('../../../cli/services/prompt-loader', () => ({
 vi.mock('../../../cli/services/storage', () => ({
 	getConfigDirectory: vi.fn(() => '/mock/config'),
 	readSessions: vi.fn(() => []),
+	readGroups: vi.fn(() => []),
 	getJourneyFilePath: vi.fn((id: string) => `/mock/config/journey/${id}.jsonl`),
 	readSettingValue: vi.fn(),
 	resolveSessionHistoryFilePath: vi.fn(),
@@ -331,6 +332,20 @@ describe('prepareMaestroSystemPromptCli', () => {
 			expect(result).toContain('| Alpha | `peer-a` | Consult only |');
 			expect(readAgents).toHaveBeenCalledTimes(1);
 			expect(readSessions).not.toHaveBeenCalled();
+		});
+
+		it('tells a Group Lead that it leads, and marks the leads in the table', async () => {
+			vi.mocked(readSessions).mockReturnValue([]);
+			const lead = me({ groupPeerAccess: RW, leadPeerAccess: R });
+			const result = await prepareMaestroSystemPromptCli(lead, {
+				readAgents: () => [lead, alpha, { ...bravo, groupId: 'g-other' }],
+				readGroups: () => [
+					{ id: lead.groupId as string, name: 'Backend', leadAgentId: lead.id },
+					{ id: 'g-other', name: 'Frontend', leadAgentId: bravo.id },
+				],
+			});
+			expect(result).toContain('**You lead Backend.**');
+			expect(result).toContain('(lead of Frontend)');
 		});
 
 		// The one sentence that lets a sent-to agent ration. Every case passes a

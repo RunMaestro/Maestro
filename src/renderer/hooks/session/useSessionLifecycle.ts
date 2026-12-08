@@ -49,7 +49,11 @@ import { isCodexTransport, type CodexTransport } from '../../../shared/codexTran
 import { canonicalJson } from '../../../shared/canonicalJson';
 import type { RunOnSourceTarget } from '../../../shared/local-models/run-on';
 import type { TierTargets } from '../../../shared/modelTiers';
-import type { PeerGrants } from '../../../shared/peerAgents';
+import {
+	peerGrantAccessMap,
+	writtenPeerGrantFields,
+	type PeerGrants,
+} from '../../../shared/peerAgents';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
@@ -304,9 +308,7 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					// switched off is removed and not left behind.
 					peerAgents: peerGrants?.peerAgents,
 					peerDescription: peerGrants ? peerGrants.peerDescription : s.peerDescription,
-					groupPeerAccess: peerGrants?.groupPeerAccess,
-					worktreePeerAccess: peerGrants?.worktreePeerAccess,
-					allPeerAccess: peerGrants?.allPeerAccess,
+					...writtenPeerGrantFields(peerGrantAccessMap(peerGrants)),
 					customPath,
 					customArgs,
 					// A conversion leaves the host-resolved account variables on the

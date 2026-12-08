@@ -65,7 +65,7 @@ import {
 	parseConsultChain,
 	withoutConsultChainEnv,
 } from '../../../../shared/consultBudget';
-import { hasPeerGrant } from '../../../../shared/peerAgents';
+import { hasPeerGrant, type PeerGrantAccessMap } from '../../../../shared/peerAgents';
 import { hostedTurnEnv } from '../../../../shared/maestro-lib/agents/lift-pointer';
 import { newConsultChainId } from '../../../peer-consults/consult-budget';
 import { grokLaunchArgsProblem, requestedPermissionMode } from '../../../process-manager/types';
@@ -106,7 +106,7 @@ import { getProductionDataPath } from '../../../stores';
 import { observePathRemote } from '../../../utils/remote-fs';
 import { isExpectedSessionReadError } from '../../../utils/session-read-errors';
 import { isExpectedRemoteError } from '../../../storage/remote-error-utils';
-import type { PeerAccess, PeerAgent, SshRemoteConfig } from '../../../../shared/types';
+import type { PeerAgent, SshRemoteConfig } from '../../../../shared/types';
 import { powerManager } from '../../../power-manager';
 import { MaestroSettings } from '../persistence';
 import { getDefaultShell } from '../../../stores/defaults';
@@ -550,19 +550,18 @@ async function handleProcessSpawnImpl(
 	// would not launch on.
 	const launchAgentId = agentIdFromProcessId(config.sessionId);
 	const launchAgent = (
-		deps.sessionsStore.get('sessions', []) as Array<{
-			id?: string;
-			toolType?: import('../../../../shared/types').ToolType;
-			aiTabs?: Array<ProviderSwitchTab & { id: string }>;
-			providerOverrides?: ProviderSwitchAgent['providerOverrides'];
-			gatewayUrl?: string;
-			runOn?: unknown;
-			// The sources of its peer roster (see the consult chain below).
-			peerAgents?: PeerAgent[];
-			groupPeerAccess?: PeerAccess;
-			worktreePeerAccess?: PeerAccess;
-			allPeerAccess?: PeerAccess;
-		}>
+		deps.sessionsStore.get('sessions', []) as Array<
+			{
+				id?: string;
+				toolType?: import('../../../../shared/types').ToolType;
+				aiTabs?: Array<ProviderSwitchTab & { id: string }>;
+				providerOverrides?: ProviderSwitchAgent['providerOverrides'];
+				gatewayUrl?: string;
+				runOn?: unknown;
+				// The sources of its peer roster (see the consult chain below).
+				peerAgents?: PeerAgent[];
+			} & PeerGrantAccessMap
+		>
 	).find((s) => s?.id === launchAgentId);
 	const launchTabId = config.sessionId.startsWith(`${launchAgentId}-ai-`)
 		? config.sessionId.slice(`${launchAgentId}-ai-`.length)

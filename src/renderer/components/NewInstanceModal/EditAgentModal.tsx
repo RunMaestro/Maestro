@@ -14,7 +14,14 @@ import { StatCardGrid } from '../widgets';
 import { resilienceEnabled } from '../../../shared/agentConstants';
 import { claudeTurnMayUseTui } from '../../../shared/claudeTokenMode';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
-import { normalizePeerAgents } from '../../../shared/peerAgents';
+import {
+	normalizePeerAgents,
+	peerGrantAccessMap,
+	withPeerGrant,
+	writtenPeerGrantFields,
+	type PeerGrantAccessMap,
+	type PeerGrantField,
+} from '../../../shared/peerAgents';
 import { formatCount, formatTokensCompact } from '../../../shared/formatters';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
@@ -152,9 +159,12 @@ export function EditAgentModal({
 	// that is off is `undefined`, never a pair of false bits.
 	const [peerAgents, setPeerAgents] = useState<PeerAgent[]>([]);
 	const [peerDescription, setPeerDescription] = useState('');
-	const [groupPeerAccess, setGroupPeerAccess] = useState<PeerAccess | undefined>(undefined);
-	const [worktreePeerAccess, setWorktreePeerAccess] = useState<PeerAccess | undefined>(undefined);
-	const [allPeerAccess, setAllPeerAccess] = useState<PeerAccess | undefined>(undefined);
+	const [peerGrantMap, setPeerGrantMap] = useState<PeerGrantAccessMap>({});
+	const setPeerGrant = useCallback(
+		(field: PeerGrantField, access: PeerAccess | undefined) =>
+			setPeerGrantMap((prev) => withPeerGrant(prev, field, access)),
+		[]
+	);
 	const homeDir = useHomeDir();
 	const [agent, setAgent] = useState<AgentConfig | null>(null);
 	const [agentConfig, setAgentConfig] = useState<Record<string, any>>({});
@@ -605,10 +615,8 @@ export function EditAgentModal({
 			setAdditionalDirectories((session.additionalDirectories ?? []).map((d) => ({ ...d })));
 			// The same for the peer rows and the two grants.
 			setPeerAgents((session.peerAgents ?? []).map((peer) => ({ ...peer })));
-			setGroupPeerAccess(session.groupPeerAccess && { ...session.groupPeerAccess });
+			setPeerGrantMap(peerGrantAccessMap(session));
 			setPeerDescription(session.peerDescription ?? '');
-			setWorktreePeerAccess(session.worktreePeerAccess && { ...session.worktreePeerAccess });
-			setAllPeerAccess(session.allPeerAccess && { ...session.allPeerAccess });
 			// Only reset if different to avoid re-triggering the config loading effect
 			setSelectedToolType((prev) => (prev === session.toolType ? prev : session.toolType));
 			setProjectResourcesIntoRepo(false);
@@ -1063,9 +1071,9 @@ export function EditAgentModal({
 				{
 					peerAgents: normalizePeerAgents(peerAgents),
 					peerDescription: peerDescription.trim() || undefined,
-					groupPeerAccess,
-					worktreePeerAccess,
-					allPeerAccess,
+					// Every grant written, an absent one as undefined, so a grant
+					// switched off here is cleared on the agent.
+					...writtenPeerGrantFields(peerGrantMap),
 				},
 			];
 			if (harnessControlMode === 'native') saveArguments[32] = 'native';
@@ -1107,9 +1115,7 @@ export function EditAgentModal({
 		homeDir,
 		peerAgents,
 		peerDescription,
-		groupPeerAccess,
-		worktreePeerAccess,
-		allPeerAccess,
+		peerGrantMap,
 		customPath,
 		customArgs,
 		draftEnvVars,
@@ -1922,12 +1928,8 @@ export function EditAgentModal({
 							peerDescription={peerDescription}
 							onPeerDescriptionChange={setPeerDescription}
 							onChange={setPeerAgents}
-							groupAccess={groupPeerAccess}
-							onGroupAccessChange={setGroupPeerAccess}
-							worktreeAccess={worktreePeerAccess}
-							onWorktreeAccessChange={setWorktreePeerAccess}
-							allAccess={allPeerAccess}
-							onAllAccessChange={setAllPeerAccess}
+							grants={peerGrantMap}
+							onGrantChange={setPeerGrant}
 							{...peerFleet}
 							selfSessionId={session.id}
 							groupId={peerGroupId}

@@ -131,7 +131,7 @@ import { gitService } from '../../services/git';
 import { PLAYBOOKS_DIR } from '../../../shared/maestro-paths';
 import { isAdaptiveModeDefaultOn } from '../../../shared/agentConstants';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
-import { normalizePeerAgents } from '../../../shared/peerAgents';
+import { normalizePeerAgents, peerGrantAccessMap } from '../../../shared/peerAgents';
 import { getHomeDir } from '../../utils/homeDir';
 import { DEFAULT_BATCH_PROMPT } from '../../components/BatchRunnerModal';
 import type { PreviousUIState, UseInlineWizardReturn } from '../batch/useInlineWizard';
@@ -1437,9 +1437,6 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				directoryPath,
 				additionalDirectories,
 				peerAgents,
-				groupPeerAccess,
-				worktreePeerAccess,
-				allPeerAccess,
 				agentName,
 				generatedDocuments,
 				customPath,
@@ -1540,9 +1537,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				// The same save rule as the agent forms: an empty list is stored as
 				// absent, and a row with neither square lit is kept (it excludes).
 				peerAgents: normalizePeerAgents(peerAgents),
-				groupPeerAccess,
-				worktreePeerAccess,
-				allPeerAccess,
+				...peerGrantAccessMap(wizardState),
 				createdAt: Date.now(),
 				isGitRepo,
 				gitBranches,

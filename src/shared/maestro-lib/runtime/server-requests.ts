@@ -15,6 +15,7 @@ import { inspectTabProvider } from '../../desktopTabs';
  */
 
 import { parseConsultChain } from '../../consultBudget';
+import { PEER_GRANT_FIELDS } from '../../peerAgents';
 import { HEADLESS_GROUP_CHAT_NO_QUEUE_DETAIL } from '../../groupChatSteering';
 import { isGroupChatWorkflowAction } from '../../group-chat-workflow-types';
 import type { AgentRecord } from '../store/records';
@@ -129,9 +130,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
 	take('peerAgents', 'peerAgents');
-	take('groupPeerAccess', 'groupPeerAccess');
-	take('worktreePeerAccess', 'worktreePeerAccess');
-	take('allPeerAccess', 'allPeerAccess');
+	for (const field of PEER_GRANT_FIELDS) take(field, field);
 	take('peerDescription', 'peerDescription');
 	return patch as AgentPatch;
 }

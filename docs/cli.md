@@ -767,6 +767,7 @@ maestro-cli update-agent <agent-id> --peer legacy-agent:none     # exclude it fr
 maestro-cli update-agent <agent-id> --remove-peer docs-agent     # delete the row
 maestro-cli update-agent <agent-id> --group-peers rw --worktree-peers r
 maestro-cli update-agent <agent-id> --all-peers r
+maestro-cli update-agent <agent-id> --lead-peers rw          # reach every group's Group Lead
 maestro-cli update-agent <agent-id> --group-peers off
 
 # This agent's own specialty, shown to every agent that can reach it ("" clears)
@@ -868,6 +869,8 @@ Read a tab's provider back with `maestro-cli tab show <tab-id>`. The **Provider*
 | `--group-peers <r\|w\|rw\|off>`         | Grant access to every other agent in the same group, resolved live. `off` clears                                                                                                                | -       |
 | `--worktree-peers <r\|w\|rw\|off>`      | Grant access to the agent's worktree family: parent, sibling and child worktrees, resolved live. `off` clears                                                                                   | -       |
 | `--all-peers <r\|w\|rw\|off>`           | Grant access to every other agent, including agents created later, resolved live. `off` clears                                                                                                  |
+| `--lead-peers <r\|w\|rw\|off>`          | Grant access to the Group Lead of every group, resolved live. `off` clears                                                                                                                      |
+| `--sub-lead-peers <r\|w\|rw\|off>`      | Grant access to the leads of the groups nested in the agent's group, resolved live. `off` clears                                                                                                |
 | `--peer-description <text>`             | This agent's own specialty, the **How peers see this agent** field of the Peers tab. Every agent that can reach it reads it. Empty text clears                                                  | -       |
 | `--bookmark <bool>`                     | Bookmark the agent in the Left Bar (`true` or `false`)                                                                                                                                          | -       |
 | `--retry-on-availability <bool>`        | Agent Resilience: resend a turn the provider refused as overloaded. `default` drops the choice, which is on                                                                                     | -       |
@@ -916,6 +919,8 @@ The flag table below covers `create-agent`:
 | `--group-peers <r\|w\|rw\|off>`    | Grant access to every other agent in the same group, resolved live                                                                                                                                                               | -                          |
 | `--worktree-peers <r\|w\|rw\|off>` | Grant access to the agent's worktree family, resolved live                                                                                                                                                                       | -                          |
 | `--all-peers <r\|w\|rw\|off>`      | Grant access to every other agent, including agents created later, resolved live                                                                                                                                                 |
+| `--lead-peers <r\|w\|rw\|off>`     | Grant access to the Group Lead of every group, resolved live                                                                                                                                                                     |
+| `--sub-lead-peers <r\|w\|rw\|off>` | Grant access to the leads of the groups nested in the agent's group, resolved live                                                                                                                                               |
 | `--background`                     | Create the agent without selecting it in the Left Bar                                                                                                                                                                            | -                          |
 | `--focus`                          | Select the new agent after creating it (default)                                                                                                                                                                                 | -                          |
 | `--json`                           | Machine-readable JSON output                                                                                                                                                                                                     | -                          |
@@ -1057,6 +1062,8 @@ maestro-cli update-group-settings <group-id> --clear
 # The pill label: set it, or return to the automatic abbreviation with ""
 maestro-cli update-group-settings <group-id> --short-label "API"
 maestro-cli update-group-settings <group-id> --short-label ""
+maestro-cli update-group-settings <group-id> --lead "Isabelle Quinn"
+maestro-cli update-group-settings <group-id> --lead none
 
 # Also write this call's changes into the agents already in the group
 maestro-cli update-group-settings <group-id> --model sonnet --publish
@@ -1082,6 +1089,7 @@ Notes on behavior:
 
 - **An empty string clears one field**, as in `update-agent`. `--provider none` clears the group's provider, and changing the provider resets the values that belong to the old one.
 - **`--short-label <text>`** sets the pill label. It is at most 12 characters, and the command refuses a longer one. An empty string clears it back to the automatic abbreviation.
+- **`--lead <agent|none>`** sets the [Group Lead](./agent-delegation#group-leads): one of the group's members, by id, id prefix or name. `none` removes it. An agent that is not in the group is refused. Like the pill label, the lead is a property of the group: it is never copied into a new agent or published.
 - **`--clear`** removes every default. It does **not** touch the pill label, which is group display state and not an agent default. It cannot be combined with other default flags or with `--publish`.
 - **`--publish`** also writes this call's diff into the group's existing agents, by the same rules as the dialog's **Publish** button: only the fields this call changed are written, the provider, working directory and SSH remote are never written, environment variables merge by key, and list fields replace the agent's own list. `--short-label` is never published and combining it with `--publish` is not an error. The command prints the agents changed, the fields that replaced a list, and the fields skipped as unpublishable.
 - **There is no undo on the command line.** `--publish` prints the count and, without `--yes`, asks for confirmation on a terminal. A caller with no terminal must pass `--yes`. The desktop also raises the dialog's **Undo** toast.
@@ -1095,6 +1103,7 @@ Notes on behavior:
 | Flag                                                                        | Description                                                                                                                           | Default        |
 | --------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
 | `--short-label <text>`                                                      | Text for the group's pill label, at most 12 characters. Empty string returns to the automatic abbreviation. Never copied or published | -              |
+| `--lead <agent\|none>`                                                      | Set the Group Lead: a member agent (id, id prefix or name), or `none` for no lead. A property of the group: never copied or published |
 | `--clear`                                                                   | Remove the defaults entirely. Leaves `--short-label` alone. Cannot be combined with other defaults or `--publish`                     | -              |
 | `--publish`                                                                 | Also write this call's changes into the agents already in the group                                                                   | -              |
 | `--yes`                                                                     | Confirm a `--publish` without asking                                                                                                  | -              |

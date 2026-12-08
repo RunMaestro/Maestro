@@ -336,6 +336,8 @@ export type GroupAgentDefaults = Partial<
 		| 'peerAgents'
 		| 'groupPeerAccess'
 		| 'worktreePeerAccess'
+		| 'subLeadPeerAccess'
+		| 'leadPeerAccess'
 		| 'allPeerAccess'
 		// SSH
 		| 'sessionSshRemoteConfig'
@@ -367,6 +369,13 @@ export interface Group {
 	 * the event, never copied into an agent. See `src/shared/groupLifecycle.ts`.
 	 */
 	lifecycle?: import('./groupLifecycle').GroupLifecycle;
+	/**
+	 * The Group Lead: the member agent that is this group's gateway in the org
+	 * structure (`src/shared/groupLead.ts`). Honored only while that agent is a
+	 * member; absent means the group has no lead. A property of the group, like
+	 * `shortLabel`: never copied into an agent, never published.
+	 */
+	leadAgentId?: string;
 	/**
 	 * Parked out of the Left Bar. A middle ground between keeping a group on
 	 * screen and deleting it: hiding SUPPRESSES the group from the list, it
@@ -415,8 +424,7 @@ export interface SessionInfo {
 	fileTreeRoot?: string;
 	/**
 	 * Peer Agents: the stored sources of the agents this one may reach on its
-	 * own (explicit rows, the group grant, the worktree family grant, the
-	 * all-agents grant). The roster
+	 * own (explicit rows and the derived grants listed in `PEER_GRANT_FIELDS`). The roster
 	 * is resolved from them at prompt-build time by `resolvePeerRosterForPrompt`
 	 * (see `shared/peerAgents.ts`); the desktop `Session` documents each field.
 	 */
@@ -425,6 +433,8 @@ export interface SessionInfo {
 	peerDescription?: string;
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	subLeadPeerAccess?: PeerAccess;
+	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 	/** Set on a worktree child: the id of the parent agent. Read by the worktree family grant. */
 	parentSessionId?: string;

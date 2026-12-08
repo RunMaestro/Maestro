@@ -23,9 +23,8 @@ function renderTab(overrides: Partial<PeersTabProps> = {}) {
 		idPrefix: 'edit-agent',
 		peers: [],
 		onChange: vi.fn(),
-		onGroupAccessChange: vi.fn(),
-		onWorktreeAccessChange: vi.fn(),
-		onAllAccessChange: vi.fn(),
+		grants: {},
+		onGrantChange: vi.fn(),
 		availableAgents: FLEET,
 		selfSessionId: 'self',
 		groupId: 'g-backend',
@@ -52,7 +51,7 @@ describe('PeersTab', () => {
 	it('draws the Peer Agents section from its own props', () => {
 		renderTab({
 			peers: [{ sessionId: 'peer-2', read: true, write: false, description: 'Owns the infra' }],
-			groupAccess: { read: true, write: false },
+			grants: { groupPeerAccess: { read: true, write: false } },
 		});
 
 		// The group count comes from the fleet, the group and the self id.
@@ -73,7 +72,10 @@ describe('PeersTab', () => {
 		expect(props.onChange).toHaveBeenCalledWith([{ sessionId: 'peer-2', read: true, write: true }]);
 
 		fireEvent.click(screen.getByRole('switch', { name: 'Consult the worktree family' }));
-		expect(props.onWorktreeAccessChange).toHaveBeenCalledWith({ read: true, write: false });
+		expect(props.onGrantChange).toHaveBeenCalledWith('worktreePeerAccess', {
+			read: true,
+			write: false,
+		});
 
 		fireEvent.click(screen.getByRole('button', { name: 'Remove peer' }));
 		expect(props.onChange).toHaveBeenLastCalledWith([]);

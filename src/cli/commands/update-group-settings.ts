@@ -100,10 +100,20 @@ export async function updateGroupSettings(
 		);
 	}
 
+	// The same for the Group Lead: an older app drops `leadAgentId` and answers
+	// without it.
+	if (request.leadAgentId !== undefined && result.leadAgentId === undefined) {
+		return failCommand(
+			'The running Maestro desktop app does not know Group Leads. Update the app, then run this again.',
+			options.json
+		);
+	}
+
 	const mismatch = verifyPersistedGroupSettings(resolvedGroupId, {
 		defaults: result.defaults ?? null,
 		shortLabel: result.shortLabel ?? null,
 		...(result.lifecycle !== undefined ? { lifecycle: result.lifecycle } : {}),
+		...(result.leadAgentId !== undefined ? { leadAgentId: result.leadAgentId } : {}),
 	});
 	if (mismatch) return failCommand(mismatch, options.json);
 

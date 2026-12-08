@@ -207,7 +207,11 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 		// configuration, the same guard the prompt builders use.
 		const hasPeerConfig =
 			!!agent.peerAgents?.length || PEER_GRANT_FIELDS.some((field) => !!agent[field]);
-		const peers = describePeerConfiguration(agent, hasPeerConfig ? readSessions() : []);
+		const peers = describePeerConfiguration(
+			agent,
+			hasPeerConfig ? readSessions() : [],
+			hasPeerConfig ? readGroups() : []
+		);
 
 		// What the agent is spawned with, and the layer each value came from: the
 		// Edit Agent dialog's "Show environment" table, from the same resolver.

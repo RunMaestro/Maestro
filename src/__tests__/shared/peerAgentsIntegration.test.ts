@@ -463,12 +463,16 @@ describe('the roster and the readers cannot disagree', () => {
 		const bare: PeerRosterSubject = { id: SUBJECT_ID, groupId: 'g-team' };
 
 		expect(hasPeerGrant(bare)).toBe(false);
-		expect(resolvePeerRosterForPrompt(bare, readAgents)).toBeUndefined();
+		expect(resolvePeerRosterForPrompt(bare, readAgents, () => [])).toBeUndefined();
 		expect(readAgents).not.toHaveBeenCalled();
 	});
 
 	it('an agent with a grant resolves what resolvePeerRoster would', () => {
-		const resolved = resolvePeerRosterForPrompt(subject(grants), () => fleet(grants));
+		const resolved = resolvePeerRosterForPrompt(
+			subject(grants),
+			() => fleet(grants),
+			() => []
+		);
 
 		expect(resolved).toEqual(resolvePeerRoster(subject(grants), fleet(grants)));
 	});

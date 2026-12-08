@@ -25,7 +25,13 @@ import {
 import { validateNewSession } from '../../utils/sessionValidation';
 import { isAdaptiveModeDefaultOn, resilienceEnabled } from '../../../shared/agentConstants';
 import { normalizeAdditionalDirectories } from '../../../shared/additionalDirectories';
-import { normalizePeerAgents } from '../../../shared/peerAgents';
+import {
+	normalizePeerAgents,
+	peerGrantAccessMap,
+	withPeerGrant,
+	type PeerGrantAccessMap,
+	type PeerGrantField,
+} from '../../../shared/peerAgents';
 import {
 	groupDefaultLabel,
 	groupDefaultsCreateExtras,
@@ -140,9 +146,12 @@ export function NewInstanceModal({
 	// Peer Agents: the explicit rows and the two grants. An absent grant is off.
 	const [peerAgents, setPeerAgents] = useState<PeerAgent[]>([]);
 	const [peerDescription, setPeerDescription] = useState('');
-	const [groupPeerAccess, setGroupPeerAccess] = useState<PeerAccess | undefined>(undefined);
-	const [worktreePeerAccess, setWorktreePeerAccess] = useState<PeerAccess | undefined>(undefined);
-	const [allPeerAccess, setAllPeerAccess] = useState<PeerAccess | undefined>(undefined);
+	const [peerGrantMap, setPeerGrantMap] = useState<PeerGrantAccessMap>({});
+	const setPeerGrant = useCallback(
+		(field: PeerGrantField, access: PeerAccess | undefined) =>
+			setPeerGrantMap((prev) => withPeerGrant(prev, field, access)),
+		[]
+	);
 	const [instanceName, setInstanceName] = useState('');
 	const [nudgeMessage, setNudgeMessage] = useState('');
 	const [newSessionMessage, setNewSessionMessage] = useState('');
@@ -582,9 +591,7 @@ export function NewInstanceModal({
 				// The copy starts with the source's peer grants, cloned for the same reason.
 				setPeerAgents((source.peerAgents ?? []).map((peer) => ({ ...peer })));
 				setPeerDescription(source.peerDescription ?? '');
-				setGroupPeerAccess(source.groupPeerAccess && { ...source.groupPeerAccess });
-				setWorktreePeerAccess(source.worktreePeerAccess && { ...source.worktreePeerAccess });
-				setAllPeerAccess(source.allPeerAccess && { ...source.allPeerAccess });
+				setPeerGrantMap(peerGrantAccessMap(source));
 				if (source.name !== undefined) {
 					setInstanceName(sparse ? `${source.name} (Copy)` : source.name);
 				}
@@ -1315,9 +1322,7 @@ export function NewInstanceModal({
 			{
 				peerAgents: normalizePeerAgents(peerAgents),
 				peerDescription: peerDescription.trim() || undefined,
-				groupPeerAccess,
-				worktreePeerAccess,
-				allPeerAccess,
+				...peerGrantMap,
 			},
 			// The group defaults the form has no control for. Absent for a form that
 			// was not seeded from a group, and for a seed that holds none.
@@ -1332,9 +1337,7 @@ export function NewInstanceModal({
 		setAdditionalDirectories([]);
 		setPeerAgents([]);
 		setPeerDescription('');
-		setGroupPeerAccess(undefined);
-		setWorktreePeerAccess(undefined);
-		setAllPeerAccess(undefined);
+		setPeerGrantMap({});
 		setNudgeMessage('');
 		setNewSessionMessage('');
 		// Reset per-agent config for selected agent
@@ -1390,9 +1393,7 @@ export function NewInstanceModal({
 		additionalDirectories,
 		peerAgents,
 		peerDescription,
-		groupPeerAccess,
-		worktreePeerAccess,
-		allPeerAccess,
+		peerGrantMap,
 		homeDir,
 		nudgeMessage,
 		newSessionMessage,
@@ -2415,12 +2416,8 @@ export function NewInstanceModal({
 								peerDescription={peerDescription}
 								onPeerDescriptionChange={setPeerDescription}
 								onChange={setPeerAgents}
-								groupAccess={groupPeerAccess}
-								onGroupAccessChange={setGroupPeerAccess}
-								worktreeAccess={worktreePeerAccess}
-								onWorktreeAccessChange={setWorktreePeerAccess}
-								allAccess={allPeerAccess}
-								onAllAccessChange={setAllPeerAccess}
+								grants={peerGrantMap}
+								onGrantChange={setPeerGrant}
 								{...peerFleet}
 								groupId={peerGroupId}
 							/>

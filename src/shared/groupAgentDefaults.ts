@@ -152,6 +152,8 @@ const GROUP_DEFAULT_FIELDS: Record<GroupDefaultKey, GroupDefaultField> = {
 	peerAgents: { label: 'Peer Agents', publishable: true, write: 'list' },
 	groupPeerAccess: { label: PEER_GRANT_LABELS.group, publishable: true },
 	worktreePeerAccess: { label: PEER_GRANT_LABELS.worktree, publishable: true },
+	subLeadPeerAccess: { label: PEER_GRANT_LABELS.subLead, publishable: true },
+	leadPeerAccess: { label: PEER_GRANT_LABELS.lead, publishable: true },
 	allPeerAccess: { label: PEER_GRANT_LABELS.all, publishable: true },
 	// SSH
 	sessionSshRemoteConfig: { label: 'SSH Remote', publishable: false },

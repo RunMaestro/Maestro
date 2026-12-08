@@ -37,7 +37,11 @@ import {
 } from '../../../shared/local-models/run-on';
 import type { TokenProxyMode } from '../../../shared/local-models/token-proxy';
 import { parseTierTargetsEdit, type TierTargets } from '../../../shared/modelTiers';
-import { normalizePeerAgents } from '../../../shared/peerAgents';
+import {
+	normalizePeerAgents,
+	peerGrantAccessMap,
+	writtenPeerGrantFields,
+} from '../../../shared/peerAgents';
 import { tokenProxyModeBlocker } from '../shared/TokenProxyModeField';
 
 /** Every value the Group Settings form holds, in the shape its controls edit. */
@@ -91,6 +95,8 @@ export interface GroupDefaultsForm {
 	peerAgents: PeerAgent[];
 	groupPeerAccess: PeerAccess | undefined;
 	worktreePeerAccess: PeerAccess | undefined;
+	subLeadPeerAccess: PeerAccess | undefined;
+	leadPeerAccess: PeerAccess | undefined;
 	allPeerAccess: PeerAccess | undefined;
 
 	// SSH
@@ -165,9 +171,7 @@ export function groupDefaultsToForm(defaults: GroupAgentDefaults | undefined): G
 		customEnvVarsDisabled: { ...stored.customEnvVarsDisabled },
 
 		peerAgents: (stored.peerAgents ?? []).map((peer) => ({ ...peer })),
-		groupPeerAccess: stored.groupPeerAccess && { ...stored.groupPeerAccess },
-		worktreePeerAccess: stored.worktreePeerAccess && { ...stored.worktreePeerAccess },
-		allPeerAccess: stored.allPeerAccess && { ...stored.allPeerAccess },
+		...writtenPeerGrantFields(peerGrantAccessMap(stored)),
 
 		sshRemoteConfig: sshRemoteConfigToForm(stored.sessionSshRemoteConfig),
 	};
@@ -375,9 +379,7 @@ export function buildGroupDefaults(
 	// A row with neither square lit is kept: it is an exclusion.
 	const peerAgents = normalizePeerAgents(form.peerAgents);
 	if (peerAgents) defaults.peerAgents = peerAgents;
-	if (form.groupPeerAccess) defaults.groupPeerAccess = { ...form.groupPeerAccess };
-	if (form.worktreePeerAccess) defaults.worktreePeerAccess = { ...form.worktreePeerAccess };
-	if (form.allPeerAccess) defaults.allPeerAccess = { ...form.allPeerAccess };
+	Object.assign(defaults, peerGrantAccessMap(form));
 
 	// --- SSH ---
 	const ssh = form.sshRemoteConfig;

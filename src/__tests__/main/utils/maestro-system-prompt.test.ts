@@ -23,6 +23,7 @@ vi.mock('../../../main/prompt-manager', () => ({
 }));
 
 let storedSessions: Array<Record<string, any>> = [];
+const storedGroups: Array<Record<string, any>> = [];
 let settings: Record<string, unknown> = {};
 /** Counts reads of the sessions store; `throws` makes the next reads fail. */
 const sessionsStoreRead = vi.hoisted(() => ({ count: 0, throws: false }));
@@ -35,6 +36,7 @@ vi.mock('../../../main/stores/getters', () => ({
 		}),
 	})),
 	getSettingsStore: vi.fn(() => ({ get: vi.fn((key: string) => settings[key]) })),
+	getGroupsStore: vi.fn(() => ({ get: vi.fn(() => storedGroups) })),
 }));
 
 vi.mock('../../../main/history-manager', () => ({

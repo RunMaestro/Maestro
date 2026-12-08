@@ -120,6 +120,8 @@ export interface AgentRecord extends UnknownFields {
 	groupPeerAccess?: import('../../types').PeerAccess;
 	worktreePeerAccess?: import('../../types').PeerAccess;
 	allPeerAccess?: import('../../types').PeerAccess;
+	leadPeerAccess?: import('../../types').PeerAccess;
+	subLeadPeerAccess?: import('../../types').PeerAccess;
 	id: string;
 	name: string;
 	/** Provider id (`claude-code`, `codex`, ...). Kept as a string on purpose. */
@@ -173,6 +175,8 @@ export interface GroupRecord extends UnknownFields {
 	collapsed?: boolean;
 	/** Parked out of the Left Bar; absent on a visible group. */
 	hidden?: boolean;
+	/** The Group Lead's agent id (`src/shared/groupLead.ts`); absent when the group has none. */
+	leadAgentId?: string;
 }
 
 /** `maestro-sessions.json`. */

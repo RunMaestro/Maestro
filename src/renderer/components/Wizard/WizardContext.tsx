@@ -16,6 +16,7 @@ import type {
 } from '../../types';
 import { captureException } from '../../utils/sentry';
 import type { CodexTransport } from '../../../shared/codexTransport';
+import type { PeerGrantField } from '../../../shared/peerAgents';
 import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/native-control';
 import { getAgentPickerMeta } from '../../../shared/agentMetadata';
 import { findAgentWithName } from '../../utils/sessionValidation';
@@ -221,16 +222,8 @@ export function WizardProvider({ children }: WizardProviderProps) {
 		dispatch({ type: 'SET_PEER_AGENTS', peers });
 	}, []);
 
-	const setGroupPeerAccess = useCallback((access: PeerAccess | undefined) => {
-		dispatch({ type: 'SET_GROUP_PEER_ACCESS', access });
-	}, []);
-
-	const setWorktreePeerAccess = useCallback((access: PeerAccess | undefined) => {
-		dispatch({ type: 'SET_WORKTREE_PEER_ACCESS', access });
-	}, []);
-
-	const setAllPeerAccess = useCallback((access: PeerAccess | undefined) => {
-		dispatch({ type: 'SET_ALL_PEER_ACCESS', access });
+	const setPeerGrant = useCallback((field: PeerGrantField, access: PeerAccess | undefined) => {
+		dispatch({ type: 'SET_PEER_GRANT', field, access });
 	}, []);
 
 	const setIsGitRepo = useCallback((isGitRepo: boolean) => {
@@ -409,9 +402,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setDirectoryPath,
 			setAdditionalDirectories,
 			setPeerAgents,
-			setGroupPeerAccess,
-			setWorktreePeerAccess,
-			setAllPeerAccess,
+			setPeerGrant,
 			setIsGitRepo,
 			setDetectedAgentPath,
 			setDirectoryError,
@@ -465,9 +456,7 @@ export function WizardProvider({ children }: WizardProviderProps) {
 			setDirectoryPath,
 			setAdditionalDirectories,
 			setPeerAgents,
-			setGroupPeerAccess,
-			setWorktreePeerAccess,
-			setAllPeerAccess,
+			setPeerGrant,
 			setIsGitRepo,
 			setDetectedAgentPath,
 			setDirectoryError,

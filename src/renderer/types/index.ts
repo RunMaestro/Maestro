@@ -1726,6 +1726,11 @@ export interface Session {
 	// "All agents": every other agent in the fleet is a peer at this access,
 	// including agents created later. Absent means the checkbox is off.
 	allPeerAccess?: PeerAccess;
+	// "Group leads": the lead of every group (`Group.leadAgentId`) is a peer.
+	leadPeerAccess?: PeerAccess;
+	// "Sub-group leads": the lead of every group nested directly in this
+	// agent's own group is a peer.
+	subLeadPeerAccess?: PeerAccess;
 	/**
 	 * The Additional Directory the Files panel is browsing, or undefined for the
 	 * working directory. View state only: the agent still runs in `cwd`. Honored

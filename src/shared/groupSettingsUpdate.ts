@@ -21,6 +21,7 @@ import {
 	type GroupLifecycleRunReport,
 	type GroupLifecycleRunRequest,
 } from './groupLifecycle';
+import { PEER_GRANT_FIELDS } from './peerAgents';
 import type { GroupAgentDefaults } from './types';
 
 /**
@@ -54,9 +55,7 @@ export const GROUP_SETTINGS_PATCH_KEYS = [
 	'tokenProxyMode',
 	'customEnvVars',
 	'peerAgentEdits',
-	'groupPeerAccess',
-	'worktreePeerAccess',
-	'allPeerAccess',
+	...PEER_GRANT_FIELDS,
 ] as const;
 
 export type GroupSettingsPatchKey = (typeof GROUP_SETTINGS_PATCH_KEYS)[number];
@@ -77,7 +76,12 @@ export interface GroupSettingsUpdateRequest {
 	sshPatch?: Record<string, unknown>;
 	/** The pill label. An empty string clears it back to the automatic abbreviation. */
 	shortLabel?: string;
-	/** Remove the profile entirely. Never touches `shortLabel`. */
+	/**
+	 * The Group Lead (`src/shared/groupLead.ts`): a member agent's id, or `null`
+	 * for no lead. A property of the group, like `shortLabel`: never published.
+	 */
+	leadAgentId?: string | null;
+	/** Remove the profile entirely. Never touches `shortLabel` or the lead. */
 	clearDefaults?: boolean;
 	/** Also write this save's change into the agents already in the group. */
 	publish?: boolean;
@@ -116,6 +120,8 @@ export interface GroupSettingsUpdateResult {
 	defaults?: GroupAgentDefaults | null;
 	/** The group's pill label after the write. `null` when it holds none. */
 	shortLabel?: string | null;
+	/** The group's lead after the write. `null` when it has none. */
+	leadAgentId?: string | null;
 	/** Names of the defaults this write changed, in form order. */
 	changed?: string[];
 	/** Present only when `publish` was requested. */
@@ -178,6 +184,13 @@ export function parseGroupSettingsUpdateRequest(raw: unknown): GroupSettingsUpda
 		request.shortLabel = raw.shortLabel;
 	}
 
+	if (raw.leadAgentId !== undefined) {
+		if (raw.leadAgentId !== null && (typeof raw.leadAgentId !== 'string' || !raw.leadAgentId)) {
+			return { ok: false, error: 'leadAgentId must be an agent id, or null for no lead.' };
+		}
+		request.leadAgentId = raw.leadAgentId;
+	}
+
 	for (const key of ['clearDefaults', 'publish'] as const) {
 		const value = raw[key];
 		if (value === undefined) continue;
@@ -224,6 +237,7 @@ export function parseGroupSettingsUpdateRequest(raw: unknown): GroupSettingsUpda
 		request.configPatch === undefined &&
 		request.sshPatch === undefined &&
 		request.shortLabel === undefined &&
+		request.leadAgentId === undefined &&
 		request.lifecyclePatch === undefined &&
 		!request.clearDefaults
 	) {

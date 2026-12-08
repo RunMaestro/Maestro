@@ -5,6 +5,7 @@ import type { AITab } from '../types';
 import { getSessionSshRemoteId } from './sessionHelpers';
 import { PROMPT_IDS } from '../../shared/promptDefinitions';
 import { resolvePeerRosterForPrompt } from '../../shared/peerAgents';
+import { groupLedBy } from '../../shared/groupLead';
 import type { ConsultBudgetStatus, ConsultChain } from '../../shared/consultBudget';
 import type { SystemOneAgentAccess } from '../../shared/local-models/system-one-agent';
 import {
@@ -242,10 +243,16 @@ export async function prepareMaestroSystemPrompt(opts: {
 	// agent list comes from the store, because a group grant needs every
 	// agent and the session carries only itself. The store is read only
 	// when the agent has a grant.
+	const readGroups = () => useSessionStore.getState().groups;
 	const peerRoster = resolvePeerRosterForPrompt(
 		opts.session,
-		() => useSessionStore.getState().sessions
+		() => useSessionStore.getState().sessions,
+		readGroups
 	);
+	// Only an agent in a group can lead one, so the groups are read only then.
+	const peerLeadsGroup = opts.session.groupId
+		? groupLedBy(opts.session, readGroups())?.name
+		: undefined;
 	// The budget sentence of that block. Only an agent that has peers pays the
 	// round trip.
 	const consultBudget = peerRoster?.length ? await getConsultBudget(opts.consultChain) : undefined;
@@ -265,6 +272,7 @@ export async function prepareMaestroSystemPrompt(opts: {
 			maestroRunPath,
 			peerRoster,
 			consultBudget,
+			peerLeadsGroup,
 			...coreSystemPromptContext(core),
 		},
 		roleSections,

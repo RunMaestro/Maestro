@@ -285,6 +285,41 @@ describe('buildDelegationGraph', () => {
 });
 
 // What the canvas passes for an agent the user put on it by hand.
+describe('buildDelegationGraph with Group Leads', () => {
+	const GROUPS = [
+		{ id: 'g1', name: 'Backend', leadAgentId: 'lead-1' },
+		{ id: 'g2', name: 'Frontend', leadAgentId: 'lead-2' },
+	];
+	const sessions = [
+		agent('me', 'Me', { groupId: 'g1', leadPeerAccess: R }),
+		agent('lead-1', 'Bea', { groupId: 'g1' }),
+		agent('lead-2', 'Fay', { groupId: 'g2' }),
+		agent('member', 'Bob', { groupId: 'g2' }),
+	];
+
+	it('draws the lead grant edges and marks each lead node with its group', () => {
+		const model = buildDelegationGraph(ALL, sessions, { groups: GROUPS });
+
+		expect(model.edges.map((edge) => [edge.id, edge.source])).toEqual([
+			[delegationEdgeId('me', 'lead-1'), 'lead'],
+			[delegationEdgeId('me', 'lead-2'), 'lead'],
+		]);
+		expect(model.nodes.map((node) => [node.sessionId, node.leadOf ?? null])).toEqual([
+			['lead-1', 'Backend'],
+			['member', null],
+			['lead-2', 'Frontend'],
+			['me', null],
+		]);
+	});
+
+	it('draws no lead edge and no lead mark without the group list', () => {
+		const model = buildDelegationGraph(ALL, sessions);
+
+		expect(model.edges).toEqual([]);
+		expect(model.nodes.every((node) => node.leadOf === undefined)).toBe(true);
+	});
+});
+
 describe('buildDelegationGraph with placed agents', () => {
 	// In g1: Alpha and Beta. Outside it: Carol, reached by an edge, and Dave and
 	// Erin, reached by none.

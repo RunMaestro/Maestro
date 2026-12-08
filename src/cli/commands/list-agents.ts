@@ -17,7 +17,7 @@ import {
 } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import { peerAccessLabel, resolvePeerRoster, type ResolvedPeer } from '../../shared/peerAgents';
-import type { SessionInfo } from '../../shared/types';
+import type { Group, SessionInfo } from '../../shared/types';
 import { ExitCode } from '../exit-codes';
 import {
 	readLiveSessions,
@@ -195,11 +195,14 @@ function usageError(message: string, json?: boolean): never {
 function applyReachable(
 	rows: AgentJsonRow[],
 	live: readonly SessionInfo[],
-	callerId: string
+	callerId: string,
+	groups: readonly Group[]
 ): AgentJsonRow[] {
 	const caller = live.find((s) => s.id === callerId);
 	if (!caller) return [];
-	const roster = new Map(resolvePeerRoster(caller, live).map((peer) => [peer.sessionId, peer]));
+	const roster = new Map(
+		resolvePeerRoster(caller, live, groups).map((peer) => [peer.sessionId, peer])
+	);
 	return rows.flatMap((row) => {
 		const peer = roster.get(row.id);
 		if (!peer) return [];
@@ -265,7 +268,7 @@ export function listAgents(options: ListAgentsOptions): void | Promise<void> {
 		let reachableFrom: string | undefined;
 		if (callerId) {
 			const live = options.group ? readLiveSessions() : sessions;
-			rows = applyReachable(rows, live, callerId);
+			rows = applyReachable(rows, live, callerId, readGroups());
 			reachableFrom = live.find((s) => s.id === callerId)?.name ?? callerId;
 		}
 

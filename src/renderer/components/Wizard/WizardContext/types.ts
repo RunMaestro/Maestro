@@ -7,6 +7,7 @@ import type {
 	ToolType,
 } from '../../../types';
 import type { CodexTransport } from '../../../../shared/codexTransport';
+import type { PeerGrantField } from '../../../../shared/peerAgents';
 import type { HarnessControlMode } from '../../../../shared/maestro-lib/providers/native-control';
 
 export type WizardStep =
@@ -78,6 +79,8 @@ export interface WizardState {
 	peerAgents: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	subLeadPeerAccess?: PeerAccess;
+	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	detectedAgentPath: string | null;
@@ -127,9 +130,7 @@ export type WizardAction =
 	| { type: 'SET_DIRECTORY_PATH'; path: string }
 	| { type: 'SET_ADDITIONAL_DIRECTORIES'; directories: AdditionalDirectory[] }
 	| { type: 'SET_PEER_AGENTS'; peers: PeerAgent[] }
-	| { type: 'SET_GROUP_PEER_ACCESS'; access: PeerAccess | undefined }
-	| { type: 'SET_WORKTREE_PEER_ACCESS'; access: PeerAccess | undefined }
-	| { type: 'SET_ALL_PEER_ACCESS'; access: PeerAccess | undefined }
+	| { type: 'SET_PEER_GRANT'; field: PeerGrantField; access: PeerAccess | undefined }
 	| { type: 'SET_IS_GIT_REPO'; isGitRepo: boolean }
 	| { type: 'SET_DETECTED_AGENT_PATH'; path: string | null }
 	| { type: 'SET_DIRECTORY_ERROR'; error: string | null }
@@ -160,6 +161,8 @@ export interface SerializableWizardState {
 	peerAgents?: PeerAgent[];
 	groupPeerAccess?: PeerAccess;
 	worktreePeerAccess?: PeerAccess;
+	subLeadPeerAccess?: PeerAccess;
+	leadPeerAccess?: PeerAccess;
 	allPeerAccess?: PeerAccess;
 	isGitRepo: boolean;
 	conversationHistory: WizardMessage[];
@@ -204,9 +207,7 @@ export interface WizardContextAPI {
 	setDirectoryPath: (path: string) => void;
 	setAdditionalDirectories: (directories: AdditionalDirectory[]) => void;
 	setPeerAgents: (peers: PeerAgent[]) => void;
-	setGroupPeerAccess: (access: PeerAccess | undefined) => void;
-	setWorktreePeerAccess: (access: PeerAccess | undefined) => void;
-	setAllPeerAccess: (access: PeerAccess | undefined) => void;
+	setPeerGrant: (field: PeerGrantField, access: PeerAccess | undefined) => void;
 	setIsGitRepo: (isGitRepo: boolean) => void;
 	setDetectedAgentPath: (path: string | null) => void;
 	setDirectoryError: (error: string | null) => void;
