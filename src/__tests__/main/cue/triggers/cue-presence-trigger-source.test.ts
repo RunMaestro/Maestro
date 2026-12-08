@@ -325,6 +325,85 @@ describe('cue-presence-trigger-source', () => {
 			expect(reloaded.emit).not.toHaveBeenCalled();
 		});
 
+		it('does not fire the same idle absence again after a reload when it is the only presence subscription', () => {
+			const os = installFakeProvider();
+			const sub = makeSub({ event: 'presence.leave', away_minutes: 15 });
+			const first = startSource(sub);
+			// Idle-based absence, noticed on the 15s poll: awaySince = now - idle.
+			os.setIdleSeconds(60);
+			vi.advanceTimersByTime(15_000);
+			vi.advanceTimersByTime(14 * MIN);
+			expect(first.emit).toHaveBeenCalledTimes(1);
+
+			// Reload: the only listener stops, then the rebuilt source starts in the
+			// same tick. The monitor must not reset, or the next poll re-derives
+			// awaySince from whole idle seconds, a few ms off, and fires again.
+			first.source.stop();
+			const reloaded = startSource(sub);
+			// Idle grown consistently since the last input, reported 400ms off.
+			os.setIdleSeconds(15 * 60 + 15.4);
+			vi.advanceTimersByTime(60 * MIN);
+			expect(reloaded.emit).not.toHaveBeenCalled();
+		});
+
+		it('forgets a removed subscription once the tick after its stop passes', () => {
+			const os = installFakeProvider();
+			// Another subscription keeps the absence alive across the gap.
+			getCuePresenceMonitor()!.subscribe(vi.fn());
+			const sub = makeSub({ event: 'presence.leave', away_minutes: 15 });
+			const first = startSource(sub);
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			vi.advanceTimersByTime(15 * MIN);
+			expect(first.emit).toHaveBeenCalledTimes(1);
+
+			// Removed (stop with no start in the same tick): its fired-leave record
+			// goes, so a subscription added later under that name starts clean.
+			first.source.stop();
+			vi.advanceTimersByTime(0);
+			const readded = startSource(sub);
+			vi.advanceTimersByTime(1);
+			expect(readded.emit).toHaveBeenCalledTimes(1);
+		});
+
+		it('keeps a leave dropped when a second sleep follows the one that crossed its mark', () => {
+			const os = installFakeProvider();
+			const { emit, onLog } = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			// Sleep 5 -> 20 (covers the 15-minute mark), then 21 -> 22, still locked.
+			// The timer is frozen while asleep, so it fires only at minute 31.
+			vi.advanceTimersByTime(5 * MIN);
+			os.signal('suspend');
+			vi.setSystemTime(Date.now() + 15 * MIN);
+			os.signal('resume');
+			vi.advanceTimersByTime(MIN);
+			os.signal('suspend');
+			vi.setSystemTime(Date.now() + MIN);
+			os.signal('resume');
+			vi.advanceTimersByTime(10 * MIN);
+			expect(emit).not.toHaveBeenCalled();
+			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
+		});
+
+		it('drops a leave a short sleep delayed when the callback also stalled past the tolerance', () => {
+			const os = installFakeProvider();
+			const { emit, onLog } = startSource(makeSub({ event: 'presence.leave', away_minutes: 15 }));
+			os.setIdleSeconds(0);
+			os.signal('lock-screen');
+			vi.advanceTimersByTime(5 * MIN);
+			// Two-minute sleep, then a three-minute stall that is not sleep: the
+			// sleep excuses two minutes of lateness, not five.
+			os.signal('suspend');
+			vi.setSystemTime(Date.now() + 2 * MIN);
+			os.signal('resume');
+			vi.advanceTimersByTime(5 * MIN);
+			vi.setSystemTime(Date.now() + 3 * MIN);
+			vi.advanceTimersByTime(5 * MIN);
+			expect(emit).not.toHaveBeenCalled();
+			expect(onLog).toHaveBeenCalledWith('cue', expect.stringContaining('slept through'));
+		});
+
 		it('keeps a leave timer longer than the 32-bit timer limit from firing early', () => {
 			const os = installFakeProvider();
 			const { emit } = startSource(

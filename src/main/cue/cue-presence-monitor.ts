@@ -85,6 +85,8 @@ export const PRESENCE_IDLE_AWAY_MS = 60_000;
 export const PRESENCE_POLL_PRESENT_MS = 15_000;
 /** Idle-time read cadence while the user is idle-away (to notice them coming back). */
 export const PRESENCE_POLL_AWAY_MS = 2_000;
+/** Sleeps remembered for {@link CuePresenceMonitor.sleptAcross}; older ones are dropped. */
+const MAX_RECORDED_SLEEPS = 32;
 
 export interface PresenceSnapshot {
 	away: boolean;
@@ -107,22 +109,45 @@ export class CuePresenceMonitor {
 	private awayReason: PresenceAwayReason | null = null;
 	/** When idle time was last read (ms since epoch). Input since then is what counts as a return. */
 	private lastReadAt = 0;
-	/** When the system last went to sleep, and when it woke (null while still asleep). */
-	private suspendedAt: number | null = null;
-	private resumedAt: number | null = null;
+	/**
+	 * Recent system sleeps, oldest first. `end` is null while still asleep. A
+	 * leave timer can be frozen by more than one sleep, so the last one alone
+	 * cannot say whether its due time was slept through.
+	 */
+	private sleeps: Array<{ start: number; end: number | null }> = [];
+	/** True while signal listeners and idle polling are live. */
+	private active = false;
+	/** Pending deactivation after the last listener left; see {@link subscribe}. */
+	private deactivateTimer: ReturnType<typeof setTimeout> | null = null;
 
 	constructor(private readonly provider: PresenceSignalProvider) {}
 
 	/**
 	 * Listen for transitions. The monitor only touches the OS (signal listeners
 	 * and idle polling) while it has at least one listener.
+	 *
+	 * Deactivation waits one tick after the last listener leaves. A YAML reload
+	 * stops every trigger source before it starts the new ones; tearing down at
+	 * once would reset the absence state, and the rebuilt sources would see a
+	 * new `awaySince` (and an unlocked screen) for an absence already reported.
 	 */
 	subscribe(listener: PresenceListener): () => void {
 		this.listeners.add(listener);
-		if (this.listeners.size === 1) this.activate();
+		if (this.deactivateTimer) {
+			clearTimeout(this.deactivateTimer);
+			this.deactivateTimer = null;
+		}
+		if (!this.active) this.activate();
+		// A poll that ran with no listeners did not reschedule itself.
+		else if (!this.pollTimer) this.schedulePoll();
 		return () => {
 			if (!this.listeners.delete(listener)) return;
-			if (this.listeners.size === 0) this.deactivate();
+			if (this.listeners.size === 0 && !this.deactivateTimer) {
+				this.deactivateTimer = setTimeout(() => {
+					this.deactivateTimer = null;
+					if (this.listeners.size === 0) this.deactivate();
+				}, 0);
+			}
 		};
 	}
 
@@ -144,24 +169,27 @@ export class CuePresenceMonitor {
 	}
 
 	/**
-	 * True when the most recent sleep began at or before `t` and ended at or
-	 * after it (or has not ended yet). A timer due at `t` that fires after such a
+	 * True when any recorded sleep began at or before `t` and ended at or after
+	 * it (or has not ended yet). A timer due at `t` that fires after such a
 	 * sleep was frozen by it, whatever its lateness.
 	 */
 	sleptAcross(t: number): boolean {
-		return (
-			this.suspendedAt !== null &&
-			this.suspendedAt <= t &&
-			(this.resumedAt === null || this.resumedAt >= t)
-		);
+		return this.sleeps.some((s) => s.start <= t && (s.end === null || s.end >= t));
 	}
 
 	/**
-	 * True when the most recent sleep began at or after `t`. A timer armed at `t`
-	 * was frozen by it, so its lateness is the sleep, not a stalled callback.
+	 * How long the system was asleep between `from` and `to` (ms). A timer
+	 * armed at `from` that fires at `to` is late by this much through no fault
+	 * of its own; lateness beyond it is a stalled callback.
 	 */
-	sleptSince(t: number): boolean {
-		return this.suspendedAt !== null && this.suspendedAt >= t;
+	asleepMsBetween(from: number, to: number): number {
+		let total = 0;
+		for (const s of this.sleeps) {
+			const start = Math.max(s.start, from);
+			const end = Math.min(s.end ?? to, to);
+			if (end > start) total += end - start;
+		}
+		return total;
 	}
 
 	/** Exposed for tests and for the provider adapter; normally driven by the provider. */
@@ -177,9 +205,12 @@ export class CuePresenceMonitor {
 				this.goAway(now, 'session-inactive');
 				break;
 			case 'suspend':
+				// A duplicate suspend (some platforms send two) extends the open sleep.
+				if (!this.suspended) {
+					this.sleeps.push({ start: now, end: null });
+					if (this.sleeps.length > MAX_RECORDED_SLEEPS) this.sleeps.shift();
+				}
 				this.suspended = true;
-				this.suspendedAt = now;
-				this.resumedAt = null;
 				this.goAway(now, 'suspend');
 				break;
 			case 'unlock-screen':
@@ -194,8 +225,11 @@ export class CuePresenceMonitor {
 				// Waking is not the user being back: a scheduled wake touches no
 				// keyboard, and a locked screen still has to be unlocked. Read idle
 				// time now - a lid opened by a person resets it.
+				{
+					const open = this.sleeps[this.sleeps.length - 1];
+					if (this.suspended && open && open.end === null) open.end = now;
+				}
 				this.suspended = false;
-				this.resumedAt = now;
 				this.poll();
 				break;
 		}
@@ -206,17 +240,23 @@ export class CuePresenceMonitor {
 	}
 
 	private activate(): void {
+		this.active = true;
+		// A resume that arrived while inactive was never heard. Code only runs
+		// awake, so the sleep had ended by now at the latest.
+		const now = Date.now();
+		for (const s of this.sleeps) if (s.end === null) s.end = now;
 		this.locked = false;
 		this.suspended = false;
 		this.sessionInactive = false;
 		this.awaySince = null;
 		this.awayReason = null;
-		this.markRead(Date.now());
+		this.markRead(now);
 		this.unsubscribeProvider = this.provider.subscribe((signal) => this.handleSignal(signal));
 		this.schedulePoll();
 	}
 
 	private deactivate(): void {
+		this.active = false;
 		this.unsubscribeProvider?.();
 		this.unsubscribeProvider = null;
 		if (this.pollTimer) {

@@ -42,16 +42,42 @@ const MAX_TIMER_MS = 2_147_483_647;
  * source, and the rebuilt one would otherwise fire the same absence again.
  * Held beside the monitor, so it outlives the source and resets with the
  * monitor; a new absence has a new `awaySince`, so it never blocks.
+ *
+ * A stopped source drops its entry one tick later unless a source with the
+ * same key starts first. A reload stops and starts in one synchronous pass, so
+ * its entry survives; a removed subscription's entry does not linger.
  */
-const firedLeavesByMonitor = new WeakMap<object, Map<string, number>>();
+interface FiredLeaves {
+	fired: Map<string, number>;
+	pendingDrops: Map<string, ReturnType<typeof setTimeout>>;
+}
 
-function firedLeavesFor(monitor: object): Map<string, number> {
-	let fired = firedLeavesByMonitor.get(monitor);
-	if (!fired) {
-		fired = new Map();
-		firedLeavesByMonitor.set(monitor, fired);
+const firedLeavesByMonitor = new WeakMap<object, FiredLeaves>();
+
+function firedLeavesFor(monitor: object): FiredLeaves {
+	let state = firedLeavesByMonitor.get(monitor);
+	if (!state) {
+		state = { fired: new Map(), pendingDrops: new Map() };
+		firedLeavesByMonitor.set(monitor, state);
 	}
-	return fired;
+	return state;
+}
+
+function keepFiredLeave(state: FiredLeaves, key: string): void {
+	const pending = state.pendingDrops.get(key);
+	if (pending) clearTimeout(pending);
+	state.pendingDrops.delete(key);
+}
+
+function dropFiredLeaveLater(state: FiredLeaves, key: string): void {
+	keepFiredLeave(state, key);
+	state.pendingDrops.set(
+		key,
+		setTimeout(() => {
+			state.pendingDrops.delete(key);
+			state.fired.delete(key);
+		}, 0)
+	);
 }
 
 export function createCuePresenceTriggerSource(
@@ -76,7 +102,8 @@ export function createCuePresenceTriggerSource(
 			: DEFAULT_PRESENCE_AWAY_MINUTES;
 	const awayMs = awayMinutes * MINUTE_MS;
 	const leaveKey = `${ctx.session.id}\u0000${subscription.name}`;
-	const firedLeaves = firedLeavesFor(monitor);
+	const firedLeaveState = firedLeavesFor(monitor);
+	const firedLeaves = firedLeaveState.fired;
 	const settleMs =
 		typeof subscription.settle_minutes === 'number' && subscription.settle_minutes > 0
 			? subscription.settle_minutes * MINUTE_MS
@@ -158,14 +185,16 @@ export function createCuePresenceTriggerSource(
 			// reload, where its late-timer check would pass against a fresh schedule.
 			firedLeaves.set(leaveKey, t.awaySince);
 			// A sleep that crossed the due time froze the timer, even when it wakes
-			// within the tolerance below. This holds for a late start too: a sleep
-			// that covered the mark cancels the leave whenever the source started.
+			// within the tolerance below. Every recorded sleep counts, not only the
+			// last, so a second sleep after the mark cannot revive the leave. This
+			// holds for a late start too: a sleep that covered the mark cancels the
+			// leave whenever the source started.
 			const sleptThrough = monitor!.sleptAcross(dueAt);
-			// A sleep that began during the countdown and ended before the due time
-			// also delays the timer by its length. The leave still belongs at the
-			// mark, so that delay is not a reason to drop it.
-			const delayedBySleep = monitor!.sleptSince(armedAt);
-			if (sleptThrough || (now - scheduledFor > LEAVE_LATE_TOLERANCE_MS && !delayedBySleep)) {
+			// A sleep during the countdown that ended before the due time delays the
+			// timer by its length. The leave still belongs at the mark, so only the
+			// lateness beyond that sleep counts against it.
+			const lateMs = now - scheduledFor - monitor!.asleepMsBetween(armedAt, now);
+			if (sleptThrough || lateMs > LEAVE_LATE_TOLERANCE_MS) {
 				ctx.onLog(
 					'cue',
 					`[CUE] "${subscription.name}" skipped: the machine slept through the ${awayMinutes}m away threshold`
@@ -231,6 +260,7 @@ export function createCuePresenceTriggerSource(
 	return {
 		start() {
 			if (unsubscribe) return; // idempotent
+			if (eventType === 'presence.leave') keepFiredLeave(firedLeaveState, leaveKey);
 			unsubscribe = monitor.subscribe(
 				eventType === 'presence.leave' ? onLeaveTransition : onReturnTransition
 			);
@@ -249,6 +279,9 @@ export function createCuePresenceTriggerSource(
 		},
 
 		stop() {
+			if (unsubscribe && eventType === 'presence.leave') {
+				dropFiredLeaveLater(firedLeaveState, leaveKey);
+			}
 			unsubscribe?.();
 			unsubscribe = null;
 			clearTimer();

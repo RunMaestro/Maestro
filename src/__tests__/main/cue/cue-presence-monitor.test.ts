@@ -64,11 +64,60 @@ describe('CuePresenceMonitor', () => {
 		const off = monitor.subscribe(vi.fn());
 		expect(fake.provider.subscribe).toHaveBeenCalledTimes(1);
 		off();
+		// Let go one tick later, so a stop-then-start reload keeps its state.
+		expect(fake.unsubscribe).not.toHaveBeenCalled();
+		vi.advanceTimersByTime(0);
 		expect(fake.unsubscribe).toHaveBeenCalledTimes(1);
 
 		const reads = vi.mocked(fake.provider.getSystemIdleSeconds).mock.calls.length;
 		vi.advanceTimersByTime(PRESENCE_POLL_PRESENT_MS * 4);
 		expect(vi.mocked(fake.provider.getSystemIdleSeconds).mock.calls.length).toBe(reads);
+	});
+
+	it('keeps the absence and the lock across an unsubscribe and resubscribe in one tick (YAML reload)', () => {
+		const fake = makeProvider();
+		const monitor = new CuePresenceMonitor(fake.provider);
+		const off = monitor.subscribe(vi.fn());
+		fake.setIdleSeconds(20);
+		fake.signal('lock-screen');
+		const before = monitor.getSnapshot();
+		expect(before).toMatchObject({ away: true, hardAway: true });
+
+		off();
+		const seen: PresenceTransition[] = [];
+		monitor.subscribe((t) => seen.push(t));
+		vi.advanceTimersByTime(0);
+		expect(fake.provider.subscribe).toHaveBeenCalledTimes(1);
+		expect(fake.unsubscribe).not.toHaveBeenCalled();
+		expect(monitor.getSnapshot()).toEqual(before);
+
+		// Typing the password at the lock screen is still not a return.
+		vi.advanceTimersByTime(PRESENCE_POLL_PRESENT_MS);
+		fake.setIdleSeconds(0);
+		vi.advanceTimersByTime(PRESENCE_POLL_PRESENT_MS * 2);
+		expect(seen).toEqual([]);
+		fake.signal('unlock-screen');
+		expect(seen).toMatchObject([{ kind: 'return', awaySince: before.awaySince, reason: 'unlock' }]);
+	});
+
+	it('remembers every sleep: sleptAcross sees an earlier one, asleepMsBetween sums them', () => {
+		const fake = makeProvider();
+		const monitor = new CuePresenceMonitor(fake.provider);
+		monitor.subscribe(vi.fn());
+		const t0 = Date.now();
+		vi.setSystemTime(t0 + 5 * 60_000);
+		fake.signal('suspend');
+		vi.setSystemTime(t0 + 20 * 60_000);
+		fake.signal('resume');
+		vi.setSystemTime(t0 + 21 * 60_000);
+		fake.signal('suspend');
+		vi.setSystemTime(t0 + 22 * 60_000);
+		fake.signal('resume');
+
+		expect(monitor.sleptAcross(t0 + 15 * 60_000)).toBe(true);
+		expect(monitor.sleptAcross(t0 + 20.5 * 60_000)).toBe(false);
+		expect(monitor.asleepMsBetween(t0, t0 + 30 * 60_000)).toBe(16 * 60_000);
+		expect(monitor.asleepMsBetween(t0 + 10 * 60_000, t0 + 21.5 * 60_000)).toBe(10.5 * 60_000);
 	});
 
 	it('reports a lock as away and the unlock as a return, dated at the last input', () => {
