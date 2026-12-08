@@ -744,6 +744,22 @@ html[data-studio] [data-studio-tool-section-body] {
 	line-height: 1.45;
 }
 
+html[data-studio] [data-studio-tool-diff] [data-diff-line='add'],
+html[data-studio] [data-diff-block='add'] {
+	background-color: color-mix(in srgb, var(--success) 13%, transparent);
+	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--success) 75%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='remove'],
+html[data-studio] [data-diff-block='remove'] {
+	background-color: color-mix(in srgb, var(--error) 13%, transparent);
+	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--error) 75%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='meta'] {
+	color: var(--studio-muted);
+}
+
 /* Tool drawers have dedicated Copy buttons per section and thinking blocks sit
    compactly above replies; suppress the message hover gutter/footer so timestamps
    and copy icons never overlap expanded tool output or thinking lines. */

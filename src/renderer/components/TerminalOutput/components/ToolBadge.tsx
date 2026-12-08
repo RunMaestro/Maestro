@@ -172,19 +172,61 @@ export const ToolBadge = React.memo(({ log, theme }: { log: LogEntry; theme: The
 									className="flex items-center justify-between gap-2 px-3 py-1.5"
 									data-studio-tool-section-header
 								>
-									<span className="text-3xs font-semibold uppercase tracking-wider">
-										{section.label}
-									</span>
+									<div className="flex items-center gap-2 min-w-0">
+										<span className="text-3xs font-semibold uppercase tracking-wider shrink-0">
+											{section.label}
+										</span>
+										{section.subtitle && (
+											<span
+												className="text-3xs font-mono truncate"
+												style={{ color: theme.colors.textDim }}
+												title={section.subtitle}
+											>
+												{section.subtitle}
+											</span>
+										)}
+									</div>
 									<CopyTextButton text={section.content} theme={theme} />
 								</div>
-								<pre
-									className={`px-3 py-2 m-0 text-xs max-h-60 overflow-auto scrollbar-thin whitespace-pre-wrap break-words ${
-										section.isCode ? 'font-mono' : 'font-sans'
-									}`}
-									data-studio-tool-section-body
-								>
-									{section.content}
-								</pre>
+								{section.isDiff ? (
+									<pre
+										className="py-1.5 m-0 text-xs font-mono max-h-64 overflow-auto scrollbar-thin whitespace-pre-wrap break-words"
+										data-studio-tool-section-body
+										data-studio-tool-diff
+									>
+										{section.content.split(/\r?\n/).map((line, lineIdx) => {
+											const isMeta =
+												line.startsWith('***') ||
+												line.startsWith('+++') ||
+												line.startsWith('---') ||
+												line.startsWith('@@') ||
+												/^\[[^\]\r\n]+#[0-9A-Fa-f]{2,}\]/.test(line) ||
+												/^(?:PUT|REPLACE|DELETE|INSERT)\b/.test(line);
+											const lineKind = isMeta
+												? 'meta'
+												: line.startsWith('+')
+													? 'add'
+													: line.startsWith('-')
+														? 'remove'
+														: 'context';
+											return (
+												<span key={lineIdx} className="block px-3" data-diff-line={lineKind}>
+													{line || ' '}
+												</span>
+											);
+										})}
+									</pre>
+								) : (
+									<pre
+										className={`px-3 py-2 m-0 text-xs max-h-60 overflow-auto scrollbar-thin whitespace-pre-wrap break-words ${
+											section.isCode ? 'font-mono' : 'font-sans'
+										}`}
+										data-studio-tool-section-body
+										data-diff-block={section.diffTone}
+									>
+										{section.content}
+									</pre>
+								)}
 							</div>
 						))}
 

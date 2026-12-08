@@ -3,8 +3,14 @@ import type { ToolSummary } from '../types';
 /** Structured input section for expandable tool call drawers. */
 export interface ToolInputSection {
 	label: string;
+	/** Optional compact inline metadata rendered in the section header (e.g. "timeout 10s"). */
+	subtitle?: string;
 	content: string;
 	isCode?: boolean;
+	/** Render `+`/`-` diff line highlighting for patch bodies. */
+	isDiff?: boolean;
+	/** Tint every line of a Before/After block as a removal or addition. */
+	diffTone?: 'add' | 'remove';
 }
 
 /** Handle command values that may be strings or string arrays (Codex uses arrays). */
@@ -30,6 +36,68 @@ const firstNonEmptyLine = (text: string): string => {
 		if (trimmed) return trimmed;
 	}
 	return '';
+};
+
+/** Detect OMP hashline patches (`*** Begin Patch` / `[file#hash]`) or unified diffs. */
+const isPatchText = (text: string): boolean => {
+	const trimmed = text.trimStart();
+	return (
+		trimmed.startsWith('*** Begin Patch') ||
+		trimmed.startsWith('--- ') ||
+		trimmed.startsWith('diff --git ') ||
+		/^\[[^\]\r\n]+#[0-9A-Fa-f]{3,}\]/m.test(trimmed)
+	);
+};
+
+/** Extract target file paths from an OMP hashline or apply_patch string. */
+const extractPatchTargetFiles = (patch: string): string[] => {
+	const targets: string[] = [];
+	const seen = new Set<string>();
+	const add = (candidate: string) => {
+		const clean = candidate.trim().replace(/^["']|["']$/g, '');
+		if (clean && !seen.has(clean)) {
+			seen.add(clean);
+			targets.push(clean);
+		}
+	};
+
+	// OMP hashline headers: [path/to/file.ts#7155]
+	for (const match of patch.matchAll(/^\[([^\]#\r\n]+)#[0-9A-Fa-f]{2,}\]/gm)) {
+		add(match[1]);
+	}
+	// Codex/apply_patch headers: *** Update File: path, *** Add File: path, *** Delete File: path
+	for (const match of patch.matchAll(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/gm)) {
+		add(match[1]);
+	}
+	// Unified diff headers: +++ b/path
+	if (targets.length === 0) {
+		for (const match of patch.matchAll(/^\+\+\+\s+(?:b\/)?(.+)$/gm)) {
+			if (match[1].trim() !== '/dev/null') add(match[1]);
+		}
+	}
+	return targets;
+};
+
+/**
+ * Summarize OMP `eval` (codeMode) scripts that batch `tool.<op>(...)` calls
+ * into a concise human-scannable preview like `js · read(package.json), bash(git status -sb)`.
+ */
+const summarizeEvalInnerTools = (code: string, lang?: string): string | null => {
+	const calls: string[] = [];
+	const toolCallPattern = /tool\.([a-zA-Z_][a-zA-Z0-9_]*)\s*\(\s*\{([\s\S]*?)\}\s*\)/g;
+	for (const match of code.matchAll(toolCallPattern)) {
+		const op = match[1];
+		const body = match[2];
+		const targetMatch = body.match(
+			/\b(?:path|file_path|filePath|command|cmd|pattern|query|url)\s*:\s*(['"`])((?:\\.|(?!\1).)+)\1/
+		);
+		const target = targetMatch?.[2]?.trim();
+		calls.push(target ? `${op}(${toSingleLine(target, 42)})` : `${op}()`);
+		if (calls.length >= 4) break;
+	}
+	if (calls.length === 0) return null;
+	const prefix = lang ? `${lang} · ` : '';
+	return toSingleLine(`${prefix}${calls.join(', ')}`);
 };
 
 /**
@@ -156,12 +224,16 @@ export const summarizeToolInput = (input: unknown): ToolSummary | null => {
 
 /**
  * Produce a concise, scannable single-line preview for Studio's collapsed tool row.
- * Prioritizes the most informative argument (description, file path, command,
- * search pattern, or language + first code line) without dumping raw JSON noise.
+ * Prioritizes the most informative argument (description, file path, patch target,
+ * command, search pattern, or eval inner tool calls) without dumping raw JSON noise.
  */
 export const formatToolPreviewLine = (toolName: string, input: unknown): string | null => {
 	if (input === undefined || input === null) return null;
 	if (typeof input === 'string') {
+		if (isPatchText(input)) {
+			const files = extractPatchTargetFiles(input);
+			if (files.length > 0) return toSingleLine(files.join(', '));
+		}
 		const line = firstNonEmptyLine(input);
 		return line ? toSingleLine(line) : null;
 	}
@@ -178,12 +250,20 @@ export const formatToolPreviewLine = (toolName: string, input: unknown): string 
 	};
 
 	const pathVal = str('path') ?? str('file_path') ?? str('filePath') ?? str('file');
+	const patchVal =
+		str('patch') ?? (str('input') && isPatchText(str('input')!) ? str('input') : undefined);
 	const commandVal = safeCommand(rec.command) ?? safeCommand(rec.cmd);
 	const patternVal = str('pattern') ?? str('query') ?? str('regex') ?? str('glob');
 	const urlVal = str('url');
 	const descVal = str('description');
 	const codeVal = str('code');
 	const langVal = str('language') ?? str('lang');
+
+	// Hashline / apply_patch edits: show the patched file path(s) cleanly.
+	if (patchVal) {
+		const files = extractPatchTargetFiles(patchVal);
+		if (files.length > 0) return toSingleLine(files.join(', '));
+	}
 
 	// File operations: the target path is always the clearest anchor.
 	if (pathVal && (name === 'read' || name === 'edit' || name === 'write' || name === 'multiedit')) {
@@ -203,9 +283,11 @@ export const formatToolPreviewLine = (toolName: string, input: unknown): string 
 		return toSingleLine(pathVal ? `${patternVal} in ${pathVal}` : patternVal);
 	}
 
-	// Eval / code runner (OMP eval tool): prefer description, else language + first code line.
+	// Eval / code runner (OMP eval tool): prefer description, else inner tool ops, else lang + first line.
 	if (codeVal) {
 		if (descVal) return toSingleLine(descVal);
+		const innerOps = summarizeEvalInnerTools(codeVal, langVal);
+		if (innerOps) return innerOps;
 		const firstLine = firstNonEmptyLine(codeVal);
 		if (langVal && firstLine) return toSingleLine(`${langVal} · ${firstLine}`);
 		return toSingleLine(firstLine || langVal || '');
@@ -222,14 +304,27 @@ export const formatToolPreviewLine = (toolName: string, input: unknown): string 
 
 /**
  * Format full tool input into structured sections for Studio's expanded drawer.
- * Unlike `summarizeToolInput`, preserves nested objects/arrays and code blocks
- * cleanly so nothing is silently hidden when the user expands a tool call.
+ * Unlike `summarizeToolInput`, preserves nested objects/arrays, patches, and
+ * code blocks cleanly so nothing is silently hidden when the user expands a call.
  */
 export const formatToolInputSections = (input: unknown): ToolInputSection[] => {
 	if (input === undefined || input === null) return [];
 	if (typeof input === 'string') {
 		const trimmed = input.trim();
-		return trimmed ? [{ label: 'Input', content: trimmed, isCode: true }] : [];
+		if (!trimmed) return [];
+		if (isPatchText(trimmed)) {
+			const files = extractPatchTargetFiles(trimmed);
+			return [
+				{
+					label: 'Patch',
+					subtitle: files.length > 0 ? files.join(', ') : undefined,
+					content: trimmed,
+					isCode: true,
+					isDiff: true,
+				},
+			];
+		}
+		return [{ label: 'Input', content: trimmed, isCode: true }];
 	}
 	if (typeof input !== 'object') {
 		return [{ label: 'Input', content: String(input), isCode: true }];
@@ -267,11 +362,54 @@ export const formatToolInputSections = (input: unknown): ToolInputSection[] => {
 		sections.push({ label: 'Path', content: pathVal.trim(), isCode: true });
 	}
 
+	// Patch payloads (OMP hashline edit `{ input: "*** Begin Patch..." }` or `{ patch: "..." }`)
+	const rawPatchCandidate =
+		typeof rec.patch === 'string' && rec.patch.trim()
+			? { key: 'patch', value: rec.patch }
+			: typeof rec.input === 'string' && isPatchText(rec.input)
+				? { key: 'input', value: rec.input }
+				: null;
+	if (rawPatchCandidate) {
+		consumed.add(rawPatchCandidate.key);
+		const files = extractPatchTargetFiles(rawPatchCandidate.value);
+		sections.push({
+			label: 'Patch',
+			subtitle: files.length > 0 && !pathVal ? files.join(', ') : undefined,
+			content: rawPatchCandidate.value.trim(),
+			isCode: true,
+			isDiff: true,
+		});
+	}
+
 	const cmdVal = safeCommand(rec.command) ?? safeCommand(rec.cmd);
 	if (cmdVal && cmdVal.trim()) {
 		if (rec.command !== undefined) consumed.add('command');
 		if (rec.cmd !== undefined) consumed.add('cmd');
-		sections.push({ label: 'Command', content: cmdVal.trim(), isCode: true });
+		// Fold compact scalar bash options (timeout, cwd, pty, async) into the
+		// Command header instead of burning a separate Parameters card on every shell call.
+		const inlineHints: string[] = [];
+		if (typeof rec.timeout === 'number' && Number.isFinite(rec.timeout)) {
+			consumed.add('timeout');
+			inlineHints.push(`timeout ${rec.timeout}s`);
+		}
+		if (typeof rec.cwd === 'string' && rec.cwd.trim()) {
+			consumed.add('cwd');
+			inlineHints.push(rec.cwd.trim());
+		}
+		if (typeof rec.pty === 'boolean') {
+			consumed.add('pty');
+			if (rec.pty) inlineHints.push('pty');
+		}
+		if (typeof rec.async === 'boolean') {
+			consumed.add('async');
+			if (rec.async) inlineHints.push('async');
+		}
+		sections.push({
+			label: 'Command',
+			subtitle: inlineHints.length > 0 ? inlineHints.join(' · ') : undefined,
+			content: cmdVal.trim(),
+			isCode: true,
+		});
 	}
 
 	const codeVal = takeString('code');
@@ -287,10 +425,10 @@ export const formatToolInputSections = (input: unknown): ToolInputSection[] => {
 	const oldStr = takeString('old_string') ?? takeString('oldText');
 	const newStr = takeString('new_string') ?? takeString('newText');
 	if (oldStr !== undefined) {
-		sections.push({ label: 'Before', content: oldStr, isCode: true });
+		sections.push({ label: 'Before', content: oldStr, isCode: true, diffTone: 'remove' });
 	}
 	if (newStr !== undefined) {
-		sections.push({ label: 'After', content: newStr, isCode: true });
+		sections.push({ label: 'After', content: newStr, isCode: true, diffTone: 'add' });
 	}
 
 	const contentVal = takeString('content');

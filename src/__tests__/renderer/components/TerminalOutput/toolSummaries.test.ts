@@ -41,13 +41,31 @@ describe('toolSummaries', () => {
 	});
 
 	describe('formatToolPreviewLine', () => {
-		it('formats OMP eval tool inputs with language and first code line', () => {
+		it('summarizes OMP eval inner tool calls cleanly', () => {
 			expect(
 				formatToolPreviewLine('eval', {
 					language: 'js',
-					code: '\n  const x = await tool.read({ path: "package.json" });\n  print(x);\n',
+					code: "await Promise.all([tool.read({ path: 'package.json:1-12' }), tool.bash({ command: 'git status -sb' })]);",
 				})
-			).toBe('js · const x = await tool.read({ path: "package.json" });');
+			).toBe('js · read(package.json:1-12), bash(git status -sb)');
+		});
+
+		it('falls back to language and first code line for general eval scripts', () => {
+			expect(
+				formatToolPreviewLine('eval', {
+					language: 'js',
+					code: '\n  const total = [1, 2, 3].reduce((a, b) => a + b, 0);\n  print(total);\n',
+				})
+			).toBe('js · const total = [1, 2, 3].reduce((a, b) => a + b, 0);');
+		});
+
+		it('extracts target file path from OMP hashline edit patches', () => {
+			expect(
+				formatToolPreviewLine('edit', {
+					input:
+						'*** Begin Patch\n[calc.js#7155]\nPUT >7:\n+export function subtract(a, b) { return a - b; }\n*** End Patch\n',
+				})
+			).toBe('calc.js');
 		});
 
 		it('prefers target path for read/edit/write tools', () => {
@@ -70,6 +88,26 @@ describe('toolSummaries', () => {
 				code: 'print(1 + 1);',
 			});
 			expect(sections).toEqual([{ label: 'Code (js)', content: 'print(1 + 1);', isCode: true }]);
+		});
+
+		it('formats OMP hashline edit input as a diff-enabled Patch section', () => {
+			const patch = '*** Begin Patch\n[calc.js#7155]\nPUT >7:\n+export const x = 1;\n*** End Patch';
+			const sections = formatToolInputSections({ input: patch });
+			expect(sections).toEqual([
+				{ label: 'Patch', subtitle: 'calc.js', content: patch, isCode: true, isDiff: true },
+			]);
+		});
+
+		it('folds bash timeout and default-false flags cleanly into Command header', () => {
+			const sections = formatToolInputSections({
+				command: 'git status -sb',
+				timeout: 10,
+				pty: false,
+				async: false,
+			});
+			expect(sections).toEqual([
+				{ label: 'Command', subtitle: 'timeout 10s', content: 'git status -sb', isCode: true },
+			]);
 		});
 
 		it('preserves nested objects and arrays in Parameters instead of dropping them', () => {

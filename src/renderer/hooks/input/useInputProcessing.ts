@@ -2002,7 +2002,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Use the target tab's agentSessionId (not the deprecated session-level one)
 						const tabAgentSessionId = freshActiveTab?.agentSessionId;
 
-						if (!tabAgentSessionId && freshActiveTab?.logs && freshActiveTab.logs.length > 0) {
+						if (
+							!tabAgentSessionId &&
+							freshActiveTab?.logs &&
+							(freshActiveTab.logs.length > 1 ||
+								freshActiveTab.logs.some((l) => l.source !== 'user'))
+						) {
 							console.warn(
 								'[InputProcessing] Spawning batch agent without agentSessionId for tab with existing logs',
 								{
