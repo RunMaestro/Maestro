@@ -22,6 +22,7 @@ import { createWebLoginApi } from './webLogin';
 import { createComputerHistoryApi } from './computerHistory';
 import { createFederationApi } from './federation';
 import { createMaestroRunApi } from './maestroRun';
+import { createHarnessRulesApi } from './harnessRules';
 import { createDataviewApi } from './dataview';
 import { createPromptLinksApi } from './promptLinks';
 import {
@@ -151,6 +152,8 @@ contextBridge.exposeInMainWorld('maestro', {
 
 	// MaestroRun API (macOS launcher install + Full Disk Access walkthrough)
 	maestroRun: createMaestroRunApi(),
+	// Harness rules (signed Claude TUI dialog fixes from runmaestro.ai)
+	harnessRules: createHarnessRulesApi(),
 
 	// Dataview API (DQL queries, index status and rebuild, change push)
 	dataview: createDataviewApi(),
@@ -364,6 +367,7 @@ export {
 	// Federation peer mirror
 	createFederationApi,
 	createMaestroRunApi,
+	createHarnessRulesApi,
 	// Dataview
 	createDataviewApi,
 	// Prompt Links

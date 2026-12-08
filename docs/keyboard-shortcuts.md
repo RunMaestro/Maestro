@@ -110,29 +110,34 @@ surface too, so a chord you chose yourself behaves the same as the default.
 
 ## Panel Shortcuts
 
-| Action                         | macOS                 | Windows/Linux         |
-| ------------------------------ | --------------------- | --------------------- |
-| Go to Files Tab                | `Cmd+Shift+F`         | `Ctrl+Shift+F`        |
-| Go to History Tab              | `Cmd+Shift+H`         | `Ctrl+Shift+H`        |
-| Go to Auto Run Tab             | `Cmd+Shift+1`         | `Ctrl+Shift+1`        |
-| Toggle Edit/Preview (Markdown) | `Cmd+E`               | `Ctrl+E`              |
-| Run Auto Run                   | `Cmd+Shift+2`         | `Ctrl+Shift+2`        |
-| Auto Run Expanded Preview      | `Cmd+Shift+3`         | `Ctrl+Shift+3`        |
-| Insert Checkbox (Auto Run)     | `Cmd+L`               | `Ctrl+L`              |
-| Git: View Diff                 | `Cmd+Shift+D`         | `Ctrl+Shift+D`        |
-| Git: View Log                  | `Cmd+Shift+G`         | `Ctrl+Shift+G`        |
-| Git: Pull                      | unassigned by default | unassigned by default |
-| Git: Push                      | unassigned by default | unassigned by default |
-| Git: Change Branch             | unassigned by default | unassigned by default |
-| Git: Create Pull Request       | unassigned by default | unassigned by default |
-| Refresh Files, Git, History    | `Opt+Cmd+R`           | `Alt+Ctrl+R`          |
-| Fuzzy File Search              | `Cmd+G`               | `Ctrl+G`              |
+| Action                             | macOS                 | Windows/Linux         |
+| ---------------------------------- | --------------------- | --------------------- |
+| Go to Files Tab                    | `Cmd+Shift+F`         | `Ctrl+Shift+F`        |
+| Go to History Tab                  | `Cmd+Shift+H`         | `Ctrl+Shift+H`        |
+| Go to Auto Run Tab                 | `Cmd+Shift+1`         | `Ctrl+Shift+1`        |
+| Toggle Edit/Preview (Markdown)     | `Cmd+E`               | `Ctrl+E`              |
+| Toggle Chat Plain Text / Formatted | unassigned by default | unassigned by default |
+| Run Auto Run                       | `Cmd+Shift+2`         | `Ctrl+Shift+2`        |
+| Auto Run Expanded Preview          | `Cmd+Shift+3`         | `Ctrl+Shift+3`        |
+| Insert Checkbox (Auto Run)         | `Cmd+L`               | `Ctrl+L`              |
+| Git: View Diff                     | `Cmd+Shift+D`         | `Ctrl+Shift+D`        |
+| Git: View Log                      | `Cmd+Shift+G`         | `Ctrl+Shift+G`        |
+| Git: Pull                          | unassigned by default | unassigned by default |
+| Git: Push                          | unassigned by default | unassigned by default |
+| Git: Change Branch                 | unassigned by default | unassigned by default |
+| Git: Create Pull Request           | unassigned by default | unassigned by default |
+| Refresh Files, Git, History        | `Opt+Cmd+R`           | `Alt+Ctrl+R`          |
+| Fuzzy File Search                  | `Cmd+G`               | `Ctrl+G`              |
 
 `Cmd+E` toggles edit and preview on a markdown File Preview, in the Memories
 viewer (`Cmd+Shift+M`), where the pane opens on the rendered document, and on
 the Maestro Prompts tab in Settings, where it opens on the source. Inside the
 Memories viewer, `Cmd+G` graphs the memories and `Cmd+U` toggles the unlinked
 filter, in place of their usual meanings.
+
+`Cmd+E` does not touch the chat. To switch the chat between formatted markdown
+and plain text, click the eye / page icon on any message, or bind **Toggle Chat
+Plain Text / Formatted** in Settings > Shortcuts.
 
 **Git: Pull**, **Git: Push**, **Git: Change Branch**, and **Git: Create Pull Request** ship
 unbound. They run against the active agent's repository, exactly as the branch

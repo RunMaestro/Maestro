@@ -94,6 +94,11 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 		'maestro-cli recall open <agent-id> <tab-id> <log-id> --query "token proxy"',
 	],
 	'claude-canary': ['maestro-cli claude-canary', 'maestro-cli claude-canary --run --json'],
+	'harness-rules': [
+		'maestro-cli harness-rules',
+		'maestro-cli harness-rules check --json',
+		'maestro-cli harness-rules disable',
+	],
 	'install-command': [
 		'maestro-cli install-command codex',
 		'maestro-cli install-command claude-code --platform linux --json',

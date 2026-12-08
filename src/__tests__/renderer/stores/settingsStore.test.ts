@@ -12,6 +12,7 @@ import {
 } from '../../../renderer/stores/settingsStore';
 import type { SettingsStoreState } from '../../../renderer/stores/settingsStore';
 import { SETTINGS_METADATA } from '../../../shared/settingsMetadata';
+import { HARNESS_RULE_UPDATES_SETTING } from '../../../shared/harness-rules/status';
 import { MAESTRO_FONT_STACK } from '../../../shared/fontStack';
 import {
 	DEFAULT_MAX_CONSULTATIONS_PER_TURN,
@@ -146,6 +147,7 @@ function resetStore() {
 		idleNotificationCommand: 'say Maestro is idle',
 		checkForUpdatesOnStartup: true,
 		enableBetaUpdates: false,
+		harnessRuleUpdates: true,
 		crashReportingEnabled: true,
 		logViewerSelectedLevels: ['debug', 'info', 'warn', 'error', 'toast'],
 		shortcuts: DEFAULT_SHORTCUTS,
@@ -400,6 +402,7 @@ describe('settingsStore', () => {
 			expect(state.toastDuration).toBe(20);
 			expect(state.checkForUpdatesOnStartup).toBe(true);
 			expect(state.enableBetaUpdates).toBe(false);
+			expect(state.harnessRuleUpdates).toBe(true);
 			expect(state.crashReportingEnabled).toBe(true);
 			expect(state.logViewerSelectedLevels).toEqual(['debug', 'info', 'warn', 'error', 'toast']);
 			expect(state.shortcuts).toEqual(DEFAULT_SHORTCUTS);
@@ -915,6 +918,25 @@ describe('settingsStore', () => {
 				useSettingsStore.getState().setEnableBetaUpdates(true);
 				expect(useSettingsStore.getState().enableBetaUpdates).toBe(true);
 				expect(window.maestro.settings.set).toHaveBeenCalledWith('enableBetaUpdates', true);
+			});
+
+			it('harnessRuleUpdates defaults on, persists under its shared key, and restores', async () => {
+				expect(HARNESS_RULE_UPDATES_SETTING).toBe('harnessRuleUpdates');
+				expect(SETTINGS_METADATA.harnessRuleUpdates.default).toBe(true);
+				expect(useSettingsStore.getInitialState().harnessRuleUpdates).toBe(true);
+				useSettingsStore.getState().setHarnessRuleUpdates(false);
+				expect(useSettingsStore.getState().harnessRuleUpdates).toBe(false);
+				expect(window.maestro.settings.set).toHaveBeenCalledWith('harnessRuleUpdates', false);
+				vi.mocked(window.maestro.settings.getAll).mockResolvedValueOnce({
+					harnessRuleUpdates: true,
+				});
+				await loadAllSettings();
+				expect(useSettingsStore.getState().harnessRuleUpdates).toBe(true);
+				vi.mocked(window.maestro.settings.getAll).mockResolvedValueOnce({
+					harnessRuleUpdates: false,
+				});
+				await loadAllSettings();
+				expect(useSettingsStore.getState().harnessRuleUpdates).toBe(false);
 			});
 
 			it('setCrashReportingEnabled updates state and persists', () => {

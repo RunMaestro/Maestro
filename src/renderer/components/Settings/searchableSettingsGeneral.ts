@@ -600,6 +600,27 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		keywords: ['beta', 'pre-release', 'rc', 'release candidate', 'canary'],
 	},
 	{
+		id: 'general-harness-rule-updates',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Claude dialog fixes',
+		description:
+			"Download signed fixes for Claude Code's startup dialogs, so a Claude Code update does not break TUI-mode agents",
+		keywords: [
+			'claude dialog fixes',
+			'harness rules',
+			'harness rule updates',
+			'claude code',
+			'startup dialogs',
+			'dialog',
+			'tui',
+			'maestro-p',
+			'signed',
+			'runmaestro.ai',
+			'built-in rules',
+		],
+	},
+	{
 		id: 'general-crash-reporting',
 		tab: 'general',
 		tabLabel: 'General',

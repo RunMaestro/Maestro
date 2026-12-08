@@ -885,7 +885,22 @@ export function scheduleRetryForError(
 
 	const strategy = resolveStrategy(sessionId, error);
 	if (!strategy) return false;
+	return armRetry(sessionId, tabId, error, strategy, opts);
+}
 
+/**
+ * Hold the failed turn and arm its retry under `strategy`: the shared body of
+ * `scheduleRetryForError()` and `scheduleHarnessRulesRetry()`. `delayMs`
+ * overrides the strategy's backoff (0 fires at once). Returns false when there
+ * is nothing to resend (no prompt snapshot, no batch resumer).
+ */
+function armRetry(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	strategy: RetryStrategy,
+	opts?: { batch?: boolean; freshOutage?: Partial<OutageRecord>; delayMs?: number }
+): boolean {
 	const mode: RetryMode = opts?.batch ? 'batch-resume' : 'resend';
 	const key = keyFor(sessionId, tabId);
 
@@ -924,9 +939,11 @@ export function scheduleRetryForError(
 	// keeps us from arriving a poll interval late - it just is not the only
 	// moment we look. See tokenExhaustionDelayMs.
 	const nextRetryAt =
-		strategy === 'availability'
-			? now + availabilityDelayMs(attempt)
-			: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
+		opts?.delayMs !== undefined
+			? now + opts.delayMs
+			: strategy === 'availability'
+				? now + availabilityDelayMs(attempt)
+				: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 
 	clearTimer(key);
 	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
@@ -998,6 +1015,30 @@ export function scheduleRetryForError(
 		}, delay)
 	);
 	return true;
+}
+
+/**
+ * A Claude TUI turn failed on a startup dialog and a newer harness rules pack
+ * (src/shared/harness-rules/) has landed since it ran: retry it once, now,
+ * through the same arming path as any Agent Resilience retry. A retry already
+ * counting down (a `ready_timeout` on the availability backoff) fires early
+ * instead; one already on the wire is left alone. The caller
+ * (`services/harnessRulesRecovery.ts`) allows this once per pack serial per
+ * tab, so a pack that does not fix the failure cannot loop.
+ */
+export function scheduleHarnessRulesRetry(
+	sessionId: string,
+	tabId: string,
+	error: AgentError,
+	opts?: { batch?: boolean }
+): boolean {
+	const existing = useRetryStore.getState().retries[keyFor(sessionId, tabId)];
+	if (existing) {
+		if (existing.status !== 'scheduled') return false;
+		retryNow(sessionId, tabId);
+		return true;
+	}
+	return armRetry(sessionId, tabId, error, 'availability', { batch: opts?.batch, delayMs: 0 });
 }
 
 /**

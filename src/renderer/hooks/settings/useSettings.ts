@@ -261,6 +261,9 @@ export interface UseSettingsReturn {
 	setAutoResumeGiveUpDays: (value: number) => void;
 	enableBetaUpdates: boolean;
 	setEnableBetaUpdates: (value: boolean) => void;
+	// Signed Claude Code dialog fixes (harness rules) from runmaestro.ai
+	harnessRuleUpdates: boolean;
+	setHarnessRuleUpdates: (value: boolean) => void;
 
 	// Crash reporting settings
 	crashReportingEnabled: boolean;

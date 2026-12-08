@@ -885,7 +885,7 @@ Traps in that path (all verified):
   - File Preview, Rich tier: `src/renderer/components/FilePreview/FilePreview.tsx` (its own `ReactMarkdown`, the `markdownComponents` memo; `rehypePlugins` is `[rehypeSourceLine, rehypeRaw, rehypeSlug]` with no sanitizer).
   - Auto Run preview: `src/renderer/hooks/batch/useAutoRunMarkdown.ts` (a base map, plus a search map built only while search has matches), rendered by `src/renderer/components/AutoRun/AutoRun.tsx`.
   - Also registering mermaid: the Wizard document editor (`src/renderer/components/Wizard/shared/DocumentEditor/hooks/useMarkdownPreview.tsx`). Not a Dataview surface.
-- `<Markdown preset="document">` renders agent output (`src/renderer/components/ThoughtStreamPanel.tsx`, `src/renderer/components/ComputerHistory/DigestsPanel.tsx`, `src/renderer/components/InlineWizard/StreamingDocumentPreview.tsx`), memory and prompt viewers (`src/renderer/components/MemoryViewer.tsx`), and third-party repository docs (Marketplace and Symphony panes). No production call site passes `customLanguageRenderers` to it. Register Dataview at the File Preview and Auto Run sites only.
+- `<Markdown preset="document">` renders agent output (`src/renderer/components/ThoughtStreamPanel.tsx`, `src/renderer/components/ComputerHistory/StoryPanel.tsx`, `src/renderer/components/InlineWizard/StreamingDocumentPreview.tsx`), memory and prompt viewers (`src/renderer/components/MemoryViewer.tsx`), and third-party repository docs (Marketplace and Symphony panes). No production call site passes `customLanguageRenderers` to it. Register Dataview at the File Preview and Auto Run sites only.
 
 #### Document scope: a React context, not a closure (decided)
 

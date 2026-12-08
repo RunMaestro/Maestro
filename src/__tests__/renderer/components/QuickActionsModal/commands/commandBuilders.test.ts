@@ -2031,3 +2031,35 @@ describe('mode parity (local, SSH, hosted)', () => {
 		expect(ids).toContain('openWorkingDirectory');
 	});
 });
+
+describe('Toggle Edit/Preview chord badge', () => {
+	// The entry toggles the file tab's edit mode when a file tab is active and
+	// the chat's plain-text mode otherwise, so its badge names whichever
+	// shortcut fires that same action. The chat one ships unbound.
+	const fileChord = { id: 'toggleMarkdownMode', label: 'Toggle Edit/Preview', keys: ['Meta', 'e'] };
+	const chatChord = { id: 'toggleChatRawText', label: 'Toggle Chat', keys: [] };
+	const badgeFor = (activeFileTabId: string | null) =>
+		buildTabCommands({
+			activeSession: createMockSession({ id: 's1', activeFileTabId }),
+			isAiMode: true,
+			activeTabInfo: {
+				isTerminalMode: false,
+				hasActiveTab: true,
+				activeUnifiedIndex: 0,
+				unifiedTabCount: 1,
+				activeTabType: activeFileTabId ? ('file' as const) : ('ai' as const),
+			},
+			enterToSendAI: true,
+			onToggleMarkdownEditMode: vi.fn(),
+			setQuickActionOpen: close,
+			shortcuts: { toggleMarkdownMode: fileChord, toggleChatRawText: chatChord },
+		}).find((a) => a.id === 'toggleMarkdown')?.shortcut;
+
+	it('badges the chat chord when no file tab is active', () => {
+		expect(badgeFor(null)).toBe(chatChord);
+	});
+
+	it('badges Cmd+E when a file tab is active', () => {
+		expect(badgeFor('file-1')).toBe(fileChord);
+	});
+});

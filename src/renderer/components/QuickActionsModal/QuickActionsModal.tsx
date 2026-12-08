@@ -886,6 +886,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			setQuickActionOpen,
 			shortcuts: {
 				toggleMarkdownMode: shortcuts.toggleMarkdownMode,
+				toggleChatRawText: shortcuts.toggleChatRawText,
 				showSnoozeList: shortcuts.showSnoozeList,
 				tabCleanupSuggestions: shortcuts.tabCleanupSuggestions,
 				focusActiveTab: shortcuts.focusActiveTab,

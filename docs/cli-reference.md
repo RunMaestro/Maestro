@@ -1899,6 +1899,12 @@ Search every agent's messages, newest first; each hit ends with the ids `recall 
 | `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
 | `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
 
+```bash
+maestro-cli recall search "token proxy"
+maestro-cli recall search "ENOENT|EACCES" --regex --filter speaker=error --limit 20
+maestro-cli recall search migration --agent <agent-id> --filter when=week --json
+```
+
 ## `maestro-cli recall open <agentId> <tabId> <logId>`
 
 Jump the desktop to one message, reopening its tab first when it was closed
@@ -1908,6 +1914,11 @@ Jump the desktop to one message, reopening its tab first when it was closed
 | `--query <text>` | Seed the tab's Find bar so every match stays highlighted | -       |
 | `--regex`        | The --query is a regular expression                      | -       |
 | `--json`         | Output as JSON (for scripting)                           | -       |
+
+```bash
+maestro-cli recall open <agent-id> <tab-id> <log-id>
+maestro-cli recall open <agent-id> <tab-id> <log-id> --query "token proxy"
+```
 
 ## `maestro-cli marketplace`
 
@@ -3786,6 +3797,20 @@ result is a failure. Needs the desktop running.
 ```bash
 maestro-cli claude-canary
 maestro-cli claude-canary --run --json
+```
+
+## `maestro-cli harness-rules [action]`
+
+Signed Claude TUI dialog fixes downloaded from runmaestro.ai: status (setting, whether updates run and why, pack serial, rules applied for the installed Claude Code, last check), check (fetch now), enable, disable
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+```bash
+maestro-cli harness-rules
+maestro-cli harness-rules check --json
+maestro-cli harness-rules disable
 ```
 
 ## `maestro-cli display`

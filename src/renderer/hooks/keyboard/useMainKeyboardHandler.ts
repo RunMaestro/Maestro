@@ -1223,8 +1223,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					scrollContainer.scrollTo({ top: scrollContainer.scrollHeight, behavior: 'instant' });
 				}
 				trackShortcut('jumpToBottom');
-			} else if (ctx.isShortcut(e, 'toggleMarkdownMode')) {
-				// Toggle markdown raw mode for AI message history.
+			} else if (ctx.isShortcut(e, 'toggleChatRawText')) {
+				// Toggle markdown raw mode for AI message history. Ships unbound
+				// (see DEFAULT_SHORTCUTS); the guards below matter when a user binds
+				// it back onto Cmd+E, the chord toggleMarkdownMode still owns.
 				//
 				// The Auto Run panel and FilePreview answer Cmd+E themselves and stop
 				// it while focus is inside them, so an event that gets here belongs to
@@ -1248,7 +1250,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
 					ctx.setChatRawTextMode(!ctx.chatRawTextMode);
-					trackShortcut('toggleMarkdownMode');
+					trackShortcut('toggleChatRawText');
 				}
 			} else if (ctx.isShortcut(e, 'openBatchRunner')) {
 				// Open the Auto Run run modal (BatchRunnerModal) - works from anywhere

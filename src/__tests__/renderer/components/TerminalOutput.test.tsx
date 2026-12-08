@@ -2236,6 +2236,49 @@ describe('TerminalOutput', () => {
 			expect(screen.getByTitle(/Show plain text/)).toBeInTheDocument();
 		});
 
+		it('names the live toggleChatRawText chord in the toggle tooltip, and no chord while unbound', () => {
+			const originalShortcuts = useSettingsStore.getState().shortcuts;
+			const logs: LogEntry[] = [createLogEntry({ text: '# Heading', source: 'stdout' })];
+			const session = createDefaultSession({
+				tabs: [
+					{ id: 'tab-1', agentSessionId: 'claude-123', logs, isUnread: false, showThinking: 'on' },
+				],
+				activeTabId: 'tab-1',
+			});
+			const props = createDefaultProps({ session, markdownEditMode: false });
+
+			try {
+				useSettingsStore.setState({
+					shortcuts: {
+						...originalShortcuts,
+						toggleChatRawText: {
+							id: 'toggleChatRawText',
+							label: 'Toggle Chat Plain Text / Formatted',
+							keys: [],
+						},
+					},
+				});
+				const { unmount } = render(<TerminalOutput {...props} />);
+				expect(screen.getByTitle('Show plain text')).toBeInTheDocument();
+				unmount();
+
+				useSettingsStore.setState({
+					shortcuts: {
+						...originalShortcuts,
+						toggleChatRawText: {
+							id: 'toggleChatRawText',
+							label: 'Toggle Chat Plain Text / Formatted',
+							keys: ['Meta', 'Shift', 'e'],
+						},
+					},
+				});
+				render(<TerminalOutput {...props} />);
+				expect(screen.getByTitle(/^Show plain text \(.+\)$/)).toBeInTheDocument();
+			} finally {
+				useSettingsStore.setState({ shortcuts: originalShortcuts });
+			}
+		});
+
 		it('calls setMarkdownEditMode when toggle is clicked', async () => {
 			const setMarkdownEditMode = vi.fn();
 			const logs: LogEntry[] = [createLogEntry({ text: '# Heading', source: 'stdout' })];

@@ -72,3 +72,40 @@ export function splitDigestBody(body: string): DigestBodyParts {
 	}
 	return { provenance, ...splitSources(lines.slice(i).join('\n').trim()) };
 }
+
+/** A digest summary split into what a timeline row shows up front and what it folds. */
+export interface DigestSummaryParts {
+	/** The `**title**` line the format asks for, without the asterisks, or null. */
+	title: string | null;
+	/** The one-sentence paragraph after the title, or null. */
+	lead: string | null;
+	/** Everything after the lead (Threads, Open items, Context to keep): markdown, untrusted. */
+	details: string;
+}
+
+const TITLE_LINE_RE = /^\*\*(.+?)\*\*$/;
+
+/**
+ * Split a digest summary (`splitDigestBody().summary`) into its title, lead
+ * sentence, and the sections below them (`digestFormatInstructions()` is the
+ * shape). A summary whose first line is not a bold title comes back whole as
+ * `details`, so a writer that ignored the format still shows everything.
+ */
+export function splitDigestSummary(summary: string): DigestSummaryParts {
+	const paragraphs = summary
+		.replace(/\r\n/g, '\n')
+		.trim()
+		.split(/\n\s*\n/);
+	const title = TITLE_LINE_RE.exec(paragraphs[0]?.trim() ?? '')?.[1].trim();
+	if (!title) return { title: null, lead: null, details: summary.trim() };
+	const next = paragraphs[1]?.trim() ?? '';
+	const hasLead = next !== '' && !/^(#|[-*+] |\d+\. )/.test(next);
+	return {
+		title,
+		lead: hasLead ? next.replace(/\s*\n\s*/g, ' ') : null,
+		details: paragraphs
+			.slice(hasLead ? 2 : 1)
+			.join('\n\n')
+			.trim(),
+	};
+}

@@ -51,6 +51,7 @@ interface BuildTabCommandsArgs {
 	setQuickActionOpen: (open: boolean) => void;
 	shortcuts: {
 		toggleMarkdownMode?: QuickAction['shortcut'];
+		toggleChatRawText?: QuickAction['shortcut'];
 		showSnoozeList?: QuickAction['shortcut'];
 		tabCleanupSuggestions?: QuickAction['shortcut'];
 		focusActiveTab?: QuickAction['shortcut'];
@@ -246,7 +247,11 @@ export function buildTabCommands({
 		commands.push({
 			id: 'toggleMarkdown',
 			label: 'Toggle Edit/Preview',
-			shortcut: shortcuts.toggleMarkdownMode,
+			// The action toggles the file tab's edit mode when one is active and
+			// the chat's plain-text mode otherwise; badge whichever chord fires it.
+			shortcut: activeSession?.activeFileTabId
+				? shortcuts.toggleMarkdownMode
+				: shortcuts.toggleChatRawText,
 			subtext: markdownEditMode ? 'Currently in edit mode' : 'Currently in preview mode',
 			action: () => {
 				onToggleMarkdownEditMode();

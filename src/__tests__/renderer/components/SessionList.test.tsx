@@ -1209,6 +1209,33 @@ describe('SessionList', () => {
 			expect(rowIds()).toEqual(['parent']);
 		});
 
+		it('draws an ungrouped worktree parent in line with its siblings', () => {
+			// The Ungrouped section already borders and indents its rows like a group.
+			// A second wrapper pushed a worktree parent right of its siblings, so it
+			// looked nested under the agent above it.
+			const g = createMockGroup({ id: 'g', name: 'Group' });
+			const sibling = createMockSession({ id: 'sibling', name: 'Four Arrows Old' });
+			const parent = createMockSession({ id: 'parent', name: 'Four Arrows Website' });
+			const child = createMockSession({
+				id: 'child',
+				name: 'website-prices',
+				parentSessionId: 'parent',
+			});
+			const all = [sibling, parent, child];
+			useSessionStore.setState({ sessions: all, groups: [g], activeSessionId: 'sibling' });
+			useUIStore.setState({ leftSidebarOpen: true });
+
+			render(<SessionList {...createDefaultProps({ sortedSessions: all })} />);
+
+			const parentRow = screen.getByText('Four Arrows Website').closest('[data-nav-key]');
+			const siblingRow = screen.getByText('Four Arrows Old').closest('[data-nav-key]');
+			expect(parentRow?.parentElement?.className).toBe('');
+			expect(parentRow?.parentElement?.parentElement).toBe(
+				siblingRow?.parentElement?.parentElement
+			);
+			expect(parentRow?.className).toBe(siblingRow?.className);
+		});
+
 		it('publishes nothing while the sidebar is in skinny mode', () => {
 			const a = createMockSession({ id: 'a', name: 'Alpha' });
 			useSessionStore.setState({ sessions: [a], activeSessionId: 'a' });

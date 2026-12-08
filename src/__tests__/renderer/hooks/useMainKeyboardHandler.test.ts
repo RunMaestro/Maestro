@@ -3132,13 +3132,39 @@ describe('useMainKeyboardHandler', () => {
 		});
 	});
 
-	describe('Cmd+E markdown toggle (toggleMarkdownMode)', () => {
-		it('should toggle chatRawTextMode when on AI tab with no file tab', () => {
+	// The chat toggle ships unbound. These tests bind it (as a user would, and
+	// onto Cmd+E, the worst case) to prove its guards still hold.
+	describe('chat raw-text toggle (toggleChatRawText)', () => {
+		it('does not toggle chatRawTextMode on toggleMarkdownMode (Cmd+E stays off the chat)', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
 			const mockSetChatRawTextMode = vi.fn();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				chatRawTextMode: false,
+				setChatRawTextMode: mockSetChatRawTextMode,
+				activeFocus: 'main',
+				activeRightTab: 'files',
+				activeBatchRunState: null,
+				activeSession: { id: 'session-1', activeFileTabId: null, inputMode: 'ai' },
+				recordShortcutUsage: vi.fn().mockReturnValue({ newLevel: null }),
+			});
+
+			act(() => {
+				window.dispatchEvent(
+					new KeyboardEvent('keydown', { key: 'e', metaKey: true, bubbles: true })
+				);
+			});
+
+			expect(mockSetChatRawTextMode).not.toHaveBeenCalled();
+		});
+
+		it('should toggle chatRawTextMode when on AI tab with no file tab', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			const mockSetChatRawTextMode = vi.fn();
+
+			result.current.keyboardHandlerRef.current = createMockContext({
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
@@ -3170,7 +3196,7 @@ describe('useMainKeyboardHandler', () => {
 			const mockSetChatRawTextMode = vi.fn();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: true,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
@@ -3208,7 +3234,7 @@ describe('useMainKeyboardHandler', () => {
 			const mockSetChatRawTextMode = vi.fn();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'right',
@@ -3242,7 +3268,7 @@ describe('useMainKeyboardHandler', () => {
 			const mockSetChatRawTextMode = vi.fn();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
@@ -3274,7 +3300,7 @@ describe('useMainKeyboardHandler', () => {
 			const mockSetChatRawTextMode = vi.fn();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
@@ -3308,7 +3334,7 @@ describe('useMainKeyboardHandler', () => {
 			const mockSetChatRawTextMode = vi.fn();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: true,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
@@ -3348,7 +3374,7 @@ describe('useMainKeyboardHandler', () => {
 				.mockReturnValue(null as unknown as Element);
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
@@ -3379,7 +3405,7 @@ describe('useMainKeyboardHandler', () => {
 			const activeElement = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(composer);
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'right',
@@ -3412,7 +3438,7 @@ describe('useMainKeyboardHandler', () => {
 			const activeElement = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(editor);
 
 			result.current.keyboardHandlerRef.current = createMockContext({
-				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
+				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
 				chatRawTextMode: false,
 				setChatRawTextMode: mockSetChatRawTextMode,
 				// Deliberately the opposite of the DOM, to prove the DOM decides.

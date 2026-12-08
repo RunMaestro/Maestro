@@ -149,6 +149,7 @@ const mockSetIdleNotificationEnabled = vi.fn();
 const mockSetIdleNotificationCommand = vi.fn();
 const mockSetCheckForUpdatesOnStartup = vi.fn();
 const mockSetEnableBetaUpdates = vi.fn();
+const mockSetHarnessRuleUpdates = vi.fn();
 const mockSetCrashReportingEnabled = vi.fn();
 const mockSetCustomAICommands = vi.fn();
 const mockSetEncoreFeatures = vi.fn();
@@ -260,6 +261,8 @@ vi.mock('../../../renderer/hooks/settings/useSettings', () => {
 		setCheckForUpdatesOnStartup: mockSetCheckForUpdatesOnStartup,
 		enableBetaUpdates: false,
 		setEnableBetaUpdates: mockSetEnableBetaUpdates,
+		harnessRuleUpdates: true,
+		setHarnessRuleUpdates: mockSetHarnessRuleUpdates,
 		crashReportingEnabled: true,
 		setCrashReportingEnabled: mockSetCrashReportingEnabled,
 		// AI Commands

@@ -2,8 +2,10 @@
  * Computer History viewer - the place to see and explore what was recorded.
  *
  * Three tabs over one range:
- *   Timeline  activity strip (stacked by app) + app list + visit stream
- *   Digests   agent-written 15-minute digests and 6-hour roll-ups
+ *   Timeline  activity strip + app list + the story: 15-minute windows under
+ *             their 6-hour blocks, led by the digests an agent wrote
+ *   Events    activity strip + app list + the raw visit stream (typed,
+ *             selected, screen text, window changes)
  *   Capture   which apps are recorded (exclude / include mode) and domains
  *
  * Reads go through `window.maestro.computerHistory` to the ONE main-process
@@ -50,7 +52,7 @@ import type { RecorderState } from '../../../shared/computer-history/status';
 import type { StoredEvent } from '../../../shared/computer-history/types';
 import { ActivityStrip } from './ActivityStrip';
 import { CaptureRulesEditor } from './CaptureRulesEditor';
-import { DigestsPanel } from './DigestsPanel';
+import { StoryPanel } from './StoryPanel';
 import { VisitCard } from './VisitCard';
 import {
 	KIND_FILTERS,
@@ -69,11 +71,11 @@ import {
 
 export const COMPUTER_HISTORY_RESIZE_KEY = 'computer-history-viewer';
 
-type TabId = 'timeline' | 'digests' | 'capture';
+type TabId = 'timeline' | 'events' | 'capture';
 
 const TAB_OPTIONS = [
 	{ value: 'timeline' as const, label: 'Timeline' },
-	{ value: 'digests' as const, label: 'Digests' },
+	{ value: 'events' as const, label: 'Events' },
 	{ value: 'capture' as const, label: 'Capture' },
 ];
 const TAB_IDS: readonly TabId[] = TAB_OPTIONS.map((t) => t.value);
@@ -184,7 +186,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 
 	// First page of events for the current filters.
 	useEffect(() => {
-		if (!api || tab !== 'timeline') return;
+		if (!api || tab !== 'events') return;
 		let cancelled = false;
 		// An older-page request still in flight belongs to the previous filters.
 		filterGeneration.current += 1;
@@ -280,6 +282,17 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 		}
 		onClose();
 	}, [query, onClose]);
+
+	// A story entry's "Show events": the Events tab, focused on that span. The
+	// search there matches raw text, so a summary search does not carry over.
+	const showEvents = useCallback(
+		(startMs: number, endMs: number) => {
+			setFocus({ startMs, endMs });
+			setQuery('');
+			setTab('events');
+		},
+		[setTab]
+	);
 
 	const openSettings = useCallback(() => {
 		onClose();
@@ -401,12 +414,12 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 								testId="computer-history-range"
 							/>
 						)}
-						{(tab === 'timeline' || tab === 'digests') && (
+						{tab !== 'capture' && (
 							<FilterInput
 								theme={theme}
 								value={query}
 								onChange={setQuery}
-								placeholder={tab === 'digests' ? 'Search digests' : 'Search text, titles, URLs'}
+								placeholder={tab === 'timeline' ? 'Search summaries' : 'Search text, titles, URLs'}
 								title="Case-insensitive; regular expressions work too"
 								width={240}
 							/>
@@ -438,7 +451,7 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 						style={{ color: theme.colors.textMain }}
 						data-testid="computer-history-body"
 					>
-						{tab === 'timeline' && (
+						{tab !== 'capture' && (
 							<>
 								{showSidebar && (
 									<aside
@@ -554,27 +567,33 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 											<div className="h-20" />
 										)}
 										<div className="flex flex-wrap items-center gap-1.5 mt-1 select-none">
-											<ListFilter className="w-3.5 h-3.5" style={{ color: theme.colors.textDim }} />
-											{KIND_FILTERS.map((f) => {
-												const on = kindFilters.has(f.id);
-												return (
-													<button
-														key={f.id}
-														type="button"
-														onClick={() => toggleKind(f.id)}
-														title={f.title}
-														aria-pressed={on}
-														className="text-xs px-2 py-0.5 rounded-full border"
-														style={{
-															borderColor: on ? theme.colors.accent : theme.colors.border,
-															color: on ? theme.colors.textMain : theme.colors.textDim,
-															backgroundColor: on ? theme.colors.accentDim : 'transparent',
-														}}
-													>
-														{f.label}
-													</button>
-												);
-											})}
+											{(tab === 'events' || focus || (!showSidebar && selectedApps.size > 0)) && (
+												<ListFilter
+													className="w-3.5 h-3.5"
+													style={{ color: theme.colors.textDim }}
+												/>
+											)}
+											{tab === 'events' &&
+												KIND_FILTERS.map((f) => {
+													const on = kindFilters.has(f.id);
+													return (
+														<button
+															key={f.id}
+															type="button"
+															onClick={() => toggleKind(f.id)}
+															title={f.title}
+															aria-pressed={on}
+															className="text-xs px-2 py-0.5 rounded-full border"
+															style={{
+																borderColor: on ? theme.colors.accent : theme.colors.border,
+																color: on ? theme.colors.textMain : theme.colors.textDim,
+																backgroundColor: on ? theme.colors.accentDim : 'transparent',
+															}}
+														>
+															{f.label}
+														</button>
+													);
+												})}
 											{focus && (
 												<FilterChip
 													theme={theme}
@@ -597,31 +616,41 @@ export function ComputerHistoryViewer({ theme, onClose }: ComputerHistoryViewerP
 										className="flex-1 min-h-0 overflow-y-auto px-4 py-3"
 										data-testid="computer-history-stream"
 									>
-										<VisitStream
-											theme={theme}
-											page={page}
-											error={error}
-											visits={visits}
-											appColors={appColors}
-											highlight={debouncedQuery}
-											nowMs={nowMs}
-											loadingMore={loadingMore}
-											onLoadOlder={() => void loadOlder()}
-										/>
+										{tab === 'timeline' ? (
+											<StoryPanel
+												theme={theme}
+												buckets={activity?.buckets ?? null}
+												activityError={activity ? null : error}
+												rangeSinceMs={sinceMs}
+												rangeUntilMs={nowMs}
+												sinceMs={windowSince}
+												untilMs={windowUntil}
+												nowMs={nowMs}
+												query={debouncedQuery}
+												refreshToken={refreshToken}
+												selectedApps={selectedApps}
+												appColors={appColors}
+												appNames={appNames}
+												onShowEvents={showEvents}
+												onSearchEvents={() => setTab('events')}
+												onOpenSettings={openSettings}
+											/>
+										) : (
+											<VisitStream
+												theme={theme}
+												page={page}
+												error={error}
+												visits={visits}
+												appColors={appColors}
+												highlight={debouncedQuery}
+												nowMs={nowMs}
+												loadingMore={loadingMore}
+												onLoadOlder={() => void loadOlder()}
+											/>
+										)}
 									</div>
 								</section>
 							</>
-						)}
-						{tab === 'digests' && (
-							<div className="flex-1 min-h-0 overflow-y-auto px-4 py-3">
-								<DigestsPanel
-									theme={theme}
-									sinceMs={sinceMs}
-									untilMs={nowMs}
-									query={debouncedQuery}
-									refreshToken={refreshToken}
-								/>
-							</div>
 						)}
 						{tab === 'capture' && (
 							<div className="flex-1 min-h-0 overflow-y-auto px-4 py-4">

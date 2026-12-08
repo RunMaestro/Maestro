@@ -1381,12 +1381,16 @@ function SessionListInner(props: SessionListProps) {
 		const isKeyboardSelected =
 			activeFocus === 'sidebar' && !sidebarExtraSelection && globalIdx === selectedSidebarIndex;
 
-		// In flat/ungrouped view, wrap sessions with worktrees in a left-bordered container
-		// to visually associate parent and worktrees together (similar to grouped view)
-		const needsWorktreeWrapper = hasWorktrees && (variant === 'flat' || variant === 'ungrouped');
+		// In flat view (no groups at all), wrap sessions with worktrees in a left-bordered
+		// container to visually associate parent and worktrees together, like a group does.
+		// The Ungrouped section never gets it: its rows already sit in the same bordered
+		// `ml-4` column a group uses, so a second wrapper indented the parent past its
+		// siblings and drew a second line, which read as the parent nesting under the
+		// agent above it.
+		const needsWorktreeWrapper = hasWorktrees && variant === 'flat';
 
 		// When wrapped, use 'ungrouped' styling for flat sessions (no mx-3, consistent with grouped look)
-		const effectiveVariant = needsWorktreeWrapper && variant === 'flat' ? 'ungrouped' : variant;
+		const effectiveVariant = needsWorktreeWrapper ? 'ungrouped' : variant;
 
 		// The Bookmarks section is a filtered view, not a real container - dragging
 		// agents out of it or dropping them into it has no meaningful target (drops
@@ -1501,7 +1505,7 @@ function SessionListInner(props: SessionListProps) {
 			</>
 		);
 
-		// Wrap in left-bordered container for flat/ungrouped sessions with worktrees
+		// Wrap in left-bordered container for flat sessions with worktrees
 		// Use ml-3 to align left edge, mr-3 minus the extra px-1 from ungrouped (px-4 vs px-3)
 		if (needsWorktreeWrapper) {
 			return (

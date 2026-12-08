@@ -86,6 +86,7 @@ import { hasBlockOfType, SubagentStream, SubagentWatcher } from './subagent-watc
 import { initModelFromEntry, lastModelAttachment, resolveInitModel } from './init-model';
 import { parseUsage } from './usage-parser';
 import { VERSION } from './package-info';
+import { loadDialogRules } from './harness-rules';
 
 // Watchdog tick. Cheap; the real budget lives in args.maxWaitSeconds.
 const WATCHDOG_INTERVAL_MS = 1000;
@@ -361,6 +362,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		passThroughArgs.push('--session-id', freshSessionId);
 	}
 
+	// The dialogs this run answers: built-ins plus a handed-over pack (harness-rules.ts).
+	const dialogRules = loadDialogRules(binPath);
+	emitter.setHarnessRulesSerial(dialogRules.serial);
 	const childEnv = buildChildEnv();
 	// Steering has to READ the screen before it types (see TuiDriver.inject), and
 	// the check needs a replayed grid, which only the raw stream can produce - the
@@ -375,6 +379,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		env: childEnv,
 		captureScreen: steeringEnabled,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
+		dialogRules: dialogRules.rules,
 	});
 
 	// A turn on API Usage Billing still completes, so nothing downstream would
@@ -1453,12 +1458,14 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 	const configDir = resolveConfigDir();
 	const binPath = resolveBinPath();
 
+	const dialogRules = loadDialogRules(binPath);
 	const childEnv = buildChildEnv();
 	const driver = new TuiDriver({
 		binPath,
 		args: args.passThroughArgs,
 		cwd,
 		env: childEnv,
+		dialogRules: dialogRules.rules,
 		// Parse the /usage panel from the full raw screen, not the `\n`-delimited
 		// 'line' events: heavier panels paint via cursor-addressing with no line
 		// feeds, so the 'line' stream is empty and the content would be lost.

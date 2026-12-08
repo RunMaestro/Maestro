@@ -8,6 +8,7 @@
 
 import type { SettingMetadata } from './settingsMetadata';
 import { taskAssignmentLocation } from './local-models/settings-location';
+import { HARNESS_RULE_UPDATES_DEFAULT, HARNESS_RULE_UPDATES_SETTING } from './harness-rules/status';
 
 export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 	// --- Notifications ---
@@ -135,6 +136,13 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		description: 'Opt in to beta release channel for early access to new features.',
 		type: 'boolean',
 		default: false,
+		category: 'updates',
+	},
+	[HARNESS_RULE_UPDATES_SETTING]: {
+		description:
+			"Download signed fixes for Claude Code's startup dialogs from runmaestro.ai, so a Claude Code update that changes a dialog does not break TUI-mode agents until the next Maestro release. Nothing about you is sent. Checks run only while a Claude Code agent uses TUI (maestro-p) mode.",
+		type: 'boolean',
+		default: HARNESS_RULE_UPDATES_DEFAULT,
 		category: 'updates',
 	},
 	crashReportingEnabled: {
