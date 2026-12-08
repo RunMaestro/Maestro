@@ -85,6 +85,14 @@ vi.mock('lucide-react', () => {
 	);
 });
 
+// The renderer Sentry SDK is never initialized in tests, so its capture calls are no-ops,
+// but loading it costs every file that reaches a store. Renderer code only calls these two;
+// a test that asserts on them declares its own vi.mock, which takes precedence.
+vi.mock('@sentry/electron/renderer', () => ({
+	captureException: vi.fn(),
+	captureMessage: vi.fn(),
+}));
+
 // Global mock for shortcutFormatter to ensure platform-independent test output.
 // Without this, shortcutFormatter detects the platform via window.maestro.platform, producing
 // different output on macOS vs Linux CI. This mock always uses the non-Mac format (Ctrl+, Shift+, etc.)
@@ -162,6 +170,7 @@ if (typeof window !== 'undefined') {
 // Simulates a 1000px width by default which ensures all responsive UI elements are visible
 class MockResizeObserver {
 	callback: ResizeObserverCallback;
+	private timers = new Set<ReturnType<typeof setTimeout>>();
 	constructor(callback: ResizeObserverCallback) {
 		this.callback = callback;
 	}
@@ -186,10 +195,19 @@ class MockResizeObserver {
 			devicePixelContentBoxSize: [{ blockSize: 500, inlineSize: 1000 }],
 		};
 		// Use setTimeout to simulate async behavior like the real ResizeObserver
-		setTimeout(() => this.callback([entry], this as unknown as ResizeObserver), 0);
+		const timer = setTimeout(() => {
+			this.timers.delete(timer);
+			this.callback([entry], this as unknown as ResizeObserver);
+		}, 0);
+		this.timers.add(timer);
 	});
 	unobserve = vi.fn();
-	disconnect = vi.fn();
+	disconnect = vi.fn(() => {
+		for (const timer of this.timers) {
+			clearTimeout(timer);
+		}
+		this.timers.clear();
+	});
 }
 // Only set browser globals if window exists (jsdom environment)
 if (typeof window !== 'undefined') {

@@ -1,6 +1,8 @@
 import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
+import os from 'os';
 import path from 'path';
+import { rendererNodeOnlyTs } from './vitest.node-renderer.mts';
 
 // Directories excluded from the default unit-test run (have their own configs).
 const sharedExclude = [
@@ -88,25 +90,34 @@ for (const name of MAESTRO_P_ENV_VARS) {
 	delete process.env[name];
 }
 
+// On CI (4-vCPU runners) keep 4 workers; locally scale with available CPU cores
+// (capped at 12 to avoid memory pressure with forked workers). Override via VITEST_MAX_WORKERS.
+const envWorkers = Number(process.env.VITEST_MAX_WORKERS);
+const maxWorkers =
+	Number.isFinite(envWorkers) && envWorkers > 0
+		? envWorkers
+		: process.env.CI
+			? 4
+			: Math.max(4, Math.min(12, Math.floor(os.cpus().length / 2)));
+
 export default defineConfig({
-	// eslint-disable-next-line @typescript-eslint/no-explicit-any
-	plugins: [react() as any],
 	test: {
 		globals: true,
 		// forks (not threads): suites mutate process.platform / process.env (shared
 		// under threads), and native addons loaded from multiple worker threads in
 		// one process can segfault the whole run.
 		pool: 'forks',
-		maxWorkers: 4,
+		maxWorkers,
 		testTimeout: 10000,
 		hookTimeout: 10000,
 		teardownTimeout: 5000,
-		// Split into two projects so the ~360 backend suites skip the expensive
-		// jsdom environment and run under plain node (dramatically faster); only
-		// DOM-dependent suites pay for jsdom.
+		// Split into two projects so backend and pure-logic suites skip the expensive
+		// jsdom environment and React plugin transform; only DOM-dependent suites pay for jsdom.
 		projects: [
 			{
 				extends: true,
+				// eslint-disable-next-line @typescript-eslint/no-explicit-any
+				plugins: [react() as any],
 				test: {
 					name: 'jsdom',
 					environment: 'jsdom',
@@ -115,7 +126,7 @@ export default defineConfig({
 					// intermittently SEGFAULTS the run (native addons loaded from
 					// multiple worker threads in one process are not context-aware).
 					include: ['src/**/*.{test,spec}.tsx', ...jsdomOnlyTs],
-					exclude: sharedExclude,
+					exclude: [...sharedExclude, ...rendererNodeOnlyTs],
 				},
 			},
 			{
@@ -127,6 +138,16 @@ export default defineConfig({
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
 					exclude: [...sharedExclude, ...jsdomOnlyTs],
+				},
+			},
+			{
+				extends: true,
+				test: {
+					name: 'node-renderer',
+					environment: 'node',
+					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
+					include: rendererNodeOnlyTs,
+					exclude: sharedExclude,
 				},
 			},
 		],
@@ -146,7 +167,7 @@ export default defineConfig({
 	},
 	resolve: {
 		alias: {
-			'@': path.resolve(__dirname, './src'),
+			'@': path.resolve(import.meta.dirname, './src'),
 		},
 	},
 });

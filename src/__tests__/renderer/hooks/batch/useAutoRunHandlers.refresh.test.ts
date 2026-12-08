@@ -9,7 +9,7 @@
  */
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useAutoRunHandlers } from '../../../../renderer/hooks';
+import { useAutoRunHandlers } from '../../../../renderer/hooks/batch/useAutoRunHandlers';
 import type { Session } from '../../../../renderer/types';
 import { createMockSession } from '../../../helpers/mockSession';
 import { useBatchStore } from '../../../../renderer/stores/batchStore';

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-import { useAgentErrorRecovery } from '../../../renderer/hooks';
+import { useAgentErrorRecovery } from '../../../renderer/hooks/agent/useAgentErrorRecovery';
 import type { AgentError } from '../../../shared/types';
 import { AGENT_MODES, createModeSession } from '../../helpers';
 import { isSessionRemote } from '../../../renderer/utils/sessionHelpers';
