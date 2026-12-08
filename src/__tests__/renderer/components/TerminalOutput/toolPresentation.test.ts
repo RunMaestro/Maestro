@@ -6,6 +6,7 @@ import {
 	parseEditDiff,
 	parseReadOutput,
 	parseSearchResult,
+	parseTodoResult,
 	summarizeTurnActivity,
 } from '../../../../renderer/components/TerminalOutput/utils/toolPresentation';
 import type { LogEntry } from '../../../../renderer/types';
@@ -18,6 +19,7 @@ describe('toolPresentation', () => {
 		expect(classifyTool('bash', { command: 'git status' })).toBe('bash');
 		expect(classifyTool('eval', { language: 'js', code: 'print(1)' })).toBe('eval');
 		expect(classifyTool('grep', { pattern: 'foo', path: 'src' })).toBe('search');
+		expect(classifyTool('todo', { op: 'init', items: ['Step 1'] })).toBe('todo');
 	});
 
 	it('strips OMP hashline header, line prefixes, and pagination footer from Read output', () => {
@@ -56,7 +58,7 @@ describe('toolPresentation', () => {
 		expect(diff?.added).toBe(4);
 		expect(diff?.removed).toBe(0);
 		expect(diff?.isVerifiedDiff).toBe(true);
-		expect(diff?.rows[0]).toEqual({ kind: 'hunk', text: 'put L7' });
+		expect(diff?.rows[0]).toEqual({ kind: 'hunk', text: 'Inserted after line 7' });
 		expect(diff?.rows[2]).toEqual({
 			kind: 'add',
 			newLine: 9,
@@ -96,6 +98,72 @@ describe('toolPresentation', () => {
 		expect(res.groups).toHaveLength(2);
 		expect(res.groups[0].file).toBe('src/calc.js');
 		expect(res.groups[0].hits).toHaveLength(2);
+
+		const globRes = parseSearchResult({ pattern: '**/*.js' }, 'src/calc.js\nsrc/index.js');
+		expect(globRes.fileList).toEqual(['src/calc.js', 'src/index.js']);
+
+		const ompGrep = parseSearchResult(
+			{ pattern: 'export function', path: '.' },
+			[
+				'# calc.js#6696',
+				'*1:export function add(a, b) {',
+				'...',
+				'*5:export function multiply(a, b) {',
+				'...',
+				'*9:export function subtract(a, b) {',
+			].join('\n')
+		);
+		expect(ompGrep.totalMatches).toBe(3);
+		expect(ompGrep.groups).toHaveLength(1);
+		expect(ompGrep.groups[0].file).toBe('calc.js');
+		expect(ompGrep.groups[0].hits.map((h) => h.line)).toEqual([1, 5, 9]);
+
+		const searchRow = describeToolRow(
+			'grep',
+			{ pattern: 'export function', path: '.' },
+			'# calc.js#6696\n*1:export function add(a, b) {',
+			'completed'
+		);
+		expect(searchRow.target).toBe('"export function"');
+		expect(searchRow.facts).toEqual(['1 match']);
+	});
+
+	it('parses OMP todo checklists and keeps turn headlines free of todo noise', () => {
+		const output = [
+			'Overall: 2/4 done, 2 open.',
+			'  Tasks:',
+			'    - [X] Read calc.js',
+			'    - [X] Edit calc.js',
+			'    - [ ] Run git diff --stat (in progress)',
+			'    - [ ] Verify behavior',
+		].join('\n');
+		const parsed = parseTodoResult({ op: 'done', task: 'Edit calc.js' }, output);
+		expect(parsed.doneCount).toBe(2);
+		expect(parsed.totalCount).toBe(4);
+		expect(parsed.items.map((i) => i.status)).toEqual(['done', 'done', 'in_progress', 'pending']);
+
+		const todoRow = describeToolRow(
+			'todo',
+			{ op: 'done', task: 'Edit calc.js' },
+			output,
+			'completed'
+		);
+		expect(todoRow.verb).toBe('Completed');
+		expect(todoRow.target).toBe('Edit calc.js');
+		expect(todoRow.facts).toEqual(['2/4 done']);
+
+		const evalRow = describeToolRow(
+			'eval',
+			{
+				language: 'js',
+				title: 'Run git diff --stat',
+				code: "await Promise.all([tool.todo({op:'done'}), tool.bash({command:'git diff --stat'})])",
+			},
+			'calc.js | 4 ++++',
+			'completed'
+		);
+		expect(evalRow.verb).toBe('Ran');
+		expect(evalRow.target).toBe('git diff --stat');
 	});
 
 	it('builds human-readable collapsed rows and turn activity summaries', () => {
@@ -140,6 +208,15 @@ describe('toolPresentation', () => {
 								'*** Begin Patch\n[calc.js#7155]\nPUT >7:\n+export const x = 1;\n*** End Patch',
 						},
 					},
+				},
+			},
+			{
+				id: 't-todo',
+				timestamp: 5000,
+				source: 'tool',
+				text: 'todo',
+				metadata: {
+					toolState: { status: 'completed', input: { op: 'done', task: 'Edit calc.js' } },
 				},
 			},
 			{

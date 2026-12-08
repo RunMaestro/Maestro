@@ -824,7 +824,16 @@ html[data-studio] [data-studio-tool-card] [data-studio-tool-action] {
 html[data-studio] [data-studio-tool-card]:hover [data-studio-tool-action],
 html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:focus-visible {
 	opacity: 1;
+}
+
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:hover,
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:focus-visible {
 	background-color: var(--studio-hover);
+}
+
+html[data-studio] [data-studio-search-match] {
+	background-color: color-mix(in srgb, var(--accent-color) 20%, transparent);
+	color: inherit;
 }
 
 html[data-studio] [data-studio-gutter-cell] {

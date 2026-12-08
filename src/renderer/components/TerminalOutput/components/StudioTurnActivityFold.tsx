@@ -56,7 +56,7 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 				onClick={() => setManualOpen(!open)}
 				aria-expanded={open}
 				data-studio-turn-activity-toggle
-				className="group/turn flex items-center gap-2 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors min-w-0 max-w-full cursor-pointer"
+				className="group/turn flex items-center gap-1.5 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors min-w-0 max-w-full cursor-pointer"
 			>
 				{summary.failedCount > 0 && !summary.hasRunning ? (
 					<AlertCircle className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.error }} />
@@ -73,12 +73,17 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 					{summary.label}
 				</span>
 				{summary.facts.length > 0 && (
-					<span
-						className="text-2xs font-medium shrink-0 tabular-nums"
-						style={{ color: theme.colors.error }}
-					>
-						· {summary.facts.join(' · ')}
-					</span>
+					<>
+						<span aria-hidden="true" style={{ color: theme.colors.textDim }}>
+							·
+						</span>
+						<span
+							className="text-2xs font-medium shrink-0 tabular-nums"
+							style={{ color: theme.colors.error }}
+						>
+							{summary.facts.join(' · ')}
+						</span>
+					</>
 				)}
 				<ChevronRight
 					className="w-3.5 h-3.5 shrink-0 transition-transform"

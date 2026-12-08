@@ -119,7 +119,7 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 				type="button"
 				onClick={() => setManualOpen(!open)}
 				aria-expanded={open}
-				className="group/think flex items-center gap-1.5 w-full min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors cursor-pointer"
+				className={`group/think flex items-center gap-1.5 ${open && !isStreaming ? 'max-w-full' : 'w-full'} min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors cursor-pointer`}
 				data-thinking-toggle
 			>
 				<span className={`shrink-0 ${isStreaming ? 'studio-shimmer font-medium' : ''}`}>

@@ -1,7 +1,15 @@
 import type { LogEntry } from '../../../types';
 import { extractReadableToolOutput, formatToolPreviewLine } from './toolSummaries';
 
-export type ToolArchetype = 'read' | 'edit' | 'write' | 'bash' | 'eval' | 'search' | 'generic';
+export type ToolArchetype =
+	| 'read'
+	| 'edit'
+	| 'write'
+	| 'bash'
+	| 'eval'
+	| 'search'
+	| 'todo'
+	| 'generic';
 
 export interface ToolRowDescriptor {
 	archetype: ToolArchetype;
@@ -60,8 +68,23 @@ export interface ParsedSearchResult {
 	query: string;
 	scope?: string;
 	groups: SearchHitGroup[];
+	fileList?: string[];
 	totalMatches: number;
 	isEmpty: boolean;
+	rawText: string;
+}
+
+export interface ParsedTodoItem {
+	status: 'done' | 'in_progress' | 'pending';
+	text: string;
+}
+
+export interface ParsedTodoResult {
+	op?: string;
+	targetSummary?: string;
+	items: ParsedTodoItem[];
+	doneCount: number;
+	totalCount: number;
 	rawText: string;
 }
 
@@ -255,6 +278,15 @@ export function classifyTool(toolName: string, input: unknown): ToolArchetype {
 	}
 	if (name === 'eval' || name === 'code_execution' || name === 'execute_code') {
 		return 'eval';
+	}
+	if (
+		name === 'todo' ||
+		name === 'todo_write' ||
+		name === 'todowrite' ||
+		name === 'task_update' ||
+		name === 'tasks'
+	) {
+		return 'todo';
 	}
 	if (
 		name === 'grep' ||
@@ -465,13 +497,14 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			continue;
 		}
 
-		// Standard unified diff hunk: @@ -10,4 +10,6 @@
+		// Standard unified diff hunk: @@ -10,4 +10,6 @@ optional context
 		const unifiedHunk = rawLine.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@(.*)$/);
 		if (unifiedHunk) {
 			oldLine = Number(unifiedHunk[1]);
 			newLine = Number(unifiedHunk[2]);
 			sawHunkOrDiffLine = true;
-			rows.push({ kind: 'hunk', text: rawLine });
+			const ctx = unifiedHunk[3].trim();
+			rows.push({ kind: 'hunk', text: ctx ? `Line ${newLine} · ${ctx}` : `Line ${newLine}` });
 			continue;
 		}
 
@@ -479,12 +512,26 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 		const hashOp = rawLine.match(/^(PUT|REPLACE|DELETE|INSERT)\s+([<>]?)(\d+)(?:-(\d+))?:?\s*$/);
 		if (hashOp) {
 			const opName = hashOp[1];
+			const dir = hashOp[2];
 			const anchor = Number(hashOp[3]);
+			const endAnchor = hashOp[4] ? Number(hashOp[4]) : undefined;
 			oldLine = anchor;
-			newLine = hashOp[2] === '>' ? anchor + 1 : anchor;
+			newLine = dir === '>' ? anchor + 1 : anchor;
 			sawHunkOrDiffLine = true;
-			const rangeText = hashOp[4] ? `L${anchor}-${hashOp[4]}` : `L${anchor}`;
-			rows.push({ kind: 'hunk', text: `${opName.toLowerCase()} ${rangeText}` });
+			let label: string;
+			if (opName === 'PUT' || opName === 'INSERT') {
+				label =
+					dir === '>'
+						? `Inserted after line ${anchor}`
+						: dir === '<'
+							? `Inserted before line ${anchor}`
+							: `Inserted at line ${anchor}`;
+			} else if (opName === 'DELETE') {
+				label = endAnchor ? `Removed lines ${anchor}-${endAnchor}` : `Removed line ${anchor}`;
+			} else {
+				label = endAnchor ? `Lines ${anchor}-${endAnchor}` : `Line ${anchor}`;
+			}
+			rows.push({ kind: 'hunk', text: label });
 			continue;
 		}
 
@@ -571,8 +618,42 @@ export function parseSearchResult(input: unknown, output: unknown): ParsedSearch
 	let matchedStructured = 0;
 	const lines = rawText.split(/\r?\n/).filter((l) => l.trim().length > 0);
 
+	// 1. OMP hashline grep format:
+	//    # path/to/file.ts#6696
+	//    *1:export function add(a, b) {
+	//    ...
+	let currentOmpFile: string | null = null;
+	let ompMatchedLines = 0;
+	const ompGroupMap = new Map<string, Array<{ line?: number; text: string }>>();
 	for (const line of lines) {
-		// Match `path/to/file.ts:42:matched text` (skip Windows drive letter `C:\`)
+		const trimmed = line.trim();
+		const headerMatch = trimmed.match(/^#{1,3}\s+([^#\r\n]+?)(?:#[0-9A-Fa-f]{2,})?\s*$/);
+		if (headerMatch) {
+			currentOmpFile = headerMatch[1].trim();
+			continue;
+		}
+		if (currentOmpFile) {
+			if (trimmed === '...' || trimmed === '…') continue;
+			const matchLine = line.match(/^\s*\*(\d+):(.*)$/);
+			if (matchLine) {
+				ompMatchedLines++;
+				const hit = { line: Number(matchLine[1]), text: matchLine[2] };
+				const existing = ompGroupMap.get(currentOmpFile);
+				if (existing) existing.push(hit);
+				else ompGroupMap.set(currentOmpFile, [hit]);
+			}
+		}
+	}
+	if (ompMatchedLines > 0 && ompGroupMap.size > 0) {
+		const groups: SearchHitGroup[] = [...ompGroupMap.entries()].map(([file, hits]) => ({
+			file,
+			hits,
+		}));
+		return { query, scope, groups, totalMatches: ompMatchedLines, isEmpty: false, rawText };
+	}
+
+	// 2. Standard ripgrep `path/to/file.ts:42:matched text` (skip Windows drive letter `C:\`)
+	for (const line of lines) {
 		const grepMatch = line.match(/^((?:[A-Za-z]:)?[^:\r\n]+):(\d+):(.*)$/);
 		if (grepMatch) {
 			matchedStructured++;
@@ -594,6 +675,29 @@ export function parseSearchResult(input: unknown, output: unknown): ParsedSearch
 		return { query, scope, groups, totalMatches, isEmpty: false, rawText };
 	}
 
+	// Detect clean file-path lists (glob / find output) so each file is clickable
+	const fileCandidates = lines
+		.map((l) => l.trim())
+		.filter(
+			(l) =>
+				l.length > 0 &&
+				l.length < 240 &&
+				!/\s{2,}/.test(l) &&
+				!/^\[/.test(l) &&
+				(/[\\/]/.test(l) || /\.[a-zA-Z0-9]{1,8}$/.test(l))
+		);
+	if (fileCandidates.length > 0 && fileCandidates.length / lines.length >= 0.7) {
+		return {
+			query,
+			scope,
+			groups: [],
+			fileList: fileCandidates,
+			totalMatches: fileCandidates.length,
+			isEmpty: false,
+			rawText,
+		};
+	}
+
 	return {
 		query,
 		scope,
@@ -602,6 +706,77 @@ export function parseSearchResult(input: unknown, output: unknown): ParsedSearch
 		isEmpty: false,
 		rawText,
 	};
+}
+
+/** Parse OMP `todo` / `todo_write` checklists into structured progress items. */
+export function parseTodoResult(input: unknown, output: unknown): ParsedTodoResult {
+	const rec = asRecord(input);
+	const op = getStr(rec, 'op', 'action');
+	const rawText = extractReadableToolOutput(output) ?? '';
+
+	let targetSummary: string | undefined;
+	if (rec) {
+		const singleTask = getStr(rec, 'task', 'item', 'title');
+		if (singleTask) {
+			targetSummary = singleTask;
+		} else if (Array.isArray(rec.task)) {
+			const strs = rec.task.filter(
+				(x): x is string => typeof x === 'string' && x.trim().length > 0
+			);
+			if (strs.length === 1) targetSummary = strs[0];
+			else if (strs.length > 1) targetSummary = `${strs.length} tasks`;
+		} else if (Array.isArray(rec.items)) {
+			targetSummary = `${rec.items.length} ${rec.items.length === 1 ? 'task' : 'tasks'}`;
+		}
+	}
+
+	// Prefer parsing the rendered checkbox section (`- [X] ...`, `- [ ] ... (in progress)`)
+	const items: ParsedTodoItem[] = [];
+	for (const line of rawText.split(/\r?\n/)) {
+		const cbMatch = line.match(/^\s*-\s+\[([xX ])\]\s+(.+)$/);
+		if (cbMatch) {
+			const checked = cbMatch[1].toLowerCase() === 'x';
+			let text = cbMatch[2].trim();
+			let status: ParsedTodoItem['status'] = checked ? 'done' : 'pending';
+			if (!checked && /\(in progress\)\s*$/i.test(text)) {
+				status = 'in_progress';
+				text = text.replace(/\s*\(in progress\)\s*$/i, '').trim();
+			}
+			items.push({ status, text });
+		}
+	}
+
+	// Fallback to structured input items if output wasn't rendered yet (e.g. while running)
+	if (items.length === 0 && rec && Array.isArray(rec.items)) {
+		for (const entry of rec.items) {
+			if (typeof entry === 'string' && entry.trim()) {
+				items.push({ status: 'pending', text: entry.trim() });
+			} else if (entry && typeof entry === 'object') {
+				const itemRec = entry as Record<string, unknown>;
+				const text = getStr(itemRec, 'content', 'title', 'text', 'task');
+				if (text) {
+					const st = getStr(itemRec, 'status')?.toLowerCase();
+					const status: ParsedTodoItem['status'] =
+						st === 'completed' || st === 'done'
+							? 'done'
+							: st === 'in_progress'
+								? 'in_progress'
+								: 'pending';
+					items.push({ status, text });
+				}
+			}
+		}
+	}
+
+	let doneCount = items.filter((i) => i.status === 'done').length;
+	let totalCount = items.length;
+	const overallMatch = rawText.match(/Overall:\s*(\d+)\s*\/\s*(\d+)\s*done/i);
+	if (overallMatch) {
+		doneCount = Number(overallMatch[1]);
+		totalCount = Number(overallMatch[2]);
+	}
+
+	return { op, targetSummary, items, doneCount, totalCount, rawText };
 }
 
 /** Compact a long shell command for the collapsed row without blindly cutting the end. */
@@ -710,43 +885,58 @@ export function describeToolRow(
 
 		case 'eval': {
 			const code = getStr(rec, 'code') ?? '';
-			const desc = getStr(rec, 'description');
+			const titleOrDesc = getStr(rec, 'title', 'description');
 			const ops = extractEvalInnerOps(code);
+			const nonTodoOps = ops.filter((o) => o.op !== 'todo' && o.op !== 'todo_write');
+			const displayOps = nonTodoOps.length > 0 ? nonTodoOps : ops;
 			const lineCount = rawOutput ? rawOutput.split(/\r?\n/).length : 0;
 			const facts =
 				!isRunning && !isFailed && lineCount > 0
 					? [lineCount === 1 ? '1 line' : `${lineCount} lines`]
 					: [];
 
-			if (desc) {
+			if (titleOrDesc) {
+				const cleanTarget = titleOrDesc.replace(/^run\s+/i, '');
 				return {
 					archetype,
 					verb: isRunning ? 'Running' : isFailed ? 'Failed' : 'Ran',
-					target: toSingleLine(desc, 90),
+					target: toSingleLine(cleanTarget, 90),
 					facts,
 					evalOps: ops,
 					errorSummary: isFailed ? firstOutputLine : undefined,
 				};
 			}
 
-			if (ops.length > 0) {
-				const allSameOp = ops.every((o) => o.op === ops[0].op);
-				if (allSameOp && ops[0].op === 'read') {
-					const targets = ops
+			if (displayOps.length > 0) {
+				const allSameOp = displayOps.every((o) => o.op === displayOps[0].op);
+				if (allSameOp && displayOps[0].op === 'read') {
+					const targets = displayOps
 						.map((o) => (o.target ? compactDisplayPath(splitPathAndRange(o.target).path) : ''))
 						.filter(Boolean);
 					return {
 						archetype,
 						verb: isRunning ? 'Reading' : isFailed ? 'Read failed' : 'Read',
-						target: targets.join(', ') || `${ops.length} files`,
+						target: targets.join(', ') || `${displayOps.length} files`,
 						targetFilePath:
-							ops.length === 1 && ops[0].target ? splitPathAndRange(ops[0].target).path : undefined,
+							displayOps.length === 1 && displayOps[0].target
+								? splitPathAndRange(displayOps[0].target).path
+								: undefined,
 						facts,
 						evalOps: ops,
 						errorSummary: isFailed ? firstOutputLine : undefined,
 					};
 				}
-				const summary = ops
+				if (displayOps.length === 1 && displayOps[0].op === 'bash' && displayOps[0].target) {
+					return {
+						archetype,
+						verb: isRunning ? 'Running' : isFailed ? 'Command failed' : 'Ran',
+						target: formatBashRowTarget(displayOps[0].target),
+						facts,
+						evalOps: ops,
+						errorSummary: isFailed ? firstOutputLine : undefined,
+					};
+				}
+				const summary = displayOps
 					.map((o) => {
 						const cleanTarget = o.target
 							? o.op === 'read' || o.op === 'edit' || o.op === 'write'
@@ -777,14 +967,45 @@ export function describeToolRow(
 			};
 		}
 
+		case 'todo': {
+			const parsed = parseTodoResult(input, output);
+			const op = parsed.op?.toLowerCase();
+			let verb = isRunning ? 'Updating tasks' : isFailed ? 'Task update failed' : 'Updated tasks';
+			let target = parsed.targetSummary ?? '';
+			if (!isRunning && !isFailed) {
+				if (op === 'init') {
+					verb = 'Planned';
+					target =
+						parsed.totalCount > 0
+							? `${parsed.totalCount} ${parsed.totalCount === 1 ? 'task' : 'tasks'}`
+							: target;
+				} else if (op === 'done' || op === 'complete') {
+					verb = 'Completed';
+				}
+			}
+			const facts =
+				!isRunning && !isFailed && parsed.totalCount > 0
+					? [`${parsed.doneCount}/${parsed.totalCount} done`]
+					: [];
+			return {
+				archetype,
+				verb,
+				target: toSingleLine(target, 90),
+				facts,
+				errorSummary: isFailed ? firstOutputLine : undefined,
+			};
+		}
+
 		case 'search': {
 			const parsed = parseSearchResult(input, output);
+			const meaningfulScope =
+				parsed.scope && parsed.scope !== '.' && parsed.scope !== './' ? parsed.scope : undefined;
 			const target = parsed.query
-				? parsed.scope
-					? `"${parsed.query}" in ${compactDisplayPath(parsed.scope)}`
+				? meaningfulScope
+					? `"${parsed.query}" in ${compactDisplayPath(meaningfulScope)}`
 					: `"${parsed.query}"`
-				: parsed.scope
-					? compactDisplayPath(parsed.scope)
+				: meaningfulScope
+					? compactDisplayPath(meaningfulScope)
 					: '';
 			const facts: string[] = [];
 			if (!isRunning && !isFailed) {
@@ -849,6 +1070,7 @@ export function summarizeTurnActivity(
 	let writes = 0;
 	let commands = 0;
 	let searches = 0;
+	let todos = 0;
 	let otherTools = 0;
 
 	for (const log of logs) {
@@ -889,10 +1111,16 @@ export function summarizeTurnActivity(
 			case 'search':
 				searches++;
 				break;
+			case 'todo':
+				todos++;
+				break;
 			case 'eval': {
-				// Count inner ops if present so `eval` reads like real work
-				if (desc.evalOps && desc.evalOps.length > 0) {
-					for (const inner of desc.evalOps) {
+				// Count inner ops if present so `eval` reads like real work (ignoring internal todo bookkeeping)
+				const realOps = desc.evalOps?.filter(
+					(inner) => inner.op !== 'todo' && inner.op !== 'todo_write'
+				);
+				if (realOps && realOps.length > 0) {
+					for (const inner of realOps) {
 						if (inner.op === 'read') reads++;
 						else if (inner.op === 'edit') edits++;
 						else if (inner.op === 'write') writes++;
@@ -900,6 +1128,8 @@ export function summarizeTurnActivity(
 						else if (inner.op === 'grep' || inner.op === 'glob' || inner.op === 'find') searches++;
 						else otherTools++;
 					}
+				} else if (desc.evalOps && desc.evalOps.length > 0) {
+					todos++;
 				} else {
 					commands++;
 				}
@@ -926,6 +1156,7 @@ export function summarizeTurnActivity(
 	if (searches > 0) parts.push(`${searches} ${searches === 1 ? 'search' : 'searches'}`);
 	if (commands > 0) parts.push(`Ran ${commands} ${commands === 1 ? 'command' : 'commands'}`);
 	if (otherTools > 0) parts.push(`${otherTools} ${otherTools === 1 ? 'tool' : 'tools'}`);
+	if (parts.length === 0 && todos > 0) parts.push('Updated tasks');
 
 	let label: string;
 	if (options?.isTurnRunning || hasRunning) {

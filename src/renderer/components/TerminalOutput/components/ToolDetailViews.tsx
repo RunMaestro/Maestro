@@ -1,7 +1,18 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
 import DOMPurify from 'dompurify';
 import type Convert from 'ansi-to-html';
-import { Check, Code2, Copy, ExternalLink, FileCode2, FileText } from 'lucide-react';
+import {
+	Check,
+	CheckCircle2,
+	Circle,
+	CircleDot,
+	Code2,
+	Copy,
+	ExternalLink,
+	FileCode2,
+	FileText,
+	ListChecks,
+} from 'lucide-react';
 import type { Theme } from '../../../types';
 import { safeClipboardWrite } from '../../../utils/clipboard';
 import {
@@ -17,6 +28,7 @@ import {
 	parseEditDiff,
 	parseReadOutput,
 	parseSearchResult,
+	parseTodoResult,
 	type ToolArchetype,
 } from '../utils/toolPresentation';
 import { extractReadableToolOutput, formatToolInputSections } from '../utils/toolSummaries';
@@ -105,6 +117,88 @@ const ClampableLines = React.memo(
 );
 ClampableLines.displayName = 'ClampableLines';
 
+/** Tokenize an array of source lines with Maestro's shared Shiki highlighter. */
+function useShikiLines(
+	lines: string[],
+	language: string,
+	themeMode: Theme['mode']
+): string[] | null {
+	const [highlightedLines, setHighlightedLines] = useState<string[] | null>(null);
+	const codeStr = useMemo(() => lines.join('\n'), [lines]);
+	const shikiTheme = themeNameForMode(themeMode);
+
+	useEffect(() => {
+		if (!language || language === 'text' || !codeStr) {
+			setHighlightedLines(null);
+			return;
+		}
+		let cancelled = false;
+		void (async () => {
+			try {
+				const resolved = await resolveLanguage(language);
+				if (cancelled || !resolved || resolved === 'text') {
+					if (!cancelled) setHighlightedLines(null);
+					return;
+				}
+				const highlighter = await getHighlighter();
+				if (cancelled) return;
+				await ensureLanguage(highlighter, resolved);
+				if (cancelled) return;
+				const tokens = highlighter.codeToTokensBase(codeStr, {
+					lang: resolved as never,
+					theme: shikiTheme,
+				});
+				if (cancelled) return;
+				const htmlLines = tokens.map((lineTokens) =>
+					lineTokens
+						.map((tok) => {
+							const escaped = tok.content
+								.replace(/&/g, '&amp;')
+								.replace(/</g, '&lt;')
+								.replace(/>/g, '&gt;');
+							return tok.color ? `<span style="color:${tok.color}">${escaped}</span>` : escaped;
+						})
+						.join('')
+				);
+				setHighlightedLines(htmlLines);
+			} catch {
+				if (!cancelled) setHighlightedLines(null);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, [codeStr, language, shikiTheme]);
+
+	return highlightedLines;
+}
+
+/** Highlight literal query occurrences inside a single search hit line. */
+function renderHighlightedHit(text: string, query: string): React.ReactNode {
+	if (!query || query.length > 80) return text;
+	if (/[\\^$.*+?()[\]{}|]/.test(query)) return text;
+	const lowerText = text.toLowerCase();
+	const lowerQuery = query.toLowerCase();
+	const parts: React.ReactNode[] = [];
+	let cursor = 0;
+	let matchIdx = lowerText.indexOf(lowerQuery, cursor);
+	let safety = 0;
+	while (matchIdx !== -1 && safety < 12) {
+		if (matchIdx > cursor) parts.push(text.slice(cursor, matchIdx));
+		parts.push(
+			<mark key={matchIdx} className="rounded-xs px-0.5" data-studio-search-match>
+				{text.slice(matchIdx, matchIdx + query.length)}
+			</mark>
+		);
+		cursor = matchIdx + query.length;
+		matchIdx = lowerText.indexOf(lowerQuery, cursor);
+		safety++;
+	}
+	if (parts.length === 0) return text;
+	if (cursor < text.length) parts.push(text.slice(cursor));
+	return parts;
+}
+
 /**
  * Shiki syntax-highlighted code viewer with an optional real line-number gutter.
  * Falls back cleanly to plain monospace while Shiki loads or for unsupported grammars.
@@ -124,7 +218,6 @@ export const ToolCodeView = React.memo(
 		clampLines?: number;
 	}) => {
 		const [showAll, setShowAll] = useState(false);
-		const [highlightedLines, setHighlightedLines] = useState<string[] | null>(null);
 
 		const visibleLines = useMemo(
 			() => (showAll || lines.length <= clampLines ? lines : lines.slice(0, clampLines)),
@@ -140,51 +233,7 @@ export const ToolCodeView = React.memo(
 			[lineNumbers, showAll, clampLines]
 		);
 
-		const codeStr = useMemo(() => visibleLines.join('\n'), [visibleLines]);
-		const shikiTheme = themeNameForMode(theme.mode);
-
-		useEffect(() => {
-			if (!language || language === 'text' || !codeStr) {
-				setHighlightedLines(null);
-				return;
-			}
-			let cancelled = false;
-			void (async () => {
-				try {
-					const resolved = await resolveLanguage(language);
-					if (cancelled || !resolved || resolved === 'text') {
-						if (!cancelled) setHighlightedLines(null);
-						return;
-					}
-					const highlighter = await getHighlighter();
-					if (cancelled) return;
-					await ensureLanguage(highlighter, resolved);
-					if (cancelled) return;
-					const tokens = highlighter.codeToTokensBase(codeStr, {
-						lang: resolved as never,
-						theme: shikiTheme,
-					});
-					if (cancelled) return;
-					const htmlLines = tokens.map((lineTokens) =>
-						lineTokens
-							.map((tok) => {
-								const escaped = tok.content
-									.replace(/&/g, '&amp;')
-									.replace(/</g, '&lt;')
-									.replace(/>/g, '&gt;');
-								return tok.color ? `<span style="color:${tok.color}">${escaped}</span>` : escaped;
-							})
-							.join('')
-					);
-					setHighlightedLines(htmlLines);
-				} catch {
-					if (!cancelled) setHighlightedLines(null);
-				}
-			})();
-			return () => {
-				cancelled = true;
-			};
-		}, [codeStr, language, shikiTheme]);
+		const highlightedLines = useShikiLines(visibleLines, language, theme.mode);
 
 		const hasGutter = !!visibleNumbers && visibleNumbers.some((n) => n !== null);
 
@@ -270,11 +319,30 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 	const [showScript, setShowScript] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
 
-	// Compute Bash ANSI HTML unconditionally so hooks never run conditionally.
+	// Compute Bash ANSI HTML and Edit diff Shiki tokens unconditionally so hooks never run conditionally.
 	const bashParsed = useMemo(
 		() => (archetype === 'bash' ? parseBashResult(input, output) : null),
 		[archetype, input, output]
 	);
+	const editParsed = useMemo(
+		() => (archetype === 'edit' ? parseEditDiff(input, output) : null),
+		[archetype, input, output]
+	);
+	const editVisibleRows = useMemo(() => {
+		if (!editParsed) return [];
+		return showAll || editParsed.rows.length <= DEFAULT_CLAMP_LINES
+			? editParsed.rows
+			: editParsed.rows.slice(0, DEFAULT_CLAMP_LINES);
+	}, [editParsed, showAll]);
+	const editCodeLines = useMemo(
+		() => editVisibleRows.map((r) => (r.kind === 'hunk' ? '' : r.text)),
+		[editVisibleRows]
+	);
+	const editLang = useMemo(
+		() => (editParsed ? languageFromFilePath(editParsed.filePath) : 'text'),
+		[editParsed]
+	);
+	const editHighlightedLines = useShikiLines(editCodeLines, editLang, theme.mode);
 	const bashOutputLines = useMemo(
 		() => (bashParsed?.cleanOutput ? bashParsed.cleanOutput.split(/\r?\n/) : []),
 		[bashParsed]
@@ -468,10 +536,10 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 	}
 
 	// ------------------------------------------------------------------------
-	// EDIT / PATCH (unified diff with old/new line numbers + Raw patch toggle)
+	// EDIT / PATCH (syntax-highlighted unified diff + smart gutters + Raw toggle)
 	// ------------------------------------------------------------------------
 	if (archetype === 'edit') {
-		const diff = parseEditDiff(input, output);
+		const diff = editParsed;
 		const rawOut = extractReadableToolOutput(output);
 
 		if (!diff) {
@@ -486,10 +554,10 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 			);
 		}
 
-		const visibleRows =
-			showAll || diff.rows.length <= DEFAULT_CLAMP_LINES
-				? diff.rows
-				: diff.rows.slice(0, DEFAULT_CLAMP_LINES);
+		const visibleRows = editVisibleRows;
+		const hasOldGutter = visibleRows.some((r) => r.oldLine !== undefined);
+		const hasNewGutter = visibleRows.some((r) => r.newLine !== undefined);
+		const colCount = (hasOldGutter ? 1 : 0) + (hasNewGutter ? 1 : 0) + 1;
 
 		return (
 			<div
@@ -578,32 +646,53 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 									{visibleRows.map((row, idx) =>
 										row.kind === 'hunk' ? (
 											<tr key={idx} data-diff-line="meta">
-												<td colSpan={3} className="px-3 py-0.5 text-3xs">
+												<td colSpan={colCount} className="px-3 py-0.5 text-3xs font-sans">
 													{row.text}
 												</td>
 											</tr>
 										) : (
 											<tr key={idx} data-diff-line={row.kind}>
+												{hasOldGutter && (
+													<td
+														className={`select-none text-right pl-2.5 ${hasNewGutter ? 'pr-1.5' : 'pr-2.5'} tabular-nums whitespace-nowrap align-top`}
+														data-studio-gutter-cell
+													>
+														{row.oldLine ?? ''}
+													</td>
+												)}
+												{hasNewGutter && (
+													<td
+														className={`select-none text-right ${hasOldGutter ? '' : 'pl-2.5'} pr-2.5 tabular-nums whitespace-nowrap align-top`}
+														data-studio-gutter-cell
+													>
+														{row.newLine ?? ''}
+													</td>
+												)}
 												<td
-													className="select-none text-right pl-2.5 pr-1.5 tabular-nums whitespace-nowrap align-top"
-													data-studio-gutter-cell
+													className={`pr-3 whitespace-pre align-top ${!hasOldGutter && !hasNewGutter ? 'pl-3' : ''}`}
 												>
-													{row.oldLine ?? ''}
-												</td>
-												<td
-													className="select-none text-right pr-2.5 tabular-nums whitespace-nowrap align-top"
-													data-studio-gutter-cell
-												>
-													{row.newLine ?? ''}
-												</td>
-												<td className="pr-3 whitespace-pre align-top">
 													<span
-														className="select-none inline-block w-3.5"
-														style={{ color: theme.colors.textDim }}
+														className="select-none inline-block w-3.5 font-medium"
+														style={{
+															color:
+																row.kind === 'add'
+																	? theme.colors.success
+																	: row.kind === 'remove'
+																		? theme.colors.error
+																		: theme.colors.textDim,
+														}}
 													>
 														{row.kind === 'add' ? '+' : row.kind === 'remove' ? '-' : ' '}
 													</span>
-													{row.text || ' '}
+													{editHighlightedLines?.[idx] !== undefined ? (
+														<span
+															dangerouslySetInnerHTML={{
+																__html: editHighlightedLines[idx] || ' ',
+															}}
+														/>
+													) : (
+														row.text || ' '
+													)}
 												</td>
 											</tr>
 										)
@@ -687,6 +776,10 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 	if (archetype === 'eval') {
 		const rec = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
 		const code = typeof rec?.code === 'string' ? rec.code : '';
+		const evalTitle =
+			(typeof rec?.title === 'string' && rec.title.trim()) ||
+			(typeof rec?.description === 'string' && rec.description.trim()) ||
+			undefined;
 		const lang =
 			(typeof rec?.language === 'string' && rec.language) ||
 			(typeof rec?.lang === 'string' && rec.lang) ||
@@ -705,12 +798,16 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 				data-tool-failed={isFailed || undefined}
 			>
 				<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
-					<div className="flex items-center gap-2 text-3xs" style={{ color: theme.colors.textDim }}>
-						<span className="font-medium">
+					<div
+						className="flex items-center gap-2 text-3xs min-w-0"
+						style={{ color: theme.colors.textDim }}
+					>
+						<span className="font-medium shrink-0">
 							{showScript ? `Script (${lang})` : isFailed ? 'Error' : 'Result'}
 						</span>
+						{evalTitle && <span className="truncate">{evalTitle}</span>}
 						{!showScript && outLines.length > 0 && (
-							<span className="tabular-nums">
+							<span className="tabular-nums shrink-0">
 								{outLines.length} {outLines.length === 1 ? 'line' : 'lines'}
 							</span>
 						)}
@@ -781,6 +878,26 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 					data-studio-tool-card="search"
 					data-tool-failed={isFailed || undefined}
 				>
+					<div
+						className="flex items-center justify-between gap-2 px-3 py-1.5"
+						data-studio-card-strip
+					>
+						<div
+							className="flex items-center gap-2 text-3xs min-w-0"
+							style={{ color: theme.colors.textDim }}
+						>
+							{parsed.query && (
+								<span className="font-mono truncate" style={{ color: theme.colors.textMain }}>
+									&ldquo;{parsed.query}&rdquo;
+								</span>
+							)}
+							<span className="tabular-nums shrink-0">
+								{parsed.totalMatches} {parsed.totalMatches === 1 ? 'match' : 'matches'} in{' '}
+								{parsed.groups.length} {parsed.groups.length === 1 ? 'file' : 'files'}
+							</span>
+						</div>
+						<SubtleCopyButton text={parsed.rawText} theme={theme} label="Copy search results" />
+					</div>
 					<div className="divide-y" style={{ borderColor: 'var(--studio-line)' }}>
 						{visibleGroups.map((group) => (
 							<div key={group.file} className="px-3 py-1.5">
@@ -789,10 +906,14 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 										<button
 											type="button"
 											onClick={() => onFileClick(group.file)}
-											className="font-mono text-xs font-medium truncate hover:underline cursor-pointer"
+											className="flex items-center gap-1 font-mono text-xs font-medium truncate hover:underline cursor-pointer"
 											style={{ color: theme.colors.textMain }}
 										>
-											{group.file}
+											<span className="truncate">{group.file}</span>
+											<ExternalLink
+												className="w-3 h-3 shrink-0"
+												style={{ color: theme.colors.textDim }}
+											/>
 										</button>
 									) : (
 										<span className="font-mono text-xs font-medium truncate">{group.file}</span>
@@ -815,7 +936,9 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 													{hit.line}
 												</span>
 											)}
-											<span className="truncate">{hit.text.trim()}</span>
+											<span className="truncate">
+												{renderHighlightedHit(hit.text.trim(), parsed.query)}
+											</span>
 										</div>
 									))}
 								</div>
@@ -834,6 +957,123 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</button>
 						</div>
 					)}
+				</div>
+			);
+		}
+		if (parsed.fileList && parsed.fileList.length > 0) {
+			const visibleFiles = showAll
+				? parsed.fileList
+				: parsed.fileList.slice(0, DEFAULT_CLAMP_LINES);
+			return (
+				<div
+					className="rounded-lg border overflow-hidden"
+					data-studio-tool-card="search"
+					data-tool-failed={isFailed || undefined}
+				>
+					<div
+						className="flex items-center justify-between gap-2 px-3 py-1.5"
+						data-studio-card-strip
+					>
+						<span className="text-3xs tabular-nums" style={{ color: theme.colors.textDim }}>
+							{parsed.fileList.length} {parsed.fileList.length === 1 ? 'file' : 'files'}
+						</span>
+						<SubtleCopyButton text={parsed.rawText} theme={theme} label="Copy file list" />
+					</div>
+					<div className="px-3 py-2 space-y-1 font-mono text-xs">
+						{visibleFiles.map((file) => (
+							<div key={file} className="truncate">
+								{onFileClick ? (
+									<button
+										type="button"
+										onClick={() => onFileClick(file)}
+										className="hover:underline cursor-pointer truncate text-left"
+										style={{ color: theme.colors.textMain }}
+									>
+										{file}
+									</button>
+								) : (
+									<span>{file}</span>
+								)}
+							</div>
+						))}
+					</div>
+					{parsed.fileList.length > DEFAULT_CLAMP_LINES && (
+						<div className="px-3 py-1" data-studio-clamp-bar>
+							<button
+								type="button"
+								onClick={() => setShowAll((v) => !v)}
+								className="text-3xs font-medium cursor-pointer hover:underline"
+								style={{ color: theme.colors.textDim }}
+							>
+								{showAll ? 'Show less' : `Show all ${parsed.fileList.length} files`}
+							</button>
+						</div>
+					)}
+				</div>
+			);
+		}
+	}
+
+	// ------------------------------------------------------------------------
+	// TODO / CHECKLIST (clean structured task progress card)
+	// ------------------------------------------------------------------------
+	if (archetype === 'todo') {
+		const parsed = parseTodoResult(input, output);
+		if (parsed.items.length > 0) {
+			return (
+				<div
+					className="rounded-lg border overflow-hidden"
+					data-studio-tool-card="todo"
+					data-tool-failed={isFailed || undefined}
+				>
+					<div
+						className="flex items-center justify-between gap-2 px-3 py-1.5"
+						data-studio-card-strip
+					>
+						<div
+							className="flex items-center gap-1.5 text-3xs"
+							style={{ color: theme.colors.textDim }}
+						>
+							<ListChecks className="w-3.5 h-3.5 shrink-0" />
+							<span className="font-medium">Tasks</span>
+							<span className="tabular-nums">
+								{parsed.doneCount}/{parsed.totalCount} done
+							</span>
+						</div>
+						{parsed.rawText && (
+							<SubtleCopyButton text={parsed.rawText} theme={theme} label="Copy tasks" />
+						)}
+					</div>
+					<div className="px-3 py-2 space-y-1.5 text-xs">
+						{parsed.items.map((item, idx) => (
+							<div key={idx} className="flex items-start gap-2 min-w-0">
+								{item.status === 'done' ? (
+									<CheckCircle2
+										className="w-3.5 h-3.5 shrink-0 mt-0.5"
+										style={{ color: theme.colors.success }}
+									/>
+								) : item.status === 'in_progress' ? (
+									<CircleDot
+										className="w-3.5 h-3.5 shrink-0 mt-0.5"
+										style={{ color: theme.colors.accent }}
+									/>
+								) : (
+									<Circle
+										className="w-3.5 h-3.5 shrink-0 mt-0.5"
+										style={{ color: theme.colors.textDim }}
+									/>
+								)}
+								<span
+									className={`min-w-0 break-words ${item.status === 'done' ? 'line-through' : item.status === 'in_progress' ? 'font-medium' : ''}`}
+									style={{
+										color: item.status === 'done' ? theme.colors.textDim : theme.colors.textMain,
+									}}
+								>
+									{item.text}
+								</span>
+							</div>
+						))}
+					</div>
 				</div>
 			);
 		}

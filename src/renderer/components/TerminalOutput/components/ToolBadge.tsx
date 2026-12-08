@@ -6,6 +6,7 @@ import {
 	FileCode2,
 	FileDiff,
 	FilePlus2,
+	ListChecks,
 	Search,
 	Terminal,
 	Wrench,
@@ -43,6 +44,8 @@ function ToolArchetypeIcon({
 			return <Terminal className="w-3.5 h-3.5 shrink-0" style={style} />;
 		case 'search':
 			return <Search className="w-3.5 h-3.5 shrink-0" style={style} />;
+		case 'todo':
+			return <ListChecks className="w-3.5 h-3.5 shrink-0" style={style} />;
 		default:
 			return <Wrench className="w-3.5 h-3.5 shrink-0" style={style} />;
 	}
