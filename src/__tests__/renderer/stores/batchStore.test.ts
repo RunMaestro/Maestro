@@ -189,6 +189,17 @@ describe('batchStore', () => {
 			expect(useBatchStore.getState().documentTaskCounts.get('doc1.md')?.completed).toBe(5);
 		});
 
+		it('updateTaskCount removes a document that has no tasks left, as a full pass would', () => {
+			useBatchStore.getState().updateTaskCount('doc1.md', 2, 8);
+			useBatchStore.getState().updateTaskCount('doc1.md', 0, 0);
+			expect(useBatchStore.getState().documentTaskCounts.has('doc1.md')).toBe(false);
+
+			// Nothing to remove: the Map keeps its reference.
+			const before = useBatchStore.getState().documentTaskCounts;
+			useBatchStore.getState().updateTaskCount('doc2.md', 0, 0);
+			expect(useBatchStore.getState().documentTaskCounts).toBe(before);
+		});
+
 		it('updateTaskCount does not affect other documents', () => {
 			useBatchStore.getState().updateTaskCount('doc1.md', 1, 5);
 			useBatchStore.getState().updateTaskCount('doc2.md', 2, 10);
