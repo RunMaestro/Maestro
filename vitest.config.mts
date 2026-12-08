@@ -91,14 +91,15 @@ for (const name of MAESTRO_P_ENV_VARS) {
 }
 
 // On CI (4-vCPU runners) keep 4 workers; locally scale with available CPU cores
-// (capped at 12 to avoid memory pressure with forked workers). Override via VITEST_MAX_WORKERS.
+// (capped at 8 so forked workers do not starve Vite's transform server or Windows
+// process creation). Override via VITEST_MAX_WORKERS.
 const envWorkers = Number(process.env.VITEST_MAX_WORKERS);
 const maxWorkers =
 	Number.isFinite(envWorkers) && envWorkers > 0
 		? envWorkers
 		: process.env.CI
 			? 4
-			: Math.max(4, Math.min(12, Math.floor(os.cpus().length / 2)));
+			: Math.max(4, Math.min(8, Math.floor(os.cpus().length / 2)));
 
 export default defineConfig({
 	test: {
