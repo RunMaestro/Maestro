@@ -19,7 +19,6 @@ import {
 	Music,
 	Command,
 	Zap,
-	Shield,
 	Music2,
 	LogOut,
 	MessageCircle,
@@ -83,7 +82,6 @@ export function HamburgerMenuContent({
 		setSymphonyModalOpen,
 		setDirectorNotesOpen,
 		setCueModalOpen,
-		openCueModalWithTab,
 		setPianolaModalOpen,
 		setComputerHistoryOpen,
 		setConcertoStageOpen,
@@ -403,28 +401,6 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					{shortcuts.openCue && <ShortcutHint theme={theme} keys={shortcuts.openCue?.keys ?? []} />}
-				</button>
-			)}
-			{encoreFeatures.maestroCue && (
-				<button
-					onClick={() => {
-						openCueModalWithTab('safety');
-						setMenuOpen(false);
-					}}
-					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
-				>
-					<Shield className="w-5 h-5" style={{ color: theme.colors.accent }} />
-					<div className="flex-1">
-						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
-							Maestro Cue Safety
-						</div>
-						<div className="text-xs" style={{ color: theme.colors.textDim }}>
-							Boundary presets, waivers &amp; escalations
-						</div>
-					</div>
-					{shortcuts.openCueSafety && (
-						<ShortcutHint theme={theme} keys={shortcuts.openCueSafety?.keys ?? []} />
-					)}
 				</button>
 			)}
 			{encoreFeatures.symphony && (

@@ -5,10 +5,16 @@ import {
 	useDirectorNotesAgentState,
 	useWakatimeSettingsState,
 } from '../../../../../../renderer/components/Settings/tabs/EncoreTab/hooks';
-import { DEFAULT_CUE_SETTINGS } from '../../../../../../shared/cue';
+import { DEFAULT_CUE_SETTINGS, getCueBoundaryPresetConfig } from '../../../../../../shared/cue';
 import type { AgentConfig, DirectorNotesSettings } from '../../../../../../renderer/types';
 import { useAgentConfiguration } from '../../../../../../renderer/hooks/agent/useAgentConfiguration';
 import { cueService } from '../../../../../../renderer/services/cue';
+import { captureException } from '../../../../../../renderer/utils/sentry';
+import { parseBoundaryNumberInput } from '../../../../../../renderer/components/Settings/tabs/EncoreTab/utils';
+
+vi.mock('../../../../../../renderer/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
 
 vi.mock('../../../../../../renderer/services/cue', () => ({
 	cueService: {
@@ -108,6 +114,7 @@ describe('EncoreTab hooks', () => {
 	});
 
 	afterEach(() => {
+		delete (window.maestro as { cuePolicy?: unknown }).cuePolicy;
 		vi.useRealTimers();
 	});
 
@@ -396,6 +403,322 @@ describe('EncoreTab hooks', () => {
 				result.current.handleQueueSizeChange('12000');
 			});
 			expect(result.current.cueSettings.queue_size).toBe(10000);
+		});
+
+		it('retains failed clearKeys until a later save succeeds and lets a newer value supersede them', async () => {
+			vi.mocked(cueService.getSettings).mockResolvedValue({
+				...DEFAULT_CUE_SETTINGS,
+				max_runs_per_hour: 120,
+				max_global_concurrent: 8,
+			});
+			const { result } = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+
+			// First clear fails to persist: token must be retained for retry.
+			vi.mocked(cueService.saveSettings).mockRejectedValueOnce(new Error('disk failed'));
+			act(() => {
+				result.current.handleBoundaryNumberChange('max_runs_per_hour', '');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('error');
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.not.objectContaining({ max_runs_per_hour: expect.anything() }),
+				['max_runs_per_hour']
+			);
+
+			// Next unrelated save retries the pending clear and succeeds.
+			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({ writtenRoots: ['/repo'] });
+			act(() => {
+				result.current.handleTimeoutMinutesChange('45');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('saved');
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.objectContaining({ timeout_minutes: 45 }),
+				['max_runs_per_hour']
+			);
+
+			// Once acknowledged, subsequent saves do not re-send clearKeys.
+			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({ writtenRoots: ['/repo'] });
+			act(() => {
+				result.current.handleTimeoutMinutesChange('60');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(vi.mocked(cueService.saveSettings).mock.lastCall).toHaveLength(1);
+
+			// Entering a new value while a clear save is in flight supersedes the pending clear.
+			let rejectInFlight!: (err: Error) => void;
+			vi.mocked(cueService.saveSettings).mockReturnValueOnce(
+				new Promise((_resolve, reject) => {
+					rejectInFlight = reject;
+				})
+			);
+			act(() => {
+				result.current.handleBoundaryNumberChange('max_global_concurrent', '');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.not.objectContaining({ max_global_concurrent: expect.anything() }),
+				['max_global_concurrent']
+			);
+
+			act(() => {
+				result.current.handleBoundaryNumberChange('max_global_concurrent', '6');
+			});
+			await act(async () => {
+				rejectInFlight(new Error('transient io error'));
+				await vi.advanceTimersByTimeAsync(0);
+			});
+
+			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({ writtenRoots: ['/repo'] });
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(vi.mocked(cueService.saveSettings).mock.lastCall).toHaveLength(1);
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.objectContaining({ max_global_concurrent: 6 })
+			);
+		});
+
+		it('prevents clearing max_chain_runs while max_chain_depth exceeds 10 and clears error on fix or reset', async () => {
+			vi.mocked(cueService.getSettings).mockResolvedValue({
+				...DEFAULT_CUE_SETTINGS,
+				max_chain_depth: 12,
+				max_chain_runs: 50,
+			});
+			const { result } = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+
+			act(() => {
+				result.current.handleBoundaryNumberChange?.('max_chain_runs', '');
+			});
+			expect(result.current.boundaryError).toBe(
+				'Max runs per chain is required while Max chain depth exceeds 10. Lower Max chain depth to 10 or less first.'
+			);
+			expect(result.current.cueSettings.max_chain_runs).toBe(50);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(cueService.saveSettings).not.toHaveBeenCalled();
+
+			act(() => {
+				result.current.handleBoundaryNumberBlur?.('max_chain_runs');
+			});
+			expect(result.current.boundaryStrings?.max_chain_runs).toBe('50');
+
+			// Lowering depth to <= 10 clears the error and allows clearing max_chain_runs.
+			act(() => {
+				result.current.handleBoundaryNumberChange?.('max_chain_depth', '10');
+			});
+			expect(result.current.boundaryError).toBeNull();
+			act(() => {
+				result.current.handleBoundaryNumberChange?.('max_chain_runs', '');
+			});
+			expect(result.current.boundaryError).toBeNull();
+			expect(result.current.cueSettings.max_chain_runs).toBeUndefined();
+
+			// Reset to preset also clears the error.
+			act(() => {
+				result.current.handleBoundaryNumberChange?.('max_chain_depth', '12');
+			});
+			act(() => {
+				result.current.handleBoundaryNumberChange?.('max_chain_runs', '');
+			});
+			expect(result.current.boundaryError).not.toBeNull();
+			act(() => {
+				result.current.handleResetBoundaryLimits?.();
+			});
+			expect(result.current.boundaryError).toBeNull();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.not.objectContaining({
+					max_chain_depth: expect.anything(),
+					max_chain_runs: expect.anything(),
+				}),
+				expect.arrayContaining(['max_chain_depth', 'max_chain_runs'])
+			);
+		});
+
+		it('reports unexpected getPreset and setPreset failures to Sentry but not enterprise ceiling guards', async () => {
+			const getPreset = vi.fn().mockRejectedValueOnce(new Error('ipc down'));
+			const setPreset = vi.fn();
+			(window.maestro as { cuePolicy?: unknown }).cuePolicy = { getPreset, setPreset };
+
+			const failedLoad = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+			expect(failedLoad.result.current.presetError).toBe('ipc down');
+			expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+				extra: { context: 'EncoreTab.getCuePreset' },
+			});
+			failedLoad.unmount();
+
+			vi.mocked(captureException).mockClear();
+			getPreset.mockResolvedValueOnce({
+				preset: 'balanced',
+				config: getCueBoundaryPresetConfig('balanced'),
+				enterpriseMaxPreset: 'balanced',
+				managedPolicyRevision: 'rev-1',
+			});
+			const { result } = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+
+			// Client-side enterprise ceiling guard sets presetError without Sentry noise.
+			await act(async () => {
+				await result.current.handlePresetChange?.('power-user');
+			});
+			expect(result.current.presetError).toContain('"balanced"');
+			expect(setPreset).not.toHaveBeenCalled();
+			expect(captureException).not.toHaveBeenCalled();
+
+			// Unexpected setPreset rejection reports to Sentry and sets presetError.
+			setPreset.mockRejectedValueOnce(new Error('write denied'));
+			await act(async () => {
+				await result.current.handlePresetChange?.('strict');
+			});
+			expect(result.current.presetError).toBe('write denied');
+			expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+				extra: { context: 'EncoreTab.setCuePreset' },
+			});
+		});
+
+		it('clamps susfactor_max_chars to 100000', () => {
+			expect(parseBoundaryNumberInput('susfactor_max_chars', '200000')).toBe(100_000);
+		});
+
+		it('discards stale pre-reload clear tokens on Settings reopen and skips overwriting newer edits', async () => {
+			vi.mocked(cueService.getSettings).mockResolvedValue({
+				...DEFAULT_CUE_SETTINGS,
+				max_cost_usd_per_day: 50,
+			});
+			const { result, rerender } = renderHook(
+				({ isOpen }) => useCueSettingsState({ isOpen, maestroCueEnabled: true }),
+				{ initialProps: { isOpen: true } }
+			);
+			await flushPromises();
+			expect(result.current.cueSettings.max_cost_usd_per_day).toBe(50);
+
+			// Clear max_cost_usd_per_day while save fails once.
+			vi.mocked(cueService.saveSettings).mockRejectedValueOnce(new Error('disk failed'));
+			act(() => {
+				result.current.handleBoundaryNumberChange?.('max_cost_usd_per_day', '');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('error');
+
+			// Reopen Settings so getSettings reloads the persisted 50 value.
+			rerender({ isOpen: false });
+			rerender({ isOpen: true });
+			await flushPromises();
+			expect(result.current.cueSettings.max_cost_usd_per_day).toBe(50);
+			expect(result.current.cueSettingsSaveState).toBe('idle');
+
+			// Unrelated edit must preserve max_cost_usd_per_day: 50 and send no clearKeys.
+			vi.mocked(cueService.saveSettings).mockClear();
+			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({ writtenRoots: ['/repo'] });
+			act(() => {
+				result.current.handleQueueSizeChange('256');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(vi.mocked(cueService.saveSettings).mock.lastCall).toHaveLength(1);
+			expect(cueService.saveSettings).toHaveBeenLastCalledWith(
+				expect.objectContaining({
+					max_cost_usd_per_day: 50,
+					queue_size: 256,
+				})
+			);
+
+			// Also verify an edit made while getSettings() is in flight is not overwritten.
+			let resolveReload!: (settings: typeof DEFAULT_CUE_SETTINGS) => void;
+			vi.mocked(cueService.getSettings).mockReturnValueOnce(
+				new Promise((resolve) => {
+					resolveReload = resolve;
+				})
+			);
+			rerender({ isOpen: false });
+			rerender({ isOpen: true });
+			act(() => {
+				result.current.handleQueueSizeChange('128');
+			});
+			await act(async () => {
+				resolveReload({ ...DEFAULT_CUE_SETTINGS, max_cost_usd_per_day: 50, queue_size: 512 });
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(result.current.cueSettings.queue_size).toBe(128);
+		});
+
+		it('does not let an older slow save rejection overwrite a newer saved status', async () => {
+			const { result } = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+
+			let rejectFirst!: (err: Error) => void;
+			let resolveSecond!: (value: { writtenRoots: string[] }) => void;
+			vi.mocked(cueService.saveSettings)
+				.mockReturnValueOnce(
+					new Promise((_resolve, reject) => {
+						rejectFirst = reject;
+					})
+				)
+				.mockReturnValueOnce(
+					new Promise((resolve) => {
+						resolveSecond = resolve;
+					})
+				);
+
+			act(() => {
+				result.current.handleTimeoutMinutesChange('45');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('saving');
+
+			act(() => {
+				result.current.handleTimeoutMinutesChange('60');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('saving');
+
+			await act(async () => {
+				resolveSecond({ writtenRoots: ['/repo'] });
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('saved');
+
+			await act(async () => {
+				rejectFirst(new Error('stale write timeout'));
+				await vi.advanceTimersByTimeAsync(0);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('saved');
+			expect(captureException).toHaveBeenCalledWith(expect.any(Error), {
+				extra: { context: 'EncoreTab.saveCueSettings' },
+			});
 		});
 	});
 

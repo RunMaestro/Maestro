@@ -99,3 +99,20 @@ describe('HamburgerMenuContent - discovery', () => {
 		useModalStore.getState().closeModal('didYouKnow');
 	});
 });
+
+describe('HamburgerMenuContent - Maestro Cue', () => {
+	const initialEncore = useSettingsStore.getState().encoreFeatures;
+
+	afterEach(() => {
+		useSettingsStore.setState({ encoreFeatures: initialEncore });
+	});
+
+	it('renders a single Maestro Cue entry without a separate Maestro Cue Safety item', () => {
+		useSettingsStore.setState((s) => ({
+			encoreFeatures: { ...s.encoreFeatures, maestroCue: true },
+		}));
+		renderMenu();
+		expect(screen.getByRole('button', { name: /Maestro Cue/i })).toBeInTheDocument();
+		expect(screen.queryByText('Maestro Cue Safety')).not.toBeInTheDocument();
+	});
+});

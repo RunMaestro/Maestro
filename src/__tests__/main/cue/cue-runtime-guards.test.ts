@@ -10,11 +10,17 @@ import * as path from 'node:path';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { CueRuntimeGuards } from '../../../main/cue/policy/cue-runtime-guards';
 import { createCueRunManager, type CueRunManagerDeps } from '../../../main/cue/cue-run-manager';
+import { createCueDispatchService } from '../../../main/cue/cue-dispatch-service';
+import { createCueCompletionService } from '../../../main/cue/cue-completion-service';
 import { extractRunBudgetContribution } from '../../../main/cue/stats/cue-token-accessor';
 import {
 	detectCueSubscriptionCycles,
 	validateCueConfigDocument,
+	validateSettings,
 } from '../../../main/cue/config/cue-config-validator';
+import { getCueBoundaryPresetConfig } from '../../../shared/cue/policy-registry';
+import { setDesktopCuePolicyService } from '../../../main/cue/policy/cue-policy-runtime';
+import type { CuePolicyService } from '../../../main/cue/policy/cue-policy-service';
 import {
 	createCueFileWatcher,
 	CUE_WATCH_SKIPPED_DIR_NAMES,
@@ -1244,4 +1250,865 @@ describe('CueRuntimeGuards: independent per-grant expiry for rate limit & daily 
 		expect(tokensBlockedAfterW2.reason).toContain((7_000).toLocaleString());
 		expect(tokensBlockedAfterW2.reason).toContain((5_000).toLocaleString());
 	});
+});
+
+describe('PR #2270 runtime boundary preset fallbacks, circuit breaker cooldown, and validator cap', () => {
+	it('falls back to host boundary preset for daily USD/token budgets when unset while honoring explicit overrides', async () => {
+		const strictPreset = getCueBoundaryPresetConfig('strict'); // $10/day, 500_000 tokens/day
+		const balancedPreset = getCueBoundaryPresetConfig('balanced'); // $25/day, 2_000_000 tokens/day
+
+		// 1. Strict preset fallback on unset settings enforces $10 USD cap
+		const strictUsdGuards = new CueRuntimeGuards();
+		const strictUsdLog = vi.fn();
+		const strictUsdMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5 }),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: strictUsdGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({
+					runId: req.runId,
+					usage: { inputTokens: 100, outputTokens: 100, totalCostUsd: 10.5 },
+				})
+			),
+			onLog: strictUsdLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const ev = createCueEvent('time.heartbeat', 'budget-sub', {});
+		expect(strictUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await strictUsdMgr.whenIdle();
+		expect(strictUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(false);
+		expect(strictUsdLog).toHaveBeenCalledWith(
+			'warn',
+			expect.stringContaining('Daily Cue spend cap reached ($10.50 / $10.00)')
+		);
+
+		// 2. Balanced preset fallback allows $10.50 and blocks at $25
+		const balancedUsdGuards = new CueRuntimeGuards();
+		const balancedUsdMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5 }),
+			getBoundaryPresetConfig: () => balancedPreset,
+			runtimeGuards: balancedUsdGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({
+					runId: req.runId,
+					usage: { inputTokens: 100, outputTokens: 100, totalCostUsd: 15.0 },
+				})
+			),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await balancedUsdMgr.whenIdle();
+		// $15 < $25 -> second run allowed; total reaches $30 >= $25 -> third blocked
+		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await balancedUsdMgr.whenIdle();
+		expect(balancedUsdMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(false);
+
+		// 3. Explicit max_cost_usd_per_day: 50 is NOT clamped to Balanced ($25) or Strict ($10),
+		//    while unset max_tokens_per_day independently falls back to Strict (500,000 tokens).
+		const overrideGuards = new CueRuntimeGuards();
+		const overrideLog = vi.fn();
+		const overrideMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({
+				max_concurrent: 1,
+				queue_size: 5,
+				max_cost_usd_per_day: 50,
+			}),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: overrideGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({
+					runId: req.runId,
+					usage: { inputTokens: 250_000, outputTokens: 50_000, totalCostUsd: 30 },
+				})
+			),
+			onLog: overrideLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		// Run 1: $30 (< $50) and 300k tokens (< 500k) -> Run 2 still allowed!
+		expect(overrideMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await overrideMgr.whenIdle();
+		expect(overrideMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(true);
+		await overrideMgr.whenIdle();
+		// Now at $60 >= $50 AND 600k >= 500k -> blocked
+		expect(overrideMgr.execute('s1', 'p', ev, 'budget-sub')).toBe(false);
+		expect(overrideLog).toHaveBeenCalledWith(
+			'warn',
+			expect.stringContaining('Daily Cue spend cap reached ($60.00 / $50.00)')
+		);
+
+		// 4. Token-only fallback under Strict (500k tokens) when USD is omitted by provider
+		const tokenGuards = new CueRuntimeGuards();
+		const tokenLog = vi.fn();
+		const tokenMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5 }),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: tokenGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({
+					runId: req.runId,
+					usage: { inputTokens: 400_000, outputTokens: 150_000 },
+				})
+			),
+			onLog: tokenLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		expect(tokenMgr.execute('s1', 'p', ev, 'local-sub')).toBe(true);
+		await tokenMgr.whenIdle();
+		expect(tokenMgr.execute('s1', 'p', ev, 'local-sub')).toBe(false);
+		expect(tokenLog).toHaveBeenCalledWith(
+			'warn',
+			expect.stringContaining('Daily Cue token budget cap reached')
+		);
+	});
+
+	it('falls back to host boundary preset for max_global_concurrent when unset and honors explicit higher or lower overrides', async () => {
+		const strictPreset = getCueBoundaryPresetConfig('strict'); // max_global_concurrent = 3
+		let currentSettings: CueSettings = { max_concurrent: 16, queue_size: 20 };
+		let currentPreset = strictPreset;
+		const resolvers: Array<() => void> = [];
+		const started: string[] = [];
+
+		const mgr = createCueRunManager({
+			getSessions: () => [
+				{ id: 's1', name: 'S1' },
+				{ id: 's2', name: 'S2' },
+			],
+			getSessionSettings: () => currentSettings,
+			getBoundaryPresetConfig: () => currentPreset,
+			runtimeGuards: new CueRuntimeGuards(),
+			onCueRun: vi.fn(async (req) => {
+				started.push(req.subscriptionName);
+				await new Promise<void>((resolve) => resolvers.push(resolve));
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+
+		const ev = createCueEvent('file.changed', 'sub', {});
+		// Strict preset (3): first 3 start, 4th queues
+		mgr.execute('s1', 'p', ev, 'sub-1');
+		mgr.execute('s1', 'p', ev, 'sub-2');
+		mgr.execute('s1', 'p', ev, 'sub-3');
+		mgr.execute('s2', 'p', ev, 'sub-4');
+
+		await vi.waitFor(() => expect(started).toHaveLength(3));
+		expect(mgr.getQueueStatus().get('s2')).toBe(1);
+
+		// Raising preset to Balanced (6) and draining admits the 4th run
+		currentPreset = getCueBoundaryPresetConfig('balanced');
+		mgr.drainAllQueues();
+		await vi.waitFor(() => expect(started).toHaveLength(4));
+
+		// Explicit override higher than Balanced (12) is honored, not clamped to 6
+		currentSettings = { max_concurrent: 16, max_global_concurrent: 12, queue_size: 20 };
+		for (let i = 5; i <= 8; i++) {
+			mgr.execute('s2', 'p', ev, `sub-${i}`);
+		}
+		await vi.waitFor(() => expect(started).toHaveLength(8));
+
+		for (const r of resolvers) r();
+		await mgr.whenIdle();
+	});
+
+	it('falls back to host boundary preset for max_chain_runs, max_runs_per_hour, circuit_breaker_failures, and max_chain_depth', async () => {
+		const strictPreset = getCueBoundaryPresetConfig('strict');
+		// Strict: max_chain_runs=10, max_runs_per_hour=20, circuit_breaker_failures=3, max_chain_depth=5
+
+		// 1. max_chain_runs fallback (10 under Strict)
+		const chainGuards = new CueRuntimeGuards();
+		const chainLog = vi.fn();
+		const chainMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 16, queue_size: 20 }),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: chainGuards,
+			onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+			onLog: chainLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const chainEv = createCueEvent('agent.completed', 'hop', {});
+		for (let i = 1; i <= 10; i++) {
+			expect(
+				chainMgr.execute(
+					's1',
+					`hop-${i}`,
+					chainEv,
+					`chain-sub-${i}`,
+					undefined,
+					1,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					'chain-root-strict'
+				)
+			).toBe(true);
+		}
+		expect(
+			chainMgr.execute(
+				's1',
+				'hop-11',
+				chainEv,
+				'chain-sub-11',
+				undefined,
+				1,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				'chain-root-strict'
+			)
+		).toBe(false);
+		expect(chainLog).toHaveBeenCalledWith('error', expect.stringContaining('max_chain_runs (10)'));
+		await chainMgr.whenIdle();
+
+		// 2. max_runs_per_hour fallback (20 under Strict) in CueRunManager & CueDispatchService
+		const rateGuards = new CueRuntimeGuards();
+		const rateLog = vi.fn();
+		const rateMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 4, queue_size: 5 }),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: rateGuards,
+			onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+			onLog: rateLog,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const rateEv = createCueEvent('time.heartbeat', 'hourly-sub', {});
+		for (let i = 0; i < 20; i++) {
+			expect(rateMgr.execute('s1', 'p', rateEv, 'hourly-sub')).toBe(true);
+			await rateMgr.whenIdle();
+		}
+		expect(rateMgr.execute('s1', 'p', rateEv, 'hourly-sub')).toBe(false);
+		expect(rateLog).toHaveBeenCalledWith('warn', expect.stringContaining('20/20'));
+
+		const capturedPolicies: Array<{ maxRunsPerHour?: number } | undefined> = [];
+		const dispatcher = createCueDispatchService({
+			getSessions: () => [{ id: 's1', name: 'S1', projectRoot: '/tmp/p1' }],
+			getSessionSettings: () => ({}),
+			executeRun: (...args) => {
+				capturedPolicies.push(args[15]);
+				return true;
+			},
+			onLog: vi.fn(),
+		});
+		// Unset max_runs_per_hour must NOT bake a host preset into dispatchPolicy.maxRunsPerHour.
+		dispatcher.dispatchSubscription(
+			's1',
+			{ name: 'hourly-sub', event: 'time.heartbeat', enabled: true, prompt: 'go' },
+			rateEv,
+			'S1'
+		);
+		expect(capturedPolicies[0]?.maxRunsPerHour).toBeUndefined();
+		// Explicit positive finite max_runs_per_hour IS captured; hostile values (0, -1, NaN, Infinity) are ignored.
+		dispatcher.dispatchSubscription(
+			's1',
+			{
+				name: 'hourly-sub',
+				event: 'time.heartbeat',
+				enabled: true,
+				prompt: 'go',
+				max_runs_per_hour: 12,
+			},
+			rateEv,
+			'S1'
+		);
+		expect(capturedPolicies[1]?.maxRunsPerHour).toBe(12);
+		for (const badVal of [0, -1, Number.NaN, Number.POSITIVE_INFINITY]) {
+			capturedPolicies.length = 0;
+			dispatcher.dispatchSubscription(
+				's1',
+				{
+					name: 'hourly-sub',
+					event: 'time.heartbeat',
+					enabled: true,
+					prompt: 'go',
+					max_runs_per_hour: badVal,
+				},
+				rateEv,
+				'S1'
+			);
+			expect(capturedPolicies[0]?.maxRunsPerHour).toBeUndefined();
+		}
+
+		// 3. circuit_breaker_failures fallback (3 under Strict)
+		const breakerGuards = new CueRuntimeGuards();
+		const onTripped = vi.fn();
+		const breakerMgr = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5 }),
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: breakerGuards,
+			onCueRun: vi.fn(async (req) =>
+				makeRunResult({ runId: req.runId, status: 'failed', exitCode: 1 })
+			),
+			onLog: vi.fn(),
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+			onCircuitBreakerTripped: onTripped,
+		});
+		const flakyEv = createCueEvent('time.heartbeat', 'flaky-strict', {});
+		for (let i = 0; i < 3; i++) {
+			expect(breakerMgr.execute('s1', 'p', flakyEv, 'flaky-strict')).toBe(true);
+			await breakerMgr.whenIdle();
+		}
+		expect(onTripped).toHaveBeenCalledTimes(1);
+		expect(onTripped).toHaveBeenCalledWith(expect.objectContaining({ consecutiveFailures: 3 }));
+		expect(breakerMgr.execute('s1', 'p', flakyEv, 'flaky-strict')).toBe(false);
+
+		// 4. max_chain_depth fallback in CueCompletionService (5 under Strict vs explicit override 12)
+		const onDispatch = vi.fn();
+		const completionLog = vi.fn();
+		let completionSettings: CueSettings = {};
+		const completionSvc = createCueCompletionService({
+			enabled: () => true,
+			getSessions: () => [
+				{ id: 's1', name: 'S1' },
+				{ id: 's2', name: 'S2' },
+			],
+			getSessionConfigs: () =>
+				new Map([
+					[
+						's2',
+						{
+							config: {
+								settings: completionSettings,
+								subscriptions: [
+									{
+										name: 'next-hop',
+										event: 'agent.completed',
+										enabled: true,
+										source_session: 's1',
+										prompt: 'continue',
+									},
+								],
+							},
+						},
+					],
+				]),
+			fanInTracker: createCueFanInTracker({
+				onLog: vi.fn(),
+				getSessions: () => [],
+				dispatchSubscription: vi.fn(() => 0),
+			}),
+			onDispatch,
+			onLog: completionLog,
+			maxChainDepth: 10,
+			getBoundaryPresetConfig: () => strictPreset,
+		});
+
+		completionSvc.notifyAgentCompleted('s1', {
+			status: 'completed',
+			exitCode: 0,
+			durationMs: 10,
+			stdout: 'done',
+			chainDepth: 5,
+		});
+		expect(onDispatch).not.toHaveBeenCalled();
+		expect(completionLog).toHaveBeenCalledWith(
+			'error',
+			expect.stringContaining('Max chain depth (5) exceeded')
+		);
+
+		// Explicit max_chain_depth: 12 overrides Strict preset (5)
+		completionSettings = { max_chain_depth: 12 };
+		completionSvc.notifyAgentCompleted('s1', {
+			status: 'completed',
+			exitCode: 0,
+			durationMs: 10,
+			stdout: 'done',
+			chainDepth: 5,
+		});
+		expect(onDispatch).toHaveBeenCalledTimes(1);
+	});
+
+	it('wires desktop policy service preset into CueEngine fallback for unset settings', async () => {
+		const userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-engine-preset-userdata-'));
+		const prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
+		const sessions = [createMockSession({ id: 's1', name: 'Agent 1', projectRoot: '/tmp/preset' })];
+		const config: CueConfig = {
+			settings: { max_concurrent: 2, queue_size: 5 },
+			subscriptions: [
+				{
+					name: 'next-hop',
+					event: 'agent.completed',
+					enabled: true,
+					source_session: 's1',
+					prompt: 'continue',
+				},
+			],
+		};
+
+		const loadSpy = vi
+			.spyOn(yamlLoader, 'loadCueConfigDetailed')
+			.mockReturnValue({ ok: true, config, warnings: [] });
+		const watchSpy = vi.spyOn(yamlLoader, 'watchCueYaml').mockReturnValue(() => {});
+		const onLog = vi.fn();
+		const onCueRun = vi.fn(async (req) => makeRunResult({ runId: req.runId }));
+
+		const fakePolicyService = {
+			getPreset: () => ({
+				preset: 'strict',
+				requestedPreset: 'strict',
+				enterpriseMaxPreset: 'power-user',
+				clamped: false,
+				config: getCueBoundaryPresetConfig('strict'),
+			}),
+		} as unknown as CuePolicyService;
+		setDesktopCuePolicyService(fakePolicyService);
+
+		const engine = new CueEngine(createMockDeps({ getSessions: () => sessions, onCueRun, onLog }));
+		try {
+			await engine.start();
+			engine.notifyAgentCompleted('s1', {
+				status: 'completed',
+				exitCode: 0,
+				durationMs: 10,
+				stdout: 'ok',
+				chainDepth: 5,
+			});
+			expect(onCueRun).not.toHaveBeenCalled();
+			expect(onLog).toHaveBeenCalledWith(
+				'error',
+				expect.stringContaining('Max chain depth (5) exceeded')
+			);
+		} finally {
+			engine.stop();
+			setDesktopCuePolicyService(null);
+			loadSpy.mockRestore();
+			watchSpy.mockRestore();
+			if (prevUserData === undefined) {
+				delete process.env.MAESTRO_USER_DATA;
+			} else {
+				process.env.MAESTRO_USER_DATA = prevUserData;
+			}
+			fs.rmSync(userDataDir, { recursive: true, force: true });
+		}
+	});
+
+	it('wires circuit_breaker_cooldown_minutes into recordRunOutcome cooldownMs and falls back to default when absent', async () => {
+		vi.useFakeTimers();
+		try {
+			const baseNow = new Date('2026-06-01T12:00:00Z').getTime();
+			vi.setSystemTime(baseNow);
+
+			// 1. Custom 3-minute cooldown
+			const customGuards = new CueRuntimeGuards();
+			const customMgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => ({
+					max_concurrent: 1,
+					queue_size: 5,
+					circuit_breaker_failures: 2,
+					circuit_breaker_cooldown_minutes: 3,
+				}),
+				runtimeGuards: customGuards,
+				onCueRun: vi.fn(async (req) =>
+					makeRunResult({ runId: req.runId, status: 'failed', exitCode: 1 })
+				),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			const ev = createCueEvent('time.heartbeat', 'cooldown-sub', {});
+			expect(customMgr.execute('s1', 'p', ev, 'cooldown-sub')).toBe(true);
+			await customMgr.whenIdle();
+			expect(customMgr.execute('s1', 'p', ev, 'cooldown-sub')).toBe(true);
+			await customMgr.whenIdle();
+
+			const customState = customGuards.getCircuitBreakerState('s1\u0000cooldown-sub');
+			expect(customState?.openUntil).toBe(baseNow + 3 * 60_000);
+
+			// Blocked just before 3 minutes, allowed for half-open probe at 3 minutes
+			vi.setSystemTime(baseNow + 3 * 60_000 - 1_000);
+			expect(customMgr.execute('s1', 'p', ev, 'cooldown-sub')).toBe(false);
+			vi.setSystemTime(baseNow + 3 * 60_000);
+			expect(customMgr.execute('s1', 'p', ev, 'cooldown-sub')).toBe(true);
+			await customMgr.whenIdle();
+
+			// 2. Omitted cooldown falls back to default 15 minutes
+			vi.setSystemTime(baseNow);
+			const defaultGuards = new CueRuntimeGuards();
+			const defaultMgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => ({
+					max_concurrent: 1,
+					queue_size: 5,
+					circuit_breaker_failures: 1,
+				}),
+				runtimeGuards: defaultGuards,
+				onCueRun: vi.fn(async (req) =>
+					makeRunResult({ runId: req.runId, status: 'failed', exitCode: 1 })
+				),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			expect(defaultMgr.execute('s1', 'p', ev, 'default-cooldown-sub')).toBe(true);
+			await defaultMgr.whenIdle();
+
+			const defaultState = defaultGuards.getCircuitBreakerState('s1\u0000default-cooldown-sub');
+			expect(defaultState?.openUntil).toBe(baseNow + 15 * 60_000);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('caps susfactor_max_chars at 100000 in validateSettings', () => {
+		expect(validateSettings({ susfactor_max_chars: 1_000 })).toEqual([]);
+		expect(validateSettings({ susfactor_max_chars: 100_000 })).toEqual([]);
+
+		const tooHigh = validateSettings({ susfactor_max_chars: 100_001 });
+		expect(tooHigh).toHaveLength(1);
+		expect(tooHigh[0]).toContain('100000');
+
+		expect(validateSettings({ susfactor_max_chars: 999 })).toHaveLength(1);
+		expect(validateSettings({ susfactor_max_chars: 0 })).toHaveLength(1);
+		expect(validateSettings({ susfactor_max_chars: 10_000.5 })).toHaveLength(1);
+		expect(validateSettings({ susfactor_max_chars: Number.POSITIVE_INFINITY })).toHaveLength(1);
+	});
+
+	it('enforces live power-user -> strict preset downgrade and cleared max_runs_per_hour on queued runs at drain time', async () => {
+		const powerUserPreset = getCueBoundaryPresetConfig('power-user'); // 180/hr
+		const strictPreset = getCueBoundaryPresetConfig('strict'); // 20/hr
+
+		// Case 1: unset max_runs_per_hour queued under power-user (180/hr), then downgraded to strict (20/hr) before drain
+		const guards1 = new CueRuntimeGuards();
+		const log1 = vi.fn();
+		let activePreset = powerUserPreset;
+		let finishFirstRun!: () => void;
+		const started1: string[] = [];
+
+		const mgr1 = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => ({ max_concurrent: 1, queue_size: 5 }),
+			getBoundaryPresetConfig: () => activePreset,
+			runtimeGuards: guards1,
+			onCueRun: vi.fn(async (req) => {
+				started1.push(req.prompt);
+				if (req.prompt === 'run-20') {
+					await new Promise<void>((resolve) => {
+						finishFirstRun = resolve;
+					});
+				}
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: log1,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+
+		const ev1 = createCueEvent('time.heartbeat', 'queued-rate-sub', {});
+		// Pre-record 19 prior starts in the current hour, start #20 (occupies sole slot), queue #21 under power-user (180/hr).
+		for (let i = 0; i < 19; i++) {
+			guards1.recordSubscriptionRunStart('s1\u0000queued-rate-sub');
+		}
+		expect(mgr1.execute('s1', 'run-20', ev1, 'queued-rate-sub')).toBe(true);
+		expect(mgr1.execute('s1', 'run-21', ev1, 'queued-rate-sub')).toBe(true);
+		expect(mgr1.getQueueStatus().get('s1')).toBe(1);
+
+		// Downgrade live host preset from power-user (180/hr) -> strict (20/hr) before run-20 completes.
+		activePreset = strictPreset;
+		finishFirstRun();
+		await mgr1.whenIdle();
+
+		// run-21 must remain queued (rate-limited at 20/20 under strict), NOT executed.
+		expect(started1).toEqual(['run-20']);
+		expect(mgr1.getQueueStatus().get('s1')).toBe(1);
+		expect(log1).toHaveBeenCalledWith('warn', expect.stringContaining('20/20'));
+		mgr1.reset();
+
+		// Case 2: queued run carrying stale dispatchPolicy.maxRunsPerHour=180 after ownerSettings.max_runs_per_hour is cleared
+		const guards2 = new CueRuntimeGuards();
+		const log2 = vi.fn();
+		let liveOwnerSettings: CueSettings = {
+			max_concurrent: 1,
+			queue_size: 5,
+			max_runs_per_hour: 180,
+		};
+		let finishClearedFirst!: () => void;
+		const started2: string[] = [];
+
+		const mgr2 = createCueRunManager({
+			getSessions: () => [{ id: 's1', name: 'S1' }],
+			getSessionSettings: () => liveOwnerSettings,
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: guards2,
+			onCueRun: vi.fn(async (req) => {
+				started2.push(req.prompt);
+				if (req.prompt === 'c-20') {
+					await new Promise<void>((resolve) => {
+						finishClearedFirst = resolve;
+					});
+				}
+				return makeRunResult({ runId: req.runId, sessionId: req.sessionId });
+			}),
+			onLog: log2,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+
+		const ev2 = createCueEvent('time.heartbeat', 'cleared-rate-sub', {});
+		for (let i = 0; i < 19; i++) {
+			guards2.recordSubscriptionRunStart('s1\u0000cleared-rate-sub');
+		}
+		expect(
+			mgr2.execute(
+				's1',
+				'c-20',
+				ev2,
+				'cleared-rate-sub',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 's1', maxRunsPerHour: 180 }
+			)
+		).toBe(true);
+		expect(
+			mgr2.execute(
+				's1',
+				'c-21',
+				ev2,
+				'cleared-rate-sub',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 's1', maxRunsPerHour: 180 }
+			)
+		).toBe(true);
+
+		// Reset to preset clears max_runs_per_hour from live session settings while c-21 is queued.
+		liveOwnerSettings = { max_concurrent: 1, queue_size: 5 };
+		finishClearedFirst();
+		await mgr2.whenIdle();
+
+		// Stale dispatchPolicy.maxRunsPerHour=180 must NOT bypass strict (20/20) once live settings are cleared.
+		expect(started2).toEqual(['c-20']);
+		expect(mgr2.getQueueStatus().get('s1')).toBe(1);
+		expect(log2).toHaveBeenCalledWith('warn', expect.stringContaining('20/20'));
+		mgr2.reset();
+
+		// Case 3: orphaned snapshot (policySettings === undefined) still honors explicit dispatchPolicy.maxRunsPerHour
+		const guards3 = new CueRuntimeGuards();
+		const log3 = vi.fn();
+		const mgr3 = createCueRunManager({
+			getSessions: () => [{ id: 's-target', name: 'Target' }],
+			getSessionSettings: (id) =>
+				id === 's-target' ? { max_concurrent: 2, queue_size: 5 } : undefined,
+			getBoundaryPresetConfig: () => strictPreset,
+			runtimeGuards: guards3,
+			onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+			onLog: log3,
+			onRunCompleted: vi.fn(),
+			onRunStopped: vi.fn(),
+		});
+		const ev3 = createCueEvent('time.heartbeat', 'orphan-sub', {});
+		expect(
+			mgr3.execute(
+				's-target',
+				'p1',
+				ev3,
+				'orphan-sub',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 's-unloaded-owner', maxRunsPerHour: 1 }
+			)
+		).toBe(true);
+		await mgr3.whenIdle();
+		expect(
+			mgr3.execute(
+				's-target',
+				'p2',
+				ev3,
+				'orphan-sub',
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				undefined,
+				{ sourceSessionId: 's-unloaded-owner', maxRunsPerHour: 1 }
+			)
+		).toBe(false);
+		expect(log3).toHaveBeenCalledWith('warn', expect.stringContaining('1/1'));
+	});
+
+	it.each([0, -1, Number.NaN, Number.POSITIVE_INFINITY])(
+		'fails closed to active strict preset when runtime limits contain hostile value %s',
+		async (badValue) => {
+			const strictPreset = getCueBoundaryPresetConfig('strict');
+			// Strict: max_chain_runs=10, max_runs_per_hour=20, circuit_breaker_failures=3,
+			// max_global_concurrent=3, max_cost_usd_per_day=10, max_tokens_per_day=500_000
+
+			// 1. max_chain_runs falls back to strict (10) instead of failing open
+			const chainGuards = new CueRuntimeGuards();
+			const chainLog = vi.fn();
+			const chainMgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => ({
+					max_concurrent: 16,
+					queue_size: 20,
+					max_chain_runs: badValue,
+				}),
+				getBoundaryPresetConfig: () => strictPreset,
+				runtimeGuards: chainGuards,
+				onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+				onLog: chainLog,
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			const chainEv = createCueEvent('agent.completed', 'hop', {});
+			for (let i = 1; i <= 10; i++) {
+				expect(
+					chainMgr.execute(
+						's1',
+						`h-${i}`,
+						chainEv,
+						`sub-${i}`,
+						undefined,
+						1,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						undefined,
+						'hostile-root'
+					)
+				).toBe(true);
+			}
+			expect(
+				chainMgr.execute(
+					's1',
+					'h-11',
+					chainEv,
+					'sub-11',
+					undefined,
+					1,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					undefined,
+					'hostile-root'
+				)
+			).toBe(false);
+			expect(chainLog).toHaveBeenCalledWith(
+				'error',
+				expect.stringContaining('max_chain_runs (10)')
+			);
+			await chainMgr.whenIdle();
+
+			// 2. max_runs_per_hour falls back to strict (20) instead of failing open
+			const rateGuards = new CueRuntimeGuards();
+			const rateLog = vi.fn();
+			const rateMgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => ({
+					max_concurrent: 4,
+					queue_size: 5,
+					max_runs_per_hour: badValue,
+				}),
+				getBoundaryPresetConfig: () => strictPreset,
+				runtimeGuards: rateGuards,
+				onCueRun: vi.fn(async (req) => makeRunResult({ runId: req.runId })),
+				onLog: rateLog,
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+			});
+			for (let i = 0; i < 20; i++) {
+				rateGuards.recordSubscriptionRunStart('s1\u0000hostile-rate');
+			}
+			expect(
+				rateMgr.execute(
+					's1',
+					'p',
+					createCueEvent('time.heartbeat', 'hostile-rate', {}),
+					'hostile-rate'
+				)
+			).toBe(false);
+			expect(rateLog).toHaveBeenCalledWith('warn', expect.stringContaining('20/20'));
+
+			// 3. circuit_breaker_failures falls back to strict (3) instead of DEFAULT_CIRCUIT_BREAKER_FAILURES (5)
+			const breakerGuards = new CueRuntimeGuards();
+			const onTripped = vi.fn();
+			const breakerMgr = createCueRunManager({
+				getSessions: () => [{ id: 's1', name: 'S1' }],
+				getSessionSettings: () => ({
+					max_concurrent: 1,
+					queue_size: 5,
+					circuit_breaker_failures: badValue,
+				}),
+				getBoundaryPresetConfig: () => strictPreset,
+				runtimeGuards: breakerGuards,
+				onCueRun: vi.fn(async (req) =>
+					makeRunResult({ runId: req.runId, status: 'failed', exitCode: 1 })
+				),
+				onLog: vi.fn(),
+				onRunCompleted: vi.fn(),
+				onRunStopped: vi.fn(),
+				onCircuitBreakerTripped: onTripped,
+			});
+			const flakyEv = createCueEvent('time.heartbeat', 'hostile-breaker', {});
+			for (let i = 0; i < 3; i++) {
+				expect(breakerMgr.execute('s1', 'p', flakyEv, 'hostile-breaker')).toBe(true);
+				await breakerMgr.whenIdle();
+			}
+			expect(onTripped).toHaveBeenCalledTimes(1);
+			expect(onTripped).toHaveBeenCalledWith(expect.objectContaining({ consecutiveFailures: 3 }));
+		}
+	);
 });

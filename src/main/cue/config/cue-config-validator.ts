@@ -1,4 +1,5 @@
 import { parseCuePluginSource } from '../triggers/cue-plugin-trigger-source';
+import { MAX_CONFIGURABLE_SCORED_CHARS } from '../cue-susfactor';
 import picomatch from 'picomatch';
 import {
 	CUE_EVENT_TYPES,
@@ -6,6 +7,7 @@ import {
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
 	CUE_SHELL_ARG_MODES,
+	CUE_SUSFACTOR_FAIL_MODES,
 	MAX_CUE_CONCURRENT_COMMANDS,
 	MAX_CUE_FAILURE_ALERT_THRESHOLD,
 	type CueGitHubLabelTarget,
@@ -1055,6 +1057,18 @@ export function validateSettings(rawSettings: unknown): string[] {
 			);
 		}
 	}
+	if (settings.circuit_breaker_cooldown_minutes !== undefined) {
+		if (
+			typeof settings.circuit_breaker_cooldown_minutes !== 'number' ||
+			!Number.isInteger(settings.circuit_breaker_cooldown_minutes) ||
+			settings.circuit_breaker_cooldown_minutes < 1 ||
+			settings.circuit_breaker_cooldown_minutes > 1440
+		) {
+			errors.push(
+				'"settings.circuit_breaker_cooldown_minutes" must be a positive integer between 1 and 1440'
+			);
+		}
+	}
 	if (settings.max_cost_usd_per_day !== undefined) {
 		if (
 			typeof settings.max_cost_usd_per_day !== 'number' ||
@@ -1111,6 +1125,28 @@ export function validateSettings(rawSettings: unknown): string[] {
 			settings.susfactor_threshold > 1
 		) {
 			errors.push('"settings.susfactor_threshold" must be a number greater than 0 and at most 1');
+		}
+	}
+	if (settings.susfactor_fail_mode !== undefined) {
+		if (
+			typeof settings.susfactor_fail_mode !== 'string' ||
+			!(CUE_SUSFACTOR_FAIL_MODES as readonly string[]).includes(settings.susfactor_fail_mode)
+		) {
+			errors.push(
+				`"settings.susfactor_fail_mode" must be one of: ${CUE_SUSFACTOR_FAIL_MODES.join(', ')}`
+			);
+		}
+	}
+	if (settings.susfactor_max_chars !== undefined) {
+		if (
+			typeof settings.susfactor_max_chars !== 'number' ||
+			!Number.isInteger(settings.susfactor_max_chars) ||
+			settings.susfactor_max_chars < 1_000 ||
+			settings.susfactor_max_chars > MAX_CONFIGURABLE_SCORED_CHARS
+		) {
+			errors.push(
+				`"settings.susfactor_max_chars" must be an integer between 1000 and ${MAX_CONFIGURABLE_SCORED_CHARS}`
+			);
 		}
 	}
 	if (settings.failure_alert_threshold !== undefined) {

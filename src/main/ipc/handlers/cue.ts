@@ -171,13 +171,16 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:saveSettings',
 		withIpcErrorLogging(
 			handlerOpts('saveSettings'),
-			async (options: { settings: CueSettings }): Promise<{ writtenRoots: string[] }> => {
+			async (options: {
+				settings: CueSettings;
+				clearKeys?: import('../../../shared/cue/contracts').ClearableCueSettingKey[];
+			}): Promise<{ writtenRoots: string[] }> => {
 				requireCue();
 				const validationErrors = validateSettings(options.settings);
 				if (validationErrors.length > 0) {
 					throw new Error(`Invalid Cue settings: ${validationErrors.join('; ')}`);
 				}
-				return requireEngine().saveSettings(options.settings);
+				return requireEngine().saveSettings(options.settings, options.clearKeys);
 			}
 		)
 	);

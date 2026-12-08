@@ -167,7 +167,11 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 	encoreSection('pianola', ['encore-pianola-auto-fix'], Pianola),
 	encoreSection('usageStats', ['encore-usage-stats'], UsageStats),
 	encoreSection('symphony', ['encore-symphony'], SymphonyRegistry),
-	encoreSection('maestroCue', ['encore-cue', 'encore-cue-command-lane'], CueSettings),
+	encoreSection(
+		'maestroCue',
+		['encore-cue', 'encore-cue-safety', 'encore-cue-command-lane'],
+		CueSettings
+	),
 	encoreSection(
 		'directorNotes',
 		[
