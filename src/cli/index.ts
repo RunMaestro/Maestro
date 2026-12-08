@@ -28,6 +28,7 @@ import { windowList, windowMoveAgent, windowMoveGroup } from './commands/window'
 import { sessionList, sessionShow } from './commands/session';
 import { listSessions } from './commands/list-sessions';
 import { openFile } from './commands/open-file';
+import { openVisualization } from './commands/open-visualization';
 import { imageList, imageSave } from './commands/image';
 import { openGraph } from './commands/open-graph';
 import {
@@ -863,6 +864,26 @@ program
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openFile);
+
+// Open a Codex `visualize` fragment as a standalone page in the system browser,
+// as the "Open in browser" button on its inline frame does.
+program
+	.command('open-visualization <path>')
+	.description(
+		"Open a Codex visualize fragment in the system browser as a standalone page (Codex's own shell around the sandboxed frame), as the inline frame's Open in browser button does"
+	)
+	.option(
+		'-a, --agent <id>',
+		"Agent whose CODEX_HOME supplies the visualize plugin (defaults to the agent owning this shell, else the path's owning agent, else ~/.codex)"
+	)
+	.option('--title <title>', 'Page title (default: from the file name, as render.py titles it)')
+	.option(
+		'-o, --output <file>',
+		'Write the page here instead of the default temp file (~ expanded)'
+	)
+	.option('--no-open', 'Only write the page; do not open a browser')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(openVisualization);
 
 // Open graph command - render a Document Graph over specific documents.
 //

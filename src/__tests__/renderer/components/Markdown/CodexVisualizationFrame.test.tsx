@@ -11,10 +11,15 @@ import { CodexVisualizationFrame } from '../../../../renderer/components/Markdow
 import { createMarkdownLink } from '../../../../renderer/components/Markdown/components/MarkdownLink';
 import { CODEX_FOLLOWUP_EVENT } from '../../../../renderer/services/codexFollowup';
 import { mockTheme } from '../../../helpers/mockTheme';
-import type { CodexVisualizationLoadResult } from '../../../../shared/codexVisualization';
+import type {
+	CodexVisualizationExportResult,
+	CodexVisualizationLoadResult,
+} from '../../../../shared/codexVisualization';
+import { useCenterFlashStore } from '../../../../renderer/stores/centerFlashStore';
 
 const PATH = '/Users/p/designs/dropdown-hints.html';
 const load = vi.fn<(request: unknown) => Promise<CodexVisualizationLoadResult>>();
+const openInBrowser = vi.fn<(request: unknown) => Promise<CodexVisualizationExportResult>>();
 
 function renderFrame(mode?: string) {
 	const Link = createMarkdownLink({
@@ -36,9 +41,11 @@ function renderFrame(mode?: string) {
 
 beforeEach(() => {
 	load.mockReset();
+	openInBrowser.mockReset();
+	useCenterFlashStore.setState({ active: null });
 	(window as unknown as { maestro: Record<string, unknown> }).maestro = {
 		...(window as unknown as { maestro?: Record<string, unknown> }).maestro,
-		codexVisualization: { load },
+		codexVisualization: { load, openInBrowser },
 	};
 });
 
@@ -121,6 +128,61 @@ describe('CodexVisualizationFrame', () => {
 		await waitFor(() => expect(frame.style.height).toBe('512px'));
 		expect(followups).not.toHaveBeenCalled();
 		window.removeEventListener(CODEX_FOLLOWUP_EVENT, followups);
+	});
+
+	it('opens the visualization in the browser for this agent, and says so when it cannot', async () => {
+		load.mockResolvedValue({ ok: true, id: 'abc', revision: 1 });
+		openInBrowser.mockResolvedValue({ ok: true, path: '/tmp/page.html', opened: true });
+		renderFrame();
+		const button = await screen.findByTestId('codex-visualization-open-in-browser');
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(openInBrowser).toHaveBeenCalledWith({
+				sessionId: 'agent-1',
+				path: PATH,
+				title: undefined,
+			})
+		);
+		expect(useCenterFlashStore.getState().active).toBeNull();
+		// The button is disabled while a request is in flight.
+		const settled = () => waitFor(() => expect((button as HTMLButtonElement).disabled).toBe(false));
+		await settled();
+
+		openInBrowser.mockResolvedValue({ ok: false, reason: 'no-runtime', message: 'no shell' });
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(useCenterFlashStore.getState().active).toMatchObject({
+				message: 'Could not open the visualization',
+				detail: 'no shell',
+				color: 'red',
+			})
+		);
+		await settled();
+
+		openInBrowser.mockResolvedValue({
+			ok: true,
+			path: '/tmp/page.html',
+			opened: false,
+			openError: 'no handler',
+		});
+		fireEvent.click(button);
+		await waitFor(() =>
+			expect(useCenterFlashStore.getState().active).toMatchObject({
+				message: 'Page written, but the browser did not open',
+				detail: 'no handler: /tmp/page.html',
+			})
+		);
+	});
+
+	it('offers no browser button until the frame is built', async () => {
+		load.mockResolvedValue({ ok: false, reason: 'remote', message: 'SSH agent' });
+		renderFrame();
+		await waitFor(() =>
+			expect(screen.getByTestId('codex-visualization').dataset.visualizationState).toBe(
+				'unavailable'
+			)
+		);
+		expect(screen.queryByTestId('codex-visualization-open-in-browser')).toBeNull();
 	});
 
 	it('scrolls the transcript to an in-page anchor only on a real click', async () => {

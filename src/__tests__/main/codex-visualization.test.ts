@@ -21,18 +21,29 @@ vi.mock('../../main/stores/instances', () => ({ isInitialized: () => true }));
 vi.mock('../../main/stores/getters', () => ({
 	getSessionsStore: () => ({ get: () => state.sessions }),
 }));
+vi.mock('../../main/utils/logger', () => ({
+	logger: { warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() },
+}));
 
 import {
 	buildCodexVisualizationDocument,
+	buildCodexVisualizationStandaloneDocument,
+	defaultCodexVisualizationExportPath,
 	defaultVisualizationTitle,
+	exportCodexVisualization,
 	findVisualizeAssetsDir,
 	importsVisualizeWidget,
 	loadCodexVisualization,
+	parseRenderPySources,
 } from '../../main/codex-visualization';
 import {
+	DEFAULT_CODEX_VISUALIZATION_SOURCES,
 	clearConcertoHtmlDocumentsForTests,
+	concertoHtmlResponseHeaders,
 	getConcertoHtmlDocumentBody,
+	CODEX_VISUALIZATION_CSP,
 } from '../../main/concerto-html';
+import { logger } from '../../main/utils/logger';
 
 const ASSETS = {
 	stylesheet: '.kit{color:red}',
@@ -40,14 +51,37 @@ const ASSETS = {
 	hostBridge: 'bridge("</script>")',
 	calendar: 'calendar()',
 	dashboardSources: 'dashSources()',
+	standaloneShell: 'shell()',
+	sources: DEFAULT_CODEX_VISUALIZATION_SOURCES,
 };
+
+/** The two declarations `render.py` carries, in its own formatting. */
+function renderPy(resources: string[], component: string): string {
+	return [
+		'_FRAGMENT_PLACEHOLDER = "<!--__INLINE_VISUALIZATION_FRAGMENT__-->"',
+		`_COMPONENT_SOURCE = "${component}"`,
+		'_RESOURCE_SOURCES = " ".join(',
+		'    (',
+		...resources.map((r) => `        "${r}",`),
+		'    ),',
+		')',
+		'_FRAME_CSP = "; ".join(("default-src \'none\'",))',
+	].join('\n');
+}
+
+const EXTRA_CDN = 'https://cdn.example.org';
+const COMPONENT = 'https://persistent.oaistatic.com/plugins/visualize/';
 
 const CALENDAR_WIDGET =
 	'https://persistent.oaistatic.com/plugins/visualize/widgets/1.0.0/calendar.js';
 const SOURCES_WIDGET =
 	'https://persistent.oaistatic.com/plugins/visualize/widgets/1.0.0/sources.js';
 
-function writeAssets(codexHome: string, version: string): string {
+function writeAssets(
+	codexHome: string,
+	version: string,
+	extras: { renderPy?: string | null; shell?: boolean } = {}
+): string {
 	const dir = path.join(
 		codexHome,
 		'plugins',
@@ -65,8 +99,67 @@ function writeAssets(codexHome: string, version: string): string {
 	fs.writeFileSync(path.join(dir, 'standalone-host-bridge.js'), ASSETS.hostBridge);
 	fs.writeFileSync(path.join(dir, 'calendar.js'), ASSETS.calendar);
 	fs.writeFileSync(path.join(dir, 'dashboard-sources.js'), ASSETS.dashboardSources);
+	if (extras.shell !== false) {
+		fs.writeFileSync(path.join(dir, 'standalone-shell.js'), ASSETS.standaloneShell);
+	}
+	const renderSource =
+		extras.renderPy === undefined
+			? renderPy([...DEFAULT_CODEX_VISUALIZATION_SOURCES.resources, EXTRA_CDN], COMPONENT)
+			: extras.renderPy;
+	if (renderSource !== null) {
+		const scripts = path.join(dir, '..', 'scripts');
+		fs.mkdirSync(scripts, { recursive: true });
+		fs.writeFileSync(path.join(scripts, 'render.py'), renderSource);
+	}
 	return dir;
 }
+
+describe('parseRenderPySources', () => {
+	it("reads render.py's resource tuple and component source", () => {
+		expect(parseRenderPySources(renderPy(['blob:', 'https://unpkg.com'], COMPONENT))).toEqual({
+			resources: ['blob:', 'https://unpkg.com'],
+			component: COMPONENT,
+		});
+	});
+
+	it('refuses anything a policy should not be built from', () => {
+		for (const bad of ["'unsafe-inline'", '*', 'http://cdn.example.org', 'https://a.com; x']) {
+			expect(parseRenderPySources(renderPy(['blob:', bad], COMPONENT))).toBeNull();
+		}
+		expect(
+			parseRenderPySources(renderPy(['blob:'], 'https://cdn.example.org/no-slash'))
+		).toBeNull();
+		expect(parseRenderPySources(renderPy([], COMPONENT))).toBeNull();
+		expect(parseRenderPySources('print("not the file we know")')).toBeNull();
+	});
+});
+
+describe('buildCodexVisualizationStandaloneDocument', () => {
+	it("wraps the frame in Codex's shell, each with its own meta policy", () => {
+		const html = buildCodexVisualizationStandaloneDocument('<p id="x">"hi"</p>', 'Chart', ASSETS);
+		expect(html).toContain('<script>shell()</script>');
+		expect(html).toContain('<iframe id="codex-visualization" sandbox="allow-scripts"');
+		// The shell may host the srcdoc frame; the frame may not nest another.
+		expect(html).toMatch(
+			/<meta http-equiv="Content-Security-Policy" content="[^"]*frame-src 'self'/
+		);
+		const srcdoc = /data-srcdoc="([^"]*)"/.exec(html)?.[1] ?? '';
+		expect(srcdoc).toContain('&lt;p id=&quot;x&quot;&gt;&quot;hi&quot;&lt;/p&gt;');
+		expect(srcdoc).toContain("frame-src 'none'");
+		// The shell fills saved widget state into this exact element.
+		expect(srcdoc).toContain(
+			'id=&quot;codex-visualization-widget-state&quot;&gt;__CODEX_VISUALIZATION_WIDGET_STATE__&lt;/script&gt;'
+		);
+		// A meta policy cannot sandbox; the frame attribute does.
+		expect(html).not.toContain('sandbox allow-scripts');
+	});
+
+	it('refuses to build without the shell', () => {
+		expect(() =>
+			buildCodexVisualizationStandaloneDocument('', 'T', { ...ASSETS, standaloneShell: null })
+		).toThrow(/standalone shell/);
+	});
+});
 
 describe('buildCodexVisualizationDocument', () => {
 	it('places the fragment in the kit and reports non-persistent widget state', () => {
@@ -190,6 +283,40 @@ describe('loadCodexVisualization', () => {
 		expect(again).toEqual(result);
 	});
 
+	it('serves the document under the origins the installed render.py declares', async () => {
+		writeAssets(state.accountDir!, '1.0.46');
+		const result = await loadCodexVisualization({ sessionId: 'agent-1', path: fragment });
+		if (!result.ok) throw new Error(result.message);
+		const csp = concertoHtmlResponseHeaders('visualization', result.id)['content-security-policy'];
+		expect(csp).toContain(EXTRA_CDN);
+		expect(csp).toContain('sandbox allow-scripts');
+		expect(csp).not.toBe(CODEX_VISUALIZATION_CSP);
+	});
+
+	it('falls back to the built-in origins, once logged, when render.py does not parse', async () => {
+		vi.mocked(logger.warn).mockClear();
+		writeAssets(state.accountDir!, '1.0.46', { renderPy: 'garbage' });
+		const first = await loadCodexVisualization({ sessionId: 'agent-1', path: fragment });
+		await loadCodexVisualization({ sessionId: 'agent-1', path: fragment });
+		if (!first.ok) throw new Error(first.message);
+		expect(concertoHtmlResponseHeaders('visualization', first.id)['content-security-policy']).toBe(
+			CODEX_VISUALIZATION_CSP
+		);
+		expect(vi.mocked(logger.warn)).toHaveBeenCalledTimes(1);
+	});
+
+	it('gives the frame a new revision when the policy changes under the same HTML', async () => {
+		const dir = writeAssets(state.accountDir!, '1.0.46');
+		const before = await loadCodexVisualization({ sessionId: 'agent-1', path: fragment });
+		fs.writeFileSync(
+			path.join(dir, '..', 'scripts', 'render.py'),
+			renderPy(['blob:', 'https://cdn.example.net'], COMPONENT)
+		);
+		const after = await loadCodexVisualization({ sessionId: 'agent-1', path: fragment });
+		if (!before.ok || !after.ok) throw new Error('load failed');
+		expect(after.revision).toBeGreaterThan(before.revision);
+	});
+
 	it('falls back to the default Codex home', async () => {
 		writeAssets(path.join(state.home, '.codex'), '1.0.46');
 		state.accountDir = undefined;
@@ -227,6 +354,86 @@ describe('loadCodexVisualization', () => {
 		expect(await loadCodexVisualization({ path: 'relative.html' })).toMatchObject({
 			ok: false,
 			reason: 'invalid',
+		});
+	});
+});
+
+describe('exportCodexVisualization', () => {
+	let root: string;
+	let fragment: string;
+
+	beforeEach(() => {
+		root = fs.mkdtempSync(path.join(tmpdir(), 'codex-viz-export-'));
+		state.home = path.join(root, 'home');
+		state.accountDir = path.join(root, 'codex-account');
+		state.sessions = [{ id: 'agent-1', toolType: 'codex' }];
+		fragment = path.join(root, 'ledger.html');
+		fs.writeFileSync(fragment, '<div id="chart">bars</div>');
+	});
+
+	afterEach(() => {
+		fs.rmSync(root, { recursive: true, force: true });
+	});
+
+	it('writes the standalone page where asked and opens it', async () => {
+		writeAssets(state.accountDir!, '1.0.46');
+		const output = path.join(root, 'out', 'page.html');
+		const opener = vi.fn().mockResolvedValue('');
+		const result = await exportCodexVisualization(
+			{ sessionId: 'agent-1', path: fragment, outputPath: output, open: true },
+			opener
+		);
+		expect(result).toEqual({ ok: true, path: output, opened: true });
+		expect(opener).toHaveBeenCalledWith(output);
+		const html = fs.readFileSync(output, 'utf8');
+		expect(html).toContain('<script>shell()</script>');
+		expect(html).toContain('<title>Ledger</title>');
+		expect(html).toContain(EXTRA_CDN);
+	});
+
+	it('writes one stable temp file per fragment, and only opens when asked', async () => {
+		writeAssets(state.accountDir!, '1.0.46');
+		const opener = vi.fn();
+		const result = await exportCodexVisualization({ sessionId: 'agent-1', path: fragment }, opener);
+		const expected = defaultCodexVisualizationExportPath(fragment);
+		expect(result).toEqual({ ok: true, path: expected, opened: false });
+		expect(path.basename(expected)).toMatch(/^ledger-[0-9a-f]{8}\.html$/);
+		expect(defaultCodexVisualizationExportPath(fragment)).toBe(expected);
+		expect(opener).not.toHaveBeenCalled();
+		fs.rmSync(expected, { force: true });
+	});
+
+	it('reports a browser that would not open, with the page still written', async () => {
+		writeAssets(state.accountDir!, '1.0.46');
+		const output = path.join(root, 'page.html');
+		const result = await exportCodexVisualization(
+			{ sessionId: 'agent-1', path: fragment, outputPath: output, open: true },
+			vi.fn().mockResolvedValue('No application knows how to open it')
+		);
+		expect(result).toEqual({
+			ok: true,
+			path: output,
+			opened: false,
+			openError: 'No application knows how to open it',
+		});
+		expect(fs.existsSync(output)).toBe(true);
+	});
+
+	it('refuses a relative output, an SSH agent, and a plugin without the shell', async () => {
+		writeAssets(state.accountDir!, '1.0.46', { shell: false });
+		expect(
+			await exportCodexVisualization({ path: fragment, outputPath: 'page.html' })
+		).toMatchObject({ ok: false, reason: 'invalid' });
+		expect(await exportCodexVisualization({ sessionId: 'agent-1', path: fragment })).toMatchObject({
+			ok: false,
+			reason: 'no-runtime',
+		});
+		state.sessions = [
+			{ id: 'agent-1', toolType: 'codex', sessionSshRemoteConfig: { enabled: true } },
+		];
+		expect(await exportCodexVisualization({ sessionId: 'agent-1', path: fragment })).toMatchObject({
+			ok: false,
+			reason: 'remote',
 		});
 	});
 });

@@ -91,6 +91,7 @@ import {
 	handleFeedbackSubmit,
 	handleFeedbackSubscribe,
 } from './feedback';
+import { handleCodexVisualizationOpen } from './codexVisualization';
 import {
 	handleMarketplaceGetManifest,
 	handleMarketplaceGetDocument,
@@ -790,6 +791,10 @@ export class WebSocketMessageHandler {
 
 			case 'support_package_create':
 				void handleSupportPackageCreate(this.ctx, client, message);
+				break;
+
+			case 'codex_visualization_open':
+				void handleCodexVisualizationOpen(this.ctx, client, message);
 				break;
 
 			case 'feedback_check_auth':

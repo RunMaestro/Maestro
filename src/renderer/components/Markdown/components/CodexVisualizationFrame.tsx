@@ -1,10 +1,15 @@
 import { useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
+import { ExternalLink } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { useCachedResource } from '../../../hooks/utils/useCachedResource';
 import { useElementWidth } from '../../../hooks/ui/useElementWidth';
 import { resolveConcertoHtmlSrc } from '../../../utils/concertoHtmlSrc';
 import { openUrl } from '../../../utils/openUrl';
+import { isWebDesktop } from '../../../utils/runtimeContext';
 import { requestCodexFollowup } from '../../../services/codexFollowup';
+import { notifyCenterFlash } from '../../../stores/centerFlashStore';
+import { HeaderActionButton } from '../../ui/HeaderActionButton';
+import { ipcErrorMessage } from '../../../../shared/serializeError';
 import {
 	MAX_CODEX_VISUALIZATION_HEIGHT,
 	type CodexVisualizationLoadResult,
@@ -176,6 +181,41 @@ export function CodexVisualizationFrame({
 		if (width > 0) portRef.current?.postMessage({ type: 'measure' });
 	}, [width]);
 
+	// Feedback goes to the Center Flash: a toast-only failure is invisible to a
+	// user who runs with toasts off, and a click must never look dead.
+	const [opening, setOpening] = useState(false);
+	const handleOpenInBrowser = useCallback(async () => {
+		setOpening(true);
+		try {
+			const result = await window.maestro.codexVisualization.openInBrowser({
+				sessionId,
+				path,
+				title,
+			});
+			if (!result.ok) {
+				notifyCenterFlash({
+					message: 'Could not open the visualization',
+					detail: result.message,
+					color: 'red',
+				});
+			} else if (!result.opened) {
+				notifyCenterFlash({
+					message: 'Page written, but the browser did not open',
+					detail: result.openError ? `${result.openError}: ${result.path}` : result.path,
+					color: 'yellow',
+				});
+			}
+		} catch (error) {
+			notifyCenterFlash({
+				message: 'Could not open the visualization',
+				detail: ipcErrorMessage(error),
+				color: 'red',
+			});
+		} finally {
+			setOpening(false);
+		}
+	}, [sessionId, path, title]);
+
 	const chip = (
 		<CodexFileCitation
 			path={path}
@@ -211,7 +251,23 @@ export function CodexVisualizationFrame({
 				margin: '0.5em 0',
 			}}
 		>
-			{chip}
+			<span style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+				{chip}
+				{/* A web-desktop client would open the browser on the HOST's screen. */}
+				{!isWebDesktop() && (
+					<HeaderActionButton
+						theme={theme}
+						variant="ghost"
+						icon={<ExternalLink />}
+						onClick={handleOpenInBrowser}
+						disabled={opening}
+						title="Open this visualization as a standalone page in your default browser"
+						testId="codex-visualization-open-in-browser"
+					>
+						Open in browser
+					</HeaderActionButton>
+				)}
+			</span>
 			<iframe
 				ref={frameRef}
 				src={resolveConcertoHtmlSrc('visualization', loaded.id, loaded.revision)}
