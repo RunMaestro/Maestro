@@ -130,6 +130,7 @@ describe('update_session_config', () => {
 		peerAgents: [{ sessionId: 'peer-1', read: true, write: false }],
 		groupPeerAccess: { read: true, write: true },
 		worktreePeerAccess: { read: true, write: false },
+		allPeerAccess: { read: true, write: false },
 		peerDescription: 'builds the release',
 	};
 
