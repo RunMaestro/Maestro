@@ -30,6 +30,8 @@ import {
 	replayAfterAuth,
 	resetPersistedSnapshotsForTests,
 	useRetryStore,
+	withSleepContinuation,
+	SLEEP_CONTINUATION_NOTE,
 } from '../../../renderer/stores/retryStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
@@ -179,6 +181,80 @@ describe('scheduleRetryForError - backoff continuation', () => {
 		expect(entry?.attempt).toBe(1);
 		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
 		expect(availabilityDelayMs(1)).toBeGreaterThan(availabilityDelayMs(0));
+	});
+});
+
+describe('scheduleRetryForError - turn cut off by machine sleep', () => {
+	const sleepCut = () =>
+		err({
+			type: 'network_error',
+			message: 'The connection to the provider was lost while the computer slept.',
+			interruption: 'system-sleep',
+		});
+
+	it('resends almost at once instead of after the availability delay', () => {
+		setupSession('sl1', 't1');
+		seedSnapshot('sl1', 't1');
+
+		expect(scheduleRetryForError('sl1', 't1', sleepCut())).toBe(true);
+		const entry = getRetryEntry('sl1', 't1');
+		expect(entry?.continueAfterSleep).toBe(true);
+		expect(entry!.nextRetryAt - NOW).toBeLessThan(availabilityDelayMs(0));
+	});
+
+	it('asks the agent to continue, as agent-only context ahead of the original prompt', () => {
+		setupSession('sl2', 't1');
+		seedSnapshot('sl2', 't1');
+		scheduleRetryForError('sl2', 't1', sleepCut());
+
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+
+		expect(processQueuedItem).toHaveBeenCalledWith(
+			'sl2',
+			expect.objectContaining({ text: 'hi', agentContext: SLEEP_CONTINUATION_NOTE }),
+			deps
+		);
+	});
+
+	it('keeps the continuation through a resend that fails again, on the normal backoff', () => {
+		setupSession('sl3', 't1');
+		seedSnapshot('sl3', 't1');
+		scheduleRetryForError('sl3', 't1', sleepCut());
+		// The resend hit a plain network error (network still coming back).
+		scheduleRetryForError('sl3', 't1', err({ type: 'network_error', message: 'ECONNRESET' }));
+
+		const entry = getRetryEntry('sl3', 't1');
+		expect(entry?.continueAfterSleep).toBe(true);
+		expect(entry?.nextRetryAt).toBe(NOW + availabilityDelayMs(1));
+	});
+
+	it('leaves an ordinary outage resend untouched', () => {
+		setupSession('sl4', 't1');
+		seedSnapshot('sl4', 't1');
+		scheduleRetryForError('sl4', 't1', overload());
+
+		vi.advanceTimersByTime(availabilityDelayMs(0));
+
+		const sent = processQueuedItem.mock.calls[0][1];
+		expect(sent.agentContext).toBeUndefined();
+		expect(getRetryEntry('sl4', 't1')?.continueAfterSleep).toBeUndefined();
+	});
+
+	it('withSleepContinuation keeps existing agent context and skips slash commands', () => {
+		const message = withSleepContinuation({
+			id: 'm',
+			timestamp: 1,
+			tabId: 't1',
+			type: 'message',
+			text: 'hi',
+			agentContext: 'consult replies',
+		});
+		expect(message.agentContext).toBe(`${SLEEP_CONTINUATION_NOTE}\n\nconsult replies`);
+		// Idempotent across repeated resends.
+		expect(withSleepContinuation(message).agentContext).toBe(message.agentContext);
+
+		const command = { id: 'c', timestamp: 1, tabId: 't1', type: 'command' as const, command: '/x' };
+		expect(withSleepContinuation(command)).toBe(command);
 	});
 });
 

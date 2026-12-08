@@ -1138,6 +1138,8 @@ interface MaestroAPI {
 					parsedJson?: unknown;
 					/** Set when the failing process ran over SSH. */
 					sshRemoteId?: string;
+					/** Set when machine sleep cut the turn off (see AgentError.interruption). */
+					interruption?: 'system-sleep';
 				}
 			) => void
 		) => () => void;

@@ -207,6 +207,7 @@ import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
 import { createTimeZoneWatcher } from './utils/timezone-watcher';
 import { noteSystemSuspend, noteSystemResume } from './utils/sleep-tracker';
+import { createWakeStallGuard } from './process-manager/wake-stall-guard';
 import { clearGhCache } from './utils/cliDetection';
 import { WakaTimeManager } from './wakatime-manager';
 import { setWakaTimeManager } from './wakatime-instance';
@@ -3263,6 +3264,11 @@ app
 			}
 		});
 
+		// Turns that were waiting on their provider across a sleep can come back
+		// holding a dead connection and never finish. The guard watches them after
+		// wake and fails the silent ones so Agent Resilience resends them.
+		const wakeStallGuard = processManager ? createWakeStallGuard({ processManager, logger }) : null;
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -3270,6 +3276,7 @@ app
 		powerMonitor.on('suspend', () => {
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
+			wakeStallGuard?.noteSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -3281,6 +3288,7 @@ app
 				`System resumed from sleep/suspend (slept ${Math.round(sleptMs / 1000)}s)`,
 				'PowerMonitor'
 			);
+			wakeStallGuard?.noteResume(sleptMs);
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {
