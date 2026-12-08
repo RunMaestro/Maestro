@@ -7,6 +7,7 @@
  */
 
 import type {
+	CueSaveSettingsResult,
 	CueSettings,
 	CueSessionStatus,
 	CueGraphSession,
@@ -31,7 +32,7 @@ export const cueService = {
 		});
 	},
 
-	async saveSettings(settings: CueSettings): Promise<{ writtenRoots: string[] }> {
+	async saveSettings(settings: CueSettings): Promise<CueSaveSettingsResult> {
 		return createIpcMethod({
 			call: () => window.maestro.cue.saveSettings(settings),
 			errorContext: 'Cue saveSettings',

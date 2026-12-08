@@ -50,7 +50,7 @@ import {
 	resolveFailureAlertThreshold,
 	type CueFailureStreak,
 } from '../../shared/cue/failure-streak';
-import { withoutPerRootCueSettings } from '../../shared/cue/contracts';
+import { withoutPerRootCueSettings, type CueSaveSettingsResult } from '../../shared/cue/contracts';
 import type { CueActivityLog } from './cue-activity-log';
 import { createCueHeartbeat } from './cue-heartbeat';
 import type { CueHeartbeat } from './cue-heartbeat';
@@ -1238,8 +1238,13 @@ export class CueEngine {
 	 * in-memory settings remain at DEFAULT_CUE_SETTINGS and the next session's
 	 * cue.yaml load wins. The renderer warns the user when the call lands in
 	 * this state by inspecting the returned `writtenRoots` array.
+	 *
+	 * A root whose write fails (a concurrent edit refused by the guard, a busy
+	 * lock, a disk error) keeps its on-disk settings, so its in-memory settings
+	 * are left alone too, and it is listed in `failedRoots` so the UI reports
+	 * the failure instead of "Saved".
 	 */
-	saveSettings(settings: import('./cue-types').CueSettings): { writtenRoots: string[] } {
+	saveSettings(settings: import('./cue-types').CueSettings): CueSaveSettingsResult {
 		// Strip the PER-ROOT fields (`owner_agent_id`, `failure_alert_threshold`):
 		// they must never propagate across roots. Merging `owner_agent_id` into
 		// every cue.yaml here is exactly how every single-agent project ended up
@@ -1273,6 +1278,7 @@ export class CueEngine {
 		// those subscriptions, and the file must stay byte-for-byte.
 		const knownAgentIds = new Set(sessions.map((s) => s.id));
 		const writtenRoots: string[] = [];
+		const failedRoots: string[] = [];
 		for (const root of roots) {
 			try {
 				const file = readCueConfigFile(root);
@@ -1298,6 +1304,7 @@ export class CueEngine {
 				guardedCueYamlWriteSync(root, file.raw, () => writeCueConfigFile(root, dumped));
 				writtenRoots.push(root);
 			} catch (err) {
+				failedRoots.push(root);
 				void captureException(err, {
 					operation: 'cue.saveSettings',
 					extra: { root },
@@ -1307,7 +1314,11 @@ export class CueEngine {
 
 		// Mirror the new settings into in-memory state so getSettings() returns
 		// the updated values immediately (without waiting for a YAML re-read).
-		for (const state of states.values()) {
+		// A root that failed to save keeps its old settings on disk, so its
+		// sessions keep them in memory as well.
+		for (const [sessionId, state] of states) {
+			const root = state.configRoot ?? projectRootById.get(sessionId);
+			if (root && failedRoots.includes(root)) continue;
 			state.config.settings = { ...state.config.settings, ...globalSettings };
 			if (clearCommandLane) delete state.config.settings.max_concurrent_commands;
 		}
@@ -1317,7 +1328,7 @@ export class CueEngine {
 		// than leaving it idle until some unrelated run ends.
 		this.runManager.drainAllQueues();
 
-		return { writtenRoots };
+		return { writtenRoots, failedRoots };
 	}
 
 	/** Returns all sessions with their parsed subscriptions (for graph visualization) */

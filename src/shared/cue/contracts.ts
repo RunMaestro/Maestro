@@ -463,6 +463,16 @@ export function withoutPerRootCueSettings(settings: CueSettings): CueSettings {
 	return global;
 }
 
+/**
+ * Result of saving the global Cue settings to every known cue.yaml.
+ * `writtenRoots` empty and `failedRoots` empty: there was no cue.yaml to write.
+ * A root in `failedRoots` kept its old settings on disk and in memory.
+ */
+export interface CueSaveSettingsResult {
+	writtenRoots: string[];
+	failedRoots: string[];
+}
+
 /** Top-level Cue configuration */
 export interface CueConfig {
 	subscriptions: CueSubscription[];

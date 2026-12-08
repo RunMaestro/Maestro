@@ -42,6 +42,14 @@ vi.mock('../../../main/utils/ipcHandler', () => ({
 	),
 }));
 
+// Fake project roots: the cross-process cue.yaml lock under `<root>/.maestro/`
+// cannot be created, so run the guarded section without it. The lock is
+// covered on a real filesystem in cue-yaml-coordination.test.ts.
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
+}));
+
 vi.mock('../../../main/cue/cue-yaml-loader', () => ({
 	validateCueConfig: vi.fn(),
 }));

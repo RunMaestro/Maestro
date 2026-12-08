@@ -14,6 +14,7 @@ import { ipcRenderer } from 'electron';
 import type {
 	CueGraphSession,
 	CueRunResult,
+	CueSaveSettingsResult,
 	CueSessionStatus,
 	CueSettings,
 } from '../../shared/cue';
@@ -55,9 +56,9 @@ export function createCueApi() {
 
 		// Persist global Cue settings to every known cue.yaml on disk +
 		// refresh engine in-memory state. Returns the list of project roots
-		// that were actually written so callers can detect the "no sessions
-		// registered" case and warn the user.
-		saveSettings: (settings: CueSettings): Promise<{ writtenRoots: string[] }> =>
+		// that were written so callers can detect the "no sessions registered"
+		// case, and the roots whose write failed so callers can report it.
+		saveSettings: (settings: CueSettings): Promise<CueSaveSettingsResult> =>
 			ipcRenderer.invoke('cue:saveSettings', { settings }),
 
 		// Get status of all Cue-enabled sessions

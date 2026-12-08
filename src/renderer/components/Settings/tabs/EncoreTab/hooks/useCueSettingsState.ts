@@ -57,7 +57,13 @@ export function useCueSettingsState({
 		cueService
 			.saveSettings(next)
 			.then((result) => {
-				setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
+				// A root that refused the write (changed on disk, lock busy, disk
+				// error) kept its old settings: that is a failed save, not "Saved".
+				if (result.failedRoots.length > 0) {
+					setCueSettingsSaveState('error');
+				} else {
+					setCueSettingsSaveState(result.writtenRoots.length === 0 ? 'no-targets' : 'saved');
+				}
 			})
 			.catch((err: unknown) => {
 				setCueSettingsSaveState('error');

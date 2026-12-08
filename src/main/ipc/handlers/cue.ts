@@ -56,6 +56,7 @@ import type {
 	CueSessionStatus,
 	CueSettings,
 } from '../../cue/cue-types';
+import type { CueSaveSettingsResult } from '../../../shared/cue/contracts';
 import type { PipelineLayoutState } from '../../../shared/cue-pipeline-types';
 import type {
 	ScheduledTask,
@@ -149,7 +150,7 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 		'cue:saveSettings',
 		withIpcErrorLogging(
 			handlerOpts('saveSettings'),
-			async (options: { settings: CueSettings }): Promise<{ writtenRoots: string[] }> => {
+			async (options: { settings: CueSettings }): Promise<CueSaveSettingsResult> => {
 				return requireEngine().saveSettings(options.settings);
 			}
 		)

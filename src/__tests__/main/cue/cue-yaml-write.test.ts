@@ -9,6 +9,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import * as fs from 'fs';
 import * as path from 'path';
 import * as os from 'os';
+import { spawnSync } from 'child_process';
 import {
 	extractLeadingCommentBlock,
 	guardedCueYamlWriteSync,
@@ -92,17 +93,29 @@ describe('guardedCueYamlWriteSync stale lock', () => {
 		expect(fs.existsSync(lockPath)).toBe(false);
 	});
 
-	it('surfaces a failed stale-lock removal instead of retrying forever', () => {
-		// A directory at the lock path is EEXIST to open, stats as stale, and cannot be
-		// unlinked as a file on any platform: removal fails with a non-ENOENT error.
-		fs.rmSync(lockPath);
-		fs.mkdirSync(lockPath);
-		const old = new Date(Date.now() - 60_000);
-		fs.utimesSync(lockPath, old, old);
+	it('reclaims a fresh lock at once when its holder process is dead', () => {
+		// A reaped child's pid is guaranteed dead. The lock is brand new, so only
+		// the dead-holder probe (not the stale age) can free it.
+		const deadPid = spawnSync(process.execPath, ['-e', '']).pid;
+		fs.writeFileSync(
+			lockPath,
+			JSON.stringify({ pid: deadPid, instanceId: 'crashed', acquiredAt: Date.now() })
+		);
 		const write = vi.fn();
 		const started = Date.now();
-		expect(() => guardedCueYamlWriteSync(dir, null, write)).toThrow();
+		guardedCueYamlWriteSync(dir, null, write);
 		expect(Date.now() - started).toBeLessThan(1000);
-		expect(write).not.toHaveBeenCalled();
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('does not delete a lock another writer took over while it was writing', () => {
+		// The review case: a writer stalls past the stale window, a peer reclaims
+		// the lock, and the first writer must not remove the peer's lock on release.
+		const peer = { pid: process.pid, instanceId: 'peer', acquiredAt: Date.now() };
+		guardedCueYamlWriteSync(dir, null, () => {
+			fs.writeFileSync(lockPath, JSON.stringify(peer));
+		});
+		expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8'))).toEqual(peer);
 	});
 });

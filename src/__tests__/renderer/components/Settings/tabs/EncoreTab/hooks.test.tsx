@@ -103,7 +103,10 @@ describe('EncoreTab hooks', () => {
 		vi.mocked(window.maestro.wakatime.checkCli).mockResolvedValue({ available: true });
 		vi.mocked(window.maestro.wakatime.validateApiKey).mockResolvedValue({ valid: true });
 		vi.mocked(cueService.getSettings).mockResolvedValue(DEFAULT_CUE_SETTINGS);
-		vi.mocked(cueService.saveSettings).mockResolvedValue({ writtenRoots: ['/repo'] });
+		vi.mocked(cueService.saveSettings).mockResolvedValue({
+			writtenRoots: ['/repo'],
+			failedRoots: [],
+		});
 		vi.mocked(useAgentConfiguration).mockReturnValue(makeAgentConfiguration());
 	});
 
@@ -342,7 +345,10 @@ describe('EncoreTab hooks', () => {
 		});
 
 		it('reports no-targets and error save states', async () => {
-			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({ writtenRoots: [] });
+			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({
+				writtenRoots: [],
+				failedRoots: [],
+			});
 			const noTargets = renderHook(() =>
 				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
 			);
@@ -372,6 +378,26 @@ describe('EncoreTab hooks', () => {
 				await vi.advanceTimersByTimeAsync(400);
 			});
 			expect(failed.result.current.cueSettingsSaveState).toBe('error');
+		});
+
+		it('reports error, not saved, when one root refused the write', async () => {
+			vi.mocked(cueService.saveSettings).mockResolvedValueOnce({
+				writtenRoots: ['/repo'],
+				failedRoots: ['/other'],
+			});
+			const { result } = renderHook(() =>
+				useCueSettingsState({ isOpen: true, maestroCueEnabled: true })
+			);
+			await flushPromises();
+			expect(result.current.cueSettingsLoaded).toBe(true);
+
+			act(() => {
+				result.current.handleTimeoutMinutesChange('45');
+			});
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(400);
+			});
+			expect(result.current.cueSettingsSaveState).toBe('error');
 		});
 
 		it('lets the queue size field clear while keeping numeric settings clamped', async () => {

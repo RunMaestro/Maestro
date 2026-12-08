@@ -365,6 +365,23 @@ describe('cue.yaml write coordination', () => {
 			expect(fs.existsSync(lockFile())).toBe(false);
 		});
 
+		it('takes the lock on a first save when the .maestro folder does not exist yet', () => {
+			// Two first saves (both expecting no file) must run one after the other,
+			// so the second sees the first's file and is refused. That needs the
+			// lock even when there is no .maestro folder to put it in yet.
+			expect(fs.existsSync(path.join(root, '.maestro'))).toBe(false);
+			let lockedDuringWrite = false;
+			guardedCueYamlWriteSync(root, null, () => {
+				lockedDuringWrite = fs.existsSync(lockFile());
+				writeCanonical(root, [task]);
+			});
+			expect(lockedDuringWrite).toBe(true);
+			expect(fs.existsSync(lockFile())).toBe(false);
+			const second = vi.fn();
+			expect(() => guardedCueYamlWriteSync(root, null, second)).toThrow(CueYamlConflictError);
+			expect(second).not.toHaveBeenCalled();
+		});
+
 		it('refuses to write while another process holds a fresh lock', () => {
 			writeCanonical(root, [task]);
 			fs.writeFileSync(lockFile(), '');

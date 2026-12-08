@@ -25,6 +25,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { FileLockTimeoutError, withFileLockSync } from '../../shared/crossProcessLock';
 import { createKeyedWriteQueue } from '../../shared/keyedWriteQueue';
 import { readCueConfigFile } from './config/cue-config-repository';
 
@@ -125,87 +126,42 @@ export class CueYamlLockBusyError extends Error {
 	}
 }
 
-/** A lock file older than this belonged to a writer that died holding it. */
-const CUE_YAML_LOCK_STALE_MS = 10_000;
-/** How long a synchronous writer waits for another process's lock before giving up. */
-const CUE_YAML_LOCK_WAIT_MS = 2_000;
-const lockSleepCell = new Int32Array(new SharedArrayBuffer(4));
-
-/**
- * Take the cross-process lock on a project's `cue.yaml` (`.maestro/cue.yaml.lock`,
- * created with `O_EXCL`). The in-process queue cannot see `maestro-cli` writing
- * the same file, so every writer also holds this file lock across its check and
- * its write. Blocks synchronously; a stale lock from a crashed writer is taken over.
- * Returns `null` when the `.maestro` folder does not exist: the write creates the
- * file, so there is no existing file to race (the legacy root file is not locked).
- */
-function acquireCueYamlFileLockSync(projectRoot: string): string | null {
-	const lockPath = path.join(projectRoot, '.maestro', 'cue.yaml.lock');
-	const deadline = Date.now() + CUE_YAML_LOCK_WAIT_MS;
-	for (;;) {
-		try {
-			fs.closeSync(fs.openSync(lockPath, 'wx'));
-			return lockPath;
-		} catch (err) {
-			const code = (err as NodeJS.ErrnoException).code;
-			if (code === 'ENOENT') return null;
-			if (code !== 'EEXIST') throw err;
-		}
-		if (removeStaleCueYamlLockSync(lockPath)) continue;
-		if (Date.now() >= deadline) throw new CueYamlLockBusyError(projectRoot);
-		Atomics.wait(lockSleepCell, 0, 0, 10);
-	}
+/** Path of the cross-process lock file guarding a project's `cue.yaml`. */
+export function cueYamlLockPath(projectRoot: string): string {
+	return path.join(projectRoot, '.maestro', 'cue.yaml.lock');
 }
 
 /**
- * Remove the lock file when it is older than {@link CUE_YAML_LOCK_STALE_MS}.
- * Returns `true` only when this call removed it, so the caller retries at once.
- * A lock that vanished meanwhile means its holder released it, which is not an
- * error. Any other filesystem error (for example a read-only `.maestro` folder)
- * is rethrown so the save fails instead of spinning until the caller gives up.
- */
-function removeStaleCueYamlLockSync(lockPath: string): boolean {
-	let ageMs: number;
-	try {
-		ageMs = Date.now() - fs.statSync(lockPath).mtimeMs;
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-		throw err;
-	}
-	if (ageMs <= CUE_YAML_LOCK_STALE_MS) return false;
-	try {
-		fs.unlinkSync(lockPath);
-	} catch (err) {
-		if ((err as NodeJS.ErrnoException).code === 'ENOENT') return false;
-		throw err;
-	}
-	return true;
-}
-
-/**
- * Run one synchronous `cue.yaml` write under the cross-process file lock: refuse
- * with {@link CueYamlConflictError} when the file no longer holds `expectedRaw`,
+ * Run one synchronous `cue.yaml` write under the cross-process file lock
+ * (`.maestro/cue.yaml.lock`, taken with {@link withFileLockSync}): refuse with
+ * {@link CueYamlConflictError} when the file no longer holds `expectedRaw`,
  * otherwise call `write`. Every writer that rewrites `cue.yaml` must use this
  * rather than pairing {@link assertCueYamlUnchanged} with a write, because a
  * `maestro-cli` process can change the file between those two calls.
+ *
+ * The lock is always taken, so the `.maestro` folder is created first when it
+ * does not exist yet: two first saves (both `expectedRaw === null`) then run
+ * one after the other, and the second is refused. A lock held by a dead
+ * process, or for longer than the stale window, is reclaimed by owner id, and
+ * release only removes the lock this call created. Throws
+ * {@link CueYamlLockBusyError} when the lock cannot be taken in time.
  */
 export function guardedCueYamlWriteSync(
 	projectRoot: string,
 	expectedRaw: string | null,
 	write: () => void
 ): void {
-	const lockPath = acquireCueYamlFileLockSync(projectRoot);
+	const lockPath = cueYamlLockPath(projectRoot);
 	try {
-		assertCueYamlUnchanged(projectRoot, expectedRaw);
-		write();
-	} finally {
-		if (lockPath !== null) {
-			try {
-				fs.unlinkSync(lockPath);
-			} catch {
-				// already gone (taken over as stale): nothing to release
-			}
+		withFileLockSync(lockPath, () => {
+			assertCueYamlUnchanged(projectRoot, expectedRaw);
+			write();
+		});
+	} catch (err) {
+		if (err instanceof FileLockTimeoutError && err.lockPath === lockPath) {
+			throw new CueYamlLockBusyError(projectRoot);
 		}
+		throw err;
 	}
 }
 
@@ -225,8 +181,8 @@ export const CUE_YAML_UPDATE_MAX_ATTEMPTS = 3;
 
 /**
  * Run one read-modify-write of a project's `cue.yaml` under
- * {@link withCueYamlLock}. `attempt` reads the file, changes it, and calls
- * {@link assertCueYamlUnchanged} right before it writes; when that refuses,
+ * {@link withCueYamlLock}. `attempt` reads the file, changes it, and writes
+ * through {@link guardedCueYamlWriteSync}; when that refuses,
  * `attempt` runs again on the fresh text, up to
  * {@link CUE_YAML_UPDATE_MAX_ATTEMPTS} times, and the last conflict is thrown.
  */

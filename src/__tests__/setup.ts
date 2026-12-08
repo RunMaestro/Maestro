@@ -814,7 +814,7 @@ const mockMaestro = {
 			max_concurrent: 1,
 			queue_size: 512,
 		}),
-		saveSettings: vi.fn().mockResolvedValue({ writtenRoots: [] }),
+		saveSettings: vi.fn().mockResolvedValue({ writtenRoots: [], failedRoots: [] }),
 		getStatus: vi.fn().mockResolvedValue([]),
 		getActiveRuns: vi.fn().mockResolvedValue([]),
 		getActivityLog: vi.fn().mockResolvedValue([]),
