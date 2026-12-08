@@ -12,9 +12,10 @@
  *   and refuses with {@link CueYamlConflictError} when the text is no longer what
  *   it read. The check and the write run under a cross-process lock file, so a
  *   `maestro-cli` process (desktop app open) cannot slip between them either.
- *   The check detects changes completed before it runs. A writer that skips
- *   the lock (an unchecked save with no `baseContent`, or an external editor)
- *   can still change the file between the check and the rename.
+ *   The check detects changes completed before it runs. An unchecked
+ *   `cue:writeYaml` save (no `baseContent`) skips the check but takes the same
+ *   lock, so it cannot land between a check and its rename. Only an edit made
+ *   outside Maestro skips the lock and can still do that.
  * - {@link updateCueYaml}: an async read-modify-write runs under one per-root
  *   lock ({@link withCueYamlLock}) and is re-run on fresh text when the check
  *   refuses, so a synchronous writer that lands between its read and its write

@@ -18,9 +18,12 @@ import { withIpcErrorLogging, type CreateHandlerOptions } from '../../utils/ipcH
 import { validateCueConfig } from '../../cue/cue-yaml-loader';
 import {
 	CueYamlConflictError,
+	CueYamlLockBusyError,
+	cueYamlLockPath,
 	guardedCueYamlWriteSync,
 	readCurrentCueYaml,
 } from '../../cue/cue-yaml-write';
+import { FileLockTimeoutError, withFileLockSync } from '../../../shared/crossProcessLock';
 import { cueDebugLog } from '../../../shared/cueDebug';
 import {
 	deleteCueConfigFile,
@@ -597,7 +600,18 @@ export function registerCueHandlers(deps: CueHandlerDependencies): void {
 					// conflict. The prompt files and cue.yaml are written under that same guard.
 					try {
 						if (options.baseContent === undefined) {
-							saveFiles();
+							// An unchecked save (the pipeline editor) has no base to compare, but it
+							// still takes the cross-process lock so it cannot land between a
+							// guarded writer's check and its rename.
+							const lockPath = cueYamlLockPath(options.projectRoot);
+							try {
+								withFileLockSync(lockPath, saveFiles);
+							} catch (err) {
+								if (err instanceof FileLockTimeoutError && err.lockPath === lockPath) {
+									throw new CueYamlLockBusyError(options.projectRoot);
+								}
+								throw err;
+							}
 						} else {
 							guardedCueYamlWriteSync(options.projectRoot, options.baseContent, saveFiles);
 						}

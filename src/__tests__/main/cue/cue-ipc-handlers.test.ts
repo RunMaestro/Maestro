@@ -45,9 +45,13 @@ vi.mock('../../../main/utils/ipcHandler', () => ({
 // Fake project roots: the cross-process cue.yaml lock under `<root>/.maestro/`
 // cannot be created, so run the guarded section without it. The lock is
 // covered on a real filesystem in cue-yaml-coordination.test.ts.
+// A spy, so a test can see which lock a write took or make it time out.
+const { withFileLockSyncSpy } = vi.hoisted(() => ({
+	withFileLockSyncSpy: vi.fn(<T>(_lockPath: string, fn: () => T): T => fn()),
+}));
 vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
-	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
+	withFileLockSync: withFileLockSyncSpy,
 }));
 
 vi.mock('../../../main/cue/cue-yaml-loader', () => ({
@@ -99,6 +103,8 @@ import {
 import { savePipelineLayout, loadPipelineLayout } from '../../../main/cue/pipeline-layout-store';
 import { renamePipelineOnDisk } from '../../../main/cue/cue-pipeline-rename';
 import * as yaml from 'js-yaml';
+import { FileLockTimeoutError } from '../../../shared/crossProcessLock';
+import { CueYamlLockBusyError, cueYamlLockPath } from '../../../main/cue/cue-yaml-write';
 
 // Create a mock CueEngine
 function createMockEngine() {
@@ -353,6 +359,52 @@ describe('Cue IPC Handlers', () => {
 
 			expect(writeCueConfigFile).toHaveBeenCalledWith('/projects/test', content);
 			expect(result).toEqual(expect.objectContaining({ changed: true }));
+		});
+
+		it('writes an unchecked save (no baseContent) under the cross-process lock', async () => {
+			const content = 'subscriptions:\n  - name: new';
+			// Record whether the YAML write ran while the lock was held.
+			let lockHeld = false;
+			let wroteUnderLock = false;
+			withFileLockSyncSpy.mockImplementationOnce(<T>(_lockPath: string, fn: () => T): T => {
+				lockHeld = true;
+				try {
+					return fn();
+				} finally {
+					lockHeld = false;
+				}
+			});
+			vi.mocked(writeCueConfigFile).mockImplementationOnce((_root, _content) => {
+				wroteUnderLock = lockHeld;
+				return '/projects/test/.maestro/cue.yaml';
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			const result = await handler(null, { projectRoot: '/projects/test', content });
+
+			expect(withFileLockSyncSpy).toHaveBeenCalledTimes(1);
+			expect(withFileLockSyncSpy.mock.calls[0][0]).toBe(cueYamlLockPath('/projects/test'));
+			expect(wroteUnderLock).toBe(true);
+			expect(result).toEqual(expect.objectContaining({ changed: true }));
+		});
+
+		it('rejects an unchecked save with CueYamlLockBusyError when the lock stays busy', async () => {
+			const lockPath = cueYamlLockPath('/projects/test');
+			withFileLockSyncSpy.mockImplementationOnce(() => {
+				throw new FileLockTimeoutError(lockPath, null);
+			});
+
+			const handler = registerAndGetHandler('cue:writeYaml');
+			await expect(
+				handler(null, {
+					projectRoot: '/projects/test',
+					content: 'subscriptions:\n  - name: new',
+					promptFiles: { '.maestro/prompts/new.md': 'body' },
+				})
+			).rejects.toBeInstanceOf(CueYamlLockBusyError);
+			expect(writeCueConfigFile).not.toHaveBeenCalled();
+			expect(writeCuePromptFile).not.toHaveBeenCalled();
+			expect(pruneOrphanedPromptFiles).not.toHaveBeenCalled();
 		});
 
 		it('refuses a save built from a stale base and writes nothing (conflict)', async () => {
