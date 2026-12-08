@@ -43,7 +43,7 @@ Config files: `vitest.config.mts` and `vitest.node-renderer.mts`.
 
 Key notes:
 
-- **Default to `node` or `node-renderer`.** Booting `jsdom` costs ~2.4s per test file on Windows CI (vs ~0ms in `node`/`node-renderer`). When adding a new DOM-free renderer `.test.ts` file, add its path (alphabetically) to `NODE_RENDERER_TEST_FILES` in `vitest.node-renderer.mts`.
+- **Default to `node` or `node-renderer`.** Booting `jsdom` costs ~2.4s per test file on Windows CI (vs ~0ms in `node`/`node-renderer`). When adding a new DOM-free renderer `.test.ts` file, add its path (alphabetically) to `rendererNodeOnlyTs` in `vitest.node-renderer.mts`.
 - **Thread safety in `node-renderer`:** `node-renderer` runs under `pool: 'threads'` (faster module transform/import), so files listed in `vitest.node-renderer.mts` must not mutate process-global state like `process.env` or `process.platform` or load native addons. Keep files that mutate `process.env` in `jsdom` or `node` (`forks`).
 - **Keep `isolate: true`:** Vitest file isolation stays enabled across all projects so Zustand stores and `vi.mock` registries cannot leak across suites.
 - **Worker cap:** `vitest.config.mts` dynamically caps workers (`4` on CI, up to `6` locally on Windows, up to `8` on macOS/Linux; override with `VITEST_MAX_WORKERS`).
