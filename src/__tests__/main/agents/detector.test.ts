@@ -2238,7 +2238,7 @@ describe('agent-detector', () => {
 			);
 		});
 
-		it('should fall back to the static model options for a harness with no discovery', async () => {
+		it('should fall back to the static model options when a harness lists no models', async () => {
 			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
 				const binaryName = args[0];
 				if (binaryName === 'droid') {
@@ -2272,6 +2272,134 @@ describe('agent-detector', () => {
 			await detector.detectAgents();
 
 			expect(await detector.discoverModelCatalog('factory-droid')).toEqual([]);
+		});
+
+		/** Make one harness resolve, answering its listing command with `listing`. */
+		const mockHarness = (
+			binary: string,
+			listing?: { args: string[]; stdout?: string; stderr?: string; exitCode?: number }
+		) => {
+			mockExecFileNoThrow.mockImplementation(async (cmd, args) => {
+				if (args[0] === binary) return { stdout: `/usr/bin/${binary}\n`, stderr: '', exitCode: 0 };
+				if (args[0] === 'bash') return { stdout: '/bin/bash\n', stderr: '', exitCode: 0 };
+				if (listing && cmd === `/usr/bin/${binary}` && args.join(' ') === listing.args.join(' ')) {
+					return {
+						stdout: listing.stdout ?? '',
+						stderr: listing.stderr ?? '',
+						exitCode: listing.exitCode ?? 0,
+					};
+				}
+				return { stdout: '', stderr: 'not found', exitCode: 1 };
+			});
+		};
+
+		it('should discover Pi models from `pi --list-models`, which prints to stderr', async () => {
+			mockHarness('pi', {
+				args: ['--list-models'],
+				stderr: [
+					'provider   model              context  max-out  thinking  images',
+					'anthropic  claude-opus-5-5    1M       128K     yes       yes',
+					'openai     gpt-6.1-sol        400K     128K     yes       yes',
+				].join('\n'),
+			});
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('pi')).toEqual([
+				'anthropic/claude-opus-5-5',
+				'openai/gpt-6.1-sol',
+			]);
+			// Stdin is closed and the listing is bounded, so the call cannot hang.
+			expect(mockExecFileNoThrow).toHaveBeenCalledWith(
+				'/usr/bin/pi',
+				['--list-models'],
+				undefined,
+				expect.objectContaining({ input: '', timeout: expect.any(Number) })
+			);
+		});
+
+		it('should discover Factory Droid models from its exec help, without `auto` or deprecated rows', async () => {
+			mockHarness('droid', {
+				args: ['exec', '--help'],
+				stdout: [
+					'Available Models:',
+					'  auto                         Auto Model',
+					'  claude-opus-5-5              Opus 5.5 (default)',
+					'  gpt-5.4-mini-fast            GPT-5.4 Mini Fast Mode [Deprecated]',
+					'',
+					'Custom Models:',
+					'  custom:My-Local-Qwen-0       My Local Qwen',
+				].join('\n'),
+			});
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('factory-droid')).toEqual([
+				'claude-opus-5-5',
+				'custom:My-Local-Qwen-0',
+			]);
+		});
+
+		it('should not cache an empty Factory Droid listing, so the next call retries', async () => {
+			mockHarness('droid', { args: ['exec', '--help'], exitCode: 1 });
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('factory-droid')).toEqual([]);
+			mockHarness('droid', {
+				args: ['exec', '--help'],
+				stdout: 'Available Models:\n  glm-5.3                      GLM-5.3\n',
+			});
+			expect(await detector.discoverModels('factory-droid')).toEqual(['glm-5.3']);
+		});
+
+		it("should discover Qwen Code models from this machine's settings.json", async () => {
+			mockHarness('qwen');
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				if (String(filePath).endsWith(path.join('.qwen', 'settings.json'))) {
+					return JSON.stringify({
+						model: { name: 'qwen3-coder-plus' },
+						modelProviders: { openai: [{ id: 'gpt-6.1' }] },
+					});
+				}
+				throw new Error('ENOENT');
+			});
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('qwen3-coder')).toEqual([
+				'qwen3-coder-plus',
+				'gpt-6.1',
+				'coder-model',
+			]);
+			// Never `qwen models`, which Qwen Code would run as a prompt.
+			expect(mockExecFileNoThrow).not.toHaveBeenCalledWith(
+				'/usr/bin/qwen',
+				expect.arrayContaining(['models']),
+				expect.anything(),
+				expect.anything()
+			);
+		});
+
+		it("should discover Hermes models from this machine's config.yaml and picker cache", async () => {
+			mockHarness('hermes');
+			_readFileSync.mockImplementation((filePath: fs.PathOrFileDescriptor) => {
+				const file = String(filePath);
+				if (file.endsWith('config.yaml')) {
+					return 'model:\n  default: anthropic/claude-opus-5.5\n  provider: openrouter\n';
+				}
+				if (file.endsWith('provider_models_cache.json')) {
+					return JSON.stringify({ openrouter: { models: ['openai/gpt-6.1'] } });
+				}
+				throw new Error('ENOENT');
+			});
+			detector.clearCache();
+			await detector.detectAgents();
+
+			expect(await detector.discoverModels('hermes')).toEqual([
+				'anthropic/claude-opus-5.5',
+				'openai/gpt-6.1',
+			]);
 		});
 
 		it('should return empty array for unavailable agents', async () => {

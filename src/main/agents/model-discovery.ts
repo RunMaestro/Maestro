@@ -10,7 +10,8 @@
 
 import { AGENT_DEFINITIONS } from './definitions';
 import { parseOpenCodeConfig, extractModelsFromConfig } from './opencode-config';
-import type { AgentDetector } from './detector';
+import { parseGrokModelsCache, type AgentDetector, type GrokModelsCacheRead } from './detector';
+import { shellEscapeRemotePath } from '../utils/shell-escape';
 import {
 	CLAUDE_CATALOG_SUBDIR,
 	CLAUDE_MODEL_ALIASES,
@@ -33,6 +34,17 @@ import {
 	fetchCopilotModelsFromApi,
 	parseCopilotConfiguredModel,
 } from './copilot-model-catalog';
+import {
+	DROID_LIST_MODELS_ARGS,
+	HERMES_CONFIG_FILE,
+	HERMES_MODELS_CACHE_FILE,
+	PI_LIST_MODELS_ARGS,
+	QWEN_SETTINGS_FILE,
+	hermesModelList,
+	parseDroidModelList,
+	parsePiModelList,
+	qwenModelList,
+} from './cli-model-catalogs';
 import {
 	MODELS_REFRESHED_CHANNEL,
 	type ModelsRefreshedPayload,
@@ -208,13 +220,74 @@ async function discoverCodexModelsRemote(sshRemote: SshRemoteConfig): Promise<st
 	return [];
 }
 
-/** Agents whose CLI lists its models with a `models` subcommand. */
-const REMOTE_MODELS_SUBCOMMAND_AGENTS: ReadonlySet<string> = new Set([
-	'opencode',
-	'kilo',
-	'omp',
-	'antigravity',
-]);
+/**
+ * The command each CLI lists its models with, the same one local discovery
+ * runs. Only these are asked over ssh: any other CLI would read a bare word
+ * like `models` as a prompt and run a turn on the remote.
+ */
+const REMOTE_MODEL_LIST_ARGS: Readonly<Record<string, readonly string[]>> = {
+	opencode: ['models'],
+	kilo: ['models'],
+	omp: ['models', '--json'],
+	antigravity: ['models'],
+	pi: PI_LIST_MODELS_ARGS,
+	'factory-droid': DROID_LIST_MODELS_ARGS,
+};
+
+/**
+ * Qwen Code's or Hermes' models on an SSH remote: the same files local
+ * discovery reads, from the remote's own `$QWEN_HOME` / `$HERMES_HOME`, parsed
+ * by the same rules. Neither CLI has a listing command.
+ */
+async function discoverFileModelsRemote(
+	agentId: 'qwen3-coder' | 'hermes',
+	sshRemote: SshRemoteConfig
+): Promise<string[]> {
+	if (agentId === 'qwen3-coder') {
+		const files = await readRemoteTextFiles(
+			sshRemote,
+			[`"\${QWEN_HOME:-$HOME/.qwen}"/${QWEN_SETTINGS_FILE}`],
+			'remote Qwen Code settings'
+		);
+		return qwenModelList(files[0]?.text ?? null);
+	}
+	const files = await readRemoteTextFiles(
+		sshRemote,
+		[
+			`"\${HERMES_HOME:-$HOME/.hermes}"/${HERMES_CONFIG_FILE}`,
+			`"\${HERMES_HOME:-$HOME/.hermes}"/${HERMES_MODELS_CACHE_FILE}`,
+		],
+		'remote Hermes config'
+	);
+	const textOf = (name: string): string | null =>
+		files.find(({ path }) => path.endsWith(`/${name}`))?.text ?? null;
+	return hermesModelList(textOf(HERMES_CONFIG_FILE), textOf(HERMES_MODELS_CACHE_FILE));
+}
+
+/**
+ * Read the Grok `models_cache.json` of an account on an SSH remote, parsed by
+ * the same rules as this machine's (`parseGrokModelsCache`, which keeps only
+ * ids, windows and efforts; the file's credentials never leave memory).
+ *
+ * `grokHome` is the agent's own `GROK_HOME` when its settings name one, so an
+ * agent on a second account lists that account's models. Without one the
+ * remote's own `GROK_HOME`, else `~/.grok`, is read. Null when the file is
+ * missing, malformed or unreachable.
+ */
+export async function readRemoteGrokModelsCache(
+	sshRemote: SshRemoteConfig,
+	grokHome: string | undefined
+): Promise<GrokModelsCacheRead | null> {
+	const dir = grokHome?.trim()
+		? shellEscapeRemotePath(grokHome.trim())
+		: '"${GROK_HOME:-$HOME/.grok}"';
+	const files = await readRemoteTextFiles(
+		sshRemote,
+		[`${dir}/models_cache.json`],
+		'remote Grok model catalog'
+	);
+	return files.length > 0 ? parseGrokModelsCache(files[0].text) : null;
+}
 
 /**
  * Copilot CLI's models for an agent on an SSH remote.
@@ -238,9 +311,9 @@ async function discoverCopilotModelsRemote(sshRemote: SshRemoteConfig): Promise<
 }
 
 /**
- * Discover available models for an agent on a remote SSH host.
- * Uses the agent's `models` subcommand over SSH, supplemented by models
- * from remote opencode.json config files for OpenCode agents.
+ * Discover available models for an agent on a remote SSH host, by the same
+ * route local discovery takes: the CLI's own listing command over SSH
+ * (`REMOTE_MODEL_LIST_ARGS`), or the files the CLI keeps on the remote.
  * Returns an empty array on timeout, non-zero exit, or unknown agent.
  * Throws on unexpected errors (e.g., SSH config issues, parsing bugs).
  */
@@ -270,11 +343,18 @@ export async function discoverModelsRemote(
 		return models;
 	}
 
-	if (agentId === 'codex' || agentId === 'copilot-cli') {
+	if (
+		agentId === 'codex' ||
+		agentId === 'copilot-cli' ||
+		agentId === 'qwen3-coder' ||
+		agentId === 'hermes'
+	) {
 		const models =
 			agentId === 'codex'
 				? await discoverCodexModelsRemote(sshRemote)
-				: await discoverCopilotModelsRemote(sshRemote);
+				: agentId === 'copilot-cli'
+					? await discoverCopilotModelsRemote(sshRemote)
+					: await discoverFileModelsRemote(agentId, sshRemote);
 		logger.info(
 			`Discovered ${models.length} models for ${agentId} on remote ${sshRemote.host}`,
 			LOG_CONTEXT
@@ -285,10 +365,11 @@ export async function discoverModelsRemote(
 		return models;
 	}
 
-	// Only CLIs with a real `models` subcommand are asked, the same set local
-	// discovery asks. Any other CLI would read `models` as a prompt and run a
+	// Only CLIs with a real listing command are asked, the same command local
+	// discovery runs. Any other CLI would read the word as a prompt and run a
 	// turn over ssh, so it lists nothing here, as it does locally.
-	if (!REMOTE_MODELS_SUBCOMMAND_AGENTS.has(agentId)) {
+	const listArgs = REMOTE_MODEL_LIST_ARGS[agentId];
+	if (!listArgs) {
 		logger.debug(`No remote model discovery for ${agentId}`, LOG_CONTEXT);
 		return [];
 	}
@@ -302,7 +383,7 @@ export async function discoverModelsRemote(
 
 	const remoteOptions: RemoteCommandOptions = {
 		command: agentDef.binaryName,
-		args: agentId === 'omp' ? ['models', '--json'] : ['models'],
+		args: [...listArgs],
 		env: sshRemote.remoteEnv,
 	};
 
@@ -328,6 +409,27 @@ export async function discoverModelsRemote(
 		);
 
 		const result = await Promise.race([resultPromise, timeoutPromise]);
+
+		// Pi prints its table to stderr and Droid its help to both streams, so
+		// both are parsed, and a listing counts even when the CLI exits non-zero.
+		if (agentId === 'pi' || agentId === 'factory-droid') {
+			const output = stripAnsi(`${result.stdout}\n${result.stderr}`);
+			const models = agentId === 'pi' ? parsePiModelList(output) : parseDroidModelList(output);
+			if (models.length === 0 && result.exitCode !== 0) {
+				logger.warn(
+					`Remote model discovery for "${agentDef.name}" exited with code ${result.exitCode}`,
+					LOG_CONTEXT,
+					{ stderr: result.stderr }
+				);
+				return [];
+			}
+			logger.info(
+				`Discovered ${models.length} models for "${agentDef.name}" on remote ${sshRemote.host}`,
+				LOG_CONTEXT
+			);
+			if (models.length > 0) remoteModelCache.set(cacheKey, { models, timestamp: Date.now() });
+			return models;
+		}
 
 		if (result.exitCode !== 0) {
 			logger.warn(

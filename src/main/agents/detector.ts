@@ -24,6 +24,15 @@ import {
 	fetchCopilotModelsFromApi,
 	readCopilotConfiguredModel,
 } from './copilot-model-catalog';
+import {
+	CLI_MODEL_LIST_TIMEOUT_MS,
+	DROID_LIST_MODELS_ARGS,
+	PI_LIST_MODELS_ARGS,
+	parseDroidModelList,
+	parsePiModelList,
+	readHermesModelList,
+	readQwenModelList,
+} from './cli-model-catalogs';
 import { captureException } from '../utils/sentry';
 import { getAgentCapabilities } from './capabilities';
 import {
@@ -79,6 +88,23 @@ const LOG_CONTEXT = 'AgentDetector';
 /** A record's own entry, never one inherited from `Object.prototype`. */
 function ownEntry<T>(record: Record<string, T>, key: string): T | undefined {
 	return Object.prototype.hasOwnProperty.call(record, key) ? record[key] : undefined;
+}
+
+/**
+ * The menu a Grok `models_cache.json` read gives when nothing better is known:
+ * its models, or the efforts it lists for `model`. Undefined when the cache
+ * says nothing for the question (no cache, or no model named for an effort).
+ * Local discovery without a live observation and SSH remote discovery both
+ * answer from this.
+ */
+export function grokCacheOptions(
+	cache: GrokModelsCacheRead | null,
+	isModel: boolean,
+	model: string | undefined
+): string[] | undefined {
+	if (!cache) return undefined;
+	if (isModel) return cache.models;
+	return model ? ownEntry(cache.efforts, model) : undefined;
 }
 
 /** What Maestro takes from Grok's own `$GROK_HOME/models_cache.json`. */
@@ -719,8 +745,12 @@ export class AgentDetector {
 		// A transient `omp models --json` / `kilo models` failure returns an empty
 		// list. Don't cache that, or the picker stays empty for the whole TTL even
 		// after the CLI recovers; let the next call retry. (Both always have a
-		// non-empty catalog on a working install, so empty means failure.)
-		if ((agentId === 'omp' || agentId === 'kilo') && models.length === 0) {
+		// non-empty catalog on a working install, so empty means failure. So does
+		// `droid exec --help`, which lists the built-in models signed in or not.)
+		if (
+			(agentId === 'omp' || agentId === 'kilo' || agentId === 'factory-droid') &&
+			models.length === 0
+		) {
 			return models;
 		}
 		// Same for a failed `agy models` (signed out, CLI updating), and for a read
@@ -795,11 +825,7 @@ export class AgentDetector {
 			const fromCache = (
 				reason: AgentDiscoveryResult['reason'] = 'discovery-unavailable'
 			): AgentDiscoveryResult => {
-				const values = isModel
-					? cacheRead?.models
-					: context?.model && cacheRead
-						? ownEntry(cacheRead.efforts, context.model)
-						: undefined;
+				const values = grokCacheOptions(cacheRead, isModel, context?.model);
 				return values ? discovered(values) : fallback(reason);
 			};
 			const launch = { command, env, cwd: context.cwd };
@@ -1141,6 +1167,39 @@ export class AgentDetector {
 							models.push(modelId);
 						}
 					}
+					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
+					return models;
+				}
+
+				case 'pi':
+				case 'factory-droid': {
+					// Neither has a `models` subcommand (both would run `models` as a
+					// prompt); each prints its list from a flag that never starts a turn.
+					// Pi writes its table to stderr, so both streams are parsed.
+					const isPi = agentId === 'pi';
+					const result = await execFileNoThrow(
+						command,
+						[...(isPi ? PI_LIST_MODELS_ARGS : DROID_LIST_MODELS_ARGS)],
+						undefined,
+						{ env, input: '', timeout: CLI_MODEL_LIST_TIMEOUT_MS }
+					);
+					const output = `${result.stdout}\n${result.stderr}`;
+					const models = isPi ? parsePiModelList(output) : parseDroidModelList(output);
+					if (result.exitCode !== 0 && models.length === 0) {
+						logger.warn(
+							`CLI model discovery failed for ${agentId}: exit code ${result.exitCode}`,
+							LOG_CONTEXT,
+							{ stderr: result.stderr }
+						);
+					}
+					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
+					return models;
+				}
+
+				case 'qwen3-coder':
+				case 'hermes': {
+					// No listing command either; both keep their list on disk.
+					const models = agentId === 'hermes' ? readHermesModelList(env) : readQwenModelList(env);
 					logger.info(`Discovered ${models.length} models for ${agentId}`, LOG_CONTEXT);
 					return models;
 				}

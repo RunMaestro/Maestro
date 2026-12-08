@@ -59,6 +59,7 @@ import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
 import {
 	discoverAgentModels,
 	discoverModelsRemote,
+	readRemoteGrokModelsCache,
 	SSH_MODEL_TIMEOUT_MS,
 } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
@@ -68,7 +69,7 @@ import type {
 	AgentDiscoveryResult,
 	AgentDiscoverySelection,
 } from '../../../shared/types';
-import type { ModelDiscoveryContext } from '../../agents/detector';
+import { grokCacheOptions, type ModelDiscoveryContext } from '../../agents/detector';
 import {
 	createSshRemoteStoreAdapter,
 	resolveSshLaunchTarget,
@@ -1910,8 +1911,28 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			);
 			if (target.kind === 'unresolved') return unavailable('remote-unresolved');
 			if (target.kind === 'remote') {
-				// The old remote command has no account/cwd/env scope. Never use it for
-				// Grok, nor silently try the local detector when a remote is unavailable.
+				// Grok on a remote answers from its account's own models_cache.json,
+				// the menu a local Grok shows without a live observation, scoped to
+				// the agent's GROK_HOME so a second account lists its own models.
+				const isEffort = ['effort', 'reasoningEffort'].includes(optionKey);
+				if (request.providerId === 'grok' && (optionKey === 'model' || isEffort)) {
+					const grokHome = selection.customEnvVars?.GROK_HOME ?? provider.customEnvVars?.GROK_HOME;
+					const values = grokCacheOptions(
+						await readRemoteGrokModelsCache(target.remote, grokHome),
+						optionKey === 'model',
+						model?.trim() || undefined
+					);
+					if (!values?.length) return unavailable('discovery-unavailable');
+					const stale = !!configuredValue && !values.includes(configuredValue);
+					return {
+						status: stale ? 'configured-fallback' : 'discovered',
+						options: [...new Set([...values, ...(configuredValue ? [configuredValue] : [])])],
+						configuredValue,
+						...(stale ? { reason: 'metadata-unavailable' as const } : {}),
+					};
+				}
+				// Every other remote command has no account/cwd/env scope, and the
+				// local detector is never a stand-in for a remote that is unavailable.
 				if (request.providerId === 'grok' || optionKey !== 'model') {
 					return unavailable('remote-unqualified');
 				}

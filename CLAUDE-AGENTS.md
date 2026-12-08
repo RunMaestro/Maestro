@@ -164,7 +164,7 @@ moderator dropdown does not filter on it, and offers any installed provider.
 - **Thinking Display:** Streams `assistant.reasoning_delta` / `assistant.reasoning` into Maestro's thinking panel
 - **Images:** Prompt-embedded `@/tmp/...` mentions (maps Maestro uploads to Copilot file/image mentions)
 - **Session Storage:** `~/.copilot/session-state/<session-id>/` (local and SSH-remote)
-- **Model Discovery:** Fetches available models from [models.dev](https://models.dev) (github-copilot provider) with a 3s timeout, falling back to the user's configured model in `~/.copilot/config.json`. See `readCopilotConfiguredModel` / `fetchCopilotModelsFromApi` in `src/main/agents/detector.ts`.
+- **Model Discovery:** Fetches available models from [models.dev](https://models.dev) (github-copilot provider) with a 3s timeout, falling back to the user's configured model in `~/.copilot/config.json` (over SSH, the remote's `$COPILOT_CONFIG_DIR/config.json`). See `src/main/agents/copilot-model-catalog.ts`.
 - **Known Limitations:**
   - **SSH interactive mode:** PTY-based interactive Copilot sessions do not go through `wrapSpawnWithSsh()`, so interactive Copilot over SSH remote is not supported. Batch mode (`-p`) over SSH works correctly via the standard child-process spawner.
 
@@ -179,7 +179,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **Resume:** `--resume <session-id>` headless; ACP needs an advertised `loadSession`. The session ID (UUIDv7) arrives on the final `end` event headless
 - **Accounts:** `GROK_HOME` (default `~/.grok`) is the state root and profile key, not a billing identity; `GROK_AUTH_PATH` / `GROK_AUTH` select credentials independently, so such profiles are withheld rather than merged
 - **Session Storage:** `$GROK_HOME/sessions/<percent-encoded-cwd>/<session-uuid>/` (`summary.json`, `chat_history.jsonl`, `usage.json`), local and SSH-remote
-- **Models / effort:** `-m` and `--reasoning-effort`, both empty by default (inherit). Options come from an owned local ACP observation (`AgentDetector.discoverGrokOptions`); an SSH remote keeps the configured value only. Context window defaults to 0 (unknown)
+- **Models / effort:** `-m` and `--reasoning-effort`, both empty by default (inherit). Options come from an owned local ACP observation (`AgentDetector.discoverGrokOptions`), else the account's `models_cache.json`; an SSH remote reads its own `models_cache.json` (the agent's `GROK_HOME`, else the remote's) through `readRemoteGrokModelsCache()`. Context window defaults to 0 (unknown)
 - **Tool Display / usage:** `tool_call` / `tool_call_update` become badges (readable output from ACP `content` blocks; non-zero `exit_code` marks failure). Usage per model call is summed and reported on `end` with `total_cost_usd` (observed on 1.0.41); unknown cost stays unknown
 - **Withheld:** image input (the prompt-file plan refuses image turns; no tool-read fallback), context merge, slash commands, group chat moderation, append system prompt, project memory, additional directories, stdin prompts, steering, interactive PTY mode
 
@@ -192,6 +192,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **Read-only:** Default for `exec`, no flag needed (CLI-enforced)
 - **YOLO Mode:** `--skip-permissions-unsafe` (same as batch mode)
 - **Session Storage:** `~/.factory/sessions/<encoded-project-path>/<uuid>.jsonl` (plus `<uuid>.settings.json` metadata)
+- **Model Discovery:** the `Available Models:` and `Custom Models:` sections of `droid exec --help`, minus `[Deprecated]` rows and Droid's `auto` (Maestro's word). Local and SSH (`src/main/agents/cli-model-catalogs.ts`)
 
 ### Antigravity CLI
 
@@ -218,6 +219,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **Read-only:** `--approval-mode plan` (`readOnlyCliEnforced: true` in definitions)
 - **YOLO Mode:** `-y`
 - **Working Directory:** `--include-directories <dir>`
+- **Model Discovery:** no listing command (`qwen models` would run as a prompt). Reads `$QWEN_HOME/settings.json` (default `~/.qwen`): `model.name`, the main-picker `modelProviders` entries, and `coder-model` under Qwen OAuth. Local and SSH (`src/main/agents/cli-model-catalogs.ts`)
 - **Login:** bare `qwen`, then `/auth` (the binary in `AGENT_LOGIN_COMMANDS` must equal the definition's `binaryName`; `definitions.test.ts` enforces that and the read-only parity for every agent)
 
 ### Hermes
@@ -227,6 +229,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **Prompt:** `-q <prompt>`, or `--query-file -` to read it from stdin
 - **Model:** `-m <model>`
 - **YOLO Mode:** `--yolo`
+- **Model Discovery:** no listing command (`hermes model` is an interactive wizard). Reads `$HERMES_HOME/config.yaml` (the default model and provider) and `provider_models_cache.json` (the models its picker cached for that provider). Local and SSH (`src/main/agents/cli-model-catalogs.ts`)
 - **Known Limitations:** plain-text output only (`supportsJsonOutput: false`, no parser), no resume, no read-only mode, no session storage, no thinking display
 
 ### Pi
@@ -236,6 +239,7 @@ Beta, tier-1 qualification pending: no Grok binary is qualified (`GROK_CAPABILIT
 - **Batch Mode:** `-p` (no `--` prompt separator; `noPromptSeparator: true`)
 - **Resume:** `--session <session-id>`
 - **Read-only:** `--tools read,grep,find,ls` (CLI-enforced)
+- **Model Discovery:** `pi --list-models` (prints its table to stderr), as `provider/model`. Local and SSH (`src/main/agents/cli-model-catalogs.ts`)
 - **Known Limitations:** no session storage
 
 ### Oh My Pi

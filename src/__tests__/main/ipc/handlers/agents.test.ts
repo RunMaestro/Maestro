@@ -2239,8 +2239,6 @@ describe('agents IPC handlers', () => {
 			${{ cwd, sessionSshRemoteConfig: false }}                                                           | ${'invalid-context'}                | ${['saved-model']}
 			${{ cwd, sessionSshRemoteConfig: null }}                                                            | ${'invalid-context'}                | ${['saved-model']}
 			${{ kind: 'provider-settings', cwd, customPath: '' }}                                               | ${'executable-context-unavailable'} | ${['saved-model']}
-			${{ cwd, sshRemoteId: 'remote' }}                                                                   | ${'remote-unqualified'}             | ${['saved-model']}
-			${{ cwd, sessionSshRemoteConfig: { enabled: true, remoteId: 'remote' } }}                           | ${'remote-unqualified'}             | ${['saved-model']}
 			${{ cwd, sessionSshRemoteConfig: { enabled: true, remoteId: null } }}                               | ${'remote-unresolved'}              | ${['saved-model']}
 			${{ cwd, sshRemoteId: 'absent' }}                                                                   | ${'remote-unresolved'}              | ${['saved-model']}
 			${{ cwd, sshRemoteId: 'disabled' }}                                                                 | ${'remote-unresolved'}              | ${['saved-model']}
@@ -2272,6 +2270,106 @@ describe('agents IPC handlers', () => {
 				expect(execFileNoThrow).not.toHaveBeenCalled();
 			}
 		);
+
+		describe('on an SSH remote', () => {
+			const remoteCache = {
+				identity: 'remote-account',
+				models: {
+					'grok-a': {
+						api_key: 'remote-secret',
+						info: {
+							context_window: 256000,
+							reasoning_efforts: [{ value: 'low' }, { value: 'high' }],
+						},
+					},
+					'grok-b': { info: {} },
+					'grok-hidden': { info: { hidden: true } },
+				},
+			};
+			const remoteFile = (text: string) => ({
+				exitCode: 0,
+				stdout: `___MAESTRO_REMOTE_FILE_START___ /home/dev/.grok/models_cache.json\n${text}\n___MAESTRO_REMOTE_FILE_END___\n`,
+				stderr: '',
+			});
+			const ask = (selection: Record<string, unknown>, optionKey: string) => {
+				const request = { providerId: 'grok', context: { kind: 'draft', ...selection } };
+				return optionKey === 'model'
+					? handlers.get('agents:getModels')!({} as never, request as never)
+					: handlers.get('agents:getConfigOptions')!(
+							{} as never,
+							request as never,
+							optionKey as never
+						);
+			};
+
+			it.each([
+				{ cwd, sshRemoteId: 'remote' },
+				{ cwd, sessionSshRemoteConfig: { enabled: true, remoteId: 'remote' } },
+			])(
+				"lists the remote account's models and efforts from its models_cache.json (%o)",
+				async (selection) => {
+					vi.mocked(execFileNoThrow).mockResolvedValue(remoteFile(JSON.stringify(remoteCache)));
+
+					expect(await ask({ ...selection, model: 'grok-a' }, 'model')).toEqual({
+						status: 'discovered',
+						options: ['grok-a', 'grok-b'],
+						configuredValue: 'grok-a',
+					});
+					expect(await ask({ ...selection, model: 'grok-a' }, 'reasoningEffort')).toEqual({
+						status: 'discovered',
+						options: ['low', 'high'],
+						configuredValue: 'high',
+					});
+					// The agent's own GROK_HOME scopes the read to its account.
+					expect(buildSshCommand).toHaveBeenCalledWith(
+						expect.objectContaining({ id: 'remote' }),
+						expect.objectContaining({
+							command: 'sh',
+							args: ['-c', expect.stringContaining(`${providerEnv.GROK_HOME}'/models_cache.json`)],
+						})
+					);
+					expect(mockAgentDetector.discoverGrokOptions).not.toHaveBeenCalled();
+				}
+			);
+
+			it('keeps a configured model the remote cache does not list, marked stale', async () => {
+				vi.mocked(execFileNoThrow).mockResolvedValue(remoteFile(JSON.stringify(remoteCache)));
+
+				expect(await ask({ cwd, sshRemoteId: 'remote' }, 'model')).toEqual({
+					status: 'configured-fallback',
+					options: ['grok-a', 'grok-b', 'saved-model'],
+					configuredValue: 'saved-model',
+					reason: 'metadata-unavailable',
+				});
+			});
+
+			it('falls back to the configured values when the remote has no cache', async () => {
+				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
+				expect(await ask({ cwd, sshRemoteId: 'remote' }, 'model')).toMatchObject({
+					reason: 'discovery-unavailable',
+					options: ['saved-model'],
+				});
+				expect(await ask({ cwd, sshRemoteId: 'remote' }, 'effort')).toMatchObject({
+					reason: 'discovery-unavailable',
+					options: ['high'],
+				});
+			});
+
+			it('reads the remote default account when the agent names no GROK_HOME', async () => {
+				mockAgentConfigsStore.get.mockReturnValue({ grok: { model: 'saved-model' } });
+				vi.mocked(execFileNoThrow).mockResolvedValue(remoteFile(JSON.stringify(remoteCache)));
+
+				await ask({ cwd, sshRemoteId: 'remote' }, 'model');
+
+				expect(buildSshCommand).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.objectContaining({
+						args: ['-c', expect.stringContaining('"${GROK_HOME:-$HOME/.grok}"/models_cache.json')],
+					})
+				);
+			});
+		});
 
 		it('keeps cleared provider settings unavailable rather than restoring saved model or effort', async () => {
 			mockAgentDetector.discoverGrokOptions
@@ -2850,17 +2948,134 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
 			});
 
-			it.each(['qwen3-coder', 'pi', 'hermes', 'factory-droid'])(
-				'runs nothing on SSH for %s, whose CLI has no `models` subcommand',
+			it.each([
+				{
+					agentId: 'pi',
+					args: ['--list-models'],
+					// Pi prints its table to stderr.
+					stdout: '',
+					stderr: [
+						'provider   model              context  max-out  thinking  images',
+						'anthropic  claude-opus-5-5    1M       128K     yes       yes',
+						'openai     gpt-6.1-sol        400K     128K     yes       yes',
+						'',
+					].join('\n'),
+					models: ['anthropic/claude-opus-5-5', 'openai/gpt-6.1-sol'],
+				},
+				{
+					agentId: 'factory-droid',
+					args: ['exec', '--help'],
+					stdout: [
+						'Available Models:',
+						'  auto                         Auto Model',
+						'  claude-opus-5-5              Opus 5.5 (default)',
+						'  gpt-5.4-mini-fast            GPT-5.4 Mini Fast Mode [Deprecated]',
+						'  glm-5.3                      GLM-5.3',
+						'',
+						'Custom Models:',
+						'  custom:My-Local-Qwen-0       My Local Qwen',
+						'',
+						'Model details:',
+						'  - Opus 5.5: supports reasoning: Yes',
+					].join('\n'),
+					stderr: '',
+					models: ['claude-opus-5-5', 'glm-5.3', 'custom:My-Local-Qwen-0'],
+				},
+			])(
+				'lists $agentId models on SSH with its listing command, never a bare `models` prompt',
+				async ({ agentId, args, stdout, stderr, models }) => {
+					mockSshRemotes([
+						{ id: 'remote-list', host: 'list.example.com', user: 'dev', enabled: true },
+					]);
+					vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout, stderr });
+
+					const handler = handlers.get('agents:getModels');
+					expect(await handler!({} as any, agentId, false, 'remote-list')).toEqual(models);
+					expect(buildSshCommand).toHaveBeenCalledWith(
+						expect.objectContaining({ id: 'remote-list' }),
+						expect.objectContaining({ args })
+					);
+					expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
+				}
+			);
+
+			it("lists Qwen Code models on SSH from the remote's settings.json", async () => {
+				mockSshRemotes([
+					{ id: 'remote-qwen', host: 'qwen.example.com', user: 'dev', enabled: true },
+				]);
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout: [
+						'___MAESTRO_REMOTE_FILE_START___ /home/dev/.qwen/settings.json',
+						JSON.stringify({
+							model: { name: 'qwen3-coder-plus' },
+							modelProviders: {
+								openai: [{ id: 'gpt-6.1' }, { id: 'tiny', fastOnly: true }],
+							},
+						}),
+						'___MAESTRO_REMOTE_FILE_END___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:getModels');
+				expect(await handler!({} as any, 'qwen3-coder', false, 'remote-qwen')).toEqual([
+					'qwen3-coder-plus',
+					'gpt-6.1',
+					'coder-model',
+				]);
+				const remoteOptions = vi.mocked(buildSshCommand).mock.calls[0][1];
+				expect(remoteOptions).toMatchObject({ command: 'sh' });
+				expect(remoteOptions.args?.[1]).toContain('"${QWEN_HOME:-$HOME/.qwen}"/settings.json');
+			});
+
+			it("lists Hermes models on SSH from the remote's config.yaml and picker cache", async () => {
+				mockSshRemotes([
+					{ id: 'remote-hermes', host: 'hermes.example.com', user: 'dev', enabled: true },
+				]);
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout: [
+						'___MAESTRO_REMOTE_FILE_START___ /home/dev/.hermes/config.yaml',
+						'model:',
+						'  default: anthropic/claude-opus-5.5',
+						'  provider: openrouter',
+						'___MAESTRO_REMOTE_FILE_END___',
+						'___MAESTRO_REMOTE_FILE_START___ /home/dev/.hermes/provider_models_cache.json',
+						JSON.stringify({
+							openrouter: { models: ['openai/gpt-6.1', 'anthropic/claude-opus-5.5'] },
+							nous: { models: ['other-provider-model'] },
+						}),
+						'___MAESTRO_REMOTE_FILE_END___',
+						'',
+					].join('\n'),
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:getModels');
+				expect(await handler!({} as any, 'hermes', false, 'remote-hermes')).toEqual([
+					'anthropic/claude-opus-5.5',
+					'openai/gpt-6.1',
+				]);
+				const script = vi.mocked(buildSshCommand).mock.calls[0][1].args?.[1];
+				expect(script).toContain('"${HERMES_HOME:-$HOME/.hermes}"/config.yaml');
+				expect(script).toContain('"${HERMES_HOME:-$HOME/.hermes}"/provider_models_cache.json');
+			});
+
+			it.each(['qwen3-coder', 'hermes', 'pi', 'factory-droid'])(
+				'never asks %s for its models with a bare `models` word, which it would run as a prompt',
 				async (agentId) => {
 					mockSshRemotes([
 						{ id: 'remote-plain', host: 'plain.example.com', user: 'dev', enabled: true },
 					]);
+					vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
 
 					const handler = handlers.get('agents:getModels');
-					expect(await handler!({} as any, agentId, false, 'remote-plain')).toEqual([]);
-					expect(buildSshCommand).not.toHaveBeenCalled();
-					expect(execFileNoThrow).not.toHaveBeenCalled();
+					await handler!({} as any, agentId, false, 'remote-plain');
+					for (const [, options] of vi.mocked(buildSshCommand).mock.calls) {
+						expect(options.args).not.toContain('models');
+					}
 				}
 			);
 
