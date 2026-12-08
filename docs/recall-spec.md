@@ -93,7 +93,7 @@ Cmd+Enter, or a right-click on a result, opens a menu with exactly four items:
 | ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
 | Hotkey              | Cmd+Shift+/ (`['Meta', 'Shift', '/']`, id `recall`). The matcher treats Shift strictly, so Cmd+/ (help) is unaffected. |
 | Command palette     | "Recall: Search All Agents"                                                                                            |
-| Hamburger menu      | "Recall", right after Computer History                                                                                 |
+| Hamburger menu      | "Recall", in alphabetical order among the Encore rows (after Quick Chat)                                               |
 | Tab-bar search menu | "Search Messages (all agents)", below the existing "(this agent's tabs)" row                                           |
 | `UI_SURFACES`       | `recall`, so `maestro-cli open recall` opens it                                                                        |
 
