@@ -27,6 +27,7 @@ import type { Session } from '../../types';
 import { useSessionStore, selectActiveSession, updateAiTab } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
+import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
 import type { MainPanelHandle } from '../../components/MainPanel';
 import type { RightPanelHandle } from '../../components/RightPanel';
 
@@ -125,11 +126,10 @@ export function useQuickActionsHandlers(
 	// wake App via this hook. All Quick Actions handlers resolve the active
 	// agent at event time via getState().
 	const markdownEditMode = useSettingsStore((s) => s.markdownEditMode);
-	const chatRawTextMode = useSettingsStore((s) => s.chatRawTextMode);
 
 	// --- Store actions (stable via getState) ---
 	const { setSessions } = useSessionStore.getState();
-	const { setMarkdownEditMode, setChatRawTextMode } = useSettingsStore.getState();
+	const { setMarkdownEditMode } = useSettingsStore.getState();
 	const { setSuccessFlashNotification } = useUIStore.getState();
 
 	const handleQuickActionsToggleReadOnlyMode = useCallback(() => {
@@ -261,9 +261,9 @@ export function useQuickActionsHandlers(
 		if (activeSession?.activeFileTabId) {
 			setMarkdownEditMode(!markdownEditMode);
 		} else {
-			setChatRawTextMode(!chatRawTextMode);
+			toggleChatRawTextMode();
 		}
-	}, [markdownEditMode, chatRawTextMode]);
+	}, [markdownEditMode]);
 
 	const handleQuickActionsSummarizeAndContinue = useCallback(
 		() => handleSummarizeAndContinue(),

@@ -157,6 +157,7 @@ import { useCueVisibilityWiring } from './hooks/cue/useCueVisibilityWiring';
 import { useLayerStack } from './contexts/LayerStackContext';
 import { notifyToast } from './stores/notificationStore';
 import { notifyCenterFlash } from './stores/centerFlashStore';
+import { toggleChatRawTextMode } from './services/chatRawTextMode';
 import { useComposerInputStore } from './stores/composerInputStore';
 import { useModalActions, useModalStore } from './stores/modalStore';
 import { GitStatusProvider } from './contexts/GitStatusContext';
@@ -1275,9 +1276,7 @@ function MaestroConsoleInner() {
 	} = useGroupChatHandlers();
 
 	const handleToggleGroupChatMarkdownMode = useCallback(() => {
-		const { chatRawTextMode: currentMode, setChatRawTextMode: setCurrentMode } =
-			useSettingsStore.getState();
-		setCurrentMode(!currentMode);
+		toggleChatRawTextMode();
 	}, []);
 
 	const handleGroupChatFlashNotification = useCallback((message: string) => {
