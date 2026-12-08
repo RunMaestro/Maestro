@@ -749,4 +749,62 @@ describe('agentSessions:getGlobalStats discovery', () => {
 		const stats = await getGlobalStats();
 		expect(stats.totalSessions).toBe(0);
 	});
+
+	it('re-derives unchanged Claude transcripts with 1h cache writes at 2x input and rescales archived cost', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		const line = JSON.stringify({
+			type: 'assistant',
+			requestId: 'req_1h',
+			message: {
+				id: 'msg_1h',
+				model: 'claude-sonnet-4-6',
+				usage: {
+					input_tokens: 0,
+					output_tokens: 0,
+					cache_creation_input_tokens: 1_000_000,
+					cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+				},
+			},
+		});
+		await realFs.writeFile(path.join(projects, 'live.jsonl'), `${line}\n`);
+
+		const cachedEntry = (costUsd: number, archived = false) => ({
+			messages: 1,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 1_000_000,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			costUsd,
+			// Newer than the file, so only the version bump forces re-derivation.
+			fileMtimeMs: Date.now() + 60_000,
+			archived,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: GLOBAL_STATS_CACHE_VERSION - 1,
+			lastUpdated: 0,
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/live': cachedEntry(3.75),
+						'-Users-a/gone': cachedEntry(3.75, true),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		const stats = (await getGlobalStats()) as unknown as {
+			totalCostUsd: number;
+		};
+
+		// Live re-parsed from $3.75 (1.25x) to $6 (2x); archived $3.75 scaled by 6/3.75 to $6.
+		expect(stats.totalCostUsd).toBeCloseTo(12, 10);
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(saved.version).toBe(GLOBAL_STATS_CACHE_VERSION);
+		expect(saved.providers['claude-code'].sessions['-Users-a/live'].costUsd).toBeCloseTo(6, 10);
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(6, 10);
+	});
 });

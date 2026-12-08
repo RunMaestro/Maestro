@@ -123,8 +123,10 @@ export interface SessionStatsCache {
  * - v6: `tokens` counts cache reads and writes too (it was input + output only,
  *       about 1% of what a session is billed for), and `tokenSplit` is stored.
  *       Upgraded in place; archived sessions keep a rescaled total, no split.
+ * - v7: Claude 1-hour cache writes (`cache_creation.ephemeral_1h_input_tokens`)
+ *       billed at 2x input and model pricing updated. Upgraded in place.
  */
-export const STATS_CACHE_VERSION = 6;
+export const STATS_CACHE_VERSION = 7;
 
 /**
  * Oldest per-project cache version with the CURRENT shape. Anything from here up
@@ -274,8 +276,9 @@ export interface GlobalStatsCache {
  * v5: Claude usage counted once per API response instead of once per JSONL line.
  * v6: Claude subagent transcripts priced into their parent session.
  * v7: Claude messages counted as prompts and responses, not transcript lines.
+ * v8: Claude 1-hour cache writes billed at 2x input and model pricing updated.
  */
-export const GLOBAL_STATS_CACHE_VERSION = 7;
+export const GLOBAL_STATS_CACHE_VERSION = 8;
 
 /**
  * Oldest global cache version with the current shape whose CLAUDE entries can be

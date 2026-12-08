@@ -38,6 +38,8 @@ vi.mock('fs/promises', () => ({
 		readdir: vi.fn(),
 		stat: vi.fn(),
 		access: vi.fn(),
+		mkdir: vi.fn().mockResolvedValue(undefined),
+		writeFile: vi.fn().mockResolvedValue(undefined),
 	},
 }));
 
@@ -47,7 +49,10 @@ vi.mock('../../../main/utils/jsonl-stream', async () =>
 );
 
 import fs from 'fs/promises';
-import { CodexSessionStorage } from '../../../main/storage/codex-session-storage';
+import {
+	CODEX_SESSION_CACHE_VERSION,
+	CodexSessionStorage,
+} from '../../../main/storage/codex-session-storage';
 import { readDirRemote, readFileRemote, statRemote } from '../../../main/utils/remote-fs';
 import { readFirstJsonlLine } from '../../../main/utils/jsonl-stream';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -585,5 +590,91 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		expect(readFirstJsonlLine).toHaveBeenCalledWith(other);
 		// The only whole read is the transcript stream of the match.
 		expect(vi.mocked(fs.readFile).mock.calls.map(([p]) => p)).toEqual([target]);
+	});
+
+	it('discards codex-sessions-cache.json from an older version and re-derives updated model cost', async () => {
+		const filePath =
+			'/home/user/.codex/sessions/2026/03/08/rollout-2026-03-08T03-10-28-019ccb6c-c0fd-7b70-92b7-558f514099c6.jsonl';
+		const mtimeMs = 1_773_000_000_000;
+		vi.spyOn(storage as any, 'findAllSessionFiles').mockResolvedValue([
+			{ filePath, filename: filePath.split('/').pop() },
+		]);
+		vi.mocked(fs.stat).mockResolvedValue({ size: 512, mtimeMs } as any);
+
+		const transcript = [
+			JSON.stringify({
+				timestamp: '2026-03-08T03:10:29.069Z',
+				type: 'session_meta',
+				payload: {
+					id: '019ccb6c-c0fd-7b70-92b7-558f514099c6',
+					cwd: '/test/project',
+				},
+			}),
+			JSON.stringify({
+				timestamp: '2026-03-08T03:10:30.000Z',
+				type: 'turn_context',
+				payload: { model: 'gpt-5.4' },
+			}),
+			JSON.stringify({
+				timestamp: '2026-03-08T03:10:31.000Z',
+				type: 'event_msg',
+				payload: {
+					type: 'token_count',
+					info: {
+						last_token_usage: {
+							input_tokens: 1_000_000,
+							cached_input_tokens: 0,
+							output_tokens: 0,
+							reasoning_output_tokens: 0,
+						},
+					},
+				},
+			}),
+		].join('\n');
+
+		const staleCache = JSON.stringify({
+			version: CODEX_SESSION_CACHE_VERSION - 1,
+			lastProcessedAt: mtimeMs,
+			sessions: {
+				[filePath]: {
+					fileMtimeMs: mtimeMs + 60_000,
+					session: {
+						sessionId: '019ccb6c-c0fd-7b70-92b7-558f514099c6',
+						projectPath: '/test/project',
+						timestamp: '2026-03-08T03:10:29.069Z',
+						modifiedAt: new Date(mtimeMs).toISOString(),
+						firstMessage: '',
+						messageCount: 0,
+						sizeBytes: 512,
+						inputTokens: 1_000_000,
+						outputTokens: 0,
+						cacheReadTokens: 0,
+						cacheCreationTokens: 0,
+						durationSeconds: 0,
+						byModel: [
+							{
+								model: 'gpt-5.4',
+								inputTokens: 1_000_000,
+								outputTokens: 0,
+								cacheReadTokens: 0,
+								cacheCreationTokens: 0,
+								costUsd: 1.25,
+								costEstimated: true,
+							},
+						],
+					},
+				},
+			},
+		});
+
+		vi.mocked(fs.readFile).mockImplementation(async (p) => {
+			if (String(p).endsWith('codex-sessions-cache.json')) return staleCache;
+			return transcript;
+		});
+
+		const sessions = await storage.listSessions('/test/project');
+		expect(sessions).toHaveLength(1);
+		// gpt-5.4 is $2.50/M input in the refreshed price table (was $1.25/M).
+		expect(sessions[0].byModel?.[0].costUsd).toBeCloseTo(2.5, 10);
 	});
 });

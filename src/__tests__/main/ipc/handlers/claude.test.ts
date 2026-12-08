@@ -2454,6 +2454,67 @@ not valid json at all
 			expect(saved.sessions.gone.tokens).toBe(2_000_000);
 			expect(saved.sessions.gone.derivedVersion).toBe(1);
 		});
+
+		it('re-derives unchanged transcripts with 1h cache writes at 2x input and rescales archived cost', async () => {
+			const fs = await listSessionFiles(['live.jsonl']);
+			const oneHourTranscript = `${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1h',
+				message: {
+					id: 'msg_1h',
+					model: 'claude-sonnet-4-6',
+					usage: {
+						input_tokens: 0,
+						output_tokens: 0,
+						cache_creation_input_tokens: 1_000_000,
+						cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+					},
+				},
+			})}\n`;
+			vi.mocked(fs.default.readFile).mockResolvedValue(oneHourTranscript as never);
+
+			const { loadStatsCache, saveStatsCache } = await import('../../../../main/utils/statsCache');
+			vi.mocked(loadStatsCache).mockResolvedValue({
+				version: 0,
+				sessions: {
+					live: {
+						messages: 1,
+						costUsd: 3.75,
+						sizeBytes: 100,
+						tokens: 1_000_000,
+						oldestTimestamp: null,
+						// Newer than the file (1000), so only the version bump triggers re-parse.
+						fileMtimeMs: 5000,
+					},
+					gone: {
+						messages: 1,
+						costUsd: 3.75,
+						sizeBytes: 100,
+						tokens: 1_000_000,
+						oldestTimestamp: null,
+						fileMtimeMs: 5000,
+						archived: true,
+					},
+				},
+				totals: {
+					totalSessions: 2,
+					totalMessages: 2,
+					totalCostUsd: 7.5,
+					totalSizeBytes: 200,
+					totalTokens: 2_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			const handler = handlers.get('claude:getProjectStats')!;
+			const result = (await handler({} as any, '/test/project')) as { totalCostUsd: number };
+
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.sessions.live.costUsd).toBeCloseTo(6, 10);
+			expect(saved.sessions.gone.costUsd).toBeCloseTo(6, 10);
+			expect(result.totalCostUsd).toBeCloseTo(12, 10);
+		});
 	});
 
 	describe('claude:getProjectStats unreadable transcripts', () => {
