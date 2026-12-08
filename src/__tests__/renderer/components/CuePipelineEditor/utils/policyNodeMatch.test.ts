@@ -5,7 +5,11 @@ import {
 	resolvePolicySafeFix,
 } from '../../../../../renderer/components/CuePipelineEditor/utils/policyNodeMatch';
 import type { CuePolicyViolation } from '../../../../../shared/cue/policy-contracts';
-import type { CuePipeline, PipelineNode } from '../../../../../shared/cue-pipeline-types';
+import type {
+	CuePipeline,
+	PipelineEdge,
+	PipelineNode,
+} from '../../../../../shared/cue-pipeline-types';
 
 function makeTriggerNode(
 	id: string,
@@ -66,8 +70,13 @@ function makeCommandNode(
 	};
 }
 
-function makePipeline(id: string, name: string, nodes: PipelineNode[]): CuePipeline {
-	return { id, name, color: '#06b6d4', nodes, edges: [] };
+function makePipeline(
+	id: string,
+	name: string,
+	nodes: PipelineNode[],
+	edges: PipelineEdge[] = []
+): CuePipeline {
+	return { id, name, color: '#06b6d4', nodes, edges };
 }
 
 function makeViolation(overrides: Partial<CuePolicyViolation> = {}): CuePolicyViolation {
@@ -221,6 +230,51 @@ describe('policyNodeMatch & resolvePolicySafeFix', () => {
 		expect(resolvePolicySafeFix(untargeted, [p1])).toBeNull();
 	});
 
+	it('does not widen agent permission_mode when current mode is already equal or stricter', () => {
+		const p1 = makePipeline('p1', 'Pipeline A', [
+			makeAgentNode('agent-ro', 'key-ro', 'readonly'),
+			makeAgentNode('agent-std', 'key-std', 'standard'),
+			makeAgentNode('agent-full', 'key-full', 'full'),
+		]);
+
+		const roViolation = makeViolation({
+			policyId: 'cue.critical.unattended-full-access',
+			tier: 3,
+			nodeKey: 'key-ro',
+			safeFix: {
+				label: "Switch permission_mode to 'standard'",
+				patch: { permission_mode: 'standard' },
+			},
+		});
+		expect(resolvePolicySafeFix(roViolation, [p1])).toBeNull();
+
+		const stdViolation = makeViolation({
+			policyId: 'cue.critical.unattended-full-access',
+			tier: 3,
+			nodeKey: 'key-std',
+			safeFix: {
+				label: "Switch permission_mode to 'standard'",
+				patch: { permission_mode: 'standard' },
+			},
+		});
+		expect(resolvePolicySafeFix(stdViolation, [p1])).toBeNull();
+
+		const fullViolation = makeViolation({
+			policyId: 'cue.critical.unattended-full-access',
+			tier: 3,
+			nodeKey: 'key-full',
+			safeFix: {
+				label: "Switch permission_mode to 'standard'",
+				patch: { permission_mode: 'standard' },
+			},
+		});
+		expect(resolvePolicySafeFix(fullViolation, [p1])).toEqual({
+			pipelineId: 'p1',
+			nodeId: 'agent-full',
+			update: { permissionMode: 'standard' },
+		});
+	});
+
 	it('translates shell_arg_mode env-only on POSIX and returns null on Windows-local or no-op rewrites', () => {
 		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 		const p1 = makePipeline('p1', 'Pipeline A', [
@@ -311,6 +365,221 @@ describe('policyNodeMatch & resolvePolicySafeFix', () => {
 				},
 			});
 			expect(resolvePolicySafeFix(violation, [p1])).toBeNull();
+		}
+	});
+
+	it('resolves trigger-field fixes to the feeding trigger when nodeKey is a downstream agent or command', () => {
+		const agentPipeline = makePipeline(
+			'p1',
+			'Agent Pipe',
+			[
+				makeTriggerNode('trig-1', undefined, { interval_minutes: 0.1 }),
+				makeAgentNode('agent-1', 'target-agent-key', 'standard'),
+			],
+			[{ id: 'e1', source: 'trig-1', target: 'agent-1', mode: 'pass' }]
+		);
+
+		const agentKeyViolation = makeViolation({
+			nodeKey: 'target-agent-key',
+			safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+			blastRadius: {
+				summary: 'Too frequent.',
+				affectedAgents: ['Agent agent-1'],
+				affectedSubscriptions: ['other-sub-name'],
+			},
+		});
+		const agentBadges = matchPolicyViolationNodes(agentKeyViolation, [agentPipeline]);
+		expect(agentBadges.map((m) => m.node.id)).toEqual(['trig-1']);
+		expect(resolvePolicySafeFix(agentKeyViolation, [agentPipeline])).toEqual({
+			pipelineId: 'p1',
+			nodeId: 'trig-1',
+			update: { config: { interval_minutes: 5 } },
+		});
+
+		const cmdPipeline = makePipeline(
+			'p2',
+			'Cmd Pipe',
+			[
+				makeTriggerNode('trig-cmd', undefined, { poll_minutes: 1 }),
+				makeCommandNode('cmd-1', 'run-check', 'echo hi', 's1', 'target-cmd-key'),
+			],
+			[{ id: 'e2', source: 'trig-cmd', target: 'cmd-1', mode: 'pass' }]
+		);
+
+		const cmdKeyViolation = makeViolation({
+			policyId: 'cue.guard.github-poll-interval',
+			nodeKey: 'target-cmd-key',
+			safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } },
+			blastRadius: {
+				summary: 'Polls too often.',
+				affectedAgents: [],
+				affectedSubscriptions: ['unmatched-sub'],
+			},
+		});
+		expect(matchPolicyViolationNodes(cmdKeyViolation, [cmdPipeline]).map((m) => m.node.id)).toEqual(
+			['trig-cmd']
+		);
+		expect(resolvePolicySafeFix(cmdKeyViolation, [cmdPipeline])).toEqual({
+			pipelineId: 'p2',
+			nodeId: 'trig-cmd',
+			update: { config: { poll_minutes: 5 } },
+		});
+	});
+
+	it('narrows multiple triggers feeding one agent by affectedSubscriptions and returns null when ambiguous', () => {
+		const twoTriggerPipeline = makePipeline(
+			'p1',
+			'Multi-trigger',
+			[
+				makeTriggerNode('trig-1', 'sub-one', { interval_minutes: 1 }),
+				makeTriggerNode('trig-2', 'sub-two', { interval_minutes: 0.1 }),
+				makeAgentNode('agent-1', 'shared-agent-key', 'standard'),
+			],
+			[
+				{ id: 'e1', source: 'trig-1', target: 'agent-1', mode: 'pass' },
+				{ id: 'e2', source: 'trig-2', target: 'agent-1', mode: 'pass' },
+			]
+		);
+
+		const narrowed = makeViolation({
+			nodeKey: 'shared-agent-key',
+			safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+			blastRadius: {
+				summary: 'Too frequent.',
+				affectedAgents: ['Agent agent-1'],
+				affectedSubscriptions: ['sub-two'],
+			},
+		});
+		expect(resolvePolicySafeFix(narrowed, [twoTriggerPipeline])).toEqual({
+			pipelineId: 'p1',
+			nodeId: 'trig-2',
+			update: { config: { interval_minutes: 5 } },
+		});
+
+		const ambiguous = makeViolation({
+			nodeKey: 'shared-agent-key',
+			safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+			blastRadius: {
+				summary: 'Too frequent.',
+				affectedAgents: ['Agent agent-1'],
+				affectedSubscriptions: [],
+			},
+		});
+		expect(resolvePolicySafeFix(ambiguous, [twoTriggerPipeline])).toBeNull();
+	});
+
+	it('resolves trigger-field fixes via outgoing edge subscriptionName for fan-out branches', () => {
+		const fanOutPipeline = makePipeline(
+			'p1',
+			'Fan-out',
+			[
+				makeTriggerNode('trig-1', 'branch-1', { interval_minutes: 0.1 }),
+				makeAgentNode('agent-1', undefined, 'standard'),
+				makeAgentNode('agent-2', undefined, 'standard'),
+			],
+			[
+				{
+					id: 'e1',
+					source: 'trig-1',
+					target: 'agent-1',
+					mode: 'pass',
+					subscriptionName: 'branch-1',
+				},
+				{
+					id: 'e2',
+					source: 'trig-1',
+					target: 'agent-2',
+					mode: 'pass',
+					subscriptionName: 'branch-2',
+				},
+			]
+		);
+
+		const secondBranchViolation = makeViolation({
+			nodeKey: 'branch-2',
+			safeFix: { label: 'Set interval_minutes to 5', patch: { interval_minutes: 5 } },
+			blastRadius: {
+				summary: 'Too frequent.',
+				affectedAgents: ['Agent agent-2'],
+				affectedSubscriptions: ['branch-2'],
+			},
+		});
+		expect(resolvePolicySafeFix(secondBranchViolation, [fanOutPipeline])).toEqual({
+			pipelineId: 'p1',
+			nodeId: 'trig-1',
+			update: { config: { interval_minutes: 5 } },
+		});
+	});
+
+	it('narrows candidates by patch target node type before checking uniqueness', () => {
+		const sharedNamePipeline = makePipeline('p1', 'Legacy Build', [
+			makeTriggerNode('trig-1', 'build', {}),
+			makeCommandNode('cmd-1', 'build', 'npm run build -- {{CUE_FILE_PATH}}'),
+		]);
+
+		const shellViolation = makeViolation({
+			policyId: 'cue.floor.shell-arg-safety',
+			tier: 0,
+			nodeKey: 'build',
+			safeFix: { label: 'Switch to env-only ($CUE_*)', patch: { shell_arg_mode: 'env-only' } },
+			blastRadius: {
+				summary: 'Raw template interpolation.',
+				affectedAgents: [],
+				affectedSubscriptions: ['build'],
+			},
+		});
+
+		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		try {
+			Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+			expect(resolvePolicySafeFix(shellViolation, [sharedNamePipeline])).toEqual({
+				pipelineId: 'p1',
+				nodeId: 'cmd-1',
+				update: { shell: 'npm run build -- "$CUE_FILE_PATH"' },
+			});
+
+			const twoCommands = makePipeline('p2', 'Duplicate Commands', [
+				makeCommandNode('cmd-1', 'build', 'npm run build -- {{CUE_FILE_PATH}}'),
+				makeCommandNode('cmd-2', 'build', 'npm run build -- {{CUE_FILE_PATH}}'),
+			]);
+			expect(resolvePolicySafeFix(shellViolation, [twoCommands])).toBeNull();
+		} finally {
+			if (originalPlatformDescriptor) {
+				Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+			}
+		}
+	});
+
+	it('returns null from resolvePolicySafeFix when shell_arg_mode env-only hits quoted heredoc or arithmetic', () => {
+		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+		try {
+			Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });
+			const quotedHeredocPipeline = makePipeline('p1', 'Heredoc', [
+				makeCommandNode('cmd-1', 'heredoc-cmd', "cat <<'EOF'\n{{CUE_FILE_PATH}}\nEOF"),
+			]);
+			const arithmeticPipeline = makePipeline('p2', 'Arithmetic', [
+				makeCommandNode('cmd-2', 'arith-cmd', 'echo $(({{CUE_FILE_PATH}} + 1))'),
+			]);
+
+			const heredocViolation = makeViolation({
+				policyId: 'cue.floor.shell-arg-safety',
+				tier: 0,
+				nodeKey: 'heredoc-cmd',
+				safeFix: { label: 'Switch to env-only ($CUE_*)', patch: { shell_arg_mode: 'env-only' } },
+			});
+			const arithViolation = makeViolation({
+				policyId: 'cue.floor.shell-arg-safety',
+				tier: 0,
+				nodeKey: 'arith-cmd',
+				safeFix: { label: 'Switch to env-only ($CUE_*)', patch: { shell_arg_mode: 'env-only' } },
+			});
+
+			expect(resolvePolicySafeFix(heredocViolation, [quotedHeredocPipeline])).toBeNull();
+			expect(resolvePolicySafeFix(arithViolation, [arithmeticPipeline])).toBeNull();
+		} finally {
+			if (originalPlatformDescriptor) {
+				Object.defineProperty(process, 'platform', originalPlatformDescriptor);
+			}
 		}
 	});
 });

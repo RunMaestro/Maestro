@@ -682,7 +682,10 @@ function CuePipelineEditorInner({
 
 	const handleSelectPolicyNode = useCallback(
 		(nodeKey: string) => {
-			const matches = matchPolicyNodesByKey(nodeKey, policyEvalTargets);
+			const matchingViolation = policyViolations.find((v) => v.nodeKey === nodeKey);
+			const matches = matchingViolation
+				? matchPolicyViolationNodes(matchingViolation, policyEvalTargets)
+				: matchPolicyNodesByKey(nodeKey, policyEvalTargets);
 			if (matches.length === 0) return;
 			const { pipeline, node } = matches[0];
 			if (pipelineState.selectedPipelineId !== pipeline.id) {
@@ -690,7 +693,13 @@ function CuePipelineEditorInner({
 			}
 			setSelectedNodeId(`${pipeline.id}:${node.id}`);
 		},
-		[policyEvalTargets, pipelineState.selectedPipelineId, handleSelectPipeline, setSelectedNodeId]
+		[
+			policyViolations,
+			policyEvalTargets,
+			pipelineState.selectedPipelineId,
+			handleSelectPipeline,
+			setSelectedNodeId,
+		]
 	);
 
 	const storeSessions = useSessionStore((state) => state.sessions);
