@@ -483,6 +483,23 @@ export function defaultCodexVisualizationExportPath(fragmentPath: string): strin
  * on success). The one implementation behind the frame's "Open in browser"
  * button and `maestro-cli open-visualization`.
  */
+/**
+ * Make the default export directory ours alone. On Linux `os.tmpdir()` is the
+ * shared `/tmp` and the file names are predictable, so another user could
+ * pre-create the directory or plant a symlink in it to read the page or have
+ * Maestro write through it. Returns why it refused, or null.
+ */
+async function claimPrivateExportDir(dir: string): Promise<string | null> {
+	await fsp.mkdir(dir, { recursive: true, mode: 0o700 });
+	const stat = await fsp.lstat(dir);
+	if (!stat.isDirectory()) return `${dir} is not a directory`;
+	if (typeof process.getuid === 'function') {
+		if (stat.uid !== process.getuid()) return `${dir} belongs to another user`;
+		if ((stat.mode & 0o077) !== 0) await fsp.chmod(dir, 0o700);
+	}
+	return null;
+}
+
 export async function exportCodexVisualization(
 	request: CodexVisualizationExportRequest,
 	openPath?: (target: string) => Promise<string>
@@ -509,8 +526,16 @@ export async function exportCodexVisualization(
 		prepared.assets
 	);
 	const target = outputPath ?? defaultCodexVisualizationExportPath(prepared.fragmentPath);
-	await fsp.mkdir(path.dirname(target), { recursive: true });
-	await fsp.writeFile(target, html, 'utf8');
+	if (outputPath === undefined) {
+		const refusal = await claimPrivateExportDir(path.dirname(target));
+		if (refusal) return { ok: false, reason: 'invalid', message: refusal };
+	} else {
+		await fsp.mkdir(path.dirname(target), { recursive: true });
+	}
+	// Replace rather than write through: unlinking a planted symlink removes the
+	// link, and `wx` refuses anything that reappears before the write.
+	await fsp.rm(target, { force: true });
+	await fsp.writeFile(target, html, { encoding: 'utf8', flag: 'wx', mode: 0o600 });
 	if (!open || !openPath) return { ok: true, path: target, opened: false };
 	const openError = await openPath(target);
 	return openError

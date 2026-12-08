@@ -7,12 +7,15 @@ const state = vi.hoisted(() => ({
 	home: '',
 	accountDir: undefined as string | undefined,
 	sessions: [] as Array<Record<string, unknown>>,
+	/** Where the module under test sees os.tmpdir(); unset means the real one. */
+	tmp: undefined as string | undefined,
 }));
 
 vi.mock('os', async (importOriginal) => {
 	const actual = await importOriginal<typeof import('os')>();
 	const homedir = () => state.home;
-	return { ...actual, homedir, default: { ...actual, homedir } };
+	const tmpdir = () => state.tmp ?? actual.tmpdir();
+	return { ...actual, homedir, tmpdir, default: { ...actual, homedir, tmpdir } };
 });
 vi.mock('../../main/agents/provider-account-dirs', () => ({
 	resolveAgentAccountDir: () => state.accountDir,
@@ -369,9 +372,12 @@ describe('exportCodexVisualization', () => {
 		state.sessions = [{ id: 'agent-1', toolType: 'codex' }];
 		fragment = path.join(root, 'ledger.html');
 		fs.writeFileSync(fragment, '<div id="chart">bars</div>');
+		// Default exports land under this test's own root, never the real tmpdir.
+		state.tmp = path.join(root, 'tmp');
 	});
 
 	afterEach(() => {
+		state.tmp = undefined;
 		fs.rmSync(root, { recursive: true, force: true });
 	});
 
@@ -400,8 +406,53 @@ describe('exportCodexVisualization', () => {
 		expect(path.basename(expected)).toMatch(/^ledger-[0-9a-f]{8}\.html$/);
 		expect(defaultCodexVisualizationExportPath(fragment)).toBe(expected);
 		expect(opener).not.toHaveBeenCalled();
-		fs.rmSync(expected, { force: true });
 	});
+
+	it.skipIf(process.platform === 'win32')(
+		'keeps the default export private: 0700 directory, 0600 page',
+		async () => {
+			writeAssets(state.accountDir!, '1.0.46');
+			const dir = path.dirname(defaultCodexVisualizationExportPath(fragment));
+			fs.mkdirSync(dir, { recursive: true, mode: 0o777 });
+			fs.chmodSync(dir, 0o777);
+			const result = await exportCodexVisualization({ sessionId: 'agent-1', path: fragment });
+			if (!result.ok) throw new Error(result.message);
+			expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+			expect(fs.statSync(result.path).mode & 0o777).toBe(0o600);
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'replaces a planted symlink instead of writing through it',
+		async () => {
+			writeAssets(state.accountDir!, '1.0.46');
+			const victim = path.join(root, 'victim.txt');
+			fs.writeFileSync(victim, 'untouched');
+			const target = defaultCodexVisualizationExportPath(fragment);
+			fs.mkdirSync(path.dirname(target), { recursive: true, mode: 0o700 });
+			fs.symlinkSync(victim, target);
+			const result = await exportCodexVisualization({ sessionId: 'agent-1', path: fragment });
+			expect(result.ok).toBe(true);
+			expect(fs.readFileSync(victim, 'utf8')).toBe('untouched');
+			expect(fs.lstatSync(target).isSymbolicLink()).toBe(false);
+		}
+	);
+
+	it.skipIf(process.platform === 'win32')(
+		'refuses a default export directory that is a symlink',
+		async () => {
+			writeAssets(state.accountDir!, '1.0.46');
+			const elsewhere = path.join(root, 'elsewhere');
+			fs.mkdirSync(elsewhere);
+			const dir = path.dirname(defaultCodexVisualizationExportPath(fragment));
+			fs.mkdirSync(path.dirname(dir), { recursive: true });
+			fs.symlinkSync(elsewhere, dir);
+			expect(
+				await exportCodexVisualization({ sessionId: 'agent-1', path: fragment })
+			).toMatchObject({ ok: false, reason: 'invalid' });
+			expect(fs.readdirSync(elsewhere)).toEqual([]);
+		}
+	);
 
 	it('reports a browser that would not open, with the page still written', async () => {
 		writeAssets(state.accountDir!, '1.0.46');
