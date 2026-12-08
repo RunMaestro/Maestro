@@ -131,6 +131,8 @@ describe('update_session_config', () => {
 		groupPeerAccess: { read: true, write: true },
 		worktreePeerAccess: { read: true, write: false },
 		allPeerAccess: { read: true, write: false },
+		subLeadPeerAccess: { read: true, write: true },
+		leadPeerAccess: { read: true, write: false },
 		peerDescription: 'builds the release',
 	};
 

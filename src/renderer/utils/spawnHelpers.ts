@@ -249,10 +249,12 @@ export async function prepareMaestroSystemPrompt(opts: {
 		() => useSessionStore.getState().sessions,
 		readGroups
 	);
-	// Only an agent in a group can lead one, so the groups are read only then.
-	const peerLeadsGroup = opts.session.groupId
-		? groupLedBy(opts.session, readGroups())?.name
-		: undefined;
+	// Only an agent in a group can lead one, and the block that says so renders
+	// only for an agent with peers, so the groups are read only then.
+	const peerLeadsGroup =
+		opts.session.groupId && peerRoster?.length
+			? groupLedBy(opts.session, readGroups())?.name
+			: undefined;
 	// The budget sentence of that block. Only an agent that has peers pays the
 	// round trip.
 	const consultBudget = peerRoster?.length ? await getConsultBudget(opts.consultChain) : undefined;

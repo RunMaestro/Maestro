@@ -291,8 +291,10 @@ export async function buildMaestroSystemPromptForSession(
 		() => readStoredSessions(record.id),
 		readGroups
 	);
-	// Only an agent in a group can lead one, so the groups are read only then.
-	const peerLeadsGroup = record.groupId ? groupLedBy(record, readGroups())?.name : undefined;
+	// Only an agent in a group can lead one, and the block that says so renders
+	// only for an agent with peers, so the groups are read only then.
+	const peerLeadsGroup =
+		record.groupId && peerRoster?.length ? groupLedBy(record, readGroups())?.name : undefined;
 	// The budget sentence of that block: only for an agent that has peers, and
 	// only when the caller named the chain this spawn is in.
 	const consultBudget: ConsultBudgetStatus | undefined =

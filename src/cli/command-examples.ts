@@ -84,6 +84,15 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	],
 	'prompt-link list': ['maestro-cli prompt-link list', 'maestro-cli prompt-link list --all --json'],
 	'prompt-link revoke': ['maestro-cli prompt-link revoke <id>'],
+	'recall search': [
+		'maestro-cli recall search "token proxy"',
+		'maestro-cli recall search "ENOENT|EACCES" --regex --filter speaker=error --limit 20',
+		'maestro-cli recall search migration --agent <agent-id> --filter when=week --json',
+	],
+	'recall open': [
+		'maestro-cli recall open <agent-id> <tab-id> <log-id>',
+		'maestro-cli recall open <agent-id> <tab-id> <log-id> --query "token proxy"',
+	],
 	'claude-canary': ['maestro-cli claude-canary', 'maestro-cli claude-canary --run --json'],
 	'install-command': [
 		'maestro-cli install-command codex',

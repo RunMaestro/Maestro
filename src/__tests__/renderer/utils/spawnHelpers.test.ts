@@ -594,6 +594,26 @@ describe('prepareMaestroSystemPrompt', () => {
 				expect(result).not.toContain('Alpha');
 			});
 
+			it("tells a group's lead it leads, and reads no store for a lead with no peers", async () => {
+				const savedGroups = useSessionStore.getState().groups;
+				useSessionStore.setState({
+					groups: [{ id: 'group-1', name: 'Docs', leadAgentId: me.id } as never],
+				});
+				try {
+					const getState = vi.spyOn(useSessionStore, 'getState');
+					expect(await prepareMaestroSystemPrompt({ session: me })).toBe('BASE\n\n');
+					expect(getState).not.toHaveBeenCalled();
+					getState.mockRestore();
+
+					const result = await prepareMaestroSystemPrompt({
+						session: { ...me, peerAgents: [{ sessionId: 'peer-a', ...R }] },
+					});
+					expect(result).toContain('**You lead Docs.**');
+				} finally {
+					useSessionStore.setState({ groups: savedGroups });
+				}
+			});
+
 			it('resolves a group grant against the whole fleet, leaving out the agent itself', async () => {
 				const result = await prepareMaestroSystemPrompt({
 					session: { ...me, groupPeerAccess: RW },
