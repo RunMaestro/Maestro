@@ -141,27 +141,6 @@ describe('usePipelineMutations', () => {
 		});
 	});
 
-	describe('onUpdateNodeInPipeline', () => {
-		it('updates the targeted pipeline node even when nothing is selected and leaves same-id nodes in other pipelines intact', () => {
-			const h = setup({
-				pipelines: [
-					pipeline('p1', 'A', [triggerNode('t1')]),
-					pipeline('p2', 'B', [triggerNode('t1')]),
-				],
-				selectedNodePipelineId: null,
-			});
-			act(() =>
-				h.result.current.onUpdateNodeInPipeline('p2', 't1', {
-					config: { interval_minutes: 5 },
-				} as Partial<TriggerNodeData>)
-			);
-			expect((h.getState().pipelines[0].nodes[0].data as TriggerNodeData).config).toEqual({});
-			expect((h.getState().pipelines[1].nodes[0].data as TriggerNodeData).config).toEqual({
-				interval_minutes: 5,
-			});
-		});
-	});
-
 	describe('onUpdateEdgePrompt', () => {
 		it('no-op when selectedNodePipelineId is null', () => {
 			const h = setup({

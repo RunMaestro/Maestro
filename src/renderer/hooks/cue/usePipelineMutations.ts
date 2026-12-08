@@ -36,11 +36,6 @@ export interface UsePipelineMutationsReturn {
 		nodeId: string,
 		data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>
 	) => void;
-	onUpdateNodeInPipeline: (
-		pipelineId: string,
-		nodeId: string,
-		data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>
-	) => void;
 	onUpdateEdgePrompt: (edgeId: string, prompt: string) => void;
 	onDeleteNode: (nodeId: string) => void;
 	onUpdateEdge: (edgeId: string, updates: Partial<PipelineEdgeType>) => void;
@@ -54,17 +49,13 @@ export function usePipelineMutations({
 	const { selectedNodePipelineId, selectedEdgePipelineId, setSelectedNodeId, setSelectedEdgeId } =
 		selection;
 
-	const onUpdateNodeInPipeline = useCallback(
-		(
-			pipelineId: string,
-			nodeId: string,
-			data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>
-		) => {
-			if (!pipelineId) return;
+	const onUpdateNode = useCallback(
+		(nodeId: string, data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>) => {
+			if (!selectedNodePipelineId) return;
 			setPipelineState((prev) => ({
 				...prev,
 				pipelines: prev.pipelines.map((p) => {
-					if (p.id !== pipelineId) return p;
+					if (p.id !== selectedNodePipelineId) return p;
 					return {
 						...p,
 						nodes: p.nodes.map((n) => {
@@ -75,15 +66,7 @@ export function usePipelineMutations({
 				}),
 			}));
 		},
-		[setPipelineState]
-	);
-
-	const onUpdateNode = useCallback(
-		(nodeId: string, data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>) => {
-			if (!selectedNodePipelineId) return;
-			onUpdateNodeInPipeline(selectedNodePipelineId, nodeId, data);
-		},
-		[selectedNodePipelineId, onUpdateNodeInPipeline]
+		[selectedNodePipelineId, setPipelineState]
 	);
 
 	const onUpdateEdgePrompt = useCallback(
@@ -169,7 +152,6 @@ export function usePipelineMutations({
 
 	return {
 		onUpdateNode,
-		onUpdateNodeInPipeline,
 		onUpdateEdgePrompt,
 		onDeleteNode,
 		onUpdateEdge,

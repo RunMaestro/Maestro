@@ -698,27 +698,38 @@ function CuePipelineEditorInner({
 		[policyEvalTargets, pipelineState.selectedPipelineId, handleSelectPipeline, setSelectedNodeId]
 	);
 
-	const storeSessions = useSessionStore((state) => state.sessions);
-
+	// Sessions are read when a fix is checked or applied, not subscribed to: the
+	// session list changes on every streamed chunk, and only an agent's SSH
+	// remote matters here.
 	const canApplyPolicySafeFix = useCallback(
 		(violation: CuePolicyViolation) => {
 			if (isAllPipelinesView) return false;
-			return (
-				resolvePolicySafeFix(violation, policyEvalTargets, { sessions: storeSessions }) !== null
-			);
+			const { sessions } = useSessionStore.getState();
+			return resolvePolicySafeFix(violation, policyEvalTargets, { sessions }) !== null;
 		},
-		[isAllPipelinesView, policyEvalTargets, storeSessions]
+		[isAllPipelinesView, policyEvalTargets]
 	);
 
 	const handleApplyPolicySafeFix = useCallback(
 		(violation: CuePolicyViolation) => {
 			if (isAllPipelinesView) return;
 			flushAllPendingEdits();
-			setPipelineState((prev) =>
-				applyPolicySafeFixToState(prev, violation, { sessions: storeSessions })
-			);
+			const { sessions } = useSessionStore.getState();
+			setPipelineState((prev) => applyPolicySafeFixToState(prev, violation, { sessions }));
 		},
-		[isAllPipelinesView, setPipelineState, storeSessions]
+		[isAllPipelinesView, setPipelineState]
+	);
+
+	/** The review modal's 1-click fix, offered only when the violation it applies can be fixed. */
+	const saferAlternativeFor = useCallback(
+		(applied: CuePolicyViolation | undefined) =>
+			applied && canApplyPolicySafeFix(applied)
+				? (violation: CuePolicyViolation) => {
+						handleApplyPolicySafeFix(violation);
+						setPendingPolicyReview(null);
+					}
+				: undefined,
+		[canApplyPolicySafeFix, handleApplyPolicySafeFix]
 	);
 
 	const elevatedViolations = useMemo(
@@ -1475,15 +1486,9 @@ function CuePipelineEditorInner({
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
 						context={pendingPolicyModalContext}
-						onApplySaferAlternative={(() => {
-							const primary = criticalModalPrimary(pendingPolicyReview.violations);
-							return primary && canApplyPolicySafeFix(primary)
-								? (violation) => {
-										handleApplyPolicySafeFix(violation);
-										setPendingPolicyReview(null);
-									}
-								: undefined;
-						})()}
+						onApplySaferAlternative={saferAlternativeFor(
+							criticalModalPrimary(pendingPolicyReview.violations)
+						)}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
 							const reviewedSnapshot = pendingPolicyReview.snapshot;
@@ -1511,15 +1516,7 @@ function CuePipelineEditorInner({
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
 						context={pendingPolicyModalContext}
-						onApplySaferAlternative={
-							pendingPolicyReview.violations[0] &&
-							canApplyPolicySafeFix(pendingPolicyReview.violations[0])
-								? (violation) => {
-										handleApplyPolicySafeFix(violation);
-										setPendingPolicyReview(null);
-									}
-								: undefined
-						}
+						onApplySaferAlternative={saferAlternativeFor(pendingPolicyReview.violations[0])}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
 							const reviewedSnapshot = pendingPolicyReview.snapshot;

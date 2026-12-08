@@ -1,9 +1,9 @@
 /**
  * Shared policy violation -> canvas node matching and safe-fix resolution.
  *
- * Used by nodePolicyViolations (badges), handleSelectPolicyNode (jump to node),
- * and handleApplyPolicySafeFix / PolicyDiagnosticBar (safe-fix buttons) so all
- * three agree on which node a violation points at.
+ * The editor's node badges, Jump to Node and safe-fix buttons all resolve a
+ * violation through `matchPolicyViolationNodes`, so they agree on which node it
+ * points at.
  */
 
 import {
@@ -23,11 +23,7 @@ import { isWindows } from '../../../../shared/platformDetection';
 import { isSessionRemote, type SessionSshInfo } from '../../../utils/sessionHelpers';
 import { rewriteShellTemplateVarsToEnv } from './shellTemplateRewrite';
 
-export const TRIGGER_SAFE_FIX_KEYS = [
-	'interval_minutes',
-	'poll_minutes',
-	'max_notifications',
-] as const;
+const TRIGGER_SAFE_FIX_KEYS = ['interval_minutes', 'poll_minutes', 'max_notifications'] as const;
 
 export interface PolicyNodeMatch {
 	pipeline: CuePipeline;
@@ -211,7 +207,7 @@ function matchTriggerViolationNodes(
 }
 
 /**
- * Find all canvas nodes matching a `nodeKey` (used by "Jump to Node").
+ * Find all canvas nodes matching a `nodeKey`, optionally only of one node type.
  */
 export function matchPolicyNodesByKey(
 	nodeKey: string,
