@@ -28,6 +28,14 @@ type DetailedResult =
 	| { ok: false; reason: 'invalid'; errors: string[] };
 const mockLoadCueConfigDetailed = vi.fn<(projectRoot: string) => DetailedResult>();
 const mockWatchCueYaml = vi.fn<(projectRoot: string, onChange: () => void) => () => void>();
+// Fake project roots: the cross-process cue.yaml lock under `<root>/.maestro/`
+// cannot be created, so run the guarded section without it. The lock is
+// covered on a real filesystem in cue-yaml-coordination.test.ts.
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
+}));
+
 vi.mock('../../../main/cue/cue-yaml-loader', () => ({
 	loadCueConfig: (...args: unknown[]) => mockLoadCueConfig(args[0] as string),
 	loadCueConfigDetailed: (...args: unknown[]) => mockLoadCueConfigDetailed(args[0] as string),
@@ -1231,10 +1239,12 @@ describe('CueEngine', () => {
 			]);
 			expect(a).toBe(true);
 			expect(b).toBe(true);
-			// Strict alternation - the second read happens AFTER the first
-			// write. Interleaved `read, read, write, write` would surface a
+			// Strict alternation - the second toggle's reads happen AFTER the
+			// first write. Each toggle reads twice: once to mutate, once for the
+			// stale-read check right before its write (`assertCueYamlUnchanged`).
+			// Interleaved reads before the first write would surface a
 			// regression of the unguarded race window.
-			expect(callLog).toEqual(['read', 'write', 'read', 'write']);
+			expect(callLog).toEqual(['read', 'read', 'write', 'read', 'read', 'write']);
 		});
 	});
 

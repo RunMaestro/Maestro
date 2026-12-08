@@ -42,6 +42,13 @@ export function CueYamlEditor({
 }: CueYamlEditorProps) {
 	const [yamlContent, setYamlContent] = useState('');
 	const [originalContent, setOriginalContent] = useState('');
+	// The cue.yaml text on disk when the document was loaded (`null`: no file),
+	// sent with the save so a file another writer changed since then is not
+	// overwritten. `undefined` when the read failed: the save is not checked.
+	const diskBaseRef = useRef<string | null | undefined>(undefined);
+	// True when the last read failed: the editor shows the template, which is not
+	// the file, so Save stays disabled until a read succeeds.
+	const [readFailed, setReadFailed] = useState(false);
 	const [validationErrors, setValidationErrors] = useState<string[]>([]);
 	const [isValid, setIsValid] = useState(true);
 	const [loading, setLoading] = useState(true);
@@ -65,6 +72,8 @@ export function CueYamlEditor({
 			try {
 				const content = await cueService.readYaml(projectRoot);
 				if (cancelled) return;
+				diskBaseRef.current = content;
+				setReadFailed(false);
 				const initial = content ?? CUE_YAML_TEMPLATE;
 				setYamlContent(initial);
 				setOriginalContent(initial);
@@ -94,6 +103,8 @@ export function CueYamlEditor({
 			} catch (err: unknown) {
 				if (cancelled) return;
 				captureException(err, { extra: { operation: 'cueYamlEditor.loadRead', projectRoot } });
+				diskBaseRef.current = undefined;
+				setReadFailed(true);
 				setYamlContent(CUE_YAML_TEMPLATE);
 				setOriginalContent(CUE_YAML_TEMPLATE);
 			} finally {
@@ -142,10 +153,25 @@ export function CueYamlEditor({
 	);
 
 	const handleSave = useCallback(async () => {
-		if (!isValid) return;
+		if (!isValid || readFailed || diskBaseRef.current === undefined) return;
 		// The raw editor shows the whole file, including subscriptions owned by
 		// agents on another install, so it writes exactly what the user typed.
-		await cueService.writeYaml(projectRoot, yamlContent, undefined, { preserveForeign: false });
+		const result = await cueService.writeYaml(projectRoot, yamlContent, undefined, {
+			preserveForeign: false,
+			baseContent: diskBaseRef.current,
+		});
+		if (result.conflict) {
+			// Another writer (a Scheduled Tasks edit, a toggle, an agent's setup)
+			// changed the file after this editor loaded it. Saving would discard
+			// that change, so nothing was written; keep the editor open.
+			notifyToast({
+				type: 'warning',
+				title: 'cue.yaml changed on disk',
+				message:
+					'Another change landed after the editor loaded this file, so your edits were not saved. Copy them, reopen the editor, and apply them to the current file.',
+			});
+			return;
+		}
 		// Write succeeded, so the YAML IS on disk - but if refreshSession
 		// fails the engine keeps serving the stale config until the next app
 		// start. Surface that as a toast so the user knows to retry rather
@@ -166,7 +192,7 @@ export function CueYamlEditor({
 			});
 		}
 		onClose();
-	}, [isValid, projectRoot, yamlContent, sessionId, onClose]);
+	}, [isValid, readFailed, projectRoot, yamlContent, sessionId, onClose]);
 
 	// Pattern preview state
 	const [previewPattern, setPreviewPattern] = useState<CuePattern | null>(null);
@@ -179,6 +205,8 @@ export function CueYamlEditor({
 			// should still trigger state updates and revalidation. Only skip
 			// when the read returned null (no file on disk).
 			if (content != null) {
+				diskBaseRef.current = content;
+				setReadFailed(false);
 				setYamlContent(content);
 				setOriginalContent(content);
 				try {
@@ -315,7 +343,14 @@ export function CueYamlEditor({
 				footer={
 					<div className="flex items-center justify-between w-full">
 						<div className="flex items-center gap-2 text-xs">
-							{isValid ? (
+							{readFailed ? (
+								<>
+									<XCircle className="w-3.5 h-3.5" style={{ color: theme.colors.error }} />
+									<span style={{ color: theme.colors.error }}>
+										Could not read cue.yaml; saving is disabled. Reopen the editor to retry.
+									</span>
+								</>
+							) : isValid ? (
 								<>
 									<CheckCircle className="w-3.5 h-3.5" style={{ color: theme.colors.success }} />
 									<span style={{ color: theme.colors.success }}>Valid YAML</span>
@@ -335,7 +370,7 @@ export function CueYamlEditor({
 							cancelLabel="Exit"
 							onConfirm={handleSave}
 							confirmLabel="Save"
-							confirmDisabled={!isValid || !isDirty || chatBusy}
+							confirmDisabled={!isValid || readFailed || !isDirty || chatBusy}
 						/>
 					</div>
 				}

@@ -33,7 +33,11 @@ import type { CueAction, CueSubscription } from '../../shared/cue/contracts';
 import { applyCueTurnSettingsPatch, cueTurnSettingsOf } from '../../shared/cue/turn-settings';
 import { patchSubscriptionInYaml } from './cue-subscription-edit';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
-import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
+import {
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 import { removeSubscriptionFromYaml } from './cue-self-destruct';
 import { calculateNextScheduledTime } from './triggers/cue-schedule-utils';
 
@@ -111,9 +115,10 @@ export function appendSubscriptionsToYaml(
 
 	let parsed: Record<string, unknown> = { subscriptions: [] };
 	let header = '';
+	let raw: string | null = null;
 
 	if (existing) {
-		const raw = fs.readFileSync(existing, 'utf-8');
+		raw = fs.readFileSync(existing, 'utf-8');
 		header = extractLeadingCommentBlock(raw);
 		const loaded = yaml.load(raw);
 		if (loaded && typeof loaded === 'object' && !Array.isArray(loaded)) {
@@ -147,7 +152,9 @@ export function appendSubscriptionsToYaml(
 	if (!fs.existsSync(maestroDir)) {
 		fs.mkdirSync(maestroDir, { recursive: true });
 	}
-	writeCueYamlAtomicSync(canonicalPath, output);
+	// Refuse rather than drop a change another writer (or maestro-cli) landed
+	// between the read above and this write.
+	guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(canonicalPath, output));
 
 	// Migrate off the legacy path on the same write so two competing config
 	// files can't linger. The canonical file already wins on read, so a failed

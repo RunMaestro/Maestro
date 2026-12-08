@@ -176,7 +176,13 @@ type GroupChatData = {
 	requireIdleParticipants?: boolean;
 };
 
-import type { CueGraphSession, CueRunResult, CueSessionStatus, CueSettings } from '../shared/cue';
+import type {
+	CueGraphSession,
+	CueRunResult,
+	CueSaveSettingsResult,
+	CueSessionStatus,
+	CueSettings,
+} from '../shared/cue';
 import type { CueLogPayload } from '../shared/cue-log-types';
 import type {
 	CueStatsAggregation,
@@ -4680,7 +4686,7 @@ interface MaestroAPI {
 	// Cue API (event-driven automation)
 	cue: {
 		getSettings: () => Promise<CueSettings>;
-		saveSettings: (settings: CueSettings) => Promise<{ writtenRoots: string[] }>;
+		saveSettings: (settings: CueSettings) => Promise<CueSaveSettingsResult>;
 		getStatus: () => Promise<CueSessionStatus[]>;
 		getLeaseBlockedReason: () => Promise<string | null>;
 		getGraphData: () => Promise<CueGraphSession[]>;
@@ -4730,8 +4736,8 @@ interface MaestroAPI {
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
-			options?: { preserveForeign?: boolean }
-		) => Promise<{ changed: boolean; content: string }>;
+			options?: { preserveForeign?: boolean; baseContent?: string | null }
+		) => Promise<{ changed: boolean; content: string; conflict?: boolean }>;
 		deleteYaml: (projectRoot: string) => Promise<{ deleted: boolean; preservedForeign: number }>;
 		renamePipeline: (
 			oldName: string,

@@ -115,6 +115,13 @@ vi.mock('../../../renderer/utils/flashCopiedToClipboard', () => ({
 	flashCopiedToClipboard: (...args: unknown[]) => mockFlashCopiedToClipboard(...args),
 }));
 
+// A save refused for a stale base warns with a toast.
+const mockNotifyToast = vi.fn();
+vi.mock('../../../renderer/stores/notificationStore', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/stores/notificationStore')>()),
+	notifyToast: (...args: unknown[]) => mockNotifyToast(...args),
+}));
+
 vi.mock('../../../renderer/utils/sessionHelpers', () => ({
 	buildSpawnConfigForAgent: (...args: any[]) => mockBuildSpawnConfig(...args),
 }));
@@ -157,7 +164,7 @@ beforeEach(() => {
 
 	// Default: file doesn't exist, YAML is valid
 	mockReadYaml.mockResolvedValue(null);
-	mockWriteYaml.mockResolvedValue(undefined);
+	mockWriteYaml.mockResolvedValue({ changed: true, content: '' });
 	mockValidateYaml.mockResolvedValue({ valid: true, errors: [] });
 	mockRefreshSession.mockResolvedValue(undefined);
 	mockSpawn.mockResolvedValue({ pid: 123, success: true });
@@ -603,6 +610,24 @@ describe('CueYamlEditor', () => {
 			expect(screen.getByText('Save')).toBeDisabled();
 		});
 
+		it('should keep Save disabled after a failed read even when the template is edited', async () => {
+			mockReadYaml.mockRejectedValue(new Error('File read error'));
+
+			render(<CueYamlEditor {...defaultProps} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId('yaml-editor')).toBeInTheDocument();
+			});
+
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: { value: 'edited template' },
+			});
+
+			expect(screen.getByText('Save')).toBeDisabled();
+			fireEvent.click(screen.getByText('Save'));
+			expect(mockWriteYaml).not.toHaveBeenCalled();
+		});
+
 		it('should enable Save when content is modified and valid', async () => {
 			mockReadYaml.mockResolvedValue('original content');
 
@@ -665,12 +690,61 @@ describe('CueYamlEditor', () => {
 
 			await waitFor(() => {
 				// The raw editor writes exactly what was typed, foreign subs included.
+				// The text loaded from disk rides along so a file changed since then
+				// is not overwritten.
 				expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'new content', undefined, {
 					preserveForeign: false,
+					baseContent: 'original',
 				});
 			});
 			expect(mockRefreshSession).toHaveBeenCalledWith('sess-1', '/test/project');
 			expect(defaultProps.onClose).toHaveBeenCalledOnce();
+		});
+
+		it('sends a null base when no cue.yaml existed at load', async () => {
+			mockReadYaml.mockResolvedValue(null);
+
+			render(<CueYamlEditor {...defaultProps} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId('yaml-editor')).toBeInTheDocument();
+			});
+
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: { value: 'new content' },
+			});
+			fireEvent.click(screen.getByText('Save'));
+
+			await waitFor(() => {
+				expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'new content', undefined, {
+					preserveForeign: false,
+					baseContent: null,
+				});
+			});
+		});
+
+		it('keeps the editor open and warns when the file changed on disk since load', async () => {
+			mockReadYaml.mockResolvedValue('original');
+			mockWriteYaml.mockResolvedValue({ changed: false, content: 'newer', conflict: true });
+
+			render(<CueYamlEditor {...defaultProps} />);
+
+			await waitFor(() => {
+				expect(screen.getByTestId('yaml-editor')).toBeInTheDocument();
+			});
+
+			fireEvent.change(screen.getByTestId('yaml-editor'), {
+				target: { value: 'stale edit' },
+			});
+			fireEvent.click(screen.getByText('Save'));
+
+			await waitFor(() => {
+				expect(mockNotifyToast).toHaveBeenCalledWith(
+					expect.objectContaining({ type: 'warning', title: 'cue.yaml changed on disk' })
+				);
+			});
+			expect(mockRefreshSession).not.toHaveBeenCalled();
+			expect(defaultProps.onClose).not.toHaveBeenCalled();
 		});
 
 		it('should call onClose when Exit is clicked and content is not dirty', async () => {
