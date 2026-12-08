@@ -34,7 +34,10 @@ import { captureException } from '../utils/sentry';
 import { isInitialized } from '../stores/instances';
 import { getAgentConfigsStore, getSessionsStore, getSettingsStore } from '../stores/getters';
 import { isBlankEnvValue } from '../../shared/agentEnvironment';
-import { resolveAgentAccountDir as resolveAccountDirForAgent } from '../../shared/agentAccountDir';
+import {
+	resolveAgentAccountDir as resolveAccountDirForAgent,
+	type AgentAccountDirInput,
+} from '../../shared/agentAccountDir';
 import {
 	effectiveAgentCustomEnvVars,
 	getProviderProfileConfig,
@@ -244,7 +247,7 @@ export function resolveAgentAccountDir(
 	const session = sessions.find((s) => s?.id === maestroSessionId);
 	if (!session || typeof session.toolType !== 'string') return undefined;
 	const sshConfig = session.sessionSshRemoteConfig as { enabled?: boolean } | undefined;
-	return resolveAccountDirForAgent(
+	return resolveLiveAgentAccountDir(
 		{
 			toolType: session.toolType,
 			customEnvVars:
@@ -253,11 +256,24 @@ export function resolveAgentAccountDir(
 					: undefined,
 			sshRemote: !!sshConfig?.enabled,
 		},
-		{
-			agentLevelEnvVars: options.agentLevelEnvVars ?? readAgentLevelEnvVars(session.toolType),
-			globalShellEnvVars: options.globalShellEnvVars ?? readGlobalShellEnvVars(),
-			env: options.env ?? process.env,
-			homeDir: options.homeDir ?? os.homedir(),
-		}
+		options
 	);
+}
+
+/**
+ * The account dir an agent's spawn will use, from the same layers the spawner
+ * reads: including an inherited `CLAUDE_CONFIG_DIR` / `CODEX_HOME` from Maestro's
+ * own environment. Takes the agent's fields directly, for callers that hold a
+ * live session rather than a stored one.
+ */
+export function resolveLiveAgentAccountDir(
+	agent: AgentAccountDirInput,
+	options: AgentAccountDirOptions = {}
+): string | undefined {
+	return resolveAccountDirForAgent(agent, {
+		agentLevelEnvVars: options.agentLevelEnvVars ?? readAgentLevelEnvVars(agent.toolType),
+		globalShellEnvVars: options.globalShellEnvVars ?? readGlobalShellEnvVars(),
+		env: options.env ?? process.env,
+		homeDir: options.homeDir ?? os.homedir(),
+	});
 }

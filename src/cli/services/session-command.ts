@@ -19,11 +19,20 @@ export interface SimpleResult {
 	[key: string]: unknown;
 }
 
-/** Send one command to the desktop and return the typed result. */
+/**
+ * Send one command to the desktop and return the typed result. Pass `timeoutMs`
+ * when the desktop may legitimately take longer than the client's default reply
+ * window to answer. Without it the client's own default applies and the call
+ * is exactly `sendCommand(payload, responseType)`.
+ */
 export async function sendSimpleCommand<
 	T extends Pick<SimpleResult, 'success' | 'error'> = SimpleResult,
->(payload: Record<string, unknown>, responseType: string): Promise<T> {
-	return withMaestroClient((client) => client.sendCommand<T>(payload, responseType));
+>(payload: Record<string, unknown>, responseType: string, timeoutMs?: number): Promise<T> {
+	return withMaestroClient((client) =>
+		timeoutMs === undefined
+			? client.sendCommand<T>(payload, responseType)
+			: client.sendCommand<T>(payload, responseType, timeoutMs)
+	);
 }
 
 /**

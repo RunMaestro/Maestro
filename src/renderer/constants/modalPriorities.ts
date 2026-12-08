@@ -195,6 +195,9 @@ export const MODAL_PRIORITIES = {
 	/** Prompt Links window (Opt+Cmd+Shift+L): create, copy, and revoke maestro://run links */
 	PROMPT_LINKS: 713,
 
+	/** Switch Account (pick the provider account an agent runs as) */
+	ACCOUNT_SWITCHER: 702,
+
 	/** Prompt composer modal for long prompts */
 	PROMPT_COMPOSER: 725,
 

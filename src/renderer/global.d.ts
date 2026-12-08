@@ -221,7 +221,13 @@ import type { AgentRunApi } from '../main/preload/agentRun';
 import type { MemoryApi } from '../main/preload/memory';
 import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { HistoryEntry } from '../shared/types';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../shared/providerAccountSwitch';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
+import type { AccountCommandRequest, AccountCommandResult } from '../shared/agentAccountCommands';
 import type { ReopenClosedTabResult } from '../shared/reopenClosedTab';
 import type {
 	SteeringCommandRequest,
@@ -510,6 +516,13 @@ interface MaestroAPI {
 		sendRemoteReopenClosedTabResponse: (
 			responseChannel: string,
 			result: ReopenClosedTabResult
+		) => void;
+		onRemoteAccountCommand: (
+			callback: (request: AccountCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteAccountCommandResponse: (
+			responseChannel: string,
+			result: AccountCommandResult
 		) => void;
 		onRemoteSnoozeCommand: (
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void
@@ -1991,6 +2004,14 @@ interface MaestroAPI {
 		) => Promise<import('../shared/claudeResetGrants').ClaudeResetGrantConsumeResult>;
 		refreshClaudeUsageSnapshots: () => Promise<{ refreshed: number }>;
 		refreshCodexUsageSnapshots: () => Promise<{ refreshed: number }>;
+		getProviderAccounts: (toolType: string) => Promise<ProviderAccountIdentity[]>;
+		/** The account dir an agent's spawn runs under, including inherited env. Null when none resolves. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}) => Promise<string | null>;
+		carryProviderSession: (req: CarryProviderSessionRequest) => Promise<CarryProviderSessionResult>;
 	};
 	// Agent Sessions API - all methods accept optional sshRemoteId for SSH remote session storage access
 	agentSessions: {

@@ -8,6 +8,12 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { requestFromRenderer } from './remoteRequest';
 import {
+	ACCOUNT_COMMAND_TIMEOUT_MS,
+	normalizeAccountCommandResult,
+	type AccountCommandRequest,
+	type AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
+import {
 	normalizeSnoozeCommandResult,
 	type SnoozeCommandRequest,
 	type SnoozeCommandResult,
@@ -258,6 +264,28 @@ export function registerTabCallbacks(
 			fallback: { success: false, error: 'Maestro did not answer the reopen request' },
 			parse: normalizeReopenClosedTabResult,
 			args: [sessionId, background],
+		});
+	});
+
+	server.setAccountCommandCallback(async (request: AccountCommandRequest) => {
+		const targetWindow = resolveSessionWindow(request.sessionId);
+		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
+			logger.warn('No window is available for accountCommand', 'WebServer');
+			return { success: false, error: 'Maestro window is not available' };
+		}
+		// A switch copies every open conversation's transcript before it commits, so
+		// the renderer can take well past the default reply window. A reply that
+		// arrives after the window closes would report failure for a switch that
+		// still completes, so the window covers the copies.
+		return requestFromRenderer<AccountCommandResult>(targetWindow, 'remote:accountCommand', {
+			fallback: {
+				success: false,
+				error:
+					'Maestro did not answer the account request in time. The switch may still finish; check `account list`.',
+			},
+			parse: normalizeAccountCommandResult,
+			timeoutMs: ACCOUNT_COMMAND_TIMEOUT_MS,
+			args: [request],
 		});
 	});
 
