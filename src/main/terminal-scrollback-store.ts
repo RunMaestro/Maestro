@@ -56,8 +56,9 @@ export async function saveTerminalScrollback(key: string, data: string): Promise
 			await fsp.rm(scrollbackPath(key), { force: true });
 			return true;
 		}
-		await fsp.mkdir(scrollbackDir(), { recursive: true });
-		await atomicWriteFile(scrollbackPath(key), data);
+		// Owner-only: scrollback can hold tokens and passwords echoed to the shell.
+		await fsp.mkdir(scrollbackDir(), { recursive: true, mode: 0o700 });
+		await atomicWriteFile(scrollbackPath(key), data, { mode: 0o600 });
 		return true;
 	});
 }

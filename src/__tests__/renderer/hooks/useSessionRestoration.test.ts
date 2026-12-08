@@ -2159,6 +2159,19 @@ describe('Session & Group loading effect', () => {
 		]);
 	});
 
+	it('does not prune terminal scrollback from a web-desktop client (not the lifecycle owner)', async () => {
+		// A browser client may read a stale sessions file; pruning from it could
+		// delete a snapshot the primary desktop window just wrote.
+		runtime.web = true;
+		mockGetBootstrap.mockResolvedValueOnce([createMockSession({ id: 'agent-1' })]);
+
+		renderHook(() => useSessionRestoration());
+
+		await vi.waitFor(() => expect(useSessionStore.getState().sessionsLoaded).toBe(true));
+		expect(mockGetBootstrap).toHaveBeenCalled();
+		expect(window.maestro.terminalScrollback.prune).not.toHaveBeenCalled();
+	});
+
 	it('does not prune terminal scrollback when no sessions loaded', async () => {
 		mockGetAll.mockResolvedValueOnce([]);
 

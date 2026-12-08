@@ -39,6 +39,7 @@ import { logger } from '../../utils/logger';
 import { readPersistedActiveSessionId } from '../../utils/activeSessionPersistence';
 import { useSessionLifecycleSync } from './useSessionLifecycleSync';
 import { useEventListener } from '../utils/useEventListener';
+import { useIsLifecycleOwner } from '../../contexts/WindowContext';
 import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
 import { releaseConnectionHeldQueueItems } from '../../utils/executionQueue';
@@ -151,6 +152,10 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	// answers that (web-desktop's is a permit-all, which is what makes the
 	// reconcile work there at all).
 	const ownedGate = useOwnedSessionGate();
+	// Scrollback pruning deletes files on disk, so only the primary desktop window
+	// runs it: a secondary window or browser client reading a stale sessions file
+	// would delete a tab's snapshot the primary just created.
+	const isLifecycleOwner = useIsLifecycleOwner();
 	const reconcileRetryTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const retrySessionLoad = useRef<() => void>(() => {});
 	const deferredLoadsInFlight = useRef(new Set<string>());
@@ -839,11 +844,13 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					// Drop saved scrollback for terminals that no longer exist (closed
 					// tabs, deleted agents). Only after a successful load - pruning
 					// against an empty list would wipe every snapshot.
-					window.maestro.terminalScrollback
-						.prune(collectTerminalScrollbackKeys(restoredSessions))
-						.catch((err) => {
-							logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
-						});
+					if (isLifecycleOwner) {
+						window.maestro.terminalScrollback
+							.prune(collectTerminalScrollbackKeys(restoredSessions))
+							.catch((err) => {
+								logger.warn('[Restore] Failed to prune terminal scrollback:', undefined, err);
+							});
+					}
 
 					// Restore persisted active session ID, falling back to first session.
 					// Read through the helper: a web-desktop client remembers its OWN

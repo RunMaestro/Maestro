@@ -422,8 +422,6 @@ export function registerAllHandlers(deps: HandlerDependencies): void {
 		getWindowRegistry: deps.getWindowRegistry ?? (() => null),
 		getWindowManager: deps.getWindowManager ?? (() => null),
 	});
-	// Register terminal scrollback persistence (survives app restart)
-	registerTerminalScrollbackHandlers();
 	// Setup logger event forwarding to renderer
 	setupLoggerEventForwarding(deps.getMainWindow);
 }

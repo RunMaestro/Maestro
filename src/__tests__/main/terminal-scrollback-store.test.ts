@@ -38,6 +38,17 @@ describe('terminal-scrollback-store', () => {
 		await expect(loadTerminalScrollback(KEY_A)).resolves.toBe('\x1b[32mhello\x1b[0m');
 	});
 
+	// POSIX mode bits only; Windows reports synthetic modes.
+	it.skipIf(process.platform === 'win32')(
+		'writes the folder and snapshot owner-only (scrollback can hold secrets)',
+		async () => {
+			await saveTerminalScrollback(KEY_A, 'export TOKEN=secret');
+			const dir = path.join(userDataDir.current, 'terminal-scrollback');
+			expect(fs.statSync(dir).mode & 0o777).toBe(0o700);
+			expect(fs.statSync(path.join(dir, `${KEY_A}.ansi`)).mode & 0o777).toBe(0o600);
+		}
+	);
+
 	it('loads null when nothing was saved', async () => {
 		await expect(loadTerminalScrollback(KEY_A)).resolves.toBeNull();
 	});
