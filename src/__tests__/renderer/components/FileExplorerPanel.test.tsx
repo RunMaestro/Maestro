@@ -3881,7 +3881,9 @@ describe('FileExplorerPanel', () => {
 			// The container-query wrapper drives the narrow-width icon swap in index.css
 			const bar = container.querySelector('.file-stats-container');
 			expect(bar).not.toBeNull();
-			expect(bar!.textContent).toContain('3,356');
+			// Counts render in short form; the exact number lives in the tooltip
+			expect(bar!.textContent).toContain('3.4K');
+			expect(bar!.textContent).not.toContain('3,356');
 			expect(bar!.textContent).toContain('398');
 			// Label words carry the drop class; icons carry the show class
 			expect(bar!.querySelectorAll('.file-stats-label').length).toBe(3);
@@ -3896,6 +3898,18 @@ describe('FileExplorerPanel', () => {
 			expect(bar.querySelector('[title="3,356 files"]')).not.toBeNull();
 			expect(bar.querySelector('[title="398 folders"]')).not.toBeNull();
 			expect(bar.querySelector('[title^="Total size:"]')).not.toBeNull();
+		});
+
+		it('shortens large counts and keeps the exact value in the tooltip', () => {
+			const session = createMockSession({
+				fileTreeStats: { fileCount: 222_415, folderCount: 46_415, totalSize: 1024 },
+			});
+			const { container } = render(<FileExplorerPanel {...defaultProps} session={session} />);
+			const bar = container.querySelector('.file-stats-container')!;
+			expect(bar.textContent).toContain('222.4K');
+			expect(bar.textContent).toContain('46.4K');
+			expect(bar.querySelector('[title="222,415 files"]')).not.toBeNull();
+			expect(bar.querySelector('[title="46,415 folders"]')).not.toBeNull();
 		});
 
 		it('does not render the stats bar without fileTreeStats', () => {
@@ -3976,8 +3990,8 @@ describe('FileExplorerPanel', () => {
 			const local = panelHtml('local', stats);
 			expect(local).toContain('>222.3K<');
 			expect(local).toContain('title="222,345 files"');
-			// Below the compact threshold the count is drawn exactly.
-			expect(local).toContain('>99,999<');
+			// Every count is short form, with no threshold; the tooltip stays exact.
+			expect(local).toContain('>100.0K<');
 			expect(local).toContain('title="99,999 folders"');
 			// The totals are the whole tree's, so nothing reads as a lower bound.
 			expect(local).not.toContain('+<');

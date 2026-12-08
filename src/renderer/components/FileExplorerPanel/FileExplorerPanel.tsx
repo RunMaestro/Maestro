@@ -71,14 +71,6 @@ import { formatBytes } from './utils/pathHelpers';
 /** localStorage key remembering that the user dismissed the "not all files loaded" banner. */
 export const TRUNCATION_BANNER_DISMISSED_KEY = 'fileExplorer.truncationBanner.dismissed';
 
-/** From here the footer shows a count compactly ("222.3K"), so the bar stays on one line. */
-const FOOTER_COMPACT_COUNT_FROM = 100_000;
-
-/** A footer count: exact below {@link FOOTER_COMPACT_COUNT_FROM}, compact from it; the tooltip is always exact. */
-function formatFooterCount(count: number): string {
-	return count >= FOOTER_COMPACT_COUNT_FROM ? formatNumber(count) : formatCount(count);
-}
-
 function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	const {
 		session,
@@ -1049,7 +1041,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 			)}
 
 			{/* Status bar. `file-stats-container` enables the container query in index.css
-			    that swaps the label words for icons on narrow widths so the bar never wraps. */}
+			    that swaps the label words for icons on narrow widths so the bar never wraps.
+			    Counts show in short form (222.4K); each tooltip carries the exact number. */}
 			{session.fileTreeStats && (
 				<div
 					className="file-stats-container flex-shrink-0 flex items-center justify-center gap-3 px-3 py-1.5 text-xs rounded mt-3 mb-[7px] whitespace-nowrap"
@@ -1065,7 +1058,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					>
 						<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span style={{ color: theme.colors.accent }}>
-							{formatFooterCount(session.fileTreeStats.fileCount)}
+							{formatNumber(session.fileTreeStats.fileCount)}
 						</span>
 						<span className="file-stats-label opacity-60">
 							file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
@@ -1077,7 +1070,7 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					>
 						<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span style={{ color: theme.colors.accent }}>
-							{formatFooterCount(session.fileTreeStats.folderCount)}
+							{formatNumber(session.fileTreeStats.folderCount)}
 						</span>
 						<span className="file-stats-label opacity-60">
 							folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}
