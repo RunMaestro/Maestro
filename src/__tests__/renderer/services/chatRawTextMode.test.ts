@@ -23,8 +23,7 @@ describe('chat Raw Text mode (#2278)', () => {
 		expect(notifyCenterFlash).toHaveBeenCalledTimes(1);
 		const flash = vi.mocked(notifyCenterFlash).mock.calls[0][0];
 		expect(flash.message).toBe('Chat Raw Text: ON');
-		expect(flash.detail).toMatch(/Every chat now shows raw Markdown/);
-		expect(flash.detail).toMatch(/\(.*E\)$/);
+		expect(flash.detail).toMatch(/^\S*E restores formatting in all chats$/);
 	});
 
 	it('turning raw text off flashes that formatting is back', () => {

@@ -13,19 +13,27 @@
 
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSettingsStore } from '../stores/settingsStore';
-import { shortcutSuffix } from '../components/ui/ShortcutHint';
+import { formatShortcutKeys } from '../utils/shortcutFormatter';
 
-/** Set chat Raw Text mode from a user action, flashing the new state when it changed. */
+/**
+ * Set chat Raw Text mode from a user action, flashing the new state when it changed.
+ * The detail line sits inside a single truncated line (CenterFlash), so the undo key
+ * comes first and the copy stays short. Raw mode strips Markdown in group chat
+ * assistant replies, so the copy says formatting is off rather than promising source.
+ */
 export function setChatRawTextModeFromUser(raw: boolean): void {
 	const { chatRawTextMode, setChatRawTextMode, shortcuts } = useSettingsStore.getState();
 	if (chatRawTextMode === raw) return;
 	setChatRawTextMode(raw);
-	const undo = shortcutSuffix(shortcuts?.toggleMarkdownMode?.keys);
+	const keys = shortcuts?.toggleMarkdownMode?.keys;
+	const undoKey = keys?.length ? formatShortcutKeys(keys) : '';
 	notifyCenterFlash({
 		message: raw ? 'Chat Raw Text: ON' : 'Chat Raw Text: OFF',
 		detail: raw
-			? `Every chat now shows raw Markdown. Toggle again to restore formatting${undo}`
-			: 'Every chat now shows formatted Markdown',
+			? undoKey
+				? `${undoKey} restores formatting in all chats`
+				: 'Toggle again to restore formatting in all chats'
+			: 'Markdown formatting is back in all chats',
 		color: 'theme',
 	});
 }
