@@ -40,4 +40,10 @@ describe('rewriteShellTemplateVarsToEnv', () => {
 		expect(rewriteShellTemplateVarsToEnv("cat <<'EOF'\n{{CUE_FILE_PATH}}\nEOF")).toBeNull();
 		expect(rewriteShellTemplateVarsToEnv('echo $(({{CUE_FILE_PATH}} + 1))')).toBeNull();
 	});
+
+	it('keeps a placeholder inside a quoted command substitution as one argument', () => {
+		expect(rewriteShellTemplateVarsToEnv(`printf '%s\\n' "$(printf '' "{{CUE_FILE_PATH}}")"`)).toBe(
+			`printf '%s\\n' "$(printf '' "$CUE_FILE_PATH")"`
+		);
+	});
 });
