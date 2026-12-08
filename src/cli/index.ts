@@ -28,6 +28,7 @@ import { windowList, windowMoveAgent, windowMoveGroup } from './commands/window'
 import { sessionList, sessionShow } from './commands/session';
 import { listSessions } from './commands/list-sessions';
 import { openFile } from './commands/open-file';
+import { openVisualization } from './commands/open-visualization';
 import { imageList, imageSave } from './commands/image';
 import { openGraph } from './commands/open-graph';
 import {
@@ -61,6 +62,7 @@ import { reference } from './commands/reference';
 import { autoRun } from './commands/auto-run';
 import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
+import { cueStatus } from './commands/cue-status';
 import { cueEnable, cueDisable, cueActivity } from './commands/cue-control';
 import { marketplaceList, marketplaceShow, marketplaceImport } from './commands/marketplace';
 import { cueSchedule } from './commands/cue-schedule';
@@ -864,6 +866,26 @@ program
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openFile);
 
+// Open a Codex `visualize` fragment as a standalone page in the system browser,
+// as the "Open in browser" button on its inline frame does.
+program
+	.command('open-visualization <path>')
+	.description(
+		"Open a Codex visualize fragment in the system browser as a standalone page (Codex's own shell around the sandboxed frame), as the inline frame's Open in browser button does"
+	)
+	.option(
+		'-a, --agent <id>',
+		"Agent whose CODEX_HOME supplies the visualize plugin (defaults to the agent owning this shell, else the path's owning agent, else ~/.codex)"
+	)
+	.option('--title <title>', 'Page title (default: from the file name, as render.py titles it)')
+	.option(
+		'-o, --output <file>',
+		'Write the page here instead of the default temp file (~ expanded)'
+	)
+	.option('--no-open', 'Only write the page; do not open a browser')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(openVisualization);
+
 // Open graph command - render a Document Graph over specific documents.
 //
 // Its own verb rather than a `open <surface>` entry: `open_modal` carries only
@@ -1425,6 +1447,12 @@ cue
 	.description('List all Cue subscriptions across agents')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(cueList);
+
+cue
+	.command('status')
+	.description('Show whether the Cue engine is running, stopped, or blocked by a lease')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueStatus);
 
 // Read or change the model one subscription runs on. No setting flag = read.
 // Works with the desktop app closed; the engine's YAML watcher picks it up.

@@ -69,6 +69,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		eventCount,
 		loading,
 		error,
+		leaseBlockedReason,
 		enable,
 		disable,
 		stopRun,
@@ -112,7 +113,9 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		[setActiveSessionId, onClose]
 	);
 
-	const isEnabled = sessions.some((s) => s.enabled);
+	// Counting leaseBlockedReason keeps the switch on while waiting for a peer's
+	// lease so one click routes to disable() and cancels the pending retry.
+	const isEnabled = sessions.some((s) => s.enabled) || leaseBlockedReason !== null;
 	const { toggling, handleToggle } = useCueToggle({ isEnabled, enable, disable });
 
 	// Help modal state
@@ -236,7 +239,14 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 				`Remove Cue configuration for "${session.sessionName}"?\n\nThis will delete the cue.yaml file from this project. This cannot be undone.`,
 				async () => {
 					try {
-						await cueService.deleteYaml(session.projectRoot);
+						const { preservedForeign } = await cueService.deleteYaml(session.projectRoot);
+						if (preservedForeign > 0) {
+							notifyToast({
+								title: "Kept another computer's pipelines",
+								message: `cue.yaml stays: ${preservedForeign} subscription${preservedForeign === 1 ? '' : 's'} in it belong to an agent on another computer. Only this computer's subscriptions were removed.`,
+								type: 'info',
+							});
+						}
 					} catch (err) {
 						captureException(err, {
 							extra: { context: 'handleRemoveCue', projectRoot: session.projectRoot },
@@ -385,6 +395,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									loading={loading}
 									error={error}
 									graphError={graphError}
+									leaseBlockedReason={leaseBlockedReason}
 									onRetry={handleRetry}
 									sessions={sessions}
 									activeRuns={activeRuns}

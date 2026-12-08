@@ -9,8 +9,16 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
+import { isBlankEnvValue } from '../../shared/agentEnvironment';
 import { isWindows } from '../../shared/platformDetection';
+import { expandTilde } from '../../shared/pathUtils';
 import { logger } from '../utils/logger';
+import {
+	OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+	collectOpencodeDenyRules,
+	composeOpencodeAutoApproveConfig,
+	type OpencodeDenyRule,
+} from '../../shared/opencodePermissions';
 
 const LOG_CONTEXT = 'OpenCodeConfig';
 
@@ -52,11 +60,14 @@ export function getOpenCodeConfigPaths(
 	const effectiveEnv = env ?? process.env;
 	const home = os.homedir();
 	const opencodeHome = path.join(home, '.opencode');
-	const globalConfigBase = effectiveEnv.XDG_CONFIG_HOME || path.join(home, '.config');
+	const xdgConfigHome = effectiveEnv.XDG_CONFIG_HOME;
+	const globalConfigBase =
+		xdgConfigHome && !isBlankEnvValue(xdgConfigHome) ? xdgConfigHome : path.join(home, '.config');
 	const paths: string[] = [];
 
 	if (effectiveEnv.OPENCODE_CONFIG) {
-		paths.push(effectiveEnv.OPENCODE_CONFIG);
+		// Spawned env values get `~/` expanded (buildExpandedEnv), so the path must too.
+		paths.push(expandTilde(effectiveEnv.OPENCODE_CONFIG));
 	}
 
 	const projectLocal = cwd
@@ -308,4 +319,102 @@ export async function discoverModelsFromLocalConfigs(cwd?: string): Promise<stri
 	}
 
 	return models;
+}
+
+/**
+ * The config files whose deny rules a local spawn in `cwd` inherits: the ones
+ * {@link getOpenCodeConfigPaths} probes, plus the opencode.json of every
+ * ancestor directory. OpenCode walks up to the filesystem root, so a deny rule
+ * in a parent directory applies to a project below it.
+ */
+function getDenyRuleConfigPaths(cwd?: string, env?: Record<string, string | undefined>): string[] {
+	// Resolve every candidate to one absolute form so the Set dedupes the same
+	// file. A relative OPENCODE_CONFIG resolves against the spawn cwd, where
+	// OpenCode reads it; with no cwd (shared server) it stays process-relative.
+	const paths = new Set(
+		getOpenCodeConfigPaths(cwd, env).map((p) => (cwd ? path.resolve(cwd, p) : path.resolve(p)))
+	);
+	if (cwd) {
+		for (let dir = path.resolve(cwd); ; ) {
+			paths.add(path.join(dir, 'opencode.json'));
+			const parent = path.dirname(dir);
+			if (parent === dir) break;
+			dir = parent;
+		}
+	}
+	return [...paths];
+}
+
+/**
+ * Read every deny rule from the local OpenCode config files a spawn in `cwd`
+ * would load (see {@link getOpenCodeConfigPaths}). A missing file is skipped;
+ * an unreadable or invalid one is logged and skipped, which leaves its rules
+ * unenforced exactly as before this check existed.
+ */
+export async function readOpenCodeDenyRules(
+	cwd?: string,
+	env?: Record<string, string | undefined>
+): Promise<OpencodeDenyRule[]> {
+	const rules: OpencodeDenyRule[] = [];
+	for (const configPath of getDenyRuleConfigPaths(cwd, env)) {
+		let content: string;
+		try {
+			content = await fs.promises.readFile(configPath, 'utf-8');
+		} catch (error: any) {
+			if (error?.code !== 'ENOENT' && error?.code !== 'ENOTDIR') {
+				logger.warn(
+					`Cannot read OpenCode config ${configPath}; its deny rules are not applied: ${error?.code ?? error}`,
+					LOG_CONTEXT
+				);
+			}
+			continue;
+		}
+		const config = parseOpenCodeConfig(content);
+		if (!config) {
+			logger.warn(
+				`OpenCode config has invalid JSON; its deny rules are not applied: ${configPath}`,
+				LOG_CONTEXT
+			);
+			continue;
+		}
+		rules.push(...collectOpencodeDenyRules(config));
+	}
+	return rules;
+}
+
+/**
+ * Keep the user's own OpenCode deny rules in force on a LOCAL spawn (#2265).
+ *
+ * When `envVars.OPENCODE_CONFIG_CONTENT` is still Maestro's blanket
+ * auto-approve, it would override every deny rule in the user's opencode.json,
+ * because OpenCode loads the inline config last and the last matching rule
+ * wins. This returns a copy whose inline config ends with those deny rules.
+ * Any other value (the user set their own inline config) is returned as is.
+ *
+ * Local only: an SSH spawn's OpenCode reads the remote host's config files.
+ *
+ * `shellEnv` is the global Settings env the child also receives. It sits
+ * between the process env and `envVars`, the same precedence the spawn uses,
+ * so an `OPENCODE_CONFIG` set there picks the file the child really reads.
+ */
+export async function withOpenCodeUserDenyRules<T extends Record<string, string | undefined>>(
+	envVars: T,
+	cwd?: string,
+	shellEnv?: Record<string, string | undefined>
+): Promise<T> {
+	if (envVars.OPENCODE_CONFIG_CONTENT !== OPENCODE_AUTO_APPROVE_CONFIG_CONTENT) return envVars;
+	const denyRules = await readOpenCodeDenyRules(cwd, {
+		...process.env,
+		...shellEnv,
+		...envVars,
+	});
+	if (denyRules.length === 0) return envVars;
+	logger.info(
+		`Keeping ${denyRules.length} OpenCode deny rule(s) from the user's config in force`,
+		LOG_CONTEXT
+	);
+	return {
+		...envVars,
+		OPENCODE_CONFIG_CONTENT: composeOpencodeAutoApproveConfig(denyRules),
+	} as T;
 }

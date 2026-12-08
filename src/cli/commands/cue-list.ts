@@ -45,6 +45,7 @@ export async function cueList(options: CueListOptions): Promise<void> {
 			return client.sendCommand<{
 				type: string;
 				subscriptions: CueSubscription[];
+				leaseBlockedReason?: string | null;
 			}>(
 				{
 					type: 'get_cue_subscriptions',
@@ -54,13 +55,20 @@ export async function cueList(options: CueListOptions): Promise<void> {
 		});
 
 		const subs = result.subscriptions ?? [];
+		const blockedReason = result.leaseBlockedReason ?? null;
 
 		if (options.json) {
 			console.log(JSON.stringify(subs, null, 2));
 		} else if (subs.length === 0) {
+			if (blockedReason) {
+				console.log(`Warning: ${blockedReason}.`);
+			}
 			console.log('No Cue subscriptions found.');
 		} else {
 			const lines: string[] = [];
+			if (blockedReason) {
+				lines.push(`Warning: ${blockedReason}.\n`);
+			}
 			lines.push(`Cue Subscriptions (${subs.length}):\n`);
 
 			for (const sub of subs) {

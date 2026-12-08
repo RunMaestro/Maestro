@@ -22,17 +22,8 @@ import { loadOpencodeSdk } from './sdk-loader';
 import { logger } from '../utils/logger';
 import { captureException } from '../utils/sentry';
 import { buildChildProcessEnv } from '../process-manager/utils/envBuilder';
-
-/**
- * Auto-approve every tool. This mirrors the CLI path's `OPENCODE_CONFIG_CONTENT`
- * so the SDK migration is behavior-preserving: no permission prompts today. When
- * the permission-bubbling feature lands, this becomes per-tool `ask` and the
- * `permission.updated` SSE events get surfaced to the renderer.
- */
-const AUTO_APPROVE_CONFIG = {
-	permission: { '*': 'allow', external_directory: 'allow', question: 'deny' },
-	tools: { question: false },
-} as const;
+import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
+import { OPENCODE_AUTO_APPROVE_CONFIG_CONTENT } from '../../shared/opencodePermissions';
 
 // COWORKING FOLLOW-UP (gated behind encoreFeatures.opencodeServer): the shared
 // serve process gets no per-session coworking env, so its env-less MCP
@@ -85,6 +76,8 @@ class OpencodeServerManager {
 	/** Startup child processes not yet promoted to `servers`, so shutdown can kill
 	 *  a server still waiting on its readiness banner. */
 	private startupChildren = new Set<ChildProcess>();
+	/** Bumped by shutdown(), so a startup that was awaiting when it ran does not spawn. */
+	private shutdownGeneration = 0;
 
 	/**
 	 * Ensure a server for the given binary + environment is running and return its
@@ -116,13 +109,32 @@ class OpencodeServerManager {
 
 	private async startServer(opts: EnsureServerOptions, key: string): Promise<ServerInstance> {
 		const hostname = '127.0.0.1';
+		const generation = this.shutdownGeneration;
 		const env = buildChildProcessEnv(
 			opts.customEnvVars,
 			false,
 			opts.shellEnvVars,
 			opts.extraPathDirs
 		);
-		env.OPENCODE_CONFIG_CONTENT = JSON.stringify(AUTO_APPROVE_CONFIG);
+		// Auto-approve every tool, mirroring the CLI path's `OPENCODE_CONFIG_CONTENT`:
+		// no permission prompts today. When the permission-bubbling feature lands,
+		// this becomes per-tool `ask` and the `permission.updated` SSE events get
+		// surfaced to the renderer. The user's own deny rules are appended after it
+		// (#2265). The server is shared across working directories, so only the
+		// global config files are read: one project's opencode.json must not apply
+		// its rules to every project.
+		env.OPENCODE_CONFIG_CONTENT = (
+			await withOpenCodeUserDenyRules({
+				...env,
+				OPENCODE_CONFIG_CONTENT: OPENCODE_AUTO_APPROVE_CONFIG_CONTENT,
+			})
+		).OPENCODE_CONFIG_CONTENT;
+
+		// The config read above is async: shutdown() may have run meanwhile and
+		// would not see a child that is not spawned yet. Stop before spawning.
+		if (generation !== this.shutdownGeneration) {
+			throw new Error('OpenCode server shut down while starting');
+		}
 
 		logger.info('[OpencodeServer] Starting shared server', 'OpencodeServer', {
 			binaryPath: opts.binaryPath,
@@ -262,6 +274,7 @@ class OpencodeServerManager {
 
 	/** Kill every running server and any still-starting child. Called on app shutdown. */
 	shutdown(): void {
+		this.shutdownGeneration++;
 		for (const [key, instance] of this.servers) {
 			try {
 				instance.process.kill();

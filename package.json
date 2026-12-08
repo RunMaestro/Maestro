@@ -30,7 +30,7 @@
 		"dev:web-desktop": "vite --config vite.config.web-desktop.mts",
 		"build:web-desktop": "vite build --config vite.config.web-desktop.mts",
 		"dev:win": "powershell -NoProfile -ExecutionPolicy Bypass -File ./scripts/start-dev.ps1",
-		"build": "npm run build:main && npm run build:provenance && npm run build:renderer && npm run build:web-desktop && npm run build:cli && npm run build:maestro-p && npm run build:permission-relay-bridge",
+		"build": "npm run refresh-model-pricing && npm run build:main && npm run build:provenance && npm run build:renderer && npm run build:web-desktop && npm run build:cli && npm run build:maestro-p && npm run build:permission-relay-bridge",
 		"build:provenance": "node scripts/write-build-provenance.mjs",
 		"verify:provenance": "node scripts/write-build-provenance.mjs --verify",
 		"smoke:packaged": "node scripts/smoke-launch-packaged.mjs",
@@ -56,6 +56,7 @@
 		"lint:eslint": "eslint src/ && eslint -c eslint.dashes.config.mjs src/__tests__ scripts",
 		"lint:doc-refs": "node scripts/check-doc-refs.mjs",
 		"docs:verify": "node scripts/verify-docs-paths.mjs",
+		"mermaid:sweep": "node scripts/mermaid-corpus-sweep.mjs",
 		"format": "prettier --write \"src/**/*.{ts,tsx}\"",
 		"format:all": "prettier --write .",
 		"format:check": "prettier --check \"src/**/*.{ts,tsx}\"",
@@ -74,6 +75,7 @@
 		"refresh-speckit": "node scripts/refresh-speckit.mjs",
 		"refresh-openspec": "node scripts/refresh-openspec.mjs",
 		"refresh-bmad": "node scripts/refresh-bmad.mjs",
+		"refresh-model-pricing": "node scripts/refresh-model-pricing.mjs",
 		"fonts:fetch": "node scripts/fetch-webfonts.mjs",
 		"fonts:check": "node scripts/fetch-webfonts.mjs --check"
 	},
@@ -480,6 +482,9 @@
 		"vitest": "^4.1.12"
 	},
 	"overrides": {
+		"archiver-utils": {
+			"glob": "14.0.7"
+		},
 		"brace-expansion": "^5.0.12",
 		"cross-spawn": "^7.1.0",
 		"global-agent": "^4.1.3",
