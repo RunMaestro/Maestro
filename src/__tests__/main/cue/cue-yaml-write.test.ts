@@ -11,8 +11,10 @@ import * as path from 'path';
 import * as os from 'os';
 import { spawnSync } from 'child_process';
 import {
+	CueYamlLockBusyError,
 	extractLeadingCommentBlock,
 	guardedCueYamlWriteSync,
+	lockedCueYamlWriteSync,
 	writeCueYamlAtomicSync,
 } from '../../../main/cue/cue-yaml-write';
 
@@ -117,5 +119,47 @@ describe('guardedCueYamlWriteSync stale lock', () => {
 			fs.writeFileSync(lockPath, JSON.stringify(peer));
 		});
 		expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8'))).toEqual(peer);
+	});
+});
+
+describe('lockedCueYamlWriteSync', () => {
+	let dir = '';
+	let lockPath = '';
+
+	beforeEach(() => {
+		dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-yaml-locked-'));
+		lockPath = path.join(dir, '.maestro', 'cue.yaml.lock');
+	});
+
+	afterEach(() => {
+		if (dir && fs.existsSync(dir)) fs.rmSync(dir, { recursive: true, force: true });
+	});
+
+	it('runs the write while holding the lock, with no conflict check, and releases it', () => {
+		fs.mkdirSync(path.join(dir, '.maestro'));
+		fs.writeFileSync(path.join(dir, '.maestro', 'cue.yaml'), 'subscriptions: []\n');
+		let heldDuringWrite = false;
+		lockedCueYamlWriteSync(dir, () => {
+			heldDuringWrite = fs.existsSync(lockPath);
+		});
+		expect(heldDuringWrite).toBe(true);
+		expect(fs.existsSync(lockPath)).toBe(false);
+	});
+
+	it('creates the .maestro folder for a first save', () => {
+		const write = vi.fn();
+		lockedCueYamlWriteSync(dir, write);
+		expect(write).toHaveBeenCalledTimes(1);
+		expect(fs.existsSync(path.join(dir, '.maestro'))).toBe(true);
+	});
+
+	it('throws CueYamlLockBusyError and skips the write when a live writer holds the lock', () => {
+		fs.mkdirSync(path.join(dir, '.maestro'));
+		const holder = { pid: process.pid, instanceId: 'live-peer', acquiredAt: Date.now() };
+		fs.writeFileSync(lockPath, JSON.stringify(holder));
+		const write = vi.fn();
+		expect(() => lockedCueYamlWriteSync(dir, write)).toThrow(CueYamlLockBusyError);
+		expect(write).not.toHaveBeenCalled();
+		expect(JSON.parse(fs.readFileSync(lockPath, 'utf-8'))).toEqual(holder);
 	});
 });

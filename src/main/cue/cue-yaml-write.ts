@@ -134,6 +134,25 @@ export function cueYamlLockPath(projectRoot: string): string {
 
 /**
  * Run one synchronous `cue.yaml` write under the cross-process file lock
+ * (`.maestro/cue.yaml.lock`, taken with {@link withFileLockSync}) with no
+ * conflict check. For a save that has no base text to compare (the pipeline
+ * editor); every checked writer goes through {@link guardedCueYamlWriteSync}.
+ * Throws {@link CueYamlLockBusyError} when the lock cannot be taken in time.
+ */
+export function lockedCueYamlWriteSync(projectRoot: string, write: () => void): void {
+	const lockPath = cueYamlLockPath(projectRoot);
+	try {
+		withFileLockSync(lockPath, write);
+	} catch (err) {
+		if (err instanceof FileLockTimeoutError && err.lockPath === lockPath) {
+			throw new CueYamlLockBusyError(projectRoot);
+		}
+		throw err;
+	}
+}
+
+/**
+ * Run one synchronous `cue.yaml` write under the cross-process file lock
  * (`.maestro/cue.yaml.lock`, taken with {@link withFileLockSync}): refuse with
  * {@link CueYamlConflictError} when the file no longer holds `expectedRaw`,
  * otherwise call `write`. Every writer that rewrites `cue.yaml` must use this
@@ -152,18 +171,10 @@ export function guardedCueYamlWriteSync(
 	expectedRaw: string | null,
 	write: () => void
 ): void {
-	const lockPath = cueYamlLockPath(projectRoot);
-	try {
-		withFileLockSync(lockPath, () => {
-			assertCueYamlUnchanged(projectRoot, expectedRaw);
-			write();
-		});
-	} catch (err) {
-		if (err instanceof FileLockTimeoutError && err.lockPath === lockPath) {
-			throw new CueYamlLockBusyError(projectRoot);
-		}
-		throw err;
-	}
+	lockedCueYamlWriteSync(projectRoot, () => {
+		assertCueYamlUnchanged(projectRoot, expectedRaw);
+		write();
+	});
 }
 
 const cueYamlWriteQueue = createKeyedWriteQueue();
