@@ -23,6 +23,7 @@ import * as os from 'os';
 import * as path from 'path';
 
 import { isRateLimitErrorRow, terminalApiErrorTag } from './api-error-row';
+import { withEnvApiKeyHelper } from './api-key-helper';
 import { parseArgs, type ParsedArgs } from './args';
 import { diagnoseApiUsageBilling } from './billing-mode';
 import { buildChildEnv } from './child-env';
@@ -369,7 +370,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
 	const driver = new TuiDriver({
 		binPath,
-		args: passThroughArgs,
+		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
 		cwd,
 		env: childEnv,
 		captureScreen: steeringEnabled,

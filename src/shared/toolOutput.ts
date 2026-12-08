@@ -1,5 +1,5 @@
 import { processCarriageReturns, stripAnsiCodes } from './stringUtils';
-import { MAX_PERSISTED_SESSION_LOGS } from './deferredSessionContent';
+import { trimPersistedTabLogs } from './deferredSessionContent';
 
 /** Maximum tool result kept in Maestro's session cache. */
 export const MAX_PERSISTED_TOOL_OUTPUT_CHARS = 4000;
@@ -168,10 +168,10 @@ function discardStaleTurnActivity(logs: unknown[], showThinking: unknown): unkno
 
 /**
  * Normalize one AI tab before saving the merged transcript or loading it
- * back: its tool results and inputs, and its transcript tail to the newest
- * {@link MAX_PERSISTED_SESSION_LOGS} entries. The renderer trims the tail before
- * it saves, but rows written by any other path (or before the cap existed) kept
- * every entry. Remove stale activity before applying the tail cap so it cannot
+ * back: its tool results and inputs, and its transcript to
+ * `MAX_PERSISTED_SESSION_LOGS` entries. The renderer trims before it
+ * saves, but rows written by any other path (or before the cap existed) kept
+ * every entry. Remove stale activity before applying the cap so it cannot
  * evict the prompt or reply. A document chat (`documentOrigin`) keeps its whole
  * transcript: reopening the chat reads its history from this saved copy.
  */
@@ -181,9 +181,11 @@ function compactTab(value: unknown): CompactedValue<unknown> {
 	const logs = Array.isArray(tab.logs)
 		? discardStaleTurnActivity(tab.logs, tab.showThinking)
 		: tab.logs;
-	const overCap =
-		!tab.documentOrigin && Array.isArray(logs) && logs.length > MAX_PERSISTED_SESSION_LOGS;
-	const tail = overCap ? logs.slice(-MAX_PERSISTED_SESSION_LOGS) : logs;
+	// Over the cap, tool and thinking rows go first (#2266); a document chat is
+	// never capped.
+	const tail = Array.isArray(logs)
+		? trimPersistedTabLogs(tab, logs as { source?: string }[])
+		: logs;
 	const compacted = compactLogs(tail);
 	const count = compacted.count + (tail !== tab.logs ? 1 : 0);
 	return count > 0 ? { value: { ...tab, logs: compacted.value }, count } : { value, count: 0 };

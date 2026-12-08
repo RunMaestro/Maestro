@@ -47,7 +47,11 @@ import * as runToCompletion from '../../../../shared/maestro-lib/run/run-to-comp
 import { DEFAULT_MAX_LINE_LENGTH } from '../../../../shared/maestro-lib/run/start-turn';
 import * as pipeSpawn from '../../../../shared/maestro-lib/run/pipe-spawn';
 import * as turnArgs from '../../../../shared/maestro-lib/turns/args';
-import { logger, setMaestroLibImageRefResolver } from '../../../../shared/maestro-lib/host';
+import {
+	logger,
+	setMaestroLibImageRefResolver,
+	setMaestroLibOpenCodeEnvAdjuster,
+} from '../../../../shared/maestro-lib/host';
 import type { EmbeddedImageSupport } from '../../../../shared/maestro-lib/launch/image-refs';
 import { nativeAccountRef, type GrokLaunchScopePorts } from '../../../../shared/agentAccountDir';
 import type { NativeSessionBinding } from '../../../../shared/maestro-lib/agents/providerSwap';
@@ -292,6 +296,29 @@ describe('runAgentTurn: a local turn', () => {
 		expect(argv.join('\n')).toContain('what is the capital of France');
 		expect(env.MAESTRO_CALLER_AGENT_ID).toBe('agent-1');
 		expect(env.MAESTRO_CALLER_TAB_ID).toBe('tab-1');
+	});
+
+	it("runs a local OpenCode turn with the environment the host's deny-rule adjuster returns (#2265)", async () => {
+		const envOut = outFile('env');
+		const turn = assembleWithFakeAgent('opencode', {
+			recording: 'captured-opencode-normal',
+			env: { FAKE_AGENT_ENV_OUT: envOut },
+		});
+		const adjuster = vi.fn(async (env: NodeJS.ProcessEnv, _cwd: string) => ({
+			...env,
+			OPENCODE_CONFIG_CONTENT: 'with-user-denies',
+		}));
+		setMaestroLibOpenCodeEnvAdjuster(adjuster);
+		try {
+			const run = await start(turn);
+			await run.result;
+		} finally {
+			setMaestroLibOpenCodeEnvAdjuster(async (env) => env);
+		}
+
+		const env = JSON.parse(fs.readFileSync(envOut, 'utf8')) as Record<string, string>;
+		expect(adjuster).toHaveBeenCalledWith(expect.any(Object), turn.launch.cwd);
+		expect(env.OPENCODE_CONFIG_CONTENT).toBe('with-user-denies');
 	});
 
 	it('resumes with the tab session id and returns the id the provider announced', async () => {

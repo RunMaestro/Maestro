@@ -36,6 +36,7 @@ import {
 import { isWindows } from '../../shared/platformDetection';
 import { QUERY_SOURCE_ENV_VAR } from '../../shared/querySource';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
+import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
 import { sanitizeCustomEnvVars, sanitizeInheritedEnv } from './cue-env-sanitizer';
 import {
 	resolveClaudeSpawnMode,
@@ -796,6 +797,12 @@ export async function buildSpawnSpec(
 	// NODE_OPTIONS, ELECTRON_RUN_AS_NODE, etc.) while preserving PATH/HOME/COMSPEC
 	// and before applyClaudeSpawnDecision stamps Maestro's own maestro-p env.
 	let spawnEnv: Record<string, string> = sanitizeInheritedEnv(plan.env ?? process.env).sanitized;
+	// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+	// auto-approve would otherwise override every deny in their opencode.json.
+	// Local only: an SSH spawn's OpenCode reads the remote host's config.
+	if (toolType === 'opencode' && plan.target.kind !== 'remote') {
+		spawnEnv = await withOpenCodeUserDenyRules(spawnEnv, spawnCwd);
+	}
 	let sshStdinScript: string | undefined;
 	let sshRemoteCommand: string | undefined;
 	let stdinPrompt: string | undefined = plan.stdin;

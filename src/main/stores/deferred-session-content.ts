@@ -20,15 +20,15 @@ import { unloadedFileTreeState } from '../../shared/fileTreeCache';
 import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
-	MAX_PERSISTED_SESSION_LOGS,
 	mergeDeferredItems,
 	mergeDeferredLogs,
+	trimPersistedTabLogs,
 	type DeferredSessionContent,
 } from '../../shared/deferredSessionContent';
 
 type StoredAiTab = {
 	id: string;
-	logs: { id?: string; timestamp?: number; shellCommand?: unknown }[];
+	logs: { id?: string; timestamp?: number; source?: string; shellCommand?: unknown }[];
 	documentOrigin?: { path: string };
 };
 
@@ -246,11 +246,7 @@ export function mergeDeferredSessionContent(
 		}
 		return {
 			...tab,
-			logs: mergeDeferredLogs(
-				previousTab.logs,
-				tab.logs,
-				tab.documentOrigin ? undefined : MAX_PERSISTED_SESSION_LOGS
-			),
+			logs: trimPersistedTabLogs(tab, mergeDeferredLogs(previousTab.logs, tab.logs)),
 		};
 	});
 	const { deferredContent: _deferredContent, ...complete } = merged;

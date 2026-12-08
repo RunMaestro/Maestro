@@ -17,6 +17,7 @@ import {
 import { clearClaudeSlashCommandCache } from '../../../../main/agents/claude-slash-command-probe';
 import { AGENT_MODES, type AgentMode } from '../../../helpers/mockSession';
 import * as agentCapabilities from '../../../../main/agents';
+import { getSshRemoteById } from '../../../../main/stores';
 import { discoverCodexSkills } from '../../../../main/agents/codex-skills';
 import { fetchCopilotModelsFromApi } from '../../../../main/agents/copilot-model-catalog';
 import { makeGrokCommandObservation } from '../../../fixtures/grok-command-observation';
@@ -114,6 +115,11 @@ vi.mock('../../../../main/utils/execFile', () => ({
 	execFileNoThrow: vi.fn(),
 }));
 
+// Mock stores
+vi.mock('../../../../main/stores', () => ({
+	getSshRemoteById: vi.fn(),
+}));
+
 // Mock fs
 vi.mock('fs', () => ({
 	existsSync: vi.fn(),
@@ -152,6 +158,13 @@ import { setModelsRefreshedBroadcaster } from '../../../../main/agents/model-dis
 import { MODELS_REFRESHED_CHANNEL } from '../../../../shared/agentModelsRefresh';
 import * as fs from 'fs';
 import { getCodexSkillDirs, getCodexPromptDirs } from '../../../../main/agents/codex-config';
+
+/** Serve these SSH remotes through the shared store lookup the handlers read. */
+function mockSshRemotes(remotes: { id: string }[]): void {
+	vi.mocked(getSshRemoteById).mockImplementation(
+		(id) => remotes.find((remote) => remote.id === id) as ReturnType<typeof getSshRemoteById>
+	);
+}
 
 describe('agents IPC handlers', () => {
 	let handlers: Map<string, (...args: never[]) => unknown>;
@@ -658,17 +671,21 @@ describe('agents IPC handlers', () => {
 
 			beforeEach(() => {
 				mockSettingsStore = {
-					get: vi.fn().mockReturnValue([
-						{
-							id: 'remote-1',
-							host: 'dev.example.com',
-							username: 'dev',
-							port: 22,
-							enabled: true,
-						},
-					]),
+					get: vi.fn().mockReturnValue([]),
 					set: vi.fn(),
 				};
+
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-1'
+						? ({
+								id: 'remote-1',
+								host: 'dev.example.com',
+								username: 'dev',
+								port: 22,
+								enabled: true,
+							} as any)
+						: undefined
+				);
 
 				handlers.clear();
 				registerAgentsHandlers({
@@ -2563,6 +2580,8 @@ describe('agents IPC handlers', () => {
 					set: vi.fn(),
 				};
 
+				vi.mocked(getSshRemoteById).mockReset();
+
 				// Re-register handlers with settingsStore
 				handlers.clear();
 				registerAgentsHandlers({
@@ -2572,14 +2591,16 @@ describe('agents IPC handlers', () => {
 			});
 
 			it('should discover models on SSH remote when sshRemoteId is provided', async () => {
-				mockSettingsStore.get.mockReturnValue([
-					{
-						id: 'remote-1',
-						host: 'dev.example.com',
-						user: 'dev',
-						enabled: true,
-					},
-				]);
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-1'
+						? ({
+								id: 'remote-1',
+								host: 'dev.example.com',
+								user: 'dev',
+								enabled: true,
+							} as any)
+						: undefined
+				);
 
 				vi.mocked(buildSshCommand).mockResolvedValue({
 					command: 'ssh',
@@ -2603,15 +2624,50 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.discoverModels).not.toHaveBeenCalled();
 			});
 
+			it('should still use disabled SSH remote (does not check enabled status)', async () => {
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-disabled'
+						? ({
+								id: 'remote-disabled',
+								host: 'dev.example.com',
+								user: 'dev',
+								enabled: false,
+							} as any)
+						: undefined
+				);
+
+				vi.mocked(buildSshCommand).mockResolvedValue({
+					command: 'ssh',
+					args: ['-o', 'BatchMode=yes', 'dev@dev.example.com', 'opencode models'],
+				});
+
+				vi.mocked(execFileNoThrow).mockResolvedValue({
+					exitCode: 0,
+					stdout: 'opencode/gpt-5-nano\n',
+					stderr: '',
+				});
+
+				const handler = handlers.get('agents:getModels');
+				const result = await handler!({} as any, 'opencode', true, 'remote-disabled');
+
+				expect(buildSshCommand).toHaveBeenCalledWith(
+					expect.objectContaining({ id: 'remote-disabled', enabled: false }),
+					expect.objectContaining({ command: 'opencode', args: ['models'] })
+				);
+				expect(result).toEqual(['opencode/gpt-5-nano']);
+			});
+
 			it('should discover omp models over SSH via models --json', async () => {
-				mockSettingsStore.get.mockReturnValue([
-					{
-						id: 'remote-1',
-						host: 'dev.example.com',
-						user: 'dev',
-						enabled: true,
-					},
-				]);
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-1'
+						? ({
+								id: 'remote-1',
+								host: 'dev.example.com',
+								user: 'dev',
+								enabled: true,
+							} as any)
+						: undefined
+				);
 
 				vi.mocked(buildSshCommand).mockResolvedValue({
 					command: 'ssh',
@@ -2640,7 +2696,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			it('lists Claude Code models on SSH from the aliases and the remote catalog, never `claude models`', async () => {
-				mockSettingsStore.get.mockReturnValue([
+				mockSshRemotes([
 					{ id: 'remote-claude', host: 'tome.example.com', user: 'dev', enabled: true },
 				]);
 				vi.mocked(buildSshCommand).mockResolvedValue({
@@ -2689,7 +2745,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			it('lists Codex models on SSH from the remote models_cache.json, never `codex models`', async () => {
-				mockSettingsStore.get.mockReturnValue([
+				mockSshRemotes([
 					{ id: 'remote-codex', host: 'arrows.example.com', user: 'dev', enabled: true },
 				]);
 				vi.mocked(buildSshCommand).mockResolvedValue({
@@ -2727,7 +2783,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			it('does not cache an empty Codex list when the SSH remote cannot be read', async () => {
-				mockSettingsStore.get.mockReturnValue([
+				mockSshRemotes([
 					{ id: 'remote-codex-flaky', host: 'flaky.example.com', user: 'dev', enabled: true },
 				]);
 				vi.mocked(buildSshCommand).mockResolvedValue({
@@ -2759,7 +2815,7 @@ describe('agents IPC handlers', () => {
 			});
 
 			it("lists Copilot CLI models on SSH with the remote's configured model first, never `copilot models`", async () => {
-				mockSettingsStore.get.mockReturnValue([
+				mockSshRemotes([
 					{ id: 'remote-copilot', host: 'copilot.example.com', user: 'dev', enabled: true },
 				]);
 				vi.mocked(fetchCopilotModelsFromApi).mockResolvedValueOnce([
@@ -2797,7 +2853,7 @@ describe('agents IPC handlers', () => {
 			it.each(['qwen3-coder', 'pi', 'hermes', 'factory-droid'])(
 				'runs nothing on SSH for %s, whose CLI has no `models` subcommand',
 				async (agentId) => {
-					mockSettingsStore.get.mockReturnValue([
+					mockSshRemotes([
 						{ id: 'remote-plain', host: 'plain.example.com', user: 'dev', enabled: true },
 					]);
 
@@ -2809,7 +2865,7 @@ describe('agents IPC handlers', () => {
 			);
 
 			it('still offers the Claude Code aliases when the SSH remote cannot be read', async () => {
-				mockSettingsStore.get.mockReturnValue([
+				mockSshRemotes([
 					{ id: 'remote-claude-down', host: 'down.example.com', user: 'dev', enabled: true },
 				]);
 				vi.mocked(buildSshCommand).mockResolvedValue({
@@ -2829,9 +2885,11 @@ describe('agents IPC handlers', () => {
 			});
 
 			it('should throw when SSH remote not found', async () => {
-				mockSettingsStore.get.mockReturnValue([
-					{ id: 'remote-1', host: 'dev.example.com', enabled: true },
-				]);
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-1'
+						? ({ id: 'remote-1', host: 'dev.example.com', enabled: true } as any)
+						: undefined
+				);
 
 				const handler = handlers.get('agents:getModels');
 				await expect(handler!({} as any, 'opencode', false, 'nonexistent-remote')).rejects.toThrow(
@@ -3684,10 +3742,10 @@ describe('agents IPC handlers', () => {
 			};
 			beforeEach(() => {
 				handlers.clear();
-				registerAgentsHandlers({
-					...deps,
-					settingsStore: { get: vi.fn().mockReturnValue([remote]), set: vi.fn() } as any,
-				});
+				registerAgentsHandlers(deps);
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === remote.id ? (remote as any) : undefined
+				);
 				vi.mocked(buildSshCommand).mockImplementation(async (_remote, options) => ({
 					command: 'ssh',
 					args: [options.command, ...(options.args ?? [])],
@@ -3858,14 +3916,9 @@ describe('agents IPC handlers', () => {
 			it.each(['claude-code', 'codex'])(
 				'gives %s no list, and connects nowhere, when its remote is switched off',
 				async (agentId) => {
-					handlers.clear();
-					registerAgentsHandlers({
-						...deps,
-						settingsStore: {
-							get: vi.fn().mockReturnValue([{ ...remote, enabled: false }]),
-							set: vi.fn(),
-						} as any,
-					});
+					vi.mocked(getSshRemoteById).mockImplementation((id) =>
+						id === remote.id ? ({ ...remote, enabled: false } as any) : undefined
+					);
 					const result = await handlers.get('agents:discoverSlashCommands')!(
 						{} as any,
 						agentId,

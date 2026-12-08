@@ -19,6 +19,7 @@ import * as path from 'path';
 import { ProcessManager } from '../../../process-manager';
 import { AgentDetector } from '../../../agents';
 import { checkBinaryExists, checkCustomPath } from '../../../agents/path-prober';
+import { withOpenCodeUserDenyRules } from '../../../agents/opencode-config';
 import { resolveMaestroCliScriptPath } from '../../../cue/cue-cli-executor';
 import { hostCallerRuns } from '../../../agent-run/caller-identity';
 import type { PluginToolRunProofFile } from '../../../plugins/plugin-tool-run-proof-file';
@@ -961,6 +962,20 @@ async function handleProcessSpawnImpl(
 	if (preparationSelectionProblem) {
 		reportSpawnRefusal(deps, config.sessionId, preparationSelectionProblem);
 		return { success: false, pid: 0, error: preparationSelectionProblem };
+	}
+	// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+	// auto-approve would otherwise override every deny in their opencode.json.
+	// Local only: an SSH spawn's OpenCode reads the remote host's config.
+	if (
+		config.toolType === 'opencode' &&
+		effectiveCustomEnvVars &&
+		!config.sessionSshRemoteConfig?.enabled
+	) {
+		effectiveCustomEnvVars = await withOpenCodeUserDenyRules(
+			effectiveCustomEnvVars,
+			config.cwd,
+			globalShellEnvVars
+		);
 	}
 	if (configResolution.customEnvSource !== 'none' && effectiveCustomEnvVars) {
 		logger.debug(

@@ -153,6 +153,12 @@ vi.mock('os', async () => {
 const mockGetAgentCustomPath = vi.fn();
 const mockReadAgentConfig = vi.fn<(toolType: string) => Record<string, unknown>>(() => ({}));
 const mockReadSshRemotes = vi.fn<() => unknown[]>(() => []);
+// The user's OpenCode deny rules come from their real config files; keep the
+// developer's own ~/.config/opencode out of these tests (#2265).
+vi.mock('../../../main/agents/opencode-config', () => ({
+	withOpenCodeUserDenyRules: vi.fn(async (env: Record<string, string | undefined>) => env),
+}));
+
 vi.mock('../../../cli/services/storage', () => ({
 	getAgentCustomPath: (...args: unknown[]) => mockGetAgentCustomPath(...args),
 	readAgentConfig: (toolType: string) => mockReadAgentConfig(toolType),
@@ -186,6 +192,7 @@ import {
 	spawnAgent,
 	AgentResult,
 } from '../../../cli/services/agent-spawner';
+import { withOpenCodeUserDenyRules } from '../../../main/agents/opencode-config';
 import { getAgentDefinition } from '../../../main/agents/definitions';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
 import {
@@ -3431,6 +3438,23 @@ Some text with [x] in it that's not a checkbox
 
 			const { options } = spawnCall();
 			expect(options.env.OPENCODE_CONFIG_CONTENT).toContain('"permission"');
+		});
+
+		it("keeps the user's OpenCode deny rules on a local spawn (#2265)", async () => {
+			vi.mocked(withOpenCodeUserDenyRules).mockImplementationOnce(async (env) => ({
+				...env,
+				OPENCODE_CONFIG_CONTENT: 'with-user-denies',
+			}));
+			const p = spawnAgent('opencode', '/p', 'hi');
+			await driveSpawnToCompletion(p, 0);
+
+			expect(withOpenCodeUserDenyRules).toHaveBeenCalledWith(
+				expect.objectContaining({
+					OPENCODE_CONFIG_CONTENT: expect.stringContaining('"permission"'),
+				}),
+				'/p'
+			);
+			expect(spawnCall().options.env.OPENCODE_CONFIG_CONTENT).toBe('with-user-denies');
 		});
 
 		it('applies customModel via configOptions argBuilder for Claude', async () => {

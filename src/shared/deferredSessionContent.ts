@@ -8,6 +8,54 @@ export interface DeferredSessionContent {
 
 export const MAX_PERSISTED_SESSION_LOGS = 100;
 
+/**
+ * Log sources a save drops first when a tab's transcript is over the cap. One
+ * long turn with Show Thinking on emits dozens of these rows; a plain tail cut
+ * let them push the user's prompts and the agent's replies out of the store.
+ */
+const EVICT_FIRST_LOG_SOURCES: ReadonlySet<string> = new Set(['tool', 'thinking']);
+
+/**
+ * Cut a tab's transcript to `limit` rows for storage. The oldest tool and
+ * thinking rows go first; only when none are left do the oldest of the other
+ * rows go. The rows that stay keep their order.
+ */
+export function trimPersistedLogs<T extends { source?: string }>(
+	logs: T[],
+	limit: number = MAX_PERSISTED_SESSION_LOGS
+): T[] {
+	let excess = logs.length - limit;
+	if (excess <= 0) return logs;
+	const dropped = new Set<number>();
+	for (let i = 0; i < logs.length && excess > 0; i++) {
+		const source = logs[i]?.source;
+		if (source !== undefined && EVICT_FIRST_LOG_SOURCES.has(source)) {
+			dropped.add(i);
+			excess--;
+		}
+	}
+	for (let i = 0; i < logs.length && excess > 0; i++) {
+		if (!dropped.has(i)) {
+			dropped.add(i);
+			excess--;
+		}
+	}
+	return logs.filter((_, i) => !dropped.has(i));
+}
+
+/**
+ * Cut one AI tab's transcript for storage with {@link trimPersistedLogs}. A
+ * document chat (`documentOrigin`) keeps its whole transcript: reopening the
+ * chat reads its history from this saved copy, so the ordinary tab budget must
+ * not discard its earlier turns.
+ */
+export function trimPersistedTabLogs<T extends { source?: string }>(
+	tab: { documentOrigin?: unknown },
+	logs: T[]
+): T[] {
+	return tab.documentOrigin ? logs : trimPersistedLogs(logs);
+}
+
 /** Newest composer commands kept per agent (`Session.aiCommandHistory`). */
 export const MAX_PERSISTED_AI_COMMAND_HISTORY = 50;
 
