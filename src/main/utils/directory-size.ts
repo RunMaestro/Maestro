@@ -127,7 +127,7 @@ function isCachedTotals(value: unknown): value is CachedTotals {
 	const totals = value as CachedTotals | null;
 	return (
 		!!totals &&
-		typeof totals.result?.fileCountCapped === 'boolean' &&
+		!!totals.result &&
 		[
 			totals.settledAt,
 			totals.walkMs,

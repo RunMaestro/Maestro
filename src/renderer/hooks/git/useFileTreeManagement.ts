@@ -130,7 +130,6 @@ function toFileTreeStats(stats: FileTreeStats): FileTreeStats {
 		fileCount: stats.fileCount,
 		folderCount: stats.folderCount,
 		totalSize: stats.totalSize,
-		...(stats.fileCountCapped ? { fileCountCapped: true } : {}),
 	};
 }
 
@@ -140,8 +139,7 @@ function sameFileTreeStats(cur: FileTreeStats | undefined, next: FileTreeStats):
 		!!cur &&
 		cur.fileCount === next.fileCount &&
 		cur.folderCount === next.folderCount &&
-		cur.totalSize === next.totalSize &&
-		(cur.fileCountCapped === true) === (next.fileCountCapped === true)
+		cur.totalSize === next.totalSize
 	);
 }
 

@@ -3969,18 +3969,18 @@ describe('FileExplorerPanel', () => {
 			expect(panelHtml('hosted', stats as Partial<Session>)).toBe(local);
 		});
 
-		it('draws a capped count as "N+" the same in every mode', () => {
+		it('draws a large count compactly, exact in its tooltip, the same in every mode', () => {
 			const stats = {
-				fileTreeStats: {
-					fileCount: 50000,
-					folderCount: 2,
-					totalSize: 2048,
-					fileCountCapped: true,
-				},
+				fileTreeStats: { fileCount: 222_345, folderCount: 99_999, totalSize: 2048 },
 			} as Partial<Session>;
 			const local = panelHtml('local', stats);
-			expect(local).toContain('50,000+');
-			expect(local).toContain('2 KB+');
+			expect(local).toContain('>222.3K<');
+			expect(local).toContain('title="222,345 files"');
+			// Below the compact threshold the count is drawn exactly.
+			expect(local).toContain('>99,999<');
+			expect(local).toContain('title="99,999 folders"');
+			// The totals are the whole tree's, so nothing reads as a lower bound.
+			expect(local).not.toContain('+<');
 			expect(panelHtml('ssh', stats)).toBe(local);
 			expect(panelHtml('hosted', stats)).toBe(local);
 		});

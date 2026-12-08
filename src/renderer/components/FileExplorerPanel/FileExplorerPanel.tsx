@@ -17,7 +17,7 @@ import {
 	AlertTriangle,
 	ExternalLink,
 } from 'lucide-react';
-import { getBasename } from '../../../shared/formatters';
+import { formatCount, formatNumber, getBasename } from '../../../shared/formatters';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { buildChangedAncestors, buildFileChangeMap } from '../../utils/gitChangeMap';
@@ -70,6 +70,14 @@ import { formatBytes } from './utils/pathHelpers';
 
 /** localStorage key remembering that the user dismissed the "not all files loaded" banner. */
 export const TRUNCATION_BANNER_DISMISSED_KEY = 'fileExplorer.truncationBanner.dismissed';
+
+/** From here the footer shows a count compactly ("222.3K"), so the bar stays on one line. */
+const FOOTER_COMPACT_COUNT_FROM = 100_000;
+
+/** A footer count: exact below {@link FOOTER_COMPACT_COUNT_FROM}, compact from it; the tooltip is always exact. */
+function formatFooterCount(count: number): string {
+	return count >= FOOTER_COMPACT_COUNT_FROM ? formatNumber(count) : formatCount(count);
+}
 
 function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	const {
@@ -544,8 +552,6 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 	// "move to root" receptacle - gate on isExternalDrag so the whole-panel import
 	// outline fires only for the former; the receptacle highlights itself.
 	const isRootDropTarget = dragOverFolder === '' && isExternalDrag;
-	// The size walk stopped counting files at its cap: the count and size are at least these.
-	const atLeast = session.fileTreeStats?.fileCountCapped ? '+' : '';
 
 	return (
 		<div
@@ -1055,12 +1061,11 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 				>
 					<span
 						className="flex items-center gap-1"
-						title={`${session.fileTreeStats.fileCount.toLocaleString()}${atLeast} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}${session.fileTreeStats.fileCountCapped ? ' (counting stops there)' : ''}`}
+						title={`${formatCount(session.fileTreeStats.fileCount)} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
 					>
 						<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span style={{ color: theme.colors.accent }}>
-							{session.fileTreeStats.fileCount.toLocaleString()}
-							{atLeast}
+							{formatFooterCount(session.fileTreeStats.fileCount)}
 						</span>
 						<span className="file-stats-label opacity-60">
 							file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
@@ -1068,11 +1073,11 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					</span>
 					<span
 						className="flex items-center gap-1"
-						title={`${session.fileTreeStats.folderCount.toLocaleString()} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
+						title={`${formatCount(session.fileTreeStats.folderCount)} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
 					>
 						<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span style={{ color: theme.colors.accent }}>
-							{session.fileTreeStats.folderCount.toLocaleString()}
+							{formatFooterCount(session.fileTreeStats.folderCount)}
 						</span>
 						<span className="file-stats-label opacity-60">
 							folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}
@@ -1080,13 +1085,12 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					</span>
 					<span
 						className="flex items-center gap-1"
-						title={`Total size: ${formatBytes(session.fileTreeStats.totalSize)}${atLeast}`}
+						title={`Total size: ${formatBytes(session.fileTreeStats.totalSize)}`}
 					>
 						<HardDrive className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span className="file-stats-label opacity-60">Size:</span>
 						<span style={{ color: theme.colors.accent }}>
 							{formatBytes(session.fileTreeStats.totalSize)}
-							{atLeast}
 						</span>
 					</span>
 				</div>
