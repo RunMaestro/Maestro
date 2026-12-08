@@ -32,6 +32,7 @@ import { killPty } from '../shared/ptyKill';
 import { showsApiUsageBilling } from './billing-mode';
 import {
 	ADD_DIR_PROMPT_REGEX,
+	ADD_DIR_SELECTOR_NO_REGEX,
 	ADD_DIR_SELECTOR_YES_REGEX,
 	grantedAddDirs,
 	isGrantedAddDir,
@@ -304,13 +305,22 @@ function lastMatchIndex(re: RegExp, text: string): number {
 /**
  * The startup dialogs answered by moving the selector off "No, exit": the
  * folder-trust prompt (with acceptWorkspaceTrust) and the add-dir prompt (see
- * add-dir-prompt.ts). Both default to "No, exit"; only the "Yes" wording differs.
+ * add-dir-prompt.ts). Both default to a refusing "No"; the wording of each
+ * option differs per dialog.
  */
 type TrustDialog = 'workspace' | 'add-dir';
 
 const TRUST_DIALOG_YES_REGEX: Record<TrustDialog, RegExp> = {
 	workspace: TRUST_SELECTOR_YES_REGEX,
 	'add-dir': ADD_DIR_SELECTOR_YES_REGEX,
+};
+
+// The refusing default each dialog highlights. A wording the driver does not
+// know reads as no selection at all, so it never moves off it and the run
+// fails as ready_timeout (claude 2.1.336 renamed the add-dir one).
+const TRUST_DIALOG_NO_REGEX: Record<TrustDialog, RegExp> = {
+	workspace: TRUST_SELECTOR_NO_REGEX,
+	'add-dir': ADD_DIR_SELECTOR_NO_REGEX,
 };
 
 // Raw startup output kept for replaying the add-dir dialog's path. A real
@@ -353,7 +363,7 @@ function latestTrustSelection(
 	text: string,
 	dialog: TrustDialog = 'workspace'
 ): 'yes' | 'no' | null {
-	const no = lastMatchIndex(TRUST_SELECTOR_NO_REGEX, text);
+	const no = lastMatchIndex(TRUST_DIALOG_NO_REGEX[dialog], text);
 	const yes = lastMatchIndex(TRUST_DIALOG_YES_REGEX[dialog], text);
 	if (yes > no) return 'yes';
 	return no >= 0 ? 'no' : null;

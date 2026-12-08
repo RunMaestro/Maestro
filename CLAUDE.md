@@ -76,7 +76,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Usage, cost and message count of a Claude transcript:** `computeClaudeSessionUsage()` / `computeClaudeUsageWithSubagents()` / `readClaudeSubagentTranscripts()` in `src/shared/claudeSessionUsage.ts`, `countClaudeTranscriptMessages()` in `src/shared/claudeTranscriptMessages.ts`.
 - **Which account dir an agent runs under:** `resolveAgentAccountDir()` in `src/shared/agentAccountDir.ts` (pure; main's store-reading wrapper of the same name is in `src/main/agents/provider-account-dirs.ts`).
 - **Capping stored tool output:** `compactToolOutput()` / `compactSessionToolOutputs()` in `src/shared/toolOutput.ts`.
-- **Merging browser-deferred conversations:** `projectWebSession()` / `readDeferredContent()` / `mergeDeferredSessionContent()` in `src/main/stores/deferred-session-content.ts`, over `mergeDeferredItems()` / `MAX_PERSISTED_SESSION_LOGS` in `src/shared/deferredSessionContent.ts`.
+- **Merging browser-deferred conversations:** `projectWebSession()` / `readDeferredContent()` / `mergeDeferredSessionContent()` in `src/main/stores/deferred-session-content.ts`, over `mergeDeferredItems()` / `mergeDeferredLogs()` / `trimPersistedLogs()` / `MAX_PERSISTED_SESSION_LOGS` in `src/shared/deferredSessionContent.ts`.
 - **Timestamp for a generated file name:** `fileTimestampSlug(dateOrTimestamp?)` in `src/shared/formatters.ts`.
 - **Path utilities:** `truncatePath()`, `getParentDir()`, `truncateCommand()`, `isAbsolutePath()`, `getBasename()`, `joinPath()` in `src/shared/formatters.ts` (`joinPath` is the renderer-safe `path.join`: it uses whichever separator the base path speaks, so Windows and SSH-remote POSIX paths both survive)
 - **Worktree path comparisons:** `normalizeWorktreePath(path, posix?)`, `isPathAtOrUnderRoot()` in `src/shared/worktreePaths.ts`.
@@ -115,7 +115,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **How much of the keyboard the user has mastered:** `collectBoundShortcuts(...maps)` (denominator) and `countUsedBoundShortcuts(bound, usedIds)` (numerator) in `src/renderer/constants/keyboardMastery.ts`.
 - **Naming the OS file manager in copy:** `getFileManagerName(platform)` / `fileManagerName()` in `src/renderer/utils/platformUtils.ts` return the bare noun (`Finder` / `Explorer` / `File Manager`), and `getRevealLabel()` / `getOpenInLabel()` are built from it.
 - **Parsing a Codex assistant directive:** `parseCodexDirective()`, `findCodexDirectives()`, `KNOWN_CODEX_DIRECTIVES` in `src/shared/codexDirectives.ts`.
-- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()` in `src/main/codex-visualization.ts` (assets read from the agent's own CODEX_HOME, served on the Concerto `visualization` surface), drawn by `CodexVisualizationFrame` (`src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`)
+- **Rendering a Codex `visualize` reference inline:** `loadCodexVisualization()` in `src/main/codex-visualization.ts` (assets AND the CSP allowlist read from the agent's own CODEX_HOME via `parseRenderPySources()`, served on the Concerto `visualization` surface), drawn by `CodexVisualizationFrame` (`src/renderer/components/Markdown/components/CodexVisualizationFrame.tsx`); open it in a browser with `exportCodexVisualization()` (`maestro-cli open-visualization`)
 - **Resuming a provider session a background synopsis may still hold:** `awaitSynopsisWriters()` in `src/main/process-manager/utils/synopsisWriterGate.ts`, already called by `process:spawn`.
 - **Acting on a clicked Codex followup chip:** `requestCodexFollowup()`, `resolveCodexFollowup()`, `codexDirectivesLiveForSource()` and `CODEX_FOLLOWUP_EVENT` in `src/renderer/services/codexFollowup.ts`, drawn by `FollowupChip` (`src/renderer/components/Markdown/components/FollowupChip.tsx`) and answered by one `useEventListener` in `App.tsx`.
 - **Running a shell code fence from an agent's reply:** `requestCodeFenceCommand()` / `CODE_FENCE_COMMAND_EVENT` in `src/renderer/services/codeFenceCommand.ts`, `isRunnableShellLanguage()` / `commandFromShellFence()` in `src/renderer/utils/shellCommandInput.ts`, drawn by `<CodeRunButton>`.
@@ -124,20 +124,20 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Color math and contrast:** `readableTextOn()`, `isReadableOn()`, `contrastRatio()`, `relativeLuminance()`, `blendColors()`, `transparentize()`, `adjustBrightness()`, `hexToRgb()` in `src/shared/colorContrast.ts`.
 - **Diagram labels on fills the AUTHOR chose:** `repairDiagramLabelContrast(svg)` in `src/renderer/utils/diagramLabelContrast.ts`, over `cssColorToHex()` in `src/shared/colorContrast.ts`.
 - **Agent display name:** `getAgentDisplayName()` in `src/shared/agentMetadata.ts`
-- **Naming the account a login acts on:** `AccountPill`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`; `parseGhActiveAccount()` in `src/main/utils/ghErrors.ts`
-- **Whether an agent is working right now (main process):** `isAgentBusy(session, processManager)`, `isAiTabProcessActive(...)` in `src/main/utils/agent-busy.ts`
-- **Which provider account an agent runs as:** `resolveAgentProfile()`, `effectiveAgentCustomEnvVars()`, `PROVIDER_PROFILE_CONFIGS` in `src/shared/providerProfiles.ts`
+- **Whether a recorded pid is still that process (PID reuse):** `probeProcess(identity)`, `currentProcessIdentity()` in `src/shared/processIdentity.ts`
+- **A small JSON file several processes rewrite (CLI + desktop):** `withFileLockSync(lockPath, fn)`, `atomicWriteFileSync()` in `src/shared/crossProcessLock.ts`
 - **Switching the account an agent runs as:** `accountSwitchBlocker()`, `buildSwitchableAccounts()`, `accountSwitchEnv()` in `src/shared/providerAccountSwitch.ts`; `switchAgentAccount()` in `src/renderer/services/agentAccountSwitch.ts`; `carryProviderSession()` in `src/main/agents/provider-account-switch.ts`
 - **Keeping a plan account on the Usage Dashboard after its agents leave:** `rememberQuotaAccounts()`, `pruneMissingQuotaAccounts()` in `src/main/stores/quotaAccountsStore.ts`; `partitionSnapshotsByAge()`, `SNAPSHOT_RETENTION_MS` in `src/main/stores/usageSnapshotRetention.ts`
 - **Two-letter labels for a set of agents:** `buildAgentInitials(agents)`, `agentInitialCandidates(name)` in `src/shared/agentInitials.ts`
 - **Which providers a user can pick:** `AGENT_PICKER_META` / `PICKABLE_AGENT_IDS` / `getAgentPickerMeta()` in `src/shared/agentMetadata.ts`.
 - **Which account dirs exist for a provider (main):** `getProviderAccountDirs(toolType, options?)` in `src/main/agents/provider-account-dirs.ts`
+- **Keeping a user's OpenCode deny rules over Maestro's auto-approve:** `withOpenCodeUserDenyRules()` in `src/main/agents/opencode-config.ts`; `composeOpencodeAutoApproveConfig()`, `collectOpencodeDenyRules()`, `OPENCODE_AUTO_APPROVE_CONFIG_CONTENT` in `src/shared/opencodePermissions.ts`
 - **Reading a Codex account's credentials off disk:** `readCodexAuth()`, `codexAuthHeaders()`, `extractEmailFromJwt()` in `src/main/agents/codex-auth.ts`.
 - **Codex rate-limit reset credits:** spend rules in `src/shared/codexResetCredits.ts` (`describeCreditSpend`, `shouldAutoSpendCredit`, `nextCreditToSpend`, `describeCreditExpiry`), the two primitives in `src/main/agents/codex-reset-credits.ts` (`fetchCodexResetCredits` READs, `consumeCodexResetCredit` WRITEs), renderer state in `src/renderer/stores/codexResetCreditsStore.ts`, automation in `src/renderer/services/codexAutoReset.ts`.
 - **Claude usage-limit reset grants:** spend rules in `src/shared/claudeResetGrants.ts` (`describeClaudeGrantSpend`, `nextClaudeGrantToSpend`, `listedClaudeResetGrants`, `countClaudeResetGrants`), the two primitives in `src/main/agents/claude-reset-grants.ts` (`fetchClaudeResetGrants` READs, `consumeClaudeResetGrant` WRITEs), renderer state in `src/renderer/stores/claudeResetGrantsStore.ts`.
 - **Re-sampling usage after a limit reset until the bars drop:** `createPostResetResampler()`, `peakOfPercents()` in `src/renderer/stores/postResetResample.ts`; the reset list both providers draw is `<ResetCreditsSection>` in `src/renderer/components/UsageDashboard/quota/ResetCreditsSection.tsx`.
 - **A Claude account's stored sign-in and plan usage, without the TUI:** `readClaudeOAuthCredentials()`, `claudeOAuthHeaders()` in `src/main/agents/claude-oauth.ts`, `fetchClaudeOAuthUsage()` in `src/main/agents/claude-oauth-usage.ts`.
-- **Naming the account a login acts on:** `AccountPill`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`.
+- **Naming the account a login acts on:** `AccountPill`, `ghAccountLabel()` in `src/renderer/components/ui/AccountPill.tsx`; `parseGhActiveAccount()` in `src/main/utils/ghErrors.ts`.
 - **SSH remote lookup:** `getSshRemoteById()` in `src/main/stores/getters.ts`
 - **Deferred main-process store persistence:** `deferStoreWrites()`, `flushPendingSessionWrites()` in `src/main/stores/deferred-writes.ts` / `src/main/stores/instances.ts`
 - **Recovering from a store file that is not JSON:** `createStoreDeserializer()`, `corruptStorePath()` in `src/main/stores/corrupt-store-recovery.ts`.
@@ -225,6 +225,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Who SENT this turn (Web Login attribution):** `getActingUser()` in `src/main/web-server/auth/acting-user.ts`, `noteTurnActor()` / `resolveTurnActor()` / `forgetAgentActors()` in `src/main/web-server/auth/turn-attribution.ts`.
 - **An agent's effective environment:** `resolveAgentEnvironment()`, `isSecretEnvKey()`, `maskEnvValue()`, `envSourceLabel()` in `src/shared/agentEnvironment.ts`, rendered by `<EnvVarList>` in `src/renderer/components/ui/EnvVarList.tsx`.
 - **Tiny uppercase state chip:** `<MiniBadge>` in `src/renderer/components/ui/MiniBadge.tsx`.
+- **"Show N more" under a dashboard list:** `<ShowMoreButton>` in `src/renderer/components/UsageDashboard/ShowMoreButton.tsx`.
 - **The red Stop pill:** `<StopTurnButton>` in `src/renderer/components/ui/StopTurnButton.tsx`.
 - **The red X that removes a staged attachment (image tile, Design Mode chip):** `<RemoveBadgeButton>` in `src/renderer/components/ui/RemoveBadgeButton.tsx`.
 - **"Show only providers this machine can run":** `filterToAvailableProviders()` / `providerLocationLabel()` in `src/renderer/utils/providerAvailability.ts`, rendered by `<ProviderAvailabilityBar>` in `src/renderer/components/ui/ProviderAvailabilityBar.tsx`.
@@ -350,6 +351,8 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Filing GitHub feedback (check gh, search, +1, submit):** `submitFeedbackConversation()`, `searchFeedbackIssues()` in `src/main/feedback/index.ts`
 - **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()` in `src/renderer/utils/labelWidth.ts`
 - **Diagram content clipped at the SVG edge:** `expandSvgViewBoxToContent(svg, padding?)` in `src/renderer/utils/svgViewBox.ts`
+- **Rendering agent-written mermaid (grammar repair):** `prepareMermaidSource(source, parse)` / `normalizeMermaidSource()` in `src/shared/mermaidSource.ts`, per-diagram repairs in `src/shared/mermaidDiagramRepairs.ts`; prove a new repair in `src/__tests__/renderer/utils/mermaidCorpus.test.ts` (real parser) and find the next one with `npm run mermaid:sweep`
+- **Overlapping x-axis labels on a mermaid xychart:** `xyChartLabelRotation()`, `withXyChartLabelRotation()`, `anchorRotatedXyChartLabels()` in `src/renderer/utils/xyChartAxisLabels.ts`
 - **Ordering the Auto Run run list from the picker:** `applySelectionOrder()`, `selectFolderFiles()` in `src/renderer/utils/documentSelectionOrder.ts`
 - **Whether an Auto Run is parked waiting on the user:** `useAutoRunErrorPaused(sessionId)` in `src/renderer/hooks/batch/useAutoRunPause.ts` (never read `errorPaused` off the `batchRunState` prop; the chain drops it)
 - **What the Thinking pill lists:** `buildThinkingItems(sessions, ownsSession?)` in `src/renderer/utils/thinkingItems.ts` (read through `useThinkingItems()`).
@@ -360,6 +363,7 @@ Grep-verified 2026-11-05 (`npm run docs:verify` re-checks every path). This is t
 - **Lifetime counters that must never go down (`usageStats`, `autoRunStats`):** `mergeUsagePeaks()` in `src/shared/usagePeaks.ts`, `mergeAutoRunStats()` in `src/shared/autoRunStatsMerge.ts`, enforced in `settings:set`
 - **Whether this renderer owns an app-wide side effect:** `useIsLifecycleOwner()` in `src/renderer/contexts/WindowContext.tsx` (primary desktop window only; a web-desktop tab also reads as `isMainWindow`)
 - **Context and grouping on Sentry events:** `v8OomFingerprint()` in `src/shared/sentryGrouping.ts` (one issue per process for V8 OOM minidumps, `['v8-oom', <process>]`, plus tag `native.crash: v8-oom`).
+- **Sampling main-process runtime (opt-in, macOS):** `startMainRuntimeDiagnostics(userDataPath, maestroVersion, readWorkReasons)` in `src/main/utils/main-runtime-diagnostics.ts`, snapshots under `<userData>/main-runtime-diagnostics/`.
 
 If your use case does NOT match an existing utility, prefer extending the canonical file over creating a new one. If you genuinely need something new, add the full entry to [CANONICAL-UTILITIES.md](docs/agent-guides/CANONICAL-UTILITIES.md) and a one-line index entry above so the next person can find it.
 

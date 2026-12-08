@@ -16,6 +16,7 @@ import {
 	CUE_GITHUB_STATES,
 	CUE_SCHEDULE_DAYS,
 	DEFAULT_CUE_SETTINGS,
+	resolveCommandLaneCap,
 	resolveFailureAlertThreshold,
 } from '../../../shared/cue';
 import { asTierLevel } from '../../../shared/modelTiers';
@@ -449,6 +450,7 @@ function normalizeSubscription(
 }
 
 function normalizeSettings(rawSettings: Record<string, unknown> | undefined): CueSettings {
+	const commandLaneCap = resolveCommandLaneCap(rawSettings?.max_concurrent_commands);
 	return {
 		// Reject non-positive / non-finite / non-integer values defensively. The
 		// validator rejects them too, but `loadCueConfig` (the legacy entry point)
@@ -469,6 +471,9 @@ function normalizeSettings(rawSettings: Record<string, unknown> | undefined): Cu
 			typeof rawSettings?.max_concurrent === 'number'
 				? rawSettings.max_concurrent
 				: DEFAULT_CUE_SETTINGS.max_concurrent,
+		// Opt-in command lane. Spread so the key is ABSENT when off (unset, 0,
+		// or out of range; `loadCueConfig` skips validation).
+		...(commandLaneCap === undefined ? {} : { max_concurrent_commands: commandLaneCap }),
 		queue_size:
 			typeof rawSettings?.queue_size === 'number'
 				? rawSettings.queue_size

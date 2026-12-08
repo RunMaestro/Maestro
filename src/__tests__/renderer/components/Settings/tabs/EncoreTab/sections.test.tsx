@@ -59,12 +59,15 @@ function cueState(overrides: Partial<CueSettingsState> = {}): CueSettingsState {
 		cueSettingsLoaded: true,
 		cueSettingsSaveState: 'idle',
 		cueQueueSizeStr: String(DEFAULT_CUE_SETTINGS.queue_size),
+		cueCommandLaneStr: '',
 		updateCueSettings: vi.fn(),
 		handleTimeoutMinutesChange: vi.fn(),
 		handleTimeoutOnFailChange: vi.fn(),
 		handleMaxConcurrentChange: vi.fn(),
 		handleQueueSizeChange: vi.fn(),
 		handleQueueSizeBlur: vi.fn(),
+		handleCommandLaneChange: vi.fn(),
+		handleCommandLaneBlur: vi.fn(),
 		...overrides,
 	};
 }
@@ -277,12 +280,19 @@ describe('EncoreTab section components', () => {
 		fireEvent.change(screen.getByLabelText('Max Concurrent Runs'), { target: { value: '3' } });
 		fireEvent.change(screen.getByLabelText('Event Queue Size'), { target: { value: '0' } });
 		fireEvent.blur(screen.getByLabelText('Event Queue Size'));
+		fireEvent.change(screen.getByLabelText('Max concurrent commands'), { target: { value: '4' } });
+		fireEvent.blur(screen.getByLabelText('Max concurrent commands'));
 
 		expect(state.handleTimeoutMinutesChange).toHaveBeenCalledWith('45');
 		expect(state.handleTimeoutOnFailChange).toHaveBeenCalledWith('continue');
 		expect(state.handleMaxConcurrentChange).toHaveBeenCalledWith('3');
 		expect(state.handleQueueSizeChange).toHaveBeenCalledWith('0');
 		expect(state.handleQueueSizeBlur).toHaveBeenCalledTimes(1);
+		expect(state.handleCommandLaneChange).toHaveBeenCalledWith('4');
+		expect(state.handleCommandLaneBlur).toHaveBeenCalledTimes(1);
+		expect(
+			document.querySelector('[data-setting-id="encore-cue-command-lane"]')
+		).toBeInTheDocument();
 
 		rerender(
 			<CueSettingsSection theme={mockTheme} cueState={cueState({ cueSettingsLoaded: false })} />

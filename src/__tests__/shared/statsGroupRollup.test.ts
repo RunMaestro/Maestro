@@ -171,6 +171,30 @@ describe('rollUpGroup', () => {
 		expect(totalTokens(result.tokens)).toBe(485);
 	});
 
+	it("counts a Codex member's cached input once, like the Overview card", () => {
+		// Codex reports cache reads INSIDE input_tokens.
+		const data = makeData({
+			bySessionTokens: {
+				s1: {
+					inputTokens: 1_000,
+					outputTokens: 0,
+					cacheReadTokens: 900,
+					cacheCreationTokens: 0,
+					costUsd: 0,
+					pricedQueries: 1,
+					agentType: 'codex',
+				},
+			},
+		});
+
+		const result = rollUpGroup([SESSIONS[0]], data);
+
+		expect(result.tokens.inputTokens).toBe(100);
+		expect(totalTokens(result.tokens)).toBe(1_000);
+		// Cost stays provider-reported here: nothing was reported.
+		expect(result.tokens.costUsd).toBe(0);
+	});
+
 	it('reports zero priced queries when no member has token data', () => {
 		// The distinction the UI needs: 40 queries and no usage rows is "not
 		// recorded", not "$0.00 spent".

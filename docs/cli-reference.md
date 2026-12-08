@@ -455,13 +455,14 @@ Start, message, and inspect group chats in the desktop app
 
 Create a group chat and send its moderator the opening message
 
-| Option                      | Description                                                                       | Default |
-| --------------------------- | --------------------------------------------------------------------------------- | ------- |
-| `-p, --participant <agent>` | Participant agent ID or name (repeatable; at least one)                           | `[]`    |
-| `--moderator <agent-type>`  | Moderator agent type (e.g. claude-code); defaults to the first participant's type | -       |
-| `-m, --message <text>`      | Opening message for the moderator (defaults to the name)                          | -       |
-| `--message-file <path>`     | Read the opening message from a file                                              | -       |
-| `--json`                    | Output as JSON (for scripting)                                                    | -       |
+| Option                        | Description                                                                        | Default |
+| ----------------------------- | ---------------------------------------------------------------------------------- | ------- |
+| `-p, --participant <agent>`   | Participant agent ID or name (repeatable; at least one)                            | `[]`    |
+| `--moderator <agent-type>`    | Moderator agent type (e.g. claude-code); defaults to the first participant's type  | -       |
+| `--moderator-ssh-remote <id>` | Run the moderator on this SSH remote (ID or unique prefix) instead of this machine | -       |
+| `-m, --message <text>`        | Opening message for the moderator (defaults to the name)                           | -       |
+| `--message-file <path>`       | Read the opening message from a file                                               | -       |
+| `--json`                      | Output as JSON (for scripting)                                                     | -       |
 
 ## `maestro-cli group-chat send <chat> [message]`
 
@@ -543,6 +544,18 @@ Open a file as a preview tab in the Maestro desktop app (audio and video play in
 | `--no-switch`      | Don't switch to the target agent, but still activate the tab there                                        | -       |
 | `--queue`          | Audio/video only: add to the media player queue and show the player without starting playback             | -       |
 | `--json`           | Output as JSON (for scripting)                                                                            | -       |
+
+## `maestro-cli open-visualization <path>`
+
+Open a Codex visualize fragment in the system browser as a standalone page (Codex's own shell around the sandboxed frame), as the inline frame's Open in browser button does
+
+| Option                | Description                                                                                                                                 | Default |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`    | Agent whose CODEX_HOME supplies the visualize plugin (defaults to the agent owning this shell, else the path's owning agent, else ~/.codex) | -       |
+| `--title <title>`     | Page title (default: from the file name, as render.py titles it)                                                                            | -       |
+| `-o, --output <file>` | Write the page here instead of the default temp file (~ expanded)                                                                           | -       |
+| `--no-open`           | Only write the page; do not open a browser                                                                                                  | -       |
+| `--json`              | Output as JSON (for scripting)                                                                                                              | -       |
 
 ## `maestro-cli open-graph [paths]`
 

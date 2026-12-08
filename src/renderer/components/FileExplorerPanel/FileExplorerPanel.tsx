@@ -18,7 +18,7 @@ import {
 	AlertTriangle,
 	ExternalLink,
 } from 'lucide-react';
-import { getBasename } from '../../../shared/formatters';
+import { formatCount, formatNumber, getBasename } from '../../../shared/formatters';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { buildChangedAncestors, buildFileChangeMap } from '../../utils/gitChangeMap';
@@ -1047,7 +1047,8 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 			)}
 
 			{/* Status bar. `file-stats-container` enables the container query in index.css
-			    that swaps the label words for icons on narrow widths so the bar never wraps. */}
+			    that swaps the label words for icons on narrow widths so the bar never wraps.
+			    Counts show in short form (222.4K); each tooltip carries the exact number. */}
 			{session.fileTreeStats && (
 				<div
 					className="file-stats-container flex-shrink-0 flex items-center justify-center gap-3 px-3 py-1.5 text-xs rounded mt-3 mb-[7px] whitespace-nowrap"
@@ -1059,11 +1060,11 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 				>
 					<span
 						className="flex items-center gap-1"
-						title={`${session.fileTreeStats.fileCount.toLocaleString()} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
+						title={`${formatCount(session.fileTreeStats.fileCount)} file${session.fileTreeStats.fileCount !== 1 ? 's' : ''}`}
 					>
 						<FileText className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span style={{ color: theme.colors.accent }}>
-							{session.fileTreeStats.fileCount.toLocaleString()}
+							{formatNumber(session.fileTreeStats.fileCount)}
 						</span>
 						<span className="file-stats-label opacity-60">
 							file{session.fileTreeStats.fileCount !== 1 ? 's' : ''},
@@ -1071,11 +1072,11 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					</span>
 					<span
 						className="flex items-center gap-1"
-						title={`${session.fileTreeStats.folderCount.toLocaleString()} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
+						title={`${formatCount(session.fileTreeStats.folderCount)} folder${session.fileTreeStats.folderCount !== 1 ? 's' : ''}`}
 					>
 						<Folder className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span style={{ color: theme.colors.accent }}>
-							{session.fileTreeStats.folderCount.toLocaleString()}
+							{formatNumber(session.fileTreeStats.folderCount)}
 						</span>
 						<span className="file-stats-label opacity-60">
 							folder{session.fileTreeStats.folderCount !== 1 ? 's' : ''}

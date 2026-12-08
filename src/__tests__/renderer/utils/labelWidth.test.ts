@@ -1,5 +1,9 @@
 import { describe, it, expect } from 'vitest';
-import { estimateLabelWidth, widestLabelWidth } from '../../../renderer/utils/labelWidth';
+import {
+	estimateLabelWidth,
+	MONOSPACE_CHAR_WIDTH_RATIO,
+	widestLabelWidth,
+} from '../../../renderer/utils/labelWidth';
 
 describe('estimateLabelWidth', () => {
 	it('scales with both the character count and the font size', () => {
@@ -29,6 +33,17 @@ describe('estimateLabelWidth', () => {
 
 	it('prefers the floor when a caller passes a floor above its ceiling', () => {
 		expect(estimateLabelWidth('a', { fontSizePx: 12, minPx: 300, maxPx: 200 })).toBe(300);
+	});
+
+	it('measures monospace text at its wider fixed advance', () => {
+		const proportional = estimateLabelWidth('StealthBench', { fontSizePx: 14 });
+		const mono = estimateLabelWidth('StealthBench', {
+			fontSizePx: 14,
+			charWidthRatio: MONOSPACE_CHAR_WIDTH_RATIO,
+		});
+
+		expect(mono).toBe(Math.ceil(12 * 14 * MONOSPACE_CHAR_WIDTH_RATIO));
+		expect(mono).toBeGreaterThan(proportional);
 	});
 });
 

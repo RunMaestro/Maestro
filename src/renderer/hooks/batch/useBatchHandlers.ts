@@ -40,7 +40,11 @@ import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
 import * as Sentry from '@sentry/electron/renderer';
-import { queueLeaderboardDelta, noteAutoRunCreditSettled } from '../../services/leaderboard';
+import {
+	queueLeaderboardDelta,
+	noteAutoRunCreditSettled,
+	leaderboardProfileFields,
+} from '../../services/leaderboard';
 import { logger } from '../../utils/logger';
 
 /**
@@ -380,11 +384,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 					} else {
 						window.maestro.leaderboard
 							.submit({
-								email: lbReg.email,
-								displayName: lbReg.displayName,
-								githubUsername: lbReg.githubUsername,
-								twitterHandle: lbReg.twitterHandle,
-								linkedinHandle: lbReg.linkedinHandle,
+								...leaderboardProfileFields(lbReg),
 								badgeLevel: updatedBadgeLevel,
 								badgeName: updatedBadgeName,
 								cumulativeTimeMs: updatedCumulativeTimeMs,

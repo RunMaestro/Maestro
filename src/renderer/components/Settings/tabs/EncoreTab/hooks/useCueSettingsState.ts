@@ -5,7 +5,9 @@ import { captureException } from '../../../../../utils/sentry';
 import { useDebouncedCallback } from '../../../../../hooks/utils/useThrottle';
 import type { CueSettingsState } from '../types';
 import {
+	commandLaneInputText,
 	mergeCueSettings,
+	parseCommandLaneInput,
 	parseMaxConcurrentInput,
 	parseQueueSizeInput,
 	parseTimeoutMinutesInput,
@@ -25,6 +27,9 @@ export function useCueSettingsState({
 	const [cueSettingsSaveState, setCueSettingsSaveState] =
 		useState<CueSettingsState['cueSettingsSaveState']>('idle');
 	const [cueQueueSizeStr, setCueQueueSizeStr] = useState(String(DEFAULT_CUE_SETTINGS.queue_size));
+	// Empty is a real value here: it means "off" (commands share the Max
+	// Concurrent Runs slots), so the field keeps its own text like queue size.
+	const [cueCommandLaneStr, setCueCommandLaneStr] = useState('');
 	const pendingCueSettingsRef = useRef<CueSettings | null>(null);
 
 	useEffect(() => {
@@ -37,6 +42,7 @@ export function useCueSettingsState({
 				const merged = mergeCueSettings(settings);
 				setCueSettings(merged);
 				setCueQueueSizeStr(String(merged.queue_size));
+				setCueCommandLaneStr(commandLaneInputText(merged));
 			})
 			.finally(() => {
 				if (!cancelled) setCueSettingsLoaded(true);
@@ -128,16 +134,31 @@ export function useCueSettingsState({
 		setCueQueueSizeStr(String(cueSettings.queue_size));
 	};
 
+	const handleCommandLaneChange = (value: string) => {
+		setCueCommandLaneStr(value);
+		const cap = parseCommandLaneInput(value);
+		if (cap !== null) {
+			updateCueSettings({ max_concurrent_commands: cap });
+		}
+	};
+
+	const handleCommandLaneBlur = () => {
+		setCueCommandLaneStr(commandLaneInputText(cueSettings));
+	};
+
 	return {
 		cueSettings,
 		cueSettingsLoaded,
 		cueSettingsSaveState,
 		cueQueueSizeStr,
+		cueCommandLaneStr,
 		updateCueSettings,
 		handleTimeoutMinutesChange,
 		handleTimeoutOnFailChange,
 		handleMaxConcurrentChange,
 		handleQueueSizeChange,
 		handleQueueSizeBlur,
+		handleCommandLaneChange,
+		handleCommandLaneBlur,
 	};
 }

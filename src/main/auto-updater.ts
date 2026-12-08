@@ -9,6 +9,9 @@
 
 import type { UpdateInfo, ProgressInfo, AppUpdater } from 'electron-updater';
 import { app, BrowserWindow, ipcMain } from 'electron';
+import { readFileSync } from 'fs';
+import path from 'path';
+import { isLinux } from '../shared/platformDetection';
 import { logger } from './utils/logger';
 import { captureException } from './utils/sentry';
 import { isWebContentsAvailable } from './utils/safe-send';
@@ -113,6 +116,21 @@ async function withUpdateRetry<T>(label: string, operation: () => Promise<T>): P
 	throw lastError;
 }
 
+/**
+ * Which Linux package this build was installed from, as electron-updater
+ * decides it: an AppImage sets `APPIMAGE`, and the .deb/.rpm/pacman builds
+ * ship `resources/package-type`. Logged at install so a failed update says
+ * which installer path it took.
+ */
+function linuxPackageType(): string {
+	if (process.env.APPIMAGE) return 'AppImage';
+	try {
+		return readFileSync(path.join(process.resourcesPath, 'package-type'), 'utf8').trim();
+	} catch {
+		return 'unknown';
+	}
+}
+
 // Lazy-loaded autoUpdater instance
 let _autoUpdater: AppUpdater | null = null;
 
@@ -129,6 +147,15 @@ function getAutoUpdater(): AppUpdater {
 		_autoUpdater!.autoDownload = false;
 		_autoUpdater!.autoInstallOnAppQuit = true;
 		_autoUpdater!.allowPrerelease = false;
+		// electron-updater logs to the console by default, which a packaged build
+		// never keeps. Route it to Maestro's log so an install that goes wrong
+		// (which package manager ran, what it printed) shows up in a debug package.
+		_autoUpdater!.logger = {
+			info: (message?: unknown) => logger.info(String(message), 'electron-updater'),
+			warn: (message?: unknown) => logger.warn(String(message), 'electron-updater'),
+			error: (message?: unknown) => logger.error(String(message), 'electron-updater'),
+			debug: (message: string) => logger.debug(message, 'electron-updater'),
+		};
 		logger.info('electron-updater initialized', 'AutoUpdater', {
 			autoDownload: false,
 			autoInstallOnAppQuit: true,
@@ -281,7 +308,16 @@ function setupIpcHandlers(): void {
 
 	// Install update (quit and install)
 	ipcMain.handle('updates:install', () => {
-		logger.info('Installing update - quitting and restarting app', 'AutoUpdater');
+		const appImage = isLinux() && Boolean(process.env.APPIMAGE);
+		// The fields go in the message, not the data argument: the debug package's
+		// log sanitizer drops `data`, and a support trace is often the only place
+		// these values reach us (file logging is off by default).
+		const linuxPackage = isLinux() ? ` (${linuxPackageType()})` : '';
+		const version = currentStatus.info?.version ?? 'unknown';
+		logger.info(
+			`Installing update ${version} - quitting and restarting app on ${process.platform}${linuxPackage}`,
+			'AutoUpdater'
+		);
 		// Bypass the busy-agent quit confirmation gate. The user already opted in
 		// via the update modal, and on Windows quitAndInstall spawns the NSIS
 		// installer bound to our PID - if before-quit preventDefaults the quit, the
@@ -299,7 +335,27 @@ function setupIpcHandlers(): void {
 				operation: 'updates:install',
 			});
 		}
-		autoUpdater.quitAndInstall(false, true);
+		// The AppImage updater spawns the new AppImage from inside quitAndInstall,
+		// while this process still holds the single-instance lock. The new process
+		// would find the lock taken, hand its argv to us, and exit, so Maestro
+		// closed without relaunching (#2223). Release the lock first, and take it
+		// back if the install failed and this process keeps running.
+		let installFailed = false;
+		const noteInstallError = () => {
+			installFailed = true;
+		};
+		if (appImage) {
+			app.releaseSingleInstanceLock();
+			autoUpdater.once('error', noteInstallError);
+		}
+		try {
+			autoUpdater.quitAndInstall(false, true);
+		} finally {
+			if (appImage) {
+				autoUpdater.removeListener('error', noteInstallError);
+				if (installFailed) app.requestSingleInstanceLock();
+			}
+		}
 	});
 
 	// Get current status

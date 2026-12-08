@@ -28,6 +28,7 @@ import { createAgentConfigLookup } from './agents/agent-config-lookup';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
 import { sentryUserForInstallation } from '../shared/sentryContext';
 import { v8OomFingerprint } from '../shared/sentryGrouping';
+import { serializeError } from '../shared/serializeError';
 import { getBuildProvenance } from './utils/build-provenance';
 import {
 	initGlobalHotkey,
@@ -35,6 +36,7 @@ import {
 	disposeGlobalHotkey,
 } from './global-hotkey-manager';
 import { CueEngine } from './cue/cue-engine';
+import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { PianolaSupervisor } from './pianola/pianola-supervisor';
@@ -113,7 +115,7 @@ import { logger } from './utils/logger';
 import { tunnelManager } from './tunnel-manager';
 import { powerManager } from './power-manager';
 import { getHistoryManager } from './history-manager';
-import { initDispatchCallbacks } from './dispatch-callbacks';
+import { initDispatchCallbacks, selectDispatchTargetOutput } from './dispatch-callbacks';
 import { MAX_ENTRIES_PER_SESSION } from '../shared/history';
 import { DEFAULT_CUE_HISTORY_RETENTION_DAYS } from '../shared/cue/retention';
 import { resolveCueTurnSettings } from '../shared/cue/turn-settings';
@@ -166,6 +168,7 @@ import { DEMO_MODE, DEMO_DATA_PATH, resolveSharedDataPath } from './constants';
 // initAutoUpdater is now used by window-manager.ts (Phase 4 refactoring)
 import { checkWslEnvironment } from './utils/wslDetector';
 import { setupDeepLinkHandling, flushPendingDeepLink } from './deep-links';
+import { startMainRuntimeDiagnostics } from './utils/main-runtime-diagnostics';
 // Extracted modules (Phase 1 refactoring)
 import { wireProcessListeners } from './process-listeners-wiring';
 // Phase 2 refactoring - dependency injection
@@ -730,6 +733,10 @@ const createWebServer = createWebServerFactory({
 		if (!cueEngine) return false;
 		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
 	},
+	getCueStatus: () => ({
+		enabled: cueEngine?.isEnabled() ?? false,
+		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getGraphData();
@@ -879,10 +886,27 @@ function restoreWindows() {
 setupGlobalErrorHandlers();
 
 // Set up deep link protocol handling (must be before app.whenReady for requestSingleInstanceLock)
-const gotSingleInstanceLock = setupDeepLinkHandling(() => mainWindow);
+const recordMainRuntime = isMacOS() && process.env.MAESTRO_MAIN_RUNTIME_DIAGNOSTICS === '1';
+const gotSingleInstanceLock = setupDeepLinkHandling(() => mainWindow, {
+	requireSingleInstance: recordMainRuntime,
+});
 if (!gotSingleInstanceLock) {
 	app.quit();
 	process.exit(0);
+}
+
+if (recordMainRuntime) {
+	void startMainRuntimeDiagnostics(app.getPath('userData'), app.getVersion(), () => {
+		return powerManager.getStatus().reasons;
+	})
+		.then((stop) => app.once('will-quit', () => void stop()))
+		.catch((error: unknown) =>
+			logger.warn(
+				'Could not start local main runtime diagnostics',
+				'Startup',
+				serializeError(error)
+			)
+		);
 }
 
 app
@@ -1154,16 +1178,12 @@ app
 					...(result.reason ? { reason: result.reason } : {}),
 				};
 			},
-			getTargetOutput: async (agentId, since) => {
-				// Best-effort: the newest history entry the target wrote after the
-				// dispatch was armed. History is per agent (entries carry no tabId),
-				// so the timestamp floor is the correlation we have - the tab handle
-				// in the callback prompt is how the caller reads the real transcript.
+			getTargetOutput: async (agentId, since, scope) => {
+				// Best-effort: the newest history entry the dispatched TAB wrote after
+				// the dispatch was armed. History is per agent, so an unscoped pick
+				// returned another tab's turn (#2220).
 				const entries = await getHistoryManager().getEntries(agentId);
-				const candidate = entries
-					.filter((entry) => entry.timestamp >= since)
-					.sort((a, b) => b.timestamp - a.timestamp)[0];
-				return candidate?.fullResponse || candidate?.summary || undefined;
+				return selectDispatchTargetOutput(entries, since, scope);
 			},
 			logger: {
 				info: (msg, context) => logger.info(msg, context ?? 'DispatchCallback'),
@@ -1658,6 +1678,15 @@ app
 			// next time Cue is enabled, without an app restart.
 			getCueHistoryRetentionDays: () =>
 				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+			// One engine per data directory. The lease lives beside cue.db;
+			// `ownsDataDirectory` is only consulted when `probeProcess` is
+			// inconclusive (`'unknown'`), since `dev:prod-data` shares the
+			// directory without holding Electron's single-instance lock.
+			engineLease: createCueEngineLease({
+				lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+				version: app.getVersion(),
+				ownsDataDirectory: () => app.hasSingleInstanceLock(),
+			}),
 		});
 
 		// Configure Cue telemetry submitter. Reads installationId / encore flags

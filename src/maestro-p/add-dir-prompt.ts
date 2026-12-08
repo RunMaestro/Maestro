@@ -16,6 +16,11 @@
 // quit, so every TUI turn of an agent with extra directories failed as
 // `tui_exited` with nothing on screen to explain it.
 //
+// claude 2.1.336 renamed the default to "No, start without it" (a fresh start
+// without the directory, no longer a quit). A driver that knew only "No, exit"
+// could not tell which option was highlighted, never moved the selector, and
+// failed every turn with `ready_timeout`.
+//
 // The caller asked for these directories by name on the command line, so the
 // driver answers "Yes, add it" for them. It answers only for a directory it can
 // read off the screen AND find among the `--add-dir` values it was given: the
@@ -32,6 +37,9 @@ export const ADD_DIR_PROMPT_REGEX = /Adding\s*a\s*new\s*directory/i;
 /** The dialog's confirming option under the `❯` selector. */
 export const ADD_DIR_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*add\s*it/gi;
 
+/** The dialog's refusing default under the `❯` selector, in either claude's wording. */
+export const ADD_DIR_SELECTOR_NO_REGEX = /❯\s*(?:\d+\.\s*)?No,?\s*(?:exit|start\s*without\s*it)/gi;
+
 const HEADING_ROW_REGEX = /Adding a new directory:?/i;
 
 // The dialog draws its heading at the start of a row. Text that merely quotes
@@ -39,7 +47,8 @@ const HEADING_ROW_REGEX = /Adding a new directory:?/i;
 // has something in front of it.
 const HEADING_AT_ROW_START_REGEX = /^[\s│]*Adding a new directory:?/i;
 // One of the dialog's own options, highlighted or not, alone on its row.
-const OPTION_ROW_REGEX = /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:No,?\s*exit|Yes,?\s*add\s*it)[\s│]*$/i;
+const OPTION_ROW_REGEX =
+	/^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:No,?\s*(?:exit|start\s*without\s*it)|Yes,?\s*add\s*it)[\s│]*$/i;
 const YES_OPTION_ROW_REGEX = /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*add\s*it[\s│]*$/i;
 const FOOTER_ROW_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
 // A selector or the input editor's prompt.

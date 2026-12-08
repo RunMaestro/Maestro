@@ -272,12 +272,20 @@ describe('cueService - write methods', () => {
 		mockCue.writeYaml.mockRejectedValue(new Error('IPC fail'));
 		const promptFiles = { 'p.md': 'content' };
 		await expect(cueService.writeYaml('/root', 'yaml', promptFiles)).rejects.toThrow('IPC fail');
-		expect(mockCue.writeYaml).toHaveBeenCalledWith('/root', 'yaml', promptFiles);
+		expect(mockCue.writeYaml).toHaveBeenCalledWith('/root', 'yaml', promptFiles, undefined);
 	});
 
-	it('deleteYaml - passes resolved boolean through', async () => {
-		mockCue.deleteYaml.mockResolvedValue(true);
-		expect(await cueService.deleteYaml('/root')).toBe(true);
+	it('writeYaml - forwards preserveForeign so the raw editor can opt out', async () => {
+		mockCue.writeYaml.mockResolvedValue({ changed: true, content: 'yaml' });
+		await cueService.writeYaml('/root', 'yaml', undefined, { preserveForeign: false });
+		expect(mockCue.writeYaml).toHaveBeenCalledWith('/root', 'yaml', undefined, {
+			preserveForeign: false,
+		});
+	});
+
+	it('deleteYaml - passes the resolved result through', async () => {
+		mockCue.deleteYaml.mockResolvedValue({ deleted: false, preservedForeign: 3 });
+		expect(await cueService.deleteYaml('/root')).toEqual({ deleted: false, preservedForeign: 3 });
 	});
 
 	it('deleteYaml - rethrows on error', async () => {

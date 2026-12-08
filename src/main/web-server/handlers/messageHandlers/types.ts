@@ -26,6 +26,7 @@ import type {
 	AddGroupChatParticipantResult,
 	CueSubscriptionInfo,
 	CueActivityEntry,
+	CueEngineStatusInfo,
 	AchievementData,
 	PickBrowserElementRequest,
 	PickBrowserElementResult,
@@ -406,6 +407,7 @@ export interface MessageHandlerCallbacks {
 		isPublic: boolean,
 		agentSessionId?: string
 	) => Promise<{ success: boolean; gistUrl?: string; error?: string }>;
+	getCueStatus?: () => Promise<CueEngineStatusInfo>;
 	getCueSubscriptions: (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 	toggleCueSubscription: (subscriptionId: string, enabled: boolean) => Promise<boolean>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;

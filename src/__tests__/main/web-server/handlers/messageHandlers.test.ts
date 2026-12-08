@@ -69,6 +69,17 @@ import {
 } from '../../../../main/feedback';
 import { generateDebugPackage } from '../../../../main/debug-package';
 
+// The export reads a Codex install and writes a file; only the request that
+// reaches it and the reply matter here.
+vi.mock('../../../../main/codex-visualization', () => ({
+	exportCodexVisualization: vi.fn().mockResolvedValue({
+		ok: true,
+		path: '/tmp/page.html',
+		opened: true,
+	}),
+}));
+import { exportCodexVisualization } from '../../../../main/codex-visualization';
+
 // Mock the logger
 vi.mock('../../../../main/utils/logger', () => ({
 	logger: {
@@ -5676,6 +5687,47 @@ describe('WebSocketMessageHandler - plugin MCP tool bridge', () => {
 			});
 			await vi.waitFor(() => expect(lastResponse().type).toBe('support_package_create_result'));
 			expect(lastResponse().success).toBe(false);
+		});
+
+		it('codex_visualization_open passes only the known fields and opens by default', async () => {
+			handler.handleMessage(client, {
+				type: 'codex_visualization_open',
+				requestId: 'cv-1',
+				path: '/abs/chart.html',
+				sessionId: 'agent-1',
+				outputPath: '/tmp/out.html',
+				evil: 'x',
+			});
+			await vi.waitFor(() => expect(lastResponse().type).toBe('codex_visualization_open_result'));
+			expect(vi.mocked(exportCodexVisualization).mock.lastCall?.[0]).toEqual({
+				sessionId: 'agent-1',
+				path: '/abs/chart.html',
+				title: undefined,
+				outputPath: '/tmp/out.html',
+				open: true,
+			});
+			expect(lastResponse()).toMatchObject({
+				ok: true,
+				path: '/tmp/page.html',
+				opened: true,
+				requestId: 'cv-1',
+			});
+		});
+
+		it('codex_visualization_open honors open: false and reports a thrown write', async () => {
+			vi.mocked(exportCodexVisualization).mockRejectedValueOnce(new Error('EACCES'));
+			handler.handleMessage(client, {
+				type: 'codex_visualization_open',
+				requestId: 'cv-2',
+				path: '/abs/chart.html',
+				open: false,
+			});
+			await vi.waitFor(() =>
+				expect(lastResponse()).toMatchObject({ requestId: 'cv-2', ok: false, message: 'EACCES' })
+			);
+			expect(vi.mocked(exportCodexVisualization).mock.lastCall?.[0]).toMatchObject({
+				open: false,
+			});
 		});
 
 		it('feedback_search passes the query through', async () => {

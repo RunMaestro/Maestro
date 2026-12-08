@@ -18,6 +18,7 @@ import {
 } from '../utils/ssh-spawn-wrapper';
 import { getSshRemoteConfig } from '../utils/ssh-remote-resolver';
 import { ensureRemoteMaestroPProbed } from '../agents/probeRemoteMaestroP';
+import { withOpenCodeUserDenyRules } from '../agents/opencode-config';
 import { sanitizeCustomEnvVars } from './cue-env-sanitizer';
 import {
 	resolveClaudeSpawnMode,
@@ -250,7 +251,13 @@ export async function buildSpawnSpec(
 		configResolution.effectiveCustomEnvVars,
 		config.onLog
 	);
-	const effectiveEnvVars = sanitizedResult.sanitized;
+	// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+	// auto-approve would otherwise override every deny in their opencode.json.
+	// Local only: an SSH spawn's OpenCode reads the remote host's config.
+	const effectiveEnvVars =
+		toolType === 'opencode' && sanitizedResult.sanitized && !sshRemoteConfig?.enabled
+			? await withOpenCodeUserDenyRules(sanitizedResult.sanitized, projectRoot)
+			: sanitizedResult.sanitized;
 
 	// Determine command
 	let command = customPath || agentDef.command;

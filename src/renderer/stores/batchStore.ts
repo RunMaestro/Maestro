@@ -61,7 +61,10 @@ export interface BatchStoreActions {
 			| Map<string, TaskCountEntry>
 			| ((prev: Map<string, TaskCountEntry>) => Map<string, TaskCountEntry>)
 	) => void;
-	/** Update task count for a single document */
+	/**
+	 * Update task count for a single document. A document with no tasks has no
+	 * entry, the same as after a full count pass, so `total === 0` removes it.
+	 */
 	updateTaskCount: (filename: string, completed: number, total: number) => void;
 	/** Reset documentList, documentTree, and documentTaskCounts */
 	clearDocumentList: () => void;
@@ -158,6 +161,12 @@ export const useBatchStore = create<BatchStore>()((set) => ({
 	updateTaskCount: (filename, completed, total) =>
 		set((s) => {
 			const existing = s.documentTaskCounts.get(filename);
+			if (total === 0) {
+				if (!existing) return {};
+				const next = new Map(s.documentTaskCounts);
+				next.delete(filename);
+				return { documentTaskCounts: next };
+			}
 			if (existing && existing.completed === completed && existing.total === total) {
 				return {};
 			}

@@ -85,6 +85,20 @@ vi.mock('electron-store', () => {
 	};
 });
 
+// Mock store instances so the real getSshRemoteById() in stores/getters.ts
+// runs against this test's mockSettingsStore.
+const { storeInstancesState } = vi.hoisted(() => ({
+	storeInstancesState: {
+		settingsStore: null as { get: ReturnType<typeof vi.fn>; set: ReturnType<typeof vi.fn> } | null,
+	},
+}));
+
+vi.mock('../../../../main/stores/instances', () => ({
+	isInitialized: () => storeInstancesState.settingsStore !== null,
+	getStoreInstances: () => ({ settingsStore: storeInstancesState.settingsStore }),
+	getCachedPaths: () => ({ syncPath: '/mock/sync', productionDataPath: '/mock/userData' }),
+}));
+
 // Mock remote-fs for SSH operations using vi.hoisted for factory hoisting
 const {
 	mockReadDirRemote,
@@ -175,6 +189,7 @@ describe('autorun IPC handlers', () => {
 			}),
 			set: vi.fn(),
 		};
+		storeInstancesState.settingsStore = mockSettingsStore;
 
 		// Reset remote-fs mocks
 		mockReadDirRemote.mockReset();
@@ -194,12 +209,11 @@ describe('autorun IPC handlers', () => {
 			}),
 		};
 
-		// Register handlers with settingsStore for SSH remote support
+		// Register handlers
 		registerAutorunHandlers({
 			mainWindow: mockMainWindow as BrowserWindow,
 			getMainWindow: () => mockMainWindow as BrowserWindow,
 			app: mockApp as App,
-			settingsStore: mockSettingsStore as unknown as Store,
 		});
 	});
 
@@ -2075,28 +2089,16 @@ describe('autorun IPC handlers', () => {
 				expect(mockWriteFileRemote).toHaveBeenCalled();
 			});
 
-			it('should use local fs for all operations when settingsStore is not provided', async () => {
-				// Clear handlers and re-register without settingsStore
-				handlers.clear();
-				vi.mocked(ipcMain.handle).mockImplementation((channel, handler) => {
-					handlers.set(channel, handler);
+			it('should not throw when sshRemotes setting is malformed', async () => {
+				// Return a non-array value (simulating hand-edited or corrupted settings.json)
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue?: unknown) => {
+					if (key === 'sshRemotes') return 'not-an-array';
+					return defaultValue;
 				});
-
-				// Re-register handlers WITHOUT settingsStore
-				registerAutorunHandlers({
-					mainWindow: mockMainWindow as BrowserWindow,
-					getMainWindow: () => mockMainWindow as BrowserWindow,
-					app: mockApp as App,
-					// Note: settingsStore is NOT provided
-				});
-
-				vi.mocked(fs.mkdir).mockResolvedValue(undefined);
-				vi.mocked(fs.writeFile).mockResolvedValue(undefined);
 
 				const base64Data = Buffer.from('fake image data').toString('base64');
 				const handler = handlers.get('autorun:saveImage');
 
-				// Passing sshRemoteId should fail when settingsStore is not available
 				const result = await handler!(
 					{} as any,
 					'/test/folder',
@@ -2106,7 +2108,6 @@ describe('autorun IPC handlers', () => {
 					'ssh-remote-1'
 				);
 
-				// Should fail because SSH remote lookup fails without settingsStore
 				expect(result.success).toBe(false);
 				expect(result.error).toContain('SSH remote not found');
 			});

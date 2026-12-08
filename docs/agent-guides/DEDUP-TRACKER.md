@@ -216,13 +216,15 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **CONSOLIDATE:** Replace 71 inline finds with store selector usage. 8 wizard re-lookups are especially wasteful (re-finding `activeSession` that's already in scope)
 - **Estimated savings:** ~100 lines
 
-### 16. getSshRemoteById Re-definitions (6 definitions, 5 redundant)
+### 16. getSshRemoteById Re-definitions (RESOLVED)
 
 - **Evidence:** SCAN-STATE.md, "getSshRemoteById - definitions"
-- **Count:** 6 definitions: canonical at `main/stores/getters.ts:115`, plus local copies in `agentSessions.ts:82`, `agents.ts:202`, `autorun.ts:43`, `git.ts:54`, `marketplace.ts:66`
-- **KEEP:** `main/stores/getters.ts:115`
-- **REMOVE:** 5 local re-definitions, import from canonical source
-- **Estimated savings:** ~50 lines
+- **Status:** Consolidated onto `src/main/stores/getters.ts:137` (`getSshRemoteById()`):
+  - `git.ts` was already migrated prior to this cleanup.
+  - `autorun.ts` and `marketplace.ts` now call the canonical getter directly (`marketplace.ts` preserves its `enabled` filter inline at its single call site).
+  - `agentSessions.ts` intentionally keeps a thin wrapper over the canonical getter to preserve its `enabled` filter.
+  - `agents.ts` intentionally keeps a thin wrapper over the canonical getter to preserve its "not found" warning.
+- **KEEP:** `src/main/stores/getters.ts:137`
 
 ### 17. setTimeout Focus Pattern (45 calls, 28 files)
 

@@ -2,6 +2,7 @@ import { describe, it, expect } from 'vitest';
 import {
 	AUTO_RUN_QUIT_RESUME_TTL_MS,
 	AUTO_RUN_RESTART_RESUME_TTL_MS,
+	carryOverFromEntry,
 	isRestartEntryFresh,
 	mergeRestartEntries,
 	parseRestartEntries,
@@ -94,6 +95,42 @@ describe('parseRestartEntries', () => {
 		]);
 		expect(entry.resumeFrom).toEqual({ documentIndex: 0, loopIteration: 0 });
 		expect(entry).not.toHaveProperty('goalIterationsCompleted');
+	});
+});
+
+describe('parseRestartEntries carry-over fields', () => {
+	it('keeps elapsed time and the stats row', () => {
+		const [entry] = parseRestartEntries([{ ...valid, elapsedMs: 4_500, statsAutoRunId: 'row-1' }]);
+		expect(entry.elapsedMs).toBe(4_500);
+		expect(entry.statsAutoRunId).toBe('row-1');
+	});
+
+	it('drops a bad elapsed time or an empty stats row without dropping the entry', () => {
+		for (const elapsedMs of [-1, Number.NaN, Number.POSITIVE_INFINITY, '10']) {
+			const [entry] = parseRestartEntries([{ ...valid, elapsedMs, statsAutoRunId: '' }]);
+			expect(entry).not.toHaveProperty('elapsedMs');
+			expect(entry).not.toHaveProperty('statsAutoRunId');
+		}
+	});
+});
+
+describe('carryOverFromEntry', () => {
+	it('carries nothing for an entry written before these fields existed', () => {
+		expect(carryOverFromEntry({})).toBeUndefined();
+	});
+
+	it('carries the elapsed time and the stats row', () => {
+		expect(carryOverFromEntry({ elapsedMs: 10, statsAutoRunId: 'row-1' })).toEqual({
+			elapsedMs: 10,
+			statsAutoRunId: 'row-1',
+		});
+	});
+
+	it('still continues the stats row when no elapsed time was saved', () => {
+		expect(carryOverFromEntry({ statsAutoRunId: 'row-1' })).toEqual({
+			elapsedMs: 0,
+			statsAutoRunId: 'row-1',
+		});
 	});
 });
 

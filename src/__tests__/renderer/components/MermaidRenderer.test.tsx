@@ -180,6 +180,57 @@ describe('MermaidRenderer', () => {
 		});
 	});
 
+	describe('xychart category labels', () => {
+		const chart =
+			'xychart-beta\n  x-axis ["ScopeJudge", "EthiBench", "PACEbench"]\n  bar [13, 7, 6]';
+
+		function axisSvg(rotation: number): string {
+			const xs = [100, 140, 180];
+			const ticks = xs.map((x) => `<path d="M ${x},402 L ${x},407"></path>`).join('');
+			const labels = ['ScopeJudge', 'EthiBench', 'PACEbench']
+				.map(
+					(label, i) =>
+						`<text font-size="14" text-anchor="middle" transform="translate(${xs[i]}, 412) rotate(${rotation})">${label}</text>`
+				)
+				.join('');
+			return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 500"><g class="bottom-axis"><g class="ticks">${ticks}</g><g class="label">${labels}</g></g></svg>`;
+		}
+
+		it('draws colliding labels again at an angle, pinned to their ticks', async () => {
+			renderMock.mockImplementation(async (_id: string, source: string) => ({
+				svg: axisSvg(source.includes('"labelRotation": -45') ? -45 : 0),
+			}));
+
+			const { container } = render(<MermaidRenderer chart={chart} theme={mockTheme} />);
+
+			await waitFor(() => {
+				expect(container.querySelector('.mermaid-container svg')).not.toBeNull();
+			});
+			expect(renderMock).toHaveBeenCalledTimes(2);
+			const label = container.querySelector('.mermaid-container g.label text');
+			expect(label?.getAttribute('transform')).toMatch(/^translate\(100, [\d.]+\) rotate\(-45\)$/);
+			expect(label?.getAttribute('text-anchor')).toBe('end');
+		});
+
+		it('renders once when the labels already fit', async () => {
+			renderMock.mockResolvedValue({
+				svg: '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 700 500"><g class="bottom-axis"><g class="label"><text font-size="14" transform="translate(100, 412) rotate(0)">jan</text><text font-size="14" transform="translate(300, 412) rotate(0)">feb</text></g></g></svg>',
+			});
+
+			const { container } = render(
+				<MermaidRenderer
+					chart={'xychart-beta\n  x-axis [jan, feb]\n  bar [1, 2]'}
+					theme={mockTheme}
+				/>
+			);
+
+			await waitFor(() => {
+				expect(container.querySelector('.mermaid-container svg')).not.toBeNull();
+			});
+			expect(renderMock).toHaveBeenCalledTimes(1);
+		});
+	});
+
 	describe('theme contrast', () => {
 		it('keeps every mindmap section label readable on its own fill, in every theme', async () => {
 			// Mermaid paints section `i` with cScale{i} and its label with

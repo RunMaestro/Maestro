@@ -115,4 +115,27 @@ describe('cueList command', () => {
 		expect(text).toContain('failures: 1 failed run in a row');
 		expect(text).toContain('  ✓  fine\n');
 	});
+
+	it('prints leaseBlockedReason in text output while keeping --json as a bare array', async () => {
+		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
+			fn({
+				sendCommand: vi.fn().mockResolvedValue({
+					type: 'cue_subscriptions',
+					subscriptions,
+					leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 99)',
+				}),
+			} as any)
+		);
+
+		await cueList({});
+		expect(consoleSpy.mock.calls[0][0] as string).toContain(
+			'Warning: Cue engine lease is held by another Maestro process (pid 99).'
+		);
+
+		consoleSpy.mockClear();
+		await cueList({ json: true });
+		const parsed = JSON.parse(consoleSpy.mock.calls[0][0] as string);
+		expect(Array.isArray(parsed)).toBe(true);
+		expect(parsed).toHaveLength(subscriptions.length);
+	});
 });

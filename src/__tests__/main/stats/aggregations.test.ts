@@ -627,6 +627,7 @@ function agentRow(row: Partial<Row> & { session_id: string; date: string }): Row
 		cache_creation_tokens: 0,
 		cost_usd: 0,
 		priced_queries: 0,
+		agent_type: 'claude-code',
 		...row,
 	};
 }
@@ -869,6 +870,9 @@ describe('getAggregatedStats', () => {
 					cacheCreationTokens: 0,
 					costUsd: 0.5,
 					pricedQueries: 3,
+					// The provider rides along so an estimate can price a
+					// deleted agent by its provider instead of guessing.
+					agentType: 'claude-code',
 				},
 			});
 		});
