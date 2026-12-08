@@ -383,7 +383,7 @@ Numbered out of document order for the same reason as #41: a targeted 2026-09-15
 - **REMOVE:** `main/utils/stripAnsi.ts` (or redirect as re-export)
 - **Estimated savings:** ~30 lines
 
-### 33. formatFileSize (RESOLVED)
+### 33. formatFileSize (RESOLVED 2026-12-08)
 
 - **Evidence:** SCAN-FORMATTERS.md, "Local re-definitions of formatFileSize"
 - **Status:** Canonical `formatSize()` lives at `src/shared/formatters.ts:124`.
