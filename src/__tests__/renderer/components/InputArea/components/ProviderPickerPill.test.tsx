@@ -3,6 +3,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderPickerPill } from '../../../../../renderer/components/InputArea/components/ProviderPickerPill';
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
 import {
+	consumePendingProviderHandoff,
+	peekPendingProviderHandoff,
 	restorePendingProviderHandoff,
 	settleInFlightProviderHandoff,
 	takePendingProviderHandoff,
@@ -10,6 +12,8 @@ import {
 } from '../../../../../renderer/stores/sessionStore';
 import { useStudioThreadsStore } from '../../../../../renderer/stores/studioThreadsStore';
 import { switchSessionProviderInline } from '../../../../../renderer/services/studioProviderSwitch';
+import { groupConversationsByProject } from '../../../../../renderer/utils/studioThreads';
+import { prependProviderHandoff } from '../../../../../shared/maestro-lib/turns/prompt';
 import { mockTheme } from '../../../../helpers/mockTheme';
 import type { Session } from '../../../../../renderer/types';
 
@@ -323,5 +327,72 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 
 		expect(useStudioThreadsStore.getState().defaultCli).toBe('codex');
 		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
+	});
+
+	it('blocks inline CLI switching for hosted agents in both service and pill', () => {
+		const hosted = makeSession({
+			id: 'hosted-1',
+			liftedTo: { peer: 'peer-1', agentId: 'a-1', at: 1000 },
+		});
+		useSessionStore.setState({ sessions: [hosted], activeSessionId: hosted.id });
+
+		const res = switchSessionProviderInline(hosted.id, 'codex');
+		expect(res.switched).toBe(false);
+		expect(res.blockedReason).toMatch(/host machine/i);
+		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
+
+		render(<ProviderPickerPill theme={mockTheme} session={hosted} isTerminalMode={false} />);
+		expect(screen.getByRole('button', { name: /CLI provider: Claude Code/i })).toBeDisabled();
+	});
+
+	it('peeks and consumes pendingProviderHandoff cleanly for managed queue dispatch', () => {
+		const session = makeSession({
+			aiTabs: [
+				{
+					...makeSession().aiTabs[0],
+					agentSessionId: 'claude-sess-1',
+					logs: [{ id: 'u1', timestamp: 1000, source: 'user', text: 'Check logs' }],
+				},
+			],
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		switchSessionProviderInline(session.id, 'codex');
+
+		const peeked = peekPendingProviderHandoff(session.id, 'tab-1', 'codex', 'Continue');
+		expect(peeked.claimed).toBeDefined();
+		expect(peeked.prompt).toContain('Check logs');
+		// Peek leaves handoff persisted so main-process intent verification sees the exact same prompt
+		const persisted = useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff;
+		expect(persisted).toBeDefined();
+		expect(prependProviderHandoff('Continue', persisted, 'codex')).toBe(peeked.prompt);
+
+		consumePendingProviderHandoff(session.id, 'tab-1', peeked.claimed);
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff).toBeUndefined();
+	});
+
+	it('separates local, SSH, and hosted conversation project groups sharing a folder path', () => {
+		const localThread = makeSession({ id: 'loc-1', cwd: '/srv/app', projectRoot: '/srv/app' });
+		const sshThread = makeSession({
+			id: 'ssh-1',
+			cwd: '/srv/app',
+			projectRoot: '/srv/app',
+			sshRemoteId: 'prod-box',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'prod-box' },
+		});
+		const hostedThread = makeSession({
+			id: 'host-1',
+			cwd: '/srv/app',
+			projectRoot: '/srv/app',
+			liftedTo: { peer: 'peer-1', agentId: 'a-2', at: 1000 },
+		});
+
+		const groups = groupConversationsByProject([localThread, sshThread, hostedThread], []);
+		expect(groups).toHaveLength(3);
+		const localGroup = groups.find((g) => !g.sshRemoteId && !g.hostedHostId);
+		const sshGroup = groups.find((g) => g.sshRemoteId === 'prod-box');
+		const hostedGroup = groups.find((g) => g.hostedHostId === 'peer-1');
+		expect(localGroup?.canCreateQuickThread).toBe(true);
+		expect(sshGroup?.canCreateQuickThread).toBe(true);
+		expect(hostedGroup?.canCreateQuickThread).toBe(false);
 	});
 });

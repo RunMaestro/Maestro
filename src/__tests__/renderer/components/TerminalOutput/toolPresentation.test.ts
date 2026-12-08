@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import {
 	classifyTool,
 	describeToolRow,
+	formatCompactDuration,
 	parseBashResult,
 	parseEditDiff,
 	parseReadOutput,
@@ -64,6 +65,34 @@ describe('toolPresentation', () => {
 			newLine: 9,
 			text: 'export function subtract(a, b) {',
 		});
+	});
+
+	it('preserves file boundaries in multi-file apply_patch diffs and formats compact durations via shared engine', () => {
+		const multiPatch = [
+			'*** Begin Patch',
+			'*** Update File: src/a.ts',
+			'@@ -1,2 +1,2 @@',
+			'-export const a = 1;',
+			'+export const a = 2;',
+			'*** Update File: src/b.css',
+			'@@ -1,1 +1,2 @@',
+			' .card {}',
+			'+.card:hover { opacity: 1; }',
+			'*** End Patch',
+		].join('\n');
+		const diff = parseEditDiff({ input: multiPatch });
+		expect(diff?.files).toHaveLength(2);
+		expect(diff?.files[0]).toMatchObject({ filePath: 'src/a.ts', added: 1, removed: 1 });
+		expect(diff?.files[1]).toMatchObject({ filePath: 'src/b.css', added: 1, removed: 0 });
+
+		const row = describeToolRow('apply_patch', { input: multiPatch }, undefined, 'completed');
+		expect(row.target).toBe('src/a.ts +1 more');
+		expect(row.diffCounts).toEqual({ added: 2, removed: 1 });
+
+		expect(formatCompactDuration(500)).toBe('<1s');
+		expect(formatCompactDuration(14_000)).toBe('14s');
+		expect(formatCompactDuration(72_000)).toBe('1m 12s');
+		expect(formatCompactDuration(3_660_000)).toBe('1h 1m');
 	});
 
 	it('computes a real line diff for old_string/new_string edits', () => {

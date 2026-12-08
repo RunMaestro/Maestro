@@ -29,6 +29,7 @@ import {
 	parseReadOutput,
 	parseSearchResult,
 	parseTodoResult,
+	type DiffRow,
 	type ToolArchetype,
 } from '../utils/toolPresentation';
 import { extractReadableToolOutput, formatToolInputSections } from '../utils/toolSummaries';
@@ -294,6 +295,135 @@ export interface ToolDetailSurfaceProps {
 	onFileClick?: (path: string) => void;
 }
 
+/** Shiki syntax-highlighted diff table for a single file section of an Edit/Patch card. */
+const EditDiffTable = React.memo(
+	({
+		rows,
+		filePath,
+		added,
+		removed,
+		showFileHeader,
+		theme,
+		onFileClick,
+	}: {
+		rows: DiffRow[];
+		filePath?: string;
+		added?: number;
+		removed?: number;
+		showFileHeader?: boolean;
+		theme: Theme;
+		onFileClick?: (path: string) => void;
+	}) => {
+		const codeLines = useMemo(() => rows.map((r) => (r.kind === 'hunk' ? '' : r.text)), [rows]);
+		const lang = useMemo(() => languageFromFilePath(filePath), [filePath]);
+		const highlightedLines = useShikiLines(codeLines, lang, theme.mode);
+		const hasOldGutter = rows.some((r) => r.oldLine !== undefined);
+		const hasNewGutter = rows.some((r) => r.newLine !== undefined);
+		const colCount = (hasOldGutter ? 1 : 0) + (hasNewGutter ? 1 : 0) + 1;
+
+		return (
+			<div data-studio-edit-file-section>
+				{showFileHeader && (
+					<div
+						className="flex items-center justify-between gap-2 px-3 py-1 border-b"
+						style={{ borderColor: 'var(--studio-line)' }}
+						data-studio-edit-subfile
+					>
+						{filePath && onFileClick ? (
+							<button
+								type="button"
+								onClick={() => onFileClick(filePath)}
+								className="flex items-center gap-1 font-mono text-xs truncate hover:underline cursor-pointer"
+								style={{ color: theme.colors.textMain }}
+								title={`Open ${filePath}`}
+							>
+								<span className="truncate">{filePath}</span>
+								<ExternalLink
+									className="w-3 h-3 shrink-0"
+									style={{ color: theme.colors.textDim }}
+								/>
+							</button>
+						) : (
+							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
+								{filePath || 'Patch'}
+							</span>
+						)}
+						{((added ?? 0) > 0 || (removed ?? 0) > 0) && (
+							<span className="flex items-center gap-1.5 text-3xs font-mono tabular-nums shrink-0">
+								{(added ?? 0) > 0 && <span style={{ color: theme.colors.success }}>+{added}</span>}
+								{(removed ?? 0) > 0 && (
+									<span style={{ color: theme.colors.error }}>-{removed}</span>
+								)}
+							</span>
+						)}
+					</div>
+				)}
+				<div className="overflow-x-auto scrollbar-thin py-1" data-studio-tool-diff>
+					<table className="w-full border-collapse font-mono text-xs" style={{ lineHeight: 1.5 }}>
+						<tbody>
+							{rows.map((row, idx) =>
+								row.kind === 'hunk' ? (
+									<tr key={idx} data-diff-line="meta">
+										<td colSpan={colCount} className="px-3 py-0.5 text-3xs font-sans">
+											{row.text}
+										</td>
+									</tr>
+								) : (
+									<tr key={idx} data-diff-line={row.kind}>
+										{hasOldGutter && (
+											<td
+												className={`select-none text-right pl-2.5 ${hasNewGutter ? 'pr-1.5' : 'pr-2.5'} tabular-nums whitespace-nowrap align-top`}
+												data-studio-gutter-cell
+											>
+												{row.oldLine ?? ''}
+											</td>
+										)}
+										{hasNewGutter && (
+											<td
+												className={`select-none text-right ${hasOldGutter ? '' : 'pl-2.5'} pr-2.5 tabular-nums whitespace-nowrap align-top`}
+												data-studio-gutter-cell
+											>
+												{row.newLine ?? ''}
+											</td>
+										)}
+										<td
+											className={`pr-3 whitespace-pre align-top ${!hasOldGutter && !hasNewGutter ? 'pl-3' : ''}`}
+										>
+											<span
+												className="select-none inline-block w-3.5 font-medium"
+												style={{
+													color:
+														row.kind === 'add'
+															? theme.colors.success
+															: row.kind === 'remove'
+																? theme.colors.error
+																: theme.colors.textDim,
+												}}
+											>
+												{row.kind === 'add' ? '+' : row.kind === 'remove' ? '-' : ' '}
+											</span>
+											{highlightedLines?.[idx] !== undefined ? (
+												<span
+													dangerouslySetInnerHTML={{
+														__html: highlightedLines[idx] || ' ',
+													}}
+												/>
+											) : (
+												row.text || ' '
+											)}
+										</td>
+									</tr>
+								)
+							)}
+						</tbody>
+					</table>
+				</div>
+			</div>
+		);
+	}
+);
+EditDiffTable.displayName = 'EditDiffTable';
+
 /**
  * Purpose-built Studio detail view for each tool archetype:
  * - Bash: unified terminal surface ($ command + ANSI output + exit badge, calm 2px error rail)
@@ -319,7 +449,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 	const [showScript, setShowScript] = useState(false);
 	const [showRaw, setShowRaw] = useState(false);
 
-	// Compute Bash ANSI HTML and Edit diff Shiki tokens unconditionally so hooks never run conditionally.
+	// Compute Bash ANSI HTML and Edit diff unconditionally so hooks never run conditionally.
 	const bashParsed = useMemo(
 		() => (archetype === 'bash' ? parseBashResult(input, output) : null),
 		[archetype, input, output]
@@ -328,21 +458,6 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 		() => (archetype === 'edit' ? parseEditDiff(input, output) : null),
 		[archetype, input, output]
 	);
-	const editVisibleRows = useMemo(() => {
-		if (!editParsed) return [];
-		return showAll || editParsed.rows.length <= DEFAULT_CLAMP_LINES
-			? editParsed.rows
-			: editParsed.rows.slice(0, DEFAULT_CLAMP_LINES);
-	}, [editParsed, showAll]);
-	const editCodeLines = useMemo(
-		() => editVisibleRows.map((r) => (r.kind === 'hunk' ? '' : r.text)),
-		[editVisibleRows]
-	);
-	const editLang = useMemo(
-		() => (editParsed ? languageFromFilePath(editParsed.filePath) : 'text'),
-		[editParsed]
-	);
-	const editHighlightedLines = useShikiLines(editCodeLines, editLang, theme.mode);
 	const bashOutputLines = useMemo(
 		() => (bashParsed?.cleanOutput ? bashParsed.cleanOutput.split(/\r?\n/) : []),
 		[bashParsed]
@@ -554,10 +669,29 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 			);
 		}
 
-		const visibleRows = editVisibleRows;
-		const hasOldGutter = visibleRows.some((r) => r.oldLine !== undefined);
-		const hasNewGutter = visibleRows.some((r) => r.newLine !== undefined);
-		const colCount = (hasOldGutter ? 1 : 0) + (hasNewGutter ? 1 : 0) + 1;
+		const isMultiFile = diff.files.length > 1;
+		// Clamp total visible diff rows across file sections while preserving file boundaries.
+		let remainingBudget = showAll ? Number.POSITIVE_INFINITY : DEFAULT_CLAMP_LINES;
+		const visibleFileSections: Array<{
+			filePath?: string;
+			rows: DiffRow[];
+			added: number;
+			removed: number;
+		}> = [];
+		for (const section of diff.files) {
+			if (remainingBudget <= 0) break;
+			const slice =
+				section.rows.length <= remainingBudget
+					? section.rows
+					: section.rows.slice(0, remainingBudget);
+			remainingBudget -= slice.length;
+			visibleFileSections.push({
+				filePath: section.filePath,
+				rows: slice,
+				added: section.added,
+				removed: section.removed,
+			});
+		}
 
 		return (
 			<div
@@ -567,7 +701,11 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 			>
 				<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
 					<div className="flex items-center gap-2 min-w-0">
-						{diff.filePath && onFileClick ? (
+						{isMultiFile ? (
+							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
+								{diff.files.length} files
+							</span>
+						) : diff.filePath && onFileClick ? (
 							<button
 								type="button"
 								onClick={() => onFileClick(diff.filePath!)}
@@ -637,68 +775,19 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 						onToggle={() => setShowAll((v) => !v)}
 						theme={theme}
 					>
-						<div className="overflow-x-auto scrollbar-thin py-1" data-studio-tool-diff>
-							<table
-								className="w-full border-collapse font-mono text-xs"
-								style={{ lineHeight: 1.5 }}
-							>
-								<tbody>
-									{visibleRows.map((row, idx) =>
-										row.kind === 'hunk' ? (
-											<tr key={idx} data-diff-line="meta">
-												<td colSpan={colCount} className="px-3 py-0.5 text-3xs font-sans">
-													{row.text}
-												</td>
-											</tr>
-										) : (
-											<tr key={idx} data-diff-line={row.kind}>
-												{hasOldGutter && (
-													<td
-														className={`select-none text-right pl-2.5 ${hasNewGutter ? 'pr-1.5' : 'pr-2.5'} tabular-nums whitespace-nowrap align-top`}
-														data-studio-gutter-cell
-													>
-														{row.oldLine ?? ''}
-													</td>
-												)}
-												{hasNewGutter && (
-													<td
-														className={`select-none text-right ${hasOldGutter ? '' : 'pl-2.5'} pr-2.5 tabular-nums whitespace-nowrap align-top`}
-														data-studio-gutter-cell
-													>
-														{row.newLine ?? ''}
-													</td>
-												)}
-												<td
-													className={`pr-3 whitespace-pre align-top ${!hasOldGutter && !hasNewGutter ? 'pl-3' : ''}`}
-												>
-													<span
-														className="select-none inline-block w-3.5 font-medium"
-														style={{
-															color:
-																row.kind === 'add'
-																	? theme.colors.success
-																	: row.kind === 'remove'
-																		? theme.colors.error
-																		: theme.colors.textDim,
-														}}
-													>
-														{row.kind === 'add' ? '+' : row.kind === 'remove' ? '-' : ' '}
-													</span>
-													{editHighlightedLines?.[idx] !== undefined ? (
-														<span
-															dangerouslySetInnerHTML={{
-																__html: editHighlightedLines[idx] || ' ',
-															}}
-														/>
-													) : (
-														row.text || ' '
-													)}
-												</td>
-											</tr>
-										)
-									)}
-								</tbody>
-							</table>
+						<div className="divide-y" style={{ borderColor: 'var(--studio-line)' }}>
+							{visibleFileSections.map((section, idx) => (
+								<EditDiffTable
+									key={`${section.filePath ?? 'file'}-${idx}`}
+									rows={section.rows}
+									filePath={section.filePath}
+									added={section.added}
+									removed={section.removed}
+									showFileHeader={isMultiFile}
+									theme={theme}
+									onFileClick={onFileClick}
+								/>
+							))}
 						</div>
 					</ClampableLines>
 				)}
@@ -872,6 +961,9 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 		if (parsed.groups.length > 0) {
 			const maxGroups = showAll ? parsed.groups.length : 6;
 			const visibleGroups = parsed.groups.slice(0, maxGroups);
+			const hasHiddenGroups = parsed.groups.length > 6;
+			const hasHiddenHits = visibleGroups.some((group) => group.hits.length > 5);
+			const canExpandMore = hasHiddenGroups || hasHiddenHits;
 			return (
 				<div
 					className="rounded-lg border overflow-hidden"
@@ -945,7 +1037,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 							</div>
 						))}
 					</div>
-					{parsed.groups.length > 6 && (
+					{canExpandMore && (
 						<div className="px-3 py-1" data-studio-clamp-bar>
 							<button
 								type="button"
@@ -953,7 +1045,11 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 								className="text-3xs font-medium cursor-pointer hover:underline"
 								style={{ color: theme.colors.textDim }}
 							>
-								{showAll ? 'Show fewer files' : `Show all ${parsed.groups.length} files`}
+								{showAll
+									? 'Show less'
+									: hasHiddenGroups
+										? `Show all ${parsed.totalMatches} matches across ${parsed.groups.length} files`
+										: `Show all ${parsed.totalMatches} matches`}
 							</button>
 						</div>
 					)}

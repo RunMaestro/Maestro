@@ -22,6 +22,7 @@ import {
 import {
 	getSessionActivityTimestamp,
 	groupConversationsByProject,
+	type ProjectThreadGroup,
 } from '../../utils/studioThreads';
 import { sidebarNavKey } from '../../utils/sidebarRowOrder';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
@@ -96,9 +97,11 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	);
 
 	const handleNewThreadInProject = useCallback(
-		(folderPath: string) => {
+		(project: Pick<ProjectThreadGroup, 'path' | 'sshRemoteId' | 'key'>) => {
 			void createQuickConversation({
-				workingDir: folderPath,
+				workingDir: project.path,
+				sshRemoteId: project.sshRemoteId,
+				groupKey: project.key,
 				onFocusComposer: focusComposerTextarea,
 				registerNewSession: windowCtx?.registerNewSession,
 				isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
@@ -199,27 +202,29 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 									</button>
 								)}
 
-								<button
-									type="button"
-									data-studio-project-new-thread={project.name}
-									data-studio-hover-btn
-									onClick={() => handleNewThreadInProject(project.path)}
-									title={`New thread in ${project.name}`}
-									aria-label={`New thread in ${project.name}`}
-									className="p-0.5 rounded opacity-55 group-hover/proj:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
-									style={{ color: theme.colors.textMain }}
-								>
-									<Plus className="w-3.5 h-3.5" />
-								</button>
+								{project.canCreateQuickThread && (
+									<button
+										type="button"
+										data-studio-project-new-thread={project.name}
+										data-studio-hover-btn
+										onClick={() => handleNewThreadInProject(project)}
+										title={`New thread in ${project.name}`}
+										aria-label={`New thread in ${project.name}`}
+										className="p-0.5 rounded opacity-55 group-hover/proj:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
+										style={{ color: theme.colors.textMain }}
+									>
+										<Plus className="w-3.5 h-3.5" />
+									</button>
+								)}
 							</div>
 
 							{!isCollapsed && (
 								<div className="flex flex-col pl-3" data-studio-project-threads>
-									{project.threads.length === 0 ? (
+									{project.threads.length === 0 && project.canCreateQuickThread ? (
 										<button
 											type="button"
 											data-studio-hover-btn
-											onClick={() => handleNewThreadInProject(project.path)}
+											onClick={() => handleNewThreadInProject(project)}
 											className="mx-2 px-3 py-1 rounded text-left text-xs italic transition-colors"
 											style={{ color: theme.colors.textDim }}
 										>

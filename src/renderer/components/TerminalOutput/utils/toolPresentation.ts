@@ -1,4 +1,5 @@
 import type { LogEntry } from '../../../types';
+import { DURATION_LADDER_HOURS, humanizeDuration } from '../../../../shared/duration';
 import { extractReadableToolOutput, formatToolPreviewLine } from './toolSummaries';
 
 export type ToolArchetype =
@@ -40,8 +41,16 @@ export interface DiffRow {
 	text: string;
 }
 
+export interface ParsedEditFileSection {
+	filePath?: string;
+	rows: DiffRow[];
+	added: number;
+	removed: number;
+}
+
 export interface ParsedEditDiff {
 	filePath?: string;
+	files: ParsedEditFileSection[];
 	rows: DiffRow[];
 	added: number;
 	removed: number;
@@ -454,6 +463,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 		const removed = rows.filter((r) => r.kind === 'remove').length;
 		return {
 			filePath,
+			files: [{ filePath, rows, added, removed }],
 			rows,
 			added,
 			removed,
@@ -472,8 +482,10 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 					: undefined));
 	if (!patchText) return null;
 
-	const files = extractPatchFiles(patchText);
-	const filePath = getStr(rec, 'path', 'file_path', 'filePath', 'file') ?? files[0];
+	const fallbackPath = getStr(rec, 'path', 'file_path', 'filePath', 'file');
+	const detectedFiles = extractPatchFiles(patchText);
+	const fileSections: ParsedEditFileSection[] = [];
+	let currentSection: ParsedEditFileSection | null = null;
 	const rows: DiffRow[] = [];
 	let oldLine = 1;
 	let newLine = 1;
@@ -481,19 +493,68 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 	let removed = 0;
 	let sawHunkOrDiffLine = false;
 
+	const switchToFile = (nextPath: string) => {
+		const clean = nextPath.trim().replace(/^["']|["']$/g, '');
+		if (!clean || clean === '/dev/null') return;
+		if (currentSection && currentSection.rows.length === 0 && !currentSection.filePath) {
+			currentSection.filePath = clean;
+		} else if (!currentSection || currentSection.filePath !== clean) {
+			currentSection = { filePath: clean, rows: [], added: 0, removed: 0 };
+			fileSections.push(currentSection);
+		}
+		oldLine = 1;
+		newLine = 1;
+	};
+
+	const ensureSection = (): ParsedEditFileSection => {
+		if (!currentSection) {
+			currentSection = {
+				filePath: fallbackPath ?? detectedFiles[0],
+				rows: [],
+				added: 0,
+				removed: 0,
+			};
+			fileSections.push(currentSection);
+		}
+		return currentSection;
+	};
+
+	const pushRow = (row: DiffRow) => {
+		const section = ensureSection();
+		section.rows.push(row);
+		if (row.kind === 'add') section.added++;
+		if (row.kind === 'remove') section.removed++;
+		rows.push(row);
+	};
+
 	for (const rawLine of patchText.split(/\r?\n/)) {
-		// Skip outer patch framing & file headers (already surfaced in header strip)
-		if (
-			rawLine.startsWith('*** Begin Patch') ||
-			rawLine.startsWith('*** End Patch') ||
-			rawLine.startsWith('*** Update File:') ||
-			rawLine.startsWith('*** Add File:') ||
-			rawLine.startsWith('*** Delete File:') ||
-			rawLine.startsWith('diff --git ') ||
-			rawLine.startsWith('--- ') ||
-			rawLine.startsWith('+++ ') ||
-			/^\[[^\]#\r\n]+#[0-9A-Fa-f]{2,}\]$/.test(rawLine)
-		) {
+		// Skip outer patch framing
+		if (rawLine.startsWith('*** Begin Patch') || rawLine.startsWith('*** End Patch')) {
+			continue;
+		}
+
+		// Multi-file patch boundaries: `*** Update/Add/Delete File:`, `[file#hash]`, `diff --git`, `+++ b/...`
+		const applyFileMatch = rawLine.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/);
+		if (applyFileMatch) {
+			switchToFile(applyFileMatch[1]);
+			continue;
+		}
+		const hashFileMatch = rawLine.match(/^\[([^\]#\r\n]+)#[0-9A-Fa-f]{2,}\]$/);
+		if (hashFileMatch) {
+			switchToFile(hashFileMatch[1]);
+			continue;
+		}
+		const gitDiffMatch = rawLine.match(/^diff --git\s+a\/(.+?)\s+b\/(.+)$/);
+		if (gitDiffMatch) {
+			switchToFile(gitDiffMatch[2]);
+			continue;
+		}
+		if (rawLine.startsWith('--- ')) {
+			continue;
+		}
+		const plusFileMatch = rawLine.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
+		if (plusFileMatch) {
+			switchToFile(plusFileMatch[1]);
 			continue;
 		}
 
@@ -504,7 +565,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			newLine = Number(unifiedHunk[2]);
 			sawHunkOrDiffLine = true;
 			const ctx = unifiedHunk[3].trim();
-			rows.push({ kind: 'hunk', text: ctx ? `Line ${newLine} · ${ctx}` : `Line ${newLine}` });
+			pushRow({ kind: 'hunk', text: ctx ? `Line ${newLine} · ${ctx}` : `Line ${newLine}` });
 			continue;
 		}
 
@@ -531,24 +592,24 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			} else {
 				label = endAnchor ? `Lines ${anchor}-${endAnchor}` : `Line ${anchor}`;
 			}
-			rows.push({ kind: 'hunk', text: label });
+			pushRow({ kind: 'hunk', text: label });
 			continue;
 		}
 
 		if (rawLine.startsWith('+')) {
 			sawHunkOrDiffLine = true;
 			added++;
-			rows.push({ kind: 'add', newLine: newLine++, text: rawLine.slice(1) });
+			pushRow({ kind: 'add', newLine: newLine++, text: rawLine.slice(1) });
 			continue;
 		}
 		if (rawLine.startsWith('-')) {
 			sawHunkOrDiffLine = true;
 			removed++;
-			rows.push({ kind: 'remove', oldLine: oldLine++, text: rawLine.slice(1) });
+			pushRow({ kind: 'remove', oldLine: oldLine++, text: rawLine.slice(1) });
 			continue;
 		}
 		if (rawLine.startsWith(' ')) {
-			rows.push({
+			pushRow({
 				kind: 'context',
 				oldLine: oldLine++,
 				newLine: newLine++,
@@ -557,12 +618,17 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			continue;
 		}
 		if (rawLine.trim().length > 0) {
-			rows.push({ kind: 'context', oldLine: oldLine++, newLine: newLine++, text: rawLine });
+			pushRow({ kind: 'context', oldLine: oldLine++, newLine: newLine++, text: rawLine });
 		}
 	}
 
+	const nonEmptyFiles = fileSections.filter((section) => section.rows.length > 0);
+	const files = nonEmptyFiles.length > 0 ? nonEmptyFiles : fileSections;
+	const filePath = files[0]?.filePath ?? fallbackPath ?? detectedFiles[0];
+
 	return {
 		filePath,
+		files: files.length > 0 ? files : [{ filePath, rows, added, removed }],
 		rows,
 		added,
 		removed,
@@ -833,6 +899,7 @@ export function describeToolRow(
 
 		case 'edit': {
 			const parsed = parseEditDiff(input, output);
+			const fileCount = parsed?.files.length ?? 0;
 			const rawPath =
 				parsed?.filePath ?? getStr(rec, 'path', 'file_path', 'filePath', 'file') ?? '';
 			const cleanPath = rawPath ? splitPathAndRange(rawPath).path : '';
@@ -840,11 +907,19 @@ export function describeToolRow(
 				parsed && (parsed.added > 0 || parsed.removed > 0)
 					? { added: parsed.added, removed: parsed.removed }
 					: undefined;
+			const target =
+				fileCount > 1
+					? cleanPath
+						? `${compactDisplayPath(cleanPath)} +${fileCount - 1} more`
+						: `${fileCount} files`
+					: cleanPath
+						? compactDisplayPath(cleanPath)
+						: 'file';
 			return {
 				archetype,
 				verb: isRunning ? 'Editing' : isFailed ? 'Edit failed' : 'Edited',
-				target: cleanPath ? compactDisplayPath(cleanPath) : 'file',
-				targetFilePath: cleanPath || undefined,
+				target,
+				targetFilePath: fileCount <= 1 ? cleanPath || undefined : undefined,
 				facts: [],
 				diffCounts,
 				errorSummary: isFailed ? firstOutputLine : undefined,
@@ -1043,14 +1118,13 @@ export function describeToolRow(
 	}
 }
 
-/** Format a compact elapsed duration like `14s` or `1m 12s`. */
+/** Format a compact elapsed duration like `14s` or `1m 12s` via the shared duration engine. */
 export function formatCompactDuration(ms: number): string {
-	const totalSec = Math.max(0, Math.round(ms / 1000));
-	if (totalSec < 1) return '<1s';
-	if (totalSec < 60) return `${totalSec}s`;
-	const mins = Math.floor(totalSec / 60);
-	const secs = totalSec % 60;
-	return secs > 0 ? `${mins}m ${secs}s` : `${mins}m`;
+	return humanizeDuration(ms, {
+		units: DURATION_LADDER_HOURS,
+		maxUnits: 2,
+		fallback: '<1s',
+	});
 }
 
 /** Summarize an entire turn's activity (thinking + tool calls) for `StudioTurnActivityFold`. */

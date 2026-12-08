@@ -57,6 +57,30 @@ function hasConversationalTurns(tab: AITab): boolean {
 }
 
 /**
+ * Return a human-readable reason when inline CLI switching is unavailable for
+ * `session`, or `null` when switching is allowed.
+ *
+ * Hosted mirrors are blocked because `sendHostedTurn` executes on the owning
+ * peer host; mutating `session.toolType` locally would desync composer display
+ * from the host's actual CLI.
+ */
+export function inlineProviderSwitchBlocker(
+	session: Pick<Session, 'toolType' | 'state' | 'aiTabs' | 'liftedTo'> | null | undefined
+): string | null {
+	if (!session) return 'Conversation not found';
+	if (session.liftedTo) return 'Switch CLIs on the host machine for hosted agents';
+	if (session.toolType === 'terminal') {
+		return 'Inline CLI switching is available for AI sessions only';
+	}
+	const isBusy =
+		session.state === 'busy' ||
+		session.state === 'connecting' ||
+		session.aiTabs.some((t) => t.state === 'busy');
+	if (isBusy) return 'Wait for the current reply to finish before switching CLIs';
+	return null;
+}
+
+/**
  * Swap an agent or thread's active CLI inline from the composer (or shared CLI path).
  *
  * - Before the first message: switches silently and refreshes available models/efforts.
@@ -87,26 +111,14 @@ export function switchSessionProviderInline(
 			notices: [],
 		};
 	}
-	if (before.toolType === 'terminal') {
+	const blocker = inlineProviderSwitchBlocker(before);
+	if (blocker) {
 		return {
 			switched: false,
 			resumedParkedSession: false,
 			handedOffContext: false,
 			notices: [],
-			blockedReason: 'Inline CLI switching is available for AI sessions only',
-		};
-	}
-	const isBusy =
-		before.state === 'busy' ||
-		before.state === 'connecting' ||
-		before.aiTabs.some((t) => t.state === 'busy');
-	if (isBusy) {
-		return {
-			switched: false,
-			resumedParkedSession: false,
-			handedOffContext: false,
-			notices: [],
-			blockedReason: 'Wait for the current turn to finish before switching CLIs',
+			blockedReason: blocker,
 		};
 	}
 
@@ -303,6 +315,10 @@ export function switchSessionProviderInline(
 export interface CreateQuickConversationOptions {
 	workingDir: string;
 	provider?: ToolType;
+	/** When starting a thread from an SSH project group, carry its remote host id. */
+	sshRemoteId?: string;
+	/** Optional project group key to expand in the sidebar (defaults to local folder key). */
+	groupKey?: string;
 	onFocusComposer?: () => void;
 	/** Register the newly created thread as owned by the calling window (no-op in primary). */
 	registerNewSession?: (sessionId: string) => void;
@@ -312,13 +328,16 @@ export interface CreateQuickConversationOptions {
 
 /**
  * Create (or reuse an existing unstarted) lightweight single-conversation thread in `workingDir`.
- * Picks the saved default CLI (or best available installed CLI), remembers the project folder,
- * dismisses any open Group Chat, flushes persistence so the first turn sees persisted routing,
- * activates the thread immediately, and focuses the composer.
+ * Picks the saved default CLI (or best available installed CLI), remembers local project folders,
+ * preserves SSH remote placement when `sshRemoteId` is set, dismisses any open Group Chat,
+ * flushes persistence so the first turn sees persisted routing, activates the thread immediately,
+ * and focuses the composer.
  */
 export async function createQuickConversation({
 	workingDir,
 	provider,
+	sshRemoteId,
+	groupKey,
 	onFocusComposer,
 	registerNewSession,
 	isOwnedHere,
@@ -356,14 +375,21 @@ export async function createQuickConversation({
 	}
 
 	const threadsStore = useStudioThreadsStore.getState();
-	threadsStore.addProjectFolder(trimmedDir);
-	const projKey = projectFolderKey(trimmedDir);
+	if (!sshRemoteId) {
+		threadsStore.addProjectFolder(trimmedDir);
+	}
+	const projKey = groupKey || projectFolderKey(trimmedDir);
 	if (projKey) threadsStore.setProjectCollapsed(projKey, false);
 
 	const sessionStore = useSessionStore.getState();
 	const settings = useSettingsStore.getState();
-	// Reuse an existing empty unstarted local thread in this window & folder.
-	const reusable = findReusableEmptyThread(sessionStore.sessions, trimmedDir, isOwnedHere);
+	// Reuse an existing empty unstarted thread in this window, folder, and execution location.
+	const reusable = findReusableEmptyThread(
+		sessionStore.sessions,
+		trimmedDir,
+		isOwnedHere,
+		sshRemoteId
+	);
 	if (reusable) {
 		if (reusable.toolType !== toolType) {
 			switchSessionProviderInline(reusable.id, toolType);
@@ -413,6 +439,16 @@ export async function createQuickConversation({
 		isGitRepo: false,
 		aiPid: 0,
 		claudeInteractive: newAgentClaudeInteractive(toolType),
+		...(sshRemoteId
+			? {
+					sshRemoteId,
+					sessionSshRemoteConfig: {
+						enabled: true,
+						remoteId: sshRemoteId,
+						workingDirOverride: trimmedDir,
+					},
+				}
+			: {}),
 	};
 
 	useGroupChatStore.getState().setActiveGroupChatId(null);
@@ -438,11 +474,11 @@ export async function createQuickConversation({
 
 	void (async () => {
 		try {
-			const isGitRepo = await gitService.isRepo(trimmedDir);
+			const isGitRepo = await gitService.isRepo(trimmedDir, sshRemoteId);
 			if (!isGitRepo) return;
 			const [gitBranches, gitTags] = await Promise.all([
-				gitService.getBranches(trimmedDir),
-				gitService.getTags(trimmedDir),
+				gitService.getBranches(trimmedDir, sshRemoteId),
+				gitService.getTags(trimmedDir, sshRemoteId),
 			]);
 			updateSessionWith(newId, (s) =>
 				s.cwd === trimmedDir
@@ -459,7 +495,7 @@ export async function createQuickConversation({
 			logger.debug(
 				'[studioProviderSwitch] Background git probe failed for new thread',
 				'StudioProviderSwitch',
-				{ cwd: trimmedDir, error }
+				{ cwd: trimmedDir, sshRemoteId, error }
 			);
 		}
 	})();
@@ -470,7 +506,7 @@ export async function createQuickConversation({
 			agentType: toolType,
 			projectPath: trimmedDir,
 			createdAt: Date.now(),
-			isRemote: false,
+			isRemote: !!sshRemoteId,
 			isWorktree: false,
 		});
 	} catch (error) {

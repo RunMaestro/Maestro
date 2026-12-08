@@ -44,19 +44,25 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 	const open = manualOpen !== null ? manualOpen : defaultOpen;
 
 	return (
-		<div
+		<details
+			open={open}
+			onToggle={(e) => {
+				const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+				if (nextOpen !== open) setManualOpen(nextOpen);
+			}}
 			className="px-3 sm:px-6"
 			data-studio-turn-activity
 			data-open={open || undefined}
 			data-running={summary.hasRunning || undefined}
 			data-has-error={summary.failedCount > 0 || undefined}
 		>
-			<button
-				type="button"
-				onClick={() => setManualOpen(!open)}
-				aria-expanded={open}
+			<summary
+				onClick={(e) => {
+					e.preventDefault();
+					setManualOpen(!open);
+				}}
 				data-studio-turn-activity-toggle
-				className="group/turn flex items-center gap-1.5 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors min-w-0 max-w-full cursor-pointer"
+				className="group/turn inline-flex items-center gap-1.5 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors min-w-0 max-w-full cursor-pointer list-none"
 			>
 				{summary.failedCount > 0 && !summary.hasRunning ? (
 					<AlertCircle className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.error }} />
@@ -93,12 +99,10 @@ export const StudioTurnActivityFold = memo(function StudioTurnActivityFold({
 						transform: open ? 'rotate(90deg)' : undefined,
 					}}
 				/>
-			</button>
-			{open && (
-				<div className="mt-1 mb-1 pl-3 ml-1.5 border-l" data-studio-timeline>
-					{children}
-				</div>
-			)}
-		</div>
+			</summary>
+			<div className="mt-1 mb-1 pl-3 ml-1.5 border-l" data-studio-timeline>
+				{children}
+			</div>
+		</details>
 	);
 });

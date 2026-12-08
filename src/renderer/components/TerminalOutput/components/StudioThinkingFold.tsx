@@ -114,12 +114,22 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 	const isClamped = !showAll && blocks.length > THINKING_CLAMP_BLOCKS;
 
 	return (
-		<div data-thinking-fold data-open={open || undefined} data-streaming={isStreaming || undefined}>
-			<button
-				type="button"
-				onClick={() => setManualOpen(!open)}
-				aria-expanded={open}
-				className={`group/think flex items-center gap-1.5 ${open && !isStreaming ? 'max-w-full' : 'w-full'} min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors cursor-pointer`}
+		<details
+			open={open}
+			onToggle={(e) => {
+				const nextOpen = (e.currentTarget as HTMLDetailsElement).open;
+				if (nextOpen !== open) setManualOpen(nextOpen);
+			}}
+			data-thinking-fold
+			data-open={open || undefined}
+			data-streaming={isStreaming || undefined}
+		>
+			<summary
+				onClick={(e) => {
+					e.preventDefault();
+					setManualOpen(!open);
+				}}
+				className={`group/think ${open && !isStreaming ? 'inline-flex max-w-full' : 'flex w-full'} items-center gap-1.5 min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors cursor-pointer list-none`}
 				data-thinking-toggle
 			>
 				<span className={`shrink-0 ${isStreaming ? 'studio-shimmer font-medium' : ''}`}>
@@ -145,37 +155,35 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 						transform: open ? 'rotate(90deg)' : undefined,
 					}}
 				/>
-			</button>
-			{open && (
-				<div className="mt-0.5 mb-1.5 pl-3 border-l relative" data-thinking-body>
-					<div
-						className={`space-y-1.5 text-xs-plus leading-relaxed ${isClamped ? 'relative overflow-hidden' : ''}`}
-					>
-						{visibleBlocks.map((block, idx) =>
-							block.kind === 'heading' ? (
-								<div key={idx} className="font-medium" data-thinking-step>
-									{block.text}
-								</div>
-							) : (
-								<p key={idx} className="m-0 whitespace-pre-wrap break-words" data-thinking-para>
-									{block.text}
-								</p>
-							)
-						)}
-						{isClamped && <div className="pointer-events-none" data-studio-clamp-fade />}
-					</div>
-					{blocks.length > THINKING_CLAMP_BLOCKS && (
-						<button
-							type="button"
-							onClick={() => setShowAll((v) => !v)}
-							className="mt-1 text-3xs font-medium cursor-pointer hover:underline"
-							style={{ color: theme.colors.textDim }}
-						>
-							{showAll ? 'Show less' : `Show all ${blocks.length} thoughts`}
-						</button>
+			</summary>
+			<div className="mt-0.5 mb-1.5 pl-3 border-l relative" data-thinking-body>
+				<div
+					className={`space-y-1.5 text-xs-plus leading-relaxed ${isClamped ? 'relative overflow-hidden' : ''}`}
+				>
+					{visibleBlocks.map((block, idx) =>
+						block.kind === 'heading' ? (
+							<div key={idx} className="font-medium" data-thinking-step>
+								{block.text}
+							</div>
+						) : (
+							<p key={idx} className="m-0 whitespace-pre-wrap break-words" data-thinking-para>
+								{block.text}
+							</p>
+						)
 					)}
+					{isClamped && <div className="pointer-events-none" data-studio-clamp-fade />}
 				</div>
-			)}
-		</div>
+				{blocks.length > THINKING_CLAMP_BLOCKS && (
+					<button
+						type="button"
+						onClick={() => setShowAll((v) => !v)}
+						className="mt-1 text-3xs font-medium cursor-pointer hover:underline"
+						style={{ color: theme.colors.textDim }}
+					>
+						{showAll ? 'Show less' : `Show all ${blocks.length} thoughts`}
+					</button>
+				)}
+			</div>
+		</details>
 	);
 });

@@ -538,10 +538,23 @@ export const TerminalOutput = memo(
 				jumpInFlightRef.current = false;
 			};
 			const cancel = jumpToElement(
-				() =>
-					Array.from(
+				() => {
+					const target = Array.from(
 						scrollContainerRef.current?.querySelectorAll<HTMLElement>('[data-log-id]') ?? []
-					).find((el) => el.getAttribute('data-log-id') === renderedId),
+					).find((el) => el.getAttribute('data-log-id') === renderedId);
+					if (target) {
+						// Expand any folded Studio turn activity or thinking <details>
+						// so the jumped-to log row is painted and scrollable.
+						let parent: HTMLElement | null = target.parentElement;
+						while (parent) {
+							if (parent instanceof HTMLDetailsElement && !parent.open) {
+								parent.open = true;
+							}
+							parent = parent.parentElement;
+						}
+					}
+					return target;
+				},
 				{
 					color: theme.colors.accent,
 					// Instant rather than smooth: an animated scroll is still running

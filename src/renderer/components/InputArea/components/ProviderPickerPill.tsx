@@ -5,7 +5,10 @@ import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../../shared/agen
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
-import { switchSessionProviderInline } from '../../../services/studioProviderSwitch';
+import {
+	inlineProviderSwitchBlocker,
+	switchSessionProviderInline,
+} from '../../../services/studioProviderSwitch';
 import { resolveDefaultConversationProvider } from '../../../utils/studioThreads';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { logger } from '../../../utils/logger';
@@ -87,11 +90,8 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 		[session]
 	);
 
-	const isBusy =
-		!!session &&
-		(session.state === 'busy' ||
-			session.state === 'connecting' ||
-			session.aiTabs.some((t) => t.state === 'busy'));
+	const switchBlocker = useMemo(() => inlineProviderSwitchBlocker(session), [session]);
+	const isDisabled = switchBlocker !== null;
 
 	const hasPriorTurns = !!session?.aiTabs.some((tab) =>
 		tab.logs.some(
@@ -140,7 +140,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 			if (!open) {
 				if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 					e.preventDefault();
-					if (!isBusy && session) {
+					if (!isDisabled && session) {
 						onMenuOpen?.();
 						const idx = providerChoices.indexOf(session.toolType);
 						setHighlightedIndex(idx >= 0 ? idx : 0);
@@ -164,7 +164,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 				if (target) handleSelect(target);
 			}
 		},
-		[open, isBusy, session, onMenuOpen, providerChoices, highlightedIndex, handleSelect]
+		[open, isDisabled, session, onMenuOpen, providerChoices, highlightedIndex, handleSelect]
 	);
 
 	if (!visible || !session) return null;
@@ -180,9 +180,9 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 			<button
 				ref={triggerRef}
 				type="button"
-				disabled={isBusy}
+				disabled={isDisabled}
 				onClick={() => {
-					if (isBusy) return;
+					if (isDisabled) return;
 					if (!open) {
 						onMenuOpen?.();
 						const idx = providerChoices.indexOf(session.toolType);
@@ -196,13 +196,11 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 				aria-controls={open ? menuId : undefined}
 				aria-activedescendant={activeOptionId}
 				aria-label={`CLI provider: ${currentLabel}`}
-				title={
-					isBusy
-						? 'Wait for the current reply to finish before switching CLIs'
-						: `Switch CLI (${currentLabel})`
-				}
+				title={switchBlocker ?? `Switch CLI (${currentLabel})`}
 				className={`flex items-center gap-1 text-2xs px-2 py-1 rounded-full transition-all ${
-					isBusy ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer opacity-75 hover:opacity-100'
+					isDisabled
+						? 'opacity-40 cursor-not-allowed'
+						: 'cursor-pointer opacity-75 hover:opacity-100'
 				}`}
 				style={{
 					color: theme.colors.textDim,

@@ -45,6 +45,12 @@ export interface ProjectThreadGroup {
 	threads: Session[];
 	lastActivityAt: number;
 	saved: boolean;
+	/** SSH remote id when this group represents threads on a remote host. */
+	sshRemoteId?: string;
+	/** Host machine id when this group represents hosted peer threads. */
+	hostedHostId?: string;
+	/** True when the `+` quick-thread action can create a thread in this group's location. */
+	canCreateQuickThread: boolean;
 }
 
 /** True when a session is a lightweight single-conversation thread. */
@@ -160,19 +166,29 @@ export function resolveDefaultConversationProvider(
 }
 
 /**
- * Find an existing unstarted empty local thread in `workingDir` so repeated "+" clicks
- * reuse it instead of piling up "New thread 2", "New thread 3", etc.
+ * Find an existing unstarted empty thread in `workingDir` matching `sshRemoteId`
+ * (or local when omitted) so repeated "+" clicks reuse it instead of piling up
+ * "New thread 2", "New thread 3", etc.
  */
 export function findReusableEmptyThread(
 	sessions: ReadonlyArray<Session>,
 	workingDir: string,
-	isOwnedHere?: (sessionId: string) => boolean
+	isOwnedHere?: (sessionId: string) => boolean,
+	sshRemoteId?: string
 ): Session | undefined {
 	const targetKey = projectFolderKey(workingDir);
 	if (!targetKey) return undefined;
 	return sessions.find((s) => {
 		if (!isConversationSession(s)) return false;
-		if (isSessionRemote(s) || s.liftedTo) return false;
+		if (s.liftedTo) return false;
+		const sessionRemoteId = s.sessionSshRemoteConfig?.enabled
+			? s.sessionSshRemoteConfig.remoteId
+			: s.sshRemoteId;
+		if (sshRemoteId) {
+			if (sessionRemoteId !== sshRemoteId) return false;
+		} else if (isSessionRemote(s) || sessionRemoteId) {
+			return false;
+		}
 		if (isOwnedHere && !isOwnedHere(s.id)) return false;
 		if (!isDefaultConversationName(s.name)) return false;
 		if (projectFolderKey(s.cwd) !== targetKey) return false;
@@ -284,12 +300,23 @@ export function groupConversationsByProject(
 			threads: [],
 			lastActivityAt: 0,
 			saved: true,
+			canCreateQuickThread: true,
 		});
 	}
 
 	for (const thread of conversations) {
 		const rawPath = thread.projectRoot || thread.cwd || '';
-		const key = projectFolderKey(rawPath) || '__workspace__';
+		const baseKey = projectFolderKey(rawPath) || '__workspace__';
+		const hostedHostId = thread.liftedTo?.peer;
+		const sshRemoteId =
+			!hostedHostId && (thread.sessionSshRemoteConfig?.enabled || thread.sshRemoteId)
+				? (thread.sessionSshRemoteConfig?.remoteId ?? thread.sshRemoteId)
+				: undefined;
+		const key = hostedHostId
+			? `hosted:${hostedHostId}:${baseKey}`
+			: sshRemoteId
+				? `ssh:${sshRemoteId}:${baseKey}`
+				: baseKey;
 		let group = groups.get(key);
 		if (!group) {
 			group = {
@@ -299,6 +326,9 @@ export function groupConversationsByProject(
 				threads: [],
 				lastActivityAt: 0,
 				saved: false,
+				...(sshRemoteId ? { sshRemoteId } : {}),
+				...(hostedHostId ? { hostedHostId } : {}),
+				canCreateQuickThread: !hostedHostId,
 			};
 			groups.set(key, group);
 		}

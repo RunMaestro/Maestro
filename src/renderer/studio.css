@@ -758,6 +758,11 @@ html[data-studio]
 	opacity: 1;
 }
 
+html[data-studio] [data-studio-turn-activity-toggle]::-webkit-details-marker,
+html[data-studio] [data-thinking-toggle]::-webkit-details-marker {
+	display: none;
+}
+
 html[data-studio] [data-studio-turn-activity-label] {
 	color: var(--studio-muted);
 }

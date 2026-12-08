@@ -890,16 +890,14 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					return;
 				}
 
-				if (!pianolaDispatchId) {
-					const handoffResult = takePendingProviderHandoff(
-						sessionId,
-						dispatchTabId,
-						session.toolType,
-						agentPrompt
-					);
-					agentPrompt = handoffResult.prompt;
-					claimedProviderHandoff = handoffResult.claimed;
-				}
+				const handoffResult = takePendingProviderHandoff(
+					sessionId,
+					dispatchTabId,
+					session.toolType,
+					agentPrompt
+				);
+				agentPrompt = handoffResult.prompt;
+				claimedProviderHandoff = handoffResult.claimed;
 
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,

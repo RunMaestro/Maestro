@@ -49,6 +49,8 @@ import { withoutDesignPickPageText } from '../utils/designModePicker';
 import {
 	useSessionStore,
 	selectSessionById,
+	consumePendingProviderHandoff,
+	peekPendingProviderHandoff,
 	restorePendingProviderHandoff,
 	takePendingMergedContext,
 	takePendingProviderHandoff,
@@ -662,6 +664,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 		let synopsisBeforeCommand: Session['pendingAICommandForSynopsis'];
 		let commandSynopsisWritten = false;
 		let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
+		let managedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 		const plainQueueKey =
 			managedQueue && !item.crossAgentMention ? item.pendingAdmissionId : undefined;
 		if (plainQueueKey && pendingPlainQueueDispatches.has(plainQueueKey)) return false;
@@ -754,11 +757,19 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				// A message queued behind a running turn resumes, and gets nothing.
 				let effectivePrompt: string;
 				if (managedQueue) {
-					effectivePrompt = prependNewSessionMessageOnFirstTurn(
+					const baseManagedPrompt = prependNewSessionMessageOnFirstTurn(
 						messagePrompt,
 						session.newSessionMessage,
 						tabAgentSessionId
 					);
+					const peeked = peekPendingProviderHandoff(
+						sessionId,
+						targetTab.id,
+						session.toolType,
+						baseManagedPrompt
+					);
+					effectivePrompt = peeked.prompt;
+					managedProviderHandoff = peeked.claimed;
 				} else {
 					const mergedPrompt = takePendingMergedContext(
 						sessionId,
@@ -884,6 +895,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					if (!spawnResult.success)
 						throw new Error(spawnResult.error ?? 'DispatchNativeStartFailed');
 					if (!spawnResult.pianolaRunId) throw new Error('DispatchCaptureUnknown');
+					consumePendingProviderHandoff(sessionId, targetTab.id, managedProviderHandoff);
 					updateSessionWith(sessionId, (s) => {
 						const current = s.executionQueue?.find((row) => row.id === item.id);
 						if (!current || current.pendingAdmissionId !== item.pendingAdmissionId) return s;

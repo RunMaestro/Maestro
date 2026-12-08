@@ -19,6 +19,7 @@ import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { scopeSessionsToOwningWindow } from '../../utils/windowTargets';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { useShallow } from 'zustand/react/shallow';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
@@ -52,6 +53,8 @@ function SidebarNavSyncInner() {
 	// Bar does not render.
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const showHiddenGroups = useSettingsStore((s) => s.showHiddenGroups);
+	const studioProjectFolders = useStudioThreadsStore((s) => s.projectFolders);
+	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
 
 	const setSortedProjection = useSidebarNavStore((s) => s.setSortedProjection);
 	const setStarredItems = useSidebarNavStore((s) => s.setStarredItems);
@@ -81,6 +84,9 @@ function SidebarNavSyncInner() {
 				stuckOutageSessionIds: stuckOutageSignature ? stuckOutageSignature.split(',') : [],
 				headlessCounts,
 				showHiddenGroups,
+				studio,
+				studioProjectFolders,
+				studioCollapsedProjects,
 			})
 		);
 	}, [
@@ -93,6 +99,9 @@ function SidebarNavSyncInner() {
 		stuckOutageSignature,
 		headlessCounts,
 		showHiddenGroups,
+		studio,
+		studioProjectFolders,
+		studioCollapsedProjects,
 		setSortedProjection,
 	]);
 
