@@ -134,7 +134,7 @@ function fixture() {
 }
 
 describe('host Pianola dispatch admission', () => {
-	async function payloadFixture() {
+	async function payloadFixture(repeatCount = 20000) {
 		const f = fixture();
 		await f.service.prepare(f.client, f.request);
 		await f.service.bind(f.client, dispatchId, 'target', 'row');
@@ -149,7 +149,7 @@ describe('host Pianola dispatch admission', () => {
 				pendingAdmissionId: dispatchId,
 				type: 'message',
 				timestamp: 100,
-				text: 'PROMPT-BEGIN' + '😀\n\"'.repeat(20000) + 'PROMPT-END',
+				text: 'PROMPT-BEGIN' + '😀\n\"'.repeat(repeatCount) + 'PROMPT-END',
 				crossAgentMention: true,
 			},
 		};
@@ -174,7 +174,7 @@ describe('host Pianola dispatch admission', () => {
 					status: 'settled',
 					processId: 'cross-agent-' + requestId,
 					runId: 'run-' + index,
-					terminal: { text: 'BEGIN-' + index + '😀\n\"'.repeat(20000) + 'END-' + index },
+					terminal: { text: 'BEGIN-' + index + '😀\n\"'.repeat(repeatCount) + 'END-' + index },
 				})
 			),
 		};
@@ -208,7 +208,11 @@ describe('host Pianola dispatch admission', () => {
 	});
 
 	async function completedFixture(count = 40) {
-		const f = await payloadFixture();
+		// Retention tests verify 32-record retention, artifact hashing, and restart readback.
+		// All payloads are unconditionally externalized regardless of length, so a compact
+		// Unicode payload avoids ~100MB of repeated JSON/SHA-256 disk I/O per test while
+		// exercising the exact same artifact lifecycle.
+		const f = await payloadFixture(20);
 		const records = [];
 		for (let i = 0; i < count; i++) {
 			const id = `${(i + 10).toString(16).padStart(8, '0')}-2222-4222-8222-222222222222`;
