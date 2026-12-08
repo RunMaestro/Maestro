@@ -361,11 +361,29 @@ export async function createQuickConversation({
 	if (projKey) threadsStore.setProjectCollapsed(projKey, false);
 
 	const sessionStore = useSessionStore.getState();
+	const settings = useSettingsStore.getState();
 	// Reuse an existing empty unstarted local thread in this window & folder.
 	const reusable = findReusableEmptyThread(sessionStore.sessions, trimmedDir, isOwnedHere);
 	if (reusable) {
 		if (reusable.toolType !== toolType) {
 			switchSessionProviderInline(reusable.id, toolType);
+		}
+		// Keep an untouched empty stub aligned with the current defaultShowThinking setting.
+		const stubTab = reusable.aiTabs[0];
+		if (
+			stubTab &&
+			stubTab.logs.length === 0 &&
+			!stubTab.agentSessionId &&
+			stubTab.state === 'idle' &&
+			(stubTab.showThinking ?? 'off') === 'off' &&
+			settings.defaultShowThinking !== 'off'
+		) {
+			updateSessionWith(reusable.id, (s) => ({
+				...s,
+				aiTabs: s.aiTabs.map((t) =>
+					t.id === stubTab.id ? { ...t, showThinking: settings.defaultShowThinking } : t
+				),
+			}));
 		}
 		useGroupChatStore.getState().setActiveGroupChatId(null);
 		sessionStore.setActiveSessionId(reusable.id);
@@ -376,7 +394,6 @@ export async function createQuickConversation({
 
 	const name = makeUniqueConversationName(sessionStore.sessions);
 	const newId = generateId();
-	const settings = useSettingsStore.getState();
 
 	// Create and focus the thread immediately (0ms perceived latency); probe git in the background.
 	const newSession: Session = {

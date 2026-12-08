@@ -364,7 +364,7 @@ export const TerminalOutput = memo(
 		const studioToolRuns = useMemo(() => {
 			if (!studio) return null;
 			const startOf = new Map<string, string>();
-			const runs = new Map<string, { names: string[]; runningId?: string }>();
+			const runs = new Map<string, { names: string[]; runningId?: string; hasError: boolean }>();
 			let current: string | null = null;
 			for (const log of visibleLogs) {
 				if (log.source !== 'tool') {
@@ -373,12 +373,14 @@ export const TerminalOutput = memo(
 				}
 				if (current === null) {
 					current = log.id;
-					runs.set(current, { names: [] });
+					runs.set(current, { names: [], hasError: false });
 				}
 				startOf.set(log.id, current);
 				const run = runs.get(current)!;
 				run.names.push(log.text);
-				if (log.metadata?.toolState?.status === 'running') run.runningId = log.id;
+				const status = log.metadata?.toolState?.status;
+				if (status === 'running') run.runningId = log.id;
+				if (status === 'failed' || status === 'error') run.hasError = true;
 			}
 			return { startOf, runs };
 		}, [studio, visibleLogs]);
@@ -897,6 +899,12 @@ export const TerminalOutput = memo(
 										isClaudeCode={session.toolType === 'claude-code'}
 										isAdaptiveMode={getClaudeTokenMode(session) === 'dynamic'}
 										showProviderModePill={showProviderModePill}
+										isStreamingThinking={
+											log.source === 'thinking' &&
+											activeTab?.state === 'busy' &&
+											visibleIndex === visibleLogs.length - 1
+										}
+										stickyThinking={activeTab?.showThinking === 'sticky'}
 									/>
 								);
 							if (folded && log.id === runStart) {
@@ -906,6 +914,8 @@ export const TerminalOutput = memo(
 											theme={theme}
 											toolNames={run.names}
 											expanded={runExpanded}
+											hasRunning={!!run.runningId}
+											hasError={run.hasError}
 											onToggle={() => toggleToolRun(runStart)}
 										/>
 										{logItem}

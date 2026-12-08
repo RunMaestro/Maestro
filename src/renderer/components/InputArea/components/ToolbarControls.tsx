@@ -589,6 +589,8 @@ export const ToolbarControls = memo(function ToolbarControls({
 					<button
 						onClick={onToggleTabShowThinking}
 						data-composer-toggle="thinking"
+						data-thinking-active={tabShowThinking !== 'off' ? 'true' : undefined}
+						data-thinking-mode={tabShowThinking}
 						aria-pressed={tabShowThinking !== 'off'}
 						className={`flex items-center gap-1.5 text-2xs px-2 py-1 rounded-full cursor-pointer transition-all whitespace-nowrap ${
 							tabShowThinking !== 'off' ? '' : 'opacity-40 hover:opacity-70'

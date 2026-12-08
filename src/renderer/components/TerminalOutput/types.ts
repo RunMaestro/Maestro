@@ -139,6 +139,10 @@ export interface LogItemProps {
 	isAdaptiveMode: boolean;
 	/** Display setting: when false the provider mode pill is suppressed entirely. */
 	showProviderModePill: boolean;
+	/** Studio: true when this thinking log is actively streaming in a busy tab. */
+	isStreamingThinking?: boolean;
+	/** Studio: true when the active tab keeps thinking sticky across turns. */
+	stickyThinking?: boolean;
 	// Session recovery (session_not_found inline card). Only consumed when
 	// log.recoveryAction is set; otherwise these props are ignored.
 	sessionId: string;

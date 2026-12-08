@@ -699,42 +699,68 @@ html[data-studio] .terminal-output .prose li + li {
 	margin-top: 0.2em !important;
 }
 
-/* Tool calls read like the references' one-line rows: the tool, its target,
-   and a check ("Read  src/ui/Tooltip.tsx  ✓"). The target (input preview)
-   joins the tool's line; the output preview is Classic's detail view. */
+/* Studio tool calls: compact interactive disclosure rows that open a full
+   structured input + output drawer on click. */
 html[data-studio] [data-log-source='tool'] [data-log-activity] {
-	display: flex;
-	align-items: baseline;
-	gap: 0.5rem;
+	display: block;
 	min-width: 0;
 	font-family: var(--maestro-font-interface, inherit);
 	border-left-color: transparent !important;
-	padding-left: 0;
+	padding: 0;
 }
 
-html[data-studio] [data-log-source='tool'] [data-log-activity] > div:first-child {
-	flex: none;
+html[data-studio] [data-studio-tool-toggle]:hover,
+html[data-studio] [data-studio-tool-run] > button:hover,
+html[data-studio] [data-thinking-toggle]:hover {
+	background-color: var(--studio-hover);
 }
 
-html[data-studio] [data-tool-detail='input'] {
-	flex: 0 1 auto;
-	min-width: 0;
-	margin: 0 !important;
-	padding: 0 !important;
-	border-left-width: 0 !important;
-	white-space: nowrap !important;
-	overflow: hidden;
-	text-overflow: ellipsis;
-	font-family: var(--maestro-font-mono, monospace);
-	font-size: 0.95em;
+html[data-studio] [data-studio-tool-name] {
+	color: var(--text-main);
 }
 
-html[data-studio] [data-tool-detail='output'] {
-	display: none;
+html[data-studio] [data-studio-tool-preview] {
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-tool-drawer] {
+	background-color: var(--studio-card);
+	border-color: var(--studio-line-strong);
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-tool-section] {
+	border-color: var(--studio-line);
+}
+
+html[data-studio] [data-studio-tool-section-header] {
+	background-color: var(--studio-hover);
+	border-bottom: 1px solid var(--studio-line);
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-tool-section-body] {
+	color: var(--text-main);
+	line-height: 1.45;
+}
+
+/* Tool drawers have dedicated Copy buttons per section and thinking blocks sit
+   compactly above replies; suppress the message hover gutter/footer so timestamps
+   and copy icons never overlap expanded tool output or thinking lines. */
+html[data-studio] :is([data-log-source='tool'], [data-log-source='thinking']) > [data-log-gutter],
+html[data-studio]
+	:is([data-log-source='tool'], [data-log-source='thinking'])
+	> [data-log-bubble]
+	> .absolute.bottom-2,
+html[data-studio]
+	:is([data-log-source='tool'], [data-log-source='thinking'])
+	> [data-log-bubble]
+	> button.absolute.bottom-2 {
+	display: none !important;
 }
 
 html[data-studio] [data-log-source='thinking'] [data-log-activity] {
-	border-left-color: var(--studio-line) !important;
+	border-left-color: var(--studio-line-strong) !important;
 }
 
 /* Back to the latest message: a small round button in the right gutter, above
@@ -893,6 +919,7 @@ html[data-studio] [data-composer-card] [data-permission-mode] {
 html[data-studio] [data-composer-card] [data-studio-workspace] {
 	order: 2;
 	min-width: 0;
+	max-width: 9.5rem;
 	flex-shrink: 1;
 	color: var(--studio-muted) !important;
 }
@@ -921,11 +948,35 @@ html[data-studio] [data-composer-card] [data-tour='effort-selector'] {
 	order: 11;
 }
 
-/* These live in the "+" menu (StudioComposerMenu) while Studio is on. */
+/* These live in the "+" menu (StudioComposerMenu) while Studio is on, except
+   the Thinking toggle when active (live or sticky) so the user always sees
+   when reasoning display is enabled and can cycle it in one click. */
 html[data-studio]
 	[data-composer-card]:has([data-studio-composer-menu])
-	:is([data-composer-tool], [data-composer-toggle]) {
+	:is([data-composer-tool], [data-composer-toggle]:not([data-thinking-active='true'])) {
 	display: none !important;
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-composer-toggle='thinking'][data-thinking-active='true'] {
+	order: 4;
+	font-size: 0.75rem;
+	opacity: 1;
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-composer-toggle='thinking'][data-thinking-mode='sticky']
+	svg {
+	color: var(--warning);
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-composer-toggle='thinking'][data-thinking-mode='on']
+	svg {
+	color: var(--accent-color);
 }
 
 html[data-studio] [data-studio-composer-menu] > button:hover,
@@ -1703,8 +1754,16 @@ html[data-studio] [data-thinking-fold] [data-log-activity] > :first-child {
 	display: none;
 }
 
-html[data-studio] [data-thinking-fold][data-open] [data-log-activity] {
+html[data-studio] [data-thinking-fold][data-open] [data-thinking-body] {
 	margin-top: 0.25rem;
+	border-radius: 0.5rem;
+	background-color: color-mix(in srgb, var(--studio-card) 55%, transparent);
+}
+
+html[data-studio] [data-thinking-fold][data-open] [data-log-activity] {
+	margin-top: 0;
+	padding-top: 0.5rem;
+	padding-bottom: 0.5rem;
 }
 
 html[data-studio] [data-thinking-toggle] {
@@ -2077,7 +2136,7 @@ html[data-studio] [data-composer-card] {
 	container-type: inline-size;
 }
 
-@container (max-width: 34rem) {
+@container (max-width: 50rem) {
 	html[data-studio] [data-composer-card] [data-studio-workspace] {
 		display: none;
 	}
@@ -2114,7 +2173,9 @@ html[data-studio][data-theme-mode='light']
 	[data-composer-card]
 	:is([data-tour='provider-selector'], [data-tour='model-selector'], [data-tour='effort-selector'])
 	> button,
-html[data-studio][data-theme-mode='light'] [data-composer-card] [data-permission-mode] {
+html[data-studio][data-theme-mode='light']
+	[data-composer-card]
+	:is([data-permission-mode], [data-composer-toggle='thinking'][data-thinking-active='true']) {
 	border: 1px solid var(--studio-line-strong) !important;
 }
 

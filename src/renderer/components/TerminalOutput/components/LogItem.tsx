@@ -146,6 +146,8 @@ export const LogItem = memo(
 		isClaudeCode,
 		isAdaptiveMode,
 		showProviderModePill,
+		isStreamingThinking,
+		stickyThinking,
 		sessionId,
 		onSessionRecover,
 		isRecoveringSession,
@@ -764,7 +766,12 @@ export const LogItem = memo(
 					)}
 					{/* Special rendering for thinking/streaming content (AI reasoning in real-time) */}
 					{log.source === 'thinking' && (
-						<StudioThinkingFold theme={theme} text={log.text}>
+						<StudioThinkingFold
+							theme={theme}
+							text={log.text}
+							isStreaming={isStreamingThinking}
+							sticky={stickyThinking}
+						>
 							<div
 								className="px-4 py-2 text-sm font-mono border-l-2"
 								data-log-activity
@@ -1360,6 +1367,10 @@ export const LogItem = memo(
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&
+			prevProps.log.metadata?.toolState?.input === nextProps.log.metadata?.toolState?.input &&
+			prevProps.log.metadata?.toolState?.output === nextProps.log.metadata?.toolState?.output &&
+			prevProps.isStreamingThinking === nextProps.isStreamingThinking &&
+			prevProps.stickyThinking === nextProps.stickyThinking &&
 			// A command card's whole header is driven by these, and none of them
 			// touch `text`. A command that prints NOTHING (`!true`, `!mkdir foo`)
 			// changes only these fields when it exits, so without them the card is

@@ -76,6 +76,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 		icon: typeof Plus;
 		onClick: () => void;
 		checked?: boolean;
+		badge?: { text: string; tone: 'muted' | 'accent' | 'warning' };
 		hint?: string;
 	}[] = [];
 	if (onAttachImage) {
@@ -108,10 +109,16 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 	if (onToggleShowThinking) {
 		items.push({
 			id: 'thinking',
-			label: showThinking === 'sticky' ? 'Show Thinking (sticky)' : 'Show Thinking',
+			label: 'Show Thinking',
 			icon: Brain,
 			onClick: onToggleShowThinking,
 			checked: showThinking !== 'off',
+			badge:
+				showThinking === 'sticky'
+					? { text: 'Sticky', tone: 'warning' }
+					: showThinking === 'on'
+						? { text: 'Live', tone: 'accent' }
+						: { text: 'Off', tone: 'muted' },
 			hint: keys('toggleShowThinking'),
 		});
 	}
@@ -142,7 +149,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 					className="absolute bottom-full left-0 mb-2 min-w-[15rem] rounded-lg py-1 z-50"
 					style={elevatedSurfaceStyle(theme)}
 				>
-					{items.map(({ id, label, icon: Icon, onClick, checked, hint }) => (
+					{items.map(({ id, label, icon: Icon, onClick, checked, badge, hint }) => (
 						<button
 							key={id}
 							type="button"
@@ -154,6 +161,27 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 						>
 							<Icon className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
 							<span className="flex-1 whitespace-nowrap">{label}</span>
+							{badge && (
+								<span
+									className="text-3xs font-medium px-1.5 py-0.5 rounded-full whitespace-nowrap"
+									style={{
+										color:
+											badge.tone === 'warning'
+												? theme.colors.warning
+												: badge.tone === 'accent'
+													? theme.colors.accent
+													: theme.colors.textDim,
+										backgroundColor:
+											badge.tone === 'warning'
+												? `${theme.colors.warning}20`
+												: badge.tone === 'accent'
+													? `${theme.colors.accent}20`
+													: 'transparent',
+									}}
+								>
+									{badge.text}
+								</span>
+							)}
 							{hint && (
 								<span
 									className="text-2xs whitespace-nowrap"
@@ -162,7 +190,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 									{hint}
 								</span>
 							)}
-							{checked !== undefined && (
+							{checked !== undefined && !badge && (
 								<Check
 									className="w-3.5 h-3.5 shrink-0"
 									style={{ color: theme.colors.accent, visibility: checked ? 'visible' : 'hidden' }}
