@@ -147,8 +147,14 @@ export default defineConfig({
 				extends: true,
 				test: {
 					name: 'node-renderer',
+					// Pure-TS renderer tests load zero native addons and never mutate
+					// process.env/process.platform, so worker_threads are safe and faster.
+					pool: 'threads',
 					environment: 'node',
-					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
+					setupFiles: [
+						'./src/__tests__/setup-node-renderer.ts',
+						'./src/__tests__/setup-folder-trust.ts',
+					],
 					include: rendererNodeOnlyTs,
 					exclude: sharedExclude,
 				},
