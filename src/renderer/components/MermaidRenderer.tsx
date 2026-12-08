@@ -6,6 +6,11 @@ import { logger } from '../utils/logger';
 import { normalizeMermaidSource } from '../../shared/mermaidSource';
 import { expandSvgViewBoxToContent } from '../utils/svgViewBox';
 import { repairDiagramLabelContrast } from '../utils/diagramLabelContrast';
+import {
+	anchorRotatedXyChartLabels,
+	withXyChartLabelRotation,
+	xyChartLabelRotation,
+} from '../utils/xyChartAxisLabels';
 import { ExpandToViewerButton } from './ZoomViewer/ExpandToViewerButton';
 import {
 	adjustBrightness,
@@ -437,8 +442,14 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				// Generate a unique ID for this diagram
 				const id = `mermaid-${Math.random().toString(36).substring(2, 11)}`;
 
-				// Render the diagram - mermaid.render returns { svg: string }
-				const result = await mermaid.render(id, trimmed);
+				// Render the diagram - mermaid.render returns { svg: string }. An
+				// xychart whose category labels collide is drawn again with them
+				// angled (see xyChartAxisLabels).
+				let result = await mermaid.render(id, trimmed);
+				const labelRotation = result?.svg ? xyChartLabelRotation(trimmed, result.svg) : null;
+				if (labelRotation !== null && !cancelled) {
+					result = await mermaid.render(id, withXyChartLabelRotation(trimmed, labelRotation));
+				}
 
 				if (cancelled) return;
 
@@ -500,6 +511,7 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 				const appended = containerRef.current.appendChild(
 					document.importNode(svgElement, true)
 				) as SVGSVGElement;
+				anchorRotatedXyChartLabels(appended);
 				expandSvgViewBoxToContent(appended);
 				repairDiagramLabelContrast(appended);
 			}
