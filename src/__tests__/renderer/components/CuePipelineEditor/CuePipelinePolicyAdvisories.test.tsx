@@ -96,8 +96,12 @@ describe('CuePipelineEditor policy advisories', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 		expect(screen.getByTestId('policy-diagnostic-bar-list')).toBeInTheDocument();
 
-		fireEvent.click(screen.getAllByRole('button', { name: 'Jump to Node' })[0]);
-		expect(onSelectNode).toHaveBeenCalledWith('node-cmd-1');
+		// Each row hands back its OWN violation, not just a key two rows may share.
+		const jumpButtons = screen.getAllByRole('button', { name: 'Jump to Node' });
+		fireEvent.click(jumpButtons[0]);
+		expect(onSelectNode).toHaveBeenLastCalledWith(violations[0]);
+		fireEvent.click(jumpButtons[1]);
+		expect(onSelectNode).toHaveBeenLastCalledWith(violations[1]);
 
 		fireEvent.click(screen.getAllByRole('button', { name: 'Replace with "$CUE_FILE_PATH"' })[0]);
 		expect(onApplySafeFix).toHaveBeenCalledWith(violations[0]);

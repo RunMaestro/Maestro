@@ -230,6 +230,37 @@ describe('policyNodeMatch & resolvePolicySafeFix', () => {
 		expect(resolvePolicySafeFix(untargeted, [p1])).toBeNull();
 	});
 
+	it('resolves each of two violations that share a nodeKey to its own node', () => {
+		// A GitHub subscription with a short poll and a full-access agent: both
+		// violations carry the agent's key, but they point at different nodes.
+		const p1 = makePipeline(
+			'p1',
+			'Pipeline A',
+			[
+				makeTriggerNode('trig-1', 'gh-sub', { poll_minutes: 1 }),
+				makeAgentNode('agent-1', 'key-a', 'full'),
+			],
+			[{ id: 'e1', source: 'trig-1', target: 'agent-1', mode: 'pass' }]
+		);
+		const poll = makeViolation({
+			nodeKey: 'key-a',
+			blastRadius: { summary: '', affectedAgents: [], affectedSubscriptions: ['gh-sub'] },
+			safeFix: { label: 'Set poll_minutes to 5', patch: { poll_minutes: 5 } },
+		});
+		const permission = makeViolation({
+			policyId: 'cue.critical.unattended-full-access',
+			tier: 3,
+			nodeKey: 'key-a',
+			blastRadius: { summary: '', affectedAgents: [], affectedSubscriptions: ['gh-sub'] },
+			safeFix: {
+				label: "Switch permission_mode to 'standard'",
+				patch: { permission_mode: 'standard' },
+			},
+		});
+		expect(matchPolicyViolationNodes(poll, [p1]).map((m) => m.node.id)).toEqual(['trig-1']);
+		expect(matchPolicyViolationNodes(permission, [p1]).map((m) => m.node.id)).toEqual(['agent-1']);
+	});
+
 	it('does not widen agent permission_mode when current mode is already equal or stricter', () => {
 		const p1 = makePipeline('p1', 'Pipeline A', [
 			makeAgentNode('agent-ro', 'key-ro', 'readonly'),

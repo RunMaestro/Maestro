@@ -28,7 +28,8 @@ export interface PolicyDiagnosticBarProps {
 	checking?: boolean;
 	error?: string | null;
 	onRetry?: () => void;
-	onSelectNode?: (nodeKey: string) => void;
+	/** Jump to the node THIS violation points at (several can share a `nodeKey`). */
+	onSelectNode?: (violation: CuePolicyViolation) => void;
 	onApplySafeFix?: (violation: CuePolicyViolation) => void;
 	canApplySafeFix?: (violation: CuePolicyViolation) => boolean;
 	onReviewElevated?: () => void;
@@ -253,7 +254,7 @@ function PolicyDiagnosticBarInner({
 									{v.nodeKey && onSelectNode && (
 										<button
 											type="button"
-											onClick={() => onSelectNode(v.nodeKey!)}
+											onClick={() => onSelectNode(v)}
 											className="px-2 py-0.5 rounded border text-2xs font-medium cursor-pointer"
 											style={{
 												backgroundColor: theme.colors.bgActivity,

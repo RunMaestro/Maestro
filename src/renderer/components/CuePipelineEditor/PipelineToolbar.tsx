@@ -48,7 +48,7 @@ export interface PipelineToolbarProps {
 	policyChecking?: boolean;
 	policyError?: string | null;
 	onRetryPolicyCheck?: () => void;
-	onSelectPolicyNode?: (nodeKey: string) => void;
+	onSelectPolicyNode?: (violation: CuePolicyViolation) => void;
 	onApplyPolicySafeFix?: (violation: CuePolicyViolation) => void;
 	canApplyPolicySafeFix?: (violation: CuePolicyViolation) => boolean;
 	onReviewPolicyElevated?: () => void;

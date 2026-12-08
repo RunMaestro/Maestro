@@ -35,7 +35,6 @@ import {
 import { pipelineToYamlSubscriptions, type SubscriptionOwner } from './utils/pipelineToYaml';
 import {
 	applyPolicySafeFixToState,
-	matchPolicyNodesByKey,
 	matchPolicyViolationNodes,
 	resolvePolicySafeFix,
 } from './utils/policyNodeMatch';
@@ -684,11 +683,11 @@ function CuePipelineEditorInner({
 	}, [policyViolations, policyEvalTargets]);
 
 	const handleSelectPolicyNode = useCallback(
-		(nodeKey: string) => {
-			const matchingViolation = policyViolations.find((v) => v.nodeKey === nodeKey);
-			const matches = matchingViolation
-				? matchPolicyViolationNodes(matchingViolation, policyEvalTargets)
-				: matchPolicyNodesByKey(nodeKey, policyEvalTargets);
+		(violation: CuePolicyViolation) => {
+			// Resolve the violation the user clicked: two violations can share a
+			// `nodeKey` (a trigger warning and an agent warning on one subscription)
+			// and point at different nodes.
+			const matches = matchPolicyViolationNodes(violation, policyEvalTargets);
 			if (matches.length === 0) return;
 			const { pipeline, node } = matches[0];
 			if (pipelineState.selectedPipelineId !== pipeline.id) {
@@ -696,13 +695,7 @@ function CuePipelineEditorInner({
 			}
 			setSelectedNodeId(`${pipeline.id}:${node.id}`);
 		},
-		[
-			policyViolations,
-			policyEvalTargets,
-			pipelineState.selectedPipelineId,
-			handleSelectPipeline,
-			setSelectedNodeId,
-		]
+		[policyEvalTargets, pipelineState.selectedPipelineId, handleSelectPipeline, setSelectedNodeId]
 	);
 
 	const storeSessions = useSessionStore((state) => state.sessions);
