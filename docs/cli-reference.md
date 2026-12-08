@@ -2626,6 +2626,14 @@ Show whether the installed Claude Code passed the TUI canary (one real maestro-p
 | `--run`  | Run the canary now; exits 2 if Claude Code fails it | -       |
 | `--json` | Output as JSON (for scripting)                      | -       |
 
+## `maestro-cli harness-rules [action]`
+
+Signed Claude TUI dialog fixes downloaded from runmaestro.ai: status (setting, whether updates run and why, pack serial, rules applied for the installed Claude Code, last check), check (fetch now), enable, disable
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
 `test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
 
 ## `maestro-cli display`
