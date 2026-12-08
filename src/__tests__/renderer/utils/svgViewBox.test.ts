@@ -94,6 +94,33 @@ describe('expandSvgViewBoxToContent', () => {
 		expect(expandSvgViewBoxToContent(zeroWidth)).toBe(false);
 	});
 
+	it('stretches a full-canvas background rect over the grown box', () => {
+		// xychart paints rect.background exactly 700x500; a long title widens
+		// the box and the new strip must not be left unpainted.
+		const svg = makeSvg(
+			{ viewBox: '0 0 700 500', width: '100%' },
+			{ x: -130, y: 0, width: 960, height: 500 }
+		);
+		const background = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+		background.setAttribute('width', '700');
+		background.setAttribute('height', '500');
+		const bar = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
+		bar.setAttribute('x', '100');
+		bar.setAttribute('width', '30');
+		bar.setAttribute('height', '400');
+		svg.append(background, bar);
+
+		expect(expandSvgViewBoxToContent(svg)).toBe(true);
+
+		expect(background.getAttribute('x')).toBe('-134');
+		expect(background.getAttribute('y')).toBe('0');
+		expect(background.getAttribute('width')).toBe('968');
+		expect(background.getAttribute('height')).toBe('500');
+		// A rect that never covered the canvas is left where mermaid drew it.
+		expect(bar.getAttribute('x')).toBe('100');
+		expect(bar.getAttribute('width')).toBe('30');
+	});
+
 	it('ignores an empty content box', () => {
 		const svg = makeSvg({ viewBox: '0 0 500 500' }, { x: 0, y: 0, width: 0, height: 0 });
 		expect(expandSvgViewBoxToContent(svg)).toBe(false);

@@ -51,6 +51,7 @@ class FakeIntersectionObserver implements IntersectionObserver {
 vi.mock('mermaid', () => ({
 	default: {
 		initialize: vi.fn(),
+		parse: vi.fn(async () => true),
 		render: vi.fn(async (id: string, source: string) => ({
 			svg: `<svg data-id="${id}" data-source="${source}"><g/></svg>`,
 		})),
