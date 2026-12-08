@@ -1,18 +1,18 @@
 import { afterEach, test } from 'vitest';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { MemoryDatabase } from '../../../main/pianola/memory-database';
 import { MemoryModels } from '../../../main/pianola/memory-models';
 import type { ContextualMemory, MemoryEvidence } from '../../../shared/pianola/memory';
 import { memoryIsEligible } from '../../../main/pianola/memory-lifecycle';
 
-const fixtures = path.resolve('synthetic-validity');
 const databases: { bank: MemoryDatabase; dir: string }[] = [];
 function bank() {
-	fs.mkdirSync(fixtures, { recursive: true });
-	const dir = fs.mkdtempSync(path.join(fixtures, 'case-'));
+	const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'synthetic-validity-'));
 	const bank = new MemoryDatabase(path.join(dir, 'memory.sqlite'));
+	bank.db.pragma('synchronous = OFF');
 	databases.push({ bank, dir });
 	return bank;
 }

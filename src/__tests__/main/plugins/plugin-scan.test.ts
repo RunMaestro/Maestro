@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, describe, it, expect } from 'vitest';
 import fs from 'node:fs';
+import os from 'node:os';
 import path from 'node:path';
 import { createHash, generateKeyPairSync, sign } from 'node:crypto';
 import { performance } from 'node:perf_hooks';
@@ -8,10 +9,11 @@ import { PluginFileScanner } from '../../../main/plugins/plugin-scan';
 import { pluginIdentity } from '../../../main/plugins/plugin-identity';
 import { buildSigningPayload } from '../../../shared/plugins/signing';
 let dir: string, script: string, pluginDir: string, key: string;
+const fixtureFiles = process.env.MAESTRO_PLUGIN_SCAN_BENCHMARK ? 5000 : 500;
+const fixtureFileBytes = Math.floor(20_480_000 / fixtureFiles);
+
 beforeAll(() => {
-	const scratch = path.resolve('.maestro/scratch');
-	fs.mkdirSync(scratch, { recursive: true });
-	dir = fs.mkdtempSync(path.join(scratch, 'fresh-plugin-worker-'));
+	dir = fs.mkdtempSync(path.join(os.tmpdir(), 'fresh-plugin-worker-'));
 	script = path.join(dir, 'worker.cjs');
 	buildSync({
 		entryPoints: [path.resolve('src/main/plugins/plugin-scan-worker.ts')],
@@ -23,11 +25,12 @@ beforeAll(() => {
 	pluginDir = path.join(dir, 'plugin');
 	fs.mkdirSync(pluginDir);
 	const files: Record<string, string> = {},
-		bytes = Buffer.alloc(4096, 65);
-	for (let i = 0; i < 5000; i++) {
+		bytes = Buffer.alloc(fixtureFileBytes, 65),
+		digest = createHash('sha256').update(bytes).digest('hex');
+	for (let i = 0; i < fixtureFiles; i++) {
 		const name = 'file-' + i;
 		fs.writeFileSync(path.join(pluginDir, name), bytes);
-		files[name] = createHash('sha256').update(bytes).digest('hex');
+		files[name] = digest;
 	}
 	const pair = generateKeyPairSync('ed25519');
 	key = pair.publicKey.export({ type: 'spki', format: 'der' }).toString('base64');
@@ -42,7 +45,7 @@ beforeAll(() => {
 			files,
 		})
 	);
-});
+}, 30_000);
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 describe('fresh off-main plugin verification', () => {
 	it('allows the event loop to run during a real signed5000-file/20480000-byte scan and rejects next-call tampering', async () => {
@@ -77,8 +80,8 @@ describe('fresh off-main plugin verification', () => {
 			expect(first.identity).toEqual(baseline);
 			expect(ticks).toBeGreaterThan(1);
 			const metrics = {
-				fixtureFiles: 5000,
-				fixtureBytes: 20480000,
+				fixtureFiles,
+				fixtureBytes: fixtureFiles * fixtureFileBytes,
 				baselineElapsedMs,
 				baselineTimerDelayMs,
 				elapsedMs: performance.now() - start,

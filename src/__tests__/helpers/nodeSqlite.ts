@@ -63,6 +63,10 @@ class NodeSqliteDatabaseShim {
 		}
 		this.db = new DatabaseSync(filename, { readOnly: options.readonly === true });
 		if (options.timeout !== undefined) this.db.exec(`PRAGMA busy_timeout = ${options.timeout}`);
+		if (!options.readonly && !inMemory) {
+			// Avoid per-commit NTFS FlushFileBuffers stalls in unit tests; production uses real better-sqlite3.
+			this.db.exec('PRAGMA synchronous = OFF');
+		}
 	}
 
 	/**
@@ -73,6 +77,7 @@ class NodeSqliteDatabaseShim {
 	 */
 	pragma(source: string, options: { simple?: boolean } = {}): unknown {
 		if (source.includes('=')) {
+			if (/^\s*synchronous\s*=/i.test(source)) return [];
 			this.db.exec(`PRAGMA ${source}`);
 			return [];
 		}
