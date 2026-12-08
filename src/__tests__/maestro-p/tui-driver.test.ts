@@ -729,6 +729,109 @@ describe('TuiDriver', () => {
 		});
 	});
 
+	describe('account-switch prompt (a resumed session started under another login)', () => {
+		// As claude paints it on --resume: "Exit Claude Code" selected by default.
+		const dialog = (email: string) =>
+			`This session belongs to another account\r\n\r\nStarted as    another account\r\nLogged in as  ${email}\r\n\r\n❯ Exit Claude Code\r\n  Change login\r\n  Copy to ${email} and continue\r\n\r\nEnter to confirm · Esc to exit\r\n`;
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeResumeDriver(): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			return driver;
+		}
+
+		it('moves past "Exit Claude Code" and "Change login" to "Copy to <email> and continue"', async () => {
+			const driver = await makeResumeDriver();
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			const blocked = vi.fn();
+			driver.on('account-switch-accepted', accepted);
+			driver.on('ready', readyHandler);
+			driver.on('startup-dialog-blocked', blocked);
+
+			feed(dialog('someone@example.com'));
+			// No blind Enter while the dialog waits: it would confirm "Exit Claude Code".
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 1);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(writes()).toEqual(['\x1b[B']);
+
+			feed('  Exit Claude Code\r❯ Change login\r\n');
+			// "Change login" is not the answer either, so another Down and no Enter.
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+
+			feed('  Change login\r❯ Copy to someone@example.com and continue\r\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(blocked).not.toHaveBeenCalled();
+
+			// The dialog's own `❯` never read as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds the blind taps while the options are still painting', async () => {
+			await makeResumeDriver();
+			feed('This session belongs to another account\r\n\r\nStarted as    another account\r\n');
+			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			expect(writes()).toEqual([]);
+
+			feed(
+				'Logged in as  me@example.com\r\n\r\n❯ Exit Claude Code\r\n  Change login\r\n  Copy to me@example.com and continue\r\n'
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+		});
+
+		it('starts a resumed conversation that quotes the dialog without answering it', async () => {
+			const driver = await makeResumeDriver();
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('account-switch-accepted', accepted);
+			driver.on('ready', readyHandler);
+
+			feed(dialog('me@example.com'));
+			// The editor lands inside the settle window, so the quote is never answered.
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
+			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(accepted).not.toHaveBeenCalled();
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+
+		it('starts a resumed conversation that quotes the heading mid-row', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed('⏺ claude said "This session belongs to another account" and quit.\r\n');
+			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+	});
+
 	describe('blind-tap fallback + ready-timeout (g)', () => {
 		beforeEach(() => {
 			vi.useFakeTimers();
