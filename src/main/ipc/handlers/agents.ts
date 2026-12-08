@@ -11,6 +11,7 @@ import {
 	parseOpenCodeConfig,
 	getOpenCodeConfigPaths,
 	getOpenCodeCommandDirs,
+	withOpenCodeJsoncVariants,
 	getCodexSkillDirs,
 	getCodexPromptDirs,
 	parseCodexMarkdownDoc,
@@ -33,6 +34,7 @@ import {
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
 import { stripAnsi } from '../../utils/stripAnsi';
+import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import { discoverAgentModels, SSH_MODEL_TIMEOUT_MS } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
 import type { AgentCapabilities } from '../../../shared/types';
@@ -193,8 +195,9 @@ function discoverCopilotSlashCommands(): { name: string; description: string }[]
  * 1. Project-local custom commands: .opencode/commands/*.md
  * 2. User-global custom commands: ~/.opencode/commands/*.md
  * 3. XDG custom commands: $XDG_CONFIG_HOME/opencode/commands/*.md
- * 4. Config-based commands from opencode.json "command" property, resolved
- *    platform-aware: OPENCODE_CONFIG env var (if set), then project-local,
+ * 4. Config-based commands from the opencode.json / opencode.jsonc "command"
+ *    property, resolved platform-aware: OPENCODE_CONFIG env var (if set), then
+ *    project-local (<cwd>/.opencode/, then <cwd>/),
  *    then platform-specific locations (POSIX: ~/.opencode/, ~/.config/opencode/;
  *    Windows: %LOCALAPPDATA%/opencode/)
  *
@@ -322,7 +325,7 @@ async function discoverOpenCodeSlashCommands(cwd: string): Promise<DiscoveredCom
 		}
 	};
 
-	// Helper: read command definitions from an opencode.json config file
+	// Helper: read command definitions from an opencode.json(c) config file
 	const addCommandsFromConfig = async (configPath: string) => {
 		let content: string;
 		try {
@@ -336,7 +339,10 @@ async function discoverOpenCodeSlashCommands(cwd: string): Promise<DiscoveredCom
 		}
 		const config = parseOpenCodeConfig(content);
 		if (!config) {
-			logger.warn(`OpenCode config has invalid JSON, skipping: ${configPath}`, LOG_CONTEXT);
+			logger.warn(
+				`OpenCode config is not valid JSON or JSONC, skipping: ${configPath}`,
+				LOG_CONTEXT
+			);
 			return;
 		}
 		if (config.command && typeof config.command === 'object' && !Array.isArray(config.command)) {
@@ -670,7 +676,7 @@ async function detectAgentsRemote(sshRemote: SshRemoteConfig): Promise<any[]> {
 /**
  * Discover OpenCode slash commands from a remote SSH host.
  *
- * Reads .opencode/commands/*.md files and opencode.json command definitions
+ * Reads .opencode/commands/*.md files and opencode.json(c) command definitions
  * from the remote host using a single SSH invocation with execFileNoThrow.
  */
 async function discoverOpenCodeSlashCommandsRemote(
@@ -678,18 +684,25 @@ async function discoverOpenCodeSlashCommandsRemote(
 	cwd: string
 ): Promise<DiscoveredCommand[]> {
 	// Shell script probes command directories and config files on the remote host.
-	// All paths are static (no user-controlled interpolation).
+	// The project paths embed the user's cwd, so every path becomes one quoted
+	// shell token: shellEscapeRemotePath() keeps a `~/` cwd expanding on the
+	// remote and makes spaces or shell syntax in it literal. The XDG location is
+	// double-quoted so its parameter expansion still runs.
+	const xdgConfig = '${XDG_CONFIG_HOME:-$HOME/.config}/opencode';
+	const toShellToken = (p: string) =>
+		p.startsWith(xdgConfig) ? `"${p}"` : shellEscapeRemotePath(p);
 	const commandDirs = [
 		`${cwd}/.opencode/commands`,
 		'~/.opencode/commands',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands',
-	];
-	const configPaths = [
+		`${xdgConfig}/commands`,
+	].map(toShellToken);
+	const configPaths = withOpenCodeJsoncVariants([
+		`${cwd}/.opencode/opencode.json`,
 		`${cwd}/opencode.json`,
 		'~/.opencode/opencode.json',
 		'~/.opencode.json',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
-	];
+		`${xdgConfig}/opencode.json`,
+	]).map(toShellToken);
 
 	const dirScript = commandDirs
 		.map(
