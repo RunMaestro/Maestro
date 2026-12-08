@@ -58,6 +58,14 @@ import { mockTheme } from '../../helpers/mockTheme';
 
 describe('generateProseStyles', () => {
 	describe('default options', () => {
+		it('should light the <details> triangle in the accent color on hover and focus', () => {
+			const css = generateProseStyles({ theme: mockTheme });
+			expect(css).toContain('.prose summary { cursor: pointer; }');
+			expect(css).toContain(
+				`.prose summary:hover::marker, .prose summary:focus-visible::marker { color: ${mockTheme.colors.accent}; }`
+			);
+		});
+
 		it('should return a non-empty CSS string', () => {
 			const css = generateProseStyles({ theme: mockTheme });
 			expect(css).toBeTruthy();
@@ -555,6 +563,15 @@ describe('generateTerminalProseStyles', () => {
 	it('should include marker styling for list items', () => {
 		const css = generateTerminalProseStyles(mockTheme, scopeSelector);
 		expect(css).toContain(`${scopeSelector} .prose li::marker { font-weight: normal; }`);
+	});
+
+	it('should light the <details> triangle in the accent color on hover and focus', () => {
+		const css = generateTerminalProseStyles(mockTheme, scopeSelector);
+		const s = `${scopeSelector} .prose`;
+		expect(css).toContain(`${s} summary { cursor: pointer; }`);
+		expect(css).toContain(
+			`${s} summary:hover::marker, ${s} summary:focus-visible::marker { color: ${mockTheme.colors.accent}; }`
+		);
 	});
 
 	it('should include extra vertical-align rule for styled first-child content in list items', () => {
