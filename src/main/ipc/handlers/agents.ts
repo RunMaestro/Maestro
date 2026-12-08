@@ -162,7 +162,7 @@ function collectKnownAuthPaths(
 
 	return Array.from(pathsByKey.values()).sort((a, b) => a.localeCompare(b));
 }
-/** One env-var record off a config or session, active or parked. */
+
 /**
  * Every Claude account this machine has: the `~/.claude-*` dirs on disk plus
  * the ones Maestro has actually sampled (`quotaAccountsStore`). The second
@@ -198,6 +198,7 @@ async function listCodexAccountKeys(): Promise<string[]> {
 	return Array.from(keys);
 }
 
+/** One env-var record off a config or session, active or parked. */
 function envVarRecord(value: unknown, field: string): Record<string, unknown> {
 	if (!value || typeof value !== 'object' || !(field in value)) return {};
 	const record = (value as Record<string, unknown>)[field];

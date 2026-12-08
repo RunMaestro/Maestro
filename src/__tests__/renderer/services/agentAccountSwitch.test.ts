@@ -16,6 +16,7 @@ import {
 import { updateSessionWith, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import { useRetryStore, type RetryEntry } from '../../../renderer/stores/retryStore';
+import { resolveAgentAccountDir } from '../../../shared/agentAccountDir';
 import { createMockAITab, createMockSession } from '../../helpers';
 import type { Session } from '../../../renderer/types';
 
@@ -274,5 +275,46 @@ describe('switchAgentAccount hardening', () => {
 		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
 		expect(result.ok).toBe(false);
 		expect(current().customEnvVars?.CLAUDE_CONFIG_DIR).toBe(`${HOME}/.claude-a`);
+	});
+});
+
+describe('switchAgentAccount off the default account while Settings names another', () => {
+	// Settings -> Environment points every agent at `.claude-a`, and this agent
+	// cancels it with a blank: its process runs on the default dir, so that is
+	// where its transcripts are. The main process is backed by the real resolver.
+	const GLOBAL = { CLAUDE_CONFIG_DIR: `${HOME}/.claude-a` };
+	const isDefaultDir = (key: string) => /[\\/]\.claude$/.test(key);
+
+	beforeEach(() => {
+		useSettingsStore.setState({ shellEnvVars: GLOBAL });
+		vi.mocked(window.maestro.agents.resolveAccountDir).mockImplementation(
+			async (input) =>
+				resolveAgentAccountDir(input, { globalShellEnvVars: GLOBAL, env: {}, homeDir: HOME }) ??
+				null
+		);
+		// A transcript copies only from the dir that holds it.
+		vi.mocked(window.maestro.agents.carryProviderSession).mockImplementation(async (input) =>
+			isDefaultDir(input.fromAccountKey) ? 'copied' : 'missing'
+		);
+	});
+
+	it('switches to the account Settings names instead of reporting it unchanged', async () => {
+		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: '', KEEP: '1' } });
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-a`);
+		expect(result).toEqual({ ok: true, missingConversations: 0 });
+		expect(window.maestro.agents.carryProviderSession).toHaveBeenCalledWith(
+			expect.objectContaining({ toAccountKey: `${HOME}/.claude-a`, sessionId: 'conv-1' })
+		);
+		expect(current().customEnvVars).toEqual({ CLAUDE_CONFIG_DIR: `${HOME}/.claude-a`, KEEP: '1' });
+	});
+
+	it('carries from the default dir to a third account and keeps every conversation', async () => {
+		seed({ customEnvVars: { CLAUDE_CONFIG_DIR: '', KEEP: '1' } });
+		const result = await switchAgentAccount('s1', `${HOME}/.claude-b`);
+		expect(result).toEqual({ ok: true, missingConversations: 0 });
+		const [[carry]] = vi.mocked(window.maestro.agents.carryProviderSession).mock.calls;
+		expect(isDefaultDir(carry.fromAccountKey)).toBe(true);
+		expect(current().aiTabs.map((tab) => tab.agentSessionId)).toEqual(['conv-1', 'conv-1', null]);
+		expect(current().customEnvVars?.CLAUDE_CONFIG_DIR).toBe(`${HOME}/.claude-b`);
 	});
 });

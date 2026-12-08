@@ -10,10 +10,18 @@ import {
 	type SimpleResult,
 } from '../services/session-command';
 import { formatSuccess } from '../output/formatter';
-import type {
-	AccountCommandAccount,
-	AccountCommandRequest,
+import {
+	ACCOUNT_COMMAND_TIMEOUT_MS,
+	type AccountCommandAccount,
+	type AccountCommandRequest,
 } from '../../shared/agentAccountCommands';
+
+/**
+ * The desktop gives a switch {@link ACCOUNT_COMMAND_TIMEOUT_MS} to copy its
+ * transcripts. Waiting a little past that lets its own "did not answer in time"
+ * reply arrive instead of the client's generic 10s timeout cutting it off.
+ */
+const ACCOUNT_REPLY_TIMEOUT_MS = ACCOUNT_COMMAND_TIMEOUT_MS + 5_000;
 
 export interface AccountOptions {
 	agent: string;
@@ -35,7 +43,8 @@ async function sendAccount(
 	try {
 		const result = (await sendSimpleCommand(
 			{ type: 'account_command', ...request },
-			'account_command_result'
+			'account_command_result',
+			ACCOUNT_REPLY_TIMEOUT_MS
 		)) as AccountResponse;
 		if (!result.success) failCommand(result.error || 'Account command failed', json);
 		return result;

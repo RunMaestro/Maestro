@@ -8,6 +8,7 @@ import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
 import { normalizeRenameTabResult, type OpenFileTabOptions, type RenameTabResult } from '../types';
 import { requestFromRenderer } from './remoteRequest';
 import {
+	ACCOUNT_COMMAND_TIMEOUT_MS,
 	normalizeAccountCommandResult,
 	type AccountCommandRequest,
 	type AccountCommandResult,
@@ -29,8 +30,6 @@ import {
  * a budget for how long a rename may legitimately take.
  */
 const RENAME_CONFIRMATION_RELEASE_MS = 60_000;
-/** Reply window for an account switch: long enough for its transcript copies. */
-const ACCOUNT_COMMAND_TIMEOUT_MS = 120_000;
 
 export function registerTabCallbacks(
 	server: WebServer,
@@ -268,11 +267,6 @@ export function registerTabCallbacks(
 		});
 	});
 
-	// Snooze verbs are a ROUND TRIP, not a fire-and-forget send: the CLI's caller
-	// is waiting to be told what was parked, what came back, or what is on the
-	// list. The window is resolved from the request's own agent so a snooze
-	// driven at an agent living in a second window is applied by that window,
-	// which is the one holding its tabs.
 	server.setAccountCommandCallback(async (request: AccountCommandRequest) => {
 		const targetWindow = resolveSessionWindow(request.sessionId);
 		if (!targetWindow || !isWebContentsAvailable(targetWindow)) {
@@ -295,6 +289,11 @@ export function registerTabCallbacks(
 		});
 	});
 
+	// Snooze verbs are a ROUND TRIP, not a fire-and-forget send: the CLI's caller
+	// is waiting to be told what was parked, what came back, or what is on the
+	// list. The window is resolved from the request's own agent so a snooze
+	// driven at an agent living in a second window is applied by that window,
+	// which is the one holding its tabs.
 	server.setSnoozeCommandCallback(async (request: SnoozeCommandRequest) => {
 		// `list` and `history` are app-wide reads with no agent of their own.
 		const targetWindow = request.sessionId

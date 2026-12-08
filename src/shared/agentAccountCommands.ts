@@ -10,6 +10,13 @@
 
 export const ACCOUNT_COMMAND_ACTIONS = ['list', 'switch'] as const;
 
+/**
+ * How long the desktop waits for the renderer to answer an account command: a
+ * switch copies every open conversation's transcript before it commits. The CLI
+ * waits a little longer than this so the desktop's own timeout reply reaches it.
+ */
+export const ACCOUNT_COMMAND_TIMEOUT_MS = 120_000;
+
 export type AccountCommandAction = (typeof ACCOUNT_COMMAND_ACTIONS)[number];
 
 export interface AccountCommandRequest {

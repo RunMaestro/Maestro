@@ -27,19 +27,25 @@ vi.mock('../../../cli/services/storage', () => ({
 
 import { accountList, accountSwitch } from '../../../cli/commands/account';
 import { withMaestroClient } from '../../../cli/services/maestro-client';
+import { ACCOUNT_COMMAND_TIMEOUT_MS } from '../../../shared/agentAccountCommands';
 
 let sent: Array<Record<string, unknown>>;
+let timeouts: Array<number | undefined>;
 let reply: Record<string, unknown>;
 
 beforeEach(() => {
 	sent = [];
+	timeouts = [];
 	reply = { success: true, accounts: [], missingConversations: 0 };
 	vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 		action({
-			sendCommand: vi.fn().mockImplementation((msg: Record<string, unknown>) => {
-				sent.push(msg);
-				return reply;
-			}),
+			sendCommand: vi
+				.fn()
+				.mockImplementation((msg: Record<string, unknown>, _type: string, timeoutMs?: number) => {
+					sent.push(msg);
+					timeouts.push(timeoutMs);
+					return reply;
+				}),
 		} as never)
 	);
 	vi.spyOn(console, 'log').mockClear();
@@ -61,6 +67,14 @@ describe('account switch', () => {
 				targetAccountKey: '/h/.claude-work',
 			},
 		]);
+	});
+
+	it('waits past the desktop reply window instead of the 10s client default', async () => {
+		await accountSwitch({ agent: 'agent-1', to: '/h/.claude-work' });
+		// The desktop allows a switch ACCOUNT_COMMAND_TIMEOUT_MS for its transcript
+		// copies; a shorter client wait reports failure for a switch that completes.
+		expect(timeouts).toHaveLength(1);
+		expect(timeouts[0]).toBeGreaterThan(ACCOUNT_COMMAND_TIMEOUT_MS);
 	});
 
 	it('fails before any round trip when --to is missing', async () => {
