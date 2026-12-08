@@ -34,8 +34,6 @@ import { CueSelect } from './CueSelect';
 
 const RAW_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
 
-export { rewriteShellTemplateVarsToEnv };
-
 interface CommandConfigPanelProps {
 	node: PipelineNode;
 	theme: Theme;
