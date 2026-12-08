@@ -32,4 +32,12 @@ describe('rewriteShellTemplateVarsToEnv', () => {
 			'echo ok # {{CUE_FILE_PATH}}'
 		);
 	});
+
+	it('rewrites unquoted heredoc bodies to bare $NAME and refuses quoted heredocs and arithmetic', () => {
+		expect(rewriteShellTemplateVarsToEnv('cat <<EOF\n{{CUE_FILE_PATH}}\nEOF')).toBe(
+			'cat <<EOF\n$CUE_FILE_PATH\nEOF'
+		);
+		expect(rewriteShellTemplateVarsToEnv("cat <<'EOF'\n{{CUE_FILE_PATH}}\nEOF")).toBeNull();
+		expect(rewriteShellTemplateVarsToEnv('echo $(({{CUE_FILE_PATH}} + 1))')).toBeNull();
+	});
 });

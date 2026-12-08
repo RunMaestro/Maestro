@@ -236,6 +236,69 @@ export function substitutePosixQuotedShellTemplateVariables(
 	});
 }
 
+const RAW_CUE_SHELL_TEMPLATE_REGEX = /\{\{\s*(CUE_[A-Z0-9_]+)\s*\}\}/g;
+const SHELL_IDENT_CHAR = /[A-Za-z0-9_]/;
+
+/**
+ * Rewrite raw `{{CUE_*}}` template placeholders in a POSIX shell command to
+ * environment variable expansions (`"$CUE_VAR"`, `$CUE_VAR`, `'"$CUE_VAR"'`).
+ * Uses `ShellQuoteTracker` so unquoted heredocs emit bare `$CUE_VAR` and
+ * contexts the runtime refuses (quoted heredoc, heredoc delimiter, arithmetic)
+ * return `null`.
+ */
+export function rewriteShellCueVariablesToEnv(shell: string): string | null {
+	const tracker = new ShellQuoteTracker(shell);
+	const regex = new RegExp(RAW_CUE_SHELL_TEMPLATE_REGEX.source, 'g');
+	let out = '';
+	let lastIndex = 0;
+	let match: RegExpExecArray | null;
+
+	while ((match = regex.exec(shell)) !== null) {
+		const start = match.index;
+		const end = start + match[0].length;
+		const placeholder = match[0];
+		const varName = match[1];
+
+		tracker.advanceTo(start);
+		tracker.skipTo(end);
+
+		let where: Where;
+		let escaped: boolean;
+		try {
+			({ where, escaped } = tracker.placeholder(placeholder));
+		} catch {
+			return null;
+		}
+
+		if (where === 'quoted-heredoc' || where === 'arithmetic') {
+			return null;
+		}
+
+		out += shell.slice(lastIndex, start);
+		const lead = escaped ? '\\' : '';
+		const nextChar = shell[end] ?? '';
+		const envRef = SHELL_IDENT_CHAR.test(nextChar) ? `\${${varName}}` : `$${varName}`;
+
+		if (where === 'comment') {
+			out += placeholder;
+		} else if (where === 'plain') {
+			out += `${lead}"$${varName}"`;
+		} else if (where === 'single') {
+			out += `'"$${varName}"'`;
+		} else if (where === 'ansi') {
+			out += `${lead}'"$${varName}"$'`;
+		} else {
+			// 'double', 'heredoc', or 'nested-command-substitution'
+			out += `${lead}${envRef}`;
+		}
+
+		lastIndex = end;
+	}
+
+	out += shell.slice(lastIndex);
+	return out;
+}
+
 /** Where a placeholder sits in a shell command. */
 type Where =
 	| 'plain'

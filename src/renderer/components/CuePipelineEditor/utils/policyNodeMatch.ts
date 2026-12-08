@@ -182,7 +182,7 @@ export function resolvePolicySafeFix(
 
 			const currentShell = data.shell ?? '';
 			const rewritten = rewriteShellTemplateVarsToEnv(currentShell);
-			if (rewritten === currentShell) return null;
+			if (rewritten === null || rewritten === currentShell) return null;
 
 			return {
 				pipelineId: pipeline.id,
