@@ -1382,10 +1382,10 @@ html[data-studio] [data-panel='left'] [data-panel-header] {
 	border-bottom-color: transparent !important;
 }
 
-/* Held and queued messages live in the strip above the composer (which opens
-   the queue browser to edit, reorder, or send them); the transcript keeps to
-   the conversation. */
-html[data-studio] [data-queued-list] {
+/* Held and queued agent messages live in the strip above the composer (which
+   opens the queue browser to edit, reorder, or send them); Group Chat keeps its
+   inline queue list visible because it has no replacement strip. */
+html[data-studio] [data-queued-list='studio-replaced'] {
 	display: none !important;
 }
 

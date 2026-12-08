@@ -27,6 +27,12 @@ describe('Studio working-tree diff paths', () => {
 		expect(files[0].newPath).toBe('real.ts');
 	});
 
+	it('rejects unprefixed or mismatched headers in working-tree mode rather than using fallback paths', () => {
+		expect(parseGitDiff(patch('foo.ts', 'foo.ts'), true)).toEqual([]);
+		expect(parseGitDiff(patch('a/one.ts', 'b/two.ts'), true)).toEqual([]);
+		expect(parseGitDiff(patch('x/foo.ts', 'y/foo.ts'), true)).toEqual([]);
+	});
+
 	it('keeps the Classic default parser unchanged', () => {
 		const [file] = parseGitDiff(patch('a/simple.ts', 'b/simple.ts'));
 		expect(file.newPath).toBe('simple.ts');

@@ -1,7 +1,9 @@
-import React, { memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import React, { memo, useCallback, useEffect, useRef, useState, type RefObject } from 'react';
 import { createPortal } from 'react-dom';
 import type { Theme } from '../../types';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { useEventListener } from '../../hooks/utils/useEventListener';
+import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
 
 /** One tab that does not fit in the strip, named the way its chip names it. */
 export interface StudioTabOverflowItem {
@@ -20,7 +22,119 @@ interface StudioTabOverflowMenuProps {
 }
 
 const MENU_MIN_WIDTH = 200;
-const VIEWPORT_MARGIN = 8;
+
+interface TabOverflowPopoverProps {
+	theme: Theme;
+	items: StudioTabOverflowItem[];
+	label: string;
+	anchorRef: RefObject<HTMLButtonElement | null>;
+	onClose: () => void;
+	onSelect: (tabId: string) => void;
+}
+
+function TabOverflowPopover({
+	theme,
+	items,
+	label,
+	anchorRef,
+	onClose,
+	onSelect,
+}: TabOverflowPopoverProps) {
+	const menuRef = useRef<HTMLDivElement>(null);
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
+		gap: 4,
+		placement: 'below',
+		align: 'end',
+		contentKey: items.length,
+	});
+
+	useEventListener(
+		'mousedown',
+		(e) => {
+			const target = e.target as Node;
+			if (anchorRef.current?.contains(target)) return;
+			if (menuRef.current?.contains(target)) return;
+			onClose();
+		},
+		{ target: document }
+	);
+
+	// Focus the first tab when the menu opens so the arrow keys work at once.
+	useEffect(() => {
+		const frame = requestAnimationFrame(() => {
+			menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
+		});
+		return () => cancelAnimationFrame(frame);
+	}, []);
+
+	const handleMenuKeyDown = useCallback(
+		(e: React.KeyboardEvent<HTMLDivElement>) => {
+			if (e.key === 'Escape') {
+				e.preventDefault();
+				e.stopPropagation();
+				onClose();
+				anchorRef.current?.focus();
+				return;
+			}
+			if (e.key === 'Tab') {
+				onClose();
+				return;
+			}
+			const rows = Array.from(
+				menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
+			);
+			if (rows.length === 0) return;
+			const current = rows.indexOf(document.activeElement as HTMLButtonElement);
+			let next = -1;
+			if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % rows.length;
+			else if (e.key === 'ArrowUp') next = current <= 0 ? rows.length - 1 : current - 1;
+			else if (e.key === 'Home') next = 0;
+			else if (e.key === 'End') next = rows.length - 1;
+			if (next < 0) return;
+			e.preventDefault();
+			rows[next].focus();
+		},
+		[anchorRef, onClose]
+	);
+
+	return createPortal(
+		<div
+			ref={menuRef}
+			role="menu"
+			aria-label={label}
+			data-studio-tab-overflow-menu
+			className="fixed z-50 rounded-lg overflow-x-hidden overflow-y-auto py-1 outline-none"
+			style={{
+				left,
+				top,
+				maxHeight,
+				opacity: ready ? 1 : 0,
+				...elevatedSurfaceStyle(theme),
+				minWidth: MENU_MIN_WIDTH,
+				maxWidth: 320,
+			}}
+			onKeyDown={handleMenuKeyDown}
+		>
+			{items.map((item) => (
+				<button
+					key={item.id}
+					type="button"
+					role="menuitem"
+					className="flex items-center w-full px-3 py-1.5 text-sm text-left outline-none hover:bg-white/10 focus:bg-white/10 transition-colors"
+					style={{ color: theme.colors.textMain }}
+					title={item.label}
+					onClick={() => {
+						onClose();
+						onSelect(item.id);
+					}}
+				>
+					<span className="truncate">{item.label}</span>
+				</button>
+			))}
+		</div>,
+		document.body
+	);
+}
 
 /**
  * Studio only: the "+N" button beside the new-tab "+" and its menu of the tabs
@@ -35,94 +149,12 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 	onSelect,
 }: StudioTabOverflowMenuProps) {
 	const [open, setOpen] = useState(false);
-	// The menu hangs from the button's right edge: the button sits at the
-	// strip's right end, so a left-anchored menu would run off the window.
-	const [pos, setPos] = useState<{ top: number; right: number } | null>(null);
 	const btnRef = useRef<HTMLButtonElement>(null);
-	const menuRef = useRef<HTMLDivElement>(null);
 
 	const count = items.length;
 	const label = count === 1 ? '1 more tab' : `${count} more tabs`;
-
-	// Close on outside click.
-	useEffect(() => {
-		if (!open) return;
-		const handler = (e: MouseEvent) => {
-			const target = e.target as Node;
-			if (btnRef.current?.contains(target)) return;
-			if (menuRef.current?.contains(target)) return;
-			setOpen(false);
-		};
-		document.addEventListener('mousedown', handler);
-		return () => document.removeEventListener('mousedown', handler);
-	}, [open]);
-
-	// Keep the menu inside the window once its real size is known. A layout
-	// effect, so the correction lands before paint.
-	useLayoutEffect(() => {
-		if (!open || !pos) return;
-		const el = menuRef.current;
-		if (!el) return;
-		// Derived from the menu's width rather than its current left edge, so a
-		// second pass computes the same value and the effect settles at once.
-		const { width } = el.getBoundingClientRect();
-		const maxRight = window.innerWidth - width - VIEWPORT_MARGIN;
-		const right = Math.max(VIEWPORT_MARGIN, Math.min(pos.right, maxRight));
-		if (right !== pos.right) setPos({ top: pos.top, right });
-	}, [open, pos]);
-
-	// Focus the first tab when the menu opens so the arrow keys work at once.
-	useEffect(() => {
-		if (!open) return;
-		const frame = requestAnimationFrame(() => {
-			menuRef.current?.querySelector<HTMLButtonElement>('[role="menuitem"]')?.focus();
-		});
-		return () => cancelAnimationFrame(frame);
-	}, [open]);
-
-	const toggle = useCallback(() => {
-		const btn = btnRef.current;
-		if (!btn) return;
-		const rect = btn.getBoundingClientRect();
-		const viewportW = window.innerWidth || document.documentElement.clientWidth;
-		setPos({ top: rect.bottom + 4, right: Math.max(VIEWPORT_MARGIN, viewportW - rect.right) });
-		setOpen((wasOpen) => !wasOpen);
-	}, []);
-
-	const select = useCallback(
-		(tabId: string) => {
-			setOpen(false);
-			onSelect(tabId);
-		},
-		[onSelect]
-	);
-
-	const handleMenuKeyDown = useCallback((e: React.KeyboardEvent<HTMLDivElement>) => {
-		if (e.key === 'Escape') {
-			e.preventDefault();
-			e.stopPropagation();
-			setOpen(false);
-			btnRef.current?.focus();
-			return;
-		}
-		if (e.key === 'Tab') {
-			setOpen(false);
-			return;
-		}
-		const rows = Array.from(
-			menuRef.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []
-		);
-		if (rows.length === 0) return;
-		const current = rows.indexOf(document.activeElement as HTMLButtonElement);
-		let next = -1;
-		if (e.key === 'ArrowDown') next = current < 0 ? 0 : (current + 1) % rows.length;
-		else if (e.key === 'ArrowUp') next = current <= 0 ? rows.length - 1 : current - 1;
-		else if (e.key === 'Home') next = 0;
-		else if (e.key === 'End') next = rows.length - 1;
-		if (next < 0) return;
-		e.preventDefault();
-		rows[next].focus();
-	}, []);
+	const close = useCallback(() => setOpen(false), []);
+	const toggle = useCallback(() => setOpen((wasOpen) => !wasOpen), []);
 
 	return (
 		<>
@@ -148,41 +180,16 @@ export const StudioTabOverflowMenu = memo(function StudioTabOverflowMenu({
 				</button>
 			</div>
 
-			{open &&
-				pos &&
-				createPortal(
-					<div
-						ref={menuRef}
-						role="menu"
-						aria-label={label}
-						data-studio-tab-overflow-menu
-						className="fixed z-50 rounded-lg overflow-x-hidden overflow-y-auto py-1 outline-none"
-						style={{
-							top: pos.top,
-							right: pos.right,
-							...elevatedSurfaceStyle(theme),
-							minWidth: MENU_MIN_WIDTH,
-							maxWidth: 320,
-							maxHeight: `calc(100vh - ${pos.top + VIEWPORT_MARGIN}px)`,
-						}}
-						onKeyDown={handleMenuKeyDown}
-					>
-						{items.map((item) => (
-							<button
-								key={item.id}
-								type="button"
-								role="menuitem"
-								className="flex items-center w-full px-3 py-1.5 text-sm text-left outline-none hover:bg-white/10 focus:bg-white/10 transition-colors"
-								style={{ color: theme.colors.textMain }}
-								title={item.label}
-								onClick={() => select(item.id)}
-							>
-								<span className="truncate">{item.label}</span>
-							</button>
-						))}
-					</div>,
-					document.body
-				)}
+			{open && (
+				<TabOverflowPopover
+					theme={theme}
+					items={items}
+					label={label}
+					anchorRef={btnRef}
+					onClose={close}
+					onSelect={onSelect}
+				/>
+			)}
 		</>
 	);
 });

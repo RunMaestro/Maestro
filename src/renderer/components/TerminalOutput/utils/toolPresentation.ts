@@ -493,6 +493,16 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 	let removed = 0;
 	let sawHunkOrDiffLine = false;
 	let inHunk = false;
+	let hasHunkCounts = false;
+	let oldRemaining = 0;
+	let newRemaining = 0;
+
+	const resetHunkState = () => {
+		inHunk = false;
+		hasHunkCounts = false;
+		oldRemaining = 0;
+		newRemaining = 0;
+	};
 
 	const switchToFile = (nextPath: string) => {
 		const clean = nextPath.trim().replace(/^["']|["']$/g, '');
@@ -505,7 +515,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 		}
 		oldLine = 1;
 		newLine = 1;
-		inHunk = false;
+		resetHunkState();
 	};
 
 	const ensureSection = (): ParsedEditFileSection => {
@@ -532,7 +542,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 	for (const rawLine of patchText.split(/\r?\n/)) {
 		// Skip outer patch framing
 		if (rawLine.startsWith('*** Begin Patch') || rawLine.startsWith('*** End Patch')) {
-			inHunk = false;
+			resetHunkState();
 			continue;
 		}
 
@@ -567,13 +577,16 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 		}
 
 		// Standard unified diff hunk: @@ -10,4 +10,6 @@ optional context
-		const unifiedHunk = rawLine.match(/^@@\s+-(\d+)(?:,\d+)?\s+\+(\d+)(?:,\d+)?\s+@@(.*)$/);
+		const unifiedHunk = rawLine.match(/^@@\s+-(\d+)(?:,(\d+))?\s+\+(\d+)(?:,(\d+))?\s+@@(.*)$/);
 		if (unifiedHunk) {
 			oldLine = Number(unifiedHunk[1]);
-			newLine = Number(unifiedHunk[2]);
+			newLine = Number(unifiedHunk[3]);
+			oldRemaining = unifiedHunk[2] !== undefined ? Number(unifiedHunk[2]) : 1;
+			newRemaining = unifiedHunk[4] !== undefined ? Number(unifiedHunk[4]) : 1;
+			hasHunkCounts = true;
+			inHunk = oldRemaining > 0 || newRemaining > 0;
 			sawHunkOrDiffLine = true;
-			inHunk = true;
-			const ctx = unifiedHunk[3].trim();
+			const ctx = unifiedHunk[5].trim();
 			pushRow({ kind: 'hunk', text: ctx ? `Line ${newLine} · ${ctx}` : `Line ${newLine}` });
 			continue;
 		}
@@ -589,6 +602,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			newLine = dir === '>' ? anchor + 1 : anchor;
 			sawHunkOrDiffLine = true;
 			inHunk = true;
+			hasHunkCounts = false;
 			let label: string;
 			if (opName === 'PUT' || opName === 'INSERT') {
 				label =
@@ -610,12 +624,20 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			sawHunkOrDiffLine = true;
 			added++;
 			pushRow({ kind: 'add', newLine: newLine++, text: rawLine.slice(1) });
+			if (hasHunkCounts) {
+				newRemaining = Math.max(0, newRemaining - 1);
+				if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
+			}
 			continue;
 		}
 		if (rawLine.startsWith('-')) {
 			sawHunkOrDiffLine = true;
 			removed++;
 			pushRow({ kind: 'remove', oldLine: oldLine++, text: rawLine.slice(1) });
+			if (hasHunkCounts) {
+				oldRemaining = Math.max(0, oldRemaining - 1);
+				if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
+			}
 			continue;
 		}
 		if (rawLine.startsWith(' ')) {
@@ -625,6 +647,11 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 				newLine: newLine++,
 				text: rawLine.slice(1),
 			});
+			if (hasHunkCounts) {
+				oldRemaining = Math.max(0, oldRemaining - 1);
+				newRemaining = Math.max(0, newRemaining - 1);
+				if (oldRemaining <= 0 && newRemaining <= 0) inHunk = false;
+			}
 			continue;
 		}
 		if (rawLine.trim().length > 0) {
@@ -658,10 +685,16 @@ export function parseBashResult(input: unknown, output: unknown): ParsedBashResu
 	let cleanOutput = rawOutput;
 	let exitCode: number | undefined;
 
-	const exitMatch = cleanOutput.match(/(?:\r?\n)*\[exit code (\d+)\]\s*$/i);
+	// Inspect only the final non-empty line for `[exit code N]` so long runs of
+	// blank lines never trigger quadratic regex backtracking.
+	const trimmedRight = cleanOutput.trimEnd();
+	const lastNewline = trimmedRight.lastIndexOf('\n');
+	const finalLine = lastNewline >= 0 ? trimmedRight.slice(lastNewline + 1) : trimmedRight;
+	const exitMatch = finalLine.match(/\[exit code (\d+)\]$/i);
 	if (exitMatch) {
 		exitCode = Number(exitMatch[1]);
-		cleanOutput = cleanOutput.slice(0, exitMatch.index).replace(/\s+$/, '');
+		const prefixBeforeLine = lastNewline >= 0 ? trimmedRight.slice(0, lastNewline + 1) : '';
+		cleanOutput = (prefixBeforeLine + finalLine.slice(0, exitMatch.index)).trimEnd();
 	}
 
 	const outputLines = cleanOutput ? cleanOutput.split(/\r?\n/) : [];

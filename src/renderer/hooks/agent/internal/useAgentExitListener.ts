@@ -792,10 +792,11 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 				};
 			});
 
-			// Settle any in-flight inline CLI handoff for this exited AI tab: if the
-			// first turn on the new CLI failed before establishing a session, restore
-			// the handoff so retry/follow-up turns still carry prior thread context.
-			if (isFromAi && ownsSideEffects) {
+			// Settle any in-flight inline CLI handoff claimed by this renderer: even on
+			// web-desktop where `ownsSideEffects` is false, the renderer that dispatched
+			// the turn holds its own in-flight map entry and must settle/restore it.
+			// History, notification, and queue effects below remain gated.
+			if (isFromAi) {
 				const settledSession = getSessions().find((s) => s.id === actualSessionId);
 				const settledTabId = tabIdFromSession ?? settledSession?.activeTabId;
 				if (settledTabId) {

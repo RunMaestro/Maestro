@@ -1080,6 +1080,23 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						pendingAICommandForSynopsis: matchingCommand.command,
 					}));
 
+					// Claim any pending inline provider handoff so configured Maestro prompt
+					// commands carry prior thread context just like normal messages. Native
+					// Grok commands stay outside this branch so they reach Grok verbatim.
+					const baseCommandPrompt = prependNewSessionMessageOnFirstTurn(
+						withTurnAgentText(substitutedPrompt, { agentContext: item.agentContext }),
+						session.newSessionMessage,
+						tabAgentSessionId
+					);
+					const commandHandoff = takePendingProviderHandoff(
+						sessionId,
+						targetTab.id,
+						session.toolType,
+						baseCommandPrompt
+					);
+					claimedProviderHandoff = commandHandoff.claimed;
+					const effectiveCommandPrompt = appendAgentNotes(commandHandoff.prompt, item.agentNotes);
+
 					// Spawn agent with the prompt through the existing admission boundary.
 					const result = await window.maestro.process.spawn({
 						sessionId: targetSessionId,
@@ -1091,14 +1108,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 						// Agent-only, like the message branch: the log entry above keeps
 						// the bare command prompt. A Federation sender's agent-only text
 						// lays around it as a headless host lays it (`assembleTurn()`).
-						prompt: appendAgentNotes(
-							prependNewSessionMessageOnFirstTurn(
-								withTurnAgentText(substitutedPrompt, { agentContext: item.agentContext }),
-								session.newSessionMessage,
-								tabAgentSessionId
-							),
-							item.agentNotes
-						),
+						prompt: effectiveCommandPrompt,
 						images: hasImages ? item.images : undefined,
 						appendSystemPrompt: appendSystemPromptForCommand,
 						// Main checks enqueue-time configuration before its own preparation.

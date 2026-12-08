@@ -58,33 +58,61 @@ function hasConversationalTurns(tab: AITab): boolean {
 
 const REMOTE_AGENTS_CACHE_TTL_MS = 60_000;
 const remoteAgentsCache = new Map<string, { agents: AgentConfig[]; fetchedAt: number }>();
+const remoteAgentsInFlight = new Map<string, Promise<AgentConfig[]>>();
 
 /** Clear cached SSH remote CLI detection results (test helper). */
 export function clearRemoteProviderCache(): void {
 	remoteAgentsCache.clear();
+	remoteAgentsInFlight.clear();
+}
+
+/**
+ * Stable key representing where a session executes its CLI (`local`,
+ * `hosted:<peer>`, or `ssh:<remoteId>`). UI effects depend on this key instead
+ * of the whole `Session` object so streaming output never restarts SSH scans.
+ */
+export function providerExecutionLocationKey(
+	session: Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'> | null | undefined
+): string {
+	if (!session) return 'none';
+	if (session.liftedTo) return `hosted:${session.liftedTo.peer}`;
+	const remoteId = session.sessionSshRemoteConfig?.enabled
+		? session.sessionSshRemoteConfig.remoteId
+		: session.sshRemoteId;
+	return remoteId ? `ssh:${remoteId}` : 'local';
 }
 
 /**
  * Detect available AI CLIs on a specific SSH remote host without mutating the
- * local `agentStore.availableAgents` list.
+ * local `agentStore.availableAgents` list. Concurrent callers for the same
+ * remote share a single in-flight IPC scan.
  */
 export async function detectAgentsForSshRemote(sshRemoteId: string): Promise<AgentConfig[]> {
 	const cached = remoteAgentsCache.get(sshRemoteId);
 	if (cached && Date.now() - cached.fetchedAt < REMOTE_AGENTS_CACHE_TTL_MS) {
 		return cached.agents;
 	}
-	try {
-		const detected = (await window.maestro?.agents?.detect?.(sshRemoteId)) ?? [];
-		remoteAgentsCache.set(sshRemoteId, { agents: detected, fetchedAt: Date.now() });
-		return detected;
-	} catch (error) {
-		logger.warn(
-			'[studioProviderSwitch] Remote SSH agent detection failed',
-			'StudioProviderSwitch',
-			{ sshRemoteId, error }
-		);
-		return [];
-	}
+	const inFlight = remoteAgentsInFlight.get(sshRemoteId);
+	if (inFlight) return inFlight;
+
+	const request = (async () => {
+		try {
+			const detected = (await window.maestro?.agents?.detect?.(sshRemoteId)) ?? [];
+			remoteAgentsCache.set(sshRemoteId, { agents: detected, fetchedAt: Date.now() });
+			return detected;
+		} catch (error) {
+			logger.warn(
+				'[studioProviderSwitch] Remote SSH agent detection failed',
+				'StudioProviderSwitch',
+				{ sshRemoteId, error }
+			);
+			return [];
+		} finally {
+			remoteAgentsInFlight.delete(sshRemoteId);
+		}
+	})();
+	remoteAgentsInFlight.set(sshRemoteId, request);
+	return request;
 }
 
 /**
@@ -94,12 +122,9 @@ export async function detectAgentsForSshRemote(sshRemoteId: string): Promise<Age
 export async function detectProvidersForSession(
 	session: Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'> | null | undefined
 ): Promise<AgentConfig[] | null> {
-	if (!session || session.liftedTo) return null;
-	const remoteId = session.sessionSshRemoteConfig?.enabled
-		? session.sessionSshRemoteConfig.remoteId
-		: session.sshRemoteId;
-	if (!remoteId) return null;
-	return detectAgentsForSshRemote(remoteId);
+	const key = providerExecutionLocationKey(session);
+	if (!key.startsWith('ssh:')) return null;
+	return detectAgentsForSshRemote(key.slice('ssh:'.length));
 }
 
 /**
@@ -111,18 +136,32 @@ export async function detectProvidersForSession(
  * from the host's actual CLI.
  */
 export function inlineProviderSwitchBlocker(
-	session: Pick<Session, 'toolType' | 'state' | 'aiTabs' | 'liftedTo'> | null | undefined
+	session:
+		| Pick<
+				Session,
+				'toolType' | 'state' | 'aiTabs' | 'liftedTo' | 'orphanedThinkingTabs' | 'executionQueue'
+		  >
+		| null
+		| undefined
 ): string | null {
 	if (!session) return 'Conversation not found';
 	if (session.liftedTo) return 'Switch CLIs on the host machine for hosted agents';
 	if (session.toolType === 'terminal') {
 		return 'Inline CLI switching is available for AI sessions only';
 	}
+	const orphans = session.orphanedThinkingTabs ?? [];
 	const isBusy =
 		session.state === 'busy' ||
 		session.state === 'connecting' ||
-		session.aiTabs.some((t) => t.state === 'busy');
+		session.aiTabs.some((t) => t.state === 'busy') ||
+		orphans.some((t) => t.state === 'busy');
 	if (isBusy) return 'Wait for the current reply to finish before switching CLIs';
+	if (orphans.length > 0 && session.executionQueue?.length) {
+		const orphanIds = new Set(orphans.map((t) => t.id));
+		if (session.executionQueue.some((item) => item.tabId && orphanIds.has(item.tabId))) {
+			return 'Finish or clear queued work on closed tabs before switching CLIs';
+		}
+	}
 	return null;
 }
 

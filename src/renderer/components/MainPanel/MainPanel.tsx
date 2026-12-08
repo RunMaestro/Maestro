@@ -1082,16 +1082,18 @@ export const MainPanel = React.memo(
 		const handleViewGitDiff = useCallback(async () => {
 			if (!activeSession || !activeSession.isGitRepo) return;
 
+			const sessionId = activeSession.id;
 			const cwd =
 				activeSession.inputMode === 'terminal'
 					? activeSession.shellCwd || activeSession.cwd
 					: activeSession.cwd;
+			const sshRemoteId = filePreviewSshRemoteId;
 			const diff = selectStudioEnabled(useSettingsStore.getState())
-				? await gitService.getReviewDiff(cwd, filePreviewSshRemoteId)
-				: await gitService.getDiff(cwd, undefined, filePreviewSshRemoteId);
+				? await gitService.getReviewDiff(cwd, sshRemoteId)
+				: await gitService.getDiff(cwd, undefined, sshRemoteId);
 
 			if (diff.diff) {
-				setGitDiffPreview(diff.diff);
+				setGitDiffPreview(diff.diff, { cwd, sessionId, sshRemoteId });
 			} else {
 				notifyCenterFlash({ message: 'No diff to examine', color: 'theme' });
 				// Polling cache said there were changes but `git diff` is empty -
@@ -1100,6 +1102,7 @@ export const MainPanel = React.memo(
 				void refreshGitStatus();
 			}
 		}, [
+			activeSession?.id,
 			activeSession?.isGitRepo,
 			activeSession?.inputMode,
 			activeSession?.shellCwd,

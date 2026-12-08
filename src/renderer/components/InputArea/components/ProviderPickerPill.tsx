@@ -6,12 +6,14 @@ import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
 import {
-	detectProvidersForSession,
+	detectAgentsForSshRemote,
 	inlineProviderSwitchBlocker,
+	providerExecutionLocationKey,
 	switchSessionProviderInline,
 } from '../../../services/studioProviderSwitch';
 import { resolveDefaultConversationProvider } from '../../../utils/studioThreads';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { useEventListener } from '../../../hooks/utils/useEventListener';
 import { logger } from '../../../utils/logger';
 
 interface ProviderPickerPillProps {
@@ -40,7 +42,10 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 }: ProviderPickerPillProps) {
 	const [open, setOpen] = useState(false);
 	const [highlightedIndex, setHighlightedIndex] = useState(0);
-	const [remoteAgents, setRemoteAgents] = useState<AgentConfig[] | null>(null);
+	const [remoteInventory, setRemoteInventory] = useState<{
+		key: string;
+		agents: AgentConfig[];
+	} | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const menuId = useId();
@@ -54,21 +59,28 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 
 	// Studio-only AI control (consistent across local, SSH, and hosted modes).
 	const visible = studio && !isTerminalMode && !!session && session.toolType !== 'terminal';
+	const executionLocationKey = providerExecutionLocationKey(session);
 
 	useEffect(() => {
-		if (!visible || !session) {
-			setRemoteAgents(null);
+		if (!visible || executionLocationKey === 'none') {
+			setRemoteInventory(null);
 			return;
 		}
+		if (!executionLocationKey.startsWith('ssh:')) {
+			setRemoteInventory(null);
+			if (!agentsDetected) {
+				void refreshAgents().catch((error) => {
+					logger.warn('[ProviderPickerPill] Failed to refresh detected CLIs', undefined, { error });
+				});
+			}
+			return;
+		}
+		const targetRemoteId = executionLocationKey.slice('ssh:'.length);
 		let cancelled = false;
-		void detectProvidersForSession(session)
+		void detectAgentsForSshRemote(targetRemoteId)
 			.then((detected) => {
 				if (cancelled) return;
-				setRemoteAgents(detected);
-				if (detected === null && !agentsDetected) {
-					return refreshAgents();
-				}
-				return undefined;
+				setRemoteInventory({ key: executionLocationKey, agents: detected });
 			})
 			.catch((error) => {
 				logger.warn('[ProviderPickerPill] Failed to refresh detected CLIs', undefined, { error });
@@ -76,27 +88,26 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 		return () => {
 			cancelled = true;
 		};
-	}, [visible, session, agentsDetected, refreshAgents]);
+	}, [visible, executionLocationKey, agentsDetected, refreshAgents]);
 
-	useEffect(() => {
-		if (!open) return;
-		const onPointerDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (!containerRef.current?.contains(e.target as Node)) setOpen(false);
-		};
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
+		},
+		{ target: document, enabled: open }
+	);
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape') {
 				e.stopPropagation();
 				setOpen(false);
 				triggerRef.current?.focus();
 			}
-		};
-		document.addEventListener('mousedown', onPointerDown);
-		document.addEventListener('keydown', onKeyDown, true);
-		return () => {
-			document.removeEventListener('mousedown', onPointerDown);
-			document.removeEventListener('keydown', onKeyDown, true);
-		};
-	}, [open]);
+		},
+		{ target: document, enabled: open, capture: true }
+	);
 
 	const activeTab = useMemo(() => {
 		if (!session) return undefined;
@@ -119,7 +130,13 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 		)
 	);
 
-	const effectiveAgents = remoteAgents ?? availableAgents;
+	// Never expose local or another SSH host's inventory while this host's scan
+	// is still pending; retain only the session's current provider until ready.
+	const effectiveAgents = executionLocationKey.startsWith('ssh:')
+		? remoteInventory?.key === executionLocationKey
+			? remoteInventory.agents
+			: []
+		: availableAgents;
 	const providerChoices = useMemo(() => {
 		const pickableSet = new Set<string>(PICKABLE_AGENT_IDS);
 		const installed = effectiveAgents

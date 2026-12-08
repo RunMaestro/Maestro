@@ -18,6 +18,7 @@ import { SummarizeProgressOverlay } from '../SummarizeProgressOverlay';
 import { WizardInputPanel } from '../InlineWizard';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities, useScrollIntoView, useVoiceInput } from '../../hooks';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useThinkingItems } from '../../hooks/session/useThinkingItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { filterSlashCommands } from '../../utils/search';
@@ -178,18 +179,21 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	const thinkingItems = useThinkingItems(ownsSession);
 	// Studio shows the active tab's own progress inline in the transcript
 	// (StudioWorkingLine), so the busy pill above the composer keeps only work
-	// elsewhere: other tabs, other agents.
+	// elsewhere: other tabs, other agents. On phone layouts ComposerSendColumn
+	// is omitted and Stop lives in the thinking pill, so keep the active tab's
+	// thinking item there.
 	const studio = useSettingsStore(selectStudioEnabled);
+	const phone = usePhoneLayout();
 	const pillItems = useMemo(
 		() =>
-			studio
+			studio && !phone
 				? thinkingItems.filter(
 						(item) =>
 							item.session.id !== session.id ||
 							(item.tab !== null && item.tab.id !== session.activeTabId)
 					)
 				: thinkingItems,
-		[studio, thinkingItems, session.id, session.activeTabId]
+		[studio, phone, thinkingItems, session.id, session.activeTabId]
 	);
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);

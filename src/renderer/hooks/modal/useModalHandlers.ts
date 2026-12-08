@@ -1028,6 +1028,7 @@ export function useModalHandlers(
 		const activeSession = selectActiveSession(useSessionStore.getState());
 		if (!activeSession || !activeSession.isGitRepo) return;
 
+		const sessionId = activeSession.id;
 		const cwd =
 			activeSession.inputMode === 'terminal'
 				? activeSession.shellCwd || activeSession.cwd
@@ -1043,7 +1044,7 @@ export function useModalHandlers(
 			: await gitService.getDiff(cwd, undefined, sshRemoteId);
 
 		if (diff.diff) {
-			getModalActions().setGitDiffPreview(diff.diff);
+			getModalActions().setGitDiffPreview(diff.diff, { cwd, sessionId, sshRemoteId });
 		} else {
 			notifyCenterFlash({ message: 'No diff to examine', color: 'theme' });
 			// Polling cache said there were changes but `git diff` is empty -

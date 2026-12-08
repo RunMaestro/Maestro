@@ -285,4 +285,47 @@ describe('toolPresentation', () => {
 		expect(turn.facts).toEqual(['1 failed']);
 		expect(turn.failedCount).toBe(1);
 	});
+
+	it('splits headerless multi-file unified diffs by hunk counts without dropping ---/+++ lines inside hunks', () => {
+		const multiFileUnified = [
+			'--- a/first.md',
+			'+++ b/first.md',
+			'@@ -1,2 +1,2 @@',
+			'--- old heading',
+			'+++ new heading',
+			' same',
+			'--- a/second.ts',
+			'+++ b/second.ts',
+			'@@ -1,1 +1,1 @@',
+			'-const a = 1;',
+			'+const a = 2;',
+		].join('\n');
+
+		const parsed = parseEditDiff({ patch: multiFileUnified }, undefined);
+		expect(parsed).not.toBeNull();
+		expect(parsed!.files).toHaveLength(2);
+		expect(parsed!.files[0].filePath).toBe('first.md');
+		expect(parsed!.files[0].removed).toBe(1);
+		expect(parsed!.files[0].added).toBe(1);
+		expect(parsed!.files[1].filePath).toBe('second.ts');
+		expect(parsed!.files[1].removed).toBe(1);
+		expect(parsed!.files[1].added).toBe(1);
+	});
+
+	it('parses Bash exit footers in linear time even with long runs of blank lines', () => {
+		const huge = `start\n${'\n'.repeat(16_000)}end`;
+		const t0 = performance.now();
+		const noFooter = parseBashResult({ command: 'echo test' }, huge);
+		const elapsed = performance.now() - t0;
+		expect(noFooter.exitCode).toBeUndefined();
+		expect(noFooter.cleanOutput).toBe(huge);
+		expect(elapsed).toBeLessThan(100);
+
+		const withFooter = parseBashResult(
+			{ command: 'npm test' },
+			'failed output\n\n\n[exit code 2]\n'
+		);
+		expect(withFooter.exitCode).toBe(2);
+		expect(withFooter.cleanOutput).toBe('failed output');
+	});
 });

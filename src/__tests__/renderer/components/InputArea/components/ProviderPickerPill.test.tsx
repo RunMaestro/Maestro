@@ -11,7 +11,12 @@ import {
 	useSessionStore,
 } from '../../../../../renderer/stores/sessionStore';
 import { useStudioThreadsStore } from '../../../../../renderer/stores/studioThreadsStore';
-import { switchSessionProviderInline } from '../../../../../renderer/services/studioProviderSwitch';
+import {
+	clearRemoteProviderCache,
+	detectAgentsForSshRemote,
+	inlineProviderSwitchBlocker,
+	switchSessionProviderInline,
+} from '../../../../../renderer/services/studioProviderSwitch';
 import { groupConversationsByProject } from '../../../../../renderer/utils/studioThreads';
 import { prependProviderHandoff } from '../../../../../shared/maestro-lib/turns/prompt';
 import { mockTheme } from '../../../../helpers/mockTheme';
@@ -394,5 +399,82 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		expect(localGroup?.canCreateQuickThread).toBe(true);
 		expect(sshGroup?.canCreateQuickThread).toBe(true);
 		expect(hostedGroup?.canCreateQuickThread).toBe(false);
+	});
+
+	it('blocks inline switching while a closed orphaned tab is busy or has queued work', () => {
+		const busyOrphan = makeSession({
+			orphanedThinkingTabs: [{ ...makeSession().aiTabs[0], id: 'orphan-1', state: 'busy' }],
+		});
+		expect(inlineProviderSwitchBlocker(busyOrphan)).toContain('Wait for the current reply');
+
+		const queuedOrphan = makeSession({
+			orphanedThinkingTabs: [{ ...makeSession().aiTabs[0], id: 'orphan-2', state: 'idle' }],
+			executionQueue: [
+				{
+					id: 'q-1',
+					type: 'message',
+					text: 'Follow up',
+					tabId: 'orphan-2',
+					timestamp: 1000,
+				},
+			],
+		});
+		expect(inlineProviderSwitchBlocker(queuedOrphan)).toContain('closed tabs');
+	});
+
+	it('deduplicates in-flight SSH scans and does not restart detection while streaming updates session', async () => {
+		clearRemoteProviderCache();
+		let resolveDetect!: (agents: any[]) => void;
+		const detectMock = vi.fn(
+			() =>
+				new Promise<any[]>((resolve) => {
+					resolveDetect = resolve;
+				})
+		);
+		const prevMaestro = (window as any).maestro;
+		(window as any).maestro = {
+			...prevMaestro,
+			agents: { ...(prevMaestro?.agents ?? {}), detect: detectMock },
+		};
+		try {
+			const p1 = detectAgentsForSshRemote('ssh-box-1');
+			const p2 = detectAgentsForSshRemote('ssh-box-1');
+			expect(detectMock).toHaveBeenCalledTimes(1);
+
+			const sshSession = makeSession({
+				sshRemoteId: 'ssh-box-1',
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-box-1' },
+			});
+			const { rerender } = render(
+				<ProviderPickerPill theme={mockTheme} session={sshSession} isTerminalMode={false} />
+			);
+			// Streaming creates a new session object with updated logs on the same SSH host.
+			rerender(
+				<ProviderPickerPill
+					theme={mockTheme}
+					session={{
+						...sshSession,
+						aiTabs: [
+							{
+								...sshSession.aiTabs[0],
+								logs: [
+									...sshSession.aiTabs[0].logs,
+									{ id: 's1', timestamp: 9, source: 'stdout', text: 'chunk' },
+								],
+							},
+						],
+					}}
+					isTerminalMode={false}
+				/>
+			);
+			expect(detectMock).toHaveBeenCalledTimes(1);
+
+			resolveDetect([{ id: 'codex', name: 'Codex', available: true }]);
+			await expect(p1).resolves.toHaveLength(1);
+			await expect(p2).resolves.toHaveLength(1);
+		} finally {
+			(window as any).maestro = prevMaestro;
+			clearRemoteProviderCache();
+		}
 	});
 });

@@ -2,6 +2,7 @@ import { memo, useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { stripMarkdown } from '../../../../shared/markdown';
 import { formatCompactDuration } from '../utils/toolPresentation';
 
 interface StudioThinkingFoldProps {
@@ -18,15 +19,9 @@ interface StudioThinkingFoldProps {
 
 const THINKING_CLAMP_BLOCKS = 6;
 
-/** Strip simple inline markdown syntax so the 1-line collapsed preview reads cleanly. */
-function stripInlineMarkdown(line: string): string {
-	return line
-		.replace(/^#{1,6}\s+/, '')
-		.replace(/^[-*>]\s+/, '')
-		.replace(/\*\*(.+?)\*\*/g, '$1')
-		.replace(/__(.+?)__/g, '$1')
-		.replace(/\*(.+?)\*/g, '$1')
-		.replace(/`([^`]+)`/g, '$1')
+/** Normalize markdown prose via the shared `stripMarkdown` helper for calm thinking previews. */
+function plainThinkingText(value: string): string {
+	return stripMarkdown(value, { tables: 'flatten' })
 		.replace(/\*{1,2}/g, '')
 		.trim();
 }
@@ -35,7 +30,7 @@ function stripInlineMarkdown(line: string): string {
 function pickPreviewLine(text: string, isStreaming: boolean): string {
 	const lines = text
 		.split(/\r?\n/)
-		.map((line) => stripInlineMarkdown(line.trim()))
+		.map((line) => plainThinkingText(line.trim()).replace(/^-\s+/, '').trim())
 		.filter((line) => line.length > 0);
 	if (lines.length === 0) return '';
 	return isStreaming ? lines[lines.length - 1] : lines[0];
@@ -67,9 +62,9 @@ function parseThinkingBlocks(text: string): ThinkingParagraph[] {
 			const leadMatch = para.match(/^\*\*([^*\r\n]+)\*\*\r?\n([\s\S]+)$/);
 			if (leadMatch) {
 				result.push({ kind: 'heading', text: leadMatch[1].trim() });
-				result.push({ kind: 'body', text: stripInlineMarkdown(leadMatch[2]) });
+				result.push({ kind: 'body', text: plainThinkingText(leadMatch[2]) });
 			} else {
-				result.push({ kind: 'body', text: stripInlineMarkdown(para) });
+				result.push({ kind: 'body', text: plainThinkingText(para) });
 			}
 		}
 	}

@@ -109,6 +109,13 @@ interface GitDiffViewerProps {
 	 * the agent a review left in the viewer is sent to.
 	 */
 	sessionId?: string;
+	/**
+	 * Pinned SSH remote identity captured when the diff was opened.
+	 * - `string`: explicitly pinned SSH remote
+	 * - `null`: explicitly pinned local repository
+	 * - `undefined`: unpinned; fall back to `sessionId`'s current remote
+	 */
+	pinnedSshRemoteId?: string | null;
 	/** Mutation controls only belong to the live working tree, never a saved diff. */
 	workingTree?: boolean;
 	/**
@@ -168,6 +175,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	title = 'Git Diff',
 	priority,
 	sessionId,
+	pinnedSshRemoteId,
 	enableReview = false,
 	onOpenFile,
 	workingTree = false,
@@ -181,8 +189,6 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const [viewType, setViewType] = useState<GitDiffViewType>(
 		() => readStoredViewType() ?? initialViewType
 	);
-	// The file tab strip scrolls; center the active file in it.
-	const tabStripRef = useRevealActiveItem<HTMLDivElement>(activeTab, { align: 'center' });
 	const dialogRef = useRef<HTMLDivElement>(null);
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	// Studio stacks every changed file in one scrolling column (StudioDiffStack)
@@ -207,11 +213,20 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 
 	// Parse the diff into separate files
 	const parsedFiles = useMemo(
-		() => parseGitDiff(liveDiffText, studio && workingTree),
+		() => (studio && workingTree ? parseGitDiff(liveDiffText, true) : parseGitDiff(liveDiffText)),
 		[liveDiffText, studio, workingTree]
 	);
 	const parsedFilesRef = useRef(parsedFiles);
 	parsedFilesRef.current = parsedFiles;
+	// Clamp active tab index when a live refresh removes files so activeFile is never undefined.
+	const safeActiveTab = parsedFiles.length > 0 ? Math.min(activeTab, parsedFiles.length - 1) : 0;
+	useEffect(() => {
+		if (parsedFiles.length > 0 && activeTab >= parsedFiles.length) {
+			setActiveTab(parsedFiles.length - 1);
+		}
+	}, [activeTab, parsedFiles.length]);
+	// The file tab strip scrolls; center the active file in it.
+	const tabStripRef = useRevealActiveItem<HTMLDivElement>(safeActiveTab, { align: 'center' });
 
 	// Review comments (issue #1475). Pending comments live in diffReviewStore,
 	// keyed by repo, so they survive switching file tabs here and even closing
@@ -219,10 +234,12 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const canReview = enableReview && !!sessionId;
 	// The same path on two SSH hosts is two repositories, so the remote is part
 	// of the key. Subscribe to the id string alone, not the Session.
-	const sshRemoteId = useSessionStore((s) => {
+	const sessionSshRemoteId = useSessionStore((s) => {
 		const session = s.sessions.find((x) => x.id === sessionId);
 		return session ? resolveGitSshRemoteId(session) : undefined;
 	});
+	const sshRemoteId =
+		pinnedSshRemoteId !== undefined ? (pinnedSshRemoteId ?? undefined) : sessionSshRemoteId;
 	const reviewKey = diffReviewKey(cwd, sshRemoteId);
 	const comments = useDiffReviewStore(selectReviewComments(reviewKey));
 	// Comments whose lines changed since they were written: kept in the tray,
@@ -234,6 +251,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const sendableCount = comments.length - outdatedIds.size;
 	const [selection, setSelection] = useState<LineSelection | null>(null);
 	const [editing, setEditing] = useState<CommentEditState | null>(null);
+	const [editOpenSeq, setEditOpenSeq] = useState(0);
 	const editingRef = useRef(editing);
 	editingRef.current = editing;
 	const selectionRef = useRef(selection);
@@ -245,11 +263,11 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const draggingRef = useRef(false);
 	const contentRef = useRef<HTMLDivElement>(null);
 
-	const activeFilePath = parsedFiles[activeTab] ? diffFileKey(parsedFiles[activeTab]) : '';
-	const activeOldPath = parsedFiles[activeTab]?.oldPath ?? activeFilePath;
+	const activeFilePath = parsedFiles[safeActiveTab] ? diffFileKey(parsedFiles[safeActiveTab]) : '';
+	const activeOldPath = parsedFiles[safeActiveTab]?.oldPath ?? activeFilePath;
 	const activeHunks = useMemo(
-		() => (parsedFiles[activeTab] ? diffFileHunks(parsedFiles[activeTab]) : []),
-		[parsedFiles, activeTab]
+		() => (parsedFiles[safeActiveTab] ? diffFileHunks(parsedFiles[safeActiveTab]) : []),
+		[parsedFiles, safeActiveTab]
 	);
 	// Rows exist only for a reviewable diff: a read-only viewer (Cue backups)
 	// never pays for them.
@@ -465,7 +483,10 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 
 	const editComment = useCallback(
 		(comment: DiffComment) => {
-			if (editingRef.current?.id === comment.id) return;
+			if (editingRef.current?.id === comment.id) {
+				setEditOpenSeq((seq) => seq + 1);
+				return;
+			}
 			// Its lines are gone from the diff, so there is no line to edit it under.
 			if (outdatedIds.has(comment.id)) return;
 			if (blockedByUnsavedEdit()) return;
@@ -479,6 +500,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 			const fileIndex = parsedFiles.findIndex((f) => diffFileKey(f) === comment.file);
 			if (fileIndex >= 0) setActiveTab(fileIndex);
 			openEditor({ anchor: comment, id: comment.id, initialBody: comment.body });
+			setEditOpenSeq((seq) => seq + 1);
 		},
 		[parsedFiles, openEditor, blockedByUnsavedEdit, outdatedIds]
 	);
@@ -691,6 +713,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		if (!canReview || !studio) return undefined;
 		return {
 			renderGutter,
+			editingTarget: editing ? { file: editing.anchor.file, seq: editOpenSeq } : undefined,
 			getWidgets: (file) => buildWidgetsForFile(diffFileKey(file)),
 			getSelectedChanges: (file) => {
 				const fileKey = diffFileKey(file);
@@ -760,6 +783,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		activeFilePath,
 		reviewRowsByFile,
 		editing,
+		editOpenSeq,
 	]);
 
 	// Dismiss the viewer and open the given repo-relative file as a preview tab.
@@ -954,7 +978,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		);
 	}
 
-	const activeFile = parsedFiles[activeTab];
+	const activeFile = parsedFiles[safeActiveTab];
 	const stats = activeFile ? getDiffStats(activeFile.parsedDiff) : { additions: 0, deletions: 0 };
 
 	return (
@@ -1011,7 +1035,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							data-diff-file-counter
 							style={{ color: theme.colors.textDim }}
 						>
-							File {activeTab + 1} of {parsedFiles.length}
+							File {safeActiveTab + 1} of {parsedFiles.length}
 						</span>
 					</div>
 					<div className="flex items-center gap-2 shrink-0">
@@ -1063,15 +1087,15 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 						return (
 							<button
 								key={file.newPath || file.oldPath || `file-${index}`}
-								{...revealActiveProps(activeTab === index)}
+								{...revealActiveProps(safeActiveTab === index)}
 								onClick={() => setActiveTab(index)}
 								className={`px-4 py-3 text-sm whitespace-nowrap transition-colors ${
-									activeTab === index ? 'border-b-2' : 'hover:bg-white/5'
+									safeActiveTab === index ? 'border-b-2' : 'hover:bg-white/5'
 								}`}
 								style={{
-									color: activeTab === index ? theme.colors.accent : theme.colors.textDim,
-									borderColor: activeTab === index ? theme.colors.accent : 'transparent',
-									backgroundColor: activeTab === index ? theme.colors.bgMain : 'transparent',
+									color: safeActiveTab === index ? theme.colors.accent : theme.colors.textDim,
+									borderColor: safeActiveTab === index ? theme.colors.accent : 'transparent',
+									backgroundColor: safeActiveTab === index ? theme.colors.bgMain : 'transparent',
 								}}
 							>
 								<div className="flex items-center gap-2">
@@ -1119,6 +1143,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
 							{workingTree ? (
 								<StudioWorkingDiff
+									key={`${cwd}\0${sshRemoteId ?? ''}`}
 									diffText={liveDiffText}
 									theme={theme}
 									cwd={cwd}

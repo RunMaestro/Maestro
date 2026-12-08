@@ -2464,7 +2464,11 @@ describe('MainPanel', () => {
 			fireEvent.click(screen.getByTestId('view-diff-btn'));
 
 			await waitFor(() => {
-				expect(setGitDiffPreview).toHaveBeenCalledWith('mock diff content');
+				expect(setGitDiffPreview).toHaveBeenCalledWith('mock diff content', {
+					cwd: session.cwd,
+					sessionId: session.id,
+					sshRemoteId: undefined,
+				});
 			});
 		});
 

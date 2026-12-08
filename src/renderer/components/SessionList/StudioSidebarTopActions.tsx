@@ -25,6 +25,8 @@ import {
 } from '../../utils/studioThreads';
 import { logger } from '../../utils/logger';
 import { isImeComposing } from '../../utils/ime';
+import { useEventListener } from '../../hooks/utils/useEventListener';
+import { useFocusAfterRender } from '../../hooks/utils/useFocusAfterRender';
 
 interface StudioSidebarTopActionsProps {
 	theme: Theme;
@@ -108,15 +110,15 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		[savedDefaultCli, availableAgents, agentsDetected]
 	);
 
-	// Reset filter and focus input only when the popover opens (never when async CLI detection finishes).
+	// Reset filter when the popover opens (never when async CLI detection finishes).
 	useEffect(() => {
 		if (!pickerOpen) return;
 		setQuery('');
 		setHighlightedIndex(0);
 		setCliMenuOpen(false);
-		const timer = setTimeout(() => filterInputRef.current?.focus(), 0);
-		return () => clearTimeout(timer);
 	}, [pickerOpen]);
+
+	useFocusAfterRender(filterInputRef, pickerOpen && !cliMenuOpen, 0);
 
 	// Detect CLIs lazily when the picker opens.
 	useEffect(() => {
@@ -127,16 +129,20 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	}, [pickerOpen, agentsDetected, refreshAgents]);
 
 	// Close on outside click or Escape (restoring focus to trigger on Escape).
-	useEffect(() => {
-		if (!pickerOpen) return;
-		const onMouseDown = (e: MouseEvent) => {
+	useEventListener(
+		'mousedown',
+		(e) => {
 			if (!containerRef.current?.contains(e.target as Node)) {
 				setPickerOpen(false);
 				setCliMenuOpen(false);
 			}
-		};
-		const onKeyDown = (e: KeyboardEvent) => {
-			if (e.key === 'Escape') {
+		},
+		{ target: document, enabled: pickerOpen }
+	);
+	useEventListener(
+		'keydown',
+		(e) => {
+			if ((e as KeyboardEvent).key === 'Escape') {
 				e.stopPropagation();
 				if (cliMenuOpen) {
 					setCliMenuOpen(false);
@@ -146,14 +152,9 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 					newThreadBtnRef.current?.focus();
 				}
 			}
-		};
-		document.addEventListener('mousedown', onMouseDown);
-		document.addEventListener('keydown', onKeyDown, true);
-		return () => {
-			document.removeEventListener('mousedown', onMouseDown);
-			document.removeEventListener('keydown', onKeyDown, true);
-		};
-	}, [pickerOpen, cliMenuOpen]);
+		},
+		{ target: document, enabled: pickerOpen, capture: true }
+	);
 
 	const launchThreadInFolder = useCallback(
 		async (folderPath: string) => {

@@ -2274,7 +2274,19 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 		});
 
 		const rollback = () => {
-			updateSessionWith(sessionId, (s) => ({ ...s, ...previousValues }));
+			updateSessionWith(sessionId, (s) => {
+				let changed = false;
+				const next = { ...s };
+				for (const key of Object.keys(updated) as Array<keyof Session>) {
+					// Only restore fields still holding this request's written value so a
+					// failing save cannot overwrite a newer concurrent config update.
+					if (Object.is(s[key], updated[key])) {
+						(next as Record<string, unknown>)[key] = previousValues[key];
+						changed = true;
+					}
+				}
+				return changed ? next : s;
+			});
 		};
 
 		try {

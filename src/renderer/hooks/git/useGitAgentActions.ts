@@ -161,11 +161,15 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 			? await gitService.getReviewDiff(target.cwd, target.sshRemoteId)
 			: await gitService.getDiff(target.cwd, undefined, target.sshRemoteId);
 		if (diff) {
-			// Pass the repo path so the viewer opens clicked files against THIS
-			// agent's tree, not whichever agent happens to be active.
-			useModalStore
-				.getState()
-				.openModal('gitDiff', { diff, cwd: target.cwd, sessionId: target.sessionId });
+			// Pass the repo identity so the viewer opens clicked files and runs
+			// working-tree mutations against THIS agent's tree, not whichever
+			// agent happens to be active.
+			useModalStore.getState().openModal('gitDiff', {
+				diff,
+				cwd: target.cwd,
+				sessionId: target.sessionId,
+				sshRemoteId: target.sshRemoteId,
+			});
 			return;
 		}
 		// Same wording as the Cmd+Shift+D path and the command palette.

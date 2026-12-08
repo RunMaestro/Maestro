@@ -117,4 +117,44 @@ describe('shared git actions in a real repository', () => {
 		});
 		await expect(fs.stat(path.join(empty, 'new.txt'))).rejects.toThrow();
 	});
+
+	it('forces a/ and b/ prefixes in getGitReviewDiff even when diff.noprefix=true', async () => {
+		await git('config', 'diff.noprefix', 'true');
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'noprefix-change\n');
+		await fs.writeFile(path.join(cwd, 'brand-new.txt'), 'hello\n');
+		const diff = await getGitReviewDiff({ cwd });
+		expect(diff.error).toBeUndefined();
+		expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
+		expect(diff.stdout).toContain('diff --git a/brand-new.txt b/brand-new.txt');
+	});
+
+	it('ignores inherited GIT_DIR and GIT_WORK_TREE from a parent hook environment', async () => {
+		const otherRepo = await fs.mkdtemp(path.join(os.tmpdir(), 'maestro-git-hook-other-'));
+		const prevGitDir = process.env.GIT_DIR;
+		const prevWorkTree = process.env.GIT_WORK_TREE;
+		try {
+			const initOther = await execFileNoThrow('git', ['init'], otherRepo);
+			expect(initOther.exitCode).toBe(0);
+			await fs.writeFile(path.join(otherRepo, 'other.txt'), 'do-not-touch\n');
+			await fs.writeFile(path.join(cwd, 'tracked.txt'), 'updated-in-target\n');
+
+			process.env.GIT_DIR = path.join(otherRepo, '.git');
+			process.env.GIT_WORK_TREE = otherRepo;
+
+			const diff = await getGitReviewDiff({ cwd });
+			expect(diff.error).toBeUndefined();
+			expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
+			expect(diff.stdout).not.toContain('other.txt');
+
+			expect(await runGitPathAction({ cwd }, 'revert', ['tracked.txt'])).toEqual({ success: true });
+			expect(await fs.readFile(path.join(cwd, 'tracked.txt'), 'utf8')).toBe('original\n');
+			expect(await fs.readFile(path.join(otherRepo, 'other.txt'), 'utf8')).toBe('do-not-touch\n');
+		} finally {
+			if (prevGitDir === undefined) delete process.env.GIT_DIR;
+			else process.env.GIT_DIR = prevGitDir;
+			if (prevWorkTree === undefined) delete process.env.GIT_WORK_TREE;
+			else process.env.GIT_WORK_TREE = prevWorkTree;
+			await fs.rm(otherRepo, { recursive: true, force: true });
+		}
+	});
 });

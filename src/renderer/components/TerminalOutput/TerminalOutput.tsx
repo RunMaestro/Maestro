@@ -1032,6 +1032,7 @@ export const TerminalOutput = memo(
 								activeTabId={activeTabId || undefined}
 								onOpenLightbox={setLightboxImage}
 								waitingNote={queueWaitNote}
+								hideInStudio
 							/>
 						)}
 					</div>

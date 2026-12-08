@@ -18,10 +18,20 @@ import { createMockSession } from '../../../helpers/mockSession';
 import { createMockAITab } from '../../../helpers/mockTab';
 import type { Session } from '../../../../renderer/types';
 
+let activeSetSessions: Mock | null = null;
+let activeSessionsRef: { current: Session[] } | null = null;
+
 vi.mock('../../../../renderer/stores/sessionStore', () => ({
 	useSessionStore: Object.assign(vi.fn(), { getState: vi.fn(() => ({})) }),
 	selectSessionById: (id: string) => (state: { sessions?: Array<{ id: string }> }) =>
 		state.sessions?.find((session) => session.id === id),
+	updateSessionWith: (sessionId: string, updater: (session: Session) => Session) => {
+		const mapUpdater = (prev: Session[]) => prev.map((s) => (s.id === sessionId ? updater(s) : s));
+		activeSetSessions?.(mapUpdater);
+		if (activeSessionsRef) {
+			activeSessionsRef.current = mapUpdater(activeSessionsRef.current);
+		}
+	},
 }));
 // The one Thinking write (T6); its own effect on the store is covered in tabThinkingMode.test.ts.
 const setTabThinkingMode = vi.fn();
@@ -48,6 +58,8 @@ const setMany = vi.fn().mockResolvedValue(undefined);
 function setup(sessions: Session[]) {
 	const sessionsRef = { current: sessions };
 	const setSessions = vi.fn();
+	activeSessionsRef = sessionsRef;
+	activeSetSessions = setSessions;
 
 	renderHook(() =>
 		useAppRemoteEventListeners({

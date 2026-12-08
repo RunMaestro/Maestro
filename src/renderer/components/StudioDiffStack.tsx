@@ -1,4 +1,4 @@
-import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { memo, useEffect, useRef, useState, type CSSProperties, type ReactNode } from 'react';
 import { Diff, Hunk, type EventMap, type RenderGutter } from 'react-diff-view';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { Theme } from '../types';
@@ -16,6 +16,8 @@ export interface StudioDiffReviewProps {
 	getSelectedChanges: (file: ParsedFileDiff) => string[];
 	getGutterEvents: (file: ParsedFileDiff) => EventMap;
 	renderGutter: RenderGutter;
+	/** Explicit signal when Edit opens an inline review editor on a file, expanding it if collapsed. */
+	editingTarget?: { file: string; seq: number };
 }
 
 interface StudioDiffStackProps {
@@ -52,6 +54,23 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	review,
 }: StudioDiffStackProps) {
 	const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set());
+	const filesRef = useRef(files);
+	filesRef.current = files;
+	const editingTargetFile = review?.editingTarget?.file;
+	const editingTargetSeq = review?.editingTarget?.seq;
+	useEffect(() => {
+		if (!editingTargetFile || !editingTargetSeq) return;
+		const targetIndex = filesRef.current.findIndex(
+			(file) => (file.isDeletedFile ? file.oldPath : file.newPath) === editingTargetFile
+		);
+		if (targetIndex < 0) return;
+		setCollapsed((prev) => {
+			if (!prev.has(targetIndex)) return prev;
+			const next = new Set(prev);
+			next.delete(targetIndex);
+			return next;
+		});
+	}, [editingTargetFile, editingTargetSeq]);
 	const [busy, setBusy] = useState(false);
 	const running = useRef(false);
 	const [commitOpen, setCommitOpen] = useState(false);

@@ -1,14 +1,6 @@
 import { memo, useCallback, useMemo } from 'react';
-import {
-	ArrowUpRight,
-	ChevronDown,
-	ChevronRight,
-	Folder,
-	Loader2,
-	Plus,
-	Trash2,
-	X,
-} from 'lucide-react';
+import { ArrowUpRight, ChevronDown, ChevronRight, Folder, Plus, Trash2, X } from 'lucide-react';
+import { Spinner } from '../ui/Spinner';
 import type { Session, Theme } from '../../types';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
@@ -272,10 +264,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 														{/* Leading status slot aligned with Studio's status column */}
 														<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
 															{isBusy ? (
-																<Loader2
-																	className="w-3 h-3 animate-spin"
-																	style={{ color: theme.colors.accent }}
-																/>
+																<Spinner size={12} color={theme.colors.accent} decorative />
 															) : hasUnread ? (
 																<span
 																	className="w-2 h-2 rounded-full"

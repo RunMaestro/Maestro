@@ -694,16 +694,20 @@ function TabBarInner({
 	// the active tab so it is never left clipped. A chip resize alone (a rename)
 	// does not, so it never yanks the strip away from where the user scrolled.
 	const stripWidthRef = useRef<number | null>(null);
+	const measureFrameRef = useRef(0);
+	const scheduleMeasure = useCallback(() => {
+		cancelAnimationFrame(measureFrameRef.current);
+		measureFrameRef.current = requestAnimationFrame(measureHiddenTabs);
+	}, [measureHiddenTabs]);
+	useEventListener('scroll', scheduleMeasure, {
+		target: tabBarRef.current,
+		enabled: studio,
+		passive: true,
+	});
 	useEffect(() => {
 		if (!studio) return;
 		const container = tabBarRef.current;
 		if (!container) return;
-		let frame = 0;
-		const scheduleMeasure = () => {
-			cancelAnimationFrame(frame);
-			frame = requestAnimationFrame(measureHiddenTabs);
-		};
-		container.addEventListener('scroll', scheduleMeasure, { passive: true });
 		let observer: ResizeObserver | null = null;
 		if (typeof ResizeObserver !== 'undefined') {
 			const resizeObserver = new ResizeObserver(() => {
@@ -721,11 +725,10 @@ function TabBarInner({
 		}
 		scheduleMeasure();
 		return () => {
-			cancelAnimationFrame(frame);
-			container.removeEventListener('scroll', scheduleMeasure);
+			cancelAnimationFrame(measureFrameRef.current);
 			observer?.disconnect();
 		};
-	}, [studio, chipIdsKey, activeChipId, measureHiddenTabs, revealTab]);
+	}, [studio, chipIdsKey, activeChipId, scheduleMeasure, revealTab]);
 
 	// The overflow button narrows the visible span when it appears: measure
 	// again against it, and keep the active tab clear of it.
