@@ -387,11 +387,42 @@ export type DerivationUpgradeBaseline = Record<string, { oldSum: number; newSum:
  * ends (that is exactly what a user does with an app that looks frozen). So the
  * sums ride along in the checkpoint, each live entry is stamped with the version
  * it was derived under, and the next run re-parses only what is still stale.
+ * If the app is updated again before an upgrade finishes, the unfinished
+ * upgrade's baseline is carried forward across the version bump so archived
+ * entries still receive the full ratio from the cache's loaded version.
  * The archived sessions are rescaled once, when nothing live is stale.
  */
 export interface DerivationUpgrade {
 	toVersion: number;
 	baseline: DerivationUpgradeBaseline;
+}
+
+/**
+ * Initialize or resume a derivation upgrade for a loaded cache.
+ *
+ * If `cache` already has an unfinished `upgrade` whose `toVersion` is either
+ * `currentVersion` or an intermediate version (`cache.version < toVersion < currentVersion`),
+ * its accumulated `baseline` is carried forward with `toVersion` updated to
+ * `currentVersion` so earlier re-parses are not lost across a version bump.
+ */
+export function beginDerivationUpgrade(
+	cache: { version: number; upgrade?: DerivationUpgrade } | null | undefined,
+	currentVersion: number
+): DerivationUpgrade | undefined {
+	if (!cache || cache.version >= currentVersion) return undefined;
+	const existing = cache.upgrade;
+	if (
+		existing &&
+		(existing.toVersion === currentVersion ||
+			(existing.toVersion > cache.version && existing.toVersion < currentVersion))
+	) {
+		const baseline: DerivationUpgradeBaseline = {};
+		for (const [field, sums] of Object.entries(existing.baseline)) {
+			baseline[field] = { oldSum: sums.oldSum, newSum: sums.newSum };
+		}
+		return { toVersion: currentVersion, baseline };
+	}
+	return { toVersion: currentVersion, baseline: {} };
 }
 
 /**
@@ -406,17 +437,33 @@ export function isDerivationStale(
 	return (entry.derivedVersion ?? cacheVersion) < currentVersion;
 }
 
-/** Add one re-parsed session's old and new numbers to the running sums. */
+/**
+ * Add one re-parsed session's old and new numbers to the running sums.
+ *
+ * When `alreadyInBaseline` is true (the entry's `derivedVersion` is above the
+ * cache file's loaded `version` because it was already re-derived under an
+ * unfinished earlier upgrade that was carried forward), its original
+ * loaded-version value is already in `oldSum`. In that case `oldSum` is left
+ * unchanged and only the delta (`next - previous`) is added to `newSum`, so
+ * `oldSum` continues to match the derivation of archived entries.
+ */
 export function accumulateUpgradeBaseline<T>(
 	baseline: DerivationUpgradeBaseline,
 	previous: T,
 	next: T,
-	fields: readonly NumericKeys<T>[]
+	fields: readonly NumericKeys<T>[],
+	alreadyInBaseline = false
 ): void {
 	for (const field of fields) {
 		const sums = (baseline[field as string] ??= { oldSum: 0, newSum: 0 });
-		sums.oldSum += (previous[field] as number | undefined) ?? 0;
-		sums.newSum += (next[field] as number | undefined) ?? 0;
+		const prevVal = (previous[field] as number | undefined) ?? 0;
+		const nextVal = (next[field] as number | undefined) ?? 0;
+		if (alreadyInBaseline) {
+			sums.newSum += nextVal - prevVal;
+		} else {
+			sums.oldSum += prevVal;
+			sums.newSum += nextVal;
+		}
 	}
 }
 

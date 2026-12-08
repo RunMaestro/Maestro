@@ -25,6 +25,7 @@ import {
 	statsCacheScope,
 	isDerivationStale,
 	accumulateUpgradeBaseline,
+	beginDerivationUpgrade,
 	finishDerivationUpgrade,
 	type DerivationUpgradeBaseline,
 } from '../../../main/utils/statsCache';
@@ -767,5 +768,41 @@ describe('resumable derivation upgrades', () => {
 		const entries: Record<string, Entry> = { gone: { costUsd: 12, tokens: 40, archived: true } };
 		finishDerivationUpgrade(entries, 5, 6, {}, ['costUsd', 'tokens']);
 		expect(entries.gone).toEqual({ costUsd: 12, tokens: 40, archived: true, derivedVersion: 6 });
+	});
+
+	it('carries forward an unfinished earlier upgrade baseline across a version bump', () => {
+		expect(beginDerivationUpgrade(null, 7)).toBeUndefined();
+		expect(beginDerivationUpgrade({ version: 7 }, 7)).toBeUndefined();
+		expect(beginDerivationUpgrade({ version: 5 }, 7)).toEqual({ toVersion: 7, baseline: {} });
+
+		const carried = beginDerivationUpgrade(
+			{
+				version: 5,
+				upgrade: { toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+			},
+			7
+		);
+		expect(carried).toEqual({
+			toVersion: 7,
+			baseline: { costUsd: { oldSum: 1, newSum: 2 } },
+		});
+
+		// Entry already derived at v6: oldSum stays 1 (v5), newSum gets delta (3 - 2 = 1 -> 3).
+		accumulateUpgradeBaseline<Entry>(
+			carried!.baseline,
+			{ costUsd: 2, tokens: 10 },
+			{ costUsd: 3, tokens: 10 },
+			['costUsd'],
+			true
+		);
+		// Entry still at v5: oldSum += 1 (2), newSum += 3 (6).
+		accumulateUpgradeBaseline<Entry>(
+			carried!.baseline,
+			{ costUsd: 1, tokens: 10 },
+			{ costUsd: 3, tokens: 10 },
+			['costUsd'],
+			false
+		);
+		expect(carried!.baseline.costUsd).toEqual({ oldSum: 2, newSum: 6 });
 	});
 });

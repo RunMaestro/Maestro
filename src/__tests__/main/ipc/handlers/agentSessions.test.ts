@@ -807,4 +807,64 @@ describe('agentSessions:getGlobalStats discovery', () => {
 		expect(saved.providers['claude-code'].sessions['-Users-a/live'].costUsd).toBeCloseTo(6, 10);
 		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(6, 10);
 	});
+
+	it('carries forward an unfinished earlier upgrade baseline across a version bump', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		const line = JSON.stringify({
+			type: 'assistant',
+			requestId: 'req_1',
+			message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 1_000_000 } },
+		});
+		await realFs.writeFile(path.join(projects, 'done7.jsonl'), `${line}\n`);
+		await realFs.writeFile(path.join(projects, 'stale6.jsonl'), `${line}\n`);
+
+		const cachedEntry = (inputTokens: number, costUsd: number, extra = {}) => ({
+			messages: 1,
+			inputTokens,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 0,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			costUsd,
+			fileMtimeMs: Date.now() + 60_000,
+			...extra,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: 6,
+			lastUpdated: 0,
+			// Interrupted v6 -> v7 run had already re-parsed done7 ($1 -> $2).
+			upgrade: {
+				toVersion: 7,
+				baseline: {
+					costUsd: { oldSum: 1, newSum: 2 },
+					inputTokens: { oldSum: 1_000_000, newSum: 1_000_000 },
+				},
+			},
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/done7': cachedEntry(1_000_000, 2, { derivedVersion: 7 }),
+						'-Users-a/stale6': cachedEntry(1_000_000, 1),
+						'-Users-a/gone': cachedEntry(2_000_000, 4, { archived: true }),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		const stats = (await getGlobalStats()) as unknown as {
+			totalCostUsd: number;
+		};
+
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(saved.version).toBe(GLOBAL_STATS_CACHE_VERSION);
+		// oldSum = 1+1 = 2 (v6), newSum = 2+(3-2)+3 = 6 (v8) -> 3x ratio: archived $4 becomes $12.
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(12, 10);
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].derivedVersion).toBe(
+			GLOBAL_STATS_CACHE_VERSION
+		);
+		expect(stats.totalCostUsd).toBeCloseTo(18, 10);
+	});
 });

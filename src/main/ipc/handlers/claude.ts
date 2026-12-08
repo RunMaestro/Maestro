@@ -29,13 +29,13 @@ import { calculateModelCost } from '../../utils/pricing';
 import { computeClaudeSessionUsage } from '../../../shared/claudeSessionUsage';
 import {
 	accumulateUpgradeBaseline,
+	beginDerivationUpgrade,
 	encodeClaudeProjectPath,
 	finishDerivationUpgrade,
 	isDerivationStale,
 	loadStatsCache,
 	saveStatsCache,
 	statsCacheScope,
-	type DerivationUpgrade,
 	type PerProjectSessionStats,
 	type ProjectTokenSplit,
 	SessionStatsCache,
@@ -585,12 +585,7 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 					const loadedVersion = cache?.version ?? STATS_CACHE_VERSION;
 					const isStale = (entry: { derivedVersion?: number }) =>
 						isDerivationStale(entry, loadedVersion, STATS_CACHE_VERSION);
-					const upgrade: DerivationUpgrade | undefined =
-						cache && loadedVersion < STATS_CACHE_VERSION
-							? cache.upgrade?.toVersion === STATS_CACHE_VERSION
-								? cache.upgrade
-								: { toVersion: STATS_CACHE_VERSION, baseline: {} }
-							: undefined;
+					const upgrade = beginDerivationUpgrade(cache, STATS_CACHE_VERSION);
 
 					// List all .jsonl files
 					const files = await fs.readdir(projectDir);
@@ -726,7 +721,8 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 												upgrade.baseline,
 												previous,
 												next,
-												PROJECT_STATS_UPGRADE_FIELDS
+												PROJECT_STATS_UPGRADE_FIELDS,
+												(previous.derivedVersion ?? loadedVersion) > loadedVersion
 											);
 										}
 										newCache.sessions[sessionId] = next;

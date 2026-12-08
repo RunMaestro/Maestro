@@ -32,9 +32,9 @@ import {
 	CachedSessionStats,
 	GLOBAL_STATS_CACHE_VERSION,
 	accumulateUpgradeBaseline,
+	beginDerivationUpgrade,
 	finishDerivationUpgrade,
 	isDerivationStale,
-	type DerivationUpgrade,
 } from '../../utils/statsCache';
 import { createCacheCheckpointer } from '../../utils/cache-checkpointer';
 import { runTranscriptParse } from '../../transcript-parse/transcript-parse-pool';
@@ -1010,12 +1010,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 		const loadedVersion = cache.version;
 		const isClaudeStale = (entry: CachedSessionStats) =>
 			isDerivationStale(entry, loadedVersion, GLOBAL_STATS_CACHE_VERSION);
-		const upgrade: DerivationUpgrade | undefined =
-			loadedVersion < GLOBAL_STATS_CACHE_VERSION
-				? cache.upgrade?.toVersion === GLOBAL_STATS_CACHE_VERSION
-					? cache.upgrade
-					: { toVersion: GLOBAL_STATS_CACHE_VERSION, baseline: {} }
-				: undefined;
+		const upgrade = beginDerivationUpgrade(cache, GLOBAL_STATS_CACHE_VERSION);
 		cache.upgrade = upgrade;
 
 		// Find sessions that need processing (new, modified, or derived by an older parser)
@@ -1141,7 +1136,8 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 							upgrade.baseline,
 							previous,
 							next,
-							GLOBAL_STATS_UPGRADE_FIELDS
+							GLOBAL_STATS_UPGRADE_FIELDS,
+							(previous.derivedVersion ?? loadedVersion) > loadedVersion
 						);
 					}
 				}

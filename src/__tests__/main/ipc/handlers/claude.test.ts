@@ -111,15 +111,14 @@ vi.mock('../../../../main/utils/sentry', () => ({
 	captureMessage: vi.fn(),
 }));
 
-// The derivation-upgrade helpers stay real (they are pure); only disk I/O and
-// the version are pinned.
+// The derivation-upgrade helpers and version constant stay real; only disk I/O
+// and path encoding are mocked.
 vi.mock('../../../../main/utils/statsCache', async (importOriginal) => ({
 	...(await importOriginal<typeof import('../../../../main/utils/statsCache')>()),
 	encodeClaudeProjectPath: vi.fn((p: string) => p.replace(/[^a-zA-Z0-9]/g, '-')),
 	loadStatsCache: vi.fn(),
 	saveStatsCache: vi.fn(),
 	statsCacheScope: vi.fn().mockResolvedValue(undefined),
-	STATS_CACHE_VERSION: 1,
 }));
 
 // Mock constants
@@ -274,7 +273,8 @@ describe('Claude IPC handlers', () => {
 			// path can deliver the progressive stats update. Before the safeSend
 			// migration a null window starved web-desktop clients entirely.
 			const fs = await import('fs/promises');
-			const { loadStatsCache } = await import('../../../../main/utils/statsCache');
+			const { loadStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
 
 			vi.mocked(fs.default.access).mockResolvedValue(undefined);
 			vi.mocked(fs.default.readdir).mockResolvedValue(['sess1.jsonl'] as unknown as Awaited<
@@ -288,7 +288,7 @@ describe('Claude IPC handlers', () => {
 			// A cached, unchanged session keeps the reparse list empty so the
 			// handler emits a single immediate progressive update from cache.
 			vi.mocked(loadStatsCache).mockResolvedValue({
-				version: 1,
+				version: STATS_CACHE_VERSION,
 				sessions: {
 					sess1: {
 						messages: 5,
@@ -2387,7 +2387,8 @@ not valid json at all
 
 		it('shares one scan between concurrent requests for the same project', async () => {
 			await listSessionFiles(['a.jsonl']);
-			const { loadStatsCache } = await import('../../../../main/utils/statsCache');
+			const { loadStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
 			vi.mocked(loadStatsCache).mockResolvedValue(null);
 
 			const handler = handlers.get('claude:getProjectStats')!;
@@ -2402,7 +2403,12 @@ not valid json at all
 
 		it('resumes a part-done upgrade: skips upgraded entries and rescales archived ones once', async () => {
 			const fs = await listSessionFiles(['live.jsonl', 'done.jsonl']);
-			const { loadStatsCache, saveStatsCache } = await import('../../../../main/utils/statsCache');
+			const {
+				loadStatsCache,
+				saveStatsCache,
+				STATS_CACHE_MIN_UPGRADABLE_VERSION,
+				STATS_CACHE_VERSION,
+			} = await import('../../../../main/utils/statsCache');
 			const entry = (costUsd: number, tokens: number, extra: Record<string, unknown> = {}) => ({
 				messages: 1,
 				costUsd,
@@ -2414,10 +2420,10 @@ not valid json at all
 				...extra,
 			});
 			vi.mocked(loadStatsCache).mockResolvedValue({
-				version: 0,
+				version: STATS_CACHE_MIN_UPGRADABLE_VERSION,
 				// A previous run re-parsed one session ($4 -> $2) before it was killed.
 				upgrade: {
-					toVersion: 1,
+					toVersion: STATS_CACHE_VERSION,
 					baseline: {
 						costUsd: { oldSum: 4, newSum: 2 },
 						tokens: { oldSum: 2_000_000, newSum: 1_000_000 },
@@ -2425,7 +2431,7 @@ not valid json at all
 				},
 				sessions: {
 					live: entry(6, 2_000_000),
-					done: entry(5, 5, { derivedVersion: 1 }),
+					done: entry(5, 5, { derivedVersion: STATS_CACHE_VERSION }),
 					gone: entry(12, 4_000_000, { archived: true }),
 				},
 				totals: {
@@ -2445,14 +2451,67 @@ not valid json at all
 			// Only the session still derived by the old parser was read again.
 			expect(vi.mocked(fs.default.readFile)).toHaveBeenCalledTimes(1);
 			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
-			expect(saved.version).toBe(1);
+			expect(saved.version).toBe(STATS_CACHE_VERSION);
 			expect(saved.upgrade).toBeUndefined();
-			expect(saved.sessions.live).toMatchObject({ costUsd: 3, derivedVersion: 1 });
+			expect(saved.sessions.live).toMatchObject({
+				costUsd: 3,
+				derivedVersion: STATS_CACHE_VERSION,
+			});
 			expect(saved.sessions.done.costUsd).toBe(5);
 			// Both runs' sums: $10 -> $5 halves the archived session, once.
 			expect(saved.sessions.gone.costUsd).toBeCloseTo(6, 10);
 			expect(saved.sessions.gone.tokens).toBe(2_000_000);
-			expect(saved.sessions.gone.derivedVersion).toBe(1);
+			expect(saved.sessions.gone.derivedVersion).toBe(STATS_CACHE_VERSION);
+		});
+
+		it('carries forward an unfinished earlier upgrade baseline across a version bump', async () => {
+			const fs = await listSessionFiles(['done6.jsonl', 'stale5.jsonl']);
+			const { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
+			const entry = (costUsd: number, tokens: number, extra: Record<string, unknown> = {}) => ({
+				messages: 1,
+				costUsd,
+				sizeBytes: 100,
+				tokens,
+				oldestTimestamp: null,
+				fileMtimeMs: 5000,
+				...extra,
+			});
+			vi.mocked(loadStatsCache).mockResolvedValue({
+				version: 5,
+				// Interrupted v5 -> v6 run had already re-parsed done6 ($1 -> $2).
+				upgrade: {
+					toVersion: 6,
+					baseline: {
+						costUsd: { oldSum: 1, newSum: 2 },
+						tokens: { oldSum: 1_000_000, newSum: 1_000_000 },
+					},
+				},
+				sessions: {
+					done6: entry(2, 1_000_000, { derivedVersion: 6 }),
+					stale5: entry(1, 1_000_000),
+					gone: entry(4, 2_000_000, { archived: true }),
+				},
+				totals: {
+					totalSessions: 3,
+					totalMessages: 3,
+					totalCostUsd: 7,
+					totalSizeBytes: 300,
+					totalTokens: 4_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			const handler = handlers.get('claude:getProjectStats')!;
+			await handler({} as any, '/test/project');
+
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.version).toBe(STATS_CACHE_VERSION);
+			// Both live entries re-parse to $3: oldSum = 1+1 = 2 (v5), newSum = 2+(3-2)+3 = 6 (v7),
+			// giving a 3x ratio so archived $4 becomes $12 (resetting would have given $8).
+			expect(saved.sessions.gone.costUsd).toBeCloseTo(12, 10);
+			expect(saved.sessions.gone.derivedVersion).toBe(STATS_CACHE_VERSION);
 		});
 
 		it('re-derives unchanged transcripts with 1h cache writes at 2x input and rescales archived cost', async () => {
