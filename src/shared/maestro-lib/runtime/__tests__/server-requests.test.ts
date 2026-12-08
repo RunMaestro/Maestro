@@ -110,6 +110,7 @@ describe('update_session_config', () => {
 		codexTransport: 'app-server',
 		harnessControlMode: 'native',
 		bookmarked: true,
+		sessionKind: 'conversation',
 	};
 
 	it('applies every allowlisted key it is sent on its own, or says why not', async () => {

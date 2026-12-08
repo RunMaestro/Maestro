@@ -29,6 +29,7 @@ import { ProviderPickerPill } from './ProviderPickerPill';
 import { StudioComposerMenu } from './StudioComposerMenu';
 import { StudioWorkspaceChips } from './StudioWorkspaceChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
 
 /**
  * The composer toolbar. It knows nothing about agents, tabs or rooms: which
@@ -240,6 +241,13 @@ export const ToolbarControls = memo(function ToolbarControls({
 	// tooltip: a user who rebinds one should see their own chord, not ours.
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
 	const studio = useSettingsStore(selectStudioEnabled);
+	const showProviderPicker =
+		studio &&
+		!isTerminalMode &&
+		!!session &&
+		session.toolType !== 'terminal' &&
+		!session.liftedTo &&
+		!isSessionRemote(session);
 
 	// One hidden file input, rendered by whichever row (phone or desktop) is on
 	// screen. The attach buttons reach it through this ref rather than an element
@@ -463,15 +471,17 @@ export const ToolbarControls = memo(function ToolbarControls({
 					</button>
 				)}
 				{imageFileInput}
-				<ProviderPickerPill
-					theme={theme}
-					session={session}
-					isTerminalMode={isTerminalMode}
-					onMenuOpen={() => {
-						setModelMenuOpen(false);
-						setEffortMenuOpen(false);
-					}}
-				/>
+				{showProviderPicker && (
+					<ProviderPickerPill
+						theme={theme}
+						session={session}
+						isTerminalMode={isTerminalMode}
+						onMenuOpen={() => {
+							setModelMenuOpen(false);
+							setEffortMenuOpen(false);
+						}}
+					/>
+				)}
 				<ModelEffortPills
 					isVisible={capabilities.modelEffort}
 					theme={theme}
@@ -479,9 +489,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 					currentModel={currentModel}
 					currentEffort={currentEffort}
 					provider={session?.toolType ?? agentId}
-					providerShownBeside={
-						!isTerminalMode && !!session && session.toolType !== 'terminal' && !session.liftedTo
-					}
+					providerShownBeside={showProviderPicker}
 					lastReportedModel={lastReportedModel}
 					availableModels={availableModels}
 					availableEfforts={availableEfforts}

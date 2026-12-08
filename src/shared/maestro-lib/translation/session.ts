@@ -15,6 +15,7 @@ export interface TranslationTab {
 	customEffort?: string;
 	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
+	logs?: readonly unknown[];
 	providerSessions?: Partial<
 		Record<
 			ToolType,
@@ -25,6 +26,7 @@ export interface TranslationTab {
 				customModel?: string;
 				customEffort?: string;
 				lastReportedModel?: string;
+				parkedAtLogCount?: number;
 			}
 		>
 	>;
@@ -45,6 +47,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
 		lastReportedModel: tab.lastReportedModel,
+		...(Array.isArray(tab.logs) ? { parkedAtLogCount: tab.logs.length } : {}),
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];

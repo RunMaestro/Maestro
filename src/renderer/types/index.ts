@@ -1035,6 +1035,12 @@ export interface AITab {
 	hasUnread?: boolean; // True when tab has new messages user hasn't seen
 	isAtBottom?: boolean; // True when user is scrolled to bottom of output
 	pendingMergedContext?: string; // Context from merge that needs to be sent with next message
+	/** Destination-bound context queued by an inline mid-thread CLI switch (separate from merge context). */
+	pendingProviderHandoff?: {
+		fromProvider: ToolType;
+		toProvider: ToolType;
+		context: string;
+	};
 	autoSendOnActivate?: boolean; // When true, automatically send inputValue when tab becomes active
 	wizardState?: SessionWizardState; // Per-tab inline wizard state for /wizard command
 	isGeneratingName?: boolean; // True while automatic tab naming is in progress

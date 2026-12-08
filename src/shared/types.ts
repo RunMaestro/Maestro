@@ -343,6 +343,8 @@ export interface SessionInfo {
 	worktreeConfig?: SessionWorktreeConfig;
 	/** Left Bar bookmark - pins the agent to the Bookmarks section at the top. */
 	bookmarked?: boolean;
+	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
+	sessionKind?: 'agent' | 'conversation';
 	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */
 	isPianola?: boolean;
 	/** Per-session model override (wins over agent-level `model` config option). */

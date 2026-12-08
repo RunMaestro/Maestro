@@ -66,7 +66,9 @@ import {
 	useSessionStore,
 	selectActiveSession,
 	updateSessionWith,
+	restorePendingProviderHandoff,
 	takePendingMergedContext,
+	takePendingProviderHandoff,
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
@@ -1770,6 +1772,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						activeSession.sshRemoteId ||
 						activeSession.sessionSshRemoteConfig?.remoteId ||
 						undefined;
+					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 					try {
 						await window.maestro.fs.readDir(candidatePath, sshIdForVerify);
 						// Directory exists, update the appropriate CWD
@@ -1981,6 +1984,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (isBatchModeAgent) {
 				// Batch mode: Spawn new agent process with prompt
 				(async () => {
+					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 					try {
 						// Get agent configuration
 						const agent = await window.maestro.agents.get(activeSession.toolType);
@@ -2054,14 +2058,22 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
 						}
 
-						// Check for pending merged context that needs to be injected
-						// (merge, Send to Agent, session-not-found recovery)
+						// Check for pending merged context (merge, Send to Agent, recovery)
+						// and destination-bound inline CLI handoff context.
 						if (freshActiveTab) {
 							effectivePrompt = takePendingMergedContext(
 								resolvedSessionId,
 								freshActiveTab.id,
 								effectivePrompt
 							);
+							const handoffResult = takePendingProviderHandoff(
+								resolvedSessionId,
+								freshActiveTab.id,
+								freshSession.toolType,
+								effectivePrompt
+							);
+							effectivePrompt = handoffResult.prompt;
+							claimedProviderHandoff = handoffResult.claimed;
 						}
 
 						// A mid-message @mention is being answered by the consulted agent
@@ -2129,6 +2141,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 						}
 					} catch (error) {
+						if (targetTabId) {
+							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
+						}
 						logger.error('Failed to spawn agent batch process:', undefined, error);
 						// "Agent process already running" is a COLLISION, not an outcome:
 						// this dispatch arrived while the tab was already mid-turn. The

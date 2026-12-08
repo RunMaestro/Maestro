@@ -10,6 +10,8 @@ interface StudioEmptyStateProps {
 	theme: Theme;
 	sessionId?: string;
 	isConversation?: boolean;
+	/** True only when the thread is an unstarted local conversation whose cwd can still be changed. */
+	canChangeFolder?: boolean;
 	agentName: string;
 	toolType: string;
 	cwd: string;
@@ -20,8 +22,9 @@ interface StudioEmptyStateProps {
  * invites the first message, and the agent's provider and folder underneath.
  *
  * For lightweight single-conversation threads (`isConversation`), the heading
- * names the project folder instead of the placeholder "New thread", and the
- * folder chip is clickable so you can switch project folders inline before sending.
+ * names the project folder instead of the placeholder "New thread", and when
+ * `canChangeFolder` is true the folder chip is clickable so you can switch
+ * project folders inline before sending.
  *
  * `data-studio-empty` is also the hook studio.css uses to lift the composer up
  * under this greeting until the first message lands. Rendered only while the
@@ -31,6 +34,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 	theme,
 	sessionId,
 	isConversation = false,
+	canChangeFolder = false,
 	agentName,
 	toolType,
 	cwd,
@@ -55,7 +59,7 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 					? `What should we work on in ${folder || 'this workspace'}?`
 					: `What should we build in ${agentName}?`}
 			</h2>
-			{isConversation && sessionId ? (
+			{isConversation && canChangeFolder && sessionId ? (
 				<div
 					data-studio-empty-subtitle
 					className="mt-2.5 flex items-center justify-center gap-2 text-sm"

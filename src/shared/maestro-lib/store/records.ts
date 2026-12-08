@@ -127,6 +127,8 @@ export interface AgentRecord extends UnknownFields {
 	projectRoot?: string;
 	createdAt?: number;
 	bookmarked?: boolean;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight project thread. */
+	sessionKind?: 'agent' | 'conversation';
 	/** Set on a worktree agent: the agent it was created from. */
 	parentSessionId?: string;
 	worktreeBranch?: string;

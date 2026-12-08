@@ -1599,6 +1599,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						toolType,
 						cwd,
 						groupId: groupId || undefined,
+						sessionKind: config?.sessionKind === 'conversation' ? 'conversation' : undefined,
 						saveToHistory: currentDefaults.defaultSaveToHistory,
 						showThinking: currentDefaults.defaultShowThinking,
 					},
@@ -2189,6 +2190,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			'harnessControlMode',
 			// UI state
 			'bookmarked',
+			'sessionKind',
 		]);
 
 		// Build the field patch. A `null` value clears the field (sets undefined);
@@ -2214,6 +2216,17 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			}
 			if (key === 'harnessControlMode' && value === 'current') {
 				updated.harnessControlMode = undefined;
+				continue;
+			}
+			if (key === 'sessionKind') {
+				if (value !== null && value !== 'agent' && value !== 'conversation') {
+					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+						success: false,
+						error: `Invalid value for field '${key}'`,
+					});
+					return;
+				}
+				updated.sessionKind = value === 'conversation' ? 'conversation' : undefined;
 				continue;
 			}
 			(updated as Record<string, unknown>)[key] = value === null ? undefined : value;

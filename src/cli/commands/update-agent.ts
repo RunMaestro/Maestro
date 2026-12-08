@@ -82,6 +82,7 @@ interface UpdateAgentOptions {
 	maestroPPath?: string;
 	codexTransport?: string;
 	bookmark?: string;
+	kind?: string;
 	json?: boolean;
 }
 
@@ -132,6 +133,14 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 
 	if (options.bookmark !== undefined) {
 		patch.bookmarked = parseCliBool(options.bookmark, '--bookmark');
+	}
+
+	if (options.kind !== undefined) {
+		const kind = options.kind.trim().toLowerCase();
+		if (kind !== 'agent' && kind !== 'conversation') {
+			throw new Error(`--kind expects agent or conversation, got "${options.kind}"`);
+		}
+		patch.sessionKind = kind === 'conversation' ? 'conversation' : null;
 	}
 
 	if (options.clearEnv) {
@@ -204,6 +213,9 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	}
 	if (options.maestroPPath !== undefined) {
 		refused.push('--maestro-p-path (a path on this machine)');
+	}
+	if (options.kind !== undefined) {
+		refused.push('--kind (Studio Left Bar presentation belongs to each machine)');
 	}
 	const conversion: Array<[boolean, string]> = [
 		[options.convert === true, '--convert'],

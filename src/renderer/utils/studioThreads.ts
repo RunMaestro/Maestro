@@ -130,8 +130,11 @@ export function deriveConversationTitle(
 		.map((line) => line.trim())
 		.find((line) => line.length > 0);
 	if (!firstLine) return null;
+	const trimmed = firstLine.trim();
+	// Never auto-title from slash commands (e.g. /help, /history, /clear).
+	if (trimmed.startsWith('/')) return null;
 	// Strip leading markdown heading / list / quote markers and collapse spaces.
-	const cleaned = firstLine
+	const cleaned = trimmed
 		.replace(/^[#>*`\-•\s]+/, '')
 		.replace(/\s+/g, ' ')
 		.trim();
@@ -143,16 +146,19 @@ export function deriveConversationTitle(
 /**
  * Pick the CLI to launch a new zero-config thread with.
  * Honors the user's saved default CLI if installed; otherwise picks the best
- * available installed AI CLI (never terminal).
+ * available installed AI CLI (never terminal). Returns `null` once detection
+ * has completed and no AI CLI is available so callers can report it honestly.
  */
 export function resolveDefaultConversationProvider(
 	preferred: ToolType | null | undefined,
-	availableAgents: ReadonlyArray<Pick<AgentConfig, 'id' | 'available'>>
+	availableAgents: ReadonlyArray<Pick<AgentConfig, 'id' | 'available'>>,
+	detected: boolean = true
 ): ToolType | null {
 	const installed = availableAgents.filter(
 		(a) => a.available && a.id !== 'terminal' && !a.id.startsWith('__')
 	);
 	if (installed.length === 0) {
+		if (detected) return null;
 		return preferred && preferred !== 'terminal' ? preferred : 'claude-code';
 	}
 	if (preferred && installed.some((a) => a.id === preferred)) {
@@ -162,6 +168,45 @@ export function resolveDefaultConversationProvider(
 		if (installed.some((a) => a.id === id)) return id;
 	}
 	return installed[0].id as ToolType;
+}
+
+/**
+ * Find an existing unstarted empty thread in `workingDir` so repeated "+" clicks
+ * reuse it instead of piling up "New thread 2", "New thread 3", etc.
+ */
+export function findReusableEmptyThread(
+	sessions: ReadonlyArray<Session>,
+	workingDir: string
+): Session | undefined {
+	const targetKey = projectFolderKey(workingDir);
+	if (!targetKey) return undefined;
+	return sessions.find((s) => {
+		if (!isConversationSession(s)) return false;
+		if (!isDefaultConversationName(s.name)) return false;
+		if (projectFolderKey(s.projectRoot || s.cwd) !== targetKey) return false;
+		if (s.state !== 'idle' || s.executionQueue.length > 0) return false;
+		if (
+			(s.filePreviewTabs?.length ?? 0) > 0 ||
+			(s.terminalTabs?.length ?? 0) > 0 ||
+			(s.browserTabs?.length ?? 0) > 0 ||
+			(s.tabGroups?.length ?? 0) > 0
+		) {
+			return false;
+		}
+		if (s.deferredContent) return false;
+		const visibleTabs = s.aiTabs.filter((t) => !t.hidden);
+		if (visibleTabs.length !== 1) return false;
+		const tab = visibleTabs[0];
+		return (
+			tab.state === 'idle' &&
+			!tab.agentSessionId &&
+			tab.logs.length === 0 &&
+			tab.inputValue.trim().length === 0 &&
+			tab.stagedImages.length === 0 &&
+			!tab.pendingMergedContext &&
+			!tab.pendingProviderHandoff
+		);
+	});
 }
 
 /**

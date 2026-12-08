@@ -101,6 +101,7 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 			id: agent.id,
 			name: agent.name,
 			toolType: agent.toolType,
+			sessionKind: agent.sessionKind ?? 'agent',
 			cwd: agent.cwd,
 			projectRoot: agent.projectRoot,
 			groupId: agent.groupId,

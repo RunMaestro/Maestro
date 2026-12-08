@@ -3033,6 +3033,7 @@ program
 	.description('Create a new agent in the Maestro desktop app')
 	.requiredOption('-d, --cwd <path>', 'Working directory for the agent')
 	.option('-t, --type <type>', `Agent type (${CREATE_AGENT_TYPES.join(', ')})`, 'claude-code')
+	.option('--kind <kind>', 'Session kind: agent (default) | conversation (Studio quick thread)')
 	.option('-g, --group <id>', 'Group ID to assign the agent to')
 	.option('--nudge <message>', 'Nudge message appended to every user message')
 	.option('--new-session-message <message>', 'Message prefixed to first message in new sessions')
@@ -3261,6 +3262,10 @@ program
 		'Codex transport: app-server (default, streams reasoning and enables steering) | exec (Codex only)'
 	)
 	.option('--bookmark <bool>', 'Bookmark the agent in the Left Bar (true/false)')
+	.option(
+		'--kind <kind>',
+		'Session kind: agent | conversation (use "agent" to promote a thread to a long-lasting agent)'
+	)
 	.option(
 		'--provider <type>',
 		'Switch to another provider; tabs keep their transcripts and start fresh conversations there'

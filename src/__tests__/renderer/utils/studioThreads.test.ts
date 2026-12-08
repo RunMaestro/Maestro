@@ -3,6 +3,7 @@ import {
 	buildProviderHandoffContext,
 	collectProjectFolders,
 	deriveConversationTitle,
+	findReusableEmptyThread,
 	groupConversationsByProject,
 	isConversationSession,
 	isDefaultConversationName,
@@ -95,7 +96,40 @@ describe('studioThreads helpers', () => {
 		expect(deriveConversationTitle('Refactor auth middleware', existing)).toBe(
 			'Refactor auth middleware 2'
 		);
+		expect(deriveConversationTitle('/compact', existing)).toBeNull();
 		expect(deriveConversationTitle('   \n  ', existing)).toBeNull();
+	});
+
+	it('reuses an existing empty default thread in the same folder', () => {
+		const emptyThread = makeSession({
+			id: 'empty-1',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: 'C:\\Projects\\Maestro',
+		});
+		const startedThread = makeSession({
+			id: 'started-1',
+			name: 'New thread 2',
+			sessionKind: 'conversation',
+			projectRoot: 'C:\\Projects\\Maestro',
+			aiTabs: [
+				{
+					id: 'tab-1',
+					agentSessionId: 'sess-1',
+					name: null,
+					starred: false,
+					logs: [{ id: 'u1', timestamp: 1, source: 'user', text: 'Hi' }],
+					inputValue: '',
+					stagedImages: [],
+					createdAt: 1000,
+					state: 'idle',
+				},
+			],
+		});
+		expect(
+			findReusableEmptyThread([startedThread, emptyThread], 'c:\\projects\\maestro\\')?.id
+		).toBe('empty-1');
+		expect(findReusableEmptyThread([startedThread], 'C:\\Projects\\Maestro')).toBeUndefined();
 	});
 
 	it('resolves the default CLI honoring saved preference when available', () => {
@@ -108,6 +142,10 @@ describe('studioThreads helpers', () => {
 		expect(resolveDefaultConversationProvider('codex', agents)).toBe('codex');
 		expect(resolveDefaultConversationProvider('omp', agents)).toBe('claude-code');
 		expect(resolveDefaultConversationProvider(null, agents)).toBe('claude-code');
+		expect(
+			resolveDefaultConversationProvider('codex', [{ id: 'terminal', available: true }], true)
+		).toBeNull();
+		expect(resolveDefaultConversationProvider('codex', [], false)).toBe('codex');
 	});
 
 	it('collects deduplicated project folders across saved projects, threads, and local agents', () => {

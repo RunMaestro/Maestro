@@ -93,7 +93,7 @@ import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
 import { StudioProjectThreadsSection } from './StudioProjectThreadsSection';
-import { isConversationSession } from '../../utils/studioThreads';
+import { groupConversationsByProject, isConversationSession } from '../../utils/studioThreads';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { LiveOverlayPanel } from './LiveOverlayPanel';
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
@@ -1122,10 +1122,71 @@ function SessionListInner(props: SessionListProps) {
 		starredItems.length > 0;
 	const bookmarksSectionDrawn =
 		bookmarkedSessions.length > 0 && !showUnreadAgentsOnly && !isSecondaryWindow;
+	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
+	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
+	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
+	// In Studio (primary window, manual grouping), lightweight single-conversation
+	// threads live in their own project-grouped Threads section rather than mixing
+	// with long-lasting Agents. In secondary windows or plugin virtual groupings,
+	// keep them in the regular agent list so they never vanish or duplicate.
+	const studioConversationSessions = useMemo(
+		() => (renderStudioThreadsSection ? sortedFilteredSessions.filter(isConversationSession) : []),
+		[renderStudioThreadsSection, sortedFilteredSessions]
+	);
+	const flatAgentSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedFilteredSessions.filter((s) => !isConversationSession(s))
+				: sortedFilteredSessions,
+		[renderStudioThreadsSection, sortedFilteredSessions]
+	);
+	const ungroupedAgentSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedUngroupedSessions.filter((s) => !isConversationSession(s))
+				: sortedUngroupedSessions,
+		[renderStudioThreadsSection, sortedUngroupedSessions]
+	);
+	const ungroupedAgentParentSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedUngroupedParentSessions.filter((s) => !isConversationSession(s))
+				: sortedUngroupedParentSessions,
+		[renderStudioThreadsSection, sortedUngroupedParentSessions]
+	);
+	const agentSessionsByGroupId = useMemo(() => {
+		if (!renderStudioThreadsSection) return sortedGroupSessionsById;
+		const filtered = new Map<string, Session[]>();
+		for (const [groupId, list] of sortedGroupSessionsById.entries()) {
+			filtered.set(
+				groupId,
+				list.filter((s) => !isConversationSession(s))
+			);
+		}
+		return filtered;
+	}, [renderStudioThreadsSection, sortedGroupSessionsById]);
+	const studioThreadGroups = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? groupConversationsByProject(studioConversationSessions, studioSavedProjects)
+				: [],
+		[renderStudioThreadsSection, studioConversationSessions, studioSavedProjects]
+	);
+	const visibleStudioThreads = useMemo(
+		() =>
+			studioThreadGroups.flatMap((project) =>
+				studioCollapsedProjects[project.key] ? [] : project.threads
+			),
+		[studioThreadGroups, studioCollapsedProjects]
+	);
+	const hasStudioThreadsSection =
+		renderStudioThreadsSection &&
+		(studioConversationSessions.length > 0 || studioSavedProjects.length > 0);
+
 	const groupSectionLayouts = useMemo(
 		() =>
 			layoutGroupSections(displayGroups, {
-				sessionsByGroupId: sortedGroupSessionsById,
+				sessionsByGroupId: agentSessionsByGroupId,
 				groupById,
 				childrenByParentId,
 				groupsPlusEnabled,
@@ -1133,7 +1194,7 @@ function SessionListInner(props: SessionListProps) {
 			}),
 		[
 			displayGroups,
-			sortedGroupSessionsById,
+			agentSessionsByGroupId,
 			groupById,
 			childrenByParentId,
 			groupsPlusEnabled,
@@ -1147,31 +1208,6 @@ function SessionListInner(props: SessionListProps) {
 				: [],
 		[virtualGrouping, virtualCollapsed, sortedFilteredSessions]
 	);
-	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
-	// In Studio, lightweight single-conversation threads live in their own
-	// project-grouped Threads section rather than mixing with long-lasting Agents.
-	const studioConversationSessions = useMemo(
-		() => (studio ? sortedFilteredSessions.filter(isConversationSession) : []),
-		[studio, sortedFilteredSessions]
-	);
-	const flatAgentSessions = useMemo(
-		() =>
-			studio
-				? sortedFilteredSessions.filter((s) => !isConversationSession(s))
-				: sortedFilteredSessions,
-		[studio, sortedFilteredSessions]
-	);
-	const ungroupedAgentSessions = useMemo(
-		() =>
-			studio
-				? sortedUngroupedSessions.filter((s) => !isConversationSession(s))
-				: sortedUngroupedSessions,
-		[studio, sortedUngroupedSessions]
-	);
-	const hasStudioThreadsSection =
-		studio &&
-		!isSecondaryWindow &&
-		(studioConversationSessions.length > 0 || studioSavedProjects.length > 0);
 
 	// 'flat' when no groups are drawn, 'folder' for the Ungrouped Agents folder.
 	const ungroupedLayout: 'flat' | 'folder' | 'none' = activeVirtualGrouping
@@ -1199,6 +1235,9 @@ function SessionListInner(props: SessionListProps) {
 		if (bookmarksSectionDrawn && !isPinnedSectionCollapsed(bookmarksCollapsed, studio)) {
 			sections.push({ variant: 'bookmark', sessions: sortedBookmarkedSessions });
 		}
+		if (renderStudioThreadsSection && visibleStudioThreads.length > 0) {
+			sections.push({ variant: 'flat', sessions: visibleStudioThreads });
+		}
 		if (activeVirtualGrouping) {
 			for (const layout of virtualGroupSectionLayouts) {
 				if (!layout.collapsed) sections.push({ variant: 'group', sessions: layout.sessions });
@@ -1211,9 +1250,9 @@ function SessionListInner(props: SessionListProps) {
 			}
 		}
 		if (ungroupedLayout === 'flat') {
-			sections.push({ variant: 'flat', sessions: sortedFilteredSessions });
+			sections.push({ variant: 'flat', sessions: flatAgentSessions });
 		} else if (ungroupedLayout === 'folder' && !ungroupedCollapsed) {
-			sections.push({ variant: 'ungrouped', sessions: sortedUngroupedSessions });
+			sections.push({ variant: 'ungrouped', sessions: ungroupedAgentSessions });
 		}
 		return buildSidebarRowOrder({
 			starredItems:
@@ -1245,13 +1284,15 @@ function SessionListInner(props: SessionListProps) {
 		bookmarksSectionDrawn,
 		bookmarksCollapsed,
 		sortedBookmarkedSessions,
+		renderStudioThreadsSection,
+		visibleStudioThreads,
 		activeVirtualGrouping,
 		virtualGroupSectionLayouts,
 		groupSectionLayouts,
 		ungroupedLayout,
 		ungroupedCollapsed,
-		sortedFilteredSessions,
-		sortedUngroupedSessions,
+		flatAgentSessions,
+		ungroupedAgentSessions,
 		starredSectionDrawn,
 		starredSectionCollapsed,
 		starredItems,
@@ -2030,15 +2071,21 @@ function SessionListInner(props: SessionListProps) {
 
 					{/* Studio: Project-grouped single-conversation threads, right above
 					    long-lasting Agents (T3 Code-style quick threads). */}
-					{studio && !isSecondaryWindow && (
+					{renderStudioThreadsSection && (
 						<StudioProjectThreadsSection
 							theme={theme}
 							conversations={studioConversationSessions}
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
 							onSelectSession={setActiveSessionId}
-							onDeleteSession={onDeleteSession}
+							onDeleteSession={handleDeleteSession}
 							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
+							navIndexMap={navIndexMap}
+							sortedSessionIndexById={sortedSessionIndexById}
+							selectedSidebarIndex={selectedSidebarIndex}
+							activeFocus={activeFocus}
+							sidebarExtraSelection={sidebarExtraSelection}
+							getSessionJumpNumber={getSessionJumpNumber}
 						/>
 					)}
 
@@ -2496,9 +2543,9 @@ function SessionListInner(props: SessionListProps) {
 									<Folder className="w-3.5 h-3.5" />
 									<span>
 										Ungrouped Agents
-										{showLeftPanelGroupMemberCount && sortedUngroupedParentSessions.length > 0 && (
+										{showLeftPanelGroupMemberCount && ungroupedAgentParentSessions.length > 0 && (
 											<span className="ml-1 opacity-60">
-												({sortedUngroupedParentSessions.length})
+												({ungroupedAgentParentSessions.length})
 											</span>
 										)}
 									</span>
@@ -2541,7 +2588,7 @@ function SessionListInner(props: SessionListProps) {
 							) : (
 								/* Collapsed Ungrouped Palette - uses subdivided pills for worktrees */
 								<CollapsedSessionPillRows
-									sessions={sortedUngroupedParentSessions}
+									sessions={ungroupedAgentParentSessions}
 									keyPrefix="ungrouped-collapsed"
 									maxPerRow={leftPanelCollapsedPillsPerRow}
 									onContainerClick={() => setUngroupedCollapsed(false)}

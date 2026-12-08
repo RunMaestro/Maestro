@@ -680,7 +680,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
 					{session.inputMode === 'ai' &&
-						activeTab?.pendingMergedContext?.startsWith('[Conversation handoff from ') && (
+						activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
 							<div className="flex items-center">
 								<div
 									data-studio-handoff-strip
@@ -701,15 +701,16 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 									</span>
 									<button
 										type="button"
+										data-studio-handoff-clear
 										onClick={() =>
 											updateAiTab(session.id, activeTab.id, (t) => ({
 												...t,
-												pendingMergedContext: undefined,
+												pendingProviderHandoff: undefined,
 											}))
 										}
 										title="Start fresh without prior thread context"
 										aria-label="Clear pending CLI handoff context"
-										className="p-0.5 rounded hover:bg-white/10 transition-colors"
+										className="p-0.5 rounded transition-colors"
 										style={{ color: theme.colors.textDim }}
 									>
 										<X className="w-3 h-3" />

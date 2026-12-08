@@ -22,6 +22,7 @@ import {
 	collectProjectFolders,
 	resolveDefaultConversationProvider,
 } from '../../utils/studioThreads';
+import { logger } from '../../utils/logger';
 
 interface StudioSidebarTopActionsProps {
 	theme: Theme;
@@ -55,9 +56,9 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	const [creating, setCreating] = useState(false);
 
 	const containerRef = useRef<HTMLDivElement>(null);
+	const newThreadBtnRef = useRef<HTMLButtonElement>(null);
 	const filterInputRef = useRef<HTMLInputElement>(null);
 
-	const sessions = useSessionStore((s) => s.sessions);
 	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
 	const savedDefaultCli = useStudioThreadsStore((s) => s.defaultCli);
 	const setDefaultCli = useStudioThreadsStore((s) => s.setDefaultCli);
@@ -65,9 +66,12 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	const agentsDetected = useAgentStore((s) => s.agentsDetected);
 	const refreshAgents = useAgentStore((s) => s.refreshAgents);
 
+	// Read sessions imperatively only while the picker is open so 200ms streaming
+	// session flushes never re-render Studio's top sidebar actions.
 	const projects = useMemo(
-		() => collectProjectFolders(sessions, savedFolders),
-		[sessions, savedFolders]
+		() =>
+			pickerOpen ? collectProjectFolders(useSessionStore.getState().sessions, savedFolders) : [],
+		[pickerOpen, savedFolders]
 	);
 
 	const filteredProjects = useMemo(() => {
@@ -83,18 +87,23 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 			.filter((a) => a.available && a.id !== 'terminal' && !a.id.startsWith('__'))
 			.map((a) => a.id as ToolType);
 		if (list.length > 0) return list;
+		if (agentsDetected) return [];
 		return savedDefaultCli ? [savedDefaultCli] : (['claude-code'] as ToolType[]);
-	}, [availableAgents, savedDefaultCli]);
+	}, [availableAgents, agentsDetected, savedDefaultCli]);
 
 	const effectiveDefaultCli = useMemo(
-		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents) ?? 'claude-code',
-		[savedDefaultCli, availableAgents]
+		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents, agentsDetected),
+		[savedDefaultCli, availableAgents, agentsDetected]
 	);
 
 	// Detect CLIs lazily when the picker opens.
 	useEffect(() => {
 		if (!pickerOpen) return;
-		if (!agentsDetected) void refreshAgents().catch(() => {});
+		if (!agentsDetected) {
+			void refreshAgents().catch((error) => {
+				logger.warn('[StudioSidebarTopActions] Failed to refresh agents:', undefined, error);
+			});
+		}
 		setQuery('');
 		setHighlightedIndex(0);
 		setCliMenuOpen(false);
@@ -102,7 +111,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		return () => clearTimeout(timer);
 	}, [pickerOpen, agentsDetected, refreshAgents]);
 
-	// Close on outside click or Escape.
+	// Close on outside click or Escape (restoring focus to trigger on Escape).
 	useEffect(() => {
 		if (!pickerOpen) return;
 		const onMouseDown = (e: MouseEvent) => {
@@ -114,8 +123,12 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		const onKeyDown = (e: KeyboardEvent) => {
 			if (e.key === 'Escape') {
 				e.stopPropagation();
-				if (cliMenuOpen) setCliMenuOpen(false);
-				else setPickerOpen(false);
+				if (cliMenuOpen) {
+					setCliMenuOpen(false);
+				} else {
+					setPickerOpen(false);
+					newThreadBtnRef.current?.focus();
+				}
 			}
 		};
 		document.addEventListener('mousedown', onMouseDown);
@@ -135,7 +148,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 				setCliMenuOpen(false);
 				await createQuickConversation({
 					workingDir: folderPath,
-					provider: effectiveDefaultCli,
+					provider: effectiveDefaultCli ?? undefined,
 					onFocusComposer: focusComposerTextarea,
 				});
 			} finally {
@@ -180,12 +193,14 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	return (
 		<div className="relative flex flex-col mb-2" ref={containerRef} data-studio-sidebar-actions>
 			<button
+				ref={newThreadBtnRef}
 				type="button"
 				onClick={() => setPickerOpen((v) => !v)}
 				aria-haspopup="dialog"
 				aria-expanded={pickerOpen}
 				data-studio-new-thread-button
-				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left hover:bg-white/5"
+				data-studio-sidebar-action
+				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
 				style={{
 					color: theme.colors.textMain,
 					backgroundColor: pickerOpen ? `${theme.colors.textMain}12` : undefined,
@@ -203,7 +218,8 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 			<button
 				type="button"
 				onClick={onNewAgent}
-				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left hover:bg-white/5"
+				data-studio-sidebar-action
+				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
 				style={{ color: theme.colors.textMain }}
 			>
 				<Plus className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
@@ -213,7 +229,8 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 			<button
 				type="button"
 				onClick={onSearch}
-				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left hover:bg-white/5"
+				data-studio-sidebar-action
+				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left transition-colors"
 				style={{ color: theme.colors.textMain }}
 			>
 				<Search className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
@@ -252,7 +269,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						{filteredProjects.length === 0 && (
 							<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
 								{projects.length === 0
-									? 'No recent projects yet — choose a folder below.'
+									? 'No recent projects yet - choose a folder below.'
 									: 'No matching projects.'}
 							</div>
 						)}
@@ -328,19 +345,21 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 						<button
 							type="button"
 							data-studio-default-cli-toggle
+							data-studio-hover-btn
+							disabled={installedClis.length === 0}
 							onClick={() => setCliMenuOpen((v) => !v)}
-							className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors min-w-0"
+							className="flex items-center gap-1 px-1.5 py-0.5 rounded transition-colors min-w-0 disabled:opacity-50"
 							style={{ color: theme.colors.textMain }}
 						>
 							<Terminal className="w-3 h-3 shrink-0 opacity-70" />
 							<span className="truncate font-medium">
-								{getAgentDisplayName(effectiveDefaultCli)}
+								{effectiveDefaultCli ? getAgentDisplayName(effectiveDefaultCli) : 'None detected'}
 							</span>
-							<ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
+							{installedClis.length > 0 && <ChevronDown className="w-3 h-3 shrink-0 opacity-60" />}
 						</button>
 					</div>
 
-					{cliMenuOpen && (
+					{cliMenuOpen && installedClis.length > 0 && (
 						<div
 							className="border-t py-1 max-h-40 overflow-y-auto scrollbar-thin"
 							style={{ borderColor: theme.colors.border }}
@@ -356,7 +375,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 											setDefaultCli(cliId);
 											setCliMenuOpen(false);
 										}}
-										className="w-full px-3 py-1 text-left flex items-center gap-2 text-xs hover:bg-white/10 transition-colors"
+										className="w-full px-3 py-1 text-left flex items-center gap-2 text-xs transition-colors"
 										style={{
 											color: selected ? theme.colors.accent : theme.colors.textMain,
 										}}

@@ -47,6 +47,7 @@ interface AgentJsonRow {
 	id: string;
 	name: string;
 	toolType: string;
+	sessionKind?: 'agent' | 'conversation';
 	cwd: string;
 	groupId?: string;
 	/** The group's name; null when the agent has no group (or the peer could not list groups). */
@@ -78,6 +79,7 @@ function localJsonRow(
 		id: s.id,
 		name: s.name,
 		toolType: s.toolType,
+		...(s.sessionKind === 'conversation' ? { sessionKind: 'conversation' as const } : {}),
 		cwd: s.cwd,
 		groupId: s.groupId,
 		...groupOf(s.groupId),
@@ -99,6 +101,7 @@ function hostJsonRow(record: AgentRecord, peer: string, groupOf: GroupLookup | n
 		id: record.id,
 		name: record.name,
 		toolType: record.toolType,
+		...(record.sessionKind === 'conversation' ? { sessionKind: 'conversation' as const } : {}),
 		cwd: record.cwd ?? '',
 		groupId: record.groupId,
 		...(groupOf ? groupOf(record.groupId) : { groupName: null, groupHidden: null }),

@@ -3,27 +3,33 @@
  * inline on-demand CLI switching.
  *
  * All mutations delegate to Maestro's canonical engines:
- * - `buildNewAgentRecord` + `newAgentClaudeInteractive` for session creation
+ * - `buildNewAgentRecord` + `newAgentClaudeInteractive` + `flushSessionPersistenceNow`
  * - `switchProviderWithoutConversion` for parking/restoring per-CLI sessions
- * - `pendingMergedContext` (consumed by `takePendingMergedContext`) for seamless
- *   mid-thread context handoff when switching to a CLI without a parked session
- * - `withWorkingDirectory` for relocating a fresh thread's folder inline
+ * - Typed, destination-bound `AITab.pendingProviderHandoff` (separate from
+ *   `pendingMergedContext`) for seamless mid-thread context continuity across
+ *   every affected tab, including intervening turns when returning to a parked CLI
+ * - `withWorkingDirectory` for relocating an unstarted thread's folder inline
  */
 
-import type { Session, ToolType } from '../types';
+import type { AITab, Session, ToolType } from '../types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../stores/sessionStore';
+import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { useGroupChatStore } from '../stores/groupChatStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import { useAgentStore } from '../stores/agentStore';
 import { useUIStore } from '../stores/uiStore';
 import { useStudioThreadsStore } from '../stores/studioThreadsStore';
 import { notifyToast } from '../stores/notificationStore';
 import { switchProviderWithoutConversion } from './providerTranslation';
+import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import { gitService } from './git';
 import { generateId } from '../utils/ids';
+import { logger } from '../utils/logger';
+import { isSessionRemote } from '../utils/sessionHelpers';
 import {
 	buildProviderHandoffContext,
+	findReusableEmptyThread,
 	isConversationSession,
 	makeUniqueConversationName,
 	projectFolderKey,
@@ -42,14 +48,22 @@ export interface InlineProviderSwitchResult {
 	blockedReason?: string;
 }
 
+function hasConversationalTurns(tab: AITab): boolean {
+	return tab.logs.some(
+		(entry) =>
+			(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
+			entry.text.trim().length > 0
+	);
+}
+
 /**
- * Swap an agent or thread's active CLI inline from the composer.
+ * Swap an agent or thread's active CLI inline from the composer (or shared CLI path).
  *
- * - Before the first message: switches silently and refreshes models/efforts.
- * - Mid-thread to a CLI with a parked native session: resumes that session.
- * - Mid-thread to a fresh CLI: attaches a bounded prior-turn handoff via
- *   `pendingMergedContext` so the next message continues seamlessly, and drops
- *   a quiet inline system note in the transcript.
+ * - Before the first message: switches silently and refreshes available models/efforts.
+ * - Mid-thread: parks every tab's outgoing CLI session (recording `parkedAtLogCount`)
+ *   and prepares a typed, destination-bound `pendingProviderHandoff` for every tab
+ *   that has turns the destination CLI has not seen yet (whether fresh or resumed
+ *   after intervening turns on another CLI). Leaves `pendingMergedContext` untouched.
  */
 export function switchSessionProviderInline(
 	sessionId: string,
@@ -73,7 +87,6 @@ export function switchSessionProviderInline(
 			notices: [],
 		};
 	}
-	const activeTab = before.aiTabs.find((t) => t.id === before.activeTabId) ?? before.aiTabs[0];
 	const isBusy =
 		before.state === 'busy' ||
 		before.state === 'connecting' ||
@@ -89,11 +102,16 @@ export function switchSessionProviderInline(
 	}
 
 	const fromProvider = before.toolType;
-	const targetParkedSessionId = activeTab?.providerSessions?.[destination]?.agentSessionId ?? null;
-	const hasPriorTurns = !!activeTab?.logs.some(
-		(entry) =>
-			(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
-			entry.text.trim().length > 0
+	// Capture per-tab pre-switch state before switchProviderWithoutConversion mutates slots.
+	const preSwitchByTabId = new Map(
+		before.aiTabs.map((tab) => [
+			tab.id,
+			{
+				parkedTarget: tab.providerSessions?.[destination],
+				priorHandoff: tab.pendingProviderHandoff,
+				hasTurns: hasConversationalTurns(tab),
+			},
+		])
 	);
 
 	let notices: string[];
@@ -112,42 +130,76 @@ export function switchSessionProviderInline(
 	}
 
 	let handedOffContext = false;
-	if (activeTab) {
-		if (targetParkedSessionId) {
-			// Resuming a native session for this CLI - clear any stale handoff context.
-			updateAiTab(sessionId, activeTab.id, (tab) => ({
-				...tab,
-				pendingMergedContext: undefined,
-			}));
-		} else if (hasPriorTurns) {
-			const handoff = buildProviderHandoffContext(activeTab.logs, fromProvider, destination);
-			if (handoff) {
-				handedOffContext = true;
-				updateAiTab(sessionId, activeTab.id, (tab) => ({
-					...tab,
-					pendingMergedContext: handoff,
-				}));
+	const activeTabPre = preSwitchByTabId.get(before.activeTabId);
+	const activeResumedParked = !!activeTabPre?.parkedTarget?.agentSessionId;
+
+	updateSessionWith(sessionId, (session) => ({
+		...session,
+		aiTabs: session.aiTabs.map((tab) => {
+			const pre = preSwitchByTabId.get(tab.id);
+			if (!pre || !pre.hasTurns) {
+				return tab.pendingProviderHandoff ? { ...tab, pendingProviderHandoff: undefined } : tab;
 			}
-		}
-	}
+
+			// Preserve original source provider across chained switches (A -> B -> C without sending).
+			const sourceProvider = pre.priorHandoff?.fromProvider ?? fromProvider;
+			const parked = pre.parkedTarget;
+
+			if (parked?.agentSessionId) {
+				// Returning to a parked native session: only hand off turns added AFTER it was parked.
+				const parkedCount = parked.parkedAtLogCount ?? tab.logs.length;
+				const interveningLogs = tab.logs.slice(parkedCount);
+				const deltaContext = buildProviderHandoffContext(
+					interveningLogs,
+					sourceProvider,
+					destination
+				);
+				if (deltaContext) {
+					handedOffContext = true;
+					return {
+						...tab,
+						pendingProviderHandoff: {
+							fromProvider: sourceProvider,
+							toProvider: destination,
+							context: deltaContext,
+						},
+					};
+				}
+				return tab.pendingProviderHandoff ? { ...tab, pendingProviderHandoff: undefined } : tab;
+			}
+
+			const context = buildProviderHandoffContext(tab.logs, sourceProvider, destination);
+			if (!context) {
+				return tab.pendingProviderHandoff ? { ...tab, pendingProviderHandoff: undefined } : tab;
+			}
+			handedOffContext = true;
+			return {
+				...tab,
+				pendingProviderHandoff: {
+					fromProvider: sourceProvider,
+					toProvider: destination,
+					context,
+				},
+			};
+		}),
+	}));
 
 	for (const message of notices) {
 		notifyToast({ color: 'yellow', title: 'Queued message settings cleared', message });
 	}
 
-	if (hasPriorTurns) {
+	// Avoid duplicating the handoff strip: only show a quiet toast when resuming cleanly with no strip.
+	if (activeTabPre?.hasTurns && activeResumedParked && !handedOffContext) {
 		notifyToast({
 			type: 'info',
-			title: `Switched to ${getAgentDisplayName(destination)}`,
-			message: targetParkedSessionId
-				? `Resumed parked ${getAgentDisplayName(destination)} session.`
-				: 'Prior conversation context will be handed off on your next message.',
+			title: `Resumed ${getAgentDisplayName(destination)}`,
+			message: `Returned to your parked ${getAgentDisplayName(destination)} session.`,
 		});
 	}
 
 	return {
 		switched: true,
-		resumedParkedSession: !!targetParkedSessionId,
+		resumedParkedSession: activeResumedParked,
 		handedOffContext,
 		notices,
 	};
@@ -160,8 +212,9 @@ export interface CreateQuickConversationOptions {
 }
 
 /**
- * Create a lightweight single-conversation thread in `workingDir` with zero config modal.
+ * Create (or reuse an existing unstarted) lightweight single-conversation thread in `workingDir`.
  * Picks the saved default CLI (or best available installed CLI), remembers the project folder,
+ * dismisses any open Group Chat, flushes persistence so the first turn sees persisted routing,
  * activates the thread immediately, and focuses the composer.
  */
 export async function createQuickConversation({
@@ -176,15 +229,21 @@ export async function createQuickConversation({
 	if (!agentStore.agentsDetected && agentStore.availableAgents.length === 0) {
 		try {
 			await agentStore.refreshAgents();
-		} catch {
-			// Fall back gracefully to preferred/default provider if detection fails.
+		} catch (error) {
+			logger.warn(
+				'[studioProviderSwitch] Agent detection failed during quick thread create',
+				'StudioProviderSwitch',
+				{ error }
+			);
 		}
 	}
 
+	const latestAgentStore = useAgentStore.getState();
 	const preferred = provider ?? useStudioThreadsStore.getState().defaultCli;
 	const toolType = resolveDefaultConversationProvider(
 		preferred,
-		useAgentStore.getState().availableAgents
+		latestAgentStore.availableAgents,
+		latestAgentStore.agentsDetected
 	);
 	if (!toolType) {
 		notifyToast({
@@ -195,8 +254,26 @@ export async function createQuickConversation({
 		return null;
 	}
 
-	const currentSessions = useSessionStore.getState().sessions;
-	const name = makeUniqueConversationName(currentSessions);
+	const threadsStore = useStudioThreadsStore.getState();
+	threadsStore.addProjectFolder(trimmedDir);
+	const projKey = projectFolderKey(trimmedDir);
+	if (projKey) threadsStore.setProjectCollapsed(projKey, false);
+
+	const sessionStore = useSessionStore.getState();
+	// Reuse an existing empty unstarted thread in the same folder instead of piling up "New thread 2/3".
+	const reusable = findReusableEmptyThread(sessionStore.sessions, trimmedDir);
+	if (reusable) {
+		if (reusable.toolType !== toolType) {
+			switchSessionProviderInline(reusable.id, toolType);
+		}
+		useGroupChatStore.getState().setActiveGroupChatId(null);
+		sessionStore.setActiveSessionId(reusable.id);
+		useUIStore.getState().setActiveFocus('main');
+		setTimeout(() => onFocusComposer?.(), 40);
+		return useSessionStore.getState().sessions.find((s) => s.id === reusable.id) ?? reusable;
+	}
+
+	const name = makeUniqueConversationName(sessionStore.sessions);
 	const newId = generateId();
 	const settings = useSettingsStore.getState();
 
@@ -220,15 +297,18 @@ export async function createQuickConversation({
 		claudeInteractive: newAgentClaudeInteractive(toolType),
 	};
 
-	const threadsStore = useStudioThreadsStore.getState();
-	threadsStore.addProjectFolder(trimmedDir);
-	// Make sure the project group is expanded so the new thread is visible in the Left Bar.
-	const projKey = projectFolderKey(trimmedDir);
-	if (projKey) threadsStore.setProjectCollapsed(projKey, false);
-
-	const sessionStore = useSessionStore.getState();
+	useGroupChatStore.getState().setActiveGroupChatId(null);
 	sessionStore.setSessions((prev) => [...prev, newSession]);
 	sessionStore.setActiveSessionId(newId);
+
+	// Flush immediately so main's first-turn spawn sees the persisted agent record and routing.
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush new thread persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
 
 	void (async () => {
 		try {
@@ -238,20 +318,28 @@ export async function createQuickConversation({
 				gitService.getBranches(trimmedDir),
 				gitService.getTags(trimmedDir),
 			]);
-			updateSessionWith(newId, (s) => ({
-				...s,
-				isGitRepo: true,
-				gitBranches,
-				gitTags,
-				gitRefsCacheTime: Date.now(),
-			}));
-		} catch {
-			// Non-fatal: thread stays usable without git metadata.
+			updateSessionWith(newId, (s) =>
+				s.cwd === trimmedDir
+					? {
+							...s,
+							isGitRepo: true,
+							gitBranches,
+							gitTags,
+							gitRefsCacheTime: Date.now(),
+						}
+					: s
+			);
+		} catch (error) {
+			logger.debug(
+				'[studioProviderSwitch] Background git probe failed for new thread',
+				'StudioProviderSwitch',
+				{ cwd: trimmedDir, error }
+			);
 		}
 	})();
 
 	try {
-		(window as any).maestro?.stats?.recordSessionCreated?.({
+		window.maestro?.stats?.recordSessionCreated?.({
 			sessionId: newId,
 			agentType: toolType,
 			projectPath: trimmedDir,
@@ -259,8 +347,12 @@ export async function createQuickConversation({
 			isRemote: false,
 			isWorktree: false,
 		});
-	} catch {
-		// Stats recording is best-effort.
+	} catch (error) {
+		logger.debug(
+			'[studioProviderSwitch] Failed to record thread creation stat',
+			'StudioProviderSwitch',
+			{ error }
+		);
 	}
 
 	useUIStore.getState().setActiveFocus('main');
@@ -279,6 +371,13 @@ export function promoteConversationToAgent(sessionId: string): boolean {
 		...s,
 		sessionKind: undefined,
 	}));
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush promoted agent persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
 	notifyToast({
 		type: 'info',
 		title: 'Promoted to Agent',
@@ -288,7 +387,9 @@ export function promoteConversationToAgent(sessionId: string): boolean {
 }
 
 /**
- * Relocate a thread's working folder inline (e.g. from the empty-state folder chip).
+ * Relocate an unstarted local thread's working folder inline (e.g. from the empty-state
+ * folder chip). Commits the move synchronously before probing git so a concurrent send
+ * can never start in the old folder while the thread moves to the new one.
  */
 export async function changeConversationFolder(
 	sessionId: string,
@@ -298,36 +399,80 @@ export async function changeConversationFolder(
 	if (!trimmed) return false;
 	const current = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!current) return false;
+	if (isSessionRemote(current)) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Folder not changed',
+			message: 'Remote SSH folders can be changed from Edit Agent.',
+		});
+		return false;
+	}
+	const hasStarted = current.aiTabs.some((t) => t.logs.length > 0 || !!t.agentSessionId);
+	if (hasStarted) {
+		notifyToast({
+			color: 'yellow',
+			title: 'Folder locked',
+			message: 'Start a new thread to work in a different folder.',
+		});
+		return false;
+	}
 	const blocker = workingDirectoryChangeBlocker(current);
 	if (blocker) {
 		notifyToast({ color: 'yellow', title: 'Folder not changed', message: blocker });
 		return false;
 	}
 
-	let isGitRepo = false;
-	let gitBranches: string[] | undefined;
-	let gitTags: string[] | undefined;
-	let gitRefsCacheTime: number | undefined;
-	try {
-		isGitRepo = await gitService.isRepo(trimmed);
-		if (isGitRepo) {
-			[gitBranches, gitTags] = await Promise.all([
+	let moved = false;
+	updateSessionWith(sessionId, (s) => {
+		if (
+			workingDirectoryChangeBlocker(s) ||
+			s.aiTabs.some((t) => t.logs.length > 0 || !!t.agentSessionId)
+		) {
+			return s;
+		}
+		const relocated = withWorkingDirectory(s, trimmed);
+		if (relocated === s) return s;
+		moved = true;
+		return { ...relocated, isGitRepo: false };
+	});
+	if (!moved) return false;
+
+	useStudioThreadsStore.getState().addProjectFolder(trimmed);
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush relocated thread persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
+
+	void (async () => {
+		try {
+			const isGitRepo = await gitService.isRepo(trimmed);
+			if (!isGitRepo) return;
+			const [gitBranches, gitTags] = await Promise.all([
 				gitService.getBranches(trimmed),
 				gitService.getTags(trimmed),
 			]);
-			gitRefsCacheTime = Date.now();
+			updateSessionWith(sessionId, (s) =>
+				s.cwd === trimmed
+					? {
+							...s,
+							isGitRepo: true,
+							gitBranches,
+							gitTags,
+							gitRefsCacheTime: Date.now(),
+						}
+					: s
+			);
+		} catch (error) {
+			logger.debug(
+				'[studioProviderSwitch] Background git probe failed after folder change',
+				'StudioProviderSwitch',
+				{ cwd: trimmed, error }
+			);
 		}
-	} catch {
-		// Non-fatal
-	}
+	})();
 
-	updateSessionWith(sessionId, (s) => ({
-		...withWorkingDirectory(s, trimmed),
-		isGitRepo,
-		gitBranches,
-		gitTags,
-		gitRefsCacheTime,
-	}));
-	useStudioThreadsStore.getState().addProjectFolder(trimmed);
 	return true;
 }

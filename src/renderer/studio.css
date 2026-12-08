@@ -2233,7 +2233,13 @@ html[data-studio] [data-studio-diff-actions] button:disabled {
    Single conversations grouped by project folder sit above long-lasting agents
    with clean single-line rows and hover/active washes in both dark and light themes.
    ---------------------------------------------------------------------------- */
-html[data-studio] [data-studio-threads-section] [data-studio-project] > div:first-child:hover {
+html[data-studio] [data-studio-sidebar-action]:hover,
+html[data-studio] [data-studio-hover-btn]:hover,
+html[data-studio] [data-studio-handoff-clear]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-project-header]:hover {
 	background-color: var(--studio-hover) !important;
 }
 
@@ -2241,12 +2247,20 @@ html[data-studio] [data-studio-threads-section] [data-studio-thread] {
 	position: relative;
 }
 
-html[data-studio] [data-studio-threads-section] [data-studio-thread]:hover {
+html[data-studio] [data-studio-threads-section] [data-studio-thread]:hover,
+html[data-studio] [data-studio-threads-section] [data-studio-thread]:focus-within {
 	background-color: var(--studio-hover) !important;
 }
 
 html[data-studio] [data-studio-threads-section] [data-studio-thread][data-thread-active] {
 	background-color: var(--studio-active) !important;
+	box-shadow: inset 2px 0 0 var(--accent-color);
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-keyboard-selected]:not([data-thread-active]) {
+	background-color: var(--studio-hover) !important;
 	box-shadow: inset 2px 0 0 var(--accent-color);
 }
 
@@ -2272,6 +2286,21 @@ html[data-studio][data-theme-mode='light']
 
 html[data-studio] [data-studio-threads-section] [data-studio-thread-time] {
 	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-actions] {
+	background: linear-gradient(90deg, transparent 0%, var(--bg-sidebar) 24%);
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active]
+	[data-studio-thread-actions] {
+	background: linear-gradient(
+		90deg,
+		transparent 0%,
+		color-mix(in srgb, var(--text-main) 10%, var(--bg-sidebar)) 24%
+	);
 }
 
 html[data-studio] [data-studio-threads-section] [data-studio-thread-cli],
@@ -2308,7 +2337,8 @@ html[data-studio] [data-studio-empty-folder-picker]:hover {
 	border-color: var(--studio-line-strong) !important;
 }
 
-html[data-studio] [data-studio-provider-menu] [data-provider-option]:hover {
+html[data-studio] [data-studio-provider-menu] [data-provider-row][data-highlighted],
+html[data-studio] [data-studio-provider-menu] [data-provider-row]:hover {
 	background-color: var(--studio-hover) !important;
 }
 
@@ -2316,14 +2346,14 @@ html[data-studio] [data-studio-new-thread-popover] button:hover {
 	background-color: var(--studio-hover) !important;
 }
 
+html[data-studio] [data-studio-new-thread-popover] input::placeholder {
+	color: var(--studio-muted);
+	opacity: 1;
+}
+
 html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] input {
 	background-color: var(--studio-card);
 	border-color: var(--studio-line-strong) !important;
-}
-
-html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] input::placeholder {
-	color: var(--studio-muted);
-	opacity: 1;
 }
 
 html[data-studio][data-theme-mode='light'] [data-studio-empty-folder-picker] {

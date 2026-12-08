@@ -590,3 +590,39 @@ export function takePendingMergedContext(sessionId: string, tabId: string, promp
 	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingMergedContext: undefined }));
 	return prependMergedContext(prompt, context);
 }
+
+/**
+ * Claim a tab's destination-bound `pendingProviderHandoff` (queued by an inline
+ * mid-thread CLI switch) when sending to `targetProvider`. Clears stale handoffs
+ * targeting a different provider without injecting them, and returns the claimed
+ * handoff so callers can restore it if spawn fails before the turn begins.
+ */
+export function takePendingProviderHandoff(
+	sessionId: string,
+	tabId: string,
+	targetProvider: Session['toolType'],
+	prompt: string
+): { prompt: string; claimed?: NonNullable<AITab['pendingProviderHandoff']> } {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	const handoff = session?.aiTabs.find((t) => t.id === tabId)?.pendingProviderHandoff;
+	if (!handoff) return { prompt };
+	updateAiTab(sessionId, tabId, (tab) => ({ ...tab, pendingProviderHandoff: undefined }));
+	if (handoff.toProvider !== targetProvider) {
+		return { prompt };
+	}
+	return { prompt: prependMergedContext(prompt, handoff.context), claimed: handoff };
+}
+
+/** Restore a claimed provider handoff if spawn fails before the turn starts. */
+export function restorePendingProviderHandoff(
+	sessionId: string,
+	tabId: string,
+	claimed: NonNullable<AITab['pendingProviderHandoff']> | undefined
+): void {
+	if (!claimed) return;
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	if (!session || session.toolType !== claimed.toProvider) return;
+	updateAiTab(sessionId, tabId, (tab) =>
+		tab.pendingProviderHandoff ? tab : { ...tab, pendingProviderHandoff: claimed }
+	);
+}

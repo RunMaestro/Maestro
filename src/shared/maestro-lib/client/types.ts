@@ -229,6 +229,8 @@ export interface AgentCreateInput {
 	autoRunFolderPath?: string;
 	nudgeMessage?: string;
 	newSessionMessage?: string;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = quick project thread. */
+	sessionKind?: 'agent' | 'conversation';
 }
 
 /**
@@ -344,6 +346,8 @@ export interface AgentPatch {
 	codexTransport?: CodexTransport | null;
 	/** Optional native protocol mode. `current` and `null` are stored as unset. */
 	harnessControlMode?: HarnessControlMode | null;
+	/** Studio Left Bar kind. `'agent'` and `null` are stored as unset (default long-lasting agent). */
+	sessionKind?: 'agent' | 'conversation' | null;
 }
 
 export type AgentPatchField = keyof AgentPatch;

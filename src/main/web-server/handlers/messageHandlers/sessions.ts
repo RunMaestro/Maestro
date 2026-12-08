@@ -138,6 +138,9 @@ export function handleCreateSession(
 	if (message.harnessControlMode === 'native' || message.harnessControlMode === 'current') {
 		config.harnessControlMode = message.harnessControlMode;
 	}
+	if (message.sessionKind === 'agent' || message.sessionKind === 'conversation') {
+		config.sessionKind = message.sessionKind;
+	}
 	const hasConfig = Object.keys(config).length > 0;
 
 	ctx.callbacks

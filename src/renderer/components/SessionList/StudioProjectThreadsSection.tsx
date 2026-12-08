@@ -11,9 +11,8 @@ import {
 } from 'lucide-react';
 import type { Session, Theme } from '../../types';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
-import { useSessionStore } from '../../stores/sessionStore';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { formatRelativeTime } from '../../../shared/formatters';
+import { humanizeDuration } from '../../../shared/duration';
 import { hasUnreadVisibleTab } from '../../utils/tabHelpers';
 import { pickDirectory } from '../../services/pathPicker';
 import {
@@ -24,6 +23,7 @@ import {
 	getSessionActivityTimestamp,
 	groupConversationsByProject,
 } from '../../utils/studioThreads';
+import { sidebarNavKey } from '../../utils/sidebarRowOrder';
 
 interface StudioProjectThreadsSectionProps {
 	theme: Theme;
@@ -33,6 +33,12 @@ interface StudioProjectThreadsSectionProps {
 	onSelectSession: (sessionId: string) => void;
 	onDeleteSession?: (sessionId: string) => void;
 	onContextMenu?: (e: React.MouseEvent, session: Session) => void;
+	navIndexMap?: Map<string, number>;
+	sortedSessionIndexById?: Map<string, number>;
+	selectedSidebarIndex?: number;
+	activeFocus?: string;
+	sidebarExtraSelection?: { kind: string } | null;
+	getSessionJumpNumber?: (sessionId: string) => string | null;
 }
 
 function focusComposerTextarea() {
@@ -45,15 +51,12 @@ function shortCliLabel(toolType: string): string {
 	return name.replace(/ Code$/i, '').replace(/ CLI$/i, '');
 }
 
-function compactRelativeTime(timestamp: number): string {
-	const raw = formatRelativeTime(timestamp);
-	return raw
-		.replace(/^just now$/i, 'now')
-		.replace(/\s+ago$/i, '')
-		.replace(/(\d+)\s*min(s|ute|utes)?/i, '$1m')
-		.replace(/(\d+)\s*hr(s)?/i, '$1h')
-		.replace(/(\d+)\s*hour(s)?/i, '$1h')
-		.replace(/(\d+)\s*day(s)?/i, '$1d');
+function compactRelativeAge(timestamp: number): string {
+	return humanizeDuration(Math.max(0, Date.now() - timestamp), {
+		units: ['year', 'month', 'week', 'day', 'hour', 'minute'],
+		maxUnits: 1,
+		fallback: 'now',
+	});
 }
 
 /**
@@ -71,6 +74,12 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	onSelectSession,
 	onDeleteSession,
 	onContextMenu,
+	navIndexMap,
+	sortedSessionIndexById,
+	selectedSidebarIndex = -1,
+	activeFocus,
+	sidebarExtraSelection,
+	getSessionJumpNumber,
 }: StudioProjectThreadsSectionProps) {
 	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
 	const collapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
@@ -102,29 +111,6 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 		}
 	}, [projectGroups]);
 
-	const handleDeleteThread = useCallback(
-		(thread: Session) => {
-			const hasMessages = thread.aiTabs.some((tab) =>
-				tab.logs.some(
-					(entry) => entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai'
-				)
-			);
-			const isBusy = thread.state === 'busy' || thread.aiTabs.some((t) => t.state === 'busy');
-			if (!hasMessages && !isBusy) {
-				// Empty throwaway thread: delete immediately without a confirmation dialog.
-				const store = useSessionStore.getState();
-				const remaining = store.sessions.filter((s) => s.id !== thread.id);
-				store.setSessions(remaining);
-				if (store.activeSessionId === thread.id) {
-					store.setActiveSessionId(remaining[0]?.id ?? '');
-				}
-				return;
-			}
-			onDeleteSession?.(thread.id);
-		},
-		[onDeleteSession]
-	);
-
 	if (projectGroups.length === 0) return null;
 
 	return (
@@ -142,7 +128,8 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 					title="Add project folder"
 					aria-label="Add project folder"
 					data-section-action
-					className="p-1 rounded transition-opacity hover:bg-white/10"
+					data-studio-hover-btn
+					className="p-1 rounded transition-colors"
 					style={{ color: theme.colors.textDim }}
 				>
 					<Plus className="w-3 h-3" />
@@ -155,38 +142,46 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 					return (
 						<div key={project.key} data-studio-project={project.name} className="flex flex-col">
 							<div
-								className="group/proj mx-2 px-2 py-1 rounded-md flex items-center gap-1.5 cursor-pointer hover:bg-white/5 transition-colors"
-								onClick={() => toggleProjectCollapsed(project.key)}
-								title={project.path}
+								data-studio-project-header
+								className="group/proj mx-2 px-1.5 py-0.5 rounded-md flex items-center gap-1 transition-colors"
 							>
-								<span
-									className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
-									style={{ color: theme.colors.textDim }}
+								<button
+									type="button"
+									aria-expanded={!isCollapsed}
+									onClick={() => toggleProjectCollapsed(project.key)}
+									title={project.path}
+									className="flex items-center gap-1.5 flex-1 min-w-0 py-0.5 px-0.5 text-left rounded"
 								>
-									{isCollapsed ? (
-										<ChevronRight className="w-3 h-3" />
-									) : (
-										<ChevronDown className="w-3 h-3" />
-									)}
-								</span>
-								<Folder className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
-								<span
-									className="text-xs font-medium truncate flex-1"
-									style={{ color: theme.colors.textMain }}
-								>
-									{project.name}
-								</span>
+									<span
+										className="w-3.5 h-3.5 flex items-center justify-center shrink-0"
+										style={{ color: theme.colors.textDim }}
+									>
+										{isCollapsed ? (
+											<ChevronRight className="w-3 h-3" />
+										) : (
+											<ChevronDown className="w-3 h-3" />
+										)}
+									</span>
+									<Folder
+										className="w-3.5 h-3.5 shrink-0"
+										style={{ color: theme.colors.textDim }}
+									/>
+									<span
+										className="text-xs font-medium truncate flex-1"
+										style={{ color: theme.colors.textMain }}
+									>
+										{project.name}
+									</span>
+								</button>
 
 								{project.threads.length === 0 && project.saved && (
 									<button
 										type="button"
-										onClick={(e) => {
-											e.stopPropagation();
-											removeProjectFolder(project.path);
-										}}
+										data-studio-hover-btn
+										onClick={() => removeProjectFolder(project.path)}
 										title={`Remove ${project.name} from projects`}
 										aria-label={`Remove ${project.name} from projects`}
-										className="p-0.5 rounded opacity-0 group-hover/proj:opacity-70 hover:!opacity-100 hover:bg-white/10 transition-opacity"
+										className="p-0.5 rounded opacity-0 group-hover/proj:opacity-80 focus-visible:opacity-100 hover:!opacity-100 transition-opacity"
 										style={{ color: theme.colors.textDim }}
 									>
 										<X className="w-3 h-3" />
@@ -196,13 +191,11 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 								<button
 									type="button"
 									data-studio-project-new-thread={project.name}
-									onClick={(e) => {
-										e.stopPropagation();
-										handleNewThreadInProject(project.path);
-									}}
+									data-studio-hover-btn
+									onClick={() => handleNewThreadInProject(project.path)}
 									title={`New thread in ${project.name}`}
 									aria-label={`New thread in ${project.name}`}
-									className="p-0.5 rounded opacity-45 group-hover/proj:opacity-100 focus-visible:opacity-100 hover:bg-white/10 transition-opacity shrink-0"
+									className="p-0.5 rounded opacity-55 group-hover/proj:opacity-100 focus-visible:opacity-100 transition-opacity shrink-0"
 									style={{ color: theme.colors.textMain }}
 								>
 									<Plus className="w-3.5 h-3.5" />
@@ -214,15 +207,28 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 									{project.threads.length === 0 ? (
 										<button
 											type="button"
+											data-studio-hover-btn
 											onClick={() => handleNewThreadInProject(project.path)}
-											className="mx-2 px-3 py-1 rounded text-left text-xs italic opacity-60 hover:opacity-100 hover:bg-white/5 transition-colors"
+											className="mx-2 px-3 py-1 rounded text-left text-xs italic transition-colors"
 											style={{ color: theme.colors.textDim }}
 										>
 											Start a thread…
 										</button>
 									) : (
 										project.threads.map((thread) => {
-											const isActive = activeSessionId === thread.id && !activeGroupChatId;
+											const isActive =
+												activeSessionId === thread.id &&
+												!activeGroupChatId &&
+												sidebarExtraSelection?.kind !== 'starred';
+											const navKey = sidebarNavKey('flat', thread.id);
+											const globalIdx =
+												navIndexMap?.get(navKey) ?? sortedSessionIndexById?.get(thread.id) ?? -1;
+											const isKeyboardSelected =
+												activeFocus === 'sidebar' &&
+												!sidebarExtraSelection &&
+												globalIdx >= 0 &&
+												globalIdx === selectedSidebarIndex;
+											const jumpNumber = getSessionJumpNumber?.(thread.id) ?? null;
 											const isBusy =
 												thread.state === 'busy' || thread.aiTabs.some((t) => t.state === 'busy');
 											const hasUnread = !isActive && hasUnreadVisibleTab(thread.aiTabs);
@@ -233,64 +239,75 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 											return (
 												<div
 													key={thread.id}
-													role="button"
-													tabIndex={0}
 													data-studio-thread={thread.id}
 													data-thread-active={isActive || undefined}
-													onClick={() => onSelectSession(thread.id)}
+													data-thread-keyboard-selected={isKeyboardSelected || undefined}
+													data-nav-key={globalIdx >= 0 ? `idx:${globalIdx}` : undefined}
 													onContextMenu={(e) => onContextMenu?.(e, thread)}
-													onKeyDown={(e) => {
-														if (e.key === 'Enter' || e.key === ' ') {
-															e.preventDefault();
-															onSelectSession(thread.id);
-														}
-													}}
-													className="group/thread mx-2 px-2 h-7 rounded-md flex items-center gap-2 cursor-pointer transition-colors"
+													className="group/thread relative mx-2 px-2 h-7 rounded-md flex items-center gap-2 transition-colors"
 													style={{ color: theme.colors.textMain }}
-													title={`${thread.name} · ${getAgentDisplayName(thread.toolType)}`}
 												>
-													{/* Leading status slot aligned with Studio's status column */}
-													<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-														{isBusy ? (
-															<Loader2
-																className="w-3 h-3 animate-spin"
-																style={{ color: theme.colors.accent }}
-															/>
-														) : hasUnread ? (
-															<span
-																className="w-2 h-2 rounded-full"
-																style={{ backgroundColor: theme.colors.accent }}
-															/>
-														) : isError ? (
-															<span
-																className="w-2 h-2 rounded-full"
-																style={{ backgroundColor: theme.colors.error }}
-															/>
-														) : isWaiting ? (
-															<span
-																className="w-2 h-2 rounded-full"
-																style={{ backgroundColor: theme.colors.warning }}
-															/>
-														) : null}
-													</span>
-
-													<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
-														{thread.name}
-													</span>
-
-													{/* Resting right column: compact relative time */}
-													<span
-														data-studio-thread-time
-														className="text-xs-plus leading-none tabular-nums shrink-0 group-hover/thread:hidden"
-														style={{ color: theme.colors.textDim }}
+													<button
+														type="button"
+														onClick={() => onSelectSession(thread.id)}
+														title={`${thread.name} - ${getAgentDisplayName(thread.toolType)}`}
+														className="flex items-center gap-2 flex-1 min-w-0 h-full text-left"
 													>
-														{compactRelativeTime(lastActivity)}
-													</span>
+														{/* Leading status slot aligned with Studio's status column */}
+														<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+															{isBusy ? (
+																<Loader2
+																	className="w-3 h-3 animate-spin"
+																	style={{ color: theme.colors.accent }}
+																/>
+															) : hasUnread ? (
+																<span
+																	className="w-2 h-2 rounded-full"
+																	style={{ backgroundColor: theme.colors.accent }}
+																/>
+															) : isError ? (
+																<span
+																	className="w-2 h-2 rounded-full"
+																	style={{ backgroundColor: theme.colors.error }}
+																/>
+															) : isWaiting ? (
+																<span
+																	className="w-2 h-2 rounded-full"
+																	style={{ backgroundColor: theme.colors.warning }}
+																/>
+															) : null}
+														</span>
 
-													{/* Hover right column: CLI tag + Promote + Delete */}
+														<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
+															{thread.name}
+														</span>
+
+														{jumpNumber && (
+															<span
+																className="text-2xs font-mono tabular-nums px-1 rounded shrink-0"
+																style={{
+																	color: theme.colors.textDim,
+																	backgroundColor: `${theme.colors.textMain}10`,
+																}}
+															>
+																{jumpNumber}
+															</span>
+														)}
+
+														{/* Resting right column: compact relative age */}
+														<span
+															data-studio-thread-time
+															className="text-xs-plus leading-none tabular-nums shrink-0 group-hover/thread:opacity-0 group-focus-within/thread:opacity-0 transition-opacity"
+															style={{ color: theme.colors.textDim }}
+														>
+															{compactRelativeAge(lastActivity)}
+														</span>
+													</button>
+
+													{/* Hover & focus-within trailing overlay: keeps title width stable and actions keyboard-reachable */}
 													<span
 														data-studio-thread-actions
-														className="hidden group-hover/thread:flex items-center gap-0.5 shrink-0"
+														className="absolute right-1.5 top-1/2 -translate-y-1/2 flex items-center gap-0.5 pl-2 opacity-0 pointer-events-none group-hover/thread:opacity-100 group-hover/thread:pointer-events-auto group-focus-within/thread:opacity-100 group-focus-within/thread:pointer-events-auto transition-opacity"
 													>
 														<span
 															data-studio-thread-cli
@@ -305,10 +322,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 														<button
 															type="button"
 															data-studio-thread-promote
-															onClick={(e) => {
-																e.stopPropagation();
-																promoteConversationToAgent(thread.id);
-															}}
+															onClick={() => promoteConversationToAgent(thread.id)}
 															title="Promote to long-lasting agent"
 															aria-label={`Promote ${thread.name} to agent`}
 															className="p-0.5 rounded transition-colors"
@@ -319,10 +333,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 														<button
 															type="button"
 															data-studio-thread-delete
-															onClick={(e) => {
-																e.stopPropagation();
-																handleDeleteThread(thread);
-															}}
+															onClick={() => onDeleteSession?.(thread.id)}
 															title="Delete thread"
 															aria-label={`Delete thread ${thread.name}`}
 															className="p-0.5 rounded transition-colors"

@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Star, Terminal } from 'lucide-react';
 import type { Session, Theme, ToolType } from '../../../types';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
@@ -8,6 +8,8 @@ import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
 import { switchSessionProviderInline } from '../../../services/studioProviderSwitch';
 import { resolveDefaultConversationProvider } from '../../../utils/studioThreads';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { isSessionRemote } from '../../../utils/sessionHelpers';
+import { logger } from '../../../utils/logger';
 
 interface ProviderPickerPillProps {
 	theme: Theme;
@@ -18,13 +20,14 @@ interface ProviderPickerPillProps {
 }
 
 /**
- * Inline CLI / provider switcher right in the composer toolbar.
+ * Studio inline CLI / provider switcher right in the composer toolbar.
  *
- * Works on both lightweight single conversations and long-lasting agents:
+ * Strictly Studio-only and local-only (SSH/hosted agents keep their remote
+ * configuration flow). Works on both single conversations and long-lasting agents:
  * - Before first send: switches CLI immediately and refreshes available models.
- * - Mid-thread: parks the current CLI's native session, resumes a parked target
- *   session if one exists, or hands off compact prior-turn context seamlessly.
- * - Lets you star any installed CLI as your default for 1-click new threads.
+ * - Mid-thread: parks every tab's outgoing CLI session, resumes parked target
+ *   sessions, and hands off unseen prior-turn context via `pendingProviderHandoff`.
+ * - Lets you star any installed CLI as your default for new threads.
  */
 export const ProviderPickerPill = memo(function ProviderPickerPill({
 	theme,
@@ -35,6 +38,8 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	const [open, setOpen] = useState(false);
 	const [highlightedIndex, setHighlightedIndex] = useState(0);
 	const containerRef = useRef<HTMLDivElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const menuId = useId();
 
 	const studio = useSettingsStore(selectStudioEnabled);
 	const availableAgents = useAgentStore((s) => s.availableAgents);
@@ -43,17 +48,22 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	const savedDefaultCli = useStudioThreadsStore((s) => s.defaultCli);
 	const setDefaultCli = useStudioThreadsStore((s) => s.setDefaultCli);
 
-	// Hide in terminal mode, on terminal-only agents, or on hosted mirrors (provider swap is local).
+	// Studio-only, AI mode, local non-hosted agents only.
 	const visible =
-		!isTerminalMode && !!session && session.toolType !== 'terminal' && !session.liftedTo;
+		studio &&
+		!isTerminalMode &&
+		!!session &&
+		session.toolType !== 'terminal' &&
+		!session.liftedTo &&
+		!isSessionRemote(session);
 
-	// Trigger agent detection lazily once when rendered or opened.
 	useEffect(() => {
 		if (!visible || agentsDetected) return;
-		void refreshAgents().catch(() => {});
+		void refreshAgents().catch((error) => {
+			logger.warn('[ProviderPickerPill] Failed to refresh detected CLIs', undefined, { error });
+		});
 	}, [visible, agentsDetected, refreshAgents]);
 
-	// Close on outside pointer down or Escape.
 	useEffect(() => {
 		if (!open) return;
 		const onPointerDown = (e: MouseEvent) => {
@@ -63,6 +73,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 			if (e.key === 'Escape') {
 				e.stopPropagation();
 				setOpen(false);
+				triggerRef.current?.focus();
 			}
 		};
 		document.addEventListener('mousedown', onPointerDown);
@@ -78,16 +89,23 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 		return session.aiTabs.find((t) => t.id === session.activeTabId) ?? session.aiTabs[0];
 	}, [session]);
 
+	const visibleTabCount = useMemo(
+		() => (session ? session.aiTabs.filter((t) => !t.hidden).length : 0),
+		[session]
+	);
+
 	const isBusy =
 		!!session &&
 		(session.state === 'busy' ||
 			session.state === 'connecting' ||
 			session.aiTabs.some((t) => t.state === 'busy'));
 
-	const hasPriorTurns = !!activeTab?.logs.some(
-		(entry) =>
-			(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
-			entry.text.trim().length > 0
+	const hasPriorTurns = !!session?.aiTabs.some((tab) =>
+		tab.logs.some(
+			(entry) =>
+				(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
+				entry.text.trim().length > 0
+		)
 	);
 
 	const providerChoices = useMemo(() => {
@@ -102,14 +120,15 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	}, [availableAgents, session]);
 
 	const effectiveDefaultCli = useMemo(
-		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents),
-		[savedDefaultCli, availableAgents]
+		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents, agentsDetected),
+		[savedDefaultCli, availableAgents, agentsDetected]
 	);
 
 	const handleSelect = useCallback(
 		(destination: ToolType) => {
 			if (!session) return;
 			setOpen(false);
+			triggerRef.current?.focus();
 			if (destination === session.toolType) return;
 			switchSessionProviderInline(session.id, destination);
 		},
@@ -121,8 +140,10 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 			if (!open) {
 				if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
 					e.preventDefault();
-					if (!isBusy) {
+					if (!isBusy && session) {
 						onMenuOpen?.();
+						const idx = providerChoices.indexOf(session.toolType);
+						setHighlightedIndex(idx >= 0 ? idx : 0);
 						setOpen(true);
 					}
 				}
@@ -137,22 +158,27 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 					(idx) =>
 						(idx - 1 + Math.max(providerChoices.length, 1)) % Math.max(providerChoices.length, 1)
 				);
-			} else if (e.key === 'Enter') {
+			} else if (e.key === 'Enter' || e.key === ' ') {
 				e.preventDefault();
 				const target = providerChoices[highlightedIndex];
 				if (target) handleSelect(target);
 			}
 		},
-		[open, isBusy, onMenuOpen, providerChoices, highlightedIndex, handleSelect]
+		[open, isBusy, session, onMenuOpen, providerChoices, highlightedIndex, handleSelect]
 	);
 
 	if (!visible || !session) return null;
 
 	const currentLabel = getAgentDisplayName(session.toolType);
+	const activeOptionId =
+		open && providerChoices[highlightedIndex]
+			? `${menuId}-opt-${providerChoices[highlightedIndex]}`
+			: undefined;
 
 	return (
 		<div className="relative" ref={containerRef} data-tour="provider-selector">
 			<button
+				ref={triggerRef}
 				type="button"
 				disabled={isBusy}
 				onClick={() => {
@@ -167,6 +193,8 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 				onKeyDown={handleTriggerKeyDown}
 				aria-haspopup="menu"
 				aria-expanded={open}
+				aria-controls={open ? menuId : undefined}
+				aria-activedescendant={activeOptionId}
 				aria-label={`CLI provider: ${currentLabel}`}
 				title={
 					isBusy
@@ -176,19 +204,11 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 				className={`flex items-center gap-1 text-2xs px-2 py-1 rounded-full transition-all ${
 					isBusy ? 'opacity-40 cursor-not-allowed' : 'cursor-pointer opacity-75 hover:opacity-100'
 				}`}
-				style={
-					studio
-						? {
-								color: theme.colors.textDim,
-								backgroundColor: 'transparent',
-								border: '1px solid transparent',
-							}
-						: {
-								backgroundColor: `${theme.colors.accent}10`,
-								color: theme.colors.accent,
-								border: `1px solid ${theme.colors.accent}25`,
-							}
-				}
+				style={{
+					color: theme.colors.textDim,
+					backgroundColor: 'transparent',
+					border: '1px solid transparent',
+				}}
 			>
 				<Terminal className="w-3 h-3 shrink-0" />
 				<span className="truncate max-w-[120px]">{currentLabel}</span>
@@ -197,10 +217,11 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 
 			{open && (
 				<div
+					id={menuId}
 					role="menu"
 					aria-label="Choose CLI provider"
 					data-studio-provider-menu
-					className="absolute bottom-full left-0 mb-1.5 rounded-lg z-50 min-w-[236px] py-1 overflow-hidden"
+					className="absolute bottom-full left-0 mb-1.5 rounded-lg z-50 min-w-[244px] py-1 overflow-hidden"
 					style={{ ...elevatedSurfaceStyle(theme) }}
 				>
 					<div
@@ -220,35 +241,42 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 							return (
 								<div
 									key={providerId}
-									role="menuitemradio"
-									aria-checked={isCurrent}
-									tabIndex={-1}
+									data-provider-row={providerId}
+									data-highlighted={isHighlighted || undefined}
 									onMouseEnter={() => setHighlightedIndex(index)}
-									onClick={() => handleSelect(providerId)}
-									data-provider-option={providerId}
-									className="group px-2.5 py-1.5 mx-1 rounded-md flex items-center gap-2 text-xs cursor-pointer transition-colors"
-									style={{
-										color: isCurrent ? theme.colors.accent : theme.colors.textMain,
-										backgroundColor: isHighlighted ? `${theme.colors.textMain}12` : undefined,
-									}}
+									className="group mx-1 rounded-md flex items-center transition-colors"
 								>
-									<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
-										{isCurrent && <Check className="w-3.5 h-3.5" />}
-									</span>
-									<span className="flex-1 truncate font-medium">
-										{getAgentDisplayName(providerId)}
-									</span>
-									{hasParked && !isCurrent && (
-										<span
-											className="text-2xs px-1.5 py-0.5 rounded-full shrink-0"
-											style={{
-												color: theme.colors.accent,
-												backgroundColor: `${theme.colors.accent}18`,
-											}}
-										>
-											Resume
+									<button
+										id={`${menuId}-opt-${providerId}`}
+										type="button"
+										role="menuitemradio"
+										aria-checked={isCurrent}
+										tabIndex={-1}
+										onClick={() => handleSelect(providerId)}
+										data-provider-option={providerId}
+										className="flex-1 min-w-0 px-2.5 py-1.5 flex items-center gap-2 text-xs text-left cursor-pointer"
+										style={{
+											color: isCurrent ? theme.colors.accent : theme.colors.textMain,
+										}}
+									>
+										<span className="w-3.5 h-3.5 flex items-center justify-center shrink-0">
+											{isCurrent && <Check className="w-3.5 h-3.5" />}
 										</span>
-									)}
+										<span className="flex-1 truncate font-medium">
+											{getAgentDisplayName(providerId)}
+										</span>
+										{hasParked && !isCurrent && (
+											<span
+												className="text-2xs px-1.5 py-0.5 rounded-full shrink-0"
+												style={{
+													color: theme.colors.accent,
+													backgroundColor: `${theme.colors.accent}18`,
+												}}
+											>
+												Resume
+											</span>
+										)}
+									</button>
 									<button
 										type="button"
 										onClick={(e) => {
@@ -265,10 +293,10 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 												? `${getAgentDisplayName(providerId)} is default CLI`
 												: `Set ${getAgentDisplayName(providerId)} as default CLI`
 										}
-										className={`p-0.5 rounded transition-opacity shrink-0 ${
+										className={`mr-1.5 p-1 rounded transition-opacity shrink-0 ${
 											isDefault
 												? 'opacity-100'
-												: 'opacity-0 group-hover:opacity-65 hover:!opacity-100'
+												: 'opacity-0 group-hover:opacity-70 focus-visible:opacity-100 hover:!opacity-100'
 										}`}
 										style={{ color: isDefault ? theme.colors.accent : theme.colors.textDim }}
 									>
@@ -284,7 +312,9 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 							className="px-3 py-1.5 text-xs-plus leading-snug border-t"
 							style={{ color: theme.colors.textDim, borderColor: theme.colors.border }}
 						>
-							Mid-thread switches park this CLI session and hand off recent context.
+							{visibleTabCount > 1
+								? 'Switches this agent across all tabs; parks outgoing CLI sessions and hands off recent context.'
+								: 'Mid-thread switches park this CLI session and hand off recent context.'}
 						</div>
 					)}
 				</div>

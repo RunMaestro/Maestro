@@ -12,6 +12,7 @@ import {
 	Brain,
 	Menu,
 	Command,
+	Pencil,
 } from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
@@ -22,7 +23,7 @@ import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions } from '../../stores/modalStore';
+import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import {
@@ -419,6 +420,17 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 		});
 	}
 	if (studio && isConversationSession(activeSession)) {
+		studioMoreItems.push({
+			id: 'rename-thread',
+			label: 'Rename Thread',
+			icon: Pencil,
+			onSelect: () => {
+				useModalStore.getState().openModal('renameInstance', {
+					sessionId: activeSession.id,
+					value: activeSession.name,
+				});
+			},
+		});
 		studioMoreItems.push({
 			id: 'promote-agent',
 			label: 'Promote to Agent',
@@ -966,16 +978,6 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 																		: pct >= 75
 																			? theme.colors.warning
 																			: theme.colors.accent;
-																if (studio && isConversationSession(activeSession)) {
-																	studioMoreItems.push({
-																		id: 'promote-agent',
-																		label: 'Promote to Agent',
-																		icon: ArrowUpRight,
-																		onSelect: () => {
-																			promoteConversationToAgent(activeSession.id);
-																		},
-																	});
-																}
 																return (
 																	<div key={key} className="mb-2 last:mb-0">
 																		<div className="flex justify-between items-center mb-1">

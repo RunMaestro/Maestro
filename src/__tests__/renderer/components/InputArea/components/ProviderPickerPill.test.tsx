@@ -2,13 +2,20 @@ import { fireEvent, render, screen } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProviderPickerPill } from '../../../../../renderer/components/InputArea/components/ProviderPickerPill';
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
-import { useSessionStore } from '../../../../../renderer/stores/sessionStore';
+import {
+	restorePendingProviderHandoff,
+	takePendingProviderHandoff,
+	useSessionStore,
+} from '../../../../../renderer/stores/sessionStore';
 import { useStudioThreadsStore } from '../../../../../renderer/stores/studioThreadsStore';
+import { switchSessionProviderInline } from '../../../../../renderer/services/studioProviderSwitch';
 import { mockTheme } from '../../../../helpers/mockTheme';
 import type { Session } from '../../../../../renderer/types';
 
+let studioEnabled = true;
+
 vi.mock('../../../../../renderer/stores/settingsStore', () => ({
-	useSettingsStore: vi.fn((selector) => selector({ encoreFeatures: { studio: true } })),
+	useSettingsStore: vi.fn((selector) => selector({ encoreFeatures: { studio: studioEnabled } })),
 	selectStudioEnabled: (s: { encoreFeatures: { studio?: boolean } }) =>
 		s.encoreFeatures.studio === true,
 }));
@@ -73,8 +80,9 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 	} as Session;
 }
 
-describe('ProviderPickerPill', () => {
+describe('ProviderPickerPill & inline provider handoff', () => {
 	beforeEach(() => {
+		studioEnabled = true;
 		useAgentStore.setState({
 			availableAgents: [
 				{ id: 'claude-code', name: 'Claude Code', command: 'claude', available: true } as any,
@@ -87,8 +95,44 @@ describe('ProviderPickerPill', () => {
 		useStudioThreadsStore.setState({ defaultCli: 'claude-code' });
 	});
 
-	it('switches CLI mid-thread, parks the outgoing session, and queues handoff context', () => {
+	it('hides when Studio is off or session is SSH-remote', () => {
 		const session = makeSession();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		studioEnabled = false;
+		const { container, rerender } = render(
+			<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={false} />
+		);
+		expect(container).toBeEmptyDOMElement();
+
+		studioEnabled = true;
+		const sshSession = makeSession({
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+		});
+		rerender(<ProviderPickerPill theme={mockTheme} session={sshSession} isTerminalMode={false} />);
+		expect(container).toBeEmptyDOMElement();
+	});
+
+	it('switches CLI mid-thread, parks the outgoing session, and queues typed pendingProviderHandoff without touching pendingMergedContext', () => {
+		const session = makeSession({
+			aiTabs: [
+				{
+					id: 'tab-1',
+					agentSessionId: 'claude-sess-1',
+					name: null,
+					starred: false,
+					pendingMergedContext: 'User merged summary must stay intact',
+					logs: [
+						{ id: 'u1', timestamp: 1, source: 'user', text: 'Investigate flaky test' },
+						{ id: 'a1', timestamp: 2, source: 'stdout', text: 'It races on startup.' },
+					],
+					inputValue: '',
+					stagedImages: [],
+					createdAt: 1000,
+					state: 'idle',
+				},
+			],
+		});
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 
 		render(<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={false} />);
@@ -104,9 +148,83 @@ describe('ProviderPickerPill', () => {
 		expect(updated.aiTabs[0].providerSessions?.['claude-code']?.agentSessionId).toBe(
 			'claude-sess-1'
 		);
+		expect(updated.aiTabs[0].providerSessions?.['claude-code']?.parkedAtLogCount).toBe(2);
 		expect(updated.aiTabs[0].agentSessionId).toBeNull();
-		expect(updated.aiTabs[0].pendingMergedContext).toContain('Investigate flaky test');
+		expect(updated.aiTabs[0].pendingMergedContext).toBe('User merged summary must stay intact');
+		expect(updated.aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
+		expect(updated.aiTabs[0].pendingProviderHandoff?.toProvider).toBe('codex');
+		expect(updated.aiTabs[0].pendingProviderHandoff?.context).toContain('Investigate flaky test');
 		expect(updated.aiTabs[0].logs).toHaveLength(2);
+	});
+
+	it('preserves original fromProvider across A -> B -> C and only hands off intervening turns on A -> B -> A', () => {
+		const session = makeSession();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		// A (Claude) -> B (Codex)
+		switchSessionProviderInline(session.id, 'codex');
+		let current = useSessionStore.getState().sessions[0];
+		expect(current.aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
+		expect(current.aiTabs[0].pendingProviderHandoff?.toProvider).toBe('codex');
+
+		// B (Codex) -> C (OMP) before sending: keeps original fromProvider='claude-code'
+		switchSessionProviderInline(session.id, 'omp');
+		current = useSessionStore.getState().sessions[0];
+		expect(current.aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
+		expect(current.aiTabs[0].pendingProviderHandoff?.toProvider).toBe('omp');
+
+		// Simulate a turn sent under OMP, then switch back to Claude (A)
+		useSessionStore.getState().setSessions((prev) =>
+			prev.map((s) =>
+				s.id !== session.id
+					? s
+					: {
+							...s,
+							aiTabs: s.aiTabs.map((t) => ({
+								...t,
+								pendingProviderHandoff: undefined,
+								logs: [
+									...t.logs,
+									{ id: 'u2', timestamp: 3, source: 'user', text: 'OMP added a guard' },
+									{ id: 'a2', timestamp: 4, source: 'stdout', text: 'Guard added in auth.ts' },
+								],
+							})),
+						}
+			)
+		);
+		switchSessionProviderInline(session.id, 'claude-code');
+		current = useSessionStore.getState().sessions[0];
+		// Claude resumed its parked session, and only gets the intervening OMP turns in handoff
+		expect(current.aiTabs[0].agentSessionId).toBe('claude-sess-1');
+		expect(current.aiTabs[0].pendingProviderHandoff?.context).toContain('OMP added a guard');
+		expect(current.aiTabs[0].pendingProviderHandoff?.context).not.toContain(
+			'Investigate flaky test'
+		);
+	});
+
+	it('claims pendingProviderHandoff only for matching destination and restores on spawn failure', () => {
+		const session = makeSession();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		switchSessionProviderInline(session.id, 'codex');
+
+		// Matching provider consumes it
+		const matched = takePendingProviderHandoff(session.id, 'tab-1', 'codex', 'Hello');
+		expect(matched.claimed?.toProvider).toBe('codex');
+		expect(matched.prompt).toContain('Investigate flaky test');
+		expect(matched.prompt).toContain('Hello');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff).toBeUndefined();
+
+		// Restoring after spawn error puts it back
+		restorePendingProviderHandoff(session.id, 'tab-1', matched.claimed);
+		expect(
+			useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff?.toProvider
+		).toBe('codex');
+
+		// Mismatched provider drops stale handoff without injecting it
+		const mismatched = takePendingProviderHandoff(session.id, 'tab-1', 'claude-code', 'Hello');
+		expect(mismatched.claimed).toBeUndefined();
+		expect(mismatched.prompt).toBe('Hello');
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff).toBeUndefined();
 	});
 
 	it('disables switching while a turn is busy', () => {

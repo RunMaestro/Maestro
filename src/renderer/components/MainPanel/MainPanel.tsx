@@ -1201,7 +1201,7 @@ export const MainPanel = React.memo(
 			const hideSingleConversationTabs =
 				studio &&
 				isConversationSession(activeSession) &&
-				(activeSession.aiTabs?.length ?? 0) <= 1 &&
+				(activeSession.aiTabs?.filter((t) => !t.hidden).length ?? 0) <= 1 &&
 				(activeSession.filePreviewTabs?.length ?? 0) === 0 &&
 				(activeSession.terminalTabs?.length ?? 0) === 0 &&
 				(activeSession.browserTabs?.length ?? 0) === 0 &&

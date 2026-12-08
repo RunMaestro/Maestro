@@ -49,7 +49,9 @@ import { withoutDesignPickPageText } from '../utils/designModePicker';
 import {
 	useSessionStore,
 	selectSessionById,
+	restorePendingProviderHandoff,
 	takePendingMergedContext,
+	takePendingProviderHandoff,
 	updateSessionWith,
 } from './sessionStore';
 import { probeSessionAiProcesses } from '../services/process';
@@ -659,6 +661,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 
 		let synopsisBeforeCommand: Session['pendingAICommandForSynopsis'];
 		let commandSynopsisWritten = false;
+		let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 		const plainQueueKey =
 			managedQueue && !item.crossAgentMention ? item.pendingAdmissionId : undefined;
 		if (plainQueueKey && pendingPlainQueueDispatches.has(plainQueueKey)) return false;
@@ -749,27 +752,35 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				// A queued message that is the tab's FIRST turn opens a new provider
 				// session, so it carries the New Session Message like a typed one does.
 				// A message queued behind a running turn resumes, and gets nothing.
-				const effectivePrompt = managedQueue
-					? prependNewSessionMessageOnFirstTurn(
-							messagePrompt,
+				let effectivePrompt: string;
+				if (managedQueue) {
+					effectivePrompt = prependNewSessionMessageOnFirstTurn(
+						messagePrompt,
+						session.newSessionMessage,
+						tabAgentSessionId
+					);
+				} else {
+					const mergedPrompt = takePendingMergedContext(
+						sessionId,
+						targetTab.id,
+						prependNewSessionMessageOnFirstTurn(
+							withTurnAgentText(messagePrompt, { agentContext: item.agentContext }),
 							session.newSessionMessage,
 							tabAgentSessionId
 						)
-					: appendAgentNotes(
-							withMentionTurnNotes(
-								takePendingMergedContext(
-									sessionId,
-									targetTab.id,
-									prependNewSessionMessageOnFirstTurn(
-										withTurnAgentText(messagePrompt, { agentContext: item.agentContext }),
-										session.newSessionMessage,
-										tabAgentSessionId
-									)
-								),
-								mentionDispatch
-							),
-							item.agentNotes
-						);
+					);
+					const handoffResult = takePendingProviderHandoff(
+						sessionId,
+						targetTab.id,
+						session.toolType,
+						mergedPrompt
+					);
+					claimedProviderHandoff = handoffResult.claimed;
+					effectivePrompt = appendAgentNotes(
+						withMentionTurnNotes(handoffResult.prompt, mentionDispatch),
+						item.agentNotes
+					);
+				}
 
 				// NOTE: The user-visible log entry for this message is appended by the
 				// caller that dequeued the item (e.g. useAgentListeners onExit,
@@ -796,6 +807,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 				});
 
 				if (deps.isCancelled?.()) {
+					restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
 					updateSessionWith(sessionId, (s) => applyQueuedItemRelease(s, targetTab.id));
 					return false;
 				}
@@ -1135,6 +1147,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					);
 				throw error; // host journal owns uncertainty; never recreate/resume this row
 			}
+
+			restorePendingProviderHandoff(sessionId, targetTab.id, claimedProviderHandoff);
 
 			// This is the ONE owner of dispatch-failure recovery. It used to only do
 			// the bookkeeping half (idle the tab, write an error frame) and leave the
