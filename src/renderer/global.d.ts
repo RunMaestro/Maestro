@@ -4661,6 +4661,7 @@ interface MaestroAPI {
 		getSettings: () => Promise<CueSettings>;
 		saveSettings: (settings: CueSettings) => Promise<{ writtenRoots: string[] }>;
 		getStatus: () => Promise<CueSessionStatus[]>;
+		getLeaseBlockedReason: () => Promise<string | null>;
 		getGraphData: () => Promise<CueGraphSession[]>;
 		getActiveRuns: () => Promise<CueRunResult[]>;
 		getRunLiveOutput: (runId: string) => Promise<{ stdout: string; stderr: string } | null>;
@@ -5036,12 +5037,16 @@ interface MaestroAPI {
 	};
 	/**
 	 * Codex `visualize` content references. `load` builds the isolated document
-	 * for one fragment and returns the id/revision to frame it by.
+	 * for one fragment and returns the id/revision to frame it by;
+	 * `openInBrowser` writes it as a standalone page and opens the system browser.
 	 */
 	codexVisualization: {
 		load: (
 			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
 		) => Promise<import('../shared/codexVisualization').CodexVisualizationLoadResult>;
+		openInBrowser: (
+			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
+		) => Promise<import('../shared/codexVisualization').CodexVisualizationExportResult>;
 	};
 }
 

@@ -49,7 +49,7 @@ export class ConcertoRoutes {
 			if (body === null) {
 				return reply.code(404).type('text/plain').send('not found');
 			}
-			return reply.headers(concertoHtmlResponseHeaders(surface)).send(body);
+			return reply.headers(concertoHtmlResponseHeaders(surface, id)).send(body);
 		});
 
 		logger.debug('Concerto routes registered', LOG_CONTEXT);

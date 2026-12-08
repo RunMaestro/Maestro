@@ -36,6 +36,7 @@ import {
 	disposeGlobalHotkey,
 } from './global-hotkey-manager';
 import { CueEngine } from './cue/cue-engine';
+import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { PianolaSupervisor } from './pianola/pianola-supervisor';
@@ -736,6 +737,10 @@ const createWebServer = createWebServerFactory({
 		if (!cueEngine) return false;
 		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
 	},
+	getCueStatus: () => ({
+		enabled: cueEngine?.isEnabled() ?? false,
+		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getGraphData();
@@ -1683,6 +1688,15 @@ app
 			// next time Cue is enabled, without an app restart.
 			getCueHistoryRetentionDays: () =>
 				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+			// One engine per data directory. The lease lives beside cue.db;
+			// `ownsDataDirectory` is only consulted when `probeProcess` is
+			// inconclusive (`'unknown'`), since `dev:prod-data` shares the
+			// directory without holding Electron's single-instance lock.
+			engineLease: createCueEngineLease({
+				lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+				version: app.getVersion(),
+				ownsDataDirectory: () => app.hasSingleInstanceLock(),
+			}),
 		});
 
 		// Configure Cue telemetry submitter. Reads installationId / encore flags

@@ -184,6 +184,7 @@ import type {
 	TransferContextCallback,
 	SummarizeContextCallback,
 	CreateGistCallback,
+	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	TriggerCueSubscriptionCallback,
@@ -895,6 +896,10 @@ export class WebServer {
 		this.callbackRegistry.setCreateGistCallback(callback);
 	}
 
+	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
+		this.callbackRegistry.setGetCueStatusCallback(callback);
+	}
+
 	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {
 		this.callbackRegistry.setGetCueSubscriptionsCallback(callback);
 	}
@@ -1432,6 +1437,7 @@ export class WebServer {
 				isPublic: boolean,
 				agentSessionId?: string
 			) => this.callbackRegistry.createGist(sessionId, description, isPublic, agentSessionId),
+			getCueStatus: async () => this.callbackRegistry.getCueStatus(),
 			getCueSubscriptions: async (sessionId?: string) =>
 				this.callbackRegistry.getCueSubscriptions(sessionId),
 			toggleCueSubscription: async (subscriptionId: string, enabled: boolean) =>

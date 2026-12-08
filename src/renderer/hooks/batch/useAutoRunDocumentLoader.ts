@@ -276,7 +276,10 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 		let unsubscribe = () => {};
 		let remotePollTimeout: ReturnType<typeof setTimeout> | null = null;
 		let isRefreshing = false;
-		let refreshQueued = false;
+		// Work queued behind the pass in flight: a full pass (list and re-read
+		// every document), or a re-read of only the documents whose content changed.
+		let fullRefreshQueued = false;
+		const changedDocsQueued = new Set<string>();
 
 		const refreshAutoRunData = async () => {
 			const listResult = await window.maestro.autorun.listDocs(folderPath, sshRemoteId);
@@ -320,6 +323,39 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			}
 		};
 
+		// An edit to a document already in the list changes only that document's
+		// task count and, when it is the open one, its content. Re-reading the whole
+		// folder for it cost one IPC read per document: 317 reads for every checkbox
+		// an Auto Run ticked in a large playbooks folder. A document that cannot be
+		// read (removed mid-flight) falls back to a full pass.
+		const refreshChangedDocuments = async (filenames: string[]) => {
+			const currentSelected = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === sessionId)?.autoRunSelectedFile;
+			const { updateTaskCount } = useBatchStore.getState();
+
+			await Promise.all(
+				filenames.map(async (filename) => {
+					const result = await window.maestro.autorun.readDoc(
+						folderPath,
+						filename + '.md',
+						sshRemoteId
+					);
+					if (disposed) return;
+					if (!result.success) {
+						fullRefreshQueued = true;
+						return;
+					}
+					const content = result.content || '';
+					const taskCount = countMarkdownTasks(content);
+					updateTaskCount(filename, taskCount.checked, taskCount.total);
+					if (filename === currentSelected) {
+						applySelectedContent(sessionId, content);
+					}
+				})
+			);
+		};
+
 		(async () => {
 			const watchResult = await window.maestro.autorun.watchFolder(folderPath, sshRemoteId);
 			if (disposed) return;
@@ -350,14 +386,12 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 
 			// Local sessions use file change events. The watcher sends one event
 			// per changed file, so a copy or extract of hundreds of documents
-			// arrives as hundreds of events. Each refresh lists the folder and
-			// re-reads every document, so run at most one at a time and fold every
-			// event that lands meanwhile into a single trailing refresh (#2208).
+			// arrives as hundreds of events. Run at most one pass at a time and fold
+			// every event that lands meanwhile into a single trailing pass (#2208).
+			// A content edit to a listed document re-reads only that document; an
+			// add, a removal, or an event of unknown kind lists the folder again.
 			const refreshCoalesced = async () => {
-				if (isRefreshing) {
-					refreshQueued = true;
-					return;
-				}
+				if (isRefreshing) return;
 				isRefreshing = true;
 				// A failed pass must not swallow the refresh queued behind it: the
 				// document list would stay stale until some later file event. Keep
@@ -365,17 +399,21 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				let firstError: unknown;
 				let failed = false;
 				try {
-					do {
-						refreshQueued = false;
+					while ((fullRefreshQueued || changedDocsQueued.size > 0) && !disposed) {
+						const full = fullRefreshQueued;
+						const changed = [...changedDocsQueued];
+						fullRefreshQueued = false;
+						changedDocsQueued.clear();
 						try {
-							await refreshAutoRunData();
+							// A full pass re-reads every document, the changed ones included.
+							await (full ? refreshAutoRunData() : refreshChangedDocuments(changed));
 						} catch (err) {
 							if (!failed) {
 								failed = true;
 								firstError = err;
 							}
 						}
-					} while (refreshQueued && !disposed);
+					}
 				} finally {
 					isRefreshing = false;
 				}
@@ -385,6 +423,14 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				if (disposed) return;
 				if (data.folderPath !== folderPath) return;
 
+				const isListedEdit =
+					data.eventType === 'change' &&
+					useBatchStore.getState().documentList.includes(data.filename);
+				if (isListedEdit) {
+					changedDocsQueued.add(data.filename);
+				} else {
+					fullRefreshQueued = true;
+				}
 				await refreshCoalesced();
 			});
 		})();

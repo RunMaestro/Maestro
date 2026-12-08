@@ -17,12 +17,16 @@
 import type { StoredSession } from './types';
 import {
 	MAX_PERSISTED_AI_COMMAND_HISTORY,
-	MAX_PERSISTED_SESSION_LOGS,
 	mergeDeferredItems,
+	mergeDeferredLogs,
+	trimPersistedLogs,
 	type DeferredSessionContent,
 } from '../../shared/deferredSessionContent';
 
-type StoredAiTab = { id: string; logs: { id?: string; timestamp?: number }[] };
+type StoredAiTab = {
+	id: string;
+	logs: { id?: string; timestamp?: number; source?: string }[];
+};
 
 /** What `sessions:getDeferredContent` returns for one agent. */
 export interface DeferredContentPayload {
@@ -175,12 +179,7 @@ export function mergeDeferredSessionContent(
 		}
 		return {
 			...tab,
-			logs: mergeDeferredItems(
-				previousTab.logs,
-				tab.logs,
-				(log) => log.id,
-				MAX_PERSISTED_SESSION_LOGS
-			),
+			logs: trimPersistedLogs(mergeDeferredLogs(previousTab.logs, tab.logs)),
 		};
 	});
 	const { deferredContent: _deferredContent, ...complete } = merged;
