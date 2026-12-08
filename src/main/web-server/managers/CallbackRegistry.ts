@@ -45,6 +45,7 @@ import type {
 	StarTabCallback,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	RecallCommandCallback,
 	MessagePinCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
@@ -216,6 +217,7 @@ import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
 } from '../../../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../../../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -278,6 +280,7 @@ export interface WebServerCallbacks {
 	starTab: StarTabCallback | null;
 	snoozeCommand: SnoozeCommandCallback | null;
 	closedTabCommand: ClosedTabCommandCallback | null;
+	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
@@ -410,6 +413,7 @@ export class CallbackRegistry {
 		starTab: null,
 		snoozeCommand: null,
 		closedTabCommand: null,
+		recallCommand: null,
 		messagePinCommand: null,
 		autoRunSteeringCommand: null,
 		diffReviewCommand: null,
@@ -656,6 +660,13 @@ export class CallbackRegistry {
 			return { success: false, error: 'Reopening closed tabs is not configured' };
 		}
 		return this.callbacks.closedTabCommand(request);
+	}
+
+	async recallCommand(request: RecallCommandRequest): Promise<RecallCommandResult> {
+		if (!this.callbacks.recallCommand) {
+			return { success: false, error: 'Recall is not configured' };
+		}
+		return this.callbacks.recallCommand(request);
 	}
 
 	async messagePinCommand(request: MessagePinCommandRequest): Promise<MessagePinCommandResult> {
@@ -1597,6 +1608,10 @@ export class CallbackRegistry {
 
 	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
 		this.callbacks.closedTabCommand = callback;
+	}
+
+	setRecallCommandCallback(callback: RecallCommandCallback): void {
+		this.callbacks.recallCommand = callback;
 	}
 
 	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {

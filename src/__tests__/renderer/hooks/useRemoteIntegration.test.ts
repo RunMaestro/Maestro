@@ -166,6 +166,9 @@ describe('useRemoteIntegration', () => {
 	let onRemoteClosedTabCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
+	let onRemoteRecallCommandHandler:
+		| ((request: Record<string, unknown>, responseChannel: string) => void)
+		| undefined;
 	let onRemoteMessagePinCommandHandler:
 		| ((request: Record<string, unknown>, responseChannel: string) => void)
 		| undefined;
@@ -305,6 +308,11 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteClosedTabCommandResponse: vi.fn(),
+		onRemoteRecallCommand: vi.fn().mockImplementation((handler) => {
+			onRemoteRecallCommandHandler = handler;
+			return () => {};
+		}),
+		sendRemoteRecallCommandResponse: vi.fn(),
 		onRemoteMessagePinCommand: vi.fn().mockImplementation((handler) => {
 			onRemoteMessagePinCommandHandler = handler;
 			return () => {};
@@ -4381,6 +4389,31 @@ describe('useRemoteIntegration', () => {
 					success: false,
 					error: 'No closed tabs to reopen',
 				})
+			);
+		});
+	});
+
+	describe('remote Recall command', () => {
+		// `maestro-cli recall search` / `recall open` block on this reply. The
+		// service is covered with the Recall service tests; this pins the wiring.
+		it('answers on its response channel (the service refuses while the flag is off)', async () => {
+			renderHook(() => useRemoteIntegration(createDeps({ sessions: [createMockSession()] })));
+
+			act(() => {
+				onRemoteRecallCommandHandler?.({ action: 'search', query: 'deploy' }, 'recall-response');
+			});
+
+			const send = window.maestro.process.sendRemoteRecallCommandResponse as ReturnType<
+				typeof vi.fn
+			>;
+			await waitFor(() =>
+				expect(send).toHaveBeenCalledWith(
+					'recall-response',
+					expect.objectContaining({
+						success: false,
+						error: expect.stringContaining('Recall is off'),
+					})
+				)
 			);
 		});
 	});

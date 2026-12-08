@@ -70,6 +70,7 @@ export const ENCORE_FEATURE_LABELS: Record<EncoreFlag, string> = {
 	throughputGauge: 'Throughput Gauge',
 	dataview: 'Dataview',
 	promptLinks: 'Prompt Links',
+	recall: 'Recall',
 };
 
 /** One `key: value` line of a provider's config, ready to print. A secret is already masked. */

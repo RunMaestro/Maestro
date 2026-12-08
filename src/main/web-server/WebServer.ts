@@ -132,6 +132,7 @@ import type {
 	StarTabCallback,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	RecallCommandCallback,
 	MessagePinCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
@@ -256,6 +257,7 @@ import type {
 } from './types';
 import type { SnoozeCommandRequest } from '../../shared/snoozeCommands';
 import type { ClosedTabCommandRequest } from '../../shared/closedTabCommands';
+import type { RecallCommandRequest } from '../../shared/recallCommands';
 import type { MessagePinCommandRequest } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest } from '../../shared/tabContextOps';
 import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
@@ -670,6 +672,10 @@ export class WebServer {
 
 	setClosedTabCommandCallback(callback: ClosedTabCommandCallback): void {
 		this.callbackRegistry.setClosedTabCommandCallback(callback);
+	}
+
+	setRecallCommandCallback(callback: RecallCommandCallback): void {
+		this.callbackRegistry.setRecallCommandCallback(callback);
 	}
 
 	setMessagePinCommandCallback(callback: MessagePinCommandCallback): void {
@@ -1580,6 +1586,8 @@ export class WebServer {
 				this.callbackRegistry.snoozeCommand(request),
 			closedTabCommand: async (request: ClosedTabCommandRequest) =>
 				this.callbackRegistry.closedTabCommand(request),
+			recallCommand: async (request: RecallCommandRequest) =>
+				this.callbackRegistry.recallCommand(request),
 			messagePinCommand: async (request: MessagePinCommandRequest) =>
 				this.callbackRegistry.messagePinCommand(request),
 			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>

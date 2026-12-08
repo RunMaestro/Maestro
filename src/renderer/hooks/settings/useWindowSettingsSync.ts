@@ -14,7 +14,7 @@ import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { shallow } from 'zustand/shallow';
 import { loadAllSettings, useSettingsStore, type SettingsStore } from '../../stores/settingsStore';
 import { useVoiceUiStore } from '../../stores/voiceUiStore';
-import { applyTypographyVars } from '../../utils/applyTypographyVars';
+import { applyHeadingTypographyVars, applyTypographyVars } from '../../utils/applyTypographyVars';
 import { logger } from '../../utils/logger';
 
 const selectTypography = (s: SettingsStore) => ({
@@ -40,7 +40,8 @@ const selectTypography = (s: SettingsStore) => ({
  *
  * The custom properties are how a font setting reaches surfaces no prop can
  * carry: everything that portals to document.body and every `font-mono`
- * utility. See applyTypographyVars.
+ * utility. See applyTypographyVars. The per-level heading overrides
+ * (`--maestro-heading-*`) are published here too, see applyHeadingTypographyVars.
  *
  * Gated on settingsLoaded so the window does not paint at the default size and
  * then jump to the saved one.
@@ -70,6 +71,17 @@ export function usePublishTypographyVars(): void {
 			zoom: t.fontZoom,
 		});
 	}, [t]);
+
+	// Heading overrides ride the same root element. A separate selector and
+	// effect so moving one heading's size does not re-publish the dozen surface
+	// variables.
+	const settingsLoaded = useSettingsStore((s) => s.settingsLoaded);
+	const headingTypography = useSettingsStore((s) => s.headingTypography);
+	const fontZoom = useSettingsStore((s) => s.fontZoom);
+	useEffect(() => {
+		if (!settingsLoaded) return;
+		applyHeadingTypographyVars(headingTypography, fontZoom);
+	}, [settingsLoaded, headingTypography, fontZoom]);
 }
 
 /**

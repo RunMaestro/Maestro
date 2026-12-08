@@ -70,6 +70,7 @@ import {
 	reopenHostedClosedEntry,
 	runRemoteClosedTabCommand,
 } from '../../services/closedTabCommands';
+import { runRemoteRecallCommand } from '../../services/recall';
 import { runRemoteMessagePinCommand } from '../../services/messagePins';
 import { runRemoteThroughputGaugeCommand } from '../../services/throughputGaugeCommands';
 import { answerSteeringCommand } from '../../services/autoRunSteering';
@@ -79,6 +80,7 @@ import { runRemoteDesignPickCommand } from '../../services/designModePick';
 import type { DiffReviewCommandResult } from '../../../shared/diffReviewCommands';
 import type { SnoozeCommandResult } from '../../../shared/snoozeCommands';
 import type { ClosedTabCommandResult } from '../../../shared/closedTabCommands';
+import type { RecallCommandResult } from '../../../shared/recallCommands';
 import type { MessagePinCommandResult } from '../../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
 import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../services/tabContextOps';
@@ -1511,6 +1513,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		// `maestro-cli recall search` / `recall open`. The corpus is this
+		// renderer's, so the CLI runs the same service the Recall modal uses (it
+		// refuses on its own while the Encore flag is off).
+		const unsubscribeRecallCommand = window.maestro.process.onRemoteRecallCommand(
+			(request, responseChannel) => {
+				const reply = (result: RecallCommandResult) =>
+					window.maestro.process.sendRemoteRecallCommandResponse(responseChannel, result);
+				runRemoteRecallCommand(request)
+					.then(reply)
+					.catch((error) => {
+						logger.error('[useRemoteIntegration] Recall command failed', undefined, error);
+						reply({
+							success: false,
+							error: error instanceof Error ? error.message : String(error),
+						});
+					});
+			}
+		);
+
 		// `maestro-cli tab pins ...`. Pins live on this window's tab, so they are
 		// read and changed through the same functions the pin button and panel use.
 		const unsubscribeMessagePinCommand = window.maestro.process.onRemoteMessagePinCommand(
@@ -2157,6 +2178,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeStarTab();
 			unsubscribeSnoozeCommand();
 			unsubscribeClosedTabCommand();
+			unsubscribeRecallCommand();
 			unsubscribeMessagePinCommand();
 			unsubscribeSummarizeContext();
 			unsubscribeMergeContext();

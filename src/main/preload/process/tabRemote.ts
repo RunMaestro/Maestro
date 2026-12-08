@@ -7,6 +7,7 @@ import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
 } from '../../../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../../../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -202,6 +203,27 @@ export function createTabRemoteApi() {
 		sendRemoteClosedTabCommandResponse: (
 			responseChannel: string,
 			result: ClosedTabCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
+		},
+
+		/**
+		 * Subscribe to a remote Recall verb (`maestro-cli recall search` /
+		 * `recall open`). A round trip: the caller is told the hits, or which
+		 * message the desktop jumped to.
+		 */
+		onRemoteRecallCommand: (
+			callback: (request: RecallCommandRequest, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, request: RecallCommandRequest, responseChannel: string) =>
+				callback(request, responseChannel);
+			ipcRenderer.on('remote:recallCommand', handler);
+			return () => ipcRenderer.removeListener('remote:recallCommand', handler);
+		},
+
+		sendRemoteRecallCommandResponse: (
+			responseChannel: string,
+			result: RecallCommandResult
 		): void => {
 			ipcRenderer.send(responseChannel, result);
 		},

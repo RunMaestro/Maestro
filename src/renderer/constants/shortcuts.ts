@@ -324,6 +324,13 @@ export const DEFAULT_SHORTCUTS = {
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
 	},
+	// Recall (Encore). Shift+/ arrives as '?', which the matcher folds back to '/';
+	// Cmd+/ (help) stays distinct because Shift is matched strictly.
+	recall: {
+		id: 'recall',
+		label: 'Recall: Search All Agents',
+		keys: ['Meta', 'Shift', '/'],
+	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
 		label: 'Edit Image from Clipboard',

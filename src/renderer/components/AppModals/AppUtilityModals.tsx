@@ -39,6 +39,7 @@ import { ContinuityPreviewModal } from '../ContinuityPreviewModal';
 import { SnoozedTabsModal } from '../SnoozedTabsModal';
 import { TabCleanupModal } from '../TabCleanupModal';
 import { PromptLinksModal } from '../PromptLinks/PromptLinksModal';
+import { RecallModal } from '../Recall/RecallModal';
 import { promptLinksAvailable } from '../../services/promptLinks';
 import { snoozeTabWithMirror } from '../../services/snoozeActions';
 import { canReceiveReview } from '../../services/reviewDelivery';
@@ -610,6 +611,11 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	const promptLinksEnabled = useSettingsStore((s) =>
 		promptLinksAvailable(s.encoreFeatures.promptLinks)
 	);
+	const recallOpen = useModalStore(selectModalOpen('recall'));
+	// Zero footprint while the Encore Feature is off: nothing renders, even if
+	// the modal id was left open when the flag flipped.
+	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
+	const closeRecall = useCallback(() => useModalStore.getState().closeModal('recall'), []);
 	const closePromptLinks = useCallback(
 		() => useModalStore.getState().closeModal('promptLinks'),
 		[]
@@ -954,6 +960,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			)}
 
 			{/* --- PROMPT LINKS (create, copy, revoke maestro://run links) --- */}
+			{recallOpen && recallEnabled && <RecallModal theme={theme} onClose={closeRecall} />}
 			{promptLinksOpen && promptLinksEnabled && (
 				<PromptLinksModal theme={theme} data={promptLinksData} onClose={closePromptLinks} />
 			)}

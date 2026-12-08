@@ -180,6 +180,7 @@ import {
 } from './autoRun';
 import { handleSnoozeCommand } from './snooze';
 import { handleClosedTabCommand } from './closedTabs';
+import { handleRecallCommand } from './recall';
 import { handleMessagePinCommand } from './messagePins';
 import { handleComputerHistoryCommand } from './computerHistory';
 import { handleLiveCommand } from './live';
@@ -519,6 +520,9 @@ export class WebSocketMessageHandler {
 
 			case 'closed_tab_command':
 				handleClosedTabCommand(this.ctx, client, message);
+				break;
+			case 'recall_command':
+				handleRecallCommand(this.ctx, client, message);
 				break;
 
 			case 'message_pin_command':
