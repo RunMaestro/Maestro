@@ -57,4 +57,26 @@ describe('VisitCard', () => {
 		expect(time?.className).toContain('whitespace-nowrap');
 		expect(time?.className).not.toMatch(/(^|\s)w-\d/);
 	});
+
+	it('shows a window title that only repeats the app name once', () => {
+		render(
+			<VisitCard
+				theme={mockTheme}
+				visit={{ ...visit, title: 'TextEdit' }}
+				color="#5b8def"
+				highlight=""
+			/>
+		);
+		expect(screen.getAllByText('TextEdit')).toHaveLength(1);
+	});
+
+	it('draws a visit with nothing captured as a slim line, not a card', () => {
+		render(
+			<VisitCard theme={mockTheme} visit={{ ...visit, rows: [] }} color="#5b8def" highlight="" />
+		);
+		const card = screen.getByTestId('computer-history-visit');
+		expect(card.getAttribute('data-empty')).toBe('true');
+		expect(card.className).not.toContain('border');
+		expect(card.querySelector('ul')).toBeNull();
+	});
 });

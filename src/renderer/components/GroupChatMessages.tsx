@@ -23,7 +23,7 @@ import { stripMarkdown } from '../utils/textProcessing';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { generateParticipantColor, buildParticipantColorMap } from '../utils/participantColors';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { formatShortcutKeys } from '../utils/shortcutFormatter';
+import { shortcutSuffix } from './ui/ShortcutHint';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { formatTimestamp as formatTimestampShared } from '../../shared/formatters';
 import { isDirectModeratorMessage } from '../../shared/groupChatModeratorView';
@@ -213,6 +213,7 @@ export const GroupChatMessages = memo(
 
 		const publishedGists = useMessageGistStore((s) => s.published);
 		const groupChatAutoScroll = useSettingsStore((s) => s.groupChatAutoScroll);
+		const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
 
 		const toggleExpanded = useCallback((msgKey: string) => {
 			setExpandedMessages((prev) => {
@@ -679,8 +680,8 @@ export const GroupChatMessages = memo(
 													}}
 													title={
 														markdownEditMode
-															? `Show formatted (${formatShortcutKeys(['Meta', 'e'])})`
-															: `Show plain text (${formatShortcutKeys(['Meta', 'e'])})`
+															? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
+															: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
 													}
 												>
 													{markdownEditMode ? (
