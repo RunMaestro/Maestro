@@ -1025,4 +1025,18 @@ describe('update-agent Grok agent settings', () => {
 		expect(printed.error).toMatch(/\bgrok\b/);
 		expect(withMaestroClient).not.toHaveBeenCalled();
 	});
+
+	it('updates sessionKind via --kind (conversation sets, agent clears) and rejects invalid --kind', async () => {
+		await updateAgent('grok', { kind: 'conversation' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: 'conversation' });
+
+		sendCommand.mockClear();
+		await updateAgent('grok', { kind: 'agent' });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ sessionKind: null });
+
+		await expect(updateAgent('grok', { kind: 'invalid', json: true })).rejects.toThrow(
+			'process.exit(1)'
+		);
+		expect(lastJson().error).toContain('--kind expects agent or conversation');
+	});
 });

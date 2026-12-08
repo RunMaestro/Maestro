@@ -16,7 +16,9 @@ import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
 import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { switchSessionProviderInline } from '../../services/studioProviderSwitch';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
@@ -1866,12 +1868,25 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			typeof patchObj.migrationAction === 'string' ? patchObj.migrationAction : undefined;
 		if (migrationAction === 'switch') {
 			// Edit Agent's default: change the provider without converting memory
-			// or session history. Flushed before the ack so a follow-up read sees it.
+			// or session history. In Studio for local sessions, share the inline
+			// provider switch so mid-thread CLI handoff behaves identically to the UI pill.
+			// Flushed before the ack so a follow-up read sees it.
 			try {
 				if (!requestedToolType) throw new Error('Switching provider requires a destination');
-				const notices = switchProviderWithoutConversion(sessionId, requestedToolType);
+				const studioOn = selectStudioEnabled(useSettingsStore.getState());
+				let notices: string[];
+				if (studioOn && !isSessionRemote(session) && !session.liftedTo) {
+					const inlineResult = switchSessionProviderInline(sessionId, requestedToolType);
+					if (inlineResult.blockedReason) throw new Error(inlineResult.blockedReason);
+					notices = inlineResult.notices;
+				} else {
+					notices = switchProviderWithoutConversion(sessionId, requestedToolType);
+				}
 				const switched = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-				if (switched) await window.maestro.sessions.setMany([switched as any], []);
+				if (switched) {
+					const saved = await window.maestro.sessions.setMany([switched as any], []);
+					if (saved === false) throw new Error('Failed to save switched provider');
+				}
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: true,
 					notices,
@@ -2248,15 +2263,27 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			return;
 		}
 
+		try {
+			const saved = await window.maestro.sessions.setMany([{ ...session, ...updated } as any], []);
+			if (saved === false) {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: 'Failed to save session config',
+				});
+				return;
+			}
+		} catch (persistErr) {
+			logger.error('[Remote] Failed to persist session config:', undefined, persistErr);
+			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+				success: false,
+				error: persistErr instanceof Error ? persistErr.message : 'Failed to save session config',
+			});
+			return;
+		}
+
 		setSessions((prev: Session[]) =>
 			prev.map((s) => (s.id === sessionId ? { ...s, ...updated } : s))
 		);
-
-		try {
-			await window.maestro.sessions.setMany([{ ...session, ...updated } as any], []);
-		} catch (persistErr) {
-			logger.error('[Remote] Failed to persist session config:', undefined, persistErr);
-		}
 
 		window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 			success: true,

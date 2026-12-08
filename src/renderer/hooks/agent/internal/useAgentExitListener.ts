@@ -20,7 +20,12 @@
 
 import { useEffect, useRef } from 'react';
 import { getClaudeTokenSourceFields } from '../../../../shared/claudeTokenMode';
-import { updateAiTab, updateSessionWith, useSessionStore } from '../../../stores/sessionStore';
+import {
+	settleInFlightProviderHandoff,
+	updateAiTab,
+	updateSessionWith,
+	useSessionStore,
+} from '../../../stores/sessionStore';
 import {
 	clearRetryIfSettled,
 	hasPendingRetry,
@@ -786,6 +791,19 @@ export function useAgentExitListener(deps: UseAgentExitListenerDeps): void {
 						!s.terminalTabs?.length && { shellLogs: [...s.shellLogs, exitLog] }),
 				};
 			});
+
+			// Settle any in-flight inline CLI handoff for this exited AI tab: if the
+			// first turn on the new CLI failed before establishing a session, restore
+			// the handoff so retry/follow-up turns still carry prior thread context.
+			if (isFromAi && ownsSideEffects) {
+				const settledSession = getSessions().find((s) => s.id === actualSessionId);
+				const settledTabId = tabIdFromSession ?? settledSession?.activeTabId;
+				if (settledTabId) {
+					const turnSucceeded =
+						code === 0 && !(settledSession?.state === 'error' && settledSession?.agentError);
+					settleInFlightProviderHandoff(actualSessionId, settledTabId, turnSucceeded);
+				}
+			}
 
 			// Refresh git branches/tags after terminal command completes
 			if (!isFromAi && ownsSideEffects) {

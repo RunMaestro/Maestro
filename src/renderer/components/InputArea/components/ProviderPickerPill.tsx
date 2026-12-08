@@ -1,7 +1,7 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Star, Terminal } from 'lucide-react';
 import type { Session, Theme, ToolType } from '../../../types';
-import { getAgentDisplayName } from '../../../../shared/agentMetadata';
+import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
@@ -109,8 +109,15 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	);
 
 	const providerChoices = useMemo(() => {
+		const pickableSet = new Set<string>(PICKABLE_AGENT_IDS);
 		const installed = availableAgents
-			.filter((a) => a.available && a.id !== 'terminal' && !a.id.startsWith('__'))
+			.filter(
+				(a) =>
+					a.available &&
+					a.id !== 'terminal' &&
+					!a.id.startsWith('__') &&
+					(pickableSet.has(a.id) || a.id === session?.toolType)
+			)
 			.map((a) => a.id as ToolType);
 		const deduped = new Set<ToolType>(installed);
 		if (session && session.toolType !== 'terminal') {

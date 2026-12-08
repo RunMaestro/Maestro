@@ -4,6 +4,7 @@ import { ProviderPickerPill } from '../../../../../renderer/components/InputArea
 import { useAgentStore } from '../../../../../renderer/stores/agentStore';
 import {
 	restorePendingProviderHandoff,
+	settleInFlightProviderHandoff,
 	takePendingProviderHandoff,
 	useSessionStore,
 } from '../../../../../renderer/stores/sessionStore';
@@ -148,7 +149,8 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		expect(updated.aiTabs[0].providerSessions?.['claude-code']?.agentSessionId).toBe(
 			'claude-sess-1'
 		);
-		expect(updated.aiTabs[0].providerSessions?.['claude-code']?.parkedAtLogCount).toBe(2);
+		expect(updated.aiTabs[0].providerSessions?.['claude-code']?.parkedAtLogId).toBe('a1');
+		expect(updated.aiTabs[0].providerSessions?.['claude-code']?.parkedAtTimestamp).toBe(2);
 		expect(updated.aiTabs[0].agentSessionId).toBeNull();
 		expect(updated.aiTabs[0].pendingMergedContext).toBe('User merged summary must stay intact');
 		expect(updated.aiTabs[0].pendingProviderHandoff?.fromProvider).toBe('claude-code');
@@ -220,11 +222,82 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 			useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff?.toProvider
 		).toBe('codex');
 
-		// Mismatched provider drops stale handoff without injecting it
+		// Mismatched provider leaves the pending handoff intact instead of wiping it
 		const mismatched = takePendingProviderHandoff(session.id, 'tab-1', 'claude-code', 'Hello');
 		expect(mismatched.claimed).toBeUndefined();
 		expect(mismatched.prompt).toBe('Hello');
+		expect(
+			useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff?.toProvider
+		).toBe('codex');
+
+		// If a turn fails after spawn before receiving an agentSessionId, settling restores the handoff
+		takePendingProviderHandoff(session.id, 'tab-1', 'codex', 'Hello again');
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff).toBeUndefined();
+		settleInFlightProviderHandoff(session.id, 'tab-1', false);
+		expect(
+			useSessionStore.getState().sessions[0].aiTabs[0].pendingProviderHandoff?.toProvider
+		).toBe('codex');
+	});
+
+	it('does not advance parked boundary on an empty visit and falls back to timestamp if parkedAtLogId was trimmed', () => {
+		const session = makeSession();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+
+		// A (Claude) -> B (Codex)
+		switchSessionProviderInline(session.id, 'codex');
+		// Simulate a turn on Codex
+		useSessionStore.getState().setSessions((prev) =>
+			prev.map((s) =>
+				s.id !== session.id
+					? s
+					: {
+							...s,
+							aiTabs: s.aiTabs.map((t) => ({
+								...t,
+								agentSessionId: 'codex-sess-1',
+								pendingProviderHandoff: undefined,
+								logs: [
+									...t.logs,
+									{ id: 'u2', timestamp: 10, source: 'user', text: 'Codex fixed the race' },
+									{ id: 'a2', timestamp: 11, source: 'stdout', text: 'Race is fixed.' },
+								],
+							})),
+						}
+			)
+		);
+
+		// Visit A (Claude) WITHOUT sending, then switch away to B (Codex), then return to A (Claude)
+		switchSessionProviderInline(session.id, 'claude-code');
+		switchSessionProviderInline(session.id, 'codex');
+		// Simulate persistence trimming away Claude's parkedAtLogId ('a1') while keeping newer logs
+		useSessionStore.getState().setSessions((prev) =>
+			prev.map((s) =>
+				s.id !== session.id
+					? s
+					: {
+							...s,
+							aiTabs: s.aiTabs.map((t) => ({
+								...t,
+								logs: t.logs.filter((l) => l.id !== 'u1' && l.id !== 'a1'),
+							})),
+						}
+			)
+		);
+		switchSessionProviderInline(session.id, 'claude-code');
+		const current = useSessionStore.getState().sessions[0];
+		expect(current.aiTabs[0].pendingProviderHandoff?.context).toContain('Codex fixed the race');
+	});
+
+	it('rejects inline CLI switching at the service boundary for remote and lifted sessions', () => {
+		const sshSession = makeSession({
+			id: 'ssh-1',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+		});
+		useSessionStore.setState({ sessions: [sshSession], activeSessionId: sshSession.id });
+		const res = switchSessionProviderInline('ssh-1', 'codex');
+		expect(res.switched).toBe(false);
+		expect(res.blockedReason).toBeTruthy();
+		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
 	});
 
 	it('disables switching while a turn is busy', () => {

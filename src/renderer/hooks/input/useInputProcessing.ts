@@ -1772,7 +1772,6 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						activeSession.sshRemoteId ||
 						activeSession.sessionSshRemoteConfig?.remoteId ||
 						undefined;
-					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 					try {
 						await window.maestro.fs.readDir(candidatePath, sshIdForVerify);
 						// Directory exists, update the appropriate CWD
@@ -1986,13 +1985,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				(async () => {
 					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 					try {
-						// Get agent configuration
-						const agent = await window.maestro.agents.get(activeSession.toolType);
-						if (!agent) throw new Error(`${activeSession.toolType} agent not found`);
-
-						// Read mutable session fields from the ref, but keep the submitted tab pinned.
+						// Read mutable session fields FIRST so agent config lookup and spawn
+						// always use one consistent provider snapshot (never mixing old and new
+						// toolType if an inline CLI switch raced with Enter).
 						const freshSession = sessionsRef.current.find((s) => s.id === resolvedSessionId);
 						if (!freshSession) throw new Error('Session not found');
+
+						const agent = await window.maestro.agents.get(freshSession.toolType);
+						if (!agent) throw new Error(`${freshSession.toolType} agent not found`);
 
 						const freshActiveTab = resolveTargetTab(freshSession);
 						if (!freshActiveTab) throw new Error('Target tab not found');
@@ -2036,7 +2036,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Use agent.path (full path) if available, otherwise fall back to agent.command
 						const commandToUse = agent.path || agent.command;
 						if (!commandToUse) {
-							throw new Error(`${activeSession.toolType} agent has no command configured`);
+							throw new Error(`${freshSession.toolType} agent has no command configured`);
 						}
 
 						// If user sends only an image without text, inject the default image-only prompt

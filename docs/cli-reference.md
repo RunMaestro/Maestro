@@ -2053,6 +2053,7 @@ Create a new agent in the Maestro desktop app
 | --------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- | --------------- |
 | `-d, --cwd <path>`                | Working directory for the agent                                                                                                          | -               |
 | `-t, --type <type>`               | Agent type (claude-code, codex, gemini-cli, antigravity, qwen3-coder, opencode, kilo, factory-droid, hermes, pi, copilot-cli, omp, grok) | `"claude-code"` |
+| `--kind <kind>`                   | Session kind: agent (default) \| conversation (Studio quick thread)                                                                      | -               |
 | `-g, --group <id>`                | Group ID to assign the agent to                                                                                                          | -               |
 | `--nudge <message>`               | Nudge message appended to every user message                                                                                             | -               |
 | `--new-session-message <message>` | Message prefixed to first message in new sessions                                                                                        | -               |
@@ -2182,6 +2183,7 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--maestro-p-path <path>`          | Override the maestro-p binary path (empty string clears)                                                                            | -       |
 | `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                  | -       |
 | `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                     | -       |
+| `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                       | -       |
 | `--provider <type>`                | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                         | -       |
 | `--convert`                        | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below) | -       |
 | `--force`                          | Alias for --accept-translation-limitations                                                                                          | -       |

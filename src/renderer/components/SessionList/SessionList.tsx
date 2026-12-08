@@ -1125,52 +1125,58 @@ function SessionListInner(props: SessionListProps) {
 	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
 	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
 	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
-	// In Studio (primary window, manual grouping), lightweight single-conversation
+	// In Studio (primary window, manual grouping), standalone single-conversation
 	// threads live in their own project-grouped Threads section rather than mixing
-	// with long-lasting Agents. In secondary windows or plugin virtual groupings,
-	// keep them in the regular agent list so they never vanish or duplicate.
+	// with long-lasting Agents. Threads assigned to a user group or owning worktree
+	// children stay in the regular agent list so groups and worktree trees never vanish
+	// or desync from `visibleRows`.
+	const isStandaloneStudioThread = useCallback(
+		(s: Session) =>
+			isConversationSession(s) &&
+			!s.groupId &&
+			(sortedWorktreeChildrenByParentId.get(s.id)?.length ?? 0) === 0,
+		[sortedWorktreeChildrenByParentId]
+	);
 	const studioConversationSessions = useMemo(
-		() => (renderStudioThreadsSection ? sortedFilteredSessions.filter(isConversationSession) : []),
-		[renderStudioThreadsSection, sortedFilteredSessions]
+		() =>
+			renderStudioThreadsSection ? sortedFilteredSessions.filter(isStandaloneStudioThread) : [],
+		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
 	);
 	const flatAgentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedFilteredSessions.filter((s) => !isConversationSession(s))
+				? sortedFilteredSessions.filter((s) => !isStandaloneStudioThread(s))
 				: sortedFilteredSessions,
-		[renderStudioThreadsSection, sortedFilteredSessions]
+		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
 	);
 	const ungroupedAgentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedUngroupedSessions.filter((s) => !isConversationSession(s))
+				? sortedUngroupedSessions.filter((s) => !isStandaloneStudioThread(s))
 				: sortedUngroupedSessions,
-		[renderStudioThreadsSection, sortedUngroupedSessions]
+		[renderStudioThreadsSection, sortedUngroupedSessions, isStandaloneStudioThread]
 	);
 	const ungroupedAgentParentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedUngroupedParentSessions.filter((s) => !isConversationSession(s))
+				? sortedUngroupedParentSessions.filter((s) => !isStandaloneStudioThread(s))
 				: sortedUngroupedParentSessions,
-		[renderStudioThreadsSection, sortedUngroupedParentSessions]
+		[renderStudioThreadsSection, sortedUngroupedParentSessions, isStandaloneStudioThread]
 	);
-	const agentSessionsByGroupId = useMemo(() => {
-		if (!renderStudioThreadsSection) return sortedGroupSessionsById;
-		const filtered = new Map<string, Session[]>();
-		for (const [groupId, list] of sortedGroupSessionsById.entries()) {
-			filtered.set(
-				groupId,
-				list.filter((s) => !isConversationSession(s))
-			);
-		}
-		return filtered;
-	}, [renderStudioThreadsSection, sortedGroupSessionsById]);
 	const studioThreadGroups = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? groupConversationsByProject(studioConversationSessions, studioSavedProjects)
+				? groupConversationsByProject(
+						studioConversationSessions,
+						showUnreadAgentsOnly ? [] : studioSavedProjects
+					)
 				: [],
-		[renderStudioThreadsSection, studioConversationSessions, studioSavedProjects]
+		[
+			renderStudioThreadsSection,
+			studioConversationSessions,
+			showUnreadAgentsOnly,
+			studioSavedProjects,
+		]
 	);
 	const visibleStudioThreads = useMemo(
 		() =>
@@ -1181,12 +1187,13 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const hasStudioThreadsSection =
 		renderStudioThreadsSection &&
-		(studioConversationSessions.length > 0 || studioSavedProjects.length > 0);
+		(studioConversationSessions.length > 0 ||
+			(!showUnreadAgentsOnly && studioSavedProjects.length > 0));
 
 	const groupSectionLayouts = useMemo(
 		() =>
 			layoutGroupSections(displayGroups, {
-				sessionsByGroupId: agentSessionsByGroupId,
+				sessionsByGroupId: sortedGroupSessionsById,
 				groupById,
 				childrenByParentId,
 				groupsPlusEnabled,
@@ -1194,7 +1201,7 @@ function SessionListInner(props: SessionListProps) {
 			}),
 		[
 			displayGroups,
-			agentSessionsByGroupId,
+			sortedGroupSessionsById,
 			groupById,
 			childrenByParentId,
 			groupsPlusEnabled,
@@ -2077,6 +2084,7 @@ function SessionListInner(props: SessionListProps) {
 							conversations={studioConversationSessions}
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
+							showUnreadAgentsOnly={showUnreadAgentsOnly}
 							onSelectSession={setActiveSessionId}
 							onDeleteSession={handleDeleteSession}
 							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}

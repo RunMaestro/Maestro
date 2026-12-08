@@ -14,10 +14,11 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useAgentStore } from '../../stores/agentStore';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
-import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../shared/agentMetadata';
 import { getParentDir, truncatePath } from '../../../shared/formatters';
 import { pickDirectory } from '../../services/pathPicker';
 import { createQuickConversation } from '../../services/studioProviderSwitch';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
 import {
 	collectProjectFolders,
 	resolveDefaultConversationProvider,
@@ -57,7 +58,10 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 
 	const containerRef = useRef<HTMLDivElement>(null);
 	const newThreadBtnRef = useRef<HTMLButtonElement>(null);
+	const defaultCliBtnRef = useRef<HTMLButtonElement>(null);
 	const filterInputRef = useRef<HTMLInputElement>(null);
+
+	const windowCtx = useWindowContextOptional();
 
 	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
 	const savedDefaultCli = useStudioThreadsStore((s) => s.defaultCli);
@@ -83,8 +87,15 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	}, [projects, query]);
 
 	const installedClis = useMemo(() => {
+		const pickableSet = new Set<string>(PICKABLE_AGENT_IDS);
 		const list = availableAgents
-			.filter((a) => a.available && a.id !== 'terminal' && !a.id.startsWith('__'))
+			.filter(
+				(a) =>
+					a.available &&
+					a.id !== 'terminal' &&
+					!a.id.startsWith('__') &&
+					(pickableSet.has(a.id) || a.id === savedDefaultCli)
+			)
 			.map((a) => a.id as ToolType);
 		if (list.length > 0) return list;
 		if (agentsDetected) return [];
@@ -96,19 +107,22 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		[savedDefaultCli, availableAgents, agentsDetected]
 	);
 
-	// Detect CLIs lazily when the picker opens.
+	// Reset filter and focus input only when the popover opens (never when async CLI detection finishes).
 	useEffect(() => {
 		if (!pickerOpen) return;
-		if (!agentsDetected) {
-			void refreshAgents().catch((error) => {
-				logger.warn('[StudioSidebarTopActions] Failed to refresh agents:', undefined, error);
-			});
-		}
 		setQuery('');
 		setHighlightedIndex(0);
 		setCliMenuOpen(false);
 		const timer = setTimeout(() => filterInputRef.current?.focus(), 0);
 		return () => clearTimeout(timer);
+	}, [pickerOpen]);
+
+	// Detect CLIs lazily when the picker opens.
+	useEffect(() => {
+		if (!pickerOpen || agentsDetected) return;
+		void refreshAgents().catch((error) => {
+			logger.warn('[StudioSidebarTopActions] Failed to refresh agents:', undefined, error);
+		});
 	}, [pickerOpen, agentsDetected, refreshAgents]);
 
 	// Close on outside click or Escape (restoring focus to trigger on Escape).
@@ -125,6 +139,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 				e.stopPropagation();
 				if (cliMenuOpen) {
 					setCliMenuOpen(false);
+					defaultCliBtnRef.current?.focus();
 				} else {
 					setPickerOpen(false);
 					newThreadBtnRef.current?.focus();
@@ -150,12 +165,14 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 					workingDir: folderPath,
 					provider: effectiveDefaultCli ?? undefined,
 					onFocusComposer: focusComposerTextarea,
+					registerNewSession: windowCtx?.registerNewSession,
+					isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
 				});
 			} finally {
 				setCreating(false);
 			}
 		},
-		[creating, effectiveDefaultCli]
+		[creating, effectiveDefaultCli, windowCtx]
 	);
 
 	const handleChooseFolder = useCallback(async () => {
@@ -343,6 +360,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 					>
 						<span className="shrink-0">Default CLI</span>
 						<button
+							ref={defaultCliBtnRef}
 							type="button"
 							data-studio-default-cli-toggle
 							data-studio-hover-btn

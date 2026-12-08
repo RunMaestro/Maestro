@@ -87,6 +87,15 @@ export function switchSessionProviderInline(
 			notices: [],
 		};
 	}
+	if (before.toolType === 'terminal' || isSessionRemote(before) || before.liftedTo) {
+		return {
+			switched: false,
+			resumedParkedSession: false,
+			handedOffContext: false,
+			notices: [],
+			blockedReason: 'Inline CLI switching is available for local AI sessions only',
+		};
+	}
 	const isBusy =
 		before.state === 'busy' ||
 		before.state === 'connecting' ||
@@ -146,9 +155,29 @@ export function switchSessionProviderInline(
 			const parked = pre.parkedTarget;
 
 			if (parked?.agentSessionId) {
-				// Returning to a parked native session: only hand off turns added AFTER it was parked.
-				const parkedCount = parked.parkedAtLogCount ?? tab.logs.length;
-				const interveningLogs = tab.logs.slice(parkedCount);
+				// Returning to a parked native session: slice logs AFTER the stable boundary
+				// recorded when `destination` was parked. Prefer matching `parkedAtLogId`; if
+				// log trimming/compaction removed that row, fall back to `parkedAtTimestamp`,
+				// and for legacy slots with no boundary, fall back to full logs (never empty).
+				let interveningLogs: AITab['logs'];
+				if (parked.parkedAtLogId) {
+					const boundaryIndex = tab.logs.findIndex((entry) => entry.id === parked.parkedAtLogId);
+					if (boundaryIndex >= 0) {
+						interveningLogs = tab.logs.slice(boundaryIndex + 1);
+					} else if (parked.parkedAtTimestamp !== undefined) {
+						interveningLogs = tab.logs.filter(
+							(entry) => (entry.timestamp ?? 0) > parked.parkedAtTimestamp!
+						);
+					} else {
+						interveningLogs = tab.logs;
+					}
+				} else if (parked.parkedAtTimestamp !== undefined) {
+					interveningLogs = tab.logs.filter(
+						(entry) => (entry.timestamp ?? 0) > parked.parkedAtTimestamp!
+					);
+				} else {
+					interveningLogs = tab.logs;
+				}
 				const deltaContext = buildProviderHandoffContext(
 					interveningLogs,
 					sourceProvider,
@@ -162,6 +191,8 @@ export function switchSessionProviderInline(
 							fromProvider: sourceProvider,
 							toProvider: destination,
 							context: deltaContext,
+							previousParkedAtLogId: parked.parkedAtLogId,
+							previousParkedAtTimestamp: parked.parkedAtTimestamp,
 						},
 					};
 				}
@@ -183,6 +214,15 @@ export function switchSessionProviderInline(
 			};
 		}),
 	}));
+
+	// Flush immediately so main/Pianola reads the updated toolType on the next spawn.
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush provider switch persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
 
 	for (const message of notices) {
 		notifyToast({ color: 'yellow', title: 'Queued message settings cleared', message });
@@ -209,6 +249,10 @@ export interface CreateQuickConversationOptions {
 	workingDir: string;
 	provider?: ToolType;
 	onFocusComposer?: () => void;
+	/** Register the newly created thread as owned by the calling window (no-op in primary). */
+	registerNewSession?: (sessionId: string) => void;
+	/** Returns true when an existing session belongs to the calling window (for reuse). */
+	isOwnedHere?: (sessionId: string) => boolean;
 }
 
 /**
@@ -221,6 +265,8 @@ export async function createQuickConversation({
 	workingDir,
 	provider,
 	onFocusComposer,
+	registerNewSession,
+	isOwnedHere,
 }: CreateQuickConversationOptions): Promise<Session | null> {
 	const trimmedDir = workingDir.trim();
 	if (!trimmedDir) return null;
@@ -260,8 +306,8 @@ export async function createQuickConversation({
 	if (projKey) threadsStore.setProjectCollapsed(projKey, false);
 
 	const sessionStore = useSessionStore.getState();
-	// Reuse an existing empty unstarted thread in the same folder instead of piling up "New thread 2/3".
-	const reusable = findReusableEmptyThread(sessionStore.sessions, trimmedDir);
+	// Reuse an existing empty unstarted local thread in this window & folder.
+	const reusable = findReusableEmptyThread(sessionStore.sessions, trimmedDir, isOwnedHere);
 	if (reusable) {
 		if (reusable.toolType !== toolType) {
 			switchSessionProviderInline(reusable.id, toolType);
@@ -299,6 +345,8 @@ export async function createQuickConversation({
 
 	useGroupChatStore.getState().setActiveGroupChatId(null);
 	sessionStore.setSessions((prev) => [...prev, newSession]);
+	// Claim the thread for this window before activating so secondary windows own it cleanly.
+	registerNewSession?.(newId);
 	sessionStore.setActiveSessionId(newId);
 
 	// Flush immediately so main's first-turn spawn sees the persisted agent record and routing.

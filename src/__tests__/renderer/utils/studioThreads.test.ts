@@ -130,6 +130,37 @@ describe('studioThreads helpers', () => {
 			findReusableEmptyThread([startedThread, emptyThread], 'c:\\projects\\maestro\\')?.id
 		).toBe('empty-1');
 		expect(findReusableEmptyThread([startedThread], 'C:\\Projects\\Maestro')).toBeUndefined();
+		// Never reuse remote/SSH, lifted, different-cwd, or other-window threads
+		const sshThread = makeSession({
+			id: 'ssh-empty',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			cwd: 'C:\\Projects\\Maestro',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+		});
+		const liftedThread = makeSession({
+			id: 'lifted-empty',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			cwd: 'C:\\Projects\\Maestro',
+			liftedTo: { peer: 'box', agentId: 'h1', at: 1 },
+		});
+		const differentCwdThread = makeSession({
+			id: 'subdir-empty',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: 'C:\\Projects\\Maestro',
+			cwd: 'C:\\Projects\\Maestro\\packages\\app',
+		});
+		expect(
+			findReusableEmptyThread(
+				[sshThread, liftedThread, differentCwdThread],
+				'C:\\Projects\\Maestro'
+			)
+		).toBeUndefined();
+		expect(
+			findReusableEmptyThread([emptyThread], 'C:\\Projects\\Maestro', () => false)
+		).toBeUndefined();
 	});
 
 	it('resolves the default CLI honoring saved preference when available', () => {

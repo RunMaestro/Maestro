@@ -8,9 +8,10 @@
  */
 
 import type { AgentConfig, LogEntry, Session, ToolType } from '../types';
-import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { AGENT_AUTOSELECT_ORDER, getAgentDisplayName } from '../../shared/agentMetadata';
 import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
+import { isSessionRemote } from './sessionHelpers';
 import { safeStorageGet, safeStorageSet } from './safeLocalStorage';
 
 const DEFAULT_CLI_STORAGE_KEY = 'maestro:studio:defaultCli';
@@ -19,18 +20,6 @@ const COLLAPSED_PROJECTS_STORAGE_KEY = 'maestro:studio:collapsedProjects';
 
 export const DEFAULT_CONVERSATION_NAME = 'New thread';
 const DEFAULT_CONVERSATION_NAME_RE = /^New thread(?: \d+)?$/i;
-
-const PREFERRED_PROVIDER_ORDER: readonly ToolType[] = [
-	'claude-code',
-	'codex',
-	'omp',
-	'opencode',
-	'pi',
-	'grok',
-	'gemini-cli',
-	'factory-droid',
-	'copilot-cli',
-];
 
 export interface ProjectFolderOption {
 	/** Normalized key for deduplication (case-folded on Windows). */
@@ -164,26 +153,29 @@ export function resolveDefaultConversationProvider(
 	if (preferred && installed.some((a) => a.id === preferred)) {
 		return preferred;
 	}
-	for (const id of PREFERRED_PROVIDER_ORDER) {
+	for (const id of AGENT_AUTOSELECT_ORDER) {
 		if (installed.some((a) => a.id === id)) return id;
 	}
 	return installed[0].id as ToolType;
 }
 
 /**
- * Find an existing unstarted empty thread in `workingDir` so repeated "+" clicks
+ * Find an existing unstarted empty local thread in `workingDir` so repeated "+" clicks
  * reuse it instead of piling up "New thread 2", "New thread 3", etc.
  */
 export function findReusableEmptyThread(
 	sessions: ReadonlyArray<Session>,
-	workingDir: string
+	workingDir: string,
+	isOwnedHere?: (sessionId: string) => boolean
 ): Session | undefined {
 	const targetKey = projectFolderKey(workingDir);
 	if (!targetKey) return undefined;
 	return sessions.find((s) => {
 		if (!isConversationSession(s)) return false;
+		if (isSessionRemote(s) || s.liftedTo) return false;
+		if (isOwnedHere && !isOwnedHere(s.id)) return false;
 		if (!isDefaultConversationName(s.name)) return false;
-		if (projectFolderKey(s.projectRoot || s.cwd) !== targetKey) return false;
+		if (projectFolderKey(s.cwd) !== targetKey) return false;
 		if (s.state !== 'idle' || s.executionQueue.length > 0) return false;
 		if (
 			(s.filePreviewTabs?.length ?? 0) > 0 ||
@@ -328,8 +320,8 @@ export function groupConversationsByProject(
 
 /**
  * Format recent turns from a tab's transcript into a compact handoff context when
- * switching CLIs mid-thread to a provider without a parked native session.
- * Delivered once via `pendingMergedContext` so the visible user message stays clean.
+ * switching CLIs mid-thread. Delivered once via `AITab.pendingProviderHandoff` so
+ * the visible user message stays clean and `pendingMergedContext` is untouched.
  */
 export function buildProviderHandoffContext(
 	logs: ReadonlyArray<LogEntry>,

@@ -1040,6 +1040,9 @@ export interface AITab {
 		fromProvider: ToolType;
 		toProvider: ToolType;
 		context: string;
+		/** Carried across an empty visit (switch back then away without sending) so the parked boundary never advances falsely. */
+		previousParkedAtLogId?: string;
+		previousParkedAtTimestamp?: number;
 	};
 	autoSendOnActivate?: boolean; // When true, automatically send inputValue when tab becomes active
 	wizardState?: SessionWizardState; // Per-tab inline wizard state for /wizard command

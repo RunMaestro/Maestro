@@ -121,8 +121,10 @@ export interface ProviderTabSession {
 	customModel?: string;
 	customEffort?: string;
 	lastReportedModel?: string;
-	/** Number of tab logs already seen by this provider session when it was parked. */
-	parkedAtLogCount?: number;
+	/** Stable id of the last tab log entry already seen by this provider session when parked. */
+	parkedAtLogId?: string;
+	/** Timestamp of that last seen log entry (fallback if log trimming drops parkedAtLogId). */
+	parkedAtTimestamp?: number;
 }
 
 /** The AI tab fields a provider switch reads and writes. */

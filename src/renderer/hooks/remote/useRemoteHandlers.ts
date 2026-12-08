@@ -19,7 +19,13 @@ import {
 	DEFAULT_CAPABILITIES,
 	type AgentCapabilities,
 } from '../agent/useAgentCapabilities';
-import { useSessionStore, updateAiTab, updateSessionWith } from '../../stores/sessionStore';
+import {
+	useSessionStore,
+	updateAiTab,
+	updateSessionWith,
+	takePendingProviderHandoff,
+	restorePendingProviderHandoff,
+} from '../../stores/sessionStore';
 import { useUIStore } from '../../stores/uiStore';
 import {
 	getActiveTab,
@@ -752,6 +758,9 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			let pendingStartId: string | undefined;
 			let handoverTimer: ReturnType<typeof setTimeout> | undefined;
 			let targetSessionId: string | undefined;
+			let claimedProviderHandoff:
+				| NonNullable<Session['aiTabs'][number]['pendingProviderHandoff']>
+				| undefined;
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
@@ -790,7 +799,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 				// A dispatch that opens the tab's first turn starts a new provider
 				// session, so it carries the New Session Message like a typed message
 				// does. Agent-only: the user bubble below keeps the plain `promptToSend`.
-				const agentPrompt = prependNewSessionMessageOnFirstTurn(
+				let agentPrompt = prependNewSessionMessageOnFirstTurn(
 					promptToSend,
 					session.newSessionMessage,
 					tabAgentSessionId
@@ -881,6 +890,17 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					return;
 				}
 
+				if (!pianolaDispatchId) {
+					const handoffResult = takePendingProviderHandoff(
+						sessionId,
+						dispatchTabId,
+						session.toolType,
+						agentPrompt
+					);
+					agentPrompt = handoffResult.prompt;
+					claimedProviderHandoff = handoffResult.claimed;
+				}
+
 				logger.info('[Remote] Spawning agent:', undefined, {
 					maestroSessionId: sessionId,
 					targetSessionId,
@@ -968,6 +988,7 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 					dispatchCrossAgentMentions(mentionPlan, command, session, writeTabId, images);
 				}
 			} catch (error: unknown) {
+				restorePendingProviderHandoff(sessionId, dispatchTabId, claimedProviderHandoff);
 				// A remote command that lands while the agent is mid-turn is refused
 				// by ProcessManager, on purpose - the session already owns a live
 				// process. That is an ordinary race, not a fault: the caller gets an

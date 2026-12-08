@@ -90,6 +90,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 				console.error(formatError(msg));
 			}
 			process.exit(1);
+			return;
 		}
 		sessionKind = normalizedKind;
 	}

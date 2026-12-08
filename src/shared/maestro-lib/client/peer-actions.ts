@@ -868,7 +868,6 @@ const AGENT_PATCH_CHECKS: Partial<Record<AgentPatchField, FieldCheck>> = {
 	maestroPPath: orNull(isString),
 	codexTransport: orNull(isCodexTransport),
 	harnessControlMode: orNull(isHarnessControlMode),
-	sessionKind: orNull((value) => value === 'agent' || value === 'conversation'),
 };
 
 const TAB_PATCH_CHECKS: Record<keyof TabPatch, FieldCheck> = {

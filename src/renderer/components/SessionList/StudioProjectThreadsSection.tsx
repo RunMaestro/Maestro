@@ -24,12 +24,14 @@ import {
 	groupConversationsByProject,
 } from '../../utils/studioThreads';
 import { sidebarNavKey } from '../../utils/sidebarRowOrder';
+import { useWindowContextOptional } from '../../contexts/WindowContext';
 
 interface StudioProjectThreadsSectionProps {
 	theme: Theme;
 	conversations: Session[];
 	activeSessionId: string;
 	activeGroupChatId: string | null;
+	showUnreadAgentsOnly?: boolean;
 	onSelectSession: (sessionId: string) => void;
 	onDeleteSession?: (sessionId: string) => void;
 	onContextMenu?: (e: React.MouseEvent, session: Session) => void;
@@ -71,6 +73,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	conversations,
 	activeSessionId,
 	activeGroupChatId,
+	showUnreadAgentsOnly = false,
 	onSelectSession,
 	onDeleteSession,
 	onContextMenu,
@@ -81,22 +84,28 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 	sidebarExtraSelection,
 	getSessionJumpNumber,
 }: StudioProjectThreadsSectionProps) {
+	const windowCtx = useWindowContextOptional();
 	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
 	const collapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
 	const toggleProjectCollapsed = useStudioThreadsStore((s) => s.toggleProjectCollapsed);
 	const removeProjectFolder = useStudioThreadsStore((s) => s.removeProjectFolder);
 
 	const projectGroups = useMemo(
-		() => groupConversationsByProject(conversations, savedFolders),
-		[conversations, savedFolders]
+		() => groupConversationsByProject(conversations, showUnreadAgentsOnly ? [] : savedFolders),
+		[conversations, showUnreadAgentsOnly, savedFolders]
 	);
 
-	const handleNewThreadInProject = useCallback((folderPath: string) => {
-		void createQuickConversation({
-			workingDir: folderPath,
-			onFocusComposer: focusComposerTextarea,
-		});
-	}, []);
+	const handleNewThreadInProject = useCallback(
+		(folderPath: string) => {
+			void createQuickConversation({
+				workingDir: folderPath,
+				onFocusComposer: focusComposerTextarea,
+				registerNewSession: windowCtx?.registerNewSession,
+				isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
+			});
+		},
+		[windowCtx]
+	);
 
 	const handleAddProject = useCallback(async () => {
 		const picked = await pickDirectory({
@@ -107,9 +116,11 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 			await createQuickConversation({
 				workingDir: picked,
 				onFocusComposer: focusComposerTextarea,
+				registerNewSession: windowCtx?.registerNewSession,
+				isOwnedHere: windowCtx ? (id) => !windowCtx.getSessionWindow(id) : undefined,
 			});
 		}
-	}, [projectGroups]);
+	}, [projectGroups, windowCtx]);
 
 	if (projectGroups.length === 0) return null;
 
