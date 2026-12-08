@@ -128,7 +128,7 @@ function sumAntigravityUsage(usages: AntigravityUsage[]): AntigravityUsage {
  * the renderer asked `'DONE'.status` and got undefined: every Antigravity badge
  * rendered with no status, so none of them ever left the running state (issue
  * #1485). `toolState` is an OBJECT with a `status` field - see
- * `getToolStatus()` in StdoutHandler and the merge in
+ * `getToolStatus()` in process-manager/utils/toolResultBlocks and the merge in
  * useAgentToolExecutionListener.
  *
  * A settled step with an error is `failed`, not `completed`: they are different

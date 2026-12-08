@@ -7,6 +7,11 @@ import { appendToBuffer } from '../utils/bufferUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import {
+	emitToolResultBlocks,
+	getEmittedToolCallIds,
+	getToolStatus,
+} from '../utils/toolResultBlocks';
 import { aggregateModelUsage, type ModelStats } from '../../parsers/usage-aggregator';
 import { matchSshErrorPattern } from '../../parsers/error-patterns';
 import { FALLBACK_CONTEXT_WINDOW, COMBINED_CONTEXT_AGENTS } from '../../../shared/agentConstants';
@@ -272,55 +277,6 @@ function extractCopilotSessionId(parsed: unknown): string | null {
 	}
 
 	return null;
-}
-
-/** Extract the status string from a tool execution state object. */
-export function getToolStatus(toolState: unknown): string | null {
-	if (!toolState || typeof toolState !== 'object') {
-		return null;
-	}
-
-	const status = (toolState as { status?: unknown }).status;
-	return typeof status === 'string' ? status : null;
-}
-
-/** Get or lazily initialize the per-process set of emitted tool call IDs for deduplication. */
-function getEmittedToolCallIds(managedProcess: ManagedProcess): Set<string> {
-	if (!managedProcess.emittedToolCallIds) {
-		managedProcess.emittedToolCallIds = new Set<string>();
-	}
-	return managedProcess.emittedToolCallIds;
-}
-
-/**
- * Emit each tool result an event carries beside its own content, settling
- * those calls. Claude Code bundles parallel tool results into one message;
- * Antigravity puts the tools a failed turn left running on its error result.
- * Shared with ExitHandler, which parses the last line when it has no newline.
- */
-export function emitToolResultBlocks(
-	emitter: EventEmitter,
-	sessionId: string,
-	managedProcess: ManagedProcess,
-	event: ParsedEvent
-): void {
-	if (!event.toolResultBlocks?.length) return;
-	for (const result of event.toolResultBlocks) {
-		const status = getToolStatus(result.toolState);
-		if (
-			result.toolCallId &&
-			(status === 'completed' || status === 'failed' || status === 'error')
-		) {
-			getEmittedToolCallIds(managedProcess).delete(result.toolCallId);
-		}
-		emitter.emit('tool-execution', sessionId, {
-			toolName: result.toolName,
-			state: result.toolState,
-			timestamp: Date.now(),
-			toolCallId: result.toolCallId,
-			parentToolUseId: result.parentToolUseId,
-		});
-	}
 }
 
 /** Drop the Copilot JSON remainder buffer if it exceeds the safety limit. Sets the corrupted flag and clears stale tool state. */
