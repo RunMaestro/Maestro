@@ -29,6 +29,7 @@ import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
 import { compileSearchRegex } from '../FilePreview/search/queryMatch';
 import {
+	RECALL_SPEAKER_LABELS,
 	RECALL_FACET_DIMENSIONS,
 	RECALL_FACET_LABELS,
 	cycleFacetFilter,
@@ -55,15 +56,6 @@ interface RecallModalProps {
 const FACET_PREVIEW_COUNT = 8;
 /** Matches highlighted in the preview pane; past this the text still shows, unmarked. */
 const PREVIEW_MAX_MARKS = 200;
-
-const SPEAKER_LABELS: Record<RecallHit['speaker'], string> = {
-	user: 'You',
-	agent: 'Agent',
-	thinking: 'Thinking',
-	tool: 'Tool',
-	error: 'Error',
-	other: 'Other',
-};
 
 /** Render a snippet with its matched span marked. */
 const Snippet = memo(function Snippet({ hit, theme }: { hit: RecallHit; theme: Theme }) {
@@ -399,10 +391,24 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		wrap: true,
 	});
 
-	// A new result set starts at the top.
+	// A new search starts at the top. Live output only rebuilds the corpus: the
+	// selected message stays selected (by key) so arrowing through results works
+	// while agents stream, and only falls back to the top once it is gone.
+	const searchInputs = useMemo(
+		() => ({ debouncedQuery, regexMode, caseSensitive, filters }),
+		[debouncedQuery, regexMode, caseSensitive, filters]
+	);
+	const lastSearchInputsRef = useRef(searchInputs);
+	const selectedKeyRef = useRef<string | undefined>(undefined);
 	useEffect(() => {
-		setSelectedIndex(0);
-	}, [result, setSelectedIndex]);
+		const newSearch = lastSearchInputsRef.current !== searchInputs;
+		lastSearchInputsRef.current = searchInputs;
+		const kept = newSearch ? -1 : hits.findIndex((hit) => hit.key === selectedKeyRef.current);
+		setSelectedIndex(kept >= 0 ? kept : 0);
+	}, [hits, searchInputs, setSelectedIndex]);
+	useEffect(() => {
+		selectedKeyRef.current = hits[selectedIndex]?.key;
+	}, [hits, selectedIndex]);
 
 	useEffect(() => {
 		selectedRowRef.current?.scrollIntoView({ block: 'nearest' });
@@ -461,6 +467,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			headerIcon={<ScanSearch className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 			priority={MODAL_PRIORITIES.RECALL}
 			onClose={onClose}
+			onEscape={clearQuery}
 			resizeKey="recall"
 			width={1100}
 			defaultSize={{ width: 1100, height: 680 }}
@@ -592,6 +599,10 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 									role="option"
 									aria-selected={isSelected}
 									data-testid="recall-hit"
+									// The search box drives the list: a click selects the row but leaves
+									// the caret in the box, so Enter, Cmd+Enter and the arrows keep working.
+									tabIndex={-1}
+									onMouseDown={(e) => e.preventDefault()}
 									onClick={() => setSelectedIndex(index)}
 									onDoubleClick={() => jump(hit)}
 									onContextMenu={(e) => {
@@ -620,7 +631,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 											/>
 										)}
 										<span className="ml-auto shrink-0" style={{ color: theme.colors.textDim }}>
-											{SPEAKER_LABELS[hit.speaker]} · {formatRelativeTime(hit.timestamp)}
+											{RECALL_SPEAKER_LABELS[hit.speaker]} · {formatRelativeTime(hit.timestamp)}
 										</span>
 									</div>
 									<Snippet hit={hit} theme={theme} />
@@ -647,7 +658,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 									{selected.agentName} / {selected.tabName}
 								</div>
 								<div style={{ color: theme.colors.textDim }}>
-									{SPEAKER_LABELS[selected.speaker]} ·{' '}
+									{RECALL_SPEAKER_LABELS[selected.speaker]} ·{' '}
 									{new Date(selected.timestamp).toLocaleString()}
 									{' · '}
 									{selected.hostLabel}

@@ -129,4 +129,44 @@ describe('RecallModal', () => {
 				.map((b) => b.textContent)
 		).toEqual(['Jump to message', 'Copy message', 'Copy session ID', 'Copy deep link']);
 	});
+
+	it('Escape clears a non-empty query first, and closes on the next press', () => {
+		const { onClose } = renderModal();
+		typeQuery('needle');
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect((screen.getByTestId('recall-input') as HTMLInputElement).value).toBe('');
+		expect(onClose).not.toHaveBeenCalled();
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(onClose).toHaveBeenCalled();
+	});
+
+	it('keeps the selected message selected while live output rebuilds the corpus', () => {
+		renderModal();
+		typeQuery('needle');
+		fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'ArrowDown' });
+		expect(screen.getAllByTestId('recall-hit')[1].getAttribute('aria-selected')).toBe('true');
+		// An agent streams: its session object changes, so the corpus is rebuilt.
+		act(() => {
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((session) =>
+					session.id === 'beta' ? { ...session, state: 'busy' as const } : session
+				),
+			}));
+		});
+		const hits = screen.getAllByTestId('recall-hit');
+		expect(hits[1].textContent).toContain('Alpha Agent');
+		expect(hits[1].getAttribute('aria-selected')).toBe('true');
+	});
+
+	it('a clicked row leaves the caret in the search box, so Enter still jumps', () => {
+		const { onClose } = renderModal();
+		typeQuery('needle');
+		const row = screen.getAllByTestId('recall-hit')[1];
+		expect(row.getAttribute('tabindex')).toBe('-1');
+		expect(fireEvent.mouseDown(row)).toBe(false); // default (focus move) prevented
+		fireEvent.click(row);
+		fireEvent.keyDown(screen.getByTestId('recall-input'), { key: 'Enter' });
+		expect(onClose).toHaveBeenCalled();
+		expect(jumpToRecallHit).toHaveBeenCalledWith(expect.objectContaining({ logId: 'a1' }));
+	});
 });

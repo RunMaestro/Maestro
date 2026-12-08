@@ -58,7 +58,8 @@ Agents and scripts reach the same search through `maestro-cli`. The desktop app 
 ```bash
 maestro-cli recall search "deploy failed" --json
 maestro-cli recall search "timeout|ETIMEDOUT" --regex --agent Backend --limit 20
+maestro-cli recall search "migration" --filter group=Work --filter when=week --exclude speaker=tool
 maestro-cli recall open <agentId> <tabId> <messageId> --query "deploy failed"
 ```
 
-`recall search` prints one line per hit with the ids `recall open` takes. `recall open` moves the desktop view to that message, the same as pressing `Enter` in the window.
+`recall search` prints one line per hit with the ids `recall open` takes. `--filter` and `--exclude` set the rail from the command line: each takes `dimension=value`, where the dimension is `group`, `provider`, `host`, `speaker` or `when`, and the value is a name the rail shows or its id (case does not matter). `--agent` covers the Agents group. `recall open` moves the desktop view to that message, the same as pressing `Enter` in the window.

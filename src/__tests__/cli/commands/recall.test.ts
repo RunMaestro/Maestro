@@ -118,6 +118,25 @@ describe('recall commands', () => {
 			});
 		});
 
+		it('passes --filter and --exclude as wire filters, and refuses a bad one before sending', async () => {
+			const send = mockBridge({ success: true, hits: [] });
+			await recallSearch(['deploy'], {
+				filter: ['group=Work', 'speaker=you'],
+				exclude: ['when=older'],
+			});
+			expect(send.mock.calls[0][0]).toMatchObject({
+				filters: {
+					group: { include: ['Work'] },
+					speaker: { include: ['you'] },
+					when: { exclude: ['older'] },
+				},
+			});
+
+			send.mockClear();
+			await expect(recallSearch(['deploy'], { filter: ['color=red'] })).rejects.toThrow();
+			expect(send).not.toHaveBeenCalled();
+		});
+
 		it('prints hits newest first with the ids recall open takes, then a count', async () => {
 			const now = Date.now();
 			mockBridge({

@@ -131,4 +131,21 @@ describe('recall service', () => {
 		);
 		expect(result.hits?.[0].deepLink).toMatch(/^maestro:\/\/session\/other-agent\/tab\//);
 	});
+
+	it('applies CLI facet filters, and refuses one that names nothing', async () => {
+		seed(true);
+		const narrowed = await runRemoteRecallCommand({
+			action: 'search',
+			query: 'needle',
+			filters: { speaker: { exclude: ['you', 'agent', 'thinking', 'tool', 'error', 'other'] } },
+		});
+		expect(narrowed).toMatchObject({ success: true, hits: [] });
+		const unknown = await runRemoteRecallCommand({
+			action: 'search',
+			query: 'needle',
+			filters: { group: { include: ['No Such Group'] } },
+		});
+		expect(unknown.success).toBe(false);
+		expect(unknown.error).toMatch(/No group matches "No Such Group"/);
+	});
 });

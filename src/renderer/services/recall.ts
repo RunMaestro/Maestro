@@ -25,7 +25,9 @@ import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isWebDesktop } from '../utils/runtimeContext';
 import {
 	RECALL_LOCAL_HOST,
+	RECALL_SPEAKER_LABELS,
 	buildRecallCorpus,
+	resolveRecallWireFilters,
 	searchRecall,
 	type RecallCorpusAgent,
 	type RecallHit,
@@ -146,15 +148,6 @@ export function recallHitDeepLink(hit: Pick<RecallHit, 'agentId' | 'tabId'>): st
 	return buildSessionDeepLink(hit.agentId, hit.tabId);
 }
 
-const SPEAKER_WIRE_LABELS: Record<RecallHit['speaker'], string> = {
-	user: 'You',
-	agent: 'Agent',
-	thinking: 'Thinking',
-	tool: 'Tool',
-	error: 'Error',
-	other: 'Other',
-};
-
 export function toRecallWireHit(hit: RecallHit): RecallWireHit {
 	return {
 		agentId: hit.agentId,
@@ -163,7 +156,7 @@ export function toRecallWireHit(hit: RecallHit): RecallWireHit {
 		tabName: hit.tabName,
 		logId: hit.logId,
 		timestamp: hit.timestamp,
-		speaker: SPEAKER_WIRE_LABELS[hit.speaker],
+		speaker: RECALL_SPEAKER_LABELS[hit.speaker],
 		snippet: hit.snippet,
 		closed: hit.closed,
 		group: hit.groupLabel,
@@ -191,10 +184,14 @@ export async function runRemoteRecallCommand(
 
 	if (request.action === 'search') {
 		await refreshRecallHostNames();
-		const result = searchRecall(gatherRecallCorpus(), request.query, {
+		const corpus = gatherRecallCorpus();
+		const resolved = resolveRecallWireFilters(corpus, request.filters);
+		if (!resolved.ok) return { success: false, error: resolved.error };
+		const result = searchRecall(corpus, request.query, {
 			regex: request.regex,
 			caseSensitive: request.caseSensitive,
 			agentIds: request.agentIds,
+			filters: resolved.filters,
 			limit: request.limit ?? RECALL_DEFAULT_CLI_LIMIT,
 		});
 		if (result.error) return { success: false, error: result.error };

@@ -1827,6 +1827,18 @@ recall
 		(val: string, prev: string[]) => [...prev, val],
 		[]
 	)
+	.option(
+		'--filter <dimension=value>',
+		'Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option(
+		'--exclude <dimension=value>',
+		'Drop hits with this facet (same dimensions as --filter); comma list or repeat',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
 	.option('--limit <n>', 'Most hits to return (default 50, at most 500)')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((query: string[], options) => recallSearch(query, options));

@@ -1402,13 +1402,15 @@ Recall: search every agent's messages and jump to one (the modal: `open recall`)
 
 Search every agent's messages, newest first; each hit ends with the ids `recall open` takes
 
-| Option             | Description                                                        | Default |
-| ------------------ | ------------------------------------------------------------------ | ------- |
-| `--regex`          | Treat the query as a regular expression                            | -       |
-| `--case-sensitive` | Match case exactly                                                 | -       |
-| `--agent <id>`     | Only this agent (id, name, or unique prefix; comma list or repeat) | `[]`    |
-| `--limit <n>`      | Most hits to return (default 50, at most 500)                      | -       |
-| `--json`           | Output as JSON (for scripting)                                     | -       |
+| Option                        | Description                                                                                                                                                                         | Default |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--regex`                     | Treat the query as a regular expression                                                                                                                                             | -       |
+| `--case-sensitive`            | Match case exactly                                                                                                                                                                  | -       |
+| `--agent <id>`                | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                                  | `[]`    |
+| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat | `[]`    |
+| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                       | `[]`    |
+| `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
 
 ## `maestro-cli recall open <agentId> <tabId> <logId>`
 

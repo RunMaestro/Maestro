@@ -3,6 +3,7 @@ import {
 	RECALL_MAX_CLI_LIMIT,
 	normalizeRecallCommandResult,
 	parseRecallCommandRequest,
+	parseRecallFilterArgs,
 } from '../../shared/recallCommands';
 
 describe('parseRecallCommandRequest', () => {
@@ -68,6 +69,54 @@ describe('parseRecallCommandRequest', () => {
 		).toEqual({
 			ok: true,
 			request: { action: 'open', agentId: 'a', tabId: 't', logId: 'l', query: 'q', regex: true },
+		});
+	});
+});
+
+describe('recall search filters', () => {
+	it('keeps well-formed filter dimensions and drops the rest', () => {
+		const parsed = parseRecallCommandRequest({
+			action: 'search',
+			query: 'x',
+			filters: {
+				group: { include: ['Work', ''], exclude: [] },
+				agent: { include: ['a1'] },
+				speaker: { exclude: ['tool'] },
+				when: {},
+			},
+		});
+		expect(parsed).toEqual({
+			ok: true,
+			request: {
+				action: 'search',
+				query: 'x',
+				filters: { group: { include: ['Work'] }, speaker: { exclude: ['tool'] } },
+			},
+		});
+	});
+
+	it('parses --filter and --exclude arguments, comma lists included', () => {
+		expect(
+			parseRecallFilterArgs(['group=Work,Home', 'Speaker=you', 'group=Work'], ['when=older'])
+		).toEqual({
+			ok: true,
+			filters: {
+				group: { include: ['Work', 'Home'] },
+				speaker: { include: ['you'] },
+				when: { exclude: ['older'] },
+			},
+		});
+		expect(parseRecallFilterArgs([], [])).toEqual({ ok: true, filters: undefined });
+	});
+
+	it('refuses an unknown dimension or a missing value', () => {
+		expect(parseRecallFilterArgs(['agent=a1'])).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('Unknown filter "agent=a1"'),
+		});
+		expect(parseRecallFilterArgs(['group='])).toMatchObject({
+			ok: false,
+			error: expect.stringContaining('has no value'),
 		});
 	});
 });

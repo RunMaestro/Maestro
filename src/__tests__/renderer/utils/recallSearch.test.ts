@@ -4,10 +4,12 @@ import {
 	cycleFacetFilter,
 	hasFacetFilters,
 	nextFacetState,
+	resolveRecallWireFilters,
 	searchRecall,
 	speakerOf,
 	whenOf,
 	RECALL_LOCAL_HOST,
+	RECALL_MAX_RAW_MATCHES,
 } from '../../../renderer/utils/recallSearch';
 import { createMockAITab, createMockSession } from '../../helpers';
 import type { ClosedTabEntry, LogEntry, Session } from '../../../renderer/types';
@@ -205,6 +207,86 @@ describe('searchRecall', () => {
 		const bad = searchRecall(corpus, '(', { now: NOW, regex: true });
 		expect(bad.error).toBeTruthy();
 		expect(bad.hits).toEqual([]);
+	});
+});
+
+describe('searchRecall cap', () => {
+	it('keeps the newest matches when more than the cap match, whatever the store order', () => {
+		// The early agent holds the oldest messages; a cap filled in store order would
+		// keep all of them and drop the newer agent entirely.
+		const total = RECALL_MAX_RAW_MATCHES + 50;
+		// A tab's logs are in time order, oldest first.
+		const oldLogs = Array.from({ length: total }, (_, i) =>
+			log(`old-${i}`, 'needle', { timestamp: NOW - 10 * DAY - (total - i) * 1000 })
+		);
+		const sessions = [
+			createMockSession({
+				id: 'early',
+				name: 'Early',
+				aiTabs: [createMockAITab({ id: 'te', logs: oldLogs })],
+				unifiedClosedTabHistory: [],
+			}),
+			createMockSession({
+				id: 'late',
+				name: 'Late',
+				aiTabs: [
+					createMockAITab({
+						id: 'tl',
+						logs: [log('new-1', 'needle', { timestamp: NOW - HOUR })],
+					}),
+				],
+				unifiedClosedTabHistory: [],
+			}),
+		];
+		const corpus = buildRecallCorpus(sessions, [], () => RECALL_LOCAL_HOST);
+		const result = searchRecall(corpus, 'needle', { now: NOW, limit: 10 });
+		expect(result.truncated).toBe(true);
+		expect(result.hits[0].logId).toBe('new-1');
+		// The oldest of the early agent's messages are the ones dropped.
+		expect(result.hits.map((h) => h.logId).slice(1, 3)).toEqual([
+			`old-${total - 1}`,
+			`old-${total - 2}`,
+		]);
+		const agentFacet = result.facets.agent.find((f) => f.value === 'late');
+		expect(agentFacet?.count).toBe(1);
+	});
+});
+
+describe('resolveRecallWireFilters', () => {
+	const corpus = buildRecallCorpus(fixture(), groups, hostFor);
+
+	it('matches a facet by id or label, ignoring case, on both sides', () => {
+		const resolved = resolveRecallWireFilters(corpus, {
+			group: { include: ['web'] },
+			host: { exclude: ['BOX'] },
+			speaker: { include: ['You', 'error'] },
+			when: { include: ['week'] },
+		});
+		expect(resolved).toEqual({
+			ok: true,
+			filters: {
+				group: { 'g-web': 'include' },
+				host: { 'ssh:box': 'exclude' },
+				speaker: { user: 'include', error: 'include' },
+				when: { week: 'include' },
+			},
+		});
+	});
+
+	it('names the known values when a filter matches nothing', () => {
+		const resolved = resolveRecallWireFilters(corpus, { group: { include: ['Mobile'] } });
+		expect(resolved.ok).toBe(false);
+		if (!resolved.ok) {
+			expect(resolved.error).toContain('No group matches "Mobile"');
+			expect(resolved.error).toContain('Web');
+		}
+	});
+
+	it('narrows a search the same way the rail does', () => {
+		const resolved = resolveRecallWireFilters(corpus, { speaker: { include: ['you'] } });
+		if (!resolved.ok) throw new Error(resolved.error);
+		const result = searchRecall(corpus, 'widget', { now: NOW, filters: resolved.filters });
+		expect(result.hits.map((h) => h.logId)).toEqual(['l1']);
 	});
 });
 

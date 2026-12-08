@@ -23,6 +23,7 @@ import {
 	RECALL_DEFAULT_CLI_LIMIT,
 	RECALL_MAX_CLI_LIMIT,
 	normalizeRecallCommandResult,
+	parseRecallFilterArgs,
 	type RecallCommandRequest,
 	type RecallCommandResult,
 	type RecallWireHit,
@@ -40,6 +41,10 @@ export interface RecallSearchOptions {
 	caseSensitive?: boolean;
 	/** Agent ids or names (exact or unique prefix); repeatable or comma lists. */
 	agent?: string[];
+	/** `dimension=value` facets to keep (the rail's include); repeatable. */
+	filter?: string[];
+	/** `dimension=value` facets to drop (the rail's exclude); repeatable. */
+	exclude?: string[];
 	limit?: string;
 	json?: boolean;
 }
@@ -121,6 +126,9 @@ export async function recallSearch(
 	if (!query) failCommand('A search query is required', options.json);
 	const limit = parseLimit(options.limit, options.json);
 	const agentIds = resolveAgentFilter(options.agent, options.json);
+	const parsedFilters = parseRecallFilterArgs(options.filter, options.exclude);
+	if (!parsedFilters.ok) return failCommand(parsedFilters.error, options.json);
+	const { filters } = parsedFilters;
 
 	const result = await sendRecallCommand(
 		{
@@ -130,6 +138,7 @@ export async function recallSearch(
 			...(options.regex ? { regex: true } : {}),
 			...(options.caseSensitive ? { caseSensitive: true } : {}),
 			...(agentIds ? { agentIds } : {}),
+			...(filters ? { filters } : {}),
 		},
 		options.json
 	);

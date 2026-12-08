@@ -18,6 +18,11 @@ import { startOfLocalDay } from '../../shared/localDay';
 import { compileSearchRegex } from '../components/FilePreview/search/queryMatch';
 import { searchTabsMessages, type CrossTabSearchMatch } from './crossTabSearch';
 import { visibleAiTabs } from './unifiedTabOrderUtils';
+import {
+	RECALL_WIRE_FILTER_DIMENSIONS,
+	type RecallWireFilterDimension,
+	type RecallWireFilters,
+} from '../../shared/recallCommands';
 
 /** Most hits gathered before facets are counted. A cap, not a page size. */
 export const RECALL_MAX_RAW_MATCHES = 5000;
@@ -54,7 +59,8 @@ export type RecallFacetFilters = Partial<
 >;
 
 export type RecallSpeaker = 'user' | 'agent' | 'thinking' | 'tool' | 'error' | 'other';
-const SPEAKER_LABELS: Record<RecallSpeaker, string> = {
+/** What each speaker is called on a row, in the rail, and on the wire (`maestro-cli recall`). */
+export const RECALL_SPEAKER_LABELS: Record<RecallSpeaker, string> = {
 	user: 'You',
 	agent: 'Agent',
 	thinking: 'Thinking',
@@ -264,7 +270,7 @@ function facetLabelOf(hit: RecallHit, dimension: RecallFacetDimension): string {
 		case 'host':
 			return hit.hostLabel;
 		case 'speaker':
-			return SPEAKER_LABELS[hit.speaker];
+			return RECALL_SPEAKER_LABELS[hit.speaker];
 		case 'when':
 			return WHEN_LABELS[hit.when];
 	}
@@ -348,29 +354,29 @@ export function searchRecall(
 	const filters = options.filters ?? {};
 	const limit = options.limit ?? RECALL_DEFAULT_LIMIT;
 
+	// Keep the NEWEST matches under the cap. Each tab is scanned newest first with the
+	// cap as its own limit, and the pool is cut back to the cap (newest first) whenever
+	// it doubles, so neither store order nor a busy early agent decides what survives.
 	const raw: RecallHit[] = [];
 	let truncated = false;
+	const trimToCap = () => {
+		if (raw.length <= RECALL_MAX_RAW_MATCHES) return;
+		raw.sort((a, b) => b.timestamp - a.timestamp);
+		raw.length = RECALL_MAX_RAW_MATCHES;
+		truncated = true;
+	};
 	for (const agent of agents) {
-		const remaining = RECALL_MAX_RAW_MATCHES - raw.length;
-		if (remaining <= 0) {
-			truncated = true;
-			break;
-		}
-		const byId = new Map(agent.tabs.map((t) => [t.tab.id, t]));
-		const result = searchTabsMessages(
-			agent.tabs.map((t) => t.tab),
-			trimmed,
-			{
+		for (const corpusTab of agent.tabs) {
+			const result = searchTabsMessages([corpusTab.tab], trimmed, {
 				regex: options.regex,
 				caseSensitive: options.caseSensitive,
-				maxPerTab: remaining,
-				maxTotal: remaining,
-			}
-		);
-		if (result.truncated) truncated = true;
-		for (const tabResult of result.tabs) {
-			const corpusTab = byId.get(tabResult.tabId);
-			if (!corpusTab) continue;
+				maxPerTab: RECALL_MAX_RAW_MATCHES,
+				maxTotal: RECALL_MAX_RAW_MATCHES,
+				newestFirst: true,
+			});
+			if (result.truncated) truncated = true;
+			const tabResult = result.tabs[0];
+			if (!tabResult) continue;
 			const logs = new Map((corpusTab.tab.logs ?? []).map((log) => [log.id, log]));
 			for (const match of tabResult.matches) {
 				raw.push({
@@ -394,8 +400,10 @@ export function searchRecall(
 					when: whenOf(match.timestamp, now),
 				});
 			}
+			if (raw.length >= RECALL_MAX_RAW_MATCHES * 2) trimToCap();
 		}
 	}
+	trimToCap();
 
 	const facets = emptyFacets();
 	for (const dimension of RECALL_FACET_DIMENSIONS) {
@@ -428,6 +436,72 @@ export function searchRecall(
 		facets,
 		agentCount: agents.length,
 	};
+}
+
+/** Every value a wire filter dimension can take, with the names a caller may type for it. */
+function wireFilterChoices(
+	corpus: RecallCorpusAgent[],
+	dimension: RecallWireFilterDimension
+): Map<string, string> {
+	// value -> label, in a stable order for the "Known:" list.
+	const choices = new Map<string, string>();
+	switch (dimension) {
+		case 'group':
+			for (const a of corpus) choices.set(a.groupKey, a.groupLabel);
+			break;
+		case 'provider':
+			for (const a of corpus) choices.set(a.provider, a.providerLabel);
+			break;
+		case 'host':
+			for (const a of corpus) choices.set(a.hostKey, a.hostLabel);
+			break;
+		case 'speaker':
+			for (const speaker of SPEAKER_ORDER) choices.set(speaker, RECALL_SPEAKER_LABELS[speaker]);
+			break;
+		case 'when':
+			for (const when of WHEN_ORDER) choices.set(when, WHEN_LABELS[when]);
+			break;
+	}
+	return choices;
+}
+
+/**
+ * Filters a caller typed (`maestro-cli recall search --filter group=Work`) ->
+ * the facet filters the modal's rail sets. A value matches a facet's id or its
+ * label, ignoring case. A name that matches nothing is an error naming the
+ * known values, so a typo never silently searches everything.
+ */
+export function resolveRecallWireFilters(
+	corpus: RecallCorpusAgent[],
+	wire: RecallWireFilters | undefined
+): { ok: true; filters: RecallFacetFilters } | { ok: false; error: string } {
+	const filters: RecallFacetFilters = {};
+	if (!wire) return { ok: true, filters };
+	for (const dimension of RECALL_WIRE_FILTER_DIMENSIONS) {
+		const entry = wire[dimension];
+		if (!entry) continue;
+		const choices = wireFilterChoices(corpus, dimension);
+		const states: Record<string, RecallFacetState> = {};
+		const sides: Array<[string[] | undefined, RecallFacetState]> = [
+			[entry.include, 'include'],
+			[entry.exclude, 'exclude'],
+		];
+		for (const [names, state] of sides) {
+			for (const name of names ?? []) {
+				const wanted = name.trim().toLowerCase();
+				const value = [...choices].find(
+					([key, label]) => key.toLowerCase() === wanted || label.toLowerCase() === wanted
+				)?.[0];
+				if (value === undefined) {
+					const known = [...new Set(choices.values())].join(', ') || 'none';
+					return { ok: false, error: `No ${dimension} matches "${name}". Known: ${known}.` };
+				}
+				states[value] = state;
+			}
+		}
+		if (Object.keys(states).length) filters[dimension] = states;
+	}
+	return { ok: true, filters };
 }
 
 /** The next state when the user clicks a facet row: include, exclude, clear. */
