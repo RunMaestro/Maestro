@@ -17,6 +17,7 @@ import { claudeTurnCost, readClaudeTurnBaseline } from '../../shared/claudeCostT
 import { getAgentDefinition } from '../../main/agents/definitions';
 import { hasCapability } from '../../main/agents/capabilities';
 import { checkCustomPath } from '../../main/agents/path-prober';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 import { resolveCueAgentBinary } from '../../main/cue/cue-agent-binary';
 import { getAgentCustomPath, readAgentConfig, readSshRemotes } from './storage';
 import { generateUUID } from '../../shared/uuid';
@@ -998,6 +999,14 @@ async function spawnJsonLineAgent(
 		readOnlyMode ? def?.readOnlyEnvOverrides : undefined
 	);
 	env[QUERY_SOURCE_ENV_VAR] = overrides.querySource ?? DEFAULT_QUERY_SOURCE;
+	// Keep the user's own OpenCode deny rules in force (#2265): Maestro's blanket
+	// auto-approve would otherwise override every deny in their opencode.json.
+	// Local only: an SSH spawn's OpenCode reads the remote host's config.
+	if (toolType === 'opencode' && !sshRemoteConfig?.enabled) {
+		env.OPENCODE_CONFIG_CONTENT = (
+			await withOpenCodeUserDenyRules(env, cwd)
+		).OPENCODE_CONFIG_CONTENT;
+	}
 
 	// System prompt delivery for JSON-line agents:
 	//  - Agents declaring `supportsAppendSystemPrompt: true` get the dedicated

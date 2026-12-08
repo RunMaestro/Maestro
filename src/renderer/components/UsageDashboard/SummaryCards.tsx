@@ -292,6 +292,12 @@ export interface MetricCardProps {
 	 * of the range the grid around it answers for.
 	 */
 	labelHint?: string;
+	/**
+	 * A short status pill pinned to the header's right edge ("39 unread",
+	 * "92% priced"). It holds the note a card would otherwise spend a whole
+	 * extra detail line on, so one tall card does not stretch its grid row.
+	 */
+	headerBadge?: React.ReactNode;
 	/** Unit beside the label, in normal case ("tok/s"), so the values stay bare numbers. */
 	unit?: string;
 	/** Caption over the headline value. Shown only when `secondary` is set ("Avg"). */
@@ -327,6 +333,7 @@ export const MetricCard = memo(function MetricCard({
 	value,
 	theme,
 	labelHint,
+	headerBadge,
 	unit,
 	valueLabel,
 	secondary,
@@ -383,14 +390,11 @@ export const MetricCard = memo(function MetricCard({
 						</span>
 					)}
 					{labelHint && (
-						<span
-							className="text-3xs normal-case tracking-normal px-1 rounded"
-							style={{ border: `1px solid ${theme.colors.border}` }}
-							data-testid="metric-card-label-hint"
-						>
+						<HeaderPill theme={theme} testId="metric-card-label-hint">
 							{labelHint}
-						</span>
+						</HeaderPill>
 					)}
+					{headerBadge && <span className="ml-auto flex-shrink-0">{headerBadge}</span>}
 				</div>
 				{secondary ? (
 					<div className="flex items-stretch gap-4" data-testid="metric-card-split">
@@ -435,6 +439,39 @@ export const MetricCard = memo(function MetricCard({
 		</div>
 	);
 });
+
+/**
+ * The small bordered pill a card header carries: the scope hint beside the
+ * label ("now"), or a status badge at the header's right edge ("39 unread").
+ * `accent` lights it in the theme accent for a figure that wants attention.
+ */
+export function HeaderPill({
+	theme,
+	children,
+	accent = false,
+	title,
+	testId,
+}: {
+	theme: Theme;
+	children: React.ReactNode;
+	accent?: boolean;
+	title?: string;
+	testId?: string;
+}) {
+	return (
+		<span
+			className="text-3xs normal-case tracking-normal px-1 rounded tabular-nums whitespace-nowrap"
+			style={{
+				border: `1px solid ${accent ? `${theme.colors.accent}80` : theme.colors.border}`,
+				color: accent ? theme.colors.accent : undefined,
+			}}
+			title={title}
+			data-testid={testId}
+		>
+			{children}
+		</span>
+	);
+}
 
 /** A dim, uppercase detail line under a card's value. */
 function DetailLine({ theme, children }: { theme: Theme; children: React.ReactNode }) {
@@ -547,15 +584,18 @@ export const SummaryCards = memo(function SummaryCards({
 			{formatNumber(openTabs.byType.ai)} AI · {formatNumber(openTabs.byType.file)} file ·{' '}
 			{formatNumber(openTabs.byType.browser)} browser · {formatNumber(openTabs.byType.terminal)}{' '}
 			terminal
-			<div
-				className="mt-0.5 tabular-nums"
-				style={openTabs.unread > 0 ? { color: theme.colors.accent } : undefined}
-				title="AI tabs with replies you have not read yet"
-				data-testid="open-tab-unread"
-			>
-				{formatNumber(openTabs.unread)} unread
-			</div>
 		</div>
+	) : undefined;
+
+	const openTabUnread = sessions ? (
+		<HeaderPill
+			theme={theme}
+			accent={openTabs.unread > 0}
+			title="AI tabs with replies you have not read yet"
+			testId="open-tab-unread"
+		>
+			{formatNumber(openTabs.unread)} unread
+		</HeaderPill>
 	) : undefined;
 
 	const statusBreakdown = statusCounts ? (
@@ -634,6 +674,14 @@ export const SummaryCards = memo(function SummaryCards({
 		data.totalQueries > 0 && usageAgg.pricedQueries < data.totalQueries
 			? `${formatNumber(usageAgg.pricedQueries)} of ${formatNumber(data.totalQueries)} queries priced`
 			: null;
+	// The same coverage, short enough for a header pill on the Tokens and Cost
+	// cards; the full sentence is its tooltip. Floored so a range with any
+	// unpriced query never reads "100%".
+	const tokenCoverageBadge = tokenCoverage ? (
+		<HeaderPill theme={theme} title={tokenCoverage}>
+			{Math.floor((usageAgg.pricedQueries / data.totalQueries) * 100)}% priced
+		</HeaderPill>
+	) : undefined;
 	const cacheTokens = usageAgg.cacheReadInputTokens + usageAgg.cacheCreationInputTokens;
 	// Providers that ran in range but reported no tokens (Grok reports none), so
 	// the unpriced remainder in the coverage line has a named cause.
@@ -650,6 +698,7 @@ export const SummaryCards = memo(function SummaryCards({
 		icon: React.ReactNode;
 		label: string;
 		labelHint?: string;
+		headerBadge?: React.ReactNode;
 		value: string;
 		extra?: React.ReactNode;
 		sparklineData?: number[];
@@ -667,6 +716,7 @@ export const SummaryCards = memo(function SummaryCards({
 			label: 'Open Tabs',
 			labelHint: 'now',
 			value: formatNumber(openTabs.total),
+			headerBadge: openTabUnread,
 			extra: openTabBreakdown,
 		},
 		{
@@ -691,6 +741,7 @@ export const SummaryCards = memo(function SummaryCards({
 			icon: <Coins className="w-4 h-4" />,
 			label: 'Tokens',
 			value: usageAgg.totalTokens > 0 ? formatTokensCompact(usageAgg.totalTokens) : EMPTY_VALUE,
+			headerBadge: usageAgg.totalTokens > 0 ? tokenCoverageBadge : undefined,
 			extra:
 				usageAgg.totalTokens > 0 ? (
 					<div data-testid="tokens-card-detail">
@@ -699,7 +750,6 @@ export const SummaryCards = memo(function SummaryCards({
 							{formatTokensCompact(usageAgg.outputTokens)} out · {formatTokensCompact(cacheTokens)}{' '}
 							cache
 						</DetailLine>
-						{tokenCoverage && <DetailLine theme={theme}>{tokenCoverage}</DetailLine>}
 					</div>
 				) : undefined,
 		},
@@ -710,11 +760,11 @@ export const SummaryCards = memo(function SummaryCards({
 				usageAgg.costUsd > 0
 					? `${usageAgg.costEstimated ? '~' : ''}${formatCost(usageAgg.costUsd)}`
 					: EMPTY_VALUE,
+			headerBadge: usageAgg.costUsd > 0 ? tokenCoverageBadge : undefined,
 			extra:
-				usageAgg.costUsd > 0 && tokenCoverage ? (
+				usageAgg.costUsd > 0 && unpricedNote ? (
 					<div data-testid="cost-card-detail">
-						<DetailLine theme={theme}>{tokenCoverage}</DetailLine>
-						{unpricedNote && <DetailLine theme={theme}>{unpricedNote}</DetailLine>}
+						<DetailLine theme={theme}>{unpricedNote}</DetailLine>
 					</div>
 				) : undefined,
 			hint: COST_CARD_HINT,
@@ -830,6 +880,7 @@ export const SummaryCards = memo(function SummaryCards({
 					icon={metric.icon}
 					label={metric.label}
 					labelHint={metric.labelHint}
+					headerBadge={metric.headerBadge}
 					value={metric.value}
 					theme={theme}
 					animationIndex={index}

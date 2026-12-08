@@ -99,6 +99,25 @@ describe('mergeDeferredSessionContent', () => {
 		expect(merged.deferredContent).toBeUndefined();
 	});
 
+	it('merges a deferred transcript in time order and caps activity before prompts (#2266)', () => {
+		const prompt = { id: 'u1', timestamp: 1, source: 'user' };
+		const reply = { id: 'r1', timestamp: 2, source: 'stdout' };
+		const activity = Array.from({ length: 100 }, (_, i) => ({
+			id: `t${i}`,
+			timestamp: 10 + i,
+			source: 'tool',
+		}));
+		const stored = storedAgent({ aiTabs: [{ id: 'tab-a', logs: [reply, ...activity] }] });
+		// A client that slept still holds the older prompt; it must land first.
+		const incoming = {
+			...projectWebSession(stored),
+			aiTabs: [{ id: 'tab-a', logs: [prompt] }],
+		};
+		const logs = mergeDeferredSessionContent(incoming, stored).aiTabs[0].logs;
+		expect(logs).toHaveLength(100);
+		expect(logs.slice(0, 3).map((l: { id: string }) => l.id)).toEqual(['u1', 'r1', 't2']);
+	});
+
 	it('drops a deferred tab another client closed instead of resurrecting it', () => {
 		const stored = storedAgent({
 			aiTabs: [{ id: 'tab-a', logs: [{ id: 'a1' }] }],

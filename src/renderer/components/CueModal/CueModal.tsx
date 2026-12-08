@@ -69,6 +69,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		eventCount,
 		loading,
 		error,
+		leaseBlockedReason,
 		enable,
 		disable,
 		stopRun,
@@ -112,7 +113,9 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 		[setActiveSessionId, onClose]
 	);
 
-	const isEnabled = sessions.some((s) => s.enabled);
+	// Counting leaseBlockedReason keeps the switch on while waiting for a peer's
+	// lease so one click routes to disable() and cancels the pending retry.
+	const isEnabled = sessions.some((s) => s.enabled) || leaseBlockedReason !== null;
 	const { toggling, handleToggle } = useCueToggle({ isEnabled, enable, disable });
 
 	// Help modal state
@@ -392,6 +395,7 @@ export function CueModal({ theme, onClose, cueShortcutKeys }: CueModalProps) {
 									loading={loading}
 									error={error}
 									graphError={graphError}
+									leaseBlockedReason={leaseBlockedReason}
 									onRetry={handleRetry}
 									sessions={sessions}
 									activeRuns={activeRuns}
