@@ -178,42 +178,47 @@ This allows you to develop and test different branches simultaneously without po
 
 ## Testing
 
-Run the test suite with Jest:
+Maestro uses [Vitest](https://vitest.dev/) split across three projects (`vitest.config.mts`):
+
+- **`node`** (`pool: 'forks'`): main process, CLI, shared modules, `maestro-p`, and web-server tests.
+- **`node-renderer`** (`pool: 'threads'`, file list in `vitest.node-renderer.mts`): pure-logic renderer utils, stores, and `window.maestro`-only services that need no DOM.
+- **`jsdom`** (`pool: 'forks'`): React components and DOM/hook interaction tests only.
 
 ```bash
-npm test                              # Run all tests
-npm test -- --watch                   # Watch mode (re-runs on file changes)
-npm test -- --testPathPattern="name"  # Run tests matching a pattern
-npm test -- --coverage                # Run with coverage report
+npm run test                                  # Run all unit tests
+npm run test:watch                            # Watch mode (re-runs affected tests on save)
+npx vitest run path/to/file.test.ts           # Run one or more specific test files
+npx vitest run --project node-renderer        # Run a single Vitest project
+npm run test:coverage                         # Run with v8 coverage report
 ```
 
-### Watch Mode
+### Writing Effective, Fast Tests
 
-Watch mode keeps Jest running and automatically re-runs tests when you save changes:
+We optimize for **high-signal behavioral coverage and fast Windows/Linux CI**, not raw line-coverage numbers:
 
-- Watches source and test files for changes
-- Re-runs only tests affected by changed files
-- Provides instant feedback during development
+- **Test behavior that can actually regress:** state transitions, edge cases, persistence and recovery, IPC/CLI/provider contracts, security/trust boundaries, and specific bug regressions.
+- **Skip low-value, high-overhead boilerplate:** do not add tests purely to bump line coverage - skip static copy/CSS/theme-token assertions, "renders with default props / hides when closed" component wrappers, TypeScript type-only checks, and mock-mirroring pass-through tests that only assert a thin wrapper forwards arguments.
+- **Keep logic out of `jsdom` when possible:** `jsdom` costs ~2.4s per file just to boot on Windows CI. Extract non-trivial logic from React components into pure helpers, services, or Zustand store actions and add DOM-free renderer `.test.ts` suites to `vitest.node-renderer.mts` so they run in Node with zero DOM overhead. Reserve `jsdom` for real DOM, focus, keyboard, or component interaction flows.
+- **Avoid avoidable runtime overhead:**
+  - Import the defining module directly rather than pulling in large barrel files like `src/renderer/hooks/index.ts`.
+  - Use `vi.useFakeTimers()` + `vi.advanceTimersByTimeAsync(...)` instead of real-clock `setTimeout` waits, and emit mock exit/completion events explicitly instead of waiting for fallback timeouts.
+  - Pass `{ interval: 5 }` to `vi.waitFor(...)` when polling fast in-memory state (the default 50ms interval rounds up to ~100ms per tick on Windows).
+  - Put temporary directories in `os.tmpdir()` (not inside the repo tree), keep repeated disk fixtures compact, and use `nodeSqliteBetterSqlite3Mock()` for SQLite tests rather than triggering real NTFS flushes on every loop iteration. Never disable `fsyncSync` or SQLite durability in production code.
 
-**Interactive options in watch mode:**
-
-- `a` - Run all tests
-- `f` - Run only failing tests
-- `p` - Filter by filename pattern
-- `t` - Filter by test name pattern
-- `q` - Quit watch mode
+For shared mocks, store resets, and full conventions, see [docs/agent-guides/TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md).
 
 ### Test Organization
 
-Tests are located in `src/__tests__/` and organized by area:
+Tests live under `src/__tests__/` mirroring `src/` (with some co-located `__tests__/` folders next to modules):
 
-```
+```text
 src/__tests__/
-├── cli/           # CLI tool tests
-├── main/          # Electron main process tests
-├── renderer/      # React component and hook tests
-├── shared/        # Shared utility tests
-└── web/           # Web interface tests
+├── cli/           # CLI command and service tests (node)
+├── main/          # Electron main process, IPC, parser, storage, plugin, Cue tests (node)
+├── maestro-p/     # TUI driver and prompt tests (node)
+├── renderer/      # Renderer utils, stores, services (node-renderer) and UI/hook tests (jsdom)
+├── shared/        # Shared utility and contract tests (node)
+└── web/           # Web/PWA tests
 ```
 
 ## Linting & Pre-commit Hooks
@@ -516,7 +521,7 @@ The flags persist via `window.maestro.settings`, with defaults in `src/renderer/
    - **SessionList hamburger menu**: Make the setter optional and conditionally render the menu item
    - **Quick Actions** (`QuickActionsModal.tsx`): Pass `undefined` for the handler when disabled
 
-5. **Update tests** - add a `src/__tests__/shared/plugins/<feature>-first-party*.test.ts` covering the definition (flag binding, declared permissions, background services), following the existing per-feature files there. Add rendering tests alongside the other marketplace tests if the feature contributes a settings body.
+5. **Update tests** - add a `src/__tests__/shared/plugins/<feature>-first-party*.test.ts` covering the definition (flag binding, declared permissions, background services), following the existing per-feature files there. Add behavioral tests only if the feature contributes non-trivial settings logic.
 
 6. **Document it** - add a row to the table in [docs/encore-features.md](docs/encore-features.md), and give the feature its own page if it has more than a paragraph of behavior worth explaining.
 
