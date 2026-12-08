@@ -43,6 +43,7 @@ export function registerCueCallbacks(
 	server: WebServer,
 	deps: Pick<
 		WebServerFactoryDependencies,
+		| 'getCueStatus'
 		| 'getCueGraphData'
 		| 'setCueSubscriptionEnabled'
 		| 'getCueActivityLog'
@@ -51,6 +52,13 @@ export function registerCueCallbacks(
 		| 'getCueFailureStreaks'
 	>
 ): void {
+	server.setGetCueStatusCallback(async () => {
+		if (!deps.getCueStatus) {
+			return { enabled: false, leaseBlockedReason: null };
+		}
+		return deps.getCueStatus();
+	});
+
 	// Get Cue subscriptions - calls engine directly in the main process.
 	// Previous implementation forwarded `remote:getCueSubscriptions` to
 	// the renderer and waited 30 s for a response, but no renderer code

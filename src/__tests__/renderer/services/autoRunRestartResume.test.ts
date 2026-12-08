@@ -7,6 +7,7 @@ import { useNotificationStore } from '../../../renderer/stores/notificationStore
 import {
 	buildRestartEntries,
 	buildResumedConfig,
+	noteAutoRunStatsId,
 	noteAutoRunWorkingCopy,
 	resetAutoRunRestartTrackingForTests,
 	resumeAutoRunsAfterRestart,
@@ -119,6 +120,47 @@ describe('buildRestartEntries', () => {
 		expect(buildRestartEntries('update')[0].config).not.toHaveProperty('resumeFrom');
 	});
 
+	it('stores the launch config without the carry-over it was started from', () => {
+		trackAutoRunLaunch(
+			'agent-a',
+			{ ...docConfig, carryOver: { elapsedMs: 5_000, statsAutoRunId: 'old' } },
+			'/folder'
+		);
+		setRuns({ 'agent-a': runState() });
+		expect(buildRestartEntries('update')[0].config).not.toHaveProperty('carryOver');
+	});
+
+	it('saves the active time spent, so the downtime is never counted', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/folder');
+		setRuns({
+			'agent-a': runState({ accumulatedElapsedMs: 60_000, lastActiveTimestamp: 1_000 }),
+		});
+		// Closed spans plus the live one, measured at the quit.
+		expect(buildRestartEntries('quit', 31_000)[0].elapsedMs).toBe(90_000);
+	});
+
+	it('saves only the closed spans of a run paused at the quit', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/folder');
+		setRuns({
+			'agent-a': runState({ accumulatedElapsedMs: 60_000, lastActiveTimestamp: undefined }),
+		});
+		expect(buildRestartEntries('quit', 999_999)[0].elapsedMs).toBe(60_000);
+	});
+
+	it('saves the Usage Dashboard row the run records into', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/folder');
+		noteAutoRunStatsId('agent-a', 'row-1');
+		setRuns({ 'agent-a': runState() });
+		expect(buildRestartEntries('update')[0].statsAutoRunId).toBe('row-1');
+	});
+
+	it('saves no stats row when stats collection gave the run none', () => {
+		trackAutoRunLaunch('agent-a', docConfig, '/folder');
+		noteAutoRunStatsId('agent-a', null);
+		setRuns({ 'agent-a': runState() });
+		expect(buildRestartEntries('update')[0]).not.toHaveProperty('statsAutoRunId');
+	});
+
 	it('counts finished goal iterations, not the one in flight', () => {
 		trackAutoRunLaunch('agent-a', goalConfig, '/folder');
 		setRuns({ 'agent-a': runState({ goalMode: true, goalIteration: 4 }) });
@@ -169,6 +211,17 @@ describe('buildResumedConfig', () => {
 		const resumed = buildResumedConfig({ ...base, config: goalConfig, goalIterationsCompleted: 3 });
 		expect(resumed.goalConfig?.maxIterations).toBe(7);
 		expect(resumed).not.toHaveProperty('resumeFrom');
+	});
+
+	it('hands both run kinds the time already spent and their stats row', () => {
+		const carried = { elapsedMs: 7_200_000, statsAutoRunId: 'row-1' };
+		for (const config of [docConfig, goalConfig]) {
+			expect(buildResumedConfig({ ...base, config, ...carried }).carryOver).toEqual(carried);
+		}
+	});
+
+	it('carries nothing over from an entry saved before elapsed time was', () => {
+		expect(buildResumedConfig({ ...base, config: docConfig })).not.toHaveProperty('carryOver');
 	});
 });
 

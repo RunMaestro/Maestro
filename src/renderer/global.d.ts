@@ -4661,6 +4661,7 @@ interface MaestroAPI {
 		getSettings: () => Promise<CueSettings>;
 		saveSettings: (settings: CueSettings) => Promise<{ writtenRoots: string[] }>;
 		getStatus: () => Promise<CueSessionStatus[]>;
+		getLeaseBlockedReason: () => Promise<string | null>;
 		getGraphData: () => Promise<CueGraphSession[]>;
 		getActiveRuns: () => Promise<CueRunResult[]>;
 		getRunLiveOutput: (runId: string) => Promise<{ stdout: string; stderr: string } | null>;
@@ -4707,9 +4708,10 @@ interface MaestroAPI {
 		writeYaml: (
 			projectRoot: string,
 			content: string,
-			promptFiles?: Record<string, string>
-		) => Promise<{ changed: boolean }>;
-		deleteYaml: (projectRoot: string) => Promise<boolean>;
+			promptFiles?: Record<string, string>,
+			options?: { preserveForeign?: boolean }
+		) => Promise<{ changed: boolean; content: string }>;
+		deleteYaml: (projectRoot: string) => Promise<{ deleted: boolean; preservedForeign: number }>;
 		renamePipeline: (
 			oldName: string,
 			newName: string
@@ -5035,12 +5037,16 @@ interface MaestroAPI {
 	};
 	/**
 	 * Codex `visualize` content references. `load` builds the isolated document
-	 * for one fragment and returns the id/revision to frame it by.
+	 * for one fragment and returns the id/revision to frame it by;
+	 * `openInBrowser` writes it as a standalone page and opens the system browser.
 	 */
 	codexVisualization: {
 		load: (
 			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
 		) => Promise<import('../shared/codexVisualization').CodexVisualizationLoadResult>;
+		openInBrowser: (
+			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
+		) => Promise<import('../shared/codexVisualization').CodexVisualizationExportResult>;
 	};
 	terminalScrollback: {
 		save: (key: string, data: string) => Promise<boolean>;

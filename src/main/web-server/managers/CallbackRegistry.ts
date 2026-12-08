@@ -137,6 +137,8 @@ import type {
 	TransferContextCallback,
 	SummarizeContextCallback,
 	CreateGistCallback,
+	CueEngineStatusInfo,
+	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	GetCueActivityCallback,
@@ -285,6 +287,7 @@ export interface WebServerCallbacks {
 	transferContext: TransferContextCallback | null;
 	summarizeContext: SummarizeContextCallback | null;
 	createGist: CreateGistCallback | null;
+	getCueStatus: GetCueStatusCallback | null;
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	getCueActivity: GetCueActivityCallback | null;
@@ -399,6 +402,7 @@ export class CallbackRegistry {
 		transferContext: null,
 		summarizeContext: null,
 		createGist: null,
+		getCueStatus: null,
 		getCueSubscriptions: null,
 		toggleCueSubscription: null,
 		getCueActivity: null,
@@ -1064,6 +1068,13 @@ export class CallbackRegistry {
 		return this.callbacks.createGist(sessionId, description, isPublic, agentSessionId);
 	}
 
+	async getCueStatus(): Promise<CueEngineStatusInfo> {
+		if (!this.callbacks.getCueStatus) {
+			return { enabled: false, leaseBlockedReason: null };
+		}
+		return this.callbacks.getCueStatus();
+	}
+
 	async getCueSubscriptions(sessionId?: string): Promise<CueSubscriptionInfo[]> {
 		if (!this.callbacks.getCueSubscriptions) return [];
 		return this.callbacks.getCueSubscriptions(sessionId);
@@ -1556,6 +1567,10 @@ export class CallbackRegistry {
 
 	setCreateGistCallback(callback: CreateGistCallback): void {
 		this.callbacks.createGist = callback;
+	}
+
+	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
+		this.callbacks.getCueStatus = callback;
 	}
 
 	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {

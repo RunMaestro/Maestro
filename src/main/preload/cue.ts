@@ -63,6 +63,11 @@ export function createCueApi() {
 		// Get status of all Cue-enabled sessions
 		getStatus: (): Promise<CueSessionStatus[]> => ipcRenderer.invoke('cue:getStatus'),
 
+		// Why the engine is idle although Cue is switched on (another Maestro
+		// process holds the engine lease), or null when it is running.
+		getLeaseBlockedReason: (): Promise<string | null> =>
+			ipcRenderer.invoke('cue:getLeaseBlockedReason'),
+
 		// Get all sessions with their subscriptions (for graph visualization)
 		getGraphData: (): Promise<CueGraphSession[]> => ipcRenderer.invoke('cue:getGraphData'),
 
@@ -149,15 +154,25 @@ export function createCueApi() {
 			ipcRenderer.invoke('cue:readYaml', { projectRoot }),
 
 		// Write YAML content to a session's maestro-cue.yaml (with optional external prompt files)
+		// `content` in the result is the text now on disk: unless
+		// `options.preserveForeign` is false, subscriptions the existing file
+		// holds for agents on another install are carried into it.
 		writeYaml: (
 			projectRoot: string,
 			content: string,
-			promptFiles?: Record<string, string>
-		): Promise<{ changed: boolean }> =>
-			ipcRenderer.invoke('cue:writeYaml', { projectRoot, content, promptFiles }),
+			promptFiles?: Record<string, string>,
+			options?: { preserveForeign?: boolean }
+		): Promise<{ changed: boolean; content: string }> =>
+			ipcRenderer.invoke('cue:writeYaml', {
+				projectRoot,
+				content,
+				promptFiles,
+				preserveForeign: options?.preserveForeign,
+			}),
 
-		// Delete a session's cue.yaml config file
-		deleteYaml: (projectRoot: string): Promise<boolean> =>
+		// Delete a session's cue.yaml config file. A file that holds another
+		// install's subscriptions is kept (`preservedForeign` > 0).
+		deleteYaml: (projectRoot: string): Promise<{ deleted: boolean; preservedForeign: number }> =>
 			ipcRenderer.invoke('cue:deleteYaml', { projectRoot }),
 
 		// Rename a pipeline across every cue.yaml it spans

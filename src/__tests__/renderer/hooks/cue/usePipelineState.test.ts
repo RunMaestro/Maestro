@@ -1129,7 +1129,9 @@ describe('usePipelineState', () => {
 		});
 
 		expect(result.current.validationErrors).toEqual([]);
-		expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'test', {});
+		// Fourth arg is the writeYaml options; the editor keeps the default
+		// (preserve another install's subscriptions).
+		expect(mockWriteYaml).toHaveBeenCalledWith('/test/project', 'test', {}, undefined);
 		expect(result.current.saveStatus).toBe('success');
 		expect(result.current.isDirty).toBe(false);
 	});

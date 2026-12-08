@@ -143,7 +143,9 @@ export function CueYamlEditor({
 
 	const handleSave = useCallback(async () => {
 		if (!isValid) return;
-		await cueService.writeYaml(projectRoot, yamlContent);
+		// The raw editor shows the whole file, including subscriptions owned by
+		// agents on another install, so it writes exactly what the user typed.
+		await cueService.writeYaml(projectRoot, yamlContent, undefined, { preserveForeign: false });
 		// Write succeeded, so the YAML IS on disk - but if refreshSession
 		// fails the engine keeps serving the stale config until the next app
 		// start. Surface that as a toast so the user knows to retry rather

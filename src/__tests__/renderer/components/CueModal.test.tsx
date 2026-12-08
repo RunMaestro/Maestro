@@ -104,7 +104,7 @@ vi.mock('../../../renderer/stores/modalStore', async (importOriginal) => ({
 
 // Mock window.maestro.cue
 const mockGetGraphData = vi.fn().mockResolvedValue([]);
-const mockDeleteYaml = vi.fn().mockResolvedValue(undefined);
+const mockDeleteYaml = vi.fn().mockResolvedValue({ deleted: true, preservedForeign: 0 });
 if (!window.maestro) {
 	(window as unknown as Record<string, unknown>).maestro = {};
 }
@@ -127,6 +127,7 @@ const defaultUseCueReturn = {
 	activityLog: [],
 	queueStatus: {} as Record<string, number>,
 	eventCount: 0,
+	leaseBlockedReason: null as string | null,
 	loading: false,
 	enable: mockEnable,
 	disable: mockDisable,
@@ -410,6 +411,20 @@ describe('CueModal', () => {
 
 			fireEvent.click(screen.getByText('Disabled'));
 			expect(mockEnable).toHaveBeenCalledOnce();
+		});
+
+		it('should show Enabled and call disable when waiting on a peer lease', () => {
+			mockUseCueReturn = {
+				...defaultUseCueReturn,
+				leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+			};
+
+			render(<CueModal theme={mockTheme} onClose={mockOnClose} />);
+
+			expect(screen.getByText('Enabled')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Enabled'));
+			expect(mockDisable).toHaveBeenCalledOnce();
+			expect(mockEnable).not.toHaveBeenCalled();
 		});
 	});
 
