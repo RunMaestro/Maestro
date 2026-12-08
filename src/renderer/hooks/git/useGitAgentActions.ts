@@ -4,7 +4,9 @@
  * Two surfaces offer the same set: the header branch pill dropdown
  * (`GitPillMenu`) and the Left Bar right-click menu (`SessionContextMenu`).
  * Both call this hook rather than re-deriving the repo path, the SSH remote,
- * and the modal-opening calls, so the two menus can't drift apart.
+ * and the modal-opening calls, so the two menus can't drift apart. The command
+ * palette (`buildGitWorktreeCommands`) is the third surface and rides the same
+ * object, so a new action here lands in all three at once.
  *
  * Every action opens a modal through the modal store directly, which keeps the
  * callers free of prop drilling and lets the Left Bar act on an agent that
@@ -65,6 +67,11 @@ export interface GitAgentActions {
 	 */
 	prRunning: boolean;
 	/**
+	 * Open the worktree checkpoints browser for this agent: take a snapshot of
+	 * the working tree, or roll it back to an earlier one.
+	 */
+	viewCheckpoints: () => void;
+	/**
 	 * Open the worktree configuration modal for this agent. Activates the agent
 	 * first, because the modal reads the active session.
 	 */
@@ -98,6 +105,17 @@ export function resolveGitSshRemoteId(session: Session): string | undefined {
 	);
 }
 
+/**
+ * Resolve the working directory on the SSH host for an agent, when it has one
+ * of its own (a per-agent working-dir override). `undefined` for a local agent
+ * and for a remote one with no override: the main-process git handlers then
+ * fall back to `cwd`.
+ */
+export function resolveGitRemoteCwd(session: Session): string | undefined {
+	if (!resolveGitSshRemoteId(session)) return undefined;
+	return session.remoteCwd || session.sessionSshRemoteConfig?.workingDirOverride || undefined;
+}
+
 export function useGitAgentActions(session: Session | null | undefined): GitAgentActions {
 	const { getBranchInfo } = useGitBranch();
 	const { getFileDetails, refreshGitStatus } = useGitDetail();
@@ -127,6 +145,7 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 			sessionId: session.id,
 			cwd: resolveGitCwd(session),
 			sshRemoteId: resolveGitSshRemoteId(session),
+			remoteCwd: resolveGitRemoteCwd(session),
 		};
 	}, [
 		session?.id,
@@ -134,8 +153,10 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 		session?.shellCwd,
 		session?.cwd,
 		session?.sshRemoteId,
+		session?.remoteCwd,
 		session?.sessionSshRemoteConfig?.enabled,
 		session?.sessionSshRemoteConfig?.remoteId,
+		session?.sessionSshRemoteConfig?.workingDirOverride,
 	]);
 
 	const branch = branchInfo?.branch || session?.worktreeBranch || undefined;
@@ -216,6 +237,19 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 	// surface shows up on every surface.
 	const prRunning = usePRCreationActive(target?.cwd);
 
+	const viewCheckpoints = useCallback(() => {
+		if (!target) return;
+		// Same shape as viewLog: the path travels explicitly so the Left Bar can
+		// open the checkpoint list for an agent that isn't the active one.
+		useModalStore.getState().openModal('checkpoints', {
+			sessionId: target.sessionId,
+			cwd: target.cwd,
+			sshRemoteId: target.sshRemoteId,
+			remoteCwd: target.remoteCwd,
+			branch,
+		});
+	}, [target, branch]);
+
 	const configureWorktrees = useCallback(() => {
 		if (!session) return;
 		// The config modal renders against the active session, so activating is
@@ -242,6 +276,7 @@ export function useGitAgentActions(session: Session | null | undefined): GitAgen
 		switchBranch,
 		createPR,
 		prRunning,
+		viewCheckpoints,
 		configureWorktrees,
 		// Worktree children can't own a worktree config of their own.
 		canConfigureWorktrees: Boolean(session?.isGitRepo && !session.parentSessionId),

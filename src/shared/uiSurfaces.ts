@@ -367,6 +367,17 @@ export const UI_SURFACES: UiSurface[] = [
 		click: 'the conflict toast, or Federation Settings Conflicts in the Left Bar hamburger menu',
 	},
 	{
+		id: 'checkpoints',
+		label: 'Checkpoints',
+		aliases: ['git-checkpoints', 'worktree-checkpoints'],
+		modal: 'checkpoints',
+		description:
+			"The active agent's worktree checkpoints: snapshot its working tree, or roll it back to an earlier one.",
+		shortcutId: 'gitCheckpoints',
+		commandPalette: 'Git: Checkpoints',
+		click: 'Checkpoints in the branch pill menu, or in the agent context menu in the Left Bar',
+	},
+	{
 		id: 'add-hosted-agent',
 		label: 'Add Hosted Agent',
 		aliases: ['hosted-agents'],

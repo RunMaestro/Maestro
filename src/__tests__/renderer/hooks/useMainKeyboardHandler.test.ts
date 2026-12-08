@@ -6009,6 +6009,7 @@ describe('useMainKeyboardHandler - mode parity (local, SSH, hosted)', () => {
 			push: vi.fn(),
 			switchBranch: vi.fn(),
 			createPR: vi.fn(),
+			viewCheckpoints: vi.fn(),
 		} as never);
 	});
 

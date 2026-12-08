@@ -9,6 +9,7 @@ import { isWebDesktop } from '../../../../utils/runtimeContext';
 import type { SettingsSectionDef, SettingsSectionProps } from '../../settingsSections';
 import {
 	AutoRunInactivitySection,
+	AutoRunCheckpointsSection,
 	AutoResumeSection,
 	BrowserSection,
 	ConductorProfileSection,
@@ -169,6 +170,19 @@ function AutoRunInactivity({ theme }: SettingsSectionProps) {
 			setAutoRunInactivityTimeoutMin={settings.setAutoRunInactivityTimeoutMin}
 			autoRunMaxTaskDurationMin={settings.autoRunMaxTaskDurationMin}
 			setAutoRunMaxTaskDurationMin={settings.setAutoRunMaxTaskDurationMin}
+		/>
+	);
+}
+
+function AutoRunCheckpoints({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<AutoRunCheckpointsSection
+			theme={theme}
+			autoRunCheckpointsEnabled={settings.autoRunCheckpointsEnabled}
+			setAutoRunCheckpointsEnabled={settings.setAutoRunCheckpointsEnabled}
+			autoRunCheckpointsIncludeIgnored={settings.autoRunCheckpointsIncludeIgnored}
+			setAutoRunCheckpointsIncludeIgnored={settings.setAutoRunCheckpointsIncludeIgnored}
 		/>
 	);
 }
@@ -396,6 +410,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 		key: 'autoRunInactivity',
 		settingIds: ['general-autorun-inactivity-timeout', 'general-autorun-max-task-duration'],
 		Component: AutoRunInactivity,
+	},
+	{
+		key: 'autoRunCheckpoints',
+		settingIds: ['general-autorun-checkpoints'],
+		Component: AutoRunCheckpoints,
 	},
 	{
 		key: 'autoResume',

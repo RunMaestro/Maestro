@@ -122,6 +122,9 @@ export const DEFAULT_SHORTCUTS = {
 	gitPush: { id: 'gitPush', label: 'Git: Push', keys: [] },
 	gitChangeBranch: { id: 'gitChangeBranch', label: 'Git: Change Branch', keys: [] },
 	gitCreatePR: { id: 'gitCreatePR', label: 'Git: Create Pull Request', keys: [] },
+	// Unbound for the same reason as the four above: it acts on the active
+	// agent's repo, and a restore rewrites its working tree.
+	gitCheckpoints: { id: 'gitCheckpoints', label: 'Git: Checkpoints', keys: [] },
 	refreshGitFileState: {
 		id: 'refreshGitFileState',
 		label: 'Refresh Files, Git, History',

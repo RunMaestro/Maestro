@@ -1049,6 +1049,13 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					git.createPR();
 					trackShortcut('gitCreatePR');
 				}
+			} else if (ctx.isShortcut(e, 'gitCheckpoints') && !ctx.activeGroupChatId) {
+				const git = getGitShortcutActions();
+				if (git?.isGitRepo) {
+					e.preventDefault();
+					git.viewCheckpoints();
+					trackShortcut('gitCheckpoints');
+				}
 			} else if (ctx.isShortcut(e, 'agentSessions')) {
 				e.preventDefault();
 				// Use capability check instead of hardcoded toolType
