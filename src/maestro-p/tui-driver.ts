@@ -36,6 +36,12 @@ import {
 	ADD_DIR_SELECTOR_YES_REGEX,
 	readAddDirDialog,
 } from './add-dir-prompt';
+import {
+	ACCOUNT_SWITCH_PROMPT_REGEX,
+	ACCOUNT_SWITCH_SELECTOR_COPY_REGEX,
+	ACCOUNT_SWITCH_SELECTOR_OTHER_REGEX,
+	readAccountSwitchDialog,
+} from './account-switch-prompt';
 import { replayTerminalScreen } from './screen-replay';
 import {
 	describeBlockingDialog,
@@ -334,10 +340,10 @@ const TRUST_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*I\s*trust/gi;
 export const TRUST_CONFIRM_QUIET_MS = 250;
 // A Down that draws no repaint within this window is assumed lost and retried.
 export const TRUST_REPAINT_WAIT_MS = 400;
-// An add-dir dialog is answered only once the screen has held still this long.
-// `--resume` repaints the conversation in chunks before the input editor, and
-// one that quotes the dialog shows the editor below the quote only in a later
-// chunk.
+// An add-dir or account-switch dialog is answered only once the screen has held
+// still this long. `--resume` repaints the conversation in chunks before the
+// input editor, and one that quotes the dialog shows the editor below the quote
+// only in a later chunk.
 export const ADD_DIR_SETTLE_MS = 250;
 // Past this many Downs the driver stops and never confirms: a dialog it cannot
 // read fails the run through 'ready-timeout' instead of guessing at Enter.
@@ -352,25 +358,60 @@ function lastMatchIndex(re: RegExp, text: string): number {
 }
 
 /**
- * The startup dialogs answered by moving the selector off "No, exit": the
- * folder-trust prompt and the add-dir prompt (see add-dir-prompt.ts). Both are
- * directory-trust questions, which Maestro always answers "Yes". Both default
- * to a refusing "No"; the wording of each option differs per dialog.
+ * The startup dialogs answered by moving the selector down off a quitting or
+ * refusing default: the folder-trust prompt and the add-dir prompt (see
+ * add-dir-prompt.ts), both directory-trust questions Maestro always answers
+ * "Yes", and the account-switch prompt (see account-switch-prompt.ts), which
+ * Maestro always answers "Copy to <email> and continue". The wording of each
+ * option differs per dialog.
  */
-type TrustDialog = 'workspace' | 'add-dir';
+type TrustDialog = 'workspace' | 'add-dir' | 'account-switch';
 
+// The option each dialog is answered with.
 const TRUST_DIALOG_YES_REGEX: Record<TrustDialog, RegExp> = {
 	workspace: TRUST_SELECTOR_YES_REGEX,
 	'add-dir': ADD_DIR_SELECTOR_YES_REGEX,
+	'account-switch': ACCOUNT_SWITCH_SELECTOR_COPY_REGEX,
 };
 
-// The refusing default each dialog highlights. A wording the driver does not
-// know reads as no selection at all, so it never moves off it and the run
-// fails as ready_timeout (claude 2.1.336 renamed the add-dir one).
+// Every option above the answer, the default included. A wording the driver
+// does not know reads as no selection at all, so it never moves off it and the
+// run fails as ready_timeout (claude 2.1.336 renamed the add-dir one).
 const TRUST_DIALOG_NO_REGEX: Record<TrustDialog, RegExp> = {
 	workspace: TRUST_SELECTOR_NO_REGEX,
 	'add-dir': ADD_DIR_SELECTOR_NO_REGEX,
+	'account-switch': ACCOUNT_SWITCH_SELECTOR_OTHER_REGEX,
 };
+
+/**
+ * The startup dialogs read by their shape on a replayed grid before they are
+ * answered (see dialog-shape.ts), because a resumed conversation on the startup
+ * screen can quote their wording. `prompt` is the cheap wording check on the
+ * rolling buffer that decides whether to replay the screen at all.
+ */
+type HeldDialog = Exclude<TrustDialog, 'workspace'>;
+
+const HELD_DIALOGS: Record<
+	HeldDialog,
+	{
+		prompt: RegExp;
+		read: (screen: string) => 'none' | 'painting' | 'shown';
+		accepted: 'add-dir-accepted' | 'account-switch-accepted';
+	}
+> = {
+	'add-dir': {
+		prompt: ADD_DIR_PROMPT_REGEX,
+		read: (screen) => readAddDirDialog(screen).kind,
+		accepted: 'add-dir-accepted',
+	},
+	'account-switch': {
+		prompt: ACCOUNT_SWITCH_PROMPT_REGEX,
+		read: readAccountSwitchDialog,
+		accepted: 'account-switch-accepted',
+	},
+};
+
+const HELD_DIALOG_KINDS = Object.keys(HELD_DIALOGS) as HeldDialog[];
 
 // Raw startup output kept for replaying the add-dir dialog's path. A real
 // startup paints a few KB; past this the tail is kept, and a dialog whose path
@@ -469,6 +510,7 @@ export type TuiDriverEvent =
 	| 'exit'
 	| 'trust-accepted'
 	| 'add-dir-accepted'
+	| 'account-switch-accepted'
 	| 'startup-dialog-blocked'
 	| 'bypass-accepted';
 
@@ -499,16 +541,17 @@ export class TuiDriver extends EventEmitter {
 	 * say why.
 	 */
 	private trustRefused = false;
-	/** Raw output until `ready`, replayed to read an add-dir dialog's path. */
+	/** Raw output until `ready`, replayed to read a held dialog's shape. */
 	private startupCapture = '';
 	/**
-	 * An add-dir dialog is on screen and not answered yet. Its `❯` is not the
-	 * input prompt, and a blind Enter would confirm its "No, exit" default.
+	 * A held dialog (add-dir, account-switch) is on screen and not answered yet.
+	 * Its `❯` is not the input prompt, and a blind Enter would confirm its
+	 * refusing or quitting default.
 	 */
-	private addDirPromptOpen = false;
-	private addDirSettleTimer: ReturnType<typeof setTimeout> | null = null;
+	private heldDialog: HeldDialog | null = null;
+	private heldDialogSettleTimer: ReturnType<typeof setTimeout> | null = null;
 	private bypassHandled = false;
-	/** Trust-prompt or add-dir selection in progress. */
+	/** Trust-prompt, add-dir, or account-switch selection in progress. */
 	private trustSelection: TrustSelection | null = null;
 	private exited = false;
 	/** Tail of the inject() chain; see inject(). */
@@ -595,9 +638,8 @@ export class TuiDriver extends EventEmitter {
 		if (this.isSelectingTrust()) return false;
 		// An unknown dialog is parked on a refusing option (blockRefusingDialog).
 		if (this.trustRefused) return false;
-		// An add-dir dialog whose path has not finished painting: its default is
-		// "No, exit" too.
-		if (this.addDirPromptOpen) return false;
+		// A held dialog not answered yet: its default refuses or quits too.
+		if (this.heldDialog) return false;
 		// The bypass-permissions gate defaults to "No, exit", so a bare Enter here
 		// would quit claude. Handle it with Down+Enter first; if it fired this
 		// tick, that IS the unblock action - don't also send a plain Enter (which
@@ -696,53 +738,62 @@ export class TuiDriver extends EventEmitter {
 		this.observeTrustSelection(this.rollingBuffer);
 	}
 
-	// An add-dir dialog (see add-dir-prompt.ts) is on screen. Answer "Yes, add
-	// it" for whatever directory it names: Maestro always answers a
-	// directory-trust question "Yes". Until the replayed screen shows the whole
-	// dialog, wait: addDirPromptOpen holds off the blind
-	// taps and `ready` meanwhile. One dialog per directory, so this runs again
-	// for each: confirming clears the rolling buffer, and the next dialog paints
-	// its heading afresh.
+	// A held dialog may be on screen: the add-dir dialog (answered "Yes, add it"
+	// for whatever directory it names, since Maestro always answers a
+	// directory-trust question "Yes") or the account-switch dialog (answered
+	// "Copy to <email> and continue"). Until the replayed screen shows the whole
+	// dialog, wait: heldDialog holds off the blind taps and `ready` meanwhile.
+	// The add-dir dialog comes once per directory, so this runs again for each:
+	// confirming clears the rolling buffer, and the next dialog paints its
+	// heading afresh.
 	//
 	// Only a dialog that is the last thing on a screen held still for
-	// ADD_DIR_SETTLE_MS is answered (see readAddDirDialog). Its wording elsewhere,
-	// such as a resumed conversation about this dialog, releases the hold.
-	private answerAddDirPrompt(): void {
-		const read = readAddDirDialog(replayTerminalScreen(this.startupCapture));
-		if (read.kind === 'none') {
-			this.releaseAddDirHold();
+	// ADD_DIR_SETTLE_MS is answered (see dialog-shape.ts). Its wording elsewhere,
+	// such as a resumed conversation about the dialog, releases the hold.
+	private answerHeldDialogs(): void {
+		const candidates = HELD_DIALOG_KINDS.filter(
+			(kind) => kind === this.heldDialog || HELD_DIALOGS[kind].prompt.test(this.rollingBuffer)
+		);
+		if (candidates.length === 0) return;
+		const screen = replayTerminalScreen(this.startupCapture);
+		const found = candidates
+			.map((kind) => ({ kind, read: HELD_DIALOGS[kind].read(screen) }))
+			.find(({ read }) => read !== 'none');
+		if (!found) {
+			this.releaseHeldDialog();
 			return;
 		}
-		this.addDirPromptOpen = true;
-		this.clearAddDirSettleTimer();
-		if (read.kind === 'painting') return;
-		this.addDirSettleTimer = setTimeout(() => {
-			this.addDirSettleTimer = null;
+		const { kind, read } = found;
+		this.heldDialog = kind;
+		this.clearHeldDialogSettleTimer();
+		if (read === 'painting') return;
+		this.heldDialogSettleTimer = setTimeout(() => {
+			this.heldDialogSettleTimer = null;
 			if (this.exited || this.readyEmitted || this.trustRefused || this.isSelectingTrust()) return;
-			const settled = readAddDirDialog(replayTerminalScreen(this.startupCapture));
-			if (settled.kind === 'none') {
-				this.releaseAddDirHold();
+			const settled = HELD_DIALOGS[kind].read(replayTerminalScreen(this.startupCapture));
+			if (settled === 'none') {
+				this.releaseHeldDialog();
 				return;
 			}
-			if (settled.kind === 'painting') return;
-			this.beginTrustSelection('add-dir');
+			if (settled === 'painting') return;
+			this.beginTrustSelection(kind);
 		}, ADD_DIR_SETTLE_MS);
 	}
 
-	// The add-dir wording on screen is not a dialog after all. The hold may have
-	// kept back a `ready` whose prompt is already drawn, and no further output
+	// The held dialog's wording on screen is not a dialog after all. The hold may
+	// have kept back a `ready` whose prompt is already drawn, and no further output
 	// may come to re-check it.
-	private releaseAddDirHold(): void {
-		this.clearAddDirSettleTimer();
-		if (!this.addDirPromptOpen) return;
-		this.addDirPromptOpen = false;
+	private releaseHeldDialog(): void {
+		this.clearHeldDialogSettleTimer();
+		if (!this.heldDialog) return;
+		this.heldDialog = null;
 		this.maybeEmitReady();
 	}
 
-	private clearAddDirSettleTimer(): void {
-		if (this.addDirSettleTimer) {
-			clearTimeout(this.addDirSettleTimer);
-			this.addDirSettleTimer = null;
+	private clearHeldDialogSettleTimer(): void {
+		if (this.heldDialogSettleTimer) {
+			clearTimeout(this.heldDialogSettleTimer);
+			this.heldDialogSettleTimer = null;
 		}
 	}
 
@@ -797,13 +848,13 @@ export class TuiDriver extends EventEmitter {
 				}
 				selection.confirmed = true;
 				// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
-				// heading must not read as the next add-dir dialog.
+				// heading must not read as the next held dialog.
 				this.rollingBuffer = '';
-				if (selection.dialog === 'add-dir') {
-					this.addDirPromptOpen = false;
-					this.emit('add-dir-accepted');
-				} else {
+				if (selection.dialog === 'workspace') {
 					this.emit('trust-accepted');
+				} else {
+					this.heldDialog = null;
+					this.emit(HELD_DIALOGS[selection.dialog].accepted);
 				}
 			}, TRUST_CONFIRM_QUIET_MS);
 		}
@@ -827,7 +878,7 @@ export class TuiDriver extends EventEmitter {
 			clearTimeout(this.readyTimeoutTimer);
 			this.readyTimeoutTimer = null;
 		}
-		this.clearAddDirSettleTimer();
+		this.clearHeldDialogSettleTimer();
 	}
 
 	// Wake everything waiting on evidence that claude read what we typed.
@@ -1472,15 +1523,11 @@ export class TuiDriver extends EventEmitter {
 		} else if (!this.trustHandled && TRUST_PROMPT_REGEX.test(this.rollingBuffer)) {
 			this.trustHandled = true;
 			this.beginTrustSelection('workspace');
-		} else if (
-			!this.readyEmitted &&
-			!this.trustRefused &&
-			(this.addDirPromptOpen || ADD_DIR_PROMPT_REGEX.test(this.rollingBuffer))
-		) {
+		} else if (!this.readyEmitted && !this.trustRefused) {
 			// Startup only: after `ready` the screen carries the conversation, which
-			// can quote the dialog's wording. A resumed conversation is on the startup
-			// screen too, which answerAddDirPrompt tells apart from the dialog.
-			this.answerAddDirPrompt();
+			// can quote a dialog's wording. A resumed conversation is on the startup
+			// screen too, which answerHeldDialogs tells apart from the dialog.
+			this.answerHeldDialogs();
 		}
 		this.maybeEmitReady();
 
@@ -1504,7 +1551,7 @@ export class TuiDriver extends EventEmitter {
 		if (
 			this.readyEmitted ||
 			this.trustRefused ||
-			this.addDirPromptOpen ||
+			this.heldDialog !== null ||
 			this.isSelectingTrust() ||
 			!READY_REGEX.test(this.rollingBuffer) ||
 			this.blockRefusingDialog(true)
