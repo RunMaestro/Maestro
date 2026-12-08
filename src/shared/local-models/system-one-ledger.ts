@@ -266,9 +266,17 @@ export const SYSTEM_ONE_LEDGER_OUTCOME_LABELS: Readonly<
 export const SYSTEM_ONE_LEDGER_DEFAULT_LIMIT = 100;
 export const SYSTEM_ONE_LEDGER_MAX_LIMIT = 1_000;
 
+/** The longest text filter a ledger query takes. */
+export const SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS = 200;
+
 export interface SystemOneLedgerQuery {
 	taskId?: SystemOneLedgerTaskId;
 	outcome?: SystemOneLedgerOutcomeFilter;
+	/**
+	 * Only records whose shown words contain this text, case ignored: see
+	 * {@link createSystemOneLedgerMatcher}. Trimmed; blank reads as absent.
+	 */
+	text?: string;
 	/** Epoch ms. Only runs that started at or after it. */
 	since?: number;
 	limit?: number;
@@ -308,6 +316,19 @@ export function parseSystemOneLedgerQuery(raw: unknown): SystemOneLedgerQueryRes
 			};
 		}
 		query.outcome = record.outcome;
+	}
+	if (record.text !== undefined) {
+		if (typeof record.text !== 'string') {
+			return { ok: false, message: 'The text filter must be a string.' };
+		}
+		const text = record.text.trim();
+		if (text.length > SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS) {
+			return {
+				ok: false,
+				message: `The text filter can be at most ${SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS} characters.`,
+			};
+		}
+		if (text) query.text = text;
 	}
 	if (record.since !== undefined) {
 		if (typeof record.since !== 'number' || !Number.isFinite(record.since) || record.since < 0) {
@@ -398,6 +419,36 @@ export function systemOneLedgerContext(decision: Pick<SystemOneDecision, 'taskId
 		return { label: 'Email classification', question };
 	}
 	return { label: 'Agent judgment', question };
+}
+
+/**
+ * The text filter of a ledger query as a test on one record, or null when the
+ * text is blank and every record matches. It looks at the words a row shows:
+ * the subject, the question, the task, engine and outcome, the answer, the
+ * model, why no answer came, and the agent by id and, when the caller knows
+ * it, by name. Case is ignored. The saved state is never searched: it is the
+ * input, not what the row says.
+ */
+export function createSystemOneLedgerMatcher(
+	text: string | null | undefined
+): ((entry: SystemOneLedgerEntry, agentName?: string | null) => boolean) | null {
+	const needle = text?.trim().toLowerCase();
+	if (!needle) return null;
+	return (entry, agentName) => {
+		const context = systemOneLedgerContext(entry);
+		return [
+			context.label,
+			context.question,
+			systemOneLedgerTaskLabel(entry.taskId),
+			systemOneLedgerEngineLabel(entry.engine),
+			SYSTEM_ONE_LEDGER_OUTCOME_LABELS[entry.outcome],
+			summarizeSystemOneDecision(entry),
+			entry.model,
+			entry.code,
+			entry.agentId,
+			agentName,
+		].some((field) => typeof field === 'string' && field.toLowerCase().includes(needle));
+	};
 }
 
 /** A number from 0 to 1 as two decimals, the way the Test result prints P(yes). */

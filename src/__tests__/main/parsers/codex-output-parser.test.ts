@@ -258,6 +258,20 @@ describe('CodexOutputParser', () => {
 				}
 			);
 
+			it('drops the model-switch notice a deliberate model change produces', () => {
+				const raw = {
+					type: 'item.completed',
+					item: {
+						id: 'notice_1',
+						type: 'error',
+						message:
+							'This session was recorded with model `gpt-6.1-terra` but is resuming with `gpt-6.2-sol`. Consider switching back to `gpt-6.1-terra` as it may affect Codex performance.',
+					},
+				};
+				expect(parser.parseJsonObject(raw)).toEqual({ type: 'system', raw });
+				expect(parser.detectErrorFromParsed(raw)).toBeNull();
+			});
+
 			it('waits for completion rather than showing the same notice twice', () => {
 				const item = { id: 'notice_1', type: 'error', message: 'Configuration notice' };
 				expect(parser.parseJsonObject({ type: 'item.started', item })?.type).toBe('system');

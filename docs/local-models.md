@@ -762,7 +762,7 @@ A record holds the task, the engine, the question ids and the typed answers. It 
 The ledger is kept for 30 days. It is written only while usage statistics are on, and a read says so when they are off: "Usage statistics are switched off, so new decisions are not kept." The panel shows at most the newest records it reads and says how to read the rest. From the command line:
 
 ```bash
-maestro-cli s1 ledger [--task <task-id>] [--outcome <outcome>] [--since 2h] [--limit <n>] [--json]
+maestro-cli s1 ledger [--task <task-id>] [--outcome <outcome>] [--text <text>] [--since 2h] [--limit <n>] [--json]
 ```
 
 `--limit` is 1 to 1000, 100 by default.
@@ -898,7 +898,7 @@ maestro-cli s1 set budget [<usd>] [--per-agent <usd|none>]   # the daily budget,
 pbpaste | maestro-cli s1 key set [--engine jev-cloud|openjev]   # the key is read from stdin, never an argument
 maestro-cli s1 key clear [--engine jev-cloud|openjev]
 maestro-cli s1 test [--json]                     # one fixed question: answer, latency, engine
-maestro-cli s1 ledger [--task <task-id>] [--outcome <outcome>] [--since 2h] [--limit <n>] [--json]
+maestro-cli s1 ledger [--task <task-id>] [--outcome <outcome>] [--text <text>] [--since 2h] [--limit <n>] [--json]
 maestro-cli s1 usage [--agent <id>] [--since 7d] [--json]      # what agents spent
 maestro-cli s1 route "<prompt>" [--agent <id>] [--correct <tier>] [--json]   # a dry run of the model router (see Model routing and Auto)
 ```

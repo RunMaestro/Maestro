@@ -11,10 +11,12 @@ import {
 	SYSTEM_ONE_DECISION_OUTCOMES,
 	SYSTEM_ONE_LEDGER_MAX_INPUT_CHARS,
 	SYSTEM_ONE_LEDGER_MAX_LIMIT,
+	SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS,
 	SYSTEM_ONE_LEDGER_OUTCOME_FILTERS,
 	SYSTEM_ONE_LEDGER_OUTCOME_LABELS,
 	SYSTEM_ONE_LEDGER_RETENTION_DAYS,
 	SYSTEM_ONE_LEDGER_RETENTION_MS,
+	createSystemOneLedgerMatcher,
 	describeSystemOneAnswer,
 	formatSystemOneLedgerInput,
 	isSystemOneDecisionOutcome,
@@ -27,6 +29,7 @@ import {
 	systemOneLedgerEngineLabel,
 	systemOneLedgerTaskLabel,
 	type SystemOneDecision,
+	type SystemOneLedgerEntry,
 } from '../../../shared/local-models/system-one-ledger';
 import { LOCAL_MODEL_RUN_SOURCE_TYPES } from '../../../shared/stats-types';
 
@@ -85,6 +88,14 @@ describe('parseSystemOneLedgerQuery', () => {
 		});
 	});
 
+	it('keeps a text filter trimmed, and reads a blank one as absent', () => {
+		expect(parseSystemOneLedgerQuery({ text: '  email  ' })).toEqual({
+			ok: true,
+			query: { text: 'email' },
+		});
+		expect(parseSystemOneLedgerQuery({ text: '   ' })).toEqual({ ok: true, query: {} });
+	});
+
 	it('drops a field it does not know, so a newer caller cannot smuggle one in', () => {
 		expect(parseSystemOneLedgerQuery({ limit: 5, orderBy: 'input' })).toEqual({
 			ok: true,
@@ -104,10 +115,59 @@ describe('parseSystemOneLedgerQuery', () => {
 		['a limit of zero', { limit: 0 }, /whole number from 1/],
 		['a fractional limit', { limit: 1.5 }, /whole number from 1/],
 		['a limit past the cap', { limit: SYSTEM_ONE_LEDGER_MAX_LIMIT + 1 }, /whole number from 1/],
+		['a text filter that is not a string', { text: 7 }, /must be a string/],
+		[
+			'a text filter past the cap',
+			{ text: 'x'.repeat(SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS + 1) },
+			/at most/,
+		],
 	])('refuses %s', (_name, raw, message) => {
 		const result = parseSystemOneLedgerQuery(raw);
 		expect(result.ok).toBe(false);
 		if (!result.ok) expect(result.message).toMatch(message);
+	});
+});
+
+describe('createSystemOneLedgerMatcher', () => {
+	const entry: SystemOneLedgerEntry = {
+		id: 'd1',
+		taskId: 'agent:ask',
+		engine: 'jev-cloud',
+		model: 'jev-1.14.0',
+		questionIds: ['ask'],
+		answers: { ask: { type: 'noul', probability: 0.11 } },
+		outcome: 'ok',
+		startedAt: 1000,
+		latencyMs: 146,
+		agentId: 'agent-1234',
+		input: formatSystemOneLedgerInput({
+			state: 'the private body',
+			questions: { ask: noul('Is this email something the recipient needs to see?') },
+		}),
+	};
+
+	it('matches every record when the text is blank', () => {
+		expect(createSystemOneLedgerMatcher(undefined)).toBeNull();
+		expect(createSystemOneLedgerMatcher('   ')).toBeNull();
+	});
+
+	it.each([
+		['the subject', 'email CLASSIFICATION'],
+		['the question', 'recipient needs'],
+		['the engine', 'typesafe'],
+		['the outcome', 'answered'],
+		['the answer', 'no (0.11)'],
+		['the model', 'jev-1.14'],
+		['the agent id', 'agent-1234'],
+		['the agent name', 'archer'],
+	])('matches %s, case ignored', (_name, text) => {
+		expect(createSystemOneLedgerMatcher(text)?.(entry, 'Archer')).toBe(true);
+	});
+
+	it('never matches the saved state, and misses text the row does not show', () => {
+		const matches = createSystemOneLedgerMatcher('private body');
+		expect(matches?.(entry, 'Archer')).toBe(false);
+		expect(createSystemOneLedgerMatcher('archer')?.(entry, null)).toBe(false);
 	});
 });
 

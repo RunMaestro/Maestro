@@ -23,7 +23,7 @@
 //   key clear         forget the stored key
 //   test              ask one fixed question; print the answer, latency, engine
 //   ledger            the decisions of the last 30 days, newest first, by task,
-//                     outcome and time
+//                     outcome, text and time
 //
 // No verb prints a key, and no reply from the app carries one.
 //
@@ -47,6 +47,7 @@ import {
 } from '../../shared/local-models/system-one';
 import {
 	SYSTEM_ONE_LEDGER_MAX_LIMIT,
+	SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS,
 	SYSTEM_ONE_LEDGER_OUTCOME_FILTERS,
 	isSystemOneLedgerOutcomeFilter,
 	isSystemOneLedgerTaskId,
@@ -480,6 +481,7 @@ export async function systemOneTest(options: JsonOption): Promise<void> {
 interface LedgerOptions extends JsonOption {
 	task?: string;
 	outcome?: string;
+	text?: string;
 	since?: string;
 	limit?: string;
 }
@@ -506,6 +508,17 @@ export async function systemOneLedger(options: LedgerOptions): Promise<void> {
 			);
 		}
 		query.outcome = options.outcome;
+	}
+	if (options.text !== undefined) {
+		const text = options.text.trim();
+		if (text.length > SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS) {
+			failCommand(
+				`The text filter can be at most ${SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS} characters.`,
+				json,
+				ExitCode.InvalidUsage
+			);
+		}
+		if (text) query.text = text;
 	}
 	if (options.since !== undefined) {
 		const since = parseTimeInput(options.since, Date.now());

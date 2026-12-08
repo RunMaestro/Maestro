@@ -6089,6 +6089,10 @@ systemOne
 		'--outcome <outcome>',
 		'ok | failed-open | failed-closed | unavailable | cancelled | timeout'
 	)
+	.option(
+		'--text <text>',
+		'Only decisions whose row contains this text, case ignored: subject, question, answer, model, outcome, agent'
+	)
 	.option('--since <time>', 'Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default: 30 days)')
 	.option('--limit <n>', 'At most this many decisions, 1 to 1000 (default 100)')
 	.option('--json', 'Output as JSON (for scripting)')

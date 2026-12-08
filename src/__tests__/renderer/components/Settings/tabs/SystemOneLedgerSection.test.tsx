@@ -372,6 +372,36 @@ describe('SystemOneLedgerSection', () => {
 		await waitFor(() => expect(ledger()).toHaveBeenLastCalledWith({ outcome: 'timeout' }));
 	});
 
+	it('narrows by text once typing settles, keeping the pickers, and counts the matches', async () => {
+		await renderSection();
+		fireEvent.change(screen.getByTestId('system-one-ledger-outcome'), {
+			target: { value: 'ok' },
+		});
+		await waitFor(() => expect(ledger()).toHaveBeenLastCalledWith({ outcome: 'ok' }));
+
+		ledger().mockResolvedValue(page({ total: 3 }));
+		fireEvent.change(screen.getByLabelText('Filter decisions by text'), {
+			target: { value: '  email  ' },
+		});
+
+		await waitFor(() =>
+			expect(ledger()).toHaveBeenLastCalledWith({ outcome: 'ok', text: 'email' })
+		);
+		expect(await screen.findByText('3 matches')).toBeInTheDocument();
+
+		fireEvent.click(screen.getByLabelText('Clear filter'));
+		await waitFor(() => expect(ledger()).toHaveBeenLastCalledWith({ outcome: 'ok' }));
+	});
+
+	it('scrolls the decisions inside their own box', async () => {
+		await renderSection();
+
+		expect(await screen.findByTestId('system-one-ledger-list')).toHaveClass(
+			'max-h-[28rem]',
+			'overflow-y-auto'
+		);
+	});
+
 	it('offers only the tasks that take System One, and every outcome filter', async () => {
 		await renderSection();
 

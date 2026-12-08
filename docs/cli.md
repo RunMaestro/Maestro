@@ -1253,21 +1253,21 @@ Notes:
 
 `s1` asks typed questions about a text and returns calibrated judgments, and it configures the engine that answers them. The concepts, the engines and the budget are in [System One](/local-models#system-one). Every verb needs the desktop app except `s1 guide` and `s1 examples`, which work with Maestro closed. System One is not an Encore Feature.
 
-| To do this                           | Run                                                                                                                  |
-| ------------------------------------ | -------------------------------------------------------------------------------------------------------------------- |
-| Ask a yes or no question             | `s1 yes "<question>" --state "<text>"`, which exits `0` for yes and `1` for no                                       |
-| Pick one option, or rate on a rubric | `s1 pick "<question>" "a=desc,b=desc"`, `s1 rate "<question>" "low,mid,high"`                                        |
-| Ask several questions of one text    | `s1 ask --noul <id> "<question>" --choice <id> "<question>" <option>...`                                             |
-| Rank or filter many candidates       | `s1 rank --query "<query>" --candidates-file <file>`                                                                 |
-| Ask the same of every row of a file  | `s1 batch --input <file> --noul <id> "<question>"`                                                                   |
-| Know the price before a job          | `s1 cost --state-file <file> --questions <n>`                                                                        |
-| Read the playbook and recipes        | `s1 guide [<topic>]`, `s1 examples [<name>]`                                                                         |
-| See and change the engine            | `s1 status`, `s1 set engine\|timeout\|fail-policy\|keep-inputs\|agents\|budget`, `s1 key set\|clear`, `s1 test`      |
-| Let agents ask, and cap their spend  | `s1 set agents on\|off`, `s1 set budget [<usd>] [--per-agent <usd\|none>]`                                           |
-| Keep one agent off System One        | `update-agent <agent-id> --system-one off` (`on` follows the global switch again)                                    |
-| Keep a group's new agents off it     | `update-group-settings <group-id> --system-one off`                                                                  |
-| See what it decided and what it cost | `s1 ledger [--task <task>] [--outcome <outcome>] [--since 2h] [--limit <n>]`, `s1 usage [--agent <id>] [--since 7d]` |
-| Dry-run or correct the model router  | `s1 route "<prompt>" [--agent <id>] [--correct <tier>]`                                                              |
+| To do this                           | Run                                                                                                                                  |
+| ------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------ |
+| Ask a yes or no question             | `s1 yes "<question>" --state "<text>"`, which exits `0` for yes and `1` for no                                                       |
+| Pick one option, or rate on a rubric | `s1 pick "<question>" "a=desc,b=desc"`, `s1 rate "<question>" "low,mid,high"`                                                        |
+| Ask several questions of one text    | `s1 ask --noul <id> "<question>" --choice <id> "<question>" <option>...`                                                             |
+| Rank or filter many candidates       | `s1 rank --query "<query>" --candidates-file <file>`                                                                                 |
+| Ask the same of every row of a file  | `s1 batch --input <file> --noul <id> "<question>"`                                                                                   |
+| Know the price before a job          | `s1 cost --state-file <file> --questions <n>`                                                                                        |
+| Read the playbook and recipes        | `s1 guide [<topic>]`, `s1 examples [<name>]`                                                                                         |
+| See and change the engine            | `s1 status`, `s1 set engine\|timeout\|fail-policy\|keep-inputs\|agents\|budget`, `s1 key set\|clear`, `s1 test`                      |
+| Let agents ask, and cap their spend  | `s1 set agents on\|off`, `s1 set budget [<usd>] [--per-agent <usd\|none>]`                                                           |
+| Keep one agent off System One        | `update-agent <agent-id> --system-one off` (`on` follows the global switch again)                                                    |
+| Keep a group's new agents off it     | `update-group-settings <group-id> --system-one off`                                                                                  |
+| See what it decided and what it cost | `s1 ledger [--task <task>] [--outcome <outcome>] [--text <text>] [--since 2h] [--limit <n>]`, `s1 usage [--agent <id>] [--since 7d]` |
+| Dry-run or correct the model router  | `s1 route "<prompt>" [--agent <id>] [--correct <tier>]`                                                                              |
 
 ```bash
 # A calibrated gut check in a shell condition

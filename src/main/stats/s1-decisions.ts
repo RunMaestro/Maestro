@@ -127,7 +127,8 @@ function toEntry(row: DecisionRow): SystemOneLedgerEntry {
 export interface SystemOneDecisionsRead extends Pick<SystemOneLedgerQuery, 'taskId' | 'outcome'> {
 	/** Epoch ms. Only runs that started at or after it. */
 	since: number;
-	limit: number;
+	/** At most this many entries. Absent reads every match, for a caller that filters further. */
+	limit?: number;
 }
 
 /**
@@ -153,9 +154,12 @@ export function getSystemOneDecisions(
 	}
 	const clause = where.join(' AND ');
 
-	const rows = stmtCache
-		.get(db, `SELECT * FROM s1_decisions WHERE ${clause} ORDER BY started_at DESC LIMIT ?`)
-		.all(...params, read.limit) as DecisionRow[];
+	const select = `SELECT * FROM s1_decisions WHERE ${clause} ORDER BY started_at DESC`;
+	const rows = (
+		read.limit === undefined
+			? stmtCache.get(db, select).all(...params)
+			: stmtCache.get(db, `${select} LIMIT ?`).all(...params, read.limit)
+	) as DecisionRow[];
 	const count = stmtCache
 		.get(db, `SELECT COUNT(*) AS total FROM s1_decisions WHERE ${clause}`)
 		.get(...params) as { total: number } | undefined;

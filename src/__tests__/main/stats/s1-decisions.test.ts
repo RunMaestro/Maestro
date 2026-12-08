@@ -299,6 +299,12 @@ describe.skipIf(!canLoadNodeSqlite())('s1_decisions', () => {
 			expect(total).toBe(5);
 		});
 
+		it('reads every match when no limit is given', () => {
+			for (let i = 0; i < 5; i++) insertSystemOneDecision(db, answered({ startedAt: NOW - i }));
+
+			expect(getSystemOneDecisions(db, { since: 0 }).entries).toHaveLength(5);
+		});
+
 		it('reads a JSON column that does not parse as absent, never as a throw', () => {
 			const id = insertSystemOneDecision(db, answered());
 			db.prepare("UPDATE s1_decisions SET answers = '{not json', question_ids = 'nope'").run();

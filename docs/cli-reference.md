@@ -6460,13 +6460,14 @@ maestro-cli s1 test --json
 
 The decision ledger: what each System One run decided, or what its fail policy did with no answer, newest first, kept 30 days (requires the desktop app)
 
-| Option                | Description                                                               | Default |
-| --------------------- | ------------------------------------------------------------------------- | ------- |
-| `--task <task>`       | Only this task (list them with: models tasks)                             | -       |
-| `--outcome <outcome>` | ok \| failed-open \| failed-closed \| unavailable \| cancelled \| timeout | -       |
-| `--since <time>`      | Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default: 30 days)             | -       |
-| `--limit <n>`         | At most this many decisions, 1 to 1000 (default 100)                      | -       |
-| `--json`              | Output as JSON (for scripting)                                            | -       |
+| Option                | Description                                                                                                 | Default |
+| --------------------- | ----------------------------------------------------------------------------------------------------------- | ------- |
+| `--task <task>`       | Only this task (list them with: models tasks)                                                               | -       |
+| `--outcome <outcome>` | ok \| failed-open \| failed-closed \| unavailable \| cancelled \| timeout                                   | -       |
+| `--text <text>`       | Only decisions whose row contains this text, case ignored: subject, question, answer, model, outcome, agent | -       |
+| `--since <time>`      | Start: 30m, 2h, 1d, 1w, ISO-8601, or epoch (default: 30 days)                                               | -       |
+| `--limit <n>`         | At most this many decisions, 1 to 1000 (default 100)                                                        | -       |
+| `--json`              | Output as JSON (for scripting)                                                                              | -       |
 
 ```bash
 maestro-cli s1 ledger --task model-routing --since 2h --limit 20

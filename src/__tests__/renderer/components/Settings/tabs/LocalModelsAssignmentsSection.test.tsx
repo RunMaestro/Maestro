@@ -576,6 +576,16 @@ describe('buildAssignmentOptionGroups', () => {
 			}
 		});
 
+		it('sizes the policy column to its longest label, so no label runs under the arrow', () => {
+			render(<SystemOne />);
+			const longest = 'Fail closed (default)';
+			// The select's chrome (padding, border, arrow) sits on top of the label itself.
+			const labelOnly = longest.length * 12 * 0.55;
+			const width = parseFloat(policySelect('injection-screen')!.style.width);
+			expect(width).toBeGreaterThan(labelOnly + 30);
+			expect(policySelect('cue-gate')!.style.width).toBe(`${width}px`);
+		});
+
 		it('sends the task and the policy picked', () => {
 			const onChange = vi.fn();
 			render(<SystemOne onChange={onChange} />);

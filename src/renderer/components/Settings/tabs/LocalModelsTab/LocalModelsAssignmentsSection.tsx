@@ -65,6 +65,7 @@ import {
 } from '../../../../hooks/localModels';
 import { useSettingsStore } from '../../../../stores/settingsStore';
 import type { Theme } from '../../../../types';
+import { widestLabelWidth } from '../../../../utils/labelWidth';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
 import { AssignmentOptionElements } from './AssignmentOptionElements';
 import { buildAssignmentOptionGroups } from './assignmentOptions';
@@ -103,7 +104,23 @@ export interface FailPolicyColumn {
 	onChange: (taskId: LocalModelTaskId, policy: SystemOneFailPolicy) => void;
 }
 
-const FAIL_POLICY_COLUMN_CLASS = 'w-32 flex-shrink-0';
+/** What a fail policy option says, with the task's default marked. */
+function failPolicyLabel(policy: SystemOneFailPolicy, defaultPolicy: SystemOneFailPolicy): string {
+	return `Fail ${policy}${policy === defaultPolicy ? ' (default)' : ''}`;
+}
+
+/**
+ * The fail policy column fits its longest option, the default mark included,
+ * plus the select's padding, border and arrow. Sized from the labels, not a
+ * fixed class, so a longer label can never run under the arrow.
+ */
+const FAIL_POLICY_COLUMN_STYLE = {
+	width: widestLabelWidth(
+		SYSTEM_ONE_FAIL_POLICIES.map((policy) => failPolicyLabel(policy, policy)),
+		{ fontSizePx: 12, chromePx: 40 }
+	),
+};
+const FAIL_POLICY_COLUMN_CLASS = 'flex-shrink-0';
 const SOURCE_COLUMN_CLASS = 'w-56 flex-shrink-0';
 
 export function LocalModelsAssignmentsSection({
@@ -186,6 +203,7 @@ export function LocalModelsAssignmentsSection({
 					>
 						<span
 							className={FAIL_POLICY_COLUMN_CLASS}
+							style={FAIL_POLICY_COLUMN_STYLE}
 							title="What the task does when its System One engine gives no answer."
 						>
 							If no answer
@@ -314,17 +332,25 @@ function TaskAssignmentRow({
 								}
 								disabled={failPolicyColumn.disabled}
 								className={`${FAIL_POLICY_COLUMN_CLASS} p-1.5 rounded border bg-transparent outline-none text-xs`}
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
+								style={{
+									...FAIL_POLICY_COLUMN_STYLE,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
 								data-testid={`local-models-task-fail-policy-${task.id}`}
 							>
 								{SYSTEM_ONE_FAIL_POLICIES.map((policy) => (
 									<option key={policy} value={policy}>
-										{`Fail ${policy}${policy === failPolicy.defaultPolicy ? ' (default)' : ''}`}
+										{failPolicyLabel(policy, failPolicy.defaultPolicy)}
 									</option>
 								))}
 							</select>
 						) : (
-							<span className={FAIL_POLICY_COLUMN_CLASS} aria-hidden />
+							<span
+								className={FAIL_POLICY_COLUMN_CLASS}
+								style={FAIL_POLICY_COLUMN_STYLE}
+								aria-hidden
+							/>
 						))}
 					<select
 						id={selectId}

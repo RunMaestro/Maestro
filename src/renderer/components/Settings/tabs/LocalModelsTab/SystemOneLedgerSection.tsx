@@ -8,11 +8,15 @@
  * in the ledger" was on for that run, the redacted state and questions.
  *
  * Opening the section reads the ledger and sends nothing to an engine. The one
- * control that changes anything is the Keep inputs toggle; the two pickers only
- * narrow what is shown.
+ * control that changes anything is the Keep inputs toggle; the two pickers and
+ * the text filter only narrow what is shown. The text filter is matched in the
+ * main process over the whole retention window, not over the rows on screen.
+ * The list scrolls inside its own box so a busy ledger does not push the rest
+ * of the tab out of reach.
  *
  * Every control has a `maestro-cli s1` verb that calls the same main-process
- * function: `s1 ledger [--task] [--outcome]` and `s1 set keep-inputs on|off`.
+ * function: `s1 ledger [--task] [--outcome] [--text]` and
+ * `s1 set keep-inputs on|off`.
  */
 
 import { useId, useMemo, useState } from 'react';
@@ -20,12 +24,14 @@ import { ChevronRight, RefreshCw, ScrollText } from 'lucide-react';
 
 import {
 	formatCount,
+	formatCountNoun,
 	formatRelativeTime,
 	formatTimestamp,
 	truncateAtWordBoundary,
 } from '../../../../../shared/formatters';
 import {
 	SYSTEM_ONE_LEDGER_OUTCOME_FILTERS,
+	SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS,
 	SYSTEM_ONE_LEDGER_OUTCOME_LABELS,
 	SYSTEM_ONE_LEDGER_RETENTION_DAYS,
 	isSystemOneLedgerOutcomeFilter,
@@ -48,8 +54,10 @@ import {
 	type SystemOneHookState,
 	type SystemOneLedgerFilters,
 } from '../../../../hooks/localModels';
+import { useDebouncedValue } from '../../../../hooks/utils/useThrottle';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import type { Theme } from '../../../../types';
+import { FilterInput } from '../../../ui/FilterInput';
 import { ToggleSwitch } from '../../../ui/ToggleSwitch';
 import { SettingsSectionHeading } from '../../SettingsSectionHeading';
 import { SectionCard } from '../DisplayTab/components/SectionCard';
@@ -58,6 +66,9 @@ import { CardRowTitle, CardWarning } from './CardParts';
 
 /** The picker value that narrows nothing. */
 const ALL = '';
+
+/** How long typing in the text filter settles before the ledger is read again. */
+const TEXT_FILTER_DEBOUNCE_MS = 250;
 
 /** The tasks a record can belong to: the ones that take the System One assignment. */
 const LEDGER_TASKS = LOCAL_MODEL_TASK_IDS.map((taskId) => LOCAL_MODEL_TASKS[taskId]).filter(
@@ -88,7 +99,12 @@ export interface SystemOneLedgerSectionProps {
 
 export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSectionProps) {
 	const [filters, setFilters] = useState<SystemOneLedgerFilters>({});
-	const ledger = useSystemOneLedger(filters);
+	const [text, setText] = useState('');
+	const settledText = useDebouncedValue(text.trim(), TEXT_FILTER_DEBOUNCE_MS);
+	const ledger = useSystemOneLedger({
+		...filters,
+		...(settledText ? { text: settledText } : {}),
+	});
 	const sessions = useSessionStore((s) => s.sessions);
 	const agentNames = useMemo(
 		() => Object.fromEntries(sessions.map((s) => [s.id, s.name])),
@@ -97,7 +113,8 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 
 	const { page } = ledger;
 	const keepInputs = systemOne.report?.settings.keepInputs ?? false;
-	const filtered = filters.taskId !== undefined || filters.outcome !== undefined;
+	const filtered =
+		filters.taskId !== undefined || filters.outcome !== undefined || settledText !== '';
 	const selectStyle = { borderColor: theme.colors.border, color: theme.colors.textMain };
 
 	return (
@@ -176,6 +193,20 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 							</option>
 						))}
 					</select>
+					<div className="flex-1 min-w-[12rem]" data-testid="system-one-ledger-text">
+						<FilterInput
+							theme={theme}
+							value={text}
+							onChange={(value) => setText(value.slice(0, SYSTEM_ONE_LEDGER_MAX_TEXT_CHARS))}
+							placeholder="Filter decisions..."
+							ariaLabel="Filter decisions by text"
+							title="Matches the subject, question, answer, model, outcome and agent"
+							width="100%"
+							resultLabel={
+								settledText && page ? formatCountNoun(page.total, 'match', 'matches') : undefined
+							}
+						/>
+					</div>
 					<div className="ml-auto">
 						<CardButton
 							theme={theme}
@@ -212,7 +243,10 @@ export function SystemOneLedgerSection({ theme, systemOne }: SystemOneLedgerSect
 				)}
 
 				{page && page.entries.length > 0 && (
-					<ul className="space-y-1" data-testid="system-one-ledger-list">
+					<ul
+						className="space-y-1 max-h-[28rem] overflow-y-auto pr-1"
+						data-testid="system-one-ledger-list"
+					>
 						{page.entries.map((entry) => (
 							<LedgerRow
 								key={entry.id}

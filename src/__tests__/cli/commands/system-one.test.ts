@@ -804,16 +804,28 @@ describe('s1 ledger', () => {
 		expect(out).toMatch(/injection-screen\s+jev-cloud\s+Failed closed\s+timeout\s+1500 ms/);
 	});
 
-	it('sends the task, the outcome, the limit and --since as a time', async () => {
+	it('sends the task, the outcome, the text, the limit and --since as a time', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(NOW);
 		try {
 			const sent = mockBridge(() => ({ success: true, page: page() }));
-			await systemOneLedger({ task: 'cue-gate', outcome: 'timeout', since: '2h', limit: '5' });
+			await systemOneLedger({
+				task: 'cue-gate',
+				outcome: 'timeout',
+				text: '  email  ',
+				since: '2h',
+				limit: '5',
+			});
 
 			expect(sent[0].payload).toEqual({
 				type: 'system_one_ledger',
-				query: { taskId: 'cue-gate', outcome: 'timeout', since: NOW - 2 * 3_600_000, limit: 5 },
+				query: {
+					taskId: 'cue-gate',
+					outcome: 'timeout',
+					text: 'email',
+					since: NOW - 2 * 3_600_000,
+					limit: 5,
+				},
 			});
 		} finally {
 			vi.useRealTimers();
@@ -829,6 +841,7 @@ describe('s1 ledger', () => {
 			{ limit: '0' },
 			{ limit: 'many' },
 			{ limit: '5000' },
+			{ text: 'x'.repeat(201) },
 		]) {
 			expect(await exitCode(() => systemOneLedger(options))).toBe(ExitCode.InvalidUsage);
 		}

@@ -1,6 +1,6 @@
 /**
  * useSystemOneLedger - the System One decision ledger for a surface: the newest
- * records that match a task and an outcome.
+ * records that match a task, an outcome, and a text filter.
  *
  * Read on mount, whenever a filter changes, and whenever `refresh()` is called.
  * Nothing is pushed: a gate can decide every few seconds while automation runs,
@@ -21,6 +21,8 @@ import { ipcErrorMessage } from '../../utils/ipcErrorMessage';
 export interface SystemOneLedgerFilters {
 	taskId?: LocalModelTaskId;
 	outcome?: SystemOneLedgerOutcomeFilter;
+	/** Words the row shows; the main process matches it over the whole window. */
+	text?: string;
 }
 
 export interface SystemOneLedgerState {
@@ -33,7 +35,7 @@ export interface SystemOneLedgerState {
 }
 
 export function useSystemOneLedger(filters: SystemOneLedgerFilters): SystemOneLedgerState {
-	const { taskId, outcome } = filters;
+	const { taskId, outcome, text } = filters;
 	const [page, setPage] = useState<SystemOneLedgerPage | null>(null);
 	const [loading, setLoading] = useState(true);
 	const [error, setError] = useState<string | null>(null);
@@ -49,6 +51,7 @@ export function useSystemOneLedger(filters: SystemOneLedgerFilters): SystemOneLe
 			const next = await window.maestro.localModels.systemOne.ledger({
 				...(taskId !== undefined ? { taskId } : {}),
 				...(outcome !== undefined ? { outcome } : {}),
+				...(text ? { text } : {}),
 			});
 			if (!mountedRef.current || request !== latestRef.current) return;
 			setPage(next);
@@ -59,7 +62,7 @@ export function useSystemOneLedger(filters: SystemOneLedgerFilters): SystemOneLe
 		} finally {
 			if (mountedRef.current && request === latestRef.current) setLoading(false);
 		}
-	}, [taskId, outcome]);
+	}, [taskId, outcome, text]);
 
 	useEffect(() => {
 		mountedRef.current = true;

@@ -567,7 +567,7 @@ maestro-cli s1 set engine off|jev-cloud|openjev|local-judge [--url <url>] [--mod
 maestro-cli s1 set timeout <ms> | fail-policy <task> open|closed|default | keep-inputs on|off | agents on|off | budget [<usd>] [--per-agent <usd|none>]
 pbpaste | maestro-cli s1 key set [--engine jev-cloud|openjev]
 maestro-cli s1 key clear [--engine jev-cloud|openjev]
-maestro-cli s1 ledger [--task <task>] [--outcome <outcome>] [--since <time>] [--limit <n>] [--json]
+maestro-cli s1 ledger [--task <task>] [--outcome <outcome>] [--text <text>] [--since <time>] [--limit <n>] [--json]
 maestro-cli s1 usage [--agent <id>] [--since <time>] [--json]
 maestro-cli s1 route "<prompt>" [--agent <id>] [--correct <low|medium|high>] [--json]
 maestro-cli s1 yes "<question>" -s <text> | pick "<question>" "a=desc,b=desc" | rate "<question>" "low,...,high" | ask | rank | batch
