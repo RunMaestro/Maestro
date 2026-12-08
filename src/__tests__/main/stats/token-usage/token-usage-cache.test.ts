@@ -143,7 +143,7 @@ describe('TokenUsageCache', () => {
 		fs.writeFileSync(
 			file,
 			JSON.stringify({
-				version: TOKEN_USAGE_CACHE_VERSION - 1,
+				version: 8,
 				savedAt: Date.now(),
 				sessions: { k: { fingerprint: 'fp', breakdown: makeBreakdown({ costUsd: 3.75 }) } },
 			})

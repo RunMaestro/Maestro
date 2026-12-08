@@ -783,7 +783,7 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			archived,
 		});
 		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
-			version: GLOBAL_STATS_CACHE_VERSION - 1,
+			version: 7,
 			lastUpdated: 0,
 			providers: {
 				'claude-code': {

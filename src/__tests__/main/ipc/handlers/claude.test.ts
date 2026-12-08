@@ -2532,9 +2532,10 @@ not valid json at all
 			})}\n`;
 			vi.mocked(fs.default.readFile).mockResolvedValue(oneHourTranscript as never);
 
-			const { loadStatsCache, saveStatsCache } = await import('../../../../main/utils/statsCache');
+			const { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
 			vi.mocked(loadStatsCache).mockResolvedValue({
-				version: 0,
+				version: 6,
 				sessions: {
 					live: {
 						messages: 1,
@@ -2570,6 +2571,7 @@ not valid json at all
 			const result = (await handler({} as any, '/test/project')) as { totalCostUsd: number };
 
 			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.version).toBe(STATS_CACHE_VERSION);
 			expect(saved.sessions.live.costUsd).toBeCloseTo(6, 10);
 			expect(saved.sessions.gone.costUsd).toBeCloseTo(6, 10);
 			expect(result.totalCostUsd).toBeCloseTo(12, 10);

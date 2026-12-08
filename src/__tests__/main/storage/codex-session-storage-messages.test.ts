@@ -49,10 +49,7 @@ vi.mock('../../../main/utils/jsonl-stream', async () =>
 );
 
 import fs from 'fs/promises';
-import {
-	CODEX_SESSION_CACHE_VERSION,
-	CodexSessionStorage,
-} from '../../../main/storage/codex-session-storage';
+import { CodexSessionStorage } from '../../../main/storage/codex-session-storage';
 import { readDirRemote, readFileRemote, statRemote } from '../../../main/utils/remote-fs';
 import { readFirstJsonlLine } from '../../../main/utils/jsonl-stream';
 import type { SshRemoteConfig } from '../../../shared/types';
@@ -633,7 +630,7 @@ describe('CodexSessionStorage - readSessionMessages', () => {
 		].join('\n');
 
 		const staleCache = JSON.stringify({
-			version: CODEX_SESSION_CACHE_VERSION - 1,
+			version: 6,
 			lastProcessedAt: mtimeMs,
 			sessions: {
 				[filePath]: {
