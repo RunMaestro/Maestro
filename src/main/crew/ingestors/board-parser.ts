@@ -50,15 +50,21 @@ const ROSTER_ENTRY_RE = /@([A-Za-z0-9._-]+)\s+([A-Za-z0-9._-]+)/g;
 /** Matches Crew wire envelopes (`[RAINMAKER-TASK]`, `[EDGELORD-REPORT]`, etc.). */
 const WIRE_ENVELOPE_RE = /\[([A-Z][A-Z0-9_]{2,31}-[A-Z][A-Z0-9_-]{1,31})\]/g;
 
+/** Matches zero-failure tallies like "61 pass / 0 fail" or "0 failed" so they never count as rejections. */
+const ZERO_FAIL_TALLY_RE = /\b(?:0|zero|no)\s+fail(?:ed|s|ures?)?\b/gi;
+
 /** Matches explicit rejection/verdict lines aligned with CrewFlashMob `board-audit.js`. */
-const REJECTION_VERDICT_RE =
-	/\b(?:CHANGES\s+REQUESTED|REJECTED|BLOCKED|NEEDS\s+REVISION|FAIL(?:ED)?)\b/i;
+const REJECTION_VERDICT_RE = /\b(?:CHANGES\s+REQUESTED|REJECTED|NEEDS\s+REVISION|FAIL(?:ED)?)\b/i;
 const APPROVAL_VERDICT_RE =
 	/\b(?:APPROVED(?:\s+WITH\s+(?:CUTLINE|RECONCILIATION\s+NOTES))?|VERIFIED|PASS(?:ED)?|LGTM)\b/i;
 
 /** Matches explicit signed Tier B VV tag (`vv=12.5 signed_by=rainmaker` or `accepted_by=executive`). */
 const EXPLICIT_VV_TAG_RE =
 	/\bvv\s*=\s*(\d+(?:\.\d+)?)\b[^\n]{0,80}\b(?:signed_by|accepted_by)\s*=\s*(executive|rainmaker)\b/i;
+
+/** Matches public Crew wire-protocol `[CREW-SYNC ... from=rainmaker|headhoncho|measureup ... vv=12.4]`. */
+const CREW_SYNC_VV_RE =
+	/\[CREW-SYNC\b[^\]]{0,200}\bfrom=(rainmaker|headhoncho|measureup)\b[^\]]{0,200}\bvv=(\d+(?:\.\d+)?)\b[^\]]*\]/i;
 
 /** Matches external Markdown image URLs (`![alt](https://...)` or `http://...`). */
 const EXTERNAL_MD_IMAGE_RE = /!\[[^\]]*\]\(\s*https?:\/\/[^)\s]+(?:\s+["'][^"']*["'])?\s*\)/gi;
@@ -274,17 +280,19 @@ export function parseBoardMarkdown(
 			if (!wireTags.includes(tag)) wireTags.push(tag);
 		}
 
-		// Determine verdict
+		// Determine verdict (uppercase BLOCKED status only, so prose like "vector blocked" never overrides APPROVED;
+		// strip zero-failure tallies like "61 pass / 0 fail" before testing REJECTION_VERDICT_RE)
+		const verdictText = sanitized.text.replace(ZERO_FAIL_TALLY_RE, '');
 		let verdict: ParsedBoardPost['verdict'] = 'info';
-		if (/\bBLOCKED\b/i.test(sanitized.text)) {
+		if (/\bBLOCKED\b/.test(verdictText)) {
 			verdict = 'blocked';
-		} else if (REJECTION_VERDICT_RE.test(sanitized.text)) {
+		} else if (REJECTION_VERDICT_RE.test(verdictText)) {
 			verdict = 'reject';
-		} else if (APPROVAL_VERDICT_RE.test(sanitized.text)) {
+		} else if (APPROVAL_VERDICT_RE.test(verdictText)) {
 			verdict = 'pass';
 		}
 
-		// Optional explicit signed Tier B VV tag on an APPROVED post
+		// Optional explicit signed Tier B VV tag or public [CREW-SYNC ... from=rainmaker|headhoncho|measureup ... vv=N]
 		let explicitVvAward: ParsedBoardPost['explicitVvAward'] = null;
 		if (verdict === 'pass') {
 			const vvMatch = sanitized.text.match(EXPLICIT_VV_TAG_RE);
@@ -293,6 +301,17 @@ export function parseBoardMarkdown(
 				const acceptedBy = vvMatch[2].toLowerCase() as CrewAcceptanceAuthority;
 				if (Number.isFinite(vv) && vv > 0) {
 					explicitVvAward = { vv, acceptedBy };
+				}
+			} else {
+				const syncMatch = sanitized.text.match(CREW_SYNC_VV_RE);
+				if (syncMatch) {
+					const issuer = syncMatch[1].toLowerCase();
+					const vv = Number(syncMatch[2]);
+					if (Number.isFinite(vv) && vv > 0) {
+						const acceptedBy: CrewAcceptanceAuthority =
+							issuer === 'headhoncho' ? 'executive' : 'rainmaker';
+						explicitVvAward = { vv, acceptedBy };
+					}
 				}
 			}
 		}
@@ -342,8 +361,13 @@ export function parseBoardMarkdown(
 			};
 		}
 
-		// Track review rounds from verifier/auditor posts targeting a worker
-		if (from !== 'coordinator' && to !== 'all' && (verdict === 'pass' || verdict === 'reject')) {
+		// Track review rounds from verifier/auditor posts targeting a worker slice (never coordinator status reports)
+		if (
+			from !== 'coordinator' &&
+			to !== 'all' &&
+			to !== 'coordinator' &&
+			(verdict === 'pass' || verdict === 'reject')
+		) {
 			reviewRoundsByWorker[to] = (reviewRoundsByWorker[to] ?? 0) + 1;
 		}
 

@@ -48,11 +48,8 @@ import { DocumentsPanel } from './DocumentsPanel';
 import { GoalConfigPanel } from './GoalConfigPanel';
 import { ToggleButtonGroup } from './ToggleButtonGroup';
 import { WorktreeRunSection } from './WorktreeRunSection';
-import {
-	applyCrewDraftPreamble,
-	CrewSquadDraftPicker,
-	stripCrewDraftPreamble,
-} from './Crew/CrewSquadDraftPicker';
+import { applyCrewDraftPreamble, CrewSquadDraftPicker } from './Crew/CrewSquadDraftPicker';
+import { useCrewStore } from '../stores/crewStore';
 import {
 	ScheduleRunSection,
 	fromDateTimeLocalValue,
@@ -675,6 +672,14 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 			maxAutoResumes: clampMaxAutoResumes(maxAutoResumes),
 		};
 
+		const crewDraftPreamble =
+			useSettingsStore.getState().encoreFeatures.crew === true
+				? useCrewStore.getState().activeDraft?.preamble?.trim() || null
+				: null;
+		const effectiveBatchPrompt = crewDraftPreamble
+			? applyCrewDraftPreamble(prompt, crewDraftPreamble)
+			: prompt;
+
 		// Build config (worktree configuration is now managed separately via WorktreeConfigModal).
 		// The presence of `goalConfig` is the discriminator the engine uses to route to the
 		// goal runner; in goal mode there are no documents and no loop/task-selection semantics.
@@ -682,7 +687,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 			autoRunMode === 'goal'
 				? {
 						documents: [],
-						prompt,
+						prompt: effectiveBatchPrompt,
 						loopEnabled: false,
 						maxLoops: null,
 						goalConfig: { goal: goal.trim(), exitCriteria: exitCriteria.trim(), maxIterations },
@@ -693,7 +698,7 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 					}
 				: {
 						documents: validDocuments,
-						prompt,
+						prompt: effectiveBatchPrompt,
 						loopEnabled,
 						maxLoops: loopEnabled ? maxLoops : null,
 						taskSelectionMode,
@@ -1105,15 +1110,8 @@ export function BatchRunnerModal(props: BatchRunnerModalProps) {
 						/>
 					)}
 
-					{/* Crew Squad Draft Picker (Encore-gated on crew; lives here rather than AutoRunToolbar) */}
-					<CrewSquadDraftPicker
-						theme={theme}
-						surface="batch-section"
-						onApplyPreamble={(preamble) =>
-							setPrompt((curr) => applyCrewDraftPreamble(curr, preamble))
-						}
-						onClearPreamble={() => setPrompt((curr) => stripCrewDraftPreamble(curr))}
-					/>
+					{/* Crew Squad Draft Picker (Encore-gated on crew; attached seamlessly when Auto Run starts) */}
+					<CrewSquadDraftPicker theme={theme} surface="batch-section" />
 
 					{/* Spec-Driven config: Fresh-context selector + Agent Prompt. Hidden in
 					    goal mode, where the agent prompt is built internally by the goal

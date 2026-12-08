@@ -225,6 +225,8 @@ export const ENCORE_SECTIONS: readonly EncoreSettingsSectionDef[] = [
 			'encore-crew-workspace-scope',
 			'encore-crew-banter-level',
 			'encore-crew-ai-polish',
+			'encore-crew-local-inference',
+			'encore-crew-power-user',
 			'encore-crew-status-bar',
 			'encore-crew-chaos-drill',
 		],

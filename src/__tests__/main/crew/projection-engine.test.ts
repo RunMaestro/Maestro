@@ -210,6 +210,62 @@ Roster: @worker-xss code
 		expect(mmdActivity).toContain('REDACTION VERIFIED');
 	});
 
+	it('keeps coordinator out of Revising/reviewRounds when workers report audit FAIL findings to coordinator', () => {
+		const auditBoard = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=public-release-audit -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @code-arch implement @ux-exp experience @reviewer-1 verify @monitor monitor
+<!-- /post -->
+<!-- post 2 from=coordinator to=code-arch -->
+You are NeckBeard (implement) in flashmob public-release-audit.
+You own: src/core.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=ux-exp -->
+You are Hipster (experience) in flashmob public-release-audit.
+You own: src/ui.ts
+<!-- /post -->
+<!-- post 4 from=coordinator to=reviewer-1 -->
+You are NeckBeard (verify) in flashmob public-release-audit.
+Check these workers: code-arch, ux-exp
+<!-- /post -->
+<!-- post 5 from=code-arch to=coordinator -->
+NeckBeard audit complete. Unit tests run: 61 pass / 0 fail.
+<!-- /post -->
+<!-- post 6 from=ux-exp to=coordinator -->
+Hipster audit complete. Gates: Obvious=FAIL, Polished=WARN.
+<!-- /post -->
+<!-- post 7 from=reviewer-1 to=code-arch -->
+PASS WITH NOTES (round 1/3). Verified 61 pass / 0 fail.
+<!-- /post -->
+<!-- post 8 from=reviewer-1 to=ux-exp -->
+APPROVED / PASS (round 1/3).
+<!-- /post -->
+<!-- post 9 from=monitor to=coordinator -->
+Monitor wave completion check on @coordinator: APPROVED / PASS.
+<!-- /post -->
+`);
+
+		// Mid-wave after worker audit reports containing FAIL findings: coordinator must NOT be changes_requested
+		const midWave = projectCrewTaskGraph(
+			{ taskId: 'ws:public-release-audit', board: auditBoard },
+			{ atStep: 6, nowMs: 1_700_000_000_000 }
+		);
+		const midCoord = midWave.nodes.find((n) => n.id === 'coordinator');
+		expect(midCoord?.status).not.toBe('changes_requested');
+		expect(midCoord?.reviewRounds).toBe(0);
+		expect(midWave.edges.filter((e) => e.kind === 'review_reject')).toHaveLength(0);
+
+		// Completed wave: coordinator is verified with 0 reviewRounds and 100% progress
+		const completed = projectCrewTaskGraph(
+			{ taskId: 'ws:public-release-audit', board: auditBoard },
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const doneCoord = completed.nodes.find((n) => n.id === 'coordinator');
+		expect(doneCoord?.status).toBe('verified');
+		expect(doneCoord?.reviewRounds).toBe(0);
+		expect(completed.overallProgressPct).toBe(100);
+		expect(completed.activePhaseLabel).toBe('Completed');
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

@@ -137,6 +137,8 @@ export interface CrewExecFileRequest {
 	shell: false;
 	signal?: AbortSignal;
 	timeoutMs?: number;
+	/** Optional UTF-8 payload written to child stdin (then closed). */
+	stdin?: string;
 }
 
 export interface CrewExecFileResult {
@@ -350,6 +352,9 @@ export function runSafeExecFile(request: CrewExecFileRequest): Promise<CrewExecF
 				});
 			}
 		);
+		if (request.stdin !== undefined && child.stdin) {
+			child.stdin.end(request.stdin, 'utf8');
+		}
 		child.on('error', () => {
 			// Handled via execFile callback
 		});
@@ -366,7 +371,7 @@ class BoundedSetupLogBuffer {
 
 	append(raw: string): void {
 		if (!raw) return;
-		const scrubbed = redactCrewText(raw, { preserveNewlines: true }).text;
+		const scrubbed = redactCrewText(raw, { preserveNewlines: true, redactPaths: false }).text;
 		for (const line of scrubbed.split(/\r?\n/)) {
 			const trimmed = line.trimEnd();
 			if (!trimmed) continue;
@@ -424,50 +429,185 @@ function parseNodeMajor(versionOutput: string): { major: number; version: string
 	return { major: Number(match[1]), version: `${match[1]}.${match[2]}.${match[3]}` };
 }
 
-function harnessSkillsDir(homeDir: string, harnessId: string): string {
+/**
+ * Candidate directories where CrewFlashMob installs persona plugins or skills per harness.
+ * Includes both real plugin-only install targets (default `--mirror-skills` off in
+ * `CrewFlashMob/scripts/install-all.js`) and legacy/mirrored `skills/` directories.
+ */
+function harnessInstallDirs(homeDir: string, harnessId: string): string[] {
 	switch (harnessId) {
 		case 'claude':
-			return path.join(homeDir, '.claude', 'skills');
+			return [
+				path.join(homeDir, '.claude', 'plugins', 'cache'),
+				path.join(homeDir, '.claude', 'plugins', 'marketplaces'),
+				path.join(homeDir, '.claude', 'skills'),
+			];
 		case 'codex':
-			return path.join(homeDir, '.codex', 'skills');
+			return [
+				path.join(homeDir, '.codex', 'plugins', 'cache'),
+				path.join(homeDir, '.codex', 'skills'),
+			];
 		case 'antigravity':
-			return path.join(homeDir, '.gemini', 'antigravity', 'skills');
+			return [
+				path.join(homeDir, '.gemini', 'config', 'plugins'),
+				path.join(homeDir, '.gemini', 'antigravity', 'skills'),
+			];
 		case 'opencode':
-			return path.join(homeDir, '.config', 'opencode', 'skills');
+			return [path.join(homeDir, '.config', 'opencode', 'skills')];
 		case 'grok':
-			return path.join(homeDir, '.grok', 'skills');
+			return [
+				path.join(homeDir, '.grok', 'installed-plugins'),
+				path.join(homeDir, '.grok', 'skills'),
+			];
 		case 'copilot':
-			return path.join(homeDir, '.copilot', 'skills');
+			return [path.join(homeDir, '.copilot', 'plugins'), path.join(homeDir, '.copilot', 'skills')];
 		case 'pi':
-			return path.join(homeDir, '.pi', 'skills');
+			return [path.join(homeDir, '.pi', 'agent', 'skills'), path.join(homeDir, '.pi', 'skills')];
 		case 'gemini':
-			return path.join(homeDir, '.gemini', 'skills');
+			return [path.join(homeDir, '.gemini', 'extensions'), path.join(homeDir, '.gemini', 'skills')];
+		case 'cursor':
+			return [path.join(homeDir, '.cursor', 'plugins'), path.join(homeDir, '.cursor', 'skills')];
 		default:
-			return path.join(homeDir, `.${harnessId}`, 'skills');
+			return [path.join(homeDir, `.${harnessId}`, 'skills')];
 	}
 }
+
+const KNOWN_CREW_INSTALL_PREFIXES: readonly string[] = [
+	...CREW_PUBLIC_PERSONA_IDS,
+	'crew-flashmob',
+	'crew',
+	'edgelord-redteam',
+	'hipster-verify',
+	'propellerhead-postmortem',
+];
+const KNOWN_CREW_INSTALL_NAMES = new Set(KNOWN_CREW_INSTALL_PREFIXES);
 
 function directoryHasCrewSkillEntries(dirPath: string): boolean {
 	try {
 		const st = fs.lstatSync(dirPath);
 		if (!st.isDirectory() || st.isSymbolicLink()) return false;
 		const entries = fs.readdirSync(dirPath);
-		const knownNames = new Set([
-			...CREW_PUBLIC_PERSONA_IDS,
-			'crew-flashmob',
-			'crew',
-			'edgelord-redteam',
-			'hipster-verify',
-			'propellerhead-postmortem',
-		]);
 		return entries.some((name) => {
 			const stem = name.replace(/\.(md|json)$/i, '').toLowerCase();
-			return knownNames.has(stem) || stem.startsWith('crew-');
+			if (KNOWN_CREW_INSTALL_NAMES.has(stem) || stem.startsWith('crew-')) {
+				return true;
+			}
+			// Match suffixed plugin installs such as Grok's `<persona>-local` or `<persona>-<hash>`
+			return KNOWN_CREW_INSTALL_PREFIXES.some((id) => stem.startsWith(`${id}-`));
 		});
 	} catch {
 		return false;
 	}
 }
+
+function harnessHasCrewInstall(homeDir: string, harnessId: string): boolean {
+	return harnessInstallDirs(homeDir, harnessId).some((dirPath) =>
+		directoryHasCrewSkillEntries(dirPath)
+	);
+}
+
+function readRepoPackageVersion(repoDir: string): string | null {
+	try {
+		const pkgPath = path.join(repoDir, 'package.json');
+		const st = fs.lstatSync(pkgPath);
+		if (!st.isFile() || st.isSymbolicLink() || st.size > 65_536) return null;
+		const parsed = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
+		return typeof parsed.version === 'string' && parsed.version.trim()
+			? parsed.version.trim()
+			: null;
+	} catch {
+		return null;
+	}
+}
+
+/**
+ * Extract concrete human-readable failure details from `scripts/install-all.js --json`
+ * (which writes structured failure details to stdout with exit code 1) or fallback stderr/stdout.
+ */
+export function summarizeInstallFailure(res: CrewExecFileResult): string | null {
+	const rawStdout = res.stdout.trim();
+	if (rawStdout) {
+		try {
+			const parsed = JSON.parse(rawStdout) as {
+				total?: unknown;
+				succeeded?: unknown;
+				failed?: unknown;
+				error?: unknown;
+				results?: Array<{
+					id?: unknown;
+					handle?: unknown;
+					ok?: unknown;
+					error?: unknown;
+					installAction?: unknown;
+				}>;
+			};
+			if (Array.isArray(parsed.results)) {
+				const failures = parsed.results.filter((r) => r && r.ok === false);
+				if (failures.length > 0) {
+					const items = failures.slice(0, 3).map((item) => {
+						const name =
+							typeof item.handle === 'string' && item.handle
+								? item.handle
+								: typeof item.id === 'string' && item.id
+									? item.id
+									: 'persona';
+						const reason =
+							typeof item.error === 'string' && item.error.trim()
+								? item.error.trim()
+								: typeof item.installAction === 'string' && item.installAction.trim()
+									? item.installAction.trim()
+									: 'install failed';
+						return `${name}: ${reason}`;
+					});
+					const extra = failures.length > 3 ? ` (+${failures.length - 3} more)` : '';
+					const counts =
+						typeof parsed.succeeded === 'number' && typeof parsed.total === 'number'
+							? `${parsed.succeeded}/${parsed.total} succeeded, ${failures.length} failed - `
+							: '';
+					return redactCrewText(`${counts}${items.join('; ')}${extra}`, {
+						preserveNewlines: false,
+						redactPaths: false,
+					}).text;
+				}
+			}
+			if (typeof parsed.error === 'string' && parsed.error.trim()) {
+				return redactCrewText(parsed.error.trim(), {
+					preserveNewlines: false,
+					redactPaths: false,
+				}).text;
+			}
+		} catch {
+			// Not JSON; fall through to raw stderr/stdout tail
+		}
+	}
+
+	const fallback = (res.stderr.trim() || rawStdout)
+		.split(/\r?\n/)
+		.filter(Boolean)
+		.slice(-3)
+		.join(' | ');
+	if (!fallback) return null;
+	return redactCrewText(fallback.slice(0, 400), {
+		preserveNewlines: false,
+		redactPaths: false,
+	}).text;
+}
+
+/** Valid minimal deterministic FlashmobRequest piped to `crew-flashmob plan --json` on stdin. */
+const PLAN_SMOKE_REQUEST_JSON = JSON.stringify({
+	name: 'setup-smoke',
+	host: 'crew',
+	slices: [
+		{
+			id: 'worker-a',
+			lane: 'implement',
+			summary: 'Validate CrewFlashMob deterministic planning smoke check',
+			owns: ['src/example.ts'],
+			writes: true,
+			doneWhen: 'Plan JSON emitted',
+		},
+	],
+});
 
 function detectAntigravity4xDrift(homeDir: string): boolean {
 	const legacyAgentDirs = [
@@ -599,21 +739,37 @@ export class CrewSetupService {
 			});
 		}
 
-		// 3. Check `crew-flashmob` CLI shim
+		// 3. Check `crew-flashmob` CLI shim (try `--version`; real CLI uses `--help` and exits 1 on `--version`)
 		const shimCmd = this.resolveShimPath();
-		const cliCheck = await this.runCommand({
+		const repoDir = this.resolveRepoDir();
+		let cliCheck = await this.runCommand({
 			command: shimCmd,
 			args: ['--version'],
 			env,
 			shell: false,
 			timeoutMs: 5_000,
 		});
-		const cliInstalled = cliCheck.exitCode === 0;
-		const cliVersion = cliInstalled
-			? redactCrewText(cliCheck.stdout.trim().split(/\r?\n/)[0] ?? '', {
+		let cliVersion: string | null = null;
+		let cliInstalled = cliCheck.exitCode === 0;
+		if (cliInstalled) {
+			cliVersion =
+				redactCrewText(cliCheck.stdout.trim().split(/\r?\n/)[0] ?? '', {
 					preserveNewlines: false,
-				}).text || 'installed'
-			: null;
+					redactPaths: false,
+				}).text || 'installed';
+		} else {
+			cliCheck = await this.runCommand({
+				command: shimCmd,
+				args: ['--help'],
+				env,
+				shell: false,
+				timeoutMs: 5_000,
+			});
+			cliInstalled = cliCheck.exitCode === 0;
+			if (cliInstalled) {
+				cliVersion = readRepoPackageVersion(repoDir) ?? 'installed';
+			}
+		}
 		if (!cliInstalled) {
 			missingComponents.push({
 				id: 'missing-cli',
@@ -625,7 +781,6 @@ export class CrewSetupService {
 		}
 
 		// 4. Check local `CrewFlashMob` repo checkout
-		const repoDir = this.resolveRepoDir();
 		const installAllScript = path.join(repoDir, 'scripts', 'install-all.js');
 		const repoInstalled =
 			fs.existsSync(installAllScript) || fs.existsSync(path.join(repoDir, 'package.json'));
@@ -672,7 +827,7 @@ export class CrewSetupService {
 		const harnesses: CrewHarnessSyncStatus[] = [];
 		for (const harnessId of CREW_SUPPORTED_HARNESSES) {
 			const detected = detectedHarnesses.has(harnessId);
-			const synced = directoryHasCrewSkillEntries(harnessSkillsDir(this.homeDir, harnessId));
+			const synced = harnessHasCrewInstall(this.homeDir, harnessId);
 			const status: CrewHarnessSyncStatus = {
 				harnessId,
 				detected,
@@ -753,9 +908,7 @@ export class CrewSetupService {
 			args.push('--with-personas', '--preset', opts.preset);
 		}
 
-		if (opts.allHarnesses) {
-			args.push('--all-harnesses');
-		} else {
+		if (!opts.allHarnesses) {
 			const targetHarnesses = this.resolveTargetHarnesses(opts);
 			if (targetHarnesses.length > 0) {
 				args.push('--harness', targetHarnesses.join(','));
@@ -822,26 +975,66 @@ export class CrewSetupService {
 					const parsed = JSON.parse(res.stdout) as {
 						personas?: string[];
 						harnesses?: string[];
+						selectedHarnesses?: string[];
 						steps?: string[];
+						flashmob?: {
+							cliBin?: { action?: string };
+							registry?: { action?: string };
+							results?: Array<{ harness?: string; action?: string }>;
+						};
+						results?: Array<{
+							id?: string;
+							handle?: string;
+							localPath?: string;
+							gitAction?: string;
+							installAction?: string;
+						}>;
 					};
+					const parsedPersonas =
+						Array.isArray(parsed.personas) && parsed.personas.length > 0
+							? parsed.personas
+							: Array.isArray(parsed.results) && parsed.results.length > 0
+								? parsed.results.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean)
+								: personasToInstall;
+					const parsedHarnesses =
+						Array.isArray(parsed.harnesses) && parsed.harnesses.length > 0
+							? parsed.harnesses
+							: Array.isArray(parsed.selectedHarnesses) && parsed.selectedHarnesses.length > 0
+								? parsed.selectedHarnesses
+								: harnessesToConfigure;
+					let parsedSteps: string[];
+					if (Array.isArray(parsed.steps) && parsed.steps.length > 0) {
+						parsedSteps = parsed.steps.map(
+							(s) => redactCrewText(String(s), { redactPaths: false }).text
+						);
+					} else if (Array.isArray(parsed.results) && parsed.results.length > 0) {
+						const derived: string[] = [];
+						if (parsed.flashmob?.cliBin?.action) {
+							derived.push(parsed.flashmob.cliBin.action);
+						}
+						if (Array.isArray(parsed.flashmob?.results)) {
+							for (const h of parsed.flashmob.results) {
+								if (h.harness && h.action) {
+									derived.push(`${h.harness}: ${h.action}`);
+								}
+							}
+						}
+						derived.push(
+							`Sync ${parsed.results.length} Crew persona repo(s) in ${dirValidation.resolvedPath} (--antigravity-mode=${antigravityMode})`
+						);
+						parsedSteps = derived.map((s) => redactCrewText(s, { redactPaths: false }).text);
+					} else {
+						parsedSteps = [
+							`Update ${repoDir} via git pull --ff-only`,
+							`Dry-run scripts/install-all.js (${personasToInstall.length} personas, --antigravity-mode=${antigravityMode})`,
+						];
+					}
 					return {
 						options: normalizedOpts,
 						repoTargetLabel: path.basename(repoDir),
-						personasToInstall:
-							Array.isArray(parsed.personas) && parsed.personas.length > 0
-								? parsed.personas
-								: personasToInstall,
-						harnessesToConfigure:
-							Array.isArray(parsed.harnesses) && parsed.harnesses.length > 0
-								? parsed.harnesses
-								: harnessesToConfigure,
-						steps:
-							Array.isArray(parsed.steps) && parsed.steps.length > 0
-								? parsed.steps.map((s) => redactCrewText(String(s)).text)
-								: [
-										`Update ${path.basename(repoDir)} via git pull --ff-only`,
-										`Dry-run scripts/install-all.js (${personasToInstall.length} personas, --antigravity-mode=${antigravityMode})`,
-									],
+						personasToInstall: parsedPersonas,
+						harnessesToConfigure: parsedHarnesses,
+						steps: parsedSteps,
 						dryRun: true,
 					};
 				} catch {
@@ -856,7 +1049,7 @@ export class CrewSetupService {
 			personasToInstall,
 			harnessesToConfigure,
 			steps: [
-				`Clone or fast-forward update ${this.originUrl} into ${path.basename(dirValidation.resolvedPath)}/${path.basename(repoDir)}`,
+				`Clone or fast-forward update ${this.originUrl} into ${repoDir}`,
 				`Install ${personasToInstall.length} Crew persona(s) via node scripts/install-all.js (--antigravity-mode=${antigravityMode})`,
 				`Sync skills for harness(es): ${harnessesToConfigure.join(', ')}`,
 				'Run crew-flashmob doctor, status, deterministic plan smoke check, and Maestro chaos-drill',
@@ -910,7 +1103,9 @@ export class CrewSetupService {
 				stepLabel,
 				logTail: logBuffer.tail(),
 				timestampMs: this.now(),
-				...(error ? { error: redactCrewText(error, { preserveNewlines: false }).text } : {}),
+				...(error
+					? { error: redactCrewText(error, { preserveNewlines: false, redactPaths: false }).text }
+					: {}),
 			});
 		};
 
@@ -950,8 +1145,10 @@ export class CrewSetupService {
 				throw new Error('Crew setup cancelled by user');
 			}
 			if (gitRes.exitCode !== 0) {
-				const errMsg = `git ${repoExists ? 'pull' : 'clone'} failed (exit ${gitRes.exitCode})`;
-				emit('failed', 20, errMsg, gitRes.stderr || errMsg);
+				const detail = summarizeInstallFailure(gitRes);
+				const baseMsg = `git ${repoExists ? 'pull' : 'clone'} failed (exit ${gitRes.exitCode})`;
+				const errMsg = detail ? `${baseMsg}: ${detail}` : baseMsg;
+				emit('failed', 20, baseMsg, errMsg);
 				throw new Error(errMsg);
 			}
 
@@ -979,8 +1176,13 @@ export class CrewSetupService {
 				throw new Error('Crew setup cancelled by user');
 			}
 			if (installRes.exitCode !== 0) {
-				const errMsg = `Crew installer script failed (exit ${installRes.exitCode})`;
-				emit('failed', 50, errMsg, installRes.stderr || errMsg);
+				const detail = summarizeInstallFailure(installRes);
+				const baseMsg = `Crew installer script failed (exit ${installRes.exitCode})`;
+				const errMsg = detail ? `${baseMsg}: ${detail}` : baseMsg;
+				if (detail) {
+					logBuffer.append(`ERROR: ${detail}`);
+				}
+				emit('failed', 50, baseMsg, errMsg);
 				throw new Error(errMsg);
 			}
 
@@ -1058,15 +1260,11 @@ export class CrewSetupService {
 		});
 		checks.push(parseValidationJsonCheck('status', 'crew-flashmob status', statusRes));
 
-		// 3. Deterministic `crew-flashmob plan --json` smoke check on ephemeral sample request
+		// 3. Deterministic `crew-flashmob plan --json` smoke check via valid stdin FlashmobRequest
 		const planRes = await this.runCommand({
 			command: shimCmd,
-			args: [
-				'plan',
-				'--json',
-				'--dry-run',
-				'Validate CrewFlashMob deterministic planning smoke check',
-			],
+			args: ['plan', '--json'],
+			stdin: PLAN_SMOKE_REQUEST_JSON,
 			env,
 			shell: false,
 			signal: options.signal,
@@ -1082,7 +1280,10 @@ export class CrewSetupService {
 				id: 'chaos_drill',
 				label: 'Maestro Crew Chaos Drill',
 				passed: chaosDrill.passed,
-				detail: redactCrewText(chaosDrill.summary, { preserveNewlines: false }).text,
+				detail: redactCrewText(chaosDrill.summary, {
+					preserveNewlines: false,
+					redactPaths: false,
+				}).text,
 			});
 		}
 
@@ -1113,6 +1314,7 @@ function parseValidationJsonCheck(
 	if (res.exitCode !== 0) {
 		const errDetail = redactCrewText((res.stderr || res.stdout || `exit ${res.exitCode}`).trim(), {
 			preserveNewlines: false,
+			redactPaths: false,
 		}).text.slice(0, 200);
 		return { id, label, passed: false, detail: errDetail || `Failed (exit ${res.exitCode})` };
 	}
@@ -1125,24 +1327,31 @@ function parseValidationJsonCheck(
 				? parsed.summary
 				: typeof parsed.status === 'string'
 					? parsed.status
-					: passed
-						? 'ok'
-						: 'check reported failure';
+					: Array.isArray(parsed.personas)
+						? `${parsed.personas.length} persona(s) registered`
+						: Array.isArray(parsed.members)
+							? `${parsed.members.length} member(s) planned`
+							: passed
+								? 'ok'
+								: 'check reported failure';
 		return {
 			id,
 			label,
 			passed,
-			detail: redactCrewText(rawSummary, { preserveNewlines: false }).text.slice(0, 200),
+			detail: redactCrewText(rawSummary, {
+				preserveNewlines: false,
+				redactPaths: false,
+			}).text.slice(0, 200),
 		};
 	} catch {
 		return {
 			id,
 			label,
 			passed: true,
-			detail: redactCrewText(res.stdout.trim() || 'ok', { preserveNewlines: false }).text.slice(
-				0,
-				200
-			),
+			detail: redactCrewText(res.stdout.trim() || 'ok', {
+				preserveNewlines: false,
+				redactPaths: false,
+			}).text.slice(0, 200),
 		};
 	}
 }

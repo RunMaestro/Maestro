@@ -113,4 +113,54 @@ describe('Crew DLP redactor', () => {
 		expect(result.data.summary).not.toContain('sk_live_');
 		expect(result.data.summary).not.toContain('alice@acme.org');
 	});
+
+	it('preserves local paths when redactPaths is false while still scrubbing secrets, PII, regulated markings, and sanitized exports', () => {
+		const fakeStripeKey = ['sk', 'live', '1234567890abcdefghijklmnop'].join('_');
+		const line = [
+			"Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'...",
+			'Linux /home/bob/.local/bin/crew-flashmob',
+			'Win C:\\Users\\charlie\\.local\\bin\\crew-flashmob',
+			`token ghp_abcdefghijklmnopqrstuvwxyz123456 ${fakeStripeKey}`,
+			'SSN 123-45-6789 alice@example.com CUI//SP-EXPT',
+		].join(' | ');
+
+		const preserved = redactCrewText(line, { redactPaths: false });
+		expect(preserved.text).toContain(
+			"Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'..."
+		);
+		expect(preserved.text).toContain('/home/bob/.local/bin/crew-flashmob');
+		expect(preserved.text).toContain('C:\\Users\\charlie\\.local\\bin\\crew-flashmob');
+		expect(preserved.text).not.toContain('[REDACTED_PATH]');
+		expect(preserved.text).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz123456');
+		expect(preserved.text).not.toContain(fakeStripeKey);
+		expect(preserved.text).not.toContain('123-45-6789');
+		expect(preserved.text).not.toContain('alice@example.com');
+		expect(preserved.text).not.toContain('CUI//SP-EXPT');
+
+		// Payload helper preserves paths when redactPaths: false, but still strips forbidden DTO keys
+		const localPayload = redactCrewPayload(
+			{
+				logTail: ["Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'..."],
+				workspace_root_canonical: '/Users/alice/secret',
+				err: 'Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJzdWIiOiIxIn0.sig1234567890',
+			},
+			{ redactPaths: false }
+		);
+		expect(localPayload.data.logTail[0]).toBe(
+			"Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'..."
+		);
+		expect(hasForbiddenCrewDtoKeys(localPayload.data)).toBe(false);
+		expect(localPayload.data.err).not.toContain('eyJhbGci');
+		expect(localPayload.data.err).toContain('[REDACTED_');
+
+		// sanitized: true ALWAYS forces path redaction even if redactPaths: false is passed
+		const sanitizedExport = redactCrewPayload(
+			{
+				summary: "Cloning into '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob'...",
+			},
+			{ sanitized: true, redactPaths: false }
+		);
+		expect(sanitizedExport.data.summary).toContain('[REDACTED_PATH]');
+		expect(sanitizedExport.data.summary).not.toContain('/Users/alice');
+	});
 });

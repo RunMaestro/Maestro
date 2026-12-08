@@ -22,6 +22,7 @@ export interface BanterTemplateContext {
 	targetPersona?: CrewPersonaProfile | null;
 	metrics?: CrewDossierAuditedMetrics | null;
 	banterLevel: Exclude<CrewBanterLevel, 'off'>;
+	userMessage?: string | null;
 	seed?: number;
 }
 
@@ -404,6 +405,52 @@ export function renderDeterministicBanter(
 		return {
 			promptLabel: `[Non-VV Fun] ${voice.pipTitle}: ${speaker}`,
 			reply: `[Non-VV PIP] ${speaker}: ${vvPerUsd}, ${pass}, ${churn}. ${verdict}`,
+		};
+	}
+
+	// Interactive Watercooler conversation (topic-aware offline fallback when no AI synthesizer runs)
+	const trimmedMsg = ctx.userMessage?.trim() ?? '';
+	if (trimmedMsg.length > 0) {
+		const lower = trimmedMsg.toLowerCase();
+		const gatesList =
+			ctx.persona.gates.length > 0 ? ctx.persona.gates.join(', ') : 'clear verification';
+		const domain = ctx.persona.pushbackDomain.replace(/_/g, ' ');
+		const peer = ctx.targetPersona ? activeVoiceName(ctx.targetPersona) : null;
+		const peerNote = peer
+			? ` ${peer} is sitting right here too and would probably push back from their angle.`
+			: '';
+
+		let reply: string;
+		if (/\b(intro|introduce|who are you|superpower|what do you do|tell me about)\b/.test(lower)) {
+			reply = `I am ${speaker} (${ctx.persona.displayName}, ${ctx.persona.squad} squad). My job is simple: ${ctx.persona.roleSummary} Bring me in early whenever ${domain} matters, and I will hold the line on ${gatesList}.${peerNote}`;
+		} else if (/\b(push\s*back|block|hate|pet peeve|trigger|reject|annoy)\b/.test(lower)) {
+			reply = `What makes me throw a pushback? Anything that cuts corners on ${domain} or skips ${gatesList}. ${voice.watercoolerQuip}${peerNote}`;
+		} else if (
+			/\b(pass|round\s*1|first\s*pass|win you over|work with you|tips|how do i)\b/.test(lower)
+		) {
+			reply = `Want a clean Round 1 sign-off from ${speaker}? Come with proof on ${gatesList} and state your trade-offs upfront instead of hiding them. ${voice.poke.verifying}${peerNote}`;
+		} else if (/\b(clash|disagree|rival|butt heads|teammate|argue|tension|crew)\b/.test(lower)) {
+			const rivalTarget = peer ?? (ctx.persona.id === 'rainmaker' ? 'NeckBeard' : 'RainMaker');
+			reply = `Healthy tension is how the Crew stays sharp. With ${rivalTarget}, we pull from opposite sides - my focus is ${ctx.persona.roleSummary.toLowerCase()} while they push their own gates. That friction catches blind spots before code ships.`;
+		} else if (/\b(roast|critique|brutal|honest|tear apart)\b/.test(lower)) {
+			const roastLine = interpolateTemplate(
+				ctx.banterLevel === 'unhinged-lite' ? voice.roastUnhinged : voice.roastPlayful,
+				ctx.metrics
+			);
+			reply = `You asked for honest feedback from ${speaker}: ${roastLine} Tell me the exact design or diff you are considering and I will judge it against ${gatesList}.`;
+		} else {
+			const variants = [
+				`Speaking as ${speaker} (${ctx.persona.squad}): looking at "${trimmedMsg.slice(0, 90)}", my first lens is ${domain}. Before I sign off, I will ask whether it clears ${gatesList}.${peerNote}`,
+				`${speaker} here. On "${trimmedMsg.slice(0, 90)}" - remember my lane: ${ctx.persona.roleSummary} ${voice.watercoolerQuip}${peerNote}`,
+				`Good question for ${speaker}. Through the ${domain} lens, the fastest way to make progress is locking ${gatesList} early so we do not burn retries later.${peerNote}`,
+			];
+			const idx = Math.abs((ctx.seed ?? trimmedMsg.length) % variants.length);
+			reply = variants[idx];
+		}
+
+		return {
+			promptLabel: trimmedMsg.slice(0, 220),
+			reply,
 		};
 	}
 

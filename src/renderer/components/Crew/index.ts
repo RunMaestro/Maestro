@@ -1,5 +1,7 @@
 export { CrewModal, CREW_HQ_RESIZE_KEY } from './CrewModal';
 export { CrewStageView } from './CrewStageView';
+export { CrewLiveSessionsPanel } from './CrewLiveSessionsPanel';
+export { CrewSessionRosterTab } from './CrewSessionRosterTab';
 export { CrewProgressBar } from './CrewProgressBar';
 export { CrewUmlDiagram } from './CrewUmlDiagram';
 export { CrewRosterView } from './CrewRosterView';

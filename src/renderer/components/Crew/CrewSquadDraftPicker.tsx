@@ -4,7 +4,7 @@
  *
  * Reconciled against `expansion-board.md` Post #18 (Floor #10) & `ux-expansion-design.md`:
  * - Completely hidden unless `encoreFeatures.crew === true`.
- * - Presets (`founding-5`, `core-build`, `fast-spike`, `security-red-team`, `ops`, `growth`, `all`)
+ * - Presets (`auto`, `founding-5`, `core-build`, `fast-spike`, `security-red-team`, `ops`, `growth`, `all`)
  *   + custom persona chips strictly capped at `<= 8` personas.
  * - Shows `Estimated Relative Weight` (`1.0x..3x+`) badge (never fake point USD quotes).
  * - Renders the host-templated `[CREW-DRAFT]` preamble visibly so users can inspect,
@@ -15,16 +15,27 @@
  */
 
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, Compass, Trash2, Users, X } from 'lucide-react';
+import {
+	ChevronDown,
+	ChevronRight,
+	Compass,
+	Settings,
+	Sparkles,
+	Trash2,
+	Users,
+	X,
+} from 'lucide-react';
 import type { Theme } from '../../types';
 import {
 	CREW_BUILTIN_PERSONA_CATALOG,
 	CREW_SQUAD_DRAFT_PRESET_MEMBERS,
 	MAX_SQUAD_DRAFT_PERSONAS,
 } from '../../../shared/crew/constants';
+import { renderCrewDirectiveLine } from '../../../shared/crew/promptGuardrails';
 import type { CrewSquadDraft, CrewSquadDraftPreset } from '../../../shared/crew/types';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
+import { getModalActions } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { PhoneSheetOptionRow, PhoneSheetSection } from '../ui/PhoneSheetRows';
@@ -33,7 +44,7 @@ import { CrewAvatar, getCrewSemanticColor } from './crewTheme';
 export type CrewSquadDraftSurface = 'toolbar' | 'prompt-modal' | 'phone-sheet' | 'batch-section';
 
 const CREW_DRAFT_BLOCK_RE =
-	/^\[CREW-DRAFT\s+[^\]]+\](?:\r?\nUse installed Crew persona skills for:[^\r\n]*)?\r?\n*/;
+	/^\[CREW-DRAFT\s+[^\]]+\](?:\r?\n(?:Use installed Crew persona skills|Analyze the request and use Crew)[^\r\n]*)?\r?\n*/;
 
 /** Remove any leading host-templated `[CREW-DRAFT]` block from a prompt string. */
 export function stripCrewDraftPreamble(text: string): string {
@@ -66,6 +77,7 @@ interface PresetDescriptor {
 }
 
 const PRESET_OPTIONS: readonly PresetDescriptor[] = [
+	{ id: 'auto', label: 'Auto (Crew Picks Team)', shortLabel: 'Auto' },
 	{ id: 'fast-spike', label: 'Fast Spike', shortLabel: 'Spike (2)' },
 	{ id: 'core-build', label: 'Core Build', shortLabel: 'Build (4)' },
 	{ id: 'founding-5', label: 'Founding 5', shortLabel: 'Core (5)' },
@@ -79,18 +91,23 @@ const PRESET_OPTIONS: readonly PresetDescriptor[] = [
 function buildLocalFallbackDraft(
 	presetId: CrewSquadDraftPreset,
 	personas: string[],
-	targetMode: 'composer' | 'autorun'
+	targetMode: 'composer' | 'autorun',
+	customDirectiveTemplate?: string | null
 ): CrewSquadDraft {
 	const safePersonas = personas.slice(0, MAX_SQUAD_DRAFT_PERSONAS);
-	const verifyMode =
-		safePersonas.length >= 4
+	const isAutoDynamic = presetId === 'auto' && safePersonas.length === 0;
+	const verifyMode = isAutoDynamic
+		? 'single_verifier'
+		: safePersonas.length >= 4
 			? 'full_3_gate_flashmob'
 			: safePersonas.length >= 2
 				? 'single_verifier'
 				: 'none';
 	const verifyMult =
 		verifyMode === 'full_3_gate_flashmob' ? 1.35 : verifyMode === 'single_verifier' ? 1.15 : 1.0;
-	const rawWeight = Math.max(1.0, Math.round(safePersonas.length * 0.78 * verifyMult * 10) / 10);
+	const rawWeight = isAutoDynamic
+		? 2.0
+		: Math.max(1.0, Math.round(safePersonas.length * 0.78 * verifyMult * 10) / 10);
 	const weightTier =
 		rawWeight <= 1.5
 			? 'light'
@@ -99,7 +116,16 @@ function buildLocalFallbackDraft(
 				: rawWeight <= 4.9
 					? 'heavy'
 					: 'swarm';
-	const preamble = `[CREW-DRAFT preset=${presetId} personas=${safePersonas.join(',')} mode=${targetMode} autonomy=critical-only verify=${verifyMode} waves=1 weight=${rawWeight.toFixed(1)}x]\nUse installed Crew persona skills for: ${safePersonas.join(', ')} (autonomy=critical-only, verify=${verifyMode}).`;
+	const directiveLine = renderCrewDirectiveLine(customDirectiveTemplate, {
+		personas: safePersonas,
+		autonomy: 'critical-only',
+		verify: verifyMode,
+		preset: presetId,
+		waves: 1,
+		mode: targetMode,
+	});
+	const personaCsv = isAutoDynamic ? 'auto' : safePersonas.join(',');
+	const preamble = `[CREW-DRAFT preset=${presetId} personas=${personaCsv} mode=${targetMode} autonomy=critical-only verify=${verifyMode} waves=1 weight=${rawWeight.toFixed(1)}x]\n${directiveLine}`;
 
 	return {
 		presetId,
@@ -126,8 +152,9 @@ function buildLocalFallbackDraft(
 				sampleN: 0,
 			})),
 			historicalCostBandNote: null,
-			disclaimer:
-				'Estimated Relative Weight compares expected billable token load against a 1.0x solo turn. No exact USD guaranteed.',
+			disclaimer: isAutoDynamic
+				? 'Auto mode lets Crew analyze your prompt and select only the minimal squad on demand. Estimated Relative Weight is an adaptive prior; actual token usage varies with task complexity.'
+				: 'Estimated Relative Weight compares expected billable token load against a 1.0x solo turn. No exact USD guaranteed.',
 		},
 		preamble,
 		generatedAtMs: Date.now(),
@@ -156,22 +183,22 @@ export function CrewSquadDraftPicker({
 	const enabled = forceEnabled ?? encoreCrewEnabled;
 
 	const roster = useCrewStore((s) => s.roster);
+	const crewSettings = useCrewStore((s) => s.settings);
 	const activeDraft = useCrewStore((s) => s.activeDraft);
 	const draftLoading = useCrewStore((s) => s.draftLoading);
 	const draftError = useCrewStore((s) => s.draftError);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
 	const setActiveDraft = useCrewStore((s) => s.setActiveDraft);
-	const setDraftPreamble = useCrewStore((s) => s.setDraftPreamble);
 	const clearActiveDraft = useCrewStore((s) => s.clearActiveDraft);
+
+	const powerUserMode = crewSettings?.powerUserMode === true;
+	const customDirectiveTemplate = powerUserMode
+		? (crewSettings?.customDraftDirectiveTemplate ?? null)
+		: null;
 
 	const [open, setOpen] = useState(false);
 	const [customizeOpen, setCustomizeOpen] = useState(false);
-	const [editablePreamble, setEditablePreamble] = useState(activeDraft?.preamble ?? '');
 	const containerRef = useRef<HTMLDivElement | null>(null);
-
-	useEffect(() => {
-		setEditablePreamble(activeDraft?.preamble ?? '');
-	}, [activeDraft?.preamble]);
 
 	useEffect(() => {
 		if (!open || (surface !== 'toolbar' && surface !== 'prompt-modal')) return;
@@ -215,18 +242,27 @@ export function CrewSquadDraftPicker({
 
 	const selectPreset = useCallback(
 		async (presetId: Exclude<CrewSquadDraftPreset, 'custom'>) => {
-			const fallbackPersonas = [...CREW_SQUAD_DRAFT_PRESET_MEMBERS[presetId]];
+			const fallbackPersonas =
+				presetId === 'auto' ? [] : [...CREW_SQUAD_DRAFT_PRESET_MEMBERS[presetId]];
 			const remote = await requestDraftSquad({ presetId, targetMode });
-			const resolved = remote ?? buildLocalFallbackDraft(presetId, fallbackPersonas, targetMode);
+			const resolved =
+				remote ??
+				buildLocalFallbackDraft(presetId, fallbackPersonas, targetMode, customDirectiveTemplate);
 			if (!remote) {
 				setActiveDraft(resolved);
 			}
-			setEditablePreamble(resolved.preamble);
 			if (surface === 'batch-section' || surface === 'phone-sheet') {
 				onApplyPreamble?.(resolved.preamble, resolved);
 			}
 		},
-		[onApplyPreamble, requestDraftSquad, setActiveDraft, surface, targetMode]
+		[
+			customDirectiveTemplate,
+			onApplyPreamble,
+			requestDraftSquad,
+			setActiveDraft,
+			surface,
+			targetMode,
+		]
 	);
 
 	const togglePersona = useCallback(
@@ -252,11 +288,11 @@ export function CrewSquadDraftPicker({
 				personas: next,
 				targetMode,
 			});
-			const resolved = remote ?? buildLocalFallbackDraft('custom', next, targetMode);
+			const resolved =
+				remote ?? buildLocalFallbackDraft('custom', next, targetMode, customDirectiveTemplate);
 			if (!remote) {
 				setActiveDraft(resolved);
 			}
-			setEditablePreamble(resolved.preamble);
 			if (surface === 'batch-section' || surface === 'phone-sheet') {
 				onApplyPreamble?.(resolved.preamble, resolved);
 			}
@@ -264,6 +300,7 @@ export function CrewSquadDraftPicker({
 		[
 			activeDraft?.personas,
 			clearActiveDraft,
+			customDirectiveTemplate,
 			onApplyPreamble,
 			onClearPreamble,
 			requestDraftSquad,
@@ -275,22 +312,25 @@ export function CrewSquadDraftPicker({
 
 	const handleClear = useCallback(() => {
 		clearActiveDraft();
-		setEditablePreamble('');
 		onClearPreamble?.();
 	}, [clearActiveDraft, onClearPreamble]);
 
 	const handleApply = useCallback(() => {
 		if (!activeDraft) return;
-		const trimmed = editablePreamble.trim();
+		const trimmed = activeDraft.preamble.trim();
 		if (trimmed.length === 0) {
 			handleClear();
 			setOpen(false);
 			return;
 		}
-		setDraftPreamble(trimmed);
-		onApplyPreamble?.(trimmed, { ...activeDraft, preamble: trimmed });
+		onApplyPreamble?.(trimmed, activeDraft);
 		setOpen(false);
-	}, [activeDraft, editablePreamble, handleClear, onApplyPreamble, setDraftPreamble]);
+	}, [activeDraft, handleClear, onApplyPreamble]);
+
+	const handleOpenPowerUserSettings = useCallback(() => {
+		setOpen(false);
+		getModalActions().openSettings('encore', 'encore-crew-power-user');
+	}, []);
 
 	if (!enabled) return null;
 
@@ -303,17 +343,20 @@ export function CrewSquadDraftPicker({
 				? theme.colors.accent
 				: getCrewSemanticColor('warning', theme, colorBlindMode);
 
+	const isAutoDraft = activeDraft?.presetId === 'auto' && activeDraft.personas.length === 0;
+	const activeDraftShortSummary = activeDraft
+		? isAutoDraft
+			? `Auto · ${weightLabel}`
+			: `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
+		: 'Off';
+
 	// Phone ComposerOptionsSheet integration using Maestro's shared PhoneSheetRows vocabulary
 	if (surface === 'phone-sheet') {
 		return (
 			<PhoneSheetSection
-				icon={Compass}
+				icon={isAutoDraft ? Sparkles : Compass}
 				label="Crew Squad"
-				value={
-					activeDraft
-						? `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
-						: 'Off'
-				}
+				value={activeDraftShortSummary}
 				accent={activeDraft ? theme.colors.accent : theme.colors.textDim}
 				expanded={open}
 				onToggle={() => setOpen((prev) => !prev)}
@@ -335,7 +378,11 @@ export function CrewSquadDraftPicker({
 					<PhoneSheetOptionRow
 						key={preset.id}
 						label={preset.label}
-						description={`${CREW_SQUAD_DRAFT_PRESET_MEMBERS[preset.id].length} personas`}
+						description={
+							preset.id === 'auto'
+								? 'Crew analyzes your prompt and selects the minimal team'
+								: `${CREW_SQUAD_DRAFT_PRESET_MEMBERS[preset.id].length} personas`
+						}
 						selected={activeDraft?.presetId === preset.id}
 						accent={theme.colors.accent}
 						onSelect={() => {
@@ -394,15 +441,21 @@ export function CrewSquadDraftPicker({
 							type="button"
 							onClick={() => void selectPreset(preset.id)}
 							disabled={draftLoading}
-							className="px-2 py-1 rounded border text-2xs font-medium transition-colors"
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium transition-colors"
 							style={{
 								backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgMain,
 								borderColor: isSelected ? theme.colors.accent : theme.colors.border,
 								color: isSelected ? theme.colors.accent : theme.colors.textMain,
 							}}
+							title={
+								preset.id === 'auto'
+									? 'Let Crew analyze your prompt and dynamically pick only the minimal team needed'
+									: preset.label
+							}
 							data-testid={`crew-draft-preset-${preset.id}`}
 						>
-							{preset.shortLabel}
+							{preset.id === 'auto' && <Sparkles className="w-3 h-3" aria-hidden="true" />}
+							<span>{preset.shortLabel}</span>
 						</button>
 					);
 				})}
@@ -417,56 +470,87 @@ export function CrewSquadDraftPicker({
 						borderColor: theme.colors.border,
 					}}
 				>
-					<div className="flex items-center justify-between gap-2">
-						<span className="text-2xs font-medium" style={{ color: theme.colors.textMain }}>
-							Lineup ({activeDraft.personas.length}/{MAX_SQUAD_DRAFT_PERSONAS})
-						</span>
-						<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-							{activeDraft.weightEstimate.confidence === 'historical'
-								? 'Historical medians'
-								: activeDraft.weightEstimate.confidence === 'mixed'
-									? 'Mixed medians + priors'
-									: 'Static role priors'}
-						</span>
-					</div>
-
-					<div className="flex flex-wrap gap-1" data-testid="crew-draft-lineup-chips">
-						{activeDraft.personas.map((pid) => {
-							const info = entryMap.get(pid);
-							return (
+					{isAutoDraft ? (
+						<>
+							<div className="flex items-center justify-between gap-2">
 								<span
-									key={pid}
-									className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
+									className="inline-flex items-center gap-1 text-2xs font-medium"
+									style={{ color: theme.colors.textMain }}
 								>
-									<CrewAvatar
-										profile={{
-											id: pid,
-											displayName: info?.displayName ?? pid,
-											squad: info?.squad ?? 'build',
-											avatarDataUrl: info?.avatarDataUrl ?? null,
-										}}
-										theme={theme}
-										colorBlindMode={colorBlindMode}
-										size={16}
+									<Sparkles
+										className="w-3 h-3"
+										style={{ color: theme.colors.accent }}
+										aria-hidden="true"
 									/>
-									<span>{info?.alterEgoName ?? pid}</span>
-									<button
-										type="button"
-										onClick={() => void togglePersona(pid)}
-										aria-label={`Remove ${pid} from draft`}
-										className="opacity-60 hover:opacity-100"
-									>
-										<X className="w-2.5 h-2.5" aria-hidden="true" />
-									</button>
+									<span>Auto Squad Selection</span>
 								</span>
-							);
-						})}
-					</div>
+								<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+									Dynamic prompt routing
+								</span>
+							</div>
+							<div
+								className="text-2xs leading-relaxed"
+								style={{ color: theme.colors.textDim }}
+								data-testid="crew-draft-auto-summary"
+							>
+								Crew will analyze your prompt and dynamically select only the minimal installed
+								persona skills needed for this work.
+							</div>
+						</>
+					) : (
+						<>
+							<div className="flex items-center justify-between gap-2">
+								<span className="text-2xs font-medium" style={{ color: theme.colors.textMain }}>
+									Lineup ({activeDraft.personas.length}/{MAX_SQUAD_DRAFT_PERSONAS})
+								</span>
+								<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+									{activeDraft.weightEstimate.confidence === 'historical'
+										? 'Historical medians'
+										: activeDraft.weightEstimate.confidence === 'mixed'
+											? 'Mixed medians + priors'
+											: 'Static role priors'}
+								</span>
+							</div>
+
+							<div className="flex flex-wrap gap-1" data-testid="crew-draft-lineup-chips">
+								{activeDraft.personas.map((pid) => {
+									const info = entryMap.get(pid);
+									return (
+										<span
+											key={pid}
+											className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs"
+											style={{
+												backgroundColor: theme.colors.bgActivity,
+												borderColor: theme.colors.border,
+												color: theme.colors.textMain,
+											}}
+										>
+											<CrewAvatar
+												profile={{
+													id: pid,
+													displayName: info?.displayName ?? pid,
+													squad: info?.squad ?? 'build',
+													avatarDataUrl: info?.avatarDataUrl ?? null,
+												}}
+												theme={theme}
+												colorBlindMode={colorBlindMode}
+												size={16}
+											/>
+											<span>{info?.alterEgoName ?? pid}</span>
+											<button
+												type="button"
+												onClick={() => void togglePersona(pid)}
+												aria-label={`Remove ${pid} from draft`}
+												className="opacity-60 hover:opacity-100"
+											>
+												<X className="w-2.5 h-2.5" aria-hidden="true" />
+											</button>
+										</span>
+									);
+								})}
+							</div>
+						</>
+					)}
 
 					{activeDraft.personas.length > 6 && (
 						<div
@@ -478,52 +562,50 @@ export function CrewSquadDraftPicker({
 						</div>
 					)}
 
-					{/* Visible, inspectable, editable/removable [CREW-DRAFT] preamble */}
-					<div className="space-y-1">
-						<div className="flex items-center justify-between">
-							<label
-								htmlFor={`crew-draft-preamble-${surface}`}
-								className="text-2xs font-medium"
-								style={{ color: theme.colors.textDim }}
-							>
-								Visible [CREW-DRAFT] Preamble (editable before send)
-							</label>
-							<button
-								type="button"
-								onClick={handleClear}
-								className="inline-flex items-center gap-1 text-2xs hover:underline"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-draft-remove-preamble"
-							>
-								<Trash2 className="w-3 h-3" aria-hidden="true" />
-								Remove
-							</button>
+					{/* Seamless attachment status (+ read-only preview in Power User Mode) */}
+					<div className="space-y-1.5">
+						<div className="flex items-center justify-between gap-2">
+							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+								{powerUserMode
+									? 'Attached seamlessly on send (Power User prompt active)'
+									: 'Attached seamlessly on send (skills load lazily)'}
+							</span>
+							<div className="inline-flex items-center gap-2 shrink-0">
+								<button
+									type="button"
+									onClick={handleOpenPowerUserSettings}
+									className="inline-flex items-center gap-1 text-2xs hover:underline"
+									style={{ color: theme.colors.accent }}
+									data-testid="crew-draft-power-user-link"
+								>
+									<Settings className="w-3 h-3" aria-hidden="true" />
+									{powerUserMode ? 'Edit Prompt' : 'Power User'}
+								</button>
+								<button
+									type="button"
+									onClick={handleClear}
+									className="inline-flex items-center gap-1 text-2xs hover:underline"
+									style={{ color: theme.colors.textDim }}
+									data-testid="crew-draft-remove-preamble"
+								>
+									<Trash2 className="w-3 h-3" aria-hidden="true" />
+									Remove
+								</button>
+							</div>
 						</div>
-						<textarea
-							id={`crew-draft-preamble-${surface}`}
-							value={editablePreamble}
-							onChange={(e) => {
-								const nextValue = e.target.value;
-								setEditablePreamble(nextValue);
-								setDraftPreamble(nextValue);
-								if (surface === 'batch-section') {
-									const trimmed = nextValue.trim();
-									if (trimmed.length === 0) {
-										onClearPreamble?.();
-									} else {
-										onApplyPreamble?.(trimmed, { ...activeDraft, preamble: trimmed });
-									}
-								}
-							}}
-							rows={2}
-							className="w-full rounded border px-2 py-1 text-2xs font-mono resize-y"
-							style={{
-								backgroundColor: theme.colors.bgSidebar,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-							data-testid="crew-draft-preamble-input"
-						/>
+						{powerUserMode && (
+							<pre
+								className="w-full rounded border px-2 py-1.5 text-2xs font-mono whitespace-pre-wrap break-words"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-draft-preamble-preview"
+							>
+								{activeDraft.preamble}
+							</pre>
+						)}
 					</div>
 
 					{activeDraft.weightEstimate.historicalCostBandNote && (
@@ -625,7 +707,7 @@ export function CrewSquadDraftPicker({
 						}}
 						data-testid="crew-draft-apply-btn"
 					>
-						Apply Squad
+						Done
 					</button>
 				</div>
 			)}
@@ -663,11 +745,7 @@ export function CrewSquadDraftPicker({
 						className="inline-flex items-center gap-1.5 text-2xs"
 						style={{ color: theme.colors.textDim }}
 					>
-						<span>
-							{activeDraft
-								? `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
-								: 'Off'}
-						</span>
+						<span>{activeDraftShortSummary}</span>
 						{open ? (
 							<ChevronDown className="w-3.5 h-3.5" aria-hidden="true" />
 						) : (
@@ -709,13 +787,19 @@ export function CrewSquadDraftPicker({
 					color: activeDraft ? theme.colors.accent : theme.colors.textDim,
 					border: `1px solid ${activeDraft ? theme.colors.accent : 'transparent'}`,
 				}}
-				title="Draft a pre-flight Crew squad and inspect its [CREW-DRAFT] preamble"
+				title="Select a Crew squad (attached seamlessly when you send)"
 				data-testid={`crew-draft-pill-${surface}`}
 			>
-				<Compass className="w-3 h-3" aria-hidden="true" />
+				{isAutoDraft ? (
+					<Sparkles className="w-3 h-3" aria-hidden="true" />
+				) : (
+					<Compass className="w-3 h-3" aria-hidden="true" />
+				)}
 				<span>
 					{activeDraft
-						? `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
+						? isAutoDraft
+							? `Crew: Auto · ${weightLabel}`
+							: `${activeDraft.presetId} (${activeDraft.personas.length}) · ${weightLabel}`
 						: 'Crew: Off'}
 				</span>
 			</button>

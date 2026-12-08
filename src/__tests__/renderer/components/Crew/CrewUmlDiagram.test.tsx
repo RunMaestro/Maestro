@@ -8,6 +8,10 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewUmlDiagram } from '../../../../renderer/components/Crew/CrewUmlDiagram';
+import {
+	computeCrewDiagramLayout,
+	DAG_CORRIDOR_W,
+} from '../../../../renderer/components/Crew/crewDagLayout';
 import { sanitizeBoardDisplayText } from '../../../../renderer/components/Crew/crewTheme';
 import { buildSampleCrewGraph } from '../../../../renderer/stores/crewStore';
 import type { CrewGraphEdge, CrewGraphModel, CrewGraphNode } from '../../../../shared/crew/types';
@@ -371,5 +375,127 @@ describe('CrewUmlDiagram', () => {
 		expect(safe).not.toContain('<script>');
 		expect(safe).not.toContain('https://evil.example/p.png');
 		expect(safe).toContain('[image omitted: tracker]');
+	});
+
+	it('enforces Hipster DAG geometric hygiene: zero node overlap, zero label-on-node or label-on-label collisions, dedicated corridors, and Fit/100% toggle', () => {
+		const sampleGraph = buildSampleCrewGraph(null);
+		// Add a skip-layer edge and a backward critic-loop edge to stress bypass routing
+		const stressedGraph: CrewGraphModel = {
+			...sampleGraph,
+			edges: [
+				...sampleGraph.edges,
+				{
+					id: 'edge-skip-0-to-2',
+					fromNodeId: sampleGraph.nodes[0].id,
+					toNodeId: sampleGraph.nodes[sampleGraph.nodes.length - 1].id,
+					kind: 'depends_on',
+					label: '[SKIP-GATE]',
+					active: false,
+					postNumber: 90,
+					timestampMs: Date.now(),
+				},
+				{
+					id: 'edge-backward-critic',
+					fromNodeId: sampleGraph.nodes[sampleGraph.nodes.length - 1].id,
+					toNodeId: sampleGraph.nodes[0].id,
+					kind: 'review_reject',
+					label: '[EDGELORD-REJECT]',
+					active: true,
+					postNumber: 91,
+					timestampMs: Date.now(),
+				},
+			],
+		};
+
+		const layout = computeCrewDiagramLayout({
+			view: 'activity',
+			graph: stressedGraph,
+			visibleNodes: stressedGraph.nodes,
+			visibleEdges: stressedGraph.edges,
+			focalNodeIds: new Set([stressedGraph.nodes[0].id]),
+			theme: mockTheme,
+			colorBlindMode: false,
+		});
+
+		const overlaps = (
+			a: { x: number; y: number; width: number; height: number },
+			b: { x: number; y: number; width: number; height: number },
+			pad = 0
+		) =>
+			!(
+				a.x + a.width + pad <= b.x ||
+				b.x + b.width + pad <= a.x ||
+				a.y + a.height + pad <= b.y ||
+				b.y + b.height + pad <= a.y
+			);
+
+		// 1. Dedicated inter-column corridor width >= 140px between adjacent swimlane zones
+		for (let i = 0; i < layout.zones.length - 1; i += 1) {
+			const gap = layout.zones[i + 1].x - (layout.zones[i].x + layout.zones[i].width);
+			expect(gap).toBe(DAG_CORRIDOR_W);
+			expect(gap).toBeGreaterThanOrEqual(140);
+		}
+
+		// 2. Zero node-to-node overlaps and every node strictly inside viewBox
+		for (let i = 0; i < layout.positionedNodes.length; i += 1) {
+			const a = layout.positionedNodes[i];
+			expect(a.x).toBeGreaterThanOrEqual(0);
+			expect(a.y).toBeGreaterThanOrEqual(0);
+			expect(a.x + a.width).toBeLessThanOrEqual(layout.width);
+			expect(a.y + a.height).toBeLessThanOrEqual(layout.legendY);
+			for (let j = i + 1; j < layout.positionedNodes.length; j += 1) {
+				expect(overlaps(a, layout.positionedNodes[j], 4)).toBe(false);
+			}
+		}
+
+		// 3. Zero visible edge label overlaps with ANY node (>= 8px clearance) or ANY other label
+		const visibleLabelBoxes = layout.positionedEdges
+			.filter((e) => e.showLabel)
+			.map((e) => ({
+				id: e.id,
+				x: e.labelX - e.labelWidth / 2,
+				y: e.labelY - e.labelHeight / 2,
+				width: e.labelWidth,
+				height: e.labelHeight,
+			}));
+		expect(visibleLabelBoxes.length).toBeGreaterThan(0);
+
+		for (let i = 0; i < visibleLabelBoxes.length; i += 1) {
+			const lb = visibleLabelBoxes[i];
+			expect(lb.x).toBeGreaterThanOrEqual(0);
+			expect(lb.x + lb.width).toBeLessThanOrEqual(layout.width);
+			for (const node of layout.positionedNodes) {
+				expect(overlaps(lb, node, 6), `Label ${lb.id} overlapped node ${node.node.id}`).toBe(false);
+			}
+			for (let j = i + 1; j < visibleLabelBoxes.length; j += 1) {
+				expect(
+					overlaps(lb, visibleLabelBoxes[j], 2),
+					`Label ${lb.id} overlapped label ${visibleLabelBoxes[j].id}`
+				).toBe(false);
+			}
+		}
+
+		// 4. Toolbar Fit / 100% scale toggle updates SVG sizing cleanly
+		const { container } = render(
+			<CrewUmlDiagram
+				theme={mockTheme}
+				colorBlindMode={false}
+				graph={stressedGraph}
+				view="activity"
+				onViewChange={vi.fn()}
+				selectedNodeId={null}
+				onSelectNode={vi.fn()}
+				atStep={null}
+				onAtStepChange={vi.fn()}
+			/>
+		);
+		const fitBtn = screen.getByTestId('crew-uml-fit-toggle');
+		const diagramSvg = container.querySelector('svg[data-hipster-diagram="1"]');
+		expect(fitBtn.textContent).toBe('100%');
+		expect(diagramSvg?.getAttribute('width')).toBe(String(layout.width));
+
+		fireEvent.click(fitBtn);
+		expect(fitBtn.textContent).toBe('Fit');
+		expect(diagramSvg?.getAttribute('width')).toBe('100%');
 	});
 });

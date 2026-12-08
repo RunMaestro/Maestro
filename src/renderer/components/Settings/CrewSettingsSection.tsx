@@ -8,17 +8,34 @@
  * readiness status and One-Click Install without silently mutating the user's machine.
  */
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
 	CheckCircle2,
 	Compass,
+	Cpu,
 	FolderLock,
+	RefreshCw,
+	RotateCcw,
 	ShieldAlert,
 	ShieldCheck,
+	SlidersHorizontal,
 	Sparkles,
 } from 'lucide-react';
 import type { Theme } from '../../types';
-import type { CrewBanterLevel, CrewWorkspaceScope } from '../../../shared/crew/types';
+import {
+	ALLOWED_CREW_DIRECTIVE_PLACEHOLDERS,
+	DEFAULT_CREW_DIRECTIVE_TEMPLATE,
+	MAX_CREW_DIRECTIVE_TEMPLATE_CHARS,
+	MAX_CREW_DIRECTIVE_TEMPLATE_LINES,
+	MAX_CREW_DIRECTIVE_TEMPLATE_TOKENS,
+	renderCrewDirectiveLine,
+	validateCrewDirectiveTemplate,
+} from '../../../shared/crew/promptGuardrails';
+import type {
+	CrewBanterLevel,
+	CrewLocalInferenceProtocol,
+	CrewWorkspaceScope,
+} from '../../../shared/crew/types';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { ToggleSwitch } from '../ui/ToggleSwitch';
 import { Spinner } from '../ui/Spinner';
@@ -48,14 +65,101 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const setPosture = useCrewStore((s) => s.setPosture);
 	const chaosDrillReport = useCrewStore((s) => s.chaosDrillReport);
 	const runChaosDrill = useCrewStore((s) => s.runChaosDrill);
+	const localInferenceProbe = useCrewStore((s) => s.localInferenceProbe);
+	const localInferenceProbing = useCrewStore((s) => s.localInferenceProbing);
+	const localInferenceError = useCrewStore((s) => s.localInferenceError);
+	const probeLocalInference = useCrewStore((s) => s.probeLocalInference);
+	const activeDraft = useCrewStore((s) => s.activeDraft);
+	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
 
 	const [runningDrill, setRunningDrill] = useState(false);
+	const [endpointDraft, setEndpointDraft] = useState('http://127.0.0.1:11434');
+	const [modelDraft, setModelDraft] = useState('');
+	const [localSaveError, setLocalSaveError] = useState<string | null>(null);
+	const [promptDraft, setPromptDraft] = useState(DEFAULT_CREW_DIRECTIVE_TEMPLATE);
+	const [promptSaveNotice, setPromptSaveNotice] = useState<string | null>(null);
+	const [promptSaveError, setPromptSaveError] = useState<string | null>(null);
 
 	useEffect(() => {
 		if (!isOpen) return;
 		void loadSettings();
 		void loadPosture();
 	}, [isOpen, loadSettings, loadPosture]);
+
+	useEffect(() => {
+		if (!settings?.localInference) return;
+		setEndpointDraft(settings.localInference.endpoint);
+		setModelDraft(settings.localInference.model);
+	}, [settings?.localInference?.endpoint, settings?.localInference?.model]);
+
+	useEffect(() => {
+		if (!settings) return;
+		setPromptDraft(settings.customDraftDirectiveTemplate ?? DEFAULT_CREW_DIRECTIVE_TEMPLATE);
+	}, [settings?.customDraftDirectiveTemplate, settings]);
+
+	const promptValidation = useMemo(() => validateCrewDirectiveTemplate(promptDraft), [promptDraft]);
+
+	const promptPreview = useMemo(
+		() =>
+			renderCrewDirectiveLine(promptValidation.ok ? promptValidation.normalized : null, {
+				personas: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
+				autonomy: posture?.autonomy ?? 'critical-only',
+				verify: 'full_3_gate_flashmob',
+				preset: 'founding-5',
+				waves: 1,
+				mode: 'composer',
+			}),
+		[promptValidation.ok, promptValidation.normalized, posture?.autonomy]
+	);
+
+	const refreshActiveDraftIfSelected = useCallback(async () => {
+		if (!activeDraft) return;
+		await requestDraftSquad({
+			presetId: activeDraft.presetId,
+			personas: activeDraft.personas,
+			targetMode: activeDraft.targetMode,
+		});
+	}, [activeDraft, requestDraftSquad]);
+
+	const handleTogglePowerUserMode = useCallback(
+		async (powerUserMode: boolean) => {
+			setPromptSaveNotice(null);
+			setPromptSaveError(null);
+			await updateSettings({ powerUserMode });
+			await refreshActiveDraftIfSelected();
+		},
+		[updateSettings, refreshActiveDraftIfSelected]
+	);
+
+	const handleSaveCustomDirective = useCallback(async () => {
+		setPromptSaveNotice(null);
+		setPromptSaveError(null);
+		if (!promptValidation.ok) {
+			setPromptSaveError(promptValidation.errors[0] ?? 'Prompt failed guardrails.');
+			return;
+		}
+		const trimmed = promptDraft.trim();
+		const toPersist =
+			trimmed === DEFAULT_CREW_DIRECTIVE_TEMPLATE ? null : promptValidation.normalized;
+		const updated = await updateSettings({ customDraftDirectiveTemplate: toPersist });
+		if (!updated) {
+			setPromptSaveError('Could not save Crew prompt template.');
+			return;
+		}
+		await refreshActiveDraftIfSelected();
+		setPromptSaveNotice(
+			toPersist ? 'Custom Crew directive saved.' : 'Using lean default directive.'
+		);
+	}, [promptDraft, promptValidation, updateSettings, refreshActiveDraftIfSelected]);
+
+	const handleResetCustomDirective = useCallback(async () => {
+		setPromptSaveNotice(null);
+		setPromptSaveError(null);
+		setPromptDraft(DEFAULT_CREW_DIRECTIVE_TEMPLATE);
+		await updateSettings({ customDraftDirectiveTemplate: null });
+		await refreshActiveDraftIfSelected();
+		setPromptSaveNotice('Reset to lean lazy-loading default.');
+	}, [updateSettings, refreshActiveDraftIfSelected]);
 
 	const handleRunChaosDrill = useCallback(async () => {
 		if (runningDrill) return;
@@ -66,6 +170,64 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 			setRunningDrill(false);
 		}
 	}, [runningDrill, runChaosDrill]);
+
+	const localInference = settings?.localInference ?? {
+		enabled: false,
+		protocol: 'ollama' as CrewLocalInferenceProtocol,
+		endpoint: 'http://127.0.0.1:11434',
+		model: '',
+	};
+
+	const handleLocalInferencePatch = useCallback(
+		async (
+			patch: Partial<{
+				enabled: boolean;
+				protocol: CrewLocalInferenceProtocol;
+				endpoint: string;
+				model: string;
+			}>,
+			spotlightProvider?: string
+		) => {
+			setLocalSaveError(null);
+			const updated = await updateSettings({
+				localInference: patch,
+				...(spotlightProvider !== undefined ? { spotlightProvider } : {}),
+			});
+			if (!updated) {
+				setLocalSaveError(
+					'Could not save local inference settings. Endpoint must be a loopback URL (127.0.0.1, localhost, or [::1]).'
+				);
+			}
+		},
+		[updateSettings]
+	);
+
+	const handleProbeLocalInference = useCallback(async () => {
+		setLocalSaveError(null);
+		const res = await probeLocalInference({
+			endpoint: endpointDraft.trim() || localInference.endpoint,
+			protocol: localInference.protocol,
+			model: modelDraft.trim(),
+		});
+		if (res?.reachable) {
+			const nextModel = modelDraft.trim() || res.models[0] || '';
+			if (nextModel && nextModel !== modelDraft) {
+				setModelDraft(nextModel);
+			}
+			await handleLocalInferencePatch({
+				protocol: res.protocol,
+				endpoint: res.endpoint,
+				...(nextModel ? { model: nextModel } : {}),
+			});
+		}
+	}, [
+		endpointDraft,
+		modelDraft,
+		localInference.endpoint,
+		localInference.protocol,
+		probeLocalInference,
+		handleLocalInferencePatch,
+	]);
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
@@ -234,6 +396,424 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 					theme={theme}
 					ariaLabel="Enable opt-in AI spotlight and banter polish"
 				/>
+			</div>
+
+			{/* Local Inference & AI Synthesis Provider */}
+			<div
+				data-setting-id="encore-crew-local-inference"
+				className="rounded border p-3 space-y-3"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					borderColor: theme.colors.border,
+				}}
+				data-testid="crew-settings-local-inference"
+			>
+				<div className="flex flex-wrap items-start justify-between gap-2">
+					<div className="min-w-0 flex-1">
+						<div
+							className="text-sm font-medium flex items-center gap-1.5"
+							style={{ color: theme.colors.textMain }}
+						>
+							<Cpu
+								className="w-3.5 h-3.5"
+								style={{ color: theme.colors.accent }}
+								aria-hidden="true"
+							/>
+							Local Inference &amp; AI Synthesis Provider
+						</div>
+						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+							Route Crew AI Spotlight, Banter Polish, and Standup Polish to a loopback local server
+							(Ollama or OpenAI-compatible, $0, zero tools) or a zero-tool Maestro CLI agent.
+						</div>
+					</div>
+					<SegmentedControl<'local' | 'cli'>
+						value={localInference.enabled ? 'local' : 'cli'}
+						onChange={(mode) => {
+							const useLocal = mode === 'local';
+							void handleLocalInferencePatch(
+								{ enabled: useLocal },
+								useLocal ? 'local' : settings?.spotlightProvider === 'local' ? 'auto' : undefined
+							);
+						}}
+						theme={theme}
+						ariaLabel="Crew AI synthesis backend"
+						testId="crew-settings-inference-backend"
+						options={[
+							{ value: 'local', label: 'Local Inference ($0)', shortLabel: 'Local' },
+							{ value: 'cli', label: 'CLI Agent', shortLabel: 'CLI' },
+						]}
+					/>
+				</div>
+
+				{localInference.enabled ? (
+					<div className="space-y-2.5 pt-1 border-t" style={{ borderColor: theme.colors.border }}>
+						<div className="flex flex-wrap items-center justify-between gap-2 pt-2">
+							<div className="text-xs font-medium" style={{ color: theme.colors.textMain }}>
+								Local Server Protocol
+							</div>
+							<SegmentedControl<CrewLocalInferenceProtocol>
+								value={localInference.protocol}
+								onChange={(protocol) => {
+									const nextEndpoint =
+										protocol === 'openai_compatible' &&
+										endpointDraft.trim() === 'http://127.0.0.1:11434'
+											? 'http://127.0.0.1:1234'
+											: protocol === 'ollama' && endpointDraft.trim() === 'http://127.0.0.1:1234'
+												? 'http://127.0.0.1:11434'
+												: endpointDraft.trim() || localInference.endpoint;
+									setEndpointDraft(nextEndpoint);
+									void handleLocalInferencePatch({ protocol, endpoint: nextEndpoint });
+								}}
+								theme={theme}
+								ariaLabel="Local inference protocol"
+								testId="crew-settings-local-protocol"
+								options={[
+									{ value: 'ollama', label: 'Ollama', shortLabel: 'Ollama' },
+									{
+										value: 'openai_compatible',
+										label: 'OpenAI-Compatible',
+										shortLabel: 'OpenAI API',
+									},
+								]}
+							/>
+						</div>
+
+						<div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+							<label className="space-y-1 text-xs block">
+								<span className="font-medium" style={{ color: theme.colors.textMain }}>
+									Loopback Endpoint URL
+								</span>
+								<input
+									type="text"
+									value={endpointDraft}
+									onChange={(e) => setEndpointDraft(e.target.value)}
+									onBlur={() => {
+										const trimmed = endpointDraft.trim();
+										if (trimmed && trimmed !== localInference.endpoint) {
+											void handleLocalInferencePatch({ endpoint: trimmed });
+										}
+									}}
+									placeholder={
+										localInference.protocol === 'openai_compatible'
+											? 'http://127.0.0.1:1234'
+											: 'http://127.0.0.1:11434'
+									}
+									className="w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-settings-local-endpoint"
+								/>
+							</label>
+
+							<label className="space-y-1 text-xs block">
+								<span className="font-medium" style={{ color: theme.colors.textMain }}>
+									Local Model
+								</span>
+								{localInferenceProbe?.reachable && localInferenceProbe.models.length > 0 ? (
+									<select
+										value={modelDraft}
+										onChange={(e) => {
+											const nextModel = e.target.value;
+											setModelDraft(nextModel);
+											void handleLocalInferencePatch({ model: nextModel });
+										}}
+										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-settings-local-model-select"
+									>
+										<option value="">Auto (first available model)</option>
+										{localInferenceProbe.models.map((m) => (
+											<option key={m} value={m}>
+												{m}
+											</option>
+										))}
+									</select>
+								) : (
+									<input
+										type="text"
+										value={modelDraft}
+										onChange={(e) => setModelDraft(e.target.value)}
+										onBlur={() => {
+											const trimmed = modelDraft.trim();
+											if (trimmed !== localInference.model) {
+												void handleLocalInferencePatch({ model: trimmed });
+											}
+										}}
+										placeholder="Auto (or e.g. qwen3.8:latest)"
+										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-settings-local-model-input"
+									/>
+								)}
+							</label>
+						</div>
+
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<button
+								type="button"
+								onClick={() => void handleProbeLocalInference()}
+								disabled={localInferenceProbing}
+								className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded border text-xs font-medium disabled:opacity-50"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-settings-local-probe-btn"
+							>
+								<RefreshCw
+									className={`w-3 h-3 ${localInferenceProbing ? 'animate-spin' : ''}`}
+									aria-hidden="true"
+								/>
+								{localInferenceProbing ? 'Detecting Models...' : 'Test & Detect Models'}
+							</button>
+
+							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+								Loopback-only guard (127.0.0.1 / localhost / [::1])
+							</span>
+						</div>
+
+						{localInferenceProbe && (
+							<div
+								className="rounded border px-2.5 py-1.5 text-2xs flex flex-wrap items-center justify-between gap-2"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: localInferenceProbe.reachable ? successColor : errorColor,
+									color: localInferenceProbe.reachable ? successColor : errorColor,
+								}}
+								data-testid="crew-settings-local-probe-status"
+							>
+								<span>
+									{localInferenceProbe.reachable
+										? `Connected (${localInferenceProbe.protocol}) · ${localInferenceProbe.models.length} local model(s) · ${localInferenceProbe.latencyMs}ms`
+										: sanitizeBoardDisplayText(
+												localInferenceProbe.error ?? 'Local inference server unreachable'
+											)}
+								</span>
+							</div>
+						)}
+
+						{(localSaveError || localInferenceError) && !localInferenceProbe && (
+							<div className="text-2xs" style={{ color: errorColor }}>
+								{sanitizeBoardDisplayText(localSaveError ?? localInferenceError ?? '')}
+							</div>
+						)}
+					</div>
+				) : (
+					<div
+						className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t"
+						style={{ borderColor: theme.colors.border }}
+					>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Zero-tool CLI provider (requires provider `noToolsArgs`; falls back to $0 templates)
+						</div>
+						<select
+							value={
+								settings?.spotlightProvider && settings.spotlightProvider !== 'local'
+									? settings.spotlightProvider
+									: 'auto'
+							}
+							onChange={(e) => void updateSettings({ spotlightProvider: e.target.value })}
+							className="px-2.5 py-1 rounded border text-xs outline-none"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							aria-label="Crew CLI synthesis provider"
+							data-testid="crew-settings-cli-provider-select"
+						>
+							<option value="auto">Auto (first zero-tool provider)</option>
+							<option value="claude-code">Claude Code</option>
+							<option value="antigravity">Antigravity</option>
+							<option value="pi">Pi</option>
+							<option value="omp">Oh My Pi</option>
+						</select>
+					</div>
+				)}
+			</div>
+
+			{/* Power User Mode - Guarded Crew Prompt Customization */}
+			<div
+				data-setting-id="encore-crew-power-user"
+				className="rounded border p-3 space-y-3"
+				style={{
+					backgroundColor: theme.colors.bgActivity,
+					borderColor: theme.colors.border,
+				}}
+				data-testid="crew-settings-power-user"
+			>
+				<div className="flex items-center justify-between gap-3">
+					<div className="min-w-0 flex-1">
+						<div
+							className="text-sm font-medium flex items-center gap-1.5"
+							style={{ color: theme.colors.textMain }}
+						>
+							<SlidersHorizontal
+								className="w-3.5 h-3.5"
+								style={{ color: theme.colors.accent }}
+								aria-hidden="true"
+							/>
+							Power User Mode (Crew Prompt Customization)
+						</div>
+						<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
+							Crew attaches a lean lazy-loading directive seamlessly on send without pasting text
+							into your composer. Enable Power User Mode to customize that directive under strict
+							token-budget and lazy-loading guardrails.
+						</div>
+					</div>
+					<ToggleSwitch
+						checked={settings?.powerUserMode ?? false}
+						onChange={(enabled) => void handleTogglePowerUserMode(enabled)}
+						theme={theme}
+						ariaLabel="Enable Crew Power User Mode for prompt customization"
+					/>
+				</div>
+
+				{settings?.powerUserMode && (
+					<div className="space-y-2.5 pt-2 border-t" style={{ borderColor: theme.colors.border }}>
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<label
+								htmlFor="crew-power-user-directive"
+								className="text-xs font-medium"
+								style={{ color: theme.colors.textMain }}
+							>
+								Crew Squad Directive Template
+							</label>
+							<span
+								className="text-2xs tabular-nums font-mono"
+								style={{
+									color: promptValidation.ok ? theme.colors.textDim : errorColor,
+								}}
+								data-testid="crew-power-user-budget"
+							>
+								~{promptValidation.estimatedTokens}/{MAX_CREW_DIRECTIVE_TEMPLATE_TOKENS} est. tokens
+								· {promptValidation.charCount}/{MAX_CREW_DIRECTIVE_TEMPLATE_CHARS} chars ·{' '}
+								{promptValidation.lineCount}/{MAX_CREW_DIRECTIVE_TEMPLATE_LINES} lines
+							</span>
+						</div>
+
+						<textarea
+							id="crew-power-user-directive"
+							value={promptDraft}
+							onChange={(e) => {
+								setPromptDraft(e.target.value);
+								setPromptSaveNotice(null);
+								setPromptSaveError(null);
+							}}
+							rows={3}
+							className="w-full rounded border px-2.5 py-2 text-xs font-mono resize-y outline-none"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: promptValidation.ok ? theme.colors.border : errorColor,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-power-user-prompt-input"
+						/>
+
+						<div className="flex flex-wrap items-center gap-1.5 text-2xs">
+							<span style={{ color: theme.colors.textDim }}>Placeholders:</span>
+							{ALLOWED_CREW_DIRECTIVE_PLACEHOLDERS.map((key) => (
+								<code
+									key={key}
+									className="px-1.5 py-0.5 rounded border font-mono"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: key === 'personas' ? theme.colors.accent : theme.colors.textMain,
+									}}
+								>
+									{`{{${key}}}`}
+								</code>
+							))}
+						</div>
+
+						{promptValidation.errors.length > 0 ? (
+							<div
+								className="rounded border px-2.5 py-1.5 space-y-1 text-2xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: errorColor,
+									color: errorColor,
+								}}
+								role="alert"
+								data-testid="crew-power-user-guardrail-errors"
+							>
+								{promptValidation.errors.map((err, idx) => (
+									<div key={idx}>{err}</div>
+								))}
+							</div>
+						) : (
+							<div
+								className="rounded border px-2.5 py-1.5 text-2xs space-y-1"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+								}}
+							>
+								<div className="font-medium" style={{ color: successColor }}>
+									Guardrails passed - skills remain lazily loaded on demand.
+								</div>
+								<div className="font-mono break-words" style={{ color: theme.colors.textDim }}>
+									Preview: {promptPreview}
+								</div>
+							</div>
+						)}
+
+						<div className="flex flex-wrap items-center justify-between gap-2">
+							<div className="flex items-center gap-2">
+								<button
+									type="button"
+									disabled={!promptValidation.ok}
+									onClick={() => void handleSaveCustomDirective()}
+									className="inline-flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium disabled:opacity-40"
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
+									data-testid="crew-power-user-save-btn"
+								>
+									Save Directive
+								</button>
+								<button
+									type="button"
+									onClick={() => void handleResetCustomDirective()}
+									className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-power-user-reset-btn"
+								>
+									<RotateCcw className="w-3 h-3" aria-hidden="true" />
+									Reset Default
+								</button>
+							</div>
+							{promptSaveNotice && (
+								<span className="text-2xs" style={{ color: successColor }}>
+									{promptSaveNotice}
+								</span>
+							)}
+							{promptSaveError && (
+								<span className="text-2xs" style={{ color: errorColor }}>
+									{promptSaveError}
+								</span>
+							)}
+						</div>
+					</div>
+				)}
 			</div>
 
 			{/* Ambient Status-Bar Ticker Toggle */}

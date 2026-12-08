@@ -23,6 +23,7 @@ export * from './ingestors/maestro-session-tap';
 export * from './ingestors/sidecar-reader';
 export * from './ingestors/wave-telemetry-reader';
 export * from './ingestors/workspace-watcher';
+export * from './local-inference';
 export * from './path-safety';
 export * from './playbook-exporter';
 export * from './projection-engine';

@@ -32,6 +32,7 @@ import {
 	type CrewExecutiveReviewRequest,
 	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
+	type CrewLocalInferenceProbeRequest,
 	type CrewMeterRequest,
 	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
@@ -172,6 +173,12 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	registerGated(CREW_IPC_CHANNELS.settingsGet, 'settingsGet', () => requireService().getSettings());
 	registerGated(CREW_IPC_CHANNELS.settingsSet, 'settingsSet', (patch: CrewSettingsPatch) =>
 		requireService().updateSettings(patch ?? {})
+	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.probeLocalInference);
+	registerGated(
+		CREW_IPC_CHANNELS.probeLocalInference,
+		'probeLocalInference',
+		(req?: CrewLocalInferenceProbeRequest) => requireService().probeLocalInference(req ?? {})
 	);
 	registerGated(CREW_IPC_CHANNELS.chaosDrill, 'chaosDrill', () => requireService().runChaosDrill());
 	registerGated(CREW_IPC_CHANNELS.refresh, 'refresh', () => requireService().refresh());

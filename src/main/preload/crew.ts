@@ -23,6 +23,7 @@ import {
 	type CrewExecutiveReviewRequest,
 	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
+	type CrewLocalInferenceProbeRequest,
 	type CrewMeterRequest,
 	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
@@ -57,6 +58,7 @@ import type {
 	CrewFederationPeerSnapshot,
 	CrewFederationPeerSummary,
 	CrewGraphModel,
+	CrewLocalInferenceProbeResult,
 	CrewMeterSnapshot,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
@@ -143,6 +145,12 @@ export function createCrewApi() {
 		/** Update mutable Crew plugin settings. */
 		updateSettings: (patch: CrewSettingsPatch): Promise<CrewSettings> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.settingsSet, patch),
+
+		/** Probe a loopback Ollama or OpenAI-compatible local inference endpoint for available models. */
+		probeLocalInference: (
+			req?: CrewLocalInferenceProbeRequest
+		): Promise<CrewLocalInferenceProbeResult> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.probeLocalInference, req),
 
 		/** Execute the ephemeral Chaos Drill adversarial security self-test. */
 		runChaosDrill: (): Promise<CrewChaosDrillReport> =>

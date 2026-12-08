@@ -208,6 +208,24 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		expect(signals.some((s) => s.personaId === 'biomed_auditor')).toBe(true);
 	});
 
+	it('detects seamlessly attached [CREW-DRAFT] persona lists and dynamic auto preambles', () => {
+		const explicitDraft =
+			'[CREW-DRAFT preset=fast-spike personas=neckbeard,hipster mode=composer autonomy=strategic verify=single_verifier waves=1 weight=2.0x]\nUse installed Crew persona skills lazily on demand.';
+		const explicitSignals = detectCrewSignals(explicitDraft);
+		expect(explicitSignals.some((s) => s.personaId === 'neckbeard')).toBe(true);
+		expect(explicitSignals.some((s) => s.personaId === 'hipster')).toBe(true);
+
+		const autoDraft =
+			'[CREW-DRAFT preset=auto personas=auto mode=composer autonomy=strategic verify=single_verifier waves=1 weight=2.0x]\nAnalyze the request and use Crew (/crew).';
+		const autoSignals = detectCrewSignals(autoDraft);
+		expect(autoSignals.some((s) => s.rawTag === '[CREW-DRAFT preset=auto]')).toBe(true);
+
+		const skillPathSignals = detectCrewSignals(
+			'read_file {"Path": "/Users/dev/.gemini/config/plugins/edgelord/skills/edgelord/SKILL.md"}'
+		);
+		expect(skillPathSignals.some((s) => s.personaId === 'edgelord')).toBe(true);
+	});
+
 	it('observes live split chunks via injected callbacks, tags Tier C as 0.0 VV, and cleans up on stopAll()', () => {
 		let chunkListener:
 			| ((ev: {

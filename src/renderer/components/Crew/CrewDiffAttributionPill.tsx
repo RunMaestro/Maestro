@@ -46,7 +46,8 @@ export function getProvenanceMeta(
 			return {
 				label: 'Ledger Verified',
 				color: getCrewSemanticColor('success', theme, colorBlindMode),
-				description: 'Confirmed across Tier A ledger.db (commit SHA / path) and FlashMob board.',
+				description:
+					'Confirmed across verified run history (commit SHA / path) and FlashMob board.',
 			};
 		case 'board_slice':
 			return {

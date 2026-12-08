@@ -378,8 +378,7 @@ export function CrewPostureControls({
 						Rigor &amp; Autonomy Posture
 					</div>
 					<div className="text-xs mt-0.5" style={{ color: theme.colors.textDim }}>
-						Workspace-scoped overrides persisted locally in Maestro cache (never mutates external
-						Crew ledger.db).
+						Workspace-scoped overrides persisted locally in Maestro&apos;s Crew cache.
 					</div>
 				</div>
 				<div className="flex items-center gap-1.5 text-2xs" style={{ color: theme.colors.textDim }}>

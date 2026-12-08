@@ -131,6 +131,9 @@ function classifyEdgeKindFromPost(post: {
 }): CrewEdgeKind {
 	if (post.from === 'coordinator') return 'brief';
 	if (post.wireTags.some((t) => t.includes('PUSHBACK'))) return 'pushback';
+	if (post.to === 'coordinator') {
+		return post.from === 'monitor' && post.verdict === 'pass' ? 'review_pass' : 'handoff';
+	}
 	if (post.verdict === 'pass') return 'review_pass';
 	if (post.verdict === 'reject' || post.verdict === 'blocked') return 'review_reject';
 	if (post.to === 'all') return 'sync';
@@ -557,15 +560,19 @@ export function projectCrewTaskGraph(
 				toNode.progressPct = STATUS_PROGRESS_PCT.dispatched;
 			}
 		} else if (step.kind === 'review_reject' && toNode) {
-			toNode.reviewRounds += 1;
-			toNode.status = step.verdict === 'blocked' ? 'blocked' : 'changes_requested';
-			toNode.progressPct = STATUS_PROGRESS_PCT[toNode.status];
-			if (fromNode) {
+			if (toNode.kind !== 'coordinator') {
+				toNode.reviewRounds += 1;
+				toNode.status = step.verdict === 'blocked' ? 'blocked' : 'changes_requested';
+				toNode.progressPct = STATUS_PROGRESS_PCT[toNode.status];
+			}
+			if (fromNode && fromNode.kind !== 'coordinator') {
 				fromNode.status = 'in_review';
 				fromNode.progressPct = STATUS_PROGRESS_PCT.in_review;
 			}
 		} else if (step.kind === 'review_pass' && toNode) {
-			toNode.reviewRounds += 1;
+			if (toNode.kind !== 'coordinator') {
+				toNode.reviewRounds += 1;
+			}
 			toNode.status = 'verified';
 			toNode.progressPct = 100;
 			if (fromNode) {
@@ -581,7 +588,16 @@ export function projectCrewTaskGraph(
 				fromNode.progressPct = STATUS_PROGRESS_PCT.blocked;
 			}
 		} else if (fromNode && fromNode.kind !== 'coordinator') {
-			if (step.verdict === 'pass') {
+			if (step.toNodeId === 'coordinator' && step.kind === 'handoff') {
+				if (
+					fromNode.status === 'queued' ||
+					fromNode.status === 'dispatched' ||
+					fromNode.status === 'working'
+				) {
+					fromNode.status = 'in_review';
+					fromNode.progressPct = STATUS_PROGRESS_PCT.in_review;
+				}
+			} else if (step.verdict === 'pass') {
 				fromNode.status = 'verified';
 				fromNode.progressPct = 100;
 			} else if (step.verdict === 'blocked') {
@@ -649,6 +665,9 @@ export function projectCrewTaskGraph(
 		} else if (nonCoordinatorNodes.some((n) => n.status === 'in_review')) {
 			coordinatorNode.status = 'in_review';
 			coordinatorNode.progressPct = STATUS_PROGRESS_PCT.in_review;
+		} else {
+			coordinatorNode.status = 'working';
+			coordinatorNode.progressPct = STATUS_PROGRESS_PCT.working;
 		}
 	}
 

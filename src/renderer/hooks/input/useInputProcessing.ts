@@ -56,7 +56,9 @@ import {
 import { probeSessionAiProcesses } from '../../services/process';
 import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { hasPendingRetry, noteDirectDispatch } from '../../stores/retryStore';
-import { resolveForceParallel } from '../../stores/settingsStore';
+import { resolveForceParallel, useSettingsStore } from '../../stores/settingsStore';
+import { useCrewStore } from '../../stores/crewStore';
+import { applyCrewDraftPreamble } from '../../components/Crew/CrewSquadDraftPicker';
 import {
 	useSessionStore,
 	selectActiveSession,
@@ -1883,13 +1885,20 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			}
 
 			// Capture input value and images before clearing (needed for async batch mode spawn)
-			// Append nudge message if present (only for interactive AI messages, not Auto Run)
-			// The nudge is invisible in the UI - only sent to the agent
+			// Seamlessly attach the active Crew Squad Draft directive (invisible in composer & UI bubble)
+			// and append nudge message if present (only for interactive AI messages, not Auto Run).
+			const crewDraftPreamble =
+				currentMode === 'ai' && useSettingsStore.getState().encoreFeatures.crew === true
+					? useCrewStore.getState().activeDraft?.preamble?.trim() || null
+					: null;
+			const promptWithCrew = crewDraftPreamble
+				? applyCrewDraftPreamble(effectiveInputValue, crewDraftPreamble)
+				: effectiveInputValue;
 			const nudgeMessage = activeSession.nudgeMessage;
 			const capturedInputValue =
 				nudgeMessage && currentMode === 'ai'
-					? `${effectiveInputValue}\n\n---\n\n${nudgeMessage}`
-					: effectiveInputValue;
+					? `${promptWithCrew}\n\n---\n\n${nudgeMessage}`
+					: promptWithCrew;
 			const capturedImages = [...effectiveImages];
 
 			// Broadcast user input to web clients so they stay in sync

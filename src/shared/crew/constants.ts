@@ -365,6 +365,8 @@ export const OVERVIEW_CLUSTER_MAX_EDGES = 12;
 export const MAX_SEQUENCE_STEPS = 200;
 /** Max plain-text characters permitted in any banter reply. */
 export const MAX_BANTER_CHARS = 280;
+/** Max plain-text characters permitted in an interactive Watercooler persona chat reply. */
+export const MAX_WATERCOOLER_CHAT_CHARS = 900;
 /** Max characters permitted in a persona nickname. */
 export const MAX_NICKNAME_CHARS = 40;
 /** Max characters permitted in a Manager Kudos commendation note. */
@@ -596,6 +598,7 @@ export const CREW_CLI_BRIDGE_MAX_STDOUT_BYTES = 128 * 1024;
 
 /** Canonical Squad Draft presets (CP-07-02 & expansion-board.md Post #18). */
 export const CREW_SQUAD_DRAFT_PRESETS = [
+	'auto',
 	'founding-5',
 	'core-build',
 	'fast-spike',
@@ -622,9 +625,9 @@ export const MIN_DRAFT_HISTORICAL_SAMPLES = 5;
 /** Minimum fleet slices required before replacing role priors with empirical ratios. */
 export const MIN_DRAFT_FLEET_SAMPLES = 10;
 
-/** Curated validated persona slugs for each named Squad Draft preset (all `<= 8` cap). */
+/** Curated validated persona slugs for each named static Squad Draft preset (all `<= 8` cap). */
 export const CREW_SQUAD_DRAFT_PRESET_MEMBERS: Readonly<
-	Record<Exclude<CrewSquadDraftPresetValue, 'custom'>, readonly string[]>
+	Record<Exclude<CrewSquadDraftPresetValue, 'custom' | 'auto'>, readonly string[]>
 > = {
 	'founding-5': ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
 	'core-build': ['propellerhead', 'neckbeard', 'hipster', 'edgelord'],

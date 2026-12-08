@@ -185,4 +185,29 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		).toBe(true);
 		expect(MAX_BOARD_LIVE_TAIL_BYTES).toBe(256 * 1024);
 	});
+
+	it('does not treat zero-fail tallies as rejections or count worker-to-coordinator reports as coordinator review rounds', () => {
+		const board = [
+			'<!-- crew-board:v1 flashmob=audit-wave -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @code-arch implement @ux-exp experience @reviewer-1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=code-arch to=coordinator -->',
+			'NeckBeard audit complete. Unit tests run: 61 pass / 0 fail / 14 skipped.',
+			'<!-- /post -->',
+			'<!-- post 3 from=ux-exp to=coordinator -->',
+			'Hipster audit complete. Gates: Obvious=FAIL, Polished=WARN.',
+			'<!-- /post -->',
+			'<!-- post 4 from=reviewer-1 to=code-arch -->',
+			'NeckBeard Reviewer (verify) on @code-arch (#2): PASS WITH NOTES (round 1/3). Verified: unit tests 61 pass / 0 fail.',
+			'<!-- /post -->',
+			'<!-- /crew-board -->',
+		].join('\n');
+
+		const parsed = parseBoardMarkdown(board);
+		expect(parsed.posts.find((p) => p.postNumber === 2)?.verdict).toBe('pass');
+		expect(parsed.posts.find((p) => p.postNumber === 4)?.verdict).toBe('pass');
+		expect(parsed.reviewRoundsByWorker['coordinator']).toBeUndefined();
+		expect(parsed.reviewRoundsByWorker['code-arch']).toBe(1);
+	});
 });

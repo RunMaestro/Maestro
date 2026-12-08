@@ -396,26 +396,64 @@ export function CrewSetupCard({
 					role="alert"
 					data-testid="crew-setup-error"
 				>
-					<div className="font-semibold" style={{ color: errorColor }}>
+					<div className="font-semibold break-words" style={{ color: errorColor }}>
 						{sanitizeBoardDisplayText(error)}
 					</div>
 					<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-						Recovery: Verify git and Node.js 18+ are on PATH, check network access to github.com, or
-						run Preview Plan (--dry-run) to inspect target directories before retrying.
+						Recovery: Inspect the setup log below for the exact failing step, verify git and Node.js
+						18+ are on PATH, or run Preview Plan (--dry-run) to inspect target directories before
+						retrying.
 					</div>
-					<button
-						type="button"
-						onClick={handleInstall}
-						className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-						}}
-						data-testid="crew-setup-retry-btn"
-					>
-						<RefreshCw className="w-3 h-3" aria-hidden="true" />
-						Retry Install
-					</button>
+					<div className="flex flex-wrap items-center gap-2 pt-0.5">
+						<button
+							type="button"
+							onClick={handleInstall}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
+							}}
+							data-testid="crew-setup-retry-btn"
+						>
+							<RefreshCw className="w-3 h-3" aria-hidden="true" />
+							Retry Install
+						</button>
+						{(progress?.logTail.length ?? 0) > 0 && (
+							<button
+								type="button"
+								onClick={() => setLogOpen((prev) => !prev)}
+								aria-expanded={logOpen}
+								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-setup-log-toggle"
+							>
+								{logOpen ? (
+									<ChevronDown className="w-3 h-3" aria-hidden="true" />
+								) : (
+									<ChevronRight className="w-3 h-3" aria-hidden="true" />
+								)}
+								<Terminal className="w-3 h-3" aria-hidden="true" />
+								Setup Log ({progress?.logTail.length ?? 0} lines)
+							</button>
+						)}
+					</div>
+					{logOpen && (progress?.logTail.length ?? 0) > 0 && (
+						<pre
+							className="rounded border p-2.5 text-2xs font-mono overflow-auto max-h-48 whitespace-pre-wrap"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							data-testid="crew-setup-log-drawer"
+						>
+							{progress!.logTail.map((line) => sanitizeBoardDisplayText(line)).join('\n')}
+						</pre>
+					)}
 				</div>
 			)}
 

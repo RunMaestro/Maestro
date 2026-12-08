@@ -39,12 +39,7 @@ import {
 	Sparkles,
 } from 'lucide-react';
 import type { Theme } from '../../types';
-import type {
-	CrewGraphEdge,
-	CrewGraphModel,
-	CrewGraphNode,
-	CrewSequenceStep,
-} from '../../../shared/crew/types';
+import type { CrewGraphEdge, CrewGraphModel, CrewGraphNode } from '../../../shared/crew/types';
 import {
 	MAX_VISIBLE_GRAPH_EDGES,
 	MAX_VISIBLE_GRAPH_NODES,
@@ -59,10 +54,10 @@ import type { CrewDiagramView } from '../../stores/crewStore';
 import {
 	CrewPausedIcon,
 	getCrewNodeStatusVisual,
-	getCrewPersonaColor,
 	getCrewSemanticColor,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { computeCrewDiagramLayout } from './crewDagLayout';
 
 export interface CrewUmlDiagramProps {
 	theme: Theme;
@@ -85,34 +80,6 @@ export interface CrewUmlDiagramProps {
 	sanitizedShareMode?: boolean;
 	isSampleRun?: boolean;
 	paused?: boolean;
-}
-
-interface PositionedNode {
-	node: CrewGraphNode;
-	x: number;
-	y: number;
-	width: number;
-	height: number;
-	color: string;
-	isFocal: boolean;
-	isCluster?: boolean;
-	omittedCount?: number;
-}
-
-interface PositionedEdge {
-	id: string;
-	fromX: number;
-	fromY: number;
-	toX: number;
-	toY: number;
-	label: string;
-	color: string;
-	dashed: boolean;
-	active: boolean;
-	isCriticLoop: boolean;
-	labelX: number;
-	labelY: number;
-	labelWidth: number;
 }
 
 function usePrefersReducedMotion(): boolean {
@@ -201,6 +168,7 @@ function CrewUmlSvgCanvas({
 	onSelectNode,
 	expandedMode,
 	onToggleExpanded,
+	fitToWidth,
 	paused,
 	reducedMotion,
 	svgRef,
@@ -213,11 +181,13 @@ function CrewUmlSvgCanvas({
 	onSelectNode: (nodeId: string) => void;
 	expandedMode: boolean;
 	onToggleExpanded: () => void;
+	fitToWidth: boolean;
 	paused: boolean;
 	reducedMotion: boolean;
 	svgRef: React.RefObject<SVGSVGElement>;
 }) {
 	const nodeRefs = useRef<Map<string, SVGGElement>>(new Map());
+	const [hoveredNodeId, setHoveredNodeId] = useState<string | null>(null);
 
 	const { visibleNodes, visibleEdges, omittedNodeCount, omittedEdgeCount, autoClustered } = useMemo(
 		() => applyDensityGuardrails(graph, expandedMode),
@@ -243,209 +213,24 @@ function CrewUmlSvgCanvas({
 
 	const animate = !paused && !reducedMotion;
 
-	const layout = useMemo(() => {
-		const nodeW = 148;
-		const nodeH = 54;
-		const padX = 28;
-		const padY = 24;
+	const layout = useMemo(
+		() =>
+			computeCrewDiagramLayout({
+				view,
+				graph,
+				visibleNodes,
+				visibleEdges,
+				focalNodeIds,
+				theme,
+				colorBlindMode,
+			}),
+		[view, graph, visibleNodes, visibleEdges, focalNodeIds, theme, colorBlindMode]
+	);
 
-		if (view === 'sequence') {
-			const colGap = 176;
-			const headerY = padY;
-			const steps = graph.sequenceSteps.slice(0, MAX_VISIBLE_GRAPH_EDGES);
-			const rowGap = 54;
-			const lifelineStartY = headerY + nodeH + 12;
-			const lifelineEndY = lifelineStartY + Math.max(2, steps.length) * rowGap + 24;
-			const width = Math.max(640, padX * 2 + Math.max(1, visibleNodes.length) * colGap);
-			const height = Math.max(300, lifelineEndY + padY);
-
-			const positionedNodes: PositionedNode[] = visibleNodes.map((node, idx) => ({
-				node,
-				x: padX + idx * colGap,
-				y: headerY,
-				width: nodeW,
-				height: nodeH,
-				color: getCrewPersonaColor(idx, theme, colorBlindMode),
-				isFocal: focalNodeIds.has(node.id),
-			}));
-
-			const nodeCenterX = new Map<string, number>();
-			for (const pn of positionedNodes) {
-				nodeCenterX.set(pn.node.id, pn.x + pn.width / 2);
-			}
-
-			const positionedEdges: PositionedEdge[] = steps
-				.map((step: CrewSequenceStep, idx: number) => {
-					const fromX = nodeCenterX.get(step.fromNodeId);
-					const toX = nodeCenterX.get(step.toNodeId);
-					if (fromX === undefined || toX === undefined) return null;
-					const y = lifelineStartY + idx * rowGap + 20;
-					const rawLabel = sanitizeBoardDisplayText(step.wireTag ?? step.summary);
-					const label = rawLabel.length > 30 ? `${rawLabel.slice(0, 29)}...` : rawLabel;
-					const labelWidth = Math.max(76, Math.min(220, label.length * 6.4 + 16));
-					const isCriticLoop = step.kind === 'review_reject' || step.verdict === 'reject';
-					const isLastStep = idx === steps.length - 1;
-					const color = isCriticLoop
-						? getCrewSemanticColor('error', theme, colorBlindMode)
-						: step.verdict === 'pass'
-							? getCrewSemanticColor('success', theme, colorBlindMode)
-							: isLastStep
-								? getCrewSemanticColor('accent', theme, colorBlindMode)
-								: theme.colors.textDim;
-
-					return {
-						id: `seq-${step.stepIndex}`,
-						fromX,
-						fromY: y,
-						toX: fromX === toX ? toX + 36 : toX,
-						toY: y,
-						label,
-						color,
-						dashed: isCriticLoop || step.kind === 'sync',
-						active: isLastStep,
-						isCriticLoop,
-						labelX: (fromX + (fromX === toX ? toX + 36 : toX)) / 2,
-						labelY: y,
-						labelWidth,
-					};
-				})
-				.filter((edge): edge is PositionedEdge => edge !== null);
-
-			const zones = [
-				{
-					id: 'zone-sequence-stage',
-					label: 'Chronological Wire-Envelope Sequence',
-					x: 12,
-					y: 12,
-					width: width - 24,
-					height: height - 24,
-				},
-			];
-
-			return {
-				width,
-				height,
-				positionedNodes,
-				positionedEdges,
-				zones,
-				lifelineStartY,
-				lifelineEndY,
-			};
-		}
-
-		// Activity / Swimlane DAG view: layers left-to-right, parallel slices stacked in swimlanes.
-		const byLayer = new Map<number, CrewGraphNode[]>();
-		for (const node of visibleNodes) {
-			const layer = Math.max(0, node.layer);
-			const list = byLayer.get(layer) ?? [];
-			list.push(node);
-			byLayer.set(layer, list);
-		}
-		const layers = [...byLayer.keys()].sort((a, b) => a - b);
-		const colWidth = 220;
-		const rowHeight = 86;
-		const maxRows = Math.max(1, ...layers.map((l) => (byLayer.get(l) ?? []).length));
-		const width = Math.max(680, padX * 2 + Math.max(1, layers.length) * colWidth);
-		const height = Math.max(300, padY * 2 + 36 + maxRows * rowHeight);
-
-		const zones = layers.map((layer, layerIdx) => ({
-			id: `zone-layer-${layer}`,
-			label:
-				layer === 0
-					? 'Coordinate'
-					: layer === 1
-						? 'Plan & Spec'
-						: layer === 2
-							? 'Parallel Disjoint Build'
-							: `Verify & Gate ${layer - 2}`,
-			x: padX - 10 + layerIdx * colWidth,
-			y: padY,
-			width: colWidth - 18,
-			height: height - padY * 2,
-		}));
-
-		const positionedNodes: PositionedNode[] = [];
-		const nodeCoords = new Map<string, PositionedNode>();
-
-		layers.forEach((layer, layerIdx) => {
-			const group = byLayer.get(layer) ?? [];
-			group.forEach((node, rowIdx) => {
-				const pn: PositionedNode = {
-					node,
-					x: padX + layerIdx * colWidth + 14,
-					y: padY + 34 + rowIdx * rowHeight,
-					width: nodeW,
-					height: nodeH,
-					color: getCrewPersonaColor(node.laneIndex, theme, colorBlindMode),
-					isFocal: focalNodeIds.has(node.id),
-				};
-				positionedNodes.push(pn);
-				nodeCoords.set(node.id, pn);
-			});
-		});
-
-		// Shared-edge port offset (>= 12px spacing, >= 8px corner clearance).
-		const outgoingCounts = new Map<string, number>();
-		const positionedEdges: PositionedEdge[] = visibleEdges
-			.map((edge) => {
-				const from = nodeCoords.get(edge.fromNodeId);
-				const to = nodeCoords.get(edge.toNodeId);
-				if (!from || !to) return null;
-
-				const portIndex = outgoingCounts.get(edge.fromNodeId) ?? 0;
-				outgoingCounts.set(edge.fromNodeId, portIndex + 1);
-				const portOffset = ((portIndex % 3) - 1) * 12;
-
-				const fromX = from.x + from.width;
-				const fromY = Math.max(
-					from.y + 8,
-					Math.min(from.y + from.height - 8, from.y + from.height / 2 + portOffset)
-				);
-				const toX = to.x;
-				const toY = Math.max(
-					to.y + 8,
-					Math.min(to.y + to.height - 8, to.y + to.height / 2 + portOffset)
-				);
-				const rawLabel = sanitizeBoardDisplayText(edge.label);
-				const label = rawLabel.length > 22 ? `${rawLabel.slice(0, 21)}...` : rawLabel;
-				const labelWidth = Math.max(64, Math.min(168, label.length * 6.2 + 14));
-				const isCriticLoop = edge.kind === 'review_reject' || edge.kind === 'pushback';
-				const color = isCriticLoop
-					? getCrewSemanticColor('error', theme, colorBlindMode)
-					: edge.active
-						? getCrewSemanticColor('accent', theme, colorBlindMode)
-						: edge.kind === 'review_pass'
-							? getCrewSemanticColor('success', theme, colorBlindMode)
-							: theme.colors.textDim;
-
-				return {
-					id: edge.id,
-					fromX,
-					fromY,
-					toX,
-					toY,
-					label,
-					color,
-					dashed: isCriticLoop || edge.kind === 'depends_on',
-					active: edge.active,
-					isCriticLoop,
-					labelX: (fromX + toX) / 2,
-					labelY: (fromY + toY) / 2,
-					labelWidth,
-				};
-			})
-			.filter((edge): edge is PositionedEdge => edge !== null);
-
-		return {
-			width,
-			height,
-			positionedNodes,
-			positionedEdges,
-			zones,
-			lifelineStartY: 0,
-			lifelineEndY: 0,
-		};
-	}, [view, graph.sequenceSteps, visibleNodes, visibleEdges, theme, colorBlindMode, focalNodeIds]);
+	const activeSpotlightId = hoveredNodeId ?? selectedNodeId;
+	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 
 	const handleContainerKeyDown = useCallback(
 		(event: ReactKeyboardEvent<HTMLDivElement>) => {
@@ -488,7 +273,8 @@ function CrewUmlSvgCanvas({
 			style={{
 				backgroundColor: theme.colors.bgMain,
 				borderColor: theme.colors.border,
-				minHeight: 280,
+				minHeight: 320,
+				maxHeight: 560,
 			}}
 			tabIndex={-1}
 			onKeyDown={handleContainerKeyDown}
@@ -549,13 +335,21 @@ function CrewUmlSvgCanvas({
 				data-diagram-view={view}
 				data-reduced-motion={reducedMotion ? 'true' : 'false'}
 				data-paused={paused ? 'true' : 'false'}
-				width={layout.width}
-				height={layout.height}
+				width={fitToWidth ? '100%' : layout.width}
+				height={fitToWidth ? undefined : layout.height}
 				viewBox={`0 0 ${layout.width} ${layout.height}`}
 				role="img"
 				aria-label={`Crew ${view === 'sequence' ? 'Sequence' : 'Activity DAG'} diagram`}
-				className="block max-w-none select-none"
+				className={fitToWidth ? 'block w-full h-auto select-none' : 'block max-w-none select-none'}
 			>
+				<title>
+					{view === 'sequence'
+						? 'Crew Chronological Sequence Diagram'
+						: 'Crew Activity & Swimlane DAG'}
+				</title>
+				<desc>
+					{`Interactive ${visibleNodes.length}-node ${view === 'sequence' ? 'sequence' : 'swimlane DAG'} showing Crew phases, disjoint ownership slices, and verification handoffs.`}
+				</desc>
 				<defs>
 					<marker
 						id="crew-arrow-default"
@@ -577,10 +371,18 @@ function CrewUmlSvgCanvas({
 						markerHeight="6"
 						orient="auto-start-reverse"
 					>
-						<path
-							d="M 0 1 L 10 5 L 0 9 z"
-							fill={getCrewSemanticColor('accent', theme, colorBlindMode)}
-						/>
+						<path d="M 0 1 L 10 5 L 0 9 z" fill={accentColor} />
+					</marker>
+					<marker
+						id="crew-arrow-success"
+						viewBox="0 0 10 10"
+						refX="9"
+						refY="5"
+						markerWidth="6"
+						markerHeight="6"
+						orient="auto-start-reverse"
+					>
+						<path d="M 0 1 L 10 5 L 0 9 z" fill={successColor} />
 					</marker>
 					<marker
 						id="crew-arrow-error"
@@ -591,14 +393,11 @@ function CrewUmlSvgCanvas({
 						markerHeight="6"
 						orient="auto-start-reverse"
 					>
-						<path
-							d="M 0 1 L 10 5 L 0 9 z"
-							fill={getCrewSemanticColor('error', theme, colorBlindMode)}
-						/>
+						<path d="M 0 1 L 10 5 L 0 9 z" fill={errorColor} />
 					</marker>
 				</defs>
 
-				{/* Layer 1: background */}
+				{/* Layer 1: background (clean editorial canvas + bottom legend hairline) */}
 				<g data-layer="background">
 					<rect
 						x={0}
@@ -607,33 +406,79 @@ function CrewUmlSvgCanvas({
 						height={layout.height}
 						fill={theme.colors.bgMain}
 					/>
-					{Array.from({ length: Math.ceil(layout.width / 32) }, (_, i) => (
+					<line
+						x1={20}
+						y1={layout.legendY}
+						x2={layout.width - 20}
+						y2={layout.legendY}
+						stroke={theme.colors.border}
+						strokeWidth={1}
+					/>
+					{/* Bottom horizontal legend strip (never floats inside the node canvas) */}
+					<g transform={`translate(24, ${layout.legendY + 24})`}>
+						<line x1={0} y1={0} x2={22} y2={0} stroke={accentColor} strokeWidth={2} />
+						<text
+							x={28}
+							y={3.5}
+							fill={theme.colors.textDim}
+							fontSize={10}
+							fontFamily="ui-sans-serif, system-ui, sans-serif"
+						>
+							Active / Focal
+						</text>
+
+						<line x1={122} y1={0} x2={144} y2={0} stroke={successColor} strokeWidth={1.75} />
+						<text
+							x={150}
+							y={3.5}
+							fill={theme.colors.textDim}
+							fontSize={10}
+							fontFamily="ui-sans-serif, system-ui, sans-serif"
+						>
+							Verified Pass
+						</text>
+
 						<line
-							key={`gx-${i}`}
-							x1={i * 32}
+							x1={244}
 							y1={0}
-							x2={i * 32}
-							y2={layout.height}
-							stroke={theme.colors.border}
-							strokeOpacity={0.2}
-							strokeWidth={1}
+							x2={266}
+							y2={0}
+							stroke={errorColor}
+							strokeWidth={1.75}
+							strokeDasharray="5 3"
 						/>
-					))}
-					{Array.from({ length: Math.ceil(layout.height / 32) }, (_, i) => (
+						<text
+							x={272}
+							y={3.5}
+							fill={theme.colors.textDim}
+							fontSize={10}
+							fontFamily="ui-sans-serif, system-ui, sans-serif"
+						>
+							Critic Loop / Pushback
+						</text>
+
 						<line
-							key={`gy-${i}`}
-							x1={0}
-							y1={i * 32}
-							x2={layout.width}
-							y2={i * 32}
-							stroke={theme.colors.border}
-							strokeOpacity={0.2}
-							strokeWidth={1}
+							x1={408}
+							y1={0}
+							x2={430}
+							y2={0}
+							stroke={theme.colors.textDim}
+							strokeWidth={1.25}
+							strokeDasharray="4 4"
 						/>
-					))}
+						<text
+							x={436}
+							y={3.5}
+							fill={theme.colors.textDim}
+							fontSize={10}
+							fontFamily="ui-sans-serif, system-ui, sans-serif"
+						>
+							Dependency / Handoff
+						</text>
+					</g>
 				</g>
 
-				{/* Layer 2: zones (swimlanes & sequence lifelines) */}
+				{/* Layer 2: zones (spacious swimlane columns & sequence lifelines) */}
 				<g data-layer="zones">
 					{layout.zones.map((zone) => (
 						<g key={zone.id}>
@@ -648,15 +493,29 @@ function CrewUmlSvgCanvas({
 								strokeWidth={1}
 							/>
 							<text
-								x={zone.x + 12}
-								y={zone.y + 18}
+								x={zone.x + 14}
+								y={zone.y + 22}
 								fill={theme.colors.textDim}
 								fontSize={10}
-								fontWeight={600}
+								fontWeight={700}
+								letterSpacing="0.06em"
 								fontFamily="ui-sans-serif, system-ui, sans-serif"
 							>
 								{zone.label}
 							</text>
+							{zone.countLabel && (
+								<text
+									x={zone.x + zone.width - 14}
+									y={zone.y + 22}
+									textAnchor="end"
+									fill={theme.colors.textDim}
+									fontSize={10}
+									fontWeight={600}
+									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+								>
+									{zone.countLabel}
+								</text>
+							)}
 						</g>
 					))}
 					{view === 'sequence' &&
@@ -674,28 +533,36 @@ function CrewUmlSvgCanvas({
 						))}
 				</g>
 
-				{/* Layer 3: arrows (orthogonal/stepped connectors) */}
+				{/* Layer 3: arrows (rounded orthogonal corridor & bypass connectors) */}
 				<g data-layer="arrows">
 					{layout.positionedEdges.map((edge) => {
-						const midX = (edge.fromX + edge.toX) / 2;
-						const pathD =
-							view === 'sequence'
-								? `M ${edge.fromX} ${edge.fromY} L ${edge.toX} ${edge.toY}`
-								: `M ${edge.fromX} ${edge.fromY} L ${midX} ${edge.fromY} L ${midX} ${edge.toY} L ${edge.toX} ${edge.toY}`;
+						const isConnected =
+							activeSpotlightId !== null &&
+							(edge.fromNodeId === activeSpotlightId || edge.toNodeId === activeSpotlightId);
+						const isDimmed = activeSpotlightId !== null && !isConnected;
 						const markerEnd = edge.isCriticLoop
 							? 'url(#crew-arrow-error)'
-							: edge.active
+							: edge.active || isConnected
 								? 'url(#crew-arrow-accent)'
-								: 'url(#crew-arrow-default)';
+								: edge.color === successColor
+									? 'url(#crew-arrow-success)'
+									: 'url(#crew-arrow-default)';
 
 						return (
-							<g key={edge.id} data-edge-active={edge.active ? 'true' : 'false'}>
+							<g
+								key={edge.id}
+								data-edge-active={edge.active ? 'true' : 'false'}
+								opacity={isDimmed ? 0.28 : 1}
+							>
+								<title>{edge.fullLabel}</title>
 								<path
-									d={pathD}
+									d={edge.pathD}
 									fill="none"
-									stroke={edge.color}
-									strokeWidth={edge.active ? 2 : 1.25}
+									stroke={isConnected && !edge.isCriticLoop ? accentColor : edge.color}
+									strokeWidth={edge.active || isConnected ? 2 : 1.35}
 									strokeDasharray={edge.dashed ? '5 4' : edge.active && animate ? '6 4' : undefined}
+									strokeLinecap="round"
+									strokeLinejoin="round"
 									markerEnd={markerEnd}
 								/>
 							</g>
@@ -703,47 +570,79 @@ function CrewUmlSvgCanvas({
 					})}
 				</g>
 
-				{/* Layer 4: arrow-label masks (opaque rect behind wire-envelope text) */}
+				{/* Layer 4: arrow-label masks (collision-resolved opaque pills clear of every node) */}
 				<g data-layer="arrow-label-masks">
-					{layout.positionedEdges.map((edge) => (
-						<g key={`mask-${edge.id}`}>
-							<rect
-								x={edge.labelX - edge.labelWidth / 2}
-								y={edge.labelY - 10}
-								width={edge.labelWidth}
-								height={20}
-								rx={4}
-								fill={theme.colors.bgMain}
-								stroke={edge.active ? edge.color : theme.colors.border}
-								strokeWidth={edge.active ? 1.25 : 0.75}
-							/>
-							<text
-								x={edge.labelX}
-								y={edge.labelY + 3.5}
-								textAnchor="middle"
-								fill={edge.active || edge.isCriticLoop ? edge.color : theme.colors.textDim}
-								fontSize={10}
-								fontWeight={edge.active ? 600 : 500}
-								fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-							>
-								{edge.label}
-							</text>
-						</g>
-					))}
+					{layout.positionedEdges.map((edge) => {
+						if (!edge.showLabel) return null;
+						const isConnected =
+							activeSpotlightId !== null &&
+							(edge.fromNodeId === activeSpotlightId || edge.toNodeId === activeSpotlightId);
+						const isDimmed = activeSpotlightId !== null && !isConnected;
+						return (
+							<g key={`mask-${edge.id}`} data-edge-label={edge.id} opacity={isDimmed ? 0.3 : 1}>
+								<title>{edge.fullLabel}</title>
+								<rect
+									x={edge.labelX - edge.labelWidth / 2}
+									y={edge.labelY - edge.labelHeight / 2}
+									width={edge.labelWidth}
+									height={edge.labelHeight}
+									rx={4}
+									fill={theme.colors.bgMain}
+									stroke={
+										isConnected
+											? accentColor
+											: edge.active || edge.isCriticLoop
+												? edge.color
+												: theme.colors.border
+									}
+									strokeWidth={edge.active || isConnected ? 1.25 : 0.85}
+								/>
+								<text
+									x={edge.labelX}
+									y={edge.labelY + 3.5}
+									textAnchor="middle"
+									fill={
+										isConnected && !edge.isCriticLoop
+											? accentColor
+											: edge.active || edge.isCriticLoop
+												? edge.color
+												: theme.colors.textDim
+									}
+									fontSize={9.5}
+									fontWeight={edge.active || isConnected ? 600 : 500}
+									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+								>
+									{edge.label}
+								</text>
+							</g>
+						);
+					})}
 				</g>
 
-				{/* Layer 5: nodes (clickable, keyboard-focusable SVG cards) */}
+				{/* Layer 5: nodes (single opaque rect per card, spacious typography, progress track) */}
 				<g data-layer="nodes">
 					{layout.positionedNodes.map((pn) => {
 						const isSelected = selectedNodeId === pn.node.id;
 						const statusVisual = getCrewNodeStatusVisual(pn.node.status, theme, colorBlindMode);
 						const isBottleneck = pn.node.reviewRounds >= 2;
 						const strokeColor = isSelected
-							? theme.colors.accent
+							? accentColor
 							: pn.isFocal
-								? theme.colors.accent
+								? accentColor
 								: theme.colors.border;
 						const strokeWidth = isSelected || pn.isFocal ? 2 : 1;
+						const pct = Math.max(0, Math.min(100, Math.round(pn.node.progressPct)));
+						const showRoundPill = isBottleneck;
+						const showActivePill = !showRoundPill && pn.isFocal && (reducedMotion || paused);
+						const maxNameChars = showRoundPill || showActivePill ? 16 : 22;
+						const displayName =
+							pn.node.displayName.length > maxNameChars
+								? `${pn.node.displayName.slice(0, maxNameChars - 1)}...`
+								: pn.node.displayName;
+						const roleText =
+							pn.node.role.length > 26 ? `${pn.node.role.slice(0, 25)}...` : pn.node.role;
+						const barTrackW = pn.width - 24;
+						const barFillW = Math.round((barTrackW * pct) / 100);
 
 						return (
 							<g
@@ -755,9 +654,11 @@ function CrewUmlSvgCanvas({
 								transform={`translate(${pn.x}, ${pn.y})`}
 								tabIndex={0}
 								role="button"
-								aria-label={`${pn.node.displayName}, ${pn.node.role}, ${statusVisual.label}, ${Math.round(pn.node.progressPct)}%`}
+								aria-label={`${pn.node.displayName}, ${pn.node.role}, ${statusVisual.label}, ${pct}%`}
 								aria-pressed={isSelected}
 								onClick={() => onSelectNode(pn.node.id)}
+								onMouseEnter={() => setHoveredNodeId(pn.node.id)}
+								onMouseLeave={() => setHoveredNodeId((prev) => (prev === pn.node.id ? null : prev))}
 								onKeyDown={(e) => {
 									if (e.key === 'Enter' || e.key === ' ') {
 										e.preventDefault();
@@ -767,6 +668,9 @@ function CrewUmlSvgCanvas({
 								className="cursor-pointer outline-none"
 								data-testid={`crew-uml-node-${pn.node.id}`}
 							>
+								<title>
+									{`${pn.node.displayName} - ${pn.node.role} (${statusVisual.label} ${pct}%)`}
+								</title>
 								<rect
 									x={0}
 									y={0}
@@ -777,85 +681,126 @@ function CrewUmlSvgCanvas({
 									stroke={strokeColor}
 									strokeWidth={strokeWidth}
 								/>
-								{/* Top squad/lane indicator bar */}
-								<rect x={1} y={1} width={pn.width - 2} height={4} rx={2} fill={pn.color} />
+								{/* Top squad/lane indicator hairline */}
+								<line
+									x1={10}
+									y1={3}
+									x2={pn.width - 10}
+									y2={3}
+									stroke={pn.color}
+									strokeWidth={3}
+									strokeLinecap="round"
+								/>
 
+								{/* Row 1: Display Name */}
 								<text
-									x={10}
-									y={21}
+									x={12}
+									y={23}
 									fill={theme.colors.textMain}
-									fontSize={11}
+									fontSize={12}
 									fontWeight={700}
 									fontFamily="ui-sans-serif, system-ui, sans-serif"
 								>
-									{pn.node.displayName.length > 16
-										? `${pn.node.displayName.slice(0, 15)}...`
-										: pn.node.displayName}
+									{displayName}
 								</text>
 
-								<text
-									x={10}
-									y={35}
-									fill={theme.colors.textDim}
-									fontSize={9.5}
-									fontFamily="ui-sans-serif, system-ui, sans-serif"
-								>
-									{pn.node.role.length > 19 ? `${pn.node.role.slice(0, 18)}...` : pn.node.role}
-								</text>
-
-								{/* Status text + progress */}
-								<text
-									x={10}
-									y={48}
-									fill={statusVisual.color}
-									fontSize={9}
-									fontWeight={600}
-									fontFamily="ui-sans-serif, system-ui, sans-serif"
-								>
-									{statusVisual.label} {Math.round(pn.node.progressPct)}%
-								</text>
-
-								{/* Critic-loop bottleneck pill or reduced-motion ACTIVE badge */}
-								{isBottleneck ? (
-									<g transform={`translate(${pn.width - 42}, 36)`}>
+								{/* Critic-loop bottleneck badge or reduced-motion ACTIVE pill (top-right, clear of text) */}
+								{showRoundPill ? (
+									<g transform={`translate(${pn.width - 48}, 11)`}>
 										<rect
 											x={0}
 											y={0}
 											width={36}
-											height={13}
+											height={15}
 											rx={3}
 											fill={theme.colors.bgMain}
-											stroke={getCrewSemanticColor('error', theme, colorBlindMode)}
+											stroke={errorColor}
 											strokeWidth={1}
 										/>
 										<text
 											x={18}
-											y={9.5}
+											y={10.5}
 											textAnchor="middle"
-											fill={getCrewSemanticColor('error', theme, colorBlindMode)}
-											fontSize={8}
+											fill={errorColor}
+											fontSize={8.5}
 											fontWeight={700}
-											fontFamily="ui-monospace, monospace"
+											fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
 										>
 											R{pn.node.reviewRounds}/{pn.node.maxReviewRounds}
 										</text>
 									</g>
-								) : pn.isFocal && (reducedMotion || paused) ? (
-									<g transform={`translate(${pn.width - 48}, 36)`}>
-										<rect x={0} y={0} width={42} height={13} rx={3} fill={theme.colors.accent} />
+								) : showActivePill ? (
+									<g transform={`translate(${pn.width - 54}, 11)`}>
+										<rect x={0} y={0} width={42} height={15} rx={3} fill={accentColor} />
 										<text
 											x={21}
-											y={9.5}
+											y={10.5}
 											textAnchor="middle"
 											fill={theme.colors.accentForeground}
 											fontSize={8}
 											fontWeight={700}
-											fontFamily="ui-sans-serif, sans-serif"
+											fontFamily="ui-sans-serif, system-ui, sans-serif"
 										>
 											ACTIVE
 										</text>
 									</g>
 								) : null}
+
+								{/* Row 2: Role subtitle */}
+								<text
+									x={12}
+									y={39}
+									fill={theme.colors.textDim}
+									fontSize={10}
+									fontFamily="ui-sans-serif, system-ui, sans-serif"
+								>
+									{roleText}
+								</text>
+
+								{/* Row 3: Status left + Percentage right */}
+								<text
+									x={12}
+									y={55}
+									fill={statusVisual.color}
+									fontSize={9.5}
+									fontWeight={600}
+									fontFamily="ui-sans-serif, system-ui, sans-serif"
+								>
+									{statusVisual.label}
+								</text>
+								<text
+									x={pn.width - 12}
+									y={55}
+									textAnchor="end"
+									fill={theme.colors.textDim}
+									fontSize={9.5}
+									fontWeight={600}
+									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+								>
+									{pct}%
+								</text>
+
+								{/* Row 4: Crisp bottom progress track */}
+								<line
+									x1={12}
+									y1={pn.height - 8}
+									x2={12 + barTrackW}
+									y2={pn.height - 8}
+									stroke={theme.colors.border}
+									strokeWidth={3}
+									strokeLinecap="round"
+								/>
+								{barFillW > 0 && (
+									<line
+										x1={12}
+										y1={pn.height - 8}
+										x2={12 + barFillW}
+										y2={pn.height - 8}
+										stroke={statusVisual.color}
+										strokeWidth={3}
+										strokeLinecap="round"
+									/>
+								)}
 							</g>
 						);
 					})}
@@ -889,6 +834,7 @@ export function CrewUmlDiagram({
 }: CrewUmlDiagramProps) {
 	const svgRef = useRef<SVGSVGElement>(null);
 	const [expandedMode, setExpandedMode] = useState(false);
+	const [fitToWidth, setFitToWidth] = useState(false);
 	const reducedMotion = usePrefersReducedMotion();
 
 	const totalSteps = graph?.totalSteps ?? 0;
@@ -1090,6 +1036,23 @@ export function CrewUmlDiagram({
 					<div className="flex items-center gap-1.5">
 						<button
 							type="button"
+							onClick={() => setFitToWidth((prev) => !prev)}
+							aria-pressed={fitToWidth}
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: fitToWidth ? theme.colors.accentDim : theme.colors.bgActivity,
+								borderColor: fitToWidth ? theme.colors.accent : theme.colors.border,
+								color: fitToWidth ? theme.colors.accent : theme.colors.textMain,
+							}}
+							title={
+								fitToWidth ? 'Switch to 100% scrollable scale' : 'Fit entire diagram to panel width'
+							}
+							data-testid="crew-uml-fit-toggle"
+						>
+							{fitToWidth ? 'Fit' : '100%'}
+						</button>
+						<button
+							type="button"
 							onClick={handleZoom}
 							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs"
 							style={{
@@ -1246,6 +1209,7 @@ export function CrewUmlDiagram({
 					onSelectNode={onSelectNode}
 					expandedMode={expandedMode}
 					onToggleExpanded={() => setExpandedMode((prev) => !prev)}
+					fitToWidth={fitToWidth}
 					paused={paused}
 					reducedMotion={reducedMotion}
 					svgRef={svgRef}

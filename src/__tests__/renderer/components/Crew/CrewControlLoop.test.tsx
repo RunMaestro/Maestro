@@ -147,7 +147,7 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		expect(values.filter((v) => v === 726)).toHaveLength(1);
 	});
 
-	it('enforces Encore gating on ToolbarControls and BatchRunnerModal surfaces and renders visible [CREW-DRAFT] preamble when enabled', async () => {
+	it('enforces Encore gating on ToolbarControls and BatchRunnerModal surfaces and attaches Crew squad seamlessly (hiding raw prompt editor unless Power User Mode is enabled)', async () => {
 		// Off by default => renders nothing on both toolbar and batch-section
 		const offToolbar = render(<CrewSquadDraftPicker theme={mockTheme} surface="toolbar" />);
 		expect(offToolbar.container.firstChild).toBeNull();
@@ -179,13 +179,28 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		fireEvent.click(screen.getByTestId('crew-draft-preset-founding-5'));
 
 		await waitFor(() => {
-			expect(screen.getByTestId('crew-draft-preamble-input')).toBeTruthy();
+			expect(screen.getByTestId('crew-draft-weight-badge')).toBeTruthy();
 		});
 
-		const preambleInput = screen.getByTestId('crew-draft-preamble-input') as HTMLTextAreaElement;
-		expect(preambleInput.value).toContain('[CREW-DRAFT preset=founding-5');
+		// Normal mode hides raw prompt textareas and attaches seamlessly on send
+		expect(screen.queryByTestId('crew-draft-preamble-preview')).toBeNull();
+		expect(screen.getByTestId('crew-draft-power-user-link')).toBeTruthy();
 		expect(screen.getByTestId('crew-draft-weight-badge').textContent).toContain(
 			'Estimated Relative Weight:'
+		);
+
+		// Power User Mode exposes the read-only preview inside the popover
+		act(() => {
+			useCrewStore.setState((state) => ({
+				settings: {
+					...(state.settings ?? ({} as never)),
+					powerUserMode: true,
+					customDraftDirectiveTemplate: null,
+				},
+			}));
+		});
+		expect(screen.getByTestId('crew-draft-preamble-preview').textContent).toContain(
+			'[CREW-DRAFT preset=founding-5'
 		);
 
 		fireEvent.click(screen.getByTestId('crew-draft-apply-btn'));
@@ -204,6 +219,52 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		const combined = applyCrewDraftPreamble('Build feature X', applied[0]);
 		expect(combined.startsWith('[CREW-DRAFT ')).toBe(true);
 		expect(stripCrewDraftPreamble(combined)).toBe('Build feature X');
+	});
+
+	it('supports Auto squad selection so Crew analyzes the prompt and dynamically picks the minimal team', async () => {
+		act(() => {
+			useSettingsStore.setState((state) => ({
+				encoreFeatures: { ...state.encoreFeatures, crew: true },
+			}));
+			useCrewStore.setState((state) => ({
+				settings: {
+					...(state.settings ?? ({} as never)),
+					powerUserMode: true,
+					customDraftDirectiveTemplate: null,
+				},
+			}));
+		});
+
+		const applied: string[] = [];
+		render(
+			<LayerStackProvider>
+				<CrewSquadDraftPicker
+					theme={mockTheme}
+					surface="toolbar"
+					onApplyPreamble={(p) => applied.push(p)}
+				/>
+			</LayerStackProvider>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-draft-pill-toolbar'));
+		fireEvent.click(screen.getByTestId('crew-draft-preset-auto'));
+
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-draft-auto-summary')).toBeTruthy();
+		});
+
+		expect(screen.getByTestId('crew-draft-pill-toolbar').textContent).toContain('Crew: Auto');
+		expect(screen.queryByTestId('crew-draft-lineup-chips')).toBeNull();
+		expect(screen.getByTestId('crew-draft-preamble-preview').textContent).toContain(
+			'[CREW-DRAFT preset=auto personas=auto'
+		);
+
+		fireEvent.click(screen.getByTestId('crew-draft-apply-btn'));
+		expect(applied).toHaveLength(1);
+		expect(applied[0]).toContain('dynamically select and lazily load');
+
+		const combined = applyCrewDraftPreamble('Refactor the auth flow', applied[0]);
+		expect(stripCrewDraftPreamble(combined)).toBe('Refactor the auth flow');
 	});
 
 	it('renders zero steady-state height when 0 open pushbacks, locks Override on safeGateHardBlock, and submits non-SafeGate Override with reason', async () => {
@@ -389,13 +450,9 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 		await waitFor(() => expect(applied.length).toBeGreaterThanOrEqual(2));
 		expect(storyBtn.disabled).toBe(false);
 
-		// Direct preamble edit in batch-section propagates immediately
-		const countBeforeEdit = applied.length;
-		fireEvent.change(screen.getByTestId('crew-draft-preamble-input'), {
-			target: { value: '[CREW-DRAFT preset=custom personas=neckbeard]' },
-		});
-		expect(applied.length).toBe(countBeforeEdit + 1);
-		expect(applied[applied.length - 1]).toBe('[CREW-DRAFT preset=custom personas=neckbeard]');
+		// Remove clears the active draft seamlessly
+		fireEvent.click(screen.getByTestId('crew-draft-remove-preamble'));
+		expect(useCrewStore.getState().activeDraft).toBeNull();
 		batch.unmount();
 
 		// Pushback pager switch resets inline override state + local-journal notice exposes Open Setup & dismiss

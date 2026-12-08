@@ -39,11 +39,7 @@ import { useInputAreaTextChange } from './hooks/useInputAreaTextChange';
 import { useModelEffortMenus } from './hooks/useModelEffortMenus';
 import { AtMentionPopover } from './overlays/AtMentionPopover';
 import { CommandHistoryPopover } from './overlays/CommandHistoryPopover';
-import {
-	applyCrewDraftPreamble,
-	CrewSquadDraftPicker,
-	stripCrewDraftPreamble,
-} from '../Crew/CrewSquadDraftPicker';
+import { CrewSquadDraftPicker } from '../Crew/CrewSquadDraftPicker';
 import { SlashCommandPopover } from './overlays/SlashCommandPopover';
 import { TabCompletionPopover } from './overlays/TabCompletionPopover';
 import type { InputAreaProps } from './types';
@@ -478,47 +474,25 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
-	// Keep stable refs & memoized Crew Squad Draft extras so typing in the composer
+	// Keep stable memoized Crew Squad Draft extras so typing in the composer
 	// NEVER triggers ToolbarControls re-renders (preserves InputArea render budget).
+	// The selected squad's directive is attached seamlessly at send time in useInputProcessing.
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures.crew === true);
-	const inputValueRef = useRef(inputValue);
-	inputValueRef.current = inputValue;
-
-	const handleApplyCrewPreamble = useCallback(
-		(preamble: string) => {
-			setInputValue(applyCrewDraftPreamble(inputValueRef.current, preamble));
-		},
-		[setInputValue]
-	);
-
-	const handleClearCrewPreamble = useCallback(() => {
-		setInputValue(stripCrewDraftPreamble(inputValueRef.current));
-	}, [setInputValue]);
 
 	const crewToolbarExtra = useMemo(
 		() =>
 			crewEnabled && !isTerminalMode ? (
-				<CrewSquadDraftPicker
-					theme={theme}
-					surface="toolbar"
-					onApplyPreamble={handleApplyCrewPreamble}
-					onClearPreamble={handleClearCrewPreamble}
-				/>
+				<CrewSquadDraftPicker theme={theme} surface="toolbar" />
 			) : undefined,
-		[crewEnabled, isTerminalMode, theme, handleApplyCrewPreamble, handleClearCrewPreamble]
+		[crewEnabled, isTerminalMode, theme]
 	);
 
 	const crewSheetExtra = useMemo(
 		() =>
 			crewEnabled && !isTerminalMode ? (
-				<CrewSquadDraftPicker
-					theme={theme}
-					surface="phone-sheet"
-					onApplyPreamble={handleApplyCrewPreamble}
-					onClearPreamble={handleClearCrewPreamble}
-				/>
+				<CrewSquadDraftPicker theme={theme} surface="phone-sheet" />
 			) : undefined,
-		[crewEnabled, isTerminalMode, theme, handleApplyCrewPreamble, handleClearCrewPreamble]
+		[crewEnabled, isTerminalMode, theme]
 	);
 
 	// The AI-only toolbar fields. The toolbar is memoized field by field, so this

@@ -297,9 +297,16 @@ const WIRE_ENVELOPE_RE = /\[([A-Z][A-Z0-9_]{2,31}-[A-Z][A-Z0-9_-]{1,31})\]/g;
 /** Matches `Crew: <Handle/Persona> [(<skill>)] [<url>]` git commit trailers. */
 const GIT_CREW_TRAILER_RE = /^\s*Crew:\s*([A-Za-z0-9_-]{2,48})(?:\s*\(([a-z0-9_-]{2,48})\))?/gim;
 
+/** Matches host-templated `[CREW-DRAFT ...]` preambles attached seamlessly at dispatch time. */
+const CREW_DRAFT_PREAMBLE_RE = /\[CREW-DRAFT\s+([^\]]{1,512})\]/gi;
+
+/** Matches Crew persona skill or disabled-agent file paths read during lazy skill loading. */
+const CREW_SKILL_PATH_RE =
+	/(?:plugins|skills|agents(?:\.disabled)?)[\\/]([a-z0-9_-]{2,48})(?:[\\/](?:skills[\\/][a-z0-9_-]{2,48}[\\/])?SKILL\.md|\.md)\b/gi;
+
 /** Matches subagent role declarations (`You are RainMaker`, `Read the edgelord skill`). */
 const SUBAGENT_ROLE_RE =
-	/\b(?:You are|Read the)\s+([A-Za-z][A-Za-z0-9_-]{1,47})(?:\s+(?:skill|\())?/gi;
+	/\b(?:You are|Read the|Act as|Persona:)\s+([A-Za-z][A-Za-z0-9_-]{1,47})(?:\s+(?:skill|\())?/gi;
 
 /**
  * Extract deterministic Crew signals (slash commands, wire envelopes, git `Crew:`
@@ -394,7 +401,49 @@ export function detectCrewSignals(
 		}
 	}
 
-	// 4. Subagent / skill prompt markers (`You are NeckBeard`, `Read the edgelord skill`)
+	// 4. Host-templated `[CREW-DRAFT preset=... personas=...]` preambles
+	for (const match of text.matchAll(CREW_DRAFT_PREAMBLE_RE)) {
+		const attrs = match[1];
+		const personasMatch = /\bpersonas=([a-z0-9_,-]+)/i.exec(attrs);
+		if (!personasMatch) continue;
+		const rawCsv = personasMatch[1].toLowerCase();
+		if (rawCsv === 'auto') {
+			pushSignal({
+				kind: 'wire_envelope',
+				personaId: null,
+				rawTag: '[CREW-DRAFT preset=auto]',
+				isFlashMobCommand: false,
+			});
+			continue;
+		}
+		for (const slug of rawCsv.split(',').filter(Boolean)) {
+			const mapped = index.aliasToId.get(slug) ?? (isValidCrewPersonaId(slug) ? slug : null);
+			if (mapped) {
+				pushSignal({
+					kind: 'wire_envelope',
+					personaId: mapped,
+					rawTag: `[CREW-DRAFT ${mapped}]`,
+					isFlashMobCommand: false,
+				});
+			}
+		}
+	}
+
+	// 5. Crew skill / persona file path reads (`plugins/rainmaker/skills/rainmaker/SKILL.md`, etc.)
+	for (const match of text.matchAll(CREW_SKILL_PATH_RE)) {
+		const candidate = match[1].toLowerCase().replace(/-redteam$|-verify$|-postmortem$/, '');
+		const mapped = index.aliasToId.get(candidate);
+		if (mapped) {
+			pushSignal({
+				kind: 'subagent_role',
+				personaId: mapped,
+				rawTag: match[0].trim(),
+				isFlashMobCommand: false,
+			});
+		}
+	}
+
+	// 6. Subagent / skill prompt markers (`You are NeckBeard`, `Read the edgelord skill`)
 	for (const match of text.matchAll(SUBAGENT_ROLE_RE)) {
 		const candidate = match[1].toLowerCase().replace(/-redteam$|-verify$|-postmortem$/, '');
 		const mapped = index.aliasToId.get(candidate);

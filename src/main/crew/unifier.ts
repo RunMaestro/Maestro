@@ -776,6 +776,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			const acc = getPersona(stat.personaId);
 			if (!acc) continue;
 
+			tierAIdempotencyKeys.add(`tierA:${stat.statId}`);
 			if (stat.idempotencyKey) {
 				if (tierAIdempotencyKeys.has(stat.idempotencyKey)) {
 					const dupTokens =
@@ -1063,6 +1064,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	// TIER B: FlashMob Workspace `wave-telemetry.sqlite`, `board.md`, sidecars
 	// -----------------------------------------------------------------------
 	const seenTierBWaveKeys = new Set<string>();
+	const seenTierBLocalRunIds = new Set<string>();
 	for (const ws of filteredWorkspaces) {
 		const boardBySlug = new Map<string, ParsedFlashMobBoard>();
 		for (const board of ws.boards ?? []) {
@@ -1093,6 +1095,160 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 					el.specialtyCounters.vectorsBlocked += ws.sidecars.edgelord.shieldBlocksCount;
 				}
 			}
+
+			// Ingest public `.rainmaker.json` delivered verified backlog items (INV-LLM-07 compliant)
+			const verifiedRmItems = ws.sidecars.rainmaker?.verifiedItems ?? [];
+			for (const item of verifiedRmItems) {
+				if (item.assignedTo.length === 0 || item.valueScore <= 0) continue;
+				const itemTs = item.deliveredAtMs ?? 0;
+				if (itemTs > 0 && !inTimeRange(itemTs, input.sinceMs, input.untilMs)) continue;
+				const perPersonaVv = round2(item.valueScore / item.assignedTo.length);
+				if (perPersonaVv <= 0) continue;
+				const effortId = `rainmaker:${ws.workspaceHash}`;
+				const effortTitle = ws.sidecars.rainmaker?.activeOutcome ?? ws.workspaceLabel;
+
+				for (const rawPersona of item.assignedTo) {
+					const acc = getPersona(rawPersona);
+					if (!acc) continue;
+					const localRunId = `tierB:rainmaker:${ws.workspaceHash}:${item.id}:${acc.personaId}`;
+					seenTierBLocalRunIds.add(localRunId);
+
+					const matchedInTierA =
+						tierASliceKeys.has(`${ws.workspaceHash}::${item.id}::${acc.personaId}`) ||
+						tierASliceKeys.has(`slice::${item.id}::${acc.personaId}`);
+					if (matchedInTierA) continue;
+
+					acc.provenance.add('flashmob_telemetry');
+					acc.tierBRuns += 1;
+					acc.totalTurnsCount += 1;
+					acc.verifiedRunsCount += 1;
+					acc.totalAuditedVv += perPersonaVv;
+					totalAuditedVv += perPersonaVv;
+
+					const sliceKey = `rm:${ws.workspaceHash}:${item.id}`;
+					acc.slicesOwnedKeys.add(sliceKey);
+					acc.distinctEffortKeys.add(effortId);
+					recordSliceGateOutcome(acc, sliceKey, item.reviewRounds <= 1);
+					acc.evaluatedGateRunsCount += 1;
+					effortVerified.add(effortId);
+					recordTimestamp(acc, itemTs);
+
+					acc.candidates.push({
+						candidateId: localRunId,
+						personaId: acc.personaId,
+						sourceTier: 'B',
+						sourceKind: 'flashmob_telemetry',
+						effortId,
+						effortTitle,
+						workspaceHash: ws.workspaceHash,
+						workspaceLabel: ws.workspaceLabel,
+						runId: null,
+						statId: null,
+						flashmobSlug: null,
+						postNumber: null,
+						sliceId: item.id,
+						milestoneId: null,
+						releaseVersion: null,
+						commitSha: null,
+						effectiveVv: perPersonaVv,
+						vvTier: 'tier_b_board',
+						tokensInput: 0,
+						tokensOutput: 0,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						billableTokens: 0,
+						costUsd: null,
+						retryCount: Math.max(0, item.reviewRounds - 1),
+						gatePassed: true,
+						acceptedBy: 'rainmaker',
+						checkerHandle: 'rainmaker',
+						vibesSealVerified: null,
+						hasVerifiedRelease: false,
+						hasCanonOrTeamLink: false,
+						isMultiPersonaEffort: item.assignedTo.length >= 2,
+						isActiveOnTrackOrApproved: true,
+						domainSignals: { slicesVerified: 1 },
+						timestampMs: itemTs,
+						evidenceSnippet: cleanSnippet(`${item.title} (${item.acceptanceProof})`),
+					});
+
+					recordEffortTouch(acc, {
+						effortId,
+						title: effortTitle,
+						projectName: ws.workspaceLabel,
+						status: 'verified',
+						vv: perPersonaVv,
+						tokens: 0,
+						costUsd: null,
+						timestampMs: itemTs,
+					});
+				}
+			}
+
+			// Ingest standalone `.measureup.json` baseline only when no per-item RainMaker items exist
+			const muSummary = ws.sidecars.measureup;
+			if (muSummary && muSummary.verifiedValueTotal > 0 && verifiedRmItems.length === 0) {
+				const muTs = muSummary.updatedAtMs ?? 0;
+				if (muTs === 0 || inTimeRange(muTs, input.sinceMs, input.untilMs)) {
+					const acc = getPersona('measureup');
+					if (acc) {
+						const localRunId = `tierB:measureup:${ws.workspaceHash}:baseline:measureup`;
+						seenTierBLocalRunIds.add(localRunId);
+						acc.provenance.add('flashmob_telemetry');
+						acc.tierBRuns += 1;
+						acc.totalTurnsCount += 1;
+						acc.verifiedRunsCount += 1;
+						acc.totalAuditedVv += muSummary.verifiedValueTotal;
+						totalAuditedVv += muSummary.verifiedValueTotal;
+						recordTimestamp(acc, muTs);
+					}
+				}
+			}
+		}
+
+		// Also ingest standalone `board.md` approved posts with explicit VV awards when wave-telemetry is absent
+		const waveCoveredSlugs = new Set((ws.waveTelemetry ?? []).map((ev) => ev.flashmobSlug));
+		for (const board of ws.boards ?? []) {
+			if (waveCoveredSlugs.has(board.slug)) continue;
+			const boardGatesOk =
+				board.auditGates.disjointOwnership !== 'fail' &&
+				board.auditGates.verified1to4 !== 'fail' &&
+				board.auditGates.idempotentBoard !== 'fail';
+			if (!boardGatesOk) continue;
+
+			for (const post of board.posts) {
+				if (post.verdict !== 'pass' || !post.explicitVvAward) continue;
+				const rawHandle = (post.to !== 'all' ? post.to : post.from).trim().toLowerCase();
+				const brief = board.briefs[rawHandle];
+				const resolved = resolvePersonaFromHandle(brief?.personaName ?? rawHandle);
+				if (!resolved || resolved === 'coordinator') continue;
+				const acc = getPersona(resolved);
+				if (!acc) continue;
+
+				const localRunId = `tierB:board:${ws.workspaceHash}:${board.slug}:p${post.postNumber}:${acc.personaId}`;
+				seenTierBLocalRunIds.add(localRunId);
+				const vv = post.explicitVvAward.vv;
+				acc.provenance.add('flashmob_telemetry');
+				acc.tierBRuns += 1;
+				acc.totalTurnsCount += 1;
+				acc.verifiedRunsCount += 1;
+				acc.totalAuditedVv += vv;
+				totalAuditedVv += vv;
+				const effortId = `flashmob:${board.slug}`;
+				const effortTitle = board.plan?.title ?? board.slug;
+				acc.distinctEffortKeys.add(effortId);
+				effortVerified.add(effortId);
+				recordEffortTouch(acc, {
+					effortId,
+					title: effortTitle,
+					projectName: ws.workspaceLabel,
+					status: 'verified',
+					vv,
+					tokens: 0,
+					costUsd: null,
+					timestampMs: 0,
+				});
+			}
 		}
 
 		for (const ev of ws.waveTelemetry ?? []) {
@@ -1102,6 +1258,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 
 			// Intra-Tier-B dedup on repeated imports
 			const importKey = `${ws.workspaceHash}::${ev.flashmobSlug}::${ev.waveNumber}::${ev.sliceId}::${acc.personaId}::${ev.recordedAtMs}`;
+			seenTierBLocalRunIds.add(
+				`tierB:wave:${ws.workspaceHash}:${ev.flashmobSlug}:${ev.sliceId}:w${ev.waveNumber}:${acc.personaId}`
+			);
 			if (seenTierBWaveKeys.has(importKey)) {
 				suppressedDuplicateTokens += ev.tokensInput + ev.tokensOutput + ev.tokensCacheRead;
 				if (ev.estimatedCostUsd !== null) suppressedDuplicateCostUsd += ev.estimatedCostUsd;
@@ -1308,6 +1467,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	// -----------------------------------------------------------------------
 	const maestroCoveredSessionKeys = new Set<string>();
 	const maestroCoveredCompositeKeys = new Set<string>();
+	const seenTierCLocalRunIds = new Set<string>();
 	const maestroStats = input.maestroStats;
 
 	if (maestroStats && maestroStats.status === 'ok') {
@@ -1317,6 +1477,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 
 			const acc = getPersona(turn.personaId);
 			if (!acc) continue;
+			seenTierCLocalRunIds.add(
+				`tierC:stats:${turn.sessionId}:${turn.startTimeMs}:${acc.personaId}`
+			);
 
 			const grossTok =
 				turn.tokensInput + turn.tokensOutput + turn.tokensCacheRead + turn.tokensCacheWrite;
@@ -1473,12 +1636,22 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	}
 
 	// -----------------------------------------------------------------------
-	// Local Cached Runs (deduplicated against Tier A idempotency keys)
+	// Local Cached Runs (deduplicated against live Tier A / B / C sources)
+	// Preserves per-agent, per-project, per-run VVU history across closed workspaces.
 	// -----------------------------------------------------------------------
 	for (const run of input.localRuns ?? []) {
 		if (!inTimeRange(run.createdAtMs, input.sinceMs, input.untilMs)) continue;
 		if (targetWorkspaceHash !== null && run.workspaceHash !== targetWorkspaceHash) continue;
-		if (run.idempotencyKey && tierAIdempotencyKeys.has(run.idempotencyKey)) {
+		const isDupTierA =
+			tierAIdempotencyKeys.has(run.localRunId) ||
+			(run.idempotencyKey !== null && tierAIdempotencyKeys.has(run.idempotencyKey));
+		const isDupTierB = seenTierBLocalRunIds.has(run.localRunId);
+		const isDupTierC =
+			seenTierCLocalRunIds.has(run.localRunId) ||
+			(run.localRunId.startsWith('tierC:live:') &&
+				run.taskId !== null &&
+				maestroCoveredSessionKeys.has(run.taskId));
+		if (isDupTierA || isDupTierB || isDupTierC) {
 			const dupTok =
 				run.tokensInput + run.tokensOutput + run.tokensCacheRead + run.tokensCacheWrite;
 			suppressedDuplicateTokens += dupTok;
@@ -1489,10 +1662,33 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		if (!acc) continue;
 		const grossTok =
 			run.tokensInput + run.tokensOutput + run.tokensCacheRead + run.tokensCacheWrite;
-		acc.provenance.add('maestro_live');
-		acc.tierCRuns += 1;
+		const isAuditedTier =
+			(run.sourceTier === 'A' || run.sourceTier === 'B') && run.gatePassed && !run.isRetryChurn;
+		const effectiveLocalVv =
+			isAuditedTier && Number.isFinite(run.verifiedValueVv) && run.verifiedValueVv > 0
+				? run.verifiedValueVv
+				: 0;
+
+		if (run.sourceTier === 'A') {
+			acc.provenance.add('crew_ledger');
+			acc.tierARuns += 1;
+		} else if (run.sourceTier === 'B') {
+			acc.provenance.add('flashmob_telemetry');
+			acc.tierBRuns += 1;
+		} else {
+			acc.provenance.add('maestro_live');
+			acc.tierCRuns += 1;
+		}
 		acc.totalTurnsCount += 1;
-		acc.unverifiedRunsCount += 1;
+		if (isAuditedTier) {
+			acc.verifiedRunsCount += 1;
+			if (effectiveLocalVv > 0) {
+				acc.totalAuditedVv += effectiveLocalVv;
+				totalAuditedVv += effectiveLocalVv;
+			}
+		} else {
+			acc.unverifiedRunsCount += 1;
+		}
 		acc.tokensInput += run.tokensInput;
 		acc.tokensOutput += run.tokensOutput;
 		acc.tokensCacheRead += run.tokensCacheRead;
@@ -1501,9 +1697,11 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 		if (run.costUsd !== null || grossTok > 0) acc.pricedTurnsCount += 1;
 		if (run.costUsd !== null) {
 			acc.totalCostUsd += run.costUsd;
-			acc.unverifiedCostUsd += run.costUsd;
+			if (!isAuditedTier) {
+				acc.unverifiedCostUsd += run.costUsd;
+				acc.hasUnverifiedCost = true;
+			}
 			acc.hasAnyPricedTurn = true;
-			acc.hasUnverifiedCost = true;
 			totalReconciledCostSum += run.costUsd;
 			hasAnyReconciledCost = true;
 		}
@@ -1515,6 +1713,18 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 					endMs: run.createdAtMs,
 				});
 			}
+		}
+		if (run.effortId || run.flashmobSlug) {
+			recordEffortTouch(acc, {
+				effortId: run.effortId ?? `flashmob:${run.flashmobSlug}`,
+				title: run.effortLabel || run.flashmobSlug || run.summary || 'Crew Run',
+				projectName: run.workspaceLabel || 'Workspace',
+				status: isAuditedTier ? 'verified' : 'active',
+				vv: effectiveLocalVv,
+				tokens: grossTok,
+				costUsd: run.costUsd,
+				timestampMs: run.createdAtMs,
+			});
 		}
 		recordTimestamp(acc, run.createdAtMs);
 	}

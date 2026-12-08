@@ -9,6 +9,7 @@ import {
 	type CrewExecFileResult,
 	type CrewSettingsStore,
 } from '../../../main/crew';
+import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
 import { hasForbiddenCrewDtoKeys, isCrewDossierFirewallIntact } from '../../../shared/crew';
 import type { CrewStateDelta } from '../../../shared/crew/types';
 
@@ -254,6 +255,63 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 		expect(svgExport.content).not.toContain('/Users/alice');
 	});
 
+	it('preserves local installation paths in setup progress events and Crew settings while keeping workspace/export path redaction intact', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const fakeCloneTarget = '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob';
+		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git' && req.args[0] === 'clone') {
+				return {
+					exitCode: 0,
+					stdout: '',
+					stderr: `Cloning into '${fakeCloneTarget}'...\nAuthorization: Bearer secret-token-1234567890`,
+				};
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return { exitCode: 0, stdout: 'Installed personas', stderr: '' };
+			}
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.4.0', stderr: '' };
+			}
+			return { exitCode: 0, stdout: JSON.stringify({ ok: true, summary: 'ok' }), stderr: '' };
+		});
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			reposDirOverride: path.join(tmpDir, 'repos'),
+			homeDir: tmpDir,
+			watchLedgerWal: false,
+			setupCommandRunner: setupRunner,
+		});
+		activeServices.push(service);
+
+		const progressLogs: string[] = [];
+		const unsub = service.onSetupProgress((ev) => {
+			progressLogs.push(...ev.logTail);
+		});
+
+		await service.installCrew({ preset: 'founding-5', antigravityMode: 'skills' });
+		unsub();
+
+		const joined = progressLogs.join('\n');
+		expect(joined).toContain(`Cloning into '${fakeCloneTarget}'...`);
+		expect(joined).not.toContain('[REDACTED_PATH]');
+		expect(joined).not.toContain('secret-token-1234567890');
+		expect(joined).toContain('[REDACTED_BEARER_TOKEN]');
+
+		// Local settings path overrides are also preserved unredacted
+		const updated = service.updateSettings({
+			configDirOverride: '/Users/alice/.config/crew',
+			reposDirOverride: '/Users/alice/.local/share/crew-flashmob/repos',
+		});
+		expect(updated.configDirOverride).toBe('/Users/alice/.config/crew');
+		expect(updated.reposDirOverride).toBe('/Users/alice/.local/share/crew-flashmob/repos');
+		const fetched = service.getSettings();
+		expect(fetched.configDirOverride).toBe('/Users/alice/.config/crew');
+		expect(fetched.reposDirOverride).toBe('/Users/alice/.local/share/crew-flashmob/repos');
+	});
+
 	it('runs end-to-end Chaos Drill returning BULLETPROOF and confirms entire src/main/crew/ is 100% Electron-free and dash-clean', async () => {
 		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
 		const service = new CrewService({
@@ -280,5 +338,319 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 			);
 			expect(content, `${file} must have zero em/en dashes`).not.toMatch(/[\u2013\u2014]/);
 		}
+	});
+
+	it('persists per-agent, per-project, per-run VVU stats locally in crew-cache.sqlite and surfaces real vvuStats on getRoster()', () => {
+		const cache = new CrewCacheDB(cacheDbPath);
+		cache.initialize();
+		const baseTs = Date.now() - 60_000;
+		cache.upsertLocalPersonaRun({
+			localRunId: 'tierB:board:proj-a:slug-1:p1:neckbeard',
+			taskId: 'proj-a:slug-1',
+			idempotencyKey: 'tierB:board:proj-a:slug-1:p1:neckbeard',
+			personaId: 'neckbeard',
+			workspaceHash: 'proj-a',
+			workspaceLabel: 'Project Alpha',
+			effortId: 'flashmob:slug-1',
+			effortLabel: 'Auth Hardening',
+			flashmobSlug: 'slug-1',
+			sliceId: 'auth',
+			summary: 'Hardened OAuth token rotation',
+			sourceTier: 'B',
+			workflowMode: 'standard',
+			acceptedBy: 'rainmaker',
+			tokensInput: 4000,
+			tokensOutput: 1200,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.04,
+			durationMs: 12_000,
+			verifiedValueVv: 4.5,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: baseTs,
+		});
+		cache.upsertLocalPersonaRun({
+			localRunId: 'tierB:board:proj-b:slug-2:p2:neckbeard',
+			taskId: 'proj-b:slug-2',
+			idempotencyKey: 'tierB:board:proj-b:slug-2:p2:neckbeard',
+			personaId: 'neckbeard',
+			workspaceHash: 'proj-b',
+			workspaceLabel: 'Project Beta',
+			effortId: 'flashmob:slug-2',
+			effortLabel: 'Rate Limiter',
+			flashmobSlug: 'slug-2',
+			sliceId: 'limits',
+			summary: 'Added atomic token bucket',
+			sourceTier: 'B',
+			workflowMode: 'standard',
+			acceptedBy: 'executive',
+			tokensInput: 3500,
+			tokensOutput: 900,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.03,
+			durationMs: 9_000,
+			verifiedValueVv: 6.0,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: baseTs + 20_000,
+		});
+		// Failed/unverified run must contribute 0 VVU (INV-14 Honest VV) while still tracking the run
+		cache.upsertLocalPersonaRun({
+			localRunId: 'tierC:stats:sess-9:123:neckbeard',
+			taskId: 'sess-9',
+			idempotencyKey: 'tierC:stats:sess-9:123:neckbeard',
+			personaId: 'neckbeard',
+			workspaceHash: 'proj-b',
+			workspaceLabel: 'Project Beta',
+			effortId: null,
+			effortLabel: '',
+			flashmobSlug: null,
+			sliceId: null,
+			summary: 'Unverified exploratory turn',
+			sourceTier: 'C',
+			workflowMode: 'standard',
+			acceptedBy: null,
+			tokensInput: 1000,
+			tokensOutput: 200,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.01,
+			durationMs: 3_000,
+			verifiedValueVv: 99,
+			gatePassed: false,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 0,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: baseTs + 40_000,
+		});
+		cache.close();
+
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'all' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		const roster = service.getRoster();
+		const nb = roster.find((p) => p.id === 'neckbeard');
+		expect(nb?.vvuStats).toEqual({
+			totalVvu: 10.5,
+			runsCount: 3,
+			projectsCount: 2,
+			sparkline: [4.5, 6, 0],
+			lastRunAtMs: baseTs + 40_000,
+		});
+	});
+
+	it('ingests standalone public-repo VVU from .rainmaker.json and board.md [CREW-SYNC vv=...] with ZERO Crew Desktop ledger.db', async () => {
+		const wsRoot = path.join(tmpDir, 'public-crew-project');
+		fs.mkdirSync(path.join(wsRoot, '.crew', 'flashmob', 'oauth-sprint'), { recursive: true });
+
+		// Public `.rainmaker.json` matching RainMaker/hooks/ledger.js schema (including churn-capped & unverified items)
+		fs.writeFileSync(
+			path.join(wsRoot, '.rainmaker.json'),
+			JSON.stringify({
+				activeOutcome: 'Harden OAuth and polish Crew DAG',
+				approvedBacklog: [
+					{
+						id: 'VAL-01',
+						title: 'Ship zero-overlap DAG router',
+						status: 'delivered',
+						verified: true,
+						valueScore: 12,
+						assignedTo: ['hipster', 'neckbeard'],
+						acceptanceProof: 'glass.js --verify-diagram valid=true errors=[]',
+						reviewRounds: 1,
+						deliveredAtIso: '2026-12-08T01:00:00.000Z',
+					},
+					{
+						id: 'VAL-02',
+						title: 'Churn-capped slice exceeds INV-LLM-07',
+						status: 'delivered',
+						verified: true,
+						valueScore: 50,
+						assignedTo: ['neckbeard'],
+						acceptanceProof: 'eventually merged',
+						reviewRounds: 4,
+					},
+					{
+						id: 'VAL-03',
+						title: 'Missing acceptance proof',
+						status: 'delivered',
+						verified: true,
+						valueScore: 30,
+						assignedTo: ['hipster'],
+						acceptanceProof: '',
+						reviewRounds: 1,
+					},
+				],
+			}),
+			'utf8'
+		);
+
+		// Public FlashMob `board.md` with `[CREW-SYNC ... from=rainmaker ... vv=8.5]` on an APPROVED post
+		fs.writeFileSync(
+			path.join(wsRoot, '.crew', 'flashmob', 'oauth-sprint', 'board.md'),
+			[
+				'<!-- crew-board:v1 flashmob=oauth-sprint -->',
+				'',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @edgelord worker @neckbeard verifier',
+				'<!-- /post -->',
+				'',
+				'<!-- post 2 from=coordinator to=edgelord -->',
+				'You are EdgeLord',
+				'You own: `src/security/replay.ts`',
+				'<!-- /post -->',
+				'',
+				'<!-- post 3 from=coordinator to=neckbeard -->',
+				'You are NeckBeard',
+				'Check these workers: @edgelord',
+				'<!-- /post -->',
+				'',
+				'<!-- post 4 from=neckbeard to=edgelord -->',
+				'[CREW-SYNC id=SYNC-09 from=rainmaker to=edgelord kind=vv-digest vv=8.5]',
+				'APPROVED - replay attack vector blocked and verified.',
+				'<!-- /post -->',
+				'',
+			].join('\n'),
+			'utf8'
+		);
+
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'all' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: path.join(tmpDir, 'empty-config-no-ledger'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-pub-1', workspaceRoot: wsRoot }],
+		});
+		activeServices.push(service);
+
+		const roster = service.getRoster();
+		const hipster = roster.find((p) => p.id === 'hipster');
+		const neckbeard = roster.find((p) => p.id === 'neckbeard');
+		const edgelord = roster.find((p) => p.id === 'edgelord');
+
+		// VAL-01 (12 VV) split evenly across hipster (6) & neckbeard (6); VAL-02 (>3 rounds) & VAL-03 (no proof) = 0 VV!
+		expect(hipster?.vvuStats?.totalVvu).toBe(6);
+		expect(hipster?.vvuStats?.runsCount).toBe(1);
+		expect(hipster?.vvuStats?.projectsCount).toBe(1);
+
+		expect(neckbeard?.vvuStats?.totalVvu).toBe(6);
+		expect(neckbeard?.vvuStats?.runsCount).toBe(1);
+
+		// Board [CREW-SYNC from=rainmaker vv=8.5] on APPROVED post credited 8.5 VV to edgelord
+		expect(edgelord?.vvuStats?.totalVvu).toBe(8.5);
+		expect(edgelord?.vvuStats?.runsCount).toBe(1);
+
+		// Dossier reflects exact audited VV without double-counting persisted local runs!
+		const hipsterDossier = await service.getDossier({ personaId: 'hipster' });
+		expect(hipsterDossier.auditedMetrics.totalAuditedVv).toBe(6);
+		const edgelordDossier = await service.getDossier({ personaId: 'edgelord' });
+		expect(edgelordDossier.auditedMetrics.totalAuditedVv).toBe(8.5);
+	});
+
+	it('re-reads updated board.md from disk on listTasks and getTaskGraph without requiring restart or manual refresh', () => {
+		const wsRoot = path.join(tmpDir, 'live-board-ws');
+		const fmDir = path.join(wsRoot, '.crew', 'flashmob', 'public-release-audit');
+		fs.mkdirSync(fmDir, { recursive: true });
+		const boardPath = path.join(fmDir, 'board.md');
+
+		const initialBoard = [
+			'<!-- crew-board:v1 flashmob=public-release-audit -->',
+			'<!-- post 1 from=coordinator to=all -->',
+			'Roster: @code-arch implement @reviewer-1 verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=coordinator to=code-arch -->',
+			'You are NeckBeard (implement).',
+			'You own: src/a.ts',
+			'<!-- /post -->',
+			'<!-- post 3 from=coordinator to=reviewer-1 -->',
+			'You are NeckBeard (verify).',
+			'Check these workers: code-arch',
+			'<!-- /post -->',
+			'<!-- post 4 from=reviewer-1 to=code-arch -->',
+			'CHANGES REQUESTED: fix missing bounds check.',
+			'<!-- /post -->',
+			'<!-- /crew-board -->',
+		].join('\n');
+		fs.writeFileSync(boardPath, initialBoard, 'utf8');
+
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'all' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: path.join(tmpDir, 'empty-config-live'),
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-live', workspaceRoot: wsRoot }],
+		});
+		activeServices.push(service);
+
+		const beforeTasks = service.listTasks();
+		expect(beforeTasks).toHaveLength(1);
+		expect(beforeTasks[0].status).not.toBe('completed');
+		const beforeGraph = service.getTaskGraph({ taskId: beforeTasks[0].taskId });
+		expect(beforeGraph?.nodes.find((n) => n.id === 'code-arch')?.status).toBe('changes_requested');
+
+		// Simulate an agent fixing the fault on disk while CrewService already has cachedWorkspaces populated
+		const fixedBoard = initialBoard.replace(
+			'<!-- /crew-board -->',
+			[
+				'<!-- post 5 from=reviewer-1 to=code-arch -->',
+				'APPROVED / PASS: bounds check verified.',
+				'<!-- /post -->',
+				'<!-- /crew-board -->',
+			].join('\n')
+		);
+		fs.writeFileSync(boardPath, fixedBoard, 'utf8');
+
+		const afterTasks = service.listTasks();
+		expect(afterTasks[0].status).toBe('completed');
+		expect(afterTasks[0].progressPct).toBe(100);
+		const afterGraph = service.getTaskGraph({ taskId: afterTasks[0].taskId });
+		expect(afterGraph?.overallProgressPct).toBe(100);
+		expect(afterGraph?.nodes.find((n) => n.id === 'code-arch')?.status).toBe('verified');
+		expect(afterGraph?.nodes.find((n) => n.id === 'coordinator')?.status).toBe('verified');
+		expect(afterGraph?.nodes.find((n) => n.id === 'coordinator')?.reviewRounds).toBe(0);
 	});
 });

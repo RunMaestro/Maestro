@@ -20,6 +20,8 @@
  *   installs, and cache handles (`0` leaked handles).
  */
 
+import * as fs from 'fs';
+import * as os from 'os';
 import * as path from 'path';
 import {
 	CREW_CONTRIBUTION_HORIZONS,
@@ -28,6 +30,7 @@ import {
 	MAX_IPC_PAYLOAD_BYTES,
 	normalizeCrewPostureAutonomy,
 } from '../../shared/crew/constants';
+import { validateCrewDirectiveTemplate } from '../../shared/crew/promptGuardrails';
 import type {
 	CrewAnalyticsRequest,
 	CrewBanterHistoryFilter,
@@ -42,6 +45,7 @@ import type {
 	CrewExecutiveReviewRequest,
 	CrewFederationSnapshotRequest,
 	CrewHighlightsRequest,
+	CrewLocalInferenceProbeRequest,
 	CrewMeterRequest,
 	CrewPersonaPackToggleRequest,
 	CrewPostureGetRequest,
@@ -79,6 +83,7 @@ import {
 	type CrewFederationPeerSnapshot,
 	type CrewFederationPeerSummary,
 	type CrewGraphModel,
+	type CrewLocalInferenceProbeResult,
 	type CrewMeterSnapshot,
 	type CrewPersonaPackSummary,
 	type CrewPersonaPackTrustStatus,
@@ -155,6 +160,12 @@ import {
 } from './ingestors/wave-telemetry-reader';
 import { CrewWorkspaceWatcher, type WatchedWorkspaceTarget } from './ingestors/workspace-watcher';
 import {
+	assertLoopbackInferenceEndpoint,
+	DEFAULT_CREW_LOCAL_INFERENCE_CONFIG,
+	normalizeCrewLocalInferenceConfig,
+	probeLoopbackLocalInference,
+} from './local-inference';
+import {
 	exportCrewGraphToMermaid,
 	exportCrewGraphToSvg,
 	projectCrewTaskGraph,
@@ -170,6 +181,7 @@ import { exportCrewDagAsPlaybook } from './playbook-exporter';
 import { generateStandupDigest, type StandupAiPolishDeps } from './standup-service';
 import { evaluatePersonaTrophyCase } from './trophy-evaluator';
 import {
+	computeEffectiveVerifiedValue,
 	unifyCrewTelemetry,
 	type UnifierWorkspaceInput,
 	type UnifyCrewTelemetryOutput,
@@ -189,6 +201,9 @@ export const DEFAULT_CREW_SETTINGS: CrewSettings = {
 	banterMode: 'deterministic',
 	spotlightAiPolishEnabled: false,
 	spotlightProvider: 'auto',
+	localInference: { ...DEFAULT_CREW_LOCAL_INFERENCE_CONFIG },
+	powerUserMode: false,
+	customDraftDirectiveTemplate: null,
 	workspaceScope: 'current',
 	defaultWindowMode: 'rolling',
 	autonomyLevel: 'strategic',
@@ -359,6 +374,7 @@ export class CrewService {
 	private readonly throttleMs: number;
 	private readonly now: () => number;
 	private readonly explicitUserDataDir: string | null;
+	private readonly homeDir: string;
 	private readonly standupAiPolishDeps?: StandupAiPolishDeps;
 
 	private started = false;
@@ -368,6 +384,8 @@ export class CrewService {
 	private cachedLedger: CrewLedgerSnapshot | null = null;
 	private cachedMaestroStats: TierCStatsSnapshot | null = null;
 	private cachedWorkspaces: WorkspaceRuntimeData[] = [];
+	private lastWorkspaceFsStamp = '';
+	private lastWorkspaceTargetsKey = '';
 
 	private readonly changeListeners = new Set<(delta: CrewStateDelta) => void>();
 	private readonly setupProgressListeners = new Set<(event: CrewSetupProgressEvent) => void>();
@@ -383,6 +401,7 @@ export class CrewService {
 		this.throttleMs = Math.max(IPC_THROTTLE_MS, options.throttleMs ?? IPC_THROTTLE_MS);
 		this.now = options.now ?? (() => Date.now());
 		this.explicitUserDataDir = options.userDataDir ?? null;
+		this.homeDir = options.homeDir ?? os.homedir();
 		this.standupAiPolishDeps = options.standupAiPolishDeps;
 
 		const persisted = this.readSettingsInternal();
@@ -398,8 +417,46 @@ export class CrewService {
 				if (this.cacheDb.isOpen()) {
 					try {
 						this.cacheDb.upsertSessionAttribution(attr);
+						const matchedWs = this.cachedWorkspaces.find(
+							(w) => w.workspaceHash === attr.workspaceHash
+						);
+						this.cacheDb.upsertLocalPersonaRun({
+							localRunId: `tierC:live:${attr.sessionId}:${attr.personaId.toLowerCase()}`,
+							taskId: attr.sessionId,
+							idempotencyKey: `tierC:live:${attr.sessionId}:${attr.personaId.toLowerCase()}`,
+							personaId: attr.personaId.toLowerCase(),
+							workspaceHash: attr.workspaceHash,
+							workspaceLabel: matchedWs?.workspaceLabel ?? '',
+							effortId: null,
+							effortLabel: '',
+							flashmobSlug: null,
+							sliceId: null,
+							summary: `Live Maestro session attribution (${attr.source})`,
+							sourceTier: 'C',
+							workflowMode: 'standard',
+							acceptedBy: null,
+							tokensInput: 0,
+							tokensOutput: 0,
+							tokensCacheRead: 0,
+							tokensCacheWrite: 0,
+							costUsd: null,
+							durationMs: 0,
+							verifiedValueVv: 0,
+							gatePassed: false,
+							isRetryChurn: false,
+							bloatCutUsd: 0,
+							slicesVerified: 0,
+							frictionRemoved: 0,
+							vectorsBlocked: 0,
+							invariantsLocked: 0,
+							rootCausesResolved: 0,
+							liveGlassProofs: 0,
+							openCriticalRisks: 0,
+							receiptsJson: '[]',
+							createdAtMs: attr.createdAtMs,
+						});
 					} catch {
-						// Best-effort attribution persistence
+						// Best-effort attribution & local run persistence
 					}
 				}
 				this.scheduleDelta({ kind: 'task_updated', personaId: attr.personaId });
@@ -414,6 +471,12 @@ export class CrewService {
 					this.cachedLedger = null;
 					this.scheduleDelta({ kind: 'dossier_invalidated' });
 				} else {
+					try {
+						this.collectWorkspaceRuntimeData();
+						this.syncLocalRunLedger();
+					} catch {
+						// Best-effort live workspace rescan
+					}
 					this.scheduleDelta({ kind: 'graph_updated', taskId: ev.workspaceHash });
 				}
 			},
@@ -561,6 +624,10 @@ export class CrewService {
 				this.deltaTimer = null;
 			}
 		} else {
+			this.lastWorkspaceFsStamp = '';
+			if (this.started) {
+				this.watcher.setWorkspaces(this.getActiveWorkspaces());
+			}
 			this.watcher.resume();
 			if (this.pendingDelta) {
 				this.flushPendingDelta();
@@ -635,7 +702,7 @@ export class CrewService {
 	}
 
 	private emitSetupProgress(event: CrewSetupProgressEvent): void {
-		const scrubbed = this.scrub(event, false);
+		const scrubbed = this.scrub(event, false, undefined, { redactPaths: false });
 		for (const listener of this.setupProgressListeners) {
 			try {
 				listener(scrubbed);
@@ -649,11 +716,21 @@ export class CrewService {
 	// Internal Data Ingestion & Unification
 	// -----------------------------------------------------------------------
 
-	private scrub<T>(payload: T, sanitized = false, workspaceHashSeed?: string): T {
+	private scrub<T>(
+		payload: T,
+		sanitized = false,
+		workspaceHashSeed?: string,
+		options: { redactPaths?: boolean; redactEmails?: boolean } = {}
+	): T {
+		// Never mangle the user's own local desktop UI with [REDACTED_PATH] / [REDACTED_EMAIL].
+		// Explicit share/export calls pass `sanitized: true` (or call `redactCrewPayload` directly),
+		// which enforces full path + email + codename redaction.
 		return redactCrewPayload(payload, {
 			sanitized,
 			workspaceHashSeed,
 			nowMs: this.now(),
+			redactPaths: sanitized ? true : (options.redactPaths ?? false),
+			redactEmails: sanitized ? true : (options.redactEmails ?? false),
 		}).data;
 	}
 
@@ -687,6 +764,16 @@ export class CrewService {
 				typeof rec.spotlightProvider === 'string' && rec.spotlightProvider.trim()
 					? rec.spotlightProvider.trim()
 					: DEFAULT_CREW_SETTINGS.spotlightProvider,
+			localInference: normalizeCrewLocalInferenceConfig(
+				rec.localInference,
+				DEFAULT_CREW_LOCAL_INFERENCE_CONFIG
+			),
+			powerUserMode: Boolean(rec.powerUserMode),
+			customDraftDirectiveTemplate: (() => {
+				if (typeof rec.customDraftDirectiveTemplate !== 'string') return null;
+				const validated = validateCrewDirectiveTemplate(rec.customDraftDirectiveTemplate);
+				return validated.ok ? validated.normalized : null;
+			})(),
 			workspaceScope: rec.workspaceScope === 'all' ? 'all' : 'current',
 			defaultWindowMode: rec.defaultWindowMode === 'calendar' ? 'calendar' : 'rolling',
 			autonomyLevel: DEFAULT_CREW_SETTINGS.autonomyLevel,
@@ -701,8 +788,60 @@ export class CrewService {
 		};
 	}
 
+	/**
+	 * Lightweight stat fingerprint over active workspace FlashMob boards, plans, telemetry,
+	 * and root persona sidecars so any disk edit (even while Crew HQ was parked or unfocused)
+	 * immediately invalidates `cachedWorkspaces` without redundant full re-parses when unchanged.
+	 */
+	private computeWorkspaceFsStamp(targets: readonly WatchedWorkspaceTarget[]): string {
+		const parts: string[] = [];
+		const statToken = (filePath: string): string => {
+			try {
+				const st = fs.statSync(filePath);
+				return `${Math.trunc(st.mtimeMs)}:${st.size}`;
+			} catch {
+				return '0';
+			}
+		};
+
+		for (const t of targets) {
+			const root = t.workspaceRoot;
+			parts.push(`${t.workspaceId}|${root}`);
+			const fmRoot = path.join(root, '.crew', 'flashmob');
+			try {
+				const entries = fs
+					.readdirSync(fmRoot, { withFileTypes: true })
+					.filter((d) => d.isDirectory())
+					.map((d) => d.name)
+					.sort()
+					.slice(0, 64);
+				parts.push(`fm:${entries.length}`);
+				for (const slug of entries) {
+					const dir = path.join(fmRoot, slug);
+					parts.push(
+						`${slug}:${statToken(path.join(dir, 'board.md'))}:${statToken(path.join(dir, 'plan.json'))}`
+					);
+				}
+			} catch {
+				parts.push('fm:none');
+			}
+			parts.push(
+				`wt:${statToken(path.join(root, '.local', 'wave-telemetry.sqlite'))}:${statToken(path.join(root, '.local', 'wave-telemetry.sqlite-wal'))}`
+			);
+			parts.push(
+				`sc:${statToken(path.join(root, '.rainmaker.json'))}:${statToken(path.join(root, '.measureup.json'))}:${statToken(path.join(root, '.crew.json'))}`
+			);
+		}
+		return parts.join(';');
+	}
+
 	private collectWorkspaceRuntimeData(): WorkspaceRuntimeData[] {
 		const targets = this.getActiveWorkspaces();
+		const targetsKey = targets.map((t) => `${t.workspaceId}:${t.workspaceRoot}`).join('|');
+		if (this.started && targetsKey !== this.lastWorkspaceTargetsKey) {
+			this.watcher.setWorkspaces(targets);
+		}
+		const fsStamp = this.computeWorkspaceFsStamp(targets);
 		const out: WorkspaceRuntimeData[] = [];
 		for (const t of targets) {
 			const wsHash = hashWorkspacePath(t.workspaceRoot);
@@ -721,7 +860,387 @@ export class CrewService {
 			});
 		}
 		this.cachedWorkspaces = out;
+		this.lastWorkspaceTargetsKey = targetsKey;
+		this.lastWorkspaceFsStamp = fsStamp;
 		return out;
+	}
+
+	private ensureFreshWorkspaceData(): WorkspaceRuntimeData[] {
+		const targets = this.getActiveWorkspaces();
+		if (targets.length === 0) {
+			if (this.cachedWorkspaces.length > 0 || this.lastWorkspaceTargetsKey !== '') {
+				this.cachedWorkspaces = [];
+				this.lastWorkspaceTargetsKey = '';
+				this.lastWorkspaceFsStamp = '';
+				if (this.started) {
+					this.watcher.setWorkspaces([]);
+				}
+			}
+			return this.cachedWorkspaces;
+		}
+		const targetsKey = targets.map((t) => `${t.workspaceId}:${t.workspaceRoot}`).join('|');
+		const fsStamp = this.computeWorkspaceFsStamp(targets);
+		if (
+			this.cachedWorkspaces.length === 0 ||
+			targetsKey !== this.lastWorkspaceTargetsKey ||
+			fsStamp !== this.lastWorkspaceFsStamp
+		) {
+			return this.collectWorkspaceRuntimeData();
+		}
+		return this.cachedWorkspaces;
+	}
+
+	/**
+	 * Persist every observed run across Tier A (`ledger.db`), Tier B (FlashMob `wave-telemetry.sqlite`
+	 * & `board.md`), and Tier C (Maestro `stats.db` attributed turns) into local `crew_persona_runs_local`
+	 * so per-agent, per-project, per-run VVU stats survive across projects and restarts.
+	 */
+	private syncLocalRunLedger(): void {
+		if (!this.cacheDb.isOpen()) return;
+		const nowMs = this.now();
+
+		// 1. Tier A (`ledger.db` persona_run_stats)
+		if (this.cachedLedger && this.cachedLedger.ledgerStatus === 'connected') {
+			const effortsById = new Map(this.cachedLedger.efforts.map((e) => [e.effortId, e]));
+			const runsById = new Map(this.cachedLedger.runs.map((r) => [r.runId, r]));
+
+			for (const stat of this.cachedLedger.personaRunStats) {
+				const personaId = stat.personaId.trim().toLowerCase();
+				if (!personaId) continue;
+				const effort = stat.effortId ? effortsById.get(stat.effortId) : undefined;
+				const linkedRun = stat.runId ? runsById.get(stat.runId) : undefined;
+				const workflowMode: 'standard' | 'fast' =
+					stat.workflowMode === 'fast' || linkedRun?.workflowMode === 'fast' ? 'fast' : 'standard';
+				const effectiveVv = computeEffectiveVerifiedValue({
+					valueScore: stat.effectiveVerifiedValueVv || stat.rawVerifiedValueVv,
+					gatePassed: stat.gatePassed,
+					acceptedBy: stat.acceptedBy,
+					isRetryChurn: stat.isRetryChurn,
+					workflowMode,
+				});
+				const wsHash = effort?.workspaceHash ?? 'ledger-workspace';
+				const wsLabel = effort?.workspaceLabel ?? 'Workspace';
+				const localRunId = `tierA:${stat.statId}`;
+				try {
+					this.cacheDb.upsertLocalPersonaRun({
+						localRunId,
+						taskId: stat.runId ?? stat.effortId,
+						idempotencyKey: stat.idempotencyKey ?? localRunId,
+						personaId,
+						workspaceHash: wsHash,
+						workspaceLabel: wsLabel,
+						effortId: stat.effortId,
+						effortLabel: effort?.title ?? '',
+						flashmobSlug: null,
+						sliceId: stat.sliceId ?? linkedRun?.sliceId ?? null,
+						summary: stat.currentFocus || effort?.title || 'Crew Ledger Run',
+						sourceTier: 'A',
+						workflowMode,
+						acceptedBy: stat.acceptedBy,
+						tokensInput: stat.tokensInput,
+						tokensOutput: stat.tokensOutput,
+						tokensCacheRead: stat.tokensCacheRead,
+						tokensCacheWrite: stat.tokensCacheWrite,
+						costUsd: stat.costUsd,
+						durationMs:
+							linkedRun?.endedAtMs && linkedRun.startedAtMs
+								? Math.max(0, linkedRun.endedAtMs - linkedRun.startedAtMs)
+								: 0,
+						verifiedValueVv: effectiveVv,
+						gatePassed: stat.gatePassed,
+						isRetryChurn: stat.isRetryChurn,
+						bloatCutUsd: stat.bloatCutUsd,
+						slicesVerified: stat.slicesVerified,
+						frictionRemoved: stat.frictionRemoved,
+						vectorsBlocked: stat.vectorsBlocked,
+						invariantsLocked: 0,
+						rootCausesResolved: 0,
+						liveGlassProofs: 0,
+						openCriticalRisks: stat.openCriticalRisks,
+						receiptsJson: '[]',
+						createdAtMs: stat.createdAtMs || nowMs,
+					});
+				} catch {
+					// Best-effort local persistence
+				}
+			}
+		}
+
+		// 2. Tier B (FlashMob workspaces: wave-telemetry.sqlite + verified board.md posts)
+		for (const ws of this.cachedWorkspaces) {
+			const boardBySlug = new Map(ws.boards.map((b) => [b.slug, b]));
+			const coveredBoardSlugs = new Set<string>();
+
+			for (const ev of ws.waveTelemetry) {
+				const personaId = ev.personaId.trim().toLowerCase();
+				if (!personaId) continue;
+				coveredBoardSlugs.add(ev.flashmobSlug);
+				const board = boardBySlug.get(ev.flashmobSlug);
+				const boardGatesOk = board
+					? board.auditGates.disjointOwnership !== 'fail' &&
+						board.auditGates.verified1to4 !== 'fail' &&
+						board.auditGates.idempotentBoard !== 'fail'
+					: true;
+				const checkerIsDistinct =
+					ev.checkerHandle !== null && ev.checkerHandle.trim().toLowerCase() !== personaId;
+				const slicePassed = ev.checkerVerdict === 'pass' && checkerIsDistinct && boardGatesOk;
+				const explicitPost = board?.posts.find(
+					(p) =>
+						p.explicitVvAward !== null &&
+						(p.from.toLowerCase().includes(personaId) || p.to.toLowerCase().includes(personaId))
+				);
+				const vv =
+					slicePassed && explicitPost?.explicitVvAward && ev.retryCount === 0
+						? explicitPost.explicitVvAward.vv
+						: 0;
+				const localRunId = `tierB:wave:${ws.workspaceHash}:${ev.flashmobSlug}:${ev.sliceId}:w${ev.waveNumber}:${personaId}`;
+				try {
+					this.cacheDb.upsertLocalPersonaRun({
+						localRunId,
+						taskId: `${ws.workspaceHash}:${ev.flashmobSlug}`,
+						idempotencyKey: localRunId,
+						personaId,
+						workspaceHash: ws.workspaceHash,
+						workspaceLabel: ws.workspaceLabel,
+						effortId: `flashmob:${ev.flashmobSlug}`,
+						effortLabel: board?.plan?.title ?? ev.flashmobSlug,
+						flashmobSlug: ev.flashmobSlug,
+						sliceId: ev.sliceId || null,
+						summary: `FlashMob ${ev.flashmobSlug} slice ${ev.sliceId}`,
+						sourceTier: 'B',
+						workflowMode: 'standard',
+						acceptedBy: explicitPost?.explicitVvAward?.acceptedBy ?? null,
+						tokensInput: ev.tokensInput,
+						tokensOutput: ev.tokensOutput,
+						tokensCacheRead: ev.tokensCacheRead,
+						tokensCacheWrite: 0,
+						costUsd: ev.estimatedCostUsd,
+						durationMs: Math.max(0, ev.latencyMs),
+						verifiedValueVv: vv,
+						gatePassed: slicePassed,
+						isRetryChurn: ev.retryCount > 0,
+						bloatCutUsd: 0,
+						slicesVerified: slicePassed ? 1 : 0,
+						frictionRemoved: 0,
+						vectorsBlocked: 0,
+						invariantsLocked: 0,
+						rootCausesResolved: 0,
+						liveGlassProofs: 0,
+						openCriticalRisks: 0,
+						receiptsJson: '[]',
+						createdAtMs: ev.recordedAtMs || nowMs,
+					});
+				} catch {
+					// Best-effort local persistence
+				}
+			}
+
+			// Also persist board.md explicit VV awards / passed slices when wave-telemetry.sqlite is absent
+			for (const board of ws.boards) {
+				if (coveredBoardSlugs.has(board.slug)) continue;
+				const boardGatesOk =
+					board.auditGates.disjointOwnership !== 'fail' &&
+					board.auditGates.verified1to4 !== 'fail' &&
+					board.auditGates.idempotentBoard !== 'fail';
+				for (const post of board.posts) {
+					if (post.verdict !== 'pass' && !post.explicitVvAward) continue;
+					const rawHandle = (post.to !== 'all' && post.verdict === 'pass' ? post.to : post.from)
+						.trim()
+						.toLowerCase();
+					const brief = board.briefs[rawHandle];
+					const personaId = (brief?.personaName ?? rawHandle)
+						.trim()
+						.toLowerCase()
+						.replace(/[^a-z0-9_-]/g, '');
+					if (!personaId || personaId === 'coordinator' || personaId === 'all') continue;
+					const gatePassed = post.verdict === 'pass' && boardGatesOk;
+					const vv = gatePassed && post.explicitVvAward ? post.explicitVvAward.vv : 0;
+					const localRunId = `tierB:board:${ws.workspaceHash}:${board.slug}:p${post.postNumber}:${personaId}`;
+					try {
+						this.cacheDb.upsertLocalPersonaRun({
+							localRunId,
+							taskId: `${ws.workspaceHash}:${board.slug}`,
+							idempotencyKey: localRunId,
+							personaId,
+							workspaceHash: ws.workspaceHash,
+							workspaceLabel: ws.workspaceLabel,
+							effortId: `flashmob:${board.slug}`,
+							effortLabel: board.plan?.title ?? board.slug,
+							flashmobSlug: board.slug,
+							sliceId: rawHandle,
+							summary: post.body.slice(0, 140),
+							sourceTier: 'B',
+							workflowMode: 'standard',
+							acceptedBy: post.explicitVvAward?.acceptedBy ?? null,
+							tokensInput: 0,
+							tokensOutput: 0,
+							tokensCacheRead: 0,
+							tokensCacheWrite: 0,
+							costUsd: null,
+							durationMs: 0,
+							verifiedValueVv: vv,
+							gatePassed,
+							isRetryChurn: false,
+							bloatCutUsd: 0,
+							slicesVerified: gatePassed ? 1 : 0,
+							frictionRemoved: 0,
+							vectorsBlocked: 0,
+							invariantsLocked: 0,
+							rootCausesResolved: 0,
+							liveGlassProofs: 0,
+							openCriticalRisks: 0,
+							receiptsJson: '[]',
+							createdAtMs: nowMs,
+						});
+					} catch {
+						// Best-effort local persistence
+					}
+				}
+			}
+
+			// 2c. Public `.rainmaker.json` delivered verified backlog items (INV-LLM-07 compliant)
+			const verifiedRmItems = ws.sidecars?.rainmaker?.verifiedItems ?? [];
+			for (const item of verifiedRmItems) {
+				if (item.assignedTo.length === 0 || item.valueScore <= 0) continue;
+				const perPersonaVv = Math.round((item.valueScore / item.assignedTo.length) * 100) / 100;
+				if (perPersonaVv <= 0) continue;
+				for (const personaId of item.assignedTo) {
+					const localRunId = `tierB:rainmaker:${ws.workspaceHash}:${item.id}:${personaId}`;
+					try {
+						this.cacheDb.upsertLocalPersonaRun({
+							localRunId,
+							taskId: `rainmaker:${ws.workspaceHash}:${item.id}`,
+							idempotencyKey: localRunId,
+							personaId,
+							workspaceHash: ws.workspaceHash,
+							workspaceLabel: ws.workspaceLabel,
+							effortId: `rainmaker:${ws.workspaceHash}`,
+							effortLabel: ws.sidecars?.rainmaker?.activeOutcome ?? ws.workspaceLabel,
+							flashmobSlug: null,
+							sliceId: item.id,
+							summary: item.title,
+							sourceTier: 'B',
+							workflowMode: 'standard',
+							acceptedBy: 'rainmaker',
+							tokensInput: 0,
+							tokensOutput: 0,
+							tokensCacheRead: 0,
+							tokensCacheWrite: 0,
+							costUsd: null,
+							durationMs: 0,
+							verifiedValueVv: perPersonaVv,
+							gatePassed: true,
+							isRetryChurn: false,
+							bloatCutUsd: 0,
+							slicesVerified: 1,
+							frictionRemoved: 0,
+							vectorsBlocked: 0,
+							invariantsLocked: 0,
+							rootCausesResolved: 0,
+							liveGlassProofs: 0,
+							openCriticalRisks: 0,
+							receiptsJson: '[]',
+							createdAtMs: item.deliveredAtMs ?? nowMs,
+						});
+					} catch {
+						// Best-effort local persistence
+					}
+				}
+			}
+
+			// 2d. Public `.measureup.json` standalone verified baseline (only when no per-item RainMaker breakdown)
+			const muTotal = ws.sidecars?.measureup?.verifiedValueTotal ?? 0;
+			if (muTotal > 0 && verifiedRmItems.length === 0) {
+				const localRunId = `tierB:measureup:${ws.workspaceHash}:baseline:measureup`;
+				try {
+					this.cacheDb.upsertLocalPersonaRun({
+						localRunId,
+						taskId: `measureup:${ws.workspaceHash}`,
+						idempotencyKey: localRunId,
+						personaId: 'measureup',
+						workspaceHash: ws.workspaceHash,
+						workspaceLabel: ws.workspaceLabel,
+						effortId: `measureup:${ws.workspaceHash}`,
+						effortLabel: ws.workspaceLabel,
+						flashmobSlug: null,
+						sliceId: 'baseline',
+						summary: 'MeasureUp verified value baseline',
+						sourceTier: 'B',
+						workflowMode: 'standard',
+						acceptedBy: 'rainmaker',
+						tokensInput: 0,
+						tokensOutput: 0,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						costUsd: null,
+						durationMs: 0,
+						verifiedValueVv: muTotal,
+						gatePassed: true,
+						isRetryChurn: false,
+						bloatCutUsd: 0,
+						slicesVerified: 1,
+						frictionRemoved: 0,
+						vectorsBlocked: 0,
+						invariantsLocked: 0,
+						rootCausesResolved: 0,
+						liveGlassProofs: 0,
+						openCriticalRisks: 0,
+						receiptsJson: '[]',
+						createdAtMs: ws.sidecars?.measureup?.updatedAtMs ?? nowMs,
+					});
+				} catch {
+					// Best-effort local persistence
+				}
+			}
+		}
+
+		// 3. Tier C (Maestro `stats.db` attributed turns -> strictly 0.0 VV, INV-14)
+		if (this.cachedMaestroStats && this.cachedMaestroStats.status === 'ok') {
+			for (const turn of this.cachedMaestroStats.attributedTurns) {
+				const personaId = turn.personaId.trim().toLowerCase();
+				if (!personaId) continue;
+				const localRunId = `tierC:stats:${turn.sessionId}:${turn.startTimeMs}:${personaId}`;
+				try {
+					this.cacheDb.upsertLocalPersonaRun({
+						localRunId,
+						taskId: turn.sessionId,
+						idempotencyKey: localRunId,
+						personaId,
+						workspaceHash: turn.workspaceHash,
+						workspaceLabel: turn.workspaceLabel,
+						effortId: null,
+						effortLabel: '',
+						flashmobSlug: null,
+						sliceId: null,
+						summary: `Maestro ${turn.agentType} turn`,
+						sourceTier: 'C',
+						workflowMode: 'standard',
+						acceptedBy: null,
+						tokensInput: turn.tokensInput,
+						tokensOutput: turn.tokensOutput,
+						tokensCacheRead: turn.tokensCacheRead,
+						tokensCacheWrite: turn.tokensCacheWrite,
+						costUsd: turn.costUsd,
+						durationMs: turn.durationMs,
+						verifiedValueVv: 0,
+						gatePassed: false,
+						isRetryChurn: false,
+						bloatCutUsd: 0,
+						slicesVerified: 0,
+						frictionRemoved: 0,
+						vectorsBlocked: 0,
+						invariantsLocked: 0,
+						rootCausesResolved: 0,
+						liveGlassProofs: 0,
+						openCriticalRisks: 0,
+						receiptsJson: '[]',
+						createdAtMs: turn.startTimeMs || nowMs,
+					});
+				} catch {
+					// Best-effort local persistence
+				}
+			}
+		}
 	}
 
 	private getUnifiedTelemetry(
@@ -731,15 +1250,14 @@ export class CrewService {
 		if (!this.cachedLedger) {
 			this.cachedLedger = this.ledgerReader.readSnapshot();
 		}
-		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
-			this.collectWorkspaceRuntimeData();
-		}
+		this.ensureFreshWorkspaceData();
 		if (!this.cachedMaestroStats) {
 			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
 			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
 				explicitAttributions: persistedAttributions,
 			});
 		}
+		this.syncLocalRunLedger();
 
 		const settings = this.readSettingsInternal();
 		const effectiveScope = filter.workspaceScope ?? settings.workspaceScope;
@@ -820,6 +1338,32 @@ export class CrewService {
 			engagedStatusByPersona: engagedMap,
 			sidecars: activeSidecars,
 		});
+
+		// Sync and attach real locally persisted VVU stats per agent (across runs & projects)
+		if (!this.cachedLedger) {
+			this.cachedLedger = this.ledgerReader.readSnapshot();
+		}
+		this.ensureFreshWorkspaceData();
+		if (!this.cachedMaestroStats) {
+			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
+			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
+				explicitAttributions: persistedAttributions,
+			});
+		}
+		this.syncLocalRunLedger();
+		const vvuByPersona = this.cacheDb.getPersonaVvuSummaryMap({
+			workspaceHash: settings.workspaceScope === 'current' ? filter.workspaceHash : undefined,
+		});
+		profiles = profiles.map((p) => ({
+			...p,
+			vvuStats: vvuByPersona[p.id.toLowerCase()] ?? {
+				totalVvu: 0,
+				runsCount: 0,
+				projectsCount: 0,
+				sparkline: [],
+				lastRunAtMs: null,
+			},
+		}));
 
 		if (filter.installedOnly) {
 			profiles = profiles.filter((p) => p.installed);
@@ -1074,9 +1618,7 @@ export class CrewService {
 	listTasks(filter: CrewTasksFilter = {}): CrewTaskSession[] {
 		this.requireCrew();
 		this.ensureCacheOpen();
-		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
-			this.collectWorkspaceRuntimeData();
-		}
+		this.ensureFreshWorkspaceData();
 
 		const tasks: CrewTaskSession[] = [];
 		const settings = this.readSettingsInternal();
@@ -1121,11 +1663,21 @@ export class CrewService {
 					board.auditGates.verified1to4 === 'fail' ||
 					board.auditGates.idempotentBoard === 'fail';
 
-				tasks.push({
+				const boardVvProduced = hasFault
+					? 0
+					: Math.round(
+							board.posts.reduce(
+								(sum, p) =>
+									sum + (p.verdict === 'pass' && p.explicitVvAward ? p.explicitVvAward.vv : 0),
+								0
+							) * 100
+						) / 100;
+				const taskNow = this.now();
+				const taskObj: CrewTaskSession = {
 					taskId: graph.taskId,
 					workspaceHash: ws.workspaceHash,
 					workspaceLabel: ws.workspaceLabel,
-					maestroSessionId: null,
+					maestroSessionId: ws.workspaceId || null,
 					maestroTabId: null,
 					flashmobSlug: board.slug,
 					effortId: null,
@@ -1141,17 +1693,47 @@ export class CrewService {
 					tokensCacheRead: 0,
 					tokensCacheWrite: 0,
 					costUsd: null,
-					vvProduced: 0,
-					startedAtMs: this.now(),
-					updatedAtMs: this.now(),
-					endedAtMs: status === 'completed' ? this.now() : null,
+					vvProduced: boardVvProduced,
+					startedAtMs: taskNow,
+					updatedAtMs: taskNow,
+					endedAtMs: status === 'completed' ? taskNow : null,
 					boardAuditGates: board.auditGates,
 					gateLedgerBadge: hasFault
 						? 'FAULT'
 						: status === 'completed'
 							? 'BULLETPROOF'
 							: 'UNVERIFIED',
-				});
+				};
+				tasks.push(taskObj);
+				try {
+					this.cacheDb.upsertTaskSession({
+						taskId: taskObj.taskId,
+						workspaceHash: taskObj.workspaceHash,
+						workspaceLabel: taskObj.workspaceLabel,
+						maestroSessionId: taskObj.maestroSessionId,
+						maestroTabId: taskObj.maestroTabId,
+						flashmobSlug: taskObj.flashmobSlug,
+						effortId: taskObj.effortId,
+						sourceKind: 'flashmob_telemetry',
+						title: taskObj.title,
+						promptPreview: taskObj.promptPreview,
+						status: taskObj.status,
+						progressPct: taskObj.progressPct,
+						engagedPersonasJson: JSON.stringify(taskObj.engagedPersonaIds),
+						graphSnapshotJson: '{}',
+						tokensInput: taskObj.tokensInput,
+						tokensOutput: taskObj.tokensOutput,
+						tokensCacheRead: taskObj.tokensCacheRead,
+						tokensCacheWrite: taskObj.tokensCacheWrite,
+						costUsd: taskObj.costUsd,
+						vvProduced: taskObj.vvProduced,
+						startedAtMs: taskObj.startedAtMs,
+						updatedAtMs: taskObj.updatedAtMs,
+						endedAtMs: taskObj.endedAtMs,
+					});
+				} catch {
+					// Best-effort local task session persistence
+				}
 			}
 		}
 
@@ -1164,9 +1746,7 @@ export class CrewService {
 
 	getTaskGraph(req: CrewTaskGraphRequest): CrewGraphModel | null {
 		this.requireCrew();
-		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
-			this.collectWorkspaceRuntimeData();
-		}
+		this.ensureFreshWorkspaceData();
 		for (const ws of this.cachedWorkspaces) {
 			for (const board of ws.boards) {
 				const candidateTaskId = `${ws.workspaceHash}:${board.slug}`;
@@ -1328,6 +1908,32 @@ export class CrewService {
 	// Playful Banter & Watercooler Verbs (INV-CREW-FUN-01)
 	// -----------------------------------------------------------------------
 
+	private readPersonaSkillVoiceExcerpt(personaId: string): string | null {
+		if (!isValidCrewPersonaId(personaId)) return null;
+		const home = this.homeDir;
+		const candidates = [
+			path.join(home, '.gemini', 'config', 'plugins', personaId, 'skills', personaId, 'SKILL.md'),
+			path.join(home, '.claude', 'skills', personaId, 'SKILL.md'),
+			path.join(home, '.codex', 'skills', personaId, 'SKILL.md'),
+		];
+		for (const candidate of candidates) {
+			try {
+				if (!fs.existsSync(candidate)) continue;
+				const stat = fs.lstatSync(candidate);
+				if (!stat.isFile() || stat.size <= 0 || stat.size > 64 * 1024) continue;
+				const raw = fs.readFileSync(candidate, 'utf8');
+				// Strip YAML frontmatter if present and keep concise voice/mission excerpt
+				const body = raw.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, '').trim();
+				if (body.length > 0) {
+					return body.slice(0, 1200);
+				}
+			} catch {
+				// Best-effort read-only lookup
+			}
+		}
+		return null;
+	}
+
 	async triggerBanter(req: CrewBanterRequest): Promise<CrewBanterEvent> {
 		this.requireCrew();
 		this.ensureCacheOpen();
@@ -1345,6 +1951,17 @@ export class CrewService {
 		const settings = this.readSettingsInternal();
 		const unified = this.getUnifiedTelemetry({ workspaceHash: req.workspaceHash });
 		const metrics = unified.byPersona[persona.id]?.auditedMetrics ?? null;
+		const userMessage = typeof req.userMessage === 'string' ? req.userMessage.trim() : '';
+		const isInteractiveChat = req.kind === 'watercooler' && userMessage.length > 0;
+		const recentTurns = isInteractiveChat
+			? this.cacheDb
+					.listBanterHistory(persona.id, 4)
+					.reverse()
+					.map((b) => ({ promptLabel: b.promptLabel, reply: b.reply }))
+			: undefined;
+		const skillVoiceExcerpt =
+			isInteractiveChat || req.ai === true ? this.readPersonaSkillVoiceExcerpt(persona.id) : null;
+		const workspaceContext = this.cachedWorkspaces[0]?.workspaceLabel ?? null;
 
 		const result = await this.banterEngine.generate({
 			kind: req.kind,
@@ -1352,8 +1969,13 @@ export class CrewService {
 			targetPersona,
 			metrics,
 			globalBanterLevel: settings.defaultBanterLevel,
-			allowAiBanter: settings.banterMode === 'ai_spiced',
-			requestAi: req.ai === true,
+			allowAiBanter:
+				isInteractiveChat || settings.banterMode === 'ai_spiced' || settings.localInference.enabled,
+			requestAi: req.ai === true || isInteractiveChat || settings.localInference.enabled,
+			userMessage: userMessage || null,
+			skillVoiceExcerpt,
+			recentTurns,
+			workspaceContext,
 			nowMs: this.now(),
 		});
 
@@ -1409,7 +2031,9 @@ export class CrewService {
 		const posture = extractReadOnlyPostureBadges(this.cachedWorkspaces[0]?.sidecars ?? null, {
 			autonomyLevel: settings.autonomyLevel,
 		});
-		return this.scrub({ ...settings, autonomyLevel: posture.autonomyLevel }, false);
+		return this.scrub({ ...settings, autonomyLevel: posture.autonomyLevel }, false, undefined, {
+			redactPaths: false,
+		});
 	}
 
 	updateSettings(patch: CrewSettingsPatch): CrewSettings {
@@ -1431,6 +2055,36 @@ export class CrewService {
 			...(patch.spotlightProvider !== undefined
 				? { spotlightProvider: patch.spotlightProvider }
 				: {}),
+			...(patch.localInference !== undefined
+				? {
+						localInference: (() => {
+							if (
+								typeof patch.localInference?.endpoint === 'string' &&
+								patch.localInference.endpoint.trim().length > 0
+							) {
+								// Enforce loopback-only SSRF guard before persisting.
+								assertLoopbackInferenceEndpoint(patch.localInference.endpoint);
+							}
+							return normalizeCrewLocalInferenceConfig(
+								{ ...current.localInference, ...patch.localInference },
+								current.localInference
+							);
+						})(),
+					}
+				: {}),
+			...(patch.powerUserMode !== undefined ? { powerUserMode: Boolean(patch.powerUserMode) } : {}),
+			...(patch.customDraftDirectiveTemplate !== undefined
+				? {
+						customDraftDirectiveTemplate: (() => {
+							if (patch.customDraftDirectiveTemplate === null) return null;
+							const check = validateCrewDirectiveTemplate(patch.customDraftDirectiveTemplate);
+							if (!check.ok) {
+								throw new Error(check.errors[0] ?? 'Invalid Crew directive template.');
+							}
+							return check.normalized;
+						})(),
+					}
+				: {}),
 			...(patch.workspaceScope !== undefined ? { workspaceScope: patch.workspaceScope } : {}),
 			...(patch.defaultWindowMode !== undefined
 				? { defaultWindowMode: patch.defaultWindowMode }
@@ -1446,7 +2100,20 @@ export class CrewService {
 		};
 		this.settingsStore.set(CREW_SETTINGS_KEY, next);
 		this.scheduleDelta({ kind: 'snapshot' });
-		return this.scrub(next, false);
+		return this.scrub(next, false, undefined, { redactPaths: false });
+	}
+
+	async probeLocalInference(
+		req: CrewLocalInferenceProbeRequest = {}
+	): Promise<CrewLocalInferenceProbeResult> {
+		this.requireCrew();
+		const settings = this.readSettingsInternal();
+		const res = await probeLoopbackLocalInference({
+			endpoint: req.endpoint ?? settings.localInference.endpoint,
+			protocol: req.protocol ?? settings.localInference.protocol,
+			model: req.model ?? settings.localInference.model,
+		});
+		return this.scrub(res, false, undefined, { redactPaths: false });
 	}
 
 	async runChaosDrill(): Promise<CrewChaosDrillReport> {
@@ -1477,13 +2144,13 @@ export class CrewService {
 	async getSetupStatus(): Promise<CrewSetupReadiness> {
 		this.requireCrew();
 		this.lastReadiness = await this.setupService.checkReadiness();
-		return this.scrub(this.lastReadiness, false);
+		return this.scrub(this.lastReadiness, false, undefined, { redactPaths: false });
 	}
 
 	async previewSetupInstall(opts: CrewSetupInstallOptions): Promise<CrewSetupInstallPlan> {
 		this.requireCrew();
 		const plan = await this.setupService.previewInstall(opts);
-		return this.scrub(plan, false);
+		return this.scrub(plan, false, undefined, { redactPaths: false });
 	}
 
 	async installCrew(opts: CrewSetupInstallOptions): Promise<CrewSetupValidationReceipt> {
@@ -1491,7 +2158,7 @@ export class CrewService {
 		const receipt = await this.setupService.install(opts, (ev) => this.emitSetupProgress(ev));
 		this.lastReadiness = receipt.readiness;
 		this.scheduleDelta({ kind: 'setup_updated' });
-		return this.scrub(receipt, false);
+		return this.scrub(receipt, false, undefined, { redactPaths: false });
 	}
 
 	async updateCrew(opts?: CrewSetupUpdateOptions): Promise<CrewSetupValidationReceipt> {
@@ -1499,7 +2166,7 @@ export class CrewService {
 		const receipt = await this.setupService.update(opts, (ev) => this.emitSetupProgress(ev));
 		this.lastReadiness = receipt.readiness;
 		this.scheduleDelta({ kind: 'setup_updated' });
-		return this.scrub(receipt, false);
+		return this.scrub(receipt, false, undefined, { redactPaths: false });
 	}
 
 	async validateCrewSetup(): Promise<CrewSetupValidationReceipt> {
@@ -1507,7 +2174,7 @@ export class CrewService {
 		const receipt = await this.setupService.validate();
 		this.lastReadiness = receipt.readiness;
 		this.scheduleDelta({ kind: 'setup_updated' });
-		return this.scrub(receipt, false);
+		return this.scrub(receipt, false, undefined, { redactPaths: false });
 	}
 
 	cancelSetupInstall(): CrewSetupCancelResult {
@@ -1550,6 +2217,7 @@ export class CrewService {
 			}
 		}
 
+		const settings = this.readSettingsInternal();
 		const draft = this.squadDraftService.createDraft({
 			presetId: req.presetId,
 			personas: req.personas,
@@ -1561,6 +2229,9 @@ export class CrewService {
 			targetMode: req.targetMode,
 			workspaceHash: req.workspaceHash,
 			historicalSlices,
+			customDirectiveTemplate: settings.powerUserMode
+				? settings.customDraftDirectiveTemplate
+				: null,
 			nowMs: this.now(),
 		});
 
@@ -1917,9 +2588,7 @@ export class CrewService {
 		) {
 			this.cachedLedger = this.ledgerReader.readSnapshot({ enclaveId: enclaveId ?? null });
 		}
-		if (this.cachedWorkspaces.length === 0 && this.getActiveWorkspaces().length > 0) {
-			this.collectWorkspaceRuntimeData();
-		}
+		this.ensureFreshWorkspaceData();
 		if (!this.cachedMaestroStats) {
 			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
 			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({

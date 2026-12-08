@@ -319,6 +319,202 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		void resolveBlocking;
 	});
 
+	it('preserves local installation paths in setup logs, errors, and dry-run plans while still scrubbing secrets', async () => {
+		const fakeUserRepo = '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob';
+		const fakeUserShim = '/Users/alice/.local/bin/crew-flashmob';
+
+		const runner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git' && req.args[0] === 'clone') {
+				return {
+					exitCode: 0,
+					stdout: '',
+					stderr: `Cloning into '${fakeUserRepo}'...\nremote: token ghp_abcdefghijklmnopqrstuvwxyz123456`,
+				};
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return {
+					exitCode: 0,
+					stdout: `Installed shim at ${fakeUserShim}\nSynced skills to /Users/alice/.claude/skills`,
+					stderr: '',
+				};
+			}
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.4.0', stderr: '' };
+			}
+			if (req.args[0] === 'doctor' || req.args[0] === 'status' || req.args[0] === 'plan') {
+				return {
+					exitCode: 0,
+					stdout: JSON.stringify({ ok: true, summary: `Verified shim at ${fakeUserShim}` }),
+					stderr: '',
+				};
+			}
+			return { exitCode: 0, stdout: '1.0.0', stderr: '' };
+		});
+
+		const service = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: runner,
+		});
+
+		// Pre-clone preview shows full target install path
+		const plan = await service.previewInstall({ preset: 'founding-5', antigravityMode: 'skills' });
+		expect(plan.steps[0]).toContain(path.join(reposDir, 'CrewFlashMob'));
+		expect(plan.steps[0]).not.toContain('[REDACTED_PATH]');
+
+		// Install logTail preserves installation paths and scrubs credentials
+		const events: CrewSetupProgressEvent[] = [];
+		const receipt = await service.install(
+			{ preset: 'founding-5', antigravityMode: 'skills' },
+			(ev) => events.push(ev)
+		);
+		const allLogLines = events.flatMap((e) => e.logTail).join('\n');
+		expect(allLogLines).toContain(`Cloning into '${fakeUserRepo}'...`);
+		expect(allLogLines).toContain(`Installed shim at ${fakeUserShim}`);
+		expect(allLogLines).not.toContain('[REDACTED_PATH]');
+		expect(allLogLines).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz123456');
+		expect(allLogLines).toContain('[REDACTED_API_KEY]');
+
+		// Validation check details also keep local install paths readable
+		const doctorCheck = receipt.checks.find((c) => c.id === 'doctor');
+		expect(doctorCheck?.detail).toContain(fakeUserShim);
+		expect(doctorCheck?.detail).not.toContain('[REDACTED_PATH]');
+	});
+
+	it('recognizes real CrewFlashMob CLI (--help fallback), plugin-only harness dirs, stdin plan smoke check, and surfaces JSON install failure details', async () => {
+		// Populate real plugin-only layout (no ~/.claude/skills or ~/.gemini/antigravity/skills)
+		const repoDir = path.join(reposDir, 'CrewFlashMob');
+		fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
+		fs.mkdirSync(path.join(repoDir, '.git'), { recursive: true });
+		fs.writeFileSync(path.join(repoDir, 'scripts', 'install-all.js'), '// stub\n');
+		fs.writeFileSync(path.join(repoDir, 'package.json'), JSON.stringify({ version: '0.2.2' }));
+		fs.mkdirSync(path.join(homeDir, '.local', 'bin'), { recursive: true });
+		fs.writeFileSync(path.join(homeDir, '.local', 'bin', 'crew-flashmob'), '#!/bin/sh\n', {
+			mode: 0o755,
+		});
+		fs.mkdirSync(configDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(configDir, 'registry.json'),
+			JSON.stringify({
+				personas: CREW_PUBLIC_PERSONA_IDS.map((id) => ({ id, version: '1.0.0' })),
+			})
+		);
+		fs.mkdirSync(path.join(homeDir, '.claude', 'plugins', 'cache', 'crew-flashmob'), {
+			recursive: true,
+		});
+		fs.mkdirSync(path.join(homeDir, '.codex', 'plugins', 'cache', 'crew-flashmob'), {
+			recursive: true,
+		});
+		fs.mkdirSync(path.join(homeDir, '.gemini', 'config', 'plugins', 'crew-flashmob'), {
+			recursive: true,
+		});
+		fs.mkdirSync(path.join(homeDir, '.grok', 'installed-plugins', 'edgelord-local'), {
+			recursive: true,
+		});
+		fs.mkdirSync(path.join(homeDir, '.gemini', 'extensions', 'crew-flashmob'), {
+			recursive: true,
+		});
+
+		const planCalls: CrewExecFileRequest[] = [];
+		const runner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
+			if (req.command === 'git') return { exitCode: 0, stdout: 'Already up to date.', stderr: '' };
+			if (req.command === 'node' && req.args[0] === '--version') {
+				return { exitCode: 0, stdout: 'v22.10.0', stderr: '' };
+			}
+			if (req.args[0] === '--version') {
+				return { exitCode: 1, stdout: '', stderr: 'Error: Unknown command: --version' };
+			}
+			if (req.args[0] === '--help') {
+				return { exitCode: 0, stdout: 'Usage: crew-flashmob <command>', stderr: '' };
+			}
+			if (req.args[0] === 'doctor') {
+				return { exitCode: 0, stdout: JSON.stringify({ ok: true }), stderr: '' };
+			}
+			if (req.args[0] === 'status') {
+				return {
+					exitCode: 0,
+					stdout: JSON.stringify({ personas: [{ id: 'rainmaker' }, { id: 'edgelord' }] }),
+					stderr: '',
+				};
+			}
+			if (req.args[0] === 'plan') {
+				planCalls.push(req);
+				return {
+					exitCode: 0,
+					stdout: JSON.stringify({ name: 'setup-smoke', members: [{ handle: 'worker-a' }] }),
+					stderr: '',
+				};
+			}
+			if (req.command === 'node' && req.args[0] === 'scripts/install-all.js') {
+				return {
+					exitCode: 1,
+					stdout: JSON.stringify({
+						total: 16,
+						succeeded: 15,
+						failed: 1,
+						ok: false,
+						results: [
+							{ id: 'neckbeard', handle: 'NeckBeard', ok: true },
+							{
+								id: 'hipster',
+								handle: 'Hipster',
+								ok: false,
+								error:
+									'Error: Refused symlink mcp_config.json: /Users/dr3/.gemini/antigravity/mcp_config.json',
+							},
+						],
+					}),
+					stderr: '',
+				};
+			}
+			return { exitCode: 0, stdout: '', stderr: '' };
+		});
+
+		const service = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: runner,
+		});
+
+		// 1. Readiness recognizes CLI via --help fallback & all 5 plugin-only harnesses
+		const readiness = await service.checkReadiness([
+			'claude-code',
+			'codex',
+			'antigravity',
+			'grok',
+			'gemini-cli',
+		]);
+		expect(readiness.ready).toBe(true);
+		expect(readiness.cliInstalled).toBe(true);
+		expect(readiness.cliVersion).toBe('0.2.2');
+		for (const id of ['claude', 'codex', 'antigravity', 'grok', 'gemini']) {
+			expect(readiness.harnesses.find((h) => h.harnessId === id)?.synced, id).toBe(true);
+		}
+
+		// 2. Validate pipes valid JSON stdin to `plan --json` (without unknown `--dry-run`)
+		const receipt = await service.validate();
+		expect(receipt.passed).toBe(true);
+		expect(planCalls).toHaveLength(1);
+		expect(planCalls[0].args).toEqual(['plan', '--json']);
+		expect(planCalls[0].stdin).toContain('"lane":"implement"');
+		expect(receipt.checks.find((c) => c.id === 'status')?.detail).toContain('2 persona(s)');
+		expect(receipt.checks.find((c) => c.id === 'plan_smoke')?.detail).toContain('1 member(s)');
+
+		// 3. Install script JSON stdout failure surfaces concrete persona error & path
+		const failedEvents: CrewSetupProgressEvent[] = [];
+		await expect(
+			service.install({ preset: 'all', antigravityMode: 'skills' }, (ev) => failedEvents.push(ev))
+		).rejects.toThrow(
+			/15\/16 succeeded, 1 failed - Hipster: Error: Refused symlink mcp_config\.json: \/Users\/dr3\/\.gemini\/antigravity\/mcp_config\.json/
+		);
+		const lastEvent = failedEvents[failedEvents.length - 1];
+		expect(lastEvent.phase).toBe('failed');
+		expect(lastEvent.error).toContain('Hipster');
+		expect(lastEvent.error).toContain('/Users/dr3/.gemini/antigravity/mcp_config.json');
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const src = fs.readFileSync(path.resolve('src/main/crew/crew-setup-service.ts'), 'utf8');
 		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);

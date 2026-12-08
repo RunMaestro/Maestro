@@ -386,4 +386,61 @@ describe('CrewRosterService & Playful Banter Engine (INV-CREW-FUN-01)', () => {
 			expect(src, rel).not.toMatch(/[\u2013\u2014]/);
 		}
 	});
+
+	it('supports interactive Watercooler persona chat with SKILL voice context, multi-turn history, and unredacted local paths/emails', async () => {
+		const capturedPrompts: string[] = [];
+		const engine = new CrewBanterEngine({
+			cacheDb,
+			synthesizer: {
+				resolveAgent: () => ({ id: 'local-inference', noToolsArgs: ['--local-zero-tools'] }),
+				groom: async (req: ZeroToolGroomRequest) => {
+					capturedPrompts.push(req.prompt);
+					return 'I am Ruckus Ronnie. If you touch /Users/alice/app/auth.ts or contact security@acme.dev, show me the boundary test and symlink check before we ship. Happy-path mocks do not cut it here, and I will always tell you why a check failed so we fix the root seam together.';
+				},
+			},
+		});
+
+		const aiChat = await engine.generate({
+			kind: 'watercooler',
+			persona: edgelord,
+			targetPersona: neckbeard,
+			globalBanterLevel: 'playful',
+			allowAiBanter: true,
+			requestAi: true,
+			userMessage: 'How should I work with you on /Users/alice/app/auth.ts?',
+			skillVoiceExcerpt: 'Adversarial red-team & chaos QA probing trust boundaries pre-ship.',
+			recentTurns: [{ promptLabel: 'Introduce yourself', reply: 'Ruckus Ronnie here.' }],
+			workspaceContext: 'maestro-app',
+			nowMs: 1_750_000_000_000,
+		});
+
+		expect(aiChat.ok).toBe(true);
+		if (aiChat.ok) {
+			expect(aiChat.event.mode).toBe('ai_spiced');
+			expect(aiChat.event.reply).toContain('/Users/alice/app/auth.ts');
+			expect(aiChat.event.reply).toContain('security@acme.dev');
+			expect(aiChat.event.reply).not.toContain('[REDACTED_PATH]');
+			expect(aiChat.event.reply).not.toContain('[REDACTED_EMAIL]');
+			expect(aiChat.event.reply.length).toBeGreaterThan(200);
+		}
+		expect(capturedPrompts[0]).toContain('Adversarial red-team & chaos QA');
+		expect(capturedPrompts[0]).toContain('Ruckus Ronnie here.');
+
+		// Offline fallback still gives topic-aware persona-grounded intro instead of a canned 0-VV roast
+		const offlineEngine = new CrewBanterEngine({ cacheDb, synthesizer: null });
+		const offlineChat = await offlineEngine.generate({
+			kind: 'watercooler',
+			persona: edgelord,
+			globalBanterLevel: 'playful',
+			allowAiBanter: false,
+			userMessage: 'Introduce yourself - what is your superpower?',
+			nowMs: 1_750_000_001_000,
+		});
+		expect(offlineChat.ok).toBe(true);
+		if (offlineChat.ok) {
+			expect(offlineChat.event.mode).toBe('deterministic');
+			expect(offlineChat.event.reply).toContain('EdgeLord');
+			expect(offlineChat.event.reply).toContain(edgelord.gates[0]);
+		}
+	});
 });

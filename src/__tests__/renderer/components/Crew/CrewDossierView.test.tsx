@@ -6,6 +6,8 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewDossierView } from '../../../../renderer/components/Crew/CrewDossierView';
+import { CrewRosterView } from '../../../../renderer/components/Crew/CrewRosterView';
+import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import type {
 	CrewContributionHighlight,
 	CrewContributionHorizon,
@@ -489,7 +491,7 @@ describe('CrewDossierView', () => {
 		fireEvent.click(screen.getByTestId('crew-dossier-retry-btn'));
 		expect(onRetry).toHaveBeenCalledTimes(1);
 
-		// Partial board-only state
+		// Standalone FlashMob dossier with priced metrics shows NO ledger.db-disconnected banner
 		rerender(
 			<CrewDossierView
 				theme={mockTheme}
@@ -501,6 +503,123 @@ describe('CrewDossierView', () => {
 				onWindowModeChange={vi.fn()}
 			/>
 		);
-		expect(screen.getByTestId('crew-dossier-partial-banner')).toBeTruthy();
+		expect(screen.queryByTestId('crew-dossier-partial-banner')).toBeNull();
+
+		// Unpriced runs show calm standalone pricing note (never nagging about Crew Desktop ledger.db)
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={makeDossier({
+					provenanceSources: ['flashmob_telemetry'],
+					auditedMetrics: {
+						...makeDossier().auditedMetrics,
+						totalCostUsd: null,
+					},
+				})}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+		const unpricedBanner = screen.getByTestId('crew-dossier-partial-banner');
+		expect(unpricedBanner.textContent).toContain('model pricing metadata');
+		expect(unpricedBanner.textContent).not.toContain('ledger.db');
+	});
+
+	it('renders real Value Units Generated stats and unambiguous status labels on CrewRosterView (no fake sparklines)', () => {
+		useCrewStore.setState({
+			roster: [
+				{
+					id: 'neckbeard',
+					handle: 'neckbeard',
+					displayName: 'NeckBeard',
+					version: '1.0.0',
+					kind: 'builtin',
+					squad: 'build',
+					roleSummary: 'Principal Systems & Security Engineer',
+					wireEnvelope: '[NECKBEARD-DONE]',
+					storeFile: null,
+					skills: [],
+					gates: [],
+					pushbackDomain: 'security',
+					alterEgos: [{ id: 'ashy-larry', name: 'Ashy Larry' }],
+					activeAlterEgoId: 'ashy-larry',
+					avatarDataUrl: null,
+					accentColor: 'accent',
+					installed: true,
+					hired: true,
+					engagementStatus: 'verifying',
+					rigorLevel: 'strict',
+					banterLevel: 'playful',
+					nickname: null,
+					source: 'crew_registry',
+					vvuStats: {
+						totalVvu: 14.5,
+						runsCount: 3,
+						projectsCount: 2,
+						sparkline: [3.5, 5, 6],
+						lastRunAtMs: Date.now() - 10_000,
+					},
+				},
+				{
+					id: 'hipster',
+					handle: 'hipster',
+					displayName: 'Hipster',
+					version: '1.0.0',
+					kind: 'builtin',
+					squad: 'build',
+					roleSummary: 'UX & Visual Polish Lead',
+					wireEnvelope: '[HIPSTER-VERIFIED]',
+					storeFile: null,
+					skills: [],
+					gates: [],
+					pushbackDomain: 'ux',
+					alterEgos: [{ id: 'slick-sammy', name: 'Slick Sammy' }],
+					activeAlterEgoId: 'slick-sammy',
+					avatarDataUrl: null,
+					accentColor: 'accent',
+					installed: true,
+					hired: true,
+					engagementStatus: 'idle',
+					rigorLevel: 'balanced',
+					banterLevel: 'playful',
+					nickname: null,
+					source: 'crew_registry',
+					vvuStats: {
+						totalVvu: 0,
+						runsCount: 0,
+						projectsCount: 0,
+						sparkline: [],
+						lastRunAtMs: null,
+					},
+				},
+			],
+			loading: false,
+			rosterFilterQuery: '',
+			rosterSquadFilter: 'all',
+			rosterViewMode: 'grid',
+		});
+
+		render(<CrewRosterView theme={mockTheme} colorBlindMode={false} />);
+
+		const nbCard = screen.getByTestId('crew-roster-card-neckbeard');
+		expect(nbCard.textContent).toContain('Reviewing Work');
+		expect(nbCard.textContent).not.toContain('Verifying');
+		const nbVvu = screen.getByTestId('crew-roster-vvu-neckbeard');
+		expect(nbVvu.textContent).toContain('14.5 VVU');
+		expect(nbVvu.textContent).toContain('Value Units Generated');
+		expect(nbVvu.textContent).toContain('3 runs');
+		expect(nbVvu.querySelector('svg')).not.toBeNull();
+
+		const hpCard = screen.getByTestId('crew-roster-card-hipster');
+		expect(hpCard.textContent).toContain('Available');
+		expect(hpCard.textContent).not.toContain('Standby');
+		const hpVvu = screen.getByTestId('crew-roster-vvu-hipster');
+		expect(hpVvu.textContent).toContain('0 VVU');
+		expect(hpVvu.textContent).toContain('Value Units Generated');
+		// Zero fake sparkline when no real runs exist
+		expect(hpVvu.querySelector('svg')).toBeNull();
 	});
 });

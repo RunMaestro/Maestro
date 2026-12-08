@@ -18,7 +18,7 @@
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
-import { MAX_BANTER_CHARS } from '../../shared/crew/constants';
+import { MAX_BANTER_CHARS, MAX_WATERCOOLER_CHAT_CHARS } from '../../shared/crew/constants';
 import type {
 	CrewBanterEvent,
 	CrewBanterKind,
@@ -75,20 +75,26 @@ export interface ZeroToolSynthesizer {
 export function fenceUntrustedEventData(raw: string): string {
 	const scrubbed = redactCrewText(sanitizeUntrustedText(raw, { preserveNewlines: true }), {
 		preserveNewlines: true,
+		redactPaths: false,
+		redactEmails: false,
 	}).text;
 	const escaped = scrubbed.replace(/<\/untrusted_event_data/gi, '<\\/untrusted_event_data');
 	return `<untrusted_event_data>\n${escaped}\n</untrusted_event_data>`;
 }
 
 /**
- * Strip Markdown image URLs, raw HTML tags, bidi/control chars, DLP secrets/paths,
- * and clamp strictly to `<= MAX_BANTER_CHARS` (280 chars).
+ * Strip Markdown image URLs, raw HTML tags, bidi/control chars, and hard secrets,
+ * preserving local paths/emails in desktop UI replies and clamping to `maxChars`.
  */
 export function sanitizeBanterReply(raw: string, maxChars = MAX_BANTER_CHARS): string {
 	let text = sanitizeUntrustedText(raw, { preserveNewlines: false });
 	text = text.replace(MD_IMAGE_RE, '');
 	text = text.replace(RAW_HTML_TAG_RE, '');
-	text = redactCrewText(text, { preserveNewlines: false }).text;
+	text = redactCrewText(text, {
+		preserveNewlines: false,
+		redactPaths: false,
+		redactEmails: false,
+	}).text;
 	text = text.replace(/\s+/g, ' ').trim();
 	if (text.length > maxChars) {
 		text = `${text.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
@@ -165,6 +171,14 @@ export interface GenerateBanterInput {
 	hasActiveError?: boolean;
 	hasPendingPushback?: boolean;
 	receiptRefs?: string[];
+	/** Optional user message for interactive Watercooler persona conversation. */
+	userMessage?: string | null;
+	/** Optional bounded excerpt from the persona's installed SKILL.md for authentic voice. */
+	skillVoiceExcerpt?: string | null;
+	/** Recent prior Watercooler turns with this persona for conversational continuity. */
+	recentTurns?: ReadonlyArray<{ promptLabel: string; reply: string }>;
+	/** Optional active workspace/project context for grounded conversation. */
+	workspaceContext?: string | null;
 	nowMs?: number;
 }
 
@@ -251,44 +265,82 @@ export class CrewBanterEngine {
 			this.lastPassiveWatercoolerAt = nowMs;
 		}
 
+		const trimmedUserMessage = input.userMessage?.trim() ?? '';
+		const isInteractiveChat = input.kind === 'watercooler' && trimmedUserMessage.length > 0;
+		const replyMaxChars = isInteractiveChat ? MAX_WATERCOOLER_CHAT_CHARS : MAX_BANTER_CHARS;
+		const labelMaxChars = isInteractiveChat ? 220 : 120;
+
 		// 4. Tier 1 ($0 deterministic) baseline
 		const deterministic = renderDeterministicBanter(input.kind, {
 			persona: input.persona,
 			targetPersona: input.targetPersona,
 			metrics: input.metrics,
 			banterLevel: effectiveLevel,
+			userMessage: trimmedUserMessage || null,
+			seed: nowMs,
 		});
 
-		let reply = sanitizeBanterReply(deterministic.reply);
+		let reply = sanitizeBanterReply(deterministic.reply, replyMaxChars);
 		let mode: 'deterministic' | 'ai_spiced' = 'deterministic';
 
-		// 5. Optional Tier 2 AI spice (fail-closed zero-tool, cooldown & daily-cap guarded)
-		if (input.allowAiBanter && input.requestAi === true) {
-			const canUseAi = this.canRunTier2Ai(input.persona.id, nowMs);
+		// 5. Optional Tier 2 AI synthesis (fail-closed zero-tool, local inference or zero-tool CLI)
+		if (input.allowAiBanter && (input.requestAi === true || isInteractiveChat)) {
+			const canUseAi = isInteractiveChat || this.canRunTier2Ai(input.persona.id, nowMs);
 			if (canUseAi) {
-				const telemetryJson = JSON.stringify({
+				const activeEgo =
+					input.persona.alterEgos.find((e) => e.id === input.persona.activeAlterEgoId)?.name ??
+					input.persona.alterEgos[0]?.name ??
+					input.persona.displayName;
+				const contextPayload = JSON.stringify({
 					persona: input.persona.displayName,
-					target: input.targetPersona?.displayName ?? null,
+					alterEgo: activeEgo,
+					squad: input.persona.squad,
+					roleSummary: input.persona.roleSummary,
+					gates: input.persona.gates,
+					pushbackDomain: input.persona.pushbackDomain,
+					nickname: input.persona.nickname,
+					targetTeammate: input.targetPersona
+						? {
+								name: input.targetPersona.displayName,
+								roleSummary: input.targetPersona.roleSummary,
+							}
+						: null,
 					kind: input.kind,
 					tone: effectiveLevel,
-					auditedVv: input.metrics?.totalAuditedVv ?? 0,
-					vvPerUsd: input.metrics?.vvPerUsd ?? null,
-					firstPassGateRatePct: input.metrics?.firstPassGateRatePct ?? null,
-					retryChurnRatePct: input.metrics?.retryChurnRatePct ?? null,
-					vectorsBlocked: input.metrics?.specialtyCounters.vectorsBlocked ?? 0,
+					workspace: input.workspaceContext ?? null,
+					userMessage: trimmedUserMessage || null,
+					recentTurns: (input.recentTurns ?? []).slice(-4),
+					skillVoiceExcerpt: input.skillVoiceExcerpt
+						? input.skillVoiceExcerpt.slice(0, 1200)
+						: null,
+					metrics: {
+						auditedVv: input.metrics?.totalAuditedVv ?? 0,
+						vvPerUsd: input.metrics?.vvPerUsd ?? null,
+						firstPassGateRatePct: input.metrics?.firstPassGateRatePct ?? null,
+						retryChurnRatePct: input.metrics?.retryChurnRatePct ?? null,
+						vectorsBlocked: input.metrics?.specialtyCounters.vectorsBlocked ?? 0,
+					},
 				});
-				const prompt = [
-					'Write ONE short, work-safe, plain-text studio banter reply (under 240 characters, no markdown images, no HTML, no links) in character using ONLY the numeric stats in the untrusted data block below.',
-					fenceUntrustedEventData(telemetryJson),
-				].join('\n\n');
 
-				const aiResult = await invokeFailClosedZeroToolSynthesis(this.synthesizer, prompt, 15_000);
+				const instruction = isInteractiveChat
+					? `You are ${input.persona.displayName} (alter-ego: ${activeEgo}), a member of the user's Maestro Crew. You are chatting casually at the Watercooler so the user can get to know your personality, how you think, what you care about, and build real working rapport. Reply naturally in character to the userMessage in the data block below (2 to 5 concise sentences, plain text only, under ${replyMaxChars - 40} chars, no markdown images, no HTML). Be specific, candid, witty according to the tone, and reference your real role/gates or recent conversation when relevant.`
+					: `Write ONE short, work-safe, plain-text studio banter reply (under 240 characters, no markdown images, no HTML, no links) in character as ${input.persona.displayName} (${activeEgo}) using the context in the untrusted data block below.`;
+
+				const prompt = [instruction, fenceUntrustedEventData(contextPayload)].join('\n\n');
+
+				const aiResult = await invokeFailClosedZeroToolSynthesis(
+					this.synthesizer,
+					prompt,
+					isInteractiveChat ? 25_000 : 15_000
+				);
 				if (aiResult) {
-					const cleaned = sanitizeBanterReply(aiResult.text);
+					const cleaned = sanitizeBanterReply(aiResult.text, replyMaxChars);
 					if (cleaned.length > 0) {
 						reply = cleaned;
 						mode = 'ai_spiced';
-						this.recordTier2AiUsage(input.persona.id, nowMs);
+						if (!isInteractiveChat) {
+							this.recordTier2AiUsage(input.persona.id, nowMs);
+						}
 					}
 				}
 			}
@@ -296,13 +348,14 @@ export class CrewBanterEngine {
 
 		const receiptRefs = (input.receiptRefs ?? []).slice(0, 8);
 		const banterId = `banter-${generateUUID()}`;
+		const promptLabel = sanitizeBanterReply(deterministic.promptLabel, labelMaxChars);
 		this.cacheDb.insertBanterEvent({
 			banterId,
 			personaId: input.persona.id,
 			alterEgoId: input.persona.activeAlterEgoId,
 			kind: input.kind,
 			mode,
-			promptLabel: sanitizeBanterReply(deterministic.promptLabel, 120),
+			promptLabel,
 			reply,
 			receiptRefsJson: JSON.stringify(receiptRefs),
 			createdAtMs: nowMs,
@@ -314,7 +367,7 @@ export class CrewBanterEngine {
 			alterEgoId: input.persona.activeAlterEgoId,
 			kind: input.kind,
 			mode,
-			promptLabel: sanitizeBanterReply(deterministic.promptLabel, 120),
+			promptLabel,
 			reply,
 			receiptRefs,
 			nonVvBadge: true,

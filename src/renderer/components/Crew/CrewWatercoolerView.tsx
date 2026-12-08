@@ -1,28 +1,32 @@
 /**
- * CrewWatercoolerView - Surface 3 ("Team Management & Watercooler").
+ * CrewWatercoolerView - Surface 3 ("Watercooler & Persona Lounge").
  *
- * Implements:
- * - Global Banter Level `<SegmentedControl>` (`Off | Playful | Unhinged-Lite`) with clear
- *   `$0 deterministic default` disclosure and auto-suppress-on-error indicator.
- * - Tasteful playful/trolling actions:
- *   - Desk Poke / Vibe Check (`poke`)
- *   - Roast My Diff / Roast a Teammate (`roast`)
- *   - Mock 1-on-1 PIP Card (`pip`, explicitly badged `Watercooler · Just for Fun · Non-VV`)
- *   - Coffee Run / Pep Talk (`hype`)
- *   - Manager Stamp & Kudos (`MVP | Needs Coffee | On Watch | Promoted` + sticky note, Non-VV)
- * - Passive Watercooler feed (<= 280-char plain text, zero modal hijacking, INV-CREW-FUN-01).
+ * Designed for genuine rapport-building with your Crew personas:
+ * - Interactive Coffee Chat with any Crew persona (grounded in their real alter-ego,
+ *   roleSummary, signature gates, pushback domain, SKILL.md voice, and conversation memory).
+ * - Automatically uses Local Inference (Ollama) or zero-tool CLI synthesis when configured,
+ *   with rich topic-aware persona voice fallback when offline.
+ * - Clickable "Meet the Persona" intro card + conversation starters + optional teammate
+ *   roundtable chime-in so users learn how personas think and collaborate.
+ * - Compact quick studio interactions (`Desk Poke`, `Coffee Run`, `Roast`, `Mock PIP`) and
+ *   Manager Stamp & Kudos strictly isolated under `INV-CREW-FUN-01` (Non-VV, read-only).
  */
 
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
 	AlertTriangle,
 	Award,
 	Coffee,
+	Cpu,
 	FileWarning,
 	Flame,
+	Loader2,
 	MessageSquare,
+	Send,
+	ShieldCheck,
 	ShieldOff,
 	Sparkles,
+	Users,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import type {
@@ -36,10 +40,12 @@ import {
 	CREW_BUILTIN_PERSONA_CATALOG,
 	MAX_BANTER_CHARS,
 	MAX_COMMENDATION_CHARS,
+	MAX_WATERCOOLER_CHAT_CHARS,
 } from '../../../shared/crew/constants';
 import { formatRelativeTime } from '../../../shared/formatters';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { useCrewStore } from '../../stores/crewStore';
+import { getModalActions } from '../../stores/modalStore';
 import {
 	CrewAvatar,
 	getCrewSemanticColor,
@@ -59,12 +65,32 @@ export interface CrewWatercoolerViewProps {
 	onTriggerBanter?: (
 		kind: CrewBanterKind,
 		personaId?: string,
-		targetPersonaId?: string
+		targetPersonaId?: string,
+		userMessage?: string
 	) => Promise<CrewBanterEvent | null> | void;
 	onAwardKudos?: (action: CrewRosterAction) => Promise<unknown> | void;
 }
 
 type ManagerStampChoice = 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted';
+
+const CONVERSATION_STARTERS: ReadonlyArray<{ label: string; prompt: string }> = [
+	{
+		label: 'Introduce yourself',
+		prompt: 'Introduce yourself - what is your superpower and when should I call you in?',
+	},
+	{
+		label: 'What triggers your pushback?',
+		prompt: 'What makes you push back or block my work, and what do you look for first?',
+	},
+	{
+		label: 'How to pass Round 1',
+		prompt: 'How should I prep my code or plan so you sign off cleanly on Round 1?',
+	},
+	{
+		label: 'Who do you clash with?',
+		prompt: 'Who on the Crew do you butt heads with most, and why is that tension useful?',
+	},
+];
 
 export function CrewWatercoolerView({
 	theme,
@@ -84,9 +110,14 @@ export function CrewWatercoolerView({
 	const storeUpdateSettings = useCrewStore((s) => s.updateSettings);
 	const storeTriggerBanter = useCrewStore((s) => s.triggerBanter);
 	const storeApplyRosterAction = useCrewStore((s) => s.applyRosterAction);
+	const storeLoadBanterHistory = useCrewStore((s) => s.loadBanterHistory);
 
 	const banterLevel: CrewBanterLevel =
 		banterLevelOverride ?? storeSettings?.defaultBanterLevel ?? 'playful';
+
+	const localInferenceActive =
+		storeSettings?.localInference?.enabled === true &&
+		Boolean(storeSettings.localInference.model?.trim());
 
 	const effectiveRoster: CrewPersonaProfile[] = useMemo(() => {
 		if (rosterOverride) return rosterOverride;
@@ -127,15 +158,65 @@ export function CrewWatercoolerView({
 	const [selectedPersonaId, setSelectedPersonaId] = useState<string>(
 		() => effectiveRoster[0]?.id ?? 'edgelord'
 	);
+	const [coHostId, setCoHostId] = useState<string>('none');
 	const [roastTargetId, setRoastTargetId] = useState<string>('diff');
+	const [chatDraft, setChatDraft] = useState('');
 	const [kudosStamp, setKudosStamp] = useState<ManagerStampChoice>('MVP');
 	const [kudosNote, setKudosNote] = useState('');
 	const [latestCard, setLatestCard] = useState<CrewBanterEvent | null>(null);
+	const [localThreadExtras, setLocalThreadExtras] = useState<CrewBanterEvent[]>([]);
 	const [busyKind, setBusyKind] = useState<CrewBanterKind | null>(null);
 	const [kudosSavedMessage, setKudosSavedMessage] = useState<string | null>(null);
+	const chatEndRef = useRef<HTMLDivElement | null>(null);
+
+	useEffect(() => {
+		if (!banterHistoryOverride) {
+			void storeLoadBanterHistory(undefined, 50);
+		}
+	}, [banterHistoryOverride, storeLoadBanterHistory]);
 
 	const activePersona =
 		effectiveRoster.find((p) => p.id === selectedPersonaId) ?? effectiveRoster[0];
+	const coHostPersona =
+		coHostId !== 'none' && coHostId !== activePersona?.id
+			? (effectiveRoster.find((p) => p.id === coHostId) ?? null)
+			: null;
+
+	const personaLookup = useMemo(
+		() => new Map(effectiveRoster.map((p) => [p.id, p])),
+		[effectiveRoster]
+	);
+
+	// Merge persisted history with any test-injected callback results not backed by store
+	const combinedHistory = useMemo(() => {
+		const seen = new Set<string>();
+		const out: CrewBanterEvent[] = [];
+		for (const item of [...localThreadExtras, ...banterHistory]) {
+			if (seen.has(item.banterId)) continue;
+			seen.add(item.banterId);
+			out.push(item);
+		}
+		return out.sort((a, b) => b.createdAtMs - a.createdAtMs);
+	}, [banterHistory, localThreadExtras]);
+
+	// Chronological conversation thread for the currently selected persona (and optional co-host)
+	const activeThread = useMemo(() => {
+		if (!activePersona) return [];
+		return combinedHistory
+			.filter(
+				(item) =>
+					item.personaId === activePersona.id ||
+					(coHostPersona !== null && item.personaId === coHostPersona.id)
+			)
+			.slice(0, 20)
+			.reverse();
+	}, [activePersona, coHostPersona, combinedHistory]);
+
+	useEffect(() => {
+		if (chatEndRef.current && typeof chatEndRef.current.scrollIntoView === 'function') {
+			chatEndRef.current.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+		}
+	}, [activeThread.length]);
 
 	const handleLevelChange = (next: CrewBanterLevel) => {
 		if (onBanterLevelChange) {
@@ -152,9 +233,39 @@ export function CrewWatercoolerView({
 			const target = kind === 'roast' && roastTargetId !== 'diff' ? roastTargetId : undefined;
 			const result = onTriggerBanter
 				? await onTriggerBanter(kind, activePersona?.id, target)
-				: await storeTriggerBanter(kind, activePersona?.id, target);
+				: await storeTriggerBanter(kind, activePersona?.id, target, localInferenceActive);
 			if (result) {
 				setLatestCard(result);
+				if (onTriggerBanter) {
+					setLocalThreadExtras((prev) => [result, ...prev]);
+				}
+			}
+		} finally {
+			setBusyKind(null);
+		}
+	};
+
+	const handleSendChat = async (overrideMessage?: string, speakerOverrideId?: string) => {
+		const message = (overrideMessage ?? chatDraft).trim();
+		if (!message || banterLevel === 'off' || busyKind || !activePersona) return;
+		const speakerId = speakerOverrideId ?? activePersona.id;
+		const peerTargetId =
+			speakerOverrideId && speakerOverrideId !== activePersona.id
+				? activePersona.id
+				: coHostPersona?.id;
+		if (!overrideMessage) {
+			setChatDraft('');
+		}
+		setBusyKind('watercooler');
+		try {
+			const result = onTriggerBanter
+				? await onTriggerBanter('watercooler', speakerId, peerTargetId, message)
+				: await storeTriggerBanter('watercooler', speakerId, peerTargetId, true, message);
+			if (result) {
+				setLatestCard(result);
+				if (onTriggerBanter) {
+					setLocalThreadExtras((prev) => [result, ...prev]);
+				}
 			}
 		} finally {
 			setBusyKind(null);
@@ -181,13 +292,13 @@ export function CrewWatercoolerView({
 
 	return (
 		<div
-			className="flex flex-col gap-4 p-4 overflow-y-auto h-full"
+			className="flex flex-col gap-3 p-4 overflow-y-auto h-full"
 			data-testid="crew-watercooler-view"
 		>
-			{/* Global Banter Level Bar + $0 Disclosure + Auto-Suppress Indicator */}
+			{/* Global Header Bar + AI Status + Banter Level */}
 			<section
-				aria-label="Banter Level and guardrails"
-				className="rounded-lg border p-3.5 space-y-2.5"
+				aria-label="Watercooler header and banter level"
+				className="rounded-lg border p-3 space-y-2"
 				style={{
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
@@ -195,30 +306,48 @@ export function CrewWatercoolerView({
 			>
 				<div className="flex flex-wrap items-center justify-between gap-2">
 					<div className="space-y-0.5">
-						<div className="flex items-center gap-2">
+						<div className="flex flex-wrap items-center gap-2">
 							<Coffee
 								className="w-4 h-4 shrink-0"
 								style={{ color: theme.colors.accent }}
 								aria-hidden="true"
 							/>
 							<h2 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-								Watercooler &amp; Team Morale
+								Watercooler &amp; Persona Lounge
 							</h2>
 							<span
-								className="text-2xs px-1.5 py-0.5 rounded border font-medium"
+								className="inline-flex items-center gap-1 text-2xs px-1.5 py-0.5 rounded border font-medium"
 								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-									color: theme.colors.textDim,
+									backgroundColor: localInferenceActive
+										? theme.colors.accentDim
+										: theme.colors.bgMain,
+									borderColor: localInferenceActive ? theme.colors.accent : theme.colors.border,
+									color: localInferenceActive ? theme.colors.accent : theme.colors.textDim,
 								}}
 								data-testid="crew-watercooler-cost-disclosure"
 							>
-								$0 deterministic default · Non-VV
+								<Cpu className="w-3 h-3" aria-hidden="true" />
+								{localInferenceActive
+									? `Local AI (${storeSettings?.localInference?.model}) · Non-VV`
+									: '$0 deterministic default · Non-VV'}
 							</span>
+							{!localInferenceActive && (
+								<button
+									type="button"
+									onClick={() =>
+										getModalActions().openSettings('encore', 'encore-crew-local-inference')
+									}
+									className="text-2xs hover:underline"
+									style={{ color: theme.colors.accent }}
+									data-testid="crew-watercooler-local-ai-link"
+								>
+									Configure Local AI
+								</button>
+							)}
 						</div>
 						<p className="text-xs" style={{ color: theme.colors.textDim }}>
-							Strictly read-only telemetry banter capped at {MAX_BANTER_CHARS} chars. Never mutates
-							audited VV, prompts, or workspace files.
+							Chat with any persona to learn how they think, what makes them push back, and build
+							working rapport. Read-only and never alters VV or workspace files.
 						</p>
 					</div>
 
@@ -255,52 +384,166 @@ export function CrewWatercoolerView({
 				)}
 			</section>
 
-			{/* Persona Picker + Playful Actions */}
-			<div className="grid grid-cols-1 lg:grid-cols-12 gap-4">
+			{/* 1-Click Persona Lounge Strip */}
+			<section
+				aria-label="Choose a persona to chat with"
+				className="flex items-center gap-1.5 overflow-x-auto pb-0.5"
+				data-testid="crew-watercooler-persona-strip"
+			>
+				{effectiveRoster.map((persona) => {
+					const isSelected = persona.id === activePersona?.id;
+					return (
+						<button
+							key={persona.id}
+							type="button"
+							onClick={() => setSelectedPersonaId(persona.id)}
+							className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md border text-xs shrink-0 transition-colors"
+							style={{
+								backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgSidebar,
+								borderColor: isSelected ? theme.colors.accent : theme.colors.border,
+								color: isSelected ? theme.colors.accent : theme.colors.textMain,
+							}}
+							data-testid={`crew-watercooler-persona-pill-${persona.id}`}
+						>
+							<CrewAvatar
+								profile={persona}
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								size={20}
+							/>
+							<span className="font-medium">{persona.displayName}</span>
+						</button>
+					);
+				})}
+			</section>
+
+			{/* Main 2-Column Layout: Left = Live Coffee Chat (8 cols), Right = Kudos & Lounge Activity (4 cols) */}
+			<div className="grid grid-cols-1 lg:grid-cols-12 gap-4 items-start">
 				<section
-					aria-label="Playful team actions"
-					className="lg:col-span-7 rounded-lg border p-3.5 space-y-3"
+					aria-label="Interactive persona coffee chat"
+					className="lg:col-span-8 rounded-lg border p-3.5 space-y-3"
 					style={{
 						backgroundColor: theme.colors.bgSidebar,
 						borderColor: theme.colors.border,
 					}}
 				>
-					<div className="flex flex-wrap items-center justify-between gap-2">
-						<h3
-							className="text-xs font-semibold uppercase tracking-wide"
-							style={{ color: theme.colors.textDim }}
+					{/* Meet <Persona> Profile Header */}
+					{activePersona && (
+						<div
+							className="rounded-md border p-3 space-y-2"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+							data-testid="crew-watercooler-persona-bio"
 						>
-							Studio Interactions
-						</h3>
-						{activePersona && (
-							<div className="flex items-center gap-2">
-								<CrewAvatar
-									profile={activePersona}
-									theme={theme}
-									colorBlindMode={colorBlindMode}
-									size={24}
-								/>
-								<select
-									value={activePersona.id}
-									onChange={(e) => setSelectedPersonaId(e.target.value)}
-									aria-label="Select Crew persona"
-									className="px-2 py-1 rounded border text-xs"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-watercooler-persona-select"
-								>
-									{effectiveRoster.map((p) => (
-										<option key={p.id} value={p.id}>
-											{p.displayName} ({getPersonaSubtitle(p)})
-										</option>
-									))}
-								</select>
+							<div className="flex flex-wrap items-start justify-between gap-2">
+								<div className="flex items-center gap-2.5 min-w-0">
+									<CrewAvatar
+										profile={activePersona}
+										theme={theme}
+										colorBlindMode={colorBlindMode}
+										size={36}
+									/>
+									<div className="min-w-0">
+										<div className="flex flex-wrap items-center gap-1.5">
+											<span
+												className="text-sm font-semibold"
+												style={{ color: theme.colors.textMain }}
+											>
+												{activePersona.displayName}
+											</span>
+											<span className="text-xs" style={{ color: theme.colors.textDim }}>
+												({getPersonaSubtitle(activePersona)})
+											</span>
+											<span
+												className="text-2xs px-1.5 py-0.5 rounded border uppercase tracking-wide"
+												style={{
+													backgroundColor: theme.colors.bgSidebar,
+													borderColor: theme.colors.border,
+													color: theme.colors.textDim,
+												}}
+											>
+												{activePersona.squad}
+											</span>
+										</div>
+										<p className="text-xs mt-0.5" style={{ color: theme.colors.textMain }}>
+											{activePersona.roleSummary}
+										</p>
+									</div>
+								</div>
+
+								{/* Accessible persona selector + optional co-host peer */}
+								<div className="flex flex-wrap items-center gap-1.5 shrink-0">
+									<select
+										value={activePersona.id}
+										onChange={(e) => setSelectedPersonaId(e.target.value)}
+										aria-label="Select Crew persona"
+										className="px-2 py-1 rounded border text-2xs"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-watercooler-persona-select"
+									>
+										{effectiveRoster.map((p) => (
+											<option key={p.id} value={p.id}>
+												{p.displayName} ({getPersonaSubtitle(p)})
+											</option>
+										))}
+									</select>
+									<select
+										value={coHostId}
+										onChange={(e) => setCoHostId(e.target.value)}
+										aria-label="Invite a teammate to join the chat"
+										className="px-2 py-1 rounded border text-2xs"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textDim,
+										}}
+										data-testid="crew-watercooler-cohost-select"
+									>
+										<option value="none">1-on-1 Chat</option>
+										{effectiveRoster
+											.filter((p) => p.id !== activePersona.id)
+											.map((p) => (
+												<option key={p.id} value={p.id}>
+													+ Invite {p.displayName}
+												</option>
+											))}
+									</select>
+								</div>
 							</div>
-						)}
-					</div>
+
+							<div className="flex flex-wrap items-center gap-1.5 pt-0.5 text-2xs">
+								<span
+									className="inline-flex items-center gap-1"
+									style={{ color: theme.colors.textDim }}
+								>
+									<ShieldCheck className="w-3 h-3" aria-hidden="true" />
+									Gates:
+								</span>
+								{activePersona.gates.map((gate) => (
+									<span
+										key={gate}
+										className="px-1.5 py-0.5 rounded border font-medium"
+										style={{
+											backgroundColor: theme.colors.bgSidebar,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+									>
+										{gate}
+									</span>
+								))}
+								<span className="ml-1" style={{ color: theme.colors.textDim }}>
+									· Domain: {activePersona.pushbackDomain.replace(/_/g, ' ')}
+								</span>
+							</div>
+						</div>
+					)}
 
 					{banterLevel === 'off' ? (
 						<div
@@ -315,136 +558,128 @@ export function CrewWatercoolerView({
 							<ShieldOff className="w-4 h-4 shrink-0" aria-hidden="true" />
 							<span>
 								Banter Level is set to Off (All Business). Switch to Playful or Unhinged-Lite to
-								enable Desk Pokes, Diff Roasts, Mock PIP Cards, and Coffee Runs.
+								chat with personas or trigger studio interactions.
 							</span>
 						</div>
 					) : (
 						<div className="space-y-3">
-							<div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-								<button
-									type="button"
-									onClick={() => void handleBanterAction('poke')}
-									disabled={busyKind !== null}
-									className="flex items-center gap-2 px-3 py-2 rounded border text-left text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-action-poke"
-								>
-									<MessageSquare
-										className="w-4 h-4 shrink-0"
-										style={{ color: theme.colors.accent }}
-										aria-hidden="true"
-									/>
-									<div>
-										<div className="font-semibold">Desk Poke / Vibe Check</div>
-										<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-											Live state-aware quip ($0)
-										</div>
-									</div>
-								</button>
-
-								<button
-									type="button"
-									onClick={() => void handleBanterAction('hype')}
-									disabled={busyKind !== null}
-									className="flex items-center gap-2 px-3 py-2 rounded border text-left text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-action-hype"
-								>
-									<Coffee
-										className="w-4 h-4 shrink-0"
-										style={{ color: successColor }}
-										aria-hidden="true"
-									/>
-									<div>
-										<div className="font-semibold">Coffee Run / Pep Talk</div>
-										<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-											Send espresso morale ping ($0)
-										</div>
-									</div>
-								</button>
-
-								<button
-									type="button"
-									onClick={() => void handleBanterAction('pip')}
-									disabled={busyKind !== null}
-									className="flex items-center gap-2 px-3 py-2 rounded border text-left text-xs transition-opacity hover:opacity-90 disabled:opacity-50"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-action-pip"
-								>
-									<FileWarning
-										className="w-4 h-4 shrink-0"
-										style={{ color: warningColor }}
-										aria-hidden="true"
-									/>
-									<div>
-										<div className="font-semibold">Mock 1-on-1 PIP Card</div>
-										<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-											Watercooler · Just for Fun · Non-VV
-										</div>
-									</div>
-								</button>
-
-								<div
-									className="flex flex-col gap-1.5 px-3 py-2 rounded border"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-									}}
-								>
-									<div className="flex items-center justify-between gap-2">
-										<button
-											type="button"
-											onClick={() => void handleBanterAction('roast')}
-											disabled={busyKind !== null}
-											className="inline-flex items-center gap-1.5 text-xs font-semibold disabled:opacity-50"
-											style={{ color: theme.colors.textMain }}
-											data-testid="crew-action-roast"
-										>
-											<Flame
-												className="w-4 h-4 shrink-0"
-												style={{ color: warningColor }}
-												aria-hidden="true"
-											/>
-											Roast My Diff / Teammate
-										</button>
-									</div>
-									<select
-										value={roastTargetId}
-										onChange={(e) => setRoastTargetId(e.target.value)}
-										aria-label="Roast target"
-										className="px-2 py-0.5 rounded border text-2xs"
-										style={{
-											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
-											color: theme.colors.textDim,
-										}}
-									>
-										<option value="diff">Target: Active Workspace Diff</option>
-										{effectiveRoster
-											.filter((p) => p.id !== activePersona?.id)
-											.map((p) => (
-												<option key={p.id} value={p.id}>
-													Target: {p.displayName}
-												</option>
+							{/* Interactive Conversation Thread */}
+							<div
+								className="rounded-md border p-3 space-y-3 max-h-[340px] overflow-y-auto"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+								}}
+								data-testid="crew-watercooler-chat-thread"
+							>
+								{activeThread.length === 0 ? (
+									<div className="space-y-2.5 py-2">
+										<p className="text-xs" style={{ color: theme.colors.textDim }}>
+											Start a conversation with{' '}
+											<strong style={{ color: theme.colors.textMain }}>
+												{activePersona?.displayName}
+											</strong>{' '}
+											to learn how they think, what they catch in reviews, or bounce an idea off
+											them:
+										</p>
+										<div className="grid grid-cols-1 sm:grid-cols-2 gap-1.5">
+											{CONVERSATION_STARTERS.map((starter, idx) => (
+												<button
+													key={starter.label}
+													type="button"
+													disabled={busyKind !== null}
+													onClick={() => void handleSendChat(starter.prompt)}
+													className="text-left px-2.5 py-2 rounded border text-xs transition-colors disabled:opacity-50"
+													style={{
+														backgroundColor: theme.colors.bgSidebar,
+														borderColor: theme.colors.border,
+														color: theme.colors.textMain,
+													}}
+													data-testid={`crew-watercooler-starter-${idx}`}
+												>
+													<div className="font-medium">{starter.label}</div>
+													<div
+														className="text-2xs truncate"
+														style={{ color: theme.colors.textDim }}
+													>
+														{starter.prompt}
+													</div>
+												</button>
 											))}
-									</select>
-								</div>
+										</div>
+									</div>
+								) : (
+									<div className="space-y-3">
+										{activeThread.map((turn) => {
+											const speaker = personaLookup.get(turn.personaId);
+											const cap =
+												turn.kind === 'watercooler' ? MAX_WATERCOOLER_CHAT_CHARS : MAX_BANTER_CHARS;
+											const safeReply = sanitizeBoardDisplayText(turn.reply).slice(0, cap);
+											const safePrompt = sanitizeBoardDisplayText(turn.promptLabel);
+											return (
+												<div key={turn.banterId} className="space-y-1.5">
+													{safePrompt && (
+														<div className="flex justify-end">
+															<div
+																className="max-w-[85%] rounded-lg px-2.5 py-1.5 text-xs border"
+																style={{
+																	backgroundColor: theme.colors.accentDim,
+																	borderColor: theme.colors.accent,
+																	color: theme.colors.textMain,
+																}}
+															>
+																{safePrompt}
+															</div>
+														</div>
+													)}
+													<div className="flex items-start gap-2">
+														{speaker && (
+															<CrewAvatar
+																profile={speaker}
+																theme={theme}
+																colorBlindMode={colorBlindMode}
+																size={24}
+															/>
+														)}
+														<div
+															className="flex-1 min-w-0 rounded-lg border px-3 py-2 space-y-1"
+															style={{
+																backgroundColor: theme.colors.bgSidebar,
+																borderColor: theme.colors.border,
+															}}
+														>
+															<div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
+																<span
+																	className="font-semibold"
+																	style={{ color: theme.colors.textMain }}
+																>
+																	{speaker
+																		? `${speaker.displayName} (${getPersonaSubtitle(speaker)})`
+																		: turn.personaId}
+																</span>
+																<span style={{ color: theme.colors.textDim }}>
+																	{turn.mode === 'ai_spiced' ? 'Live AI' : 'Studio Voice'} ·{' '}
+																	{formatRelativeTime(turn.createdAtMs)}
+																</span>
+															</div>
+															<p
+																className="text-xs leading-relaxed whitespace-pre-wrap break-words"
+																style={{ color: theme.colors.textMain }}
+															>
+																{safeReply}
+															</p>
+														</div>
+													</div>
+												</div>
+											);
+										})}
+										<div ref={chatEndRef} />
+									</div>
+								)}
 							</div>
 
-							{/* Latest Card Display */}
-							{latestCard && (
+							{/* Latest Action Card Display (for Desk Poke / PIP / Roast / Coffee Run feedback) */}
+							{latestCard && latestCard.kind !== 'watercooler' && (
 								<div
 									className="rounded-lg border p-3 space-y-1.5"
 									style={{
@@ -475,170 +710,348 @@ export function CrewWatercoolerView({
 									</p>
 								</div>
 							)}
-						</div>
-					)}
-				</section>
 
-				{/* Manager Stamp & Kudos (Non-VV) */}
-				<section
-					aria-label="Manager Stamp and Kudos (Non-VV)"
-					className="lg:col-span-5 rounded-lg border p-3.5 space-y-3"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-						borderStyle: 'dashed',
-					}}
-					data-testid="crew-watercooler-kudos-panel"
-				>
-					<div className="flex items-center justify-between gap-2">
-						<div className="flex items-center gap-1.5">
-							<Award
-								className="w-4 h-4"
-								style={{ color: theme.colors.accent }}
-								aria-hidden="true"
-							/>
-							<h3
-								className="text-xs font-semibold uppercase tracking-wide"
-								style={{ color: theme.colors.textMain }}
+							{/* Interactive Chat Composer */}
+							<form
+								onSubmit={(e) => {
+									e.preventDefault();
+									void handleSendChat();
+								}}
+								className="flex items-center gap-2"
 							>
-								Manager Stamp &amp; Kudos
-							</h3>
-						</div>
-						<span
-							className="text-2xs px-1.5 py-0.5 rounded border"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textDim,
-							}}
-						>
-							Non-VV
-						</span>
-					</div>
-
-					<SegmentedControl<ManagerStampChoice>
-						value={kudosStamp}
-						onChange={setKudosStamp}
-						theme={theme}
-						ariaLabel="Manager Stamp"
-						testId="crew-kudos-stamp"
-						options={[
-							{ value: 'MVP', label: 'MVP' },
-							{ value: 'Needs Coffee', label: 'Needs Coffee', shortLabel: 'Coffee' },
-							{ value: 'On Watch', label: 'On Watch', shortLabel: 'Watch' },
-							{ value: 'Promoted', label: 'Promoted' },
-						]}
-					/>
-
-					<textarea
-						rows={2}
-						value={kudosNote}
-						maxLength={MAX_COMMENDATION_CHARS}
-						onChange={(e) => setKudosNote(e.target.value)}
-						placeholder={
-							activePersona
-								? `Sticky note for ${activePersona.displayName} (never alters VV)...`
-								: 'Sticky note...'
-						}
-						aria-label="Manager kudos sticky note"
-						className="w-full rounded border px-2.5 py-1.5 text-xs resize-none"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-						data-testid="crew-kudos-note-input"
-					/>
-
-					<div className="flex items-center justify-between gap-2">
-						<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
-							{kudosNote.length}/{MAX_COMMENDATION_CHARS}
-						</span>
-						<button
-							type="button"
-							onClick={() => void handleSubmitKudos()}
-							disabled={!kudosNote.trim()}
-							className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
-							style={{
-								backgroundColor: theme.colors.accent,
-								color: theme.colors.accentForeground,
-							}}
-							data-testid="crew-kudos-submit-btn"
-						>
-							<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-							Award Stamp
-						</button>
-					</div>
-
-					{kudosSavedMessage && (
-						<div className="text-2xs" style={{ color: successColor }} role="status">
-							{kudosSavedMessage}
-						</div>
-					)}
-				</section>
-			</div>
-
-			{/* Passive Watercooler Feed (capped to last 25, <=280 chars plain text, zero modal hijacking) */}
-			<section
-				aria-label="Watercooler feed"
-				className="rounded-lg border p-3.5 space-y-2"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-watercooler-feed"
-			>
-				<div className="flex items-center justify-between">
-					<h3
-						className="text-xs font-semibold uppercase tracking-wide"
-						style={{ color: theme.colors.textDim }}
-					>
-						Watercooler Feed (Latest {Math.min(25, banterHistory.length)})
-					</h3>
-					<span className="text-2xs" style={{ color: theme.colors.textDim }}>
-						Plain text · max {MAX_BANTER_CHARS} chars
-					</span>
-				</div>
-
-				{banterHistory.length === 0 ? (
-					<p className="text-xs py-2" style={{ color: theme.colors.textDim }}>
-						No watercooler entries yet. Trigger a Desk Poke, Diff Roast, Coffee Run, or Mock PIP
-						above.
-					</p>
-				) : (
-					<ul className="space-y-1.5">
-						{banterHistory.slice(0, 25).map((item) => {
-							const safeReply = sanitizeBoardDisplayText(item.reply).slice(0, MAX_BANTER_CHARS);
-							return (
-								<li
-									key={item.banterId}
-									className="rounded border px-3 py-2 text-xs space-y-1"
+								<input
+									type="text"
+									value={chatDraft}
+									onChange={(e) => setChatDraft(e.target.value)}
+									disabled={busyKind !== null}
+									placeholder={
+										activePersona
+											? `Chat with ${activePersona.displayName} - ask how they work, pitch an idea, or trade banter...`
+											: 'Say something to the Crew...'
+									}
+									aria-label="Message Crew persona in Watercooler"
+									className="flex-1 rounded border px-3 py-2 text-xs"
 									style={{
 										backgroundColor: theme.colors.bgMain,
 										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
 									}}
+									data-testid="crew-watercooler-chat-input"
+								/>
+								<button
+									type="submit"
+									disabled={busyKind !== null || !chatDraft.trim()}
+									className="inline-flex items-center gap-1.5 px-3 py-2 rounded text-xs font-medium disabled:opacity-40 shrink-0"
+									style={{
+										backgroundColor: theme.colors.accent,
+										color: theme.colors.accentForeground,
+									}}
+									data-testid="crew-watercooler-chat-send"
 								>
-									<div className="flex flex-wrap items-center justify-between gap-2 text-2xs">
-										<span className="font-semibold" style={{ color: theme.colors.textMain }}>
-											{item.personaId} · {item.kind.toUpperCase()}
-										</span>
-										<div
-											className="flex items-center gap-2"
-											style={{ color: theme.colors.textDim }}
-										>
-											<span>
-												{item.mode === 'ai_spiced' ? 'AI-spiced' : '$0 deterministic'} · Non-VV
-											</span>
-											<span className="tabular-nums">{formatRelativeTime(item.createdAtMs)}</span>
-										</div>
-									</div>
-									<p style={{ color: theme.colors.textMain }}>{safeReply}</p>
-								</li>
-							);
-						})}
-					</ul>
-				)}
-			</section>
+									{busyKind === 'watercooler' ? (
+										<Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+									) : (
+										<Send className="w-3.5 h-3.5" aria-hidden="true" />
+									)}
+									Send
+								</button>
+								{coHostPersona && activeThread.length > 0 && (
+									<button
+										type="button"
+										disabled={busyKind !== null}
+										onClick={() => {
+											const lastTurn = activeThread[activeThread.length - 1];
+											void handleSendChat(
+												`React to what ${activePersona?.displayName ?? 'your teammate'} just said: "${lastTurn.reply.slice(0, 140)}"`,
+												coHostPersona.id
+											);
+										}}
+										className="inline-flex items-center gap-1 px-2.5 py-2 rounded border text-2xs font-medium shrink-0 disabled:opacity-40"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-watercooler-cohost-chime-btn"
+									>
+										<Users className="w-3 h-3" aria-hidden="true" />
+										{coHostPersona.displayName} chime in
+									</button>
+								)}
+							</form>
+
+							{/* Compact Quick Studio Actions Row */}
+							<div
+								className="flex flex-wrap items-center gap-1.5 pt-1 border-t"
+								style={{ borderColor: theme.colors.border }}
+							>
+								<span className="text-2xs font-medium mr-1" style={{ color: theme.colors.textDim }}>
+									Quick banter:
+								</span>
+								<button
+									type="button"
+									onClick={() => void handleBanterAction('poke')}
+									disabled={busyKind !== null}
+									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-action-poke"
+								>
+									<MessageSquare
+										className="w-3 h-3"
+										style={{ color: theme.colors.accent }}
+										aria-hidden="true"
+									/>
+									Desk Poke
+								</button>
+
+								<button
+									type="button"
+									onClick={() => void handleBanterAction('hype')}
+									disabled={busyKind !== null}
+									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-action-hype"
+								>
+									<Coffee className="w-3 h-3" style={{ color: successColor }} aria-hidden="true" />
+									Coffee Run
+								</button>
+
+								<button
+									type="button"
+									onClick={() => void handleBanterAction('pip')}
+									disabled={busyKind !== null}
+									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-action-pip"
+								>
+									<FileWarning
+										className="w-3 h-3"
+										style={{ color: warningColor }}
+										aria-hidden="true"
+									/>
+									Mock PIP
+								</button>
+
+								<div className="inline-flex items-center gap-1">
+									<button
+										type="button"
+										onClick={() => void handleBanterAction('roast')}
+										disabled={busyKind !== null}
+										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-action-roast"
+									>
+										<Flame className="w-3 h-3" style={{ color: warningColor }} aria-hidden="true" />
+										Roast
+									</button>
+									<select
+										value={roastTargetId}
+										onChange={(e) => setRoastTargetId(e.target.value)}
+										aria-label="Roast target"
+										className="px-1.5 py-1 rounded border text-2xs"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: theme.colors.textDim,
+										}}
+									>
+										<option value="diff">Active Diff</option>
+										{effectiveRoster
+											.filter((p) => p.id !== activePersona?.id)
+											.map((p) => (
+												<option key={p.id} value={p.id}>
+													{p.displayName}
+												</option>
+											))}
+									</select>
+								</div>
+							</div>
+						</div>
+					)}
+				</section>
+
+				{/* Right Column: Manager Stamps + Recent Crew Lounge Activity */}
+				<div className="lg:col-span-4 space-y-3">
+					<section
+						aria-label="Manager Stamp and Kudos (Non-VV)"
+						className="rounded-lg border p-3.5 space-y-3"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+							borderStyle: 'dashed',
+						}}
+						data-testid="crew-watercooler-kudos-panel"
+					>
+						<div className="flex items-center justify-between gap-2">
+							<div className="flex items-center gap-1.5">
+								<Award
+									className="w-4 h-4"
+									style={{ color: theme.colors.accent }}
+									aria-hidden="true"
+								/>
+								<h3
+									className="text-xs font-semibold uppercase tracking-wide"
+									style={{ color: theme.colors.textMain }}
+								>
+									Manager Stamp &amp; Kudos
+								</h3>
+							</div>
+							<span
+								className="text-2xs px-1.5 py-0.5 rounded border"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+							>
+								Non-VV
+							</span>
+						</div>
+
+						<SegmentedControl<ManagerStampChoice>
+							value={kudosStamp}
+							onChange={setKudosStamp}
+							theme={theme}
+							ariaLabel="Manager Stamp"
+							testId="crew-kudos-stamp"
+							options={[
+								{ value: 'MVP', label: 'MVP' },
+								{ value: 'Needs Coffee', label: 'Needs Coffee', shortLabel: 'Coffee' },
+								{ value: 'On Watch', label: 'On Watch', shortLabel: 'Watch' },
+								{ value: 'Promoted', label: 'Promoted' },
+							]}
+						/>
+
+						<textarea
+							rows={2}
+							value={kudosNote}
+							maxLength={MAX_COMMENDATION_CHARS}
+							onChange={(e) => setKudosNote(e.target.value)}
+							placeholder={
+								activePersona
+									? `Sticky note for ${activePersona.displayName} (never alters VV)...`
+									: 'Sticky note...'
+							}
+							aria-label="Manager kudos sticky note"
+							className="w-full rounded border px-2.5 py-1.5 text-xs resize-none"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-kudos-note-input"
+						/>
+
+						<div className="flex items-center justify-between gap-2">
+							<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
+								{kudosNote.length}/{MAX_COMMENDATION_CHARS}
+							</span>
+							<button
+								type="button"
+								onClick={() => void handleSubmitKudos()}
+								disabled={!kudosNote.trim()}
+								className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
+								style={{
+									backgroundColor: theme.colors.accent,
+									color: theme.colors.accentForeground,
+								}}
+								data-testid="crew-kudos-submit-btn"
+							>
+								<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
+								Award Stamp
+							</button>
+						</div>
+
+						{kudosSavedMessage && (
+							<div className="text-2xs" style={{ color: successColor }} role="status">
+								{kudosSavedMessage}
+							</div>
+						)}
+					</section>
+
+					{/* Recent Crew Lounge Feed across all personas */}
+					<section
+						aria-label="Watercooler feed"
+						className="rounded-lg border p-3.5 space-y-2"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-watercooler-feed"
+					>
+						<div className="flex items-center justify-between">
+							<h3
+								className="text-xs font-semibold uppercase tracking-wide"
+								style={{ color: theme.colors.textDim }}
+							>
+								Recent Lounge ({Math.min(15, combinedHistory.length)})
+							</h3>
+							<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+								Click to chat
+							</span>
+						</div>
+
+						{combinedHistory.length === 0 ? (
+							<p className="text-xs py-1" style={{ color: theme.colors.textDim }}>
+								No lounge chats yet. Pick a persona and ask a question or click a starter above.
+							</p>
+						) : (
+							<ul className="space-y-1.5 max-h-[260px] overflow-y-auto">
+								{combinedHistory.slice(0, 15).map((item) => {
+									const speaker = personaLookup.get(item.personaId);
+									const cap =
+										item.kind === 'watercooler' ? MAX_WATERCOOLER_CHAT_CHARS : MAX_BANTER_CHARS;
+									const safeReply = sanitizeBoardDisplayText(item.reply).slice(0, cap);
+									return (
+										<li key={item.banterId}>
+											<button
+												type="button"
+												onClick={() => setSelectedPersonaId(item.personaId)}
+												className="w-full text-left rounded border px-2.5 py-2 text-xs space-y-1 transition-colors"
+												style={{
+													backgroundColor: theme.colors.bgMain,
+													borderColor:
+														item.personaId === activePersona?.id
+															? theme.colors.accent
+															: theme.colors.border,
+												}}
+											>
+												<div className="flex flex-wrap items-center justify-between gap-1 text-2xs">
+													<span className="font-semibold" style={{ color: theme.colors.textMain }}>
+														{speaker?.displayName ?? item.personaId}
+													</span>
+													<span className="tabular-nums" style={{ color: theme.colors.textDim }}>
+														{formatRelativeTime(item.createdAtMs)}
+													</span>
+												</div>
+												<p className="line-clamp-2" style={{ color: theme.colors.textDim }}>
+													{safeReply}
+												</p>
+											</button>
+										</li>
+									);
+								})}
+							</ul>
+						)}
+					</section>
+				</div>
+			</div>
 		</div>
 	);
 }

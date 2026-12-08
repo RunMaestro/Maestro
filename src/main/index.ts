@@ -88,6 +88,8 @@ import { createMaestroRunForApp } from './maestro-run/bootstrap';
 import { createDataviewSupervisorHooks } from './dataview/dataview-service';
 import {
 	createCrewSupervisorHooks,
+	createCrewSynthesizer,
+	DEFAULT_CREW_SETTINGS,
 	getCrewService,
 	initCrewService,
 	type MaestroTapCallbacks,
@@ -1963,15 +1965,30 @@ app
 			if (!match || match.sessionSshRemoteConfig?.enabled) return null;
 			return typeof match.cwd === 'string' && match.cwd.length > 0 ? match.cwd : null;
 		};
+		const splitProcessSessionId = (
+			rawSessionId: string
+		): { sessionId: string; tabId: string | null } => {
+			if (!rawSessionId.includes('-ai-')) {
+				return { sessionId: rawSessionId, tabId: null };
+			}
+			const idx = rawSessionId.indexOf('-ai-');
+			const baseSessionId = rawSessionId.slice(0, idx);
+			const rest = rawSessionId.slice(idx + 4);
+			const fpIdx = rest.indexOf('-fp-');
+			const tabId = fpIdx >= 0 ? rest.slice(0, fpIdx) : rest;
+			return { sessionId: baseSessionId || rawSessionId, tabId: tabId || null };
+		};
 		const crewTapCallbacks: MaestroTapCallbacks = {
 			subscribeProcessChunk: (listener) => {
 				const pm = processManager;
 				if (!pm) return () => {};
-				const onData = (sessionId: string, chunk: unknown) => {
+				const onData = (rawSessionId: string, chunk: unknown) => {
 					if (typeof chunk !== 'string' || chunk.length === 0) return;
+					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
-						sessionId,
-						projectPath: resolveLocalSessionCwd(sessionId),
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						projectPath: resolveLocalSessionCwd(rawSessionId),
 						chunk,
 						timestampMs: Date.now(),
 					});
@@ -1984,7 +2001,7 @@ app
 			subscribeToolExecution: (listener) => {
 				const pm = processManager;
 				if (!pm) return () => {};
-				const onTool = (sessionId: string, toolEvent: unknown) => {
+				const onTool = (rawSessionId: string, toolEvent: unknown) => {
 					if (!toolEvent || typeof toolEvent !== 'object') return;
 					const ev = toolEvent as { toolName?: unknown; name?: unknown; input?: unknown };
 					const toolName =
@@ -2000,9 +2017,11 @@ app
 							: ev.input !== undefined
 								? JSON.stringify(ev.input).slice(0, 1024)
 								: undefined;
+					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
-						sessionId,
-						projectPath: resolveLocalSessionCwd(sessionId),
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						projectPath: resolveLocalSessionCwd(rawSessionId),
 						toolName,
 						inputText,
 						timestampMs: Date.now(),
@@ -2016,12 +2035,14 @@ app
 			subscribeUsage: (listener) => {
 				const pm = processManager;
 				if (!pm) return () => {};
-				const onUsage = (sessionId: string, usage: unknown) => {
+				const onUsage = (rawSessionId: string, usage: unknown) => {
 					if (!usage || typeof usage !== 'object') return;
 					const u = usage as Record<string, unknown>;
+					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
-						sessionId,
-						projectPath: resolveLocalSessionCwd(sessionId),
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
+						projectPath: resolveLocalSessionCwd(rawSessionId),
 						inputTokens: typeof u.inputTokens === 'number' ? u.inputTokens : null,
 						outputTokens: typeof u.outputTokens === 'number' ? u.outputTokens : null,
 						cacheReadTokens:
@@ -2070,9 +2091,11 @@ app
 			subscribeSessionExit: (listener) => {
 				const pm = processManager;
 				if (!pm) return () => {};
-				const onExit = (sessionId: string, code: unknown) => {
+				const onExit = (rawSessionId: string, code: unknown) => {
+					const parsed = splitProcessSessionId(rawSessionId);
 					listener({
-						sessionId,
+						sessionId: parsed.sessionId,
+						tabId: parsed.tabId,
 						exitCode: typeof code === 'number' ? code : null,
 						timestampMs: Date.now(),
 					});
@@ -2083,6 +2106,17 @@ app
 				};
 			},
 		};
+		const crewAiAdapters = createCrewSynthesizer({
+			getSettings: () => {
+				try {
+					return getCrewService()?.getSettings() ?? DEFAULT_CREW_SETTINGS;
+				} catch {
+					return DEFAULT_CREW_SETTINGS;
+				}
+			},
+			getProcessManager: () => processManager,
+			getAgentDetector: () => agentDetector,
+		});
 		initCrewService({
 			settingsStore: store as unknown as {
 				get: (key: string) => unknown;
@@ -2090,6 +2124,8 @@ app
 			},
 			cacheDbPath: path.join(app.getPath('userData'), 'crew-cache.sqlite'),
 			statsDbPath: path.join(app.getPath('userData'), 'stats.db'),
+			synthesizer: crewAiAdapters.synthesizer,
+			standupAiPolishDeps: crewAiAdapters.standupAiPolishDeps,
 			getActiveWorkspaces: () => {
 				const sessions = (sessionsStore.get('sessions', []) ?? []) as Array<{
 					id?: string;

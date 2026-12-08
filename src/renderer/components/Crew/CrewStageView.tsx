@@ -1,29 +1,35 @@
 /**
  * CrewStageView - Surface 1 ("Live Stage") of Maestro Crew HQ.
  *
- * Composes:
- * - Hired / Engaged Roster Strip (portraits/SVG monograms, alter-egos, icon+text status pills,
- *   1-click Desk Poke, Maestro tab jump, and Dossier jump).
- * - CrewProgressBar (segmented task progress + 3-gate board audit pills + inline slice drawer).
- * - CrewUmlDiagram (5-layer React SVG Sequence / Activity DAG + replay scrubber) alongside
- *   a responsive Selected Node / Slice detail panel.
- * - Sanitized Live Board & Handoff Stream (zero raw HTML, zero external Markdown images,
- *   persona filter chips, FilterInput, and inline expand drawers).
+ * Clean tabbed architecture (no giant vertical wall):
+ * - When a user clicks into a Maestro session: lands directly on that session's tabbed
+ *   workspace with `Team Roster` as the first default tab (team member names + who is active,
+ *   clicking any member shows their transactions/actions and metadata below), plus switchable
+ *   `Agents & Tabs`, `Workflow & Gates`, and `Board Stream` tabs.
+ * - At top-level Live Stage (before clicking into a session): provides switchable tabs for
+ *   `Sessions` (Active Sessions Directory when local sessions exist), `Team Roster`,
+ *   `Workflow & Gates` (Task Progress, actionable Fault Inspector, Pushbacks, Watchdog,
+ *   UML DAG + Slice Drawer, Save Draft Playbook), and `Board Stream`.
+ *
+ * Hard invariants:
+ * - Zero hardcoded hex colors (strictly `theme.colors.*` + `getCrewSemanticColor`).
+ * - Zero raw HTML injection (declarative React text nodes only).
+ * - Zero em/en dashes (ASCII `-` only).
  */
 
-import { useCallback, useMemo, useState, type RefObject } from 'react';
+import { useCallback, useEffect, useMemo, useState, type RefObject } from 'react';
 import {
+	Activity,
 	AlertTriangle,
 	BookmarkPlus,
 	ChevronDown,
 	ChevronRight,
 	Clock,
 	Eye,
-	ExternalLink,
 	FileText,
-	MessageSquare,
+	GitBranch,
 	Sparkles,
-	UserRound,
+	Users,
 	WifiOff,
 	X,
 } from 'lucide-react';
@@ -38,26 +44,30 @@ import type {
 } from '../../../shared/crew/types';
 import { formatCost, formatRelativeTime, formatTokensCompact } from '../../../shared/formatters';
 import { FilterInput } from '../ui/FilterInput';
-import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { buildSampleCrewRoster, buildSampleCrewTask, useCrewStore } from '../../stores/crewStore';
 import { getModalActions } from '../../stores/modalStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useTabStore } from '../../stores/tabStore';
+import { useThoughtStreamStore } from '../../stores/thoughtStreamStore';
+import { useComposerInputStore } from '../../stores/composerInputStore';
 import { notifyToast } from '../../stores/notificationStore';
-import { CrewProgressBar } from './CrewProgressBar';
+import { CrewProgressBar, diagnoseTaskFaults } from './CrewProgressBar';
+import { CrewLiveSessionsPanel, type CrewSessionSubTab } from './CrewLiveSessionsPanel';
+import { CrewSessionRosterTab } from './CrewSessionRosterTab';
+import { detectSessionOperatingPersonas, type DetectedOperatingPersona } from './crewLiveActivity';
 import { CrewUmlDiagram } from './CrewUmlDiagram';
 import { CrewPushbackStrip } from './CrewPushbackStrip';
 import { CrewWatchdogBadge } from './CrewWatchdogBadge';
 import { PlaybookNameModal } from '../PlaybookNameModal';
 import {
-	CrewAvatar,
 	CrewStatusIcon,
-	getCrewEngagementVisual,
 	getCrewNodeStatusVisual,
 	getCrewSemanticColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+
+export type CrewTopStageTab = 'sessions' | 'roster' | 'workflow' | 'board';
 
 export interface CrewStageViewProps {
 	theme: Theme;
@@ -68,8 +78,6 @@ export interface CrewStageViewProps {
 	onParkForTabJump?: () => void;
 }
 
-const MAX_COLLAPSED_ROSTER_CHIPS = 7;
-
 export function CrewStageView({
 	theme,
 	colorBlindMode,
@@ -78,11 +86,11 @@ export function CrewStageView({
 	onOpenDossier,
 	onParkForTabJump,
 }: CrewStageViewProps) {
-	const status = useCrewStore((s) => s.status);
 	const roster = useCrewStore((s) => s.roster);
 	const tasks = useCrewStore((s) => s.tasks);
 	const selectedTaskId = useCrewStore((s) => s.selectedTaskId);
 	const setSelectedTaskId = useCrewStore((s) => s.setSelectedTaskId);
+	const selectedLiveSessionId = useCrewStore((s) => s.selectedLiveSessionId);
 	const graph = useCrewStore((s) => s.graph);
 	const diagramView = useCrewStore((s) => s.diagramView);
 	const setDiagramView = useCrewStore((s) => s.setDiagramView);
@@ -119,6 +127,8 @@ export function CrewStageView({
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationSnapshot = useCrewStore((s) => s.federationSnapshot);
 	const selectFederationPeer = useCrewStore((s) => s.selectFederationPeer);
+	const liveSessions = useSessionStore((s) => s.sessions);
+	const thoughtBuffers = useThoughtStreamStore((s) => s.buffers);
 
 	const isViewingHostedPeer = Boolean(selectedPeerId);
 	const activeHostedPeer = useMemo(
@@ -129,14 +139,41 @@ export function CrewStageView({
 		? `Hosted on ${activeHostedPeer.hostLabel} (read-only mirror). Manage Crew directly on that host.`
 		: 'Hosted read-only mirror. Manage Crew directly on that host.';
 
-	const [rosterExpanded, setRosterExpanded] = useState(false);
+	const hasLocalSessions = !isViewingHostedPeer && !sampleRunActive && liveSessions.length > 0;
+	const isDrilledIntoSession =
+		hasLocalSessions &&
+		Boolean(selectedLiveSessionId && liveSessions.some((s) => s.id === selectedLiveSessionId));
+
+	const [topStageTab, setTopStageTab] = useState<CrewTopStageTab>(() =>
+		hasLocalSessions ? 'sessions' : 'workflow'
+	);
+	const [sessionSubTab, setSessionSubTab] = useState<CrewSessionSubTab>('roster');
+	const [nowMs, setNowMs] = useState(() => Date.now());
 	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
 	const [playbookNameModalOpen, setPlaybookNameModalOpen] = useState(false);
 	const [draftPlaybookPreview, setDraftPlaybookPreview] =
 		useState<CrewPlaybookExportReceipt | null>(null);
 	const [pendingPlaybookName, setPendingPlaybookName] = useState<string>('');
 	const [exportingPlaybook, setExportingPlaybook] = useState(false);
-	const hasOpenPushbacks = useMemo(() => pushbacks.some((pb) => pb.status === 'open'), [pushbacks]);
+
+	// Keep top-level default tab valid when live sessions appear/disappear or Sample Run toggles
+	useEffect(() => {
+		if (sampleRunActive || isViewingHostedPeer) {
+			if (topStageTab === 'sessions') {
+				setTopStageTab('workflow');
+			}
+			return;
+		}
+		if (!hasLocalSessions && topStageTab === 'sessions') {
+			setTopStageTab('workflow');
+		}
+	}, [sampleRunActive, isViewingHostedPeer, hasLocalSessions, topStageTab]);
+
+	const openPushbackCount = useMemo(
+		() => pushbacks.filter((pb) => pb.status === 'open').length,
+		[pushbacks]
+	);
+	const hasOpenPushbacks = openPushbackCount > 0;
 
 	const sampleTask = useMemo(
 		() => (sampleRunActive ? buildSampleCrewTask() : null),
@@ -161,36 +198,202 @@ export function CrewStageView({
 		return effectiveTasks[0] ?? null;
 	}, [sampleTask, selectedTaskId, effectiveTasks]);
 
-	const displayedRoster: CrewPersonaProfile[] = useMemo(() => {
-		const source =
-			sampleRoster ?? (isViewingHostedPeer ? (federationSnapshot?.roster ?? []) : roster);
-		const hiredOrEngaged = source.filter(
-			(p) =>
-				p.hired ||
-				p.engagementStatus === 'engaged' ||
-				p.engagementStatus === 'verifying' ||
-				p.engagementStatus === 'blocked'
-		);
-		return hiredOrEngaged.length > 0 ? hiredOrEngaged : source.slice(0, 5);
+	const effectiveGraph: CrewGraphModel | null =
+		isViewingHostedPeer && activeTask
+			? (federationSnapshot?.graphsByTaskId?.[activeTask.taskId] ?? null)
+			: graph;
+
+	const activeFaultCount = useMemo(
+		() => (activeTask ? diagnoseTaskFaults(activeTask, effectiveGraph).length : 0),
+		[activeTask, effectiveGraph]
+	);
+
+	const effectiveRoster: CrewPersonaProfile[] = useMemo(() => {
+		if (sampleRoster) return sampleRoster;
+		if (isViewingHostedPeer) return federationSnapshot?.roster ?? [];
+		return roster;
 	}, [sampleRoster, isViewingHostedPeer, federationSnapshot, roster]);
 
-	const visibleRosterChips = rosterExpanded
-		? displayedRoster
-		: displayedRoster.slice(0, MAX_COLLAPSED_ROSTER_CHIPS);
-	const overflowRosterCount = Math.max(0, displayedRoster.length - MAX_COLLAPSED_ROSTER_CHIPS);
+	// Detect Crew personas actively operating across live Maestro sessions
+	const liveOperatingByPersona = useMemo(() => {
+		const map = new Map<string, DetectedOperatingPersona>();
+		if (sampleRunActive || isViewingHostedPeer) return map;
+		for (const session of liveSessions) {
+			const detected = detectSessionOperatingPersonas(
+				session,
+				thoughtBuffers[session.id],
+				effectiveRoster
+			);
+			for (const op of detected) {
+				const prev = map.get(op.personaId);
+				if (!prev || (!prev.isWorking && op.isWorking)) {
+					map.set(op.personaId, op);
+				}
+			}
+		}
+		return map;
+	}, [sampleRunActive, isViewingHostedPeer, liveSessions, thoughtBuffers, effectiveRoster]);
+
+	const activeLiveSessionCount = useMemo(
+		() =>
+			liveSessions.filter((s) => s.state === 'busy' || s.aiTabs.some((t) => t.state === 'busy'))
+				.length,
+		[liveSessions]
+	);
+
+	// 1-second timer only while global Team Roster tab is active and a session is busy
+	useEffect(() => {
+		if (
+			paused ||
+			isDrilledIntoSession ||
+			topStageTab !== 'roster' ||
+			activeLiveSessionCount === 0
+		) {
+			return;
+		}
+		setNowMs(Date.now());
+		const id = setInterval(() => setNowMs(Date.now()), 1000);
+		return () => clearInterval(id);
+	}, [paused, isDrilledIntoSession, topStageTab, activeLiveSessionCount]);
+
+	const activeRosterCount = useMemo(() => {
+		let count = 0;
+		const seen = new Set<string>();
+		for (const [id, op] of liveOperatingByPersona.entries()) {
+			if (op.isWorking) {
+				seen.add(id);
+				count += 1;
+			}
+		}
+		for (const p of effectiveRoster) {
+			if (
+				!seen.has(p.id) &&
+				(p.engagementStatus === 'engaged' ||
+					p.engagementStatus === 'verifying' ||
+					p.engagementStatus === 'blocked')
+			) {
+				count += 1;
+			}
+		}
+		return count;
+	}, [liveOperatingByPersona, effectiveRoster]);
 
 	const selectedNode: CrewGraphNode | null = useMemo(() => {
-		if (!graph || !selectedNodeId) return null;
-		return graph.nodes.find((n) => n.id === selectedNodeId) ?? null;
-	}, [graph, selectedNodeId]);
+		if (!effectiveGraph || !selectedNodeId) return null;
+		return effectiveGraph.nodes.find((n) => n.id === selectedNodeId) ?? null;
+	}, [effectiveGraph, selectedNodeId]);
 
-	const partialNotice = useMemo(() => {
-		if (sampleRunActive) return null;
-		if (activeTask && status && !status.ledgerConnected) {
-			return 'Board-only mode: Crew ledger.db is not connected. Live stage and UML work at 100%, while token burn and VV telemetry show "--" until ledger.db is available.';
+	const targetFixSession = useMemo(() => {
+		if (liveSessions.length === 0) return null;
+		if (selectedLiveSessionId) {
+			const drilled = liveSessions.find((s) => s.id === selectedLiveSessionId);
+			if (drilled) return drilled;
 		}
-		return null;
-	}, [sampleRunActive, activeTask, status]);
+		if (activeTask?.maestroSessionId) {
+			const exact = liveSessions.find((s) => s.id === activeTask.maestroSessionId);
+			if (exact) return exact;
+		}
+		if (activeTask?.workspaceLabel) {
+			const byWorkspace = liveSessions.find((s) =>
+				s.cwd?.toLowerCase().endsWith(activeTask.workspaceLabel.toLowerCase())
+			);
+			if (byWorkspace) return byWorkspace;
+		}
+		const activeId = useSessionStore.getState().activeSessionId;
+		return liveSessions.find((s) => s.id === activeId) ?? liveSessions[0] ?? null;
+	}, [
+		liveSessions,
+		selectedLiveSessionId,
+		activeTask?.maestroSessionId,
+		activeTask?.workspaceLabel,
+	]);
+
+	const handleStageFixPrompt = useCallback(
+		(prompt: string) => {
+			if (!targetFixSession) {
+				notifyToast({
+					color: 'orange',
+					title: 'Crew Fault Fix',
+					message: 'No Maestro agent session available to stage the fix prompt.',
+				});
+				return;
+			}
+			const targetTabId =
+				activeTask?.maestroTabId ??
+				targetFixSession.activeTabId ??
+				targetFixSession.aiTabs[0]?.id ??
+				null;
+			useSessionStore.getState().setActiveSessionId(targetFixSession.id);
+			if (targetTabId) {
+				useTabStore.getState().selectTab(targetTabId);
+				useSessionStore.getState().setSessions((prev) =>
+					prev.map((s) =>
+						s.id !== targetFixSession.id
+							? s
+							: {
+									...s,
+									aiTabs: s.aiTabs.map((t) =>
+										t.id === targetTabId ? { ...t, inputValue: prompt } : t
+									),
+								}
+					)
+				);
+			}
+			useComposerInputStore.getState().loadAiDraft(targetTabId, prompt, 'off');
+			notifyToast({
+				color: 'green',
+				title: 'Fix Prompt Staged',
+				message: `Loaded fault fix prompt into ${targetFixSession.name} - press Enter to send.`,
+			});
+			onParkForTabJump?.();
+		},
+		[targetFixSession, activeTask?.maestroTabId, onParkForTabJump]
+	);
+
+	const handleCopyFixPrompt = useCallback(async (prompt: string) => {
+		try {
+			if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+				await navigator.clipboard.writeText(prompt);
+				notifyToast({
+					color: 'green',
+					title: 'Fix Prompt Copied',
+					message: 'Copied fault diagnostic & fix prompt to clipboard.',
+				});
+				return;
+			}
+		} catch {
+			// Fall through to info toast
+		}
+		notifyToast({
+			color: 'theme',
+			title: 'Fix Prompt Ready',
+			message: `Generated ${prompt.length}-char diagnostic fix prompt.`,
+		});
+	}, []);
+
+	const handleInspectBoardStream = useCallback(() => {
+		if (isDrilledIntoSession) {
+			setSessionSubTab('board');
+		} else {
+			setTopStageTab('board');
+		}
+	}, [isDrilledIntoSession]);
+
+	const handleStartSampleRun = useCallback(() => {
+		setSampleRunActive(true);
+		setTopStageTab('workflow');
+	}, [setSampleRunActive]);
+
+	const handleJumpToSessionTab = useCallback(
+		(sessionId: string, tabId?: string) => {
+			useSessionStore.getState().setActiveSessionId(sessionId);
+			if (tabId) {
+				useTabStore.getState().selectTab(tabId);
+			}
+			onParkForTabJump?.();
+		},
+		[onParkForTabJump]
+	);
 
 	const handleJumpToTab = useCallback(
 		(node?: CrewGraphNode) => {
@@ -273,7 +476,7 @@ export function CrewStageView({
 	}, []);
 
 	const filteredSteps = useMemo(() => {
-		const steps = graph?.sequenceSteps ?? [];
+		const steps = effectiveGraph?.sequenceSteps ?? [];
 		const q = boardFilterQuery.trim().toLowerCase();
 		return steps.filter((step) => {
 			if (boardPersonaFilter) {
@@ -287,7 +490,7 @@ export function CrewStageView({
 				`${step.wireTag ?? ''} ${step.fromNodeId} ${step.toNodeId} ${step.summary}`.toLowerCase();
 			return haystack.includes(q);
 		});
-	}, [graph?.sequenceSteps, boardFilterQuery, boardPersonaFilter]);
+	}, [effectiveGraph?.sequenceSteps, boardFilterQuery, boardPersonaFilter]);
 
 	const handleRetry = useCallback(() => {
 		if (activeTask && !sampleRunActive) {
@@ -297,269 +500,15 @@ export function CrewStageView({
 		}
 	}, [activeTask, sampleRunActive, loadTaskGraph, atStep, loadSnapshot]);
 
-	const effectiveGraph: CrewGraphModel | null =
-		isViewingHostedPeer && activeTask
-			? (federationSnapshot?.graphsByTaskId?.[activeTask.taskId] ?? null)
-			: graph;
 	const banterEnabled =
 		!isViewingHostedPeer && (settings?.defaultBanterLevel ?? 'playful') !== 'off';
+	const boardStepCount = effectiveGraph?.sequenceSteps.length ?? 0;
 
-	return (
-		<div className="flex flex-col gap-3 p-4 overflow-y-auto h-full" data-testid="crew-stage-view">
-			{/* Feature #11 (Floor #7): Compact HOSTED remote filter pill (zero clutter when 0 peers) */}
-			{federationPeers.length > 0 && (
-				<div
-					className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-					}}
-					data-testid="crew-hosted-filter-bar"
-				>
-					<div className="flex flex-wrap items-center gap-1.5">
-						<button
-							type="button"
-							onClick={() => void selectFederationPeer(null)}
-							className="px-2 py-0.5 rounded border text-2xs font-semibold"
-							style={{
-								backgroundColor: !isViewingHostedPeer
-									? theme.colors.accentDim
-									: theme.colors.bgActivity,
-								borderColor: !isViewingHostedPeer ? theme.colors.accent : theme.colors.border,
-								color: !isViewingHostedPeer ? theme.colors.accent : theme.colors.textDim,
-							}}
-							data-testid="crew-source-local-btn"
-						>
-							Local
-						</button>
-						{federationPeers.map((peer) => {
-							const isSelected = selectedPeerId === peer.peerId;
-							const toneColor = peer.offline
-								? getCrewSemanticColor('error', theme, colorBlindMode)
-								: peer.stale
-									? getCrewSemanticColor('warning', theme, colorBlindMode)
-									: theme.colors.accent;
-							return (
-								<button
-									key={peer.peerId}
-									type="button"
-									onClick={() => void selectFederationPeer(peer.peerId)}
-									className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-2xs font-semibold"
-									style={{
-										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgActivity,
-										borderColor: isSelected ? toneColor : theme.colors.border,
-										color: toneColor,
-									}}
-									title={`Hosted on ${peer.hostLabel} (read-only mirror)`}
-									data-testid={`crew-hosted-peer-pill-${peer.peerId}`}
-								>
-									<span>HOSTED</span>
-									<span style={{ color: theme.colors.textMain }}>· {peer.hostLabel}</span>
-									{peer.offline ? (
-										<span
-											className="inline-flex items-center gap-0.5"
-											data-testid="crew-hosted-offline-indicator"
-										>
-											<WifiOff className="w-2.5 h-2.5" aria-hidden="true" />
-											Offline
-										</span>
-									) : peer.stale ? (
-										<span
-											className="inline-flex items-center gap-0.5"
-											data-testid="crew-hosted-stale-indicator"
-										>
-											<Clock className="w-2.5 h-2.5" aria-hidden="true" />
-											Stale
-										</span>
-									) : peer.latencyMs !== null ? (
-										<span className="tabular-nums opacity-75">{peer.latencyMs}ms</span>
-									) : null}
-								</button>
-							);
-						})}
-					</div>
-
-					{isViewingHostedPeer && (
-						<span
-							className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
-							style={{
-								backgroundColor: theme.colors.bgActivity,
-								borderColor: theme.colors.border,
-								color: theme.colors.textDim,
-							}}
-							title={hostedReadOnlyReason}
-							data-testid="crew-hosted-readonly-badge"
-						>
-							<Eye className="w-3 h-3" aria-hidden="true" />
-							Read-Only Mirror
-						</span>
-					)}
-				</div>
-			)}
-			{/* Hired / Engaged Roster Strip */}
-			<section
-				aria-label="Hired and engaged Crew roster"
-				className="rounded-lg border p-2.5 space-y-2"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-roster-strip"
-			>
-				<div className="flex items-center justify-between gap-2">
-					<div className="flex items-center gap-2 text-xs">
-						<span
-							className="font-semibold uppercase tracking-wide"
-							style={{ color: theme.colors.textDim }}
-						>
-							Hired & Engaged Roster
-						</span>
-						<span className="tabular-nums" style={{ color: theme.colors.textDim }}>
-							({displayedRoster.length} active)
-						</span>
-					</div>
-					{overflowRosterCount > 0 && (
-						<button
-							type="button"
-							onClick={() => setRosterExpanded((prev) => !prev)}
-							className="text-2xs px-2 py-0.5 rounded border"
-							style={{
-								backgroundColor: theme.colors.bgActivity,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-						>
-							{rosterExpanded ? 'Collapse' : `+${overflowRosterCount} more`}
-						</button>
-					)}
-				</div>
-
-				<div className="flex flex-wrap gap-2">
-					{visibleRosterChips.map((profile) => {
-						const visual = getCrewEngagementVisual(profile.engagementStatus, theme, colorBlindMode);
-						const isFiltered = boardPersonaFilter === profile.id;
-						return (
-							<div
-								key={profile.id}
-								className="flex items-center gap-2 px-2.5 py-1.5 rounded-md border min-w-[175px] max-w-[235px]"
-								style={{
-									backgroundColor: isFiltered ? theme.colors.accentDim : theme.colors.bgActivity,
-									borderColor: isFiltered ? theme.colors.accent : theme.colors.border,
-								}}
-								data-testid={`crew-strip-chip-${profile.id}`}
-							>
-								<button
-									type="button"
-									onClick={() => void handleDeskPoke(profile)}
-									disabled={!banterEnabled}
-									title={
-										banterEnabled
-											? `Desk Poke ${profile.displayName}`
-											: `${profile.displayName} (Banter is off)`
-									}
-									aria-label={`Desk Poke ${profile.displayName}`}
-									className="shrink-0 rounded focus-visible:outline-none"
-								>
-									<CrewAvatar
-										profile={profile}
-										theme={theme}
-										colorBlindMode={colorBlindMode}
-										size={32}
-									/>
-								</button>
-
-								<div
-									className="min-w-0 flex-1 cursor-pointer"
-									onClick={() => setBoardPersonaFilter(isFiltered ? null : profile.id)}
-								>
-									<div className="flex items-center gap-1 min-w-0">
-										<span
-											className="text-xs font-semibold truncate"
-											style={{ color: theme.colors.textMain }}
-										>
-											{profile.displayName}
-										</span>
-										<span className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
-											{getPersonaSubtitle(profile)}
-										</span>
-									</div>
-									<div
-										className="inline-flex items-center gap-1 text-2xs font-medium mt-0.5"
-										style={{ color: visual.color }}
-									>
-										<CrewStatusIcon
-											tone={visual.tone}
-											spinning={profile.engagementStatus === 'engaged' && !paused}
-											color={visual.color}
-											className="w-2.5 h-2.5"
-										/>
-										<span>{visual.label}</span>
-									</div>
-								</div>
-
-								<div className="flex flex-col gap-1 shrink-0">
-									<button
-										type="button"
-										onClick={() => onOpenDossier(profile.id)}
-										title={`Open ${profile.displayName} Dossier`}
-										aria-label={`Open ${profile.displayName} Dossier`}
-										className="p-0.5 rounded hover:opacity-80"
-										style={{ color: theme.colors.textDim }}
-									>
-										<UserRound className="w-3 h-3" aria-hidden="true" />
-									</button>
-									{activeTask?.maestroSessionId && (
-										<button
-											type="button"
-											onClick={() => handleJumpToTab()}
-											title="Jump to owning Maestro AI tab"
-											aria-label={`Jump to Maestro tab for ${profile.displayName}`}
-											className="p-0.5 rounded hover:opacity-80"
-											style={{ color: theme.colors.textDim }}
-										>
-											<ExternalLink className="w-3 h-3" aria-hidden="true" />
-										</button>
-									)}
-								</div>
-							</div>
-						);
-					})}
-				</div>
-
-				{/* Opaque Desk Poke popover bubble (suppressed while open pushbacks demand focus) */}
-				{activePokeBubble && !hasOpenPushbacks && (
-					<div
-						className="flex items-center justify-between gap-2 px-3 py-2 rounded-md text-xs"
-						style={elevatedSurfaceStyle(theme)}
-						role="status"
-						data-testid="crew-poke-bubble"
-					>
-						<div className="min-w-0 flex items-center gap-2">
-							<MessageSquare
-								className="w-3.5 h-3.5 shrink-0"
-								style={{ color: theme.colors.accent }}
-								aria-hidden="true"
-							/>
-							<span className="font-semibold shrink-0" style={{ color: theme.colors.textMain }}>
-								{activePokeBubble.displayName}:
-							</span>
-							<span style={{ color: theme.colors.textMain }}>
-								{sanitizeBoardDisplayText(activePokeBubble.text)}
-							</span>
-						</div>
-						<button
-							type="button"
-							onClick={() => setActivePokeBubble(null)}
-							aria-label="Dismiss desk poke"
-							className="p-0.5 rounded shrink-0"
-							style={{ color: theme.colors.textDim }}
-						>
-							<X className="w-3.5 h-3.5" aria-hidden="true" />
-						</button>
-					</div>
-				)}
-			</section>
-
+	// -------------------------------------------------------------------------
+	// Reusable Tab Content: Workflow, Faults & UML Gates
+	// -------------------------------------------------------------------------
+	const workflowTabContent = (
+		<div className="space-y-3" data-testid="crew-workflow-tab-panel">
 			{/* Task selector strip (multiple tasks or Sample Run exit pill) */}
 			{(effectiveTasks.length > 1 || sampleRunActive) && (
 				<div className="flex flex-wrap items-center justify-between gap-2">
@@ -574,7 +523,7 @@ export function CrewStageView({
 								}}
 							>
 								<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-								Sandboxed Sample Run Preview (read-only, never writes to ledger)
+								Sandboxed Sample Run Preview (read-only, never writes to local stats)
 							</span>
 						) : (
 							effectiveTasks.slice(0, 6).map((t) => {
@@ -614,7 +563,7 @@ export function CrewStageView({
 				</div>
 			)}
 
-			{/* Segmented Task Progress Bar + Save Completed Passing DAG as Draft Playbook */}
+			{/* Segmented Task Progress Bar + Actionable Fault Inspector + Save Draft Playbook */}
 			{activeTask && (
 				<div className="space-y-2">
 					<div className="flex flex-wrap items-center justify-between gap-2">
@@ -625,6 +574,10 @@ export function CrewStageView({
 								task={activeTask}
 								graph={effectiveGraph}
 								onSelectNode={setSelectedNodeId}
+								onStageFixPrompt={!isViewingHostedPeer ? handleStageFixPrompt : undefined}
+								onCopyFixPrompt={handleCopyFixPrompt}
+								onInspectBoardStream={handleInspectBoardStream}
+								canStageFixInAgent={Boolean(targetFixSession) && !isViewingHostedPeer}
 							/>
 						</div>
 						{!sampleRunActive &&
@@ -872,11 +825,11 @@ export function CrewStageView({
 						onExport={handleExport}
 						onJumpToTab={handleJumpToTab}
 						onOpenDossier={onOpenDossier}
-						onStartSampleRun={() => setSampleRunActive(true)}
+						onStartSampleRun={handleStartSampleRun}
 						onRetry={handleRetry}
 						loading={loading || graphLoading}
 						error={graphError ?? error}
-						partialNotice={partialNotice}
+						partialNotice={null}
 						sanitizedShareMode={sanitizedShareMode}
 						isSampleRun={sampleRunActive}
 						paused={paused}
@@ -1031,175 +984,463 @@ export function CrewStageView({
 					</aside>
 				)}
 			</div>
+		</div>
+	);
 
-			{/* Sanitized Live Board & Handoff Stream */}
-			<section
-				aria-label="Live board and handoff stream"
-				className="rounded-lg border p-3 space-y-2.5"
-				style={{
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
-				}}
-				data-testid="crew-live-board-stream"
-			>
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-center gap-2">
-						<FileText
-							className="w-3.5 h-3.5"
-							style={{ color: theme.colors.textDim }}
-							aria-hidden="true"
-						/>
-						<h3
-							className="text-xs font-semibold uppercase tracking-wide"
-							style={{ color: theme.colors.textMain }}
-						>
-							Live Board & Handoff Stream
-						</h3>
-						{activeTask?.flashmobSlug && (
-							<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
-								.crew/flashmob/{sanitizeBoardDisplayText(activeTask.flashmobSlug)}/board.md
-							</span>
-						)}
-					</div>
-
-					<div className="flex flex-wrap items-center gap-2">
-						<FilterInput
-							ref={boardFilterInputRef}
-							theme={theme}
-							value={boardFilterQuery}
-							onChange={setBoardFilterQuery}
-							placeholder="Filter board posts..."
-							ariaLabel="Filter live board posts"
-							width={200}
-							resultLabel={
-								effectiveGraph?.sequenceSteps.length
-									? `${filteredSteps.length} of ${effectiveGraph.sequenceSteps.length}`
-									: undefined
-							}
-						/>
-						{boardPersonaFilter && (
-							<button
-								type="button"
-								onClick={() => setBoardPersonaFilter(null)}
-								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs"
-								style={{
-									backgroundColor: theme.colors.bgActivity,
-									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
-								}}
-							>
-								Persona: {boardPersonaFilter}
-								<X className="w-3 h-3" aria-hidden="true" />
-							</button>
-						)}
-					</div>
+	// -------------------------------------------------------------------------
+	// Reusable Tab Content: Live Board & Handoff Stream
+	// -------------------------------------------------------------------------
+	const boardStreamTabContent = (
+		<section
+			aria-label="Live board and handoff stream"
+			className="rounded-lg border p-3 space-y-2.5"
+			style={{
+				backgroundColor: theme.colors.bgMain,
+				borderColor: theme.colors.border,
+			}}
+			data-testid="crew-live-board-stream"
+		>
+			<div className="flex flex-wrap items-center justify-between gap-2">
+				<div className="flex flex-wrap items-center gap-2">
+					<FileText
+						className="w-3.5 h-3.5"
+						style={{ color: theme.colors.textDim }}
+						aria-hidden="true"
+					/>
+					<h3
+						className="text-xs font-semibold uppercase tracking-wide"
+						style={{ color: theme.colors.textMain }}
+					>
+						Board &amp; Handoff Stream ({boardStepCount})
+					</h3>
+					{activeTask?.flashmobSlug && (
+						<span className="text-2xs font-mono" style={{ color: theme.colors.textDim }}>
+							.crew/flashmob/{sanitizeBoardDisplayText(activeTask.flashmobSlug)}/board.md
+						</span>
+					)}
 				</div>
 
-				{filteredSteps.length === 0 ? (
-					<div className="text-xs py-2" style={{ color: theme.colors.textDim }}>
-						{effectiveGraph?.sequenceSteps.length
-							? 'No board posts match the current filter.'
-							: 'Board handoffs will stream here as personas post wire envelopes.'}
-					</div>
-				) : (
-					<ul className="space-y-1.5">
-						{filteredSteps.map((step) => {
-							const isOpen = expandedStepIndices.has(step.stepIndex);
-							const verdictColor =
-								step.verdict === 'pass'
-									? getCrewSemanticColor('success', theme, colorBlindMode)
-									: step.verdict === 'reject' || step.verdict === 'blocked'
-										? getCrewSemanticColor('error', theme, colorBlindMode)
-										: theme.colors.textDim;
-							const safeSummary = sanitizeBoardDisplayText(step.summary);
-							const safeWire = step.wireTag ? sanitizeBoardDisplayText(step.wireTag) : step.kind;
+				<div className="flex flex-wrap items-center gap-2">
+					<FilterInput
+						ref={boardFilterInputRef}
+						theme={theme}
+						value={boardFilterQuery}
+						onChange={setBoardFilterQuery}
+						placeholder="Filter board posts..."
+						ariaLabel="Filter live board posts"
+						width={200}
+						resultLabel={
+							boardStepCount > 0 ? `${filteredSteps.length} of ${boardStepCount}` : undefined
+						}
+					/>
+					{boardPersonaFilter && (
+						<button
+							type="button"
+							onClick={() => setBoardPersonaFilter(null)}
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.accent,
+								color: theme.colors.accent,
+							}}
+						>
+							Persona: {boardPersonaFilter}
+							<X className="w-3 h-3" aria-hidden="true" />
+						</button>
+					)}
+				</div>
+			</div>
 
-							return (
-								<li
-									key={`${step.stepIndex}-${step.postNumber ?? 'live'}`}
-									className="rounded border"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-									}}
+			{filteredSteps.length === 0 ? (
+				<div className="text-xs py-3" style={{ color: theme.colors.textDim }}>
+					{boardStepCount > 0
+						? 'No board posts match the current filter.'
+						: 'No FlashMob board handoffs recorded yet. Wire envelopes ([TASK], [DONE], [PUSHBACK]) will stream here as personas collaborate.'}
+				</div>
+			) : (
+				<ul className="space-y-1.5">
+					{filteredSteps.map((step) => {
+						const isOpen = expandedStepIndices.has(step.stepIndex);
+						const verdictColor =
+							step.verdict === 'pass'
+								? getCrewSemanticColor('success', theme, colorBlindMode)
+								: step.verdict === 'reject' || step.verdict === 'blocked'
+									? getCrewSemanticColor('error', theme, colorBlindMode)
+									: theme.colors.textDim;
+						const safeSummary = sanitizeBoardDisplayText(step.summary);
+						const safeWire = step.wireTag ? sanitizeBoardDisplayText(step.wireTag) : step.kind;
+
+						return (
+							<li
+								key={`${step.stepIndex}-${step.postNumber ?? 'live'}`}
+								className="rounded border"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+								}}
+							>
+								<button
+									type="button"
+									onClick={() => toggleStepExpanded(step.stepIndex)}
+									aria-expanded={isOpen}
+									className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs"
 								>
-									<button
-										type="button"
-										onClick={() => toggleStepExpanded(step.stepIndex)}
-										aria-expanded={isOpen}
-										className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs"
+									{isOpen ? (
+										<ChevronDown
+											className="w-3.5 h-3.5 shrink-0"
+											style={{ color: theme.colors.textDim }}
+											aria-hidden="true"
+										/>
+									) : (
+										<ChevronRight
+											className="w-3.5 h-3.5 shrink-0"
+											style={{ color: theme.colors.textDim }}
+											aria-hidden="true"
+										/>
+									)}
+									<span
+										className="text-2xs tabular-nums shrink-0"
+										style={{ color: theme.colors.textDim }}
 									>
-										{isOpen ? (
-											<ChevronDown
-												className="w-3.5 h-3.5 shrink-0"
-												style={{ color: theme.colors.textDim }}
-												aria-hidden="true"
-											/>
-										) : (
-											<ChevronRight
-												className="w-3.5 h-3.5 shrink-0"
-												style={{ color: theme.colors.textDim }}
-												aria-hidden="true"
-											/>
-										)}
+										{step.postNumber !== null ? `#${step.postNumber}` : `S${step.stepIndex + 1}`}
+									</span>
+									<span
+										className="text-2xs font-mono px-1.5 py-0.5 rounded border shrink-0"
+										style={{
+											borderColor: verdictColor,
+											color: verdictColor,
+											backgroundColor: theme.colors.bgMain,
+										}}
+									>
+										{safeWire}
+									</span>
+									<span className="text-2xs shrink-0" style={{ color: theme.colors.textDim }}>
+										{step.fromNodeId} -&gt; {step.toNodeId}
+									</span>
+									<span className="truncate flex-1" style={{ color: theme.colors.textMain }}>
+										{safeSummary}
+									</span>
+									{step.timestampMs && (
 										<span
 											className="text-2xs tabular-nums shrink-0"
 											style={{ color: theme.colors.textDim }}
 										>
-											{step.postNumber !== null ? `#${step.postNumber}` : `S${step.stepIndex + 1}`}
+											{formatRelativeTime(step.timestampMs)}
 										</span>
-										<span
-											className="text-2xs font-mono px-1.5 py-0.5 rounded border shrink-0"
-											style={{
-												borderColor: verdictColor,
-												color: verdictColor,
-												backgroundColor: theme.colors.bgSidebar,
-											}}
-										>
-											{safeWire}
-										</span>
-										<span className="text-2xs shrink-0" style={{ color: theme.colors.textDim }}>
-											{step.fromNodeId} -&gt; {step.toNodeId}
-										</span>
-										<span className="truncate flex-1" style={{ color: theme.colors.textMain }}>
-											{safeSummary}
-										</span>
-										{step.timestampMs && (
-											<span
-												className="text-2xs tabular-nums shrink-0"
-												style={{ color: theme.colors.textDim }}
-											>
-												{formatRelativeTime(step.timestampMs)}
-											</span>
-										)}
-									</button>
-
-									{isOpen && (
-										<div
-											className="px-3 pb-2.5 pt-1 border-t text-xs space-y-1"
-											style={{
-												borderColor: theme.colors.border,
-												color: theme.colors.textMain,
-											}}
-										>
-											<p className="whitespace-pre-wrap break-words">{safeSummary}</p>
-											<div
-												className="flex flex-wrap gap-3 text-2xs tabular-nums"
-												style={{ color: theme.colors.textDim }}
-											>
-												<span>Verdict: {step.verdict}</span>
-												{step.latencyMs !== null && (
-													<span>Latency: {Math.round(step.latencyMs)}ms</span>
-												)}
-											</div>
-										</div>
 									)}
-								</li>
+								</button>
+
+								{isOpen && (
+									<div
+										className="px-3 pb-2.5 pt-1 border-t text-xs space-y-1"
+										style={{
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+									>
+										<p className="whitespace-pre-wrap break-words">{safeSummary}</p>
+										<div
+											className="flex flex-wrap gap-3 text-2xs tabular-nums"
+											style={{ color: theme.colors.textDim }}
+										>
+											<span>Verdict: {step.verdict}</span>
+											{step.latencyMs !== null && (
+												<span>Latency: {Math.round(step.latencyMs)}ms</span>
+											)}
+										</div>
+									</div>
+								)}
+							</li>
+						);
+					})}
+				</ul>
+			)}
+		</section>
+	);
+
+	// -------------------------------------------------------------------------
+	// Top-level Stage Tabs (when not drilled into an individual session)
+	// -------------------------------------------------------------------------
+	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+	const topTabs: Array<{
+		id: CrewTopStageTab;
+		label: string;
+		icon: typeof Activity;
+		badge?: string;
+		badgeColor?: string;
+	}> = [];
+	if (hasLocalSessions) {
+		topTabs.push({
+			id: 'sessions',
+			label: 'Sessions',
+			icon: Activity,
+			badge:
+				activeLiveSessionCount > 0
+					? `${activeLiveSessionCount} active`
+					: String(liveSessions.length),
+			badgeColor: activeLiveSessionCount > 0 ? theme.colors.accent : undefined,
+		});
+	}
+	topTabs.push({
+		id: 'roster',
+		label: 'Team Roster',
+		icon: Users,
+		badge: activeRosterCount > 0 ? `${activeRosterCount} active` : undefined,
+		badgeColor: theme.colors.accent,
+	});
+	topTabs.push({
+		id: 'workflow',
+		label: 'Workflow & Gates',
+		icon: GitBranch,
+		badge:
+			activeFaultCount > 0
+				? `${activeFaultCount} fault${activeFaultCount === 1 ? '' : 's'}`
+				: openPushbackCount > 0
+					? `${openPushbackCount} open`
+					: undefined,
+		badgeColor:
+			activeFaultCount > 0 ? errorColor : openPushbackCount > 0 ? warningColor : undefined,
+	});
+	topTabs.push({
+		id: 'board',
+		label: 'Board Stream',
+		icon: FileText,
+		badge: boardStepCount > 0 ? String(boardStepCount) : undefined,
+	});
+
+	return (
+		<div className="flex flex-col gap-3 p-4 overflow-y-auto h-full" data-testid="crew-stage-view">
+			{/* Feature #11 (Floor #7): Compact HOSTED remote filter pill (zero clutter when 0 peers) */}
+			{federationPeers.length > 0 && (
+				<div
+					className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+					data-testid="crew-hosted-filter-bar"
+				>
+					<div className="flex flex-wrap items-center gap-1.5">
+						<button
+							type="button"
+							onClick={() => void selectFederationPeer(null)}
+							className="px-2 py-0.5 rounded border text-2xs font-semibold"
+							style={{
+								backgroundColor: !isViewingHostedPeer
+									? theme.colors.accentDim
+									: theme.colors.bgActivity,
+								borderColor: !isViewingHostedPeer ? theme.colors.accent : theme.colors.border,
+								color: !isViewingHostedPeer ? theme.colors.accent : theme.colors.textDim,
+							}}
+							data-testid="crew-source-local-btn"
+						>
+							Local
+						</button>
+						{federationPeers.map((peer) => {
+							const isSelected = selectedPeerId === peer.peerId;
+							const toneColor = peer.offline
+								? getCrewSemanticColor('error', theme, colorBlindMode)
+								: peer.stale
+									? getCrewSemanticColor('warning', theme, colorBlindMode)
+									: theme.colors.accent;
+							return (
+								<button
+									key={peer.peerId}
+									type="button"
+									onClick={() => void selectFederationPeer(peer.peerId)}
+									className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded border text-2xs font-semibold"
+									style={{
+										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgActivity,
+										borderColor: isSelected ? toneColor : theme.colors.border,
+										color: toneColor,
+									}}
+									title={`Hosted on ${peer.hostLabel} (read-only mirror)`}
+									data-testid={`crew-hosted-peer-pill-${peer.peerId}`}
+								>
+									<span>HOSTED</span>
+									<span style={{ color: theme.colors.textMain }}>· {peer.hostLabel}</span>
+									{peer.offline ? (
+										<span
+											className="inline-flex items-center gap-0.5"
+											data-testid="crew-hosted-offline-indicator"
+										>
+											<WifiOff className="w-2.5 h-2.5" aria-hidden="true" />
+											Offline
+										</span>
+									) : peer.stale ? (
+										<span
+											className="inline-flex items-center gap-0.5"
+											data-testid="crew-hosted-stale-indicator"
+										>
+											<Clock className="w-2.5 h-2.5" aria-hidden="true" />
+											Stale
+										</span>
+									) : peer.latencyMs !== null ? (
+										<span className="tabular-nums opacity-75">{peer.latencyMs}ms</span>
+									) : null}
+								</button>
 							);
 						})}
-					</ul>
-				)}
-			</section>
+					</div>
+
+					{isViewingHostedPeer && (
+						<span
+							className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textDim,
+							}}
+							title={hostedReadOnlyReason}
+							data-testid="crew-hosted-readonly-badge"
+						>
+							<Eye className="w-3 h-3" aria-hidden="true" />
+							Read-Only Mirror
+						</span>
+					)}
+				</div>
+			)}
+
+			{/* Mode A: Drilled into a Maestro Session -> Dedicated Session Tabs (Default: Team Roster) */}
+			{isDrilledIntoSession ? (
+				<CrewLiveSessionsPanel
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					paused={paused}
+					linkedTasks={effectiveTasks}
+					activeTask={activeTask}
+					activeGraph={effectiveGraph}
+					banterEnabled={banterEnabled}
+					activePokeBubble={hasOpenPushbacks ? null : activePokeBubble}
+					onDismissPokeBubble={() => setActivePokeBubble(null)}
+					onDeskPoke={(profile) => void handleDeskPoke(profile)}
+					activeSubTab={sessionSubTab}
+					onActiveSubTabChange={setSessionSubTab}
+					faultCount={activeFaultCount}
+					openPushbackCount={openPushbackCount}
+					boardStepCount={boardStepCount}
+					workflowTabSlot={workflowTabContent}
+					boardStreamTabSlot={boardStreamTabContent}
+					onSelectCrewTask={setSelectedTaskId}
+					onOpenDossier={onOpenDossier}
+					onParkForTabJump={onParkForTabJump}
+				/>
+			) : (
+				/* Mode B: Top-Level Live Stage -> Switchable Stage Tabs */
+				<div className="space-y-3">
+					<div
+						role="tablist"
+						aria-label="Live Stage views"
+						className="flex flex-wrap items-center gap-1.5 border-b pb-2"
+						style={{ borderColor: theme.colors.border }}
+						data-testid="crew-stage-tabs"
+					>
+						{topTabs.map((tabItem) => {
+							const Icon = tabItem.icon;
+							const isSelected = topStageTab === tabItem.id;
+							return (
+								<button
+									key={tabItem.id}
+									type="button"
+									role="tab"
+									aria-selected={isSelected}
+									onClick={() => setTopStageTab(tabItem.id)}
+									className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md border text-xs font-medium transition-colors cursor-pointer"
+									style={{
+										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgSidebar,
+										borderColor: isSelected ? theme.colors.accent : theme.colors.border,
+										color: isSelected ? theme.colors.accent : theme.colors.textMain,
+									}}
+									data-testid={`crew-stage-tab-${tabItem.id}`}
+								>
+									<Icon className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
+									<span>{tabItem.label}</span>
+									{tabItem.badge && (
+										<span
+											className="text-2xs px-1.5 py-0.5 rounded tabular-nums font-semibold"
+											style={{
+												backgroundColor: theme.colors.bgMain,
+												color: tabItem.badgeColor ?? theme.colors.textDim,
+											}}
+										>
+											{tabItem.badge}
+										</span>
+									)}
+								</button>
+							);
+						})}
+					</div>
+
+					{topStageTab === 'sessions' && hasLocalSessions && (
+						<div role="tabpanel" aria-label="Active Sessions">
+							<CrewLiveSessionsPanel
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								paused={paused}
+								linkedTasks={effectiveTasks}
+								activeTask={activeTask}
+								activeGraph={effectiveGraph}
+								banterEnabled={banterEnabled}
+								activePokeBubble={hasOpenPushbacks ? null : activePokeBubble}
+								onDismissPokeBubble={() => setActivePokeBubble(null)}
+								onDeskPoke={(profile) => void handleDeskPoke(profile)}
+								faultCount={activeFaultCount}
+								openPushbackCount={openPushbackCount}
+								boardStepCount={boardStepCount}
+								workflowTabSlot={workflowTabContent}
+								boardStreamTabSlot={boardStreamTabContent}
+								onSelectCrewTask={setSelectedTaskId}
+								onOpenDossier={onOpenDossier}
+								onParkForTabJump={onParkForTabJump}
+							/>
+						</div>
+					)}
+
+					{topStageTab === 'roster' && (
+						<div
+							role="tabpanel"
+							aria-label="Team Roster"
+							className="rounded-lg border p-3"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+							}}
+						>
+							<CrewSessionRosterTab
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								paused={paused}
+								nowMs={nowMs}
+								session={null}
+								allSessions={isViewingHostedPeer || sampleRunActive ? [] : liveSessions}
+								thoughtBuffers={thoughtBuffers}
+								roster={effectiveRoster}
+								activeTask={activeTask}
+								graph={effectiveGraph}
+								banterEnabled={banterEnabled}
+								activePokeBubble={hasOpenPushbacks ? null : activePokeBubble}
+								onDismissPokeBubble={() => setActivePokeBubble(null)}
+								onDeskPoke={(profile) => void handleDeskPoke(profile)}
+								onOpenDossier={onOpenDossier}
+								onJumpToTab={handleJumpToSessionTab}
+							/>
+						</div>
+					)}
+
+					{topStageTab === 'workflow' && (
+						<div role="tabpanel" aria-label="Workflow and Gates">
+							{workflowTabContent}
+						</div>
+					)}
+
+					{topStageTab === 'board' && (
+						<div role="tabpanel" aria-label="Board Stream">
+							{boardStreamTabContent}
+						</div>
+					)}
+				</div>
+			)}
 		</div>
 	);
 }

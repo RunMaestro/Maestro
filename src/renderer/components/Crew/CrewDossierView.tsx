@@ -304,7 +304,7 @@ export function CrewDossierView({
 				/>
 				<div className="space-y-1 max-w-md">
 					<h3 className="text-sm font-semibold" style={{ color: theme.colors.textMain }}>
-						Crew ledger is busy or dossier could not be loaded
+						Could not load persona dossier
 					</h3>
 					<p className="text-xs" style={{ color: theme.colors.textDim }}>
 						{sanitizeBoardDisplayText(error)}
@@ -415,8 +415,7 @@ export function CrewDossierView({
 	const showChurnAlarm =
 		(m.retryChurnRatePct !== null && m.retryChurnRatePct >= 25) ||
 		(m.avgReviewRounds !== null && m.avgReviewRounds > 2.0);
-	const isPartialBoardOnly =
-		dossier.provenanceSources.length > 0 && !dossier.provenanceSources.includes('crew_ledger');
+	const hasUnpricedRuns = m.totalCostUsd === null && (m.grossTokens > 0 || m.totalTurnsCount > 0);
 
 	const chartLabels = recentEfforts
 		.slice(0, 10)
@@ -548,7 +547,7 @@ export function CrewDossierView({
 				</div>
 			</div>
 
-			{isPartialBoardOnly && (
+			{hasUnpricedRuns && (
 				<div
 					className="flex items-center gap-2 px-3 py-2 rounded border text-xs"
 					style={{
@@ -564,8 +563,8 @@ export function CrewDossierView({
 						aria-hidden="true"
 					/>
 					<span>
-						Partial telemetry (board-only mode): Crew ledger.db is not connected, so unpriced
-						metrics show &quot;--&quot; instead of fabricated zeros.
+						Some local runs do not include model pricing metadata, so unpriced cost metrics show
+						&quot;--&quot; instead of fabricated zeros.
 					</span>
 				</div>
 			)}
@@ -702,28 +701,56 @@ export function CrewDossierView({
 									personaId={profile.id}
 									onUpdatePosture={setPosture}
 								/>
-								<span
-									className="inline-flex items-center gap-1 text-2xs font-semibold px-2 py-0.5 rounded border"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color:
-											ledgerBadge === 'BULLETPROOF'
-												? successColor
-												: ledgerBadge === 'FAULT'
-													? errorColor
-													: theme.colors.textDim,
-									}}
-									data-testid="crew-dossier-ledger-badge"
-								>
-									<CrewGateLedgerIcon
-										badge={ledgerBadge}
-										theme={theme}
-										colorBlindMode={colorBlindMode}
-										className="w-3 h-3"
-									/>
-									{ledgerBadge}
-								</span>
+								{ledgerBadge === 'FAULT' ? (
+									<button
+										type="button"
+										onClick={() => {
+											useCrewStore.getState().setActiveTab('stage');
+											useCrewStore.getState().setDossierModalPersonaId(null);
+										}}
+										className="inline-flex items-center gap-1 text-2xs font-semibold px-2 py-0.5 rounded border cursor-pointer"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: errorColor,
+											color: errorColor,
+										}}
+										title={
+											m.openCriticalRisks > 0
+												? `${m.openCriticalRisks} open critical risk(s) - click to inspect and resolve on Live Stage`
+												: 'Failed verification gate detected - click to inspect on Live Stage'
+										}
+										data-testid="crew-dossier-ledger-badge"
+									>
+										<CrewGateLedgerIcon
+											badge={ledgerBadge}
+											theme={theme}
+											colorBlindMode={colorBlindMode}
+											className="w-3 h-3"
+										/>
+										<span>
+											{ledgerBadge}
+											{m.openCriticalRisks > 0 ? ` (${m.openCriticalRisks} open)` : ''} · Resolve
+										</span>
+									</button>
+								) : (
+									<span
+										className="inline-flex items-center gap-1 text-2xs font-semibold px-2 py-0.5 rounded border"
+										style={{
+											backgroundColor: theme.colors.bgMain,
+											borderColor: theme.colors.border,
+											color: ledgerBadge === 'BULLETPROOF' ? successColor : theme.colors.textDim,
+										}}
+										data-testid="crew-dossier-ledger-badge"
+									>
+										<CrewGateLedgerIcon
+											badge={ledgerBadge}
+											theme={theme}
+											colorBlindMode={colorBlindMode}
+											className="w-3 h-3"
+										/>
+										{ledgerBadge}
+									</span>
+								)}
 							</div>
 						</div>
 					</div>

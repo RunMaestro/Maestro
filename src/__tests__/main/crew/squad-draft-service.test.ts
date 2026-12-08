@@ -29,12 +29,19 @@ function makeSlices(
 describe('CP-07-02: SquadDraftService & Relative Token Weight Estimator', () => {
 	const service = new SquadDraftService({ now: () => NOW_MS });
 
-	it('validates all named presets within <= 8 persona cap and emits visible [CREW-DRAFT] preamble', () => {
+	it('validates all named presets (including dynamic auto) within <= 8 persona cap and emits visible [CREW-DRAFT] preamble', () => {
 		for (const presetId of CREW_SQUAD_DRAFT_PRESETS) {
 			if (presetId === 'custom') continue;
 			const draft = service.createDraft({ presetId, targetMode: 'composer' });
 			expect(draft.presetId).toBe(presetId);
-			expect(draft.personas.length).toBeGreaterThanOrEqual(1);
+			if (presetId === 'auto') {
+				expect(draft.personas).toEqual([]);
+				expect(draft.verificationMode).toBe('single_verifier');
+				expect(draft.preamble).toContain('preset=auto personas=auto');
+				expect(draft.preamble).toContain('dynamically select and lazily load');
+			} else {
+				expect(draft.personas.length).toBeGreaterThanOrEqual(1);
+			}
 			expect(draft.personas.length).toBeLessThanOrEqual(MAX_SQUAD_DRAFT_PERSONAS);
 			expect(draft.weightEstimate.label).toBe('Estimated Relative Weight');
 			expect(draft.weightEstimate.relativeWeight).toBeGreaterThanOrEqual(1.0);

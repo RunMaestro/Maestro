@@ -4,8 +4,9 @@
  *
  * Reconciled against `expansion-board.md` Post #18 (Floor #10) and
  * `metrics-expansion-spec.md` Section 6:
- * - Validates squad presets (`founding-5`, `core-build`, `fast-spike`, `security-red-team`,
- *   `ops`, `growth`, `all`, `custom`) and custom persona slug arrays (`1 <= personas.length <= 8`).
+ * - Validates squad presets (`auto`, `founding-5`, `core-build`, `fast-spike`, `security-red-team`,
+ *   `ops`, `growth`, `all`, `custom`) and custom persona slug arrays (`1 <= personas.length <= 8`,
+ *   or empty for dynamic `auto` prompt routing).
  * - Strictly enforces `CREW_PERSONA_ID_RE` on every persona/alter-ego slug and rejects
  *   any raw community pack descriptions, banter text, control/bidi chars, or prompt injection.
  * - Computes `Estimated Relative Weight` (`1.0x`..`3x+`) using `src/shared/percentiles.ts`
@@ -41,6 +42,7 @@ import type {
 	CrewSquadDraftPreset,
 	CrewSquadVerificationMode,
 } from '../../shared/crew/types';
+import { renderCrewDirectiveLine } from '../../shared/crew/promptGuardrails';
 import { percentileOfSorted, percentilesFromSorted } from '../../shared/percentiles';
 
 // ---------------------------------------------------------------------------
@@ -68,6 +70,8 @@ export interface SquadDraftInput {
 	workspaceHash?: string;
 	/** Optional trailing 90d historical slice samples for empirical median weight calibration. */
 	historicalSlices?: readonly HistoricalSliceWeightSample[];
+	/** Optional Power User Mode custom directive template (validated via promptGuardrails). */
+	customDirectiveTemplate?: string | null;
 	nowMs?: number;
 }
 
@@ -122,6 +126,12 @@ const CREW_DRAFT_HEADER_RE = /^\[CREW-DRAFT\s+([^\]]{1,512})\]/;
 const DEFAULT_WEIGHT_DISCLAIMER =
 	'Estimated Relative Weight compares expected billable token load against a 1.0x solo unverified turn. Actual token usage and cost depend on prompt size, context cache hits, and model pricing.';
 
+const AUTO_WEIGHT_DISCLAIMER =
+	'Auto mode lets Crew analyze your prompt and select only the minimal squad on demand. Estimated Relative Weight is an adaptive prior; actual token usage varies with task complexity.';
+
+/** Baseline adaptive role-prior factor sum for dynamic `auto` mode (~minimal 2-persona squad). */
+const AUTO_ADAPTIVE_FACTOR_SUM = 1.75;
+
 function clamp(value: number, min: number, max: number): number {
 	return Math.max(min, Math.min(max, value));
 }
@@ -173,6 +183,8 @@ export function resolveValidatedDraftPersonas(input: {
 			throw new Error('Squad draft personas must be an array of canonical persona slugs.');
 		}
 		rawList = input.personas;
+	} else if (presetId === 'auto') {
+		rawList = [];
 	} else if (presetId === 'custom') {
 		throw new Error('Custom squad draft requires at least 1 validated persona slug.');
 	} else {
@@ -193,7 +205,7 @@ export function resolveValidatedDraftPersonas(input: {
 		}
 	}
 
-	if (deduped.length < 1) {
+	if (deduped.length < 1 && presetId !== 'auto') {
 		throw new Error('Squad draft must include at least 1 persona.');
 	}
 	if (deduped.length > MAX_SQUAD_DRAFT_PERSONAS) {
@@ -364,7 +376,10 @@ export function estimateSquadRelativeWeight(params: {
 	const expectedWaves = clamp(Math.round(params.expectedWaves), 1, 5);
 	const waveMultiplier = round2(1.0 + 0.35 * (expectedWaves - 1));
 
-	const sumFactors = personaWeights.reduce((sum, item) => sum + item.factor, 0);
+	const isAutoDynamic = params.personas.length === 0;
+	const sumFactors = isAutoDynamic
+		? AUTO_ADAPTIVE_FACTOR_SUM
+		: personaWeights.reduce((sum, item) => sum + item.factor, 0);
 	const relativeWeight = Math.max(
 		1.0,
 		round1(sumFactors * verificationMultiplier * waveMultiplier)
@@ -425,7 +440,7 @@ export function estimateSquadRelativeWeight(params: {
 		historicalMedianTokensPerSlice: hasFleetBaseline ? Math.round(fleetDist.p50) : null,
 		personas: personaWeights,
 		historicalCostBandNote,
-		disclaimer: DEFAULT_WEIGHT_DISCLAIMER,
+		disclaimer: isAutoDynamic ? AUTO_WEIGHT_DISCLAIMER : DEFAULT_WEIGHT_DISCLAIMER,
 	};
 }
 
@@ -448,8 +463,10 @@ export function buildCrewDraftPreamble(params: {
 	expectedWaves: number;
 	targetMode: 'composer' | 'autorun';
 	relativeWeight: number;
+	customDirectiveTemplate?: string | null;
 }): string {
-	const personaCsv = params.personas.join(',');
+	const isAuto = params.presetId === 'auto' && params.personas.length === 0;
+	const personaCsv = isAuto ? 'auto' : params.personas.join(',');
 	const headerTokens = [
 		`preset=${params.presetId}`,
 		`personas=${personaCsv}`,
@@ -477,7 +494,14 @@ export function buildCrewDraftPreamble(params: {
 	}
 
 	const headerLine = `[CREW-DRAFT ${headerTokens.join(' ')}]`;
-	const directiveLine = `Use installed Crew persona skills for: ${params.personas.join(', ')} (autonomy=${params.autonomy}, verify=${params.verificationMode}).`;
+	const directiveLine = renderCrewDirectiveLine(params.customDirectiveTemplate, {
+		personas: params.personas,
+		autonomy: params.autonomy,
+		verify: params.verificationMode,
+		preset: params.presetId,
+		waves: params.expectedWaves,
+		mode: params.targetMode,
+	});
 	const combined = `${headerLine}\n${directiveLine}`;
 
 	if (Buffer.byteLength(combined, 'utf8') > MAX_SQUAD_DRAFT_PREAMBLE_BYTES) {
@@ -510,13 +534,18 @@ export function parseCrewDraftPreamble(text: string): ParsedCrewDraftPreamble | 
 	const rawPersonas = kv.get('personas');
 	if (!rawPreset || !isCrewSquadDraftPreset(rawPreset) || !rawPersonas) return null;
 
-	const personas = rawPersonas.split(',').filter(Boolean);
-	if (
-		personas.length < 1 ||
-		personas.length > MAX_SQUAD_DRAFT_PERSONAS ||
-		!personas.every((p) => isValidCrewPersonaId(p))
-	) {
-		return null;
+	let personas: string[];
+	if (rawPreset === 'auto' && rawPersonas === 'auto') {
+		personas = [];
+	} else {
+		personas = rawPersonas.split(',').filter(Boolean);
+		if (
+			personas.length < 1 ||
+			personas.length > MAX_SQUAD_DRAFT_PERSONAS ||
+			!personas.every((p) => isValidCrewPersonaId(p))
+		) {
+			return null;
+		}
 	}
 
 	const rawMode = kv.get('mode');
@@ -581,11 +610,13 @@ export class SquadDraftService {
 			input.verificationMode &&
 			(CREW_SQUAD_VERIFICATION_MODES as readonly string[]).includes(input.verificationMode)
 				? input.verificationMode
-				: personas.length >= 4
-					? 'full_3_gate_flashmob'
-					: personas.length >= 2
-						? 'single_verifier'
-						: 'none';
+				: presetId === 'auto'
+					? 'single_verifier'
+					: personas.length >= 4
+						? 'full_3_gate_flashmob'
+						: personas.length >= 2
+							? 'single_verifier'
+							: 'none';
 
 		const expectedWaves = clamp(Math.round(input.expectedWaves ?? 1), 1, 5);
 		const targetMode = input.targetMode === 'autorun' ? 'autorun' : 'composer';
@@ -609,6 +640,7 @@ export class SquadDraftService {
 			expectedWaves,
 			targetMode,
 			relativeWeight: weightEstimate.relativeWeight,
+			customDirectiveTemplate: input.customDirectiveTemplate,
 		});
 
 		return {

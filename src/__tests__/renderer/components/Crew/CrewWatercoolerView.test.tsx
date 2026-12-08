@@ -123,4 +123,55 @@ describe('CrewWatercoolerView', () => {
 			);
 		});
 	});
+
+	it('supports interactive Watercooler persona coffee chat, conversation starters, and persona switching', async () => {
+		const onTriggerBanter = vi.fn().mockResolvedValue(
+			makeBanterEvent({
+				banterId: 'b-chat-1',
+				personaId: 'rainmaker',
+				kind: 'watercooler',
+				mode: 'ai_spiced',
+				promptLabel: 'How do you decide what to cut from scope?',
+				reply:
+					'I am Value Val. If a feature cannot prove its ROI in one sentence or adds maintenance rent without moving a user outcome, it goes below the cutline.',
+			})
+		);
+
+		render(
+			<CrewWatercoolerView
+				theme={mockTheme}
+				colorBlindMode={false}
+				banterLevelOverride="playful"
+				banterHistoryOverride={[]}
+				onTriggerBanter={onTriggerBanter}
+			/>
+		);
+
+		// Switch persona via 1-click avatar pill strip
+		fireEvent.click(screen.getByTestId('crew-watercooler-persona-pill-rainmaker'));
+		expect(screen.getByTestId('crew-watercooler-persona-bio').textContent).toContain('RainMaker');
+
+		// Conversation starter triggers real watercooler chat with userMessage
+		fireEvent.click(screen.getByTestId('crew-watercooler-starter-0'));
+		await waitFor(() => {
+			expect(onTriggerBanter).toHaveBeenCalledWith(
+				'watercooler',
+				'rainmaker',
+				undefined,
+				expect.stringContaining('Introduce yourself')
+			);
+		});
+
+		// Free-form message via composer submits and renders in chat thread
+		fireEvent.change(screen.getByTestId('crew-watercooler-chat-input'), {
+			target: { value: 'How do you decide what to cut from scope?' },
+		});
+		fireEvent.click(screen.getByTestId('crew-watercooler-chat-send'));
+
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-watercooler-chat-thread').textContent).toContain(
+				'I am Value Val.'
+			);
+		});
+	});
 });

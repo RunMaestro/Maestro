@@ -40,6 +40,7 @@ export interface CrewStatusVisual {
 	color: string;
 	label: string;
 	tone: 'success' | 'warning' | 'error' | 'accent' | 'dim';
+	tooltip?: string;
 }
 
 /** Resolve semantic status color with colorblind fallback (always paired with icon + text). */
@@ -121,7 +122,8 @@ export function getCrewNodeStatusVisual(
 			return {
 				tone: 'success',
 				color: getCrewSemanticColor('success', theme, colorBlindMode),
-				label: 'Verified',
+				label: 'Done · Passed',
+				tooltip: 'Assigned task slice finished and passed its verification gate',
 			};
 		case 'working':
 		case 'dispatched':
@@ -129,12 +131,14 @@ export function getCrewNodeStatusVisual(
 				tone: 'warning',
 				color: getCrewSemanticColor('warning', theme, colorBlindMode),
 				label: status === 'dispatched' ? 'Dispatched' : 'Working',
+				tooltip: 'Actively executing an assigned task slice',
 			};
 		case 'in_review':
 			return {
 				tone: 'accent',
 				color: getCrewSemanticColor('accent', theme, colorBlindMode),
-				label: 'Reviewing',
+				label: 'Reviewing Work',
+				tooltip: 'Actively reviewing output or running a verification gate',
 			};
 		case 'changes_requested':
 		case 'blocked':
@@ -143,11 +147,13 @@ export function getCrewNodeStatusVisual(
 				tone: 'error',
 				color: getCrewSemanticColor('error', theme, colorBlindMode),
 				label:
+					status === 'changes_requested' ? 'Revising' : status === 'blocked' ? 'Blocked' : 'Failed',
+				tooltip:
 					status === 'changes_requested'
-						? 'Changes Req'
+						? 'Addressing review feedback from a verification round'
 						: status === 'blocked'
-							? 'Blocked'
-							: 'Failed',
+							? 'Waiting on a blocker or human decision'
+							: 'Encountered an error during execution',
 			};
 		case 'queued':
 		default:
@@ -155,6 +161,7 @@ export function getCrewNodeStatusVisual(
 				tone: 'dim',
 				color: getCrewSemanticColor('dim', theme, colorBlindMode),
 				label: 'Queued',
+				tooltip: 'Waiting for upstream dependencies before starting',
 			};
 	}
 }
@@ -171,37 +178,43 @@ export function getCrewEngagementVisual(
 				tone: 'warning',
 				color: getCrewSemanticColor('warning', theme, colorBlindMode),
 				label: 'Working',
+				tooltip: 'Actively running a task right now',
 			};
 		case 'verifying':
 			return {
 				tone: 'accent',
 				color: getCrewSemanticColor('accent', theme, colorBlindMode),
-				label: 'Reviewing',
+				label: 'Reviewing Work',
+				tooltip: 'Actively reviewing output or running a verification gate',
 			};
 		case 'blocked':
 			return {
 				tone: 'error',
 				color: getCrewSemanticColor('error', theme, colorBlindMode),
 				label: 'Blocked',
+				tooltip: 'Waiting on a blocker or human decision',
 			};
 		case 'hired':
 			return {
 				tone: 'success',
 				color: getCrewSemanticColor('success', theme, colorBlindMode),
-				label: 'Hired',
+				label: 'Available',
+				tooltip: 'On your hired Crew roster and ready for work',
 			};
 		case 'benched':
 			return {
 				tone: 'dim',
 				color: getCrewSemanticColor('dim', theme, colorBlindMode),
 				label: 'Benched',
+				tooltip: 'Paused from automatic squad selection',
 			};
 		case 'idle':
 		default:
 			return {
 				tone: 'dim',
 				color: getCrewSemanticColor('dim', theme, colorBlindMode),
-				label: 'Standby',
+				label: 'Available',
+				tooltip: 'On your Crew roster and ready, not currently running a task',
 			};
 	}
 }

@@ -1806,7 +1806,7 @@ export function registerCrewCommands(
 			)
 			.option(
 				'--preset <id>',
-				'Squad preset: founding-5|core-build|fast-spike|security-red-team|ops|growth|all|custom'
+				'Squad preset: auto|founding-5|core-build|fast-spike|security-red-team|ops|growth|all|custom'
 			)
 			.option('--personas <csv>', 'Comma-separated persona slugs (1..8)')
 			.option(
@@ -2021,7 +2021,7 @@ export async function crewDraft(
 		const raw = options.preset.trim().toLowerCase();
 		if (!isCrewSquadDraftPreset(raw)) {
 			fail(
-				`Invalid --preset "${options.preset}". Use founding-5, core-build, fast-spike, security-red-team, ops, growth, all, or custom.`,
+				`Invalid --preset "${options.preset}". Use auto, founding-5, core-build, fast-spike, security-red-team, ops, growth, all, or custom.`,
 				options,
 				ExitCode.InvalidUsage
 			);
@@ -2071,8 +2071,12 @@ export async function crewDraft(
 		return;
 	}
 
+	const rosterSummary =
+		draft.presetId === 'auto' && draft.personas.length === 0
+			? 'auto (Crew analyzes prompt & picks minimal team)'
+			: draft.personas.join(', ');
 	console.log(
-		`Squad Draft (${draft.presetId}): ${draft.personas.join(', ')} | ${draft.weightEstimate.label}: ~${draft.weightEstimate.relativeWeight.toFixed(1)}x (${draft.weightEstimate.weightTier}, ${draft.weightEstimate.confidence})`
+		`Squad Draft (${draft.presetId}): ${rosterSummary} | ${draft.weightEstimate.label}: ~${draft.weightEstimate.relativeWeight.toFixed(1)}x (${draft.weightEstimate.weightTier}, ${draft.weightEstimate.confidence})`
 	);
 	if (draft.weightEstimate.historicalCostBandNote) {
 		console.log(draft.weightEstimate.historicalCostBandNote);

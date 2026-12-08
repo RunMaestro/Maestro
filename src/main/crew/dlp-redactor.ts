@@ -122,6 +122,22 @@ export interface CrewRedactionStamp {
 	verifiedAtMs: number;
 }
 
+export interface CrewDlpTextOptions {
+	homeDir?: string;
+	preserveNewlines?: boolean;
+	/**
+	 * Whether to redact raw host home/user file paths (`/Users/...`, `/home/...`, `C:\Users\...`).
+	 * Defaults to `true` (strict DLP for shareable, exported, and cross-host surfaces).
+	 * Set to `false` for local desktop UI views so the user's own Maestro interface is not mangled.
+	 */
+	redactPaths?: boolean;
+	/**
+	 * Whether to redact email addresses. Defaults to `true` (strict DLP for shareable/exported
+	 * surfaces). Set to `false` for local desktop UI views.
+	 */
+	redactEmails?: boolean;
+}
+
 export interface CrewDlpPayloadOptions {
 	/** Enable Share Card `--sanitized` mode (replaces workspace labels with deterministic codenames). */
 	sanitized?: boolean;
@@ -131,6 +147,16 @@ export interface CrewDlpPayloadOptions {
 	homeDir?: string;
 	/** Optional timestamp override for deterministic tests. */
 	nowMs?: number;
+	/**
+	 * Whether to redact raw host home/user file paths. Defaults to `true`.
+	 * Forced `true` whenever `sanitized: true` is enabled.
+	 */
+	redactPaths?: boolean;
+	/**
+	 * Whether to redact email addresses. Defaults to `true`.
+	 * Forced `true` whenever `sanitized: true` is enabled.
+	 */
+	redactEmails?: boolean;
 }
 
 export interface CrewDlpPayloadResult<T> {
@@ -190,13 +216,10 @@ export function buildRedactionStamp(options: {
 }
 
 /**
- * Scrub secrets, Luhn-valid PANs, US SSNs, emails, raw home/user paths,
- * and bidi/control characters from any Crew text string.
+ * Scrub secrets, Luhn-valid PANs, US SSNs, emails, regulated markings,
+ * bidi/control characters, and (by default) raw home/user paths from any Crew text string.
  */
-export function redactCrewText(
-	input: string,
-	options: { homeDir?: string; preserveNewlines?: boolean } = {}
-): CrewDlpTextResult {
+export function redactCrewText(input: string, options: CrewDlpTextOptions = {}): CrewDlpTextResult {
 	if (!input) {
 		return { text: '', redacted: false, redactionCount: 0 };
 	}
@@ -228,27 +251,32 @@ export function redactCrewText(
 		return CREW_DLP_PLACEHOLDERS.ssn;
 	});
 
-	// 5. Email addresses.
-	out = out.replace(EMAIL_RE, () => {
-		redactionCount += 1;
-		return CREW_DLP_PLACEHOLDERS.email;
-	});
+	// 5. Email addresses (preserved in local desktop UI views when `redactEmails: false`).
+	if (options.redactEmails !== false) {
+		out = out.replace(EMAIL_RE, () => {
+			redactionCount += 1;
+			return CREW_DLP_PLACEHOLDERS.email;
+		});
+	}
 
-	// 6. Raw host home/user paths (POSIX + Windows + custom HOME).
-	out = out.replace(POSIX_HOME_PATH_RE, () => {
-		redactionCount += 1;
-		return CREW_DLP_PLACEHOLDERS.path;
-	});
-	out = out.replace(WINDOWS_HOME_PATH_RE, () => {
-		redactionCount += 1;
-		return CREW_DLP_PLACEHOLDERS.path;
-	});
-	const customHomeRe = buildActiveHomeDirPattern(options.homeDir);
-	if (customHomeRe) {
-		out = out.replace(customHomeRe, () => {
+	// 6. Raw host home/user paths (POSIX + Windows + custom HOME), unless preserved for local
+	//    host-only operational surfaces (e.g. built-in installer logs/plans/settings).
+	if (options.redactPaths !== false) {
+		out = out.replace(POSIX_HOME_PATH_RE, () => {
 			redactionCount += 1;
 			return CREW_DLP_PLACEHOLDERS.path;
 		});
+		out = out.replace(WINDOWS_HOME_PATH_RE, () => {
+			redactionCount += 1;
+			return CREW_DLP_PLACEHOLDERS.path;
+		});
+		const customHomeRe = buildActiveHomeDirPattern(options.homeDir);
+		if (customHomeRe) {
+			out = out.replace(customHomeRe, () => {
+				redactionCount += 1;
+				return CREW_DLP_PLACEHOLDERS.path;
+			});
+		}
 	}
 
 	// 7. Regulated enclave markings (CUI//, PHI:, ITAR - EdgeLord Floor #12).
@@ -282,6 +310,8 @@ export function redactCrewPayload<T>(
 	options: CrewDlpPayloadOptions = {}
 ): CrewDlpPayloadResult<T> {
 	const sanitized = options.sanitized ?? false;
+	const redactPaths = sanitized ? true : (options.redactPaths ?? true);
+	const redactEmails = sanitized ? true : (options.redactEmails ?? true);
 	let totalRedactions = 0;
 	const seen = new WeakMap<object, unknown>();
 
@@ -301,7 +331,11 @@ export function redactCrewPayload<T>(
 				totalRedactions += 1;
 				return getSanitizedProjectCodename(seed);
 			}
-			const res = redactCrewText(value, { homeDir: options.homeDir });
+			const res = redactCrewText(value, {
+				homeDir: options.homeDir,
+				redactPaths,
+				redactEmails,
+			});
 			totalRedactions += res.redactionCount;
 			return res.text;
 		}

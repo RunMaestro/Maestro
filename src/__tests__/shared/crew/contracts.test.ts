@@ -570,7 +570,13 @@ describe('Bundle safety and dash hygiene of src/shared/crew/', () => {
 	it('contains zero Electron, Node, React, main, or renderer imports and zero em/en dashes', () => {
 		const crewDir = resolve('src/shared/crew');
 		const files = readdirSync(crewDir).filter((name) => name.endsWith('.ts'));
-		expect(files.sort()).toEqual(['constants.ts', 'index.ts', 'ipc.ts', 'types.ts']);
+		expect(files.sort()).toEqual([
+			'constants.ts',
+			'index.ts',
+			'ipc.ts',
+			'promptGuardrails.ts',
+			'types.ts',
+		]);
 
 		const forbiddenImportRe =
 			/\bfrom\s+['"](?:electron|react|react-dom|better-sqlite3|node:|fs|path|os|child_process|crypto|url|stream|net|http|https|\.\.\/main|\.\.\/renderer)/;

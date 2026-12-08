@@ -21,6 +21,7 @@ import type {
 	CrewBanterLevel,
 	CrewContributionHorizon,
 	CrewDataProvenance,
+	CrewPersonaVvuStats,
 	CrewPostureAutonomyLevel,
 	CrewPushbackAction,
 	CrewRigorLevel,
@@ -841,6 +842,95 @@ export class CrewCacheDB {
 			receiptsJson: String(r.receipts_json),
 			createdAtMs: Number(r.created_at_ms),
 		}));
+	}
+
+	/**
+	 * Aggregate locally persisted per-agent Verified Value Units (VVU) stats across projects & runs.
+	 * Uses `crew_persona_runs_local` so every agent's historical VVU, run count, distinct project
+	 * count, and chronological per-run VVU sparkline persist across restarts and workspace switches.
+	 */
+	getPersonaVvuSummaryMap(
+		filter: { workspaceHash?: string; maxSparklinePoints?: number } = {}
+	): Record<string, CrewPersonaVvuStats> {
+		const conditions: string[] = [];
+		const params: unknown[] = [];
+		if (filter.workspaceHash) {
+			conditions.push('workspace_hash = ?');
+			params.push(filter.workspaceHash);
+		}
+		const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+		const maxPoints = Math.max(2, Math.min(filter.maxSparklinePoints ?? 12, 32));
+
+		const rows = this.database
+			.prepare(
+				`SELECT persona_id, workspace_hash, verified_value_vv, gate_passed, is_retry_churn, created_at_ms
+				FROM crew_persona_runs_local
+				${where}
+				ORDER BY created_at_ms ASC`
+			)
+			.all(...params) as Array<Record<string, unknown>>;
+
+		const accMap = new Map<
+			string,
+			{
+				totalVvu: number;
+				runsCount: number;
+				projects: Set<string>;
+				runVvuSeries: number[];
+				lastRunAtMs: number | null;
+			}
+		>();
+
+		for (const r of rows) {
+			const pid = String(r.persona_id || '')
+				.trim()
+				.toLowerCase();
+			if (!pid) continue;
+			const wsHash = String(r.workspace_hash || '').trim();
+			const rawVv = Number(r.verified_value_vv);
+			const gatePassed = Number(r.gate_passed) === 1;
+			const isRetryChurn = Number(r.is_retry_churn) === 1;
+			const createdAtMs = Number(r.created_at_ms);
+			const effectiveVv =
+				gatePassed && !isRetryChurn && Number.isFinite(rawVv) && rawVv > 0
+					? Math.round(rawVv * 100) / 100
+					: 0;
+
+			let entry = accMap.get(pid);
+			if (!entry) {
+				entry = {
+					totalVvu: 0,
+					runsCount: 0,
+					projects: new Set<string>(),
+					runVvuSeries: [],
+					lastRunAtMs: null,
+				};
+				accMap.set(pid, entry);
+			}
+			entry.runsCount += 1;
+			entry.totalVvu += effectiveVv;
+			if (wsHash) entry.projects.add(wsHash);
+			entry.runVvuSeries.push(effectiveVv);
+			if (
+				Number.isFinite(createdAtMs) &&
+				(entry.lastRunAtMs === null || createdAtMs > entry.lastRunAtMs)
+			) {
+				entry.lastRunAtMs = createdAtMs;
+			}
+		}
+
+		const out: Record<string, CrewPersonaVvuStats> = {};
+		for (const [pid, entry] of accMap.entries()) {
+			const series = entry.runVvuSeries.slice(-maxPoints);
+			out[pid] = {
+				totalVvu: Math.round(entry.totalVvu * 100) / 100,
+				runsCount: entry.runsCount,
+				projectsCount: entry.projects.size,
+				sparkline: series.length >= 2 ? series : [],
+				lastRunAtMs: entry.lastRunAtMs,
+			};
+		}
+		return out;
 	}
 
 	// -----------------------------------------------------------------------

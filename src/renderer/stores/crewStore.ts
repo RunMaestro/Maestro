@@ -17,6 +17,7 @@ import type {
 	CrewFederationPeerSnapshot,
 	CrewFederationPeerSummary,
 	CrewGraphModel,
+	CrewLocalInferenceProbeResult,
 	CrewMeterSnapshot,
 	CrewPersonaProfile,
 	CrewPostureConfig,
@@ -41,6 +42,7 @@ import type {
 	CrewDiagramExportResult,
 	CrewDossierExportResult,
 	CrewDraftSquadRequest,
+	CrewLocalInferenceProbeRequest,
 	CrewPostureSetRequest,
 	CrewSettingsPatch,
 	CrewSetupUpdateOptions,
@@ -84,6 +86,11 @@ function readStoredFloatPosition(): ModalPosition | null {
 function getCrewBridge() {
 	if (typeof window === 'undefined') return null;
 	return window.maestro?.crew ?? null;
+}
+
+function formatSetupIpcError(err: unknown): string {
+	const raw = err instanceof Error ? err.message : String(err);
+	return raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/i, '').trim() || raw;
 }
 
 /** Sandboxed sample roster used strictly in the empty-state Sample Run preview. */
@@ -502,6 +509,7 @@ export interface CrewStoreState {
 	// UI navigation & selections
 	activeTab: CrewModalTab;
 	selectedTaskId: string | null;
+	selectedLiveSessionId: string | null;
 	selectedPersonaId: string | null;
 	dossierModalPersonaId: string | null;
 	standupModalOpen: boolean;
@@ -539,6 +547,7 @@ export interface CrewStoreState {
 	setupValidation: CrewSetupValidationReceipt | null;
 	setupPlan: CrewSetupInstallPlan | null;
 	chaosDrillReport: CrewChaosDrillReport | null;
+	localInferenceProbe: CrewLocalInferenceProbeResult | null;
 
 	// Loading & error states
 	loading: boolean;
@@ -546,14 +555,17 @@ export interface CrewStoreState {
 	dossierLoading: boolean;
 	setupLoading: boolean;
 	setupInstalling: boolean;
+	localInferenceProbing: boolean;
 	error: string | null;
 	graphError: string | null;
 	dossierError: string | null;
 	setupError: string | null;
+	localInferenceError: string | null;
 
 	// UI state mutations
 	setActiveTab: (tab: CrewModalTab) => void;
 	setSelectedTaskId: (taskId: string | null) => void;
+	setSelectedLiveSessionId: (sessionId: string | null) => void;
 	setSelectedPersonaId: (personaId: string | null) => void;
 	setDossierModalPersonaId: (personaId: string | null) => void;
 	setStandupModalOpen: (open: boolean) => void;
@@ -593,11 +605,15 @@ export interface CrewStoreState {
 		kind: CrewBanterKind,
 		personaId?: string,
 		targetPersonaId?: string,
-		ai?: boolean
+		ai?: boolean,
+		userMessage?: string
 	) => Promise<CrewBanterEvent | null>;
 	loadBanterHistory: (personaId?: string, limit?: number) => Promise<void>;
 	loadSettings: () => Promise<void>;
 	updateSettings: (patch: CrewSettingsPatch) => Promise<CrewSettings | null>;
+	probeLocalInference: (
+		req?: CrewLocalInferenceProbeRequest
+	) => Promise<CrewLocalInferenceProbeResult | null>;
 	exportDiagram: (
 		taskId: string,
 		format: 'json' | 'mermaid' | 'svg'
@@ -669,6 +685,7 @@ export interface CrewStoreState {
 export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	activeTab: 'stage',
 	selectedTaskId: null,
+	selectedLiveSessionId: null,
 	selectedPersonaId: null,
 	dossierModalPersonaId: null,
 	standupModalOpen: false,
@@ -704,16 +721,19 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	setupValidation: null,
 	setupPlan: null,
 	chaosDrillReport: null,
+	localInferenceProbe: null,
 
 	loading: false,
 	graphLoading: false,
 	dossierLoading: false,
 	setupLoading: false,
 	setupInstalling: false,
+	localInferenceProbing: false,
 	error: null,
 	graphError: null,
 	dossierError: null,
 	setupError: null,
+	localInferenceError: null,
 
 	activeDraft: null,
 	draftLoading: false,
@@ -733,6 +753,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	federationLoading: false,
 
 	setActiveTab: (tab) => set({ activeTab: tab }),
+
+	setSelectedLiveSessionId: (sessionId) => set({ selectedLiveSessionId: sessionId }),
 
 	setSelectedTaskId: (taskId) => {
 		set({ selectedTaskId: taskId, selectedNodeId: null, atStep: null });
@@ -1022,7 +1044,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
-	triggerBanter: async (kind, personaId, targetPersonaId, ai = false) => {
+	triggerBanter: async (kind, personaId, targetPersonaId, ai = false, userMessage) => {
 		const bridge = getCrewBridge();
 		if (!bridge) return null;
 		try {
@@ -1032,9 +1054,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				targetPersonaId,
 				workspaceHash: get().workspaceHash,
 				ai,
+				...(userMessage ? { userMessage } : {}),
 			});
 			set((prev) => ({
-				banterHistory: [event, ...prev.banterHistory].slice(0, 25),
+				banterHistory: [event, ...prev.banterHistory].slice(0, 50),
 			}));
 			if (kind === 'poke') {
 				const profile = get().roster.find((p) => p.id === event.personaId);
@@ -1148,6 +1171,27 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
+	probeLocalInference: async (req) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.probeLocalInference) return null;
+		set({ localInferenceProbing: true, localInferenceError: null });
+		try {
+			const result = await bridge.probeLocalInference(req);
+			set({
+				localInferenceProbe: result,
+				localInferenceProbing: false,
+				localInferenceError: result.reachable ? null : (result.error ?? null),
+			});
+			return result;
+		} catch (err) {
+			set({
+				localInferenceProbing: false,
+				localInferenceError: formatSetupIpcError(err),
+			});
+			return null;
+		}
+	},
+
 	forceRefresh: async () => {
 		const bridge = getCrewBridge();
 		if (!bridge) return;
@@ -1185,7 +1229,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		} catch (err) {
 			set({
 				setupLoading: false,
-				setupError: err instanceof Error ? err.message : String(err),
+				setupError: formatSetupIpcError(err),
 			});
 			return null;
 		}
@@ -1202,7 +1246,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		} catch (err) {
 			set({
 				setupLoading: false,
-				setupError: err instanceof Error ? err.message : String(err),
+				setupError: formatSetupIpcError(err),
 			});
 			return null;
 		}
@@ -1225,7 +1269,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		} catch (err) {
 			set({
 				setupInstalling: false,
-				setupError: err instanceof Error ? err.message : String(err),
+				setupError: formatSetupIpcError(err),
 			});
 			return null;
 		}
@@ -1248,7 +1292,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		} catch (err) {
 			set({
 				setupInstalling: false,
-				setupError: err instanceof Error ? err.message : String(err),
+				setupError: formatSetupIpcError(err),
 			});
 			return null;
 		}
@@ -1270,7 +1314,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		} catch (err) {
 			set({
 				setupLoading: false,
-				setupError: err instanceof Error ? err.message : String(err),
+				setupError: formatSetupIpcError(err),
 			});
 			return null;
 		}
@@ -1535,9 +1579,9 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			void state.loadMeter();
 			return;
 		}
-		if (delta.kind === 'graph_updated' && delta.taskId && delta.taskId === state.selectedTaskId) {
+		if (delta.kind === 'graph_updated') {
 			if (!state.sampleRunActive && state.atStep === null) {
-				void state.loadTaskGraph(delta.taskId, null);
+				void state.loadSnapshot();
 			}
 			return;
 		}

@@ -27,12 +27,17 @@ import {
 export const ROOT_PERSONA_SIDECAR_FILES = [
 	'.crew.json',
 	'.rainmaker.json',
+	'.measureup.json',
 	'.propellerhead.json',
 	'.neckbeard.json',
 	'.hipster.json',
 	'.edgelord.json',
 	'.rainmaker-inbox.jsonl',
 ] as const;
+
+const RAINMAKER_MAX_REVIEW_ROUNDS = 3;
+const RAINMAKER_STUCK_TIMEOUT_MINUTES = 20;
+const RAINMAKER_MAX_BACKLOG_ITEMS = 64;
 
 export const MAX_INBOX_TAIL_LINES = 50;
 export const MAX_INBOX_LINE_BYTES = 4096;
@@ -47,12 +52,33 @@ export interface CrewRootConfigSidecar {
 	activeSquad: string[];
 }
 
+export interface RainMakerVerifiedBacklogItem {
+	id: string;
+	title: string;
+	valueScore: number;
+	assignedTo: string[];
+	acceptanceProof: string;
+	reviewRounds: number;
+	deliveredAtMs: number | null;
+}
+
 export interface RainMakerSidecarSummary {
 	activeOutcome: string | null;
 	cutline: string[];
 	milestones: string[];
 	deliveredCount: number;
 	cutCount: number;
+	/** Verified delivered backlog items passing RainMaker's public computeVerifiedValue() + INV-LLM-07 gates. */
+	verifiedItems?: RainMakerVerifiedBacklogItem[];
+}
+
+export interface MeasureUpSidecarSummary {
+	verifiedValueTotal: number;
+	vvPerDollar: number | null;
+	vvPerMillionTokens: number | null;
+	grossMarginPct: number | null;
+	marginPositive: boolean | null;
+	updatedAtMs: number | null;
 }
 
 export interface PropellerHeadSidecarSummary {
@@ -91,6 +117,7 @@ export interface RainMakerInboxEntry {
 export interface WorkspaceSidecarsSnapshot {
 	crewConfig: CrewRootConfigSidecar | null;
 	rainmaker: RainMakerSidecarSummary | null;
+	measureup?: MeasureUpSidecarSummary | null;
 	propellerhead: PropellerHeadSidecarSummary | null;
 	neckbeard: NeckBeardSidecarSummary | null;
 	hipster: HipsterSidecarSummary | null;
@@ -132,6 +159,99 @@ function cleanCount(raw: unknown, fallback = 0): number {
 	if (Array.isArray(raw)) return raw.length;
 	const n = typeof raw === 'number' ? raw : Number(raw);
 	return Number.isFinite(n) && n >= 0 ? Math.floor(n) : fallback;
+}
+
+function parseTimestampMs(raw: unknown): number | null {
+	if (typeof raw === 'number' && Number.isFinite(raw) && raw > 0) return Math.floor(raw);
+	if (typeof raw === 'string' && raw.trim().length > 0) {
+		const parsed = Date.parse(raw.trim());
+		if (Number.isFinite(parsed) && parsed > 0) return parsed;
+	}
+	return null;
+}
+
+/**
+ * Extract delivered, verified, non-churn-capped backlog items from `.rainmaker.json`
+ * mirroring public `RainMaker/hooks/ledger.js` `computeVerifiedValue()` + `INV-LLM-07`.
+ */
+function parseRainMakerVerifiedItems(
+	rawRm: Record<string, unknown>
+): RainMakerVerifiedBacklogItem[] {
+	const list = Array.isArray(rawRm.approvedBacklog)
+		? rawRm.approvedBacklog
+		: Array.isArray(rawRm.deliveredItems)
+			? rawRm.deliveredItems
+			: Array.isArray(rawRm.backlog)
+				? rawRm.backlog
+				: [];
+	const out: RainMakerVerifiedBacklogItem[] = [];
+	const seenIds = new Set<string>();
+
+	for (let i = 0; i < list.length && out.length < RAINMAKER_MAX_BACKLOG_ITEMS; i += 1) {
+		const entry = list[i];
+		if (!entry || typeof entry !== 'object' || Array.isArray(entry)) continue;
+		const item = entry as Record<string, unknown>;
+
+		if (
+			String(item.status ?? '')
+				.trim()
+				.toLowerCase() !== 'delivered'
+		)
+			continue;
+		if (item.verified === false) continue;
+
+		const proof = cleanText(item.acceptanceProof ?? item.proof, 200);
+		if (!proof) continue;
+
+		// INV-LLM-07: Churn-capped slices (> 3 rounds or > 20 min stuck) earn 0 VV
+		if (item.churnCapped === true) continue;
+		const rounds = Number(item.reviewRounds ?? 0);
+		if (Number.isFinite(rounds) && rounds > RAINMAKER_MAX_REVIEW_ROUNDS) continue;
+		const stuckMins = Number(item.stuckMinutes ?? 0);
+		if (Number.isFinite(stuckMins) && stuckMins > RAINMAKER_STUCK_TIMEOUT_MINUTES) continue;
+		const stuckSecs = Number(item.stuckSeconds ?? 0);
+		if (Number.isFinite(stuckSecs) && stuckSecs > RAINMAKER_STUCK_TIMEOUT_MINUTES * 60) continue;
+
+		const rawScore = Number(item.valueScore ?? item.verifiedValue ?? item.vv);
+		if (!Number.isFinite(rawScore) || rawScore <= 0) continue;
+		const valueScore = Math.min(9999, Math.round(rawScore * 100) / 100);
+
+		const id = cleanText(item.id, 48) ?? `VAL-${String(i + 1).padStart(2, '0')}`;
+		if (seenIds.has(id)) continue;
+		seenIds.add(id);
+
+		const title = cleanText(item.title ?? item.summary, 180) ?? id;
+		const rawAssigned = Array.isArray(item.assignedTo)
+			? item.assignedTo
+			: typeof item.assignedTo === 'string'
+				? [item.assignedTo]
+				: [];
+		const assignedTo = Array.from(
+			new Set(
+				rawAssigned
+					.map((a) =>
+						String(a ?? '')
+							.trim()
+							.toLowerCase()
+							.replace(/[^a-z0-9_-]/g, '')
+					)
+					.filter((a) => a.length > 0)
+			)
+		);
+		if (assignedTo.length === 0) continue;
+
+		out.push({
+			id,
+			title,
+			valueScore,
+			assignedTo,
+			acceptanceProof: proof,
+			reviewRounds: Number.isFinite(rounds) && rounds >= 0 ? Math.floor(rounds) : 0,
+			deliveredAtMs: parseTimestampMs(item.deliveredAtIso ?? item.deliveredAtMs ?? item.updatedAt),
+		});
+	}
+
+	return out;
 }
 
 function readRootSidecarJson(
@@ -187,12 +307,53 @@ export function readWorkspaceSidecars(workspaceRoot: string): WorkspaceSidecarsS
 	let rainmaker: RainMakerSidecarSummary | null = null;
 	const rawRm = readRootSidecarJson(workspaceRoot, '.rainmaker.json', warnings);
 	if (rawRm) {
+		const verifiedItems = parseRainMakerVerifiedItems(rawRm);
 		rainmaker = {
 			activeOutcome: cleanText(rawRm.activeOutcome ?? rawRm.northStar ?? rawRm.outcome, 240),
 			cutline: cleanStringList(rawRm.cutline ?? rawRm.cutItems),
 			milestones: cleanStringList(rawRm.milestones),
-			deliveredCount: cleanCount(rawRm.deliveredCount ?? rawRm.delivered),
+			deliveredCount: cleanCount(rawRm.deliveredCount ?? rawRm.delivered, verifiedItems.length),
 			cutCount: cleanCount(rawRm.cutCount ?? rawRm.cutline),
+			verifiedItems,
+		};
+	}
+
+	// 2b. `.measureup.json` (optional standalone MeasureUp unit-economics sidecar)
+	let measureup: MeasureUpSidecarSummary | null = null;
+	const rawMu = readRootSidecarJson(workspaceRoot, '.measureup.json', warnings);
+	if (rawMu) {
+		const ue =
+			rawMu.unitEconomics &&
+			typeof rawMu.unitEconomics === 'object' &&
+			!Array.isArray(rawMu.unitEconomics)
+				? (rawMu.unitEconomics as Record<string, unknown>)
+				: rawMu;
+		const vvTotalRaw = Number(ue.verifiedValueTotal ?? rawMu.verifiedValueTotal ?? 0);
+		const vvPerDollarRaw =
+			ue.vvPerDollar !== undefined && ue.vvPerDollar !== null ? Number(ue.vvPerDollar) : null;
+		const vvPerMillionRaw =
+			ue.vvPerMillionTokens !== undefined && ue.vvPerMillionTokens !== null
+				? Number(ue.vvPerMillionTokens)
+				: null;
+		const marginRaw =
+			ue.grossMarginPct !== undefined && ue.grossMarginPct !== null
+				? Number(ue.grossMarginPct)
+				: null;
+		measureup = {
+			verifiedValueTotal:
+				Number.isFinite(vvTotalRaw) && vvTotalRaw >= 0 ? Math.round(vvTotalRaw * 100) / 100 : 0,
+			vvPerDollar:
+				vvPerDollarRaw !== null && Number.isFinite(vvPerDollarRaw) && vvPerDollarRaw >= 0
+					? Math.round(vvPerDollarRaw * 10000) / 10000
+					: null,
+			vvPerMillionTokens:
+				vvPerMillionRaw !== null && Number.isFinite(vvPerMillionRaw) && vvPerMillionRaw >= 0
+					? Math.round(vvPerMillionRaw * 10000) / 10000
+					: null,
+			grossMarginPct:
+				marginRaw !== null && Number.isFinite(marginRaw) ? Math.round(marginRaw * 100) / 100 : null,
+			marginPositive: typeof ue.marginPositive === 'boolean' ? ue.marginPositive : null,
+			updatedAtMs: parseTimestampMs(rawMu.updatedAt ?? rawMu.updatedAtIso ?? ue.updatedAt),
 		};
 	}
 
@@ -297,6 +458,7 @@ export function readWorkspaceSidecars(workspaceRoot: string): WorkspaceSidecarsS
 	return {
 		crewConfig,
 		rainmaker,
+		measureup,
 		propellerhead,
 		neckbeard,
 		hipster,

@@ -241,13 +241,25 @@ describe('CrewSetupCard', () => {
 		expect(container.firstChild).not.toBeNull();
 	});
 
-	it('shows plain-English error alert with Retry button when installation fails', () => {
+	it('shows plain-English error alert with Retry button and accessible Setup Log when installation fails', () => {
 		const onInstall = vi.fn();
+		const failedProgress: CrewSetupProgressEvent = {
+			phase: 'failed',
+			percent: 50,
+			stepLabel: 'Crew installer script failed (exit 1)',
+			logTail: [
+				"Cloning into '/Users/dr3/.local/share/crew-flashmob/repos/CrewFlashMob'...",
+				'ERROR: 15/16 succeeded, 1 failed - Hipster: Error: Refused symlink mcp_config.json',
+			],
+			error: 'Crew installer script failed (exit 1): Hipster failed',
+			timestampMs: Date.now(),
+		};
 
 		render(
 			<CrewSetupCard
 				theme={mockTheme}
 				readinessOverride={makeMissingReadiness()}
+				progressOverride={failedProgress}
 				installingOverride={false}
 				errorOverride="git clone failed: could not resolve github.com"
 				onInstall={onInstall}
@@ -257,6 +269,8 @@ describe('CrewSetupCard', () => {
 		expect(screen.getByTestId('crew-setup-error').textContent).toContain(
 			'could not resolve github.com'
 		);
+		fireEvent.click(screen.getByTestId('crew-setup-log-toggle'));
+		expect(screen.getByTestId('crew-setup-log-drawer').textContent).toContain('Hipster');
 		fireEvent.click(screen.getByTestId('crew-setup-retry-btn'));
 		expect(onInstall).toHaveBeenCalledTimes(1);
 	});

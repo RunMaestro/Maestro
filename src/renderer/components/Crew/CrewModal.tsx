@@ -28,7 +28,6 @@ import {
 import {
 	Award,
 	Compass,
-	EyeOff,
 	FileText,
 	Globe,
 	Maximize2,
@@ -99,8 +98,6 @@ export function CrewModal({
 	const setActiveTab = useCrewStore((s) => s.setActiveTab);
 	const workspaceScope = useCrewStore((s) => s.workspaceScope);
 	const setWorkspaceScope = useCrewStore((s) => s.setWorkspaceScope);
-	const sanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
-	const setSanitizedShareMode = useCrewStore((s) => s.setSanitizedShareMode);
 	const floating = useCrewStore((s) => s.floating);
 	const setFloating = useCrewStore((s) => s.setFloating);
 	const savedPosition = useCrewStore((s) => s.floatingPosition);
@@ -182,29 +179,30 @@ export function CrewModal({
 		return subscribeToEvents();
 	}, [subscribeToEvents]);
 
-	// Pause live IPC polling & SVG animations whenever Crew HQ is parked or window-blurred.
-	useEffect(() => {
-		void setVisibility(isPaused);
-	}, [isPaused, setVisibility]);
+	const wasPausedRef = useRef(true);
 
-	// Hydrate snapshot, read-only setup readiness, and Phase 6 control-loop state whenever opened.
+	// Pause live IPC polling & SVG animations whenever Crew HQ is parked or window-blurred,
+	// and re-hydrate snapshot whenever returning from blur/parked so agent edits on disk appear immediately.
+	useEffect(() => {
+		const wasPaused = wasPausedRef.current;
+		wasPausedRef.current = isPaused;
+		void (async () => {
+			await setVisibility(isPaused);
+			if (!isPaused && wasPaused && isOpen) {
+				void loadSnapshot();
+			}
+		})();
+	}, [isPaused, isOpen, setVisibility, loadSnapshot]);
+
+	// Hydrate read-only setup readiness and Phase 6 control-loop state whenever opened.
 	useEffect(() => {
 		if (!isOpen) return;
-		void loadSnapshot();
 		void loadSetupStatus();
 		void loadPushbacks();
 		void loadPosture();
 		void loadMeter();
 		void loadFederationPeers();
-	}, [
-		isOpen,
-		loadSnapshot,
-		loadSetupStatus,
-		loadPushbacks,
-		loadPosture,
-		loadMeter,
-		loadFederationPeers,
-	]);
+	}, [isOpen, loadSetupStatus, loadPushbacks, loadPosture, loadMeter, loadFederationPeers]);
 
 	const onMovePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
@@ -269,9 +267,13 @@ export function CrewModal({
 			return;
 		}
 
-		// Rung 4: Close open node or slide-over detail drawer.
+		// Rung 4: Close open node, live session drill-down, or slide-over detail drawer.
 		if (state.selectedNodeId) {
 			state.setSelectedNodeId(null);
+			return;
+		}
+		if (state.activeTab === 'stage' && state.selectedLiveSessionId) {
+			state.setSelectedLiveSessionId(null);
 			return;
 		}
 		if (state.dossierModalPersonaId) {
@@ -408,25 +410,6 @@ export function CrewModal({
 							Yearbook
 						</button>
 
-						<button
-							type="button"
-							onClick={() => setSanitizedShareMode(!sanitizedShareMode)}
-							aria-pressed={sanitizedShareMode}
-							title="Sanitized Share Mode: scrub identifiers and apply codenames + DLP watermark"
-							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
-							style={{
-								backgroundColor: sanitizedShareMode
-									? theme.colors.accentDim
-									: theme.colors.bgActivity,
-								borderColor: sanitizedShareMode ? theme.colors.accent : theme.colors.border,
-								color: sanitizedShareMode ? theme.colors.accent : theme.colors.textDim,
-							}}
-							data-testid="crew-sanitized-toggle"
-						>
-							<EyeOff className="w-3 h-3" aria-hidden="true" />
-							Sanitized
-						</button>
-
 						<GhostIconButton
 							onClick={() => void forceRefresh()}
 							disabled={loading}
@@ -501,7 +484,7 @@ export function CrewModal({
 					autonomyLevel={settings?.autonomyLevel ?? 'critical_only'}
 					banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
 					aiPolishEnabled={settings?.spotlightAiPolishEnabled ?? false}
-					sanitizedShareMode={sanitizedShareMode}
+					sanitizedShareMode={false}
 					horizon={dossierHorizon}
 					onHorizonChange={setDossierHorizon}
 					windowMode={dossierWindowMode}
@@ -523,7 +506,7 @@ export function CrewModal({
 				isOpen={standupModalOpen}
 				onClose={() => setStandupModalOpen(false)}
 				workspaceScope={workspaceScope}
-				sanitized={sanitizedShareMode}
+				sanitized={false}
 			/>
 
 			<CrewYearbookModal

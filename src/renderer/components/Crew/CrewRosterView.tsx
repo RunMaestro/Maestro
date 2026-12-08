@@ -62,7 +62,12 @@ export interface CrewRosterViewProps {
 }
 
 type RosterSubTab = 'roster' | 'quadrant' | 'chemistry';
-type RosterSortKey = 'name' | 'squad' | 'status' | 'rigor';
+type RosterSortKey = 'name' | 'squad' | 'status' | 'vvu' | 'rigor';
+
+function formatVvuNumber(vvu: number): string {
+	if (!Number.isFinite(vvu) || vvu <= 0) return '0';
+	return Number.isInteger(vvu) ? String(vvu) : vvu.toFixed(1);
+}
 type RosterViewMode = 'cards' | 'table';
 type SquadFilter = 'all' | 'governance' | 'build' | 'ops' | 'growth';
 
@@ -248,6 +253,8 @@ export function CrewRosterView({
 				diff = a.displayName.localeCompare(b.displayName);
 			} else if (sortKey === 'squad') {
 				diff = a.squad.localeCompare(b.squad);
+			} else if (sortKey === 'vvu') {
+				diff = (a.vvuStats?.totalVvu ?? 0) - (b.vvuStats?.totalVvu ?? 0);
 			} else if (sortKey === 'rigor') {
 				diff = a.rigorLevel.localeCompare(b.rigorLevel);
 			} else {
@@ -525,6 +532,7 @@ export function CrewRosterView({
 														borderColor: theme.colors.border,
 														color: visual.color,
 													}}
+													title={visual.tooltip}
 												>
 													<CrewStatusIcon
 														tone={visual.tone}
@@ -550,13 +558,55 @@ export function CrewRosterView({
 												>
 													{profile.squad}
 												</span>
-												<Sparkline
-													data={profile.hired ? [1, 2, 2, 3] : []}
-													width={64}
-													height={18}
-													color={squadColor}
-													showEndDot={false}
-												/>
+												{(() => {
+													const vvu = profile.vvuStats ?? {
+														totalVvu: 0,
+														runsCount: 0,
+														projectsCount: 0,
+														sparkline: [],
+														lastRunAtMs: null,
+													};
+													const vvuTooltip =
+														vvu.runsCount > 0
+															? `${formatVvuNumber(vvu.totalVvu)} Verified Value Units generated across ${vvu.runsCount} run${vvu.runsCount === 1 ? '' : 's'} in ${vvu.projectsCount} project${vvu.projectsCount === 1 ? '' : 's'}`
+															: 'No local runs recorded for this agent yet';
+													return (
+														<div
+															className="flex items-center gap-2 min-w-0"
+															title={vvuTooltip}
+															data-testid={`crew-roster-vvu-${profile.id}`}
+														>
+															<div className="text-right leading-tight">
+																<div
+																	className="text-2xs font-semibold tabular-nums"
+																	style={{
+																		color:
+																			vvu.totalVvu > 0
+																				? theme.colors.textMain
+																				: theme.colors.textDim,
+																	}}
+																>
+																	{formatVvuNumber(vvu.totalVvu)} VVU
+																</div>
+																<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+																	Value Units Generated
+																	{vvu.runsCount > 0
+																		? ` · ${vvu.runsCount} run${vvu.runsCount === 1 ? '' : 's'}`
+																		: ''}
+																</div>
+															</div>
+															{vvu.sparkline.length >= 2 && (
+																<Sparkline
+																	data={vvu.sparkline}
+																	width={56}
+																	height={18}
+																	color={squadColor}
+																	showEndDot={false}
+																/>
+															)}
+														</div>
+													);
+												})()}
 											</div>
 										</div>
 
@@ -657,6 +707,15 @@ export function CrewRosterView({
 											className="py-2 px-3"
 										/>
 										<SortableTh
+											columnKey="vvu"
+											label="Value Units Generated"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											className="py-2 px-3"
+										/>
+										<SortableTh
 											columnKey="rigor"
 											label="Rigor"
 											sortKey={sortKey}
@@ -718,10 +777,32 @@ export function CrewRosterView({
 													<span
 														className="inline-flex items-center gap-1 text-2xs font-medium"
 														style={{ color: visual.color }}
+														title={visual.tooltip}
 													>
 														<CrewStatusIcon tone={visual.tone} color={visual.color} />
 														{visual.label}
 													</span>
+												</td>
+												<td className="py-2 px-3 tabular-nums">
+													<div className="inline-flex items-center gap-2">
+														<span
+															className="font-medium"
+															style={{
+																color:
+																	(profile.vvuStats?.totalVvu ?? 0) > 0
+																		? theme.colors.textMain
+																		: theme.colors.textDim,
+															}}
+														>
+															{formatVvuNumber(profile.vvuStats?.totalVvu ?? 0)} VVU
+														</span>
+														{(profile.vvuStats?.runsCount ?? 0) > 0 && (
+															<span className="text-2xs" style={{ color: theme.colors.textDim }}>
+																({profile.vvuStats!.runsCount}r / {profile.vvuStats!.projectsCount}
+																p)
+															</span>
+														)}
+													</div>
 												</td>
 												<td className="py-2 px-3 text-2xs" style={{ color: theme.colors.textDim }}>
 													{profile.rigorLevel}

@@ -22,6 +22,9 @@ import type {
 	CrewFederationPeerSummary,
 	CrewFileAttribution,
 	CrewGraphModel,
+	CrewLocalInferenceConfig,
+	CrewLocalInferenceProbeResult,
+	CrewLocalInferenceProtocol,
 	CrewMeterSnapshot,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
@@ -76,6 +79,7 @@ export const CREW_IPC_CHANNELS = {
 	banterHistory: 'crew:banter-history',
 	settingsGet: 'crew:settings-get',
 	settingsSet: 'crew:settings-set',
+	probeLocalInference: 'crew:probe-local-inference',
 	chaosDrill: 'crew:chaos-drill',
 	refresh: 'crew:refresh',
 	setVisibility: 'crew:set-visibility',
@@ -225,6 +229,8 @@ export interface CrewBanterRequest {
 	targetPersonaId?: string;
 	workspaceHash?: string;
 	ai?: boolean;
+	/** Optional user message or conversation starter for interactive Watercooler rapport chat. */
+	userMessage?: string;
 }
 
 export interface CrewBanterHistoryFilter {
@@ -232,7 +238,15 @@ export interface CrewBanterHistoryFilter {
 	limit?: number;
 }
 
-export type CrewSettingsPatch = Partial<Omit<CrewSettings, 'autonomyLevel'>>;
+export type CrewSettingsPatch = Partial<Omit<CrewSettings, 'autonomyLevel' | 'localInference'>> & {
+	localInference?: Partial<CrewLocalInferenceConfig>;
+};
+
+export interface CrewLocalInferenceProbeRequest {
+	endpoint?: string;
+	protocol?: CrewLocalInferenceProtocol;
+	model?: string;
+}
 
 export interface CrewSetupUpdateOptions {
 	harnesses?: string[];
@@ -616,6 +630,10 @@ export interface CrewIpcChannelMap {
 	[CREW_IPC_CHANNELS.settingsSet]: {
 		request: CrewSettingsPatch;
 		response: CrewSettings;
+	};
+	[CREW_IPC_CHANNELS.probeLocalInference]: {
+		request: CrewLocalInferenceProbeRequest | undefined;
+		response: CrewLocalInferenceProbeResult;
 	};
 	[CREW_IPC_CHANNELS.chaosDrill]: {
 		request: undefined;
