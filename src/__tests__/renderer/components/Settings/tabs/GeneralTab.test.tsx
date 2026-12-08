@@ -65,6 +65,7 @@ const mockSetDisableGpuAcceleration = vi.fn();
 const mockSetDisableConfetti = vi.fn();
 const mockSetCheckForUpdatesOnStartup = vi.fn();
 const mockSetEnableBetaUpdates = vi.fn();
+const mockSetHarnessRuleUpdates = vi.fn();
 const mockSetCrashReportingEnabled = vi.fn();
 
 // Allow per-test overrides of settings
@@ -134,6 +135,8 @@ vi.mock('../../../../../renderer/hooks/settings/useSettings', () => {
 		setCheckForUpdatesOnStartup: mockSetCheckForUpdatesOnStartup,
 		enableBetaUpdates: false,
 		setEnableBetaUpdates: mockSetEnableBetaUpdates,
+		harnessRuleUpdates: true,
+		setHarnessRuleUpdates: mockSetHarnessRuleUpdates,
 		crashReportingEnabled: true,
 		setCrashReportingEnabled: mockSetCrashReportingEnabled,
 		...mockUseSettingsOverrides,
@@ -1397,6 +1400,22 @@ describe('GeneralTab', () => {
 
 			fireEvent.click(toggleSwitch!);
 			expect(mockSetEnableBetaUpdates).toHaveBeenCalledWith(true);
+		});
+
+		it('should call setHarnessRuleUpdates when the Claude dialog fixes toggle is clicked', async () => {
+			render(<GeneralTab theme={mockTheme} isOpen={true} />);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(100);
+			});
+
+			const toggleSwitch = screen.getByRole('switch', { name: 'Claude dialog fixes' });
+			expect(
+				toggleSwitch.closest('[data-setting-id="general-harness-rule-updates"]')
+			).not.toBeNull();
+
+			fireEvent.click(toggleSwitch);
+			expect(mockSetHarnessRuleUpdates).toHaveBeenCalledWith(false);
 		});
 	});
 

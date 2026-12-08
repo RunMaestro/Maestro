@@ -93,6 +93,11 @@ import { handleSshReachabilityCheck, handleSshReachabilityStatus } from './sshRe
 import { handleSystemLogsClear, handleSystemLogsRead } from './systemLogs';
 import { handleClaudeCanaryRun, handleClaudeCanaryStatus } from './claudeCanary';
 import {
+	handleHarnessRulesCheck,
+	handleHarnessRulesSetEnabled,
+	handleHarnessRulesStatus,
+} from './harnessRules';
+import {
 	handleSupportPackageCreate,
 	handleFeedbackCheckAuth,
 	handleFeedbackGhLoginCommand,
@@ -1090,6 +1095,18 @@ export class WebSocketMessageHandler {
 
 			case 'claude_canary_run':
 				void handleClaudeCanaryRun(this.ctx, client, message);
+				break;
+
+			case 'harness_rules_status':
+				void handleHarnessRulesStatus(this.ctx, client, message);
+				break;
+
+			case 'harness_rules_check':
+				void handleHarnessRulesCheck(this.ctx, client, message);
+				break;
+
+			case 'harness_rules_set_enabled':
+				void handleHarnessRulesSetEnabled(this.ctx, client, message);
 				break;
 
 			case 'support_package_create':

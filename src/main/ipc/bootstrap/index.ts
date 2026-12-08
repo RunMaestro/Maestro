@@ -44,6 +44,7 @@ import {
 	registerComputerHistoryHandlers,
 	registerFederationHandlers,
 	registerMaestroRunHandlers,
+	registerHarnessRulesHandlers,
 	registerDataviewHandlers,
 	registerPromptLinkHandlers,
 	registerLeaderboardHandlers,
@@ -174,6 +175,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 	// MaestroRun - install, grant walkthrough, and the readiness that gates its
 	// system-prompt section. See src/main/ipc/handlers/maestroRun.ts.
 	registerMaestroRunHandlers();
+	// Harness rules - signed Claude TUI dialog fixes from runmaestro.ai. See
+	// src/main/harness-rules/harness-rules-service.ts.
+	registerHarnessRulesHandlers();
 
 	// Dataview - DQL queries, index status and rebuild, and the `dataview:changed`
 	// push to every window. See src/main/ipc/handlers/dataview.ts.

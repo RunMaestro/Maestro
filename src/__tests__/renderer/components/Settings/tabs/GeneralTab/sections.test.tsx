@@ -21,6 +21,11 @@ import type {
 	SyncStorageState,
 } from '../../../../../../renderer/components/Settings/tabs/GeneralTab/types';
 import type { MaestroCliStatus } from '../../../../../../shared/maestro-cli';
+import {
+	harnessRulesInactiveText,
+	type HarnessRulesStatus,
+} from '../../../../../../shared/harness-rules/status';
+import { harnessRulesStatusLine } from '../../../../../../renderer/components/Settings/tabs/GeneralTab/components/UpdatesSection';
 import { mockTheme } from '../../../../../helpers/mockTheme';
 
 vi.mock('../../../../../../renderer/stores/notificationStore', () => ({
@@ -385,6 +390,7 @@ describe('GeneralTab section components', () => {
 		const setDisableConfetti = vi.fn();
 		const setCheckForUpdatesOnStartup = vi.fn();
 		const setEnableBetaUpdates = vi.fn();
+		const setHarnessRuleUpdates = vi.fn();
 
 		render(
 			<>
@@ -408,6 +414,8 @@ describe('GeneralTab section components', () => {
 					setCheckForUpdatesOnStartup={setCheckForUpdatesOnStartup}
 					enableBetaUpdates={false}
 					setEnableBetaUpdates={setEnableBetaUpdates}
+					harnessRuleUpdates={true}
+					setHarnessRuleUpdates={setHarnessRuleUpdates}
 				/>
 			</>
 		);
@@ -425,6 +433,101 @@ describe('GeneralTab section components', () => {
 		expect(setDisableConfetti).toHaveBeenCalledWith(true);
 		expect(setCheckForUpdatesOnStartup).toHaveBeenCalledWith(false);
 		expect(setEnableBetaUpdates).toHaveBeenCalledWith(true);
+		fireEvent.click(screen.getByRole('switch', { name: 'Claude dialog fixes' }));
+		expect(setHarnessRuleUpdates).toHaveBeenCalledWith(false);
+	});
+
+	it('words the Claude dialog fixes state for each harness rules status', () => {
+		const base: HarnessRulesStatus = {
+			setting: true,
+			effective: { active: true },
+			pack: null,
+		} as HarnessRulesStatus;
+		expect(harnessRulesStatusLine(base)).toBe('Using the built-in rules.');
+		expect(
+			harnessRulesStatusLine({
+				...base,
+				pack: {
+					serial: 7,
+					issuedAt: '2026-12-01T00:00:00.000Z',
+					expiresAt: '2027-03-01T12:00:00.000Z',
+					keyId: 'k1',
+				},
+			})
+		).toBe('Using fix pack #7, valid until Mar 1, 2027.');
+		expect(
+			harnessRulesStatusLine({
+				...base,
+				setting: false,
+				effective: { active: false, reason: 'disabled' },
+			})
+		).toBe(harnessRulesInactiveText('disabled'));
+		expect(
+			harnessRulesStatusLine({
+				...base,
+				effective: { active: false, reason: 'no-tui-agents' },
+			})
+		).toBe(harnessRulesInactiveText('no-tui-agents'));
+	});
+
+	it('shows the harness rules status under the Claude dialog fixes toggle and refetches on change', async () => {
+		const status = vi
+			.fn()
+			.mockResolvedValueOnce({ setting: true, effective: { active: true }, pack: null })
+			.mockResolvedValueOnce({
+				setting: false,
+				effective: { active: false, reason: 'disabled' },
+				pack: null,
+			});
+		const maestro = window.maestro as unknown as Record<string, unknown>;
+		const previous = maestro.harnessRules;
+		maestro.harnessRules = { status };
+		try {
+			const props = {
+				theme: mockTheme,
+				checkForUpdatesOnStartup: true,
+				setCheckForUpdatesOnStartup: vi.fn(),
+				enableBetaUpdates: false,
+				setEnableBetaUpdates: vi.fn(),
+				setHarnessRuleUpdates: vi.fn(),
+			};
+			const { rerender } = render(<UpdatesSection {...props} harnessRuleUpdates={true} />);
+			expect(await screen.findByText('Using the built-in rules.')).toBeInTheDocument();
+
+			rerender(<UpdatesSection {...props} harnessRuleUpdates={false} />);
+			expect(await screen.findByText(harnessRulesInactiveText('disabled'))).toBeInTheDocument();
+			expect(status).toHaveBeenCalledTimes(2);
+		} finally {
+			maestro.harnessRules = previous;
+		}
+	});
+
+	it('shows no harness rules status when the status call fails', async () => {
+		const status = vi.fn().mockRejectedValue(new Error('no handler'));
+		const maestro = window.maestro as unknown as Record<string, unknown>;
+		const previous = maestro.harnessRules;
+		maestro.harnessRules = { status };
+		try {
+			render(
+				<UpdatesSection
+					theme={mockTheme}
+					checkForUpdatesOnStartup={true}
+					setCheckForUpdatesOnStartup={vi.fn()}
+					enableBetaUpdates={false}
+					setEnableBetaUpdates={vi.fn()}
+					harnessRuleUpdates={true}
+					setHarnessRuleUpdates={vi.fn()}
+				/>
+			);
+			await act(async () => {
+				await Promise.resolve();
+			});
+			expect(status).toHaveBeenCalledTimes(1);
+			expect(screen.queryByText(/^(Using |Off)/)).toBeNull();
+			expect(screen.getByRole('switch', { name: 'Claude dialog fixes' })).toBeInTheDocument();
+		} finally {
+			maestro.harnessRules = previous;
+		}
 	});
 
 	it('wires browser toggles, home URL reset, keep-alive mode, and limit clamp', () => {

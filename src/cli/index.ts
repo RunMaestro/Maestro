@@ -2,7 +2,7 @@
 // Maestro CLI
 // Command-line interface for Maestro
 
-import { Command, InvalidArgumentError, Option } from 'commander';
+import { Argument, Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
@@ -172,6 +172,8 @@ import { testSshRemote } from './commands/test-ssh-remote';
 import { sshRemoteStatus } from './commands/ssh-remote-status';
 import { logs } from './commands/logs';
 import { claudeCanary } from './commands/claude-canary';
+import { harnessRules, type HarnessRulesAction } from './commands/harness-rules';
+import { setHarnessRulesDir } from '../shared/harness-rules/handoff';
 import { updateSshRemote } from './commands/update-ssh-remote';
 import { directorNotesHistory } from './commands/director-notes-history';
 import { directorNotesSynopsis } from './commands/director-notes-synopsis';
@@ -3766,6 +3768,23 @@ program
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(claudeCanary);
 
+// Harness rules - signed Claude TUI dialog fixes the app downloads from
+// runmaestro.ai, so a Claude Code dialog change is fixed without a release.
+program
+	.command('harness-rules')
+	.description(
+		'Signed Claude TUI dialog fixes downloaded from runmaestro.ai: status (setting, whether updates run and why, pack serial, rules applied for the installed Claude Code, last check), check (fetch now), enable, disable'
+	)
+	.addArgument(
+		new Argument('[action]', 'What to do')
+			.choices(['status', 'check', 'enable', 'disable'])
+			.default('status')
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((action: HarnessRulesAction, options: { json?: boolean }) =>
+		harnessRules(action, options)
+	);
+
 // Display / typography commands
 //
 // Addressed by SURFACE rather than by settings key: `settings set` can already
@@ -5621,6 +5640,11 @@ mcp
 	)
 	.option('--tab <id>', 'Originating desktop tab id (diagnostics only)')
 	.action((options) => mcpServe(options));
+
+// maestro-p turns this CLI spawns (src/cli/services/agent-spawner.ts) answer
+// Claude's dialogs with the harness rules pack the app stored in the data
+// directory, resolved at each spawn so `--data-dir` is honored.
+setHarnessRulesDir('default');
 
 // Commander auto-switches to from: 'electron' when process.versions.electron is
 // set, which is still true under ELECTRON_RUN_AS_NODE=1. In that mode Commander

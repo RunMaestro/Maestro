@@ -8,12 +8,13 @@
 //     CLAUDE_SESSION_IDENTITY_ENV_VARS).
 //   * The login name, which must be PRESENT (see LOGIN_NAME_ENV_VARS).
 //
-// Plus maestro-p's OWN control variable, MAESTRO_P_STEERING_SOCKET, which must be
-// removed too (see MAESTRO_P_PRIVATE_ENV_VARS).
+// Plus maestro-p's OWN control variables (the steering socket, the harness rules
+// pack), which must be removed too (see MAESTRO_P_PRIVATE_ENV_VARS).
 
 import * as os from 'os';
 
 import { STEERING_SOCKET_ENV_VAR } from '../shared/chatSteering';
+import { HARNESS_RULES_FILE_ENV, HARNESS_RULES_PACK_ENV } from '../shared/harness-rules/contract';
 
 // Env vars that mark the CURRENT process as running inside a Claude Code
 // session. When maestro-p is invoked from within a Claude agent (or any
@@ -40,8 +41,13 @@ export const CLAUDE_SESSION_IDENTITY_ENV_VARS = [
 // claude TUI and through it every Bash-tool child, so an agent that runs
 // `maestro-p` (or any tool that reads the variable) would try to open a second
 // server on the SAME path - knocking out this turn's steering channel - or could
-// connect to it and type into the very turn that spawned it.
-export const MAESTRO_P_PRIVATE_ENV_VARS = [STEERING_SOCKET_ENV_VAR] as const;
+// connect to it and type into the very turn that spawned it. The harness rules
+// pack (see src/shared/harness-rules/handoff.ts) is read by this maestro-p alone.
+export const MAESTRO_P_PRIVATE_ENV_VARS = [
+	STEERING_SOCKET_ENV_VAR,
+	HARNESS_RULES_FILE_ENV,
+	HARNESS_RULES_PACK_ENV,
+] as const;
 
 // The login name, filled in from the OS account when the caller left it unset.
 // With USER missing, claude cannot find the subscription login it keeps in the
