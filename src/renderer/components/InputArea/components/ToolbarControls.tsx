@@ -25,6 +25,7 @@ import { nextPermissionMode } from '../../../utils/tabHelpers';
 import { ImageAttachInput, type ComposerCapabilities } from '../../ChatComposer';
 import { ComposerOptionsSheet, type PermissionMode } from './ComposerOptionsSheet';
 import { ModelEffortPills } from './ModelEffortPills';
+import { ProviderPickerPill } from './ProviderPickerPill';
 import { StudioComposerMenu } from './StudioComposerMenu';
 import { StudioWorkspaceChips } from './StudioWorkspaceChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
@@ -462,6 +463,15 @@ export const ToolbarControls = memo(function ToolbarControls({
 					</button>
 				)}
 				{imageFileInput}
+				<ProviderPickerPill
+					theme={theme}
+					session={session}
+					isTerminalMode={isTerminalMode}
+					onMenuOpen={() => {
+						setModelMenuOpen(false);
+						setEffortMenuOpen(false);
+					}}
+				/>
 				<ModelEffortPills
 					isVisible={capabilities.modelEffort}
 					theme={theme}
@@ -469,6 +479,9 @@ export const ToolbarControls = memo(function ToolbarControls({
 					currentModel={currentModel}
 					currentEffort={currentEffort}
 					provider={session?.toolType ?? agentId}
+					providerShownBeside={
+						!isTerminalMode && !!session && session.toolType !== 'terminal' && !session.liftedTo
+					}
 					lastReportedModel={lastReportedModel}
 					availableModels={availableModels}
 					availableEfforts={availableEfforts}

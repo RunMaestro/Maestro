@@ -26,6 +26,8 @@ interface ModelEffortPillsProps {
 	currentModel?: string;
 	currentEffort?: string;
 	provider?: string;
+	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
+	providerShownBeside?: boolean;
 	lastReportedModel?: string;
 	availableModels: string[];
 	availableEfforts: string[];
@@ -54,6 +56,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	currentModel,
 	currentEffort,
 	provider,
+	providerShownBeside = false,
 	lastReportedModel,
 	availableModels,
 	availableEfforts,
@@ -80,9 +83,11 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	const modelLabel = studio
 		? displayedModel
 			? formatModelDisplayName(displayedModel)
-			: provider
-				? `${getAgentDisplayName(provider)} default`
-				: 'Provider default'
+			: providerShownBeside
+				? 'Default model'
+				: provider
+					? `${getAgentDisplayName(provider)} default`
+					: 'Provider default'
 		: currentModel || 'default';
 
 	return (

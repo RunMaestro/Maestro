@@ -1544,6 +1544,13 @@ export interface Session {
 		Pick<AITab, 'id' | 'agentSessionId' | 'nativeSessionBinding' | 'providerSessions'>
 	>;
 	id: string;
+	/**
+	 * Lightweight single-thread conversation (`'conversation'`) vs long-lasting configured
+	 * agent (`'agent'` or omitted). Single conversations group by project folder in Studio,
+	 * hide multi-tab chrome when only one tab is open, auto-title from the first message,
+	 * and can be promoted to a long-lasting agent at any time.
+	 */
+	sessionKind?: 'agent' | 'conversation';
 	/** Browser-only marker. Main restores omitted content on every partial save. */
 	deferredContent?: import('../../shared/deferredSessionContent').DeferredSessionContent;
 	groupId?: string;

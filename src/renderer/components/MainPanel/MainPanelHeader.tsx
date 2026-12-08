@@ -2,7 +2,17 @@ import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
 // Actions button, neither of which exists on main's header.
-import { Wand2, Columns, GitBranch, List, Bookmark, Brain, Menu, Command } from 'lucide-react';
+import {
+	ArrowUpRight,
+	Wand2,
+	Columns,
+	GitBranch,
+	List,
+	Bookmark,
+	Brain,
+	Menu,
+	Command,
+} from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { GitStatusWidget } from '../GitStatusWidget';
@@ -46,6 +56,8 @@ import {
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderMoreMenu';
+import { isConversationSession } from '../../utils/studioThreads';
+import { promoteConversationToAgent } from '../../services/studioProviderSwitch';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -404,6 +416,16 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 			icon: List,
 			hint: agentSessionsKeys,
 			onSelect: openAgentSessions,
+		});
+	}
+	if (studio && isConversationSession(activeSession)) {
+		studioMoreItems.push({
+			id: 'promote-agent',
+			label: 'Promote to Agent',
+			icon: ArrowUpRight,
+			onSelect: () => {
+				promoteConversationToAgent(activeSession.id);
+			},
 		});
 	}
 	return (
@@ -944,6 +966,16 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 																		: pct >= 75
 																			? theme.colors.warning
 																			: theme.colors.accent;
+																if (studio && isConversationSession(activeSession)) {
+																	studioMoreItems.push({
+																		id: 'promote-agent',
+																		label: 'Promote to Agent',
+																		icon: ArrowUpRight,
+																		onSelect: () => {
+																			promoteConversationToAgent(activeSession.id);
+																		},
+																	});
+																}
 																return (
 																	<div key={key} className="mb-2 last:mb-0">
 																		<div className="flex justify-between items-center mb-1">

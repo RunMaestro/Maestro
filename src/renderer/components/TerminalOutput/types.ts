@@ -173,6 +173,7 @@ export type TranscriptViewSession = Pick<
 		Pick<
 			Session,
 			| 'name'
+			| 'sessionKind'
 			| 'busySource'
 			| 'thinkingStartTime'
 			| 'projectRoot'

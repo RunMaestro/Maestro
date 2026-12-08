@@ -52,6 +52,7 @@ import { MessagePinsPanel } from './components/MessagePinsPanel';
 import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
 import { StudioEmptyState } from './components/StudioEmptyState';
+import { isConversationSession } from '../../utils/studioThreads';
 import { StudioToolRunSummary } from './components/StudioToolRunSummary';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
@@ -921,6 +922,8 @@ export const TerminalOutput = memo(
 							!session.executionQueue?.length && (
 								<StudioEmptyState
 									theme={theme}
+									sessionId={session.id}
+									isConversation={isConversationSession(session)}
 									agentName={session.name ?? ''}
 									toolType={session.toolType}
 									cwd={session.cwd}

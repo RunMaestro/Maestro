@@ -53,6 +53,7 @@ import { useGitInfo } from '../../hooks/mainPanel/useGitInfo';
 import { useChatFileDropZone } from '../../hooks/ui/useChatFileDropZone';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useStudioHeaderFit } from '../../hooks/ui/useStudioHeaderFit';
+import { isConversationSession } from '../../utils/studioThreads';
 import { MainPanelHeader } from './MainPanelHeader';
 import { MainPanelContent } from './MainPanelContent';
 import { AgentErrorBanner } from './AgentErrorBanner';
@@ -1197,6 +1198,14 @@ export const MainPanel = React.memo(
 			// in AI and terminal modes when there are tabs of any kind: an agent can
 			// sit at zero AI tabs while terminal/file/browser tabs are open, so gating
 			// on aiTabs alone would hide the whole strip (and the "+" button).
+			const hideSingleConversationTabs =
+				studio &&
+				isConversationSession(activeSession) &&
+				(activeSession.aiTabs?.length ?? 0) <= 1 &&
+				(activeSession.filePreviewTabs?.length ?? 0) === 0 &&
+				(activeSession.terminalTabs?.length ?? 0) === 0 &&
+				(activeSession.browserTabs?.length ?? 0) === 0 &&
+				(activeSession.tabGroups?.length ?? 0) === 0;
 			const tabStrip = showPianolaWorkspace ? (
 				onTabSelect && onTabClose && onNewTab ? (
 					<TabBar
@@ -1276,6 +1285,7 @@ export const MainPanel = React.memo(
 					/>
 				) : null
 			) : (
+				!hideSingleConversationTabs &&
 				hasAnyTab &&
 				onTabSelect &&
 				onTabClose &&

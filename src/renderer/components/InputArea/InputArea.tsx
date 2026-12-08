@@ -54,7 +54,9 @@ import { dismissSideQuestion } from '../../services/sideQuestion';
 import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../stores/aiCommandStore';
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
-import { hasStandardApprovalChannel } from '../../../shared/agentMetadata';
+import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { updateAiTab } from '../../stores/sessionStore';
+import { Sparkles, X } from 'lucide-react';
 import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
 import type { StagedDesignPick } from '../../types';
 
@@ -675,6 +677,46 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					{/* AgentTaskListBar - the agent's current checklist, pinned above the
 					    composer so it doesn't scroll away with the conversation. */}
 					{session.inputMode === 'ai' && <AgentTaskListBar theme={theme} logs={activeTab?.logs} />}
+
+					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
+					{session.inputMode === 'ai' &&
+						activeTab?.pendingMergedContext?.startsWith('[Conversation handoff from ') && (
+							<div className="flex items-center">
+								<div
+									data-studio-handoff-strip
+									className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgSidebar,
+										color: theme.colors.textDim,
+									}}
+								>
+									<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+									<span>
+										Continuing in{' '}
+										<strong style={{ color: theme.colors.textMain }}>
+											{getAgentDisplayName(session.toolType)}
+										</strong>{' '}
+										with prior thread context
+									</span>
+									<button
+										type="button"
+										onClick={() =>
+											updateAiTab(session.id, activeTab.id, (t) => ({
+												...t,
+												pendingMergedContext: undefined,
+											}))
+										}
+										title="Start fresh without prior thread context"
+										aria-label="Clear pending CLI handoff context"
+										className="p-0.5 rounded hover:bg-white/10 transition-colors"
+										style={{ color: theme.colors.textDim }}
+									>
+										<X className="w-3 h-3" />
+									</button>
+								</div>
+							</div>
+						)}
 				</>
 			}
 			overlays={

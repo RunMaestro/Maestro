@@ -22,6 +22,11 @@ import { generateId, getInputBroadcastOriginId } from '../../utils/ids';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import {
+	deriveConversationTitle,
+	isConversationSession,
+	isDefaultConversationName,
+} from '../../utils/studioThreads';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
@@ -1847,8 +1852,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						: tab
 				);
 
+				const autoConversationTitle =
+					currentMode === 'ai' && isConversationSession(s) && isDefaultConversationName(s.name)
+						? deriveConversationTitle(
+								effectiveInputValue,
+								useSessionStore.getState().sessions,
+								s.id
+							)
+						: null;
+
 				return {
 					...s,
+					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: Date.now(),

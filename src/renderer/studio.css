@@ -901,9 +901,20 @@ html[data-studio]:has([data-studio-empty]) [data-studio-workspace] {
 	display: none;
 }
 
+html[data-studio] [data-composer-card] [data-tour='provider-selector'] {
+	order: 9;
+	margin-left: auto;
+}
+
 html[data-studio] [data-composer-card] [data-tour='model-selector'] {
 	order: 10;
 	margin-left: auto;
+}
+
+html[data-studio]
+	[data-composer-card]:has([data-tour='provider-selector'])
+	[data-tour='model-selector'] {
+	margin-left: 0;
 }
 
 html[data-studio] [data-composer-card] [data-tour='effort-selector'] {
@@ -926,6 +937,7 @@ html[data-studio] [data-studio-composer-menu] > button[aria-expanded='true'] {
 /* Composer pills: neutral text. A toggle that is on gets a soft fill; one that
    is off keeps the fade it already has. The permission pill keeps its own
    color: Read-only versus Full Access is a safety signal, not decoration. */
+html[data-studio] [data-composer-card] [data-tour='provider-selector'] > button,
 html[data-studio] [data-composer-card] [data-tour='model-selector'] > button,
 html[data-studio] [data-composer-card] [data-tour='effort-selector'] > button,
 html[data-studio] [data-composer-card] [data-composer-toggle] {
@@ -934,6 +946,7 @@ html[data-studio] [data-composer-card] [data-composer-toggle] {
 	background-color: transparent !important;
 }
 
+html[data-studio] [data-composer-card] [data-tour='provider-selector'] > button,
 html[data-studio] [data-composer-card] [data-tour='model-selector'] > button,
 html[data-studio] [data-composer-card] [data-tour='effort-selector'] > button {
 	opacity: 1;
@@ -968,6 +981,7 @@ html[data-studio] [data-composer-card] [data-permission-mode='full'] svg {
 html[data-studio]
 	[data-composer-card]
 	:is(
+		[data-tour='provider-selector'] > button,
 		[data-tour='model-selector'] > button,
 		[data-tour='effort-selector'] > button,
 		[data-composer-toggle]
@@ -2098,7 +2112,7 @@ html[data-studio] [data-studio-header-more-menu] > [role='menuitem']:is(:hover, 
    A firmer edge marks all three as controls; the hover wash above is kept. */
 html[data-studio][data-theme-mode='light']
 	[data-composer-card]
-	:is([data-tour='model-selector'], [data-tour='effort-selector'])
+	:is([data-tour='provider-selector'], [data-tour='model-selector'], [data-tour='effort-selector'])
 	> button,
 html[data-studio][data-theme-mode='light'] [data-composer-card] [data-permission-mode] {
 	border: 1px solid var(--studio-line-strong) !important;
@@ -2212,4 +2226,107 @@ html[data-studio] [data-studio-diff-actions] button:not([data-primary]):hover:no
 html[data-studio] [data-studio-diff-actions] button:disabled {
 	opacity: 0.45;
 	cursor: default;
+}
+
+/* ----------------------------------------------------------------------------
+   PROJECT THREADS & INLINE CLI SWITCHER
+   Single conversations grouped by project folder sit above long-lasting agents
+   with clean single-line rows and hover/active washes in both dark and light themes.
+   ---------------------------------------------------------------------------- */
+html[data-studio] [data-studio-threads-section] [data-studio-project] > div:first-child:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread] {
+	position: relative;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread][data-thread-active] {
+	background-color: var(--studio-active) !important;
+	box-shadow: inset 2px 0 0 var(--accent-color);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread] .studio-thread-title {
+	font-size: 0.8125rem;
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active]
+	.studio-thread-title {
+	font-weight: 500;
+}
+
+html[data-studio][data-theme-mode='light']
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active] {
+	background-color: color-mix(in srgb, var(--text-main) 11%, var(--bg-sidebar)) !important;
+	box-shadow:
+		inset 2px 0 0 var(--accent-color),
+		inset 0 0 0 1px var(--studio-line-strong);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-time] {
+	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-cli],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-promote],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-delete] {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-promote]:hover {
+	color: var(--text-main) !important;
+	background-color: var(--studio-active);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-delete]:hover {
+	color: var(--error) !important;
+	background-color: var(--studio-active);
+}
+
+html[data-studio]
+	:is([data-studio-provider-menu], [data-studio-new-thread-popover])
+	[data-studio-menu-muted] {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-handoff-strip] {
+	background-color: var(--studio-card) !important;
+	border-color: var(--studio-line-strong) !important;
+	border-bottom-color: var(--studio-card) !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-empty-folder-picker]:hover {
+	background-color: var(--studio-hover);
+	border-color: var(--studio-line-strong) !important;
+}
+
+html[data-studio] [data-studio-provider-menu] [data-provider-option]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-new-thread-popover] button:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] input {
+	background-color: var(--studio-card);
+	border-color: var(--studio-line-strong) !important;
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] input::placeholder {
+	color: var(--studio-muted);
+	opacity: 1;
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-empty-folder-picker] {
+	background-color: var(--studio-card);
+	border-color: var(--studio-line-strong) !important;
 }

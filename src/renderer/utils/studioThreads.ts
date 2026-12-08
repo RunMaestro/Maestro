@@ -1,0 +1,387 @@
+/**
+ * Helpers for Studio's lightweight single-conversation threads and project-based
+ * thread grouping, plus mid-thread CLI handoff context formatting.
+ *
+ * Single conversations are regular `Session` records with `sessionKind: 'conversation'`
+ * so they inherit Maestro's full git, diff, file preview, SSH, and provider-swap
+ * plumbing without requiring a heavy upfront agent configuration modal.
+ */
+
+import type { AgentConfig, LogEntry, Session, ToolType } from '../types';
+import { getAgentDisplayName } from '../../shared/agentMetadata';
+import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
+import { normalizeWorktreePath } from '../../shared/worktreePaths';
+import { safeStorageGet, safeStorageSet } from './safeLocalStorage';
+
+const DEFAULT_CLI_STORAGE_KEY = 'maestro:studio:defaultCli';
+const PROJECT_FOLDERS_STORAGE_KEY = 'maestro:studio:projectFolders';
+const COLLAPSED_PROJECTS_STORAGE_KEY = 'maestro:studio:collapsedProjects';
+
+export const DEFAULT_CONVERSATION_NAME = 'New thread';
+const DEFAULT_CONVERSATION_NAME_RE = /^New thread(?: \d+)?$/i;
+
+const PREFERRED_PROVIDER_ORDER: readonly ToolType[] = [
+	'claude-code',
+	'codex',
+	'omp',
+	'opencode',
+	'pi',
+	'grok',
+	'gemini-cli',
+	'factory-droid',
+	'copilot-cli',
+];
+
+export interface ProjectFolderOption {
+	/** Normalized key for deduplication (case-folded on Windows). */
+	key: string;
+	/** Original display path. */
+	path: string;
+	/** Folder basename (or path root). */
+	name: string;
+	/** Number of single conversations in this folder. */
+	threadCount: number;
+	/** Number of long-lasting agents in this folder. */
+	agentCount: number;
+	/** Most recent activity timestamp across threads/agents in this folder. */
+	lastActivityAt: number;
+	/** True when explicitly saved/pinned as a Studio project folder. */
+	saved: boolean;
+}
+
+export interface ProjectThreadGroup {
+	key: string;
+	path: string;
+	name: string;
+	threads: Session[];
+	lastActivityAt: number;
+	saved: boolean;
+}
+
+/** True when a session is a lightweight single-conversation thread. */
+export function isConversationSession(
+	session: Pick<Session, 'sessionKind'> | null | undefined
+): boolean {
+	return session?.sessionKind === 'conversation';
+}
+
+/** True while a thread still has its auto-generated placeholder name. */
+export function isDefaultConversationName(name: string): boolean {
+	return DEFAULT_CONVERSATION_NAME_RE.test(name.trim());
+}
+
+/** Stable comparison key for grouping folders (case-insensitive on Windows paths). */
+export function projectFolderKey(folderPath: string): string {
+	const normalized = normalizeWorktreePath(folderPath.trim());
+	if (!normalized) return '';
+	// Windows drive paths (C:/...) and UNC paths (//host/share) fold case.
+	return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//')
+		? normalized.toLowerCase()
+		: normalized;
+}
+
+export function projectFolderDisplayName(folderPath: string): string {
+	const trimmed = folderPath.trim().replace(/[\\/]+$/, '');
+	if (!trimmed) return 'Workspace';
+	return getBasename(trimmed) || trimmed;
+}
+
+/** Most recent activity timestamp for a session (last log message or creation time). */
+export function getSessionActivityTimestamp(session: Session): number {
+	let latest = session.createdAt || 0;
+	for (const tab of session.aiTabs ?? []) {
+		if (tab.createdAt && tab.createdAt > latest) latest = tab.createdAt;
+		const lastLog = tab.logs?.[tab.logs.length - 1];
+		if (lastLog?.timestamp && lastLog.timestamp > latest) latest = lastLog.timestamp;
+	}
+	return latest;
+}
+
+/** Produce a unique name not colliding (case-insensitively) with any existing session. */
+export function makeUniqueConversationName(
+	existingSessions: ReadonlyArray<Pick<Session, 'id' | 'name'>>,
+	baseName: string = DEFAULT_CONVERSATION_NAME,
+	excludeId?: string
+): string {
+	const trimmedBase = baseName.trim() || DEFAULT_CONVERSATION_NAME;
+	const taken = new Set(
+		existingSessions.filter((s) => s.id !== excludeId).map((s) => s.name.trim().toLowerCase())
+	);
+	if (!taken.has(trimmedBase.toLowerCase())) return trimmedBase;
+	for (let i = 2; i < 10_000; i++) {
+		const candidate = `${trimmedBase} ${i}`;
+		if (!taken.has(candidate.toLowerCase())) return candidate;
+	}
+	return `${trimmedBase} ${Date.now()}`;
+}
+
+/**
+ * Derive a crisp, readable thread title from the user's first prompt.
+ * Returns null when the prompt has no usable text (e.g. image-only send).
+ */
+export function deriveConversationTitle(
+	firstPrompt: string,
+	existingSessions: ReadonlyArray<Pick<Session, 'id' | 'name'>>,
+	excludeId?: string
+): string | null {
+	const firstLine = firstPrompt
+		.replace(/\r\n/g, '\n')
+		.split('\n')
+		.map((line) => line.trim())
+		.find((line) => line.length > 0);
+	if (!firstLine) return null;
+	// Strip leading markdown heading / list / quote markers and collapse spaces.
+	const cleaned = firstLine
+		.replace(/^[#>*`\-•\s]+/, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!cleaned) return null;
+	const truncated = truncateAtWordBoundary(cleaned, 48);
+	return makeUniqueConversationName(existingSessions, truncated, excludeId);
+}
+
+/**
+ * Pick the CLI to launch a new zero-config thread with.
+ * Honors the user's saved default CLI if installed; otherwise picks the best
+ * available installed AI CLI (never terminal).
+ */
+export function resolveDefaultConversationProvider(
+	preferred: ToolType | null | undefined,
+	availableAgents: ReadonlyArray<Pick<AgentConfig, 'id' | 'available'>>
+): ToolType | null {
+	const installed = availableAgents.filter(
+		(a) => a.available && a.id !== 'terminal' && !a.id.startsWith('__')
+	);
+	if (installed.length === 0) {
+		return preferred && preferred !== 'terminal' ? preferred : 'claude-code';
+	}
+	if (preferred && installed.some((a) => a.id === preferred)) {
+		return preferred;
+	}
+	for (const id of PREFERRED_PROVIDER_ORDER) {
+		if (installed.some((a) => a.id === id)) return id;
+	}
+	return installed[0].id as ToolType;
+}
+
+/**
+ * Collect deduplicated project folders from saved Studio projects, existing threads,
+ * and existing local long-lasting agents, sorted by most recent activity.
+ */
+export function collectProjectFolders(
+	sessions: ReadonlyArray<Session>,
+	savedPaths: ReadonlyArray<string>
+): ProjectFolderOption[] {
+	const byKey = new Map<string, ProjectFolderOption>();
+
+	const ensureEntry = (rawPath: string, saved: boolean): ProjectFolderOption | null => {
+		const trimmed = rawPath.trim();
+		if (!trimmed) return null;
+		const key = projectFolderKey(trimmed);
+		if (!key) return null;
+		const existing = byKey.get(key);
+		if (existing) {
+			if (saved) existing.saved = true;
+			return existing;
+		}
+		const entry: ProjectFolderOption = {
+			key,
+			path: trimmed,
+			name: projectFolderDisplayName(trimmed),
+			threadCount: 0,
+			agentCount: 0,
+			lastActivityAt: 0,
+			saved,
+		};
+		byKey.set(key, entry);
+		return entry;
+	};
+
+	for (const savedPath of savedPaths) {
+		ensureEntry(savedPath, true);
+	}
+
+	for (const session of sessions) {
+		// Skip remote-only SSH agents whose local path isn't a local project folder
+		if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId || session.liftedTo) {
+			continue;
+		}
+		const root = session.projectRoot || session.cwd;
+		if (!root) continue;
+		const entry = ensureEntry(root, false);
+		if (!entry) continue;
+		if (isConversationSession(session)) {
+			entry.threadCount += 1;
+		} else {
+			entry.agentCount += 1;
+		}
+		const ts = getSessionActivityTimestamp(session);
+		if (ts > entry.lastActivityAt) entry.lastActivityAt = ts;
+	}
+
+	return [...byKey.values()].sort((a, b) => {
+		if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+		if (a.saved !== b.saved) return a.saved ? -1 : 1;
+		return a.name.localeCompare(b.name);
+	});
+}
+
+/**
+ * Group single-conversation threads under their project folders for Studio's Left Bar.
+ * Explicitly saved project folders stay visible (even with 0 threads) so their 1-click `+`
+ * button is always reachable.
+ */
+export function groupConversationsByProject(
+	conversations: ReadonlyArray<Session>,
+	savedPaths: ReadonlyArray<string>
+): ProjectThreadGroup[] {
+	const groups = new Map<string, ProjectThreadGroup>();
+
+	for (const savedPath of savedPaths) {
+		const key = projectFolderKey(savedPath);
+		if (!key || groups.has(key)) continue;
+		groups.set(key, {
+			key,
+			path: savedPath.trim(),
+			name: projectFolderDisplayName(savedPath),
+			threads: [],
+			lastActivityAt: 0,
+			saved: true,
+		});
+	}
+
+	for (const thread of conversations) {
+		const rawPath = thread.projectRoot || thread.cwd || '';
+		const key = projectFolderKey(rawPath) || '__workspace__';
+		let group = groups.get(key);
+		if (!group) {
+			group = {
+				key,
+				path: rawPath,
+				name: projectFolderDisplayName(rawPath),
+				threads: [],
+				lastActivityAt: 0,
+				saved: false,
+			};
+			groups.set(key, group);
+		}
+		group.threads.push(thread);
+		const ts = getSessionActivityTimestamp(thread);
+		if (ts > group.lastActivityAt) group.lastActivityAt = ts;
+	}
+
+	const result = [...groups.values()];
+	for (const group of result) {
+		group.threads.sort((a, b) => getSessionActivityTimestamp(b) - getSessionActivityTimestamp(a));
+	}
+	result.sort((a, b) => {
+		if (b.lastActivityAt !== a.lastActivityAt) return b.lastActivityAt - a.lastActivityAt;
+		return a.name.localeCompare(b.name);
+	});
+	return result;
+}
+
+/**
+ * Format recent turns from a tab's transcript into a compact handoff context when
+ * switching CLIs mid-thread to a provider without a parked native session.
+ * Delivered once via `pendingMergedContext` so the visible user message stays clean.
+ */
+export function buildProviderHandoffContext(
+	logs: ReadonlyArray<LogEntry>,
+	fromProvider: ToolType,
+	toProvider: ToolType,
+	maxChars: number = 12_000
+): string | null {
+	const conversational = logs.filter(
+		(entry) =>
+			(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
+			typeof entry.text === 'string' &&
+			entry.text.trim().length > 0
+	);
+	if (conversational.length === 0) return null;
+
+	const header = `[Conversation handoff from ${getAgentDisplayName(fromProvider)} to ${getAgentDisplayName(toProvider)}. Continue seamlessly from the prior turns below.]`;
+	const lines: string[] = [];
+	let budget = maxChars - header.length - 64;
+
+	// Walk backwards from most recent turns so the newest context is never lost.
+	for (let i = conversational.length - 1; i >= 0 && budget > 120; i--) {
+		const entry = conversational[i];
+		const speaker = entry.source === 'user' ? 'User' : 'Assistant';
+		const raw = entry.text.trim();
+		const text = raw.length > 2400 ? `${raw.slice(0, 2400)}\n...[truncated]` : raw;
+		const block = `${speaker}:\n${text}`;
+		if (block.length + 2 > budget && lines.length > 0) break;
+		lines.unshift(block);
+		budget -= block.length + 2;
+	}
+
+	if (lines.length === 0) return null;
+	return `${header}\n\n${lines.join('\n\n')}`;
+}
+
+export function readStudioDefaultCli(): ToolType | null {
+	const raw = safeStorageGet(DEFAULT_CLI_STORAGE_KEY);
+	if (!raw || raw === 'terminal') return null;
+	return raw as ToolType;
+}
+
+export function writeStudioDefaultCli(provider: ToolType): void {
+	if (!provider || provider === 'terminal') return;
+	safeStorageSet(DEFAULT_CLI_STORAGE_KEY, provider);
+}
+
+export function readStudioProjectFolders(): string[] {
+	const raw = safeStorageGet(PROJECT_FOLDERS_STORAGE_KEY);
+	if (!raw) return [];
+	try {
+		const parsed = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return [];
+		return parsed.filter(
+			(item): item is string => typeof item === 'string' && item.trim().length > 0
+		);
+	} catch {
+		return [];
+	}
+}
+
+export function writeStudioProjectFolders(folders: ReadonlyArray<string>): string[] {
+	const seen = new Set<string>();
+	const deduped: string[] = [];
+	for (const folder of folders) {
+		const trimmed = folder.trim();
+		const key = projectFolderKey(trimmed);
+		if (!trimmed || !key || seen.has(key)) continue;
+		seen.add(key);
+		deduped.push(trimmed);
+	}
+	safeStorageSet(PROJECT_FOLDERS_STORAGE_KEY, JSON.stringify(deduped));
+	return deduped;
+}
+
+export function addStudioProjectFolder(folderPath: string): string[] {
+	const existing = readStudioProjectFolders();
+	return writeStudioProjectFolders([folderPath, ...existing]);
+}
+
+export function removeStudioProjectFolder(folderPath: string): string[] {
+	const targetKey = projectFolderKey(folderPath);
+	const existing = readStudioProjectFolders();
+	return writeStudioProjectFolders(existing.filter((p) => projectFolderKey(p) !== targetKey));
+}
+
+export function readCollapsedStudioProjects(): Set<string> {
+	const raw = safeStorageGet(COLLAPSED_PROJECTS_STORAGE_KEY);
+	if (!raw) return new Set();
+	try {
+		const parsed = JSON.parse(raw);
+		if (!Array.isArray(parsed)) return new Set();
+		return new Set(parsed.filter((item): item is string => typeof item === 'string'));
+	} catch {
+		return new Set();
+	}
+}
+
+export function writeCollapsedStudioProjects(keys: ReadonlySet<string>): void {
+	safeStorageSet(COLLAPSED_PROJECTS_STORAGE_KEY, JSON.stringify([...keys]));
+}

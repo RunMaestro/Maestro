@@ -1,28 +1,205 @@
-import { memo } from 'react';
-import { Plus, Search } from 'lucide-react';
-import type { Theme } from '../../types';
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+	Check,
+	ChevronDown,
+	Folder,
+	FolderPlus,
+	MessageSquarePlus,
+	Plus,
+	Search,
+	Terminal,
+} from 'lucide-react';
+import type { Theme, ToolType } from '../../types';
+import { useSessionStore } from '../../stores/sessionStore';
+import { useAgentStore } from '../../stores/agentStore';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
+import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { getAgentDisplayName } from '../../../shared/agentMetadata';
+import { getParentDir, truncatePath } from '../../../shared/formatters';
+import { pickDirectory } from '../../services/pathPicker';
+import { createQuickConversation } from '../../services/studioProviderSwitch';
+import {
+	collectProjectFolders,
+	resolveDefaultConversationProvider,
+} from '../../utils/studioThreads';
 
 interface StudioSidebarTopActionsProps {
 	theme: Theme;
-	/** Same action as the footer's New Agent button. */
+	/** Same action as the footer's New Agent button (long-lasting configured agent). */
 	onNewAgent: () => void;
-	/** Opens the Left Bar's agent filter. */
+	/** Opens the Left Bar's agent/thread filter. */
 	onSearch: () => void;
 }
 
+function focusComposerTextarea() {
+	const textarea = document.querySelector<HTMLTextAreaElement>('[data-tour="input-area"] textarea');
+	textarea?.focus();
+}
+
 /**
- * Studio's first two Left Bar rows, "New agent" and "Search agents", where the
- * reference apps put New and Search. They run the same actions as the
- * footer's New Agent button and the agent filter; Studio hides the footer
- * copy of New Agent.
+ * Studio's top Left Bar actions:
+ * - "New thread": fast inline project picker popover -> 1-click zero-config conversation
+ *   with your default CLI, straight into typing.
+ * - "New agent": long-lasting configured agent modal.
+ * - "Search": filters both threads and agents.
  */
 export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 	theme,
 	onNewAgent,
 	onSearch,
 }: StudioSidebarTopActionsProps) {
+	const [pickerOpen, setPickerOpen] = useState(false);
+	const [cliMenuOpen, setCliMenuOpen] = useState(false);
+	const [query, setQuery] = useState('');
+	const [highlightedIndex, setHighlightedIndex] = useState(0);
+	const [creating, setCreating] = useState(false);
+
+	const containerRef = useRef<HTMLDivElement>(null);
+	const filterInputRef = useRef<HTMLInputElement>(null);
+
+	const sessions = useSessionStore((s) => s.sessions);
+	const savedFolders = useStudioThreadsStore((s) => s.projectFolders);
+	const savedDefaultCli = useStudioThreadsStore((s) => s.defaultCli);
+	const setDefaultCli = useStudioThreadsStore((s) => s.setDefaultCli);
+	const availableAgents = useAgentStore((s) => s.availableAgents);
+	const agentsDetected = useAgentStore((s) => s.agentsDetected);
+	const refreshAgents = useAgentStore((s) => s.refreshAgents);
+
+	const projects = useMemo(
+		() => collectProjectFolders(sessions, savedFolders),
+		[sessions, savedFolders]
+	);
+
+	const filteredProjects = useMemo(() => {
+		const q = query.trim().toLowerCase();
+		if (!q) return projects;
+		return projects.filter(
+			(p) => p.name.toLowerCase().includes(q) || p.path.toLowerCase().includes(q)
+		);
+	}, [projects, query]);
+
+	const installedClis = useMemo(() => {
+		const list = availableAgents
+			.filter((a) => a.available && a.id !== 'terminal' && !a.id.startsWith('__'))
+			.map((a) => a.id as ToolType);
+		if (list.length > 0) return list;
+		return savedDefaultCli ? [savedDefaultCli] : (['claude-code'] as ToolType[]);
+	}, [availableAgents, savedDefaultCli]);
+
+	const effectiveDefaultCli = useMemo(
+		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents) ?? 'claude-code',
+		[savedDefaultCli, availableAgents]
+	);
+
+	// Detect CLIs lazily when the picker opens.
+	useEffect(() => {
+		if (!pickerOpen) return;
+		if (!agentsDetected) void refreshAgents().catch(() => {});
+		setQuery('');
+		setHighlightedIndex(0);
+		setCliMenuOpen(false);
+		const timer = setTimeout(() => filterInputRef.current?.focus(), 0);
+		return () => clearTimeout(timer);
+	}, [pickerOpen, agentsDetected, refreshAgents]);
+
+	// Close on outside click or Escape.
+	useEffect(() => {
+		if (!pickerOpen) return;
+		const onMouseDown = (e: MouseEvent) => {
+			if (!containerRef.current?.contains(e.target as Node)) {
+				setPickerOpen(false);
+				setCliMenuOpen(false);
+			}
+		};
+		const onKeyDown = (e: KeyboardEvent) => {
+			if (e.key === 'Escape') {
+				e.stopPropagation();
+				if (cliMenuOpen) setCliMenuOpen(false);
+				else setPickerOpen(false);
+			}
+		};
+		document.addEventListener('mousedown', onMouseDown);
+		document.addEventListener('keydown', onKeyDown, true);
+		return () => {
+			document.removeEventListener('mousedown', onMouseDown);
+			document.removeEventListener('keydown', onKeyDown, true);
+		};
+	}, [pickerOpen, cliMenuOpen]);
+
+	const launchThreadInFolder = useCallback(
+		async (folderPath: string) => {
+			if (creating) return;
+			setCreating(true);
+			try {
+				setPickerOpen(false);
+				setCliMenuOpen(false);
+				await createQuickConversation({
+					workingDir: folderPath,
+					provider: effectiveDefaultCli,
+					onFocusComposer: focusComposerTextarea,
+				});
+			} finally {
+				setCreating(false);
+			}
+		},
+		[creating, effectiveDefaultCli]
+	);
+
+	const handleChooseFolder = useCallback(async () => {
+		const picked = await pickDirectory({
+			title: 'Choose Project Folder for New Thread',
+			startPath: projects[0]?.path,
+		});
+		if (picked) {
+			await launchThreadInFolder(picked);
+		}
+	}, [projects, launchThreadInFolder]);
+
+	const handleFilterKeyDown = useCallback(
+		(e: React.KeyboardEvent<HTMLInputElement>) => {
+			const totalOptions = filteredProjects.length + 1; // +1 for "Choose folder..."
+			if (e.key === 'ArrowDown') {
+				e.preventDefault();
+				setHighlightedIndex((idx) => (idx + 1) % totalOptions);
+			} else if (e.key === 'ArrowUp') {
+				e.preventDefault();
+				setHighlightedIndex((idx) => (idx - 1 + totalOptions) % totalOptions);
+			} else if (e.key === 'Enter') {
+				e.preventDefault();
+				const pickedProject = filteredProjects[highlightedIndex];
+				if (pickedProject) {
+					void launchThreadInFolder(pickedProject.path);
+				} else {
+					void handleChooseFolder();
+				}
+			}
+		},
+		[filteredProjects, highlightedIndex, launchThreadInFolder, handleChooseFolder]
+	);
+
 	return (
-		<div className="flex flex-col mb-2" data-studio-sidebar-actions>
+		<div className="relative flex flex-col mb-2" ref={containerRef} data-studio-sidebar-actions>
+			<button
+				type="button"
+				onClick={() => setPickerOpen((v) => !v)}
+				aria-haspopup="dialog"
+				aria-expanded={pickerOpen}
+				data-studio-new-thread-button
+				className="mx-3 px-3 py-1.5 rounded flex items-center gap-2 text-sm text-left hover:bg-white/5"
+				style={{
+					color: theme.colors.textMain,
+					backgroundColor: pickerOpen ? `${theme.colors.textMain}12` : undefined,
+				}}
+			>
+				<MessageSquarePlus className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
+				<span className="flex-1 truncate">New thread</span>
+				<ChevronDown
+					className={`w-3.5 h-3.5 shrink-0 opacity-50 transition-transform ${
+						pickerOpen ? 'rotate-180' : ''
+					}`}
+				/>
+			</button>
+
 			<button
 				type="button"
 				onClick={onNewAgent}
@@ -32,6 +209,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 				<Plus className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
 				New agent
 			</button>
+
 			<button
 				type="button"
 				onClick={onSearch}
@@ -41,6 +219,159 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 				<Search className="w-4 h-4 shrink-0" style={{ color: theme.colors.textDim }} />
 				Search agents
 			</button>
+
+			{pickerOpen && (
+				<div
+					role="dialog"
+					aria-label="New thread project picker"
+					data-studio-new-thread-popover
+					className="absolute left-3 right-3 top-[2.35rem] z-50 rounded-lg overflow-hidden"
+					style={{ ...elevatedSurfaceStyle(theme) }}
+				>
+					<div className="px-2.5 py-2 border-b" style={{ borderColor: theme.colors.border }}>
+						<input
+							ref={filterInputRef}
+							type="text"
+							value={query}
+							onChange={(e) => {
+								setQuery(e.target.value);
+								setHighlightedIndex(0);
+							}}
+							onKeyDown={handleFilterKeyDown}
+							placeholder="Pick a project folder…"
+							aria-label="Filter projects"
+							className="w-full px-2 py-1 text-xs rounded border bg-transparent outline-none"
+							style={{
+								color: theme.colors.textMain,
+								borderColor: theme.colors.border,
+							}}
+						/>
+					</div>
+
+					<div className="max-h-56 overflow-y-auto scrollbar-thin py-1">
+						{filteredProjects.length === 0 && (
+							<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+								{projects.length === 0
+									? 'No recent projects yet — choose a folder below.'
+									: 'No matching projects.'}
+							</div>
+						)}
+
+						{filteredProjects.map((project, index) => {
+							const isHighlighted = index === highlightedIndex;
+							const parentDir = getParentDir(project.path);
+							return (
+								<button
+									key={project.key}
+									type="button"
+									data-studio-project-option={project.name}
+									onMouseEnter={() => setHighlightedIndex(index)}
+									onClick={() => void launchThreadInFolder(project.path)}
+									className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 transition-colors"
+									style={{
+										color: theme.colors.textMain,
+										backgroundColor: isHighlighted ? `${theme.colors.textMain}12` : undefined,
+									}}
+									title={project.path}
+								>
+									<Folder
+										className="w-3.5 h-3.5 shrink-0"
+										style={{ color: theme.colors.textDim }}
+									/>
+									<span className="min-w-0 flex-1 flex flex-col">
+										<span className="text-xs font-medium truncate">{project.name}</span>
+										{parentDir && (
+											<span className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
+												{truncatePath(parentDir, 34)}
+											</span>
+										)}
+									</span>
+									{project.threadCount > 0 && (
+										<span
+											className="text-2xs tabular-nums shrink-0"
+											style={{ color: theme.colors.textDim }}
+										>
+											{project.threadCount}
+										</span>
+									)}
+								</button>
+							);
+						})}
+
+						<button
+							type="button"
+							data-studio-choose-folder
+							onMouseEnter={() => setHighlightedIndex(filteredProjects.length)}
+							onClick={() => void handleChooseFolder()}
+							className="w-full px-2.5 py-1.5 text-left flex items-center gap-2 text-xs font-medium border-t mt-1 pt-2 transition-colors"
+							style={{
+								color: theme.colors.accent,
+								borderColor: theme.colors.border,
+								backgroundColor:
+									highlightedIndex === filteredProjects.length
+										? `${theme.colors.textMain}12`
+										: undefined,
+							}}
+						>
+							<FolderPlus className="w-3.5 h-3.5 shrink-0" />
+							<span>Choose folder…</span>
+						</button>
+					</div>
+
+					{/* Compact Default CLI footer so you never hunt through Settings */}
+					<div
+						data-studio-menu-muted
+						className="px-2.5 py-1.5 border-t flex items-center justify-between gap-2 text-xs-plus"
+						style={{ borderColor: theme.colors.border, color: theme.colors.textDim }}
+					>
+						<span className="shrink-0">Default CLI</span>
+						<button
+							type="button"
+							data-studio-default-cli-toggle
+							onClick={() => setCliMenuOpen((v) => !v)}
+							className="flex items-center gap-1 px-1.5 py-0.5 rounded hover:bg-white/10 transition-colors min-w-0"
+							style={{ color: theme.colors.textMain }}
+						>
+							<Terminal className="w-3 h-3 shrink-0 opacity-70" />
+							<span className="truncate font-medium">
+								{getAgentDisplayName(effectiveDefaultCli)}
+							</span>
+							<ChevronDown className="w-3 h-3 shrink-0 opacity-60" />
+						</button>
+					</div>
+
+					{cliMenuOpen && (
+						<div
+							className="border-t py-1 max-h-40 overflow-y-auto scrollbar-thin"
+							style={{ borderColor: theme.colors.border }}
+							data-studio-default-cli-list
+						>
+							{installedClis.map((cliId) => {
+								const selected = cliId === effectiveDefaultCli;
+								return (
+									<button
+										key={cliId}
+										type="button"
+										onClick={() => {
+											setDefaultCli(cliId);
+											setCliMenuOpen(false);
+										}}
+										className="w-full px-3 py-1 text-left flex items-center gap-2 text-xs hover:bg-white/10 transition-colors"
+										style={{
+											color: selected ? theme.colors.accent : theme.colors.textMain,
+										}}
+									>
+										<span className="w-3 h-3 flex items-center justify-center shrink-0">
+											{selected && <Check className="w-3 h-3" />}
+										</span>
+										<span className="truncate">{getAgentDisplayName(cliId)}</span>
+									</button>
+								);
+							})}
+						</div>
+					)}
+				</div>
+			)}
 		</div>
 	);
 });

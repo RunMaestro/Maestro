@@ -92,6 +92,9 @@ import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
+import { StudioProjectThreadsSection } from './StudioProjectThreadsSection';
+import { isConversationSession } from '../../utils/studioThreads';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { LiveOverlayPanel } from './LiveOverlayPanel';
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
@@ -1015,7 +1018,6 @@ function SessionListInner(props: SessionListProps) {
 		sortedBookmarkedSessions,
 		sortedBookmarkedParentSessions,
 		sortedGroupSessionsById,
-		ungroupedSessions,
 		sortedUngroupedSessions,
 		sortedUngroupedParentSessions,
 		sortedFilteredSessions,
@@ -1145,12 +1147,38 @@ function SessionListInner(props: SessionListProps) {
 				: [],
 		[virtualGrouping, virtualCollapsed, sortedFilteredSessions]
 	);
+	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
+	// In Studio, lightweight single-conversation threads live in their own
+	// project-grouped Threads section rather than mixing with long-lasting Agents.
+	const studioConversationSessions = useMemo(
+		() => (studio ? sortedFilteredSessions.filter(isConversationSession) : []),
+		[studio, sortedFilteredSessions]
+	);
+	const flatAgentSessions = useMemo(
+		() =>
+			studio
+				? sortedFilteredSessions.filter((s) => !isConversationSession(s))
+				: sortedFilteredSessions,
+		[studio, sortedFilteredSessions]
+	);
+	const ungroupedAgentSessions = useMemo(
+		() =>
+			studio
+				? sortedUngroupedSessions.filter((s) => !isConversationSession(s))
+				: sortedUngroupedSessions,
+		[studio, sortedUngroupedSessions]
+	);
+	const hasStudioThreadsSection =
+		studio &&
+		!isSecondaryWindow &&
+		(studioConversationSessions.length > 0 || studioSavedProjects.length > 0);
+
 	// 'flat' when no groups are drawn, 'folder' for the Ungrouped Agents folder.
 	const ungroupedLayout: 'flat' | 'folder' | 'none' = activeVirtualGrouping
 		? 'none'
 		: sessions.length > 0 && !hasDisplayGroups
 			? 'flat'
-			: hasDisplayGroups && ungroupedSessions.length > 0
+			: hasDisplayGroups && ungroupedAgentSessions.length > 0
 				? 'folder'
 				: 'none';
 	const groupChatSectionDrawn =
@@ -2000,6 +2028,20 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					)}
 
+					{/* Studio: Project-grouped single-conversation threads, right above
+					    long-lasting Agents (T3 Code-style quick threads). */}
+					{studio && !isSecondaryWindow && (
+						<StudioProjectThreadsSection
+							theme={theme}
+							conversations={studioConversationSessions}
+							activeSessionId={activeSessionId}
+							activeGroupChatId={activeGroupChatId}
+							onSelectSession={setActiveSessionId}
+							onDeleteSession={onDeleteSession}
+							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
+						/>
+					)}
+
 					{/* Empty state for unread agents filter */}
 					{showUnreadAgentsOnly && sortedFilteredSessions.length === 0 && (
 						<div
@@ -2381,8 +2423,18 @@ function SessionListInner(props: SessionListProps) {
 					{ungroupedLayout === 'flat' ? (
 						/* FLAT LIST - No groups exist yet, show sessions directly with New Group button */
 						<>
+							{hasStudioThreadsSection && flatAgentSessions.length > 0 && (
+								<div className="px-3 py-1 flex items-center" data-studio-agents-heading>
+									<div
+										className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+										style={{ color: theme.colors.textDim }}
+									>
+										<span>Agents</span>
+									</div>
+								</div>
+							)}
 							<div className="flex flex-col">
-								{sortedFilteredSessions.map((session) =>
+								{flatAgentSessions.map((session) =>
 									renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'flat' })
 								)}
 							</div>
@@ -2482,7 +2534,7 @@ function SessionListInner(props: SessionListProps) {
 									data-group-body
 									style={{ borderColor: theme.colors.border }}
 								>
-									{sortedUngroupedSessions.map((session) =>
+									{ungroupedAgentSessions.map((session) =>
 										renderSessionWithWorktrees(session, 'ungrouped', { keyPrefix: 'ungrouped' })
 									)}
 								</div>
