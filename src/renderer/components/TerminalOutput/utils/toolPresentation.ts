@@ -492,6 +492,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 	let added = 0;
 	let removed = 0;
 	let sawHunkOrDiffLine = false;
+	let inHunk = false;
 
 	const switchToFile = (nextPath: string) => {
 		const clean = nextPath.trim().replace(/^["']|["']$/g, '');
@@ -504,6 +505,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 		}
 		oldLine = 1;
 		newLine = 1;
+		inHunk = false;
 	};
 
 	const ensureSection = (): ParsedEditFileSection => {
@@ -530,10 +532,11 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 	for (const rawLine of patchText.split(/\r?\n/)) {
 		// Skip outer patch framing
 		if (rawLine.startsWith('*** Begin Patch') || rawLine.startsWith('*** End Patch')) {
+			inHunk = false;
 			continue;
 		}
 
-		// Multi-file patch boundaries: `*** Update/Add/Delete File:`, `[file#hash]`, `diff --git`, `+++ b/...`
+		// Unambiguous multi-file patch boundaries
 		const applyFileMatch = rawLine.match(/^\*\*\*\s+(?:Update|Add|Delete)\s+File:\s+(.+)$/);
 		if (applyFileMatch) {
 			switchToFile(applyFileMatch[1]);
@@ -549,13 +552,18 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			switchToFile(gitDiffMatch[2]);
 			continue;
 		}
-		if (rawLine.startsWith('--- ')) {
-			continue;
-		}
-		const plusFileMatch = rawLine.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
-		if (plusFileMatch) {
-			switchToFile(plusFileMatch[1]);
-			continue;
+
+		// Unified diff `--- ` / `+++ ` file headers ONLY outside hunk bodies;
+		// inside a hunk, `--- heading` removes `-- heading` and `+++ heading` adds `++ heading`.
+		if (!inHunk) {
+			if (rawLine.startsWith('--- ')) {
+				continue;
+			}
+			const plusFileMatch = rawLine.match(/^\+\+\+\s+(?:b\/)?(.+)$/);
+			if (plusFileMatch) {
+				switchToFile(plusFileMatch[1]);
+				continue;
+			}
 		}
 
 		// Standard unified diff hunk: @@ -10,4 +10,6 @@ optional context
@@ -564,6 +572,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			oldLine = Number(unifiedHunk[1]);
 			newLine = Number(unifiedHunk[2]);
 			sawHunkOrDiffLine = true;
+			inHunk = true;
 			const ctx = unifiedHunk[3].trim();
 			pushRow({ kind: 'hunk', text: ctx ? `Line ${newLine} · ${ctx}` : `Line ${newLine}` });
 			continue;
@@ -579,6 +588,7 @@ export function parseEditDiff(input: unknown, _output?: unknown): ParsedEditDiff
 			oldLine = anchor;
 			newLine = dir === '>' ? anchor + 1 : anchor;
 			sawHunkOrDiffLine = true;
+			inHunk = true;
 			let label: string;
 			if (opName === 'PUT' || opName === 'INSERT') {
 				label =

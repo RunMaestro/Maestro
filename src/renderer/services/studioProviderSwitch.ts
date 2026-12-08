@@ -11,7 +11,7 @@
  * - `withWorkingDirectory` for relocating an unstarted thread's folder inline
  */
 
-import type { AITab, Session, ToolType } from '../types';
+import type { AgentConfig, AITab, Session, ToolType } from '../types';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../shared/newAgentRecord';
 import { getAgentDisplayName } from '../../shared/agentMetadata';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
@@ -54,6 +54,52 @@ function hasConversationalTurns(tab: AITab): boolean {
 			(entry.source === 'user' || entry.source === 'stdout' || entry.source === 'ai') &&
 			entry.text.trim().length > 0
 	);
+}
+
+const REMOTE_AGENTS_CACHE_TTL_MS = 60_000;
+const remoteAgentsCache = new Map<string, { agents: AgentConfig[]; fetchedAt: number }>();
+
+/** Clear cached SSH remote CLI detection results (test helper). */
+export function clearRemoteProviderCache(): void {
+	remoteAgentsCache.clear();
+}
+
+/**
+ * Detect available AI CLIs on a specific SSH remote host without mutating the
+ * local `agentStore.availableAgents` list.
+ */
+export async function detectAgentsForSshRemote(sshRemoteId: string): Promise<AgentConfig[]> {
+	const cached = remoteAgentsCache.get(sshRemoteId);
+	if (cached && Date.now() - cached.fetchedAt < REMOTE_AGENTS_CACHE_TTL_MS) {
+		return cached.agents;
+	}
+	try {
+		const detected = (await window.maestro?.agents?.detect?.(sshRemoteId)) ?? [];
+		remoteAgentsCache.set(sshRemoteId, { agents: detected, fetchedAt: Date.now() });
+		return detected;
+	} catch (error) {
+		logger.warn(
+			'[studioProviderSwitch] Remote SSH agent detection failed',
+			'StudioProviderSwitch',
+			{ sshRemoteId, error }
+		);
+		return [];
+	}
+}
+
+/**
+ * Return the SSH host's detected CLIs when `session` runs over SSH, or `null`
+ * for local/hosted sessions (which use the local store list).
+ */
+export async function detectProvidersForSession(
+	session: Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'> | null | undefined
+): Promise<AgentConfig[] | null> {
+	if (!session || session.liftedTo) return null;
+	const remoteId = session.sessionSshRemoteConfig?.enabled
+		? session.sessionSshRemoteConfig.remoteId
+		: session.sshRemoteId;
+	if (!remoteId) return null;
+	return detectAgentsForSshRemote(remoteId);
 }
 
 /**
@@ -345,31 +391,39 @@ export async function createQuickConversation({
 	const trimmedDir = workingDir.trim();
 	if (!trimmedDir) return null;
 
-	const agentStore = useAgentStore.getState();
-	if (!agentStore.agentsDetected && agentStore.availableAgents.length === 0) {
-		try {
-			await agentStore.refreshAgents();
-		} catch (error) {
-			logger.warn(
-				'[studioProviderSwitch] Agent detection failed during quick thread create',
-				'StudioProviderSwitch',
-				{ error }
-			);
-		}
-	}
-
-	const latestAgentStore = useAgentStore.getState();
 	const preferred = provider ?? useStudioThreadsStore.getState().defaultCli;
-	const toolType = resolveDefaultConversationProvider(
-		preferred,
-		latestAgentStore.availableAgents,
-		latestAgentStore.agentsDetected
-	);
+	let toolType: ToolType | null;
+	if (sshRemoteId) {
+		// Detect CLIs on the target SSH host, keeping remote detection separate from local store state.
+		const remoteAgents = await detectAgentsForSshRemote(sshRemoteId);
+		toolType = resolveDefaultConversationProvider(preferred, remoteAgents, true);
+	} else {
+		const agentStore = useAgentStore.getState();
+		if (!agentStore.agentsDetected && agentStore.availableAgents.length === 0) {
+			try {
+				await agentStore.refreshAgents();
+			} catch (error) {
+				logger.warn(
+					'[studioProviderSwitch] Agent detection failed during quick thread create',
+					'StudioProviderSwitch',
+					{ error }
+				);
+			}
+		}
+		const latestAgentStore = useAgentStore.getState();
+		toolType = resolveDefaultConversationProvider(
+			preferred,
+			latestAgentStore.availableAgents,
+			latestAgentStore.agentsDetected
+		);
+	}
 	if (!toolType) {
 		notifyToast({
 			type: 'error',
 			title: 'No CLI available',
-			message: 'Install and authenticate an AI CLI in Settings before starting a thread.',
+			message: sshRemoteId
+				? 'No supported AI CLI was detected on this SSH host.'
+				: 'Install and authenticate an AI CLI in Settings before starting a thread.',
 		});
 		return null;
 	}

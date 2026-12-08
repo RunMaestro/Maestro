@@ -12,7 +12,7 @@ import { revealActiveProps, useRevealActiveItem } from '../hooks/ui/useRevealAct
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { ImageDiffViewer } from './ImageDiffViewer';
 import { GitFilePathHeader } from './GitFilePathHeader';
-import { StudioDiffStack } from './StudioDiffStack';
+import { StudioDiffStack, type StudioDiffReviewProps } from './StudioDiffStack';
 import { generateDiffViewStyles } from '../utils/markdownConfig';
 import { selectStudioEnabled, useSettingsStore } from '../stores/settingsStore';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
@@ -155,6 +155,8 @@ interface LineSelection {
 	anchor: number;
 	focus: number;
 	side?: DiffSide;
+	/** File key when selection was made on a specific card in Studio's stacked diff. */
+	file?: string;
 }
 
 export const GitDiffViewer = memo(function GitDiffViewer({
@@ -196,8 +198,18 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	const onCloseRef = useRef(onClose);
 	onCloseRef.current = onClose;
 
+	// Track live working-tree refreshes from StudioWorkingDiff so review comments
+	// and outdated checks stay aligned with the diff on screen.
+	const [liveDiffText, setLiveDiffText] = useState(diffText);
+	useEffect(() => {
+		setLiveDiffText(diffText);
+	}, [diffText]);
+
 	// Parse the diff into separate files
-	const parsedFiles = useMemo(() => parseGitDiff(diffText), [diffText]);
+	const parsedFiles = useMemo(
+		() => parseGitDiff(liveDiffText, studio && workingTree),
+		[liveDiffText, studio, workingTree]
+	);
 	const parsedFilesRef = useRef(parsedFiles);
 	parsedFilesRef.current = parsedFiles;
 
@@ -250,6 +262,37 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	rowsRef.current = rows;
 	const activeFilePathRef = useRef(activeFilePath);
 	activeFilePathRef.current = activeFilePath;
+
+	// Per-file review row tables so Studio's stacked diff cards each support
+	// clicking/dragging line numbers and rendering inline comment widgets.
+	const reviewRowsByFile = useMemo(() => {
+		const map = new Map<
+			string,
+			{
+				filePath: string;
+				oldFile: string;
+				hunks: ReturnType<typeof diffFileHunks>;
+				rows: ReturnType<typeof buildReviewRows>;
+				rowIndexByKey: Map<string, number>;
+			}
+		>();
+		if (!canReview || !studio) return map;
+		for (const file of parsedFiles) {
+			const filePath = diffFileKey(file);
+			const hunks = diffFileHunks(file);
+			const fileRows = buildReviewRows(hunks);
+			map.set(filePath, {
+				filePath,
+				oldFile: file.oldPath ?? filePath,
+				hunks,
+				rows: fileRows,
+				rowIndexByKey: new Map(fileRows.map((r, i) => [r.key, i])),
+			});
+		}
+		return map;
+	}, [canReview, studio, parsedFiles]);
+	const reviewRowsByFileRef = useRef(reviewRowsByFile);
+	reviewRowsByFileRef.current = reviewRowsByFile;
 
 	// A line selection belongs to the file it was made in.
 	useEffect(() => {
@@ -367,12 +410,15 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	 */
 	const commentOnSelection = useCallback(() => {
 		const sel = selectionRef.current;
-		if (!sel || !activeFilePath) return;
+		if (!sel) return;
+		const target = sel.file ? reviewRowsByFileRef.current.get(sel.file) : undefined;
+		const filePath = target?.filePath ?? activeFilePath;
+		if (!filePath) return;
 		const anchor = anchorForSelection({
-			file: activeFilePath,
-			oldFile: activeOldPath,
-			hunks: activeHunks,
-			rows: rowsRef.current,
+			file: filePath,
+			oldFile: target?.oldFile ?? activeOldPath,
+			hunks: target?.hunks ?? activeHunks,
+			rows: target?.rows ?? rowsRef.current,
 			anchor: sel.anchor,
 			focus: sel.focus,
 			clickedSide: sel.side,
@@ -553,83 +599,167 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 	}, [selection, editing, rows, activeFilePath]);
 
 	// Saved comments and the open comment box render as widget rows under the
-	// last line they cover.
-	const widgets = useMemo(() => {
-		const result: Record<string, ReactNode> = {};
-		if (!canReview || !activeFilePath) return result;
-		const lastKey = (anchor: DiffCommentAnchor) => anchor.changeKeys[anchor.changeKeys.length - 1];
-		const byKey = new Map<string, DiffComment[]>();
-		for (const comment of comments) {
-			if (comment.file !== activeFilePath || outdatedIds.has(comment.id)) continue;
-			const key = lastKey(comment);
-			byKey.set(key, [...(byKey.get(key) ?? []), comment]);
-		}
-		// A box with no saved comment to draw it in: a new comment, or an edit
-		// whose comment was removed under it (`maestro-cli diff-review remove`).
-		// Either way it stays on its lines, so the text typed in it survives.
-		const editingOrphan = !!editing?.id && !comments.some((c) => c.id === editing.id);
-		const newDraftKey =
-			editing && (!editing.id || editingOrphan) && editing.anchor.file === activeFilePath
-				? lastKey(editing.anchor)
-				: null;
-		if (newDraftKey && !byKey.has(newDraftKey)) byKey.set(newDraftKey, []);
-		const onDraftChange = (body: string) => {
-			draftBodyRef.current = body;
-		};
+	// last line they cover. Parameterized by `targetFilePath` so both Classic's
+	// active tab and every card in Studio's stacked diff share one builder.
+	const buildWidgetsForFile = useCallback(
+		(targetFilePath: string): Record<string, ReactNode> => {
+			const result: Record<string, ReactNode> = {};
+			if (!canReview || !targetFilePath) return result;
+			const lastKey = (anchor: DiffCommentAnchor) =>
+				anchor.changeKeys[anchor.changeKeys.length - 1];
+			const byKey = new Map<string, DiffComment[]>();
+			for (const comment of comments) {
+				if (comment.file !== targetFilePath || outdatedIds.has(comment.id)) continue;
+				const key = lastKey(comment);
+				byKey.set(key, [...(byKey.get(key) ?? []), comment]);
+			}
+			// A box with no saved comment to draw it in: a new comment, or an edit
+			// whose comment was removed under it (`maestro-cli diff-review remove`).
+			// Either way it stays on its lines, so the text typed in it survives.
+			const editingOrphan = !!editing?.id && !comments.some((c) => c.id === editing.id);
+			const newDraftKey =
+				editing && (!editing.id || editingOrphan) && editing.anchor.file === targetFilePath
+					? lastKey(editing.anchor)
+					: null;
+			if (newDraftKey && !byKey.has(newDraftKey)) byKey.set(newDraftKey, []);
+			const onDraftChange = (body: string) => {
+				draftBodyRef.current = body;
+			};
 
-		for (const [key, list] of byKey) {
-			result[key] = (
-				<div className="flex flex-col">
-					{list.map((comment) =>
-						editing?.id === comment.id ? (
+			for (const [key, list] of byKey) {
+				result[key] = (
+					<div className="flex flex-col">
+						{list.map((comment) =>
+							editing?.id === comment.id ? (
+								<ReviewCommentEditor
+									key={comment.id}
+									theme={theme}
+									location={formatCommentLocation(comment)}
+									initialBody={draftBodyRef.current}
+									isNew={false}
+									onDraftChange={onDraftChange}
+									onSave={saveComment}
+									onCancel={closeEditor}
+								/>
+							) : (
+								<ReviewCommentCard
+									key={comment.id}
+									theme={theme}
+									location={formatCommentLocation(comment)}
+									body={comment.body}
+									onEdit={() => editComment(comment)}
+									onRemove={() => removeComment(comment.id)}
+								/>
+							)
+						)}
+						{key === newDraftKey && editing && (
 							<ReviewCommentEditor
-								key={comment.id}
+								key={`new-${editing.anchor.changeKeys.join(',')}`}
 								theme={theme}
-								location={formatCommentLocation(comment)}
+								location={formatCommentLocation(editing.anchor)}
 								initialBody={draftBodyRef.current}
-								isNew={false}
+								isNew={!editing.id}
 								onDraftChange={onDraftChange}
 								onSave={saveComment}
 								onCancel={closeEditor}
 							/>
-						) : (
-							<ReviewCommentCard
-								key={comment.id}
-								theme={theme}
-								location={formatCommentLocation(comment)}
-								body={comment.body}
-								onEdit={() => editComment(comment)}
-								onRemove={() => removeComment(comment.id)}
-							/>
-						)
-					)}
-					{key === newDraftKey && editing && (
-						<ReviewCommentEditor
-							key={`new-${editing.anchor.changeKeys.join(',')}`}
-							theme={theme}
-							location={formatCommentLocation(editing.anchor)}
-							initialBody={draftBodyRef.current}
-							isNew={!editing.id}
-							onDraftChange={onDraftChange}
-							onSave={saveComment}
-							onCancel={closeEditor}
-						/>
-					)}
-				</div>
-			);
-		}
-		return result;
+						)}
+					</div>
+				);
+			}
+			return result;
+		},
+		[
+			canReview,
+			comments,
+			outdatedIds,
+			editing,
+			theme,
+			saveComment,
+			closeEditor,
+			editComment,
+			removeComment,
+		]
+	);
+
+	const widgets = useMemo(
+		() => buildWidgetsForFile(activeFilePath),
+		[buildWidgetsForFile, activeFilePath]
+	);
+
+	const studioReview = useMemo<StudioDiffReviewProps | undefined>(() => {
+		if (!canReview || !studio) return undefined;
+		return {
+			renderGutter,
+			getWidgets: (file) => buildWidgetsForFile(diffFileKey(file)),
+			getSelectedChanges: (file) => {
+				const fileKey = diffFileKey(file);
+				if (
+					selection &&
+					(selection.file ? selection.file === fileKey : fileKey === activeFilePath)
+				) {
+					const entry = reviewRowsByFile.get(fileKey);
+					if (entry) {
+						const first = Math.min(selection.anchor, selection.focus);
+						const last = Math.max(selection.anchor, selection.focus);
+						return entry.rows.slice(first, last + 1).map((r) => r.key);
+					}
+				}
+				if (editing && editing.anchor.file === fileKey) return editing.anchor.changeKeys;
+				return [];
+			},
+			getGutterEvents: (file): EventMap => {
+				const fileKey = diffFileKey(file);
+				const entry = reviewRowsByFile.get(fileKey);
+				if (!entry) return {};
+				return {
+					onMouseDown: ({ change, side }, event) => {
+						if (!change || event.button !== 0) return;
+						const index = entry.rowIndexByKey.get(getChangeKey(change));
+						if (index === undefined) return;
+						event.preventDefault();
+						draggingRef.current = true;
+						const open = editingRef.current;
+						const openStart =
+							event.shiftKey && open && !open.id && open.anchor.file === fileKey
+								? entry.rowIndexByKey.get(open.anchor.changeKeys[0])
+								: undefined;
+						setSelection((prev) => {
+							const sameFilePrev = prev && prev.file === fileKey ? prev : null;
+							const start = sameFilePrev?.anchor ?? openStart;
+							if (!event.shiftKey || start === undefined) {
+								return { anchor: index, focus: index, side, file: fileKey };
+							}
+							return {
+								anchor: start,
+								focus: clampToAnchorHunk(entry.rows, start, index),
+								side: sameFilePrev?.side ?? open?.anchor.side,
+								file: fileKey,
+							};
+						});
+					},
+					onMouseEnter: ({ change }) => {
+						if (!draggingRef.current || !change) return;
+						const index = entry.rowIndexByKey.get(getChangeKey(change));
+						if (index === undefined) return;
+						setSelection((prev) =>
+							prev && prev.file === fileKey
+								? { ...prev, focus: clampToAnchorHunk(entry.rows, prev.anchor, index) }
+								: prev
+						);
+					},
+				};
+			},
+		};
 	}, [
 		canReview,
+		studio,
+		renderGutter,
+		buildWidgetsForFile,
+		selection,
 		activeFilePath,
-		comments,
-		outdatedIds,
+		reviewRowsByFile,
 		editing,
-		theme,
-		saveComment,
-		closeEditor,
-		editComment,
-		removeComment,
 	]);
 
 	// Dismiss the viewer and open the given repo-relative file as a preview tab.
@@ -986,15 +1116,18 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 					{studio ? (
 						<div className="text-sm">
 							<style>{generateDiffViewStyles(theme, colorBlindMode)}</style>
+							{canReview && <style>{generateDiffReviewStyles(theme)}</style>}
 							{workingTree ? (
 								<StudioWorkingDiff
-									diffText={diffText}
+									diffText={liveDiffText}
 									theme={theme}
 									cwd={cwd}
 									sshRemoteId={sshRemoteId}
 									viewType={viewType}
 									colorBlindMode={colorBlindMode}
 									onOpenFile={onOpenFile ? openFileInPreview : undefined}
+									review={studioReview}
+									onDiffChange={setLiveDiffText}
 								/>
 							) : (
 								<StudioDiffStack
@@ -1004,6 +1137,7 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 									viewType={viewType}
 									colorBlindMode={colorBlindMode}
 									onOpenFile={onOpenFile ? openFileInPreview : undefined}
+									review={studioReview}
 								/>
 							)}
 						</div>

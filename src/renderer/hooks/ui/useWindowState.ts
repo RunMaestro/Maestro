@@ -64,7 +64,11 @@ export function useWindowState(): void {
 	// Hydrate the global panel state from this window's persisted per-window state
 	// on mount. `cancelled` guards against applying a late resolve after unmount.
 	useEffect(() => {
-		if (isWebDesktop()) return;
+		if (isWebDesktop()) {
+			hydratedRef.current = true;
+			useUIStore.getState().setPanelStateHydrated(true);
+			return;
+		}
 		let cancelled = false;
 		void (async () => {
 			const state = await window.maestro?.windows?.getState?.();

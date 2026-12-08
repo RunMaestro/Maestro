@@ -269,7 +269,7 @@ describe('useInterruptHandler', () => {
 			expect(lastLog.text).toBe('Canceled by user');
 		});
 
-		it('clears thinking and tool logs from interrupted tab', async () => {
+		it('clears thinking logs while keeping tool logs from interrupted tab', async () => {
 			const tab = createTab({
 				id: 'tab-thinking',
 				state: 'busy',
@@ -302,7 +302,7 @@ describe('useInterruptHandler', () => {
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const sources = updatedTab.logs.map((l: any) => l.source);
 			expect(sources).not.toContain('thinking');
-			expect(sources).not.toContain('tool');
+			expect(sources).toContain('tool');
 			expect(sources).toContain('user');
 			expect(sources).toContain('ai');
 			expect(sources).toContain('system'); // "Canceled by user"
@@ -991,7 +991,7 @@ describe('useInterruptHandler', () => {
 			consoleError.mockRestore();
 		});
 
-		it('clears thinking/tool logs even when kill fails', async () => {
+		it('clears thinking logs while keeping tool logs even when kill fails', async () => {
 			mockMaestro.process.interrupt.mockRejectedValueOnce(new Error('fail'));
 			mockMaestro.process.kill.mockRejectedValueOnce(new Error('fail'));
 			window.confirm = vi.fn().mockReturnValue(true);
@@ -1028,7 +1028,7 @@ describe('useInterruptHandler', () => {
 			const updatedTab = useSessionStore.getState().sessions[0].aiTabs[0];
 			const sources = updatedTab.logs.map((l: any) => l.source);
 			expect(sources).not.toContain('thinking');
-			expect(sources).not.toContain('tool');
+			expect(sources).toContain('tool');
 			consoleError.mockRestore();
 		});
 	});

@@ -15,7 +15,7 @@ import React from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
-import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
+import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
 import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { switchSessionProviderInline } from '../../services/studioProviderSwitch';
 import { isSessionRemote } from '../../utils/sessionHelpers';
@@ -2265,21 +2265,16 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 
 		const previousValues: Partial<Session> = {};
 		let committedSession: Session | undefined;
-		setSessions((prev: Session[]) =>
-			prev.map((s) => {
-				if (s.id !== sessionId) return s;
-				for (const key of Object.keys(updated) as Array<keyof Session>) {
-					(previousValues as Record<string, unknown>)[key] = s[key];
-				}
-				committedSession = { ...s, ...updated };
-				return committedSession;
-			})
-		);
+		updateSessionWith(sessionId, (s) => {
+			for (const key of Object.keys(updated) as Array<keyof Session>) {
+				(previousValues as Record<string, unknown>)[key] = s[key];
+			}
+			committedSession = { ...s, ...updated };
+			return committedSession;
+		});
 
 		const rollback = () => {
-			setSessions((prev: Session[]) =>
-				prev.map((s) => (s.id === sessionId ? { ...s, ...previousValues } : s))
-			);
+			updateSessionWith(sessionId, (s) => ({ ...s, ...previousValues }));
 		};
 
 		try {

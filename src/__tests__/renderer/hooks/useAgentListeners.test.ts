@@ -1799,7 +1799,7 @@ describe('useAgentListeners', () => {
 		// `'sticky'` is pinned and opts out so users can review reasoning.
 		// See `ThinkingMode` in src/shared/types.ts and the matching inline
 		// clearing point in src/renderer/hooks/session/useBatchedSessionUpdates.ts.
-		it("clears thinking and tool logs on AI exit when showThinking is 'on'", async () => {
+		it("clears thinking logs while keeping tool logs on AI exit when showThinking is 'on'", async () => {
 			const deps = createMockDeps();
 			const tab = createMockTab({
 				id: 'tab-1',
@@ -1844,7 +1844,7 @@ describe('useAgentListeners', () => {
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
 			const remaining = updated?.aiTabs[0]?.logs ?? [];
-			expect(remaining.map((l) => l.source)).toEqual(['stdout']);
+			expect(remaining.map((l) => l.source)).toEqual(['tool', 'stdout']);
 			expect(updated?.aiTabs[0]?.state).toBe('idle');
 			expect(updated?.aiTabs[0]?.thinkingStartTime).toBeUndefined();
 		});
@@ -1898,7 +1898,7 @@ describe('useAgentListeners', () => {
 			expect(updated?.aiTabs[0]?.state).toBe('idle');
 		});
 
-		it("clears thinking/tool logs on AI exit in error path when showThinking is 'on'", async () => {
+		it("clears thinking logs while keeping tool logs on AI exit in error path when showThinking is 'on'", async () => {
 			const deps = createMockDeps();
 			const tab = createMockTab({
 				id: 'tab-1',
@@ -1944,10 +1944,10 @@ describe('useAgentListeners', () => {
 			await new Promise((r) => setTimeout(r, 50));
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
-			expect(updated?.aiTabs[0]?.logs ?? []).toEqual([]);
+			expect((updated?.aiTabs[0]?.logs ?? []).map((l) => l.source)).toEqual(['tool']);
 		});
 
-		it("clears thinking/tool logs on the just-exited tab in queue-waiting branch when showThinking is 'on'", async () => {
+		it("clears thinking logs while keeping tool logs on the just-exited tab in queue-waiting branch when showThinking is 'on'", async () => {
 			const processQueuedItem = vi.fn().mockResolvedValue(undefined);
 			const deps = createMockDeps({
 				processQueuedItemRef: { current: processQueuedItem },
@@ -2000,9 +2000,9 @@ describe('useAgentListeners', () => {
 
 			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'sess-1');
 			const updatedTabA = updated?.aiTabs.find((t) => t.id === 'tab-a');
-			// Tab A exited and was marked idle; thinking/tool logs are gone.
+			// Tab A exited and was marked idle; thinking logs are gone while tool logs remain.
 			expect(updatedTabA?.state).toBe('idle');
-			expect(updatedTabA?.logs ?? []).toEqual([]);
+			expect((updatedTabA?.logs ?? []).map((l) => l.source)).toEqual(['tool']);
 			// Queue is NOT drained because tab-b is still busy.
 			expect(processQueuedItem).not.toHaveBeenCalled();
 		});

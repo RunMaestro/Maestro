@@ -153,7 +153,7 @@ function discardStaleTurnActivity(logs: unknown[], showThinking: unknown): unkno
 	let kept: unknown[] | undefined;
 	for (const [index, entry] of logs.entries()) {
 		const log = entry as { source?: string; timestamp?: number; turnEnded?: boolean } | null;
-		const isActivity = log?.source === 'thinking';
+		const isActivity = log?.source === 'thinking' || log?.source === 'tool';
 		if (
 			replyAt !== undefined &&
 			isActivity &&

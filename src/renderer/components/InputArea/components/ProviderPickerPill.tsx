@@ -1,11 +1,12 @@
 import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
 import { Check, ChevronDown, Star, Terminal } from 'lucide-react';
-import type { Session, Theme, ToolType } from '../../../types';
+import type { AgentConfig, Session, Theme, ToolType } from '../../../types';
 import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { useAgentStore } from '../../../stores/agentStore';
 import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
 import {
+	detectProvidersForSession,
 	inlineProviderSwitchBlocker,
 	switchSessionProviderInline,
 } from '../../../services/studioProviderSwitch';
@@ -39,6 +40,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 }: ProviderPickerPillProps) {
 	const [open, setOpen] = useState(false);
 	const [highlightedIndex, setHighlightedIndex] = useState(0);
+	const [remoteAgents, setRemoteAgents] = useState<AgentConfig[] | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
 	const menuId = useId();
@@ -54,11 +56,27 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	const visible = studio && !isTerminalMode && !!session && session.toolType !== 'terminal';
 
 	useEffect(() => {
-		if (!visible || agentsDetected) return;
-		void refreshAgents().catch((error) => {
-			logger.warn('[ProviderPickerPill] Failed to refresh detected CLIs', undefined, { error });
-		});
-	}, [visible, agentsDetected, refreshAgents]);
+		if (!visible || !session) {
+			setRemoteAgents(null);
+			return;
+		}
+		let cancelled = false;
+		void detectProvidersForSession(session)
+			.then((detected) => {
+				if (cancelled) return;
+				setRemoteAgents(detected);
+				if (detected === null && !agentsDetected) {
+					return refreshAgents();
+				}
+				return undefined;
+			})
+			.catch((error) => {
+				logger.warn('[ProviderPickerPill] Failed to refresh detected CLIs', undefined, { error });
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [visible, session, agentsDetected, refreshAgents]);
 
 	useEffect(() => {
 		if (!open) return;
@@ -101,9 +119,10 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 		)
 	);
 
+	const effectiveAgents = remoteAgents ?? availableAgents;
 	const providerChoices = useMemo(() => {
 		const pickableSet = new Set<string>(PICKABLE_AGENT_IDS);
-		const installed = availableAgents
+		const installed = effectiveAgents
 			.filter(
 				(a) =>
 					a.available &&
@@ -117,11 +136,11 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 			deduped.add(session.toolType);
 		}
 		return [...deduped];
-	}, [availableAgents, session]);
+	}, [effectiveAgents, session]);
 
 	const effectiveDefaultCli = useMemo(
-		() => resolveDefaultConversationProvider(savedDefaultCli, availableAgents, agentsDetected),
-		[savedDefaultCli, availableAgents, agentsDetected]
+		() => resolveDefaultConversationProvider(savedDefaultCli, effectiveAgents, agentsDetected),
+		[savedDefaultCli, effectiveAgents, agentsDetected]
 	);
 
 	const handleSelect = useCallback(

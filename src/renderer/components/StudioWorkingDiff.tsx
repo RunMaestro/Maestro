@@ -3,7 +3,7 @@ import type { Theme } from '../types';
 import { parseGitDiff } from '../utils/gitDiffParser';
 import { gitService } from '../services/git';
 import { useGitDetail } from '../contexts/GitStatusContext';
-import { StudioDiffStack } from './StudioDiffStack';
+import { StudioDiffStack, type StudioDiffReviewProps } from './StudioDiffStack';
 import type { GitDiffViewType } from './GitDiffViewer';
 
 /** Owns live refreshes without changing Classic or historical viewers' input. */
@@ -15,6 +15,8 @@ export function StudioWorkingDiff({
 	viewType,
 	colorBlindMode,
 	onOpenFile,
+	review,
+	onDiffChange,
 }: {
 	diffText: string;
 	cwd: string;
@@ -23,6 +25,8 @@ export function StudioWorkingDiff({
 	viewType: GitDiffViewType;
 	colorBlindMode: boolean;
 	onOpenFile?: (path: string) => void;
+	review?: StudioDiffReviewProps;
+	onDiffChange?: (nextDiff: string) => void;
 }) {
 	const [currentDiff, setCurrentDiff] = useState(diffText);
 	const { refreshGitStatus } = useGitDetail();
@@ -32,7 +36,10 @@ export function StudioWorkingDiff({
 	const files = useMemo(() => parseGitDiff(currentDiff, true), [currentDiff]);
 	const refresh = async () => {
 		await Promise.all([
-			gitService.getReviewDiff(cwd, sshRemoteId).then(({ diff }) => setCurrentDiff(diff)),
+			gitService.getReviewDiff(cwd, sshRemoteId).then(({ diff }) => {
+				setCurrentDiff(diff);
+				onDiffChange?.(diff);
+			}),
 			refreshGitStatus(),
 		]);
 	};
@@ -46,6 +53,7 @@ export function StudioWorkingDiff({
 			colorBlindMode={colorBlindMode}
 			onOpenFile={onOpenFile}
 			onRefresh={refresh}
+			review={review}
 		/>
 	);
 }

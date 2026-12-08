@@ -1,5 +1,5 @@
-import { memo, useRef, useState, type CSSProperties } from 'react';
-import { Diff, Hunk } from 'react-diff-view';
+import { memo, useRef, useState, type CSSProperties, type ReactNode } from 'react';
+import { Diff, Hunk, type EventMap, type RenderGutter } from 'react-diff-view';
 import { ChevronRight, ExternalLink } from 'lucide-react';
 import type { Theme } from '../types';
 import { getDiffStats, type ParsedFileDiff } from '../utils/gitDiffParser';
@@ -10,6 +10,13 @@ import { useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { StudioCommitModal } from './StudioCommitModal';
+
+export interface StudioDiffReviewProps {
+	getWidgets: (file: ParsedFileDiff) => Record<string, ReactNode>;
+	getSelectedChanges: (file: ParsedFileDiff) => string[];
+	getGutterEvents: (file: ParsedFileDiff) => EventMap;
+	renderGutter: RenderGutter;
+}
 
 interface StudioDiffStackProps {
 	files: ParsedFileDiff[];
@@ -22,6 +29,8 @@ interface StudioDiffStackProps {
 	sshRemoteId?: string;
 	/** Only a live working-tree viewer supplies this; historical diffs remain read-only. */
 	onRefresh?: () => Promise<void>;
+	/** Optional line-comment review handlers passed down from GitDiffViewer. */
+	review?: StudioDiffReviewProps;
 }
 
 /**
@@ -40,6 +49,7 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 	onOpenFile,
 	sshRemoteId,
 	onRefresh,
+	review,
 }: StudioDiffStackProps) {
 	const [collapsed, setCollapsed] = useState<ReadonlySet<number>>(() => new Set());
 	const [busy, setBusy] = useState(false);
@@ -265,7 +275,16 @@ export const StudioDiffStack = memo(function StudioDiffStack({
 								</p>
 							) : (
 								file.parsedDiff.map((diff, diffIndex) => (
-									<Diff key={diffIndex} viewType={viewType} diffType={diff.type} hunks={diff.hunks}>
+									<Diff
+										key={diffIndex}
+										viewType={viewType}
+										diffType={diff.type}
+										hunks={diff.hunks}
+										widgets={review?.getWidgets(file)}
+										selectedChanges={review?.getSelectedChanges(file)}
+										gutterEvents={review?.getGutterEvents(file)}
+										renderGutter={review?.renderGutter}
+									>
 										{(hunks) => hunks.map((hunk) => <Hunk key={hunk.content} hunk={hunk} />)}
 									</Diff>
 								))

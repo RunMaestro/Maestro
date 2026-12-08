@@ -95,6 +95,24 @@ describe('toolPresentation', () => {
 		expect(formatCompactDuration(3_660_000)).toBe('1h 1m');
 	});
 
+	it('does not treat --- or +++ lines inside a hunk as file headers', () => {
+		const patch = [
+			'diff --git a/README.md b/README.md',
+			'--- a/README.md',
+			'+++ b/README.md',
+			'@@ -1,2 +1,2 @@',
+			'--- heading',
+			'+++ heading',
+		].join('\n');
+		const diff = parseEditDiff({ input: patch });
+		expect(diff?.files).toHaveLength(1);
+		expect(diff?.files[0].filePath).toBe('README.md');
+		expect(diff?.removed).toBe(1);
+		expect(diff?.added).toBe(1);
+		expect(diff?.rows.filter((r) => r.kind === 'remove')[0].text).toBe('-- heading');
+		expect(diff?.rows.filter((r) => r.kind === 'add')[0].text).toBe('++ heading');
+	});
+
 	it('computes a real line diff for old_string/new_string edits', () => {
 		const diff = parseEditDiff({
 			path: 'src/math.ts',
