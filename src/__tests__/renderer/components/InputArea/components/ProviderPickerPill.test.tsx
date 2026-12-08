@@ -96,7 +96,7 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		useStudioThreadsStore.setState({ defaultCli: 'claude-code' });
 	});
 
-	it('hides when Studio is off or session is SSH-remote', () => {
+	it('hides when Studio is off or in terminal mode, and renders consistently across agent modes', () => {
 		const session = makeSession();
 		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
 
@@ -107,11 +107,14 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		expect(container).toBeEmptyDOMElement();
 
 		studioEnabled = true;
+		rerender(<ProviderPickerPill theme={mockTheme} session={session} isTerminalMode={true} />);
+		expect(container).toBeEmptyDOMElement();
+
 		const sshSession = makeSession({
 			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
 		});
 		rerender(<ProviderPickerPill theme={mockTheme} session={sshSession} isTerminalMode={false} />);
-		expect(container).toBeEmptyDOMElement();
+		expect(screen.getByRole('button', { name: /CLI provider: Claude Code/i })).toBeInTheDocument();
 	});
 
 	it('switches CLI mid-thread, parks the outgoing session, and queues typed pendingProviderHandoff without touching pendingMergedContext', () => {
@@ -288,16 +291,16 @@ describe('ProviderPickerPill & inline provider handoff', () => {
 		expect(current.aiTabs[0].pendingProviderHandoff?.context).toContain('Codex fixed the race');
 	});
 
-	it('rejects inline CLI switching at the service boundary for remote and lifted sessions', () => {
-		const sshSession = makeSession({
-			id: 'ssh-1',
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+	it('rejects inline CLI switching at the service boundary for terminal sessions', () => {
+		const terminalSession = makeSession({
+			id: 'term-1',
+			toolType: 'terminal',
 		});
-		useSessionStore.setState({ sessions: [sshSession], activeSessionId: sshSession.id });
-		const res = switchSessionProviderInline('ssh-1', 'codex');
+		useSessionStore.setState({ sessions: [terminalSession], activeSessionId: terminalSession.id });
+		const res = switchSessionProviderInline('term-1', 'codex');
 		expect(res.switched).toBe(false);
 		expect(res.blockedReason).toBeTruthy();
-		expect(useSessionStore.getState().sessions[0].toolType).toBe('claude-code');
+		expect(useSessionStore.getState().sessions[0].toolType).toBe('terminal');
 	});
 
 	it('disables switching while a turn is busy', () => {

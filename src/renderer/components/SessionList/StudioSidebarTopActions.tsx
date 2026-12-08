@@ -24,6 +24,7 @@ import {
 	resolveDefaultConversationProvider,
 } from '../../utils/studioThreads';
 import { logger } from '../../utils/logger';
+import { isImeComposing } from '../../utils/ime';
 
 interface StudioSidebarTopActionsProps {
 	theme: Theme;
@@ -187,6 +188,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 
 	const handleFilterKeyDown = useCallback(
 		(e: React.KeyboardEvent<HTMLInputElement>) => {
+			if (isImeComposing(e)) return;
 			const totalOptions = filteredProjects.length + 1; // +1 for "Choose folder..."
 			if (e.key === 'ArrowDown') {
 				e.preventDefault();

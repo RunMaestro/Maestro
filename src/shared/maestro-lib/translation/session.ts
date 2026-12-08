@@ -48,27 +48,6 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 ): T {
 	if (fromProvider === toProvider) return tab;
 	const parked = { ...(tab.providerSessions ?? {}) };
-	// If `fromProvider` still has an unconsumed handoff targeting it, it never ran a turn
-	// during this visit, so keep its earlier boundary instead of falsely advancing it.
-	const unconsumedVisit =
-		tab.pendingProviderHandoff?.toProvider === fromProvider
-			? tab.pendingProviderHandoff
-			: undefined;
-	const lastLog =
-		Array.isArray(tab.logs) && tab.logs.length > 0 ? tab.logs[tab.logs.length - 1] : undefined;
-	const parkedBoundary = unconsumedVisit
-		? {
-				...(unconsumedVisit.previousParkedAtLogId !== undefined
-					? { parkedAtLogId: unconsumedVisit.previousParkedAtLogId }
-					: {}),
-				...(unconsumedVisit.previousParkedAtTimestamp !== undefined
-					? { parkedAtTimestamp: unconsumedVisit.previousParkedAtTimestamp }
-					: {}),
-			}
-		: {
-				...(typeof lastLog?.id === 'string' ? { parkedAtLogId: lastLog.id } : {}),
-				...(typeof lastLog?.timestamp === 'number' ? { parkedAtTimestamp: lastLog.timestamp } : {}),
-			};
 	parked[fromProvider] = {
 		agentSessionId: tab.agentSessionId,
 		nativeSessionBinding: tab.nativeSessionBinding,
@@ -76,7 +55,6 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		customModel: tab.customModel,
 		customEffort: tab.customEffort,
 		lastReportedModel: tab.lastReportedModel,
-		...parkedBoundary,
 	};
 	const restored = parked[toProvider];
 	delete parked[toProvider];

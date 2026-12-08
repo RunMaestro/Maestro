@@ -8,7 +8,6 @@ import { useStudioThreadsStore } from '../../../stores/studioThreadsStore';
 import { switchSessionProviderInline } from '../../../services/studioProviderSwitch';
 import { resolveDefaultConversationProvider } from '../../../utils/studioThreads';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
-import { isSessionRemote } from '../../../utils/sessionHelpers';
 import { logger } from '../../../utils/logger';
 
 interface ProviderPickerPillProps {
@@ -48,14 +47,8 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	const savedDefaultCli = useStudioThreadsStore((s) => s.defaultCli);
 	const setDefaultCli = useStudioThreadsStore((s) => s.setDefaultCli);
 
-	// Studio-only, AI mode, local non-hosted agents only.
-	const visible =
-		studio &&
-		!isTerminalMode &&
-		!!session &&
-		session.toolType !== 'terminal' &&
-		!session.liftedTo &&
-		!isSessionRemote(session);
+	// Studio-only AI control (consistent across local, SSH, and hosted modes).
+	const visible = studio && !isTerminalMode && !!session && session.toolType !== 'terminal';
 
 	useEffect(() => {
 		if (!visible || agentsDetected) return;

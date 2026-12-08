@@ -9,8 +9,9 @@ import { changeConversationFolder } from '../../../services/studioProviderSwitch
 interface StudioEmptyStateProps {
 	theme: Theme;
 	sessionId?: string;
+	sshRemoteId?: string | null;
 	isConversation?: boolean;
-	/** True only when the thread is an unstarted local conversation whose cwd can still be changed. */
+	/** True only when the thread is an unstarted conversation whose cwd can still be changed. */
 	canChangeFolder?: boolean;
 	agentName: string;
 	toolType: string;
@@ -33,6 +34,7 @@ interface StudioEmptyStateProps {
 export const StudioEmptyState = memo(function StudioEmptyState({
 	theme,
 	sessionId,
+	sshRemoteId,
 	isConversation = false,
 	canChangeFolder = false,
 	agentName,
@@ -46,11 +48,12 @@ export const StudioEmptyState = memo(function StudioEmptyState({
 		const picked = await pickDirectory({
 			title: 'Change Thread Project Folder',
 			startPath: cwd,
+			sshRemoteId: sshRemoteId ?? undefined,
 		});
 		if (picked) {
 			await changeConversationFolder(sessionId, picked);
 		}
-	}, [sessionId, cwd]);
+	}, [sessionId, cwd, sshRemoteId]);
 
 	return (
 		<div data-studio-empty className="flex flex-col items-center justify-end text-center px-6">

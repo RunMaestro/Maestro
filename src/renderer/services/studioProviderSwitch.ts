@@ -87,13 +87,13 @@ export function switchSessionProviderInline(
 			notices: [],
 		};
 	}
-	if (before.toolType === 'terminal' || isSessionRemote(before) || before.liftedTo) {
+	if (before.toolType === 'terminal') {
 		return {
 			switched: false,
 			resumedParkedSession: false,
 			handedOffContext: false,
 			notices: [],
-			blockedReason: 'Inline CLI switching is available for local AI sessions only',
+			blockedReason: 'Inline CLI switching is available for AI sessions only',
 		};
 	}
 	const isBusy =
@@ -113,14 +113,36 @@ export function switchSessionProviderInline(
 	const fromProvider = before.toolType;
 	// Capture per-tab pre-switch state before switchProviderWithoutConversion mutates slots.
 	const preSwitchByTabId = new Map(
-		before.aiTabs.map((tab) => [
-			tab.id,
-			{
-				parkedTarget: tab.providerSessions?.[destination],
-				priorHandoff: tab.pendingProviderHandoff,
-				hasTurns: hasConversationalTurns(tab),
-			},
-		])
+		before.aiTabs.map((tab) => {
+			const unconsumedVisit =
+				tab.pendingProviderHandoff?.toProvider === fromProvider
+					? tab.pendingProviderHandoff
+					: undefined;
+			const lastLog = tab.logs.length > 0 ? tab.logs[tab.logs.length - 1] : undefined;
+			return [
+				tab.id,
+				{
+					parkedTarget: tab.providerSessions?.[destination],
+					priorHandoff: tab.pendingProviderHandoff,
+					hasTurns: hasConversationalTurns(tab),
+					parkedBoundary: unconsumedVisit
+						? {
+								...(unconsumedVisit.previousParkedAtLogId !== undefined
+									? { parkedAtLogId: unconsumedVisit.previousParkedAtLogId }
+									: {}),
+								...(unconsumedVisit.previousParkedAtTimestamp !== undefined
+									? { parkedAtTimestamp: unconsumedVisit.previousParkedAtTimestamp }
+									: {}),
+							}
+						: {
+								...(lastLog?.id ? { parkedAtLogId: lastLog.id } : {}),
+								...(typeof lastLog?.timestamp === 'number'
+									? { parkedAtTimestamp: lastLog.timestamp }
+									: {}),
+							},
+				},
+			];
+		})
 	);
 
 	let notices: string[];
@@ -146,8 +168,31 @@ export function switchSessionProviderInline(
 		...session,
 		aiTabs: session.aiTabs.map((tab) => {
 			const pre = preSwitchByTabId.get(tab.id);
-			if (!pre || !pre.hasTurns) {
-				return tab.pendingProviderHandoff ? { ...tab, pendingProviderHandoff: undefined } : tab;
+			if (!pre) return tab;
+			// Stamp stable log boundary onto the just-parked outgoing provider slot so
+			// switchTabProvider keeps its byte-exact default slot shape for non-inline callers.
+			const parkedFrom = tab.providerSessions?.[fromProvider];
+			const stampedSessions =
+				parkedFrom &&
+				(pre.parkedBoundary.parkedAtLogId !== undefined ||
+					pre.parkedBoundary.parkedAtTimestamp !== undefined)
+					? {
+							...tab.providerSessions,
+							[fromProvider]: {
+								...parkedFrom,
+								...pre.parkedBoundary,
+							},
+						}
+					: tab.providerSessions;
+			const tabWithBoundary =
+				stampedSessions !== tab.providerSessions
+					? { ...tab, providerSessions: stampedSessions }
+					: tab;
+
+			if (!pre.hasTurns) {
+				return tabWithBoundary.pendingProviderHandoff
+					? { ...tabWithBoundary, pendingProviderHandoff: undefined }
+					: tabWithBoundary;
 			}
 
 			// Preserve original source provider across chained switches (A -> B -> C without sending).
@@ -161,22 +206,24 @@ export function switchSessionProviderInline(
 				// and for legacy slots with no boundary, fall back to full logs (never empty).
 				let interveningLogs: AITab['logs'];
 				if (parked.parkedAtLogId) {
-					const boundaryIndex = tab.logs.findIndex((entry) => entry.id === parked.parkedAtLogId);
+					const boundaryIndex = tabWithBoundary.logs.findIndex(
+						(entry) => entry.id === parked.parkedAtLogId
+					);
 					if (boundaryIndex >= 0) {
-						interveningLogs = tab.logs.slice(boundaryIndex + 1);
+						interveningLogs = tabWithBoundary.logs.slice(boundaryIndex + 1);
 					} else if (parked.parkedAtTimestamp !== undefined) {
-						interveningLogs = tab.logs.filter(
+						interveningLogs = tabWithBoundary.logs.filter(
 							(entry) => (entry.timestamp ?? 0) > parked.parkedAtTimestamp!
 						);
 					} else {
-						interveningLogs = tab.logs;
+						interveningLogs = tabWithBoundary.logs;
 					}
 				} else if (parked.parkedAtTimestamp !== undefined) {
-					interveningLogs = tab.logs.filter(
+					interveningLogs = tabWithBoundary.logs.filter(
 						(entry) => (entry.timestamp ?? 0) > parked.parkedAtTimestamp!
 					);
 				} else {
-					interveningLogs = tab.logs;
+					interveningLogs = tabWithBoundary.logs;
 				}
 				const deltaContext = buildProviderHandoffContext(
 					interveningLogs,
@@ -186,7 +233,7 @@ export function switchSessionProviderInline(
 				if (deltaContext) {
 					handedOffContext = true;
 					return {
-						...tab,
+						...tabWithBoundary,
 						pendingProviderHandoff: {
 							fromProvider: sourceProvider,
 							toProvider: destination,
@@ -196,16 +243,24 @@ export function switchSessionProviderInline(
 						},
 					};
 				}
-				return tab.pendingProviderHandoff ? { ...tab, pendingProviderHandoff: undefined } : tab;
+				return tabWithBoundary.pendingProviderHandoff
+					? { ...tabWithBoundary, pendingProviderHandoff: undefined }
+					: tabWithBoundary;
 			}
 
-			const context = buildProviderHandoffContext(tab.logs, sourceProvider, destination);
+			const context = buildProviderHandoffContext(
+				tabWithBoundary.logs,
+				sourceProvider,
+				destination
+			);
 			if (!context) {
-				return tab.pendingProviderHandoff ? { ...tab, pendingProviderHandoff: undefined } : tab;
+				return tabWithBoundary.pendingProviderHandoff
+					? { ...tabWithBoundary, pendingProviderHandoff: undefined }
+					: tabWithBoundary;
 			}
 			handedOffContext = true;
 			return {
-				...tab,
+				...tabWithBoundary,
 				pendingProviderHandoff: {
 					fromProvider: sourceProvider,
 					toProvider: destination,
@@ -453,14 +508,6 @@ export async function changeConversationFolder(
 	if (!trimmed) return false;
 	const current = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!current) return false;
-	if (isSessionRemote(current)) {
-		notifyToast({
-			color: 'yellow',
-			title: 'Folder not changed',
-			message: 'Remote SSH folders can be changed from Edit Agent.',
-		});
-		return false;
-	}
 	const hasStarted = current.aiTabs.some((t) => t.logs.length > 0 || !!t.agentSessionId);
 	if (hasStarted) {
 		notifyToast({
@@ -491,7 +538,9 @@ export async function changeConversationFolder(
 	});
 	if (!moved) return false;
 
-	useStudioThreadsStore.getState().addProjectFolder(trimmed);
+	if (!isSessionRemote(current)) {
+		useStudioThreadsStore.getState().addProjectFolder(trimmed);
+	}
 	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
 		logger.warn(
 			'[studioProviderSwitch] Failed to flush relocated thread persistence',
@@ -500,33 +549,35 @@ export async function changeConversationFolder(
 		);
 	});
 
-	void (async () => {
-		try {
-			const isGitRepo = await gitService.isRepo(trimmed);
-			if (!isGitRepo) return;
-			const [gitBranches, gitTags] = await Promise.all([
-				gitService.getBranches(trimmed),
-				gitService.getTags(trimmed),
-			]);
-			updateSessionWith(sessionId, (s) =>
-				s.cwd === trimmed
-					? {
-							...s,
-							isGitRepo: true,
-							gitBranches,
-							gitTags,
-							gitRefsCacheTime: Date.now(),
-						}
-					: s
-			);
-		} catch (error) {
-			logger.debug(
-				'[studioProviderSwitch] Background git probe failed after folder change',
-				'StudioProviderSwitch',
-				{ cwd: trimmed, error }
-			);
-		}
-	})();
+	if (!isSessionRemote(current)) {
+		void (async () => {
+			try {
+				const isGitRepo = await gitService.isRepo(trimmed);
+				if (!isGitRepo) return;
+				const [gitBranches, gitTags] = await Promise.all([
+					gitService.getBranches(trimmed),
+					gitService.getTags(trimmed),
+				]);
+				updateSessionWith(sessionId, (s) =>
+					s.cwd === trimmed
+						? {
+								...s,
+								isGitRepo: true,
+								gitBranches,
+								gitTags,
+								gitRefsCacheTime: Date.now(),
+							}
+						: s
+				);
+			} catch (error) {
+				logger.debug(
+					'[studioProviderSwitch] Background git probe failed after folder change',
+					'StudioProviderSwitch',
+					{ cwd: trimmed, error }
+				);
+			}
+		})();
+	}
 
 	return true;
 }

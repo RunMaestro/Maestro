@@ -53,7 +53,6 @@ import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
 import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
-import { isSessionRemote } from '../../utils/sessionHelpers';
 import { StudioToolRunSummary } from './components/StudioToolRunSummary';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
@@ -924,11 +923,10 @@ export const TerminalOutput = memo(
 								<StudioEmptyState
 									theme={theme}
 									sessionId={session.id}
+									sshRemoteId={pathPickerRemoteId(session)}
 									isConversation={isConversationSession(session)}
 									canChangeFolder={
 										isConversationSession(session) &&
-										!session.liftedTo &&
-										!isSessionRemote(session) &&
 										activeLogs.length === 0 &&
 										!activeTab?.agentSessionId
 									}

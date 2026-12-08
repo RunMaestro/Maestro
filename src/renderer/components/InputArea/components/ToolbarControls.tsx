@@ -29,7 +29,6 @@ import { ProviderPickerPill } from './ProviderPickerPill';
 import { StudioComposerMenu } from './StudioComposerMenu';
 import { StudioWorkspaceChips } from './StudioWorkspaceChips';
 import { isWebDesktop } from '../../../utils/runtimeContext';
-import { isSessionRemote } from '../../../utils/sessionHelpers';
 
 /**
  * The composer toolbar. It knows nothing about agents, tabs or rooms: which
@@ -242,12 +241,7 @@ export const ToolbarControls = memo(function ToolbarControls({
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
 	const studio = useSettingsStore(selectStudioEnabled);
 	const showProviderPicker =
-		studio &&
-		!isTerminalMode &&
-		!!session &&
-		session.toolType !== 'terminal' &&
-		!session.liftedTo &&
-		!isSessionRemote(session);
+		studio && !isTerminalMode && !!session && session.toolType !== 'terminal';
 
 	// One hidden file input, rendered by whichever row (phone or desktop) is on
 	// screen. The attach buttons reach it through this ref rather than an element
