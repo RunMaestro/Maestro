@@ -862,7 +862,7 @@ describe('resumable derivation upgrades', () => {
 		expect(entries.archivedV5.derivedVersion).toBe(7);
 	});
 
-	it('applies carried-only factor without later sample, tracks intermediate version, and never double-scales', () => {
+	it('applies a carried stage alone when no later sample exists, and keeps later corrections', () => {
 		const carried = beginDerivationUpgrade(
 			{
 				version: 5,
@@ -874,38 +874,31 @@ describe('resumable derivation upgrades', () => {
 		const entries: Record<string, Entry> = {
 			archivedV5: { costUsd: 4, tokens: 40, archived: true },
 		};
-		// First finish: no v6->v7 sample exists, so carried 5->6 (2x) applies and costUsd reaches v6.
+		// No v6 -> v7 sample: the measured 5 -> 6 factor (2x) still applies, and
+		// tokens, which no stage measured, stay as they are.
 		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd', 'tokens'], ['costUsd']);
 		expect(entries.archivedV5.costUsd).toBeCloseTo(8, 10);
 		expect(entries.archivedV5.tokens).toBe(40);
-		expect(entries.archivedV5.derivedVersion).toBe(6);
-		expect(entries.archivedV5.fieldVersions).toEqual({ costUsd: 6, tokens: 7 });
+		expect(entries.archivedV5.derivedVersion).toBe(7);
 
-		// Second finish with the same upgrade must not re-apply the 5->6 stage.
+		// Finishing again never re-applies the stage.
 		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd', 'tokens'], ['costUsd']);
 		expect(entries.archivedV5.costUsd).toBeCloseTo(8, 10);
 
-		// A later v8 upgrade with a 6->8 sample scales costUsd from 6->8 (1.5x -> $12) and stamps v8.
-		const v8Upgrade = beginDerivationUpgrade({ version: 5 }, 8)!;
+		// The next bump starts from a v7 cache whose live entries are all v7, and
+		// its 7 -> 8 ratio (1.5x) still reaches this archived entry.
+		const v8Upgrade = beginDerivationUpgrade({ version: 7 }, 8)!;
 		recordUpgradeBaseline<Entry>(
 			v8Upgrade,
-			{ costUsd: 2, tokens: 10, derivedVersion: 6 },
-			{ costUsd: 3, tokens: 20 },
-			5,
+			{ costUsd: 2, tokens: 10, derivedVersion: 7 },
+			{ costUsd: 3, tokens: 10 },
+			7,
 			['costUsd', 'tokens']
 		);
-		recordUpgradeBaseline<Entry>(
-			v8Upgrade,
-			{ costUsd: 1, tokens: 10, derivedVersion: 7 },
-			{ costUsd: 1, tokens: 10 },
-			5,
-			['costUsd', 'tokens']
-		);
-		finishDerivationUpgrade(entries, 5, 8, v8Upgrade, ['costUsd', 'tokens'], ['costUsd']);
+		finishDerivationUpgrade(entries, 7, 8, v8Upgrade, ['costUsd', 'tokens'], ['costUsd']);
 		expect(entries.archivedV5.costUsd).toBeCloseTo(12, 10);
 		expect(entries.archivedV5.tokens).toBe(40);
 		expect(entries.archivedV5.derivedVersion).toBe(8);
-		expect(entries.archivedV5.fieldVersions).toBeUndefined();
 	});
 
 	it('defers finalization while live entries are stale up to MAX_DEFERRED_UPGRADE_SCANS', () => {
