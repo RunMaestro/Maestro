@@ -2637,6 +2637,83 @@ not valid json at all
 			expect(saved.sessions.gone5.costUsd).toBeCloseTo(12, 10);
 		});
 
+		it('defers finalization when a live transcript fails to read, then rescales archived once it succeeds', async () => {
+			const fs = await listSessionFiles(['live.jsonl']);
+			const oneHourTranscript = `${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1h',
+				message: {
+					id: 'msg_1h',
+					model: 'claude-sonnet-4-6',
+					usage: {
+						input_tokens: 0,
+						output_tokens: 0,
+						cache_creation_input_tokens: 1_000_000,
+						cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+					},
+				},
+			})}\n`;
+			vi.mocked(fs.default.readFile).mockRejectedValueOnce(
+				Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+			);
+
+			const { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
+			vi.mocked(loadStatsCache).mockResolvedValueOnce({
+				version: 6,
+				sessions: {
+					live: {
+						messages: 1,
+						costUsd: 3.75,
+						sizeBytes: 100,
+						tokens: 1_000_000,
+						oldestTimestamp: null,
+						fileMtimeMs: 5000,
+					},
+					gone: {
+						messages: 1,
+						costUsd: 3.75,
+						sizeBytes: 100,
+						tokens: 1_000_000,
+						oldestTimestamp: null,
+						fileMtimeMs: 5000,
+						archived: true,
+					},
+				},
+				totals: {
+					totalSessions: 2,
+					totalMessages: 2,
+					totalCostUsd: 7.5,
+					totalSizeBytes: 200,
+					totalTokens: 2_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			const handler = handlers.get('claude:getProjectStats')!;
+			const firstResult = (await handler({} as any, '/test/project')) as { totalCostUsd: number };
+			expect(firstResult.totalCostUsd).toBeCloseTo(7.5, 10);
+
+			const saved1 = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved1.version).toBe(6);
+			expect(saved1.upgrade).toBeDefined();
+			expect(saved1.upgrade?.deferredScans).toBe(1);
+			expect(saved1.sessions.gone.costUsd).toBeCloseTo(3.75, 10);
+
+			// Second scan: live.jsonl succeeds; upgrade finalizes and rescales gone to $6 (total $12).
+			vi.mocked(fs.default.readFile).mockResolvedValue(oneHourTranscript as never);
+			vi.mocked(loadStatsCache).mockResolvedValueOnce(saved1);
+
+			const secondResult = (await handler({} as any, '/test/project')) as { totalCostUsd: number };
+			const saved2 = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved2.version).toBe(STATS_CACHE_VERSION);
+			expect(saved2.upgrade).toBeUndefined();
+			expect(saved2.sessions.live.costUsd).toBeCloseTo(6, 10);
+			expect(saved2.sessions.gone.costUsd).toBeCloseTo(6, 10);
+			expect(secondResult.totalCostUsd).toBeCloseTo(12, 10);
+		});
+
 		it('re-derives unchanged transcripts with 1h cache writes at 2x input and rescales archived cost', async () => {
 			const fs = await listSessionFiles(['live.jsonl']);
 			const oneHourTranscript = `${JSON.stringify({

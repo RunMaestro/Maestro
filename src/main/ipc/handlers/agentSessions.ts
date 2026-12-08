@@ -35,6 +35,7 @@ import {
 	finishDerivationUpgrade,
 	isDerivationStale,
 	recordUpgradeBaseline,
+	shouldFinalizeDerivationUpgrade,
 } from '../../utils/statsCache';
 import { createCacheCheckpointer } from '../../utils/cache-checkpointer';
 import { runTranscriptParse } from '../../transcript-parse/transcript-parse-pool';
@@ -1077,24 +1078,34 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 		await checkpoint.settle();
 
 		if (upgrade) {
-			// Live entries that failed to parse keep their old stamp, so the next
-			// scan retries them rather than treating them as upgraded.
-			for (const entry of Object.values(claudeSessions)) {
-				if (!entry.archived && isClaudeStale(entry)) entry.derivedVersion = loadedVersion;
+			if (
+				shouldFinalizeDerivationUpgrade(
+					claudeSessions,
+					loadedVersion,
+					GLOBAL_STATS_CACHE_VERSION,
+					upgrade
+				)
+			) {
+				// Live entries that failed to parse past MAX_DEFERRED_UPGRADE_SCANS keep
+				// their old stamp, so a later scan retries them rather than treating them
+				// as upgraded.
+				for (const entry of Object.values(claudeSessions)) {
+					if (!entry.archived && isClaudeStale(entry)) entry.derivedVersion = loadedVersion;
+				}
+				finishDerivationUpgrade(
+					claudeSessions,
+					loadedVersion,
+					GLOBAL_STATS_CACHE_VERSION,
+					upgrade,
+					GLOBAL_STATS_UPGRADE_FIELDS,
+					['costUsd']
+				);
+				delete cache.upgrade;
+				cache.version = GLOBAL_STATS_CACHE_VERSION;
 			}
-			finishDerivationUpgrade(
-				claudeSessions,
-				loadedVersion,
-				GLOBAL_STATS_CACHE_VERSION,
-				upgrade,
-				GLOBAL_STATS_UPGRADE_FIELDS,
-				['costUsd']
-			);
-			delete cache.upgrade;
+		} else {
+			cache.version = GLOBAL_STATS_CACHE_VERSION;
 		}
-
-		// Update cache timestamp and save
-		cache.version = GLOBAL_STATS_CACHE_VERSION;
 		cache.lastUpdated = Date.now();
 		await saveGlobalStatsCache(cache);
 

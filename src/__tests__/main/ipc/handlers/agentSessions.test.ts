@@ -992,4 +992,87 @@ describe('agentSessions:getGlobalStats discovery', () => {
 		expect(saved.providers['claude-code'].sessions['-Users-a/gone7'].costUsd).toBeCloseTo(6, 10);
 		expect(saved.providers['claude-code'].sessions['-Users-a/gone6'].costUsd).toBeCloseTo(12, 10);
 	});
+
+	it('defers finalization when a live Claude transcript fails to read, then rescales archived once it succeeds', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		await realFs.writeFile(
+			path.join(projects, 'live.jsonl'),
+			`${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1h',
+				message: {
+					id: 'msg_1h',
+					model: 'claude-sonnet-4-6',
+					usage: {
+						input_tokens: 0,
+						output_tokens: 0,
+						cache_creation_input_tokens: 1_000_000,
+						cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+					},
+				},
+			})}\n`
+		);
+
+		const pool = await import('../../../../main/transcript-parse/transcript-parse-pool');
+		const spy = vi
+			.spyOn(pool, 'runTranscriptParse')
+			.mockRejectedValueOnce(
+				Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' })
+			);
+
+		const cachedEntry = (costUsd: number, archived = false) => ({
+			messages: 1,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 1_000_000,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			costUsd,
+			fileMtimeMs: Date.now() + 60_000,
+			archived,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: 7,
+			lastUpdated: 0,
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/live': cachedEntry(3.75),
+						'-Users-a/gone': cachedEntry(3.75, true),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		try {
+			const first = (await getGlobalStats()) as unknown as { totalCostUsd: number };
+			expect(first.totalCostUsd).toBeCloseTo(7.5, 10);
+
+			const saved1 = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+			expect(saved1.version).toBe(7);
+			expect(saved1.upgrade).toBeDefined();
+			expect(saved1.upgrade?.deferredScans).toBe(1);
+			expect(saved1.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(
+				3.75,
+				10
+			);
+
+			// Second scan: live.jsonl succeeds; upgrade finalizes and rescales gone to $6 (total $12).
+			spy.mockRestore();
+			vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce(saved1);
+
+			const second = (await getGlobalStats()) as unknown as { totalCostUsd: number };
+			const saved2 = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+			expect(saved2.version).toBe(GLOBAL_STATS_CACHE_VERSION);
+			expect(saved2.upgrade).toBeUndefined();
+			expect(saved2.providers['claude-code'].sessions['-Users-a/live'].costUsd).toBeCloseTo(6, 10);
+			expect(saved2.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(6, 10);
+			expect(second.totalCostUsd).toBeCloseTo(12, 10);
+		} finally {
+			spy.mockRestore();
+		}
+	});
 });

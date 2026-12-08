@@ -35,6 +35,7 @@ import {
 	loadStatsCache,
 	recordUpgradeBaseline,
 	saveStatsCache,
+	shouldFinalizeDerivationUpgrade,
 	statsCacheScope,
 	type PerProjectSessionStats,
 	type ProjectTokenSplit,
@@ -761,22 +762,34 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 					await checkpoint.settle();
 
 					if (upgrade) {
-						// Live sessions that failed to parse keep their old stamp, so the next
-						// scan retries them rather than treating them as upgraded.
-						for (const entry of Object.values(newCache.sessions)) {
-							if (!entry.archived && isStale(entry)) entry.derivedVersion = loadedVersion;
+						if (
+							shouldFinalizeDerivationUpgrade(
+								newCache.sessions,
+								loadedVersion,
+								STATS_CACHE_VERSION,
+								upgrade
+							)
+						) {
+							// Live sessions that failed to parse past MAX_DEFERRED_UPGRADE_SCANS keep
+							// their old stamp, so a later scan retries them rather than treating them
+							// as upgraded.
+							for (const entry of Object.values(newCache.sessions)) {
+								if (!entry.archived && isStale(entry)) entry.derivedVersion = loadedVersion;
+							}
+							finishDerivationUpgrade(
+								newCache.sessions,
+								loadedVersion,
+								STATS_CACHE_VERSION,
+								upgrade,
+								PROJECT_STATS_UPGRADE_FIELDS,
+								['costUsd']
+							);
+							delete newCache.upgrade;
+							newCache.version = STATS_CACHE_VERSION;
 						}
-						finishDerivationUpgrade(
-							newCache.sessions,
-							loadedVersion,
-							STATS_CACHE_VERSION,
-							upgrade,
-							PROJECT_STATS_UPGRADE_FIELDS,
-							['costUsd']
-						);
-						delete newCache.upgrade;
+					} else {
+						newCache.version = STATS_CACHE_VERSION;
 					}
-					newCache.version = STATS_CACHE_VERSION;
 					newCache.lastUpdated = Date.now();
 
 					// Calculate final totals

@@ -69,6 +69,11 @@ export interface PerProjectSessionStats {
 	 * way and resumed - see `isDerivationStale`.
 	 */
 	derivedVersion?: number;
+	/**
+	 * Per-field version reached when an archived entry was only partially
+	 * rescaled (e.g. a carried stage applied without a later-stage sample).
+	 */
+	fieldVersions?: Record<string, number>;
 }
 
 /** A token total by kind, as the session browser's hover breakdown shows it. */
@@ -246,6 +251,11 @@ export interface CachedSessionStats {
 	 * cache file's own `version`. Claude entries only; see `isDerivationStale`.
 	 */
 	derivedVersion?: number;
+	/**
+	 * Per-field version reached when an archived entry was only partially
+	 * rescaled (e.g. a carried stage applied without a later-stage sample).
+	 */
+	fieldVersions?: Record<string, number>;
 }
 
 /**
@@ -411,7 +421,22 @@ export interface DerivationUpgrade {
 	toVersion: number;
 	baselines: Record<number, DerivationUpgradeBaseline>;
 	carried?: CarriedUpgradeStage[];
+	/**
+	 * Number of consecutive scans that deferred finalization because at least one
+	 * discovered live entry failed to parse and stayed stale. Capped at
+	 * `MAX_DEFERRED_UPGRADE_SCANS` so a permanently unreadable file cannot block
+	 * archived rescaling forever.
+	 */
+	deferredScans?: number;
 }
+
+/**
+ * Maximum number of scans an upgrade waits for failing live entries before
+ * finalizing anyway. Transient errors (active writes, killed scans) clear in
+ * 1-2 scans; a permanently unreadable file (EACCES, oversized RangeError)
+ * would otherwise block archived rescaling forever.
+ */
+export const MAX_DEFERRED_UPGRADE_SCANS = 3;
 
 function copyBaseline(baseline: DerivationUpgradeBaseline): DerivationUpgradeBaseline {
 	const copy: DerivationUpgradeBaseline = {};
@@ -468,6 +493,7 @@ export function beginDerivationUpgrade(
 				toVersion: currentVersion,
 				baselines,
 				...(carried && carried.length > 0 ? { carried } : {}),
+				...(existing.deferredScans ? { deferredScans: existing.deferredScans } : {}),
 			};
 		}
 		return {
@@ -557,33 +583,72 @@ export function recordUpgradeBaseline<T extends { derivedVersion?: number }>(
 }
 
 /**
- * Resolve the scaling ratio for `field` from `startVersion` to current.
- * Prefers the direct `baselines[startVersion]` sums; if absent, composes a
- * carried `startVersion -> toVersion` stage with the ratio from `toVersion`.
+ * Decide whether an in-progress derivation upgrade is ready to finalize after
+ * the scan's live-parse pass.
+ *
+ * Returns `true` when no non-archived entry is still stale, or once
+ * `MAX_DEFERRED_UPGRADE_SCANS` has been reached so a permanently unreadable
+ * file cannot block archived rescaling forever. When returning `false`,
+ * increments `upgrade.deferredScans` so the caller keeps `upgrade` and the
+ * loaded cache `version` for the next scan.
+ */
+export function shouldFinalizeDerivationUpgrade<
+	T extends { archived?: boolean; derivedVersion?: number },
+>(
+	entries: Record<string, T>,
+	cacheVersion: number,
+	currentVersion: number,
+	upgrade: DerivationUpgrade
+): boolean {
+	const hasStaleLive = Object.values(entries).some(
+		(entry) => !entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)
+	);
+	if (!hasStaleLive) return true;
+	const deferred = (upgrade.deferredScans ?? 0) + 1;
+	upgrade.deferredScans = deferred;
+	return deferred >= MAX_DEFERRED_UPGRADE_SCANS;
+}
+
+/**
+ * Resolve the scaling ratio for `field` from `startVersion` toward
+ * `currentVersion`. Prefers the direct `baselines[startVersion]` sums; if
+ * absent, applies a carried `startVersion -> toVersion` stage and composes it
+ * with any later stage from `toVersion` when available (returning the
+ * intermediate `reachedVersion` when no later sample exists).
  */
 function resolveUpgradeRatio(
 	startVersion: number,
 	field: string,
 	baselines: Record<number, DerivationUpgradeBaseline>,
 	carried: readonly CarriedUpgradeStage[],
+	currentVersion: number,
 	visited = new Set<number>()
-): number | undefined {
+): { ratio: number; reachedVersion: number } | undefined {
 	if (visited.has(startVersion)) return undefined;
 	visited.add(startVersion);
 
 	const direct = baselines[startVersion]?.[field];
 	if (direct && direct.oldSum > 0) {
-		return direct.newSum / direct.oldSum;
+		return { ratio: direct.newSum / direct.oldSum, reachedVersion: currentVersion };
 	}
 
 	for (const stage of carried) {
 		if (stage.fromVersion !== startVersion) continue;
 		const sums = stage.baseline[field];
 		if (!sums || sums.oldSum <= 0) continue;
-		const restRatio = resolveUpgradeRatio(stage.toVersion, field, baselines, carried, visited);
-		if (restRatio !== undefined) {
-			return (sums.newSum / sums.oldSum) * restRatio;
+		const stageRatio = sums.newSum / sums.oldSum;
+		const rest = resolveUpgradeRatio(
+			stage.toVersion,
+			field,
+			baselines,
+			carried,
+			currentVersion,
+			visited
+		);
+		if (rest !== undefined) {
+			return { ratio: stageRatio * rest.ratio, reachedVersion: rest.reachedVersion };
 		}
+		return { ratio: stageRatio, reachedVersion: stage.toVersion };
 	}
 
 	return undefined;
@@ -591,10 +656,13 @@ function resolveUpgradeRatio(
 
 /**
  * Scale every archived entry still derived before `currentVersion` by the
- * baseline for its own starting version (composing carried stages when needed),
- * then stamp it so it is never scaled twice.
+ * baseline for its own starting version (composing carried stages when needed,
+ * or applying carried-only stages while recording the intermediate
+ * `fieldVersions` reached so no stage is ever applied twice), then stamp it.
  */
-export function finishDerivationUpgrade<T extends { archived?: boolean; derivedVersion?: number }>(
+export function finishDerivationUpgrade<
+	T extends { archived?: boolean; derivedVersion?: number; fieldVersions?: Record<string, number> },
+>(
 	entries: Record<string, T>,
 	cacheVersion: number,
 	currentVersion: number,
@@ -609,18 +677,56 @@ export function finishDerivationUpgrade<T extends { archived?: boolean; derivedV
 	const carried: readonly CarriedUpgradeStage[] = upgrade.carried ?? [];
 
 	for (const entry of stale) {
-		const startVersion = entry.derivedVersion ?? cacheVersion;
+		const entryStart = entry.derivedVersion ?? cacheVersion;
+		const reachedByField: Record<string, number> = {};
+		let minReached = currentVersion;
+
 		for (const field of fields) {
+			const fieldKey = field as string;
+			const fieldStart = entry.fieldVersions?.[fieldKey] ?? entryStart;
+			if (fieldStart >= currentVersion) {
+				reachedByField[fieldKey] = fieldStart;
+				continue;
+			}
 			const value = entry[field] as number | undefined;
-			if (typeof value !== 'number') continue;
-			const ratio = resolveUpgradeRatio(startVersion, field as string, baselines, carried);
-			if (ratio === undefined) continue;
-			const scaled = value * ratio;
+			if (typeof value !== 'number') {
+				reachedByField[fieldKey] = currentVersion;
+				continue;
+			}
+			const resolved = resolveUpgradeRatio(
+				fieldStart,
+				fieldKey,
+				baselines,
+				carried,
+				currentVersion
+			);
+			if (resolved === undefined) {
+				// Preserve an intermediate version already recorded on this field so a
+				// repeated finish cannot promote an unresolved gap to currentVersion;
+				// otherwise mark it current ("no baseline, no guess").
+				const hasRecordedGap =
+					entry.fieldVersions?.[fieldKey] !== undefined &&
+					entry.fieldVersions[fieldKey] < currentVersion;
+				const kept = hasRecordedGap ? fieldStart : currentVersion;
+				reachedByField[fieldKey] = kept;
+				minReached = Math.min(minReached, kept);
+				continue;
+			}
+			const scaled = value * resolved.ratio;
 			entry[field] = (
 				fractional.includes(field) ? scaled : Math.round(scaled)
 			) as T[NumericKeys<T>];
+			reachedByField[fieldKey] = resolved.reachedVersion;
+			minReached = Math.min(minReached, resolved.reachedVersion);
 		}
-		entry.derivedVersion = currentVersion;
+
+		if (minReached >= currentVersion) {
+			entry.derivedVersion = currentVersion;
+			delete entry.fieldVersions;
+		} else {
+			entry.derivedVersion = minReached;
+			entry.fieldVersions = reachedByField;
+		}
 	}
 }
 
