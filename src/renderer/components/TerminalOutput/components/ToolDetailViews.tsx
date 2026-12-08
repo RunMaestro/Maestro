@@ -15,6 +15,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { safeClipboardWrite } from '../../../utils/clipboard';
+import { splitOnMatches } from '../../../utils/highlightMatches';
 import {
 	ensureLanguage,
 	getHighlighter,
@@ -174,30 +175,20 @@ function useShikiLines(
 	return highlightedLines;
 }
 
-/** Highlight literal query occurrences inside a single search hit line. */
+/** Highlight literal query occurrences inside a single search hit line via shared `splitOnMatches`. */
 function renderHighlightedHit(text: string, query: string): React.ReactNode {
 	if (!query || query.length > 80) return text;
-	if (/[\\^$.*+?()[\]{}|]/.test(query)) return text;
-	const lowerText = text.toLowerCase();
-	const lowerQuery = query.toLowerCase();
-	const parts: React.ReactNode[] = [];
-	let cursor = 0;
-	let matchIdx = lowerText.indexOf(lowerQuery, cursor);
-	let safety = 0;
-	while (matchIdx !== -1 && safety < 12) {
-		if (matchIdx > cursor) parts.push(text.slice(cursor, matchIdx));
-		parts.push(
-			<mark key={matchIdx} className="rounded-xs px-0.5" data-studio-search-match>
-				{text.slice(matchIdx, matchIdx + query.length)}
+	const segments = splitOnMatches(text, query);
+	if (segments.length <= 1) return text;
+	return segments.map((segment) =>
+		segment.isMatch ? (
+			<mark key={segment.start} className="rounded-xs px-0.5" data-studio-search-match>
+				{segment.text}
 			</mark>
-		);
-		cursor = matchIdx + query.length;
-		matchIdx = lowerText.indexOf(lowerQuery, cursor);
-		safety++;
-	}
-	if (parts.length === 0) return text;
-	if (cursor < text.length) parts.push(text.slice(cursor));
-	return parts;
+		) : (
+			<React.Fragment key={segment.start}>{segment.text}</React.Fragment>
+		)
+	);
 }
 
 /**
