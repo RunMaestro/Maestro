@@ -115,6 +115,35 @@ describe('CuePipelineEditor policy advisories', () => {
 		expect(onRetry).toHaveBeenCalledTimes(1);
 	});
 
+	it('PolicyDiagnosticBar hides safe-fix button when canApplySafeFix returns false (e.g. settings-only violation)', () => {
+		const settingsViolation = makeViolation({
+			policyId: 'cue.guard.max-concurrent',
+			tier: 1,
+			nodeKey: undefined,
+			safeFix: {
+				label: 'Set max_concurrent to 2',
+				patch: { settings: { max_concurrent: 2 } },
+			},
+		});
+
+		render(
+			<PolicyDiagnosticBar
+				theme={mockTheme}
+				violations={[settingsViolation]}
+				onApplySafeFix={vi.fn()}
+				canApplySafeFix={() => false}
+			/>
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+		expect(screen.getByTestId('policy-diagnostic-bar-list')).toHaveTextContent(
+			settingsViolation.message
+		);
+		expect(
+			screen.queryByRole('button', { name: 'Set max_concurrent to 2' })
+		).not.toBeInTheDocument();
+	});
+
 	it('CommandConfigPanel surfaces Tier 0 CuePolicyFloorNotice on {{CUE_FILE_PATH}} with 1-click safeFix', () => {
 		const originalPlatformDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
 		Object.defineProperty(process, 'platform', { value: 'linux', configurable: true });

@@ -137,6 +137,11 @@ export interface UsePipelineStateReturn {
 		nodeId: string,
 		data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>
 	) => void;
+	onUpdateNodeInPipeline: (
+		pipelineId: string,
+		nodeId: string,
+		data: Partial<TriggerNodeData | AgentNodeData | CommandNodeData>
+	) => void;
 	onUpdateEdgePrompt: (edgeId: string, prompt: string) => void;
 	onDeleteNode: (nodeId: string) => void;
 	onUpdateEdge: (edgeId: string, updates: Partial<PipelineEdgeType>) => void;
@@ -414,6 +419,7 @@ export function usePipelineState({
 		selectPipeline: crud.selectPipeline,
 		changePipelineColor: crud.changePipelineColor,
 		onUpdateNode: mutations.onUpdateNode,
+		onUpdateNodeInPipeline: mutations.onUpdateNodeInPipeline,
 		onUpdateEdgePrompt: mutations.onUpdateEdgePrompt,
 		onDeleteNode: mutations.onDeleteNode,
 		onUpdateEdge: mutations.onUpdateEdge,

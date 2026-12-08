@@ -50,6 +50,7 @@ export interface PipelineToolbarProps {
 	onRetryPolicyCheck?: () => void;
 	onSelectPolicyNode?: (nodeKey: string) => void;
 	onApplyPolicySafeFix?: (violation: CuePolicyViolation) => void;
+	canApplyPolicySafeFix?: (violation: CuePolicyViolation) => boolean;
 	onReviewPolicyElevated?: () => void;
 }
 
@@ -84,6 +85,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 	onRetryPolicyCheck,
 	onSelectPolicyNode,
 	onApplyPolicySafeFix,
+	canApplyPolicySafeFix,
 	onReviewPolicyElevated,
 }: PipelineToolbarProps) {
 	const hasFloorBlock = policyViolations.some((v) => v.tier === 0) || Boolean(policyError);
@@ -281,6 +283,7 @@ export const PipelineToolbar = React.memo(function PipelineToolbar({
 				onRetry={onRetryPolicyCheck}
 				onSelectNode={onSelectPolicyNode}
 				onApplySafeFix={onApplyPolicySafeFix}
+				canApplySafeFix={canApplyPolicySafeFix}
 				onReviewElevated={onReviewPolicyElevated}
 			/>
 

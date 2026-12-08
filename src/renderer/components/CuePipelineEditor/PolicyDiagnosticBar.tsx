@@ -30,6 +30,7 @@ export interface PolicyDiagnosticBarProps {
 	onRetry?: () => void;
 	onSelectNode?: (nodeKey: string) => void;
 	onApplySafeFix?: (violation: CuePolicyViolation) => void;
+	canApplySafeFix?: (violation: CuePolicyViolation) => boolean;
 	onReviewElevated?: () => void;
 }
 
@@ -41,6 +42,7 @@ function PolicyDiagnosticBarInner({
 	onRetry,
 	onSelectNode,
 	onApplySafeFix,
+	canApplySafeFix,
 	onReviewElevated,
 }: PolicyDiagnosticBarProps) {
 	const [expanded, setExpanded] = useState(false);
@@ -262,7 +264,7 @@ function PolicyDiagnosticBarInner({
 											Jump to Node
 										</button>
 									)}
-									{v.safeFix && onApplySafeFix && (
+									{v.safeFix && onApplySafeFix && (!canApplySafeFix || canApplySafeFix(v)) && (
 										<button
 											type="button"
 											onClick={() => onApplySafeFix(v)}
