@@ -78,8 +78,8 @@ function pipeline(
 
 describe('pipelineValidation', () => {
 	describe('DEFAULT_TRIGGER_LABELS', () => {
-		it('covers all 12 CueEventType values', () => {
-			expect(Object.keys(DEFAULT_TRIGGER_LABELS)).toHaveLength(12);
+		it('covers all 14 CueEventType values', () => {
+			expect(Object.keys(DEFAULT_TRIGGER_LABELS)).toHaveLength(14);
 			expect(DEFAULT_TRIGGER_LABELS['app.startup']).toBe('Startup');
 			expect(DEFAULT_TRIGGER_LABELS['time.heartbeat']).toBe('Heartbeat');
 			expect(DEFAULT_TRIGGER_LABELS['time.scheduled']).toBe('Scheduled');
@@ -91,6 +91,9 @@ describe('pipelineValidation', () => {
 			expect(DEFAULT_TRIGGER_LABELS['github.label']).toBe('Label Added');
 			expect(DEFAULT_TRIGGER_LABELS['task.pending']).toBe('Pending Task');
 			expect(DEFAULT_TRIGGER_LABELS['cli.trigger']).toBe('CLI Trigger');
+			expect(DEFAULT_TRIGGER_LABELS['presence.return']).toBe('User Returns');
+			expect(DEFAULT_TRIGGER_LABELS['presence.leave']).toBe('User Leaves');
+
 			expect(DEFAULT_TRIGGER_LABELS['webhook.received']).toBe('Webhook');
 		});
 	});

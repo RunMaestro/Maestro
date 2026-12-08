@@ -133,6 +133,17 @@ enricherRegistry.set('time.once', (event) => ({
 	fireAt: String(event.payload.fire_at ?? ''),
 }));
 
+/** presence.return / presence.leave enricher - when the user left and why. */
+function buildPresenceContext(event: CueEvent): Record<string, string> {
+	return {
+		presenceReason: String(event.payload.reason ?? ''),
+		awaySince: String(event.payload.away_since ?? ''),
+		awayMinutes: String(event.payload.away_minutes ?? ''),
+	};
+}
+enricherRegistry.set('presence.return', buildPresenceContext);
+enricherRegistry.set('presence.leave', buildPresenceContext);
+
 /** Cap on webhook body text injected into a prompt. Matches the
  *  {{CUE_TASK_CONTENT}} budget - enough for a full PR/issue payload, small
  *  enough that a chatty CI system can't blow out the agent's context. */

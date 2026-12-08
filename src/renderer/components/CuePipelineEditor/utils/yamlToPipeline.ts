@@ -322,6 +322,12 @@ function extractTriggerConfig(sub: CueSubscription): TriggerNodeData['config'] {
 		case 'task.pending':
 			if (sub.watch != null) config.watch = sub.watch;
 			break;
+		case 'presence.return':
+		case 'presence.leave':
+			if (sub.away_minutes != null) config.away_minutes = sub.away_minutes;
+			if (sub.settle_minutes != null) config.settle_minutes = sub.settle_minutes;
+			if (sub.filter != null) config.filter = sub.filter;
+			break;
 		case 'webhook.received':
 			// A literal `secret` is hydrated (and re-emitted on save) purely so
 			// the editor doesn't strip a hand-written one off disk. The panel
@@ -363,6 +369,10 @@ function triggerLabel(eventType: CueEventType): string {
 			return 'Agent Done';
 		case 'cli.trigger':
 			return 'CLI Trigger';
+		case 'presence.return':
+			return 'User Returns';
+		case 'presence.leave':
+			return 'User Leaves';
 		case 'webhook.received':
 			return 'Webhook';
 		default:
