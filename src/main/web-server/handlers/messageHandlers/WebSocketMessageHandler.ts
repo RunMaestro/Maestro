@@ -177,6 +177,7 @@ import {
 	handleCreateGist,
 } from './contextOps';
 import {
+	handleGetCueStatus,
 	handleGetCueSubscriptions,
 	handleToggleCueSubscription,
 	handleGetCueActivity,
@@ -631,6 +632,10 @@ export class WebSocketMessageHandler {
 
 			case 'create_gist':
 				handleCreateGist(this.ctx, client, message);
+				break;
+
+			case 'get_cue_status':
+				handleGetCueStatus(this.ctx, client, message);
 				break;
 
 			case 'get_cue_subscriptions':
