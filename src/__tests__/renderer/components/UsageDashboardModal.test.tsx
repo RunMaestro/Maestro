@@ -1617,7 +1617,7 @@ describe('UsageDashboardModal', () => {
 			render(<UsageDashboardModal isOpen={true} onClose={onClose} theme={theme} />);
 
 			await waitFor(() => {
-				expect(screen.getByText('1.50 GB')).toBeInTheDocument();
+				expect(screen.getByText('1.5 GB')).toBeInTheDocument();
 			});
 		});
 
