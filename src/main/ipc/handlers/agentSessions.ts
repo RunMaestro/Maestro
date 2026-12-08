@@ -1086,12 +1086,6 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 					upgrade
 				)
 			) {
-				// Live entries that failed to parse past MAX_DEFERRED_UPGRADE_SCANS keep
-				// their old stamp, so a later scan retries them rather than treating them
-				// as upgraded.
-				for (const entry of Object.values(claudeSessions)) {
-					if (!entry.archived && isClaudeStale(entry)) entry.derivedVersion = loadedVersion;
-				}
 				finishDerivationUpgrade(
 					claudeSessions,
 					loadedVersion,
@@ -1142,7 +1136,14 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				};
 				if (provider === 'claude-code') {
 					next.derivedVersion = GLOBAL_STATS_CACHE_VERSION;
-					if (upgrade && previous && isClaudeStale(previous)) {
+					// Only an unchanged transcript is a pricing sample: one that grew
+					// since it was cached mixes new spend into the ratio.
+					if (
+						upgrade &&
+						previous &&
+						isClaudeStale(previous) &&
+						previous.fileMtimeMs >= file.mtimeMs
+					) {
 						recordUpgradeBaseline(
 							upgrade,
 							previous,

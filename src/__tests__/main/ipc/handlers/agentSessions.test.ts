@@ -1075,4 +1075,61 @@ describe('agentSessions:getGlobalStats discovery', () => {
 			spy.mockRestore();
 		}
 	});
+
+	it('does not take a pricing sample from a Claude transcript that grew since it was cached', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		await realFs.writeFile(
+			path.join(projects, 'live.jsonl'),
+			`${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1h',
+				message: {
+					id: 'msg_1h',
+					model: 'claude-sonnet-4-6',
+					usage: {
+						input_tokens: 0,
+						output_tokens: 0,
+						cache_creation_input_tokens: 1_000_000,
+						cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+					},
+				},
+			})}\n`
+		);
+
+		const cachedEntry = (archived: boolean) => ({
+			messages: 1,
+			inputTokens: 0,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 1_000_000,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			costUsd: 3.75,
+			// Older than the file on disk: the transcript changed since.
+			fileMtimeMs: 1,
+			archived,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: 7,
+			lastUpdated: 0,
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/live': cachedEntry(false),
+						'-Users-a/gone': cachedEntry(true),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		await getGlobalStats();
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		const sessions = saved.providers['claude-code'].sessions;
+		expect(sessions['-Users-a/live'].costUsd).toBeCloseTo(6, 10);
+		// No comparable sample, so the archive is left as it was rather than
+		// scaled by a ratio that includes the transcript's new content.
+		expect(sessions['-Users-a/gone'].costUsd).toBeCloseTo(3.75, 10);
+	});
 });

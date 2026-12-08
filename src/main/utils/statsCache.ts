@@ -405,15 +405,16 @@ export interface LegacyDerivationUpgrade {
  * sums are frozen in `carried` (`fromVersion -> toVersion`) so archived entries
  * whose starting version has no direct live baseline can compose `from -> to`
  * with `baselines[to]`. Archived sessions are rescaled once, when nothing live
- * is stale.
+ * is stale (or once `MAX_DEFERRED_UPGRADE_SCANS` scans have waited on a live
+ * entry that keeps failing to parse).
  */
 export interface DerivationUpgrade {
 	toVersion: number;
 	baselines: Record<number, DerivationUpgradeBaseline>;
 	carried?: CarriedUpgradeStage[];
 	/**
-	 * Number of consecutive scans that deferred finalization because at least one
-	 * discovered live entry failed to parse and stayed stale. Capped at
+	 * Number of scans of this upgrade that deferred finalization because at least
+	 * one discovered live entry failed to parse and stayed stale. Capped at
 	 * `MAX_DEFERRED_UPGRADE_SCANS` so a permanently unreadable file cannot block
 	 * archived rescaling forever.
 	 */
@@ -601,44 +602,53 @@ export function shouldFinalizeDerivationUpgrade<
 
 /**
  * Resolve the scaling ratio for `field` from `startVersion` to current.
- * Prefers the direct `baselines[startVersion]` sums; if absent, applies a
- * carried `startVersion -> toVersion` stage, composed with the ratio from
- * `toVersion` when one exists.
+ * Prefers the direct `baselines[startVersion]` sums; if absent, follows the
+ * carried stages from `startVersion`. A path measured all the way to current
+ * wins over one that stops short; only when none does is the first partial path
+ * used, its unmeasured rest left unscaled.
  */
 function resolveUpgradeRatio(
 	startVersion: number,
 	field: string,
 	baselines: Record<number, DerivationUpgradeBaseline>,
 	carried: readonly CarriedUpgradeStage[],
-	visited = new Set<number>()
-): number | undefined {
-	if (visited.has(startVersion)) return undefined;
-	visited.add(startVersion);
+	path: ReadonlySet<number> = new Set()
+): { ratio: number; complete: boolean } | undefined {
+	if (path.has(startVersion)) return undefined;
 
 	const direct = baselines[startVersion]?.[field];
 	if (direct && direct.oldSum > 0) {
-		return direct.newSum / direct.oldSum;
+		return { ratio: direct.newSum / direct.oldSum, complete: true };
 	}
 
+	const next = new Set(path).add(startVersion);
+	let partial: { ratio: number; complete: boolean } | undefined;
 	for (const stage of carried) {
 		if (stage.fromVersion !== startVersion) continue;
 		const sums = stage.baseline[field];
 		if (!sums || sums.oldSum <= 0) continue;
-		const restRatio = resolveUpgradeRatio(stage.toVersion, field, baselines, carried, visited);
+		const stageRatio = sums.newSum / sums.oldSum;
+		const rest = resolveUpgradeRatio(stage.toVersion, field, baselines, carried, next);
+		if (rest?.complete) return { ratio: stageRatio * rest.ratio, complete: true };
 		// No later sample: the upgrade only finishes once every live entry has been
-		// re-parsed (or the deferral cap is hit), so no sample for the rest can
-		// arrive afterwards. Keep the measured stage and leave the rest unscaled,
-		// the same "no baseline, no guess" rule as a field with no sums at all.
-		return (sums.newSum / sums.oldSum) * (restRatio ?? 1);
+		// re-parsed (or the deferral cap is hit), so none can arrive afterwards.
+		// Keep the measured part and leave the rest unscaled, the same "no
+		// baseline, no guess" rule as a field with no sums at all.
+		partial ??= { ratio: stageRatio * (rest?.ratio ?? 1), complete: false };
 	}
 
-	return undefined;
+	return partial;
 }
 
 /**
  * Scale every archived entry still derived before `currentVersion` by the
  * baseline for its own starting version (composing carried stages when needed),
  * then stamp it so it is never scaled twice.
+ *
+ * A live entry still stale here failed to parse. It keeps the version it was
+ * really derived at, and one with no stamp gets `cacheVersion`, since without
+ * one it would read as current once the file's version moves and never be
+ * retried.
  */
 export function finishDerivationUpgrade<T extends { archived?: boolean; derivedVersion?: number }>(
 	entries: Record<string, T>,
@@ -648,6 +658,11 @@ export function finishDerivationUpgrade<T extends { archived?: boolean; derivedV
 	fields: readonly NumericKeys<T>[],
 	fractional: readonly NumericKeys<T>[] = []
 ): void {
+	for (const entry of Object.values(entries)) {
+		if (!entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)) {
+			entry.derivedVersion ??= cacheVersion;
+		}
+	}
 	const stale = Object.values(entries).filter(
 		(entry) => entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)
 	);
@@ -659,9 +674,9 @@ export function finishDerivationUpgrade<T extends { archived?: boolean; derivedV
 		for (const field of fields) {
 			const value = entry[field] as number | undefined;
 			if (typeof value !== 'number') continue;
-			const ratio = resolveUpgradeRatio(startVersion, field as string, baselines, carried);
-			if (ratio === undefined) continue;
-			const scaled = value * ratio;
+			const resolved = resolveUpgradeRatio(startVersion, field as string, baselines, carried);
+			if (resolved === undefined) continue;
+			const scaled = value * resolved.ratio;
 			entry[field] = (
 				fractional.includes(field) ? scaled : Math.round(scaled)
 			) as T[NumericKeys<T>];

@@ -2714,6 +2714,58 @@ not valid json at all
 			expect(secondResult.totalCostUsd).toBeCloseTo(12, 10);
 		});
 
+		it('does not take a pricing sample from a transcript that grew since it was cached', async () => {
+			const fs = await listSessionFiles(['live.jsonl']);
+			vi.mocked(fs.default.readFile).mockResolvedValue(
+				`${JSON.stringify({
+					type: 'assistant',
+					requestId: 'req_1h',
+					message: {
+						id: 'msg_1h',
+						model: 'claude-sonnet-4-6',
+						usage: {
+							input_tokens: 0,
+							output_tokens: 0,
+							cache_creation_input_tokens: 1_000_000,
+							cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+						},
+					},
+				})}\n` as never
+			);
+
+			const { loadStatsCache, saveStatsCache } = await import('../../../../main/utils/statsCache');
+			const entry = (archived: boolean) => ({
+				messages: 1,
+				costUsd: 3.75,
+				sizeBytes: 100,
+				tokens: 1_000_000,
+				oldestTimestamp: null,
+				// Older than the file's mtime (1000): the transcript changed since.
+				fileMtimeMs: 500,
+				...(archived ? { archived: true } : {}),
+			});
+			vi.mocked(loadStatsCache).mockResolvedValueOnce({
+				version: 6,
+				sessions: { live: entry(false), gone: entry(true) },
+				totals: {
+					totalSessions: 2,
+					totalMessages: 2,
+					totalCostUsd: 7.5,
+					totalSizeBytes: 200,
+					totalTokens: 2_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			await handlers.get('claude:getProjectStats')!({} as any, '/test/project');
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.sessions.live.costUsd).toBeCloseTo(6, 10);
+			// No comparable sample, so the archive is left as it was rather than
+			// scaled by a ratio that includes the transcript's new content.
+			expect(saved.sessions.gone.costUsd).toBeCloseTo(3.75, 10);
+		});
+
 		it('re-derives unchanged transcripts with 1h cache writes at 2x input and rescales archived cost', async () => {
 			const fs = await listSessionFiles(['live.jsonl']);
 			const oneHourTranscript = `${JSON.stringify({

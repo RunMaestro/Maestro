@@ -30,6 +30,7 @@ import {
 	shouldFinalizeDerivationUpgrade,
 	MAX_DEFERRED_UPGRADE_SCANS,
 	finishDerivationUpgrade,
+	type DerivationUpgrade,
 	type DerivationUpgradeBaseline,
 } from '../../../main/utils/statsCache';
 
@@ -901,6 +902,46 @@ describe('resumable derivation upgrades', () => {
 		expect(entries.archivedV5.derivedVersion).toBe(8);
 	});
 
+	it('prefers a carried path measured to current over one that stops short', () => {
+		// Two interrupted upgrades left 5 -> 6 (2x) and 5 -> 7 (3x), in that order.
+		// This scan measured 7 -> 8 (2x) and has no v6 sample.
+		const upgrade: DerivationUpgrade = {
+			toVersion: 8,
+			baselines: { 7: { costUsd: { oldSum: 1, newSum: 2 } } },
+			carried: [
+				{ fromVersion: 5, toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+				{ fromVersion: 5, toVersion: 7, baseline: { costUsd: { oldSum: 1, newSum: 3 } } },
+			],
+		};
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 40, archived: true, derivedVersion: 5 },
+		};
+		finishDerivationUpgrade(entries, 5, 8, upgrade, ['costUsd', 'tokens'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(24, 10);
+		expect(entries.archivedV5.derivedVersion).toBe(8);
+	});
+
+	it('keeps the real stamp of a live entry that never re-parsed, and stamps an unstamped one', () => {
+		const entries: Record<string, Entry> = {
+			// v6 values in a v5 file: its stamp is the truth and must survive.
+			stampedLive: { costUsd: 2, tokens: 20, derivedVersion: 6 },
+			// No stamp: without one it would read as current once the file is v7.
+			unstampedLive: { costUsd: 1, tokens: 10 },
+			parsedLive: { costUsd: 3, tokens: 30, derivedVersion: 7 },
+		};
+		finishDerivationUpgrade(
+			entries,
+			5,
+			7,
+			{ toVersion: 7, baselines: {} },
+			['costUsd', 'tokens'],
+			['costUsd']
+		);
+		expect(entries.stampedLive.derivedVersion).toBe(6);
+		expect(entries.unstampedLive.derivedVersion).toBe(5);
+		expect(entries.parsedLive.derivedVersion).toBe(7);
+	});
+
 	it('defers finalization while live entries are stale up to MAX_DEFERRED_UPGRADE_SCANS', () => {
 		const upgrade = beginDerivationUpgrade({ version: 6 }, 7)!;
 		const staleLive: Record<string, Entry> = {
@@ -912,6 +953,15 @@ describe('resumable derivation upgrades', () => {
 			expect(upgrade.deferredScans).toBe(i);
 		}
 		expect(shouldFinalizeDerivationUpgrade(staleLive, 6, 7, upgrade)).toBe(true);
+
+		// The count is saved with the checkpoint, so a resumed upgrade keeps counting
+		// instead of starting over and deferring forever.
+		const resumed = beginDerivationUpgrade(
+			{ version: 6, upgrade: { toVersion: 7, baselines: {}, deferredScans: 2 } },
+			7
+		)!;
+		expect(resumed.deferredScans).toBe(2);
+		expect(shouldFinalizeDerivationUpgrade(staleLive, 6, 7, resumed)).toBe(true);
 
 		// When all live entries are current, finalizes immediately even if archived entries are stale.
 		const readyUpgrade = beginDerivationUpgrade({ version: 6 }, 7)!;

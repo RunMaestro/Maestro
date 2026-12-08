@@ -158,7 +158,7 @@ describe('SessionInfoCache', () => {
 		const dir = path.join(baseDir, 'session-info', 'claude-code');
 		const [file] = await fsp.readdir(dir);
 		const stored = JSON.parse(await fsp.readFile(path.join(dir, file), 'utf-8'));
-		stored.version = 5;
+		stored.version = SESSION_INFO_CACHE_VERSION - 1;
 		await fsp.writeFile(path.join(dir, file), JSON.stringify(stored), 'utf-8');
 
 		const restarted = new SessionInfoCache('claude-code', baseDir);
