@@ -296,6 +296,7 @@ import {
 	fileReviewSend,
 } from './commands/diff-review';
 import { promptLinkCreate, promptLinkList, promptLinkRevoke } from './commands/prompt-link';
+import { recallOpen, recallSearch } from './commands/recall';
 import { removePlaybook } from './commands/remove-playbook';
 import { focusAgent, switchMode } from './commands/agent-control';
 import { interrupt } from './commands/interrupt';
@@ -1805,6 +1806,40 @@ promptLink
 	.option('--focus', 'Accepted and ignored: revoking changes nothing on screen')
 	.option('--json', 'Output the revoked link as JSON')
 	.action(promptLinkRevoke);
+
+// Recall - search the messages of every agent and jump the desktop to one
+// (Encore-gated, off by default). The corpus lives in the desktop renderer, so
+// both verbs run the same service as the Recall modal over the bridge.
+const recall = encoreCommand(program, 'recall', 'recall', encoreFlags).description(
+	"Recall: search every agent's messages and jump to one (the modal: `open recall`)"
+);
+
+recall
+	.command('search <query...>')
+	.description(
+		"Search every agent's messages, newest first; each hit ends with the ids `recall open` takes"
+	)
+	.option('--regex', 'Treat the query as a regular expression')
+	.option('--case-sensitive', 'Match case exactly')
+	.option(
+		'--agent <id>',
+		'Only this agent (id, name, or unique prefix; comma list or repeat)',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option('--limit <n>', 'Most hits to return (default 50, at most 500)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((query: string[], options) => recallSearch(query, options));
+
+recall
+	.command('open <agentId> <tabId> <logId>')
+	.description('Jump the desktop to one message, reopening its tab first when it was closed')
+	.option('--query <text>', "Seed the tab's Find bar so every match stays highlighted")
+	.option('--regex', 'The --query is a regular expression')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agentId: string, tabId: string, logId: string, options) =>
+		recallOpen(agentId, tabId, logId, options)
+	);
 
 // Playbook Exchange - browse and install community playbooks
 const marketplace = program

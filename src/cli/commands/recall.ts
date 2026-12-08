@@ -1,0 +1,212 @@
+// Recall commands - search the messages of every agent, and jump the desktop to
+// one of them. The CLI half of the Recall modal (an Encore Feature).
+//
+// The corpus lives in the desktop renderer, so both verbs ride the one
+// `recall_command` message and run the same service the modal uses
+// (`src/renderer/services/recall.ts`), the same round trip as `tab closed` /
+// `tab reopen`. The CLI never keeps a second copy of anyone's messages.
+//
+// `recall open` exists to move the view (it is the modal's Enter on a hit), so
+// it takes no `--background`: in the background it would do nothing at all.
+
+import { withMaestroClient } from '../services/maestro-client';
+import {
+	errorFrameMessage,
+	failCommand,
+	failFromError,
+	resolveAgentOrFail,
+} from '../services/session-command';
+import { formatSuccess } from '../output/formatter';
+import { formatRelativeTime } from '../../shared/formatters';
+import { collapseWhitespace } from '../../shared/stringUtils';
+import {
+	RECALL_DEFAULT_CLI_LIMIT,
+	RECALL_MAX_CLI_LIMIT,
+	normalizeRecallCommandResult,
+	type RecallCommandRequest,
+	type RecallCommandResult,
+	type RecallWireHit,
+} from '../../shared/recallCommands';
+
+/**
+ * How long the CLI waits for the desktop's answer. Past main's own renderer
+ * deadline (15 s in `tabCallbacks.ts`), so a renderer that never answers is
+ * reported with main's fallback text rather than as a bare timeout.
+ */
+export const RECALL_CLI_REPLY_MS = 20_000;
+
+export interface RecallSearchOptions {
+	regex?: boolean;
+	caseSensitive?: boolean;
+	/** Agent ids or names (exact or unique prefix); repeatable or comma lists. */
+	agent?: string[];
+	limit?: string;
+	json?: boolean;
+}
+
+export interface RecallOpenOptions {
+	query?: string;
+	regex?: boolean;
+	json?: boolean;
+}
+
+/** Send one Recall verb and hand back the desktop's answer, or exit. */
+async function sendRecallCommand(
+	request: RecallCommandRequest,
+	json?: boolean
+): Promise<RecallCommandResult> {
+	let raw: unknown;
+	try {
+		raw = await withMaestroClient((client) =>
+			client.sendCommand<unknown>(
+				{ type: 'recall_command', ...request },
+				'recall_command_result',
+				RECALL_CLI_REPLY_MS
+			)
+		);
+	} catch (error) {
+		return failFromError(error, json);
+	}
+	const frameError = errorFrameMessage(raw);
+	if (frameError) return failCommand(frameError, json);
+	const result = normalizeRecallCommandResult(raw);
+	// Outside the try, so the desktop's own refusal ("Recall is off", "no such
+	// message") is what gets reported rather than being re-caught and re-worded.
+	if (!result.success) return failCommand(result.error || 'Recall failed', json);
+	return result;
+}
+
+/** `--agent a,b --agent c` -> resolved agent ids, in order, without repeats. */
+function resolveAgentFilter(values: string[] | undefined, json?: boolean): string[] | undefined {
+	const names = (values ?? [])
+		.flatMap((value) => value.split(','))
+		.map((value) => value.trim())
+		.filter(Boolean);
+	if (names.length === 0) return undefined;
+	return [...new Set(names.map((name) => resolveAgentOrFail(name, json)))];
+}
+
+/** `--limit` as typed -> a whole number in range, or exit. */
+function parseLimit(raw: string | undefined, json?: boolean): number {
+	if (raw === undefined) return RECALL_DEFAULT_CLI_LIMIT;
+	const text = raw.trim();
+	const limit = /^\d+$/.test(text) ? Number(text) : NaN;
+	if (!Number.isInteger(limit) || limit < 1 || limit > RECALL_MAX_CLI_LIMIT) {
+		return failCommand(
+			`Invalid limit "${raw}". Use a whole number from 1 to ${RECALL_MAX_CLI_LIMIT}.`,
+			json
+		);
+	}
+	return limit;
+}
+
+/** One hit as one line, with the ids `recall open` takes at the end. */
+export function describeRecallHit(hit: RecallWireHit): string {
+	const when = hit.timestamp > 0 ? formatRelativeTime(hit.timestamp) : 'unknown time';
+	const tab = `${hit.tabName || 'Untitled tab'}${hit.closed ? ' (closed)' : ''}`;
+	const speaker = hit.speaker || 'Other';
+	const snippet = collapseWhitespace(hit.snippet);
+	return `${when}  ${hit.agentName || hit.agentId} / ${tab}  ${speaker}: ${snippet}  [${hit.agentId} ${hit.tabId} ${hit.logId}]`;
+}
+
+/**
+ * `maestro-cli recall search <query...>` - search every agent's messages (or
+ * only `--agent`'s), newest first. No hits is an answer, not an error.
+ */
+export async function recallSearch(
+	queryWords: string[],
+	options: RecallSearchOptions
+): Promise<void> {
+	const query = queryWords.join(' ').trim();
+	if (!query) failCommand('A search query is required', options.json);
+	const limit = parseLimit(options.limit, options.json);
+	const agentIds = resolveAgentFilter(options.agent, options.json);
+
+	const result = await sendRecallCommand(
+		{
+			action: 'search',
+			query,
+			limit,
+			...(options.regex ? { regex: true } : {}),
+			...(options.caseSensitive ? { caseSensitive: true } : {}),
+			...(agentIds ? { agentIds } : {}),
+		},
+		options.json
+	);
+	const hits = [...(result.hits ?? [])].sort((a, b) => b.timestamp - a.timestamp);
+	const totalMatches = result.totalMatches ?? hits.length;
+	const truncated = result.truncated ?? totalMatches > hits.length;
+
+	if (options.json) {
+		console.log(
+			JSON.stringify(
+				{
+					success: true,
+					query,
+					hits,
+					totalMatches,
+					truncated,
+					...(result.agentCount !== undefined ? { agentCount: result.agentCount } : {}),
+				},
+				null,
+				2
+			)
+		);
+		return;
+	}
+	if (hits.length === 0) {
+		console.log(`No messages match "${query}"`);
+		return;
+	}
+	for (const hit of hits) console.log(describeRecallHit(hit));
+	const agents = result.agentCount !== undefined ? ` across ${result.agentCount} agent(s)` : '';
+	console.log(
+		`${totalMatches} match${totalMatches === 1 ? '' : 'es'}${agents}` +
+			(truncated
+				? `, showing the newest ${hits.length} (raise --limit, up to ${RECALL_MAX_CLI_LIMIT})`
+				: '')
+	);
+	console.log('Open one with: maestro-cli recall open <agentId> <tabId> <logId>');
+}
+
+/**
+ * `maestro-cli recall open <agentId> <tabId> <logId>` - take the desktop to
+ * that message, reopening its tab first when it was closed. `--query` seeds
+ * the tab's Find bar so every match stays highlighted.
+ */
+export async function recallOpen(
+	agent: string,
+	tabId: string,
+	logId: string,
+	options: RecallOpenOptions
+): Promise<void> {
+	const agentId = resolveAgentOrFail(agent, options.json);
+	const tab = tabId.trim();
+	const log = logId.trim();
+	if (!tab || !log) failCommand('recall open needs a tab id and a message id', options.json);
+	const query = options.query?.trim();
+
+	const result = await sendRecallCommand(
+		{
+			action: 'open',
+			agentId,
+			tabId: tab,
+			logId: log,
+			...(query ? { query } : {}),
+			...(options.regex ? { regex: true } : {}),
+		},
+		options.json
+	);
+	const opened = result.opened ?? { agentId, tabId: tab, logId: log, reopened: false };
+
+	if (options.json) {
+		console.log(JSON.stringify({ success: true, ...opened }));
+		return;
+	}
+	console.log(
+		formatSuccess(
+			`Opened message ${opened.logId} in tab ${opened.tabId} of ${opened.agentId}` +
+				(opened.reopened ? ' (reopened the closed tab first)' : '')
+		)
+	);
+}
