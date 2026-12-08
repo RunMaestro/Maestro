@@ -173,6 +173,38 @@ This is different from **Context: Compact** above. The automatic path keeps you 
 
 Auto Run tasks are not compacted automatically.
 
+### Your Prompts After a Compaction
+
+A compaction in place replaces the conversation with a summary. A summary can paraphrase what you asked, or drop the request that was in progress. Here is how each provider handles your own prompts:
+
+| Provider            | Your prompts after a compaction                                                                                          |
+| ------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **Claude Code**     | Maestro gives them back. A small hook in the Claude sessions Maestro starts adds your recent prompts back word for word. |
+| **Codex**           | Built in. Codex keeps your newest messages word for word through a compaction, up to about 20,000 tokens.                |
+| **Other providers** | Not covered. They may keep only the summary.                                                                             |
+
+What the Claude Code hook adds back:
+
+- **Your last 12 prompts**, up to about 6,000 characters, oldest first. Your latest prompt is always last and marked as the current ask.
+- **Prompts that start with `pin:`**, listed apart. They are picked newest first, up to about 4,000 characters, and listed oldest first. An older pin that does not fit and is not among your last 12 prompts is counted in a note, so the model knows it exists. It stays in the transcript.
+- **Scheduled task prompts.** A prompt a scheduled task sent counts as yours, labeled `[scheduled task <id>]`.
+- Each prompt is cut at 2,500 characters, with a note that the full text is in the transcript.
+
+It leaves out tool output, shell commands, notifications and slash commands such as `/compact`. It tells the model these are your earlier words, not new requests.
+
+About the hook:
+
+- It lives in Maestro's data folder, under `claude-hooks/`, and Maestro rewrites it when it updates.
+- It loads only in the Claude sessions Maestro starts, through Claude's `--settings` flag. Your own `~/.claude/settings.json` and the Claude sessions you start yourself are not changed.
+- It runs only after a compaction, and it never blocks one. If it fails, the compaction goes ahead as before.
+- It covers compactions in place: Claude's own and Maestro's Automatic Compaction. **Context: Compact** opens a new tab from a summary, so it is not covered.
+- It applies to agents the Maestro desktop app starts on this computer. These do not get it:
+  - Agents on an SSH remote.
+  - Agents that use native control.
+  - Cue runs and a headless `maestro-cli host`.
+  - An agent whose Custom Arguments already pass `--settings`. It keeps its own settings instead.
+- On Windows it needs Node.js on your PATH, because the hook runs with `node`. Without it, Claude starts without the hook.
+
 ### How Compaction Works
 
 Compaction uses a multi-pass approach to handle conversations of any size:

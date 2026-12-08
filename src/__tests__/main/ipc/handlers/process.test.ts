@@ -53,6 +53,11 @@ import {
 	createPending,
 	resolvePending,
 } from '../../../../main/permission-relay/registry';
+import { ensureCompactRefeedHook } from '../../../../main/claude-compact-refeed';
+vi.mock('../../../../main/claude-compact-refeed', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../main/claude-compact-refeed')>()),
+	ensureCompactRefeedHook: vi.fn().mockResolvedValue(null),
+}));
 /**
  * Tests for the process IPC handlers
  *
@@ -2225,6 +2230,110 @@ describe('process IPC handlers', () => {
 		// integration story for the binary swap is exercised via manual QA - the
 		// swap depends on fs.existsSync + an actual snapshot which is awkward to
 		// stub at the IPC layer.)
+		describe('compact re-feed hook', () => {
+			const claudeAgent = {
+				id: 'claude-code',
+				name: 'Claude Code',
+				command: 'claude',
+				path: '/opt/homebrew/bin/claude',
+				args: ['--print', '--verbose', '--output-format', 'stream-json'],
+				requiresPty: false,
+			};
+			const settingsPath = '/data/claude-hooks/compact-refeed-settings.json';
+			const spawnClaude = (extra: Record<string, unknown> = {}) =>
+				handlers.get('process:spawn')!({} as any, {
+					sessionId: 'refeed-session',
+					toolType: 'claude-code',
+					cwd: '/test',
+					command: 'claude',
+					args: claudeAgent.args,
+					prompt: 'hi',
+					...extra,
+				});
+
+			it('loads the hook through --settings on a local Claude Code launch', async () => {
+				vi.mocked(ensureCompactRefeedHook).mockResolvedValueOnce(settingsPath);
+				mockAgentDetector.getAgent.mockResolvedValue(claudeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4301, success: true });
+
+				await spawnClaude();
+
+				const args: string[] = mockProcessManager.spawn.mock.calls[0][0].args;
+				expect(args.slice(args.indexOf('--settings'), args.indexOf('--settings') + 2)).toEqual([
+					'--settings',
+					settingsPath,
+				]);
+			});
+
+			it('keeps the settings an agent names in its own arguments', async () => {
+				vi.mocked(ensureCompactRefeedHook).mockResolvedValueOnce(settingsPath);
+				mockAgentDetector.getAgent.mockResolvedValue(claudeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4302, success: true });
+
+				await spawnClaude({ args: [...claudeAgent.args, '--settings', '/mine.json'] });
+
+				const args: string[] = mockProcessManager.spawn.mock.calls[0][0].args;
+				expect(args.filter((arg) => arg === '--settings')).toHaveLength(1);
+				expect(args).toContain('/mine.json');
+				expect(args).not.toContain(settingsPath);
+			});
+
+			it('launches without the hook when it is unavailable', async () => {
+				vi.mocked(ensureCompactRefeedHook).mockResolvedValueOnce(null);
+				mockAgentDetector.getAgent.mockResolvedValue(claudeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4303, success: true });
+
+				await spawnClaude();
+
+				expect(mockProcessManager.spawn).toHaveBeenCalledTimes(1);
+				expect(mockProcessManager.spawn.mock.calls[0][0].args).not.toContain('--settings');
+			});
+
+			it('leaves Codex alone, which keeps user messages through compaction itself', async () => {
+				mockAgentDetector.getAgent.mockResolvedValue({
+					id: 'codex',
+					path: '/usr/bin/codex',
+					requiresPty: false,
+				});
+				mockProcessManager.spawn.mockReturnValue({ pid: 4304, success: true });
+
+				await handlers.get('process:spawn')!({} as any, {
+					sessionId: 'refeed-codex',
+					toolType: 'codex',
+					cwd: '/test',
+					command: 'codex',
+					args: [],
+					prompt: 'hi',
+				});
+
+				expect(ensureCompactRefeedHook).not.toHaveBeenCalled();
+			});
+
+			it('skips an SSH launch, which cannot read a file on this machine', async () => {
+				mockAgentDetector.getAgent.mockResolvedValue(claudeAgent);
+				mockProcessManager.spawn.mockReturnValue({ pid: 4305, success: true });
+				mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+					key === 'sshRemotes'
+						? [
+								{
+									id: 'remote-1',
+									name: 'Dev Server',
+									host: 'dev.example.com',
+									port: 22,
+									username: 'devuser',
+									privateKeyPath: '',
+									enabled: true,
+								},
+							]
+						: defaultValue
+				);
+
+				await spawnClaude({ sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' } });
+
+				expect(ensureCompactRefeedHook).not.toHaveBeenCalled();
+			});
+		});
+
 		describe('Batch Mode gating', () => {
 			const claudeCodeAgent = {
 				id: 'claude-code',
@@ -2316,6 +2425,8 @@ describe('process IPC handlers', () => {
 						assertActive: authority.assertActive,
 						dispose: vi.fn(),
 					}));
+				const refeedSettings = '/data/claude-hooks/compact-refeed-settings.json';
+				vi.mocked(ensureCompactRefeedHook).mockResolvedValueOnce(refeedSettings);
 				const releases: Array<() => void> = [];
 				let pending: Promise<void> | undefined;
 				let rotated: Promise<void> | undefined;
@@ -2370,6 +2481,9 @@ describe('process IPC handlers', () => {
 					}
 					expect(mockProcessManager.spawn).toHaveBeenCalledTimes(2);
 					expect(mockProcessManager.spawn.mock.calls[1][0].args).toContain('--print');
+					// The API replay keeps the compact re-feed hook the maestro-p turn had.
+					const replayArgs: string[] = mockProcessManager.spawn.mock.calls[1][0].args;
+					expect(replayArgs[replayArgs.indexOf('--settings') + 1]).toBe(refeedSettings);
 					expect(mockProcessManager.spawn.mock.calls[1][0].customEnvVars).not.toHaveProperty(
 						CALLER_RUN_PROOF_FILE_ENV_VAR
 					);

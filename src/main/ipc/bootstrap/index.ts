@@ -61,6 +61,7 @@ import {
 	registerCueBackupHandlers,
 	registerCueBundleHandlers,
 	registerWakatimeHandlers,
+	registerMemoryKitHandlers,
 	registerFeedbackHandlers,
 	registerMaestroCliHandlers,
 	registerPromptsHandlers,
@@ -664,6 +665,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Register WakaTime handlers (CLI check, API key validation)
 	registerWakatimeHandlers(deps.wakatimeManager);
+
+	// Register Memory Agent handlers (install agent-memory-kit for a new agent)
+	registerMemoryKitHandlers();
 
 	// Register Maestro CLI handlers (status check + install/update)
 	registerMaestroCliHandlers(deps.maestroCliManager);

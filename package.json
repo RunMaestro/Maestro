@@ -179,6 +179,10 @@
 					"to": "scripts/pianola-sandbox/sandbox_runner.py"
 				},
 				{
+					"from": "scripts/agent-memory-kit",
+					"to": "agent-memory-kit"
+				},
+				{
 					"from": "src/prompts/pianola-program-loop",
 					"to": "prompts/core/pianola-program-loop",
 					"filter": [
@@ -321,6 +325,10 @@
 				{
 					"from": "scripts/pianola-sandbox/sandbox_runner.py",
 					"to": "scripts/pianola-sandbox/sandbox_runner.py"
+				},
+				{
+					"from": "scripts/agent-memory-kit",
+					"to": "agent-memory-kit"
 				},
 				{
 					"from": "src/prompts/pianola-program-loop",

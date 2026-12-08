@@ -338,8 +338,10 @@ export interface UseDebouncedPersistenceReturn {
 	 * Resolves once the write is done (a failed write is logged and still
 	 * resolves; `isPending` stays set for the retry). Callers that must answer
 	 * only after the change is on disk, like `maestro-cli tab reopen`, await it.
+	 * The value is true only when the flushed snapshot is confirmed on disk; a
+	 * caller that must report the outcome reads it, the others ignore it.
 	 */
-	flushNow: (latestSessions?: Session[]) => Promise<void>;
+	flushNow: (latestSessions?: Session[]) => Promise<boolean>;
 }
 
 /** Default debounce delay in milliseconds */
@@ -450,7 +452,7 @@ export function useDebouncedPersistence(
 	const flushRequestedRef = useRef(false);
 	// Callers of a flush that was folded into the rerun above: they resolve when
 	// that rerun has written, not when the older in-flight write lands.
-	const rerunWaitersRef = useRef<Array<() => void>>([]);
+	const rerunWaitersRef = useRef<Array<(persisted: boolean) => void>>([]);
 
 	// Snapshot of the sessions array as it existed at the previous flush.
 	// Captured from the successful initial load. If this hook did not observe
@@ -640,35 +642,39 @@ export function useDebouncedPersistence(
 	 * timer callback - there's no caller above that could meaningfully
 	 * handle it, and an unhandled rejection here would just produce noise.
 	 */
-	const persistSessions = useCallback(async (): Promise<void> => {
+	// Resolves true only when this snapshot (or, for a caller that joined a flush in
+	// progress, the rerun that carries its change) is confirmed on disk.
+	const persistSessions = useCallback(async (): Promise<boolean> => {
 		// Reconnect is control flow. Keep the dirty streak without producing a
 		// rejected invoke for every background flush; connected retries it below.
-		if (!isBridgeTransportReady() || uncertainBaselineRef.current) return;
+		if (!isBridgeTransportReady() || uncertainBaselineRef.current) return false;
 		if (flushingRef.current) {
 			flushRequestedRef.current = true;
-			return new Promise<void>((resolve) => rerunWaitersRef.current.push(resolve));
+			return new Promise<boolean>((resolve) => rerunWaitersRef.current.push(resolve));
 		}
 
 		flushingRef.current = true;
 		const snapshot = sessionsRef.current;
 		const recoveryGeneration = recoveryGenerationRef.current;
 		attemptedSessionsRef.current = snapshot;
+		let persisted = false;
 		try {
 			await persistInternal();
-			if (recoveryGeneration !== recoveryGenerationRef.current) return;
+			if (recoveryGeneration !== recoveryGenerationRef.current) return false;
+			persisted = true;
 			uncertainBaselineRef.current = null;
 			if (sessionsRef.current === snapshot && !flushRequestedRef.current) {
 				isPendingRef.current = false;
 				if (mountedRef.current) setIsPending(false);
 			}
 		} catch (err) {
-			if (recoveryGeneration !== recoveryGenerationRef.current) return;
+			if (recoveryGeneration !== recoveryGenerationRef.current) return false;
 			const uncertain = isBridgeTransportError(err)
 				? err.submission === 'unknown'
 				: err instanceof Error && err.message.startsWith('Submission uncertainty:');
 			if (uncertain) uncertainBaselineRef.current = snapshot;
 			if (mountedRef.current) setIsPending(true);
-			if (isExpectedBridgeError(err)) return;
+			if (isExpectedBridgeError(err)) return false;
 			logger.warn('[Persistence] flush failed; pending changes retained for retry', undefined, err);
 			// persistInternal throws a "recoverable disk error" only when the main
 			// process deliberately returned false from setAll/setMany (e.g. a
@@ -691,14 +697,16 @@ export function useDebouncedPersistence(
 			flushingRef.current = false;
 			const waiters = rerunWaitersRef.current;
 			rerunWaitersRef.current = [];
-			const release = () => waiters.forEach((resolve) => resolve());
+			// A waiter's change rides the rerun when one was requested, so it gets the rerun's outcome.
+			const release = (outcome: boolean) => waiters.forEach((resolve) => resolve(outcome));
 			if (flushRequestedRef.current) {
 				flushRequestedRef.current = false;
 				void persistSessions().then(release);
 			} else {
-				release();
+				release(persisted);
 			}
 		}
+		return persisted;
 	}, [persistInternal]);
 
 	/**
@@ -734,7 +742,8 @@ export function useDebouncedPersistence(
 			if (isPendingRef.current) {
 				return persistSessions();
 			}
-			return Promise.resolve();
+			// Nothing pending: what is stored is already current.
+			return Promise.resolve(true);
 		},
 		[persistSessions]
 	);

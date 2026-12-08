@@ -87,6 +87,7 @@ import { registerCueBundleHandlers } from './cue-bundle';
 import { registerPianolaHandlers, PianolaHandlerDependencies } from './pianola';
 import { registerPluginsHandlers, PluginsHandlerDependencies } from './plugins';
 import { registerWakatimeHandlers } from './wakatime';
+import { registerMemoryKitHandlers } from './memory-kit';
 import { registerCoworkingHandlers } from './coworking';
 import { registerBrowserSessionHandlers } from './browser-session';
 import { registerCotExportHandlers } from './cot-export';
@@ -185,6 +186,7 @@ export type { PianolaHandlerDependencies };
 export { registerPluginsHandlers };
 export type { PluginsHandlerDependencies };
 export { registerWakatimeHandlers };
+export { registerMemoryKitHandlers };
 export { registerCoworkingHandlers };
 export { registerBrowserSessionHandlers };
 // Registered from setupIpcHandlers() only. See the header of ./cot-export.ts.

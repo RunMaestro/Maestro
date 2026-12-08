@@ -866,6 +866,11 @@ const mockMaestro = {
 		checkCli: vi.fn().mockResolvedValue({ available: false }),
 		validateApiKey: vi.fn().mockResolvedValue({ valid: false }),
 	},
+	memoryKit: {
+		prepare: vi.fn().mockResolvedValue({ success: true, memoryName: 'agent', output: '' }),
+		finish: vi.fn().mockResolvedValue({ success: true, memoryName: 'agent', output: '' }),
+		release: vi.fn().mockResolvedValue({ success: true, memoryName: 'agent', output: '' }),
+	},
 	cue: {
 		getSettings: vi.fn().mockResolvedValue({
 			timeout_minutes: 30,

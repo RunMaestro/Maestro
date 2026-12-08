@@ -93,7 +93,7 @@ export interface UseSessionCrudReturn {
 		harnessControlMode?: HarnessControlMode,
 		/** Permission mode for the fresh initial tab; omitted for ordinary new agents. */
 		permissionMode?: AITab['permissionMode']
-	) => Promise<void>;
+	) => Promise<string | undefined>;
 	/** Opens the delete agent confirmation modal */
 	deleteSession: (id: string) => void;
 	/** Deletes entire worktree group and all its agents */
@@ -331,9 +331,12 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 
 				setActiveFocus('main');
 				setTimeout(() => inputRef.current?.focus(), 50);
+				// The created agent's id, so a caller (the Memory Agent flow) acts on exactly this agent.
+				return newId;
 			} catch (error) {
 				logger.error('Failed to create session:', undefined, error);
 			}
+			return undefined;
 		},
 		[
 			setSessions,

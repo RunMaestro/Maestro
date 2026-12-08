@@ -65,6 +65,22 @@ describe('NewAgentChoiceModal', () => {
 		expect(props.onWizardSetup).toHaveBeenCalledTimes(1);
 	});
 
+	it('shows no Memory Agent tile unless onMemorySetup is given', () => {
+		renderModal();
+		expect(screen.queryByTestId('memory-setup-tile')).toBeNull();
+	});
+
+	it('adds a third Memory Agent tile that closes and fires onMemorySetup', () => {
+		const onMemorySetup = vi.fn();
+		const props = renderModal({ onMemorySetup });
+		const grid = screen.getByTestId('manual-setup-tile').parentElement as HTMLElement;
+		expect(grid).toHaveClass('grid-cols-3');
+		fireEvent.click(screen.getByTestId('memory-setup-tile'));
+		expect(props.onClose).toHaveBeenCalledTimes(1);
+		expect(onMemorySetup).toHaveBeenCalledTimes(1);
+		expect(props.onManualSetup).not.toHaveBeenCalled();
+	});
+
 	it('disables the wizard tile when the wizard is unavailable', () => {
 		const props = renderModal({ wizardAvailable: false });
 		const tile = screen.getByTestId('wizard-setup-tile');

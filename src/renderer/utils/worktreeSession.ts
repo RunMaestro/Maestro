@@ -9,6 +9,7 @@ import type { Session, AITab, ThinkingMode } from '../types';
 import { generateId } from './ids';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { permissionModeFields } from './tabHelpers/focusFields';
+import { stripMemorySessionMessage } from '../../shared/memoryKit';
 
 /**
  * Parameters for building a worktree Session object.
@@ -159,7 +160,10 @@ export function buildWorktreeSession(params: BuildWorktreeSessionParams): Sessio
 		// timeline and compaction threshold disagreeing across a worktree split.
 		contextWindowSource: isLegacy ? undefined : params.parentSession.contextWindowSource,
 		nudgeMessage: isLegacy ? undefined : params.parentSession.nudgeMessage,
-		newSessionMessage: isLegacy ? undefined : params.parentSession.newSessionMessage,
+		// A worktree child never inherits its parent's Memory Agent identity.
+		newSessionMessage: isLegacy
+			? undefined
+			: stripMemorySessionMessage(params.parentSession.newSessionMessage),
 		autoRunFolderPath: isLegacy ? undefined : params.parentSession.autoRunFolderPath,
 	} as Session;
 }

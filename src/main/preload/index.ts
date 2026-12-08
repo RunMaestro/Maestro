@@ -71,6 +71,7 @@ import { createCueBundleApi } from './cueBundle';
 import { createPianolaApi } from './pianola';
 import { createPluginsApi } from './plugins';
 import { createWakatimeApi } from './wakatime';
+import { createMemoryKitApi } from './memoryKit';
 import { createMaestroCliApi } from './maestroCli';
 import { createPromptsApi } from './prompts';
 import { createMemoryApi } from './memory';
@@ -301,6 +302,9 @@ contextBridge.exposeInMainWorld('maestro', {
 	// WakaTime API (CLI check, API key validation)
 	wakatime: createWakatimeApi(),
 
+	// Memory Agent API (install agent-memory-kit)
+	memoryKit: createMemoryKitApi(),
+
 	// Maestro CLI API (status + install/update)
 	maestroCli: createMaestroCliApi(),
 	// Core Prompts API (view, edit, reset system prompts)
@@ -435,6 +439,8 @@ export {
 	createPluginsApi,
 	// WakaTime
 	createWakatimeApi,
+	// Memory Agent
+	createMemoryKitApi,
 	// Maestro CLI
 	createMaestroCliApi,
 	// Core Prompts
@@ -727,6 +733,10 @@ export type {
 	// From wakatime
 	WakatimeApi,
 } from './wakatime';
+export type {
+	// From memoryKit
+	MemoryKitApi,
+} from './memoryKit';
 export type {
 	// From maestroCli
 	MaestroCliApi,

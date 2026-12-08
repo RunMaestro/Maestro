@@ -17,6 +17,13 @@ import {
 	type DesktopAgentImportDeps,
 } from '../../../federation/import-agent';
 import { captureException } from '../../../utils/sentry';
+import { finishMemoryKit, prepareMemoryKit } from '../../../memory-kit';
+import {
+	combineSessionMessages,
+	MEMORY_AGENT_SSH_REFUSAL,
+	memoryAgentSessionMessage,
+	stripMemorySessionMessage,
+} from '../../../../shared/memoryKit';
 import type { CreateSessionConfig } from '../../types';
 import type {
 	WebClient,
@@ -80,7 +87,8 @@ export function handleCreateSession(
 		return;
 	}
 
-	if (!ctx.callbacks.createSession) {
+	const createSession = ctx.callbacks.createSession;
+	if (!createSession) {
 		ctx.sendError(client, 'Session creation not configured');
 		return;
 	}
@@ -138,34 +146,143 @@ export function handleCreateSession(
 	if (message.harnessControlMode === 'native' || message.harnessControlMode === 'current') {
 		config.harnessControlMode = message.harnessControlMode;
 	}
-	const hasConfig = Object.keys(config).length > 0;
-
-	ctx.callbacks
-		.createSession(
+	// Read when called: the Memory Agent path adds the naming line to config first.
+	const create = () =>
+		createSession(
 			name,
 			toolType,
 			cwd,
 			groupId,
-			hasConfig ? config : undefined,
+			Object.keys(config).length > 0 ? config : undefined,
 			readBackgroundField(message)
-		)
-		.then((result) => {
-			ctx.send(client, {
-				type: 'create_session_result',
-				success: !!result,
-				sessionId: result?.sessionId,
-				...(!result && { error: 'Maestro did not confirm that the new agent was saved.' }),
-				requestId: message.requestId,
-			});
-		})
-		.catch((error) => {
-			ctx.send(client, {
-				type: 'create_session_result',
-				success: false,
-				error: error.message,
-				requestId: message.requestId,
-			});
+		);
+	const reply = (result: { sessionId: string } | null, memory?: MemoryCreateOutcome) =>
+		ctx.send(client, {
+			type: 'create_session_result',
+			success: !!result,
+			sessionId: result?.sessionId,
+			...(!result && { error: 'Maestro did not confirm that the new agent was saved.' }),
+			...(memory ? { memory } : {}),
+			requestId: message.requestId,
 		});
+	const replyError = (error: Error) =>
+		ctx.send(client, {
+			type: 'create_session_result',
+			success: false,
+			error: error.message,
+			requestId: message.requestId,
+		});
+
+	if (message.memoryAgent !== true) {
+		// A copy (duplicate-agent) never keeps another Memory Agent's naming line.
+		const stripped = stripMemorySessionMessage(config.newSessionMessage);
+		if (stripped !== undefined) config.newSessionMessage = stripped;
+		else delete config.newSessionMessage;
+		create()
+			.then((result) => reply(result))
+			.catch(replyError);
+		return;
+	}
+
+	// `create-agent --memory`: the same steps as the Memory Agent tile.
+	createMemoryAgent(ctx, name, toolType, cwd, config, create)
+		.then(({ result, memory }) => reply(result, memory))
+		.catch(replyError);
+}
+
+interface MemoryCreateOutcome {
+	success: boolean;
+	memoryName?: string;
+	error?: string;
+}
+
+/**
+ * `maestro-cli create-agent --memory`. prepareMemoryKit() reserves the name
+ * and installs the files before the agent exists, the agent is created with the naming
+ * line first in its New Session Message, then finishMemoryKit() binds the name to its
+ * id. A failed prepare still creates the agent (without memory) and reports why. An SSH
+ * agent is refused before anything is created (Memory Agents are local-only).
+ */
+async function createMemoryAgent(
+	ctx: MessageHandlerContext,
+	name: string,
+	toolType: string,
+	cwd: string,
+	config: CreateSessionConfig,
+	create: () => Promise<{ sessionId: string } | null>
+): Promise<{ result: { sessionId: string } | null; memory: MemoryCreateOutcome }> {
+	// Refused before anything is created, so a failed command never leaves an agent behind.
+	if (config.sessionSshRemoteConfig?.enabled) throw new Error(MEMORY_AGENT_SSH_REFUSAL);
+	// A copied naming line is never kept: only a prepared memory name adds one.
+	const original = stripMemorySessionMessage(config.newSessionMessage);
+	if (original !== undefined) config.newSessionMessage = original;
+	else delete config.newSessionMessage;
+	const prepared = await prepareMemoryKit({ cwd, agentName: name, toolType });
+	if (!prepared.success) {
+		return { result: await create(), memory: { success: false, error: prepared.error } };
+	}
+	config.newSessionMessage = combineSessionMessages(
+		memoryAgentSessionMessage(prepared.memoryName),
+		original
+	);
+	const result = await create();
+	if (!result?.sessionId) {
+		// No id is not proof of a refusal: the desktop answers null on a timeout too, and the
+		// agent may still appear. Its reserved name is kept, never handed to another agent.
+		return {
+			result,
+			memory: {
+				success: false,
+				memoryName: prepared.memoryName,
+				error: `the agent was not created, or the desktop did not answer in time; memory name ${prepared.memoryName} stays reserved`,
+			},
+		};
+	}
+
+	const finished = await finishMemoryKit({
+		cwd,
+		memoryName: prepared.memoryName,
+		agentId: result.sessionId,
+	});
+	if (finished.success)
+		return { result, memory: { success: true, memoryName: prepared.memoryName } };
+
+	// Take only the naming line back out of the agent's CURRENT message (the desktop strips
+	// it there), so an edit the user made while finish ran is kept.
+	// A rejected cleanup is reported with the rest; the reply still carries the new agent's id,
+	// so a retry never creates a second agent.
+	let restoreError: string | undefined;
+	if (ctx.callbacks.updateSessionConfig) {
+		try {
+			const patched = await ctx.callbacks.updateSessionConfig(result.sessionId, {
+				stripMemoryNamingLine: true,
+			});
+			if (!patched.success) restoreError = patched.error ?? 'unknown error';
+		} catch (error) {
+			// The agent exists, so the reply still carries its id; the failure is reported too.
+			captureException(error instanceof Error ? error : new Error(String(error)), {
+				extra: {
+					area: 'web-server',
+					handler: 'create_session',
+					operation: 'stripMemoryNamingLine',
+					agentId: result.sessionId,
+				},
+			});
+			restoreError = error instanceof Error ? error.message : String(error);
+		}
+	} else {
+		restoreError = 'session config updates not configured';
+	}
+	return {
+		result,
+		memory: {
+			success: false,
+			memoryName: prepared.memoryName,
+			error: restoreError
+				? `${finished.error}; the naming line could not be removed from the New Session Message: ${restoreError}`
+				: finished.error,
+		},
+	};
 }
 
 /**

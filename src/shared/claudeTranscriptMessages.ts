@@ -21,7 +21,11 @@ interface TranscriptLine {
 }
 
 /** Command bookkeeping Claude Code writes as a user line around slash commands. */
-const COMMAND_LINE_PREFIXES = ['<command-name>', '<command-message>', '<local-command-stdout>'];
+export const COMMAND_LINE_PREFIXES = [
+	'<command-name>',
+	'<command-message>',
+	'<local-command-stdout>',
+];
 
 function isToolResultOnly(content: unknown): boolean {
 	return (

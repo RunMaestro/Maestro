@@ -25,6 +25,7 @@ import {
 import { parseProcessId } from '../client/bridge-frames';
 import { parseClosedTabCommandRequest } from '../../closedTabCommands';
 import { parseSteeringCommandRequest } from '../../autoRunSteeringCommands';
+import { MEMORY_AGENT_HEADLESS_REFUSAL } from '../../memoryKit';
 import type { ThinkingMode, UsageStats } from '../../types';
 import type {
 	AgentCreateInput,
@@ -589,6 +590,9 @@ export function createRequestHandler(
 
 			// -- agents -----------------------------------------------------
 			case 'create_session': {
+				// A Memory Agent needs the desktop's memory kit; refuse before any agent exists.
+				if (message.memoryAgent === true)
+					return refusal('create_session_result', MEMORY_AGENT_HEADLESS_REFUSAL);
 				const result = await client.agents.create({
 					...agentInputFromMessage(message),
 					...(obj(message.sessionSshRemoteConfig)
