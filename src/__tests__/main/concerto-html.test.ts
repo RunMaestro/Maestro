@@ -209,6 +209,22 @@ describe('Concerto HTML document protocol', () => {
 		const csp = response.headers.get('content-security-policy');
 		expect(csp).toBe(CODEX_VISUALIZATION_CSP);
 		expect(csp).toContain('https://unpkg.com');
+		// The skill's chart engine (`mountChart`) loads from its component host;
+		// without it every chart fragment's module script fails to import.
+		const directive = (name: string) =>
+			csp
+				?.split('; ')
+				.find((d) => d.startsWith(`${name} `))
+				?.split(' ') ?? [];
+		expect(directive('script-src')).toContain(
+			'https://persistent.oaistatic.com/plugins/visualize/'
+		);
+		expect(directive('style-src')).toContain(
+			'https://persistent.oaistatic.com/plugins/visualize/charts/'
+		);
+		expect(directive('img-src')).not.toContain(
+			'https://persistent.oaistatic.com/plugins/visualize/'
+		);
 		expect(csp).toContain('connect-src blob: data:');
 		expect(csp).toContain("webrtc 'block'");
 		expect(csp).toContain('sandbox allow-scripts');
