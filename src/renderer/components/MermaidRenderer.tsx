@@ -3,7 +3,7 @@ import mermaid from 'mermaid';
 import DOMPurify from 'dompurify';
 import type { Theme } from '../types';
 import { logger } from '../utils/logger';
-import { normalizeMermaidSource } from '../../shared/mermaidSource';
+import { prepareMermaidSource } from '../../shared/mermaidSource';
 import { expandSvgViewBoxToContent } from '../utils/svgViewBox';
 import { repairDiagramLabelContrast } from '../utils/diagramLabelContrast';
 import {
@@ -426,12 +426,12 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 
 			try {
 				// Pre-validate chart syntax before render to prevent DOM pollution.
-				// `normalizeMermaidSource` first repairs the `@`-in-a-label case
-				// mermaid's edge-id lexer rule rejects (see that module); the
-				// error branch below still shows the author's original source.
-				const trimmed = normalizeMermaidSource(chart.trim());
+				// `prepareMermaidSource` repairs the grammar traps agents fall into
+				// (see mermaidSource / mermaidDiagramRepairs); the error branch
+				// below still shows the author's original source.
+				let trimmed: string;
 				try {
-					await mermaid.parse(trimmed);
+					trimmed = await prepareMermaidSource(chart.trim(), (text) => mermaid.parse(text));
 				} catch (parseErr) {
 					if (cancelled) return;
 					const detail = parseErr instanceof Error ? parseErr.message : 'Invalid mermaid syntax';
