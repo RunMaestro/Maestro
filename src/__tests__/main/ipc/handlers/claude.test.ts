@@ -2387,8 +2387,7 @@ not valid json at all
 
 		it('shares one scan between concurrent requests for the same project', async () => {
 			await listSessionFiles(['a.jsonl']);
-			const { loadStatsCache, STATS_CACHE_VERSION } =
-				await import('../../../../main/utils/statsCache');
+			const { loadStatsCache } = await import('../../../../main/utils/statsCache');
 			vi.mocked(loadStatsCache).mockResolvedValue(null);
 
 			const handler = handlers.get('claude:getProjectStats')!;
@@ -2465,7 +2464,7 @@ not valid json at all
 		});
 
 		it('carries forward an unfinished earlier upgrade baseline across a version bump', async () => {
-			const fs = await listSessionFiles(['done6.jsonl', 'stale5.jsonl']);
+			await listSessionFiles(['done6.jsonl', 'stale5.jsonl']);
 			const { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } =
 				await import('../../../../main/utils/statsCache');
 			const entry = (costUsd: number, tokens: number, extra: Record<string, unknown> = {}) => ({
