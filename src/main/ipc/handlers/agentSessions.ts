@@ -31,10 +31,10 @@ import {
 	GlobalStatsCache,
 	CachedSessionStats,
 	GLOBAL_STATS_CACHE_VERSION,
-	accumulateUpgradeBaseline,
 	beginDerivationUpgrade,
 	finishDerivationUpgrade,
 	isDerivationStale,
+	recordUpgradeBaseline,
 } from '../../utils/statsCache';
 import { createCacheCheckpointer } from '../../utils/cache-checkpointer';
 import { runTranscriptParse } from '../../transcript-parse/transcript-parse-pool';
@@ -1086,7 +1086,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				claudeSessions,
 				loadedVersion,
 				GLOBAL_STATS_CACHE_VERSION,
-				upgrade.baseline,
+				upgrade,
 				GLOBAL_STATS_UPGRADE_FIELDS,
 				['costUsd']
 			);
@@ -1132,12 +1132,12 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				if (provider === 'claude-code') {
 					next.derivedVersion = GLOBAL_STATS_CACHE_VERSION;
 					if (upgrade && previous && isClaudeStale(previous)) {
-						accumulateUpgradeBaseline(
-							upgrade.baseline,
+						recordUpgradeBaseline(
+							upgrade,
 							previous,
 							next,
-							GLOBAL_STATS_UPGRADE_FIELDS,
-							(previous.derivedVersion ?? loadedVersion) > loadedVersion
+							loadedVersion,
+							GLOBAL_STATS_UPGRADE_FIELDS
 						);
 					}
 				}

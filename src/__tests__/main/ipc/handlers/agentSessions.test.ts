@@ -860,11 +860,136 @@ describe('agentSessions:getGlobalStats discovery', () => {
 
 		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
 		expect(saved.version).toBe(GLOBAL_STATS_CACHE_VERSION);
-		// oldSum = 1+1 = 2 (v6), newSum = 2+(3-2)+3 = 6 (v8) -> 3x ratio: archived $4 becomes $12.
+		// stale6 re-parses $1 -> $3 (baselines[6] = 3x); archived $4 becomes $12.
 		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(12, 10);
 		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].derivedVersion).toBe(
 			GLOBAL_STATS_CACHE_VERSION
 		);
 		expect(stats.totalCostUsd).toBeCloseTo(18, 10);
+	});
+
+	it('does not inflate archived costs from a new session stamped during an interrupted upgrade', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		await realFs.writeFile(
+			path.join(projects, 'new7.jsonl'),
+			`${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1h',
+				message: {
+					id: 'msg_1h',
+					model: 'claude-sonnet-4-6',
+					usage: {
+						input_tokens: 0,
+						output_tokens: 0,
+						cache_creation_input_tokens: 1_000_000,
+						cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+					},
+				},
+			})}\n`
+		);
+		await realFs.writeFile(
+			path.join(projects, 'stale6.jsonl'),
+			`${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1',
+				message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 1_000_000 } },
+			})}\n`
+		);
+
+		const cachedEntry = (inputTokens: number, costUsd: number, extra = {}) => ({
+			messages: 1,
+			inputTokens,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 0,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			costUsd,
+			fileMtimeMs: Date.now() + 60_000,
+			...extra,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: 6,
+			lastUpdated: 0,
+			upgrade: {
+				toVersion: 7,
+				baseline: {
+					costUsd: { oldSum: 1, newSum: 2 },
+					inputTokens: { oldSum: 1_000_000, newSum: 1_000_000 },
+				},
+			},
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/new7': cachedEntry(1_000_000, 1, { derivedVersion: 7 }),
+						'-Users-a/stale6': cachedEntry(1_000_000, 1),
+						'-Users-a/gone': cachedEntry(2_000_000, 4, { archived: true }),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		await getGlobalStats();
+
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(saved.version).toBe(GLOBAL_STATS_CACHE_VERSION);
+		// v6 archived entry scales only by baselines[6] (1 -> 3 = 3x -> $12), not inflated by new7 ($20).
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone'].costUsd).toBeCloseTo(12, 10);
+	});
+
+	it('scales an archived session re-derived at v7 by 7 -> 8 only, and composes v6 when no v6 live entries remain', async () => {
+		const projects = path.join(home, '.claude', 'projects', '-Users-a');
+		await realFs.mkdir(projects, { recursive: true });
+		await realFs.writeFile(
+			path.join(projects, 'done7.jsonl'),
+			`${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1',
+				message: { id: 'msg_1', model: 'claude-sonnet-4-6', usage: { input_tokens: 1_000_000 } },
+			})}\n`
+		);
+
+		const cachedEntry = (inputTokens: number, costUsd: number, extra = {}) => ({
+			messages: 1,
+			inputTokens,
+			outputTokens: 0,
+			cacheReadTokens: 0,
+			cacheCreationTokens: 0,
+			cachedInputTokens: 0,
+			sizeBytes: 1,
+			costUsd,
+			fileMtimeMs: Date.now() + 60_000,
+			...extra,
+		});
+		vi.mocked(loadGlobalStatsCache).mockResolvedValueOnce({
+			version: 6,
+			lastUpdated: 0,
+			upgrade: {
+				toVersion: 7,
+				baseline: {
+					costUsd: { oldSum: 1, newSum: 2 },
+					inputTokens: { oldSum: 1_000_000, newSum: 1_000_000 },
+				},
+			},
+			providers: {
+				'claude-code': {
+					sessions: {
+						'-Users-a/done7': cachedEntry(1_000_000, 2, { derivedVersion: 7 }),
+						'-Users-a/gone7': cachedEntry(2_000_000, 4, { archived: true, derivedVersion: 7 }),
+						'-Users-a/gone6': cachedEntry(2_000_000, 4, { archived: true }),
+					},
+				},
+				codex: { sessions: {} },
+			},
+		});
+
+		await getGlobalStats();
+
+		const saved = vi.mocked(saveGlobalStatsCache).mock.calls.at(-1)![0];
+		expect(saved.version).toBe(GLOBAL_STATS_CACHE_VERSION);
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone7'].costUsd).toBeCloseTo(6, 10);
+		expect(saved.providers['claude-code'].sessions['-Users-a/gone6'].costUsd).toBeCloseTo(12, 10);
 	});
 });

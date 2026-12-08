@@ -26,6 +26,7 @@ import {
 	isDerivationStale,
 	accumulateUpgradeBaseline,
 	beginDerivationUpgrade,
+	recordUpgradeBaseline,
 	finishDerivationUpgrade,
 	type DerivationUpgradeBaseline,
 } from '../../../main/utils/statsCache';
@@ -770,39 +771,87 @@ describe('resumable derivation upgrades', () => {
 		expect(entries.gone).toEqual({ costUsd: 12, tokens: 40, archived: true, derivedVersion: 6 });
 	});
 
-	it('carries forward an unfinished earlier upgrade baseline across a version bump', () => {
+	it('carries forward an unfinished earlier upgrade as a frozen stage and composes per-version baselines', () => {
 		expect(beginDerivationUpgrade(null, 7)).toBeUndefined();
 		expect(beginDerivationUpgrade({ version: 7 }, 7)).toBeUndefined();
-		expect(beginDerivationUpgrade({ version: 5 }, 7)).toEqual({ toVersion: 7, baseline: {} });
+		expect(beginDerivationUpgrade({ version: 5 }, 7)).toEqual({ toVersion: 7, baselines: {} });
 
+		// Same-version resume from legacy { toVersion, baseline } shape loads into baselines[cacheVersion].
+		const resumedLegacy = beginDerivationUpgrade(
+			{
+				version: 6,
+				upgrade: { toVersion: 7, baseline: { costUsd: { oldSum: 4, newSum: 2 } } },
+			},
+			7
+		);
+		expect(resumedLegacy).toEqual({
+			toVersion: 7,
+			baselines: { 6: { costUsd: { oldSum: 4, newSum: 2 } } },
+		});
+
+		// Interrupted v5 -> v6 upgrade carried into v7 freezes 5 -> 6 as a carried stage.
 		const carried = beginDerivationUpgrade(
 			{
 				version: 5,
 				upgrade: { toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
 			},
 			7
-		);
+		)!;
 		expect(carried).toEqual({
 			toVersion: 7,
-			baseline: { costUsd: { oldSum: 1, newSum: 2 } },
+			baselines: {},
+			carried: [{ fromVersion: 5, toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } }],
 		});
 
-		// Entry already derived at v6: oldSum stays 1 (v5), newSum gets delta (3 - 2 = 1 -> 3).
-		accumulateUpgradeBaseline<Entry>(
-			carried!.baseline,
-			{ costUsd: 2, tokens: 10 },
+		// Live entry re-parsed from v6 -> v7 goes into baselines[6] (2 -> 3, 1.5x).
+		recordUpgradeBaseline<Entry>(
+			carried,
+			{ costUsd: 2, tokens: 10, derivedVersion: 6 },
 			{ costUsd: 3, tokens: 10 },
-			['costUsd'],
-			true
+			5,
+			['costUsd']
 		);
-		// Entry still at v5: oldSum += 1 (2), newSum += 3 (6).
-		accumulateUpgradeBaseline<Entry>(
-			carried!.baseline,
+		// Live entry re-parsed from v5 -> v7 goes into baselines[5] (1 -> 3, 3x).
+		recordUpgradeBaseline<Entry>(
+			carried,
 			{ costUsd: 1, tokens: 10 },
 			{ costUsd: 3, tokens: 10 },
-			['costUsd'],
-			false
+			5,
+			['costUsd']
 		);
-		expect(carried!.baseline.costUsd).toEqual({ oldSum: 2, newSum: 6 });
+
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 10, archived: true },
+			archivedV6: { costUsd: 4, tokens: 10, archived: true, derivedVersion: 6 },
+		};
+		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd'], ['costUsd']);
+		expect(entries.archivedV5.costUsd).toBeCloseTo(12, 10);
+		expect(entries.archivedV6.costUsd).toBeCloseTo(6, 10);
+	});
+
+	it('composes carried 5 -> 6 with fresh 6 -> 7 when no v5 live entries remain, and leaves fields unscaled if neither has data', () => {
+		const carried = beginDerivationUpgrade(
+			{
+				version: 5,
+				upgrade: { toVersion: 6, baseline: { costUsd: { oldSum: 1, newSum: 2 } } },
+			},
+			7
+		)!;
+		recordUpgradeBaseline<Entry>(
+			carried,
+			{ costUsd: 2, tokens: 10, derivedVersion: 6 },
+			{ costUsd: 3, tokens: 10 },
+			5,
+			['costUsd']
+		);
+
+		const entries: Record<string, Entry> = {
+			archivedV5: { costUsd: 4, tokens: 40, archived: true },
+		};
+		finishDerivationUpgrade(entries, 5, 7, carried, ['costUsd', 'tokens'], ['costUsd']);
+		// costUsd: 2x (5->6) * 1.5x (6->7) = 3x -> 12; tokens has no baseline -> left at 40.
+		expect(entries.archivedV5.costUsd).toBeCloseTo(12, 10);
+		expect(entries.archivedV5.tokens).toBe(40);
+		expect(entries.archivedV5.derivedVersion).toBe(7);
 	});
 });

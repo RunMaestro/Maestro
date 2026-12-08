@@ -2507,10 +2507,134 @@ not valid json at all
 
 			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
 			expect(saved.version).toBe(STATS_CACHE_VERSION);
-			// Both live entries re-parse to $3: oldSum = 1+1 = 2 (v5), newSum = 2+(3-2)+3 = 6 (v7),
-			// giving a 3x ratio so archived $4 becomes $12 (resetting would have given $8).
+			// stale5 re-parses $1 -> $3 (baselines[5] = 3x); archived $4 becomes $12.
 			expect(saved.sessions.gone.costUsd).toBeCloseTo(12, 10);
 			expect(saved.sessions.gone.derivedVersion).toBe(STATS_CACHE_VERSION);
+		});
+
+		it('does not inflate archived costs from a new session stamped during an interrupted upgrade', async () => {
+			const fs = await listSessionFiles(['new6.jsonl', 'stale5.jsonl']);
+			const oneHourTranscript = `${JSON.stringify({
+				type: 'assistant',
+				requestId: 'req_1h',
+				message: {
+					id: 'msg_1h',
+					model: 'claude-sonnet-4-6',
+					usage: {
+						input_tokens: 0,
+						output_tokens: 0,
+						cache_creation_input_tokens: 1_000_000,
+						cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+					},
+				},
+			})}\n`;
+			const plainTranscript = `${JSON.stringify({
+				type: 'assistant',
+				message: { usage: { input_tokens: 1_000_000 } },
+			})}\n`;
+			vi.mocked(fs.default.readFile).mockImplementation(async (p) =>
+				String(p).endsWith('new6.jsonl') ? oneHourTranscript : plainTranscript
+			);
+
+			const { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
+			const entry = (costUsd: number, tokens: number, extra: Record<string, unknown> = {}) => ({
+				messages: 1,
+				costUsd,
+				sizeBytes: 100,
+				tokens,
+				oldestTimestamp: null,
+				fileMtimeMs: 5000,
+				...extra,
+			});
+			vi.mocked(loadStatsCache).mockResolvedValue({
+				version: 5,
+				upgrade: {
+					toVersion: 6,
+					baseline: {
+						costUsd: { oldSum: 1, newSum: 2 },
+						tokens: { oldSum: 1_000_000, newSum: 1_000_000 },
+					},
+				},
+				sessions: {
+					// First seen during the v6 upgrade (never in carried baseline): $1 -> $6.
+					new6: entry(1, 1_000_000, { derivedVersion: 6 }),
+					stale5: entry(1, 1_000_000),
+					gone: entry(4, 2_000_000, { archived: true }),
+				},
+				totals: {
+					totalSessions: 3,
+					totalMessages: 3,
+					totalCostUsd: 6,
+					totalSizeBytes: 300,
+					totalTokens: 4_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			const handler = handlers.get('claude:getProjectStats')!;
+			await handler({} as any, '/test/project');
+
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.version).toBe(STATS_CACHE_VERSION);
+			// v5 archived entry scales only by baselines[5] (1 -> 3 = 3x -> $12), not inflated by new6 ($20).
+			expect(saved.sessions.gone.costUsd).toBeCloseTo(12, 10);
+		});
+
+		it('scales an archived session re-derived at v6 by the 6 -> 7 ratio only, and composes v5 when no v5 live entries remain', async () => {
+			const fs = await listSessionFiles(['done6.jsonl']);
+			vi.mocked(fs.default.readFile).mockResolvedValue(
+				`${JSON.stringify({
+					type: 'assistant',
+					message: { usage: { input_tokens: 1_000_000 } },
+				})}\n` as never
+			);
+			const { loadStatsCache, saveStatsCache, STATS_CACHE_VERSION } =
+				await import('../../../../main/utils/statsCache');
+			const entry = (costUsd: number, tokens: number, extra: Record<string, unknown> = {}) => ({
+				messages: 1,
+				costUsd,
+				sizeBytes: 100,
+				tokens,
+				oldestTimestamp: null,
+				fileMtimeMs: 5000,
+				...extra,
+			});
+			vi.mocked(loadStatsCache).mockResolvedValue({
+				version: 5,
+				upgrade: {
+					toVersion: 6,
+					baseline: {
+						costUsd: { oldSum: 1, newSum: 2 },
+						tokens: { oldSum: 1_000_000, newSum: 1_000_000 },
+					},
+				},
+				sessions: {
+					done6: entry(2, 1_000_000, { derivedVersion: 6 }),
+					gone6: entry(4, 2_000_000, { archived: true, derivedVersion: 6 }),
+					gone5: entry(4, 2_000_000, { archived: true }),
+				},
+				totals: {
+					totalSessions: 3,
+					totalMessages: 3,
+					totalCostUsd: 10,
+					totalSizeBytes: 300,
+					totalTokens: 5_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			const handler = handlers.get('claude:getProjectStats')!;
+			await handler({} as any, '/test/project');
+
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.version).toBe(STATS_CACHE_VERSION);
+			// gone6 (already v6) gets only 6 -> 7 (2 -> 3 = 1.5x -> $6).
+			expect(saved.sessions.gone6.costUsd).toBeCloseTo(6, 10);
+			// gone5 (no v5 live entries left) composes carried 5 -> 6 (2x) * 6 -> 7 (1.5x) = 3x -> $12.
+			expect(saved.sessions.gone5.costUsd).toBeCloseTo(12, 10);
 		});
 
 		it('re-derives unchanged transcripts with 1h cache writes at 2x input and rescales archived cost', async () => {

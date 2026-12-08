@@ -28,12 +28,12 @@ import { CLAUDE_SESSION_PARSE_LIMITS } from '../../constants';
 import { calculateModelCost } from '../../utils/pricing';
 import { computeClaudeSessionUsage } from '../../../shared/claudeSessionUsage';
 import {
-	accumulateUpgradeBaseline,
 	beginDerivationUpgrade,
 	encodeClaudeProjectPath,
 	finishDerivationUpgrade,
 	isDerivationStale,
 	loadStatsCache,
+	recordUpgradeBaseline,
 	saveStatsCache,
 	statsCacheScope,
 	type PerProjectSessionStats,
@@ -717,12 +717,12 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 											derivedVersion: STATS_CACHE_VERSION,
 										};
 										if (upgrade && previous && isStale(previous)) {
-											accumulateUpgradeBaseline(
-												upgrade.baseline,
+											recordUpgradeBaseline(
+												upgrade,
 												previous,
 												next,
-												PROJECT_STATS_UPGRADE_FIELDS,
-												(previous.derivedVersion ?? loadedVersion) > loadedVersion
+												loadedVersion,
+												PROJECT_STATS_UPGRADE_FIELDS
 											);
 										}
 										newCache.sessions[sessionId] = next;
@@ -770,7 +770,7 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 							newCache.sessions,
 							loadedVersion,
 							STATS_CACHE_VERSION,
-							upgrade.baseline,
+							upgrade,
 							PROJECT_STATS_UPGRADE_FIELDS,
 							['costUsd']
 						);
