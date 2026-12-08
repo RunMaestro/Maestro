@@ -1988,7 +1988,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Read mutable session fields FIRST so agent config lookup and spawn
 						// always use one consistent provider snapshot (never mixing old and new
 						// toolType if an inline CLI switch raced with Enter).
-						const freshSession = sessionsRef.current.find((s) => s.id === resolvedSessionId);
+						const freshSession =
+							useSessionStore.getState().sessions.find((s) => s.id === resolvedSessionId) ??
+							sessionsRef.current.find((s) => s.id === resolvedSessionId);
 						if (!freshSession) throw new Error('Session not found');
 
 						const agent = await window.maestro.agents.get(freshSession.toolType);

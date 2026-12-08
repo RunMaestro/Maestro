@@ -89,6 +89,7 @@ export function switchTabProvider<T extends Omit<TranslationTab, 'id'>>(
 		customEffort: restored?.customEffort,
 		lastReportedModel: restored?.lastReportedModel,
 		awaitingSessionId: false,
+		...(tab.pendingProviderHandoff ? { pendingProviderHandoff: undefined } : {}),
 		providerSessions: parked,
 	};
 }

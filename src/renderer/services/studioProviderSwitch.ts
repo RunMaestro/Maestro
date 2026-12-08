@@ -60,8 +60,8 @@ function hasConversationalTurns(tab: AITab): boolean {
  * Swap an agent or thread's active CLI inline from the composer (or shared CLI path).
  *
  * - Before the first message: switches silently and refreshes available models/efforts.
- * - Mid-thread: parks every tab's outgoing CLI session (recording `parkedAtLogCount`)
- *   and prepares a typed, destination-bound `pendingProviderHandoff` for every tab
+ * - Mid-thread: parks every tab's outgoing CLI session (recording `parkedAtLogId`
+ *   and `parkedAtTimestamp`) and prepares a typed, destination-bound `pendingProviderHandoff` for every tab
  *   that has turns the destination CLI has not seen yet (whether fresh or resumed
  *   after intervening turns on another CLI). Leaves `pendingMergedContext` untouched.
  */
@@ -346,7 +346,13 @@ export async function createQuickConversation({
 	useGroupChatStore.getState().setActiveGroupChatId(null);
 	sessionStore.setSessions((prev) => [...prev, newSession]);
 	// Claim the thread for this window before activating so secondary windows own it cleanly.
-	registerNewSession?.(newId);
+	void Promise.resolve(registerNewSession?.(newId)).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to register new thread with window',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
 	sessionStore.setActiveSessionId(newId);
 
 	// Flush immediately so main's first-turn spawn sees the persisted agent record and routing.

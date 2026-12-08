@@ -2263,9 +2263,30 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			return;
 		}
 
+		const previousValues: Partial<Session> = {};
+		let committedSession: Session | undefined;
+		setSessions((prev: Session[]) =>
+			prev.map((s) => {
+				if (s.id !== sessionId) return s;
+				for (const key of Object.keys(updated) as Array<keyof Session>) {
+					(previousValues as Record<string, unknown>)[key] = s[key];
+				}
+				committedSession = { ...s, ...updated };
+				return committedSession;
+			})
+		);
+
+		const rollback = () => {
+			setSessions((prev: Session[]) =>
+				prev.map((s) => (s.id === sessionId ? { ...s, ...previousValues } : s))
+			);
+		};
+
 		try {
-			const saved = await window.maestro.sessions.setMany([{ ...session, ...updated } as any], []);
+			const toPersist = committedSession ?? { ...session, ...updated };
+			const saved = await window.maestro.sessions.setMany([toPersist as any], []);
 			if (saved === false) {
+				rollback();
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: false,
 					error: 'Failed to save session config',
@@ -2273,6 +2294,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				return;
 			}
 		} catch (persistErr) {
+			rollback();
 			logger.error('[Remote] Failed to persist session config:', undefined, persistErr);
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 				success: false,
@@ -2280,10 +2302,6 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			});
 			return;
 		}
-
-		setSessions((prev: Session[]) =>
-			prev.map((s) => (s.id === sessionId ? { ...s, ...updated } : s))
-		);
 
 		window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 			success: true,

@@ -629,8 +629,11 @@ export function restorePendingProviderHandoff(
 	tabId: string,
 	claimed: NonNullable<AITab['pendingProviderHandoff']> | undefined
 ): void {
-	inFlightProviderHandoffs.delete(handoffKey(sessionId, tabId));
 	if (!claimed) return;
+	const key = handoffKey(sessionId, tabId);
+	if (inFlightProviderHandoffs.get(key) === claimed) {
+		inFlightProviderHandoffs.delete(key);
+	}
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session || session.toolType !== claimed.toProvider) return;
 	updateAiTab(sessionId, tabId, (tab) =>
@@ -639,10 +642,9 @@ export function restorePendingProviderHandoff(
 }
 
 /**
- * Settle an in-flight provider handoff when its turn exits. If the turn failed
- * before the destination CLI established a session (`!tab.agentSessionId`),
- * restore the handoff so an automatic retry or follow-up message still carries
- * the prior thread context.
+ * Settle an in-flight provider handoff when its turn exits. If the turn failed,
+ * restore the handoff (for both fresh and resumed sessions) so an automatic
+ * retry or follow-up message still carries the unseen prior thread context.
  */
 export function settleInFlightProviderHandoff(
 	sessionId: string,
@@ -657,7 +659,7 @@ export function settleInFlightProviderHandoff(
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	const tab = session?.aiTabs.find((t) => t.id === tabId);
 	if (!session || !tab || session.toolType !== claimed.toProvider) return;
-	if (tab.agentSessionId || tab.pendingProviderHandoff) return;
+	if (tab.pendingProviderHandoff) return;
 	updateAiTab(sessionId, tabId, (t) =>
 		t.pendingProviderHandoff ? t : { ...t, pendingProviderHandoff: claimed }
 	);
