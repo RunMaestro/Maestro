@@ -53,7 +53,9 @@ import type { ThoughtBuffer } from '../../stores/thoughtStreamStore';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import {
 	CrewAvatar,
+	CrewPersonaGlyph,
 	CrewStatusIcon,
+	getCrewPersonaTokens,
 	getCrewSemanticColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
@@ -782,6 +784,9 @@ export function CrewSessionRosterTab({
 	const selectedStatusColor = selectedMember
 		? getCrewSemanticColor(selectedMember.statusTone, theme, colorBlindMode)
 		: theme.colors.textDim;
+	const selectedPersonaTokens = selectedMember
+		? getCrewPersonaTokens(selectedMember.personaId ?? selectedMember.id, theme, colorBlindMode)
+		: null;
 	const selectedElapsed = selectedMember?.isActive
 		? formatElapsedDurationMs(selectedMember.thinkingStartTime, nowMs)
 		: null;
@@ -866,6 +871,11 @@ export function CrewSessionRosterTab({
 					{visibleMembers.map((member) => {
 						const isSelected = selectedMember?.id === member.id;
 						const statusColor = getCrewSemanticColor(member.statusTone, theme, colorBlindMode);
+						const personaTokens = getCrewPersonaTokens(
+							member.personaId ?? member.id,
+							theme,
+							colorBlindMode
+						);
 						const elapsed = member.isActive
 							? formatElapsedDurationMs(member.thinkingStartTime, nowMs)
 							: null;
@@ -880,15 +890,17 @@ export function CrewSessionRosterTab({
 								className="rounded-md border p-2.5 text-left space-y-1.5 transition-colors cursor-pointer"
 								style={{
 									backgroundColor: isSelected
-										? theme.colors.accentDim
+										? personaTokens.tint
 										: member.isActive
 											? theme.colors.bgMain
 											: theme.colors.bgActivity,
 									borderColor: isSelected
-										? theme.colors.accent
+										? personaTokens.border
 										: member.isActive
 											? statusColor
 											: theme.colors.border,
+									borderLeftWidth: 3,
+									borderLeftColor: personaTokens.solid,
 								}}
 								data-testid={`crew-roster-member-${member.id}`}
 							>
@@ -898,14 +910,14 @@ export function CrewSessionRosterTab({
 											<div
 												className="w-7 h-7 rounded-full border flex items-center justify-center shrink-0"
 												style={{
-													backgroundColor: theme.colors.bgSidebar,
-													borderColor: member.isActive ? theme.colors.accent : theme.colors.border,
+													backgroundColor: personaTokens.tint,
+													borderColor: personaTokens.border,
 												}}
 											>
 												<Bot
 													className="w-3.5 h-3.5"
 													style={{
-														color: member.isActive ? theme.colors.accent : theme.colors.textDim,
+														color: personaTokens.text,
 													}}
 													aria-hidden="true"
 												/>
@@ -925,10 +937,17 @@ export function CrewSessionRosterTab({
 										)}
 										<div className="min-w-0">
 											<div
-												className="text-xs font-semibold truncate"
+												className="text-xs font-semibold truncate flex items-center gap-1"
 												style={{ color: theme.colors.textMain }}
 											>
-												{member.displayName}
+												{colorBlindMode && (
+													<CrewPersonaGlyph
+														kind={personaTokens.glyphKind}
+														color={personaTokens.solid}
+														size={9}
+													/>
+												)}
+												<span className="truncate">{member.displayName}</span>
 											</div>
 											<div className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
 												{member.subtitle}
@@ -1020,7 +1039,11 @@ export function CrewSessionRosterTab({
 					className="rounded-lg border p-3 space-y-3"
 					style={{
 						backgroundColor: theme.colors.bgMain,
-						borderColor: selectedMember.isActive ? theme.colors.accent : theme.colors.border,
+						borderColor: selectedMember.isActive
+							? (selectedPersonaTokens?.border ?? theme.colors.accent)
+							: theme.colors.border,
+						borderLeftWidth: 3,
+						borderLeftColor: selectedPersonaTokens?.solid ?? theme.colors.accent,
 					}}
 					data-testid="crew-session-roster-inspector"
 				>

@@ -14,7 +14,7 @@
  * - Bottom horizontal legend strip (never floating inside the node canvas).
  *
  * Hard invariants:
- * - Zero hardcoded hex colors (strictly `theme.colors.*` + `getCrewSemanticColor` / `getCrewPersonaColor`).
+ * - Zero hardcoded hex colors (strictly `theme.colors.*` + `getCrewSemanticColor` / `getCrewPersonaTokens`).
  * - Zero em/en dashes (ASCII `-` only).
  */
 
@@ -27,7 +27,7 @@ import type {
 } from '../../../shared/crew/types';
 import type { CrewDiagramView } from '../../stores/crewStore';
 import { MAX_VISIBLE_GRAPH_EDGES } from '../../../shared/crew/constants';
-import { getCrewPersonaColor, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import { getCrewPersonaTokens, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
 
 export interface PositionedNode {
 	node: CrewGraphNode;
@@ -274,7 +274,7 @@ export function computeCrewDiagramLayout(args: {
 			y: headerY,
 			width: nodeW,
 			height: nodeH,
-			color: getCrewPersonaColor(idx, theme, colorBlindMode),
+			color: getCrewPersonaTokens(node.personaId ?? node.id, theme, colorBlindMode).solid,
 			isFocal: focalNodeIds.has(node.id),
 		}));
 
@@ -477,7 +477,7 @@ export function computeCrewDiagramLayout(args: {
 				y: startY + rowIdx * DAG_ROW_STRIDE,
 				width: DAG_NODE_W,
 				height: DAG_NODE_H,
-				color: getCrewPersonaColor(node.laneIndex, theme, colorBlindMode),
+				color: getCrewPersonaTokens(node.personaId ?? node.id, theme, colorBlindMode).solid,
 				isFocal: focalNodeIds.has(node.id),
 			};
 			positionedNodes.push(pn);

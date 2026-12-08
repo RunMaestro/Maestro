@@ -44,8 +44,10 @@ import { CrewEfficiencyQuadrant } from './CrewEfficiencyQuadrant';
 import { CrewChemistryMatrix } from './CrewChemistryMatrix';
 import {
 	CrewAvatar,
+	CrewPersonaGlyph,
 	CrewStatusIcon,
 	getCrewEngagementVisual,
+	getCrewPersonaTokens,
 	getCrewSquadColor,
 	getPersonaSubtitle,
 } from './crewTheme';
@@ -486,6 +488,7 @@ export function CrewRosterView({
 									colorBlindMode
 								);
 								const squadColor = getCrewSquadColor(profile.squad, theme, colorBlindMode);
+								const personaTokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
 								return (
 									<article
 										key={profile.id}
@@ -493,6 +496,8 @@ export function CrewRosterView({
 										style={{
 											backgroundColor: theme.colors.bgSidebar,
 											borderColor: theme.colors.border,
+											borderLeftWidth: 3,
+											borderLeftColor: personaTokens.solid,
 										}}
 										data-testid={`crew-roster-card-${profile.id}`}
 									>
@@ -511,10 +516,17 @@ export function CrewRosterView({
 													/>
 													<div className="min-w-0">
 														<div
-															className="text-sm font-semibold truncate"
+															className="text-sm font-semibold truncate flex items-center gap-1.5"
 															style={{ color: theme.colors.textMain }}
 														>
-															{profile.displayName}
+															{colorBlindMode && (
+																<CrewPersonaGlyph
+																	kind={personaTokens.glyphKind}
+																	color={personaTokens.solid}
+																	size={10}
+																/>
+															)}
+															<span className="truncate">{profile.displayName}</span>
 														</div>
 														<div
 															className="text-xs truncate"
@@ -739,13 +751,21 @@ export function CrewRosterView({
 											theme,
 											colorBlindMode
 										);
+										const personaTokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
 										return (
 											<tr
 												key={profile.id}
 												className="border-b last:border-b-0"
 												style={{ borderColor: theme.colors.border }}
 											>
-												<td className="py-2 px-3">
+												<td
+													className="py-2 px-3"
+													style={{
+														borderLeftWidth: 3,
+														borderLeftStyle: 'solid',
+														borderLeftColor: personaTokens.solid,
+													}}
+												>
 													<button
 														type="button"
 														onClick={() => setSelectedPersonaId(profile.id)}

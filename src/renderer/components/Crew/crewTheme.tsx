@@ -25,9 +25,15 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import {
+	COLORBLIND_AGENT_PALETTE,
 	COLORBLIND_STATUS_COLORS,
-	getColorBlindAgentColor,
 } from '../../constants/colorblindPalettes';
+import {
+	AA_CONTRAST,
+	blendColors,
+	readableTextOn,
+	transparentize,
+} from '../../../shared/colorContrast';
 import type {
 	CrewEngagementStatus,
 	CrewGateAuditState,
@@ -77,21 +83,171 @@ export function getCrewSemanticColor(
 	}
 }
 
+export type CrewPersonaGlyphKind =
+	| 'star'
+	| 'diamond'
+	| 'hex'
+	| 'square'
+	| 'triangle'
+	| 'spark'
+	| 'circle'
+	| 'ring'
+	| 'plus'
+	| 'bar';
+
+export interface CrewPersonaColorTokens {
+	slot: number;
+	solid: string;
+	tint: string;
+	border: string;
+	text: string;
+	glyphKind: CrewPersonaGlyphKind;
+	glyphSymbol: string;
+}
+
+/**
+ * Chromatic-only indices from COLORBLIND_AGENT_PALETTE (Wong / Okabe-Ito).
+ * Explicitly skips neutral gray (index 6) and pure black (index 7), which fail
+ * WCAG AA contrast across light/dark Maestro themes.
+ */
+const COLORBLIND_CHROMATIC_INDICES: readonly number[] = [0, 1, 2, 3, 4, 5, 8, 9];
+
+/**
+ * Stable built-in persona slot anchors spreading the Founding 5 + headhoncho
+ * across the 6 maximally distinct chromatic slots, followed by all remaining
+ * public personas. Unknown/custom open-string IDs hash deterministically via FNV-1a.
+ */
+const BUILTIN_PERSONA_SLOTS: Readonly<Record<string, number>> = {
+	rainmaker: 0,
+	propellerhead: 1,
+	neckbeard: 2,
+	hipster: 3,
+	edgelord: 4,
+	headhoncho: 5,
+	infrasmith: 6,
+	userchamp: 7,
+	redline: 8,
+	storyteller: 9,
+	cloutchaser: 10,
+	measureup: 11,
+	dealmaker: 12,
+	pacemaker: 13,
+	tinfoil: 14,
+};
+
+const PERSONA_GLYPHS: ReadonlyArray<{ kind: CrewPersonaGlyphKind; symbol: string }> = [
+	{ kind: 'star', symbol: '★' },
+	{ kind: 'diamond', symbol: '◆' },
+	{ kind: 'hex', symbol: '⬡' },
+	{ kind: 'square', symbol: '■' },
+	{ kind: 'triangle', symbol: '▲' },
+	{ kind: 'spark', symbol: '✦' },
+	{ kind: 'circle', symbol: '●' },
+	{ kind: 'ring', symbol: '◎' },
+	{ kind: 'plus', symbol: '✚' },
+	{ kind: 'bar', symbol: '▬' },
+];
+
+/** Deterministic 32-bit FNV-1a hash for open-string persona IDs. */
+function fnv1a32(input: string): number {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < input.length; i += 1) {
+		hash ^= input.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193) >>> 0;
+	}
+	return hash >>> 0;
+}
+
+/**
+ * Resolve a deterministic, ordering-independent slot number for any open-string persona ID.
+ * Built-in public personas map to fixed chromatic anchors; custom DomainCraft, plugin,
+ * session, `node:*`, and `tab:*` IDs fall back to 32-bit FNV-1a hashing.
+ */
+export function resolvePersonaColorSlot(personaId: string | null): number {
+	const key = (personaId ?? '').trim().toLowerCase();
+	if (!key) return 0;
+	const builtin = BUILTIN_PERSONA_SLOTS[key];
+	if (builtin !== undefined) return builtin;
+	// Modulo 120 (LCM of 8 colorblind colors, 10 glyphs, and 12 theme slots) keeps uniform distribution.
+	return fnv1a32(key) % 120;
+}
+
+function resolveBrightPaletteSlot(
+	bright: string | undefined,
+	base: string,
+	textMain: string
+): string {
+	if (bright && bright.trim().toLowerCase() !== base.trim().toLowerCase()) {
+		return bright;
+	}
+	return blendColors(base, textMain, 0.22);
+}
+
+function getCrewChromaticPalette(theme: Theme, colorBlindMode: boolean): string[] {
+	if (colorBlindMode) {
+		return COLORBLIND_CHROMATIC_INDICES.map((i) => COLORBLIND_AGENT_PALETTE[i]);
+	}
+	const baseCyan = theme.colors.ansiCyan ?? theme.colors.accent;
+	const baseGreen = theme.colors.ansiGreen ?? theme.colors.success;
+	const baseMagenta = theme.colors.ansiMagenta ?? theme.colors.accentText;
+	const baseRed = theme.colors.ansiRed ?? theme.colors.error;
+	const baseYellow = theme.colors.ansiYellow ?? theme.colors.warning;
+	const baseBlue = theme.colors.ansiBlue ?? theme.colors.accent;
+
+	return [
+		theme.colors.accent,
+		baseCyan,
+		baseGreen,
+		baseMagenta,
+		baseRed,
+		baseYellow,
+		baseBlue,
+		resolveBrightPaletteSlot(theme.colors.ansiBrightCyan, baseCyan, theme.colors.textMain),
+		resolveBrightPaletteSlot(theme.colors.ansiBrightMagenta, baseMagenta, theme.colors.textMain),
+		resolveBrightPaletteSlot(theme.colors.ansiBrightGreen, baseGreen, theme.colors.textMain),
+		resolveBrightPaletteSlot(theme.colors.ansiBrightYellow, baseYellow, theme.colors.textMain),
+		resolveBrightPaletteSlot(theme.colors.ansiBrightBlue, baseBlue, theme.colors.textMain),
+	];
+}
+
+/**
+ * Resolve deterministic per-persona WCAG AA color and glyph tokens from Maestro's active theme
+ * or the chromatic-only Wong/Okabe-Ito colorblind palette.
+ */
+export function getCrewPersonaTokens(
+	personaId: string | null,
+	theme: Theme,
+	colorBlindMode: boolean
+): CrewPersonaColorTokens {
+	const rawSlot = resolvePersonaColorSlot(personaId);
+	const palette = getCrewChromaticPalette(theme, colorBlindMode);
+	const slot = rawSlot % palette.length;
+	const solid = palette[slot];
+	const tintAlpha = theme.mode === 'light' ? 0.12 : 0.16;
+	const tint = transparentize(solid, theme.colors.bgMain, tintAlpha);
+	const border = transparentize(solid, theme.colors.border, 0.55);
+	const text = readableTextOn(
+		solid,
+		[theme.colors.bgMain, theme.colors.bgSidebar, tint],
+		AA_CONTRAST
+	);
+	const glyph = PERSONA_GLYPHS[rawSlot % PERSONA_GLYPHS.length];
+
+	return {
+		slot,
+		solid,
+		tint,
+		border,
+		text,
+		glyphKind: glyph.kind,
+		glyphSymbol: glyph.symbol,
+	};
+}
+
 /** Resolve deterministic persona lane/series color with non-optional fallback chain for optional `ansi*` fields. */
 export function getCrewPersonaColor(index: number, theme: Theme, colorBlindMode: boolean): string {
 	const safeIndex = Number.isFinite(index) && index >= 0 ? Math.floor(index) : 0;
-	if (colorBlindMode) {
-		return getColorBlindAgentColor(safeIndex);
-	}
-	const palette: string[] = [
-		theme.colors.accent,
-		theme.colors.ansiBlue ?? theme.colors.accent,
-		theme.colors.ansiCyan ?? theme.colors.success,
-		theme.colors.ansiMagenta ?? theme.colors.accentText,
-		theme.colors.ansiGreen ?? theme.colors.success,
-		theme.colors.ansiYellow ?? theme.colors.warning,
-		theme.colors.ansiRed ?? theme.colors.error,
-	];
+	const palette = getCrewChromaticPalette(theme, colorBlindMode);
 	return palette[safeIndex % palette.length];
 }
 
@@ -334,6 +490,124 @@ export function getPersonaSubtitle(profile: CrewPersonaProfile): string {
 }
 
 /**
+ * Crisp geometric SVG glyph primitive paired with persona color tokens so colorblind users
+ * and high-density views can distinguish personas by shape in addition to color.
+ */
+export function CrewPersonaGlyph({
+	kind,
+	color,
+	size = 10,
+	className = 'shrink-0',
+}: {
+	kind: CrewPersonaGlyphKind;
+	color: string;
+	size?: number;
+	className?: string;
+}) {
+	return (
+		<svg
+			width={size}
+			height={size}
+			viewBox="0 0 12 12"
+			aria-hidden="true"
+			className={className}
+			data-glyph={kind}
+		>
+			{kind === 'star' && (
+				<polygon
+					points="6,1 7.5,4.2 11,4.6 8.4,7 9.1,10.5 6,8.7 2.9,10.5 3.6,7 1,4.6 4.5,4.2"
+					fill={color}
+				/>
+			)}
+			{kind === 'diamond' && <polygon points="6,1 11,6 6,11 1,6" fill={color} />}
+			{kind === 'hex' && (
+				<polygon
+					points="6,1.2 10.4,3.6 10.4,8.4 6,10.8 1.6,8.4 1.6,3.6"
+					fill="none"
+					stroke={color}
+					strokeWidth={1.6}
+				/>
+			)}
+			{kind === 'square' && <rect x={2} y={2} width={8} height={8} rx={1.2} fill={color} />}
+			{kind === 'triangle' && <polygon points="6,1.5 10.8,10.2 1.2,10.2" fill={color} />}
+			{kind === 'spark' && (
+				<path d="M6 1 L7.4 4.6 L11 6 L7.4 7.4 L6 11 L4.6 7.4 L1 6 L4.6 4.6 Z" fill={color} />
+			)}
+			{kind === 'circle' && <circle cx={6} cy={6} r={4.2} fill={color} />}
+			{kind === 'ring' && (
+				<circle cx={6} cy={6} r={3.8} fill="none" stroke={color} strokeWidth={1.8} />
+			)}
+			{kind === 'plus' && (
+				<path
+					d="M4.8 1.5 H7.2 V4.8 H10.5 V7.2 H7.2 V10.5 H4.8 V7.2 H1.5 V4.8 H4.8 Z"
+					fill={color}
+				/>
+			)}
+			{kind === 'bar' && <rect x={1.2} y={4.1} width={9.6} height={3.8} rx={1.4} fill={color} />}
+		</svg>
+	);
+}
+
+/**
+ * Reusable persona identity pill carrying deterministic monogram/glyph + display name
+ * styled exclusively with WCAG AA persona tokens.
+ */
+export function CrewPersonaBadge({
+	personaId,
+	displayName,
+	theme,
+	colorBlindMode,
+	showGlyph = false,
+	compact = false,
+	className = '',
+}: {
+	personaId: string | null;
+	displayName: string;
+	theme: Theme;
+	colorBlindMode: boolean;
+	showGlyph?: boolean;
+	compact?: boolean;
+	className?: string;
+}) {
+	const tokens = getCrewPersonaTokens(personaId, theme, colorBlindMode);
+	const initials = getPersonaInitials(displayName);
+	const renderGlyph = colorBlindMode || showGlyph;
+
+	return (
+		<span
+			className={`inline-flex items-center gap-1 rounded border font-medium leading-none ${
+				compact ? 'px-1.5 py-0.5 text-2xs' : 'px-2 py-0.5 text-xs'
+			} ${className}`}
+			style={{
+				backgroundColor: tokens.tint,
+				borderColor: tokens.border,
+				color: tokens.text,
+			}}
+			data-testid={`crew-persona-badge-${(personaId ?? 'shared').toLowerCase()}`}
+		>
+			{renderGlyph ? (
+				<CrewPersonaGlyph kind={tokens.glyphKind} color={tokens.solid} size={compact ? 9 : 10} />
+			) : (
+				<span
+					className="inline-flex items-center justify-center rounded-sm font-bold shrink-0"
+					style={{
+						width: compact ? 14 : 16,
+						height: compact ? 14 : 16,
+						fontSize: compact ? 8 : 9,
+						backgroundColor: tokens.solid,
+						color: readableTextOn(theme.colors.bgMain, [tokens.solid], AA_CONTRAST),
+					}}
+					aria-hidden="true"
+				>
+					{initials}
+				</span>
+			)}
+			<span className="truncate">{displayName}</span>
+		</span>
+	);
+}
+
+/**
  * Dual-polarity portrait with instant geometric SVG monogram fallback.
  * Never displays a broken image icon and only allows safe `data:image/` URLs.
  */
@@ -351,7 +625,7 @@ export function CrewAvatar({
 	className?: string;
 }) {
 	const [imgFailed, setImgFailed] = useState(false);
-	const squadColor = getCrewSquadColor(profile.squad, theme, colorBlindMode);
+	const tokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
 	const safeDataUrl =
 		!imgFailed &&
 		typeof profile.avatarDataUrl === 'string' &&
@@ -371,8 +645,8 @@ export function CrewAvatar({
 				style={{
 					width: size,
 					height: size,
-					borderColor: theme.colors.border,
-					backgroundColor: theme.colors.bgActivity,
+					borderColor: tokens.border,
+					backgroundColor: tokens.tint,
 				}}
 			/>
 		);
@@ -397,16 +671,16 @@ export function CrewAvatar({
 				width={size - 1}
 				height={size - 1}
 				rx={6}
-				fill={theme.colors.bgActivity}
-				stroke={theme.colors.border}
+				fill={tokens.tint}
+				stroke={tokens.border}
 				strokeWidth={1}
 			/>
-			<rect x={1} y={1} width={size - 2} height={3} rx={1.5} fill={squadColor} />
+			<rect x={1} y={1} width={size - 2} height={3} rx={1.5} fill={tokens.solid} />
 			<text
 				x={size / 2}
 				y={size / 2 + fontSize * 0.36}
 				textAnchor="middle"
-				fill={theme.colors.textMain}
+				fill={tokens.text}
 				fontSize={fontSize}
 				fontWeight={700}
 				fontFamily="ui-sans-serif, system-ui, sans-serif"
