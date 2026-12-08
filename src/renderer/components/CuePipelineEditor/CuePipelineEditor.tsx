@@ -34,12 +34,16 @@ import {
 } from './utils/pipelineGraph';
 import { pipelineToYamlSubscriptions, type SubscriptionOwner } from './utils/pipelineToYaml';
 import {
+	applyPolicySafeFixToState,
 	matchPolicyNodesByKey,
 	matchPolicyViolationNodes,
 	resolvePolicySafeFix,
 } from './utils/policyNodeMatch';
 import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
-import { CuePolicyCriticalModal } from '../CueModal/policy/CuePolicyCriticalModal';
+import {
+	CuePolicyCriticalModal,
+	criticalModalPrimary,
+} from '../CueModal/policy/CuePolicyCriticalModal';
 import {
 	pipelineAgentScopes,
 	resolvePipelineHomes,
@@ -246,7 +250,6 @@ function CuePipelineEditorInner({
 		selectPipeline,
 		changePipelineColor,
 		onUpdateNode,
-		onUpdateNodeInPipeline,
 		onUpdateEdgePrompt,
 		onDeleteNode,
 		onUpdateEdge,
@@ -705,20 +708,24 @@ function CuePipelineEditorInner({
 	const storeSessions = useSessionStore((state) => state.sessions);
 
 	const canApplyPolicySafeFix = useCallback(
-		(violation: CuePolicyViolation) =>
-			resolvePolicySafeFix(violation, policyEvalTargets, { sessions: storeSessions }) !== null,
-		[policyEvalTargets, storeSessions]
+		(violation: CuePolicyViolation) => {
+			if (isAllPipelinesView) return false;
+			return (
+				resolvePolicySafeFix(violation, policyEvalTargets, { sessions: storeSessions }) !== null
+			);
+		},
+		[isAllPipelinesView, policyEvalTargets, storeSessions]
 	);
 
 	const handleApplyPolicySafeFix = useCallback(
 		(violation: CuePolicyViolation) => {
-			const resolved = resolvePolicySafeFix(violation, policyEvalTargets, {
-				sessions: storeSessions,
-			});
-			if (!resolved) return;
-			onUpdateNodeInPipeline(resolved.pipelineId, resolved.nodeId, resolved.update);
+			if (isAllPipelinesView) return;
+			flushAllPendingEdits();
+			setPipelineState((prev) =>
+				applyPolicySafeFixToState(prev, violation, { sessions: storeSessions })
+			);
 		},
-		[policyEvalTargets, storeSessions, onUpdateNodeInPipeline]
+		[isAllPipelinesView, setPipelineState, storeSessions]
 	);
 
 	const elevatedViolations = useMemo(
@@ -1475,15 +1482,15 @@ function CuePipelineEditorInner({
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
 						context={pendingPolicyModalContext}
-						onApplySaferAlternative={
-							pendingPolicyReview.violations[0] &&
-							canApplyPolicySafeFix(pendingPolicyReview.violations[0])
+						onApplySaferAlternative={(() => {
+							const primary = criticalModalPrimary(pendingPolicyReview.violations);
+							return primary && canApplyPolicySafeFix(primary)
 								? (violation) => {
 										handleApplyPolicySafeFix(violation);
 										setPendingPolicyReview(null);
 									}
-								: undefined
-						}
+								: undefined;
+						})()}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
 							const reviewedSnapshot = pendingPolicyReview.snapshot;

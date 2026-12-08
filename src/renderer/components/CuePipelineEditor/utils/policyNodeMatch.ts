@@ -15,6 +15,7 @@ import type {
 	AgentNodeData,
 	CommandNodeData,
 	CuePipeline,
+	CuePipelineState,
 	PipelineNode,
 	TriggerNodeData,
 } from '../../../../shared/cue-pipeline-types';
@@ -362,4 +363,34 @@ export function resolvePolicySafeFix(
 	}
 
 	return null;
+}
+
+/**
+ * Apply a violation's safe fix to the latest `CuePipelineState` (e.g. inside a
+ * `setPipelineState` updater right after `flushAllPendingEdits()`), resolving
+ * against the post-flush pipeline state and refusing in the read-only All
+ * Pipelines view (`selectedPipelineId === null`).
+ */
+export function applyPolicySafeFixToState(
+	state: CuePipelineState,
+	violation: CuePolicyViolation,
+	opts: ResolvePolicySafeFixOptions = {}
+): CuePipelineState {
+	if (state.selectedPipelineId === null) return state;
+	const targets = state.pipelines.filter((p) => p.id === state.selectedPipelineId);
+	const resolved = resolvePolicySafeFix(violation, targets, opts);
+	if (!resolved) return state;
+	return {
+		...state,
+		pipelines: state.pipelines.map((p) => {
+			if (p.id !== resolved.pipelineId) return p;
+			return {
+				...p,
+				nodes: p.nodes.map((n) => {
+					if (n.id !== resolved.nodeId) return n;
+					return { ...n, data: { ...n.data, ...resolved.update } };
+				}),
+			};
+		}),
+	};
 }
