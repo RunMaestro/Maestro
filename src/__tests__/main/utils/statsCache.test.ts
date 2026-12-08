@@ -756,7 +756,12 @@ describe('resumable derivation upgrades', () => {
 			entries,
 			5,
 			6,
-			{ costUsd: { oldSum: 10, newSum: 5 }, tokens: { oldSum: 20, newSum: 10 } },
+			{
+				toVersion: 6,
+				baselines: {
+					5: { costUsd: { oldSum: 10, newSum: 5 }, tokens: { oldSum: 20, newSum: 10 } },
+				},
+			},
 			['costUsd', 'tokens'],
 			['costUsd']
 		);
@@ -767,7 +772,7 @@ describe('resumable derivation upgrades', () => {
 
 	it('leaves a field with no baseline unscaled but still stamps the entry', () => {
 		const entries: Record<string, Entry> = { gone: { costUsd: 12, tokens: 40, archived: true } };
-		finishDerivationUpgrade(entries, 5, 6, {}, ['costUsd', 'tokens']);
+		finishDerivationUpgrade(entries, 5, 6, { toVersion: 6, baselines: {} }, ['costUsd', 'tokens']);
 		expect(entries.gone).toEqual({ costUsd: 12, tokens: 40, archived: true, derivedVersion: 6 });
 	});
 

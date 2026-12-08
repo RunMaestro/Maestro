@@ -431,15 +431,6 @@ function isCurrentUpgradeShape(
 	return 'baselines' in u && u.baselines !== undefined;
 }
 
-function isDerivationUpgrade(
-	u: DerivationUpgrade | DerivationUpgradeBaseline
-): u is DerivationUpgrade {
-	return (
-		typeof (u as DerivationUpgrade).baselines === 'object' &&
-		(u as DerivationUpgrade).baselines !== null
-	);
-}
-
 /**
  * Initialize or resume a derivation upgrade for a loaded cache.
  *
@@ -607,18 +598,15 @@ export function finishDerivationUpgrade<T extends { archived?: boolean; derivedV
 	entries: Record<string, T>,
 	cacheVersion: number,
 	currentVersion: number,
-	upgrade: DerivationUpgrade | DerivationUpgradeBaseline,
+	upgrade: DerivationUpgrade,
 	fields: readonly NumericKeys<T>[],
 	fractional: readonly NumericKeys<T>[] = []
 ): void {
 	const stale = Object.values(entries).filter(
 		(entry) => entry.archived && isDerivationStale(entry, cacheVersion, currentVersion)
 	);
-	const isUpgrade = isDerivationUpgrade(upgrade);
-	const baselines: Record<number, DerivationUpgradeBaseline> = isUpgrade
-		? upgrade.baselines
-		: { [cacheVersion]: upgrade };
-	const carried: readonly CarriedUpgradeStage[] = isUpgrade ? (upgrade.carried ?? []) : [];
+	const { baselines } = upgrade;
+	const carried: readonly CarriedUpgradeStage[] = upgrade.carried ?? [];
 
 	for (const entry of stale) {
 		const startVersion = entry.derivedVersion ?? cacheVersion;
