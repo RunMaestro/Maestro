@@ -62,10 +62,20 @@ class NodeSqliteDatabaseShim {
 			throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
 		}
 		this.db = new DatabaseSync(filename, { readOnly: options.readonly === true });
-		if (options.timeout !== undefined) this.db.exec(`PRAGMA busy_timeout = ${options.timeout}`);
-		if (!options.readonly && !inMemory) {
-			// Avoid per-commit NTFS FlushFileBuffers stalls in unit tests; production uses real better-sqlite3.
-			this.db.exec('PRAGMA synchronous = OFF');
+		try {
+			if (options.timeout !== undefined) this.db.exec(`PRAGMA busy_timeout = ${options.timeout}`);
+			if (!options.readonly && !inMemory) {
+				// Avoid per-commit NTFS FlushFileBuffers stalls in unit tests; production uses real better-sqlite3.
+				// Ignore errors here (e.g. corrupt/non-SQLite files) so the caller's own query + finally/close runs cleanly.
+				try {
+					this.db.exec('PRAGMA synchronous = OFF');
+				} catch {
+					// Handled by caller's query
+				}
+			}
+		} catch (err) {
+			this.db.close();
+			throw err;
 		}
 	}
 
