@@ -6,6 +6,7 @@
 
 import { readAddDirDialog } from './add-dir-prompt';
 import { readAccountSwitchDialog } from './account-switch-prompt';
+import { readWorkspaceTrustDialog } from './workspace-trust-prompt';
 
 // The input editor renders as a full-width rule, a line opening with the prompt
 // glyph, and another full-width rule. Claude uses `❯` and has used `>`; both are
@@ -73,12 +74,12 @@ export function editorIsAcceptingInput(screen: string): boolean {
 // made. Never to decide one: if this list is the gate, a dialog missing from it
 // gets an Enter.
 //
-// The add-dir and account-switch dialogs are read structurally (see
-// dialog-shape.ts), not by their wording: the conversation on screen can quote
-// that wording, and a regex would then name the wrong dialog in front of a real
-// one further down the list.
+// The workspace-trust, add-dir and account-switch dialogs are read structurally
+// (see dialog-shape.ts), not by their wording: the conversation on screen can
+// quote that wording, and a regex would then name the wrong dialog in front of a
+// real one further down the list.
 const DIALOG_PATTERNS: ReadonlyArray<readonly [(screen: string) => boolean, string]> = [
-	[matches(/trust\s*this\s*folder|Yes,?\s*I\s*trust/i), 'a workspace-trust prompt'],
+	[(screen) => readWorkspaceTrustDialog(screen) === 'shown', 'a workspace-trust prompt'],
 	[(screen) => readAddDirDialog(screen).kind === 'shown', 'an add-directory prompt'],
 	[(screen) => readAccountSwitchDialog(screen) === 'shown', 'an account-switch prompt'],
 	[matches(/Bypass\s*Permissions\s*mode/i), 'the bypass-permissions gate'],

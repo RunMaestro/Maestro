@@ -42,6 +42,12 @@ import {
 	ACCOUNT_SWITCH_SELECTOR_OTHER_REGEX,
 	readAccountSwitchDialog,
 } from './account-switch-prompt';
+import {
+	readWorkspaceTrustDialog,
+	WORKSPACE_TRUST_PROMPT_REGEX,
+	WORKSPACE_TRUST_SELECTOR_NO_REGEX,
+	WORKSPACE_TRUST_SELECTOR_YES_REGEX,
+} from './workspace-trust-prompt';
 import { replayTerminalScreen } from './screen-replay';
 import {
 	describeBlockingDialog,
@@ -312,38 +318,26 @@ const READY_REGEX = /[›❯]\s/;
 const LIMIT_REGEX =
 	/\b(?:5-hour|weekly)\s+limit\s+(?:reached|exceeded)\b|\bClaude(?:\s+AI)?\s+usage\s+limit\s+reached\b|^[^\w]*you\s*(?:'|’)?\s*ve\s+hit\s+your\s+(?:session|weekly|5[\s-]?hour|opus|usage)\s+limit\b/i;
 
-// Claude TUI v2.1.143+ shows a "Quick safety check: Is this a project you
-// created or one you trust?" prompt on first launch in any folder, with
-// `❯ 1. Yes, I trust this folder` as the highlighted default. The trust
-// prompt is NOT bypassed by `--dangerously-skip-permissions` (that flag
-// only governs tool-permission prompts later). The text regex below is a
-// best-effort fast-path that catches the current wording; the blind-tap
-// fallback (see READY_TAP_INTERVAL_MS) is what actually keeps us robust
-// to text changes - Anthropic can reword the prompt or add another gate
-// (terms-of-service, model picker, …) and the tap loop still unsticks us.
-//
-// `\s*` between words tolerates both raw output ("trust this folder")
-// and ANSI-stripped output ("trustthisfolder") where cursor-positioning
-// escapes have been removed without padding.
-const TRUST_PROMPT_REGEX = /trust\s*this\s*folder|Yes,?\s*I\s*trust/i;
-
-// Where the trust prompt's selector sits. Maestro always answers a
-// directory-trust question "Yes", so the driver steers the selector to
-// "Yes, I trust this folder" wherever it starts. claude 2.1.26x defaults to
-// "No, exit" in risky locations (the home dir, the system temp dir) AND re-renders the dialog ~150ms after first painting it, which
-// snaps a Down already sent back onto "No". A fixed Down-then-Enter either
-// lands its Enter in that re-render (swallowed) or on "No" (claude quits), so
-// the driver reads the selector off every repaint instead: Down while it shows
-// "No", and Enter only once "Yes" has held for TRUST_CONFIRM_QUIET_MS.
-const TRUST_SELECTOR_NO_REGEX = /❯\s*(?:\d+\.\s*)?No,?\s*exit/gi;
-const TRUST_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*I\s*trust/gi;
+// Where a startup dialog's selector sits (the workspace-trust prompt, see
+// workspace-trust-prompt.ts, and the held dialogs below). Maestro always
+// answers a directory-trust question "Yes", so the driver steers the selector
+// to "Yes" wherever it starts. claude 2.1.26x defaults the trust prompt to
+// "No, exit" in risky locations (the home dir, the system temp dir) AND
+// re-renders the dialog ~150ms after first painting it, which snaps a Down
+// already sent back onto "No". A fixed Down-then-Enter either lands its Enter
+// in that re-render (swallowed) or on "No" (claude quits), so the driver reads
+// the selector off every repaint instead: Down while it shows "No", and Enter
+// only once "Yes" has held for TRUST_CONFIRM_QUIET_MS. The blind-tap fallback
+// (see READY_TAP_INTERVAL_MS) still unsticks a gate whose wording the driver
+// does not know and whose default moves claude forward.
 export const TRUST_CONFIRM_QUIET_MS = 250;
 // A Down that draws no repaint within this window is assumed lost and retried.
 export const TRUST_REPAINT_WAIT_MS = 400;
-// An add-dir or account-switch dialog is answered only once the screen has held
-// still this long. `--resume` repaints the conversation in chunks before the
-// input editor, and one that quotes the dialog shows the editor below the quote
-// only in a later chunk.
+// A startup dialog is answered only once the screen has held still this long.
+// `--resume` repaints the conversation in chunks before the input editor, and
+// one that quotes the dialog shows the editor below the quote only in a later
+// chunk. A selection whose dialog is gone from a screen held still this long is
+// dropped (see recheckTrustSelection).
 export const ADD_DIR_SETTLE_MS = 250;
 // Past this many Downs the driver stops and never confirms: a dialog it cannot
 // read fails the run through 'ready-timeout' instead of guessing at Enter.
@@ -359,17 +353,17 @@ function lastMatchIndex(re: RegExp, text: string): number {
 
 /**
  * The startup dialogs answered by moving the selector down off a quitting or
- * refusing default: the folder-trust prompt and the add-dir prompt (see
- * add-dir-prompt.ts), both directory-trust questions Maestro always answers
- * "Yes", and the account-switch prompt (see account-switch-prompt.ts), which
- * Maestro always answers "Copy to <email> and continue". The wording of each
- * option differs per dialog.
+ * refusing default: the workspace-trust prompt (see workspace-trust-prompt.ts)
+ * and the add-dir prompt (see add-dir-prompt.ts), both directory-trust
+ * questions Maestro always answers "Yes", and the account-switch prompt (see
+ * account-switch-prompt.ts), which Maestro always answers "Copy to <email> and
+ * continue". The wording of each option differs per dialog.
  */
-type TrustDialog = 'workspace' | 'add-dir' | 'account-switch';
+type HeldDialog = 'workspace' | 'add-dir' | 'account-switch';
 
 // The option each dialog is answered with.
-const TRUST_DIALOG_YES_REGEX: Record<TrustDialog, RegExp> = {
-	workspace: TRUST_SELECTOR_YES_REGEX,
+const TRUST_DIALOG_YES_REGEX: Record<HeldDialog, RegExp> = {
+	workspace: WORKSPACE_TRUST_SELECTOR_YES_REGEX,
 	'add-dir': ADD_DIR_SELECTOR_YES_REGEX,
 	'account-switch': ACCOUNT_SWITCH_SELECTOR_COPY_REGEX,
 };
@@ -377,28 +371,31 @@ const TRUST_DIALOG_YES_REGEX: Record<TrustDialog, RegExp> = {
 // Every option above the answer, the default included. A wording the driver
 // does not know reads as no selection at all, so it never moves off it and the
 // run fails as ready_timeout (claude 2.1.336 renamed the add-dir one).
-const TRUST_DIALOG_NO_REGEX: Record<TrustDialog, RegExp> = {
-	workspace: TRUST_SELECTOR_NO_REGEX,
+const TRUST_DIALOG_NO_REGEX: Record<HeldDialog, RegExp> = {
+	workspace: WORKSPACE_TRUST_SELECTOR_NO_REGEX,
 	'add-dir': ADD_DIR_SELECTOR_NO_REGEX,
 	'account-switch': ACCOUNT_SWITCH_SELECTOR_OTHER_REGEX,
 };
 
 /**
- * The startup dialogs read by their shape on a replayed grid before they are
+ * Every startup dialog is read by its shape on a replayed grid before it is
  * answered (see dialog-shape.ts), because a resumed conversation on the startup
- * screen can quote their wording. `prompt` is the cheap wording check on the
+ * screen can quote its wording. `prompt` is the cheap wording check on the
  * rolling buffer that decides whether to replay the screen at all.
  */
-type HeldDialog = Exclude<TrustDialog, 'workspace'>;
-
 const HELD_DIALOGS: Record<
 	HeldDialog,
 	{
 		prompt: RegExp;
 		read: (screen: string) => 'none' | 'painting' | 'shown';
-		accepted: 'add-dir-accepted' | 'account-switch-accepted';
+		accepted: 'trust-accepted' | 'add-dir-accepted' | 'account-switch-accepted';
 	}
 > = {
+	workspace: {
+		prompt: WORKSPACE_TRUST_PROMPT_REGEX,
+		read: readWorkspaceTrustDialog,
+		accepted: 'trust-accepted',
+	},
 	'add-dir': {
 		prompt: ADD_DIR_PROMPT_REGEX,
 		read: (screen) => readAddDirDialog(screen).kind,
@@ -449,10 +446,7 @@ const DIALOG_FOOTER_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
 const FAILURE_SCREEN_MAX_ROWS = 24;
 
 /** Which option the most recent paint of `dialog` in `text` left the selector on. */
-function latestTrustSelection(
-	text: string,
-	dialog: TrustDialog = 'workspace'
-): 'yes' | 'no' | null {
+function latestTrustSelection(text: string, dialog: HeldDialog): 'yes' | 'no' | null {
 	const no = lastMatchIndex(TRUST_DIALOG_NO_REGEX[dialog], text);
 	const yes = lastMatchIndex(TRUST_DIALOG_YES_REGEX[dialog], text);
 	if (yes > no) return 'yes';
@@ -460,7 +454,7 @@ function latestTrustSelection(
 }
 
 interface TrustSelection {
-	dialog: TrustDialog;
+	dialog: HeldDialog;
 	/** Stripped output since the trust prompt appeared. */
 	text: string;
 	downs: number;
@@ -480,7 +474,7 @@ interface TrustSelection {
 // exit" and claude quits, surfacing as `tui_exited` on the very first turn for
 // any remote/config that hasn't already accepted bypass mode. So this gate
 // needs the opposite of a blind Enter: move the selection DOWN to "Yes, I
-// accept" first, THEN confirm. The `\s*` tolerance mirrors TRUST_PROMPT_REGEX
+// accept" first, THEN confirm. The `\s*` tolerance mirrors WORKSPACE_TRUST_PROMPT_REGEX
 // (raw vs ANSI-stripped-without-padding output).
 const BYPASS_PROMPT_REGEX = /Bypass\s*Permissions\s*mode|Yes,?\s*I\s*accept/i;
 
@@ -533,7 +527,6 @@ export class TuiDriver extends EventEmitter {
 	private apiBillingEmitted = false;
 	/** Set once send() starts typing; the billing check reads the screen only before that. */
 	private inputTyped = false;
-	private trustHandled = false;
 	/**
 	 * An unknown startup dialog is parked on a refusing option (see
 	 * blockRefusingDialog). Terminal: no Enter is ever written after this, since
@@ -544,14 +537,15 @@ export class TuiDriver extends EventEmitter {
 	/** Raw output until `ready`, replayed to read a held dialog's shape. */
 	private startupCapture = '';
 	/**
-	 * A held dialog (add-dir, account-switch) is on screen and not answered yet.
+	 * A held dialog (workspace trust, add-dir, account-switch) is on screen and
+	 * not answered yet.
 	 * Its `❯` is not the input prompt, and a blind Enter would confirm its
 	 * refusing or quitting default.
 	 */
 	private heldDialog: HeldDialog | null = null;
 	private heldDialogSettleTimer: ReturnType<typeof setTimeout> | null = null;
 	private bypassHandled = false;
-	/** Trust-prompt, add-dir, or account-switch selection in progress. */
+	/** Workspace-trust, add-dir, or account-switch selection in progress. */
 	private trustSelection: TrustSelection | null = null;
 	private exited = false;
 	/** Tail of the inject() chain; see inject(). */
@@ -627,8 +621,8 @@ export class TuiDriver extends EventEmitter {
 		}, this.options.readyTimeoutMs ?? READY_TIMEOUT_MS);
 	}
 
-	// Shared budget for both the trust-regex fast-path and the periodic
-	// tap loop. Returns true when a tap was actually written. Any path
+	// Shared budget for every blind Enter the periodic tap loop writes.
+	// Returns true when a tap was actually written. Any path
 	// that dispatches Enter as part of ready unblocking goes through here
 	// so READY_MAX_TAPS is a single global cap, not per-source.
 	private tryUnblockTap(): boolean {
@@ -725,7 +719,7 @@ export class TuiDriver extends EventEmitter {
 		return this.trustSelection !== null && !this.trustSelection.confirmed;
 	}
 
-	private beginTrustSelection(dialog: TrustDialog): void {
+	private beginTrustSelection(dialog: HeldDialog): void {
 		this.trustSelection = {
 			dialog,
 			text: '',
@@ -738,10 +732,10 @@ export class TuiDriver extends EventEmitter {
 		this.observeTrustSelection(this.rollingBuffer);
 	}
 
-	// A held dialog may be on screen: the add-dir dialog (answered "Yes, add it"
-	// for whatever directory it names, since Maestro always answers a
-	// directory-trust question "Yes") or the account-switch dialog (answered
-	// "Copy to <email> and continue"). Until the replayed screen shows the whole
+	// A held dialog may be on screen: the workspace-trust or add-dir dialog
+	// (answered "Yes" for whatever directory it names, since Maestro always
+	// answers a directory-trust question "Yes") or the account-switch dialog
+	// (answered "Copy to <email> and continue"). Until the replayed screen shows the whole
 	// dialog, wait: heldDialog holds off the blind taps and `ready` meanwhile.
 	// The add-dir dialog comes once per directory, so this runs again for each:
 	// confirming clears the rolling buffer, and the next dialog paints its
@@ -788,6 +782,32 @@ export class TuiDriver extends EventEmitter {
 		if (!this.heldDialog) return;
 		this.heldDialog = null;
 		this.maybeEmitReady();
+	}
+
+	// A selection is begun only on a settled dialog, but the screen can still
+	// prove it wrong afterward: a resumed conversation whose later chunks draw the
+	// input editor under the quote. Each chunk re-arms one check on the settled
+	// screen, and a selection is dropped only on positive proof: the dialog is
+	// gone AND the input editor is drawn. Then it never holds `ready` for the rest
+	// of the run. A repaint the replay cannot read is not proof, since dropping a
+	// real dialog's selection would let `ready` type the prompt into it; that
+	// dialog keeps its selection and fails through 'ready-timeout' instead.
+	private recheckTrustSelection(): void {
+		const selection = this.trustSelection;
+		if (!selection || selection.confirmed || this.readyEmitted) return;
+		this.clearHeldDialogSettleTimer();
+		this.heldDialogSettleTimer = setTimeout(() => {
+			this.heldDialogSettleTimer = null;
+			if (this.exited || this.readyEmitted || this.trustSelection !== selection) return;
+			if (selection.confirmed) return;
+			const screen = replayTerminalScreen(this.startupCapture);
+			if (HELD_DIALOGS[selection.dialog].read(screen) !== 'none') return;
+			if (!editorIsAcceptingInput(screen)) return;
+			this.clearTrustSelectionTimers();
+			this.trustSelection = null;
+			this.heldDialog = null;
+			this.maybeEmitReady();
+		}, ADD_DIR_SETTLE_MS);
 	}
 
 	private clearHeldDialogSettleTimer(): void {
@@ -850,12 +870,8 @@ export class TuiDriver extends EventEmitter {
 				// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
 				// heading must not read as the next held dialog.
 				this.rollingBuffer = '';
-				if (selection.dialog === 'workspace') {
-					this.emit('trust-accepted');
-				} else {
-					this.heldDialog = null;
-					this.emit(HELD_DIALOGS[selection.dialog].accepted);
-				}
+				this.heldDialog = null;
+				this.emit(HELD_DIALOGS[selection.dialog].accepted);
 			}, TRUST_CONFIRM_QUIET_MS);
 		}
 	}
@@ -1508,25 +1524,19 @@ export class TuiDriver extends EventEmitter {
 			this.apiBillingEmitted = true;
 			this.emit('api-billing');
 		}
-		// Trust-prompt auto-accept is a fast-path optimization: when the
-		// current wording matches, we steer the selector to "Yes" and confirm
-		// rather than waiting up to READY_TAP_INTERVAL_MS for the periodic tap. The
-		// blind-tap loop in start() is the actual contract - this regex
-		// can go stale the moment Anthropic rewords the prompt.
 		// Bypass-permissions gate first: it needs Down+Enter, not the blind Enter
-		// the trust/ready paths use. Run it on the painting chunk so we select
+		// the ready path uses. Run it on the painting chunk so we select
 		// "Yes, I accept" before the periodic blind-tap can hit the "No, exit"
 		// default (which would quit claude -> tui_exited).
 		this.handleBypassPrompt();
 		if (this.isSelectingTrust()) {
 			this.observeTrustSelection(stripped);
-		} else if (!this.trustHandled && TRUST_PROMPT_REGEX.test(this.rollingBuffer)) {
-			this.trustHandled = true;
-			this.beginTrustSelection('workspace');
+			this.recheckTrustSelection();
 		} else if (!this.readyEmitted && !this.trustRefused) {
 			// Startup only: after `ready` the screen carries the conversation, which
 			// can quote a dialog's wording. A resumed conversation is on the startup
-			// screen too, which answerHeldDialogs tells apart from the dialog.
+			// screen too, which answerHeldDialogs tells apart from the dialog. The
+			// blind-tap loop in start() still covers a gate whose wording changed.
 			this.answerHeldDialogs();
 		}
 		this.maybeEmitReady();
