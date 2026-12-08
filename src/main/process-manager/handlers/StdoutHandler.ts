@@ -974,6 +974,12 @@ export class StdoutHandler {
 			this.emitter.emit('slash-commands', sessionId, slashCommands);
 		}
 
+		// The model the provider says the turn runs on (a turn sent on Auto with no
+		// model named reads it back as what it ran on).
+		if (event.servedModel) {
+			this.emitter.emit('served-model', sessionId, event.servedModel);
+		}
+
 		// Reasoning that rode in on another event (Antigravity reads a model step's
 		// thinking from its conversation store). Emitted first so it precedes the
 		// step's own text, and never added to streamedText.

@@ -211,6 +211,22 @@ describe('CodexOutputParser', () => {
 				expect(event).not.toBeNull();
 				expect(event?.type).toBe('init');
 				expect(event?.sessionId).toBe('019b29f7-ff2c-78f1-8bcb-ffb434a8e802');
+				expect(event?.servedModel).toBeUndefined();
+			});
+
+			it('reports the model the app-server translator put on thread.started', () => {
+				const event = parser.parseJsonLine(
+					JSON.stringify({ type: 'thread.started', thread_id: 't-1', model: 'gpt-6.1-sol' })
+				);
+				expect(event?.servedModel).toBe('gpt-6.1-sol');
+			});
+
+			it('reports the model a turn_context names', () => {
+				const event = new CodexOutputParser().parseJsonLine(
+					JSON.stringify({ type: 'turn_context', payload: { model: 'o3' } })
+				);
+				expect(event?.type).toBe('system');
+				expect(event?.servedModel).toBe('o3');
 			});
 		});
 

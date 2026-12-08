@@ -21,6 +21,7 @@ import { subscribeHeadlessActivity } from '../../stores/headlessActivityStore';
 import { useEffect, useRef } from 'react';
 import type { ToolProgressState, UseAgentListenersDeps } from './internal/types';
 import { useAgentSlashCommandsListener } from './internal/useAgentSlashCommandsListener';
+import { useAgentServedModelListener } from './internal/useAgentServedModelListener';
 import { useAgentStderrListener } from './internal/useAgentStderrListener';
 import { useAgentCommandExitListener } from './internal/useAgentCommandExitListener';
 import { useAgentUsageListener } from './internal/useAgentUsageListener';
@@ -52,7 +53,7 @@ export {
 /**
  * Registers all IPC process event listeners for agent lifecycle management.
  *
- * Handles: onData, onExit, onSessionId, onSlashCommands, onStderr,
+ * Handles: onData, onExit, onSessionId, onSlashCommands, onServedModel, onStderr,
  * onCommandExit, onUsage, onAgentError, onThinkingChunk, onSshRemote,
  * onToolExecution, onSteeringVerdict.
  *
@@ -87,6 +88,7 @@ export function useAgentListeners(deps: UseAgentListenersDeps): void {
 	});
 	useAgentSessionIdListener({ batchedUpdater: deps.batchedUpdater });
 	useAgentSlashCommandsListener();
+	useAgentServedModelListener();
 	useAgentStderrListener({ batchedUpdater: deps.batchedUpdater });
 	useAgentCommandExitListener();
 	useAgentUsageListener({

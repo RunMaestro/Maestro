@@ -678,7 +678,9 @@ export async function send(
 						? { harnessControlMode: 'native' as const, nativeSessionId: agent.id }
 						: {}),
 				});
-				return autoTurn ? { ...spawned, auto: autoTurnReport(autoTurn) } : spawned;
+				return autoTurn
+					? { ...spawned, auto: autoTurnReport(autoTurn, { servedModel: spawned.servedModel }) }
+					: spawned;
 			},
 			settlementFromAgentResult
 		);

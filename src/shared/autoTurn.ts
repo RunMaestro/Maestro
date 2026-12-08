@@ -216,6 +216,24 @@ export interface AutoTurnStamp {
 	runOn?: RunOnTarget;
 	/** Set when the tier names a target that cannot be used. The turn must not launch. */
 	refusal?: string;
+	/**
+	 * The model the provider reported the turn ran on (`ParsedEvent.servedModel`),
+	 * written when the provider says so. It names the model behind an alias, a
+	 * tier and the agent's default alike, so the pill reads back what actually
+	 * answered rather than what was asked for.
+	 */
+	servedModel?: string;
+}
+
+/**
+ * A stamp with the model the provider reported. Unchanged (the same object)
+ * while the turn still waits on the router, whose settle step tells its own
+ * stamp by identity, and when the model is blank or already recorded.
+ */
+export function withServedModel(stamp: AutoTurnStamp, model: string): AutoTurnStamp {
+	const served = model.trim();
+	if (stamp.status === 'pending' || !served || stamp.servedModel === served) return stamp;
+	return { ...stamp, servedModel: served };
 }
 
 // ---------------------------------------------------------------------------
@@ -354,29 +372,36 @@ export function pendingAutoTurnStamp(hold: AutoModelHold | undefined): AutoTurnS
 // How a turn's Auto reads
 // ---------------------------------------------------------------------------
 
+/** What a turn launched on, as its pills name it. */
+export interface AutoTurnTarget {
+	/** The model source label (`qwen3.5-4b · Maestro`), when the turn ran on one. */
+	runOn?: string;
+	/** The model the turn asked for. `undefined` is the agent's default. */
+	model?: string;
+}
+
 /**
- * A turn's Auto as a pill reads it: `Auto → medium · sonnet`,
- * `Auto → low · qwen3.5-4b · Maestro`, `Auto (router off)`,
- * `Auto (no decision)`. `target` is what the turn launched on, as its own pill
- * names it: the model source label, else the model. A routed turn that kept the
- * session's model says so in place of the tier, because the tier was not
- * applied.
+ * The name a turn's Auto pill gives what it ran on: a model source label (it
+ * names the source too), else the model the provider reported, else the model
+ * asked for. `undefined` when nothing names it.
  */
-export function autoTurnLabel(stamp: AutoTurnStamp, target?: string): string {
-	switch (stamp.status) {
-		case 'pending':
-			return AUTO_MODEL_LABEL;
-		case 'router-off':
-			return `${AUTO_MODEL_LABEL} (router off)`;
-		case 'no-decision':
-			return `${AUTO_MODEL_LABEL} (no decision)`;
-		case 'routed': {
-			if (stamp.hold) return `${AUTO_MODEL_LABEL} → ${target ?? 'default'} (kept)`;
-			const tier = isAutoRouteDecision(stamp.route) ? stamp.route.tier : undefined;
-			const parts = [tier, target].filter(Boolean);
-			return parts.length > 0 ? `${AUTO_MODEL_LABEL} → ${parts.join(' · ')}` : AUTO_MODEL_LABEL;
-		}
-	}
+export function autoTurnRanOn(
+	stamp: AutoTurnStamp,
+	target: AutoTurnTarget = {}
+): string | undefined {
+	return target.runOn ?? stamp.servedModel ?? target.model;
+}
+
+/**
+ * A turn's Auto as a pill reads it: just the model it ran on
+ * ({@link autoTurnRanOn}), `claude-sonnet-4-5`, `gpt-6.1-sol`,
+ * `qwen3.5-4b · Maestro`. The router's tier, a kept session and a skipped
+ * decision are the tooltip's to explain ({@link autoTurnDetail}), not the
+ * pill's. `Auto` only while nothing names the model yet (the router has not
+ * answered, or the provider reports no model).
+ */
+export function autoTurnLabel(stamp: AutoTurnStamp, target?: AutoTurnTarget): string {
+	return autoTurnRanOn(stamp, target) ?? AUTO_MODEL_LABEL;
 }
 
 /**
@@ -389,29 +414,35 @@ export function autoTurnDetail(stamp: AutoTurnStamp): string {
 		return `${AUTO_MODEL_LABEL}: waiting for the model router.`;
 	}
 	const line = autoNote(stamp.route, stamp.hold);
-	return stamp.refusal ? `${line} ${stamp.refusal}` : line;
+	const served = stamp.servedModel ? ` The provider ran it on ${stamp.servedModel}.` : '';
+	return stamp.refusal ? `${line}${served} ${stamp.refusal}` : `${line}${served}`;
 }
 
 /** A turn's Auto for a caller with no pill to read: `maestro-cli send`, a plugin's send. */
 export interface AutoTurnReport {
-	/** `Auto → medium · sonnet`, `Auto (router off)`, `Auto (no decision)`. */
+	/** The model the turn ran on (`claude-sonnet-4-5`), or `Auto` while nothing names it. */
 	label: string;
 	/** Who decided and what was done with the answer, or why there is no decision. */
 	detail: string;
+	/** The model the provider reported the turn ran on, once the turn has run. */
+	servedModel?: string;
 }
 
 /**
- * A resolved Auto turn as its report. `target` is where the turn runs as a
- * person reads it (a model source label) when the caller has one; otherwise the model
- * names it.
+ * A resolved Auto turn as its report. `runOn` is where the turn runs as a
+ * person reads it (a model source label) when the caller has one.
+ * `servedModel` is what the provider reported once the turn ran
+ * (`AgentResult.servedModel`); without it the model asked for names it.
  */
 export function autoTurnReport(
 	turn: Pick<AutoTurn, 'model' | 'stamp'>,
-	target?: string
+	ran: { runOn?: string; servedModel?: string } = {}
 ): AutoTurnReport {
+	const stamp = ran.servedModel ? withServedModel(turn.stamp, ran.servedModel) : turn.stamp;
 	return {
-		label: autoTurnLabel(turn.stamp, target ?? turn.model),
-		detail: autoTurnDetail(turn.stamp),
+		label: autoTurnLabel(stamp, { runOn: ran.runOn, model: turn.model }),
+		detail: autoTurnDetail(stamp),
+		...(stamp.servedModel ? { servedModel: stamp.servedModel } : {}),
 	};
 }
 

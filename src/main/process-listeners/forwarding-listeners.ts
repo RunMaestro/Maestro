@@ -47,6 +47,11 @@ export function setupForwardingListeners(
 		safeSend('process:slash-commands', sessionId, slashCommands);
 	});
 
+	// The model the provider reported the turn runs on
+	processManager.on('served-model', (sessionId: string, model: string) => {
+		safeSend('process:served-model', sessionId, model);
+	});
+
 	// Per-session thinking-chunk buffers. Streaming reasoning can arrive at
 	// per-character granularity; coalescing them into ~50ms windows cuts IPC
 	// volume dramatically without changing observable behavior - the renderer

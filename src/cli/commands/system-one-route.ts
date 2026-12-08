@@ -130,7 +130,7 @@ export function resolveRouteForAgent(
 		name: agent.name,
 		toolType: agent.toolType,
 		support: autoModelSupport(agent, context.harnessDefaults),
-		label: autoTurnLabel(turn.stamp, runOn ?? turn.model),
+		label: autoTurnLabel(turn.stamp, { runOn, model: turn.model }),
 		...(turn.model ? { model: turn.model } : {}),
 		...(turn.effort ? { effort: turn.effort } : {}),
 		...(runOn ? { runOn } : {}),
@@ -168,7 +168,6 @@ export function formatModelRouteDryRun(run: ModelRouteDryRun): string {
 	if (agent) {
 		lines.push('');
 		lines.push(`${agent.name} (${getAgentDisplayName(agent.toolType)}), at a session start:`);
-		lines.push(`  ${agent.label}`);
 		lines.push(`  Model    ${agent.model ?? "the agent's default"}`);
 		lines.push(`  Effort   ${agent.effort ?? "the agent's default"}`);
 		if (agent.runOn) lines.push(`  Runs on  ${agent.runOn}`);

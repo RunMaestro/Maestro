@@ -674,6 +674,8 @@ interface MaestroAPI {
 			) => void
 		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;
+		/** The model the provider reported a turn runs on (Claude Code's `init`, the Codex thread). */
+		onServedModel: (callback: (sessionId: string, model: string) => void) => () => void;
 		/** The later, transcript-observed outcome of a steer that `steer()` reported `delivered`. */
 		onSteeringVerdict: (
 			callback: (sessionId: string, verdict: SteeringResultFrame) => void

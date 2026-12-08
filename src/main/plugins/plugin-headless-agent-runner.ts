@@ -384,7 +384,9 @@ export function createPluginHeadlessAgentRunner(
 				usageStats: result.usageStats,
 				...(attachmentReceipt ? { originalAttachments: [attachmentReceipt] as const } : {}),
 				...(receiptToolId && runToken ? { toolReceipts: deps.getRunReceipts!(runToken) } : {}),
-				...(autoTurn ? { auto: autoTurnReport(autoTurn) } : {}),
+				...(autoTurn
+					? { auto: autoTurnReport(autoTurn, { servedModel: result.servedModel }) }
+					: {}),
 				...(success
 					? {}
 					: {

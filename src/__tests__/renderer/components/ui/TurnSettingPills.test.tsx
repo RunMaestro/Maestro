@@ -81,36 +81,53 @@ describe('TurnSettingPills', () => {
 				auto: { status: 'routed', route: ROUTE },
 			});
 			const pill = getByTestId('turn-auto-pill');
-			expect(pill.textContent).toBe('Auto \u2192 medium \u00b7 sonnet');
+			expect(pill.textContent).toBe('sonnet');
 			// The tooltip names the router that decided.
 			expect(pill.getAttribute('title')).toContain('Jev (TypeSafe cloud)');
 			expect(pill.hasAttribute('data-turn-setting-pill')).toBe(true);
 		});
 
-		it('says the router was off', () => {
+		it('names only the model when the router was off', () => {
 			const { getByTestId } = renderPills({
 				model: 'sonnet',
 				auto: { status: 'router-off', route: { skipped: 'off', detail: 'Model routing is off.' } },
 			});
-			expect(getByTestId('turn-auto-pill').textContent).toBe('Auto (router off)');
+			expect(getByTestId('turn-auto-pill').textContent).toBe('sonnet');
 		});
 
-		it('says the router gave no decision', () => {
+		it('reads Auto when nothing names the model', () => {
 			const { getByTestId } = renderPills({
 				auto: {
 					status: 'no-decision',
 					route: { skipped: 'timeout', detail: 'The router did not answer in time.' },
 				},
 			});
-			expect(getByTestId('turn-auto-pill').textContent).toBe('Auto (no decision)');
+			expect(getByTestId('turn-auto-pill').textContent).toBe('Auto');
 		});
 
-		it('says the session kept its model in place of the tier', () => {
+		it('names only the model a kept session ran on', () => {
 			const { getByTestId } = renderPills({
 				model: 'haiku',
 				auto: { status: 'routed', route: ROUTE, hold: { model: 'haiku' } },
 			});
-			expect(getByTestId('turn-auto-pill').textContent).toBe('Auto \u2192 haiku (kept)');
+			expect(getByTestId('turn-auto-pill').textContent).toBe('haiku');
+		});
+
+		it('names the model the provider reported, not the agent default', () => {
+			const { getByTestId } = renderPills({
+				auto: { status: 'routed', route: ROUTE, hold: {}, servedModel: 'gpt-6.1-sol' },
+			});
+			const pill = getByTestId('turn-auto-pill');
+			expect(pill.textContent).toBe('gpt-6.1-sol');
+			expect(pill.getAttribute('title')).toContain('The provider ran it on gpt-6.1-sol.');
+		});
+
+		it('names the model the provider reported over the alias that was asked for', () => {
+			const { getByTestId } = renderPills({
+				model: 'sonnet',
+				auto: { status: 'routed', route: ROUTE, servedModel: 'claude-sonnet-4-5' },
+			});
+			expect(getByTestId('turn-auto-pill').textContent).toBe('claude-sonnet-4-5');
 		});
 
 		it('names the model source over the model when Auto chose the place', () => {
@@ -119,9 +136,7 @@ describe('TurnSettingPills', () => {
 				runOn: 'qwen3:latest \u00b7 Ollama',
 				auto: { status: 'routed', route: { ...ROUTE, tier: 'low' } },
 			});
-			expect(getByTestId('turn-auto-pill').textContent).toBe(
-				'Auto \u2192 low \u00b7 qwen3:latest \u00b7 Ollama'
-			);
+			expect(getByTestId('turn-auto-pill').textContent).toBe('qwen3:latest \u00b7 Ollama');
 		});
 
 		it('takes the place of the model pill and the Run on pill, and keeps the effort pill', () => {

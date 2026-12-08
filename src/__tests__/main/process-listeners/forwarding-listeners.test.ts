@@ -42,3 +42,24 @@ describe('thinking-chunk forwarding', () => {
 		]);
 	});
 });
+
+describe('served-model forwarding', () => {
+	it('sends the model the provider reported to the window as it is', () => {
+		const processManager = new EventEmitter();
+		const safeSend = vi.fn();
+		setupForwardingListeners(
+			processManager as never,
+			{
+				safeSend,
+				getWebServer: () => null,
+				patterns: { REGEX_AI_SUFFIX: /-ai$/, REGEX_AI_TAB_ID: /-ai-(.+)$/ },
+			} as never
+		);
+		processManager.emit('served-model', 'agent-1-ai-tab-1', 'gpt-6.1-sol');
+		expect(safeSend).toHaveBeenCalledWith(
+			'process:served-model',
+			'agent-1-ai-tab-1',
+			'gpt-6.1-sol'
+		);
+	});
+});

@@ -2082,10 +2082,12 @@ main process when the turn ends, keyed by provider and provider session id, and
 restart, which reads as a cold session. A turn the CLI spawns itself has no record at all, so a
 resumed one takes the router's tier.
 
-How a stamp reads is `autoTurnLabel(stamp, target)`: `Auto → medium · sonnet`,
-`Auto → low · qwen3.5-4b · Maestro`, `Auto → haiku (kept)`, `Auto (router off)`,
-`Auto (no decision)`. Its sentence is `autoTurnDetail(stamp)`: who decided and what was done with
-the answer, or why there is no decision. It is the line the resolver writes into a launch's notes,
+How a stamp reads is `autoTurnLabel(stamp, { runOn, model })`: ONLY what the turn ran on
+(`autoTurnRanOn()`), a model source label (`qwen3.5-4b · Maestro`), else the model the provider
+reported (`AutoTurnStamp.servedModel`, `claude-sonnet-4-5`), else the model asked for, else `Auto`.
+The tier, a kept session and a skipped decision are never in the label. Its sentence is
+`autoTurnDetail(stamp)`: who decided and what was done with the answer, or why there is no decision,
+plus the model the provider ran it on once it is known. It is the line the resolver writes into a launch's notes,
 so a pill's tooltip and a log cannot disagree.
 
 #### Where Auto is offered
@@ -2132,13 +2134,19 @@ the word as `auto`, whatever the caller's spelling.
 `turnModel`, `turnEffort` and `turnRunOn` are copied (`useBatchedSessionUpdates`), and
 `collapseAiResponseLogs()` carries it onto the combined entry. `<TurnSettingPills auto>` draws it
 as ONE pill in the model pill's place (`data-testid="turn-auto-pill"`): the label is
-`autoTurnLabel(stamp, turnRunOn ?? turnModel)` and the tooltip is `autoTurnDetail(stamp)`. The
+`autoTurnLabel(stamp, { runOn: turnRunOn, model: turnModel })` and the tooltip is
+`autoTurnDetail(stamp)`. The provider names the model at the turn's start (`ParsedEvent.servedModel`:
+Claude Code's `init`, the Codex thread through the app-server translator); main forwards it on
+`process:served-model`, and `recordAutoServedModel()` (`providerTabSessions.ts`) writes it onto the
+tab's stamp and the log entries that carry it, through `withServedModel()`, which never touches a
+`pending` stamp. With no tab, `TurnCapture.servedModel` carries it to `AgentResult.servedModel`, and
+`autoTurnReport(turn, { servedModel })` puts it in `send`'s `auto` field. The
 effort pill beside it is the effort the turn launched at.
 
 A queued message's pills come from `queuedTurnPills(item.turnSettings)`
 (`providerTabSessions.ts`). For an item on Auto the stamp is `queuedAutoTurnStamp(route)`:
-`pending` until the router answers, then `Auto → medium` with no target, because the tier's target
-is read when the turn launches. A routed item shows no effort pill: the effort captured from the
+it reads `Auto` before and after the router answers, because nothing names the model until the turn
+launches. A routed item shows no effort pill: the effort captured from the
 tab is not the one the turn will run at.
 
 #### The command line
@@ -2394,7 +2402,7 @@ among those below it:
    on a close call.
 5. **A local judge is too slow for a typed send on this Mac.** In-process, the 4B judge answered
    none of 40 inside 400 ms (p50 990 ms), and one to three of 40 on the model server. Under rule 2
-   every such turn runs as "Auto (no decision)". A judge fits the 5 s an unattended turn waits (an
+   every such turn runs with no decision. A judge fits the 5 s an unattended turn waits (an
    Auto Run task, a Cue run, `maestro-cli send`), and on a CPU held to 4 threads it misses that too
    on 6 of 40 (21 of 40 in an earlier run).
 6. **The in-process path is twice as slow as the model server on the same GPU.** The judge asks

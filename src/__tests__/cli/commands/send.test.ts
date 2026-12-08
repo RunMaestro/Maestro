@@ -1247,8 +1247,31 @@ describe('send command', () => {
 				auto: autoTurnReport(routedTurn as never),
 			});
 			expect(output().auto).toEqual({
-				label: 'Auto → low · haiku',
+				label: 'haiku',
 				detail: expect.stringContaining('Embedding router chose tier low, effort low.'),
+			});
+		});
+
+		it('reports the model the provider says the auto turn ran on', async () => {
+			ready();
+			vi.mocked(resolveCliAutoTurn).mockResolvedValue(routedTurn as never);
+			vi.mocked(spawnAgent).mockResolvedValue({
+				success: true,
+				response: 'Done',
+				agentSessionId: 'session-1',
+				servedModel: 'claude-haiku-4-5',
+			});
+
+			await send('agent-abc', 'rename the helper', {
+				model: 'auto',
+				synopsis: false,
+				history: false,
+			});
+
+			expect(output().auto).toEqual({
+				label: 'claude-haiku-4-5',
+				detail: expect.stringContaining('The provider ran it on claude-haiku-4-5.'),
+				servedModel: 'claude-haiku-4-5',
 			});
 		});
 
@@ -1325,7 +1348,7 @@ describe('send command', () => {
 		it('hands the model to the desktop when the desktop runs the send, and passes its Auto report on', async () => {
 			ready();
 			desktop.connect.mockResolvedValue(undefined);
-			const auto = { label: 'Auto → low · haiku', detail: 'Auto: the router chose tier low.' };
+			const auto = { label: 'haiku', detail: 'Auto: the router chose tier low.' };
 			desktop.sendCommand.mockResolvedValue({
 				available: true,
 				success: true,

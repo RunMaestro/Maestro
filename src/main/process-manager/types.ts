@@ -440,6 +440,8 @@ export interface ProcessManagerEvents {
 	'parsed-event': (sessionId: string, event: ParsedEvent) => void;
 	'tool-execution': (sessionId: string, tool: ToolExecution) => void;
 	'slash-commands': (sessionId: string, commands: unknown[]) => void;
+	/** The model the provider reported the turn runs on (`ParsedEvent.servedModel`). */
+	'served-model': (sessionId: string, model: string) => void;
 	'query-complete': (sessionId: string, data: QueryCompleteData) => void;
 }
 

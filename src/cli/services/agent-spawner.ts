@@ -702,6 +702,11 @@ export interface AgentResult {
 	response?: string;
 	agentSessionId?: string;
 	usageStats?: UsageStats;
+	/**
+	 * The model the provider reported the turn ran on (`ParsedEvent.servedModel`).
+	 * `maestro-cli send --model auto` reads it back as what the turn ran on.
+	 */
+	servedModel?: string;
 	error?: string;
 	/**
 	 * The classified provider failure (auth, rate limit, quota, context, model,
@@ -1866,6 +1871,7 @@ async function spawnJsonLineAgent(
 				error: stopReason,
 				agentSessionId: capture.sessionId,
 				usageStats: capture.usage,
+				...(capture.servedModel ? { servedModel: capture.servedModel } : {}),
 			};
 		if (!exit) return interruptedResult();
 		if (exit.spawnError) {
@@ -1904,6 +1910,7 @@ async function spawnJsonLineAgent(
 			resultMessageSeen: capture.resultMessageSeen,
 			agentSessionId: capture.sessionId,
 			usageStats: capture.usage,
+			servedModel: capture.servedModel,
 			// This path has always accepted a clean exit with no answer.
 			strictEmptyAnswer: toolType === 'codex' || overrides.timeoutMs !== undefined,
 			answerOutranksBareExit: !grok || capture.resultMessageSeen,

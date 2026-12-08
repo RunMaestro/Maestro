@@ -4734,9 +4734,7 @@ describe('TerminalOutput', () => {
 
 			render(<TerminalOutput {...createDefaultProps({ session })} />);
 
-			expect(screen.getByTestId('turn-auto-pill')).toHaveTextContent(
-				'Auto \u2192 medium \u00b7 sonnet'
-			);
+			expect(screen.getByTestId('turn-auto-pill')).toHaveTextContent('sonnet');
 			expect(screen.queryByTestId('turn-model-pill')).not.toBeInTheDocument();
 		});
 
@@ -4763,7 +4761,7 @@ describe('TerminalOutput', () => {
 
 			render(<TerminalOutput {...createDefaultProps({ session })} />);
 
-			expect(screen.getByTestId('turn-auto-pill')).toHaveTextContent('Auto (router off)');
+			expect(screen.getByTestId('turn-auto-pill')).toHaveTextContent('Auto');
 		});
 
 		it('renders on non-Claude agents, which have no token-source pill', () => {

@@ -209,6 +209,8 @@ interface CodexRawMessage {
 	payload?: CodexPayload;
 	// Legacy format fields
 	thread_id?: string;
+	/** The thread's model, as the app-server reported it (see event-translator.ts). */
+	model?: string;
 	item?: CodexItem;
 	usage?: CodexUsage;
 	error?: string | { message?: string; type?: string };
@@ -608,6 +610,7 @@ export class CodexOutputParser implements AgentOutputParser {
 			}
 			return {
 				type: 'system',
+				...(msg.payload.model ? { servedModel: msg.payload.model } : {}),
 				raw: msg,
 			};
 		}
@@ -631,6 +634,7 @@ export class CodexOutputParser implements AgentOutputParser {
 			return {
 				type: 'init',
 				sessionId: msg.thread_id,
+				...(msg.model ? { servedModel: msg.model } : {}),
 				raw: msg,
 			};
 		}

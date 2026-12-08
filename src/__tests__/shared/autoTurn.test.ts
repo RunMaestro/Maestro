@@ -22,6 +22,7 @@ import {
 	autoTurnDetail,
 	autoTurnLabel,
 	autoTurnNeedsRoute,
+	autoTurnRanOn,
 	autoTurnReport,
 	isAutoModelOffered,
 	isAutoRouteDecision,
@@ -33,6 +34,7 @@ import {
 	turnModelStatsFields,
 	unreachableAutoRoute,
 	withAutoModelOption,
+	withServedModel,
 	type AutoRouteStamp,
 } from '../../shared/autoTurn';
 import type { ModelHint } from '../../shared/autorunModelHints';
@@ -385,15 +387,15 @@ describe('rule 3: what is frozen', () => {
 
 	it('reads as the pill does', () => {
 		const free = resolveAutoTurn({ toolType: 'claude-code', route: routed('medium', 'low') });
-		expect(autoTurnLabel(free.stamp, free.model)).toBe('Auto → medium · sonnet');
+		expect(autoTurnLabel(free.stamp, { model: free.model })).toBe('sonnet');
 
 		const local = resolveAutoTurn({
 			toolType: 'claude-code',
 			route: routed('low', 'low'),
 			routing: { tierTargets: { low: LOCAL as TierTarget } },
 		});
-		expect(autoTurnLabel(local.stamp, 'qwen3.5-4b · Maestro')).toBe(
-			'Auto → low · qwen3.5-4b · Maestro'
+		expect(autoTurnLabel(local.stamp, { runOn: 'qwen3.5-4b · Maestro' })).toBe(
+			'qwen3.5-4b · Maestro'
 		);
 
 		const kept = resolveAutoTurn({
@@ -401,15 +403,50 @@ describe('rule 3: what is frozen', () => {
 			route: routed('high', 'low'),
 			hold: { model: 'haiku' },
 		});
-		expect(autoTurnLabel(kept.stamp, kept.model)).toBe('Auto → haiku (kept)');
+		expect(autoTurnLabel(kept.stamp, { model: kept.model })).toBe('haiku');
 
 		expect(autoTurnLabel(resolveAutoTurn({ toolType: 'claude-code', route: OFF }).stamp)).toBe(
-			'Auto (router off)'
+			'Auto'
 		);
 		expect(autoTurnLabel(resolveAutoTurn({ toolType: 'claude-code', route: TIMEOUT }).stamp)).toBe(
-			'Auto (no decision)'
+			'Auto'
 		);
 		expect(autoTurnLabel(pendingAutoTurnStamp(undefined))).toBe('Auto');
+	});
+
+	it('names the model the provider reported in place of the one asked for', () => {
+		const free = resolveAutoTurn({ toolType: 'claude-code', route: routed('medium', 'low') });
+		expect(
+			autoTurnLabel(withServedModel(free.stamp, 'claude-sonnet-4-5'), { model: free.model })
+		).toBe('claude-sonnet-4-5');
+
+		// The agent's default reads as the model that answered; nothing named reads `Auto`.
+		const kept = resolveAutoTurn({ toolType: 'codex', route: routed('high', 'low'), hold: {} });
+		expect(autoTurnLabel(kept.stamp)).toBe('Auto');
+		expect(autoTurnLabel(withServedModel(kept.stamp, 'gpt-6.1-sol'))).toBe('gpt-6.1-sol');
+
+		const off = resolveAutoTurn({ toolType: 'codex', route: OFF });
+		expect(autoTurnLabel(withServedModel(off.stamp, 'gpt-6.1-sol'))).toBe('gpt-6.1-sol');
+		const slow = resolveAutoTurn({ toolType: 'codex', route: TIMEOUT });
+		expect(autoTurnLabel(withServedModel(slow.stamp, 'gpt-6.1-sol'))).toBe('gpt-6.1-sol');
+
+		// A model source label names the source too, so it stays.
+		expect(
+			autoTurnLabel(withServedModel(free.stamp, 'qwen3.5-4b'), { runOn: 'qwen3.5-4b · Maestro' })
+		).toBe('qwen3.5-4b · Maestro');
+	});
+
+	it('records a served model only on a settled stamp, and only when it changes', () => {
+		const pending = pendingAutoTurnStamp(undefined);
+		expect(withServedModel(pending, 'gpt-6.1-sol')).toBe(pending);
+
+		const settled = resolveAutoTurn({ toolType: 'codex', route: OFF }).stamp;
+		const served = withServedModel(settled, ' gpt-6.1-sol ');
+		expect(served).toEqual({ ...settled, servedModel: 'gpt-6.1-sol' });
+		expect(withServedModel(served, 'gpt-6.1-sol')).toBe(served);
+		expect(withServedModel(settled, '  ')).toBe(settled);
+		expect(autoTurnRanOn(served, { model: 'asked' })).toBe('gpt-6.1-sol');
+		expect(autoTurnRanOn(served, { runOn: 'x · Ollama' })).toBe('x · Ollama');
 	});
 });
 
@@ -439,6 +476,13 @@ describe('what a turn on Auto says about itself', () => {
 		);
 	});
 
+	it('says what the provider ran the turn on, once it has said', () => {
+		const free = resolveAutoTurn({ toolType: 'claude-code', route: routed('medium', 'low') });
+		expect(autoTurnDetail(withServedModel(free.stamp, 'claude-sonnet-4-5'))).toBe(
+			'Auto: Embedding router (Gemma) chose tier medium, effort low. The provider ran it on claude-sonnet-4-5.'
+		);
+	});
+
 	it('carries a refusal, so a pill never hides a turn that did not launch', () => {
 		const refused = resolveAutoTurn({
 			toolType: 'claude-code',
@@ -452,11 +496,18 @@ describe('what a turn on Auto says about itself', () => {
 	it('reports a turn in a label and a sentence, for a caller with no pill', () => {
 		const turn = resolveAutoTurn({ toolType: 'claude-code', route: routed('medium', 'low') });
 		expect(autoTurnReport(turn)).toEqual({
-			label: 'Auto → medium · sonnet',
+			label: 'sonnet',
 			detail: 'Auto: Embedding router (Gemma) chose tier medium, effort low.',
 		});
 		// A place the caller can name wins over the model.
-		expect(autoTurnReport(turn, 'qwen · Maestro').label).toBe('Auto → medium · qwen · Maestro');
+		expect(autoTurnReport(turn, { runOn: 'qwen · Maestro' }).label).toBe('qwen · Maestro');
+		// Once the turn ran, the model the provider reported names it.
+		expect(autoTurnReport(turn, { servedModel: 'claude-sonnet-4-5' })).toEqual({
+			label: 'claude-sonnet-4-5',
+			detail:
+				'Auto: Embedding router (Gemma) chose tier medium, effort low. The provider ran it on claude-sonnet-4-5.',
+			servedModel: 'claude-sonnet-4-5',
+		});
 	});
 
 	it('stamps a queued item from the answer frozen on it', () => {
@@ -466,7 +517,7 @@ describe('what a turn on Auto says about itself', () => {
 		expect(queuedAutoTurnStamp(OFF)).toEqual({ status: 'router-off', route: OFF });
 		expect(queuedAutoTurnStamp(TIMEOUT)).toEqual({ status: 'no-decision', route: TIMEOUT });
 		// The tier's target is read when the turn launches, so the label has none yet.
-		expect(autoTurnLabel(queuedAutoTurnStamp(answer))).toBe('Auto → high');
+		expect(autoTurnLabel(queuedAutoTurnStamp(answer))).toBe('Auto');
 	});
 });
 

@@ -906,6 +906,24 @@ describe('plugin headless agent runner', () => {
 		}
 		const spawnOptions = (spawn: ReturnType<typeof vi.fn>) => spawn.mock.calls[0][4];
 
+		it('reports the model the provider served, not the one asked for', async () => {
+			const spawn = vi.fn(async () => ({
+				success: true,
+				response: 'done',
+				agentSessionId: 'sess-new',
+				servedModel: 'claude-haiku-4-5',
+			}));
+			const { run } = harness({ model: 'haiku' }, { spawn: spawn as never });
+
+			const reply = await run('agent-a', 'rename the helper');
+
+			expect(reply.auto).toMatchObject({
+				label: 'claude-haiku-4-5',
+				servedModel: 'claude-haiku-4-5',
+			});
+			expect(reply.auto?.detail).toContain('The provider ran it on claude-haiku-4-5.');
+		});
+
 		it('asks for the turn to be routed and launches on the model and effort it resolves to', async () => {
 			const { run, spawn, resolveAutoTurn } = harness({ model: 'haiku', effort: 'low' });
 
@@ -1048,7 +1066,7 @@ describe('plugin headless agent runner', () => {
 
 			expect(reply.auto).toEqual(autoTurnReport({ model: 'haiku', stamp }));
 			expect(reply.auto).toEqual({
-				label: 'Auto → low · haiku',
+				label: 'haiku',
 				detail: expect.stringContaining('Embedding router chose tier low, effort low.'),
 			});
 		});
@@ -1065,7 +1083,7 @@ describe('plugin headless agent runner', () => {
 			expect(reply.success).toBe(true);
 			expect(spawn).toHaveBeenCalledOnce();
 			expect(reply.auto).toEqual({
-				label: 'Auto (router off)',
+				label: 'Auto',
 				detail: expect.stringContaining('The model-routing task is off.'),
 			});
 		});
@@ -1132,11 +1150,11 @@ describe('plugin headless agent runner', () => {
 					'sess-new',
 					expect.objectContaining({ model: 'haiku' })
 				);
+				// No served model reported: the label is the model the turn asked for.
 				expect(reply.auto).toEqual({
-					label: expect.stringMatching(/^Auto/),
+					label: 'haiku',
 					detail: expect.stringMatching(/^Auto/),
 				});
-				expect(reply.auto?.label).toContain('haiku');
 			});
 
 			it.each([[undefined], [{}]])(

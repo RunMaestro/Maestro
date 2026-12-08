@@ -143,6 +143,13 @@ export interface ParsedEvent {
 	sessionId?: string;
 
 	/**
+	 * The model the provider says this turn runs on, read from its own payload
+	 * (Claude Code's `init`, the Codex thread). Never a configured or requested
+	 * model: a turn sent on Auto with no model named shows this as what it ran on.
+	 */
+	servedModel?: string;
+
+	/**
 	 * Structured settlement, when supplied by the protocol/lifecycle adapter.
 	 * A terminal envelope is not necessarily success; partial output and usage
 	 * remain useful on refusal, cancellation, timeout and incomplete turns.

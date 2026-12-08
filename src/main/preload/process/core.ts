@@ -522,6 +522,15 @@ export function createProcessCoreApi() {
 		},
 
 		/**
+		 * Subscribe to the model the provider reported a turn runs on
+		 */
+		onServedModel: (callback: (sessionId: string, model: string) => void): (() => void) => {
+			const handler = (_: unknown, sessionId: string, model: string) => callback(sessionId, model);
+			ipcRenderer.on('process:served-model', handler);
+			return () => ipcRenderer.removeListener('process:served-model', handler);
+		},
+
+		/**
 		 * Subscribe to the transcript-observed outcome of a steer (absorbed, queued,
 		 * dropped). Arrives after `steer()` resolved `delivered`; see SteeringVerdict.
 		 */

@@ -97,6 +97,7 @@ const mockProcess = {
 		onSlashCommandsHandler = handler;
 		return mockUnsubscribeSlashCommands;
 	}),
+	onServedModel: vi.fn(() => vi.fn()),
 	onStderr: vi.fn((handler: ListenerCallback) => {
 		onStderrHandler = handler;
 		return mockUnsubscribeStderr;

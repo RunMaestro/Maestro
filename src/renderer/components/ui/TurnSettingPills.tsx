@@ -16,10 +16,12 @@
  * own model was not the one asked, so it is not the one shown.
  *
  * A turn sent on the Auto model (`LogEntry.turnAuto`) gets one pill in the model
- * pill's place that says what the router decided and where the turn ran
- * (`Auto → medium · sonnet`, `Auto (router off)`, `Auto (no decision)`). Its
- * tooltip names the router. A queued message on Auto passes the stamp
- * `queuedTurnPills()` builds, which has no target yet.
+ * pill's place that names only the model it ran on (`claude-sonnet-4-5`,
+ * `gpt-6.1-sol`): the model the provider reported (`AutoTurnStamp.servedModel`)
+ * once it has, so the agent's default reads as a model name. It reads `Auto`
+ * until something names the model. Its tooltip says what the router decided.
+ * A queued message on Auto passes the stamp `queuedTurnPills()` builds, which
+ * has no target yet.
  *
  * Both pills carry `data-turn-setting-pill`, which the phone block in
  * `index.css` hides: they are readouts, and on a 390px screen they were sharing
@@ -88,7 +90,7 @@ export const TurnSettingPills = memo(function TurnSettingPills({
 					data-turn-setting-pill
 				>
 					<Sparkles className="w-2.5 h-2.5 shrink-0" />
-					<span className="truncate">{autoTurnLabel(auto, runOn ?? model)}</span>
+					<span className="truncate">{autoTurnLabel(auto, { runOn, model })}</span>
 				</span>
 			)}
 			{!auto && runOn && (

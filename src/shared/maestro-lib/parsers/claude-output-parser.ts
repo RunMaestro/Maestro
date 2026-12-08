@@ -97,6 +97,8 @@ interface ClaudeRawMessage {
 		model?: string;
 	};
 	slash_commands?: string[];
+	/** The model the session runs on, as the CLI resolved it (`system`/`init` only). */
+	model?: string;
 	modelUsage?: Record<string, ModelStats>;
 	usage?: ClaudeCallUsage;
 	total_cost_usd?: number;
@@ -365,6 +367,7 @@ export class ClaudeOutputParser implements AgentOutputParser {
 				type: 'init',
 				sessionId: msg.session_id,
 				slashCommands: msg.slash_commands,
+				...(typeof msg.model === 'string' && msg.model ? { servedModel: msg.model } : {}),
 				raw: msg,
 			};
 		}

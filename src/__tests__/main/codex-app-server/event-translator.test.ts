@@ -126,7 +126,11 @@ describe('CodexAppServerEventTranslator', () => {
 			const total = lastTotal(fixture);
 
 			expect(lines).toEqual([
-				{ type: 'thread.started', thread_id: '01a129a3-ae2d-7a03-a717-b7374d497e31' },
+				{
+					type: 'thread.started',
+					thread_id: '01a129a3-ae2d-7a03-a717-b7374d497e31',
+					model: 'gpt-6.1-sol',
+				},
 				{ type: 'turn.started' },
 				{
 					type: 'item.completed',
@@ -249,6 +253,7 @@ describe('CodexAppServerEventTranslator', () => {
 			expect(lines[0]).toEqual({
 				type: 'thread.started',
 				thread_id: '01a129a3-ae2d-7a03-a717-b7374d497e31',
+				model: 'gpt-6.1-sol',
 			});
 			// The thread total is NEVER forwarded: the first update carries the
 			// previous turn's tokens and must be subtracted out.
@@ -499,6 +504,36 @@ describe('CodexAppServerEventTranslator', () => {
 			expect(
 				translator.translate({ method: 'thread/started', params: { thread: { id: 't' } } })
 			).toEqual([]);
+		});
+
+		it('carries the thread model on thread.started: the result first, then the thread', () => {
+			const fromResult = new CodexAppServerEventTranslator();
+			expect(
+				fromResult.translateResponse('thread/start', {
+					thread: { id: 't', model: 'thread-model' },
+					model: 'result-model',
+				})
+			).toEqual([{ type: 'thread.started', thread_id: 't', model: 'result-model' }]);
+
+			const fromThread = new CodexAppServerEventTranslator();
+			expect(
+				fromThread.translateResponse('thread/resume', {
+					thread: { id: 't', model: 'thread-model' },
+				})
+			).toEqual([{ type: 'thread.started', thread_id: 't', model: 'thread-model' }]);
+
+			const fromNotification = new CodexAppServerEventTranslator();
+			expect(
+				fromNotification.translate({
+					method: 'thread/started',
+					params: { thread: { id: 't', model: ' gpt-6.1-sol ' } },
+				})
+			).toEqual([{ type: 'thread.started', thread_id: 't', model: 'gpt-6.1-sol' }]);
+
+			const unnamed = new CodexAppServerEventTranslator();
+			expect(unnamed.translateResponse('thread/start', { thread: { id: 't' } })).toEqual([
+				{ type: 'thread.started', thread_id: 't' },
+			]);
 		});
 
 		it('records the turn id from the turn/start response before turn/started arrives', () => {

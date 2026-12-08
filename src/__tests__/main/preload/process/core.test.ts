@@ -630,6 +630,26 @@ describe('Process Core Preload API', () => {
 		});
 	});
 
+	describe('onServedModel', () => {
+		it('should register event listener for process:served-model and unsubscribe it', () => {
+			const callback = vi.fn();
+			let registeredHandler: (event: unknown, sessionId: string, model: string) => void;
+
+			mockOn.mockImplementation((channel: string, handler: typeof registeredHandler) => {
+				if (channel === 'process:served-model') {
+					registeredHandler = handler;
+				}
+			});
+
+			const cleanup = api.onServedModel(callback);
+			registeredHandler!({}, 'session-123-ai-tab-1', 'claude-sonnet-4-5');
+
+			expect(callback).toHaveBeenCalledWith('session-123-ai-tab-1', 'claude-sonnet-4-5');
+			cleanup();
+			expect(mockRemoveListener).toHaveBeenCalledWith('process:served-model', registeredHandler!);
+		});
+	});
+
 	describe('onAgentError', () => {
 		it('should register event listener for agent:error', () => {
 			const callback = vi.fn();

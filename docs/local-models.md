@@ -1263,7 +1263,7 @@ What that means:
 
 - **Jev is the only router that agrees with careful labels**, and it answers inside a typed send's wait every time. It sends the request text to TypeSafe.
 - **The embedding router is fast on any computer and right about six times in ten.** It misses in both directions, so it sometimes gives a hard request a small model. Corrections improve it for the requests you make.
-- **The Qwen3.5 4B judge leans towards more model**, which is safe but costs more. On this Mac it answers in about a second, too slow for a typed send, so typed turns read **Auto (no decision)** and run at the agent's default. It suits turns nobody is typing at (Auto Run, Cue, `maestro-cli send`), which wait 5 seconds.
+- **The Qwen3.5 4B judge leans towards more model**, which is safe but costs more. On this Mac it answers in about a second, too slow for a typed send, so typed turns get no decision and run at the agent's default; the pill's tooltip says so. It suits turns nobody is typing at (Auto Run, Cue, `maestro-cli send`), which wait 5 seconds.
 - **Qwen3 1.7B is not offered for model routing.** It rated every one of the 40 requests as needing the most model. An assignment you make anyway is honored, and `maestro-cli models assign` says why it is not recommended.
 
 A vote margin of 0.5 or more was right 79 to 100% of the time, but only 15 to 30% of requests reached it, so Maestro applies no confidence floor. The labels are one person's, and 40 requests cannot tell the two embedding models apart.
@@ -1290,7 +1290,7 @@ If neither axis is true, Auto is not in the list. It is in these places, and now
 
 The Group Chat moderator and the wizard do not offer it, because their turns are never routed. The Auto Run dialog's model picker does not offer it either, but an agent set to Auto is still routed there. A Cue subscription asks for it in YAML with `model: auto`.
 
-If the router is off and an agent is on Auto, the agent runs at its default and its pill says **Auto (router off)**. That is not an error.
+If the router is off and an agent is on Auto, the agent runs at its default: its pill names that model, and its tooltip says the router is off. That is not an error.
 
 ### The three rules
 
@@ -1316,20 +1316,11 @@ A group chat turn, an `@mention` answer, a History synopsis and tab naming are n
 
 ### What the pills mean
 
-A finished turn shows one pill in the model pill's place. Hover it for one sentence on who decided and what was done with the answer.
-
-| Pill                                  | Meaning                                                                              |
-| ------------------------------------- | ------------------------------------------------------------------------------------ |
-| **Auto → medium · sonnet**            | The router chose `medium`, and the turn ran on `sonnet`                              |
-| **Auto → low · qwen3.5-4b · Maestro** | The tier is mapped to a model on a source, and the pill names where it ran           |
-| **Auto → haiku (kept)**               | Rule 1: the session was warm, so the turn kept `haiku`. The effort was still applied |
-| **Auto (router off)**                 | The Model routing task is off. The turn ran at the agent's default                   |
-| **Auto (no decision)**                | A router was asked and gave none in time, or could not run. The tooltip says why     |
-| **Auto**                              | A queued message the router has not answered yet                                     |
+A finished turn shows one pill in the model pill's place, and it names only the model the turn ran on: the model the provider reported (`claude-sonnet-4-5`, `gpt-6.1-sol`), or the model and source (`qwen3.5-4b · Maestro`) for a tier mapped to a model source. The agent's default reads as its real model name. The pill reads **Auto** while nothing names the model yet: a queued message the router has not answered, or a provider that does not report its model. Hover the pill for one sentence on what the router decided (the tier, a warm session that kept its model, a router that was off or gave no decision) and what the provider ran.
 
 A routed queued message shows no effort pill until it starts, because the effort it will run at is the router's. Turn pills are hidden on a phone screen.
 
-The [Usage Dashboard](./usage-dashboard#models)'s **Models** tab has an **Auto routing, by tier** chart: the turns sent on the Auto model, by the tier the router chose. Turns that read **Auto (router off)** or **Auto (no decision)** are not counted.
+The [Usage Dashboard](./usage-dashboard#models)'s **Models** tab has an **Auto routing, by tier** chart: the turns sent on the Auto model, by the tier the router chose. Turns the router did not decide (it was off, or gave no answer) are not counted.
 
 ### From the command line
 

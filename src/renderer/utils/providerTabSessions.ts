@@ -18,6 +18,7 @@ import {
 	pendingAutoTurnStamp,
 	queuedAutoTurnStamp,
 	resolveAutoTurn,
+	withServedModel,
 	type AutoModelHold,
 	type AutoRouteStamp,
 	type AutoSessionLaunch,
@@ -234,6 +235,23 @@ export function settleAutoTurnOnTab(tab: AITab, session: Session, route: AutoRou
 		tab.turnRouting
 	);
 	return { ...tab, ...codifiedAutoTurn(turn, session), turnRouting: tab.turnRouting };
+}
+
+/**
+ * Record the model the provider reported a tab's Auto turn runs on: on the
+ * tab's stamp, and on every log entry the turn already wrote, which carry that
+ * same stamp object. Returns the tab unchanged when its turn is not a settled
+ * Auto turn or the model is already recorded.
+ */
+export function recordAutoServedModel(tab: AITab, model: string): AITab {
+	const stamp = tab.turnAuto;
+	if (!stamp) return tab;
+	const next = withServedModel(stamp, model);
+	if (next === stamp) return tab;
+	const logs = tab.logs.some((entry) => entry.turnAuto === stamp)
+		? tab.logs.map((entry) => (entry.turnAuto === stamp ? { ...entry, turnAuto: next } : entry))
+		: tab.logs;
+	return { ...tab, turnAuto: next, logs };
 }
 
 /** What a turn sent on Auto launches with. */
