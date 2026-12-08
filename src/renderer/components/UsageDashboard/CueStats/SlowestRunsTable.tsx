@@ -3,14 +3,11 @@ import { format } from 'date-fns';
 import { TimerReset } from 'lucide-react';
 import type { Theme } from '../../../types';
 import type { CueSlowRun } from '../../../../shared/cue-stats-types';
-import {
-	formatDurationHuman,
-	formatNumber,
-	formatTokensCompact,
-} from '../../../../shared/formatters';
+import { formatDurationHuman, formatTokensCompact } from '../../../../shared/formatters';
 import { getAgentDisplayName } from '../../../../shared/agentMetadata';
 import { SortableTh } from '../../ui/SortableTh';
 import { useTableSort } from '../../../hooks/ui/useTableSort';
+import { ShowMoreButton } from '../ShowMoreButton';
 
 /** Rows shown before "Show more". */
 export const SLOWEST_RUNS_PAGE_SIZE = 10;
@@ -164,20 +161,13 @@ export const SlowestRunsTable = memo(function SlowestRunsTable({
 							</tbody>
 						</table>
 					</div>
-					{hidden > 0 && (
-						<div className="flex justify-center mt-3">
-							<button
-								type="button"
-								onClick={() => setVisible((n) => n + SLOWEST_RUNS_PAGE_SIZE)}
-								className="px-3 py-1 rounded text-xs border"
-								style={{ borderColor: theme.colors.border, color: theme.colors.textMain }}
-								data-testid="cue-stats-slow-show-more"
-							>
-								Show {formatNumber(Math.min(hidden, SLOWEST_RUNS_PAGE_SIZE))} more (
-								{formatNumber(hidden)} hidden)
-							</button>
-						</div>
-					)}
+					<ShowMoreButton
+						hidden={hidden}
+						pageSize={SLOWEST_RUNS_PAGE_SIZE}
+						onShowMore={() => setVisible((n) => n + SLOWEST_RUNS_PAGE_SIZE)}
+						theme={theme}
+						testId="cue-stats-slow-show-more"
+					/>
 				</>
 			)}
 		</div>

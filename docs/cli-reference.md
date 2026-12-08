@@ -1440,6 +1440,34 @@ Revoke a prompt link so it never runs again (accepts a unique id prefix)
 | `--focus`      | Accepted and ignored: revoking changes nothing on screen | -       |
 | `--json`       | Output the revoked link as JSON                          | -       |
 
+## `maestro-cli recall`
+
+Recall: search every agent's messages and jump to one (the modal: `open recall`)
+
+## `maestro-cli recall search <query...>`
+
+Search every agent's messages, newest first; each hit ends with the ids `recall open` takes
+
+| Option                        | Description                                                                                                                                                                         | Default |
+| ----------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `--regex`                     | Treat the query as a regular expression                                                                                                                                             | -       |
+| `--case-sensitive`            | Match case exactly                                                                                                                                                                  | -       |
+| `--agent <id>`                | Only this agent (id, name, or unique prefix; comma list or repeat)                                                                                                                  | `[]`    |
+| `--filter <dimension=value>`  | Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat | `[]`    |
+| `--exclude <dimension=value>` | Drop hits with this facet (same dimensions as --filter); comma list or repeat                                                                                                       | `[]`    |
+| `--limit <n>`                 | Most hits to return (default 50, at most 500)                                                                                                                                       | -       |
+| `--json`                      | Output as JSON (for scripting)                                                                                                                                                      | -       |
+
+## `maestro-cli recall open <agentId> <tabId> <logId>`
+
+Jump the desktop to one message, reopening its tab first when it was closed
+
+| Option           | Description                                              | Default |
+| ---------------- | -------------------------------------------------------- | ------- |
+| `--query <text>` | Seed the tab's Find bar so every match stays highlighted | -       |
+| `--regex`        | The --query is a regular expression                      | -       |
+| `--json`         | Output as JSON (for scripting)                           | -       |
+
 ## `maestro-cli marketplace`
 
 Browse and import Playbook Exchange playbooks (the modal: `open marketplace`)

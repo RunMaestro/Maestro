@@ -26,6 +26,20 @@ function keyEvent(key: string, overrides: Partial<ShortcutKeyEvent> = {}): Short
 }
 
 describe('eventMatchesShortcutKeys', () => {
+	it('folds a Shift-rewritten ? back to / (Recall, Cmd+Shift+/) and keeps Cmd+/ distinct', () => {
+		const recall = ['Meta', 'Shift', '/'];
+		expect(eventMatchesShortcutKeys(keyEvent('?', { metaKey: true, shiftKey: true }), recall)).toBe(
+			true
+		);
+		expect(eventMatchesShortcutKeys(keyEvent('/', { metaKey: true, shiftKey: true }), recall)).toBe(
+			true
+		);
+		expect(eventMatchesShortcutKeys(keyEvent('/', { metaKey: true }), recall)).toBe(false);
+		expect(
+			eventMatchesShortcutKeys(keyEvent('?', { metaKey: true, shiftKey: true }), ['Meta', '/'])
+		).toBe(false);
+	});
+
 	it('matches a plain modifier combination', () => {
 		expect(eventMatchesShortcutKeys(keyEvent('k', { metaKey: true }), ['Meta', 'k'])).toBe(true);
 	});

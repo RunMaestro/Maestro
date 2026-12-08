@@ -1625,8 +1625,6 @@ export interface Session {
 		fileCount: number;
 		folderCount: number;
 		totalSize: number;
-		/** The size walk stopped counting files at its cap: the footer shows "N+". */
-		fileCountCapped?: boolean;
 	};
 	/** True when the last file tree load hit the entry cap and stopped early. */
 	fileTreeTruncated?: boolean;
@@ -2170,6 +2168,9 @@ export interface EncoreFeatureFlags {
 	// and send a stored prompt. Off by default. Optional so older fixtures and
 	// persisted settings remain valid.
 	promptLinks?: boolean;
+	// Recall - one search over every agent's conversations (Cmd+Shift+/). Off by
+	// default. Optional so older fixtures and persisted settings remain valid.
+	recall?: boolean;
 	// Studio - a calmer, conversation-first presentation of the main window:
 	// quiet Left Bar, centered transcript, floating composer. Presentation only.
 	// Off by default. Optional so older fixtures and persisted settings remain valid.

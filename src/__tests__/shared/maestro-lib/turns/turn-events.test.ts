@@ -181,6 +181,30 @@ describe('createTurnEventMapper', () => {
 		]);
 	});
 
+	it('settles the tools a failed result left running, ahead of the error', () => {
+		const { out } = run(
+			[
+				{
+					type: 'error',
+					text: 'interrupted',
+					toolResultBlocks: [
+						{
+							toolName: 'run_command',
+							toolCallId: 'conv:3',
+							toolState: { status: 'failed', output: 'interrupted' },
+						},
+					],
+				},
+			],
+			{ agentId: 'antigravity' }
+		);
+		expect(out.map((event) => event.kind)).toEqual(['tool', 'error']);
+		expect(out[0]).toEqual({
+			kind: 'tool',
+			tool: expect.objectContaining({ name: 'run_command', id: 'conv:3', status: 'error' }),
+		});
+	});
+
 	it('passes usage on as the provider reported it, in the shared stats shape', () => {
 		const { out } = run(
 			[

@@ -222,6 +222,25 @@ describe('describeBlockingDialog', () => {
 		expect(describeBlockingDialog(screen)).toBe('a permission prompt');
 	});
 
+	it('names the account-switch prompt', () => {
+		expect(
+			describeBlockingDialog(
+				[
+					' This session belongs to another account',
+					'',
+					' Started as    another account',
+					' Logged in as  me@example.com',
+					'',
+					' ❯ Exit Claude Code',
+					'   Change login',
+					'   Copy to me@example.com and continue',
+					'',
+					' Enter to confirm · Esc to exit',
+				].join('\n')
+			)
+		).toBe('an account-switch prompt');
+	});
+
 	it('returns null on an ordinary screen', () => {
 		expect(describeBlockingDialog(STREAMING_SCREEN)).toBeNull();
 	});

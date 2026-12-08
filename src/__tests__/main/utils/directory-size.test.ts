@@ -59,7 +59,6 @@ const totals = (fileCount: number): DirectorySizeResult => ({
 	totalSize: fileCount * 10,
 	fileCount,
 	folderCount: 1,
-	fileCountCapped: false,
 });
 
 let tmp: string;
@@ -337,7 +336,7 @@ describe('createDirectorySizeReader', () => {
 		expect(walk).toHaveBeenCalledWith('/repo', ['node_modules'], LIMITS);
 	});
 
-	// Totals an earlier build saved without `fileCountCapped` are not an answer.
+	// Saved totals missing a count are not an answer.
 	it('ignores saved totals that lack a field', async () => {
 		fs.writeFileSync(
 			cacheFile,
@@ -345,7 +344,7 @@ describe('createDirectorySizeReader', () => {
 				version: 1,
 				entries: {
 					'/volume\u0000': {
-						result: { totalSize: 1, fileCount: 1, folderCount: 1 },
+						result: { totalSize: 1, fileCount: 1 },
 						settledAt: now,
 						walkMs: 4_000,
 					},

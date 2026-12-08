@@ -149,6 +149,7 @@ function TabBarInner({
 
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const tabShortcuts = useSettingsStore((s) => s.tabShortcuts);
+	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 
 	// Snoozed tabs are a cross-agent concept, so the count and the list opener
 	// come straight from the stores rather than through TabBar's prop surface.
@@ -157,6 +158,9 @@ function TabBarInner({
 	);
 	const openSnoozedTabs = useCallback(() => {
 		useModalStore.getState().openModal('snoozedTabs');
+	}, []);
+	const openRecall = useCallback(() => {
+		useModalStore.getState().openModal('recall');
 	}, []);
 	const showStarredInUnreadFilter = useSettingsStore((s) => s.showStarredInUnreadFilter);
 	const showFilePreviewsInUnreadFilter = useSettingsStore((s) => s.showFilePreviewsInUnreadFilter);
@@ -909,6 +913,8 @@ function TabBarInner({
 						tabSwitcherKeys={tabShortcuts.tabSwitcher?.keys ?? ['Alt', 'Meta', 't']}
 						searchOutputKeys={shortcuts.searchOutput?.keys ?? ['Meta', 'f']}
 						searchAllTabsKeys={shortcuts.searchAllTabs?.keys ?? ['Alt', 'Meta', 'f']}
+						onSearchAllAgents={recallEnabled ? openRecall : undefined}
+						searchAllAgentsKeys={shortcuts.recall?.keys}
 						openTabCount={unifiedTabs?.length ?? tabs.length}
 						onShowSnoozedTabs={openSnoozedTabs}
 						snoozedTabCount={snoozedTabCount}

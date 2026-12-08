@@ -338,6 +338,110 @@ describe('AntigravityOutputParser', () => {
 		);
 	});
 
+	// The lines of a stopped agy 1.5.25 turn: run_command streams ACTIVE and never
+	// settles, then the interrupted result ends the run.
+	const runningCommand = (conversationId: string, stepIndex: number) => ({
+		event: 'step_update',
+		step_update: {
+			conversation_id: conversationId,
+			step_index: stepIndex,
+			state: 'ACTIVE',
+			step_type: 'tool',
+			tool_name: 'run_command',
+			tool_info: { name: 'run_command', parameters: { CommandLine: 'sleep 41' } },
+		},
+	});
+	const interruptedResult = (conversationId: string) => ({
+		event: 'result',
+		result: {
+			conversation_id: conversationId,
+			status: 'ERROR',
+			response: '',
+			error: 'interrupted',
+			num_turns: 1,
+			finished_reason: 'interrupted',
+		},
+	});
+
+	it('settles a tool step a failed result left running as failed, with the error', () => {
+		const parser = new AntigravityOutputParser();
+		parser.parseJsonObject(runningCommand('conv-stop', 2));
+
+		const event = parser.parseJsonObject(interruptedResult('conv-stop'));
+
+		expect(event?.type).toBe('error');
+		expect(event?.toolResultBlocks).toEqual([
+			{
+				toolName: 'run_command',
+				toolCallId: 'conv-stop:2',
+				toolState: { status: 'failed', input: { CommandLine: 'sleep 41' }, output: 'interrupted' },
+			},
+		]);
+		// StdoutHandler can parse the same result line twice; both parses settle it.
+		expect(parser.parseJsonObject(interruptedResult('conv-stop'))?.toolResultBlocks).toHaveLength(
+			1
+		);
+	});
+
+	it('settles nothing for a tool step that settled itself, a successful result, or an earlier turn', () => {
+		const parser = new AntigravityOutputParser();
+		parser.parseJsonObject(runningCommand('conv-a', 2));
+		parser.parseJsonObject({
+			event: 'step_update',
+			step_update: {
+				conversation_id: 'conv-a',
+				step_index: 2,
+				state: 'DONE',
+				step_type: 'tool',
+				tool_info: { name: 'run_command', output: 'ok' },
+			},
+		});
+		expect(parser.parseJsonObject(interruptedResult('conv-a'))?.toolResultBlocks).toBeUndefined();
+
+		parser.parseJsonObject(runningCommand('conv-b', 2));
+		const success = parser.parseJsonObject({
+			event: 'result',
+			result: { conversation_id: 'conv-b', status: 'SUCCESS', response: 'done' },
+		});
+		expect(success?.toolResultBlocks).toBeUndefined();
+
+		// The next turn in conv-b starts fresh: the step left over from the last turn
+		// is not settled by this turn's failure.
+		parser.parseJsonObject({
+			event: 'step_update',
+			step_update: {
+				conversation_id: 'conv-b',
+				step_index: 3,
+				state: 'DONE',
+				step_type: 'user_input',
+			},
+		});
+		expect(parser.parseJsonObject(interruptedResult('conv-b'))?.toolResultBlocks).toBeUndefined();
+	});
+
+	it("names agy's interrupted result and stderr line as an interrupted run", () => {
+		const parser = new AntigravityOutputParser();
+		const expected = {
+			type: 'agent_crashed',
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		};
+
+		expect(parser.detectErrorFromParsed(interruptedResult('conv-kill'))).toEqual(
+			expect.objectContaining(expected)
+		);
+		expect(parser.detectErrorFromExit(1, 'error: interrupted\n', '')).toEqual(
+			expect.objectContaining(expected)
+		);
+		// Prose that mentions an interruption is not agy's own interrupted line.
+		expect(
+			parser.detectErrorFromParsed({
+				event: 'result',
+				result: { status: 'ERROR', error: 'the request was interrupted by the server' },
+			})
+		).toEqual(expect.objectContaining({ type: 'unknown' }));
+	});
+
 	it('does not report an error for a successful result', () => {
 		const parser = new AntigravityOutputParser();
 

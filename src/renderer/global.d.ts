@@ -311,6 +311,7 @@ import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { HistoryEntry } from '../shared/types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
 import type { ClosedTabCommandRequest, ClosedTabCommandResult } from '../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -766,6 +767,11 @@ interface MaestroAPI {
 			responseChannel: string,
 			result: ClosedTabCommandResult
 		) => void;
+		// `maestro-cli recall search` / `recall open` requests; returns unsubscribe.
+		onRemoteRecallCommand: (
+			callback: (request: RecallCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteRecallCommandResponse: (responseChannel: string, result: RecallCommandResult) => void;
 		// `maestro-cli tab pins ...` requests; returns unsubscribe.
 		onRemoteMessagePinCommand: (
 			callback: (request: MessagePinCommandRequest, responseChannel: string) => void
@@ -2206,7 +2212,6 @@ interface MaestroAPI {
 			totalSize: number;
 			fileCount: number;
 			folderCount: number;
-			fileCountCapped?: boolean;
 		}>;
 		fetchImageAsBase64: (url: string) => Promise<string | null>;
 		rename: (

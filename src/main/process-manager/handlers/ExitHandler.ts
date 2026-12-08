@@ -8,6 +8,7 @@ import { cleanupTempFiles } from '../utils/imageUtils';
 import { settleProvisionalAgentError } from '../utils/provisionalAgentError';
 import { emitAgentErrorAfterOutput } from '../utils/agentErrorEmit';
 import { emitParsedEvent } from '../utils/parsedEvent';
+import { emitToolResultBlocks } from '../utils/toolResultBlocks';
 import type { ManagedProcess, AgentError, TurnSettlement } from '../types';
 import type { ParsedEvent } from '../../parsers/agent-output-parser';
 import type { DataBufferManager } from './DataBufferManager';
@@ -239,6 +240,11 @@ export class ExitHandler {
 			} else if (event?.type === 'error' || flushedError) {
 				const agentError = flushedError;
 				if (agentError) {
+					// Settle the tools a failed result leaves running (Antigravity's),
+					// ahead of the error, as StdoutHandler does for a line with its
+					// newline. Not after a Stop: there is no error then, and the Stop
+					// already removed the tab's tool rows.
+					if (event) emitToolResultBlocks(this.emitter, sessionId, managedProcess, event);
 					agentError.sessionId = sessionId;
 					if (managedProcess.sshRemoteId) {
 						agentError.sshRemoteId = managedProcess.sshRemoteId;

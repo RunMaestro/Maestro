@@ -440,6 +440,8 @@ export type ModalId =
 	| 'quickAction'
 	| 'tabSwitcher'
 	| 'crossTabSearch'
+	// Recall (Encore: recall) - message search across every agent
+	| 'recall'
 	| 'fuzzyFileSearch'
 	| 'promptComposer'
 	// Tab Management

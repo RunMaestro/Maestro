@@ -31,7 +31,7 @@
  *   the Agents tab filter and the quota badges.
  */
 
-import { memo, useMemo, useState } from 'react';
+import { memo, useEffect, useMemo, useState } from 'react';
 import { ArrowDownToLine, ArrowUpFromLine, Coins, Database, RefreshCw } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { StatsTimeRange } from '../../../shared/stats-types';
@@ -51,6 +51,7 @@ import { ChartErrorBoundary } from './ChartErrorBoundary';
 import { ChartTooltip } from '../widgets';
 import { DashboardPanelState } from './DashboardPanelState';
 import { MetricCard } from './SummaryCards';
+import { ShowMoreButton } from './ShowMoreButton';
 import { formatTokenSlice, TokenSpeedStats } from './TokenSpeedStats';
 import { useTokenUsage } from './useTokenUsage';
 
@@ -89,6 +90,13 @@ function costText(
 	const prefix = (cost ? cost.status === 'estimated' : estimated) ? '~' : '';
 	return `${prefix}${formatCost(amount)}${partial ? ' (partial)' : ''}`;
 }
+
+/**
+ * Rows a breakdown shows before "Show more". A long tail (By Project can run
+ * to dozens of rows) would otherwise stretch its grid row and leave the card
+ * beside it floating over empty space.
+ */
+export const BREAKDOWN_PAGE_SIZE = 15;
 
 // ---------------------------------------------------------------------------
 // Horizontal breakdown bars (identity comparison - magnitude by category)
@@ -129,6 +137,12 @@ const Breakdown = memo(function Breakdown({
 		null
 	);
 
+	const [visibleCount, setVisibleCount] = useState(BREAKDOWN_PAGE_SIZE);
+	// A new range is a new list: fold back to the first page.
+	useEffect(() => setVisibleCount(BREAKDOWN_PAGE_SIZE), [groups]);
+
+	// Scale against every group, not just the visible page, so a bar keeps its
+	// length when the list expands.
 	const max = useMemo(
 		() =>
 			Math.max(
@@ -157,7 +171,7 @@ const Breakdown = memo(function Breakdown({
 				{title}
 			</h3>
 			<div className={BAR_CHART_GRID_CLASS} style={BAR_CHART_GRID_STYLE}>
-				{groups.map((g, idx) => {
+				{groups.slice(0, visibleCount).map((g, idx) => {
 					const color = colorBlindMode
 						? COLORBLIND_AGENT_PALETTE[idx % COLORBLIND_AGENT_PALETTE.length]
 						: theme.colors.accent;
@@ -200,6 +214,16 @@ const Breakdown = memo(function Breakdown({
 					);
 				})}
 			</div>
+			{groups.length > BREAKDOWN_PAGE_SIZE && (
+				<ShowMoreButton
+					hidden={groups.length - Math.min(visibleCount, groups.length)}
+					pageSize={BREAKDOWN_PAGE_SIZE}
+					onShowMore={() => setVisibleCount((n) => n + BREAKDOWN_PAGE_SIZE)}
+					onCollapse={() => setVisibleCount(BREAKDOWN_PAGE_SIZE)}
+					theme={theme}
+					testId={`${testId}-show-more`}
+				/>
+			)}
 
 			{hovered && (
 				<ChartTooltip anchor={{ x: hovered.x, y: hovered.y }} theme={theme}>

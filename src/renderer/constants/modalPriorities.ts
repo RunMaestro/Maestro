@@ -208,6 +208,12 @@ export const MODAL_PRIORITIES = {
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
 
+	/** Recall, message search across every agent (Cmd+Shift+/) */
+	RECALL: 714,
+
+	/** Recall's actions menu (Cmd+Enter or right-click on a result) */
+	RECALL_ACTIONS: 716,
+
 	/** Tab context menu (right-click on tab) */
 	TAB_CONTEXT_MENU: 708,
 

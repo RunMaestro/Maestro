@@ -1690,6 +1690,15 @@ const ANTIGRAVITY_ERROR_PATTERNS: AgentErrorPatterns = {
 			message: 'The Antigravity CLI crashed unexpectedly.',
 			recoverable: true,
 		},
+		{
+			// agy's whole answer to SIGINT or SIGTERM (verified 1.5.25): a result with
+			// `error: "interrupted"` and `error: interrupted` on stderr. A Stop the user
+			// pressed is never reported, so this is a kill from outside Maestro's Stop.
+			// Anchored to the whole line so prose that mentions an interruption is not it.
+			pattern: /^\s*(?:error:\s*)?interrupted\s*$/im,
+			message: 'Antigravity was interrupted before it finished. Please send your message again.',
+			recoverable: true,
+		},
 	],
 };
 

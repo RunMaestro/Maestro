@@ -17,6 +17,7 @@ import { fireEvent, render, screen, waitFor, within } from '@testing-library/rea
 import { THEMES } from '../../../../shared/themes';
 import type {
 	TokenUsageAggregate,
+	TokenUsageGroup,
 	TokenUsageTimeBucket,
 	TokenUsageTotals,
 } from '../../../../shared/tokenUsage';
@@ -37,6 +38,7 @@ vi.mock('../../../../renderer/utils/safeLocalStorage', () => ({
 }));
 
 import {
+	BREAKDOWN_PAGE_SIZE,
 	TokenStats,
 	tokenCoverageNotes,
 } from '../../../../renderer/components/UsageDashboard/TokenStats';
@@ -596,6 +598,61 @@ describe('TokenStats framing', () => {
 		const error = await screen.findByTestId('token-stats-error');
 		expect(error.textContent).toContain('disk on fire');
 		expect(screen.queryByTestId('token-stats-empty')).not.toBeInTheDocument();
+	});
+});
+
+describe('TokenStats breakdown paging', () => {
+	beforeEach(() => {
+		storage.clear();
+		clearCachedResources();
+	});
+
+	function projects(count: number): TokenUsageGroup[] {
+		return Array.from({ length: count }, (_, i) => ({
+			...makeTotals({ costUsd: count - i }),
+			key: `/p/project-${i}`,
+			label: `project-${i}`,
+		}));
+	}
+
+	function mountWithProjects(count: number) {
+		(window as unknown as { maestro: unknown }).maestro = {
+			stats: {
+				getTokenUsage: vi.fn().mockResolvedValue({ ...aggregate, byProject: projects(count) }),
+			},
+		};
+		return render(<TokenStats timeRange="month" theme={theme} />);
+	}
+
+	it('caps a long breakdown at one page and reveals the rest a page at a time', async () => {
+		const total = BREAKDOWN_PAGE_SIZE * 2 + 3;
+		mountWithProjects(total);
+		const card = await screen.findByTestId('token-by-project');
+
+		expect(screen.getByText(`project-${BREAKDOWN_PAGE_SIZE - 1}`)).toBeInTheDocument();
+		expect(screen.queryByText(`project-${BREAKDOWN_PAGE_SIZE}`)).not.toBeInTheDocument();
+
+		const more = screen.getByTestId('token-by-project-show-more');
+		expect(more.textContent).toBe(
+			`Show ${BREAKDOWN_PAGE_SIZE} more (${total - BREAKDOWN_PAGE_SIZE} hidden)`
+		);
+
+		fireEvent.click(more);
+		fireEvent.click(screen.getByTestId('token-by-project-show-more'));
+		expect(card.textContent).toContain(`project-${total - 1}`);
+
+		// Fully expanded: the control folds the list back to its first page.
+		const fewer = screen.getByTestId('token-by-project-show-more');
+		expect(fewer.textContent).toBe('Show fewer');
+		fireEvent.click(fewer);
+		expect(screen.queryByText(`project-${BREAKDOWN_PAGE_SIZE}`)).not.toBeInTheDocument();
+	});
+
+	it('shows no control when the breakdown fits on one page', async () => {
+		mountWithProjects(BREAKDOWN_PAGE_SIZE);
+		await screen.findByTestId('token-by-project');
+		expect(screen.getByText(`project-${BREAKDOWN_PAGE_SIZE - 1}`)).toBeInTheDocument();
+		expect(screen.queryByTestId('token-by-project-show-more')).not.toBeInTheDocument();
 	});
 });
 

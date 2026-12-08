@@ -264,8 +264,9 @@ describe('SummaryCards', () => {
 			expect(detail).toHaveTextContent('1.0K in');
 			expect(detail).toHaveTextContent('2.0K out');
 			expect(detail).toHaveTextContent('7.0K cache');
-			// Every query was priced: no coverage line.
+			// Every query was priced: no coverage line and no coverage pill.
 			expect(detail).not.toHaveTextContent('priced');
+			expect(screen.queryByText(/% priced/)).toBeNull();
 		});
 
 		it('says how many queries the token and cost totals cover when some were unpriced', () => {
@@ -288,10 +289,13 @@ describe('SummaryCards', () => {
 				/>
 			);
 
-			expect(screen.getByTestId('tokens-card-detail')).toHaveTextContent(
-				'40 of 150 queries priced'
-			);
-			expect(screen.getAllByText('40 of 150 queries priced')).toHaveLength(2);
+			// A header pill on both cards, not an extra detail line: 40/150 floors to 26%.
+			const badges = screen.getAllByText('26% priced');
+			expect(badges).toHaveLength(2);
+			for (const badge of badges) {
+				expect(badge).toHaveAttribute('title', '40 of 150 queries priced');
+			}
+			expect(screen.getByTestId('tokens-card-detail')).not.toHaveTextContent('priced');
 		});
 
 		it('names the providers that ran in range but reported no usage', () => {
@@ -541,7 +545,10 @@ describe('SummaryCards', () => {
 				},
 			] as unknown as Session[];
 			render(<SummaryCards data={mockData} theme={theme} sessions={sessions} />);
-			expect(screen.getByTestId('open-tab-unread')).toHaveTextContent('2 unread');
+			const unread = screen.getByTestId('open-tab-unread');
+			expect(unread).toHaveTextContent('2 unread');
+			// Pinned to the header, not stacked as a second line under the breakdown.
+			expect(screen.getByTestId('open-tab-breakdown')).not.toContainElement(unread);
 		});
 
 		it('leaves out a tab with no slot in the strip (#2008)', () => {

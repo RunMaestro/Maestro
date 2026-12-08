@@ -62,6 +62,7 @@
 		"lint:eslint": "eslint src/ && eslint -c eslint.dashes.config.mjs src/__tests__ scripts src/shared/dataview/vendor",
 		"lint:doc-refs": "node scripts/check-doc-refs.mjs",
 		"docs:verify": "node scripts/verify-docs-paths.mjs",
+		"mermaid:sweep": "node scripts/mermaid-corpus-sweep.mjs",
 		"format": "prettier --write \"src/**/*.{ts,tsx}\"",
 		"format:all": "prettier --write .",
 		"format:check": "prettier --check \"src/**/*.{ts,tsx}\"",

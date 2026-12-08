@@ -31,11 +31,7 @@ import * as chokidar from 'chokidar';
 
 import { logger } from '../../utils/logger';
 import { fetchWithTimeout } from '../../utils/fetchWithTimeout';
-import {
-	shouldIgnore,
-	parseGitignoreContent,
-	LOCAL_IGNORE_DEFAULTS,
-} from '../../../shared/globUtils';
+import { parseGitignoreContent, LOCAL_IGNORE_DEFAULTS } from '../../../shared/globUtils';
 import { isMediaFile } from '../../../shared/mediaTypes';
 import { normalizeRootRelativePath } from '../../../shared/pathContainment';
 import { isWindows } from '../../../shared/platformDetection';
@@ -63,6 +59,7 @@ import {
 	countItemsRemote,
 	compressFolderRemote,
 	listTreeRemote,
+	treeTotalsRemote,
 	sha256FileRemote,
 	type ListTreeOptions,
 } from '../../utils/remote-fs';
@@ -494,7 +491,7 @@ const IMAGE_EXTENSIONS = ['png', 'jpg', 'jpeg', 'gif', 'bmp', 'webp', 'svg', 'ic
  * Deliberately short. This backs the Files panel footer ("N files, M folders,
  * 1.2 GB"), so a stale value is invisible for a moment and correct again on the
  * next refresh - whereas recomputing it for every caller in a refresh cycle
- * costs a full listing of the working directory each time. The window only has
+ * costs a full walk of the working directory each time. The window only has
  * to outlive one burst of callers, not act as a real cache. A local directory is
  * remembered by its own reader (`createDirectorySizeReader()`).
  */
@@ -502,14 +499,6 @@ const DIRECTORY_SIZE_CACHE_MS = 2_000;
 
 /** How deep the Files panel's size walk goes: entries up to 10 levels below the root, in every mode. */
 const DIRECTORY_SIZE_MAX_DEPTH = 10;
-
-/**
- * The most files the Files panel's size walk counts on an SSH remote. A remote
- * walk lists every file over SSH, so a huge tree would send megabytes of
- * paths; past the cap the footer shows the count as "N+". A local walk has
- * nothing to send and runs off the main thread, so it counts every file.
- */
-export const DIRECTORY_SIZE_MAX_FILES = 50_000;
 
 /**
  * Request budget for fs:fetchImageAsBase64. The renderer blocks a preview on
@@ -1207,7 +1196,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 
 			// The Files panel asks for this from several places that all fire inside
 			// one refresh cycle (tree load, git refresh, auto-refresh tick), and the
-			// answer is a full listing of the working directory over SSH. Collapse
+			// answer is a full walk of the working directory over SSH. Collapse
 			// those into one walk: a request that arrives while a matching walk is
 			// still running joins it, and the settled answer is reused for a beat
 			// afterwards so the back-to-back callers do not each pay for it.
@@ -1233,12 +1222,10 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 			return pending;
 
 			/**
-			 * The local walk's rule on an SSH remote, in one round trip: the same
-			 * patterns (with the root's .gitignore read on the remote), the same
-			 * depth, and every surviving file's size. `listTreeRemote()` prunes by
-			 * `find -name`; each path is then checked with `shouldIgnore()` too, the
-			 * check the local walk makes, so a case the remote `find` does not fold
-			 * is dropped as it is here.
+			 * The local walk's rule on an SSH remote: the same patterns (with the
+			 * root's .gitignore read on the remote), the same depth, matched the way
+			 * `shouldIgnore()` matches them. The remote does the counting and the
+			 * sum, so every file is counted and no path crosses the wire.
 			 */
 			async function computeRemoteDirectorySize(
 				remote: SshRemoteConfig
@@ -1250,35 +1237,15 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 						effectivePatterns = [...effectivePatterns, ...parseGitignoreContent(gitignore.data)];
 					}
 				}
-				const listed = await listTreeRemote(
+				const totals = await treeTotalsRemote(
 					dirPath,
-					{
-						maxDepth: DIRECTORY_SIZE_MAX_DEPTH,
-						ignorePatterns: effectivePatterns,
-						withSizes: true,
-						maxFiles: DIRECTORY_SIZE_MAX_FILES,
-					},
+					{ maxDepth: DIRECTORY_SIZE_MAX_DEPTH, ignorePatterns: effectivePatterns },
 					remote
 				);
-				if (!listed.success || !listed.data) {
-					throw new Error(listed.error || 'Failed to get remote directory size');
+				if (!totals.success || !totals.data) {
+					throw new Error(totals.error || 'Failed to get remote directory size');
 				}
-				const kept = (relative: string) =>
-					!relative.split('/').some((name) => shouldIgnore(name, effectivePatterns));
-				const { directories, files, fileSizes, truncated } = listed.data;
-				let totalSize = 0;
-				let fileCount = 0;
-				files.forEach((file, index) => {
-					if (!kept(file)) return;
-					fileCount++;
-					totalSize += fileSizes?.[index] ?? 0;
-				});
-				return {
-					totalSize,
-					fileCount,
-					folderCount: directories.filter(kept).length,
-					fileCountCapped: truncated,
-				};
+				return totals.data;
 			}
 		}
 	);

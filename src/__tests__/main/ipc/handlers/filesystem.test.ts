@@ -154,6 +154,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	existsRemote: vi.fn(),
 	readBinaryFileRemoteAsBase64: vi.fn(),
 	listTreeRemote: vi.fn(),
+	treeTotalsRemote: vi.fn(),
 }));
 
 // The header sniff reads real bytes off disk; each test decides the verdict.
@@ -167,7 +168,6 @@ vi.mock('../../../../main/stores', () => ({
 }));
 
 import {
-	DIRECTORY_SIZE_MAX_FILES,
 	registerFilesystemHandlers,
 	REMOTE_FOLDER_DOWNLOAD_MAX_BYTES,
 	REMOTE_FOLDER_DOWNLOAD_MAX_DEPTH,
@@ -181,7 +181,11 @@ import {
 import { walkLocalFileTree } from '../../../../main/utils/file-tree-walk';
 import fs from 'fs/promises';
 import { getSshRemoteById } from '../../../../main/stores';
-import { listTreeRemote, readBinaryFileRemoteAsBase64 } from '../../../../main/utils/remote-fs';
+import {
+	listTreeRemote,
+	readBinaryFileRemoteAsBase64,
+	treeTotalsRemote,
+} from '../../../../main/utils/remote-fs';
 import { isSqliteDatabaseFile } from '../../../../main/sqlite/sqlite-detect';
 import {
 	readDirRemote,
@@ -2084,17 +2088,13 @@ describe('filesystem handlers', () => {
 			const mockRemoteTree = () => {
 				vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1', host: 'box' } as any);
 				vi.mocked(readFileRemote).mockResolvedValue({ success: true, data: 'dist\n' });
-				// What `find` returns once the patterns it was given are pruned: `.git`
-				// stays because the remote's `find -name` is asked for `.GIT`.
-				// `find -L` lists the linked folder `lib` as a folder, as the local walk now counts it.
-				vi.mocked(listTreeRemote).mockResolvedValue({
+				// What the remote counts once the patterns it was given are pruned, matched
+				// case-insensitively as the local walk matches them (`.GIT` prunes `.git`):
+				// src/index.ts, app.ts, and the linked folder `lib`, which `find -L` walks
+				// as a folder, as the local walk counts it.
+				vi.mocked(treeTotalsRemote).mockResolvedValue({
 					success: true,
-					data: {
-						directories: ['src', '.git', 'lib'],
-						files: ['src/index.ts', '.git/HEAD', 'app.ts', 'lib/util.ts'],
-						fileSizes: [10, 5, 3, 2],
-						truncated: false,
-					},
+					data: { totalSize: 15, fileCount: 3, folderCount: 2 },
 				});
 			};
 
@@ -2113,22 +2113,16 @@ describe('filesystem handlers', () => {
 						true
 					);
 				}
-				expect(results.local).toEqual({
-					totalSize: 15,
-					fileCount: 3,
-					folderCount: 2,
-					fileCountCapped: false,
-				});
+				expect(results.local).toEqual({ totalSize: 15, fileCount: 3, folderCount: 2 });
 				expect(results.ssh).toEqual(results.local);
 				expect(results.hosted).toEqual(results.local);
 			});
 
-			// A remote walk lists every path over SSH, so it stops at the cap and the
-			// footer reads "N+". A local walk has nothing to send and runs off the main
-			// thread, so it counts the whole tree.
-			it('stops counting a huge remote tree at the cap and says so, and counts a local one in full', async () => {
+			// The remote counts and sums on its side and sends two numbers back, so a
+			// huge tree is counted in full in every mode, and no path crosses the wire.
+			it('counts a huge tree in full in every mode, without listing a remote one', async () => {
 				const handler = registeredHandlers.get('fs:directorySize');
-				const total = DIRECTORY_SIZE_MAX_FILES + 5;
+				const total = 222_345;
 				const names = Array.from({ length: total }, (_, i) => `f${i}.txt`);
 				const results: Record<string, unknown> = {};
 				for (const mode of ['local', 'ssh', 'hosted'] as const) {
@@ -2147,15 +2141,9 @@ describe('filesystem handlers', () => {
 						vi.mocked(mockFsSync.statSync).mockReturnValue({ size: 1, dev: 1 } as any);
 					} else {
 						vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1', host: 'box' } as any);
-						// The listing itself is capped on the remote (`head`), and says it was.
-						vi.mocked(listTreeRemote).mockResolvedValue({
+						vi.mocked(treeTotalsRemote).mockResolvedValue({
 							success: true,
-							data: {
-								directories: [],
-								files: names.slice(0, DIRECTORY_SIZE_MAX_FILES),
-								fileSizes: names.slice(0, DIRECTORY_SIZE_MAX_FILES).map(() => 1),
-								truncated: true,
-							},
+							data: { totalSize: total, fileCount: total, folderCount: 0 },
 						});
 					}
 					results[mode] = await handler!(
@@ -2166,24 +2154,10 @@ describe('filesystem handlers', () => {
 						false
 					);
 				}
-				expect(results.local).toEqual({
-					totalSize: total,
-					fileCount: total,
-					folderCount: 0,
-					fileCountCapped: false,
-				});
-				expect(results.ssh).toEqual({
-					totalSize: DIRECTORY_SIZE_MAX_FILES,
-					fileCount: DIRECTORY_SIZE_MAX_FILES,
-					folderCount: 0,
-					fileCountCapped: true,
-				});
-				expect(results.hosted).toEqual(results.ssh);
-				expect(listTreeRemote).toHaveBeenCalledWith(
-					'/srv/huge',
-					expect.objectContaining({ maxFiles: DIRECTORY_SIZE_MAX_FILES }),
-					expect.anything()
-				);
+				expect(results.local).toEqual({ totalSize: total, fileCount: total, folderCount: 0 });
+				expect(results.ssh).toEqual(results.local);
+				expect(results.hosted).toEqual(results.local);
+				expect(listTreeRemote).not.toHaveBeenCalled();
 			});
 
 			it('asks the remote for the same patterns, its own .gitignore, and the same depth', async () => {
@@ -2195,21 +2169,16 @@ describe('filesystem handlers', () => {
 					'/srv/remote-only/.gitignore',
 					expect.objectContaining({ id: 'r1' })
 				);
-				expect(listTreeRemote).toHaveBeenCalledWith(
+				expect(treeTotalsRemote).toHaveBeenCalledWith(
 					'/srv/remote-only',
-					{
-						maxDepth: 10,
-						ignorePatterns: ['.git', 'dist'],
-						withSizes: true,
-						maxFiles: DIRECTORY_SIZE_MAX_FILES,
-					},
+					{ maxDepth: 10, ignorePatterns: ['.git', 'dist'] },
 					expect.objectContaining({ id: 'r1' })
 				);
 			});
 
 			it('fails loudly, never counting here, when the remote cannot be read', async () => {
 				vi.mocked(getSshRemoteById).mockReturnValue({ id: 'r1', host: 'box' } as any);
-				vi.mocked(listTreeRemote).mockResolvedValue({ success: false, error: 'ssh: timed out' });
+				vi.mocked(treeTotalsRemote).mockResolvedValue({ success: false, error: 'ssh: timed out' });
 				const mockFs = (await import('fs/promises')).default;
 				vi.mocked(mockFsSync.readdirSync).mockClear();
 
@@ -2247,7 +2216,7 @@ describe('filesystem handlers', () => {
 			]);
 			const c = await handler!({}, '/dedupe', undefined, patterns, false);
 
-			expect(a).toEqual({ totalSize: 7, fileCount: 1, folderCount: 0, fileCountCapped: false });
+			expect(a).toEqual({ totalSize: 7, fileCount: 1, folderCount: 0 });
 			expect(b).toEqual(a);
 			expect(c).toEqual(a);
 			expect(vi.mocked(mockFsSync.readdirSync)).toHaveBeenCalledTimes(1);

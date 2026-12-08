@@ -154,6 +154,7 @@ describe('first-party plugin registry', () => {
 			['throughputGauge', 'com.maestro.throughput-gauge'],
 			['dataview', 'com.maestro.dataview'],
 			['promptLinks', 'com.maestro.prompt-links'],
+			['recall', 'com.maestro.recall'],
 			['studio', 'com.maestro.studio'],
 		]);
 	});
