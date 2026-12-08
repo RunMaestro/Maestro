@@ -133,6 +133,17 @@ export type InlineWizardPreviewVariant = 'document' | 'streaming';
  * const styles = generateProseStyles({ theme });
  * // In component: <style>{styles}</style>
  */
+/**
+ * Collapsible `<details>` blocks agents write into prose. The disclosure
+ * triangle is the only sign a block expands, so hovering (or keyboard-focusing)
+ * the summary row lights it in the accent color and the row takes a pointer.
+ */
+function getDetailsSummaryStyles(s: string, accent: string): string {
+	return `
+    ${s} summary { cursor: pointer; }
+    ${s} summary:hover::marker, ${s} summary:focus-visible::marker { color: ${accent}; }`;
+}
+
 export function generateProseStyles(options: ProseStylesOptions): string {
 	const {
 		theme,
@@ -202,6 +213,7 @@ export function generateProseStyles(options: ProseStylesOptions): string {
     ${s} th { background-color: ${colors.bgActivity}; font-weight: bold; }
     ${s} strong { font-weight: bold; }
     ${s} em { font-style: italic; }
+    ${getDetailsSummaryStyles(s, colors.accent)}
     ${getBionifyReadingModeStyles(s, theme)}
   `.trim();
 
@@ -854,6 +866,7 @@ export function generateTerminalProseStyles(theme: Theme, scopeSelector: string)
     ${s} li > strong:first-child, ${s} li > b:first-child, ${s} li > em:first-child, ${s} li > code:first-child, ${s} li > a:first-child,
     ${s} li > p:first-child > strong:first-child, ${s} li > p:first-child > b:first-child, ${s} li > p:first-child > em:first-child, ${s} li > p:first-child > code:first-child, ${s} li > p:first-child > a:first-child { vertical-align: baseline; line-height: inherit; }
     ${s} li::marker { font-weight: normal; }
+    ${getDetailsSummaryStyles(s, c.accent)}
     ${getBionifyReadingModeStyles(s, theme)}
   `;
 }

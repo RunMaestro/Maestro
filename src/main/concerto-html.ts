@@ -55,6 +55,15 @@ const CODEX_VISUALIZATION_RESOURCE_SOURCES = [
 ].join(' ');
 
 /**
+ * Where the visualize skill's own component runtime lives: the chart engine
+ * (`charts/<version>/element.js`) and the widgets. Mirrors `_COMPONENT_SOURCE`
+ * in `render.py`, which allows it for scripts and its `charts/` subtree for
+ * styles. Without it every `mountChart` import fails, so the fragment's module
+ * script never runs and its controls stay disabled over an empty chart.
+ */
+const CODEX_VISUALIZATION_COMPONENT_SOURCE = 'https://persistent.oaistatic.com/plugins/visualize/';
+
+/**
  * The `visualization` surface's policy: Codex's frame CSP, plus the two lines
  * every Concerto document carries (`webrtc 'block'`, `sandbox allow-scripts`).
  * `connect-src` stays closed to the network, so a fragment can pull a charting
@@ -62,8 +71,8 @@ const CODEX_VISUALIZATION_RESOURCE_SOURCES = [
  */
 export const CODEX_VISUALIZATION_CSP = [
 	"default-src 'none'",
-	`script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
-	`style-src 'unsafe-inline' ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
+	`script-src 'unsafe-inline' 'unsafe-eval' 'wasm-unsafe-eval' ${CODEX_VISUALIZATION_RESOURCE_SOURCES} ${CODEX_VISUALIZATION_COMPONENT_SOURCE}`,
+	`style-src 'unsafe-inline' ${CODEX_VISUALIZATION_RESOURCE_SOURCES} ${CODEX_VISUALIZATION_COMPONENT_SOURCE}charts/`,
 	`img-src ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
 	`font-src ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
 	`media-src ${CODEX_VISUALIZATION_RESOURCE_SOURCES}`,
