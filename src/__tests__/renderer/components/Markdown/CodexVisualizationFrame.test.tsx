@@ -122,4 +122,57 @@ describe('CodexVisualizationFrame', () => {
 		expect(followups).not.toHaveBeenCalled();
 		window.removeEventListener(CODEX_FOLLOWUP_EVENT, followups);
 	});
+
+	it('scrolls the transcript to an in-page anchor only on a real click', async () => {
+		load.mockResolvedValue({ ok: true, id: 'abc', revision: 1 });
+		renderFrame();
+		const frame = await waitFor(() => {
+			const el = document.querySelector('iframe');
+			expect(el).not.toBeNull();
+			return el!;
+		});
+		const posted: MessagePort[] = [];
+		Object.defineProperty(frame, 'contentWindow', {
+			value: {
+				postMessage: (_m: unknown, _o: string, ports: MessagePort[]) => posted.push(...ports),
+			},
+		});
+		Object.defineProperty(frame, 'offsetTop', { value: 30 });
+		fireEvent.load(frame);
+
+		const scrolled: Array<{ top: string; options: unknown }> = [];
+		const original = Element.prototype.scrollIntoView;
+		Element.prototype.scrollIntoView = function (this: HTMLElement, options?: unknown) {
+			scrolled.push({ top: this.style.top, options });
+		};
+		const activation = Object.getOwnPropertyDescriptor(navigator, 'userActivation');
+		const setActive = (isActive: boolean) =>
+			Object.defineProperty(navigator, 'userActivation', {
+				value: { isActive },
+				configurable: true,
+			});
+		try {
+			posted[0].start();
+			setActive(false);
+			posted[0].postMessage({ type: 'scroll-to', top: 400 });
+			posted[0].postMessage({ type: 'height', height: 300 });
+			await waitFor(() => expect(frame.style.height).toBe('300px'));
+			expect(scrolled).toHaveLength(0);
+
+			setActive(true);
+			posted[0].postMessage({ type: 'scroll-to', top: -5 });
+			posted[0].postMessage({ type: 'scroll-to', top: 400.2 });
+			await waitFor(() => expect(scrolled).toHaveLength(1));
+			// Frame offset inside its host plus the target's offset inside the frame.
+			expect(scrolled[0]).toEqual({ top: '431px', options: { block: 'start' } });
+			// The marker is gone once the scroll is done.
+			expect(
+				screen.getByTestId('codex-visualization').querySelectorAll('[data-codex-scroll-marker]')
+			).toHaveLength(0);
+		} finally {
+			Element.prototype.scrollIntoView = original;
+			if (activation) Object.defineProperty(navigator, 'userActivation', activation);
+			else delete (navigator as unknown as { userActivation?: unknown }).userActivation;
+		}
+	});
 });

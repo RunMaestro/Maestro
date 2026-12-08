@@ -45,6 +45,57 @@ export interface CodexVisualizationAssets {
 	hostBridge: string;
 	/** Only needed by fragments that use `<viz-calendar>`. */
 	calendar: string | null;
+	/** Only needed by fragments that author a `<dash-sources>` element. */
+	dashboardSources: string | null;
+}
+
+/**
+ * The widget modules a fragment may import itself, as `render.py` matches them.
+ * A fragment that imports one registers its own pinned element, so the bundled
+ * copy must step aside (calendar) or wait for it (dashboard sources).
+ */
+const CALENDAR_WIDGET_ENTRY =
+	/https:\/\/persistent\.oaistatic\.com\/plugins\/visualize\/widgets\/[^/?#"'`\s]+\/(?:calendar|element)\.js(?:[?#][^"'`\s]*)?/;
+const DASHBOARD_SOURCES_WIDGET_ENTRY =
+	/https:\/\/(?:persistent\.oaistatic\.com|staging1pstatic\.blob\.core\.windows\.net\/persistent)\/plugins\/visualize\/widgets\/[^/?#"'`\s]+\/(?:sources|element)\.js(?:[?#][^"'`\s]*)?/;
+
+/**
+ * Whether the fragment imports `entry` as a module: a static `import`/`from`
+ * specifier, a dynamic `import("...")`, or a `<script type="module" src>`.
+ * `render.py` tokenizes the JavaScript to the same end; a quoted URL that is
+ * none of these (a link, a plain string) does not count.
+ */
+export function importsVisualizeWidget(fragment: string, entry: RegExp): boolean {
+	if (!fragment.includes('/plugins/visualize/widgets/')) return false;
+	const url = `["'](?:${entry.source})["']`;
+	return (
+		new RegExp(`(?:\\bfrom|\\bimport)\\s*${url}`).test(fragment) ||
+		new RegExp(`(?<![.\\w$])import\\s*\\(\\s*${url}\\s*[),]`).test(fragment) ||
+		new RegExp(
+			`<script\\b(?=[^>]*\\btype\\s*=\\s*["']?module\\b)[^>]*\\bsrc\\s*=\\s*${url}`,
+			'i'
+		).test(fragment)
+	);
+}
+
+/** The bundled `<viz-calendar>`, only when the fragment uses it and brings no copy of its own. */
+function calendarScript(fragment: string, assets: CodexVisualizationAssets): string {
+	if (!assets.calendar || !/\bviz-calendar(?![-\w])/i.test(fragment)) return '';
+	if (importsVisualizeWidget(fragment, CALENDAR_WIDGET_ENTRY)) return '';
+	return inlineScript(assets.calendar);
+}
+
+/**
+ * The bundled inspector for an authored `<dash-sources>` element. When the
+ * fragment pins its own Widgets module, that module registers first and the
+ * bundled copy waits for DOMContentLoaded, as `render.py` does.
+ */
+function dashboardSourcesScript(fragment: string, assets: CodexVisualizationAssets): string {
+	if (!assets.dashboardSources || !/<dash-sources(?=[\s/>])/i.test(fragment)) return '';
+	const source = importsVisualizeWidget(fragment, DASHBOARD_SOURCES_WIDGET_ENTRY)
+		? `document.addEventListener('DOMContentLoaded', () => {\n${assets.dashboardSources}\n}, {once: true});`
+		: assets.dashboardSources;
+	return inlineScript(source);
 }
 
 function compareVersions(a: string, b: string): number {
@@ -80,13 +131,14 @@ export async function findVisualizeAssetsDir(codexHome: string): Promise<string 
 
 export async function readVisualizeAssets(dir: string): Promise<CodexVisualizationAssets> {
 	const read = (name: string) => fsp.readFile(path.join(dir, name), 'utf8');
-	const [stylesheet, kit, hostBridge, calendar] = await Promise.all([
+	const [stylesheet, kit, hostBridge, calendar, dashboardSources] = await Promise.all([
 		read('visualize.css'),
 		read('visualize.html'),
 		read('standalone-host-bridge.js'),
 		read('calendar.js').catch(() => null),
+		read('dashboard-sources.js').catch(() => null),
 	]);
-	return { stylesheet, kit, hostBridge, calendar };
+	return { stylesheet, kit, hostBridge, calendar, dashboardSources };
 }
 
 function escapeHtml(value: string): string {
@@ -126,9 +178,8 @@ export function buildCodexVisualizationDocument(
 	title: string,
 	assets: CodexVisualizationAssets
 ): string {
-	const calendar =
-		assets.calendar && /\bviz-calendar\b/i.test(fragment) ? inlineScript(assets.calendar) : '';
-	const body = assets.kit.replace(FRAGMENT_PLACEHOLDER, () => calendar + fragment);
+	const preamble = calendarScript(fragment, assets) + dashboardSourcesScript(fragment, assets);
+	const body = assets.kit.replace(FRAGMENT_PLACEHOLDER, () => preamble + fragment);
 	const widgetState = JSON.stringify({ widgetState: null, statePersistence: 'none' }).replace(
 		/</g,
 		'\\u003c'

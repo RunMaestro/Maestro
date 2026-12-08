@@ -26,6 +26,7 @@ import {
 	buildCodexVisualizationDocument,
 	defaultVisualizationTitle,
 	findVisualizeAssetsDir,
+	importsVisualizeWidget,
 	loadCodexVisualization,
 } from '../../main/codex-visualization';
 import {
@@ -38,7 +39,13 @@ const ASSETS = {
 	kit: '<div class="kit"><!--__INLINE_VISUALIZATION_FRAGMENT__--></div><script>kit()</script>',
 	hostBridge: 'bridge("</script>")',
 	calendar: 'calendar()',
+	dashboardSources: 'dashSources()',
 };
+
+const CALENDAR_WIDGET =
+	'https://persistent.oaistatic.com/plugins/visualize/widgets/1.0.0/calendar.js';
+const SOURCES_WIDGET =
+	'https://persistent.oaistatic.com/plugins/visualize/widgets/1.0.0/sources.js';
 
 function writeAssets(codexHome: string, version: string): string {
 	const dir = path.join(
@@ -57,6 +64,7 @@ function writeAssets(codexHome: string, version: string): string {
 	fs.writeFileSync(path.join(dir, 'visualize.html'), ASSETS.kit);
 	fs.writeFileSync(path.join(dir, 'standalone-host-bridge.js'), ASSETS.hostBridge);
 	fs.writeFileSync(path.join(dir, 'calendar.js'), ASSETS.calendar);
+	fs.writeFileSync(path.join(dir, 'dashboard-sources.js'), ASSETS.dashboardSources);
 	return dir;
 }
 
@@ -80,12 +88,61 @@ describe('buildCodexVisualizationDocument', () => {
 		expect(buildCodexVisualizationDocument('<viz-calendar></viz-calendar>', 'T', ASSETS)).toContain(
 			'calendar()'
 		);
+		// A longer element name is not the calendar.
+		expect(
+			buildCodexVisualizationDocument('<viz-calendar-strip></viz-calendar-strip>', 'T', ASSETS)
+		).not.toContain('calendar()');
+	});
+
+	it('leaves the calendar to a fragment that imports its own pinned widget', () => {
+		const pinned = `<viz-calendar></viz-calendar><script type="module">import "${CALENDAR_WIDGET}";</script>`;
+		expect(buildCodexVisualizationDocument(pinned, 'T', ASSETS)).not.toContain('calendar()');
+		// A link to the module is not an import.
+		const linked = `<viz-calendar></viz-calendar><a href="${CALENDAR_WIDGET}">source</a>`;
+		expect(buildCodexVisualizationDocument(linked, 'T', ASSETS)).toContain('calendar()');
+	});
+
+	it('installs the dashboard sources inspector only for a <dash-sources> element', () => {
+		expect(buildCodexVisualizationDocument('<p>dash-sources</p>', 'T', ASSETS)).not.toContain(
+			'dashSources()'
+		);
+		const html = buildCodexVisualizationDocument('<dash-sources></dash-sources>', 'T', ASSETS);
+		expect(html).toContain('<script>dashSources()</script>');
+	});
+
+	it('defers the bundled inspector behind a pinned Widgets module', () => {
+		const html = buildCodexVisualizationDocument(
+			`<dash-sources></dash-sources><script type="module" src="${SOURCES_WIDGET}"></script>`,
+			'T',
+			ASSETS
+		);
+		expect(html).toContain("document.addEventListener('DOMContentLoaded', () => {\ndashSources()");
 	});
 
 	it('escapes the title', () => {
 		expect(buildCodexVisualizationDocument('', '<b>&', ASSETS)).toContain(
 			'<title>&lt;b&gt;&amp;</title>'
 		);
+	});
+});
+
+describe('importsVisualizeWidget', () => {
+	const entry =
+		/https:\/\/persistent\.oaistatic\.com\/plugins\/visualize\/widgets\/[^/]+\/calendar\.js/;
+
+	it('counts static, dynamic and script-src module imports', () => {
+		expect(importsVisualizeWidget(`import { x } from "${CALENDAR_WIDGET}";`, entry)).toBe(true);
+		expect(importsVisualizeWidget(`import '${CALENDAR_WIDGET}';`, entry)).toBe(true);
+		expect(importsVisualizeWidget(`await import("${CALENDAR_WIDGET}")`, entry)).toBe(true);
+		expect(
+			importsVisualizeWidget(`<script src="${CALENDAR_WIDGET}" type="module"></script>`, entry)
+		).toBe(true);
+	});
+
+	it('ignores links, plain strings, classic scripts and method calls named import', () => {
+		expect(importsVisualizeWidget(`const u = "${CALENDAR_WIDGET}";`, entry)).toBe(false);
+		expect(importsVisualizeWidget(`<script src="${CALENDAR_WIDGET}"></script>`, entry)).toBe(false);
+		expect(importsVisualizeWidget(`loader.import("${CALENDAR_WIDGET}")`, entry)).toBe(false);
 	});
 });
 
