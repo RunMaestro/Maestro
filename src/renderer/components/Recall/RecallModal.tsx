@@ -23,6 +23,7 @@ import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import { formatRelativeTime } from '../../utils/formatters';
+import { isImeComposing } from '../../utils/ime';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
@@ -246,6 +247,7 @@ function ActionsMenu({
 	}, []);
 
 	const onKeyDown = (e: React.KeyboardEvent) => {
+		if (isImeComposing(e)) return;
 		if (e.key === 'ArrowDown') {
 			e.preventDefault();
 			setActive((i) => (i + 1) % enabled.length);
@@ -413,6 +415,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 
 	const onInputKeyDown = useCallback(
 		(e: React.KeyboardEvent) => {
+			// Enter during an IME composition confirms the candidate; leave it to the input method.
+			if (isImeComposing(e)) return;
 			// Opt+Cmd+R toggles regex and Opt+Cmd+C toggles case, mirroring the chips.
 			if ((e.metaKey || e.ctrlKey) && e.altKey && e.code === 'KeyR') {
 				e.preventDefault();
