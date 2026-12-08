@@ -29,6 +29,7 @@ import { useFileExplorerStore } from '../../stores/fileExplorerStore';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { resolveFileTreeRoot } from '../../../shared/fileTreeRoot';
+import { ALWAYS_VISIBLE_MAX_ENTRIES } from '../../../shared/globUtils';
 import { CLEARED_FILE_TREE_STATE } from '../../utils/fileTreeRoot';
 import {
 	DEFAULT_SSH_REDUCE_ENTRY_CAP_FRACTION,
@@ -73,6 +74,7 @@ function fileTreeActiveSessionEquality(a: Session | null, b: Session | null): bo
 		a.fileTreeRetryAt === b.fileTreeRetryAt &&
 		a.fileTreeTruncated === b.fileTreeTruncated &&
 		a.fileTreeLoadedCap === b.fileTreeLoadedCap &&
+		a.fileTreeMaestroTruncatedCap === b.fileTreeMaestroTruncatedCap &&
 		a.sshRemoteId === b.sshRemoteId &&
 		a.sessionSshRemoteConfig?.remoteId === b.sessionSshRemoteConfig?.remoteId &&
 		a.sessionSshRemoteConfig?.enabled === b.sessionSshRemoteConfig?.enabled
@@ -128,7 +130,6 @@ function toFileTreeStats(stats: FileTreeStats): FileTreeStats {
 		fileCount: stats.fileCount,
 		folderCount: stats.folderCount,
 		totalSize: stats.totalSize,
-		...(stats.fileCountCapped ? { fileCountCapped: true } : {}),
 	};
 }
 
@@ -138,8 +139,7 @@ function sameFileTreeStats(cur: FileTreeStats | undefined, next: FileTreeStats):
 		!!cur &&
 		cur.fileCount === next.fileCount &&
 		cur.folderCount === next.folderCount &&
-		cur.totalSize === next.totalSize &&
-		(cur.fileCountCapped === true) === (next.fileCountCapped === true)
+		cur.totalSize === next.totalSize
 	);
 }
 
@@ -495,6 +495,12 @@ export function useFileTreeManagement(
 				 * folder opened past the depth cap keeps its contents across refreshes.
 				 */
 				expandedPaths?: string[];
+				/**
+				 * Optional override for the `.maestro` always-visible ceiling.
+				 * Omit for default cap; pass a positive number for "Load more" or
+				 * `null` for unlimited ("Load all").
+				 */
+				alwaysVisibleMaxEntries?: number | null;
 				signal?: AbortSignal;
 				onProgress?: (p: FileTreeProgress) => void;
 				onPhase?: (
@@ -508,6 +514,7 @@ export function useFileTreeManagement(
 				return loadFileTreeRemoteBatched(treeRoot, {
 					maxDepth: effectiveMaxDepth,
 					maxEntries,
+					alwaysVisibleMaxEntries: extras?.alwaysVisibleMaxEntries,
 					ignorePatterns: sshContext.ignorePatterns ?? [],
 					honorGitignore: sshContext.honorGitignore ?? false,
 					sshRemoteId: sshContext.sshRemoteId!,
@@ -517,13 +524,23 @@ export function useFileTreeManagement(
 					onPhase: extras?.onPhase,
 				});
 			}
+			const effectiveLocalOptions: LocalFileTreeOptions | undefined =
+				expandedPaths || extras?.alwaysVisibleMaxEntries !== undefined
+					? {
+							...localOptions,
+							...(expandedPaths ? { expandedPaths } : {}),
+							...(extras?.alwaysVisibleMaxEntries !== undefined
+								? { alwaysVisibleMaxEntries: extras.alwaysVisibleMaxEntries }
+								: {}),
+						}
+					: localOptions;
 			return loadFileTree(
 				treeRoot,
 				effectiveMaxDepth,
 				0,
 				sshContext,
 				extras?.onProgress,
-				expandedPaths ? { ...localOptions, expandedPaths } : localOptions,
+				effectiveLocalOptions,
 				maxEntries,
 				extras?.signal
 			);
@@ -557,10 +574,19 @@ export function useFileTreeManagement(
 			// additional directory it is browsing. Never wherever the shell cd'd to.
 			const treeRoot = resolveFileTreeRoot(session);
 
-			// An explicit override (e.g. "Load all") bypasses SSH scaling - the user
-			// has opted into a larger scan and we shouldn't second-guess them.
+			// An explicit override (e.g. "Load more" or "Load all") bypasses SSH scaling
+			// and lifts the `.maestro` always-visible ceiling too: automatic scans keep
+			// `.maestro` bounded by ALWAYS_VISIBLE_MAX_ENTRIES (#2208), while an explicit
+			// user request honors the higher or unlimited cap instead of leaving the
+			// truncation banner stuck on screen.
 			const maxEntriesForRefresh =
 				options?.maxEntriesOverride ?? resolveMaxEntries(!!sshContext, effectiveMaxEntries);
+			const alwaysVisibleMaxEntriesOverride: number | null | undefined =
+				options?.maxEntriesOverride === undefined
+					? undefined
+					: Number.isFinite(options.maxEntriesOverride)
+						? Math.max(ALWAYS_VISIBLE_MAX_ENTRIES, options.maxEntriesOverride)
+						: null;
 			inFlightRefreshes.current.set(sessionId, seq);
 
 			try {
@@ -594,6 +620,7 @@ export function useFileTreeManagement(
 
 				const loadResult = await loadFullTree(treeRoot, sshContext, maxEntriesForRefresh, {
 					expandedPaths: session.fileExplorerExpanded,
+					alwaysVisibleMaxEntries: alwaysVisibleMaxEntriesOverride,
 				});
 
 				// Discard if a newer load started for this session while we were awaiting
@@ -602,6 +629,14 @@ export function useFileTreeManagement(
 
 				const oldTree = session.fileTree || [];
 				const changes = compareFileTrees(oldTree, loadResult.tree);
+				const effectiveAlwaysVisibleCap =
+					alwaysVisibleMaxEntriesOverride === null
+						? Number.POSITIVE_INFINITY
+						: (alwaysVisibleMaxEntriesOverride ?? ALWAYS_VISIBLE_MAX_ENTRIES);
+				const maestroTruncatedCap =
+					loadResult.alwaysVisibleTruncatedOnly && Number.isFinite(effectiveAlwaysVisibleCap)
+						? effectiveAlwaysVisibleCap
+						: undefined;
 
 				const treeUnchanged = changes.totalChanges === 0;
 				setSessions((prev) =>
@@ -617,6 +652,7 @@ export function useFileTreeManagement(
 							s.fileTreeError === undefined &&
 							s.fileTreeTruncated === loadResult.truncated &&
 							s.fileTreeLoadedCap === maxEntriesForRefresh &&
+							s.fileTreeMaestroTruncatedCap === maestroTruncatedCap &&
 							!s.fileTreeLoading &&
 							s.fileTreeLoadingProgress === undefined
 						) {
@@ -628,6 +664,7 @@ export function useFileTreeManagement(
 							fileTreeError: undefined,
 							fileTreeTruncated: loadResult.truncated,
 							fileTreeLoadedCap: maxEntriesForRefresh,
+							fileTreeMaestroTruncatedCap: maestroTruncatedCap,
 							// A refresh bumps the load sequence, which orphans any
 							// initial load still in flight. That load owns the
 							// spinner, so without this the panel keeps spinning over
@@ -801,6 +838,9 @@ export function useFileTreeManagement(
 									fileTreeError: undefined,
 									fileTreeTruncated: loadResult.truncated,
 									fileTreeLoadedCap: maxEntriesForRefresh,
+									fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
+										? ALWAYS_VISIBLE_MAX_ENTRIES
+										: undefined,
 									isGitRepo,
 									gitBranches,
 									gitTags,
@@ -1054,6 +1094,9 @@ export function useFileTreeManagement(
 										fileTree: loadResult.tree,
 										fileTreeTruncated: loadResult.truncated,
 										fileTreeLoadedCap: maxEntriesForLoad,
+										fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
+											? ALWAYS_VISIBLE_MAX_ENTRIES
+											: undefined,
 										fileTreeError: undefined,
 										fileTreeRetryAt: undefined,
 										fileTreeLoading: false,

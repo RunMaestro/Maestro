@@ -227,6 +227,41 @@ describe('getStatus', () => {
 // ─── getGraphData ─────────────────────────────────────────────────────────────
 
 describe('getGraphData', () => {
+	it('never reports a subscription owned by an agent on another install, even one fanning out to a local agent', () => {
+		// A repo that is an agent on two machines carries the other machine's
+		// subscriptions in its cue.yaml. The pipeline editor builds editable
+		// pipelines from this data, so a foreign subscription must not appear
+		// here or a save would re-own it to the local agent.
+		const session = makeSession('local', 'Substrate');
+		const foreignFanOut: CueSubscription = {
+			name: 'foreign-fan',
+			event: 'time.heartbeat',
+			enabled: true,
+			prompt: 'p',
+			interval_minutes: 60,
+			agent_id: 'agent-on-another-mac',
+			fan_out: ['Substrate'],
+		};
+		const ownedHere: CueSubscription = {
+			name: 'mine',
+			event: 'time.heartbeat',
+			enabled: true,
+			prompt: 'p',
+			interval_minutes: 60,
+			agent_id: 'local',
+		};
+		const config = makeConfig([foreignFanOut, ownedHere]);
+		const deps = makeDeps({
+			getAllSessions: () => [session],
+			getSessionStates: () => new Map([['local', makeState(config)]]),
+			loadConfigForProjectRoot: () => config,
+		});
+
+		const result = createCueQueryService(deps).getGraphData();
+
+		expect(result[0].subscriptions.map((sub) => sub.name)).toEqual(['mine']);
+	});
+
 	it('returns dormant session subscriptions when engine is running but session not initialized', () => {
 		const session = makeSession('s1', 'Agent1');
 		const sub: CueSubscription = {

@@ -301,6 +301,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// Concerto's two surfaces are store-owned toggles, so read their live state
 	// here: the palette entries name what the keypress will actually do.
 	const concertoEnabled = useSettingsStore((s) => s.encoreFeatures.concerto === true);
+	const recallEnabled = useSettingsStore((s) => s.encoreFeatures.recall === true);
 	// Quick Chat is on by default, and only the Electron app has its window.
 	const quickChatAvailable =
 		useSettingsStore((s) => s.encoreFeatures.quickChat !== false) && !isWebDesktop();
@@ -947,6 +948,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				openSymphony: shortcuts.openSymphony,
 				directorNotes: shortcuts.directorNotes,
 				openCue: shortcuts.openCue,
+				openCueSafety: shortcuts.openCueSafety,
 				computerHistory: shortcuts.computerHistory,
 				fuzzyFileSearch: shortcuts.fuzzyFileSearch,
 				editClipboardImage: shortcuts.editClipboardImage,
@@ -1054,6 +1056,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			setHistorySearchFilterOpen: storeSetHistorySearchFilterOpen,
 			openCrossTabSearch: canSearchAllTabs ? () => openModal('crossTabSearch') : undefined,
 			searchAllTabsShortcut: shortcuts.searchAllTabs,
+			openRecall: recallEnabled ? () => openModal('recall') : undefined,
+			recallShortcut: shortcuts.recall,
 		}),
 		...buildGroupChatCommands({
 			// The "2+ agents" rule counts only live agents: a dormant Pianola must

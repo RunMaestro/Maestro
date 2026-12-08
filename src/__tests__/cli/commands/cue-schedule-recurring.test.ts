@@ -54,6 +54,8 @@ function readSubs(projectRoot: string): Record<string, unknown>[] {
 
 describe('cue schedule (recurring + edit)', () => {
 	let projectRoot = '';
+	let userDataDir = '';
+	let prevUserData: string | undefined;
 	let consoleSpy: MockInstance;
 	let consoleErrorSpy: MockInstance;
 	let processExitSpy: MockInstance;
@@ -61,6 +63,9 @@ describe('cue schedule (recurring + edit)', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 		projectRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-recurring-'));
+		userDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'cue-schedule-recurring-userdata-'));
+		prevUserData = process.env.MAESTRO_USER_DATA;
+		process.env.MAESTRO_USER_DATA = userDataDir;
 		mockReadSessions.mockReturnValue([session(projectRoot)]);
 		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
 		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -71,8 +76,16 @@ describe('cue schedule (recurring + edit)', () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks();
+		if (prevUserData === undefined) {
+			delete process.env.MAESTRO_USER_DATA;
+		} else {
+			process.env.MAESTRO_USER_DATA = prevUserData;
+		}
 		if (projectRoot && fs.existsSync(projectRoot)) {
 			fs.rmSync(projectRoot, { recursive: true, force: true });
+		}
+		if (userDataDir && fs.existsSync(userDataDir)) {
+			fs.rmSync(userDataDir, { recursive: true, force: true });
 		}
 	});
 

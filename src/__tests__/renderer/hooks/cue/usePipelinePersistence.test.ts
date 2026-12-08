@@ -220,7 +220,7 @@ describe('usePipelinePersistence', () => {
 		vi.clearAllMocks();
 		mockWriteYaml.mockResolvedValue(undefined);
 		mockReadYaml.mockResolvedValue('yaml-content');
-		mockDeleteYaml.mockResolvedValue(true);
+		mockDeleteYaml.mockResolvedValue({ deleted: true, preservedForeign: 0 });
 		mockRefreshSession.mockResolvedValue(undefined);
 		mockGetGraphData.mockResolvedValue([]);
 		__resetPendingEditsRegistryForTests();

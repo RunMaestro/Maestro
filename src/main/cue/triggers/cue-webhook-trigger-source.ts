@@ -19,6 +19,7 @@ import {
 	buildCueWebhookUrl,
 	CueWebhookUnavailableError,
 	registerCueWebhook,
+	settleWebhookAsyncScores,
 	type CueWebhookDelivery,
 } from '../cue-webhook-server';
 import { createCueGuardedEmitter, isFinalEmitOutcome } from './cue-guarded-emit';
@@ -148,6 +149,8 @@ export function createCueWebhookTriggerSource(
 
 			unregister = registerCueWebhook({
 				id: `${ctx.session.id}:${ctx.subscription.name}`,
+				sessionId: ctx.session.id,
+				subscriptionName: ctx.subscription.name,
 				path,
 				secret,
 				signatureHeader,
@@ -172,8 +175,8 @@ export function createCueWebhookTriggerSource(
 			return null;
 		},
 
-		settle() {
-			return emitter.settle();
+		async settle() {
+			await Promise.allSettled([emitter.settle(), settleWebhookAsyncScores()]);
 		},
 	};
 }

@@ -444,7 +444,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						ctx.isShortcut(e, 'fuzzyFileSearch') ||
 						// "Not in this tab - search them all" is the natural escalation
 						// from an open Find bar, so it must not be eaten by the guard.
-						ctx.isShortcut(e, 'searchAllTabs'));
+						ctx.isShortcut(e, 'searchAllTabs') ||
+						// ...and "not in this agent - search every agent" is the next step.
+						(ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall === true));
 				const isOutputSearchRefocusShortcut =
 					isOutputSearchOpen &&
 					(e.metaKey || e.ctrlKey) &&
@@ -1106,6 +1108,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				ctx.setCueModalOpen?.(true);
 				trackShortcut('openCue');
+			} else if (ctx.isShortcut(e, 'openCueSafety') && ctx.encoreFeatures?.maestroCue) {
+				e.preventDefault();
+				getModalActions().openCueModalWithTab('safety');
+				trackShortcut('openCueSafety');
 			} else if (ctx.isShortcut(e, 'toggleConcerto') && ctx.encoreFeatures?.concerto) {
 				// Toggle, not open: the stage is a window the user parks and brings
 				// back, and its panels keep running either way.
@@ -1125,6 +1131,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useThroughputGaugeStore.getState().toggle();
 				trackShortcut('toggleThroughputGauge');
+			} else if (ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall) {
+				e.preventDefault();
+				useModalStore.getState().openModal('recall');
+				trackShortcut('recall');
 			} else if (ctx.isShortcut(e, 'openPromptLinks') && isPromptLinksEnabled()) {
 				e.preventDefault();
 				openPromptLinks();

@@ -311,6 +311,7 @@ import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { HistoryEntry } from '../shared/types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
 import type { ClosedTabCommandRequest, ClosedTabCommandResult } from '../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -766,6 +767,11 @@ interface MaestroAPI {
 			responseChannel: string,
 			result: ClosedTabCommandResult
 		) => void;
+		// `maestro-cli recall search` / `recall open` requests; returns unsubscribe.
+		onRemoteRecallCommand: (
+			callback: (request: RecallCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteRecallCommandResponse: (responseChannel: string, result: RecallCommandResult) => void;
 		// `maestro-cli tab pins ...` requests; returns unsubscribe.
 		onRemoteMessagePinCommand: (
 			callback: (request: MessagePinCommandRequest, responseChannel: string) => void
@@ -2140,6 +2146,7 @@ interface MaestroAPI {
 			options: {
 				maxDepth: number;
 				maxEntries?: number;
+				alwaysVisibleMaxEntries?: number | null;
 				ignorePatterns?: string[];
 				honorGitignore?: boolean;
 				expandedPaths?: string[];
@@ -2147,6 +2154,7 @@ interface MaestroAPI {
 		) => Promise<{
 			tree: LocalFileScanNode[];
 			truncated: boolean;
+			alwaysVisibleTruncatedOnly?: boolean;
 			filesFound: number;
 			directoriesScanned: number;
 		}>;
@@ -2199,7 +2207,6 @@ interface MaestroAPI {
 			totalSize: number;
 			fileCount: number;
 			folderCount: number;
-			fileCountCapped?: boolean;
 		}>;
 		fetchImageAsBase64: (url: string) => Promise<string | null>;
 		rename: (
@@ -5251,9 +5258,13 @@ interface MaestroAPI {
 			projectRoot: string,
 			content: string,
 			promptFiles?: Record<string, string>,
+			sessionId?: string,
+			options?: { preserveForeign?: boolean }
+		) => Promise<{ changed: boolean; content: string }>;
+		deleteYaml: (
+			projectRoot: string,
 			sessionId?: string
-		) => Promise<{ changed: boolean }>;
-		deleteYaml: (projectRoot: string, sessionId?: string) => Promise<boolean>;
+		) => Promise<{ deleted: boolean; preservedForeign: number }>;
 		renamePipeline: (
 			oldName: string,
 			newName: string
@@ -5293,6 +5304,10 @@ interface MaestroAPI {
 
 	// Cue Bundle API (export / import a pipeline or an agent as a portable zip)
 	cueBundle: import('../main/preload/cueBundle').CueBundleApi;
+
+	// Cue Policy & SusFactor quarantine APIs
+	cuePolicy: import('../main/preload/cuePolicy').CuePolicyApi;
+	cueSusFactor: import('../main/preload/cuePolicy').CueSusFactorApi;
 
 	// Pianola API (autonomous manager: rules + decision log)
 	// All channels reject with 'PianolaDisabled' when the Encore flag is off.

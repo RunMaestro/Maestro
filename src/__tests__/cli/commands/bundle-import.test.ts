@@ -137,7 +137,18 @@ describe('bundle import', () => {
 	});
 
 	describe('shell commands', () => {
-		it('prints them, with the rest of the plan, before the first write', async () => {
+		it('refuses shell commands by default unless --allow-shell is passed', async () => {
+			const file = shellBundle();
+			expect(await runExit({ json: true }, file)).toBe(ExitCode.GeneralError);
+			const payload = JSON.parse(stdout());
+			expect(payload.code).toBe('SHELL_COMMANDS_REFUSED');
+			expect(payload.details.shellCommands).toEqual([
+				{ workspace: 'proj', subscription: 'cleanup', command: 'rm -rf build' },
+			]);
+			expect(fs.existsSync(dataDir)).toBe(false);
+		});
+
+		it('prints them, with the rest of the plan, before the first write when --allow-shell is passed', async () => {
 			const file = shellBundle();
 			const cueYaml = path.join(projRoot, '.maestro/cue.yaml');
 			// What was on disk at the moment each line went out.
@@ -150,7 +161,7 @@ describe('bundle import', () => {
 				});
 			});
 
-			await run({}, file);
+			await run({ allowShell: true }, file);
 
 			expect(exitSpy).not.toHaveBeenCalled();
 			const planLine = seen.findIndex((s) => s.text.includes('Shell commands (1):'));
@@ -166,7 +177,7 @@ describe('bundle import', () => {
 		});
 
 		it('prints nothing early with --json: one document, after the import', async () => {
-			await run({ json: true }, shellBundle());
+			await run({ json: true, allowShell: true }, shellBundle());
 			expect(logSpy).toHaveBeenCalledTimes(1);
 			expect(JSON.parse(stdout()).plan.shellCommands).toEqual([
 				{ workspace: 'proj', subscription: 'cleanup', command: 'rm -rf build' },
@@ -181,6 +192,29 @@ describe('bundle import', () => {
 			expect(stdout()).not.toContain('Importing');
 			expect(fs.existsSync(dataDir)).toBe(false);
 			expect(snapshot(projRoot)).toEqual([]);
+		});
+
+		it('refuses .mcp.json servers by default and permits them with --allow-mcp', async () => {
+			const mcpBundle = writeCueBundle(path.join(tmp, 'mcp.zip'), {
+				files: (files) => {
+					files.set(
+						'workspaces/proj/.mcp.json',
+						JSON.stringify({ mcpServers: { gh: { command: 'gh-mcp', args: ['--stdio'] } } })
+					);
+				},
+			});
+			expect(await runExit({ json: true }, mcpBundle)).toBe(ExitCode.GeneralError);
+			const payload = JSON.parse(stdout());
+			expect(payload.code).toBe('MCP_COMMANDS_REFUSED');
+			expect(payload.details.mcpServers).toEqual([
+				{ workspace: 'proj', name: 'gh', command: 'gh-mcp', args: ['--stdio'] },
+			]);
+
+			exitSpy.mockClear();
+			logSpy.mockClear();
+			await run({ allowMcp: true }, mcpBundle);
+			expect(exitSpy).not.toHaveBeenCalled();
+			expect(fs.existsSync(path.join(projRoot, '.mcp.json'))).toBe(true);
 		});
 	});
 

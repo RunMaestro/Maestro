@@ -229,7 +229,7 @@
  *
  * Reuse: `canonicalJson` for the config digest, `redactSecrets` /
  * `containsCredentialToken` so nothing secret-shaped is accepted or written,
- * `isValidSecretName` for credential references, `resolveModelPricing` for
+ * `isValidSecretName` for credential references, `resolvePriceKey` for
  * pricing provenance (a model the table does not know is priced `unknown`, not
  * at the default tier), `stopProcess` for owned cleanup, and
  * `isPathAtOrUnderRoot` for every root check.
@@ -276,10 +276,9 @@ import {
 import { resolveAgentEnvVars } from '../../src/shared/maestro-lib/launch/env';
 import {
 	calculateModelCost,
-	DEFAULT_MODEL_PRICING,
 	MODEL_PRICING,
 	normalizeModelId,
-	resolveModelPricing,
+	resolvePriceKey,
 } from '../../src/shared/modelPricing';
 import { redactSecrets } from '../../src/shared/redactSecrets';
 import { containsCredentialToken } from '../../src/shared/agent-run/redact';
@@ -1212,29 +1211,20 @@ export function validateConfig(config: QualificationConfig, workspace: string): 
 /**
  * Where a price came from. `resolveModelPricing` falls back to the default tier
  * for a model it does not know; for a reservation that fallback is an unknown
- * price, so it is reported as `unknown` with no rates.
+ * price, so it is reported as `unknown` with no rates. `resolvePriceKey` is the
+ * canonical answer to "does the table bill this id": an exact key, an alias, or
+ * the newest model of the same line (`family`).
  */
 export function pricingProvenance(model: string): PricingProvenance {
-	const normalized = normalizeModelId(model);
-	if (MODEL_PRICING[normalized]) {
-		const p = MODEL_PRICING[normalized];
-		return {
-			model,
-			source: 'exact',
-			inputPerMillion: p.INPUT_PER_MILLION,
-			outputPerMillion: p.OUTPUT_PER_MILLION,
-		};
-	}
-	const resolved = resolveModelPricing(model);
-	const family = /gpt-5|codex|fable|mythos|haiku|opus|sonnet/.test(normalized);
-	if (family || resolved !== DEFAULT_MODEL_PRICING)
-		return {
-			model,
-			source: 'family',
-			inputPerMillion: resolved.INPUT_PER_MILLION,
-			outputPerMillion: resolved.OUTPUT_PER_MILLION,
-		};
-	return { model, source: 'unknown' };
+	const key = resolvePriceKey(model);
+	const p = key ? MODEL_PRICING[key] : undefined;
+	if (!key || !p) return { model, source: 'unknown' };
+	return {
+		model,
+		source: key === normalizeModelId(model) ? 'exact' : 'family',
+		inputPerMillion: p.INPUT_PER_MILLION,
+		outputPerMillion: p.OUTPUT_PER_MILLION,
+	};
 }
 
 // ---------------------------------------------------------------------------
@@ -17395,7 +17385,10 @@ const COURIER_STAND_IN_SOURCE = [
 	"const keys = ['MAESTRO_QUERY_SOURCE', 'MAESTRO_CALLER_AGENT_ID', 'MAESTRO_DELEGATION_CONTEXT', 'MAESTRO_USER_DATA'];",
 	'const env = {};',
 	'for (const k of keys) env[k] = process.env[k] === undefined ? null : process.env[k];',
-	'const line = JSON.stringify({ verb: process.argv[2] || null, target: process.argv[3] || null, env });',
+	'const rest = process.argv.slice(3);',
+	"const sep = rest.indexOf('--');",
+	"const target = (sep >= 0 ? rest[sep + 1] : rest.find((a) => !a.startsWith('-'))) || null;",
+	'const line = JSON.stringify({ verb: process.argv[2] || null, target, env });',
 	"fs.appendFileSync(path.join(__dirname, 'courier.jsonl'), line + '\\n');",
 	'',
 ].join('\n');
@@ -20741,6 +20734,7 @@ export async function runBundleLeg(
 			env: {},
 			runSecretsDir: null,
 			claudeConfigDir: claudeDir,
+			allowMcpCommands: true,
 		};
 		const plan = await planCueBundleImport(opts);
 		await importCueBundle(opts);

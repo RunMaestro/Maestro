@@ -19,11 +19,13 @@ export const SHORTCUT_ENCORE_FLAGS: Readonly<Record<string, keyof EncoreFeatureF
 	directorNotes: 'directorNotes',
 	searchDirectorNotes: 'directorNotes',
 	openCue: 'maestroCue',
+	openCueSafety: 'maestroCue',
 	computerHistory: 'computerHistory',
 	toggleConcerto: 'concerto',
 	toggleCadenzas: 'concerto',
 	toggleThroughputGauge: 'throughputGauge',
 	openPromptLinks: 'promptLinks',
+	recall: 'recall',
 };
 
 type EncoreFlagsInput = Partial<EncoreFeatureFlags> | null | undefined;

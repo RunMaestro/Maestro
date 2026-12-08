@@ -2,6 +2,8 @@ import { memo } from 'react';
 import { Handle, Position, type NodeProps } from 'reactflow';
 import { GripVertical, Settings } from 'lucide-react';
 import type { Theme } from '../../../types';
+import type { CuePolicyViolation } from '../../../../shared/cue/policy-contracts';
+import { NodePolicyBadge } from './NodePolicyBadge';
 
 export interface AgentNodeDataProps {
 	compositeId: string;
@@ -20,6 +22,7 @@ export interface AgentNodeDataProps {
 	onConfigure?: (compositeId: string) => void;
 	/** Pulse the node when this agent currently has an active Cue run. */
 	isRunning?: boolean;
+	policyViolations?: CuePolicyViolation[];
 	theme?: Theme;
 }
 
@@ -66,6 +69,12 @@ export const AgentNode = memo(function AgentNode({
 				position: 'relative',
 			}}
 		>
+			<NodePolicyBadge
+				violations={data.policyViolations}
+				theme={theme}
+				onClick={data.onConfigure ? () => data.onConfigure?.(data.compositeId) : undefined}
+			/>
+
 			{/* Drag handle */}
 			<div
 				className="drag-handle"

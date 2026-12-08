@@ -359,6 +359,19 @@ export function createTurnEventMapper(options: TurnEventMapperOptions): TurnEven
 					break;
 				}
 				case 'error':
+					// A failed result can settle the tools its turn left running (Antigravity's do):
+					// said ahead of the error, as the desktop's StdoutHandler does, so a hosted or CLI
+					// tab never keeps a running badge for a turn that already failed.
+					for (const block of event.toolResultBlocks ?? []) {
+						out.push(
+							toolCall(
+								block.toolName,
+								block.toolCallId,
+								block.toolState,
+								block.parentToolUseId ?? parentId
+							)
+						);
+					}
 					out.push({ kind: 'error', error: errorFor(event) });
 					break;
 				case 'system': {

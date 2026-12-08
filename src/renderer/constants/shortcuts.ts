@@ -195,6 +195,13 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Maestro Cue',
 		keys: ['Alt', 'q'],
 	},
+	// S for Safety. Opt+Cmd+Shift+S avoids bare Opt+letter text entry on macOS
+	// and avoids Cmd+Shift+S (Toggle Tab Star) and Opt+Cmd+S (Snooze Tab).
+	openCueSafety: {
+		id: 'openCueSafety',
+		label: 'Maestro Cue Safety & Overrides',
+		keys: ['Alt', 'Meta', 'Shift', 's'],
+	},
 	// Ctrl+Cmd, not Opt+Cmd: Opt+Cmd+H is the macOS "Hide Others" chord.
 	computerHistory: {
 		id: 'computerHistory',
@@ -303,6 +310,13 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'searchAllTabs',
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Recall (Encore). Shift+/ arrives as '?', which the matcher folds back to '/';
+	// Cmd+/ (help) stays distinct because Shift is matched strictly.
+	recall: {
+		id: 'recall',
+		label: 'Recall: Search All Agents',
+		keys: ['Meta', 'Shift', '/'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',

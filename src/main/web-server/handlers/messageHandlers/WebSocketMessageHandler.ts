@@ -128,6 +128,7 @@ import {
 } from './autoRun';
 import { handleSnoozeCommand } from './snooze';
 import { handleClosedTabCommand } from './closedTabs';
+import { handleRecallCommand } from './recall';
 import { handleMessagePinCommand } from './messagePins';
 import { handleComputerHistoryCommand } from './computerHistory';
 import { handleLiveCommand } from './live';
@@ -224,6 +225,8 @@ import {
 	handleCuePipelineRemove,
 	handleCueBundleExport,
 	handleCueBundleImport,
+	handleCuePolicyMessage,
+	handleCueParityMessage,
 } from './cue';
 import {
 	handleEnqueueCommand,
@@ -459,6 +462,9 @@ export class WebSocketMessageHandler {
 
 			case 'closed_tab_command':
 				handleClosedTabCommand(this.ctx, client, message);
+				break;
+			case 'recall_command':
+				handleRecallCommand(this.ctx, client, message);
 				break;
 
 			case 'message_pin_command':
@@ -918,6 +924,44 @@ export class WebSocketMessageHandler {
 
 			case 'cue_bundle_import':
 				handleCueBundleImport(this.ctx, client, message);
+				break;
+
+			case 'cue_policy_list':
+			case 'cue_policy_preset_get':
+			case 'cue_policy_preset_set':
+			case 'cue_policy_evaluate_config':
+			case 'cue_policy_waivers_list':
+			case 'cue_policy_waive':
+			case 'cue_policy_batch_waive':
+			case 'cue_policy_revoke':
+			case 'cue_policy_revoke_all':
+			case 'cue_policy_audit':
+			case 'cue_policy_escalations_list':
+			case 'cue_policy_escalation_approve':
+			case 'cue_policy_escalation_abort':
+			case 'cue_susfactor_list':
+			case 'cue_susfactor_allow':
+			case 'cue_susfactor_dismiss':
+				handleCuePolicyMessage(this.ctx, client, message);
+				break;
+
+			case 'cue_settings_get':
+			case 'cue_settings_set':
+			case 'cue_engine_enable':
+			case 'cue_engine_disable':
+			case 'cue_run_list':
+			case 'cue_run_stop':
+			case 'cue_run_stop_all':
+			case 'cue_backup_create':
+			case 'cue_backup_list':
+			case 'cue_backup_inspect':
+			case 'cue_backup_diff':
+			case 'cue_backup_restore':
+			case 'cue_backup_delete':
+			case 'cue_pipeline_rename':
+			case 'cue_config_validate':
+			case 'cue_config_show':
+				handleCueParityMessage(this.ctx, client, message);
 				break;
 
 			case 'get_achievements':

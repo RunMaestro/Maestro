@@ -58,11 +58,12 @@ describe('useDidYouKnowRotation', () => {
 	it('marks the visible tip again after history is reset and keeps Next moving', () => {
 		const { result } = renderHook(() => useDidYouKnowRotation({}), { wrapper: StrictMode });
 		act(() => useSettingsStore.getState().setDidYouKnowSeenTipIds([]));
-		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual(['maestro-cue']);
+		const [first, second, third] = tipRegistry.PINNED_TIP_IDS;
+		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual([first]);
 		act(() => result.current.goNext());
-		expect(result.current.tip?.id).toBe('auto-run');
+		expect(result.current.tip?.id).toBe(second);
 		act(() => result.current.goNext());
-		expect(result.current.tip?.id).toBe('cross-agent-mentions');
+		expect(result.current.tip?.id).toBe(third);
 	});
 
 	it('keeps the gallery visible and explains when there is no active agent', () => {
@@ -340,7 +341,7 @@ describe('useDidYouKnowRotation', () => {
 			result.current.markSeen('auto-run');
 		});
 		expect(useSettingsStore.getState().didYouKnowSeenTipIds).toEqual([
-			'maestro-cue',
+			tipRegistry.PINNED_TIP_IDS[0],
 			'auto-run',
 			'group-chat',
 		]);

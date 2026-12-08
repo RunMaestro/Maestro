@@ -1,0 +1,122 @@
+---
+title: Recall design spec
+description: Design record for Recall, the Encore Feature that searches every agent's conversations at once.
+---
+
+# Recall: design spec
+
+Recall is one search over the conversations of every agent. It is an Encore Feature (`encoreFeatures.recall`, default off). This file records what was decided and why. The user guide is [Recall](./recall.md).
+
+## Scope of phase 1
+
+| In phase 1                                                      | Deferred to phase 2                                   |
+| --------------------------------------------------------------- | ----------------------------------------------------- |
+| Exact search (literal or regex, optional case sensitivity)      | Meaning search (embeddings), merged with exact by RRF |
+| Every message Maestro holds in memory, for every live agent     | Full provider transcripts on disk (aged-out turns)    |
+| Closed tabs that kept their messages                            | Closed tabs that kept only a provider session id      |
+| Hosted (Federation) agents, through their mirrored tabs         | A per-host index that answers the query on the host   |
+| Facet rail, results, preview, actions menu, jump to the message | Saved searches                                        |
+| `maestro-cli recall search` and `maestro-cli recall open`       |                                                       |
+
+## Decisions
+
+### D1. Data source: live scan, no index (yet)
+
+Recall scans what the renderer already holds: `Session.aiTabs[].logs` for every live agent, plus the AI entries of `unifiedClosedTabHistory` that still carry logs. It runs the existing pure core, `searchTabsMessages()` in `src/renderer/utils/crossTabSearch.ts`, once per agent. There is no second search engine.
+
+Why:
+
+- The corpus is already in memory. A scan of it costs milliseconds and needs no storage, no worker, no migration and no background work. A disabled feature therefore leaves zero footprint.
+- The results are always current, including a turn that is still streaming. An index would lag.
+- Cross-tab search (Opt+Cmd+F) already proved this core on one agent. Recall widens the corpus; it does not fork the matcher.
+
+Cost: each tab persists at most `MAX_PERSISTED_SESSION_LOGS` (100) entries across a restart, so after a restart Recall sees the newest 100 messages per tab plus everything said since. Phase 2 adds a shared transcript index (`src/main/transcript-index/`, SQLite FTS5 plus binary-quantized vectors, the stack Pianola already ships) for the full on-disk history. Phase 2 merges its hits with the live scan, so phase 1 code stays.
+
+### D2. Closed tabs and on-disk transcripts
+
+- A closed AI tab whose entry still holds logs is searched like an open tab and labelled **Closed**. Enter reopens it through the same path as Cmd+Shift+T and `maestro-cli tab reopen` (`runRemoteClosedTabCommand()`), then jumps to the message. A hosted agent's closed tab reopens on its host through that same path.
+- A closed tab that kept only its provider session id (its logs were dropped because the transcript can be read back) has no text in memory. Phase 1 does not read transcripts from disk; phase 2's index covers them.
+
+### D3. SSH agents and Federation
+
+- **Hosted (Federation) agents** are drawn as ordinary agents (`projectHostedSession()`), so their mirrored tabs are in the session store and Recall searches them with no extra code. A jump opens the hosted tab like any other.
+- **Plain SSH agents** are searched too. Their conversation is held by this desktop, not by the remote, so scanning it costs nothing and reaches nothing over the network. The earlier decision "Federation hosts only" is about where a future index lives (phase 2: each host indexes its own transcripts and answers the query); it does not exclude text this machine already holds.
+- The **Host** facet tells them apart: `Local`, the SSH remote name, or the Federation host.
+- Federation decision ([FEDERATION.md](./agent-guides/FEDERATION.md)): **machine**. Recall is a read-only view of what this desktop holds. It stores nothing per agent, so there is nothing to share or sync.
+
+### D4. Navigation
+
+Enter on a result:
+
+1. Reopens the tab first if it is closed.
+2. Switches to the agent and the tab with `jumpToAgent(agentId, { tabId })`, which also dismisses a Document Graph or group chat and clears a file, terminal or browser selection that would hide the AI view.
+3. Seeds that tab's Find bar with the query (and regex mode), and sets `pendingLogJump` so the transcript scrolls to the message and flashes it.
+
+This is the same sequence cross-tab search uses for the active agent (`handleCrossTabSearchJump`), lifted into a service (`src/renderer/services/recall.ts`) that takes any agent.
+
+### D5. What is not searched
+
+- **Hidden consult tabs.** They hold agent-to-agent chatter, not the user's conversations. Recall follows `visibleAiTabs()`.
+- **Dormant agents** (a switched-off Pianola). Recall reads `filterLiveAgents()`.
+- **Cue runs.** A Cue run writes History, not a tab, so it never reaches the corpus.
+- **Group chats.** They are not agent tabs. A later phase can add them as a source.
+
+## Layout: O3 Facet rail
+
+The design canvas offered three layouts. O3 won because Recall has many filter dimensions.
+
+| Column    | Content                                                                                                                                            |
+| --------- | -------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Left rail | Facets: Groups, Agents, Provider, Host, Who said it, When. Each row shows its match count and cycles **include**, **exclude**, **clear** on click. |
+| Center    | The search box (with regex and case toggles), then results grouped by agent and tab, newest first.                                                 |
+| Right     | Preview of the selected message, with the match highlighted.                                                                                       |
+
+- Facets combine as AND across dimensions. Inside one dimension, include rows OR together, and an exclude row removes its matches.
+- A facet count is the number of matching messages with that value, after the other dimensions are applied. The count shows what a click would leave.
+- **When** buckets: Today, Past 7 days, Past 30 days, Older.
+- **Who said it** values: You, Agent, Thinking, Tool, Error, Other.
+
+## Actions menu
+
+Cmd+Enter, or a right-click on a result, opens a menu with exactly four items:
+
+1. Jump to message (the same as Enter)
+2. Copy message
+3. Copy session ID (the tab's provider session id; disabled when the tab has none yet)
+4. Copy deep link (`maestro://session/<agentId>/tab/<tabId>`)
+
+"Open in new tab" and "only/exclude this agent" were rejected: the first adds nothing over a jump, and the second belongs to the facet rail.
+
+## Ways in and out
+
+| Way in              | Detail                                                                                                                 |
+| ------------------- | ---------------------------------------------------------------------------------------------------------------------- |
+| Hotkey              | Cmd+Shift+/ (`['Meta', 'Shift', '/']`, id `recall`). The matcher treats Shift strictly, so Cmd+/ (help) is unaffected. |
+| Command palette     | "Recall: Search All Agents"                                                                                            |
+| Hamburger menu      | "Recall", in alphabetical order among the Encore rows (after Quick Chat)                                               |
+| Tab-bar search menu | "Search Messages (all agents)", below the existing "(this agent's tabs)" row                                           |
+| `UI_SURFACES`       | `recall`, so `maestro-cli open recall` opens it                                                                        |
+
+Out: Escape, the `EscCloseButton` pill, and the modal's close control. The modal remembers its size (`resizeKey`). It is click-driven, so its root is `select-none` and the preview pane is `select-text`.
+
+Every entry point exists only while the flag is on. With the flag off Recall renders nothing, registers no shortcut, adds no palette or menu row, and its CLI verbs refuse with the standard Encore message.
+
+## CLI parity
+
+| UI action        | CLI                                                                                                    |
+| ---------------- | ------------------------------------------------------------------------------------------------------ |
+| Search           | `maestro-cli recall search <query> [--regex] [--case-sensitive] [--agent <id>] [--limit <n>] [--json]` |
+| Jump to a result | `maestro-cli recall open <agentId> <tabId> <logId> [--query <q>]` (reopens a closed tab first)         |
+| Open the modal   | `maestro-cli open recall`                                                                              |
+
+Both verbs reach the running desktop over the WebSocket bridge (`recall_command`) and run the same renderer service the modal uses, the same pattern as `maestro-cli tab closed` and `tab reopen`. The search runs where the corpus lives; the CLI never keeps a second copy.
+
+## Files
+
+| Part                                 | File                                             |
+| ------------------------------------ | ------------------------------------------------ |
+| Corpus, facets, filtering (pure)     | `src/renderer/utils/recallSearch.ts`             |
+| Gathering, jump, CLI command handler | `src/renderer/services/recall.ts`                |
+| Wire types for the CLI round trip    | `src/shared/recallCommands.ts`                   |
+| Modal                                | `src/renderer/components/Recall/RecallModal.tsx` |
+| CLI verb                             | `src/cli/commands/recall.ts`                     |

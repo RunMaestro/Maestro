@@ -2,7 +2,7 @@ import { StrictMode } from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DidYouKnowModal } from '../../../../renderer/components/DidYouKnow';
-import { TIP_ICONS } from '../../../../renderer/components/DidYouKnow/TipArtwork';
+import { TIP_ART, TIP_ICONS } from '../../../../renderer/components/DidYouKnow/TipArtwork';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { buildTipOrder, DID_YOU_KNOW_TIPS } from '../../../../shared/didYouKnow';
@@ -115,15 +115,21 @@ describe('DidYouKnowModal discovery behavior', () => {
 		expect(screen.queryByRole('button', { name: 'Open Maestro Cue' })).not.toBeInTheDocument();
 	});
 
-	it('fills the frame aperture with an icon plate when the tip has no art', () => {
-		const tip = DID_YOU_KNOW_TIPS.find((entry) => !entry.art)!;
-		render(<DidYouKnowModal theme={mockTheme} isOpen startTipId={tip.id} onClose={vi.fn()} />, {
-			wrapper: LayerStackProvider,
-		});
-		const aperture = screen.getByRole('dialog').querySelector('.overflow-hidden > .dyk-art');
-		expect(aperture).toBeInTheDocument();
-		expect(aperture?.querySelector('svg')).toBeInTheDocument();
-		expect(aperture?.querySelector('img')).toBeNull();
+	it('fills the frame aperture with an icon plate when the tip has no painting', () => {
+		const tip = DID_YOU_KNOW_TIPS[0];
+		const painting = TIP_ART[tip.id];
+		delete TIP_ART[tip.id];
+		try {
+			render(<DidYouKnowModal theme={mockTheme} isOpen startTipId={tip.id} onClose={vi.fn()} />, {
+				wrapper: LayerStackProvider,
+			});
+			const aperture = screen.getByRole('dialog').querySelector('.overflow-hidden > .dyk-art');
+			expect(aperture).toBeInTheDocument();
+			expect(aperture?.querySelector('svg')).toBeInTheDocument();
+			expect(aperture?.querySelector('img')).toBeNull();
+		} finally {
+			if (painting) TIP_ART[tip.id] = painting;
+		}
 	});
 
 	it.each(DID_YOU_KNOW_TIPS)(

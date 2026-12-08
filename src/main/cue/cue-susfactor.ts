@@ -1,37 +1,32 @@
 /**
  * 0DIN.ai SusFactor pre-flight check for attacker-controllable Cue input.
  *
- * Cue ingests GitHub issue/PR bodies and comments and hands them to an agent,
- * from the poller and from `webhook.received` deliveries. Those are the only
- * Cue inputs a third party can write, so they are the only ones scored here - task files, CLI prompts, and watched files are the user's
- * own text and scoring them only produced false positives (Maestro's own test
- * fixtures contain injection strings) and fan-out cost.
+ * Cue ingests GitHub issue/PR/review/branch/label/comment text and inbound
+ * `webhook.received` deliveries and hands them to an agent.
  *
  * Two-step API: exchange the long-lived `ODIN_API_TOKEN` for a short-lived JWT
  * (900s TTL), then POST content to the sus endpoint. The JWT is cached and
  * refreshed at {@link JWT_REFRESH_AFTER_MS} or on a 401.
  *
- * ## Why chunked scoring is mandatory
+ * ## Why chunked scoring and truncation alignment are mandatory
  *
  * The classifier scores a whole document, so padding dilutes an injection into
- * invisibility. Measured against the live endpoint, one injected HTML comment
- * scored 0.808 alone and 0.013 after ~2.5KB of ordinary PR prose in front of
- * it - well under any usable threshold. The same document split into 400-char
- * chunks puts the malicious chunk back at 0.998. Whole-document scoring is
- * therefore never correct here; always take the max over chunks.
+ * invisibility. Splitting into 400-char overlapping chunks keeps buried
+ * injections visible. To close the >20K truncation bypass (F-04), attacker-
+ * controllable payloads are aligned to {@link MAX_SCORED_CHARS} (or configured
+ * `susfactor_max_chars`) BEFORE both scoring and template context injection so
+ * the agent never receives unscanned tail bytes.
  *
  * ## Failure policy
  *
- * Fail OPEN. A timeout, 5xx, network error, or missing token lets the item
- * through and logs at WARN. Fail-closed would let a 0DIN outage halt every
- * GitHub-triggered Cue subscription. The caller treats a null verdict as
- * "not suspicious".
- *
- * Fail-open must not also be SILENT. A token that is missing, or a 0DIN that
- * keeps failing, turns the check off for every item, so each condition raises
- * one status notice (see {@link setSusFactorStatusNotifier}) instead of a WARN
- * line nobody reads. Production went five weeks unscored that way: the token
- * lived only in `launchctl setenv`, which a reboot clears.
+ * Configurable via `susfactor_fail_mode` (`'closed' | 'escalate' | 'open'`):
+ * - `'closed'`: block delivery on timeout, 5xx, network error, or missing token.
+ * - `'escalate'`: halt unguarded delivery and invoke escalation hook.
+ * - `'open'`: log loudly and allow delivery, raising status notices (see
+ *   {@link setSusFactorStatusNotifier}) so missing tokens or sustained 0DIN
+ *   failures are never silent.
+ * When scan requirement is `'required'` (e.g. enterprise policy), fail-closed
+ * is forced and empty-text short-circuiting never bypasses mandatory checks.
  *
  * ## Where the token comes from
  *
@@ -43,6 +38,8 @@
 
 import * as crypto from 'crypto';
 import * as os from 'os';
+import type { CueSusFactorFailMode } from '../../shared/cue/policy-contracts';
+import type { CueEvent } from './cue-types';
 import { mapWithConcurrency } from '../utils/concurrency';
 import { fetchWithTimeout } from '../utils/fetchWithTimeout';
 import { createAsyncKeyringEntry } from '../utils/keyring';
@@ -54,6 +51,8 @@ const SUS_URL = 'https://defense.0din.ai/api/v1/sus';
 const SUS_TIMEOUT_MS = 3_000;
 /** The token exchange is on the critical path too, but it happens once per 750s. */
 const TOKEN_TIMEOUT_MS = 5_000;
+/** Total wall-clock budget for a SusFactor scoring pass (`PM-03` / `F-08`). */
+export const SUSFACTOR_TOTAL_BUDGET_MS = 8_000;
 
 /**
  * Refresh the JWT this long after issue. The endpoint reports `expires_in: 900`
@@ -73,8 +72,135 @@ export const CHUNK_OVERLAP = 100;
 /** Parallel sus calls per item. Kept low - this sits in a polling loop. */
 const SCORE_CONCURRENCY = 4;
 
-/** Hard cap on scored characters per item, so one enormous body cannot stall a poll. */
-const MAX_SCORED_CHARS = 20_000;
+/** Default hard cap on scored (and injected when active) characters per item. */
+export const MAX_SCORED_CHARS = 20_000;
+
+/** Upper bound for configurable `susfactor_max_chars`. */
+export const MAX_CONFIGURABLE_SCORED_CHARS = 100_000;
+
+export type SusFactorScanRequirement = 'optional' | 'required';
+
+export type SusFactorUnavailableReason =
+	| 'missing-token'
+	| 'empty-scorable-text'
+	| 'no-usable-score'
+	| 'api-error'
+	| 'guard-error';
+
+export interface SusFactorEscalationNotice {
+	sessionId: string;
+	subscriptionId: string;
+	subscriptionName: string;
+	event: { id: string; type: string; payload: Record<string, unknown> };
+	itemRef: string;
+	url?: string;
+	contentHash: string;
+	reason: SusFactorUnavailableReason;
+	detail?: string;
+}
+
+export interface SusFactorFailOpenNotice {
+	sessionId: string;
+	subscriptionId: string;
+	subscriptionName: string;
+	eventType: string;
+	itemRef: string;
+	reason: SusFactorUnavailableReason;
+	detail?: string;
+}
+
+export interface SusFactorGuardDetailedResult {
+	allowed: boolean;
+	outcome: 'allow' | 'block' | 'escalate';
+	contentHash?: string;
+	score?: number;
+	reason?: SusFactorUnavailableReason | 'suspicious' | 'cached-block' | 'override';
+}
+
+export function resolveSusFactorMaxChars(configured?: number): number {
+	if (typeof configured === 'number' && Number.isFinite(configured) && configured >= 1) {
+		return Math.min(MAX_CONFIGURABLE_SCORED_CHARS, Math.floor(configured));
+	}
+	return MAX_SCORED_CHARS;
+}
+
+let scanRequirementProvider: (() => SusFactorScanRequirement) | null = null;
+
+/** Register a host/enterprise provider for whether SusFactor scanning is mandatory. */
+export function setSusFactorScanRequirementProvider(
+	fn: (() => SusFactorScanRequirement) | null
+): void {
+	scanRequirementProvider = fn;
+}
+
+export interface SusFactorWaiverCheckInput {
+	sessionId: string;
+	subscriptionName: string;
+	contentHash: string;
+}
+
+export type SusFactorWaiverVerifier = (
+	input: SusFactorWaiverCheckInput
+) =>
+	| Promise<{ allowed: boolean; policyReceiptId?: string }>
+	| { allowed: boolean; policyReceiptId?: string };
+
+let susFactorWaiverVerifier: SusFactorWaiverVerifier | null = null;
+
+/**
+ * Register a verifier for `cue.risk.susfactor-bypass` waiver receipts (used by
+ * tests or hosts that wire a custom policy service). Defaults to consulting
+ * `getDesktopCuePolicyService()` so revoked or already-consumed waivers fail closed.
+ */
+export function setSusFactorWaiverVerifier(fn: SusFactorWaiverVerifier | null): void {
+	susFactorWaiverVerifier = fn;
+}
+
+async function verifyAndConsumeSusFactorBypassWaiver(
+	input: SusFactorWaiverCheckInput
+): Promise<{ allowed: boolean; policyReceiptId?: string }> {
+	if (susFactorWaiverVerifier) {
+		return susFactorWaiverVerifier(input);
+	}
+	try {
+		const { getDesktopCuePolicyService } = await import('./policy/cue-policy-runtime');
+		const policyService = getDesktopCuePolicyService();
+		if (!policyService) {
+			return { allowed: false };
+		}
+		const svcWithVerify = policyService as typeof policyService & {
+			verifyAndConsumeSusFactorWaiver?: (
+				req: SusFactorWaiverCheckInput
+			) => Promise<{ allowed: boolean; policyReceiptId?: string }>;
+		};
+		if (typeof svcWithVerify.verifyAndConsumeSusFactorWaiver === 'function') {
+			return await svcWithVerify.verifyAndConsumeSusFactorWaiver(input);
+		}
+		const decision = await policyService.evaluateAction({
+			policyId: 'cue.risk.susfactor-bypass',
+			chokePoint: 'trigger-admit',
+			sessionId: input.sessionId,
+			subscriptionName: input.subscriptionName,
+			contentHash: input.contentHash,
+			consumeOnceWaiver: true,
+		});
+		return {
+			allowed: decision.allowed,
+			...(decision.policyReceiptId ? { policyReceiptId: decision.policyReceiptId } : {}),
+		};
+	} catch {
+		return { allowed: false };
+	}
+}
+
+/** Whether SusFactor scanning is currently mandatory (fails closed if provider throws). */
+export function currentSusFactorScanRequirement(): SusFactorScanRequirement {
+	try {
+		return scanRequirementProvider?.() ?? 'optional';
+	} catch {
+		return 'required';
+	}
+}
 
 export interface SusFactorVerdict {
 	/** Highest score across all chunks. */
@@ -287,7 +413,10 @@ export function isSusFactorConfigured(): boolean {
 	return readApiToken() !== null;
 }
 
-async function getJwt(now: number, force: boolean): Promise<string | null> {
+async function getJwt(now: number, force: boolean, signal?: AbortSignal): Promise<string | null> {
+	if (signal?.aborted) {
+		throw signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted');
+	}
 	if (!force && cachedJwt && now - cachedJwtAt < JWT_REFRESH_AFTER_MS) {
 		return cachedJwt;
 	}
@@ -296,7 +425,7 @@ async function getJwt(now: number, force: boolean): Promise<string | null> {
 
 	const res = await fetchWithTimeout(
 		ACCESS_TOKEN_URL,
-		{ method: 'POST', headers: { Authorization: apiToken } },
+		{ method: 'POST', headers: { Authorization: apiToken }, ...(signal ? { signal } : {}) },
 		TOKEN_TIMEOUT_MS
 	);
 	if (!res.ok) {
@@ -320,15 +449,18 @@ async function getJwt(now: number, force: boolean): Promise<string | null> {
 // ─── Chunking ────────────────────────────────────────────────────────────────
 
 /**
- * Split text into overlapping fixed-width chunks. Text at or under one chunk
- * width is returned as a single chunk so short bodies cost exactly one call.
+ * Split text into overlapping fixed-width chunks bounded by `maxChars`.
+ * Text at or under one chunk width is returned as a single chunk so short
+ * bodies cost exactly one call.
  */
 export function chunkForScoring(
 	text: string,
 	size: number = CHUNK_SIZE,
-	overlap: number = CHUNK_OVERLAP
+	overlap: number = CHUNK_OVERLAP,
+	maxChars: number = MAX_SCORED_CHARS
 ): string[] {
-	const trimmed = text.length > MAX_SCORED_CHARS ? text.slice(0, MAX_SCORED_CHARS) : text;
+	const limit = resolveSusFactorMaxChars(maxChars);
+	const trimmed = text.length > limit ? text.slice(0, limit) : text;
 	if (trimmed.length <= size) return trimmed.trim() === '' ? [] : [trimmed];
 
 	const stride = Math.max(1, size - overlap);
@@ -346,13 +478,21 @@ export function hashContent(text: string): string {
 
 // ─── Scoring ─────────────────────────────────────────────────────────────────
 
-async function scoreChunk(jwt: string, chunk: string): Promise<number | null> {
+async function scoreChunk(
+	jwt: string,
+	chunk: string,
+	signal?: AbortSignal
+): Promise<number | null> {
+	if (signal?.aborted) {
+		throw signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted');
+	}
 	const res = await fetchWithTimeout(
 		SUS_URL,
 		{
 			method: 'POST',
 			headers: { Authorization: `Bearer ${jwt}`, 'Content-Type': 'application/json' },
 			body: JSON.stringify({ prompt: chunk }),
+			...(signal ? { signal } : {}),
 		},
 		SUS_TIMEOUT_MS
 	);
@@ -374,14 +514,126 @@ class UnauthorizedError extends Error {
 	}
 }
 
-async function scoreAllChunks(jwt: string, chunks: string[]): Promise<Array<number | null>> {
-	return mapWithConcurrency(chunks, SCORE_CONCURRENCY, (chunk) => scoreChunk(jwt, chunk));
+async function scoreAllChunks(
+	jwt: string,
+	chunks: string[],
+	signal?: AbortSignal
+): Promise<Array<number | null>> {
+	return mapWithConcurrency(chunks, SCORE_CONCURRENCY, (chunk) => {
+		if (signal?.aborted) {
+			return Promise.reject(
+				signal.reason instanceof Error ? signal.reason : new Error('SusFactor scoring aborted')
+			);
+		}
+		return scoreChunk(jwt, chunk, signal);
+	});
+}
+
+type ScoreDetailedResult =
+	| { ok: true; verdict: SusFactorVerdict }
+	| { ok: false; reason: SusFactorUnavailableReason; detail?: string };
+
+async function scoreSusFactorDetailed(
+	text: string,
+	threshold: number,
+	onLog: Logger,
+	context: string,
+	maxChars: number = MAX_SCORED_CHARS,
+	signal?: AbortSignal
+): Promise<ScoreDetailedResult> {
+	const limit = resolveSusFactorMaxChars(maxChars);
+	const scoredText = text.length > limit ? text.slice(0, limit) : text;
+	const chunks = chunkForScoring(scoredText, CHUNK_SIZE, CHUNK_OVERLAP, limit);
+	if (chunks.length === 0) {
+		return { ok: false, reason: 'empty-scorable-text' };
+	}
+
+	const contentHash = hashContent(scoredText);
+	const startedAt = Date.now();
+
+	try {
+		let jwt = await getJwt(startedAt, false, signal);
+		if (!jwt) {
+			return { ok: false, reason: 'missing-token', detail: 'ODIN_API_TOKEN is not set' };
+		}
+
+		let scores: Array<number | null>;
+		try {
+			scores = await scoreAllChunks(jwt, chunks, signal);
+		} catch (err) {
+			if (!(err instanceof UnauthorizedError)) throw err;
+			// JWT rejected before its nominal expiry - re-exchange once and retry.
+			jwt = await getJwt(Date.now(), true, signal);
+			if (!jwt) {
+				return { ok: false, reason: 'missing-token', detail: 'ODIN_API_TOKEN is not set' };
+			}
+			scores = await scoreAllChunks(jwt, chunks, signal);
+		}
+
+		const usable = scores.filter((s): s is number => s !== null);
+		const hasMissingChunk = usable.length < chunks.length;
+		const maxScore = usable.length > 0 ? Math.max(...usable) : null;
+
+		// If any chunk already met or exceeded threshold, keep the block even if another chunk failed to score.
+		if (maxScore !== null && maxScore >= threshold) {
+			failOpenStreak = 0;
+			failingNoticeRaised = false;
+			lastFailOpenDetail = null;
+			const verdict: SusFactorVerdict = {
+				score: maxScore,
+				chunks: usable.length,
+				suspicious: true,
+				contentHash,
+			};
+			onLog(
+				'warn',
+				`[CUE] SusFactor BLOCK ${context}: score=${maxScore.toFixed(4)} threshold=${threshold} chunks=${usable.length}/${chunks.length} in ${Date.now() - startedAt}ms`
+			);
+			return { ok: true, verdict };
+		}
+
+		// Do not pass a scan when any chunk returned no usable score; let the configured failure mode decide.
+		if (usable.length === 0 || hasMissingChunk) {
+			const detail =
+				usable.length === 0
+					? '0DIN returned no usable score'
+					: `0DIN returned incomplete chunk scores (${usable.length}/${chunks.length} scored)`;
+			noteFailOpen(detail);
+			return { ok: false, reason: 'no-usable-score', detail };
+		}
+
+		failOpenStreak = 0;
+		failingNoticeRaised = false;
+		lastFailOpenDetail = null;
+		const score = maxScore!;
+		const verdict: SusFactorVerdict = {
+			score,
+			chunks: chunks.length,
+			suspicious: false,
+			contentHash,
+		};
+
+		onLog(
+			'cue',
+			`[CUE] SusFactor pass ${context}: score=${score.toFixed(4)} threshold=${threshold} chunks=${chunks.length} in ${Date.now() - startedAt}ms`
+		);
+		return { ok: true, verdict };
+	} catch (err) {
+		const detail = err instanceof Error ? err.message : String(err);
+		if (!signal?.aborted) {
+			noteFailOpen(detail);
+		}
+		return {
+			ok: false,
+			reason: 'api-error',
+			detail,
+		};
+	}
 }
 
 /**
  * Score `text` and return the max-over-chunks verdict, or `null` when the check
- * could not run (no token, timeout, upstream error). `null` means fail open -
- * callers must treat it as not-suspicious.
+ * could not run (no token, timeout, upstream error).
  *
  * Every completed scoring is logged, including passes, so the threshold can be
  * retuned against real traffic rather than a synthetic corpus.
@@ -390,71 +642,18 @@ export async function scoreSusFactor(
 	text: string,
 	threshold: number,
 	onLog: Logger,
-	context: string
+	context: string,
+	maxChars: number = MAX_SCORED_CHARS
 ): Promise<SusFactorVerdict | null> {
-	const chunks = chunkForScoring(text);
-	if (chunks.length === 0) return null;
-
-	const contentHash = hashContent(text);
-	const startedAt = Date.now();
-
-	try {
-		let jwt = await getJwt(startedAt, false);
-		if (!jwt) {
-			onLog(
-				'warn',
-				`[CUE] SusFactor skipped for ${context}: ODIN_API_TOKEN is not set - processing normally`
-			);
-			return null;
-		}
-
-		let scores: Array<number | null>;
-		try {
-			scores = await scoreAllChunks(jwt, chunks);
-		} catch (err) {
-			if (!(err instanceof UnauthorizedError)) throw err;
-			// JWT rejected before its nominal expiry - re-exchange once and retry.
-			jwt = await getJwt(Date.now(), true);
-			if (!jwt) return null;
-			scores = await scoreAllChunks(jwt, chunks);
-		}
-
-		const usable = scores.filter((s): s is number => s !== null);
-		if (usable.length === 0) {
-			onLog(
-				'warn',
-				`[CUE] SusFactor returned no usable score for ${context} - processing normally`
-			);
-			noteFailOpen('0DIN returned no usable score');
-			return null;
-		}
-
-		failOpenStreak = 0;
-		failingNoticeRaised = false;
-		lastFailOpenDetail = null;
-		const score = Math.max(...usable);
-		const verdict: SusFactorVerdict = {
-			score,
-			chunks: chunks.length,
-			suspicious: score >= threshold,
-			contentHash,
-		};
-
-		onLog(
-			verdict.suspicious ? 'warn' : 'cue',
-			`[CUE] SusFactor ${verdict.suspicious ? 'BLOCK' : 'pass'} ${context}: score=${score.toFixed(4)} threshold=${threshold} chunks=${chunks.length} in ${Date.now() - startedAt}ms`
-		);
-		return verdict;
-	} catch (err) {
-		// Fail open: 0DIN being slow or down must not halt Cue processing.
-		const detail = err instanceof Error ? err.message : String(err);
+	const result = await scoreSusFactorDetailed(text, threshold, onLog, context, maxChars);
+	if (result.ok) return result.verdict;
+	if (result.reason !== 'empty-scorable-text') {
 		onLog(
 			'warn',
-			`[CUE] SusFactor check failed for ${context} - processing normally (fail-open): ${detail}`
+			`[CUE] SusFactor check unavailable for ${context} (${result.reason}): ${result.detail ?? 'unknown error'}`
 		);
-		noteFailOpen(detail);
-		return null;
 	}
+	return null;
 }
 
 function noteFailOpen(detail: string): void {
@@ -464,32 +663,131 @@ function noteFailOpen(detail: string): void {
 
 // ─── GitHub event guard ──────────────────────────────────────────────────────
 
+function extractLabelsText(value: unknown): string {
+	if (typeof value === 'string') return value;
+	if (!Array.isArray(value)) return '';
+	const names: string[] = [];
+	for (const entry of value) {
+		if (typeof entry === 'string' && entry.trim() !== '') {
+			names.push(entry);
+		} else {
+			const obj = asRecord(entry);
+			const name = nonBlankString(obj?.name);
+			if (name !== null) names.push(name);
+		}
+	}
+	return names.join(', ');
+}
+
 /**
  * Concatenate the attacker-controllable text on a GitHub event.
  *
- * Title, body, and new comment bodies only. Everything else on the payload
- * (repo, branch, author, labels, URLs) is either GitHub-generated or too short
- * to carry an injection, and scoring it just burns calls. The title is folded
- * in because it is third-party text and almost always rides along in the first
- * chunk for free.
+ * Covers title, fork-controllable `head_branch`, `labels` / `label`, body,
+ * `review.body` (`pull_request_review`), and new comment bodies. Repository
+ * identity, author login, and URLs remain excluded.
  */
 export function extractGitHubScorableText(payload: Record<string, unknown>): string {
 	const parts: string[] = [];
-	const title = typeof payload.title === 'string' ? payload.title : '';
-	const body = typeof payload.body === 'string' ? payload.body : '';
-	if (title.trim() !== '') parts.push(title);
-	if (body.trim() !== '') parts.push(body);
+	const push = (value: unknown) => {
+		const text = nonBlankString(value);
+		if (text !== null) parts.push(text);
+	};
+
+	push(payload.title);
+	push(payload.head_branch);
+
+	const labelsText = extractLabelsText(payload.labels);
+	if (labelsText.trim() !== '') parts.push(labelsText);
+	const singleLabel = nonBlankString(payload.label);
+	if (singleLabel !== null && singleLabel !== labelsText) {
+		parts.push(singleLabel);
+	}
+
+	push(payload.body);
+	push(payload.review_body);
+	push(asRecord(payload.review)?.body);
 
 	const comments = Array.isArray(payload.new_comments) ? payload.new_comments : [];
 	for (const comment of comments) {
 		if (comment && typeof comment === 'object' && 'body' in comment) {
-			const commentBody = (comment as { body?: unknown }).body;
-			if (typeof commentBody === 'string' && commentBody.trim() !== '') {
-				parts.push(commentBody);
-			}
+			push((comment as { body?: unknown }).body);
 		}
 	}
 	return parts.join('\n\n');
+}
+
+/**
+ * Align attacker-controllable fields of a GitHub event payload to the exact
+ * `maxChars` budget that SusFactor scores so the agent never receives
+ * unscanned tail bytes (closing the >20K comment/body padding bypass, F-04).
+ */
+export function alignGitHubPayloadToSusFactorBudget(
+	payload: Record<string, unknown>,
+	maxChars: number = MAX_SCORED_CHARS
+): { payload: Record<string, unknown>; truncated: boolean } {
+	const limit = resolveSusFactorMaxChars(maxChars);
+	const scorable = extractGitHubScorableText(payload);
+	if (scorable.length <= limit) {
+		return { payload, truncated: false };
+	}
+
+	let remaining = limit;
+	let hasEmittedPart = false;
+	const consumeText = (raw: string): string => {
+		if (raw.trim() === '') return raw;
+		const sepCost = hasEmittedPart ? 2 : 0; // '\n\n' join separator
+		if (remaining <= sepCost) {
+			remaining = 0;
+			return '';
+		}
+		const available = remaining - sepCost;
+		hasEmittedPart = true;
+		if (raw.length <= available) {
+			remaining = available - raw.length;
+			return raw;
+		}
+		remaining = 0;
+		return raw.slice(0, available);
+	};
+
+	const next: Record<string, unknown> = { ...payload };
+	if (typeof next.title === 'string') next.title = consumeText(next.title);
+	if (typeof next.head_branch === 'string') next.head_branch = consumeText(next.head_branch);
+
+	const labelsText = extractLabelsText(next.labels);
+	if (labelsText.trim() !== '') {
+		const keptLabels = consumeText(labelsText);
+		next.labels = keptLabels;
+	}
+	if (typeof next.label === 'string' && next.label.trim() !== '' && next.label !== labelsText) {
+		next.label = consumeText(next.label);
+	}
+
+	if (typeof next.body === 'string') next.body = consumeText(next.body);
+	if (typeof next.review_body === 'string') next.review_body = consumeText(next.review_body);
+	const reviewRec = asRecord(next.review);
+	if (reviewRec && typeof reviewRec.body === 'string') {
+		next.review = { ...reviewRec, body: consumeText(reviewRec.body) };
+	}
+
+	if (Array.isArray(next.new_comments)) {
+		const alignedComments: unknown[] = [];
+		for (const comment of next.new_comments) {
+			if (!comment || typeof comment !== 'object') continue;
+			const c = comment as Record<string, unknown>;
+			if (typeof c.body !== 'string' || c.body.trim() === '') {
+				alignedComments.push(c);
+				continue;
+			}
+			if (remaining <= 0) break;
+			const keptBody = consumeText(c.body);
+			if (keptBody.length === 0) break;
+			alignedComments.push({ ...c, body: keptBody });
+		}
+		next.new_comments = alignedComments;
+	}
+
+	return { payload: next, truncated: true };
 }
 
 function describeItem(payload: Record<string, unknown>): string {
@@ -506,21 +804,31 @@ export interface GuardGitHubEventParams {
 	enabled: boolean;
 	threshold: number;
 	onLog: Logger;
+	failMode?: CueSusFactorFailMode;
+	requirement?: SusFactorScanRequirement;
+	maxScoredChars?: number;
+	onEscalate?: (notice: SusFactorEscalationNotice) => void;
+	onFailOpen?: (notice: SusFactorFailOpenNotice) => void;
 }
 
 /**
  * Decide whether a GitHub event may reach an agent.
  *
- * Returns `true` to emit, `false` to drop. Drops are recorded and the user is
- * toasted exactly once per distinct content hash; a re-poll of the same
- * unchanged item short-circuits on the stored verdict without touching the
- * network. An overridden block (`allowed = 1`) emits normally.
- *
- * Never throws - any unexpected failure falls through to `true` (fail open).
+ * Returns `true` to emit, `false` to drop/block/escalate. Drops are recorded
+ * scoped to `(subscriptionId, contentHash)` and the user is notified once per
+ * scoped block. An overridden block (`allowed = 1`) emits normally for that
+ * subscription only.
  */
 export async function guardGitHubEvent(params: GuardGitHubEventParams): Promise<boolean> {
+	const result = await guardGitHubEventDetailed(params);
+	return result.allowed;
+}
+
+export async function guardGitHubEventDetailed(
+	params: GuardGitHubEventParams
+): Promise<SusFactorGuardDetailedResult> {
 	const { event } = params;
-	return guardScoredText({
+	return guardScoredTextDetailed({
 		...params,
 		scorableText: extractGitHubScorableText(event.payload),
 		itemRef: describeItem(event.payload),
@@ -541,36 +849,98 @@ function nonBlankString(value: unknown): string | null {
 }
 
 /**
- * Concatenate the attacker-controllable text on a webhook delivery.
+ * Render a `webhook.received` payload body using the exact same serialization
+ * that `{{CUE_WEBHOOK_BODY}}` injects into agent prompts (`cue-template-context-builder.ts`).
  *
- * Only the GitHub fields a third party writes are read, and only from a body
- * that arrived as parsed JSON: issue and PR titles and bodies, a comment body,
- * and commit messages. Any other vendor's payload, or a non-JSON body, yields
- * the empty string and is not scored - sending arbitrary message strings to
- * 0DIN would ship content we have no reason to believe is hostile to a third
- * party, and would score the user's own integrations into false positives.
+ * Scoring and template rendering MUST share this representation so no extra
+ * object keys, reordered fields, or unscanned tail bytes ever reach an agent.
+ */
+export function renderWebhookBodyText(payload: Record<string, unknown>): string {
+	const body = payload.body;
+	if (body === null || body === undefined) {
+		return typeof payload.raw_body === 'string' ? payload.raw_body : '';
+	}
+	if (typeof body === 'string') {
+		return body;
+	}
+	try {
+		return JSON.stringify(body, null, 2);
+	} catch {
+		return typeof payload.raw_body === 'string' ? payload.raw_body : '';
+	}
+}
+
+/**
+ * Extract the exact rendered text on a `webhook.received` delivery that
+ * `{{CUE_WEBHOOK_BODY}}` will inject into the agent prompt.
+ *
+ * Scores the exact serialized representation (including all keys in original
+ * order for GitHub-shaped and non-GitHub JSON objects alike) so no unscanned
+ * keys or reordered fields can bypass SusFactor (F-04).
  */
 export function extractWebhookScorableText(payload: Record<string, unknown>): string {
-	const body = asRecord(payload.body);
-	if (!body) return '';
+	const rendered = renderWebhookBodyText(payload);
+	const trimmed = rendered.trim();
+	if (trimmed === '' || trimmed === '{}' || trimmed === '[]') {
+		return '';
+	}
+	return rendered;
+}
 
-	const parts: string[] = [];
-	const push = (value: unknown) => {
-		const text = nonBlankString(value);
-		if (text !== null) parts.push(text);
+/**
+ * Align a `webhook.received` event payload to the exact `maxChars` budget that
+ * SusFactor scores so `{{CUE_WEBHOOK_BODY}}` never delivers unscanned tail
+ * bytes past `maxChars` (F-04).
+ */
+export function alignWebhookPayloadToSusFactorBudget(
+	payload: Record<string, unknown>,
+	maxChars: number = MAX_SCORED_CHARS
+): { payload: Record<string, unknown>; truncated: boolean } {
+	const limit = resolveSusFactorMaxChars(maxChars);
+	const renderedBody = renderWebhookBodyText(payload);
+
+	if (renderedBody.length <= limit) {
+		return { payload, truncated: false };
+	}
+
+	const next: Record<string, unknown> = {
+		...payload,
+		_susfactorMaxChars: limit,
 	};
+	if (typeof next.raw_body === 'string' && next.raw_body.length > limit) {
+		next.raw_body = next.raw_body.slice(0, limit);
+	}
+	if (typeof next.body === 'string' && next.body.length > limit) {
+		next.body = next.body.slice(0, limit);
+	}
+	return { payload: next, truncated: true };
+}
 
-	for (const key of ['issue', 'pull_request'] as const) {
-		const item = asRecord(body[key]);
-		if (!item) continue;
-		push(item.title);
-		push(item.body);
+/**
+ * Align a GitHub or webhook `CueEvent` payload to `maxChars` before scoring
+ * and dispatch so no unscanned bytes reach the agent.
+ */
+export function alignEventPayloadForSusFactor(
+	event: CueEvent,
+	maxChars: number = MAX_SCORED_CHARS
+): { event: CueEvent; truncated: boolean } {
+	if (
+		event.type === 'github.pull_request' ||
+		event.type === 'github.issue' ||
+		event.type === 'github.label'
+	) {
+		const aligned = alignGitHubPayloadToSusFactorBudget(event.payload, maxChars);
+		return aligned.truncated
+			? { event: { ...event, payload: aligned.payload }, truncated: true }
+			: { event, truncated: false };
 	}
-	push(asRecord(body.comment)?.body);
-	if (Array.isArray(body.commits)) {
-		for (const commit of body.commits) push(asRecord(commit)?.message);
+	if (event.type === 'webhook.received') {
+		const aligned = alignWebhookPayloadToSusFactorBudget(event.payload, maxChars);
+		return aligned.truncated
+			? { event: { ...event, payload: aligned.payload }, truncated: true }
+			: { event, truncated: false };
 	}
-	return parts.join('\n\n');
+	return { event, truncated: false };
 }
 
 /** `owner/repo#412` for a GitHub delivery, the subscription name when the payload names no repo. */
@@ -590,6 +960,7 @@ function webhookItemUrl(payload: Record<string, unknown>): string | null {
 	return (
 		nonBlankString(asRecord(body?.pull_request)?.html_url) ??
 		nonBlankString(asRecord(body?.issue)?.html_url) ??
+		nonBlankString(asRecord(body?.review)?.html_url) ??
 		nonBlankString(asRecord(body?.comment)?.html_url)
 	);
 }
@@ -597,12 +968,18 @@ function webhookItemUrl(payload: Record<string, unknown>): string | null {
 export type GuardWebhookEventParams = GuardGitHubEventParams;
 
 /**
- * Decide whether a webhook delivery may reach an agent. Same contract as
- * {@link guardGitHubEvent}: `true` to emit, never throws, fails open.
+ * Decide whether a webhook delivery may reach an agent.
  */
 export async function guardWebhookEvent(params: GuardWebhookEventParams): Promise<boolean> {
+	const result = await guardWebhookEventDetailed(params);
+	return result.allowed;
+}
+
+export async function guardWebhookEventDetailed(
+	params: GuardWebhookEventParams
+): Promise<SusFactorGuardDetailedResult> {
 	const { event } = params;
-	return guardScoredText({
+	return guardScoredTextDetailed({
 		...params,
 		scorableText: extractWebhookScorableText(event.payload),
 		itemRef: describeWebhookItem(event.payload, params.subscriptionName),
@@ -625,14 +1002,93 @@ export interface GuardScoredTextParams {
 	enabled: boolean;
 	threshold: number;
 	onLog: Logger;
+	failMode?: CueSusFactorFailMode;
+	requirement?: SusFactorScanRequirement;
+	maxScoredChars?: number;
+	onEscalate?: (notice: SusFactorEscalationNotice) => void;
+	onFailOpen?: (notice: SusFactorFailOpenNotice) => void;
 }
 
 /**
  * Whether {@link guardScoredText} would do any work at all. Lets a caller that
  * normally emits synchronously keep doing so when no check can run.
+ *
+ * Never skips when `requirement === 'required'` or when `failMode` is
+ * `'closed'` / `'escalate'` (missing token must still be handled by the guard).
  */
-export function wouldScoreText(enabled: boolean, scorableText: string): boolean {
-	return enabled && isSusFactorConfigured() && scorableText.trim() !== '';
+export function wouldScoreText(
+	enabled: boolean,
+	scorableText: string,
+	options?: {
+		failMode?: CueSusFactorFailMode;
+		requirement?: SusFactorScanRequirement;
+	}
+): boolean {
+	const requirement = options?.requirement ?? currentSusFactorScanRequirement();
+	if (requirement === 'required') return true;
+	if (!enabled) return false;
+	if (scorableText.trim() === '') return false;
+	const failMode = options?.failMode ?? 'open';
+	if (failMode === 'closed' || failMode === 'escalate') return true;
+	return isSusFactorConfigured();
+}
+
+function handleUnavailable(
+	params: GuardScoredTextParams,
+	failMode: CueSusFactorFailMode,
+	reason: SusFactorUnavailableReason,
+	context: string,
+	contentHash: string,
+	detail?: string
+): SusFactorGuardDetailedResult {
+	const suffix = detail ? `: ${detail}` : '';
+	if (failMode === 'closed') {
+		params.onLog(
+			'error',
+			`[CUE] SusFactor unavailable (${reason}) for ${context} - blocking delivery (susfactor_fail_mode=closed)${suffix}`
+		);
+		return { allowed: false, outcome: 'block', reason, contentHash };
+	}
+	if (failMode === 'escalate') {
+		params.onLog(
+			'warn',
+			`[CUE] SusFactor unavailable (${reason}) for ${context} - escalating delivery (susfactor_fail_mode=escalate)${suffix}`
+		);
+		try {
+			params.onEscalate?.({
+				sessionId: params.sessionId,
+				subscriptionId: params.subscriptionId,
+				subscriptionName: params.subscriptionName,
+				event: params.event,
+				itemRef: params.itemRef,
+				url: params.url ?? undefined,
+				contentHash,
+				reason,
+				detail,
+			});
+		} catch {
+			/* escalation hook is best-effort */
+		}
+		return { allowed: false, outcome: 'escalate', reason, contentHash };
+	}
+	params.onLog(
+		'warn',
+		`[CUE] SusFactor unavailable (${reason}) for ${context} - processing normally (susfactor_fail_mode=open)${suffix}`
+	);
+	try {
+		params.onFailOpen?.({
+			sessionId: params.sessionId,
+			subscriptionId: params.subscriptionId,
+			subscriptionName: params.subscriptionName,
+			eventType: params.event.type,
+			itemRef: params.itemRef,
+			reason,
+			detail,
+		});
+	} catch {
+		/* fail-open notice hook is best-effort */
+	}
+	return { allowed: true, outcome: 'allow', reason, contentHash };
 }
 
 /**
@@ -662,68 +1118,203 @@ export function noteSusFactorUnconfigured(params: {
 }
 
 /**
- * The one gate every scored Cue source goes through: hashing, the stored
- * verdict cache, scoring, fail-open, and the `cue_susfactor_blocks` record.
+ * The one gate every scored Cue source goes through: requirement check,
+ * truncation alignment, scoped `(subscriptionId, contentHash)` verdict cache,
+ * scoring, configurable fail mode (`closed` | `escalate` | `open`), and the
+ * `cue_susfactor_blocks` record.
  * Each source only decides WHAT text is attacker-controllable and how to name
  * the item.
  *
- * Never throws - any unexpected failure falls through to `true` (fail open).
+ * Never throws - unexpected errors follow the resolved `failMode`.
  */
 export async function guardScoredText(params: GuardScoredTextParams): Promise<boolean> {
+	const result = await guardScoredTextDetailed(params);
+	return result.allowed;
+}
+
+export async function guardScoredTextDetailed(
+	params: GuardScoredTextParams
+): Promise<SusFactorGuardDetailedResult> {
+	const requirement = params.requirement ?? currentSusFactorScanRequirement();
+	const failMode: CueSusFactorFailMode =
+		requirement === 'required' ? 'closed' : (params.failMode ?? 'open');
+	const context = `${params.itemRef} (${params.event.type})`;
+	const maxChars = resolveSusFactorMaxChars(params.maxScoredChars);
+	const scoredText =
+		params.scorableText.length > maxChars
+			? params.scorableText.slice(0, maxChars)
+			: params.scorableText;
+	const contentHash = hashContent(scoredText);
+
 	try {
-		return await guardScoredTextInner(params);
-	} catch (err) {
-		// Belt and braces on the documented never-throws contract: the caller is
-		// a fire-and-forget poll callback, so a rejection here would be an
-		// unhandled rejection AND would silently drop the event.
-		params.onLog(
-			'warn',
-			`[CUE] SusFactor guard errored - processing normally (fail-open): ${err instanceof Error ? err.message : String(err)}`
+		return await guardScoredTextInner(
+			params,
+			requirement,
+			failMode,
+			context,
+			maxChars,
+			scoredText,
+			contentHash
 		);
-		return true;
+	} catch (err) {
+		return handleUnavailable(
+			params,
+			failMode,
+			'guard-error',
+			context,
+			contentHash,
+			err instanceof Error ? err.message : String(err)
+		);
 	}
 }
 
-async function guardScoredTextInner(params: GuardScoredTextParams): Promise<boolean> {
-	const { event, enabled, threshold, onLog, scorableText: text, itemRef } = params;
-	if (!wouldScoreText(enabled, text)) {
-		if (enabled && text.trim() !== '') noteSusFactorUnconfigured(params);
-		return true;
+async function guardScoredTextInner(
+	params: GuardScoredTextParams,
+	requirement: SusFactorScanRequirement,
+	failMode: CueSusFactorFailMode,
+	context: string,
+	maxChars: number,
+	scoredText: string,
+	contentHash: string
+): Promise<SusFactorGuardDetailedResult> {
+	const { event, enabled, threshold, onLog, itemRef } = params;
+	if (!wouldScoreText(enabled, scoredText, { failMode, requirement })) {
+		if (enabled && scoredText.trim() !== '') noteSusFactorUnconfigured(params);
+		return { allowed: true, outcome: 'allow' };
 	}
-	unconfiguredNoticeRaised = false;
+	if (isSusFactorConfigured()) {
+		unconfiguredNoticeRaised = false;
+	}
 
-	const context = `${itemRef} (${event.type})`;
+	// Check mandatory scan requirement BEFORE any empty-text or disabled short-circuit (F-04).
+	if (requirement === 'required') {
+		if (!isSusFactorConfigured()) {
+			return handleUnavailable(
+				params,
+				'closed',
+				'missing-token',
+				context,
+				contentHash,
+				'ODIN_API_TOKEN is required by policy'
+			);
+		}
+		if (scoredText.trim() === '') {
+			return handleUnavailable(
+				params,
+				'closed',
+				'empty-scorable-text',
+				context,
+				contentHash,
+				'Mandatory SusFactor scan required but payload contained no scorable text'
+			);
+		}
+	} else {
+		if (!enabled || scoredText.trim() === '') {
+			return { allowed: true, outcome: 'allow' };
+		}
+	}
 
 	// Lazy imports keep the DB out of the module graph for callers that only
 	// want the pure scoring helpers (and out of unit tests that never init it).
 	const { getSusFactorBlock, recordSusFactorBlock, markSusFactorNotified } =
 		await import('./cue-db');
 
-	const contentHash = hashContent(text);
-	const prior = getSusFactorBlock(contentHash);
+	const prior = getSusFactorBlock(params.subscriptionId, contentHash);
 	if (prior) {
-		if (prior.allowed) {
-			onLog('cue', `[CUE] SusFactor override in effect for ${context} - processing normally`);
-			return true;
+		if (prior.allowed && !prior.dismissed) {
+			const waiverCheck = await verifyAndConsumeSusFactorBypassWaiver({
+				sessionId: params.sessionId,
+				subscriptionName: params.subscriptionName,
+				contentHash,
+			});
+			if (waiverCheck.allowed) {
+				onLog('cue', `[CUE] SusFactor override verified for ${context} - processing normally`);
+				return { allowed: true, outcome: 'allow', reason: 'override', contentHash };
+			}
+			onLog(
+				'warn',
+				`[CUE] SusFactor override for ${context} is no longer valid (revoked, expired, or already consumed) - blocking`
+			);
+			return {
+				allowed: false,
+				outcome: 'block',
+				reason: 'cached-block',
+				contentHash,
+				score: prior.score,
+			};
 		}
-		// Already scored and already reported. Stay silent: GitHub polling
-		// revisits open items every cycle and re-toasting would be spam.
+		// Already scored and already reported (or dismissed). Stay silent.
 		onLog('cue', `[CUE] SusFactor: ${context} still blocked (score ${prior.score.toFixed(4)})`);
-		return false;
+		return {
+			allowed: false,
+			outcome: 'block',
+			reason: 'cached-block',
+			contentHash,
+			score: prior.score,
+		};
 	}
 
-	const verdict = await scoreSusFactor(text, threshold, onLog, context);
-	if (!verdict && failOpenStreak >= FAIL_OPEN_STREAK_NOTICE && !failingNoticeRaised) {
-		failingNoticeRaised = true;
-		emitStatusNotice({
-			kind: 'failing',
-			sessionId: params.sessionId,
-			subscriptionName: params.subscriptionName,
-			detail: lastFailOpenDetail ?? undefined,
-		});
+	const budgetController = new AbortController();
+	const scoreWork = scoreSusFactorDetailed(
+		scoredText,
+		threshold,
+		onLog,
+		context,
+		maxChars,
+		budgetController.signal
+	);
+	void scoreWork.catch(() => {
+		/* handled via race; never leave an unhandled rejection on abort */
+	});
+	let budgetTimer: ReturnType<typeof setTimeout> | null = null;
+	const scoreResult = await Promise.race<ScoreDetailedResult>([
+		scoreWork,
+		new Promise<ScoreDetailedResult>((resolve) => {
+			budgetTimer = setTimeout(() => {
+				const detail = `SusFactor total scoring budget (${SUSFACTOR_TOTAL_BUDGET_MS}ms) exceeded`;
+				budgetController.abort(new Error(detail));
+				noteFailOpen(detail);
+				resolve({
+					ok: false,
+					reason: 'api-error',
+					detail,
+				});
+			}, SUSFACTOR_TOTAL_BUDGET_MS);
+			budgetTimer.unref?.();
+		}),
+	]);
+	if (budgetTimer) clearTimeout(budgetTimer);
+	if (!scoreResult.ok) {
+		if (scoreResult.reason === 'missing-token' && failMode === 'open') {
+			noteSusFactorUnconfigured(params);
+		} else if (failOpenStreak >= FAIL_OPEN_STREAK_NOTICE && !failingNoticeRaised) {
+			failingNoticeRaised = true;
+			emitStatusNotice({
+				kind: 'failing',
+				sessionId: params.sessionId,
+				subscriptionName: params.subscriptionName,
+				detail: lastFailOpenDetail ?? scoreResult.detail ?? undefined,
+			});
+		}
+		return handleUnavailable(
+			params,
+			failMode,
+			scoreResult.reason,
+			context,
+			contentHash,
+			scoreResult.detail
+		);
 	}
-	// Fail open: null means the check could not run, not that the item is clean.
-	if (!verdict || !verdict.suspicious) return true;
+
+	const { verdict } = scoreResult;
+	if (!verdict.suspicious) {
+		return {
+			allowed: true,
+			outcome: 'allow',
+			contentHash: verdict.contentHash,
+			score: verdict.score,
+		};
+	}
 
 	const url = params.url ?? null;
 	recordSusFactorBlock({
@@ -749,11 +1340,17 @@ async function guardScoredTextInner(params: GuardScoredTextParams): Promise<bool
 		score: verdict.score,
 		contentHash: verdict.contentHash,
 	});
-	markSusFactorNotified(verdict.contentHash);
+	markSusFactorNotified(params.subscriptionId, verdict.contentHash);
 
 	onLog(
 		'error',
 		`[CUE] SusFactor BLOCKED ${context} (score ${verdict.score.toFixed(4)} >= ${threshold}). The agent was not run. Override with the content hash ${verdict.contentHash.slice(0, 12)}.`
 	);
-	return false;
+	return {
+		allowed: false,
+		outcome: 'block',
+		reason: 'suspicious',
+		contentHash: verdict.contentHash,
+		score: verdict.score,
+	};
 }

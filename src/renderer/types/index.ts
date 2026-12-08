@@ -1608,13 +1608,17 @@ export interface Session {
 		fileCount: number;
 		folderCount: number;
 		totalSize: number;
-		/** The size walk stopped counting files at its cap: the footer shows "N+". */
-		fileCountCapped?: boolean;
 	};
 	/** True when the last file tree load hit the entry cap and stopped early. */
 	fileTreeTruncated?: boolean;
 	/** Entry cap that was in effect when the file tree was last loaded. */
 	fileTreeLoadedCap?: number;
+	/**
+	 * When the scan stopped solely at the `.maestro` always-visible ceiling
+	 * rather than `fileTreeLoadedCap`, holds that `.maestro` cap so the banner
+	 * reports the actual limit and Load more raises past it.
+	 */
+	fileTreeMaestroTruncatedCap?: number;
 	/** Loading progress for file tree (shown during slow SSH connections) */
 	fileTreeLoadingProgress?: {
 		directoriesScanned: number;
@@ -2147,6 +2151,9 @@ export interface EncoreFeatureFlags {
 	// and send a stored prompt. Off by default. Optional so older fixtures and
 	// persisted settings remain valid.
 	promptLinks?: boolean;
+	// Recall - one search over every agent's conversations (Cmd+Shift+/). Off by
+	// default. Optional so older fixtures and persisted settings remain valid.
+	recall?: boolean;
 }
 
 // Director's Notes settings for synopsis generation

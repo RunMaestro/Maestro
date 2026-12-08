@@ -6,8 +6,10 @@
  *
  * Built like Quick Chat's window (src/main/quick-chat/quick-chat-window.ts):
  * created lazily, then only hidden, never closed, except by `close()` (feature
- * switched off, app quit). On macOS it is a `panel`, so it floats over
- * full-screen apps and shows without activating Maestro. Unlike Quick Chat it
+ * switched off, app quit). On macOS it is a `panel`, so it shows without
+ * activating Maestro. It follows the user across ordinary desktops and enters
+ * a full-screen app's space only when shown there (see
+ * src/main/utils/summoned-spaces.ts). Unlike Quick Chat it
  * never takes focus: it appears with `showInactive()` while the user types
  * somewhere else.
  *
@@ -28,6 +30,7 @@ import {
 import { isMacOS } from '../../shared/platformDetection';
 import { debounce } from '../utils/debounce';
 import { logger } from '../utils/logger';
+import { followSpacesWhenSummoned, type SummonedSpaces } from '../utils/summoned-spaces';
 import type { WindowRegistry } from '../window-registry';
 import { WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
 import {
@@ -124,6 +127,8 @@ export function createFloatingWidgetWindow(
 ): FloatingWidgetController {
 	const minSize = spec.minSize;
 	let win: BrowserWindow | null = null;
+	/** Which spaces the live window appears in (see followSpacesWhenSummoned). */
+	let spaces: SummonedSpaces | null = null;
 	let registryId: string | null = null;
 	/** The remembered size and spot, loaded once from the bounds store. */
 	let saved: FloatingWidgetBounds | null = null;
@@ -228,6 +233,8 @@ export function createFloatingWidgetWindow(
 	function reveal(target: BrowserWindow): void {
 		revealPending = false;
 		if (target.isDestroyed()) return;
+		// Shown over a full-screen app, the widget appears in that app's space.
+		if (target === win) spaces?.summon();
 		target.showInactive();
 	}
 
@@ -267,12 +274,7 @@ export function createFloatingWidgetWindow(
 		});
 
 		created.setAlwaysOnTop(true, 'floating');
-		// skipTransformProcessType: without it Electron 41 turns the whole app into a UIElement
-		// process (no Dock icon, no menu bar, no main window) the moment this runs.
-		created.setVisibleOnAllWorkspaces(true, {
-			visibleOnFullScreen: true,
-			skipTransformProcessType: true,
-		});
+		spaces = followSpacesWhenSummoned(created);
 
 		const url = withWidgetParam(
 			deps.isDevelopment ? deps.devServerUrl : deps.rendererProductionUrl,
@@ -337,6 +339,7 @@ export function createFloatingWidgetWindow(
 				registryId = null;
 			}
 			win = null;
+			spaces = null;
 			flushPendingSave = null;
 			painted = false;
 			revealPending = false;

@@ -36,13 +36,66 @@ import {
 	safeUpdateCueEventStatus,
 	type CueEventCompletionInfo,
 } from './cue-db';
-import type { CueQueuePersistence, PersistableQueueEntry } from './cue-queue-persistence';
-import { SOURCE_OUTPUT_MAX_CHARS } from './cue-fan-in-tracker';
+import type {
+	CueDispatchPolicyContext,
+	CueQueuePersistence,
+	PersistableQueueEntry,
+} from './cue-queue-persistence';
+
+export type { CueDispatchPolicyContext };
+import { resolveSourceOutputMaxChars } from './cue-output-filter';
 import { buildCuePersistedOutput, sliceHeadByChars } from './cue-text-utils';
+import {
+	DEFAULT_CIRCUIT_BREAKER_FAILURES,
+	DEFAULT_MAX_CHAIN_RUNS,
+	extractRunBudgetContribution,
+	type CueDailyBudgetLimits,
+	type CueRuntimeGuards,
+} from './policy/cue-runtime-guards';
+import type { CueEscalationGuardKind } from './policy/cue-escalation-gate';
+import {
+	isUntrustedExternalTrigger,
+	type CuePermissionMode,
+} from '../../shared/cue/policy-contracts';
+
+const PERMISSION_MODE_RANK: Record<CuePermissionMode, number> = {
+	readonly: 0,
+	standard: 1,
+	full: 2,
+};
+
+/**
+ * Resolve effective permission_mode for a queued/restored run so a stricter
+ * restriction saved after dispatch always applies (never overridden by a looser
+ * dispatch-time snapshot), while still preserving a stricter snapshot or
+ * cross-project fallback when the live source subscription cannot be loaded.
+ */
+function resolveEffectivePermissionMode(
+	liveSub: CueSubscription | undefined,
+	snapshotMode: CuePermissionMode | undefined,
+	eventType: string
+): CuePermissionMode | undefined {
+	if (!liveSub) return snapshotMode;
+	const liveMode = liveSub.permission_mode;
+	if (liveMode && snapshotMode) {
+		return PERMISSION_MODE_RANK[liveMode] <= PERMISSION_MODE_RANK[snapshotMode]
+			? liveMode
+			: snapshotMode;
+	}
+	if (liveMode) return liveMode;
+	// liveSub exists with no explicit permission_mode: on untrusted external
+	// triggers, removing `permission_mode: full` tightens back to the safe
+	// default, so never let a stale `'full'` snapshot override it.
+	if (snapshotMode === 'full' && isUntrustedExternalTrigger(eventType)) {
+		return undefined;
+	}
+	return snapshotMode;
+}
 import { captureException } from '../utils/sentry';
 import { substituteTemplateVariables, type TemplateContext } from '../../shared/templateVariables';
 import { buildCueTemplateContext } from './cue-template-context-builder';
 import { runMaestroCliSend } from './cue-cli-executor';
+import { buildCallerIdentityEnv } from '../../shared/agentDelegation';
 import type { CueTurnSettings } from '../../shared/cue/turn-settings';
 import { CUE_DROP_COALESCE_WINDOW_MS, createCueDropCoalescer } from './cue-drop-coalescer';
 
@@ -151,11 +204,80 @@ export interface QueuedEvent {
 	 *  becomes the `chainRootId` and `parentEventId` stays NULL). */
 	chainRootId?: string;
 	parentEventId?: string;
+	/** True when `execute()` reserved a `max_chain_runs` slot for this queued entry. */
+	chainSlotReserved?: boolean;
+	/** Dispatching subscription's source identity and explicit policy fields (fan-out + restore). */
+	dispatchPolicy?: CueDispatchPolicyContext;
+}
+
+/** Request passed to managed CLI route admission checks for legacy `cli_output` Phase 3. */
+export interface CueCliRouteSupportRequest {
+	sessionId: string;
+	target: string;
+	subscriptionName: string;
+	runId: string;
+}
+
+/** Admission decision for legacy `cli_output` Phase 3 CLI delivery. */
+export interface CueCliRouteSupportResult {
+	supported: boolean;
+	reason?: string;
+}
+
+/**
+ * Default managed admission check for legacy `cli_output` Phase 3 delivery.
+ * Rejects empty, option-injected (leading `-`), or control-character targets
+ * before spawning `maestro-cli`. Callers can inject a stricter
+ * `deps.cueCliRouteSupport` hook for runner-mode or enterprise policy gating.
+ */
+export function cueCliRouteSupport(request: CueCliRouteSupportRequest): CueCliRouteSupportResult {
+	if (!request.target || request.target.trim().length === 0) {
+		return { supported: false, reason: 'target resolved to empty string' };
+	}
+	if (request.target.startsWith('-')) {
+		return {
+			supported: false,
+			reason: `target "${request.target}" must not start with "-" (option injection blocked)`,
+		};
+	}
+	if (/[\0\r\n]/.test(request.target)) {
+		return {
+			supported: false,
+			reason: 'target contains invalid control characters',
+		};
+	}
+	return { supported: true };
+}
+
+export interface CueRuntimeGuardHit {
+	guardKind: Extract<
+		CueEscalationGuardKind,
+		'max_chain_runs' | 'cost_cap' | 'rate_limit' | 'circuit_breaker'
+	>;
+	reason: string;
+	sessionId: string;
+	subscriptionName: string;
+	pipelineName?: string;
+	event: CueEvent;
+	prompt: string;
+	outputPrompt?: string;
+	cliOutput?: { target: string };
+	action?: CueSubscription['action'];
+	command?: CueCommand;
+	chainDepth?: number;
+	chainRootId?: string;
+	parentEventId?: string;
+	notify?: CueNotifyConfig;
+	autoRun?: CueAutoRunConfig;
+	turnSettings?: CueTurnSettings;
+	dispatchPolicy?: CueDispatchPolicyContext;
 }
 
 export interface CueRunManagerDeps {
-	getSessions: () => { id: string; name: string }[];
+	getSessions: () => { id: string; name: string; projectRoot?: string }[];
 	getSessionSettings: (sessionId: string) => CueSettings | undefined;
+	/** Optional live subscription lookup so execution inherits `permission_mode`, `webhook_body_max_chars`, etc. */
+	getSubscription?: (sessionId: string, subscriptionName: string) => CueSubscription | undefined;
 	/** Live owner and loaded runtime readiness; distinct from current plugin authority. */
 	canDrainSession?: (sessionId: string) => boolean;
 	/** Queued durable rows retained on disk after live teardown; never retries synchronously. */
@@ -181,6 +303,19 @@ export interface CueRunManagerDeps {
 		signal?: AbortSignal;
 		autoRun?: CueAutoRunConfig;
 		turnSettings?: CueTurnSettings;
+		outputPrompt?: string;
+		cliOutput?: { target: string };
+		pipelineName?: string;
+		chainDepth?: number;
+		chainRootId?: string;
+		parentEventId?: string;
+		dispatchPolicy?: CueDispatchPolicyContext;
+		permissionMode?: CuePermissionMode;
+		webhookBodyMaxChars?: number;
+		susfactorEnabled?: boolean;
+		susfactorMaxChars?: number;
+		sourceSessionId?: string;
+		sourceProjectRoot?: string;
 	}) => Promise<CueRunResult>;
 	onStopCueRun?: (runId: string) => boolean;
 	onLog: (level: MainLogLevel, message: string, data?: unknown) => void;
@@ -227,6 +362,49 @@ export interface CueRunManagerDeps {
 	 * the engine; when omitted, defaults to off (no stats writes).
 	 */
 	getUsageStatsEnabled?: () => boolean;
+	/**
+	 * Optional managed admission gate for legacy `cli_output` Phase 3 delivery.
+	 * Runs after the built-in {@link cueCliRouteSupport} validation; returning
+	 * `{ supported: false }` blocks spawning `maestro-cli`.
+	 */
+	cueCliRouteSupport?: (request: CueCliRouteSupportRequest) => CueCliRouteSupportResult;
+	/** Inherit only the server-mode env allowlist when spawning legacy `cli_output` CLI calls. */
+	isServerMode?: boolean;
+	/**
+	 * Optional runtime runaway, rate, budget, and circuit-breaker guard store
+	 * (`F-05`, `PM-08`). When provided, enforces global concurrency, per-chain
+	 * run budgets, per-subscription hourly rate limits, consecutive-failure
+	 * circuit breakers, and rolling 24h USD + token caps.
+	 */
+	runtimeGuards?: CueRuntimeGuards;
+	/** Optional engine-wide global concurrent run cap (combined with session `max_global_concurrent`). */
+	getGlobalMaxConcurrent?: () => number | undefined;
+	/** Optional engine-wide rolling 24h spend/token budget limits (combined with session settings). */
+	getDailyBudgetLimits?: () => CueDailyBudgetLimits | undefined;
+	/** Optional verifier confirming whether an escalation-approved guard bypass is still backed by an active waiver. */
+	isGuardBypassValid?: (info: {
+		escalationId?: string;
+		waiverId?: string;
+		approvedWaiverExpiresAt?: number;
+	}) => boolean;
+	/** Optional callback fired when a subscription's consecutive-failure circuit breaker trips. */
+	onCircuitBreakerTripped?: (info: {
+		sessionId: string;
+		subscriptionName: string;
+		consecutiveFailures: number;
+		cooldownUntil: number | null;
+	}) => void;
+	/**
+	 * Optional CP5 escalation hook fired when a runtime runaway/rate/budget/circuit-breaker
+	 * guard pauses a run. Runs non-blocking with zero held concurrency slots or locks.
+	 */
+	onRuntimeGuardHit?: (hit: CueRuntimeGuardHit) => void;
+	/**
+	 * Optional CP5 escalation hook fired when a queued entry hits an untimed runtime
+	 * guard (no finite positive `retryAfterMs`) during `drainQueue`, so the entry is
+	 * spliced out of the queue and tracked by the escalation gate instead of stranding.
+	 */
+	parkQueuedGuardHit?: (hit: CueRuntimeGuardHit) => void;
 }
 
 export interface CueRunManager {
@@ -284,7 +462,9 @@ export interface CueRunManager {
 		autoRun?: CueAutoRunConfig,
 		/** The subscription's model choice, threaded through the queue. */
 		turnSettings?: CueTurnSettings,
-		exemptFromQueueCap?: boolean
+		exemptFromQueueCap?: boolean,
+		/** Dispatching subscription's source identity and explicit policy fields. */
+		dispatchPolicy?: CueDispatchPolicyContext
 	): void | boolean;
 	stopRun(runId: string): boolean;
 	stopAll(): void | boolean;
@@ -453,6 +633,215 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		return deps.getSessions().find((s) => s.id === sessionId)?.name ?? sessionId;
 	}
 
+	function subscriptionGuardKey(sessionId: string, subscriptionName: string): string {
+		return `${sessionId}\u0000${subscriptionName}`;
+	}
+
+	function getTotalActiveRunCount(): number {
+		let total = 0;
+		for (const count of activeRunCount.values()) {
+			total += count;
+		}
+		for (const count of activeCommandRunCount.values()) {
+			total += count;
+		}
+		return total;
+	}
+
+	function getEffectiveGlobalMaxConcurrent(settings?: CueSettings): number | undefined {
+		const candidates = [deps.getGlobalMaxConcurrent?.(), settings?.max_global_concurrent].filter(
+			(v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+		);
+		return candidates.length > 0 ? Math.min(...candidates) : undefined;
+	}
+
+	function getEffectiveDailyBudgetLimits(settings?: CueSettings): CueDailyBudgetLimits | undefined {
+		const fromDeps = deps.getDailyBudgetLimits?.();
+		const usdCandidates = [fromDeps?.maxCostUsdPerDay, settings?.max_cost_usd_per_day].filter(
+			(v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+		);
+		const tokenCandidates = [fromDeps?.maxTokensPerDay, settings?.max_tokens_per_day].filter(
+			(v): v is number => typeof v === 'number' && Number.isFinite(v) && v > 0
+		);
+		if (usdCandidates.length === 0 && tokenCandidates.length === 0) return undefined;
+		return {
+			...(usdCandidates.length > 0 ? { maxCostUsdPerDay: Math.min(...usdCandidates) } : {}),
+			...(tokenCandidates.length > 0 ? { maxTokensPerDay: Math.min(...tokenCandidates) } : {}),
+		};
+	}
+
+	/** Per-session wakeup timers scheduled when `drainQueue` leaves an entry waiting on a timed runtime guard. */
+	const guardWakeupTimers = new Map<
+		string,
+		{ timer: ReturnType<typeof setTimeout>; fireAt: number }
+	>();
+
+	function clearGuardWakeup(sessionId: string): void {
+		const existing = guardWakeupTimers.get(sessionId);
+		if (!existing) return;
+		clearTimeout(existing.timer);
+		guardWakeupTimers.delete(sessionId);
+	}
+
+	function clearAllGuardWakeups(): void {
+		for (const existing of guardWakeupTimers.values()) {
+			clearTimeout(existing.timer);
+		}
+		guardWakeupTimers.clear();
+	}
+
+	function scheduleGuardWakeup(sessionId: string, retryAfterMs: number): void {
+		if (draining || !Number.isFinite(retryAfterMs)) return;
+		const delayMs = Math.max(1, Math.min(Math.ceil(retryAfterMs), 2_147_483_647));
+		const fireAt = Date.now() + delayMs;
+		const existing = guardWakeupTimers.get(sessionId);
+		if (existing && existing.fireAt <= fireAt) return;
+		if (existing) clearTimeout(existing.timer);
+		const timer = setTimeout(() => {
+			guardWakeupTimers.delete(sessionId);
+			if (!draining && eventQueue.has(sessionId)) {
+				drainQueue(sessionId);
+			}
+		}, delayMs);
+		timer.unref?.();
+		guardWakeupTimers.set(sessionId, { timer, fireAt });
+	}
+
+	function releaseQueuedChainSlot(entry: QueuedEvent): void {
+		if (entry.chainSlotReserved && entry.chainRootId) {
+			deps.runtimeGuards?.releaseChainRun(entry.chainRootId);
+			entry.chainSlotReserved = false;
+		}
+	}
+
+	function resolveActiveApprovedGuard(event: CueEvent): string | null {
+		const rawApprovedGuard =
+			event.payload?.escalationApproved === true &&
+			typeof event.payload?.approvedGuardKind === 'string'
+				? event.payload.approvedGuardKind
+				: null;
+		if (rawApprovedGuard === null) return null;
+		const approvedWaiverExpiresAt =
+			typeof event.payload?.approvedWaiverExpiresAt === 'number'
+				? event.payload.approvedWaiverExpiresAt
+				: undefined;
+		if (approvedWaiverExpiresAt !== undefined && approvedWaiverExpiresAt <= Date.now()) {
+			return null;
+		}
+		if (deps.isGuardBypassValid) {
+			const approvedEscalationId =
+				typeof event.payload?.approvedEscalationId === 'string'
+					? event.payload.approvedEscalationId
+					: undefined;
+			const approvedWaiverId =
+				typeof event.payload?.waiverId === 'string' ? event.payload.waiverId : undefined;
+			if (
+				!deps.isGuardBypassValid({
+					escalationId: approvedEscalationId,
+					waiverId: approvedWaiverId,
+					approvedWaiverExpiresAt,
+				})
+			) {
+				return null;
+			}
+		}
+		return rawApprovedGuard;
+	}
+
+	/**
+	 * Evaluate hard pause/refusal guards before admitting a run (circuit breaker,
+	 * rolling 24h USD/token budget, per-subscription hourly rate limit).
+	 * Returns null when admitted, or the guard hit descriptor when paused/refused.
+	 */
+	function checkExecutionAdmissionGuards(
+		sessionId: string,
+		subscriptionName: string,
+		event: CueEvent,
+		settings?: CueSettings,
+		dispatchPolicy?: CueDispatchPolicyContext
+	): {
+		guardKind: 'circuit_breaker' | 'cost_cap' | 'rate_limit';
+		reason: string;
+		retryAfterMs?: number;
+	} | null {
+		const guards = deps.runtimeGuards;
+		if (!guards) return null;
+
+		const approvedGuard = resolveActiveApprovedGuard(event);
+
+		const subKey = subscriptionGuardKey(sessionId, subscriptionName);
+		// Manual triggers (`Run Now` / `cue trigger`) and explicitly approved escalations
+		// bypass circuit-breaker cooldown so operators can probe recovery; terminal outcomes
+		// still update the breaker (a manual/approved success resets it).
+		if (event.payload?.manual !== true && approvedGuard !== 'circuit_breaker') {
+			const breakerDecision = guards.checkCircuitBreaker(subKey);
+			if (!breakerDecision.allowed) {
+				const reason = breakerDecision.reason ?? 'Subscription paused by circuit breaker';
+				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${reason}`);
+				return {
+					guardKind: 'circuit_breaker',
+					reason,
+					...(breakerDecision.retryAfterMs !== undefined
+						? { retryAfterMs: breakerDecision.retryAfterMs }
+						: {}),
+				};
+			}
+		}
+
+		const budgetLimits = getEffectiveDailyBudgetLimits(settings);
+		if (budgetLimits && approvedGuard !== 'cost_cap') {
+			const budgetDecision = guards.checkDailyBudget(budgetLimits);
+			if (!budgetDecision.allowed) {
+				const reason = budgetDecision.reason ?? 'Daily Cue budget cap reached';
+				deps.onLog('warn', `[CUE] "${subscriptionName}" paused: ${reason}`);
+				return {
+					guardKind: 'cost_cap',
+					reason,
+					...(budgetDecision.retryAfterMs !== undefined
+						? { retryAfterMs: budgetDecision.retryAfterMs }
+						: {}),
+				};
+			}
+		}
+
+		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const rateSubKey = subscriptionGuardKey(policySessionId, subscriptionName);
+		const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
+		const policySettings =
+			policySessionId === sessionId ? settings : deps.getSessionSettings(policySessionId);
+		const maxRunsPerHour =
+			liveSub?.max_runs_per_hour ??
+			policySettings?.max_runs_per_hour ??
+			dispatchPolicy?.maxRunsPerHour ??
+			settings?.max_runs_per_hour;
+		if (approvedGuard !== 'rate_limit') {
+			const rateDecision = guards.checkRateLimit(rateSubKey, maxRunsPerHour);
+			if (!rateDecision.allowed) {
+				const reason = rateDecision.reason ?? 'Subscription hourly rate limit exceeded';
+				deps.onLog('warn', `[CUE] "${subscriptionName}" rate limited: ${reason}`);
+				return {
+					guardKind: 'rate_limit',
+					reason,
+					...(rateDecision.retryAfterMs !== undefined
+						? { retryAfterMs: rateDecision.retryAfterMs }
+						: {}),
+				};
+			}
+		}
+
+		return null;
+	}
+
+	/** Drain the completing session first, then any other sessions waiting on a global concurrency slot. */
+	function drainQueuesAfterSlotRelease(primarySessionId: string): void {
+		drainQueue(primarySessionId);
+		if (draining || eventQueue.size === 0) return;
+		for (const otherSessionId of [...eventQueue.keys()]) {
+			if (otherSessionId === primarySessionId) continue;
+			drainQueue(otherSessionId);
+		}
+	}
+
 	/**
 	 * Drop this manager's in-memory queue. Ordinary persisted rows are removed
 	 * per row rather than a table wipe: cue.db is shared by every engine on the
@@ -463,9 +852,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	 * engine so they re-enter the deferred-owner restore set on the next start.
 	 */
 	function forgetQueue(): void {
+		clearAllGuardWakeups();
 		for (const [sessionId, queue] of eventQueue) {
 			const durable: QueuedEvent[] = [];
 			for (const entry of queue) {
+				releaseQueuedChainSlot(entry);
 				if (!entry.persistId) continue;
 				if (isDurableCueEvent(entry.event)) {
 					durable.push(entry);
@@ -502,6 +893,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			autoRun: entry.autoRun,
 			notify: entry.notify,
 			turnSettings: entry.turnSettings,
+			...(entry.dispatchPolicy !== undefined ? { dispatchPolicy: entry.dispatchPolicy } : {}),
 			...(drainedAt !== undefined ? { drainedAt } : {}),
 		};
 	}
@@ -526,6 +918,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		if (!queue || queue.length === 0) return;
 
 		const settings = deps.getSessionSettings(sessionId);
+		const maxGlobalConcurrent = getEffectiveGlobalMaxConcurrent(settings);
 		const timeoutMs = (settings?.timeout_minutes ?? 30) * 60 * 1000;
 		const sessionName = getSessionName(sessionId);
 		const lanes: RunLane[] =
@@ -537,9 +930,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		// may skip over a blocked entry to dispatch a later one, so we walk the
 		// queue and splice out whatever we consume rather than always taking
 		// queue[0].
+		let earliestRetryAfterMs: number | undefined;
 		let i = 0;
 		while (i < queue.length) {
 			if (lanes.every(laneFull)) break;
+			if (maxGlobalConcurrent !== undefined && getTotalActiveRunCount() >= maxGlobalConcurrent) {
+				break;
+			}
 
 			const entry = queue[i];
 			if (isDurableCueEvent(entry.event) && deps.canDrainSession?.(sessionId) === false) {
@@ -551,6 +948,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Check for stale events
 			if (!isDurableCueEvent(entry.event) && ageMs > timeoutMs) {
 				queue.splice(i, 1);
+				releaseQueuedChainSlot(entry);
 				const ageMinutes = Math.round(ageMs / 60000);
 				// Remove the persisted copy - this runtime drain path is the
 				// second half of the stale-drop handling (restore has its own).
@@ -598,16 +996,77 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				continue;
 			}
 
+			const guardHit = checkExecutionAdmissionGuards(
+				sessionId,
+				entry.subscriptionName,
+				entry.event,
+				settings,
+				entry.dispatchPolicy
+			);
+			if (guardHit) {
+				if (
+					typeof guardHit.retryAfterMs === 'number' &&
+					Number.isFinite(guardHit.retryAfterMs) &&
+					guardHit.retryAfterMs > 0
+				) {
+					if (earliestRetryAfterMs === undefined || guardHit.retryAfterMs < earliestRetryAfterMs) {
+						earliestRetryAfterMs = guardHit.retryAfterMs;
+					}
+					i++;
+					continue;
+				}
+				// Untimed guard hit (no finite positive retryAfterMs): never leave the
+				// entry stranded silently in the queue. Remove it from the queue and
+				// persistence, then hand it to the escalation gate (or drop cleanly if
+				// no gate is installed).
+				queue.splice(i, 1);
+				releaseQueuedChainSlot(entry);
+				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+				handleUntimedGuardBlock(sessionId, sessionName, entry, guardHit.guardKind, guardHit.reason);
+				continue;
+			}
+
 			// Dispatch the queued event. Remove from the queue and its persisted
 			// row first - the dispatch promise may outlive another drain/reset
 			// cycle and we must not leave a ghost row referencing an in-flight run.
 			queue.splice(i, 1);
 			if (!authorizePluginCueEvent(entry.event, sessionId, entry.subscriptionName)) {
+				releaseQueuedChainSlot(entry);
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
 				continue;
 			}
+			// Re-enforce `max_chain_runs` for unreserved descendants whose initial
+			// bypass waiver may have expired or been revoked while queued (or that
+			// were deferred during drain / timed-guard backoff).
+			if (deps.runtimeGuards && entry.chainRootId && !entry.chainSlotReserved) {
+				const approvedMaxChain = resolveActiveApprovedGuard(entry.event) === 'max_chain_runs';
+				if (!approvedMaxChain) {
+					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+					const chainDecision = deps.runtimeGuards.tryConsumeChainRun(
+						entry.chainRootId,
+						maxChainRuns
+					);
+					if (!chainDecision.allowed) {
+						const reason =
+							chainDecision.reason ??
+							`Chain "${entry.chainRootId}" reached max_chain_runs (${maxChainRuns})`;
+						deps.onLog('error', `[CUE] "${entry.subscriptionName}" blocked: ${reason}`);
+						if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+						handleUntimedGuardBlock(sessionId, sessionName, entry, 'max_chain_runs', reason);
+						continue;
+					}
+					entry.chainSlotReserved = true;
+				}
+			}
+			entry.chainSlotReserved = false;
 			if (entry.persistId && !isDurableCueEvent(entry.event))
 				deps.queuePersistence?.remove(entry.persistId);
+			deps.runtimeGuards?.recordSubscriptionRunStart(
+				subscriptionGuardKey(
+					entry.dispatchPolicy?.sourceSessionId ?? sessionId,
+					entry.subscriptionName
+				)
+			);
 			claimLaneSlot(sessionId, entryLane);
 			const execution = doExecuteCueRun(
 				sessionId,
@@ -625,7 +1084,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				entry.notify,
 				entry.autoRun,
 				entry.turnSettings,
-				entryLane
+				entryLane,
+				entry.dispatchPolicy
 			);
 			if (entry.persistId && isDurableCueEvent(entry.event))
 				void execution.then(
@@ -634,9 +1094,76 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				);
 		}
 
-		// Clean up empty queue
+		// Clean up empty queue or schedule a wakeup when an entry is held by a timed guard.
 		if (queue.length === 0) {
 			eventQueue.delete(sessionId);
+			clearGuardWakeup(sessionId);
+		} else if (earliestRetryAfterMs !== undefined) {
+			scheduleGuardWakeup(sessionId, earliestRetryAfterMs);
+		}
+	}
+
+	/**
+	 * Handle an untimed runtime guard denial for accepted/queued work: hand off to
+	 * the escalation gate when installed, or record the drop cleanly so the entry
+	 * neither starts unguarded nor strands silently in the queue.
+	 */
+	function handleUntimedGuardBlock(
+		sessionId: string,
+		sessionName: string,
+		entry: Pick<
+			QueuedEvent,
+			| 'event'
+			| 'subscriptionName'
+			| 'pipelineName'
+			| 'prompt'
+			| 'outputPrompt'
+			| 'cliOutput'
+			| 'action'
+			| 'command'
+			| 'chainDepth'
+			| 'chainRootId'
+			| 'parentEventId'
+			| 'notify'
+			| 'autoRun'
+			| 'turnSettings'
+			| 'dispatchPolicy'
+		>,
+		guardKind: CueRuntimeGuardHit['guardKind'],
+		reason: string
+	): void {
+		const parkCallback = deps.parkQueuedGuardHit ?? deps.onRuntimeGuardHit;
+		if (parkCallback) {
+			parkCallback({
+				guardKind,
+				reason,
+				sessionId,
+				subscriptionName: entry.subscriptionName,
+				pipelineName: entry.pipelineName,
+				event: entry.event,
+				prompt: entry.prompt,
+				outputPrompt: entry.outputPrompt,
+				cliOutput: entry.cliOutput,
+				action: entry.action,
+				command: entry.command,
+				chainDepth: entry.chainDepth,
+				chainRootId: entry.chainRootId,
+				parentEventId: entry.parentEventId,
+				notify: entry.notify,
+				autoRun: entry.autoRun,
+				turnSettings: entry.turnSettings,
+				dispatchPolicy: entry.dispatchPolicy,
+			});
+		} else {
+			recordDroppedEntry(sessionId, entry, {
+				reason: 'runtime-guard',
+				guardKind,
+				guardReason: reason,
+			});
+			deps.onLog(
+				'warn',
+				`[CUE] Dropped queued event for "${sessionName}" ("${entry.subscriptionName}") blocked by untimed runtime guard (${guardKind}): ${reason}`
+			);
 		}
 	}
 
@@ -647,7 +1174,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	 */
 	function recordDroppedEntry(
 		sessionId: string,
-		entry: QueuedEvent,
+		entry: Pick<
+			QueuedEvent,
+			'event' | 'subscriptionName' | 'pipelineName' | 'chainRootId' | 'parentEventId'
+		>,
 		details: Record<string, unknown>
 	): void {
 		const droppedRunId = crypto.randomUUID();
@@ -715,7 +1245,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		notify?: CueNotifyConfig,
 		autoRun?: CueAutoRunConfig,
 		turnSettings?: CueTurnSettings,
-		lane: RunLane = 'prompt'
+		lane: RunLane = 'prompt',
+		dispatchPolicy?: CueDispatchPolicyContext
 	): Promise<void> {
 		if (!authorizePluginCueEvent(event, sessionId, subscriptionName)) {
 			releaseLaneSlot(sessionId, lane);
@@ -730,6 +1261,12 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		// ActiveRun so the completion notification can propagate it to the
 		// next run in the chain.
 		const effectiveChainRootId = incomingChainRootId ?? runId;
+		// Reserve slot #1 of a newly created root chain so descendant dispatches
+		// sharing `effectiveChainRootId` count accurately against `max_chain_runs`.
+		if (!incomingChainRootId && deps.runtimeGuards) {
+			const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+			deps.runtimeGuards.tryConsumeChainRun(effectiveChainRootId, maxChainRuns);
+		}
 
 		const result: CueRunResult = {
 			runId,
@@ -789,6 +1326,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			parentEventId,
 			pipelineName,
 		});
+		const eventPolicyReceiptId =
+			typeof event.payload?.policyReceiptId === 'string' ? event.payload.policyReceiptId : null;
+		const eventPolicyId =
+			typeof event.payload?.policyId === 'string' ? event.payload.policyId : null;
+		const policySessionId = dispatchPolicy?.sourceSessionId ?? sessionId;
+		const persistedEventPayload = {
+			...(event.payload ?? {}),
+			policyOwnerSessionId: policySessionId,
+		};
 		safeRecordCueEvent({
 			id: runId,
 			type: event.type,
@@ -796,8 +1342,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			sessionId,
 			subscriptionName,
 			status: 'running',
-			payload: JSON.stringify(event.payload),
+			payload: JSON.stringify(persistedEventPayload),
 			...parentLineage,
+			...(eventPolicyReceiptId ? { policyReceiptId: eventPolicyReceiptId } : {}),
+			...(eventPolicyId ? { policyId: eventPolicyId } : {}),
 		});
 		deps.onLog('cue', `[CUE] Run started: ${subscriptionName}`, {
 			type: 'runStarted',
@@ -808,15 +1356,66 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 		} satisfies CueLogPayload);
 		deps.onRunStarted?.({ runId, sessionId, subscriptionName });
 
+		let mainUsageRecorded = false;
 		try {
 			if (!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority()))
 				return;
 			executorMayHaveStarted = true;
+			const liveSub = deps.getSubscription?.(policySessionId, subscriptionName);
+			const liveSettings = deps.getSessionSettings(policySessionId);
+			const sourceProjectRoot =
+				dispatchPolicy?.sourceProjectRoot ??
+				deps.getSessions().find((s) => s.id === policySessionId)?.projectRoot;
+			const effectivePermissionMode = resolveEffectivePermissionMode(
+				liveSub,
+				dispatchPolicy?.permissionMode,
+				event.type
+			);
+			const effectiveWebhookBodyMaxChars =
+				dispatchPolicy?.webhookBodyMaxChars ?? liveSub?.webhook_body_max_chars;
+			const effectiveSusfactorEnabled =
+				dispatchPolicy?.susfactorEnabled ?? liveSettings?.susfactor_enabled;
+			const effectiveSusfactorMaxChars =
+				dispatchPolicy?.susfactorMaxChars ?? liveSettings?.susfactor_max_chars;
+			const effectiveDispatchPolicy: CueDispatchPolicyContext | undefined = dispatchPolicy
+				? (() => {
+						const { permissionMode: _staleMode, ...rest } = dispatchPolicy;
+						return {
+							...rest,
+							...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+						};
+					})()
+				: undefined;
+			const runPolicyHints = {
+				...(dispatchPolicy?.sourceSessionId
+					? { sourceSessionId: dispatchPolicy.sourceSessionId }
+					: {}),
+				...(sourceProjectRoot ? { sourceProjectRoot } : {}),
+				...(effectivePermissionMode ? { permissionMode: effectivePermissionMode } : {}),
+				...(effectiveWebhookBodyMaxChars !== undefined
+					? { webhookBodyMaxChars: effectiveWebhookBodyMaxChars }
+					: {}),
+				...(effectiveSusfactorEnabled !== undefined
+					? { susfactorEnabled: effectiveSusfactorEnabled }
+					: {}),
+				...(effectiveSusfactorMaxChars !== undefined
+					? { susfactorMaxChars: effectiveSusfactorMaxChars }
+					: {}),
+				...(effectiveDispatchPolicy !== undefined
+					? { dispatchPolicy: effectiveDispatchPolicy }
+					: {}),
+			};
 			const runResult = await deps.onCueRun({
 				runId,
 				sessionId,
 				prompt,
 				subscriptionName,
+				...(pipelineName !== undefined ? { pipelineName } : {}),
+				...(outputPrompt !== undefined ? { outputPrompt } : {}),
+				...(cliOutput !== undefined ? { cliOutput } : {}),
+				...(chainDepth !== undefined ? { chainDepth } : {}),
+				...(incomingChainRootId !== undefined ? { chainRootId: incomingChainRootId } : {}),
+				...(parentEventId !== undefined ? { parentEventId } : {}),
 				event,
 				timeoutMs,
 				action,
@@ -824,6 +1423,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				notify,
 				autoRun,
 				turnSettings,
+				...runPolicyHints,
 				signal: abortController.signal,
 			});
 			if (runResult.executionStarted === false) executorMayHaveStarted = false;
@@ -881,6 +1481,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Usage follows the same rule: this is the MAIN task's, and the
 			// output phase does not fold its tokens in here.
 			result.usage = runResult.usage;
+			if (deps.runtimeGuards && result.usage) {
+				deps.runtimeGuards.recordUsage(extractRunBudgetContribution(result.usage));
+				mainUsageRecorded = true;
+			}
 
 			// Execute output prompt if the main task succeeded and an output prompt is configured.
 			// Skipped for `action: command` runs - output_prompt is an AI follow-up, not a
@@ -892,9 +1496,14 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				);
 
 				// Compute the sliced output ONCE - used for both the recorded
-				// payload's sourceOutput and the context prompt below. The prior
-				// code called sliceHeadByChars twice with identical arguments.
-				const slicedOutput = sliceHeadByChars(result.stdout, SOURCE_OUTPUT_MAX_CHARS);
+				// payload's sourceOutput and the context prompt below. Honors
+				// subscription-configured `max_output_chars` / `source_output_max_chars`.
+				const outputMaxChars = resolveSourceOutputMaxChars(
+					dispatchPolicy?.sourceOutputMaxChars !== undefined
+						? { source_output_max_chars: dispatchPolicy.sourceOutputMaxChars }
+						: liveSub
+				);
+				const slicedOutput = sliceHeadByChars(result.stdout, outputMaxChars);
 
 				const outputRunId = crypto.randomUUID();
 				// Plugin provenance authenticates the exact opaque metadata. Agent output
@@ -957,11 +1566,16 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						sessionId,
 						prompt: contextPrompt,
 						subscriptionName: `${subscriptionName}:output`,
+						...(pipelineName !== undefined ? { pipelineName } : {}),
+						...(chainDepth !== undefined ? { chainDepth } : {}),
+						chainRootId: effectiveChainRootId,
+						parentEventId: runId,
 						event: outputEvent,
 						timeoutMs,
 						// Same agent, same subscription: the follow-up runs on the
 						// model the subscription chose for the main task.
 						turnSettings,
+						...runPolicyHints,
 						// The same signal: a stop during this phase cancels its launch too.
 						signal: abortController.signal,
 					});
@@ -975,6 +1589,11 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					}
 					outputStatus = outputResult.status;
 				} finally {
+					// Charge output-phase model usage to the daily budget guard
+					// regardless of whether the output phase succeeded or failed.
+					if (deps.runtimeGuards && outputResult?.usage) {
+						deps.runtimeGuards.recordUsage(extractRunBudgetContribution(outputResult.usage));
+					}
 					// Use the raw (throwing) updateCueEventStatus with our own
 					// try/catch so the Sentry `operation` tag is specific to
 					// this call site - distinguishing "output-phase finalize
@@ -1040,12 +1659,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			if (!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority()))
 				return;
 
-			// Phase 3: legacy cli_output delivery - shell out to maestro-cli send --live.
+			// Phase 3: legacy cli_output delivery - shell out to maestro-cli dispatch.
 			// New code should use a downstream `action: command` subscription with
 			// `command.mode: 'cli'` instead; this path remains for YAML files that
 			// haven't been re-saved through the editor yet. Skipped for command actions
 			// (the action itself is the work, not a side effect).
 			if (cliOutput && result.status === 'completed' && action !== 'command') {
+				if (abortController.signal.aborted || !activeRuns.has(runId)) {
+					return;
+				}
 				deps.onLog(
 					'cue',
 					`[CUE] "${subscriptionName}" Phase 3: delivering CLI output to target="${cliOutput.target}" (stdout length=${result.stdout.length})`
@@ -1075,29 +1697,70 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 							`[CUE] "${subscriptionName}" CLI output target resolved to empty string (raw="${cliOutput.target}") - skipping delivery`
 						);
 					} else {
-						if (
-							!(event.type === 'plugin.event'
-								? await prepareAndRetainAuthority()
-								: retainAuthority())
-						)
-							return;
-						const sendResult = await runMaestroCliSend(resolvedTarget, result.stdout);
-						if (
-							!(event.type === 'plugin.event'
-								? await prepareAndRetainAuthority()
-								: retainAuthority())
-						)
-							return;
-						if (!sendResult.ok) {
-							throw new Error(`CLI exited with code ${sendResult.exitCode}: ${sendResult.stderr}`);
+						const routeRequest: CueCliRouteSupportRequest = {
+							sessionId,
+							target: resolvedTarget,
+							subscriptionName,
+							runId,
+						};
+						const baseAdmission = cueCliRouteSupport(routeRequest);
+						const admission = baseAdmission.supported
+							? (deps.cueCliRouteSupport?.(routeRequest) ?? baseAdmission)
+							: baseAdmission;
+						if (!admission.supported) {
+							deps.onLog(
+								'warn',
+								`[CUE] "${subscriptionName}" CLI output delivery refused by admission: ${admission.reason ?? 'CLI route unsupported'}`
+							);
+						} else {
+							if (
+								abortController.signal.aborted ||
+								!activeRuns.has(runId) ||
+								!(event.type === 'plugin.event'
+									? await prepareAndRetainAuthority()
+									: retainAuthority())
+							)
+								return;
+							// Track the Phase 3 CLI process under `runId` so Process Monitor
+							// lists it and `stopRun(runId)` / `stopAll()` / `drain()` reach it.
+							const activeRun = activeRuns.get(runId);
+							if (activeRun) activeRun.processRunId = runId;
+							const sendResult = await runMaestroCliSend(
+								resolvedTarget,
+								result.stdout,
+								dispatchPolicy?.cliSendTimeoutMs ?? liveSub?.cli_send_timeout_ms,
+								runId,
+								undefined,
+								{
+									signal: abortController.signal,
+									isServerMode: deps.isServerMode,
+									extraEnv: buildCallerIdentityEnv(sessionId),
+								}
+							);
+							if (
+								abortController.signal.aborted ||
+								!activeRuns.has(runId) ||
+								sendResult.cancelled ||
+								!(event.type === 'plugin.event'
+									? await prepareAndRetainAuthority()
+									: retainAuthority())
+							)
+								return;
+							if (!sendResult.ok) {
+								throw new Error(
+									`CLI exited with code ${sendResult.exitCode}: ${sendResult.stderr}`
+								);
+							}
+							deps.onLog(
+								'cue',
+								`[CUE] "${subscriptionName}" CLI output delivered to ${resolvedTarget}`
+							);
 						}
-						deps.onLog(
-							'cue',
-							`[CUE] "${subscriptionName}" CLI output delivered to ${resolvedTarget}`
-						);
 					}
 				} catch (cliError) {
 					if (
+						abortController.signal.aborted ||
+						!activeRuns.has(runId) ||
 						!(event.type === 'plugin.event' ? await prepareAndRetainAuthority() : retainAuthority())
 					)
 						return;
@@ -1158,7 +1821,42 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 						// Release the self-overlap guard BEFORE draining so a same-root
 						// sibling that was held back can now be admitted by drainQueue.
 						if (myRootKey) activeRootKeys.delete(myRootKey);
-						drainQueue(sessionId);
+
+						// Update runtime guards (rolling 24h spend/token budget + circuit
+						// breaker) BEFORE draining so a tripped breaker or exhausted budget
+						// immediately halts queued follow-up runs.
+						if (deps.runtimeGuards) {
+							if (!mainUsageRecorded && result.usage) {
+								const budgetSample = extractRunBudgetContribution(result.usage);
+								deps.runtimeGuards.recordUsage(budgetSample);
+							}
+							const subKey = subscriptionGuardKey(sessionId, subscriptionName);
+							const breakerOutcome = deps.runtimeGuards.recordRunOutcome(subKey, result.status, {
+								failureThreshold:
+									settings?.circuit_breaker_failures ?? DEFAULT_CIRCUIT_BREAKER_FAILURES,
+							});
+							if (breakerOutcome.tripped) {
+								deps.onLog(
+									'error',
+									`[CUE] "${subscriptionName}" auto-paused by circuit breaker after ${breakerOutcome.consecutiveFailures} consecutive failures`,
+									{
+										type: 'circuitBreakerTripped',
+										sessionId,
+										subscriptionName,
+										consecutiveFailures: breakerOutcome.consecutiveFailures,
+										cooldownUntil: breakerOutcome.cooldownUntil ?? Date.now(),
+									} satisfies CueLogPayload
+								);
+								deps.onCircuitBreakerTripped?.({
+									sessionId,
+									subscriptionName,
+									consecutiveFailures: breakerOutcome.consecutiveFailures,
+									cooldownUntil: breakerOutcome.cooldownUntil,
+								});
+							}
+						}
+
+						drainQueuesAfterSlotRelease(sessionId);
 
 						// Cleanup/drain callbacks can revoke too. Fence the FIRST terminal
 						// write and status notification, not only the later chain callback.
@@ -1241,17 +1939,164 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			notify?: CueNotifyConfig,
 			autoRun?: CueAutoRunConfig,
 			turnSettings?: CueTurnSettings,
-			exemptFromQueueCap?: boolean
+			exemptFromQueueCap?: boolean,
+			dispatchPolicy?: CueDispatchPolicyContext
 		): void | boolean {
 			if (!authorizePluginCueEvent(event, sessionId, subscriptionName)) return false;
 			const settings = deps.getSessionSettings(sessionId);
 			const lane = laneFor(settings, action);
 			const maxConcurrent = laneCap(settings, lane);
+			const maxGlobalConcurrent = getEffectiveGlobalMaxConcurrent(settings);
 			const queueSize = settings?.queue_size ?? 0;
 			// While draining, or for a deferred event restored after a drain, the
 			// queue is a deferral rather than a buffer: never cap or drop it.
 			const uncapped = draining || exemptFromQueueCap === true;
 			const currentCount = laneCounter(lane).get(sessionId) ?? 0;
+			const globalCount = getTotalActiveRunCount();
+			const globalAtCap = maxGlobalConcurrent !== undefined && globalCount >= maxGlobalConcurrent;
+
+			// Enforce runtime guards before starting (only skipped while actively
+			// draining to defer incoming work for restart). Restored drained entries
+			// (`exemptFromQueueCap === true`) are still checked: timed guards defer
+			// them into the uncapped queue with a wakeup timer instead of starting
+			// unguarded or losing accepted work, while untimed guards hand off to the
+			// escalation gate (or record a clean drop when no gate is installed).
+			let reservedChainRootId: string | undefined;
+			let deferredGuardRetryAfterMs: number | undefined;
+			const releaseReservedChain = () => {
+				if (reservedChainRootId) {
+					deps.runtimeGuards?.releaseChainRun(reservedChainRootId);
+					reservedChainRootId = undefined;
+				}
+			};
+			if (!draining && deps.runtimeGuards) {
+				const guardHit = checkExecutionAdmissionGuards(
+					sessionId,
+					subscriptionName,
+					event,
+					settings,
+					dispatchPolicy
+				);
+				if (guardHit) {
+					const hasTimedRetry =
+						typeof guardHit.retryAfterMs === 'number' &&
+						Number.isFinite(guardHit.retryAfterMs) &&
+						guardHit.retryAfterMs > 0;
+					if (exemptFromQueueCap === true && hasTimedRetry) {
+						deferredGuardRetryAfterMs = guardHit.retryAfterMs;
+					} else if (exemptFromQueueCap === true) {
+						handleUntimedGuardBlock(
+							sessionId,
+							getSessionName(sessionId),
+							{
+								event,
+								subscriptionName,
+								pipelineName,
+								prompt,
+								outputPrompt,
+								cliOutput,
+								action,
+								command,
+								chainDepth,
+								chainRootId,
+								parentEventId,
+								notify,
+								autoRun,
+								turnSettings,
+								dispatchPolicy,
+							},
+							guardHit.guardKind,
+							guardHit.reason
+						);
+						return false;
+					} else {
+						deps.onRuntimeGuardHit?.({
+							guardKind: guardHit.guardKind,
+							reason: guardHit.reason,
+							sessionId,
+							subscriptionName,
+							pipelineName,
+							event,
+							prompt,
+							outputPrompt,
+							cliOutput,
+							action,
+							command,
+							chainDepth,
+							chainRootId,
+							parentEventId,
+							notify,
+							autoRun,
+							turnSettings,
+							dispatchPolicy,
+						});
+						return false;
+					}
+				}
+				if (deferredGuardRetryAfterMs === undefined && chainRootId) {
+					const approvedMaxChain = resolveActiveApprovedGuard(event) === 'max_chain_runs';
+					const maxChainRuns = settings?.max_chain_runs ?? DEFAULT_MAX_CHAIN_RUNS;
+					const chainDecision = approvedMaxChain
+						? { allowed: true }
+						: deps.runtimeGuards.tryConsumeChainRun(chainRootId, maxChainRuns);
+					if (!chainDecision.allowed) {
+						const reason =
+							chainDecision.reason ??
+							`Chain "${chainRootId}" reached max_chain_runs (${maxChainRuns})`;
+						deps.onLog('error', `[CUE] "${subscriptionName}" blocked: ${reason}`);
+						if (exemptFromQueueCap === true) {
+							handleUntimedGuardBlock(
+								sessionId,
+								getSessionName(sessionId),
+								{
+									event,
+									subscriptionName,
+									pipelineName,
+									prompt,
+									outputPrompt,
+									cliOutput,
+									action,
+									command,
+									chainDepth,
+									chainRootId,
+									parentEventId,
+									notify,
+									autoRun,
+									turnSettings,
+									dispatchPolicy,
+								},
+								'max_chain_runs',
+								reason
+							);
+						} else {
+							deps.onRuntimeGuardHit?.({
+								guardKind: 'max_chain_runs',
+								reason,
+								sessionId,
+								subscriptionName,
+								pipelineName,
+								event,
+								prompt,
+								outputPrompt,
+								cliOutput,
+								action,
+								command,
+								chainDepth,
+								chainRootId,
+								parentEventId,
+								notify,
+								autoRun,
+								turnSettings,
+								dispatchPolicy,
+							});
+						}
+						return false;
+					}
+					if (!approvedMaxChain) {
+						reservedChainRootId = chainRootId;
+					}
+				}
+			}
 
 			// Self-overlap guard: a root trigger whose own subscription is already
 			// running must queue and wait even when a concurrency slot is free.
@@ -1262,15 +2107,27 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			const incomingRootKey = rootKeyFor(sessionId, subscriptionName, chainDepth);
 			const sameRootActive = incomingRootKey ? activeRootKeys.has(incomingRootKey) : false;
 
-			if (draining || currentCount >= maxConcurrent || sameRootActive) {
-				// At concurrency limit (or blocked by an in-flight same-root run) -
-				// queue the event.
+			if (
+				draining ||
+				deferredGuardRetryAfterMs !== undefined ||
+				currentCount >= maxConcurrent ||
+				globalAtCap ||
+				sameRootActive
+			) {
+				// At concurrency limit (or blocked by an in-flight same-root run, or
+				// a restored drained entry waiting on a timed runtime guard) - queue
+				// the event.
 				const sessionName = getSessionName(sessionId);
 
 				// Note in the log when the queueing is purely due to the
 				// self-overlap guard (a slot was free) so the wait isn't
 				// mistaken for a concurrency-limit backlog.
-				if (!draining && sameRootActive && currentCount < maxConcurrent) {
+				if (
+					!draining &&
+					deferredGuardRetryAfterMs === undefined &&
+					sameRootActive &&
+					currentCount < maxConcurrent
+				) {
 					logBurst(
 						`${sessionId}:serializing:${subscriptionName}`,
 						`[CUE] "${subscriptionName}" already running - serializing re-trigger (slot free, same-subscription overlap blocked)`
@@ -1282,6 +2139,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				// empty queue and crashes. Treat the incoming event itself as
 				// dropped (not the non-existent oldest) and return early.
 				if (queueSize <= 0 && !uncapped) {
+					releaseReservedChain();
 					deps.onQueueOverflow?.({
 						sessionId,
 						sessionName,
@@ -1307,6 +2165,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					// invisible except to someone scraping logs.
 					const dropped = queue[0];
 					if (isDurableCueEvent(event) || isDurableCueEvent(dropped.event)) {
+						releaseReservedChain();
 						deps.onQueueOverflow?.({
 							sessionId,
 							sessionName,
@@ -1330,6 +2189,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					// Remove the persisted row before shifting from memory so
 					// persistence and in-memory stay in lockstep.
 					if (dropped.persistId) deps.queuePersistence?.remove(dropped.persistId);
+					releaseQueuedChainSlot(dropped);
 					queue.shift();
 					logBurst(
 						`${sessionId}:oldest-evicted`,
@@ -1360,6 +2220,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					persistId,
 					chainRootId,
 					parentEventId,
+					chainSlotReserved: reservedChainRootId !== undefined,
+					...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
 				};
 				queue.push(queuedEntry);
 
@@ -1375,19 +2237,26 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					if (isDurableCueEvent(event) && persisted !== true) {
 						queue.splice(queue.indexOf(queuedEntry), 1);
 						deps.queuePersistence.remove(persistId);
+						releaseQueuedChainSlot(queuedEntry);
 						return false;
 					}
 				}
 
-				logBurst(
-					`${sessionId}:${draining ? 'deferred' : 'queued'}`,
-					draining
-						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
-						: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
-				);
 				if (isDurableCueEvent(event) && !deps.queuePersistence) {
 					queue.splice(queue.indexOf(queuedEntry), 1);
+					releaseQueuedChainSlot(queuedEntry);
 					return false;
+				}
+				logBurst(
+					`${sessionId}:${draining ? 'deferred' : deferredGuardRetryAfterMs !== undefined ? 'guard-deferred' : 'queued'}`,
+					draining
+						? `[CUE] Event deferred for "${sessionName}" (engine draining, ${queue.length} in queue)`
+						: deferredGuardRetryAfterMs !== undefined
+							? `[CUE] Restored event deferred for "${sessionName}" (waiting on runtime guard, ${queue.length} in queue)`
+							: `[CUE] Event queued for "${sessionName}" (${queue.length}/${queueSize} in queue, ${currentCount}/${maxConcurrent} concurrent)`
+				);
+				if (deferredGuardRetryAfterMs !== undefined) {
+					scheduleGuardWakeup(sessionId, deferredGuardRetryAfterMs);
 				}
 				return true;
 			}
@@ -1395,7 +2264,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Slot available - dispatch immediately
 			let durablePersistId: string | undefined;
 			if (isDurableCueEvent(event)) {
-				if (!deps.queuePersistence) return false;
+				if (!deps.queuePersistence) {
+					releaseReservedChain();
+					return false;
+				}
 				durablePersistId = crypto.randomUUID();
 				const persisted = deps.queuePersistence.persist(sessionId, durablePersistId, {
 					event,
@@ -1412,12 +2284,17 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					autoRun,
 					notify,
 					turnSettings,
+					...(dispatchPolicy !== undefined ? { dispatchPolicy } : {}),
 				});
 				if (persisted !== true || !authorizePluginCueEvent(event, sessionId, subscriptionName)) {
 					deps.queuePersistence.remove(durablePersistId);
+					releaseReservedChain();
 					return false;
 				}
 			}
+			deps.runtimeGuards?.recordSubscriptionRunStart(
+				subscriptionGuardKey(dispatchPolicy?.sourceSessionId ?? sessionId, subscriptionName)
+			);
 			claimLaneSlot(sessionId, lane);
 			const execution = doExecuteCueRun(
 				sessionId,
@@ -1435,7 +2312,8 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 				notify,
 				autoRun,
 				turnSettings,
-				lane
+				lane,
+				dispatchPolicy
 			);
 			if (durablePersistId)
 				void execution.then(
@@ -1478,7 +2356,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Release the self-overlap guard so a held-back same-root sibling can
 			// drain into the slot this stopped run just vacated.
 			if (run.rootKey) activeRootKeys.delete(run.rootKey);
-			drainQueue(run.result.sessionId);
+			drainQueuesAfterSlotRelease(run.result.sessionId);
 
 			// Record final status in DB and notify
 			try {
@@ -1520,6 +2398,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		setDraining(on: boolean): void {
 			draining = on;
+			if (on) clearAllGuardWakeups();
 		},
 
 		whenIdle(): Promise<void> {
@@ -1547,6 +2426,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		discardInMemory(): void {
 			burstLog.flush();
+			clearAllGuardWakeups();
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);
 				deps.onAllowSleep?.(`cue:run:${runId}`);
@@ -1598,12 +2478,15 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			// Ordinary drops are terminal. Acknowledged durable rows remain on
 			// disk and must re-enter the engine's deferred-owner restore set.
 			for (const entry of queue) {
-				if (keep(entry) || !entry.persistId) continue;
+				if (keep(entry)) continue;
+				releaseQueuedChainSlot(entry);
+				if (!entry.persistId) continue;
 				if (isDurableCueEvent(entry.event)) detached.push(entry);
 				else deps.queuePersistence?.remove(entry.persistId);
 			}
 			if (kept.length === 0) {
 				eventQueue.delete(sessionId);
+				clearGuardWakeup(sessionId);
 			} else {
 				eventQueue.set(sessionId, kept);
 			}
@@ -1625,11 +2508,13 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 					continue;
 				}
 				if (entry.persistId) deps.queuePersistence?.remove(entry.persistId);
+				releaseQueuedChainSlot(entry);
 				recordDroppedEntry(sessionId, entry, { reason });
 				droppedByReason.set(reason, (droppedByReason.get(reason) ?? 0) + 1);
 			}
 			if (kept.length === 0) {
 				eventQueue.delete(sessionId);
+				clearGuardWakeup(sessionId);
 			} else {
 				eventQueue.set(sessionId, kept);
 			}
@@ -1662,6 +2547,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 
 		reset(): void {
 			burstLog.flush();
+			clearAllGuardWakeups();
 			// A run forgotten here must not start a process afterwards either.
 			for (const [runId, run] of activeRuns) {
 				cancelLaunch(runId, run);

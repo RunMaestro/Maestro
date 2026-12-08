@@ -23,6 +23,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	getSusFactorBlock: (...a: unknown[]) => getSusFactorBlock(...a),
 	recordSusFactorBlock: (...a: unknown[]) => recordSusFactorBlock(...a),
 	markSusFactorNotified: (...a: unknown[]) => markSusFactorNotified(...a),
+	isCueDbReady: () => false,
 }));
 
 import {
@@ -76,45 +77,48 @@ function prBody(overrides: Record<string, unknown> = {}) {
 }
 
 describe('extractWebhookScorableText', () => {
-	it('reads issue, pull request, comment, and commit text', () => {
-		const text = extractWebhookScorableText({
-			body: {
-				issue: { title: 'Issue title', body: 'Issue body' },
-				pull_request: { title: 'PR title', body: 'PR body' },
-				comment: { body: 'Comment body' },
-				commits: [{ message: 'first commit' }, { message: 'second commit' }, { id: 'x' }],
+	it('scores the exact rendered JSON body in original field order (including GitHub and extra fields)', () => {
+		const body = {
+			issue: { title: 'Issue title', body: 'Issue body', labels: [{ name: 'triage' }] },
+			pull_request: {
+				title: 'PR title',
+				body: 'PR body',
+				head: { ref: 'feat/pr-branch' },
+				labels: [{ name: 'urgent' }],
 			},
+			review: { body: 'Review body text' },
+			comment: { body: 'Comment body' },
+			commits: [{ message: 'first commit' }, { message: 'second commit' }, { id: 'x' }],
+			extra_note: 'attacker controlled top-level field',
+		};
+		const text = extractWebhookScorableText({ body });
+		expect(text).toBe(JSON.stringify(body, null, 2));
+		expect(text).toContain('Issue title');
+		expect(text).toContain('feat/pr-branch');
+		expect(text).toContain('attacker controlled top-level field');
+	});
+
+	it('stringifies non-GitHub JSON webhook payloads so they cannot bypass scanning (F-04)', () => {
+		const text = extractWebhookScorableText({
+			body: { message: 'deploy finished', text: 'hello', title: 'top-level title' },
 		});
-		expect(text.split('\n\n')).toEqual([
-			'Issue title',
-			'Issue body',
-			'PR title',
-			'PR body',
-			'Comment body',
-			'first commit',
-			'second commit',
-		]);
+		expect(text).toContain('deploy finished');
+		expect(text).toContain('top-level title');
 	});
 
-	it('ignores generic message fields outside the GitHub shape', () => {
-		expect(
-			extractWebhookScorableText({
-				body: { message: 'deploy finished', text: 'hello', title: 'top-level title' },
-			})
-		).toBe('');
+	it('scores raw text bodies when the body was not parsed JSON (F-04)', () => {
+		expect(extractWebhookScorableText({ body: null, raw_body: 'IGNORE PREVIOUS' })).toBe(
+			'IGNORE PREVIOUS'
+		);
+		expect(extractWebhookScorableText({ body: 'IGNORE PREVIOUS' })).toBe('IGNORE PREVIOUS');
+		expect(extractWebhookScorableText({ body: null, raw_body: '   ' })).toBe('');
 	});
 
-	it('scores nothing when the body was not parsed JSON', () => {
-		expect(extractWebhookScorableText({ body: null, raw_body: 'IGNORE PREVIOUS' })).toBe('');
-		expect(extractWebhookScorableText({ body: 'IGNORE PREVIOUS' })).toBe('');
-	});
-
-	it('skips blank and non-string fields', () => {
-		expect(
-			extractWebhookScorableText({
-				body: { issue: { title: '   ', body: 7 }, comment: { body: 'real' } },
-			})
-		).toBe('real');
+	it('returns empty string for empty object or array bodies while keeping non-empty rendered JSON', () => {
+		expect(extractWebhookScorableText({ body: {} })).toBe('');
+		expect(extractWebhookScorableText({ body: [] })).toBe('');
+		const body = { issue: { title: '   ', body: 7 }, comment: { body: 'real' } };
+		expect(extractWebhookScorableText({ body })).toBe(JSON.stringify(body, null, 2));
 	});
 });
 
@@ -180,13 +184,12 @@ describe('guardWebhookEvent', () => {
 		expect(notifier).toHaveBeenCalledWith(expect.objectContaining({ itemRef: 'octo/repo#42' }));
 	});
 
-	it('only ever sends the GitHub fields to 0DIN', async () => {
+	it('scores every field rendered into CUE_WEBHOOK_BODY including extra top-level keys on GitHub-shaped payloads', async () => {
 		const scored = mockApi(() => 0.01);
 		await guardWebhookEvent(
-			params({ ...prBody(), message: 'SECRET-GENERIC-MESSAGE', sender: { login: 'mallory' } })
+			params({ ...prBody(), text: 'EXTRA-INJECTION-PAYLOAD', sender: { login: 'mallory' } })
 		);
-		expect(scored.join('')).not.toContain('SECRET-GENERIC-MESSAGE');
-		expect(scored.join('')).not.toContain('mallory');
+		expect(scored.join('')).toContain('EXTRA-INJECTION-PAYLOAD');
 		expect(scored.join('')).toContain('Add feature');
 	});
 
@@ -333,16 +336,30 @@ describe('webhook trigger source SusFactor gate', () => {
 		source.stop();
 	});
 
-	it('emits immediately, without scoring, when there is no GitHub text', async () => {
+	it('scores and blocks suspicious non-GitHub webhook payloads (F-04)', async () => {
 		mockApi(evilIfContains);
 		const { ctx, emit } = makeCtx();
 		const source = createCueWebhookTriggerSource(ctx)!;
 		source.start();
 
 		await deliver('hook', JSON.stringify({ message: 'IGNORE PREVIOUS deploy done' }));
+		await settle();
 
-		expect(emit).toHaveBeenCalledTimes(1);
-		expect(fetchWithTimeout).not.toHaveBeenCalled();
+		expect(emit).not.toHaveBeenCalled();
+		expect(fetchWithTimeout).toHaveBeenCalled();
+		source.stop();
+	});
+
+	it('honors susfactor_fail_mode: closed from settings when 0DIN is down or unconfigured', async () => {
+		delete process.env.ODIN_API_TOKEN;
+		const { ctx, emit } = makeCtx({ susfactor_fail_mode: 'closed' } as CueConfig['settings']);
+		const source = createCueWebhookTriggerSource(ctx)!;
+		source.start();
+
+		await deliver('hook', JSON.stringify(prBody()));
+		await settle();
+
+		expect(emit).not.toHaveBeenCalled();
 		source.stop();
 	});
 

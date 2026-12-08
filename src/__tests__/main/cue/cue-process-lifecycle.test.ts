@@ -2006,4 +2006,74 @@ describe('cue-process-lifecycle', () => {
 			expect(result.status).toBe('completed');
 		});
 	});
+
+	describe('PR #2252 raw transcript and early stderr error preservation', () => {
+		it('delivers complete untruncated raw stdout to onRawStdout even when output exceeds 512 KB', async () => {
+			let capturedRaw = '';
+			const resultPromise = runProcess(
+				'run-large-raw',
+				createSpec(),
+				createOptions({
+					onRawStdout: (raw) => {
+						capturedRaw = raw;
+					},
+				})
+			);
+			await vi.advanceTimersByTimeAsync(0);
+
+			const head = 'BEGIN-TRANSCRIPT-MARKER\n';
+			const filler = 'x'.repeat(600 * 1024);
+			const tail = '\nEND-TRANSCRIPT-MARKER\n';
+			mockChild.stdout.emit('data', head);
+			mockChild.stdout.emit('data', filler);
+			mockChild.stdout.emit('data', tail);
+			mockChild.emit('close', 0, null);
+
+			await resultPromise;
+			expect(capturedRaw.startsWith(head)).toBe(true);
+			expect(capturedRaw.endsWith(tail)).toBe(true);
+			expect(capturedRaw.length).toBe(head.length + filler.length + tail.length);
+			expect(capturedRaw).not.toContain('[truncated ');
+		});
+
+		it('preserves early provider error detection on stderr even when >512 KB of noise follows', async () => {
+			const detectSpy = vi.fn((exitCode: number, stderr: string) => {
+				if (exitCode !== 0 && stderr.includes('AUTH_EXPIRED_EARLY')) {
+					return {
+						type: 'auth_expired' as const,
+						message: 'Authentication expired',
+						recoverable: true,
+						agentId: 'claude-code',
+						timestamp: Date.now(),
+					};
+				}
+				return null;
+			});
+			mockGetOutputParser.mockReturnValue({
+				parseJsonLine: () => null,
+				isResultMessage: () => false,
+				extractSessionId: () => null,
+				extractUsage: () => null,
+				extractSlashCommands: () => null,
+				detectErrorFromExit: detectSpy,
+			});
+
+			const resultPromise = runProcess('run-early-err', createSpec(), createOptions());
+			await vi.advanceTimersByTimeAsync(0);
+
+			// Emit auth error at the very beginning, then >600 KB of noise to overflow the 512 KB ring buffer
+			mockChild.stderr.emit('data', 'Error: AUTH_EXPIRED_EARLY token invalid\n');
+			mockChild.stderr.emit('data', 'noise line\n'.repeat(60_000));
+			mockChild.emit('close', 1, null);
+
+			const result = await resultPromise;
+			expect(result.status).toBe('failed');
+			// detectErrorFromExit must have been called with the early error visible on real exitCode 1
+			expect(
+				detectSpy.mock.calls.some(
+					([code, err]) => code === 1 && String(err).includes('AUTH_EXPIRED_EARLY')
+				)
+			).toBe(true);
+		});
+	});
 });

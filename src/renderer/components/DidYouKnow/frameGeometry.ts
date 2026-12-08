@@ -3,7 +3,7 @@
  * only for that exact file. If the asset is ever recropped or replaced,
  * re-measure these values from the new alpha channel; never adjust them by eye.
  * APERTURE_INSET values are percentages of the full frame image dimensions.
- * Any bundled screenshot must be cropped to APERTURE_ASPECT.
+ * Tip paintings are cover-cropped to the aperture, subject kept on the right.
  * Phase 07 adds a test that re-derives the geometry from the PNG so a silent
  * asset swap fails loudly.
  */

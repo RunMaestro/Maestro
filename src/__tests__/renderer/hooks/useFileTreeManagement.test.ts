@@ -345,11 +345,11 @@ describe('useFileTreeManagement', () => {
 		}
 	);
 
-	it('keeps the size walk saying it stopped at its cap, for the footer\'s "N+"', async () => {
+	it("hands the footer the size walk's totals for a huge tree as they are", async () => {
 		const tree: FileNode[] = [{ name: 'loaded.txt', type: 'file' }];
 		const state = createSessionsState([createMockSession()]);
 		vi.mocked(loadFileTree).mockResolvedValue(asResult(tree));
-		const stats = { fileCount: 50_000, folderCount: 3, totalSize: 9, fileCountCapped: true };
+		const stats = { fileCount: 222_345, folderCount: 3, totalSize: 9 };
 		vi.mocked(window.maestro.fs.directorySize).mockResolvedValueOnce(stats);
 		const { unmount } = renderHook(() => useFileTreeManagement(createDeps(state)));
 		try {
@@ -1862,5 +1862,67 @@ describe('useFileTreeManagement', () => {
 		});
 
 		expect(result.current.filteredFileTree).toEqual(nextTree);
+	});
+
+	it('lifts alwaysVisibleMaxEntries on explicit Load more / Load all and tracks fileTreeMaestroTruncatedCap', async () => {
+		const tree: FileNode[] = [{ name: '.maestro', type: 'folder', children: [] }];
+		const session = createMockSession({
+			fileTree: tree,
+			fileTreeStats: { fileCount: 1, folderCount: 1, totalSize: 10 },
+			fileTreeLoadedCap: 100_000,
+		});
+		const state = createSessionsState([session]);
+		vi.mocked(compareFileTrees).mockReturnValue({ totalChanges: 0 } as any);
+
+		vi.mocked(loadFileTree)
+			.mockResolvedValueOnce({
+				tree,
+				truncated: true,
+				alwaysVisibleTruncatedOnly: true,
+				filesFound: 20_000,
+			})
+			.mockResolvedValueOnce({
+				tree,
+				truncated: true,
+				alwaysVisibleTruncatedOnly: true,
+				filesFound: 100_000,
+			})
+			.mockResolvedValueOnce({
+				tree,
+				truncated: false,
+				filesFound: 120_000,
+			});
+
+		const { result } = renderHook(() => useFileTreeManagement(createDeps(state)));
+
+		// Normal refresh: keeps the default 20,000 .maestro ceiling (no override passed).
+		await act(async () => {
+			await result.current.refreshFileTree(session.id);
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[0][5]).toBeUndefined();
+		expect(state.getSessions()[0].fileTreeTruncated).toBe(true);
+		expect(state.getSessions()[0].fileTreeMaestroTruncatedCap).toBe(20_000);
+
+		// Explicit Load more: lifts alwaysVisibleMaxEntries to the override and records it if still truncated.
+		await act(async () => {
+			await result.current.refreshFileTree(session.id, { maxEntriesOverride: 100_000 });
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[1][5]).toEqual(
+			expect.objectContaining({ alwaysVisibleMaxEntries: 100_000 })
+		);
+		expect(state.getSessions()[0].fileTreeTruncated).toBe(true);
+		expect(state.getSessions()[0].fileTreeMaestroTruncatedCap).toBe(100_000);
+
+		// Explicit Load all: passes null (JSON-safe unlimited) and clears truncation state.
+		await act(async () => {
+			await result.current.refreshFileTree(session.id, {
+				maxEntriesOverride: Number.POSITIVE_INFINITY,
+			});
+		});
+		expect(vi.mocked(loadFileTree).mock.calls[2][5]).toEqual(
+			expect.objectContaining({ alwaysVisibleMaxEntries: null })
+		);
+		expect(state.getSessions()[0].fileTreeTruncated).toBe(false);
+		expect(state.getSessions()[0].fileTreeMaestroTruncatedCap).toBeUndefined();
 	});
 });

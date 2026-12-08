@@ -30,8 +30,6 @@ export interface DirectorySizeInfo {
 	totalSize: number;
 	fileCount: number;
 	folderCount: number;
-	/** The walk stopped counting files at its cap: the count and size are at least these ("N+"). */
-	fileCountCapped?: boolean;
 }
 
 /**
@@ -50,6 +48,8 @@ export interface LocalTreeScanOptions {
 	maxDepth: number;
 	/** Soft cap on file entries. Folders are exempt. Omit for unlimited. */
 	maxEntries?: number;
+	/** Cap on always-visible (`.maestro`) file entries. Omit for default ceiling; `null` for unlimited. */
+	alwaysVisibleMaxEntries?: number | null;
 	/** Ignore patterns. Omit to use the local defaults. */
 	ignorePatterns?: string[];
 	/** Whether to merge the root `.gitignore` into the ignore patterns. */
@@ -64,6 +64,7 @@ export interface LocalTreeScanOptions {
 export interface LocalTreeScanResult {
 	tree: LocalTreeScanNode[];
 	truncated: boolean;
+	alwaysVisibleTruncatedOnly?: boolean;
 	filesFound: number;
 	directoriesScanned: number;
 }

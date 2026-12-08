@@ -7,7 +7,8 @@
  */
 
 import { useState, useEffect, useCallback, useMemo } from 'react';
-import { ExternalLink } from 'lucide-react';
+import { AlertOctagon, ExternalLink, ShieldAlert } from 'lucide-react';
+import type { CuePermissionMode } from '../../../../shared/cue/policy-contracts';
 import type { Theme } from '../../../types';
 import {
 	CUE_COLOR,
@@ -190,7 +191,7 @@ export function AgentConfigPanel({
 	);
 	const hasAnyUpstream = !!hasIncomingAgentEdges || forwardedUpstream.length > 0;
 
-	// Detect if this agent has an incoming edge from a GitHub trigger
+	// Detect if this agent has an incoming edge from a GitHub or external trigger
 	const hasGitHubTrigger = agentPipelines.some((p) => {
 		const incomingEdges = p.edges.filter((e) => e.target === node.id);
 		return incomingEdges.some((e) => {
@@ -199,6 +200,19 @@ export function AgentConfigPanel({
 			const triggerData = sourceNode.data as TriggerNodeData;
 			return (
 				triggerData.eventType === 'github.pull_request' || triggerData.eventType === 'github.issue'
+			);
+		});
+	});
+	const hasExternalTrigger = agentPipelines.some((p) => {
+		const incomingEdges = p.edges.filter((e) => e.target === node.id);
+		return incomingEdges.some((e) => {
+			const sourceNode = p.nodes.find((n) => n.id === e.source);
+			if (sourceNode?.type !== 'trigger') return false;
+			const eventType = (sourceNode.data as TriggerNodeData).eventType;
+			return (
+				eventType.startsWith('github.') ||
+				eventType.startsWith('webhook.') ||
+				eventType.startsWith('plugin.')
 			);
 		});
 	});
@@ -543,6 +557,104 @@ export function AgentConfigPanel({
 				theme={theme}
 				onChange={(patch) => onUpdateNode(node.id, patch)}
 			/>
+
+			{/* Permission mode selector + unattended full-access warning */}
+			<div
+				style={{
+					display: 'flex',
+					flexDirection: 'column',
+					gap: 6,
+					flexShrink: 0,
+				}}
+				data-testid="agent-permission-mode-section"
+			>
+				<div style={{ display: 'flex', alignItems: 'flex-end', gap: 10 }}>
+					<div style={{ ...getLabelStyle(theme), flex: 1, margin: 0 }}>
+						<span
+							style={{
+								fontSize: 10,
+								color: theme.colors.textDim,
+								marginBottom: 3,
+								display: 'block',
+							}}
+						>
+							Permission mode
+						</span>
+						<CueSelect
+							aria-label="Permission mode"
+							value={data.permissionMode ?? ''}
+							options={[
+								{ value: '', label: 'Preset default (recommended)' },
+								{ value: 'readonly', label: 'Read-Only (readonly)' },
+								{ value: 'standard', label: 'Standard (standard)' },
+								{ value: 'full', label: 'Full Access / Unattended (full)' },
+							]}
+							onChange={(v) =>
+								onUpdateNode(node.id, {
+									permissionMode: (v || undefined) as CuePermissionMode | undefined,
+								})
+							}
+							theme={theme}
+						/>
+					</div>
+				</div>
+
+				{data.permissionMode === 'full' ? (
+					<div
+						role="alert"
+						data-testid="agent-permission-full-warning"
+						style={{
+							display: 'flex',
+							alignItems: 'flex-start',
+							justifyContent: 'space-between',
+							gap: 8,
+							padding: '6px 8px',
+							borderRadius: 6,
+							fontSize: 11,
+							backgroundColor: hasExternalTrigger
+								? `${theme.colors.error}15`
+								: `${theme.colors.warning}15`,
+							border: `1px solid ${hasExternalTrigger ? `${theme.colors.error}60` : `${theme.colors.warning}60`}`,
+							color: hasExternalTrigger ? theme.colors.error : theme.colors.warning,
+						}}
+					>
+						<span style={{ display: 'inline-flex', alignItems: 'flex-start', gap: 6 }}>
+							{hasExternalTrigger ? (
+								<AlertOctagon size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+							) : (
+								<ShieldAlert size={13} style={{ flexShrink: 0, marginTop: 1 }} />
+							)}
+							<span>
+								{hasExternalTrigger
+									? 'CRITICAL (Tier 3): External triggers can invoke this agent with unattended full filesystem & shell access. Requires a scoped Tier 3 confirmation waiver.'
+									: 'Unattended full access bypasses interactive tool permission prompts during Cue runs.'}
+							</span>
+						</span>
+						<button
+							type="button"
+							onClick={() => onUpdateNode(node.id, { permissionMode: 'standard' })}
+							style={{
+								padding: '2px 8px',
+								borderRadius: 4,
+								fontSize: 10,
+								fontWeight: 600,
+								backgroundColor: theme.colors.bgMain,
+								border: `1px solid ${hasExternalTrigger ? `${theme.colors.error}60` : `${theme.colors.warning}60`}`,
+								color: hasExternalTrigger ? theme.colors.error : theme.colors.warning,
+								cursor: 'pointer',
+								flexShrink: 0,
+							}}
+						>
+							Use Standard
+						</button>
+					</div>
+				) : hasExternalTrigger && !data.permissionMode ? (
+					<div style={{ fontSize: 10, color: theme.colors.textDim }}>
+						External triggers run under your Cue Safety preset&apos;s default permission mode (never
+						unattended full access unless explicitly waived).
+					</div>
+				) : null}
+			</div>
 
 			<div
 				style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', flexShrink: 0 }}

@@ -33,7 +33,8 @@ export type UiSurfaceEncoreFlag =
 	| 'computerHistory'
 	| 'quickChat'
 	| 'throughputGauge'
-	| 'promptLinks';
+	| 'promptLinks'
+	| 'recall';
 
 export interface UiSurface {
 	/** CLI name (kebab-case), and the wire value on the `open_modal` message. */
@@ -65,7 +66,17 @@ export const CUE_MODAL_TABS: UiSurfaceTab[] = [
 	{ id: 'pipeline-list', label: 'Pipeline List' },
 	{ id: 'activity', label: 'Activity Log' },
 	{ id: 'backup', label: 'Backup' },
+	{ id: 'safety', label: 'Safety' },
 ];
+
+export type CueSurfaceTabId =
+	| 'dashboard'
+	| 'scheduled'
+	| 'pipeline'
+	| 'pipeline-list'
+	| 'activity'
+	| 'backup'
+	| 'safety';
 
 export const UI_SURFACES: UiSurface[] = [
 	{
@@ -175,6 +186,19 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Computer History',
 		click: 'the hamburger menu > Computer History',
 		encore: 'computerHistory',
+	},
+	{
+		id: 'recall',
+		label: 'Recall',
+		aliases: ['search-all', 'global-search'],
+		modal: 'recall',
+		description:
+			'Search the conversations of every agent at once, filter by group, agent, provider, host, speaker and date, and jump to a message.',
+		shortcutId: 'recall',
+		commandPalette: 'Recall: Search All Agents',
+		click:
+			'the hamburger menu > Recall, or Search Messages (all agents) in the tab bar search menu',
+		encore: 'recall',
 	},
 	{
 		id: 'symphony',

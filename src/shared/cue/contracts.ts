@@ -8,6 +8,15 @@ import type { PluginJson } from '../plugins/primitives';
 import type { TaskSelectionMode, UsageStats } from '../types';
 import type { EffortLevel, ModelTier } from '../modelTiers';
 import type { CueFailureStreak } from './failure-streak';
+import {
+	CUE_SHELL_ARG_MODES,
+	type CueBoundaryPreset,
+	type CuePermissionMode,
+	type CueShellArgMode,
+	type CueSusFactorFailMode,
+} from './policy-contracts';
+
+export { CUE_SHELL_ARG_MODES, type CueShellArgMode };
 
 /** Days of the week for scheduled triggers */
 export type CueScheduleDay = 'mon' | 'tue' | 'wed' | 'thu' | 'fri' | 'sat' | 'sun';
@@ -249,7 +258,9 @@ export interface CueCommandCliCall {
  * A `command` action - either an arbitrary shell command (PATH-aware, runs in
  * the owning session's project root) or a structured maestro-cli call.
  */
-export type CueCommand = { mode: 'shell'; shell: string } | { mode: 'cli'; cli: CueCommandCliCall };
+export type CueCommand =
+	| { mode: 'shell'; shell: string; shell_arg_mode?: CueShellArgMode }
+	| { mode: 'cli'; cli: CueCommandCliCall };
 
 /**
  * A Cue subscription defines a trigger-action pairing.
@@ -292,6 +303,11 @@ export interface CueSubscription {
 	action?: CueAction;
 	/** Required when `action === 'command'`. */
 	command?: CueCommand;
+	/**
+	 * How `{{CUE_*}}` values are delivered to `action: command` (`mode: 'shell'`).
+	 * Default `'env-only'`. `'posix-quoted'` is forbidden on Windows `cmd.exe`.
+	 */
+	shell_arg_mode?: CueShellArgMode;
 	interval_minutes?: number;
 	schedule_times?: string[];
 	schedule_days?: CueScheduleDay[];
@@ -463,6 +479,29 @@ export interface CueSubscription {
 	 *  position. Same dedup semantics as `target_node_key`: positions
 	 *  carrying distinct keys render as separate visual nodes. */
 	fan_out_node_keys?: string[];
+	/** Execution permission level for prompt runs. External triggers default
+	 *  to `'standard'` (`'readonly'` under `strict`); `'full'` requires a Tier 3 waiver. */
+	permission_mode?: CuePermissionMode;
+	/** Per-subscription override for upstream source output char cap (default 5000, max 100000). */
+	source_output_max_chars?: number;
+	/** Per-subscription override for run output char cap (companion to `source_output_max_chars`). */
+	max_output_chars?: number;
+	/** Per-subscription override for raw webhook body cap (default 10000, max 100000). */
+	webhook_body_max_chars?: number;
+	/** Per-subscription CLI send timeout in ms (default 30000, range 5000..120000). */
+	cli_send_timeout_ms?: number;
+	/** Per-subscription file watcher debounce in ms (default 5000, range 500..60000). */
+	file_debounce_ms?: number;
+	/** Per-subscription debounce override in ms (companion to `file_debounce_ms`). */
+	debounce_ms?: number;
+	/** Additional ignore globs merged with default ignores (.git/**, node_modules/**, .maestro/**). */
+	watch_ignore?: string[];
+	/** Self-edit suppression window in ms after a Cue run writes files in projectRoot (default 3000). */
+	self_edit_cooldown_ms?: number;
+	/** Explicitly opt into allowing a file.changed subscription to retrigger on Cue-initiated edits (Tier 2). */
+	allow_self_retrigger?: boolean;
+	/** Per-subscription sliding-window rate limit override (runs per hour). */
+	max_runs_per_hour?: number;
 }
 
 /** Global Cue settings */
@@ -527,6 +566,28 @@ export interface CueSettings {
 	 * Defaults to 3 (`DEFAULT_CUE_FAILURE_ALERT_THRESHOLD`).
 	 */
 	failure_alert_threshold?: number;
+	/** Requested boundary preset hint (evaluated against host preset and enterprise ceiling). */
+	preset?: CueBoundaryPreset;
+	/** Max concurrent Cue runs across all sessions/agents in this Maestro instance. */
+	max_global_concurrent?: number;
+	/** Max chain hops from root trigger (replaces hardcoded MAX_CHAIN_DEPTH=10). */
+	max_chain_depth?: number;
+	/** Max total runs spawned within a single chainRootId tree (default 25). */
+	max_chain_runs?: number;
+	/** Sliding-window cap on runs per hour per subscription (default 60). */
+	max_runs_per_hour?: number;
+	/** Consecutive failures before tripping subscription circuit breaker (default 5). */
+	circuit_breaker_failures?: number;
+	/** Cooldown in minutes after circuit breaker trips before half-open probe (default 15). */
+	circuit_breaker_cooldown_minutes?: number;
+	/** Rolling 24h USD spend cap across Cue runs. */
+	max_cost_usd_per_day?: number;
+	/** Rolling 24h token cap fallback when providers omit USD cost (default 2000000). */
+	max_tokens_per_day?: number;
+	/** Behavior when 0DIN SusFactor is unreachable or unconfigured. */
+	susfactor_fail_mode?: CueSusFactorFailMode;
+	/** Max characters scored and injected for external bodies/comments (default 20000). */
+	susfactor_max_chars?: number;
 }
 
 /** Highest accepted `settings.max_concurrent_commands`. */
@@ -598,7 +659,14 @@ export interface CueEvent {
 }
 
 /** Status of a Cue run */
-export type CueRunStatus = 'running' | 'completed' | 'failed' | 'timeout' | 'stopped';
+export type CueRunStatus =
+	| 'running'
+	| 'completed'
+	| 'failed'
+	| 'timeout'
+	| 'stopped'
+	| 'paused_policy'
+	| 'blocked_policy';
 
 /** Result of a completed (or failed/timed-out) Cue run */
 export interface CueRunResult {
@@ -648,6 +716,10 @@ export interface CueRunResult {
 	 * output never produced one.
 	 */
 	usage?: UsageStats | null;
+	/** Authenticated receipt ID from `policy-receipts.sqlite` when a policy event governed this run. */
+	policyReceiptId?: string | null;
+	/** Canonical `policyId` associated with a `paused_policy`, `blocked_policy`, or waived run. */
+	policyId?: string | null;
 }
 
 /** Status summary for a Cue-enabled session */

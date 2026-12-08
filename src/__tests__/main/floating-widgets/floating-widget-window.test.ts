@@ -77,6 +77,10 @@ vi.mock('electron', async () => {
 	}
 	return {
 		BrowserWindow: MockBrowserWindow,
+		systemPreferences: {
+			subscribeWorkspaceNotification: vi.fn(() => 1),
+			unsubscribeWorkspaceNotification: vi.fn(),
+		},
 		screen: {
 			getCursorScreenPoint: () => ({ x: 0, y: 0 }),
 			getDisplayNearestPoint: () => ({ workArea: WORK_AREA }),
@@ -189,13 +193,21 @@ describe('floating widget window lifecycle', () => {
 		);
 	});
 
-	it('floats on every workspace, full screen included', () => {
+	it('floats on every ordinary desktop, and enters a full-screen space only when shown', () => {
 		const { deps } = makeDeps();
-		createFloatingWidgetWindow(GAUGE, deps).ensureCreated();
+		const widget = createFloatingWidgetWindow(GAUGE, deps);
+		widget.ensureCreated();
 		const win = lastWindow();
 		expect(win.options).toMatchObject({ type: 'panel', frame: false, show: false });
 		expect(win.setAlwaysOnTop).toHaveBeenCalledWith(true, 'floating');
-		expect(win.setVisibleOnAllWorkspaces).toHaveBeenCalledWith(true, {
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
+			visibleOnFullScreen: false,
+			skipTransformProcessType: true,
+		});
+
+		widget.show();
+		paint(win);
+		expect(win.setVisibleOnAllWorkspaces).toHaveBeenLastCalledWith(true, {
 			visibleOnFullScreen: true,
 			skipTransformProcessType: true,
 		});

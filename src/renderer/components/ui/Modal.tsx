@@ -105,6 +105,12 @@ export interface ModalProps {
 	priority: number;
 	/** Callback when modal should close (via X button, Escape, or backdrop click) */
 	onClose: () => void;
+	/**
+	 * Escape handler when Escape should do something short of closing first
+	 * (clear a search box, then close on the next press). Defaults to `onClose`;
+	 * the X button and a backdrop click still call `onClose`.
+	 */
+	onEscape?: () => void;
 	/** Modal content */
 	children: ReactNode;
 	/** Optional footer content (typically action buttons) */
@@ -196,8 +202,11 @@ export interface ModalProps {
 	minSize?: Partial<ModalSize>;
 	/** Maximum resizable frame size in pixels before viewport clamping. */
 	maxSize?: Partial<ModalSize>;
-	/**
-	 * Render as a floating, non-blocking window instead of a centered dialog.
+	/** Dialog ARIA role. Defaults to 'dialog'. Use 'alertdialog' for security/critical consent modals. */
+	role?: 'dialog' | 'alertdialog';
+	/** Optional element ID describing the modal body (wired to aria-describedby). */
+	ariaDescribedBy?: string;
+	/** Render as a floating, non-blocking window instead of a centered dialog.
 	 * See ModalFloatingConfig. Pass `null`/omit for the normal docked dialog.
 	 */
 	floating?: ModalFloatingConfig | null;
@@ -239,6 +248,7 @@ export function Modal({
 	subtitle,
 	priority,
 	onClose,
+	onEscape,
 	children,
 	footer,
 	customHeader,
@@ -265,6 +275,8 @@ export function Modal({
 	defaultSize,
 	minSize,
 	maxSize,
+	role = 'dialog',
+	ariaDescribedBy,
 	floating = null,
 }: ModalProps) {
 	const isFloating = floating !== null;
@@ -295,7 +307,7 @@ export function Modal({
 	// passively: it sits BESIDE the app rather than over it, so blocking the
 	// app's shortcuts or trapping focus would make the rest of Maestro go dead
 	// while the window is merely open.
-	useModalLayer(priority, title, onClose, {
+	useModalLayer(priority, title, onEscape ?? onClose, {
 		...layerOptions,
 		enabled: (layerOptions?.enabled ?? true) && !hidden,
 		...(isFloating
@@ -358,9 +370,10 @@ export function Modal({
 					: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
 			}
 			style={{ zIndex, ...(hidden ? { display: 'none' } : null) }}
-			role="dialog"
+			role={role}
 			aria-modal={isFloating ? undefined : 'true'}
 			aria-label={title}
+			aria-describedby={ariaDescribedBy}
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
 			tabIndex={-1}

@@ -43,6 +43,8 @@ import {
 	type LingerState,
 } from '../services/host-linger';
 import { startRuntimeHost, type RunningHost } from '../services/runtime-host';
+import { setMaestroLibOpenCodeEnvAdjuster } from '../../shared/maestro-lib/host';
+import { withOpenCodeUserDenyRules } from '../../main/agents/opencode-config';
 
 export interface HostCommandOptions {
 	dataDir?: string;
@@ -424,6 +426,8 @@ async function runForeground(
 	process.env.MAESTRO_USER_DATA = paths.userDataDir;
 	const logFile = hostLogFilePath(paths.userDataDir);
 	setMaestroLibLogger(createFileLogger(logFile));
+	// A hosted OpenCode agent keeps the user's own deny rules over Maestro's auto-approve (#2265).
+	setMaestroLibOpenCodeEnvAdjuster(withOpenCodeUserDenyRules);
 
 	let host;
 	try {

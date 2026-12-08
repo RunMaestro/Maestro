@@ -27,6 +27,7 @@ import type {
 	ClosedTabCommandRequest,
 	ClosedTabCommandResult,
 } from '../../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -499,6 +500,13 @@ export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<S
 export type ClosedTabCommandCallback = (
 	request: ClosedTabCommandRequest
 ) => Promise<ClosedTabCommandResult>;
+/**
+ * One Recall verb (`maestro-cli recall search` / `recall open`), forwarded to
+ * the renderer, which holds the corpus: the main window for a search, the
+ * owning window for an open. Resolves rather than rejects on a miss, for the
+ * same reason `SnoozeCommandCallback` does.
+ */
+export type RecallCommandCallback = (request: RecallCommandRequest) => Promise<RecallCommandResult>;
 /**
  * One message-pin verb (`maestro-cli tab pins ...`), forwarded to the renderer
  * that owns the agent - pins live on its tab - and answered with the tab's
@@ -1791,6 +1799,11 @@ export type TriggerCueSubscriptionCallback = (
 	prompt?: string,
 	sourceAgentId?: string
 ) => Promise<boolean>;
+export type CueParityActionCallback = (
+	action: string,
+	payload: Record<string, unknown>,
+	actor: { cli: boolean; clientId?: string }
+) => Promise<unknown>;
 
 // =============================================================================
 // Usage Dashboard Types

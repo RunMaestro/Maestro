@@ -67,6 +67,11 @@ describe('scanTaskFilesNow on a real tree', () => {
 		expect(scanned('**/.next/*.md')).toEqual(['.next/cache.md', 'app/.next/nested.md']);
 	});
 
+	const realSetTimeout = globalThis.setTimeout;
+	const flushRealIo = async () => {
+		await new Promise<void>((resolve) => realSetTimeout(resolve, 40));
+	};
+
 	it.each(['tasks/**/*.md', '!docs/**/*.md'])(
 		'fires for new and returning task files after startup with %s',
 		async (watchGlob) => {
@@ -82,17 +87,21 @@ describe('scanTaskFilesNow on a real tree', () => {
 			});
 			try {
 				await vi.advanceTimersByTimeAsync(2_000);
+				await flushRealIo();
 				expect(onEvent).not.toHaveBeenCalled();
 				fs.unlinkSync(path.join(root, 'tasks/a.md'));
 				await vi.advanceTimersByTimeAsync(60_000);
+				await flushRealIo();
 				write('tasks/a.md', `${TASK}- [ ] returned\n`);
 				write('tasks/new.md');
 				await vi.advanceTimersByTimeAsync(60_000);
+				await flushRealIo();
 				expect(onEvent.mock.calls.map(([event]) => event.payload.filename).sort()).toEqual([
 					'a.md',
 					'new.md',
 				]);
 				await vi.advanceTimersByTimeAsync(60_000);
+				await flushRealIo();
 				expect(onEvent).toHaveBeenCalledTimes(2);
 			} finally {
 				stop();
@@ -126,11 +135,14 @@ describe('scanTaskFilesNow on a real tree', () => {
 			});
 			try {
 				await vi.advanceTimersByTimeAsync(2_000); // seeds both files
+				await flushRealIo();
 				fs.chmodSync(locked, 0o000);
 				await vi.advanceTimersByTimeAsync(60_000); // sub/ unreadable
+				await flushRealIo();
 				fs.chmodSync(locked, 0o755);
 				fs.writeFileSync(path.join(locked, 'x.md'), `${TASK}- [ ] another\n`);
 				await vi.advanceTimersByTimeAsync(60_000);
+				await flushRealIo();
 				// Had its hash been dropped, this change would be seeded in silence.
 				expect(events.map((e) => path.basename(String(e.payload.path)))).toEqual(['x.md']);
 			} finally {

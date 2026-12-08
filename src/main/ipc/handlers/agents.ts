@@ -78,6 +78,7 @@ import {
 	resolveSshLaunchTarget,
 } from '../../../shared/maestro-lib/launch/ssh-remote-resolver';
 import { MaestroSettings } from './persistence';
+import { getSshRemoteById as getSshRemoteByIdFromStore } from '../../stores';
 import { captureException } from '../../utils/sentry';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import {
@@ -655,20 +656,11 @@ export type ProcessManagerForAgents = ProcessLivenessProbe & {
 
 /**
  * Get SSH remote configuration by ID from the settings store.
- * Returns undefined if not found or store not provided.
+ * Returns undefined if not found.
  * Note: Does not check the 'enabled' flag - if user explicitly selects a remote, we should try to use it.
  */
-function getSshRemoteById(
-	store: Store<MaestroSettings> | undefined,
-	sshRemoteId: string
-): SshRemoteConfig | undefined {
-	if (!store) {
-		logger.warn(`${LOG_CONTEXT} Settings store not available for SSH remote lookup`, LOG_CONTEXT);
-		return undefined;
-	}
-
-	const sshRemotes = store.get('sshRemotes', []) as SshRemoteConfig[];
-	const config = sshRemotes.find((r) => r.id === sshRemoteId);
+function getSshRemoteById(sshRemoteId: string): SshRemoteConfig | undefined {
+	const config = getSshRemoteByIdFromStore(sshRemoteId);
 
 	if (!config) {
 		logger.warn(`${LOG_CONTEXT} SSH remote not found: ${sshRemoteId}`, LOG_CONTEXT);
@@ -1102,7 +1094,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 	// returns every agent as unavailable with the reason, never this machine's agents: the
 	// caller asked about the remote, and this machine's answer would be the wrong one.
 	const detectAgentsOnRemote = async (sshRemoteId: string) => {
-		const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+		const sshConfig = getSshRemoteById(sshRemoteId);
 		if (!sshConfig) {
 			// Return all agents as unavailable with error info instead of throwing
 			logger.warn(
@@ -1252,7 +1244,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 
 			// If SSH remote ID provided, detect agent on remote host
 			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					logger.warn(`SSH remote not found or disabled: ${sshRemoteId}`, LOG_CONTEXT);
 					// Return the agent definition with unavailable status
@@ -2023,7 +2015,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				return discoverAgentModels(
 					{
 						getAgentDetector: () => requireDependency(getAgentDetector, 'Agent detector'),
-						getSshRemote: (id) => getSshRemoteById(settingsStore, id),
+						getSshRemote: (id) => getSshRemoteById(id),
 					},
 					{ agentId, forceRefresh: forceRefresh ?? false, sshRemoteId }
 				);
@@ -2168,7 +2160,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 
 				// SSH remote: discover OpenCode commands from remote host
 				if (agentId === 'opencode' && sshRemoteId) {
-					const sshRemote = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshRemote = getSshRemoteById(sshRemoteId);
 					if (!sshRemote) {
 						logger.warn(
 							`SSH remote ${sshRemoteId} not found for slash command discovery`,
@@ -2187,7 +2179,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					sshRemoteId &&
 					(agentId === 'claude-code' || agentId === 'codex' || agentId === 'antigravity')
 				) {
-					const sshRemote = getSshRemoteById(settingsStore, sshRemoteId);
+					const sshRemote = getSshRemoteById(sshRemoteId);
 					// A remote the user switched off is not asked: no SSH connection starts.
 					if (sshRemote?.enabled === false) {
 						logger.info(
@@ -2425,7 +2417,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 				if (!sshRemoteId) {
 					return null;
 				}
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					return null;
 				}
@@ -2462,7 +2454,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			capabilitySnapshots.clear(agentId, sshRemoteId);
 
 			if (sshRemoteId) {
-				const sshConfig = getSshRemoteById(settingsStore, sshRemoteId);
+				const sshConfig = getSshRemoteById(sshRemoteId);
 				if (!sshConfig) {
 					capabilitySnapshots.markFailed(
 						agentId,

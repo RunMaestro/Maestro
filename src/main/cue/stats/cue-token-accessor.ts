@@ -413,6 +413,11 @@ export function getAgentTypesForSessions(maestroSessionIds: string[]): Map<strin
 	return result;
 }
 
+export {
+	extractRunBudgetContribution,
+	type CueRunBudgetContribution,
+} from '../policy/cue-runtime-guards';
+
 /**
  * Clear the in-memory token-summary cache. Intended for tests and explicit
  * invalidation flows; production callers should rely on the 30s TTL.

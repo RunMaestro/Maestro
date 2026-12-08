@@ -1171,10 +1171,10 @@ subscriptions:
 			);
 		});
 
-		it('rejects max_concurrent above 10', () => {
+		it('rejects max_concurrent above 16', () => {
 			const result = validateCueConfig({
 				subscriptions: [],
-				settings: { max_concurrent: 11 },
+				settings: { max_concurrent: 17 },
 			});
 			expect(result.valid).toBe(false);
 			expect(result.errors).toEqual(
@@ -1958,11 +1958,28 @@ subscriptions:
 						name: 'pr-review',
 						event: 'webhook.received',
 						prompt: 'Review',
-						webhook: { secret: 'shhh', signature_header: 'X-Hub-Signature-256' },
+						webhook: { secret: 'shhh-super-secret-16', signature_header: 'X-Hub-Signature-256' },
 					},
 				],
 			});
 			expect(result.valid).toBe(true);
+		});
+
+		it('rejects a literal webhook secret shorter than 16 characters', () => {
+			const result = validateCueConfig({
+				subscriptions: [
+					{
+						name: 'pr-review',
+						event: 'webhook.received',
+						prompt: 'Review',
+						webhook: { secret: 'short-secret', signature_header: 'X-Hub-Signature-256' },
+					},
+				],
+			});
+			expect(result.valid).toBe(false);
+			expect(result.errors).toEqual(
+				expect.arrayContaining([expect.stringContaining('at least 16 characters')])
+			);
 		});
 
 		it('requires a webhook block', () => {

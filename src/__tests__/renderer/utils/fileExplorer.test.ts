@@ -292,10 +292,11 @@ describe('fileExplorer utils', () => {
 			);
 		});
 
-		it('passes the truncation flag and file count through', async () => {
+		it('passes the truncation flag, alwaysVisibleTruncatedOnly, and file count through', async () => {
 			vi.mocked(window.maestro.fs.readDirTree).mockResolvedValueOnce({
 				tree: [{ name: 'a.txt', type: 'file' }],
 				truncated: true,
+				alwaysVisibleTruncatedOnly: true,
 				filesFound: 1,
 				directoriesScanned: 1,
 			});
@@ -303,7 +304,30 @@ describe('fileExplorer utils', () => {
 			const result = await loadFileTreeRaw('/project', 5, 0, undefined, undefined, undefined, 1);
 
 			expect(result.truncated).toBe(true);
+			expect(result.alwaysVisibleTruncatedOnly).toBe(true);
 			expect(result.filesFound).toBe(1);
+		});
+
+		it('forwards alwaysVisibleMaxEntries (including null for Load all) to readDirTree', async () => {
+			vi.mocked(window.maestro.fs.readDirTree).mockResolvedValueOnce(scanResult([]));
+
+			await loadFileTree(
+				'/project',
+				5,
+				0,
+				undefined,
+				undefined,
+				{ alwaysVisibleMaxEntries: null },
+				Number.POSITIVE_INFINITY
+			);
+
+			expect(window.maestro.fs.readDirTree).toHaveBeenCalledWith(
+				'/project',
+				expect.objectContaining({
+					maxEntries: undefined,
+					alwaysVisibleMaxEntries: null,
+				})
+			);
 		});
 
 		it('reports scan totals to onProgress', async () => {
@@ -934,6 +958,38 @@ describe('fileExplorer utils', () => {
 			});
 
 			expect(result.truncated).toBe(true);
+			expect(result.alwaysVisibleTruncatedOnly).toBe(true);
+		});
+
+		it('lifts the remote .maestro cap when alwaysVisibleMaxEntries is overridden or null (Load all)', async () => {
+			const listTreeMock = window.maestro.fs.listTreeRemote as ReturnType<typeof vi.fn>;
+			listTreeMock
+				.mockResolvedValueOnce({ directories: ['p'], files: [], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: [], truncated: false })
+				.mockResolvedValueOnce({ directories: [], files: ['x.md'], truncated: false });
+
+			const result = await loadFileTreeRemoteBatched('/project', {
+				maxDepth: 1,
+				maxEntries: Number.POSITIVE_INFINITY,
+				alwaysVisibleMaxEntries: null,
+				ignorePatterns: ['node_modules'],
+				honorGitignore: false,
+				sshRemoteId: 'remote-1',
+				expandedPaths: ['.maestro/p'],
+			});
+
+			expect(listTreeMock).toHaveBeenNthCalledWith(1, '/project/.maestro', 'remote-1', {
+				maxDepth: 1,
+				ignorePatterns: [],
+				maxFiles: undefined,
+			});
+			expect(listTreeMock).toHaveBeenNthCalledWith(3, '/project/.maestro/p', 'remote-1', {
+				maxDepth: 1,
+				ignorePatterns: [],
+				maxFiles: undefined,
+			});
+			expect(result.truncated).toBe(false);
+			expect(result.alwaysVisibleTruncatedOnly).toBeUndefined();
 		});
 
 		it('caps an expanded .maestro folder listing and reports its truncation', async () => {

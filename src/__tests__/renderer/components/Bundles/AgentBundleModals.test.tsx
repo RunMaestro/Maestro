@@ -190,12 +190,17 @@ describe('AgentImportModal', () => {
 				bundlePath: '/tmp/reviewer.zip',
 				workspaces: { web: '/srv/web' },
 				groupId: 'g1',
+				refuseShellCommands: true,
+				allowShellCommands: false,
+				allowMcpCommands: false,
+				allowExecutables: false,
+				startPaused: true,
 				dryRun: true,
 			})
 		);
 	});
 
-	it('restores an exact copy into the folders it came from, and imports it portably when told to', async () => {
+	it('defaults exact-copy useLocal OFF and suggests original folders only after explicit opt-in', async () => {
 		api().inspect.mockResolvedValue({
 			ok: true,
 			bundlePath: '/tmp/reviewer.zip',
@@ -207,21 +212,34 @@ describe('AgentImportModal', () => {
 		});
 		renderImport('g1');
 
+		// Safe-by-default: useLocal is unchecked, so original local folder is NOT auto-mapped
+		const localCheckbox = await screen.findByTestId('bundle-opt-in-local');
+		expect(localCheckbox).not.toBeChecked();
+		expect(screen.getByText('not chosen')).toBeInTheDocument();
+		expect(api().import).not.toHaveBeenCalled();
+
+		// Explicit opt-in restores exact-copy workspace suggestion and dry-run plan
+		fireEvent.click(localCheckbox);
 		await waitFor(() =>
 			expect(api().import).toHaveBeenCalledWith({
 				bundlePath: '/tmp/reviewer.zip',
 				workspaces: { web: '/Users/me/web' },
 				groupId: 'g1',
+				refuseShellCommands: true,
+				allowShellCommands: false,
+				allowMcpCommands: false,
+				allowExecutables: false,
+				startPaused: true,
 				useLocal: true,
 				dryRun: true,
 			})
 		);
 		expect(await screen.findByText('Runs these binaries')).toBeInTheDocument();
-		expect(screen.getByText('Reviewer: /usr/local/bin/claude')).toBeInTheDocument();
+		expect(screen.getAllByText('Reviewer: /usr/local/bin/claude').length).toBeGreaterThanOrEqual(1);
 
-		// Declined: the folder is no longer suggested, so the dry run waits for one.
+		// Unchecking clears the suggested folder again
 		api().import.mockClear();
-		fireEvent.click(screen.getByRole('checkbox', { name: /Restore machine settings/ }));
+		fireEvent.click(localCheckbox);
 		expect(await screen.findByText('not chosen')).toBeInTheDocument();
 		expect(api().import).not.toHaveBeenCalled();
 	});

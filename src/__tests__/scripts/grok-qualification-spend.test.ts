@@ -148,10 +148,14 @@ vi.mock('../../../src/shared/contextCompaction', async (importOriginal) => {
 });
 const WORKSPACE = path.resolve(__dirname, '../../..');
 
-/** A priced stand-in model (the price table knows no Grok model). */
+/** A priced stand-in model with an exact table entry. */
 const PRICED = 'claude-haiku-4-5';
-/** A model the canonical price table does not know: its cost is unknown, never the default tier. */
-const UNPRICED = 'grok-4-fast';
+/**
+ * A model the canonical price table does not know, by key, alias or family
+ * (every `grok-*` id now prices off the Grok line): its cost is unknown, never
+ * the default tier.
+ */
+const UNPRICED = 'mistral-large-3';
 const ENDPOINT = 'https://api.x.ai';
 const NOW = new Date('2026-11-01T12:00:00.000Z');
 const at = (seconds: number) => new Date(NOW.getTime() + seconds * 1000);

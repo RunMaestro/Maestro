@@ -27,6 +27,8 @@
 // here only has to tell the real dialog apart from its wording quoted in a
 // resumed conversation, and wait until the dialog is fully painted.
 
+import { readDialogShape, type DialogShape } from './dialog-shape';
+
 /** The dialog's heading, in raw or ANSI-stripped-without-padding output. */
 export const ADD_DIR_PROMPT_REGEX = /Adding\s*a\s*new\s*directory/i;
 
@@ -42,13 +44,12 @@ const HEADING_ROW_REGEX = /Adding a new directory:?/i;
 // it (a resumed conversation about this very dialog, a code comment, a bullet)
 // has something in front of it.
 const HEADING_AT_ROW_START_REGEX = /^[\s│]*Adding a new directory:?/i;
-// One of the dialog's own options, highlighted or not, alone on its row.
-const OPTION_ROW_REGEX =
-	/^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:No,?\s*(?:exit|start\s*without\s*it)|Yes,?\s*add\s*it)[\s│]*$/i;
-const YES_OPTION_ROW_REGEX = /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*add\s*it[\s│]*$/i;
-const FOOTER_ROW_REGEX = /Enter\s*to\s*confirm|Esc\s*to\s*(?:cancel|exit)/i;
-// A selector or the input editor's prompt.
-const SELECTOR_ROW_REGEX = /^[\s│]*[›❯]/;
+const ADD_DIR_DIALOG_SHAPE: DialogShape = {
+	heading: HEADING_AT_ROW_START_REGEX,
+	option:
+		/^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:No,?\s*(?:exit|start\s*without\s*it)|Yes,?\s*add\s*it)[\s│]*$/i,
+	target: /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*add\s*it[\s│]*$/i,
+};
 
 /**
  * The directory the newest add-dir dialog on `screen` (a replayed grid, see
@@ -81,16 +82,9 @@ export function addDirPromptPaths(screen: string): string[] | null {
 }
 
 /**
- * What `screen` (a replayed grid) shows of claude's add-dir dialog:
- * - `none`: no dialog. Either the heading is absent, or it is text further up
- *   the screen: quoted mid-row, or followed by the input editor or by rows the
- *   dialog never draws. `--resume` repaints the conversation before the input
- *   editor, so a conversation that discussed this dialog puts its wording on
- *   the startup screen.
- * - `painting`: the heading starts a row and nothing contradicts a dialog yet,
- *   but its path or its options are not drawn.
- * - `shown`: the whole dialog is the last thing on screen, as claude leaves it
- *   while it waits for an answer.
+ * What `screen` (a replayed grid) shows of claude's add-dir dialog, read by its
+ * shape (see dialog-shape.ts). `painting` also covers a dialog whose options are
+ * drawn but whose path is not.
  */
 export type AddDirDialogRead =
 	| { kind: 'none' }
@@ -98,27 +92,8 @@ export type AddDirDialogRead =
 	| { kind: 'shown'; paths: string[] };
 
 export function readAddDirDialog(screen: string): AddDirDialogRead {
-	const rows = screen.split('\n');
-	let heading = -1;
-	for (let i = rows.length - 1; i >= 0; i -= 1) {
-		if (HEADING_AT_ROW_START_REGEX.test(rows[i])) {
-			heading = i;
-			break;
-		}
-	}
-	if (heading < 0) return { kind: 'none' };
-	const below = rows.slice(heading + 1);
-	const yes = below.findIndex((row) => YES_OPTION_ROW_REGEX.test(row));
-	if (yes < 0) {
-		const foreignSelector = below.some(
-			(row) => SELECTOR_ROW_REGEX.test(row) && !OPTION_ROW_REGEX.test(row)
-		);
-		return foreignSelector ? { kind: 'none' } : { kind: 'painting' };
-	}
-	const foreignTail = below
-		.slice(yes + 1)
-		.some((row) => row.trim() !== '' && !OPTION_ROW_REGEX.test(row) && !FOOTER_ROW_REGEX.test(row));
-	if (foreignTail) return { kind: 'none' };
-	const paths = addDirPromptPaths(rows.slice(heading).join('\n'));
+	const read = readDialogShape(screen, ADD_DIR_DIALOG_SHAPE);
+	if (read.kind !== 'shown') return read;
+	const paths = addDirPromptPaths(read.rows.join('\n'));
 	return paths ? { kind: 'shown', paths } : { kind: 'painting' };
 }

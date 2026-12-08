@@ -81,6 +81,8 @@ const STREAMS: TurnRecording[] = [
 	TWO_MESSAGES,
 	RECORDINGS.interleaved,
 	CAPTURED_RECORDINGS['captured-opencode-normal'],
+	// Antigravity's only normal turn is a capture now (no documented one).
+	CAPTURED_RECORDINGS['captured-antigravity-normal'],
 	...Object.values(DOCUMENTED_RECORDINGS),
 ];
 

@@ -5,18 +5,26 @@ import * as yaml from 'js-yaml';
 import {
 	type CueAction,
 	type CueAutoRunConfig,
+	type CueBoundaryPreset,
 	type CueCommand,
 	type CueConfig,
 	type CueGitHubLabelTarget,
 	type CueGitHubState,
 	type CueNotifyConfig,
+	type CuePermissionMode,
 	type CueScheduleDay,
 	type CueSettings,
+	type CueShellArgMode,
 	type CueSubscription,
+	type CueSusFactorFailMode,
 	type CueWebhookConfig,
+	CUE_BOUNDARY_PRESETS,
 	CUE_GITHUB_LABEL_TARGETS,
 	CUE_GITHUB_STATES,
+	CUE_PERMISSION_MODES,
 	CUE_SCHEDULE_DAYS,
+	CUE_SHELL_ARG_MODES,
+	CUE_SUSFACTOR_FAIL_MODES,
 	DEFAULT_CUE_SETTINGS,
 	resolveCommandLaneCap,
 	resolveFailureAlertThreshold,
@@ -40,7 +48,10 @@ export interface CueConfigDocument {
 	no_ancestor_fallback?: boolean;
 }
 
-function readPromptFile(projectRoot: string, promptFile: string): string | undefined {
+export function readContainedCuePromptFile(
+	projectRoot: string,
+	promptFile: string
+): string | undefined {
 	// Defense-in-depth path containment: the YAML that specifies `prompt_file`
 	// is project-owned, but a typo or hand-edit of `../../etc/passwd` should not
 	// cause an arbitrary host file to be slurped and later substituted into an
@@ -177,7 +188,65 @@ function normalizeWebhook(webhookValue: unknown): CueWebhookConfig | undefined {
  * CueCommand or undefined if the field is missing or shaped incorrectly (the
  * validator will flag invalid shapes; we just don't surface garbage).
  */
-function normalizeCommand(rawCommand: unknown): CueCommand | undefined {
+function asShellArgMode(value: unknown): CueShellArgMode | undefined {
+	return typeof value === 'string' && (CUE_SHELL_ARG_MODES as readonly string[]).includes(value)
+		? (value as CueShellArgMode)
+		: undefined;
+}
+
+function asPermissionMode(value: unknown): CuePermissionMode | undefined {
+	return typeof value === 'string' && (CUE_PERMISSION_MODES as readonly string[]).includes(value)
+		? (value as CuePermissionMode)
+		: undefined;
+}
+
+function asBoundaryPreset(value: unknown): CueBoundaryPreset | undefined {
+	return typeof value === 'string' && (CUE_BOUNDARY_PRESETS as readonly string[]).includes(value)
+		? (value as CueBoundaryPreset)
+		: undefined;
+}
+
+function asSusFactorFailMode(value: unknown): CueSusFactorFailMode | undefined {
+	return typeof value === 'string' &&
+		(CUE_SUSFACTOR_FAIL_MODES as readonly string[]).includes(value)
+		? (value as CueSusFactorFailMode)
+		: undefined;
+}
+
+function asPositiveInteger(value: unknown): number | undefined {
+	return typeof value === 'number' &&
+		Number.isFinite(value) &&
+		Number.isInteger(value) &&
+		value >= 1
+		? value
+		: undefined;
+}
+
+function asNonNegativeInteger(value: unknown): number | undefined {
+	return typeof value === 'number' &&
+		Number.isFinite(value) &&
+		Number.isInteger(value) &&
+		value >= 0
+		? value
+		: undefined;
+}
+
+function asPositiveFinite(value: unknown): number | undefined {
+	return typeof value === 'number' && Number.isFinite(value) && value > 0 ? value : undefined;
+}
+
+function asStringList(value: unknown): string[] | undefined {
+	if (!Array.isArray(value) || !value.every((entry: unknown) => typeof entry === 'string')) {
+		return undefined;
+	}
+	const cleaned = (value as string[]).map((entry) => entry.trim()).filter(Boolean);
+	return cleaned.length > 0 ? cleaned : undefined;
+}
+
+function normalizeCommand(
+	rawCommand: unknown,
+	subscriptionShellArgMode?: CueShellArgMode
+): CueCommand | undefined {
 	if (!rawCommand || typeof rawCommand !== 'object' || Array.isArray(rawCommand)) {
 		return undefined;
 	}
@@ -187,7 +256,12 @@ function normalizeCommand(rawCommand: unknown): CueCommand | undefined {
 		// validator. Without this, a normalized `{ mode: 'shell', shell: '' }`
 		// could reach the executor and fail with a generic "no shell command"
 		// error after validation has already passed.
-		return { mode: 'shell', shell: cmd.shell };
+		const shellArgMode = subscriptionShellArgMode ?? asShellArgMode(cmd.shell_arg_mode);
+		return {
+			mode: 'shell',
+			shell: cmd.shell,
+			...(shellArgMode ? { shell_arg_mode: shellArgMode } : {}),
+		};
 	}
 	if (cmd.mode === 'cli' && cmd.cli && typeof cmd.cli === 'object' && !Array.isArray(cmd.cli)) {
 		const cli = cmd.cli as Record<string, unknown>;
@@ -315,13 +389,14 @@ function normalizeSubscription(
 		sub.action === 'autorun'
 			? (sub.action as CueAction)
 			: undefined;
-	const command = normalizeCommand(sub.command);
+	const shellArgMode = asShellArgMode(sub.shell_arg_mode);
+	const command = normalizeCommand(sub.command, shellArgMode);
 	const notify = normalizeNotify(sub.notify);
 	const autoRun = normalizeAutoRun(sub.auto_run);
 
 	const resolvedPrompt =
 		promptSpec.inline ??
-		(promptSpec.file ? (readPromptFile(projectRoot, promptSpec.file) ?? '') : '');
+		(promptSpec.file ? (readContainedCuePromptFile(projectRoot, promptSpec.file) ?? '') : '');
 	// For command actions, the dispatcher uses `prompt` only as a sentinel that
 	// the subscription has work to do. Back-fill from the command spec so the
 	// subscription isn't silently dropped by the "no prompt → skip" gate.
@@ -343,7 +418,9 @@ function normalizeSubscription(
 				: resolvedPrompt;
 	const outputPrompt =
 		outputPromptSpec?.inline ??
-		(outputPromptSpec?.file ? readPromptFile(projectRoot, outputPromptSpec.file) : undefined);
+		(outputPromptSpec?.file
+			? readContainedCuePromptFile(projectRoot, outputPromptSpec.file)
+			: undefined);
 
 	// Resolve per-agent fan-out prompts. `fan_out_prompt_files` takes
 	// precedence over inline `fan_out_prompts` - each slot is expanded from
@@ -364,7 +441,7 @@ function normalizeSubscription(
 			: undefined;
 	const resolvedFanOutPrompts = fanOutPromptFiles
 		? fanOutPromptFiles.map((filePath, i) => {
-				const fromFile = readPromptFile(projectRoot, filePath);
+				const fromFile = readContainedCuePromptFile(projectRoot, filePath);
 				if (typeof fromFile === 'string') return fromFile;
 				// File missing/unreadable - fall back to the inline array at
 				// the same index (if a caller dual-wrote both) or an empty
@@ -383,6 +460,7 @@ function normalizeSubscription(
 		output_prompt: outputPrompt,
 		action,
 		command,
+		...(shellArgMode ? { shell_arg_mode: shellArgMode } : {}),
 		auto_run: autoRun,
 		interval_minutes: typeof sub.interval_minutes === 'number' ? sub.interval_minutes : undefined,
 		schedule_times:
@@ -535,6 +613,35 @@ function normalizeSubscription(
 			sub.fan_out_node_keys.every((value: unknown) => typeof value === 'string')
 				? (sub.fan_out_node_keys as string[])
 				: undefined,
+		...(() => {
+			const policyFields: Partial<CueSubscription> = {};
+			const permissionMode = asPermissionMode(sub.permission_mode);
+			if (permissionMode) policyFields.permission_mode = permissionMode;
+			const sourceOutputMaxChars = asPositiveInteger(sub.source_output_max_chars);
+			if (sourceOutputMaxChars !== undefined)
+				policyFields.source_output_max_chars = sourceOutputMaxChars;
+			const maxOutputChars = asPositiveInteger(sub.max_output_chars);
+			if (maxOutputChars !== undefined) policyFields.max_output_chars = maxOutputChars;
+			const webhookBodyMaxChars = asPositiveInteger(sub.webhook_body_max_chars);
+			if (webhookBodyMaxChars !== undefined)
+				policyFields.webhook_body_max_chars = webhookBodyMaxChars;
+			const cliSendTimeoutMs = asPositiveInteger(sub.cli_send_timeout_ms);
+			if (cliSendTimeoutMs !== undefined) policyFields.cli_send_timeout_ms = cliSendTimeoutMs;
+			const fileDebounceMs = asNonNegativeInteger(sub.file_debounce_ms);
+			if (fileDebounceMs !== undefined) policyFields.file_debounce_ms = fileDebounceMs;
+			const debounceMs = asNonNegativeInteger(sub.debounce_ms);
+			if (debounceMs !== undefined) policyFields.debounce_ms = debounceMs;
+			const watchIgnore = asStringList(sub.watch_ignore);
+			if (watchIgnore) policyFields.watch_ignore = watchIgnore;
+			const selfEditCooldownMs = asNonNegativeInteger(sub.self_edit_cooldown_ms);
+			if (selfEditCooldownMs !== undefined) policyFields.self_edit_cooldown_ms = selfEditCooldownMs;
+			if (typeof sub.allow_self_retrigger === 'boolean') {
+				policyFields.allow_self_retrigger = sub.allow_self_retrigger;
+			}
+			const maxRunsPerHour = asPositiveInteger(sub.max_runs_per_hour);
+			if (maxRunsPerHour !== undefined) policyFields.max_runs_per_hour = maxRunsPerHour;
+			return policyFields;
+		})(),
 	};
 }
 
@@ -596,6 +703,38 @@ export function normalizeSettings(rawSettings: Record<string, unknown> | undefin
 		failure_alert_threshold: resolveFailureAlertThreshold(
 			rawSettings as Partial<CueSettings> | undefined
 		),
+		...(() => {
+			const policySettings: Partial<CueSettings> = {};
+			const preset = asBoundaryPreset(rawSettings?.preset);
+			if (preset) policySettings.preset = preset;
+			const maxGlobalConcurrent = asPositiveInteger(rawSettings?.max_global_concurrent);
+			if (maxGlobalConcurrent !== undefined)
+				policySettings.max_global_concurrent = maxGlobalConcurrent;
+			const maxChainDepth = asPositiveInteger(rawSettings?.max_chain_depth);
+			if (maxChainDepth !== undefined) policySettings.max_chain_depth = maxChainDepth;
+			const maxChainRuns = asPositiveInteger(rawSettings?.max_chain_runs);
+			if (maxChainRuns !== undefined) policySettings.max_chain_runs = maxChainRuns;
+			const maxRunsPerHour = asPositiveInteger(rawSettings?.max_runs_per_hour);
+			if (maxRunsPerHour !== undefined) policySettings.max_runs_per_hour = maxRunsPerHour;
+			const circuitBreakerFailures = asPositiveInteger(rawSettings?.circuit_breaker_failures);
+			if (circuitBreakerFailures !== undefined)
+				policySettings.circuit_breaker_failures = circuitBreakerFailures;
+			const circuitBreakerCooldownMinutes = asPositiveInteger(
+				rawSettings?.circuit_breaker_cooldown_minutes
+			);
+			if (circuitBreakerCooldownMinutes !== undefined) {
+				policySettings.circuit_breaker_cooldown_minutes = circuitBreakerCooldownMinutes;
+			}
+			const maxCostUsdPerDay = asPositiveFinite(rawSettings?.max_cost_usd_per_day);
+			if (maxCostUsdPerDay !== undefined) policySettings.max_cost_usd_per_day = maxCostUsdPerDay;
+			const maxTokensPerDay = asPositiveInteger(rawSettings?.max_tokens_per_day);
+			if (maxTokensPerDay !== undefined) policySettings.max_tokens_per_day = maxTokensPerDay;
+			const susfactorFailMode = asSusFactorFailMode(rawSettings?.susfactor_fail_mode);
+			if (susfactorFailMode) policySettings.susfactor_fail_mode = susfactorFailMode;
+			const susfactorMaxChars = asPositiveInteger(rawSettings?.susfactor_max_chars);
+			if (susfactorMaxChars !== undefined) policySettings.susfactor_max_chars = susfactorMaxChars;
+			return policySettings;
+		})(),
 	};
 }
 

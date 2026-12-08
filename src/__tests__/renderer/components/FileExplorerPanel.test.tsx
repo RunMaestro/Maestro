@@ -493,6 +493,46 @@ describe('FileExplorerPanel', () => {
 			fireEvent.click(screen.getByLabelText('Show file scan warning'));
 			expect(screen.getByText('Unable to load all files into the file panel.')).toBeInTheDocument();
 		});
+
+		it('passes the configured cap on Load more when truncated solely by .maestro cap', () => {
+			const refreshFileTree = vi.fn().mockResolvedValue(undefined);
+			render(
+				<FileExplorerPanel
+					{...defaultProps}
+					refreshFileTree={refreshFileTree}
+					session={createMockSession({
+						fileTreeTruncated: true,
+						fileTreeLoadedCap: 100_000,
+						fileTreeMaestroTruncatedCap: 20_000,
+					})}
+				/>
+			);
+			expect(
+				screen.getByText('Scan stopped at 20,000 entries inside .maestro to protect memory.')
+			).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Load more (100,000)'));
+			expect(refreshFileTree).toHaveBeenCalledWith(expect.any(String), {
+				maxEntriesOverride: 100_000,
+			});
+		});
+
+		it('falls back to a finite cap on Load more if fileTreeLoadedCap is non-finite', () => {
+			const refreshFileTree = vi.fn().mockResolvedValue(undefined);
+			render(
+				<FileExplorerPanel
+					{...defaultProps}
+					refreshFileTree={refreshFileTree}
+					session={createMockSession({
+						fileTreeTruncated: true,
+						fileTreeLoadedCap: Number.POSITIVE_INFINITY,
+					})}
+				/>
+			);
+			fireEvent.click(screen.getByText('Load more'));
+			expect(refreshFileTree).toHaveBeenCalledWith(expect.any(String), {
+				maxEntriesOverride: 200_000,
+			});
+		});
 	});
 
 	describe('Files Pane icon themes', () => {
@@ -3841,7 +3881,9 @@ describe('FileExplorerPanel', () => {
 			// The container-query wrapper drives the narrow-width icon swap in index.css
 			const bar = container.querySelector('.file-stats-container');
 			expect(bar).not.toBeNull();
-			expect(bar!.textContent).toContain('3,356');
+			// Counts render in short form; the exact number lives in the tooltip
+			expect(bar!.textContent).toContain('3.4K');
+			expect(bar!.textContent).not.toContain('3,356');
 			expect(bar!.textContent).toContain('398');
 			// Label words carry the drop class; icons carry the show class
 			expect(bar!.querySelectorAll('.file-stats-label').length).toBe(3);
@@ -3856,6 +3898,18 @@ describe('FileExplorerPanel', () => {
 			expect(bar.querySelector('[title="3,356 files"]')).not.toBeNull();
 			expect(bar.querySelector('[title="398 folders"]')).not.toBeNull();
 			expect(bar.querySelector('[title^="Total size:"]')).not.toBeNull();
+		});
+
+		it('shortens large counts and keeps the exact value in the tooltip', () => {
+			const session = createMockSession({
+				fileTreeStats: { fileCount: 222_415, folderCount: 46_415, totalSize: 1024 },
+			});
+			const { container } = render(<FileExplorerPanel {...defaultProps} session={session} />);
+			const bar = container.querySelector('.file-stats-container')!;
+			expect(bar.textContent).toContain('222.4K');
+			expect(bar.textContent).toContain('46.4K');
+			expect(bar.querySelector('[title="222,415 files"]')).not.toBeNull();
+			expect(bar.querySelector('[title="46,415 folders"]')).not.toBeNull();
 		});
 
 		it('does not render the stats bar without fileTreeStats', () => {
@@ -3929,18 +3983,18 @@ describe('FileExplorerPanel', () => {
 			expect(panelHtml('hosted', stats as Partial<Session>)).toBe(local);
 		});
 
-		it('draws a capped count as "N+" the same in every mode', () => {
+		it('draws a large count compactly, exact in its tooltip, the same in every mode', () => {
 			const stats = {
-				fileTreeStats: {
-					fileCount: 50000,
-					folderCount: 2,
-					totalSize: 2048,
-					fileCountCapped: true,
-				},
+				fileTreeStats: { fileCount: 222_345, folderCount: 99_999, totalSize: 2048 },
 			} as Partial<Session>;
 			const local = panelHtml('local', stats);
-			expect(local).toContain('50,000+');
-			expect(local).toContain('2 KB+');
+			expect(local).toContain('>222.3K<');
+			expect(local).toContain('title="222,345 files"');
+			// Every count is short form, with no threshold; the tooltip stays exact.
+			expect(local).toContain('>100.0K<');
+			expect(local).toContain('title="99,999 folders"');
+			// The totals are the whole tree's, so nothing reads as a lower bound.
+			expect(local).not.toContain('+<');
 			expect(panelHtml('ssh', stats)).toBe(local);
 			expect(panelHtml('hosted', stats)).toBe(local);
 		});
