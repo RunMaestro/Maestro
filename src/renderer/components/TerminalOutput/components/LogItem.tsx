@@ -147,7 +147,7 @@ export const LogItem = memo(
 		isAdaptiveMode,
 		showProviderModePill,
 		isStreamingThinking,
-		stickyThinking,
+		thinkingDurationMs,
 		sessionId,
 		onSessionRecover,
 		isRecoveringSession,
@@ -770,7 +770,7 @@ export const LogItem = memo(
 							theme={theme}
 							text={log.text}
 							isStreaming={isStreamingThinking}
-							sticky={stickyThinking}
+							durationMs={thinkingDurationMs}
 						>
 							<div
 								className="px-4 py-2 text-sm font-mono border-l-2"
@@ -874,7 +874,12 @@ export const LogItem = memo(
 								borderColor: theme.colors.accent,
 							}}
 						>
-							<ToolBadge log={log} theme={theme} />
+							<ToolBadge
+								log={log}
+								theme={theme}
+								ansiConverter={ansiConverter}
+								onFileClick={onFileClick}
+							/>
 							{/* Subagent tool calls (claude-code Task): collapsed behind a
 							    count, expanded in place under the parent badge. */}
 							{subagentLogs && subagentLogs.length > 0 && (
@@ -897,7 +902,13 @@ export const LogItem = memo(
 											style={{ borderColor: `${theme.colors.accent}40` }}
 										>
 											{subagentLogs.map((child) => (
-												<ToolBadge key={child.id} log={child} theme={theme} />
+												<ToolBadge
+													key={child.id}
+													log={child}
+													theme={theme}
+													ansiConverter={ansiConverter}
+													onFileClick={onFileClick}
+												/>
 											))}
 										</div>
 									)}
@@ -1370,7 +1381,7 @@ export const LogItem = memo(
 			prevProps.log.metadata?.toolState?.input === nextProps.log.metadata?.toolState?.input &&
 			prevProps.log.metadata?.toolState?.output === nextProps.log.metadata?.toolState?.output &&
 			prevProps.isStreamingThinking === nextProps.isStreamingThinking &&
-			prevProps.stickyThinking === nextProps.stickyThinking &&
+			prevProps.thinkingDurationMs === nextProps.thinkingDurationMs &&
 			// A command card's whole header is driven by these, and none of them
 			// touch `text`. A command that prints NOTHING (`!true`, `!mkdir foo`)
 			// changes only these fields when it exits, so without them the card is

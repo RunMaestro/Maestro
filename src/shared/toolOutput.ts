@@ -76,6 +76,15 @@ export function compactToolOutput(output: unknown): { output: unknown; truncated
 }
 
 /**
+ * Normalize line endings and strip carriage-return overwrites while preserving
+ * ANSI sequences (for Bash terminal rendering) and full output length in memory.
+ * Disk persistence still applies `compactToolOutput()` when saving sessions.
+ */
+export function normalizeLiveToolOutputText(text: string): string {
+	return processCarriageReturns(text).replace(/\s+$/, '');
+}
+
+/**
  * Turn raw terminal output into the plain text a tool badge can show. The badge
  * renders `toolState.output` as text, so ANSI color codes print as `[34m` and a
  * PTY's CRLF leaves stray carriage returns. Parsers run command output through
@@ -144,7 +153,7 @@ function discardStaleTurnActivity(logs: unknown[], showThinking: unknown): unkno
 	let kept: unknown[] | undefined;
 	for (const [index, entry] of logs.entries()) {
 		const log = entry as { source?: string; timestamp?: number; turnEnded?: boolean } | null;
-		const isActivity = log?.source === 'thinking' || log?.source === 'tool';
+		const isActivity = log?.source === 'thinking';
 		if (
 			replyAt !== undefined &&
 			isActivity &&

@@ -588,8 +588,8 @@ html[data-studio] [data-log-activity] {
 }
 
 html[data-studio] [data-log-source='thinking'] [data-log-activity] {
-	font-family: inherit;
-	font-style: italic;
+	font-family: var(--maestro-font-interface, inherit);
+	font-style: normal;
 }
 
 /* The "thinking" and tool-name tags read as a label, not a chip. */
@@ -699,8 +699,10 @@ html[data-studio] .terminal-output .prose li + li {
 	margin-top: 0.2em !important;
 }
 
-/* Studio tool calls: compact interactive disclosure rows that open a full
-   structured input + output drawer on click. */
+/* Studio tool calls & turn-level activity: quiet human-readable rows with
+   hover-revealed chevrons, a subtle 1px timeline rail inside open turns, and
+   purpose-built single-card detail surfaces (no stacked grey section bars or
+   nested scrollboxes). */
 html[data-studio] [data-log-source='tool'] [data-log-activity] {
 	display: block;
 	min-width: 0;
@@ -709,60 +711,174 @@ html[data-studio] [data-log-source='tool'] [data-log-activity] {
 	padding: 0;
 }
 
+/* Inside a turn-level activity fold, remove horizontal outer padding on nested
+   log rows so they align flush against the 1px vertical timeline rail. */
+html[data-studio] [data-studio-timeline] {
+	border-color: var(--studio-line-strong);
+}
+
+html[data-studio] [data-studio-timeline] > [data-log-role] {
+	padding-left: 0 !important;
+	padding-right: 0 !important;
+}
+
+html[data-studio] [data-studio-timeline] > [data-log-role] > [data-log-bubble] {
+	padding-top: 0.0625rem;
+	padding-bottom: 0.0625rem;
+}
+
+/* Clear separation between activity (muted work) and the final reply (full contrast). */
+html[data-studio]
+	:is([data-studio-turn-activity], [data-log-source='tool'], [data-log-source='thinking'])
+	+ [data-log-source='stdout'] {
+	margin-top: 0.875rem;
+}
+
 html[data-studio] [data-studio-tool-toggle]:hover,
-html[data-studio] [data-studio-tool-run] > button:hover,
+html[data-studio] [data-studio-turn-activity-toggle]:hover,
 html[data-studio] [data-thinking-toggle]:hover {
 	background-color: var(--studio-hover);
 }
 
-html[data-studio] [data-studio-tool-name] {
-	color: var(--text-main);
+/* Hover-revealed chevrons: keep idle rows clean; stay visible when open or focused. */
+html[data-studio] [data-studio-row-chevron] {
+	opacity: 0;
 }
 
-html[data-studio] [data-studio-tool-preview] {
+html[data-studio]
+	:is(
+		[data-studio-tool-toggle]:hover,
+		[data-studio-tool-toggle]:focus-visible,
+		[data-studio-tool-call][data-expanded] [data-studio-tool-toggle],
+		[data-thinking-toggle]:hover,
+		[data-thinking-toggle]:focus-visible,
+		[data-thinking-fold][data-open] [data-thinking-toggle]
+	)
+	[data-studio-row-chevron] {
+	opacity: 1;
+}
+
+html[data-studio] [data-studio-turn-activity-label] {
 	color: var(--studio-muted);
 }
 
-html[data-studio] [data-studio-tool-drawer] {
+html[data-studio] [data-studio-turn-activity][data-running] [data-studio-turn-activity-label] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-tool-verb] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-tool-preview],
+html[data-studio] [data-studio-tool-facts] {
+	color: var(--studio-muted);
+}
+
+/* Subtle live text shimmer for active running/thinking verbs (replaces pulsing dot). */
+@keyframes studio-text-shimmer {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.48;
+	}
+}
+
+html[data-studio] .studio-shimmer {
+	animation: studio-text-shimmer 1.6s ease-in-out infinite;
+}
+
+/* Purpose-built single-card detail surface for Bash, Read, Edit, Eval, Search. */
+html[data-studio] [data-studio-tool-card] {
 	background-color: var(--studio-card);
 	border-color: var(--studio-line-strong);
 	color: var(--text-main);
 }
 
-html[data-studio] [data-studio-tool-section] {
-	border-color: var(--studio-line);
+/* Calm error treatment: a single 2px error rail on the left instead of a loud red cage. */
+html[data-studio] [data-studio-tool-card][data-tool-failed] {
+	border-color: var(--studio-line-strong);
+	box-shadow: inset 2.5px 0 0 var(--error);
 }
 
-html[data-studio] [data-studio-tool-section-header] {
-	background-color: var(--studio-hover);
+html[data-studio] [data-studio-card-strip] {
 	border-bottom: 1px solid var(--studio-line);
-	color: var(--studio-muted);
 }
 
-html[data-studio] [data-studio-tool-section-body] {
+html[data-studio] [data-studio-terminal-cmd] {
 	color: var(--text-main);
-	line-height: 1.45;
 }
 
-html[data-studio] [data-studio-tool-diff] [data-diff-line='add'],
-html[data-studio] [data-diff-block='add'] {
-	background-color: color-mix(in srgb, var(--success) 13%, transparent);
-	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--success) 75%, transparent);
+html[data-studio] [data-studio-terminal-out] {
+	color: var(--text-main);
+	line-height: 1.5;
+	border-top: 1px solid var(--studio-line);
 }
 
-html[data-studio] [data-studio-tool-diff] [data-diff-line='remove'],
-html[data-studio] [data-diff-block='remove'] {
-	background-color: color-mix(in srgb, var(--error) 13%, transparent);
-	box-shadow: inset 2px 0 0 color-mix(in srgb, var(--error) 75%, transparent);
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action] {
+	opacity: 0.45;
+}
+
+html[data-studio] [data-studio-tool-card]:hover [data-studio-tool-action],
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:focus-visible {
+	opacity: 1;
+	background-color: var(--studio-hover);
+}
+
+html[data-studio] [data-studio-gutter-cell] {
+	color: var(--studio-faint);
+	width: 1%;
+	min-width: 2.25rem;
+}
+
+html[data-studio] [data-studio-code-cell] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-clamp-fade] {
+	position: absolute;
+	inset: auto 0 0 0;
+	height: 2.25rem;
+	background: linear-gradient(to bottom, transparent, var(--studio-card));
+}
+
+html[data-studio] [data-studio-clamp-bar] {
+	border-top: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-error-banner] {
+	border-color: var(--studio-line);
+	background-color: color-mix(in srgb, var(--error) 8%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='add'] {
+	background-color: color-mix(in srgb, var(--success) 12%, transparent);
+	box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--success) 72%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='remove'] {
+	background-color: color-mix(in srgb, var(--error) 12%, transparent);
+	box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--error) 72%, transparent);
 }
 
 html[data-studio] [data-studio-tool-diff] [data-diff-line='meta'] {
 	color: var(--studio-muted);
+	background-color: var(--studio-hover);
 }
 
-/* Tool drawers have dedicated Copy buttons per section and thinking blocks sit
-   compactly above replies; suppress the message hover gutter/footer so timestamps
-   and copy icons never overlap expanded tool output or thinking lines. */
+html[data-studio][data-theme-mode='light'] [data-studio-tool-diff] [data-diff-line='add'] {
+	background-color: color-mix(in srgb, var(--success) 9%, transparent);
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-tool-diff] [data-diff-line='remove'] {
+	background-color: color-mix(in srgb, var(--error) 9%, transparent);
+}
+
+/* Tool drawers have dedicated Copy actions and thinking rows stay compact;
+   suppress the message hover gutter/footer so timestamps and copy icons never
+   overlap activity content. */
 html[data-studio] :is([data-log-source='tool'], [data-log-source='thinking']) > [data-log-gutter],
 html[data-studio]
 	:is([data-log-source='tool'], [data-log-source='thinking'])
@@ -775,8 +891,28 @@ html[data-studio]
 	display: none !important;
 }
 
+/* Tuck model/effort attribution pills cleanly into the hover turn footer beside
+   the left timestamp instead of floating centered on their own line. */
+html[data-studio]
+	[data-log-role='agent']
+	> [data-log-bubble]
+	> [data-testid='turn-attribution-pills'] {
+	left: 5.5rem;
+	bottom: 0.25rem;
+	transform: none;
+	opacity: 0;
+	transition: opacity 0.15s ease;
+}
+
+html[data-studio]
+	[data-log-role='agent']:hover
+	> [data-log-bubble]
+	> [data-testid='turn-attribution-pills'] {
+	opacity: 0.75;
+}
+
 html[data-studio] [data-log-source='thinking'] [data-log-activity] {
-	border-left-color: var(--studio-line-strong) !important;
+	border-left-color: transparent !important;
 }
 
 /* Back to the latest message: a small round button in the right gutter, above
@@ -1770,21 +1906,29 @@ html[data-studio] [data-thinking-fold] [data-log-activity] > :first-child {
 	display: none;
 }
 
-html[data-studio] [data-thinking-fold][data-open] [data-thinking-body] {
-	margin-top: 0.25rem;
-	border-radius: 0.5rem;
-	background-color: color-mix(in srgb, var(--studio-card) 55%, transparent);
-}
-
-html[data-studio] [data-thinking-fold][data-open] [data-log-activity] {
-	margin-top: 0;
-	padding-top: 0.5rem;
-	padding-bottom: 0.5rem;
-}
-
 html[data-studio] [data-thinking-toggle] {
 	font-family: var(--maestro-font-interface, inherit);
 	font-style: normal;
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-thinking-body] {
+	border-color: var(--studio-line-strong);
+	font-family: var(--maestro-font-interface, inherit);
+	font-style: normal;
+}
+
+html[data-studio] [data-thinking-step] {
+	color: var(--text-main);
+	opacity: 0.85;
+}
+
+html[data-studio] [data-thinking-para] {
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-thinking-body] [data-studio-clamp-fade] {
+	background: linear-gradient(to bottom, transparent, var(--bg-main));
 }
 
 /* The Left Bar's rail (folded in narrow windows): an idle agent is a neutral

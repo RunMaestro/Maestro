@@ -1,0 +1,164 @@
+import { describe, expect, it } from 'vitest';
+import {
+	classifyTool,
+	describeToolRow,
+	parseBashResult,
+	parseEditDiff,
+	parseReadOutput,
+	parseSearchResult,
+	summarizeTurnActivity,
+} from '../../../../renderer/components/TerminalOutput/utils/toolPresentation';
+import type { LogEntry } from '../../../../renderer/types';
+
+describe('toolPresentation', () => {
+	it('classifies common tool archetypes accurately', () => {
+		expect(classifyTool('read', { path: 'package.json' })).toBe('read');
+		expect(classifyTool('edit', { input: '*** Begin Patch\n[calc.js#7155]\n' })).toBe('edit');
+		expect(classifyTool('write', { path: 'a.ts', content: 'x' })).toBe('write');
+		expect(classifyTool('bash', { command: 'git status' })).toBe('bash');
+		expect(classifyTool('eval', { language: 'js', code: 'print(1)' })).toBe('eval');
+		expect(classifyTool('grep', { pattern: 'foo', path: 'src' })).toBe('search');
+	});
+
+	it('strips OMP hashline header, line prefixes, and pagination footer from Read output', () => {
+		const raw = [
+			'[package.json#961D]',
+			'1:{',
+			'2:\t"name": "maestro",',
+			'3:\t"version": "1.1.4-RC"',
+			'4:}',
+			'',
+			'[Showing lines 1-4 of 605. Use :5- to continue]',
+		].join('\n');
+		const parsed = parseReadOutput(raw, { path: 'package.json:1-4' });
+		expect(parsed).not.toBeNull();
+		expect(parsed?.filePath).toBe('package.json');
+		expect(parsed?.rangeLabel).toBe('L1-4');
+		expect(parsed?.truncationNote).toBe('of 605 lines');
+		expect(parsed?.lines).toEqual(['{', '\t"name": "maestro",', '\t"version": "1.1.4-RC"', '}']);
+		expect(parsed?.lineNumbers).toEqual([1, 2, 3, 4]);
+	});
+
+	it('parses OMP hashline edit patches into structured diff rows with line numbers and counts', () => {
+		const patch = [
+			'*** Begin Patch',
+			'[calc.js#7155]',
+			'PUT >7:',
+			'+',
+			'+export function subtract(a, b) {',
+			'+  return a - b;',
+			'+}',
+			'*** End Patch',
+		].join('\n');
+		const diff = parseEditDiff({ input: patch });
+		expect(diff).not.toBeNull();
+		expect(diff?.filePath).toBe('calc.js');
+		expect(diff?.added).toBe(4);
+		expect(diff?.removed).toBe(0);
+		expect(diff?.isVerifiedDiff).toBe(true);
+		expect(diff?.rows[0]).toEqual({ kind: 'hunk', text: 'put L7' });
+		expect(diff?.rows[2]).toEqual({
+			kind: 'add',
+			newLine: 9,
+			text: 'export function subtract(a, b) {',
+		});
+	});
+
+	it('computes a real line diff for old_string/new_string edits', () => {
+		const diff = parseEditDiff({
+			path: 'src/math.ts',
+			old_string: 'const a = 1;\nconst b = 2;\nreturn a + b;',
+			new_string: 'const a = 1;\nconst b = 3;\nreturn a + b;',
+		});
+		expect(diff?.filePath).toBe('src/math.ts');
+		expect(diff?.added).toBe(1);
+		expect(diff?.removed).toBe(1);
+		expect(diff?.rows.map((r) => r.kind)).toEqual(['context', 'remove', 'add', 'context']);
+	});
+
+	it('extracts exit code from bash output and strips trailing blank lines', () => {
+		const res = parseBashResult(
+			{ command: 'node -e "process.exit(9)"', timeout: 10 },
+			'node: bad option\n\n\n[exit code 9]'
+		);
+		expect(res.exitCode).toBe(9);
+		expect(res.cleanOutput).toBe('node: bad option');
+		expect(res.firstErrorLine).toBe('node: bad option');
+	});
+
+	it('groups ripgrep file:line:text hits by file', () => {
+		const res = parseSearchResult(
+			{ pattern: 'subtract', path: 'src' },
+			'src/calc.js:9:export function subtract(a, b) {\nsrc/calc.js:10:  return a - b;\nsrc/test.js:3:expect(subtract(5, 2)).toBe(3);'
+		);
+		expect(res.isEmpty).toBe(false);
+		expect(res.totalMatches).toBe(3);
+		expect(res.groups).toHaveLength(2);
+		expect(res.groups[0].file).toBe('src/calc.js');
+		expect(res.groups[0].hits).toHaveLength(2);
+	});
+
+	it('builds human-readable collapsed rows and turn activity summaries', () => {
+		const readRow = describeToolRow(
+			'read',
+			{ path: 'package.json:1-12' },
+			'[package.json#961D]\n1:{\n2:}\n[Showing lines 1-2 of 50]',
+			'completed'
+		);
+		expect(readRow.verb).toBe('Read');
+		expect(readRow.target).toBe('package.json');
+		expect(readRow.facts).toEqual(['L1-2']);
+
+		const failedBash = describeToolRow(
+			'bash',
+			{ command: 'node -e "process.exit(1)"' },
+			'boom\n\n[exit code 1]',
+			'failed'
+		);
+		expect(failedBash.verb).toBe('Command failed');
+		expect(failedBash.facts).toEqual(['exit 1']);
+
+		const logs: LogEntry[] = [
+			{ id: 'th-1', timestamp: 1000, source: 'thinking', text: '**Planning**' },
+			{
+				id: 't-1',
+				timestamp: 2000,
+				source: 'tool',
+				text: 'read',
+				metadata: { toolState: { status: 'completed', input: { path: 'calc.js' } } },
+			},
+			{
+				id: 't-2',
+				timestamp: 4000,
+				source: 'tool',
+				text: 'edit',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: {
+							input:
+								'*** Begin Patch\n[calc.js#7155]\nPUT >7:\n+export const x = 1;\n*** End Patch',
+						},
+					},
+				},
+			},
+			{
+				id: 't-3',
+				timestamp: 6000,
+				source: 'tool',
+				text: 'bash',
+				metadata: {
+					toolState: {
+						status: 'failed',
+						input: { command: 'npm test' },
+						output: 'fail\n[exit code 1]',
+					},
+				},
+			},
+		];
+		const turn = summarizeTurnActivity(logs, { durationMs: 14_000 });
+		expect(turn.label).toBe('Worked for 14s · Read 1 file · Edited calc.js · Ran 1 command');
+		expect(turn.facts).toEqual(['1 failed']);
+		expect(turn.failedCount).toBe(1);
+	});
+});

@@ -1,19 +1,22 @@
-import { memo, useState, type ReactNode } from 'react';
+import { memo, useMemo, useState, type ReactNode } from 'react';
 import { ChevronRight } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { formatCompactDuration } from '../utils/toolPresentation';
 
 interface StudioThinkingFoldProps {
 	theme: Theme;
-	/** The reasoning text, for the one-line preview while folded. */
+	/** The reasoning text, rendered as quiet muted prose in Studio. */
 	text: string;
-	/** True while the active turn is still streaming this thinking block. */
+	/** True while the model is actively streaming this thinking block. */
 	isStreaming?: boolean;
-	/** True when the tab is in sticky thinking mode (stays visible after turn completion). */
-	sticky?: boolean;
-	/** The full thinking block, exactly as Classic renders it. */
+	/** Optional elapsed thinking time in ms (shown as "Thought for 14s"). */
+	durationMs?: number;
+	/** The full thinking block, used untouched when Studio is off. */
 	children: ReactNode;
 }
+
+const THINKING_CLAMP_BLOCKS = 6;
 
 /** Strip simple inline markdown syntax so the 1-line collapsed preview reads cleanly. */
 function stripInlineMarkdown(line: string): string {
@@ -28,7 +31,7 @@ function stripInlineMarkdown(line: string): string {
 		.trim();
 }
 
-/** Pick the most informative preview line: latest line while streaming, first line when settled. */
+/** Pick the latest meaningful line while streaming, or the first heading once settled. */
 function pickPreviewLine(text: string, isStreaming: boolean): string {
 	const lines = text
 		.split(/\r?\n/)
@@ -38,30 +41,77 @@ function pickPreviewLine(text: string, isStreaming: boolean): string {
 	return isStreaming ? lines[lines.length - 1] : lines[0];
 }
 
+interface ThinkingParagraph {
+	kind: 'heading' | 'body';
+	text: string;
+}
+
 /**
- * Studio's collapsible reasoning block.
+ * Parse reasoning text into quiet step labels (`**Heading**`) and regular muted
+ * paragraphs so multi-block OpenAI/Anthropic thoughts read calmly rather than
+ * as a stack of bold-italic shouting headlines.
+ */
+function parseThinkingBlocks(text: string): ThinkingParagraph[] {
+	const rawParagraphs = text
+		.split(/\r?\n\s*\r?\n/)
+		.map((p) => p.trim())
+		.filter(Boolean);
+	const result: ThinkingParagraph[] = [];
+	for (const para of rawParagraphs) {
+		const singleLine = para.replace(/\r?\n/g, ' ').trim();
+		const headingMatch = singleLine.match(/^\*\*([^*]+)\*\*$/);
+		if (headingMatch && headingMatch[1].trim().length <= 120) {
+			result.push({ kind: 'heading', text: headingMatch[1].trim() });
+		} else {
+			// Split a leading `**Heading**\nbody` block if present
+			const leadMatch = para.match(/^\*\*([^*\r\n]+)\*\*\r?\n([\s\S]+)$/);
+			if (leadMatch) {
+				result.push({ kind: 'heading', text: leadMatch[1].trim() });
+				result.push({ kind: 'body', text: stripInlineMarkdown(leadMatch[2]) });
+			} else {
+				result.push({ kind: 'body', text: stripInlineMarkdown(para) });
+			}
+		}
+	}
+	return result;
+}
+
+/**
+ * Studio's quiet, collapsible reasoning view.
  *
- * - While actively streaming (`isStreaming`) or when the tab is in sticky mode
- *   (`sticky`), defaults open in a cleanly bounded scrollable block so live and
- *   sticky thinking are immediately readable rather than hidden behind a frozen
- *   single-line fold.
- * - Clicking the header toggles open/closed and overrides the default for this
- *   block.
- * - When Studio is off it renders the Classic block untouched.
+ * - Open while actively streaming (`isStreaming`) so you watch reasoning arrive.
+ * - Auto-collapses once thoughts finish (including in sticky mode, where it
+ *   stays on the page as "Thought for Ns" and opens cleanly on click).
+ * - Renders regular-weight, non-italic muted sans prose with clamped expansion
+ *   (no inner scrollbox trapping the transcript wheel).
+ * - With Studio off it renders the Classic block untouched.
  */
 export const StudioThinkingFold = memo(function StudioThinkingFold({
 	theme,
 	text,
 	isStreaming = false,
-	sticky = false,
+	durationMs,
 	children,
 }: StudioThinkingFoldProps) {
 	const studio = useSettingsStore(selectStudioEnabled);
 	const [manualOpen, setManualOpen] = useState<boolean | null>(null);
+	const [showAll, setShowAll] = useState(false);
+
+	const blocks = useMemo(() => (studio ? parseThinkingBlocks(text) : []), [studio, text]);
+
 	if (!studio) return <>{children}</>;
 
-	const open = manualOpen !== null ? manualOpen : isStreaming || sticky;
+	const open = manualOpen !== null ? manualOpen : isStreaming;
 	const preview = pickPreviewLine(text, isStreaming);
+	const durationLabel =
+		!isStreaming && durationMs !== undefined && durationMs >= 1000
+			? `Thought for ${formatCompactDuration(durationMs)}`
+			: 'Thought';
+	const visibleBlocks =
+		showAll || blocks.length <= THINKING_CLAMP_BLOCKS
+			? blocks
+			: blocks.slice(0, THINKING_CLAMP_BLOCKS);
+	const isClamped = !showAll && blocks.length > THINKING_CLAMP_BLOCKS;
 
 	return (
 		<div data-thinking-fold data-open={open || undefined} data-streaming={isStreaming || undefined}>
@@ -69,35 +119,61 @@ export const StudioThinkingFold = memo(function StudioThinkingFold({
 				type="button"
 				onClick={() => setManualOpen(!open)}
 				aria-expanded={open}
-				className="flex items-center gap-1.5 w-full min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-sm text-left transition-colors cursor-pointer"
-				style={{ color: theme.colors.textDim }}
+				className="group/think flex items-center gap-1.5 w-full min-w-0 py-1 px-1.5 -mx-1.5 rounded-md text-xs-plus text-left transition-colors cursor-pointer"
 				data-thinking-toggle
 			>
-				<ChevronRight
-					className="w-3.5 h-3.5 shrink-0 transition-transform"
-					style={{ transform: open ? 'rotate(90deg)' : undefined }}
-				/>
-				{isStreaming && (
-					<span
-						className="animate-pulse shrink-0 text-2xs leading-none"
-						style={{ color: theme.colors.accent }}
-					>
-						●
-					</span>
-				)}
-				<span className="shrink-0 font-medium" style={{ color: theme.colors.textMain }}>
-					{isStreaming ? 'Thinking...' : 'Thinking'}
+				<span className={`shrink-0 ${isStreaming ? 'studio-shimmer font-medium' : ''}`}>
+					{isStreaming ? 'Thinking' : durationLabel}
 				</span>
 				{!open && preview && (
 					<>
 						<span aria-hidden="true">·</span>
-						<span className="truncate">{preview}</span>
+						<span className="truncate flex-1 min-w-0">{preview}</span>
 					</>
 				)}
+				{open && isStreaming && preview && (
+					<>
+						<span aria-hidden="true">·</span>
+						<span className="truncate flex-1 min-w-0">{preview}</span>
+					</>
+				)}
+				<ChevronRight
+					className="w-3.5 h-3.5 shrink-0 transition-all"
+					data-studio-row-chevron
+					style={{
+						color: theme.colors.textDim,
+						transform: open ? 'rotate(90deg)' : undefined,
+					}}
+				/>
 			</button>
 			{open && (
-				<div data-thinking-body className="max-h-56 overflow-y-auto scrollbar-thin">
-					{children}
+				<div className="mt-0.5 mb-1.5 pl-3 border-l relative" data-thinking-body>
+					<div
+						className={`space-y-1.5 text-xs-plus leading-relaxed ${isClamped ? 'relative overflow-hidden' : ''}`}
+					>
+						{visibleBlocks.map((block, idx) =>
+							block.kind === 'heading' ? (
+								<div key={idx} className="font-medium" data-thinking-step>
+									{block.text}
+								</div>
+							) : (
+								<p key={idx} className="m-0 whitespace-pre-wrap break-words" data-thinking-para>
+									{block.text}
+								</p>
+							)
+						)}
+						{isClamped && <div className="pointer-events-none" data-studio-clamp-fade />}
+					</div>
+					{blocks.length > THINKING_CLAMP_BLOCKS && (
+						<button
+							type="button"
+							onClick={() => setShowAll((v) => !v)}
+							className="mt-1 text-3xs font-medium cursor-pointer hover:underline"
+							style={{ color: theme.colors.textDim }}
+						>
+							{showAll ? 'Show less' : `Show all ${blocks.length} thoughts`}
+						</button>
+					)}
 				</div>
 			)}
 		</div>

@@ -22,7 +22,7 @@ import type { CallTimingSignal } from '../../tokenSpeed';
 import { piFamilyCallTiming } from './pi-output-parser';
 import { getErrorPatterns, matchErrorPattern } from './error-patterns';
 import { stripAnsiCodes } from '../../stringUtils';
-import { cleanToolOutputText } from '../../toolOutput';
+import { normalizeLiveToolOutputText } from '../../toolOutput';
 
 /**
  * Oh My Pi's Time-Traveling Stream Rules (TTSR) deliberately abort the in-flight
@@ -408,7 +408,7 @@ export class OmpOutputParser implements AgentOutputParser {
 			return raw;
 		}
 		if (typeof raw === 'string') {
-			return cleanToolOutputText(raw);
+			return normalizeLiveToolOutputText(raw);
 		}
 		if (typeof raw !== 'object' || Array.isArray(raw)) {
 			return raw;
@@ -429,12 +429,12 @@ export class OmpOutputParser implements AgentOutputParser {
 				.map((block) => block.text)
 				.filter((text) => text.length > 0);
 			if (texts.length > 0) {
-				return cleanToolOutputText(texts.join('\n'));
+				return normalizeLiveToolOutputText(texts.join('\n'));
 			}
 		}
 		const displayText = record.details?.displayContent?.text;
 		if (typeof displayText === 'string' && displayText.length > 0) {
-			return cleanToolOutputText(displayText);
+			return normalizeLiveToolOutputText(displayText);
 		}
 		return raw;
 	}

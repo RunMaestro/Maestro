@@ -58,23 +58,24 @@ export function asThinkingMode(value: unknown): ThinkingMode | undefined {
 
 /**
  * The exit clearing point of {@link ThinkingMode}: what a tab's transcript keeps once its turn
- * ends. 'sticky' keeps the `thinking` and `tool` entries; 'on' and 'off' drop them. One rule for
- * the desktop's exit cleanup (`cleanupExitedTabLogs()`) and a headless host's turn record
- * (`buildTurnTranscript()`), so a sticky tab reads the same in every mode. Returns `logs` itself
- * when nothing is dropped.
+ * ends. 'sticky' keeps `thinking` entries; 'on' and 'off' drop them. Tool calls (`source: 'tool'`)
+ * are retained independently of `ThinkingMode` (their visibility is a pure render switch via
+ * `showToolCalls`). One rule for the desktop's exit cleanup (`cleanupExitedTabLogs()`), Stop
+ * (`turnInterrupt.ts`), and a headless host's turn record (`buildTurnTranscript()`). Returns
+ * `logs` itself when nothing is dropped.
  */
 export function logsKeptAtTurnEnd<T extends { source: string }>(logs: T[], mode: unknown): T[] {
 	if (mode === 'sticky') return logs;
-	const kept = logs.filter((log) => log.source !== 'thinking' && log.source !== 'tool');
+	const kept = logs.filter((log) => log.source !== 'thinking');
 	return kept.length === logs.length ? logs : kept;
 }
 
 /**
  * The mid-turn clearing points of {@link ThinkingMode}: what a turn that is still running shows.
  * 'off' shows no `thinking` entry (the desktop drops the chunk, `useAgentThinkingListener`); once
- * answer text arrived, 'on' and 'off' show no `thinking` or `tool` entry from before it (the
- * inline clear point of `useBatchedSessionUpdates`); 'sticky' shows them all. For the live tail of
- * a turn another Maestro runs (`projectHostedSession()`), so it draws what a local turn draws.
+ * answer text arrived, 'on' and 'off' drop `thinking` entries from before it (the inline clear
+ * point of `useBatchedSessionUpdates`); 'sticky' keeps them all. Tool entries are retained
+ * regardless of thinking mode so `showToolCalls` stays independent of `showThinking`.
  * Returns `logs` itself when nothing is dropped.
  */
 export function logsShownMidTurn<T extends { source: string }>(logs: T[], mode: unknown): T[] {
@@ -88,9 +89,9 @@ export function logsShownMidTurn<T extends { source: string }>(logs: T[], mode: 
 		}
 	}
 	const kept = logs.filter((log, i) => {
-		if (log.source !== 'thinking' && log.source !== 'tool') return true;
+		if (log.source !== 'thinking') return true;
 		if (i < answerAt) return false;
-		return log.source === 'tool' || showsThinking;
+		return showsThinking;
 	});
 	return kept.length === logs.length ? logs : kept;
 }

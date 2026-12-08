@@ -53,7 +53,7 @@ import { toggleMessagePin } from '../../services/messagePins';
 import { resolvePinnedRows } from '../../../shared/messagePins';
 import { StudioEmptyState } from './components/StudioEmptyState';
 import { isConversationSession } from '../../utils/studioThreads';
-import { StudioToolRunSummary } from './components/StudioToolRunSummary';
+import { StudioTurnActivityFold } from './components/StudioTurnActivityFold';
 import { StudioWorkingLine } from './components/StudioWorkingLine';
 import { useLogItemUiState } from './hooks/useLogItemUiState';
 import { useTerminalOutputSearch } from './hooks/useTerminalOutputSearch';
@@ -359,39 +359,78 @@ export const TerminalOutput = memo(
 			[filteredLogs, logStartIndex]
 		);
 
-		// Studio: runs of consecutive tool calls, keyed by the run's first log id,
-		// so the map below can fold each run behind one summary row.
-		const studioToolRuns = useMemo(() => {
+		// Studio: group consecutive activity rows (thinking + tool calls) into unified
+		// turn-level activity blocks. Blocks with 2+ steps fold behind one clean header
+		// ("Worked for 18s · Read 2 files · Edited calc.js"), open while live and
+		// auto-collapsed once finished (unless a step failed). Single-step blocks render
+		// directly without redundant double-wrapping.
+		const studioRenderBlocks = useMemo(() => {
 			if (!studio) return null;
-			const startOf = new Map<string, string>();
-			const runs = new Map<string, { names: string[]; runningId?: string; hasError: boolean }>();
-			let current: string | null = null;
-			for (const log of visibleLogs) {
-				if (log.source !== 'tool') {
-					current = null;
+			type Block =
+				| { kind: 'single'; log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }
+				| {
+						kind: 'activity';
+						key: string;
+						items: Array<{ log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }>;
+						isRunning: boolean;
+						durationMs?: number;
+				  };
+			const blocks: Block[] = [];
+			let i = 0;
+			while (i < visibleLogs.length) {
+				const log = visibleLogs[i];
+				if (log.source !== 'tool' && log.source !== 'thinking') {
+					blocks.push({ kind: 'single', log, visibleIndex: i });
+					i++;
 					continue;
 				}
-				if (current === null) {
-					current = log.id;
-					runs.set(current, { names: [], hasError: false });
+				const runStartIdx = i;
+				const items: Array<{ log: LogEntry; visibleIndex: number; thinkingDurationMs?: number }> =
+					[];
+				while (
+					i < visibleLogs.length &&
+					(visibleLogs[i].source === 'tool' || visibleLogs[i].source === 'thinking')
+				) {
+					const entry = visibleLogs[i];
+					const nextEntry = visibleLogs[i + 1];
+					const thinkingDurationMs =
+						entry.source === 'thinking' && nextEntry && nextEntry.timestamp > entry.timestamp
+							? nextEntry.timestamp - entry.timestamp
+							: undefined;
+					items.push({ log: entry, visibleIndex: i, thinkingDurationMs });
+					i++;
 				}
-				startOf.set(log.id, current);
-				const run = runs.get(current)!;
-				run.names.push(log.text);
-				const status = log.metadata?.toolState?.status;
-				if (status === 'running') run.runningId = log.id;
-				if (status === 'failed' || status === 'error') run.hasError = true;
+				const trailingLog = visibleLogs[i]; // first non-activity log after the run (e.g. stdout reply)
+				const isTailRun = i === visibleLogs.length;
+				const isRunning =
+					(isTailRun && activeTab?.state === 'busy') ||
+					items.some((item) => item.log.metadata?.toolState?.status === 'running');
+				const firstTs = items[0]?.log.timestamp;
+				const endTs = trailingLog?.timestamp ?? items[items.length - 1]?.log.timestamp;
+				const computedDuration = firstTs && endTs && endTs > firstTs ? endTs - firstTs : undefined;
+				const durationMs =
+					(trailingLog ? responseDurationByLogId.get(trailingLog.id) : undefined) ??
+					computedDuration;
+
+				if (items.length === 1) {
+					blocks.push({
+						kind: 'single',
+						log: items[0].log,
+						visibleIndex: runStartIdx,
+						thinkingDurationMs: items[0].thinkingDurationMs ?? durationMs,
+					});
+				} else {
+					blocks.push({
+						kind: 'activity',
+						key: `activity:${items[0].log.id}`,
+						items,
+						isRunning,
+						durationMs,
+					});
+				}
 			}
-			return { startOf, runs };
-		}, [studio, visibleLogs]);
-		const [expandedToolRuns, setExpandedToolRuns] = useState<ReadonlySet<string>>(() => new Set());
-		const toggleToolRun = useCallback((runStartId: string) => {
-			setExpandedToolRuns((prev) => {
-				const next = new Set(prev);
-				if (!next.delete(runStartId)) next.add(runStartId);
-				return next;
-			});
-		}, []);
+			return blocks;
+		}, [studio, visibleLogs, activeTab?.state, responseDurationByLogId]);
 
 		// ============================================================================
 		// Cross-tab search jump (Opt+Cmd+F -> pick a hit in another tab)
@@ -815,18 +854,16 @@ export const TerminalOutput = memo(
 							</>
 						)}
 						{/* Log entries */}
-						{visibleLogs.map((log, visibleIndex) => {
-							// Absolute index into filteredLogs - sibling lookups (echo stripping)
-							// and jump-to-message targeting must not see the window offset.
-							const index = logStartIndex + visibleIndex;
-							// Studio folds a run of 2+ consecutive tool calls behind one
-							// summary row; a call still running stays visible regardless.
-							const runStart = studioToolRuns?.startOf.get(log.id);
-							const run = runStart ? studioToolRuns?.runs.get(runStart) : undefined;
-							const folded = !!runStart && !!run && run.names.length > 1;
-							const runExpanded = folded && expandedToolRuns.has(runStart);
-							const logItem =
-								folded && !runExpanded && log.id !== run.runningId ? null : (
+						{(() => {
+							const renderLogItem = (
+								log: LogEntry,
+								visibleIndex: number,
+								thinkingDurationMs?: number
+							) => {
+								// Absolute index into filteredLogs - sibling lookups (echo stripping)
+								// and jump-to-message targeting must not see the window offset.
+								const index = logStartIndex + visibleIndex;
+								return (
 									<LogItem
 										key={log.rowKey ?? log.id}
 										log={log}
@@ -887,13 +924,6 @@ export const TerminalOutput = memo(
 										userMessageAlignment={userMessageAlignment}
 										responseDurationMs={responseDurationByLogId.get(log.id)}
 										steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
-										// Codex's assistant directives are Codex's own emitting
-										// convention, so the same string from another provider is a
-										// message about the format. The tab comes from the resolved
-										// `activeTab` rather than `session.activeTabId`, which can
-										// still name a hidden consult tab - the transcript below is
-										// drawing `activeTab`'s logs, so that is the conversation a
-										// chip in them belongs to.
 										codexDirectives={session.toolType === 'codex'}
 										codexFollowupTabId={activeTab?.id}
 										isClaudeCode={session.toolType === 'claude-code'}
@@ -904,26 +934,34 @@ export const TerminalOutput = memo(
 											activeTab?.state === 'busy' &&
 											visibleIndex === visibleLogs.length - 1
 										}
-										stickyThinking={activeTab?.showThinking === 'sticky'}
+										thinkingDurationMs={thinkingDurationMs}
 									/>
 								);
-							if (folded && log.id === runStart) {
-								return (
-									<React.Fragment key={`${log.id}:run`}>
-										<StudioToolRunSummary
+							};
+
+							if (studioRenderBlocks) {
+								return studioRenderBlocks.map((block) => {
+									if (block.kind === 'single') {
+										return renderLogItem(block.log, block.visibleIndex, block.thinkingDurationMs);
+									}
+									return (
+										<StudioTurnActivityFold
+											key={block.key}
 											theme={theme}
-											toolNames={run.names}
-											expanded={runExpanded}
-											hasRunning={!!run.runningId}
-											hasError={run.hasError}
-											onToggle={() => toggleToolRun(runStart)}
-										/>
-										{logItem}
-									</React.Fragment>
-								);
+											logs={block.items.map((item) => item.log)}
+											isRunning={block.isRunning}
+											durationMs={block.durationMs}
+										>
+											{block.items.map((item) =>
+												renderLogItem(item.log, item.visibleIndex, item.thinkingDurationMs)
+											)}
+										</StudioTurnActivityFold>
+									);
+								});
 							}
-							return logItem;
-						})}
+
+							return visibleLogs.map((log, visibleIndex) => renderLogItem(log, visibleIndex));
+						})()}
 
 						{/* Studio: a fresh AI tab greets instead of showing an empty pane. */}
 						{studio &&

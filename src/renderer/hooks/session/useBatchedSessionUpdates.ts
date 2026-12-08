@@ -263,13 +263,14 @@ export function useBatchedSessionUpdates(
 								if (!logChannels) return tab;
 
 								// ThinkingMode contract - inline clear point.
-								// When new assistant text arrives, drop transient thinking/tool entries
-								// from prior reasoning so the final answer replaces them. The matching
-								// exit-time clear lives in useAgentListeners → cleanupExitedTabLogs.
-								// Sticky mode opts out of BOTH clear points.
+								// When new assistant text arrives, drop transient thinking entries
+								// from prior reasoning unless sticky mode is on. Tool entries stay
+								// retained independently so Show Tool Calls works regardless of
+								// ThinkingMode. The matching exit-time clear lives in
+								// useAgentListeners -> cleanupExitedTabLogs.
 								const hasStdout = logChannels.some((log) => !log.isStderr);
 								const updatedLogs = tab.logs.filter((log) => {
-									if (hasStdout && (log.source === 'thinking' || log.source === 'tool')) {
+									if (hasStdout && log.source === 'thinking') {
 										return tab.showThinking === 'sticky';
 									}
 									return true;

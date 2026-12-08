@@ -1,0 +1,901 @@
+import React, { useCallback, useEffect, useMemo, useState } from 'react';
+import DOMPurify from 'dompurify';
+import type Convert from 'ansi-to-html';
+import { Check, Code2, Copy, ExternalLink, FileCode2, FileText } from 'lucide-react';
+import type { Theme } from '../../../types';
+import { safeClipboardWrite } from '../../../utils/clipboard';
+import {
+	ensureLanguage,
+	getHighlighter,
+	resolveLanguage,
+	themeNameForMode,
+} from '../../../utils/shiki/highlighterManager';
+import {
+	compactDisplayPath,
+	languageFromFilePath,
+	parseBashResult,
+	parseEditDiff,
+	parseReadOutput,
+	parseSearchResult,
+	type ToolArchetype,
+} from '../utils/toolPresentation';
+import { extractReadableToolOutput, formatToolInputSections } from '../utils/toolSummaries';
+
+const DEFAULT_CLAMP_LINES = 14;
+
+/** Quiet hover-revealed copy button (icon + brief checkmark feedback). */
+export const SubtleCopyButton = React.memo(
+	({ text, theme, label = 'Copy' }: { text: string; theme: Theme; label?: string }) => {
+		const [copied, setCopied] = useState(false);
+		const handleCopy = useCallback(
+			(e: React.MouseEvent) => {
+				e.stopPropagation();
+				void safeClipboardWrite(text).then((ok) => {
+					if (!ok) return;
+					setCopied(true);
+					setTimeout(() => setCopied(false), 1200);
+				});
+			},
+			[text]
+		);
+
+		return (
+			<button
+				type="button"
+				onClick={handleCopy}
+				className="flex items-center gap-1 px-1.5 py-0.5 rounded text-3xs transition-opacity cursor-pointer"
+				data-studio-tool-action
+				style={{ color: copied ? theme.colors.success : theme.colors.textDim }}
+				title={label}
+				aria-label={label}
+			>
+				{copied ? <Check className="w-3 h-3" /> : <Copy className="w-3 h-3" />}
+			</button>
+		);
+	}
+);
+SubtleCopyButton.displayName = 'SubtleCopyButton';
+
+/**
+ * Clamp long output to `limit` lines with a soft bottom fade and a
+ * "Show all N lines" button - avoids nested vertical scrollboxes trapping
+ * the main transcript wheel.
+ */
+const ClampableLines = React.memo(
+	({
+		totalLines,
+		limit = DEFAULT_CLAMP_LINES,
+		expanded,
+		onToggle,
+		theme,
+		children,
+	}: {
+		totalLines: number;
+		limit?: number;
+		expanded: boolean;
+		onToggle: () => void;
+		theme: Theme;
+		children: React.ReactNode;
+	}) => {
+		const isClamped = !expanded && totalLines > limit;
+		return (
+			<div className="relative">
+				<div
+					className={isClamped ? 'overflow-hidden relative' : undefined}
+					data-studio-clamped={isClamped || undefined}
+				>
+					{children}
+					{isClamped && <div className="pointer-events-none" data-studio-clamp-fade />}
+				</div>
+				{totalLines > limit && (
+					<div className="flex items-center px-3 py-1" data-studio-clamp-bar>
+						<button
+							type="button"
+							onClick={onToggle}
+							className="text-3xs font-medium transition-colors cursor-pointer hover:underline"
+							style={{ color: theme.colors.textDim }}
+						>
+							{expanded ? 'Show less' : `Show all ${totalLines} lines`}
+						</button>
+					</div>
+				)}
+			</div>
+		);
+	}
+);
+ClampableLines.displayName = 'ClampableLines';
+
+/**
+ * Shiki syntax-highlighted code viewer with an optional real line-number gutter.
+ * Falls back cleanly to plain monospace while Shiki loads or for unsupported grammars.
+ */
+export const ToolCodeView = React.memo(
+	({
+		lines,
+		lineNumbers,
+		language,
+		theme,
+		clampLines = DEFAULT_CLAMP_LINES,
+	}: {
+		lines: string[];
+		lineNumbers?: Array<number | null>;
+		language: string;
+		theme: Theme;
+		clampLines?: number;
+	}) => {
+		const [showAll, setShowAll] = useState(false);
+		const [highlightedLines, setHighlightedLines] = useState<string[] | null>(null);
+
+		const visibleLines = useMemo(
+			() => (showAll || lines.length <= clampLines ? lines : lines.slice(0, clampLines)),
+			[lines, showAll, clampLines]
+		);
+		const visibleNumbers = useMemo(
+			() =>
+				lineNumbers
+					? showAll || lineNumbers.length <= clampLines
+						? lineNumbers
+						: lineNumbers.slice(0, clampLines)
+					: undefined,
+			[lineNumbers, showAll, clampLines]
+		);
+
+		const codeStr = useMemo(() => visibleLines.join('\n'), [visibleLines]);
+		const shikiTheme = themeNameForMode(theme.mode);
+
+		useEffect(() => {
+			if (!language || language === 'text' || !codeStr) {
+				setHighlightedLines(null);
+				return;
+			}
+			let cancelled = false;
+			void (async () => {
+				try {
+					const resolved = await resolveLanguage(language);
+					if (cancelled || !resolved || resolved === 'text') {
+						if (!cancelled) setHighlightedLines(null);
+						return;
+					}
+					const highlighter = await getHighlighter();
+					if (cancelled) return;
+					await ensureLanguage(highlighter, resolved);
+					if (cancelled) return;
+					const tokens = highlighter.codeToTokensBase(codeStr, {
+						lang: resolved as never,
+						theme: shikiTheme,
+					});
+					if (cancelled) return;
+					const htmlLines = tokens.map((lineTokens) =>
+						lineTokens
+							.map((tok) => {
+								const escaped = tok.content
+									.replace(/&/g, '&amp;')
+									.replace(/</g, '&lt;')
+									.replace(/>/g, '&gt;');
+								return tok.color ? `<span style="color:${tok.color}">${escaped}</span>` : escaped;
+							})
+							.join('')
+					);
+					setHighlightedLines(htmlLines);
+				} catch {
+					if (!cancelled) setHighlightedLines(null);
+				}
+			})();
+			return () => {
+				cancelled = true;
+			};
+		}, [codeStr, language, shikiTheme]);
+
+		const hasGutter = !!visibleNumbers && visibleNumbers.some((n) => n !== null);
+
+		return (
+			<ClampableLines
+				totalLines={lines.length}
+				limit={clampLines}
+				expanded={showAll}
+				onToggle={() => setShowAll((v) => !v)}
+				theme={theme}
+			>
+				<div className="overflow-x-auto scrollbar-thin py-2" data-studio-code-view>
+					<table className="w-full border-collapse font-mono text-xs" style={{ lineHeight: 1.5 }}>
+						<tbody>
+							{visibleLines.map((line, idx) => {
+								const num = visibleNumbers?.[idx];
+								const html = highlightedLines?.[idx];
+								return (
+									<tr key={idx}>
+										{hasGutter && (
+											<td
+												className="select-none text-right pr-3 pl-3 align-top tabular-nums whitespace-nowrap"
+												data-studio-gutter-cell
+											>
+												{num !== null && num !== undefined ? num : ''}
+											</td>
+										)}
+										<td
+											className={`pr-3 align-top whitespace-pre ${hasGutter ? '' : 'pl-3'}`}
+											data-studio-code-cell
+										>
+											{html !== undefined ? (
+												<span dangerouslySetInnerHTML={{ __html: html || ' ' }} />
+											) : (
+												line || ' '
+											)}
+										</td>
+									</tr>
+								);
+							})}
+						</tbody>
+					</table>
+				</div>
+			</ClampableLines>
+		);
+	}
+);
+ToolCodeView.displayName = 'ToolCodeView';
+
+export interface ToolDetailSurfaceProps {
+	archetype: ToolArchetype;
+	toolName: string;
+	input: unknown;
+	output: unknown;
+	status?: string;
+	theme: Theme;
+	ansiConverter?: Convert;
+	onFileClick?: (path: string) => void;
+}
+
+/**
+ * Purpose-built Studio detail view for each tool archetype:
+ * - Bash: unified terminal surface ($ command + ANSI output + exit badge, calm 2px error rail)
+ * - Read: clickable path + syntax-highlighted source with real line-number gutter
+ * - Edit: file-first unified diff with old/new gutters + Raw patch toggle
+ * - Eval: result-first output + View script toggle
+ * - Search: file-grouped clickable hits with highlighted match spans
+ * - Generic: clean frameless key/value + output
+ */
+export const ToolDetailSurface = React.memo(function ToolDetailSurface({
+	archetype,
+	toolName,
+	input,
+	output,
+	status,
+	theme,
+	ansiConverter,
+	onFileClick,
+}: ToolDetailSurfaceProps) {
+	const isFailed = status === 'failed' || status === 'error';
+	const isRunning = status === 'running';
+	const [showAll, setShowAll] = useState(false);
+	const [showScript, setShowScript] = useState(false);
+	const [showRaw, setShowRaw] = useState(false);
+
+	// Compute Bash ANSI HTML unconditionally so hooks never run conditionally.
+	const bashParsed = useMemo(
+		() => (archetype === 'bash' ? parseBashResult(input, output) : null),
+		[archetype, input, output]
+	);
+	const bashOutputLines = useMemo(
+		() => (bashParsed?.cleanOutput ? bashParsed.cleanOutput.split(/\r?\n/) : []),
+		[bashParsed]
+	);
+	const bashVisibleText = useMemo(() => {
+		if (bashOutputLines.length === 0) return '';
+		const lines =
+			showAll || bashOutputLines.length <= DEFAULT_CLAMP_LINES
+				? bashOutputLines
+				: bashOutputLines.slice(0, DEFAULT_CLAMP_LINES);
+		return lines.join('\n');
+	}, [bashOutputLines, showAll]);
+	const bashRenderedHtml = useMemo(() => {
+		if (!bashVisibleText || !ansiConverter) return null;
+		return DOMPurify.sanitize(ansiConverter.toHtml(bashVisibleText));
+	}, [bashVisibleText, ansiConverter]);
+
+	// ------------------------------------------------------------------------
+	// BASH / TERMINAL
+	// ------------------------------------------------------------------------
+	if (archetype === 'bash' && bashParsed) {
+		const parsed = bashParsed;
+		const outputLines = bashOutputLines;
+		const visibleText = bashVisibleText;
+		const renderedHtml = bashRenderedHtml;
+
+		return (
+			<div
+				className="rounded-lg border overflow-hidden"
+				data-studio-tool-card="bash"
+				data-tool-failed={isFailed || undefined}
+			>
+				<div
+					className="flex items-start gap-2 px-3 py-2 font-mono text-xs"
+					data-studio-terminal-cmd
+				>
+					<span className="select-none shrink-0" style={{ color: theme.colors.textDim }}>
+						$
+					</span>
+					<span
+						className="flex-1 min-w-0 whitespace-pre-wrap break-words"
+						data-studio-terminal-cmd-text
+					>
+						{parsed.command}
+					</span>
+					<div className="flex items-center gap-1.5 shrink-0">
+						{parsed.cwd && (
+							<span className="text-3xs" style={{ color: theme.colors.textDim }} title={parsed.cwd}>
+								{compactDisplayPath(parsed.cwd)}
+							</span>
+						)}
+						{parsed.exitCode !== undefined && (
+							<span
+								className="text-3xs font-medium px-1.5 py-0.5 rounded tabular-nums"
+								style={
+									isFailed
+										? {
+												color: theme.colors.error,
+												backgroundColor: `${theme.colors.error}18`,
+											}
+										: { color: theme.colors.textDim }
+								}
+							>
+								exit {parsed.exitCode}
+							</span>
+						)}
+						<SubtleCopyButton
+							text={
+								parsed.cleanOutput ? `${parsed.command}\n\n${parsed.cleanOutput}` : parsed.command
+							}
+							theme={theme}
+							label="Copy command and output"
+						/>
+					</div>
+				</div>
+
+				{outputLines.length > 0 && (
+					<ClampableLines
+						totalLines={outputLines.length}
+						limit={DEFAULT_CLAMP_LINES}
+						expanded={showAll}
+						onToggle={() => setShowAll((v) => !v)}
+						theme={theme}
+					>
+						<pre
+							className="px-3 pb-2.5 pt-1 m-0 font-mono text-xs whitespace-pre-wrap break-words overflow-x-auto scrollbar-thin"
+							data-studio-terminal-out
+						>
+							{renderedHtml !== null ? (
+								<span dangerouslySetInnerHTML={{ __html: renderedHtml }} />
+							) : (
+								visibleText
+							)}
+						</pre>
+					</ClampableLines>
+				)}
+
+				{outputLines.length === 0 && isRunning && (
+					<div className="px-3 pb-2 text-xs" style={{ color: theme.colors.textDim }}>
+						Running...
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	// ------------------------------------------------------------------------
+	// READ (syntax-highlighted code with real line-number gutter)
+	// ------------------------------------------------------------------------
+	if (archetype === 'read') {
+		const parsed = parseReadOutput(output, input);
+		const filePath = parsed?.filePath;
+		const lang = languageFromFilePath(filePath);
+
+		if (isFailed) {
+			const errText = extractReadableToolOutput(output) ?? 'Failed to read file';
+			return (
+				<div
+					className="rounded-lg border overflow-hidden"
+					data-studio-tool-card="read"
+					data-tool-failed
+				>
+					<div className="flex items-center justify-between gap-2 px-3 py-2 text-xs">
+						<span className="font-mono break-words" data-studio-error-line>
+							{errText}
+						</span>
+						<SubtleCopyButton text={errText} theme={theme} />
+					</div>
+				</div>
+			);
+		}
+
+		if (!parsed) {
+			return (
+				<div className="rounded-lg border px-3 py-2 text-xs" data-studio-tool-card="read">
+					<span style={{ color: theme.colors.textDim }}>
+						{isRunning ? 'Reading file...' : 'Empty file'}
+					</span>
+				</div>
+			);
+		}
+
+		return (
+			<div className="rounded-lg border overflow-hidden" data-studio-tool-card="read">
+				<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
+					<div className="flex items-center gap-2 min-w-0">
+						<FileCode2 className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
+						{filePath && onFileClick ? (
+							<button
+								type="button"
+								onClick={() => onFileClick(filePath)}
+								className="flex items-center gap-1 font-mono text-xs truncate hover:underline cursor-pointer"
+								style={{ color: theme.colors.textMain }}
+								title={`Open ${filePath}`}
+							>
+								<span className="truncate">{filePath}</span>
+								<ExternalLink
+									className="w-3 h-3 shrink-0"
+									style={{ color: theme.colors.textDim }}
+								/>
+							</button>
+						) : (
+							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
+								{filePath || 'File'}
+							</span>
+						)}
+						{parsed.rangeLabel && (
+							<span
+								className="text-3xs tabular-nums shrink-0"
+								style={{ color: theme.colors.textDim }}
+							>
+								{parsed.rangeLabel}
+								{parsed.truncationNote ? ` ${parsed.truncationNote}` : ''}
+							</span>
+						)}
+					</div>
+					<SubtleCopyButton
+						text={parsed.lines.join('\n')}
+						theme={theme}
+						label="Copy file content"
+					/>
+				</div>
+				<ToolCodeView
+					lines={parsed.lines}
+					lineNumbers={parsed.lineNumbers}
+					language={lang}
+					theme={theme}
+				/>
+			</div>
+		);
+	}
+
+	// ------------------------------------------------------------------------
+	// EDIT / PATCH (unified diff with old/new line numbers + Raw patch toggle)
+	// ------------------------------------------------------------------------
+	if (archetype === 'edit') {
+		const diff = parseEditDiff(input, output);
+		const rawOut = extractReadableToolOutput(output);
+
+		if (!diff) {
+			return (
+				<div
+					className="rounded-lg border px-3 py-2 font-mono text-xs whitespace-pre-wrap break-words"
+					data-studio-tool-card="edit"
+					data-tool-failed={isFailed || undefined}
+				>
+					{rawOut || (isRunning ? 'Applying edit...' : 'Edit completed')}
+				</div>
+			);
+		}
+
+		const visibleRows =
+			showAll || diff.rows.length <= DEFAULT_CLAMP_LINES
+				? diff.rows
+				: diff.rows.slice(0, DEFAULT_CLAMP_LINES);
+
+		return (
+			<div
+				className="rounded-lg border overflow-hidden"
+				data-studio-tool-card="edit"
+				data-tool-failed={isFailed || undefined}
+			>
+				<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
+					<div className="flex items-center gap-2 min-w-0">
+						{diff.filePath && onFileClick ? (
+							<button
+								type="button"
+								onClick={() => onFileClick(diff.filePath!)}
+								className="flex items-center gap-1 font-mono text-xs truncate hover:underline cursor-pointer"
+								style={{ color: theme.colors.textMain }}
+								title={`Open ${diff.filePath}`}
+							>
+								<span className="truncate">{diff.filePath}</span>
+								<ExternalLink
+									className="w-3 h-3 shrink-0"
+									style={{ color: theme.colors.textDim }}
+								/>
+							</button>
+						) : (
+							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
+								{diff.filePath || 'Patch'}
+							</span>
+						)}
+						{(diff.added > 0 || diff.removed > 0) && (
+							<span className="flex items-center gap-1.5 text-3xs font-mono tabular-nums shrink-0">
+								{diff.added > 0 && (
+									<span style={{ color: theme.colors.success }}>+{diff.added}</span>
+								)}
+								{diff.removed > 0 && (
+									<span style={{ color: theme.colors.error }}>-{diff.removed}</span>
+								)}
+							</span>
+						)}
+						{!diff.isVerifiedDiff && (
+							<span className="text-3xs" style={{ color: theme.colors.textDim }}>
+								raw patch
+							</span>
+						)}
+					</div>
+					<div className="flex items-center gap-2 shrink-0">
+						<button
+							type="button"
+							onClick={() => setShowRaw((v) => !v)}
+							className="text-3xs cursor-pointer hover:underline"
+							style={{ color: theme.colors.textDim }}
+						>
+							{showRaw ? 'View diff' : 'Raw'}
+						</button>
+						<SubtleCopyButton text={diff.rawPatch} theme={theme} label="Copy patch" />
+					</div>
+				</div>
+
+				{isFailed && rawOut && (
+					<div
+						className="px-3 py-1.5 font-mono text-xs border-b"
+						data-studio-error-banner
+						style={{ color: theme.colors.error }}
+					>
+						{rawOut.split(/\r?\n/)[0]}
+					</div>
+				)}
+
+				{showRaw ? (
+					<pre className="px-3 py-2 m-0 font-mono text-xs whitespace-pre-wrap break-words overflow-x-auto scrollbar-thin">
+						{diff.rawPatch}
+					</pre>
+				) : (
+					<ClampableLines
+						totalLines={diff.rows.length}
+						limit={DEFAULT_CLAMP_LINES}
+						expanded={showAll}
+						onToggle={() => setShowAll((v) => !v)}
+						theme={theme}
+					>
+						<div className="overflow-x-auto scrollbar-thin py-1" data-studio-tool-diff>
+							<table
+								className="w-full border-collapse font-mono text-xs"
+								style={{ lineHeight: 1.5 }}
+							>
+								<tbody>
+									{visibleRows.map((row, idx) =>
+										row.kind === 'hunk' ? (
+											<tr key={idx} data-diff-line="meta">
+												<td colSpan={3} className="px-3 py-0.5 text-3xs">
+													{row.text}
+												</td>
+											</tr>
+										) : (
+											<tr key={idx} data-diff-line={row.kind}>
+												<td
+													className="select-none text-right pl-2.5 pr-1.5 tabular-nums whitespace-nowrap align-top"
+													data-studio-gutter-cell
+												>
+													{row.oldLine ?? ''}
+												</td>
+												<td
+													className="select-none text-right pr-2.5 tabular-nums whitespace-nowrap align-top"
+													data-studio-gutter-cell
+												>
+													{row.newLine ?? ''}
+												</td>
+												<td className="pr-3 whitespace-pre align-top">
+													<span
+														className="select-none inline-block w-3.5"
+														style={{ color: theme.colors.textDim }}
+													>
+														{row.kind === 'add' ? '+' : row.kind === 'remove' ? '-' : ' '}
+													</span>
+													{row.text || ' '}
+												</td>
+											</tr>
+										)
+									)}
+								</tbody>
+							</table>
+						</div>
+					</ClampableLines>
+				)}
+			</div>
+		);
+	}
+
+	// ------------------------------------------------------------------------
+	// WRITE (clickable path + syntax-highlighted content)
+	// ------------------------------------------------------------------------
+	if (archetype === 'write') {
+		const rec = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
+		const filePath =
+			(typeof rec?.path === 'string' && rec.path) ||
+			(typeof rec?.file_path === 'string' && rec.file_path) ||
+			(typeof rec?.filePath === 'string' && rec.filePath) ||
+			undefined;
+		const content = typeof rec?.content === 'string' ? rec.content : '';
+		const lines = content ? content.split(/\r?\n/) : [];
+		const lang = languageFromFilePath(filePath);
+
+		return (
+			<div
+				className="rounded-lg border overflow-hidden"
+				data-studio-tool-card="write"
+				data-tool-failed={isFailed || undefined}
+			>
+				<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
+					<div className="flex items-center gap-2 min-w-0">
+						<FileText className="w-3.5 h-3.5 shrink-0" style={{ color: theme.colors.textDim }} />
+						{filePath && onFileClick ? (
+							<button
+								type="button"
+								onClick={() => onFileClick(filePath)}
+								className="flex items-center gap-1 font-mono text-xs truncate hover:underline cursor-pointer"
+								style={{ color: theme.colors.textMain }}
+							>
+								<span className="truncate">{filePath}</span>
+								<ExternalLink
+									className="w-3 h-3 shrink-0"
+									style={{ color: theme.colors.textDim }}
+								/>
+							</button>
+						) : (
+							<span className="font-mono text-xs truncate" style={{ color: theme.colors.textMain }}>
+								{filePath || 'New file'}
+							</span>
+						)}
+						{lines.length > 0 && (
+							<span
+								className="text-3xs tabular-nums shrink-0"
+								style={{ color: theme.colors.textDim }}
+							>
+								{lines.length} lines
+							</span>
+						)}
+					</div>
+					{content && <SubtleCopyButton text={content} theme={theme} label="Copy file content" />}
+				</div>
+				{lines.length > 0 && (
+					<ToolCodeView
+						lines={lines}
+						lineNumbers={lines.map((_, i) => i + 1)}
+						language={lang}
+						theme={theme}
+					/>
+				)}
+			</div>
+		);
+	}
+
+	// ------------------------------------------------------------------------
+	// EVAL (result-first output + View script toggle)
+	// ------------------------------------------------------------------------
+	if (archetype === 'eval') {
+		const rec = input && typeof input === 'object' ? (input as Record<string, unknown>) : null;
+		const code = typeof rec?.code === 'string' ? rec.code : '';
+		const lang =
+			(typeof rec?.language === 'string' && rec.language) ||
+			(typeof rec?.lang === 'string' && rec.lang) ||
+			'javascript';
+		const rawOut = extractReadableToolOutput(output) ?? '';
+		const outLines = rawOut ? rawOut.split(/\r?\n/) : [];
+		const visibleOutLines =
+			showAll || outLines.length <= DEFAULT_CLAMP_LINES
+				? outLines
+				: outLines.slice(0, DEFAULT_CLAMP_LINES);
+
+		return (
+			<div
+				className="rounded-lg border overflow-hidden"
+				data-studio-tool-card="eval"
+				data-tool-failed={isFailed || undefined}
+			>
+				<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
+					<div className="flex items-center gap-2 text-3xs" style={{ color: theme.colors.textDim }}>
+						<span className="font-medium">
+							{showScript ? `Script (${lang})` : isFailed ? 'Error' : 'Result'}
+						</span>
+						{!showScript && outLines.length > 0 && (
+							<span className="tabular-nums">
+								{outLines.length} {outLines.length === 1 ? 'line' : 'lines'}
+							</span>
+						)}
+					</div>
+					<div className="flex items-center gap-2 shrink-0">
+						{code && (
+							<button
+								type="button"
+								onClick={() => setShowScript((v) => !v)}
+								className="flex items-center gap-1 text-3xs cursor-pointer hover:underline"
+								style={{ color: theme.colors.textDim }}
+							>
+								<Code2 className="w-3 h-3" />
+								<span>{showScript ? 'View result' : 'View script'}</span>
+							</button>
+						)}
+						{(showScript ? code : rawOut) && (
+							<SubtleCopyButton
+								text={showScript ? code : rawOut}
+								theme={theme}
+								label={showScript ? 'Copy script' : 'Copy result'}
+							/>
+						)}
+					</div>
+				</div>
+
+				{showScript ? (
+					<ToolCodeView lines={code.split(/\r?\n/)} language={lang} theme={theme} />
+				) : outLines.length > 0 ? (
+					<ClampableLines
+						totalLines={outLines.length}
+						limit={DEFAULT_CLAMP_LINES}
+						expanded={showAll}
+						onToggle={() => setShowAll((v) => !v)}
+						theme={theme}
+					>
+						<pre className="px-3 py-2 m-0 font-mono text-xs whitespace-pre-wrap break-words overflow-x-auto scrollbar-thin">
+							{visibleOutLines.join('\n')}
+						</pre>
+					</ClampableLines>
+				) : (
+					<div className="px-3 py-2 text-xs" style={{ color: theme.colors.textDim }}>
+						{isRunning ? 'Running...' : 'No output'}
+					</div>
+				)}
+			</div>
+		);
+	}
+
+	// ------------------------------------------------------------------------
+	// SEARCH (grouped by file with clickable paths & highlighted matches)
+	// ------------------------------------------------------------------------
+	if (archetype === 'search') {
+		const parsed = parseSearchResult(input, output);
+		if (parsed.isEmpty) {
+			return (
+				<div className="rounded-lg border px-3 py-2 text-xs" data-studio-tool-card="search">
+					<span style={{ color: theme.colors.textDim }}>No matches found</span>
+				</div>
+			);
+		}
+		if (parsed.groups.length > 0) {
+			const maxGroups = showAll ? parsed.groups.length : 6;
+			const visibleGroups = parsed.groups.slice(0, maxGroups);
+			return (
+				<div
+					className="rounded-lg border overflow-hidden"
+					data-studio-tool-card="search"
+					data-tool-failed={isFailed || undefined}
+				>
+					<div className="divide-y" style={{ borderColor: 'var(--studio-line)' }}>
+						{visibleGroups.map((group) => (
+							<div key={group.file} className="px-3 py-1.5">
+								<div className="flex items-center justify-between gap-2 mb-1">
+									{onFileClick ? (
+										<button
+											type="button"
+											onClick={() => onFileClick(group.file)}
+											className="font-mono text-xs font-medium truncate hover:underline cursor-pointer"
+											style={{ color: theme.colors.textMain }}
+										>
+											{group.file}
+										</button>
+									) : (
+										<span className="font-mono text-xs font-medium truncate">{group.file}</span>
+									)}
+									<span
+										className="text-3xs tabular-nums shrink-0"
+										style={{ color: theme.colors.textDim }}
+									>
+										{group.hits.length}
+									</span>
+								</div>
+								<div className="space-y-0.5 font-mono text-xs">
+									{group.hits.slice(0, showAll ? group.hits.length : 5).map((hit, idx) => (
+										<div key={idx} className="flex items-baseline gap-2 min-w-0">
+											{hit.line !== undefined && (
+												<span
+													className="text-3xs tabular-nums shrink-0 select-none w-8 text-right"
+													style={{ color: theme.colors.textDim }}
+												>
+													{hit.line}
+												</span>
+											)}
+											<span className="truncate">{hit.text.trim()}</span>
+										</div>
+									))}
+								</div>
+							</div>
+						))}
+					</div>
+					{parsed.groups.length > 6 && (
+						<div className="px-3 py-1" data-studio-clamp-bar>
+							<button
+								type="button"
+								onClick={() => setShowAll((v) => !v)}
+								className="text-3xs font-medium cursor-pointer hover:underline"
+								style={{ color: theme.colors.textDim }}
+							>
+								{showAll ? 'Show fewer files' : `Show all ${parsed.groups.length} files`}
+							</button>
+						</div>
+					)}
+				</div>
+			);
+		}
+	}
+
+	// ------------------------------------------------------------------------
+	// GENERIC FALLBACK (clean single card, no stacked header bars)
+	// ------------------------------------------------------------------------
+	const inputSections = formatToolInputSections(input);
+	const rawOut = extractReadableToolOutput(output) ?? '';
+	const outLines = rawOut ? rawOut.split(/\r?\n/) : [];
+	const visibleOut =
+		showAll || outLines.length <= DEFAULT_CLAMP_LINES
+			? outLines
+			: outLines.slice(0, DEFAULT_CLAMP_LINES);
+	const copyPayload = rawOut || inputSections.map((s) => s.content).join('\n\n') || toolName;
+
+	return (
+		<div
+			className="rounded-lg border overflow-hidden"
+			data-studio-tool-card="generic"
+			data-tool-failed={isFailed || undefined}
+		>
+			<div className="flex items-center justify-between gap-2 px-3 py-1.5" data-studio-card-strip>
+				<span className="text-3xs font-medium" style={{ color: theme.colors.textDim }}>
+					{isFailed
+						? 'Error'
+						: rawOut
+							? `${outLines.length} ${outLines.length === 1 ? 'line' : 'lines'}`
+							: 'Arguments'}
+				</span>
+				<SubtleCopyButton text={copyPayload} theme={theme} />
+			</div>
+			{inputSections.length > 0 && (
+				<div
+					className="px-3 py-2 border-b space-y-1.5"
+					style={{ borderColor: 'var(--studio-line)' }}
+				>
+					{inputSections.map((section, idx) => (
+						<pre
+							key={idx}
+							className="m-0 font-mono text-xs whitespace-pre-wrap break-words"
+							style={{ color: theme.colors.textDim }}
+						>
+							{section.content}
+						</pre>
+					))}
+				</div>
+			)}
+			{outLines.length > 0 && (
+				<ClampableLines
+					totalLines={outLines.length}
+					limit={DEFAULT_CLAMP_LINES}
+					expanded={showAll}
+					onToggle={() => setShowAll((v) => !v)}
+					theme={theme}
+				>
+					<pre className="px-3 py-2 m-0 font-mono text-xs whitespace-pre-wrap break-words overflow-x-auto scrollbar-thin">
+						{visibleOut.join('\n')}
+					</pre>
+				</ClampableLines>
+			)}
+		</div>
+	);
+});
