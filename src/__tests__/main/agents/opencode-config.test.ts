@@ -402,6 +402,14 @@ describe('opencode-config', () => {
 			const rules = await readOpenCodeDenyRules('/work/project');
 			expect(rules).toEqual([{ tool: 'bash', pattern: 'npm publish*' }]);
 		});
+		it('reads deny rules from an opencode.jsonc in an ancestor directory', async () => {
+			serveConfigs({
+				'work/opencode.jsonc':
+					'{\n\t// parent policy\n\t"permission": { "bash": { "npm publish*": "deny" } }\n}',
+			});
+			const rules = await readOpenCodeDenyRules('/work/project');
+			expect(rules).toEqual([{ tool: 'bash', pattern: 'npm publish*' }]);
+		});
 		it('resolves a relative OPENCODE_CONFIG against the spawn cwd', async () => {
 			serveConfigs({
 				'project/policy/deny.json': { permission: { bash: { 'rm *': 'deny' } } },

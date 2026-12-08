@@ -323,8 +323,8 @@ export async function discoverModelsFromLocalConfigs(cwd?: string): Promise<stri
 
 /**
  * The config files whose deny rules a local spawn in `cwd` inherits: the ones
- * {@link getOpenCodeConfigPaths} probes, plus the opencode.json of every
- * ancestor directory. OpenCode walks up to the filesystem root, so a deny rule
+ * {@link getOpenCodeConfigPaths} probes, plus the opencode.jsonc and
+ * opencode.json of every ancestor directory. OpenCode walks up to the filesystem root, so a deny rule
  * in a parent directory applies to a project below it.
  */
 function getDenyRuleConfigPaths(cwd?: string, env?: Record<string, string | undefined>): string[] {
@@ -336,7 +336,7 @@ function getDenyRuleConfigPaths(cwd?: string, env?: Record<string, string | unde
 	);
 	if (cwd) {
 		for (let dir = path.resolve(cwd); ; ) {
-			paths.add(path.join(dir, 'opencode.json'));
+			for (const p of withOpenCodeJsoncVariants([path.join(dir, 'opencode.json')])) paths.add(p);
 			const parent = path.dirname(dir);
 			if (parent === dir) break;
 			dir = parent;

@@ -34,6 +34,7 @@ import {
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
 import { stripAnsi } from '../../utils/stripAnsi';
+import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import { discoverAgentModels, SSH_MODEL_TIMEOUT_MS } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
 import type { AgentCapabilities } from '../../../shared/types';
@@ -683,19 +684,25 @@ async function discoverOpenCodeSlashCommandsRemote(
 	cwd: string
 ): Promise<DiscoveredCommand[]> {
 	// Shell script probes command directories and config files on the remote host.
-	// All paths are static (no user-controlled interpolation).
+	// The project paths embed the user's cwd, so every path becomes one quoted
+	// shell token: shellEscapeRemotePath() keeps a `~/` cwd expanding on the
+	// remote and makes spaces or shell syntax in it literal. The XDG location is
+	// double-quoted so its parameter expansion still runs.
+	const xdgConfig = '${XDG_CONFIG_HOME:-$HOME/.config}/opencode';
+	const toShellToken = (p: string) =>
+		p.startsWith(xdgConfig) ? `"${p}"` : shellEscapeRemotePath(p);
 	const commandDirs = [
 		`${cwd}/.opencode/commands`,
 		'~/.opencode/commands',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/commands',
-	];
+		`${xdgConfig}/commands`,
+	].map(toShellToken);
 	const configPaths = withOpenCodeJsoncVariants([
 		`${cwd}/.opencode/opencode.json`,
 		`${cwd}/opencode.json`,
 		'~/.opencode/opencode.json',
 		'~/.opencode.json',
-		'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
-	]);
+		`${xdgConfig}/opencode.json`,
+	]).map(toShellToken);
 
 	const dirScript = commandDirs
 		.map(

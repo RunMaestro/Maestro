@@ -57,6 +57,7 @@ vi.mock('../../../../main/agents', async () => {
 		extractModelsFromConfig: opencodeConfig.extractModelsFromConfig,
 		getOpenCodeConfigPaths: opencodeConfig.getOpenCodeConfigPaths,
 		getOpenCodeCommandDirs: opencodeConfig.getOpenCodeCommandDirs,
+		withOpenCodeJsoncVariants: opencodeConfig.withOpenCodeJsoncVariants,
 		getCodexSkillDirs: codexConfig.getCodexSkillDirs,
 		getCodexPromptDirs: codexConfig.getCodexPromptDirs,
 		parseCodexMarkdownDoc: codexConfig.parseCodexMarkdownDoc,
@@ -2259,6 +2260,47 @@ describe('agents IPC handlers', () => {
 			const result = await handler!({} as any, 'claude-code', '/test');
 
 			expect(result).toBeNull();
+		});
+
+		describe('OpenCode over SSH', () => {
+			/** Run remote discovery for `cwd` and return the `sh -c` script it built. */
+			async function remoteScriptFor(cwd: string): Promise<string> {
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-1'
+						? ({ id: 'remote-1', host: 'dev.example.com', user: 'dev', enabled: true } as any)
+						: undefined
+				);
+				vi.mocked(buildSshCommand).mockResolvedValue({ command: 'ssh', args: ['mock'] });
+				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				await handler!({} as any, 'opencode', cwd, undefined, 'remote-1');
+
+				const [, options] = vi.mocked(buildSshCommand).mock.calls.at(-1)!;
+				expect(options.command).toBe('sh');
+				expect(options.args[0]).toBe('-c');
+				return options.args[1];
+			}
+
+			it('quotes the project cwd so spaces and shell syntax stay literal', async () => {
+				const script = await remoteScriptFor('/srv/my repo; touch pwned');
+
+				expect(script).toContain(`[ -d '/srv/my repo; touch pwned/.opencode/commands' ]`);
+				expect(script).toContain(`'/srv/my repo; touch pwned/.opencode/commands'/*.md`);
+				expect(script).toContain(`[ -f '/srv/my repo; touch pwned/.opencode/opencode.jsonc' ]`);
+				expect(script).toContain(`cat '/srv/my repo; touch pwned/opencode.json';`);
+				expect(script).not.toMatch(/(-d|-f|cat|for f in) \/srv\/my repo/);
+			});
+
+			it('expands a home-relative cwd and the global locations on the remote', async () => {
+				const script = await remoteScriptFor('~/proj');
+
+				expect(script).toContain(`[ -f "$HOME/proj/opencode.jsonc" ]`);
+				expect(script).toContain(`[ -d "$HOME/.opencode/commands" ]`);
+				expect(script).toContain(
+					`[ -f "\${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc" ]`
+				);
+			});
 		});
 	});
 
