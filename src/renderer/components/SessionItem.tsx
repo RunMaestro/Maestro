@@ -10,6 +10,7 @@ import {
 	ChevronRight,
 	Crown,
 	Pin,
+	Terminal,
 } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { LongPressable, longPressMouseEvent } from './shared/LongPressable';
@@ -505,12 +506,28 @@ export const SessionItem = memo(function SessionItem({
 								<Crown size={11} style={{ color: theme.colors.accent }} />
 							</span>
 						)}
+						{/* Studio agent glyph: visually distinguishes long-lasting Agents from
+						    lightweight project Threads at a glance. */}
+						{studio && variant !== 'worktree' && !session.isPianola && !isPrimaryAgent && (
+							<span className="shrink-0 inline-flex" data-studio-agent-icon aria-hidden="true">
+								{session.toolType === 'terminal' ? (
+									<Terminal className="w-3.5 h-3.5" />
+								) : (
+									<Bot className="w-3.5 h-3.5" />
+								)}
+							</span>
+						)}
 						<span
 							className={`row-name font-medium truncate ${variant === 'worktree' ? 'text-xs' : 'text-sm'}`}
 							style={{ color: theme.colors.textMain }}
 						>
 							{session.name}
 						</span>
+						{studio && variant !== 'worktree' && session.toolType !== 'terminal' && !phone && (
+							<span data-studio-agent-cli aria-hidden="true">
+								{getAgentDisplayName(session.toolType)}
+							</span>
+						)}
 						{/* Maestro Cue indicator: subscriptions registered (and glowing when running).
 						    Hidden when the Cue Encore Feature is off, or when the user has hidden it. */}
 						{cueIndicatorVisible && (

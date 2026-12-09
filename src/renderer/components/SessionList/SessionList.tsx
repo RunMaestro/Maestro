@@ -1185,10 +1185,6 @@ function SessionListInner(props: SessionListProps) {
 			),
 		[studioThreadGroups, studioCollapsedProjects]
 	);
-	const hasStudioThreadsSection =
-		renderStudioThreadsSection &&
-		(studioConversationSessions.length > 0 ||
-			(!showUnreadAgentsOnly && studioSavedProjects.length > 0));
 
 	const groupSectionLayouts = useMemo(
 		() =>
@@ -2214,6 +2210,40 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					)}
 
+					{studio &&
+						!showUnreadAgentsOnly &&
+						(flatAgentSessions.length > 0 ||
+							groupSectionLayouts.length > 0 ||
+							ungroupedAgentSessions.length > 0) && (
+							<div
+								className="px-3 py-1 flex items-center justify-between group"
+								data-studio-agents-heading
+							>
+								<div
+									data-studio-section-heading
+									className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1"
+									style={{ color: theme.colors.textDim }}
+								>
+									<Bot className="w-3 h-3 shrink-0" aria-hidden="true" />
+									<span>Agents</span>
+								</div>
+								{!isSecondaryWindow && (
+									<button
+										type="button"
+										onClick={() => createNewGroup()}
+										title="Create new group"
+										aria-label="Create new group"
+										data-section-action
+										data-studio-hover-btn
+										className="p-1 rounded transition-colors"
+										style={{ color: theme.colors.textDim }}
+									>
+										<Plus className="w-3 h-3" />
+									</button>
+								)}
+							</div>
+						)}
+
 					{activeVirtualGrouping &&
 						virtualGroupSectionLayouts.map((layout) => {
 							const { group, parent, collapsed, sessions: groupSessions } = layout;
@@ -2478,24 +2508,15 @@ function SessionListInner(props: SessionListProps) {
 					{ungroupedLayout === 'flat' ? (
 						/* FLAT LIST - No groups exist yet, show sessions directly with New Group button */
 						<>
-							{hasStudioThreadsSection && flatAgentSessions.length > 0 && (
-								<div className="px-3 py-1 flex items-center" data-studio-agents-heading>
-									<div
-										className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
-										style={{ color: theme.colors.textDim }}
-									>
-										<span>Agents</span>
-									</div>
-								</div>
-							)}
 							<div className="flex flex-col">
 								{flatAgentSessions.map((session) =>
 									renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'flat' })
 								)}
 							</div>
 							{!showUnreadAgentsOnly && !isSecondaryWindow && (
-								<div className="mt-4 px-3">
+								<div className="mt-3 px-3">
 									<button
+										type="button"
 										onClick={() => createNewGroup()}
 										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 										style={{
@@ -2504,7 +2525,7 @@ function SessionListInner(props: SessionListProps) {
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
 										title="Create new group"
-										data-section-action
+										data-new-group-action
 									>
 										<Plus className="w-3 h-3" />
 										<span>New Group</span>
@@ -2644,6 +2665,7 @@ function SessionListInner(props: SessionListProps) {
 								</div>
 							)}
 							<button
+								type="button"
 								onClick={() => createNewGroup()}
 								className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 								style={{
@@ -2652,7 +2674,7 @@ function SessionListInner(props: SessionListProps) {
 									border: `1px solid ${theme.colors.accent}40`,
 								}}
 								title="Create new group"
-								data-section-action
+								data-new-group-action
 							>
 								<Plus className="w-3 h-3" />
 								<span>New Group</span>

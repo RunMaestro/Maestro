@@ -24,8 +24,8 @@
    ============================================================================ */
 
 html[data-studio] {
-	--studio-line: color-mix(in srgb, var(--text-main) 9%, transparent);
-	--studio-line-strong: color-mix(in srgb, var(--text-main) 15%, transparent);
+	--studio-line: color-mix(in srgb, var(--text-main) 13%, transparent);
+	--studio-line-strong: color-mix(in srgb, var(--text-main) 22%, transparent);
 	--studio-hover: color-mix(in srgb, var(--text-main) 6%, transparent);
 	--studio-active: color-mix(in srgb, var(--text-main) 10%, transparent);
 	--studio-muted: color-mix(in srgb, var(--text-main) 66%, var(--bg-main));
@@ -107,7 +107,39 @@ html[data-studio] .session-row {
 
 html[data-studio] .session-row .row-name {
 	font-size: 0.8125rem;
-	font-weight: 400;
+	font-weight: 500;
+}
+
+html[data-studio] .session-row [data-studio-agent-icon] {
+	color: var(--studio-faint);
+	transition: color 0.15s ease;
+}
+
+html[data-studio] .session-row[data-row-active] [data-studio-agent-icon] {
+	color: var(--accent-color);
+}
+
+html[data-studio] .session-row:hover [data-studio-agent-icon] {
+	color: var(--studio-muted);
+}
+
+html[data-studio] .session-row [data-studio-agent-cli] {
+	flex: none;
+	max-width: 5.5rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 0.625rem;
+	line-height: 1.2;
+	padding: 0.0625rem 0.3125rem;
+	border-radius: 4px;
+	border: 1px solid var(--studio-line);
+	color: var(--studio-faint);
+	background-color: color-mix(in srgb, var(--text-main) 3%, transparent);
+	white-space: nowrap;
+}
+
+html[data-studio] .session-row:hover [data-studio-agent-cli] {
+	display: none;
 }
 
 html[data-studio] .session-row .row-main {
@@ -208,14 +240,10 @@ html[data-studio] [data-unread-badge] {
 	background-color: var(--accent-color) !important;
 }
 
-/* Section labels (groups, Starred, Group Chats): one quiet style for every
-   section, small caps in the faint tone, so Maestro's own labels and the
-   groups you named (in whatever case you typed them) read as one set and the
-   agent names do the talking. Small caps change only how the letters are
-   drawn, never the text. The label starts on the rows' text edge; its
-   collapse chevron follows the label and shows while the section is hovered,
-   the way Claude Code's group labels work. */
-html[data-studio] [data-panel='left'] .uppercase.tracking-wider {
+/* Section labels (groups, Starred, Group Chats): keep custom group headers
+   quiet while top-level zone headers (`[data-studio-section-heading]`: Threads,
+   Agents) read clearly as structural dividers with their small leading icon. */
+html[data-studio] [data-panel='left'] .uppercase.tracking-wider:not([data-studio-section-heading]) {
 	margin-left: 0;
 	padding-left: 0.375rem;
 	font-size: 0.8125rem;
@@ -226,35 +254,73 @@ html[data-studio] [data-panel='left'] .uppercase.tracking-wider {
 	color: var(--studio-faint) !important;
 }
 
+html[data-studio] [data-panel='left'] [data-studio-section-heading] {
+	margin-left: 0;
+	padding-left: 0.25rem;
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--studio-muted) !important;
+}
+
 html[data-studio] [data-panel='left'] .uppercase.tracking-wider > span {
 	font-size: inherit;
 }
 
-/* Section labels carry no leading icon (Studio keeps the chevron, shown on
-   hover, and the "+" action, also on hover), so every section reads the same. */
+/* Custom group labels hide redundant trailing icons while keeping their
+   collapse chevron subtly visible at rest so groups clearly read as collapsible. */
 html[data-studio]
 	[data-panel='left']
-	.uppercase.tracking-wider
+	.uppercase.tracking-wider:not([data-studio-section-heading])
 	> :is(svg:not(:first-child), .text-sm) {
 	display: none;
 }
 
-html[data-studio] [data-panel='left'] .uppercase.tracking-wider > svg:first-child {
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading])
+	> svg:first-child {
 	order: 2;
-	opacity: 0;
+	opacity: 0.5;
 	transition: opacity 0.15s ease;
 }
 
-html[data-studio] [data-panel='left'] :hover > .uppercase.tracking-wider > svg:first-child,
-html[data-studio] [data-panel='left'] .uppercase.tracking-wider:hover > svg:first-child,
-html[data-studio] [data-panel='left'] .uppercase.tracking-wider:focus-visible > svg:first-child,
-html[data-studio] [data-panel='left'] :focus-visible > .uppercase.tracking-wider > svg:first-child {
-	opacity: 0.7;
+html[data-studio]
+	[data-panel='left']
+	:hover
+	> .uppercase.tracking-wider:not([data-studio-section-heading])
+	> svg:first-child,
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading]):hover
+	> svg:first-child,
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading]):focus-visible
+	> svg:first-child,
+html[data-studio]
+	[data-panel='left']
+	:focus-visible
+	> .uppercase.tracking-wider:not([data-studio-section-heading])
+	> svg:first-child {
+	opacity: 0.9;
 }
 
-html[data-studio] [data-panel='left'] :not(:hover) > * > [data-section-action],
-html[data-studio] [data-panel='left'] :not(:hover) > [data-section-action] {
-	opacity: 0;
+/* Keep inline section `+` buttons visible at rest instead of invisible dead space. */
+html[data-studio] [data-panel='left'] [data-section-action] {
+	opacity: 0.65;
+	transition:
+		opacity 0.15s ease,
+		background-color 0.15s ease,
+		color 0.15s ease;
+}
+
+html[data-studio] [data-panel='left'] [data-section-action]:hover,
+html[data-studio] [data-panel='left'] [data-section-action]:focus-visible,
+html[data-studio] [data-panel='left'] :hover > [data-section-action],
+html[data-studio] [data-panel='left'] :hover > * > [data-section-action] {
+	opacity: 1;
 }
 
 /* Starred tabs: one line like an agent row, the tab name and then, muted right
@@ -292,13 +358,16 @@ html[data-studio] [data-group-body] > button > span.text-xs::before {
 }
 
 html[data-studio] [data-panel='left'] .border-t.mt-4 {
-	border-top-color: transparent !important;
-	margin-top: 0.5rem;
+	border-top-color: var(--studio-line) !important;
+	margin-top: 0.75rem;
+	padding-top: 0.375rem;
 }
 
 html[data-studio] [data-group-body] {
-	border-left-width: 0 !important;
-	margin-left: 0;
+	border-left-width: 1px !important;
+	border-left-color: var(--studio-line) !important;
+	margin-left: 1rem;
+	padding-left: 0.125rem;
 }
 
 /* Group Chats follow the agents instead of sinking to the bottom of the bar. */
@@ -307,8 +376,9 @@ html[data-studio] [data-group-chats-spacer] {
 	min-height: 0.5rem;
 }
 
-/* "+ New Group" and "+ New Chat" keep their tooltip and drop the words, so a
-   section label never has to wrap around them on a narrow Left Bar. */
+/* Inline section "+ New Group" / "+ New Chat" headers stay compact icon buttons
+   so narrow section headers never wrap, while standalone New Group buttons
+   (`data-new-group-action`) stay clearly labeled and outlined at rest. */
 html[data-studio] [data-section-action] {
 	padding: 0.25rem;
 	border-radius: var(--studio-radius);
@@ -318,26 +388,52 @@ html[data-studio] [data-section-action] > span:not([aria-hidden]) {
 	display: none;
 }
 
-/* Footer: quiet. New Agent is a ghost "+ New Agent" like the references'
-   "+ New" rows; the window's one filled control is Send. */
+html[data-studio] [data-new-group-action] {
+	opacity: 1 !important;
+	border-radius: var(--studio-radius) !important;
+	border: 1px dashed var(--studio-line-strong) !important;
+	background-color: color-mix(in srgb, var(--text-main) 3%, transparent) !important;
+	color: var(--studio-muted) !important;
+	padding: 0.375rem 0.625rem !important;
+	font-size: 0.75rem;
+	font-weight: 500;
+	transition:
+		background-color 0.15s ease,
+		border-color 0.15s ease,
+		color 0.15s ease;
+}
+
+html[data-studio] [data-new-group-action]:hover,
+html[data-studio] [data-new-group-action]:focus-visible {
+	background-color: var(--studio-hover) !important;
+	border-style: solid !important;
+	border-color: var(--studio-line-strong) !important;
+	color: var(--text-main) !important;
+	opacity: 1 !important;
+}
+
+/* Footer: separated by a clean hairline rule; both actions read clearly. */
 html[data-studio] [data-panel-footer] {
-	border-top-color: transparent !important;
+	border-top-color: var(--studio-line) !important;
 }
 
 html[data-studio] [data-new-agent-button] {
 	border-radius: var(--studio-radius);
 	font-weight: 500;
 	background-color: var(--studio-hover) !important;
+	border: 1px solid var(--studio-line) !important;
 	color: var(--text-main) !important;
 }
 
 html[data-studio] [data-new-agent-button]:hover {
 	background-color: var(--studio-active) !important;
+	border-color: var(--studio-line-strong) !important;
 }
 
 html[data-studio] [data-feedback-button] {
 	border-radius: var(--studio-radius);
 	font-weight: 500;
+	border: 1px solid var(--studio-line) !important;
 }
 
 /* ---------------------------------------------------------------------------
@@ -1376,10 +1472,10 @@ html[data-studio] [data-modal-resize-key='git-diff'] > div:not([class*='absolute
    ROUND-OUT
    --------------------------------------------------------------------------- */
 
-/* The Left Bar header carries no rule of its own; the window's one rule runs
-   under the tab strip. */
+/* The Left Bar header keeps a subtle hairline so the top bar separates cleanly
+   from the quick actions and conversation lists below. */
 html[data-studio] [data-panel='left'] [data-panel-header] {
-	border-bottom-color: transparent !important;
+	border-bottom-color: var(--studio-line) !important;
 }
 
 /* Held and queued agent messages live in the strip above the composer (which
@@ -2466,8 +2562,40 @@ html[data-studio] [data-studio-diff-actions] button:disabled {
 /* ----------------------------------------------------------------------------
    PROJECT THREADS & INLINE CLI SWITCHER
    Single conversations grouped by project folder sit above long-lasting agents
-   with clean single-line rows and hover/active washes in both dark and light themes.
+   with clean hairline section dividers, folder tree guides, and distinct thread
+   vs agent iconography in both dark and light themes.
    ---------------------------------------------------------------------------- */
+html[data-studio] [data-studio-sidebar-actions] {
+	padding-bottom: 0.5rem;
+	margin-bottom: 0.625rem;
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-threads-section] {
+	padding-bottom: 0.625rem;
+	margin-bottom: 0.625rem;
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-project-threads] {
+	margin-left: 1.0625rem;
+	padding-left: 0.25rem;
+	border-left: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-icon] {
+	color: var(--studio-faint);
+	opacity: 0.65;
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active]
+	[data-studio-thread-icon] {
+	color: var(--accent-color);
+	opacity: 0.9;
+}
+
 html[data-studio] [data-studio-sidebar-action]:hover,
 html[data-studio] [data-studio-hover-btn]:hover,
 html[data-studio] [data-studio-handoff-clear]:hover {

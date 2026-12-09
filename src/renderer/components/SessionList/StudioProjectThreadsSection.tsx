@@ -1,5 +1,14 @@
 import { memo, useCallback, useMemo } from 'react';
-import { ArrowUpRight, ChevronDown, ChevronRight, Folder, Plus, Trash2, X } from 'lucide-react';
+import {
+	ArrowUpRight,
+	ChevronDown,
+	ChevronRight,
+	Folder,
+	MessageSquare,
+	Plus,
+	Trash2,
+	X,
+} from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import type { Session, Theme } from '../../types';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
@@ -123,9 +132,11 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 		<div className="mb-2" data-studio-threads-section>
 			<div className="px-3 py-1 flex items-center justify-between group">
 				<div
-					className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+					data-studio-section-heading
+					className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1"
 					style={{ color: theme.colors.textDim }}
 				>
+					<MessageSquare className="w-3 h-3 shrink-0" aria-hidden="true" />
 					<span>Threads</span>
 				</div>
 				<button
@@ -280,7 +291,13 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 																	className="w-2 h-2 rounded-full"
 																	style={{ backgroundColor: theme.colors.warning }}
 																/>
-															) : null}
+															) : (
+																<MessageSquare
+																	className="w-3 h-3"
+																	data-studio-thread-icon
+																	aria-hidden="true"
+																/>
+															)}
 														</span>
 
 														<span className="studio-thread-title text-sm leading-none truncate flex-1 min-w-0">
