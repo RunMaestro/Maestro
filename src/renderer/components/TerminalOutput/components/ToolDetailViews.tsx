@@ -175,20 +175,32 @@ function useShikiLines(
 	return highlightedLines;
 }
 
+const MAX_HIGHLIGHT_CHARS = 400;
+const MAX_HIGHLIGHT_MATCHES = 12;
+
 /** Highlight literal query occurrences inside a single search hit line via shared `splitOnMatches`. */
 function renderHighlightedHit(text: string, query: string): React.ReactNode {
 	if (!query || query.length > 80) return text;
-	const segments = splitOnMatches(text, query);
+	const head = text.length > MAX_HIGHLIGHT_CHARS ? text.slice(0, MAX_HIGHLIGHT_CHARS) : text;
+	const tail = text.length > MAX_HIGHLIGHT_CHARS ? text.slice(MAX_HIGHLIGHT_CHARS) : '';
+	const segments = splitOnMatches(head, query);
 	if (segments.length <= 1) return text;
-	return segments.map((segment) =>
-		segment.isMatch ? (
-			<mark key={segment.start} className="rounded-xs px-0.5" data-studio-search-match>
-				{segment.text}
-			</mark>
-		) : (
-			<React.Fragment key={segment.start}>{segment.text}</React.Fragment>
-		)
-	);
+	const nodes: React.ReactNode[] = [];
+	let highlighted = 0;
+	for (const segment of segments) {
+		if (segment.isMatch && highlighted < MAX_HIGHLIGHT_MATCHES) {
+			highlighted++;
+			nodes.push(
+				<mark key={segment.start} className="rounded-xs px-0.5" data-studio-search-match>
+					{segment.text}
+				</mark>
+			);
+		} else {
+			nodes.push(<React.Fragment key={segment.start}>{segment.text}</React.Fragment>);
+		}
+	}
+	if (tail) nodes.push(<React.Fragment key="tail">{tail}</React.Fragment>);
+	return nodes;
 }
 
 /**
