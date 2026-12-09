@@ -11,7 +11,6 @@ import type { AgentConfig, LogEntry, Session, ToolType } from '../types';
 import { AGENT_AUTOSELECT_ORDER, getAgentDisplayName } from '../../shared/agentMetadata';
 import { getBasename, truncateAtWordBoundary } from '../../shared/formatters';
 import { normalizeWorktreePath } from '../../shared/worktreePaths';
-import { isSessionRemote } from './sessionHelpers';
 import { safeStorageGet, safeStorageSet } from './safeLocalStorage';
 
 const DEFAULT_CLI_STORAGE_KEY = 'maestro:studio:defaultCli';
@@ -72,12 +71,33 @@ export function isDefaultConversationName(name: string): boolean {
 	return DEFAULT_CONVERSATION_NAME_RE.test(name.trim());
 }
 
-/** Stable comparison key for grouping folders (case-insensitive on Windows paths). */
-export function projectFolderKey(folderPath: string): string {
-	const normalized = normalizeWorktreePath(folderPath.trim());
+/**
+ * Resolve a session's effective SSH remote id. An explicit
+ * `sessionSshRemoteConfig` (including `enabled: false` after
+ * `update-agent --ssh-remote none`) always takes precedence over a stale
+ * runtime `sshRemoteId`; legacy records with no explicit config still fall
+ * back to `sshRemoteId`. Hosted mirrors execute on their Federation peer, not
+ * an SSH remote on this machine.
+ */
+export function effectiveSessionSshRemoteId(
+	session: Pick<Session, 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'> | null | undefined
+): string | undefined {
+	if (!session || session.liftedTo) return undefined;
+	if (session.sessionSshRemoteConfig !== undefined) {
+		return session.sessionSshRemoteConfig.enabled
+			? (session.sessionSshRemoteConfig.remoteId ?? undefined)
+			: undefined;
+	}
+	return session.sshRemoteId || undefined;
+}
+
+/** Stable comparison key for grouping folders (case-insensitive on local Windows paths; POSIX-preserving for SSH). */
+export function projectFolderKey(folderPath: string, posix = false): string {
+	const normalized = normalizeWorktreePath(folderPath.trim(), posix);
 	if (!normalized) return '';
-	// Windows drive paths (C:/...) and UNC paths (//host/share) fold case.
-	return /^[a-z]:\//i.test(normalized) || normalized.startsWith('//')
+	// Windows drive paths (C:/...) and UNC paths (//host/share) fold case locally,
+	// while POSIX/SSH paths preserve case and literal backslashes.
+	return !posix && (/^[a-z]:\//i.test(normalized) || normalized.startsWith('//'))
 		? normalized.toLowerCase()
 		: normalized;
 }
@@ -183,23 +203,22 @@ export function findReusableEmptyThread(
 	isOwnedHere?: (sessionId: string) => boolean,
 	sshRemoteId?: string
 ): Session | undefined {
-	const targetKey = projectFolderKey(workingDir);
+	const isPosixPath = Boolean(sshRemoteId);
+	const targetKey = projectFolderKey(workingDir, isPosixPath);
 	if (!targetKey) return undefined;
 	return sessions.find((s) => {
 		if (!isConversationSession(s)) return false;
 		if (s.archivedAt !== undefined) return false;
 		if (s.liftedTo) return false;
-		const sessionRemoteId = s.sessionSshRemoteConfig?.enabled
-			? s.sessionSshRemoteConfig.remoteId
-			: s.sshRemoteId;
+		const sessionRemoteId = effectiveSessionSshRemoteId(s);
 		if (sshRemoteId) {
 			if (sessionRemoteId !== sshRemoteId) return false;
-		} else if (isSessionRemote(s) || sessionRemoteId) {
+		} else if (sessionRemoteId || s.sessionSshRemoteConfig?.enabled) {
 			return false;
 		}
 		if (isOwnedHere && !isOwnedHere(s.id)) return false;
 		if (!isDefaultConversationName(s.name)) return false;
-		if (projectFolderKey(s.cwd) !== targetKey) return false;
+		if (projectFolderKey(s.cwd, isPosixPath) !== targetKey) return false;
 		if (s.state !== 'idle' || s.executionQueue.length > 0) return false;
 		if (
 			(s.filePreviewTabs?.length ?? 0) > 0 ||
@@ -263,8 +282,8 @@ export function collectProjectFolders(
 	}
 
 	for (const session of sessions) {
-		// Skip remote-only SSH agents whose local path isn't a local project folder
-		if (session.sessionSshRemoteConfig?.enabled || session.sshRemoteId || session.liftedTo) {
+		// Skip remote-only SSH agents and hosted mirrors whose path isn't a local folder
+		if (effectiveSessionSshRemoteId(session) || session.liftedTo) {
 			continue;
 		}
 		const root = session.projectRoot || session.cwd;
@@ -317,12 +336,9 @@ export function groupConversationsByProject(
 	for (const thread of conversations) {
 		if (isArchivedConversation(thread)) continue;
 		const rawPath = thread.projectRoot || thread.cwd || '';
-		const baseKey = projectFolderKey(rawPath) || '__workspace__';
 		const hostedHostId = thread.liftedTo?.peer;
-		const sshRemoteId =
-			!hostedHostId && (thread.sessionSshRemoteConfig?.enabled || thread.sshRemoteId)
-				? (thread.sessionSshRemoteConfig?.remoteId ?? thread.sshRemoteId)
-				: undefined;
+		const sshRemoteId = effectiveSessionSshRemoteId(thread);
+		const baseKey = projectFolderKey(rawPath, Boolean(sshRemoteId)) || '__workspace__';
 		const key = hostedHostId
 			? `hosted:${hostedHostId}:${baseKey}`
 			: sshRemoteId

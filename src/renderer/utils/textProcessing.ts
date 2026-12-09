@@ -123,11 +123,9 @@ const ansiCache = new Map<string, string>();
  * @returns Sanitized HTML string
  */
 export function getCachedAnsiHtml(text: string, themeId: string, converter: Convert): string {
-	// Create a simple hash key from text and theme
-	// For performance, use a substring-based key for long texts
-	const textKey =
-		text.length > 200 ? `${text.slice(0, 100)}|${text.length}|${text.slice(-100)}` : text;
-	const cacheKey = `${themeId}:${textKey}`;
+	// Key on the full text so two outputs with matching head, tail, and length
+	// (e.g. Bash cards differing only in the middle) never collide in the cache.
+	const cacheKey = `${themeId}:${text}`;
 
 	const cached = ansiCache.get(cacheKey);
 	if (cached !== undefined) {

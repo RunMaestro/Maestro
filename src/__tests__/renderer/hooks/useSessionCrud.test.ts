@@ -1255,10 +1255,15 @@ describe('useSessionCrud', () => {
 				).toBe(12345);
 				expect(useSessionStore.getState().activeSessionId).toBe('agent-stay');
 
+				mockMaestro.playbooks.deleteAll.mockClear();
 				expect(await deleteConversationRecord('thread-fail-restore')).toBe(false);
 				expect(
 					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
 				).toBeDefined();
+				expect(mockMaestro.playbooks.deleteAll).not.toHaveBeenCalled();
+
+				// Refuse permanently deleting an active (restored) thread.
+				expect(await deleteConversationRecord('thread-fail-save')).toBe(false);
 
 				// If new work starts while restore is awaiting a failing save, the failed
 				// rollback must NOT re-archive the running thread.

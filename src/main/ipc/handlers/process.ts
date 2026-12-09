@@ -297,13 +297,28 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 		// With hosting off the agent is on its way home (`src/main/federation/come-home.ts`): the
 		// window holds its messages in the queue until then, and this refuses any other path.
 		if (config.toolType !== 'terminal') {
-			const lifted = liftedOwnerOfProcess(deps.sessionsStore.get('sessions', []), config.sessionId);
+			const storedSessions = deps.sessionsStore.get('sessions', []);
+			const lifted = liftedOwnerOfProcess(storedSessions, config.sessionId);
 			const refusal =
 				lifted &&
 				!statelessHelperOfProcess(config.sessionId, lifted.id) &&
 				(liftedSendRefusal(lifted, readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING]) ??
 					movedAgentWaitRefusal(lifted));
 			if (refusal) throw new Error(refusal);
+			// Refuse AI spawns for a Studio thread that has already been archived
+			// so an in-flight renderer send racing with Archive cannot start a turn
+			// after the thread was hidden and marked idle.
+			const archivedOwner = storedSessions.find(
+				(s) =>
+					s.sessionKind === 'conversation' &&
+					typeof s.archivedAt === 'number' &&
+					(s.id === config.sessionId ||
+						config.sessionId.startsWith(`${s.id}-ai-`) ||
+						s.aiTabs?.some((tab: { id: string }) => `${s.id}-ai-${tab.id}` === config.sessionId))
+			);
+			if (archivedOwner) {
+				throw new Error('Cannot spawn an AI process for an archived thread');
+			}
 		}
 		// A web/CLI caller cannot assert the native renderer's submitted log boundary.
 		if ('clientId' in event || (event as { type?: string }).type === 'bridge')

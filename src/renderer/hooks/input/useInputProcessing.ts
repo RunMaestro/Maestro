@@ -28,6 +28,7 @@ import {
 	isConversationSession,
 	isDefaultConversationName,
 } from '../../utils/studioThreads';
+import { isConversationArchiving } from '../../services/studioProviderSwitch';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
@@ -456,6 +457,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				activeSessionId ||
 				selectActiveSession(useSessionStore.getState())?.id ||
 				'';
+
+			// Refuse starting a new turn while this thread is mid-archive so cleanup
+			// cannot finish and hide a newly spawned process.
+			if (resolvedSessionId && isConversationArchiving(resolvedSessionId)) {
+				return;
+			}
 
 			// PERF: When activeSession is omitted, resolve at submit time via
 			// sessionsRef / getState so callers need not pass a React-subscribed
@@ -2112,6 +2119,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							resolvedSessionId,
 							buildComposerQueuedItem(freshActiveTab.id, freshActiveTab, freshSession)
 						);
+
+						// Re-check live archive state right before spawning: if Archive started
+						// or completed during the awaits above, refuse to spawn a new turn.
+						const liveBeforeSpawn = useSessionStore
+							.getState()
+							.sessions.find((s) => s.id === resolvedSessionId);
+						if (
+							isConversationArchiving(resolvedSessionId) ||
+							isArchivedConversation(liveBeforeSpawn)
+						) {
+							throw new Error('Thread was archived before the turn could start');
+						}
 
 						// Spawn agent with generic config - the main process will use agent-specific
 						// argument builders (resumeArgs, readOnlyArgs, etc.) to construct the final args

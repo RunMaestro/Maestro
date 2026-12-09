@@ -140,7 +140,8 @@ export async function commitGitAll(
 			const entry = entries[i];
 			if (!entry) continue;
 			const filePath = entry.slice(3);
-			const isRenameOrCopy = entry[0] === 'R' || entry[0] === 'C';
+			const isRenameOrCopy =
+				entry[0] === 'R' || entry[0] === 'C' || entry[1] === 'R' || entry[1] === 'C';
 			const origPath = isRenameOrCopy ? entries[++i] : undefined;
 			if (!filePath.startsWith(prefix) || (origPath && !origPath.startsWith(prefix))) {
 				return {

@@ -3,12 +3,14 @@ import {
 	buildProviderHandoffContext,
 	collectProjectFolders,
 	deriveConversationTitle,
+	effectiveSessionSshRemoteId,
 	findReusableEmptyThread,
 	groupConversationsByProject,
 	isArchivedConversation,
 	isConversationSession,
 	isDefaultConversationName,
 	makeUniqueConversationName,
+	projectFolderKey,
 	resolveDefaultConversationProvider,
 } from '../../../renderer/utils/studioThreads';
 import type { LogEntry, Session } from '../../../renderer/types';
@@ -278,5 +280,42 @@ describe('studioThreads helpers', () => {
 		expect(folders[0].threadCount).toBe(1);
 
 		expect(findReusableEmptyThread([archived], 'C:\\Projects\\Maestro')).toBeUndefined();
+	});
+
+	it('honors explicit SSH disable over stale sshRemoteId and preserves literal backslashes for SSH paths', () => {
+		const disabledSsh = makeSession({
+			id: 't-local-again',
+			sessionKind: 'conversation',
+			projectRoot: 'C:\\Projects\\Maestro',
+			cwd: 'C:\\Projects\\Maestro',
+			sshRemoteId: 'old-remote',
+			sessionSshRemoteConfig: { enabled: false, remoteId: null },
+		});
+		expect(effectiveSessionSshRemoteId(disabledSsh)).toBeUndefined();
+		const localGroups = groupConversationsByProject([disabledSsh], []);
+		expect(localGroups[0].sshRemoteId).toBeUndefined();
+
+		const sshSlash = makeSession({
+			id: 't-ssh-slash',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: '/work/a/b',
+			cwd: '/work/a/b',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'rem-1' },
+		});
+		const sshBackslash = makeSession({
+			id: 't-ssh-backslash',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: '/work/a\\b',
+			cwd: '/work/a\\b',
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'rem-1' },
+		});
+		expect(projectFolderKey('/work/a\\b', true)).not.toBe(projectFolderKey('/work/a/b', true));
+		const sshGroups = groupConversationsByProject([sshSlash, sshBackslash], []);
+		expect(sshGroups).toHaveLength(2);
+		expect(
+			findReusableEmptyThread([sshSlash, sshBackslash], '/work/a\\b', undefined, 'rem-1')?.id
+		).toBe('t-ssh-backslash');
 	});
 });
