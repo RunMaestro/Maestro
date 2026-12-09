@@ -65,7 +65,12 @@ import {
 	type DetectedOperatingPersona,
 	type LiveToolInvocation,
 } from './crewLiveActivity';
-import { buildCrewChoreographyModel, type CrewChoreographyModel } from './crewChoreography';
+import {
+	buildCrewChoreographyModel,
+	sliceChoreographyAtBeat,
+	type CrewChoreographyModel,
+} from './crewChoreography';
+import { CrewChoreographyStage } from './CrewChoreographyStage';
 import { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 import { CrewTransactionsFeed } from './CrewTransactionsFeed';
 
@@ -147,17 +152,19 @@ export interface CrewSessionRosterTabProps {
 	onDeskPoke?: (profile: CrewPersonaProfile) => void;
 	onOpenDossier?: (personaId: string) => void;
 	onJumpToTab?: (sessionId: string, tabId?: string) => void;
-	/** Optional visual choreography stage rendered directly above Work Distribution & Transactions (CREW-TX-03). */
+	/** Optional visual choreography stage override (defaults to `CrewChoreographyStage`). */
 	renderChoreographyStage?: (ctx: {
 		model: CrewChoreographyModel;
 		selectedParticipantId: string | null;
 		hoveredParticipantId: string | null;
 		hoveredBeatId: string | null;
 		activeBeatId: string | null;
+		activeBeatIndex: number | null;
 		onSelectParticipant: (participantId: string | null) => void;
 		onHoverParticipant: (participantId: string | null) => void;
 		onHoverBeat: (beatId: string | null) => void;
 		onSelectBeat: (beatId: string) => void;
+		onActiveBeatIndexChange: (beatIndex: number | null) => void;
 	}) => ReactNode;
 }
 
@@ -747,6 +754,7 @@ export function CrewSessionRosterTab({
 	const [hoveredParticipantId, setHoveredParticipantId] = useState<string | null>(null);
 	const [hoveredBeatId, setHoveredBeatId] = useState<string | null>(null);
 	const [activeBeatId, setActiveBeatId] = useState<string | null>(null);
+	const [activeBeatIndex, setActiveBeatIndex] = useState<number | null>(null);
 
 	const members = useMemo(
 		() =>
@@ -774,6 +782,11 @@ export function CrewSessionRosterTab({
 		[session, allSessions, thoughtBuffers, roster, activeTask, graph]
 	);
 
+	const displayModel = useMemo(
+		() => sliceChoreographyAtBeat(choreographyModel, activeBeatIndex),
+		[choreographyModel, activeBeatIndex]
+	);
+
 	const activeCount = useMemo(() => members.filter((m) => m.isActive).length, [members]);
 
 	const visibleMembers = useMemo(() => {
@@ -789,6 +802,7 @@ export function CrewSessionRosterTab({
 		setHoveredParticipantId(null);
 		setHoveredBeatId(null);
 		setActiveBeatId(null);
+		setActiveBeatIndex(null);
 		setRosterFilter('all');
 	}, [session?.id]);
 
@@ -1140,32 +1154,51 @@ export function CrewSessionRosterTab({
 				</div>
 			)}
 
-			{/* Reserved Visual Choreography Stage Slot (wired in CREW-TX-03) */}
+			{/* Interactive 4-Way Visual Choreography Stage */}
 			<div data-testid="crew-choreography-stage-slot">
-				{renderChoreographyStage
-					? renderChoreographyStage({
-							model: choreographyModel,
-							selectedParticipantId: selectedMemberId,
-							hoveredParticipantId,
-							hoveredBeatId,
-							activeBeatId,
-							onSelectParticipant: setSelectedMemberId,
-							onHoverParticipant: setHoveredParticipantId,
-							onHoverBeat: setHoveredBeatId,
-							onSelectBeat: handleSelectBeat,
-						})
-					: null}
+				{renderChoreographyStage ? (
+					renderChoreographyStage({
+						model: displayModel,
+						selectedParticipantId: selectedMemberId,
+						hoveredParticipantId,
+						hoveredBeatId,
+						activeBeatId,
+						activeBeatIndex,
+						onSelectParticipant: setSelectedMemberId,
+						onHoverParticipant: setHoveredParticipantId,
+						onHoverBeat: setHoveredBeatId,
+						onSelectBeat: handleSelectBeat,
+						onActiveBeatIndexChange: setActiveBeatIndex,
+					})
+				) : (
+					<CrewChoreographyStage
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						paused={paused}
+						model={choreographyModel}
+						selectedParticipantId={selectedMemberId}
+						hoveredParticipantId={hoveredParticipantId}
+						hoveredBeatId={hoveredBeatId}
+						activeBeatId={activeBeatId}
+						activeBeatIndex={activeBeatIndex}
+						onActiveBeatIndexChange={setActiveBeatIndex}
+						onSelectParticipant={setSelectedMemberId}
+						onHoverParticipant={setHoveredParticipantId}
+						onHoverBeat={setHoveredBeatId}
+						onSelectBeat={handleSelectBeat}
+					/>
+				)}
 			</div>
 
 			{/* Interactive Stacked Workload Distribution Strip */}
 			<CrewWorkDistributionBar
 				theme={theme}
 				colorBlindMode={colorBlindMode}
-				shares={choreographyModel.workloadShares}
-				hasTokenOrVvMetrics={choreographyModel.hasTokenOrVvMetrics}
-				totalActionCount={choreographyModel.totalActionCount}
-				totalTokens={choreographyModel.totalTokens}
-				totalVvProduced={choreographyModel.totalVvProduced}
+				shares={displayModel.workloadShares}
+				hasTokenOrVvMetrics={displayModel.hasTokenOrVvMetrics}
+				totalActionCount={displayModel.totalActionCount}
+				totalTokens={displayModel.totalTokens}
+				totalVvProduced={displayModel.totalVvProduced}
 				selectedParticipantId={selectedMemberId}
 				hoveredParticipantId={hoveredParticipantId}
 				onSelectParticipant={setSelectedMemberId}
@@ -1612,8 +1645,8 @@ export function CrewSessionRosterTab({
 					theme={theme}
 					colorBlindMode={colorBlindMode}
 					paused={paused}
-					beats={choreographyModel.beats}
-					participants={choreographyModel.allParticipants}
+					beats={displayModel.beats}
+					participants={displayModel.allParticipants}
 					selectedParticipantId={selectedMemberId}
 					selectedParticipantLabel={selectedParticipantLabel}
 					onClearParticipantFilter={() => setSelectedMemberId(null)}

@@ -2,6 +2,13 @@ export { CrewModal, CREW_HQ_RESIZE_KEY } from './CrewModal';
 export { CrewStageView } from './CrewStageView';
 export { CrewLiveSessionsPanel } from './CrewLiveSessionsPanel';
 export { CrewSessionRosterTab } from './CrewSessionRosterTab';
+export {
+	CrewChoreographyStage,
+	registerCrewStageRenderer,
+	type CrewChoreographyStageProps,
+	type CrewStageCanvasProps,
+	type CrewStageTooltipContent,
+} from './CrewChoreographyStage';
 export { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 export { CrewTransactionsFeed, CrewHandoffPill } from './CrewTransactionsFeed';
 export { CrewProgressBar } from './CrewProgressBar';

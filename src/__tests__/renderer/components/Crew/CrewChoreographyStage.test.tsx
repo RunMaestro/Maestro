@@ -1,0 +1,617 @@
+/**
+ * @vitest-environment jsdom
+ */
+
+import fs from 'node:fs';
+import path from 'node:path';
+import React from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
+import { THEMES } from '../../../../shared/themes';
+import type { AITab, Session } from '../../../../renderer/types';
+import type { CrewGraphModel, CrewGraphNode } from '../../../../shared/crew/types';
+import {
+	CrewChoreographyStage,
+	type CrewStageCanvasProps,
+} from '../../../../renderer/components/Crew/CrewChoreographyStage';
+import { CrewSessionRosterTab } from '../../../../renderer/components/Crew/CrewSessionRosterTab';
+import {
+	buildCrewChoreographyModel,
+	type CrewChoreographyModel,
+} from '../../../../renderer/components/Crew/crewChoreography';
+import {
+	buildSampleCrewGraph,
+	buildSampleCrewRoster,
+	buildSampleCrewTask,
+	CREW_TX_VISUAL_COLLAPSED_KEY,
+	CREW_TX_VISUAL_LAYOUT_KEY,
+	useCrewStore,
+} from '../../../../renderer/stores/crewStore';
+import { getElevatedSurfaceColors } from '../../../../renderer/utils/elevatedSurface';
+
+const darkTheme = THEMES.dracula;
+const lightTheme = THEMES['github-light'];
+
+function makeTab(overrides: Partial<AITab> = {}): AITab {
+	return {
+		id: 'tab-1',
+		agentSessionId: null,
+		name: 'Solo Builder',
+		starred: false,
+		logs: [],
+		inputValue: '',
+		stagedImages: [],
+		createdAt: 1_750_000_000_000,
+		state: 'busy',
+		...overrides,
+	};
+}
+
+function makeSession(overrides: Partial<Session> = {}): Session {
+	const defaultTab = makeTab();
+	return {
+		id: 'sess-solo',
+		name: 'Solo App',
+		toolType: 'claude-code',
+		state: 'busy',
+		cwd: '/Users/dev/solo-app',
+		fullPath: '/Users/dev/solo-app',
+		isGitRepo: true,
+		aiLogs: [],
+		shellLogs: [],
+		workLog: [],
+		contextUsage: 0,
+		inputMode: 'ai',
+		aiPid: 0,
+		terminalPid: 0,
+		port: 0,
+		isLive: true,
+		changedFiles: [],
+		fileTree: [],
+		fileExplorerExpanded: [],
+		fileExplorerScrollPos: 0,
+		shellCwd: '/Users/dev/solo-app',
+		aiCommandHistory: [],
+		shellCommandHistory: [],
+		executionQueue: [],
+		activeTimeMs: 0,
+		aiTabs: [defaultTab],
+		activeTabId: defaultTab.id,
+		closedTabHistory: [],
+		filePreviewTabs: [],
+		activeFileTabId: null,
+		unifiedTabOrder: [],
+		unifiedClosedTabHistory: [],
+		...overrides,
+	};
+}
+
+function makeSampleFlashmobModel(): CrewChoreographyModel {
+	return buildCrewChoreographyModel({
+		session: null,
+		allSessions: [],
+		thoughtBuffers: {},
+		roster: buildSampleCrewRoster(),
+		activeTask: buildSampleCrewTask(),
+		graph: buildSampleCrewGraph(null),
+	});
+}
+
+function makeSoloModel(): CrewChoreographyModel {
+	const t0 = 1_750_000_000_000;
+	const tab = makeTab({
+		id: 'tab-solo',
+		logs: [
+			{ id: 'u-1', timestamp: t0, source: 'user', text: 'Fix login redirect bug' },
+			{
+				id: 'tool-1',
+				timestamp: t0 + 1_000,
+				source: 'tool',
+				text: 'edit_file',
+				metadata: {
+					toolState: {
+						status: 'completed',
+						input: { Path: 'src/auth/redirect.ts' },
+						output: 'Updated redirect guard',
+					},
+				},
+			},
+		],
+	});
+	return buildCrewChoreographyModel({
+		session: makeSession({ aiTabs: [tab], activeTabId: tab.id }),
+		allSessions: [],
+		thoughtBuffers: {},
+		roster: [],
+		activeTask: null,
+		graph: null,
+	});
+}
+
+function makeEmptyModel(): CrewChoreographyModel {
+	return buildCrewChoreographyModel({
+		session: null,
+		allSessions: [],
+		thoughtBuffers: {},
+		roster: [],
+		activeTask: null,
+		graph: null,
+	});
+}
+
+function makeLargeCrewModel(count: number): CrewChoreographyModel {
+	const nodes: CrewGraphNode[] = Array.from({ length: count }, (_, idx) => ({
+		id: `worker-${idx + 1}`,
+		kind: idx === 0 ? 'coordinator' : idx === count - 1 ? 'verifier' : 'worker',
+		personaId: idx === 0 ? 'headhoncho' : `specialist-${idx + 1}`,
+		displayName: idx === 0 ? 'HeadHoncho' : `Specialist ${idx + 1}`,
+		role: `Slice ${idx + 1}`,
+		status: idx < 4 ? 'working' : 'verified',
+		waveNumber: idx === 0 ? 0 : 1,
+		laneIndex: idx,
+		ownedPaths: [`src/mod-${idx + 1}/index.ts`],
+		checksHandles: [],
+		tokensTotal: 1_000 * (idx + 1),
+		costUsd: 0.05,
+		vvProduced: 2,
+		reviewRounds: 1,
+		maxReviewRounds: 3,
+	}));
+
+	const graph: CrewGraphModel = {
+		taskId: 'stress-12',
+		generatedAtMs: 1_750_000_000_000,
+		atStep: null,
+		totalSteps: 4,
+		nodes,
+		edges: [
+			{
+				id: 'e-1',
+				fromNodeId: 'worker-1',
+				toNodeId: 'worker-2',
+				kind: 'owns_slice',
+				wireTag: '[HEADHONCHO-DECISION]',
+				stepIndex: 0,
+				label: 'Slice S1',
+			},
+		],
+		sequenceSteps: [
+			{
+				stepIndex: 0,
+				postNumber: 1,
+				fromNodeId: 'user',
+				toNodeId: 'worker-1',
+				kind: 'brief',
+				wireTag: '[CREW-DRAFT]',
+				summary: 'Large crew mission across 12 specialists',
+				verdict: 'info',
+				timestampMs: null,
+				latencyMs: null,
+			},
+			{
+				stepIndex: 1,
+				postNumber: 2,
+				fromNodeId: 'worker-1',
+				toNodeId: 'worker-2',
+				kind: 'owns_slice',
+				wireTag: '[HEADHONCHO-DECISION]',
+				summary: 'Dispatched Slice S1 to Specialist 2',
+				verdict: 'info',
+				timestampMs: null,
+				latencyMs: null,
+			},
+		],
+		truncated: { nodesOmitted: 0, edgesOmitted: 0 },
+		source: 'board_md',
+	};
+
+	return buildCrewChoreographyModel({
+		session: null,
+		allSessions: [],
+		thoughtBuffers: {},
+		roster: buildSampleCrewRoster(),
+		activeTask: {
+			...buildSampleCrewTask(),
+			taskId: 'stress-12',
+			title: 'Large 12-Specialist Orchestration',
+		},
+		graph,
+	});
+}
+
+function mockMatchMedia(reduced: boolean) {
+	Object.defineProperty(window, 'matchMedia', {
+		writable: true,
+		configurable: true,
+		value: vi.fn().mockImplementation((query: string) => ({
+			matches: query.includes('prefers-reduced-motion') ? reduced : false,
+			media: query,
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			dispatchEvent: vi.fn(),
+		})),
+	});
+}
+
+describe('CrewChoreographyStage (TX-03-01)', () => {
+	beforeEach(() => {
+		window.localStorage.clear();
+		mockMatchMedia(false);
+		useCrewStore.setState({
+			txVisualLayout: 'score',
+			txVisualCollapsed: false,
+			sampleRunActive: false,
+		});
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	it('enforces zero hardcoded hexes, zero dangerouslySetInnerHTML, and zero em/en dashes', () => {
+		const source = fs.readFileSync(
+			path.resolve(process.cwd(), 'src/renderer/components/Crew/CrewChoreographyStage.tsx'),
+			'utf8'
+		);
+		expect(/#[0-9a-fA-F]{3,8}\b/.test(source)).toBe(false);
+		expect(source.includes('dangerouslySetInnerHTML')).toBe(false);
+		expect(/[\u2013\u2014]/.test(source)).toBe(false);
+	});
+
+	it('renders compact 1-line standby banner in empty mode with 1-click Preview Sample Run CTA', () => {
+		const onPreview = vi.fn();
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={makeEmptyModel()}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onPreviewSampleRun={onPreview}
+			/>
+		);
+
+		const banner = screen.getByTestId('crew-choreography-stage-empty');
+		expect(banner.querySelector('svg[viewBox="0 0 1080 356"]')).toBeNull();
+		fireEvent.click(screen.getByTestId('crew-stage-preview-sample-btn'));
+		expect(onPreview).toHaveBeenCalledTimes(1);
+	});
+
+	it('switches across all 4 layouts, persists layout & collapse state in crewStore, and renders solo & flashmob states', () => {
+		const model = makeSampleFlashmobModel();
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={model}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const stage = screen.getByTestId('crew-choreography-stage');
+		expect(stage.getAttribute('data-layout')).toBe('score');
+		expect(screen.getByTestId('crew-stage-phase-pill').textContent).toBe('Verified Ship');
+		expect(screen.getByTestId('crew-stage-pushback-pill').textContent).toContain('1 pushback');
+
+		// Switch through all 4 layouts via SegmentedControl and verify persistence
+		fireEvent.click(screen.getByTestId('crew-stage-layout-switcher-atelier'));
+		expect(useCrewStore.getState().txVisualLayout).toBe('atelier');
+		expect(window.localStorage.getItem(CREW_TX_VISUAL_LAYOUT_KEY)).toBe('atelier');
+		expect(screen.getByTestId('crew-stage-svg-atelier')).toBeTruthy();
+
+		fireEvent.click(screen.getByTestId('crew-stage-layout-switcher-pneumatic'));
+		expect(useCrewStore.getState().txVisualLayout).toBe('pneumatic');
+		expect(screen.getByTestId('crew-stage-svg-pneumatic')).toBeTruthy();
+
+		fireEvent.click(screen.getByTestId('crew-stage-layout-switcher-diorama'));
+		expect(useCrewStore.getState().txVisualLayout).toBe('diorama');
+		expect(screen.getByTestId('crew-stage-svg-diorama')).toBeTruthy();
+
+		// Collapse & Expand persistence
+		fireEvent.click(screen.getByTestId('crew-stage-collapse-btn'));
+		expect(useCrewStore.getState().txVisualCollapsed).toBe(true);
+		expect(window.localStorage.getItem(CREW_TX_VISUAL_COLLAPSED_KEY)).toBe('true');
+		expect(screen.queryByTestId('crew-stage-viewport')).toBeNull();
+
+		fireEvent.click(screen.getByTestId('crew-stage-collapse-btn'));
+		expect(useCrewStore.getState().txVisualCollapsed).toBe(false);
+		expect(screen.getByTestId('crew-stage-viewport')).toBeTruthy();
+	});
+
+	it('renders solo mode cleanly across all 4 layouts without ghost coordinators', () => {
+		const soloModel = makeSoloModel();
+		expect(soloModel.mode).toBe('solo');
+		for (const layout of ['atelier', 'pneumatic', 'score', 'diorama'] as const) {
+			const { unmount } = render(
+				<CrewChoreographyStage
+					theme={lightTheme}
+					colorBlindMode={false}
+					paused={false}
+					model={soloModel}
+					layout={layout}
+					collapsed={false}
+					selectedParticipantId={null}
+					hoveredParticipantId={null}
+					hoveredBeatId={null}
+					activeBeatId={null}
+					onSelectParticipant={vi.fn()}
+					onHoverParticipant={vi.fn()}
+					onHoverBeat={vi.fn()}
+					onSelectBeat={vi.fn()}
+				/>
+			);
+			const svg = screen.getByTestId(`crew-stage-svg-${layout}`);
+			expect(svg.getAttribute('data-stage-mode')).toBe('solo');
+			unmount();
+		}
+	});
+
+	it('supports replay Prev/Next/Play/Scrubber controls defaulting to Live Head and updating Huddle Caption', () => {
+		vi.useFakeTimers();
+		const model = makeSampleFlashmobModel();
+		const onSelectBeat = vi.fn();
+
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={model}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={onSelectBeat}
+			/>
+		);
+
+		// Defaults to Live Head
+		expect(screen.getByTestId('crew-stage-step-counter').textContent).toBe('Live · 14');
+		expect(screen.queryByTestId('crew-stage-replay-live-btn')).toBeNull();
+
+		// Step back with Prev -> beat 13
+		fireEvent.click(screen.getByTestId('crew-stage-replay-prev'));
+		expect(screen.getByTestId('crew-stage-step-counter').textContent).toBe('13/14');
+		expect(screen.getByTestId('crew-stage-replay-live-btn')).toBeTruthy();
+		expect(onSelectBeat).toHaveBeenCalledWith(model.beats[12].id);
+
+		// Jump to beat 11 (pushback) via scrubber dot
+		fireEvent.click(screen.getByTestId('crew-stage-scrub-dot-11'));
+		expect(screen.getByTestId('crew-stage-step-counter').textContent).toBe('11/14');
+		expect(screen.getByTestId('crew-stage-phase-pill').textContent).toBe('Craft & Pushback');
+		expect(screen.getByTestId('crew-stage-caption-wire').textContent).toBe('[CREW-PUSHBACK]');
+
+		// Step forward with Next -> beat 12
+		fireEvent.click(screen.getByTestId('crew-stage-replay-next'));
+		expect(screen.getByTestId('crew-stage-step-counter').textContent).toBe('12/14');
+
+		// Start Play -> steps automatically via timer
+		fireEvent.click(screen.getByTestId('crew-stage-replay-play'));
+		act(() => {
+			vi.advanceTimersByTime(2000);
+		});
+		expect(screen.getByTestId('crew-stage-step-counter').textContent).toBe('13/14');
+
+		// Return to Live Head
+		fireEvent.click(screen.getByTestId('crew-stage-replay-live-btn'));
+		expect(screen.getByTestId('crew-stage-step-counter').textContent).toBe('Live · 14');
+	});
+
+	it('gates motion strictly on paused and prefers-reduced-motion: reduce', () => {
+		const model = makeSampleFlashmobModel();
+
+		const { rerender } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={true}
+				model={model}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const stage = screen.getByTestId('crew-choreography-stage');
+		expect(stage.getAttribute('data-crew-stage-animate')).toBe('false');
+		expect(stage.getAttribute('data-paused')).toBe('true');
+		expect(screen.getByTestId('crew-stage-motion-paused-indicator')).toBeTruthy();
+
+		// Unpause, but enable prefers-reduced-motion: reduce
+		mockMatchMedia(true);
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={model}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		// Re-mount cleanly so matchMedia initial read reflects reduced-motion
+		const { unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={model}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		const reducedStages = screen.getAllByTestId('crew-choreography-stage');
+		const reducedStage = reducedStages[reducedStages.length - 1];
+		expect(reducedStage.getAttribute('data-reduced-motion')).toBe('true');
+		expect(reducedStage.getAttribute('data-crew-stage-animate')).toBe('false');
+		unmount();
+	});
+
+	it('renders an explicit opaque hover tooltip styled with elevatedSurfaceStyle(theme)', () => {
+		const model = makeSampleFlashmobModel();
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={model}
+				layout="diorama"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const station = screen.getByTestId('crew-stage-station-edgelord');
+		fireEvent.mouseMove(station, { clientX: 120, clientY: 90 });
+
+		const tooltip = screen.getByTestId('crew-stage-tooltip');
+		expect(tooltip.textContent).toContain('EdgeLord');
+		const expectedElevated = getElevatedSurfaceColors(darkTheme.colors);
+		expect(tooltip.style.backgroundColor).toBeTruthy();
+		expect(tooltip.style.boxShadow).toBe(expectedElevated.shadow);
+
+		fireEvent.mouseLeave(station);
+		expect(screen.queryByTestId('crew-stage-tooltip')).toBeNull();
+	});
+
+	it('catches stage render errors cleanly inside ChartErrorBoundary', () => {
+		const consoleSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+		const BrokenStage: React.FC<CrewStageCanvasProps> = () => {
+			throw new Error('Synthetic SVG crash');
+		};
+
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={makeSampleFlashmobModel()}
+				layout="diorama"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				stageRenderers={{ diorama: BrokenStage }}
+			/>
+		);
+
+		expect(screen.getByTestId('chart-error-boundary')).toBeTruthy();
+		expect(screen.getByTestId('chart-retry-button')).toBeTruthy();
+		consoleSpy.mockRestore();
+	});
+
+	it('applies cardinality overflow guardrails (+N Bench) when participants exceed 9 and syncs bidirectionally in CrewSessionRosterTab', () => {
+		const largeModel = makeLargeCrewModel(12);
+		expect(largeModel.overflowCount).toBe(3);
+
+		const { unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={largeModel}
+				layout="diorama"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-overflow-bench-pill').textContent).toBe('+3 Bench');
+		unmount();
+
+		// Verify CrewSessionRosterTab mounts CrewChoreographyStage directly above Workload Bar + Feed and syncs replay slicing
+		useCrewStore.setState({ txVisualLayout: 'diorama', txVisualCollapsed: false });
+		render(
+			<CrewSessionRosterTab
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={Date.now()}
+				session={null}
+				allSessions={[]}
+				thoughtBuffers={{}}
+				roster={buildSampleCrewRoster()}
+				activeTask={buildSampleCrewTask()}
+				graph={buildSampleCrewGraph(null)}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+
+		const slot = screen.getByTestId('crew-choreography-stage-slot');
+		expect(within(slot).getByTestId('crew-choreography-stage')).toBeTruthy();
+		expect(
+			screen
+				.getByTestId('crew-transactions-feed-list')
+				.querySelectorAll('li[data-testid^="crew-tx-row-"]').length
+		).toBe(14);
+
+		// Scrubbing to beat 4 slices the Transactions Feed down to 4 rows in lockstep
+		fireEvent.click(screen.getByTestId('crew-stage-scrub-dot-4'));
+		expect(
+			screen
+				.getByTestId('crew-transactions-feed-list')
+				.querySelectorAll('li[data-testid^="crew-tx-row-"]').length
+		).toBe(4);
+
+		// Clicking a persona station filters the feed
+		fireEvent.click(screen.getByTestId('crew-stage-station-propellerhead'));
+		expect(screen.getByTestId('crew-roster-inspector-name').textContent).toBe('PropellerHead');
+	});
+});

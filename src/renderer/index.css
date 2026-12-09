@@ -2741,3 +2741,96 @@ html[data-fx-toolbar='on'] .fx-btn.fx-primary {
 	color: #16171f !important;
 	font-weight: 600 !important;
 }
+
+/* ============================================================================
+   CREW CHOREOGRAPHY STAGE SVG MOTION
+   Declarative GPU-composited motion strictly gated on [data-animate='true']
+   and disabled under prefers-reduced-motion: reduce (zero idle GPU burn).
+   ============================================================================ */
+
+@keyframes crewStageDashFlow {
+	to {
+		stroke-dashoffset: -28;
+	}
+}
+
+@keyframes crewStagePulseRing {
+	0%,
+	100% {
+		opacity: 0.9;
+		transform: scale(1);
+	}
+	50% {
+		opacity: 0.4;
+		transform: scale(1.08);
+	}
+}
+
+@keyframes crewStageSparkBlink {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.45;
+	}
+}
+
+@keyframes crewStageStampPop {
+	0% {
+		transform: scale(1.24);
+		opacity: 0.3;
+	}
+	70% {
+		transform: scale(0.96);
+		opacity: 1;
+	}
+	100% {
+		transform: scale(1);
+		opacity: 1;
+	}
+}
+
+[data-crew-stage-animate='true'] .crew-stage-dash {
+	stroke-dasharray: 8 6;
+	animation: crewStageDashFlow 0.9s linear infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-stage-dash-rev {
+	stroke-dasharray: 6 5;
+	animation: crewStageDashFlow 0.6s linear infinite reverse;
+}
+
+[data-crew-stage-animate='true'] .crew-stage-pulse {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewStagePulseRing 1.5s ease-in-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-stage-spark {
+	animation: crewStageSparkBlink 0.65s ease-in-out infinite;
+}
+
+[data-crew-stage-animate='true'] .crew-stage-stamp {
+	transform-box: fill-box;
+	transform-origin: center;
+	animation: crewStageStampPop 240ms cubic-bezier(0.22, 1, 0.36, 1) forwards;
+}
+
+[data-crew-stage-animate='false'] .crew-stage-dash,
+[data-crew-stage-animate='false'] .crew-stage-dash-rev,
+[data-crew-stage-animate='false'] .crew-stage-pulse,
+[data-crew-stage-animate='false'] .crew-stage-spark,
+[data-crew-stage-animate='false'] .crew-stage-stamp {
+	animation: none !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.crew-stage-dash,
+	.crew-stage-dash-rev,
+	.crew-stage-pulse,
+	.crew-stage-spark,
+	.crew-stage-stamp {
+		animation: none !important;
+	}
+}
