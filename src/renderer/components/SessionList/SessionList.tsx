@@ -94,7 +94,7 @@ import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
-import { StudioProjectThreadsSection } from './StudioProjectThreadsSection';
+import { ArchivedThreadsDrawer, StudioProjectThreadsSection } from './StudioProjectThreadsSection';
 import {
 	groupConversationsByProject,
 	isArchivedConversation,
@@ -1161,12 +1161,9 @@ function SessionListInner(props: SessionListProps) {
 				: [],
 		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
 	);
-	const archivedStudioConversationSessions = useMemo(
-		() =>
-			renderStudioThreadsSection
-				? sortedFilteredSessions.filter((s) => isArchivedConversation(s))
-				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions]
+	const archivedConversationSessions = useMemo(
+		() => sortedFilteredSessions.filter((s) => isArchivedConversation(s)),
+		[sortedFilteredSessions]
 	);
 	const flatAgentSessions = useMemo(
 		() =>
@@ -2118,7 +2115,7 @@ function SessionListInner(props: SessionListProps) {
 						<StudioProjectThreadsSection
 							theme={theme}
 							conversations={studioConversationSessions}
-							archivedConversations={archivedStudioConversationSessions}
+							archivedConversations={archivedConversationSessions}
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
 							showUnreadAgentsOnly={showUnreadAgentsOnly}
@@ -2723,6 +2720,22 @@ function SessionListInner(props: SessionListProps) {
 							</button>
 						</div>
 					) : null}
+
+					{/* ARCHIVED THREADS FALLBACK - when Studio's Threads section is not
+					    drawn (Classic mode, plugin virtual grouping, or secondary windows),
+					    keep archived threads reachable and restorable at the foot of the list. */}
+					{!renderStudioThreadsSection && archivedConversationSessions.length > 0 && (
+						<ArchivedThreadsDrawer
+							theme={theme}
+							archivedConversations={archivedConversationSessions}
+							activeSessionId={activeSessionId}
+							activeGroupChatId={activeGroupChatId}
+							sidebarExtraSelection={sidebarExtraSelection}
+							onSelectSession={setActiveSessionId}
+							onDeleteArchivedSession={handleDeleteSession}
+							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
+						/>
+					)}
 
 					{/* SHOW HIDDEN - only exists once something is actually parked, so the
 					    foot of the list stays empty for anyone not using the feature. It is

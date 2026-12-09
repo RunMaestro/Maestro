@@ -1,5 +1,4 @@
 import React, { useCallback, useEffect, useMemo, useState } from 'react';
-import DOMPurify from 'dompurify';
 import type Convert from 'ansi-to-html';
 import {
 	Check,
@@ -16,6 +15,8 @@ import {
 import type { Theme } from '../../../types';
 import { safeClipboardWrite } from '../../../utils/clipboard';
 import { splitOnMatches } from '../../../utils/highlightMatches';
+import { useAnsiConverter } from '../../../hooks/ui/useAnsiConverter';
+import { getCachedAnsiHtml } from '../../../utils/textProcessing';
 import {
 	ensureLanguage,
 	getHighlighter,
@@ -473,10 +474,12 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 				: bashOutputLines.slice(0, DEFAULT_CLAMP_LINES);
 		return lines.join('\n');
 	}, [bashOutputLines, showAll]);
+	const fallbackAnsiConverter = useAnsiConverter(theme);
+	const effectiveAnsiConverter = ansiConverter ?? fallbackAnsiConverter;
 	const bashRenderedHtml = useMemo(() => {
-		if (!bashVisibleText || !ansiConverter) return null;
-		return DOMPurify.sanitize(ansiConverter.toHtml(bashVisibleText));
-	}, [bashVisibleText, ansiConverter]);
+		if (!bashVisibleText) return null;
+		return getCachedAnsiHtml(bashVisibleText, theme.id, effectiveAnsiConverter);
+	}, [bashVisibleText, theme.id, effectiveAnsiConverter]);
 
 	// ------------------------------------------------------------------------
 	// BASH / TERMINAL
