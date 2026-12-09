@@ -12,6 +12,36 @@ export {
 export { CrewStageAtelier } from './CrewStageAtelier';
 export { CrewStagePneumatic } from './CrewStagePneumatic';
 export { CrewStageScore } from './CrewStageScore';
+export { CrewStageDiorama } from './CrewStageDiorama';
+export {
+	computeDioramaFloorPlan,
+	computeMosaicStackPositions,
+	computeScreenRectGap,
+	DIORAMA_MIN_NAMEPLATE_CLEARANCE,
+	DIORAMA_ORIGIN,
+	DIORAMA_TILE_H,
+	DIORAMA_TILE_W,
+	DIORAMA_VIEWBOX_H,
+	DIORAMA_VIEWBOX_W,
+	isoPrismFaces,
+	isoProject,
+	routeIsoFloorRail,
+	sortByIsoDepth,
+	type DioramaDeskPlacement,
+	type DioramaFloorPlan,
+	type DioramaFloorSlab,
+	type DioramaParticipantInput,
+	type DioramaPreset,
+	type DioramaStationAnchor,
+	type IsoOrigin,
+	type IsoPoint2D,
+	type IsoPoint3D,
+	type IsoPrismFaces,
+	type IsoRailRoute,
+	type MosaicCubePlacement,
+	type MosaicStackSliceInput,
+	type ScreenRect,
+} from './crewIsoGeometry';
 export { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 export { CrewTransactionsFeed, CrewHandoffPill } from './CrewTransactionsFeed';
 export { CrewProgressBar } from './CrewProgressBar';

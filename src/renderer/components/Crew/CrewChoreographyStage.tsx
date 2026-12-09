@@ -66,6 +66,7 @@ import {
 import { CrewStageAtelier } from './CrewStageAtelier';
 import { CrewStagePneumatic } from './CrewStagePneumatic';
 import { CrewStageScore } from './CrewStageScore';
+import { CrewStageDiorama } from './CrewStageDiorama';
 
 export interface CrewStageTooltipContent {
 	title: string;
@@ -167,6 +168,7 @@ const REGISTERED_STAGE_RENDERERS: Partial<
 	atelier: CrewStageAtelier,
 	pneumatic: CrewStagePneumatic,
 	score: CrewStageScore,
+	diorama: CrewStageDiorama,
 };
 
 function usePrefersReducedMotion(): boolean {

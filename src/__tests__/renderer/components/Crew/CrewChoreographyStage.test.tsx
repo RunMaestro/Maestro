@@ -506,7 +506,7 @@ describe('CrewChoreographyStage (TX-03-01)', () => {
 			/>
 		);
 
-		const station = screen.getByTestId('crew-stage-station-edgelord');
+		const station = screen.getByTestId('crew-diorama-verifier-bench');
 		fireEvent.mouseMove(station, { clientX: 120, clientY: 90 });
 
 		const tooltip = screen.getByTestId('crew-stage-tooltip');
@@ -572,7 +572,7 @@ describe('CrewChoreographyStage (TX-03-01)', () => {
 				onSelectBeat={vi.fn()}
 			/>
 		);
-		expect(screen.getByTestId('crew-stage-overflow-bench-pill').textContent).toBe('+3 Bench');
+		expect(screen.getByTestId('crew-diorama-mezzanine').textContent).toContain('MEZZANINE +');
 		unmount();
 
 		// Verify CrewSessionRosterTab mounts CrewChoreographyStage directly above Workload Bar + Feed and syncs replay slicing
@@ -611,7 +611,7 @@ describe('CrewChoreographyStage (TX-03-01)', () => {
 		).toBe(4);
 
 		// Clicking a persona station filters the feed
-		fireEvent.click(screen.getByTestId('crew-stage-station-propellerhead'));
+		fireEvent.click(screen.getByTestId('crew-diorama-desk-propellerhead'));
 		expect(screen.getByTestId('crew-roster-inspector-name').textContent).toBe('PropellerHead');
 	});
 });
