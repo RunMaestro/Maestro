@@ -4,6 +4,7 @@
  */
 
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseQuickChatTabChoice, resolveQuickChatSettings } from '../../shared/quickChat';
 import {
 	QUICK_CHAT_DAILY_IDLE_ROLLOVER_MS,
 	decideDailyRollover,
@@ -182,5 +183,18 @@ describe('decideDailyRollover', () => {
 				now: at(2026, 11, 1, 0, 40),
 			})
 		).toBe('ask');
+	});
+});
+
+describe('Daily tab settings and choices', () => {
+	it('keeps daily as a Default Tab and falls back on anything unknown', () => {
+		expect(resolveQuickChatSettings({ defaultTab: 'daily' }).defaultTab).toBe('daily');
+		expect(resolveQuickChatSettings({ defaultTab: 'weekly' }).defaultTab).toBe('auto');
+	});
+
+	it('reads daily and today as the day tab choice, anything else as a tab id', () => {
+		expect(parseQuickChatTabChoice('daily')).toEqual({ kind: 'daily' });
+		expect(parseQuickChatTabChoice(' Today ')).toEqual({ kind: 'daily' });
+		expect(parseQuickChatTabChoice('daily-notes')).toEqual({ kind: 'tab', tabId: 'daily-notes' });
 	});
 });
