@@ -1,10 +1,10 @@
-import { useState, useEffect, useRef } from 'react';
+import { useState, useEffect } from 'react';
 import { X, GitBranch, FolderOpen, Plus, AlertTriangle, Server } from 'lucide-react';
 import { GhostIconButton } from './ui/GhostIconButton';
 import { ModalSubtitle } from './ui/Modal';
 import { Spinner } from './ui/Spinner';
 import type { Theme, Session, GhCliStatus, SessionWorktreeConfig } from '../types';
-import { useLayerStack } from '../contexts/LayerStackContext';
+import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { useResizableModal } from '../hooks/ui/useResizableModal';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { getParentDir } from '../../shared/formatters';
@@ -52,10 +52,6 @@ export function WorktreeConfigModal({
 	onCreateWorktree,
 	onDisableConfig,
 }: WorktreeConfigModalProps) {
-	const { registerLayer, unregisterLayer } = useLayerStack();
-	const onCloseRef = useRef(onClose);
-	onCloseRef.current = onClose;
-
 	// Form state - default base path to parent directory of the agent's cwd
 	const [basePath, setBasePath] = useState(
 		session.worktreeConfig?.basePath || getParentDir(session.cwd)
@@ -78,19 +74,12 @@ export function WorktreeConfigModal({
 	const isRemoteSession = !!sshRemoteId;
 
 	// Register with layer stack for Escape handling
-	useEffect(() => {
-		if (isOpen) {
-			const id = registerLayer({
-				type: 'modal',
-				priority: MODAL_PRIORITIES.WORKTREE_CONFIG,
-				onEscape: () => onCloseRef.current(),
-				blocksLowerLayers: true,
-				capturesFocus: true,
-				focusTrap: 'lenient',
-			});
-			return () => unregisterLayer(id);
-		}
-	}, [isOpen, registerLayer, unregisterLayer]);
+	useModalLayer(MODAL_PRIORITIES.WORKTREE_CONFIG, 'Worktree Configuration', onClose, {
+		focusTrap: 'lenient',
+		blocksLowerLayers: true,
+		capturesFocus: true,
+		enabled: isOpen,
+	});
 
 	// Check gh CLI status and load config on open
 	useEffect(() => {
