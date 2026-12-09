@@ -60,6 +60,7 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setClosedTabCommandCallback = vi.fn();
 			setRecallCommandCallback = vi.fn();
 			setMessagePinCommandCallback = vi.fn();
+			setAccountCommandCallback = vi.fn();
 			setAutoRunSteeringCommandCallback = vi.fn();
 			setDiffReviewCommandCallback = vi.fn();
 			setWindowCommandCallback = vi.fn();
@@ -150,6 +151,7 @@ vi.mock('../../../main/web-server/WebServer', () => {
 			setGroupChatWorkflowCallback = vi.fn();
 			setTabContextOpCallback = vi.fn();
 			setCreateGistCallback = vi.fn();
+			setGetCueStatusCallback = vi.fn();
 			setGetCueSubscriptionsCallback = vi.fn();
 			setToggleCueSubscriptionCallback = vi.fn();
 			setGetCueActivityCallback = vi.fn();
@@ -1848,6 +1850,35 @@ describe('web-server/web-server-factory', () => {
 	describe('Cue subscription callbacks', () => {
 		// Regression: previously this callback forwarded the request to the
 		// renderer via `remote:getCueSubscriptions` and waited 30 s for a
+		it('registers getCueStatus callback returning engine status and leaseBlockedReason', async () => {
+			const getCueStatus = vi.fn().mockReturnValue({
+				enabled: false,
+				leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 42)',
+			});
+
+			const createWebServer = createWebServerFactory({ ...deps, getCueStatus });
+			const server = createWebServer() as any;
+
+			expect(server.setGetCueStatusCallback).toHaveBeenCalledTimes(1);
+			const callback = server.setGetCueStatusCallback.mock.calls[0][0];
+			await expect(callback()).resolves.toEqual({
+				enabled: false,
+				leaseBlockedReason: 'Cue engine lease is held by another Maestro process (pid 42)',
+			});
+			expect(getCueStatus).toHaveBeenCalledTimes(1);
+		});
+
+		it('falls back to { enabled: false, leaseBlockedReason: null } when getCueStatus is absent', async () => {
+			const createWebServer = createWebServerFactory({ ...deps });
+			const server = createWebServer() as any;
+
+			const callback = server.setGetCueStatusCallback.mock.calls[0][0];
+			await expect(callback()).resolves.toEqual({
+				enabled: false,
+				leaseBlockedReason: null,
+			});
+		});
+
 		// response, but no renderer handler existed. Every `maestro-cli cue
 		// list` call timed out. Now it must call the injected graph-data
 		// dependency directly and flatten the result.

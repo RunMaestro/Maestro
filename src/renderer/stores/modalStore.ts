@@ -125,6 +125,11 @@ export interface RenameTabModalData {
 	initialName: string;
 }
 
+/** Switch Account modal data - which agent to switch. Defaults to the active agent. */
+export interface AccountSwitcherModalData {
+	sessionId?: string;
+}
+
 /**
  * Snooze tab modal data - what is being snoozed, how to label it, and what the
  * dialog may offer for it. Openers build this with `resolveSnoozeTarget()`
@@ -435,6 +440,7 @@ export type ModalId =
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'
+	| 'accountSwitcher'
 	| 'providerInstall'
 	// Quick Actions
 	| 'quickAction'
@@ -648,6 +654,7 @@ export interface ModalDataMap {
 	wizardResume: WizardResumeModalData;
 	agentError: AgentErrorModalData;
 	reauth: ReauthModalData;
+	accountSwitcher: AccountSwitcherModalData;
 	providerInstall: ProviderInstallModalData;
 	deleteAgent: DeleteAgentModalData;
 	agentExport: AgentExportModalData;

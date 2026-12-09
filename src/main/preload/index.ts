@@ -84,6 +84,7 @@ import { createImagesApi } from './images';
 import { createCotExportApi } from './cotExport';
 import { createQuickChatApi } from './quickChat';
 import { createFloatingWidgetsApi } from './floatingWidgets';
+import { createTerminalScrollbackApi } from './terminalScrollback';
 import { createCodexVisualizationApi } from './codexVisualization';
 import { MAESTRO_CLI_PATH_ARG_PREFIX } from '../../shared/maestro-cli';
 
@@ -333,6 +334,8 @@ contextBridge.exposeInMainWorld('maestro', {
 	floatingWidgets: createFloatingWidgetsApi(),
 	// Codex `visualize` content references rendered inline
 	codexVisualization: createCodexVisualizationApi(),
+	// Terminal scrollback persistence (restored on app restart)
+	terminalScrollback: createTerminalScrollbackApi(),
 });
 
 // Re-export factory functions for external consumers (e.g., tests)
@@ -783,3 +786,7 @@ export type {
 	// From codexVisualization
 	CodexVisualizationApi,
 } from './codexVisualization';
+export type {
+	// From terminalScrollback
+	TerminalScrollbackApi,
+} from './terminalScrollback';

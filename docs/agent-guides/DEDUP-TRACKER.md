@@ -393,13 +393,12 @@ Numbered out of document order like #41: found while back-merging main into rc o
 - **REMOVE:** `main/utils/stripAnsi.ts` (or redirect as re-export)
 - **Estimated savings:** ~30 lines
 
-### 33. formatFileSize (2 redundant definitions)
+### 33. formatFileSize (RESOLVED 2026-12-08)
 
 - **Evidence:** SCAN-FORMATTERS.md, "Local re-definitions of formatFileSize"
-- **Count:** 2 local definitions; canonical `formatSize` exists at `shared/formatters.ts:27`
-- **KEEP:** `shared/formatters.ts:27` (rename or alias to `formatFileSize`)
-- **REMOVE:** `FilePreview.tsx:265`, `documentStats.ts:92`
-- **Estimated savings:** ~15 lines
+- **Status:** Canonical `formatSize()` lives at `src/shared/formatters.ts:124`.
+  - `FilePreview/filePreviewUtils.ts:412` (`formatFileSize`) and `renderer/utils/documentStats.ts:99` (`formatFileSize`) are thin wrappers that delegate to `formatSize()` with a non-positive/negative byte guard.
+  - `FileExplorerPanel/utils/pathHelpers.ts` (`formatBytes`) and `UsageDashboardModal/formatters.ts` (`formatDatabaseSize`) were removed and their callers (`FileExplorerPanel.tsx` and `UsageDashboardModal.tsx`) switched to `formatSize()`.
 
 ### 34. createMockTab/createMockAITab (12 definitions)
 
