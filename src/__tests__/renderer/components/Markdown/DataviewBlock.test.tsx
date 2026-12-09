@@ -1,7 +1,8 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, waitFor, fireEvent } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, fireEvent } from '@testing-library/react';
 import { DateTime } from 'luxon';
 import { DataviewBlock } from '../../../../renderer/components/Markdown/components/DataviewBlock';
+import { DATAVIEW_LOADING_PILL_DELAY_MS } from '../../../../renderer/components/Markdown/components/DataviewLoading';
 import {
 	DataviewDocumentContext,
 	type DataviewDocumentScope,
@@ -85,6 +86,7 @@ describe('DataviewBlock', () => {
 	});
 
 	afterEach(() => {
+		cleanup();
 		setDataviewEnabled(false);
 	});
 
@@ -104,22 +106,30 @@ describe('DataviewBlock', () => {
 	});
 
 	it('shows ghost rows, then a Calculating pill, while the first run is out', async () => {
-		vi.mocked(window.maestro.dataview.query).mockReturnValueOnce(new Promise(() => {}));
-		const { container } = renderBlock('LIST');
-		const placeholder = container.querySelector('[data-dataview-placeholder]') as HTMLElement;
-		expect(placeholder).not.toBeNull();
-		expect(placeholder.getAttribute('aria-label')).toBe('Running Dataview query');
-		expect(placeholder.querySelectorAll('[data-testid="skeleton-box"]').length).toBeGreaterThan(0);
-		// A fast answer never flashes the pill.
-		expect(container.querySelector('[data-dataview-pill]')).toBeNull();
-		await waitFor(() =>
-			expect(container.querySelector('[data-dataview-pill]')?.textContent).toBe('Calculating')
-		);
-		expect(window.maestro.dataview.query).toHaveBeenCalledWith({
-			filePath: NOTE,
-			source: 'LIST',
-			agentId: 'agent-1',
-		});
+		vi.useFakeTimers();
+		try {
+			vi.mocked(window.maestro.dataview.query).mockReturnValueOnce(new Promise(() => {}));
+			const { container } = renderBlock('LIST');
+			const placeholder = container.querySelector('[data-dataview-placeholder]') as HTMLElement;
+			expect(placeholder).not.toBeNull();
+			expect(placeholder.getAttribute('aria-label')).toBe('Running Dataview query');
+			expect(placeholder.querySelectorAll('[data-testid="skeleton-box"]').length).toBeGreaterThan(
+				0
+			);
+			// A fast answer never flashes the pill.
+			expect(container.querySelector('[data-dataview-pill]')).toBeNull();
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(DATAVIEW_LOADING_PILL_DELAY_MS);
+			});
+			expect(container.querySelector('[data-dataview-pill]')?.textContent).toBe('Calculating');
+			expect(window.maestro.dataview.query).toHaveBeenCalledWith({
+				filePath: NOTE,
+				source: 'LIST',
+				agentId: 'agent-1',
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('renders a table with links, dates, nulls, lists, and a result count', async () => {
@@ -313,11 +323,14 @@ describe('DataviewBlock', () => {
 		});
 		// The burst cost one query, and the previous answer is still shown, dimmed under a Recalculating pill.
 		expect(screen.getByText('first')).toBeTruthy();
-		const refreshing = await waitFor(() => {
-			const element = document.querySelector('[data-dataview-refreshing]');
-			expect(element).not.toBeNull();
-			return element as HTMLElement;
-		});
+		const refreshing = await waitFor(
+			() => {
+				const element = document.querySelector('[data-dataview-refreshing]');
+				expect(element).not.toBeNull();
+				return element as HTMLElement;
+			},
+			{ timeout: DATAVIEW_LOADING_PILL_DELAY_MS * 10 }
+		);
 		expect(refreshing.querySelector('[data-dataview-pill]')?.textContent).toBe('Recalculating');
 
 		answer({
