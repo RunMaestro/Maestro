@@ -5918,5 +5918,80 @@ describe('useInputProcessing', () => {
 				useSessionStore.getState().sessions.find((s) => s.id === 'archived-slash-fail')?.archivedAt
 			).toBe(12345);
 		});
+
+		it('passes captured session and tab IDs to /history and /wizard when switching agents during archived restore', async () => {
+			let releaseFlush!: (ok: boolean) => void;
+			registerSessionPersistenceFlush(
+				() => new Promise<boolean>((resolve) => (releaseFlush = resolve))
+			);
+
+			const archivedTab = createMockTab({ id: 'tab-arch-builtin', state: 'idle' });
+			const archivedSession = createMockSession({
+				id: 'archived-builtin',
+				sessionKind: 'conversation',
+				archivedAt: 12345,
+				state: 'idle',
+				aiTabs: [archivedTab],
+				activeTabId: archivedTab.id,
+			});
+			const otherSession = createMockSession({
+				id: 'other-active-agent',
+				state: 'idle',
+			});
+			useSessionStore.setState({
+				sessions: [archivedSession, otherSession],
+				activeSessionId: archivedSession.id,
+			});
+
+			const onHistory = vi.fn().mockResolvedValue(undefined);
+			const historyDeps = createDeps({
+				activeSession: archivedSession,
+				sessionsRef: { current: [archivedSession, otherSession] },
+				inputValue: '/history',
+				onHistoryCommand: onHistory,
+			});
+			const { result: historyResult } = renderHook(() => useInputProcessing(historyDeps));
+			let historyPromise!: Promise<void>;
+			await act(async () => {
+				historyPromise = historyResult.current.processInput();
+				// Switch to another agent while restore is awaiting persistence.
+				useSessionStore.getState().setActiveSessionId(otherSession.id);
+				releaseFlush(true);
+				await historyPromise;
+			});
+			expect(onHistory).toHaveBeenCalledExactlyOnceWith({
+				sessionId: 'archived-builtin',
+				tabId: 'tab-arch-builtin',
+			});
+
+			// Re-archive and verify /wizard also pins the original conversation target.
+			const archivedWizardSession = { ...archivedSession, archivedAt: 67890 };
+			useSessionStore.setState({
+				sessions: [archivedWizardSession, otherSession],
+				activeSessionId: archivedWizardSession.id,
+			});
+			registerSessionPersistenceFlush(
+				() => new Promise<boolean>((resolve) => (releaseFlush = resolve))
+			);
+			const onWizard = vi.fn();
+			const wizardDeps = createDeps({
+				activeSession: archivedWizardSession,
+				sessionsRef: { current: [archivedWizardSession, otherSession] },
+				inputValue: '/wizard build roadmap',
+				onWizardCommand: onWizard,
+			});
+			const { result: wizardResult } = renderHook(() => useInputProcessing(wizardDeps));
+			let wizardPromise!: Promise<void>;
+			await act(async () => {
+				wizardPromise = wizardResult.current.processInput();
+				useSessionStore.getState().setActiveSessionId(otherSession.id);
+				releaseFlush(true);
+				await wizardPromise;
+			});
+			expect(onWizard).toHaveBeenCalledExactlyOnceWith('build roadmap', {
+				sessionId: 'archived-builtin',
+				tabId: 'tab-arch-builtin',
+			});
+		});
 	});
 });

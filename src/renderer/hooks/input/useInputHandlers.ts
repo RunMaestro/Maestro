@@ -21,6 +21,7 @@
 
 import { useCallback, useEffect, useRef, useMemo } from 'react';
 import type { Session, Group, BatchRunState, QueuedItem, CustomAICommand } from '../../types';
+import type { BuiltinCommandTarget } from '../../services/maestroBuiltinCommands';
 import {
 	useSessionStore,
 	selectActiveSession,
@@ -133,9 +134,9 @@ export interface UseInputHandlersDeps {
 	/** Flush pending batched session updates */
 	flushBatchedUpdates: () => void;
 	/** Handler for /history command */
-	handleHistoryCommand: () => Promise<void>;
+	handleHistoryCommand: (target?: BuiltinCommandTarget) => Promise<void>;
 	/** Handler for /wizard command */
-	handleWizardCommand: (args: string) => void;
+	handleWizardCommand: (args: string, target?: BuiltinCommandTarget) => void;
 	/** Handler for sending wizard messages */
 	sendWizardMessageWithThinking: (content: string, images?: string[]) => Promise<void>;
 	/** Whether wizard is active for current tab */

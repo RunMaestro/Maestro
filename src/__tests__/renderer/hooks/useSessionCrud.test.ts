@@ -1292,6 +1292,36 @@ describe('useSessionCrud', () => {
 				expect(afterDraftRace?.archivedAt).toBe(12345);
 				expect(afterDraftRace?.aiTabs[0]?.inputValue).toBe('draft while restoring');
 
+				// Pre-existing paused queued items (kept when archiving) must NOT block
+				// rolling back `archivedAt` when a restore save fails.
+				useSessionStore.getState().setSessions((prev) =>
+					prev.map((s) =>
+						s.id === 'thread-fail-restore'
+							? {
+									...s,
+									executionQueue: [
+										{
+											id: 'paused-q-1',
+											type: 'message',
+											text: 'queued before archive',
+											timestamp: 1000,
+											tabId: s.activeTabId,
+											paused: true,
+										},
+									],
+								}
+							: s
+					)
+				);
+				registerSessionPersistenceFlush(async () => false);
+				expect(await unarchiveConversation('thread-fail-restore', { silent: true })).toBe(false);
+				const afterPausedQueueFail = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterPausedQueueFail?.archivedAt).toBe(12345);
+				expect(afterPausedQueueFail?.executionQueue).toHaveLength(1);
+				expect(afterPausedQueueFail?.executionQueue[0]?.paused).toBe(true);
+
 				// If new work starts while restore is awaiting a failing save, the failed
 				// rollback must NOT re-archive the running thread.
 				let releaseFlush!: (ok: boolean) => void;

@@ -998,6 +998,10 @@ export async function unarchiveConversation(
 	restoringSessionIds.add(sessionId);
 	try {
 		const previousArchivedAt = session.archivedAt;
+		const previousQueueIds = new Set((session.executionQueue ?? []).map((item) => item.id));
+		const previousPausedQueueIds = new Set(
+			(session.executionQueue ?? []).filter((item) => item.paused).map((item) => item.id)
+		);
 		const mutationToken = ++nextArchiveMutationSeq;
 		archiveStateOwner.set(sessionId, mutationToken);
 
@@ -1016,17 +1020,21 @@ export async function unarchiveConversation(
 		}
 		if (!saved) {
 			// Roll back `archivedAt` on the latest record when this restore still owns
-			// the archive-state field and no active work started in the meantime. Using
-			// field ownership instead of Session object identity keeps any concurrent
-			// draft write intact while still restoring the archived state on failure.
+			// the archive-state field and no active work started in the meantime.
+			// Pre-existing paused queue items preserved by archiving do not count as
+			// newly started work, so failed restores still return the thread to Archived.
 			updateSessionWith(sessionId, (s) => {
+				const queueStartedNewWork = (s.executionQueue ?? []).some(
+					(item) =>
+						!previousQueueIds.has(item.id) || (previousPausedQueueIds.has(item.id) && !item.paused)
+				);
 				if (
 					archiveStateOwner.get(sessionId) !== mutationToken ||
 					!isConversationSession(s) ||
 					s.archivedAt !== undefined ||
 					s.state === 'busy' ||
 					s.aiTabs.some((t) => t.state === 'busy') ||
-					(s.executionQueue?.length ?? 0) > 0
+					queueStartedNewWork
 				) {
 					return s;
 				}

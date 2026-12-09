@@ -41,6 +41,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { stripShellCommandEscape, type ComposerCommandMode } from '../../utils/shellCommandInput';
 import { dispatchShellCommand } from '../../services/shellCommand';
 import { requestAiCommand } from '../../services/aiCommand';
+import type { BuiltinCommandTarget } from '../../services/maestroBuiltinCommands';
 import { getStagedDesignPicks, removeStagedDesignPicks } from '../../services/stagedDesignPicks';
 import { expandDesignPicks, withoutDesignPickPageText } from '../../utils/designModePicker';
 import {
@@ -307,9 +308,9 @@ export interface UseInputProcessingDeps {
 	/** Flush any pending batched session updates (ensures AI output is flushed before user message appears) */
 	flushBatchedUpdates?: () => void;
 	/** Handler for the /history built-in command (requests synopsis and saves to history) */
-	onHistoryCommand?: () => Promise<void>;
+	onHistoryCommand?: (target?: BuiltinCommandTarget) => Promise<void>;
 	/** Handler for the /wizard built-in command (starts the inline wizard for Auto Run documents) */
-	onWizardCommand?: (args: string) => void;
+	onWizardCommand?: (args: string, target?: BuiltinCommandTarget) => void;
 	/** Handler for sending messages to the wizard (when wizard is active) */
 	onWizardSendMessage?: (content: string, images?: string[]) => Promise<void>;
 	/** Whether the wizard is currently active for the active tab */
@@ -938,10 +939,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// rather than passing through to the agent (which may not support it or require special permissions)
 				if (!isTerminalMode && commandText === '/history' && onHistoryCommand) {
 					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+					const resolvedTabId = targetTabId ?? resolveTargetTab(activeSession)?.id;
 					clearComposerText();
 
-					// Execute the history command handler asynchronously
-					onHistoryCommand().catch((error) => {
+					// Execute the history command handler asynchronously, pinning the captured
+					// submit target whenever an async archived-thread restore preceded it so
+					// switching agents/tabs during restore never summarizes another thread.
+					const historyCall = restoredBeforeSubmit
+						? resolvedTabId
+							? onHistoryCommand({ sessionId: activeSession.id, tabId: resolvedTabId })
+							: Promise.resolve()
+						: onHistoryCommand();
+					historyCall.catch((error) => {
 						logger.error('[processInput] /history command failed:', undefined, error);
 					});
 					return;
@@ -954,13 +963,21 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				const isWizardCommand = commandText === '/wizard' || commandText.startsWith('/wizard ');
 				if (!isTerminalMode && isWizardCommand && onWizardCommand) {
 					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+					const resolvedTabId = targetTabId ?? resolveTargetTab(activeSession)?.id;
 					// Extract arguments after '/wizard ' (everything after the command)
 					const args = commandText.slice('/wizard'.length).trim();
 
 					clearComposerText();
 
-					// Execute the wizard command handler with the argument text
-					onWizardCommand(args);
+					// Execute the wizard command handler with the argument text, pinning the
+					// original session/tab after an async restore.
+					if (restoredBeforeSubmit) {
+						if (resolvedTabId) {
+							onWizardCommand(args, { sessionId: activeSession.id, tabId: resolvedTabId });
+						}
+					} else {
+						onWizardCommand(args);
+					}
 					return;
 				}
 
