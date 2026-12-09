@@ -63,6 +63,8 @@ import {
 	type CrewChoreographyModel,
 	type CrewChoreographyPhase,
 } from './crewChoreography';
+import { CrewStageAtelier } from './CrewStageAtelier';
+import { CrewStagePneumatic } from './CrewStagePneumatic';
 
 export interface CrewStageTooltipContent {
 	title: string;
@@ -160,7 +162,10 @@ const TOOLTIP_ESTIMATED_HEIGHT = 76;
 /** Stage renderer registry populated by dedicated layout modules (TX-03-02, TX-03-03, TX-04-01). */
 const REGISTERED_STAGE_RENDERERS: Partial<
 	Record<CrewChoreographyLayout, ComponentType<CrewStageCanvasProps>>
-> = {};
+> = {
+	atelier: CrewStageAtelier,
+	pneumatic: CrewStagePneumatic,
+};
 
 function usePrefersReducedMotion(): boolean {
 	const [reduced, setReduced] = useState(() => {

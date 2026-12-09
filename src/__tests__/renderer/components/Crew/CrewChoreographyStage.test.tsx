@@ -615,3 +615,255 @@ describe('CrewChoreographyStage (TX-03-01)', () => {
 		expect(screen.getByTestId('crew-roster-inspector-name').textContent).toBe('PropellerHead');
 	});
 });
+
+describe('CrewStageAtelier & CrewStagePneumatic (TX-03-02)', () => {
+	beforeEach(() => {
+		window.localStorage.clear();
+		mockMatchMedia(false);
+		useCrewStore.setState({
+			txVisualLayout: 'atelier',
+			txVisualCollapsed: false,
+			sampleRunActive: false,
+		});
+	});
+
+	it('enforces zero hardcoded hexes, zero raw HTML injection, and zero em/en dashes in Atelier and Pneumatic stages', () => {
+		for (const rel of [
+			'src/renderer/components/Crew/CrewStageAtelier.tsx',
+			'src/renderer/components/Crew/CrewStagePneumatic.tsx',
+		]) {
+			const source = fs.readFileSync(path.resolve(process.cwd(), rel), 'utf8');
+			expect(/#[0-9a-fA-F]{3,8}\b/.test(source), `Hex literal in ${rel}`).toBe(false);
+			expect(source.includes('dangerouslySetInnerHTML'), `Raw HTML in ${rel}`).toBe(false);
+			expect(/[\u2013\u2014]/.test(source), `Em/en dash in ${rel}`).toBe(false);
+		}
+	});
+
+	it('renders Atelier Drafting Table cleanly at N=1 (solo), N=5+ (with pushback red-ink arc & T-square), and N=10 (Bench overflow)', () => {
+		// N=1 Solo
+		const solo = makeSoloModel();
+		const { unmount: unmountSolo } = render(
+			<CrewChoreographyStage
+				theme={lightTheme}
+				colorBlindMode={true}
+				paused={false}
+				model={solo}
+				layout="atelier"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		const soloSvg = screen.getByTestId('crew-stage-svg-atelier');
+		expect(soloSvg.getAttribute('role')).toBe('img');
+		expect(soloSvg.getAttribute('aria-label')).toContain('Atelier');
+		expect(screen.getByTestId('crew-atelier-master-brief')).toBeTruthy();
+		unmountSolo();
+
+		// Multi-persona FlashMob at beat 11 (pushback) -> T-square sheared tickets, Red-Ink pushback return arc, click-to-filter & hover tooltip
+		const sample = makeSampleFlashmobModel();
+		const onSelectParticipant = vi.fn();
+		const { rerender, unmount: unmountSample } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="atelier"
+				collapsed={false}
+				activeBeatIndex={11}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={onSelectParticipant}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-atelier-sheared-tickets')).toBeTruthy();
+		expect(screen.getByTestId('crew-atelier-tsquare')).toBeTruthy();
+		expect(screen.getByTestId('crew-atelier-pushback-arc')).toBeTruthy();
+		expect(screen.getByTestId('crew-atelier-loupe').textContent).toContain('BLOCK!');
+
+		const nbDesk = screen.getByTestId('crew-atelier-desk-neckbeard');
+		fireEvent.mouseMove(nbDesk, { clientX: 520, clientY: 120 });
+		expect(screen.getByTestId('crew-stage-tooltip').textContent).toContain('NeckBeard');
+		fireEvent.click(nbDesk);
+		expect(onSelectParticipant).toHaveBeenCalledWith('neckbeard');
+
+		// Paused motion gating removes active motion classes cleanly
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={true}
+				model={sample}
+				layout="atelier"
+				collapsed={false}
+				activeBeatIndex={11}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={onSelectParticipant}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		const pausedAtelier = screen.getByTestId('crew-stage-svg-atelier');
+		expect(pausedAtelier.getAttribute('data-animate')).toBe('false');
+		expect(pausedAtelier.querySelector('.crew-stage-dash-rev')).toBeNull();
+		expect(pausedAtelier.querySelector('.crew-stage-pulse')).toBeNull();
+		unmountSample();
+
+		// N=10 Overflow Bench pill
+		const large10 = makeLargeCrewModel(10);
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={large10}
+				layout="atelier"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-atelier-bench-pill').textContent).toContain('+');
+	});
+
+	it('renders Pneumatic Switchboard cleanly at N=1 (solo), multi-persona pushback (Solari flap + pivoting Diverter + Return Loop), and N=10 (compact slim bays + Bench)', () => {
+		// N=1 Solo
+		const solo = makeSoloModel();
+		const { unmount: unmountSolo } = render(
+			<CrewChoreographyStage
+				theme={lightTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={solo}
+				layout="pneumatic"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		const soloSvg = screen.getByTestId('crew-stage-svg-pneumatic');
+		expect(soloSvg.getAttribute('role')).toBe('img');
+		expect(soloSvg.getAttribute('aria-label')).toContain('Pneumatic');
+		expect(screen.getByTestId('crew-pneumatic-huddle-drum')).toBeTruthy();
+		unmountSolo();
+
+		// Multi-persona pushback beat (step 11) -> Split-Flap PUSHBACK, Diverter pivots, Return Loop active, click-to-filter
+		const sample = makeSampleFlashmobModel();
+		const onSelectParticipant = vi.fn();
+		const { rerender, unmount: unmountSample } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={true}
+				paused={false}
+				model={sample}
+				layout="pneumatic"
+				collapsed={false}
+				activeBeatIndex={11}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={onSelectParticipant}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-pneumatic-splitflap').getAttribute('data-flap-word')).toBe(
+			'PUSHBACK'
+		);
+		expect(
+			screen.getByTestId('crew-pneumatic-verify-column').getAttribute('data-diverter-state')
+		).toBe('divert');
+		expect(screen.getByTestId('crew-pneumatic-return-loop')).toBeTruthy();
+
+		const nbBay = screen.getByTestId('crew-pneumatic-bay-neckbeard');
+		fireEvent.click(nbBay);
+		expect(onSelectParticipant).toHaveBeenCalledWith('neckbeard');
+
+		// Step 14 (live head) -> Split-Flap SHIPPED!, Diverter passes, Collector sealed, paused motion gates animations
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={true}
+				paused={true}
+				model={sample}
+				layout="pneumatic"
+				collapsed={false}
+				activeBeatIndex={null}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={onSelectParticipant}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-pneumatic-splitflap').getAttribute('data-flap-word')).toBe(
+			'SHIPPED!'
+		);
+		expect(
+			screen.getByTestId('crew-pneumatic-verify-column').getAttribute('data-diverter-state')
+		).toBe('pass');
+		const pausedPneumatic = screen.getByTestId('crew-stage-svg-pneumatic');
+		expect(pausedPneumatic.getAttribute('data-animate')).toBe('false');
+		expect(pausedPneumatic.querySelector('.crew-stage-dash')).toBeNull();
+		unmountSample();
+
+		// N=10 Auto-compacts inactive bays + shows standby blades pill
+		const large10 = makeLargeCrewModel(10);
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={large10}
+				layout="pneumatic"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-pneumatic-bench-pill')).toBeTruthy();
+		const compactBays = screen
+			.getByTestId('crew-stage-svg-pneumatic')
+			.querySelectorAll('[data-bay-compact="true"]');
+		expect(compactBays.length).toBeGreaterThan(0);
+	});
+});
