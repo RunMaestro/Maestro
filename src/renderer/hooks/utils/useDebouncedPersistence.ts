@@ -450,6 +450,9 @@ export function useDebouncedPersistence(
 	const flushingRef = useRef(false);
 	// A forced membership save must not disappear behind an older in-flight write.
 	const flushRequestedRef = useRef(false);
+	// Speculative snapshot passed to flushNow before mutating sessionStore (e.g.
+	// pre-commit delete). Restored to live store BEFORE any queued rerun starts.
+	const speculativeSnapshotRef = useRef<Session[] | null>(null);
 	// Callers of a flush that was folded into the rerun above: they resolve when
 	// that rerun has written, not when the older in-flight write lands.
 	const rerunWaitersRef = useRef<Array<(saved: boolean) => void>>([]);
@@ -689,6 +692,24 @@ export function useDebouncedPersistence(
 			// The dirty streak survives. Reconnect, the next mutation, or
 			// beforeunload can retry once the bridge is ready.
 		} finally {
+			if (!saved && speculativeSnapshotRef.current === snapshot) {
+				const liveSessions = useSessionStore.getState().sessions;
+				if (sessionsRef.current === snapshot && liveSessions !== snapshot) {
+					sessionsRef.current = liveSessions;
+					const baseline = previouslyPersistedRef.current;
+					if (baseline) {
+						const { dirty, tombstones } = diffSessions(baseline, liveSessions);
+						if (dirty.length === 0 && tombstones.length === 0) {
+							isPendingRef.current = false;
+							if (mountedRef.current) setIsPending(false);
+							flushRequestedRef.current = false;
+						}
+					}
+				}
+			}
+			if (speculativeSnapshotRef.current === snapshot) {
+				speculativeSnapshotRef.current = null;
+			}
 			if (attemptedSessionsRef.current === snapshot) attemptedSessionsRef.current = null;
 			if (!uncertainBaselineRef.current && recoveryGeneration === recoveryGenerationRef.current)
 				submittedQueueRemovalsRef.current = null;
@@ -730,21 +751,22 @@ export function useDebouncedPersistence(
 			// just written to the store reads as "not pending" yet. persistInternal
 			// diffs against the baseline, so a no-op flush is harmless.
 			if (latestSessions) {
+				const liveSessions = useSessionStore.getState().sessions;
+				speculativeSnapshotRef.current = latestSessions !== liveSessions ? latestSessions : null;
 				sessionsRef.current = latestSessions;
 				isPendingRef.current = true;
 				if (!isBridgeTransportReady() || uncertainBaselineRef.current) setIsPending(true);
 				return persistSessions().then((ok) => {
-					// If a caller passed a speculative snapshot (not yet committed to
-					// sessionStore, such as a pre-commit thread deletion) and the write
-					// failed, snap sessionsRef back to the live store so a later
-					// visibility/beforeunload retry cannot persist the aborted snapshot.
-					if (!ok) {
-						const liveSessions = useSessionStore.getState().sessions;
-						if (sessionsRef.current === latestSessions && liveSessions !== latestSessions) {
-							sessionsRef.current = liveSessions;
+					// Handle the early-return path (e.g. offline bridge) where persistSessions
+					// returned false before entering try/finally.
+					if (!ok && speculativeSnapshotRef.current === latestSessions) {
+						speculativeSnapshotRef.current = null;
+						const currentLive = useSessionStore.getState().sessions;
+						if (sessionsRef.current === latestSessions && currentLive !== latestSessions) {
+							sessionsRef.current = currentLive;
 							const baseline = previouslyPersistedRef.current;
 							if (baseline) {
-								const { dirty, tombstones } = diffSessions(baseline, liveSessions);
+								const { dirty, tombstones } = diffSessions(baseline, currentLive);
 								if (dirty.length === 0 && tombstones.length === 0) {
 									isPendingRef.current = false;
 									if (mountedRef.current) setIsPending(false);

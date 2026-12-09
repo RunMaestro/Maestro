@@ -3898,7 +3898,7 @@ describe('bridge persistence recovery', () => {
 		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
 	});
 
-	it('does not leave a failed speculative deletion queued for a later retry', async () => {
+	it('does not leave a failed speculative deletion queued for a later or in-flight rerun', async () => {
 		const kept = makeSession({ id: 'keep', name: 'Kept' });
 		const archived = makeSession({ id: 'arch', name: 'Archived' });
 		seedSessions([kept, archived]);
@@ -3907,18 +3907,30 @@ describe('bridge persistence recovery', () => {
 			expect(await view.result.current.flushNow([kept, archived])).toBe(true);
 		});
 
-		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+		let resolveFailedDelete!: (value: boolean) => void;
+		vi.mocked(window.maestro.sessions.setMany).mockClear();
+		vi.mocked(window.maestro.sessions.setMany).mockImplementationOnce(
+			() =>
+				new Promise<boolean>((resolve) => {
+					resolveFailedDelete = resolve;
+				})
+		);
+		let pendingDelete!: Promise<boolean>;
+		act(() => {
+			// Speculative deletion snapshot: store still holds `[kept, archived]`.
+			pendingDelete = view.result.current.flushNow([kept]);
+		});
+		// Trigger beforeunload WHILE the speculative save is still awaiting IPC.
+		act(() => window.dispatchEvent(new Event('beforeunload')));
 		let ok = true;
 		await act(async () => {
-			// Speculative deletion snapshot: store still holds `[kept, archived]`.
-			ok = await view.result.current.flushNow([kept]);
+			resolveFailedDelete(false);
+			ok = await pendingDelete;
 		});
 		expect(ok).toBe(false);
 		expect(view.result.current.isPending).toBe(false);
-
-		vi.mocked(window.maestro.sessions.setMany).mockClear();
-		act(() => window.dispatchEvent(new Event('beforeunload')));
-		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		// Only the initial failed write ran; beforeunload did NOT rerun the aborted tombstone.
+		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
 		view.unmount();
 	});
 });

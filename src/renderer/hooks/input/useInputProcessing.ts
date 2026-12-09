@@ -476,28 +476,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// sessionsRef / getState so callers need not pass a React-subscribed
 			// Session (streaming would re-render App). Explicit null means "no
 			// session" (tests).
-			let activeSession =
+			const activeSession =
 				activeSessionProp !== undefined
 					? activeSessionProp
 					: ((resolvedSessionId
 							? sessionsRef.current.find((s) => s.id === resolvedSessionId)
 							: undefined) ?? selectActiveSession(useSessionStore.getState()));
-
-			// Sending an AI message in an archived thread restores and persists it
-			// BEFORE reading or clearing the composer draft/images/design picks, so a
-			// failed save leaves the user's draft intact and no concurrent message can
-			// overtake the restore.
-			if (
-				activeSession &&
-				activeSession.inputMode === 'ai' &&
-				isArchivedConversation(activeSession)
-			) {
-				const restored = await unarchiveConversation(activeSession.id, { select: false });
-				if (!restored) return;
-				activeSession =
-					useSessionStore.getState().sessions.find((s) => s.id === activeSession!.id) ??
-					activeSession;
-			}
 
 			// Pin the target tab before any async work. The user can switch tabs while
 			// process reconciliation or agent configuration is in flight, but this send
@@ -1147,6 +1131,16 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Desktop owns its queue and takes the draft before probing. Remote
 			// clients keep it until readiness is known: a failed read cannot turn
 			// unsubmitted input into a local-only host queue item.
+			// When sending into an archived thread, restore and persist it here - AFTER
+			// capturing the original tab, text, images, and design picks, but BEFORE
+			// clearing the composer - so a failed restore keeps the draft intact and
+			// switching agents during the await never pulls or clears the wrong draft.
+			let restoredBeforeSubmit = false;
+			if (currentMode === 'ai' && isArchivedConversation(activeSession)) {
+				const restored = await unarchiveConversation(activeSession.id, { select: false });
+				if (!restored) return;
+				restoredBeforeSubmit = true;
+			}
 			let composerTaken = false;
 			const clearComposer = () => {
 				if (!isComposerSubmit) return;
@@ -1157,7 +1151,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				if (inputRef.current) inputRef.current.style.height = 'auto';
 			};
 			const canClearComposer = () => {
-				if (!isWebDesktop() || currentMode !== 'ai') return true;
+				if ((!isWebDesktop() && !restoredBeforeSubmit) || currentMode !== 'ai') return true;
 				const selected = selectActiveSession(useSessionStore.getState());
 				return (
 					selected?.id === activeSession.id &&
@@ -1172,9 +1166,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					clearComposer();
 					return;
 				}
-				if (!isWebDesktop() || currentMode !== 'ai' || !isComposerSubmit) return;
+				if ((!isWebDesktop() && !restoredBeforeSubmit) || currentMode !== 'ai' || !isComposerSubmit)
+					return;
 				// Switching owners flushes the original draft. Clear only the submitted
 				// fields there, without cancelling or stamping the new owner's composer.
+				clearSentDesignPicks();
 				clearSubmittedDraftOnTab(activeSession.id, targetTabId, submitted.images);
 			};
 			const probeForSubmit = async (tabId: string | undefined) => {
@@ -1183,7 +1179,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					: undefined;
 				try {
 					if (isComposerSubmit && !isWebDesktop()) {
-						clearComposer();
+						clearComposerUnlessTaken();
 						composerTaken = true;
 					}
 					const state = await probeSessionAiProcesses(activeSession.id, tabId);
