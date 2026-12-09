@@ -175,8 +175,9 @@ export async function loadSettingsStorePrompts(
 			if (saveResult.success) {
 				cachedCommitCommandPrompt = commitCmd.prompt;
 			}
-		} else {
-			// First load (empty), existing customization, or refresh - sync store with loaded prompt
+		} else if (!commitCmd.prompt || force || result.isModified) {
+			// First load (empty), explicit prompt customization, or Settings refresh -
+			// sync store with loaded prompt without clobbering AI Commands edits on reload.
 			useSettingsStore.setState({
 				customAICommands: currentCommands.map((c) =>
 					c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c

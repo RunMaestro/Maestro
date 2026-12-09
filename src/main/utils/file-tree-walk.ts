@@ -31,7 +31,7 @@ import {
 } from '../../shared/globUtils';
 import { resolveDirentType } from './dirent-utils';
 import { logger } from './logger';
-import { ConcurrencyLimiter } from './concurrency';
+import { ConcurrencyLimiter, mapWithConcurrency } from './concurrency';
 
 /** Directories that are always loaded, whatever the ignore patterns or entry cap say. */
 const ALWAYS_VISIBLE_FILES = new Set(['.maestro']);
@@ -343,15 +343,17 @@ async function scanSingleDirectory(
 		candidateEntries.push({ entry, name, fullPath: childPrefix + entry.name });
 	}
 
-	// Resolve dirent types: regular entries are synchronous; symlinks share the
-	// same scan-wide I/O concurrency limiter so symlink-heavy folders cannot burst.
-	const resolvedEntries = await Promise.all(
-		candidateEntries.map(async (item) => ({
+	// Resolve dirent types with a bounded worker pool so symlink-heavy folders
+	// never accumulate unbounded limiter waiters while preserving entry order.
+	const resolvedEntries = await mapWithConcurrency(
+		candidateEntries,
+		MAX_CONCURRENT_SCAN_OPS,
+		async (item) => ({
 			...item,
 			resolved: item.entry.isSymbolicLink()
 				? await state.ioLimiter.run(() => resolveDirentType(item.entry, item.fullPath))
 				: await resolveDirentType(item.entry, item.fullPath),
-		}))
+		})
 	);
 
 	const tree: LocalTreeNode[] = [];

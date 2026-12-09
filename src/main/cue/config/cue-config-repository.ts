@@ -446,6 +446,7 @@ export function watchCueConfigFile(
 			if (
 				!promoted &&
 				!reloadPending &&
+				!promptChangePending &&
 				baseline !== undefined &&
 				current?.filePath === baseline?.filePath &&
 				current?.raw === baseline?.raw

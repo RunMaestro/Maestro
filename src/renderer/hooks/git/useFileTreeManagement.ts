@@ -321,6 +321,43 @@ export function useFileTreeManagement(
 	const activeSession = activeSessionProp !== undefined ? activeSessionProp : storeActiveSession;
 	const recentFileTreeSessionsRef = useRef<string[]>([]);
 
+	// Record `sessionId` as most-recently-used and return inactive resident session
+	// IDs to evict beyond MAX_RESIDENT_FILE_TREES, protecting active/current/loading trees.
+	const touchAndCollectEvictedFileTrees = useCallback(
+		(prev: Session[], sessionId: string): Set<string> => {
+			const lru = recentFileTreeSessionsRef.current;
+			const existingIdx = lru.indexOf(sessionId);
+			if (existingIdx !== -1) lru.splice(existingIdx, 1);
+			lru.push(sessionId);
+			const evictIds = new Set<string>();
+			const activeId = useSessionStore.getState().activeSessionId;
+			const sessionById = new Map(prev.map((s) => [s.id, s]));
+			let scanIdx = 0;
+			while (lru.length > MAX_RESIDENT_FILE_TREES && scanIdx < lru.length) {
+				const candidate = lru[scanIdx];
+				const candidateSession = sessionById.get(candidate);
+				if (
+					candidate === activeId ||
+					candidate === sessionId ||
+					candidateSession?.fileTreeLoading
+				) {
+					scanIdx++;
+					continue;
+				}
+				lru.splice(scanIdx, 1);
+				if (candidateSession?.fileTree && candidateSession.fileTree.length > 0) {
+					evictIds.add(candidate);
+					// Invalidate any in-flight directorySize/migration-stats callback for
+					// the evicted session so it cannot restore stale fileTreeStats beside
+					// an empty tree.
+					loadSeqMapRef.current.set(candidate, (loadSeqMapRef.current.get(candidate) || 0) + 1);
+				}
+			}
+			return evictIds;
+		},
+		[]
+	);
+
 	// Fall back to the canonical defaults from settingsStore when deps omit these values
 	// (e.g. in tests that don't wire the full settings state through).
 	const effectiveMaxDepth = fileExplorerMaxDepth ?? 5;
@@ -650,9 +687,15 @@ export function useFileTreeManagement(
 						: undefined;
 
 				const treeUnchanged = changes.totalChanges === 0;
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
+				setSessions((prev) => {
+					const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
+					return prev.map((s) => {
+						if (s.id !== sessionId) {
+							if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
+								return { ...s, ...unloadedFileTreeState() };
+							}
+							return s;
+						}
 						// Preserve the existing fileTree reference when the structure is
 						// unchanged so buildFileTreeIndices, the remark plugin array, and
 						// every message's markdown memo stay valid - otherwise each idle
@@ -683,8 +726,8 @@ export function useFileTreeManagement(
 							fileTreeLoading: false,
 							fileTreeLoadingProgress: undefined,
 						};
-					})
-				);
+					});
+				});
 
 				return changes;
 			} catch (error) {
@@ -838,28 +881,33 @@ export function useFileTreeManagement(
 				const treeUnchanged =
 					compareFileTrees(session.fileTree || [], loadResult.tree).totalChanges === 0;
 				failedInitialLoads.current.delete(sessionId);
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									// Preserve fileTree identity on no-change so a git refresh
-									// doesn't force a full markdown re-parse of the transcript (#1180).
-									fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
-									fileTreeError: undefined,
-									fileTreeTruncated: loadResult.truncated,
-									fileTreeLoadedCap: maxEntriesForRefresh,
-									fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
-										? ALWAYS_VISIBLE_MAX_ENTRIES
-										: undefined,
-									isGitRepo,
-									gitBranches,
-									gitTags,
-									gitRefsCacheTime,
-								}
-							: s
-					)
-				);
+				setSessions((prev) => {
+					const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
+					return prev.map((s) => {
+						if (s.id === sessionId) {
+							return {
+								...s,
+								// Preserve fileTree identity on no-change so a git refresh
+								// doesn't force a full markdown re-parse of the transcript (#1180).
+								fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
+								fileTreeError: undefined,
+								fileTreeTruncated: loadResult.truncated,
+								fileTreeLoadedCap: maxEntriesForRefresh,
+								fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
+									? ALWAYS_VISIBLE_MAX_ENTRIES
+									: undefined,
+								isGitRepo,
+								gitBranches,
+								gitTags,
+								gitRefsCacheTime,
+							};
+						}
+						if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
+							return { ...s, ...unloadedFileTreeState() };
+						}
+						return s;
+					});
+				});
 
 				// Also refresh history panel (reload from disk first to bypass electron-store cache)
 				await window.maestro.history.reload();
@@ -1101,37 +1149,7 @@ export function useFileTreeManagement(
 						// Track LRU order of resident file trees and evict oldest inactive ones
 						// beyond MAX_RESIDENT_FILE_TREES so switching across dozens of large
 						// repos does not retain millions of FileNode objects in renderer heap.
-						const lru = recentFileTreeSessionsRef.current;
-						const existingIdx = lru.indexOf(sessionId);
-						if (existingIdx !== -1) lru.splice(existingIdx, 1);
-						lru.push(sessionId);
-						const evictIds = new Set<string>();
-						const activeId = useSessionStore.getState().activeSessionId;
-						const sessionById = new Map(prev.map((s) => [s.id, s]));
-						let scanIdx = 0;
-						while (lru.length > MAX_RESIDENT_FILE_TREES && scanIdx < lru.length) {
-							const candidate = lru[scanIdx];
-							const candidateSession = sessionById.get(candidate);
-							if (
-								candidate === activeId ||
-								candidate === sessionId ||
-								candidateSession?.fileTreeLoading
-							) {
-								scanIdx++;
-								continue;
-							}
-							lru.splice(scanIdx, 1);
-							if (candidateSession?.fileTree && candidateSession.fileTree.length > 0) {
-								evictIds.add(candidate);
-								// Invalidate any in-flight directorySize/migration-stats callback for
-								// the evicted session so it cannot restore stale fileTreeStats beside
-								// an empty tree.
-								loadSeqMapRef.current.set(
-									candidate,
-									(loadSeqMapRef.current.get(candidate) || 0) + 1
-								);
-							}
-						}
+						const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
 
 						return prev.map((s) => {
 							if (s.id === sessionId && stillAtRoot(s)) {
