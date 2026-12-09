@@ -134,6 +134,7 @@ import type {
 	ClosedTabCommandCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -229,6 +230,7 @@ import type {
 	GroupChatState,
 	TabContextOpCallback,
 	CreateGistCallback,
+	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	SetCueSubscriptionGateCallback,
@@ -260,6 +262,7 @@ import type { ClosedTabCommandRequest } from '../../shared/closedTabCommands';
 import type { RecallCommandRequest } from '../../shared/recallCommands';
 import type { MessagePinCommandRequest } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest } from '../../shared/tabContextOps';
+import type { AccountCommandRequest } from '../../shared/agentAccountCommands';
 import type { SteeringCommandRequest } from '../../shared/autoRunSteeringCommands';
 import type { DiffReviewCommandRequest } from '../../shared/diffReviewCommands';
 import type { WindowCommandRequest } from '../../shared/windowCommands';
@@ -664,6 +667,10 @@ export class WebServer {
 
 	setStarTabCallback(callback: StarTabCallback): void {
 		this.callbackRegistry.setStarTabCallback(callback);
+	}
+
+	setAccountCommandCallback(callback: AccountCommandCallback): void {
+		this.callbackRegistry.setAccountCommandCallback(callback);
 	}
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
@@ -1135,6 +1142,10 @@ export class WebServer {
 		this.callbackRegistry.setCreateGistCallback(callback);
 	}
 
+	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
+		this.callbackRegistry.setGetCueStatusCallback(callback);
+	}
+
 	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {
 		this.callbackRegistry.setGetCueSubscriptionsCallback(callback);
 	}
@@ -1590,6 +1601,8 @@ export class WebServer {
 				this.callbackRegistry.recallCommand(request),
 			messagePinCommand: async (request: MessagePinCommandRequest) =>
 				this.callbackRegistry.messagePinCommand(request),
+			accountCommand: async (request: AccountCommandRequest) =>
+				this.callbackRegistry.accountCommand(request),
 			autoRunSteeringCommand: async (request: SteeringCommandRequest) =>
 				this.callbackRegistry.autoRunSteeringCommand(request),
 			diffReviewCommand: async (request: DiffReviewCommandRequest) =>
@@ -1819,6 +1832,7 @@ export class WebServer {
 				isPublic: boolean,
 				agentSessionId?: string
 			) => this.callbackRegistry.createGist(sessionId, description, isPublic, agentSessionId),
+			getCueStatus: async () => this.callbackRegistry.getCueStatus(),
 			getCueSubscriptions: async (sessionId?: string) =>
 				this.callbackRegistry.getCueSubscriptions(sessionId),
 			toggleCueSubscription: async (subscriptionId: string, enabled: boolean) =>

@@ -4,7 +4,7 @@ import { useVirtualizer } from '@tanstack/react-virtual';
 import type { Theme } from '../types';
 import { blendColors, readableTextOn, transparentize } from '../../shared/colorContrast';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
-import { useDebouncedValue, useThrottledCallback } from '../hooks';
+import { useDebouncedValue, useThrottledCallback } from '../hooks/utils/useThrottle';
 import { useModalLayer } from '../hooks/ui/useModalLayer';
 import { usePhoneLayout } from '../hooks/ui/useViewportBreakpoint';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';

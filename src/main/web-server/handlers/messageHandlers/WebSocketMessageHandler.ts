@@ -114,6 +114,7 @@ import {
 	handleFeedbackSubmit,
 	handleFeedbackSubscribe,
 } from './feedback';
+import { handleCodexVisualizationOpen } from './codexVisualization';
 import {
 	handleMarketplaceGetManifest,
 	handleMarketplaceGetDocument,
@@ -209,6 +210,7 @@ import {
 	handleSqliteUndoEdit,
 	handleSqliteUpdateCell,
 } from './sqlite';
+import { handleAccountCommand } from './accountCommand';
 import { handleAutoRunSteeringCommand } from './autoRunSteering';
 import { handleDiffReviewCommand } from './diffReview';
 import { handlePromptLinkCommand } from './promptLinks';
@@ -275,6 +277,7 @@ import {
 	handleCreateGist,
 } from './contextOps';
 import {
+	handleGetCueStatus,
 	handleGetCueSubscriptions,
 	handleToggleCueSubscription,
 	handleSetCueSubscriptionGate,
@@ -611,6 +614,10 @@ export class WebSocketMessageHandler {
 
 			case 'sqlite_run_transaction':
 				void handleSqliteRunTransaction(this.ctx, client, message);
+				break;
+
+			case 'account_command':
+				handleAccountCommand(this.ctx, client, message);
 				break;
 
 			case 'auto_run_steering_command':
@@ -961,6 +968,10 @@ export class WebSocketMessageHandler {
 				handleCreateGist(this.ctx, client, message);
 				break;
 
+			case 'get_cue_status':
+				handleGetCueStatus(this.ctx, client, message);
+				break;
+
 			case 'get_cue_subscriptions':
 				handleGetCueSubscriptions(this.ctx, client, message);
 				break;
@@ -1197,6 +1208,10 @@ export class WebSocketMessageHandler {
 
 			case 'support_package_create':
 				void handleSupportPackageCreate(this.ctx, client, message);
+				break;
+
+			case 'codex_visualization_open':
+				void handleCodexVisualizationOpen(this.ctx, client, message);
 				break;
 
 			case 'feedback_check_auth':

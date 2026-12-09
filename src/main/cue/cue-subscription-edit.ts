@@ -22,9 +22,14 @@ import {
 	type CueTurnSettings,
 	type CueTurnSettingsPatch,
 } from '../../shared/cue/turn-settings';
-import { withCueYamlLock } from './config/cue-yaml-lock';
 import { loadCueConfigDetailed, resolveCueConfigPath } from './cue-yaml-loader';
-import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
+import {
+	CueYamlConflictError,
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	updateCueYaml,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 
 export interface SubscriptionPatchResult {
 	updated: boolean;
@@ -39,56 +44,79 @@ function errText(err: unknown): string {
  * Load `cue.yaml`, hand the subscription named `name` to `mutate`, and write the
  * file back. `mutate` edits the raw record in place and returns the reason it
  * refused, or `null` to accept. A refusal writes nothing.
+ *
+ * The whole read-modify-write runs through {@link updateCueYaml}: when another
+ * writer changes the file between this read and this write, `mutate` runs again
+ * on the fresh text instead of the stale copy overwriting that change.
  */
 export async function patchSubscriptionInYaml(
 	projectRoot: string,
 	name: string,
 	mutate: (target: Record<string, unknown>) => string | null
 ): Promise<SubscriptionPatchResult> {
-	return withCueYamlLock(projectRoot, async () => {
-		const configPath = resolveCueConfigPath(projectRoot);
-		if (!configPath) return { updated: false, reason: 'cue.yaml not found' };
+	try {
+		return await updateCueYaml(projectRoot, () => patchOnce(projectRoot, name, mutate));
+	} catch (err) {
+		if (err instanceof CueYamlConflictError) return { updated: false, reason: err.message };
+		throw err;
+	}
+}
 
-		let raw: string;
-		try {
-			raw = await fs.promises.readFile(configPath, 'utf-8');
-		} catch (err) {
-			return { updated: false, reason: `read failed: ${errText(err)}` };
-		}
+async function patchOnce(
+	projectRoot: string,
+	name: string,
+	mutate: (target: Record<string, unknown>) => string | null
+): Promise<SubscriptionPatchResult> {
+	const configPath = resolveCueConfigPath(projectRoot);
+	if (!configPath) return { updated: false, reason: 'cue.yaml not found' };
 
-		let parsed: unknown;
-		try {
-			parsed = yaml.load(raw);
-		} catch (err) {
-			return { updated: false, reason: `yaml parse failed: ${errText(err)}` };
-		}
-		if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-			return { updated: false, reason: 'cue.yaml root is not a mapping' };
-		}
+	let raw: string;
+	try {
+		raw = await fs.promises.readFile(configPath, 'utf-8');
+	} catch (err) {
+		return { updated: false, reason: `read failed: ${errText(err)}` };
+	}
 
-		const root = parsed as Record<string, unknown>;
-		const subs = root.subscriptions;
-		if (!Array.isArray(subs))
-			return { updated: false, reason: 'cue.yaml has no subscriptions list' };
+	let parsed: unknown;
+	try {
+		parsed = yaml.load(raw);
+	} catch (err) {
+		return { updated: false, reason: `yaml parse failed: ${errText(err)}` };
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		return { updated: false, reason: 'cue.yaml root is not a mapping' };
+	}
 
-		const target = subs.find(
-			(entry) =>
-				entry && typeof entry === 'object' && (entry as Record<string, unknown>).name === name
-		) as Record<string, unknown> | undefined;
-		if (!target) return { updated: false, reason: `subscription "${name}" not found` };
+	const root = parsed as Record<string, unknown>;
+	const subs = root.subscriptions;
+	if (!Array.isArray(subs)) return { updated: false, reason: 'cue.yaml has no subscriptions list' };
 
-		const refusal = mutate(target);
-		if (refusal !== null) return { updated: false, reason: refusal };
+	const target = subs.find(
+		(entry) =>
+			entry && typeof entry === 'object' && (entry as Record<string, unknown>).name === name
+	) as Record<string, unknown> | undefined;
+	if (!target) return { updated: false, reason: `subscription "${name}" not found` };
 
-		const header = extractLeadingCommentBlock(raw);
-		const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
-		try {
+	const refusal = mutate(target);
+	if (refusal !== null) return { updated: false, reason: refusal };
+
+	const header = extractLeadingCommentBlock(raw);
+	const dumped = yaml.dump(root, { lineWidth: -1, noRefs: true, sortKeys: false });
+	try {
+		guardedCueYamlWriteSync(projectRoot, raw, () => {
+			// Same text is not same file: a canonical file created since the read
+			// (settings save) makes Cue read that one, so this legacy write would
+			// be silently ignored. Refuse so updateCueYaml re-reads the new target.
+			if (resolveCueConfigPath(projectRoot) !== configPath) {
+				throw new CueYamlConflictError(projectRoot);
+			}
 			writeCueYamlAtomicSync(configPath, header + dumped);
-		} catch (err) {
-			return { updated: false, reason: `write failed: ${errText(err)}` };
-		}
-		return { updated: true };
-	});
+		});
+	} catch (err) {
+		if (err instanceof CueYamlConflictError) throw err; // updateCueYaml re-runs us
+		return { updated: false, reason: `write failed: ${errText(err)}` };
+	}
+	return { updated: true };
 }
 
 /**

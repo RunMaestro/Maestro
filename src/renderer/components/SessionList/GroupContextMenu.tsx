@@ -15,7 +15,8 @@ import {
 } from 'lucide-react';
 import type { Group, Theme } from '../../types';
 import { isWorktreeGroup } from '../../../shared/types';
-import { useClickOutside, useContextMenuPosition } from '../../hooks';
+import { useClickOutside } from '../../hooks/ui/useClickOutside';
+import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
 import type { WindowMoveTarget } from '../../utils/windowTargets';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { ContextMenuHeader, contextMenuIconStyle } from '../ui/ContextMenuHeader';

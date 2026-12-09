@@ -9,7 +9,11 @@
  */
 
 import { AGENT_DEFINITIONS } from './definitions';
-import { parseOpenCodeConfig, extractModelsFromConfig } from './opencode-config';
+import {
+	parseOpenCodeConfig,
+	extractModelsFromConfig,
+	withOpenCodeJsoncVariants,
+} from './opencode-config';
 import { parseGrokModelsCache, type AgentDetector, type GrokModelsCacheRead } from './detector';
 import { shellEscapeRemotePath } from '../utils/shell-escape';
 import {
@@ -130,19 +134,20 @@ async function readRemoteTextFiles(
 /**
  * Read OpenCode config files from a remote SSH host and extract model IDs.
  *
- * Probes the same config paths OpenCode uses on POSIX systems:
- *   ~/.opencode/opencode.json, ~/.opencode.json, ~/.config/opencode/opencode.json
+ * Probes the same config paths OpenCode uses on POSIX systems, each as
+ * opencode.json and opencode.jsonc:
+ *   ~/.opencode/opencode.json(c), ~/.opencode.json, ~/.config/opencode/opencode.json(c)
  *
  * Returns unique model IDs in provider/model format.
  */
 async function discoverModelsFromRemoteConfigs(sshRemote: SshRemoteConfig): Promise<string[]> {
 	const files = await readRemoteTextFiles(
 		sshRemote,
-		[
+		withOpenCodeJsoncVariants([
 			'~/.opencode/opencode.json',
 			'~/.opencode.json',
 			'${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.json',
-		],
+		]),
 		'remote OpenCode configs'
 	);
 

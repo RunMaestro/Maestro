@@ -85,6 +85,8 @@ import type { MessagePinCommandResult } from '../../../shared/messagePinCommands
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
 import { TAB_CONTEXT_OP_EVENT, type TabContextOpEventDetail } from '../../services/tabContextOps';
 import type { ThroughputGaugeCommandResult } from '../../../shared/throughputGaugeCommands';
+import type { AccountCommandResult } from '../../../shared/agentAccountCommands';
+import { runRemoteAccountCommand } from '../../services/agentAccountCommands';
 import type { SteeringCommandResult } from '../../../shared/autoRunSteeringCommands';
 import { recordAgentDelegation } from '../../services/agentDelegation';
 import { requestFileTreeRefresh } from '../../utils/fileTreeRefresh';
@@ -1579,6 +1581,18 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			forwardTabContextOp(window.maestro.process.sendRemoteContinuityPreviewResponse)
 		);
 
+		// `maestro-cli account` - list provider accounts, or switch the agent to one.
+		// The service decides; this only relays the answer back to the waiting caller.
+		const unsubscribeAccountCommand = window.maestro.process.onRemoteAccountCommand(
+			(request, responseChannel) => {
+				const reply = (result: AccountCommandResult) =>
+					window.maestro.process.sendRemoteAccountCommandResponse(responseChannel, result);
+				runRemoteAccountCommand(request).then(reply, (error: unknown) =>
+					reply({ success: false, error: error instanceof Error ? error.message : String(error) })
+				);
+			}
+		);
+
 		// Handle remote reorder tab from web interface
 		const unsubscribeReorderTab = window.maestro.process.onRemoteReorderTab(
 			(sessionId: string, fromIndex: number, toIndex: number) => {
@@ -2184,6 +2198,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeMergeContext();
 			unsubscribeTransferContext();
 			unsubscribeContinuityPreview();
+			unsubscribeAccountCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
 			unsubscribeEnqueueCommand();

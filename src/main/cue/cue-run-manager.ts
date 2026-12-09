@@ -545,7 +545,7 @@ export interface CueRunManager {
 	 * starts at once instead of waiting for an unrelated run to end.
 	 */
 	drainAllQueues(): void;
-	reset(): void | boolean;
+	reset(options?: { preservePersisted?: boolean }): void | boolean;
 }
 
 export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
@@ -872,14 +872,16 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 	 *
 	 * Acknowledged durable plugin events remain on disk and are detached to the
 	 * engine so they re-enter the deferred-owner restore set on the next start.
+	 * `keepPersisted` (a lost engine lease) leaves every persisted row alone: the
+	 * engine that took over owns them now.
 	 */
-	function forgetQueue(): void {
+	function forgetQueue(keepPersisted = false): void {
 		clearAllGuardWakeups();
 		for (const [sessionId, queue] of eventQueue) {
 			const durable: QueuedEvent[] = [];
 			for (const entry of queue) {
 				releaseQueuedChainSlot(entry);
-				if (!entry.persistId) continue;
+				if (!entry.persistId || keepPersisted) continue;
 				if (isDurableCueEvent(entry.event)) {
 					durable.push(entry);
 				} else {
@@ -2615,7 +2617,7 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			return dropped;
 		},
 
-		reset(): void {
+		reset(options?: { preservePersisted?: boolean }): void {
 			burstLog.flush();
 			clearAllGuardWakeups();
 			// A run forgotten here must not start a process afterwards either.
@@ -2627,8 +2629,10 @@ export function createCueRunManager(deps: CueRunManagerDeps): CueRunManager {
 			activeRunCount.clear();
 			activeCommandRunCount.clear();
 			activeRootKeys.clear();
-			// Reset clears ordinary persisted work; acknowledged plugin rows survive for restore.
-			forgetQueue();
+			// Reset clears ordinary persisted work; acknowledged plugin rows survive
+			// for restore. After a lost engine lease the persisted rows belong to the
+			// engine that took over, so they stay on disk untouched.
+			forgetQueue(options?.preservePersisted === true);
 			notifyIfIdle();
 		},
 	};

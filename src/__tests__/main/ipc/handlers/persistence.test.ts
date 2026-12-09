@@ -119,9 +119,14 @@ vi.mock('electron', () => ({
 	},
 }));
 
-// Mock fs/promises
+// Mock fs/promises; stub fsyncSync on both fs specifiers to avoid 559 tests × NTFS FlushFileBuffers stalls
 vi.mock('node:fs', async (importOriginal) => ({
 	...(await importOriginal<typeof import('node:fs')>()),
+	fsyncSync: vi.fn(),
+}));
+vi.mock('fs', async (importOriginal) => ({
+	...(await importOriginal<typeof import('fs')>()),
+	fsyncSync: vi.fn(),
 }));
 
 vi.mock('fs/promises', () => ({

@@ -63,7 +63,21 @@ class NodeSqliteDatabaseShim {
 			throw Object.assign(new Error('unable to open database file'), { code: 'SQLITE_CANTOPEN' });
 		}
 		this.db = new DatabaseSync(filename, { readOnly: options.readonly === true });
-		if (options.timeout !== undefined) this.db.exec(`PRAGMA busy_timeout = ${options.timeout}`);
+		try {
+			if (options.timeout !== undefined) this.db.exec(`PRAGMA busy_timeout = ${options.timeout}`);
+			if (!options.readonly && !inMemory) {
+				// Avoid per-commit NTFS FlushFileBuffers stalls in unit tests; production uses real better-sqlite3.
+				// Ignore errors here (e.g. corrupt/non-SQLite files) so the caller's own query + finally/close runs cleanly.
+				try {
+					this.db.exec('PRAGMA synchronous = OFF');
+				} catch {
+					// Handled by caller's query
+				}
+			}
+		} catch (err) {
+			this.db.close();
+			throw err;
+		}
 	}
 
 	/**
@@ -74,6 +88,10 @@ class NodeSqliteDatabaseShim {
 	 */
 	pragma(source: string, options: { simple?: boolean } = {}): unknown {
 		if (source.includes('=')) {
+			// Test-only durability override: constructor sets `PRAGMA synchronous = OFF`
+			// so Windows NTFS test suites avoid per-commit FlushFileBuffers stalls without
+			// weakening production SQLite durability settings.
+			if (/^\s*synchronous\s*=/i.test(source)) return [];
 			this.db.exec(`PRAGMA ${source}`);
 			return [];
 		}

@@ -26,7 +26,7 @@ import {
 	Info,
 	HardDrive,
 } from 'lucide-react';
-import { useSettings } from '../../hooks';
+import { useSettings } from '../../hooks/settings/useSettings';
 import type { Theme, SettingsTab } from '../../types';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useIsTopLayer } from '../../hooks/ui/useIsTopLayer';

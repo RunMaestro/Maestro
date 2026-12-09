@@ -43,7 +43,7 @@ import type { SshRemoteRemediation } from '../../../shared/sshRemoteShell';
 import { formatSshTarget } from '../../../shared/formatters';
 import { federationFieldFor, isFederationRemote } from '../../../shared/federationRemote';
 import { compareNamesIgnoringEmojis } from '../../../shared/emojiUtils';
-import { useSshRemotes } from '../../hooks';
+import { useSshRemotes } from '../../hooks/remote/useSshRemotes';
 import { SshRemoteModal } from './SshRemoteModal';
 import { SshRemediationNotice } from './SshRemediationNotice';
 import { ConfirmModal } from '../ConfirmModal';

@@ -13,6 +13,7 @@
  */
 
 import {
+	DEFAULT_PRESENCE_AWAY_MINUTES,
 	isCueRunBlocked,
 	isCueRunSkipped,
 	normalizeWebhookPath,
@@ -66,6 +67,13 @@ export function getTriggerConfigSummary(data: TriggerNodeData): string {
 			return 'agent done';
 		case 'cli.trigger':
 			return 'cli';
+		case 'presence.return': {
+			const away = config.away_minutes ?? DEFAULT_PRESENCE_AWAY_MINUTES;
+			const settle = config.settle_minutes ?? 0;
+			return settle > 0 ? `back after ${away}m+, settled ${settle}m` : `back after ${away}m+`;
+		}
+		case 'presence.leave':
+			return `away ${config.away_minutes ?? DEFAULT_PRESENCE_AWAY_MINUTES}m`;
 		case 'webhook.received':
 			// Mirror TriggerConfig: an unset path defaults to a slug of the
 			// trigger's label, so the node should show the URL that will

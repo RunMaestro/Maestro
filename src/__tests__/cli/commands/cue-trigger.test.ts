@@ -25,6 +25,9 @@ vi.mock('../../../shared/cli-server-discovery', () => ({
 vi.mock('../../../cli/services/cue-trigger-inbox', () => ({
 	submitCueTrigger: vi.fn(),
 }));
+vi.mock('../../../cli/services/storage', () => ({
+	readLiveSessions: vi.fn(() => []),
+}));
 
 import { cueTrigger } from '../../../cli/commands/cue-trigger';
 import { withMaestroClient } from '../../../cli/services/maestro-client';

@@ -23,6 +23,37 @@ import {
 } from '../../../../shared/cue/injection-screen';
 
 /**
+ * Handle get_cue_status message - fetch Cue engine enabled state and lease blocked reason
+ */
+export function handleGetCueStatus(
+	ctx: MessageHandlerContext,
+	client: WebClient,
+	message: WebClientMessage
+): void {
+	if (!ctx.callbacks.getCueStatus) {
+		ctx.sendError(client, 'Cue status not available', { requestId: message.requestId });
+		return;
+	}
+
+	ctx.callbacks
+		.getCueStatus()
+		.then((status) => {
+			ctx.send(client, {
+				type: 'cue_status',
+				enabled: status.enabled,
+				leaseBlockedReason: status.leaseBlockedReason,
+				requestId: message.requestId,
+				timestamp: Date.now(),
+			});
+		})
+		.catch((error) => {
+			ctx.sendError(client, `Failed to get Cue status: ${error.message}`, {
+				requestId: message.requestId,
+			});
+		});
+}
+
+/**
  * Handle get_cue_subscriptions message - fetch Cue subscriptions
  */
 export function handleGetCueSubscriptions(
@@ -37,12 +68,14 @@ export function handleGetCueSubscriptions(
 		return;
 	}
 
-	ctx.callbacks
-		.getCueSubscriptions(sessionId)
-		.then((subscriptions) => {
+	const statusPromise = ctx.callbacks.getCueStatus?.().catch(() => null) ?? Promise.resolve(null);
+
+	Promise.all([ctx.callbacks.getCueSubscriptions(sessionId), statusPromise])
+		.then(([subscriptions, status]) => {
 			ctx.send(client, {
 				type: 'cue_subscriptions',
 				subscriptions,
+				...(status?.leaseBlockedReason ? { leaseBlockedReason: status.leaseBlockedReason } : {}),
 				requestId: message.requestId,
 				timestamp: Date.now(),
 			});

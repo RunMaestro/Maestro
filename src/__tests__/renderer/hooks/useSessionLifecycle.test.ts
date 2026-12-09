@@ -1376,6 +1376,7 @@ describe('useSessionLifecycle', () => {
 						groups: { getAll: vi.fn().mockResolvedValue([]), setAll: vi.fn() },
 						groupChat: { list: vi.fn().mockResolvedValue([]) },
 						agents: { get: vi.fn().mockResolvedValue({ id: toolType }) },
+						terminalScrollback: { prune: vi.fn().mockResolvedValue(0) },
 						git: { isRepo: vi.fn().mockResolvedValue(false) },
 						process: {
 							...window.maestro.process,

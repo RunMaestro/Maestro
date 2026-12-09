@@ -537,12 +537,21 @@ describe('runtime turns', () => {
 		describe('History host and shared History', () => {
 			const SHARED = { sharedHistory: { label: 'box.host', hostname: 'box' } };
 			const sharedFile = () => path.join(sharedHistoryDir(work), sharedHistoryFilename('box.host'));
-			const readShared = () =>
-				fs
-					.readFileSync(sharedFile(), 'utf-8')
-					.split('\n')
-					.filter(Boolean)
-					.map((line) => JSON.parse(line));
+			const readShared = async (count = 1) => {
+				let entries: HistoryEntry[] = [];
+				await vi.waitFor(
+					() => {
+						entries = fs
+							.readFileSync(sharedFile(), 'utf-8')
+							.split('\n')
+							.filter(Boolean)
+							.map((line) => JSON.parse(line));
+						expect(entries).toHaveLength(count);
+					},
+					{ timeout: 8_000 }
+				);
+				return entries;
+			};
 			const ownEntries = (runtime: MaestroRuntime) => historyWritten(runtime);
 
 			it('stamps the entry with the machine the send names, and copies it to the project', async () => {
@@ -556,7 +565,7 @@ describe('runtime turns', () => {
 
 				const [own] = await ownEntries(runtime);
 				expect(own.hostname).toBe('laptop.local');
-				const shared = readShared();
+				const shared = await readShared();
 				expect(shared).toHaveLength(1);
 				expect(shared[0]).toMatchObject({ id: own.id, hostname: 'laptop.local', type: 'USER' });
 				// The runtime's own shared file is not read back as another writer's.
@@ -573,7 +582,7 @@ describe('runtime turns', () => {
 
 				const [own] = await ownEntries(runtime);
 				expect(own).not.toHaveProperty('hostname');
-				expect(readShared()[0]).toMatchObject({ id: own.id, hostname: 'box' });
+				expect((await readShared())[0]).toMatchObject({ id: own.id, hostname: 'box' });
 			});
 
 			it('copies nothing for a project that does not share, or without a shared identity', async () => {

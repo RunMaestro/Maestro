@@ -47,6 +47,7 @@ import type {
 	ClosedTabCommandCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	WindowCommandCallback,
@@ -173,6 +174,8 @@ import type {
 	GroupChatState,
 	TabContextOpCallback,
 	CreateGistCallback,
+	CueEngineStatusInfo,
+	GetCueStatusCallback,
 	GetCueSubscriptionsCallback,
 	ToggleCueSubscriptionCallback,
 	SetCueSubscriptionGateCallback,
@@ -223,6 +226,10 @@ import type {
 	MessagePinCommandResult,
 } from '../../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../../shared/tabContextOps';
+import type {
+	AccountCommandRequest,
+	AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -282,6 +289,7 @@ export interface WebServerCallbacks {
 	closedTabCommand: ClosedTabCommandCallback | null;
 	recallCommand: RecallCommandCallback | null;
 	messagePinCommand: MessagePinCommandCallback | null;
+	accountCommand: AccountCommandCallback | null;
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback | null;
 	diffReviewCommand: DiffReviewCommandCallback | null;
 	windowCommand: WindowCommandCallback | null;
@@ -368,6 +376,7 @@ export interface WebServerCallbacks {
 	groupChatWorkflow: GroupChatWorkflowCallback | null;
 	tabContextOp: TabContextOpCallback | null;
 	createGist: CreateGistCallback | null;
+	getCueStatus: GetCueStatusCallback | null;
 	getCueSubscriptions: GetCueSubscriptionsCallback | null;
 	toggleCueSubscription: ToggleCueSubscriptionCallback | null;
 	setCueSubscriptionGate: SetCueSubscriptionGateCallback | null;
@@ -415,6 +424,7 @@ export class CallbackRegistry {
 		closedTabCommand: null,
 		recallCommand: null,
 		messagePinCommand: null,
+		accountCommand: null,
 		autoRunSteeringCommand: null,
 		diffReviewCommand: null,
 		windowCommand: null,
@@ -499,6 +509,7 @@ export class CallbackRegistry {
 		groupChatWorkflow: null,
 		tabContextOp: null,
 		createGist: null,
+		getCueStatus: null,
 		getCueSubscriptions: null,
 		toggleCueSubscription: null,
 		setCueSubscriptionGate: null,
@@ -646,6 +657,13 @@ export class CallbackRegistry {
 	async starTab(sessionId: string, tabId: string, starred: boolean): Promise<boolean> {
 		if (!this.callbacks.starTab) return false;
 		return this.callbacks.starTab(sessionId, tabId, starred);
+	}
+
+	async accountCommand(request: AccountCommandRequest): Promise<AccountCommandResult> {
+		if (!this.callbacks.accountCommand) {
+			return { success: false, error: 'Account switching is not configured' };
+		}
+		return this.callbacks.accountCommand(request);
 	}
 
 	async snoozeCommand(request: SnoozeCommandRequest): Promise<SnoozeCommandResult> {
@@ -1368,6 +1386,13 @@ export class CallbackRegistry {
 		);
 	}
 
+	async getCueStatus(): Promise<CueEngineStatusInfo> {
+		if (!this.callbacks.getCueStatus) {
+			return { enabled: false, leaseBlockedReason: null };
+		}
+		return this.callbacks.getCueStatus();
+	}
+
 	async getCueSubscriptions(sessionId?: string): Promise<CueSubscriptionInfo[]> {
 		if (!this.callbacks.getCueSubscriptions) return [];
 		return this.callbacks.getCueSubscriptions(sessionId);
@@ -1600,6 +1625,10 @@ export class CallbackRegistry {
 
 	setStarTabCallback(callback: StarTabCallback): void {
 		this.callbacks.starTab = callback;
+	}
+
+	setAccountCommandCallback(callback: AccountCommandCallback): void {
+		this.callbacks.accountCommand = callback;
 	}
 
 	setSnoozeCommandCallback(callback: SnoozeCommandCallback): void {
@@ -1948,6 +1977,10 @@ export class CallbackRegistry {
 
 	setCreateGistCallback(callback: CreateGistCallback): void {
 		this.callbacks.createGist = callback;
+	}
+
+	setGetCueStatusCallback(callback: GetCueStatusCallback): void {
+		this.callbacks.getCueStatus = callback;
 	}
 
 	setGetCueSubscriptionsCallback(callback: GetCueSubscriptionsCallback): void {

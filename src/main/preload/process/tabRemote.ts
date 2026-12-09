@@ -16,6 +16,10 @@ import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
 } from '../../../shared/throughputGaugeCommands';
+import type {
+	AccountCommandRequest,
+	AccountCommandResult,
+} from '../../../shared/agentAccountCommands';
 
 export function createTabRemoteApi() {
 	return {
@@ -177,6 +181,26 @@ export function createTabRemoteApi() {
 				callback(request, responseChannel);
 			ipcRenderer.on('remote:snoozeCommand', handler);
 			return () => ipcRenderer.removeListener('remote:snoozeCommand', handler);
+		},
+
+		/**
+		 * Subscribe to a remote account command (`maestro-cli account`). Same
+		 * contract as `onRemoteSnoozeCommand`: the caller is waiting on the reply.
+		 */
+		onRemoteAccountCommand: (
+			callback: (request: AccountCommandRequest, responseChannel: string) => void
+		): (() => void) => {
+			const handler = (_: unknown, request: AccountCommandRequest, responseChannel: string) =>
+				callback(request, responseChannel);
+			ipcRenderer.on('remote:accountCommand', handler);
+			return () => ipcRenderer.removeListener('remote:accountCommand', handler);
+		},
+
+		sendRemoteAccountCommandResponse: (
+			responseChannel: string,
+			result: AccountCommandResult
+		): void => {
+			ipcRenderer.send(responseChannel, result);
 		},
 
 		sendRemoteSnoozeCommandResponse: (

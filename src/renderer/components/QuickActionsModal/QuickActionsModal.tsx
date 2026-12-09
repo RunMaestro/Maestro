@@ -39,7 +39,7 @@ import { useVoiceUiStore } from '../../stores/voiceUiStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getOpenInLabel } from '../../utils/platformUtils';
 import { visibleAiTabs } from '../../utils/tabHelpers';
-import { useListNavigation } from '../../hooks';
+import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useUIStore } from '../../stores/uiStore';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import {
@@ -958,6 +958,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 				usageDashboard: shortcuts.usageDashboard,
 				agentSessions: shortcuts.agentSessions,
 				openMemoryViewer: shortcuts.openMemoryViewer,
+				switchAccount: shortcuts.switchAccount,
 				executionQueue: shortcuts.executionQueue,
 				editLastQueuedMessage: shortcuts.editLastQueuedMessage,
 				steerSend: shortcuts.steerSend,

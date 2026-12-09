@@ -228,7 +228,13 @@ type GroupChatData = {
 	requireIdleParticipants?: boolean;
 };
 
-import type { CueGraphSession, CueRunResult, CueSessionStatus, CueSettings } from '../shared/cue';
+import type {
+	CueGraphSession,
+	CueRunResult,
+	CueSaveSettingsResult,
+	CueSessionStatus,
+	CueSettings,
+} from '../shared/cue';
 import type { CueLogPayload } from '../shared/cue-log-types';
 import type {
 	CueStatsAggregation,
@@ -326,6 +332,11 @@ import type { MemoryApi } from '../main/preload/memory';
 import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { GroupSeededCreateReport } from '../shared/groupAgentDefaults';
 import type { HistoryEntry } from '../shared/types';
+import type {
+	CarryProviderSessionRequest,
+	CarryProviderSessionResult,
+	ProviderAccountIdentity,
+} from '../shared/providerAccountSwitch';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
 import type { ClosedTabCommandRequest, ClosedTabCommandResult } from '../shared/closedTabCommands';
 import type { RecallCommandRequest, RecallCommandResult } from '../shared/recallCommands';
@@ -338,6 +349,7 @@ import type {
 	ThroughputGaugeCommandRequest,
 	ThroughputGaugeCommandResult,
 } from '../shared/throughputGaugeCommands';
+import type { AccountCommandRequest, AccountCommandResult } from '../shared/agentAccountCommands';
 import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
@@ -800,6 +812,13 @@ interface MaestroAPI {
 		onRemoteStarTab: (
 			callback: (sessionId: string, tabId: string, starred: boolean) => void
 		) => () => void;
+		onRemoteAccountCommand: (
+			callback: (request: AccountCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteAccountCommandResponse: (
+			responseChannel: string,
+			result: AccountCommandResult
+		) => void;
 		onRemoteSnoozeCommand: (
 			callback: (request: SnoozeCommandRequest, responseChannel: string) => void
 		) => () => void;
@@ -2551,6 +2570,14 @@ interface MaestroAPI {
 		) => Promise<import('../shared/claudeResetGrants').ClaudeResetGrantConsumeResult>;
 		refreshClaudeUsageSnapshots: () => Promise<{ refreshed: number }>;
 		refreshCodexUsageSnapshots: () => Promise<{ refreshed: number }>;
+		getProviderAccounts: (toolType: string) => Promise<ProviderAccountIdentity[]>;
+		/** The account dir an agent's spawn runs under, including inherited env. Null when none resolves. */
+		resolveAccountDir: (input: {
+			toolType: string;
+			customEnvVars?: Record<string, string>;
+			sshRemote?: boolean;
+		}) => Promise<string | null>;
+		carryProviderSession: (req: CarryProviderSessionRequest) => Promise<CarryProviderSessionResult>;
 	};
 	// Agent Sessions API - all methods accept optional sshRemoteId for SSH remote session storage access
 	agentSessions: {
@@ -5294,8 +5321,9 @@ interface MaestroAPI {
 	// Cue API (event-driven automation)
 	cue: {
 		getSettings: () => Promise<CueSettings>;
-		saveSettings: (settings: CueSettings) => Promise<{ writtenRoots: string[] }>;
+		saveSettings: (settings: CueSettings) => Promise<CueSaveSettingsResult>;
 		getStatus: () => Promise<CueSessionStatus[]>;
+		getLeaseBlockedReason: () => Promise<string | null>;
 		getGraphData: () => Promise<CueGraphSession[]>;
 		getActiveRuns: () => Promise<CueRunResult[]>;
 		getRunLiveOutput: (runId: string) => Promise<{ stdout: string; stderr: string } | null>;
@@ -5344,8 +5372,8 @@ interface MaestroAPI {
 			content: string,
 			promptFiles?: Record<string, string>,
 			sessionId?: string,
-			options?: { preserveForeign?: boolean }
-		) => Promise<{ changed: boolean; content: string }>;
+			options?: { preserveForeign?: boolean; baseContent?: string | null }
+		) => Promise<{ changed: boolean; content: string; conflict?: boolean }>;
 		deleteYaml: (
 			projectRoot: string,
 			sessionId?: string
@@ -5764,12 +5792,21 @@ interface MaestroAPI {
 	floatingWidgets: FloatingWidgetsApi;
 	/**
 	 * Codex `visualize` content references. `load` builds the isolated document
-	 * for one fragment and returns the id/revision to frame it by.
+	 * for one fragment and returns the id/revision to frame it by;
+	 * `openInBrowser` writes it as a standalone page and opens the system browser.
 	 */
 	codexVisualization: {
 		load: (
 			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
 		) => Promise<import('../shared/codexVisualization').CodexVisualizationLoadResult>;
+		openInBrowser: (
+			request: import('../shared/codexVisualization').CodexVisualizationLoadRequest
+		) => Promise<import('../shared/codexVisualization').CodexVisualizationExportResult>;
+	};
+	terminalScrollback: {
+		save: (key: string, data: string) => Promise<boolean>;
+		load: (key: string) => Promise<string | null>;
+		prune: (keepKeys: string[]) => Promise<number>;
 	};
 }
 

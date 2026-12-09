@@ -13,6 +13,7 @@ import { ShieldAlert, SlidersHorizontal } from 'lucide-react';
 import type { Theme } from '../../../../types';
 import type { PipelineNode, TriggerNodeData } from '../../../../../shared/cue-pipeline-types';
 import { CUE_COLOR } from '../../../../../shared/cue-pipeline-types';
+import { DEFAULT_PRESENCE_AWAY_MINUTES } from '../../../../../shared/cue/contracts';
 import { normalizeWebhookPath } from '../../../../../shared/cue';
 import { DEFAULT_CUE_GATE_ON_UNAVAILABLE } from '../../../../../shared/cue/gate';
 import {
@@ -168,12 +169,12 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 	 * the index signature happy without enumerating each one.
 	 */
 	const updateNumericConfig = useCallback(
-		(key: keyof TriggerNodeData['config'], raw: string) => {
+		(key: keyof TriggerNodeData['config'], raw: string, fractional = false) => {
 			const next = { ...localConfig } as Record<string, unknown>;
 			if (raw === '') {
 				delete next[key as string];
 			} else {
-				const parsed = parseInt(raw, 10);
+				const parsed = fractional ? Number.parseFloat(raw) : parseInt(raw, 10);
 				if (!Number.isFinite(parsed)) return;
 				next[key as string] = parsed;
 			}
@@ -739,6 +740,44 @@ export function TriggerConfig({ node, theme, onUpdateNode }: TriggerConfigProps)
 					{gateField}
 				</div>
 			);
+		case 'presence.return':
+		case 'presence.leave': {
+			const isReturn = data.eventType === 'presence.return';
+			return (
+				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+					{nameField}
+					<label style={themedLabelStyle}>
+						{isReturn ? 'Away at least N minutes' : 'Fire after N minutes away'}
+						<input
+							type="number"
+							min={1}
+							value={localConfig.away_minutes ?? ''}
+							onChange={(e) => updateNumericConfig('away_minutes', e.target.value)}
+							placeholder={String(DEFAULT_PRESENCE_AWAY_MINUTES)}
+							style={themedInputStyle}
+						/>
+					</label>
+					{isReturn && (
+						<label style={themedLabelStyle}>
+							Settle for N minutes (blank or 0 = fire immediately)
+							<input
+								type="number"
+								min={0}
+								value={localConfig.settle_minutes ?? ''}
+								onChange={(e) => updateNumericConfig('settle_minutes', e.target.value, true)}
+								placeholder="0"
+								style={themedInputStyle}
+							/>
+						</label>
+					)}
+					<div style={{ color: theme.colors.textDim, fontSize: 12, fontStyle: 'italic' }}>
+						{isReturn
+							? 'Fires when you come back to this machine (unlock, or the first keystroke after going idle) from an absence at least this long. A settle window waits that long after you return and drops the event if you lock or leave again first.'
+							: 'Fires once you have been away from this machine this long, counted from your last keystroke or mouse move. A sleep that covers that mark cancels the leave; a short sleep before it does not.'}
+					</div>
+				</div>
+			);
+		}
 		case 'app.startup':
 			return (
 				<div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

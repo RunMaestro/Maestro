@@ -37,7 +37,11 @@ import { applyCueTurnSettingsPatch, cueTurnSettingsOf } from '../../shared/cue/t
 import { withCueYamlLock } from './config/cue-yaml-lock';
 import { patchSubscriptionInYaml } from './cue-subscription-edit';
 import { loadCueConfigDetailed } from './cue-yaml-loader';
-import { extractLeadingCommentBlock, writeCueYamlAtomicSync } from './cue-yaml-write';
+import {
+	extractLeadingCommentBlock,
+	guardedCueYamlWriteSync,
+	writeCueYamlAtomicSync,
+} from './cue-yaml-write';
 import { removeSubscriptionFromYaml } from './cue-self-destruct';
 import { calculateNextScheduledTime } from './triggers/cue-schedule-utils';
 
@@ -220,10 +224,8 @@ export function appendSubscriptionsToYaml(
 	const canonicalPath = path.join(projectRoot, CUE_CONFIG_PATH);
 	const existing = existingCueConfigPath(projectRoot);
 
-	const merge = mergeSubscriptionsIntoCueYaml(
-		existing ? fs.readFileSync(existing, 'utf-8') : null,
-		newSubs
-	);
+	const raw = existing ? fs.readFileSync(existing, 'utf-8') : null;
+	const merge = mergeSubscriptionsIntoCueYaml(raw, newSubs);
 	if (merge.conflicts.length > 0) {
 		throw new Error(`subscription "${merge.conflicts[0]}" already exists in ${canonicalPath}`);
 	}
@@ -233,7 +235,9 @@ export function appendSubscriptionsToYaml(
 	if (!fs.existsSync(maestroDir)) {
 		fs.mkdirSync(maestroDir, { recursive: true });
 	}
-	writeCueYamlAtomicSync(canonicalPath, output);
+	// Refuse rather than drop a change another writer (or maestro-cli) landed
+	// between the read above and this write.
+	guardedCueYamlWriteSync(projectRoot, raw, () => writeCueYamlAtomicSync(canonicalPath, output));
 
 	// Migrate off the legacy path on the same write so two competing config
 	// files can't linger. The canonical file already wins on read, so a failed

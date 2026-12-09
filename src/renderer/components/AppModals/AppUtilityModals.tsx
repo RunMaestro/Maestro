@@ -38,6 +38,8 @@ import { ModelEffortModal } from '../ModelEffortModal';
 import { ContinuityPreviewModal } from '../ContinuityPreviewModal';
 import { SnoozedTabsModal } from '../SnoozedTabsModal';
 import { TabCleanupModal } from '../TabCleanupModal';
+import { AccountSwitcherModal } from '../AccountSwitcherModal';
+import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { PromptLinksModal } from '../PromptLinks/PromptLinksModal';
 import { RecallModal } from '../Recall/RecallModal';
 import { promptLinksAvailable } from '../../services/promptLinks';
@@ -575,6 +577,21 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	// Tab Cleanup Suggestions asks main for its list itself; it needs the theme.
 	const tabCleanupOpen = useModalStore(selectModalOpen('tabCleanup'));
 	const closeTabCleanup = useCallback(() => useModalStore.getState().closeModal('tabCleanup'), []);
+	const accountSwitcherOpen = useModalStore(selectModalOpen('accountSwitcher'));
+	const accountSwitcherData = useModalStore(selectModalData('accountSwitcher'));
+	// Named agent when the opener passed one (a quota outage card names the agent
+	// it belongs to), otherwise whichever agent is in front of the user.
+	const accountSwitcherSession = useSessionStore((s) =>
+		accountSwitcherOpen
+			? accountSwitcherData?.sessionId
+				? s.sessions.find((session) => session.id === accountSwitcherData.sessionId)
+				: selectActiveSession(s)
+			: undefined
+	);
+	const closeAccountSwitcher = useCallback(
+		() => useModalStore.getState().closeModal('accountSwitcher'),
+		[]
+	);
 	// Model & effort picker (Opt+Cmd+.) - same deal: it resolves the tab, agent,
 	// and option lists itself, so all it needs from here is the theme.
 	// Voice Setup walkthrough. Same deal: it reads the model catalog itself, so
@@ -997,6 +1014,15 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 					enabled={aCappellaEnabled}
 					onClose={closeVoiceSetup}
 					onOpenSettings={openACappellaSettings}
+				/>
+			)}
+
+			{/* --- SWITCH ACCOUNT (provider account for one agent) --- */}
+			{accountSwitcherOpen && accountSwitcherSession && (
+				<AccountSwitcherModal
+					theme={theme}
+					session={accountSwitcherSession}
+					onClose={closeAccountSwitcher}
 				/>
 			)}
 		</>

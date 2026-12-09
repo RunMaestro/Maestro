@@ -37,7 +37,7 @@ import { useGlobalAgentStats } from '../../../hooks/stats/useGlobalAgentStats';
 import type { UsageDashboardModalProps } from './types';
 import { getSectionsForViewMode, type SectionId } from './sections';
 import { getTimeRangeLabel } from './constants';
-import { formatDatabaseSize } from './formatters';
+import { formatSize } from '../../../../shared/formatters';
 import {
 	hasUsefulAnthropicQuotaDetails,
 	hasUsefulCodexQuotaDetails,
@@ -238,7 +238,7 @@ export function UsageDashboardModal({
 		data && data.totalQueries > 0
 			? `Showing ${getTimeRangeLabel(timeRange, earliestQueryAt)}`
 			: 'No queries in this range';
-	const footerDatabaseSizeLabel = databaseSize !== null ? formatDatabaseSize(databaseSize) : null;
+	const footerDatabaseSizeLabel = databaseSize !== null ? formatSize(databaseSize) : null;
 	const footerSummary = useMemo(
 		() => buildModalOwnedFooterSummary(viewMode, { data, sessions }),
 		[viewMode, data, sessions]

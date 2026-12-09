@@ -17,7 +17,7 @@ import {
 	AlertTriangle,
 	ExternalLink,
 } from 'lucide-react';
-import { formatCount, formatNumber, getBasename } from '../../../shared/formatters';
+import { formatCount, formatNumber, formatSize, getBasename } from '../../../shared/formatters';
 import { selectACappellaEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { useGitDetail } from '../../contexts/GitStatusContext';
 import { buildChangedAncestors, buildFileChangeMap } from '../../utils/gitChangeMap';
@@ -66,9 +66,7 @@ import { useFileContextMenu } from './hooks/useFileContextMenu';
 import { openFolderInFileManager } from '../../services/fileActions';
 
 // Utils
-import { formatBytes } from './utils/pathHelpers';
 import { hostShellAvailable } from '../../services/hostShell';
-
 /** localStorage key remembering that the user dismissed the "not all files loaded" banner. */
 export const TRUNCATION_BANNER_DISMISSED_KEY = 'fileExplorer.truncationBanner.dismissed';
 
@@ -1083,12 +1081,12 @@ function FileExplorerPanelInner(props: FileExplorerPanelProps) {
 					</span>
 					<span
 						className="flex items-center gap-1"
-						title={`Total size: ${formatBytes(session.fileTreeStats.totalSize)}`}
+						title={`Total size: ${formatSize(session.fileTreeStats.totalSize)}`}
 					>
 						<HardDrive className="file-stats-icon w-3 h-3 shrink-0 opacity-60" />
 						<span className="file-stats-label opacity-60">Size:</span>
 						<span style={{ color: theme.colors.accent }}>
-							{formatBytes(session.fileTreeStats.totalSize)}
+							{formatSize(session.fileTreeStats.totalSize)}
 						</span>
 					</span>
 				</div>

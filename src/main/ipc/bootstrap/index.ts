@@ -66,6 +66,7 @@ import {
 	registerMaestroCliHandlers,
 	registerPromptsHandlers,
 	registerMemoryHandlers,
+	registerTerminalScrollbackHandlers,
 	registerTabsHandlers,
 	registerJourneyHandlers,
 	registerContextTimelineHandlers,
@@ -415,6 +416,9 @@ export function setupIpcHandlers(deps: IpcBootstrapDependencies): void {
 
 	// Register agent Memory handlers (Claude Code per project, Codex per account)
 	registerMemoryHandlers();
+
+	// Register terminal scrollback persistence (survives app restart)
+	registerTerminalScrollbackHandlers();
 
 	// Register tab lifecycle handlers (renderer -> main tab-close notification)
 	registerTabsHandlers();

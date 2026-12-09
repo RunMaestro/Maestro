@@ -1,39 +1,76 @@
-<!-- Verified 2026-04-10 against origin/rc (06e5a2eb3) -->
+<!-- Verified 2026-12-08 against chore/test-suite-cleanup -->
 
 # Test Patterns
 
-Test infrastructure, conventions, mock setup, and patterns for the Maestro codebase.
+Test strategy, Vitest project layout, speed guidelines, mock setup, and reusable patterns for the Maestro codebase.
+
+---
+
+## Test Value and Scope (What Earns a Test)
+
+Maestro optimizes for **high-signal behavioral tests and fast CI (especially on Windows)**, not line-coverage quotas. Every test file carries real startup, transform, and maintenance cost. Before creating a new test file, decide whether the behavior actually warrants one and pick the lightest layer that proves it.
+
+### Write Tests For
+
+- **Behavioral contracts and state transitions:** store actions, reducers, queues, tab/session lifecycle, routing, scheduling, and pure transformation/parsing logic.
+- **Boundaries and persistence:** IPC handlers, preload security boundaries, CLI commands, SQLite/JSON persistence, crash/restart recovery, migrations, and cross-process wire formats.
+- **Security, trust, and safety invariants:** path containment, command escaping, SSH remote resolution, plugin capability/consent gates, isolated `<webview>` hardening, and destructive-action confirmations.
+- **Real regressions:** targeted regression tests for bugs that actually happened (including DOM/focus/keyboard/IME interactions when the bug lives in the UI layer).
+
+### Skip Low-Value, High-Overhead Tests
+
+| Instead of writing...                                                                                                              | Do this instead                                                                                                                                            |
+| ---------------------------------------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| "Renders with default props / displays title / hides when `isOpen={false}`" component tests                                        | Extract logic into a pure helper, service, or store action and test that in `node-renderer`; use `jsdom` only for real interaction, focus, or safety flows |
+| CSS class, inline-style, theme-token, static copy, or layout-wrapper assertions                                                    | Let visual review and TypeScript cover static presentation; assert behavioral state (for example, persisted zoom scale or selected mode)                   |
+| Constant-snapshot or TypeScript type-shape tests                                                                                   | Let `npm run lint` (`tsc`) enforce types and static structure                                                                                              |
+| Mock-mirroring pass-through tests (mocking `ipcRenderer.invoke` or a hook just to assert a 3-line wrapper forwarded the same args) | Test the real handler, bridge contract, or non-trivial transformation at the boundary                                                                      |
+| Duplicated per-component suites on trivial `ui/` primitives or decorative widgets                                                  | Cover shared behavior once where the contract lives                                                                                                        |
 
 ---
 
 ## Test Configuration
 
-### Vitest Setup
+### Vitest Setup (Three Projects)
 
-Config file: `vitest.config.mts`
+Config files: `vitest.config.mts` and `vitest.node-renderer.mts`.
 
-```typescript
-// Key settings:
-environment: 'jsdom'; // Browser-like environment
-pool: 'forks'; // Process isolation between test files
-maxWorkers: 4; // Parallel execution
-setupFiles: ['./src/__tests__/setup.ts'];
-include: ['src/**/*.{test,spec}.{ts,tsx}'];
-testTimeout: 10000;
-hookTimeout: 10000;
-teardownTimeout: 5000;
+| Project         | Environment | Pool      | Setup Files                                                                   | What Runs Here                                                                                  |
+| --------------- | ----------- | --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `node`          | `node`      | `forks`   | `src/__tests__/setup-folder-trust.ts`                                         | `main/`, `cli/`, `shared/`, `maestro-p/`, `web-server/` - everything outside renderer/web       |
+| `node-renderer` | `node`      | `threads` | `src/__tests__/setup-node-renderer.ts`, `src/__tests__/setup-folder-trust.ts` | Default for renderer/web `.test.ts` suites (pure utils, stores, `window.maestro`-only services) |
+| `jsdom`         | `jsdom`     | `forks`   | `src/__tests__/setup.ts`, `src/__tests__/setup-folder-trust.ts`               | All `.test.tsx` suites plus the opt-out list `rendererJsdomTs` in `vitest.node-renderer.mts`    |
 
-// Excluded from default run (need separate config or flags):
-exclude: ['src/__tests__/integration/**', 'src/__tests__/e2e/**', 'src/__tests__/performance/**'];
-```
+Key notes:
+
+- **Default to `node` or `node-renderer`.** Booting `jsdom` costs ~2.4s per test file on Windows CI (vs ~0ms in `node`/`node-renderer`). Renderer/web `.test.ts` files run in `node-renderer` automatically; only add a `.test.ts` path to `rendererJsdomTs` in `vitest.node-renderer.mts` if it genuinely needs a browser DOM (`renderHook`, `document.*`) or mutates `process.env`.
+- **Thread safety in `node-renderer`:** `node-renderer` runs under `pool: 'threads'` (faster module transform/import), so suites running there must not mutate process-global state like `process.env` or `process.platform` or load native addons. Opt files that mutate `process.env` into `rendererJsdomTs` (`forks`).
+- **Keep `isolate: true`:** Vitest file isolation stays enabled across all projects so Zustand stores and `vi.mock` registries cannot leak across suites.
+- **Worker cap:** `vitest.config.mts` dynamically caps workers (`4` on CI, up to `6` locally on Windows, up to `8` on macOS/Linux; override with `VITEST_MAX_WORKERS`).
+- **Excluded from default run:** `src/__tests__/integration/**`, `src/__tests__/e2e/**`, `src/__tests__/performance/**`.
 
 Coverage uses `v8` provider with `text`, `text-summary`, `json`, and `html` reporters.
+
+### Keeping Tests Fast (Especially on Windows and CI)
+
+1. **Avoid barrel imports in tests.** Import directly from the defining module (for example, `../../../renderer/hooks/tabs/useTabHandlers`) instead of barrel re-exports like `../../../renderer/hooks`. Barrel imports pull dozens of unrelated modules into Vitest's per-file transform/import graph.
+2. **Eliminate real wall-clock waits.** Use `vi.useFakeTimers()` and `await vi.advanceTimersByTimeAsync(...)` for timeouts, debounces, and periodic timers. When mocking async processes or commands, emit exit/completion callbacks explicitly instead of letting fallback timeouts expire.
+3. **Use `{ interval: 5 }` on `vi.waitFor` for in-memory state.** Vitest's default 50ms polling interval rounds up to ~103ms per tick on Windows; a suite with 15-50 `vi.waitFor` calls wastes seconds sleeping on already-resolved microtasks.
+4. **Use `os.tmpdir()` for scratch directories.** Do not create temporary fixtures under `.maestro/` in the repository tree (which triggers workspace watchers and Windows antivirus scans). Always clean up in `afterEach` / `afterAll`.
+5. **Avoid unnecessary NTFS flushes and oversized fixtures in loops.**
+   - For SQLite tests, use `nodeSqliteBetterSqlite3Mock()` from `src/__tests__/helpers/nodeSqlite.ts` (which applies `PRAGMA synchronous = OFF` in tests while keeping handle cleanup safe on corrupt-file paths).
+   - For disk-heavy filesystem loops (hundreds of writes in one test), stub `fsyncSync: vi.fn()` in the test's `fs` mock while keeping dedicated `vi.spyOn(fs, 'fsyncSync').mockImplementationOnce(...)` tests for fsync-failure semantics.
+   - For retention/count tests that create 30-50 records per test, keep the per-record payload compact rather than repeating megabyte strings across every record; test large-payload bounds in a single dedicated test.
+   - **Never weaken durability in production code** (`src/main/`, `src/shared/`) to make tests faster.
 
 ### Running Tests
 
 ```bash
-npm run test          # Unit tests (excludes integration/e2e/performance)
-npm run test:watch    # Watch mode
+npm run test                            # Unit tests (excludes integration/e2e/performance)
+npm run test:watch                      # Watch mode
+npx vitest run path/to/file.test.ts     # Single file
+npx vitest run --project node-renderer  # Pure-logic renderer suites only
+npx vitest run --project jsdom          # React/DOM suites only
 ```
 
 For parameterized tests that need `TestContext` (for example, runtime `skip()` when a prerequisite is unavailable), use `it.for(cases)(name, (row, context) => ...)`. `it.each` supplies row arguments, not a separate test-context argument.
@@ -131,9 +168,12 @@ Most tests live under `src/__tests__/` mirroring the source structure. Some unit
 
 ## Global Test Setup
 
-File: `src/__tests__/setup.ts`
+All three Vitest projects load `src/__tests__/setup-folder-trust.ts` (redirects provider folder-trust writes out of the real home directory). The two renderer projects also share a single `window.maestro` factory (`src/__tests__/setup-maestro-mock.ts`):
 
-The setup file configures the jsdom environment with mocks required by most tests:
+- **`src/__tests__/setup-node-renderer.ts`** (`node-renderer` project): lightweight Node setup with `window.maestro`, in-memory `localStorage`/`sessionStorage`, `EventTarget`-backed `window` events (all reset in `afterEach`), dynamic timer/`requestAnimationFrame` delegation to `globalThis` (so `vi.useFakeTimers()` intercepts `window.setTimeout` / `setInterval`), `shortcutFormatter`, and `@sentry/electron/renderer` mocks. No jsdom, no React, no Testing Library.
+- **`src/__tests__/setup.ts`** (`jsdom` project): extends the shared `createMockMaestro()` with `@testing-library/jest-dom`, `lucide-react` Proxy icon mocks, `ResizeObserver`/`IntersectionObserver`, and DOM element stubs.
+
+When you add a new `window.maestro.*` namespace or method to the global mock, add it once in `src/__tests__/setup-maestro-mock.ts` so both projects stay in sync.
 
 ### 1. Lucide React Icons (Proxy Mock)
 
@@ -757,71 +797,46 @@ user name or an email address. Move the file into `captured/`, register it in
 
 ---
 
-## Test Skeleton Template
+## Test Skeleton Templates
 
-Use this template as a starting point for new test files:
+### Pure Logic / Store / Service Test (`node` or `node-renderer`, Preferred)
+
+Start here whenever logic does not require a real DOM. Renderer `.test.ts` suites automatically run in `node-renderer`.
 
 ```typescript
-/**
- * @file MyComponent.test.tsx
- * @description Tests for MyComponent
- *
- * Tests:
- * - Rendering with default and custom props
- * - User interactions (clicks, keyboard)
- * - State changes
- * - Error handling
- * - Accessibility
- */
+import { describe, it, expect, beforeEach, vi } from 'vitest';
+import { resetStore } from '../../helpers';
+import { useMyStore } from '../../../renderer/stores/myStore';
 
+describe('myStore', () => {
+	beforeEach(() => {
+		resetStore(useMyStore);
+		vi.clearAllMocks();
+	});
+
+	it('updates state and preserves invariants on transition', () => {
+		useMyStore.getState().addItem({ id: '1', name: 'Test' });
+		expect(useMyStore.getState().items).toHaveLength(1);
+	});
+});
+```
+
+### Component Interaction Test (`jsdom`, Only When Real DOM Behavior Matters)
+
+Use a `jsdom` component test when verifying real user interaction, keyboard/Escape/LayerStack flow, focus management, or security/confirmation gates - not for static rendering or prop-display checks.
+
+```tsx
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
+import { render, screen, fireEvent } from '@testing-library/react';
 import React from 'react';
-import { MyComponent } from '../../../renderer/components/MyComponent';
+import { MyModal } from '../../../renderer/components/MyModal';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
-import type { Theme } from '../../../renderer/types';
+import { createMockTheme } from '../../helpers/mockTheme';
 
-// ============================================================================
-// Mocks
-// ============================================================================
+const renderWithProvider = (ui: React.ReactElement) =>
+	render(<LayerStackProvider>{ui}</LayerStackProvider>);
 
-// Mock theme
-const mockTheme: Theme = {
-	id: 'test-theme',
-	name: 'Test Theme',
-	mode: 'dark',
-	colors: {
-		bgMain: '#1a1a1a',
-		bgSidebar: '#242424',
-		bgActivity: '#2a2a2a',
-		textMain: '#ffffff',
-		textDim: '#888888',
-		accent: '#3b82f6',
-		accentForeground: '#ffffff',
-		border: '#333333',
-		error: '#ef4444',
-		success: '#22c55e',
-		warning: '#f59e0b',
-	},
-};
-
-// Mock dependencies (add as needed)
-// vi.mock('../../../renderer/stores/someStore', () => ({ ... }));
-
-// ============================================================================
-// Helpers
-// ============================================================================
-
-// Wrap with LayerStackProvider if component uses modals
-const renderWithProvider = (ui: React.ReactElement) => {
-	return render(<LayerStackProvider>{ui}</LayerStackProvider>);
-};
-
-// ============================================================================
-// Tests
-// ============================================================================
-
-describe('MyComponent', () => {
+describe('MyModal', () => {
 	beforeEach(() => {
 		vi.clearAllMocks();
 	});
@@ -830,179 +845,43 @@ describe('MyComponent', () => {
 		vi.restoreAllMocks();
 	});
 
-	describe('rendering', () => {
-		it('renders with required props', () => {
-			renderWithProvider(
-				<MyComponent theme={mockTheme} onClose={vi.fn()} />
-			);
+	it('confirms destructive action only after explicit confirmation', () => {
+		const onConfirm = vi.fn();
+		const onClose = vi.fn();
+		renderWithProvider(
+			<MyModal theme={createMockTheme()} onConfirm={onConfirm} onClose={onClose} />
+		);
 
-			expect(screen.getByText('Expected Text')).toBeInTheDocument();
-		});
-
-		it('applies correct aria attributes', () => {
-			renderWithProvider(
-				<MyComponent theme={mockTheme} onClose={vi.fn()} />
-			);
-
-			const dialog = screen.getByRole('dialog');
-			expect(dialog).toHaveAttribute('aria-modal', 'true');
-		});
-	});
-
-	describe('interactions', () => {
-		it('calls onClose when close button clicked', () => {
-			const onClose = vi.fn();
-			renderWithProvider(
-				<MyComponent theme={mockTheme} onClose={onClose} />
-			);
-
-			fireEvent.click(screen.getByLabelText('Close modal'));
-			expect(onClose).toHaveBeenCalledOnce();
-		});
-
-		it('handles keyboard input', async () => {
-			renderWithProvider(
-				<MyComponent theme={mockTheme} onClose={vi.fn()} />
-			);
-
-			const input = screen.getByRole('textbox');
-			await act(async () => {
-				fireEvent.change(input, { target: { value: 'test' } });
-			});
-
-			expect(input).toHaveValue('test');
-		});
-	});
-
-	describe('state management', () => {
-		it('updates when prop changes', () => {
-			const { rerender } = renderWithProvider(
-				<MyComponent theme={mockTheme} value="initial" onClose={vi.fn()} />
-			);
-
-			rerender(
-				<LayerStackProvider>
-					<MyComponent theme={mockTheme} value="updated" onClose={vi.fn()} />
-				</LayerStackProvider>
-			);
-
-			expect(screen.getByText('updated')).toBeInTheDocument();
-		});
-	});
-
-	describe('error handling', () => {
-		it('shows error state', () => {
-			renderWithProvider(
-				<MyComponent theme={mockTheme} error="Something failed" onClose={vi.fn()} />
-			);
-
-			expect(screen.getByText('Something failed')).toBeInTheDocument();
-		});
+		fireEvent.click(screen.getByRole('button', { name: 'Confirm' }));
+		expect(onConfirm).toHaveBeenCalledOnce();
 	});
 });
 ```
 
-### Hook Test Skeleton
+### Hook Test (`jsdom`, Only When Testing React Effects/Lifecycle)
+
+Prefer seeding the real Zustand store with `resetAllStores()` / `resetStore()` over ad-hoc `vi.mock` selector doubles:
 
 ```typescript
-/**
- * @file useMyHook.test.ts
- * @description Tests for useMyHook
- */
-
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
-
-// Mock stores
-const mockState: Record<string, unknown> = {
-	someValue: 'default',
-	setSomeValue: vi.fn(),
-};
-
-vi.mock('../../../renderer/stores/someStore', () => ({
-	useSomeStore: Object.assign(
-		(selector: (s: Record<string, unknown>) => unknown) => selector(mockState),
-		{
-			getState: () => mockState,
-			setState: vi.fn(),
-			subscribe: vi.fn(() => vi.fn()),
-		}
-	),
-}));
-
-import { useMyHook } from '../../../renderer/hooks/useMyHook';
+import { resetAllStores } from '../../helpers';
+import { useMyHook } from '../../../renderer/hooks/path/to/useMyHook';
 
 describe('useMyHook', () => {
 	beforeEach(() => {
+		resetAllStores();
 		vi.clearAllMocks();
-		mockState.someValue = 'default';
 	});
 
-	it('returns initial state', () => {
-		const { result } = renderHook(() => useMyHook());
-		expect(result.current.someValue).toBe('default');
-	});
-
-	it('updates state on action', async () => {
+	it('runs the side effect when triggered', async () => {
 		const { result } = renderHook(() => useMyHook());
 
 		await act(async () => {
-			result.current.doSomething('new-value');
+			await result.current.doSomething('new-value');
 		});
 
-		expect(mockState.setSomeValue).toHaveBeenCalledWith('new-value');
-	});
-});
-```
-
-### Store Test Skeleton
-
-```typescript
-/**
- * @file myStore.test.ts
- * @description Tests for myStore Zustand store
- */
-
-import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { useMyStore } from '../../../renderer/stores/myStore';
-
-function resetStore() {
-	useMyStore.setState({
-		items: [],
-		loading: false,
-	});
-}
-
-describe('myStore', () => {
-	beforeEach(() => {
-		resetStore();
-		vi.clearAllMocks();
-	});
-
-	describe('initial state', () => {
-		it('has empty items', () => {
-			expect(useMyStore.getState().items).toEqual([]);
-		});
-	});
-
-	describe('actions', () => {
-		it('adds an item', () => {
-			useMyStore.getState().addItem({ id: '1', name: 'Test' });
-			expect(useMyStore.getState().items).toHaveLength(1);
-		});
-
-		it('removes an item', () => {
-			useMyStore.setState({ items: [{ id: '1', name: 'Test' }] });
-			useMyStore.getState().removeItem('1');
-			expect(useMyStore.getState().items).toHaveLength(0);
-		});
-	});
-
-	describe('selectors', () => {
-		it('selects filtered items', () => {
-			const result = selectActiveItems(useMyStore.getState());
-			expect(result).toEqual([]);
-		});
+		expect(result.current.someValue).toBe('new-value');
 	});
 });
 ```
