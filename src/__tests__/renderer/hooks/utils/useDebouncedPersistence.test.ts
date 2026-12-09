@@ -3883,7 +3883,7 @@ describe('bridge persistence recovery', () => {
 					resolveSave = resolve;
 				})
 		);
-		let saving!: Promise<void>;
+		let saving!: Promise<boolean>;
 		await act(async () => {
 			seedSessions([{ ...original, name: 'Save once' }]);
 			saving = view.result.current.flushNow();
@@ -3896,5 +3896,29 @@ describe('bridge persistence recovery', () => {
 			await saving;
 		});
 		expect(window.maestro.sessions.setMany).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not leave a failed speculative deletion queued for a later retry', async () => {
+		const kept = makeSession({ id: 'keep', name: 'Kept' });
+		const archived = makeSession({ id: 'arch', name: 'Archived' });
+		seedSessions([kept, archived]);
+		const view = renderPersistence(makeInitialLoadRef(true));
+		await act(async () => {
+			expect(await view.result.current.flushNow([kept, archived])).toBe(true);
+		});
+
+		vi.mocked(window.maestro.sessions.setMany).mockResolvedValueOnce(false);
+		let ok = true;
+		await act(async () => {
+			// Speculative deletion snapshot: store still holds `[kept, archived]`.
+			ok = await view.result.current.flushNow([kept]);
+		});
+		expect(ok).toBe(false);
+		expect(view.result.current.isPending).toBe(false);
+
+		vi.mocked(window.maestro.sessions.setMany).mockClear();
+		act(() => window.dispatchEvent(new Event('beforeunload')));
+		expect(window.maestro.sessions.setMany).not.toHaveBeenCalled();
+		view.unmount();
 	});
 });

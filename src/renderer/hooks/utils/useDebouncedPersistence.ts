@@ -733,7 +733,27 @@ export function useDebouncedPersistence(
 				sessionsRef.current = latestSessions;
 				isPendingRef.current = true;
 				if (!isBridgeTransportReady() || uncertainBaselineRef.current) setIsPending(true);
-				return persistSessions();
+				return persistSessions().then((ok) => {
+					// If a caller passed a speculative snapshot (not yet committed to
+					// sessionStore, such as a pre-commit thread deletion) and the write
+					// failed, snap sessionsRef back to the live store so a later
+					// visibility/beforeunload retry cannot persist the aborted snapshot.
+					if (!ok) {
+						const liveSessions = useSessionStore.getState().sessions;
+						if (sessionsRef.current === latestSessions && liveSessions !== latestSessions) {
+							sessionsRef.current = liveSessions;
+							const baseline = previouslyPersistedRef.current;
+							if (baseline) {
+								const { dirty, tombstones } = diffSessions(baseline, liveSessions);
+								if (dirty.length === 0 && tombstones.length === 0) {
+									isPendingRef.current = false;
+									if (mountedRef.current) setIsPending(false);
+								}
+							}
+						}
+					}
+					return ok;
+				});
 			}
 
 			// No snapshot: only flush if there are known pending changes.

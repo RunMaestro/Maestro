@@ -28,7 +28,10 @@ import {
 	isConversationSession,
 	isDefaultConversationName,
 } from '../../utils/studioThreads';
-import { isConversationArchiving } from '../../services/studioProviderSwitch';
+import {
+	isConversationArchiving,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
@@ -1454,6 +1457,14 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// agent is back. A spawn now would resume the provider session the host owns.
 				const comingHome = isAwaitingComeHome(liveSession);
 
+				// Sending a new AI message in an archived thread restores it through the
+				// shared unarchive action BEFORE queuing or spawning so main's
+				// archived-thread spawn guard sees the persisted active state.
+				if (isArchivedConversation(liveSession)) {
+					const restored = await unarchiveConversation(resolvedSessionId, { select: false });
+					if (!restored) return;
+				}
+
 				// Check if write command can bypass queue (all running/queued items are read-only)
 				const canWriteBypassQueue = (): boolean => {
 					if (isReadOnlyMode) return false; // Only applies to write commands
@@ -1874,7 +1885,6 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return {
 					...s,
 					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
-					...(isArchivedConversation(s) ? { archivedAt: undefined } : {}),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: Date.now(),
