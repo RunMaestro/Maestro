@@ -456,6 +456,12 @@ describe('stripMarkdown', () => {
 		expect(stripMarkdown('just plain text')).toBe('just plain text');
 	});
 
+	it('preserves code-span and intraword underscores', () => {
+		expect(stripMarkdown('inspect `some_value_name` and `_private_` in foo_bar_baz')).toBe(
+			'inspect some_value_name and _private_ in foo_bar_baz'
+		);
+	});
+
 	it('handles empty string', () => {
 		expect(stripMarkdown('')).toBe('');
 	});

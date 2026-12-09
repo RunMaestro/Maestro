@@ -118,12 +118,14 @@ describe('shared git actions in a real repository', () => {
 		await expect(fs.stat(path.join(empty, 'new.txt'))).rejects.toThrow();
 	});
 
-	it('forces a/ and b/ prefixes in getGitReviewDiff even when diff.noprefix=true', async () => {
+	it('forces a/ and b/ prefixes and disables color in getGitReviewDiff even with diff.noprefix=true and color.diff=always', async () => {
 		await git('config', 'diff.noprefix', 'true');
+		await git('config', 'color.diff', 'always');
 		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'noprefix-change\n');
 		await fs.writeFile(path.join(cwd, 'brand-new.txt'), 'hello\n');
 		const diff = await getGitReviewDiff({ cwd });
 		expect(diff.error).toBeUndefined();
+		expect(diff.stdout).not.toContain('\x1b[');
 		expect(diff.stdout).toContain('diff --git a/tracked.txt b/tracked.txt');
 		expect(diff.stdout).toContain('diff --git a/brand-new.txt b/brand-new.txt');
 	});

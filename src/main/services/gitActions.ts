@@ -148,6 +148,7 @@ export async function getGitReviewDiff(
 		head.exitCode === 0
 			? await run(target, [
 					'diff',
+					'--no-color',
 					'--relative',
 					'--no-ext-diff',
 					'--no-renames',
@@ -175,6 +176,7 @@ export async function getGitReviewDiff(
 		// there is a difference, which is the expected result for a new file.
 		const patch = await run(target, [
 			'diff',
+			'--no-color',
 			'--no-ext-diff',
 			'--no-index',
 			'--src-prefix=a/',

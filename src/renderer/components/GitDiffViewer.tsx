@@ -973,6 +973,21 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 							No changes to display
 						</p>
 					</div>
+					{canReview && comments.length > 0 && (
+						<ReviewTray
+							theme={theme}
+							comments={comments}
+							formatLocation={formatCommentLocation}
+							sendKeys={FIXED_SHORTCUTS.gitDiffSendReview.keys}
+							outdatedIds={outdatedIds}
+							targetName={agentName}
+							onEdit={editComment}
+							onRemove={removeComment}
+							onDiscard={discardReview}
+							onSend={sendReview}
+							onEditInComposer={editReviewInComposer}
+						/>
+					)}
 				</div>
 			</div>
 		);

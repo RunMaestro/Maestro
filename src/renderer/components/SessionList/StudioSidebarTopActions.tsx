@@ -110,6 +110,12 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		[savedDefaultCli, availableAgents, agentsDetected]
 	);
 
+	// Focus the filter only on the transition where the picker opens (never on
+	// later re-renders, such as closing the Default CLI menu with Escape).
+	const prevPickerOpenRef = useRef(false);
+	const pickerJustOpened = pickerOpen && !prevPickerOpenRef.current;
+	prevPickerOpenRef.current = pickerOpen;
+
 	// Reset filter when the popover opens (never when async CLI detection finishes).
 	useEffect(() => {
 		if (!pickerOpen) return;
@@ -118,7 +124,7 @@ export const StudioSidebarTopActions = memo(function StudioSidebarTopActions({
 		setCliMenuOpen(false);
 	}, [pickerOpen]);
 
-	useFocusAfterRender(filterInputRef, pickerOpen && !cliMenuOpen, 0);
+	useFocusAfterRender(filterInputRef, pickerJustOpened, 0);
 
 	// Detect CLIs lazily when the picker opens.
 	useEffect(() => {
