@@ -73,7 +73,7 @@ let dir: string;
 async function fixture(name: string): Promise<OpenSqliteDatabase> {
 	const file = path.join(dir, name);
 	await fs.writeFile(file, Buffer.concat([MAGIC, Buffer.from(name)]));
-	const stat = await fs.stat(file);
+	const stat = await fs.stat(file, { bigint: true });
 	return {
 		id: `handle-${name}`,
 		displayPath: file,
@@ -216,7 +216,7 @@ describe('ensureSqliteBackup', () => {
 		const folder = await fs.mkdtemp(path.join(dir, 'full-'));
 		const file = path.join(folder, 'full.db');
 		await fs.writeFile(file, Buffer.concat([MAGIC, Buffer.from('full')]));
-		const stat = await fs.stat(file);
+		const stat = await fs.stat(file, { bigint: true });
 		const database = {
 			id: 'h',
 			displayPath: file,
@@ -246,7 +246,7 @@ describe('ensureSqliteBackup', () => {
 		const folder = await fs.mkdtemp(path.join(dir, 'unreadable-'));
 		const file = path.join(folder, 'bad-copy.db');
 		await fs.writeFile(file, Buffer.concat([MAGIC, Buffer.from('x')]));
-		const stat = await fs.stat(file);
+		const stat = await fs.stat(file, { bigint: true });
 		const database = {
 			id: 'h',
 			displayPath: file,
@@ -269,7 +269,7 @@ describe('ensureSqliteBackup', () => {
 		const folder = await fs.mkdtemp(path.join(dir, 'busy-'));
 		const file = path.join(folder, 'busy.db');
 		await fs.writeFile(file, Buffer.concat([MAGIC, Buffer.from('busy')]));
-		const stat = await fs.stat(file);
+		const stat = await fs.stat(file, { bigint: true });
 		const database = {
 			id: 'h',
 			displayPath: file,

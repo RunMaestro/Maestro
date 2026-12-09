@@ -104,13 +104,11 @@ describe('openWritableSqliteTarget', () => {
 		try {
 			const file = path.join(dir, 'app.db');
 			await fs.writeFile(file, 'x');
-			const stat = await fs.stat(file);
+			const stat = await fs.stat(file, { bigint: true });
 			vi.mocked(Database).mockClear();
 
-			// On 64-bit Windows NTFS, stat.ino can exceed Number.MAX_SAFE_INTEGER so `stat.ino + 1 === stat.ino`.
-			const differentIno = stat.ino === 1 ? 2 : 1;
 			expect(() =>
-				openWritableSqliteTarget({ filePath: file, dev: stat.dev, ino: differentIno })
+				openWritableSqliteTarget({ filePath: file, dev: stat.dev, ino: stat.ino + 1n })
 			).toThrow(sqliteFileReplacedMessage(file));
 			expect(Database).not.toHaveBeenCalled();
 		} finally {
@@ -123,7 +121,7 @@ describe('openWritableSqliteTarget', () => {
 		try {
 			const file = path.join(dir, 'app.db');
 			await fs.writeFile(file, 'x');
-			const stat = await fs.stat(file);
+			const stat = await fs.stat(file, { bigint: true });
 			const pragmas: string[] = [];
 			vi.mocked(Database).mockClear();
 			vi.mocked(Database).mockImplementation(function () {

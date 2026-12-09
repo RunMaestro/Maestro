@@ -311,7 +311,7 @@ describe('beginSqliteWorkerWrite', () => {
 
 		const grant = await enableSqliteEditing(handle);
 		const first = await beginSqliteWorkerWrite(handle, grant.editToken);
-		const stat = await fs.stat(file);
+		const stat = await fs.stat(file, { bigint: true });
 		expect(first.target).toEqual({ filePath: file, dev: stat.dev, ino: stat.ino });
 		expect(first.backupCreated).toBe(true);
 		expect(await backupsOf(file)).toEqual([path.basename(first.backup.path)]);
@@ -355,7 +355,7 @@ describe('beginSqliteWorkerTrial', () => {
 
 		const grant = await enableSqliteEditing(handle);
 		const trial = await beginSqliteWorkerTrial(handle, grant.editToken);
-		const stat = await fs.stat(file);
+		const stat = await fs.stat(file, { bigint: true });
 		expect(trial.target).toEqual({ filePath: file, dev: stat.dev, ino: stat.ino });
 		expect(trial.database).toBe(getSqliteDatabase(handle));
 		expect(await backupsOf(file)).toEqual([]);
