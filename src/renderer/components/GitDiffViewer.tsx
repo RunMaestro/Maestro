@@ -906,6 +906,26 @@ export const GitDiffViewer = memo(function GitDiffViewer({
 		dialogRef.current?.focus();
 	}, []);
 
+	// If a live refresh removes the last changed file while a review draft is open,
+	// save any non-empty draft to the store so it remains visible and discardable
+	// in ReviewTray (as outdated) instead of staying hidden behind the empty state.
+	useEffect(() => {
+		if (parsedFiles.length > 0) return;
+		const current = editingRef.current;
+		if (!current) return;
+		const trimmed = draftBodyRef.current.trim();
+		if (trimmed) {
+			const store = useDiffReviewStore.getState();
+			const stillThere = (store.commentsByKey[reviewKey] ?? []).some((c) => c.id === current.id);
+			if (current.id && stillThere) {
+				store.updateComment(reviewKey, current.id, trimmed);
+			} else {
+				store.addComment(reviewKey, { ...current.anchor, id: generateId(), body: trimmed });
+			}
+		}
+		dropEditor();
+	}, [parsedFiles.length, reviewKey, dropEditor]);
+
 	// Styling hook only (studio.css): Studio docks this viewer at the right edge
 	// and widens the Right Bar slot under it so the conversation reflows into the
 	// space that is left instead of disappearing behind the pane.

@@ -456,9 +456,12 @@ describe('stripMarkdown', () => {
 		expect(stripMarkdown('just plain text')).toBe('just plain text');
 	});
 
-	it('preserves code-span and intraword underscores', () => {
+	it('preserves code-span and intraword underscores while unwrapping adjacent emphasis', () => {
 		expect(stripMarkdown('inspect `some_value_name` and `_private_` in foo_bar_baz')).toBe(
 			'inspect some_value_name and _private_ in foo_bar_baz'
+		);
+		expect(stripMarkdown('**bold**_italic_ and _italic_**bold**')).toBe(
+			'bolditalic and italicbold'
 		);
 	});
 

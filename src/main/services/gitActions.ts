@@ -122,6 +122,35 @@ export async function commitGitAll(
 			target.sshRemote,
 			target.sshRemote ? target.remoteCwd || target.cwd : undefined
 		);
+	// When running inside a repository subdirectory, refuse whole-repo commit-all
+	// if pending changes exist outside `target.cwd` (which Studio's review diff
+	// scoped to `.` did not display).
+	const prefixResult = await execute(['rev-parse', '--show-prefix']);
+	if (prefixResult.exitCode !== 0) {
+		return { ...failure(prefixResult, 'rev-parse'), committed: false };
+	}
+	const prefix = prefixResult.stdout.trim();
+	if (prefix) {
+		const allStatus = await execute(['status', '--porcelain', '-z', '--untracked-files=all']);
+		if (allStatus.exitCode !== 0) {
+			return { ...failure(allStatus, 'status'), committed: false };
+		}
+		const entries = allStatus.stdout.split('\0');
+		for (let i = 0; i < entries.length; i++) {
+			const entry = entries[i];
+			if (!entry) continue;
+			const filePath = entry.slice(3);
+			const isRenameOrCopy = entry[0] === 'R' || entry[0] === 'C';
+			const origPath = isRenameOrCopy ? entries[++i] : undefined;
+			if (!filePath.startsWith(prefix) || (origPath && !origPath.startsWith(prefix))) {
+				return {
+					success: false,
+					committed: false,
+					error: `Repository has pending changes outside ${target.cwd}. Review and commit from the repository root.`,
+				};
+			}
+		}
+	}
 	const add = await execute(['add', '-A']);
 	if (add.exitCode !== 0) return { ...failure(add, 'add'), committed: false };
 	const status = await execute(['status', '--porcelain']);
@@ -185,8 +214,14 @@ export async function getGitReviewDiff(
 			'/dev/null',
 			file,
 		]);
-		if (patch.exitCode !== 0 && patch.exitCode !== 1)
+		// Git returns exit code 1 with stdout for a normal diff, but can also return
+		// exit code 1 with empty stdout and stderr (e.g. an untracked directory symlink).
+		if (
+			(patch.exitCode !== 0 && patch.exitCode !== 1) ||
+			(patch.exitCode === 1 && !patch.stdout.trim() && patch.stderr.trim())
+		) {
 			return { stdout: '', error: failure(patch, 'diff').error };
+		}
 		patches.push(patch.stdout);
 	}
 	return { stdout: patches.join('\n') };

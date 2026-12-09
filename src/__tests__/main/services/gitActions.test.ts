@@ -103,6 +103,14 @@ describe('shared git actions in a real repository', () => {
 			success: true,
 		});
 		expect(await fs.readFile(path.join(nested, 'file.txt'), 'utf8')).toBe('original\n');
+
+		// Refuses whole-repo commit-all from a subdirectory if unreviewed changes exist outside it.
+		await fs.writeFile(path.join(cwd, 'tracked.txt'), 'outside-change\n');
+		await fs.writeFile(path.join(nested, 'file.txt'), 'inside-change\n');
+		const blocked = await commitGitAll({ cwd: nested }, 'Should block outside changes');
+		expect(blocked.success).toBe(false);
+		expect(blocked.committed).toBe(false);
+		expect(blocked.error).toContain('outside');
 	});
 
 	it('reviews and explicitly reverts new files before the first commit', async () => {

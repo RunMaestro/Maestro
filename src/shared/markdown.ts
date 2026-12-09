@@ -77,14 +77,16 @@ export const stripMarkdown = (text: string, options: StripMarkdownOptions = {}):
 		.replace(/`([^`]+)`/g, (_match, inner: string) => stash(inner));
 
 	const unwrapped = shielded
-		// Remove bold/italic (***text***, **text**, *text*, ___text___, __text__, _text_)
-		// Guard underscore emphasis against intraword underscores (e.g. some_value_name).
-		.replace(/\*\*\*(.+?)\*\*\*/g, '$1')
-		.replace(/\*\*(.+?)\*\*/g, '$1')
-		.replace(/\*(.+?)\*/g, '$1')
+		// Remove bold/italic (___text___, __text__, _text_, ***text***, **text**, *text*).
+		// Evaluate underscore emphasis boundaries BEFORE stripping asterisks so
+		// adjacent runs like `**bold**_italic_` and `_italic_**bold**` unwrap cleanly
+		// while intraword underscores (`foo_bar_baz`) stay literal.
 		.replace(/(?<!\w)___(.+?)___(?!\w)/g, '$1')
 		.replace(/(?<!\w)__(.+?)__(?!\w)/g, '$1')
 		.replace(/(?<!\w)_(.+?)_(?!\w)/g, '$1')
+		.replace(/\*\*\*(.+?)\*\*\*/g, '$1')
+		.replace(/\*\*(.+?)\*\*/g, '$1')
+		.replace(/\*(.+?)\*/g, '$1')
 		// Restore unwrapped code contents before line/table normalization
 		.replace(/\u0000CODE_(\d+)\u0000/g, (_match, idx: string) => protectedCode[Number(idx)] ?? '')
 		// Remove headers (# text)
