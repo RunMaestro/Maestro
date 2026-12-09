@@ -2212,6 +2212,8 @@ Update an existing agent's group, working directory, and per-agent settings
 | `--codex-transport <transport>`    | Codex transport: app-server (default, streams reasoning and enables steering) \| exec (Codex only)                                  | -       |
 | `--bookmark <bool>`                | Bookmark the agent in the Left Bar (true/false)                                                                                     | -       |
 | `--kind <kind>`                    | Session kind: agent \| conversation (use "agent" to promote a thread to a long-lasting agent)                                       | -       |
+| `--archive`                        | Archive a Studio thread (stops running work, keeps history restorable)                                                              | -       |
+| `--unarchive`                      | Restore an archived Studio thread                                                                                                   | -       |
 | `--provider <type>`                | Switch to another provider; tabs keep their transcripts and start fresh conversations there                                         | -       |
 | `--convert`                        | With --provider: also convert owned conversations and selected project knowledge (opt-in; implied by the translation options below) | -       |
 | `--force`                          | Alias for --accept-translation-limitations                                                                                          | -       |

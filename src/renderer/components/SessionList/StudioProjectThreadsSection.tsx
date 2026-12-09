@@ -478,7 +478,7 @@ export const StudioProjectThreadsSection = memo(function StudioProjectThreadsSec
 									<button
 										type="button"
 										data-studio-thread-restore
-										onClick={() => unarchiveConversation(thread.id)}
+										onClick={() => void unarchiveConversation(thread.id)}
 										title="Restore thread"
 										aria-label={`Restore thread ${thread.name}`}
 										className="p-0.5 rounded transition-colors"

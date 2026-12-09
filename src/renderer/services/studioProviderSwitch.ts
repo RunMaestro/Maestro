@@ -24,6 +24,10 @@ import { notifyToast } from '../stores/notificationStore';
 import { switchProviderWithoutConversion } from './providerTranslation';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import { killAgentAiProcesses } from './process';
+import { hostedTargetOf } from './hostedTurns';
+import { interruptTurn } from './turnInterrupt';
+import { cancelContextCompaction, stopRetriesForAgent } from '../stores/retryStore';
+import { captureException } from '../utils/sentry';
 import { gitService } from './git';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
@@ -666,50 +670,128 @@ function pickNextActiveSessionId(sessions: ReadonlyArray<Session>, removed: Sess
 	return candidates[0].id;
 }
 
-async function stopConversationProcesses(session: Session): Promise<void> {
-	try {
-		await killAgentAiProcesses(session.id);
-	} catch (error) {
-		logger.debug(
-			'[studioProviderSwitch] Failed to stop AI process while archiving thread',
-			'StudioProviderSwitch',
-			{ sessionId: session.id, error }
-		);
+export interface ArchiveConversationResult {
+	archived: boolean;
+	alreadyArchived?: boolean;
+	blockedReason?: string;
+}
+
+/**
+ * Return a human-readable reason why a session cannot be archived, or `null` when
+ * archiving is allowed.
+ *
+ * Worktree parents are blocked so archiving can never strand their child worktree
+ * sessions without a reachable parent row.
+ */
+export function archiveConversationBlocker(
+	session: Session | null | undefined,
+	sessions: ReadonlyArray<Pick<Session, 'id' | 'parentSessionId'>>
+): string | null {
+	if (!session) return 'Thread not found';
+	if (!isConversationSession(session)) {
+		return 'Only single-conversation threads can be archived';
 	}
+	if (sessions.some((s) => s.parentSessionId === session.id)) {
+		return 'Remove worktree children before archiving this thread';
+	}
+	return null;
+}
+
+async function stopConversationProcesses(session: Session): Promise<void> {
+	// Route through the canonical interrupt path first: stops hosted turns on
+	// their Federation host, cancels pending synopses and `@mention` consults,
+	// and drops mention handoffs.
+	try {
+		await interruptTurn(session.id, { confirmForceKill: () => true });
+	} catch (error) {
+		captureException(error, {
+			extra: { sessionId: session.id, operation: 'archive-interrupt-turn' },
+		});
+	}
+
+	if (!hostedTargetOf(session)) {
+		try {
+			await killAgentAiProcesses(session.id);
+		} catch (error) {
+			captureException(error, {
+				extra: { sessionId: session.id, operation: 'archive-kill-ai' },
+			});
+		}
+	}
+
 	try {
 		await window.maestro?.process?.kill?.(`${session.id}-terminal`);
 	} catch (error) {
-		logger.debug(
-			'[studioProviderSwitch] Failed to stop terminal process while archiving thread',
-			'StudioProviderSwitch',
-			{ sessionId: session.id, error }
-		);
+		captureException(error, {
+			extra: { sessionId: session.id, operation: 'archive-kill-terminal' },
+		});
 	}
+
 	for (const tab of session.terminalTabs || []) {
 		try {
 			await window.maestro?.process?.kill?.(getTerminalSessionId(session.id, tab.id));
 		} catch (error) {
-			logger.debug(
-				'[studioProviderSwitch] Failed to stop terminal tab process while archiving thread',
-				'StudioProviderSwitch',
-				{ sessionId: session.id, tabId: tab.id, error }
-			);
+			captureException(error, {
+				extra: {
+					sessionId: session.id,
+					tabId: tab.id,
+					operation: 'archive-kill-terminal-tab',
+				},
+			});
 		}
 	}
 }
 
 /**
  * Archive a lightweight single-conversation thread instead of destroying it.
- * Stops any live subprocesses so an archived thread holds no running state,
- * hides it from the active sidebar lists, and keeps its full history restorable.
+ * Cancels pending retries/compactions and pauses queued work synchronously before
+ * stopping local or hosted turns, hides it from active sidebar lists, and keeps
+ * its full history restorable.
  */
-export async function archiveConversation(sessionId: string): Promise<boolean> {
-	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-	if (!session || !isConversationSession(session) || isArchivedConversation(session)) {
-		return false;
+export async function archiveConversation(
+	sessionId: string,
+	options?: { silent?: boolean }
+): Promise<ArchiveConversationResult> {
+	const store = useSessionStore.getState();
+	const session = store.sessions.find((s) => s.id === sessionId);
+	const blocker = archiveConversationBlocker(session, store.sessions);
+	if (blocker || !session) {
+		if (!options?.silent && blocker) {
+			notifyToast({
+				type: 'warning',
+				title: 'Cannot archive thread',
+				message: blocker,
+			});
+		}
+		return { archived: false, blockedReason: blocker ?? 'Thread not found' };
+	}
+	if (isArchivedConversation(session)) {
+		return { archived: true, alreadyArchived: true };
 	}
 
+	// Cancel retries and pause queued items synchronously BEFORE awaiting process
+	// cleanup so neither an Agent Resilience timer nor interruptTurn's settle pass
+	// can start another turn on a thread being archived.
+	cancelContextCompaction(sessionId);
+	stopRetriesForAgent(sessionId);
+	updateSessionWith(sessionId, (s) =>
+		s.executionQueue?.some((item) => !item.paused)
+			? {
+					...s,
+					executionQueue: s.executionQueue.map((item) =>
+						item.paused ? item : { ...item, paused: true }
+					),
+				}
+			: s
+	);
+
 	await stopConversationProcesses(session);
+
+	// Re-check after awaiting cleanup in case the session was deleted or promoted meanwhile.
+	const latest = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	if (!latest || !isConversationSession(latest)) {
+		return { archived: false, blockedReason: 'Thread is no longer available' };
+	}
 
 	const now = Date.now();
 	updateSessionWith(sessionId, (s) => ({
@@ -719,6 +801,9 @@ export async function archiveConversation(sessionId: string): Promise<boolean> {
 		bookmarked: false,
 		state: 'idle',
 		thinkingStartTime: undefined,
+		executionQueue: s.executionQueue.map((item) =>
+			item.paused ? item : { ...item, paused: true }
+		),
 		aiTabs: s.aiTabs.map((t) =>
 			t.state === 'busy' ? { ...t, state: 'idle', thinkingStartTime: undefined } : t
 		),
@@ -726,28 +811,33 @@ export async function archiveConversation(sessionId: string): Promise<boolean> {
 
 	const { sessions, activeSessionId, setActiveSessionId } = useSessionStore.getState();
 	if (activeSessionId === sessionId) {
-		setActiveSessionId(pickNextActiveSessionId(sessions, session));
+		setActiveSessionId(pickNextActiveSessionId(sessions, latest));
 	}
 
-	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
-		logger.warn(
-			'[studioProviderSwitch] Failed to flush archived thread persistence',
-			'StudioProviderSwitch',
-			{ error }
-		);
-	});
-	notifyToast({
-		type: 'info',
-		title: 'Thread archived',
-		message: `"${session.name}" moved to Archived threads.`,
-	});
-	return true;
+	try {
+		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+	} catch (error) {
+		captureException(error, {
+			extra: { sessionId, operation: 'archive-flush-persistence' },
+		});
+	}
+	if (!options?.silent) {
+		notifyToast({
+			type: 'info',
+			title: 'Thread archived',
+			message: `"${latest.name}" moved to Archived threads.`,
+		});
+	}
+	return { archived: true };
 }
 
 /**
  * Restore an archived single-conversation thread back into its project folder and select it.
  */
-export function unarchiveConversation(sessionId: string): boolean {
+export async function unarchiveConversation(
+	sessionId: string,
+	options?: { select?: boolean; silent?: boolean }
+): Promise<boolean> {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session || !isArchivedConversation(session)) return false;
 
@@ -756,21 +846,25 @@ export function unarchiveConversation(sessionId: string): boolean {
 		archivedAt: undefined,
 	}));
 
-	useGroupChatStore.getState().setActiveGroupChatId(null);
-	useSessionStore.getState().setActiveSessionId(sessionId);
+	if (options?.select !== false) {
+		useGroupChatStore.getState().setActiveGroupChatId(null);
+		useSessionStore.getState().setActiveSessionId(sessionId);
+	}
 
-	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
-		logger.warn(
-			'[studioProviderSwitch] Failed to flush restored thread persistence',
-			'StudioProviderSwitch',
-			{ error }
-		);
-	});
-	notifyToast({
-		type: 'info',
-		title: 'Thread restored',
-		message: `"${session.name}" is back in Threads.`,
-	});
+	try {
+		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+	} catch (error) {
+		captureException(error, {
+			extra: { sessionId, operation: 'unarchive-flush-persistence' },
+		});
+	}
+	if (!options?.silent) {
+		notifyToast({
+			type: 'info',
+			title: 'Thread restored',
+			message: `"${session.name}" is back in Threads.`,
+		});
+	}
 	return true;
 }
 
@@ -782,10 +876,15 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session || !isConversationSession(session)) return false;
 
+	cancelContextCompaction(sessionId);
+	stopRetriesForAgent(sessionId);
+
 	try {
 		window.maestro?.stats?.recordSessionClosed?.(sessionId, Date.now());
-	} catch {
-		// Stats recording is best-effort.
+	} catch (error) {
+		captureException(error, {
+			extra: { sessionId, operation: 'delete-thread-record-stats' },
+		});
 	}
 
 	await stopConversationProcesses(session);
@@ -793,11 +892,9 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
 	try {
 		await window.maestro?.playbooks?.deleteAll?.(sessionId);
 	} catch (error) {
-		logger.debug(
-			'[studioProviderSwitch] Failed to delete thread playbooks',
-			'StudioProviderSwitch',
-			{ sessionId, error }
-		);
+		captureException(error, {
+			extra: { sessionId, operation: 'delete-thread-playbooks' },
+		});
 	}
 
 	const { sessions, activeSessionId, setSessions, setActiveSessionId } = useSessionStore.getState();
@@ -807,13 +904,13 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
 		setActiveSessionId(pickNextActiveSessionId(nextSessions, session));
 	}
 
-	void flushSessionPersistenceNow(nextSessions).catch((error) => {
-		logger.warn(
-			'[studioProviderSwitch] Failed to flush deleted thread persistence',
-			'StudioProviderSwitch',
-			{ error }
-		);
-	});
+	try {
+		await flushSessionPersistenceNow(nextSessions);
+	} catch (error) {
+		captureException(error, {
+			extra: { sessionId, operation: 'delete-thread-flush-persistence' },
+		});
+	}
 	return true;
 }
 

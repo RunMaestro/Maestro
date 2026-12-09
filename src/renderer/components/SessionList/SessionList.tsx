@@ -1164,11 +1164,9 @@ function SessionListInner(props: SessionListProps) {
 	const archivedStudioConversationSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedFilteredSessions.filter(
-						(s) => isStandaloneStudioThread(s) && isArchivedConversation(s)
-					)
+				? sortedFilteredSessions.filter((s) => isArchivedConversation(s))
 				: [],
-		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
+		[renderStudioThreadsSection, sortedFilteredSessions]
 	);
 	const flatAgentSessions = useMemo(
 		() =>
@@ -2876,7 +2874,7 @@ function SessionListInner(props: SessionListProps) {
 					}
 					onRestore={
 						isArchivedConversation(contextMenuSession)
-							? () => unarchiveConversation(contextMenuSession.id)
+							? () => void unarchiveConversation(contextMenuSession.id)
 							: undefined
 					}
 					onPromoteToAgent={

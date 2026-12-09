@@ -83,6 +83,8 @@ interface UpdateAgentOptions {
 	codexTransport?: string;
 	bookmark?: string;
 	kind?: string;
+	archive?: boolean;
+	unarchive?: boolean;
 	json?: boolean;
 }
 
@@ -141,6 +143,15 @@ function buildConfigPatch(options: UpdateAgentOptions): Record<string, unknown> 
 			throw new Error(`--kind expects agent or conversation, got "${options.kind}"`);
 		}
 		patch.sessionKind = kind === 'conversation' ? 'conversation' : null;
+	}
+
+	if (options.archive && options.unarchive) {
+		throw new Error('Cannot pass both --archive and --unarchive');
+	}
+	if (options.archive) {
+		patch.archived = true;
+	} else if (options.unarchive) {
+		patch.archived = false;
 	}
 
 	if (options.clearEnv) {
@@ -216,6 +227,9 @@ function peerRefusals(options: UpdateAgentOptions): string[] {
 	}
 	if (options.kind !== undefined) {
 		refused.push('--kind (Studio Left Bar presentation belongs to each machine)');
+	}
+	if (options.archive || options.unarchive) {
+		refused.push('--archive / --unarchive (Studio thread archiving belongs to each machine)');
 	}
 	const conversion: Array<[boolean, string]> = [
 		[options.convert === true, '--convert'],
@@ -409,6 +423,7 @@ function printConfigLines(config: Record<string, unknown>): void {
 		maestroPMode: 'Token mode',
 		maestroPPath: 'maestro-p path',
 		codexTransport: 'Codex transport',
+		archived: 'Archived',
 	};
 	for (const [key, value] of Object.entries(config)) {
 		// Derived marker, not something the caller typed - it is implied by

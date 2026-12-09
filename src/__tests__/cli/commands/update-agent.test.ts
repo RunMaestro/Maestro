@@ -1039,4 +1039,18 @@ describe('update-agent Grok agent settings', () => {
 		);
 		expect(lastJson().error).toContain('--kind expects agent or conversation');
 	});
+
+	it('archives and unarchives Studio threads via --archive / --unarchive and rejects both together', async () => {
+		await updateAgent('grok', { archive: true });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ archived: true });
+
+		sendCommand.mockClear();
+		await updateAgent('grok', { unarchive: true });
+		expect(sendCommand.mock.calls[0][0].configPatch).toEqual({ archived: false });
+
+		await expect(
+			updateAgent('grok', { archive: true, unarchive: true, json: true })
+		).rejects.toThrow('process.exit(1)');
+		expect(lastJson().error).toContain('Cannot pass both --archive and --unarchive');
+	});
 });

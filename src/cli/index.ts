@@ -3315,6 +3315,8 @@ program
 		'--kind <kind>',
 		'Session kind: agent | conversation (use "agent" to promote a thread to a long-lasting agent)'
 	)
+	.option('--archive', 'Archive a Studio thread (stops running work, keeps history restorable)')
+	.option('--unarchive', 'Restore an archived Studio thread')
 	.option(
 		'--provider <type>',
 		'Switch to another provider; tabs keep their transcripts and start fresh conversations there'

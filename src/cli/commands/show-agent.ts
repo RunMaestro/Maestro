@@ -102,6 +102,8 @@ export function showAgent(agentId: string, options: ShowAgentOptions): void | Pr
 			name: agent.name,
 			toolType: agent.toolType,
 			sessionKind: agent.sessionKind ?? 'agent',
+			archived: typeof agent.archivedAt === 'number',
+			...(typeof agent.archivedAt === 'number' ? { archivedAt: agent.archivedAt } : {}),
 			cwd: agent.cwd,
 			projectRoot: agent.projectRoot,
 			groupId: agent.groupId,

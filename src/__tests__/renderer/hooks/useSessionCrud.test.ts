@@ -1153,6 +1153,58 @@ describe('useSessionCrud', () => {
 			});
 			expect(useSessionStore.getState().sessions).toHaveLength(0);
 		});
+
+		it('blocks archiving a Studio thread that has worktree children and pauses queued work on archive', async () => {
+			const parentThread = createSession({
+				id: 'thread-parent',
+				name: 'Parent Thread',
+				sessionKind: 'conversation',
+			});
+			const childWorktree = createSession({
+				id: 'wt-child',
+				name: 'Child Worktree',
+				parentSessionId: 'thread-parent',
+			});
+			const queuedThread = createSession({
+				id: 'thread-queued',
+				name: 'Queued Thread',
+				sessionKind: 'conversation',
+				executionQueue: [
+					{
+						id: 'q1',
+						type: 'message',
+						text: 'pending',
+						timestamp: 1,
+						tabId: 'tab-1',
+					} as any,
+				],
+			});
+			useSessionStore.setState({
+				sessions: [parentThread, childWorktree, queuedThread],
+				activeSessionId: 'thread-queued',
+			});
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			await act(async () => {
+				result.current.deleteSession('thread-parent');
+				await Promise.resolve();
+			});
+			expect(
+				useSessionStore.getState().sessions.find((s) => s.id === 'thread-parent')?.archivedAt
+			).toBeUndefined();
+
+			await act(async () => {
+				result.current.deleteSession('thread-queued');
+				await Promise.resolve();
+			});
+			const archivedQueued = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'thread-queued');
+			expect(typeof archivedQueued?.archivedAt).toBe('number');
+			expect(archivedQueued?.executionQueue[0]?.paused).toBe(true);
+		});
 	});
 
 	// ========================================================================

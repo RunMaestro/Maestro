@@ -1020,12 +1020,19 @@ export function SessionContextMenu({
 					) : (
 						<button
 							type="button"
+							disabled={hasWorktreeChildren}
+							title={
+								hasWorktreeChildren
+									? 'Remove worktree children before archiving this thread'
+									: undefined
+							}
 							onClick={() => {
+								if (hasWorktreeChildren) return;
 								if (onArchive) onArchive();
 								else onDelete();
 								onDismiss();
 							}}
-							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2"
+							className="w-full text-left px-3 py-1.5 text-xs hover:bg-white/5 transition-colors flex items-center gap-2 disabled:opacity-40 disabled:cursor-not-allowed"
 							style={{ color: theme.colors.textMain }}
 						>
 							<Archive className="w-3.5 h-3.5" />

@@ -62,9 +62,11 @@ import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderM
 import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 import {
 	archiveConversation,
+	archiveConversationBlocker,
 	promoteConversationToAgent,
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
+import { useSessionStore } from '../../stores/sessionStore';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -451,10 +453,10 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				label: 'Restore Thread',
 				icon: ArchiveRestore,
 				onSelect: () => {
-					unarchiveConversation(activeSession.id);
+					void unarchiveConversation(activeSession.id);
 				},
 			});
-		} else {
+		} else if (!archiveConversationBlocker(activeSession, useSessionStore.getState().sessions)) {
 			studioMoreItems.push({
 				id: 'archive-thread',
 				label: 'Archive Thread',
