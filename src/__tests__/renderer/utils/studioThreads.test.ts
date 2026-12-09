@@ -317,5 +317,24 @@ describe('studioThreads helpers', () => {
 		expect(
 			findReusableEmptyThread([sshSlash, sshBackslash], '/work/a\\b', undefined, 'rem-1')?.id
 		).toBe('t-ssh-backslash');
+
+		const sshOverride = makeSession({
+			id: 't-ssh-override',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: '/work/old',
+			cwd: '/work/old',
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'rem-1',
+				workingDirOverride: '/work/new',
+			},
+		});
+		const overrideGroups = groupConversationsByProject([sshOverride], []);
+		expect(overrideGroups[0].path).toBe('/work/new');
+		expect(findReusableEmptyThread([sshOverride], '/work/old', undefined, 'rem-1')).toBeUndefined();
+		expect(findReusableEmptyThread([sshOverride], '/work/new', undefined, 'rem-1')?.id).toBe(
+			't-ssh-override'
+		);
 	});
 });

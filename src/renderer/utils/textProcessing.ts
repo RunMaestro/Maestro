@@ -122,9 +122,15 @@ const ansiCache = new Map<string, string>();
  * @param converter - The ANSI converter instance
  * @returns Sanitized HTML string
  */
+const ANSI_CACHE_MAX_ENTRY_CHARS = 16_384;
+
 export function getCachedAnsiHtml(text: string, themeId: string, converter: Convert): string {
-	// Key on the full text so two outputs with matching head, tail, and length
-	// (e.g. Bash cards differing only in the middle) never collide in the cache.
+	// Large terminal outputs bypass the cache so retaining exact full-string keys
+	// never causes unbounded memory growth, while smaller outputs keep collision-free
+	// exact-key caching.
+	if (text.length > ANSI_CACHE_MAX_ENTRY_CHARS) {
+		return DOMPurify.sanitize(converter.toHtml(text));
+	}
 	const cacheKey = `${themeId}:${text}`;
 
 	const cached = ansiCache.get(cacheKey);

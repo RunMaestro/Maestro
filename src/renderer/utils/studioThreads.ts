@@ -91,6 +91,28 @@ export function effectiveSessionSshRemoteId(
 	return session.sshRemoteId || undefined;
 }
 
+/**
+ * Resolve a session's effective working directory for Studio thread grouping
+ * and empty-thread reuse. For enabled SSH threads, `workingDirOverride` takes
+ * precedence over the local/initial `projectRoot` and `cwd`.
+ */
+export function effectiveSessionWorkingDir(
+	session: Pick<
+		Session,
+		'cwd' | 'projectRoot' | 'sshRemoteId' | 'sessionSshRemoteConfig' | 'liftedTo'
+	>,
+	preferProjectRoot = true
+): string {
+	if (
+		!session.liftedTo &&
+		session.sessionSshRemoteConfig?.enabled &&
+		session.sessionSshRemoteConfig.workingDirOverride?.trim()
+	) {
+		return session.sessionSshRemoteConfig.workingDirOverride.trim();
+	}
+	return preferProjectRoot ? session.projectRoot || session.cwd || '' : session.cwd || '';
+}
+
 /** Stable comparison key for grouping folders (case-insensitive on local Windows paths; POSIX-preserving for SSH). */
 export function projectFolderKey(folderPath: string, posix = false): string {
 	const normalized = normalizeWorktreePath(folderPath.trim(), posix);
@@ -218,7 +240,8 @@ export function findReusableEmptyThread(
 		}
 		if (isOwnedHere && !isOwnedHere(s.id)) return false;
 		if (!isDefaultConversationName(s.name)) return false;
-		if (projectFolderKey(s.cwd, isPosixPath) !== targetKey) return false;
+		if (projectFolderKey(effectiveSessionWorkingDir(s, false), isPosixPath) !== targetKey)
+			return false;
 		if (s.state !== 'idle' || s.executionQueue.length > 0) return false;
 		if (
 			(s.filePreviewTabs?.length ?? 0) > 0 ||
@@ -335,7 +358,7 @@ export function groupConversationsByProject(
 
 	for (const thread of conversations) {
 		if (isArchivedConversation(thread)) continue;
-		const rawPath = thread.projectRoot || thread.cwd || '';
+		const rawPath = effectiveSessionWorkingDir(thread);
 		const hostedHostId = thread.liftedTo?.peer;
 		const sshRemoteId = effectiveSessionSshRemoteId(thread);
 		const baseKey = projectFolderKey(rawPath, Boolean(sshRemoteId)) || '__workspace__';

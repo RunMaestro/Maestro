@@ -30,6 +30,7 @@ import {
 } from '../../utils/studioThreads';
 import {
 	isConversationArchiving,
+	isConversationRestoring,
 	unarchiveConversation,
 } from '../../services/studioProviderSwitch';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
@@ -461,9 +462,13 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				selectActiveSession(useSessionStore.getState())?.id ||
 				'';
 
-			// Refuse starting a new turn while this thread is mid-archive so cleanup
-			// cannot finish and hide a newly spawned process.
-			if (resolvedSessionId && isConversationArchiving(resolvedSessionId)) {
+			// Refuse starting a new turn while this thread is mid-archive or mid-restore
+			// so cleanup cannot hide a newly spawned process and a second submit cannot
+			// overtake a pending restore.
+			if (
+				resolvedSessionId &&
+				(isConversationArchiving(resolvedSessionId) || isConversationRestoring(resolvedSessionId))
+			) {
 				return;
 			}
 
@@ -471,12 +476,28 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// sessionsRef / getState so callers need not pass a React-subscribed
 			// Session (streaming would re-render App). Explicit null means "no
 			// session" (tests).
-			const activeSession =
+			let activeSession =
 				activeSessionProp !== undefined
 					? activeSessionProp
 					: ((resolvedSessionId
 							? sessionsRef.current.find((s) => s.id === resolvedSessionId)
 							: undefined) ?? selectActiveSession(useSessionStore.getState()));
+
+			// Sending an AI message in an archived thread restores and persists it
+			// BEFORE reading or clearing the composer draft/images/design picks, so a
+			// failed save leaves the user's draft intact and no concurrent message can
+			// overtake the restore.
+			if (
+				activeSession &&
+				activeSession.inputMode === 'ai' &&
+				isArchivedConversation(activeSession)
+			) {
+				const restored = await unarchiveConversation(activeSession.id, { select: false });
+				if (!restored) return;
+				activeSession =
+					useSessionStore.getState().sessions.find((s) => s.id === activeSession!.id) ??
+					activeSession;
+			}
 
 			// Pin the target tab before any async work. The user can switch tabs while
 			// process reconciliation or agent configuration is in flight, but this send
@@ -1456,14 +1477,6 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// Still moved onto a host and on its way home: hold the message, it runs once the
 				// agent is back. A spawn now would resume the provider session the host owns.
 				const comingHome = isAwaitingComeHome(liveSession);
-
-				// Sending a new AI message in an archived thread restores it through the
-				// shared unarchive action BEFORE queuing or spawning so main's
-				// archived-thread spawn guard sees the persisted active state.
-				if (isArchivedConversation(liveSession)) {
-					const restored = await unarchiveConversation(resolvedSessionId, { select: false });
-					if (!restored) return;
-				}
 
 				// Check if write command can bypass queue (all running/queued items are read-only)
 				const canWriteBypassQueue = (): boolean => {
