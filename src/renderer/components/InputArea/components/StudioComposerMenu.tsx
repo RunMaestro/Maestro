@@ -1,9 +1,49 @@
-import { memo, useRef, useState } from 'react';
+import { memo, useRef, useState, type ReactNode, type RefObject } from 'react';
+import { createPortal } from 'react-dom';
 import { Brain, Check, History, ImageIcon, Keyboard, PenLine, Plus } from 'lucide-react';
 import type { Shortcut, Theme, ThinkingMode } from '../../../types';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
+
+function ComposerMenuPortal({
+	theme,
+	anchorRef,
+	menuRef,
+	contentKey,
+	children,
+}: {
+	theme: Theme;
+	anchorRef: RefObject<HTMLButtonElement>;
+	menuRef: RefObject<HTMLDivElement>;
+	contentKey: number;
+	children: ReactNode;
+}) {
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
+		placement: 'above',
+		align: 'start',
+		gap: 8,
+		contentKey,
+	});
+	return createPortal(
+		<div
+			ref={menuRef}
+			role="menu"
+			className="fixed min-w-[15rem] rounded-lg py-1 z-[100] overflow-y-auto"
+			style={{
+				left,
+				top,
+				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
+				opacity: ready ? 1 : 0,
+				...elevatedSurfaceStyle(theme),
+			}}
+		>
+			{children}
+		</div>,
+		document.body
+	);
+}
 
 interface StudioComposerMenuProps {
 	theme: Theme;
@@ -40,11 +80,15 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 }: StudioComposerMenuProps) {
 	const [open, setOpen] = useState(false);
 	const rootRef = useRef<HTMLDivElement>(null);
+	const triggerRef = useRef<HTMLButtonElement>(null);
+	const menuRef = useRef<HTMLDivElement>(null);
 
 	useEventListener(
 		'mousedown',
 		(e) => {
-			if (!rootRef.current?.contains(e.target as Node)) setOpen(false);
+			const target = e.target as Node;
+			if (rootRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+			setOpen(false);
 		},
 		{ target: document, enabled: open }
 	);
@@ -132,6 +176,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 	return (
 		<div className="relative" ref={rootRef} data-studio-composer-menu>
 			<button
+				ref={triggerRef}
 				type="button"
 				onClick={() => setOpen((v) => !v)}
 				className="flex h-7 w-7 items-center justify-center rounded-full transition-colors"
@@ -144,10 +189,11 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 				<Plus className="w-4 h-4" />
 			</button>
 			{open && (
-				<div
-					role="menu"
-					className="absolute bottom-full left-0 mb-2 min-w-[15rem] rounded-lg py-1 z-50"
-					style={elevatedSurfaceStyle(theme)}
+				<ComposerMenuPortal
+					theme={theme}
+					anchorRef={triggerRef}
+					menuRef={menuRef}
+					contentKey={items.length}
 				>
 					{items.map(({ id, label, icon: Icon, onClick, checked, badge, hint }) => (
 						<button
@@ -198,7 +244,7 @@ export const StudioComposerMenu = memo(function StudioComposerMenu({
 							)}
 						</button>
 					))}
-				</div>
+				</ComposerMenuPortal>
 			)}
 		</div>
 	);

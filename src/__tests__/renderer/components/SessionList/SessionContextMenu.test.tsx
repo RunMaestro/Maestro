@@ -636,4 +636,40 @@ describe('SessionContextMenu', () => {
 			}
 		});
 	});
+
+	describe('Studio thread actions', () => {
+		it('offers Archive Thread instead of Remove Agent for an active conversation thread', () => {
+			const onArchive = vi.fn();
+			const onPromoteToAgent = vi.fn();
+			const onDelete = vi.fn();
+			renderMenu({
+				session: makeSession({ sessionKind: 'conversation' }),
+				onArchive,
+				onPromoteToAgent,
+				onDelete,
+			});
+
+			expect(screen.queryByText('Remove Agent')).not.toBeInTheDocument();
+			expect(screen.getByText('Promote to Agent')).toBeInTheDocument();
+			fireEvent.click(screen.getByText('Archive Thread'));
+			expect(onArchive).toHaveBeenCalledTimes(1);
+			expect(onDelete).not.toHaveBeenCalled();
+		});
+
+		it('offers Restore Thread and Delete Thread Permanently for an archived conversation thread', () => {
+			const onRestore = vi.fn();
+			const onDelete = vi.fn();
+			renderMenu({
+				session: makeSession({ sessionKind: 'conversation', archivedAt: Date.now() }),
+				onRestore,
+				onDelete,
+			});
+
+			expect(screen.queryByText('Remove Agent')).not.toBeInTheDocument();
+			expect(screen.queryByText('Archive Thread')).not.toBeInTheDocument();
+			fireEvent.click(screen.getByText('Restore Thread'));
+			expect(onRestore).toHaveBeenCalledTimes(1);
+			expect(screen.getByText('Delete Thread Permanently')).toBeInTheDocument();
+		});
+	});
 });

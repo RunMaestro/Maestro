@@ -3,6 +3,8 @@ import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
 // Actions button, neither of which exists on main's header.
 import {
+	Archive,
+	ArchiveRestore,
 	ArrowUpRight,
 	Wand2,
 	Columns,
@@ -57,8 +59,12 @@ import {
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderMoreMenu';
-import { isConversationSession } from '../../utils/studioThreads';
-import { promoteConversationToAgent } from '../../services/studioProviderSwitch';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import {
+	archiveConversation,
+	promoteConversationToAgent,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -439,6 +445,25 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				promoteConversationToAgent(activeSession.id);
 			},
 		});
+		if (isArchivedConversation(activeSession)) {
+			studioMoreItems.push({
+				id: 'restore-thread',
+				label: 'Restore Thread',
+				icon: ArchiveRestore,
+				onSelect: () => {
+					unarchiveConversation(activeSession.id);
+				},
+			});
+		} else {
+			studioMoreItems.push({
+				id: 'archive-thread',
+				label: 'Archive Thread',
+				icon: Archive,
+				onSelect: () => {
+					void archiveConversation(activeSession.id);
+				},
+			});
+		}
 	}
 	return (
 		<div

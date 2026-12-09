@@ -182,7 +182,12 @@ describe('SkinnySidebar', () => {
 		const s1 = makeSession({ name: 'My Special Agent' });
 		render(<SkinnySidebar {...createProps({ sortedSessions: [s1] })} />);
 
+		expect(screen.queryByText('My Special Agent')).toBeNull();
+		const btn = screen.getByRole('button', { name: 'Switch to My Special Agent' });
+		fireEvent.mouseEnter(btn);
 		expect(screen.getByText('My Special Agent')).toBeTruthy();
+		fireEvent.mouseLeave(btn);
+		expect(screen.queryByText('My Special Agent')).toBeNull();
 	});
 
 	it('uses hollow style for claude-code sessions without agentSessionId', () => {

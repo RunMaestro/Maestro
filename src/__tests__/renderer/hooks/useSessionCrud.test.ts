@@ -1099,6 +1099,60 @@ describe('useSessionCrud', () => {
 
 			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
 		});
+
+		it('archives an active Studio thread instead of opening the delete agent modal', async () => {
+			const thread = createSession({
+				id: 'thread-1',
+				name: 'Software Folder Sizes 2',
+				sessionKind: 'conversation',
+			});
+			const agent = createSession({ id: 'agent-1', name: 'Main Agent' });
+			useSessionStore.setState({ sessions: [thread, agent], activeSessionId: 'thread-1' });
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			await act(async () => {
+				result.current.deleteSession('thread-1');
+				await Promise.resolve();
+			});
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(deps.showConfirmation).not.toHaveBeenCalled();
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'thread-1');
+			expect(typeof updated?.archivedAt).toBe('number');
+			expect(useSessionStore.getState().activeSessionId).toBe('agent-1');
+		});
+
+		it('uses thread-only confirmation (never deleteAgent modal) when deleting an archived thread', async () => {
+			const archived = createSession({
+				id: 'thread-arch',
+				name: 'Old Thread',
+				sessionKind: 'conversation',
+				archivedAt: 1000,
+			});
+			useSessionStore.setState({ sessions: [archived], activeSessionId: 'thread-arch' });
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			act(() => {
+				result.current.deleteSession('thread-arch');
+			});
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(deps.showConfirmation).toHaveBeenCalledTimes(1);
+			const [message, onConfirm] = (deps.showConfirmation as ReturnType<typeof vi.fn>).mock
+				.calls[0];
+			expect(message).toContain('Permanently delete archived thread "Old Thread"');
+			expect(message).toContain('will not be touched');
+
+			await act(async () => {
+				onConfirm();
+				await Promise.resolve();
+			});
+			expect(useSessionStore.getState().sessions).toHaveLength(0);
+		});
 	});
 
 	// ========================================================================

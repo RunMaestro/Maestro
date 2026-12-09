@@ -60,6 +60,13 @@ export function isConversationSession(
 	return session?.sessionKind === 'conversation';
 }
 
+/** True when a lightweight single-conversation thread has been archived. */
+export function isArchivedConversation(
+	session: Pick<Session, 'sessionKind' | 'archivedAt'> | null | undefined
+): boolean {
+	return isConversationSession(session) && typeof session?.archivedAt === 'number';
+}
+
 /** True while a thread still has its auto-generated placeholder name. */
 export function isDefaultConversationName(name: string): boolean {
 	return DEFAULT_CONVERSATION_NAME_RE.test(name.trim());
@@ -180,6 +187,7 @@ export function findReusableEmptyThread(
 	if (!targetKey) return undefined;
 	return sessions.find((s) => {
 		if (!isConversationSession(s)) return false;
+		if (s.archivedAt !== undefined) return false;
 		if (s.liftedTo) return false;
 		const sessionRemoteId = s.sessionSshRemoteConfig?.enabled
 			? s.sessionSshRemoteConfig.remoteId
@@ -264,7 +272,9 @@ export function collectProjectFolders(
 		const entry = ensureEntry(root, false);
 		if (!entry) continue;
 		if (isConversationSession(session)) {
-			entry.threadCount += 1;
+			if (!isArchivedConversation(session)) {
+				entry.threadCount += 1;
+			}
 		} else {
 			entry.agentCount += 1;
 		}
@@ -305,6 +315,7 @@ export function groupConversationsByProject(
 	}
 
 	for (const thread of conversations) {
+		if (isArchivedConversation(thread)) continue;
 		const rawPath = thread.projectRoot || thread.cwd || '';
 		const baseKey = projectFolderKey(rawPath) || '__workspace__';
 		const hostedHostId = thread.liftedTo?.peer;

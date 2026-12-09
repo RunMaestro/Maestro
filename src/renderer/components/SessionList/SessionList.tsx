@@ -93,7 +93,16 @@ import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
 import { StudioSidebarTopActions } from './StudioSidebarTopActions';
 import { StudioProjectThreadsSection } from './StudioProjectThreadsSection';
-import { groupConversationsByProject, isConversationSession } from '../../utils/studioThreads';
+import {
+	groupConversationsByProject,
+	isArchivedConversation,
+	isConversationSession,
+} from '../../utils/studioThreads';
+import {
+	archiveConversation,
+	promoteConversationToAgent,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
 import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { LiveOverlayPanel } from './LiveOverlayPanel';
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
@@ -929,28 +938,32 @@ function SessionListInner(props: SessionListProps) {
 	);
 
 	const handleDeleteSession = (sessionId: string) => {
+		const session = sessions.find((s) => s.id === sessionId);
+		if (session && isConversationSession(session) && !isArchivedConversation(session)) {
+			void archiveConversation(session.id);
+			return;
+		}
 		// Use the parent's delete handler if provided (includes proper cleanup)
 		if (onDeleteSession) {
 			onDeleteSession(sessionId);
 			return;
 		}
 		// Fallback to local delete logic
-		const session = sessions.find((s) => s.id === sessionId);
 		if (!session) return;
-		showConfirmation(
-			`Are you sure you want to remove "${session.name}"? This action cannot be undone.`,
-			() => {
-				setSessions((prev) => {
-					const remaining = prev.filter((s) => s.id !== sessionId);
-					// If deleting the active session, switch to another one
-					const currentActive = useSessionStore.getState().activeSessionId;
-					if (currentActive === sessionId && remaining.length > 0) {
-						setActiveSessionId(remaining[0].id);
-					}
-					return remaining;
-				});
-			}
-		);
+		const confirmMessage = isConversationSession(session)
+			? `Permanently delete archived thread "${session.name}"? Your project folder and files will not be touched. This action cannot be undone.`
+			: `Are you sure you want to remove "${session.name}"? This action cannot be undone.`;
+		showConfirmation(confirmMessage, () => {
+			setSessions((prev) => {
+				const remaining = prev.filter((s) => s.id !== sessionId);
+				// If deleting the active session, switch to another one
+				const currentActive = useSessionStore.getState().activeSessionId;
+				if (currentActive === sessionId && remaining.length > 0) {
+					setActiveSessionId(remaining[0].id);
+				}
+				return remaining;
+			});
+		});
 	};
 
 	// Close menu when clicking outside. Clicks inside the phone full-screen
@@ -1139,28 +1152,47 @@ function SessionListInner(props: SessionListProps) {
 	);
 	const studioConversationSessions = useMemo(
 		() =>
-			renderStudioThreadsSection ? sortedFilteredSessions.filter(isStandaloneStudioThread) : [],
+			renderStudioThreadsSection
+				? sortedFilteredSessions.filter(
+						(s) => isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: [],
+		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
+	);
+	const archivedStudioConversationSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedFilteredSessions.filter(
+						(s) => isStandaloneStudioThread(s) && isArchivedConversation(s)
+					)
+				: [],
 		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
 	);
 	const flatAgentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedFilteredSessions.filter((s) => !isStandaloneStudioThread(s))
-				: sortedFilteredSessions,
+				? sortedFilteredSessions.filter(
+						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: sortedFilteredSessions.filter((s) => !isArchivedConversation(s)),
 		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
 	);
 	const ungroupedAgentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedUngroupedSessions.filter((s) => !isStandaloneStudioThread(s))
-				: sortedUngroupedSessions,
+				? sortedUngroupedSessions.filter(
+						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: sortedUngroupedSessions.filter((s) => !isArchivedConversation(s)),
 		[renderStudioThreadsSection, sortedUngroupedSessions, isStandaloneStudioThread]
 	);
 	const ungroupedAgentParentSessions = useMemo(
 		() =>
 			renderStudioThreadsSection
-				? sortedUngroupedParentSessions.filter((s) => !isStandaloneStudioThread(s))
-				: sortedUngroupedParentSessions,
+				? sortedUngroupedParentSessions.filter(
+						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: sortedUngroupedParentSessions.filter((s) => !isArchivedConversation(s)),
 		[renderStudioThreadsSection, sortedUngroupedParentSessions, isStandaloneStudioThread]
 	);
 	const studioThreadGroups = useMemo(
@@ -1207,7 +1239,11 @@ function SessionListInner(props: SessionListProps) {
 	const virtualGroupSectionLayouts = useMemo(
 		() =>
 			virtualGrouping
-				? layoutVirtualGroupSections(virtualGrouping, virtualCollapsed, sortedFilteredSessions)
+				? layoutVirtualGroupSections(
+						virtualGrouping,
+						virtualCollapsed,
+						sortedFilteredSessions.filter((s) => !isArchivedConversation(s))
+					)
 				: [],
 		[virtualGrouping, virtualCollapsed, sortedFilteredSessions]
 	);
@@ -2078,11 +2114,13 @@ function SessionListInner(props: SessionListProps) {
 						<StudioProjectThreadsSection
 							theme={theme}
 							conversations={studioConversationSessions}
+							archivedConversations={archivedStudioConversationSessions}
 							activeSessionId={activeSessionId}
 							activeGroupChatId={activeGroupChatId}
 							showUnreadAgentsOnly={showUnreadAgentsOnly}
 							onSelectSession={setActiveSessionId}
-							onDeleteSession={handleDeleteSession}
+							onArchiveSession={(id) => void archiveConversation(id)}
+							onDeleteArchivedSession={handleDeleteSession}
 							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
 							navIndexMap={navIndexMap}
 							sortedSessionIndexById={sortedSessionIndexById}
@@ -2227,7 +2265,7 @@ function SessionListInner(props: SessionListProps) {
 									<Bot className="w-3 h-3 shrink-0" aria-hidden="true" />
 									<span>Agents</span>
 								</div>
-								{!isSecondaryWindow && (
+								{!isSecondaryWindow && !activeVirtualGrouping && (
 									<button
 										type="button"
 										onClick={() => createNewGroup()}
@@ -2825,6 +2863,21 @@ function SessionListInner(props: SessionListProps) {
 					showGroupActions={!activeVirtualGrouping}
 					onMoveToGroup={(groupId) => handleMoveToGroup(contextMenuSession.id, groupId)}
 					onDelete={() => handleDeleteSession(contextMenuSession.id)}
+					onArchive={
+						isConversationSession(contextMenuSession)
+							? () => void archiveConversation(contextMenuSession.id)
+							: undefined
+					}
+					onRestore={
+						isArchivedConversation(contextMenuSession)
+							? () => unarchiveConversation(contextMenuSession.id)
+							: undefined
+					}
+					onPromoteToAgent={
+						isConversationSession(contextMenuSession)
+							? () => promoteConversationToAgent(contextMenuSession.id)
+							: undefined
+					}
 					onDismiss={() => setContextMenu(null)}
 					onCreatePR={
 						onOpenCreatePR && contextMenuSession.parentSessionId

@@ -5,6 +5,7 @@ import {
 	deriveConversationTitle,
 	findReusableEmptyThread,
 	groupConversationsByProject,
+	isArchivedConversation,
 	isConversationSession,
 	isDefaultConversationName,
 	makeUniqueConversationName,
@@ -246,5 +247,36 @@ describe('studioThreads helpers', () => {
 		expect(handoff).toContain('Find the bug in auth.ts');
 		expect(handoff).toContain('Found a missing null check on line 42.');
 		expect(handoff).not.toContain('hmm');
+	});
+
+	it('excludes archived conversations from active project groups, counts, and reusable empty threads', () => {
+		const active = makeSession({
+			id: 't-active',
+			name: 'Active thread',
+			sessionKind: 'conversation',
+			projectRoot: 'C:\\Projects\\Maestro',
+			createdAt: 2000,
+		});
+		const archived = makeSession({
+			id: 't-archived',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			archivedAt: 3000,
+			projectRoot: 'C:\\Projects\\Maestro',
+			cwd: 'C:\\Projects\\Maestro',
+			createdAt: 1000,
+		});
+		expect(isArchivedConversation(active)).toBe(false);
+		expect(isArchivedConversation(archived)).toBe(true);
+		expect(isArchivedConversation(makeSession({ archivedAt: 1234 }))).toBe(false);
+
+		const groups = groupConversationsByProject([active, archived], []);
+		expect(groups).toHaveLength(1);
+		expect(groups[0].threads.map((t) => t.id)).toEqual(['t-active']);
+
+		const folders = collectProjectFolders([active, archived], []);
+		expect(folders[0].threadCount).toBe(1);
+
+		expect(findReusableEmptyThread([archived], 'C:\\Projects\\Maestro')).toBeUndefined();
 	});
 });

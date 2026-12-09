@@ -1,4 +1,15 @@
-import { memo, useCallback, useEffect, useId, useMemo, useRef, useState } from 'react';
+import {
+	memo,
+	useCallback,
+	useEffect,
+	useId,
+	useMemo,
+	useRef,
+	useState,
+	type ReactNode,
+	type RefObject,
+} from 'react';
+import { createPortal } from 'react-dom';
 import { Check, ChevronDown, Star, Terminal } from 'lucide-react';
 import type { AgentConfig, Session, Theme, ToolType } from '../../../types';
 import { getAgentDisplayName, PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
@@ -14,7 +25,51 @@ import {
 import { resolveDefaultConversationProvider } from '../../../utils/studioThreads';
 import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
 import { useEventListener } from '../../../hooks/utils/useEventListener';
+import { useAnchoredMenuPosition } from '../../../hooks/ui/useAnchoredMenuPosition';
 import { logger } from '../../../utils/logger';
+
+function ProviderMenuPortal({
+	id,
+	theme,
+	anchorRef,
+	menuRef,
+	contentKey,
+	children,
+}: {
+	id: string;
+	theme: Theme;
+	anchorRef: RefObject<HTMLButtonElement>;
+	menuRef: RefObject<HTMLDivElement>;
+	contentKey: number;
+	children: ReactNode;
+}) {
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(menuRef, anchorRef, {
+		placement: 'above',
+		align: 'start',
+		gap: 6,
+		contentKey,
+	});
+	return createPortal(
+		<div
+			ref={menuRef}
+			id={id}
+			role="menu"
+			aria-label="Choose CLI provider"
+			data-studio-provider-menu
+			className="fixed rounded-lg z-[100] min-w-[244px] py-1 overflow-hidden flex flex-col"
+			style={{
+				left,
+				top,
+				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
+				opacity: ready ? 1 : 0,
+				...elevatedSurfaceStyle(theme),
+			}}
+		>
+			{children}
+		</div>,
+		document.body
+	);
+}
 
 interface ProviderPickerPillProps {
 	theme: Theme;
@@ -48,6 +103,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	} | null>(null);
 	const containerRef = useRef<HTMLDivElement>(null);
 	const triggerRef = useRef<HTMLButtonElement>(null);
+	const menuRef = useRef<HTMLDivElement>(null);
 	const menuId = useId();
 
 	const studio = useSettingsStore(selectStudioEnabled);
@@ -93,7 +149,9 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 	useEventListener(
 		'mousedown',
 		(e) => {
-			if (!containerRef.current?.contains(e.target as Node)) setOpen(false);
+			const target = e.target as Node;
+			if (containerRef.current?.contains(target) || menuRef.current?.contains(target)) return;
+			setOpen(false);
 		},
 		{ target: document, enabled: open }
 	);
@@ -250,17 +308,16 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 			</button>
 
 			{open && (
-				<div
+				<ProviderMenuPortal
 					id={menuId}
-					role="menu"
-					aria-label="Choose CLI provider"
-					data-studio-provider-menu
-					className="absolute bottom-full left-0 mb-1.5 rounded-lg z-50 min-w-[244px] py-1 overflow-hidden"
-					style={{ ...elevatedSurfaceStyle(theme) }}
+					theme={theme}
+					anchorRef={triggerRef}
+					menuRef={menuRef}
+					contentKey={providerChoices.length}
 				>
 					<div
 						data-studio-menu-muted
-						className="px-3 py-1.5 text-xs-plus font-medium flex items-center justify-between border-b"
+						className="px-3 py-1.5 text-xs-plus font-medium flex items-center justify-between border-b shrink-0"
 						style={{ color: theme.colors.textDim, borderColor: theme.colors.border }}
 					>
 						<span>CLI provider</span>
@@ -351,7 +408,7 @@ export const ProviderPickerPill = memo(function ProviderPickerPill({
 								: 'Mid-thread switches park this CLI session and hand off recent context.'}
 						</div>
 					)}
-				</div>
+				</ProviderMenuPortal>
 			)}
 		</div>
 	);

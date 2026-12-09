@@ -5,7 +5,11 @@ import {
 	type AttentionContext,
 } from '../../utils/sessionAttention';
 import { passesHiddenGroupFilter, resolveHiddenGroupIds } from '../../utils/sidebarMembership';
-import { groupConversationsByProject, isConversationSession } from '../../utils/studioThreads';
+import {
+	groupConversationsByProject,
+	isArchivedConversation,
+	isConversationSession,
+} from '../../utils/studioThreads';
 
 /**
  * Inputs for {@link computeSortedSessions}. Pure - safe to call from a Zustand
@@ -102,7 +106,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	const sortedGroups = [...groups].sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	sortedGroups.forEach((group) => {
 		const groupSessions = sessions
-			.filter((s) => s.groupId === group.id && !s.parentSessionId)
+			.filter((s) => s.groupId === group.id && !s.parentSessionId && !isArchivedConversation(s))
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		groupSessions.forEach(addSessionWithWorktrees);
 	});
@@ -172,7 +176,13 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	// list, so one that stayed here would hold a jump slot and be an arrow-key
 	// target with no row on screen.
 	const bookmarkedParents = sessions
-		.filter((s) => s.bookmarked && !s.parentSessionId && passesHiddenGroupFilter(s, hiddenGroupIds))
+		.filter(
+			(s) =>
+				s.bookmarked &&
+				!s.parentSessionId &&
+				!isArchivedConversation(s) &&
+				passesHiddenGroupFilter(s, hiddenGroupIds)
+		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	for (const session of bookmarkedParents) {
 		addWithWorktrees(session, 'bookmark');
@@ -189,7 +199,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	for (const group of sortedGroups) {
 		if (hiddenGroupIds.has(group.id)) continue;
 		const groupSessions = sessions
-			.filter((s) => s.groupId === group.id && !s.parentSessionId)
+			.filter((s) => s.groupId === group.id && !s.parentSessionId && !isArchivedConversation(s))
 			.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 		for (const session of groupSessions) {
 			addWithWorktrees(session, `group:${group.id}`);
@@ -197,7 +207,13 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	}
 
 	const navUngrouped = sessions
-		.filter((s) => !s.groupId && !s.parentSessionId && !isStandaloneStudioThread(s))
+		.filter(
+			(s) =>
+				!s.groupId &&
+				!s.parentSessionId &&
+				!isStandaloneStudioThread(s) &&
+				!isArchivedConversation(s)
+		)
 		.sort((a, b) => compareNamesIgnoringEmojis(a.name, b.name));
 	for (const session of navUngrouped) {
 		addWithWorktrees(session, 'ungrouped');
@@ -224,6 +240,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 				(s) =>
 					s.bookmarked &&
 					!s.parentSessionId &&
+					!isArchivedConversation(s) &&
 					passesUnreadFilter(s) &&
 					passesHiddenGroupFilter(s, hiddenGroupIds)
 			)
@@ -238,6 +255,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 	const groupAndUngrouped = sortedSessions.filter((session) => {
 		if (session.parentSessionId) return false;
 		if (isStandaloneStudioThread(session)) return false;
+		if (isArchivedConversation(session)) return false;
 		if (!passesUnreadFilter(session)) return false;
 		if (!session.groupId) return true;
 		const group = groupsById.get(session.groupId);

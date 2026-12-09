@@ -1560,6 +1560,8 @@ export interface Session {
 	 * and can be promoted to a long-lasting agent at any time.
 	 */
 	sessionKind?: 'agent' | 'conversation';
+	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
+	archivedAt?: number;
 	/** Browser-only marker. Main restores omitted content on every partial save. */
 	deferredContent?: import('../../shared/deferredSessionContent').DeferredSessionContent;
 	groupId?: string;

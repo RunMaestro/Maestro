@@ -2666,18 +2666,38 @@ html[data-studio]
 	);
 }
 
+html[data-studio] [data-studio-threads-section] [data-studio-archived-thread]:hover,
+html[data-studio] [data-studio-threads-section] [data-studio-archived-thread]:focus-within {
+	background-color: var(--studio-hover);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-archived-thread][data-thread-active] {
+	background-color: var(--studio-active-strong);
+	box-shadow:
+		inset 2px 0 0 var(--accent-color),
+		inset 0 0 0 1px var(--studio-line-strong);
+}
+
 html[data-studio] [data-studio-threads-section] [data-studio-thread-cli],
 html[data-studio] [data-studio-threads-section] [data-studio-thread-promote],
-html[data-studio] [data-studio-threads-section] [data-studio-thread-delete] {
+html[data-studio] [data-studio-threads-section] [data-studio-thread-archive],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-restore],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-delete-permanent] {
 	color: var(--studio-muted) !important;
 }
 
-html[data-studio] [data-studio-threads-section] [data-studio-thread-promote]:hover {
+html[data-studio] [data-studio-threads-section] [data-studio-thread-promote]:hover,
+html[data-studio] [data-studio-threads-section] [data-studio-thread-archive]:hover {
 	color: var(--text-main) !important;
 	background-color: var(--studio-active);
 }
 
-html[data-studio] [data-studio-threads-section] [data-studio-thread-delete]:hover {
+html[data-studio] [data-studio-threads-section] [data-studio-thread-restore]:hover {
+	color: var(--accent-color) !important;
+	background-color: var(--studio-active);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-delete-permanent]:hover {
 	color: var(--error) !important;
 	background-color: var(--studio-active);
 }

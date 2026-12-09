@@ -24,6 +24,7 @@ import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import {
 	deriveConversationTitle,
+	isArchivedConversation,
 	isConversationSession,
 	isDefaultConversationName,
 } from '../../utils/studioThreads';
@@ -1866,6 +1867,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				return {
 					...s,
 					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
+					...(isArchivedConversation(s) ? { archivedAt: undefined } : {}),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: Date.now(),

@@ -346,6 +346,8 @@ export interface SessionInfo {
 	bookmarked?: boolean;
 	/** Studio session kind: omitted or `'agent'` = long-lasting configured agent; `'conversation'` = lightweight project thread. */
 	sessionKind?: 'agent' | 'conversation';
+	/** Timestamp (ms) when a lightweight thread was archived (hidden from active lists, reversible). */
+	archivedAt?: number;
 	/** The pinned Pianola manager agent; its system prompt gets the Pianola role section. */
 	isPianola?: boolean;
 	/** Per-session model override (wins over agent-level `model` config option). */

@@ -3858,9 +3858,10 @@ describe('SessionList', () => {
 			});
 			const { container } = render(<SessionList {...props} />);
 
-			// Find the session dot in skinny mode
-			const sessionDot = container.querySelector('.w-8.h-8.rounded-full');
+			// Find and hover the session dot in skinny mode
+			const sessionDot = container.querySelector('.w-8.h-8.rounded-full')!;
 			expect(sessionDot).toBeInTheDocument();
+			fireEvent.mouseEnter(sessionDot);
 
 			// Tooltip should contain group name (CSS uppercase class transforms display)
 			expect(screen.getByText('My Group')).toBeInTheDocument();
@@ -3882,6 +3883,7 @@ describe('SessionList', () => {
 				sortedSessions: sessions,
 			});
 			render(<SessionList {...props} />);
+			fireEvent.mouseEnter(screen.getByRole('button', { name: 'Switch to Detailed Session' }));
 
 			// Tooltip content should be present
 			expect(screen.getByText('Detailed Session')).toBeInTheDocument();
@@ -3909,6 +3911,7 @@ describe('SessionList', () => {
 				sortedSessions: sessions,
 			});
 			render(<SessionList {...props} />);
+			fireEvent.mouseEnter(screen.getByRole('button', { name: 'Switch to Session with Stats' }));
 
 			// Cost should be displayed
 			expect(screen.getByText('$2.50')).toBeInTheDocument();
@@ -3928,6 +3931,7 @@ describe('SessionList', () => {
 				sortedSessions: sessions,
 			});
 			render(<SessionList {...props} />);
+			fireEvent.mouseEnter(screen.getByRole('button', { name: 'Switch to Active Session' }));
 
 			// Active time should be displayed (uppercase format from formatActiveTime)
 			expect(screen.getByText('1H')).toBeInTheDocument();

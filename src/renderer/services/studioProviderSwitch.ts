@@ -23,13 +23,16 @@ import { useStudioThreadsStore } from '../stores/studioThreadsStore';
 import { notifyToast } from '../stores/notificationStore';
 import { switchProviderWithoutConversion } from './providerTranslation';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
+import { killAgentAiProcesses } from './process';
 import { gitService } from './git';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
 import { isSessionRemote } from '../utils/sessionHelpers';
+import { getTerminalSessionId } from '../utils/terminalTabHelpers';
 import {
 	buildProviderHandoffContext,
 	findReusableEmptyThread,
+	isArchivedConversation,
 	isConversationSession,
 	makeUniqueConversationName,
 	projectFolderKey,
@@ -625,6 +628,7 @@ export function promoteConversationToAgent(sessionId: string): boolean {
 	updateSessionWith(sessionId, (s) => ({
 		...s,
 		sessionKind: undefined,
+		archivedAt: undefined,
 	}));
 	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
 		logger.warn(
@@ -637,6 +641,178 @@ export function promoteConversationToAgent(sessionId: string): boolean {
 		type: 'info',
 		title: 'Promoted to Agent',
 		message: `"${session.name}" is now a long-lasting agent with full tabs and settings.`,
+	});
+	return true;
+}
+
+/**
+ * Pick the best fallback active session when the currently selected thread is
+ * archived or permanently removed: another active thread in the same folder first,
+ * then any other active thread, then any non-archived session.
+ */
+function pickNextActiveSessionId(sessions: ReadonlyArray<Session>, removed: Session): string {
+	const candidates = sessions.filter((s) => s.id !== removed.id && !isArchivedConversation(s));
+	if (candidates.length === 0) return '';
+	const targetProjectKey = projectFolderKey(removed.projectRoot || removed.cwd || '');
+	const sameProjectThread = candidates.find(
+		(s) =>
+			isConversationSession(s) &&
+			targetProjectKey &&
+			projectFolderKey(s.projectRoot || s.cwd || '') === targetProjectKey
+	);
+	if (sameProjectThread) return sameProjectThread.id;
+	const anyThread = candidates.find((s) => isConversationSession(s));
+	if (anyThread) return anyThread.id;
+	return candidates[0].id;
+}
+
+async function stopConversationProcesses(session: Session): Promise<void> {
+	try {
+		await killAgentAiProcesses(session.id);
+	} catch (error) {
+		logger.debug(
+			'[studioProviderSwitch] Failed to stop AI process while archiving thread',
+			'StudioProviderSwitch',
+			{ sessionId: session.id, error }
+		);
+	}
+	try {
+		await window.maestro?.process?.kill?.(`${session.id}-terminal`);
+	} catch (error) {
+		logger.debug(
+			'[studioProviderSwitch] Failed to stop terminal process while archiving thread',
+			'StudioProviderSwitch',
+			{ sessionId: session.id, error }
+		);
+	}
+	for (const tab of session.terminalTabs || []) {
+		try {
+			await window.maestro?.process?.kill?.(getTerminalSessionId(session.id, tab.id));
+		} catch (error) {
+			logger.debug(
+				'[studioProviderSwitch] Failed to stop terminal tab process while archiving thread',
+				'StudioProviderSwitch',
+				{ sessionId: session.id, tabId: tab.id, error }
+			);
+		}
+	}
+}
+
+/**
+ * Archive a lightweight single-conversation thread instead of destroying it.
+ * Stops any live subprocesses so an archived thread holds no running state,
+ * hides it from the active sidebar lists, and keeps its full history restorable.
+ */
+export async function archiveConversation(sessionId: string): Promise<boolean> {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	if (!session || !isConversationSession(session) || isArchivedConversation(session)) {
+		return false;
+	}
+
+	await stopConversationProcesses(session);
+
+	const now = Date.now();
+	updateSessionWith(sessionId, (s) => ({
+		...s,
+		archivedAt: now,
+		groupId: undefined,
+		bookmarked: false,
+		state: 'idle',
+		thinkingStartTime: undefined,
+		aiTabs: s.aiTabs.map((t) =>
+			t.state === 'busy' ? { ...t, state: 'idle', thinkingStartTime: undefined } : t
+		),
+	}));
+
+	const { sessions, activeSessionId, setActiveSessionId } = useSessionStore.getState();
+	if (activeSessionId === sessionId) {
+		setActiveSessionId(pickNextActiveSessionId(sessions, session));
+	}
+
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush archived thread persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
+	notifyToast({
+		type: 'info',
+		title: 'Thread archived',
+		message: `"${session.name}" moved to Archived threads.`,
+	});
+	return true;
+}
+
+/**
+ * Restore an archived single-conversation thread back into its project folder and select it.
+ */
+export function unarchiveConversation(sessionId: string): boolean {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	if (!session || !isArchivedConversation(session)) return false;
+
+	updateSessionWith(sessionId, (s) => ({
+		...s,
+		archivedAt: undefined,
+	}));
+
+	useGroupChatStore.getState().setActiveGroupChatId(null);
+	useSessionStore.getState().setActiveSessionId(sessionId);
+
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush restored thread persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
+	});
+	notifyToast({
+		type: 'info',
+		title: 'Thread restored',
+		message: `"${session.name}" is back in Threads.`,
+	});
+	return true;
+}
+
+/**
+ * Permanently remove a single-conversation thread record without touching the
+ * user's working directory or files on disk.
+ */
+export async function deleteConversationRecord(sessionId: string): Promise<boolean> {
+	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+	if (!session || !isConversationSession(session)) return false;
+
+	try {
+		window.maestro?.stats?.recordSessionClosed?.(sessionId, Date.now());
+	} catch {
+		// Stats recording is best-effort.
+	}
+
+	await stopConversationProcesses(session);
+
+	try {
+		await window.maestro?.playbooks?.deleteAll?.(sessionId);
+	} catch (error) {
+		logger.debug(
+			'[studioProviderSwitch] Failed to delete thread playbooks',
+			'StudioProviderSwitch',
+			{ sessionId, error }
+		);
+	}
+
+	const { sessions, activeSessionId, setSessions, setActiveSessionId } = useSessionStore.getState();
+	const nextSessions = sessions.filter((s) => s.id !== sessionId);
+	setSessions(nextSessions);
+	if (activeSessionId === sessionId) {
+		setActiveSessionId(pickNextActiveSessionId(nextSessions, session));
+	}
+
+	void flushSessionPersistenceNow(nextSessions).catch((error) => {
+		logger.warn(
+			'[studioProviderSwitch] Failed to flush deleted thread persistence',
+			'StudioProviderSwitch',
+			{ error }
+		);
 	});
 	return true;
 }

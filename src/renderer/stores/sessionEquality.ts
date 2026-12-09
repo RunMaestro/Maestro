@@ -62,6 +62,7 @@ export function sidebarSessionEquality(a: Session[], b: Session[]): boolean {
 			x.id !== y.id ||
 			x.name !== y.name ||
 			x.sessionKind !== y.sessionKind ||
+			x.archivedAt !== y.archivedAt ||
 			x.cwd !== y.cwd ||
 			x.projectRoot !== y.projectRoot ||
 			x.state !== y.state ||
@@ -229,6 +230,7 @@ export function activeSessionChromeEquality(a: Session | null, b: Session | null
 		a.id !== b.id ||
 		a.name !== b.name ||
 		a.sessionKind !== b.sessionKind ||
+		a.archivedAt !== b.archivedAt ||
 		a.groupId !== b.groupId ||
 		a.toolType !== b.toolType ||
 		a.inputMode !== b.inputMode ||

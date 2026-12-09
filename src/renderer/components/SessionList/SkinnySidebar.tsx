@@ -1,5 +1,6 @@
 import { useHeadlessActivityStore } from '../../stores/headlessActivityStore';
-import { memo, useMemo } from 'react';
+import { memo, useEffect, useMemo, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import type { Session, Group, Theme } from '../../types';
 import { getStatusColor } from '../../utils/theme';
 import { hasNoClaudeProviderSession } from '../SessionItem';
@@ -16,6 +17,8 @@ import { useConsultedSessionIds } from '../../stores/crossAgentInFlightStore';
 import { buildAgentInitials } from '../../../shared/agentInitials';
 import { readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
+import { useAnchoredMenuPosition } from '../../hooks/ui/useAnchoredMenuPosition';
+import { isArchivedConversation } from '../../utils/studioThreads';
 
 /**
  * How much of the status color the initials badge is filled with. The active
@@ -24,6 +27,64 @@ import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
  */
 const INITIALS_FILL_ACTIVE = 0.34;
 const INITIALS_FILL_INACTIVE = 0.16;
+
+interface SkinnySessionTooltipProps {
+	anchor: HTMLElement;
+	session: Session;
+	theme: Theme;
+	gitFileCount: number;
+	groupName?: string;
+	isInBatch: boolean;
+	contextWarningYellowThreshold: number;
+	contextWarningRedThreshold: number;
+}
+
+function SkinnySessionTooltip({
+	anchor,
+	session,
+	theme,
+	gitFileCount,
+	groupName,
+	isInBatch,
+	contextWarningYellowThreshold,
+	contextWarningRedThreshold,
+}: SkinnySessionTooltipProps) {
+	const tooltipRef = useRef<HTMLDivElement>(null);
+	const anchorRef = useRef<HTMLElement | null>(anchor);
+	anchorRef.current = anchor;
+	const { left, top, maxHeight, ready } = useAnchoredMenuPosition(tooltipRef, anchorRef, {
+		placement: 'right',
+		align: 'start',
+		gap: 14,
+		contentKey: session.id,
+	});
+
+	return createPortal(
+		<div
+			ref={tooltipRef}
+			className="fixed rounded px-3 py-2 z-[100] pointer-events-none overflow-y-auto transition-opacity"
+			style={{
+				minWidth: '240px',
+				left,
+				top,
+				maxHeight: Number.isFinite(maxHeight) ? maxHeight : undefined,
+				opacity: ready ? 1 : 0,
+				...elevatedSurfaceStyle(theme),
+			}}
+		>
+			<SessionTooltipContent
+				session={session}
+				theme={theme}
+				gitFileCount={gitFileCount}
+				groupName={groupName}
+				isInBatch={isInBatch}
+				contextWarningYellowThreshold={contextWarningYellowThreshold}
+				contextWarningRedThreshold={contextWarningRedThreshold}
+			/>
+		</div>,
+		document.body
+	);
+}
 
 interface SkinnySidebarProps {
 	theme: Theme;
@@ -58,6 +119,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 	stuckOutageSignature,
 	showInitials,
 }: SkinnySidebarProps) {
+	const [hovered, setHovered] = useState<{ sessionId: string; anchor: HTMLElement } | null>(null);
 	const consultedSessionIds = useConsultedSessionIds();
 	const headlessCounts = useHeadlessActivityStore((s) => s.counts);
 	const attentionCtx: AttentionContext = {
@@ -65,11 +127,22 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 		batchSessionIds: new Set(activeBatchSessionIds),
 		stuckOutageIds: outageIdsFromSignature(stuckOutageSignature),
 	};
+	const activeRailSessions = useMemo(
+		() => sortedSessions.filter((s) => !isArchivedConversation(s)),
+		[sortedSessions]
+	);
 	const visibleSessions = showUnreadAgentsOnly
-		? sortedSessions.filter(
+		? activeRailSessions.filter(
 				(s) => s.id === activeSessionId || sessionNeedsAttention(s, attentionCtx)
 			)
-		: sortedSessions;
+		: activeRailSessions;
+	// Clear tooltip if the hovered session disappears from the visible rail.
+	useEffect(() => {
+		if (!hovered) return;
+		if (!visibleSessions.some((s) => s.id === hovered.sessionId)) {
+			setHovered(null);
+		}
+	}, [hovered, visibleSessions]);
 	// Labels come from the WHOLE list, not the filtered one, so toggling the
 	// unread filter cannot rename an agent the user has already learned.
 	const initialsById = useMemo(
@@ -127,6 +200,12 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 						role="button"
 						tabIndex={0}
 						aria-label={`Switch to ${session.name}`}
+						onMouseEnter={(e) => setHovered({ sessionId: session.id, anchor: e.currentTarget })}
+						onMouseLeave={() =>
+							setHovered((prev) => (prev?.sessionId === session.id ? null : prev))
+						}
+						onFocus={(e) => setHovered({ sessionId: session.id, anchor: e.currentTarget })}
+						onBlur={() => setHovered((prev) => (prev?.sessionId === session.id ? null : prev))}
 						onClick={() => setActiveSessionId(session.id)}
 						onContextMenu={(e) => handleContextMenu(e, session.id)}
 						onKeyDown={(e) => {
@@ -199,16 +278,11 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 							</div>
 						)}
 
-						{/* Hover Tooltip for Skinny Mode */}
-						<div
-							className="fixed rounded px-3 py-2 z-[100] opacity-0 group-hover:opacity-100 pointer-events-none transition-opacity"
-							style={{
-								minWidth: '240px',
-								left: '80px',
-								...elevatedSurfaceStyle(theme),
-							}}
-						>
-							<SessionTooltipContent
+						{/* Hover / Focus Tooltip for Skinny Mode: mounted on demand and portaled
+						    with useAnchoredMenuPosition so it never clips off the top or bottom edge. */}
+						{hovered?.sessionId === session.id && (
+							<SkinnySessionTooltip
+								anchor={hovered.anchor}
 								session={session}
 								theme={theme}
 								gitFileCount={getFileCount(session.id)}
@@ -217,7 +291,7 @@ export const SkinnySidebar = memo(function SkinnySidebar({
 								contextWarningYellowThreshold={contextWarningYellowThreshold}
 								contextWarningRedThreshold={contextWarningRedThreshold}
 							/>
-						</div>
+						)}
 					</div>
 				);
 			})}
