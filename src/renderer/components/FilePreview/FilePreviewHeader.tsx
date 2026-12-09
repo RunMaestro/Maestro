@@ -27,8 +27,8 @@ import { isWebDesktop } from '../../utils/runtimeContext';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { getRevealLabel } from '../../utils/platformUtils';
-import { formatFileSize, formatDateTime, countLines } from './filePreviewUtils';
-import { formatNumber } from '../../../shared/formatters';
+import { formatDateTime, countLines } from './filePreviewUtils';
+import { formatNumber, formatSize } from '../../../shared/formatters';
 import type { PreviewTier } from './filePreviewUtils';
 import { formatTokenCount } from '../../utils/tokenCounter';
 import { PreviewTierChip } from './PreviewTierChip';
@@ -197,7 +197,7 @@ export const FilePreviewHeader = React.memo(function FilePreviewHeader({
 	// reader scrolls, which says nothing about a sheet the user opened by hand.
 	const stats: FilePreviewHeaderStat[] = [];
 	if (fileStats) {
-		stats.push({ key: 'size', label: 'Size', value: formatFileSize(fileStats.size) });
+		stats.push({ key: 'size', label: 'Size', value: formatSize(fileStats.size) });
 	}
 	if (lineCount !== null) {
 		stats.push({ key: 'lines', label: 'Lines', value: formatNumber(lineCount) });

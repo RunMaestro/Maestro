@@ -1,4 +1,3 @@
-import { formatSize } from '../../../shared/formatters';
 import { isImageFile } from '../../../shared/gitUtils';
 import { isParquetPreviewMarker } from '../../../shared/parquet/preview';
 import { getOpenedMediaKind } from '../../utils/mediaItems';
@@ -407,12 +406,6 @@ export function isGistPublishableFile(filename: string, content: string): boolea
 }
 
 // ─── Formatting ───────────────────────────────────────────────────────────────
-
-/** Format file size in human-readable format */
-export const formatFileSize = (bytes: number): string => {
-	if (bytes <= 0) return '0 B';
-	return formatSize(bytes);
-};
 
 /** Format ISO date/time for display */
 export const formatDateTime = (isoString: string): string => {

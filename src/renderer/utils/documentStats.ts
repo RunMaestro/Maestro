@@ -93,15 +93,6 @@ const DESCRIPTION_KEYS = [
 ] as const;
 
 /**
- * Format a file size in bytes to a human-readable string.
- * Re-exports canonical formatSize with negative-byte handling.
- */
-export function formatFileSize(bytes: number): string {
-	if (bytes < 0) return '0 B';
-	return formatSize(bytes);
-}
-
-/**
  * Count words in content, splitting on whitespace and filtering empty strings
  * @param content - Text content to count words in
  * @returns Number of words
@@ -358,7 +349,7 @@ export function computeDocumentStats(
 		wordCount = 0;
 	}
 
-	const size = formatFileSize(safeFileSize);
+	const size = formatSize(safeFileSize);
 	const description = extractDescription(frontMatter);
 
 	// Extract plaintext content preview as fallback when no frontmatter description exists
