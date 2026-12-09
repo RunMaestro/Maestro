@@ -28,6 +28,12 @@ interface JumpToMessageTopButtonProps {
 	 * Use when each message isn't a discrete component with its own ref.
 	 */
 	messageAncestorSelector?: string;
+	/**
+	 * Evaluate visibility immediately on mount instead of waiting for the next
+	 * mouseenter/focusin event. Use when the button itself is mounted lazily in
+	 * response to the first hover or focus (after that event already fired).
+	 */
+	evaluateOnMount?: boolean;
 	theme: Theme;
 }
 
@@ -35,6 +41,7 @@ export function JumpToMessageTopButton({
 	scrollContainerRef,
 	messageRef,
 	messageAncestorSelector,
+	evaluateOnMount = false,
 	theme,
 }: JumpToMessageTopButtonProps) {
 	const buttonRef = useRef<HTMLButtonElement>(null);
@@ -75,13 +82,69 @@ export function JumpToMessageTopButton({
 			setVisible(!fullyVisible);
 		};
 
-		target.addEventListener('mouseenter', evaluate, { passive: true });
-		target.addEventListener('focusin', evaluate, { passive: true });
-		return () => {
-			target.removeEventListener('mouseenter', evaluate);
-			target.removeEventListener('focusin', evaluate);
+		let activeCleanup: (() => void) | null = null;
+
+		const stopActiveTracking = () => {
+			activeCleanup?.();
+			activeCleanup = null;
 		};
-	}, [messageRef, messageAncestorSelector, scrollContainerRef]);
+
+		const startActiveTracking = () => {
+			evaluate();
+			if (activeCleanup) return;
+			const container = scrollContainerRef.current;
+			let ro: ResizeObserver | undefined;
+			if (typeof ResizeObserver !== 'undefined') {
+				ro = new ResizeObserver(evaluate);
+				ro.observe(target);
+				if (container) ro.observe(container);
+			}
+			container?.addEventListener('scroll', evaluate, { passive: true });
+			window.addEventListener('resize', evaluate, { passive: true });
+			activeCleanup = () => {
+				ro?.disconnect();
+				container?.removeEventListener('scroll', evaluate);
+				window.removeEventListener('resize', evaluate);
+			};
+		};
+
+		const handleLeave = () => {
+			// Keep tracking if focus is still inside the message; tear down once neither hovered nor focused.
+			if (
+				!target.matches(':hover') &&
+				!(document.activeElement && target.contains(document.activeElement))
+			) {
+				stopActiveTracking();
+			}
+		};
+
+		const handleFocusOut = (e: FocusEvent) => {
+			const nextTarget = e.relatedTarget as Node | null;
+			if (nextTarget && target.contains(nextTarget)) return;
+			if (!target.matches(':hover')) {
+				stopActiveTracking();
+			}
+		};
+
+		target.addEventListener('mouseenter', startActiveTracking, { passive: true });
+		target.addEventListener('focusin', startActiveTracking, { passive: true });
+		target.addEventListener('mouseleave', handleLeave, { passive: true });
+		target.addEventListener('focusout', handleFocusOut, { passive: true });
+		if (
+			evaluateOnMount ||
+			target.matches(':hover') ||
+			(document.activeElement && target.contains(document.activeElement))
+		) {
+			startActiveTracking();
+		}
+		return () => {
+			stopActiveTracking();
+			target.removeEventListener('mouseenter', startActiveTracking);
+			target.removeEventListener('focusin', startActiveTracking);
+			target.removeEventListener('mouseleave', handleLeave);
+			target.removeEventListener('focusout', handleFocusOut);
+		};
+	}, [messageRef, messageAncestorSelector, scrollContainerRef, evaluateOnMount]);
 
 	return (
 		<button
@@ -92,7 +155,7 @@ export function JumpToMessageTopButton({
 				const target = targetRef.current;
 				if (container && target) scrollMessageToTop(container, target);
 			}}
-			className="absolute bottom-2 left-2 p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+			className="absolute bottom-2 left-2 p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 			data-message-footer-control
 			style={{
 				color: theme.colors.textDim,

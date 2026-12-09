@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, useState, memo } from 'react';
+import React, { useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
 import {
 	ChevronDown,
 	ChevronUp,
@@ -164,14 +164,22 @@ export const LogItem = memo(
 		const [actionsMounted, setActionsMounted] = useState(false);
 		const showHoverActions = actionsMounted || deleteConfirmLogId === log.id;
 		const turnPillsRef = useRef<HTMLDivElement>(null);
-		const handleRowMouseEnter = useCallback(() => {
-			setActionsMounted(true);
+		const measureTurnPillsCollision = useCallback(() => {
 			const pills = turnPillsRef.current;
 			const bubble = pills?.parentElement;
 			if (!pills || !bubble) return;
 			const controls = bubble.querySelectorAll(':scope > [data-message-footer-control]');
 			pills.toggleAttribute('data-collides', elementOverlapsAny(pills, controls));
 		}, []);
+		useLayoutEffect(() => {
+			if (showHoverActions) {
+				measureTurnPillsCollision();
+			}
+		}, [showHoverActions, measureTurnPillsCollision]);
+		const handleRowMouseEnter = useCallback(() => {
+			setActionsMounted(true);
+			measureTurnPillsCollision();
+		}, [measureTurnPillsCollision]);
 		const handleRowFocusCapture = useCallback(() => {
 			setActionsMounted(true);
 		}, []);
@@ -559,6 +567,7 @@ export const LogItem = memo(
 		return (
 			<div
 				ref={logItemRef}
+				tabIndex={0}
 				onMouseEnter={handleRowMouseEnter}
 				onFocusCapture={handleRowFocusCapture}
 				// Narrow screens (phones / web-desktop mobile): the fixed side gutter
@@ -567,7 +576,7 @@ export const LogItem = memo(
 				// side-by-side layout with the w-20 timestamp column.
 				// A stitched steer pulls itself up over the previous row's bottom padding
 				// so its connector starts at the bubble above (see SteerTurnConnector).
-				className={`flex flex-col gap-1 sm:gap-4 group ${isReversed ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2 ${isStitchedSteer ? 'sm:-mt-2' : ''}`}
+				className={`flex flex-col gap-1 sm:gap-4 group focus:outline-none focus-visible:ring-1 focus-visible:ring-inset ${isReversed ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2 ${isStitchedSteer ? 'sm:-mt-2' : ''}`}
 				data-log-index={index}
 				// Jump anchor for cross-tab message search. For a collapsed response
 				// group this is the FIRST entry's id (see buildRenderedIdMap).
@@ -1153,6 +1162,7 @@ export const LogItem = memo(
 						<JumpToMessageTopButton
 							scrollContainerRef={scrollContainerRef}
 							messageRef={logItemRef}
+							evaluateOnMount
 							theme={theme}
 						/>
 					)}
@@ -1167,7 +1177,7 @@ export const LogItem = memo(
 						{showHoverActions && isAIMode && (
 							<button
 								onClick={onToggleMarkdownEditMode}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
 								title={
 									markdownEditMode
@@ -1182,7 +1192,7 @@ export const LogItem = memo(
 						{showHoverActions && isUserMessage && isAIMode && onReplayMessage && (
 							<button
 								onClick={() => onReplayMessage(log.text, log.images)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Replay message"
 							>
@@ -1193,7 +1203,7 @@ export const LogItem = memo(
 						{showHoverActions && (
 							<button
 								onClick={() => copyToClipboard(log.text)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Copy to clipboard"
 							>
@@ -1204,7 +1214,7 @@ export const LogItem = memo(
 						{showHoverActions && log.source !== 'user' && isAIMode && onSaveToFile && (
 							<button
 								onClick={() => onSaveToFile(log.text)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Save to file"
 							>
@@ -1218,7 +1228,7 @@ export const LogItem = memo(
 							onForkConversation && (
 								<button
 									onClick={() => onForkConversation(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 									style={{ color: theme.colors.textDim }}
 									title="Fork conversation from here"
 								>
@@ -1233,8 +1243,10 @@ export const LogItem = memo(
 							onTogglePin && (
 								<button
 									onClick={() => onTogglePin(log)}
-									className={`p-1.5 rounded hover:!opacity-100 ${
-										isPinned ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
+									className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${
+										isPinned
+											? 'opacity-100'
+											: 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'
 									}`}
 									style={{ color: isPinned ? theme.colors.accent : theme.colors.textDim }}
 									title={isPinned ? 'Unpin message' : 'Pin message'}
@@ -1252,8 +1264,10 @@ export const LogItem = memo(
 							onPublishGist && (
 								<button
 									onClick={() => onPublishGist(log.text, log.id)}
-									className={`p-1.5 rounded hover:!opacity-100 ${
-										publishedGistUrl ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
+									className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${
+										publishedGistUrl
+											? 'opacity-100'
+											: 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'
 									}`}
 									style={{
 										color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
@@ -1314,7 +1328,7 @@ export const LogItem = memo(
 							) : (
 								<button
 									onClick={() => onSetDeleteConfirmLogId(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100 transition-opacity"
+									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100 transition-opacity"
 									style={{ color: theme.colors.textDim }}
 									title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
 								>

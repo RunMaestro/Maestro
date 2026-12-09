@@ -15,6 +15,7 @@ import {
 	spliceMaestroIntoTree,
 	compareFileTrees,
 	isDepthCappedFolder,
+	unloadedFileTreeState,
 	FileTreeAbortError,
 	type FileTreeChanges,
 	type SshContext,
@@ -44,9 +45,10 @@ const FILE_TREE_RETRY_DELAY_MS = 20000;
 
 /**
  * Maximum number of sessions whose fileTree stays resident in renderer RAM.
- * Older inactive sessions are evicted back to CLEARED_FILE_TREE_STATE (and
- * reload automatically when revisited), capping memory on workspaces with
- * 20-100 agents over large repositories.
+ * Older inactive sessions are evicted back to unloadedFileTreeState() (freeing
+ * cached scan results while preserving expanded folders and scroll position,
+ * and reloading automatically when revisited), capping memory on workspaces
+ * with 20-100 agents over large repositories.
  */
 const MAX_RESIDENT_FILE_TREES = 4;
 
@@ -1105,11 +1107,18 @@ export function useFileTreeManagement(
 						lru.push(sessionId);
 						const evictIds = new Set<string>();
 						const activeId = useSessionStore.getState().activeSessionId;
-						while (lru.length > MAX_RESIDENT_FILE_TREES) {
-							const oldest = lru[0];
-							if (oldest === activeId || oldest === sessionId) break;
-							lru.shift();
-							evictIds.add(oldest);
+						let scanIdx = 0;
+						while (lru.length > MAX_RESIDENT_FILE_TREES && scanIdx < lru.length) {
+							const candidate = lru[scanIdx];
+							if (candidate === activeId || candidate === sessionId) {
+								scanIdx++;
+								continue;
+							}
+							lru.splice(scanIdx, 1);
+							evictIds.add(candidate);
+							// Invalidate any in-flight directorySize callback for the evicted
+							// session so it cannot write stale fileTreeStats beside an empty tree.
+							loadSeqMapRef.current.set(candidate, (loadSeqMapRef.current.get(candidate) || 0) + 1);
 						}
 
 						return prev.map((s) => {
@@ -1131,7 +1140,7 @@ export function useFileTreeManagement(
 							if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
 								return {
 									...s,
-									...CLEARED_FILE_TREE_STATE,
+									...unloadedFileTreeState(),
 								};
 							}
 							return s;

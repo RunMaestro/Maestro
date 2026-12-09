@@ -45,6 +45,29 @@ import { groupSubagentToolLogs } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
 
 const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
+
+const INITIAL_VISIBLE_LOG_COUNT = 10;
+const MAX_SAVED_SCROLL_WINDOWS = 200;
+/**
+ * Remember the progressive render window startIndex for conversations where
+ * the user scrolled away from the bottom. When returning to a tab with a saved
+ * scrollTop, mounting from the same startIndex (or 0 when persisted across
+ * restarts) keeps absolute scrollTop offsets aligned with the original rows.
+ */
+const savedScrollWindowByConversation = new Map<string, number>();
+
+function recordSavedScrollWindow(conversationKey: string, startIndex: number): void {
+	if (savedScrollWindowByConversation.has(conversationKey)) {
+		savedScrollWindowByConversation.delete(conversationKey);
+	}
+	savedScrollWindowByConversation.set(conversationKey, startIndex);
+	if (savedScrollWindowByConversation.size > MAX_SAVED_SCROLL_WINDOWS) {
+		const oldestKey = savedScrollWindowByConversation.keys().next().value;
+		if (oldestKey !== undefined) {
+			savedScrollWindowByConversation.delete(oldestKey);
+		}
+	}
+}
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
 import { steerJoinsRunningTurn } from '../../utils/logEntries';
@@ -316,20 +339,60 @@ export const TerminalOutput = memo(
 
 		const conversationKey = `${session.id}-${activeTabId ?? ''}`;
 
+		// Snapshot the restore window target ONLY when switching conversations so a
+		// live scroll-up (which flips activeTab.isAtBottom -> false while staying on
+		// the same tab) never suddenly re-clamps the render window mid-scroll.
+		const restoreWindowTargetRef = useRef<{ key: string; startIndex: number | null }>({
+			key: '',
+			startIndex: null,
+		});
+		if (restoreWindowTargetRef.current.key !== conversationKey) {
+			const hasSavedScrollPosition =
+				initialIsAtBottom === false && initialScrollTop !== undefined && initialScrollTop >= 0;
+			const savedStartIndex = savedScrollWindowByConversation.get(conversationKey);
+			restoreWindowTargetRef.current = {
+				key: conversationKey,
+				startIndex: hasSavedScrollPosition ? (savedStartIndex ?? 0) : null,
+			};
+		}
+
+		// Only enable idle backfill after the user actively scrolls away from bottom
+		// in the current view so persisted scrollTop converges to startIndex 0 while
+		// bottom-following tabs stay on the lightweight newest slice.
+		const [expandOnScrolledUp, setExpandOnScrolledUp] = useState(false);
+		const prevExpandKeyRef = useRef(conversationKey);
+		if (prevExpandKeyRef.current !== conversationKey) {
+			prevExpandKeyRef.current = conversationKey;
+			if (expandOnScrolledUp) {
+				setExpandOnScrolledUp(false);
+			}
+		}
+
+		const initialRenderCount =
+			restoreWindowTargetRef.current.startIndex !== null
+				? Math.max(
+						INITIAL_VISIBLE_LOG_COUNT,
+						filteredLogs.length - restoreWindowTargetRef.current.startIndex
+					)
+				: INITIAL_VISIBLE_LOG_COUNT;
+
 		const {
 			startIndex: logStartIndex,
 			expand: expandLogWindow,
 			revealTo: revealLogIndex,
 			absorbPrepend: absorbLogPrepend,
 		} = useProgressiveRenderWindow(filteredLogs.length, conversationKey, {
-			initial: 10,
+			initial: initialRenderCount,
 			chunk: 12,
 			// Keep only the newest slice mounted on switch (~2.5 viewports of rich
-			// messages); expand seamlessly as the user scrolls near the top, clicks
-			// "Load earlier messages", or uses Find / cross-tab Jump.
-			autoExpand: false,
+			// messages) when following the bottom; expand seamlessly on scroll-up,
+			// "Load earlier messages", Find / cross-tab Jump, or saved scroll restore.
+			autoExpand: expandOnScrolledUp,
 			onBeforeExpand: handleBeforeBackfill,
 		});
+
+		const logStartIndexRef = useRef(logStartIndex);
+		logStartIndexRef.current = logStartIndex;
 
 		// When in-transcript Find opens, reveal full local history so match counts
 		// and highlights cover every message in the tab.
@@ -443,6 +506,20 @@ export const TerminalOutput = memo(
 			}
 		}, [logStartIndex, expandLogWindow, readOnly, historyBackfill.loadEarlier]);
 
+		const handleAtBottomChangeWithWindow = useCallback(
+			(atBottom: boolean) => {
+				if (atBottom) {
+					savedScrollWindowByConversation.delete(conversationKey);
+					setExpandOnScrolledUp(false);
+				} else {
+					recordSavedScrollWindow(conversationKey, logStartIndexRef.current);
+					setExpandOnScrolledUp(true);
+				}
+				onAtBottomChange?.(atBottom);
+			},
+			[conversationKey, onAtBottomChange]
+		);
+
 		const {
 			isAtBottom,
 			hasNewMessages,
@@ -463,9 +540,15 @@ export const TerminalOutput = memo(
 			activeTabId,
 			filteredLogsLength: filteredLogs.length,
 			onScrollPositionChange,
-			onAtBottomChange,
+			onAtBottomChange: handleAtBottomChangeWithWindow,
 			onNearTop: handleNearTop,
 		});
+
+		useEffect(() => {
+			if (!isAtBottom) {
+				recordSavedScrollWindow(conversationKey, logStartIndex);
+			}
+		}, [conversationKey, isAtBottom, logStartIndex]);
 
 		useEffect(() => {
 			if (!pendingLogJump) return;
@@ -618,6 +701,7 @@ export const TerminalOutput = memo(
 						const container = scrollContainerRef.current;
 						if (container) {
 							e.preventDefault();
+							noteUserScrollInput(e);
 							jumpToMessageEdge(container, '[data-log-index]', e.key === 'ArrowUp' ? 'up' : 'down');
 						}
 						return;
@@ -632,6 +716,7 @@ export const TerminalOutput = memo(
 						!isTextInputTarget(e.target)
 					) {
 						e.preventDefault();
+						noteUserScrollInput(e);
 						scrollContainerRef.current?.scrollBy({ top: -100 });
 						return;
 					}
@@ -644,12 +729,14 @@ export const TerminalOutput = memo(
 						!isTextInputTarget(e.target)
 					) {
 						e.preventDefault();
+						noteUserScrollInput(e);
 						scrollContainerRef.current?.scrollBy({ top: 100 });
 						return;
 					}
 					// Option/Alt+Up: page up
 					if (e.key === 'ArrowUp' && e.altKey && !e.metaKey && !e.ctrlKey) {
 						e.preventDefault();
+						noteUserScrollInput(e);
 						const height = terminalOutputRef.current?.clientHeight || 400;
 						scrollContainerRef.current?.scrollBy({ top: -height });
 						return;
@@ -657,6 +744,7 @@ export const TerminalOutput = memo(
 					// Option/Alt+Down: page down
 					if (e.key === 'ArrowDown' && e.altKey && !e.metaKey && !e.ctrlKey) {
 						e.preventDefault();
+						noteUserScrollInput(e);
 						const height = terminalOutputRef.current?.clientHeight || 400;
 						scrollContainerRef.current?.scrollBy({ top: height });
 						return;
@@ -664,12 +752,14 @@ export const TerminalOutput = memo(
 					// Cmd+Up to jump to top
 					if (e.key === 'ArrowUp' && (e.metaKey || e.ctrlKey) && !e.altKey) {
 						e.preventDefault();
+						noteUserScrollInput(e);
 						scrollContainerRef.current?.scrollTo({ top: 0 });
 						return;
 					}
 					// Cmd+Down to jump to bottom
 					if (e.key === 'ArrowDown' && (e.metaKey || e.ctrlKey) && !e.altKey) {
 						e.preventDefault();
+						noteUserScrollInput(e);
 						const container = scrollContainerRef.current;
 						if (container) {
 							container.scrollTo({ top: container.scrollHeight });

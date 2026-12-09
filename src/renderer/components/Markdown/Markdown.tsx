@@ -174,10 +174,21 @@ export const Markdown = memo(function Markdown({
 		() => Boolean(isChat && chatMath && processedContent.includes('$$')),
 		[isChat, chatMath, processedContent]
 	);
-	const hasFrontmatter = frontmatter && processedContent.startsWith('---');
-	const hasAlerts = processedContent.includes('[!');
-	const hasMentions = isChat && processedContent.includes('@');
-	const hasCodexDirectives = isChat && codexDirectives && processedContent.includes(':');
+	const hasFrontmatter = frontmatter && processedContent.replace(/^\uFEFF/, '').startsWith('---');
+	const hasAlerts =
+		processedContent.includes('[!') ||
+		(processedContent.includes('&') &&
+			/(?:&#0*91;|&#x0*5b;|&lbrack;|&lsqb;|\[)(?:&#0*33;|&#x0*21;|&excl;|!)/i.test(
+				processedContent
+			));
+	const hasMentions =
+		isChat &&
+		(processedContent.includes('@') ||
+			(processedContent.includes('&') && /(?:&#0*64;|&#x0*40;|&commat;)/i.test(processedContent)));
+	const hasCodexDirectives =
+		isChat &&
+		codexDirectives &&
+		(processedContent.includes(':') || processedContent.includes('\uE200'));
 
 	if (hasMath) {
 		ensureKatexCss();

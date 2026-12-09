@@ -1349,6 +1349,13 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								ref={(handle) => {
 									if (handle) browserViewRefs.current.set(tabId, handle);
 									else browserViewRefs.current.delete(tabId);
+									if (
+										browserViewRef &&
+										activeSession.inputMode === 'ai' &&
+										activeSession.activeBrowserTabId === tabId
+									) {
+										browserViewRef.current = handle;
+									}
 								}}
 								tab={browserTab}
 								theme={theme}

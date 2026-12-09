@@ -495,7 +495,20 @@ export function useGitStatusPolling(
 			const runWorker = async () => {
 				while (cursor < orderedSessions.length) {
 					const idx = cursor++;
-					results[idx] = await pollOne(orderedSessions[idx]);
+					const session = orderedSessions[idx];
+					const result = await pollOne(session);
+					results[idx] = result;
+					// Publish the active session's status as soon as it settles so slow
+					// background repositories cannot keep the active branch/changes stale.
+					if (result && session.id === currentActiveSessionId && isBridgeTransportReady()) {
+						const [sessionId, data, queryKey] = result;
+						lastGoodRef.current.set(sessionId, { queryKey, data });
+						setGitStatusMap((prev) => {
+							const next = new Map(prev);
+							next.set(sessionId, data);
+							return gitStatusMapsEqual(prev, next) ? prev : next;
+						});
+					}
 				}
 			};
 			await Promise.all(

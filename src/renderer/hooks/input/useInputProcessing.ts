@@ -2020,9 +2020,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(`${activeSession.toolType} agent has no command configured`);
 						}
 
-						// If user sends only an image without text, inject the default image-only prompt
+						// If user sends only an image without text, inject the default image-only prompt.
+						// Ensure prompts are loaded if an early send beats deferred prompt initialization.
 						const hasImages = capturedImages.length > 0;
 						const hasNoText = !capturedInputValue.trim();
+						if (hasImages && hasNoText && !DEFAULT_IMAGE_ONLY_PROMPT) {
+							try {
+								await loadInputProcessingPrompts();
+							} catch {
+								// Non-fatal: fall back to current value if prompt bridge is unavailable
+							}
+						}
 						let effectivePrompt =
 							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : capturedInputValue;
 

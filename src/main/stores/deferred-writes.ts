@@ -156,11 +156,29 @@ export async function sweepOrphanTempFiles(filePath: string, now = Date.now()): 
 	return removed;
 }
 
+/**
+ * Per-chunk SHA-256 cache for immutable serialized session buffers.
+ * `encodeWithMemoizedArray` reuses the exact Uint8Array instance for every
+ * unchanged session across saves, so caching each chunk's digest in a WeakMap
+ * avoids rehashing tens/hundreds of megabytes of unchanged session bytes on the
+ * main thread while letting GC reclaim chunks as soon as they are superseded.
+ */
+const chunkDigestCache = new WeakMap<Uint8Array, Buffer>();
+
 /** Compute a compact 32-byte SHA-256 digest of serialized chunks without pinning the bytes in RAM. */
 function digestChunks(chunks: Uint8Array[]): Buffer {
 	const hash = crypto.createHash('sha256');
+	const lenBuf = Buffer.allocUnsafe(4);
 	for (let i = 0; i < chunks.length; i++) {
-		hash.update(chunks[i]);
+		const chunk = chunks[i];
+		let chunkDigest = chunkDigestCache.get(chunk);
+		if (!chunkDigest) {
+			chunkDigest = crypto.createHash('sha256').update(chunk).digest();
+			chunkDigestCache.set(chunk, chunkDigest);
+		}
+		lenBuf.writeUInt32BE(chunk.byteLength, 0);
+		hash.update(lenBuf);
+		hash.update(chunkDigest);
 	}
 	return hash.digest();
 }

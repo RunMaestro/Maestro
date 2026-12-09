@@ -122,8 +122,6 @@
 			"!node_modules/**/*.{d.mts,d.cts,iobj,ipdb}",
 			"!node_modules/@anthropic-ai/claude-agent-sdk-*/**/*",
 			"!node_modules/onnxruntime-web/**/*",
-			"!node_modules/sharp/**/*",
-			"!node_modules/@img/**/*",
 			"!node_modules/@huggingface/transformers/dist/*.wasm",
 			"!node_modules/@huggingface/transformers/dist/transformers.web*",
 			"!node_modules/better-sqlite3/deps/**/*",

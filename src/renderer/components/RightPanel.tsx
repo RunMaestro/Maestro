@@ -276,8 +276,8 @@ export const RightPanel = memo(
 		const autoRunContent = session?.autoRunContent ?? '';
 		const autoRunContentVersion = session?.autoRunContentVersion ?? 0;
 
-		const historyPanelRef = useRef<HistoryPanelHandle>(null);
-		const autoRunRef = useRef<AutoRunHandle>(null);
+		const historyPanelRef = useRef<HistoryPanelHandle | null>(null);
+		const autoRunRef = useRef<AutoRunHandle | null>(null);
 		const {
 			panelRef,
 			onResizeStart: onRightPanelResizeStart,
@@ -455,24 +455,47 @@ export const RightPanel = memo(
 			[toggleAutoRunExpanded]
 		);
 
+		// Track pending focus when switching to a lazy-loaded right-panel tab whose
+		// chunk has not finished mounting by the time the focus animation frame runs.
+		const pendingHistoryFocusRef = useRef(false);
+		const pendingAutoRunFocusRef = useRef(false);
+
 		// Focus the history panel when switching to history tab
 		useEffect(() => {
 			if (activeRightTab === 'history' && rightPanelOpen && activeFocus === 'right') {
+				pendingHistoryFocusRef.current = true;
 				// Small delay to ensure the panel is rendered
-				requestAnimationFrame(() => {
-					historyPanelRef.current?.focus();
+				const rafId = requestAnimationFrame(() => {
+					if (historyPanelRef.current) {
+						pendingHistoryFocusRef.current = false;
+						historyPanelRef.current.focus();
+					}
 				});
+				return () => {
+					cancelAnimationFrame(rafId);
+					pendingHistoryFocusRef.current = false;
+				};
 			}
+			pendingHistoryFocusRef.current = false;
 		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
 		// Focus the auto run panel when switching to autorun tab
 		useEffect(() => {
 			if (activeRightTab === 'autorun' && rightPanelOpen && activeFocus === 'right') {
+				pendingAutoRunFocusRef.current = true;
 				// Small delay to ensure the panel is rendered
-				requestAnimationFrame(() => {
-					autoRunRef.current?.focus();
+				const rafId = requestAnimationFrame(() => {
+					if (autoRunRef.current) {
+						pendingAutoRunFocusRef.current = false;
+						autoRunRef.current.focus();
+					}
 				});
+				return () => {
+					cancelAnimationFrame(rafId);
+					pendingAutoRunFocusRef.current = false;
+				};
 			}
+			pendingAutoRunFocusRef.current = false;
 		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
 		if (!session || !ownsActiveSession) return null;
@@ -697,7 +720,23 @@ export const RightPanel = memo(
 						<div data-tour="history-panel" className="h-full">
 							<Suspense fallback={null}>
 								<HistoryPanel
-									ref={historyPanelRef}
+									ref={(handle) => {
+										historyPanelRef.current = handle;
+										if (
+											handle &&
+											pendingHistoryFocusRef.current &&
+											activeRightTab === 'history' &&
+											rightPanelOpen &&
+											activeFocus === 'right'
+										) {
+											pendingHistoryFocusRef.current = false;
+											requestAnimationFrame(() => {
+												if (historyPanelRef.current === handle) {
+													handle.focus();
+												}
+											});
+										}
+									}}
 									session={session}
 									theme={theme}
 									onJumpToAgentSession={onJumpToAgentSession}
@@ -714,7 +753,27 @@ export const RightPanel = memo(
 					{activeRightTab === 'autorun' && !autoRunDisabled && (
 						<div data-tour="autorun-panel" className="h-full">
 							<Suspense fallback={null}>
-								<AutoRun ref={autoRunRef} {...autoRunSharedProps} onExpand={handleExpandAutoRun} />
+								<AutoRun
+									ref={(handle) => {
+										autoRunRef.current = handle;
+										if (
+											handle &&
+											pendingAutoRunFocusRef.current &&
+											activeRightTab === 'autorun' &&
+											rightPanelOpen &&
+											activeFocus === 'right'
+										) {
+											pendingAutoRunFocusRef.current = false;
+											requestAnimationFrame(() => {
+												if (autoRunRef.current === handle) {
+													handle.focus();
+												}
+											});
+										}
+									}}
+									{...autoRunSharedProps}
+									onExpand={handleExpandAutoRun}
+								/>
 							</Suspense>
 						</div>
 					)}

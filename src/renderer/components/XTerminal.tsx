@@ -316,6 +316,10 @@ export interface XTerminalProps {
 	onCopySelection?: (text: string) => void;
 	/** Called when the user chooses "Send to Agent" on the selection right-click menu. */
 	onSendSelectionToAgent?: (text: string) => void;
+	/** Called once the terminal's `process:data` listener is registered for `sessionId`,
+	 *  so callers using a lazy-loaded XTerminal can safely spawn the PTY without dropping
+	 *  early prompt or command output bytes. */
+	onReady?: (sessionId: string) => void;
 	/** Save the scrollback to disk (keyed by `sessionId`) as output arrives, and
 	 *  write the saved copy back in on mount, so history survives an app restart.
 	 *  Read once at mount. Defaults to false. */
@@ -356,6 +360,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		isActive = true,
 		onCopySelection,
 		onSendSelectionToAgent,
+		onReady,
 		persistScrollback = false,
 		stickyCtrl,
 	},
@@ -1072,7 +1077,10 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		// Mount-only: the snapshot belongs to the tab this instance was created for.
 	}, []);
 
-	// IPC: receive data from PTY → write to terminal
+	const onReadyRef = useRef(onReady);
+	onReadyRef.current = onReady;
+
+	// IPC: receive data from PTY -> write to terminal
 	useEffect(() => {
 		const cleanup = window.maestro.process.onData((sid: string, data: string) => {
 			if (sid === sessionId) {
@@ -1080,6 +1088,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				scheduleScrollbackSave();
 			}
 		});
+		onReadyRef.current?.(sessionId);
 		return cleanup;
 	}, [sessionId, writeToTerminal, scheduleScrollbackSave]);
 

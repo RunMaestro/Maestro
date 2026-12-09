@@ -111,8 +111,22 @@ export const TerminalView = memo(
 		},
 		ref
 	) {
-		// Map of tabId → XTerminalHandle ref for each tab instance
+		// Map of tabId -> XTerminalHandle ref for each tab instance
 		const terminalRefs = useRef<Map<string, XTerminalHandle>>(new Map());
+		// Tab ID awaiting focus once its lazy-loaded XTerminal finishes mounting.
+		// Cleared when focus succeeds or when the active tab / visibility changes.
+		const pendingFocusTabIdRef = useRef<string | null>(null);
+		// Terminal session IDs whose lazy XTerminal chunk has mounted and attached
+		// its `process:data` listener. PTY spawn waits for this so early prompt/output
+		// bytes are never emitted before XTerminal is listening.
+		const readyTerminalSessionIdsRef = useRef<Set<string>>(new Set());
+		const [readyTerminalCount, setReadyTerminalCount] = useState(0);
+		const handleTerminalReady = useCallback((terminalSessionId: string) => {
+			if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+				readyTerminalSessionIdsRef.current.add(terminalSessionId);
+				setReadyTerminalCount((c) => c + 1);
+			}
+		}, []);
 		// Track previous tab states to detect transitions (for exit message)
 		const prevTabStatesRef = useRef<Map<string, TerminalTab['state']>>(new Map());
 		// tabId → the signal that killed the PTY, captured off the exit event. Held in a
@@ -317,12 +331,21 @@ export const TerminalView = memo(
 			const terminalTabs = session.terminalTabs || [];
 			for (const tab of terminalTabs) {
 				if (tab.ptyInitialized || tab.pid !== 0 || tab.state === 'exited') continue;
+				const terminalSessionId = getTerminalSessionId(session.id, tab.id);
+				if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) continue;
 				const onScreen = tab.id === activeTab?.id || paneRects?.has(tab.id) === true;
 				if (onScreen || tab.startupCommand) {
 					spawnPtyForTab(tab);
 				}
 			}
-		}, [session.terminalTabs, activeTab?.id, paneRects, spawnPtyForTab]);
+		}, [
+			session.id,
+			session.terminalTabs,
+			activeTab?.id,
+			paneRects,
+			spawnPtyForTab,
+			readyTerminalCount,
+		]);
 
 		// Focus and repaint the active terminal when the active tab changes.
 		// The refresh() call is necessary because switching tabs uses CSS visibility: hidden
@@ -330,28 +353,52 @@ export const TerminalView = memo(
 		// renderer won't repaint unless explicitly told to after the element becomes visible.
 		useEffect(() => {
 			if (activeTab) {
+				const targetTabId = activeTab.id;
+				pendingFocusTabIdRef.current = targetTabId;
 				// Short delay so the DOM visibility change applies before fitting/repainting
 				const timer = setTimeout(() => {
-					const handle = terminalRefs.current.get(activeTab.id);
-					handle?.refresh();
-					handle?.focus();
+					const handle = terminalRefs.current.get(targetTabId);
+					if (handle) {
+						pendingFocusTabIdRef.current = null;
+						handle.refresh();
+						handle.focus();
+					}
 				}, 50);
-				return () => clearTimeout(timer);
+				return () => {
+					clearTimeout(timer);
+					if (pendingFocusTabIdRef.current === targetTabId) {
+						pendingFocusTabIdRef.current = null;
+					}
+				};
 			}
+			pendingFocusTabIdRef.current = null;
 		}, [activeTab?.id]);
 
 		// Repaint + focus when the terminal panel becomes visible again (e.g. returning from AI mode).
 		// activeTab?.id doesn't change in this case, so the effect above won't fire - we need an
-		// explicit refresh here. The display:none → display:flex transition can wipe the WebGL/canvas
+		// explicit refresh here. The display:none -> display:flex transition can wipe the WebGL/canvas
 		// framebuffer, so we must tell xterm.js to redraw from its internal buffer.
 		useEffect(() => {
 			if (isVisible && activeTab) {
+				const targetTabId = activeTab.id;
+				pendingFocusTabIdRef.current = targetTabId;
 				const timer = setTimeout(() => {
-					const handle = terminalRefs.current.get(activeTab.id);
-					handle?.refresh();
-					handle?.focus();
+					const handle = terminalRefs.current.get(targetTabId);
+					if (handle) {
+						pendingFocusTabIdRef.current = null;
+						handle.refresh();
+						handle.focus();
+					}
 				}, 50);
-				return () => clearTimeout(timer);
+				return () => {
+					clearTimeout(timer);
+					if (pendingFocusTabIdRef.current === targetTabId) {
+						pendingFocusTabIdRef.current = null;
+					}
+				};
+			}
+			if (isVisible === false) {
+				pendingFocusTabIdRef.current = null;
 			}
 		}, [isVisible]);
 
@@ -551,6 +598,7 @@ export const TerminalView = memo(
 							>
 								<Suspense fallback={null}>
 									<XTerminal
+										onReady={handleTerminalReady}
 										onCopySelection={onCopySelection}
 										onSendSelectionToAgent={
 											onSendSelectionToAgent
@@ -561,6 +609,20 @@ export const TerminalView = memo(
 										ref={(handle) => {
 											if (handle) {
 												terminalRefs.current.set(tab.id, handle);
+												handleTerminalReady(terminalSessionId);
+												if (
+													pendingFocusTabIdRef.current === tab.id &&
+													isVisible !== false &&
+													activeTab?.id === tab.id
+												) {
+													pendingFocusTabIdRef.current = null;
+													requestAnimationFrame(() => {
+														if (terminalRefs.current.get(tab.id) === handle) {
+															handle.refresh();
+															handle.focus();
+														}
+													});
+												}
 												// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
 												if (
 													tab.pid === 0 &&

@@ -428,8 +428,12 @@ export function watchCueConfigFile(
 	const reconcile = () => {
 		if (torn) return;
 		// Promote to a live chokidar watcher once .maestro/ (or legacy config) appears.
+		// Force one prompt-aware reload on promotion so prompt files edited while the
+		// watcher was dormant (with unchanged YAML) are picked up immediately.
+		let promoted = false;
 		if (!watcher && (fs.existsSync(maestroDir) || fs.existsSync(legacyPath))) {
 			attachChokidarWatcher();
+			promoted = true;
 		}
 		try {
 			const current = readCueConfigFile(projectRoot);
@@ -439,6 +443,7 @@ export function watchCueConfigFile(
 			const baseline = opts?.getLoadedConfigFile ? loaded : observed;
 			lastReadError = null;
 			if (
+				!promoted &&
 				!reloadPending &&
 				baseline !== undefined &&
 				current?.filePath === baseline?.filePath &&

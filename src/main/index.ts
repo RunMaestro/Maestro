@@ -345,7 +345,7 @@ import type { WindowState as SharedWindowState } from '../shared/window-types';
 import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
 import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
-import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
+import { readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
 import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
@@ -696,6 +696,8 @@ const { getAgentConfigForAgent, getCustomEnvVarsForAgent } =
 // See src/main/history-manager.ts for details.
 
 let mainWindow: BrowserWindow | null = null;
+let cancelDeferredStartup: (() => void) | null = null;
+let deferredProbeTimer: NodeJS.Timeout | null = null;
 let processManager: ProcessManager | null = null;
 let webServer: WebServer | null = null;
 let agentDetector: AgentDetector | null = null;
@@ -1684,6 +1686,8 @@ app
 		sessionsStore.onDidChange('sessions', () => harnessRulesService?.noteAgentsChanged());
 
 		const startDeferredProviderProbes = () => {
+			deferredProbeTimer = null;
+			if (quitHandler?.isQuitConfirmed()) return;
 			if (isEncoreFeatureEnabled(store, 'usageStats')) {
 				usageRefreshScheduler?.start();
 			}
@@ -1703,6 +1707,7 @@ app
 
 			void startupUsageSampling
 				.then(() => {
+					if (quitHandler?.isQuitConfirmed()) return;
 					if (isEncoreFeatureEnabled(store, 'usageStats')) return usageRefreshScheduler?.warmUp();
 				})
 				.catch((err: unknown) => {
@@ -1711,9 +1716,14 @@ app
 					});
 				});
 		};
-		const deferredProbeTimer = setTimeout(startDeferredProviderProbes, 8_000);
+		deferredProbeTimer = setTimeout(startDeferredProviderProbes, 8_000);
 		deferredProbeTimer.unref?.();
-		app.once('will-quit', () => clearTimeout(deferredProbeTimer));
+		app.once('will-quit', () => {
+			if (deferredProbeTimer) {
+				clearTimeout(deferredProbeTimer);
+				deferredProbeTimer = null;
+			}
+		});
 
 		// SusFactor blocks are raised deep in the GitHub poll path, which has no
 		// BrowserWindow in scope. Register the emitter here (the one place that
@@ -2234,8 +2244,12 @@ app
 				},
 			},
 			// [L3MaestroCue] cue engine lifecycle: reconcile (re)starts when the
-			// flag+grants hold; stopAll halts every watcher/poller/heartbeat.
-			maestroCue: createCueSupervisorHooks(() => getOrCreateCueEngine()),
+			// flag+grants hold; stopAll halts every watcher/poller/heartbeat without
+			// constructing a CueEngine when none exists yet.
+			maestroCue: createCueSupervisorHooks(
+				() => getOrCreateCueEngine(),
+				() => cueEngine
+			),
 			// L5 usage-stats: `stats.sampler` - the background provider-quota
 			// sampling loop (UsageRefreshScheduler). Marketplace disable/revoke
 			// stops the timers; enable re-arms from the persisted intervals
@@ -4177,24 +4191,31 @@ app
 		// lifecycle, CLI Fastify server) after the renderer finishes its initial page
 		// load (or a 400ms fallback) so Fastify/SQLite/plugin initialization never
 		// competes with the app:// protocol handler or initial settings/sessions IPCs.
-		const waitForRendererLoad = new Promise<void>((resolve) => {
+		const waitForRendererLoad = new Promise<boolean>((resolve) => {
 			let settled = false;
-			const done = () => {
+			const targetWebContents =
+				mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+			const settle = (proceed: boolean) => {
 				if (settled) return;
 				settled = true;
 				clearTimeout(fallback);
-				resolve();
+				targetWebContents?.removeListener('did-finish-load', onFinishLoad);
+				cancelDeferredStartup = null;
+				resolve(proceed);
 			};
-			const fallback = setTimeout(done, 400);
-			if (mainWindow && !mainWindow.isDestroyed() && mainWindow.webContents.isLoading()) {
-				mainWindow.webContents.once('did-finish-load', done);
+			const onFinishLoad = () => settle(true);
+			const fallback = setTimeout(() => settle(true), 400);
+			cancelDeferredStartup = () => settle(false);
+			if (targetWebContents && targetWebContents.isLoading()) {
+				targetWebContents.once('did-finish-load', onFinishLoad);
 			} else {
 				clearTimeout(fallback);
-				setImmediate(done);
+				setImmediate(() => settle(true));
 			}
 		});
 
-		void waitForRendererLoad.then(() => {
+		void waitForRendererLoad.then((shouldStart) => {
+			if (!shouldStart || quitHandler?.isQuitConfirmed()) return;
 			// Start Cue engine if the Encore Feature flag is enabled
 			if (isEncoreFeatureEnabled(store, 'maestroCue')) {
 				const engine = getOrCreateCueEngine();
@@ -4254,6 +4275,7 @@ app
 		// Federation runs only while hosted agents are on: then the peer mirror probes each
 		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
 		// a host. Off (the default), the federation module is not even loaded until enabled.
+		const hostingSetting = hostingSettingOf(store);
 		let stopFederation: (() => void) | null = null;
 		const ensureFederationStarted = (): void => {
 			if (stopFederation) return;
@@ -4264,20 +4286,25 @@ app
 				safeSend,
 				// A host nothing here is hosted on redials slowly while it stays down.
 				hostsAgents: hostsAgentsOn,
-				hosting: hostingSettingOf(store),
+				hosting: hostingSetting,
 			});
 		};
-		if (hostingSettingOf(store).isOn()) {
+		if (hostingSetting.isOn()) {
 			ensureFederationStarted();
 		}
-		// Hosted agents switched on or off: the host outages and the redial pace follow at once.
-		store.onDidChange(HOSTED_AGENTS_SETTING, () => {
-			if (hostingSettingOf(store).isOn()) {
+		// Hosted agents switched on or off (via Settings UI or external CLI file edit):
+		// watch through hostingSetting so settleHostingAfterExternalChange reaches us even
+		// when Federation was not loaded at boot.
+		const unwatchHostingSetting = hostingSetting.watch(() => {
+			if (hostingSetting.isOn()) {
 				ensureFederationStarted();
 			}
 			federationModule?.noteHostedAgentsChanged();
 		});
-		app.on('will-quit', () => stopFederation?.());
+		app.on('will-quit', () => {
+			unwatchHostingSetting();
+			stopFederation?.();
+		});
 
 		// Wire the global "summon Maestro" hotkey. Register the saved binding (if
 		// any) and re-register live when the setting changes from any source
@@ -4479,6 +4506,13 @@ quitHandler = createQuitHandler({
 	flushPendingRemoteWrites: flushRemoteCopyWriteBack,
 	listPendingRemoteWrites: pendingRemoteCopyWrites,
 	stopCliWatcher: () => {
+		// Cancel deferred startup timers before tearing down services so a fast quit
+		// during the boot grace window cannot spin Cue/CLI/provider probes back up.
+		cancelDeferredStartup?.();
+		if (deferredProbeTimer) {
+			clearTimeout(deferredProbeTimer);
+			deferredProbeTimer = null;
+		}
 		cliWatcher.stop();
 		// Tear down the discovery-file watchdog so it doesn't try to rewrite
 		// the file after the quit handler has just deleted it.

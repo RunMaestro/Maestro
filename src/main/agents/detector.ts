@@ -495,6 +495,8 @@ export class AgentDetector {
 	private detectionInProgress: Promise<AgentConfig[]> | null = null;
 	private singleAgentCache: Map<string, AgentConfig> = new Map();
 	private singleAgentInProgress: Map<string, Promise<AgentConfig>> = new Map();
+	/** Bumped whenever customPaths or caches are invalidated so stale in-flight probes cannot publish. */
+	private detectionGeneration = 0;
 	private customPaths: Record<string, string> = {};
 	// Model discovery: provider ID, or Grok's ephemeral selected-context key.
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
@@ -525,9 +527,13 @@ export class AgentDetector {
 	 */
 	setCustomPaths(paths: Record<string, string>): void {
 		this.customPaths = paths;
-		// Clear cache when custom paths change
+		// Invalidate both completed caches and in-flight probes so a probe started
+		// before the edit cannot overwrite caches or be joined by post-edit callers.
+		this.detectionGeneration++;
 		this.cachedAgents = null;
+		this.detectionInProgress = null;
 		this.singleAgentCache.clear();
+		this.singleAgentInProgress.clear();
 		this.clearModelCache('grok');
 	}
 
@@ -552,12 +558,16 @@ export class AgentDetector {
 			return this.detectionInProgress;
 		}
 
-		// Start detection and track the promise
-		this.detectionInProgress = this.doDetectAgents();
+		// Start detection and track the promise for the current generation
+		const generation = this.detectionGeneration;
+		const run = this.doDetectAgents(generation);
+		this.detectionInProgress = run;
 		try {
-			return await this.detectionInProgress;
+			return await run;
 		} finally {
-			this.detectionInProgress = null;
+			if (this.detectionInProgress === run) {
+				this.detectionInProgress = null;
+			}
 		}
 	}
 
@@ -566,13 +576,16 @@ export class AgentDetector {
 	 */
 	private async detectSingleAgentDef(
 		agentDef: (typeof AGENT_DEFINITIONS)[number],
-		expandedEnv: NodeJS.ProcessEnv
+		expandedEnv: NodeJS.ProcessEnv,
+		generation: number = this.detectionGeneration
 	): Promise<AgentConfig> {
-		const cached = this.singleAgentCache.get(agentDef.id);
-		if (cached) return cached;
+		if (this.detectionGeneration === generation) {
+			const cached = this.singleAgentCache.get(agentDef.id);
+			if (cached) return cached;
 
-		const inFlight = this.singleAgentInProgress.get(agentDef.id);
-		if (inFlight) return inFlight;
+			const inFlight = this.singleAgentInProgress.get(agentDef.id);
+			if (inFlight) return inFlight;
+		}
 
 		const work = (async (): Promise<AgentConfig> => {
 			const customPath = this.customPaths[agentDef.id];
@@ -681,22 +694,28 @@ export class AgentDetector {
 				allPaths,
 				capabilities: getAgentCapabilities(agentDef.id),
 			};
-			this.singleAgentCache.set(agentDef.id, result);
+			if (this.detectionGeneration === generation) {
+				this.singleAgentCache.set(agentDef.id, result);
+			}
 			return result;
 		})();
 
-		this.singleAgentInProgress.set(agentDef.id, work);
+		if (this.detectionGeneration === generation) {
+			this.singleAgentInProgress.set(agentDef.id, work);
+		}
 		try {
 			return await work;
 		} finally {
-			this.singleAgentInProgress.delete(agentDef.id);
+			if (this.singleAgentInProgress.get(agentDef.id) === work) {
+				this.singleAgentInProgress.delete(agentDef.id);
+			}
 		}
 	}
 
 	/**
 	 * Internal method that performs the actual agent detection
 	 */
-	private async doDetectAgents(): Promise<AgentConfig[]> {
+	private async doDetectAgents(generation: number): Promise<AgentConfig[]> {
 		const expandedEnv = getExpandedEnv();
 
 		logger.info(`Agent detection starting. PATH: ${expandedEnv.PATH}`, LOG_CONTEXT);
@@ -704,7 +723,9 @@ export class AgentDetector {
 		// Probe all agent definitions in parallel so Windows PATH/where lookups
 		// overlap instead of serializing 14 sequential process spawns (~2.5s -> ~0.2s).
 		const agents = await Promise.all(
-			AGENT_DEFINITIONS.map((agentDef) => this.detectSingleAgentDef(agentDef, expandedEnv))
+			AGENT_DEFINITIONS.map((agentDef) =>
+				this.detectSingleAgentDef(agentDef, expandedEnv, generation)
+			)
 		);
 
 		const availableAgents = agents.filter((a) => a.available);
@@ -733,7 +754,9 @@ export class AgentDetector {
 			);
 		}
 
-		this.cachedAgents = agents;
+		if (this.detectionGeneration === generation) {
+			this.cachedAgents = agents;
+		}
 		return agents;
 	}
 
@@ -761,8 +784,11 @@ export class AgentDetector {
 	 * Clear the cache (useful if PATH changes)
 	 */
 	clearCache(): void {
+		this.detectionGeneration++;
 		this.cachedAgents = null;
+		this.detectionInProgress = null;
 		this.singleAgentCache.clear();
+		this.singleAgentInProgress.clear();
 	}
 
 	/**

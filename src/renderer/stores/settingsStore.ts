@@ -154,14 +154,15 @@ export async function loadSettingsStorePrompts(force = false): Promise<void> {
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
 	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
-		if (commitCmd.prompt && !force) {
-			// User has a non-empty custom prompt from AI Commands (old way) - migrate it
+		if (commitCmd.prompt && !force && !result.isModified) {
+			// User has a non-empty custom prompt from AI Commands (old way) and no
+			// newer commit-command customization exists yet - migrate it.
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
 			if (saveResult.success) {
 				cachedCommitCommandPrompt = commitCmd.prompt;
 			}
 		} else {
-			// First load (empty) or refresh - update store with loaded prompt
+			// First load (empty), existing customization, or refresh - sync store with loaded prompt
 			useSettingsStore.setState({
 				customAICommands: currentCommands.map((c) =>
 					c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
@@ -2178,15 +2179,17 @@ export async function loadAllSettings(): Promise<void> {
 	const pianolaAutoFixRevisionAtRead = ++pianolaAutoFixRevision;
 
 	try {
-		// Batch load all settings in a single IPC call
-		const allSettings = (await window.maestro.settings.getAll()) as Record<string, unknown>;
-
-		// Logger settings need separate calls (different IPC channel)
-		const savedLogLevel = await window.maestro.logger.getLogLevel();
-		// The native logger buffer is not exposed through the remote IPC bridge.
-		const savedMaxLogBuffer = isWebDesktop()
-			? undefined
-			: await window.maestro.logger.getMaxLogBuffer();
+		// Load settings, logger prefs, and the commit-command prompt in parallel so
+		// prompt migration ordering runs before customAICommands hydration without
+		// adding sequential round-trips to startup.
+		const [allSettings, savedLogLevel, savedMaxLogBuffer] = await Promise.all([
+			window.maestro.settings.getAll() as Promise<Record<string, unknown>>,
+			window.maestro.logger.getLogLevel(),
+			isWebDesktop() ? Promise.resolve(undefined) : window.maestro.logger.getMaxLogBuffer(),
+			typeof window.maestro?.prompts?.get === 'function'
+				? loadSettingsStorePrompts().catch(() => {})
+				: Promise.resolve(),
+		]);
 
 		// Build a single patch to apply to the store
 		const patch: Partial<SettingsStoreState> = {};

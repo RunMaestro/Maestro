@@ -141,14 +141,17 @@ export function useProgressiveRenderWindow(
 		prevTotalCountRef.current = totalCount;
 	}
 
-	// Keep the callback in a ref so a caller passing an inline closure doesn't
-	// cancel and reschedule the in-flight backfill tick on every render.
+	// Keep the callback and visible upper bound in refs so `expand()` always steps
+	// back from the clamped visible index even after the list shrinks (e.g. tool
+	// rows hidden) without re-creating the callback or resetting idle ticks.
 	const onBeforeExpandRef = useRef(onBeforeExpand);
 	onBeforeExpandRef.current = onBeforeExpand;
+	const maxStartIndexRef = useRef(Math.max(0, totalCount - initial));
+	maxStartIndexRef.current = Math.max(0, totalCount - initial);
 
 	const expand = useCallback(() => {
 		onBeforeExpandRef.current?.();
-		setStartIndex((prev) => Math.max(0, prev - chunk));
+		setStartIndex((prev) => Math.max(0, Math.min(prev, maxStartIndexRef.current) - chunk));
 	}, [chunk]);
 
 	const revealTo = useCallback((index: number) => {

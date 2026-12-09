@@ -152,6 +152,16 @@ export function LoginTerminal({
 	const fontSize = useSettingsStore((s) => s.fontSize);
 
 	const terminalRef = useRef<XTerminalHandle | null>(null);
+	// Track which ptySessionId's lazy XTerminal has mounted and attached its
+	// `process:data` listener before spawning the PTY, so early shell prompt
+	// and login output bytes are never dropped.
+	const [readyPtySessionId, setReadyPtySessionId] = useState<string | null>(null);
+	const readyPtySessionIdRef = useRef<string | null>(null);
+	const handleTerminalReady = useCallback((readyId: string) => {
+		if (readyPtySessionIdRef.current === readyId) return;
+		readyPtySessionIdRef.current = readyId;
+		setReadyPtySessionId(readyId);
+	}, []);
 	// Bumped per spawn so a superseded attempt (StrictMode remount, a new key)
 	// cannot type its login command into a shell that is being replaced.
 	const spawnGenerationRef = useRef(0);
@@ -242,6 +252,10 @@ export function LoginTerminal({
 	const spawnInputsRef = useRef({ commandLine, spawn });
 	spawnInputsRef.current = { commandLine, spawn };
 
+	useEffect(() => {
+		report('starting');
+	}, [ptySessionId, report]);
+
 	// Spawn the login shell, and tear it down when it is replaced or unmounted.
 	//
 	// Spawn and kill live in ONE effect on purpose. Split across two, React's
@@ -251,6 +265,7 @@ export function LoginTerminal({
 	// typed into. The guard is therefore a generation counter that the cleanup
 	// resets, so a remount always ends up with exactly one live shell.
 	useEffect(() => {
+		if (readyPtySessionId !== ptySessionId) return;
 		const { commandLine: command, spawn: inputs } = spawnInputsRef.current;
 		const generation = ++spawnGenerationRef.current;
 		let disposed = false;
@@ -309,7 +324,7 @@ export function LoginTerminal({
 				// Already gone - that is the desired end state either way.
 			});
 		};
-	}, [ptySessionId, flushPendingCommand, report]);
+	}, [ptySessionId, readyPtySessionId, flushPendingCommand, report]);
 
 	// The login shell exiting means the flow is over, one way or the other. A
 	// shell that dies without printing anything (a dropped SSH transport, a
@@ -380,7 +395,11 @@ export function LoginTerminal({
 					<XTerminal
 						ref={(handle) => {
 							terminalRef.current = handle;
+							if (handle) {
+								handleTerminalReady(ptySessionId);
+							}
 						}}
+						onReady={handleTerminalReady}
 						sessionId={ptySessionId}
 						theme={theme}
 						fontFamily={fontFamily}

@@ -519,8 +519,27 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		return startReopenedTabContentLoader();
 	}, []);
 	// --- fetchGitInfoInBackground ---
+	const resolveSessionSshRemoteId = (s: Session): string | undefined =>
+		s.sshRemoteId ||
+		(s.sessionSshRemoteConfig?.enabled ? s.sessionSshRemoteConfig.remoteId : undefined) ||
+		undefined;
+
+	const matchesGitTarget = (
+		s: Session,
+		targetCwd: string,
+		targetSshRemoteId: string | undefined
+	): boolean => s.cwd === targetCwd && resolveSessionSshRemoteId(s) === targetSshRemoteId;
+
 	const fetchGitInfoInBackground = useCallback(
 		async (sessionId: string, cwd: string, sshRemoteId: string | undefined) => {
+			// Snapshot the session's target before the async read so we can discard
+			// stale results if the user changes the agent's cwd or SSH host in flight.
+			const initialSession = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+			const expectedCwd = initialSession ? initialSession.cwd : cwd;
+			const expectedSshRemoteId = initialSession
+				? resolveSessionSshRemoteId(initialSession)
+				: sshRemoteId;
+
 			try {
 				const isGitRepo = await gitService.isRepo(cwd, sshRemoteId);
 
@@ -537,14 +556,14 @@ export function useSessionRestoration(): SessionRestorationReturn {
 
 				setSessions((prev) =>
 					prev.map((s) =>
-						s.id === sessionId
+						s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
 							? {
 									...s,
 									isGitRepo,
 									gitBranches,
 									gitTags,
 									gitRefsCacheTime,
-									sshConnectionFailed: false,
+									...(sshRemoteId ? { sshConnectionFailed: false } : {}),
 								}
 							: s
 					)
@@ -556,9 +575,15 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					undefined,
 					error
 				);
-				setSessions((prev) =>
-					prev.map((s) => (s.id === sessionId ? { ...s, sshConnectionFailed: true } : s))
-				);
+				if (sshRemoteId) {
+					setSessions((prev) =>
+						prev.map((s) =>
+							s.id === sessionId && matchesGitTarget(s, expectedCwd, expectedSshRemoteId)
+								? { ...s, sshConnectionFailed: true }
+								: s
+						)
+					);
+				}
 			}
 		},
 		[]
@@ -1281,6 +1306,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							void window.maestro.agents
 								.get(toolType, sshRemoteId)
 								.then((agent) => {
+									if (generation !== deferredLoadGeneration.current) return;
 									if (!agent) {
 										logger.error(
 											`[validateAgentInBackground] Agent not found for toolType: ${toolType}`
@@ -1288,7 +1314,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 										const idSet = new Set(sessionIds);
 										setSessions((prev) =>
 											prev.map((s) =>
-												idSet.has(s.id) ? { ...s, aiPid: -1, state: 'error' as SessionState } : s
+												idSet.has(s.id) &&
+												s.toolType === toolType &&
+												resolveSessionSshRemoteId(s) === sshRemoteId
+													? { ...s, aiPid: -1, state: 'error' as SessionState }
+													: s
 											)
 										);
 									}
@@ -1313,6 +1343,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							let cursor = 0;
 							const runWorker = async () => {
 								while (cursor < gitTargets.length) {
+									if (generation !== deferredLoadGeneration.current) return;
 									const target = gitTargets[cursor++];
 									if (target.sessionIds.length === 1 && target.sshRemoteId) {
 										await fetchGitInfoInBackground(
@@ -1334,10 +1365,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 											]);
 											gitRefsCacheTime = Date.now();
 										}
+										if (generation !== deferredLoadGeneration.current) return;
 										const idSet = new Set(target.sessionIds);
 										setSessions((prev) =>
 											prev.map((s) =>
-												idSet.has(s.id)
+												idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
 													? {
 															...s,
 															isGitRepo,
@@ -1351,6 +1383,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 										);
 									} catch (error) {
 										if (isExpectedBridgeError(error)) continue;
+										if (generation !== deferredLoadGeneration.current) return;
 										logger.warn(
 											`[fetchGitInfoInBackground] Failed to fetch git info for ${target.cwd}:`,
 											undefined,
@@ -1359,7 +1392,11 @@ export function useSessionRestoration(): SessionRestorationReturn {
 										if (target.sshRemoteId) {
 											const idSet = new Set(target.sessionIds);
 											setSessions((prev) =>
-												prev.map((s) => (idSet.has(s.id) ? { ...s, sshConnectionFailed: true } : s))
+												prev.map((s) =>
+													idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+														? { ...s, sshConnectionFailed: true }
+														: s
+												)
 											);
 										}
 									}

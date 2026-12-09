@@ -295,6 +295,14 @@ export function getPrompt(id: string): string {
 }
 
 /**
+ * Whether a prompt currently has a saved user customization.
+ */
+export function isPromptModified(id: string): boolean {
+	if (!initialized) return false;
+	return promptCache.get(id)?.isModified === true;
+}
+
+/**
  * Get all prompts with metadata (for UI display).
  */
 export function getAllPrompts(): CorePrompt[] {
