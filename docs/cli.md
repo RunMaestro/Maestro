@@ -2362,6 +2362,19 @@ maestro-cli claude-canary --json
 
 The canary runs only on an account that already has an authenticated usage snapshot, and needs the desktop app.
 
+### Claude Dialog Fixes (`harness-rules`)
+
+Claude Code sometimes adds or rewords a startup dialog, and a TUI-mode Claude agent then stalls on it. Maestro downloads signed dialog rules from runmaestro.ai to answer new dialogs without an app update (Settings, General, Updates, "Claude dialog fixes"). Checks run only while some Claude Code agent can run in TUI mode.
+
+```bash
+maestro-cli harness-rules            # setting, whether checks run and why, pack serial and expiry, rules in force, last check
+maestro-cli harness-rules check      # fetch now; exits 2 if the check fails or the pack is rejected
+maestro-cli harness-rules disable    # stop checking and delete the downloaded pack (enable turns it back on)
+maestro-cli harness-rules --json
+```
+
+Needs the desktop app.
+
 ### Shell Completions
 
 Generate a completion script for your shell and source it:

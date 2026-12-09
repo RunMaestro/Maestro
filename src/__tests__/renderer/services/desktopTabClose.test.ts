@@ -42,6 +42,8 @@ vi.mock('electron', () => ({
 vi.mock('../../../renderer/utils/runtimeContext', () => ({ isWebDesktop: () => true }));
 vi.mock('../../../renderer/stores/notificationStore', () => ({ notifyToast: vi.fn() }));
 
+const waitFor = <T>(cb: () => T) => vi.waitFor(cb, { interval: 5 });
+
 describe('desktop conversation lifecycle', () => {
 	beforeEach(() => {
 		resetTabHandlerStores();
@@ -161,7 +163,7 @@ describe('desktop conversation lifecycle', () => {
 			useSessionStore.setState({ sessions: [healed] });
 
 			useTabStore.getState().reopenClosedTab();
-			await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+			await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 			const reopened = getSession();
 			// Reopen mints a fresh local ID; focus and layout must use that ID.
 			const tabId =
@@ -206,7 +208,7 @@ describe('desktop conversation lifecycle', () => {
 				})
 		);
 		const pending = requestDesktopTabClose('session-1', tab.id, endWizard);
-		await vi.waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalled());
+		await waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalled());
 		expect(getLiveDraft(tab.id)).toBe('unsent');
 		expect(endWizard).not.toHaveBeenCalled();
 		expect(window.maestro.agentSessions.snapshotStarredTranscript).not.toHaveBeenCalled();
@@ -316,7 +318,7 @@ describe('desktop conversation lifecycle', () => {
 			});
 			// The same service is used by the keyboard handler and the store action.
 			useTabStore.getState().reopenClosedTab();
-			await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+			await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 			expect(window.maestro.web.requestReopenTab).toHaveBeenCalledWith('session-1', 'original');
 			expect(getSession().aiTabs.map((tab) => tab.id)).toEqual(['restored']);
 			expect(getSession().aiTabs[0].logs).toEqual([log]);
@@ -362,7 +364,7 @@ describe('desktop conversation lifecycle', () => {
 			return { tabId: 'restored' };
 		});
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(getSession().aiTabs[0]).toMatchObject({
 			logs: [cached, live],
 			saveToHistory: false,
@@ -403,13 +405,13 @@ describe('desktop conversation lifecycle', () => {
 					})
 			);
 			const closing = requestDesktopTabClose('session-1', 'original');
-			await vi.waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalledOnce());
+			await waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalledOnce());
 			// Both the store and keyboard path must enqueue behind the unconfirmed close.
 			useTabStore.getState().reopenClosedTab();
 			expect(window.maestro.web.requestReopenTab).not.toHaveBeenCalled();
 			confirm(true);
 			await closing;
-			await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+			await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 			expect(window.maestro.web.requestReopenTab).toHaveBeenCalledWith('session-1', 'original');
 			expect(getSession().unifiedClosedTabHistory).toEqual(olderHistory);
 			expect(getSession().filePreviewTabs).toEqual([]);
@@ -441,7 +443,7 @@ describe('desktop conversation lifecycle', () => {
 					})
 			);
 			reopenDesktopTabIfNeeded(getSession());
-			await vi.waitFor(() => expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce());
+			await waitFor(() => expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce());
 			// Desktop inventory exposes the canonical tab before the RPC response.
 			useSessionStore.setState({
 				sessions: [
@@ -459,7 +461,7 @@ describe('desktop conversation lifecycle', () => {
 			const images = edit === 'cleared' ? [] : ['new-image'];
 			updateAiTab('session-1', 'restored', (tab) => ({ ...tab, stagedImages: images }));
 			confirm({ tabId: 'restored' });
-			await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+			await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 			expect(getSession().aiTabs[0]).toMatchObject({
 				inputValue: text,
 				stagedImages: images,
@@ -494,7 +496,7 @@ describe('desktop conversation lifecycle', () => {
 				return { tabId: 'restored' };
 			});
 			reopenDesktopTabIfNeeded(getSession());
-			await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+			await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 			expect(getSession().aiTabs[0]).toMatchObject({
 				inputValue: field === 'text' ? 'new text' : 'saved draft',
 				stagedImages: field === 'images' ? ['new-image'] : ['saved-image'],
@@ -521,7 +523,7 @@ describe('desktop conversation lifecycle', () => {
 			return { tabId: 'restored' };
 		});
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
+		await waitFor(() => expect(getSession().unifiedClosedTabHistory).toEqual([]));
 		expect(getSession().aiTabs[0].inputValue).toBe('');
 	});
 
@@ -533,7 +535,7 @@ describe('desktop conversation lifecycle', () => {
 		});
 		await requestDesktopTabClose('session-1', 'original');
 		expect(reopenDesktopTabIfNeeded(getSession())).toBe(true);
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(getSession().deferredContent?.tabIds).toContain('restored');
 	});
 
@@ -541,11 +543,11 @@ describe('desktop conversation lifecycle', () => {
 		await requestDesktopTabClose('session-1', 'original');
 		window.maestro.web.requestReopenTab = vi.fn().mockResolvedValue(null);
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(notifyToast).toHaveBeenCalled());
+		await waitFor(() => expect(notifyToast).toHaveBeenCalled());
 		expect(getSession().unifiedClosedTabHistory[0].tab.id).toBe('original');
 		window.maestro.web.requestReopenTab = vi.fn().mockResolvedValue({ tabId: 'restored' });
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 	});
 
 	it('does not reopen the same entry twice when the shortcut is repeated before its reply', async () => {
@@ -553,7 +555,7 @@ describe('desktop conversation lifecycle', () => {
 		await requestDesktopTabClose('session-1', 'original');
 		reopenDesktopTabIfNeeded(getSession());
 		reopenDesktopTabIfNeeded(getSession());
-		await vi.waitFor(() => expect(getSession().activeTabId).toBe('restored'));
+		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce();
 		expect(getSession().unifiedClosedTabHistory.map((entry) => entry.tab.id)).toEqual(['other']);
 	});

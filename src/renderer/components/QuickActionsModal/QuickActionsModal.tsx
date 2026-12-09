@@ -36,7 +36,7 @@ import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { getOpenInLabel } from '../../utils/platformUtils';
 import { visibleAiTabs } from '../../utils/tabHelpers';
-import { useListNavigation } from '../../hooks';
+import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useUIStore } from '../../stores/uiStore';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import {
@@ -872,6 +872,7 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 			setQuickActionOpen,
 			shortcuts: {
 				toggleMarkdownMode: shortcuts.toggleMarkdownMode,
+				toggleChatRawText: shortcuts.toggleChatRawText,
 				showSnoozeList: shortcuts.showSnoozeList,
 				focusActiveTab: shortcuts.focusActiveTab,
 				clearTerminal: shortcuts.clearTerminal,

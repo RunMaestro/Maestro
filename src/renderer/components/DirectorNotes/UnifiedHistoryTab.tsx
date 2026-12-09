@@ -27,7 +27,8 @@ import {
 import type { PrecomputedGraphBucket } from '../History/ActivityGraph';
 import type { HistoryStats } from '../History';
 import { HistoryDetailModal } from '../HistoryDetailModal';
-import { useDebouncedValue, useListNavigation, useThrottledCallback } from '../../hooks';
+import { useDebouncedValue, useThrottledCallback } from '../../hooks/utils/useThrottle';
+import { useListNavigation } from '../../hooks/keyboard/useListNavigation';
 import { useHistoryPagination } from '../../hooks/history/useHistoryPagination';
 import type { PaginatedPage } from '../../hooks/history/useHistoryPagination';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';

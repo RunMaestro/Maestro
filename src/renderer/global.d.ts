@@ -330,6 +330,7 @@ import type { WebUserPublic } from '../shared/webLogin';
 import type { ComputerHistoryApi } from '../main/preload/computerHistory';
 import type { FederationApi } from '../main/preload/federation';
 import type { MaestroRunApi } from '../main/preload/maestroRun';
+import type { HarnessRulesApi } from '../main/preload/harnessRules';
 import type { JourneyApi } from '../main/preload/journey';
 import type { DataviewApi } from '../main/preload/dataview';
 import type {
@@ -2312,6 +2313,11 @@ interface MaestroAPI {
 	 * the readiness that gates its system-prompt section).
 	 */
 	maestroRun: MaestroRunApi;
+	/**
+	 * Harness rules: signed Claude TUI dialog fixes downloaded from runmaestro.ai
+	 * (status, a forced check, and the check a failed TUI turn asks for).
+	 */
+	harnessRules: HarnessRulesApi;
 	/**
 	 * Dataview (DQL queries against the main-process vault index, index status and
 	 * rebuild, and the `dataview:changed` push). The web-desktop bridge forwards it.

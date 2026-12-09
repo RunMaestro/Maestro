@@ -168,8 +168,8 @@ export function sqliteFileReplacedMessage(filePath: string): string {
  */
 export interface SqliteWriteTarget {
 	filePath: string;
-	dev: number;
-	ino: number;
+	dev: bigint;
+	ino: bigint;
 }
 
 /**
@@ -180,7 +180,7 @@ export interface SqliteWriteTarget {
  * connection.
  */
 export function openWritableSqliteTarget(target: SqliteWriteTarget): Database.Database {
-	const stat = statSync(target.filePath);
+	const stat = statSync(target.filePath, { bigint: true });
 	if (stat.dev !== target.dev || stat.ino !== target.ino) {
 		throw new Error(sqliteFileReplacedMessage(target.filePath));
 	}

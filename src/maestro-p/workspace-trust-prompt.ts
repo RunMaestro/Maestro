@@ -25,27 +25,11 @@
 // "Yes, I trust this folder" on the startup screen, and answering that quote
 // held `ready` until every turn failed as ready_timeout.
 
-import { readDialogShape, type DialogShape } from './dialog-shape';
+import { builtInHarnessRule } from '../shared/harness-rules/builtInRules';
+import { readDialogShape } from './dialog-shape';
 
-/**
- * Wording of the dialog, in raw or ANSI-stripped-without-padding output. Only the
- * cheap check that decides whether to replay the screen and read its shape.
- */
-export const WORKSPACE_TRUST_PROMPT_REGEX =
-	/Accessing\s*workspace|Quick\s*safety\s*check|trust\s*this\s*folder|Yes,?\s*I\s*trust/i;
-
-/** The confirming option under the `❯` selector. */
-export const WORKSPACE_TRUST_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*I\s*trust/gi;
-
-/** The refusing option under the `❯` selector. */
-export const WORKSPACE_TRUST_SELECTOR_NO_REGEX = /❯\s*(?:\d+\.\s*)?No,?\s*exit/gi;
-
-const WORKSPACE_TRUST_DIALOG_SHAPE: DialogShape = {
-	heading: /^[\s│]*(?:Accessing\s*workspace|Quick\s*safety\s*check)/i,
-	option:
-		/^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:Yes,?\s*I\s*trust\s*this\s*folder|No,?\s*exit)[\s│]*$/i,
-	target: /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*I\s*trust\s*this\s*folder[\s│]*$/i,
-};
+// The built-in `workspace-trust` harness rule (src/shared/harness-rules/builtInRules.ts).
+const WORKSPACE_TRUST_DIALOG_SHAPE = builtInHarnessRule('workspace-trust').shape;
 
 /**
  * What `screen` (a replayed grid) shows of claude's workspace-trust dialog, read

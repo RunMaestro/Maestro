@@ -6,22 +6,23 @@ Essential guidance for working with this codebase. This file is loaded into ever
 
 None of these load automatically. Read the one that matches the task before you start; do not read them all.
 
-| Document                                         | Read it before...                                                                                                                                                   |
-| ------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [[CLAUDE-PATTERNS.md]]                           | Touching process management, modals, themes, tabs, the execution queue, Auto Run, SSH spawns, error handling, or Encore gating. Also holds the debugging checklists |
-| [[CLAUDE-IPC.md]]                                | Adding or calling a `window.maestro.*` API                                                                                                                          |
-| [[CLAUDE-PERFORMANCE.md]]                        | Performance-sensitive renderer work (React optimization, debouncing, batching) or capturing a perf trace                                                            |
-| [[CLAUDE-WIZARD.md]]                             | Editing the Onboarding Wizard, Inline Wizard, or Tour System                                                                                                        |
-| [[CLAUDE-FEATURES.md]]                           | Editing the Usage Dashboard or Document Graph                                                                                                                       |
-| [[CLAUDE-AGENTS.md]]                             | Adding or changing a provider, or looking up what a provider supports                                                                                               |
-| [[CLAUDE-SESSION.md]]                            | Touching the `Session` interface (the agent data model)                                                                                                             |
-| [[CLAUDE-PLATFORM.md]]                           | Anything path-, shell-, or OS-specific (Windows, Linux, macOS, SSH remote)                                                                                          |
-| [[CLAUDE-CUE.md]]                                | Editing `src/main/cue/` (architecture, dispatch flow, lifecycle, gotchas)                                                                                           |
-| [[CLAUDE-PLUGINS.md]]                            | Editing `src/main/plugins/` or `src/shared/plugins/` (tiers, sandbox, broker, capabilities, signing, trust model)                                                   |
-| [[CLAUDE-SETTINGS.md]]                           | Editing `src/renderer/components/Settings/` or adding a setting (style guide plus the registration checklist)                                                       |
-| [FEDERATION.md](docs/agent-guides/FEDERATION.md) | Adding or changing any agent or tab setting, or a feature that acts on an agent: every one needs a Federation decision (shared, personal, machine)                  |
-| [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md)       | Integrating a new agent end to end                                                                                                                                  |
-| [SMOKE-TEST.md](docs/agent-guides/SMOKE-TEST.md) | Any "smoke test" request, or verifying a build or branch on a running app: the whole checklist, every time                                                          |
+| Document                                               | Read it before...                                                                                                                                                   |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [[CLAUDE-PATTERNS.md]]                                 | Touching process management, modals, themes, tabs, the execution queue, Auto Run, SSH spawns, error handling, or Encore gating. Also holds the debugging checklists |
+| [[CLAUDE-IPC.md]]                                      | Adding or calling a `window.maestro.*` API                                                                                                                          |
+| [[CLAUDE-PERFORMANCE.md]]                              | Performance-sensitive renderer work (React optimization, debouncing, batching) or capturing a perf trace                                                            |
+| [[CLAUDE-WIZARD.md]]                                   | Editing the Onboarding Wizard, Inline Wizard, or Tour System                                                                                                        |
+| [[CLAUDE-FEATURES.md]]                                 | Editing the Usage Dashboard or Document Graph                                                                                                                       |
+| [[CLAUDE-AGENTS.md]]                                   | Adding or changing a provider, or looking up what a provider supports                                                                                               |
+| [[CLAUDE-SESSION.md]]                                  | Touching the `Session` interface (the agent data model)                                                                                                             |
+| [[CLAUDE-PLATFORM.md]]                                 | Anything path-, shell-, or OS-specific (Windows, Linux, macOS, SSH remote)                                                                                          |
+| [[CLAUDE-CUE.md]]                                      | Editing `src/main/cue/` (architecture, dispatch flow, lifecycle, gotchas)                                                                                           |
+| [[CLAUDE-PLUGINS.md]]                                  | Editing `src/main/plugins/` or `src/shared/plugins/` (tiers, sandbox, broker, capabilities, signing, trust model)                                                   |
+| [[CLAUDE-SETTINGS.md]]                                 | Editing `src/renderer/components/Settings/` or adding a setting (style guide plus the registration checklist)                                                       |
+| [FEDERATION.md](docs/agent-guides/FEDERATION.md)       | Adding or changing any agent or tab setting, or a feature that acts on an agent: every one needs a Federation decision (shared, personal, machine)                  |
+| [PROVIDER-SUPPORT.md](PROVIDER-SUPPORT.md)             | Integrating a new agent end to end                                                                                                                                  |
+| [SMOKE-TEST.md](docs/agent-guides/SMOKE-TEST.md)       | Any "smoke test" request, or verifying a build or branch on a running app: the whole checklist, every time                                                          |
+| [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md) | Adding or modifying tests: what earns a test, picking `node-renderer` vs `jsdom`, shared mocks, and Windows/CI speed rules                                          |
 
 ---
 
@@ -29,33 +30,34 @@ None of these load automatically. Read the one that matches the task before you 
 
 **MANDATORY:** Before creating any new utility function, helper, hook, component, type, or constant, check the guide docs in `docs/agent-guides/` to see if it already exists. Duplicated code is the #1 source of maintenance burden in this codebase - there are already grep-verified instances of 20+ duplicate format helpers, 60+ ad-hoc mock factories, and 500+ manual modal-layer registrations. Don't add to the pile.
 
-| Before creating...                                 | Check this guide first                                           |
-| -------------------------------------------------- | ---------------------------------------------------------------- |
-| Utility function (formatting, IDs, paths, strings) | [SHARED-UTILS.md](docs/agent-guides/SHARED-UTILS.md)             |
-| IPC handler or preload bridge                      | [IPC-PATTERNS.md](docs/agent-guides/IPC-PATTERNS.md)             |
-| Store action, selector, or hook                    | [STATE-PATTERNS.md](docs/agent-guides/STATE-PATTERNS.md)         |
-| Agent parser, storage, or error pattern            | [AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)               |
-| UI component, modal, or theme usage                | [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)               |
-| Stat card, chart, sparkline, or input control      | [WIDGET-LIBRARY.md](docs/agent-guides/WIDGET-LIBRARY.md)         |
-| Test mock, factory, or setup pattern               | [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md)           |
-| Renderer service or constant                       | [RENDERER-SERVICES.md](docs/agent-guides/RENDERER-SERVICES.md)   |
-| Process spawning or listener                       | [PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)         |
-| Browser (web-desktop) UI, PWA, or touch hook       | [WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)                 |
-| CLI command or playbook feature                    | [CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)           |
-| CLI verb mirroring a point-and-click action        | [CLI-UI-PARITY.md](docs/agent-guides/CLI-UI-PARITY.md)           |
-| Group chat (or Symphony, a separate feature)       | [GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)                 |
-| Stats, analytics, or dashboard                     | [STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)       |
-| Prompt template or SpecKit/OpenSpec                | [PROMPTS-SPECS.md](docs/agent-guides/PROMPTS-SPECS.md)           |
-| Cue pipeline feature                               | [CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)             |
-| App lifecycle, updater, or power mgmt              | [MAIN-LIFECYCLE.md](docs/agent-guides/MAIN-LIFECYCLE.md)         |
-| Plugin, sandbox capability, or contribution        | [PLUGIN-DEVELOPMENT.md](docs/agent-guides/PLUGIN-DEVELOPMENT.md) |
-| React context, renderer type, or Symphony runner   | [REMAINING-SYSTEMS.md](docs/agent-guides/REMAINING-SYSTEMS.md)   |
-| Release step, tag, bump, or announcement           | [RELEASE-RUNBOOK.md](docs/agent-guides/RELEASE-RUNBOOK.md)       |
-| Vulnerability report, advisory, CVE, or credit     | [SECURITY-RUNBOOK.md](docs/agent-guides/SECURITY-RUNBOOK.md)     |
-| Plugin media isolation or a bounded native tool    | [PLUGIN-MEDIA-TOOLS.md](docs/agent-guides/PLUGIN-MEDIA-TOOLS.md) |
-| Docs or site screenshot                            | [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) |
-| Dataview query, vault index, or DataviewJS sandbox | [DATAVIEW.md](docs/agent-guides/DATAVIEW.md)                     |
-| Agent or tab setting, or an action on an agent     | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
+| Before creating...                                              | Check this guide first                                           |
+| --------------------------------------------------------------- | ---------------------------------------------------------------- |
+| Utility function (formatting, IDs, paths, strings)              | [SHARED-UTILS.md](docs/agent-guides/SHARED-UTILS.md)             |
+| IPC handler or preload bridge                                   | [IPC-PATTERNS.md](docs/agent-guides/IPC-PATTERNS.md)             |
+| Store action, selector, or hook                                 | [STATE-PATTERNS.md](docs/agent-guides/STATE-PATTERNS.md)         |
+| Agent parser, storage, or error pattern                         | [AGENT-INFRA.md](docs/agent-guides/AGENT-INFRA.md)               |
+| UI component, modal, or theme usage                             | [UI-PATTERNS.md](docs/agent-guides/UI-PATTERNS.md)               |
+| Stat card, chart, sparkline, or input control                   | [WIDGET-LIBRARY.md](docs/agent-guides/WIDGET-LIBRARY.md)         |
+| Test suite, mock, factory, or `jsdom` vs `node-renderer` choice | [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md)           |
+| Renderer service or constant                                    | [RENDERER-SERVICES.md](docs/agent-guides/RENDERER-SERVICES.md)   |
+| Process spawning or listener                                    | [PROCESS-SYSTEM.md](docs/agent-guides/PROCESS-SYSTEM.md)         |
+| Browser (web-desktop) UI, PWA, or touch hook                    | [WEB-MOBILE.md](docs/agent-guides/WEB-MOBILE.md)                 |
+| CLI command or playbook feature                                 | [CLI-PLAYBOOKS.md](docs/agent-guides/CLI-PLAYBOOKS.md)           |
+| CLI verb mirroring a point-and-click action                     | [CLI-UI-PARITY.md](docs/agent-guides/CLI-UI-PARITY.md)           |
+| Group chat (or Symphony, a separate feature)                    | [GROUP-CHAT.md](docs/agent-guides/GROUP-CHAT.md)                 |
+| Stats, analytics, or dashboard                                  | [STATS-ANALYTICS.md](docs/agent-guides/STATS-ANALYTICS.md)       |
+| Prompt template or SpecKit/OpenSpec                             | [PROMPTS-SPECS.md](docs/agent-guides/PROMPTS-SPECS.md)           |
+| Cue pipeline feature                                            | [CUE-PIPELINE.md](docs/agent-guides/CUE-PIPELINE.md)             |
+| App lifecycle, updater, or power mgmt                           | [MAIN-LIFECYCLE.md](docs/agent-guides/MAIN-LIFECYCLE.md)         |
+| Plugin, sandbox capability, or contribution                     | [PLUGIN-DEVELOPMENT.md](docs/agent-guides/PLUGIN-DEVELOPMENT.md) |
+| React context, renderer type, or Symphony runner                | [REMAINING-SYSTEMS.md](docs/agent-guides/REMAINING-SYSTEMS.md)   |
+| Release step, tag, bump, or announcement                        | [RELEASE-RUNBOOK.md](docs/agent-guides/RELEASE-RUNBOOK.md)       |
+| Vulnerability report, advisory, CVE, or credit                  | [SECURITY-RUNBOOK.md](docs/agent-guides/SECURITY-RUNBOOK.md)     |
+| Plugin media isolation or a bounded native tool                 | [PLUGIN-MEDIA-TOOLS.md](docs/agent-guides/PLUGIN-MEDIA-TOOLS.md) |
+| Docs or site screenshot                                         | [SCREENSHOT-CAPTURE.md](docs/agent-guides/SCREENSHOT-CAPTURE.md) |
+| Dataview query, vault index, or DataviewJS sandbox              | [DATAVIEW.md](docs/agent-guides/DATAVIEW.md)                     |
+| Agent or tab setting, or an action on an agent                  | [FEDERATION.md](docs/agent-guides/FEDERATION.md)                 |
+| Claude TUI dialog rule or harness rules pack                    | [HARNESS-RULES.md](docs/agent-guides/HARNESS-RULES.md)           |
 
 ### Commonly-reimplemented functions (do NOT add new copies)
 
@@ -236,6 +238,7 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Whether a prompt fits on the command line:** `promptExceedsArgvLimit()`, `windowsCommandLineLength()`, `windowsQuotedArgLength()`, `WINDOWS_PROMPT_ARGV_MAX_CHARS`, `POSIX_PROMPT_ARGV_MAX_BYTES` in `src/shared/maestro-lib/launch/prompt-delivery.ts` (Windows: as libuv quotes it; POSIX: UTF-8 bytes)
 - **Writing a prompt to a CLI's stdin (raw text or a message envelope):** `encodeStdinPrompt()` in `src/shared/maestro-lib/launch/prompt-delivery.ts`, over a definition's `stdinPromptArgs` / `stdinPromptEncoder`
 - **Pre-answering a provider's folder-trust question:** `folderTrustEnv()`, `ensureFolderTrust()`, `buildRemoteFolderTrustLine()`, `applyFolderTrustFile()` in `src/shared/maestro-lib/launch/folder-trust.ts`
+- **Answering a Claude TUI startup dialog (harness rules, built-in and downloaded):** `BUILT_IN_HARNESS_RULES`, `mergeHarnessRules()`, `verifyHarnessRulesPack()`, `resolveHarnessRules()`, `harnessRulesSpawnEnv()` in `src/shared/harness-rules/`; `readDialogSelection()` in `src/maestro-p/dialog-shape.ts`
 - **Joining a provider's partial text into an answer:** `streamsTokenDeltaText()` in `src/shared/agentConstants.ts`
 - **Which partial text is a thinking chunk:** `partialTextRoute(provider, isReasoning)` in `src/shared/maestro-lib/turns/turn-events.ts`
 - **Starting, streaming, stopping and resuming an agent turn:** `startTurn()` in `src/shared/maestro-lib/run/start-turn.ts`, `runTurn()` / `runToCompletion()` in `src/shared/maestro-lib/run/run-to-completion.ts`, `planSessionTurn()` in `src/shared/maestro-lib/run/session.ts`
@@ -1035,6 +1038,15 @@ Any feature that spawns an agent process (context grooming, group chat, batch op
 - Use the agent's own type (never hardcode `claude-code`), its `binaryName` on the remote, and pass `customPath`, `customArgs`, `customEnvVars`, `customModel`, and `customEffort` through.
 
 Full pattern, the two SSH identifiers, and CLI parity: [[CLAUDE-PATTERNS.md]] §10.
+
+### Testing Discipline (High-Signal, Low-Overhead)
+
+Write tests that catch real regressions and keep CI fast on Windows and Linux. Read [TEST-PATTERNS.md](docs/agent-guides/TEST-PATTERNS.md) before adding a new test file.
+
+- **Test behavior, not line coverage.** Target state transitions, invariants, security/trust boundaries, persistence/recovery, IPC/CLI contracts, and bug regressions. Skip static-copy, CSS/token, constant/type-shape, "renders without crashing" component boilerplate, and mock-mirroring pass-through suites.
+- **Prefer Node over `jsdom`.** Extract non-trivial logic out of React components into pure helpers, services, or Zustand store actions. Renderer `.test.ts` files default to `node-renderer` (`pool: 'threads'`, zero DOM startup); only add a `.test.ts` path to `rendererJsdomTs` in `vitest.node-renderer.mts` if it genuinely needs a DOM (`renderHook`, `document.*`) or mutates `process.env`. Reserve `jsdom` (~2.4s/file boot on Windows CI) for real DOM, keyboard, focus, or React interaction behavior.
+- **Keep every suite fast and isolated.** Import defining modules directly instead of barrel files (`renderer/hooks`); use `vi.useFakeTimers()` instead of real sleeps; pass `{ interval: 5 }` to `vi.waitFor` for fast in-memory state; put temp dirs in `os.tmpdir()` and keep disk fixtures compact (never weaken production durability).
+- **Reuse shared test helpers.** Use `setup-maestro-mock.ts` (loaded automatically via `setup.ts` and `setup-node-renderer.ts`), `resetAllStores()` / `resetStore()`, `nodeSqliteBetterSqlite3Mock()`, and `isolateAgentEnv()`.
 
 ---
 

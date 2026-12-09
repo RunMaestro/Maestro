@@ -99,6 +99,13 @@ import {
 	TRUST_REPAINT_WAIT_MS,
 	TuiDriver,
 } from '../../maestro-p/tui-driver';
+import {
+	BUILT_IN_HARNESS_RULES,
+	mergeHarnessRules,
+	parseHarnessRule,
+	type HarnessDialogRule,
+	type HarnessRuleWire,
+} from '../../shared/harness-rules';
 
 // claude 2.1.339's workspace-trust dialog as the PTY delivered it (a folder it
 // had not seen, "No, exit" highlighted). Only the folder path is renamed.
@@ -144,6 +151,17 @@ async function makeDriver(): Promise<TuiDriver> {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
+
+// claude (Ink) repaints a frame by moving the cursor up to its top and erasing
+// each row before drawing it, so a repaint never leaves the old row's tail. A
+// fixture that overwrites a row with a bare `\r` leaves that tail behind
+// ("❯ Change loginCode"), which no real screen shows.
+function inkFrame(rows: string[]): string {
+	return `${rows.map((row) => `\x1b[2K${row}`).join('\r\n')}\r\n`;
+}
+function inkRepaint(rowsUp: number, rows: string[]): string {
+	return `\x1b[${rowsUp}A\r${inkFrame(rows)}`;
+}
 
 describe('TuiDriver', () => {
 	beforeEach(() => {
@@ -463,18 +481,33 @@ describe('TuiDriver', () => {
 		});
 
 		it('selects "Yes" again when a re-render snaps the selector back to "No"', async () => {
+			// The same dialog as real rows: its heading, then the two options read
+			// off the fixtures above, repainted whole the way claude does it.
+			const heading = PROMPT_ON_NO.split('\r')[0];
+			const [noRow, yesRow] = REPAINT_ON_NO.replace(/\r\n$/, '')
+				.split('\r')
+				.map((row) => row.replace(/^[❯ ]/, '').trim());
+			const frame = (onYes: boolean) => [
+				heading,
+				'',
+				onYes ? `  ${noRow}` : `❯ ${noRow}`,
+				onYes ? `❯ ${yesRow}` : `  ${yesRow}`,
+				'',
+				'Enter to confirm · Esc to exit',
+			];
+			const rows = frame(false).length;
 			await makeDriver();
-			feed(PROMPT_ON_NO);
+			feed(inkFrame(frame(false)));
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
-			feed(REPAINT_ON_YES);
+			feed(inkRepaint(rows, frame(true)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS - 100);
 
-			feed(REPAINT_ON_NO);
+			feed(inkRepaint(rows, frame(false)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
-			// The pending Enter was cancelled: it would have confirmed "No, exit".
+			// The pending Enter was cancelled: it would have confirmed "No".
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 
-			feed(REPAINT_ON_YES);
+			feed(inkRepaint(rows, frame(true)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
 		});
@@ -793,7 +826,15 @@ describe('TuiDriver', () => {
 			);
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
-			feed('No, start without it\r❯ Yes, add it\r\n');
+			// Options and footer repainted in place, cursor up from below the footer.
+			feed(
+				inkRepaint(4, [
+					'  No, start without it',
+					'❯ Yes, add it',
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\r']);
 			expect(accepted).toHaveBeenCalledTimes(1);
@@ -917,13 +958,18 @@ describe('TuiDriver', () => {
 			vi.advanceTimersByTime(1);
 			expect(writes()).toEqual(['\x1b[B']);
 
-			feed('  Exit Claude Code\r❯ Change login\r\n');
+			// Options and footer repainted in place, cursor up from below the footer.
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(inkRepaint(5, [...options(1), '', 'Enter to confirm · Esc to exit']));
 			// "Change login" is not the answer either, so another Down and no Enter.
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 
-			feed('  Change login\r❯ Copy to someone@example.com and continue\r\n');
+			feed(inkRepaint(5, [...options(2), '', 'Enter to confirm · Esc to exit']));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
 			expect(accepted).toHaveBeenCalledTimes(1);
@@ -977,6 +1023,122 @@ describe('TuiDriver', () => {
 
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
+		});
+	});
+
+	describe('harness rules (downloaded dialog rules, one answering path)', () => {
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+		const packRule = (wire: HarnessRuleWire): HarnessDialogRule => {
+			const parsed = parseHarnessRule(wire, 'pack');
+			if (!('rule' in parsed)) throw new Error(parsed.skip.reason);
+			return parsed.rule;
+		};
+		const OPTION = String.raw`^[\s│]*(?:[›❯]\s*)?`;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeRulesDriver(
+			dialogRules: readonly HarnessDialogRule[],
+			args: string[] = []
+		): Promise<TuiDriver> {
+			const driver = new TuiDriver({ binPath: 'claude', args, cwd: '/work', env: {}, dialogRules });
+			await driver.start();
+			return driver;
+		}
+
+		it('dismisses a downloaded dismiss-dialog rule with Esc and reports it answered', async () => {
+			const notice = packRule({
+				id: 'release-notice',
+				kind: 'dismiss-dialog',
+				heading: String.raw`^[\s│]*A new release notice`,
+				option: `${OPTION}(?:Got it|Show me)[\\s│]*$`,
+			});
+			const driver = await makeRulesDriver([...BUILT_IN_HARNESS_RULES, notice]);
+			const answered = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('dialog-answered', answered);
+			driver.on('ready', readyHandler);
+
+			feed(inkFrame(['A new release notice', '', '❯ Got it', '  Show me', '', 'Esc to exit']));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 1);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(writes()).toEqual(['\x1b']);
+			expect(answered).toHaveBeenCalledWith('release-notice');
+			// The dialog's own selector never reads as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+		});
+
+		it('answers a built-in dialog with the downloaded rule that replaces it', async () => {
+			// A pack moves the account-switch answer to "Change login" for this
+			// Claude Code: the driver follows the pack, not the built-in target.
+			const replacer = packRule({
+				id: 'account-switch-v2',
+				kind: 'select-dialog',
+				replaces: 'account-switch',
+				heading: String.raw`^[\s│]*This session belongs to another account`,
+				option: `${OPTION}(?:Exit Claude Code|Change login|Copy to .+ and continue)[\\s│]*$`,
+				target: `${OPTION}Change login[\\s│]*$`,
+			});
+			const { rules } = mergeHarnessRules(BUILT_IN_HARNESS_RULES, [replacer], {
+				claudeVersion: '2.1.400',
+				maestroVersion: '1.1.4',
+			});
+			const driver = await makeRulesDriver(rules, ['--resume', 'abc']);
+			const legacy = vi.fn();
+			const answered = vi.fn();
+			driver.on('account-switch-accepted', legacy);
+			driver.on('dialog-answered', answered);
+
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					...options(0),
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(5, [...options(1), '', 'Enter to confirm · Esc to exit']));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			// Confirmed on "Change login": no second Down toward the built-in target.
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(answered).toHaveBeenCalledWith('account-switch-v2');
+			// Callers keyed on the built-in's event still hear it.
+			expect(legacy).toHaveBeenCalledTimes(1);
+		});
+
+		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
+			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
+			const answered = vi.fn();
+			driver.on('dialog-answered', answered);
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					...options(2),
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\r']);
+			expect(answered).toHaveBeenCalledWith('account-switch');
 		});
 	});
 

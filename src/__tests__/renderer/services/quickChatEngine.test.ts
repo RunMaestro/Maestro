@@ -122,10 +122,13 @@ function sent(messages: QuickChatMessage[] = buildQuickChatSnapshot().messages) 
 	return messages.filter((m) => m.role === 'user');
 }
 
+const waitFor = <T>(cb: () => T, opts?: { timeout?: number }) =>
+	vi.waitFor(cb, { interval: 5, ...opts });
+
 /** Send a message and wait for a tab to be found for it. */
 async function send(text: string) {
 	const result = await runQuickChatCommand({ type: 'send', text });
-	await vi.waitFor(() => {
+	await waitFor(() => {
 		expect(sent().at(-1)?.route?.status).not.toBe('searching');
 	});
 	return { result, message: sent().at(-1)!, snapshot: buildQuickChatSnapshot() };
@@ -288,7 +291,7 @@ describe('send', () => {
 		expect(session('b').aiTabs).toHaveLength(1);
 
 		found({ kind: 'new' });
-		await vi.waitFor(() => expect(sent()[0].route?.status).toBe('running'));
+		await waitFor(() => expect(sent()[0].route?.status).toBe('running'));
 	});
 
 	it('follows its tab after the agent moves to another account between messages', async () => {
@@ -448,7 +451,7 @@ describe('send', () => {
 		await runQuickChatCommand({ type: 'send', text: 'two' });
 		found({ kind: 'new' });
 
-		await vi.waitFor(() => expect(sent().every((m) => m.route?.tabId)).toBe(true));
+		await waitFor(() => expect(sent().every((m) => m.route?.tabId)).toBe(true));
 		expect(routeQuickChatMessage).toHaveBeenCalledTimes(1);
 		const [one, two] = sent();
 		expect(two.route!.tabId).toBe(one.route!.tabId);
@@ -553,7 +556,7 @@ describe('a queued message runs when its own tab is free', () => {
 		// Its tab finishes. Another tab is still busy, so the agent's queue holds
 		// every write-mode item; the chat's rule is per tab.
 		patchTab('b', 'b-main', () => ({ state: 'idle' }));
-		await vi.waitFor(() => expect(sent()[0].route?.status).toBe('running'));
+		await waitFor(() => expect(sent()[0].route?.status).toBe('running'));
 
 		expect(session('b').executionQueue).toEqual([]);
 		expect(tab('b', 'b-main').logs.at(-1)).toMatchObject({
@@ -884,21 +887,25 @@ describe('new chat', () => {
 		expect(message.route!.status).toBe('running');
 		const chatId = buildQuickChatSnapshot().chatId;
 
-		const result = await runQuickChatCommand({ type: 'new' });
-		expect(result.snapshot.messages).toEqual([]);
-		expect(window.maestro.process.interrupt).not.toHaveBeenCalled();
-		expect(tab('b', tabId)).toMatchObject({ hidden: true, state: 'busy' });
+		vi.useFakeTimers();
+		try {
+			const result = await runQuickChatCommand({ type: 'new' });
+			expect(result.snapshot.messages).toEqual([]);
+			expect(window.maestro.process.interrupt).not.toHaveBeenCalled();
+			expect(tab('b', tabId)).toMatchObject({ hidden: true, state: 'busy' });
 
-		vi.mocked(window.maestro.quickChat.saveRecent).mockClear();
-		reply('b', tabId, 'Here is the plan');
-		await vi.waitFor(() => expect(session('b').aiTabs.some((t) => t.id === tabId)).toBe(false), {
-			timeout: 3000,
-		});
-		// The finished reply reached the recent chats list before its tab went.
-		const saved = vi.mocked(window.maestro.quickChat.saveRecent).mock.calls.at(-1)![0];
-		expect(saved.id).toBe(chatId);
-		expect(saved.turns[0].reply.map((m) => m.text)).toEqual(['Here is the plan']);
-		expect(session('b').closedTabHistory).toEqual([]);
+			vi.mocked(window.maestro.quickChat.saveRecent).mockClear();
+			reply('b', tabId, 'Here is the plan');
+			await vi.advanceTimersByTimeAsync(1_200);
+			expect(session('b').aiTabs.some((t) => t.id === tabId)).toBe(false);
+			// The finished reply reached the recent chats list before its tab went.
+			const saved = vi.mocked(window.maestro.quickChat.saveRecent).mock.calls.at(-1)![0];
+			expect(saved.id).toBe(chatId);
+			expect(saved.turns[0].reply.map((m) => m.text)).toEqual(['Here is the plan']);
+			expect(session('b').closedTabHistory).toEqual([]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('runs a new chat beside the old one still replying', async () => {
@@ -921,7 +928,7 @@ describe('new chat', () => {
 		await runQuickChatCommand({ type: 'new' });
 
 		found({ kind: 'new' });
-		await vi.waitFor(() => expect(useAgentStore.getState().processQueuedItem).toHaveBeenCalled());
+		await waitFor(() => expect(useAgentStore.getState().processQueuedItem).toHaveBeenCalled());
 		const added = session('b').aiTabs.find((t) => t.id !== 'b-main')!;
 		expect(added).toMatchObject({ hidden: true, quickChat: true });
 		// It went to the old chat, not the one now in the window.
@@ -932,22 +939,28 @@ describe('new chat', () => {
 		const { message } = await send('plan the trip');
 		const tabId = message.route!.tabId!;
 		const chatId = buildQuickChatSnapshot().chatId!;
-		await runQuickChatCommand({ type: 'new' });
 
-		vi.mocked(window.maestro.quickChat.getRecent).mockClear();
-		const result = await runQuickChatCommand({ type: 'recall', chatId });
-		expect(result.ok).toBe(true);
-		expect(window.maestro.quickChat.getRecent).not.toHaveBeenCalled();
-		expect(sent(result.snapshot.messages)[0].route).toMatchObject({ status: 'running', tabId });
+		vi.useFakeTimers();
+		try {
+			await runQuickChatCommand({ type: 'new' });
 
-		// Finishing no longer retires it: it is the chat in the window again.
-		reply('b', tabId, 'Here is the plan');
-		await new Promise((resolve) => setTimeout(resolve, 1_200));
-		expect(tab('b', tabId)).toMatchObject({ hidden: true });
-		expect(buildQuickChatSnapshot().messages.map((m) => m.text)).toEqual([
-			'plan the trip',
-			'Here is the plan',
-		]);
+			vi.mocked(window.maestro.quickChat.getRecent).mockClear();
+			const result = await runQuickChatCommand({ type: 'recall', chatId });
+			expect(result.ok).toBe(true);
+			expect(window.maestro.quickChat.getRecent).not.toHaveBeenCalled();
+			expect(sent(result.snapshot.messages)[0].route).toMatchObject({ status: 'running', tabId });
+
+			// Finishing no longer retires it: it is the chat in the window again.
+			reply('b', tabId, 'Here is the plan');
+			await vi.advanceTimersByTimeAsync(1_200);
+			expect(tab('b', tabId)).toMatchObject({ hidden: true });
+			expect(buildQuickChatSnapshot().messages.map((m) => m.text)).toEqual([
+				'plan the trip',
+				'Here is the plan',
+			]);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
 
@@ -1101,7 +1114,7 @@ describe('images', () => {
 
 	async function sendWithImages(text: string, images: string[]) {
 		const result = await runQuickChatCommand({ type: 'send', text, images });
-		await vi.waitFor(() => {
+		await waitFor(() => {
 			expect(sent().at(-1)?.route?.status).not.toBe('searching');
 		});
 		return { result, message: sent().at(-1)! };
@@ -1124,7 +1137,7 @@ describe('images', () => {
 
 	it('shows previews of the images on the message, not the images', async () => {
 		await sendWithImages('look', [shot, other]);
-		await vi.waitFor(() => {
+		await waitFor(() => {
 			expect(sent().at(-1)?.images).toEqual([`preview:${shot}`, `preview:${other}`]);
 		});
 	});
@@ -1720,7 +1733,7 @@ describe('recent chats', () => {
 				);
 				vi.mocked(reopenClosedConversation).mockResolvedValue('a-main');
 				const pending = runQuickChatCommand({ type: 'recall', chatId: recent.id });
-				await vi.waitFor(() =>
+				await waitFor(() =>
 					expect(window.maestro.quickChat.getRecent).toHaveBeenCalledWith(recent.id)
 				);
 				if (change === 'new chat') await runQuickChatCommand({ type: 'new' });
@@ -1785,7 +1798,7 @@ describe('recent chats', () => {
 					})
 				);
 				const pending = runQuickChatCommand({ type: 'recall', chatId: recent.id });
-				await vi.waitFor(() => expect(reopenClosedConversation).toHaveBeenCalled());
+				await waitFor(() => expect(reopenClosedConversation).toHaveBeenCalled());
 				const canCommit = vi.mocked(reopenClosedConversation).mock.calls[0][2]!;
 				if (change === 'new chat') {
 					await runQuickChatCommand({ type: 'new' });
@@ -1863,7 +1876,7 @@ describe('recent chats', () => {
 					})
 				);
 				const pending = runQuickChatCommand({ type: 'recall', chatId: recent.id });
-				await vi.waitFor(() => expect(reopenClosedConversation).toHaveBeenCalled());
+				await waitFor(() => expect(reopenClosedConversation).toHaveBeenCalled());
 				if (timing === 'concurrent reopen') addTab('a', existing);
 				release(existing.id); // Another opener owns this tab: no onCreated callback.
 				const result = await pending;
@@ -1925,7 +1938,7 @@ describe('recent chats', () => {
 				]);
 				await runQuickChatCommand({ type: 'send', text: 'queued one' });
 				await runQuickChatCommand({ type: 'send', text: 'queued two' });
-				await vi.waitFor(() =>
+				await waitFor(() =>
 					expect(
 						sent()
 							.slice(1)
@@ -1981,7 +1994,7 @@ describe('recent chats', () => {
 			updateSessionWith('a', (s) => ({ ...s, customEnvVars: undefined }));
 			await runQuickChatCommand({ type: 'send', text: 'queued one' });
 			await runQuickChatCommand({ type: 'send', text: 'queued two' });
-			await vi.waitFor(() =>
+			await waitFor(() =>
 				expect(
 					sent()
 						.slice(1)
@@ -2018,7 +2031,7 @@ describe('recent chats', () => {
 			process.on('unhandledRejection', unhandled);
 			try {
 				const pending = runQuickChatCommand({ type: 'recall', chatId: recent.id });
-				await vi.waitFor(() => expect(reopenClosedConversation).toHaveBeenCalled());
+				await waitFor(() => expect(reopenClosedConversation).toHaveBeenCalled());
 				expect(reopenClosedConversation).toHaveBeenCalledWith(
 					'a',
 					{
@@ -2034,7 +2047,7 @@ describe('recent chats', () => {
 				await runQuickChatCommand({ type: 'send', text: 'queued two' });
 				rejectRead(new SessionResumeRefusedError('Fixture receipt rejected'));
 				expect(await pending).toMatchObject({ ok: false, error: 'Fixture receipt rejected' });
-				await vi.waitFor(() =>
+				await waitFor(() =>
 					expect(
 						sent()
 							.slice(1)
@@ -2092,7 +2105,7 @@ describe('recent chats', () => {
 							return null;
 						});
 					await runQuickChatCommand({ type: 'send', text: 'continue' });
-					await vi.waitFor(() =>
+					await waitFor(() =>
 						expect(
 							stage === 'routing' ? routeQuickChatMessage : reopenClosedConversation
 						).toHaveBeenCalled()
@@ -2112,7 +2125,7 @@ describe('recent chats', () => {
 					release();
 					await vi.mocked(stage === 'routing' ? routeQuickChatMessage : reopenClosedConversation)
 						.mock.results[0].value;
-					await vi.waitFor(() =>
+					await waitFor(() =>
 						expect(sent()[0].route?.status).toBe(change === 'cancel' ? 'cancelled' : 'failed')
 					);
 					expect(session('a').aiTabs).toEqual(before.aiTabs);
@@ -2208,14 +2221,18 @@ describe('recent chats', () => {
 
 	it('keeps the list current while a chat runs', async () => {
 		vi.mocked(window.maestro.quickChat.saveRecent).mockClear();
-		await runQuickChatCommand({ type: 'send', text: 'hello' });
-		await vi.waitFor(() => expect(window.maestro.quickChat.saveRecent).toHaveBeenCalled(), {
-			timeout: 3000,
-		});
-		expect(vi.mocked(window.maestro.quickChat.saveRecent).mock.calls.at(-1)![0]).toMatchObject({
-			id: buildQuickChatSnapshot().chatId,
-			turns: [{ text: 'hello' }],
-		});
+		vi.useFakeTimers();
+		try {
+			await runQuickChatCommand({ type: 'send', text: 'hello' });
+			await vi.advanceTimersByTimeAsync(1_200);
+			expect(window.maestro.quickChat.saveRecent).toHaveBeenCalled();
+			expect(vi.mocked(window.maestro.quickChat.saveRecent).mock.calls.at(-1)![0]).toMatchObject({
+				id: buildQuickChatSnapshot().chatId,
+				turns: [{ text: 'hello' }],
+			});
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it("brings back an ephemeral chat, reopening its deleted tab as the chat's hidden own", async () => {

@@ -280,7 +280,7 @@ describe.skipIf(!canLoadNodeSqlite())('AntigravitySessionStorage', () => {
 
 	afterEach(() => {
 		setSessionInfoCacheForTest('antigravity', null);
-		fs.rmSync(home.dir, { recursive: true, force: true });
+		fs.rmSync(home.dir, { recursive: true, force: true, maxRetries: 5, retryDelay: 50 });
 	});
 
 	it("lists the project's conversations from the index, the last-conversation map, and command Cwds", async () => {

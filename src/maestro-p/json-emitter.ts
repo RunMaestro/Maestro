@@ -99,6 +99,19 @@ export class JsonEmitter {
 	private initEmitted = false;
 	private finalEmitted = false;
 	private sessionId = '';
+	/** See setHarnessRulesSerial(). Undefined leaves the field off the envelope. */
+	private harnessRulesSerial: number | null | undefined = undefined;
+
+	/**
+	 * Which harness rules pack this run answered dialogs with (its serial, or
+	 * null for the built-ins alone). Ships on the result envelope as
+	 * `harness_rules_serial`, a maestro-p extension: the desktop retries a failed
+	 * turn once when a newer pack has landed since (see
+	 * src/shared/harness-rules/), and the TUI canary records it.
+	 */
+	setHarnessRulesSerial(serial: number | null): void {
+		this.harnessRulesSerial = serial;
+	}
 
 	emitInit(options: EmitInitOptions): void {
 		if (this.finalEmitted) {
@@ -181,6 +194,8 @@ export class JsonEmitter {
 		if (options.modelUsage !== undefined) envelope.modelUsage = options.modelUsage;
 		if (options.totalCostUsd !== undefined) envelope.total_cost_usd = options.totalCostUsd;
 		if (options.lastScreen) envelope.last_screen = options.lastScreen;
+		if (this.harnessRulesSerial !== undefined)
+			envelope.harness_rules_serial = this.harnessRulesSerial;
 		this.writeLine(envelope);
 	}
 
