@@ -15,14 +15,10 @@ on:
     branches: [main, rc]
 
 # CI jobs run under plain Node (lint/typecheck/vitest), not Electron: skip CUDA
-# downloads, skip electron-rebuild so native modules stay built for Node 22, and
-# set ELECTRON_OVERRIDE_DIST_PATH so Electron 42's lazy require('electron') path
-# lookup (triggered transitively by CJS electron-store) returns immediately
-# instead of racing to download a 100MB binary across parallel Vitest workers.
+# downloads and skip electron-rebuild so native modules stay built for Node 22.
 env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
   MAESTRO_SERVER_INSTALL: '1'
-  ELECTRON_OVERRIDE_DIST_PATH: disabled
 
 jobs:
   lint-and-format:
@@ -82,6 +78,12 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - run: npm ci
+      # Electron 42 downloads its 100MB binary lazily on the first CJS require('electron')
+      # (triggered transitively by electron-store, even inside stripped-env child processes).
+      # Unit tests run under plain Node and never launch Electron, so stub path.txt + dist/
+      # to prevent worker races and stdout pollution without paying a binary download.
+      - name: Stub Electron binary for plain-Node unit tests
+        run: node -e "const fs=require('fs'),p='node_modules/electron';fs.mkdirSync(p+'/dist',{recursive:true});fs.writeFileSync(p+'/path.txt','electron');fs.writeFileSync(p+'/dist/electron','');"
       - run: npm run test -- --shard=${{ matrix.shard }}/${{ matrix.shards }}
         env:
           # Windows runners keep the workspace and runner.temp on D:, while the default
