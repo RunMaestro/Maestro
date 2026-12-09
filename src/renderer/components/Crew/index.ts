@@ -11,6 +11,7 @@ export {
 } from './CrewChoreographyStage';
 export { CrewStageAtelier } from './CrewStageAtelier';
 export { CrewStagePneumatic } from './CrewStagePneumatic';
+export { CrewStageScore } from './CrewStageScore';
 export { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 export { CrewTransactionsFeed, CrewHandoffPill } from './CrewTransactionsFeed';
 export { CrewProgressBar } from './CrewProgressBar';

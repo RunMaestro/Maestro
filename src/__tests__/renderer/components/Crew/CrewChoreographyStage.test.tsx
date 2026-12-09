@@ -867,3 +867,245 @@ describe('CrewStageAtelier & CrewStagePneumatic (TX-03-02)', () => {
 		expect(compactBays.length).toBeGreaterThan(0);
 	});
 });
+
+function makeSixtyBeatStressModel(): CrewChoreographyModel {
+	const baseGraph = buildSampleCrewGraph(null);
+	const actors = ['headhoncho', 'neckbeard', 'hipster', 'edgelord', 'measureup'];
+	const sequenceSteps: CrewGraphModel['sequenceSteps'] = Array.from({ length: 60 }, (_, idx) => {
+		const from = actors[idx % actors.length];
+		const to = actors[(idx + 1) % actors.length];
+		return {
+			stepIndex: idx,
+			postNumber: idx + 1,
+			fromNodeId: from,
+			toNodeId: to,
+			kind: idx === 45 ? 'review_reject' : idx % 3 === 0 ? 'owns_slice' : 'handoff',
+			wireTag: idx === 45 ? '[CREW-PUSHBACK]' : `[${from.toUpperCase()}-DONE]`,
+			summary: `Stress beat #${idx + 1}: artifact update ${idx + 1}`,
+			verdict: idx === 45 ? 'reject' : 'pass',
+			timestampMs: null,
+			latencyMs: null,
+		};
+	});
+
+	return buildCrewChoreographyModel({
+		session: null,
+		allSessions: [],
+		thoughtBuffers: {},
+		roster: buildSampleCrewRoster(),
+		activeTask: {
+			...buildSampleCrewTask(),
+			taskId: 'stress-60-beats',
+			title: '60-Beat Stress Run',
+		},
+		graph: {
+			...baseGraph,
+			taskId: 'stress-60-beats',
+			totalSteps: 60,
+			sequenceSteps,
+		},
+	});
+}
+
+describe('CrewStageScore (TX-03-03)', () => {
+	beforeEach(() => {
+		window.localStorage.clear();
+		mockMatchMedia(false);
+		useCrewStore.setState({
+			txVisualLayout: 'score',
+			txVisualCollapsed: false,
+			sampleRunActive: false,
+		});
+	});
+
+	it('enforces zero hardcoded hexes, zero raw HTML injection, and zero em/en dashes', () => {
+		const source = fs.readFileSync(
+			path.resolve(process.cwd(), 'src/renderer/components/Crew/CrewStageScore.tsx'),
+			'utf8'
+		);
+		expect(/#[0-9a-fA-F]{3,8}\b/.test(source)).toBe(false);
+		expect(source.includes('dangerouslySetInnerHTML')).toBe(false);
+		expect(/[\u2013\u2014]/.test(source)).toBe(false);
+	});
+
+	it('renders 1:1 clickable noteheads with distinct shapes, Da Capo repeat arc, and live hoveredBeatId playhead positioning', () => {
+		const sample = makeSampleFlashmobModel();
+		const onSelectBeat = vi.fn();
+		const onHoverBeat = vi.fn();
+		const onSelectParticipant = vi.fn();
+
+		const { rerender } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={true}
+				paused={false}
+				model={sample}
+				layout="score"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={onSelectParticipant}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={onHoverBeat}
+				onSelectBeat={onSelectBeat}
+			/>
+		);
+
+		const svg = screen.getByTestId('crew-stage-svg-score');
+		expect(svg.getAttribute('data-visible-noteheads')).toBe('14');
+
+		// Verify 1:1 notehead shapes across sample beats
+		const intakeNote = screen.getByTestId(`crew-score-note-${sample.beats[0].id}`);
+		expect(intakeNote.getAttribute('data-note-shape')).toBe('circle');
+		const handoffNote = screen.getByTestId(`crew-score-note-${sample.beats[4].id}`);
+		expect(handoffNote.getAttribute('data-note-shape')).toBe('diamond');
+		const pushbackNote = screen.getByTestId(`crew-score-note-${sample.beats[10].id}`);
+		expect(pushbackNote.getAttribute('data-note-shape')).toBe('starburst');
+		const finaleNote = screen.getByTestId(`crew-score-note-${sample.beats[13].id}`);
+		expect(finaleNote.getAttribute('data-note-shape')).toBe('verified');
+
+		// Da Capo repeat arc present for pushback round
+		expect(screen.getByTestId('crew-score-dc-revise')).toBeTruthy();
+
+		// Playhead defaults to last beat (#14) and moves immediately when hoveredBeatId changes
+		const initialPlayhead = screen.getByTestId('crew-score-playhead');
+		expect(initialPlayhead.getAttribute('data-playhead-beat-id')).toBe(sample.beats[13].id);
+		const initialX = Number(initialPlayhead.getAttribute('data-playhead-x'));
+
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={true}
+				paused={false}
+				model={sample}
+				layout="score"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={sample.beats[2].id}
+				activeBeatId={null}
+				onSelectParticipant={onSelectParticipant}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={onHoverBeat}
+				onSelectBeat={onSelectBeat}
+			/>
+		);
+		const movedPlayhead = screen.getByTestId('crew-score-playhead');
+		expect(movedPlayhead.getAttribute('data-playhead-beat-id')).toBe(sample.beats[2].id);
+		expect(Number(movedPlayhead.getAttribute('data-playhead-x'))).toBeLessThan(initialX);
+
+		// Clicking a notehead calls onSelectBeat with that exact beat ID
+		fireEvent.click(pushbackNote);
+		expect(onSelectBeat).toHaveBeenCalledWith(sample.beats[10].id);
+
+		// Clicking a left-margin Persona Clef badge filters by persona
+		fireEvent.click(screen.getByTestId('crew-score-clef-hipster'));
+		expect(onSelectParticipant).toHaveBeenCalledWith('hipster');
+
+		// Keyboard ArrowLeft / ArrowRight steps notes when score container is focused
+		const container = screen.getByTestId('crew-score-container');
+		fireEvent.keyDown(container, { key: 'ArrowRight' });
+		expect(onSelectBeat).toHaveBeenCalledWith(sample.beats[3].id);
+		fireEvent.keyDown(container, { key: 'ArrowLeft' });
+		expect(onSelectBeat).toHaveBeenCalledWith(sample.beats[1].id);
+	});
+
+	it('clicking a Score notehead inside CrewSessionRosterTab jumps to and expands that exact transaction row', () => {
+		useCrewStore.setState({ txVisualLayout: 'score', txVisualCollapsed: false });
+		render(
+			<CrewSessionRosterTab
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={Date.now()}
+				session={null}
+				allSessions={[]}
+				thoughtBuffers={{}}
+				roster={buildSampleCrewRoster()}
+				activeTask={buildSampleCrewTask()}
+				graph={buildSampleCrewGraph(null)}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+
+		// Step #11 pushback beat ID is board-10-11
+		expect(screen.queryByTestId('crew-tx-drawer-board-10-11')).toBeNull();
+		fireEvent.click(screen.getByTestId('crew-score-note-board-10-11'));
+		expect(screen.getByTestId('crew-tx-drawer-board-10-11')).toBeTruthy();
+	});
+
+	it('applies Recent 30 | All windowing on 60-beat stress inputs and collapses >8 personas into clickable Tacet / Bench rail', () => {
+		const stress60 = makeSixtyBeatStressModel();
+		expect(stress60.beats.length).toBe(60);
+
+		const { unmount } = render(
+			<CrewChoreographyStage
+				theme={lightTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={stress60}
+				layout="score"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		// Defaults to Recent 30 window when beats > 36
+		expect(screen.getByTestId('crew-score-window-toggle')).toBeTruthy();
+		expect(screen.getByTestId('crew-stage-svg-score').getAttribute('data-visible-noteheads')).toBe(
+			'30'
+		);
+
+		// Toggle to All -> renders all 60 noteheads
+		fireEvent.click(screen.getByTestId('crew-score-window-all'));
+		expect(screen.getByTestId('crew-stage-svg-score').getAttribute('data-visible-noteheads')).toBe(
+			'60'
+		);
+
+		// Toggle back to Recent 30
+		fireEvent.click(screen.getByTestId('crew-score-window-recent30'));
+		expect(screen.getByTestId('crew-stage-svg-score').getAttribute('data-visible-noteheads')).toBe(
+			'30'
+		);
+		unmount();
+
+		// >8 personas collapse standby staves into clickable Tacet / Bench (+N) rail
+		const large12 = makeLargeCrewModel(12);
+		render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={true}
+				model={large12}
+				layout="score"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const tacetRail = screen.getByTestId('crew-score-tacet-rail');
+		expect(tacetRail.textContent).toContain('Tacet / Bench (+4)');
+		expect(screen.getByTestId('crew-stage-svg-score').getAttribute('data-animate')).toBe('false');
+
+		// Click Tacet rail to expand standby staves
+		fireEvent.click(tacetRail);
+		expect(screen.getByTestId('crew-score-tacet-rail').textContent).toContain('expanded');
+	});
+});
