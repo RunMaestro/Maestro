@@ -339,7 +339,8 @@ export function useFileTreeManagement(
 				if (
 					candidate === activeId ||
 					candidate === sessionId ||
-					candidateSession?.fileTreeLoading
+					candidateSession?.fileTreeLoading ||
+					inFlightRefreshes.current.has(candidate)
 				) {
 					scanIdx++;
 					continue;
