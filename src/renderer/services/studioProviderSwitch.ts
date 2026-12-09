@@ -945,8 +945,8 @@ export async function archiveConversation(
 				return {
 					...s,
 					archivedAt: undefined,
-					groupId: previousGroupId,
-					bookmarked: previousBookmarked,
+					groupId: s.groupId === undefined ? previousGroupId : s.groupId,
+					bookmarked: s.bookmarked === false ? previousBookmarked : s.bookmarked,
 				};
 			});
 			if (

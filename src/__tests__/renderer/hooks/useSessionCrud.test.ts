@@ -1322,6 +1322,41 @@ describe('useSessionCrud', () => {
 				expect(afterPausedQueueFail?.executionQueue).toHaveLength(1);
 				expect(afterPausedQueueFail?.executionQueue[0]?.paused).toBe(true);
 
+				// A failed archive rollback must preserve an intervening group assignment
+				// made while archive persistence was pending.
+				const groupRaceThread = createSession({
+					id: 'thread-archive-group-race',
+					name: 'Group Race Thread',
+					sessionKind: 'conversation',
+					groupId: 'g-old',
+					bookmarked: true,
+				});
+				useSessionStore.setState({
+					sessions: [...useSessionStore.getState().sessions, groupRaceThread],
+				});
+				let releaseArchiveFlush!: (ok: boolean) => void;
+				let resolveFlushStarted!: () => void;
+				const flushStarted = new Promise<void>((resolve) => (resolveFlushStarted = resolve));
+				registerSessionPersistenceFlush(() => {
+					resolveFlushStarted();
+					return new Promise<boolean>((resolve) => (releaseArchiveFlush = resolve));
+				});
+				const pendingArchive = archiveConversation('thread-archive-group-race', { silent: true });
+				await flushStarted;
+				useSessionStore
+					.getState()
+					.setSessions((prev) =>
+						prev.map((s) => (s.id === 'thread-archive-group-race' ? { ...s, groupId: 'g-new' } : s))
+					);
+				releaseArchiveFlush(false);
+				expect((await pendingArchive).archived).toBe(false);
+				const afterArchiveGroupRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-archive-group-race');
+				expect(afterArchiveGroupRace?.archivedAt).toBeUndefined();
+				expect(afterArchiveGroupRace?.groupId).toBe('g-new');
+				expect(afterArchiveGroupRace?.bookmarked).toBe(true);
+
 				// If new work starts while restore is awaiting a failing save, the failed
 				// rollback must NOT re-archive the running thread.
 				let releaseFlush!: (ok: boolean) => void;
