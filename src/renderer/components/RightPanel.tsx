@@ -731,9 +731,7 @@ export const RightPanel = memo(
 										) {
 											pendingHistoryFocusRef.current = false;
 											requestAnimationFrame(() => {
-												if (historyPanelRef.current === handle) {
-													handle.focus();
-												}
+												historyPanelRef.current?.focus();
 											});
 										}
 									}}
@@ -765,9 +763,7 @@ export const RightPanel = memo(
 										) {
 											pendingAutoRunFocusRef.current = false;
 											requestAnimationFrame(() => {
-												if (autoRunRef.current === handle) {
-													handle.focus();
-												}
+												autoRunRef.current?.focus();
 											});
 										}
 									}}

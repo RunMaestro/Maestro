@@ -339,21 +339,42 @@ export const TerminalOutput = memo(
 
 		const conversationKey = `${session.id}-${activeTabId ?? ''}`;
 
-		// Snapshot the restore window target ONLY when switching conversations so a
-		// live scroll-up (which flips activeTab.isAtBottom -> false while staying on
-		// the same tab) never suddenly re-clamps the render window mid-scroll.
-		const restoreWindowTargetRef = useRef<{ key: string; startIndex: number | null }>({
+		// Snapshot the restore window target AND initialRenderCount ONLY when switching
+		// conversations (once logs are present) so neither a live scroll-up nor a later
+		// history prepend re-clamps the render window and bypasses absorbPrepend.
+		const restoreWindowTargetRef = useRef<{
+			key: string;
+			startIndex: number | null;
+			initialCount: number | null;
+		}>({
 			key: '',
 			startIndex: null,
+			initialCount: null,
 		});
 		if (restoreWindowTargetRef.current.key !== conversationKey) {
 			const hasSavedScrollPosition =
 				initialIsAtBottom === false && initialScrollTop !== undefined && initialScrollTop >= 0;
 			const savedStartIndex = savedScrollWindowByConversation.get(conversationKey);
+			const targetStartIndex = hasSavedScrollPosition ? (savedStartIndex ?? 0) : null;
 			restoreWindowTargetRef.current = {
 				key: conversationKey,
-				startIndex: hasSavedScrollPosition ? (savedStartIndex ?? 0) : null,
+				startIndex: targetStartIndex,
+				initialCount:
+					targetStartIndex !== null && filteredLogs.length > 0
+						? Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogs.length - targetStartIndex)
+						: null,
 			};
+		} else if (
+			restoreWindowTargetRef.current.startIndex !== null &&
+			restoreWindowTargetRef.current.initialCount === null &&
+			filteredLogs.length > 0
+		) {
+			// Logs arrived after an empty first render for this conversation: latch the
+			// restore count once so subsequent history prepends still flow through absorbPrepend.
+			restoreWindowTargetRef.current.initialCount = Math.max(
+				INITIAL_VISIBLE_LOG_COUNT,
+				filteredLogs.length - restoreWindowTargetRef.current.startIndex
+			);
 		}
 
 		// Only enable idle backfill after the user actively scrolls away from bottom
@@ -369,12 +390,7 @@ export const TerminalOutput = memo(
 		}
 
 		const initialRenderCount =
-			restoreWindowTargetRef.current.startIndex !== null
-				? Math.max(
-						INITIAL_VISIBLE_LOG_COUNT,
-						filteredLogs.length - restoreWindowTargetRef.current.startIndex
-					)
-				: INITIAL_VISIBLE_LOG_COUNT;
+			restoreWindowTargetRef.current.initialCount ?? INITIAL_VISIBLE_LOG_COUNT;
 
 		const {
 			startIndex: logStartIndex,
@@ -422,6 +438,9 @@ export const TerminalOutput = memo(
 			),
 		});
 
+		const onScrollPositionChangeRef = useRef(onScrollPositionChange);
+		onScrollPositionChangeRef.current = onScrollPositionChange;
+
 		useLayoutEffect(() => {
 			const container = scrollContainerRef.current;
 			const bottomDistance = backfillBottomDistanceRef.current;
@@ -429,8 +448,16 @@ export const TerminalOutput = memo(
 			if (!container || bottomDistance === null) return;
 			// Anchor to the bottom rather than the top: content was prepended, so the
 			// distance from the bottom is what stayed constant for the user.
-			container.scrollTop = container.scrollHeight - bottomDistance;
-		}, [logStartIndex]);
+			const nextScrollTop = container.scrollHeight - bottomDistance;
+			container.scrollTop = nextScrollTop;
+			// Keep the saved window origin and persisted scrollTop atomically aligned
+			// so switching tabs immediately after a backfill never pairs the new
+			// startIndex with the pre-backfill scrollTop.
+			if (savedScrollWindowByConversation.has(conversationKey)) {
+				recordSavedScrollWindow(conversationKey, logStartIndex);
+				onScrollPositionChangeRef.current?.(nextScrollTop);
+			}
+		}, [logStartIndex, conversationKey]);
 
 		const visibleLogs = useMemo(
 			() => (logStartIndex > 0 ? filteredLogs.slice(logStartIndex) : filteredLogs),
@@ -506,6 +533,16 @@ export const TerminalOutput = memo(
 			}
 		}, [logStartIndex, expandLogWindow, readOnly, historyBackfill.loadEarlier]);
 
+		const handleScrollPositionChangeWithWindow = useCallback(
+			(scrollTop: number) => {
+				if (savedScrollWindowByConversation.has(conversationKey)) {
+					recordSavedScrollWindow(conversationKey, logStartIndexRef.current);
+				}
+				onScrollPositionChange?.(scrollTop);
+			},
+			[conversationKey, onScrollPositionChange]
+		);
+
 		const handleAtBottomChangeWithWindow = useCallback(
 			(atBottom: boolean) => {
 				if (atBottom) {
@@ -539,16 +576,10 @@ export const TerminalOutput = memo(
 			sessionId: session.id,
 			activeTabId,
 			filteredLogsLength: filteredLogs.length,
-			onScrollPositionChange,
+			onScrollPositionChange: handleScrollPositionChangeWithWindow,
 			onAtBottomChange: handleAtBottomChangeWithWindow,
 			onNearTop: handleNearTop,
 		});
-
-		useEffect(() => {
-			if (!isAtBottom) {
-				recordSavedScrollWindow(conversationKey, logStartIndex);
-			}
-		}, [conversationKey, isAtBottom, logStartIndex]);
 
 		useEffect(() => {
 			if (!pendingLogJump) return;

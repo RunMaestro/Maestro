@@ -658,6 +658,21 @@ export class AgentDetector {
 				}
 			}
 
+			const result: AgentConfig = {
+				...agentDef,
+				available: detection.exists,
+				path: detection.path,
+				customPath: resolvedCustomPath,
+				allPaths,
+				capabilities: getAgentCapabilities(agentDef.id),
+			};
+
+			// Discard stale-generation side effects (capability snapshots, OMP catalog
+			// warming, and single-agent cache) if custom paths or caches changed in flight.
+			if (this.detectionGeneration !== generation) {
+				return result;
+			}
+
 			// Mirror detection into the capability snapshot store so the
 			// renderer has a persisted readiness pill for every agent. Skip
 			// the internal `terminal` agent - it isn't user-facing.
@@ -686,17 +701,7 @@ export class AgentDetector {
 				);
 			}
 
-			const result: AgentConfig = {
-				...agentDef,
-				available: detection.exists,
-				path: detection.path,
-				customPath: resolvedCustomPath,
-				allPaths,
-				capabilities: getAgentCapabilities(agentDef.id),
-			};
-			if (this.detectionGeneration === generation) {
-				this.singleAgentCache.set(agentDef.id, result);
-			}
+			this.singleAgentCache.set(agentDef.id, result);
 			return result;
 		})();
 

@@ -434,6 +434,7 @@ export function watchCueConfigFile(
 		if (!watcher && (fs.existsSync(maestroDir) || fs.existsSync(legacyPath))) {
 			attachChokidarWatcher();
 			promoted = true;
+			promptChangePending = true;
 		}
 		try {
 			const current = readCueConfigFile(projectRoot);

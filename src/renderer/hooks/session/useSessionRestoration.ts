@@ -531,10 +531,19 @@ export function useSessionRestoration(): SessionRestorationReturn {
 	): boolean => s.cwd === targetCwd && resolveSessionSshRemoteId(s) === targetSshRemoteId;
 
 	const fetchGitInfoInBackground = useCallback(
-		async (sessionId: string, cwd: string, sshRemoteId: string | undefined) => {
-			// Snapshot the session's target before the async read so we can discard
-			// stale results if the user changes the agent's cwd or SSH host in flight.
-			const initialSession = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+		async (
+			sessionId: string,
+			cwd: string,
+			sshRemoteId: string | undefined,
+			requireExactTarget = false
+		) => {
+			// When invoked from startup restoration (`requireExactTarget`), require the
+			// session to still match the exact queried `(cwd, sshRemoteId)` even if it
+			// changed while waiting in the worker queue. For direct callers/tests, snapshot
+			// the session's current target before the read so in-flight changes are rejected.
+			const initialSession = requireExactTarget
+				? undefined
+				: useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 			const expectedCwd = initialSession ? initialSession.cwd : cwd;
 			const expectedSshRemoteId = initialSession
 				? resolveSessionSshRemoteId(initialSession)
@@ -1345,11 +1354,19 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								while (cursor < gitTargets.length) {
 									if (generation !== deferredLoadGeneration.current) return;
 									const target = gitTargets[cursor++];
+									const idSet = new Set(target.sessionIds);
+									const stillRelevant = useSessionStore
+										.getState()
+										.sessions.some(
+											(s) => idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
+										);
+									if (!stillRelevant) continue;
 									if (target.sessionIds.length === 1 && target.sshRemoteId) {
 										await fetchGitInfoInBackground(
 											target.sessionIds[0],
 											target.cwd,
-											target.sshRemoteId
+											target.sshRemoteId,
+											true
 										);
 										continue;
 									}
@@ -1366,7 +1383,6 @@ export function useSessionRestoration(): SessionRestorationReturn {
 											gitRefsCacheTime = Date.now();
 										}
 										if (generation !== deferredLoadGeneration.current) return;
-										const idSet = new Set(target.sessionIds);
 										setSessions((prev) =>
 											prev.map((s) =>
 												idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)
@@ -1390,7 +1406,6 @@ export function useSessionRestoration(): SessionRestorationReturn {
 											error
 										);
 										if (target.sshRemoteId) {
-											const idSet = new Set(target.sessionIds);
 											setSessions((prev) =>
 												prev.map((s) =>
 													idSet.has(s.id) && matchesGitTarget(s, target.cwd, target.sshRemoteId)

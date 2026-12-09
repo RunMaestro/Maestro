@@ -139,22 +139,33 @@ import { normalizeUnlockedMilestone } from '../../shared/delegation';
 let cachedCommitCommandPrompt: string = '';
 let settingsStorePromptsLoaded = false;
 
-export async function loadSettingsStorePrompts(force = false): Promise<void> {
-	if (settingsStorePromptsLoaded && !force) return;
+type CommitPromptResult = {
+	success: boolean;
+	content?: string;
+	isModified?: boolean;
+	error?: string;
+};
 
-	const result = await window.maestro.prompts.get('commit-command');
+export async function loadSettingsStorePrompts(
+	force = false,
+	prefetchedResult?: CommitPromptResult
+): Promise<void> {
+	if (settingsStorePromptsLoaded && !force && !prefetchedResult) return;
+
+	const result = prefetchedResult ?? (await window.maestro.prompts.get('commit-command'));
 	if (!result.success) {
 		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
 	}
 	cachedCommitCommandPrompt = result.content!;
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
-	// On first load: the store was created with an empty prompt from module-load time.
+	// On first load: reconcile saved customAICommands against commit-command.
 	// On refresh (force=true): the user edited/reset the prompt in Settings.
+	const canMigrateLegacy = !force && !settingsStorePromptsLoaded && !result.isModified;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
 	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
-		if (commitCmd.prompt && !force && !result.isModified) {
+		if (commitCmd.prompt && canMigrateLegacy) {
 			// User has a non-empty custom prompt from AI Commands (old way) and no
 			// newer commit-command customization exists yet - migrate it.
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
@@ -2179,17 +2190,18 @@ export async function loadAllSettings(): Promise<void> {
 	const pianolaAutoFixRevisionAtRead = ++pianolaAutoFixRevision;
 
 	try {
-		// Load settings, logger prefs, and the commit-command prompt in parallel so
-		// prompt migration ordering runs before customAICommands hydration without
-		// adding sequential round-trips to startup.
-		const [allSettings, savedLogLevel, savedMaxLogBuffer] = await Promise.all([
-			window.maestro.settings.getAll() as Promise<Record<string, unknown>>,
-			window.maestro.logger.getLogLevel(),
-			isWebDesktop() ? Promise.resolve(undefined) : window.maestro.logger.getMaxLogBuffer(),
-			typeof window.maestro?.prompts?.get === 'function'
-				? loadSettingsStorePrompts().catch(() => {})
-				: Promise.resolve(),
-		]);
+		// Load settings, logger prefs, and prefetch the commit-command prompt in
+		// parallel so we add zero sequential round-trips to startup, then reconcile
+		// commit-command AFTER saved customAICommands are applied to the store.
+		const [allSettings, savedLogLevel, savedMaxLogBuffer, prefetchedCommitPrompt] =
+			await Promise.all([
+				window.maestro.settings.getAll() as Promise<Record<string, unknown>>,
+				window.maestro.logger.getLogLevel(),
+				isWebDesktop() ? Promise.resolve(undefined) : window.maestro.logger.getMaxLogBuffer(),
+				typeof window.maestro?.prompts?.get === 'function'
+					? window.maestro.prompts.get('commit-command').catch(() => undefined)
+					: Promise.resolve(undefined),
+			]);
 
 		// Build a single patch to apply to the store
 		const patch: Partial<SettingsStoreState> = {};
@@ -3002,6 +3014,13 @@ export async function loadAllSettings(): Promise<void> {
 		// Apply the entire patch in one setState call
 		patch.settingsLoaded = true;
 		useSettingsStore.setState(patch);
+
+		// Reconcile the /commit prompt AFTER saved customAICommands are in the store:
+		// a newer commit-command customization takes precedence over any older saved
+		// /commit entry, while an uncustomized install still migrates legacy overrides.
+		if (prefetchedCommitPrompt?.success) {
+			await loadSettingsStorePrompts(false, prefetchedCommitPrompt).catch(() => {});
+		}
 
 		// Deliberately not awaited: it reads the Cue database over IPC and only
 		// refines a display subtotal, so it must not hold up settings load.

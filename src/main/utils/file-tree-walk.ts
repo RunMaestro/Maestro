@@ -31,6 +31,7 @@ import {
 } from '../../shared/globUtils';
 import { resolveDirentType } from './dirent-utils';
 import { logger } from './logger';
+import { ConcurrencyLimiter } from './concurrency';
 
 /** Directories that are always loaded, whatever the ignore patterns or entry cap say. */
 const ALWAYS_VISIBLE_FILES = new Set(['.maestro']);
@@ -101,34 +102,6 @@ interface DirWalkTask {
 	unlimitedBudget: boolean;
 }
 
-/**
- * Simple scan-wide concurrency semaphore so nested directories and symlink
- * probes share a single global concurrency bound instead of multiplying worker
- * pools across depths.
- */
-class ScanIoLimiter {
-	private active = 0;
-	private readonly waiters: Array<() => void> = [];
-
-	constructor(private readonly maxConcurrent: number) {}
-
-	async run<T>(fn: () => Promise<T>): Promise<T> {
-		if (this.active >= this.maxConcurrent) {
-			await new Promise<void>((resolve) => {
-				this.waiters.push(resolve);
-			});
-		}
-		this.active++;
-		try {
-			return await fn();
-		} finally {
-			this.active--;
-			const next = this.waiters.shift();
-			if (next) next();
-		}
-	}
-}
-
 interface WalkState {
 	ignorePatterns: string[];
 	maxDepth: number;
@@ -142,7 +115,7 @@ interface WalkState {
 	directoriesScanned: number;
 	mainTruncated: boolean;
 	alwaysVisibleTruncated: boolean;
-	ioLimiter: ScanIoLimiter;
+	ioLimiter: ConcurrencyLimiter;
 }
 
 function hasRemainingBudget(state: WalkState, unlimitedBudget: boolean): boolean {
@@ -212,35 +185,36 @@ export async function walkLocalFileTree(
 		directoriesScanned: 0,
 		mainTruncated: false,
 		alwaysVisibleTruncated: false,
-		ioLimiter: new ScanIoLimiter(MAX_CONCURRENT_SCAN_OPS),
+		ioLimiter: new ConcurrencyLimiter(MAX_CONCURRENT_SCAN_OPS),
 	};
 
-	const dirQueue: DirWalkTask[] = [];
+	const priorityQueue: DirWalkTask[] = [];
+	const normalQueue: DirWalkTask[] = [];
 	// Scan root first so root read failures throw directly to the caller.
-	const tree = await scanSingleDirectory(rootPath, '', 0, state, false, dirQueue);
+	const tree = await scanSingleDirectory(rootPath, '', 0, state, false, priorityQueue, normalQueue);
 
-	if (dirQueue.length > 0) {
+	if (priorityQueue.length > 0 || normalQueue.length > 0) {
 		// Scan-wide worker pool: strictly bounds concurrent directory listings
 		// across the entire tree, re-checks the entry budget right before every
 		// listing, and falls back to single-worker draining for normal-budget
 		// folders once remaining budget gets tight.
 		let activeWorkers = 0;
 		let activeNormalWorkers = 0;
-		const drainWaiters: Array<() => void> = [];
 
 		const takeNextTask = (): DirWalkTask | null => {
-			// Always-visible subtrees (e.g. .maestro) take priority over normal folders.
-			const priorityIdx = dirQueue.findIndex((t) => t.unlimitedBudget);
-			if (priorityIdx !== -1) {
-				return dirQueue.splice(priorityIdx, 1)[0];
+			// Always-visible subtrees (e.g. .maestro) take priority in O(1) via a dedicated queue.
+			if (priorityQueue.length > 0) {
+				return priorityQueue.pop()!;
 			}
 			const tightBudget = state.maxEntries - state.budgetUsed <= 64;
 			if (tightBudget && activeNormalWorkers > 0) {
 				return null;
 			}
 			// LIFO (DFS) keeps queue memory tiny and fills one branch at a time.
-			return dirQueue.pop() ?? null;
+			return normalQueue.pop() ?? null;
 		};
+
+		const queuesEmpty = () => priorityQueue.length === 0 && normalQueue.length === 0;
 
 		await new Promise<void>((resolveAll) => {
 			const schedule = () => {
@@ -271,7 +245,8 @@ export async function walkLocalFileTree(
 								task.depth,
 								state,
 								task.unlimitedBudget,
-								dirQueue
+								priorityQueue,
+								normalQueue
 							);
 						} catch {
 							// Unreadable subdirectory (permissions, broken mount): keep the
@@ -280,14 +255,13 @@ export async function walkLocalFileTree(
 							activeWorkers--;
 							if (!task.unlimitedBudget) activeNormalWorkers--;
 							schedule();
-							if (activeWorkers === 0 && dirQueue.length === 0) {
-								while (drainWaiters.length > 0) drainWaiters.pop()?.();
+							if (activeWorkers === 0 && queuesEmpty()) {
 								resolveAll();
 							}
 						}
 					})();
 				}
-				if (activeWorkers === 0 && dirQueue.length === 0) {
+				if (activeWorkers === 0 && queuesEmpty()) {
 					resolveAll();
 				}
 			};
@@ -324,7 +298,8 @@ async function scanSingleDirectory(
 	depth: number,
 	state: WalkState,
 	unlimitedBudget: boolean,
-	dirQueue: DirWalkTask[]
+	priorityQueue: DirWalkTask[],
+	normalQueue: DirWalkTask[]
 ): Promise<LocalTreeNode[]> {
 	if (depth >= state.maxDepth && !state.expandedPaths.has(relPath)) return [];
 
@@ -415,7 +390,9 @@ async function scanSingleDirectory(
 
 	// Push in reverse order so LIFO pop visits children in deterministic order.
 	for (let i = childDirs.length - 1; i >= 0; i--) {
-		dirQueue.push(childDirs[i]);
+		const task = childDirs[i];
+		if (task.unlimitedBudget) priorityQueue.push(task);
+		else normalQueue.push(task);
 	}
 
 	return sortTreeNodes(tree);

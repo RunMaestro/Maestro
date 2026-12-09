@@ -1107,18 +1107,30 @@ export function useFileTreeManagement(
 						lru.push(sessionId);
 						const evictIds = new Set<string>();
 						const activeId = useSessionStore.getState().activeSessionId;
+						const sessionById = new Map(prev.map((s) => [s.id, s]));
 						let scanIdx = 0;
 						while (lru.length > MAX_RESIDENT_FILE_TREES && scanIdx < lru.length) {
 							const candidate = lru[scanIdx];
-							if (candidate === activeId || candidate === sessionId) {
+							const candidateSession = sessionById.get(candidate);
+							if (
+								candidate === activeId ||
+								candidate === sessionId ||
+								candidateSession?.fileTreeLoading
+							) {
 								scanIdx++;
 								continue;
 							}
 							lru.splice(scanIdx, 1);
-							evictIds.add(candidate);
-							// Invalidate any in-flight directorySize callback for the evicted
-							// session so it cannot write stale fileTreeStats beside an empty tree.
-							loadSeqMapRef.current.set(candidate, (loadSeqMapRef.current.get(candidate) || 0) + 1);
+							if (candidateSession?.fileTree && candidateSession.fileTree.length > 0) {
+								evictIds.add(candidate);
+								// Invalidate any in-flight directorySize/migration-stats callback for
+								// the evicted session so it cannot restore stale fileTreeStats beside
+								// an empty tree.
+								loadSeqMapRef.current.set(
+									candidate,
+									(loadSeqMapRef.current.get(candidate) || 0) + 1
+								);
+							}
 						}
 
 						return prev.map((s) => {
@@ -1330,14 +1342,16 @@ export function useFileTreeManagement(
 		// Fetch stats only (don't re-fetch tree)
 		const statsIgnore = fileTreeStatsIgnore(sshContext, localOptions);
 		const requestKey = JSON.stringify([sessionId, treeRoot, sshContext?.sshRemoteId, statsIgnore]);
+		const seqAtStart = loadSeqMapRef.current.get(sessionId);
 		statsMigrationKeyRef.current = requestKey;
 		window.maestro.fs
 			.directorySize(treeRoot, sshContext?.sshRemoteId, ...statsIgnore)
 			.then((stats) => {
 				if (statsMigrationKeyRef.current !== requestKey) return;
+				if (loadSeqMapRef.current.get(sessionId) !== seqAtStart) return;
 				setSessions((prev) =>
 					prev.map((s) =>
-						s.id === sessionId
+						s.id === sessionId && s.fileTree && s.fileTree.length > 0
 							? {
 									...s,
 									fileTreeStats: toFileTreeStats(stats),

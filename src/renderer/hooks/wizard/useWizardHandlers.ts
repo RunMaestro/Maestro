@@ -447,6 +447,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		}
 
 		const projectRoot = currentSession.projectRoot;
+		const customCommandsKey = `${foundOn}\0${projectRoot}`;
 		let cancelled = false;
 
 		const mergeCommands = (
@@ -476,7 +477,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 				if (customCommandObjects.length > 0) {
 					commandsFoundOnRef.current.set(sessionId, foundOn);
-					customCommandsFetchedOnRef.current.set(sessionId, foundOn);
+					customCommandsFetchedOnRef.current.set(sessionId, customCommandsKey);
 					updateSessionWith(sessionId, (s) => {
 						const existingCommands = s.agentCommands || [];
 						return {
@@ -485,7 +486,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 						};
 					});
 				} else {
-					customCommandsFetchedOnRef.current.set(sessionId, foundOn);
+					customCommandsFetchedOnRef.current.set(sessionId, customCommandsKey);
 				}
 			} catch (error) {
 				if (!cancelled && !isExpectedBridgeError(error)) {
@@ -567,7 +568,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			// on an SSH remote (SSH or hosted) the probe below runs on the remote and
 			// names its commands, so this machine's are never mixed in.
 			if (isLocalClaude) {
-				if (customCommandsFetchedOnRef.current.get(sessionId) !== foundOn) {
+				if (customCommandsFetchedOnRef.current.get(sessionId) !== customCommandsKey) {
 					void fetchCustomCommands();
 				}
 				if (agentProbeCompletedOnRef.current.get(sessionId) === foundOn) {
