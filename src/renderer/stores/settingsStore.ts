@@ -138,6 +138,7 @@ import { normalizeUnlockedMilestone } from '../../shared/delegation';
 
 let cachedCommitCommandPrompt: string = '';
 let settingsStorePromptsLoaded = false;
+let legacyCommitMigrationChecked = false;
 
 type CommitPromptResult = {
 	success: boolean;
@@ -159,9 +160,11 @@ export async function loadSettingsStorePrompts(
 	cachedCommitCommandPrompt = result.content!;
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
-	// On first load: reconcile saved customAICommands against commit-command.
-	// On refresh (force=true): the user edited/reset the prompt in Settings.
-	const canMigrateLegacy = !force && !settingsStorePromptsLoaded && !result.isModified;
+	// Only check legacy migration once saved settings are loaded into the store
+	// (so an earlier initializeRendererPrompts() call before settings hydration
+	// never skips migrating a user's saved legacy /commit prompt).
+	const settingsLoaded = useSettingsStore.getState().settingsLoaded;
+	const canMigrateLegacy = !force && !legacyCommitMigrationChecked && !result.isModified;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
 	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
@@ -180,6 +183,9 @@ export async function loadSettingsStorePrompts(
 				),
 			});
 		}
+	}
+	if (settingsLoaded || force) {
+		legacyCommitMigrationChecked = true;
 	}
 
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value

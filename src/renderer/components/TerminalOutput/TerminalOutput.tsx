@@ -48,15 +48,59 @@ const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 
 const INITIAL_VISIBLE_LOG_COUNT = 10;
 const MAX_SAVED_SCROLL_WINDOWS = 200;
+const SCROLL_WINDOW_STORAGE_KEY = 'maestro:transcriptScrollWindowStart';
 /**
  * Remember the progressive render window startIndex for conversations where
- * the user scrolled away from the bottom. When returning to a tab with a saved
- * scrollTop, mounting from the same startIndex (or 0 when persisted across
- * restarts) keeps absolute scrollTop offsets aligned with the original rows.
+ * the user scrolled away from the bottom. Persisting non-zero entries in
+ * localStorage ensures even a tab closed mid-backfill before reaching startIndex 0
+ * restores its exact window origin across app restarts, while steady-state tabs
+ * (at bottom or fully expanded to 0) store nothing.
  */
-const savedScrollWindowByConversation = new Map<string, number>();
+function loadPersistedScrollWindows(): Map<string, number> {
+	const map = new Map<string, number>();
+	try {
+		if (typeof window === 'undefined' || !window.localStorage) return map;
+		const raw = window.localStorage.getItem(SCROLL_WINDOW_STORAGE_KEY);
+		if (!raw) return map;
+		const parsed = JSON.parse(raw) as Record<string, unknown>;
+		if (parsed && typeof parsed === 'object') {
+			for (const [k, v] of Object.entries(parsed)) {
+				if (typeof v === 'number' && Number.isInteger(v) && v >= 0) {
+					map.set(k, v);
+				}
+			}
+		}
+	} catch {
+		// Ignore storage access/parse errors in restricted environments
+	}
+	return map;
+}
+
+const savedScrollWindowByConversation = loadPersistedScrollWindows();
+
+function persistSavedScrollWindows(): void {
+	try {
+		if (typeof window === 'undefined' || !window.localStorage) return;
+		const nonZero: Record<string, number> = {};
+		let count = 0;
+		for (const [k, v] of savedScrollWindowByConversation.entries()) {
+			if (v > 0) {
+				nonZero[k] = v;
+				count++;
+			}
+		}
+		if (count === 0) {
+			window.localStorage.removeItem(SCROLL_WINDOW_STORAGE_KEY);
+		} else {
+			window.localStorage.setItem(SCROLL_WINDOW_STORAGE_KEY, JSON.stringify(nonZero));
+		}
+	} catch {
+		// Non-fatal: in-memory map still preserves same-session switches
+	}
+}
 
 function recordSavedScrollWindow(conversationKey: string, startIndex: number): void {
+	const prev = savedScrollWindowByConversation.get(conversationKey);
 	if (savedScrollWindowByConversation.has(conversationKey)) {
 		savedScrollWindowByConversation.delete(conversationKey);
 	}
@@ -66,6 +110,16 @@ function recordSavedScrollWindow(conversationKey: string, startIndex: number): v
 		if (oldestKey !== undefined) {
 			savedScrollWindowByConversation.delete(oldestKey);
 		}
+	}
+	if (prev !== startIndex) {
+		persistSavedScrollWindows();
+	}
+}
+
+function clearSavedScrollWindow(conversationKey: string): void {
+	const hadNonZero = (savedScrollWindowByConversation.get(conversationKey) ?? 0) > 0;
+	if (savedScrollWindowByConversation.delete(conversationKey) && hadNonZero) {
+		persistSavedScrollWindows();
 	}
 }
 import { useUIStore } from '../../stores/uiStore';
@@ -546,7 +600,7 @@ export const TerminalOutput = memo(
 		const handleAtBottomChangeWithWindow = useCallback(
 			(atBottom: boolean) => {
 				if (atBottom) {
-					savedScrollWindowByConversation.delete(conversationKey);
+					clearSavedScrollWindow(conversationKey);
 					setExpandOnScrolledUp(false);
 				} else {
 					recordSavedScrollWindow(conversationKey, logStartIndexRef.current);
