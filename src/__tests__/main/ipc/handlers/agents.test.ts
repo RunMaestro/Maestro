@@ -93,6 +93,7 @@ vi.mock('../../../../main/agents', async () => {
 		extractModelsFromConfig: opencodeConfig.extractModelsFromConfig,
 		getOpenCodeConfigPaths: opencodeConfig.getOpenCodeConfigPaths,
 		getOpenCodeCommandDirs: opencodeConfig.getOpenCodeCommandDirs,
+		withOpenCodeJsoncVariants: opencodeConfig.withOpenCodeJsoncVariants,
 		getCodexSkillDirs: codexConfig.getCodexSkillDirs,
 		getCodexPromptDirs: codexConfig.getCodexPromptDirs,
 		parseCodexMarkdownDoc: codexConfig.parseCodexMarkdownDoc,
@@ -269,6 +270,9 @@ describe('agents IPC handlers', () => {
 				'agents:getClaudeResetGrants',
 				'agents:consumeClaudeResetGrant',
 				'codex:usage:refresh-all',
+				'agents:getProviderAccounts',
+				'agents:resolveAccountDir',
+				'agents:carryProviderSession',
 			];
 
 			for (const channel of expectedChannels) {
@@ -3760,6 +3764,47 @@ describe('agents IPC handlers', () => {
 
 			expect(result).toBeNull();
 		});
+
+		describe('OpenCode over SSH', () => {
+			/** Run remote discovery for `cwd` and return the `sh -c` script it built. */
+			async function remoteScriptFor(cwd: string): Promise<string> {
+				vi.mocked(getSshRemoteById).mockImplementation((id) =>
+					id === 'remote-1'
+						? ({ id: 'remote-1', host: 'dev.example.com', user: 'dev', enabled: true } as any)
+						: undefined
+				);
+				vi.mocked(buildSshCommand).mockResolvedValue({ command: 'ssh', args: ['mock'] });
+				vi.mocked(execFileNoThrow).mockResolvedValue({ exitCode: 0, stdout: '', stderr: '' });
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				await handler!({} as any, 'opencode', cwd, undefined, 'remote-1');
+
+				const [, options] = vi.mocked(buildSshCommand).mock.calls.at(-1)!;
+				expect(options.command).toBe('sh');
+				expect(options.args[0]).toBe('-c');
+				return options.args[1];
+			}
+
+			it('quotes the project cwd so spaces and shell syntax stay literal', async () => {
+				const script = await remoteScriptFor('/srv/my repo; touch pwned');
+
+				expect(script).toContain(`[ -d '/srv/my repo; touch pwned/.opencode/commands' ]`);
+				expect(script).toContain(`'/srv/my repo; touch pwned/.opencode/commands'/*.md`);
+				expect(script).toContain(`[ -f '/srv/my repo; touch pwned/.opencode/opencode.jsonc' ]`);
+				expect(script).toContain(`cat '/srv/my repo; touch pwned/opencode.json';`);
+				expect(script).not.toMatch(/(-d|-f|cat|for f in) \/srv\/my repo/);
+			});
+
+			it('expands a home-relative cwd and the global locations on the remote', async () => {
+				const script = await remoteScriptFor('~/proj');
+
+				expect(script).toContain(`[ -f "$HOME/proj/opencode.jsonc" ]`);
+				expect(script).toContain(`[ -d "$HOME/.opencode/commands" ]`);
+				expect(script).toContain(
+					`[ -f "\${XDG_CONFIG_HOME:-$HOME/.config}/opencode/opencode.jsonc" ]`
+				);
+			});
+		});
 	});
 
 	describe('error handling', () => {
@@ -3895,6 +3940,7 @@ describe('agents IPC handlers', () => {
 			// hit its limit: the sweep cannot see it (symlinked / outside $HOME /
 			// name filtered) but its row has to stay on the dashboard.
 			const claudeUsageStartup = await import('../../../../main/agents/claude-usage-startup');
+			const providerAccountSwitch = await import('../../../../main/agents/provider-account-switch');
 			const quotaAccountsStore = await import('../../../../main/stores/quotaAccountsStore');
 			// A remembered key was itself written through `resolveConfigDirKey`, so
 			// it arrives already resolved - spell both sides that way or the union
@@ -3908,6 +3954,9 @@ describe('agents IPC handlers', () => {
 			const pruneSpy = vi
 				.spyOn(quotaAccountsStore, 'pruneMissingQuotaAccounts')
 				.mockResolvedValue([discoveredKey, cappedKey]);
+			const defaultLoginSpy = vi
+				.spyOn(providerAccountSwitch, 'hasDefaultClaudeLogin')
+				.mockResolvedValue(false);
 
 			const handler = handlers.get('agents:getClaudeUsageAccountKeys')!;
 			const result = await handler({} as any);
@@ -3916,6 +3965,30 @@ describe('agents IPC handlers', () => {
 			expect(result).toEqual([discoveredKey, cappedKey]);
 			discoverSpy.mockRestore();
 			pruneSpy.mockRestore();
+			defaultLoginSpy.mockRestore();
+		});
+
+		it('lists the implicit default Claude account when its login file exists', async () => {
+			const claudeUsageStartup = await import('../../../../main/agents/claude-usage-startup');
+			const providerAccountSwitch = await import('../../../../main/agents/provider-account-switch');
+			const quotaAccountsStore = await import('../../../../main/stores/quotaAccountsStore');
+			const discoverSpy = vi
+				.spyOn(claudeUsageStartup, 'discoverClaudeConfigDirs')
+				.mockResolvedValue([]);
+			const pruneSpy = vi
+				.spyOn(quotaAccountsStore, 'pruneMissingQuotaAccounts')
+				.mockResolvedValue([]);
+			const defaultLoginSpy = vi
+				.spyOn(providerAccountSwitch, 'hasDefaultClaudeLogin')
+				.mockResolvedValue(true);
+
+			const handler = handlers.get('agents:getClaudeUsageAccountKeys')!;
+			const result = await handler({} as any);
+
+			expect(result).toEqual([path.resolve(require('os').homedir(), '.claude')]);
+			discoverSpy.mockRestore();
+			pruneSpy.mockRestore();
+			defaultLoginSpy.mockRestore();
 		});
 	});
 

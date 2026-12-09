@@ -56,6 +56,13 @@ export function CueYamlEditor({
 }: CueYamlEditorProps) {
 	const [yamlContent, setYamlContent] = useState('');
 	const [originalContent, setOriginalContent] = useState('');
+	// The cue.yaml text on disk when the document was loaded (`null`: no file),
+	// sent with the save so a file another writer changed since then is not
+	// overwritten. `undefined` when the read failed: the save is not checked.
+	const diskBaseRef = useRef<string | null | undefined>(undefined);
+	// True when the last read failed: the editor shows the template, which is not
+	// the file, so Save stays disabled until a read succeeds.
+	const [readFailed, setReadFailed] = useState(false);
 	const [validationErrors, setValidationErrors] = useState<string[]>([]);
 	const [isValid, setIsValid] = useState(true);
 	const [loading, setLoading] = useState(true);
@@ -279,6 +286,8 @@ export function CueYamlEditor({
 			try {
 				const content = await cueService.readYaml(projectRoot, sessionId);
 				if (cancelled) return;
+				diskBaseRef.current = content;
+				setReadFailed(false);
 				const initial = content ?? CUE_YAML_TEMPLATE;
 				yamlContentRef.current = initial;
 				lastEvaluatedRef.current = null;
@@ -290,6 +299,8 @@ export function CueYamlEditor({
 				captureException(err, { extra: { operation: 'cueYamlEditor.loadRead', projectRoot } });
 				yamlContentRef.current = CUE_YAML_TEMPLATE;
 				lastEvaluatedRef.current = null;
+				diskBaseRef.current = undefined;
+				setReadFailed(true);
 				setYamlContent(CUE_YAML_TEMPLATE);
 				setOriginalContent(CUE_YAML_TEMPLATE);
 			} finally {
@@ -362,11 +373,28 @@ export function CueYamlEditor({
 	const executeWriteAndClose = useCallback(
 		async (contentToWrite?: string) => {
 			const content = contentToWrite ?? yamlContentRef.current;
+			const baseContent = diskBaseRef.current;
+			// No base means the load failed: saving could overwrite a file this
+			// editor never saw.
+			if (baseContent === undefined) return;
 			// The raw editor shows the whole file, including subscriptions owned by
 			// agents on another install, so it writes exactly what the user typed.
-			await cueService.writeYaml(projectRoot, content, undefined, sessionId, {
+			const result = await cueService.writeYaml(projectRoot, content, undefined, sessionId, {
 				preserveForeign: false,
+				baseContent,
 			});
+			if (result.conflict) {
+				// Another writer (a Scheduled Tasks edit, a toggle, an agent's setup)
+				// changed the file after this editor loaded it. Saving would discard
+				// that change, so nothing was written; keep the editor open.
+				notifyToast({
+					type: 'warning',
+					title: 'cue.yaml changed on disk',
+					message:
+						'Another change landed after the editor loaded this file, so your edits were not saved. Copy them, reopen the editor, and apply them to the current file.',
+				});
+				return;
+			}
 			// Write succeeded, so the YAML IS on disk - but if refreshSession
 			// fails the engine keeps serving the stale config until the next app
 			// start. Surface that as a toast so the user knows to retry rather
@@ -392,6 +420,9 @@ export function CueYamlEditor({
 	);
 
 	const handleSave = useCallback(async () => {
+		// A file that could not be read has no base to save against: saving would
+		// overwrite whatever is on disk with the template.
+		if (readFailed || diskBaseRef.current === undefined) return;
 		const draftToSave = yamlContentRef.current;
 		const evalResult =
 			lastEvaluatedRef.current && lastEvaluatedRef.current.content === draftToSave
@@ -417,7 +448,7 @@ export function CueYamlEditor({
 			return;
 		}
 		await executeWriteAndClose(draftToSave);
-	}, [evaluateDraft, executeWriteAndClose]);
+	}, [evaluateDraft, executeWriteAndClose, readFailed]);
 
 	const handleApplySafeFix = useCallback(
 		(violation: CuePolicyViolation) => {
@@ -481,6 +512,8 @@ export function CueYamlEditor({
 			if (content != null) {
 				yamlContentRef.current = content;
 				lastEvaluatedRef.current = null;
+				diskBaseRef.current = content;
+				setReadFailed(false);
 				setYamlContent(content);
 				setOriginalContent(content);
 				await evaluateDraft(content, { logOperation: 'cueYamlEditor.refreshValidate' });
@@ -621,7 +654,14 @@ export function CueYamlEditor({
 				footer={
 					<div className="flex items-center justify-between w-full">
 						<div className="flex items-center gap-2 text-xs">
-							{!isValid ? (
+							{readFailed ? (
+								<>
+									<XCircle className="w-3.5 h-3.5" style={{ color: theme.colors.error }} />
+									<span style={{ color: theme.colors.error }}>
+										Could not read cue.yaml; saving is disabled. Reopen the editor to retry.
+									</span>
+								</>
+							) : !isValid ? (
 								<>
 									<XCircle className="w-3.5 h-3.5" style={{ color: theme.colors.error }} />
 									<span style={{ color: theme.colors.error }}>
@@ -665,6 +705,7 @@ export function CueYamlEditor({
 							}
 							confirmDisabled={
 								!isValid ||
+								readFailed ||
 								!isDirty ||
 								chatBusy ||
 								floorViolations.length > 0 ||

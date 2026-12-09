@@ -26,6 +26,7 @@ import { useTabStore } from '../stores/tabStore';
 import { spawnPtyForTab as spawnPty } from '../services/terminalSpawn';
 import { notifyToast } from '../stores/notificationStore';
 import { isCoarsePointer } from '../utils/touch';
+import { isWebDesktop } from '../utils/runtimeContext';
 import type { PaneRect, Session, TerminalTab } from '../types';
 import type { Theme } from '../../shared/theme-types';
 import { logger } from '../utils/logger';
@@ -579,6 +580,9 @@ export const TerminalView = memo(
 											}
 										}}
 										sessionId={terminalSessionId}
+										// Only the desktop window persists: a browser copy of the same
+										// session would save its own buffer over the desktop's snapshot.
+										persistScrollback={!isWebDesktop()}
 										theme={theme}
 										fontFamily={fontFamily}
 										fontSize={fontSize}

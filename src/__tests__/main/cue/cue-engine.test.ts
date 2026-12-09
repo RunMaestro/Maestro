@@ -24,6 +24,14 @@ import { ORPHANED_RUN_MESSAGE } from '../../../main/cue/cue-recovery-service';
 const mockLoadCueConfig = vi.fn<(projectRoot: string) => CueConfig | null>();
 const mockLoadCueConfigDetailed = vi.fn<(projectRoot: string) => LoadCueConfigDetailedResult>();
 const mockWatchCueYaml = vi.fn<(projectRoot: string, onChange: () => void) => () => void>();
+// Fake project roots: the cross-process cue.yaml lock under `<root>/.maestro/`
+// cannot be created, so run the guarded section without it. The lock is
+// covered on a real filesystem in cue-yaml-coordination.test.ts.
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
+}));
+
 vi.mock('../../../main/cue/cue-yaml-loader', () => ({
 	loadCueConfig: (...args: unknown[]) => mockLoadCueConfig(args[0] as string),
 	loadCueConfigDetailed: (...args: unknown[]) => mockLoadCueConfigDetailed(args[0] as string),
@@ -76,6 +84,8 @@ vi.mock('../../../main/cue/cue-task-scanner', async () => {
 const mockInitCueDb = vi.fn();
 const mockCloseCueDb = vi.fn();
 const mockPruneCueEvents = vi.fn();
+const mockClearPersistedQueue = vi.fn();
+const mockUpdateHeartbeat = vi.fn();
 // Mock the cross-process engine lock: acquireCueEngineLock/releaseCueEngineLock
 // touch a REAL file under the real Maestro data directory (cue-engine-lock.ts is
 // deliberately global-state, cross-process by design), which would make parallel
@@ -95,6 +105,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	initCueDb: (...args: unknown[]) => mockInitCueDb(...args),
 	closeCueDb: () => mockCloseCueDb(),
 	pruneCueEvents: (...args: unknown[]) => mockPruneCueEvents(...args),
+	updateHeartbeat: () => mockUpdateHeartbeat(),
 	getCueFailureStreakRecords: (orphanedMessage: string) =>
 		mockGetCueFailureStreakRecords(orphanedMessage),
 	getCueRuntimeGuardHistory: () => ({ usageSamples: [], firingEvents: [] }),
@@ -107,7 +118,7 @@ vi.mock('../../../main/cue/cue-db', () => ({
 	persistQueuedEvent: vi.fn(),
 	removeQueuedEvent: vi.fn(),
 	getQueuedEvents: vi.fn(() => []),
-	clearPersistedQueue: vi.fn(),
+	clearPersistedQueue: () => mockClearPersistedQueue(),
 	safePersistQueuedEvent: vi.fn(),
 	safeRemoveQueuedEvent: vi.fn(),
 	clearGitHubSeenForSubscription: vi.fn(),
@@ -140,6 +151,7 @@ vi.mock('../../../main/cue/config/cue-config-repository', async () => {
 });
 
 import { CueEngine, type CueEngineDeps } from '../../../main/cue/cue-engine';
+import type { CueEngineLease } from '../../../main/cue/cue-engine-lease';
 // `calculateNextScheduledTime` moved to triggers/cue-schedule-utils as part of
 // the Phase 4 trigger source isolation. cue-subscription-setup.ts is gone.
 import { calculateNextScheduledTime } from '../../../main/cue/triggers/cue-schedule-utils';
@@ -1453,10 +1465,12 @@ describe('CueEngine', () => {
 			]);
 			expect(a).toBe(true);
 			expect(b).toBe(true);
-			// Strict alternation - the second read happens AFTER the first
-			// write. Interleaved `read, read, write, write` would surface a
+			// Strict alternation - the second toggle's reads happen AFTER the
+			// first write. Each toggle reads twice: once to mutate, once for the
+			// stale-read check right before its write (`assertCueYamlUnchanged`).
+			// Interleaved reads before the first write would surface a
 			// regression of the unguarded race window.
-			expect(callLog).toEqual(['read', 'write', 'read', 'write']);
+			expect(callLog).toEqual(['read', 'read', 'write', 'read', 'read', 'write']);
 		});
 	});
 
@@ -4041,6 +4055,7 @@ describe('CueEngine', () => {
 			engine.stop();
 		});
 	});
+
 	describe('plugin event emission', () => {
 		const heartbeatConfig = () =>
 			createMockConfig({
@@ -4342,8 +4357,6 @@ describe('CueEngine', () => {
 			expect(streakPayloads(deps, 'subscriptionFailing')).toEqual([
 				expect.objectContaining({ consecutiveFailures: 3, escalated: false }),
 			]);
-
-			engine.stop();
 		});
 
 		it('re-judges existing streaks when failure_alert_threshold changes in cue.yaml', async () => {
@@ -4384,6 +4397,352 @@ describe('CueEngine', () => {
 
 			engine.stop();
 			expect(engine.getFailureStreaks()).toEqual([]);
+		});
+	});
+
+	// Cross-process exclusion: the lease is what keeps a second Maestro process
+	// on the same data directory from running a second engine (and firing every
+	// subscription twice). The lease module itself is covered in
+	// cue-engine-lease.test.ts; these pin how the engine reacts to it.
+	describe('engine lease', () => {
+		function createLease(overrides: Partial<CueEngineLease> = {}) {
+			return {
+				acquire: vi.fn<CueEngineLease['acquire']>(() => ({ ok: true })),
+				renew: vi.fn<CueEngineLease['renew']>(() => true),
+				release: vi.fn<CueEngineLease['release']>(),
+				...overrides,
+			};
+		}
+
+		beforeEach(() => {
+			mockInitCueDb.mockImplementation(() => {});
+			mockLoadCueConfig.mockReturnValue(null);
+		});
+
+		it('acquires the lease before opening the database and releases it on stop', async () => {
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			await engine.start();
+			expect(lease.acquire).toHaveBeenCalledTimes(1);
+			expect(lease.acquire.mock.invocationCallOrder[0]).toBeLessThan(
+				mockInitCueDb.mock.invocationCallOrder[0]
+			);
+			expect(engine.isEnabled()).toBe(true);
+
+			engine.stop();
+			expect(lease.release).toHaveBeenCalledTimes(1);
+		});
+
+		it('does not start (or touch the database) while another process holds the lease', async () => {
+			const lease = createLease({
+				acquire: vi.fn(() => ({
+					ok: false as const,
+					holder: null,
+					reason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+				})),
+			});
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			await engine.start();
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(mockInitCueDb).not.toHaveBeenCalled();
+			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('pid 4242'));
+		});
+
+		// Cue is switched on, so being locked out is temporary by nature: the
+		// holder quits eventually. Before this, the app stayed idle until the user
+		// toggled Cue or restarted, while the setting said Cue was on.
+		it('keeps retrying and starts once the other process releases the lease', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockReturnValueOnce({
+					ok: false as const,
+					holder: null,
+					reason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+				})
+				.mockReturnValue({ ok: true });
+			const engine = new CueEngine(createMockDeps({ engineLease: createLease({ acquire }) }));
+
+			await engine.start();
+			expect(engine.isEnabled()).toBe(false);
+			expect(engine.getLeaseBlockedReason()).toContain('pid 4242');
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+			engine.stop();
+		});
+
+		it('stops retrying once the user switches Cue off', async () => {
+			const acquire = vi.fn<CueEngineLease['acquire']>(() => ({
+				ok: false as const,
+				holder: null,
+				reason: 'held elsewhere',
+			}));
+			const engine = new CueEngine(createMockDeps({ engineLease: createLease({ acquire }) }));
+
+			await engine.start();
+			engine.stop();
+			const callsAtStop = acquire.mock.calls.length;
+
+			// Even if the peer releases the lease later, the engine must stay off.
+			acquire.mockReturnValue({ ok: true });
+			await vi.advanceTimersByTimeAsync(120_000);
+			expect(acquire).toHaveBeenCalledTimes(callsAtStop);
+			expect(engine.isEnabled()).toBe(false);
+		});
+
+		it('takes the engine back after a peer that took it over goes away', async () => {
+			const lease = createLease({ renew: vi.fn(() => false) });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(false);
+			expect(engine.getLeaseBlockedReason()).toContain('took over');
+
+			// The peer quits; the retry claims it again.
+			lease.renew.mockReturnValue(true);
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('releases the lease when the database fails to open', async () => {
+			mockInitCueDb.mockImplementation(() => {
+				throw new Error('DB corrupted');
+			});
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			await engine.start();
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(lease.release).toHaveBeenCalledTimes(1);
+		});
+
+		it('starts anyway when the lease file itself cannot be written', async () => {
+			const lease = createLease({
+				acquire: vi.fn(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				}),
+			});
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			await engine.start();
+
+			expect(engine.isEnabled()).toBe(true);
+			expect(deps.onLog).toHaveBeenCalledWith(
+				'warn',
+				expect.stringContaining('starting without it')
+			);
+			engine.stop();
+		});
+
+		// An engine that started fail-open holds no lease, so `renew()` answers
+		// false for it. Reading that as a takeover switched Cue off 30s after every
+		// fail-open start, and logged a peer that did not exist.
+		it('does not mistake a fail-open start for a peer takeover on the next tick', async () => {
+			const lease = createLease({
+				acquire: vi.fn(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				}),
+				renew: vi.fn(() => false),
+			});
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			expect(lease.renew).not.toHaveBeenCalled();
+			expect(deps.onLog).not.toHaveBeenCalledWith('warn', expect.stringContaining('took over'));
+			engine.stop();
+		});
+
+		it('takes the lease on a later tick once the file becomes usable', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				})
+				.mockImplementation(() => ({ ok: true }));
+			const lease = createLease({ acquire, renew: vi.fn(() => true) });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(acquire).toHaveBeenCalledTimes(2);
+
+			// Now it is ours, so the tick after that renews rather than re-acquiring.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(acquire).toHaveBeenCalledTimes(2);
+			expect(lease.renew).toHaveBeenCalledTimes(1);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('stops a fail-open engine once a live peer is found holding the lease', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('EACCES: permission denied'), { code: 'EACCES' });
+				})
+				.mockImplementation(() => ({
+					ok: false as const,
+					holder: null,
+					reason: 'Cue engine lease is held by another Maestro process (pid 4242)',
+				}));
+			const lease = createLease({ acquire });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('pid 4242'));
+			// Cue is still on: the dashboard says why, and the engine keeps polling
+			// so it takes over once the peer quits.
+			expect(engine.getLeaseBlockedReason()).toContain('pid 4242');
+			expect(acquire).toHaveBeenCalledTimes(2);
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(acquire).toHaveBeenCalledTimes(3);
+			expect(engine.isEnabled()).toBe(false);
+
+			acquire.mockImplementation(() => ({ ok: true }));
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+
+			engine.stop();
+		});
+
+		it('keeps a fail-open engine running when retry sees an unreadable lease file', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockImplementationOnce(() => {
+					throw Object.assign(new Error('ENOSPC: no space left'), { code: 'ENOSPC' });
+				})
+				.mockImplementationOnce(() => ({
+					ok: false as const,
+					holder: null,
+					unreadable: true,
+					reason: 'Could not read the Cue engine lease (EBUSY), retrying',
+				}))
+				.mockImplementation(() => ({ ok: true }));
+			const lease = createLease({ acquire });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+
+			await engine.start();
+			expect(engine.isEnabled()).toBe(true);
+
+			// Heartbeat retry hits unreadable lease -> stays running.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			expect(engine.getLeaseBlockedReason()).toBeNull();
+
+			// Next heartbeat acquires the lease cleanly.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('renews the lease on each heartbeat tick', async () => {
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(lease.renew).toHaveBeenCalledTimes(1);
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(lease.renew).toHaveBeenCalledTimes(2);
+
+			engine.stop();
+		});
+
+		it('stops the engine when a peer has taken the lease over without clearing the shared queue', async () => {
+			const lease = createLease({ renew: vi.fn(() => false) });
+			const deps = createMockDeps({ engineLease: lease });
+			const engine = new CueEngine(deps);
+			await engine.start();
+			mockClearPersistedQueue.mockClear();
+			mockUpdateHeartbeat.mockClear();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(false);
+			expect(deps.onLog).toHaveBeenCalledWith('warn', expect.stringContaining('took over'));
+			expect(mockClearPersistedQueue).not.toHaveBeenCalled();
+			expect(lease.release).not.toHaveBeenCalled();
+			expect(mockUpdateHeartbeat).not.toHaveBeenCalled();
+		});
+
+		it('keeps the takeover retry armed when the database fails to open on retry', async () => {
+			const acquire = vi
+				.fn<CueEngineLease['acquire']>()
+				.mockReturnValueOnce({
+					ok: false as const,
+					holder: null,
+					reason: 'held elsewhere',
+				})
+				.mockReturnValue({ ok: true });
+			mockInitCueDb
+				.mockImplementationOnce(() => {
+					throw new Error('DB busy');
+				})
+				.mockImplementation(() => {});
+			const lease = createLease({ acquire });
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+
+			await engine.start();
+			expect(engine.isEnabled()).toBe(false);
+
+			// First retry acquires the lease, hits DB failure, and releases it.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(false);
+			expect(lease.release).toHaveBeenCalledTimes(1);
+
+			// Next retry succeeds once the DB recovers.
+			await vi.advanceTimersByTimeAsync(30_000);
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('keeps running when a renewal write fails transiently', async () => {
+			const lease = createLease({
+				renew: vi.fn(() => {
+					throw Object.assign(new Error('EBUSY'), { code: 'EBUSY' });
+				}),
+			});
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			await vi.advanceTimersByTimeAsync(30_000);
+
+			expect(engine.isEnabled()).toBe(true);
+			engine.stop();
+		});
+
+		it('checks the lease on wake before reconciling, and stops if it was lost', async () => {
+			const lease = createLease();
+			const engine = new CueEngine(createMockDeps({ engineLease: lease }));
+			await engine.start();
+
+			lease.renew.mockReturnValue(false);
+			engine.reconcileAfterWake();
+
+			expect(lease.renew).toHaveBeenCalledTimes(1);
+			expect(engine.isEnabled()).toBe(false);
 		});
 	});
 });
