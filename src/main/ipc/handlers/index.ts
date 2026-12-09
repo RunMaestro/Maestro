@@ -68,6 +68,7 @@ import { registerWebLoginHandlers } from './webLogin';
 import { registerComputerHistoryHandlers } from './computerHistory';
 import { registerFederationHandlers } from './federation';
 import { registerMaestroRunHandlers } from './maestroRun';
+import { registerHarnessRulesHandlers } from './harnessRules';
 import { registerDataviewHandlers, DataviewHandlerDependencies } from './dataview';
 import { registerPromptLinkHandlers } from './promptLinks';
 import { registerLeaderboardHandlers, LeaderboardHandlerDependencies } from './leaderboard';
@@ -104,6 +105,7 @@ import {
 	wireEmptySecondaryWindowAutoClose,
 	WindowsHandlerDependencies,
 } from './windows';
+import { registerTerminalScrollbackHandlers } from './terminalScrollback';
 import { AgentDetector } from '../../agents';
 import { ProcessManager } from '../../process-manager';
 import { WebServer } from '../../web-server';
@@ -160,6 +162,7 @@ export { registerWebLoginHandlers };
 export { registerComputerHistoryHandlers };
 export { registerFederationHandlers };
 export { registerMaestroRunHandlers };
+export { registerHarnessRulesHandlers };
 export { registerDataviewHandlers };
 export type { DataviewHandlerDependencies };
 export { registerPromptLinkHandlers };
@@ -201,6 +204,7 @@ export { registerWindowsHandlers };
 export { wireWindowRegistryBroadcast };
 export { wireEmptySecondaryWindowAutoClose };
 export type { WindowsHandlerDependencies };
+export { registerTerminalScrollbackHandlers };
 export type { AgentsHandlerDependencies };
 export type { ProcessHandlerDependencies };
 export type { PersistenceHandlerDependencies };

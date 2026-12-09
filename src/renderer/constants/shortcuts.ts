@@ -98,6 +98,16 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Edit/Preview',
 		keys: ['Meta', 'e'],
 	},
+	// Ships unbound. It used to ride Cmd+E (toggleMarkdownMode), which was too
+	// easy to hit by accident in the chat and not obvious to undo. The eye /
+	// page button on every message still toggles it; bind a chord in
+	// Settings -> Shortcuts to get a key back. toggleMarkdownMode keeps Cmd+E
+	// for File Preview, Auto Run, and the other edit/preview surfaces.
+	toggleChatRawText: {
+		id: 'toggleChatRawText',
+		label: 'Toggle Chat Plain Text / Formatted',
+		keys: [],
+	},
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -139,6 +149,10 @@ export const DEFAULT_SHORTCUTS = {
 		keys: ['Alt', 'Meta', 'p'],
 	},
 	usageDashboard: { id: 'usageDashboard', label: 'Usage Dashboard', keys: ['Alt', 'Meta', 'u'] },
+	// Unbound by default: every free Alt+Meta / Meta+Shift letter near it is a
+	// chord someone already uses. Listing it here is what puts it in Settings ->
+	// Shortcuts, the help sheet, and Cmd+K, so it can be bound.
+	switchAccount: { id: 'switchAccount', label: 'Switch Provider Account', keys: [] },
 	executionQueue: {
 		id: 'executionQueue',
 		label: 'View Execution Queue',

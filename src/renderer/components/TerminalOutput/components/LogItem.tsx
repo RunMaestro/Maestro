@@ -23,7 +23,8 @@ import {
 	getCachedAnsiHtml,
 } from '../../../utils/textProcessing';
 import { JumpToMessageTopButton } from '../../JumpToMessageTopButton';
-import { formatShortcutKeys } from '../../../utils/shortcutFormatter';
+import { shortcutSuffix } from '../../ui/ShortcutHint';
+import { useSettingsStore } from '../../../stores/settingsStore';
 import { MarkdownRenderer } from '../../MarkdownRenderer';
 import { LogFilterControls } from '../../LogFilterControls';
 import { linkifyNode } from '../../../utils/linkify';
@@ -152,6 +153,9 @@ export const LogItem = memo(
 	}: LogItemProps) => {
 		// Ref for the log item container - used for scroll-into-view on expand
 		const logItemRef = useRef<HTMLDivElement>(null);
+		// Live chord for the raw-text toggle; unbound by default, so the
+		// tooltip names no key unless the user bound one.
+		const chatRawTextKeys = useSettingsStore((s) => s.shortcuts.toggleChatRawText?.keys);
 		// Turn attribution pills in the footer. They yield to the hover-revealed
 		// footer controls, but only when the two actually overlap: measured on
 		// hover and written straight to the DOM so a hover never re-renders.
@@ -1156,8 +1160,8 @@ export const LogItem = memo(
 								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
 								title={
 									markdownEditMode
-										? `Show formatted (${formatShortcutKeys(['Meta', 'e'])})`
-										: `Show plain text (${formatShortcutKeys(['Meta', 'e'])})`
+										? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
+										: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
 								}
 							>
 								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}

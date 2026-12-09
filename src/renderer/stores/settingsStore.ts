@@ -17,6 +17,10 @@
 import { create } from 'zustand';
 import { markTipSeen } from '../../shared/didYouKnow';
 import type { BrowserConfirmPolicy } from '../../shared/coworkingBrowser';
+import {
+	HARNESS_RULE_UPDATES_DEFAULT,
+	HARNESS_RULE_UPDATES_SETTING,
+} from '../../shared/harness-rules/status';
 import { isWindowsPlatform } from '../utils/platformUtils';
 import { isWebDesktop } from '../utils/runtimeContext';
 import type {
@@ -416,6 +420,8 @@ export interface SettingsStoreState
 	autoResumeCheckIntervalHours: number;
 	autoResumeGiveUpDays: number;
 	enableBetaUpdates: boolean;
+	/** Download signed Claude Code dialog fixes (harness rules) from runmaestro.ai. */
+	harnessRuleUpdates: boolean;
 	crashReportingEnabled: boolean;
 	logViewerSelectedLevels: string[];
 	customAICommands: CustomAICommand[];
@@ -568,6 +574,7 @@ export interface SettingsStoreActions
 	setAutoResumeCheckIntervalHours: (value: number) => void;
 	setAutoResumeGiveUpDays: (value: number) => void;
 	setEnableBetaUpdates: (value: boolean) => void;
+	setHarnessRuleUpdates: (value: boolean) => void;
 	setCrashReportingEnabled: (value: boolean) => void;
 	setLogViewerSelectedLevels: (value: string[]) => void;
 	setCustomAICommands: (value: CustomAICommand[]) => void;
@@ -835,6 +842,7 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		autoResumeCheckIntervalHours: 2,
 		autoResumeGiveUpDays: 7,
 		enableBetaUpdates: false,
+		harnessRuleUpdates: HARNESS_RULE_UPDATES_DEFAULT,
 		crashReportingEnabled: true,
 		logViewerSelectedLevels: ['debug', 'info', 'warn', 'error', 'toast'],
 		customAICommands: DEFAULT_AI_COMMANDS,
@@ -1185,6 +1193,11 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		setEnableBetaUpdates: (value) => {
 			set({ enableBetaUpdates: value });
 			window.maestro.settings.set('enableBetaUpdates', value);
+		},
+
+		setHarnessRuleUpdates: (value) => {
+			set({ harnessRuleUpdates: value });
+			window.maestro.settings.set(HARNESS_RULE_UPDATES_SETTING, value);
 		},
 
 		setCrashReportingEnabled: (value) => {
@@ -2368,6 +2381,9 @@ export async function loadAllSettings(): Promise<void> {
 		if (allSettings['enableBetaUpdates'] !== undefined)
 			patch.enableBetaUpdates = allSettings['enableBetaUpdates'] as boolean;
 
+		if (allSettings[HARNESS_RULE_UPDATES_SETTING] !== undefined)
+			patch.harnessRuleUpdates = allSettings[HARNESS_RULE_UPDATES_SETTING] as boolean;
+
 		if (allSettings['crashReportingEnabled'] !== undefined)
 			patch.crashReportingEnabled = allSettings['crashReportingEnabled'] as boolean;
 
@@ -3118,6 +3134,7 @@ export function getSettingsActions() {
 		setAutoResumeCheckIntervalHours: state.setAutoResumeCheckIntervalHours,
 		setAutoResumeGiveUpDays: state.setAutoResumeGiveUpDays,
 		setEnableBetaUpdates: state.setEnableBetaUpdates,
+		setHarnessRuleUpdates: state.setHarnessRuleUpdates,
 		setCrashReportingEnabled: state.setCrashReportingEnabled,
 		setLogViewerSelectedLevels: state.setLogViewerSelectedLevels,
 		setShortcuts: state.setShortcuts,

@@ -99,6 +99,35 @@ import {
 	TRUST_REPAINT_WAIT_MS,
 	TuiDriver,
 } from '../../maestro-p/tui-driver';
+import {
+	BUILT_IN_HARNESS_RULES,
+	mergeHarnessRules,
+	parseHarnessRule,
+	type HarnessDialogRule,
+	type HarnessRuleWire,
+} from '../../shared/harness-rules';
+
+// claude 2.1.339's workspace-trust dialog as the PTY delivered it (a folder it
+// had not seen, "No, exit" highlighted). Only the folder path is renamed.
+const CLAUDE_2_1_339_TRUST_DIALOG =
+	'\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h\r\r\n' +
+	'\x1b[38;5;220m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[39m\r\r\n' +
+	'\x1b[2G\x1b[38;5;220m\x1b[1mAccessing\x1b[12Gworkspace:\x1b[22m\x1b[39m\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2G\x1b[1m/Users/Shared/project\x1b[22m\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2GQuick\x1b[8Gsafety\x1b[15Gcheck:\x1b[22GIs\x1b[25Gthis\x1b[30Ga\x1b[32Gproject\x1b[40Gyou\x1b[44Gcreated\x1b[52Gor\x1b[55Gone\x1b[59Gyou\x1b[63Gtrust?\x1b[70G(Like\x1b[76Gyour\x1b[81Gown\x1b[85Gcode,\x1b[91Ga\x1b[93Gwell-known\x1b[104Gopen\x1b[109Gsource\r\r\n' +
+	"\x1b[2Gproject,\x1b[11Gor\x1b[14Gwork\x1b[19Gfrom\x1b[24Gyour\x1b[29Gteam).\x1b[36GIf\x1b[39Gnot,\x1b[44Gtake\x1b[49Ga\x1b[51Gmoment\x1b[58Gto\x1b[61Greview\x1b[68Gwhat's\x1b[75Gin\x1b[78Gthis\x1b[83Gfolder\x1b[90Gfirst.\r\r\n" +
+	'\r\r\n' +
+	"\x1b[2GClaude\x1b[9GCode'll\x1b[17Gbe\x1b[20Gable\x1b[25Gto\x1b[28Gread,\x1b[34Gedit,\x1b[40Gand\x1b[44Gexecute\x1b[52Gfiles\x1b[58Ghere.\r\r\n" +
+	'\r\r\n' +
+	'\x1b[2G\x1b]8;id=zaxmda;https://code.claude.com/docs/en/security\x07\x1b[38;5;246mSecurity guide\x1b[39m\x1b]8;;\x07\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2G\x1b[38;5;153m❯\x1b[4GNo,\x1b[8Gexit\x1b[39m\r\r\n' +
+	'\x1b[4GYes,\x1b[9GI\x1b[11Gtrust\x1b[17Gthis\x1b[22Gfolder\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2G\x1b[38;5;246mEnter\x1b[8Gto\x1b[11Gconfirm\x1b[19G·\x1b[21GEsc\x1b[25Gto\x1b[28Gcancel\x1b[39m\r\r\n' +
+	'\x1b[1C\x1b[4A\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -122,6 +151,17 @@ async function makeDriver(): Promise<TuiDriver> {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
+
+// claude (Ink) repaints a frame by moving the cursor up to its top and erasing
+// each row before drawing it, so a repaint never leaves the old row's tail. A
+// fixture that overwrites a row with a bare `\r` leaves that tail behind
+// ("❯ Change loginCode"), which no real screen shows.
+function inkFrame(rows: string[]): string {
+	return `${rows.map((row) => `\x1b[2K${row}`).join('\r\n')}\r\n`;
+}
+function inkRepaint(rowsUp: number, rows: string[]): string {
+	return `\x1b[${rowsUp}A\r${inkFrame(rows)}`;
+}
 
 describe('TuiDriver', () => {
 	beforeEach(() => {
@@ -258,6 +298,9 @@ describe('TuiDriver', () => {
 	describe("'trust-accepted' event (b')", () => {
 		// Maestro always answers a directory-trust question "Yes". Where claude
 		// already highlights "Yes" the driver confirms it once the selection holds.
+		// The dialog is answered only once a settled screen shows it whole.
+		const ANSWER_MS = ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS;
+
 		beforeEach(() => {
 			vi.useFakeTimers();
 		});
@@ -269,24 +312,24 @@ describe('TuiDriver', () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
-			// Claude TUI v2.1.143+ trust prompt - the ANSI-stripped form
-			// collapses cursor-positioning whitespace, so the highlighted
-			// option appears as `❯1.Yes,Itrustthisfolder` with no space.
+			// Claude TUI v2.1.143+ trust prompt with the spacing collapsed, as some
+			// paints arrive: `❯1.Yes,Itrustthisfolder` with no space.
 			feed(
 				'Accessingworkspace:\n\nQuicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n\n❯1.Yes,Itrustthisfolder\n2.No,exit\n'
 			);
 			expect(mockPtyProcess.write).not.toHaveBeenCalled();
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
 
-		it('matches the trust prompt even with the raw (un-collapsed) wording', async () => {
+		it('matches the trust prompt with the raw (un-collapsed) wording', async () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
+			feed('Quick safety check: Is this a project you created or one you trust?\n');
 			feed('❯ 1. Yes, I trust this folder\n  2. No, exit\n');
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -299,10 +342,10 @@ describe('TuiDriver', () => {
 			// now would confirm whichever option the selector turns out to be on.
 			feed('Quick safety check: Is this a project you created or one you trust?\n');
 			feed('  1. Yes, I trust this folder\n');
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(mockPtyProcess.write).not.toHaveBeenCalled();
 			feed('❯ 1. Yes, I trust this folder\n  2. No, exit\n');
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -311,9 +354,9 @@ describe('TuiDriver', () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
+			feed('Quicksafetycheck:\n❯1.Yes,Itrustthisfolder\n');
 			feed('❯1.Yes,Itrustthisfolder\n');
-			feed('❯1.Yes,Itrustthisfolder\n');
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			// Only one Enter written, even with the redraw.
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
@@ -325,7 +368,7 @@ describe('TuiDriver', () => {
 			driver.on('trust-accepted', trustHandler);
 			feed('Building trust between modules...\n');
 			feed('I trust the linter to catch this.\n');
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).not.toHaveBeenCalled();
 		});
 
@@ -335,8 +378,8 @@ describe('TuiDriver', () => {
 			const readyHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
 			driver.on('ready', readyHandler);
-			feed('❯1.Yes,Itrustthisfolder\n');
-			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			feed('Quicksafetycheck:\n❯1.Yes,Itrustthisfolder\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			// The dialog's own `❯` did not count as the input prompt.
 			expect(readyHandler).not.toHaveBeenCalled();
@@ -425,6 +468,8 @@ describe('TuiDriver', () => {
 			driver.on('trust-accepted', trustHandler);
 
 			feed(PROMPT_ON_NO);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
 
 			feed(REPAINT_ON_YES);
@@ -436,17 +481,33 @@ describe('TuiDriver', () => {
 		});
 
 		it('selects "Yes" again when a re-render snaps the selector back to "No"', async () => {
+			// The same dialog as real rows: its heading, then the two options read
+			// off the fixtures above, repainted whole the way claude does it.
+			const heading = PROMPT_ON_NO.split('\r')[0];
+			const [noRow, yesRow] = REPAINT_ON_NO.replace(/\r\n$/, '')
+				.split('\r')
+				.map((row) => row.replace(/^[❯ ]/, '').trim());
+			const frame = (onYes: boolean) => [
+				heading,
+				'',
+				onYes ? `  ${noRow}` : `❯ ${noRow}`,
+				onYes ? `❯ ${yesRow}` : `  ${yesRow}`,
+				'',
+				'Enter to confirm · Esc to exit',
+			];
+			const rows = frame(false).length;
 			await makeDriver();
-			feed(PROMPT_ON_NO);
-			feed(REPAINT_ON_YES);
+			feed(inkFrame(frame(false)));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed(inkRepaint(rows, frame(true)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS - 100);
 
-			feed(REPAINT_ON_NO);
+			feed(inkRepaint(rows, frame(false)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
-			// The pending Enter was cancelled: it would have confirmed "No, exit".
+			// The pending Enter was cancelled: it would have confirmed "No".
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 
-			feed(REPAINT_ON_YES);
+			feed(inkRepaint(rows, frame(true)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
 		});
@@ -456,7 +517,9 @@ describe('TuiDriver', () => {
 			feed(PROMPT_ON_NO);
 			// No repaint ever arrives: Downs retry up to the cap, and nothing confirms.
 			vi.advanceTimersByTime(
-				TRUST_REPAINT_WAIT_MS * (TRUST_MAX_DOWNS + 1) + READY_TAP_INTERVAL_MS * READY_MAX_TAPS
+				ADD_DIR_SETTLE_MS +
+					TRUST_REPAINT_WAIT_MS * (TRUST_MAX_DOWNS + 1) +
+					READY_TAP_INTERVAL_MS * READY_MAX_TAPS
 			);
 			expect(writes()).not.toContain('\r');
 			expect(writes().filter((key) => key === '\x1b[B')).toHaveLength(TRUST_MAX_DOWNS);
@@ -467,8 +530,9 @@ describe('TuiDriver', () => {
 			const readyHandler = vi.fn();
 			driver.on('ready', readyHandler);
 
-			feed('Yes, I trust this folder\n❯ No, exit\n');
-			feed('❯ Yes, I trust this folder\n');
+			feed('Quick safety check:\n❯ No, exit\nYes, I trust this folder\n');
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed('No, exit\r❯ Yes, I trust this folder\r\n');
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
@@ -483,11 +547,128 @@ describe('TuiDriver', () => {
 			feed(
 				'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n1.Yes,Itrustthisfolder\n❯2.No,exit\n'
 			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
 			feed('❯ 1. Yes, I trust this folder\r\n  2. No, exit\r\n');
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\r']);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('answers the dialog exactly as claude 2.1.339 paints it', async () => {
+			// A raw capture: words placed by cursor moves, the cursor parked on the
+			// selector row afterward.
+			const driver = await makeDriver();
+			const trustHandler = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			feed(CLAUDE_2_1_339_TRUST_DIALOG);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			// claude repaints the two option rows from the selector row down.
+			feed(
+				'\r\x1b[2G \x1b[4GNo,\x1b[8Gexit\r\n\x1b[2G❯\x1b[4GYes,\x1b[9GI\x1b[11Gtrust\x1b[17Gthis\x1b[22Gfolder\r\n\x1b[1A'
+			);
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trustHandler).toHaveBeenCalledTimes(1);
+		});
+	});
+
+	describe('trust prompt wording quoted by a resumed conversation', () => {
+		// 2026-12-08: a tab whose conversation discussed auto-clicking "Yes, I
+		// trust this folder" failed every turn as ready_timeout. --resume repaints
+		// the conversation on the startup screen before the input editor, and the
+		// driver read the quote as the dialog and waited for its selector forever.
+		// The input editor box as claude draws it: full-width rules around the prompt.
+		const RULE = '─'.repeat(80);
+		const EDITOR = `\r\n${RULE}\r\n❯ \r\n${RULE}\r\n`;
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeResumeDriver(): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			return driver;
+		}
+
+		it('starts a conversation that quotes the options in prose', async () => {
+			const driver = await makeResumeDriver();
+			const trustHandler = vi.fn();
+			const readyHandler = vi.fn();
+			const readyTimeout = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			driver.on('ready', readyHandler);
+			driver.on('ready-timeout', readyTimeout);
+
+			feed(
+				'⏺ The dialog defaults to the first option, so we auto-click "Yes, I trust this folder":\r\n' +
+					'  ❯ 1. No, exit\r\n' +
+					'    2. Yes, I trust this folder\r\n'
+			);
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(readyTimeout).not.toHaveBeenCalled();
+			expect(trustHandler).not.toHaveBeenCalled();
+			expect(writes()).toEqual([]);
+		});
+
+		it('starts a conversation that quotes the whole dialog, editor in a later chunk', async () => {
+			const driver = await makeResumeDriver();
+			const trustHandler = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			driver.on('ready', readyHandler);
+
+			feed(
+				'Quick safety check: Is this a project you created or one you trust?\r\n\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n'
+			);
+			// The editor lands inside the settle window, so the quote is never answered.
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(trustHandler).not.toHaveBeenCalled();
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+
+		it('drops a selection whose dialog the editor proves was a quote', async () => {
+			// The quote held still past the settle window, so a selection began.
+			// Once the editor paints under it, the selection must not hold `ready`.
+			const driver = await makeResumeDriver();
+			const trustHandler = vi.fn();
+			const readyHandler = vi.fn();
+			const readyTimeout = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			driver.on('ready', readyHandler);
+			driver.on('ready-timeout', readyTimeout);
+
+			feed(
+				'Quick safety check: Is this a project you created or one you trust?\r\n\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n'
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(readyTimeout).not.toHaveBeenCalled();
+			expect(trustHandler).not.toHaveBeenCalled();
+			expect(writes()).not.toContain('\r');
 		});
 	});
 
@@ -645,7 +826,15 @@ describe('TuiDriver', () => {
 			);
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
-			feed('No, start without it\r❯ Yes, add it\r\n');
+			// Options and footer repainted in place, cursor up from below the footer.
+			feed(
+				inkRepaint(4, [
+					'  No, start without it',
+					'❯ Yes, add it',
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\r']);
 			expect(accepted).toHaveBeenCalledTimes(1);
@@ -769,13 +958,18 @@ describe('TuiDriver', () => {
 			vi.advanceTimersByTime(1);
 			expect(writes()).toEqual(['\x1b[B']);
 
-			feed('  Exit Claude Code\r❯ Change login\r\n');
+			// Options and footer repainted in place, cursor up from below the footer.
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(inkRepaint(5, [...options(1), '', 'Enter to confirm · Esc to exit']));
 			// "Change login" is not the answer either, so another Down and no Enter.
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 
-			feed('  Change login\r❯ Copy to someone@example.com and continue\r\n');
+			feed(inkRepaint(5, [...options(2), '', 'Enter to confirm · Esc to exit']));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
 			expect(accepted).toHaveBeenCalledTimes(1);
@@ -829,6 +1023,122 @@ describe('TuiDriver', () => {
 
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
+		});
+	});
+
+	describe('harness rules (downloaded dialog rules, one answering path)', () => {
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+		const packRule = (wire: HarnessRuleWire): HarnessDialogRule => {
+			const parsed = parseHarnessRule(wire, 'pack');
+			if (!('rule' in parsed)) throw new Error(parsed.skip.reason);
+			return parsed.rule;
+		};
+		const OPTION = String.raw`^[\s│]*(?:[›❯]\s*)?`;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeRulesDriver(
+			dialogRules: readonly HarnessDialogRule[],
+			args: string[] = []
+		): Promise<TuiDriver> {
+			const driver = new TuiDriver({ binPath: 'claude', args, cwd: '/work', env: {}, dialogRules });
+			await driver.start();
+			return driver;
+		}
+
+		it('dismisses a downloaded dismiss-dialog rule with Esc and reports it answered', async () => {
+			const notice = packRule({
+				id: 'release-notice',
+				kind: 'dismiss-dialog',
+				heading: String.raw`^[\s│]*A new release notice`,
+				option: `${OPTION}(?:Got it|Show me)[\\s│]*$`,
+			});
+			const driver = await makeRulesDriver([...BUILT_IN_HARNESS_RULES, notice]);
+			const answered = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('dialog-answered', answered);
+			driver.on('ready', readyHandler);
+
+			feed(inkFrame(['A new release notice', '', '❯ Got it', '  Show me', '', 'Esc to exit']));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 1);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(writes()).toEqual(['\x1b']);
+			expect(answered).toHaveBeenCalledWith('release-notice');
+			// The dialog's own selector never reads as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+		});
+
+		it('answers a built-in dialog with the downloaded rule that replaces it', async () => {
+			// A pack moves the account-switch answer to "Change login" for this
+			// Claude Code: the driver follows the pack, not the built-in target.
+			const replacer = packRule({
+				id: 'account-switch-v2',
+				kind: 'select-dialog',
+				replaces: 'account-switch',
+				heading: String.raw`^[\s│]*This session belongs to another account`,
+				option: `${OPTION}(?:Exit Claude Code|Change login|Copy to .+ and continue)[\\s│]*$`,
+				target: `${OPTION}Change login[\\s│]*$`,
+			});
+			const { rules } = mergeHarnessRules(BUILT_IN_HARNESS_RULES, [replacer], {
+				claudeVersion: '2.1.400',
+				maestroVersion: '1.1.4',
+			});
+			const driver = await makeRulesDriver(rules, ['--resume', 'abc']);
+			const legacy = vi.fn();
+			const answered = vi.fn();
+			driver.on('account-switch-accepted', legacy);
+			driver.on('dialog-answered', answered);
+
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					...options(0),
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(5, [...options(1), '', 'Enter to confirm · Esc to exit']));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			// Confirmed on "Change login": no second Down toward the built-in target.
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(answered).toHaveBeenCalledWith('account-switch-v2');
+			// Callers keyed on the built-in's event still hear it.
+			expect(legacy).toHaveBeenCalledTimes(1);
+		});
+
+		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
+			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
+			const answered = vi.fn();
+			driver.on('dialog-answered', answered);
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					...options(2),
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\r']);
+			expect(answered).toHaveBeenCalledWith('account-switch');
 		});
 	});
 

@@ -77,6 +77,7 @@ import {
 } from './cue/policy/cue-policy-runtime';
 import { hostVisibleProjectRoot } from '../shared/hostVisibleProjectRoot';
 import type { SshRemoteConfig } from '../shared/types';
+import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { nativeCurrentTurns } from './pianola/current-turn';
@@ -207,6 +208,10 @@ import {
 	setSusFactorStatusNotifier,
 } from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
+import {
+	createPowerMonitorPresenceProvider,
+	installCuePresenceProvider,
+} from './cue/cue-presence-monitor';
 import { failureStreakToast } from './cue/cue-failure-streak';
 import { logger } from './utils/logger';
 import { openExternalUrl } from './utils/open-local-path';
@@ -344,7 +349,15 @@ import {
 import { rememberQuotaAccounts } from './stores/quotaAccountsStore';
 import { getMaestroPBinPath, runStartupUsageSampling } from './agents/claude-usage-startup';
 import { UsageRefreshScheduler } from './agents/usage-refresh-scheduler';
-import { ClaudeTuiCanary, setClaudeTuiCanary } from './agents/claude-tui-canary';
+import { ClaudeTuiCanary, readClaudeVersion, setClaudeTuiCanary } from './agents/claude-tui-canary';
+import { HarnessRulesService, setHarnessRulesService } from './harness-rules/harness-rules-service';
+import { setHarnessRulesDir } from '../shared/harness-rules/handoff';
+import { HARNESS_RULES_DIR_NAME } from '../shared/harness-rules/contract';
+import {
+	HARNESS_RULE_UPDATES_DEFAULT,
+	HARNESS_RULE_UPDATES_SETTING,
+	type HarnessRulesAgentFields,
+} from '../shared/harness-rules/status';
 import type { ProcessConfig as ProcessSpawnConfig } from './process-manager/types';
 
 // ============================================================================
@@ -689,6 +702,7 @@ let confirmQueueItemInPersistence: ConfirmQueueItem | null = null;
 let noteSessionActivatedInPersistence: ((sessionId: string) => void) | null = null;
 let usageRefreshScheduler: UsageRefreshScheduler | null = null;
 let claudeTuiCanary: ClaudeTuiCanary | null = null;
+let harnessRulesService: HarnessRulesService | null = null;
 let interactiveReplayController: InteractiveReplayController<ProcessSpawnConfig> | null = null;
 
 // Create safeSend with dependency injection (Phase 2 refactoring).
@@ -1066,6 +1080,10 @@ const createWebServer = createWebServerFactory({
 		if (!cueEngine) return false;
 		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
 	},
+	getCueStatus: () => ({
+		enabled: cueEngine?.isEnabled() ?? false,
+		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getGraphData();
@@ -1662,9 +1680,33 @@ app
 			agentDetector,
 			maestroVersion: app.getVersion(),
 			notifyToast: (toast) => safeSend('remote:notifyToast', toast),
+			// A canary failure may be a new Claude Code dialog: check for a fix now.
+			onFailure: () => void harnessRulesService?.check('canary'),
 		});
 		setClaudeTuiCanary(claudeTuiCanary);
 		claudeTuiCanary.start();
+
+		// Signed Claude TUI dialog fixes from runmaestro.ai (harness-rules-service.ts).
+		// The handoff names the stored pack on every maestro-p spawn; the service
+		// keeps it current, and makes no network call while the setting is off or
+		// no Claude Code agent runs in TUI mode.
+		const harnessRulesDir = path.join(app.getPath('userData'), HARNESS_RULES_DIR_NAME);
+		setHarnessRulesDir(harnessRulesDir);
+		harnessRulesService = new HarnessRulesService({
+			dir: harnessRulesDir,
+			isSettingEnabled: () =>
+				store.get(HARNESS_RULE_UPDATES_SETTING, HARNESS_RULE_UPDATES_DEFAULT) !== false,
+			getAgents: () => getLiveSessions() as HarnessRulesAgentFields[],
+			maestroVersion: app.getVersion(),
+			readClaudeVersion: async () => {
+				const claude = await agentDetector?.getAgent('claude-code');
+				return claude?.available ? readClaudeVersion(claude.path || claude.command) : null;
+			},
+		});
+		setHarnessRulesService(harnessRulesService);
+		harnessRulesService.start();
+		store.onDidChange(HARNESS_RULE_UPDATES_SETTING, () => harnessRulesService?.applySetting());
+		sessionsStore.onDidChange('sessions', () => harnessRulesService?.noteAgentsChanged());
 
 		// Warm any provider the strict startup pass left cold (no auto-refresh
 		// interval picked, no eligible recent maestro-p session, Codex not sampled
@@ -1806,6 +1848,12 @@ app
 			},
 		};
 
+		// Presence signals (lock/unlock, suspend/resume, idle time) for the
+		// presence.return / presence.leave triggers. Installed before the engine
+		// so its first session init can subscribe. The monitor stays inert -
+		// no listeners, no idle polling - until a presence subscription exists.
+		installCuePresenceProvider(createPowerMonitorPresenceProvider(powerMonitor));
+
 		// Initialize Cue Engine for event-driven automation
 		const cueHealthToastAt = new Map<string, number>();
 		const desktopCueEscalationGate = new CueEscalationGate({
@@ -1915,6 +1963,15 @@ app
 			// next time Cue is enabled, without an app restart.
 			getCueHistoryRetentionDays: () =>
 				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+			// One engine per data directory. The lease lives beside cue.db;
+			// `ownsDataDirectory` is only consulted when `probeProcess` is
+			// inconclusive (`'unknown'`), since `dev:prod-data` shares the
+			// directory without holding Electron's single-instance lock.
+			engineLease: createCueEngineLease({
+				lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+				version: app.getVersion(),
+				ownsDataDirectory: () => app.hasSingleInstanceLock(),
+			}),
 		});
 
 		// Configure Cue telemetry submitter. Reads installationId / encore flags
@@ -4367,6 +4424,7 @@ quitHandler = createQuitHandler({
 		// Tear down the background quota refresh timers.
 		usageRefreshScheduler?.stop();
 		claudeTuiCanary?.stop();
+		harnessRulesService?.stop();
 	},
 	stopSettingsWatcher: () => {
 		settingsWatcher.stop();

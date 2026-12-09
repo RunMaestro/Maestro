@@ -72,9 +72,9 @@ import {
 	ClaudeTuiCanary,
 	interpretCanaryOutput,
 	isCanaryDue,
-	parseClaudeVersion,
 } from '../../../main/agents/claude-tui-canary';
-import type { ClaudeTuiCanaryResult } from '../../../shared/claudeTuiCanary';
+import { parseClaudeVersion } from '../../../shared/harness-rules/resolve';
+import { canaryTurnArgs, type ClaudeTuiCanaryResult } from '../../../shared/claudeTuiCanary';
 
 const SUCCESS_STDOUT = [
 	JSON.stringify({ type: 'system', subtype: 'init', session_id: 's' }),
@@ -125,7 +125,7 @@ function stubRuns(run: { stdout: string; exitCode?: number }): void {
 	);
 }
 
-function makeCanary() {
+function makeCanary(extra: { onFailure?: () => void } = {}) {
 	const notifyToast = vi.fn();
 	const canary = new ClaudeTuiCanary({
 		agentDetector: {
@@ -133,6 +133,7 @@ function makeCanary() {
 		} as never,
 		maestroVersion: '1.2.0',
 		notifyToast,
+		...extra,
 	});
 	return { canary, notifyToast };
 }
@@ -195,6 +196,67 @@ describe('interpretCanaryOutput()', () => {
 			exitCode: null,
 		});
 	});
+
+	it('reads the harness rules serial off a passing envelope', () => {
+		const stdout = JSON.stringify({
+			type: 'result',
+			is_error: false,
+			result: 'ok',
+			harness_rules_serial: 7,
+		});
+		expect(interpretCanaryOutput(stdout, 0)).toEqual({
+			ok: true,
+			exitCode: 0,
+			harnessRulesSerial: 7,
+		});
+	});
+
+	it('reads a null harness rules serial (built-ins alone) off a passing envelope', () => {
+		const stdout = JSON.stringify({ type: 'result', is_error: false, harness_rules_serial: null });
+		expect(interpretCanaryOutput(stdout, 0)).toEqual({
+			ok: true,
+			exitCode: 0,
+			harnessRulesSerial: null,
+		});
+	});
+
+	it('reads the harness rules serial off a failed envelope', () => {
+		const withSerial = JSON.stringify({ ...JSON.parse(FAILURE_STDOUT), harness_rules_serial: 3 });
+		expect(interpretCanaryOutput(withSerial, 11)).toEqual({
+			ok: false,
+			error: 'startup_dialog_blocked',
+			exitCode: 11,
+			screen: 'A new gate\n\n❯ No, exit',
+			harnessRulesSerial: 3,
+		});
+		const withNull = JSON.stringify({ ...JSON.parse(FAILURE_STDOUT), harness_rules_serial: null });
+		expect(interpretCanaryOutput(withNull, 11)).toMatchObject({
+			ok: false,
+			harnessRulesSerial: null,
+		});
+	});
+
+	it('leaves the serial off when maestro-p did not report one', () => {
+		expect(interpretCanaryOutput(SUCCESS_STDOUT, 0)).not.toHaveProperty('harnessRulesSerial');
+		expect(interpretCanaryOutput(FAILURE_STDOUT, 11)).not.toHaveProperty('harnessRulesSerial');
+	});
+});
+
+describe('canaryTurnArgs()', () => {
+	it('grants the extra folder with --add-dir and runs the agent-shaped print turn', () => {
+		const args = canaryTurnArgs('/tmp/extra');
+		const at = args.indexOf('--add-dir');
+		expect(at).toBeGreaterThanOrEqual(0);
+		expect(args[at + 1]).toBe('/tmp/extra');
+		expect(args).toEqual(
+			expect.arrayContaining([
+				'--print',
+				'--output-format',
+				'stream-json',
+				'--dangerously-skip-permissions',
+			])
+		);
+	});
 });
 
 describe('ClaudeTuiCanary.check()', () => {
@@ -240,6 +302,26 @@ describe('ClaudeTuiCanary.check()', () => {
 			expect.not.objectContaining({ screen: expect.anything() })
 		);
 		expect(canary.getLastResult()?.screen).toBe('A new gate\n\n❯ No, exit');
+	});
+
+	it('calls onFailure after a failed run', async () => {
+		stubRuns({ stdout: FAILURE_STDOUT, exitCode: 11 });
+		const onFailure = vi.fn();
+		const { canary } = makeCanary({ onFailure });
+
+		await canary.check();
+
+		expect(onFailure).toHaveBeenCalledTimes(1);
+	});
+
+	it('does not call onFailure after a passing run', async () => {
+		stubRuns({ stdout: SUCCESS_STDOUT });
+		const onFailure = vi.fn();
+		const { canary } = makeCanary({ onFailure });
+
+		await canary.check();
+
+		expect(onFailure).not.toHaveBeenCalled();
 	});
 
 	it('says so when Claude Code works again after a failure', async () => {

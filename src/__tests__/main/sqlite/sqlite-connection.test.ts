@@ -104,11 +104,11 @@ describe('openWritableSqliteTarget', () => {
 		try {
 			const file = path.join(dir, 'app.db');
 			await fs.writeFile(file, 'x');
-			const stat = await fs.stat(file);
+			const stat = await fs.stat(file, { bigint: true });
 			vi.mocked(Database).mockClear();
 
 			expect(() =>
-				openWritableSqliteTarget({ filePath: file, dev: stat.dev, ino: stat.ino + 1 })
+				openWritableSqliteTarget({ filePath: file, dev: stat.dev, ino: stat.ino + 1n })
 			).toThrow(sqliteFileReplacedMessage(file));
 			expect(Database).not.toHaveBeenCalled();
 		} finally {
@@ -121,7 +121,7 @@ describe('openWritableSqliteTarget', () => {
 		try {
 			const file = path.join(dir, 'app.db');
 			await fs.writeFile(file, 'x');
-			const stat = await fs.stat(file);
+			const stat = await fs.stat(file, { bigint: true });
 			const pragmas: string[] = [];
 			vi.mocked(Database).mockClear();
 			vi.mocked(Database).mockImplementation(function () {

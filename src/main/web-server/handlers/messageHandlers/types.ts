@@ -36,6 +36,7 @@ import type {
 	AddGroupChatParticipantResult,
 	CueSubscriptionInfo,
 	CueActivityEntry,
+	CueEngineStatusInfo,
 	AchievementData,
 	PickBrowserElementRequest,
 	PickBrowserElementResult,
@@ -62,6 +63,7 @@ import type {
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	TabContextOpCallback,
+	AccountCommandCallback,
 	AutoRunSteeringCommandCallback,
 	DiffReviewCommandCallback,
 	DesignPickCommandCallback,
@@ -184,6 +186,8 @@ export interface MessageHandlerCallbacks {
 	recallCommand: RecallCommandCallback;
 	/** `maestro-cli tab pins` - list, add, remove, rename, and show a tab's message pins. */
 	messagePinCommand: MessagePinCommandCallback;
+	/** `maestro-cli account` - list provider accounts, switch the agent to one. */
+	accountCommand: AccountCommandCallback;
 	/** `maestro-cli steer-auto-run` - send a note, list notes and replies, cancel. */
 	autoRunSteeringCommand: AutoRunSteeringCommandCallback;
 	/** `maestro-cli diff-review` - list, add, remove, clear, send Git Diff review comments. */
@@ -484,6 +488,7 @@ export interface MessageHandlerCallbacks {
 		isPublic: boolean,
 		agentSessionId?: string
 	) => Promise<{ success: boolean; gistUrl?: string; error?: string }>;
+	getCueStatus?: () => Promise<CueEngineStatusInfo>;
 	getCueSubscriptions: (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 	toggleCueSubscription: (subscriptionId: string, enabled: boolean) => Promise<boolean>;
 	getCueActivity: (sessionId?: string, limit?: number) => Promise<CueActivityEntry[]>;

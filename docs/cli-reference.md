@@ -901,6 +901,18 @@ Open a file as a preview tab in the Maestro desktop app (audio and video play in
 | `--queue`          | Audio/video only: add to the media player queue and show the player without starting playback             | -       |
 | `--json`           | Output as JSON (for scripting)                                                                            | -       |
 
+## `maestro-cli open-visualization <path>`
+
+Open a Codex visualize fragment in the system browser as a standalone page (Codex's own shell around the sandboxed frame), as the inline frame's Open in browser button does
+
+| Option                | Description                                                                                                                                 | Default |
+| --------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- | ------- |
+| `-a, --agent <id>`    | Agent whose CODEX_HOME supplies the visualize plugin (defaults to the agent owning this shell, else the path's owning agent, else ~/.codex) | -       |
+| `--title <title>`     | Page title (default: from the file name, as render.py titles it)                                                                            | -       |
+| `-o, --output <file>` | Write the page here instead of the default temp file (~ expanded)                                                                           | -       |
+| `--no-open`           | Only write the page; do not open a browser                                                                                                  | -       |
+| `--json`              | Output as JSON (for scripting)                                                                                                              | -       |
+
 ## `maestro-cli open-graph [paths...]`
 
 Open the Document Graph over specific markdown files or a directory
@@ -2625,6 +2637,14 @@ Show whether the installed Claude Code passed the TUI canary (one real maestro-p
 | -------- | --------------------------------------------------- | ------- |
 | `--run`  | Run the canary now; exits 2 if Claude Code fails it | -       |
 | `--json` | Output as JSON (for scripting)                      | -       |
+
+## `maestro-cli harness-rules [action]`
+
+Signed Claude TUI dialog fixes downloaded from runmaestro.ai: status (setting, whether updates run and why, pack serial, rules applied for the installed Claude Code, last check), check (fetch now), enable, disable
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
 
 `test-ssh-remote` uses the same connection options as agent spawning and prints the remote hostname, so tunnel and `ProxyCommand` errors can be caught during setup. It also works while the desktop is closed.
 

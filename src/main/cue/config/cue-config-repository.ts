@@ -19,7 +19,7 @@ import {
 } from '../../../shared/maestro-paths';
 import { captureException } from '../../utils/sentry';
 import { logger } from '../../utils/logger';
-import { writeCueYamlAtomicSync } from '../cue-yaml-write';
+import { writeCueYamlAtomicSync } from '../cue-yaml-atomic-write';
 
 /**
  * Resolve the cue config file path, preferring `.maestro/cue.yaml`

@@ -18,15 +18,14 @@ import { flushSync } from 'react-dom';
 import { ReactFlowProvider, useReactFlow, useStore, type Node, type Edge } from 'reactflow';
 import type { Theme } from '../../types';
 import type {
-	AgentNodeData,
-	CommandNodeData,
 	CueGraphSession,
 	CuePipeline,
 	TriggerNodeData,
 } from '../../../shared/cue-pipeline-types';
 import type { CueSubscription } from '../../../shared/cue/contracts';
-import type { CuePermissionMode, CuePolicyViolation } from '../../../shared/cue/policy-contracts';
+import type { CuePolicyViolation } from '../../../shared/cue/policy-contracts';
 import { canonicalJson } from '../../../shared/canonicalJson';
+import { useSessionStore } from '../../stores/sessionStore';
 import { flushAllPendingEdits } from '../../hooks/cue/pendingEditsRegistry';
 import {
 	convertToReactFlowNodes,
@@ -34,8 +33,16 @@ import {
 	computePipelineYOffsets,
 } from './utils/pipelineGraph';
 import { pipelineToYamlSubscriptions, type SubscriptionOwner } from './utils/pipelineToYaml';
+import {
+	applyPolicySafeFixToState,
+	matchPolicyViolationNodes,
+	resolvePolicySafeFix,
+} from './utils/policyNodeMatch';
 import { CuePolicyRiskModal } from '../CueModal/policy/CuePolicyRiskModal';
-import { CuePolicyCriticalModal } from '../CueModal/policy/CuePolicyCriticalModal';
+import {
+	CuePolicyCriticalModal,
+	criticalModalPrimary,
+} from '../CueModal/policy/CuePolicyCriticalModal';
 import {
 	pipelineAgentScopes,
 	resolvePipelineHomes,
@@ -664,124 +671,65 @@ function CuePipelineEditorInner({
 		const map = new Map<string, CuePolicyViolation[]>();
 		if (policyViolations.length === 0) return map;
 
-		const addToNode = (compositeId: string, violation: CuePolicyViolation) => {
-			const existing = map.get(compositeId);
-			if (existing) existing.push(violation);
-			else map.set(compositeId, [violation]);
-		};
-
 		for (const violation of policyViolations) {
-			const targetSubs = new Set(violation.blastRadius?.affectedSubscriptions ?? []);
-			const targetKey = violation.nodeKey;
-			for (const pipeline of policyEvalTargets) {
-				for (const node of pipeline.nodes) {
-					const compositeId = `${pipeline.id}:${node.id}`;
-					if (node.type === 'agent') {
-						const data = node.data as AgentNodeData;
-						if (
-							(targetKey && (data.nodeKey === targetKey || node.id === targetKey)) ||
-							(violation.policyId === 'cue.critical.unattended-full-access' &&
-								data.permissionMode === 'full')
-						) {
-							addToNode(compositeId, violation);
-						}
-					} else if (node.type === 'command') {
-						const data = node.data as CommandNodeData;
-						if (
-							(targetKey && node.id === targetKey) ||
-							(data.name && targetSubs.has(data.name)) ||
-							(violation.policyId === 'cue.floor.shell-arg-safety' && data.mode === 'shell')
-						) {
-							addToNode(compositeId, violation);
-						}
-					} else if (node.type === 'trigger') {
-						const data = node.data as TriggerNodeData;
-						if (
-							(targetKey && node.id === targetKey) ||
-							(data.subscriptionName && targetSubs.has(data.subscriptionName)) ||
-							(targetSubs.has(pipeline.name) &&
-								(violation.policyId === 'cue.guard.heartbeat-interval' ||
-									violation.policyId === 'cue.risk.file-watcher-broad-glob' ||
-									violation.policyId === 'cue.risk.cost-or-rate-cap-bypass'))
-						) {
-							addToNode(compositeId, violation);
-						}
-					}
-				}
+			for (const { pipeline, node } of matchPolicyViolationNodes(violation, policyEvalTargets)) {
+				const compositeId = `${pipeline.id}:${node.id}`;
+				const existing = map.get(compositeId);
+				if (existing) existing.push(violation);
+				else map.set(compositeId, [violation]);
 			}
 		}
 		return map;
 	}, [policyViolations, policyEvalTargets]);
 
 	const handleSelectPolicyNode = useCallback(
-		(nodeKey: string) => {
-			for (const pipeline of policyEvalTargets) {
-				const found = pipeline.nodes.find((n) => {
-					if (n.id === nodeKey) return true;
-					if (n.type === 'agent' && (n.data as AgentNodeData).nodeKey === nodeKey) return true;
-					return false;
-				});
-				if (found) {
-					if (pipelineState.selectedPipelineId !== pipeline.id) {
-						handleSelectPipeline(pipeline.id);
-					}
-					setSelectedNodeId(`${pipeline.id}:${found.id}`);
-					return;
-				}
+		(violation: CuePolicyViolation) => {
+			// Resolve the violation the user clicked: two violations can share a
+			// `nodeKey` (a trigger warning and an agent warning on one subscription)
+			// and point at different nodes.
+			const matches = matchPolicyViolationNodes(violation, policyEvalTargets);
+			if (matches.length === 0) return;
+			const { pipeline, node } = matches[0];
+			if (pipelineState.selectedPipelineId !== pipeline.id) {
+				handleSelectPipeline(pipeline.id);
 			}
+			setSelectedNodeId(`${pipeline.id}:${node.id}`);
 		},
 		[policyEvalTargets, pipelineState.selectedPipelineId, handleSelectPipeline, setSelectedNodeId]
 	);
 
+	// Sessions are read when a fix is checked or applied, not subscribed to: the
+	// session list changes on every streamed chunk, and only an agent's SSH
+	// remote matters here.
+	const canApplyPolicySafeFix = useCallback(
+		(violation: CuePolicyViolation) => {
+			if (isAllPipelinesView) return false;
+			const { sessions } = useSessionStore.getState();
+			return resolvePolicySafeFix(violation, policyEvalTargets, { sessions }) !== null;
+		},
+		[isAllPipelinesView, policyEvalTargets]
+	);
+
 	const handleApplyPolicySafeFix = useCallback(
 		(violation: CuePolicyViolation) => {
-			const patch = violation.safeFix?.patch;
-			if (!patch) return;
-			const targetSubs = new Set(violation.blastRadius?.affectedSubscriptions ?? []);
-			for (const pipeline of policyEvalTargets) {
-				for (const node of pipeline.nodes) {
-					if (node.type === 'command' && typeof patch.shell === 'string') {
-						const data = node.data as CommandNodeData;
-						if (data.mode === 'shell' && (!targetSubs.size || targetSubs.has(data.name))) {
-							onUpdateNode(node.id, { shell: patch.shell });
-							return;
-						}
-					} else if (node.type === 'agent' && typeof patch.permission_mode === 'string') {
-						const data = node.data as AgentNodeData;
-						if (
-							(violation.nodeKey && data.nodeKey === violation.nodeKey) ||
-							data.permissionMode === 'full'
-						) {
-							onUpdateNode(node.id, {
-								permissionMode: patch.permission_mode as CuePermissionMode,
-							});
-							return;
-						}
-					} else if (node.type === 'trigger') {
-						const data = node.data as TriggerNodeData;
-						const nextConfig = { ...data.config };
-						let changed = false;
-						if (typeof patch.interval_minutes === 'number') {
-							nextConfig.interval_minutes = patch.interval_minutes;
-							changed = true;
-						}
-						if (typeof patch.poll_minutes === 'number') {
-							nextConfig.poll_minutes = patch.poll_minutes;
-							changed = true;
-						}
-						if (typeof patch.max_notifications === 'number') {
-							nextConfig.max_notifications = patch.max_notifications;
-							changed = true;
-						}
-						if (changed) {
-							onUpdateNode(node.id, { config: nextConfig });
-							return;
-						}
-					}
-				}
-			}
+			if (isAllPipelinesView) return;
+			flushAllPendingEdits();
+			const { sessions } = useSessionStore.getState();
+			setPipelineState((prev) => applyPolicySafeFixToState(prev, violation, { sessions }));
 		},
-		[policyEvalTargets, onUpdateNode]
+		[isAllPipelinesView, setPipelineState]
+	);
+
+	/** The review modal's 1-click fix, offered only when the violation it applies can be fixed. */
+	const saferAlternativeFor = useCallback(
+		(applied: CuePolicyViolation | undefined) =>
+			applied && canApplyPolicySafeFix(applied)
+				? (violation: CuePolicyViolation) => {
+						handleApplyPolicySafeFix(violation);
+						setPendingPolicyReview(null);
+					}
+				: undefined,
+		[canApplyPolicySafeFix, handleApplyPolicySafeFix]
 	);
 
 	const elevatedViolations = useMemo(
@@ -1425,6 +1373,7 @@ function CuePipelineEditorInner({
 				onRetryPolicyCheck={() => setPolicyCheckNonce((n) => n + 1)}
 				onSelectPolicyNode={handleSelectPolicyNode}
 				onApplyPolicySafeFix={handleApplyPolicySafeFix}
+				canApplyPolicySafeFix={canApplyPolicySafeFix}
 				onReviewPolicyElevated={
 					elevatedViolations.length > 0
 						? () =>
@@ -1537,10 +1486,9 @@ function CuePipelineEditorInner({
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
 						context={pendingPolicyModalContext}
-						onApplySaferAlternative={(violation) => {
-							handleApplyPolicySafeFix(violation);
-							setPendingPolicyReview(null);
-						}}
+						onApplySaferAlternative={saferAlternativeFor(
+							criticalModalPrimary(pendingPolicyReview.violations)
+						)}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
 							const reviewedSnapshot = pendingPolicyReview.snapshot;
@@ -1568,10 +1516,7 @@ function CuePipelineEditorInner({
 							policyEvalTargets.length === 1 ? policyEvalTargets[0].name : 'Cue Pipelines'
 						}
 						context={pendingPolicyModalContext}
-						onApplySaferAlternative={(violation) => {
-							handleApplyPolicySafeFix(violation);
-							setPendingPolicyReview(null);
-						}}
+						onApplySaferAlternative={saferAlternativeFor(pendingPolicyReview.violations[0])}
 						onGranted={() => {
 							const shouldSave = pendingPolicyReview.saveAfterGrant;
 							const reviewedSnapshot = pendingPolicyReview.snapshot;
