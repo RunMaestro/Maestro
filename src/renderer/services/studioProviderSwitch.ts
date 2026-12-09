@@ -797,20 +797,24 @@ export async function archiveConversation(
 	const previousBookmarked = latest.bookmarked;
 	const previousActiveSessionId = useSessionStore.getState().activeSessionId;
 	const now = Date.now();
-	updateSessionWith(sessionId, (s) => ({
-		...s,
-		archivedAt: now,
-		groupId: undefined,
-		bookmarked: false,
-		state: 'idle',
-		thinkingStartTime: undefined,
-		executionQueue: s.executionQueue.map((item) =>
-			item.paused ? item : { ...item, paused: true }
-		),
-		aiTabs: s.aiTabs.map((t) =>
-			t.state === 'busy' ? { ...t, state: 'idle', thinkingStartTime: undefined } : t
-		),
-	}));
+	let archivedRef: Session | undefined;
+	updateSessionWith(sessionId, (s) => {
+		archivedRef = {
+			...s,
+			archivedAt: now,
+			groupId: undefined,
+			bookmarked: false,
+			state: 'idle',
+			thinkingStartTime: undefined,
+			executionQueue: s.executionQueue.map((item) =>
+				item.paused ? item : { ...item, paused: true }
+			),
+			aiTabs: s.aiTabs.map((t) =>
+				t.state === 'busy' ? { ...t, state: 'idle', thinkingStartTime: undefined } : t
+			),
+		};
+		return archivedRef;
+	});
 
 	const { sessions, activeSessionId, setActiveSessionId } = useSessionStore.getState();
 	const nextActiveId =
@@ -828,17 +832,19 @@ export async function archiveConversation(
 		});
 	}
 	if (!saved) {
-		updateSessionWith(sessionId, (s) =>
-			s.archivedAt === now
-				? {
-						...s,
-						archivedAt: undefined,
-						groupId: previousGroupId,
-						bookmarked: previousBookmarked,
-					}
-				: s
-		);
+		let rolledBack = false;
+		updateSessionWith(sessionId, (s) => {
+			if (s !== archivedRef) return s;
+			rolledBack = true;
+			return {
+				...s,
+				archivedAt: undefined,
+				groupId: previousGroupId,
+				bookmarked: previousBookmarked,
+			};
+		});
 		if (
+			rolledBack &&
 			previousActiveSessionId === sessionId &&
 			useSessionStore.getState().activeSessionId === nextActiveId
 		) {
@@ -874,18 +880,15 @@ export async function unarchiveConversation(
 	if (!session || !isArchivedConversation(session)) return false;
 
 	const previousArchivedAt = session.archivedAt;
-	const previousActiveSessionId = useSessionStore.getState().activeSessionId;
-	const previousActiveGroupChatId = useGroupChatStore.getState().activeGroupChatId;
+	let restoredRef: Session | undefined;
 
-	updateSessionWith(sessionId, (s) => ({
-		...s,
-		archivedAt: undefined,
-	}));
-
-	if (options?.select !== false) {
-		useGroupChatStore.getState().setActiveGroupChatId(null);
-		useSessionStore.getState().setActiveSessionId(sessionId);
-	}
+	updateSessionWith(sessionId, (s) => {
+		restoredRef = {
+			...s,
+			archivedAt: undefined,
+		};
+		return restoredRef;
+	});
 
 	let saved = false;
 	try {
@@ -896,13 +899,12 @@ export async function unarchiveConversation(
 		});
 	}
 	if (!saved) {
+		// Only roll back if no concurrent turn/mutation superseded this restore
+		// (e.g. the user already had the archived thread open and started a new
+		// turn while persistence was in flight).
 		updateSessionWith(sessionId, (s) =>
-			s.archivedAt === undefined ? { ...s, archivedAt: previousArchivedAt } : s
+			s === restoredRef ? { ...s, archivedAt: previousArchivedAt } : s
 		);
-		if (options?.select !== false && useSessionStore.getState().activeSessionId === sessionId) {
-			useSessionStore.getState().setActiveSessionId(previousActiveSessionId);
-			useGroupChatStore.getState().setActiveGroupChatId(previousActiveGroupChatId);
-		}
 		if (!options?.silent) {
 			notifyToast({
 				type: 'error',
@@ -911,6 +913,12 @@ export async function unarchiveConversation(
 			});
 		}
 		return false;
+	}
+	// Select the thread only after the restore has reached disk so a failed save
+	// never hands focus to an unsaved restore and then pulls the user away.
+	if (options?.select !== false) {
+		useGroupChatStore.getState().setActiveGroupChatId(null);
+		useSessionStore.getState().setActiveSessionId(sessionId);
 	}
 	if (!options?.silent) {
 		notifyToast({

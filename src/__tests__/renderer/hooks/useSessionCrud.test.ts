@@ -1259,6 +1259,26 @@ describe('useSessionCrud', () => {
 				expect(
 					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
 				).toBeDefined();
+
+				// If new work starts while restore is awaiting a failing save, the failed
+				// rollback must NOT re-archive the running thread.
+				let releaseFlush!: (ok: boolean) => void;
+				registerSessionPersistenceFlush(
+					() => new Promise<boolean>((resolve) => (releaseFlush = resolve))
+				);
+				const pendingRestore = unarchiveConversation('thread-fail-restore', { silent: true });
+				useSessionStore
+					.getState()
+					.setSessions((prev) =>
+						prev.map((s) => (s.id === 'thread-fail-restore' ? { ...s, state: 'busy' } : s))
+					);
+				releaseFlush(false);
+				expect(await pendingRestore).toBe(false);
+				const afterRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterRace?.state).toBe('busy');
+				expect(afterRace?.archivedAt).toBeUndefined();
 			} finally {
 				registerSessionPersistenceFlush(null);
 			}
