@@ -3599,6 +3599,62 @@ describe('agents IPC handlers', () => {
 				expect(mockAgentDetector.getAgent).not.toHaveBeenCalled();
 			});
 
+			it("runs the remote Antigravity probe with the global shell vars beneath the agent's own", async () => {
+				// A turn on the remote gets the global shell vars, then the agent's vars
+				// over them (wrap-spawn-for-ssh.ts); the probe must look where it looks.
+				let shellEnvVars: Record<string, string> = {
+					GEMINI_CLI_HOME: '/srv/account-a',
+					SHARED: 'global',
+				};
+				const settingsStore = {
+					get: vi.fn((key: string, fallback?: unknown) =>
+						key === 'shellEnvVars' ? shellEnvVars : fallback
+					),
+					set: vi.fn(),
+				};
+				handlers.clear();
+				registerAgentsHandlers({ ...deps, settingsStore: settingsStore as any });
+				answerAgy({
+					exitCode: 0,
+					stdout:
+						JSON.stringify({
+							status: 'SUCCESS',
+							command: {
+								name: 'skills',
+								data: { skills: [{ name: 'deploy', path: '/srv/a/deploy/SKILL.md' }] },
+							},
+						}) + '\n',
+					stderr: '',
+				});
+				const skillProbes = () =>
+					vi
+						.mocked(buildSshCommand)
+						.mock.calls.filter(([, options]) => options.args?.includes('/skills'));
+
+				const handler = handlers.get('agents:discoverSlashCommands');
+				await handler!({} as any, 'antigravity', '/srv/test', undefined, 'remote-1', {
+					SHARED: 'agent',
+				});
+
+				expect(skillProbes()).toHaveLength(1);
+				expect(skillProbes()[0][1].env).toEqual({
+					GEMINI_CLI_HOME: '/srv/account-a',
+					SHARED: 'agent',
+				});
+
+				// Other global shell vars can be another account: the cached list is not reused.
+				shellEnvVars = { GEMINI_CLI_HOME: '/srv/account-b', SHARED: 'global' };
+				await handler!({} as any, 'antigravity', '/srv/test', undefined, 'remote-1', {
+					SHARED: 'agent',
+				});
+
+				expect(skillProbes()).toHaveLength(2);
+				expect(skillProbes()[1][1].env).toEqual({
+					GEMINI_CLI_HOME: '/srv/account-b',
+					SHARED: 'agent',
+				});
+			});
+
 			it('runs the Claude /help probe on the remote, in the folder there', async () => {
 				vi.mocked(execFileNoThrow).mockResolvedValue({
 					exitCode: 0,

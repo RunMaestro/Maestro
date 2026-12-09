@@ -8,10 +8,11 @@
  * - agy reports no skills in its turns, so the stored list is asked for again
  *   each time the agent is selected, and replaced whole.
  * - A list belongs to where it was found: the machine (this one, or the SSH
- *   remote) and the vars the lookup ran under (the agent's own, else the
- *   provider's, plus the global shell vars for a lookup on this machine).
- *   When any of those change the list is dropped, even if the new lookup fails,
- *   because its prompts point at files on the old machine or account.
+ *   remote), the folder, and the vars the lookup ran under (the agent's own,
+ *   else the provider's, plus the global shell vars, which agy gets on this
+ *   machine and on a remote alike). When any of those change the list is
+ *   dropped, even if the new lookup fails, because its prompts point at files
+ *   in the old machine, folder or account.
  * - A failed lookup under the same origin keeps the list.
  * - With SSH on but no remote picked, nothing is asked and no list is kept:
  *   asking would run agy on this machine, which is the wrong place.
@@ -274,6 +275,56 @@ describe('useWizardHandlers: Antigravity skill discovery', () => {
 		expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
 
 		discover.mockClear().mockResolvedValue(null);
+		await act(async () => {
+			useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-b' } });
+		});
+
+		expect(discover).toHaveBeenCalledOnce();
+		expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+	});
+
+	it('drops skills found in another folder, even if agy there gives none', async () => {
+		const session = createMockSession({
+			toolType: 'antigravity' as any,
+			agentCommands: undefined,
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+		const discover = (window as any).maestro.agents.discoverSlashCommands;
+		discover.mockResolvedValue([{ name: 'old-skill', prompt: '/old-skill $ARGUMENTS' }]);
+
+		renderHook(() => useWizardHandlers(createMockDeps()));
+		await act(async () => {});
+		expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
+
+		// Its prompt points at the old project's SKILL.md, so the move drops it.
+		discover.mockClear().mockResolvedValue(null);
+		await act(async () => {
+			useSessionStore.setState((state) => ({
+				sessions: state.sessions.map((s) => ({ ...s, cwd: '/projects/other' })),
+			}));
+		});
+
+		expect(discover).toHaveBeenCalledWith('antigravity', '/projects/other', undefined, undefined);
+		expect(useSessionStore.getState().sessions[0].agentCommands).toEqual([]);
+	});
+
+	it('drops skills found on a remote under other global shell vars, even if the remote cannot be asked', async () => {
+		useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-a' } });
+		const session = createMockSession({
+			toolType: 'antigravity' as any,
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-1' },
+			agentCommands: undefined,
+		});
+		useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
+		const discover = (window as any).maestro.agents.discoverSlashCommands;
+		discover.mockResolvedValue([{ name: 'a-skill', prompt: '/a-skill $ARGUMENTS' }]);
+
+		renderHook(() => useWizardHandlers(createMockDeps()));
+		await act(async () => {});
+		expect(useSessionStore.getState().sessions[0].agentCommands).toHaveLength(1);
+
+		// agy on the remote gets the global shell vars too, so other vars can be another account.
+		discover.mockClear().mockRejectedValue(new Error('remote unreachable'));
 		await act(async () => {
 			useSettingsStore.setState({ shellEnvVars: { GEMINI_CLI_HOME: '/account-b' } });
 		});

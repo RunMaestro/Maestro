@@ -452,9 +452,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	const discoverCommandsRef = useRef<(() => void) | null>(null);
 	useEventListener(WEB_BRIDGE_STATE_EVENT, () => discoverCommandsRef.current?.());
 	// Where each agent's stored command list was found: the machine ('local', or
-	// the SSH remote's id) and the agent's own vars (its account). In memory only:
-	// a list restored from disk is taken as found where the agent is now, so an
-	// edit to the account or a move to another machine finds the list again.
+	// the SSH remote's id), the folder (project skills and commands live in it),
+	// and the agent's own vars (its account). In memory only: a list restored from
+	// disk is taken as found where the agent is now, so an edit to the account or
+	// a move to another machine or folder finds the list again.
 	const commandsFoundOnRef = useRef(new Map<string, string>());
 	useEffect(() => {
 		const currentSession = selectActiveSession(useSessionStore.getState());
@@ -486,13 +487,16 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		// Wait for this selection's read of the provider vars, or the list's origin
 		// would be taken under the wrong vars.
 		if (usesProviderEnv && providerEnv?.read !== providerEnvReadRef.current) return;
-		const foundOn = `${activeSshRemoteId ?? 'local'}\0${canonicalJson(
+		const foundOn = `${activeSshRemoteId ?? 'local'}\0${currentSession.cwd}\0${canonicalJson(
 			(discoversWithAgentEnv(currentSession.toolType)
 				? (currentSession.customEnvVars ?? providerEnv?.env)
 				: undefined) ?? {}
 		)}${
-			// Only a local probe gets the global shell vars; a remote keeps its own env.
-			activeSshRemoteId === undefined && discoveryShellEnv
+			// A probe on this machine gets the global shell vars, and so does an
+			// Antigravity probe on a remote, as its turns there do. Claude and Codex
+			// probes on a remote run with the remote's own env.
+			(activeSshRemoteId === undefined || currentSession.toolType === 'antigravity') &&
+			discoveryShellEnv
 				? `\0${canonicalJson(discoveryShellEnv)}`
 				: ''
 		}`;

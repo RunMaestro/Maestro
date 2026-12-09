@@ -176,6 +176,8 @@ export async function probeAntigravitySkills(
 /**
  * {@link probeAntigravitySkills} on an SSH remote: `binary` (the agent's custom
  * path there, or `agy` on the remote's PATH) runs in `cwd` on the remote.
+ * `env` is what a turn layers over the remote's own environment: the global
+ * shell vars, then the agent's vars over them.
  */
 export async function probeAntigravitySkillsRemote(
 	sshRemote: SshRemoteConfig,
@@ -183,7 +185,7 @@ export async function probeAntigravitySkillsRemote(
 	cwd: string,
 	env: Record<string, string> = {}
 ): Promise<AntigravitySkillCommand[] | null> {
-	// The remote's own environment, then the agent's vars, as its turns get them there.
+	// The remote's own environment, then `env`, as its turns get them there.
 	const target = agentEnvOverRemote(sshRemote, env);
 	return runProbe(
 		async (args, timeout) => {
@@ -223,7 +225,7 @@ export function probeAntigravitySkillsCached(
 
 /**
  * {@link probeAntigravitySkillsRemote}, at most once per remote, binary,
- * folder and agent env in {@link CACHE_TTL_MS}. Keyed by the remote's id: two remotes never
+ * folder and `env` (the global shell vars and the agent's) in {@link CACHE_TTL_MS}. Keyed by the remote's id: two remotes never
  * share a list.
  */
 export function probeAntigravitySkillsRemoteCached(

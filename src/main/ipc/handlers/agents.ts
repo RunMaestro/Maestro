@@ -2265,12 +2265,14 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					const providerEnv = agentConfigsStore.get('configs', {})[agentId]?.customEnvVars;
 					const remoteEnv = effectiveAgentCustomEnvVars(customEnvVars, providerEnv);
 					if (agentId === 'antigravity') {
-						const skills = await probeAntigravitySkillsRemoteCached(
-							sshRemote,
-							binary,
-							cwd,
-							remoteEnv
-						);
+						// An agy turn on the remote also gets the global shell vars, beneath the
+						// agent's own (wrap-spawn-for-ssh.ts), and they can point agy at another
+						// account, so the probe runs with them too.
+						const shellEnvVars = settingsStore?.get('shellEnvVars', {}) ?? {};
+						const skills = await probeAntigravitySkillsRemoteCached(sshRemote, binary, cwd, {
+							...shellEnvVars,
+							...remoteEnv,
+						});
 						if (!skills) return null;
 						logger.info(
 							`Discovered ${skills.length} skills for ${agentId} on ${sshRemote.name}`,
