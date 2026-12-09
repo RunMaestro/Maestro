@@ -13,8 +13,8 @@
  */
 
 import type { AITab, LogEntry, Session } from '../../types';
-import type { CrewPersonaProfile } from '../../../shared/crew/types';
-import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
+import type { CrewGraphModel, CrewPersonaProfile } from '../../../shared/crew/types';
+import { CREW_BUILTIN_PERSONA_CATALOG, isValidCrewPersonaId } from '../../../shared/crew/constants';
 import { formatElapsedTimeColon, truncateAtWordBoundary } from '../../../shared/formatters';
 import {
 	describeToolActivity,
@@ -32,6 +32,8 @@ export interface DetectedTabCrewBadge {
 	label: string;
 }
 
+export type ToolAttributionConfidence = 'exact' | 'inferred' | 'shared_tab';
+
 export interface LiveToolInvocation {
 	id: string;
 	toolName: string;
@@ -48,6 +50,24 @@ export interface LiveToolInvocation {
 	timestamp: number;
 	/** True when this event is a bare wrapper (e.g. `sub_agent_invoked`) with zero detail. */
 	isBareWrapper: boolean;
+	/** Resolved executing persona ID (open string), or `null` for honest `shared_tab` fallback. */
+	personaId: string | null;
+	/** Attribution confidence tier (`exact`, `inferred`, or `shared_tab`). */
+	attributionConfidence: ToolAttributionConfidence;
+	/** Parent subagent spawn tool call ID when invoked inside a subagent. */
+	parentToolUseId: string | null;
+}
+
+export interface ExtractTabToolInvocationsOptions {
+	roster?: readonly CrewPersonaProfile[];
+	graph?: CrewGraphModel | null;
+}
+
+export interface SessionUnifiedToolInvocation extends LiveToolInvocation {
+	sessionId: string;
+	sessionName: string;
+	tabId: string;
+	tabName: string;
 }
 
 export interface DetectedOperatingPersona {
@@ -67,12 +87,22 @@ export interface DetectedOperatingPersona {
 const CREW_DRAFT_HEADER_INLINE_RE = /\[CREW-DRAFT\s+([^\]]{1,512})\]/i;
 const CREW_SKILL_PATH_RE =
 	/(?:plugins|skills|agents(?:\.disabled)?)[\\/]([a-z0-9_-]{2,48})(?:[\\/](?:skills[\\/][a-z0-9_-]{2,48}[\\/])?SKILL\.md|\.md)\b/gi;
+const CREW_PLUGIN_SKILL_DIRECT_RE =
+	/(?:^|[\s"'`(/\\])(?:plugins|skills)[\\/]([a-z0-9_-]{2,48})(?:[\\/][^\\/\s"'`]+)*[\\/]SKILL\.md\b/gi;
 const CREW_WIRE_ENVELOPE_RE = /\[([A-Z][A-Z0-9_]{2,31})-[A-Z][A-Z0-9_-]{1,31}\]/g;
 const CREW_SLASH_RE = /(?:^|[\s(`"'])\/([a-z][a-z0-9_-]{1,47})\b/gi;
 const CREW_ROLE_PHRASE_RE =
 	/\b(?:You are|Read the|Act as|Persona:|Subagent\s*\()\s*([A-Za-z][A-Za-z0-9 _-]{1,40})/gi;
 
 const BARE_WRAPPER_TOOLS = new Set(['subagentinvoked', 'subagent', 'tool', 'step', 'agentstep']);
+const SUBAGENT_SPAWN_TOOLS = new Set([
+	'task',
+	'subagent',
+	'invokesubagent',
+	'agent',
+	'subagentinvoked',
+]);
+const NON_PERSONA_PLUGIN_SLUGS = new Set(['crew', 'crew-flashmob']);
 
 /**
  * Format an elapsed millisecond duration as `m:ss` or `h:mm:ss`.
@@ -176,11 +206,251 @@ function normalizeBareName(name: string): string {
 	return name.toLowerCase().replace(/[-_\s]/g, '');
 }
 
+function normalizeToolLookupId(id: string): string {
+	const trimmed = id.trim();
+	return trimmed.startsWith('tool-') ? trimmed.slice(5) : trimmed;
+}
+
+function isSubagentSpawnToolName(toolName: string): boolean {
+	return SUBAGENT_SPAWN_TOOLS.has(normalizeBareName(toolName));
+}
+
+function normalizeSkillSlug(rawSlug: string): string {
+	return rawSlug.toLowerCase().replace(/-redteam$|-verify$|-postmortem$/, '');
+}
+
+function serializeToolInputForAttribution(input: unknown, maxLen = 4000): string {
+	if (typeof input === 'string') return input.slice(0, maxLen);
+	if (input === null || input === undefined) return '';
+	try {
+		return JSON.stringify(input).slice(0, maxLen);
+	} catch {
+		return '';
+	}
+}
+
+function normalizePathForOwnedMatch(rawPath: string): string {
+	return rawPath
+		.trim()
+		.replace(/\\/g, '/')
+		.replace(/^\.\//, '')
+		.replace(/\/+/g, '/')
+		.replace(/\/$/, '');
+}
+
+function extractCandidatePathsFromTool(
+	input: unknown,
+	target: string,
+	commandOrDetail: string | null
+): string[] {
+	const paths: string[] = [];
+	const pushIfString = (val: unknown) => {
+		if (typeof val === 'string' && val.trim().length > 0) {
+			paths.push(val.trim());
+		}
+	};
+	if (input && typeof input === 'object' && !Array.isArray(input)) {
+		const rec = input as Record<string, unknown>;
+		for (const key of [
+			'file_path',
+			'filePath',
+			'path',
+			'Path',
+			'target_file',
+			'TargetFile',
+			'AbsolutePath',
+			'SearchPath',
+			'notebook_path',
+			'cwd',
+		]) {
+			pushIfString(rec[key]);
+		}
+		if (Array.isArray(rec.paths)) {
+			for (const p of rec.paths) pushIfString(p);
+		}
+	}
+	if (target) paths.push(target);
+	if (commandOrDetail && commandOrDetail !== target) paths.push(commandOrDetail);
+	return paths;
+}
+
+function extractDirectSkillPersona(text: string, index: PersonaLookupIndex): string | null {
+	if (!text) return null;
+	const matched = new Set<string>();
+
+	for (const m of text.matchAll(CREW_PLUGIN_SKILL_DIRECT_RE)) {
+		const slug = normalizeSkillSlug(m[1]);
+		if (NON_PERSONA_PLUGIN_SLUGS.has(slug)) continue;
+		const resolved = index.aliasToId.get(slug) ?? (isValidCrewPersonaId(slug) ? slug : undefined);
+		if (resolved) matched.add(resolved);
+	}
+
+	for (const m of text.matchAll(CREW_SKILL_PATH_RE)) {
+		const slug = normalizeSkillSlug(m[1]);
+		if (NON_PERSONA_PLUGIN_SLUGS.has(slug)) continue;
+		const resolved = index.aliasToId.get(slug);
+		if (resolved) matched.add(resolved);
+	}
+
+	return matched.size === 1 ? [...matched][0] : null;
+}
+
+function extractUniqueWirePersona(text: string, index: PersonaLookupIndex): string | null {
+	if (!text) return null;
+	const matched = new Set<string>();
+	for (const m of text.matchAll(CREW_WIRE_ENVELOPE_RE)) {
+		const stem = m[1].toUpperCase();
+		if (stem === 'CREW') continue;
+		const resolved = index.envelopeToId.get(stem) ?? index.aliasToId.get(stem.toLowerCase());
+		if (resolved) matched.add(resolved);
+	}
+	return matched.size === 1 ? [...matched][0] : null;
+}
+
+function pathMatchesOwnedPrefix(normToolPath: string, normOwnedPath: string): boolean {
+	if (!normToolPath || !normOwnedPath) return false;
+	if (normToolPath === normOwnedPath) return true;
+	if (normToolPath.startsWith(`${normOwnedPath}/`)) return true;
+	if (normToolPath.endsWith(`/${normOwnedPath}`)) return true;
+	if (normToolPath.includes(`/${normOwnedPath}/`)) return true;
+	return false;
+}
+
+function extractUniqueOwnedPathPersona(
+	candidatePaths: readonly string[],
+	graph: CrewGraphModel | null | undefined
+): string | null {
+	if (!graph || graph.nodes.length === 0 || candidatePaths.length === 0) return null;
+	const normCandidates = candidatePaths.map(normalizePathForOwnedMatch).filter((p) => p.length > 0);
+	if (normCandidates.length === 0) return null;
+
+	let bestLength = 0;
+	const bestPersonas = new Set<string>();
+
+	for (const node of graph.nodes) {
+		const personaId = node.personaId?.trim().toLowerCase();
+		if (!personaId || node.ownedPaths.length === 0) continue;
+		for (const rawOwned of node.ownedPaths) {
+			const normOwned = normalizePathForOwnedMatch(rawOwned);
+			if (!normOwned) continue;
+			for (const candidate of normCandidates) {
+				if (!pathMatchesOwnedPrefix(candidate, normOwned)) continue;
+				if (normOwned.length > bestLength) {
+					bestLength = normOwned.length;
+					bestPersonas.clear();
+					bestPersonas.add(personaId);
+				} else if (normOwned.length === bestLength) {
+					bestPersonas.add(personaId);
+				}
+			}
+		}
+	}
+
+	return bestPersonas.size === 1 ? [...bestPersonas][0] : null;
+}
+
+function detectPersonaInShortLabel(raw: string, index: PersonaLookupIndex): string | null {
+	const cleaned = raw.trim().toLowerCase();
+	if (!cleaned) return null;
+	const direct = index.aliasToId.get(cleaned) ?? index.aliasToId.get(cleaned.replace(/\s+/g, '-'));
+	if (direct) return direct;
+
+	const tokens = cleaned
+		.replace(/[^a-z0-9 _-]+/g, ' ')
+		.split(/\s+/)
+		.filter(Boolean);
+	for (let i = 0; i < tokens.length; i += 1) {
+		const single = index.aliasToId.get(normalizeSkillSlug(tokens[i]));
+		if (single) return single;
+		if (i + 1 < tokens.length) {
+			const pair = index.aliasToId.get(`${tokens[i]} ${tokens[i + 1]}`);
+			if (pair) return pair;
+		}
+	}
+	return null;
+}
+
+function detectSubagentSpawnPersona(input: unknown, index: PersonaLookupIndex): string | null {
+	if (input && typeof input === 'object' && !Array.isArray(input)) {
+		const rec = input as Record<string, unknown>;
+		for (const field of ['role', 'Role', 'subagent_type', 'subagentType', 'agent', 'persona']) {
+			const val = rec[field];
+			if (typeof val === 'string' && val.trim()) {
+				const fromLabel = detectPersonaInShortLabel(val, index);
+				if (fromLabel) return fromLabel;
+				const fromSkill = extractDirectSkillPersona(val, index);
+				if (fromSkill) return fromSkill;
+			}
+		}
+		for (const field of ['description', 'Description', 'prompt', 'Prompt']) {
+			const val = rec[field];
+			if (typeof val === 'string' && val.trim()) {
+				const fromSkill = extractDirectSkillPersona(val, index);
+				if (fromSkill) return fromSkill;
+				const found = new Map<string, DetectedOperatingPersona['source']>();
+				scanTextForPersonaIds(val, index, found);
+				if (found.size >= 1) {
+					return [...found.keys()][0];
+				}
+			}
+		}
+	}
+
+	const serialized = serializeToolInputForAttribution(input, 3000);
+	if (!serialized) return null;
+	const fromSkill = extractDirectSkillPersona(serialized, index);
+	if (fromSkill) return fromSkill;
+	const found = new Map<string, DetectedOperatingPersona['source']>();
+	scanTextForPersonaIds(serialized, index, found);
+	return found.size >= 1 ? [...found.keys()][0] : null;
+}
+
+function detectCursorSignalsInText(
+	text: string,
+	index: PersonaLookupIndex
+): { count: number; personaId: string | null } {
+	if (!text) return { count: 0, personaId: null };
+	const found = new Map<string, DetectedOperatingPersona['source']>();
+	scanTextForPersonaIds(text, index, found);
+	const directSkill = extractDirectSkillPersona(text, index);
+	if (directSkill && !found.has(directSkill)) {
+		found.set(directSkill, 'skill_read');
+	}
+	if (found.size === 1) {
+		return { count: 1, personaId: [...found.keys()][0] };
+	}
+	return { count: found.size, personaId: null };
+}
+
+function resolveParentPersonaFromChain(
+	parentToolUseId: string,
+	parentPersonaMap: ReadonlyMap<string, string>,
+	parentChainMap: ReadonlyMap<string, string>
+): string | null {
+	let current: string | undefined = normalizeToolLookupId(parentToolUseId);
+	const visited = new Set<string>();
+	for (let depth = 0; depth < 8 && current; depth += 1) {
+		if (visited.has(current)) break;
+		visited.add(current);
+		const hit = parentPersonaMap.get(current) ?? parentPersonaMap.get(`tool-${current}`);
+		if (hit) return hit;
+		current = parentChainMap.get(current);
+	}
+	return null;
+}
+
 /**
  * Convert a `LogEntry` with `source === 'tool'` into a rich `LiveToolInvocation` carrying
- * the real verb, target, full command/input detail, and output preview.
+ * the real verb, target, full command/input detail, output preview, and attribution metadata.
  */
-function toolLogToInvocation(entry: LogEntry): LiveToolInvocation {
+function toolLogToInvocation(
+	entry: LogEntry,
+	attribution: {
+		personaId: string | null;
+		attributionConfidence: ToolAttributionConfidence;
+		parentToolUseId: string | null;
+	}
+): LiveToolInvocation {
 	const toolName = (entry.text || 'tool').trim();
 	const toolState = entry.metadata?.toolState;
 	const input = toolState?.input;
@@ -214,58 +484,252 @@ function toolLogToInvocation(entry: LogEntry): LiveToolInvocation {
 		status,
 		timestamp: entry.timestamp,
 		isBareWrapper,
+		personaId: attribution.personaId,
+		attributionConfidence: attribution.attributionConfidence,
+		parentToolUseId: attribution.parentToolUseId,
 	};
 }
 
 /**
- * Build a chronological list of rich tool invocations & commands for a tab, merging
- * `tab.logs` (`source === 'tool'` with full input/output metadata) and live
- * `thoughtStreamStore` tool events.
+ * Build a chronological list of rich, persona-attributed tool invocations & commands for a tab,
+ * merging `tab.logs` (`source === 'tool'` with full input/output metadata) and live
+ * `thoughtStreamStore` events via the 4-tier deterministic attribution pipeline:
+ * - Tier 1 (`exact`): Subagent lineage via `entry.metadata.parentToolUseId`.
+ * - Tier 2 (`exact`): Direct `plugins/<id>/.../SKILL.md`, `[PERSONA-...]` wire envelope, or unique `graph.nodes[i].ownedPaths` prefix.
+ * - Tier 3 (`inferred`): Chronological turn cursor across `tab.logs` + `ThoughtBuffer.entries`.
+ * - Tier 4 (`shared_tab`): Honest fallback (`personaId: null`) rather than cross-persona cloning.
  */
 export function extractTabToolInvocations(
 	tab: AITab,
 	buffer: ThoughtBuffer | undefined,
 	totalTabsInSession: number,
-	maxItems = 8
+	maxItems = 8,
+	options?: ExtractTabToolInvocationsOptions
 ): LiveToolInvocation[] {
-	const byKey = new Map<string, LiveToolInvocation>();
-
-	// 1. Pull full-fidelity tool entries from tab.logs (contains full command input + output)
+	const roster = options?.roster ?? [];
+	const graph = options?.graph ?? null;
+	const index = buildPersonaLookupIndex(roster, graph);
 	const logs = tab.logs ?? [];
-	// Scan recent logs (tail 120 entries is plenty for live stage inspection)
-	const startIdx = Math.max(0, logs.length - 120);
-	for (let i = startIdx; i < logs.length; i += 1) {
-		const entry = logs[i];
+
+	// Pre-pass across all tab logs to index subagent spawn parent IDs and parent chains
+	// so long-running subagents retain Tier 1 lineage even beyond the recent 120-entry window.
+	const referencedParentIds = new Set<string>();
+	const parentChainMap = new Map<string, string>();
+	for (const entry of logs) {
 		if (!entry || entry.source !== 'tool') continue;
-		const inv = toolLogToInvocation(entry);
-		byKey.set(inv.id, inv);
+		const parentRaw = entry.metadata?.parentToolUseId?.trim();
+		if (parentRaw) {
+			const normParent = normalizeToolLookupId(parentRaw);
+			referencedParentIds.add(normParent);
+			parentChainMap.set(normalizeToolLookupId(entry.id), normParent);
+		}
 	}
 
-	// 2. Merge live thoughtStreamStore tool events (catches in-flight calls even before tab log merge)
+	const parentPersonaMap = new Map<string, string>();
+	const spawnToolEntryIds = new Set<string>();
+	for (const entry of logs) {
+		if (!entry || entry.source !== 'tool') continue;
+		const normId = normalizeToolLookupId(entry.id);
+		const isSpawn = referencedParentIds.has(normId) || isSubagentSpawnToolName(entry.text || '');
+		if (!isSpawn) continue;
+		spawnToolEntryIds.add(entry.id);
+		const detected = detectSubagentSpawnPersona(entry.metadata?.toolState?.input, index);
+		if (detected) {
+			parentPersonaMap.set(normId, detected);
+			parentPersonaMap.set(`tool-${normId}`, detected);
+		}
+	}
+
+	// Build unified chronological timeline over recent logs (extending back to the latest user prompt
+	// when nearby) + live thoughtStreamStore events for this tab.
+	let startIdx = Math.max(0, logs.length - 120);
+	for (let i = startIdx; i >= Math.max(0, logs.length - 200); i -= 1) {
+		if (logs[i]?.source === 'user') {
+			startIdx = i;
+			break;
+		}
+	}
+
+	type TimelineItem =
+		| { kind: 'log'; entry: LogEntry; timestamp: number; order: number }
+		| { kind: 'stream'; event: StreamEvent; timestamp: number; order: number };
+
+	const timeline: TimelineItem[] = [];
+	for (let i = startIdx; i < logs.length; i += 1) {
+		const entry = logs[i];
+		if (!entry) continue;
+		timeline.push({ kind: 'log', entry, timestamp: entry.timestamp, order: i });
+	}
+
 	const streamEvents = getTabStreamEvents(buffer, tab.id, totalTabsInSession);
-	for (const ev of streamEvents) {
-		if (!isToolEvent(ev)) continue;
+	for (let i = 0; i < streamEvents.length; i += 1) {
+		const ev = streamEvents[i];
+		timeline.push({ kind: 'stream', event: ev, timestamp: ev.timestamp, order: 1_000_000 + i });
+	}
+
+	timeline.sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
+
+	const byKey = new Map<string, LiveToolInvocation>();
+	let activeCursorPersonaId: string | null = null;
+
+	const resolveTier2 = (
+		toolTextForDirectSignals: string,
+		candidatePaths: readonly string[],
+		allowSkillAndWire: boolean
+	): { personaId: string; updatesCursor: boolean } | null => {
+		if (allowSkillAndWire) {
+			const skillPersona = extractDirectSkillPersona(toolTextForDirectSignals, index);
+			if (skillPersona) return { personaId: skillPersona, updatesCursor: true };
+
+			const wirePersona = extractUniqueWirePersona(toolTextForDirectSignals, index);
+			if (wirePersona) return { personaId: wirePersona, updatesCursor: true };
+		}
+
+		const ownedPersona = extractUniqueOwnedPathPersona(candidatePaths, graph);
+		if (ownedPersona) return { personaId: ownedPersona, updatesCursor: false };
+
+		return null;
+	};
+
+	for (const item of timeline) {
+		if (item.kind === 'log') {
+			const { entry } = item;
+			if (entry.source !== 'tool') {
+				// Non-tool log entry: update chronological Tier 3 turn cursor when unambiguous
+				if (entry.metadata?.parentToolUseId) continue;
+				const signal = detectCursorSignalsInText(entry.text || '', index);
+				if (entry.source === 'user') {
+					// New user turn: set cursor on single persona, or reset to null on multi-persona / neutral prompt
+					activeCursorPersonaId = signal.count === 1 ? signal.personaId : null;
+				} else if (signal.count === 1 && signal.personaId) {
+					activeCursorPersonaId = signal.personaId;
+				}
+				continue;
+			}
+
+			const toolName = (entry.text || 'tool').trim();
+			const toolState = entry.metadata?.toolState;
+			const input = toolState?.input;
+			const label = describeToolActivity(toolName, input);
+			const inputSummary = summarizeToolInput(input);
+			const target = label.target ? sanitizeBoardDisplayText(label.target) : '';
+			const commandOrDetail = inputSummary?.detail
+				? sanitizeBoardDisplayText(inputSummary.detail).trim()
+				: target || null;
+			const rawInputText = serializeToolInputForAttribution(input);
+			const directSignalText = [target, commandOrDetail ?? '', rawInputText]
+				.filter(Boolean)
+				.join(' ');
+			const candidatePaths = extractCandidatePathsFromTool(input, target, commandOrDetail);
+
+			const parentRaw = entry.metadata?.parentToolUseId?.trim() || null;
+			let personaId: string | null = null;
+			let attributionConfidence: ToolAttributionConfidence = 'shared_tab';
+
+			if (parentRaw) {
+				// Tier 1 (exact): Subagent lineage via parentToolUseId (never mutates top-level cursor)
+				const fromParent = resolveParentPersonaFromChain(
+					parentRaw,
+					parentPersonaMap,
+					parentChainMap
+				);
+				if (fromParent) {
+					personaId = fromParent;
+					attributionConfidence = 'exact';
+				} else {
+					// If parent spawn had no explicit persona, let child's direct skill/wire/ownedPath resolve & backfill
+					const tier2 = resolveTier2(directSignalText, candidatePaths, true);
+					if (tier2) {
+						personaId = tier2.personaId;
+						attributionConfidence = 'exact';
+						const normParent = normalizeToolLookupId(parentRaw);
+						parentPersonaMap.set(normParent, tier2.personaId);
+						parentPersonaMap.set(`tool-${normParent}`, tier2.personaId);
+					}
+				}
+			} else {
+				const isSpawnParent = spawnToolEntryIds.has(entry.id);
+				// Tier 2 (exact): Direct SKILL.md, [PERSONA-...] wire envelope, or unique ownedPaths prefix
+				const tier2 = resolveTier2(directSignalText, candidatePaths, !isSpawnParent);
+				if (tier2) {
+					personaId = tier2.personaId;
+					attributionConfidence = 'exact';
+					if (tier2.updatesCursor) {
+						activeCursorPersonaId = tier2.personaId;
+					}
+				} else if (activeCursorPersonaId) {
+					// Tier 3 (inferred): Active chronological turn cursor
+					personaId = activeCursorPersonaId;
+					attributionConfidence = 'inferred';
+				} else {
+					// Tier 4 (shared_tab): Honest fallback
+					personaId = null;
+					attributionConfidence = 'shared_tab';
+				}
+			}
+
+			const inv = toolLogToInvocation(entry, {
+				personaId,
+				attributionConfidence,
+				parentToolUseId: parentRaw,
+			});
+			byKey.set(inv.id, inv);
+			continue;
+		}
+
+		// Live thoughtStreamStore event
+		const ev = item.event;
+		if (!isToolEvent(ev)) {
+			const signal = detectCursorSignalsInText(ev.text, index);
+			if (signal.count === 1 && signal.personaId) {
+				activeCursorPersonaId = signal.personaId;
+			}
+			continue;
+		}
+
 		const canonicalId = ev.tool.toolCallId ? `tool-${ev.tool.toolCallId}` : ev.id;
 		const existing = byKey.get(canonicalId);
 		if (existing) {
-			// Prefer richer metadata from tab.logs while updating live status if stream is fresher
+			// Prefer richer metadata and attribution from tab.logs while updating live status if stream is fresher
 			if (existing.status === 'running' && ev.tool.status !== 'running') {
 				existing.status = ev.tool.status;
 			}
 			continue;
 		}
-		// Dedupe by same toolName + nearby timestamp (within 1.5s) when no toolCallId
+
+		// Dedupe by same toolName + nearby timestamp (within 1.5s) only when no toolCallId
+		// is present (or when both target and toolName match the same invocation).
+		const target = ev.tool.label.target ? sanitizeBoardDisplayText(ev.tool.label.target) : '';
 		let matchedExisting = false;
-		for (const item of byKey.values()) {
-			if (item.toolName === ev.tool.name && Math.abs(item.timestamp - ev.timestamp) <= 1500) {
+		for (const existingItem of byKey.values()) {
+			if (
+				existingItem.toolName === ev.tool.name &&
+				Math.abs(existingItem.timestamp - ev.timestamp) <= 1500 &&
+				(!ev.tool.toolCallId || (target !== '' && existingItem.target === target))
+			) {
 				matchedExisting = true;
 				break;
 			}
 		}
 		if (matchedExisting) continue;
-
-		const target = ev.tool.label.target ? sanitizeBoardDisplayText(ev.tool.label.target) : '';
 		const isBareWrapper = BARE_WRAPPER_TOOLS.has(normalizeBareName(ev.tool.name)) && !target;
+		const isSpawnTool = isSubagentSpawnToolName(ev.tool.name);
+		const signalText = `${ev.tool.name} ${ev.tool.label.verb} ${target}`;
+		const tier2 = resolveTier2(signalText, target ? [target] : [], !isSpawnTool);
+
+		let personaId: string | null = null;
+		let attributionConfidence: ToolAttributionConfidence = 'shared_tab';
+		if (tier2) {
+			personaId = tier2.personaId;
+			attributionConfidence = 'exact';
+			if (tier2.updatesCursor) {
+				activeCursorPersonaId = tier2.personaId;
+			}
+		} else if (activeCursorPersonaId) {
+			personaId = activeCursorPersonaId;
+			attributionConfidence = 'inferred';
+		}
+
 		byKey.set(canonicalId, {
 			id: canonicalId,
 			toolName: ev.tool.name,
@@ -278,6 +742,9 @@ export function extractTabToolInvocations(
 			status: ev.tool.status,
 			timestamp: ev.timestamp,
 			isBareWrapper,
+			personaId,
+			attributionConfidence,
+			parentToolUseId: null,
 		});
 	}
 
@@ -287,6 +754,70 @@ export function extractTabToolInvocations(
 	const meaningful = all.filter((item) => !item.isBareWrapper);
 	const chosen = meaningful.length > 0 ? meaningful : all;
 	return chosen.slice(-maxItems);
+}
+
+/**
+ * Merge persona-attributed tool invocations across all inspectable tabs of one session
+ * (or all live sessions when `session` is `null`) cleanly without cross-persona duplication.
+ */
+export function extractSessionUnifiedToolInvocations(args: {
+	session: Session | null;
+	allSessions?: readonly Session[];
+	thoughtBuffers: Record<string, ThoughtBuffer | undefined>;
+	roster?: readonly CrewPersonaProfile[];
+	graph?: CrewGraphModel | null;
+	maxItems?: number;
+}): SessionUnifiedToolInvocation[] {
+	const { session, allSessions, thoughtBuffers, roster = [], graph = null, maxItems = 60 } = args;
+	const targetSessions: readonly Session[] = session ? [session] : (allSessions ?? []);
+	const deduped = new Map<string, SessionUnifiedToolInvocation>();
+
+	for (const s of targetSessions) {
+		const buffer = thoughtBuffers[s.id];
+		const seenTabs = new Set<string>();
+		const inspectableTabs: AITab[] = [];
+		for (const t of s.aiTabs ?? []) {
+			if (t.hidden && t.state !== 'busy') continue;
+			if (!seenTabs.has(t.id)) {
+				seenTabs.add(t.id);
+				inspectableTabs.push(t);
+			}
+		}
+		for (const orphan of s.orphanedThinkingTabs ?? []) {
+			if (!seenTabs.has(orphan.id)) {
+				seenTabs.add(orphan.id);
+				inspectableTabs.push(orphan);
+			}
+		}
+
+		const sessionName = sanitizeBoardDisplayText(s.name);
+		for (const tab of inspectableTabs) {
+			const tabName = sanitizeBoardDisplayText(tab.name || 'Main Agent');
+			const invocations = extractTabToolInvocations(tab, buffer, inspectableTabs.length, maxItems, {
+				roster,
+				graph,
+			});
+			for (const inv of invocations) {
+				const compositeKey = `${s.id}:${tab.id}:${inv.id}`;
+				if (!deduped.has(compositeKey)) {
+					deduped.set(compositeKey, {
+						...inv,
+						sessionId: s.id,
+						sessionName,
+						tabId: tab.id,
+						tabName,
+					});
+				}
+			}
+		}
+	}
+
+	return Array.from(deduped.values())
+		.sort(
+			(a, b) =>
+				a.timestamp - b.timestamp || a.tabId.localeCompare(b.tabId) || a.id.localeCompare(b.id)
+		)
+		.slice(-maxItems);
 }
 
 /** Extract the latest live reasoning snippet (non-tool thought) for a tab, if any. */
@@ -326,11 +857,16 @@ interface PersonaLookupInfo {
 	squad: string;
 }
 
-function buildPersonaLookupIndex(roster: readonly CrewPersonaProfile[]): {
+interface PersonaLookupIndex {
 	byId: Map<string, PersonaLookupInfo>;
 	aliasToId: Map<string, string>;
 	envelopeToId: Map<string, string>;
-} {
+}
+
+function buildPersonaLookupIndex(
+	roster: readonly CrewPersonaProfile[],
+	graph?: CrewGraphModel | null
+): PersonaLookupIndex {
 	const byId = new Map<string, PersonaLookupInfo>();
 	const aliasToId = new Map<string, string>();
 	const envelopeToId = new Map<string, string>();
@@ -377,6 +913,16 @@ function buildPersonaLookupIndex(roster: readonly CrewPersonaProfile[]): {
 	}
 	for (const p of roster) {
 		addEntry(p);
+	}
+	for (const node of graph?.nodes ?? []) {
+		const pid = node.personaId?.trim().toLowerCase();
+		if (pid && !byId.has(pid)) {
+			addEntry({
+				id: pid,
+				displayName: node.displayName,
+				squad: node.kind,
+			});
+		}
 	}
 
 	return { byId, aliasToId, envelopeToId };
@@ -508,7 +1054,7 @@ export function detectTabOperatingPersonas(
 		}
 	}
 
-	const invocations = extractTabToolInvocations(tab, buffer, totalTabsInSession, 4);
+	const invocations = extractTabToolInvocations(tab, buffer, totalTabsInSession, 4, { roster });
 	const latestTool = invocations.length > 0 ? invocations[invocations.length - 1] : null;
 	const currentActivity = latestTool
 		? formatToolInvocationOneLine(latestTool, 90)

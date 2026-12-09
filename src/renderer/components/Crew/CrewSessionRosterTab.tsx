@@ -315,6 +315,29 @@ export function buildSessionRosterMembers(args: {
 		const tabById = new Map(tabs.map((t) => [t.id, t]));
 		const operating = detectSessionOperatingPersonas(s, buffer, roster);
 
+		// Track how many distinct personas share each tab so shared-tab tools are never
+		// falsely cloned onto every persona on the same tab.
+		const personasPerTab = new Map<string, Set<string>>();
+		for (const op of operating) {
+			const resolvedTab = tabById.get(op.tabId) ?? tabs[0] ?? null;
+			if (!resolvedTab) continue;
+			const set = personasPerTab.get(resolvedTab.id) ?? new Set<string>();
+			set.add(op.personaId.toLowerCase());
+			personasPerTab.set(resolvedTab.id, set);
+		}
+
+		const tabToolsCache = new Map<string, LiveToolInvocation[]>();
+		const getAttributedTabTools = (targetTab: AITab): LiveToolInvocation[] => {
+			const cached = tabToolsCache.get(targetTab.id);
+			if (cached) return cached;
+			const computed = extractTabToolInvocations(targetTab, buffer, tabs.length, 60, {
+				roster,
+				graph,
+			});
+			tabToolsCache.set(targetTab.id, computed);
+			return computed;
+		};
+
 		for (const op of operating) {
 			const key = op.personaId.toLowerCase();
 			const tab = tabById.get(op.tabId) ?? tabs[0] ?? null;
@@ -322,7 +345,17 @@ export function buildSessionRosterMembers(args: {
 
 			const profile = rosterById.get(key) ?? null;
 			const node = graphNodesByPersona.get(key) ?? null;
-			const toolInvocations = tab ? extractTabToolInvocations(tab, buffer, tabs.length, 20) : [];
+			const isSoloOnTab = tab ? (personasPerTab.get(tab.id)?.size ?? 0) <= 1 : false;
+			const toolInvocations = tab
+				? getAttributedTabTools(tab)
+						.filter((inv) => {
+							if (inv.personaId) {
+								return inv.personaId.toLowerCase() === key;
+							}
+							return isSoloOnTab;
+						})
+						.slice(-20)
+				: [];
 			const queuedItems = tab ? (s.executionQueue ?? []).filter((q) => q.tabId === tab.id) : [];
 			const tabTokens = tab
 				? (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0)
@@ -498,7 +531,10 @@ export function buildSessionRosterMembers(args: {
 
 			const isTabBusy = tab.state === 'busy';
 			const queuedItems = (session.executionQueue ?? []).filter((q) => q.tabId === tab.id);
-			const toolInvocations = extractTabToolInvocations(tab, buffer, tabs.length, 20);
+			const toolInvocations = extractTabToolInvocations(tab, buffer, tabs.length, 20, {
+				roster,
+				graph,
+			});
 			const crewBadge = extractTabCrewBadge(tab);
 			const tabName = sanitizeBoardDisplayText(
 				tab.name || (idx === 0 ? 'Main Agent' : `Agent Tab ${idx + 1}`)
