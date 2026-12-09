@@ -58,6 +58,8 @@ export {
 	getOpenCodeConfigPaths,
 	getOpenCodeCommandDirs,
 	parseOpenCodeConfig,
+	stripJsonc,
+	withOpenCodeJsoncVariants,
 	extractModelsFromConfig,
 	discoverModelsFromLocalConfigs,
 } from './opencode-config';

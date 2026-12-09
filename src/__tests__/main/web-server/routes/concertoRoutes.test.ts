@@ -118,4 +118,14 @@ describe('ConcertoRoutes', () => {
 		expect(reply.state.body).toContain('<p>chart</p>');
 		expect(reply.state.headers?.['content-security-policy']).toBe(CODEX_VISUALIZATION_CSP);
 	});
+
+	it('serves a visualization under its own registered policy, as the scheme handler does', async () => {
+		const revision = registerCodexVisualizationDocument('viz', '<p>chart</p>', 'csp-from-plugin');
+		const reply = createMockReply();
+		await mockFastify.getHandler(ROUTE)!(
+			{ query: { surface: 'visualization', id: 'viz', revision: String(revision) } },
+			reply
+		);
+		expect(reply.state.headers?.['content-security-policy']).toBe('csp-from-plugin');
+	});
 });

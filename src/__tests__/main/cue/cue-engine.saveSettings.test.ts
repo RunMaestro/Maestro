@@ -95,6 +95,14 @@ vi.mock('../../../main/cue/config/cue-config-repository', () => ({
 	removeEmptyMaestroDir: vi.fn(() => false),
 }));
 
+// The roots here are fake paths, so the cross-process lock under
+// `<root>/.maestro/` cannot be created. Run the guarded section without it; the
+// lock itself is covered on a real filesystem in cue-yaml-coordination.test.ts.
+vi.mock('../../../shared/crossProcessLock', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../shared/crossProcessLock')>()),
+	withFileLockSync: <T>(_lockPath: string, fn: () => T): T => fn(),
+}));
+
 // Mock sentry so caught errors don't try to invoke the real exporter.
 const mockCaptureException = vi.fn();
 vi.mock('../../../main/utils/sentry', () => ({
@@ -470,6 +478,43 @@ describe('CueEngine.saveSettings', () => {
 		});
 	});
 
+	it('keeps old in-memory settings for a root whose write was refused, and reports it', async () => {
+		const old = {
+			timeout_minutes: 30,
+			timeout_on_fail: 'break' as const,
+			max_concurrent: 1,
+			queue_size: 10,
+		};
+		const engine = await startEngineWithSessions([
+			{ id: 's1', projectRoot: '/ok', config: createMockConfig({ settings: { ...old } }) },
+			{ id: 's2', projectRoot: '/edited', config: createMockConfig({ settings: { ...old } }) },
+		]);
+		// /edited changes on disk between saveSettings' read and the guarded
+		// re-read, so the guard refuses its write with a conflict.
+		let editedReads = 0;
+		mockReadCueConfigFile.mockImplementation((root: string) => ({
+			filePath: `${root}/.maestro/cue.yaml`,
+			raw:
+				root === '/edited' && ++editedReads > 1
+					? yaml.dump({ settings: {}, subscriptions: [{ name: 'added-elsewhere' }] })
+					: yaml.dump({ settings: {}, subscriptions: [] }),
+		}));
+
+		const result = await engine.saveSettings({ ...old, timeout_minutes: 77 });
+
+		expect(result.writtenRoots).toEqual(['/ok']);
+		expect(result.failedRoots).toEqual(['/edited']);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
+		expect(mockWriteCueConfigFile).toHaveBeenCalledWith('/ok', expect.any(String));
+		const states = (
+			engine as unknown as {
+				registry: { snapshot(): Map<string, { config: CueConfig }> };
+			}
+		).registry.snapshot();
+		expect(states.get('s1')?.config.settings.timeout_minutes).toBe(77);
+		expect(states.get('s2')?.config.settings.timeout_minutes).toBe(30);
+	});
+
 	it('returns an empty writtenRoots list when no sessions are registered', async () => {
 		// Engine constructed but never started → registry empty.
 		const deps = createMockDeps({ getSessions: vi.fn(() => []) });
@@ -540,6 +585,7 @@ describe('CueEngine.saveSettings', () => {
 		});
 
 		expect(result.writtenRoots).toEqual(['/good']);
+		expect(result.failedRoots).toEqual(['/bad']);
 		expect(mockWriteCueConfigFile).toHaveBeenCalledTimes(1);
 		expect(mockCaptureException).toHaveBeenCalledTimes(1);
 		const [err, ctx] = mockCaptureException.mock.calls[0];

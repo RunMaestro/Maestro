@@ -34,6 +34,7 @@ import {
 	snoozeTabCommand,
 	snoozeWake,
 } from './commands/snooze';
+import { accountList, accountSwitch } from './commands/account';
 import { windowList, windowMoveAgent, windowMoveGroup } from './commands/window';
 import {
 	throughputGaugeFlagChoices,
@@ -49,6 +50,7 @@ import { journey } from './commands/journey';
 import { timeline, timelineShow } from './commands/timeline';
 import { listSessions } from './commands/list-sessions';
 import { openFile } from './commands/open-file';
+import { openVisualization } from './commands/open-visualization';
 import { imageList, imageSave } from './commands/image';
 import { openGraph } from './commands/open-graph';
 import {
@@ -85,6 +87,7 @@ import { reference } from './commands/reference';
 import { autoRun } from './commands/auto-run';
 import { cueTrigger } from './commands/cue-trigger';
 import { cueList } from './commands/cue-list';
+import { cueStatus } from './commands/cue-status';
 import { cueEnable, cueDisable, cueActivity } from './commands/cue-control';
 import { marketplaceList, marketplaceShow, marketplaceImport } from './commands/marketplace';
 import { cueSchedule } from './commands/cue-schedule';
@@ -934,6 +937,28 @@ windowCmd
 	.option('--json', 'Output as JSON')
 	.action(windowMoveGroup);
 
+// Provider accounts - the CLI half of the Switch Account modal. `list` shows the
+// login accounts an agent can run as; `switch` moves the agent onto one without
+// logging in again.
+const account = program
+	.command('account')
+	.description("List an agent's provider accounts, or switch the agent to another");
+
+account
+	.command('list')
+	.description('List the provider accounts an agent can run as, with who is signed in')
+	.requiredOption('-a, --agent <id>', 'Agent to list accounts for')
+	.option('--json', 'Output as JSON')
+	.action(accountList);
+
+account
+	.command('switch')
+	.description('Run an agent as another provider account (no login; open conversations carry over)')
+	.requiredOption('-a, --agent <id>', 'Agent to switch')
+	.requiredOption('--to <accountKey>', 'Account directory to switch to (see `account list`)')
+	.option('--json', 'Output as JSON')
+	.action(accountSwitch);
+
 // Snooze commands - the CLI half of the Snooze dialog (Opt+Cmd+S), the Snoozed
 // Tabs list, and its history log. `<when>` takes the same expressions the dialog
 // does ("2h", "tomorrow", "next fri 3pm", "aug 5"), parsed locally so a typo
@@ -1280,6 +1305,26 @@ program
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(openFile);
+
+// Open a Codex `visualize` fragment as a standalone page in the system browser,
+// as the "Open in browser" button on its inline frame does.
+program
+	.command('open-visualization <path>')
+	.description(
+		"Open a Codex visualize fragment in the system browser as a standalone page (Codex's own shell around the sandboxed frame), as the inline frame's Open in browser button does"
+	)
+	.option(
+		'-a, --agent <id>',
+		"Agent whose CODEX_HOME supplies the visualize plugin (defaults to the agent owning this shell, else the path's owning agent, else ~/.codex)"
+	)
+	.option('--title <title>', 'Page title (default: from the file name, as render.py titles it)')
+	.option(
+		'-o, --output <file>',
+		'Write the page here instead of the default temp file (~ expanded)'
+	)
+	.option('--no-open', 'Only write the page; do not open a browser')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(openVisualization);
 
 // Open graph command - render a Document Graph over specific documents.
 //
@@ -1921,6 +1966,12 @@ cue
 		'Maestro data directory to use (overrides MAESTRO_USER_DATA; must already exist)'
 	)
 	.action(cueList);
+
+cue
+	.command('status')
+	.description('Show whether the Cue engine is running, stopped, or blocked by a lease')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action(cueStatus);
 
 // Read or change the model one subscription runs on. No setting flag = read.
 // Works with the desktop app closed; the engine's YAML watcher picks it up.

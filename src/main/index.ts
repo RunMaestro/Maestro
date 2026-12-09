@@ -77,6 +77,7 @@ import {
 } from './cue/policy/cue-policy-runtime';
 import { hostVisibleProjectRoot } from '../shared/hostVisibleProjectRoot';
 import type { SshRemoteConfig } from '../shared/types';
+import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { nativeCurrentTurns } from './pianola/current-turn';
@@ -207,6 +208,10 @@ import {
 	setSusFactorStatusNotifier,
 } from './cue/cue-susfactor';
 import { emitCueNotifyToast } from './cue/cue-notify-bridge';
+import {
+	createPowerMonitorPresenceProvider,
+	installCuePresenceProvider,
+} from './cue/cue-presence-monitor';
 import { failureStreakToast } from './cue/cue-failure-streak';
 import { logger } from './utils/logger';
 import { openExternalUrl } from './utils/open-local-path';
@@ -1075,6 +1080,10 @@ const createWebServer = createWebServerFactory({
 		if (!cueEngine) return false;
 		return cueEngine.triggerSubscription(subscriptionName, prompt, sourceAgentId);
 	},
+	getCueStatus: () => ({
+		enabled: cueEngine?.isEnabled() ?? false,
+		leaseBlockedReason: cueEngine?.getLeaseBlockedReason() ?? null,
+	}),
 	getCueGraphData: () => {
 		if (!cueEngine) return [];
 		return cueEngine.getGraphData();
@@ -1839,6 +1848,12 @@ app
 			},
 		};
 
+		// Presence signals (lock/unlock, suspend/resume, idle time) for the
+		// presence.return / presence.leave triggers. Installed before the engine
+		// so its first session init can subscribe. The monitor stays inert -
+		// no listeners, no idle polling - until a presence subscription exists.
+		installCuePresenceProvider(createPowerMonitorPresenceProvider(powerMonitor));
+
 		// Initialize Cue Engine for event-driven automation
 		const cueHealthToastAt = new Map<string, number>();
 		const desktopCueEscalationGate = new CueEscalationGate({
@@ -1948,6 +1963,15 @@ app
 			// next time Cue is enabled, without an app restart.
 			getCueHistoryRetentionDays: () =>
 				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+			// One engine per data directory. The lease lives beside cue.db;
+			// `ownsDataDirectory` is only consulted when `probeProcess` is
+			// inconclusive (`'unknown'`), since `dev:prod-data` shares the
+			// directory without holding Electron's single-instance lock.
+			engineLease: createCueEngineLease({
+				lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+				version: app.getVersion(),
+				ownsDataDirectory: () => app.hasSingleInstanceLock(),
+			}),
 		});
 
 		// Configure Cue telemetry submitter. Reads installationId / encore flags

@@ -343,6 +343,8 @@ describe('useRemoteIntegration', () => {
 			return () => {};
 		}),
 		sendRemoteThroughputGaugeCommandResponse: vi.fn(),
+		onRemoteAccountCommand: vi.fn().mockImplementation(() => () => {}),
+		sendRemoteAccountCommandResponse: vi.fn(),
 		onRemoteAutoRunSteeringCommand: vi.fn().mockImplementation((handler) => {
 			onRemoteAutoRunSteeringCommandHandler = handler;
 			return () => {};

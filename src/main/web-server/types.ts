@@ -34,6 +34,10 @@ import type {
 } from '../../shared/messagePinCommands';
 import type { TabContextOpRequest, TabContextOpResult } from '../../shared/tabContextOps';
 import type {
+	AccountCommandRequest,
+	AccountCommandResult,
+} from '../../shared/agentAccountCommands';
+import type {
 	SteeringCommandRequest,
 	SteeringCommandResult,
 } from '../../shared/autoRunSteeringCommands';
@@ -491,6 +495,10 @@ export type StarTabCallback = (
  * thrown error there reads as a broken command instead of "no such snooze".
  */
 export type SnoozeCommandCallback = (request: SnoozeCommandRequest) => Promise<SnoozeCommandResult>;
+/** `maestro-cli account` - list an agent's provider accounts, or switch it to one. Resolves on a miss. */
+export type AccountCommandCallback = (
+	request: AccountCommandRequest
+) => Promise<AccountCommandResult>;
 /**
  * One closed-tab verb (`maestro-cli tab closed` / `tab reopen`), forwarded to
  * the renderer that owns the agent - it holds the live closed-tab stack - and
@@ -1787,6 +1795,12 @@ export interface CueActivityEntry {
 // Cue Automation Callback Types
 // =============================================================================
 
+export interface CueEngineStatusInfo {
+	enabled: boolean;
+	leaseBlockedReason: string | null;
+}
+
+export type GetCueStatusCallback = () => Promise<CueEngineStatusInfo>;
 export type GetCueSubscriptionsCallback = (sessionId?: string) => Promise<CueSubscriptionInfo[]>;
 export type ToggleCueSubscriptionCallback = (
 	subscriptionId: string,

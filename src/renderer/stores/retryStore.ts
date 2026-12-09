@@ -74,6 +74,7 @@ import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
 import { isArchivedConversation } from '../utils/studioThreads';
+import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
 
 // ============================================================================
 // Types
@@ -1222,6 +1223,19 @@ async function fireRetry(key: string): Promise<void> {
 	if (isArchivedConversation(liveSession)) {
 		resolveOutage(entry.outageId, 'stopped');
 		removeEntry(key);
+		return;
+	}
+
+	// A provider account switch is copying this agent's transcripts. A resend
+	// started now would write to the account being left, so wait for it to settle.
+	if (isAccountSwitchInFlight(entry.sessionId)) {
+		timers.set(
+			key,
+			setTimeout(() => {
+				timers.delete(key);
+				void fireRetry(key);
+			}, ACCOUNT_SWITCH_HOLD_MS)
+		);
 		return;
 	}
 

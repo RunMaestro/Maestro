@@ -596,6 +596,9 @@ No real host dialog is exercised by the fixture composition tests.
 | Side question about a tab (`/btw <question>`) | `ask <agent> "<question>" --btw [--tab <tab-id>]`; for a hosted agent (`ask <peer:agent> --btw`, or its local id) its host answers, a headless host included, from a throwaway fork of the host's tab |
 | File Preview review comments: Comment on Line(s), edit, remove, discard, send, compose | `file-review add <file> <lines> <text>`, `edit`, `list`, `remove`, `clear`, `send --compose` |
 | Left Bar / Cmd+Shift+U: Mark a group chat unread / read | `group-chat unread <chat>` / `group-chat read <chat>` (read back with `group-chat list`) |
+| Switch Account modal (list provider accounts, switch the agent to one) | `account list --agent`, `account switch --agent --to` |
+| Codex visualization frame: Open in browser | `open-visualization <path> [--agent] [-o <file>] [--no-open] [--json]` (read: the written path) |
+| Cue dashboard: engine status and lease-blocked notice | `cue status [--json]` (also shown in `cue list` text output) |
 
 ## Open gaps
 
