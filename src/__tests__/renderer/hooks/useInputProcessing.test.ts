@@ -63,6 +63,7 @@ vi.mock('../../../renderer/services/sideQuestion', () => ({
 
 import { useInputProcessing } from '../../../renderer/hooks/input/useInputProcessing';
 import { askSideQuestion } from '../../../renderer/services/sideQuestion';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
 import { dispatchShellCommand } from '../../../renderer/services/shellCommand';
 import { sendHostedTurn } from '../../../renderer/services/hostedTurns';
 import { keepTurnForHost } from '../../../renderer/services/hostedQueuedTurn';
@@ -5801,6 +5802,121 @@ describe('useInputProcessing', () => {
 			);
 
 			cancelRetry(session.id, tab.id);
+		});
+	});
+
+	describe('archived conversation auto-restore on submit', () => {
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+
+		afterEach(() => {
+			vi.useRealTimers();
+			registerSessionPersistenceFlush(null);
+		});
+
+		it('restores and persists an archived thread before dispatching a custom slash command', async () => {
+			const events: string[] = [];
+			registerSessionPersistenceFlush(async (sessions) => {
+				const target = sessions.find((s) => s.id === 'archived-slash');
+				events.push(`flush:${target?.archivedAt === undefined ? 'restored' : 'archived'}`);
+				return true;
+			});
+
+			const tab = createMockTab({ id: 'tab-arch', state: 'idle' });
+			const archivedSession = createMockSession({
+				id: 'archived-slash',
+				sessionKind: 'conversation',
+				archivedAt: 12345,
+				state: 'idle',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+			useSessionStore.setState({
+				sessions: [archivedSession],
+				activeSessionId: archivedSession.id,
+			});
+
+			const mockProcessQueued = vi.fn(async () => {
+				events.push('dispatch');
+			});
+			const mockSetInputValue = vi.fn((val: string) => {
+				if (val === '') events.push('clearInput');
+			});
+			const deps = createDeps({
+				activeSession: archivedSession,
+				sessionsRef: { current: [archivedSession] },
+				inputValue: '/review src/app.ts',
+				setInputValue: mockSetInputValue,
+				processQueuedItemRef: { current: mockProcessQueued },
+				customAICommands: [
+					{
+						id: 'custom-review',
+						command: '/review',
+						description: 'Review code',
+						prompt: 'Review {{args}}',
+					},
+				],
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+				await vi.advanceTimersByTimeAsync(60);
+			});
+
+			expect(events).toEqual(['flush:restored', 'clearInput', 'dispatch']);
+			expect(
+				useSessionStore.getState().sessions.find((s) => s.id === 'archived-slash')?.archivedAt
+			).toBeUndefined();
+		});
+
+		it('keeps the composer draft intact when restoring an archived thread fails for a custom command', async () => {
+			registerSessionPersistenceFlush(async () => false);
+
+			const tab = createMockTab({ id: 'tab-arch-fail', state: 'idle' });
+			const archivedSession = createMockSession({
+				id: 'archived-slash-fail',
+				sessionKind: 'conversation',
+				archivedAt: 12345,
+				state: 'idle',
+				aiTabs: [tab],
+				activeTabId: tab.id,
+			});
+			useSessionStore.setState({
+				sessions: [archivedSession],
+				activeSessionId: archivedSession.id,
+			});
+
+			const mockProcessQueued = vi.fn(async () => undefined);
+			const mockSetInputValue = vi.fn();
+			const deps = createDeps({
+				activeSession: archivedSession,
+				sessionsRef: { current: [archivedSession] },
+				inputValue: '/review src/app.ts',
+				setInputValue: mockSetInputValue,
+				processQueuedItemRef: { current: mockProcessQueued },
+				customAICommands: [
+					{
+						id: 'custom-review',
+						command: '/review',
+						description: 'Review code',
+						prompt: 'Review {{args}}',
+					},
+				],
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+				await vi.advanceTimersByTimeAsync(60);
+			});
+
+			expect(mockSetInputValue).not.toHaveBeenCalled();
+			expect(mockProcessQueued).not.toHaveBeenCalled();
+			expect(
+				useSessionStore.getState().sessions.find((s) => s.id === 'archived-slash-fail')?.archivedAt
+			).toBe(12345);
 		});
 	});
 });

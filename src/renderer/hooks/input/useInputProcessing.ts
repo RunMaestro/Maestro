@@ -524,15 +524,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			const clearSubmittedDraftOnTab = (
 				sessionId: string,
 				tabId: string | undefined,
-				images: readonly string[]
+				images: readonly string[],
+				fields: { text?: boolean; images?: boolean } = { text: true, images: true }
 			) => {
+				const includeText = fields.text !== false;
+				const includeImages = fields.images !== false;
 				updateSessionWith(sessionId, (session) => ({
 					...session,
 					aiTabs: session.aiTabs.map((tab) => {
 						if (tab.id !== tabId) return tab;
-						const clearText = tab.inputValue === inputValueAtSubmit;
+						const clearText = includeText && tab.inputValue === inputValueAtSubmit;
 						const staged = tab.stagedImages ?? [];
 						const clearImages =
+							includeImages &&
 							!usingOverrideImages &&
 							staged.length === images.length &&
 							staged.every((image, index) => image === images[index]);
@@ -569,15 +573,73 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					designPicks.map((pick) => pick.id)
 				);
 			};
+			// When sending an AI turn or command into an archived thread, restore and
+			// persist it AFTER capturing the original tab, draft text, images, and design
+			// picks, and BEFORE clearing the composer or starting work so a failed restore
+			// keeps the draft intact and switching agents during the await never touches
+			// another agent's composer. Callers gate on `needsUnarchive()` synchronously so
+			// normal (non-archived) submits never introduce an extra microtask tick.
+			let restoredBeforeSubmit = false;
+			const needsUnarchive = (): boolean =>
+				!restoredBeforeSubmit &&
+				!!activeSession &&
+				activeSession.inputMode === 'ai' &&
+				isArchivedConversation(activeSession);
+			const ensureUnarchivedBeforeAiTurn = async (): Promise<boolean> => {
+				if (!needsUnarchive() || !activeSession) return true;
+				const restored = await unarchiveConversation(activeSession.id, { select: false });
+				if (!restored) return false;
+				restoredBeforeSubmit = true;
+				return true;
+			};
 			// Clears the draft text after a slash command or command-mode run. A no-op
 			// for a send that did not come from the composer, because that text was
-			// never in it.
+			// never in it. When an archived thread restored first, verify composer
+			// ownership so switching agents during restore never wipes another agent.
 			const clearComposerText = () => {
 				if (!isComposerSubmit) return;
+				if (restoredBeforeSubmit) {
+					const selected = selectActiveSession(useSessionStore.getState());
+					const ownsComposer =
+						selected?.id === activeSession?.id &&
+						!!selected &&
+						getActiveTab(selected)?.id === targetTabId &&
+						getInputValue() === inputValueAtSubmit;
+					if (!ownsComposer) {
+						if (activeSession) {
+							clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages, {
+								text: true,
+								images: false,
+							});
+						}
+						return;
+					}
+				}
 				setInputValue('');
 				setSlashCommandOpen(false);
 				syncAiInputToSession('', syncTarget);
 				if (inputRef.current) inputRef.current.style.height = 'auto';
+			};
+			const clearComposerStagedImages = () => {
+				if (!isComposerSubmit || usingOverrideImages) return;
+				if (restoredBeforeSubmit) {
+					const selected = selectActiveSession(useSessionStore.getState());
+					const ownsImages =
+						selected?.id === activeSession?.id &&
+						!!selected &&
+						getActiveTab(selected)?.id === targetTabId &&
+						stagedImagesRef.current === effectiveImages;
+					if (!ownsImages) {
+						if (activeSession) {
+							clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages, {
+								text: false,
+								images: true,
+							});
+						}
+						return;
+					}
+				}
+				setStagedImages([]);
 			};
 			if (options?.forceParallel) {
 				logger.info('[ForcedParallel] processInput called:', undefined, {
@@ -640,9 +702,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					return;
 				}
 
-				clearComposerText();
-
 				if (composerMode === 'ai') {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+					clearComposerText();
 					// AI command mode: nothing runs yet. Ask for a command line and let
 					// the composer's proposal card take the keyboard until the user
 					// answers. A second Enter while one is already pending would start a
@@ -659,6 +721,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					return;
 				}
 
+				clearComposerText();
 				dispatchShellCommand({
 					session: activeSession,
 					tabId: targetTab.id,
@@ -684,6 +747,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (sideQuestion !== null && activeSession.toolType === 'claude-code' && !isWizardActive) {
 				const targetTab = resolveTargetTab(activeSession);
 				if (targetTab) {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 					clearComposerText();
 					void askSideQuestion({
 						session: activeSession,
@@ -761,6 +825,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					);
 					return;
 				}
+				if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 				const releaseSubmit = isComposerSubmit
 					? holdComposerSubmit(hostedKey, hostedSubmit)
 					: undefined;
@@ -872,6 +937,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// This is intercepted here because it requires Maestro to handle the synopsis generation
 				// rather than passing through to the agent (which may not support it or require special permissions)
 				if (!isTerminalMode && commandText === '/history' && onHistoryCommand) {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 					clearComposerText();
 
 					// Execute the history command handler asynchronously
@@ -887,6 +953,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// Match exactly "/wizard" or "/wizard " followed by arguments (not "/wizardry" etc.)
 				const isWizardCommand = commandText === '/wizard' || commandText.startsWith('/wizard ');
 				if (!isTerminalMode && isWizardCommand && onWizardCommand) {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 					// Extract arguments after '/wizard ' (everything after the command)
 					const args = commandText.slice('/wizard'.length).trim();
 
@@ -960,7 +1027,16 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							? { command: baseCommand, description: 'Grok native command' }
 							: undefined);
 					if (queuedCommand) {
-						const activeTab = resolveTargetTab(activeSession);
+						if (!resolveTargetTab(activeSession)) {
+							logger.error('[processInput] Custom command has no target AI tab');
+							return;
+						}
+						if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+						const latestSession = restoredBeforeSubmit
+							? (useSessionStore.getState().sessions.find((s) => s.id === activeSession.id) ??
+								activeSession)
+							: activeSession;
+						const activeTab = resolveTargetTab(latestSession);
 						if (!activeTab) {
 							logger.error('[processInput] Custom command has no target AI tab');
 							return;
@@ -972,7 +1048,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Custom prompts use the existing queue dispatcher, including idle sends.
 						// Check both session busy state AND AutoRun state
 						// AutoRun runs in isolation and doesn't set session to busy, so we check it explicitly
-						const isAutoRunActive = getBatchState(activeSession.id).isRunning;
+						const isAutoRunActive = getBatchState(latestSession.id).isRunning;
 						// Forced parallel: explicit user override (Cmd+Shift+Enter / Force Send button).
 						// Mirrors the regular message path - only THIS tab's state matters; cross-tab
 						// busyness and AutoRun are intentionally bypassed.
@@ -981,31 +1057,31 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// path below for the full reasoning. A held tab is idle, so
 						// without this the command would spawn straight into the wall.
 						const retryHoldsTab = hasPendingRetry(
-							activeSession.id,
-							activeTab?.id || activeSession.activeTabId
+							latestSession.id,
+							activeTab?.id || latestSession.activeTabId
 						);
 						// A hosted tab whose turn is on its way to the host, or whose consult waits for
 						// its turn there, holds its line here: the command waits behind it, as a
 						// message does (`hostedTabHoldsLine()`).
 						const hostedLineHoldsTab = hostedTabHoldsLine(
-							activeSession.id,
-							activeTab?.id || activeSession.activeTabId
+							latestSession.id,
+							activeTab?.id || latestSession.activeTabId
 						);
 						// Still moved onto a host: queue it like a message, it runs once the agent is home.
 						const sessionIsIdle =
 							!options?.hold &&
 							!retryHoldsTab &&
 							!hostedLineHoldsTab &&
-							!isAwaitingComeHome(activeSession) &&
+							!isAwaitingComeHome(latestSession) &&
 							(forceParallel
 								? activeTab?.state !== 'busy'
-								: activeSession.state !== 'busy' && !isAutoRunActive);
+								: latestSession.state !== 'busy' && !isAutoRunActive);
 
 						// Keep the raw command and arguments. The queue owns expansion once,
 						// against the target it admits; no Git read or template pass runs here.
 						const queuedItem: QueuedItem = {
 							...buildQueuedMessageItem({
-								session: activeSession,
+								session: latestSession,
 								tab: activeTab,
 								text: commandText,
 								images: effectiveImages,
@@ -1078,7 +1154,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							}));
 						}
 						// A replayed command never took the draft's images, so it leaves them.
-						if (isComposerSubmit && !usingOverrideImages) setStagedImages([]);
+						clearComposerStagedImages();
 						return;
 					}
 				}
@@ -1131,16 +1207,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Desktop owns its queue and takes the draft before probing. Remote
 			// clients keep it until readiness is known: a failed read cannot turn
 			// unsubmitted input into a local-only host queue item.
-			// When sending into an archived thread, restore and persist it here - AFTER
-			// capturing the original tab, text, images, and design picks, but BEFORE
-			// clearing the composer - so a failed restore keeps the draft intact and
-			// switching agents during the await never pulls or clears the wrong draft.
-			let restoredBeforeSubmit = false;
-			if (currentMode === 'ai' && isArchivedConversation(activeSession)) {
-				const restored = await unarchiveConversation(activeSession.id, { select: false });
-				if (!restored) return;
-				restoredBeforeSubmit = true;
-			}
+			if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 			let composerTaken = false;
 			const clearComposer = () => {
 				if (!isComposerSubmit) return;

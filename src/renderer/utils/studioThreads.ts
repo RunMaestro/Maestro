@@ -103,22 +103,26 @@ export function effectiveSessionWorkingDir(
 	>,
 	preferProjectRoot = true
 ): string {
+	const sshOverride = session.sessionSshRemoteConfig?.workingDirOverride;
 	if (
 		!session.liftedTo &&
 		session.sessionSshRemoteConfig?.enabled &&
-		session.sessionSshRemoteConfig.workingDirOverride?.trim()
+		typeof sshOverride === 'string' &&
+		sshOverride.trim().length > 0
 	) {
-		return session.sessionSshRemoteConfig.workingDirOverride.trim();
+		return sshOverride;
 	}
 	return preferProjectRoot ? session.projectRoot || session.cwd || '' : session.cwd || '';
 }
 
 /** Stable comparison key for grouping folders (case-insensitive on local Windows paths; POSIX-preserving for SSH). */
 export function projectFolderKey(folderPath: string, posix = false): string {
-	const normalized = normalizeWorktreePath(folderPath.trim(), posix);
+	if (!folderPath.trim()) return '';
+	const raw = posix ? folderPath : folderPath.trim();
+	const normalized = normalizeWorktreePath(raw, posix);
 	if (!normalized) return '';
 	// Windows drive paths (C:/...) and UNC paths (//host/share) fold case locally,
-	// while POSIX/SSH paths preserve case and literal backslashes.
+	// while POSIX/SSH paths preserve case, literal backslashes, and literal spaces.
 	return !posix && (/^[a-z]:\//i.test(normalized) || normalized.startsWith('//'))
 		? normalized.toLowerCase()
 		: normalized;

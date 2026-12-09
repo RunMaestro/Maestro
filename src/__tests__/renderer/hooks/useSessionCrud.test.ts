@@ -1265,6 +1265,33 @@ describe('useSessionCrud', () => {
 				// Refuse permanently deleting an active (restored) thread.
 				expect(await deleteConversationRecord('thread-fail-save')).toBe(false);
 
+				// An unrelated draft write while restore is awaiting a failing save must
+				// still roll back `archivedAt` AND preserve the newly typed draft.
+				let releaseDraftFlush!: (ok: boolean) => void;
+				registerSessionPersistenceFlush(
+					() => new Promise<boolean>((resolve) => (releaseDraftFlush = resolve))
+				);
+				const pendingDraftRestore = unarchiveConversation('thread-fail-restore', { silent: true });
+				useSessionStore.getState().setSessions((prev) =>
+					prev.map((s) =>
+						s.id === 'thread-fail-restore'
+							? {
+									...s,
+									aiTabs: s.aiTabs.map((t, i) =>
+										i === 0 ? { ...t, inputValue: 'draft while restoring' } : t
+									),
+								}
+							: s
+					)
+				);
+				releaseDraftFlush(false);
+				expect(await pendingDraftRestore).toBe(false);
+				const afterDraftRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterDraftRace?.archivedAt).toBe(12345);
+				expect(afterDraftRace?.aiTabs[0]?.inputValue).toBe('draft while restoring');
+
 				// If new work starts while restore is awaiting a failing save, the failed
 				// rollback must NOT re-archive the running thread.
 				let releaseFlush!: (ok: boolean) => void;

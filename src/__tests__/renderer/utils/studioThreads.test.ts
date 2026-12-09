@@ -336,5 +336,40 @@ describe('studioThreads helpers', () => {
 		expect(findReusableEmptyThread([sshOverride], '/work/new', undefined, 'rem-1')?.id).toBe(
 			't-ssh-override'
 		);
+
+		// Preserve literal trailing spaces in SSH paths while keeping local path trimming.
+		const sshPlain = makeSession({
+			id: 't-ssh-plain',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: '/srv/team',
+			cwd: '/srv/team',
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'rem-1',
+				workingDirOverride: '/srv/team',
+			},
+		});
+		const sshTrailingSpace = makeSession({
+			id: 't-ssh-space',
+			name: 'New thread',
+			sessionKind: 'conversation',
+			projectRoot: '/srv/team',
+			cwd: '/srv/team',
+			sessionSshRemoteConfig: {
+				enabled: true,
+				remoteId: 'rem-1',
+				workingDirOverride: '/srv/team ',
+			},
+		});
+		expect(projectFolderKey('/srv/team ', true)).toBe('/srv/team ');
+		expect(projectFolderKey('/srv/team ', true)).not.toBe(projectFolderKey('/srv/team', true));
+		expect(projectFolderKey('  C:\\Projects\\Maestro  ', false)).toBe('c:/projects/maestro');
+		const spacedGroups = groupConversationsByProject([sshPlain, sshTrailingSpace], []);
+		expect(spacedGroups).toHaveLength(2);
+		expect(spacedGroups.map((g) => g.path).sort()).toEqual(['/srv/team', '/srv/team ']);
+		expect(
+			findReusableEmptyThread([sshPlain, sshTrailingSpace], '/srv/team ', undefined, 'rem-1')?.id
+		).toBe('t-ssh-space');
 	});
 });

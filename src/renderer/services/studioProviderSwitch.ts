@@ -437,8 +437,8 @@ export async function createQuickConversation({
 	registerNewSession,
 	isOwnedHere,
 }: CreateQuickConversationOptions): Promise<Session | null> {
-	const trimmedDir = workingDir.trim();
-	if (!trimmedDir) return null;
+	if (!workingDir.trim()) return null;
+	const targetDir = sshRemoteId ? workingDir : workingDir.trim();
 
 	const preferred = provider ?? useStudioThreadsStore.getState().defaultCli;
 	let toolType: ToolType | null;
@@ -479,9 +479,13 @@ export async function createQuickConversation({
 
 	const threadsStore = useStudioThreadsStore.getState();
 	if (!sshRemoteId) {
-		threadsStore.addProjectFolder(trimmedDir);
+		threadsStore.addProjectFolder(targetDir);
 	}
-	const projKey = groupKey || projectFolderKey(trimmedDir);
+	const projKey =
+		groupKey ||
+		(sshRemoteId
+			? `ssh:${sshRemoteId}:${projectFolderKey(targetDir, true)}`
+			: projectFolderKey(targetDir));
 	if (projKey) threadsStore.setProjectCollapsed(projKey, false);
 
 	const sessionStore = useSessionStore.getState();
@@ -489,7 +493,7 @@ export async function createQuickConversation({
 	// Reuse an existing empty unstarted thread in this window, folder, and execution location.
 	const reusable = findReusableEmptyThread(
 		sessionStore.sessions,
-		trimmedDir,
+		targetDir,
 		isOwnedHere,
 		sshRemoteId
 	);
@@ -531,7 +535,7 @@ export async function createQuickConversation({
 				id: newId,
 				name,
 				toolType,
-				cwd: trimmedDir,
+				cwd: targetDir,
 				sessionKind: 'conversation',
 				saveToHistory: settings.defaultSaveToHistory,
 				showThinking: settings.defaultShowThinking,
@@ -548,7 +552,7 @@ export async function createQuickConversation({
 					sessionSshRemoteConfig: {
 						enabled: true,
 						remoteId: sshRemoteId,
-						workingDirOverride: trimmedDir,
+						workingDirOverride: targetDir,
 					},
 				}
 			: {}),
@@ -577,14 +581,14 @@ export async function createQuickConversation({
 
 	void (async () => {
 		try {
-			const isGitRepo = await gitService.isRepo(trimmedDir, sshRemoteId);
+			const isGitRepo = await gitService.isRepo(targetDir, sshRemoteId);
 			if (!isGitRepo) return;
 			const [gitBranches, gitTags] = await Promise.all([
-				gitService.getBranches(trimmedDir, sshRemoteId),
-				gitService.getTags(trimmedDir, sshRemoteId),
+				gitService.getBranches(targetDir, sshRemoteId),
+				gitService.getTags(targetDir, sshRemoteId),
 			]);
 			updateSessionWith(newId, (s) =>
-				s.cwd === trimmedDir
+				s.cwd === targetDir
 					? {
 							...s,
 							isGitRepo: true,
@@ -598,7 +602,7 @@ export async function createQuickConversation({
 			logger.debug(
 				'[studioProviderSwitch] Background git probe failed for new thread',
 				'StudioProviderSwitch',
-				{ cwd: trimmedDir, sshRemoteId, error }
+				{ cwd: targetDir, sshRemoteId, error }
 			);
 		}
 	})();
@@ -607,7 +611,7 @@ export async function createQuickConversation({
 		window.maestro?.stats?.recordSessionCreated?.({
 			sessionId: newId,
 			agentType: toolType,
-			projectPath: trimmedDir,
+			projectPath: targetDir,
 			createdAt: Date.now(),
 			isRemote: !!sshRemoteId,
 			isWorktree: false,
@@ -632,6 +636,7 @@ export async function createQuickConversation({
 export function promoteConversationToAgent(sessionId: string): boolean {
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session || !isConversationSession(session)) return false;
+	archiveStateOwner.set(sessionId, ++nextArchiveMutationSeq);
 	updateSessionWith(sessionId, (s) => ({
 		...s,
 		sessionKind: undefined,
@@ -685,6 +690,14 @@ const archivingSessionIds = new Set<string>();
 const restoringSessionIds = new Set<string>();
 /** Archived threads currently being permanently deleted (blocks concurrent restore). */
 const deletingSessionIds = new Set<string>();
+/**
+ * Monotonic ownership token per session for `archivedAt` mutations. Tracks who
+ * owns the archive-state field independently of Session object identity so an
+ * unrelated draft/tab update during persistence still rolls back a failed
+ * archive/restore without dropping the newer draft.
+ */
+let nextArchiveMutationSeq = 0;
+const archiveStateOwner = new Map<string, number>();
 
 /** True while a thread is mid-archive (between stopping work and persisting `archivedAt`). */
 export function isConversationArchiving(sessionId: string): boolean {
@@ -886,24 +899,22 @@ export async function archiveConversation(
 		const previousBookmarked = latest.bookmarked;
 		const previousActiveSessionId = useSessionStore.getState().activeSessionId;
 		const now = Date.now();
-		let archivedRef: Session | undefined;
-		updateSessionWith(sessionId, (s) => {
-			archivedRef = {
-				...s,
-				archivedAt: now,
-				groupId: undefined,
-				bookmarked: false,
-				state: 'idle',
-				thinkingStartTime: undefined,
-				executionQueue: s.executionQueue.map((item) =>
-					item.paused ? item : { ...item, paused: true }
-				),
-				aiTabs: s.aiTabs.map((t) =>
-					t.state === 'busy' ? { ...t, state: 'idle', thinkingStartTime: undefined } : t
-				),
-			};
-			return archivedRef;
-		});
+		const mutationToken = ++nextArchiveMutationSeq;
+		archiveStateOwner.set(sessionId, mutationToken);
+		updateSessionWith(sessionId, (s) => ({
+			...s,
+			archivedAt: now,
+			groupId: undefined,
+			bookmarked: false,
+			state: 'idle',
+			thinkingStartTime: undefined,
+			executionQueue: s.executionQueue.map((item) =>
+				item.paused ? item : { ...item, paused: true }
+			),
+			aiTabs: s.aiTabs.map((t) =>
+				t.state === 'busy' ? { ...t, state: 'idle', thinkingStartTime: undefined } : t
+			),
+		}));
 
 		const { sessions, activeSessionId, setActiveSessionId } = useSessionStore.getState();
 		const nextActiveId =
@@ -923,7 +934,13 @@ export async function archiveConversation(
 		if (!saved) {
 			let rolledBack = false;
 			updateSessionWith(sessionId, (s) => {
-				if (s !== archivedRef) return s;
+				if (
+					archiveStateOwner.get(sessionId) !== mutationToken ||
+					!isConversationSession(s) ||
+					s.archivedAt !== now
+				) {
+					return s;
+				}
 				rolledBack = true;
 				return {
 					...s,
@@ -981,15 +998,13 @@ export async function unarchiveConversation(
 	restoringSessionIds.add(sessionId);
 	try {
 		const previousArchivedAt = session.archivedAt;
-		let restoredRef: Session | undefined;
+		const mutationToken = ++nextArchiveMutationSeq;
+		archiveStateOwner.set(sessionId, mutationToken);
 
-		updateSessionWith(sessionId, (s) => {
-			restoredRef = {
-				...s,
-				archivedAt: undefined,
-			};
-			return restoredRef;
-		});
+		updateSessionWith(sessionId, (s) => ({
+			...s,
+			archivedAt: undefined,
+		}));
 
 		let saved = false;
 		try {
@@ -1000,12 +1015,23 @@ export async function unarchiveConversation(
 			});
 		}
 		if (!saved) {
-			// Only roll back if no concurrent turn/mutation superseded this restore
-			// (e.g. the user already had the archived thread open and started a new
-			// turn while persistence was in flight).
-			updateSessionWith(sessionId, (s) =>
-				s === restoredRef ? { ...s, archivedAt: previousArchivedAt } : s
-			);
+			// Roll back `archivedAt` on the latest record when this restore still owns
+			// the archive-state field and no active work started in the meantime. Using
+			// field ownership instead of Session object identity keeps any concurrent
+			// draft write intact while still restoring the archived state on failure.
+			updateSessionWith(sessionId, (s) => {
+				if (
+					archiveStateOwner.get(sessionId) !== mutationToken ||
+					!isConversationSession(s) ||
+					s.archivedAt !== undefined ||
+					s.state === 'busy' ||
+					s.aiTabs.some((t) => t.state === 'busy') ||
+					(s.executionQueue?.length ?? 0) > 0
+				) {
+					return s;
+				}
+				return { ...s, archivedAt: previousArchivedAt };
+			});
 			if (!options?.silent) {
 				notifyToast({
 					type: 'error',
@@ -1094,6 +1120,7 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
 
 		// Commit store removal (which prunes context timeline captures) and delete
 		// saved playbooks only AFTER the tombstone reached disk.
+		archiveStateOwner.delete(sessionId);
 		const { activeSessionId, setSessions, setActiveSessionId } = useSessionStore.getState();
 		const finalSessions = useSessionStore.getState().sessions.filter((s) => s.id !== sessionId);
 		setSessions(finalSessions);
