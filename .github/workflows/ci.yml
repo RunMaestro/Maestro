@@ -15,10 +15,14 @@ on:
     branches: [main, rc]
 
 # CI jobs run under plain Node (lint/typecheck/vitest), not Electron: skip CUDA
-# downloads and skip electron-rebuild so native modules stay built for Node 22.
+# downloads, skip electron-rebuild so native modules stay built for Node 22, and
+# set ELECTRON_OVERRIDE_DIST_PATH so Electron 42's lazy require('electron') path
+# lookup (triggered transitively by CJS electron-store) returns immediately
+# instead of racing to download a 100MB binary across parallel Vitest workers.
 env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
   MAESTRO_SERVER_INSTALL: '1'
+  ELECTRON_OVERRIDE_DIST_PATH: disabled
 
 jobs:
   lint-and-format:
