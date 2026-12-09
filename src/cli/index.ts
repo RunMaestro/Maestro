@@ -2,7 +2,7 @@
 // Maestro CLI
 // Command-line interface for Maestro
 
-import { Command, InvalidArgumentError, Option } from 'commander';
+import { Argument, Command, InvalidArgumentError, Option } from 'commander';
 import { asThinkingMode, type ThinkingMode } from '../shared/types';
 import { BROWSER_VIEWPORT_PRESETS } from '../shared/browserViewport';
 import { parseCliBool, parseCliPort, parseCliSeconds, isInheritValue } from './utils/parse';
@@ -172,6 +172,8 @@ import { testSshRemote } from './commands/test-ssh-remote';
 import { sshRemoteStatus } from './commands/ssh-remote-status';
 import { logs } from './commands/logs';
 import { claudeCanary } from './commands/claude-canary';
+import { harnessRules, type HarnessRulesAction } from './commands/harness-rules';
+import { setHarnessRulesDir } from '../shared/harness-rules/handoff';
 import { updateSshRemote } from './commands/update-ssh-remote';
 import { directorNotesHistory } from './commands/director-notes-history';
 import { directorNotesSynopsis } from './commands/director-notes-synopsis';
@@ -296,6 +298,7 @@ import {
 	fileReviewSend,
 } from './commands/diff-review';
 import { promptLinkCreate, promptLinkList, promptLinkRevoke } from './commands/prompt-link';
+import { recallOpen, recallSearch } from './commands/recall';
 import { removePlaybook } from './commands/remove-playbook';
 import { focusAgent, switchMode } from './commands/agent-control';
 import { interrupt } from './commands/interrupt';
@@ -1805,6 +1808,52 @@ promptLink
 	.option('--focus', 'Accepted and ignored: revoking changes nothing on screen')
 	.option('--json', 'Output the revoked link as JSON')
 	.action(promptLinkRevoke);
+
+// Recall - search the messages of every agent and jump the desktop to one
+// (Encore-gated, off by default). The corpus lives in the desktop renderer, so
+// both verbs run the same service as the Recall modal over the bridge.
+const recall = encoreCommand(program, 'recall', 'recall', encoreFlags).description(
+	"Recall: search every agent's messages and jump to one (the modal: `open recall`)"
+);
+
+recall
+	.command('search <query...>')
+	.description(
+		"Search every agent's messages, newest first; each hit ends with the ids `recall open` takes"
+	)
+	.option('--regex', 'Treat the query as a regular expression')
+	.option('--case-sensitive', 'Match case exactly')
+	.option(
+		'--agent <id>',
+		'Only this agent (id, name, or unique prefix; comma list or repeat)',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option(
+		'--filter <dimension=value>',
+		'Only hits with this facet, as the rail sets it: group, provider, host, speaker (you, agent, thinking, tool, error, other) or when (today, week, month, older); comma list or repeat',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option(
+		'--exclude <dimension=value>',
+		'Drop hits with this facet (same dimensions as --filter); comma list or repeat',
+		(val: string, prev: string[]) => [...prev, val],
+		[]
+	)
+	.option('--limit <n>', 'Most hits to return (default 50, at most 500)')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((query: string[], options) => recallSearch(query, options));
+
+recall
+	.command('open <agentId> <tabId> <logId>')
+	.description('Jump the desktop to one message, reopening its tab first when it was closed')
+	.option('--query <text>', "Seed the tab's Find bar so every match stays highlighted")
+	.option('--regex', 'The --query is a regular expression')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((agentId: string, tabId: string, logId: string, options) =>
+		recallOpen(agentId, tabId, logId, options)
+	);
 
 // Playbook Exchange - browse and install community playbooks
 const marketplace = program
@@ -3719,6 +3768,23 @@ program
 	.option('--json', 'Output as JSON (for scripting)')
 	.action(claudeCanary);
 
+// Harness rules - signed Claude TUI dialog fixes the app downloads from
+// runmaestro.ai, so a Claude Code dialog change is fixed without a release.
+program
+	.command('harness-rules')
+	.description(
+		'Signed Claude TUI dialog fixes downloaded from runmaestro.ai: status (setting, whether updates run and why, pack serial, rules applied for the installed Claude Code, last check), check (fetch now), enable, disable'
+	)
+	.addArgument(
+		new Argument('[action]', 'What to do')
+			.choices(['status', 'check', 'enable', 'disable'])
+			.default('status')
+	)
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((action: HarnessRulesAction, options: { json?: boolean }) =>
+		harnessRules(action, options)
+	);
+
 // Display / typography commands
 //
 // Addressed by SURFACE rather than by settings key: `settings set` can already
@@ -5574,6 +5640,11 @@ mcp
 	)
 	.option('--tab <id>', 'Originating desktop tab id (diagnostics only)')
 	.action((options) => mcpServe(options));
+
+// maestro-p turns this CLI spawns (src/cli/services/agent-spawner.ts) answer
+// Claude's dialogs with the harness rules pack the app stored in the data
+// directory, resolved at each spawn so `--data-dir` is honored.
+setHarnessRulesDir('default');
 
 // Commander auto-switches to from: 'electron' when process.versions.electron is
 // set, which is still true under ELECTRON_RUN_AS_NODE=1. In that mode Commander

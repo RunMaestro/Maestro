@@ -311,6 +311,7 @@ import type { BrowserOp } from '../shared/coworkingBrowser';
 import type { HistoryEntry } from '../shared/types';
 import type { SnoozeCommandRequest, SnoozeCommandResult } from '../shared/snoozeCommands';
 import type { ClosedTabCommandRequest, ClosedTabCommandResult } from '../shared/closedTabCommands';
+import type { RecallCommandRequest, RecallCommandResult } from '../shared/recallCommands';
 import type {
 	MessagePinCommandRequest,
 	MessagePinCommandResult,
@@ -329,6 +330,7 @@ import type { WebUserPublic } from '../shared/webLogin';
 import type { ComputerHistoryApi } from '../main/preload/computerHistory';
 import type { FederationApi } from '../main/preload/federation';
 import type { MaestroRunApi } from '../main/preload/maestroRun';
+import type { HarnessRulesApi } from '../main/preload/harnessRules';
 import type { JourneyApi } from '../main/preload/journey';
 import type { DataviewApi } from '../main/preload/dataview';
 import type {
@@ -766,6 +768,11 @@ interface MaestroAPI {
 			responseChannel: string,
 			result: ClosedTabCommandResult
 		) => void;
+		// `maestro-cli recall search` / `recall open` requests; returns unsubscribe.
+		onRemoteRecallCommand: (
+			callback: (request: RecallCommandRequest, responseChannel: string) => void
+		) => () => void;
+		sendRemoteRecallCommandResponse: (responseChannel: string, result: RecallCommandResult) => void;
 		// `maestro-cli tab pins ...` requests; returns unsubscribe.
 		onRemoteMessagePinCommand: (
 			callback: (request: MessagePinCommandRequest, responseChannel: string) => void
@@ -2301,6 +2308,11 @@ interface MaestroAPI {
 	 * the readiness that gates its system-prompt section).
 	 */
 	maestroRun: MaestroRunApi;
+	/**
+	 * Harness rules: signed Claude TUI dialog fixes downloaded from runmaestro.ai
+	 * (status, a forced check, and the check a failed TUI turn asks for).
+	 */
+	harnessRules: HarnessRulesApi;
 	/**
 	 * Dataview (DQL queries against the main-process vault index, index status and
 	 * rebuild, and the `dataview:changed` push). The web-desktop bridge forwards it.

@@ -96,8 +96,12 @@ describe('CuePipelineEditor policy advisories', () => {
 		fireEvent.click(screen.getByRole('button', { name: 'Details' }));
 		expect(screen.getByTestId('policy-diagnostic-bar-list')).toBeInTheDocument();
 
-		fireEvent.click(screen.getAllByRole('button', { name: 'Jump to Node' })[0]);
-		expect(onSelectNode).toHaveBeenCalledWith('node-cmd-1');
+		// Each row hands back its OWN violation, not just a key two rows may share.
+		const jumpButtons = screen.getAllByRole('button', { name: 'Jump to Node' });
+		fireEvent.click(jumpButtons[0]);
+		expect(onSelectNode).toHaveBeenLastCalledWith(violations[0]);
+		fireEvent.click(jumpButtons[1]);
+		expect(onSelectNode).toHaveBeenLastCalledWith(violations[1]);
 
 		fireEvent.click(screen.getAllByRole('button', { name: 'Replace with "$CUE_FILE_PATH"' })[0]);
 		expect(onApplySafeFix).toHaveBeenCalledWith(violations[0]);
@@ -113,6 +117,35 @@ describe('CuePipelineEditor policy advisories', () => {
 		expect(screen.getByTestId('policy-diagnostic-bar-error')).toHaveTextContent('IPC unavailable');
 		fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
 		expect(onRetry).toHaveBeenCalledTimes(1);
+	});
+
+	it('PolicyDiagnosticBar hides safe-fix button when canApplySafeFix returns false (e.g. settings-only violation)', () => {
+		const settingsViolation = makeViolation({
+			policyId: 'cue.guard.max-concurrent',
+			tier: 1,
+			nodeKey: undefined,
+			safeFix: {
+				label: 'Set max_concurrent to 2',
+				patch: { settings: { max_concurrent: 2 } },
+			},
+		});
+
+		render(
+			<PolicyDiagnosticBar
+				theme={mockTheme}
+				violations={[settingsViolation]}
+				onApplySafeFix={vi.fn()}
+				canApplySafeFix={() => false}
+			/>
+		);
+
+		fireEvent.click(screen.getByRole('button', { name: 'Details' }));
+		expect(screen.getByTestId('policy-diagnostic-bar-list')).toHaveTextContent(
+			settingsViolation.message
+		);
+		expect(
+			screen.queryByRole('button', { name: 'Set max_concurrent to 2' })
+		).not.toBeInTheDocument();
 	});
 
 	it('CommandConfigPanel surfaces Tier 0 CuePolicyFloorNotice on {{CUE_FILE_PATH}} with 1-click safeFix', () => {

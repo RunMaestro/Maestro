@@ -105,6 +105,12 @@ export interface ModalProps {
 	priority: number;
 	/** Callback when modal should close (via X button, Escape, or backdrop click) */
 	onClose: () => void;
+	/**
+	 * Escape handler when Escape should do something short of closing first
+	 * (clear a search box, then close on the next press). Defaults to `onClose`;
+	 * the X button and a backdrop click still call `onClose`.
+	 */
+	onEscape?: () => void;
 	/** Modal content */
 	children: ReactNode;
 	/** Optional footer content (typically action buttons) */
@@ -242,6 +248,7 @@ export function Modal({
 	subtitle,
 	priority,
 	onClose,
+	onEscape,
 	children,
 	footer,
 	customHeader,
@@ -300,7 +307,7 @@ export function Modal({
 	// passively: it sits BESIDE the app rather than over it, so blocking the
 	// app's shortcuts or trapping focus would make the rest of Maestro go dead
 	// while the window is merely open.
-	useModalLayer(priority, title, onClose, {
+	useModalLayer(priority, title, onEscape ?? onClose, {
 		...layerOptions,
 		enabled: (layerOptions?.enabled ?? true) && !hidden,
 		...(isFloating

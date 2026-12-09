@@ -10,15 +10,11 @@
 // and its footer. Text that merely quotes it has something in front of the
 // heading, or the input editor (or another selector) below it.
 
-/** The rows that tell one dialog apart from a quote of it. */
-export interface DialogShape {
-	/** The heading, anchored at the start of a row. */
-	heading: RegExp;
-	/** Any of the dialog's own options, highlighted or not, alone on its row. */
-	option: RegExp;
-	/** The option the driver answers with, alone on its row. */
-	target: RegExp;
-}
+// The shape is a harness rule's `heading` / `option` / `target`, built in or
+// downloaded (see src/shared/harness-rules/).
+import type { DialogShape } from '../shared/harness-rules/rules';
+
+export type { DialogShape };
 
 /**
  * What a replayed screen shows of one dialog:
@@ -65,4 +61,23 @@ export function readDialogShape(screen: string, shape: DialogShape): DialogShape
 			(row) => row.trim() !== '' && !shape.option.test(row) && !DIALOG_FOOTER_ROW_REGEX.test(row)
 		);
 	return foreignTail ? { kind: 'none' } : { kind: 'shown', rows: rows.slice(heading) };
+}
+
+/**
+ * Where the selector of a dialog that is `shown` sits: on the option the driver
+ * answers with (`target`), on another of the dialog's options (`other`), or on
+ * neither (null: no selector drawn yet, or a row this shape does not know, which
+ * is never confirmed). The newest selector row counts, as claude leaves the
+ * screen after a repaint.
+ */
+export function readDialogSelection(screen: string, shape: DialogShape): 'target' | 'other' | null {
+	const read = readDialogShape(screen, shape);
+	if (read.kind !== 'shown') return null;
+	for (let i = read.rows.length - 1; i > 0; i -= 1) {
+		const row = read.rows[i];
+		if (!SELECTOR_ROW_REGEX.test(row)) continue;
+		if (shape.target.test(row)) return 'target';
+		return shape.option.test(row) ? 'other' : null;
+	}
+	return null;
 }

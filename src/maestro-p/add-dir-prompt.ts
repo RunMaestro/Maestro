@@ -27,29 +27,15 @@
 // here only has to tell the real dialog apart from its wording quoted in a
 // resumed conversation, and wait until the dialog is fully painted.
 
-import { readDialogShape, type DialogShape } from './dialog-shape';
-
-/** The dialog's heading, in raw or ANSI-stripped-without-padding output. */
-export const ADD_DIR_PROMPT_REGEX = /Adding\s*a\s*new\s*directory/i;
-
-/** The dialog's confirming option under the `❯` selector. */
-export const ADD_DIR_SELECTOR_YES_REGEX = /❯\s*(?:\d+\.\s*)?Yes,?\s*add\s*it/gi;
-
-/** The dialog's refusing default under the `❯` selector, in either claude's wording. */
-export const ADD_DIR_SELECTOR_NO_REGEX = /❯\s*(?:\d+\.\s*)?No,?\s*(?:exit|start\s*without\s*it)/gi;
+import { builtInHarnessRule } from '../shared/harness-rules/builtInRules';
+import { readDialogShape } from './dialog-shape';
 
 const HEADING_ROW_REGEX = /Adding a new directory:?/i;
 
-// The dialog draws its heading at the start of a row. Text that merely quotes
-// it (a resumed conversation about this very dialog, a code comment, a bullet)
-// has something in front of it.
-const HEADING_AT_ROW_START_REGEX = /^[\s│]*Adding a new directory:?/i;
-const ADD_DIR_DIALOG_SHAPE: DialogShape = {
-	heading: HEADING_AT_ROW_START_REGEX,
-	option:
-		/^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?(?:No,?\s*(?:exit|start\s*without\s*it)|Yes,?\s*add\s*it)[\s│]*$/i,
-	target: /^[\s│]*(?:[›❯]\s*)?(?:\d+\.\s*)?Yes,?\s*add\s*it[\s│]*$/i,
-};
+// The dialog's shape is the built-in `add-dir` harness rule (see
+// src/shared/harness-rules/builtInRules.ts), which the driver answers with; a
+// downloaded rule may replace it there.
+const ADD_DIR_DIALOG_SHAPE = builtInHarnessRule('add-dir').shape;
 
 /**
  * The directory the newest add-dir dialog on `screen` (a replayed grid, see

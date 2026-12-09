@@ -444,7 +444,9 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 						ctx.isShortcut(e, 'fuzzyFileSearch') ||
 						// "Not in this tab - search them all" is the natural escalation
 						// from an open Find bar, so it must not be eaten by the guard.
-						ctx.isShortcut(e, 'searchAllTabs'));
+						ctx.isShortcut(e, 'searchAllTabs') ||
+						// ...and "not in this agent - search every agent" is the next step.
+						(ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall === true));
 				const isOutputSearchRefocusShortcut =
 					isOutputSearchOpen &&
 					(e.metaKey || e.ctrlKey) &&
@@ -1129,6 +1131,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				useThroughputGaugeStore.getState().toggle();
 				trackShortcut('toggleThroughputGauge');
+			} else if (ctx.isShortcut(e, 'recall') && ctx.encoreFeatures?.recall) {
+				e.preventDefault();
+				useModalStore.getState().openModal('recall');
+				trackShortcut('recall');
 			} else if (ctx.isShortcut(e, 'openPromptLinks') && isPromptLinksEnabled()) {
 				e.preventDefault();
 				openPromptLinks();
@@ -1192,8 +1198,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					scrollContainer.scrollTo({ top: scrollContainer.scrollHeight, behavior: 'instant' });
 				}
 				trackShortcut('jumpToBottom');
-			} else if (ctx.isShortcut(e, 'toggleMarkdownMode')) {
-				// Toggle markdown raw mode for AI message history
+			} else if (ctx.isShortcut(e, 'toggleChatRawText')) {
+				// Toggle markdown raw mode for AI message history. Ships unbound
+				// (see DEFAULT_SHORTCUTS); the guards below matter when a user binds
+				// it back onto Cmd+E, the chord toggleMarkdownMode still owns.
 				// Skip when in AutoRun panel (it has its own Cmd+E handler for edit/preview toggle)
 				// Skip when Auto Run is running (editing is locked)
 				// Note: FilePreview handles its own Cmd+E with stopPropagation when focused,
@@ -1224,7 +1232,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
 					ctx.setChatRawTextMode(!ctx.chatRawTextMode);
-					trackShortcut('toggleMarkdownMode');
+					trackShortcut('toggleChatRawText');
 				}
 			} else if (ctx.isShortcut(e, 'openBatchRunner')) {
 				// Open the Auto Run run modal (BatchRunnerModal) - works from anywhere

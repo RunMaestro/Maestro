@@ -1,0 +1,4 @@
+{
+	"$comment": "Downloaded Harness Rules. Built-ins ship in every build (src/shared/harness-rules/builtInRules.ts) and are not repeated here. An entry with \"from\": \"<built-in id>\" copies that built-in, takes the entry's fields over it, and replaces it for its \"claude\" range. Contract: docs/agent-guides/HARNESS-RULES.md.",
+	"rules": []
+}

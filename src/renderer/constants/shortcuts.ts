@@ -98,6 +98,16 @@ export const DEFAULT_SHORTCUTS = {
 		label: 'Toggle Edit/Preview',
 		keys: ['Meta', 'e'],
 	},
+	// Ships unbound. It used to ride Cmd+E (toggleMarkdownMode), which was too
+	// easy to hit by accident in the chat and not obvious to undo. The eye /
+	// page button on every message still toggles it; bind a chord in
+	// Settings -> Shortcuts to get a key back. toggleMarkdownMode keeps Cmd+E
+	// for File Preview, Auto Run, and the other edit/preview surfaces.
+	toggleChatRawText: {
+		id: 'toggleChatRawText',
+		label: 'Toggle Chat Plain Text / Formatted',
+		keys: [],
+	},
 	toggleAutoRunExpanded: {
 		id: 'toggleAutoRunExpanded',
 		label: 'Auto Run Expanded Preview',
@@ -310,6 +320,13 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'searchAllTabs',
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
+	},
+	// Recall (Encore). Shift+/ arrives as '?', which the matcher folds back to '/';
+	// Cmd+/ (help) stays distinct because Shift is matched strictly.
+	recall: {
+		id: 'recall',
+		label: 'Recall: Search All Agents',
+		keys: ['Meta', 'Shift', '/'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',

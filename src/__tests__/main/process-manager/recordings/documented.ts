@@ -1,9 +1,10 @@
 /**
  * Documented-format turn recordings - NOT captured from a run.
  *
- * captured.ts holds real turns, byte for byte, for the two providers that were
- * installed and logged in on the capturing machine (Claude Code and OpenCode).
- * The providers below were not, so there is no real turn of theirs to replay.
+ * captured.ts holds real turns, byte for byte, for the providers that were
+ * installed and logged in on a capturing machine (Claude Code, OpenCode and
+ * Antigravity). The providers below were not, so there is no real turn of
+ * theirs to replay.
  * Each recording here is one normal turn WRITTEN from that provider's wire
  * format as its output parser documents it and as that parser's own tests
  * exercise it. The file each shape comes from is named beside the recording.
@@ -47,7 +48,6 @@ export const DOCUMENTED_SESSION_IDS: Record<string, string> = {
 	'documented-omp-normal': 'omp-session-2b91',
 	'documented-pi-normal': 'pi-session-5c07',
 	'documented-qwen3-coder-normal': 'qwen-session-a41e',
-	'documented-antigravity-normal': 'agy-conversation-93d2',
 };
 
 /** The answer every documented turn gives. */
@@ -256,51 +256,6 @@ export const DOCUMENTED_RECORDINGS: Record<string, TurnRecording> = {
 				result: ANSWER,
 				session_id: id('documented-qwen3-coder-normal'),
 				usage: { input_tokens: 7956, output_tokens: 8 },
-			}),
-		]
-	),
-
-	// Shapes: antigravity-output-parser.ts, "Derived from the published
-	// headless-mode contract, not from a captured live run".
-	'documented-antigravity-normal': documented(
-		'documented-antigravity-normal',
-		'antigravity',
-		'Documented Antigravity `--output-format stream-json` turn: init, the answer as step_update text deltas, a result envelope with usage. Exit 0.',
-		[
-			line({
-				event: 'init',
-				init: { cwd: '/project', tools: [], permission_mode: 'default', model: 'gemini-3-pro' },
-			}),
-			line({
-				event: 'step_update',
-				step_update: {
-					conversation_id: id('documented-antigravity-normal'),
-					step_index: 0,
-					state: 'ACTIVE',
-					step_type: 'agent_response',
-					text_delta: 'The capital of France ',
-				},
-			}),
-			line({
-				event: 'step_update',
-				step_update: {
-					conversation_id: id('documented-antigravity-normal'),
-					step_index: 0,
-					state: 'DONE',
-					step_type: 'agent_response',
-					text_delta: 'is Paris.',
-				},
-			}),
-			line({
-				event: 'result',
-				result: {
-					conversation_id: id('documented-antigravity-normal'),
-					status: 'success',
-					response: ANSWER,
-					duration_seconds: 1.2,
-					num_turns: 1,
-					usage: { input_tokens: 7956, output_tokens: 8, total_tokens: 7964 },
-				},
 			}),
 		]
 	),

@@ -73,6 +73,12 @@ export interface CuePolicyCriticalModalProps {
 	webDesktopOverride?: boolean;
 }
 
+export function criticalModalPrimary(
+	violations: readonly CuePolicyViolation[]
+): CuePolicyViolation {
+	return violations.find((v) => v.tier === 3) ?? violations[0];
+}
+
 export function CuePolicyCriticalModal({
 	theme,
 	violations,
@@ -97,7 +103,7 @@ export function CuePolicyCriticalModal({
 	const webDesktop = webDesktopOverride ?? isWebDesktop();
 	const isTouch = isCoarsePointer();
 
-	const primary = violations.find((v) => v.tier === 3) ?? violations[0];
+	const primary = criticalModalPrimary(violations);
 	const commonScopeChoices = useMemo(
 		() =>
 			buildScopeChoices(violations).filter((choice) =>
