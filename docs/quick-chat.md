@@ -62,6 +62,10 @@ Maestro checks the date only when you send a message (or when the window opens),
 
 Picking a tab yourself always wins, and so does reopening a chat from the recent chats list: that chat keeps going in its own tab.
 
+![A Quick Chat message in the day's tab](./screenshots/quick-chat-daily-tab.png)
+
+![The new-day banner](./screenshots/quick-chat-daily-banner.png)
+
 While a tab is being chosen, the message shows **Searching tabs**. Then a pill under it names the tab it went to:
 
 | Pill                  | What happened                                                                                                          |
@@ -126,6 +130,8 @@ Open **Settings -> Plugins**, select **Quick Chat**, and open its **Settings** t
 - **Default Tab.** Where a new chat's first message goes, and the next message after you close the chat's tab. **Choose tab** (the default) lets Maestro find the tab: an open tab already on the subject, a conversation you closed in the last two weeks, or a new tab when nothing fits. **New tab** always starts a new tab and skips the search, so the first message sends at once. **Daily tab** keeps one tab per day, named `Quick Chat YYYY-MM-DD` (see [Daily tab](#daily-tab)). Whichever you choose, later messages stay in the chat's tab, and you can still pick a tab, **New tab**, or **Any tab** for any one message from the window.
 - **Keep new chats as tabs.** The default mode for a new chat. In Daily tab mode the day's tab is always kept; this setting applies to a new tab you pick in the window.
 - **Record ephemeral chats in History.** On by default, so an ephemeral chat still leaves a History entry after its tab is gone. Kept chats follow your normal history setting.
+
+![The Default Tab setting with Daily tab selected](./screenshots/quick-chat-daily-setting.png)
 
 <Note>
 On Windows, `Alt+Space` normally opens a window's system menu. While Quick Chat holds the combo, it opens Quick Chat instead. Pick a different hotkey if you rely on that menu.
