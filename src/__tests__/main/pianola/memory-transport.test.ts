@@ -36,6 +36,7 @@ async function fixture(count = 8) {
 	directories.push(directory);
 	const file = path.join(directory, 'bank.sqlite');
 	const db = new MemoryDatabase(file);
+	db.db.pragma('synchronous = OFF');
 	databases.push(db);
 	const config = {
 		...db.config(),
