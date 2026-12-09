@@ -15,7 +15,7 @@ import {
 } from '../../../../shared/tokenSpeed';
 import type { TokenUsageAggregate } from '../../../../shared/tokenUsage';
 
-const storage = new Map<string, string>();
+const storage = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../../../renderer/utils/safeLocalStorage', () => ({
 	safeStorageGet: (key: string) => (storage.has(key) ? storage.get(key)! : null),
 	safeStorageSet: (key: string, value: string) => {

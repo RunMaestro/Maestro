@@ -28,7 +28,7 @@ import { clearCachedResources } from '../../../../renderer/hooks/utils/useCached
 // In-memory stand-in for localStorage: the local jsdom build ships without a
 // Storage implementation, so asserting persistence against the real one only
 // ever passes on CI. Mocking the accessor tests the wiring everywhere.
-const storage = new Map<string, string>();
+const storage = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../../../renderer/utils/safeLocalStorage', () => ({
 	safeStorageGet: (key: string) => (storage.has(key) ? storage.get(key)! : null),
 	safeStorageSet: (key: string, value: string) => {

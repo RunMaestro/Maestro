@@ -20,7 +20,7 @@ import type { DelegationDay } from '../../../../shared/delegation';
 import { THEMES } from '../../../../shared/themes';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 
-const storage = new Map<string, string>();
+const storage = vi.hoisted(() => new Map<string, string>());
 vi.mock('../../../../renderer/utils/safeLocalStorage', () => ({
 	safeStorageGet: (key: string) => (storage.has(key) ? storage.get(key)! : null),
 	safeStorageSet: (key: string, value: string) => {

@@ -82,21 +82,29 @@ function isCrewChoreographyLayout(value: unknown): value is CrewChoreographyLayo
 	);
 }
 
+function safeReadStorage(key: string): string | null {
+	try {
+		return safeStorageGet(key);
+	} catch {
+		return null;
+	}
+}
+
 export function readStoredTxVisualLayout(): CrewChoreographyLayout {
-	const raw = safeStorageGet(CREW_TX_VISUAL_LAYOUT_KEY);
+	const raw = safeReadStorage(CREW_TX_VISUAL_LAYOUT_KEY);
 	return isCrewChoreographyLayout(raw) ? raw : 'score';
 }
 
 export function readStoredTxVisualCollapsed(): boolean {
-	return safeStorageGet(CREW_TX_VISUAL_COLLAPSED_KEY) === 'true';
+	return safeReadStorage(CREW_TX_VISUAL_COLLAPSED_KEY) === 'true';
 }
 
 function readStoredFloating(): boolean {
-	return safeStorageGet(CREW_FLOATING_KEY) === 'true';
+	return safeReadStorage(CREW_FLOATING_KEY) === 'true';
 }
 
 function readStoredFloatPosition(): ModalPosition | null {
-	const raw = safeStorageGet(CREW_FLOAT_POS_KEY);
+	const raw = safeReadStorage(CREW_FLOAT_POS_KEY);
 	if (!raw) return null;
 	try {
 		const parsed = JSON.parse(raw) as Partial<ModalPosition>;
