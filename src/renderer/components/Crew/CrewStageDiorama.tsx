@@ -185,7 +185,7 @@ export function CrewStageDiorama({
 	const bindStationHandlers = (participantId: string | null, tip: CrewStageTooltipContent) => ({
 		role: 'button' as const,
 		tabIndex: 0,
-		'aria-label': `${tip.title}${tip.subtitle ? ` - ${tip.subtitle}` : ''}`,
+		'aria-label': `${sanitizeBoardDisplayText(tip.title)}${tip.subtitle ? ` - ${sanitizeBoardDisplayText(tip.subtitle)}` : ''}`,
 		className: 'cursor-pointer crew-stage-focusable',
 		onClick: () => {
 			if (!participantId) return;

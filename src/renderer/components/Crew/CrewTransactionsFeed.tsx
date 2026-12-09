@@ -210,6 +210,11 @@ export function CrewTransactionsFeed({
 	emptyMessage,
 }: CrewTransactionsFeedProps) {
 	const [expandedBeatIds, setExpandedBeatIds] = useState<Set<string>>(() => new Set());
+	const reducedMotion =
+		typeof window !== 'undefined' && typeof window.matchMedia === 'function'
+			? window.matchMedia('(prefers-reduced-motion: reduce)').matches
+			: false;
+	const allowMotion = !paused && !reducedMotion;
 
 	// Auto-expand a beat when selected externally (e.g. clicking a notehead/ticket on the Visual Stage)
 	useEffect(() => {
@@ -385,15 +390,26 @@ export function CrewTransactionsFeed({
 
 						const inv = beat.toolInvocation;
 						const step = beat.sequenceStep;
+						const safeVerb = sanitizeBoardDisplayText(beat.verb);
+						const safeDetail = sanitizeBoardDisplayText(beat.detail);
+						const safeQuote = beat.quote ? sanitizeBoardDisplayText(beat.quote) : null;
+						const safeSliceId = beat.sliceId ? sanitizeBoardDisplayText(beat.sliceId) : null;
+						const safeGateStamp = beat.gateStamp ? sanitizeBoardDisplayText(beat.gateStamp) : null;
+						const safeInvDesc = inv?.description ? sanitizeBoardDisplayText(inv.description) : null;
+						const safeInvCmd = inv?.commandOrDetail
+							? sanitizeBoardDisplayText(inv.commandOrDetail)
+							: null;
+						const safeInvOut = inv?.outputPreview
+							? sanitizeBoardDisplayText(inv.outputPreview)
+							: null;
+						const safeInvTab = inv?.tabName ? sanitizeBoardDisplayText(inv.tabName) : null;
 						const fullTargetTooltip = sanitizeBoardDisplayText(
 							inv?.commandOrDetail || beat.detail || beat.verb
 						);
 						const isMonoDetail = Boolean(inv?.targetIsCode || inv?.commandOrDetail);
 						const safeWire = beat.wireTag ? sanitizeBoardDisplayText(beat.wireTag) : null;
 						const confidenceLabel = formatAttributionConfidenceLabel(beat.attributionConfidence);
-						const showDistinctQuote = Boolean(
-							beat.quote && beat.quote.trim() !== beat.detail.trim()
-						);
+						const showDistinctQuote = Boolean(safeQuote && safeQuote !== safeDetail);
 						const fromAvatar =
 							(beat.fromParticipantId ? avatarByParticipantId.get(beat.fromParticipantId) : null) ??
 							null;
@@ -457,7 +473,7 @@ export function CrewTransactionsFeed({
 										/>
 									) : isRunning ? (
 										<Loader2
-											className={`w-3 h-3 shrink-0 ${paused ? '' : 'animate-spin motion-reduce:animate-none'}`}
+											className={`w-3 h-3 shrink-0 ${allowMotion ? 'animate-spin motion-reduce:animate-none' : ''}`}
 											style={{ color: statusColor }}
 											aria-hidden="true"
 										/>
@@ -496,7 +512,7 @@ export function CrewTransactionsFeed({
 										</span>
 									)}
 
-									{beat.sliceId && (
+									{safeSliceId && (
 										<span
 											className="font-mono px-1 py-0.5 rounded border shrink-0 leading-none tabular-nums"
 											style={{
@@ -505,13 +521,13 @@ export function CrewTransactionsFeed({
 												color: theme.colors.textDim,
 											}}
 										>
-											{beat.sliceId}
+											{safeSliceId}
 										</span>
 									)}
 
-									<span className="font-semibold shrink-0">{beat.verb}</span>
+									<span className="font-semibold shrink-0">{safeVerb}</span>
 
-									{beat.detail && (
+									{safeDetail && (
 										<>
 											{' '}
 											<span
@@ -519,7 +535,7 @@ export function CrewTransactionsFeed({
 												style={{ color: theme.colors.textMain }}
 												title={fullTargetTooltip}
 											>
-												{beat.detail}
+												{safeDetail}
 											</span>
 										</>
 									)}
@@ -543,22 +559,22 @@ export function CrewTransactionsFeed({
 										}}
 										data-testid={`crew-tx-drawer-${beat.id}`}
 									>
-										{inv?.description && (
-											<div style={{ color: theme.colors.textDim }}>{inv.description}</div>
+										{safeInvDesc && (
+											<div style={{ color: theme.colors.textDim }}>{safeInvDesc}</div>
 										)}
 
-										{inv?.commandOrDetail ? (
+										{safeInvCmd ? (
 											<pre
 												className="font-mono whitespace-pre-wrap break-all rounded px-2 py-1"
 												style={{ backgroundColor: theme.colors.bgMain }}
 											>
-												{inv.commandOrDetail}
+												{safeInvCmd}
 											</pre>
 										) : (
-											<p className="whitespace-pre-wrap break-words">{beat.detail}</p>
+											<p className="whitespace-pre-wrap break-words">{safeDetail}</p>
 										)}
 
-										{inv?.outputPreview && (
+										{safeInvOut && (
 											<pre
 												className="font-mono whitespace-pre-wrap break-words rounded px-2 py-1 max-h-36 overflow-y-auto"
 												style={{
@@ -566,11 +582,11 @@ export function CrewTransactionsFeed({
 													color: theme.colors.textDim,
 												}}
 											>
-												{inv.outputPreview}
+												{safeInvOut}
 											</pre>
 										)}
 
-										{showDistinctQuote && beat.quote && (
+										{showDistinctQuote && safeQuote && (
 											<div
 												className="flex items-start gap-1.5 rounded border px-2 py-1"
 												style={{
@@ -584,7 +600,7 @@ export function CrewTransactionsFeed({
 													style={{ color: primaryTokens.solid }}
 													aria-hidden="true"
 												/>
-												<span className="italic">{beat.quote}</span>
+												<span className="italic">{safeQuote}</span>
 											</div>
 										)}
 
@@ -601,8 +617,8 @@ export function CrewTransactionsFeed({
 												<span>Latency: {Math.round(step.latencyMs)}ms</span>
 											)}
 											{confidenceLabel && <span>{confidenceLabel}</span>}
-											{inv?.tabName && <span>Tab: {inv.tabName}</span>}
-											{beat.gateStamp && (
+											{safeInvTab && <span>Tab: {safeInvTab}</span>}
+											{safeGateStamp && (
 												<span
 													className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono font-semibold"
 													style={{
@@ -613,7 +629,7 @@ export function CrewTransactionsFeed({
 													data-testid={`crew-tx-gate-stamp-${beat.id}`}
 												>
 													<ShieldCheck className="w-2.5 h-2.5 shrink-0" aria-hidden="true" />
-													{beat.gateStamp}
+													{safeGateStamp}
 												</span>
 											)}
 										</div>

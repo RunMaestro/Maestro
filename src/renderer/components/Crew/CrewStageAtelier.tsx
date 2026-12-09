@@ -73,7 +73,10 @@ function getSliceBadgeMeta(
 		}
 	}
 	if (participant.statusKind === 'blocked' || participant.statusKind === 'error') {
-		return { label: participant.statusLabel.toUpperCase().slice(0, 9), color: errorColor };
+		return {
+			label: sanitizeBoardDisplayText(participant.statusLabel).toUpperCase().slice(0, 9),
+			color: errorColor,
+		};
 	}
 	if (participant.statusKind === 'working') {
 		return { label: 'DRAFTING', color: accentText };
@@ -127,7 +130,7 @@ export function CrewStageAtelier({
 	const bindStationHandlers = (participantId: string | null, tip: CrewStageTooltipContent) => ({
 		role: 'button' as const,
 		tabIndex: 0,
-		'aria-label': `${tip.title}${tip.subtitle ? ` - ${tip.subtitle}` : ''}`,
+		'aria-label': `${sanitizeBoardDisplayText(tip.title)}${tip.subtitle ? ` - ${sanitizeBoardDisplayText(tip.subtitle)}` : ''}`,
 		className: 'cursor-pointer crew-stage-focusable',
 		onClick: () => {
 			if (!participantId) return;
