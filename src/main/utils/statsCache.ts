@@ -558,6 +558,32 @@ export function accumulateUpgradeBaseline<T>(
 }
 
 /**
+ * Whether a re-parsed transcript stayed unchanged from the cached entry through
+ * the end of the parse, making its old -> new delta safe to use as a pricing
+ * sample for archived sessions.
+ */
+export async function isUnchangedPricingSample({
+	filePath,
+	cachedMtimeMs,
+	mtimeMs,
+	sizeBytes,
+}: {
+	filePath: string;
+	cachedMtimeMs: number;
+	mtimeMs: number;
+	sizeBytes: number;
+}): Promise<boolean> {
+	if (cachedMtimeMs !== mtimeMs) return false;
+	try {
+		const postParseStat = await fs.stat(filePath);
+		return postParseStat.mtimeMs === mtimeMs && postParseStat.size === sizeBytes;
+	} catch {
+		// The parse result is already valid and kept; a failed stat only drops this entry as a pricing sample.
+		return false;
+	}
+}
+
+/**
  * Record one re-parsed live session's `previous -> next` sums into the baseline
  * for its own starting version (`previous.derivedVersion ?? cacheVersion`).
  */

@@ -32,6 +32,7 @@ import {
 	encodeClaudeProjectPath,
 	finishDerivationUpgrade,
 	isDerivationStale,
+	isUnchangedPricingSample,
 	loadStatsCache,
 	recordUpgradeBaseline,
 	saveStatsCache,
@@ -717,13 +718,19 @@ export function registerClaudeHandlers(deps: ClaudeHandlerDependencies): void {
 											archived: false, // Explicitly mark as active (file exists)
 											derivedVersion: STATS_CACHE_VERSION,
 										};
-										// Only an unchanged transcript is a pricing sample: one that grew
-										// since it was cached mixes new spend into the ratio.
+										// Only an unchanged transcript is a pricing sample: one whose mtime
+										// differs from the cache or whose mtime/size moved during the parse
+										// mixes new spend into the ratio.
 										if (
 											upgrade &&
 											previous &&
 											isStale(previous) &&
-											previous.fileMtimeMs >= mtimeMs
+											(await isUnchangedPricingSample({
+												filePath,
+												cachedMtimeMs: previous.fileMtimeMs,
+												mtimeMs,
+												sizeBytes,
+											}))
 										) {
 											recordUpgradeBaseline(
 												upgrade,

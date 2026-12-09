@@ -24,6 +24,7 @@ import {
 	rescaleArchivedEntries,
 	statsCacheScope,
 	isDerivationStale,
+	isUnchangedPricingSample,
 	accumulateUpgradeBaseline,
 	beginDerivationUpgrade,
 	recordUpgradeBaseline,
@@ -970,5 +971,71 @@ describe('resumable derivation upgrades', () => {
 			gone: { costUsd: 2, tokens: 20, archived: true },
 		};
 		expect(shouldFinalizeDerivationUpgrade(readyEntries, 6, 7, readyUpgrade)).toBe(true);
+	});
+});
+
+describe('isUnchangedPricingSample', () => {
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	it('returns true when cached mtime matches discovery and post-parse stat matches mtime and size', async () => {
+		vi.mocked(fs.stat).mockResolvedValueOnce({ mtimeMs: 1000, size: 100 } as never);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(true);
+	});
+
+	it('returns false without statting when cached mtime differs from discovery', async () => {
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 2000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+		expect(fs.stat).not.toHaveBeenCalled();
+	});
+
+	it('returns false when post-parse size or mtime moved', async () => {
+		vi.mocked(fs.stat).mockResolvedValueOnce({ mtimeMs: 1000, size: 200 } as never);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+
+		vi.mocked(fs.stat).mockResolvedValueOnce({ mtimeMs: 1001, size: 100 } as never);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
+	});
+
+	it('returns false without throwing when post-parse stat fails', async () => {
+		vi.mocked(fs.stat).mockRejectedValueOnce(
+			Object.assign(new Error('ENOENT'), { code: 'ENOENT' })
+		);
+		await expect(
+			isUnchangedPricingSample({
+				filePath: '/tmp/session.jsonl',
+				cachedMtimeMs: 1000,
+				mtimeMs: 1000,
+				sizeBytes: 100,
+			})
+		).resolves.toBe(false);
 	});
 });

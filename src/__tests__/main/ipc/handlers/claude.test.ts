@@ -2414,8 +2414,8 @@ not valid json at all
 				sizeBytes: 100,
 				tokens,
 				oldestTimestamp: null,
-				// Newer than the file, so only the derivation can force a re-parse.
-				fileMtimeMs: 5000,
+				// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+				fileMtimeMs: 1000,
 				...extra,
 			});
 			vi.mocked(loadStatsCache).mockResolvedValue({
@@ -2473,7 +2473,8 @@ not valid json at all
 				sizeBytes: 100,
 				tokens,
 				oldestTimestamp: null,
-				fileMtimeMs: 5000,
+				// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+				fileMtimeMs: 1000,
 				...extra,
 			});
 			vi.mocked(loadStatsCache).mockResolvedValue({
@@ -2544,7 +2545,8 @@ not valid json at all
 				sizeBytes: 100,
 				tokens,
 				oldestTimestamp: null,
-				fileMtimeMs: 5000,
+				// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+				fileMtimeMs: 1000,
 				...extra,
 			});
 			vi.mocked(loadStatsCache).mockResolvedValue({
@@ -2598,7 +2600,8 @@ not valid json at all
 				sizeBytes: 100,
 				tokens,
 				oldestTimestamp: null,
-				fileMtimeMs: 5000,
+				// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+				fileMtimeMs: 1000,
 				...extra,
 			});
 			vi.mocked(loadStatsCache).mockResolvedValue({
@@ -2668,7 +2671,8 @@ not valid json at all
 						sizeBytes: 100,
 						tokens: 1_000_000,
 						oldestTimestamp: null,
-						fileMtimeMs: 5000,
+						// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+						fileMtimeMs: 1000,
 					},
 					gone: {
 						messages: 1,
@@ -2795,8 +2799,8 @@ not valid json at all
 						sizeBytes: 100,
 						tokens: 1_000_000,
 						oldestTimestamp: null,
-						// Newer than the file (1000), so only the version bump triggers re-parse.
-						fileMtimeMs: 5000,
+						// Real case: unchanged transcript has the same mtime as when it was cached; version alone forces re-parse.
+						fileMtimeMs: 1000,
 					},
 					gone: {
 						messages: 1,
@@ -2827,6 +2831,122 @@ not valid json at all
 			expect(saved.sessions.live.costUsd).toBeCloseTo(6, 10);
 			expect(saved.sessions.gone.costUsd).toBeCloseTo(6, 10);
 			expect(result.totalCostUsd).toBeCloseTo(12, 10);
+		});
+
+		it('drops a pricing sample whose transcript grows during the parse while keeping the live result', async () => {
+			const fs = await listSessionFiles(['unchanged.jsonl', 'growing.jsonl']);
+			const make1hLine = (id: string) =>
+				`${JSON.stringify({
+					type: 'assistant',
+					requestId: `req_${id}`,
+					message: {
+						id: `msg_${id}`,
+						model: 'claude-sonnet-4-6',
+						usage: {
+							input_tokens: 0,
+							output_tokens: 0,
+							cache_creation_input_tokens: 1_000_000,
+							cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+						},
+					},
+				})}\n`;
+			let growingGrew = false;
+			vi.mocked(fs.default.stat).mockImplementation((async (p: unknown) => ({
+				size: String(p).endsWith('growing.jsonl') && growingGrew ? 200 : 100,
+				mtimeMs: 1000,
+			})) as never);
+			vi.mocked(fs.default.readFile).mockImplementation((async (p: unknown) => {
+				if (String(p).endsWith('growing.jsonl')) {
+					growingGrew = true;
+					return `${make1hLine('1')}${make1hLine('2')}`;
+				}
+				return make1hLine('1');
+			}) as never);
+
+			const { loadStatsCache, saveStatsCache } = await import('../../../../main/utils/statsCache');
+			const entry = (archived: boolean) => ({
+				messages: 1,
+				costUsd: 3.75,
+				sizeBytes: 100,
+				tokens: 1_000_000,
+				oldestTimestamp: null,
+				fileMtimeMs: 1000,
+				...(archived ? { archived: true } : {}),
+			});
+			vi.mocked(loadStatsCache).mockResolvedValueOnce({
+				version: 6,
+				sessions: {
+					unchanged: entry(false),
+					growing: entry(false),
+					gone: entry(true),
+				},
+				totals: {
+					totalSessions: 3,
+					totalMessages: 3,
+					totalCostUsd: 11.25,
+					totalSizeBytes: 300,
+					totalTokens: 3_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			await handlers.get('claude:getProjectStats')!({} as any, '/test/project');
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.sessions.growing.costUsd).toBeCloseTo(12, 10);
+			expect(saved.sessions.unchanged.costUsd).toBeCloseTo(6, 10);
+			// Growing transcript was excluded from the baseline; only the unchanged $3.75 -> $6 sample scaled gone.
+			expect(saved.sessions.gone.costUsd).toBeCloseTo(6, 10);
+		});
+
+		it('does not take a pricing sample when the cached mtime is newer than the discovered file', async () => {
+			const fs = await listSessionFiles(['live.jsonl']);
+			vi.mocked(fs.default.readFile).mockResolvedValue(
+				`${JSON.stringify({
+					type: 'assistant',
+					requestId: 'req_1h',
+					message: {
+						id: 'msg_1h',
+						model: 'claude-sonnet-4-6',
+						usage: {
+							input_tokens: 0,
+							output_tokens: 0,
+							cache_creation_input_tokens: 1_000_000,
+							cache_creation: { ephemeral_1h_input_tokens: 1_000_000 },
+						},
+					},
+				})}\n` as never
+			);
+
+			const { loadStatsCache, saveStatsCache } = await import('../../../../main/utils/statsCache');
+			const entry = (archived: boolean) => ({
+				messages: 1,
+				costUsd: 3.75,
+				sizeBytes: 100,
+				tokens: 1_000_000,
+				oldestTimestamp: null,
+				// Newer than the file's mtime (1000): could be a replaced transcript with an older mtime.
+				fileMtimeMs: 5000,
+				...(archived ? { archived: true } : {}),
+			});
+			vi.mocked(loadStatsCache).mockResolvedValueOnce({
+				version: 6,
+				sessions: { live: entry(false), gone: entry(true) },
+				totals: {
+					totalSessions: 2,
+					totalMessages: 2,
+					totalCostUsd: 7.5,
+					totalSizeBytes: 200,
+					totalTokens: 2_000_000,
+					oldestTimestamp: null,
+				},
+				lastUpdated: 0,
+			} as never);
+
+			await handlers.get('claude:getProjectStats')!({} as any, '/test/project');
+			const saved = vi.mocked(saveStatsCache).mock.calls.at(-1)![1];
+			expect(saved.sessions.live.costUsd).toBeCloseTo(6, 10);
+			expect(saved.sessions.gone.costUsd).toBeCloseTo(3.75, 10);
 		});
 	});
 

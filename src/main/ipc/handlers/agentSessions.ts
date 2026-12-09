@@ -34,6 +34,7 @@ import {
 	beginDerivationUpgrade,
 	finishDerivationUpgrade,
 	isDerivationStale,
+	isUnchangedPricingSample,
 	recordUpgradeBaseline,
 	shouldFinalizeDerivationUpgrade,
 } from '../../utils/statsCache';
@@ -1136,13 +1137,19 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				};
 				if (provider === 'claude-code') {
 					next.derivedVersion = GLOBAL_STATS_CACHE_VERSION;
-					// Only an unchanged transcript is a pricing sample: one that grew
-					// since it was cached mixes new spend into the ratio.
+					// Only an unchanged transcript is a pricing sample: one whose mtime
+					// differs from the cache or whose mtime/size moved during the parse
+					// mixes new spend into the ratio.
 					if (
 						upgrade &&
 						previous &&
 						isClaudeStale(previous) &&
-						previous.fileMtimeMs >= file.mtimeMs
+						(await isUnchangedPricingSample({
+							filePath: file.filePath,
+							cachedMtimeMs: previous.fileMtimeMs,
+							mtimeMs: file.mtimeMs,
+							sizeBytes: file.sizeBytes,
+						}))
 					) {
 						recordUpgradeBaseline(
 							upgrade,
