@@ -276,7 +276,10 @@ describe('crossProcessLock', () => {
 		it('puts back an unparseable lock that is not the file it judged', () => {
 			const lockPath = path.join(dir, 'x.lock');
 			fs.writeFileSync(lockPath, ''); // A peer, mid-create.
-			const judgedIno = fs.statSync(lockPath).ino + 1; // We judged a different file.
+			const actualIno = fs.statSync(lockPath).ino;
+			// Pick a distinct inode without adding 1: 64-bit Windows NTFS file IDs
+			// can exceed Number.MAX_SAFE_INTEGER, where `ino + 1 === ino` in float64.
+			const judgedIno = actualIno === 1 ? 2 : 1; // We judged a different file.
 
 			expect(reclaimStaleLock(lockPath, null, judgedIno)).toBe(false);
 			expect(fs.existsSync(lockPath)).toBe(true);
