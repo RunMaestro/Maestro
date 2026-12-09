@@ -9,8 +9,8 @@
  * stdout chunks to emitted events.
  *
  * See fixtures.ts for the hand-authored recordings (each pins one edge case
- * on purpose) and captured.ts for real Claude Code, OpenCode and Antigravity
- * turns (normal, resumed, stopped), which the second describe block below
+ * on purpose) and captured.ts for real Claude Code, OpenCode, Antigravity and
+ * Codex turns (normal, resumed, stopped), which the second describe block below
  * replays.
  */
 
@@ -61,6 +61,7 @@ import { PICKABLE_AGENT_IDS } from '../../../../shared/agentMetadata';
 import {
 	CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
 	CAPTURED_CLAUDE_CODE_SESSION_ID,
+	CAPTURED_CODEX_THREAD_ID,
 	CAPTURED_OPENCODE_SESSION_ID,
 } from './captured';
 import {
@@ -364,7 +365,7 @@ describe('in-band failures that exit 0', () => {
 	});
 });
 
-describe('captured turn recordings (real Claude Code, OpenCode and Antigravity output)', () => {
+describe('captured turn recordings (real Claude Code, OpenCode, Antigravity and Codex output)', () => {
 	beforeEach(() => {
 		resetSpawnGenerationsForTest();
 		// The Claude parser remembers each session's reported running total, so
@@ -627,6 +628,94 @@ describe('captured turn recordings (real Claude Code, OpenCode and Antigravity o
 		expect(events.settlements[0]?.outcome).toBe('interrupted');
 		expect(events.tools.map((tool) => tool.state?.status)).toEqual(['running']);
 	});
+
+	it('Codex normal: thread id, the answer, one usage event, no error', async () => {
+		const events = await runRecording(RECORDINGS['captured-codex-normal']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_CODEX_THREAD_ID]);
+		expect(events.data.join('')).toBe('The capital of France is Paris.');
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 16702,
+			cacheReadInputTokens: 5888,
+			outputTokens: 11,
+		});
+		expect(events.tools).toEqual([]);
+		expect(events.agentErrors).toEqual([]);
+		expect(events.exits).toEqual([0]);
+		expect(events.settlements[0]?.outcome).toBe('completed');
+	});
+
+	it('Codex resumed: same thread id, and the usage is the thread total `exec resume` reports, not this turn alone', async () => {
+		// `codex exec --json` prints no token_count events, so the parser's
+		// per-process baseline (usageSinceProcessStart) has nothing to work from:
+		// turn.completed is the only usage, and Codex fills it from the thread's
+		// running total (`usage.total` in codex-rs/exec/src/
+		// event_processor_with_jsonl_output.rs, 0.175.0). Codex's own token log
+		// for this thread puts this turn alone at input 16733, cached 16512,
+		// output 5. These numbers change when that is fixed.
+		const events = await runRecording(RECORDINGS['captured-codex-resumed']);
+
+		expect(events.sessionIds).toEqual([CAPTURED_CODEX_THREAD_ID]);
+		expect(events.data.join('')).toBe('Paris');
+		expect(events.agentErrors).toEqual([]);
+		expect(events.usages).toHaveLength(1);
+		expect(events.usages[0]).toMatchObject({
+			inputTokens: 16702 + 16733,
+			cacheReadInputTokens: 5888 + 16512,
+			outputTokens: 11 + 5,
+		});
+	});
+
+	it.each([
+		[
+			'SIGINT (desktop Stop)',
+			'captured-codex-stopped-sigint',
+			'01a25b67-f89c-7751-9b5d-02b5aa8f1272',
+			'Running the requested command now.',
+			'item_1',
+		],
+		[
+			'SIGTERM (CLI stop)',
+			'captured-codex-stopped-sigterm',
+			'01a25b68-3e71-7672-aab8-b2ada07cf29c',
+			'',
+			'item_0',
+		],
+	])(
+		'Codex stopped with %s: exit 1 with no terminal event is a quiet stop',
+		async (_signal, name, threadId, textBeforeTool, toolItemId) => {
+			const events = await runRecording(RECORDINGS[name]);
+
+			expect(events.sessionIds).toEqual([threadId]);
+			// What Codex said before starting the tool still flushes as the answer.
+			expect(events.data.join('')).toBe(textBeforeTool);
+			// Codex writes neither turn.completed nor turn.failed when stopped, so
+			// there is no spend to report, and nothing is shown for a stop the user
+			// asked for.
+			expect(events.usages).toEqual([]);
+			expect(events.agentErrors).toEqual([]);
+			expect(events.exits).toEqual([1]);
+			expect(events.settlements[0]?.outcome).toBe('interrupted');
+			// The Stop removes the tab's tool rows itself, so nothing settles the row here.
+			expect(
+				events.tools.map((tool) => [tool.toolCallId, tool.toolName, tool.state?.status])
+			).toEqual([[toolItemId, 'shell', 'running']]);
+		}
+	);
+
+	it('Codex killed with SIGTERM when nobody pressed Stop: exit 1 with no terminal event is a crash', async () => {
+		const events = await runRecording(RECORDINGS['captured-codex-killed-sigterm']);
+
+		expect(events.agentErrors).toHaveLength(1);
+		expect(events.agentErrors[0]).toMatchObject({
+			type: 'agent_crashed',
+			message: 'Agent exited with code 1',
+			recoverable: true,
+		});
+		expect(events.exits).toEqual([1]);
+		expect(events.settlements[0]?.outcome).toBe('crashed');
+	});
 });
 
 describe('documented-format turns (providers with no captured turn yet)', () => {
@@ -669,8 +758,8 @@ describe('documented-format turns (providers with no captured turn yet)', () => 
 	});
 
 	it('covers every provider the pickers offer that has an output parser', () => {
-		// Claude Code, OpenCode and Antigravity have captured turns. Hermes has no parser.
-		const captured = ['claude-code', 'opencode', 'antigravity', 'hermes'];
+		// Claude Code, OpenCode, Antigravity and Codex have captured turns. Hermes has no parser.
+		const captured = ['claude-code', 'opencode', 'antigravity', 'codex', 'hermes'];
 		const documented = Object.values(DOCUMENTED_RECORDINGS).map((recording) => recording.toolType);
 		const expected = PICKABLE_AGENT_IDS.filter((agentId) => !captured.includes(agentId));
 

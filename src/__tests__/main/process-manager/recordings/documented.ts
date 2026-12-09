@@ -2,9 +2,9 @@
  * Documented-format turn recordings - NOT captured from a run.
  *
  * captured.ts holds real turns, byte for byte, for the providers that were
- * installed and logged in on a capturing machine (Claude Code, OpenCode and
- * Antigravity). The providers below were not, so there is no real turn of
- * theirs to replay.
+ * installed and logged in on a capturing machine (Claude Code, OpenCode,
+ * Antigravity and Codex). The providers below were not, so there is no real
+ * turn of theirs to replay.
  * Each recording here is one normal turn WRITTEN from that provider's wire
  * format as its output parser documents it and as that parser's own tests
  * exercise it. The file each shape comes from is named beside the recording.
@@ -40,7 +40,6 @@ function documented(
 
 /** The session id each documented turn announces, by recording name. */
 export const DOCUMENTED_SESSION_IDS: Record<string, string> = {
-	'documented-codex-normal': '019b29f7-ff2c-78f1-8bcb-ffb434a8e802',
 	'documented-copilot-cli-normal': '8654632e-5527-4b25-8994-66b1be2c6cc8',
 	'documented-factory-droid-normal': 'droid-session-7f3a2c',
 	'documented-grok-normal': '0197c3a2-5b7e-7d10-9a41-3f2c8e6b1d04',
@@ -107,28 +106,6 @@ export const DOCUMENTED_RECORDINGS: Record<string, TurnRecording> = {
 					},
 					cost: 0,
 				},
-			}),
-		]
-	),
-
-	// Shapes: codex-output-parser.ts ("Legacy stdout format"), which is what
-	// `codex exec --json` prints: thread.started, turn.started, item.completed,
-	// turn.completed.
-	'documented-codex-normal': documented(
-		'documented-codex-normal',
-		'codex',
-		'Documented Codex `exec --json` turn: thread.started, a reasoning item, an agent_message item, turn.completed with usage. Exit 0.',
-		[
-			line({ type: 'thread.started', thread_id: id('documented-codex-normal') }),
-			line({ type: 'turn.started' }),
-			line({
-				type: 'item.completed',
-				item: { id: 'item_0', type: 'reasoning', text: 'A one-line factual answer.' },
-			}),
-			line({ type: 'item.completed', item: { id: 'item_1', type: 'agent_message', text: ANSWER } }),
-			line({
-				type: 'turn.completed',
-				usage: { input_tokens: 7956, cached_input_tokens: 6528, output_tokens: 8 },
 			}),
 		]
 	),

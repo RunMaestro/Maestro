@@ -73,6 +73,7 @@ import { RECORDINGS, type TurnRecording } from '../../main/process-manager/recor
 import {
 	CAPTURED_ANTIGRAVITY_CONVERSATION_ID,
 	CAPTURED_CLAUDE_CODE_SESSION_ID,
+	CAPTURED_CODEX_THREAD_ID,
 	CAPTURED_OPENCODE_SESSION_ID,
 } from '../../main/process-manager/recordings/captured';
 import {
@@ -265,6 +266,37 @@ const EXPECTED: Record<string, CliExpectation> = {
 		agentSessionId: '12fb46a7-5a21-434c-b85e-bea6dee57cdb',
 		errorIncludes: 'interrupted',
 		note: "The same bytes with nobody pressing Stop are a crash, as on desktop. The CLI reports agy's own error text; desktop shows its classified message.",
+	},
+
+	'captured-codex-normal': {
+		success: true,
+		outcome: 'completed',
+		response: 'The capital of France is Paris.',
+		agentSessionId: CAPTURED_CODEX_THREAD_ID,
+	},
+	'captured-codex-resumed': {
+		success: true,
+		outcome: 'completed',
+		response: 'Paris',
+		agentSessionId: CAPTURED_CODEX_THREAD_ID,
+	},
+	'captured-codex-stopped-sigint': {
+		success: false,
+		outcome: 'interrupted',
+		agentSessionId: '01a25b67-f89c-7751-9b5d-02b5aa8f1272',
+		note: 'Desktop flushes the text before the tool as the answer; the CLI returns no response for a stopped turn.',
+	},
+	'captured-codex-stopped-sigterm': {
+		success: false,
+		outcome: 'interrupted',
+		agentSessionId: '01a25b68-3e71-7672-aab8-b2ada07cf29c',
+	},
+	'captured-codex-killed-sigterm': {
+		success: false,
+		outcome: 'crashed',
+		agentSessionId: '01a25b68-3e71-7672-aab8-b2ada07cf29c',
+		errorIncludes: 'reading additional input from stdin',
+		note: 'A crash, as on desktop, but the CLI\'s error is the stdin banner Codex prints on every exec run (Cue strips it); desktop shows "Agent exited with code 1".',
 	},
 
 	// One documented-format turn per provider with no captured turn (see
