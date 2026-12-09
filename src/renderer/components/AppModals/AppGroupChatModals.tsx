@@ -1,11 +1,19 @@
-import { memo } from 'react';
+import { lazy, memo, Suspense } from 'react';
 import type { Theme, GroupChat, GroupChatMessage, ModeratorConfig } from '../../types';
 
-// Group Chat Modal Components
-import { GroupChatModal } from '../GroupChatModal';
-import { DeleteGroupChatModal } from '../DeleteGroupChatModal';
-import { RenameGroupChatModal } from '../RenameGroupChatModal';
-import { GroupChatInfoOverlay } from '../GroupChatInfoOverlay';
+// Lazy-loaded Group Chat Modal Components (never open at cold start)
+const GroupChatModal = lazy(() =>
+	import('../GroupChatModal').then((m) => ({ default: m.GroupChatModal }))
+);
+const DeleteGroupChatModal = lazy(() =>
+	import('../DeleteGroupChatModal').then((m) => ({ default: m.DeleteGroupChatModal }))
+);
+const RenameGroupChatModal = lazy(() =>
+	import('../RenameGroupChatModal').then((m) => ({ default: m.RenameGroupChatModal }))
+);
+const GroupChatInfoOverlay = lazy(() =>
+	import('../GroupChatInfoOverlay').then((m) => ({ default: m.GroupChatInfoOverlay }))
+);
 
 /**
  * Props for the AppGroupChatModals component
@@ -107,7 +115,7 @@ export const AppGroupChatModals = memo(function AppGroupChatModals({
 		: null;
 
 	return (
-		<>
+		<Suspense fallback={null}>
 			{/* --- NEW GROUP CHAT MODAL --- */}
 			{showNewGroupChatModal && (
 				<GroupChatModal
@@ -164,6 +172,6 @@ export const AppGroupChatModals = memo(function AppGroupChatModals({
 					onOpenModeratorSession={onOpenModeratorSession}
 				/>
 			)}
-		</>
+		</Suspense>
 	);
 });

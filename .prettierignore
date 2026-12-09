@@ -1,5 +1,7 @@
 dist/
 release/
+release-*/
+*.asar
 node_modules/
 coverage/
 .worktrees/

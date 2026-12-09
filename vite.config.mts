@@ -210,33 +210,12 @@ export default defineConfig(({ mode }) => ({
 						return 'vendor-markdown';
 					}
 
-					// Syntax highlighting (large)
-					if (
-						id.includes('node_modules/react-syntax-highlighter') ||
-						id.includes('node_modules/prismjs') ||
-						id.includes('node_modules/refractor')
-					) {
-						return 'vendor-syntax';
-					}
-
-					// Heavy visualization libraries (lazy-loaded components)
-					if (id.includes('node_modules/mermaid')) {
-						return 'vendor-mermaid';
-					}
-					if (id.includes('node_modules/recharts') || id.includes('node_modules/d3-')) {
-						return 'vendor-charts';
-					}
-					// NOTE: reactflow / @reactflow intentionally omitted from manualChunks.
-					// They are only used by lazy-loaded components (CueModal, DocumentGraphView).
-					// Forcing them into a dedicated chunk causes Rollup to place shared CJS
-					// interop helpers there, which then forces the main entry to eagerly import
-					// the chunk - crashing at startup with "Cannot read properties of undefined
-					// (reading 'useState')" because React hooks run before React is initialised.
-
-					// Diff viewer
-					if (id.includes('node_modules/react-diff-view') || id.includes('node_modules/diff')) {
-						return 'vendor-diff';
-					}
+					// NOTE: mermaid, react-syntax-highlighter/prismjs/refractor, d3-*,
+					// reactflow / @reactflow, and react-diff-view / diff are intentionally
+					// omitted from manualChunks. They are only used by lazy-loaded components,
+					// and forcing them into dedicated chunks causes Rolldown/Rollup to place
+					// shared CJS interop or __vitePreload helpers there, forcing App and
+					// sessionStore to eagerly import multi-megabyte chunks at startup.
 
 					// Return undefined to let Rollup handle other modules automatically
 					return undefined;

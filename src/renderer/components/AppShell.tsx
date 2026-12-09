@@ -6,7 +6,7 @@
  * stay in App.tsx and are passed in as slots.
  */
 
-import React, { useEffect, type ComponentProps, type ReactNode } from 'react';
+import React, { lazy, Suspense, useEffect, type ComponentProps, type ReactNode } from 'react';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
@@ -28,8 +28,10 @@ import { ContextTimelinePanel } from './ContextTimelinePanel';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
-import { CadenzaLayer } from './Cadenza';
-import { ConcertoStageModal } from './Concerto/ConcertoStageModal';
+const CadenzaLayer = lazy(() => import('./Cadenza').then((m) => ({ default: m.CadenzaLayer })));
+const ConcertoStageModal = lazy(() =>
+	import('./Concerto/ConcertoStageModal').then((m) => ({ default: m.ConcertoStageModal }))
+);
 import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
 import { selectActiveSession, useSessionStore } from '../stores/sessionStore';
@@ -340,10 +342,10 @@ export function AppShell({
 			    resizable window (Alt+C / command palette / hamburger menu). Both stay
 			    MOUNTED while hidden so an interactive panel keeps its state. */}
 			{concertoEnabled && (
-				<>
+				<Suspense fallback={null}>
 					<CadenzaLayer theme={theme} />
 					<ConcertoStageModal theme={theme} />
-				</>
+				</Suspense>
 			)}
 		</div>
 	);

@@ -201,10 +201,10 @@ export function ignoreUnderRoot(
 				if (keepTagged.has(segments[i].toLowerCase())) continue;
 				if (isTagged(dir)) return true;
 			}
-			// Check an unstat'ed path itself too, but do not cache it: it may be a
-			// file, and the cache should only hold answers for known directories.
+			// Check an unstat'ed path through the bounded tagCache instead of running
+			// an uncached sync statSync on every single file during initial scan.
 			if (!stats && !keepTagged.has(path.basename(absPath).toLowerCase())) {
-				return isTaggedCacheDir(absPath);
+				return isTagged(absPath);
 			}
 		}
 		return false;

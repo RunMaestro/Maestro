@@ -1,4 +1,4 @@
-import { memo, useCallback } from 'react';
+import { lazy, memo, Suspense, useCallback } from 'react';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
 import { selectAuthOutage, useAuthOutageStore } from '../../stores/authOutageStore';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
@@ -15,17 +15,34 @@ import type {
 } from '../../types';
 import type { GroomingProgress, MergeResult } from '../../types/contextMerge';
 
-// Agent/Transfer Modal Components
-import { AgentErrorModal, type RecoveryAction } from '../AgentErrorModal';
-import { ReauthModal } from '../ReauthModal';
-import { ProviderInstallModal } from '../ProviderInstallModal';
+// Agent/Transfer Modal Components (lazy-loaded on demand)
+import type { RecoveryAction } from '../AgentErrorModal';
+import type { MergeOptions } from '../MergeSessionModal';
+import type { SendToAgentOptions } from '../SendToAgentModal';
+const AgentErrorModal = lazy(() =>
+	import('../AgentErrorModal').then((m) => ({ default: m.AgentErrorModal }))
+);
+const ReauthModal = lazy(() => import('../ReauthModal').then((m) => ({ default: m.ReauthModal })));
+const ProviderInstallModal = lazy(() =>
+	import('../ProviderInstallModal').then((m) => ({ default: m.ProviderInstallModal }))
+);
 import { useAgentStore } from '../../stores/agentStore';
 import { replayAfterAuth } from '../../stores/retryStore';
 import { SshUnreachableModal } from '../SshUnreachableModal';
-import { MergeSessionModal, type MergeOptions } from '../MergeSessionModal';
-import { SendToAgentModal, type SendToAgentOptions } from '../SendToAgentModal';
-import { TransferProgressModal } from '../TransferProgressModal';
-import { LeaderboardRegistrationModal } from '../LeaderboardRegistrationModal';
+const MergeSessionModal = lazy(() =>
+	import('../MergeSessionModal').then((m) => ({ default: m.MergeSessionModal }))
+);
+const SendToAgentModal = lazy(() =>
+	import('../SendToAgentModal').then((m) => ({ default: m.SendToAgentModal }))
+);
+const TransferProgressModal = lazy(() =>
+	import('../TransferProgressModal').then((m) => ({ default: m.TransferProgressModal }))
+);
+const LeaderboardRegistrationModal = lazy(() =>
+	import('../LeaderboardRegistrationModal').then((m) => ({
+		default: m.LeaderboardRegistrationModal,
+	}))
+);
 import { useSettingsStore } from '../../stores/settingsStore';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 
@@ -228,7 +245,7 @@ export const AppAgentModals = memo(function AppAgentModals({
 	}, [providerInstallData, closeReauthModal]);
 
 	return (
-		<>
+		<Suspense fallback={null}>
 			{/* --- LEADERBOARD REGISTRATION MODAL --- */}
 			{leaderboardRegistrationOpen && (
 				<LeaderboardRegistrationModal
@@ -345,6 +362,6 @@ export const AppAgentModals = memo(function AppAgentModals({
 					onSend={onSendToAgent}
 				/>
 			)}
-		</>
+		</Suspense>
 	);
 });

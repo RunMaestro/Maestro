@@ -23,10 +23,8 @@
  * ```
  */
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { X } from 'lucide-react';
-import data from '@emoji-mart/data';
-import Picker from '@emoji-mart/react';
 import type { Theme } from '../../types';
 import type { IconPackContribution } from '../../../shared/plugins/contributions';
 import { SafeSvgIcon } from './SafeSvgIcon';
@@ -55,6 +53,22 @@ export interface EmojiPickerOverlayProps {
  * `EmojiPickerField` (group modals) and the tab-group chip's "Change icon" flow so
  * every emoji selection surface uses the exact same picker.
  */
+type EmojiMartBundle = {
+	Picker: React.ComponentType<Record<string, unknown>>;
+	data: unknown;
+};
+
+let emojiMartPromise: Promise<EmojiMartBundle> | null = null;
+function loadEmojiMart(): Promise<EmojiMartBundle> {
+	emojiMartPromise ??= Promise.all([import('@emoji-mart/react'), import('@emoji-mart/data')]).then(
+		([pickerMod, dataMod]) => ({
+			Picker: (pickerMod.default ?? pickerMod) as React.ComponentType<Record<string, unknown>>,
+			data: dataMod.default ?? dataMod,
+		})
+	);
+	return emojiMartPromise;
+}
+
 export function EmojiPickerOverlay({
 	theme,
 	onSelect,
@@ -62,6 +76,16 @@ export function EmojiPickerOverlay({
 	restoreFocusRef,
 	'data-testid': testId,
 }: EmojiPickerOverlayProps) {
+	const [emojiMart, setEmojiMart] = useState<EmojiMartBundle | null>(null);
+	useEffect(() => {
+		let active = true;
+		void loadEmojiMart().then((bundle) => {
+			if (active) setEmojiMart(bundle);
+		});
+		return () => {
+			active = false;
+		};
+	}, []);
 	const restoreFocus = useCallback(() => {
 		// Restore focus after a tick so the overlay has unmounted first.
 		setTimeout(() => {
@@ -129,16 +153,25 @@ export function EmojiPickerOverlay({
 				</button>
 
 				{/* Emoji Picker */}
-				<Picker
-					data={data}
-					onEmojiSelect={handleEmojiSelect}
-					theme={theme.mode}
-					previewPosition="none"
-					searchPosition="sticky"
-					perLine={9}
-					set="native"
-					autoFocus
-				/>
+				{emojiMart ? (
+					<emojiMart.Picker
+						data={emojiMart.data}
+						onEmojiSelect={handleEmojiSelect}
+						theme={theme.mode}
+						previewPosition="none"
+						searchPosition="sticky"
+						perLine={9}
+						set="native"
+						autoFocus
+					/>
+				) : (
+					<div
+						className="flex items-center justify-center text-xs"
+						style={{ width: 352, height: 435, color: theme.colors.textDim }}
+					>
+						Loading emojis...
+					</div>
+				)}
 			</div>
 		</div>
 	);

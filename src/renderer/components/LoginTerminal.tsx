@@ -15,9 +15,10 @@
  * {@link loginPtySessionId}.
  */
 
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Copy } from 'lucide-react';
-import { XTerminal, type XTerminalHandle } from './XTerminal';
+import type { XTerminalHandle } from './XTerminal';
+const XTerminal = lazy(() => import('./XTerminal').then((m) => ({ default: m.XTerminal })));
 import { useSettingsStore } from '../stores/settingsStore';
 import { notifyToast } from '../stores/notificationStore';
 import { generateId } from '../utils/ids';
@@ -375,18 +376,20 @@ export function LoginTerminal({
 				style={{ borderColor: theme.colors.border, backgroundColor: theme.colors.bgMain }}
 				onClick={handleFocusTerminal}
 			>
-				<XTerminal
-					ref={(handle) => {
-						terminalRef.current = handle;
-					}}
-					sessionId={ptySessionId}
-					theme={theme}
-					fontFamily={fontFamily}
-					fontSize={Math.round(fontSize * 0.85)}
-					// Without a copy handler the terminal's right-click menu never opens,
-					// which left a login screen with no pointer route to its own text.
-					onCopySelection={copyTextWithFlash}
-				/>
+				<Suspense fallback={null}>
+					<XTerminal
+						ref={(handle) => {
+							terminalRef.current = handle;
+						}}
+						sessionId={ptySessionId}
+						theme={theme}
+						fontFamily={fontFamily}
+						fontSize={Math.round(fontSize * 0.85)}
+						// Without a copy handler the terminal's right-click menu never opens,
+						// which left a login screen with no pointer route to its own text.
+						onCopySelection={copyTextWithFlash}
+					/>
+				</Suspense>
 			</div>
 		</>
 	);

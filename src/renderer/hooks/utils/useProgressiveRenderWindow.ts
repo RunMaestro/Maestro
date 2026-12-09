@@ -31,22 +31,28 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 
 /** Entries rendered in the first commit after a conversation switch. */
-export const DEFAULT_INITIAL_RENDER_COUNT = 25;
+export const DEFAULT_INITIAL_RENDER_COUNT = 12;
 
 /**
  * Entries added per idle tick. Deliberately small: each markdown entry can cost
  * several ms to render, so a large chunk would recreate the long-task jank this
  * hook exists to avoid.
  */
-export const DEFAULT_BACKFILL_CHUNK = 8;
+export const DEFAULT_BACKFILL_CHUNK = 6;
 
 export interface UseProgressiveRenderWindowOptions {
 	/** Entries rendered immediately. Default {@link DEFAULT_INITIAL_RENDER_COUNT}. */
 	initial?: number;
-	/** Entries added per idle tick. Default {@link DEFAULT_BACKFILL_CHUNK}. */
+	/** Entries added per expansion step. Default {@link DEFAULT_BACKFILL_CHUNK}. */
 	chunk?: number;
 	/** Called synchronously before each expansion (snapshot scroll position here). */
 	onBeforeExpand?: () => void;
+	/**
+	 * When true (default), automatically backfills older items on idle ticks.
+	 * When false, stays at the newest slice until the caller triggers `expand()`
+	 * (e.g. on scroll-near-top) or `revealTo(index)` (e.g. on search/jump).
+	 */
+	autoExpand?: boolean;
 }
 
 type IdleHandle = { kind: 'idle' | 'timeout'; id: number };
@@ -59,9 +65,9 @@ function scheduleIdle(callback: () => void): IdleHandle {
 		}
 	).requestIdleCallback;
 	if (typeof ric === 'function') {
-		// The timeout bounds worst-case latency on a busy thread so backfill still
-		// completes while the agent is streaming.
-		return { kind: 'idle', id: ric(callback, { timeout: 200 }) };
+		// The timeout bounds worst-case latency on a busy thread while still giving
+		// rapid agent switches / UI interactions priority over off-screen backfill.
+		return { kind: 'idle', id: ric(callback, { timeout: 800 }) };
 	}
 	return { kind: 'timeout', id: window.setTimeout(callback, 16) };
 }
@@ -81,6 +87,8 @@ function cancelIdle(handle: IdleHandle): void {
 export interface ProgressiveRenderWindow {
 	/** The index to slice from: render `items.slice(startIndex)`. */
 	startIndex: number;
+	/** Reveal one more chunk of older items (e.g. when scrolling near the top). */
+	expand: () => void;
 	/**
 	 * Pull an item into the window right now, skipping the idle schedule. For
 	 * jump-to-item affordances that must reach history the backfill has not
@@ -112,6 +120,7 @@ export function useProgressiveRenderWindow(
 		initial = DEFAULT_INITIAL_RENDER_COUNT,
 		chunk = DEFAULT_BACKFILL_CHUNK,
 		onBeforeExpand,
+		autoExpand = true,
 	} = options;
 
 	const [startIndex, setStartIndex] = useState(() => Math.max(0, totalCount - initial));
@@ -120,9 +129,16 @@ export function useProgressiveRenderWindow(
 	// alternative to a reset useEffect, which would render one wasted full-list
 	// frame (the exact frame this hook exists to avoid) before snapping back.
 	const prevResetKeyRef = useRef(resetKey);
+	const prevTotalCountRef = useRef(totalCount);
 	if (prevResetKeyRef.current !== resetKey) {
 		prevResetKeyRef.current = resetKey;
+		prevTotalCountRef.current = totalCount;
 		setStartIndex(Math.max(0, totalCount - initial));
+	} else if (prevTotalCountRef.current === 0 && totalCount > initial && startIndex === 0) {
+		prevTotalCountRef.current = totalCount;
+		setStartIndex(Math.max(0, totalCount - initial));
+	} else {
+		prevTotalCountRef.current = totalCount;
 	}
 
 	// Keep the callback in a ref so a caller passing an inline closure doesn't
@@ -146,15 +162,16 @@ export function useProgressiveRenderWindow(
 	}, []);
 
 	useEffect(() => {
-		if (startIndex <= 0) return;
+		if (!autoExpand || startIndex <= 0) return;
 		const handle = scheduleIdle(expand);
 		return () => cancelIdle(handle);
-	}, [startIndex, expand]);
+	}, [autoExpand, startIndex, expand]);
 
 	// Clamp downward only: never re-hide an entry that has already been rendered,
 	// but do reveal more when the list shrinks below the current window.
 	return {
 		startIndex: Math.min(startIndex, Math.max(0, totalCount - initial)),
+		expand,
 		revealTo,
 		absorbPrepend,
 	};

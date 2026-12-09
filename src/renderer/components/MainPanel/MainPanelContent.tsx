@@ -11,7 +11,10 @@ import {
 import { InputArea } from '../InputArea';
 import type { FilePreviewHandle } from '../FilePreview';
 import { WizardConversationView, DocumentGenerationView } from '../InlineWizard';
-import { BrowserTabView, type BrowserTabViewHandle } from './BrowserTabView';
+import type { BrowserTabViewHandle } from './BrowserTabView';
+const BrowserTabView = React.lazy(() =>
+	import('./BrowserTabView').then((m) => ({ default: m.BrowserTabView }))
+);
 import {
 	TiledLayout,
 	type PaneChatActions,
@@ -1341,34 +1344,36 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 									}
 						}
 					>
-						<BrowserTabView
-							ref={(handle) => {
-								if (handle) browserViewRefs.current.set(tabId, handle);
-								else browserViewRefs.current.delete(tabId);
-							}}
-							tab={browserTab}
-							theme={theme}
-							isActive={isBrowserFocusActive}
-							isCurrent={isBrowserCurrent}
-							onUpdateTab={(tid, updates) =>
-								handleBrowserTabUpdate?.(activeSession.id, tid, updates)
-							}
-							onDesignPick={async (capture) =>
-								!!(await deliverDesignPick({
-									...capture,
-									sessionId: activeSession.id,
-									browserTabId: tabId,
-								}))
-							}
-							onDesignQueue={(capture) =>
-								queueDesignPick({
-									...capture,
-									sessionId: activeSession.id,
-									browserTabId: tabId,
-								})
-							}
-							designTargets={browserDesignTargets}
-						/>
+						<React.Suspense fallback={null}>
+							<BrowserTabView
+								ref={(handle) => {
+									if (handle) browserViewRefs.current.set(tabId, handle);
+									else browserViewRefs.current.delete(tabId);
+								}}
+								tab={browserTab}
+								theme={theme}
+								isActive={isBrowserFocusActive}
+								isCurrent={isBrowserCurrent}
+								onUpdateTab={(tid, updates) =>
+									handleBrowserTabUpdate?.(activeSession.id, tid, updates)
+								}
+								onDesignPick={async (capture) =>
+									!!(await deliverDesignPick({
+										...capture,
+										sessionId: activeSession.id,
+										browserTabId: tabId,
+									}))
+								}
+								onDesignQueue={(capture) =>
+									queueDesignPick({
+										...capture,
+										sessionId: activeSession.id,
+										browserTabId: tabId,
+									})
+								}
+								designTargets={browserDesignTargets}
+							/>
+						</React.Suspense>
 					</div>
 				);
 			})}

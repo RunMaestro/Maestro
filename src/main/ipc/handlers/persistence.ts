@@ -1,5 +1,4 @@
 import * as pianolaStore from '../../pianola/pianola-store-main';
-import { cancelPianolaQueueItem } from '../../pianola/pianola-new-tab-dispatch';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
 /**
  * Persistence IPC Handlers
@@ -19,11 +18,6 @@ import Store from 'electron-store';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
-import {
-	getMediaToolStatus,
-	resolveMediaRuntime,
-	resolveMediaModelDirectory,
-} from '../../plugins/plugin-media-tools';
 import { noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
@@ -400,8 +394,14 @@ export function registerPersistenceHandlers(
 	 * Cancel pending admissions when their queue row or owning tab disappears. Returns the rows
 	 * cancelled, as `agentId/itemId`, so a refused save does not restore a row it can no longer release.
 	 */
-	const noteQueueRemovals = (previous: StoredSession[], next: StoredSession[]): Set<string> => {
+	const noteQueueRemovals = async (
+		previous: StoredSession[],
+		next: StoredSession[]
+	): Promise<Set<string>> => {
 		const cancelled = new Set<string>();
+		let cancelPianolaQueueItemFn:
+			| typeof import('../../pianola/pianola-new-tab-dispatch').cancelPianolaQueueItem
+			| null = null;
 		for (const agent of previous) {
 			const current = next.find((s) => s.id === agent.id);
 			for (const item of agent.executionQueue ?? []) {
@@ -413,14 +413,20 @@ export function registerPersistenceHandlers(
 					cancelled.add(`${agent.id}/${item.id}`);
 					if (deps.cancelQueueItem)
 						deps.cancelQueueItem(agent.id, item.tabId, item.pendingAdmissionId);
-					else
-						cancelPianolaQueueItem(
+					else {
+						// Lazy-loaded so Pianola dispatch graph stays off cold boot.
+						if (!cancelPianolaQueueItemFn) {
+							cancelPianolaQueueItemFn = (await import('../../pianola/pianola-new-tab-dispatch'))
+								.cancelPianolaQueueItem;
+						}
+						cancelPianolaQueueItemFn(
 							pianolaStore,
 							getDispatchCallbackRegistry(),
 							agent.id,
 							item.tabId,
 							item.pendingAdmissionId
 						);
+					}
 				}
 			}
 		}
@@ -671,9 +677,11 @@ export function registerPersistenceHandlers(
 		return value;
 	});
 
-	ipcMain.handle('settings:mediaStatus', async () =>
-		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
-	);
+	ipcMain.handle('settings:mediaStatus', async () => {
+		const { getMediaToolStatus, resolveMediaRuntime } =
+			await import('../../plugins/plugin-media-tools');
+		return getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')));
+	});
 
 	// Read/modify/write is synchronous in main, so different windows cannot
 	// overwrite each other's additions. Reset remains the explicit settings:set.
@@ -693,6 +701,7 @@ export function registerPersistenceHandlers(
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {
+				const { resolveMediaModelDirectory } = await import('../../plugins/plugin-media-tools');
 				value = await resolveMediaModelDirectory(value);
 			} catch {
 				return false;
@@ -1243,7 +1252,7 @@ export function registerPersistenceHandlers(
 				try {
 					await backupSessionsBeforeWipe(previousSessions, sessionsToPersist, sessionsStore.path);
 					const persistedBefore = sessionsStore.get('sessions', []);
-					cancelledRows = noteQueueRemovals(persistedBefore, sessionsToPersist);
+					cancelledRows = await noteQueueRemovals(persistedBefore, sessionsToPersist);
 					sessionsStore.set('sessions', sessionsToPersist);
 					storeChanged = true;
 					broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
@@ -1469,7 +1478,7 @@ export function registerPersistenceHandlers(
 
 			try {
 				const persistedBefore = sessionsStore.get('sessions', []);
-				noteQueueRemovals(persistedBefore, sessionsToPersist);
+				await noteQueueRemovals(persistedBefore, sessionsToPersist);
 				sessionsStore.set('sessions', sessionsToPersist);
 				broadcastDesktopQueueChanges(getWebServer(), persistedBefore, sessionsToPersist);
 				await flushSessionWrites();

@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from 'react';
+import { lazy, memo, Suspense, useEffect, useState } from 'react';
 import type { Theme, Session, SessionWorktreeConfig } from '../../types';
 import type { PRDetails } from '../CreatePRModal';
 import { gitService } from '../../services/git';
@@ -8,11 +8,19 @@ import { resolveGitCwd, resolveGitSshRemoteId } from '../../hooks/git/useGitAgen
 import { usePRCreationNotifier } from '../../hooks/git/usePRCreationNotifier';
 import { prRunKey } from '../../stores/prCreationStore';
 
-// Worktree Modal Components
-import { WorktreeConfigModal } from '../WorktreeConfigModal';
-import { CreateWorktreeModal } from '../CreateWorktreeModal';
-import { CreatePRModal } from '../CreatePRModal';
-import { DeleteWorktreeModal } from '../DeleteWorktreeModal';
+// Lazy-loaded Worktree Modal Components (never open at cold start)
+const WorktreeConfigModal = lazy(() =>
+	import('../WorktreeConfigModal').then((m) => ({ default: m.WorktreeConfigModal }))
+);
+const CreateWorktreeModal = lazy(() =>
+	import('../CreateWorktreeModal').then((m) => ({ default: m.CreateWorktreeModal }))
+);
+const CreatePRModal = lazy(() =>
+	import('../CreatePRModal').then((m) => ({ default: m.CreatePRModal }))
+);
+const DeleteWorktreeModal = lazy(() =>
+	import('../DeleteWorktreeModal').then((m) => ({ default: m.DeleteWorktreeModal }))
+);
 
 /**
  * Props for the AppWorktreeModals component
@@ -141,7 +149,7 @@ export const AppWorktreeModals = memo(function AppWorktreeModals({
 		: (fetchedBranches ?? ['main', 'master']);
 
 	return (
-		<>
+		<Suspense fallback={null}>
 			{/* --- WORKTREE CONFIG MODAL --- */}
 			{worktreeConfigModalOpen && worktreeConfigSession && (
 				<WorktreeConfigModal
@@ -191,6 +199,6 @@ export const AppWorktreeModals = memo(function AppWorktreeModals({
 					onConfirmAndDelete={onConfirmAndDeleteWorktreeOnDisk}
 				/>
 			)}
-		</>
+		</Suspense>
 	);
 });

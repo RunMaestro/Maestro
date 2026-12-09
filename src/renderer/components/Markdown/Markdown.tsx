@@ -15,8 +15,14 @@
 
 import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
-import 'katex/dist/katex.min.css';
 import type { PluggableList } from 'unified';
+
+let katexCssLoaded = false;
+function ensureKatexCss(): void {
+	if (katexCssLoaded) return;
+	katexCssLoaded = true;
+	void import('katex/dist/katex.min.css');
+}
 import type { Theme } from '../../types';
 import type { FileNode } from '../../types/fileTree';
 import { buildFileTreeIndices } from '../../utils/remarkFileLinks';
@@ -153,11 +159,35 @@ export const Markdown = memo(function Markdown({
 }: MarkdownProps) {
 	const isChat = preset === 'chat';
 
+	// Preprocess: link-space fix always; chat math normalization for chat.
+	// Raw-HTML sanitization happens downstream at the HAST level (rehype-sanitize).
+	const processedContent = useMemo(
+		() => preprocessMarkdown(content, { chatMath: isChat ? chatMath : false }),
+		[content, isChat, chatMath]
+	);
+
+	// Fast content-feature gates: skip heavy remark/rehype passes (parse5
+	// rehype-raw + rehype-sanitize, KaTeX math, YAML frontmatter, alert callouts,
+	// mention chips) when the message text does not contain their syntax tokens.
+	const hasRawHtml = useMemo(() => /<[a-zA-Z!/]/.test(processedContent), [processedContent]);
+	const hasMath = useMemo(
+		() => Boolean(isChat && chatMath && processedContent.includes('$$')),
+		[isChat, chatMath, processedContent]
+	);
+	const hasFrontmatter = frontmatter && processedContent.startsWith('---');
+	const hasAlerts = processedContent.includes('[!');
+	const hasMentions = isChat && processedContent.includes('@');
+	const hasCodexDirectives = isChat && codexDirectives && processedContent.includes(':');
+
+	if (hasMath) {
+		ensureKatexCss();
+	}
+
 	// Chat surfaces render sanitized raw HTML (inline SVG, etc.) by default so
 	// agents can show diagrams and illustrations, not just a terminal's worth of
 	// text. Sanitization happens at the HAST level via rehype-sanitize. Other
 	// presets stay opt-in. An explicit prop always wins over the per-preset default.
-	const effectiveAllowRawHtml = allowRawHtml ?? isChat;
+	const effectiveAllowRawHtml = (allowRawHtml ?? isChat) && hasRawHtml;
 
 	// Resolve homeDir for tilde path expansion (module-level cache, fetched once).
 	const [homeDir, setHomeDir] = useState<string | undefined>(getHomeDir);
@@ -215,9 +245,10 @@ export const Markdown = memo(function Markdown({
 			return { remarkPlugins: RELEASE_NOTES_PLUGINS, rehypePlugins: undefined };
 		}
 		return buildMarkdownPlugins({
-			frontmatter,
+			frontmatter: hasFrontmatter,
+			alerts: hasAlerts,
 			chatLineBreaks: isChat ? chatLineBreaks : false,
-			chatMath: isChat ? chatMath : false,
+			chatMath: hasMath,
 			// Auto Run marker pills are a DOCUMENT affordance: the document directs a
 			// run, so a marker in it is live configuration worth showing. A chat
 			// message only ever describes one.
@@ -225,36 +256,31 @@ export const Markdown = memo(function Markdown({
 			// The mirror image: a Codex directive is live only where an agent just
 			// said it. A document or a release note renders text somebody
 			// authored, where the same string is content.
-			codexDirectives: isChat && codexDirectives,
+			codexDirectives: hasCodexDirectives,
 			allowRawHtml: effectiveAllowRawHtml,
 			fileLinks: { indices: fileTreeIndices, cwd, projectRoot, homeDir, pathExists },
-			mentionChips: isChat,
+			mentionChips: hasMentions,
 			extraRemarkPlugins,
 			extraRehypePlugins,
 		});
 	}, [
 		preset,
-		frontmatter,
+		hasFrontmatter,
+		hasAlerts,
 		isChat,
 		chatLineBreaks,
-		chatMath,
-		codexDirectives,
+		hasMath,
+		hasCodexDirectives,
 		effectiveAllowRawHtml,
 		fileTreeIndices,
 		cwd,
 		projectRoot,
 		homeDir,
 		pathExists,
+		hasMentions,
 		extraRemarkPlugins,
 		extraRehypePlugins,
 	]);
-
-	// Preprocess: link-space fix always; chat math normalization for chat.
-	// Raw-HTML sanitization happens downstream at the HAST level (rehype-sanitize).
-	const processedContent = useMemo(
-		() => preprocessMarkdown(content, { chatMath: isChat ? chatMath : false }),
-		[content, isChat, chatMath]
-	);
 
 	// Build the component map per preset (all share the leaf modules).
 	const components = useMemo(() => {

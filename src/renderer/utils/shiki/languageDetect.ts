@@ -22,31 +22,56 @@ interface HighlightJsApi {
 	) => HighlightJsGuess & { secondBest?: HighlightJsGuess };
 }
 
-type HighlightJsImport = typeof import('highlight.js') & {
-	default?: unknown;
-};
+interface HighlightJsCoreApi extends HighlightJsApi {
+	registerLanguage: (name: string, language: unknown) => void;
+}
 
 let hljsPromise: Promise<HighlightJsApi> | null = null;
 
-function hasHighlightAuto(value: unknown): value is HighlightJsApi {
-	return (
-		typeof value === 'object' &&
-		value !== null &&
-		'highlightAuto' in value &&
-		typeof (value as { highlightAuto?: unknown }).highlightAuto === 'function'
-	);
-}
-
-function normalizeHljs(module: HighlightJsImport): HighlightJsApi {
-	const defaultExport = (module as { default?: unknown }).default;
-	if (hasHighlightAuto(module)) return module;
-	if (hasHighlightAuto(defaultExport)) return defaultExport;
-	throw new Error('highlight.js did not expose highlightAuto');
+function unwrapDefault(mod: unknown): unknown {
+	if (typeof mod === 'object' && mod !== null && 'default' in mod) {
+		return (mod as { default: unknown }).default;
+	}
+	return mod;
 }
 
 function loadHljs(): Promise<HighlightJsApi> {
 	if (hljsPromise) return hljsPromise;
-	hljsPromise = import('highlight.js').then(normalizeHljs);
+	hljsPromise = Promise.all([
+		import('highlight.js/lib/core'),
+		import('highlight.js/lib/languages/javascript'),
+		import('highlight.js/lib/languages/typescript'),
+		import('highlight.js/lib/languages/python'),
+		import('highlight.js/lib/languages/bash'),
+		import('highlight.js/lib/languages/shell'),
+		import('highlight.js/lib/languages/json'),
+		import('highlight.js/lib/languages/xml'),
+		import('highlight.js/lib/languages/css'),
+		import('highlight.js/lib/languages/scss'),
+		import('highlight.js/lib/languages/markdown'),
+		import('highlight.js/lib/languages/rust'),
+		import('highlight.js/lib/languages/go'),
+		import('highlight.js/lib/languages/java'),
+		import('highlight.js/lib/languages/c'),
+		import('highlight.js/lib/languages/cpp'),
+		import('highlight.js/lib/languages/csharp'),
+		import('highlight.js/lib/languages/php'),
+		import('highlight.js/lib/languages/ruby'),
+		import('highlight.js/lib/languages/sql'),
+		import('highlight.js/lib/languages/diff'),
+		import('highlight.js/lib/languages/dockerfile'),
+		import('highlight.js/lib/languages/ini'),
+		import('highlight.js/lib/languages/kotlin'),
+	]).then(([coreMod, ...langMods]) => {
+		const hljs = unwrapDefault(coreMod) as unknown as HighlightJsCoreApi;
+		if (!hljs || typeof hljs.highlightAuto !== 'function') {
+			throw new Error('highlight.js/lib/core did not expose highlightAuto');
+		}
+		for (let i = 0; i < HLJS_DETECT_SUBSET.length; i++) {
+			hljs.registerLanguage(HLJS_DETECT_SUBSET[i], unwrapDefault(langMods[i]));
+		}
+		return hljs;
+	});
 	return hljsPromise;
 }
 

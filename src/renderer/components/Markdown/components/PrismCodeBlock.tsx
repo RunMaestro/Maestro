@@ -7,19 +7,16 @@
  * the shared CodeCopyButton.
  */
 
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import type { ExtraProps } from 'react-markdown';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import { refractor } from 'refractor/all';
 import type { Theme } from '../../../types';
-import { getSyntaxStyle } from '../../../utils/syntaxTheme';
-import { registerDataviewPrismLanguages } from '../../../utils/dataviewSyntax';
-import { SyntaxHighlightBoundary } from '../../SyntaxHighlightBoundary';
 import { CodeCopyButton } from '../../CodeFence/CodeCopyButton';
 
-// The full Prism build highlights through the shared `refractor/all` instance, so a fence tagged
-// `dataview` or `dataviewjs` (a Dataview block shown as source) gets colored like any other language.
-registerDataviewPrismLanguages(refractor);
+// Lazy-load react-syntax-highlighter + refractor/all (~600 KB) so initial app
+// startup never parses Prism grammars unless a document code fence is rendered.
+const LazyPrismHighlightedCode = lazy(() =>
+	import('./PrismHighlightedCodeImpl').then((m) => ({ default: m.PrismHighlightedCodeImpl }))
+);
 
 export interface PrismCodeBlockOptions {
 	theme: Theme;
@@ -53,57 +50,38 @@ export interface PrismHighlightedCodeProps {
  * a custom language renderer that declines to render (Dataview outside its
  * surfaces) can show the fence exactly as an ordinary code block.
  */
-export function PrismHighlightedCode({
-	code,
-	language,
-	theme,
-	codeBlockStyle,
-	sourceLine,
-}: PrismHighlightedCodeProps) {
-	// Use light/dark base style depending on theme mode, then override text
-	// color & background so plain-text / unknown-language code blocks match
-	// inline code across all themes.
-	const baseStyle = getSyntaxStyle(theme.mode);
-	const themedStyle = {
-		...baseStyle,
-		'pre[class*="language-"]': {
-			...(baseStyle as any)['pre[class*="language-"]'],
-			color: theme.colors.textMain,
-			background: theme.colors.bgActivity,
-		},
-		'code[class*="language-"]': {
-			...(baseStyle as any)['code[class*="language-"]'],
-			color: theme.colors.textMain,
-		},
-	};
-	// The margin lives on the wrapper so the copy button's top-right anchor
-	// is the block's visible corner, not the margin box.
-	return React.createElement(
+export function PrismHighlightedCode(props: PrismHighlightedCodeProps) {
+	const { code, theme, codeBlockStyle, sourceLine } = props;
+	const fallback = React.createElement(
 		'div',
 		{
 			className: 'relative',
 			style: { margin: codeBlockStyle?.margin ?? '0.5em 0' },
 			...(sourceLine !== undefined ? { 'data-source-line': sourceLine } : null),
 		},
-		React.createElement(SyntaxHighlightBoundary, {
-			code,
-			theme,
-			children: React.createElement(SyntaxHighlighter, {
-				language,
-				style: themedStyle,
-				customStyle: {
+		React.createElement(
+			'pre',
+			{
+				translate: 'no',
+				style: {
 					margin: 0,
 					padding: codeBlockStyle?.padding ?? '1em',
 					background: codeBlockStyle?.backgroundColor ?? theme.colors.bgActivity,
+					color: theme.colors.textMain,
 					fontSize: codeBlockStyle?.fontSize ?? '0.9em',
 					borderRadius: codeBlockStyle?.borderRadius ?? '6px',
+					overflowX: 'auto',
 				},
-				PreTag: 'div',
-				translate: 'no',
-				children: code,
-			}),
-		}),
+			},
+			React.createElement('code', null, code)
+		),
 		React.createElement(CodeCopyButton, { code, theme })
+	);
+
+	return React.createElement(
+		Suspense,
+		{ fallback },
+		React.createElement(LazyPrismHighlightedCode, props)
 	);
 }
 

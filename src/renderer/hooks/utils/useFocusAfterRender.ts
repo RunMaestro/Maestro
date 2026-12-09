@@ -37,11 +37,17 @@ export function useFocusAfterRender(
 	useLayoutEffect(() => {
 		if (!condition) return;
 		if (delay === 0) {
-			ref.current?.focus();
+			const el = ref.current;
+			if (el && document.activeElement !== el) {
+				el.focus({ preventScroll: true });
+			}
 			return;
 		}
 		const id = setTimeout(() => {
-			ref.current?.focus();
+			const el = ref.current;
+			if (el && document.activeElement !== el) {
+				el.focus({ preventScroll: true });
+			}
 		}, delay);
 		return () => clearTimeout(id);
 	});
@@ -78,11 +84,17 @@ export function useFocusOnMount(
 	useEffect(() => {
 		if (!enabled) return;
 		if (delay <= 0) {
-			ref.current?.focus();
+			const el = ref.current;
+			if (el && document.activeElement !== el) {
+				el.focus({ preventScroll: true });
+			}
 			return;
 		}
 		const id = setTimeout(() => {
-			ref.current?.focus();
+			const el = ref.current;
+			if (el && document.activeElement !== el) {
+				el.focus({ preventScroll: true });
+			}
 		}, delay);
 		return () => clearTimeout(id);
 		// `ref` is stable and `delay`/`enabled` are constants at every call site,

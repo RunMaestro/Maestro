@@ -16,7 +16,8 @@ import type { SettingsStoreInterface, WindowState } from '../stores/types';
 import type { WindowState as SharedWindowState } from '../../shared/window-types';
 import { WINDOW_STATE_DEFAULTS } from '../stores/defaults';
 import { logger } from '../utils/logger';
-import { initAutoUpdater } from '../auto-updater';
+// `initAutoUpdater` is lazy-loaded inside setImmediate so electron-updater
+// (~100ms / 7.7MB heap) is kept off the critical BrowserWindow creation path.
 import { generateUUID } from '../../shared/uuid';
 import type { WindowRegistry } from '../window-registry';
 import { saveWindowState, WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
@@ -25,6 +26,7 @@ import { isWebContentsAvailable } from '../utils/safe-send';
 import { attachGuestWebviewSecurity } from './guest-webview-security';
 import { attachMainWindowNavigationGuards } from './main-window-navigation';
 import { attachSpellCheckContextMenu } from './spell-check-menu';
+import { initAutoUpdater } from '../auto-updater';
 import { attachWindowCrashHandlers } from './window-crash-handlers';
 import { registerDevAutoUpdaterStubs } from './dev-auto-updater-stubs';
 import { resolveVisibleWindowPosition, resolveWindowSizeConstraints } from './window-position';

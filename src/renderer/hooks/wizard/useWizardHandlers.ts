@@ -540,13 +540,29 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			}
 		};
 
+		let deferredProbeTimer: ReturnType<typeof setTimeout> | null = null;
 		const discover = () => {
 			if (!isBridgeTransportReady()) return;
 			// `claude:getCommands` reads this machine's command folders. For an agent
 			// on an SSH remote (SSH or hosted) the probe below runs on the remote and
 			// names its commands, so this machine's are never mixed in.
-			if (currentSession.toolType === 'claude-code' && !isSessionRemote(currentSession)) {
+			const isLocalClaude =
+				currentSession.toolType === 'claude-code' && !isSessionRemote(currentSession);
+			if (isLocalClaude) {
 				void fetchCustomCommands();
+				// Local Claude slash command probing spawns a full `claude --print`
+				// process (~600 MB on Windows). Run immediately when the slash-command
+				// popup is open; otherwise defer until idle so startup and rapid agent
+				// switching never spawn heavy background CLIs unnecessarily.
+				if (slashCommandOpen) {
+					void discoverAgentCommands();
+				} else if (!deferredProbeTimer) {
+					deferredProbeTimer = setTimeout(() => {
+						deferredProbeTimer = null;
+						if (!cancelled) void discoverAgentCommands();
+					}, 15_000);
+				}
+				return;
 			}
 			void discoverAgentCommands();
 		};
@@ -555,6 +571,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 		return () => {
 			cancelled = true;
+			if (deferredProbeTimer) clearTimeout(deferredProbeTimer);
 			discoverCommandsRef.current = null;
 		};
 	}, [
@@ -567,6 +584,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		codexShellEnv,
 		activeSshRemoteId,
 		activeProjectRoot,
+		slashCommandOpen,
 	]);
 
 	// ========================================================================

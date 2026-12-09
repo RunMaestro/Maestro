@@ -157,10 +157,14 @@ const cache = createTtlPromiseCache<string[] | null>(CACHE_TTL_MS, (found) => fo
 export function probeClaudeSlashCommandsCached(
 	commandPath: string,
 	cwd: string,
-	env: NodeJS.ProcessEnv
+	env?: NodeJS.ProcessEnv
 ): Promise<string[] | null> {
-	const key = [commandPath, cwd, env.CLAUDE_CONFIG_DIR ?? ''].join('\0');
-	return cache.get(key, () => probeClaudeSlashCommands(commandPath, cwd, env));
+	const key = [commandPath, cwd, env?.CLAUDE_CONFIG_DIR ?? ''].join('\0');
+	return cache.get(key, () =>
+		env
+			? probeClaudeSlashCommands(commandPath, cwd, env)
+			: probeClaudeSlashCommands(commandPath, cwd)
+	);
 }
 
 /**

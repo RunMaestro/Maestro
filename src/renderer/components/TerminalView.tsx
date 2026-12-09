@@ -1,6 +1,8 @@
 import {
 	memo,
 	forwardRef,
+	lazy,
+	Suspense,
 	useImperativeHandle,
 	useRef,
 	useEffect,
@@ -8,7 +10,8 @@ import {
 	useState,
 	useMemo,
 } from 'react';
-import { XTerminal, XTerminalHandle } from './XTerminal';
+import type { XTerminalHandle } from './XTerminal';
+const XTerminal = lazy(() => import('./XTerminal').then((m) => ({ default: m.XTerminal })));
 import { TerminalSearchBar } from './TerminalSearchBar';
 import { TerminalTouchBar } from './TerminalTouchBar';
 import {
@@ -545,45 +548,47 @@ export const TerminalView = memo(
 										: { pointerEvents: isActive ? 'auto' : 'none' }
 								}
 							>
-								<XTerminal
-									onCopySelection={onCopySelection}
-									onSendSelectionToAgent={
-										onSendSelectionToAgent
-											? (text: string) => onSendSelectionToAgent(tab.id, text)
-											: undefined
-									}
-									stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
-									ref={(handle) => {
-										if (handle) {
-											terminalRefs.current.set(tab.id, handle);
-											// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
-											if (
-												tab.pid === 0 &&
-												!tab.ptyInitialized &&
-												tab.state === 'idle' &&
-												!loadingWrittenRef.current.has(tab.id)
-											) {
-												loadingWrittenRef.current.add(tab.id);
-												setTimeout(() => {
-													handle.write('\x1b[2mStarting terminal...\x1b[0m');
-												}, 0);
-											}
-										} else {
-											terminalRefs.current.delete(tab.id);
-											// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
-											// null then the new handle on re-renders; clearing it would cause repeated writes.
+								<Suspense fallback={null}>
+									<XTerminal
+										onCopySelection={onCopySelection}
+										onSendSelectionToAgent={
+											onSendSelectionToAgent
+												? (text: string) => onSendSelectionToAgent(tab.id, text)
+												: undefined
 										}
-									}}
-									sessionId={terminalSessionId}
-									theme={theme}
-									fontFamily={fontFamily}
-									fontSize={fontSize}
-									// Treat the tab as inactive when the whole TerminalView is hidden
-									// (a different session is active) so XTerminal disposes its WebGL
-									// renderer and frees the GPU context. Re-init happens automatically
-									// when isVisible flips back to true.
-									isActive={isActive && isVisible !== false}
-								/>
+										stickyCtrl={coarsePointer && isActive ? stickyCtrl : undefined}
+										ref={(handle) => {
+											if (handle) {
+												terminalRefs.current.set(tab.id, handle);
+												// Write loading indicator once per idle cycle - guard prevents duplicate writes on re-renders
+												if (
+													tab.pid === 0 &&
+													!tab.ptyInitialized &&
+													tab.state === 'idle' &&
+													!loadingWrittenRef.current.has(tab.id)
+												) {
+													loadingWrittenRef.current.add(tab.id);
+													setTimeout(() => {
+														handle.write('\x1b[2mStarting terminal...\x1b[0m');
+													}, 0);
+												}
+											} else {
+												terminalRefs.current.delete(tab.id);
+												// Do NOT clear loadingWrittenRef here - React calls inline ref callbacks with
+												// null then the new handle on re-renders; clearing it would cause repeated writes.
+											}
+										}}
+										sessionId={terminalSessionId}
+										theme={theme}
+										fontFamily={fontFamily}
+										fontSize={fontSize}
+										// Treat the tab as inactive when the whole TerminalView is hidden
+										// (a different session is active) so XTerminal disposes its WebGL
+										// renderer and frees the GPU context. Re-init happens automatically
+										// when isVisible flips back to true.
+										isActive={isActive && isVisible !== false}
+									/>
+								</Suspense>
 							</div>
 						);
 					})}

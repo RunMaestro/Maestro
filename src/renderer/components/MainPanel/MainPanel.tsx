@@ -1,10 +1,23 @@
-import React, { useRef, useCallback, useMemo, forwardRef, useImperativeHandle } from 'react';
+import React, {
+	useRef,
+	useCallback,
+	useMemo,
+	forwardRef,
+	useImperativeHandle,
+	lazy,
+	Suspense,
+} from 'react';
 import { Wand2 } from 'lucide-react';
-import { LogViewer } from '../LogViewer';
 import { FilePreviewHandle } from '../FilePreview';
 import { ErrorBoundary } from '../ErrorBoundary';
-import { AgentSessionsBrowser } from '../AgentSessionsBrowser';
-import { MemoryViewer } from '../MemoryViewer';
+
+const LogViewer = lazy(() => import('../LogViewer').then((m) => ({ default: m.LogViewer })));
+const AgentSessionsBrowser = lazy(() =>
+	import('../AgentSessionsBrowser').then((m) => ({ default: m.AgentSessionsBrowser }))
+);
+const MemoryViewer = lazy(() =>
+	import('../MemoryViewer').then((m) => ({ default: m.MemoryViewer }))
+);
 import { TabBar } from '../TabBar';
 import type { BrowserTabViewHandle } from './BrowserTabView';
 import { gitService } from '../../services/git';
@@ -55,7 +68,9 @@ import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { MainPanelHeader } from './MainPanelHeader';
 import { MainPanelContent } from './MainPanelContent';
 import { AgentErrorBanner } from './AgentErrorBanner';
-import { PianolaDashboard } from '../PianolaDashboard';
+const PianolaDashboard = lazy(() =>
+	import('../PianolaDashboard').then((m) => ({ default: m.PianolaDashboard }))
+);
 import { PianolaDashboardTab } from '../PianolaDashboard/PianolaTabControls';
 import { CoworkingApprovalHost } from '../coworking/CoworkingApprovalHost';
 import { CoworkingBackgroundBrowsers } from '../coworking/CoworkingBackgroundBrowsers';
@@ -1115,15 +1130,17 @@ export const MainPanel = React.memo(
 						className="flex-1 flex flex-col min-w-0 relative"
 						style={{ backgroundColor: theme.colors.bgMain }}
 					>
-						<LogViewer
-							theme={theme}
-							onClose={() => setLogViewerOpen(false)}
-							logLevel={logLevel}
-							savedSelectedLevels={logViewerSelectedLevels}
-							onSelectedLevelsChange={useSettingsStore.getState().setLogViewerSelectedLevels}
-							onShortcutUsed={props.onShortcutUsed}
-							onSessionClick={handleLogSessionClick}
-						/>
+						<Suspense fallback={null}>
+							<LogViewer
+								theme={theme}
+								onClose={() => setLogViewerOpen(false)}
+								logLevel={logLevel}
+								savedSelectedLevels={logViewerSelectedLevels}
+								onSelectedLevelsChange={useSettingsStore.getState().setLogViewerSelectedLevels}
+								onShortcutUsed={props.onShortcutUsed}
+								onSessionClick={handleLogSessionClick}
+							/>
+						</Suspense>
 					</div>
 				);
 			}
@@ -1135,15 +1152,17 @@ export const MainPanel = React.memo(
 						className="flex-1 flex flex-col min-w-0 relative"
 						style={{ backgroundColor: theme.colors.bgMain }}
 					>
-						<AgentSessionsBrowser
-							theme={theme}
-							activeSession={activeSession || undefined}
-							activeAgentSessionId={activeAgentSessionId}
-							onClose={() => setAgentSessionsOpen(false)}
-							onResumeSession={onResumeAgentSession}
-							onNewSession={onNewAgentSession}
-							onUpdateTab={props.onUpdateTabByClaudeSessionId}
-						/>
+						<Suspense fallback={null}>
+							<AgentSessionsBrowser
+								theme={theme}
+								activeSession={activeSession || undefined}
+								activeAgentSessionId={activeAgentSessionId}
+								onClose={() => setAgentSessionsOpen(false)}
+								onResumeSession={onResumeAgentSession}
+								onNewSession={onNewAgentSession}
+								onUpdateTab={props.onUpdateTabByClaudeSessionId}
+							/>
+						</Suspense>
 					</div>
 				);
 			}
@@ -1155,11 +1174,13 @@ export const MainPanel = React.memo(
 						className="flex-1 flex flex-col min-w-0 relative"
 						style={{ backgroundColor: theme.colors.bgMain }}
 					>
-						<MemoryViewer
-							theme={theme}
-							activeSession={activeSession || undefined}
-							onClose={() => setMemoryViewerOpen(false)}
-						/>
+						<Suspense fallback={null}>
+							<MemoryViewer
+								theme={theme}
+								activeSession={activeSession || undefined}
+								onClose={() => setMemoryViewerOpen(false)}
+							/>
+						</Suspense>
 					</div>
 				);
 			}
@@ -1392,13 +1413,15 @@ export const MainPanel = React.memo(
 						    Chat view (and every non-Pianola agent) renders the normal content. */}
 						{showPianolaWorkspace && pianolaView === 'dashboard' ? (
 							<ErrorBoundary>
-								<PianolaDashboard
-									theme={theme}
-									onJumpToAgent={(sessionId, tabId) => {
-										if (tabId) jumpToAgent(sessionId, { tabId });
-										else setActiveSessionId(sessionId);
-									}}
-								/>
+								<Suspense fallback={null}>
+									<PianolaDashboard
+										theme={theme}
+										onJumpToAgent={(sessionId, tabId) => {
+											if (tabId) jumpToAgent(sessionId, { tabId });
+											else setActiveSessionId(sessionId);
+										}}
+									/>
+								</Suspense>
 							</ErrorBoundary>
 						) : (
 							<>

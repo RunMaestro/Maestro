@@ -1,13 +1,30 @@
-import { memo } from 'react';
+import { lazy, memo, Suspense } from 'react';
 import type { AdditionalDirectory, ModalSaveOutcome, Theme, Session, ToolType } from '../../types';
 
-// Session Management Modal Components
-import { NewInstanceModal, EditAgentModal } from '../NewInstanceModal';
-import { NewAgentChoiceModal } from '../NewAgentChoiceModal';
-import { RenameSessionModal } from '../RenameSessionModal';
-import { RenameTabModal } from '../RenameTabModal';
-import { TerminalTabRenameModal } from '../TerminalTabRenameModal';
-import { TerminalStartupCommandModal } from '../TerminalStartupCommandModal';
+// Lazy-loaded Session Management Modal Components (never open at cold start)
+const NewInstanceModal = lazy(() =>
+	import('../NewInstanceModal').then((m) => ({ default: m.NewInstanceModal }))
+);
+const EditAgentModal = lazy(() =>
+	import('../NewInstanceModal').then((m) => ({ default: m.EditAgentModal }))
+);
+const NewAgentChoiceModal = lazy(() =>
+	import('../NewAgentChoiceModal').then((m) => ({ default: m.NewAgentChoiceModal }))
+);
+const RenameSessionModal = lazy(() =>
+	import('../RenameSessionModal').then((m) => ({ default: m.RenameSessionModal }))
+);
+const RenameTabModal = lazy(() =>
+	import('../RenameTabModal').then((m) => ({ default: m.RenameTabModal }))
+);
+const TerminalTabRenameModal = lazy(() =>
+	import('../TerminalTabRenameModal').then((m) => ({ default: m.TerminalTabRenameModal }))
+);
+const TerminalStartupCommandModal = lazy(() =>
+	import('../TerminalStartupCommandModal').then((m) => ({
+		default: m.TerminalStartupCommandModal,
+	}))
+);
 import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { useModalStore, selectModalOpen, selectModalData } from '../../stores/modalStore';
 import { useTabStore } from '../../stores/tabStore';
@@ -195,7 +212,7 @@ export const AppSessionModals = memo(function AppSessionModals({
 		useModalStore.getState().closeModal('terminalStartupCommand');
 
 	return (
-		<>
+		<Suspense fallback={null}>
 			{/* --- NEW AGENT CHOICE MODAL --- */}
 			{newAgentChoiceOpen && (
 				<NewAgentChoiceModal
@@ -303,6 +320,6 @@ export const AppSessionModals = memo(function AppSessionModals({
 					onClose={closeStartupCommandModal}
 				/>
 			)}
-		</>
+		</Suspense>
 	);
 });

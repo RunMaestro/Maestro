@@ -115,46 +115,56 @@ export function useAppInitialization(): AppInitializationReturn {
 	const [bmadCommands, setBmadCommands] = useState<BmadCommand[]>([]);
 
 	// --- Splash screen coordination ---
-	// Progress stages: 0-40% React bootstrap (splash.js), 40-60% settings,
-	// 60-80% sessions, 80-90% file tree, 90-95% UI rendering, 95-100% ready.
-	// We wait for settings, sessions, AND the initial file tree load before
-	// dismissing, so the user doesn't see "Loading files..." or an unresponsive UI.
+	// Dismiss as soon as settings and sessions are hydrated and React paints the
+	// workspace shell; the file tree populates asynchronously in the Right Panel
+	// so large Windows repos never hold the entire app behind the splash screen.
+	// Race requestAnimationFrame against a short timer so occluded/hidden windows
+	// (where Chromium pauses rAF) still dismiss the splash promptly.
+	const splashDismissedRef = useRef(false);
 	useEffect(() => {
+		if (splashDismissedRef.current) return;
 		if (settingsLoaded && !sessionsLoaded) {
 			window.__updateSplash?.(60, 'Warming up the ensemble...');
 		}
 		if (!settingsLoaded && sessionsLoaded) {
 			window.__updateSplash?.(60, 'Warming up the ensemble...');
 		}
-		if (settingsLoaded && sessionsLoaded && !initialFileTreeReady) {
-			window.__updateSplash?.(80, 'Indexing the score...');
+		if (settingsLoaded && sessionsLoaded) {
+			window.__updateSplash?.(95, 'Maestro takes the podium...');
+			const dismiss = () => {
+				if (splashDismissedRef.current) return;
+				splashDismissedRef.current = true;
+				window.__hideSplash?.();
+			};
+			// When the window starts occluded/hidden on Windows, Chromium pauses rAF
+			// and clamps setTimeout to 1000ms. React has already committed the shell
+			// DOM by the time useEffect runs, so dismiss via microtask immediately.
+			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') {
+				queueMicrotask(dismiss);
+				return;
+			}
+			const rafId = requestAnimationFrame(dismiss);
+			const fallbackTimer = setTimeout(dismiss, 32);
+			return () => {
+				cancelAnimationFrame(rafId);
+				clearTimeout(fallbackTimer);
+			};
 		}
-		if (settingsLoaded && sessionsLoaded && initialFileTreeReady) {
-			window.__updateSplash?.(90, 'The concertmaster rises...');
-			// Wait for React to render the UI with loaded data before hiding splash.
-			// Double rAF ensures at least one full paint cycle has completed,
-			// then a short delay lets the file tree and heavy components settle.
-			requestAnimationFrame(() => {
-				requestAnimationFrame(() => {
-					window.__updateSplash?.(95, 'Maestro takes the podium...');
-					setTimeout(() => {
-						window.__hideSplash?.();
-					}, 150);
-				});
-			});
-		}
-	}, [settingsLoaded, sessionsLoaded, initialFileTreeReady]);
+	}, [settingsLoaded, sessionsLoaded]);
 
-	// --- GitHub CLI availability check ---
+	// --- GitHub CLI availability check (deferred off critical cold-start path) ---
 	useEffect(() => {
-		window.maestro.git
-			.checkGhCli()
-			.then((status) => {
-				setGhCliAvailable(status.installed && status.authenticated);
-			})
-			.catch(() => {
-				setGhCliAvailable(false);
-			});
+		const timer = setTimeout(() => {
+			window.maestro.git
+				.checkGhCli()
+				.then((status) => {
+					setGhCliAvailable(status.installed && status.authenticated);
+				})
+				.catch(() => {
+					setGhCliAvailable(false);
+				});
+		}, 1500);
+		return () => clearTimeout(timer);
 	}, []);
 
 	// --- Windows warning modal ---
@@ -274,18 +284,21 @@ export function useAppInitialization(): AppInitializationReturn {
 		activeThemeId,
 	]);
 
-	// --- Load file gist URLs from settings ---
+	// --- Load file gist URLs from settings (deferred off critical cold-start path) ---
 	useEffect(() => {
-		window.maestro.settings
-			.get('fileGistUrls')
-			.then((savedUrls) => {
-				if (savedUrls && typeof savedUrls === 'object') {
-					useTabStore.getState().setFileGistUrls(savedUrls as Record<string, GistInfo>);
-				}
-			})
-			.catch((error) => {
-				logger.debug('[useAppInitialization] Failed to load fileGistUrls:', undefined, error);
-			});
+		const timer = setTimeout(() => {
+			window.maestro.settings
+				.get('fileGistUrls')
+				.then((savedUrls) => {
+					if (savedUrls && typeof savedUrls === 'object') {
+						useTabStore.getState().setFileGistUrls(savedUrls as Record<string, GistInfo>);
+					}
+				})
+				.catch((error) => {
+					logger.debug('[useAppInitialization] Failed to load fileGistUrls:', undefined, error);
+				});
+		}, 500);
+		return () => clearTimeout(timer);
 	}, []);
 
 	// --- Save file gist URL helper ---
@@ -454,50 +467,60 @@ export function useAppInitialization(): AppInitializationReturn {
 		})();
 	}, [settingsLoaded, bmadEnabled]);
 
-	// --- SSH remote configs loading ---
+	// --- SSH remote configs loading (deferred off critical cold-start path) ---
 	// Non-critical: SSH may not be configured. Failures are logged but not
 	// reported to Sentry since the app functions fully without SSH remotes.
 	useEffect(() => {
-		window.maestro?.sshRemote
-			?.getConfigs()
-			.then((result) => {
-				if (result.success && result.configs) {
-					setSshRemoteConfigs(
-						result.configs.map((c: { id: string; name: string }) => ({
-							id: c.id,
-							name: c.name,
-						}))
+		const timer = setTimeout(() => {
+			window.maestro?.sshRemote
+				?.getConfigs()
+				.then((result) => {
+					if (result.success && result.configs) {
+						setSshRemoteConfigs(
+							result.configs.map((c: { id: string; name: string }) => ({
+								id: c.id,
+								name: c.name,
+							}))
+						);
+					}
+				})
+				.catch((error) => {
+					logger.warn(
+						'[useAppInitialization] Failed to load SSH remote configs:',
+						undefined,
+						error
 					);
-				}
-			})
-			.catch((error) => {
-				logger.warn('[useAppInitialization] Failed to load SSH remote configs:', undefined, error);
-			});
+				});
+		}, 400);
+		return () => clearTimeout(timer);
 	}, []);
 
-	// --- Stats DB corruption check ---
+	// --- Stats DB corruption check (deferred off critical cold-start path) ---
 	// Main reports a damaged stats database it had to replace (restored from a
 	// backup, or started fresh) exactly once: the lifecycle owner shows it and
 	// clears it, so a secondary window or a reload does not repeat the notice.
 	useEffect(() => {
 		if (!isLifecycleOwner) return;
-		window.maestro?.stats
-			?.getInitializationResult()
-			.then((result) => {
-				if (!result?.userMessage) return;
-				notifyToast({
-					color: 'yellow',
-					title: 'Usage Statistics Reset',
-					message: result.userMessage,
-					// Sticky: it explains missing dashboard history, so it must not
-					// vanish before it is read.
-					dismissible: true,
+		const timer = setTimeout(() => {
+			window.maestro?.stats
+				?.getInitializationResult()
+				.then((result) => {
+					if (!result?.userMessage) return;
+					notifyToast({
+						color: 'yellow',
+						title: 'Usage Statistics Reset',
+						message: result.userMessage,
+						// Sticky: it explains missing dashboard history, so it must not
+						// vanish before it is read.
+						dismissible: true,
+					});
+					return window.maestro?.stats?.clearInitializationResult();
+				})
+				.catch((error) => {
+					captureException(error, { extra: { operation: 'stats:initializationResult' } });
 				});
-				return window.maestro?.stats?.clearInitializationResult();
-			})
-			.catch((error) => {
-				captureException(error, { extra: { operation: 'stats:initializationResult' } });
-			});
+		}, 600);
+		return () => clearTimeout(timer);
 	}, [isLifecycleOwner]);
 
 	// --- Notification settings sync ---

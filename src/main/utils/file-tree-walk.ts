@@ -208,7 +208,8 @@ async function walkDirectory(
 
 	// Guards against an OS or filesystem edge case handing back the same entry twice.
 	const seen = new Set<string>();
-	const tree: LocalTreeNode[] = [];
+	const candidateEntries: { entry: (typeof ordered)[number]; name: string; fullPath: string }[] =
+		[];
 
 	for (const entry of ordered) {
 		const name = entry.name.normalize('NFC');
@@ -222,10 +223,26 @@ async function walkDirectory(
 			continue;
 		}
 
-		const fullPath = childPrefix + entry.name;
-		// Symlinks are classified by their target, so a linked directory is walked
-		// rather than dropped.
-		const resolved = await resolveDirentType(entry, fullPath);
+		candidateEntries.push({ entry, name, fullPath: childPrefix + entry.name });
+	}
+
+	// Resolve dirent types (only symlinks actually hit fs.stat; regular entries are sync)
+	const resolvedEntries = await Promise.all(
+		candidateEntries.map(async (item) => ({
+			...item,
+			resolved: await resolveDirentType(item.entry, item.fullPath),
+		}))
+	);
+
+	const tree: LocalTreeNode[] = [];
+	const dirTasks: Array<{
+		node: LocalTreeNode;
+		fullPath: string;
+		childRelPath: string;
+		childUnlimited: boolean;
+	}> = [];
+
+	for (const { entry, name, fullPath, resolved } of resolvedEntries) {
 		const childUnlimited =
 			unlimitedBudget || (resolved.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
 		const hasBudget = childUnlimited
@@ -233,27 +250,19 @@ async function walkDirectory(
 			: state.budgetUsed < state.maxEntries;
 
 		if (resolved.isDirectory) {
-			let children: LocalTreeNode[] = [];
+			const folderNode: LocalTreeNode = { name, type: 'folder', children: [] };
+			tree.push(folderNode);
 			if (hasBudget) {
-				try {
-					children = await walkDirectory(
-						fullPath,
-						relPath ? `${relPath}/${name}` : name,
-						depth + 1,
-						state,
-						childUnlimited
-					);
-				} catch {
-					// Unreadable subdirectory (permissions, broken mount): keep the
-					// folder visible and empty rather than failing the whole walk.
-				}
+				dirTasks.push({
+					node: folderNode,
+					fullPath,
+					childRelPath: relPath ? `${relPath}/${name}` : name,
+					childUnlimited,
+				});
 			} else {
-				// Cap hit before we could descend: show the folder so the user knows
-				// it exists, with nothing under it.
 				if (childUnlimited) state.alwaysVisibleTruncated = true;
 				else state.mainTruncated = true;
 			}
-			tree.push({ name, type: 'folder', children });
 		} else if (resolved.isFile || resolved.isBrokenSymlink) {
 			if (!hasBudget) {
 				if (childUnlimited) state.alwaysVisibleTruncated = true;
@@ -265,6 +274,43 @@ async function walkDirectory(
 			state.filesFound++;
 			tree.push({ name, type: 'file' });
 		}
+	}
+
+	// Walk sibling subdirectories with bounded concurrency (8) when plenty of
+	// entry budget remains so Windows NTFS overlaps readdir I/O. When remaining
+	// budget is tight (<= 64 entries), walk sequentially so sibling folders fold
+	// in as empty as soon as the entry cap is hit without scanning past it.
+	if (dirTasks.length > 0) {
+		const remainingBudget = state.maxEntries - state.budgetUsed;
+		const CONCURRENCY = remainingBudget <= 64 ? 1 : 8;
+		let cursor = 0;
+		const runWorker = async () => {
+			while (cursor < dirTasks.length) {
+				const task = dirTasks[cursor++];
+				const stillHasBudget = task.childUnlimited
+					? state.alwaysVisibleUsed < state.alwaysVisibleMaxEntries
+					: state.budgetUsed < state.maxEntries;
+				if (!stillHasBudget) {
+					if (task.childUnlimited) state.alwaysVisibleTruncated = true;
+					else state.mainTruncated = true;
+					continue;
+				}
+				try {
+					task.node.children = await walkDirectory(
+						task.fullPath,
+						task.childRelPath,
+						depth + 1,
+						state,
+						task.childUnlimited
+					);
+				} catch {
+					// Unreadable subdirectory (permissions, broken mount): keep the
+					// folder visible and empty rather than failing the whole walk.
+				}
+			}
+		};
+		const workerCount = Math.min(CONCURRENCY, dirTasks.length);
+		await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 	}
 
 	return tree.sort((a, b) => {

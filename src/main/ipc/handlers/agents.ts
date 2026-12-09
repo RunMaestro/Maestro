@@ -37,7 +37,7 @@ import {
 	resolveAgentAccountKey,
 } from '../../../shared/providerProfiles';
 import {
-	probeClaudeSlashCommands,
+	probeClaudeSlashCommandsCached,
 	probeClaudeSlashCommandsRemoteCached,
 } from '../../agents/claude-slash-command-probe';
 import { logger } from '../../utils/logger';
@@ -2283,12 +2283,12 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						agentConfigsStore.get('configs', {})['claude-code']?.customEnvVars
 					);
 					const names = Object.keys(agentEnv).length
-						? await probeClaudeSlashCommands(
+						? await probeClaudeSlashCommandsCached(
 								commandPath,
 								cwd,
 								buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}))
 							)
-						: await probeClaudeSlashCommands(commandPath, cwd);
+						: await probeClaudeSlashCommandsCached(commandPath, cwd);
 					if (!names) return null;
 					logger.info(`Discovered ${names.length} slash commands for ${agentId}`, LOG_CONTEXT);
 					// Description enrichment is best-effort: a permission/IO

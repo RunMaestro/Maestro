@@ -7,7 +7,7 @@
  * Uses lazy loading to avoid loading the tokenizer until it's needed.
  */
 
-import type { Tiktoken } from 'js-tiktoken';
+import type { Tiktoken } from 'js-tiktoken/lite';
 import { estimateTokenCount } from '../../shared/formatters';
 import { logger } from './logger';
 import type { TokenCountRequest, TokenCountResponse } from '../workers/tokenCount.worker';
@@ -21,7 +21,10 @@ let encoderPromise: Promise<Tiktoken> | null = null;
  */
 export function getEncoder(): Promise<Tiktoken> {
 	if (!encoderPromise) {
-		encoderPromise = import('js-tiktoken').then(({ getEncoding }) => getEncoding('cl100k_base'));
+		encoderPromise = Promise.all([
+			import('js-tiktoken/lite'),
+			import('js-tiktoken/ranks/cl100k_base'),
+		]).then(([{ Tiktoken }, { default: cl100kBase }]) => new Tiktoken(cl100kBase));
 	}
 	return encoderPromise;
 }

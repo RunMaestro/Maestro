@@ -16,14 +16,12 @@ import type { HistoryManager } from '../history-manager';
 import { isWebContentsAvailable } from '../utils/safe-send';
 import { deleteCliServerInfo } from '../../shared/cli-server-discovery';
 import { stopAllCueRuns } from '../cue/cue-executor';
-import { flushTelemetry } from '../cue/cue-telemetry';
 import { captureException, captureMessage, flushSentry } from '../utils/sentry';
 import { powerManager as powerManagerInstance } from '../power-manager';
 import { isLinux, isMacOS } from '../../shared/platformDetection';
 import { flushTranscriptMirrorsSync } from '../storage/starred-transcript-mirror';
 import { flushPendingSessionWritesSync } from '../stores';
 import { flushCotConfigStoreSync } from '../cot-export/config-store';
-import { shutdownDataviewService } from '../dataview/dataview-service';
 
 /**
  * Safety timeout for quit confirmation from the renderer.
@@ -528,7 +526,10 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 
 		// Stop every Dataview watcher, poller, and idle timer. Fire-and-forget: a cache write cut off by
 		// the force-exit is safe to lose, since the next open reconciles the vault against the disk.
-		void shutdownDataviewService();
+		// Lazy-imported so Dataview (luxon/markdown-it/DQL parser) never loads at startup.
+		void import('../dataview/dataview-service')
+			.then((m) => m.shutdownDataviewService())
+			.catch(() => {});
 
 		// Flush every open starred tab's transcript to Maestro's own mirror. Done
 		// synchronously (not fire-and-forget) because the process is SIGKILLed
@@ -566,14 +567,16 @@ export function createQuitHandler(deps: QuitHandlerDependencies): QuitHandler {
 		// if the user uninstalls). Fire-and-forget - performCleanup is sync and
 		// the network call may not finish before quit, but unflushed rows
 		// survive in SQLite for the next session.
-		flushTelemetry({ reason: 'app-quit' }).catch((error) => {
-			// Errors already logged inside flushTelemetry; report unexpected
-			// failures to Sentry so we can spot regressions, but don't rethrow
-			// - a network failure during shutdown shouldn't crash cleanup.
-			captureException(error, {
-				context: 'quit-handler.performCleanup.flushTelemetry',
+		void import('../cue/cue-telemetry')
+			.then((m) => m.flushTelemetry({ reason: 'app-quit' }))
+			.catch((error) => {
+				// Errors already logged inside flushTelemetry; report unexpected
+				// failures to Sentry so we can spot regressions, but don't rethrow
+				// - a network failure during shutdown shouldn't crash cleanup.
+				captureException(error, {
+					context: 'quit-handler.performCleanup.flushTelemetry',
+				});
 			});
-		});
 
 		// Clean up all running processes. shutdown:true makes PTYs SIGKILL
 		// immediately (no SIGTERM grace, no escalation timer, no onExit

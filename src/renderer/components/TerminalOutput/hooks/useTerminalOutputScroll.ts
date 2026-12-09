@@ -193,11 +193,12 @@ export function useTerminalOutputScroll({
 		// the guard is armed; handle everything else - including a user scroll-up
 		// within the guard window - as a real position change so it correctly
 		// pauses auto-scroll. (#1140)
+		const userScrolledRecently = Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS;
 		const { scrollTop, atBottom, parkedAtProgrammaticTarget } = measureScrollState(
 			scrollContainerRef.current,
 			isProgrammaticScrollRef.current,
 			programmaticTargetTopRef.current,
-			Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
+			userScrolledRecently
 		);
 		// A restore in flight owns these three refs outright. Every offset it
 		// writes fires a real scroll event, and while it is still short of its
@@ -241,11 +242,17 @@ export function useTerminalOutputScroll({
 		}
 
 		// Reaching the top pulls the next page of older history in from the
-		// provider transcript (issue #1407). Guarded on the container actually
-		// being scrollable so a short transcript that sits at scrollTop 0 does
-		// not fire a read on every scroll event.
+		// provider transcript (issue #1407) or expands the local render window.
+		// Guarded on actual user scrolling (not mount-time scrollTop=0 or
+		// programmatic restores) and on the container being scrollable.
 		const { scrollHeight, clientHeight } = scrollContainerRef.current;
-		if (scrollTop < TRANSCRIPT_BACKFILL_TOP_THRESHOLD && scrollHeight > clientHeight) {
+		if (
+			userScrolledRecently &&
+			!isProgrammaticScrollRef.current &&
+			!restoreInFlightRef.current &&
+			scrollTop < TRANSCRIPT_BACKFILL_TOP_THRESHOLD &&
+			scrollHeight > clientHeight
+		) {
 			onNearTopRef.current?.();
 		}
 

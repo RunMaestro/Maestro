@@ -782,51 +782,16 @@ export function useSessionRestoration(): SessionRestorationReturn {
 				useSettingsStore.getState().encoreFeatures
 			);
 
-			// For local sessions, fetch git info with a timeout to prevent
-			// slow/unreachable filesystems from blocking the splash screen.
-			// For remote sessions, use persisted values and update in background.
-			let isGitRepo = correctedSession.isGitRepo ?? false;
-			let gitBranches = correctedSession.gitBranches;
-			let gitTags = correctedSession.gitTags;
-			let gitRefsCacheTime = correctedSession.gitRefsCacheTime;
-
-			// Browser bootstrap carries the host's cached git metadata. Reusing it
-			// avoids a scan per agent and excess bridge traffic that can delay
-			// WebSocket heartbeats during startup.
-			if (!isWebDesktop() && !isRemoteSession && !isDormant) {
-				const GIT_TIMEOUT_MS = 5000;
-				// NOTE: On timeout, the inner git operations continue running in the
-				// background until the OS/filesystem eventually resolves/rejects them.
-				// This is a known trade-off of Promise.race - Promises are not cancellable.
-				try {
-					const gitResult = await Promise.race([
-						(async () => {
-							const repoCheck = await gitService.isRepo(correctedSession.cwd, undefined);
-							if (!repoCheck) return { isGitRepo: false } as const;
-							const [branches, tags] = await Promise.all([
-								gitService.getBranches(correctedSession.cwd, undefined),
-								gitService.getTags(correctedSession.cwd, undefined),
-							]);
-							return { isGitRepo: true, branches, tags } as const;
-						})(),
-						new Promise<null>((resolve) => setTimeout(() => resolve(null), GIT_TIMEOUT_MS)),
-					]);
-					if (gitResult) {
-						isGitRepo = gitResult.isGitRepo;
-						if (gitResult.isGitRepo) {
-							gitBranches = gitResult.branches;
-							gitTags = gitResult.tags;
-							gitRefsCacheTime = Date.now();
-						}
-					} else {
-						logger.warn(
-							`[restoreSession] Git info timed out after ${GIT_TIMEOUT_MS}ms for ${correctedSession.cwd}, using persisted values`
-						);
-					}
-				} catch (err) {
-					logger.warn('[restoreSession] Git info failed, using persisted values:', undefined, err);
-				}
-			}
+			// Trust persisted git metadata during startup so restoring N local agents
+			// never blocks the splash screen behind 3*N git subprocess spawns.
+			// Fresh git metadata is refreshed asynchronously in the background with
+			// deduplication by cwd and bounded concurrency.
+			const isGitRepo = correctedSession.isGitRepo ?? false;
+			const gitBranches = correctedSession.gitBranches;
+			const gitTags = correctedSession.gitTags;
+			const gitRefsCacheTime = correctedSession.gitRefsCacheTime;
+			void isRemoteSession;
+			void isDormant;
 
 			// Migration: ensure terminalTabs exists (may be empty - terminals are created on demand)
 			if (!correctedSession.terminalTabs) {
@@ -1221,17 +1186,36 @@ export function useSessionRestoration(): SessionRestorationReturn {
 			try {
 				window.__updateSplash?.(50, 'Seating the musicians...');
 				const runtimeSnapshots = new Map<string, SessionRuntimeSnapshot>();
-				const savedSessions = isWebDesktop()
-					? (await window.maestro.sessions.getBootstrap()).map(
-							({ transcriptSnapshots, ...session }) => {
+				// Fire independent boot reads in parallel (each isolated so a groups or
+				// groupChat read failure never discards loaded sessions).
+				const sessionsPromise = isWebDesktop()
+					? window.maestro.sessions.getBootstrap().then((rows) =>
+							rows.map(({ transcriptSnapshots, ...session }) => {
 								for (const snapshot of transcriptSnapshots ?? []) {
 									if (snapshot.sessionId === session.id && !snapshot.tabId)
 										runtimeSnapshots.set(session.id, snapshot);
 								}
 								return session;
-							}
+							})
 						)
-					: await window.maestro.sessions.getAll();
+					: window.maestro.sessions.getAll();
+				const activeSessionIdPromise = readPersistedActiveSessionId().catch(() => '');
+				const groupsPromise = window.maestro.groups
+					.getAll()
+					.then((groups) => ({ ok: true as const, groups }))
+					.catch((error) => ({ ok: false as const, error }));
+				const groupChatsPromise = window.maestro.groupChat
+					.list()
+					.then((groupChats) => ({ ok: true as const, groupChats }))
+					.catch((error) => ({ ok: false as const, error }));
+
+				const [savedSessions, savedActiveSessionId, groupsResult, groupChatsResult] =
+					await Promise.all([
+						sessionsPromise,
+						activeSessionIdPromise,
+						groupsPromise,
+						groupChatsPromise,
+					]);
 				if (generation !== deferredLoadGeneration.current) return;
 
 				window.dispatchEvent(
@@ -1253,12 +1237,6 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					if (generation !== deferredLoadGeneration.current) return;
 					setSessions(restoredSessions);
 
-					// Restore persisted active session ID, falling back to first session.
-					// Read through the helper: a web-desktop client remembers its OWN
-					// focused agent, so a browser refresh returns to what the user was
-					// working in rather than to whatever the desktop has focused.
-					const savedActiveSessionId = await readPersistedActiveSessionId().catch(() => '');
-					if (generation !== deferredLoadGeneration.current) return;
 					if (savedActiveSessionId && restoredSessions.find((s) => s.id === savedActiveSessionId)) {
 						// Saved ID is valid - hydrate locally without writing back to disk
 						hydrateActiveSessionId(savedActiveSessionId);
@@ -1272,16 +1250,21 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					setSessionsReadOk(true);
 
 					// Put back the busy indicators for agents main is still running.
-					// Deliberately not awaited: it must not hold the splash, and a page
-					// that paints an agent idle for one frame before correcting itself is
-					// far better than one that waits on an IPC round trip to paint at all.
 					void reattachLiveAiTurns();
 
-					// Background tasks: agent validation + SSH git info.
-					// These run after splash hides so they never block startup.
+					// Background tasks: deduplicated agent validation + bounded/deduplicated
+					// git metadata refresh. Runs after splash hides so startup stays instant.
 					const { encoreFeatures } = useSettingsStore.getState();
+					const sessionsByAgentKey = new Map<
+						string,
+						{ toolType: string; sshRemoteId: string | undefined; sessionIds: string[] }
+					>();
+					const gitTargetsByKey = new Map<
+						string,
+						{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
+					>();
+
 					for (const session of restoredSessions) {
-						// A dormant Pianola (flag off) is neither validated nor polled.
 						if (isAgentDormant(session, encoreFeatures)) continue;
 						const sshRemoteId =
 							session.sshRemoteId ||
@@ -1290,13 +1273,129 @@ export function useSessionRestoration(): SessionRestorationReturn {
 								: undefined) ||
 							undefined;
 
-						// Validate agent availability in background (SSH-aware)
-						validateAgentInBackground(session.id, session.toolType, sshRemoteId);
-
-						// For remote sessions, also fetch git info in background
-						if (sshRemoteId) {
-							fetchGitInfoInBackground(session.id, session.cwd, sshRemoteId);
+						const agentKey = `${session.toolType}::${sshRemoteId ?? ''}`;
+						const existingAgent = sessionsByAgentKey.get(agentKey);
+						if (existingAgent) {
+							existingAgent.sessionIds.push(session.id);
+						} else {
+							sessionsByAgentKey.set(agentKey, {
+								toolType: session.toolType,
+								sshRemoteId,
+								sessionIds: [session.id],
+							});
 						}
+
+						if (!isWebDesktop() || sshRemoteId) {
+							const gitKey = `${sshRemoteId ?? 'local'}::${session.cwd}`;
+							const existingGit = gitTargetsByKey.get(gitKey);
+							if (existingGit) {
+								existingGit.sessionIds.push(session.id);
+							} else {
+								gitTargetsByKey.set(gitKey, {
+									cwd: session.cwd,
+									sshRemoteId,
+									sessionIds: [session.id],
+								});
+							}
+						}
+					}
+
+					// Validate each unique (toolType, sshRemoteId) ONCE and fan out to all matching sessions.
+					for (const { toolType, sshRemoteId, sessionIds } of sessionsByAgentKey.values()) {
+						if (sessionIds.length === 1) {
+							void validateAgentInBackground(sessionIds[0], toolType, sshRemoteId);
+						} else {
+							void window.maestro.agents
+								.get(toolType, sshRemoteId)
+								.then((agent) => {
+									if (!agent) {
+										logger.error(
+											`[validateAgentInBackground] Agent not found for toolType: ${toolType}`
+										);
+										const idSet = new Set(sessionIds);
+										setSessions((prev) =>
+											prev.map((s) =>
+												idSet.has(s.id) ? { ...s, aiPid: -1, state: 'error' as SessionState } : s
+											)
+										);
+									}
+								})
+								.catch((err) => {
+									if (isExpectedBridgeError(err)) return;
+									logger.warn(
+										`[validateAgentInBackground] Agent validation failed for ${toolType}:`,
+										undefined,
+										err
+									);
+								});
+						}
+					}
+
+					// Refresh git info for unique (sshRemoteId, cwd) targets with bounded concurrency (4)
+					// so dozens of local agents do not spawn 100+ git processes at once on Windows.
+					const gitTargets = [...gitTargetsByKey.values()];
+					if (gitTargets.length > 0) {
+						void (async () => {
+							const CONCURRENCY = 4;
+							let cursor = 0;
+							const runWorker = async () => {
+								while (cursor < gitTargets.length) {
+									const target = gitTargets[cursor++];
+									if (target.sessionIds.length === 1 && target.sshRemoteId) {
+										await fetchGitInfoInBackground(
+											target.sessionIds[0],
+											target.cwd,
+											target.sshRemoteId
+										);
+										continue;
+									}
+									try {
+										const isGitRepo = await gitService.isRepo(target.cwd, target.sshRemoteId);
+										let gitBranches: string[] | undefined;
+										let gitTags: string[] | undefined;
+										let gitRefsCacheTime: number | undefined;
+										if (isGitRepo) {
+											[gitBranches, gitTags] = await Promise.all([
+												gitService.getBranches(target.cwd, target.sshRemoteId),
+												gitService.getTags(target.cwd, target.sshRemoteId),
+											]);
+											gitRefsCacheTime = Date.now();
+										}
+										const idSet = new Set(target.sessionIds);
+										setSessions((prev) =>
+											prev.map((s) =>
+												idSet.has(s.id)
+													? {
+															...s,
+															isGitRepo,
+															gitBranches,
+															gitTags,
+															gitRefsCacheTime,
+															...(target.sshRemoteId ? { sshConnectionFailed: false } : {}),
+														}
+													: s
+											)
+										);
+									} catch (error) {
+										if (isExpectedBridgeError(error)) continue;
+										logger.warn(
+											`[fetchGitInfoInBackground] Failed to fetch git info for ${target.cwd}:`,
+											undefined,
+											error
+										);
+										if (target.sshRemoteId) {
+											const idSet = new Set(target.sessionIds);
+											setSessions((prev) =>
+												prev.map((s) => (idSet.has(s.id) ? { ...s, sshConnectionFailed: true } : s))
+											);
+										}
+									}
+								}
+							};
+							await Promise.all(
+								Array.from({ length: Math.min(CONCURRENCY, gitTargets.length) }, () => runWorker())
+							);
+						})();
 					}
 				} else {
 					setSessions([]);
@@ -1305,51 +1404,23 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					useSessionStore.getState().setInitialFileTreeReady(true);
 				}
 
-				// Handle groups.
-				//
-				// Read in its OWN try/catch, and mark the registry loaded only when
-				// the read actually came back. Three things depend on that
-				// distinction, and getting it wrong is how a user loses every group
-				// they have:
-				//
-				//   1. An empty result is ambiguous. `groups:getAll` answers `[]`
-				//      both for a user who has no groups and for a groups file that
-				//      could not be read - and the store lives under the configurable
-				//      sync path, so a cloud folder that has not finished mounting at
-				//      launch produces exactly that, with no exception anywhere.
-				//   2. The persistence effect in `useSessionLifecycle` writes the
-				//      in-memory registry straight back to disk, so an unverified
-				//      empty read becomes the new truth and every later launch
-				//      rewrites it. There is no backup and no undo.
-				//   3. A groups failure must not cost the user their AGENTS. Sharing
-				//      one try with the session read meant a rejected `groups:getAll`
-				//      landed in the outer catch and zeroed `setSessions` too.
-				//
-				// So: never persist a registry we never successfully read.
-				try {
-					const savedGroups = await window.maestro.groups.getAll();
-					if (generation !== deferredLoadGeneration.current) return;
+				if (groupsResult.ok) {
+					const savedGroups = groupsResult.groups;
 					setGroups(savedGroups && savedGroups.length > 0 ? savedGroups : []);
 					useSessionStore.setState({ groupPersistenceBaseline: savedGroups || [] });
 					setGroupsLoaded(true);
-				} catch (groupsError) {
-					// Leave the in-memory registry alone and leave `groupsLoaded`
-					// false, which keeps group persistence switched off for this run.
-					// The groups on disk are untouched and come back on next launch.
+				} else {
 					logger.error(
 						'Failed to load groups - group saving disabled for this session:',
 						undefined,
-						groupsError
+						groupsResult.error
 					);
 				}
 
-				// Load group chats
-				try {
-					const savedGroupChats = await window.maestro.groupChat.list();
-					if (generation !== deferredLoadGeneration.current) return;
-					setGroupChats(savedGroupChats || []);
-				} catch (gcError) {
-					logger.error('Failed to load group chats:', undefined, gcError);
+				if (groupChatsResult.ok) {
+					setGroupChats(groupChatsResult.groupChats || []);
+				} else {
+					logger.error('Failed to load group chats:', undefined, groupChatsResult.error);
 					setGroupChats([]);
 				}
 			} catch (e) {

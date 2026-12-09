@@ -106,7 +106,7 @@ export default defineConfig(({ mode }) => ({
 		'process.env.NODE_ENV': JSON.stringify(mode === 'production' ? 'production' : 'development'),
 	},
 
-	esbuild: {
+	oxc: {
 		drop: mode === 'production' ? ['debugger'] : [],
 	},
 
@@ -126,7 +126,7 @@ export default defineConfig(({ mode }) => ({
 	build: {
 		outDir: path.join(__dirname, 'dist/web-desktop'),
 		emptyOutDir: true,
-		sourcemap: true,
+		sourcemap: process.env.MAESTRO_WEB_SOURCEMAPS === '1',
 		rollupOptions: {
 			input: {
 				main: path.join(__dirname, 'src/web-desktop/index.html'),

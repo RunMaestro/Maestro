@@ -135,6 +135,12 @@ export function initializeStores(options: StoreInitOptions): {
 			'maestro-settings.json'
 		)
 	);
+	// Multiple main-process subsystems subscribe to settingsStore.onDidChange; raise
+	// conf's internal EventEmitter limit so startup does not emit MaxListenersExceededWarning.
+	const settingsEvents = (_settingsStore as unknown as { events?: NodeJS.EventEmitter }).events;
+	if (settingsEvents && typeof settingsEvents.setMaxListeners === 'function') {
+		settingsEvents.setMaxListeners(30);
+	}
 
 	// The sessions store is read and written far more than any other, and is the
 	// only one that grows with agent count into the multi-megabyte range. Served

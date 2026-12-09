@@ -43,6 +43,8 @@ import { collapseAiResponseLogs } from './utils/collapseAiResponseLogs';
 import { computeTurnDurations } from './utils/turnDurations';
 import { groupSubagentToolLogs } from './utils/groupSubagentToolLogs';
 import { buildRenderedIdMap } from './utils/renderedLogIds';
+
+const DEFAULT_FILTER_MODE = { mode: 'include' as const, regex: false };
 import { useUIStore } from '../../stores/uiStore';
 import { jumpToElement } from '../../utils/jumpHighlight';
 import { steerJoinsRunningTurn } from '../../utils/logEntries';
@@ -312,13 +314,30 @@ export const TerminalOutput = memo(
 			}
 		}, []);
 
+		const conversationKey = `${session.id}-${activeTabId ?? ''}`;
+
 		const {
 			startIndex: logStartIndex,
+			expand: expandLogWindow,
 			revealTo: revealLogIndex,
 			absorbPrepend: absorbLogPrepend,
-		} = useProgressiveRenderWindow(filteredLogs.length, `${session.id}-${activeTabId ?? ''}`, {
+		} = useProgressiveRenderWindow(filteredLogs.length, conversationKey, {
+			initial: 10,
+			chunk: 12,
+			// Keep only the newest slice mounted on switch (~2.5 viewports of rich
+			// messages); expand seamlessly as the user scrolls near the top, clicks
+			// "Load earlier messages", or uses Find / cross-tab Jump.
+			autoExpand: false,
 			onBeforeExpand: handleBeforeBackfill,
 		});
+
+		// When in-transcript Find opens, reveal full local history so match counts
+		// and highlights cover every message in the tab.
+		useEffect(() => {
+			if (outputSearchOpen && logStartIndex > 0) {
+				revealLogIndex(0);
+			}
+		}, [outputSearchOpen, logStartIndex, revealLogIndex]);
 
 		// ============================================================================
 		// Scroll-to-top history backfill (issue #1407)
@@ -414,6 +433,16 @@ export const TerminalOutput = memo(
 			pendingJumpMatchIdRef,
 		});
 
+		const handleNearTop = useCallback(() => {
+			if (logStartIndex > 0) {
+				expandLogWindow();
+				return;
+			}
+			if (!readOnly) {
+				historyBackfill.loadEarlier();
+			}
+		}, [logStartIndex, expandLogWindow, readOnly, historyBackfill.loadEarlier]);
+
 		const {
 			isAtBottom,
 			hasNewMessages,
@@ -435,8 +464,7 @@ export const TerminalOutput = memo(
 			filteredLogsLength: filteredLogs.length,
 			onScrollPositionChange,
 			onAtBottomChange,
-			// A read-only view has no local provider history to page in.
-			onNearTop: readOnly ? undefined : historyBackfill.loadEarlier,
+			onNearTop: handleNearTop,
 		});
 
 		useEffect(() => {
@@ -522,6 +550,32 @@ export const TerminalOutput = memo(
 			() => generateTerminalProseStyles(theme, '.terminal-output'),
 			[theme]
 		);
+
+		// Singleton stylesheet in <head> for TerminalOutput prose + search highlight CSS.
+		// TerminalOutput is keyed per session+tab and remounts on every agent/tab switch;
+		// keeping these rules in one persistent <style> node avoids removing/re-inserting
+		// two <style> tags on every switch (which forced Blink to invalidate style on all
+		// ~2,300 DOM nodes in the document).
+		const terminalOutputCss = useMemo(
+			() =>
+				`${proseStyles}\n` +
+				`::highlight(terminal-search-all) { background-color: ${theme.colors.warning}; color: ${theme.mode === 'light' ? '#fff' : '#000'}; }\n` +
+				`::highlight(terminal-search-current) { background-color: ${theme.colors.accent}; color: #fff; }`,
+			[proseStyles, theme.colors.warning, theme.colors.accent, theme.mode]
+		);
+
+		useLayoutEffect(() => {
+			const STYLE_ID = 'maestro-terminal-output-styles';
+			let styleEl = document.getElementById(STYLE_ID) as HTMLStyleElement | null;
+			if (!styleEl) {
+				styleEl = document.createElement('style');
+				styleEl.id = STYLE_ID;
+				document.head.appendChild(styleEl);
+			}
+			if (styleEl.textContent !== terminalOutputCss) {
+				styleEl.textContent = terminalOutputCss;
+			}
+		}, [terminalOutputCss]);
 
 		return (
 			<div
@@ -641,17 +695,6 @@ export const TerminalOutput = memo(
 						</button>
 					</div>
 				)}
-				{/* CSS for Custom Highlight API - paints matches without mutating DOM */}
-				<style>{`
-					::highlight(terminal-search-all) {
-						background-color: ${theme.colors.warning};
-						color: ${theme.mode === 'light' ? '#fff' : '#000'};
-					}
-					::highlight(terminal-search-current) {
-						background-color: ${theme.colors.accent};
-						color: #fff;
-					}
-				`}</style>
 				{/* Output Search */}
 				{outputSearchOpen && (
 					<OutputSearchBar
@@ -682,8 +725,6 @@ export const TerminalOutput = memo(
 						shortcut={messagePinsShortcut}
 					/>
 				)}
-				{/* Prose styles for markdown rendering - injected once at container level for performance */}
-				<style>{proseStyles}</style>
 				{/* Native scroll log list */}
 				{/* overflow-anchor: disabled in AI mode when auto-scroll is off to prevent
 				    browser from automatically keeping viewport pinned to bottom on new content */}
@@ -715,6 +756,22 @@ export const TerminalOutput = memo(
 					    content exactly, giving the scroll hook's ResizeObserver something
 					    that grows when late content settles. */}
 					<div ref={contentRef}>
+						{logStartIndex > 0 && (
+							<div className="flex items-center justify-center py-2">
+								<button
+									type="button"
+									onClick={expandLogWindow}
+									className="text-xs px-3 py-1 rounded border hover:opacity-90 transition-opacity"
+									style={{
+										color: theme.colors.textDim,
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgActivity,
+									}}
+								>
+									Load earlier messages ({logStartIndex} hidden)
+								</button>
+							</div>
+						)}
 						{/* Older-history status row (issue #1407). Only meaningful once the
 						    idle render window has reached the head of the list - above that
 						    point there is still local history left to mount, so "beginning of
@@ -758,87 +815,90 @@ export const TerminalOutput = memo(
 									)}
 							</>
 						)}
-						{/* Log entries */}
-						{visibleLogs.map((log, visibleIndex) => {
-							// Absolute index into filteredLogs - sibling lookups (echo stripping)
-							// and jump-to-message targeting must not see the window offset.
-							const index = logStartIndex + visibleIndex;
-							return (
-								<LogItem
-									key={log.rowKey ?? log.id}
-									log={log}
-									index={index}
-									isTerminal={isTerminal}
-									isAIMode={isAIMode}
-									theme={theme}
-									fontFamily={fontFamily}
-									maxOutputLines={maxOutputLines}
-									lastUserCommand={
-										isTerminal && log.source !== 'user' ? getLastUserCommand(index) : undefined
-									}
-									isExpanded={expandedLogs.has(log.id)}
-									onToggleExpanded={toggleExpanded}
-									subagentLogs={childrenByParentId.get(log.id)}
-									localFilterQuery={localFilters.get(log.id) || ''}
-									filterMode={filterModes.get(log.id) || { mode: 'include', regex: false }}
-									activeLocalFilter={activeLocalFilter}
-									onToggleLocalFilter={toggleLocalFilter}
-									onSetLocalFilterQuery={setLocalFilterQuery}
-									onSetFilterMode={setFilterModeForLog}
-									onClearLocalFilter={clearLocalFilter}
-									deleteConfirmLogId={deleteConfirmLogId}
-									onDeleteLog={onDeleteLog}
-									onSetDeleteConfirmLogId={setDeleteConfirmLogId}
-									scrollContainerRef={scrollContainerRef}
-									setLightboxImage={setLightboxImage}
-									copyToClipboard={copyToClipboard}
-									ansiConverter={ansiConverter}
-									markdownEditMode={markdownEditMode}
-									onToggleMarkdownEditMode={toggleMarkdownEditMode}
-									onReplayMessage={onReplayMessage}
-									onForkConversation={onForkConversation}
-									isPinned={pinnedRowIds?.has(log.id) ?? false}
-									onTogglePin={readOnly ? undefined : handleTogglePin}
-									onShowPins={handleShowPins}
-									sessionId={session.id}
-									onSessionRecover={onSessionRecover}
-									isRecoveringSession={isRecoveringSession}
-									sessionRecoveryError={sessionRecoveryError}
-									fileTree={fileTree}
-									cwd={cwd}
-									projectRoot={projectRoot}
-									onFileClick={onFileClick}
-									sshRemoteId={
-										session.sessionSshRemoteConfig?.enabled
-											? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
-											: undefined
-									}
-									onShowErrorDetails={onShowErrorDetails}
-									onSaveToFile={readOnly ? undefined : handleSaveToFile}
-									ghCliAvailable={ghCliAvailable}
-									onPublishGist={onPublishMessageGist}
-									publishedGistUrl={publishedGists[log.id]?.gistUrl}
-									bionifyReadingMode={globalBionifyReadingMode}
-									bionifyIntensity={globalBionifyIntensity}
-									bionifyAlgorithm={globalBionifyAlgorithm}
-									userMessageAlignment={userMessageAlignment}
-									responseDurationMs={responseDurationByLogId.get(log.id)}
-									steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
-									// Codex's assistant directives are Codex's own emitting
-									// convention, so the same string from another provider is a
-									// message about the format. The tab comes from the resolved
-									// `activeTab` rather than `session.activeTabId`, which can
-									// still name a hidden consult tab - the transcript below is
-									// drawing `activeTab`'s logs, so that is the conversation a
-									// chip in them belongs to.
-									codexDirectives={session.toolType === 'codex'}
-									codexFollowupTabId={activeTab?.id}
-									isClaudeCode={session.toolType === 'claude-code'}
-									isAdaptiveMode={getClaudeTokenMode(session) === 'dynamic'}
-									showProviderModePill={showProviderModePill}
-								/>
-							);
-						})}
+						{/* Log entries - keyed by conversation so switching agents/tabs detaches
+						    the whole subtree in a single removeChild instead of N sibling removals. */}
+						<div key={`${session.id}-${activeTabId ?? ''}`}>
+							{visibleLogs.map((log, visibleIndex) => {
+								// Absolute index into filteredLogs - sibling lookups (echo stripping)
+								// and jump-to-message targeting must not see the window offset.
+								const index = logStartIndex + visibleIndex;
+								return (
+									<LogItem
+										key={log.rowKey ?? log.id}
+										log={log}
+										index={index}
+										isTerminal={isTerminal}
+										isAIMode={isAIMode}
+										theme={theme}
+										fontFamily={fontFamily}
+										maxOutputLines={maxOutputLines}
+										lastUserCommand={
+											isTerminal && log.source !== 'user' ? getLastUserCommand(index) : undefined
+										}
+										isExpanded={expandedLogs.has(log.id)}
+										onToggleExpanded={toggleExpanded}
+										subagentLogs={childrenByParentId.get(log.id)}
+										localFilterQuery={localFilters.get(log.id) || ''}
+										filterMode={filterModes.get(log.id) || DEFAULT_FILTER_MODE}
+										activeLocalFilter={activeLocalFilter}
+										onToggleLocalFilter={toggleLocalFilter}
+										onSetLocalFilterQuery={setLocalFilterQuery}
+										onSetFilterMode={setFilterModeForLog}
+										onClearLocalFilter={clearLocalFilter}
+										deleteConfirmLogId={deleteConfirmLogId}
+										onDeleteLog={onDeleteLog}
+										onSetDeleteConfirmLogId={setDeleteConfirmLogId}
+										scrollContainerRef={scrollContainerRef}
+										setLightboxImage={setLightboxImage}
+										copyToClipboard={copyToClipboard}
+										ansiConverter={ansiConverter}
+										markdownEditMode={markdownEditMode}
+										onToggleMarkdownEditMode={toggleMarkdownEditMode}
+										onReplayMessage={onReplayMessage}
+										onForkConversation={onForkConversation}
+										isPinned={pinnedRowIds?.has(log.id) ?? false}
+										onTogglePin={readOnly ? undefined : handleTogglePin}
+										onShowPins={handleShowPins}
+										sessionId={session.id}
+										onSessionRecover={onSessionRecover}
+										isRecoveringSession={isRecoveringSession}
+										sessionRecoveryError={sessionRecoveryError}
+										fileTree={fileTree}
+										cwd={cwd}
+										projectRoot={projectRoot}
+										onFileClick={onFileClick}
+										sshRemoteId={
+											session.sessionSshRemoteConfig?.enabled
+												? (session.sessionSshRemoteConfig?.remoteId ?? undefined)
+												: undefined
+										}
+										onShowErrorDetails={onShowErrorDetails}
+										onSaveToFile={readOnly ? undefined : handleSaveToFile}
+										ghCliAvailable={ghCliAvailable}
+										onPublishGist={onPublishMessageGist}
+										publishedGistUrl={publishedGists[log.id]?.gistUrl}
+										bionifyReadingMode={globalBionifyReadingMode}
+										bionifyIntensity={globalBionifyIntensity}
+										bionifyAlgorithm={globalBionifyAlgorithm}
+										userMessageAlignment={userMessageAlignment}
+										responseDurationMs={responseDurationByLogId.get(log.id)}
+										steerRunContinues={steerJoinsRunningTurn(visibleLogs[visibleIndex + 1])}
+										// Codex's assistant directives are Codex's own emitting
+										// convention, so the same string from another provider is a
+										// message about the format. The tab comes from the resolved
+										// `activeTab` rather than `session.activeTabId`, which can
+										// still name a hidden consult tab - the transcript below is
+										// drawing `activeTab`'s logs, so that is the conversation a
+										// chip in them belongs to.
+										codexDirectives={session.toolType === 'codex'}
+										codexFollowupTabId={activeTab?.id}
+										isClaudeCode={session.toolType === 'claude-code'}
+										isAdaptiveMode={getClaudeTokenMode(session) === 'dynamic'}
+										showProviderModePill={showProviderModePill}
+									/>
+								);
+							})}
+						</div>
 
 						{/* Queued items section - filtered to active tab */}
 						{session.executionQueue && session.executionQueue.length > 0 && (

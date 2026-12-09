@@ -18,19 +18,33 @@ import type { Theme } from '../../../types';
 import { ExpandToViewerButton } from '../../ZoomViewer/ExpandToViewerButton';
 import { openZoomViewer } from '../../ZoomViewer/zoomViewerStore';
 
-// Module-level cache for local images to prevent flicker on re-render.
-// Bounded with simple FIFO eviction so a long-lived session that scrolls
-// through many images doesn't grow the cache (and its data-URL strings)
-// without limit. Map preserves insertion order, so the first key is the oldest.
-const MAX_CACHED_IMAGES = 200;
+// Module-level LRU cache for local images to prevent flicker on re-render.
+// Bounded by both entry count AND total byte budget so large base64
+// screenshots cannot accumulate unboundedly in renderer RAM.
+const MAX_CACHED_IMAGES = 128;
+const MAX_CACHED_IMAGE_BYTES = 48 * 1024 * 1024;
 const localImageCache = new Map<string, string>();
+let localImageCacheBytes = 0;
 
 function cacheLocalImage(filePath: string, dataUrl: string): void {
-	if (localImageCache.size >= MAX_CACHED_IMAGES) {
-		const oldest = localImageCache.keys().next().value;
-		if (oldest !== undefined) localImageCache.delete(oldest);
+	const existing = localImageCache.get(filePath);
+	if (existing !== undefined) {
+		localImageCacheBytes -= existing.length;
+		localImageCache.delete(filePath);
+	}
+	// Do not pin single giant images beyond half the total budget.
+	if (dataUrl.length > MAX_CACHED_IMAGE_BYTES / 2) return;
+	while (
+		localImageCache.size >= MAX_CACHED_IMAGES ||
+		localImageCacheBytes + dataUrl.length > MAX_CACHED_IMAGE_BYTES
+	) {
+		const oldest = localImageCache.entries().next().value as [string, string] | undefined;
+		if (!oldest) break;
+		localImageCache.delete(oldest[0]);
+		localImageCacheBytes -= oldest[1].length;
 	}
 	localImageCache.set(filePath, dataUrl);
+	localImageCacheBytes += dataUrl.length;
 }
 
 /**
