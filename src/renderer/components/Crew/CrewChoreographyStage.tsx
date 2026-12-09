@@ -46,6 +46,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useCrewStore, type CrewChoreographyLayout } from '../../stores/crewStore';
+import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { ChartErrorBoundary } from '../widgets';
@@ -849,10 +850,16 @@ export function CrewChoreographyStage({
 			const rect = stageViewportRef.current?.getBoundingClientRect();
 			const containerW = rect && rect.width > 0 ? rect.width : 720;
 			const containerH = rect && rect.height > 0 ? rect.height : 320;
-			const rawX = anchor && rect ? anchor.clientX - rect.left + 12 : 16;
-			const rawY = anchor && rect ? anchor.clientY - rect.top + 12 : 16;
-			const clampedX = Math.max(8, Math.min(containerW - TOOLTIP_ESTIMATED_WIDTH - 8, rawX));
-			const clampedY = Math.max(8, Math.min(containerH - TOOLTIP_ESTIMATED_HEIGHT - 8, rawY));
+			const pointerX = anchor && rect ? anchor.clientX - rect.left : 16;
+			const pointerY = anchor && rect ? anchor.clientY - rect.top : 16;
+			const preferLeft = pointerX + TOOLTIP_ESTIMATED_WIDTH + 20 > containerW;
+			const preferAbove = pointerY + TOOLTIP_ESTIMATED_HEIGHT + 20 > containerH;
+			const rawX = preferLeft ? pointerX - TOOLTIP_ESTIMATED_WIDTH - 12 : pointerX + 12;
+			const rawY = preferAbove ? pointerY - TOOLTIP_ESTIMATED_HEIGHT - 12 : pointerY + 12;
+			const maxX = Math.max(8, containerW - TOOLTIP_ESTIMATED_WIDTH - 8);
+			const maxY = Math.max(8, containerH - TOOLTIP_ESTIMATED_HEIGHT - 8);
+			const clampedX = Math.max(8, Math.min(maxX, rawX));
+			const clampedY = Math.max(8, Math.min(maxY, rawY));
 			setTooltip({
 				...content,
 				x: clampedX,
@@ -909,10 +916,18 @@ export function CrewChoreographyStage({
 						style={{ color: theme.colors.accent }}
 						aria-hidden="true"
 					/>
-					<span className="font-medium truncate" style={{ color: theme.colors.textMain }}>
+					<span
+						className="font-medium truncate"
+						style={{ color: theme.colors.textMain }}
+						title="Crew choreography stage on standby"
+					>
 						Crew choreography stage on standby
 					</span>
-					<span className="truncate hidden sm:inline" style={{ color: theme.colors.textDim }}>
+					<span
+						className="truncate hidden sm:inline"
+						style={{ color: theme.colors.textDim }}
+						title="Send a task or preview a multi-persona FlashMob run"
+					>
 						- send a task or preview a multi-persona FlashMob run
 					</span>
 				</div>
@@ -935,7 +950,9 @@ export function CrewChoreographyStage({
 
 	const phaseMeta = getPhasePillMeta(activeModel.currentPhase, activeModel.currentAct);
 	const phaseColor = getCrewSemanticColor(phaseMeta.tone, theme, colorBlindMode);
+	const phaseTextColor = readableTextOn(phaseColor, [theme.colors.bgMain], AA_CONTRAST);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const errorTextColor = readableTextOn(errorColor, [theme.colors.bgMain], AA_CONTRAST);
 	const safeMissionTitle = sanitizeBoardDisplayText(activeModel.missionTitle);
 
 	const speakerActorKey = speakerBeat ? getBeatActorKey(speakerBeat) : null;
@@ -976,13 +993,13 @@ export function CrewChoreographyStage({
 				}}
 				data-testid="crew-stage-header"
 			>
-				<div className="flex items-center gap-2 min-w-0 flex-1">
+				<div className="flex items-center gap-2 min-w-[140px] flex-1">
 					<span
 						className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-semibold uppercase tracking-wide shrink-0"
 						style={{
 							backgroundColor: theme.colors.bgMain,
 							borderColor: phaseColor,
-							color: phaseColor,
+							color: phaseTextColor,
 						}}
 						data-testid="crew-stage-phase-pill"
 					>
@@ -995,7 +1012,7 @@ export function CrewChoreographyStage({
 							style={{
 								backgroundColor: theme.colors.bgMain,
 								borderColor: errorColor,
-								color: errorColor,
+								color: errorTextColor,
 							}}
 							data-testid="crew-stage-pushback-pill"
 						>
@@ -1026,7 +1043,7 @@ export function CrewChoreographyStage({
 					)}
 				</div>
 
-				<div className="flex flex-wrap items-center gap-2 shrink-0">
+				<div className="flex flex-wrap items-center gap-1.5 min-w-0 max-w-full">
 					{/* 4-Way Layout Switcher */}
 					<SegmentedControl<CrewChoreographyLayout>
 						value={layout}
@@ -1263,7 +1280,7 @@ export function CrewChoreographyStage({
 										backgroundColor: theme.colors.bgMain,
 										borderColor:
 											speakerBeat.phase === 'pushback' ? errorColor : theme.colors.border,
-										color: speakerBeat.phase === 'pushback' ? errorColor : theme.colors.textDim,
+										color: speakerBeat.phase === 'pushback' ? errorTextColor : theme.colors.textDim,
 									}}
 									data-testid="crew-stage-caption-wire"
 								>
@@ -1282,7 +1299,7 @@ export function CrewChoreographyStage({
 
 						{fullModel.beats.length > 0 && (
 							<div
-								className="flex items-center gap-1 shrink-0"
+								className="flex flex-wrap items-center gap-1 min-w-0 max-w-full"
 								role="group"
 								aria-label="Beat timeline scrubber"
 								data-testid="crew-stage-beat-scrubber"

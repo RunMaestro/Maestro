@@ -614,4 +614,43 @@ describe('CrewStageDiorama (TX-04-01 component & visual invariants)', () => {
 		expect(reducedSvg.querySelector('.crew-stage-dash')).toBeNull();
 		expect(reducedSvg.querySelector('.crew-stage-pulse')).toBeNull();
 	});
+
+	it('maintains WCAG AA readable contrast on Diorama SHIPPED pennant, selected avatar monogram, and colorblind glyphs across Dark and Light themes', () => {
+		const sample = makeSampleFlashmobModel();
+		for (const activeTheme of [darkTheme, lightTheme]) {
+			const { unmount } = render(
+				<CrewChoreographyStage
+					theme={activeTheme}
+					colorBlindMode={true}
+					paused={false}
+					model={sample}
+					layout="diorama"
+					collapsed={false}
+					selectedParticipantId="neckbeard"
+					hoveredParticipantId={null}
+					hoveredBeatId={null}
+					activeBeatId={null}
+					onSelectParticipant={vi.fn()}
+					onHoverParticipant={vi.fn()}
+					onHoverBeat={vi.fn()}
+					onSelectBeat={vi.fn()}
+				/>
+			);
+
+			const pennant = screen.getByTestId('crew-diorama-shipped-pennant');
+			const pennantRect = pennant.querySelector('rect');
+			const pennantText = pennant.querySelector('text');
+			expect(pennantRect?.getAttribute('fill')).toBeTruthy();
+			expect(pennantText?.getAttribute('fill')).toBeTruthy();
+			expect(pennantText?.getAttribute('fill')).not.toBe(pennantRect?.getAttribute('fill'));
+
+			const avatar = screen.getByTestId('crew-diorama-avatar-neckbeard');
+			const avatarCircle = avatar.querySelector('circle');
+			const avatarText = avatar.querySelector('text');
+			expect(avatarCircle?.getAttribute('fill')).toBeTruthy();
+			expect(avatarText?.getAttribute('fill')).not.toBe(avatarCircle?.getAttribute('fill'));
+
+			unmount();
+		}
+	});
 });

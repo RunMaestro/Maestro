@@ -16,6 +16,7 @@
 import { useState } from 'react';
 import { BarChart3, X } from 'lucide-react';
 import type { Theme } from '../../types';
+import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
 import { formatTokensCompact } from '../../../shared/formatters';
 import { CrewPersonaGlyph, getCrewPersonaTokens, sanitizeBoardDisplayText } from './crewTheme';
 import type { CrewWorkloadMetric, CrewWorkloadShare } from './crewChoreography';
@@ -54,6 +55,12 @@ export function CrewWorkDistributionBar({
 	const [metric, setMetric] = useState<CrewWorkloadMetric>('actions');
 	const activeMetric: CrewWorkloadMetric =
 		metric === 'tokens_vv' && hasTokenOrVvMetrics ? 'tokens_vv' : 'actions';
+
+	const activeAccentText = readableTextOn(
+		theme.colors.accent,
+		[theme.colors.accentDim, theme.colors.bgSidebar],
+		AA_CONTRAST
+	);
 
 	if (shares.length === 0) {
 		return null;
@@ -132,7 +139,7 @@ export function CrewWorkDistributionBar({
 								style={{
 									backgroundColor:
 										activeMetric === 'actions' ? theme.colors.accentDim : 'transparent',
-									color: activeMetric === 'actions' ? theme.colors.accent : theme.colors.textDim,
+									color: activeMetric === 'actions' ? activeAccentText : theme.colors.textDim,
 								}}
 								data-testid="crew-workload-metric-actions"
 							>
@@ -146,7 +153,7 @@ export function CrewWorkDistributionBar({
 								style={{
 									backgroundColor:
 										activeMetric === 'tokens_vv' ? theme.colors.accentDim : 'transparent',
-									color: activeMetric === 'tokens_vv' ? theme.colors.accent : theme.colors.textDim,
+									color: activeMetric === 'tokens_vv' ? activeAccentText : theme.colors.textDim,
 								}}
 								data-testid="crew-workload-metric-tokens-vv"
 							>
@@ -206,7 +213,7 @@ export function CrewWorkDistributionBar({
 							aria-pressed={isSelected}
 							aria-label={`Filter by ${safeName}: ${valText} (${formatSharePct(pct)})`}
 							title={`${safeName} · ${valText} (${formatSharePct(pct)})`}
-							className="h-full transition-opacity cursor-pointer focus:outline-none"
+							className="h-full transition-opacity cursor-pointer focus-visible:outline focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
 							style={{
 								width: `${Math.max(pct, 2)}%`,
 								backgroundColor: tokens.solid,
@@ -235,7 +242,7 @@ export function CrewWorkDistributionBar({
 						backgroundColor:
 							selectedParticipantId === null ? theme.colors.accentDim : theme.colors.bgSidebar,
 						borderColor: selectedParticipantId === null ? theme.colors.accent : theme.colors.border,
-						color: selectedParticipantId === null ? theme.colors.accent : theme.colors.textDim,
+						color: selectedParticipantId === null ? activeAccentText : theme.colors.textDim,
 					}}
 					data-testid="crew-workload-pill-all"
 				>
@@ -263,7 +270,8 @@ export function CrewWorkDistributionBar({
 							onMouseEnter={() => onHoverParticipant?.(share.participantId)}
 							onMouseLeave={() => onHoverParticipant?.(null)}
 							aria-pressed={isSelected}
-							className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-2xs font-medium tabular-nums transition-colors cursor-pointer"
+							title={`${safeName} · ${valText} (${formatSharePct(pct)})`}
+							className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full border text-2xs font-medium tabular-nums transition-colors cursor-pointer max-w-full"
 							style={{
 								backgroundColor: isSelected || isHovered ? tokens.tint : theme.colors.bgSidebar,
 								borderColor: isSelected || isHovered ? tokens.solid : tokens.border,

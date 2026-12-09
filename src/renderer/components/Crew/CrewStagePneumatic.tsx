@@ -98,6 +98,8 @@ export function CrewStagePneumatic({
 	const errColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
 	const okTint = transparentize(okColor, bg, theme.mode === 'light' ? 0.14 : 0.16);
+	const okTextOnBg = readableTextOn(okColor, [bg, actBg, okTint], AA_CONTRAST);
+	const errTextOnBg = readableTextOn(errColor, [bg, actBg], AA_CONTRAST);
 
 	const activeBeat = model.activeBeat;
 	const isDiverting =
@@ -113,6 +115,7 @@ export function CrewStagePneumatic({
 
 	const flapWord = resolveSolariFlapWord(model);
 	const flapColor = isDiverting ? errColor : gateCleared ? okColor : accentColor;
+	const flapTextColor = readableTextOn(flapColor, [actBg, bg], AA_CONTRAST);
 
 	const isDimmed = (participantId: string | null): boolean => {
 		if (!participantId) return false;
@@ -125,7 +128,7 @@ export function CrewStagePneumatic({
 		role: 'button' as const,
 		tabIndex: 0,
 		'aria-label': `${tip.title}${tip.subtitle ? ` - ${tip.subtitle}` : ''}`,
-		className: 'cursor-pointer focus:outline-none',
+		className: 'cursor-pointer crew-stage-focusable',
 		onClick: () => {
 			if (!participantId) return;
 			onSelectParticipant(selectedParticipantId === participantId ? null : participantId);
@@ -351,7 +354,7 @@ export function CrewStagePneumatic({
 							x={tileW / 2}
 							y={17.5}
 							textAnchor="middle"
-							fill={flapColor}
+							fill={flapTextColor}
 							fontSize={12}
 							fontWeight={900}
 							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -661,7 +664,9 @@ export function CrewStagePneumatic({
 							x={602}
 							y={bay.slim ? bay.centerY + 3 : bay.y + 20}
 							textAnchor="middle"
-							fill={isBayPushback ? errColor : isBayVerified ? okColor : theme.colors.textMain}
+							fill={
+								isBayPushback ? errTextOnBg : isBayVerified ? okTextOnBg : theme.colors.textMain
+							}
 							fontSize={8.5}
 							fontWeight={700}
 							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -808,7 +813,7 @@ export function CrewStagePneumatic({
 					x={786}
 					y={180}
 					textAnchor="middle"
-					fill={isDiverting ? errColor : gateCleared ? okColor : theme.colors.textDim}
+					fill={isDiverting ? errTextOnBg : gateCleared ? okTextOnBg : theme.colors.textDim}
 					fontSize={9.5}
 					fontWeight={800}
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -825,9 +830,9 @@ export function CrewStagePneumatic({
 						textAnchor="middle"
 						fill={
 							sl.status === 'pushback'
-								? errColor
+								? errTextOnBg
 								: sl.status === 'verified' || sl.status === 'shipped'
-									? okColor
+									? okTextOnBg
 									: theme.colors.textDim
 						}
 						fontSize={8.5}
@@ -923,7 +928,7 @@ export function CrewStagePneumatic({
 					x={976}
 					y={118}
 					textAnchor="middle"
-					fill={isShipped ? okColor : theme.colors.textDim}
+					fill={isShipped ? okTextOnBg : theme.colors.textDim}
 					fontSize={9.5}
 					fontWeight={800}
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -963,7 +968,7 @@ export function CrewStagePneumatic({
 					x={976}
 					y={250}
 					textAnchor="middle"
-					fill={isShipped ? okColor : theme.colors.textDim}
+					fill={isShipped ? okTextOnBg : theme.colors.textDim}
 					fontSize={10}
 					fontWeight={900}
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"

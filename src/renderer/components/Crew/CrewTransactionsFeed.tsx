@@ -31,6 +31,7 @@ import {
 	X,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
 import { formatRelativeTime } from '../../../shared/formatters';
 import {
 	CrewPersonaBadge,
@@ -374,6 +375,13 @@ export function CrewTransactionsFeed({
 							: isRunning
 								? getCrewSemanticColor('accent', theme, colorBlindMode)
 								: getCrewSemanticColor('success', theme, colorBlindMode);
+						const statusTextOnBg = readableTextOn(statusColor, [theme.colors.bgMain], AA_CONTRAST);
+						const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+						const successTextOnBg = readableTextOn(
+							successColor,
+							[theme.colors.bgMain],
+							AA_CONTRAST
+						);
 
 						const inv = beat.toolInvocation;
 						const step = beat.sequenceStep;
@@ -423,7 +431,7 @@ export function CrewTransactionsFeed({
 									type="button"
 									onClick={() => toggleExpanded(beat.id)}
 									aria-expanded={isOpen}
-									className="w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left cursor-pointer"
+									className="w-full flex flex-wrap sm:flex-nowrap items-center gap-1.5 px-2.5 py-1.5 text-left cursor-pointer min-w-0"
 									style={{ color: theme.colors.textMain }}
 									data-testid={`crew-tx-row-toggle-${beat.id}`}
 								>
@@ -449,7 +457,7 @@ export function CrewTransactionsFeed({
 										/>
 									) : isRunning ? (
 										<Loader2
-											className={`w-3 h-3 shrink-0 ${paused ? '' : 'animate-spin'}`}
+											className={`w-3 h-3 shrink-0 ${paused ? '' : 'animate-spin motion-reduce:animate-none'}`}
 											style={{ color: statusColor }}
 											aria-hidden="true"
 										/>
@@ -480,7 +488,7 @@ export function CrewTransactionsFeed({
 											className="font-mono px-1.5 py-0.5 rounded border shrink-0 leading-none"
 											style={{
 												borderColor: isErrorOrPushback ? statusColor : primaryTokens.border,
-												color: isErrorOrPushback ? statusColor : primaryTokens.text,
+												color: isErrorOrPushback ? statusTextOnBg : primaryTokens.text,
 												backgroundColor: theme.colors.bgMain,
 											}}
 										>
@@ -599,8 +607,8 @@ export function CrewTransactionsFeed({
 													className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-mono font-semibold"
 													style={{
 														backgroundColor: theme.colors.bgMain,
-														borderColor: getCrewSemanticColor('success', theme, colorBlindMode),
-														color: getCrewSemanticColor('success', theme, colorBlindMode),
+														borderColor: successColor,
+														color: successTextOnBg,
 													}}
 													data-testid={`crew-tx-gate-stamp-${beat.id}`}
 												>

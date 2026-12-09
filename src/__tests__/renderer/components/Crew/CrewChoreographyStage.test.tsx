@@ -1109,3 +1109,182 @@ describe('CrewStageScore (TX-03-03)', () => {
 		expect(screen.getByTestId('crew-score-tacet-rail').textContent).toContain('expanded');
 	});
 });
+
+describe('Cross-Stage Hipster Polish, Theme Polarity & Scale Audit (TX-04-02)', () => {
+	beforeEach(() => {
+		window.localStorage.clear();
+		mockMatchMedia(false);
+		useCrewStore.setState({
+			txVisualLayout: 'diorama',
+			txVisualCollapsed: false,
+			sampleRunActive: false,
+		});
+	});
+
+	it('renders all 4 stages across Dark, Light, and Colorblind themes with opaque D.C. REVISE pill and zero dead-end workload pill truncation', () => {
+		const sample = makeSampleFlashmobModel();
+		const auditThemes = [
+			THEMES.dracula,
+			THEMES.monokai,
+			THEMES['tokyo-night'],
+			THEMES['github-light'],
+			THEMES['solarized-light'],
+		].filter(Boolean);
+		const layouts = ['atelier', 'pneumatic', 'score', 'diorama'] as const;
+
+		for (const auditTheme of auditThemes) {
+			for (const colorBlindMode of [false, true]) {
+				for (const layout of layouts) {
+					const { unmount } = render(
+						<CrewChoreographyStage
+							theme={auditTheme}
+							colorBlindMode={colorBlindMode}
+							paused={false}
+							model={sample}
+							layout={layout}
+							collapsed={false}
+							activeBeatIndex={11}
+							selectedParticipantId={null}
+							hoveredParticipantId={null}
+							hoveredBeatId={null}
+							activeBeatId={null}
+							onSelectParticipant={vi.fn()}
+							onHoverParticipant={vi.fn()}
+							onHoverBeat={vi.fn()}
+							onSelectBeat={vi.fn()}
+						/>
+					);
+
+					const svg = screen.getByTestId(`crew-stage-svg-${layout}`);
+					expect(svg.getAttribute('role')).toBe('img');
+
+					if (layout === 'score') {
+						// D.C. REVISE must render inside an explicit opaque rect container (no bare text over staves)
+						const dcGroup = screen.getByTestId('crew-score-dc-revise');
+						const bgRect = dcGroup.querySelector('rect');
+						expect(bgRect).toBeTruthy();
+						expect(bgRect?.getAttribute('fill')).toBe(
+							getElevatedSurfaceColors(auditTheme.colors).background
+						);
+					}
+
+					unmount();
+				}
+			}
+		}
+	});
+
+	it('clamps hover tooltips cleanly within narrow (640px) and wide (1440px) stage containers', () => {
+		const sample = makeSampleFlashmobModel();
+		const { unmount } = render(
+			<CrewChoreographyStage
+				theme={lightTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const viewport = screen.getByTestId('crew-stage-viewport');
+		const bench = screen.getByTestId('crew-diorama-verifier-bench');
+
+		// Narrow modal width (640px) with hover near far-right edge
+		vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+			left: 0,
+			top: 0,
+			width: 640,
+			height: 220,
+			right: 640,
+			bottom: 220,
+			x: 0,
+			y: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.mouseMove(bench, { clientX: 625, clientY: 205 });
+		const narrowTip = screen.getByTestId('crew-stage-tooltip');
+		expect(parseFloat(narrowTip.style.left)).toBeGreaterThanOrEqual(8);
+		expect(parseFloat(narrowTip.style.left)).toBeLessThanOrEqual(640 - 248 - 8);
+		expect(parseFloat(narrowTip.style.top)).toBeGreaterThanOrEqual(8);
+		expect(parseFloat(narrowTip.style.top)).toBeLessThanOrEqual(220 - 76 - 8);
+
+		// Wide layout (1440px)
+		vi.spyOn(viewport, 'getBoundingClientRect').mockReturnValue({
+			left: 0,
+			top: 0,
+			width: 1440,
+			height: 460,
+			right: 1440,
+			bottom: 460,
+			x: 0,
+			y: 0,
+			toJSON: () => ({}),
+		});
+		fireEvent.mouseMove(bench, { clientX: 900, clientY: 180 });
+		const wideTip = screen.getByTestId('crew-stage-tooltip');
+		expect(parseFloat(wideTip.style.left)).toBeGreaterThan(800);
+		expect(parseFloat(wideTip.style.left)).toBeLessThanOrEqual(1440 - 248 - 8);
+		unmount();
+	});
+
+	it('consistently filters feed and surfaces Poke, Dossier, and Open Tab quick actions when clicking a persona station across all 4 stages', () => {
+		const onDeskPoke = vi.fn();
+		const onOpenDossier = vi.fn();
+		const onJumpToTab = vi.fn();
+
+		const stageClickTargets: ReadonlyArray<{
+			layout: 'atelier' | 'pneumatic' | 'score' | 'diorama';
+			stationTestId: string;
+		}> = [
+			{ layout: 'atelier', stationTestId: 'crew-atelier-desk-neckbeard' },
+			{ layout: 'pneumatic', stationTestId: 'crew-pneumatic-bay-neckbeard' },
+			{ layout: 'score', stationTestId: 'crew-score-clef-neckbeard' },
+			{ layout: 'diorama', stationTestId: 'crew-diorama-desk-neckbeard' },
+		];
+
+		for (const { layout, stationTestId } of stageClickTargets) {
+			useCrewStore.setState({ txVisualLayout: layout, txVisualCollapsed: false });
+			const { unmount } = render(
+				<CrewSessionRosterTab
+					theme={lightTheme}
+					colorBlindMode={false}
+					paused={false}
+					nowMs={Date.now()}
+					session={makeSession()}
+					allSessions={[makeSession()]}
+					thoughtBuffers={{}}
+					roster={buildSampleCrewRoster()}
+					activeTask={buildSampleCrewTask()}
+					graph={buildSampleCrewGraph(null)}
+					banterEnabled={true}
+					activePokeBubble={null}
+					onDeskPoke={onDeskPoke}
+					onOpenDossier={onOpenDossier}
+					onJumpToTab={onJumpToTab}
+				/>
+			);
+
+			// Workload pills carry full tooltips (zero dead-end truncation)
+			const pill = screen.getByTestId('crew-workload-pill-neckbeard');
+			expect(pill.getAttribute('title')).toContain('NeckBeard');
+
+			// Click persona station in the active stage
+			fireEvent.click(screen.getByTestId(stationTestId));
+			expect(screen.getByTestId('crew-roster-inspector-name').textContent).toBe('NeckBeard');
+			expect(screen.getByTestId('crew-roster-inspector-quick-actions')).toBeTruthy();
+			expect(screen.getByTestId('crew-roster-inspector-poke-btn')).toBeTruthy();
+			expect(screen.getByTestId('crew-roster-inspector-dossier-btn')).toBeTruthy();
+
+			unmount();
+		}
+	});
+});

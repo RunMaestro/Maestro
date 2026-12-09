@@ -186,7 +186,7 @@ export function CrewStageDiorama({
 		role: 'button' as const,
 		tabIndex: 0,
 		'aria-label': `${tip.title}${tip.subtitle ? ` - ${tip.subtitle}` : ''}`,
-		className: 'cursor-pointer focus:outline-none',
+		className: 'cursor-pointer crew-stage-focusable',
 		onClick: () => {
 			if (!participantId) return;
 			onSelectParticipant(selectedParticipantId === participantId ? null : participantId);
@@ -1009,7 +1009,7 @@ export function CrewStageDiorama({
 															x={cubeFaces.topCenter.x}
 															y={cubeFaces.topCenter.y + 3}
 															textAnchor="middle"
-															fill={readableTextOn(cubeShading.top, [textMain, bg], AA_CONTRAST)}
+															fill={readableTextOn(textMain, [cubeShading.top], AA_CONTRAST)}
 															fontSize={8}
 															fontWeight={700}
 														>
@@ -1241,7 +1241,7 @@ export function CrewStageDiorama({
 													x={cFaces.topCenter.x}
 													y={cFaces.topCenter.y + 3}
 													textAnchor="middle"
-													fill={readableTextOn(cShading.top, [textMain, bg], AA_CONTRAST)}
+													fill={readableTextOn(textMain, [cShading.top], AA_CONTRAST)}
 													fontSize={8}
 													fontWeight={700}
 												>
@@ -1279,7 +1279,7 @@ export function CrewStageDiorama({
 											x={Math.min(DIORAMA_VIEWBOX_W - 86, pennantBase.x - 2) + 37}
 											y={Math.max(14, pennantBase.y - 34) + 11.5}
 											textAnchor="middle"
-											fill={readableTextOn(okColor, [bg, textMain], AA_CONTRAST)}
+											fill={readableTextOn(bg, [okColor], AA_CONTRAST)}
 											fontSize={8.5}
 											fontWeight={800}
 											fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -1476,7 +1476,7 @@ export function CrewStageDiorama({
 											x={workCubeFaces.topCenter.x}
 											y={workCubeFaces.topCenter.y + 3}
 											textAnchor="middle"
-											fill={readableTextOn(workCubeShading.top, [textMain, bg], AA_CONTRAST)}
+											fill={readableTextOn(textMain, [workCubeShading.top], AA_CONTRAST)}
 											fontSize={8}
 											fontWeight={700}
 										>
@@ -1531,9 +1531,7 @@ export function CrewStageDiorama({
 									y={avatarPt.y + 3.2}
 									textAnchor="middle"
 									fill={
-										isSelected
-											? readableTextOn(pTokens.solid, [bg, textMain], AA_CONTRAST)
-											: pTokens.text
+										isSelected ? readableTextOn(bg, [pTokens.solid], AA_CONTRAST) : pTokens.text
 									}
 									fontSize={8}
 									fontWeight={700}

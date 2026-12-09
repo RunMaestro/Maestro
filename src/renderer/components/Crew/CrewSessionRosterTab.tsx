@@ -1330,11 +1330,15 @@ export function CrewSessionRosterTab({
 								</div>
 							</div>
 
-							<div className="flex flex-wrap items-center gap-1.5 shrink-0">
+							<div
+								className="flex flex-wrap items-center gap-1.5 shrink-0"
+								data-testid="crew-roster-inspector-quick-actions"
+							>
 								{selectedMember.profile && onDeskPoke && banterEnabled && (
 									<button
 										type="button"
 										onClick={() => onDeskPoke(selectedMember.profile!)}
+										title={`Poke ${selectedMember.displayName} at their desk`}
 										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
 										style={{
 											backgroundColor: theme.colors.bgActivity,
@@ -1351,6 +1355,7 @@ export function CrewSessionRosterTab({
 									<button
 										type="button"
 										onClick={() => onOpenDossier(selectedMember.personaId!)}
+										title={`Open ${selectedMember.displayName} Dossier`}
 										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
 										style={{
 											backgroundColor: theme.colors.bgActivity,
@@ -1368,6 +1373,11 @@ export function CrewSessionRosterTab({
 										type="button"
 										onClick={() =>
 											onJumpToTab(selectedMember.sessionId!, selectedMember.tabId ?? undefined)
+										}
+										title={
+											selectedMember.tabId
+												? `Open ${selectedMember.displayName}'s active tab`
+												: `Jump to ${selectedMember.displayName}'s session`
 										}
 										className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium cursor-pointer"
 										style={{

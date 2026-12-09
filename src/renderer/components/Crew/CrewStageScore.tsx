@@ -34,6 +34,7 @@ import {
 	type MouseEvent as ReactMouseEvent,
 } from 'react';
 import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
+import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
 import { getCrewPersonaTokens, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
 import type { CrewChoreographyBeat, CrewChoreographyParticipant } from './crewChoreography';
 import type { CrewStageCanvasProps, CrewStageTooltipContent } from './CrewChoreographyStage';
@@ -107,11 +108,18 @@ export function CrewStageScore({
 	const bg = theme.colors.bgMain;
 	const panel = theme.colors.bgSidebar;
 	const border = theme.colors.border;
+	const elevated = getElevatedSurfaceColors(theme.colors);
 	const okColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const errColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
 	const okTint = transparentize(okColor, bg, theme.mode === 'light' ? 0.14 : 0.16);
 	const checkStrokeOnOk = readableTextOn(bg, [okColor], AA_CONTRAST);
+	const errTextOnElevated = readableTextOn(errColor, [elevated.background], AA_CONTRAST);
+	const activeWindowTextColor = readableTextOn(
+		theme.colors.accent,
+		[theme.colors.accentDim, theme.colors.bgMain],
+		AA_CONTRAST
+	);
 
 	const allBeats = fullModel.beats;
 	const needsWindowToggle = allBeats.length > WINDOW_TRIGGER_BEATS;
@@ -322,7 +330,9 @@ export function CrewStageScore({
 	);
 
 	const doubleBarBottomY = topPad + (staveCount - 1) * staveSpacing + 18;
-	const finaleTextColor = isShipped ? okColor : theme.colors.textDim;
+	const finaleTextColor = isShipped
+		? readableTextOn(okColor, [okTint, panel], AA_CONTRAST)
+		: theme.colors.textDim;
 
 	return (
 		<div
@@ -367,7 +377,7 @@ export function CrewStageScore({
 								backgroundColor:
 									effectiveWindowMode === 'recent30' ? theme.colors.accentDim : 'transparent',
 								color:
-									effectiveWindowMode === 'recent30' ? theme.colors.accent : theme.colors.textDim,
+									effectiveWindowMode === 'recent30' ? activeWindowTextColor : theme.colors.textDim,
 							}}
 							data-testid="crew-score-window-recent30"
 						>
@@ -381,7 +391,7 @@ export function CrewStageScore({
 							style={{
 								backgroundColor:
 									effectiveWindowMode === 'all' ? theme.colors.accentDim : 'transparent',
-								color: effectiveWindowMode === 'all' ? theme.colors.accent : theme.colors.textDim,
+								color: effectiveWindowMode === 'all' ? activeWindowTextColor : theme.colors.textDim,
 							}}
 							data-testid="crew-score-window-all"
 						>
@@ -460,7 +470,7 @@ export function CrewStageScore({
 					role="button"
 					tabIndex={0}
 					aria-label="Conductor Podium - Master Theme"
-					className="cursor-pointer focus:outline-none"
+					className="cursor-pointer crew-stage-focusable"
 					onClick={() => onSelectParticipant(null)}
 					onKeyDown={(e) => {
 						if (e.key === 'Enter' || e.key === ' ') {
@@ -551,7 +561,7 @@ export function CrewStageScore({
 								role="button"
 								tabIndex={0}
 								aria-label={`Filter by ${sanitizeBoardDisplayText(p.displayName)} (${actionCount} actions)`}
-								className="cursor-pointer focus:outline-none"
+								className="cursor-pointer crew-stage-focusable"
 								onClick={() => onSelectParticipant(selectedParticipantId === p.id ? null : p.id)}
 								onKeyDown={(e) => {
 									if (e.key === 'Enter' || e.key === ' ') {
@@ -692,11 +702,21 @@ export function CrewStageScore({
 								strokeWidth={2}
 								className={animate && arc.isLive ? 'crew-stage-dash' : undefined}
 							/>
+							<rect
+								x={midX - 34}
+								y={topY - 7}
+								width={68}
+								height={15}
+								rx={4}
+								fill={elevated.background}
+								stroke={errColor}
+								strokeWidth={1}
+							/>
 							<text
 								x={midX}
-								y={topY + 4}
+								y={topY + 3.5}
 								textAnchor="middle"
-								fill={errColor}
+								fill={errTextOnElevated}
 								fontSize={8}
 								fontWeight={800}
 								fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -734,7 +754,7 @@ export function CrewStageScore({
 							role="button"
 							tabIndex={0}
 							aria-label={`Beat #${beat.stepNumber}: ${sanitizeBoardDisplayText(beat.fromDisplayName)} - ${sanitizeBoardDisplayText(beat.verb)}`}
-							className="cursor-pointer focus:outline-none"
+							className="cursor-pointer crew-stage-focusable"
 							opacity={op}
 							onClick={() => onSelectBeat(beat.id)}
 							onKeyDown={(e) => {
@@ -885,7 +905,7 @@ export function CrewStageScore({
 					role="button"
 					tabIndex={0}
 					aria-label="Finale Chord seal"
-					className="cursor-pointer focus:outline-none"
+					className="cursor-pointer crew-stage-focusable"
 					onClick={() => {
 						const last = allBeats[allBeats.length - 1];
 						if (last) onSelectBeat(last.id);
@@ -949,7 +969,7 @@ export function CrewStageScore({
 								? 'Collapse standby Tacet personas'
 								: `Expand ${tacetParticipants.length} Tacet bench personas`
 						}
-						className="cursor-pointer focus:outline-none"
+						className="cursor-pointer crew-stage-focusable"
 						onClick={() => setTacetExpanded((prev) => !prev)}
 						onKeyDown={(e) => {
 							if (e.key === 'Enter' || e.key === ' ') {

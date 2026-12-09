@@ -107,6 +107,9 @@ export function CrewStageAtelier({
 	const errColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const okTint = transparentize(okColor, bg, theme.mode === 'light' ? 0.14 : 0.16);
 	const errTint = transparentize(errColor, bg, theme.mode === 'light' ? 0.14 : 0.16);
+	const okTextOnBg = readableTextOn(okColor, [bg, paper, okTint], AA_CONTRAST);
+	const errTextOnBg = readableTextOn(errColor, [bg, paper, errTint], AA_CONTRAST);
+	const errTextOnElevated = readableTextOn(errColor, [elevated.background], AA_CONTRAST);
 
 	const activeBeat = model.activeBeat;
 	const isPushbackActive = activeBeat?.phase === 'pushback';
@@ -125,7 +128,7 @@ export function CrewStageAtelier({
 		role: 'button' as const,
 		tabIndex: 0,
 		'aria-label': `${tip.title}${tip.subtitle ? ` - ${tip.subtitle}` : ''}`,
-		className: 'cursor-pointer focus:outline-none',
+		className: 'cursor-pointer crew-stage-focusable',
 		onClick: () => {
 			if (!participantId) return;
 			onSelectParticipant(selectedParticipantId === participantId ? null : participantId);
@@ -862,7 +865,7 @@ export function CrewStageAtelier({
 							x={667}
 							y={y + (compactDesk ? 17 : 20)}
 							textAnchor="middle"
-							fill={badge.color}
+							fill={readableTextOn(badge.color, [bg], AA_CONTRAST)}
 							fontSize={8}
 							fontWeight={800}
 						>
@@ -994,7 +997,7 @@ export function CrewStageAtelier({
 					x={817}
 					y={168}
 					textAnchor="middle"
-					fill={isPushbackActive ? errColor : loupeCleared ? okColor : theme.colors.textMain}
+					fill={isPushbackActive ? errTextOnBg : loupeCleared ? okTextOnBg : theme.colors.textMain}
 					fontSize={9.5}
 					fontWeight={800}
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -1047,7 +1050,7 @@ export function CrewStageAtelier({
 								x={712}
 								y={160.5}
 								textAnchor="middle"
-								fill={errColor}
+								fill={errTextOnElevated}
 								fontSize={8.5}
 								fontWeight={800}
 								fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
@@ -1118,7 +1121,7 @@ export function CrewStageAtelier({
 					x={989}
 					y={106}
 					textAnchor="middle"
-					fill={isShipped ? okColor : theme.colors.textDim}
+					fill={isShipped ? okTextOnBg : theme.colors.textDim}
 					fontSize={9.5}
 					fontWeight={800}
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
