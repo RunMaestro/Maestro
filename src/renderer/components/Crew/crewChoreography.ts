@@ -917,7 +917,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 					vvProduced: 0,
 					ownedPaths: [],
 					sliceId: null,
-					gateStamp: DEFAULT_GATE_STAMPS[pid] ?? profile?.gates[0] ?? null,
+					gateStamp: DEFAULT_GATE_STAMPS[pid] ?? profile?.gates?.[0] ?? null,
 					reviewRounds: null,
 					maxReviewRounds: null,
 					sessionId: s.id,
@@ -1013,7 +1013,8 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				vvProduced: node.vvProduced,
 				ownedPaths: node.ownedPaths.map((p) => sanitizeBoardDisplayText(p)),
 				sliceId: null,
-				gateStamp: (personaId ? DEFAULT_GATE_STAMPS[personaId] : null) ?? profile?.gates[0] ?? null,
+				gateStamp:
+					(personaId ? DEFAULT_GATE_STAMPS[personaId] : null) ?? profile?.gates?.[0] ?? null,
 				reviewRounds: node.reviewRounds,
 				maxReviewRounds: node.maxReviewRounds,
 				sessionId: activeTask?.maestroSessionId ?? session?.id ?? null,
@@ -1055,7 +1056,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 					sliceId: null,
 					gateStamp:
 						(ref.personaId ? DEFAULT_GATE_STAMPS[ref.personaId] : null) ??
-						profile?.gates[0] ??
+						profile?.gates?.[0] ??
 						null,
 					reviewRounds: null,
 					maxReviewRounds: null,
@@ -1101,7 +1102,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				vvProduced: 0,
 				ownedPaths: [],
 				sliceId: null,
-				gateStamp: DEFAULT_GATE_STAMPS[pid] ?? profile?.gates[0] ?? null,
+				gateStamp: DEFAULT_GATE_STAMPS[pid] ?? profile?.gates?.[0] ?? null,
 				reviewRounds: null,
 				maxReviewRounds: null,
 				sessionId: inv.sessionId,
@@ -1210,7 +1211,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 		const safeSummary = sanitizeBoardDisplayText(step.summary);
 		const safeWire = step.wireTag ? sanitizeBoardDisplayText(step.wireTag) : null;
 		const profileGate = fromRef.personaId
-			? (rosterById.get(fromRef.personaId)?.gates[0] ?? null)
+			? (rosterById.get(fromRef.personaId)?.gates?.[0] ?? null)
 			: null;
 
 		let sliceId = inferSliceIdFromText(safeSummary, slices);
@@ -1292,10 +1293,15 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 		let fromParticipantId: string;
 		let fromDisplayName: string;
 
+		const tabParticipant = participantMap.get(`tab:${inv.tabId}`) ?? null;
 		if (fromPersonaId) {
 			const p = participantMap.get(fromPersonaId);
 			fromParticipantId = fromPersonaId;
 			fromDisplayName = p?.displayName ?? sanitizeBoardDisplayText(inv.personaId ?? 'Crew');
+		} else if (tabParticipant) {
+			fromPersonaId = tabParticipant.personaId;
+			fromParticipantId = tabParticipant.id;
+			fromDisplayName = tabParticipant.displayName;
 		} else if (soloParticipant) {
 			fromPersonaId = soloParticipant.personaId;
 			fromParticipantId = soloParticipant.id;

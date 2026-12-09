@@ -54,6 +54,7 @@ import { notifyToast } from '../../stores/notificationStore';
 import { CrewProgressBar, diagnoseTaskFaults } from './CrewProgressBar';
 import { CrewLiveSessionsPanel, type CrewSessionSubTab } from './CrewLiveSessionsPanel';
 import { CrewSessionRosterTab } from './CrewSessionRosterTab';
+import { CrewHandoffPill } from './CrewTransactionsFeed';
 import { detectSessionOperatingPersonas, type DetectedOperatingPersona } from './crewLiveActivity';
 import { CrewUmlDiagram } from './CrewUmlDiagram';
 import { CrewPushbackStrip } from './CrewPushbackStrip';
@@ -62,10 +63,12 @@ import { PlaybookNameModal } from '../PlaybookNameModal';
 import {
 	CrewStatusIcon,
 	getCrewNodeStatusVisual,
+	getCrewPersonaTokens,
 	getCrewSemanticColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
 
 export type CrewTopStageTab = 'sessions' | 'roster' | 'workflow' | 'board';
 
@@ -1070,20 +1073,64 @@ export function CrewStageView({
 						const safeSummary = sanitizeBoardDisplayText(step.summary);
 						const safeWire = step.wireTag ? sanitizeBoardDisplayText(step.wireTag) : step.kind;
 
+						const resolveBoardActor = (rawNodeId: string) => {
+							const cleaned = sanitizeBoardDisplayText(rawNodeId).trim();
+							const lower = cleaned.toLowerCase();
+							if (lower === 'user' || lower === 'human' || lower === 'sponsor') {
+								return {
+									personaId: null,
+									participantId: 'user',
+									displayName: 'You',
+									avatarDataUrl: null,
+								};
+							}
+							const node = effectiveGraph?.nodes.find(
+								(n) => n.id.toLowerCase() === lower || n.personaId?.toLowerCase() === lower
+							);
+							const personaKey =
+								node?.personaId?.toLowerCase() ?? (lower === 'coordinator' ? 'headhoncho' : lower);
+							const profile = effectiveRoster.find((p) => p.id.toLowerCase() === personaKey);
+							const builtin = CREW_BUILTIN_PERSONA_CATALOG.find(
+								(b) => b.id.toLowerCase() === personaKey
+							);
+							return {
+								personaId: personaKey || null,
+								participantId: personaKey || 'shared',
+								displayName:
+									profile?.displayName ?? builtin?.displayName ?? node?.displayName ?? cleaned,
+								avatarDataUrl: profile?.avatarDataUrl ?? null,
+							};
+						};
+
+						const fromActor = resolveBoardActor(step.fromNodeId);
+						const toActor = resolveBoardActor(step.toNodeId);
+						const railKey =
+							fromActor.participantId === 'user'
+								? (toActor.personaId ?? toActor.participantId)
+								: (fromActor.personaId ?? fromActor.participantId);
+						const railTokens = getCrewPersonaTokens(railKey, theme, colorBlindMode);
+
 						return (
 							<li
 								key={`${step.stepIndex}-${step.postNumber ?? 'live'}`}
 								className="rounded border"
 								style={{
 									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
+									borderTopColor: theme.colors.border,
+									borderRightColor: theme.colors.border,
+									borderBottomColor: theme.colors.border,
+									borderLeftWidth: 3.5,
+									borderLeftColor: railTokens.solid,
 								}}
+								data-testid={`crew-board-stream-row-${step.stepIndex}`}
+								data-persona-id={railKey}
+								data-rail-color={railTokens.solid}
 							>
 								<button
 									type="button"
 									onClick={() => toggleStepExpanded(step.stepIndex)}
 									aria-expanded={isOpen}
-									className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs"
+									className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left text-xs cursor-pointer"
 								>
 									{isOpen ? (
 										<ChevronDown
@@ -1114,9 +1161,19 @@ export function CrewStageView({
 									>
 										{safeWire}
 									</span>
-									<span className="text-2xs shrink-0" style={{ color: theme.colors.textDim }}>
-										{step.fromNodeId} -&gt; {step.toNodeId}
-									</span>
+									<CrewHandoffPill
+										fromPersonaId={fromActor.personaId}
+										fromParticipantId={fromActor.participantId}
+										fromDisplayName={fromActor.displayName}
+										fromAvatarDataUrl={fromActor.avatarDataUrl}
+										toPersonaId={toActor.personaId}
+										toParticipantId={toActor.participantId}
+										toDisplayName={toActor.displayName}
+										toAvatarDataUrl={toActor.avatarDataUrl}
+										theme={theme}
+										colorBlindMode={colorBlindMode}
+										compact={true}
+									/>
 									<span className="truncate flex-1" style={{ color: theme.colors.textMain }}>
 										{safeSummary}
 									</span>

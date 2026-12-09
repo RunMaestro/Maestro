@@ -16,22 +16,16 @@
  * - Zero em/en dashes (ASCII `-` only).
  */
 
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useState, type ReactNode } from 'react';
 import {
 	Activity,
-	AlertTriangle,
 	Bot,
-	CheckCircle2,
-	ChevronDown,
-	ChevronRight,
 	Clock,
 	ExternalLink,
-	FileText,
-	Loader2,
 	MessageSquare,
 	Sparkles,
 	UserRound,
-	Wrench,
+	Users,
 	X,
 } from 'lucide-react';
 import type { AITab, QueuedItem, Session, Theme } from '../../types';
@@ -45,7 +39,6 @@ import type {
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import {
 	formatCost,
-	formatRelativeTime,
 	formatTokensCompact,
 	truncateAtWordBoundary,
 } from '../../../shared/formatters';
@@ -72,6 +65,9 @@ import {
 	type DetectedOperatingPersona,
 	type LiveToolInvocation,
 } from './crewLiveActivity';
+import { buildCrewChoreographyModel, type CrewChoreographyModel } from './crewChoreography';
+import { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
+import { CrewTransactionsFeed } from './CrewTransactionsFeed';
 
 export type RosterMemberStatusKind =
 	| 'working'
@@ -151,6 +147,18 @@ export interface CrewSessionRosterTabProps {
 	onDeskPoke?: (profile: CrewPersonaProfile) => void;
 	onOpenDossier?: (personaId: string) => void;
 	onJumpToTab?: (sessionId: string, tabId?: string) => void;
+	/** Optional visual choreography stage rendered directly above Work Distribution & Transactions (CREW-TX-03). */
+	renderChoreographyStage?: (ctx: {
+		model: CrewChoreographyModel;
+		selectedParticipantId: string | null;
+		hoveredParticipantId: string | null;
+		hoveredBeatId: string | null;
+		activeBeatId: string | null;
+		onSelectParticipant: (participantId: string | null) => void;
+		onHoverParticipant: (participantId: string | null) => void;
+		onHoverBeat: (beatId: string | null) => void;
+		onSelectBeat: (beatId: string) => void;
+	}) => ReactNode;
 }
 
 function getInspectableTabsForRoster(session: Session): AITab[] {
@@ -731,15 +739,31 @@ export function CrewSessionRosterTab({
 	onDeskPoke,
 	onOpenDossier,
 	onJumpToTab,
+	renderChoreographyStage,
 }: CrewSessionRosterTabProps) {
 	const [rosterFilter, setRosterFilter] = useState<'all' | 'active'>('all');
+	/** `null` = unified `All Crew` view (default); non-null solos that member/persona. */
 	const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
-	const [expandedToolIds, setExpandedToolIds] = useState<Set<string>>(() => new Set());
-	const [expandedStepIndices, setExpandedStepIndices] = useState<Set<number>>(() => new Set());
+	const [hoveredParticipantId, setHoveredParticipantId] = useState<string | null>(null);
+	const [hoveredBeatId, setHoveredBeatId] = useState<string | null>(null);
+	const [activeBeatId, setActiveBeatId] = useState<string | null>(null);
 
 	const members = useMemo(
 		() =>
 			buildSessionRosterMembers({
+				session,
+				allSessions,
+				thoughtBuffers,
+				roster,
+				activeTask,
+				graph,
+			}),
+		[session, allSessions, thoughtBuffers, roster, activeTask, graph]
+	);
+
+	const choreographyModel = useMemo(
+		() =>
+			buildCrewChoreographyModel({
 				session,
 				allSessions,
 				thoughtBuffers,
@@ -759,48 +783,71 @@ export function CrewSessionRosterTab({
 		return members;
 	}, [members, rosterFilter, activeCount]);
 
-	// Reset selection cleanly when switching sessions or when current selection disappears
+	// Reset selection cleanly when switching sessions
 	useEffect(() => {
 		setSelectedMemberId(null);
-		setExpandedToolIds(new Set());
-		setExpandedStepIndices(new Set());
+		setHoveredParticipantId(null);
+		setHoveredBeatId(null);
+		setActiveBeatId(null);
 		setRosterFilter('all');
 	}, [session?.id]);
 
+	// Clear persona filter back to All Crew if the filtered participant disappears
 	useEffect(() => {
-		if (visibleMembers.length === 0) {
-			if (selectedMemberId !== null) setSelectedMemberId(null);
-			return;
+		if (!selectedMemberId) return;
+		const existsInRoster = members.some((m) => m.id === selectedMemberId);
+		const existsInShares = choreographyModel.workloadShares.some(
+			(s) => s.participantId === selectedMemberId
+		);
+		if (!existsInRoster && !existsInShares) {
+			setSelectedMemberId(null);
 		}
-		if (!selectedMemberId || !visibleMembers.some((m) => m.id === selectedMemberId)) {
-			setSelectedMemberId(visibleMembers[0].id);
-		}
-	}, [visibleMembers, selectedMemberId]);
+	}, [members, choreographyModel.workloadShares, selectedMemberId]);
+
+	// Escape clears single-persona filter back to All Crew before bubbling to CrewModal
+	useEffect(() => {
+		if (!selectedMemberId) return;
+		const onKeyDown = (event: KeyboardEvent) => {
+			if (event.key !== 'Escape') return;
+			const target = event.target as HTMLElement | null;
+			if (
+				target &&
+				(target.tagName === 'INPUT' || target.tagName === 'TEXTAREA' || target.isContentEditable)
+			) {
+				return;
+			}
+			event.stopPropagation();
+			setSelectedMemberId(null);
+		};
+		window.addEventListener('keydown', onKeyDown, true);
+		return () => window.removeEventListener('keydown', onKeyDown, true);
+	}, [selectedMemberId]);
 
 	const selectedMember = useMemo(
-		() => visibleMembers.find((m) => m.id === selectedMemberId) ?? visibleMembers[0] ?? null,
-		[visibleMembers, selectedMemberId]
+		() => (selectedMemberId ? (members.find((m) => m.id === selectedMemberId) ?? null) : null),
+		[members, selectedMemberId]
 	);
 
-	const toggleToolExpanded = useCallback((toolId: string) => {
-		setExpandedToolIds((prev) => {
-			const next = new Set(prev);
-			if (next.has(toolId)) next.delete(toolId);
-			else next.add(toolId);
-			return next;
-		});
+	const selectedParticipantLabel = useMemo(() => {
+		if (!selectedMemberId) return null;
+		if (selectedMember) return selectedMember.displayName;
+		const share = choreographyModel.workloadShares.find(
+			(s) => s.participantId === selectedMemberId
+		);
+		if (share) return share.displayName;
+		const p = choreographyModel.allParticipants.find((item) => item.id === selectedMemberId);
+		return p?.displayName ?? selectedMemberId;
+	}, [selectedMemberId, selectedMember, choreographyModel]);
+
+	const handleToggleMember = useCallback((memberId: string) => {
+		setSelectedMemberId((prev) => (prev === memberId ? null : memberId));
 	}, []);
 
-	const toggleStepExpanded = useCallback((stepIndex: number) => {
-		setExpandedStepIndices((prev) => {
-			const next = new Set(prev);
-			if (next.has(stepIndex)) next.delete(stepIndex);
-			else next.add(stepIndex);
-			return next;
-		});
+	const handleSelectBeat = useCallback((beatId: string) => {
+		setActiveBeatId(beatId);
 	}, []);
 
-	if (members.length === 0) {
+	if (members.length === 0 && choreographyModel.beats.length === 0) {
 		return (
 			<div
 				className="rounded-md border p-4 text-xs"
@@ -829,209 +876,234 @@ export function CrewSessionRosterTab({
 	const detectionLabel = selectedMember
 		? formatDetectionSource(selectedMember.detectionSource)
 		: null;
-	const totalTransactions = selectedMember
-		? selectedMember.toolInvocations.length + selectedMember.boardSteps.length
-		: 0;
 
 	return (
 		<div className="space-y-3" data-testid="crew-session-roster-tab">
 			{/* Top: Team Roster Grid (Names & Who is Active) */}
-			<div className="space-y-2">
-				<div className="flex flex-wrap items-center justify-between gap-2">
-					<div className="flex items-center gap-2 text-2xs">
-						<span
-							className="font-semibold uppercase tracking-wide"
-							style={{ color: theme.colors.textDim }}
-						>
-							Team Roster
-						</span>
-						<span
-							className="px-1.5 py-0.5 rounded border tabular-nums font-medium"
-							style={{
-								backgroundColor: activeCount > 0 ? theme.colors.accentDim : theme.colors.bgMain,
-								borderColor: activeCount > 0 ? theme.colors.accent : theme.colors.border,
-								color: activeCount > 0 ? theme.colors.accent : theme.colors.textDim,
-							}}
-							data-testid="crew-session-roster-summary"
-						>
-							{activeCount} active · {members.length} total
-						</span>
-						<span style={{ color: theme.colors.textDim }}>
-							Select a member to inspect transactions &amp; metadata
-						</span>
-					</div>
-
-					{activeCount > 0 && activeCount < members.length && (
-						<div
-							className="inline-flex items-center rounded border p-0.5"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-							}}
-							role="group"
-							aria-label="Filter team roster"
-						>
-							<button
-								type="button"
-								onClick={() => setRosterFilter('all')}
-								className="px-2 py-0.5 rounded text-2xs font-medium"
-								style={{
-									backgroundColor: rosterFilter === 'all' ? theme.colors.accentDim : 'transparent',
-									color: rosterFilter === 'all' ? theme.colors.accent : theme.colors.textDim,
-								}}
-								data-testid="crew-roster-filter-all"
+			{members.length > 0 && (
+				<div className="space-y-2">
+					<div className="flex flex-wrap items-center justify-between gap-2">
+						<div className="flex flex-wrap items-center gap-2 text-2xs">
+							<span
+								className="font-semibold uppercase tracking-wide"
+								style={{ color: theme.colors.textDim }}
 							>
-								All ({members.length})
-							</button>
+								Team Roster
+							</span>
+							<span
+								className="px-1.5 py-0.5 rounded border tabular-nums font-medium"
+								style={{
+									backgroundColor: activeCount > 0 ? theme.colors.accentDim : theme.colors.bgMain,
+									borderColor: activeCount > 0 ? theme.colors.accent : theme.colors.border,
+									color: activeCount > 0 ? theme.colors.accent : theme.colors.textDim,
+								}}
+								data-testid="crew-session-roster-summary"
+							>
+								{activeCount} active · {members.length} total
+							</span>
 							<button
 								type="button"
-								onClick={() => setRosterFilter('active')}
-								className="px-2 py-0.5 rounded text-2xs font-medium"
+								onClick={() => setSelectedMemberId(null)}
+								aria-pressed={selectedMemberId === null}
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded border font-medium cursor-pointer"
 								style={{
 									backgroundColor:
-										rosterFilter === 'active' ? theme.colors.accentDim : 'transparent',
-									color: rosterFilter === 'active' ? theme.colors.accent : theme.colors.textDim,
+										selectedMemberId === null ? theme.colors.accentDim : theme.colors.bgMain,
+									borderColor:
+										selectedMemberId === null ? theme.colors.accent : theme.colors.border,
+									color: selectedMemberId === null ? theme.colors.accent : theme.colors.textMain,
 								}}
-								data-testid="crew-roster-filter-active"
+								data-testid="crew-roster-all-crew-btn"
 							>
-								Active ({activeCount})
+								<Users className="w-2.5 h-2.5" aria-hidden="true" />
+								<span>All Crew</span>
 							</button>
+							<span style={{ color: theme.colors.textDim }}>
+								{selectedMember
+									? `Soloing ${selectedMember.displayName} (click again or press Esc for All Crew)`
+									: 'Click any member to solo their feed & metadata'}
+							</span>
 						</div>
-					)}
-				</div>
 
-				<div
-					className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2"
-					data-testid="crew-session-roster-grid"
-				>
-					{visibleMembers.map((member) => {
-						const isSelected = selectedMember?.id === member.id;
-						const statusColor = getCrewSemanticColor(member.statusTone, theme, colorBlindMode);
-						const personaTokens = getCrewPersonaTokens(
-							member.personaId ?? member.id,
-							theme,
-							colorBlindMode
-						);
-						const elapsed = member.isActive
-							? formatElapsedDurationMs(member.thinkingStartTime, nowMs)
-							: null;
-						const txCount = member.toolInvocations.length + member.boardSteps.length;
-
-						return (
-							<button
-								key={member.id}
-								type="button"
-								onClick={() => setSelectedMemberId(member.id)}
-								aria-pressed={isSelected}
-								className="rounded-md border p-2.5 text-left space-y-1.5 transition-colors cursor-pointer"
+						{activeCount > 0 && activeCount < members.length && (
+							<div
+								className="inline-flex items-center rounded border p-0.5"
 								style={{
-									backgroundColor: isSelected
-										? personaTokens.tint
-										: member.isActive
-											? theme.colors.bgMain
-											: theme.colors.bgActivity,
-									borderColor: isSelected
-										? personaTokens.border
-										: member.isActive
-											? statusColor
-											: theme.colors.border,
-									borderLeftWidth: 3,
-									borderLeftColor: personaTokens.solid,
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
 								}}
-								data-testid={`crew-roster-member-${member.id}`}
+								role="group"
+								aria-label="Filter team roster"
 							>
-								<div className="flex items-start justify-between gap-2">
-									<div className="flex items-center gap-2 min-w-0">
-										{member.kind === 'tab' ? (
-											<div
-												className="w-7 h-7 rounded-full border flex items-center justify-center shrink-0"
-												style={{
-													backgroundColor: personaTokens.tint,
-													borderColor: personaTokens.border,
-												}}
-											>
-												<Bot
-													className="w-3.5 h-3.5"
+								<button
+									type="button"
+									onClick={() => setRosterFilter('all')}
+									className="px-2 py-0.5 rounded text-2xs font-medium cursor-pointer"
+									style={{
+										backgroundColor:
+											rosterFilter === 'all' ? theme.colors.accentDim : 'transparent',
+										color: rosterFilter === 'all' ? theme.colors.accent : theme.colors.textDim,
+									}}
+									data-testid="crew-roster-filter-all"
+								>
+									All ({members.length})
+								</button>
+								<button
+									type="button"
+									onClick={() => setRosterFilter('active')}
+									className="px-2 py-0.5 rounded text-2xs font-medium cursor-pointer"
+									style={{
+										backgroundColor:
+											rosterFilter === 'active' ? theme.colors.accentDim : 'transparent',
+										color: rosterFilter === 'active' ? theme.colors.accent : theme.colors.textDim,
+									}}
+									data-testid="crew-roster-filter-active"
+								>
+									Active ({activeCount})
+								</button>
+							</div>
+						)}
+					</div>
+
+					<div
+						className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 gap-2"
+						data-testid="crew-session-roster-grid"
+					>
+						{visibleMembers.map((member) => {
+							const isSelected = selectedMemberId === member.id;
+							const statusColor = getCrewSemanticColor(member.statusTone, theme, colorBlindMode);
+							const personaTokens = getCrewPersonaTokens(
+								member.personaId ?? member.id,
+								theme,
+								colorBlindMode
+							);
+							const elapsed = member.isActive
+								? formatElapsedDurationMs(member.thinkingStartTime, nowMs)
+								: null;
+							const txCount = member.toolInvocations.length + member.boardSteps.length;
+
+							const cardBorderColor = isSelected
+								? personaTokens.border
+								: member.isActive
+									? statusColor
+									: theme.colors.border;
+
+							return (
+								<button
+									key={member.id}
+									type="button"
+									onClick={() => handleToggleMember(member.id)}
+									onMouseEnter={() => setHoveredParticipantId(member.id)}
+									onMouseLeave={() => setHoveredParticipantId(null)}
+									aria-pressed={isSelected}
+									className="rounded-md border p-2.5 text-left space-y-1.5 transition-colors cursor-pointer"
+									style={{
+										backgroundColor: isSelected
+											? personaTokens.tint
+											: member.isActive
+												? theme.colors.bgMain
+												: theme.colors.bgActivity,
+										borderTopColor: cardBorderColor,
+										borderRightColor: cardBorderColor,
+										borderBottomColor: cardBorderColor,
+										borderLeftWidth: 3,
+										borderLeftColor: personaTokens.solid,
+									}}
+									data-testid={`crew-roster-member-${member.id}`}
+								>
+									<div className="flex items-start justify-between gap-2">
+										<div className="flex items-center gap-2 min-w-0">
+											{member.kind === 'tab' ? (
+												<div
+													className="w-7 h-7 rounded-full border flex items-center justify-center shrink-0"
 													style={{
-														color: personaTokens.text,
+														backgroundColor: personaTokens.tint,
+														borderColor: personaTokens.border,
 													}}
-													aria-hidden="true"
-												/>
-											</div>
-										) : (
-											<CrewAvatar
-												profile={{
-													id: member.personaId ?? member.id,
-													displayName: member.displayName,
-													squad: member.squad,
-													avatarDataUrl: member.avatarDataUrl,
-												}}
-												theme={theme}
-												colorBlindMode={colorBlindMode}
-												size={28}
-											/>
-										)}
-										<div className="min-w-0">
-											<div
-												className="text-xs font-semibold truncate flex items-center gap-1"
-												style={{ color: theme.colors.textMain }}
-											>
-												{colorBlindMode && (
-													<CrewPersonaGlyph
-														kind={personaTokens.glyphKind}
-														color={personaTokens.solid}
-														size={9}
+												>
+													<Bot
+														className="w-3.5 h-3.5"
+														style={{
+															color: personaTokens.text,
+														}}
+														aria-hidden="true"
 													/>
-												)}
-												<span className="truncate">{member.displayName}</span>
-											</div>
-											<div className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
-												{member.subtitle}
+												</div>
+											) : (
+												<CrewAvatar
+													profile={{
+														id: member.personaId ?? member.id,
+														displayName: member.displayName,
+														squad: member.squad,
+														avatarDataUrl: member.avatarDataUrl,
+													}}
+													theme={theme}
+													colorBlindMode={colorBlindMode}
+													size={28}
+												/>
+											)}
+											<div className="min-w-0">
+												<div
+													className="text-xs font-semibold truncate flex items-center gap-1"
+													style={{ color: theme.colors.textMain }}
+												>
+													{colorBlindMode && (
+														<CrewPersonaGlyph
+															kind={personaTokens.glyphKind}
+															color={personaTokens.solid}
+															size={9}
+														/>
+													)}
+													<span className="truncate">{member.displayName}</span>
+												</div>
+												<div className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
+													{member.subtitle}
+												</div>
 											</div>
 										</div>
+
+										<span
+											className="inline-flex items-center gap-1 text-2xs font-medium px-1.5 py-0.5 rounded border shrink-0"
+											style={{
+												backgroundColor: theme.colors.bgSidebar,
+												borderColor: member.isActive ? statusColor : theme.colors.border,
+												color: statusColor,
+											}}
+											title={member.statusTooltip}
+											data-testid={`crew-roster-member-status-${member.id}`}
+										>
+											<CrewStatusIcon
+												tone={member.statusTone}
+												spinning={member.statusKind === 'working' && !paused}
+												color={statusColor}
+												className="w-2.5 h-2.5"
+											/>
+											<span>{member.statusLabel}</span>
+											{elapsed && <span className="tabular-nums">· {elapsed}</span>}
+										</span>
 									</div>
 
-									<span
-										className="inline-flex items-center gap-1 text-2xs font-medium px-1.5 py-0.5 rounded border shrink-0"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: member.isActive ? statusColor : theme.colors.border,
-											color: statusColor,
-										}}
-										title={member.statusTooltip}
-										data-testid={`crew-roster-member-status-${member.id}`}
+									<div
+										className="flex items-center justify-between gap-2 text-2xs"
+										style={{ color: theme.colors.textDim }}
 									>
-										<CrewStatusIcon
-											tone={member.statusTone}
-											spinning={member.statusKind === 'working' && !paused}
-											color={statusColor}
-											className="w-2.5 h-2.5"
-										/>
-										<span>{member.statusLabel}</span>
-										{elapsed && <span className="tabular-nums">· {elapsed}</span>}
-									</span>
-								</div>
-
-								<div
-									className="flex items-center justify-between gap-2 text-2xs"
-									style={{ color: theme.colors.textDim }}
-								>
-									<span className="truncate">{member.squad}</span>
-									<span className="tabular-nums shrink-0">
-										{txCount > 0
-											? `${txCount} action${txCount === 1 ? '' : 's'}`
-											: member.reviewRounds !== null && member.maxReviewRounds !== null
-												? `R${member.reviewRounds}/${member.maxReviewRounds}`
-												: member.isActive
-													? 'Active now'
-													: 'No actions'}
-									</span>
-								</div>
-							</button>
-						);
-					})}
+										<span className="truncate">{member.squad}</span>
+										<span className="tabular-nums shrink-0">
+											{txCount > 0
+												? `${txCount} action${txCount === 1 ? '' : 's'}`
+												: member.reviewRounds !== null && member.maxReviewRounds !== null
+													? `R${member.reviewRounds}/${member.maxReviewRounds}`
+													: member.isActive
+														? 'Active now'
+														: 'No actions'}
+										</span>
+									</div>
+								</button>
+							);
+						})}
+					</div>
 				</div>
-			</div>
+			)}
 
 			{/* Desk Poke bubble if active */}
 			{activePokeBubble && (
@@ -1068,605 +1140,408 @@ export function CrewSessionRosterTab({
 				</div>
 			)}
 
-			{/* Bottom: Selected Team Member Transactions, Actions & Metadata */}
-			{selectedMember && (
-				<section
-					aria-label={`Agent details for ${selectedMember.displayName}`}
-					className="rounded-lg border p-3 space-y-3"
-					style={{
-						backgroundColor: theme.colors.bgMain,
-						borderColor: selectedMember.isActive
+			{/* Reserved Visual Choreography Stage Slot (wired in CREW-TX-03) */}
+			<div data-testid="crew-choreography-stage-slot">
+				{renderChoreographyStage
+					? renderChoreographyStage({
+							model: choreographyModel,
+							selectedParticipantId: selectedMemberId,
+							hoveredParticipantId,
+							hoveredBeatId,
+							activeBeatId,
+							onSelectParticipant: setSelectedMemberId,
+							onHoverParticipant: setHoveredParticipantId,
+							onHoverBeat: setHoveredBeatId,
+							onSelectBeat: handleSelectBeat,
+						})
+					: null}
+			</div>
+
+			{/* Interactive Stacked Workload Distribution Strip */}
+			<CrewWorkDistributionBar
+				theme={theme}
+				colorBlindMode={colorBlindMode}
+				shares={choreographyModel.workloadShares}
+				hasTokenOrVvMetrics={choreographyModel.hasTokenOrVvMetrics}
+				totalActionCount={choreographyModel.totalActionCount}
+				totalTokens={choreographyModel.totalTokens}
+				totalVvProduced={choreographyModel.totalVvProduced}
+				selectedParticipantId={selectedMemberId}
+				hoveredParticipantId={hoveredParticipantId}
+				onSelectParticipant={setSelectedMemberId}
+				onHoverParticipant={setHoveredParticipantId}
+			/>
+
+			{/* Bottom: Selected Member Metadata Card (when filtered) + Unified Color-Coded Transactions Feed */}
+			<section
+				aria-label={
+					selectedMember
+						? `Agent details and transactions for ${selectedMember.displayName}`
+						: 'All Crew transactions and actions'
+				}
+				className="rounded-lg border p-3 space-y-3"
+				style={{
+					backgroundColor: theme.colors.bgMain,
+					borderTopColor:
+						selectedMember && selectedMember.isActive
 							? (selectedPersonaTokens?.border ?? theme.colors.accent)
 							: theme.colors.border,
-						borderLeftWidth: 3,
-						borderLeftColor: selectedPersonaTokens?.solid ?? theme.colors.accent,
-					}}
-					data-testid="crew-session-roster-inspector"
-				>
-					{/* Member Header + Quick Actions */}
-					<div className="flex flex-wrap items-start justify-between gap-2">
-						<div className="flex items-start gap-2.5 min-w-0">
-							{selectedMember.kind === 'tab' ? (
-								<div
-									className="w-9 h-9 rounded-full border flex items-center justify-center shrink-0"
-									style={{
-										backgroundColor: theme.colors.bgSidebar,
-										borderColor: selectedMember.isActive
-											? theme.colors.accent
-											: theme.colors.border,
-									}}
-								>
-									<Bot
-										className="w-4 h-4"
-										style={{
-											color: selectedMember.isActive ? theme.colors.accent : theme.colors.textDim,
-										}}
-										aria-hidden="true"
-									/>
-								</div>
-							) : (
-								<CrewAvatar
-									profile={{
-										id: selectedMember.personaId ?? selectedMember.id,
-										displayName: selectedMember.displayName,
-										squad: selectedMember.squad,
-										avatarDataUrl: selectedMember.avatarDataUrl,
-									}}
-									theme={theme}
-									colorBlindMode={colorBlindMode}
-									size={36}
-								/>
-							)}
-
-							<div className="min-w-0 space-y-0.5">
-								<div className="flex flex-wrap items-center gap-1.5">
-									<h3
-										className="text-sm font-semibold truncate"
-										style={{ color: theme.colors.textMain }}
-										data-testid="crew-roster-inspector-name"
-									>
-										{selectedMember.displayName}
-									</h3>
-									<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
-										({selectedMember.subtitle})
-									</span>
-									<span
-										className="inline-flex items-center gap-1 text-2xs font-semibold px-1.5 py-0.5 rounded border"
-										style={{
-											backgroundColor: theme.colors.bgSidebar,
-											borderColor: selectedMember.isActive
-												? selectedStatusColor
-												: theme.colors.border,
-											color: selectedStatusColor,
-										}}
-									>
-										<CrewStatusIcon
-											tone={selectedMember.statusTone}
-											spinning={selectedMember.statusKind === 'working' && !paused}
-											color={selectedStatusColor}
-											className="w-2.5 h-2.5"
-										/>
-										<span>{selectedMember.statusLabel}</span>
-										{selectedElapsed && <span className="tabular-nums">· {selectedElapsed}</span>}
-									</span>
-								</div>
-								<p className="text-xs" style={{ color: theme.colors.textDim }}>
-									{selectedMember.roleSummary}
-								</p>
-							</div>
-						</div>
-
-						<div className="flex flex-wrap items-center gap-1.5 shrink-0">
-							{selectedMember.profile && onDeskPoke && banterEnabled && (
-								<button
-									type="button"
-									onClick={() => onDeskPoke(selectedMember.profile!)}
-									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-roster-inspector-poke-btn"
-								>
-									<MessageSquare className="w-3 h-3" aria-hidden="true" />
-									Poke
-								</button>
-							)}
-							{selectedMember.personaId && onOpenDossier && (
-								<button
-									type="button"
-									onClick={() => onOpenDossier(selectedMember.personaId!)}
-									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
-									style={{
-										backgroundColor: theme.colors.bgActivity,
-										borderColor: theme.colors.border,
-										color: theme.colors.textMain,
-									}}
-									data-testid="crew-roster-inspector-dossier-btn"
-								>
-									<UserRound className="w-3 h-3" aria-hidden="true" />
-									Dossier
-								</button>
-							)}
-							{selectedMember.sessionId && onJumpToTab && (
-								<button
-									type="button"
-									onClick={() =>
-										onJumpToTab(selectedMember.sessionId!, selectedMember.tabId ?? undefined)
-									}
-									className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium"
-									style={{
-										backgroundColor: theme.colors.accent,
-										color: theme.colors.accentForeground,
-									}}
-									data-testid="crew-roster-inspector-open-tab-btn"
-								>
-									<ExternalLink className="w-3 h-3" aria-hidden="true" />
-									{selectedMember.tabId ? 'Open Tab' : 'Jump to Session'}
-								</button>
-							)}
-						</div>
-					</div>
-
-					{/* Metadata Strip (only non-empty real facts) */}
-					<div
-						className="flex flex-wrap items-center gap-2 text-2xs"
-						data-testid="crew-roster-inspector-metadata"
-					>
-						<span
-							className="px-2 py-1 rounded border"
-							style={{
-								backgroundColor: theme.colors.bgSidebar,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
-							}}
-						>
-							<span style={{ color: theme.colors.textDim }}>Squad: </span>
-							{selectedMember.squad}
-						</span>
-						{selectedMember.providerLabel && (
-							<span
-								className="px-2 py-1 rounded border"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								<span style={{ color: theme.colors.textDim }}>Provider: </span>
-								{selectedMember.providerLabel}
-								{selectedMember.modelLabel
-									? ` · ${sanitizeBoardDisplayText(selectedMember.modelLabel)}`
-									: ''}
-							</span>
-						)}
-						{selectedMember.tabName && (
-							<span
-								className="px-2 py-1 rounded border"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								<span style={{ color: theme.colors.textDim }}>Tab: </span>
-								{selectedMember.tabName}
-							</span>
-						)}
-						{detectionLabel && (
-							<span
-								className="inline-flex items-center gap-1 px-2 py-1 rounded border"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								<Sparkles
-									className="w-2.5 h-2.5"
-									style={{ color: theme.colors.accent }}
-									aria-hidden="true"
-								/>
-								{detectionLabel}
-							</span>
-						)}
-						{selectedMember.rigorLevel && (
-							<span
-								className="px-2 py-1 rounded border"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								<span style={{ color: theme.colors.textDim }}>Rigor: </span>
-								{selectedMember.rigorLevel}
-							</span>
-						)}
-						{selectedMember.tokensTotal > 0 && (
-							<span
-								className="px-2 py-1 rounded border tabular-nums font-mono"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								{formatTokensCompact(selectedMember.tokensTotal)} tok
-							</span>
-						)}
-						{selectedMember.costUsd !== null && (
-							<span
-								className="px-2 py-1 rounded border tabular-nums font-mono"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								{formatCost(selectedMember.costUsd)}
-							</span>
-						)}
-						{selectedMember.vvProduced !== null && selectedMember.vvProduced > 0 && (
-							<span
-								className="px-2 py-1 rounded border tabular-nums font-medium"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: getCrewSemanticColor('success', theme, colorBlindMode),
-								}}
-							>
-								+{selectedMember.vvProduced} VV
-							</span>
-						)}
-						{selectedMember.reviewRounds !== null && selectedMember.maxReviewRounds !== null && (
-							<span
-								className="px-2 py-1 rounded border tabular-nums"
-								style={{
-									backgroundColor: theme.colors.bgSidebar,
-									borderColor: theme.colors.border,
-									color: theme.colors.textMain,
-								}}
-							>
-								Review R{selectedMember.reviewRounds}/{selectedMember.maxReviewRounds}
-							</span>
-						)}
-						{selectedMember.crewBadgeLabel && (
-							<span
-								className="inline-flex items-center gap-1 px-2 py-1 rounded border font-medium"
-								style={{
-									backgroundColor: theme.colors.accentDim,
-									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
-								}}
-							>
-								<Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
-								{selectedMember.crewBadgeLabel}
-							</span>
-						)}
-					</div>
-
-					{/* Owned Paths / Verifies Handles (when FlashMob slice metadata exists) */}
-					{(selectedMember.ownedPaths.length > 0 || selectedMember.checksHandles.length > 0) && (
-						<div className="flex flex-wrap items-center gap-1.5 text-2xs">
-							{selectedMember.ownedPaths.length > 0 && (
-								<>
-									<span className="font-semibold" style={{ color: theme.colors.textDim }}>
-										Owned paths:
-									</span>
-									{selectedMember.ownedPaths.map((p) => (
-										<span
-											key={p}
-											className="font-mono px-1.5 py-0.5 rounded border"
-											style={{
-												backgroundColor: theme.colors.bgSidebar,
-												borderColor: theme.colors.border,
-												color: theme.colors.textMain,
-											}}
-										>
-											{sanitizeBoardDisplayText(p)}
-										</span>
-									))}
-								</>
-							)}
-							{selectedMember.checksHandles.length > 0 && (
-								<>
-									<span className="font-semibold" style={{ color: theme.colors.textDim }}>
-										Verifies:
-									</span>
-									<span style={{ color: theme.colors.textMain }}>
-										{selectedMember.checksHandles.join(', ')}
-									</span>
-								</>
-							)}
-						</div>
-					)}
-
-					{/* Current / Latest Task */}
-					{selectedMember.currentTask && (
+					borderRightColor:
+						selectedMember && selectedMember.isActive
+							? (selectedPersonaTokens?.border ?? theme.colors.accent)
+							: theme.colors.border,
+					borderBottomColor:
+						selectedMember && selectedMember.isActive
+							? (selectedPersonaTokens?.border ?? theme.colors.accent)
+							: theme.colors.border,
+					borderLeftWidth: selectedMember ? 3 : 1,
+					borderLeftColor: selectedMember
+						? (selectedPersonaTokens?.solid ?? theme.colors.accent)
+						: theme.colors.border,
+				}}
+				data-testid="crew-session-roster-inspector"
+			>
+				{!selectedMember &&
+					choreographyModel.mode !== 'empty' &&
+					choreographyModel.missionTitle && (
 						<div
 							className="rounded border px-2.5 py-1.5 text-xs space-y-0.5"
 							style={{
 								backgroundColor: theme.colors.bgSidebar,
 								borderColor: theme.colors.border,
 							}}
+							data-testid="crew-roster-all-crew-mission"
 						>
 							<div
 								className="text-2xs font-semibold uppercase tracking-wide"
 								style={{ color: theme.colors.textDim }}
 							>
-								{selectedMember.isActive ? 'Current Task' : 'Latest Task'}
+								Active Mission
 							</div>
-							<div className="break-words" style={{ color: theme.colors.textMain }}>
-								{selectedMember.currentTask}
+							<div className="break-words font-medium" style={{ color: theme.colors.textMain }}>
+								{choreographyModel.missionTitle}
 							</div>
 						</div>
 					)}
 
-					{/* Transactions & Actions Feed */}
-					<div className="space-y-2" data-testid="crew-roster-inspector-transactions">
-						<div className="flex items-center justify-between gap-2 text-2xs">
-							<span
-								className="font-semibold uppercase tracking-wide inline-flex items-center gap-1"
-								style={{ color: theme.colors.textDim }}
-							>
-								<Wrench className="w-3 h-3" aria-hidden="true" />
-								Transactions &amp; Actions ({totalTransactions})
-							</span>
-							{totalTransactions > 0 && (
-								<span style={{ color: theme.colors.textDim }}>Click row to expand details</span>
-							)}
+				{selectedMember && (
+					<div className="space-y-3 pb-3 border-b" style={{ borderColor: theme.colors.border }}>
+						{/* Member Header + Quick Actions */}
+						<div className="flex flex-wrap items-start justify-between gap-2">
+							<div className="flex items-start gap-2.5 min-w-0">
+								{selectedMember.kind === 'tab' ? (
+									<div
+										className="w-9 h-9 rounded-full border flex items-center justify-center shrink-0"
+										style={{
+											backgroundColor: selectedPersonaTokens?.tint ?? theme.colors.bgSidebar,
+											borderColor: selectedPersonaTokens?.border ?? theme.colors.border,
+										}}
+									>
+										<Bot
+											className="w-4 h-4"
+											style={{
+												color: selectedPersonaTokens?.text ?? theme.colors.textDim,
+											}}
+											aria-hidden="true"
+										/>
+									</div>
+								) : (
+									<CrewAvatar
+										profile={{
+											id: selectedMember.personaId ?? selectedMember.id,
+											displayName: selectedMember.displayName,
+											squad: selectedMember.squad,
+											avatarDataUrl: selectedMember.avatarDataUrl,
+										}}
+										theme={theme}
+										colorBlindMode={colorBlindMode}
+										size={36}
+									/>
+								)}
+
+								<div className="min-w-0 space-y-0.5">
+									<div className="flex flex-wrap items-center gap-1.5">
+										<h3
+											className="text-sm font-semibold truncate"
+											style={{ color: theme.colors.textMain }}
+											data-testid="crew-roster-inspector-name"
+										>
+											{selectedMember.displayName}
+										</h3>
+										<span className="text-xs truncate" style={{ color: theme.colors.textDim }}>
+											({selectedMember.subtitle})
+										</span>
+										<span
+											className="inline-flex items-center gap-1 text-2xs font-semibold px-1.5 py-0.5 rounded border"
+											style={{
+												backgroundColor: theme.colors.bgSidebar,
+												borderColor: selectedMember.isActive
+													? selectedStatusColor
+													: theme.colors.border,
+												color: selectedStatusColor,
+											}}
+										>
+											<CrewStatusIcon
+												tone={selectedMember.statusTone}
+												spinning={selectedMember.statusKind === 'working' && !paused}
+												color={selectedStatusColor}
+												className="w-2.5 h-2.5"
+											/>
+											<span>{selectedMember.statusLabel}</span>
+											{selectedElapsed && <span className="tabular-nums">· {selectedElapsed}</span>}
+										</span>
+									</div>
+									<p className="text-xs" style={{ color: theme.colors.textDim }}>
+										{selectedMember.roleSummary}
+									</p>
+								</div>
+							</div>
+
+							<div className="flex flex-wrap items-center gap-1.5 shrink-0">
+								{selectedMember.profile && onDeskPoke && banterEnabled && (
+									<button
+										type="button"
+										onClick={() => onDeskPoke(selectedMember.profile!)}
+										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-roster-inspector-poke-btn"
+									>
+										<MessageSquare className="w-3 h-3" aria-hidden="true" />
+										Poke
+									</button>
+								)}
+								{selectedMember.personaId && onOpenDossier && (
+									<button
+										type="button"
+										onClick={() => onOpenDossier(selectedMember.personaId!)}
+										className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
+										style={{
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: theme.colors.border,
+											color: theme.colors.textMain,
+										}}
+										data-testid="crew-roster-inspector-dossier-btn"
+									>
+										<UserRound className="w-3 h-3" aria-hidden="true" />
+										Dossier
+									</button>
+								)}
+								{selectedMember.sessionId && onJumpToTab && (
+									<button
+										type="button"
+										onClick={() =>
+											onJumpToTab(selectedMember.sessionId!, selectedMember.tabId ?? undefined)
+										}
+										className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-medium cursor-pointer"
+										style={{
+											backgroundColor: theme.colors.accent,
+											color: theme.colors.accentForeground,
+										}}
+										data-testid="crew-roster-inspector-open-tab-btn"
+									>
+										<ExternalLink className="w-3 h-3" aria-hidden="true" />
+										{selectedMember.tabId ? 'Open Tab' : 'Jump to Session'}
+									</button>
+								)}
+							</div>
 						</div>
 
-						{totalTransactions === 0 ? (
-							<div
-								className="rounded border px-3 py-2 text-xs"
+						{/* Metadata Strip (only non-empty real facts) */}
+						<div
+							className="flex flex-wrap items-center gap-2 text-2xs"
+							data-testid="crew-roster-inspector-metadata"
+						>
+							<span
+								className="px-2 py-1 rounded border"
 								style={{
 									backgroundColor: theme.colors.bgSidebar,
 									borderColor: theme.colors.border,
-									color: theme.colors.textDim,
+									color: theme.colors.textMain,
 								}}
-								data-testid="crew-roster-inspector-empty-tx"
 							>
-								No transactions or tool actions recorded for {selectedMember.displayName} in this
-								session yet.
+								<span style={{ color: theme.colors.textDim }}>Squad: </span>
+								{selectedMember.squad}
+							</span>
+							{selectedMember.providerLabel && (
+								<span
+									className="px-2 py-1 rounded border"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									<span style={{ color: theme.colors.textDim }}>Provider: </span>
+									{selectedMember.providerLabel}
+									{selectedMember.modelLabel
+										? ` · ${sanitizeBoardDisplayText(selectedMember.modelLabel)}`
+										: ''}
+								</span>
+							)}
+							{selectedMember.tabName && (
+								<span
+									className="px-2 py-1 rounded border"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									<span style={{ color: theme.colors.textDim }}>Tab: </span>
+									{selectedMember.tabName}
+								</span>
+							)}
+							{detectionLabel && (
+								<span
+									className="inline-flex items-center gap-1 px-2 py-1 rounded border"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									<Sparkles
+										className="w-2.5 h-2.5"
+										style={{ color: theme.colors.accent }}
+										aria-hidden="true"
+									/>
+									{detectionLabel}
+								</span>
+							)}
+							{selectedMember.rigorLevel && (
+								<span
+									className="px-2 py-1 rounded border"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									<span style={{ color: theme.colors.textDim }}>Rigor: </span>
+									{selectedMember.rigorLevel}
+								</span>
+							)}
+							{selectedMember.tokensTotal > 0 && (
+								<span
+									className="px-2 py-1 rounded border tabular-nums font-mono"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									{formatTokensCompact(selectedMember.tokensTotal)} tok
+								</span>
+							)}
+							{selectedMember.costUsd !== null && (
+								<span
+									className="px-2 py-1 rounded border tabular-nums font-mono"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									{formatCost(selectedMember.costUsd)}
+								</span>
+							)}
+							{selectedMember.vvProduced !== null && selectedMember.vvProduced > 0 && (
+								<span
+									className="px-2 py-1 rounded border tabular-nums font-medium"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: getCrewSemanticColor('success', theme, colorBlindMode),
+									}}
+								>
+									+{selectedMember.vvProduced} VV
+								</span>
+							)}
+							{selectedMember.reviewRounds !== null && selectedMember.maxReviewRounds !== null && (
+								<span
+									className="px-2 py-1 rounded border tabular-nums"
+									style={{
+										backgroundColor: theme.colors.bgSidebar,
+										borderColor: theme.colors.border,
+										color: theme.colors.textMain,
+									}}
+								>
+									Review R{selectedMember.reviewRounds}/{selectedMember.maxReviewRounds}
+								</span>
+							)}
+							{selectedMember.crewBadgeLabel && (
+								<span
+									className="inline-flex items-center gap-1 px-2 py-1 rounded border font-medium"
+									style={{
+										backgroundColor: theme.colors.accentDim,
+										borderColor: theme.colors.accent,
+										color: theme.colors.accent,
+									}}
+								>
+									<Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
+									{selectedMember.crewBadgeLabel}
+								</span>
+							)}
+						</div>
+
+						{/* Owned Paths / Verifies Handles */}
+						{(selectedMember.ownedPaths.length > 0 || selectedMember.checksHandles.length > 0) && (
+							<div className="flex flex-wrap items-center gap-1.5 text-2xs">
+								{selectedMember.ownedPaths.length > 0 && (
+									<>
+										<span className="font-semibold" style={{ color: theme.colors.textDim }}>
+											Owned paths:
+										</span>
+										{selectedMember.ownedPaths.map((p) => (
+											<span
+												key={p}
+												className="font-mono px-1.5 py-0.5 rounded border"
+												style={{
+													backgroundColor: theme.colors.bgSidebar,
+													borderColor: theme.colors.border,
+													color: theme.colors.textMain,
+												}}
+											>
+												{sanitizeBoardDisplayText(p)}
+											</span>
+										))}
+									</>
+								)}
+								{selectedMember.checksHandles.length > 0 && (
+									<>
+										<span className="font-semibold" style={{ color: theme.colors.textDim }}>
+											Verifies:
+										</span>
+										<span style={{ color: theme.colors.textMain }}>
+											{selectedMember.checksHandles.join(', ')}
+										</span>
+									</>
+								)}
 							</div>
-						) : (
-							<div className="space-y-2">
-								{/* Tool Invocations & Commands */}
-								{selectedMember.toolInvocations.length > 0 && (
-									<ul className="space-y-1 max-h-64 overflow-y-auto">
-										{selectedMember.toolInvocations.map((inv) => {
-											const isOpen = expandedToolIds.has(inv.id);
-											const evColor =
-												inv.status === 'failed'
-													? getCrewSemanticColor('error', theme, colorBlindMode)
-													: inv.status === 'completed'
-														? getCrewSemanticColor('success', theme, colorBlindMode)
-														: theme.colors.accent;
-											const hasExpandableDetail = Boolean(
-												inv.outputPreview ||
-												(inv.commandOrDetail && inv.commandOrDetail.length > 60) ||
-												inv.description
-											);
-											const inlineDetail =
-												inv.target || inv.commandOrDetail || inv.description || '';
+						)}
 
-											return (
-												<li
-													key={inv.id}
-													className="rounded border text-2xs"
-													style={{
-														backgroundColor: theme.colors.bgSidebar,
-														borderColor:
-															inv.status === 'running' ? theme.colors.accent : theme.colors.border,
-													}}
-												>
-													<button
-														type="button"
-														onClick={() => hasExpandableDetail && toggleToolExpanded(inv.id)}
-														className={`w-full flex items-center gap-1.5 px-2.5 py-1.5 text-left ${
-															hasExpandableDetail ? 'cursor-pointer' : 'cursor-default'
-														}`}
-														style={{ color: theme.colors.textMain }}
-													>
-														{inv.status === 'failed' ? (
-															<AlertTriangle
-																className="w-3 h-3 shrink-0"
-																style={{ color: evColor }}
-																aria-hidden="true"
-															/>
-														) : inv.status === 'completed' ? (
-															<CheckCircle2
-																className="w-3 h-3 shrink-0"
-																style={{ color: evColor }}
-																aria-hidden="true"
-															/>
-														) : (
-															<Loader2
-																className={`w-3 h-3 shrink-0 ${paused ? '' : 'animate-spin'}`}
-																style={{ color: evColor }}
-																aria-hidden="true"
-															/>
-														)}
-														<span className="font-semibold shrink-0">{inv.verb}</span>
-														{inlineDetail && (
-															<>
-																{' '}
-																<span
-																	className={`truncate flex-1 ${inv.targetIsCode ? 'font-mono' : ''}`}
-																	style={{ color: theme.colors.textMain }}
-																	title={inv.commandOrDetail ?? inlineDetail}
-																>
-																	{inlineDetail}
-																</span>
-															</>
-														)}
-														<span
-															className="tabular-nums shrink-0"
-															style={{ color: theme.colors.textDim }}
-														>
-															{formatRelativeTime(inv.timestamp)}
-														</span>
-														{hasExpandableDetail &&
-															(isOpen ? (
-																<ChevronDown
-																	className="w-3 h-3 shrink-0"
-																	style={{ color: theme.colors.textDim }}
-																/>
-															) : (
-																<ChevronRight
-																	className="w-3 h-3 shrink-0"
-																	style={{ color: theme.colors.textDim }}
-																/>
-															))}
-													</button>
-
-													{isOpen && hasExpandableDetail && (
-														<div
-															className="px-2.5 pb-2 pt-1 border-t space-y-1 font-mono text-2xs"
-															style={{
-																borderColor: theme.colors.border,
-																color: theme.colors.textMain,
-															}}
-														>
-															{inv.description && (
-																<div className="font-sans" style={{ color: theme.colors.textDim }}>
-																	{inv.description}
-																</div>
-															)}
-															{inv.commandOrDetail && (
-																<pre
-																	className="whitespace-pre-wrap break-all rounded px-2 py-1"
-																	style={{ backgroundColor: theme.colors.bgMain }}
-																>
-																	{inv.commandOrDetail}
-																</pre>
-															)}
-															{inv.outputPreview && (
-																<pre
-																	className="whitespace-pre-wrap break-words rounded px-2 py-1 max-h-32 overflow-y-auto"
-																	style={{
-																		backgroundColor: theme.colors.bgMain,
-																		color: theme.colors.textDim,
-																	}}
-																>
-																	{inv.outputPreview}
-																</pre>
-															)}
-														</div>
-													)}
-												</li>
-											);
-										})}
-									</ul>
-								)}
-
-								{/* Board Handoffs & Wire Envelopes for this member */}
-								{selectedMember.boardSteps.length > 0 && (
-									<div className="space-y-1">
-										<div
-											className="text-2xs font-semibold uppercase tracking-wide inline-flex items-center gap-1"
-											style={{ color: theme.colors.textDim }}
-										>
-											<FileText className="w-3 h-3" aria-hidden="true" />
-											Board Handoffs ({selectedMember.boardSteps.length})
-										</div>
-										<ul className="space-y-1 max-h-48 overflow-y-auto">
-											{selectedMember.boardSteps.map((step) => {
-												const isOpen = expandedStepIndices.has(step.stepIndex);
-												const verdictColor =
-													step.verdict === 'pass'
-														? getCrewSemanticColor('success', theme, colorBlindMode)
-														: step.verdict === 'reject' || step.verdict === 'blocked'
-															? getCrewSemanticColor('error', theme, colorBlindMode)
-															: theme.colors.textDim;
-												const safeSummary = sanitizeBoardDisplayText(step.summary);
-												const safeWire = step.wireTag
-													? sanitizeBoardDisplayText(step.wireTag)
-													: step.kind;
-
-												return (
-													<li
-														key={`${step.stepIndex}-${step.postNumber ?? 'live'}`}
-														className="rounded border text-2xs"
-														style={{
-															backgroundColor: theme.colors.bgSidebar,
-															borderColor: theme.colors.border,
-														}}
-													>
-														<button
-															type="button"
-															onClick={() => toggleStepExpanded(step.stepIndex)}
-															aria-expanded={isOpen}
-															className="w-full flex items-center gap-2 px-2.5 py-1.5 text-left"
-														>
-															{isOpen ? (
-																<ChevronDown
-																	className="w-3 h-3 shrink-0"
-																	style={{ color: theme.colors.textDim }}
-																/>
-															) : (
-																<ChevronRight
-																	className="w-3 h-3 shrink-0"
-																	style={{ color: theme.colors.textDim }}
-																/>
-															)}
-															<span
-																className="tabular-nums shrink-0"
-																style={{ color: theme.colors.textDim }}
-															>
-																{step.postNumber !== null
-																	? `#${step.postNumber}`
-																	: `S${step.stepIndex + 1}`}
-															</span>
-															<span
-																className="font-mono px-1.5 py-0.5 rounded border shrink-0"
-																style={{
-																	borderColor: verdictColor,
-																	color: verdictColor,
-																	backgroundColor: theme.colors.bgMain,
-																}}
-															>
-																{safeWire}
-															</span>
-															<span className="shrink-0" style={{ color: theme.colors.textDim }}>
-																{step.fromNodeId} -&gt; {step.toNodeId}
-															</span>
-															<span
-																className="truncate flex-1"
-																style={{ color: theme.colors.textMain }}
-															>
-																{safeSummary}
-															</span>
-														</button>
-														{isOpen && (
-															<div
-																className="px-3 pb-2 pt-1 border-t space-y-1"
-																style={{
-																	borderColor: theme.colors.border,
-																	color: theme.colors.textMain,
-																}}
-															>
-																<p className="whitespace-pre-wrap break-words">{safeSummary}</p>
-																<div
-																	className="flex flex-wrap gap-3 tabular-nums"
-																	style={{ color: theme.colors.textDim }}
-																>
-																	<span>Verdict: {step.verdict}</span>
-																	{step.latencyMs !== null && (
-																		<span>Latency: {Math.round(step.latencyMs)}ms</span>
-																	)}
-																</div>
-															</div>
-														)}
-													</li>
-												);
-											})}
-										</ul>
-									</div>
-								)}
+						{/* Current / Latest Task */}
+						{selectedMember.currentTask && (
+							<div
+								className="rounded border px-2.5 py-1.5 text-xs space-y-0.5"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+								}}
+							>
+								<div
+									className="text-2xs font-semibold uppercase tracking-wide"
+									style={{ color: theme.colors.textDim }}
+								>
+									{selectedMember.isActive ? 'Current Task' : 'Latest Task'}
+								</div>
+								<div className="break-words" style={{ color: theme.colors.textMain }}>
+									{selectedMember.currentTask}
+								</div>
 							</div>
 						)}
 
@@ -1730,8 +1605,25 @@ export function CrewSessionRosterTab({
 							</div>
 						)}
 					</div>
-				</section>
-			)}
+				)}
+
+				{/* Unified Color-Coded Transactions & Actions Feed (All Crew default or filtered) */}
+				<CrewTransactionsFeed
+					theme={theme}
+					colorBlindMode={colorBlindMode}
+					paused={paused}
+					beats={choreographyModel.beats}
+					participants={choreographyModel.allParticipants}
+					selectedParticipantId={selectedMemberId}
+					selectedParticipantLabel={selectedParticipantLabel}
+					onClearParticipantFilter={() => setSelectedMemberId(null)}
+					hoveredBeatId={hoveredBeatId}
+					activeBeatId={activeBeatId}
+					hoveredParticipantId={hoveredParticipantId}
+					onHoverBeat={setHoveredBeatId}
+					onSelectBeat={handleSelectBeat}
+				/>
+			</section>
 		</div>
 	);
 }

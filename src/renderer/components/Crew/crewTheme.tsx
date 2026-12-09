@@ -555,6 +555,7 @@ export function CrewPersonaGlyph({
 export function CrewPersonaBadge({
 	personaId,
 	displayName,
+	avatarDataUrl = null,
 	theme,
 	colorBlindMode,
 	showGlyph = false,
@@ -563,15 +564,23 @@ export function CrewPersonaBadge({
 }: {
 	personaId: string | null;
 	displayName: string;
+	avatarDataUrl?: string | null;
 	theme: Theme;
 	colorBlindMode: boolean;
 	showGlyph?: boolean;
 	compact?: boolean;
 	className?: string;
 }) {
+	const [imgFailed, setImgFailed] = useState(false);
 	const tokens = getCrewPersonaTokens(personaId, theme, colorBlindMode);
-	const initials = getPersonaInitials(displayName);
+	const safeName = sanitizeBoardDisplayText(displayName) || 'Crew';
+	const initials = getPersonaInitials(safeName);
 	const renderGlyph = colorBlindMode || showGlyph;
+	const iconSize = compact ? 15 : 18;
+	const safeAvatarUrl =
+		!imgFailed && typeof avatarDataUrl === 'string' && avatarDataUrl.startsWith('data:image/')
+			? avatarDataUrl
+			: null;
 
 	return (
 		<span
@@ -585,14 +594,26 @@ export function CrewPersonaBadge({
 			}}
 			data-testid={`crew-persona-badge-${(personaId ?? 'shared').toLowerCase()}`}
 		>
-			{renderGlyph ? (
+			{renderGlyph && (
 				<CrewPersonaGlyph kind={tokens.glyphKind} color={tokens.solid} size={compact ? 9 : 10} />
-			) : (
+			)}
+			{safeAvatarUrl ? (
+				<img
+					src={safeAvatarUrl}
+					alt=""
+					aria-hidden="true"
+					width={iconSize}
+					height={iconSize}
+					onError={() => setImgFailed(true)}
+					className="rounded-sm shrink-0 object-cover"
+					style={{ width: iconSize, height: iconSize }}
+				/>
+			) : !renderGlyph ? (
 				<span
 					className="inline-flex items-center justify-center rounded-sm font-bold shrink-0"
 					style={{
-						width: compact ? 14 : 16,
-						height: compact ? 14 : 16,
+						width: iconSize,
+						height: iconSize,
 						fontSize: compact ? 8 : 9,
 						backgroundColor: tokens.solid,
 						color: readableTextOn(theme.colors.bgMain, [tokens.solid], AA_CONTRAST),
@@ -601,8 +622,8 @@ export function CrewPersonaBadge({
 				>
 					{initials}
 				</span>
-			)}
-			<span className="truncate">{displayName}</span>
+			) : null}
+			<span className="truncate">{safeName}</span>
 		</span>
 	);
 }

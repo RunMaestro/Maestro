@@ -695,7 +695,14 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 		expect(screen.getByTestId('crew-roster-member-neckbeard').textContent).toContain('Working');
 		expect(screen.getByTestId('crew-roster-member-hipster').textContent).toContain('Available');
 
-		// Active NeckBeard is inspected below with both tool invocations and board handoffs
+		// Defaults to All Crew combined Transactions & Actions view showing NeckBeard's handoff
+		expect(screen.getByTestId('crew-tx-all-crew-badge')).toBeTruthy();
+		expect(screen.getByTestId('crew-roster-inspector-transactions').textContent).toContain(
+			'Implemented PKCE verifier check'
+		);
+
+		// Click NeckBeard -> solos NeckBeard metadata card and transactions
+		fireEvent.click(screen.getByTestId('crew-roster-member-neckbeard'));
 		expect(screen.getByTestId('crew-roster-inspector-name').textContent).toBe('NeckBeard');
 		expect(screen.getByTestId('crew-roster-inspector-transactions').textContent).toContain(
 			'Implemented PKCE verifier check'
