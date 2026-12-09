@@ -54,6 +54,17 @@ import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 
 export type CrewModalTab = 'stage' | 'roster' | 'watercooler';
 export type CrewDiagramView = 'sequence' | 'activity';
+export type CrewChoreographyLayout = 'atelier' | 'pneumatic' | 'score' | 'diorama';
+
+export const CREW_CHOREOGRAPHY_LAYOUTS: readonly CrewChoreographyLayout[] = [
+	'atelier',
+	'pneumatic',
+	'score',
+	'diorama',
+] as const;
+
+export const CREW_TX_VISUAL_LAYOUT_KEY = 'maestro.crew.txVisualLayout';
+export const CREW_TX_VISUAL_COLLAPSED_KEY = 'maestro.crew.txVisualCollapsed';
 
 export interface CrewPokeBubble {
 	personaId: string;
@@ -64,6 +75,21 @@ export interface CrewPokeBubble {
 
 const CREW_FLOATING_KEY = 'maestro.crew.floating';
 const CREW_FLOAT_POS_KEY = 'maestro.crew.floatingPosition';
+
+function isCrewChoreographyLayout(value: unknown): value is CrewChoreographyLayout {
+	return (
+		typeof value === 'string' && (CREW_CHOREOGRAPHY_LAYOUTS as readonly string[]).includes(value)
+	);
+}
+
+export function readStoredTxVisualLayout(): CrewChoreographyLayout {
+	const raw = safeStorageGet(CREW_TX_VISUAL_LAYOUT_KEY);
+	return isCrewChoreographyLayout(raw) ? raw : 'score';
+}
+
+export function readStoredTxVisualCollapsed(): boolean {
+	return safeStorageGet(CREW_TX_VISUAL_COLLAPSED_KEY) === 'true';
+}
 
 function readStoredFloating(): boolean {
 	return safeStorageGet(CREW_FLOATING_KEY) === 'true';
@@ -95,7 +121,15 @@ function formatSetupIpcError(err: unknown): string {
 
 /** Sandboxed sample roster used strictly in the empty-state Sample Run preview. */
 export function buildSampleCrewRoster(): CrewPersonaProfile[] {
-	const sampleIds = ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'];
+	const sampleIds = [
+		'headhoncho',
+		'rainmaker',
+		'propellerhead',
+		'neckbeard',
+		'hipster',
+		'measureup',
+		'edgelord',
+	];
 	return CREW_BUILTIN_PERSONA_CATALOG.map((entry, idx) => {
 		const engaged = sampleIds.includes(entry.id);
 		return {
@@ -118,7 +152,7 @@ export function buildSampleCrewRoster(): CrewPersonaProfile[] {
 			installed: engaged,
 			hired: engaged,
 			engagementStatus:
-				entry.id === 'hipster' || entry.id === 'neckbeard'
+				entry.id === 'hipster' || entry.id === 'neckbeard' || entry.id === 'measureup'
 					? 'engaged'
 					: entry.id === 'edgelord'
 						? 'verifying'
@@ -145,21 +179,38 @@ export function buildSampleCrewTask(): CrewTaskSession {
 		flashmobSlug: 'sample-crew-run',
 		effortId: 'sample-effort-1',
 		provenance: 'flashmob_telemetry',
-		title: 'Sample FlashMob: Build Resilient Payment Webhook Handler',
-		promptPreview: 'Design, implement, verify, and red-team idempotent webhook processing.',
-		status: 'running',
-		progressPct: 68,
-		engagedPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
-		hiredPersonaIds: ['rainmaker', 'propellerhead', 'neckbeard', 'hipster', 'edgelord'],
-		tokensInput: 31_400,
-		tokensOutput: 12_800,
-		tokensCacheRead: 18_000,
-		tokensCacheWrite: 4_200,
-		costUsd: 0.34,
-		vvProduced: 38,
-		startedAtMs: now - 245_000,
+		title: 'Sample FlashMob: Ship OAuth2 PKCE + Passkey Login',
+		promptPreview:
+			'Replace password-only sign-in with RFC 7636 S256 OAuth2 PKCE and discoverable WebAuthn passkeys across desktop and mobile.',
+		status: 'completed',
+		progressPct: 100,
+		engagedPersonaIds: [
+			'headhoncho',
+			'rainmaker',
+			'propellerhead',
+			'neckbeard',
+			'hipster',
+			'measureup',
+			'edgelord',
+		],
+		hiredPersonaIds: [
+			'headhoncho',
+			'rainmaker',
+			'propellerhead',
+			'neckbeard',
+			'hipster',
+			'measureup',
+			'edgelord',
+		],
+		tokensInput: 38_600,
+		tokensOutput: 15_400,
+		tokensCacheRead: 21_200,
+		tokensCacheWrite: 4_800,
+		costUsd: 0.41,
+		vvProduced: 44,
+		startedAtMs: now - 222_000,
 		updatedAtMs: now - 2_000,
-		endedAtMs: null,
+		endedAtMs: now - 2_000,
 		boardAuditGates: {
 			disjointOwnership: 'pass',
 			verified1to4: 'pass',
@@ -176,74 +227,184 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 		{
 			stepIndex: 0,
 			postNumber: 1,
-			fromNodeId: 'coordinator',
-			toNodeId: 'rainmaker',
+			fromNodeId: 'user',
+			toNodeId: 'coordinator',
 			kind: 'brief',
-			wireTag: '[RAINMAKER-TASK]',
-			summary: 'Scope webhook idempotency cutline and drop speculative replay UI.',
-			verdict: 'pass',
-			timestampMs: now - 220_000,
-			latencyMs: 14_200,
+			wireTag: '[CREW-DRAFT]',
+			summary:
+				'Dispatched mission: Ship OAuth2 PKCE + Passkey Login across desktop and mobile web with zero active-session regression.',
+			verdict: 'info',
+			timestampMs: now - 222_000,
+			latencyMs: 0,
 		},
 		{
 			stepIndex: 1,
 			postNumber: 2,
 			fromNodeId: 'rainmaker',
-			toNodeId: 'propellerhead',
-			kind: 'handoff',
-			wireTag: '[PROPELLERHEAD-SPEC]',
-			summary: 'Partitioned disjoint slices: signature verifier, ledger write, status view.',
+			toNodeId: 'coordinator',
+			kind: 'brief',
+			wireTag: '[RAINMAKER-TASK]',
+			summary:
+				'Locked 80% cutline: scoped v1 to PKCE S256 + discoverable WebAuthn passkeys; deferred enterprise SAML linking to v2.',
 			verdict: 'pass',
-			timestampMs: now - 180_000,
-			latencyMs: 18_500,
+			timestampMs: now - 208_000,
+			latencyMs: 14_000,
 		},
 		{
 			stepIndex: 2,
 			postNumber: 3,
-			fromNodeId: 'propellerhead',
-			toNodeId: 'neckbeard',
-			kind: 'owns_slice',
-			wireTag: '[NECKBEARD-DONE]',
-			summary: 'Implemented constant-time HMAC validation and SQLite idempotency key.',
-			verdict: 'pass',
-			timestampMs: now - 115_000,
-			latencyMs: 32_100,
+			fromNodeId: 'edgelord',
+			toNodeId: 'propellerhead',
+			kind: 'brief',
+			wireTag: '[EDGELORD-REPORT]',
+			summary:
+				'Set threat floor: mandated RFC 7636 S256 only (reject plain), single-use 120s WebAuthn challenges, and strict RP origin verification.',
+			verdict: 'info',
+			timestampMs: now - 193_000,
+			latencyMs: 15_000,
 		},
 		{
 			stepIndex: 3,
 			postNumber: 4,
 			fromNodeId: 'propellerhead',
-			toNodeId: 'hipster',
-			kind: 'owns_slice',
-			wireTag: '[HIPSTER-VERIFIED]',
-			summary: 'Built accessible delivery status drawer with all 5 UI states.',
-			verdict: 'info',
-			timestampMs: now - 64_000,
-			latencyMs: 24_800,
+			toNodeId: 'coordinator',
+			kind: 'handoff',
+			wireTag: '[PROPELLERHEAD-SPEC]',
+			summary:
+				'Fractured DAG into 3 disjoint slices (0 overlapping files): S1 Auth Core (pkce.ts, webauthn.ts), S2 Passkey UX (PasskeyCard.tsx), S3 Auth Funnel (authFunnel.ts).',
+			verdict: 'pass',
+			timestampMs: now - 174_000,
+			latencyMs: 19_000,
 		},
 		{
 			stepIndex: 4,
 			postNumber: 5,
-			fromNodeId: 'edgelord',
+			fromNodeId: 'coordinator',
 			toNodeId: 'neckbeard',
-			kind: 'review_reject',
-			wireTag: '[EDGELORD-REPORT]',
-			summary: 'Round 1 pushback: replay timestamp window lacked skew clamp.',
-			verdict: 'reject',
-			timestampMs: now - 35_000,
-			latencyMs: 11_400,
+			kind: 'owns_slice',
+			wireTag: '[HEADHONCHO-DECISION]',
+			summary:
+				'Handed off Slice S1 (src/auth/pkce.ts, src/auth/webauthn.ts, tests/auth.spec.ts) with S256-only and 120s single-use challenge invariants.',
+			verdict: 'info',
+			timestampMs: now - 160_000,
+			latencyMs: 14_000,
 		},
 		{
 			stepIndex: 5,
 			postNumber: 6,
+			fromNodeId: 'coordinator',
+			toNodeId: 'hipster',
+			kind: 'owns_slice',
+			wireTag: '[HEADHONCHO-DECISION]',
+			summary:
+				'Handed off Slice S2 (src/web/login/PasskeyCard.tsx, useWebAuthn.ts) with 1-tap primary passkey CTA and calm biometric-cancel recovery.',
+			verdict: 'info',
+			timestampMs: now - 157_000,
+			latencyMs: 3_000,
+		},
+		{
+			stepIndex: 6,
+			postNumber: 7,
+			fromNodeId: 'coordinator',
+			toNodeId: 'measureup',
+			kind: 'owns_slice',
+			wireTag: '[HEADHONCHO-DECISION]',
+			summary:
+				'Handed off Slice S3 (src/telemetry/authFunnel.ts) to measure PKCE latency and passkey conversion with strict zero-PII assertions.',
+			verdict: 'info',
+			timestampMs: now - 154_000,
+			latencyMs: 3_000,
+		},
+		{
+			stepIndex: 7,
+			postNumber: 8,
 			fromNodeId: 'neckbeard',
 			toNodeId: 'edgelord',
-			kind: 'review_pass',
+			kind: 'handoff',
 			wireTag: '[NECKBEARD-DONE]',
-			summary: 'Round 2 fix: enforced 300s clock-skew ceiling with hostile unit tests.',
+			summary:
+				'Built Slice S1 Auth Core: constant-time S256 PKCE verifier (crypto.timingSafeEqual) and Redis-backed 120s WebAuthn challenges; 18/18 tests green.',
 			verdict: 'pass',
-			timestampMs: now - 8_000,
-			latencyMs: 9_600,
+			timestampMs: now - 126_000,
+			latencyMs: 28_000,
+		},
+		{
+			stepIndex: 8,
+			postNumber: 9,
+			fromNodeId: 'hipster',
+			toNodeId: 'coordinator',
+			kind: 'handoff',
+			wireTag: '[HIPSTER-VERIFIED]',
+			summary:
+				'Shipped Slice S2 Passkey UX: PasskeyCard.tsx with conditional-mediation autofill, keyboard focus ring, clear cancel/retry path, and 0.00 CLS.',
+			verdict: 'pass',
+			timestampMs: now - 111_000,
+			latencyMs: 15_000,
+		},
+		{
+			stepIndex: 9,
+			postNumber: 10,
+			fromNodeId: 'measureup',
+			toNodeId: 'rainmaker',
+			kind: 'handoff',
+			wireTag: '[MEASUREUP-AUDIT]',
+			summary:
+				'Wired Slice S3 Auth Funnel: auth.pkce.complete, auth.passkey.prompt, and auth.passkey.success with p95 latency buckets and zero-PII scrubber test.',
+			verdict: 'pass',
+			timestampMs: now - 98_000,
+			latencyMs: 13_000,
+		},
+		{
+			stepIndex: 10,
+			postNumber: 11,
+			fromNodeId: 'edgelord',
+			toNodeId: 'neckbeard',
+			kind: 'review_reject',
+			wireTag: '[CREW-PUSHBACK]',
+			summary:
+				'HARD-BLOCK on S1: Cross-tab OAuth callback omits SameSite=Lax state cookie binding (CSRF risk) and WebAuthn assertion trusts req.headers.origin without an allowlist.',
+			verdict: 'reject',
+			timestampMs: now - 76_000,
+			latencyMs: 22_000,
+		},
+		{
+			stepIndex: 11,
+			postNumber: 12,
+			fromNodeId: 'neckbeard',
+			toNodeId: 'edgelord',
+			kind: 'handoff',
+			wireTag: '[NECKBEARD-DONE]',
+			summary:
+				'Patched Slice S1: bound encrypted __Host-oauth_state cookie (HttpOnly; Secure; SameSite=Lax), pinned WebAuthn RP origin to ALLOWED_ORIGINS, added 4 hostile tests (22/22 green).',
+			verdict: 'pass',
+			timestampMs: now - 48_000,
+			latencyMs: 28_000,
+		},
+		{
+			stepIndex: 12,
+			postNumber: 13,
+			fromNodeId: 'edgelord',
+			toNodeId: 'coordinator',
+			kind: 'review_pass',
+			wireTag: '[EDGELORD-REPORT]',
+			summary:
+				'Cleared Red-Team Gate on S1: PKCE plain downgrade -> 400, replayed nonce -> 401, forged RP origin -> 403, telemetry PII scan -> 0 hits.',
+			verdict: 'pass',
+			timestampMs: now - 24_000,
+			latencyMs: 24_000,
+		},
+		{
+			stepIndex: 13,
+			postNumber: 14,
+			fromNodeId: 'coordinator',
+			toNodeId: 'user',
+			kind: 'review_pass',
+			wireTag: '[HEADHONCHO-DECISION]',
+			summary:
+				'Verified Ship: 3/3 disjoint slices green, 22/22 tests passing, 1 hard-block pushback resolved pre-merge, all 6 specialist gates signed.',
+			verdict: 'pass',
+			timestampMs: now - 2_000,
+			latencyMs: 22_000,
 		},
 	];
 
@@ -251,14 +412,34 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 		atStep === null ? null : Math.max(0, Math.min(allSteps.length - 1, Math.floor(atStep)));
 	const visibleSteps = clampedStep === null ? allSteps : allSteps.slice(0, clampedStep + 1);
 	const progressPct =
-		clampedStep === null ? 68 : Math.round(((clampedStep + 1) / allSteps.length) * 100);
+		clampedStep === null ? 100 : Math.round(((clampedStep + 1) / allSteps.length) * 100);
+	const s1Status =
+		clampedStep === null || clampedStep >= 12
+			? 'verified'
+			: clampedStep === 10
+				? 'changes_requested'
+				: clampedStep === 11
+					? 'in_review'
+					: clampedStep >= 4
+						? 'working'
+						: 'queued';
+	const s2Status =
+		clampedStep === null || clampedStep >= 8 ? 'verified' : clampedStep >= 5 ? 'working' : 'queued';
+	const s3Status =
+		clampedStep === null || clampedStep >= 9 ? 'verified' : clampedStep >= 6 ? 'working' : 'queued';
+	const edgeStatus =
+		clampedStep === null || clampedStep >= 12
+			? 'verified'
+			: clampedStep >= 10
+				? 'in_review'
+				: 'working';
 
 	return {
 		taskId: 'sample-flashmob-preview',
 		revision: 1,
 		generatedAtMs: now,
 		overallProgressPct: progressPct,
-		activePhaseLabel: clampedStep === null ? 'Verify & Red-Team' : `Replay Step ${clampedStep + 1}`,
+		activePhaseLabel: clampedStep === null ? 'Verified Ship' : `Replay Step ${clampedStep + 1}`,
 		atStep: clampedStep,
 		totalSteps: allSteps.length,
 		boardAuditGates: {
@@ -270,42 +451,50 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			{
 				nodeId: 'rainmaker',
 				personaId: 'rainmaker',
-				label: 'Scope (RainMaker)',
-				status: 'verified',
+				label: 'Cutline (RainMaker)',
+				status: clampedStep !== null && clampedStep < 1 ? 'queued' : 'verified',
 				weight: 1,
-				completionPct: 100,
+				completionPct: clampedStep !== null && clampedStep < 1 ? 0 : 100,
 			},
 			{
 				nodeId: 'propellerhead',
 				personaId: 'propellerhead',
-				label: 'Plan (PropellerHead)',
-				status: 'verified',
+				label: 'DAG Blueprint (PropellerHead)',
+				status: clampedStep !== null && clampedStep < 3 ? 'queued' : 'verified',
 				weight: 1,
-				completionPct: 100,
+				completionPct: clampedStep !== null && clampedStep < 3 ? 0 : 100,
 			},
 			{
 				nodeId: 'neckbeard',
 				personaId: 'neckbeard',
-				label: 'Core Build (NeckBeard)',
-				status: clampedStep !== null && clampedStep < 5 ? 'changes_requested' : 'verified',
+				label: 'S1 Auth Core (NeckBeard)',
+				status: s1Status,
 				weight: 2,
-				completionPct: clampedStep !== null && clampedStep < 5 ? 70 : 100,
+				completionPct: s1Status === 'verified' ? 100 : s1Status === 'queued' ? 0 : 75,
 			},
 			{
 				nodeId: 'hipster',
 				personaId: 'hipster',
-				label: 'UX Glass (Hipster)',
-				status: 'working',
+				label: 'S2 Passkey UX (Hipster)',
+				status: s2Status,
 				weight: 1,
-				completionPct: 65,
+				completionPct: s2Status === 'verified' ? 100 : s2Status === 'queued' ? 0 : 65,
+			},
+			{
+				nodeId: 'measureup',
+				personaId: 'measureup',
+				label: 'S3 Auth Funnel (MeasureUp)',
+				status: s3Status,
+				weight: 1,
+				completionPct: s3Status === 'verified' ? 100 : s3Status === 'queued' ? 0 : 65,
 			},
 			{
 				nodeId: 'edgelord',
 				personaId: 'edgelord',
-				label: 'Red-Team (EdgeLord)',
-				status: 'in_review',
+				label: 'Red-Team Gate (EdgeLord)',
+				status: edgeStatus,
 				weight: 1,
-				completionPct: 50,
+				completionPct: edgeStatus === 'verified' ? 100 : 60,
 			},
 		],
 		nodes: [
@@ -318,100 +507,121 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				status: 'verified',
 				progressPct: 100,
 				ownedPaths: ['.crew/flashmob/sample-crew-run/board.md'],
-				checksHandles: [],
+				checksHandles: ['hipster'],
 				waveNumber: 1,
 				layer: 0,
 				laneIndex: 0,
-				tokensTotal: 3200,
-				costUsd: 0.03,
-				vvProduced: 0,
+				tokensTotal: 4200,
+				costUsd: 0.04,
+				vvProduced: 4,
 				reviewRounds: 1,
 				maxReviewRounds: 3,
-				lastActivityAtMs: now - 220_000,
+				lastActivityAtMs: now - 2_000,
 				clusterId: null,
 			},
 			{
 				id: 'rainmaker',
 				personaId: 'rainmaker',
 				displayName: 'RainMaker',
-				role: 'Value & Scope',
+				role: '80% MVP Cutline',
 				kind: 'worker',
-				status: 'verified',
-				progressPct: 100,
-				ownedPaths: ['docs/webhook-scope.md'],
-				checksHandles: [],
+				status: clampedStep !== null && clampedStep < 1 ? 'queued' : 'verified',
+				progressPct: clampedStep !== null && clampedStep < 1 ? 0 : 100,
+				ownedPaths: ['docs/oauth-cutline.md'],
+				checksHandles: ['measureup'],
 				waveNumber: 1,
 				layer: 1,
 				laneIndex: 1,
-				tokensTotal: 6400,
-				costUsd: 0.05,
-				vvProduced: 8,
+				tokensTotal: 5400,
+				costUsd: 0.04,
+				vvProduced: 6,
 				reviewRounds: 1,
 				maxReviewRounds: 3,
-				lastActivityAtMs: now - 180_000,
+				lastActivityAtMs: now - 208_000,
 				clusterId: null,
 			},
 			{
 				id: 'propellerhead',
 				personaId: 'propellerhead',
 				displayName: 'PropellerHead',
-				role: 'Architecture DAG',
+				role: 'Disjoint DAG Spec',
 				kind: 'worker',
-				status: 'verified',
-				progressPct: 100,
-				ownedPaths: ['src/webhooks/contracts.ts'],
+				status: clampedStep !== null && clampedStep < 3 ? 'queued' : 'verified',
+				progressPct: clampedStep !== null && clampedStep < 3 ? 0 : 100,
+				ownedPaths: ['src/auth/contracts.ts'],
 				checksHandles: [],
 				waveNumber: 1,
 				layer: 1,
 				laneIndex: 2,
-				tokensTotal: 8100,
-				costUsd: 0.07,
-				vvProduced: 10,
+				tokensTotal: 7200,
+				costUsd: 0.06,
+				vvProduced: 8,
 				reviewRounds: 1,
 				maxReviewRounds: 3,
-				lastActivityAtMs: now - 140_000,
+				lastActivityAtMs: now - 174_000,
 				clusterId: null,
 			},
 			{
 				id: 'neckbeard',
 				personaId: 'neckbeard',
 				displayName: 'NeckBeard',
-				role: 'HMAC & Ledger',
+				role: 'S1 Auth Core',
 				kind: 'worker',
-				status: clampedStep !== null && clampedStep < 5 ? 'changes_requested' : 'verified',
-				progressPct: clampedStep !== null && clampedStep < 5 ? 70 : 100,
-				ownedPaths: ['src/webhooks/hmac.ts', 'src/webhooks/idempotency.ts'],
+				status: s1Status,
+				progressPct: s1Status === 'verified' ? 100 : s1Status === 'queued' ? 0 : 75,
+				ownedPaths: ['src/auth/pkce.ts', 'src/auth/webauthn.ts', 'tests/auth.spec.ts'],
 				checksHandles: [],
 				waveNumber: 2,
 				layer: 2,
 				laneIndex: 3,
-				tokensTotal: 14_900,
-				costUsd: 0.11,
+				tokensTotal: 16_800,
+				costUsd: 0.13,
 				vvProduced: 14,
 				reviewRounds: 2,
 				maxReviewRounds: 3,
-				lastActivityAtMs: now - 8_000,
+				lastActivityAtMs: now - 48_000,
 				clusterId: null,
 			},
 			{
 				id: 'hipster',
 				personaId: 'hipster',
 				displayName: 'Hipster',
-				role: 'Status Drawer UX',
+				role: 'S2 Passkey UX',
 				kind: 'worker',
-				status: 'working',
-				progressPct: 65,
-				ownedPaths: ['src/renderer/WebhookStatusDrawer.tsx'],
+				status: s2Status,
+				progressPct: s2Status === 'verified' ? 100 : s2Status === 'queued' ? 0 : 65,
+				ownedPaths: ['src/web/login/PasskeyCard.tsx', 'src/web/login/useWebAuthn.ts'],
 				checksHandles: [],
 				waveNumber: 2,
 				layer: 2,
 				laneIndex: 4,
-				tokensTotal: 7800,
-				costUsd: 0.05,
+				tokensTotal: 8400,
+				costUsd: 0.06,
 				vvProduced: 6,
 				reviewRounds: 1,
 				maxReviewRounds: 3,
-				lastActivityAtMs: now - 12_000,
+				lastActivityAtMs: now - 111_000,
+				clusterId: null,
+			},
+			{
+				id: 'measureup',
+				personaId: 'measureup',
+				displayName: 'MeasureUp',
+				role: 'S3 Auth Funnel',
+				kind: 'worker',
+				status: s3Status,
+				progressPct: s3Status === 'verified' ? 100 : s3Status === 'queued' ? 0 : 65,
+				ownedPaths: ['src/telemetry/authFunnel.ts', 'tests/authFunnel.spec.ts'],
+				checksHandles: [],
+				waveNumber: 2,
+				layer: 2,
+				laneIndex: 5,
+				tokensTotal: 6200,
+				costUsd: 0.04,
+				vvProduced: 4,
+				reviewRounds: 1,
+				maxReviewRounds: 3,
+				lastActivityAtMs: now - 98_000,
 				clusterId: null,
 			},
 			{
@@ -420,19 +630,19 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				displayName: 'EdgeLord',
 				role: 'Red-Team Gate',
 				kind: 'verifier',
-				status: 'in_review',
-				progressPct: 50,
+				status: edgeStatus,
+				progressPct: edgeStatus === 'verified' ? 100 : 60,
 				ownedPaths: [],
-				checksHandles: ['neckbeard', 'hipster'],
+				checksHandles: ['neckbeard'],
 				waveNumber: 2,
 				layer: 3,
-				laneIndex: 5,
-				tokensTotal: 3800,
-				costUsd: 0.03,
-				vvProduced: 0,
+				laneIndex: 6,
+				tokensTotal: 5800,
+				costUsd: 0.04,
+				vvProduced: 2,
 				reviewRounds: 2,
 				maxReviewRounds: 3,
-				lastActivityAtMs: now - 4_000,
+				lastActivityAtMs: now - 24_000,
 				clusterId: null,
 			},
 		],
@@ -443,9 +653,9 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'rainmaker',
 				kind: 'brief',
 				label: '[RAINMAKER-TASK]',
-				active: clampedStep === 0,
-				postNumber: 1,
-				timestampMs: now - 220_000,
+				active: clampedStep === 1,
+				postNumber: 2,
+				timestampMs: now - 208_000,
 			},
 			{
 				id: 'e-2',
@@ -453,49 +663,59 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'propellerhead',
 				kind: 'handoff',
 				label: '[PROPELLERHEAD-SPEC]',
-				active: clampedStep === 1,
-				postNumber: 2,
-				timestampMs: now - 180_000,
+				active: clampedStep === 3,
+				postNumber: 4,
+				timestampMs: now - 174_000,
 			},
 			{
 				id: 'e-3',
 				fromNodeId: 'propellerhead',
 				toNodeId: 'neckbeard',
 				kind: 'owns_slice',
-				label: 'Slice: HMAC',
-				active: clampedStep === 2,
-				postNumber: 3,
-				timestampMs: now - 115_000,
+				label: 'S1 Auth Core',
+				active: clampedStep === 4,
+				postNumber: 5,
+				timestampMs: now - 160_000,
 			},
 			{
 				id: 'e-4',
 				fromNodeId: 'propellerhead',
 				toNodeId: 'hipster',
 				kind: 'owns_slice',
-				label: 'Slice: UX Drawer',
-				active: clampedStep === null || clampedStep === 3,
-				postNumber: 4,
-				timestampMs: now - 64_000,
+				label: 'S2 Passkey UX',
+				active: clampedStep === 5,
+				postNumber: 6,
+				timestampMs: now - 157_000,
 			},
 			{
 				id: 'e-5',
-				fromNodeId: 'edgelord',
-				toNodeId: 'neckbeard',
-				kind: 'review_reject',
-				label: 'R1 Pushback',
-				active: clampedStep === 4,
-				postNumber: 5,
-				timestampMs: now - 35_000,
+				fromNodeId: 'propellerhead',
+				toNodeId: 'measureup',
+				kind: 'owns_slice',
+				label: 'S3 Auth Funnel',
+				active: clampedStep === 6,
+				postNumber: 7,
+				timestampMs: now - 154_000,
 			},
 			{
 				id: 'e-6',
+				fromNodeId: 'edgelord',
+				toNodeId: 'neckbeard',
+				kind: 'review_reject',
+				label: 'R1 Hard-Block',
+				active: clampedStep === 10,
+				postNumber: 11,
+				timestampMs: now - 76_000,
+			},
+			{
+				id: 'e-7',
 				fromNodeId: 'neckbeard',
 				toNodeId: 'edgelord',
 				kind: 'review_pass',
-				label: 'R2 Verified',
-				active: clampedStep === null || clampedStep === 5,
-				postNumber: 6,
-				timestampMs: now - 8_000,
+				label: 'R2 Fail-Closed',
+				active: clampedStep === null || clampedStep >= 12,
+				postNumber: 13,
+				timestampMs: now - 24_000,
 			},
 		],
 		sequenceSteps: visibleSteps,
@@ -522,6 +742,8 @@ export interface CrewStoreState {
 	sanitizedShareMode: boolean;
 	floating: boolean;
 	floatingPosition: ModalPosition | null;
+	txVisualLayout: CrewChoreographyLayout;
+	txVisualCollapsed: boolean;
 	sampleRunActive: boolean;
 	visibilityPaused: boolean;
 
@@ -578,6 +800,8 @@ export interface CrewStoreState {
 	setSanitizedShareMode: (enabled: boolean) => void;
 	setFloating: (floating: boolean) => void;
 	setFloatingPosition: (position: ModalPosition | null) => void;
+	setTxVisualLayout: (layout: CrewChoreographyLayout) => void;
+	setTxVisualCollapsed: (collapsed: boolean) => void;
 	setSampleRunActive: (active: boolean) => void;
 	setBoardFilterQuery: (query: string) => void;
 	setBoardPersonaFilter: (personaId: string | null) => void;
@@ -698,6 +922,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	sanitizedShareMode: false,
 	floating: readStoredFloating(),
 	floatingPosition: readStoredFloatPosition(),
+	txVisualLayout: readStoredTxVisualLayout(),
+	txVisualCollapsed: readStoredTxVisualCollapsed(),
 	sampleRunActive: false,
 	visibilityPaused: false,
 
@@ -832,6 +1058,17 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			safeStorageSet(CREW_FLOAT_POS_KEY, JSON.stringify(position));
 		}
 		set({ floatingPosition: position });
+	},
+
+	setTxVisualLayout: (layout) => {
+		const validated: CrewChoreographyLayout = isCrewChoreographyLayout(layout) ? layout : 'score';
+		safeStorageSet(CREW_TX_VISUAL_LAYOUT_KEY, validated);
+		set({ txVisualLayout: validated });
+	},
+
+	setTxVisualCollapsed: (collapsed) => {
+		safeStorageSet(CREW_TX_VISUAL_COLLAPSED_KEY, String(collapsed));
+		set({ txVisualCollapsed: collapsed });
 	},
 
 	setSampleRunActive: (active) => {

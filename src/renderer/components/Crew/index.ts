@@ -38,3 +38,22 @@ export {
 	type CrewPersonaColorTokens,
 	type CrewPersonaGlyphKind,
 } from './crewTheme';
+export {
+	buildCrewChoreographyModel,
+	CREW_CHOREOGRAPHY_ACT_LABELS,
+	CREW_CHOREOGRAPHY_OVERVIEW_CAP,
+	sliceChoreographyAtBeat,
+	type BuildCrewChoreographyArgs,
+	type CrewChoreographyAct,
+	type CrewChoreographyActionType,
+	type CrewChoreographyBeat,
+	type CrewChoreographyBeatStatus,
+	type CrewChoreographyMode,
+	type CrewChoreographyModel,
+	type CrewChoreographyParticipant,
+	type CrewChoreographyPhase,
+	type CrewChoreographySlice,
+	type CrewChoreographySliceStatus,
+	type CrewWorkloadMetric,
+	type CrewWorkloadShare,
+} from './crewChoreography';

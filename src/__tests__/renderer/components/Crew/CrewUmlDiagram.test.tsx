@@ -239,7 +239,7 @@ describe('CrewUmlDiagram', () => {
 			/>
 		);
 
-		expect(screen.getByTestId('crew-uml-replay-label').textContent).toBe('Step 3/6');
+		expect(screen.getByTestId('crew-uml-replay-label').textContent).toBe('Step 3/14');
 		fireEvent.click(screen.getByTestId('crew-uml-replay-prev'));
 		expect(onAtStepChange).toHaveBeenCalledWith(1);
 
