@@ -2350,7 +2350,14 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 					return;
 				}
 				if (isArchivedConversation(live)) {
-					await unarchiveConversation(sessionId, { select: false, silent: true });
+					const restored = await unarchiveConversation(sessionId, { select: false, silent: true });
+					if (!restored) {
+						window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+							success: false,
+							error: 'Failed to save restored thread state',
+						});
+						return;
+					}
 				}
 			}
 		}

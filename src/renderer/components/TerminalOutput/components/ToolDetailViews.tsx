@@ -811,6 +811,7 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 		const content = typeof rec?.content === 'string' ? rec.content : '';
 		const lines = content ? content.split(/\r?\n/) : [];
 		const lang = languageFromFilePath(filePath);
+		const errorOut = isFailed ? (extractReadableToolOutput(output) ?? '') : '';
 
 		return (
 			<div
@@ -850,6 +851,15 @@ export const ToolDetailSurface = React.memo(function ToolDetailSurface({
 					</div>
 					{content && <SubtleCopyButton text={content} theme={theme} label="Copy file content" />}
 				</div>
+				{errorOut && (
+					<div
+						className="px-3 py-2 border-b font-mono text-xs whitespace-pre-wrap break-words"
+						style={{ color: theme.colors.error, borderColor: theme.colors.border }}
+						data-studio-write-error
+					>
+						{errorOut}
+					</div>
+				)}
 				{lines.length > 0 && (
 					<ToolCodeView
 						lines={lines}

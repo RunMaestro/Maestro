@@ -793,6 +793,9 @@ export async function archiveConversation(
 		return { archived: false, blockedReason: 'Thread is no longer available' };
 	}
 
+	const previousGroupId = latest.groupId;
+	const previousBookmarked = latest.bookmarked;
+	const previousActiveSessionId = useSessionStore.getState().activeSessionId;
 	const now = Date.now();
 	updateSessionWith(sessionId, (s) => ({
 		...s,
@@ -810,16 +813,45 @@ export async function archiveConversation(
 	}));
 
 	const { sessions, activeSessionId, setActiveSessionId } = useSessionStore.getState();
+	const nextActiveId =
+		activeSessionId === sessionId ? pickNextActiveSessionId(sessions, latest) : activeSessionId;
 	if (activeSessionId === sessionId) {
-		setActiveSessionId(pickNextActiveSessionId(sessions, latest));
+		setActiveSessionId(nextActiveId);
 	}
 
+	let saved = false;
 	try {
-		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+		saved = await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 	} catch (error) {
 		captureException(error, {
 			extra: { sessionId, operation: 'archive-flush-persistence' },
 		});
+	}
+	if (!saved) {
+		updateSessionWith(sessionId, (s) =>
+			s.archivedAt === now
+				? {
+						...s,
+						archivedAt: undefined,
+						groupId: previousGroupId,
+						bookmarked: previousBookmarked,
+					}
+				: s
+		);
+		if (
+			previousActiveSessionId === sessionId &&
+			useSessionStore.getState().activeSessionId === nextActiveId
+		) {
+			setActiveSessionId(previousActiveSessionId);
+		}
+		if (!options?.silent) {
+			notifyToast({
+				type: 'error',
+				title: 'Failed to archive thread',
+				message: `Could not save archived state for "${latest.name}".`,
+			});
+		}
+		return { archived: false, blockedReason: 'Failed to save archived thread state' };
 	}
 	if (!options?.silent) {
 		notifyToast({
@@ -841,6 +873,10 @@ export async function unarchiveConversation(
 	const session = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
 	if (!session || !isArchivedConversation(session)) return false;
 
+	const previousArchivedAt = session.archivedAt;
+	const previousActiveSessionId = useSessionStore.getState().activeSessionId;
+	const previousActiveGroupChatId = useGroupChatStore.getState().activeGroupChatId;
+
 	updateSessionWith(sessionId, (s) => ({
 		...s,
 		archivedAt: undefined,
@@ -851,12 +887,30 @@ export async function unarchiveConversation(
 		useSessionStore.getState().setActiveSessionId(sessionId);
 	}
 
+	let saved = false;
 	try {
-		await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+		saved = await flushSessionPersistenceNow(useSessionStore.getState().sessions);
 	} catch (error) {
 		captureException(error, {
 			extra: { sessionId, operation: 'unarchive-flush-persistence' },
 		});
+	}
+	if (!saved) {
+		updateSessionWith(sessionId, (s) =>
+			s.archivedAt === undefined ? { ...s, archivedAt: previousArchivedAt } : s
+		);
+		if (options?.select !== false && useSessionStore.getState().activeSessionId === sessionId) {
+			useSessionStore.getState().setActiveSessionId(previousActiveSessionId);
+			useGroupChatStore.getState().setActiveGroupChatId(previousActiveGroupChatId);
+		}
+		if (!options?.silent) {
+			notifyToast({
+				type: 'error',
+				title: 'Failed to restore thread',
+				message: `Could not save restored state for "${session.name}".`,
+			});
+		}
+		return false;
 	}
 	if (!options?.silent) {
 		notifyToast({
@@ -898,18 +952,47 @@ export async function deleteConversationRecord(sessionId: string): Promise<boole
 	}
 
 	const { sessions, activeSessionId, setSessions, setActiveSessionId } = useSessionStore.getState();
+	const removedIndex = sessions.findIndex((s) => s.id === sessionId);
+	const removedSession = removedIndex >= 0 ? sessions[removedIndex] : null;
+	if (!removedSession) return false;
+	const previousActiveSessionId = activeSessionId;
 	const nextSessions = sessions.filter((s) => s.id !== sessionId);
+	const nextActiveId =
+		activeSessionId === sessionId
+			? pickNextActiveSessionId(nextSessions, removedSession)
+			: activeSessionId;
 	setSessions(nextSessions);
 	if (activeSessionId === sessionId) {
-		setActiveSessionId(pickNextActiveSessionId(nextSessions, session));
+		setActiveSessionId(nextActiveId);
 	}
 
+	let saved = false;
 	try {
-		await flushSessionPersistenceNow(nextSessions);
+		saved = await flushSessionPersistenceNow(nextSessions);
 	} catch (error) {
 		captureException(error, {
 			extra: { sessionId, operation: 'delete-thread-flush-persistence' },
 		});
+	}
+	if (!saved) {
+		setSessions((prev) => {
+			if (prev.some((s) => s.id === sessionId)) return prev;
+			const restored = [...prev];
+			restored.splice(Math.min(removedIndex, restored.length), 0, removedSession);
+			return restored;
+		});
+		if (
+			previousActiveSessionId === sessionId &&
+			useSessionStore.getState().activeSessionId === nextActiveId
+		) {
+			setActiveSessionId(previousActiveSessionId);
+		}
+		notifyToast({
+			type: 'error',
+			title: 'Failed to delete thread',
+			message: `Could not persist deletion for "${removedSession.name}".`,
+		});
+		return false;
 	}
 	return true;
 }

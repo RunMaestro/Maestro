@@ -16,6 +16,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useDebouncedPersistence } from '../../../renderer/hooks/utils/useDebouncedPersistence';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import {
+	archiveConversation,
+	deleteConversationRecord,
+	unarchiveConversation,
+} from '../../../renderer/services/studioProviderSwitch';
 vi.mock('../../../renderer/utils/sentry', () => ({
 	captureException: vi.fn(),
 	captureMessage: vi.fn(),
@@ -1204,6 +1210,58 @@ describe('useSessionCrud', () => {
 				.sessions.find((s) => s.id === 'thread-queued');
 			expect(typeof archivedQueued?.archivedAt).toBe('number');
 			expect(archivedQueued?.executionQueue[0]?.paused).toBe(true);
+		});
+
+		it('rolls back and reports failure when archive, restore, or permanent delete cannot persist to disk', async () => {
+			registerSessionPersistenceFlush(async () => false);
+			try {
+				const active = createSession({
+					id: 'thread-fail-save',
+					name: 'Unsaved Thread',
+					sessionKind: 'conversation',
+					bookmarked: true,
+				});
+				const agent = createSession({ id: 'agent-stay', name: 'Stay Agent' });
+				useSessionStore.setState({
+					sessions: [active, agent],
+					activeSessionId: 'thread-fail-save',
+				});
+
+				const archiveResult = await archiveConversation('thread-fail-save', { silent: true });
+				expect(archiveResult.archived).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-save')?.archivedAt
+				).toBeUndefined();
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-save')?.bookmarked
+				).toBe(true);
+				expect(useSessionStore.getState().activeSessionId).toBe('thread-fail-save');
+
+				const archived = createSession({
+					id: 'thread-fail-restore',
+					name: 'Archived Thread',
+					sessionKind: 'conversation',
+					archivedAt: 12345,
+				});
+				useSessionStore.setState({
+					sessions: [archived, agent],
+					activeSessionId: 'agent-stay',
+				});
+
+				expect(await unarchiveConversation('thread-fail-restore', { silent: true })).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
+						?.archivedAt
+				).toBe(12345);
+				expect(useSessionStore.getState().activeSessionId).toBe('agent-stay');
+
+				expect(await deleteConversationRecord('thread-fail-restore')).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
+				).toBeDefined();
+			} finally {
+				registerSessionPersistenceFlush(null);
+			}
 		});
 	});
 
