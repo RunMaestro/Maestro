@@ -48,7 +48,7 @@ beforeAll(() => {
 }, 30_000);
 afterAll(() => fs.rmSync(dir, { recursive: true, force: true }));
 describe('fresh off-main plugin verification', () => {
-	it('allows the event loop to run during a real signed5000-file/20480000-byte scan and rejects next-call tampering', async () => {
+	it(`allows the event loop to run during a real signed ${fixtureFiles}-file/${fixtureFiles * fixtureFileBytes}-byte scan and rejects next-call tampering`, async () => {
 		const scanner = new PluginFileScanner(script);
 		const baselineStart = performance.now();
 		const baselineTimer = new Promise<number>((resolve) =>

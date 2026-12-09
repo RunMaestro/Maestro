@@ -2,7 +2,7 @@ import { defineConfig } from 'vitest/config';
 import react from '@vitejs/plugin-react';
 import os from 'os';
 import path from 'path';
-import { rendererNodeOnlyTs } from './vitest.node-renderer.mts';
+import { rendererJsdomTs } from './vitest.node-renderer.mts';
 
 // Directories excluded from the default unit-test run (have their own configs).
 const sharedExclude = [
@@ -14,22 +14,14 @@ const sharedExclude = [
 	'src/__tests__/performance/**',
 ];
 
-// Test files that live under an otherwise node-only path but still require a DOM
-// (renderer/web UI, plus a handful that pull in a browser global transitively).
-// These stay on the jsdom project; everything else backend runs on the much
-// faster `node` environment (no jsdom setup cost).
-//
-// If a backend .ts test fails under the node project with something like
-// "ReferenceError: document/window is not defined", it needs a DOM: add its
-// path here (or move the DOM dependency behind a mock). Everything matched
-// here runs under jsdom and nowhere else - the node project excludes this list.
-const jsdomOnlyTs = [
+// Renderer/web .ts test globs. By default these run in the fast `node-renderer`
+// project (Node environment, worker_threads, lightweight `window.maestro` shim)
+// with zero jsdom startup cost. Only the opt-out list in `vitest.node-renderer.mts`
+// (`rendererJsdomTs`) and all `.tsx` suites pay for jsdom.
+const rendererTestTs = [
 	'src/__tests__/renderer/**/*.{test,spec}.ts',
 	'src/__tests__/web/**/*.{test,spec}.ts',
 	'src/renderer/**/*.{test,spec}.ts',
-	'src/__tests__/main/stats/integration.test.ts',
-	// The web-desktop electron shim constructs a BridgeClient and reads
-	// `window`/`document` at module load, so its suites need a DOM.
 	'src/__tests__/web-desktop/**/*.{test,spec}.ts',
 ];
 
@@ -114,8 +106,9 @@ export default defineConfig({
 		testTimeout: 10000,
 		hookTimeout: 10000,
 		teardownTimeout: 5000,
-		// Split into two projects so backend and pure-logic suites skip the expensive
-		// jsdom environment and React plugin transform; only DOM-dependent suites pay for jsdom.
+		// Split across dedicated projects so backend and pure-logic renderer suites
+		// skip the expensive jsdom environment and React plugin transform; only
+		// DOM-dependent suites pay for jsdom.
 		projects: [
 			{
 				extends: true,
@@ -127,9 +120,14 @@ export default defineConfig({
 					setupFiles: ['./src/__tests__/setup.ts', './src/__tests__/setup-folder-trust.ts'],
 					// NOTE: stays on the forks pool. threads is ~19% faster here but
 					// intermittently SEGFAULTS the run (native addons loaded from
-					// multiple worker threads in one process are not context-aware).
-					include: ['src/**/*.{test,spec}.tsx', ...jsdomOnlyTs],
-					exclude: [...sharedExclude, ...rendererNodeOnlyTs],
+					// multiple worker threads in one process are not context-aware) and
+					// some DOM suites mutate process.env.
+					include: [
+						'src/**/*.{test,spec}.tsx',
+						'src/__tests__/main/stats/integration.test.ts',
+						...rendererJsdomTs,
+					],
+					exclude: sharedExclude,
 				},
 			},
 			{
@@ -140,23 +138,28 @@ export default defineConfig({
 					setupFiles: ['./src/__tests__/setup-folder-trust.ts'],
 					// include matches .ts only, so .tsx files can never land here.
 					include: ['src/**/*.{test,spec}.ts'],
-					exclude: [...sharedExclude, ...jsdomOnlyTs],
+					exclude: [
+						...sharedExclude,
+						...rendererTestTs,
+						'src/__tests__/main/stats/integration.test.ts',
+					],
 				},
 			},
 			{
 				extends: true,
 				test: {
 					name: 'node-renderer',
-					// Pure-TS renderer tests load zero native addons and never mutate
-					// process.env/process.platform, so worker_threads are safe and faster.
+					// DOM-free renderer .test.ts suites default here (zero jsdom boot,
+					// faster worker_threads transform/import). Files needing DOM or
+					// process.env mutation opt out via `rendererJsdomTs`.
 					pool: 'threads',
 					environment: 'node',
 					setupFiles: [
 						'./src/__tests__/setup-node-renderer.ts',
 						'./src/__tests__/setup-folder-trust.ts',
 					],
-					include: rendererNodeOnlyTs,
-					exclude: sharedExclude,
+					include: rendererTestTs,
+					exclude: [...sharedExclude, ...rendererJsdomTs],
 				},
 			},
 		],

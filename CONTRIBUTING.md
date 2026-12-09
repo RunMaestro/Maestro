@@ -181,8 +181,8 @@ This allows you to develop and test different branches simultaneously without po
 Maestro uses [Vitest](https://vitest.dev/) split across three projects (`vitest.config.mts`):
 
 - **`node`** (`pool: 'forks'`): main process, CLI, shared modules, `maestro-p`, and web-server tests.
-- **`node-renderer`** (`pool: 'threads'`, file list in `vitest.node-renderer.mts`): pure-logic renderer utils, stores, and `window.maestro`-only services that need no DOM.
-- **`jsdom`** (`pool: 'forks'`): React components and DOM/hook interaction tests only.
+- **`node-renderer`** (`pool: 'threads'`, default for renderer/web `.test.ts` files): pure-logic renderer utils, stores, and `window.maestro`-only services that need no DOM.
+- **`jsdom`** (`pool: 'forks'`, `.test.tsx` plus the opt-out list `rendererJsdomTs` in `vitest.node-renderer.mts`): React components and DOM/hook interaction tests only.
 
 ```bash
 npm run test                                  # Run all unit tests
@@ -198,7 +198,7 @@ We optimize for **high-signal behavioral coverage and fast Windows/Linux CI**, n
 
 - **Test behavior that can actually regress:** state transitions, edge cases, persistence and recovery, IPC/CLI/provider contracts, security/trust boundaries, and specific bug regressions.
 - **Skip low-value, high-overhead boilerplate:** do not add tests purely to bump line coverage - skip static copy/CSS/theme-token assertions, "renders with default props / hides when closed" component wrappers, TypeScript type-only checks, and mock-mirroring pass-through tests that only assert a thin wrapper forwards arguments.
-- **Keep logic out of `jsdom` when possible:** `jsdom` costs ~2.4s per file just to boot on Windows CI. Extract non-trivial logic from React components into pure helpers, services, or Zustand store actions and add DOM-free renderer `.test.ts` suites to `vitest.node-renderer.mts` so they run in Node with zero DOM overhead. Reserve `jsdom` for real DOM, focus, keyboard, or component interaction flows.
+- **Keep logic out of `jsdom` when possible:** `jsdom` costs ~2.4s per file just to boot on Windows CI. Extract non-trivial logic from React components into pure helpers, services, or Zustand store actions; renderer `.test.ts` suites automatically run in `node-renderer` with zero DOM overhead (only add a `.test.ts` file to `rendererJsdomTs` in `vitest.node-renderer.mts` if it needs `document.*`, `renderHook`, or `process.env` mutation). Reserve `jsdom` for real DOM, focus, keyboard, or component interaction flows.
 - **Avoid avoidable runtime overhead:**
   - Import the defining module directly rather than pulling in large barrel files like `src/renderer/hooks/index.ts`.
   - Use `vi.useFakeTimers()` + `vi.advanceTimersByTimeAsync(...)` instead of real-clock `setTimeout` waits, and emit mock exit/completion events explicitly instead of waiting for fallback timeouts.

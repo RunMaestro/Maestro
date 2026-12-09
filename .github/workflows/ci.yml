@@ -14,9 +14,11 @@ on:
   push:
     branches: [main, rc]
 
-# These jobs use the bundled CPU runtime, not the optional CUDA download.
+# CI jobs run under plain Node (lint/typecheck/vitest), not Electron: skip CUDA
+# downloads and skip electron-rebuild so native modules stay built for Node 22.
 env:
   ONNXRUNTIME_NODE_INSTALL_CUDA: skip
+  MAESTRO_SERVER_INSTALL: '1'
 
 jobs:
   lint-and-format:
@@ -42,13 +44,32 @@ jobs:
       - run: npm run lint:doc-refs
 
   test:
-    name: Test (${{ matrix.os }}, shard ${{ matrix.shard }}/2)
+    name: Test (${{ matrix.os }}, shard ${{ matrix.shard }}/${{ matrix.shards }})
     strategy:
       # Run the suite on both platforms; don't cancel one when the other fails.
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
-        shard: [1, 2]
+        include:
+          - os: ubuntu-latest
+            shard: 1
+            shards: 2
+          - os: ubuntu-latest
+            shard: 2
+            shards: 2
+          # Windows runners pay ~3x higher process/fs/jsdom overhead than Ubuntu,
+          # so 4 shards keep Windows wall-clock parity with Ubuntu and lint-and-format.
+          - os: windows-latest
+            shard: 1
+            shards: 4
+          - os: windows-latest
+            shard: 2
+            shards: 4
+          - os: windows-latest
+            shard: 3
+            shards: 4
+          - os: windows-latest
+            shard: 4
+            shards: 4
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v6
@@ -57,12 +78,7 @@ jobs:
           node-version: '22'
           cache: 'npm'
       - run: npm ci
-        env:
-          # Windows unit tests use plain Node; keep the native modules built by npm ci.
-          MAESTRO_SERVER_INSTALL: ${{ matrix.os == 'windows-latest' && '1' || '0' }}
-      - run: npm run rebuild:node-native
-        if: matrix.os != 'windows-latest'
-      - run: npm run test -- --shard=${{ matrix.shard }}/2
+      - run: npm run test -- --shard=${{ matrix.shard }}/${{ matrix.shards }}
         env:
           # Windows runners keep the workspace and runner.temp on D:, while the default
           # user temp dir is on C:. Keep temp-heavy suites on D: to avoid severe I/O stalls.

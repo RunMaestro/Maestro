@@ -87,6 +87,9 @@ class NodeSqliteDatabaseShim {
 	 */
 	pragma(source: string, options: { simple?: boolean } = {}): unknown {
 		if (source.includes('=')) {
+			// Test-only durability override: constructor sets `PRAGMA synchronous = OFF`
+			// so Windows NTFS test suites avoid per-commit FlushFileBuffers stalls without
+			// weakening production SQLite durability settings.
 			if (/^\s*synchronous\s*=/i.test(source)) return [];
 			this.db.exec(`PRAGMA ${source}`);
 			return [];

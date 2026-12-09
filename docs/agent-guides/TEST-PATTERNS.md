@@ -35,16 +35,16 @@ Maestro optimizes for **high-signal behavioral tests and fast CI (especially on 
 
 Config files: `vitest.config.mts` and `vitest.node-renderer.mts`.
 
-| Project         | Environment | Pool      | Setup File                             | What Runs Here                                                                                                   |
-| --------------- | ----------- | --------- | -------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
-| `node`          | `node`      | `forks`   | (none)                                 | `main/`, `cli/`, `shared/`, `maestro-p/`, `web-server/` - everything outside renderer/web                        |
-| `node-renderer` | `node`      | `threads` | `src/__tests__/setup-node-renderer.ts` | DOM-free renderer utils, stores, services, and `window.maestro`-only suites listed in `vitest.node-renderer.mts` |
-| `jsdom`         | `jsdom`     | `forks`   | `src/__tests__/setup.ts`               | React components and DOM/RTL hook suites that genuinely require a browser DOM                                    |
+| Project         | Environment | Pool      | Setup Files                                                                   | What Runs Here                                                                                  |
+| --------------- | ----------- | --------- | ----------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| `node`          | `node`      | `forks`   | `src/__tests__/setup-folder-trust.ts`                                         | `main/`, `cli/`, `shared/`, `maestro-p/`, `web-server/` - everything outside renderer/web       |
+| `node-renderer` | `node`      | `threads` | `src/__tests__/setup-node-renderer.ts`, `src/__tests__/setup-folder-trust.ts` | Default for renderer/web `.test.ts` suites (pure utils, stores, `window.maestro`-only services) |
+| `jsdom`         | `jsdom`     | `forks`   | `src/__tests__/setup.ts`, `src/__tests__/setup-folder-trust.ts`               | All `.test.tsx` suites plus the opt-out list `rendererJsdomTs` in `vitest.node-renderer.mts`    |
 
 Key notes:
 
-- **Default to `node` or `node-renderer`.** Booting `jsdom` costs ~2.4s per test file on Windows CI (vs ~0ms in `node`/`node-renderer`). When adding a new DOM-free renderer `.test.ts` file, add its path (alphabetically) to `rendererNodeOnlyTs` in `vitest.node-renderer.mts`.
-- **Thread safety in `node-renderer`:** `node-renderer` runs under `pool: 'threads'` (faster module transform/import), so files listed in `vitest.node-renderer.mts` must not mutate process-global state like `process.env` or `process.platform` or load native addons. Keep files that mutate `process.env` in `jsdom` or `node` (`forks`).
+- **Default to `node` or `node-renderer`.** Booting `jsdom` costs ~2.4s per test file on Windows CI (vs ~0ms in `node`/`node-renderer`). Renderer/web `.test.ts` files run in `node-renderer` automatically; only add a `.test.ts` path to `rendererJsdomTs` in `vitest.node-renderer.mts` if it genuinely needs a browser DOM (`renderHook`, `document.*`) or mutates `process.env`.
+- **Thread safety in `node-renderer`:** `node-renderer` runs under `pool: 'threads'` (faster module transform/import), so suites running there must not mutate process-global state like `process.env` or `process.platform` or load native addons. Opt files that mutate `process.env` into `rendererJsdomTs` (`forks`).
 - **Keep `isolate: true`:** Vitest file isolation stays enabled across all projects so Zustand stores and `vi.mock` registries cannot leak across suites.
 - **Worker cap:** `vitest.config.mts` dynamically caps workers (`4` on CI, up to `6` locally on Windows, up to `8` on macOS/Linux; override with `VITEST_MAX_WORKERS`).
 - **Excluded from default run:** `src/__tests__/integration/**`, `src/__tests__/e2e/**`, `src/__tests__/performance/**`.
@@ -168,9 +168,9 @@ Most tests live under `src/__tests__/` mirroring the source structure. Some unit
 
 ## Global Test Setup
 
-Two setup files share a single `window.maestro` factory (`src/__tests__/setup-maestro-mock.ts`):
+All three Vitest projects load `src/__tests__/setup-folder-trust.ts` (redirects provider folder-trust writes out of the real home directory). The two renderer projects also share a single `window.maestro` factory (`src/__tests__/setup-maestro-mock.ts`):
 
-- **`src/__tests__/setup-node-renderer.ts`** (`node-renderer` project): lightweight Node setup with `window.maestro`, in-memory `localStorage`/`sessionStorage`, `EventTarget`-backed `window` events, `requestAnimationFrame` delegating to `globalThis`, `shortcutFormatter`, and `@sentry/electron/renderer` mocks. No jsdom, no React, no Testing Library.
+- **`src/__tests__/setup-node-renderer.ts`** (`node-renderer` project): lightweight Node setup with `window.maestro`, in-memory `localStorage`/`sessionStorage`, `EventTarget`-backed `window` events (all reset in `afterEach`), dynamic timer/`requestAnimationFrame` delegation to `globalThis` (so `vi.useFakeTimers()` intercepts `window.setTimeout` / `setInterval`), `shortcutFormatter`, and `@sentry/electron/renderer` mocks. No jsdom, no React, no Testing Library.
 - **`src/__tests__/setup.ts`** (`jsdom` project): extends the shared `createMockMaestro()` with `@testing-library/jest-dom`, `lucide-react` Proxy icon mocks, `ResizeObserver`/`IntersectionObserver`, and DOM element stubs.
 
 When you add a new `window.maestro.*` namespace or method to the global mock, add it once in `src/__tests__/setup-maestro-mock.ts` so both projects stay in sync.
@@ -767,7 +767,7 @@ user name or an email address. Move the file into `captured/`, register it in
 
 ### Pure Logic / Store / Service Test (`node` or `node-renderer`, Preferred)
 
-Start here whenever logic does not require a real DOM. Register DOM-free renderer suites in `vitest.node-renderer.mts`.
+Start here whenever logic does not require a real DOM. Renderer `.test.ts` suites automatically run in `node-renderer`.
 
 ```typescript
 import { describe, it, expect, beforeEach, vi } from 'vitest';

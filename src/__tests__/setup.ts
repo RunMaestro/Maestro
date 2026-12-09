@@ -84,12 +84,15 @@ vi.mock('lucide-react', () => {
 	);
 });
 
-// The renderer Sentry SDK is never initialized in tests, so its capture calls are no-ops,
-// but loading it costs every file that reaches a store. Renderer code only calls these two;
-// a test that asserts on them declares its own vi.mock, which takes precedence.
+// The renderer Sentry SDK is never initialized in tests, so its calls are no-ops,
+// but loading it costs every file that reaches a store. A test that asserts on
+// Sentry calls declares its own vi.mock, which takes precedence.
 vi.mock('@sentry/electron/renderer', () => ({
 	captureException: vi.fn(),
 	captureMessage: vi.fn(),
+	init: vi.fn(),
+	setTag: vi.fn(),
+	setUser: vi.fn(),
 }));
 
 // Global mock for shortcutFormatter to ensure platform-independent test output.
@@ -169,7 +172,7 @@ if (typeof window !== 'undefined') {
 // Simulates a 1000px width by default which ensures all responsive UI elements are visible
 class MockResizeObserver {
 	callback: ResizeObserverCallback;
-	private timers = new Set<ReturnType<typeof setTimeout>>();
+	private timers = new Map<ReturnType<typeof setTimeout>, Element>();
 	constructor(callback: ResizeObserverCallback) {
 		this.callback = callback;
 	}
@@ -198,11 +201,18 @@ class MockResizeObserver {
 			this.timers.delete(timer);
 			this.callback([entry], this as unknown as ResizeObserver);
 		}, 0);
-		this.timers.add(timer);
+		this.timers.set(timer, target);
 	});
-	unobserve = vi.fn();
+	unobserve = vi.fn((target: Element) => {
+		for (const [timer, observed] of this.timers) {
+			if (observed === target) {
+				clearTimeout(timer);
+				this.timers.delete(timer);
+			}
+		}
+	});
 	disconnect = vi.fn(() => {
-		for (const timer of this.timers) {
+		for (const timer of this.timers.keys()) {
 			clearTimeout(timer);
 		}
 		this.timers.clear();

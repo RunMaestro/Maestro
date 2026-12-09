@@ -80,7 +80,10 @@ import { ResizeHandles } from './ui/ResizeHandles';
 import { elevatedSurfaceStyle } from '../utils/elevatedSurface';
 
 // Re-export for external consumers
-export { DEFAULT_BATCH_PROMPT, validateAgentPromptHasTaskReference } from '../hooks';
+export {
+	DEFAULT_BATCH_PROMPT,
+	validateAgentPromptHasTaskReference,
+} from '../hooks/batch/batchUtils';
 
 interface BatchRunnerModalProps {
 	theme: Theme;

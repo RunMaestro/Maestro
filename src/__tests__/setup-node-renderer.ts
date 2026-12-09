@@ -1,4 +1,4 @@
-import { vi } from 'vitest';
+import { afterEach, vi } from 'vitest';
 import { CALLER_AUTORUN_ID_ENV_VAR } from '../shared/agentDelegation';
 import { createMockMaestro } from './setup-maestro-mock';
 
@@ -13,6 +13,9 @@ delete process.env[CALLER_AUTORUN_ID_ENV_VAR];
 vi.mock('@sentry/electron/renderer', () => ({
 	captureException: vi.fn(),
 	captureMessage: vi.fn(),
+	init: vi.fn(),
+	setTag: vi.fn(),
+	setUser: vi.fn(),
 }));
 
 const SHORTCUT_KEY_MAP: Record<string, string> = {
@@ -78,7 +81,7 @@ class MemoryStorage implements Storage {
 }
 
 if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
-	const events = new EventTarget();
+	let events = new EventTarget();
 	const localStorage = new MemoryStorage();
 	const sessionStorage = new MemoryStorage();
 	const mockMaestro = createMockMaestro();
@@ -103,13 +106,19 @@ if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
 		maestro: mockMaestro,
 		localStorage,
 		sessionStorage,
-		addEventListener: events.addEventListener.bind(events),
-		removeEventListener: events.removeEventListener.bind(events),
-		dispatchEvent: events.dispatchEvent.bind(events),
-		setTimeout: globalThis.setTimeout.bind(globalThis),
-		clearTimeout: globalThis.clearTimeout.bind(globalThis),
-		setInterval: globalThis.setInterval.bind(globalThis),
-		clearInterval: globalThis.clearInterval.bind(globalThis),
+		addEventListener: (...args: Parameters<EventTarget['addEventListener']>) =>
+			events.addEventListener(...args),
+		removeEventListener: (...args: Parameters<EventTarget['removeEventListener']>) =>
+			events.removeEventListener(...args),
+		dispatchEvent: (event: Event) => events.dispatchEvent(event),
+		setTimeout: ((...args: Parameters<typeof globalThis.setTimeout>) =>
+			globalThis.setTimeout(...args)) as typeof globalThis.setTimeout,
+		clearTimeout: (id?: Parameters<typeof globalThis.clearTimeout>[0]) =>
+			globalThis.clearTimeout(id),
+		setInterval: ((...args: Parameters<typeof globalThis.setInterval>) =>
+			globalThis.setInterval(...args)) as typeof globalThis.setInterval,
+		clearInterval: (id?: Parameters<typeof globalThis.clearInterval>[0]) =>
+			globalThis.clearInterval(id),
 		requestAnimationFrame: (cb: FrameRequestCallback) => globalThis.requestAnimationFrame(cb),
 		cancelAnimationFrame: (id: number) => globalThis.cancelAnimationFrame(id),
 		matchMedia: vi.fn().mockImplementation((query: string) => ({
@@ -149,5 +158,11 @@ if (typeof (globalThis as Record<string, unknown>).window === 'undefined') {
 		configurable: true,
 		writable: true,
 		value: sessionStorage,
+	});
+
+	afterEach(() => {
+		localStorage.clear();
+		sessionStorage.clear();
+		events = new EventTarget();
 	});
 }
