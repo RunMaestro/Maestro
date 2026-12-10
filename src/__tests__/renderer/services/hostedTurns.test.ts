@@ -9,6 +9,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	closeHostedTab,
 	closingHostTabIds,
+	openingHostTabIds,
 	controlHostedAutoRun,
 	hostedTargetOf,
 	hostingEnabled,
@@ -280,6 +281,37 @@ describe('hostedTurns', () => {
 			{ kind: 'star-tab', tabId: 't1', starred: true },
 			{ kind: 'interrupt', tabId: 't1' },
 		]);
+	});
+
+	// #2292: the host's answer draws the new tab before the host's report lists it. Until it does,
+	// the tab is reported as opening, so the sync keeps it in front instead of dropping it.
+	it('shows a tab opened on the host and holds it as opening until the host lists it (#2292)', async () => {
+		hydrateHost();
+		const session = row();
+		const target = () => hostedTargetOf(session)!;
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		act$.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 't-open' } });
+		await act(async () => {
+			expect(await openHostedTab(session)).toBe('t-open');
+		});
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('t-open');
+		// Earlier tests' tabs stay in the module's book, so only this tab is checked.
+		expect(openingHostTabIds(target()).has('t-open')).toBe(true);
+		const { peer } = replacePeerAgents(
+			createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+			[
+				{
+					id: 'h1',
+					name: 'Docs',
+					toolType: 'claude-code',
+					aiTabs: [{ id: 't1' }, { id: 't-open' }],
+				},
+			],
+			[],
+			2
+		);
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		expect(openingHostTabIds(target()).has('t-open')).toBe(false);
 	});
 
 	// Parity round 5, P1: a closed host tab is not drawn back while the host catches up.

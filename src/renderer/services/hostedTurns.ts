@@ -868,6 +868,22 @@ export async function interruptHostedTurn(
 const closingHostTabs = new Set<string>();
 
 /**
+ * Tabs `openHostedTab()` opened on `target` that the host has not listed yet: the host's answer
+ * can draw the tab here before its report does, and the projection keeps it in the meantime.
+ */
+export function openingHostTabIds(target: HostedTarget): Set<string> {
+	const prefix = `${target.peerId}/${target.agentId}/`;
+	const listed = new Set((target.agent?.aiTabs ?? []).map((tab) => tab.id));
+	const opening = new Set<string>();
+	for (const key of openedHostTabs) {
+		if (!key.startsWith(prefix)) continue;
+		const tabId = key.slice(prefix.length);
+		if (!listed.has(tabId)) opening.add(tabId);
+	}
+	return opening;
+}
+
+/**
  * The tabs of `target` closed here that the host still lists. A close the host has reported (it no
  * longer lists the tab) is settled and forgotten here.
  */
