@@ -15,6 +15,12 @@ import * as fs from 'fs';
 import * as path from 'path';
 import type { Command } from 'commander';
 import {
+	CALLER_RUN_PROOF_FILE_ENV_VAR,
+	readCallerAutoRunId,
+	readCallerIdentity,
+} from '../../shared/agentDelegation';
+import {
+	CREW_AGENT_BLOCKED_WS_ACTIONS,
 	CREW_WS_COMMAND_TYPE,
 	CREW_WS_RESULT_TYPE,
 	type CrewAnalyticsRequest,
@@ -303,11 +309,47 @@ function resolveWorkspaceFilter(options: CrewCommonOptions): ResolvedWorkspaceFi
 // Transport: Live Desktop WS (`crew_command`) with Offline `CrewService` Fallback
 // ---------------------------------------------------------------------------
 
-async function runOfflineCrewAction<T>(
+/** Floor #6 & Floor #9 (P0): Crew mutation actions strictly blocked for agent-spawned CLI callers (offline parity). */
+const OFFLINE_AGENT_BLOCKED_ACTIONS: ReadonlySet<string> = new Set<string>(
+	CREW_AGENT_BLOCKED_WS_ACTIONS
+);
+
+/**
+ * Detect whether the current CLI invocation is running inside a Maestro-spawned agent subprocess
+ * (checking `readCallerIdentity()`, `readCallerAutoRunId()`, caller run proof file, and `MAESTRO_RUN_ID`).
+ */
+export function isAgentSubprocessCaller(
+	env: Record<string, string | undefined> = process.env
+): boolean {
+	if (readCallerIdentity(env)) return true;
+	if (readCallerAutoRunId(env)) return true;
+	if (
+		typeof env[CALLER_RUN_PROOF_FILE_ENV_VAR] === 'string' &&
+		env[CALLER_RUN_PROOF_FILE_ENV_VAR].trim().length > 0
+	) {
+		return true;
+	}
+	if (typeof env.MAESTRO_RUN_ID === 'string' && env.MAESTRO_RUN_ID.trim().length > 0) {
+		return true;
+	}
+	return false;
+}
+
+export async function runOfflineCrewAction<T>(
 	action: CrewWsCommandAction,
 	params: Record<string, unknown>,
 	explicitWorkspaceRoot?: string
 ): Promise<T> {
+	// Floor #6 (P0): Enforce the exact same agent-caller blocklist offline when Desktop is stopped.
+	if (OFFLINE_AGENT_BLOCKED_ACTIONS.has(action) && isAgentSubprocessCaller(process.env)) {
+		const err = new Error(
+			`POLICY_DENIED: Agent-spawned callers cannot invoke Crew ${action}`
+		) as Error & { code?: string; status?: number };
+		err.code = 'POLICY_DENIED';
+		err.status = 403;
+		throw err;
+	}
+
 	const configDir = getConfigDir();
 	const sessions = readLiveSessions();
 	const workspaces: Array<{ workspaceId: string; workspaceRoot: string }> = [];
@@ -548,12 +590,18 @@ async function callCrew<T>(
 				return await runOfflineCrewAction<T>(action, params, options.explicitWorkspaceRoot);
 			} catch (offlineErr) {
 				const msg = offlineErr instanceof Error ? offlineErr.message : String(offlineErr);
+				const offlineCode =
+					offlineErr && typeof offlineErr === 'object' && 'code' in offlineErr
+						? String((offlineErr as { code?: unknown }).code ?? '')
+						: '';
 				if (msg === 'CrewDisabled') {
 					fail(encoreDisabledMessage('crew'), options, ExitCode.GeneralError, {
 						code: encoreDisabledCode('crew'),
 					});
 				}
-				fail(msg, options);
+				fail(msg, options, ExitCode.GeneralError, {
+					...(offlineCode ? { code: offlineCode } : {}),
+				});
 			}
 		}
 		failFromError(error, options.json);

@@ -879,7 +879,7 @@ export class CrewService {
 		return out;
 	}
 
-	private ensureFreshWorkspaceData(): WorkspaceRuntimeData[] {
+	private ensureFreshWorkspaceData(force = false): WorkspaceRuntimeData[] {
 		const targets = this.getActiveWorkspaces();
 		if (targets.length === 0) {
 			if (this.cachedWorkspaces.length > 0 || this.lastWorkspaceTargetsKey !== '') {
@@ -895,6 +895,7 @@ export class CrewService {
 		const targetsKey = targets.map((t) => `${t.workspaceId}:${t.workspaceRoot}`).join('|');
 		const fsStamp = this.computeWorkspaceFsStamp(targets);
 		if (
+			force ||
 			this.cachedWorkspaces.length === 0 ||
 			targetsKey !== this.lastWorkspaceTargetsKey ||
 			fsStamp !== this.lastWorkspaceFsStamp
@@ -2509,9 +2510,7 @@ export class CrewService {
 	listPushbacks(req: CrewPushbackListRequest = {}): CrewPushbackItem[] {
 		this.requireCrew();
 		this.ensureCacheOpen();
-		if (this.cachedWorkspaces.length === 0) {
-			this.collectWorkspaceRuntimeData();
-		}
+		this.ensureFreshWorkspaceData();
 		const items = this.collectPushbackItems(req);
 		for (const item of items) {
 			if (item.status === 'open') {
@@ -2531,9 +2530,7 @@ export class CrewService {
 	): Promise<CrewPushbackReceipt> {
 		this.requireCrew();
 		this.ensureCacheOpen();
-		if (this.cachedWorkspaces.length === 0) {
-			this.collectWorkspaceRuntimeData();
-		}
+		this.ensureFreshWorkspaceData(true);
 		const receipt = await this.cliBridge.resolvePushback(req, actor);
 		if (receipt.ok) {
 			this.scheduleDelta({

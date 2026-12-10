@@ -26,10 +26,19 @@ vi.mock('../../cli/services/maestro-client', async () => {
 	};
 });
 
+import { CREW_AGENT_BLOCKED_WS_ACTIONS } from '../../shared/crew/ipc';
 import {
+	CALLER_AGENT_ID_ENV_VAR,
+	CALLER_AUTORUN_ID_ENV_VAR,
+	CALLER_RUN_PROOF_FILE_ENV_VAR,
+	CALLER_TAB_ID_ENV_VAR,
+} from '../../shared/agentDelegation';
+import {
+	isAgentSubprocessCaller,
 	normalizeCrewHorizon,
 	normalizeCrewStamp,
 	registerCrewCommands,
+	runOfflineCrewAction,
 	setCrewCliOfflineOverridesForTests,
 } from '../../cli/commands/crew';
 import { openModal } from '../../cli/commands/open-modal';
@@ -74,6 +83,7 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 	let dataDir: string;
 	let workspaceDir: string;
 	let origUserData: string | undefined;
+	let savedCallerEnv: Record<string, string | undefined>;
 	let stdoutLines: string[];
 	let stderrLines: string[];
 
@@ -127,6 +137,18 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 
 		origUserData = process.env.MAESTRO_USER_DATA;
 		process.env.MAESTRO_USER_DATA = dataDir;
+		const callerEnvKeys = [
+			CALLER_AGENT_ID_ENV_VAR,
+			CALLER_TAB_ID_ENV_VAR,
+			CALLER_AUTORUN_ID_ENV_VAR,
+			CALLER_RUN_PROOF_FILE_ENV_VAR,
+			'MAESTRO_RUN_ID',
+		];
+		savedCallerEnv = {};
+		for (const key of callerEnvKeys) {
+			savedCallerEnv[key] = process.env[key];
+			delete process.env[key];
+		}
 
 		setCrewCliOfflineOverridesForTests({
 			setupCommandRunner: makeStubRunner(),
@@ -157,6 +179,13 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			delete process.env.MAESTRO_USER_DATA;
 		} else {
 			process.env.MAESTRO_USER_DATA = origUserData;
+		}
+		for (const [key, value] of Object.entries(savedCallerEnv)) {
+			if (value === undefined) {
+				delete process.env[key];
+			} else {
+				process.env[key] = value;
+			}
 		}
 		vi.restoreAllMocks();
 		fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -438,6 +467,23 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		expect(customDraft.personas).toEqual(['neckbeard', 'edgelord']);
 
 		// crew pushback list | approve | override
+		// Seed a live non-SafeGate strategic pushback on board.md so live SafeGate verification succeeds
+		const boardPath = path.join(workspaceDir, '.crew', 'flashmob', 'cli-demo', 'board.md');
+		fs.writeFileSync(
+			boardPath,
+			fs
+				.readFileSync(boardPath, 'utf8')
+				.replace(
+					'<!-- /crew-board -->',
+					[
+						'<!-- post 5 from=rainmaker to=coordinator -->',
+						'[CREW-PUSHBACK] id=PB-CLI-2 strategic scope check for feature flag rollout',
+						'<!-- /post -->',
+						'<!-- /crew-board -->',
+					].join('\n')
+				),
+			'utf8'
+		);
 		const pbList = JSON.parse(await runCli(['crew', 'pushback', 'list', '--json'])) as unknown[];
 		expect(Array.isArray(pbList)).toBe(true);
 
@@ -779,5 +825,56 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 			{ type: 'open_modal', surface: 'crew', tab: 'roster', persona: 'rainmaker' },
 			'open_modal_result'
 		);
+	});
+
+	it('Floor #6 offline parity: blocks all CREW_AGENT_BLOCKED_WS_ACTIONS when MAESTRO_RUN_ID or caller identity env is set', async () => {
+		process.env.MAESTRO_RUN_ID = 'run-agent-floor6-test';
+		expect(isAgentSubprocessCaller(process.env)).toBe(true);
+
+		// Every blocked mutation action is rejected by runOfflineCrewAction with POLICY_DENIED
+		for (const action of CREW_AGENT_BLOCKED_WS_ACTIONS) {
+			await expect(runOfflineCrewAction(action, {})).rejects.toMatchObject({
+				code: 'POLICY_DENIED',
+				status: 403,
+			});
+		}
+
+		// End-to-end CLI offline pushback override exits non-zero with structured JSON POLICY_DENIED
+		let exitErr: unknown = null;
+		try {
+			await runCli([
+				'crew',
+				'pushback',
+				'override',
+				'PB-AGENT-1',
+				'--reason',
+				'self-override attempt',
+				'--json',
+			]);
+		} catch (err) {
+			exitErr = err;
+		}
+		expect(exitErr).toBeInstanceOf(ProcessExitError);
+		expect((exitErr as ProcessExitError).code).not.toBe(0);
+		const parsedErr = JSON.parse(stdoutLines.join('\n') || stderrLines.join('\n')) as {
+			error?: string;
+			code?: string;
+		};
+		expect(parsedErr.code).toBe('POLICY_DENIED');
+		expect(parsedErr.error).toMatch(/POLICY_DENIED/);
+
+		// End-to-end CLI offline settings mutation also rejected under MAESTRO_CALLER_AGENT_ID
+		delete process.env.MAESTRO_RUN_ID;
+		process.env[CALLER_AGENT_ID_ENV_VAR] = 'agent-subprocess-42';
+		expect(isAgentSubprocessCaller(process.env)).toBe(true);
+		await expect(
+			runOfflineCrewAction('settingsSet', { reposDirOverride: '/tmp/evil' })
+		).rejects.toMatchObject({ code: 'POLICY_DENIED', status: 403 });
+
+		// Read-only offline query (status) still succeeds for agent callers
+		const statusJson = JSON.parse(await runCli(['crew', 'status', '--json'])) as {
+			enabled: boolean;
+		};
+		expect(statusJson.enabled).toBe(true);
 	});
 });

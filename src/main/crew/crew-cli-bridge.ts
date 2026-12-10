@@ -445,6 +445,23 @@ export class CrewCliBridge {
 		}
 
 		const liveMeta = this.resolvePushbackMeta?.(request.pushbackId) ?? null;
+		const hasMetaResolver = typeof this.resolvePushbackMeta === 'function';
+		// Fail closed on override when live pushback metadata cannot be verified and the caller omitted safeGateHardBlock.
+		if (
+			request.action === 'override' &&
+			liveMeta === null &&
+			request.safeGateHardBlock === undefined &&
+			hasMetaResolver
+		) {
+			return this.errorReceipt(
+				request.pushbackId,
+				request.action,
+				safeActor,
+				timestampMs,
+				'SAFEGATE_NON_OVERRIDABLE',
+				`Cannot override pushback "${request.pushbackId}" because live SafeGate metadata could not be verified (fail-closed).`
+			);
+		}
 		const personaId = request.personaId ?? liveMeta?.personaId ?? 'rainmaker';
 		if (!isValidCrewPersonaId(personaId)) {
 			return this.errorReceipt(
@@ -475,7 +492,10 @@ export class CrewCliBridge {
 				: (liveMeta?.severity ?? 'critical');
 
 		const safeGateHardBlock = Boolean(
-			request.safeGateHardBlock || liveMeta?.safeGateHardBlock || severity === 'hard-block'
+			request.safeGateHardBlock ||
+			liveMeta?.safeGateHardBlock ||
+			severity === 'hard-block' ||
+			liveMeta?.severity === 'hard-block'
 		);
 
 		// 2. Floor #6 Hard Block: SafeGate pushbacks are strictly non-overridable

@@ -737,4 +737,57 @@ module.exports = {
 		expect(afterGraph?.nodes.find((n) => n.id === 'coordinator')?.status).toBe('verified');
 		expect(afterGraph?.nodes.find((n) => n.id === 'coordinator')?.reviewRounds).toBe(0);
 	});
+
+	it('refreshes workspace data before listPushbacks/resolvePushback so stale caches cannot bypass SafeGate hard-blocks, and fails closed when liveMeta is null', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const boardPath = path.join(workspaceDir, '.crew', 'flashmob', 'sprint-1', 'board.md');
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+		});
+		activeServices.push(service);
+
+		// Warm `cachedWorkspaces` BEFORE any SafeGate pushback exists on disk
+		expect(service.listPushbacks()).toHaveLength(0);
+
+		// Append a SafeGate hard-block pushback directly to board.md on disk (while cache is warm)
+		const initialBoard = fs.readFileSync(boardPath, 'utf8');
+		const withHardBlock = [
+			initialBoard,
+			'<!-- post 5 from=edgelord to=coordinator -->',
+			'[CREW-PUSHBACK] id=PB-STALE-SAFEGATE SafeGate hard-block: unverified token write',
+			'<!-- /post -->',
+		].join('\n');
+		fs.writeFileSync(boardPath, withHardBlock, 'utf8');
+
+		// (a) Calling resolvePushback directly (without manual refresh) MUST pick up the live SafeGate hard-block and refuse override
+		const bypassAttempt = await service.resolvePushback({
+			pushbackId: 'PB-STALE-SAFEGATE',
+			action: 'override',
+			reason: 'Attempting stale-cache bypass',
+			expectedStatus: 'open',
+		});
+		expect(bypassAttempt.ok).toBe(false);
+		expect(bypassAttempt.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+
+		// listPushbacks() also refreshes immediately and returns the new SafeGate item
+		const livePushbacks = service.listPushbacks();
+		expect(
+			livePushbacks.some((p) => p.pushbackId === 'PB-STALE-SAFEGATE' && p.safeGateHardBlock)
+		).toBe(true);
+
+		// (b) When liveMeta === null (unknown pushback ID) and caller omits safeGateHardBlock on override -> fail closed
+		const unknownOverride = await service.resolvePushback({
+			pushbackId: 'PB-UNKNOWN-CARD-999',
+			action: 'override',
+			reason: 'Trying to override unknown pushback',
+			expectedStatus: 'open',
+		});
+		expect(unknownOverride.ok).toBe(false);
+		expect(unknownOverride.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
+		expect(unknownOverride.error).toMatch(/fail-closed|metadata/i);
+	});
 });
