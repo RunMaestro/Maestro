@@ -202,6 +202,25 @@ describe('useLiveMode', () => {
 		expect(result.current.webInterfaceUrl).toBe('http://localhost:3000');
 	});
 
+	it('shows Live Mode that main restored before this window mounted (persistent web link)', async () => {
+		// Main turned Live back on at launch and broadcast live:stateChanged
+		// before the renderer subscribed, so only the mount-time read sees it.
+		// On rc that read is `live:getState`.
+		mainState = {
+			...mainState,
+			live: true,
+			url: 'http://192.168.1.20:51234/persisted-token',
+			revision: 1,
+		};
+
+		const { result } = renderHook(() => useLiveMode(false));
+
+		await waitFor(() => expect(result.current.isLiveMode).toBe(true));
+		expect(result.current.webInterfaceUrl).toBe('http://192.168.1.20:51234/persisted-token');
+		expect(mockLive.set).not.toHaveBeenCalled();
+		expect(mockLive.startServer).not.toHaveBeenCalled();
+	});
+
 	it('stops a pending auto-start when the setting is disabled before startup completes', async () => {
 		let resolveStart: ((result: LiveModeSetResult) => void) | undefined;
 		mockLive.set.mockImplementationOnce(

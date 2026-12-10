@@ -79,7 +79,6 @@ import {
 	isBinaryContent,
 	isBinaryExtension,
 	isGistPublishableFile,
-	formatFileSize,
 	countMarkdownTasks,
 	extractHeadings,
 	isReadableTextPreview,
@@ -101,7 +100,7 @@ import { FilePreviewHeader } from './FilePreviewHeader';
 import { ImageViewer } from './ImageViewer';
 import { ImageSaveModal } from './ImageSaveModal';
 import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
-import { getParentDir, getBasename } from '../../../shared/formatters';
+import { getParentDir, getBasename, formatSize } from '../../../shared/formatters';
 import { ipcErrorMessage } from '../../../shared/serializeError';
 import { FilePreviewToc } from './FilePreviewToc';
 import { computeTocWidth } from '../Toc';
@@ -3059,8 +3058,7 @@ export const FilePreview = React.memo(
 									<AlertTriangle className="w-4 h-4 flex-shrink-0" />
 									<span>
 										Large file preview truncated. Showing first{' '}
-										{formatFileSize(LARGE_FILE_PREVIEW_LIMIT)} of{' '}
-										{formatFileSize(file.content.length)}.
+										{formatSize(LARGE_FILE_PREVIEW_LIMIT)} of {formatSize(file.content.length)}.
 									</span>
 									<button
 										className="px-2 py-0.5 rounded text-xs font-medium hover:brightness-125 transition-all"
@@ -3133,8 +3131,7 @@ export const FilePreview = React.memo(
 									<AlertTriangle className="w-4 h-4 flex-shrink-0" />
 									<span>
 										Large file preview truncated. Showing first{' '}
-										{formatFileSize(LARGE_FILE_PREVIEW_LIMIT)} of{' '}
-										{formatFileSize(file.content.length)}.
+										{formatSize(LARGE_FILE_PREVIEW_LIMIT)} of {formatSize(file.content.length)}.
 									</span>
 									<button
 										className="px-2 py-0.5 rounded text-xs font-medium hover:brightness-125 transition-all"
