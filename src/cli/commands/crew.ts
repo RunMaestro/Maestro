@@ -44,6 +44,7 @@ import {
 	type CrewRefreshHighlightRequest,
 	type CrewRosterFilter,
 	type CrewSettingsPatch,
+	type CrewSetupCancelResult,
 	type CrewSetupUpdateOptions,
 	type CrewStandupDigestRequest,
 	type CrewStatusRequest,
@@ -52,12 +53,14 @@ import {
 	type CrewTrophiesRequest,
 	type CrewValidateRepoFilePathRequest,
 	type CrewWatchdogAckRequest,
+	type CrewWatchdogAckResult,
 	type CrewWsCommandAction,
 	type CrewWsResultEnvelope,
 	type CrewYearbookRequest,
 } from '../../shared/crew/ipc';
 import {
 	CREW_REVIEW_EXPORT_FORMATS,
+	CREW_SETUP_PRESETS,
 	CREW_YEARBOOK_EXPORT_FORMATS,
 	CREW_YEARBOOK_HORIZONS,
 	isCrewPostureAutonomyLevel,
@@ -79,6 +82,9 @@ import type {
 	CrewExecutiveReview,
 	CrewExecutiveReviewFormat,
 	CrewFederationPeerSnapshot,
+	CrewFederationPeerSummary,
+	CrewLocalInferenceConfig,
+	CrewLocalInferenceProtocol,
 	CrewMeterSnapshot,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
@@ -86,6 +92,7 @@ import type {
 	CrewPlaybookExportRequest,
 	CrewPostureAutonomyLevel,
 	CrewPostureConfig,
+	CrewPushbackAction,
 	CrewPushbackItem,
 	CrewPushbackReceipt,
 	CrewPushbackResolveRequest,
@@ -176,13 +183,11 @@ const BANTER_KINDS: ReadonlySet<CrewBanterKind> = new Set([
 
 const BANTER_LEVELS: ReadonlySet<CrewBanterLevel> = new Set(['off', 'playful', 'unhinged-lite']);
 
-const SETUP_PRESETS: ReadonlySet<CrewSetupPreset> = new Set([
-	'all',
-	'founding-5',
-	'executive',
-	'build',
-	'ops',
-	'growth',
+const SETUP_PRESETS: ReadonlySet<CrewSetupPreset> = new Set(CREW_SETUP_PRESETS);
+
+const LOCAL_INFERENCE_PROTOCOLS: ReadonlySet<CrewLocalInferenceProtocol> = new Set([
+	'ollama',
+	'openai_compatible',
 ]);
 
 export interface CrewCommonOptions {
@@ -972,7 +977,7 @@ export async function crewPinHighlight(
 	persona: string,
 	horizonRaw: string,
 	candidateIdRaw: string,
-	options: CrewCommonOptions
+	options: CrewCommonOptions & { mode?: string }
 ): Promise<void> {
 	const horizon = normalizeCrewHorizon(horizonRaw);
 	if (!horizon) {
@@ -982,9 +987,19 @@ export async function crewPinHighlight(
 			ExitCode.InvalidUsage
 		);
 	}
+	const windowMode: CrewWindowMode | undefined =
+		options.mode === 'rolling' || options.mode === 'calendar' ? options.mode : undefined;
+	if (options.mode !== undefined && !windowMode) {
+		fail(
+			`Invalid --mode "${options.mode}". Use rolling or calendar.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
 	const candidateId =
 		candidateIdRaw.trim().toLowerCase() === 'clear' ? null : candidateIdRaw.trim();
 	const ws = resolveWorkspaceFilter(options);
+	const workspaceScopeKey = ws.workspaceScope === 'all' ? 'all' : (ws.workspaceHash ?? 'current');
 	const profile = await callCrew<CrewPersonaProfile>(
 		'rosterAction',
 		{
@@ -992,6 +1007,10 @@ export async function crewPinHighlight(
 			personaId: persona.trim().toLowerCase(),
 			horizon,
 			candidateId,
+			...(windowMode ? { windowMode } : {}),
+			...(ws.workspaceScope ? { workspaceScope: ws.workspaceScope } : {}),
+			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
+			workspaceScopeKey,
 		},
 		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
 	);
@@ -1195,7 +1214,7 @@ export async function crewNickname(
 export async function crewKudos(
 	persona: string,
 	note: string,
-	options: CrewCommonOptions & { stamp?: string }
+	options: CrewCommonOptions & { stamp?: string; task?: string; taskTitle?: string }
 ): Promise<void> {
 	let stamp: 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted' | undefined;
 	if (options.stamp !== undefined) {
@@ -1209,6 +1228,8 @@ export async function crewKudos(
 		}
 		stamp = parsed;
 	}
+	const taskId = options.task?.trim() || undefined;
+	const taskTitle = options.taskTitle?.trim() || undefined;
 	const ws = resolveWorkspaceFilter(options);
 	const profile = await callCrew<CrewPersonaProfile>(
 		'rosterAction',
@@ -1217,24 +1238,43 @@ export async function crewKudos(
 			personaId: persona.trim().toLowerCase(),
 			note,
 			...(stamp ? { stamp } : {}),
+			...(taskId ? { taskId } : {}),
+			...(taskTitle ? { taskTitle } : {}),
 			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
 		},
 		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
 	);
 	if (options.json) {
 		console.log(
-			JSON.stringify({ success: true, profile, stamp: stamp ?? null, nonVvBadge: true }, null, 2)
+			JSON.stringify(
+				{
+					success: true,
+					profile,
+					stamp: stamp ?? null,
+					...(taskId ? { taskId } : {}),
+					...(taskTitle ? { taskTitle } : {}),
+					nonVvBadge: true,
+				},
+				null,
+				2
+			)
 		);
 		return;
 	}
-	console.log(`Recorded non-VV kudos for ${profile.displayName}${stamp ? ` [${stamp}]` : ''}.`);
+	const taskSuffix = taskTitle ? ` for "${taskTitle}"` : taskId ? ` (task ${taskId})` : '';
+	console.log(
+		`Recorded non-VV kudos for ${profile.displayName}${stamp ? ` [${stamp}]` : ''}${taskSuffix}.`
+	);
 }
 
 export async function crewBanter(
 	persona: string,
-	options: CrewCommonOptions & { kind?: string; target?: string; ai?: boolean }
+	options: CrewCommonOptions & { kind?: string; target?: string; ai?: boolean; message?: string }
 ): Promise<void> {
-	const kind = (options.kind ?? 'poke').trim().toLowerCase() as CrewBanterKind;
+	const userMessage = options.message?.trim() || undefined;
+	const kind = (options.kind ?? (userMessage ? 'watercooler' : 'poke'))
+		.trim()
+		.toLowerCase() as CrewBanterKind;
 	if (!BANTER_KINDS.has(kind)) {
 		fail(
 			`Invalid --kind "${options.kind}". Use poke, roast, hype, pip, or watercooler.`,
@@ -1251,6 +1291,7 @@ export async function crewBanter(
 			...(options.target ? { targetPersonaId: options.target.trim().toLowerCase() } : {}),
 			...(ws.workspaceHash ? { workspaceHash: ws.workspaceHash } : {}),
 			ai: options.ai === true,
+			...(userMessage ? { userMessage } : {}),
 		},
 		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
 	);
@@ -1346,6 +1387,77 @@ export async function crewBanterLevel(
 	console.log(`Set default Crew banter level to ${settings.defaultBanterLevel}.`);
 }
 
+function parseLocalInferenceJsonPatch(
+	rawValue: string,
+	options: { json?: boolean }
+): Partial<CrewLocalInferenceConfig> {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(rawValue);
+	} catch {
+		fail(
+			'Setting "localInference" expects a JSON object (e.g. \'{"enabled":true,"protocol":"ollama"}\') or use dotted keys localInference.enabled|protocol|endpoint|model.',
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+		fail('Setting "localInference" expects a JSON object.', options, ExitCode.InvalidUsage);
+	}
+	const rec = parsed as Record<string, unknown>;
+	const allowedKeys = new Set(['enabled', 'protocol', 'endpoint', 'model']);
+	const out: Partial<CrewLocalInferenceConfig> = {};
+	for (const [k, v] of Object.entries(rec)) {
+		if (!allowedKeys.has(k)) {
+			fail(
+				`Unknown localInference field "${k}". Allowed fields: enabled, protocol, endpoint, model.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		if (k === 'enabled') {
+			if (typeof v !== 'boolean') {
+				fail('localInference.enabled expects a boolean.', options, ExitCode.InvalidUsage);
+			}
+			out.enabled = v;
+		} else if (k === 'protocol') {
+			if (
+				typeof v !== 'string' ||
+				!LOCAL_INFERENCE_PROTOCOLS.has(v as CrewLocalInferenceProtocol)
+			) {
+				fail(
+					`Invalid localInference.protocol "${String(v)}". Use ollama or openai_compatible.`,
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			out.protocol = v as CrewLocalInferenceProtocol;
+		} else if (k === 'endpoint') {
+			if (typeof v !== 'string' || !v.trim()) {
+				fail(
+					'localInference.endpoint expects a non-empty loopback URL string.',
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			out.endpoint = v.trim();
+		} else if (k === 'model') {
+			if (typeof v !== 'string') {
+				fail('localInference.model expects a string.', options, ExitCode.InvalidUsage);
+			}
+			out.model = v.trim();
+		}
+	}
+	if (Object.keys(out).length === 0) {
+		fail(
+			'Setting "localInference" JSON object must specify at least one field (enabled, protocol, endpoint, or model).',
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	return out;
+}
+
 function parseSettingPatch(
 	key: string,
 	rawValue: string,
@@ -1393,6 +1505,46 @@ function parseSettingPatch(
 			return { spotlightAiPolishEnabled: parseBool(rawValue) };
 		case 'spotlightProvider':
 			return { spotlightProvider: rawValue.trim() };
+		case 'powerUserMode':
+		case 'powerUser':
+			return { powerUserMode: parseBool(rawValue) };
+		case 'customDraftDirectiveTemplate':
+			return {
+				customDraftDirectiveTemplate:
+					rawValue === 'null' || rawValue === 'clear' || !rawValue.trim() ? null : rawValue,
+			};
+		case 'localInference':
+			return { localInference: parseLocalInferenceJsonPatch(rawValue, options) };
+		case 'localInference.enabled':
+			return { localInference: { enabled: parseBool(rawValue) } };
+		case 'localInference.protocol': {
+			const proto = rawValue.trim().toLowerCase() as CrewLocalInferenceProtocol;
+			if (!LOCAL_INFERENCE_PROTOCOLS.has(proto)) {
+				fail(
+					`Invalid localInference.protocol "${rawValue}". Use ollama or openai_compatible.`,
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			return { localInference: { protocol: proto } };
+		}
+		case 'localInference.endpoint': {
+			const trimmed = rawValue.trim();
+			if (!trimmed) {
+				fail(
+					'Setting "localInference.endpoint" expects a non-empty loopback URL.',
+					options,
+					ExitCode.InvalidUsage
+				);
+			}
+			return { localInference: { endpoint: trimmed } };
+		}
+		case 'localInference.model':
+			return {
+				localInference: {
+					model: rawValue === 'null' || rawValue === 'clear' ? '' : rawValue.trim(),
+				},
+			};
 		case 'workspaceScope':
 			if (rawValue !== 'current' && rawValue !== 'all') {
 				fail(
@@ -1422,6 +1574,30 @@ function parseSettingPatch(
 	}
 }
 
+export function formatCrewSettingLines(key: string, value: unknown): string[] {
+	if (value === null || value === undefined) {
+		return [`${key}: null`];
+	}
+	if (Array.isArray(value)) {
+		return [`${key}: ${JSON.stringify(value)}`];
+	}
+	if (typeof value === 'object') {
+		const entries = Object.entries(value as Record<string, unknown>);
+		if (entries.length === 0) {
+			return [`${key}: {}`];
+		}
+		const lines: string[] = [];
+		for (const [subKey, subVal] of entries) {
+			lines.push(...formatCrewSettingLines(`${key}.${subKey}`, subVal));
+		}
+		return lines;
+	}
+	if (typeof value === 'string' && value.length === 0) {
+		return [`${key}: ""`];
+	}
+	return [`${key}: ${String(value)}`];
+}
+
 export async function crewSettingsGet(options: CrewCommonOptions): Promise<void> {
 	const settings = await callCrew<CrewSettings>('settingsGet', {}, { json: options.json });
 	if (options.json) {
@@ -1429,7 +1605,9 @@ export async function crewSettingsGet(options: CrewCommonOptions): Promise<void>
 		return;
 	}
 	for (const [k, v] of Object.entries(settings)) {
-		console.log(`${k}: ${v === null ? 'null' : String(v)}`);
+		for (const line of formatCrewSettingLines(k, v)) {
+			console.log(line);
+		}
 	}
 }
 
@@ -1483,7 +1661,7 @@ export async function crewSetupInstall(options: {
 	const presetRaw = (options.preset ?? 'all').trim().toLowerCase() as CrewSetupPreset;
 	if (!SETUP_PRESETS.has(presetRaw)) {
 		fail(
-			`Invalid --preset "${options.preset}". Use all|founding-5|executive|build|ops|growth.`,
+			`Invalid --preset "${options.preset}". Use ${CREW_SETUP_PRESETS.join('|')}.`,
 			options,
 			ExitCode.InvalidUsage
 		);
@@ -1604,6 +1782,19 @@ export async function crewSetupValidate(options: { json?: boolean }): Promise<vo
 	}
 }
 
+export async function crewSetupCancel(options: { json?: boolean }): Promise<void> {
+	const result = await callCrew<CrewSetupCancelResult>('setupCancel', {}, { json: options.json });
+	if (options.json) {
+		console.log(JSON.stringify(result, null, 2));
+		return;
+	}
+	console.log(
+		result.cancelled
+			? 'Cancelled in-flight Crew setup operation.'
+			: 'No active Crew setup operation to cancel.'
+	);
+}
+
 export async function crewChaosDrill(options: { json?: boolean }): Promise<void> {
 	const report = await callCrew<CrewChaosDrillReport>('chaosDrill', {}, { json: options.json });
 	if (options.json) {
@@ -1704,6 +1895,7 @@ export function registerCrewCommands(
 		crewCmd
 			.command('pin-highlight <persona> <horizon> <candidate-id>')
 			.description('Pin a spotlight candidate ID (or "clear" to unpin; never alters VV)')
+			.option('--mode <mode>', 'Window mode: rolling | calendar')
 	).action((persona, horizon, candidateId, options) =>
 		crewPinHighlight(persona, horizon, candidateId, options)
 	);
@@ -1751,14 +1943,20 @@ export function registerCrewCommands(
 			.command('kudos <persona> <note>')
 			.description('Record non-VV manager kudos and optional stamp for a persona')
 			.option('--stamp <stamp>', 'Optional manager stamp: mvp|needs-coffee|on-watch|promoted')
+			.option('--task <id>', 'Optional task ID to link kudos for reward reinforcement')
+			.option('--task-title <title>', 'Optional human-readable title of the rewarded task')
 	).action((persona, note, options) => crewKudos(persona, note, options));
 
 	addScopeOptions(
 		crewCmd
 			.command('banter <persona>')
 			.description('Trigger an in-character playful banter interaction (INV-CREW-FUN-01)')
-			.option('--kind <kind>', 'Banter kind: poke | roast | hype | pip | watercooler', 'poke')
+			.option(
+				'--kind <kind>',
+				'Banter kind: poke | roast | hype | pip | watercooler (default: poke, or watercooler with --message)'
+			)
 			.option('--target <persona>', 'Optional second persona for cross-banter')
+			.option('--message <text>', 'Optional user message for interactive Watercooler banter chat')
 			.option('--ai', 'Request opt-in fail-closed AI-spiced banter when enabled')
 	).action((persona, options) => crewBanter(persona, options));
 
@@ -1806,7 +2004,11 @@ export function registerCrewCommands(
 	setupCmd
 		.command('install')
 		.description('Install CrewFlashMob, personas, and harness sync (use --dry-run to preview)')
-		.option('--preset <preset>', 'Persona preset: all|founding-5|executive|build|ops|growth', 'all')
+		.option(
+			'--preset <preset>',
+			'Persona preset: all|founding-5|executive|build|ops|growth|custom',
+			'all'
+		)
 		.option('--persona <csv>', 'Comma-separated persona IDs to install')
 		.option('--harness <csv>', 'Comma-separated harness IDs to sync')
 		.option('--all-harnesses', 'Sync all supported local harnesses')
@@ -1832,6 +2034,12 @@ export function registerCrewCommands(
 		.description('Run doctor, status, plan smoke check, and Maestro chaos-drill')
 		.option('--json', 'Output as JSON (for scripting)')
 		.action((options) => crewSetupValidate(options));
+
+	setupCmd
+		.command('cancel')
+		.description('Cancel an in-flight Crew setup installation or update')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewSetupCancel(options));
 
 	crewCmd
 		.command('chaos-drill')
@@ -1893,6 +2101,14 @@ export function registerCrewCommands(
 			.option('--persona <slug>', 'Persona slug that raised the pushback')
 	).action((id, options) => crewPushbackResolve('override', id, options));
 
+	addScopeOptions(
+		pushbackCmd
+			.command('guidance <id>')
+			.description('Provide human guidance for a Crew pushback decision card (requires --reason)')
+			.requiredOption('--reason <text>', 'Mandatory guidance text (<= 500 chars)')
+			.option('--persona <slug>', 'Persona slug that raised the pushback')
+	).action((id, options) => crewPushbackResolve('guidance', id, options));
+
 	const postureCmd = crewCmd
 		.command('posture')
 		.description('Inspect or update editable Crew Rigor & Autonomy posture overrides');
@@ -1926,6 +2142,28 @@ export function registerCrewCommands(
 			.option('--persona <slug>', 'Filter meters and alerts to one persona')
 			.option('--include-acknowledged', 'Include acknowledged Watchdog alerts')
 	).action((options) => crewMeter(options));
+
+	const watchdogCmd = crewCmd
+		.command('watchdog')
+		.description('Manage Crew anomaly Watchdog alerts');
+
+	addScopeOptions(
+		watchdogCmd
+			.command('ack <alert-id>')
+			.description('Acknowledge/snooze a Watchdog alert for the rest of its active run')
+			.option('--persona <slug>', 'Optional persona slug associated with the alert')
+			.option('--run <key>', 'Optional run or slice key associated with the alert')
+	).action((alertId, options) => crewWatchdogAck(alertId, options));
+
+	const federationCmd = crewCmd
+		.command('federation')
+		.description('Inspect read-only hosted Crew mirrors across federated SSH peers');
+
+	federationCmd
+		.command('peers')
+		.description('List federated remote peers with hosted Crew mirror status')
+		.option('--json', 'Output as JSON (for scripting)')
+		.action((options) => crewFederationPeers(options));
 
 	// Phase 7 Local Analytics, Diff Attribution & Trophy Case Parity Verbs (CP-08-03)
 	addScopeOptions(
@@ -2172,14 +2410,18 @@ export async function crewPushbackList(
 }
 
 export async function crewPushbackResolve(
-	action: 'approve' | 'override',
+	action: CrewPushbackAction,
 	id: string,
 	options: CrewCommonOptions & { persona?: string; reason?: string }
 ): Promise<void> {
 	const ws = resolveWorkspaceFilter(options);
 	const reason = options.reason?.trim();
-	if (action === 'override' && !reason) {
-		fail('Override requires a non-empty --reason explanation.', options, ExitCode.InvalidUsage);
+	if ((action === 'override' || action === 'guidance') && !reason) {
+		fail(
+			`${action === 'override' ? 'Override' : 'Guidance'} requires a non-empty --reason explanation.`,
+			options,
+			ExitCode.InvalidUsage
+		);
 	}
 
 	const receipt = await callCrew<CrewPushbackReceipt>(
@@ -2389,6 +2631,67 @@ export async function crewMeter(
 			count += 1;
 		}
 	}
+}
+
+export async function crewWatchdogAck(
+	alertId: string,
+	options: CrewCommonOptions & { persona?: string; run?: string }
+): Promise<void> {
+	const trimmed = alertId.trim();
+	if (!trimmed) {
+		fail('An alert-id argument is required.', options, ExitCode.InvalidUsage);
+	}
+	const ws = resolveWorkspaceFilter(options);
+	const result = await callCrew<CrewWatchdogAckResult>(
+		'watchdogAck',
+		{
+			alertId: trimmed,
+			...(options.run ? { runOrSliceKey: options.run.trim() } : {}),
+			...(options.persona ? { personaId: options.persona.trim().toLowerCase() } : {}),
+			...(ws.workspaceHash ? { workspaceId: ws.workspaceHash } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(result, null, 2));
+		return;
+	}
+
+	console.log(
+		result.acknowledged
+			? `Acknowledged Watchdog alert ${result.alertId}.`
+			: `Watchdog alert ${result.alertId} was not found or already acknowledged.`
+	);
+}
+
+export async function crewFederationPeers(options: { json?: boolean }): Promise<void> {
+	const peers = await callCrew<CrewFederationPeerSummary[]>(
+		'federationPeers',
+		{},
+		{ json: options.json }
+	);
+	if (options.json) {
+		console.log(JSON.stringify(peers, null, 2));
+		return;
+	}
+	if (peers.length === 0) {
+		console.log('No federated Crew peers configured.');
+		return;
+	}
+	const rows = peers.map((p) => [
+		p.peerId,
+		p.hostLabel,
+		`${p.connectionState}${p.stale ? ' (stale)' : ''}${p.offline ? ' (offline)' : ''}`,
+		p.latencyMs !== null ? `${p.latencyMs}ms` : '--',
+		String(p.activeTaskCount),
+		String(p.alertCount),
+	]);
+	console.log(
+		formatTextTable(['Peer ID', 'Host', 'State', 'Latency', 'Tasks', 'Alerts'], rows, {
+			maxWidth: terminalWidth(),
+		})
+	);
 }
 
 // ---------------------------------------------------------------------------

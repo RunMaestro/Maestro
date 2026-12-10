@@ -877,4 +877,470 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		};
 		expect(statusJson.enabled).toBe(true);
 	});
+
+	it('AUDIT-03-03: supports kudos --task/--task-title, banter --message, and pin-highlight workspaceScopeKey & windowMode', async () => {
+		// 1. kudos --task and --task-title offline & live WS
+		const kudosJson = JSON.parse(
+			await runCli([
+				'crew',
+				'kudos',
+				'rainmaker',
+				'Clean CLI parity cutline',
+				'--stamp',
+				'mvp',
+				'--task',
+				'flashmob:cli-demo',
+				'--task-title',
+				'CLI Parity Audit',
+				'--json',
+			])
+		) as {
+			success: boolean;
+			stamp: string;
+			taskId: string;
+			taskTitle: string;
+			nonVvBadge: boolean;
+			profile: { id: string; lastRewardReinforcement?: { status: string } };
+		};
+		expect(kudosJson).toMatchObject({
+			success: true,
+			stamp: 'MVP',
+			taskId: 'flashmob:cli-demo',
+			taskTitle: 'CLI Parity Audit',
+			nonVvBadge: true,
+		});
+		expect(kudosJson.profile.id).toBe('rainmaker');
+		expect(kudosJson.profile.lastRewardReinforcement).toBeDefined();
+
+		const kudosHuman = await runCli([
+			'crew',
+			'kudos',
+			'rainmaker',
+			'Followed through',
+			'--task',
+			'flashmob:cli-demo',
+			'--task-title',
+			'CLI Parity Audit',
+		]);
+		expect(kudosHuman).toContain('CLI Parity Audit');
+
+		// 2. banter --message defaults kind to watercooler and forwards userMessage
+		const banterCalls: Array<Record<string, unknown>> = [];
+		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
+			banterCalls.push(msg);
+			if (msg.action === 'banter') {
+				const params = (msg.params ?? {}) as Record<string, unknown>;
+				return {
+					type: 'crew_result',
+					success: true,
+					data: {
+						banterId: 'b-msg-1',
+						personaId: String(params.personaId ?? 'rainmaker'),
+						alterEgoId: null,
+						kind: String(params.kind ?? 'watercooler'),
+						mode: 'deterministic',
+						promptLabel: 'Watercooler chat',
+						reply: 'Cutline is locked at 80% MVP.',
+						receiptRefs: [],
+						nonVvBadge: true,
+						createdAtMs: 123456,
+					},
+				};
+			}
+			if (msg.action === 'rosterAction') {
+				return {
+					type: 'crew_result',
+					success: true,
+					data: {
+						id: 'rainmaker',
+						displayName: 'RainMaker',
+						handle: 'RainMaker',
+						squad: 'governance',
+						hired: true,
+						installed: true,
+						engagementStatus: 'idle',
+						banterLevel: 'playful',
+					},
+				};
+			}
+			throw new MaestroNotRunningError('unexpected action');
+		});
+		withMaestroClientMock.mockImplementation(async (fn: (c: unknown) => Promise<unknown>) =>
+			fn({ sendCommand })
+		);
+
+		const banterJson = JSON.parse(
+			await runCli([
+				'crew',
+				'banter',
+				'rainmaker',
+				'--message',
+				'How is our cutline looking?',
+				'--json',
+			])
+		) as { kind: string; personaId: string; reply: string };
+		expect(banterJson.kind).toBe('watercooler');
+		expect(banterCalls[0]).toMatchObject({
+			type: 'crew_command',
+			action: 'banter',
+			params: {
+				kind: 'watercooler',
+				personaId: 'rainmaker',
+				userMessage: 'How is our cutline looking?',
+			},
+		});
+
+		// Explicit --kind alongside --message preserves explicit kind
+		await runCli([
+			'crew',
+			'banter',
+			'rainmaker',
+			'--kind',
+			'poke',
+			'--message',
+			'Quick check-in',
+			'--json',
+		]);
+		expect(banterCalls[1]).toMatchObject({
+			type: 'crew_command',
+			action: 'banter',
+			params: {
+				kind: 'poke',
+				personaId: 'rainmaker',
+				userMessage: 'Quick check-in',
+			},
+		});
+
+		// 3. pin-highlight forwards workspaceScopeKey, workspaceScope, workspaceHash, and windowMode
+		await runCli([
+			'crew',
+			'pin-highlight',
+			'rainmaker',
+			'1w',
+			'cand-42',
+			'--workspace',
+			workspaceDir,
+			'--mode',
+			'calendar',
+			'--json',
+		]);
+		const pinScopedCall = banterCalls[2] as {
+			action: string;
+			params: Record<string, unknown>;
+		};
+		expect(pinScopedCall.action).toBe('rosterAction');
+		expect(pinScopedCall.params).toMatchObject({
+			action: 'pinHighlight',
+			personaId: 'rainmaker',
+			horizon: 'week',
+			candidateId: 'cand-42',
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+		});
+		expect(typeof pinScopedCall.params.workspaceHash).toBe('string');
+		expect(pinScopedCall.params.workspaceScopeKey).toBe(pinScopedCall.params.workspaceHash);
+
+		await runCli([
+			'crew',
+			'pin-highlight',
+			'rainmaker',
+			'1m',
+			'cand-99',
+			'--all-workspaces',
+			'--mode',
+			'rolling',
+			'--json',
+		]);
+		const pinAllCall = banterCalls[3] as {
+			action: string;
+			params: Record<string, unknown>;
+		};
+		expect(pinAllCall.params).toMatchObject({
+			action: 'pinHighlight',
+			personaId: 'rainmaker',
+			horizon: 'month',
+			candidateId: 'cand-99',
+			windowMode: 'rolling',
+			workspaceScope: 'all',
+			workspaceScopeKey: 'all',
+		});
+	});
+
+	it('AUDIT-03-03: supports pushback guidance, watchdog ack, federation peers, setup cancel, and setup install --preset custom', async () => {
+		// 1. pushback guidance offline (JSON & human)
+		const guidanceJson = JSON.parse(
+			await runCli([
+				'crew',
+				'pushback',
+				'guidance',
+				'PB-CLI-GUIDANCE-1',
+				'--reason',
+				'Keep scope limited to current workspace',
+				'--persona',
+				'rainmaker',
+				'--json',
+			])
+		) as { ok: boolean; action: string; status: string; pushbackId: string };
+		expect(guidanceJson).toMatchObject({
+			ok: true,
+			action: 'guidance',
+			status: 'guidance_sent',
+			pushbackId: 'PB-CLI-GUIDANCE-1',
+		});
+
+		const guidanceHuman = await runCli([
+			'crew',
+			'pushback',
+			'guidance',
+			'PB-CLI-GUIDANCE-2',
+			'--reason',
+			'Proceed with rollback tests first',
+		]);
+		expect(guidanceHuman).toContain('Pushback PB-CLI-GUIDANCE-2 guidance_sent');
+
+		// Whitespace-only --reason rejected
+		await expect(
+			runCli(['crew', 'pushback', 'guidance', 'PB-CLI-GUIDANCE-3', '--reason', '   ', '--json'])
+		).rejects.toThrow('process.exit(2)');
+
+		// 2. setup install --preset custom (with open-string persona including cipherpunk)
+		const customPlan = JSON.parse(
+			await runCli([
+				'crew',
+				'setup',
+				'install',
+				'--preset',
+				'custom',
+				'--persona',
+				'rainmaker,cipherpunk',
+				'--dry-run',
+				'--json',
+			])
+		) as {
+			dryRun: boolean;
+			options: { preset: string; personas?: string[] };
+			personasToInstall: string[];
+		};
+		expect(customPlan.dryRun).toBe(true);
+		expect(customPlan.options.preset).toBe('custom');
+		expect(customPlan.personasToInstall).toEqual(['rainmaker', 'cipherpunk']);
+
+		// 3. setup cancel offline
+		const cancelOfflineJson = JSON.parse(await runCli(['crew', 'setup', 'cancel', '--json'])) as {
+			cancelled: boolean;
+		};
+		expect(cancelOfflineJson).toEqual({ cancelled: false });
+
+		const cancelOfflineHuman = await runCli(['crew', 'setup', 'cancel']);
+		expect(cancelOfflineHuman).toContain('No active Crew setup operation to cancel');
+
+		// 4. watchdog ack & federation peers offline
+		const ackOffline = JSON.parse(
+			await runCli(['crew', 'watchdog', 'ack', 'alert-missing', '--json'])
+		) as { acknowledged: boolean; alertId: string };
+		expect(ackOffline).toEqual({ acknowledged: false, alertId: 'alert-missing' });
+
+		const peersOfflineJson = JSON.parse(
+			await runCli(['crew', 'federation', 'peers', '--json'])
+		) as unknown[];
+		expect(peersOfflineJson).toEqual([]);
+
+		const peersOfflineHuman = await runCli(['crew', 'federation', 'peers']);
+		expect(peersOfflineHuman).toContain('No federated Crew peers configured.');
+
+		// 5. Live WS verification for watchdog ack, federation peers, and setup cancel
+		const wsCalls: Array<Record<string, unknown>> = [];
+		const sendCommand = vi.fn(async (msg: Record<string, unknown>) => {
+			wsCalls.push(msg);
+			if (msg.action === 'watchdogAck') {
+				return {
+					type: 'crew_result',
+					success: true,
+					data: { acknowledged: true, alertId: 'alert-42' },
+				};
+			}
+			if (msg.action === 'federationPeers') {
+				return {
+					type: 'crew_result',
+					success: true,
+					data: [
+						{
+							peerId: 'peer-studio',
+							hostLabel: 'studio-mac',
+							connectionState: 'connected',
+							stale: false,
+							offline: false,
+							readOnly: true,
+							latencyMs: 14,
+							lastSyncedAtMs: 1700000000000,
+							activeTaskCount: 2,
+							alertCount: 1,
+						},
+					],
+				};
+			}
+			if (msg.action === 'setupCancel') {
+				return {
+					type: 'crew_result',
+					success: true,
+					data: { cancelled: true },
+				};
+			}
+			throw new MaestroNotRunningError('unexpected');
+		});
+		withMaestroClientMock.mockImplementation(async (fn: (c: unknown) => Promise<unknown>) =>
+			fn({ sendCommand })
+		);
+
+		const ackHuman = await runCli([
+			'crew',
+			'watchdog',
+			'ack',
+			'alert-42',
+			'--persona',
+			'neckbeard',
+			'--run',
+			'slice-9',
+			'--workspace',
+			workspaceDir,
+		]);
+		expect(ackHuman).toContain('Acknowledged Watchdog alert alert-42.');
+		expect(wsCalls[0]).toMatchObject({
+			type: 'crew_command',
+			action: 'watchdogAck',
+			params: {
+				alertId: 'alert-42',
+				personaId: 'neckbeard',
+				runOrSliceKey: 'slice-9',
+			},
+		});
+
+		const peersHuman = await runCli(['crew', 'federation', 'peers']);
+		expect(peersHuman).toContain('peer-studio');
+		expect(peersHuman).toContain('studio-mac');
+		expect(peersHuman).toContain('connected');
+		expect(peersHuman).toContain('14ms');
+
+		const cancelLiveHuman = await runCli(['crew', 'setup', 'cancel']);
+		expect(cancelLiveHuman).toContain('Cancelled in-flight Crew setup operation.');
+	});
+
+	it('AUDIT-03-03: supports settings set for powerUser & localInference and never emits [object Object] in human output', async () => {
+		// Initial human settings output must format nested localInference cleanly with zero [object Object]
+		const initialHuman = await runCli(['crew', 'settings', 'get']);
+		expect(initialHuman).not.toContain('[object Object]');
+		expect(initialHuman).toContain('localInference.enabled: false');
+		expect(initialHuman).toContain('localInference.protocol: ollama');
+		expect(initialHuman).toContain('localInference.endpoint: http://127.0.0.1:11434');
+		expect(initialHuman).toContain('powerUserMode: false');
+		expect(initialHuman).toContain('customDraftDirectiveTemplate: null');
+
+		// Power user settings: powerUserMode, powerUser alias, customDraftDirectiveTemplate
+		const puOn = JSON.parse(
+			await runCli(['crew', 'settings', 'set', 'powerUserMode', 'true', '--json'])
+		) as { powerUserMode: boolean };
+		expect(puOn.powerUserMode).toBe(true);
+
+		const tplSet = JSON.parse(
+			await runCli([
+				'crew',
+				'settings',
+				'set',
+				'customDraftDirectiveTemplate',
+				'Draft squad {{personas}} for this slice.',
+				'--json',
+			])
+		) as { customDraftDirectiveTemplate: string | null };
+		expect(tplSet.customDraftDirectiveTemplate).toBe('Draft squad {{personas}} for this slice.');
+
+		const puOff = JSON.parse(
+			await runCli(['crew', 'settings', 'set', 'powerUser', 'false', '--json'])
+		) as { powerUserMode: boolean };
+		expect(puOff.powerUserMode).toBe(false);
+
+		const tplCleared = JSON.parse(
+			await runCli(['crew', 'settings', 'set', 'customDraftDirectiveTemplate', 'clear', '--json'])
+		) as { customDraftDirectiveTemplate: string | null };
+		expect(tplCleared.customDraftDirectiveTemplate).toBeNull();
+
+		// Local inference dotted keys
+		const liEnabled = JSON.parse(
+			await runCli(['crew', 'settings', 'set', 'localInference.enabled', 'true', '--json'])
+		) as { localInference: { enabled: boolean } };
+		expect(liEnabled.localInference.enabled).toBe(true);
+
+		const liProto = JSON.parse(
+			await runCli([
+				'crew',
+				'settings',
+				'set',
+				'localInference.protocol',
+				'openai_compatible',
+				'--json',
+			])
+		) as { localInference: { protocol: string } };
+		expect(liProto.localInference.protocol).toBe('openai_compatible');
+
+		const liEndpoint = JSON.parse(
+			await runCli([
+				'crew',
+				'settings',
+				'set',
+				'localInference.endpoint',
+				'http://127.0.0.1:1234',
+				'--json',
+			])
+		) as { localInference: { endpoint: string } };
+		expect(liEndpoint.localInference.endpoint).toBe('http://127.0.0.1:1234');
+
+		const liModel = JSON.parse(
+			await runCli(['crew', 'settings', 'set', 'localInference.model', 'qwen3:latest', '--json'])
+		) as { localInference: { model: string } };
+		expect(liModel.localInference.model).toBe('qwen3:latest');
+
+		// Local inference JSON object patch
+		const liJson = JSON.parse(
+			await runCli([
+				'crew',
+				'settings',
+				'set',
+				'localInference',
+				'{"enabled":true,"protocol":"ollama","endpoint":"http://localhost:11434","model":"llama3.2"}',
+				'--json',
+			])
+		) as {
+			localInference: { enabled: boolean; protocol: string; endpoint: string; model: string };
+		};
+		expect(liJson.localInference).toEqual({
+			enabled: true,
+			protocol: 'ollama',
+			endpoint: 'http://localhost:11434',
+			model: 'llama3.2',
+		});
+
+		// Non-loopback SSRF endpoint is rejected
+		await expect(
+			runCli([
+				'crew',
+				'settings',
+				'set',
+				'localInference.endpoint',
+				'http://169.254.169.254',
+				'--json',
+			])
+		).rejects.toThrow('process.exit(1)');
+
+		// Invalid protocol rejected with InvalidUsage
+		await expect(
+			runCli(['crew', 'settings', 'set', 'localInference.protocol', 'grpc', '--json'])
+		).rejects.toThrow('process.exit(2)');
+
+		// Human output after updates has formatted localInference keys and zero [object Object]
+		const updatedHuman = await runCli(['crew', 'settings', 'get']);
+		expect(updatedHuman).not.toContain('[object Object]');
+		expect(updatedHuman).toContain('localInference.enabled: true');
+		expect(updatedHuman).toContain('localInference.protocol: ollama');
+		expect(updatedHuman).toContain('localInference.endpoint: http://localhost:11434');
+		expect(updatedHuman).toContain('localInference.model: llama3.2');
+	});
 });
