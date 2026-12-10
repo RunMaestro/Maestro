@@ -445,6 +445,69 @@ describe('PeerMirrorService', () => {
 		expect(h.service.snapshot().peers[0].staleTabs[key]).toBeUndefined();
 	});
 
+	it('keeps a tab stale when a turn ends during a read, so the next read gets the new entries (#2291)', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		const key = 'a-a1\u0000t1';
+		const before = [{ id: 'u1', timestamp: 1, source: 'user', text: 'first' }];
+		const after = [...before, { id: 'u2', timestamp: 3, source: 'user', text: 'follow-up' }];
+		// A slow read (a long transcript over SSH) is still out when the follow-up turn ends.
+		let release!: () => void;
+		a.transcript.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve({ ok: true, value: before });
+				})
+		);
+		const inFlight = h.service.transcript('a', 'a-a1', 't1');
+		await settle();
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'outcome', at: 5, outcome: 'completed' as never, exitCode: 0 },
+		});
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBe(true);
+		release();
+		// The read that started before the turn ended answers with what the host had then...
+		expect((await inFlight).map((entry) => entry.id)).toEqual(['u1']);
+		// ...but neither clears the mark the turn's end set nor stands in for the host's newer copy.
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBe(true);
+		a.transcript.mockResolvedValueOnce({ ok: true, value: after });
+		const reread = await h.service.transcript('a', 'a-a1', 't1');
+		expect(reread.map((entry) => entry.id)).toEqual(['u1', 'u2']);
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBeUndefined();
+		// Now current: served from the cache.
+		await h.service.transcript('a', 'a-a1', 't1');
+		expect(a.transcript).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps a read that started before a peer-wide resync out of the cache (#2291)', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		let release!: () => void;
+		a.transcript.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve({ ok: true, value: [] });
+				})
+		);
+		const inFlight = h.service.transcript('a', 'a-a1', 't1');
+		await settle();
+		// The host's agent list arrives again (a resync): every cached transcript of the peer is
+		// dropped, so a read that started before it is behind too.
+		a.emit({ type: 'snapshot', agents: [agent('a-a1')], groups: [] });
+		await settle();
+		release();
+		await inFlight;
+		await h.service.transcript('a', 'a-a1', 't1');
+		expect(a.transcript).toHaveBeenCalledTimes(2);
+	});
+
 	it('refuses a transcript read for a peer that is not attached', async () => {
 		const a = fakeHost('a', { manualReady: true });
 		const h = harness([remoteOf('a')], { a });
