@@ -1219,9 +1219,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	});
 	resetSelectionToFirstRef.current = () => setSelectedIndex(0);
 
-	// Scroll selected item into view
+	// Scroll selected item into view (instant so rapid arrow-key repeats do not queue smooth animations)
 	useEffect(() => {
-		selectedItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+		selectedItemRef.current?.scrollIntoView({ block: 'nearest' });
 	}, [selectedIndex]);
 
 	// Reset selection when search or mode changes.

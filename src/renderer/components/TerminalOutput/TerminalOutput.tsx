@@ -534,11 +534,8 @@ export const TerminalOutput = memo(
 		// continues from the hit the user actually clicked.
 		//
 		// Raw log ids have to be resolved to the row that survived collapsing (see
-		// buildRenderedIdMap) - the transcript renders far fewer rows than tab.logs.
-		const renderedIdByLogId = useMemo(
-			() => buildRenderedIdMap(filteredLogs, activeLogs),
-			[filteredLogs, activeLogs]
-		);
+		// buildRenderedIdMap) - computed lazily only when a pending cross-tab jump
+		// actually targets this tab, avoiding a full pass + Map on ordinary switches.
 		const pendingLogJump = useUIStore((s) => s.pendingLogJump);
 		const pendingJumpMatchIdRef = useRef<string | null>(null);
 		const cancelJumpRef = useRef<(() => void) | null>(null);
@@ -661,7 +658,7 @@ export const TerminalOutput = memo(
 			if (!activeTab || pendingLogJump.tabId !== activeTab.id) return;
 
 			const { logId } = pendingLogJump;
-			const renderedId = renderedIdByLogId.get(logId) ?? logId;
+			const renderedId = buildRenderedIdMap(filteredLogs, activeLogs).get(logId) ?? logId;
 			pendingJumpMatchIdRef.current = renderedId;
 			cancelJumpRef.current?.();
 
@@ -706,7 +703,7 @@ export const TerminalOutput = memo(
 			pendingLogJump,
 			session.id,
 			activeTab,
-			renderedIdByLogId,
+			activeLogs,
 			theme.colors.accent,
 			jumpInFlightRef,
 			pauseForJump,

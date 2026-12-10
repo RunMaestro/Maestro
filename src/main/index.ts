@@ -307,7 +307,10 @@ import { wireProcessListeners } from './process-listeners-wiring';
 import { createSafeSend, isWebContentsAvailable } from './utils/safe-send';
 import { capabilitySnapshots, createSnapshotBroadcaster } from './agents/capability-snapshot';
 import { discoverAgentModels, setModelsRefreshedBroadcaster } from './agents/model-discovery';
-import { createWebServerFactory } from './web-server/web-server-factory';
+import type {
+	createWebServerFactory,
+	WebServerFactoryDependencies,
+} from './web-server/web-server-factory';
 import { registerBrowserRelayHandlers } from './browser/browser-relay';
 import { isHostBrowserPageWindow } from './browser/browser-pages';
 import type { DebugPackageDependencies } from './debug-package';
@@ -1075,8 +1078,9 @@ function closeFloatingWidgetWindows(): void {
 const CUE_DISABLED_MESSAGE =
 	'Maestro Cue is turned off. Run `maestro-cli encore enable cue` first.';
 
-// Create web server factory with dependency injection (Phase 2 refactoring)
-const createWebServer = createWebServerFactory({
+// Lazy web-server factory: keeps WebServer + Fastify + Ajv + Pino off cold boot
+// until ensureCliServer / live-mode actually creates the server after renderer load.
+const webServerFactoryDeps: WebServerFactoryDependencies = {
 	releaseQueueItem: (...args) => {
 		if (!releaseQueueItemInPersistence)
 			return Promise.reject(new Error('DispatchQueueDrainUnavailable'));
@@ -1144,7 +1148,17 @@ const createWebServer = createWebServerFactory({
 			return { success: false, error: message };
 		}
 	},
-});
+};
+
+let _createWebServer: ReturnType<typeof createWebServerFactory> | null = null;
+const createWebServer: ReturnType<typeof createWebServerFactory> = (options) => {
+	if (!_createWebServer) {
+		const { createWebServerFactory: loadWebServerFactory } =
+			require('./web-server/web-server-factory') as typeof import('./web-server/web-server-factory');
+		_createWebServer = loadWebServerFactory(webServerFactoryDeps);
+	}
+	return _createWebServer(options);
+};
 
 // createWindow is now handled by windowManager (Phase 4 refactoring)
 // The window manager creates and configures the BrowserWindow with:

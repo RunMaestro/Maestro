@@ -390,6 +390,9 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	const selectionCopyTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 	const lastAutoCopiedSelectionRef = useRef<string>('');
 	const lastSearchQueryRef = useRef<string>('');
+	// Latest active-visibility state for async WebGL load and context-loss recovery callbacks.
+	const isActiveRef = useRef(isActive);
+	isActiveRef.current = isActive;
 	// Deferred WebGL load: resolved when the async import completes but the container was hidden.
 	// Applied on the next visible resize or explicit refresh() call.
 	const pendingWebglLoadRef = useRef<(() => void) | null>(null);
@@ -660,6 +663,7 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 	// renderer instead of looping dispose→re-init→loss.
 	const attachWebglRenderer = useCallback(
 		(WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon, term: Terminal) => {
+			webglCtorRef.current = WebglAddon;
 			const addon = new WebglAddon();
 			// Capture the disposable so the cleanup path (and the inactive branch of the
 			// isActive effect) can drop the subscription before discarding the addon.
@@ -672,7 +676,17 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 				webglAddonRef.current = null;
 				requestAnimationFrame(() => {
 					const c = containerRef.current;
-					if (!c || c.offsetWidth === 0 || c.offsetHeight === 0) return;
+					// Gate recovery on the current terminal instance, active visibility, and
+					// non-zero layout dimensions (a `visibility: hidden` tab keeps dimensions).
+					if (
+						terminalRef.current !== term ||
+						!isActiveRef.current ||
+						!c ||
+						c.offsetWidth === 0 ||
+						c.offsetHeight === 0
+					) {
+						return;
+					}
 					if (webglCtorRef.current && webglContextLossCountRef.current < 2) {
 						webglContextLossCountRef.current += 1;
 						attachWebglRenderer(webglCtorRef.current, term);
@@ -684,7 +698,6 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 			term.loadAddon(addon);
 			webglAddonRef.current = addon;
 			webglCtxLossDisposableRef.current = ctxLossDisposable;
-			webglCtorRef.current = WebglAddon;
 		},
 		[]
 	);
@@ -794,6 +807,13 @@ export const XTerminal = forwardRef<XTerminalHandle, XTerminalProps>(function XT
 		// fail, so we defer until the container is visible; pendingWebglLoadRef is applied on
 		// the next visible resize or explicit refresh() call.
 		const tryLoadWebgl = (WebglAddon: typeof import('@xterm/addon-webgl').WebglAddon) => {
+			// Always cache the constructor so the isActive effect can attach WebGL when
+			// this tab becomes active, without creating a GPU context while hidden.
+			webglCtorRef.current = WebglAddon;
+			if (terminalRef.current !== term || !isActiveRef.current) {
+				pendingWebglLoadRef.current = null;
+				return;
+			}
 			const container = containerRef.current;
 			if (!container || container.offsetWidth === 0 || container.offsetHeight === 0) {
 				// Container is hidden - defer until it becomes visible

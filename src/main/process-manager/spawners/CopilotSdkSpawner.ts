@@ -1,10 +1,9 @@
 import { EventEmitter } from 'events';
-import {
-	approveAll,
-	type CopilotSession,
-	type ElicitationContext,
-	type PermissionRequest,
-	type SessionEvent,
+import type {
+	CopilotSession,
+	ElicitationContext,
+	PermissionRequest,
+	SessionEvent,
 } from '@github/copilot-sdk';
 import { logger } from '../../utils/logger';
 import { createOutputParser } from '../../parsers';
@@ -190,7 +189,10 @@ class CopilotTurn {
 		const lease = await this.ctx.connections.acquire(config, {
 			onPermissionRequest:
 				config.permissionMode === 'full'
-					? approveAll
+					? (request: PermissionRequest, invocation) =>
+							import('@github/copilot-sdk').then(({ approveAll }) =>
+								approveAll(request, invocation)
+							)
 					: config.permissionMode === 'readonly'
 						? (request: PermissionRequest) => this.approveReadOnly(request)
 						: (request: PermissionRequest) => this.approve(request),
