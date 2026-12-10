@@ -65,6 +65,7 @@ import {
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
+import { isBridgeNotSentError } from '../../../shared/bridgeError';
 import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
@@ -2129,6 +2130,42 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 						}
 					} catch (error) {
+						// The bridge refused the send locally while it reconnects: the host
+						// never received it, so it is held, not failed. It goes back on the
+						// queue in the "waiting for connection" state the probe-failure path
+						// already uses, and the reconnect reconcile releases it to drain.
+						// No red entry, and the tab settles: nothing spawned, so nothing is
+						// Thinking. An `unknown` submission (sent, no answer) is never
+						// replayed: it falls through to the error below.
+						if (isBridgeNotSentError(error)) {
+							logger.info(
+								'[processInput] Send not submitted while the bridge reconnects; queued until reconnected'
+							);
+							updateSessionWith(resolvedSessionId, (s) => {
+								const heldTabId = targetTabId ?? s.activeTabId;
+								const heldTab = s.aiTabs?.find((tab) => tab.id === heldTabId);
+								const held: QueuedItem = {
+									...buildComposerQueuedItem(heldTabId, heldTab, s),
+									waitingForConnection: true,
+								};
+								return settleTabThinkingState(
+									{
+										...s,
+										// The queued item draws its own card when it runs; keeping
+										// this one would show the message twice.
+										aiTabs: s.aiTabs.map((tab) =>
+											tab.id === heldTabId
+												? { ...tab, logs: tab.logs.filter((log) => log.id !== newEntry.id) }
+												: tab
+										),
+										executionQueue: [...dropConsultHold(s.executionQueue, heldTabId), held],
+									},
+									heldTabId
+								);
+							});
+							requestWebBridgeReconcile();
+							return;
+						}
 						logger.error('Failed to spawn agent batch process:', undefined, error);
 						// "Agent process already running" is a COLLISION, not an outcome:
 						// this dispatch arrived while the tab was already mid-turn. The

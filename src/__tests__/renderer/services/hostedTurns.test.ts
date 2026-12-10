@@ -9,6 +9,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	closeHostedTab,
 	closingHostTabIds,
+	openingHostTabIds,
+	OPENING_HOST_TAB_MAX_MS,
 	controlHostedAutoRun,
 	hostedTargetOf,
 	hostingEnabled,
@@ -305,6 +307,81 @@ describe('hostedTurns', () => {
 			{ kind: 'star-tab', tabId: 't1', starred: true },
 			{ kind: 'interrupt', tabId: 't1' },
 		]);
+	});
+
+	// #2292: the host's answer draws the new tab before the host's report lists it. Until it does,
+	// the tab is reported as opening, so the sync keeps it in front instead of dropping it.
+	it('shows a tab opened on the host and holds it as opening until the host lists it (#2292)', async () => {
+		hydrateHost();
+		const session = row();
+		const target = () => hostedTargetOf(session)!;
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		act$.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 't-open' } });
+		await act(async () => {
+			expect(await openHostedTab(session)).toBe('t-open');
+		});
+		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('t-open');
+		// Earlier tests' tabs stay in the module's book, so only this tab is checked.
+		expect(openingHostTabIds(target()).has('t-open')).toBe(true);
+		const { peer } = replacePeerAgents(
+			createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+			[
+				{
+					id: 'h1',
+					name: 'Docs',
+					toolType: 'claude-code',
+					aiTabs: [{ id: 't1' }, { id: 't-open' }],
+				},
+			],
+			[],
+			2
+		);
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		expect(openingHostTabIds(target()).has('t-open')).toBe(false);
+	});
+
+	// CodeRabbit on #2293: once the host has listed a tab it is settled. A later report that drops
+	// it (another client closed it) must not hold it as opening, or a blank tab would stay forever;
+	// a tab the host never lists is held for a bounded time only.
+	it('stops holding a tab as opening once listed, and after OPENING_HOST_TAB_MAX_MS unlisted', async () => {
+		hydrateHost();
+		const session = row();
+		const target = () => hostedTargetOf(session)!;
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		const report = (tabIds: string[], seq: number) => {
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+				[
+					{
+						id: 'h1',
+						name: 'Docs',
+						toolType: 'claude-code',
+						aiTabs: tabIds.map((id) => ({ id })),
+					},
+				],
+				[],
+				seq
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+		};
+		act$.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 't-seen' } });
+		await act(async () => {
+			await openHostedTab(session);
+		});
+		report(['t1', 't-seen'], 2);
+		expect(openingHostTabIds(target()).has('t-seen')).toBe(false);
+		report(['t1'], 3);
+		expect(openingHostTabIds(target()).has('t-seen')).toBe(false);
+
+		act$.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 't-never' } });
+		await act(async () => {
+			await openHostedTab(session);
+		});
+		const openedAt = Date.now();
+		expect(openingHostTabIds(target(), openedAt).has('t-never')).toBe(true);
+		expect(openingHostTabIds(target(), openedAt + OPENING_HOST_TAB_MAX_MS + 1).has('t-never')).toBe(
+			false
+		);
 	});
 
 	// Parity round 5, P1: a closed host tab is not drawn back while the host catches up.

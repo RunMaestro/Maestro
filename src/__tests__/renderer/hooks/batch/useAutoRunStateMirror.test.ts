@@ -418,6 +418,38 @@ describe('reapStaleMirrors', () => {
 		expect(window.maestro.process.getActiveProcesses).not.toHaveBeenCalled();
 	});
 
+	it('keeps a hosted run quiet through a long task: its process is on the host, not here (#2290)', async () => {
+		// A Federation host sends a frame only when the run moves, and its `-batch-` process runs
+		// on the host, so this machine's probe never sees it. Reaping it turned the dot green.
+		const { useSessionStore } = await import('../../../../renderer/stores/sessionStore');
+		const { useSettingsStore } = await import('../../../../renderer/stores/settingsStore');
+		const sessions = useSessionStore.getState().sessions;
+		const hostedOn = useSettingsStore.getState().federationHostedAgents;
+		useSessionStore.setState({
+			sessions: [
+				{
+					id: 'hosted-1',
+					liftedTo: { peer: 'johnny5', agentId: 'h1', at: 1 },
+				} as unknown as (typeof sessions)[number],
+			],
+		});
+		useSettingsStore.setState({ federationHostedAgents: true });
+		try {
+			setActiveProcesses([]);
+			applyAutoRunMirrorFrame('hosted-1', mkFrame());
+			applyAutoRunMirrorFrame('agent-1', mkFrame());
+
+			await reapStaleMirrors(Date.now() + STALE);
+
+			expect(useBatchStore.getState().batchRunStates['hosted-1']?.mirrored).toBe(true);
+			// A local mirror with no process anywhere is still reaped.
+			expect(useBatchStore.getState().batchRunStates['agent-1']).toBeUndefined();
+		} finally {
+			useSessionStore.setState({ sessions });
+			useSettingsStore.setState({ federationHostedAgents: hostedOn });
+		}
+	});
+
 	it('keeps a mirror that is still receiving frames', async () => {
 		setActiveProcesses([]);
 		applyAutoRunMirrorFrame('agent-1', mkFrame());

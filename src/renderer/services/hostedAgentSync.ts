@@ -56,6 +56,7 @@ import {
 } from './hostedQueuedTurn';
 import {
 	closingHostTabIds,
+	openingHostTabIds,
 	hostTabEditsOf,
 	createPendingHostTabs,
 	hostedTargetOf,
@@ -133,6 +134,7 @@ function hostedInput(session: Session):
 			liveTurns: peer.liveTurns,
 			queue: peer.queues[agent.id],
 			closing: closingHostTabIds(target, session),
+			opening: openingHostTabIds(target),
 			editing: hostTabEditsOf(target),
 			handingOver: hostedTabsHandingOver(session.id),
 			now,

@@ -1,8 +1,11 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ipcRenderer } from 'electron';
 import { createWebApi } from '../../../main/preload/web';
 import { handleBridgeInvoke } from '../../../main/web-server/handlers/bridgeHandlers';
+import { BridgeTransportError, WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
 import {
+	CLOSE_NOT_SENT_MESSAGE,
+	CLOSE_RECONNECT_WAIT_MS,
 	requestDesktopTabClose,
 	requestDesktopTabCloses,
 	reopenDesktopTabIfNeeded,
@@ -558,5 +561,67 @@ describe('desktop conversation lifecycle', () => {
 		await waitFor(() => expect(getSession().activeTabId).toBe('restored'));
 		expect(window.maestro.web.requestReopenTab).toHaveBeenCalledOnce();
 		expect(getSession().unifiedClosedTabHistory.map((entry) => entry.tab.id)).toEqual(['other']);
+	});
+});
+
+describe('a close issued while the web bridge reconnects (#2306)', () => {
+	const bridgeWindow = window as unknown as Record<string, unknown>;
+	const setBridgeState = (state: string) => {
+		bridgeWindow.__MAESTRO_BRIDGE_STATE__ = state;
+		window.dispatchEvent(new CustomEvent(WEB_BRIDGE_STATE_EVENT, { detail: { state } }));
+	};
+	const notSent = () =>
+		new BridgeTransportError(
+			'Not submitted: reconnecting to the host. Your current work is retained.',
+			'BRIDGE_RECONNECTING',
+			'not-sent',
+			'web:requestCloseTab'
+		);
+
+	beforeEach(() => {
+		resetTabHandlerStores();
+		vi.mocked(notifyToast).mockClear();
+		window.maestro.agentSessions.snapshotStarredTranscript = vi.fn().mockResolvedValue(undefined);
+		setupSession({
+			id: 'session-1',
+			aiTabs: [createMockAITab({ id: 'original' }), createMockAITab({ id: 'other' })],
+		});
+		bridgeWindow.__MAESTRO_BRIDGE_STATE__ = 'reconnecting';
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
+		delete bridgeWindow.__MAESTRO_BRIDGE_STATE__;
+	});
+
+	it('waits for the reconnect and sends the close once more', async () => {
+		window.maestro.web.requestCloseTab = vi
+			.fn()
+			.mockRejectedValueOnce(notSent())
+			.mockResolvedValueOnce(true);
+
+		const closing = requestDesktopTabClose('session-1', 'original');
+		await waitFor(() => expect(window.maestro.web.requestCloseTab).toHaveBeenCalledTimes(1));
+		setBridgeState('connected');
+
+		expect(await closing).toBe(true);
+		expect(window.maestro.web.requestCloseTab).toHaveBeenCalledTimes(2);
+		expect(notifyToast).not.toHaveBeenCalled();
+		expect(getSession().unifiedClosedTabHistory[0].tab.id).toBe('original');
+	});
+
+	it('says once that the close was not sent when the bridge stays down', async () => {
+		vi.useFakeTimers();
+		window.maestro.web.requestCloseTab = vi.fn().mockRejectedValue(notSent());
+
+		const closing = requestDesktopTabClose('session-1', 'original');
+		await vi.advanceTimersByTimeAsync(CLOSE_RECONNECT_WAIT_MS);
+
+		expect(await closing).toBe(false);
+		expect(window.maestro.web.requestCloseTab).toHaveBeenCalledTimes(1);
+		expect(notifyToast).toHaveBeenCalledOnce();
+		expect(notifyToast).toHaveBeenCalledWith(
+			expect.objectContaining({ color: 'yellow', message: CLOSE_NOT_SENT_MESSAGE })
+		);
 	});
 });

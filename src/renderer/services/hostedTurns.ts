@@ -144,6 +144,27 @@ const openedHostTabs = new Set<string>();
 const hostTabKey = (target: HostedTarget, tabId: string) =>
 	`${target.address ? `station/${target.address.remoteId}` : target.peerId}/${target.agentId}/${tabId}`;
 
+/**
+ * The longest a tab opened on the host is held as opening while the host's reports leave it out.
+ * Past it the tab is projected as any other (a blank one the host never lists is dropped), so a
+ * tab closed elsewhere before its first report never stays here (CodeRabbit on #2293).
+ */
+export const OPENING_HOST_TAB_MAX_MS = 30_000;
+
+/**
+ * Tabs opened on the host that its reports have not listed yet, by `peer/agent/tab`, with when the
+ * host answered. Settled (forgotten) once a report lists the tab, it is closed here, or
+ * `OPENING_HOST_TAB_MAX_MS` passes; `openedHostTabs` keeps the long-lived record.
+ */
+const openingHostTabs = new Map<string, number>();
+
+/** Record a tab the host just opened for this machine: a host tab, and opening until listed. */
+function noteHostTabOpened(target: HostedTarget, tabId: string): void {
+	const key = hostTabKey(target, tabId);
+	openedHostTabs.add(key);
+	openingHostTabs.set(key, Date.now());
+}
+
 /** Whether `tabId` is one of the host's tabs (a lift keeps tab ids, so most local tabs are). */
 export function isHostTab(target: HostedTarget, tabId: string | undefined): boolean {
 	if (!tabId) return false;
@@ -297,7 +318,7 @@ export async function openHostedTab(
 		kind: 'new-tab',
 	});
 	if (result?.kind !== 'new-tab') return null;
-	openedHostTabs.add(hostTabKey(target, result.tabId));
+	noteHostTabOpened(target, result.tabId);
 	const saveToHistory = placement.fields?.saveToHistory ?? DEFAULT_TAB_DEFAULTS.saveToHistory;
 	const showThinking = placement.fields?.showThinking ?? DEFAULT_TAB_DEFAULTS.showThinking;
 	focusHostTab(
@@ -433,7 +454,7 @@ export function createPendingHostTab(
 			return null;
 		}
 		pendingTabFailedAt.delete(key);
-		openedHostTabs.add(hostTabKey(target, result.tabId));
+		noteHostTabOpened(target, result.tabId);
 		if (closedHere) {
 			// Closed here while it was being made: closed on the host too, and never drawn back.
 			if (result.tabId !== tabId) {
@@ -595,6 +616,9 @@ export function pruneHostedTabBooks(sessions: readonly Session[]): void {
 	for (const key of [...pendingHostTabEdits.keys()]) {
 		if (!tabs.has(key)) pendingHostTabEdits.delete(key);
 	}
+	for (const key of [...openingHostTabs.keys()]) {
+		if (!tabs.has(key)) openingHostTabs.delete(key);
+	}
 }
 
 /** Test-only: how many entries the pending-tab path keeps, by book. */
@@ -650,7 +674,7 @@ export async function reopenHostedClosedTab(
 	if (!host) return null;
 	const reopened = await reopenMirrorClosedTab(host.address ?? host.peerId, host.agentId, target);
 	if (!reopened) return null;
-	openedHostTabs.add(hostTabKey(host, reopened.tabId));
+	noteHostTabOpened(host, reopened.tabId);
 	focusHostTab(session.id, reopened.tabId, placement);
 	return reopened;
 }
@@ -918,6 +942,29 @@ export async function interruptHostedTurn(
 const closingHostTabs = new Set<string>();
 
 /**
+ * Tabs opened on `target` from here that the host has not listed yet: the host's answer can draw
+ * the tab here before its report does, and the projection keeps it in the meantime. A tab the
+ * host has listed once is settled and forgotten, so a later report that drops it (closed by
+ * another client) is not read as opening; one never listed is held `OPENING_HOST_TAB_MAX_MS` at
+ * most.
+ */
+export function openingHostTabIds(target: HostedTarget, now = Date.now()): Set<string> {
+	const prefix = `${target.peerId}/${target.agentId}/`;
+	const listed = new Set((target.agent?.aiTabs ?? []).map((tab) => tab.id));
+	const opening = new Set<string>();
+	for (const [key, openedAt] of [...openingHostTabs]) {
+		if (!key.startsWith(prefix)) continue;
+		const tabId = key.slice(prefix.length);
+		if (listed.has(tabId) || now - openedAt > OPENING_HOST_TAB_MAX_MS) {
+			openingHostTabs.delete(key);
+		} else {
+			opening.add(tabId);
+		}
+	}
+	return opening;
+}
+
+/**
  * The tabs of `target` closed here that the host still lists. A close the host has reported (it no
  * longer lists the tab) is settled and forgotten here.
  */
@@ -965,6 +1012,7 @@ export function closeHostedTab(session: Pick<Session, 'liftedTo'>, tabId: string
 		return;
 	}
 	openedHostTabs.delete(key);
+	openingHostTabs.delete(key);
 	closingHostTabs.add(key);
 	void closeMirrorTab(target.address ?? target.peerId, target.agentId, tabId).then((closed) => {
 		if (closed) return;

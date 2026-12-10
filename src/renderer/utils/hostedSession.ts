@@ -78,6 +78,11 @@ export interface HostedProjectionInput {
 	/** Tabs closed here whose close the host has not reported yet: never drawn back. */
 	closing?: ReadonlySet<string>;
 	/**
+	 * Tabs this machine opened on the host that the host has not listed yet (`openingHostTabIds()`):
+	 * kept, never taken for an added agent's blank placeholder, so New Tab stays the visible tab.
+	 */
+	opening?: ReadonlySet<string>;
+	/**
 	 * Name and star edits made here that the host has not reported yet, by tab id
 	 * (`hostTabEditsOf()`): drawn as edited, as a local tab draws its own edit at once.
 	 */
@@ -952,8 +957,10 @@ export function projectHostedSession(incoming: Session, input: HostedProjectionI
 	// An added agent starts with one blank local tab; once the host has a tab to show it is only
 	// noise. A tab the host lists (a hidden one too) is the host's, never this placeholder.
 	// A tab opened here while the host was down waits to be made there (`pendingHostTab`): kept.
+	// So is a tab the host just made for New Tab here, before its report lists it (`opening`).
 	const isBlankLocalOnly = (tab: AITab) =>
 		!tab.pendingHostTab &&
+		!input.opening?.has(tab.id) &&
 		!hostListed.has(tab.id) &&
 		!tab.agentSessionId &&
 		(tab.logs?.length ?? 0) === 0 &&
