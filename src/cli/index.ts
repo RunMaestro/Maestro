@@ -4110,6 +4110,7 @@ computerHistory
 	.description('Apps used in a time range, by foreground time and event count')
 	.option('--since <time>', 'Start (default 1d)')
 	.option('--until <time>', 'End (default now)')
+	.option('--by-window', 'One entry per 15-minute window, newest first, with its apps')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => computerHistoryApps(options));
 

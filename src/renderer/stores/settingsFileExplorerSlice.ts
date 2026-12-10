@@ -80,7 +80,8 @@ export interface FileExplorerActions {
 	setSshRemoteIgnorePatterns: (value: string[]) => void;
 	setSshRemoteHonorGitignore: (value: boolean) => void;
 	setFederationAutoMove: (value: boolean) => void;
-	setFederationHostedAgents: (value: boolean) => void;
+	/** Resolves once main has stored it, so a caller can rely on main running hosting next. */
+	setFederationHostedAgents: (value: boolean) => Promise<void>;
 }
 
 export type FileExplorerSlice = FileExplorerState & FileExplorerActions;
@@ -172,9 +173,9 @@ export const createFileExplorerSlice: StateCreator<SettingsStore, [], [], FileEx
 		window.maestro.settings.set('federationAutoMove', value);
 	},
 
-	setFederationHostedAgents: (value) => {
+	setFederationHostedAgents: async (value) => {
 		set({ federationHostedAgents: value });
-		window.maestro.settings.set('federationHostedAgents', value);
+		await window.maestro.settings.set('federationHostedAgents', value);
 	},
 });
 

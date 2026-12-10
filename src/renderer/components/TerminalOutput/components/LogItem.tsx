@@ -40,6 +40,7 @@ import { parseDispatchCallbackPrompt } from '../../../../shared/dispatchCallback
 import { ContextCompactionCard } from '../../ContextCompactionCard';
 import { ShellCommandCard } from '../../ShellCommandCard';
 import { getTokenSourcePill } from '../../../../shared/claudeTokenModeLabel';
+import { stripBlankLineEdges } from '../../../../shared/stringUtils';
 import { TurnSettingPills } from '../../ui/TurnSettingPills';
 import { elementOverlapsAny } from '../../../utils/rectOverlap';
 import { CrossAgentResponseHeader } from '../../CrossAgentResponseHeader';
@@ -1180,7 +1181,7 @@ export const LogItem = memo(
 						)}
 						{/* Copy to Clipboard Button */}
 						<button
-							onClick={() => copyToClipboard(log.text)}
+							onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
 							className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
 							style={{ color: theme.colors.textDim }}
 							title="Copy to clipboard"

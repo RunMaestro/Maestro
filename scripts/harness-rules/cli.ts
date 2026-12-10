@@ -34,7 +34,28 @@ import {
 	type HarnessRuleWire,
 	type HarnessRulesPackWire,
 } from '../../src/shared/harness-rules';
-import { canaryTurnArgs, interpretCanaryOutput } from '../../src/shared/claudeTuiCanary';
+import {
+	canaryResultEnvelope,
+	canaryTurnArgs,
+	interpretCanaryOutput,
+} from '../../src/shared/claudeTuiCanary';
+import { resolveHarnessRules, type HarnessDialogRule } from '../../src/shared/harness-rules';
+import { encodeClaudeProjectPath } from '../../src/shared/pathUtils';
+import { resolveUserDataDir } from '../../src/shared/userDataDir';
+import { resolveSyncDir } from '../../src/shared/syncPath';
+import { readSessionsStoreFile } from '../../src/main/stores/sessions-store-file';
+import { carryProviderSession } from '../../src/main/agents/provider-account-switch';
+import { readClaudeAccountIdentity } from '../../src/main/agents/claude-account-identity';
+import { claudeKeychainServices } from '../../src/main/agents/claude-oauth';
+import {
+	DIALOG_FOOTER_ROW_REGEX,
+	readDialogSelection,
+	readDialogShape,
+} from '../../src/maestro-p/dialog-shape';
+import {
+	describeBlockingDialog,
+	editorIsAcceptingInput,
+} from '../../src/maestro-p/steering-screen';
 
 const KEYCHAIN_SERVICE = 'maestro-harness-rules';
 const DEFAULT_KEY_ID = 'k1';
@@ -49,6 +70,17 @@ const CLAUDE_NPM_PACKAGE = '@anthropic-ai/claude-code';
 /** maestro-p-suite cases that drive Claude's startup dialogs. */
 const DEFAULT_SUITE_CASES = 'T16,T17';
 const CANARY_TIMEOUT_MS = 3 * 60 * 1000;
+/** The account the resume checks start from when neither --config-dir nor CLAUDE_CONFIG_DIR names one. */
+const DEFAULT_PRIMARY_CONFIG_DIR = path.join(os.homedir(), '.claude-gmail');
+/** maestro-p failure codes whose `last_screen` the replay reads. */
+const TUI_FAILURE_ERRORS = new Set(['tui_exited', 'ready_timeout', 'startup_dialog_blocked']);
+/** How far back the first replay looks, before any cycle has recorded where it stopped. */
+const REPLAY_FIRST_LOOKBACK_MS = 7 * DAY_MS;
+/** The agent a stalled step 0 is reported to. */
+const MAESTRO_AGENT_ID = 'b9bc0d08-5be2-4fdf-93cd-5618a8d53b35';
+/** A stall still standing after this long is reported again. */
+const STALL_RENOTIFY_MS = 12 * 60 * 60 * 1000;
+const MAESTRO_CLI_APP_BUNDLE = '/Applications/Maestro.app/Contents/Resources/maestro-cli.js';
 
 interface Options {
 	repoRoot: string;
@@ -59,6 +91,9 @@ interface Options {
 	serial?: number;
 	claudeBin?: string;
 	configDir?: string;
+	secondConfigDir?: string;
+	dataDir?: string;
+	replaySince?: number;
 	suiteCases: string;
 	noInstall: boolean;
 }
@@ -95,7 +130,14 @@ function parseOptions(repoRoot: string, argv: string[]): Options {
 		else if (a === '--serial') opts.serial = Number(value(i++));
 		else if (a === '--claude-bin') opts.claudeBin = path.resolve(value(i++));
 		else if (a === '--config-dir') opts.configDir = path.resolve(value(i++));
-		else if (a === '--suite-cases') opts.suiteCases = value(i++);
+		else if (a === '--second-config-dir') opts.secondConfigDir = path.resolve(value(i++));
+		else if (a === '--data-dir') opts.dataDir = path.resolve(value(i++));
+		else if (a === '--replay-since') {
+			const raw = value(i++);
+			const at = /^\d+$/.test(raw) ? Number(raw) : Date.parse(raw);
+			if (!Number.isFinite(at)) throw new UsageError(`--replay-since: not a time: ${raw}`);
+			opts.replaySince = at;
+		} else if (a === '--suite-cases') opts.suiteCases = value(i++);
 		else if (a === '--no-install') opts.noInstall = true;
 		else throw new UsageError(`unknown option ${a}`);
 	}
@@ -109,6 +151,24 @@ function parseOptions(repoRoot: string, argv: string[]): Options {
 const packPath = (o: Options) => path.join(o.outDir, 'rules.json');
 const sigPath = (o: Options) => path.join(o.outDir, 'rules.json.sig');
 const statePath = (o: Options) => path.join(o.outDir, 'publisher-state.json');
+
+interface PublisherState {
+	lastSerial?: number;
+	/** Agent errors at or before this time (ms) were replayed by an earlier cycle. */
+	replaySince?: number;
+	/** Set while step 0 (preflight) cannot bring the checkout up to date. */
+	stall?: { since: number; runs: number; reason: string; notifiedAt?: number };
+}
+
+function readState(o: Options): PublisherState {
+	return readJson<PublisherState>(statePath(o)) ?? {};
+}
+
+/** Merge `patch` into the state file; an `undefined` field is removed. */
+function updateState(o: Options, patch: Partial<PublisherState>): void {
+	const next = { ...readState(o), ...patch };
+	writeFile(statePath(o), `${JSON.stringify(next, null, '\t')}\n`);
+}
 
 function readJson<T>(file: string): T | null {
 	try {
@@ -242,7 +302,7 @@ async function liveSerial(): Promise<number | null> {
 
 async function build(o: Options): Promise<void> {
 	const rules = sourceRules(o);
-	const state = readJson<{ lastSerial?: number }>(statePath(o)) ?? {};
+	const state = readState(o);
 	let serial = o.serial;
 	if (serial === undefined) {
 		const live = await liveSerial().catch((err: Error) =>
@@ -262,7 +322,7 @@ async function build(o: Options): Promise<void> {
 	};
 	writeFile(packPath(o), `${JSON.stringify(pack, null, '\t')}\n`);
 	fs.rmSync(sigPath(o), { force: true });
-	writeFile(statePath(o), `${JSON.stringify({ ...state, lastSerial: serial }, null, '\t')}\n`);
+	updateState(o, { lastSerial: serial });
 	print({ built: packPath(o), serial, expiresAt: pack.expiresAt, rules: rules.map((r) => r.id) });
 }
 
@@ -415,49 +475,396 @@ interface CanaryVerdict {
 	screenPath?: string;
 }
 
-function runCanary(
+interface TurnSpec {
+	/** What the turn checks; names its saved screen. */
+	label: 'canary' | 'resume' | 'cross-account-resume';
+	/** The CLAUDE_CONFIG_DIR the turn runs as. */
+	configDir: string;
+	/** Real path: Claude files a conversation under the folder it runs in. */
+	cwd: string;
+	extraDir: string;
+	resumeSessionId?: string;
+}
+
+interface TurnVerdict extends CanaryVerdict {
+	configDir: string;
+	sessionId?: string;
+}
+
+/** One maestro-p turn the way Maestro spawns a TUI-mode Claude agent. */
+function runTurn(
 	o: Options,
 	claudeBin: string,
 	maestroP: string,
-	version: string
-): CanaryVerdict {
-	const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-rules-canary-'));
-	const extra = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-rules-canary-extra-'));
+	version: string,
+	spec: TurnSpec
+): TurnVerdict {
 	const env: NodeJS.ProcessEnv = {
 		...process.env,
 		ELECTRON_RUN_AS_NODE: '1',
 		MAESTRO_CLAUDE_BIN: claudeBin,
 		BROWSER: '/usr/bin/true',
+		CLAUDE_CONFIG_DIR: spec.configDir,
 	};
-	if (o.configDir) env.CLAUDE_CONFIG_DIR = o.configDir;
 	// Exercise the signed pack in the out folder when there is one.
 	if (fs.existsSync(packPath(o)) && fs.existsSync(sigPath(o)))
 		env.MAESTRO_HARNESS_RULES_FILE = packPath(o);
+	const args = [
+		...(spec.resumeSessionId ? ['--resume', spec.resumeSessionId] : []),
+		...canaryTurnArgs(spec.extraDir),
+	];
+	const r = spawnSync(electronNode(o.repoRoot), [maestroP, ...args], {
+		cwd: spec.cwd,
+		env,
+		encoding: 'utf8',
+		timeout: CANARY_TIMEOUT_MS,
+		maxBuffer: 8 * 1024 * 1024,
+	});
+	const sessionId = canaryResultEnvelope(r.stdout ?? '')?.session_id;
+	const { screen, ...verdict } = interpretCanaryOutput(r.stdout ?? '', r.status);
+	const result: TurnVerdict = {
+		...verdict,
+		configDir: spec.configDir,
+		...(typeof sessionId === 'string' ? { sessionId } : {}),
+	};
+	if (!verdict.ok && screen) {
+		const stamp = new Date().toISOString().replace(/[:.]/g, '-');
+		const prefix = spec.label === 'canary' ? '' : `${spec.label}-`;
+		const file = path.join(o.outDir, 'screens', `${prefix}claude-${version}-${stamp}.txt`);
+		writeFile(file, screen);
+		result.screenPath = file;
+	}
+	return result;
+}
+
+type ResumeVerdict = (TurnVerdict & { skipped?: undefined }) | { ok: false; skipped: string };
+
+interface CrossAccountVerdict {
+	ok: boolean;
+	/** Why the check did not run; a skip does not fail the cycle. */
+	skipped?: string;
+	fromConfigDir: string;
+	toConfigDir?: string;
+	/** What carrying the conversation to the second account did. */
+	carried?: string;
+	turn?: TurnVerdict;
+}
+
+function realpathOrSelf(dir: string): string {
 	try {
-		const r = spawnSync(electronNode(o.repoRoot), [maestroP, ...canaryTurnArgs(extra)], {
-			cwd,
-			env,
-			encoding: 'utf8',
-			timeout: CANARY_TIMEOUT_MS,
-			maxBuffer: 8 * 1024 * 1024,
-		});
-		const verdict: CanaryVerdict = interpretCanaryOutput(r.stdout ?? '', r.status);
-		const screen = (verdict as { screen?: string }).screen;
-		delete (verdict as { screen?: string }).screen;
-		if (!verdict.ok && screen) {
-			const file = path.join(
+		return fs.realpathSync(dir);
+	} catch {
+		return path.resolve(dir);
+	}
+}
+
+/** Whether `configDir` holds a Claude login: a Keychain item (looked up, never read) or a credentials file. */
+function claudeLoginStored(configDir: string): boolean {
+	const [service] = claudeKeychainServices(configDir, os.homedir(), true);
+	const inKeychain =
+		spawnSync('security', ['find-generic-password', '-s', service], { stdio: 'ignore' }).status ===
+		0;
+	return inKeychain || fs.existsSync(path.join(configDir, '.credentials.json'));
+}
+
+/**
+ * A `~/.claude-*` config dir signed in to a DIFFERENT account than `primary`,
+ * which is what makes Claude ask whose conversation a resume continues. Emails
+ * stay in memory: only directory names are printed.
+ */
+async function secondClaudeAccount(primary: string): Promise<{ dir: string } | { skip: string }> {
+	const home = os.homedir();
+	const primaryReal = realpathOrSelf(primary);
+	const primaryIdentity = await readClaudeAccountIdentity(primary);
+	if (!primaryIdentity) return { skip: `${primary} is not signed in` };
+	const sameAccount = (other: { accountUuid?: string; email?: string }) =>
+		primaryIdentity.accountUuid && other.accountUuid
+			? primaryIdentity.accountUuid === other.accountUuid
+			: primaryIdentity.email === other.email;
+	const candidates = fs
+		.readdirSync(home, { withFileTypes: true })
+		.filter((e) => e.isDirectory() && e.name.startsWith('.claude-'))
+		.map((e) => path.join(home, e.name))
+		.filter((dir) => realpathOrSelf(dir) !== primaryReal)
+		.sort();
+	for (const dir of candidates) {
+		const identity = await readClaudeAccountIdentity(dir);
+		if (!identity || (!identity.email && !identity.accountUuid) || sameAccount(identity)) continue;
+		if (claudeLoginStored(dir)) return { dir };
+	}
+	return {
+		skip: `no second signed-in Claude config dir with another account (checked ${candidates.length} ~/.claude-* dirs besides ${primary})`,
+	};
+}
+
+/**
+ * A conversation started under `from` and resumed under another account's
+ * config dir, the way an account switch carries it (carryProviderSession):
+ * Claude asks whose conversation it is before the input editor appears.
+ */
+async function runCrossAccountResume(
+	o: Options,
+	run: (spec: TurnSpec) => TurnVerdict,
+	from: string,
+	sessionId: string | undefined,
+	cwd: string,
+	extraDir: string,
+	touched: Set<string>
+): Promise<CrossAccountVerdict> {
+	const verdict: CrossAccountVerdict = { ok: false, fromConfigDir: from };
+	if (!sessionId) return { ...verdict, skipped: 'the canary turn reported no session to resume' };
+	const second = o.secondConfigDir ? { dir: o.secondConfigDir } : await secondClaudeAccount(from);
+	if ('skip' in second) return { ...verdict, ok: true, skipped: second.skip };
+	verdict.toConfigDir = second.dir;
+	const carried = await carryProviderSession({
+		toolType: 'claude-code',
+		sessionId,
+		fromAccountKey: from,
+		toAccountKey: second.dir,
+		cwd,
+	});
+	verdict.carried = carried;
+	// 'shared': both dirs keep transcripts in one folder (a symlinked
+	// projects/), so the conversation is already there to resume.
+	if (carried === 'missing') return verdict;
+	touched.add(second.dir);
+	verdict.turn = run({
+		label: 'cross-account-resume',
+		configDir: second.dir,
+		cwd,
+		extraDir,
+		resumeSessionId: sessionId,
+	});
+	verdict.ok = verdict.turn.ok;
+	return verdict;
+}
+
+/** Remove the transcripts the cycle's turns left under each account. */
+function removeCycleTranscripts(configDirs: Iterable<string>, cwd: string): void {
+	const folder = encodeClaudeProjectPath(cwd);
+	// Only ever a folder named after the cycle's own temp dir.
+	if (!folder.includes('harness-rules-canary-')) return;
+	for (const dir of configDirs)
+		fs.rmSync(path.join(dir, 'projects', folder), { recursive: true, force: true });
+}
+
+// ── replay of real TUI failures ─────────────────────────────────────────────
+
+interface FailureScreen {
+	at: number;
+	error: string;
+	agentName: string;
+	agentId: string;
+	tabId: string;
+	screen: string;
+}
+
+/**
+ * The `last_screen` of every Claude TUI failure (tui_exited, ready_timeout,
+ * startup_dialog_blocked) recorded in the agents' tab logs after `since`.
+ */
+function collectFailureScreens(dataDir: string, since: number): FailureScreen[] {
+	type Obj = Record<string, unknown>;
+	const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+	const list = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
+	const found: FailureScreen[] = [];
+	const { sessions } = readSessionsStoreFile(resolveSyncDir(dataDir));
+	for (const agent of sessions as unknown as Obj[]) {
+		for (const tab of list(agent.aiTabs)) {
+			for (const log of list(tab.logs)) {
+				const agentError = log.agentError;
+				if (!isObj(agentError) || !isObj(agentError.parsedJson)) continue;
+				const { error, last_screen: screen } = agentError.parsedJson;
+				if (typeof error !== 'string' || !TUI_FAILURE_ERRORS.has(error)) continue;
+				if (typeof screen !== 'string' || screen.trim() === '') continue;
+				if ((agentError.agentId ?? agent.toolType) !== 'claude-code') continue;
+				const at = typeof agentError.timestamp === 'number' ? agentError.timestamp : log.timestamp;
+				if (typeof at !== 'number' || at <= since) continue;
+				found.push({
+					at,
+					error,
+					agentName: String(agent.name ?? ''),
+					agentId: String(agent.id ?? ''),
+					tabId: String(tab.id ?? ''),
+					screen,
+				});
+			}
+		}
+	}
+	return found.sort((a, b) => a.at - b.at);
+}
+
+const HORIZONTAL_RULE_ROW = /^[\s│]*[▔▁─━═╌┄]{8,}[\s│]*$/;
+const OPTION_ROW = /^[\s│]*(?:[›❯]|\d+\.\s)/;
+const DIALOG_BLOCK_MAX_ROWS = 16;
+const QUOTED_ROW_MAX_CHARS = 160;
+const EMAIL = /[^\s@│<>()]+@[^\s@│<>()]+\.[A-Za-z]{2,}/g;
+
+/**
+ * The rows of a select dialog drawn at the bottom of `screen`, or null when
+ * none is: the input editor is up, there is no dialog footer, or no option row
+ * above it. The block runs up to the rule claude draws over a dialog; with no
+ * rule in reach it starts at the first option row, so conversation text above
+ * a dialog is never taken for part of it.
+ */
+function selectDialogBlock(screen: string): string[] | null {
+	if (editorIsAcceptingInput(screen)) return null;
+	const rows = screen.split('\n');
+	let footer = rows.length - 1;
+	while (footer >= 0 && !DIALOG_FOOTER_ROW_REGEX.test(rows[footer])) footer -= 1;
+	if (footer < 0) return null;
+	let start = footer;
+	while (
+		start > 0 &&
+		footer - start < DIALOG_BLOCK_MAX_ROWS &&
+		!HORIZONTAL_RULE_ROW.test(rows[start - 1])
+	)
+		start -= 1;
+	let block = rows.slice(start, footer + 1);
+	const firstOption = block.findIndex((row) => OPTION_ROW.test(row));
+	if (firstOption < 0) return null;
+	if (start > 0 && !HORIZONTAL_RULE_ROW.test(rows[start - 1])) block = block.slice(firstOption);
+	return block;
+}
+
+/** Dialog rows as a report may quote them: emails masked, long rows cut. */
+function quoteDialogRows(rows: string[]): string[] {
+	return rows
+		.map((row) => row.replace(EMAIL, '<email>').trimEnd().slice(0, QUOTED_ROW_MAX_CHARS))
+		.filter((row, i, all) => row !== '' || (i > 0 && all[i - 1] !== ''));
+}
+
+type ReplayVerdict =
+	/** A rule in force reads the dialog and where its selector sits. */
+	| { verdict: 'explained'; rule: string }
+	/** A rule's dialog is up, but its selector sits on a row the rule does not know. */
+	| { verdict: 'unreadable'; rule: string; dialogRows: string[] }
+	/** maestro-p's own code names this dialog (bypass gate, permission prompt, ...). */
+	| { verdict: 'named'; dialog: string }
+	/** A select dialog no rule explains: needs a rule or a code fix. */
+	| { verdict: 'unexplained'; dialogRows: string[] }
+	| { verdict: 'no-dialog' };
+
+function classifyFailureScreen(screen: string, rules: readonly HarnessDialogRule[]): ReplayVerdict {
+	for (const rule of rules) {
+		const read = readDialogShape(screen, rule.shape);
+		if (read.kind === 'none') continue;
+		if (
+			read.kind === 'shown' &&
+			rule.kind === 'select-dialog' &&
+			readDialogSelection(screen, rule.shape) === null
+		)
+			return { verdict: 'unreadable', rule: rule.id, dialogRows: quoteDialogRows(read.rows) };
+		return { verdict: 'explained', rule: rule.id };
+	}
+	const block = selectDialogBlock(screen);
+	if (!block) return { verdict: 'no-dialog' };
+	const named = describeBlockingDialog(block.join('\n'));
+	if (named) return { verdict: 'named', dialog: named };
+	return { verdict: 'unexplained', dialogRows: quoteDialogRows(block) };
+}
+
+interface ReplayReport {
+	ok: boolean;
+	since: string;
+	scanned: number;
+	counts: Record<ReplayVerdict['verdict'], number>;
+	/** Screens that need a rule or a code fix; the full screen is saved locally, never quoted beyond its dialog rows. */
+	needsWork: Array<
+		Omit<FailureScreen, 'screen' | 'at'> & { at: string; screenPath: string } & ReplayVerdict
+	>;
+	/** A rule explains the dialog and the turn failed anyway: a driver bug, or one fixed since. */
+	explainedButFailed: Array<{
+		at: string;
+		error: string;
+		agentName: string;
+		tabId: string;
+		rule: string;
+	}>;
+	problem?: string;
+}
+
+/** The rules a maestro-p run would answer with now: built-ins plus the pack in the out folder. */
+function rulesInForce(o: Options, claudeVersion: string): readonly HarnessDialogRule[] {
+	let source: { raw: string; sig: string } | null = null;
+	try {
+		source = {
+			raw: fs.readFileSync(packPath(o), 'utf8'),
+			sig: fs.readFileSync(sigPath(o), 'utf8').trim(),
+		};
+	} catch {
+		source = null;
+	}
+	const pkg = readJson<{ version?: string }>(path.join(o.repoRoot, 'package.json'));
+	return resolveHarnessRules({
+		source,
+		claudeVersion: () => claudeVersion,
+		maestroVersion: pkg?.version ?? null,
+		now: Date.now(),
+	}).rules;
+}
+
+/**
+ * Read every Claude TUI failure since the last cycle through maestro-p's
+ * dialog readers. The watermark moves only when nothing needs work, so an
+ * unexplained screen is reported again until a rule or a fix explains it.
+ */
+function replayFailures(o: Options, claudeVersion: string): ReplayReport {
+	const startedAt = Date.now();
+	const since = o.replaySince ?? readState(o).replaySince ?? startedAt - REPLAY_FIRST_LOOKBACK_MS;
+	const counts: ReplayReport['counts'] = {
+		explained: 0,
+		unreadable: 0,
+		named: 0,
+		unexplained: 0,
+		'no-dialog': 0,
+	};
+	const report: ReplayReport = {
+		ok: true,
+		since: new Date(since).toISOString(),
+		scanned: 0,
+		counts,
+		needsWork: [],
+		explainedButFailed: [],
+	};
+	let screens: FailureScreen[];
+	try {
+		screens = collectFailureScreens(o.dataDir ?? resolveUserDataDir(), since);
+	} catch (err) {
+		return {
+			...report,
+			ok: false,
+			problem: `could not read the agents' tab logs: ${(err as Error).message}`,
+		};
+	}
+	const rules = rulesInForce(o, claudeVersion);
+	report.scanned = screens.length;
+	for (const failure of screens) {
+		const result = classifyFailureScreen(failure.screen, rules);
+		counts[result.verdict] += 1;
+		const at = new Date(failure.at).toISOString();
+		if (result.verdict === 'unexplained' || result.verdict === 'unreadable') {
+			const screenPath = path.join(
 				o.outDir,
 				'screens',
-				`claude-${version}-${new Date().toISOString().replace(/[:.]/g, '-')}.txt`
+				`replay-${failure.error}-${at.replace(/[:.]/g, '-')}.txt`
 			);
-			writeFile(file, screen);
-			verdict.screenPath = file;
+			writeFile(screenPath, failure.screen);
+			const { error, agentName, agentId, tabId } = failure;
+			report.needsWork.push({ error, agentName, agentId, tabId, at, screenPath, ...result });
+		} else if (result.verdict === 'explained') {
+			report.explainedButFailed.push({
+				at,
+				error: failure.error,
+				agentName: failure.agentName,
+				tabId: failure.tabId,
+				rule: result.rule,
+			});
 		}
-		return verdict;
-	} finally {
-		fs.rmSync(cwd, { recursive: true, force: true });
-		fs.rmSync(extra, { recursive: true, force: true });
 	}
+	report.ok = report.needsWork.length === 0;
+	if (report.ok && o.replaySince === undefined) updateState(o, { replaySince: startedAt });
+	return report;
 }
 
 interface SuiteVerdict {
@@ -497,7 +904,7 @@ function runDialogSuite(o: Options, claudeBin: string): SuiteVerdict {
 	return { ok, exitCode: r.status, ran, failed };
 }
 
-function cycle(o: Options): number {
+async function cycle(o: Options): Promise<number> {
 	const installed = installedClaudeVersions();
 	const newestInstalled = installed.at(-1) ?? null;
 	let npmLatest: string | null = null;
@@ -527,21 +934,177 @@ function cycle(o: Options): number {
 		stdio: 'ignore',
 	});
 	const maestroP = path.join(o.repoRoot, 'dist/cli/maestro-p.js');
-	const canary = runCanary(o, claudeBin, maestroP, version);
+	const primary = o.configDir ?? process.env.CLAUDE_CONFIG_DIR ?? DEFAULT_PRIMARY_CONFIG_DIR;
+	const run = (spec: TurnSpec) => runTurn(o, claudeBin!, maestroP, version!, spec);
+	// One folder for every turn: Claude files the conversation under it, and a
+	// resume finds it there.
+	const cwd = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'harness-rules-canary-')));
+	const extra = fs.mkdtempSync(path.join(os.tmpdir(), 'harness-rules-canary-extra-'));
+	const touched = new Set<string>([primary]);
+	let canary: TurnVerdict;
+	let resume: ResumeVerdict;
+	let crossAccount: CrossAccountVerdict;
+	try {
+		canary = run({ label: 'canary', configDir: primary, cwd, extraDir: extra });
+		// (a) The same conversation resumed on the same account: claude repaints
+		// the past prompt as "❯ <text>" above any dialog (the 2026-12-10 tui_exited).
+		resume = canary.sessionId
+			? run({
+					label: 'resume',
+					configDir: primary,
+					cwd,
+					extraDir: extra,
+					resumeSessionId: canary.sessionId,
+				})
+			: { ok: false, skipped: 'the canary turn reported no session to resume' };
+		// (b) The same conversation resumed under a second signed-in account.
+		crossAccount = await runCrossAccountResume(
+			o,
+			run,
+			primary,
+			canary.sessionId,
+			cwd,
+			extra,
+			touched
+		);
+	} finally {
+		removeCycleTranscripts(touched, cwd);
+		fs.rmSync(cwd, { recursive: true, force: true });
+		fs.rmSync(extra, { recursive: true, force: true });
+	}
 	const suite = runDialogSuite(o, claudeBin);
-	const pass = canary.ok && suite.ok;
+	const replay = replayFailures(o, version!);
+	const pass = canary.ok && resume.ok && crossAccount.ok && suite.ok && replay.ok;
+	const checks = [
+		`canary: ${canary.ok ? 'pass' : `fail (${canary.error})`}`,
+		`resume, same account: ${resume.ok ? 'pass' : `fail (${resume.skipped ?? resume.error})`}`,
+		`resume, second account: ${
+			crossAccount.skipped
+				? `skipped, ${crossAccount.skipped}`
+				: crossAccount.ok
+					? `pass (${crossAccount.fromConfigDir} -> ${crossAccount.toConfigDir})`
+					: `fail (${crossAccount.turn?.error ?? `conversation ${crossAccount.carried ?? 'not carried'}`})`
+		}`,
+		`dialog suite: ${suite.ok ? 'pass' : `fail (${suite.failed.join(', ')})`}`,
+		`failure replay: ${replay.scanned} screen(s) since ${replay.since}, ${
+			replay.problem ?? `${replay.needsWork.length} need a rule or a fix`
+		}`,
+	];
+	const screenPaths = [canary, resume, crossAccount.turn]
+		.map((t) => (t && 'screenPath' in t ? t.screenPath : undefined))
+		.filter((p): p is string => !!p);
 	print({
 		verdict: pass ? 'pass' : 'fail',
+		checks,
 		claudeVersion: version,
 		claudeBin,
 		newestInstalled,
 		npmLatest,
 		installed: installedNow,
 		canary,
+		resume,
+		crossAccount,
 		suite,
+		replay,
 		...(canary.screenPath ? { screenPath: canary.screenPath } : {}),
+		...(screenPaths.length > 0 ? { screenPaths } : {}),
 	});
 	return pass ? 0 : 1;
+}
+
+// ── preflight (step 0) ──────────────────────────────────────────────────────
+
+/** Run maestro-cli: $MAESTRO_CLI, then `maestro-cli` on PATH, then the installed app's copy. */
+function maestroCli(args: string[]): { ok: boolean; detail: string } {
+	const attempts: Array<[string, string[]]> = process.env.MAESTRO_CLI
+		? [[process.env.MAESTRO_CLI, args]]
+		: [
+				['maestro-cli', args],
+				['node', [MAESTRO_CLI_APP_BUNDLE, ...args]],
+			];
+	let detail = 'maestro-cli not found';
+	for (const [bin, argv] of attempts) {
+		const r = spawnSync(bin, argv, { encoding: 'utf8', timeout: 60_000 });
+		if ((r.error as NodeJS.ErrnoException | undefined)?.code === 'ENOENT') continue;
+		if (r.status === 0) return { ok: true, detail: 'sent' };
+		detail = (r.stderr || r.stdout || `exit ${r.status}`).trim().split('\n').pop() ?? '';
+		break;
+	}
+	return { ok: false, detail };
+}
+
+/**
+ * Tell the Maestro agent, and the user with a toast, that step 0 stopped the
+ * cycle. A dispatch lands in a new tab of that agent; the cycle's own output
+ * alone reaches no one.
+ */
+function notifyStall(o: Options, stall: NonNullable<PublisherState['stall']>) {
+	const since = new Date(stall.since).toISOString();
+	const message = [
+		`Harness Rules publisher cycle is stalled at step 0 (git preflight) in ${o.repoRoot}: ${stall.reason}.`,
+		`Stalled since ${since}, ${stall.runs} run(s) so far. Until the rc checkout fast-forwards to origin/rc, the 3-hourly cycle (TUI canary, resume checks, failure replay, pack refresh) does not run and the signed pack is not re-signed before it expires.`,
+		`Fix: reconcile that checkout with origin/rc (do not discard commits that are not on origin), then run \`node scripts/harness-rules/run.mjs preflight\` there.`,
+	].join('\n');
+	return {
+		dispatch: maestroCli(['dispatch', MAESTRO_AGENT_ID, message, '--new-tab']),
+		toast: maestroCli([
+			'notify',
+			'toast',
+			'Harness Rules cycle stalled',
+			`rc checkout cannot fast-forward (${stall.runs} run(s) since ${since}); Maestro agent notified`,
+		]),
+	};
+}
+
+/**
+ * Step 0: bring the rc checkout up to date. A checkout that is not on rc or
+ * cannot fast-forward stops the cycle, and the FIRST stalled run reports it to
+ * the Maestro agent (again every STALL_RENOTIFY_MS while it stands).
+ */
+function preflight(o: Options): number {
+	const git = (args: string[]) =>
+		spawnSync('git', args, { cwd: o.repoRoot, encoding: 'utf8', timeout: 120_000 });
+	const branch = git(['rev-parse', '--abbrev-ref', 'HEAD']).stdout?.trim() ?? '';
+	let problem: string | null = null;
+	if (branch !== 'rc') problem = `the checkout is on ${branch || 'no branch'}, not rc`;
+	else {
+		const pull = git(['pull', '--ff-only']);
+		if (pull.status !== 0) {
+			const why = (pull.stderr || pull.stdout || `exit ${pull.status}`).trim().split('\n');
+			const status = git(['status', '-sb']).stdout?.split('\n')[0] ?? '';
+			problem = `git pull --ff-only failed (${why.find((l) => /^fatal/i.test(l)) ?? why.find((l) => /error|diverg/i.test(l)) ?? why[0]}); ${status}`;
+		}
+	}
+	const state = readState(o);
+	const now = Date.now();
+	if (!problem) {
+		updateState(o, { stall: undefined });
+		print({
+			preflight: 'ok',
+			head: git(['rev-parse', '--short', 'HEAD']).stdout?.trim(),
+			...(state.stall
+				? { recoveredFromStallSince: new Date(state.stall.since).toISOString() }
+				: {}),
+		});
+		return 0;
+	}
+	const stall: NonNullable<PublisherState['stall']> = {
+		...(state.stall ?? { since: now, runs: 0 }),
+		reason: problem,
+	};
+	stall.runs += 1;
+	const due = stall.notifiedAt === undefined || now - stall.notifiedAt >= STALL_RENOTIFY_MS;
+	const notified = due ? notifyStall(o, stall) : null;
+	if (notified?.dispatch.ok || notified?.toast.ok) stall.notifiedAt = now;
+	updateState(o, { stall });
+	print({
+		preflight: 'stalled',
+		reason: problem,
+		since: new Date(stall.since).toISOString(),
+		runs: stall.runs,
+		notified: notified ?? `already notified at ${new Date(stall.notifiedAt!).toISOString()}`,
+	});
+	return 1;
 }
 
 // ── entry ───────────────────────────────────────────────────────────────────
@@ -557,9 +1120,14 @@ const USAGE = `usage: harness-rules <command> [options]
                                       check a pack exactly as the app does
   publish                             verify, then upload with RunMaestro.ai's publisher
   refresh  [--days 14]                re-sign the live pack with a new expiry (then publish)
-  cycle    [--claude-bin p] [--config-dir d] [--suite-cases T16,T17] [--no-install]
-                                      newest Claude Code vs the TUI canary + maestro-p dialog
-                                      cases; prints a JSON verdict, exit 0 pass / 1 fail
+  preflight                           step 0: git pull --ff-only on rc; exit 1 when it cannot,
+                                      and the first stalled run notifies the Maestro agent
+  cycle    [--claude-bin p] [--config-dir d] [--second-config-dir d] [--suite-cases T16,T17]
+           [--no-install] [--data-dir d] [--replay-since t]
+                                      newest Claude Code vs the TUI canary, a resumed turn on the
+                                      same account and on a second one, the maestro-p dialog
+                                      cases, and a replay of real TUI failure screens since the
+                                      last cycle; prints a JSON verdict, exit 0 pass / 1 fail
 
   --out <dir>   pack folder (default ~/.local/share/maestro-harness-rules/claude-code)`;
 
@@ -596,8 +1164,10 @@ export async function main(repoRoot: string, argv: string[]): Promise<number> {
 			case 'refresh':
 				await refresh(o);
 				return 0;
+			case 'preflight':
+				return preflight(o);
 			case 'cycle':
-				return cycle(o);
+				return await cycle(o);
 			default:
 				process.stderr.write(`${USAGE}\n`);
 				return 2;

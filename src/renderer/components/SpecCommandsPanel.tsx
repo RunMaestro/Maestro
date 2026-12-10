@@ -10,6 +10,7 @@ import {
 	ChevronRight,
 	Wand2,
 	GitBranch,
+	Lock,
 } from 'lucide-react';
 import type { LucideIcon } from 'lucide-react';
 import type { Theme, SpecKitCommand, SpecKitMetadata } from '../types';
@@ -20,10 +21,11 @@ import { TemplateAutocompleteDropdown } from './TemplateAutocompleteDropdown';
 import { useResizableTextarea } from '../hooks/ui/useResizableTextarea';
 import { openUrl } from '../utils/openUrl';
 import { logger } from '../utils/logger';
+import { captureException } from '../utils/sentry';
 
 export type SpecCommand = SpecKitCommand;
 export type SpecCommandMetadata = SpecKitMetadata;
-// Derived from speckit; OPENSPEC_PANEL_CONFIG.getApi proves openspec matches at compile time.
+// Derived from speckit; OPENSPEC_PANEL_CONFIG.getApi and BMAD_PANEL_CONFIG.getApi prove openspec and bmad match at compile time.
 export type SpecCommandsApi = Window['maestro']['speckit'];
 
 export interface EditingCommand {
@@ -43,8 +45,10 @@ export interface SpecCommandsPanelConfig {
 	repoLabel: string;
 	resizeKey: string;
 	loadErrorMessage: string;
-	refreshErrorMessage: string;
-	icon: LucideIcon;
+	updates:
+		| { enabled: true; refreshErrorMessage: string }
+		| { enabled: false; label: string; title: string; description: string };
+	icon?: LucideIcon;
 	getApi: () => SpecCommandsApi;
 }
 
@@ -60,7 +64,10 @@ export const SPECKIT_PANEL_CONFIG: SpecCommandsPanelConfig = {
 	repoLabel: 'github/spec-kit',
 	resizeKey: 'speckit-command-edit-prompt',
 	loadErrorMessage: 'Failed to load spec-kit commands:',
-	refreshErrorMessage: 'Failed to refresh spec-kit prompts:',
+	updates: {
+		enabled: true,
+		refreshErrorMessage: 'Failed to refresh spec-kit prompts:',
+	},
 	icon: Wand2,
 	getApi: () => window.maestro.speckit,
 };
@@ -77,9 +84,34 @@ export const OPENSPEC_PANEL_CONFIG: SpecCommandsPanelConfig = {
 	repoLabel: 'Fission-AI/OpenSpec',
 	resizeKey: 'openspec-command-edit-prompt',
 	loadErrorMessage: 'Failed to load openspec commands:',
-	refreshErrorMessage: 'Failed to refresh openspec prompts:',
+	updates: {
+		enabled: true,
+		refreshErrorMessage: 'Failed to refresh openspec prompts:',
+	},
 	icon: GitBranch,
 	getApi: () => window.maestro.openspec,
+};
+
+export const BMAD_PANEL_CONFIG: SpecCommandsPanelConfig = {
+	title: 'BMAD Commands',
+	sectionName: 'BMAD',
+	toggleAriaLabel: 'Show BMAD commands in slash command autocomplete',
+	loadingText: 'Loading BMAD commands...',
+	emptyText: 'No BMAD commands loaded',
+	descriptionPrefix: 'Bundled commands from',
+	descriptionSuffix: 'for methodology-guided planning, delivery, and review workflows.',
+	repoUrl: 'https://github.com/bmad-code-org/BMAD-METHOD',
+	repoLabel: 'bmad-code-org/BMAD-METHOD',
+	resizeKey: 'bmad-command-edit-prompt',
+	loadErrorMessage: 'Failed to load BMAD commands:',
+	updates: {
+		enabled: false,
+		label: 'Frozen',
+		title: 'BMAD updates are intentionally disabled',
+		description:
+			'Pinned to v6.2.0, the last BMAD release whose workflows run as standalone slash commands. Newer releases (currently 6.8.0) moved to a skills-based architecture that requires a local install and a resolver script, so they are not compatible with Maestro. Updates are disabled.',
+	},
+	getApi: () => window.maestro.bmad,
 };
 
 export interface SpecCommandsPanelProps {
@@ -91,7 +123,7 @@ export interface SpecCommandsPanelProps {
 
 /**
  * Shared settings panel for browsing, editing, resetting, and refreshing
- * bundled spec-driven command sets (Spec Kit and OpenSpec).
+ * bundled spec-driven command sets (Spec Kit, OpenSpec, and BMAD).
  */
 export function SpecCommandsPanel({
 	theme,
@@ -110,6 +142,7 @@ export function SpecCommandsPanel({
 	const [revealWhileDisabled, setRevealWhileDisabled] = useState(false);
 	const showCommands = enabled || revealWhileDisabled;
 
+	const panelRef = useRef<HTMLDivElement>(null);
 	const editCommandTextareaRef = useRef<HTMLTextAreaElement>(null);
 	const Icon = config.icon;
 
@@ -151,6 +184,9 @@ export function SpecCommandsPanel({
 				}
 			} catch (error) {
 				logger.error(config.loadErrorMessage, undefined, error);
+				captureException(error, {
+					extra: { context: `${config.sectionName} commands panel: load` },
+				});
 			} finally {
 				setIsLoading(false);
 			}
@@ -166,42 +202,51 @@ export function SpecCommandsPanel({
 
 	const handleSaveEdit = async () => {
 		if (!editingCommand) return;
+		const submitted = editingCommand;
 
 		try {
-			const result = await config.getApi().savePrompt(editingCommand.id, editingCommand.prompt);
+			const result = await config.getApi().savePrompt(submitted.id, submitted.prompt);
 			if (result.success) {
-				setCommands(
-					commands.map((cmd) =>
-						cmd.id === editingCommand.id
-							? { ...cmd, prompt: editingCommand.prompt, isModified: true }
-							: cmd
+				setCommands((prev) =>
+					prev.map((cmd) =>
+						cmd.id === submitted.id ? { ...cmd, prompt: submitted.prompt, isModified: true } : cmd
 					)
 				);
-				setEditingCommand(null);
+				setEditingCommand((current) =>
+					current?.id === submitted.id && current.prompt === submitted.prompt ? null : current
+				);
 			}
 		} catch (error) {
 			logger.error('Failed to save prompt:', undefined, error);
+			captureException(error, {
+				extra: { context: `${config.sectionName} commands panel: save` },
+			});
 		}
 	};
 
-	useSaveShortcut(handleSaveEdit, Boolean(editingCommand));
+	useSaveShortcut(handleSaveEdit, Boolean(editingCommand), { scopeRef: panelRef });
 
 	const handleReset = async (id: string) => {
 		try {
 			const result = await config.getApi().resetPrompt(id);
 			if (result.success && result.prompt) {
-				setCommands(
-					commands.map((cmd) =>
+				setCommands((prev) =>
+					prev.map((cmd) =>
 						cmd.id === id ? { ...cmd, prompt: result.prompt!, isModified: false } : cmd
 					)
 				);
 			}
 		} catch (error) {
 			logger.error('Failed to reset prompt:', undefined, error);
+			captureException(error, {
+				extra: { context: `${config.sectionName} commands panel: reset` },
+			});
 		}
 	};
 
 	const handleRefresh = async () => {
+		if (!config.updates.enabled) return;
+
 		setIsRefreshing(true);
 		try {
 			const api = config.getApi();
@@ -215,7 +260,7 @@ export function SpecCommandsPanel({
 				}
 			}
 		} catch (error) {
-			logger.error(config.refreshErrorMessage, undefined, error);
+			logger.error(config.updates.refreshErrorMessage, undefined, error);
 		} finally {
 			setIsRefreshing(false);
 		}
@@ -259,15 +304,37 @@ export function SpecCommandsPanel({
 		/>
 	);
 
+	const headerLabel = (
+		<label
+			className={
+				Icon
+					? 'text-xs font-bold opacity-70 uppercase flex items-center gap-2'
+					: 'text-xs font-bold opacity-70 uppercase'
+			}
+		>
+			{Icon && <Icon className="w-3 h-3" />}
+			{config.title}
+		</label>
+	);
+
+	const metadataSummary = metadata && (
+		<div className="text-xs" style={{ color: theme.colors.textDim }}>
+			<span>Version: </span>
+			<span className="font-mono" style={{ color: theme.colors.textMain }}>
+				{metadata.sourceVersion}
+			</span>
+			<span className="mx-2">•</span>
+			<span>Updated: </span>
+			<span style={{ color: theme.colors.textMain }}>{formatDate(metadata.lastRefreshed)}</span>
+		</div>
+	);
+
 	if (isLoading) {
 		return (
-			<div className="space-y-4">
+			<div ref={panelRef} className="space-y-4">
 				<div>
 					<div className="flex items-start justify-between gap-3 mb-1">
-						<label className="text-xs font-bold opacity-70 uppercase flex items-center gap-2">
-							<Icon className="w-3 h-3" />
-							{config.title}
-						</label>
+						{headerLabel}
 						{enabledToggle}
 					</div>
 					<p className="text-xs opacity-50" style={{ color: theme.colors.textDim }}>
@@ -279,13 +346,10 @@ export function SpecCommandsPanel({
 	}
 
 	return (
-		<div className="space-y-4">
+		<div ref={panelRef} className="space-y-4">
 			<div>
 				<div className="flex items-start justify-between gap-3 mb-1">
-					<label className="text-xs font-bold opacity-70 uppercase flex items-center gap-2">
-						<Icon className="w-3 h-3" />
-						{config.title}
-					</label>
+					{headerLabel}
 					{enabledToggle}
 				</div>
 				<p className="text-xs opacity-50" style={{ color: theme.colors.textDim }}>
@@ -324,38 +388,54 @@ export function SpecCommandsPanel({
 				/>
 			)}
 
-			{/* Metadata and refresh */}
-			{showCommands && metadata && (
-				<div
-					className="flex items-center justify-between p-3 rounded-lg border"
-					style={{ backgroundColor: theme.colors.bgMain, borderColor: theme.colors.border }}
-				>
-					<div className="text-xs" style={{ color: theme.colors.textDim }}>
-						<span>Version: </span>
-						<span className="font-mono" style={{ color: theme.colors.textMain }}>
-							{metadata.sourceVersion}
-						</span>
-						<span className="mx-2">•</span>
-						<span>Updated: </span>
-						<span style={{ color: theme.colors.textMain }}>
-							{formatDate(metadata.lastRefreshed)}
-						</span>
-					</div>
-					<button
-						onClick={handleRefresh}
-						disabled={isRefreshing}
-						className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-all disabled:opacity-50"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							color: theme.colors.textMain,
-							border: `1px solid ${theme.colors.border}`,
-						}}
+			{/* Metadata and refresh / frozen notice */}
+			{showCommands &&
+				metadata &&
+				(config.updates.enabled ? (
+					<div
+						className="flex items-center justify-between p-3 rounded-lg border"
+						style={{ backgroundColor: theme.colors.bgMain, borderColor: theme.colors.border }}
 					>
-						<RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
-						{isRefreshing ? 'Checking...' : 'Check for Updates'}
-					</button>
-				</div>
-			)}
+						{metadataSummary}
+						<button
+							onClick={handleRefresh}
+							disabled={isRefreshing}
+							className="flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium transition-all disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								color: theme.colors.textMain,
+								border: `1px solid ${theme.colors.border}`,
+							}}
+						>
+							<RefreshCw className={`w-3 h-3 ${isRefreshing ? 'animate-spin' : ''}`} />
+							{isRefreshing ? 'Checking...' : 'Check for Updates'}
+						</button>
+					</div>
+				) : (
+					<div
+						className="p-3 rounded-lg border space-y-2"
+						style={{ backgroundColor: theme.colors.bgMain, borderColor: theme.colors.border }}
+					>
+						<div className="flex items-center justify-between">
+							{metadataSummary}
+							<span
+								className="flex items-center gap-1.5 px-2.5 py-1 rounded text-xs font-medium flex-shrink-0"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textDim,
+									border: `1px solid ${theme.colors.border}`,
+								}}
+								title={config.updates.title}
+							>
+								<Lock className="w-3 h-3" />
+								{config.updates.label}
+							</span>
+						</div>
+						<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+							{config.updates.description}
+						</p>
+					</div>
+				))}
 
 			{/* Commands list */}
 			{showCommands && (
@@ -548,7 +628,7 @@ export function SpecCommandsPanel({
 					className="p-6 rounded-lg border border-dashed text-center"
 					style={{ borderColor: theme.colors.border }}
 				>
-					<Icon className="w-8 h-8 mx-auto mb-2 opacity-30" />
+					{Icon && <Icon className="w-8 h-8 mx-auto mb-2 opacity-30" />}
 					<p className="text-sm opacity-50" style={{ color: theme.colors.textDim }}>
 						{config.emptyText}
 					</p>

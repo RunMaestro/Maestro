@@ -65,6 +65,7 @@ import { IMAGE_EXTENSIONS } from '../../utils/fileExplorerIcons/shared';
 import { screenshotReferenceLabel } from '../../utils/stagedImageOrder';
 import { STAGED_IMAGE_MIME } from '../../components/InputArea/components/stagedImageDrag';
 import { clipboardHasImage } from '../../components/ChatComposer/pasteTrim';
+import { pasteTextWithoutBlankLineEdges } from '../../utils/pasteText';
 import {
 	normalizeComposerCommandMode,
 	type ComposerCommandMode,
@@ -804,9 +805,13 @@ export function useInputHandlers(deps: UseInputHandlersDeps): UseInputHandlersRe
 			const items = e.clipboardData.items;
 			const hasImage = clipboardHasImage(e.clipboardData);
 
-			// Text paste lands verbatim (native paste). No trimming: dictation tools
-			// such as Scribe append a trailing space on purpose.
-			if (!hasImage && !isGroupChatActive) return;
+			// Text paste: only the blank lines around it go (text copied from a chat
+			// message often trails line breaks). No full trim: dictation tools such
+			// as Scribe append a trailing space on purpose.
+			if (!hasImage) {
+				pasteTextWithoutBlankLineEdges(e);
+				return;
+			}
 
 			// Image handling requires AI mode or group chat
 			if (!isGroupChatActive && !isDirectAIMode) return;

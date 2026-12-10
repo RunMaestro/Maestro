@@ -41,7 +41,9 @@ import { isRowFromBeforeRun, provesTurnStarted, rowTimestampMs } from './turn-st
 import { collectAssistantText, ReplyText } from './reply-text';
 import {
 	discoverSessionId,
+	findForkedSession,
 	findLatestSessionId,
+	isForkedFromRow,
 	noConversationFoundMessage,
 	sessionTranscriptPath,
 } from './session-watcher';
@@ -391,6 +393,13 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		process.stderr.write(
 			`maestro-p: warning: ${diagnosis.reason} This turn is billed as per-token API credit, not plan quota.\n`
 		);
+	});
+
+	// When the driver carried a resumed conversation to the signed-in account (see
+	// findForkedSession), claude runs the turn in a copy, not the resumed transcript.
+	let accountSwitchAnsweredAt: number | null = null;
+	driver.on('account-switch-accepted', () => {
+		accountSwitchAnsweredAt ??= Date.now();
 	});
 
 	if (args.streamThinking) {
@@ -1320,18 +1329,52 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// Resume path: the JSONL already exists from the prior turn(s); tail
 		// from EOF so we don't replay history to stdout. The wait-for-ready
 		// step ensures the TUI is accepting input before we send our reply.
-		const jsonlPath = sessionTranscriptPath(configDir, cwd, resumeSessionId);
+		let sessionId = resumeSessionId;
+		let jsonlPath = sessionTranscriptPath(configDir, cwd, resumeSessionId);
 		tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
 		tailer.on('entry', handleEntry);
 		tailer.on('parse-error', handleParseError);
 		await tailer.start();
 		await waitForEvent(driver, 'ready');
 		if (finalized) return settled();
+		if (accountSwitchAnsweredAt !== null) {
+			// The copy is on disk by the time the editor shows ("Copied to ..."
+			// paints first), so this finds it at once; the timeout covers a slow disk.
+			const fork = await findForkedSession({
+				configDir,
+				cwd,
+				fromSessionId: resumeSessionId,
+				since: accountSwitchAnsweredAt,
+			});
+			if (finalized) return settled();
+			if (fork) {
+				const resumedId = resumeSessionId;
+				tailer.stop();
+				sessionId = fork.sessionId;
+				jsonlPath = fork.jsonlPath;
+				resolvedSessionId = fork.sessionId;
+				emitter.setCopiedFromSessionId(resumedId);
+				tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
+				// A copied row still landing is history, not this turn's output.
+				tailer.on('entry', (entry: unknown) => {
+					if (!isForkedFromRow(entry, resumedId)) handleEntry(entry);
+				});
+				tailer.on('parse-error', handleParseError);
+				await tailer.start();
+				process.stderr.write(
+					`maestro-p: claude copied session ${resumedId} to ${fork.sessionId} for the signed-in account; following the copy.\n`
+				);
+			} else {
+				process.stderr.write(
+					`maestro-p: the account-switch dialog was answered but no copy of session ${resumeSessionId} appeared; still tailing it.\n`
+				);
+			}
+		}
 		resumedModel = lastModelAttachment(jsonlPath);
 		costBaseline = readLastClaudeCostState(jsonlPath) ?? null;
 		watchSubagents(jsonlPath);
-		armInit(resumeSessionId);
-		watchRotatedSession(resumeSessionId, Date.now());
+		armInit(sessionId);
+		watchRotatedSession(sessionId, Date.now());
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();

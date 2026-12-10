@@ -9,6 +9,8 @@
  * listener, without spawning a real PTY.
  */
 
+import fs from 'fs';
+import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
@@ -73,6 +75,7 @@ vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 import {
 	ADD_DIR_SETTLE_MS,
 	chunkPromptForPty,
+	DIALOG_ANSWER_TAP_QUIET_MS,
 	CLAUDE_PASTE_THRESHOLD_CHARS,
 	expandPromptTabs,
 	normalizeInjectedText,
@@ -90,6 +93,9 @@ import {
 	READY_MAX_TAPS,
 	READY_TAP_INTERVAL_MS,
 	READY_TIMEOUT_MS,
+	RESUME_READY_MAX_WAIT_MS,
+	RESUME_READY_QUIET_MS,
+	resumesConversation,
 	selectedRefusalOption,
 	SEND_ENTER_DELAY_MS,
 	SUBMIT_ENTER_RETRIES,
@@ -162,6 +168,12 @@ function inkFrame(rows: string[]): string {
 function inkRepaint(rowsUp: number, rows: string[]): string {
 	return `\x1b[${rowsUp}A\r${inkFrame(rows)}`;
 }
+
+// The input editor box as claude draws it: full-width rules around the prompt.
+// A resumed run's `ready` waits for this box (steering-screen.ts reads a rule
+// only at 40+ cells, so a short rule is not an editor).
+const EDITOR_RULE = '─'.repeat(80);
+const EDITOR = `\r\n${EDITOR_RULE}\r\n❯ \r\n${EDITOR_RULE}\r\n`;
 
 describe('TuiDriver', () => {
 	beforeEach(() => {
@@ -579,9 +591,6 @@ describe('TuiDriver', () => {
 		// trust this folder" failed every turn as ready_timeout. --resume repaints
 		// the conversation on the startup screen before the input editor, and the
 		// driver read the quote as the dialog and waited for its selector forever.
-		// The input editor box as claude draws it: full-width rules around the prompt.
-		const RULE = '─'.repeat(80);
-		const EDITOR = `\r\n${RULE}\r\n❯ \r\n${RULE}\r\n`;
 		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
 
 		beforeEach(() => {
@@ -891,7 +900,7 @@ describe('TuiDriver', () => {
 			feed(
 				'⏺ Today\'s error would have read "Adding a new directory: /work/sec590 … No, exit".\r\n'
 			);
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
 			expect(accepted).not.toHaveBeenCalled();
@@ -909,7 +918,7 @@ describe('TuiDriver', () => {
 			feed(dialog('/work/elsewhere'));
 			// The editor lands inside the settle window, so the quote is never answered.
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
 			expect(accepted).not.toHaveBeenCalled();
@@ -977,7 +986,8 @@ describe('TuiDriver', () => {
 
 			// The dialog's own `❯` never read as the input prompt.
 			expect(readyHandler).not.toHaveBeenCalled();
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 
@@ -1004,7 +1014,7 @@ describe('TuiDriver', () => {
 			feed(dialog('me@example.com'));
 			// The editor lands inside the settle window, so the quote is never answered.
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
 			expect(accepted).not.toHaveBeenCalled();
@@ -1018,11 +1028,216 @@ describe('TuiDriver', () => {
 			driver.on('ready', readyHandler);
 
 			feed('⏺ claude said "This session belongs to another account" and quit.\r\n');
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
+		});
+	});
+
+	describe('resumed run: `ready` waits for the input editor box', () => {
+		// 2026-12-10: --resume painted the conversation first, a past user message
+		// drew as "❯ old prompt", and `ready` fired on it before the account-switch
+		// dialog painted below. The runner typed the prompt and its Enter confirmed
+		// "Exit Claude Code", so the turn died as tui_exited.
+		const CONVERSATION = inkFrame([
+			'⏺ Earlier reply from the assistant.',
+			'',
+			'❯ old prompt',
+			'',
+			'⏺ Done.',
+			'',
+		]);
+		const footer = 'Enter to confirm · Esc to exit';
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeResumeDriver(args = ['--resume', 'abc']): Promise<TuiDriver> {
+			const driver = new TuiDriver({ binPath: 'claude', args, cwd: '/work', env: {} });
+			await driver.start();
+			return driver;
+		}
+
+		it('reads --resume, --resume=<id>, -r, --continue and -c as a resumed run', () => {
+			expect(resumesConversation(['--resume', 'abc'])).toBe(true);
+			expect(resumesConversation(['--resume=abc'])).toBe(true);
+			expect(resumesConversation(['-r', 'abc'])).toBe(true);
+			expect(resumesConversation(['--continue'])).toBe(true);
+			expect(resumesConversation(['-c'])).toBe(true);
+			expect(resumesConversation(['--add-dir', '/work/a', '--model', 'opus'])).toBe(false);
+		});
+
+		it('answers the account-switch dialog painted under a past "❯ old prompt" message', async () => {
+			const driver = await makeResumeDriver();
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			const blocked = vi.fn();
+			driver.on('account-switch-accepted', accepted);
+			driver.on('ready', readyHandler);
+			driver.on('startup-dialog-blocked', blocked);
+
+			feed(CONVERSATION);
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			// The old message's `❯ ` is not the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to me@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					'Started as    another account',
+					'Logged in as  me@example.com',
+					'',
+					...options(0),
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(5, [...options(1), '', footer]));
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+			feed(inkRepaint(5, [...options(2), '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			// Enter only once "Copy to <email> and continue" is highlighted.
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(blocked).not.toHaveBeenCalled();
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('answers the add-dir dialog painted under a past "❯ old prompt" message', async () => {
+			const driver = await makeResumeDriver(['--resume', 'abc', '--add-dir', '/work/a']);
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('add-dir-accepted', accepted);
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			const options = (onYes: boolean) => [
+				onYes ? '  No, exit' : '❯ No, exit',
+				onYes ? '❯ Yes, add it' : '  Yes, add it',
+			];
+			feed(
+				inkFrame([
+					'Adding a new directory:',
+					'',
+					'/work/a',
+					'',
+					"This session hasn't worked here before. Is this a directory you created or one you trust?",
+					'',
+					...options(false),
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(4, [...options(true), '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('answers the workspace-trust dialog painted under a past "❯ old prompt" message', async () => {
+			const driver = await makeResumeDriver();
+			const trusted = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('trust-accepted', trusted);
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			const options = (onYes: boolean) => [
+				onYes ? '  No, exit' : '❯ No, exit',
+				onYes ? '❯ Yes, I trust this folder' : '  Yes, I trust this folder',
+			];
+			feed(
+				inkFrame([
+					'Quick safety check: Is this a project you created or one you trust?',
+					'',
+					...options(false),
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(4, [...options(true), '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trusted).toHaveBeenCalledTimes(1);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('fires ready once the editor paints under the conversation, after output pauses', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS - 1);
+			expect(readyHandler).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+
+		it('checks at least every RESUME_READY_MAX_WAIT_MS while output never pauses', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			feed(EDITOR);
+			// A row claude repaints in place, faster than the quiet window.
+			const step = RESUME_READY_QUIET_MS / 2;
+			for (let elapsed = 0; elapsed < RESUME_READY_MAX_WAIT_MS; elapsed += step) {
+				feed('\x1b[s\x1b[1;1H\x1b[2K⏺ Earlier reply from the assistant.\x1b[u');
+				vi.advanceTimersByTime(step);
+			}
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('never fires ready on a short rule that is not the editor box', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS * 2);
+			expect(readyHandler).not.toHaveBeenCalled();
 		});
 	});
 
@@ -1117,6 +1332,110 @@ describe('TuiDriver', () => {
 			expect(answered).toHaveBeenCalledWith('account-switch-v2');
 			// Callers keyed on the built-in's event still hear it.
 			expect(legacy).toHaveBeenCalledTimes(1);
+		});
+
+		it('carries a resumed session to another account through both dialogs, with no blind Enter (A2b)', async () => {
+			// claude 2.1.341, as the publisher cycle's cross-account resume met it: the
+			// account-switch dialog, then a copy confirmation whose selector starts on
+			// "Go Back", then the editor with the conversation title written into its
+			// top border. A blind Enter 79 ms after the first answer used to land on
+			// "Go Back", and the labeled border kept `ready` from ever firing.
+			const source = JSON.parse(
+				fs.readFileSync(
+					path.join(__dirname, '../../../scripts/harness-rules/rules.source.json'),
+					'utf8'
+				)
+			) as { rules: HarnessRuleWire[] };
+			const copyConfirm = source.rules.find((r) => r.id === 'account-switch-copy-confirm');
+			if (!copyConfirm) throw new Error('rules.source.json lost account-switch-copy-confirm');
+			const { rules } = mergeHarnessRules(BUILT_IN_HARNESS_RULES, [packRule(copyConfirm)], {
+				claudeVersion: '2.1.341',
+				maestroVersion: '1.1.4',
+			});
+			const driver = await makeRulesDriver(rules, ['--resume', 'abc']);
+			const answered = vi.fn();
+			const readyHandler = vi.fn();
+			const blocked = vi.fn();
+			driver.on('dialog-answered', answered);
+			driver.on('ready', readyHandler);
+			driver.on('startup-dialog-blocked', blocked);
+
+			const switchOptions = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to me@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			const switchFooter = 'Enter to confirm · Esc to exit';
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					'Started as    another account',
+					'Logged in as  me@example.com',
+					'',
+					...switchOptions(0),
+					'',
+					switchFooter,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed(inkRepaint(5, [...switchOptions(1), '', switchFooter]));
+			feed(inkRepaint(5, [...switchOptions(2), '', switchFooter]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(answered).toHaveBeenLastCalledWith('account-switch');
+
+			const copyFooter = 'enter to confirm · esc to cancel';
+			feed(
+				inkRepaint(10, [
+					'Copy this session to me@example.com?',
+					'',
+					'The conversation is copied to the account you are signed in with.',
+					'',
+					'  Continue',
+					'❯ Go Back',
+					'',
+					copyFooter,
+					'',
+					'',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B']);
+			feed(inkRepaint(6, ['❯ Continue', '  Go Back', '', copyFooter, '', '']));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(answered).toHaveBeenLastCalledWith('account-switch-copy-confirm');
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			// The tap interval fires before claude paints the editor (the capture had
+			// a blind Enter 79 ms after "Continue"): nothing may be written.
+			vi.advanceTimersByTime(
+				READY_TAP_INTERVAL_MS - 2 * (ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS) + 50
+			);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+
+			const width = 120;
+			const label = ' An earlier prompt. (Branch 5) ';
+			const top = `${'─'.repeat(width - label.length - 1)}${label}─`;
+			feed(
+				inkRepaint(10, [
+					'∷ Copied to me@example.com. The original stays with the account that started it.',
+					'',
+					top,
+					'❯ ',
+					'─'.repeat(width),
+					'  [user:~/work]',
+					'  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+					'',
+					'',
+					'',
+				])
+			);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(blocked).not.toHaveBeenCalled();
 		});
 
 		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
@@ -1232,6 +1551,69 @@ describe('TuiDriver', () => {
 			triggerExit(0);
 			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
+		});
+
+		it('never taps blind on a resumed run: an unknown dialog ends as ready-timeout', async () => {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			const timeoutHandler = vi.fn();
+			driver.on('ready-timeout', timeoutHandler);
+			// A dialog no rule knows whose default does not refuse: on a fresh run the
+			// fallback would confirm it; on a resume it stays for the pack re-check.
+			feed(
+				inkFrame([
+					'Something new from Claude',
+					'',
+					'❯ 1. Proceed',
+					'  2. Later',
+					'',
+					'Enter to confirm · Esc to cancel',
+				])
+			);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+			expect(timeoutHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds the tap for DIALOG_ANSWER_TAP_QUIET_MS after a dialog answer on a fresh run', async () => {
+			const notice = parseHarnessRule(
+				{
+					id: 'release-notice',
+					kind: 'dismiss-dialog',
+					heading: String.raw`^[\s│]*A new release notice`,
+					option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:Got it|Show me)[\s│]*$`,
+				},
+				'pack'
+			);
+			if (!('rule' in notice)) throw new Error(notice.skip.reason);
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: [],
+				cwd: '/work',
+				env: {},
+				dialogRules: [...BUILT_IN_HARNESS_RULES, notice.rule],
+			});
+			await driver.start();
+			const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS - ADD_DIR_SETTLE_MS - 50);
+			feed(inkFrame(['A new release notice', '', '❯ Got it', '  Show me', '', 'Esc to exit']));
+			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b']);
+			feed(inkRepaint(6, ['', '', '', '', '', '']));
+			// The first tick lands 50 ms after the answer: silent.
+			await vi.advanceTimersByTimeAsync(50);
+			expect(writes()).toEqual(['\x1b']);
+			// The next tick is past the quiet window, and ready still has not fired.
+			expect(READY_TAP_INTERVAL_MS + 50).toBeGreaterThanOrEqual(DIALOG_ANSWER_TAP_QUIET_MS);
+			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
+			expect(writes()).toEqual(['\x1b', '\r']);
+			expect(driver).toBeDefined();
 		});
 
 		it('keeps the tap window inside the ready-timeout (all taps fire before timeout)', async () => {

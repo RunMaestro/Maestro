@@ -31,6 +31,7 @@ import {
 } from './ChatComposerFrame';
 import { AtMentionPopover } from '../InputArea/overlays/AtMentionPopover';
 import { clipboardHasImage } from './pasteTrim';
+import { pasteTextWithoutBlankLineEdges } from '../../utils/pasteText';
 import { getAtMentionTrigger } from '../InputArea/utils/inputTriggers';
 import {
 	useMentionPicker,
@@ -382,11 +383,13 @@ export const ChatComposer = React.memo(function ChatComposer({
 		[onChange]
 	);
 
-	// A text paste lands verbatim (native paste, no trimming): dictation tools
-	// such as Scribe append a trailing space on purpose. Images go to the host.
+	// Images go to the host. A text paste loses only the blank lines around it
+	// (text copied from a chat message often trails line breaks). No full trim:
+	// dictation tools such as Scribe append a trailing space on purpose.
 	const handlePasteWrapped = useCallback(
 		(e: React.ClipboardEvent<HTMLTextAreaElement>) => {
 			if (clipboardHasImage(e.clipboardData)) onPaste?.(e);
+			else pasteTextWithoutBlankLineEdges(e);
 		},
 		[onPaste]
 	);
