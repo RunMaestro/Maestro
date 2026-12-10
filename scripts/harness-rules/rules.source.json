@@ -1,4 +1,15 @@
 {
 	"$comment": "Downloaded Harness Rules. Built-ins ship in every build (src/shared/harness-rules/builtInRules.ts) and are not repeated here. An entry with \"from\": \"<built-in id>\" copies that built-in, takes the entry's fields over it, and replaces it for its \"claude\" range. Contract: docs/agent-guides/HARNESS-RULES.md.",
-	"rules": []
+	"rules": [
+		{
+			"id": "account-switch-copy-confirm",
+			"kind": "select-dialog",
+			"claude": ">=2.1.339",
+			"heading": "^[\\s│]*Copy\\s+this\\s+session\\s+to\\s+\\S.*\\?",
+			"option": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?(?:Continue|Go\\s+Back)[\\s│]*$",
+			"target": "^[\\s│]*(?:[›❯]\\s*)?(?:\\d+\\.\\s*)?Continue[\\s│]*$",
+			"flags": "i",
+			"note": "Claude 2.1.341 confirms the account-switch copy with a second dialog whose selector starts on Go Back. Maestro already chose to carry the conversation to the account it switched the agent to."
+		}
+	]
 }
