@@ -45,6 +45,7 @@ import {
 	applyPeerEvent,
 	clearTabStale,
 	createMirroredPeer,
+	endUnconfirmedAutoRuns,
 	markAllTabsStale,
 	MIRROR_HISTORY_PUSH_MERGE_MS,
 	replacePeerAgents,
@@ -818,6 +819,8 @@ export class PeerMirrorService {
 			)
 		);
 		this.commit(entry, setPeerConnection(entry.state, 'connected'));
+		// The reconnect and the reads are done: every frame the host replayed is applied.
+		this.commit(entry, endUnconfirmedAutoRuns(entry.state));
 		this.commit(entry, markAllTabsStale(entry.state));
 		await this.refreshQueues(entry);
 	}
@@ -864,6 +867,14 @@ export class PeerMirrorService {
 			entry.queueVersions.set(event.agentId, (entry.queueVersions.get(event.agentId) ?? 0) + 1);
 		}
 		this.commit(entry, applyPeerEvent(entry.state, event, this.ctx));
+		// The client delivers the frames it held during the attach right after the snapshot, in the
+		// same synchronous run: a run the host replayed is confirmed before this ends the rest.
+		if (event.type === 'snapshot') {
+			queueMicrotask(() => {
+				if (entry.dropped || this.stopped) return;
+				this.commit(entry, endUnconfirmedAutoRuns(entry.state));
+			});
+		}
 		// A resync after a connection that could not resume: the queues may have moved meanwhile.
 		// The first attach reads them itself, once `connect()` holds the client.
 		if (event.type === 'snapshot' && entry.connection) {

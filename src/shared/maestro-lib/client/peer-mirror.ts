@@ -479,14 +479,11 @@ export function replacePeerAgents(
 	now: number
 ): MirrorStep {
 	const keys = tabKeysOf(agents);
-	// A run the host did not replay since the outage ended in it: no end frame will come.
 	const autoRuns = pruneByAgent(peer.autoRuns, agents);
-	const endedUnseen: string[] = [];
-	for (const agentId of peer.unconfirmedAutoRuns ?? []) {
-		if (!autoRuns[agentId]) continue;
-		delete autoRuns[agentId];
-		endedUnseen.push(agentId);
-	}
+	// The runs stay held: the client emits a snapshot before the frames it held during the attach,
+	// so the host's replay of a live run can still be on its way. `endUnconfirmedAutoRuns` ends the
+	// rest once those frames are in.
+	const unconfirmed = (peer.unconfirmedAutoRuns ?? []).filter((agentId) => autoRuns[agentId]);
 	const next: MirroredPeer = {
 		...peer,
 		agents,
@@ -501,14 +498,34 @@ export function replacePeerAgents(
 		// Only a live link lists the agents: this is the host's report as it is now.
 		reportedSinceLink: true,
 	};
-	delete next.unconfirmedAutoRuns;
+	if (unconfirmed.length > 0) next.unconfirmedAutoRuns = unconfirmed;
+	else delete next.unconfirmedAutoRuns;
 	return {
 		peer: next,
 		push: [
-			...endedUnseen.map((agentId) => ({ type: 'agent.autorun' as const, agentId, state: null })),
 			{ type: 'peer.agents', agents, groups, lastSyncAt: now },
 			{ type: 'peer.state', peer: summarizePeer(next) },
 		],
+	};
+}
+
+/**
+ * End every run the host did not replay since the outage: it ended there, and no end frame will
+ * come. Call it only once the link is back and every frame the host sent on attach is applied
+ * (after the snapshot's held frames, or after a reload's reads). A link that is down again keeps
+ * the runs held.
+ */
+export function endUnconfirmedAutoRuns(peer: MirroredPeer): MirrorStep {
+	const held = peer.unconfirmedAutoRuns;
+	if (!held || peer.connection !== 'connected') return { peer, push: [] };
+	const autoRuns = { ...peer.autoRuns };
+	const ended = held.filter((agentId) => autoRuns[agentId]);
+	for (const agentId of ended) delete autoRuns[agentId];
+	const next: MirroredPeer = { ...peer, autoRuns };
+	delete next.unconfirmedAutoRuns;
+	return {
+		peer: next,
+		push: ended.map((agentId) => ({ type: 'agent.autorun' as const, agentId, state: null })),
 	};
 }
 
