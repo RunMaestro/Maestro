@@ -56,6 +56,7 @@ import type {
 	CrewHighlightsRequest,
 	CrewLocalInferenceProbeRequest,
 	CrewMeterRequest,
+	CrewModelEfficacyRequest,
 	CrewPersonaPackToggleRequest,
 	CrewPostureGetRequest,
 	CrewPostureSetRequest,
@@ -95,6 +96,9 @@ import {
 	type CrewGraphModel,
 	type CrewLocalInferenceProbeResult,
 	type CrewMeterSnapshot,
+	type CrewModelEfficacyReport,
+	type CrewModelProfileMutationReceipt,
+	type CrewModelProfilePatchRequest,
 	type CrewPersonaPackSummary,
 	type CrewPersonaPackTrustStatus,
 	type CrewPersonaProfile,
@@ -131,7 +135,11 @@ import {
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
 import type { CrewPersonaPackContribution } from '../../shared/plugins/contributions';
 import type { NotificationHistoryRecord } from '../../shared/notificationHistory';
-import { computeChemistryMatrix, computeEfficiencyQuadrant } from './analytics-engine';
+import {
+	computeChemistryMatrix,
+	computeEfficiencyQuadrant,
+	isCompartmentAllowed,
+} from './analytics-engine';
 import {
 	CrewAnomalyWatchdog,
 	type WatchdogBaselineSample,
@@ -155,7 +163,18 @@ import {
 import { resolveDiffAttribution, resolveSafeRepoFilePath } from './diff-attribution';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
 import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
-import { CrewLedgerReader, type CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
+import {
+	CrewLedgerReader,
+	resolveCrewConfigDir,
+	type CrewLedgerSnapshot,
+} from './ingestors/crew-ledger-reader';
+import {
+	readCrewModelRuns,
+	readCrewSessionFootprint,
+	readUserModelProfiles,
+	resetUserModelProfile,
+	writeUserModelProfilePatch,
+} from './ingestors/model-efficacy-reader';
 import {
 	applyLocalRepoAlterEgoArtwork,
 	readCrewRegistry,
@@ -181,6 +200,7 @@ import {
 	normalizeCrewLocalInferenceConfig,
 	probeLoopbackLocalInference,
 } from './local-inference';
+import { computeModelEfficacyReport } from './model-efficacy-engine';
 import {
 	exportCrewGraphToMermaid,
 	exportCrewGraphToSvg,
@@ -413,6 +433,11 @@ export class CrewService {
 	private cachedLedger: CrewLedgerSnapshot | null = null;
 	private cachedMaestroStats: TierCStatsSnapshot | null = null;
 	private cachedWorkspaces: WorkspaceRuntimeData[] = [];
+	private cachedModelEfficacy: {
+		key: string;
+		fsStamp: string;
+		report: CrewModelEfficacyReport;
+	} | null = null;
 	private lastWorkspaceFsStamp = '';
 	private lastWorkspaceTargetsKey = '';
 	private lastLocalRunSyncFingerprint: string | null = null;
@@ -545,6 +570,7 @@ export class CrewService {
 			onChange: (ev) => {
 				if (!this.started || this.disposed) return;
 				this.lastLocalRunSyncFingerprint = null;
+				this.cachedModelEfficacy = null;
 				if (ev.kind === 'ledger') {
 					this.cachedLedger = null;
 					this.scheduleDelta({ kind: 'dossier_invalidated' });
@@ -601,6 +627,7 @@ export class CrewService {
 			this.ledgerReader.close();
 			this.ledgerReader = new CrewLedgerReader({ configDirOverride: configDir });
 			this.cachedLedger = null;
+			this.cachedModelEfficacy = null;
 			this.cliBridge = this.createCliBridge(configDir);
 
 			this.watcher.stopAll();
@@ -701,6 +728,7 @@ export class CrewService {
 		this.visibilityPaused = false;
 		this.lifecycleEpoch += 1;
 		this.lastLocalRunSyncFingerprint = null;
+		this.cachedModelEfficacy = null;
 		if (this.deltaTimer !== null) {
 			clearTimeout(this.deltaTimer);
 			this.deltaTimer = null;
@@ -2632,6 +2660,7 @@ export class CrewService {
 		this.requireCrew();
 		this.ensureCacheOpen();
 		this.lastLocalRunSyncFingerprint = null;
+		this.cachedModelEfficacy = null;
 		this.cachedLedger = this.ledgerReader.readSnapshot();
 		this.collectWorkspaceRuntimeData();
 		const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
@@ -3291,6 +3320,201 @@ export class CrewService {
 			sanitized: req.sanitized === true,
 			nowMs: this.now(),
 		});
+	}
+
+	// -----------------------------------------------------------------------
+	// Model Efficacy Analytics & Harness Profile Overrides (CREW-ME-02)
+	// -----------------------------------------------------------------------
+
+	private resolveEffectiveConfigDir(): string {
+		return resolveCrewConfigDir(this.effectiveConfigDirOverride);
+	}
+
+	private computeModelEfficacyFsStamp(configDir: string): string {
+		const targets = [
+			path.join(configDir, 'telemetry', 'crew-hq.sqlite'),
+			path.join(configDir, 'telemetry', 'crew-hq.sqlite-wal'),
+			path.join(configDir, 'telemetry', 'model-runs.json'),
+			path.join(configDir, 'telemetry', 'sessions-cache.json'),
+			path.join(configDir, 'model-profiles.json'),
+		];
+		const parts: string[] = [];
+		for (const filePath of targets) {
+			try {
+				const st = fs.lstatSync(filePath);
+				parts.push(`${st.size}:${Math.trunc(st.mtimeMs)}`);
+			} catch {
+				parts.push('missing');
+			}
+		}
+		return parts.join('|');
+	}
+
+	private collectScopedWaveTelemetryForModelEfficacy(
+		workspaceScope: 'current' | 'all',
+		workspaceHash: string | null,
+		requestedEnclaveId: string | null
+	): CrewWaveTelemetryEvent[] {
+		const teamById = new Map((this.cachedLedger?.teams ?? []).map((t) => [t.teamId, t]));
+		const wsEnclaveMeta = new Map<
+			string,
+			{ enclaveId: string | null; compliancePosture: string | null }
+		>();
+		for (const effort of this.cachedLedger?.efforts ?? []) {
+			const team = effort.teamId ? teamById.get(effort.teamId) : undefined;
+			const effEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
+			const effPosture = team?.compliancePosture ?? null;
+			const existing = wsEnclaveMeta.get(effort.workspaceHash);
+			if (!existing || effEnclave !== null || effPosture !== null) {
+				wsEnclaveMeta.set(effort.workspaceHash, {
+					enclaveId: effEnclave ?? existing?.enclaveId ?? null,
+					compliancePosture: effPosture ?? existing?.compliancePosture ?? null,
+				});
+			}
+		}
+
+		const events: CrewWaveTelemetryEvent[] = [];
+		for (const ws of this.cachedWorkspaces) {
+			if (workspaceScope === 'current' && workspaceHash && ws.workspaceHash !== workspaceHash) {
+				continue;
+			}
+			const meta = wsEnclaveMeta.get(ws.workspaceHash) ?? {
+				enclaveId: null,
+				compliancePosture: null,
+			};
+			if (!isCompartmentAllowed(meta, requestedEnclaveId)) {
+				continue;
+			}
+			for (const ev of ws.waveTelemetry) {
+				events.push(ev);
+			}
+		}
+		return events;
+	}
+
+	/**
+	 * Compute `$0` local Model Efficacy report from `crew-hq.sqlite` (or JSON fallbacks),
+	 * `sessions_cache`, `model-profiles.json`, and scoped workspace `waveTelemetry`.
+	 * Every outgoing report passes through `this.scrub()` for DLP safety.
+	 */
+	getModelEfficacyReport(options: CrewModelEfficacyRequest = {}): CrewModelEfficacyReport {
+		this.requireCrew();
+		const requestedEnclaveId = options.enclaveId?.trim() || null;
+		this.ensureAnalyticsInputsLoaded(requestedEnclaveId);
+
+		const settings = this.readSettingsInternal();
+		const workspaceScope =
+			options.allWorkspaces === true
+				? 'all'
+				: (options.workspaceScope ?? settings.workspaceScope ?? 'current');
+		const defaultWsHash = this.cachedWorkspaces[0]?.workspaceHash ?? null;
+		const workspaceHash =
+			workspaceScope === 'all' ? null : (options.workspaceHash ?? defaultWsHash);
+		const horizon = options.horizon ?? 'all';
+		const lens = options.lens ?? 'domain';
+		const groupVersions = options.groupVersions ?? true;
+		const configDir = this.resolveEffectiveConfigDir();
+
+		const waveTelemetry = this.collectScopedWaveTelemetryForModelEfficacy(
+			workspaceScope,
+			workspaceHash,
+			requestedEnclaveId
+		);
+
+		const fsStamp = `${this.computeModelEfficacyFsStamp(configDir)}::ws=${this.lastWorkspaceFsStamp}::wt=${waveTelemetry.length}`;
+		const cacheKey = JSON.stringify({
+			configDir,
+			horizon,
+			lens,
+			groupVersions,
+			workspaceScope,
+			workspaceHash,
+			requestedEnclaveId,
+		});
+		if (
+			this.cachedModelEfficacy &&
+			this.cachedModelEfficacy.key === cacheKey &&
+			this.cachedModelEfficacy.fsStamp === fsStamp
+		) {
+			return this.cachedModelEfficacy.report;
+		}
+
+		const runsSnap = readCrewModelRuns(configDir);
+		const footprintSnap = readCrewSessionFootprint(configDir);
+		const profilesSnap = readUserModelProfiles(configDir);
+
+		const report = computeModelEfficacyReport({
+			runs: runsSnap.runs,
+			waveTelemetry,
+			sessionFootprint: footprintSnap.entries,
+			userProfiles: profilesSnap.profiles,
+			horizon,
+			lens,
+			groupVersions,
+			workspaceScope,
+			dataSource: runsSnap.source,
+			nowMs: this.now(),
+		});
+
+		const readerWarnings: string[] = [];
+		if (runsSnap.status !== 'ok' && runsSnap.status !== 'missing' && runsSnap.errorDetail) {
+			readerWarnings.push(`model_runs reader (${runsSnap.status}): ${runsSnap.errorDetail}`);
+		}
+		if (
+			footprintSnap.status !== 'ok' &&
+			footprintSnap.status !== 'missing' &&
+			footprintSnap.errorDetail
+		) {
+			readerWarnings.push(
+				`sessions_cache reader (${footprintSnap.status}): ${footprintSnap.errorDetail}`
+			);
+		}
+		if (
+			profilesSnap.status !== 'ok' &&
+			profilesSnap.status !== 'missing' &&
+			profilesSnap.errorDetail
+		) {
+			readerWarnings.push(
+				`model-profiles.json reader (${profilesSnap.status}): ${profilesSnap.errorDetail}`
+			);
+		}
+		if (readerWarnings.length > 0) {
+			report.warnings = [...report.warnings, ...readerWarnings];
+		}
+
+		const scrubbed = this.scrub(report, false);
+		this.cachedModelEfficacy = {
+			key: cacheKey,
+			fsStamp,
+			report: scrubbed,
+		};
+		return scrubbed;
+	}
+
+	/**
+	 * Atomically validate and persist a harness profile override to `$CREW_CONFIG_DIR/model-profiles.json`.
+	 * Invalidates cached model efficacy state so subsequent reads immediately reflect the change.
+	 */
+	updateModelProfile(req: CrewModelProfilePatchRequest): CrewModelProfileMutationReceipt {
+		this.requireCrew();
+		const configDir = this.resolveEffectiveConfigDir();
+		const receipt = writeUserModelProfilePatch(configDir, req.modelKey, req.patch);
+		this.cachedModelEfficacy = null;
+		this.scheduleDelta({ kind: 'snapshot' });
+		return this.scrub(receipt, false);
+	}
+
+	/**
+	 * Atomically remove a custom harness profile override from `$CREW_CONFIG_DIR/model-profiles.json`.
+	 * Invalidates cached model efficacy state so subsequent reads immediately reflect the change.
+	 */
+	resetModelProfile(modelKey: string): CrewModelProfileMutationReceipt {
+		this.requireCrew();
+		const configDir = this.resolveEffectiveConfigDir();
+		const receipt = resetUserModelProfile(configDir, modelKey);
+		this.cachedModelEfficacy = null;
+		this.scheduleDelta({ kind: 'snapshot' });
+		return this.scrub(receipt, false);
 	}
 
 	// -----------------------------------------------------------------------

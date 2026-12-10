@@ -25,6 +25,7 @@ import {
 	type CrewHighlightsRequest,
 	type CrewLocalInferenceProbeRequest,
 	type CrewMeterRequest,
+	type CrewModelEfficacyRequest,
 	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
@@ -60,6 +61,9 @@ import type {
 	CrewGraphModel,
 	CrewLocalInferenceProbeResult,
 	CrewMeterSnapshot,
+	CrewModelEfficacyReport,
+	CrewModelProfileMutationReceipt,
+	CrewModelProfilePatchRequest,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
@@ -244,6 +248,20 @@ export function createCrewApi() {
 		/** Compute the 5 canonical receipt-backed personal records/milestones for a persona. */
 		getTrophyCase: (req: CrewTrophiesRequest): Promise<CrewTrophyCase> =>
 			ipcRenderer.invoke(CREW_IPC_CHANNELS.trophies, req),
+
+		/** Compute `$0` local Model Efficacy analytics report across Work Domains or Task Shapes. */
+		getModelEfficacy: (req?: CrewModelEfficacyRequest): Promise<CrewModelEfficacyReport> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.modelEfficacy, req),
+
+		/** Atomically validate and persist a harness profile override (desktop-only). */
+		updateModelProfile: (
+			req: CrewModelProfilePatchRequest
+		): Promise<CrewModelProfileMutationReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.modelProfileUpdate, req),
+
+		/** Atomically reset a custom harness profile override (desktop-only). */
+		resetModelProfile: (modelKey: string): Promise<CrewModelProfileMutationReceipt> =>
+			ipcRenderer.invoke(CREW_IPC_CHANNELS.modelProfileReset, { modelKey }),
 
 		/** Generate `$0` deterministic Shift Handoff / Crew Standup digest (optional zero-tool AI polish). */
 		getStandupDigest: (req?: CrewStandupDigestRequest): Promise<CrewStandupDigest> =>

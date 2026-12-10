@@ -226,6 +226,8 @@ export async function handleBridgeInvoke<
 			'crew:setup-preview',
 			'crew:settings-set',
 			'crew:roster-action',
+			'crew:model-profile-update',
+			'crew:model-profile-reset',
 		].includes(channel)
 	) {
 		logger.warn(

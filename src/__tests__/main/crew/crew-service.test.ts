@@ -1115,4 +1115,108 @@ module.exports = {
 			installInFlight: false,
 		});
 	});
+
+	it('ME-02-01: computes scrubbed Model Efficacy report, includes enclave notice on all scope, and reflects model profile mutations immediately', () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+		const nowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify(
+				{
+					runs: [
+						{
+							run_id: 'run-secret-1',
+							recorded_at: new Date(nowMs - 3_600_000).toISOString(),
+							model_id: 'claude-opus-4-6',
+							model_family: 'claude',
+							model_version: '4.6',
+							provider: 'anthropic',
+							tier: 'flagship',
+							harness: 'claude-code',
+							task_type: 'single-slice-bugfix',
+							topology: 'single',
+							prompt_weight: 'lean',
+							slice_count: 1,
+							success: 1,
+							first_pass: 1,
+							score: 96,
+							checks_passed: 10,
+							checks_total: 10,
+							vvu: 8.5,
+							retries: 0,
+							rejections: 0,
+							wall_clock_ms: 48_000,
+							input_tokens: 12_000,
+							output_tokens: 2_000,
+							cached_tokens: 4_000,
+							cost_usd: 0.42,
+							pricing_known: 1,
+							tokens_known: 1,
+							outcome: 'passed',
+							timed_out: 0,
+							work_domain: 'software-dev',
+							notes:
+								'Leaked token ' + ['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_') + ' and key ' + ['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_'),
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => nowMs,
+		});
+		activeServices.push(service);
+
+		const reportCurrent = service.getModelEfficacyReport({ workspaceScope: 'current' });
+		expect(reportCurrent.totalRuns).toBe(1);
+		expect(reportCurrent.modelsTracked).toBe(1);
+		expect(reportCurrent.enclaveNotice).toBeNull();
+		const cell = reportCurrent.cells['claude-opus-4-6||software-dev'];
+		expect(cell).toBeDefined();
+		expect(cell.runs).toHaveLength(1);
+		expect(cell.runs[0].notes).not.toContain(['ghp', '1234567890abcdefghijklmnopqrstuv'].join('_'));
+		expect(cell.runs[0].notes).not.toContain(['sk', 'live', 'abcdefghijklmnopqrstuvwx'].join('_'));
+		expect(hasForbiddenCrewDtoKeys(reportCurrent)).toBe(false);
+
+		const reportAll = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(reportAll.enclaveNotice).toBe(
+			'All Workspaces (commercial compartment only; regulated enclaves excluded)'
+		);
+		expect(reportAll.userProfiles['claude-opus-4-6']).toBeUndefined();
+
+		const updateReceipt = service.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: {
+				promptWeight: 'lean',
+				preferSingleBelowSlices: 3,
+				boardCeremony: 'minimal',
+			},
+		});
+		expect(updateReceipt.ok).toBe(true);
+		expect(updateReceipt.action).toBe('update');
+		expect(updateReceipt.profile?.promptWeight).toBe('lean');
+
+		// Cache must invalidate immediately so the very next read reflects the written override
+		const reportAfterUpdate = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(reportAfterUpdate.userProfiles['claude-opus-4-6']?.promptWeight).toBe('lean');
+		expect(reportAfterUpdate.userProfiles['claude-opus-4-6']?.preferSingleBelowSlices).toBe(3);
+
+		const resetReceipt = service.resetModelProfile('claude-opus-4-6');
+		expect(resetReceipt.ok).toBe(true);
+		expect(resetReceipt.action).toBe('reset');
+		expect(resetReceipt.removed).toBe(true);
+
+		const reportAfterReset = service.getModelEfficacyReport({ workspaceScope: 'all' });
+		expect(reportAfterReset.userProfiles['claude-opus-4-6']).toBeUndefined();
+	});
 });

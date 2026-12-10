@@ -38,6 +38,7 @@ import {
 	type CrewHighlightsRequest,
 	type CrewLocalInferenceProbeRequest,
 	type CrewMeterRequest,
+	type CrewModelEfficacyRequest,
 	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
@@ -58,6 +59,8 @@ import {
 	type CrewYearbookRequest,
 } from '../../../shared/crew/ipc';
 import type {
+	CrewModelProfilePatchRequest,
+	CrewModelProfileResetRequest,
 	CrewPlaybookExportRequest,
 	CrewPushbackResolveRequest,
 	CrewRosterAction,
@@ -334,6 +337,28 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.trophies, 'trophies', (req: CrewTrophiesRequest) =>
 		requireService().getTrophyCase(req)
+	);
+
+	// Model Efficacy Analytics & Desktop-Only Harness Profile Overrides (CREW-ME-02)
+	registerGated(
+		CREW_IPC_CHANNELS.modelEfficacy,
+		'modelEfficacy',
+		(req?: CrewModelEfficacyRequest) => requireService().getModelEfficacyReport(req ?? {})
+	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileUpdate);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileReset);
+	registerGated(
+		CREW_IPC_CHANNELS.modelProfileUpdate,
+		'modelProfileUpdate',
+		(req: CrewModelProfilePatchRequest) => requireService().updateModelProfile(req)
+	);
+	registerGated(
+		CREW_IPC_CHANNELS.modelProfileReset,
+		'modelProfileReset',
+		(req: CrewModelProfileResetRequest | string) => {
+			const modelKey = typeof req === 'string' ? req : (req?.modelKey ?? '');
+			return requireService().resetModelProfile(modelKey);
+		}
 	);
 
 	// Phase 8 Workflow Reuse & Sanitized Executive Exports (CP-09-02)

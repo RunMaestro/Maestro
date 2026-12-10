@@ -114,6 +114,39 @@ const mockCrewService = {
 		unlockedCount: 0,
 		totalCount: 5,
 	})),
+	getModelEfficacyReport: vi.fn(() => ({
+		generatedAtMs: 123,
+		horizon: 'all',
+		lens: 'domain',
+		groupVersions: true,
+		workspaceScope: 'current',
+		enclaveNotice: null,
+		dataSource: 'empty',
+		totalRuns: 0,
+		modelsTracked: 0,
+		byModel: [],
+		cells: {},
+		userProfiles: {},
+		recommendations: [],
+		warnings: [],
+	})),
+	updateModelProfile: vi.fn((req: { modelKey?: string }) => ({
+		ok: true,
+		action: 'update',
+		modelKey: req?.modelKey ?? 'claude-opus-4-6',
+		profile: { promptWeight: 'lean' },
+		previousProfile: null,
+		updatedAt: '2026-12-10T00:00:00.000Z',
+	})),
+	resetModelProfile: vi.fn((modelKey: string) => ({
+		ok: true,
+		action: 'reset',
+		modelKey,
+		profile: null,
+		previousProfile: null,
+		removed: true,
+		updatedAt: '2026-12-10T00:00:00.000Z',
+	})),
 	getStandupDigest: vi.fn(async () => ({
 		days: 7,
 		narrativeSource: 'deterministic',
@@ -274,7 +307,14 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 	it('restricts host setup actions (including setupPreview) to CLI clients while allowing read-only setupStatus/Validate on web clients', async () => {
 		const webClient = createMockClient(false);
 
-		for (const action of ['setupPreview', 'setupInstall', 'setupUpdate', 'setupCancel'] as const) {
+		for (const action of [
+			'setupPreview',
+			'setupInstall',
+			'setupUpdate',
+			'setupCancel',
+			'modelProfileUpdate',
+			'modelProfileReset',
+		] as const) {
 			handler.handleMessage(webClient, {
 				type: 'crew_command',
 				requestId: `web-${action}`,
@@ -292,8 +332,10 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.installCrew).not.toHaveBeenCalled();
 		expect(mockCrewService.updateCrew).not.toHaveBeenCalled();
 		expect(mockCrewService.cancelSetupInstall).not.toHaveBeenCalled();
+		expect(mockCrewService.updateModelProfile).not.toHaveBeenCalled();
+		expect(mockCrewService.resetModelProfile).not.toHaveBeenCalled();
 
-		// Read-only setup probes are permitted on web clients
+		// Read-only setup & modelEfficacy probes are permitted on web clients
 		handler.handleMessage(webClient, {
 			type: 'crew_command',
 			requestId: 'web-setup-status',
@@ -303,6 +345,19 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(lastReply(webClient)).toMatchObject({
 			type: 'crew_result',
 			requestId: 'web-setup-status',
+			success: true,
+		});
+
+		handler.handleMessage(webClient, {
+			type: 'crew_command',
+			requestId: 'web-model-efficacy',
+			action: 'modelEfficacy',
+			params: { workspaceScope: 'current', lens: 'domain' },
+		});
+		await flush();
+		expect(lastReply(webClient)).toMatchObject({
+			type: 'crew_result',
+			requestId: 'web-model-efficacy',
 			success: true,
 		});
 	});
@@ -358,6 +413,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.analyticsQuadrant,
 			CREW_IPC_CHANNELS.analyticsChemistry,
 			CREW_IPC_CHANNELS.trophies,
+			CREW_IPC_CHANNELS.modelEfficacy,
 			CREW_IPC_CHANNELS.standupDigest,
 			CREW_IPC_CHANNELS.exportPlaybook,
 			CREW_IPC_CHANNELS.exportReview,
@@ -374,6 +430,8 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.setupInstall,
 			CREW_IPC_CHANNELS.setupUpdate,
 			CREW_IPC_CHANNELS.setupCancel,
+			CREW_IPC_CHANNELS.modelProfileUpdate,
+			CREW_IPC_CHANNELS.modelProfileReset,
 			'crew:internal-exec',
 		];
 		for (const ch of deniedChannels) {
@@ -400,6 +458,8 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'setupPreview',
 			'settingsSet',
 			'rosterAction',
+			'modelProfileUpdate',
+			'modelProfileReset',
 		] as const) {
 			handler.handleMessage(agentClient, {
 				type: 'crew_command',
@@ -426,6 +486,8 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.resolvePushback).not.toHaveBeenCalled();
 		expect(mockCrewService.setPosture).not.toHaveBeenCalled();
 		expect(mockCrewService.exportDagAsPlaybook).not.toHaveBeenCalled();
+		expect(mockCrewService.updateModelProfile).not.toHaveBeenCalled();
+		expect(mockCrewService.resetModelProfile).not.toHaveBeenCalled();
 
 		// Read-only actions still succeed for agent callers
 		handler.handleMessage(agentClient, {
@@ -451,6 +513,8 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'crew:rigor-set',
 			'crew:autonomy-set',
 			'crew:export-playbook',
+			'crew:model-profile-update',
+			'crew:model-profile-reset',
 		]) {
 			await handleBridgeInvoke(
 				agentClient,
@@ -458,7 +522,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 				sendBridge as never
 			);
 		}
-		expect(bridgeReplies).toHaveLength(5);
+		expect(bridgeReplies).toHaveLength(7);
 		for (const rep of bridgeReplies) {
 			expect(rep).toMatchObject({
 				type: 'bridge.response',

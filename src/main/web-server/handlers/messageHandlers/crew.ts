@@ -34,6 +34,7 @@ import {
 	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
+	type CrewModelEfficacyRequest,
 	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
@@ -53,6 +54,7 @@ import {
 	type CrewYearbookRequest,
 } from '../../../../shared/crew/ipc';
 import type {
+	CrewModelProfilePatchRequest,
 	CrewPlaybookExportRequest,
 	CrewPushbackResolveRequest,
 	CrewRosterAction,
@@ -62,7 +64,7 @@ import { getCrewService, type CrewService } from '../../../crew/crew-service';
 import { LOG_CONTEXT } from './shared';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
 
-/** Host setup & desktop-only Federation mirror actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
+/** Host setup, Federation mirror, & harness profile write actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
 const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
 	'setupPreview',
 	'setupInstall',
@@ -70,6 +72,8 @@ const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommand
 	'setupCancel',
 	'federationPeers',
 	'federationSnapshot',
+	'modelProfileUpdate',
+	'modelProfileReset',
 ]);
 
 /** Floor #6 (P0): Crew mutation actions strictly blocked for agent-spawned CLI callers. */
@@ -174,6 +178,12 @@ async function dispatchCrewAction(
 			return service.getChemistryMatrix(params as unknown as CrewAnalyticsRequest);
 		case 'trophies':
 			return service.getTrophyCase(params as unknown as CrewTrophiesRequest);
+		case 'modelEfficacy':
+			return service.getModelEfficacyReport(params as unknown as CrewModelEfficacyRequest);
+		case 'modelProfileUpdate':
+			return service.updateModelProfile(params as unknown as CrewModelProfilePatchRequest);
+		case 'modelProfileReset':
+			return service.resetModelProfile(typeof params.modelKey === 'string' ? params.modelKey : '');
 		case 'standupDigest':
 			return service.getStandupDigest(params as unknown as CrewStandupDigestRequest);
 		case 'exportPlaybook':

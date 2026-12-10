@@ -390,6 +390,30 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		expect(trophies.totalCount).toBe(5);
 		expect(trophies.trophies).toHaveLength(5);
 
+		// Model Efficacy & desktop-only harness profile mutations (ME-02-01)
+		const modelReport = await api.getModelEfficacy({
+			horizon: 'all',
+			lens: 'domain',
+			workspaceScope: 'all',
+		});
+		expect(modelReport.horizon).toBe('all');
+		expect(modelReport.lens).toBe('domain');
+		expect(modelReport.enclaveNotice).toContain('regulated enclaves excluded');
+
+		const profileUpdated = await api.updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { promptWeight: 'lean', preferSingleBelowSlices: 3 },
+		});
+		expect(profileUpdated.ok).toBe(true);
+		expect(profileUpdated.profile?.promptWeight).toBe('lean');
+
+		const reportAfterProfile = await api.getModelEfficacy({ workspaceScope: 'all' });
+		expect(reportAfterProfile.userProfiles['claude-opus-4-6']?.promptWeight).toBe('lean');
+
+		const profileReset = await api.resetModelProfile('claude-opus-4-6');
+		expect(profileReset.ok).toBe(true);
+		expect(profileReset.removed).toBe(true);
+
 		// Phase 8 workflow reuse & sanitized executive exports (CP-09-02)
 		const standup = await api.getStandupDigest({ days: 7, sanitized: true });
 		expect(standup.narrativeSource).toBe('deterministic');
@@ -542,6 +566,9 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.probeLocalInference)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.federationPeers)).toBe(true);
 			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.federationSnapshot)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileUpdate)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelProfileReset)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.modelEfficacy)).toBe(false);
 
 			// Re-registering removes prior handlers cleanly (idempotent)
 			const removeCountBefore = ipcRemoveHandlerMock.mock.calls.length;
