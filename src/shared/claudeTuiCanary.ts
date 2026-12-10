@@ -52,6 +52,21 @@ export function canaryTurnArgs(extraDir: string): string[] {
 	];
 }
 
+/** The last stream-json `result` envelope on a maestro-p turn's stdout, or null. */
+export function canaryResultEnvelope(stdout: string): Record<string, unknown> | null {
+	for (const line of stdout.split('\n').reverse()) {
+		const trimmed = line.trim();
+		if (!trimmed.startsWith('{')) continue;
+		try {
+			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
+			if (parsed?.type === 'result') return parsed;
+		} catch {
+			// Not JSON: keep looking further up.
+		}
+	}
+	return null;
+}
+
 /**
  * What a canary turn's stdout says: the maestro-p result envelope's verdict,
  * its error code, and the screen it attached. A run with no envelope failed
@@ -61,20 +76,7 @@ export function interpretCanaryOutput(
 	stdout: string,
 	exitCode: number | null
 ): Pick<ClaudeTuiCanaryResult, 'ok' | 'error' | 'screen' | 'exitCode' | 'harnessRulesSerial'> {
-	let envelope: Record<string, unknown> | null = null;
-	for (const line of stdout.split('\n').reverse()) {
-		const trimmed = line.trim();
-		if (!trimmed.startsWith('{')) continue;
-		try {
-			const parsed = JSON.parse(trimmed) as Record<string, unknown>;
-			if (parsed?.type === 'result') {
-				envelope = parsed;
-				break;
-			}
-		} catch {
-			// Not JSON: keep looking further up.
-		}
-	}
+	const envelope = canaryResultEnvelope(stdout);
 	if (!envelope) {
 		return { ok: false, error: 'no_result', exitCode };
 	}
