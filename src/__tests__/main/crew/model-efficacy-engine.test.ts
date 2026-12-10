@@ -598,4 +598,109 @@ describe('ME-01-03: Pure $0 Model Efficacy Analytics Engine', () => {
 		expect(model.weaknesses.map((w) => w.bucketId)).toContain('ui-ux');
 		expect(model.weaknesses[0].reason).toBe('1 timeout');
 	});
+
+	it('ME-05-01 scale & data-honesty: handles N=0, 1, 39, 500 with 100% timeouts, $0 unpriced harnesses, split versions, custom domaincraft-quant, and Work Domain <-> Task Shape lens switching', () => {
+		const empty = computeModelEfficacyReport({ runs: [], nowMs: NOW_MS });
+		expect(empty.totalRuns).toBe(0);
+		expect(empty.byModel).toEqual([]);
+		expect(empty.paretoByAxis.costPerPass.points).toEqual([]);
+		expect(empty.paretoByAxis.costPerPass.bench).toEqual([]);
+
+		for (const n of [1, 39, 500] as const) {
+			const runs: CrewModelRunRecord[] = [];
+			for (let i = 0; i < n; i += 1) {
+				const slot = i % 4;
+				const isTimeoutTrap = slot === 3;
+				const isUnpriced = slot === 2;
+				const passed = !isTimeoutTrap && i % 5 !== 0;
+				const timedOut = isTimeoutTrap;
+				const modelId =
+					slot === 0
+						? 'claude-fable-5-2'
+						: slot === 1
+							? 'gpt-5-codex'
+							: slot === 2
+								? 'qwen3-coder-32b'
+								: 'timeout-trap-v1';
+				runs.push(
+					makeRun({
+						runId: `scale-${n}-${i}`,
+						recordedAtMs: NOW_MS - (i + 1) * 30_000,
+						modelId,
+						modelFamily: modelId.split('-').slice(0, 2).join('-'),
+						modelVersion: slot === 0 ? (i % 8 === 0 ? 'claude-fable-5-2' : '5.2') : '1.0',
+						provider:
+							slot === 0 ? 'anthropic' : slot === 1 ? 'openai' : slot === 2 ? 'local' : 'xai',
+						tier: isUnpriced ? 'local' : 'frontier',
+						workDomain:
+							i % 3 === 0 ? 'domaincraft-quant' : i % 3 === 1 ? 'security' : 'software-dev',
+						taskType: i % 2 === 0 ? 'security-audit' : 'single-slice-bugfix',
+						success: passed,
+						firstPass: passed && i % 2 === 0,
+						outcome: timedOut ? 'timeout' : passed ? 'passed' : 'failed',
+						timedOut,
+						score: isTimeoutTrap ? 100 : passed ? 95 : 40,
+						vvu: passed ? 2.5 : 0,
+						wallClockMs: timedOut ? 360_000 : 60_000 + (i % 5) * 10_000,
+						costUsd: isUnpriced ? 0 : 0.25,
+						pricingKnown: !isUnpriced,
+						tokensKnown: !isUnpriced,
+					})
+				);
+			}
+
+			const domainGrouped = computeModelEfficacyReport({
+				runs,
+				lens: 'domain',
+				groupVersions: true,
+				nowMs: NOW_MS,
+			});
+			const taskSplit = computeModelEfficacyReport({
+				runs,
+				lens: 'taskShape',
+				groupVersions: false,
+				nowMs: NOW_MS,
+			});
+
+			expect(domainGrouped.totalRuns).toBe(n);
+			expect(taskSplit.totalRuns).toBe(n);
+			expect(domainGrouped.buckets.some((b) => b.id === 'domaincraft-quant')).toBe(true);
+			expect(taskSplit.buckets.some((b) => b.id === 'security-audit')).toBe(true);
+
+			// Ensure zero NaN / Infinity values leak anywhere in serialized report
+			for (const model of domainGrouped.byModel) {
+				expect(Number.isFinite(model.overall.passRate)).toBe(true);
+				expect(Number.isFinite(model.overall.composite)).toBe(true);
+				if (model.overall.avgCostPriced !== null) {
+					expect(Number.isFinite(model.overall.avgCostPriced)).toBe(true);
+				}
+			}
+
+			if (n >= 39) {
+				// Version grouping merges claude-fable-5-2 tags; split separates them
+				expect(
+					domainGrouped.byModel.find((m) => m.modelId === 'claude-fable-5-2')?.versionBreakdowns
+						.length
+				).toBe(2);
+				expect(taskSplit.byModel.filter((m) => m.modelId === 'claude-fable-5-2').length).toBe(2);
+
+				// $0 unpriced & 100%-timeout models stay quarantined in bench
+				const costAxis = domainGrouped.paretoByAxis.costPerPass;
+				expect(costAxis.points.some((p) => p.modelId === 'qwen3-coder-32b')).toBe(false);
+				expect(costAxis.points.some((p) => p.modelId === 'timeout-trap-v1')).toBe(false);
+				expect(costAxis.bench.find((b) => b.modelId === 'qwen3-coder-32b')?.reason).toBe(
+					'Unpriced harness ($0)'
+				);
+				expect(costAxis.bench.find((b) => b.modelId === 'timeout-trap-v1')?.reason).toMatch(
+					/No verified pass \(0\/\d+\)/
+				);
+
+				// Timeout trap with score=100% still yields 0% passRate and <= 25 composite
+				const trap = domainGrouped.byModel.find((m) => m.modelId === 'timeout-trap-v1')!;
+				expect(trap.overall.avgScore).toBe(100);
+				expect(trap.overall.passRate).toBe(0);
+				expect(trap.overall.composite).toBeLessThanOrEqual(25);
+			}
+		}
+	});
 });

@@ -576,4 +576,99 @@ describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writ
 		expect(afterReset.profiles['claude-sonnet-4-6']).toBeUndefined();
 		expect(afterReset.profiles['gpt-5-codex']?.promptWeight).toBe('guided');
 	});
+
+	it('ME-05-01 adversarial: strips bidi overrides, bounds hostile SQLite fields, rejects symlinked telemetry dir, and enforces preferSingleBelowSlices range bounds', () => {
+		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const db = new Database(dbPath);
+		db.exec(EXTENDED_37_COL_DDL);
+		db.prepare(
+			`
+			INSERT INTO model_runs VALUES (
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			)
+		`
+		).run(
+			'mr-adv-bidi-1',
+			'2026-12-10T11:00:00.000Z',
+			'claude-sonnet\u202E-4-6',
+			'claude-sonnet',
+			'4.6',
+			'anthropic',
+			'frontier',
+			'claude',
+			'security-audit',
+			'single-freehand',
+			'lean',
+			1,
+			0,
+			0,
+			100,
+			10,
+			10,
+			0,
+			1,
+			1,
+			360000,
+			0,
+			0,
+			0,
+			0,
+			`<script>alert(1)</script> \u202E ${'z'.repeat(900)}`,
+			0,
+			0,
+			'timeout',
+			1,
+			`timeout\u202E <img onerror=alert(1)>`,
+			'hostile\u202E-label',
+			'bench-adv',
+			'tinfoil',
+			'audit',
+			0,
+			'DomainCraft Quant\u202E'
+		);
+		db.close();
+
+		const snap = readCrewModelRuns(configDir);
+		expect(snap.status).toBe('ok');
+		expect(snap.runs).toHaveLength(1);
+		const run = snap.runs[0];
+		expect(run.modelId).not.toContain('\u202E');
+		expect(run.notes).not.toContain('\u202E');
+		expect(run.notes.length).toBeLessThanOrEqual(512);
+		expect(run.failureReason).not.toContain('\u202E');
+		expect(run.workDomain).toBe('domaincraft-quant');
+		expect(run.timedOut).toBe(true);
+		expect(run.success).toBe(false);
+		expect(run.pricingKnown).toBe(false);
+
+		// Out-of-range preferSingleBelowSlices boundaries (valid integer 0..12) fail closed
+		for (const bad of [-1, -5, 13, 100, 2.5, Number.NaN, Number.POSITIVE_INFINITY]) {
+			expect(() => validateModelProfilePatch({ preferSingleBelowSlices: bad })).toThrow(
+				/preferSingleBelowSlices/
+			);
+		}
+		// Valid integer boundaries [0..12] succeed
+		expect(validateModelProfilePatch({ preferSingleBelowSlices: 0 }).preferSingleBelowSlices).toBe(
+			0
+		);
+		expect(validateModelProfilePatch({ preferSingleBelowSlices: 12 }).preferSingleBelowSlices).toBe(
+			12
+		);
+
+		// Symlinked telemetry directory fails closed
+		const outsideTelemetry = path.join(tempRoot, 'outside-telemetry');
+		fs.mkdirSync(outsideTelemetry, { recursive: true });
+		const outsideDb = path.join(outsideTelemetry, 'crew-hq.sqlite');
+		const db2 = new Database(outsideDb);
+		db2.exec(LEGACY_26_COL_DDL);
+		db2.close();
+
+		const linkedConfig = path.join(tempRoot, 'linked-config');
+		fs.mkdirSync(linkedConfig, { recursive: true });
+		fs.symlinkSync(outsideTelemetry, path.join(linkedConfig, 'telemetry'));
+		const escapedSnap = readCrewModelRuns(linkedConfig);
+		expect(escapedSnap.status).toBe('unsafe_path');
+		expect(escapedSnap.runs).toEqual([]);
+	});
 });
