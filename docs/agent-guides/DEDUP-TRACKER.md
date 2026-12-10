@@ -163,12 +163,16 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 ### 13. SpecKit/OpenSpec Parallel Implementation (partially consolidated; ~1,794 lines total across manager/panel/IPC/service files)
 
 - **Evidence:** SCAN-PATTERNS.md, "SpecKit vs OpenSpec"
-- **Status (2026-12-09):**
-  - **Managers (base extracted):** `src/main/spec-command-manager.ts` (316 lines, `createSpecCommandManager`) now provides the shared manager base; `speckit-manager.ts` (332, down from 530) and `openspec-manager.ts` (249, down from 471) wrap it with separate refresh logic.
-  - **Settings panel (DONE via PR #2284, `0a0ea84b06`):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx` (559 lines); `SpecKitCommandsPanel.tsx` (12) and `OpenSpecCommandsPanel.tsx` (12) are thin config wrappers (down from 424 + 426).
-- **KEEP:** `src/main/spec-command-manager.ts` and `src/renderer/components/SpecCommandsPanel.tsx`
-- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `ipc/handlers/speckit.ts` (100) / `ipc/handlers/openspec.ts` (100), `services/speckit.ts` (57) / `services/openspec.ts` (57), `prompts/speckit/` / `prompts/openspec/`, and `EditingCommand` (still 3 definitions: `AICommandsPanel.tsx`, `BmadCommandsPanel.tsx`, `SpecCommandsPanel.tsx`).
-- **Estimated savings:** ~300-400 lines remaining (down from ~1,100 lines)
+- **Status (2026-12-10):**
+  - **Managers (base extracted):** `src/main/spec-command-manager.ts` (316 lines, `createSpecCommandManager`) now provides the shared manager base; `speckit-manager.ts` (332, down from 530) and `openspec-manager.ts` (249, down from 471) wrap it with separate refresh logic. (`bmad-manager.ts` at 620 lines is not yet on the shared manager base.)
+  - **Settings panel (DONE via PR #2284, `0a0ea84b06`, and PR #2301):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx` (639 lines, up from 559 with the BMAD config); `SpecKitCommandsPanel.tsx` (12), `OpenSpecCommandsPanel.tsx` (12), and `BmadCommandsPanel.tsx` (12, moved onto the shared panel in PR #2301) are thin config wrappers (down from 424 + 426). `AICommandsPanel.tsx`'s `EditingCommand` (`id`, `command`, `description`, `prompt`) has a different shape and stays separate.
+  - **IPC handlers, preload bridge, and renderer services (DONE on `refactor/shared-command-pack-bridge`):**
+    - IPC handlers: consolidated onto `src/main/ipc/handlers/commandPack.ts` (102 lines, `registerCommandPackHandlers`); `speckit.ts` (38, down from 100), `openspec.ts` (38, down from 100), and `bmad.ts` (37, down from 92) are thin pack configs.
+    - Preload bridge: `src/main/preload/commands.ts` reduced from 184 to 116 lines via `createCommandPackApi`.
+    - Renderer services: consolidated onto `src/renderer/services/commandPack.ts` (89 lines, `createCommandPackService`); `speckit.ts` (28, down from 57), `openspec.ts` (28, down from 57), and `bmad.ts` (28, down from 69) are thin bindings.
+- **KEEP:** `src/main/spec-command-manager.ts`, `src/renderer/components/SpecCommandsPanel.tsx`, `src/main/ipc/handlers/commandPack.ts`, `src/main/preload/commands.ts`, and `src/renderer/services/commandPack.ts`
+- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `bmad-manager.ts` (not yet on `createSpecCommandManager`), and `prompts/speckit/` / `prompts/openspec/`.
+- **Estimated savings:** ~150-200 lines remaining (down from ~1,100 lines)
 
 ### 14. Duplicate Type/Interface Definitions (top offenders reduced; full 28-interface list not re-scanned)
 
