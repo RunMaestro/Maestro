@@ -94,7 +94,8 @@ function readParams(message: WebClientMessage): Record<string, unknown> {
 async function dispatchCrewAction(
 	service: CrewService,
 	action: CrewWsCommandAction,
-	params: Record<string, unknown>
+	params: Record<string, unknown>,
+	caller: 'cli' | 'web'
 ): Promise<unknown> {
 	switch (action) {
 		case 'status':
@@ -124,7 +125,7 @@ async function dispatchCrewAction(
 		case 'settingsGet':
 			return service.getSettings();
 		case 'settingsSet':
-			return service.updateSettings(params as unknown as CrewSettingsPatch);
+			return service.updateSettings(params as unknown as CrewSettingsPatch, { caller });
 		case 'chaosDrill':
 			return service.runChaosDrill();
 		case 'refresh':
@@ -286,7 +287,12 @@ export async function handleCrewCommand(
 	logger.info(`[Web] Received crew_command: action=${action}`, LOG_CONTEXT);
 
 	try {
-		const data = await dispatchCrewAction(service, action, readParams(message));
+		const data = await dispatchCrewAction(
+			service,
+			action,
+			readParams(message),
+			client.cli === true ? 'cli' : 'web'
+		);
 		reply({ success: true, data });
 	} catch (error) {
 		const errMessage = error instanceof Error ? error.message : String(error);

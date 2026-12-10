@@ -78,6 +78,7 @@ import {
 	type CrewDiffAttributionMap,
 	type CrewDossier,
 	type CrewDossierAuditedMetrics,
+	type CrewDossierCollaborator,
 	type CrewEngagementStatus,
 	type CrewExecutiveReview,
 	type CrewFederationPeerSnapshot,
@@ -137,14 +138,20 @@ import {
 } from './federation-crew-mirror';
 import { CrewCacheDB } from './crew-cache-db';
 import { CrewCliBridge, type CrewCliExecRunner } from './crew-cli-bridge';
-import { CrewSetupService, type CrewCommandRunner } from './crew-setup-service';
+import {
+	CrewSetupService,
+	validateSafeReposDir,
+	type CrewCommandRunner,
+} from './crew-setup-service';
 import { resolveDiffAttribution, resolveSafeRepoFilePath } from './diff-attribution';
 import { CREW_REDACTION_VERIFIED_STAMP, redactCrewPayload, redactCrewText } from './dlp-redactor';
 import { scanWorkspaceFlashMobs, type ParsedFlashMobBoard } from './ingestors/board-parser';
 import { CrewLedgerReader, type CrewLedgerSnapshot } from './ingestors/crew-ledger-reader';
 import {
+	applyLocalRepoAlterEgoArtwork,
 	readCrewRegistry,
 	type CrewPluginPersonaPackEntry,
+	type CrewRasterArtworkEncoder,
 } from './ingestors/crew-registry-reader';
 import {
 	hashWorkspacePath,
@@ -175,6 +182,7 @@ import {
 	extractReadOnlyPostureBadges,
 	type AddKudosOptions,
 } from './roster-service';
+import { dispatchAwardToCrewReinforcement } from './reward-reinforcement-bridge';
 import { CrewSpotlightEngine } from './spotlight-engine';
 import { SquadDraftService, type HistoricalSliceWeightSample } from './squad-draft-service';
 import { exportCrewDagAsPlaybook } from './playbook-exporter';
@@ -236,6 +244,8 @@ export interface CrewServiceOptions {
 	configDirOverride?: string | null;
 	/** Optional override for CrewFlashMob repos dir. */
 	reposDirOverride?: string | null;
+	/** Optional host-provided raster artwork encoder/downscaler (e.g. Electron `nativeImage`), keeping `CrewService` Electron-free. */
+	encodeRasterArtwork?: CrewRasterArtworkEncoder;
 	/** Optional home directory override (useful in tests). */
 	homeDir?: string;
 	/** Optional provider returning currently active local Maestro workspaces. */
@@ -374,6 +384,8 @@ export class CrewService {
 	private readonly throttleMs: number;
 	private readonly now: () => number;
 	private readonly explicitUserDataDir: string | null;
+	private readonly explicitReposDirOverride: string | null;
+	private readonly encodeRasterArtwork?: CrewRasterArtworkEncoder;
 	private readonly homeDir: string;
 	private readonly standupAiPolishDeps?: StandupAiPolishDeps;
 
@@ -401,6 +413,8 @@ export class CrewService {
 		this.throttleMs = Math.max(IPC_THROTTLE_MS, options.throttleMs ?? IPC_THROTTLE_MS);
 		this.now = options.now ?? (() => Date.now());
 		this.explicitUserDataDir = options.userDataDir ?? null;
+		this.explicitReposDirOverride = options.reposDirOverride ?? null;
+		this.encodeRasterArtwork = options.encodeRasterArtwork;
 		this.homeDir = options.homeDir ?? os.homedir();
 		this.standupAiPolishDeps = options.standupAiPolishDeps;
 
@@ -1090,7 +1104,7 @@ export class CrewService {
 							liveGlassProofs: 0,
 							openCriticalRisks: 0,
 							receiptsJson: '[]',
-							createdAtMs: nowMs,
+							createdAtMs: board.updatedAtMs ?? nowMs,
 						});
 					} catch {
 						// Best-effort local persistence
@@ -1321,8 +1335,13 @@ export class CrewService {
 	private buildMergedRoster(filter: CrewRosterFilter = {}): CrewPersonaProfile[] {
 		this.ensureCacheOpen();
 		const settings = this.readSettingsInternal();
+		const effectiveReposDir =
+			this.explicitReposDirOverride ??
+			settings.reposDirOverride ??
+			path.join(this.homeDir, '.local', 'share', 'crew-flashmob', 'repos');
 		const registry = readCrewRegistry({
 			configDirOverride: settings.configDirOverride,
+			encodeRasterArtwork: this.encodeRasterArtwork,
 			pluginPersonaPacks: this.collectOptedInPluginPersonaEntries(),
 		});
 
@@ -1337,6 +1356,15 @@ export class CrewService {
 			defaultBanterLevel: settings.defaultBanterLevel,
 			engagedStatusByPersona: engagedMap,
 			sidecars: activeSidecars,
+		});
+
+		// Resolve alter-ego-specific portraits AFTER merging persisted roster preferences so
+		// switching any persona between male/female alter-egos immediately updates avatarDataUrl
+		// across Roster, Dossier, Watercooler, Studio Diorama, Transactions, and CLI/WS.
+		profiles = applyLocalRepoAlterEgoArtwork(profiles, {
+			reposDir: effectiveReposDir,
+			polarity: 'dark',
+			encodeRasterArtwork: this.encodeRasterArtwork,
 		});
 
 		// Sync and attach real locally persisted VVU stats per agent (across runs & projects)
@@ -1455,6 +1483,10 @@ export class CrewService {
 		});
 
 		const socialStats = this.rosterService.getSocialStats(personaId);
+		const collaborators = this.computeRealCollaborators(personaId, roster, {
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope ?? settings.workspaceScope,
+		});
 		const dossier: CrewDossier = {
 			profile,
 			provenanceSources: personaData?.provenanceSources ?? [],
@@ -1462,10 +1494,123 @@ export class CrewService {
 			socialStats,
 			highlights,
 			recentEfforts: personaData?.recentEfforts ?? [],
+			collaborators,
 			sanitized: req.sanitized ?? false,
 		};
 
 		return this.scrub(dossier, req.sanitized ?? false, req.workspaceHash);
+	}
+
+	/**
+	 * Compute real observed teammate collaborations strictly from parsed FlashMob board
+	 * handoffs, verifier reviews, and shared multi-persona runs (zero fabricated counts).
+	 */
+	private computeRealCollaborators(
+		personaId: string,
+		roster: readonly CrewPersonaProfile[],
+		scope: { workspaceHash?: string; workspaceScope?: 'current' | 'all' }
+	): CrewDossierCollaborator[] {
+		const targetWsHash =
+			scope.workspaceScope === 'all'
+				? null
+				: (scope.workspaceHash ?? this.cachedWorkspaces[0]?.workspaceHash ?? null);
+		const rosterById = new Map(roster.map((p) => [p.id.toLowerCase(), p]));
+		const stats = new Map<
+			string,
+			{ handoffs: number; verifications: number; passed: number; evaluated: number }
+		>();
+
+		const bump = (
+			otherId: string,
+			delta: { handoffs?: number; verifications?: number; passed?: number; evaluated?: number }
+		) => {
+			const clean = otherId.trim().toLowerCase();
+			if (!clean || clean === personaId || clean === 'coordinator' || clean === 'monitor') return;
+			const cur = stats.get(clean) ?? { handoffs: 0, verifications: 0, passed: 0, evaluated: 0 };
+			cur.handoffs += delta.handoffs ?? 0;
+			cur.verifications += delta.verifications ?? 0;
+			cur.passed += delta.passed ?? 0;
+			cur.evaluated += delta.evaluated ?? 0;
+			stats.set(clean, cur);
+		};
+
+		const resolveHandle = (
+			raw: string,
+			briefs: Record<string, { personaName: string | null }>
+		): string | null => {
+			const key = raw.trim().replace(/^@/, '').toLowerCase();
+			if (!key || key === 'coordinator' || key === 'monitor' || key === 'all' || key === 'user') {
+				return null;
+			}
+			const briefName = briefs[key]?.personaName?.trim().toLowerCase();
+			if (briefName && rosterById.has(briefName)) return briefName;
+			for (const knownId of rosterById.keys()) {
+				if (key === knownId || key.startsWith(`${knownId}-`) || key.endsWith(`-${knownId}`)) {
+					return knownId;
+				}
+			}
+			return null;
+		};
+
+		for (const ws of this.cachedWorkspaces) {
+			if (targetWsHash !== null && ws.workspaceHash !== targetWsHash) continue;
+			for (const board of ws.boards) {
+				const participantsOnBoard = new Set<string>();
+				for (const [handle, brief] of Object.entries(board.briefs)) {
+					const pid =
+						resolveHandle(handle, board.briefs) ?? brief.personaName?.toLowerCase() ?? null;
+					if (pid && rosterById.has(pid)) participantsOnBoard.add(pid);
+				}
+
+				// Direct post-to-post handoffs and verifier reviews
+				for (const post of board.posts) {
+					const fromPid = resolveHandle(post.from, board.briefs);
+					const toPid = resolveHandle(post.to, board.briefs);
+					if (!fromPid || !toPid || fromPid === toPid) continue;
+					if (fromPid !== personaId && toPid !== personaId) continue;
+
+					const otherId = fromPid === personaId ? toPid : fromPid;
+					const isEval =
+						post.verdict === 'pass' || post.verdict === 'reject' || post.verdict === 'blocked';
+					bump(otherId, {
+						handoffs: 1,
+						verifications: isEval ? 1 : 0,
+						passed: post.verdict === 'pass' ? 1 : 0,
+						evaluated: isEval ? 1 : 0,
+					});
+				}
+
+				// Co-participation on the same FlashMob effort (when no direct post between them)
+				if (participantsOnBoard.has(personaId)) {
+					for (const otherId of participantsOnBoard) {
+						if (otherId !== personaId && !stats.has(otherId)) {
+							bump(otherId, { handoffs: 1 });
+						}
+					}
+				}
+			}
+		}
+
+		return Array.from(stats.entries())
+			.map(([otherId, rec]) => {
+				const prof = rosterById.get(otherId);
+				return {
+					personaId: otherId,
+					displayName: prof?.displayName ?? otherId,
+					squad: prof?.squad ?? 'build',
+					handoffs: rec.handoffs,
+					verifications: rec.verifications,
+					firstPassRatePct:
+						rec.evaluated > 0 ? Math.round((rec.passed / rec.evaluated) * 100) : null,
+				};
+			})
+			.sort(
+				(a, b) =>
+					b.verifications - a.verifications ||
+					b.handoffs - a.handoffs ||
+					a.displayName.localeCompare(b.displayName)
+			)
+			.slice(0, 8);
 	}
 
 	/**
@@ -1862,15 +2007,80 @@ export class CrewService {
 		return this.requirePersonaProfile(personaId, workspaceId);
 	}
 
-	addKudos(personaId: string, note: string, options: AddKudosOptions = {}): CrewPersonaProfile {
+	async addKudos(
+		personaId: string,
+		note: string,
+		options: AddKudosOptions = {}
+	): Promise<CrewPersonaProfile> {
 		this.requireCrew();
 		this.ensureCacheOpen();
-		this.rosterService.addKudos(personaId, note, { ...options, nowMs: this.now() });
+		const settings = this.readSettingsInternal();
+		const effectiveReposDir =
+			this.explicitReposDirOverride ??
+			settings.reposDirOverride ??
+			path.join(this.homeDir, '.local', 'share', 'crew-flashmob', 'repos');
+
+		// Enrich task context from Maestro's known tasks & local runs when the user picked a task
+		const trimmedTaskId = options.taskId?.trim() || null;
+		let resolvedTaskTitle = options.taskTitle?.trim() || null;
+		let resolvedFlashmobSlug: string | null = null;
+		let resolvedWorkSummary: string | null = null;
+		let resolvedWorkspaceHash = options.workspaceHash?.trim() || null;
+
+		if (trimmedTaskId) {
+			const matchedTask = this.listTasks({}).find((t) => t.taskId === trimmedTaskId) ?? null;
+			if (matchedTask) {
+				if (!resolvedTaskTitle) resolvedTaskTitle = matchedTask.title;
+				resolvedFlashmobSlug = matchedTask.flashmobSlug ?? null;
+				if (!resolvedWorkspaceHash) resolvedWorkspaceHash = matchedTask.workspaceHash;
+			}
+			const matchingRuns = this.cacheDb
+				.listLocalPersonaRuns({ personaId: personaId.trim().toLowerCase(), limit: 50 })
+				.filter((r) => r.taskId === trimmedTaskId || r.effortId === trimmedTaskId);
+			if (matchingRuns.length > 0) {
+				if (!resolvedTaskTitle && matchingRuns[0].effortLabel) {
+					resolvedTaskTitle = matchingRuns[0].effortLabel;
+				}
+				if (!resolvedFlashmobSlug && matchingRuns[0].flashmobSlug) {
+					resolvedFlashmobSlug = matchingRuns[0].flashmobSlug;
+				}
+				resolvedWorkSummary = matchingRuns[0].summary || null;
+			}
+		}
+
+		// Validate and persist the commendation FIRST so invalid personaId/note/stamp inputs
+		// throw immediately and never spawn external reinforcement scripts.
+		const { commendation } = this.rosterService.addKudos(personaId, note, {
+			...options,
+			taskId: trimmedTaskId,
+			taskTitle: resolvedTaskTitle,
+			workspaceHash: resolvedWorkspaceHash,
+			nowMs: this.now(),
+		});
+
+		// Asynchronously forward into the installed Crew persona's existing 3-tier memory & GRPO
+		// self-learning engine (strictly non-VV per INV-CREW-FUN-01; gracefully reports `not_installed`).
+		const rawReinforcement = await dispatchAwardToCrewReinforcement({
+			personaId,
+			stamp: options.stamp ?? null,
+			note,
+			taskId: trimmedTaskId,
+			taskTitle: resolvedTaskTitle,
+			flashmobSlug: resolvedFlashmobSlug,
+			workSummary: resolvedWorkSummary,
+			reposDir: effectiveReposDir,
+			configDirOverride: settings.configDirOverride,
+			homeDir: this.homeDir,
+		});
+		const reinforcement = this.scrub(rawReinforcement, false);
+		this.rosterService.updateKudosReinforcement(commendation.commendationId, reinforcement);
+
 		this.scheduleDelta({ kind: 'roster_updated', personaId });
-		return this.requirePersonaProfile(personaId, options.workspaceHash ?? undefined);
+		const profile = this.requirePersonaProfile(personaId, resolvedWorkspaceHash ?? undefined);
+		return this.scrub({ ...profile, lastRewardReinforcement: reinforcement }, false);
 	}
 
-	applyRosterAction(action: CrewRosterAction): CrewPersonaProfile {
+	async applyRosterAction(action: CrewRosterAction): Promise<CrewPersonaProfile> {
 		this.requireCrew();
 		switch (action.action) {
 			case 'hire':
@@ -1887,6 +2097,7 @@ export class CrewService {
 				return this.addKudos(action.personaId, action.note, {
 					stamp: action.stamp,
 					taskId: action.taskId,
+					taskTitle: action.taskTitle,
 					workspaceHash: action.workspaceHash,
 				});
 			case 'pinHighlight':
@@ -2036,15 +2247,67 @@ export class CrewService {
 		});
 	}
 
-	updateSettings(patch: CrewSettingsPatch): CrewSettings {
+	updateSettings(
+		patch: CrewSettingsPatch,
+		options: { caller?: 'desktop' | 'cli' | 'web' } = {}
+	): CrewSettings {
 		this.requireCrew();
+		const caller = options.caller ?? 'desktop';
+		const hasPathOverrideMutation =
+			patch.configDirOverride !== undefined || patch.reposDirOverride !== undefined;
+		if (caller !== 'desktop' && hasPathOverrideMutation) {
+			throw new Error('Refused Crew path-override mutation from non-desktop caller');
+		}
+
+		let validatedConfigDirOverride: string | null | undefined;
+		if (patch.configDirOverride !== undefined) {
+			if (patch.configDirOverride === null) {
+				validatedConfigDirOverride = null;
+			} else if (typeof patch.configDirOverride !== 'string') {
+				throw new Error('Invalid configDirOverride: must be a string or null');
+			} else {
+				const trimmed = patch.configDirOverride.trim();
+				if (trimmed.length === 0) {
+					validatedConfigDirOverride = null;
+				} else {
+					const check = validateSafeReposDir(trimmed, { homeDir: this.homeDir });
+					if (!check.ok) {
+						throw new Error(`Invalid configDirOverride: ${check.reason}`);
+					}
+					validatedConfigDirOverride = check.resolvedPath;
+				}
+			}
+		}
+
+		let validatedReposDirOverride: string | null | undefined;
+		if (patch.reposDirOverride !== undefined) {
+			if (patch.reposDirOverride === null) {
+				validatedReposDirOverride = null;
+			} else if (typeof patch.reposDirOverride !== 'string') {
+				throw new Error('Invalid reposDirOverride: must be a string or null');
+			} else {
+				const trimmed = patch.reposDirOverride.trim();
+				if (trimmed.length === 0) {
+					validatedReposDirOverride = null;
+				} else {
+					const check = validateSafeReposDir(trimmed, { homeDir: this.homeDir });
+					if (!check.ok) {
+						throw new Error(`Invalid reposDirOverride: ${check.reason}`);
+					}
+					validatedReposDirOverride = check.resolvedPath;
+				}
+			}
+		}
+
 		const current = this.readSettingsInternal();
 		const next: CrewSettings = {
 			...current,
-			...(patch.configDirOverride !== undefined
-				? { configDirOverride: patch.configDirOverride }
+			...(validatedConfigDirOverride !== undefined
+				? { configDirOverride: validatedConfigDirOverride }
 				: {}),
-			...(patch.reposDirOverride !== undefined ? { reposDirOverride: patch.reposDirOverride } : {}),
+			...(validatedReposDirOverride !== undefined
+				? { reposDirOverride: validatedReposDirOverride }
+				: {}),
 			...(patch.defaultBanterLevel !== undefined
 				? { defaultBanterLevel: patch.defaultBanterLevel }
 				: {}),

@@ -140,6 +140,8 @@ export interface CrewPersonaProfile {
 	} | null;
 	/** Real per-agent Verified Value Units (VVU) summary persisted locally across runs & projects. */
 	vvuStats?: CrewPersonaVvuStats;
+	/** Receipt from the most recent task-linked reward dispatched into Crew's native memory/GRPO engine. */
+	lastRewardReinforcement?: CrewRewardReinforcementReceipt | null;
 }
 
 // ---------------------------------------------------------------------------
@@ -385,12 +387,29 @@ export interface CrewManagerStamp {
 	createdAtMs: number;
 }
 
+export interface CrewRewardReinforcementReceipt {
+	/** Whether the award fed into Crew's installed self-learning engine (`hooks/memory.js` or `engine/memory.js`). */
+	status: 'recorded' | 'not_installed' | 'skipped' | 'error';
+	/** Installed Crew engine module that processed the reward (`hooks/memory.js`, `engine/memory.js`, or `none`). */
+	engine: string;
+	/** Target Crew memory bucket (`preferences`, `insights`, `dead-ends`, `pinned`, etc.). */
+	bucket: string | null;
+	/** Signed GRPO reinforcement delta written to `grpo-signals.jsonl`, when supported. */
+	grpoDelta: number | null;
+	/** Concise human-readable reinforcement outcome (sanitized, zero secrets/paths). */
+	detail: string;
+}
+
 export interface CrewCommendation {
 	commendationId: string;
 	personaId: string;
 	workspaceHash: string | null;
 	taskId: string | null;
+	/** Human-readable task/work title this award was given for. */
+	taskTitle?: string | null;
 	note: string;
+	/** Receipt from forwarding this task-linked award into Crew's native reinforcement loop. */
+	reinforcement?: CrewRewardReinforcementReceipt | null;
 	nonVvBadge: true;
 	createdAtMs: number;
 }
@@ -536,6 +555,15 @@ export interface CrewContributionHighlight {
 	sampleNote: 'single_candidate_in_window' | null;
 }
 
+export interface CrewDossierCollaborator {
+	personaId: string;
+	displayName: string;
+	squad: string;
+	handoffs: number;
+	verifications: number;
+	firstPassRatePct: number | null;
+}
+
 export interface CrewDossier {
 	profile: CrewPersonaProfile;
 	provenanceSources: CrewDataProvenance[];
@@ -545,6 +573,8 @@ export interface CrewDossier {
 	socialStats: CrewDossierSocialStats;
 	highlights: Record<CrewContributionHorizon, CrewContributionHighlight>;
 	recentEfforts: CrewDossierEffortSummary[];
+	/** Real observed collaborations from FlashMob board handoffs, verifications, and shared runs. */
+	collaborators?: CrewDossierCollaborator[];
 	sanitized: boolean;
 }
 
@@ -567,6 +597,8 @@ export type CrewRosterAction =
 			note: string;
 			stamp?: 'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted' | null;
 			taskId?: string;
+			/** Human-readable title of the task/work being rewarded for Crew self-learning context. */
+			taskTitle?: string;
 			workspaceHash?: string;
 	  }
 	| {

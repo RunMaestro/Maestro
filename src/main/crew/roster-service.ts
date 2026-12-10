@@ -26,6 +26,7 @@ import type {
 	CrewEngagementStatus,
 	CrewManagerStamp,
 	CrewPersonaProfile,
+	CrewRewardReinforcementReceipt,
 	CrewRigorLevel,
 } from '../../shared/crew/types';
 import { generateUUID } from '../../shared/uuid';
@@ -53,6 +54,8 @@ export interface AddKudosOptions {
 	stamp?: CrewManagerStampPreset | null;
 	workspaceHash?: string | null;
 	taskId?: string | null;
+	taskTitle?: string | null;
+	reinforcement?: CrewRewardReinforcementReceipt | null;
 	nowMs?: number;
 }
 
@@ -300,14 +303,26 @@ export class CrewRosterService {
 			stampLabel = options.stamp;
 		}
 
+		const cleanedTaskTitle = options.taskTitle
+			? redactCrewText(
+					sanitizeUntrustedText(options.taskTitle, {
+						preserveNewlines: false,
+						maxChars: 140,
+					}),
+					{ preserveNewlines: false }
+				).text.trim() || null
+			: null;
+
 		const commendationId = `kudos-${generateUUID()}`;
 		const row = this.cacheDb.insertCommendation({
 			commendationId,
 			personaId: id,
 			workspaceHash: options.workspaceHash?.trim() || null,
 			taskId: options.taskId?.trim() || null,
+			taskTitle: cleanedTaskTitle,
 			note: cleanedNote,
 			stampLabel,
+			reinforcementJson: options.reinforcement ? JSON.stringify(options.reinforcement) : null,
 			createdAtMs: nowMs,
 		});
 
@@ -316,7 +331,9 @@ export class CrewRosterService {
 			personaId: row.personaId,
 			workspaceHash: row.workspaceHash,
 			taskId: row.taskId,
+			taskTitle: row.taskTitle ?? null,
 			note: row.note,
+			reinforcement: options.reinforcement ?? null,
 			nonVvBadge: true,
 			createdAtMs: row.createdAtMs,
 		};
@@ -335,6 +352,16 @@ export class CrewRosterService {
 	}
 
 	/**
+	 * Persist a scrubbed reward reinforcement receipt onto an already-recorded commendation.
+	 */
+	updateKudosReinforcement(
+		commendationId: string,
+		reinforcement: CrewRewardReinforcementReceipt
+	): void {
+		this.cacheDb.updateCommendationReinforcement(commendationId, JSON.stringify(reinforcement));
+	}
+
+	/**
 	 * Build `CrewDossierSocialStats` strictly from isolated `INV-CREW-FUN-01` tables
 	 * (`crew_commendations` + `crew_banter_history`).
 	 */
@@ -343,15 +370,30 @@ export class CrewRosterService {
 		const commRows = this.cacheDb.listCommendations(id, Math.max(limit, 50));
 		const banterRows = this.cacheDb.listBanterHistory(id, Math.max(limit, 50));
 
-		const commendations: CrewCommendation[] = commRows.slice(0, limit).map((r) => ({
-			commendationId: r.commendationId,
-			personaId: r.personaId,
-			workspaceHash: r.workspaceHash,
-			taskId: r.taskId,
-			note: r.note,
-			nonVvBadge: true,
-			createdAtMs: r.createdAtMs,
-		}));
+		const commendations: CrewCommendation[] = commRows.slice(0, limit).map((r) => {
+			let reinforcement: CrewRewardReinforcementReceipt | null = null;
+			if (r.reinforcementJson) {
+				try {
+					const parsed = JSON.parse(r.reinforcementJson) as CrewRewardReinforcementReceipt;
+					if (parsed && typeof parsed === 'object' && typeof parsed.status === 'string') {
+						reinforcement = parsed;
+					}
+				} catch {
+					reinforcement = null;
+				}
+			}
+			return {
+				commendationId: r.commendationId,
+				personaId: r.personaId,
+				workspaceHash: r.workspaceHash,
+				taskId: r.taskId,
+				taskTitle: r.taskTitle ?? null,
+				note: r.note,
+				reinforcement,
+				nonVvBadge: true,
+				createdAtMs: r.createdAtMs,
+			};
+		});
 
 		const latestStampRow = commRows.find((r) => r.stampLabel !== null) ?? null;
 		const managerStamp: CrewManagerStamp | null = latestStampRow?.stampLabel
@@ -427,7 +469,9 @@ export class CrewRosterService {
 		);
 
 		return registryPersonas.map((profile) => {
-			const pref = workspacePrefs.get(profile.id) ?? globalPrefs.get(profile.id) ?? null;
+			const wsPref = workspacePrefs.get(profile.id) ?? null;
+			const glPref = globalPrefs.get(profile.id) ?? null;
+			const pref = wsPref ?? glPref;
 			const hired = pref
 				? pref.hired
 				: activeSquadSet.size > 0
@@ -438,9 +482,10 @@ export class CrewRosterService {
 				? 'benched'
 				: (liveStatus ?? (hired ? 'hired' : 'idle'));
 
+			const persistedAlterEgoId = wsPref?.alterEgoId ?? glPref?.alterEgoId ?? null;
 			const activeAlterEgoId =
-				pref?.alterEgoId && profile.alterEgos.some((a) => a.id === pref.alterEgoId)
-					? pref.alterEgoId
+				persistedAlterEgoId && profile.alterEgos.some((a) => a.id === persistedAlterEgoId)
+					? persistedAlterEgoId
 					: profile.activeAlterEgoId;
 
 			return {
@@ -448,7 +493,7 @@ export class CrewRosterService {
 				hired,
 				engagementStatus,
 				activeAlterEgoId,
-				nickname: pref?.nickname ?? profile.nickname,
+				nickname: wsPref?.nickname ?? glPref?.nickname ?? profile.nickname,
 				banterLevel: pref?.banterLevel ?? options.defaultBanterLevel ?? profile.banterLevel,
 				rigorLevel: posture.rigorLevel,
 			};

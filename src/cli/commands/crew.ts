@@ -421,7 +421,7 @@ async function runOfflineCrewAction<T>(
 			case 'diagramExport':
 				return service.exportDiagram(params as unknown as CrewDiagramExportRequest) as T;
 			case 'rosterAction':
-				return service.applyRosterAction(params as unknown as CrewRosterAction) as T;
+				return (await service.applyRosterAction(params as unknown as CrewRosterAction)) as T;
 			case 'banter':
 				return (await service.triggerBanter(params as unknown as CrewBanterRequest)) as T;
 			case 'banterHistory':

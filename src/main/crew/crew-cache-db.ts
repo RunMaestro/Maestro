@@ -35,7 +35,7 @@ import { resolveUserDataDir } from '../../shared/userDataDir';
 // ---------------------------------------------------------------------------
 
 export const CREW_CACHE_DB_FILENAME = 'crew-cache.sqlite';
-export const CREW_CACHE_SCHEMA_VERSION = 3;
+export const CREW_CACHE_SCHEMA_VERSION = 4;
 const CREW_CACHE_BUSY_TIMEOUT_MS = 3000;
 
 // ---------------------------------------------------------------------------
@@ -163,8 +163,10 @@ export interface CrewCommendationRow {
 	personaId: string;
 	workspaceHash: string | null;
 	taskId: string | null;
+	taskTitle?: string | null;
 	note: string;
 	stampLabel: string | null;
+	reinforcementJson?: string | null;
 	nonVvBadge: true;
 	createdAtMs: number;
 }
@@ -449,6 +451,15 @@ CREATE TABLE IF NOT EXISTS crew_persona_pack_opt_ins (
 	updated_by TEXT NOT NULL
 );
 CREATE INDEX IF NOT EXISTS idx_crew_persona_pack_opt_ins_plugin ON crew_persona_pack_opt_ins(plugin_id, updated_at_ms DESC);
+`,
+	},
+	{
+		version: 4,
+		description:
+			'Task-linked reward context & Crew reinforcement receipts on crew_commendations (INV-CREW-FUN-01 isolated)',
+		sql: `
+ALTER TABLE crew_commendations ADD COLUMN task_title TEXT;
+ALTER TABLE crew_commendations ADD COLUMN reinforcement_json TEXT;
 `,
 	},
 ];
@@ -1124,16 +1135,31 @@ export class CrewCacheDB {
 	// -----------------------------------------------------------------------
 
 	insertCommendation(row: Omit<CrewCommendationRow, 'nonVvBadge'>): CrewCommendationRow {
+		const normalized: Omit<CrewCommendationRow, 'nonVvBadge'> = {
+			...row,
+			taskTitle: row.taskTitle ?? null,
+			reinforcementJson: row.reinforcementJson ?? null,
+		};
 		this.database
 			.prepare(
 				`INSERT INTO crew_commendations (
-					commendation_id, persona_id, workspace_hash, task_id, note, stamp_label, non_vv_badge, created_at_ms
+					commendation_id, persona_id, workspace_hash, task_id, task_title, note, stamp_label, reinforcement_json, non_vv_badge, created_at_ms
 				) VALUES (
-					@commendationId, @personaId, @workspaceHash, @taskId, @note, @stampLabel, 1, @createdAtMs
+					@commendationId, @personaId, @workspaceHash, @taskId, @taskTitle, @note, @stampLabel, @reinforcementJson, 1, @createdAtMs
 				)`
 			)
-			.run(row);
-		return { ...row, nonVvBadge: true };
+			.run(normalized);
+		return { ...normalized, nonVvBadge: true };
+	}
+
+	updateCommendationReinforcement(commendationId: string, reinforcementJson: string | null): void {
+		this.database
+			.prepare(
+				`UPDATE crew_commendations
+				 SET reinforcement_json = @reinforcementJson
+				 WHERE commendation_id = @commendationId`
+			)
+			.run({ commendationId, reinforcementJson });
 	}
 
 	listCommendations(personaId?: string, limit = 50): CrewCommendationRow[] {
@@ -1153,8 +1179,13 @@ export class CrewCacheDB {
 			personaId: String(r.persona_id),
 			workspaceHash: r.workspace_hash === null ? null : String(r.workspace_hash),
 			taskId: r.task_id === null ? null : String(r.task_id),
+			taskTitle: r.task_title === null || r.task_title === undefined ? null : String(r.task_title),
 			note: String(r.note),
 			stampLabel: r.stamp_label === null ? null : String(r.stamp_label),
+			reinforcementJson:
+				r.reinforcement_json === null || r.reinforcement_json === undefined
+					? null
+					: String(r.reinforcement_json),
 			nonVvBadge: true,
 			createdAtMs: Number(r.created_at_ms),
 		}));

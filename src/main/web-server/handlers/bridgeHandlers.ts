@@ -253,6 +253,11 @@ export async function handleBridgeInvoke<
 				'pianola:apply-suggestion',
 			].includes(channel)) ||
 		(channel === 'settings:set' && !isRemoteSettingWritable(args[0])) ||
+		(channel === 'crew:settings-set' &&
+			args[0] !== null &&
+			typeof args[0] === 'object' &&
+			('reposDirOverride' in (args[0] as Record<string, unknown>) ||
+				'configDirOverride' in (args[0] as Record<string, unknown>))) ||
 		(channel === 'agents:setConfigValue' &&
 			(typeof args[1] !== 'string' || /[.\[\]]/.test(args[1]) || isRemoteSecretField(args[1])))
 	) {

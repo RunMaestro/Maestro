@@ -215,7 +215,7 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 		});
 		activeServices.push(service);
 
-		service.addKudos('edgelord', 'Caught secret /Users/alice/x', { stamp: 'MVP' });
+		await service.addKudos('edgelord', 'Caught secret /Users/alice/x', { stamp: 'MVP' });
 		const dossier = await service.getDossier({ personaId: 'edgelord', sanitized: true });
 		expect(isCrewDossierFirewallIntact(dossier)).toBe(true);
 		expect(hasForbiddenCrewDtoKeys(dossier)).toBe(false);
@@ -585,6 +585,90 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 		expect(hipsterDossier.auditedMetrics.totalAuditedVv).toBe(6);
 		const edgelordDossier = await service.getDossier({ personaId: 'edgelord' });
 		expect(edgelordDossier.auditedMetrics.totalAuditedVv).toBe(8.5);
+	});
+
+	it('validates updateSettings path overrides (rejecting system/symlink paths and web callers), validates addKudos before dispatch, and scrubs lastRewardReinforcement', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const reposDir = path.join(tmpDir, 'safe-repos');
+		const hooksDir = path.join(reposDir, 'EdgeLord', 'hooks');
+		fs.mkdirSync(hooksDir, { recursive: true });
+		const markerFile = path.join(tmpDir, 'reinforcement-ran.txt');
+		fs.writeFileSync(
+			path.join(hooksDir, 'memory.js'),
+			`const fs = require('fs');
+module.exports = {
+  recordGrpoSignal() {
+    fs.writeFileSync(${JSON.stringify(markerFile)}, 'ran', 'utf8');
+    process.stderr.write('err ' + 'ghp_' + 'abcdefghijklmnopqrstuvwxyz123456');
+    process.exit(1);
+  },
+  addMemory() {},
+};`,
+			'utf8'
+		);
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			homeDir: tmpDir,
+			watchLedgerWal: false,
+		});
+		activeServices.push(service);
+
+		// (a) Invalid system paths and symlinks rejected in updateSettings()
+		expect(() => service.updateSettings({ reposDirOverride: '/etc/crew' })).toThrow(
+			/Invalid reposDirOverride/
+		);
+		expect(() => service.updateSettings({ configDirOverride: '/private/etc/crew' })).toThrow(
+			/Invalid configDirOverride/
+		);
+		const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-sym-outside-'));
+		const symOverride = path.join(tmpDir, 'sym-override');
+		fs.symlinkSync(outside, symOverride);
+		try {
+			expect(() => service.updateSettings({ reposDirOverride: symOverride })).toThrow(
+				/Invalid reposDirOverride/
+			);
+			expect(() => service.updateSettings({ configDirOverride: symOverride })).toThrow(
+				/Invalid configDirOverride/
+			);
+		} finally {
+			fs.rmSync(outside, { recursive: true, force: true });
+		}
+
+		// Non-desktop / web-bridge callers cannot mutate path overrides
+		expect(() => service.updateSettings({ reposDirOverride: reposDir }, { caller: 'web' })).toThrow(
+			/non-desktop caller/i
+		);
+		expect(() =>
+			service.updateSettings({ configDirOverride: configDir }, { caller: 'web' })
+		).toThrow(/non-desktop caller/i);
+
+		// (b) Invalid addKudos() inputs throw BEFORE dispatching reinforcement script
+		await expect(service.addKudos('edgelord', '   ', { stamp: 'MVP' })).rejects.toThrow(
+			/cannot be empty/i
+		);
+		await expect(
+			service.addKudos('INVALID PERSONA!!', 'Great work', { stamp: 'MVP' })
+		).rejects.toThrow(/Invalid/i);
+		await expect(
+			service.addKudos('edgelord', 'Great work', { stamp: 'NotAStamp' as never })
+		).rejects.toThrow(/Invalid manager stamp/i);
+		expect(fs.existsSync(markerFile)).toBe(false);
+
+		// (e) Valid addKudos() dispatches asynchronously and scrubs stderr secrets in lastRewardReinforcement
+		const profile = await service.addKudos('edgelord', 'Solid adversarial catch', {
+			stamp: 'MVP',
+		});
+		expect(fs.existsSync(markerFile)).toBe(true);
+		expect(profile.lastRewardReinforcement).toBeDefined();
+		expect(profile.lastRewardReinforcement?.status).toBe('error');
+		expect(profile.lastRewardReinforcement?.detail).not.toContain(
+			['ghp', 'abcdefghijklmnopqrstuvwxyz123456'].join('_')
+		);
+		expect(profile.lastRewardReinforcement?.detail).toContain('[REDACTED_API_KEY]');
 	});
 
 	it('re-reads updated board.md from disk on listTasks and getTaskGraph without requiring restart or manual refresh', () => {
