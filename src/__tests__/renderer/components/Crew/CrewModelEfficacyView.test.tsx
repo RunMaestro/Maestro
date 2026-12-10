@@ -821,11 +821,247 @@ describe('CrewModelEfficacyView', () => {
 		expect(radarSvg.querySelectorAll('[data-radar-axis]').length).toBeGreaterThanOrEqual(3);
 	});
 
+	it('renders Matrix Heatmap with n=1..2 dashed k/n grammar, Check Score* timeout guardrail barring solid green, multi-version expansion, and pinned Untagged column', () => {
+		const multiVersionRuns: CrewModelRunRecord[] = [
+			// claude-fable-5-2 with 2 version tags (5.2 and 5.2-rc1) and n=5 ranked leader on software-dev
+			...Array.from({ length: 3 }, (_, i) =>
+				makeRun({
+					runId: `mv-a-${i}`,
+					modelId: 'claude-fable-5-2',
+					modelFamily: 'claude-fable',
+					modelVersion: '5.2',
+					provider: 'anthropic',
+					workDomain: 'software-dev',
+					wallClockMs: 64_000,
+					costUsd: 0.3,
+				})
+			),
+			...Array.from({ length: 2 }, (_, i) =>
+				makeRun({
+					runId: `mv-b-${i}`,
+					modelId: 'claude-fable-5-2',
+					modelFamily: 'claude-fable',
+					modelVersion: '5.2-rc1',
+					provider: 'anthropic',
+					workDomain: 'software-dev',
+					wallClockMs: 70_000,
+					costUsd: 0.34,
+				})
+			),
+			// Early n=1..2 cell on ui-ux (1/2 pass)
+			makeRun({
+				runId: 'mv-ui-1',
+				modelId: 'claude-fable-5-2',
+				modelFamily: 'claude-fable',
+				modelVersion: '5.2',
+				provider: 'anthropic',
+				workDomain: 'ui-ux',
+				success: true,
+				firstPass: true,
+				score: 94,
+			}),
+			makeRun({
+				runId: 'mv-ui-2',
+				modelId: 'claude-fable-5-2',
+				modelFamily: 'claude-fable',
+				modelVersion: '5.2-rc1',
+				provider: 'anthropic',
+				workDomain: 'ui-ux',
+				success: false,
+				firstPass: false,
+				outcome: 'failed',
+				score: 68,
+			}),
+			// High raw score (92%) but TIMED OUT on security (must NEVER render solid green under Check Score*)
+			makeRun({
+				runId: 'to-sec-1',
+				modelId: 'grok-4',
+				modelFamily: 'grok-4',
+				modelVersion: '4',
+				provider: 'xai',
+				workDomain: 'security',
+				success: false,
+				firstPass: false,
+				outcome: 'timeout',
+				timedOut: true,
+				score: 92,
+				costUsd: 0,
+				pricingKnown: false,
+				notes: 'Timed out on deep security pass',
+			}),
+			// Untagged run to verify rightmost pinned column with share %
+			makeRun({
+				runId: 'untagged-1',
+				modelId: 'claude-fable-5-2',
+				modelFamily: 'claude-fable',
+				modelVersion: '5.2',
+				provider: 'anthropic',
+				workDomain: 'unclassified',
+				taskType: 'custom',
+				personaId: '',
+				lane: '',
+			}),
+		];
+
+		const report = computeModelEfficacyReport({
+			runs: multiVersionRuns,
+			horizon: 'all',
+			lens: 'domain',
+			groupVersions: true,
+			workspaceScope: 'current',
+			dataSource: 'sqlite',
+			nowMs: Date.parse('2026-12-10T12:00:00.000Z'),
+		});
+
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'matrix' });
+		const { rerender } = render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Matrix grid present + Untagged pinned rightmost
+		const grid = screen.getByTestId('crew-models-matrix-grid');
+		expect(grid.getAttribute('role')).toBe('grid');
+		const colHeaders = Array.from(
+			grid.querySelectorAll('thead th[data-testid^="crew-models-matrix-col-"]')
+		);
+		expect(colHeaders[colHeaders.length - 1].getAttribute('data-tail-column')).toBe('true');
+		expect(colHeaders[colHeaders.length - 1].textContent).toContain('%');
+
+		// n>=5 solid border + column leader crown (★)
+		const rankedCell = screen.getByTestId('crew-models-matrix-cell-claude-fable-5-2-software-dev');
+		expect(rankedCell.style.borderStyle).toBe('solid');
+		expect(rankedCell.getAttribute('data-confidence')).toBe('ranked');
+		expect(
+			screen.getByTestId('crew-models-matrix-crown-claude-fable-5-2-software-dev').textContent
+		).toBe('★');
+
+		// n=1..2 dashed border + exact k/n fraction
+		const earlyCell = screen.getByTestId('crew-models-matrix-cell-claude-fable-5-2-ui-ux');
+		expect(earlyCell.style.borderStyle).toBe('dashed');
+		expect(earlyCell.textContent).toContain('1/2');
+
+		// Colorblind mode adds diagonal hatch pattern on n=1..2 cells
+		rerender(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={true} />);
+		expect(
+			screen
+				.getByTestId('crew-models-matrix-cell-claude-fable-5-2-ui-ux')
+				.getAttribute('data-hatch')
+		).toBe('true');
+
+		// Multi-version ▸/▾ disclosure expands inline sub-rows
+		expect(
+			screen.getByTestId('crew-models-matrix-tags-pill-claude-fable-5-2').textContent
+		).toContain('2 tags');
+		const expandBtn = screen.getByTestId('crew-models-matrix-expand-claude-fable-5-2');
+		expect(expandBtn.getAttribute('aria-expanded')).toBe('false');
+		fireEvent.click(expandBtn);
+		expect(expandBtn.getAttribute('aria-expanded')).toBe('true');
+		expect(screen.getByTestId('crew-models-matrix-subrow-claude-fable-5-2-5.2')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-matrix-subrow-claude-fable-5-2-5.2-rc1')).toBeTruthy();
+
+		// Switch to Check Score*: timed-out cell renders `*` + `!` and is barred from solid green (`tone !== 'high'`)
+		fireEvent.click(screen.getByTestId('crew-models-matrix-metric-checkScore'));
+		expect(screen.getByTestId('crew-models-checkscore-guardrail-banner')).toBeTruthy();
+		const timedOutCell = screen.getByTestId('crew-models-matrix-cell-grok-4-security');
+		expect(timedOutCell.textContent).toContain('92%*');
+		expect(timedOutCell.getAttribute('data-timeout-guarded')).toBe('true');
+		expect(timedOutCell.getAttribute('data-tone')).not.toBe('high');
+		expect(screen.getByTestId('crew-models-matrix-warn-grok-4-security').textContent).toBe('!');
+
+		// Clicking cell opens Cell Evidence Drawer
+		fireEvent.click(timedOutCell);
+		const drawer = screen.getByTestId('crew-models-evidence-drawer');
+		expect(drawer.textContent).toContain('grok-4');
+		expect(drawer.textContent).toContain('Timed out on deep security pass');
+	});
+
+	it('supports Matrix Table sorting with SortableTh and opens Cell Evidence Drawer on keyboard Enter', () => {
+		const report = buildPopulatedReport();
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'matrix' });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		fireEvent.click(screen.getByTestId('crew-models-matrix-mode-table'));
+		const table = screen.getByTestId('crew-models-matrix-table');
+		expect(table).toBeTruthy();
+
+		// Sort by Runs (descending by default on click, then ascending on second click)
+		const runsHeader = screen.getByTestId('crew-models-matrix-sort-n');
+		const runsBtn = within(runsHeader).getByRole('button');
+		fireEvent.click(runsBtn);
+		expect(runsHeader.getAttribute('aria-sort')).toBe('descending');
+		fireEvent.click(runsBtn);
+		expect(runsHeader.getAttribute('aria-sort')).toBe('ascending');
+
+		// Press Enter on a table row to open Cell Evidence Drawer
+		const row = screen.getByTestId('crew-models-matrix-tablerow-gpt-5-codex-marketing');
+		fireEvent.keyDown(row, { key: 'Enter' });
+		const drawer = screen.getByTestId('crew-models-evidence-drawer');
+		expect(drawer.textContent).toContain('gpt-5-codex');
+		expect(drawer.textContent).toContain('Robotic phrasing rejected');
+	});
+
+	it('renders Efficiency Pareto Scatter with frontier polyline, provider shapes, and quarantines $0 unpriced & 0-pass models in the Bench tray', () => {
+		const report = buildPopulatedReport();
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'efficiency' });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		const panel = screen.getByTestId('crew-models-subview-panel-efficiency');
+		expect(panel.getAttribute('data-pareto-xaxis')).toBe('costPerPass');
+		expect(screen.getByTestId('crew-models-pareto-sweet-spot').textContent).toBe(
+			'PARETO SWEET SPOT'
+		);
+
+		// Priced passing models are plotted on Cost / Pass scatter
+		expect(screen.getByTestId('crew-models-pareto-point-claude-sonnet-4-6')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-pareto-point-gpt-5-codex')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-pareto-point-gemini-4-antigravity')).toBeTruthy();
+
+		// $0 unpriced (qwen3-coder-32b) and 0-pass timed-out (grok-4) MUST NOT be plotted at $0
+		expect(screen.queryByTestId('crew-models-pareto-point-qwen3-coder-32b')).toBeNull();
+		expect(screen.queryByTestId('crew-models-pareto-point-grok-4')).toBeNull();
+
+		// Both are quarantined in the Unpriced & Zero-Pass Bench tray with explicit reason pills
+		const bench = screen.getByTestId('crew-models-pareto-bench');
+		const localBench = within(bench).getByTestId('crew-models-pareto-bench-item-qwen3-coder-32b');
+		expect(localBench.textContent).toContain('Unpriced harness ($0)');
+		const grokBench = within(bench).getByTestId('crew-models-pareto-bench-item-grok-4');
+		expect(grokBench.textContent).toContain('No verified pass (0/1)');
+
+		// Clicking a bench item opens Cell Evidence Drawer
+		fireEvent.click(localBench);
+		expect(screen.getByTestId('crew-models-evidence-drawer').textContent).toContain(
+			'qwen3-coder-32b'
+		);
+
+		// Keyboard Enter on an SVG scatter point opens Cell Evidence Drawer
+		const codexPt = screen.getByTestId('crew-models-pareto-point-gpt-5-codex');
+		fireEvent.keyDown(codexPt, { key: 'Enter' });
+		expect(screen.getByTestId('crew-models-evidence-drawer').textContent).toContain('gpt-5-codex');
+
+		// Switching X-axis to Median Speed moves qwen3-coder-32b and grok-4 onto the scatter
+		fireEvent.click(screen.getByTestId('crew-models-pareto-xaxis-medianSpeed'));
+		expect(screen.getByTestId('crew-models-pareto-point-qwen3-coder-32b')).toBeTruthy();
+		expect(
+			screen
+				.getByTestId('crew-models-pareto-point-qwen3-coder-32b')
+				.getAttribute('data-early-dashed')
+		).toBe('true');
+
+		// Switching to Table mode renders sortable Efficiency table
+		fireEvent.click(screen.getByTestId('crew-models-pareto-mode-table'));
+		expect(screen.getByTestId('crew-models-pareto-table')).toBeTruthy();
+		const tableRow = screen.getByTestId('crew-models-pareto-tablerow-gemini-4-antigravity');
+		fireEvent.keyDown(tableRow, { key: 'Enter' });
+		expect(screen.getByTestId('crew-models-evidence-drawer').textContent).toContain(
+			'gemini-4-antigravity'
+		);
+	});
+
 	it('enforces zero hardcoded hex colors, zero dangerouslySetInnerHTML, and zero em/en dashes across Model Efficacy components', () => {
 		const files = [
 			'src/renderer/components/Crew/CrewModelEfficacyView.tsx',
 			'src/renderer/components/Crew/CrewModelCapabilityRadar.tsx',
 			'src/renderer/components/Crew/CrewModelWorkTypeTracks.tsx',
+			'src/renderer/components/Crew/CrewModelEfficacyMatrix.tsx',
+			'src/renderer/components/Crew/CrewModelParetoScatter.tsx',
 			'src/renderer/components/Crew/crewModelVisuals.tsx',
 		];
 		for (const relPath of files) {

@@ -70,6 +70,19 @@ export {
 	type CrewModelWorkTypeTracksProps,
 } from './CrewModelWorkTypeTracks';
 export {
+	CrewModelEfficacyMatrix,
+	formatMatrixMetricCell,
+	type CrewModelEfficacyMatrixProps,
+	type CrewModelMatrixMetric,
+	type CrewModelMatrixViewMode,
+} from './CrewModelEfficacyMatrix';
+export {
+	CrewModelParetoScatter,
+	type CrewModelParetoScatterProps,
+	type CrewModelParetoViewMode,
+	type CrewModelParetoYAxis,
+} from './CrewModelParetoScatter';
+export {
 	CREW_MODEL_OVERLAY_DASHES,
 	CREW_MODEL_RADAR_METRIC_OPTIONS,
 	CrewModelProviderShapeMark,

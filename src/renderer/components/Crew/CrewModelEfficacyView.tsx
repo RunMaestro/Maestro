@@ -76,6 +76,8 @@ import {
 } from './crewModelVisuals';
 import { CrewModelCapabilityRadar } from './CrewModelCapabilityRadar';
 import { CrewModelWorkTypeTracks } from './CrewModelWorkTypeTracks';
+import { CrewModelEfficacyMatrix } from './CrewModelEfficacyMatrix';
+import { CrewModelParetoScatter } from './CrewModelParetoScatter';
 
 export {
 	CrewModelProviderGlyph,
@@ -1192,6 +1194,24 @@ export function CrewModelEfficacyView({
 								/>
 							) : subView === 'worktypes' ? (
 								<CrewModelWorkTypeTracks
+									report={report}
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									selectedBucketId={selectedBucketId}
+									selectedCell={selectedCellCoords}
+									onSelectCell={handleOpenCell}
+								/>
+							) : subView === 'matrix' ? (
+								<CrewModelEfficacyMatrix
+									report={report}
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									selectedBucketId={selectedBucketId}
+									selectedCell={selectedCellCoords}
+									onSelectCell={handleOpenCell}
+								/>
+							) : subView === 'efficiency' ? (
+								<CrewModelParetoScatter
 									report={report}
 									theme={theme}
 									colorBlindMode={colorBlindMode}
