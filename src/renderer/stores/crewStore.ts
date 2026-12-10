@@ -80,6 +80,10 @@ export interface CrewPokeBubble {
 	createdAtMs: number;
 }
 
+export type CrewModelEfficacyDrawerState =
+	| { kind: 'cell'; modelKey: string; bucketId: string }
+	| { kind: 'tuning'; focusModelId?: string };
+
 const CREW_FLOATING_KEY = 'maestro.crew.floating';
 const CREW_FLOAT_POS_KEY = 'maestro.crew.floatingPosition';
 
@@ -924,7 +928,7 @@ export interface CrewStoreState {
 	federationSnapshot: CrewFederationPeerSnapshot | null;
 	federationLoading: boolean;
 
-	// Model Efficacy analytics & desktop-only harness profile overrides (CREW-ME-02)
+	// Model Efficacy analytics & desktop-only harness profile overrides (CREW-ME-02 / ME-03)
 	modelEfficacy: CrewModelEfficacyReport | null;
 	modelEfficacyLoading: boolean;
 	modelEfficacyError: string | null;
@@ -932,6 +936,8 @@ export interface CrewStoreState {
 	modelEfficacyHorizon: CrewAnalyticsHorizon;
 	modelEfficacyGroupVersions: boolean;
 	modelEfficacySubView: CrewModelEfficacySubView;
+	modelEfficacyBucketFilter: string;
+	modelEfficacyDrawer: CrewModelEfficacyDrawerState | null;
 	modelProfileSaving: boolean;
 
 	// Phase 6 Control Loop & Watchdog actions
@@ -951,11 +957,13 @@ export interface CrewStoreState {
 	loadFederationPeers: () => Promise<CrewFederationPeerSummary[]>;
 	selectFederationPeer: (peerId: string | null) => Promise<CrewFederationPeerSnapshot | null>;
 
-	// Model Efficacy actions (CREW-ME-02)
+	// Model Efficacy actions (CREW-ME-02 / ME-03)
 	setModelEfficacyLens: (lens: CrewModelEfficacyLens) => void;
 	setModelEfficacyHorizon: (horizon: CrewAnalyticsHorizon) => void;
 	setModelEfficacyGroupVersions: (groupVersions: boolean) => void;
 	setModelEfficacySubView: (subView: CrewModelEfficacySubView) => void;
+	setModelEfficacyBucketFilter: (bucketId: string) => void;
+	setModelEfficacyDrawer: (drawer: CrewModelEfficacyDrawerState | null) => void;
 	loadModelEfficacy: (
 		overrides?: Partial<CrewModelEfficacyRequest>
 	) => Promise<CrewModelEfficacyReport | null>;
@@ -1050,6 +1058,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	modelEfficacyHorizon: 'all',
 	modelEfficacyGroupVersions: true,
 	modelEfficacySubView: 'profiles',
+	modelEfficacyBucketFilter: 'all',
+	modelEfficacyDrawer: null,
 	modelProfileSaving: false,
 
 	setActiveTab: (tab) => set({ activeTab: tab }),
@@ -2009,7 +2019,14 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setModelEfficacyLens: (lens) => {
-		set({ modelEfficacyLens: lens });
+		set((prev) => ({
+			modelEfficacyLens: lens,
+			modelEfficacyBucketFilter: 'all',
+			modelEfficacyDrawer:
+				prev.modelEfficacyDrawer?.kind === 'cell' && prev.modelEfficacyDrawer.bucketId !== 'ALL'
+					? null
+					: prev.modelEfficacyDrawer,
+		}));
 		void get().loadModelEfficacy({ lens });
 	},
 
@@ -2024,6 +2041,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setModelEfficacySubView: (subView) => set({ modelEfficacySubView: subView }),
+
+	setModelEfficacyBucketFilter: (bucketId) => set({ modelEfficacyBucketFilter: bucketId || 'all' }),
+
+	setModelEfficacyDrawer: (drawer) => set({ modelEfficacyDrawer: drawer }),
 
 	loadModelEfficacy: async (overrides) => {
 		const reqSeq = ++modelEfficacySeq;

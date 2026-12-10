@@ -47,6 +47,20 @@ export { CrewTransactionsFeed, CrewHandoffPill } from './CrewTransactionsFeed';
 export { CrewProgressBar } from './CrewProgressBar';
 export { CrewUmlDiagram } from './CrewUmlDiagram';
 export { CrewRosterView } from './CrewRosterView';
+export {
+	CrewModelEfficacyView,
+	CrewModelProviderGlyph,
+	computeQuickPickRecommendation,
+	formatConfidenceLabel,
+	formatModelCost,
+	formatModelSpeed,
+	getConfidenceBorderStyle,
+	getCrewProviderVisual,
+	type CrewModelEfficacyViewProps,
+	type CrewModelProviderShape,
+	type CrewModelProviderVisual,
+	type CrewQuickPickVerdict,
+} from './CrewModelEfficacyView';
 export { CrewDossierView, CrewDossierModal } from './CrewDossierView';
 export { CrewHighlightCard } from './CrewHighlightCard';
 export { CrewSetupCard } from './CrewSetupCard';

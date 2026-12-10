@@ -80,6 +80,7 @@ describe('CrewModal & buildCrewCommands', () => {
 	const loadPushbacksMock = vi.fn().mockResolvedValue([]);
 	const loadPostureMock = vi.fn().mockResolvedValue(null);
 	const loadMeterMock = vi.fn().mockResolvedValue(null);
+	const loadModelEfficacyMock = vi.fn().mockResolvedValue(null);
 	const loadFederationPeersMock = vi.fn().mockResolvedValue([]);
 	const unsubEvents = vi.fn();
 
@@ -98,6 +99,8 @@ describe('CrewModal & buildCrewCommands', () => {
 			activePokeBubble: null,
 			boardFilterQuery: '',
 			rosterFilterQuery: '',
+			modelEfficacyBucketFilter: 'all',
+			modelEfficacyDrawer: null,
 			loading: false,
 			federationPeers: [],
 			selectedPeerId: null,
@@ -111,6 +114,7 @@ describe('CrewModal & buildCrewCommands', () => {
 			loadPushbacks: loadPushbacksMock,
 			loadPosture: loadPostureMock,
 			loadMeter: loadMeterMock,
+			loadModelEfficacy: loadModelEfficacyMock,
 			loadFederationPeers: loadFederationPeersMock,
 			subscribeToEvents: () => unsubEvents,
 		});
@@ -624,5 +628,69 @@ describe('CrewModal & buildCrewCommands', () => {
 		const restoreBtn = screen.getByTestId('crew-restore-setup-banner-btn');
 		fireEvent.click(restoreBtn);
 		expect(screen.getByTestId('crew-setup-card')).toBeTruthy();
+	});
+
+	it('wires Model Efficacy as 3rd tab, triggers loadModelEfficacy on tab switch & scope change, and integrates Escape ladder', async () => {
+		const onClose = vi.fn();
+		render(
+			<LayerStackProvider>
+				<CrewModal
+					theme={mockTheme}
+					isOpen
+					onClose={onClose}
+					setupBannerSlot={<div />}
+					rosterTabSlot={<div />}
+					modelsTabSlot={<div data-testid="mock-models-slot" />}
+					watercoolerTabSlot={<div />}
+					dossierDetailModalSlot={<div />}
+				/>
+			</LayerStackProvider>
+		);
+
+		// Verify 4 tabs in exact order: Live Stage | Team Roster | Model Efficacy | Watercooler
+		const tabGroup = screen.getByTestId('crew-modal-tabs');
+		const tabButtons = Array.from(tabGroup.querySelectorAll('button')).map((b) =>
+			b.getAttribute('data-testid')
+		);
+		expect(tabButtons).toEqual([
+			'crew-modal-tabs-stage',
+			'crew-modal-tabs-roster',
+			'crew-modal-tabs-models',
+			'crew-modal-tabs-watercooler',
+		]);
+
+		expect(loadModelEfficacyMock).not.toHaveBeenCalled();
+
+		// Switch to Model Efficacy tab
+		fireEvent.click(screen.getByTestId('crew-modal-tabs-models'));
+		expect(screen.getByTestId('mock-models-slot')).toBeTruthy();
+		await waitFor(() => {
+			expect(loadModelEfficacyMock).toHaveBeenCalledTimes(1);
+		});
+
+		// Changing workspaceScope while on Model Efficacy reloads efficacy telemetry
+		fireEvent.click(screen.getByTestId('crew-workspace-scope-all'));
+		await waitFor(() => {
+			expect(loadModelEfficacyMock.mock.calls.length).toBeGreaterThanOrEqual(2);
+		});
+
+		// Escape ladder on Model Efficacy tab:
+		// Rung 3 clears work-domain filter -> Rung 4 closes open drawer -> Rung 5 parks Crew HQ
+		useCrewStore.setState({
+			modelEfficacyBucketFilter: 'security',
+			modelEfficacyDrawer: { kind: 'tuning' },
+		});
+
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(useCrewStore.getState().modelEfficacyBucketFilter).toBe('all');
+		expect(useCrewStore.getState().modelEfficacyDrawer).toEqual({ kind: 'tuning' });
+		expect(onClose).not.toHaveBeenCalled();
+
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(useCrewStore.getState().modelEfficacyDrawer).toBeNull();
+		expect(onClose).not.toHaveBeenCalled();
+
+		fireEvent.keyDown(window, { key: 'Escape' });
+		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 });

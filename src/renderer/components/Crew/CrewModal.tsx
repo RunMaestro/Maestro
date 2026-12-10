@@ -27,6 +27,7 @@ import {
 } from 'react';
 import {
 	Award,
+	BarChart3,
 	Compass,
 	Download,
 	FileText,
@@ -61,6 +62,7 @@ import { safeClipboardWrite } from '../../utils/clipboard';
 import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewStageView } from './CrewStageView';
 import { CrewRosterView } from './CrewRosterView';
+import { CrewModelEfficacyView } from './CrewModelEfficacyView';
 import { CrewDossierModal } from './CrewDossierView';
 import { CrewSetupCard } from './CrewSetupCard';
 import { CrewWatercoolerView } from './CrewWatercoolerView';
@@ -80,6 +82,8 @@ export interface CrewModalProps {
 	setupBannerSlot?: ReactNode;
 	/** Optional roster tab content slot (wired in CP-05-02). */
 	rosterTabSlot?: ReactNode;
+	/** Optional model efficacy tab content slot (wired in ME-03-01). */
+	modelsTabSlot?: ReactNode;
 	/** Optional watercooler tab content slot (wired in CP-05-03). */
 	watercoolerTabSlot?: ReactNode;
 	/** Optional standalone dossier detail modal slot (wired in CP-05-02). */
@@ -92,6 +96,7 @@ export function CrewModal({
 	onClose,
 	setupBannerSlot,
 	rosterTabSlot,
+	modelsTabSlot,
 	watercoolerTabSlot,
 	dossierDetailModalSlot,
 }: CrewModalProps) {
@@ -136,6 +141,7 @@ export function CrewModal({
 	const loadPushbacks = useCrewStore((s) => s.loadPushbacks);
 	const loadPosture = useCrewStore((s) => s.loadPosture);
 	const loadMeter = useCrewStore((s) => s.loadMeter);
+	const loadModelEfficacy = useCrewStore((s) => s.loadModelEfficacy);
 	const loadFederationPeers = useCrewStore((s) => s.loadFederationPeers);
 	const selectedPeerId = useCrewStore((s) => s.selectedPeerId);
 	const federationPeers = useCrewStore((s) => s.federationPeers);
@@ -213,6 +219,12 @@ export function CrewModal({
 		void loadMeter();
 		void loadFederationPeers();
 	}, [isOpen, loadSetupStatus, loadPushbacks, loadPosture, loadMeter, loadFederationPeers]);
+
+	// Hydrate Model Efficacy telemetry on open/tab-switch and when workspace scope or hash changes.
+	useEffect(() => {
+		if (!isOpen || activeTab !== 'models') return;
+		void loadModelEfficacy();
+	}, [isOpen, activeTab, workspaceScope, workspaceHash, loadModelEfficacy]);
 
 	// Re-hydrate scoped Crew telemetry when the active session's workspaceHash changes while open.
 	const prevWorkspaceHashRef = useRef<string | undefined>(workspaceHash);
@@ -301,6 +313,10 @@ export function CrewModal({
 			state.setRosterFilterQuery('');
 			return;
 		}
+		if (state.activeTab === 'models' && state.modelEfficacyBucketFilter !== 'all') {
+			state.setModelEfficacyBucketFilter('all');
+			return;
+		}
 
 		// Rung 4: Close open node, live session drill-down, or slide-over detail drawer.
 		if (state.selectedNodeId) {
@@ -309,6 +325,10 @@ export function CrewModal({
 		}
 		if (state.activeTab === 'stage' && state.selectedLiveSessionId) {
 			state.setSelectedLiveSessionId(null);
+			return;
+		}
+		if (state.activeTab === 'models' && state.modelEfficacyDrawer) {
+			state.setModelEfficacyDrawer(null);
 			return;
 		}
 		if (state.dossierModalPersonaId) {
@@ -415,6 +435,12 @@ export function CrewModal({
 										label: 'Team Roster',
 										shortLabel: 'Roster',
 										icon: <Users className="w-3.5 h-3.5" aria-hidden="true" />,
+									},
+									{
+										value: 'models',
+										label: 'Model Efficacy',
+										shortLabel: 'Models',
+										icon: <BarChart3 className="w-3.5 h-3.5" aria-hidden="true" />,
 									},
 									{
 										value: 'watercooler',
@@ -571,6 +597,19 @@ export function CrewModal({
 					)}
 					{activeTab === 'roster' &&
 						(rosterTabSlot ?? <CrewRosterView theme={theme} colorBlindMode={colorBlindMode} />)}
+					{activeTab === 'models' &&
+						(modelsTabSlot ?? (
+							<CrewModelEfficacyView
+								theme={theme}
+								colorBlindMode={colorBlindMode}
+								readOnly={Boolean(selectedPeerId)}
+								readOnlyReason={
+									selectedHostedPeer
+										? `Hosted on ${selectedHostedPeer.hostLabel} (read-only mirror). Manage model profiles directly on that host.`
+										: undefined
+								}
+							/>
+						))}
 					{activeTab === 'watercooler' &&
 						(watercoolerTabSlot ?? (
 							<CrewWatercoolerView theme={theme} colorBlindMode={colorBlindMode} />
