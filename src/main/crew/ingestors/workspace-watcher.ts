@@ -91,6 +91,7 @@ export class CrewWorkspaceWatcher {
 	private ledgerPendingPaths = new Set<string>();
 
 	private paused = false;
+	private stopped = false;
 	private queuedWhilePaused = new Map<string, CrewWatcherChangeEvent>();
 	private omittedWorkspaceCount = 0;
 
@@ -130,6 +131,7 @@ export class CrewWorkspaceWatcher {
 		watchedIds: string[];
 		omittedCount: number;
 	} {
+		this.stopped = false;
 		// Filter to valid existing local non-symlink directories, deduplicated by resolved root
 		const seenRoots = new Set<string>();
 		const eligible: WatchedWorkspaceTarget[] = [];
@@ -204,6 +206,8 @@ export class CrewWorkspaceWatcher {
 	 * Guarantees `getActiveHandleCount() === 0` immediately on return (EdgeLord Floor #5).
 	 */
 	stopAll(): void {
+		this.stopped = true;
+		this.paused = false;
 		for (const id of Array.from(this.slots.keys())) {
 			this.closeSlot(id);
 		}
@@ -267,12 +271,14 @@ export class CrewWorkspaceWatcher {
 		};
 
 		const onFsEvent = (changedPath: string): void => {
+			if (this.stopped || this.slots.get(target.workspaceId) !== slot) return;
 			slot.pendingPaths.add(path.basename(changedPath));
 			if (slot.debounceTimer !== null) {
 				clearTimeout(slot.debounceTimer);
 			}
 			slot.debounceTimer = setTimeout(() => {
 				slot.debounceTimer = null;
+				if (this.stopped || this.slots.get(target.workspaceId) !== slot) return;
 				const changed = Array.from(slot.pendingPaths);
 				slot.pendingPaths.clear();
 				if (changed.length === 0) return;
@@ -317,12 +323,14 @@ export class CrewWorkspaceWatcher {
 		});
 
 		const onLedgerEvent = (changedPath: string): void => {
+			if (this.stopped || this.ledgerWatcher !== watcher) return;
 			this.ledgerPendingPaths.add(path.basename(changedPath));
 			if (this.ledgerDebounceTimer !== null) {
 				clearTimeout(this.ledgerDebounceTimer);
 			}
 			this.ledgerDebounceTimer = setTimeout(() => {
 				this.ledgerDebounceTimer = null;
+				if (this.stopped || this.ledgerWatcher !== watcher) return;
 				const changed = Array.from(this.ledgerPendingPaths);
 				this.ledgerPendingPaths.clear();
 				if (changed.length === 0) return;
@@ -347,6 +355,7 @@ export class CrewWorkspaceWatcher {
 	}
 
 	private emitOrQueue(event: CrewWatcherChangeEvent): void {
+		if (this.stopped) return;
 		if (this.paused) {
 			const key = event.kind === 'ledger' ? 'ledger' : `ws:${event.workspaceId ?? 'unknown'}`;
 			const existing = this.queuedWhilePaused.get(key);

@@ -45,14 +45,17 @@ import {
 export const MAX_BOARD_POSTS = 200;
 
 const BOARD_HEADER_RE = /<!--\s*crew-board:v1\s+flashmob=([A-Za-z0-9._-]+)\s*-->/;
-const POST_OPEN_RE = /<!--\s*post\s+(\d+)\s+from=([A-Za-z0-9._-]+)\s+to=([A-Za-z0-9._-]+)\s*-->/g;
+const POST_OPEN_RE =
+	/<!--\s*post\s+(\d+)\s+from=([A-Za-z0-9._-]+)\s+to=([A-Za-z0-9._-]+)([ \t]+[^\r\n>]{1,200})?\s*-->/g;
+const POST_ATTR_TS_RE = /\b(?:ts|at|timestamp)=([^\s>]+)/i;
 const POST_CLOSE_MARKER = '<!-- /post -->';
 
 /** Matches `Roster: @handle role @handle2 role2 ...` from Post #1. */
 const ROSTER_ENTRY_RE = /@([A-Za-z0-9._-]+)\s+([A-Za-z0-9._-]+)/g;
 
-/** Matches Crew wire envelopes (`[RAINMAKER-TASK]`, `[EDGELORD-REPORT]`, etc.). */
-const WIRE_ENVELOPE_RE = /\[([A-Z][A-Z0-9_]{2,31}-[A-Z][A-Z0-9_-]{1,31})\]/g;
+/** Matches Crew wire envelopes (`[RAINMAKER-TASK]`, `[CREW-PUSHBACK id=... severity=...]`, etc.). */
+const WIRE_ENVELOPE_RE =
+	/\[([A-Z][A-Z0-9_]{2,31}-[A-Z][A-Z0-9_-]{1,31})(?:[ \t]+[^\s\]][^\r\n\]]{0,255})?\]/g;
 
 /** Matches zero-failure tallies like "61 pass / 0 fail" or "0 failed" so they never count as rejections. */
 const ZERO_FAIL_TALLY_RE = /\b(?:0|zero|no)\s+fail(?:ed|s|ures?)?\b/gi;
@@ -106,6 +109,8 @@ export interface ParsedBoardPost {
 	} | null;
 	rawHtmlStrippedCount: number;
 	externalImagesBlockedCount: number;
+	/** Optional parsed post timestamp (ms since epoch) from post marker `ts=`/`at=` attributes. */
+	timestampMs?: number;
 }
 
 export interface ParsedFlashMobPlan {
@@ -135,6 +140,8 @@ export interface ParsedFlashMobBoard {
 	rawHtmlStrippedCount: number;
 	externalImagesBlockedCount: number;
 	plan: ParsedFlashMobPlan | null;
+	/** File creation timestamp (`birthtimeMs`, clamped <= `updatedAtMs`) when read from disk. */
+	createdAtMs?: number;
 	/** File modification timestamp (`mtimeMs`) when read from disk; undefined for raw string parses. */
 	updatedAtMs?: number;
 }
@@ -151,6 +158,7 @@ export interface ParseBoardOptions {
 	truncated?: boolean;
 	liveTailOnly?: boolean;
 	plan?: ParsedFlashMobPlan | null;
+	createdAtMs?: number;
 	updatedAtMs?: number;
 }
 
@@ -251,6 +259,22 @@ export function parseBoardMarkdown(
 		const postNumber = Number(m[1]);
 		const from = sanitizeUntrustedText(m[2], { preserveNewlines: false, maxChars: 64 });
 		const to = sanitizeUntrustedText(m[3], { preserveNewlines: false, maxChars: 64 });
+		let postTimestampMs: number | undefined;
+		if (m[4]) {
+			const tsMatch = POST_ATTR_TS_RE.exec(m[4]);
+			if (tsMatch) {
+				const rawTs = tsMatch[1].replace(/^['"]|['"]$/g, '');
+				const asNum = Number(rawTs);
+				if (Number.isFinite(asNum) && asNum > 0) {
+					postTimestampMs = Math.round(asNum);
+				} else {
+					const parsedDate = Date.parse(rawTs);
+					if (Number.isFinite(parsedDate) && parsedDate > 0) {
+						postTimestampMs = Math.round(parsedDate);
+					}
+				}
+			}
+		}
 		const bodyStart = (m.index ?? 0) + m[0].length;
 		const nextOpenStart =
 			i + 1 < openMatches.length ? (openMatches[i + 1].index ?? cleaned.length) : cleaned.length;
@@ -381,6 +405,7 @@ export function parseBoardMarkdown(
 			explicitVvAward,
 			rawHtmlStrippedCount: sanitized.rawHtmlStrippedCount,
 			externalImagesBlockedCount: sanitized.externalImagesBlockedCount,
+			...(postTimestampMs !== undefined ? { timestampMs: postTimestampMs } : {}),
 		});
 	}
 
@@ -412,6 +437,9 @@ export function parseBoardMarkdown(
 		rawHtmlStrippedCount: totalHtmlStripped,
 		externalImagesBlockedCount: totalImagesBlocked,
 		plan: options.plan ?? null,
+		...(typeof options.createdAtMs === 'number' && Number.isFinite(options.createdAtMs)
+			? { createdAtMs: options.createdAtMs }
+			: {}),
 		...(typeof options.updatedAtMs === 'number' && Number.isFinite(options.updatedAtMs)
 			? { updatedAtMs: options.updatedAtMs }
 			: {}),
@@ -610,13 +638,21 @@ export function readFlashMobBoard(
 		plan = parsePlanJsonObject(planRead.value, slug);
 	}
 
+	let createdAtMs: number | undefined;
 	let updatedAtMs: number | undefined;
 	try {
 		const st = fs.lstatSync(boardPath);
 		if (Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) {
 			updatedAtMs = Math.round(st.mtimeMs);
 		}
+		if (Number.isFinite(st.birthtimeMs) && st.birthtimeMs > 0) {
+			const birth = Math.round(st.birthtimeMs);
+			createdAtMs = updatedAtMs !== undefined ? Math.min(birth, updatedAtMs) : birth;
+		} else if (updatedAtMs !== undefined) {
+			createdAtMs = updatedAtMs;
+		}
 	} catch {
+		createdAtMs = undefined;
 		updatedAtMs = undefined;
 	}
 
@@ -625,6 +661,7 @@ export function readFlashMobBoard(
 		truncated: boardRead.truncated,
 		liveTailOnly: Boolean(options.liveTail && boardRead.truncated),
 		plan,
+		createdAtMs,
 		updatedAtMs,
 	});
 }

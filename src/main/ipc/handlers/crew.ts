@@ -63,7 +63,7 @@ import type {
 	CrewRosterAction,
 	CrewSetupInstallOptions,
 } from '../../../shared/crew/types';
-import { getCrewService, type CrewService } from '../../crew/crew-service';
+import { getCrewService, onCrewServiceChanged, type CrewService } from '../../crew/crew-service';
 
 const LOG_CONTEXT = '[Crew]';
 
@@ -91,21 +91,66 @@ function isCrewEnabled(settingsStore: { get: (key: string) => unknown }): boolea
 	return resolveEncoreFeatures(settingsStore.get('encoreFeatures')).crew === true;
 }
 
-let activeEventCleanup: (() => void) | null = null;
+let activeRegistrationCleanup: (() => void) | null = null;
 
 /**
  * Register all Encore-gated `crew:*` IPC handlers and forward throttled state/setup events.
+ * Idempotent on re-register (removes prior handlers & subscriptions cleanly) and resilient to
+ * window reloads or late `CrewService` initialization.
  * Returns a cleanup function that detaches event subscriptions (used in tests/re-registration).
  */
 export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void {
 	const { settingsStore, safeSend } = deps;
 	const resolveService = deps.getService ?? getCrewService;
 
+	if (activeRegistrationCleanup) {
+		activeRegistrationCleanup();
+		activeRegistrationCleanup = null;
+	}
+
+	let disposed = false;
+	let attachedService: CrewService | null = null;
+	let currentEventUnsub: (() => void) | null = null;
+
+	const ensureEventForwarding = (candidate?: CrewService | null): void => {
+		if (disposed) return;
+		const current = candidate !== undefined ? candidate : resolveService();
+		if (!current) {
+			if (currentEventUnsub) {
+				currentEventUnsub();
+				currentEventUnsub = null;
+				attachedService = null;
+			}
+			return;
+		}
+		if (attachedService === current && currentEventUnsub) {
+			return;
+		}
+		if (currentEventUnsub) {
+			currentEventUnsub();
+			currentEventUnsub = null;
+		}
+		const unsubState = current.onChange((delta) => {
+			if (disposed || !isCrewEnabled(settingsStore)) return;
+			safeSend(CREW_IPC_EVENTS.stateChanged, delta);
+		});
+		const unsubProgress = current.onSetupProgress((event) => {
+			if (disposed || !isCrewEnabled(settingsStore)) return;
+			safeSend(CREW_IPC_EVENTS.setupProgress, event);
+		});
+		attachedService = current;
+		currentEventUnsub = () => {
+			unsubState();
+			unsubProgress();
+		};
+	};
+
 	const requireService = (): CrewService => {
 		const service = resolveService();
 		if (!service) {
 			throw new Error('CrewServiceUnavailable');
 		}
+		ensureEventForwarding(service);
 		return service;
 	};
 
@@ -117,6 +162,9 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 		const wrapped = withIpcErrorLogging(handlerOpts(operation), async (...args: TArgs) =>
 			handler(...args)
 		);
+		if (typeof ipcMain.removeHandler === 'function') {
+			ipcMain.removeHandler(channel);
+		}
 		// Encore gate runs OUTSIDE withIpcErrorLogging so `'CrewDisabled'` is never
 		// logged as an unexpected IPC error.
 		ipcMain.handle(channel, async (event, ...args: unknown[]): Promise<TResult> => {
@@ -186,6 +234,7 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	);
 	registerGated(CREW_IPC_CHANNELS.chaosDrill, 'chaosDrill', () => requireService().runChaosDrill());
 	registerGated(CREW_IPC_CHANNELS.refresh, 'refresh', () => requireService().refresh());
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setVisibility);
 	registerGated(
 		CREW_IPC_CHANNELS.setVisibility,
 		'setVisibility',
@@ -330,32 +379,27 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 		(req: CrewFederationSnapshotRequest) => requireService().getFederationPeerSnapshot(req)
 	);
 
-	// Forward throttled state deltas and setup progress events to renderer windows
-	if (activeEventCleanup) {
-		activeEventCleanup();
-		activeEventCleanup = null;
-	}
+	// Forward throttled state deltas and setup progress events to renderer windows,
+	// re-attaching automatically whenever the CrewService singleton is initialized or replaced.
+	ensureEventForwarding();
+	const unsubServiceChanges = onCrewServiceChanged((nextService) => {
+		ensureEventForwarding(deps.getService ? resolveService() : nextService);
+	});
 
-	const service = resolveService();
-	if (service) {
-		const unsubState = service.onChange((delta) => {
-			if (!isCrewEnabled(settingsStore)) return;
-			safeSend(CREW_IPC_EVENTS.stateChanged, delta);
-		});
-		const unsubProgress = service.onSetupProgress((event) => {
-			if (!isCrewEnabled(settingsStore)) return;
-			safeSend(CREW_IPC_EVENTS.setupProgress, event);
-		});
-		activeEventCleanup = () => {
-			unsubState();
-			unsubProgress();
-		};
-	}
-
-	return () => {
-		if (activeEventCleanup) {
-			activeEventCleanup();
-			activeEventCleanup = null;
+	const cleanup = (): void => {
+		if (disposed) return;
+		disposed = true;
+		unsubServiceChanges();
+		if (currentEventUnsub) {
+			currentEventUnsub();
+			currentEventUnsub = null;
+		}
+		attachedService = null;
+		if (activeRegistrationCleanup === cleanup) {
+			activeRegistrationCleanup = null;
 		}
 	};
+	activeRegistrationCleanup = cleanup;
+
+	return cleanup;
 }

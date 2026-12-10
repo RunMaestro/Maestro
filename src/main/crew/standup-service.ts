@@ -54,6 +54,7 @@ import {
 	type GroomingProcessManager,
 } from '../utils/context-groomer';
 import { resolveSynopsisProvider } from '../utils/director-notes-provider';
+import { pickFirstAvailableProvider } from '../../shared/directorNotesProvider';
 import { isCompartmentAllowed } from './analytics-engine';
 import type { CrewLocalPersonaRunRow } from './crew-cache-db';
 import {
@@ -87,6 +88,10 @@ export interface StandupAiPolishDeps {
 	agentDetector?: AgentDetector;
 	/** Optional provider override (defaults to `'auto'` via `resolveSynopsisProvider`). */
 	provider?: string;
+	/** Optional dynamic provider resolver for user/session agent configuration. */
+	resolveProvider?: () => Promise<string | null> | string | null;
+	/** Optional detected/configured user/session provider IDs used under `'auto'`. */
+	preferredProviders?: readonly string[];
 	modelId?: string;
 	timeoutMs?: number;
 	/** Injectable `groomContext` for deterministic tests. Defaults to canonical `groomContext`. */
@@ -341,23 +346,34 @@ export async function generateStandupDigest(
 	// Filter ledger efforts for enclave safety and completed count in window.
 	let regulatedWithheldCount = unified.reconciliation.regulatedEffortsWithheldCount;
 	let completedEfforts = 0;
+	const effortCompartmentById = new Map<
+		string,
+		{ enclaveId: string | null; compliancePosture: string | null }
+	>();
+	const workspaceCompartments = new Map<
+		string,
+		Array<{ enclaveId: string | null; compliancePosture: string | null }>
+	>();
 	if (input.ledger && input.ledger.ledgerStatus === 'connected') {
 		const teamsById = new Map(input.ledger.teams.map((t) => [t.teamId, t]));
 		for (const effort of input.ledger.efforts) {
 			const team = effort.teamId ? teamsById.get(effort.teamId) : undefined;
 			const effectiveEnclave = effort.enclaveId ?? team?.enclaveId ?? null;
 			const effectivePosture = team?.compliancePosture ?? null;
-			if (
-				!isCompartmentAllowed(
-					{ enclaveId: effectiveEnclave, compliancePosture: effectivePosture },
-					enclaveId
-				)
-			) {
+			const compartment = { enclaveId: effectiveEnclave, compliancePosture: effectivePosture };
+			effortCompartmentById.set(effort.effortId, compartment);
+			const existingCompartments = workspaceCompartments.get(effort.workspaceHash) ?? [];
+			existingCompartments.push(compartment);
+			workspaceCompartments.set(effort.workspaceHash, existingCompartments);
+
+			if (!isCompartmentAllowed(compartment, enclaveId)) {
 				regulatedWithheldCount += 1;
 				continue;
 			}
-			if (workspaceScope === 'current' && workspaceHash && effort.workspaceHash !== workspaceHash) {
-				continue;
+			if (workspaceScope === 'current') {
+				if (!workspaceHash || effort.workspaceHash !== workspaceHash) {
+					continue;
+				}
 			}
 			const effortTs = effort.updatedAtMs ?? effort.createdAtMs;
 			if (effortTs >= windowStartMs && effortTs <= windowEndMs) {
@@ -367,6 +383,35 @@ export async function generateStandupDigest(
 			}
 		}
 	}
+
+	const isRecordAllowedByEnclave = (record: {
+		enclaveId?: string | null;
+		effortId?: string | null;
+		workspaceHash?: string | null;
+	}): boolean => {
+		const explicitEnclave = record.enclaveId?.trim() || null;
+		if (explicitEnclave !== null) {
+			return isCompartmentAllowed(
+				{ enclaveId: explicitEnclave, compliancePosture: null },
+				enclaveId
+			);
+		}
+		if (record.effortId) {
+			const effortComp = effortCompartmentById.get(record.effortId);
+			if (effortComp) {
+				return isCompartmentAllowed(effortComp, enclaveId);
+			}
+		}
+		if (record.workspaceHash) {
+			const wsComps = workspaceCompartments.get(record.workspaceHash);
+			if (wsComps && wsComps.length > 0) {
+				return wsComps.some((c) => isCompartmentAllowed(c, enclaveId));
+			}
+		}
+		// Fail closed when an enclave compartment is active: commercial / untagged items
+		// must never leak into a regulated enclave standup even under `allWorkspaces`.
+		return enclaveId === null;
+	};
 
 	// Build top efforts (sorted deterministically by audited VV DESC, then title ASC).
 	const sortedEfforts = [...effortMap.values()].sort(
@@ -387,10 +432,21 @@ export async function generateStandupDigest(
 		};
 	});
 
-	// 2. Pushback items (scoped to workspace).
+	// 2. Pushback items (scoped to workspace & enclave compartment).
 	const scopedPushbacks = (input.pushbacks ?? []).filter((item) => {
-		if (workspaceScope === 'current' && workspaceHash && item.workspaceHash !== workspaceHash) {
+		if (
+			!isRecordAllowedByEnclave({
+				enclaveId: item.enclaveId,
+				effortId: item.effortId,
+				workspaceHash: item.workspaceHash,
+			})
+		) {
 			return false;
+		}
+		if (workspaceScope === 'current') {
+			if (!workspaceHash || item.workspaceHash !== workspaceHash) {
+				return false;
+			}
 		}
 		return true;
 	});
@@ -410,11 +466,21 @@ export async function generateStandupDigest(
 		safeGateHardBlock: p.safeGateHardBlock,
 	}));
 
-	// 3. Active Watchdog flags (unacknowledged alerts in scope).
+	// 3. Active Watchdog flags (unacknowledged alerts scoped to workspace & enclave compartment).
 	const scopedAlerts = (input.watchdogAlerts ?? []).filter((alert) => {
 		if (alert.acknowledged) return false;
-		if (workspaceScope === 'current' && workspaceHash && alert.workspaceId !== workspaceHash) {
+		if (
+			!isRecordAllowedByEnclave({
+				enclaveId: alert.enclaveId,
+				workspaceHash: alert.workspaceId,
+			})
+		) {
 			return false;
+		}
+		if (workspaceScope === 'current') {
+			if (!workspaceHash || alert.workspaceId !== workspaceHash) {
+				return false;
+			}
 		}
 		return true;
 	});
@@ -430,12 +496,23 @@ export async function generateStandupDigest(
 
 	// 4. Next Up slices from active tasks / graphs.
 	const scopedTasks = (input.tasks ?? []).filter((t) => {
-		if (workspaceScope === 'current' && workspaceHash && t.workspaceHash !== workspaceHash) {
+		if (
+			!isRecordAllowedByEnclave({
+				effortId: t.effortId,
+				workspaceHash: t.workspaceHash,
+			})
+		) {
 			return false;
+		}
+		if (workspaceScope === 'current') {
+			if (!workspaceHash || t.workspaceHash !== workspaceHash) {
+				return false;
+			}
 		}
 		return true;
 	});
 	const scopedTaskIds = new Set(scopedTasks.map((t) => t.taskId));
+	const hasExplicitTasksList = input.tasks !== undefined;
 	const nextUpSlices: CrewStandupNextSlice[] = [];
 	const seenSliceKeys = new Set<string>();
 	const pendingNodeStatuses = new Set([
@@ -447,13 +524,31 @@ export async function generateStandupDigest(
 		'blocked',
 	]);
 	for (const graph of input.graphs ?? []) {
-		if (
-			workspaceScope === 'current' &&
-			workspaceHash &&
-			scopedTaskIds.size > 0 &&
-			!scopedTaskIds.has(graph.taskId)
-		) {
-			continue;
+		if (workspaceScope === 'current') {
+			if (!workspaceHash) continue;
+			if (hasExplicitTasksList) {
+				// Fail closed when current workspace has 0 matching tasks (never leak other workspaces' slices).
+				if (!scopedTaskIds.has(graph.taskId)) {
+					continue;
+				}
+			} else if (
+				!graph.taskId.startsWith(`${workspaceHash}:`) &&
+				!graph.taskId.startsWith(`flashmob:${workspaceHash}:`)
+			) {
+				continue;
+			}
+		} else if (enclaveId !== null) {
+			if (hasExplicitTasksList && !scopedTaskIds.has(graph.taskId)) {
+				continue;
+			}
+			if (!hasExplicitTasksList) {
+				const matchedWs = Array.from(workspaceCompartments.keys()).find(
+					(ws) => graph.taskId.startsWith(`${ws}:`) || graph.taskId.startsWith(`flashmob:${ws}:`)
+				);
+				if (!matchedWs || !isRecordAllowedByEnclave({ workspaceHash: matchedWs })) {
+					continue;
+				}
+			}
 		}
 		for (const node of graph.nodes) {
 			if (pendingNodeStatuses.has(node.status)) {
@@ -617,6 +712,16 @@ export async function generateStandupDigest(
 				'AI polish unavailable in this runtime; returned $0 deterministic standup.';
 		} else {
 			let resolvedProvider = deps.provider && deps.provider !== 'auto' ? deps.provider : null;
+			if (!resolvedProvider && deps.resolveProvider) {
+				const dynamicPick = await deps.resolveProvider();
+				if (
+					typeof dynamicPick === 'string' &&
+					dynamicPick.trim().length > 0 &&
+					dynamicPick.trim() !== 'auto'
+				) {
+					resolvedProvider = dynamicPick.trim();
+				}
+			}
 			if (!resolvedProvider && deps.agentDetector) {
 				const resolved = await resolveSynopsisProvider('auto', deps.agentDetector);
 				if ('error' in resolved) {
@@ -625,8 +730,16 @@ export async function generateStandupDigest(
 					resolvedProvider = resolved.provider;
 				}
 			}
+			if (!resolvedProvider && deps.preferredProviders && deps.preferredProviders.length > 0) {
+				const cleaned = deps.preferredProviders
+					.map((p) => (typeof p === 'string' ? p.trim() : ''))
+					.filter((p) => p.length > 0 && p !== 'auto');
+				resolvedProvider = pickFirstAvailableProvider(cleaned) ?? cleaned[0] ?? null;
+			}
 			if (!resolvedProvider && deps.groomContextFn && !aiFallbackReason) {
-				resolvedProvider = 'claude-code';
+				// Pass `'auto'` instead of hardcoding `'claude-code'` so user/session
+				// provider adapters (Codex, Gemini, Grok, OpenCode, Local) resolve dynamically.
+				resolvedProvider = 'auto';
 			}
 
 			if (resolvedProvider && !aiFallbackReason) {

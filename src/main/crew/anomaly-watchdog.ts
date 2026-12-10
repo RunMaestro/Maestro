@@ -628,6 +628,7 @@ export class CrewAnomalyWatchdog {
 			stallDurationMs: validStallMs,
 			meter,
 			acknowledged: false,
+			...(input.enclaveId?.trim() ? { enclaveId: input.enclaveId.trim() } : {}),
 			emittedAtMs: nowMs,
 		};
 

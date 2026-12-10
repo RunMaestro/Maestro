@@ -716,6 +716,243 @@ describe('Phase 8A: Shift Handoff / Crew Standup Digest (Floor #9 Zero-Tool Isol
 		expect(digest.aiRequested).toBe(true);
 		expect(digest.aiFallbackReason).toContain('requireDisabledTools');
 	});
+
+	it('resolves Stage 2 AI polish provider dynamically under auto instead of hardcoding claude-code', async () => {
+		const capturedAgentTypes: string[] = [];
+		const validNarrativeResponse = JSON.stringify({
+			version: 1,
+			sections: [
+				{
+					kind: 'accomplishments',
+					title: 'Shipped',
+					items: [{ text: 'Dynamic provider polished standup summary.' }],
+				},
+			],
+		});
+
+		// 1. When agentDetector is supplied with only codex available, resolves to codex
+		const mockDetector = {
+			detectAgents: vi.fn(async () => [
+				{ id: 'claude-code', available: false },
+				{ id: 'codex', available: true },
+			]),
+			getAgent: vi.fn(),
+		};
+		const mockGroomCodex = vi.fn(async (opts) => {
+			capturedAgentTypes.push(opts.agentType);
+			return { response: validNarrativeResponse };
+		});
+		const codexDigest = await generateStandupDigest({
+			days: 7,
+			aiPolish: true,
+			workspaceHash: 'ws-alpha',
+			nowMs: NOW_MS,
+			aiPolishDeps: {
+				provider: 'auto',
+				agentDetector: mockDetector as never,
+				groomContextFn: mockGroomCodex,
+			},
+		});
+		expect(codexDigest.narrativeSource).toBe('ai_zero_tool');
+		expect(capturedAgentTypes).toEqual(['codex']);
+
+		// 2. When only groomContextFn is supplied (like local-inference adapter), passes 'auto' rather than hardcoding 'claude-code'
+		capturedAgentTypes.length = 0;
+		const mockGroomAuto = vi.fn(async (opts) => {
+			capturedAgentTypes.push(opts.agentType);
+			return { response: validNarrativeResponse };
+		});
+		const autoDigest = await generateStandupDigest({
+			days: 7,
+			aiPolish: true,
+			workspaceHash: 'ws-alpha',
+			nowMs: NOW_MS,
+			aiPolishDeps: {
+				groomContextFn: mockGroomAuto,
+			},
+		});
+		expect(autoDigest.narrativeSource).toBe('ai_zero_tool');
+		expect(capturedAgentTypes).toEqual(['auto']);
+
+		// 3. When preferredProviders lists gemini/grok/opencode, picks dynamically without claude-code
+		capturedAgentTypes.length = 0;
+		const preferredDigest = await generateStandupDigest({
+			days: 7,
+			aiPolish: true,
+			workspaceHash: 'ws-alpha',
+			nowMs: NOW_MS,
+			aiPolishDeps: {
+				preferredProviders: ['gemini', 'grok'],
+				groomContextFn: mockGroomAuto,
+			},
+		});
+		expect(preferredDigest.narrativeSource).toBe('ai_zero_tool');
+		expect(capturedAgentTypes).toEqual(['grok']);
+	});
+
+	it('returns empty nextUpSlices when workspaceScope is current and the current workspace has 0 tasks', async () => {
+		const otherWsTask = makePassingTask({
+			taskId: 'ws-other:active-sprint',
+			workspaceHash: 'ws-other',
+			status: 'running',
+			progressPct: 50,
+		});
+		const otherWsGraph = makePassingGraph({
+			taskId: 'ws-other:active-sprint',
+			overallProgressPct: 50,
+			nodes: [
+				{
+					...makePassingGraph().nodes[0],
+					id: 'slice-other-1',
+					status: 'working',
+					progressPct: 40,
+				},
+			],
+		});
+
+		const digest = await generateStandupDigest({
+			days: 7,
+			workspaceScope: 'current',
+			workspaceHash: 'ws-empty-current',
+			tasks: [otherWsTask],
+			graphs: [otherWsGraph],
+			nowMs: NOW_MS,
+		});
+
+		expect(digest.nextUpSlices).toEqual([]);
+		expect(digest.stats.queuedSlices).toBe(0);
+	});
+
+	it('filters pushbacks, watchdog alerts, and tasks strictly to the active enclaveId even alongside allWorkspaces', async () => {
+		const ledger = makeLedger({
+			efforts: [
+				makeEffort({
+					effortId: 'effort-comm',
+					workspaceHash: 'ws-comm',
+					teamId: 'team-comm',
+					enclaveId: null,
+				}),
+				makeEffort({
+					effortId: 'effort-gov-a',
+					workspaceHash: 'ws-gov-a',
+					teamId: 'team-gov-a',
+					enclaveId: 'gov-enclave-a',
+				}),
+				makeEffort({
+					effortId: 'effort-gov-b',
+					workspaceHash: 'ws-gov-b',
+					teamId: 'team-gov-b',
+					enclaveId: 'gov-enclave-b',
+				}),
+			],
+			teams: [
+				makeTeam({ teamId: 'team-comm', compliancePosture: 'commercial', enclaveId: null }),
+				makeTeam({
+					teamId: 'team-gov-a',
+					compliancePosture: 'itar',
+					enclaveId: 'gov-enclave-a',
+					isRegulated: true,
+				}),
+				makeTeam({
+					teamId: 'team-gov-b',
+					compliancePosture: 'cmmc',
+					enclaveId: 'gov-enclave-b',
+					isRegulated: true,
+				}),
+			],
+		});
+
+		const makePb = (
+			pushbackId: string,
+			workspaceHash: string,
+			effortId: string,
+			enclaveId?: string | null
+		): CrewPushbackItem => ({
+			pushbackId,
+			taskId: `${workspaceHash}:sprint`,
+			effortId,
+			workspaceHash,
+			workspaceLabel: workspaceHash,
+			personaId: 'edgelord',
+			severity: 'critical',
+			safeGateHardBlock: false,
+			title: `Pushback ${pushbackId}`,
+			askSummary: `Summary ${pushbackId}`,
+			recommendedCall: 'Review',
+			status: 'open',
+			resolutionReason: null,
+			resolutionSource: null,
+			enclaveId,
+			createdAtMs: NOW_MS - 3600_000,
+			resolvedAtMs: null,
+		});
+
+		const makeAlert = (
+			alertId: string,
+			workspaceId: string,
+			enclaveId?: string | null
+		): CrewBurnAnomalyAlert => ({
+			alertId,
+			runOrSliceKey: `slice-${alertId}`,
+			personaId: 'neckbeard',
+			workspaceId,
+			severity: 'critical',
+			triggeredRules: ['inv_llm_07_retry_loop'],
+			invLlm07Reason: `Alert ${alertId}`,
+			baselineN: 25,
+			baselineP50Billable: 10_000,
+			baselineEffectiveIqr: 4_000,
+			iqrThresholdBillable: 22_000,
+			p95ThresholdBillable: 25_000,
+			observedTurnBillable: 40_000,
+			attemptCount: 4,
+			stallDurationMs: null,
+			meter: {
+				runOrSliceKey: `slice-${alertId}`,
+				personaId: 'neckbeard',
+				workspaceId,
+				kTurns: 4,
+				elapsedActiveMs: 60_000,
+				observedBillableTokens: 40_000,
+				billableTokensPerMin: 40_000,
+				projectedNext3TurnsBillable: 30_000,
+				pricingStatus: 'unpriced_model',
+				estimatedCostUsd: null,
+				observedCostUsd: null,
+				costBurnRateUsdPerHr: null,
+				projectedNext3TurnsCostUsd: null,
+				updatedAtMs: NOW_MS,
+			},
+			acknowledged: false,
+			enclaveId,
+			emittedAtMs: NOW_MS - 3600_000,
+		});
+
+		const digest = await generateStandupDigest({
+			days: 7,
+			allWorkspaces: true,
+			enclaveId: 'gov-enclave-a',
+			ledger,
+			pushbacks: [
+				makePb('pb-comm', 'ws-comm', 'effort-comm'),
+				makePb('pb-untagged', 'ws-local-only', 'effort-unknown'),
+				makePb('pb-gov-a', 'ws-gov-a', 'effort-gov-a', 'gov-enclave-a'),
+				makePb('pb-gov-b', 'ws-gov-b', 'effort-gov-b', 'gov-enclave-b'),
+			],
+			watchdogAlerts: [
+				makeAlert('alert-comm', 'ws-comm'),
+				makeAlert('alert-local', 'ws-local-only'),
+				makeAlert('alert-gov-a', 'ws-gov-a', 'gov-enclave-a'),
+				makeAlert('alert-gov-b', 'ws-gov-b', 'gov-enclave-b'),
+			],
+			nowMs: NOW_MS,
+		});
+
+		expect(digest.openPushbackItems.map((p) => p.pushbackId)).toEqual(['pb-gov-a']);
+		expect(digest.stats.openPushbacks).toBe(1);
+		expect(digest.activeWatchdogFlags.map((a) => a.alertId)).toEqual(['alert-gov-a']);
+		expect(digest.stats.activeAnomalies).toBe(1);
+	});
 });
 
 describe('Phase 8A: Executive Impact Review & Crew Yearbook Generator', () => {

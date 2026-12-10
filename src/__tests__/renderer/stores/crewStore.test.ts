@@ -773,4 +773,192 @@ describe('crewStore', () => {
 		expect(step14.sequenceSteps).toHaveLength(14);
 		expect(step14.sequenceSteps[13].stepIndex).toBe(14);
 	});
+
+	it('guards loadSnapshot, loadTaskGraph, loadDossier, and selectFederationPeer with monotonic sequence checks against out-of-order responses', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		// 1. loadTaskGraph: stale response #1 resolves AFTER newer response #2 -> #2 wins
+		let resolveGraph1!: (g: CrewGraphModel) => void;
+		let resolveGraph2!: (g: CrewGraphModel) => void;
+		bridge.getTaskGraph
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewGraphModel>((r) => {
+						resolveGraph1 = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewGraphModel>((r) => {
+						resolveGraph2 = r;
+					})
+			);
+		const pGraph1 = useCrewStore.getState().loadTaskGraph('task-old', null);
+		const pGraph2 = useCrewStore.getState().loadTaskGraph('task-new', null);
+		resolveGraph2(makeGraph('task-new'));
+		await pGraph2;
+		resolveGraph1(makeGraph('task-old'));
+		await pGraph1;
+		expect(useCrewStore.getState().graph?.taskId).toBe('task-new');
+
+		// 2. loadDossier: stale response #1 resolves AFTER newer response #2 -> #2 wins
+		let resolveDos1!: (d: CrewDossier) => void;
+		let resolveDos2!: (d: CrewDossier) => void;
+		bridge.getDossier
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewDossier>((r) => {
+						resolveDos1 = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewDossier>((r) => {
+						resolveDos2 = r;
+					})
+			);
+		const pDos1 = useCrewStore.getState().loadDossier('hipster');
+		const pDos2 = useCrewStore.getState().loadDossier('neckbeard');
+		resolveDos2(makeDossier('neckbeard'));
+		await pDos2;
+		resolveDos1(makeDossier('hipster'));
+		await pDos1;
+		expect(useCrewStore.getState().dossier?.profile.id).toBe('neckbeard');
+
+		// 3. selectFederationPeer: stale response for peer-old resolves AFTER peer-new -> peer-new wins
+		let resolvePeer1!: (s: CrewFederationPeerSnapshot) => void;
+		let resolvePeer2!: (s: CrewFederationPeerSnapshot) => void;
+		bridge.getFederationSnapshot
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewFederationPeerSnapshot>((r) => {
+						resolvePeer1 = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewFederationPeerSnapshot>((r) => {
+						resolvePeer2 = r;
+					})
+			);
+		const pPeer1 = useCrewStore.getState().selectFederationPeer('peer-old');
+		const pPeer2 = useCrewStore.getState().selectFederationPeer('peer-new');
+		resolvePeer2({
+			peerId: 'peer-new',
+			hostLabel: 'new-host',
+			roster: [],
+			tasks: [],
+			graphsByTaskId: {},
+			fetchedAtMs: 2000,
+		} as unknown as CrewFederationPeerSnapshot);
+		await pPeer2;
+		resolvePeer1({
+			peerId: 'peer-old',
+			hostLabel: 'old-host',
+			roster: [],
+			tasks: [],
+			graphsByTaskId: {},
+			fetchedAtMs: 1000,
+		} as unknown as CrewFederationPeerSnapshot);
+		await pPeer1;
+		expect(useCrewStore.getState().federationSnapshot?.peerId).toBe('peer-new');
+
+		// 4. loadSnapshot: stale snapshot #1 resolves AFTER snapshot #2 -> #2 wins
+		let resolveTasks1!: (t: CrewTaskSession[]) => void;
+		let resolveTasks2!: (t: CrewTaskSession[]) => void;
+		bridge.listTasks
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewTaskSession[]>((r) => {
+						resolveTasks1 = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewTaskSession[]>((r) => {
+						resolveTasks2 = r;
+					})
+			);
+		useCrewStore.setState({ settings: makeSettings() });
+		const pSnap1 = useCrewStore.getState().loadSnapshot();
+		const pSnap2 = useCrewStore.getState().loadSnapshot();
+		resolveTasks2([makeTask('task-latest')]);
+		await pSnap2;
+		resolveTasks1([makeTask('task-stale')]);
+		await pSnap1;
+		expect(useCrewStore.getState().tasks.map((t) => t.taskId)).toEqual(['task-latest']);
+	});
+
+	it('hydrates persisted workspaceScope & defaultWindowMode in loadSnapshot(), invalidates caches on setWorkspaceScope & visibility resume, and enriches pinHighlight', async () => {
+		const { bridge } = createMockCrewBridge();
+		bridge.getSettings.mockResolvedValue(
+			makeSettings({ workspaceScope: 'all', defaultWindowMode: 'calendar' })
+		);
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		// 1. Initial loadSnapshot hydrates persisted workspaceScope='all' and defaultWindowMode='calendar'
+		await useCrewStore.getState().loadSnapshot();
+		expect(useCrewStore.getState().workspaceScope).toBe('all');
+		expect(useCrewStore.getState().dossierWindowMode).toBe('calendar');
+		expect(bridge.listTasks).toHaveBeenLastCalledWith(
+			expect.objectContaining({ workspaceScope: 'all' })
+		);
+
+		// 2. applyRosterAction('pinHighlight') forwards active windowMode and workspaceScopeKey
+		bridge.applyRosterAction.mockClear();
+		await useCrewStore.getState().applyRosterAction({
+			action: 'pinHighlight',
+			personaId: 'neckbeard',
+			horizon: 'week',
+			candidateId: 'cand-9',
+		});
+		expect(bridge.applyRosterAction).toHaveBeenCalledWith(
+			expect.objectContaining({
+				action: 'pinHighlight',
+				windowMode: 'calendar',
+				workspaceScope: 'all',
+				workspaceScopeKey: 'all',
+			})
+		);
+
+		// 3. setWorkspaceScope invalidates dependent caches and triggers reload
+		useCrewStore.setState({
+			dossier: makeDossier('neckbeard'),
+			selectedPersonaId: 'neckbeard',
+			graph: makeGraph('task-1'),
+			pushbacks: [
+				{
+					pushbackId: 'stale-pb',
+					personaId: 'neckbeard',
+					severity: 'critical',
+					status: 'open',
+					createdAtMs: 1,
+				} as unknown as CrewPushbackItem,
+			],
+		});
+		bridge.listPushbacks.mockClear();
+		bridge.getMeter.mockClear();
+		bridge.getDossier.mockClear();
+		useCrewStore.getState().setWorkspaceScope('current');
+		expect(useCrewStore.getState().workspaceScope).toBe('current');
+		expect(useCrewStore.getState().graph).toBeNull();
+		expect(useCrewStore.getState().dossier).toBeNull();
+		expect(useCrewStore.getState().pushbacks).toEqual([]);
+		expect(bridge.listPushbacks).toHaveBeenCalledTimes(1);
+		expect(bridge.getMeter).toHaveBeenCalledTimes(1);
+		expect(bridge.getDossier).toHaveBeenCalledTimes(1);
+
+		// 4. Resuming from visibility pause refreshes snapshot, dossier, pushbacks, and meter
+		await useCrewStore.getState().setVisibility(true);
+		bridge.getStatus.mockClear();
+		bridge.getDossier.mockClear();
+		bridge.listPushbacks.mockClear();
+		bridge.getMeter.mockClear();
+		await useCrewStore.getState().setVisibility(false);
+		expect(bridge.getStatus).toHaveBeenCalledTimes(1);
+		expect(bridge.getDossier).toHaveBeenCalledTimes(1);
+		expect(bridge.listPushbacks).toHaveBeenCalledTimes(1);
+		expect(bridge.getMeter).toHaveBeenCalledTimes(1);
+	});
 });

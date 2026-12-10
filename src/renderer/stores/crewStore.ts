@@ -76,6 +76,12 @@ export interface CrewPokeBubble {
 const CREW_FLOATING_KEY = 'maestro.crew.floating';
 const CREW_FLOAT_POS_KEY = 'maestro.crew.floatingPosition';
 
+// Monotonic request sequence counters so out-of-order IPC responses never overwrite newer state.
+let snapshotReqSeq = 0;
+let taskGraphReqSeq = 0;
+let dossierReqSeq = 0;
+let federationPeerReqSeq = 0;
+
 function isCrewChoreographyLayout(value: unknown): value is CrewChoreographyLayout {
 	return (
 		typeof value === 'string' && (CREW_CHOREOGRAPHY_LAYOUTS as readonly string[]).includes(value)
@@ -837,7 +843,7 @@ export interface CrewStoreState {
 	setDossierWindowMode: (mode: CrewWindowMode) => void;
 
 	// IPC actions
-	loadSnapshot: () => Promise<void>;
+	loadSnapshot: (options?: { preserveScope?: boolean }) => Promise<void>;
 	loadTaskGraph: (taskId: string, atStep?: number | null) => Promise<void>;
 	loadDossier: (
 		personaId: string,
@@ -1012,7 +1018,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		if (taskId) {
 			void get().loadTaskGraph(taskId, null);
 		} else {
-			set({ graph: null, graphError: null });
+			taskGraphReqSeq += 1;
+			set({ graph: null, graphLoading: false, graphError: null });
 		}
 	},
 
@@ -1055,13 +1062,29 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setWorkspaceScope: (scope) => {
-		set({ workspaceScope: scope });
-		void get().loadSnapshot();
+		const prev = get();
+		taskGraphReqSeq += 1;
+		dossierReqSeq += 1;
+		set({
+			workspaceScope: scope,
+			selectedNodeId: null,
+			atStep: null,
+			graph: prev.sampleRunActive ? prev.graph : null,
+			graphLoading: false,
+			graphError: null,
+			dossier: null,
+			dossierError: null,
+			pushbacks: [],
+			meterSnapshot: null,
+		});
+		void get().loadSnapshot({ preserveScope: true });
 		const state = get();
 		const dossierId = state.dossierModalPersonaId ?? state.selectedPersonaId;
 		if (dossierId) {
 			void get().loadDossier(dossierId);
 		}
+		void get().loadPushbacks();
+		void get().loadMeter();
 	},
 
 	setWorkspaceHash: (hash) => {
@@ -1106,6 +1129,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 
 	setSampleRunActive: (active) => {
 		if (active) {
+			taskGraphReqSeq += 1;
 			const sampleTask = buildSampleCrewTask();
 			set({
 				sampleRunActive: true,
@@ -1113,6 +1137,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				atStep: null,
 				selectedNodeId: null,
 				graph: buildSampleCrewGraph(null),
+				graphLoading: false,
 				graphError: null,
 			});
 		} else {
@@ -1155,25 +1180,64 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		}
 	},
 
-	loadSnapshot: async () => {
+	loadSnapshot: async (options) => {
 		const bridge = getCrewBridge();
 		if (!bridge) {
 			set({ loading: false });
 			return;
 		}
-		const { workspaceScope, workspaceHash, selectedTaskId, sampleRunActive } = get();
+		const reqSeq = ++snapshotReqSeq;
+		const {
+			workspaceScope: initialScope,
+			workspaceHash,
+			selectedTaskId,
+			sampleRunActive,
+			settings: existingSettings,
+		} = get();
+		const shouldHydrateSettings = existingSettings === null && options?.preserveScope !== true;
 		set({ loading: true, error: null });
 		try {
-			const [status, roster, tasks, settings, banterHistory] = await Promise.all([
-				bridge.getStatus({ workspaceScope, workspaceHash }),
-				bridge.getRoster({ workspaceScope, workspaceHash }),
-				bridge.listTasks({ workspaceScope, workspaceHash, limit: 50 }),
-				bridge.getSettings(),
-				bridge.getBanterHistory({ limit: 25 }),
-			]);
+			const [initialStatus, initialRoster, initialTasks, settings, banterHistory] =
+				await Promise.all([
+					bridge.getStatus({ workspaceScope: initialScope, workspaceHash }),
+					bridge.getRoster({ workspaceScope: initialScope, workspaceHash }),
+					bridge.listTasks({ workspaceScope: initialScope, workspaceHash, limit: 50 }),
+					bridge.getSettings(),
+					bridge.getBanterHistory({ limit: 25 }),
+				]);
+			if (reqSeq !== snapshotReqSeq) return;
 
-			const nextSelectedTaskId = sampleRunActive
-				? selectedTaskId
+			let status = initialStatus;
+			let roster = initialRoster;
+			let tasks = initialTasks;
+
+			let effectiveScope = initialScope;
+			let hydratedWindowMode: CrewWindowMode | undefined;
+			if (shouldHydrateSettings && settings) {
+				if (settings.workspaceScope === 'all' || settings.workspaceScope === 'current') {
+					effectiveScope = settings.workspaceScope;
+				}
+				if (settings.defaultWindowMode === 'calendar' || settings.defaultWindowMode === 'rolling') {
+					hydratedWindowMode = settings.defaultWindowMode;
+				}
+				if (effectiveScope !== initialScope) {
+					const reScopedHash = get().workspaceHash;
+					[status, roster, tasks] = await Promise.all([
+						bridge.getStatus({ workspaceScope: effectiveScope, workspaceHash: reScopedHash }),
+						bridge.getRoster({ workspaceScope: effectiveScope, workspaceHash: reScopedHash }),
+						bridge.listTasks({
+							workspaceScope: effectiveScope,
+							workspaceHash: reScopedHash,
+							limit: 50,
+						}),
+					]);
+					if (reqSeq !== snapshotReqSeq) return;
+				}
+			}
+
+			const liveState = get();
+			const effectiveSelectedTaskId = liveState.sampleRunActive
+				? liveState.selectedTaskId
 				: selectedTaskId && tasks.some((t) => t.taskId === selectedTaskId)
 					? selectedTaskId
 					: (tasks[0]?.taskId ?? null);
@@ -1193,19 +1257,23 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 					dossier: syncedDossier,
 					tasks,
 					settings,
+					...(shouldHydrateSettings ? { workspaceScope: effectiveScope } : {}),
+					...(hydratedWindowMode ? { dossierWindowMode: hydratedWindowMode } : {}),
 					banterHistory,
-					selectedTaskId: nextSelectedTaskId,
+					selectedTaskId: effectiveSelectedTaskId,
 					loading: false,
 					error: null,
 				};
 			});
 
-			if (!sampleRunActive && nextSelectedTaskId) {
-				await get().loadTaskGraph(nextSelectedTaskId, get().atStep);
-			} else if (!sampleRunActive) {
-				set({ graph: null, graphError: null });
+			if (!sampleRunActive && !get().sampleRunActive && effectiveSelectedTaskId) {
+				await get().loadTaskGraph(effectiveSelectedTaskId, get().atStep);
+			} else if (!sampleRunActive && !get().sampleRunActive) {
+				taskGraphReqSeq += 1;
+				set({ graph: null, graphLoading: false, graphError: null });
 			}
 		} catch (err) {
+			if (reqSeq !== snapshotReqSeq) return;
 			set({
 				loading: false,
 				error: err instanceof Error ? err.message : String(err),
@@ -1215,11 +1283,13 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 
 	loadTaskGraph: async (taskId, atStep) => {
 		if (get().sampleRunActive && taskId === 'sample-flashmob-preview') {
+			taskGraphReqSeq += 1;
 			set({ graph: buildSampleCrewGraph(atStep ?? null), graphLoading: false, graphError: null });
 			return;
 		}
 		const bridge = getCrewBridge();
 		if (!bridge) return;
+		const reqSeq = ++taskGraphReqSeq;
 		const effectiveStep = atStep === undefined ? get().atStep : atStep;
 		set({ graphLoading: true, graphError: null });
 		try {
@@ -1228,8 +1298,10 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				atStep: effectiveStep ?? undefined,
 				sanitized: get().sanitizedShareMode,
 			});
+			if (reqSeq !== taskGraphReqSeq) return;
 			set({ graph, graphLoading: false, graphError: null });
 		} catch (err) {
+			if (reqSeq !== taskGraphReqSeq) return;
 			set({
 				graphLoading: false,
 				graphError: err instanceof Error ? err.message : String(err),
@@ -1240,6 +1312,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	loadDossier: async (personaId, horizon, windowMode) => {
 		const bridge = getCrewBridge();
 		if (!bridge) return;
+		const reqSeq = ++dossierReqSeq;
 		const state = get();
 		const nextHorizon = horizon ?? state.dossierHorizon;
 		const nextMode = windowMode ?? state.dossierWindowMode;
@@ -1253,6 +1326,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				workspaceHash: state.workspaceHash,
 				sanitized: state.sanitizedShareMode,
 			});
+			if (reqSeq !== dossierReqSeq) return;
 			set({
 				dossier,
 				dossierHorizon: nextHorizon,
@@ -1261,6 +1335,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 				dossierError: null,
 			});
 		} catch (err) {
+			if (reqSeq !== dossierReqSeq) return;
 			set({
 				dossierLoading: false,
 				dossierError: err instanceof Error ? err.message : String(err),
@@ -1302,7 +1377,20 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const bridge = getCrewBridge();
 		if (!bridge) return null;
 		try {
-			const updatedProfile = await bridge.applyRosterAction(action);
+			const state = get();
+			const enrichedAction: CrewRosterAction =
+				action.action === 'pinHighlight'
+					? {
+							...action,
+							windowMode: action.windowMode ?? state.dossierWindowMode,
+							workspaceScope: action.workspaceScope ?? state.workspaceScope,
+							workspaceHash: action.workspaceHash ?? state.workspaceHash,
+							workspaceScopeKey:
+								action.workspaceScopeKey ??
+								(state.workspaceScope === 'all' ? 'all' : (state.workspaceHash ?? 'current')),
+						}
+					: action;
+			const updatedProfile = await bridge.applyRosterAction(enrichedAction);
 			set((prev) => ({
 				roster: prev.roster.some((p) => p.id === updatedProfile.id)
 					? prev.roster.map((p) => (p.id === updatedProfile.id ? updatedProfile : p))
@@ -1489,6 +1577,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	setVisibility: async (paused) => {
+		const wasPaused = get().visibilityPaused;
 		set({ visibilityPaused: paused });
 		const bridge = getCrewBridge();
 		if (!bridge?.setVisibility) return;
@@ -1496,6 +1585,17 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			await bridge.setVisibility({ paused });
 		} catch {
 			// Ignore when Crew is disabled or preload lacks setVisibility.
+		}
+		if (wasPaused && !paused && !get().visibilityPaused) {
+			// Refresh stale caches upon resuming from hidden/blurred visibility pause.
+			const state = get();
+			void state.loadSnapshot({ preserveScope: true });
+			const dossierId = state.dossierModalPersonaId ?? state.selectedPersonaId;
+			if (dossierId) {
+				void state.loadDossier(dossierId);
+			}
+			void state.loadPushbacks();
+			void state.loadMeter();
 		}
 	},
 
@@ -1817,6 +1917,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	},
 
 	selectFederationPeer: async (peerId) => {
+		const reqSeq = ++federationPeerReqSeq;
 		if (!peerId) {
 			set({ selectedPeerId: null, federationSnapshot: null, federationLoading: false });
 			return null;
@@ -1824,14 +1925,18 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		set({ selectedPeerId: peerId, federationLoading: true });
 		const bridge = getCrewBridge();
 		if (!bridge?.getFederationSnapshot) {
-			set({ federationLoading: false });
+			if (reqSeq === federationPeerReqSeq) {
+				set({ federationLoading: false });
+			}
 			return null;
 		}
 		try {
 			const snapshot = await bridge.getFederationSnapshot({ peerId });
+			if (reqSeq !== federationPeerReqSeq) return get().federationSnapshot;
 			set({ federationSnapshot: snapshot, federationLoading: false });
 			return snapshot;
 		} catch {
+			if (reqSeq !== federationPeerReqSeq) return get().federationSnapshot;
 			set({ federationLoading: false });
 			return get().federationSnapshot;
 		}

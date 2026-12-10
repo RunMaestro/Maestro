@@ -519,11 +519,16 @@ export function createCrewSynthesizer(deps: CreateCrewSynthesizerDeps): {
 					? settings.spotlightProvider
 					: options.agentType;
 			if (!agentType || agentType === 'auto') {
-				const resolved = await resolveSynopsisProvider('auto', detector);
-				if ('error' in resolved) {
-					throw new Error(resolved.error);
+				const zeroTool = resolveCliZeroToolAgent('auto');
+				if (zeroTool) {
+					agentType = zeroTool.id;
+				} else {
+					const resolved = await resolveSynopsisProvider('auto', detector);
+					if ('error' in resolved) {
+						throw new Error(resolved.error);
+					}
+					agentType = resolved.provider;
 				}
-				agentType = resolved.provider;
 			}
 			const result = await groomContext(
 				{

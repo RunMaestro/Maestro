@@ -227,7 +227,8 @@ export interface CrewWatchdogCooldownRow {
 interface CrewMigration {
 	version: number;
 	description: string;
-	sql: string;
+	sql?: string;
+	apply?: (db: Database.Database) => void;
 }
 
 const CREW_CACHE_MIGRATIONS: readonly CrewMigration[] = [
@@ -457,10 +458,19 @@ CREATE INDEX IF NOT EXISTS idx_crew_persona_pack_opt_ins_plugin ON crew_persona_
 		version: 4,
 		description:
 			'Task-linked reward context & Crew reinforcement receipts on crew_commendations (INV-CREW-FUN-01 isolated)',
-		sql: `
-ALTER TABLE crew_commendations ADD COLUMN task_title TEXT;
-ALTER TABLE crew_commendations ADD COLUMN reinforcement_json TEXT;
-`,
+		apply: (db: Database.Database) => {
+			const existingCols = new Set(
+				(db.prepare('PRAGMA table_info(crew_commendations)').all() as Array<{ name: string }>).map(
+					(col) => col.name
+				)
+			);
+			if (!existingCols.has('task_title')) {
+				db.exec('ALTER TABLE crew_commendations ADD COLUMN task_title TEXT;');
+			}
+			if (!existingCols.has('reinforcement_json')) {
+				db.exec('ALTER TABLE crew_commendations ADD COLUMN reinforcement_json TEXT;');
+			}
+		},
 	},
 ];
 
@@ -555,41 +565,62 @@ export class CrewCacheDB {
 
 		const openAndConfigure = (): Database.Database => {
 			const handle = new Database(this.dbPath, { timeout: CREW_CACHE_BUSY_TIMEOUT_MS });
-			handle.pragma(`busy_timeout = ${CREW_CACHE_BUSY_TIMEOUT_MS}`);
-			handle.pragma('journal_mode = WAL');
-			handle.pragma('foreign_keys = ON');
-			const quickCheck = handle.pragma('quick_check', { simple: true }) as string;
-			if (quickCheck !== 'ok') {
-				handle.close();
-				const err = Object.assign(new Error(`SQLite quick_check failed: ${quickCheck}`), {
-					code: 'SQLITE_CORRUPT',
-				});
+			try {
+				handle.pragma(`busy_timeout = ${CREW_CACHE_BUSY_TIMEOUT_MS}`);
+				handle.pragma('journal_mode = WAL');
+				handle.pragma('foreign_keys = ON');
+				const quickCheck = handle.pragma('quick_check', { simple: true }) as string;
+				if (quickCheck !== 'ok') {
+					const err = Object.assign(new Error(`SQLite quick_check failed: ${quickCheck}`), {
+						code: 'SQLITE_CORRUPT',
+					});
+					throw err;
+				}
+				return handle;
+			} catch (err) {
+				try {
+					if (handle.open) {
+						handle.close();
+					}
+				} catch {
+					// Best-effort close on failed open/configure
+				}
 				throw err;
 			}
-			return handle;
 		};
 
 		try {
 			this.db = openAndConfigure();
 		} catch (err) {
 			if (!isSqliteCorruptionError(err)) {
+				this.close();
 				throw err;
 			}
 			corruptedBackupPath = quarantineCorruptCacheFile(this.dbPath);
 			wasRecoveredFromCorruption = true;
-			this.db = openAndConfigure();
+			try {
+				this.db = openAndConfigure();
+			} catch (reopenErr) {
+				this.close();
+				throw reopenErr;
+			}
 		}
 
-		const schemaVersion = this.runMigrations(this.db);
-		applySecureFilePermissions(this.dbPath);
+		try {
+			const schemaVersion = this.runMigrations(this.db);
+			applySecureFilePermissions(this.dbPath);
 
-		this.initInfo = {
-			dbPath: this.dbPath,
-			schemaVersion,
-			wasRecoveredFromCorruption,
-			corruptedBackupPath,
-		};
-		return this.initInfo;
+			this.initInfo = {
+				dbPath: this.dbPath,
+				schemaVersion,
+				wasRecoveredFromCorruption,
+				corruptedBackupPath,
+			};
+			return this.initInfo;
+		} catch (err) {
+			this.close();
+			throw err;
+		}
 	}
 
 	/** Synchronously close the cache handle (required for zero-leak `stopAll()`). */
@@ -613,32 +644,38 @@ export class CrewCacheDB {
 	}
 
 	private runMigrations(db: Database.Database): number {
-		db.exec(`
-			CREATE TABLE IF NOT EXISTS _migrations (
-				version INTEGER PRIMARY KEY,
-				description TEXT NOT NULL,
-				applied_at_ms INTEGER NOT NULL
-			);
-		`);
+		// Serialize schema inspection + DDL inside BEGIN IMMEDIATE so concurrent Desktop + CLI
+		// startup never races on ALTER TABLE ADD COLUMN.
+		const runAllImmediate = db.transaction(() => {
+			db.exec(`
+				CREATE TABLE IF NOT EXISTS _migrations (
+					version INTEGER PRIMARY KEY,
+					description TEXT NOT NULL,
+					applied_at_ms INTEGER NOT NULL
+				);
+			`);
 
-		const appliedRows = db.prepare('SELECT version FROM _migrations').all() as Array<{
-			version: number;
-		}>;
-		const applied = new Set(appliedRows.map((r) => r.version));
+			const appliedRows = db.prepare('SELECT version FROM _migrations').all() as Array<{
+				version: number;
+			}>;
+			const applied = new Set(appliedRows.map((r) => r.version));
 
-		for (const migration of CREW_CACHE_MIGRATIONS) {
-			if (applied.has(migration.version)) continue;
-			const applyTx = db.transaction(() => {
-				db.exec(migration.sql);
+			for (const migration of CREW_CACHE_MIGRATIONS) {
+				if (applied.has(migration.version)) continue;
+				if (migration.apply) {
+					migration.apply(db);
+				} else if (migration.sql) {
+					db.exec(migration.sql);
+				}
 				db.prepare(
-					'INSERT INTO _migrations (version, description, applied_at_ms) VALUES (?, ?, ?)'
+					'INSERT OR IGNORE INTO _migrations (version, description, applied_at_ms) VALUES (?, ?, ?)'
 				).run(migration.version, migration.description, Date.now());
 				db.prepare(
 					'INSERT INTO _meta (key, value) VALUES (?, ?) ON CONFLICT(key) DO UPDATE SET value = excluded.value'
 				).run('schema_version', String(migration.version));
-			});
-			applyTx();
-		}
+			}
+		});
+		runAllImmediate.immediate();
 
 		return this.getSchemaVersion();
 	}
@@ -732,10 +769,7 @@ export class CrewCacheDB {
 	// Local Persona Runs (`crew_persona_runs_local`)
 	// -----------------------------------------------------------------------
 
-	upsertLocalPersonaRun(row: CrewLocalPersonaRunRow): void {
-		this.database
-			.prepare(
-				`INSERT INTO crew_persona_runs_local (
+	private static readonly UPSERT_LOCAL_PERSONA_RUN_SQL = `INSERT INTO crew_persona_runs_local (
 					local_run_id, task_id, idempotency_key, persona_id, workspace_hash, workspace_label,
 					effort_id, effort_label, flashmob_slug, slice_id, summary, source_tier, workflow_mode,
 					accepted_by, tokens_input, tokens_output, tokens_cache_read, tokens_cache_write,
@@ -781,13 +815,33 @@ export class CrewCacheDB {
 					root_causes_resolved = excluded.root_causes_resolved,
 					live_glass_proofs = excluded.live_glass_proofs,
 					open_critical_risks = excluded.open_critical_risks,
-					receipts_json = excluded.receipts_json`
-			)
-			.run({
-				...row,
-				gatePassed: row.gatePassed ? 1 : 0,
-				isRetryChurn: row.isRetryChurn ? 1 : 0,
-			});
+					receipts_json = excluded.receipts_json`;
+
+	upsertLocalPersonaRun(row: CrewLocalPersonaRunRow): void {
+		this.database.prepare(CrewCacheDB.UPSERT_LOCAL_PERSONA_RUN_SQL).run({
+			...row,
+			gatePassed: row.gatePassed ? 1 : 0,
+			isRetryChurn: row.isRetryChurn ? 1 : 0,
+		});
+	}
+
+	/** Batch-upsert local persona runs inside a single SQLite transaction. */
+	upsertLocalPersonaRunsBatch(rows: readonly CrewLocalPersonaRunRow[]): number {
+		if (rows.length === 0) return 0;
+		const stmt = this.database.prepare(CrewCacheDB.UPSERT_LOCAL_PERSONA_RUN_SQL);
+		const runBatch = this.database.transaction((batch: readonly CrewLocalPersonaRunRow[]) => {
+			let written = 0;
+			for (const row of batch) {
+				stmt.run({
+					...row,
+					gatePassed: row.gatePassed ? 1 : 0,
+					isRetryChurn: row.isRetryChurn ? 1 : 0,
+				});
+				written += 1;
+			}
+			return written;
+		});
+		return runBatch(rows);
 	}
 
 	listLocalPersonaRuns(
@@ -856,89 +910,89 @@ export class CrewCacheDB {
 	}
 
 	/**
-	 * Aggregate locally persisted per-agent Verified Value Units (VVU) stats across projects & runs.
-	 * Uses `crew_persona_runs_local` so every agent's historical VVU, run count, distinct project
-	 * count, and chronological per-run VVU sparkline persist across restarts and workspace switches.
+	 * Aggregate locally persisted per-agent Verified Value Units (VVU) stats across projects & runs
+	 * directly in SQL (`GROUP BY` + bounded per-persona window for sparkline points).
 	 */
 	getPersonaVvuSummaryMap(
 		filter: { workspaceHash?: string; maxSparklinePoints?: number } = {}
 	): Record<string, CrewPersonaVvuStats> {
-		const conditions: string[] = [];
+		const conditions: string[] = ["TRIM(persona_id) <> ''"];
 		const params: unknown[] = [];
 		if (filter.workspaceHash) {
 			conditions.push('workspace_hash = ?');
 			params.push(filter.workspaceHash);
 		}
-		const where = conditions.length > 0 ? `WHERE ${conditions.join(' AND ')}` : '';
+		const where = `WHERE ${conditions.join(' AND ')}`;
 		const maxPoints = Math.max(2, Math.min(filter.maxSparklinePoints ?? 12, 32));
 
-		const rows = this.database
+		const aggregateRows = this.database
 			.prepare(
-				`SELECT persona_id, workspace_hash, verified_value_vv, gate_passed, is_retry_churn, created_at_ms
+				`SELECT
+					LOWER(TRIM(persona_id)) AS persona_id,
+					COUNT(*) AS runs_count,
+					ROUND(SUM(
+						CASE
+							WHEN gate_passed = 1 AND is_retry_churn = 0 AND verified_value_vv > 0
+							THEN ROUND(verified_value_vv, 2)
+							ELSE 0
+						END
+					), 2) AS total_vvu,
+					COUNT(DISTINCT CASE WHEN TRIM(workspace_hash) <> '' THEN TRIM(workspace_hash) END) AS projects_count,
+					MAX(created_at_ms) AS last_run_at_ms
 				FROM crew_persona_runs_local
 				${where}
-				ORDER BY created_at_ms ASC`
+				GROUP BY LOWER(TRIM(persona_id))`
 			)
 			.all(...params) as Array<Record<string, unknown>>;
 
-		const accMap = new Map<
-			string,
-			{
-				totalVvu: number;
-				runsCount: number;
-				projects: Set<string>;
-				runVvuSeries: number[];
-				lastRunAtMs: number | null;
-			}
-		>();
+		const sparklineRows = this.database
+			.prepare(
+				`SELECT persona_id, effective_vv
+				FROM (
+					SELECT
+						LOWER(TRIM(persona_id)) AS persona_id,
+						CASE
+							WHEN gate_passed = 1 AND is_retry_churn = 0 AND verified_value_vv > 0
+							THEN ROUND(verified_value_vv, 2)
+							ELSE 0
+						END AS effective_vv,
+						created_at_ms,
+						rowid AS row_id,
+						ROW_NUMBER() OVER (
+							PARTITION BY LOWER(TRIM(persona_id))
+							ORDER BY created_at_ms DESC, rowid DESC
+						) AS rn
+					FROM crew_persona_runs_local
+					${where}
+				)
+				WHERE rn <= ?
+				ORDER BY persona_id ASC, created_at_ms ASC, row_id ASC`
+			)
+			.all(...params, maxPoints) as Array<Record<string, unknown>>;
 
-		for (const r of rows) {
-			const pid = String(r.persona_id || '')
-				.trim()
-				.toLowerCase();
+		const sparklineByPersona = new Map<string, number[]>();
+		for (const r of sparklineRows) {
+			const pid = String(r.persona_id || '');
 			if (!pid) continue;
-			const wsHash = String(r.workspace_hash || '').trim();
-			const rawVv = Number(r.verified_value_vv);
-			const gatePassed = Number(r.gate_passed) === 1;
-			const isRetryChurn = Number(r.is_retry_churn) === 1;
-			const createdAtMs = Number(r.created_at_ms);
-			const effectiveVv =
-				gatePassed && !isRetryChurn && Number.isFinite(rawVv) && rawVv > 0
-					? Math.round(rawVv * 100) / 100
-					: 0;
-
-			let entry = accMap.get(pid);
-			if (!entry) {
-				entry = {
-					totalVvu: 0,
-					runsCount: 0,
-					projects: new Set<string>(),
-					runVvuSeries: [],
-					lastRunAtMs: null,
-				};
-				accMap.set(pid, entry);
-			}
-			entry.runsCount += 1;
-			entry.totalVvu += effectiveVv;
-			if (wsHash) entry.projects.add(wsHash);
-			entry.runVvuSeries.push(effectiveVv);
-			if (
-				Number.isFinite(createdAtMs) &&
-				(entry.lastRunAtMs === null || createdAtMs > entry.lastRunAtMs)
-			) {
-				entry.lastRunAtMs = createdAtMs;
-			}
+			const vv = Number(r.effective_vv);
+			const list = sparklineByPersona.get(pid) ?? [];
+			list.push(Number.isFinite(vv) ? Math.round(vv * 100) / 100 : 0);
+			sparklineByPersona.set(pid, list);
 		}
 
 		const out: Record<string, CrewPersonaVvuStats> = {};
-		for (const [pid, entry] of accMap.entries()) {
-			const series = entry.runVvuSeries.slice(-maxPoints);
+		for (const r of aggregateRows) {
+			const pid = String(r.persona_id || '');
+			if (!pid) continue;
+			const rawTotal = Number(r.total_vvu);
+			const rawLast = r.last_run_at_ms === null ? null : Number(r.last_run_at_ms);
+			const series = sparklineByPersona.get(pid) ?? [];
 			out[pid] = {
-				totalVvu: Math.round(entry.totalVvu * 100) / 100,
-				runsCount: entry.runsCount,
-				projectsCount: entry.projects.size,
+				totalVvu: Number.isFinite(rawTotal) ? Math.round(rawTotal * 100) / 100 : 0,
+				runsCount: Number(r.runs_count) || 0,
+				projectsCount: Number(r.projects_count) || 0,
 				sparkline: series.length >= 2 ? series : [],
-				lastRunAtMs: entry.lastRunAtMs,
+				lastRunAtMs: rawLast !== null && Number.isFinite(rawLast) ? rawLast : null,
 			};
 		}
 		return out;
@@ -1389,15 +1443,15 @@ export class CrewCacheDB {
 	}
 
 	incrementWatchdogCooldownTurns(personaId: string, workspaceId: string): number {
-		const existing = this.getWatchdogCooldown(personaId, workspaceId);
-		if (!existing) return 0;
-		const nextTurns = existing.turnsSinceAlert + 1;
-		this.database
+		const row = this.database
 			.prepare(
-				'UPDATE crew_watchdog_cooldowns SET turns_since_alert = ? WHERE persona_id = ? AND workspace_id = ?'
+				`UPDATE crew_watchdog_cooldowns
+				 SET turns_since_alert = turns_since_alert + 1
+				 WHERE persona_id = ? AND workspace_id = ?
+				 RETURNING turns_since_alert`
 			)
-			.run(nextTurns, personaId, workspaceId);
-		return nextTurns;
+			.get(personaId, workspaceId) as { turns_since_alert: number } | undefined;
+		return row ? Number(row.turns_since_alert) : 0;
 	}
 
 	// -----------------------------------------------------------------------

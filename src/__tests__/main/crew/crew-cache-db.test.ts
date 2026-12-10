@@ -206,4 +206,105 @@ describe('CrewCacheDB', () => {
 		expect(info.corruptedBackupPath && fs.existsSync(info.corruptedBackupPath)).toBe(true);
 		expect(cache.getSchemaVersion()).toBe(CREW_CACHE_SCHEMA_VERSION);
 	});
+
+	it('closes handle cleanly on migration failure and handles pre-existing v4 columns via PRAGMA table_info', () => {
+		// Initialize normally, then simulate a concurrent Desktop+CLI migration race where v4 columns
+		// already exist on crew_commendations while _migrations only recorded up to v3.
+		cache.initialize();
+		cache.database.prepare('DELETE FROM _migrations WHERE version = 4').run();
+		cache.close();
+
+		const secondHandle = new CrewCacheDB(dbPath);
+		const info = secondHandle.initialize();
+		expect(info.schemaVersion).toBe(CREW_CACHE_SCHEMA_VERSION);
+		expect(secondHandle.isOpen()).toBe(true);
+		secondHandle.close();
+
+		// Force a migration failure (corrupt _migrations table name conflict) and verify handle is closed
+		const brokenPath = path.join(tempDir, 'broken-migration.sqlite');
+		const setupDb = new CrewCacheDB(brokenPath);
+		setupDb.initialize();
+		setupDb.database.exec(
+			'DROP TABLE _migrations; CREATE VIEW _migrations AS SELECT 1 AS version;'
+		);
+		setupDb.close();
+
+		const failingCache = new CrewCacheDB(brokenPath);
+		expect(() => failingCache.initialize()).toThrow();
+		expect(failingCache.isOpen()).toBe(false);
+	});
+
+	it('aggregates getPersonaVvuSummaryMap in SQL with bounded sparkline points, atomic cooldown increments, and batched local run upserts', () => {
+		cache.initialize();
+
+		const batch = Array.from({ length: 16 }, (_, idx) => ({
+			localRunId: `batch-run-${idx}`,
+			taskId: `ws-1:sprint-${idx}`,
+			idempotencyKey: `batch-run-${idx}`,
+			personaId: idx % 2 === 0 ? 'NeckBeard' : 'cipherpunk',
+			workspaceHash: idx < 8 ? 'ws-1' : 'ws-2',
+			workspaceLabel: idx < 8 ? 'Repo1' : 'Repo2',
+			effortId: `eff-${idx}`,
+			effortLabel: `Effort ${idx}`,
+			flashmobSlug: `sprint-${idx}`,
+			sliceId: `s-${idx}`,
+			summary: `Run ${idx}`,
+			sourceTier: 'B' as const,
+			workflowMode: 'standard' as const,
+			acceptedBy: 'rainmaker' as const,
+			tokensInput: 100,
+			tokensOutput: 50,
+			tokensCacheRead: 0,
+			tokensCacheWrite: 0,
+			costUsd: 0.01,
+			durationMs: 1000,
+			verifiedValueVv: idx + 1,
+			gatePassed: true,
+			isRetryChurn: false,
+			bloatCutUsd: 0,
+			slicesVerified: 1,
+			frictionRemoved: 0,
+			vectorsBlocked: 0,
+			invariantsLocked: 0,
+			rootCausesResolved: 0,
+			liveGlassProofs: 0,
+			openCriticalRisks: 0,
+			receiptsJson: '[]',
+			createdAtMs: 1_700_000_000_000 + idx * 1000,
+		}));
+
+		expect(cache.upsertLocalPersonaRunsBatch(batch)).toBe(16);
+
+		const summaryAll = cache.getPersonaVvuSummaryMap({ maxSparklinePoints: 4 });
+		// Even indices: 0,2,4,6,8,10,12,14 -> VV values 1,3,5,7,9,11,13,15 -> sum = 64, last 4 = [9,11,13,15]
+		expect(summaryAll.neckbeard.runsCount).toBe(8);
+		expect(summaryAll.neckbeard.totalVvu).toBe(64);
+		expect(summaryAll.neckbeard.projectsCount).toBe(2);
+		expect(summaryAll.neckbeard.sparkline).toEqual([9, 11, 13, 15]);
+		expect(summaryAll.cipherpunk.runsCount).toBe(8);
+		expect(summaryAll.cipherpunk.totalVvu).toBe(72);
+
+		const summaryWs1 = cache.getPersonaVvuSummaryMap({
+			workspaceHash: 'ws-1',
+			maxSparklinePoints: 4,
+		});
+		expect(summaryWs1.neckbeard.runsCount).toBe(4);
+		expect(summaryWs1.neckbeard.totalVvu).toBe(16);
+		expect(summaryWs1.neckbeard.projectsCount).toBe(1);
+
+		// Atomic SQL cooldown increment returns 0 when absent, then increments atomically
+		expect(cache.incrementWatchdogCooldownTurns('neckbeard', 'ws-missing')).toBe(0);
+		cache.upsertWatchdogCooldown({
+			personaId: 'neckbeard',
+			workspaceId: 'ws-1',
+			lastAlertMs: 1_700_000_000_000,
+			turnsSinceAlert: 0,
+			lastRuleId: 'iqr_outlier',
+			lastSeverity: 'warning',
+			acknowledgedRunKey: null,
+		});
+		expect(cache.incrementWatchdogCooldownTurns('neckbeard', 'ws-1')).toBe(1);
+		expect(cache.incrementWatchdogCooldownTurns('neckbeard', 'ws-1')).toBe(2);
+		expect(cache.getWatchdogCooldown('neckbeard', 'ws-1')?.turnsSinceAlert).toBe(2);
+	});
 });

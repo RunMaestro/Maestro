@@ -607,6 +607,10 @@ export type CrewRosterAction =
 			personaId: string;
 			horizon: CrewContributionHorizon;
 			candidateId: string | null;
+			windowMode?: CrewWindowMode;
+			workspaceScopeKey?: string;
+			workspaceScope?: CrewWorkspaceScope;
+			workspaceHash?: string;
 	  };
 
 export type CrewLocalInferenceProtocol = 'ollama' | 'openai_compatible';
@@ -887,6 +891,8 @@ export interface CrewPushbackItem {
 	status: CrewPushbackStatus;
 	resolutionReason: string | null;
 	resolutionSource: 'crew_cli' | 'maestro_local_journal' | null;
+	/** Optional enclave compartment identifier when pushback originates in a regulated enclave. */
+	enclaveId?: string | null;
 	createdAtMs: number;
 	resolvedAtMs: number | null;
 }
@@ -986,6 +992,8 @@ export interface CrewBurnAnomalyAlert {
 	stallDurationMs: number | null;
 	meter: CrewLiveMeter;
 	acknowledged: boolean;
+	/** Optional enclave compartment identifier when alert originates in a regulated enclave. */
+	enclaveId?: string | null;
 	emittedAtMs: number;
 }
 

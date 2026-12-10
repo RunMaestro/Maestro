@@ -908,4 +908,187 @@ module.exports = {
 			fs.rmSync(wsB, { recursive: true, force: true });
 		}
 	});
+
+	it('derives listTasks & pushback timestamps from board mtime/posts (not now()), resolves attributed pushbacks & brief personaName, and preserves pinHighlight scope/windowMode', async () => {
+		const boardPath = path.join(workspaceDir, '.crew', 'flashmob', 'sprint-1', 'board.md');
+		const oldMtimeMs = Date.UTC(2026, 9, 1, 10, 0, 0);
+		const postTsMs = Date.UTC(2026, 9, 1, 11, 30, 0);
+		const simulatedNowMs = Date.UTC(2026, 11, 10, 12, 0, 0);
+
+		fs.writeFileSync(
+			boardPath,
+			[
+				'<!-- crew-board:v1 flashmob=sprint-1 -->',
+				'<!-- post 1 from=coordinator to=all -->',
+				'Roster: @worker-a code @sec-verifier verify',
+				'<!-- /post -->',
+				'<!-- post 2 from=coordinator to=worker-a -->',
+				'You are NeckBeard (code) in flashmob sprint-1.',
+				'You own: src/a.ts',
+				'<!-- /post -->',
+				'<!-- post 3 from=coordinator to=sec-verifier -->',
+				'You are TinFoil (verify) in flashmob sprint-1.',
+				'Check these workers: worker-a',
+				'<!-- /post -->',
+				`<!-- post 4 from=worker-a to=sec-verifier ts=${oldMtimeMs} -->`,
+				'[NECKBEARD-DONE] Implemented slice a.ts.',
+				'<!-- /post -->',
+				`<!-- post 5 from=sec-verifier to=worker-a ts=${postTsMs} -->`,
+				'[CREW-PUSHBACK id=PB-ATTR-99 severity=hard-block] Unpinned dependency hash.',
+				'<!-- /post -->',
+				`<!-- post 6 from=sec-verifier to=worker-a ts=${postTsMs} -->`,
+				'APPROVED vv=8.0 signed_by=rainmaker',
+				'<!-- /post -->',
+				`<!-- post 7 from=coordinator to=all ts=${postTsMs} -->`,
+				'APPROVED final verified ship.',
+				'<!-- /post -->',
+			].join('\n')
+		);
+		const oldDate = new Date(oldMtimeMs);
+		fs.utimesSync(boardPath, oldDate, oldDate);
+
+		let clock = simulatedNowMs;
+		const wsHash = resolveCrewWorkspaceHash(workspaceDir);
+		const store = makeMemorySettingsStore({
+			encoreFeatures: { crew: true },
+			crewSettings: { workspaceScope: 'current', defaultWindowMode: 'calendar' },
+		});
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			now: () => clock,
+		});
+		activeServices.push(service);
+
+		// 1. listTasks derives real timestamps (postTsMs) and never stamps this.now() on reads
+		const tasksFirst = service.listTasks({ workspaceScope: 'current', workspaceHash: wsHash });
+		expect(tasksFirst).toHaveLength(1);
+		expect(tasksFirst[0].updatedAtMs).toBe(postTsMs);
+		expect(tasksFirst[0].endedAtMs).toBe(postTsMs);
+
+		clock += 60_000;
+		const tasksSecond = service.listTasks({ workspaceScope: 'current', workspaceHash: wsHash });
+		expect(tasksSecond[0].updatedAtMs).toBe(postTsMs);
+
+		// Old completed board (> 7 days old) must NOT inflate 7-day standup completedEfforts
+		const standup = await service.getStandupDigest({
+			days: 7,
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		expect(standup.stats.completedEfforts).toBe(0);
+
+		// 2. Attributed [CREW-PUSHBACK id=... severity=...] resolves brief personaName (tinfoil),
+		// consistent taskId matching listTasks(), and real post/mtime createdAtMs
+		const pushbacks = service.listPushbacks({ workspaceScope: 'current', workspaceHash: wsHash });
+		expect(pushbacks).toHaveLength(1);
+		expect(pushbacks[0].pushbackId).toBe('PB-ATTR-99');
+		expect(pushbacks[0].taskId).toBe(tasksFirst[0].taskId);
+		expect(pushbacks[0].personaId).toBe('tinfoil');
+		expect(pushbacks[0].severity).toBe('hard-block');
+		expect(pushbacks[0].safeGateHardBlock).toBe(true);
+		expect(pushbacks[0].createdAtMs).toBe(postTsMs);
+
+		// 3. applyRosterAction('pinHighlight') preserves workspaceScopeKey & windowMode for current+calendar dossiers
+		const dossierBefore = await service.getDossier({
+			personaId: 'neckbeard',
+			horizon: 'year',
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		const realCandidateId = dossierBefore.highlights.year.candidateId;
+		expect(realCandidateId).toBeTruthy();
+
+		await service.applyRosterAction({
+			action: 'pinHighlight',
+			personaId: 'neckbeard',
+			horizon: 'year',
+			candidateId: realCandidateId!,
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		const dossier = await service.getDossier({
+			personaId: 'neckbeard',
+			horizon: 'year',
+			windowMode: 'calendar',
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
+		expect(dossier.highlights.year.pinned).toBe(true);
+		expect(dossier.highlights.year.pinnedCandidateId).toBe(realCandidateId);
+	});
+
+	it('resets visibilityPaused on start(), reloads path-bound subsystems on updateSettings(), coalesces heterogeneous deltas without dropping kinds, and avoids redundant local run syncs', async () => {
+		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+		const altConfigDir = path.join(tmpDir, 'alt-crew-config');
+		const altReposDir = path.join(tmpDir, 'alt-crew-repos');
+		fs.mkdirSync(altConfigDir, { recursive: true });
+		fs.mkdirSync(altReposDir, { recursive: true });
+
+		const service = new CrewService({
+			settingsStore: store,
+			cacheDbPath,
+			configDirOverride: configDir,
+			homeDir: tmpDir,
+			watchLedgerWal: false,
+			getActiveWorkspaces: () => [{ workspaceId: 'ws-1', workspaceRoot: workspaceDir }],
+			throttleMs: 250,
+		});
+		activeServices.push(service);
+
+		// Pause visibility, stopAll(), then start() -> visibilityPaused resets to false
+		await service.start();
+		service.setVisibilityPaused(true);
+		expect(service.isVisibilityPaused()).toBe(true);
+		service.stopAll();
+		expect(service.isVisibilityPaused()).toBe(false);
+		await service.start();
+		expect(service.isVisibilityPaused()).toBe(false);
+
+		// Heterogeneous burst within 250ms preserves distinct delta kinds instead of overwriting a single slot
+		const receivedKinds: string[] = [];
+		const unsub = service.onChange((d) => receivedKinds.push(d.kind));
+		await service.triggerBanter({ kind: 'poke', personaId: 'edgelord' });
+		await service.setPosture({ workspaceId: 'ws-1', rigor: 'paranoid' });
+		service.hire('neckbeard');
+		await new Promise((r) => setTimeout(r, 320));
+		expect(receivedKinds).toContain('banter_added');
+		expect(receivedKinds).toContain('posture_updated');
+		expect(receivedKinds).toContain('roster_updated');
+		unsub();
+
+		// Updating configDirOverride & reposDirOverride reloads path-bound subsystems cleanly
+		const updated = service.updateSettings({
+			configDirOverride: altConfigDir,
+			reposDirOverride: altReposDir,
+		});
+		expect(updated.configDirOverride).toBe(path.resolve(altConfigDir));
+		expect(updated.reposDirOverride).toBe(path.resolve(altReposDir));
+		expect(service.getOpenHandleCounts().watchers).toBe(1);
+
+		// Batched syncLocalRunLedger skips redundant re-syncs across getStatus + getRoster + listTasks
+		const cacheDb = (service as unknown as { cacheDb: CrewCacheDB }).cacheDb;
+		const batchSpy = vi.spyOn(cacheDb, 'upsertLocalPersonaRunsBatch');
+		await service.getStatus();
+		service.getRoster();
+		service.listTasks();
+		expect(batchSpy).toHaveBeenCalledTimes(1);
+		batchSpy.mockRestore();
+
+		// stopAll() tears down cleanly with zero leaked timers/handles
+		service.stopAll();
+		expect(service.getOpenHandleCounts()).toEqual({
+			watchers: 0,
+			ledgerOpen: false,
+			cacheOpen: false,
+			tapAttached: false,
+			deltaTimerActive: false,
+			installInFlight: false,
+		});
+	});
 });

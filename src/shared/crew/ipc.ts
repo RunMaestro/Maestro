@@ -64,6 +64,49 @@ import type {
 // IPC Request/Reply Channels & Push Event Channels
 // ---------------------------------------------------------------------------
 
+/**
+ * Floor #7 (P0): Desktop-only Federation Crew Mirror IPC channels.
+ * MUST remain ABSENT from `bridgeDenyList.ts` and registered with `markDesktopOnlyChannel`.
+ */
+export const CREW_FEDERATION_IPC_CHANNELS = {
+	federationPeers: 'crew:federation-peers',
+	federationSnapshot: 'crew:federation-snapshot',
+} as const;
+
+export const CREW_CONTROL_IPC_CHANNELS = {
+	draftSquad: 'crew:draft-squad',
+	pushbackList: 'crew:pushback-list',
+	pushbackResolve: 'crew:pushback-resolve',
+	postureGet: 'crew:posture-get',
+	postureSet: 'crew:posture-set',
+	meterGet: 'crew:meter-get',
+	watchdogAck: 'crew:watchdog-ack',
+} as const;
+
+export type CrewControlIpcChannel =
+	(typeof CREW_CONTROL_IPC_CHANNELS)[keyof typeof CREW_CONTROL_IPC_CHANNELS];
+
+export const CREW_ANALYTICS_IPC_CHANNELS = {
+	diffAttribution: 'crew:diff-attribution',
+	validateRepoFilePath: 'crew:validate-repo-file-path',
+	analyticsQuadrant: 'crew:analytics-quadrant',
+	analyticsChemistry: 'crew:analytics-chemistry',
+	trophies: 'crew:trophies',
+} as const;
+
+export type CrewAnalyticsIpcChannel =
+	(typeof CREW_ANALYTICS_IPC_CHANNELS)[keyof typeof CREW_ANALYTICS_IPC_CHANNELS];
+
+export const CREW_EXPORT_IPC_CHANNELS = {
+	standupDigest: 'crew:standup-digest',
+	exportPlaybook: 'crew:export-playbook',
+	exportReview: 'crew:export-review',
+	exportYearbook: 'crew:export-yearbook',
+} as const;
+
+export type CrewExportIpcChannel =
+	(typeof CREW_EXPORT_IPC_CHANNELS)[keyof typeof CREW_EXPORT_IPC_CHANNELS];
+
 export const CREW_IPC_CHANNELS = {
 	status: 'crew:status',
 	roster: 'crew:roster',
@@ -89,36 +132,13 @@ export const CREW_IPC_CHANNELS = {
 	setupUpdate: 'crew:setup-update',
 	setupValidate: 'crew:setup-validate',
 	setupCancel: 'crew:setup-cancel',
-	draftSquad: 'crew:draft-squad',
-	pushbackList: 'crew:pushback-list',
-	pushbackResolve: 'crew:pushback-resolve',
-	postureGet: 'crew:posture-get',
-	postureSet: 'crew:posture-set',
-	meterGet: 'crew:meter-get',
-	watchdogAck: 'crew:watchdog-ack',
-	diffAttribution: 'crew:diff-attribution',
-	validateRepoFilePath: 'crew:validate-repo-file-path',
-	analyticsQuadrant: 'crew:analytics-quadrant',
-	analyticsChemistry: 'crew:analytics-chemistry',
-	trophies: 'crew:trophies',
-	standupDigest: 'crew:standup-digest',
-	exportPlaybook: 'crew:export-playbook',
-	exportReview: 'crew:export-review',
-	exportYearbook: 'crew:export-yearbook',
+	...CREW_CONTROL_IPC_CHANNELS,
+	...CREW_ANALYTICS_IPC_CHANNELS,
+	...CREW_EXPORT_IPC_CHANNELS,
 	packsList: 'crew:packs-list',
 	packOptIn: 'crew:pack-opt-in',
 	packOptOut: 'crew:pack-opt-out',
-	federationPeers: 'crew:federation-peers',
-	federationSnapshot: 'crew:federation-snapshot',
-} as const;
-
-/**
- * Floor #7 (P0): Desktop-only Federation Crew Mirror IPC channels.
- * MUST remain ABSENT from `bridgeDenyList.ts` and registered with `markDesktopOnlyChannel`.
- */
-export const CREW_FEDERATION_IPC_CHANNELS = {
-	federationPeers: 'crew:federation-peers',
-	federationSnapshot: 'crew:federation-snapshot',
+	...CREW_FEDERATION_IPC_CHANNELS,
 } as const;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
@@ -272,24 +292,6 @@ export interface CrewSetVisibilityResult {
 // Phase 6 Operational Control Loop & Watchdog Wire Contracts (CP-07-01)
 // ---------------------------------------------------------------------------
 
-export const CREW_CONTROL_IPC_CHANNELS = {
-	draftSquad: 'crew:draft-squad',
-	pushbackList: 'crew:pushback-list',
-	pushbackResolve: 'crew:pushback-resolve',
-	postureGet: 'crew:posture-get',
-	postureSet: 'crew:posture-set',
-	meterGet: 'crew:meter-get',
-	watchdogAck: 'crew:watchdog-ack',
-	diffAttribution: 'crew:diff-attribution',
-	validateRepoFilePath: 'crew:validate-repo-file-path',
-	analyticsQuadrant: 'crew:analytics-quadrant',
-	analyticsChemistry: 'crew:analytics-chemistry',
-	trophies: 'crew:trophies',
-} as const;
-
-export type CrewControlIpcChannel =
-	(typeof CREW_CONTROL_IPC_CHANNELS)[keyof typeof CREW_CONTROL_IPC_CHANNELS];
-
 export const CREW_CONTROL_WS_ACTIONS = [
 	'draftSquad',
 	'pushbackList',
@@ -300,11 +302,6 @@ export const CREW_CONTROL_WS_ACTIONS = [
 	'autonomySet',
 	'meterGet',
 	'watchdogAck',
-	'diffAttribution',
-	'validateRepoFilePath',
-	'analyticsQuadrant',
-	'analyticsChemistry',
-	'trophies',
 ] as const;
 
 export type CrewControlWsAction = (typeof CREW_CONTROL_WS_ACTIONS)[number];
@@ -416,17 +413,6 @@ export type { CrewBurnAnomalyAlert, CrewFileAttribution };
 // Phase 7 Local Analytics, Diff Attribution & Trophy Wire Contracts (CP-08-01)
 // ---------------------------------------------------------------------------
 
-export const CREW_ANALYTICS_IPC_CHANNELS = {
-	diffAttribution: 'crew:diff-attribution',
-	validateRepoFilePath: 'crew:validate-repo-file-path',
-	analyticsQuadrant: 'crew:analytics-quadrant',
-	analyticsChemistry: 'crew:analytics-chemistry',
-	trophies: 'crew:trophies',
-} as const;
-
-export type CrewAnalyticsIpcChannel =
-	(typeof CREW_ANALYTICS_IPC_CHANNELS)[keyof typeof CREW_ANALYTICS_IPC_CHANNELS];
-
 export const CREW_ANALYTICS_WS_ACTIONS = [
 	'diffAttribution',
 	'validateRepoFilePath',
@@ -495,16 +481,6 @@ export interface CrewAnalyticsIpcChannelMap {
 // ---------------------------------------------------------------------------
 // Phase 8 Workflow Reuse & Sanitized Executive Export Wire Contracts (CP-09-01)
 // ---------------------------------------------------------------------------
-
-export const CREW_EXPORT_IPC_CHANNELS = {
-	standupDigest: 'crew:standup-digest',
-	exportPlaybook: 'crew:export-playbook',
-	exportReview: 'crew:export-review',
-	exportYearbook: 'crew:export-yearbook',
-} as const;
-
-export type CrewExportIpcChannel =
-	(typeof CREW_EXPORT_IPC_CHANNELS)[keyof typeof CREW_EXPORT_IPC_CHANNELS];
 
 export const CREW_EXPORT_WS_ACTIONS = [
 	'standupDigest',
@@ -579,7 +555,8 @@ export interface CrewFederationSnapshotRequest {
 	peerId: string;
 }
 
-export interface CrewIpcChannelMap {
+export interface CrewIpcChannelMap
+	extends CrewControlIpcChannelMap, CrewAnalyticsIpcChannelMap, CrewExportIpcChannelMap {
 	[CREW_IPC_CHANNELS.status]: {
 		request: CrewStatusRequest | undefined;
 		response: CrewStatusSummary;
@@ -676,70 +653,6 @@ export interface CrewIpcChannelMap {
 		request: undefined;
 		response: CrewSetupCancelResult;
 	};
-	[CREW_IPC_CHANNELS.draftSquad]: {
-		request: CrewDraftSquadRequest;
-		response: CrewSquadDraft;
-	};
-	[CREW_IPC_CHANNELS.pushbackList]: {
-		request: CrewPushbackListRequest | undefined;
-		response: CrewPushbackItem[];
-	};
-	[CREW_IPC_CHANNELS.pushbackResolve]: {
-		request: CrewPushbackResolveRequest;
-		response: CrewPushbackReceipt;
-	};
-	[CREW_IPC_CHANNELS.postureGet]: {
-		request: CrewPostureGetRequest | undefined;
-		response: CrewPostureConfig;
-	};
-	[CREW_IPC_CHANNELS.postureSet]: {
-		request: CrewPostureSetRequest;
-		response: CrewPostureConfig;
-	};
-	[CREW_IPC_CHANNELS.meterGet]: {
-		request: CrewMeterRequest | undefined;
-		response: CrewMeterSnapshot;
-	};
-	[CREW_IPC_CHANNELS.watchdogAck]: {
-		request: CrewWatchdogAckRequest;
-		response: CrewWatchdogAckResult;
-	};
-	[CREW_IPC_CHANNELS.diffAttribution]: {
-		request: CrewDiffAttributionRequest | undefined;
-		response: CrewDiffAttributionMap;
-	};
-	[CREW_IPC_CHANNELS.validateRepoFilePath]: {
-		request: CrewValidateRepoFilePathRequest;
-		response: CrewSafeRepoPathCheckResult;
-	};
-	[CREW_IPC_CHANNELS.analyticsQuadrant]: {
-		request: CrewAnalyticsRequest | undefined;
-		response: CrewQuadrantReport;
-	};
-	[CREW_IPC_CHANNELS.analyticsChemistry]: {
-		request: CrewAnalyticsRequest | undefined;
-		response: CrewChemistryReport;
-	};
-	[CREW_IPC_CHANNELS.trophies]: {
-		request: CrewTrophiesRequest;
-		response: CrewTrophyCase;
-	};
-	[CREW_IPC_CHANNELS.standupDigest]: {
-		request: CrewStandupDigestRequest | undefined;
-		response: CrewStandupDigest;
-	};
-	[CREW_IPC_CHANNELS.exportPlaybook]: {
-		request: CrewPlaybookExportRequest;
-		response: CrewPlaybookExportReceipt;
-	};
-	[CREW_IPC_CHANNELS.exportReview]: {
-		request: CrewExecutiveReviewRequest | undefined;
-		response: CrewExecutiveReview;
-	};
-	[CREW_IPC_CHANNELS.exportYearbook]: {
-		request: CrewYearbookRequest | undefined;
-		response: CrewYearbookCard;
-	};
 	[CREW_IPC_CHANNELS.packsList]: {
 		request: undefined;
 		response: CrewPersonaPackSummary[];
@@ -797,24 +710,9 @@ export const CREW_WS_ACTIONS = [
 	'setupUpdate',
 	'setupValidate',
 	'setupCancel',
-	'draftSquad',
-	'pushbackList',
-	'pushbackResolve',
-	'postureGet',
-	'postureSet',
-	'rigorSet',
-	'autonomySet',
-	'meterGet',
-	'watchdogAck',
-	'diffAttribution',
-	'validateRepoFilePath',
-	'analyticsQuadrant',
-	'analyticsChemistry',
-	'trophies',
-	'standupDigest',
-	'exportPlaybook',
-	'exportReview',
-	'exportYearbook',
+	...CREW_CONTROL_WS_ACTIONS,
+	...CREW_ANALYTICS_WS_ACTIONS,
+	...CREW_EXPORT_WS_ACTIONS,
 	'packsList',
 	'packOptIn',
 	'packOptOut',

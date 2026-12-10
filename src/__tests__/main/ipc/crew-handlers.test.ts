@@ -7,7 +7,14 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { CREW_IPC_CHANNELS, CREW_IPC_EVENTS } from '../../../shared/crew/ipc';
+import {
+	CREW_ANALYTICS_IPC_CHANNELS,
+	CREW_CONTROL_IPC_CHANNELS,
+	CREW_IPC_CHANNELS,
+	CREW_IPC_EVENTS,
+	CREW_WS_ACTIONS,
+} from '../../../shared/crew/ipc';
+import { isDesktopOnlyChannel } from '../../../main/ipc/desktop-only-channels';
 import {
 	CrewService,
 	createCrewSupervisorHooks,
@@ -25,10 +32,17 @@ const ipcRendererInvokeMock = vi.fn(async (channel: string, ...args: unknown[]) 
 	return fn({}, ...args);
 });
 
+const ipcRemoveHandlerMock = vi.fn((channel: string) => {
+	ipcHandlers.delete(channel);
+});
+
 vi.mock('electron', () => ({
 	ipcMain: {
 		handle: (channel: string, fn: (...args: unknown[]) => unknown) => {
 			ipcHandlers.set(channel, fn);
+		},
+		removeHandler: (channel: string) => {
+			ipcRemoveHandlerMock(channel);
 		},
 	},
 	ipcRenderer: {
@@ -129,6 +143,7 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		ipcHandlers.clear();
 		ipcRendererListeners.clear();
 		ipcRendererInvokeMock.mockClear();
+		ipcRemoveHandlerMock.mockClear();
 		loggerErrorMock.mockClear();
 
 		tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ipc-test-'));
@@ -506,5 +521,73 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 			deltaTimerActive: false,
 			installInFlight: false,
 		});
+	});
+
+	it('marks setup/visibility channels desktop-only, registers idempotently, survives service replacement/reload, and deduplicates IPC channel maps', async () => {
+		vi.useFakeTimers();
+		try {
+			const store = makeSettingsStore(true);
+			const safeSend = vi.fn();
+
+			// 1. Register handlers BEFORE CrewService is initialized (not one-shot)
+			setCrewService(null);
+			cleanupHandlers = registerCrewHandlers({ settingsStore: store, safeSend });
+
+			// Desktop-only marks on setup + visibility + probe + federation channels
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setVisibility)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupPreview)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupInstall)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupUpdate)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.setupCancel)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.probeLocalInference)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.federationPeers)).toBe(true);
+			expect(isDesktopOnlyChannel(CREW_IPC_CHANNELS.federationSnapshot)).toBe(true);
+
+			// Re-registering removes prior handlers cleanly (idempotent)
+			const removeCountBefore = ipcRemoveHandlerMock.mock.calls.length;
+			cleanupHandlers = registerCrewHandlers({ settingsStore: store, safeSend });
+			expect(ipcRemoveHandlerMock.mock.calls.length).toBeGreaterThan(removeCountBefore);
+
+			// 2. Late CrewService initialization automatically attaches event forwarding
+			const serviceA = new CrewService({
+				settingsStore: store,
+				cacheDbPath: path.join(tmpDir, 'crew-cache-a.sqlite'),
+				homeDir: path.join(tmpDir, 'home'),
+				configDirOverride: path.join(tmpDir, 'crew-config'),
+				watchLedgerWal: false,
+				throttleMs: 250,
+			});
+			setCrewService(serviceA);
+			serviceA.hire('edgelord');
+			vi.advanceTimersByTime(260);
+			expect(safeSend).toHaveBeenCalledTimes(1);
+
+			// 3. Replacing CrewService (e.g. reload/re-init) forwards events from the new service once
+			safeSend.mockClear();
+			const serviceB = new CrewService({
+				settingsStore: store,
+				cacheDbPath: path.join(tmpDir, 'crew-cache-b.sqlite'),
+				homeDir: path.join(tmpDir, 'home'),
+				configDirOverride: path.join(tmpDir, 'crew-config'),
+				watchLedgerWal: false,
+				throttleMs: 250,
+			});
+			setCrewService(serviceB);
+			serviceA.stopAll();
+			serviceB.hire('neckbeard');
+			vi.advanceTimersByTime(260);
+			expect(safeSend).toHaveBeenCalledTimes(1);
+
+			// 4. Deduplicated IPC channel registry & WS action list
+			const allChannelValues = Object.values(CREW_IPC_CHANNELS);
+			expect(new Set(allChannelValues).size).toBe(allChannelValues.length);
+			expect(new Set(CREW_WS_ACTIONS).size).toBe(CREW_WS_ACTIONS.length);
+			const controlKeys = new Set(Object.keys(CREW_CONTROL_IPC_CHANNELS));
+			for (const analyticsKey of Object.keys(CREW_ANALYTICS_IPC_CHANNELS)) {
+				expect(controlKeys.has(analyticsKey)).toBe(false);
+			}
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

@@ -286,4 +286,31 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		expect(valid).not.toBeNull();
 		expect(valid?.slug).toBe('valid-run_01');
 	});
+
+	it('matches attributed wire envelopes like [CREW-PUSHBACK id=... severity=...] linearly and parses post timestamps', () => {
+		const board = [
+			'<!-- crew-board:v1 flashmob=attr-pushback -->',
+			'<!-- post 1 from=coordinator to=all ts=1730000000000 -->',
+			'Roster: @sec-checker verify',
+			'<!-- /post -->',
+			'<!-- post 2 from=sec-checker to=coordinator at=2026-11-15T12:00:00Z -->',
+			'[CREW-PUSHBACK id=PB-ATTR-42 severity=hard-block] SafeGate violation detected.',
+			'[CREW-SYNC from=rainmaker vv=7.5] Sync marker',
+			'<!-- /post -->',
+			'<!-- /crew-board -->',
+		].join('\n');
+
+		const parsed = parseBoardMarkdown(board);
+		expect(parsed.posts).toHaveLength(2);
+		expect(parsed.posts[0].timestampMs).toBe(1730000000000);
+		expect(parsed.posts[1].timestampMs).toBe(Date.parse('2026-11-15T12:00:00Z'));
+		expect(parsed.posts[1].wireTags).toContain('[CREW-PUSHBACK]');
+		expect(parsed.posts[1].wireTags).toContain('[CREW-SYNC]');
+
+		// Pathological unclosed attributed wire tag must remain strictly linear (no ReDoS)
+		const evil = `<!-- crew-board:v1 flashmob=redos -->\n<!-- post 1 from=w1 to=all -->\n${'[CREW-PUSHBACK '.repeat(4000)}\n<!-- /post -->\n`;
+		const t0 = performance.now();
+		parseBoardMarkdown(evil);
+		expect(performance.now() - t0).toBeLessThan(100);
+	});
 });
