@@ -266,6 +266,117 @@ Monitor wave completion check on @coordinator: APPROVED / PASS.
 		expect(completed.activePhaseLabel).toBe('Completed');
 	});
 
+	it('enforces 1-based atStep replay (non-empty step 0/1 through N), prevents premature verifier 100%, resolves cipherpunk & DomainCraft IDs, and exports >40 sequence steps cleanly', () => {
+		const board = parseBoardMarkdown(SAMPLE_BOARD);
+
+		// Defensive clamp: atStep 0 and atStep 1 both replay 1 non-empty step (1-based stepIndex 1)
+		const atStep0 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 0, nowMs: 1_700_000_000_000 }
+		);
+		const atStep1 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 1, nowMs: 1_700_000_000_000 }
+		);
+		expect(atStep0.atStep).toBe(1);
+		expect(atStep0.sequenceSteps).toHaveLength(1);
+		expect(atStep0.sequenceSteps[0].stepIndex).toBe(1);
+		expect(atStep1).toEqual(atStep0);
+
+		// At step 7, verifier-sec approved worker-alpha (1 of 2 checked workers), while worker-beta is still dispatched:
+		// verifier-sec MUST NOT hit 100% / verified prematurely!
+		const atStep7 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 7, nowMs: 1_700_000_000_000 }
+		);
+		const verifierAt7 = atStep7.nodes.find((n) => n.id === 'verifier-sec');
+		expect(verifierAt7?.status).toBe('in_review');
+		expect(verifierAt7?.progressPct).toBeLessThan(100);
+
+		// At step 8, verifier-sec approved worker-beta (2 of 2 checked workers) -> now verified at 100%
+		const atStep8 = projectCrewTaskGraph(
+			{ taskId: 'task-demo', board },
+			{ atStep: 8, nowMs: 1_700_000_000_000 }
+		);
+		const verifierAt8 = atStep8.nodes.find((n) => n.id === 'verifier-sec');
+		expect(verifierAt8?.status).toBe('verified');
+		expect(verifierAt8?.progressPct).toBe(100);
+
+		// Dynamic open-string persona resolution: cipherpunk + custom DomainCraft persona + worker-to-verifier handoff
+		const customBoard = parseBoardMarkdown(`<!-- crew-board:v1 flashmob=pqc-upgrade -->
+<!-- post 1 from=coordinator to=all -->
+Roster: @CipherPunk-S1 crypto @bio_ops-s1 genomics @edgelord verify
+<!-- /post -->
+<!-- post 2 from=coordinator to=CipherPunk-S1 -->
+You are CipherPunk (crypto) in flashmob pqc-upgrade.
+Goal: Migrate KEM envelope to ML-KEM-768
+You own: src/crypto/kem.ts
+<!-- /post -->
+<!-- post 3 from=coordinator to=bio_ops-s1 -->
+You are BioOps (genomics) in flashmob pqc-upgrade.
+Goal: Validate FASTA parser
+You own: src/bio/fasta.ts
+<!-- /post -->
+<!-- post 4 from=coordinator to=edgelord -->
+You are EdgeLord (verify) in flashmob pqc-upgrade.
+Check these workers: CipherPunk-S1, bio_ops-s1
+<!-- /post -->
+<!-- post 5 from=CipherPunk-S1 to=edgelord -->
+[CIPHERPUNK-DONE] ML-KEM-768 envelope tests PASS. Ready for review.
+<!-- /post -->
+`);
+		const customModel = projectCrewTaskGraph(
+			{
+				taskId: 'ws:pqc-upgrade',
+				board: customBoard,
+				knownPersonas: [
+					{ id: 'cipherpunk', displayName: 'CipherPunk', handle: 'CipherPunk' },
+					{ id: 'bio_ops', displayName: 'BioOps', handle: 'BioOps' },
+				],
+			},
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const cpNode = customModel.nodes.find((n) => n.id === 'CipherPunk-S1');
+		const bioNode = customModel.nodes.find((n) => n.id === 'bio_ops-s1');
+		const edgeNode = customModel.nodes.find((n) => n.id === 'edgelord');
+		expect(cpNode?.personaId).toBe('cipherpunk');
+		expect(bioNode?.personaId).toBe('bio_ops');
+		// Post 5 is worker -> verifier handoff with "PASS" text: must stay handoff + in_review, NOT verified!
+		const post5Step = customModel.sequenceSteps[customModel.sequenceSteps.length - 1];
+		expect(post5Step.kind).toBe('handoff');
+		expect(cpNode?.status).toBe('in_review');
+		expect(edgeNode?.status).toBe('in_review');
+		expect(edgeNode?.progressPct).toBeLessThan(100);
+
+		// SVG sequence export renders >40 steps (latest window) instead of silently truncating to oldest 40
+		const manyPosts = Array.from({ length: 55 }, (_, i) =>
+			[
+				`<!-- post ${i + 1} from=worker-alpha to=all -->`,
+				`StepMarker-${i + 1} progress update`,
+				'<!-- /post -->',
+			].join('\n')
+		).join('\n');
+		const longBoard = parseBoardMarkdown(
+			`<!-- crew-board:v1 flashmob=long-sprint -->\n${manyPosts}`
+		);
+		const longModel = projectCrewTaskGraph(
+			{ taskId: 'ws:long-sprint', board: longBoard },
+			{ nowMs: 1_700_000_000_000 }
+		);
+		const svgLong = exportCrewGraphToSvg(longModel, { view: 'sequence' });
+		expect(svgLong).toContain('StepMarker-55');
+		expect(svgLong).toContain('StepMarker-1');
+
+		// When sequence steps exceed MAX_SEQUENCE_STEPS (truncated), SVG renders latest window + omission banner
+		const truncatedModel = {
+			...longModel,
+			truncated: { ...longModel.truncated, stepsOmitted: 12 },
+		};
+		const svgTruncated = exportCrewGraphToSvg(truncatedModel, { view: 'sequence' });
+		expect(svgTruncated).toContain('12 earlier omitted');
+		expect(svgTruncated).toContain('StepMarker-55');
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/projection-engine.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import React from 'react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen, within } from '@testing-library/react';
+import { act, fireEvent, render, screen, within } from '@testing-library/react';
 import { THEMES } from '../../../../shared/themes';
 import type { AITab, Session } from '../../../../renderer/types';
 import { CrewSessionRosterTab } from '../../../../renderer/components/Crew/CrewSessionRosterTab';
@@ -143,16 +143,16 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 		const rows = feedList.querySelectorAll('li[data-testid^="crew-tx-row-"]');
 		expect(rows.length).toBe(14);
 
-		// EdgeLord -> NeckBeard pushback row (#11, stepIndex 10) carries EdgeLord's rail color + dual handoff pill
+		// EdgeLord -> NeckBeard pushback row (#11, 1-based stepIndex 11) carries EdgeLord's rail color + dual handoff pill
 		const edgeTokens = getCrewPersonaTokens('edgelord', mockTheme, false);
-		const pushbackRow = screen.getByTestId('crew-tx-row-board-10-11');
+		const pushbackRow = screen.getByTestId('crew-tx-row-board-11-11');
 		expect(pushbackRow.getAttribute('data-persona-id')).toBe('edgelord');
 		expect(pushbackRow.getAttribute('data-rail-color')).toBe(edgeTokens.solid);
 		expect(within(pushbackRow).getByTestId('crew-handoff-pill-edgelord-to-neckbeard')).toBeTruthy();
 
-		// HeadHoncho -> Hipster handoff row (#6, stepIndex 5) carries HeadHoncho's rail color + dual handoff pill
+		// HeadHoncho -> Hipster handoff row (#6, 1-based stepIndex 6) carries HeadHoncho's rail color + dual handoff pill
 		const honchoTokens = getCrewPersonaTokens('headhoncho', mockTheme, false);
-		const handoffRow = screen.getByTestId('crew-tx-row-board-5-6');
+		const handoffRow = screen.getByTestId('crew-tx-row-board-6-6');
 		expect(handoffRow.getAttribute('data-persona-id')).toBe('headhoncho');
 		expect(handoffRow.getAttribute('data-rail-color')).toBe(honchoTokens.solid);
 		expect(within(handoffRow).getByTestId('crew-handoff-pill-headhoncho-to-hipster')).toBeTruthy();
@@ -370,11 +370,142 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 		fireEvent.click(screen.getByTestId('crew-stage-tab-board'));
 		const boardStream = screen.getByTestId('crew-live-board-stream');
 
-		// Step index 10 (#11) is EdgeLord -> NeckBeard pushback
-		const row = within(boardStream).getByTestId('crew-board-stream-row-10');
+		// 1-based step index 11 (#11) is EdgeLord -> NeckBeard pushback
+		const row = within(boardStream).getByTestId('crew-board-stream-row-11');
 		const edgeTokens = getCrewPersonaTokens('edgelord', mockTheme, false);
 		expect(row.getAttribute('data-persona-id')).toBe('edgelord');
 		expect(row.getAttribute('data-rail-color')).toBe(edgeTokens.solid);
 		expect(within(row).getByTestId('crew-handoff-pill-edgelord-to-neckbeard')).toBeTruthy();
+
+		// A step without postNumber displays 1-based S1 (never S2 for stepIndex 1)
+		const graphWithSyntheticStep = {
+			...graph,
+			sequenceSteps: [
+				{
+					...graph.sequenceSteps[0],
+					stepIndex: 1,
+					postNumber: null,
+				},
+			],
+		};
+		act(() => {
+			useCrewStore.setState({ graph: graphWithSyntheticStep });
+		});
+		const syntheticRow = within(screen.getByTestId('crew-live-board-stream')).getByTestId(
+			'crew-board-stream-row-1'
+		);
+		expect(syntheticRow.textContent).toContain('S1');
+		expect(syntheticRow.textContent).not.toContain('S2');
+	});
+
+	it('auto-focuses the current live processing prompt over older FlashMob boards and lets users switch between live, previous prompts, and board runs', () => {
+		const t0 = 1_750_000_000_000;
+		const tab = makeTab({
+			id: 'tab-multi',
+			name: 'Crew Session',
+			state: 'busy',
+			thinkingStartTime: t0 + 20_000,
+			logs: [
+				{
+					id: 'u-prev',
+					timestamp: t0,
+					source: 'user',
+					text: 'Audit initial auth endpoints',
+				},
+				{
+					id: 't-prev',
+					timestamp: t0 + 1_000,
+					source: 'tool',
+					text: 'read_file',
+					metadata: {
+						toolState: {
+							status: 'completed',
+							input: {
+								Path: '/Users/dev/.gemini/config/plugins/edgelord/skills/edgelord/SKILL.md',
+							},
+							output: 'ok',
+						},
+					},
+				},
+				{
+					id: 'a-prev',
+					timestamp: t0 + 3_000,
+					source: 'ai',
+					text: 'Completed initial auth audit.',
+				},
+				{
+					id: 'u-live',
+					timestamp: t0 + 20_000,
+					source: 'user',
+					text: 'Refactor live streaming diorama for current prompt',
+				},
+			],
+		});
+		const session = makeSession({
+			id: 'sess-multi',
+			state: 'busy',
+			aiTabs: [tab],
+			activeTabId: tab.id,
+		});
+
+		const roster = buildSampleCrewRoster();
+		const oldTask = buildSampleCrewTask();
+		const oldGraph = buildSampleCrewGraph(null);
+
+		render(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={t0 + 25_000}
+				session={session}
+				thoughtBuffers={{
+					'sess-multi': {
+						entries: [
+							{
+								id: 'ev-1',
+								kind: 'thinking',
+								text: 'Inspecting live prompt choreography state',
+								timestamp: t0 + 21_000,
+								tabId: 'tab-multi',
+							},
+						],
+						isStreaming: true,
+					},
+				}}
+				roster={roster}
+				activeTask={oldTask}
+				graph={oldGraph}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+
+		// Auto-focuses the LIVE processing prompt instead of the older completed FlashMob board
+		expect(screen.getByTestId('crew-stage-live-prompt-badge')).toBeTruthy();
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Refactor live streaming diorama for current prompt'
+		);
+
+		// Switch selector to Previous Prompt #1
+		const selector = screen.getByTestId('crew-stage-prompt-selector') as HTMLSelectElement;
+		fireEvent.change(selector, { target: { value: 'prompt:sess-multi:tab-multi:1' } });
+		expect(screen.getByTestId('crew-stage-previous-prompt-badge').textContent).toContain(
+			'Previous Prompt #1'
+		);
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Audit initial auth endpoints'
+		);
+
+		// "Watch Live" quick button appears while viewing an older prompt and jumps back to live
+		fireEvent.click(screen.getByTestId('crew-stage-watch-live-btn'));
+		expect(screen.getByTestId('crew-stage-live-prompt-badge')).toBeTruthy();
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Refactor live streaming diorama for current prompt'
+		);
+
+		// Switching to the FlashMob Board shows the previous completed board run
+		fireEvent.change(selector, { target: { value: 'board' } });
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(oldTask.title);
 	});
 });

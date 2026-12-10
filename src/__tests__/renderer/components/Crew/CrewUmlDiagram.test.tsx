@@ -224,8 +224,11 @@ describe('CrewUmlDiagram', () => {
 	it('supports interactive Time-Travel Replay Scrubber and Live button', () => {
 		const onAtStepChange = vi.fn();
 		const graph = buildSampleCrewGraph(2);
+		expect(graph.atStep).toBe(2);
+		expect(graph.sequenceSteps).toHaveLength(2);
+		expect(graph.sequenceSteps[0].stepIndex).toBe(1);
 
-		render(
+		const { rerender } = render(
 			<CrewUmlDiagram
 				theme={mockTheme}
 				colorBlindMode={false}
@@ -239,7 +242,7 @@ describe('CrewUmlDiagram', () => {
 			/>
 		);
 
-		expect(screen.getByTestId('crew-uml-replay-label').textContent).toBe('Step 3/14');
+		expect(screen.getByTestId('crew-uml-replay-label').textContent).toBe('Step 2/14');
 		fireEvent.click(screen.getByTestId('crew-uml-replay-prev'));
 		expect(onAtStepChange).toHaveBeenCalledWith(1);
 
@@ -248,6 +251,25 @@ describe('CrewUmlDiagram', () => {
 
 		fireEvent.click(screen.getByTestId('crew-uml-replay-live'));
 		expect(onAtStepChange).toHaveBeenCalledWith(null);
+
+		// Step 1 is non-empty and disables Previous Step cleanly (never scrubbing to 0)
+		const step1Graph = buildSampleCrewGraph(1);
+		expect(step1Graph.sequenceSteps).toHaveLength(1);
+		rerender(
+			<CrewUmlDiagram
+				theme={mockTheme}
+				colorBlindMode={false}
+				graph={step1Graph}
+				view="sequence"
+				onViewChange={vi.fn()}
+				selectedNodeId={null}
+				onSelectNode={vi.fn()}
+				atStep={1}
+				onAtStepChange={onAtStepChange}
+			/>
+		);
+		expect(screen.getByTestId('crew-uml-replay-label').textContent).toBe('Step 1/14');
+		expect((screen.getByTestId('crew-uml-replay-prev') as HTMLButtonElement).disabled).toBe(true);
 	});
 
 	it('supports keyboard ArrowRight navigation and Enter selection on SVG nodes', () => {

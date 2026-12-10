@@ -290,6 +290,7 @@ export async function generateStandupDigest(
 		enclaveId,
 		sinceMs: windowStartMs,
 		untilMs: windowEndMs,
+		nowMs,
 	});
 
 	let auditedVvDelta = 0;

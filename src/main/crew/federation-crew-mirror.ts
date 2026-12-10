@@ -678,7 +678,7 @@ function clampGraphs(
 			const toNodeId = sanitizeLabel(step.toNodeId, '', 64);
 			if (!fromNodeId || !toNodeId) continue;
 			keptSteps.push({
-				stepIndex: Math.max(0, Math.floor(finiteNumber(step.stepIndex, keptSteps.length))),
+				stepIndex: Math.max(1, Math.floor(finiteNumber(step.stepIndex, keptSteps.length + 1))),
 				postNumber: nullableFiniteNumber(step.postNumber),
 				fromNodeId,
 				toNodeId,

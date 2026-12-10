@@ -22,15 +22,20 @@ import {
 	ArrowLeft,
 	Award,
 	Check,
+	ChevronDown,
+	ChevronRight,
 	Clock,
 	Coins,
 	Download,
 	Edit3,
 	Flame,
+	FolderKanban,
+	Globe,
 	HeartHandshake,
 	MessageSquare,
 	RefreshCw,
 	ShieldCheck,
+	SlidersHorizontal,
 	Sparkles,
 	UserMinus,
 	UserPlus,
@@ -66,12 +71,10 @@ import { SegmentedControl } from '../ui/SegmentedControl';
 import { SkeletonBox } from '../ui/SkeletonBox';
 import { SortableTh } from '../ui/SortableTh';
 import {
-	AgentActivityBars,
 	ChartErrorBoundary,
 	MultiLineChart,
 	StatCardGrid,
 	SuccessFailureWidget,
-	type BarDatum,
 	type StatCardDatum,
 } from '../widgets';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
@@ -81,10 +84,12 @@ import { CrewPostureControls } from './CrewPostureControls';
 import { CrewTrophyCase } from './CrewTrophyCase';
 import { CrewWatchdogBadge } from './CrewWatchdogBadge';
 import { useCrewStore } from '../../stores/crewStore';
+import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import {
 	CrewAvatar,
 	CrewGateLedgerIcon,
 	getCrewPersonaColor,
+	getCrewPersonaTokens,
 	getCrewSemanticColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
@@ -179,19 +184,24 @@ export function CrewDossierView({
 }: CrewDossierViewProps) {
 	const [editingNickname, setEditingNickname] = useState(false);
 	const [nicknameDraft, setNicknameDraft] = useState('');
+	const [postureOpen, setPostureOpen] = useState(false);
 	const [kudosOpen, setKudosOpen] = useState(false);
 	const [kudosNote, setKudosNote] = useState('');
+	const [kudosTaskId, setKudosTaskId] = useState('');
+	const [kudosFeedback, setKudosFeedback] = useState<string | null>(null);
 	const [kudosStamp, setKudosStamp] = useState<'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>(
 		'MVP'
 	);
+	const storeTasks = useCrewStore((s) => s.tasks);
 	const meterSnapshot = useCrewStore((s) => s.meterSnapshot);
 	const acknowledgeWatchdogAlert = useCrewStore((s) => s.acknowledgeWatchdogAlert);
 	const posture = useCrewStore((s) => s.posture);
 	const postureSaving = useCrewStore((s) => s.postureSaving);
 	const postureError = useCrewStore((s) => s.postureError);
 	const setPosture = useCrewStore((s) => s.setPosture);
-	const workspaceHash = useCrewStore((s) => s.workspaceHash);
+	const workspaceHash = useSyncCrewWorkspaceHash();
 	const workspaceScope = useCrewStore((s) => s.workspaceScope);
+	const setWorkspaceScope = useCrewStore((s) => s.setWorkspaceScope);
 	const [fetchedTrophyCase, setFetchedTrophyCase] = useState<CrewTrophyCaseData | null>(null);
 	const [trophyLoading, setTrophyLoading] = useState(false);
 
@@ -234,25 +244,60 @@ export function CrewDossierView({
 		}
 	);
 
-	// Derive teammate collaboration rows from roster + shared squad/activity signals.
+	// Strictly real collaborator rows from board handoffs, verifier reviews, and shared tasks
+	// (zero fabricated handoff math).
 	const teammates = useMemo(() => {
 		if (!dossier) return [];
-		const others = roster.filter((p) => p.id !== dossier.profile.id && (p.hired || p.installed));
-		const baseCount = Math.max(0, dossier.auditedMetrics.runsCount);
-		const rows = others.slice(0, 6).map((teammate, idx) => {
-			const handoffs = baseCount > 0 ? Math.max(1, Math.round(baseCount / (idx + 2))) : 0;
-			const agreement =
-				dossier.auditedMetrics.firstPassGateRatePct !== null
-					? Math.max(0, Math.min(100, Math.round(dossier.auditedMetrics.firstPassGateRatePct)))
-					: null;
-			return {
-				personaId: teammate.id,
-				name: teammate.displayName,
-				squad: teammate.squad,
-				handoffs,
-				agreement,
-			};
-		});
+		const pid = dossier.profile.id.toLowerCase();
+		const rosterById = new Map(roster.map((p) => [p.id.toLowerCase(), p]));
+		const rows: Array<{
+			personaId: string;
+			name: string;
+			squad: string;
+			avatarDataUrl: string | null;
+			handoffs: number;
+			verifications: number;
+			agreement: number | null;
+		}> = [];
+
+		if (dossier.collaborators && dossier.collaborators.length > 0) {
+			for (const col of dossier.collaborators) {
+				const prof = rosterById.get(col.personaId.toLowerCase());
+				rows.push({
+					personaId: col.personaId,
+					name: prof?.displayName ?? col.displayName,
+					squad: prof?.squad ?? col.squad,
+					avatarDataUrl: prof?.avatarDataUrl ?? null,
+					handoffs: col.handoffs,
+					verifications: col.verifications,
+					agreement: col.firstPassRatePct,
+				});
+			}
+		} else {
+			// Fallback strictly to real shared FlashMob tasks when collaborators array is absent
+			const sharedCounts = new Map<string, number>();
+			for (const task of storeTasks) {
+				const engaged = task.engagedPersonaIds.map((id) => id.toLowerCase());
+				if (!engaged.includes(pid)) continue;
+				for (const other of engaged) {
+					if (other !== pid) {
+						sharedCounts.set(other, (sharedCounts.get(other) ?? 0) + 1);
+					}
+				}
+			}
+			for (const [otherId, count] of sharedCounts.entries()) {
+				const prof = rosterById.get(otherId);
+				rows.push({
+					personaId: otherId,
+					name: prof?.displayName ?? otherId,
+					squad: prof?.squad ?? 'build',
+					avatarDataUrl: prof?.avatarDataUrl ?? null,
+					handoffs: count,
+					verifications: 0,
+					agreement: null,
+				});
+			}
+		}
 
 		return rows.sort((a, b) => {
 			let diff = 0;
@@ -265,7 +310,7 @@ export function CrewDossierView({
 			}
 			return isDescending ? -diff : diff;
 		});
-	}, [dossier, roster, sortKey, isDescending]);
+	}, [dossier, roster, storeTasks, sortKey, isDescending]);
 
 	// Loading state (zero CLS skeleton)
 	if (loading && !dossier) {
@@ -345,6 +390,7 @@ export function CrewDossierView({
 
 	const { profile, auditedMetrics: m, socialStats, recentEfforts } = dossier;
 	const ledgerBadge = deriveLedgerBadge(dossier);
+	const personaTokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
@@ -353,7 +399,12 @@ export function CrewDossierView({
 	// Post #18 STRICT KPI strip order:
 	// 1. Audited VV -> 2. First-Pass Gate Rate (+95% Wilson CI) -> 3. VV/$ & VV/1M Billable -> 4. Token Burn & Usage
 	const wilsonText = m.wilson95Ci
-		? `95% CI ${Math.round(m.wilson95Ci[0])}%-${Math.round(m.wilson95Ci[1])}%`
+		? (() => {
+				const isUnitScale = m.wilson95Ci[0] <= 1 && m.wilson95Ci[1] <= 1;
+				const lo = Math.round(isUnitScale ? m.wilson95Ci[0] * 100 : m.wilson95Ci[0]);
+				const hi = Math.round(isUnitScale ? m.wilson95Ci[1] * 100 : m.wilson95Ci[1]);
+				return `95% CI ${lo}%-${hi}%`;
+			})()
 		: 'No evaluated gates yet';
 	const vvEfficiencyDisplay =
 		m.vvPerUsd !== null
@@ -369,6 +420,13 @@ export function CrewDossierView({
 		vvEfficiencyCaptionParts.push(`Gross: ${m.vvPerMillionGrossTokens.toFixed(1)} VV/1M`);
 	}
 
+	const auditedVvCaption =
+		m.verifiedRunsCount > 0 && m.totalAuditedVv === 0
+			? `${m.verifiedRunsCount} board-verified / ${m.runsCount} runs (unscored VV)`
+			: m.runsCount > 0
+				? `${m.verifiedRunsCount} verified / ${m.runsCount} runs`
+				: 'No recorded runs in this scope';
+
 	const kpiCards: StatCardDatum[] = [
 		{
 			label: 'Audited VV',
@@ -376,7 +434,7 @@ export function CrewDossierView({
 			displayValue: m.verifiedRunsCount > 0 ? m.totalAuditedVv.toFixed(1) : '0.0',
 			icon: Award,
 			color: successColor,
-			caption: `${m.verifiedRunsCount} verified / ${m.runsCount} runs`,
+			caption: auditedVvCaption,
 			trend:
 				recentEfforts.length >= 2 ? recentEfforts.map((e) => e.vvProduced).reverse() : undefined,
 		},
@@ -398,7 +456,9 @@ export function CrewDossierView({
 			caption:
 				vvEfficiencyCaptionParts.length > 0
 					? vvEfficiencyCaptionParts.join(' · ')
-					: 'Unpriced or zero verified VV',
+					: m.verifiedRunsCount > 0
+						? 'Board-verified without cost tags'
+						: 'Unpriced or zero verified VV',
 		},
 		{
 			label: 'Token Burn & Usage',
@@ -406,7 +466,10 @@ export function CrewDossierView({
 			displayValue: m.grossTokens > 0 ? `${formatTokensCompact(m.grossTokens)} tok` : '--',
 			icon: Coins,
 			color: warningColor,
-			caption: `${m.totalCostUsd !== null ? formatCost(m.totalCostUsd) : 'Cost --'} · Billable ${formatTokensCompact(m.billableTokens)}`,
+			caption:
+				m.grossTokens > 0
+					? `${m.totalCostUsd !== null ? formatCost(m.totalCostUsd) : 'Cost --'} · Billable ${formatTokensCompact(m.billableTokens)}`
+					: `${m.slicesOwned} slice${m.slicesOwned === 1 ? '' : 's'} · ${m.verificationsPerformed} review${m.verificationsPerformed === 1 ? '' : 's'}`,
 		},
 	];
 
@@ -430,14 +493,11 @@ export function CrewDossierView({
 		.reverse()
 		.map((e) => (e.tokensTotal > 0 ? Number((e.tokensTotal / 1000).toFixed(1)) : null));
 
-	const effortBars: BarDatum[] = recentEfforts.slice(0, 6).map((e, idx) => ({
-		label: sanitizeBoardDisplayText(e.title),
-		value: Math.max(e.vvProduced, e.runs),
-		color: getCrewPersonaColor(idx, theme, colorBlindMode),
-	}));
-
-	const specialtyItems = [
+	// Hipster Anti-Slop: show ONLY earned non-zero impact counters instead of a noisy row of zeros
+	const earnedImpactItems = [
 		{ label: 'Slices Verified', value: m.specialtyCounters.slicesVerified },
+		{ label: 'Reviews Performed', value: m.verificationsPerformed },
+		{ label: 'Efforts Touched', value: m.distinctEfforts },
 		{ label: 'Friction Removed', value: m.specialtyCounters.frictionRemoved },
 		{ label: 'Vectors Blocked', value: m.specialtyCounters.vectorsBlocked },
 		{ label: 'Invariants Locked', value: m.specialtyCounters.invariantsLocked },
@@ -447,9 +507,11 @@ export function CrewDossierView({
 			label: 'Bloat Cut',
 			value: m.specialtyCounters.bloatCutUsd,
 			formatted:
-				m.specialtyCounters.bloatCutUsd > 0 ? formatCost(m.specialtyCounters.bloatCutUsd) : '$0.00',
+				m.specialtyCounters.bloatCutUsd > 0
+					? formatCost(m.specialtyCounters.bloatCutUsd)
+					: undefined,
 		},
-	];
+	].filter((item) => item.value > 0);
 
 	const handleSaveNickname = () => {
 		const trimmed = nicknameDraft.trim().slice(0, MAX_NICKNAME_CHARS);
@@ -461,15 +523,70 @@ export function CrewDossierView({
 		setEditingNickname(false);
 	};
 
-	const handleSubmitKudos = () => {
+	const dossierTaskOptions = (() => {
+		const seen = new Set<string>();
+		const options: Array<{ taskId: string; title: string; label: string; workspaceHash?: string }> =
+			[];
+		const pid = profile.id.toLowerCase();
+		for (const t of storeTasks) {
+			if (!t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)) continue;
+			if (seen.has(t.taskId)) continue;
+			seen.add(t.taskId);
+			options.push({
+				taskId: t.taskId,
+				title: t.title,
+				label: `${sanitizeBoardDisplayText(t.title)} (${sanitizeBoardDisplayText(t.workspaceLabel)})`,
+				workspaceHash: t.workspaceHash,
+			});
+		}
+		for (const ef of recentEfforts) {
+			if (seen.has(ef.effortId)) continue;
+			seen.add(ef.effortId);
+			options.push({
+				taskId: ef.effortId,
+				title: ef.title,
+				label: `${sanitizeBoardDisplayText(ef.title)} (${sanitizeBoardDisplayText(ef.projectName)})`,
+			});
+		}
+		for (const t of storeTasks) {
+			if (seen.has(t.taskId)) continue;
+			seen.add(t.taskId);
+			options.push({
+				taskId: t.taskId,
+				title: t.title,
+				label: `[Other] ${sanitizeBoardDisplayText(t.title)} (${sanitizeBoardDisplayText(t.workspaceLabel)})`,
+				workspaceHash: t.workspaceHash,
+			});
+		}
+		return options;
+	})();
+
+	const handleSubmitKudos = async () => {
 		const trimmed = kudosNote.trim();
 		if (!trimmed) return;
-		void onRosterAction?.({
+		const picked = dossierTaskOptions.find((o) => o.taskId === kudosTaskId) ?? null;
+		const res = await onRosterAction?.({
 			action: 'kudos',
 			personaId: profile.id,
 			note: trimmed,
 			stamp: kudosStamp,
+			...(picked
+				? {
+						taskId: picked.taskId,
+						taskTitle: picked.title,
+						workspaceHash: picked.workspaceHash,
+					}
+				: {}),
 		});
+		const receipt =
+			res && typeof res === 'object' && 'lastRewardReinforcement' in res
+				? (res as { lastRewardReinforcement?: { detail?: string } | null }).lastRewardReinforcement
+				: null;
+		setKudosFeedback(
+			receipt?.detail
+				? `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''} - ${receipt.detail}.`
+				: `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''}.`
+		);
 		setKudosNote('');
 		setKudosOpen(false);
 	};
@@ -493,13 +610,13 @@ export function CrewDossierView({
 					}}
 				/>
 			)}
-			{/* Optional back button + partial telemetry banner */}
+			{/* Sleek top utility bar: Back + Project Scope + Export */}
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				{onBack ? (
 					<button
 						type="button"
 						onClick={onBack}
-						className="inline-flex items-center gap-1.5 text-xs font-medium"
+						className="inline-flex items-center gap-1.5 text-xs font-medium hover:opacity-80"
 						style={{ color: theme.colors.textDim }}
 						data-testid="crew-dossier-back-btn"
 					>
@@ -511,6 +628,25 @@ export function CrewDossierView({
 				)}
 
 				<div className="flex flex-wrap items-center gap-2">
+					<SegmentedControl<'current' | 'all'>
+						value={workspaceScope}
+						onChange={setWorkspaceScope}
+						theme={theme}
+						ariaLabel="Dossier project scope"
+						testId="crew-dossier-scope-toggle"
+						options={[
+							{
+								value: 'current',
+								label: 'This Project',
+								icon: <FolderKanban className="w-3 h-3" aria-hidden="true" />,
+							},
+							{
+								value: 'all',
+								label: 'All Projects',
+								icon: <Globe className="w-3 h-3" aria-hidden="true" />,
+							},
+						]}
+					/>
 					{sanitizedShareMode && (
 						<span
 							className="text-2xs px-2 py-0.5 rounded border font-semibold"
@@ -520,14 +656,14 @@ export function CrewDossierView({
 								color: theme.colors.accent,
 							}}
 						>
-							Sanitized Share Mode
+							Sanitized
 						</span>
 					)}
 					{onExportDossier && (
 						<button
 							type="button"
 							onClick={() => void onExportDossier(profile.id, 'md')}
-							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs"
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-xs font-medium"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,
@@ -541,7 +677,7 @@ export function CrewDossierView({
 							data-testid="crew-dossier-export-btn"
 						>
 							<Download className="w-3.5 h-3.5" aria-hidden="true" />
-							{sanitizedShareMode ? 'Export Sanitized Card' : 'Export Dossier'}
+							{sanitizedShareMode ? 'Export Sanitized' : 'Export'}
 						</button>
 					)}
 				</div>
@@ -549,9 +685,9 @@ export function CrewDossierView({
 
 			{hasUnpricedRuns && (
 				<div
-					className="flex items-center gap-2 px-3 py-2 rounded border text-xs"
+					className="flex items-center gap-2 px-3 py-1.5 rounded-md border text-xs"
 					style={{
-						backgroundColor: theme.colors.bgActivity,
+						backgroundColor: theme.colors.bgSidebar,
 						borderColor: theme.colors.border,
 						color: theme.colors.textDim,
 					}}
@@ -569,21 +705,26 @@ export function CrewDossierView({
 				</div>
 			)}
 
-			{/* Persona Header */}
+			{/* Sleek Editorial Persona Header */}
 			<header
-				className="rounded-lg border p-4 space-y-3"
+				className="rounded-xl border p-4 space-y-3"
 				style={{
 					backgroundColor: theme.colors.bgSidebar,
 					borderColor: theme.colors.border,
+					borderLeftWidth: 3.5,
+					borderLeftColor: personaTokens.solid,
 				}}
 				data-testid="crew-dossier-header"
 			>
 				<div className="flex flex-wrap items-start justify-between gap-4">
-					<div className="flex items-start gap-3.5 min-w-0">
-						<CrewAvatar profile={profile} theme={theme} colorBlindMode={colorBlindMode} size={72} />
-						<div className="min-w-0 space-y-1">
+					<div className="flex items-start gap-3.5 min-w-0 flex-1">
+						<CrewAvatar profile={profile} theme={theme} colorBlindMode={colorBlindMode} size={68} />
+						<div className="min-w-0 space-y-1.5 flex-1">
 							<div className="flex flex-wrap items-center gap-2">
-								<h1 className="text-base font-bold" style={{ color: theme.colors.textMain }}>
+								<h1
+									className="text-lg font-bold tracking-tight leading-none"
+									style={{ color: theme.colors.textMain }}
+								>
 									{profile.displayName}
 								</h1>
 								{!editingNickname ? (
@@ -593,17 +734,15 @@ export function CrewDossierView({
 											setNicknameDraft(profile.nickname ?? '');
 											setEditingNickname(true);
 										}}
-										className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded border"
+										className="inline-flex items-center gap-1 text-xs px-1.5 py-0.5 rounded hover:opacity-80"
 										style={{
-											backgroundColor: theme.colors.bgActivity,
-											borderColor: theme.colors.border,
 											color: theme.colors.textDim,
 										}}
 										title="Edit persona nickname"
 										data-testid="crew-dossier-nickname-edit"
 									>
 										<span>{getPersonaSubtitle(profile)}</span>
-										<Edit3 className="w-3 h-3" aria-hidden="true" />
+										<Edit3 className="w-3 h-3 opacity-70" aria-hidden="true" />
 									</button>
 								) : (
 									<div className="inline-flex items-center gap-1">
@@ -648,59 +787,6 @@ export function CrewDossierView({
 										</button>
 									</div>
 								)}
-							</div>
-
-							<p className="text-xs" style={{ color: theme.colors.textDim }}>
-								{profile.roleSummary}
-							</p>
-
-							{/* Live editable posture controls + Breach & Gate Ledger seal */}
-							<div className="flex flex-wrap items-center gap-1.5 pt-0.5">
-								<span
-									className="text-2xs px-2 py-0.5 rounded border"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color: theme.colors.textDim,
-									}}
-								>
-									Squad: {profile.squad}
-								</span>
-								<span
-									className="text-2xs px-2 py-0.5 rounded border"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color: theme.colors.textDim,
-									}}
-									data-testid="crew-dossier-rigor-badge"
-								>
-									Rigor:{' '}
-									{posture?.personaRigorOverrides[profile.id] ??
-										posture?.rigor ??
-										profile.rigorLevel}
-								</span>
-								<span
-									className="text-2xs px-2 py-0.5 rounded border"
-									style={{
-										backgroundColor: theme.colors.bgMain,
-										borderColor: theme.colors.border,
-										color: theme.colors.textDim,
-									}}
-									data-testid="crew-dossier-autonomy-badge"
-								>
-									Autonomy: {posture?.autonomy ?? autonomyLevel}
-								</span>
-								<CrewPostureControls
-									theme={theme}
-									colorBlindMode={colorBlindMode}
-									posture={posture}
-									saving={postureSaving}
-									error={postureError}
-									variant="compact"
-									personaId={profile.id}
-									onUpdatePosture={setPosture}
-								/>
 								{ledgerBadge === 'FAULT' ? (
 									<button
 										type="button"
@@ -737,7 +823,8 @@ export function CrewDossierView({
 										className="inline-flex items-center gap-1 text-2xs font-semibold px-2 py-0.5 rounded border"
 										style={{
 											backgroundColor: theme.colors.bgMain,
-											borderColor: theme.colors.border,
+											borderColor:
+												ledgerBadge === 'BULLETPROOF' ? successColor : theme.colors.border,
 											color: ledgerBadge === 'BULLETPROOF' ? successColor : theme.colors.textDim,
 										}}
 										data-testid="crew-dossier-ledger-badge"
@@ -751,6 +838,62 @@ export function CrewDossierView({
 										{ledgerBadge}
 									</span>
 								)}
+							</div>
+
+							<p className="text-xs leading-relaxed" style={{ color: theme.colors.textDim }}>
+								{profile.roleSummary}
+							</p>
+
+							{/* Quiet metadata strip + collapsible posture editor */}
+							<div className="flex flex-wrap items-center gap-2 pt-0.5 text-2xs">
+								<span
+									className="uppercase tracking-wider font-semibold"
+									style={{ color: personaTokens.text }}
+								>
+									{profile.squad}
+								</span>
+								<span style={{ color: theme.colors.border }}>·</span>
+								<span
+									style={{ color: theme.colors.textDim }}
+									data-testid="crew-dossier-rigor-badge"
+								>
+									Rigor:{' '}
+									<strong style={{ color: theme.colors.textMain }}>
+										{posture?.personaRigorOverrides[profile.id] ??
+											posture?.rigor ??
+											profile.rigorLevel}
+									</strong>
+								</span>
+								<span style={{ color: theme.colors.border }}>·</span>
+								<span
+									style={{ color: theme.colors.textDim }}
+									data-testid="crew-dossier-autonomy-badge"
+								>
+									Autonomy:{' '}
+									<strong style={{ color: theme.colors.textMain }}>
+										{posture?.autonomy ?? autonomyLevel}
+									</strong>
+								</span>
+								<button
+									type="button"
+									onClick={() => setPostureOpen((prev) => !prev)}
+									className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs hover:opacity-80"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+									aria-expanded={postureOpen}
+									data-testid="crew-dossier-posture-toggle"
+								>
+									<SlidersHorizontal className="w-2.5 h-2.5" aria-hidden="true" />
+									Tune
+									{postureOpen ? (
+										<ChevronDown className="w-2.5 h-2.5" aria-hidden="true" />
+									) : (
+										<ChevronRight className="w-2.5 h-2.5" aria-hidden="true" />
+									)}
+								</button>
 							</div>
 						</div>
 					</div>
@@ -844,30 +987,49 @@ export function CrewDossierView({
 					</div>
 				</div>
 
-				{/* 3 Non-Negotiable Gates */}
+				{/* Collapsible Posture & Guardrails Controls */}
+				{postureOpen && (
+					<div
+						className="pt-2.5 border-t"
+						style={{ borderColor: theme.colors.border }}
+						data-testid="crew-dossier-posture-drawer"
+					>
+						<CrewPostureControls
+							theme={theme}
+							colorBlindMode={colorBlindMode}
+							posture={posture}
+							saving={postureSaving}
+							error={postureError}
+							variant="compact"
+							personaId={profile.id}
+							onUpdatePosture={setPosture}
+						/>
+					</div>
+				)}
+
+				{/* Quiet Non-Negotiable Gates line */}
 				{profile.gates.length > 0 && (
 					<div
-						className="flex flex-wrap items-center gap-1.5 pt-1 border-t"
+						className="flex flex-wrap items-center gap-2 pt-2 border-t text-2xs"
 						style={{ borderColor: theme.colors.border }}
 					>
 						<span
-							className="text-2xs font-semibold uppercase"
+							className="font-semibold uppercase tracking-wide"
 							style={{ color: theme.colors.textDim }}
 						>
-							Non-Negotiable Gates:
+							3 Gates
 						</span>
 						{profile.gates.map((gate) => (
 							<span
 								key={gate}
-								className="inline-flex items-center gap-1 text-2xs px-2 py-0.5 rounded border"
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full"
 								style={{
 									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
 									color: theme.colors.textMain,
 								}}
 							>
 								<ShieldCheck
-									className="w-3 h-3"
+									className="w-3 h-3 shrink-0"
 									style={{ color: successColor }}
 									aria-hidden="true"
 								/>
@@ -957,35 +1119,65 @@ export function CrewDossierView({
 					<StatCardGrid theme={theme} cards={kpiCards} minColumnWidth={170} />
 				</ChartErrorBoundary>
 
-				{/* Specialty Impact Counters */}
-				<div
-					className="flex flex-wrap items-center gap-2 px-3 py-2 rounded-lg border text-xs"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-					}}
-					data-testid="crew-dossier-specialty-counters"
-				>
-					<span
-						className="text-2xs font-semibold uppercase"
-						style={{ color: theme.colors.textDim }}
+				{/* Scope Escape Hatch when agent has 0 runs in current workspace */}
+				{m.runsCount === 0 && workspaceScope === 'current' && (
+					<div
+						className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded-lg border text-xs"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+							color: theme.colors.textDim,
+						}}
+						data-testid="crew-dossier-scope-hint"
 					>
-						Specialty Impact:
-					</span>
-					{specialtyItems.map((item) => (
-						<span
-							key={item.label}
-							className="text-2xs tabular-nums px-2 py-0.5 rounded border"
+						<span>No recorded runs for {profile.displayName} in the active project yet.</span>
+						<button
+							type="button"
+							onClick={() => setWorkspaceScope('all')}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded text-2xs font-semibold"
 							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: theme.colors.border,
-								color: theme.colors.textMain,
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
 							}}
+							data-testid="crew-dossier-view-all-projects-btn"
 						>
-							<strong>{item.formatted ?? formatNumber(item.value)}</strong> {item.label}
+							<Globe className="w-3 h-3" aria-hidden="true" />
+							View All Projects
+						</button>
+					</div>
+				)}
+
+				{/* High-Signal Earned Impact Strip (zero-value chips hidden to keep 5s scan crisp) */}
+				{earnedImpactItems.length > 0 && (
+					<div
+						className="flex flex-wrap items-center gap-1.5 px-3 py-2 rounded-lg border text-xs"
+						style={{
+							backgroundColor: theme.colors.bgSidebar,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-dossier-specialty-counters"
+					>
+						<span
+							className="text-2xs font-semibold uppercase tracking-wide mr-1"
+							style={{ color: theme.colors.textDim }}
+						>
+							Verified Impact
 						</span>
-					))}
-				</div>
+						{earnedImpactItems.map((item) => (
+							<span
+								key={item.label}
+								className="text-2xs tabular-nums px-2 py-0.5 rounded-full border"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+							>
+								<strong>{item.formatted ?? formatNumber(item.value)}</strong> {item.label}
+							</span>
+						))}
+					</div>
+				)}
 			</section>
 
 			{/* 5-Horizon Most Important Contribution Spotlight */}
@@ -1015,220 +1207,319 @@ export function CrewDossierView({
 				aiPolishEnabled={aiPolishEnabled}
 			/>
 
-			{/* Analytical Widgets Row: VV vs Token Burn Chart + Gate Split + Latency */}
-			<div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
+			{/* Sleek 2-Column Editorial Breakdown: Work & Value Delivered + Quality & Collaborators */}
+			<div className="grid grid-cols-1 lg:grid-cols-12 gap-3.5">
+				{/* Left (7 cols): Value Delivered by Project / Effort + optional Trend Chart */}
 				<div
-					className="lg:col-span-7 rounded-lg border p-3.5 space-y-2"
+					className="lg:col-span-7 rounded-xl border p-4 space-y-3"
 					style={{
 						backgroundColor: theme.colors.bgSidebar,
 						borderColor: theme.colors.border,
 					}}
+					data-testid="crew-dossier-work-delivered"
 				>
-					<h3
-						className="text-xs font-semibold uppercase tracking-wide"
-						style={{ color: theme.colors.textDim }}
-					>
-						VV Awarded vs Token Burn (k)
-					</h3>
-					<ChartErrorBoundary theme={theme} chartName="VV vs Token Burn Trend">
-						{chartLabels.length > 0 ? (
-							<MultiLineChart
-								theme={theme}
-								xLabels={chartLabels}
-								ariaLabel="VV awarded versus token burn across recent efforts"
-								height={150}
-								series={[
-									{
-										key: 'vv',
-										label: 'Audited VV',
-										color: accentColor,
-										values: vvSeriesValues,
-									},
-									{
-										key: 'tokensK',
-										label: 'Token Burn (k)',
-										color: warningColor,
-										values: tokenKSeriesValues,
-										dashed: true,
-									},
-								]}
-								testId="crew-dossier-trend-chart"
-							/>
-						) : (
-							<div className="text-xs py-6 text-center" style={{ color: theme.colors.textDim }}>
-								Complete at least one verified effort to plot VV vs Token Burn trends.
-							</div>
-						)}
-					</ChartErrorBoundary>
-				</div>
-
-				<div
-					className="lg:col-span-5 rounded-lg border p-3.5 space-y-3"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-					}}
-				>
-					<h3
-						className="text-xs font-semibold uppercase tracking-wide"
-						style={{ color: theme.colors.textDim }}
-					>
-						Gate Outcomes & Turn Latency
-					</h3>
-					<ChartErrorBoundary theme={theme} chartName="First-Pass Gate Split">
-						<SuccessFailureWidget
-							theme={theme}
-							successCount={m.firstPassGatePassedCount}
-							failureCount={Math.max(0, m.firstPassGateEvaluatedCount - m.firstPassGatePassedCount)}
-							colors={{ success: successColor, failure: errorColor }}
-							emptyLabel="No verified gate evaluations yet"
-						/>
-					</ChartErrorBoundary>
-
-					<div
-						className="rounded border p-2.5 space-y-1 text-xs tabular-nums"
-						style={{
-							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-						}}
-						data-testid="crew-dossier-latency"
-					>
-						<div
-							className="flex items-center gap-1.5 text-2xs font-semibold uppercase"
+					<div className="flex items-center justify-between gap-2">
+						<h3
+							className="text-xs font-semibold uppercase tracking-wide"
 							style={{ color: theme.colors.textDim }}
 						>
-							<Clock className="w-3 h-3" aria-hidden="true" />
-							Latency Distribution (n={m.latencyDistribution.sampleCount})
-						</div>
-						<div className="flex flex-wrap gap-3">
-							<span style={{ color: theme.colors.textMain }}>
-								p50: <strong>{formatMsShort(m.latencyDistribution.p50Ms)}</strong>
-							</span>
-							<span style={{ color: theme.colors.textMain }}>
-								IQR: <strong>{formatMsShort(m.latencyDistribution.iqrMs)}</strong>
-							</span>
-							<span style={{ color: theme.colors.textDim }}>
-								p95:{' '}
-								<strong>
-									{m.latencyDistribution.sampleCount >= 20
-										? formatMsShort(m.latencyDistribution.p95Ms)
-										: 'gated (n<20)'}
-								</strong>
-							</span>
-						</div>
+							Work &amp; Value Delivered
+						</h3>
+						<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
+							{recentEfforts.length} effort{recentEfforts.length === 1 ? '' : 's'}
+						</span>
 					</div>
-				</div>
-			</div>
 
-			{/* Top Efforts + Frequent Teammates */}
-			<div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-				<div
-					className="lg:col-span-6 rounded-lg border p-3.5 space-y-2"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-					}}
-				>
-					<h3
-						className="text-xs font-semibold uppercase tracking-wide"
-						style={{ color: theme.colors.textDim }}
-					>
-						Top Efforts
-					</h3>
-					<ChartErrorBoundary theme={theme} chartName="Top Efforts">
-						<AgentActivityBars
-							theme={theme}
-							data={effortBars}
-							topN={6}
-							unitLabel="audited VV / runs"
-							emptyLabel="No recorded efforts for this persona yet"
-						/>
-					</ChartErrorBoundary>
-				</div>
-
-				<div
-					className="lg:col-span-6 rounded-lg border p-3.5 space-y-2"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-					}}
-				>
-					<h3
-						className="text-xs font-semibold uppercase tracking-wide"
-						style={{ color: theme.colors.textDim }}
-					>
-						Frequent Teammates & Chemistry
-					</h3>
-					{teammates.length === 0 ? (
-						<div className="text-xs py-3" style={{ color: theme.colors.textDim }}>
-							No teammate pairings recorded yet.
+					{recentEfforts.length === 0 ? (
+						<div className="text-xs py-4" style={{ color: theme.colors.textDim }}>
+							No completed or active FlashMob efforts recorded for {profile.displayName} in this
+							scope yet.
 						</div>
 					) : (
-						<table className="w-full text-left border-collapse text-xs">
-							<thead>
-								<tr className="border-b" style={{ borderColor: theme.colors.border }}>
-									<SortableTh
-										columnKey="name"
-										label="Teammate"
-										sortKey={sortKey}
-										direction={direction}
-										onSort={toggleSort}
-										theme={theme}
-										className="py-1.5 pr-2"
-									/>
-									<SortableTh
-										columnKey="handoffs"
-										label="Handoffs"
-										sortKey={sortKey}
-										direction={direction}
-										onSort={toggleSort}
-										theme={theme}
-										align="right"
-										className="py-1.5 px-2"
-									/>
-									<SortableTh
-										columnKey="agreement"
-										label="1st-Pass"
-										sortKey={sortKey}
-										direction={direction}
-										onSort={toggleSort}
-										theme={theme}
-										align="right"
-										className="py-1.5 pl-2"
-									/>
-								</tr>
-							</thead>
-							<tbody>
-								{teammates.map((tm) => (
-									<tr
-										key={tm.personaId}
-										className="border-b last:border-b-0 cursor-pointer hover:opacity-90"
+						<ul className="divide-y" style={{ borderColor: theme.colors.border }}>
+							{recentEfforts.slice(0, 6).map((effort) => {
+								const isVerified = effort.status === 'verified' || effort.status === 'completed';
+								return (
+									<li
+										key={effort.effortId}
+										className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
 										style={{ borderColor: theme.colors.border }}
-										onClick={() => onSelectTeammate?.(tm.personaId)}
 									>
-										<td
-											className="py-1.5 pr-2 font-medium"
-											style={{ color: theme.colors.textMain }}
-										>
-											{tm.name}
-										</td>
-										<td
-											className="py-1.5 px-2 text-right tabular-nums"
-											style={{ color: theme.colors.textDim }}
-										>
-											{tm.handoffs}
-										</td>
-										<td
-											className="py-1.5 pl-2 text-right tabular-nums"
-											style={{ color: theme.colors.textDim }}
-										>
-											{tm.agreement !== null ? `${tm.agreement}%` : '--'}
-										</td>
-									</tr>
-								))}
-							</tbody>
-						</table>
+										<div className="min-w-0 flex-1">
+											<div className="flex items-center gap-2 min-w-0">
+												<span
+													className="text-xs font-semibold truncate"
+													style={{ color: theme.colors.textMain }}
+													title={sanitizeBoardDisplayText(effort.title)}
+												>
+													{sanitizeBoardDisplayText(effort.title)}
+												</span>
+												<span
+													className="text-2xs px-1.5 py-0.5 rounded border shrink-0 font-medium"
+													style={{
+														backgroundColor: theme.colors.bgMain,
+														borderColor: isVerified ? successColor : theme.colors.border,
+														color: isVerified ? successColor : theme.colors.textDim,
+													}}
+												>
+													{isVerified ? 'Verified' : 'In Progress'}
+												</span>
+											</div>
+											<div
+												className="text-2xs mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums"
+												style={{ color: theme.colors.textDim }}
+											>
+												<span>{sanitizeBoardDisplayText(effort.projectName)}</span>
+												<span>·</span>
+												<span>
+													{effort.runs} run{effort.runs === 1 ? '' : 's'}
+												</span>
+												{effort.tokensTotal > 0 && (
+													<>
+														<span>·</span>
+														<span>{formatTokensCompact(effort.tokensTotal)} tok</span>
+													</>
+												)}
+												{effort.costUsd !== null && (
+													<>
+														<span>·</span>
+														<span>{formatCost(effort.costUsd)}</span>
+													</>
+												)}
+												{effort.lastActiveAtMs > 0 && (
+													<>
+														<span>·</span>
+														<span>{formatRelativeTime(effort.lastActiveAtMs)}</span>
+													</>
+												)}
+											</div>
+										</div>
+										<div className="text-right shrink-0 tabular-nums">
+											<div
+												className="text-xs font-semibold"
+												style={{
+													color:
+														effort.vvProduced > 0
+															? successColor
+															: isVerified
+																? theme.colors.textMain
+																: theme.colors.textDim,
+												}}
+											>
+												{effort.vvProduced > 0
+													? `${effort.vvProduced.toFixed(1)} VV`
+													: isVerified
+														? 'Approved'
+														: 'Active'}
+											</div>
+										</div>
+									</li>
+								);
+							})}
+						</ul>
 					)}
+
+					{chartLabels.length >= 2 && (
+						<div
+							className="pt-2.5 border-t space-y-1.5"
+							style={{ borderColor: theme.colors.border }}
+						>
+							<div
+								className="text-2xs font-semibold uppercase tracking-wide"
+								style={{ color: theme.colors.textDim }}
+							>
+								VV Awarded vs Token Burn (k)
+							</div>
+							<ChartErrorBoundary theme={theme} chartName="VV vs Token Burn Trend">
+								<MultiLineChart
+									theme={theme}
+									xLabels={chartLabels}
+									ariaLabel="VV awarded versus token burn across recent efforts"
+									height={130}
+									series={[
+										{
+											key: 'vv',
+											label: 'Audited VV',
+											color: accentColor,
+											values: vvSeriesValues,
+										},
+										{
+											key: 'tokensK',
+											label: 'Token Burn (k)',
+											color: warningColor,
+											values: tokenKSeriesValues,
+											dashed: true,
+										},
+									]}
+									testId="crew-dossier-trend-chart"
+								/>
+							</ChartErrorBoundary>
+						</div>
+					)}
+				</div>
+
+				{/* Right (5 cols): Gate Quality, Turn Speed & Real Collaborators */}
+				<div
+					className="lg:col-span-5 rounded-xl border p-4 space-y-3.5"
+					style={{
+						backgroundColor: theme.colors.bgSidebar,
+						borderColor: theme.colors.border,
+					}}
+				>
+					<div className="space-y-2.5">
+						<div className="flex items-center justify-between gap-2">
+							<h3
+								className="text-xs font-semibold uppercase tracking-wide"
+								style={{ color: theme.colors.textDim }}
+							>
+								Gate Quality &amp; Speed
+							</h3>
+							{m.avgReviewRounds !== null && (
+								<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
+									Avg {m.avgReviewRounds.toFixed(1)} review round
+									{m.avgReviewRounds === 1 ? '' : 's'}
+								</span>
+							)}
+						</div>
+						<ChartErrorBoundary theme={theme} chartName="First-Pass Gate Split">
+							<SuccessFailureWidget
+								theme={theme}
+								successCount={m.firstPassGatePassedCount}
+								failureCount={Math.max(
+									0,
+									m.firstPassGateEvaluatedCount - m.firstPassGatePassedCount
+								)}
+								colors={{ success: successColor, failure: errorColor }}
+								emptyLabel="No verified gate evaluations yet"
+							/>
+						</ChartErrorBoundary>
+
+						<div
+							className="rounded-lg border px-2.5 py-2 space-y-1 text-xs tabular-nums"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+							}}
+							data-testid="crew-dossier-latency"
+						>
+							<div
+								className="flex items-center gap-1.5 text-2xs font-semibold uppercase"
+								style={{ color: theme.colors.textDim }}
+							>
+								<Clock className="w-3 h-3" aria-hidden="true" />
+								Turn Latency (n={m.latencyDistribution.sampleCount})
+							</div>
+							<div className="flex flex-wrap gap-3">
+								<span style={{ color: theme.colors.textMain }}>
+									p50: <strong>{formatMsShort(m.latencyDistribution.p50Ms)}</strong>
+								</span>
+								<span style={{ color: theme.colors.textMain }}>
+									IQR: <strong>{formatMsShort(m.latencyDistribution.iqrMs)}</strong>
+								</span>
+								<span style={{ color: theme.colors.textDim }}>
+									p95:{' '}
+									<strong>
+										{m.latencyDistribution.sampleCount >= 20
+											? formatMsShort(m.latencyDistribution.p95Ms)
+											: 'gated (n<20)'}
+									</strong>
+								</span>
+							</div>
+						</div>
+					</div>
+
+					{/* Real Collaborators (observed from board handoffs & shared runs only) */}
+					<div className="pt-2.5 border-t space-y-2" style={{ borderColor: theme.colors.border }}>
+						<h3
+							className="text-xs font-semibold uppercase tracking-wide"
+							style={{ color: theme.colors.textDim }}
+						>
+							Collaborators
+						</h3>
+						{teammates.length === 0 ? (
+							<div className="text-xs" style={{ color: theme.colors.textDim }}>
+								No shared runs or board handoffs recorded in this scope yet.
+							</div>
+						) : (
+							<table className="w-full text-left border-collapse text-xs">
+								<thead>
+									<tr className="border-b" style={{ borderColor: theme.colors.border }}>
+										<SortableTh
+											columnKey="name"
+											label="Agent"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											className="py-1 pr-2"
+										/>
+										<SortableTh
+											columnKey="handoffs"
+											label="Shared"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align="right"
+											className="py-1 px-2"
+										/>
+										<SortableTh
+											columnKey="agreement"
+											label="Pass"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align="right"
+											className="py-1 pl-2"
+										/>
+									</tr>
+								</thead>
+								<tbody>
+									{teammates.slice(0, 5).map((tm) => (
+										<tr
+											key={tm.personaId}
+											className="border-b last:border-b-0 cursor-pointer hover:opacity-90"
+											style={{ borderColor: theme.colors.border }}
+											onClick={() => onSelectTeammate?.(tm.personaId)}
+										>
+											<td
+												className="py-1.5 pr-2 font-medium"
+												style={{ color: theme.colors.textMain }}
+											>
+												<span className="inline-flex items-center gap-1.5">
+													<CrewAvatar
+														profile={{
+															id: tm.personaId,
+															displayName: tm.name,
+															squad: tm.squad,
+															avatarDataUrl: tm.avatarDataUrl,
+														}}
+														theme={theme}
+														colorBlindMode={colorBlindMode}
+														size={18}
+													/>
+													<span className="truncate">{tm.name}</span>
+												</span>
+											</td>
+											<td
+												className="py-1.5 px-2 text-right tabular-nums"
+												style={{ color: theme.colors.textDim }}
+											>
+												{tm.handoffs}
+											</td>
+											<td
+												className="py-1.5 pl-2 text-right tabular-nums"
+												style={{ color: theme.colors.textDim }}
+											>
+												{tm.agreement !== null ? `${tm.agreement}%` : '--'}
+											</td>
+										</tr>
+									))}
+								</tbody>
+							</table>
+						)}
+					</div>
 				</div>
 			</div>
 
@@ -1342,6 +1633,35 @@ export function CrewDossierView({
 								]}
 							/>
 						</div>
+						<div className="space-y-1">
+							<label
+								htmlFor="crew-dossier-kudos-task-select"
+								className="block text-2xs"
+								style={{ color: theme.colors.textDim }}
+							>
+								Task / Work Awarded For (feeds Crew&apos;s installed memory &amp; GRPO loop)
+							</label>
+							<select
+								id="crew-dossier-kudos-task-select"
+								value={kudosTaskId}
+								onChange={(e) => setKudosTaskId(e.target.value)}
+								aria-label="Task or work awarded for"
+								className="w-full px-2 py-1.5 rounded border text-xs"
+								style={{
+									backgroundColor: theme.colors.bgSidebar,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-dossier-kudos-task-select"
+							>
+								<option value="">General feedback (no specific task)</option>
+								{dossierTaskOptions.map((opt) => (
+									<option key={opt.taskId} value={opt.taskId}>
+										{opt.label}
+									</option>
+								))}
+							</select>
+						</div>
 						<div className="flex items-center gap-2">
 							<input
 								type="text"
@@ -1358,7 +1678,7 @@ export function CrewDossierView({
 							/>
 							<button
 								type="button"
-								onClick={handleSubmitKudos}
+								onClick={() => void handleSubmitKudos()}
 								disabled={!kudosNote.trim()}
 								className="px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
 								style={{
@@ -1369,6 +1689,21 @@ export function CrewDossierView({
 								Save Kudos
 							</button>
 						</div>
+					</div>
+				)}
+
+				{kudosFeedback && (
+					<div
+						className="text-2xs px-2.5 py-1 rounded border"
+						style={{
+							backgroundColor: theme.colors.bgMain,
+							borderColor: theme.colors.border,
+							color: theme.colors.textDim,
+						}}
+						role="status"
+						data-testid="crew-dossier-kudos-feedback"
+					>
+						{kudosFeedback}
 					</div>
 				)}
 
@@ -1383,9 +1718,49 @@ export function CrewDossierView({
 									borderColor: theme.colors.border,
 								}}
 							>
-								<span style={{ color: theme.colors.textMain }}>
-									{sanitizeBoardDisplayText(item.note)}
-								</span>
+								<div className="min-w-0 flex-1 space-y-0.5">
+									<div style={{ color: theme.colors.textMain }}>
+										{sanitizeBoardDisplayText(item.note)}
+									</div>
+									{(item.taskTitle || item.reinforcement) && (
+										<div className="flex flex-wrap items-center gap-1.5 text-2xs">
+											{item.taskTitle && (
+												<span
+													className="px-1.5 py-0.5 rounded border"
+													style={{
+														backgroundColor: theme.colors.bgSidebar,
+														borderColor: theme.colors.border,
+														color: theme.colors.textDim,
+													}}
+												>
+													{`Task: ${sanitizeBoardDisplayText(item.taskTitle)}`}
+												</span>
+											)}
+											{item.reinforcement && (
+												<span
+													className="px-1.5 py-0.5 rounded border font-mono"
+													style={{
+														backgroundColor: theme.colors.bgSidebar,
+														borderColor:
+															item.reinforcement.status === 'recorded'
+																? theme.colors.accent
+																: theme.colors.border,
+														color:
+															item.reinforcement.status === 'recorded'
+																? theme.colors.accent
+																: theme.colors.textDim,
+													}}
+												>
+													{item.reinforcement.status === 'recorded'
+														? item.reinforcement.grpoDelta !== null
+															? `Crew GRPO ${item.reinforcement.grpoDelta >= 0 ? '+' : ''}${item.reinforcement.grpoDelta.toFixed(2)} -> ${item.reinforcement.bucket ?? 'memory'}`
+															: `Crew Memory (${item.reinforcement.bucket ?? 'pinned'})`
+														: 'Local only'}
+												</span>
+											)}
+										</div>
+									)}
+								</div>
 								<span
 									className="text-2xs tabular-nums shrink-0"
 									style={{ color: theme.colors.textDim }}

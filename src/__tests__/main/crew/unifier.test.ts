@@ -663,6 +663,530 @@ describe('Crew Telemetry Unifier (3-tier + intra-Tier-C dedup & INV-14)', () => 
 		expect(mergedMs).toBe(34_000);
 	});
 
+	it('ingests standalone FlashMob board.md slices, gate rates, verifications, and Spotlight candidates without requiring ledger.db or explicit VV tags', () => {
+		const nowMs = 1_700_100_000_000;
+		const unified = unifyCrewTelemetry({
+			workspaceScope: 'all',
+			allWorkspaces: true,
+			workspaces: [
+				{
+					workspaceHash: 'ws-carson',
+					workspaceLabel: 'carson-tool',
+					waveTelemetry: [],
+					sidecars: null,
+					boards: [
+						{
+							slug: 'public-release-audit',
+							hasValidHeader: true,
+							updatedAtMs: nowMs,
+							roster: [
+								{ handle: 'ux-experience', role: 'experience', kind: 'worker' },
+								{ handle: 'code-architecture', role: 'implement', kind: 'worker' },
+								{ handle: 'hipster-verifier', role: 'verify', kind: 'verifier' },
+								{ handle: 'neckbeard-reviewer', role: 'verify', kind: 'verifier' },
+							],
+							briefs: {
+								'ux-experience': {
+									handle: 'ux-experience',
+									personaName: 'Hipster',
+									goal: 'Audit UX',
+									ownedPaths: ['src/ui'],
+									checkedPaths: [],
+									mustNotTouchPaths: [],
+									checksWorkers: [],
+								},
+								'code-architecture': {
+									handle: 'code-architecture',
+									personaName: 'NeckBeard',
+									goal: 'Audit code',
+									ownedPaths: ['src/core'],
+									checkedPaths: [],
+									mustNotTouchPaths: [],
+									checksWorkers: [],
+								},
+								'hipster-verifier': {
+									handle: 'hipster-verifier',
+									personaName: 'Hipster',
+									goal: 'Verify UX',
+									ownedPaths: [],
+									checkedPaths: ['src/ui'],
+									mustNotTouchPaths: [],
+									checksWorkers: ['ux-experience'],
+								},
+								'neckbeard-reviewer': {
+									handle: 'neckbeard-reviewer',
+									personaName: 'NeckBeard',
+									goal: 'Verify code',
+									ownedPaths: [],
+									checkedPaths: ['src/core'],
+									mustNotTouchPaths: [],
+									checksWorkers: ['code-architecture'],
+								},
+							},
+							posts: [
+								{
+									postNumber: 13,
+									from: 'code-architecture',
+									to: 'coordinator',
+									body: 'NeckBeard round-1 audit complete.',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								{
+									postNumber: 14,
+									from: 'ux-experience',
+									to: 'coordinator',
+									body: 'Hipster UX audit complete: 9 bugs documented.',
+									wireTags: [],
+									verdict: 'info',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								{
+									postNumber: 19,
+									from: 'hipster-verifier',
+									to: 'ux-experience',
+									body: 'PASS WITH NOTES (round 1/3). Verified 9/9 UX bugs.',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								{
+									postNumber: 22,
+									from: 'code-architecture',
+									to: 'neckbeard-reviewer',
+									body: 'Round-2 fixes addressing reviewer notes.',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								{
+									postNumber: 23,
+									from: 'neckbeard-reviewer',
+									to: 'code-architecture',
+									body: 'APPROVED / PASS (round 2/3). All round-1 items closed.',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+							],
+							reviewRoundsByWorker: {
+								'ux-experience': 1,
+								'code-architecture': 2,
+							},
+							auditGates: {
+								disjointOwnership: 'pass',
+								verified1to4: 'pass',
+								idempotentBoard: 'pass',
+							},
+							truncated: false,
+							liveTailOnly: false,
+							boardParseWarning: null,
+							rawHtmlStrippedCount: 0,
+							externalImagesBlockedCount: 0,
+							plan: null,
+						},
+					],
+				},
+			],
+		});
+
+		const hp = unified.byPersona.hipster;
+		expect(hp).toBeDefined();
+		expect(hp.auditedMetrics.verifiedRunsCount).toBe(1);
+		expect(hp.auditedMetrics.firstPassGateRatePct).toBe(100);
+		expect(hp.auditedMetrics.specialtyCounters.slicesVerified).toBe(1);
+		expect(hp.auditedMetrics.verificationsPerformed).toBe(1);
+		expect(hp.auditedMetrics.totalAuditedVv).toBe(0);
+		expect(hp.candidates).toHaveLength(1);
+		expect(hp.candidates[0]?.vvTier).toBe('unscored_board_approved');
+		expect(hp.candidates[0]?.timestampMs).toBe(nowMs);
+		expect(hp.recentEfforts).toHaveLength(1);
+		expect(hp.recentEfforts[0]?.projectName).toBe('carson-tool');
+
+		// NeckBeard worker reply to neckbeard-reviewer must not create a duplicate slice; round 2/3 is not first-pass
+		const nb = unified.byPersona.neckbeard;
+		expect(nb).toBeDefined();
+		expect(nb.auditedMetrics.runsCount).toBe(1);
+		expect(nb.auditedMetrics.verifiedRunsCount).toBe(1);
+		expect(nb.auditedMetrics.firstPassGateRatePct).toBe(0);
+		expect(nb.auditedMetrics.firstPassGateEvaluatedCount).toBe(1);
+		expect(nb.auditedMetrics.verificationsPerformed).toBe(1);
+	});
+
+	it('scopes Tier C2 harnessSessionsCache to targetWorkspaceHash, dedups Tier B board+localRuns without ghost IDs, preserves worker-to-verifier direction, resolves cipherpunk/DomainCraft IDs, excludes unpriced turns from pricedTurnsCount, and uses injected nowMs', () => {
+		const fixedNowMs = 1_700_555_000_000;
+		const ledger: CrewLedgerSnapshot = {
+			ledgerStatus: 'connected',
+			userVersion: 6,
+			activeEnclaveId: null,
+			regulatedEffortsWithheldCount: 0,
+			teams: [],
+			efforts: [
+				{
+					effortId: 'eff-a',
+					title: 'Alpha Effort',
+					domain: 'code',
+					status: 'active',
+					northStar: 'Ship alpha',
+					workspaceLabel: 'alpha-repo',
+					workspaceHash: 'ws-alpha',
+					budgetCapUsd: null,
+					spentUsd: null,
+					tokensInput: 0,
+					tokensOutput: 0,
+					tokensCacheRead: 0,
+					cacheSavingsUsd: null,
+					verifiedValueVv: 0,
+					activePersona: null,
+					activeHarness: null,
+					latestReleaseVersion: null,
+					latestReleaseVerdict: null,
+					teamId: null,
+					enclaveId: null,
+					updatedAtMs: fixedNowMs - 10_000,
+				},
+			],
+			runs: [],
+			personaRunStats: [
+				{
+					statId: 501,
+					idempotencyKey: 'stat-unpriced-1',
+					effortId: 'eff-a',
+					runId: null,
+					personaId: 'hipster',
+					harnessType: 'codex',
+					milestoneId: null,
+					currentFocus: 'Unpriced token turn',
+					sliceId: 's-unpriced',
+					workflowMode: 'standard',
+					tokensInput: 8000,
+					tokensOutput: 2000,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: null,
+					cacheSavingsUsd: null,
+					durationMs: 4000,
+					latencyP95Ms: null,
+					rawVerifiedValueVv: 2,
+					effectiveVerifiedValueVv: 2,
+					acceptedBy: 'rainmaker',
+					gatePassed: true,
+					isRetryChurn: false,
+					bloatCutUsd: 0,
+					slicesVerified: 1,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					openCriticalRisks: 0,
+					createdAtMs: fixedNowMs - 8000,
+				},
+				{
+					statId: 502,
+					idempotencyKey: 'stat-priced-1',
+					effortId: 'eff-a',
+					runId: null,
+					personaId: 'hipster',
+					harnessType: 'claude',
+					milestoneId: null,
+					currentFocus: 'Priced turn',
+					sliceId: 's-priced',
+					workflowMode: 'standard',
+					tokensInput: 4000,
+					tokensOutput: 1000,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 0.12,
+					cacheSavingsUsd: null,
+					durationMs: 3000,
+					latencyP95Ms: null,
+					rawVerifiedValueVv: 3,
+					effectiveVerifiedValueVv: 3,
+					acceptedBy: 'rainmaker',
+					gatePassed: true,
+					isRetryChurn: false,
+					bloatCutUsd: 0,
+					slicesVerified: 1,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					openCriticalRisks: 0,
+					createdAtMs: fixedNowMs - 6000,
+				},
+			],
+			fastRuns: [],
+			teamContributions: [],
+			canonDecisions: [],
+			effortReleases: [],
+			harnessSessionsCache: [
+				{
+					sessionKey: 'sess-alpha-c2',
+					harnessType: 'claude',
+					workspaceLabel: 'alpha-repo',
+					workspaceHash: 'ws-alpha',
+					effortId: 'eff-a',
+					attributedPersonas: ['cipherpunk'],
+					tokensInput: 5000,
+					tokensOutput: 1000,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: null,
+					updatedAtMs: fixedNowMs - 5000,
+				},
+				{
+					sessionKey: 'sess-other-c2',
+					harnessType: 'claude',
+					workspaceLabel: 'beta-repo',
+					workspaceHash: 'ws-beta',
+					effortId: null,
+					attributedPersonas: ['cipherpunk'],
+					tokensInput: 99_000,
+					tokensOutput: 11_000,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: 9.99,
+					updatedAtMs: fixedNowMs - 4000,
+				},
+			],
+			queriedAtMs: fixedNowMs,
+		};
+
+		const result = unifyCrewTelemetry({
+			ledger,
+			workspaceScope: 'current',
+			workspaceHash: 'ws-alpha',
+			nowMs: fixedNowMs,
+			knownPersonas: [
+				{ id: 'cipherpunk', handle: 'CipherPunk', displayName: 'CipherPunk' },
+				{ id: 'quantum_smith', handle: 'QuantumSmith', displayName: 'QuantumSmith' },
+			],
+			workspaces: [
+				{
+					workspaceHash: 'ws-alpha',
+					workspaceLabel: 'alpha-repo',
+					waveTelemetry: [],
+					sidecars: null,
+					boards: [
+						{
+							slug: 'pqc-sprint',
+							hasValidHeader: true,
+							updatedAtMs: 0,
+							roster: [
+								{ handle: 'NeckBeard-S1', role: 'implement', kind: 'worker' },
+								{ handle: 'quantum_smith-s1', role: 'domain', kind: 'worker' },
+								{ handle: 'edgelord', role: 'verify', kind: 'verifier' },
+							],
+							briefs: {
+								'NeckBeard-S1': {
+									handle: 'NeckBeard-S1',
+									personaName: 'NeckBeard',
+									goal: 'Core work',
+									ownedPaths: ['src/core.ts'],
+									checkedPaths: [],
+									mustNotTouchPaths: [],
+									checksWorkers: [],
+								},
+								'quantum_smith-s1': {
+									handle: 'quantum_smith-s1',
+									personaName: 'QuantumSmith',
+									goal: 'Lattice math',
+									ownedPaths: ['src/pqc.ts'],
+									checkedPaths: [],
+									mustNotTouchPaths: [],
+									checksWorkers: [],
+								},
+								edgelord: {
+									handle: 'edgelord',
+									personaName: 'EdgeLord',
+									goal: 'Verify slices',
+									ownedPaths: [],
+									checkedPaths: ['src/core.ts', 'src/pqc.ts'],
+									mustNotTouchPaths: [],
+									checksWorkers: ['NeckBeard-S1', 'quantum_smith-s1'],
+								},
+							},
+							posts: [
+								// Worker -> verifier handoff with PASS text must NOT be inverted into a review of edgelord!
+								{
+									postNumber: 4,
+									from: 'NeckBeard-S1',
+									to: 'edgelord',
+									body: 'All unit tests PASS. Ready for review.',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: null,
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								// Verifier -> worker approval with explicit VV
+								{
+									postNumber: 5,
+									from: 'edgelord',
+									to: 'NeckBeard-S1',
+									body: 'APPROVED vv=4.5 signed_by=rainmaker',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: { vv: 4.5, acceptedBy: 'rainmaker' },
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+								{
+									postNumber: 6,
+									from: 'edgelord',
+									to: 'quantum_smith-s1',
+									body: 'APPROVED vv=3.0 signed_by=rainmaker',
+									wireTags: [],
+									verdict: 'pass',
+									explicitVvAward: { vv: 3.0, acceptedBy: 'rainmaker' },
+									rawHtmlStrippedCount: 0,
+									externalImagesBlockedCount: 0,
+								},
+							],
+							reviewRoundsByWorker: { 'NeckBeard-S1': 1, 'quantum_smith-s1': 1 },
+							auditGates: {
+								disjointOwnership: 'pass',
+								verified1to4: 'pass',
+								idempotentBoard: 'pass',
+							},
+							truncated: false,
+							liveTailOnly: false,
+							boardParseWarning: null,
+							rawHtmlStrippedCount: 0,
+							externalImagesBlockedCount: 0,
+							plan: null,
+						},
+					],
+				},
+			],
+			localRuns: [
+				// Canonical Tier B localRun matching post 5 -> MUST be deduplicated!
+				{
+					localRunId: 'tierB:board:ws-alpha:pqc-sprint:p5:neckbeard',
+					taskId: 'ws-alpha:pqc-sprint',
+					idempotencyKey: 'tierB:board:ws-alpha:pqc-sprint:p5:neckbeard',
+					personaId: 'neckbeard',
+					workspaceHash: 'ws-alpha',
+					workspaceLabel: 'alpha-repo',
+					effortId: 'flashmob:pqc-sprint',
+					effortLabel: 'pqc-sprint',
+					flashmobSlug: 'pqc-sprint',
+					sliceId: 'neckbeard-s1',
+					summary: 'APPROVED',
+					sourceTier: 'B',
+					workflowMode: 'standard',
+					acceptedBy: 'rainmaker',
+					tokensInput: 0,
+					tokensOutput: 0,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: null,
+					durationMs: 0,
+					verifiedValueVv: 4.5,
+					gatePassed: true,
+					isRetryChurn: false,
+					bloatCutUsd: 0,
+					slicesVerified: 1,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					invariantsLocked: 0,
+					rootCausesResolved: 0,
+					liveGlassProofs: 0,
+					openCriticalRisks: 0,
+					receiptsJson: '[]',
+					createdAtMs: fixedNowMs - 2000,
+				},
+				// Legacy ghost-ID localRun for post 5 -> MUST ALSO be suppressed (no ghost persona)!
+				{
+					localRunId: 'tierB:board:ws-alpha:pqc-sprint:p5:neckbeard-s1',
+					taskId: 'ws-alpha:pqc-sprint',
+					idempotencyKey: 'tierB:board:ws-alpha:pqc-sprint:p5:neckbeard-s1',
+					personaId: 'neckbeard-s1',
+					workspaceHash: 'ws-alpha',
+					workspaceLabel: 'alpha-repo',
+					effortId: 'flashmob:pqc-sprint',
+					effortLabel: 'pqc-sprint',
+					flashmobSlug: 'pqc-sprint',
+					sliceId: 'neckbeard-s1',
+					summary: 'APPROVED',
+					sourceTier: 'B',
+					workflowMode: 'standard',
+					acceptedBy: 'rainmaker',
+					tokensInput: 0,
+					tokensOutput: 0,
+					tokensCacheRead: 0,
+					tokensCacheWrite: 0,
+					costUsd: null,
+					durationMs: 0,
+					verifiedValueVv: 4.5,
+					gatePassed: true,
+					isRetryChurn: false,
+					bloatCutUsd: 0,
+					slicesVerified: 1,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					invariantsLocked: 0,
+					rootCausesResolved: 0,
+					liveGlassProofs: 0,
+					openCriticalRisks: 0,
+					receiptsJson: '[]',
+					createdAtMs: fixedNowMs - 2000,
+				},
+			],
+		});
+
+		// (a) Tier C2 harnessSessionsCache filtered strictly to ws-alpha (ws-beta 99k tokens / $9.99 excluded)
+		const cp = result.byPersona.cipherpunk;
+		expect(cp).toBeDefined();
+		expect(cp.auditedMetrics.grossTokens).toBe(6000);
+		expect(cp.auditedMetrics.totalCostUsd).toBeNull();
+		// (e) Unpriced Tier C2 token-only turn must NOT count as priced!
+		expect(cp.auditedMetrics.pricedTurnsCount).toBe(0);
+		expect(cp.auditedMetrics.pricedTurnCoveragePct).toBe(0);
+
+		// (e) Tier A unpriced turn excluded from pricedTurnsCount (1 of 2 turns priced -> 50%)
+		const hp = result.byPersona.hipster;
+		expect(hp.auditedMetrics.totalTurnsCount).toBe(2);
+		expect(hp.auditedMetrics.pricedTurnsCount).toBe(1);
+		expect(hp.auditedMetrics.pricedTurnCoveragePct).toBe(50);
+
+		// (b) Exact single-counted VV/slices for neckbeard & custom DomainCraft quantum_smith, zero ghost IDs
+		expect(result.byPersona['neckbeard-s1']).toBeUndefined();
+		const nb = result.byPersona.neckbeard;
+		expect(nb.auditedMetrics.runsCount).toBe(1);
+		expect(nb.auditedMetrics.verifiedRunsCount).toBe(1);
+		expect(nb.auditedMetrics.totalAuditedVv).toBe(4.5);
+		expect(nb.auditedMetrics.verificationsPerformed).toBe(0);
+		// Deterministic nowMs used when board.updatedAtMs === 0
+		expect(nb.candidates[0]?.timestampMs).toBe(fixedNowMs);
+
+		const qs = result.byPersona.quantum_smith;
+		expect(qs).toBeDefined();
+		expect(qs.auditedMetrics.verifiedRunsCount).toBe(1);
+		expect(qs.auditedMetrics.totalAuditedVv).toBe(3.0);
+
+		// Worker-to-verifier handoff did NOT turn edgelord into a verified worker slice; edgelord performed 2 verifications
+		const el = result.byPersona.edgelord;
+		expect(el.auditedMetrics.verificationsPerformed).toBe(2);
+		expect(el.auditedMetrics.verifiedRunsCount).toBe(0);
+
+		// (a) Failing closed when workspaceScope === 'current' and workspaceHash is omitted
+		const emptyScoped = unifyCrewTelemetry({
+			ledger,
+			workspaceScope: 'current',
+			workspaceHash: undefined,
+			nowMs: fixedNowMs,
+		});
+		expect(Object.keys(emptyScoped.byPersona)).toHaveLength(0);
+	});
+
 	it('remains 100% Electron-free and dash-clean', () => {
 		const source = readFileSync(resolve('src/main/crew/unifier.ts'), 'utf8');
 		expect(source).not.toMatch(/\bfrom\s+['"]electron['"]/);

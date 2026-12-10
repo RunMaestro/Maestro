@@ -30,6 +30,13 @@ import {
 	MAX_IPC_PAYLOAD_BYTES,
 	normalizeCrewPostureAutonomy,
 } from '../../shared/crew/constants';
+import {
+	buildBoardRosterKindMap,
+	buildCrewHandleResolverContext,
+	classifyBoardPostForTelemetry,
+	formatTierBBoardLocalRunId,
+	type CrewPersonaHandleDescriptor,
+} from '../../shared/crew/handleResolver';
 import { validateCrewDirectiveTemplate } from '../../shared/crew/promptGuardrails';
 import type {
 	CrewAnalyticsRequest,
@@ -523,7 +530,7 @@ export class CrewService {
 			crewBinaryPath: options.crewBinaryPath,
 			execRunner: options.cliBridgeExecRunner,
 			resolvePushbackMeta: (pushbackId) =>
-				this.collectPushbackItems({ includeResolved: true }).find(
+				this.collectPushbackItems({ includeResolved: true, workspaceScope: 'all' }).find(
 					(p) => p.pushbackId === pushbackId
 				) ?? null,
 			now: this.now,
@@ -1054,26 +1061,37 @@ export class CrewService {
 			}
 
 			// Also persist board.md explicit VV awards / passed slices when wave-telemetry.sqlite is absent
+			const handleResolverCtx = buildCrewHandleResolverContext({
+				knownPersonas: this.loadKnownPersonaDescriptors(),
+			});
 			for (const board of ws.boards) {
 				if (coveredBoardSlugs.has(board.slug)) continue;
 				const boardGatesOk =
 					board.auditGates.disjointOwnership !== 'fail' &&
 					board.auditGates.verified1to4 !== 'fail' &&
 					board.auditGates.idempotentBoard !== 'fail';
+				const rosterKindMap = buildBoardRosterKindMap(board);
 				for (const post of board.posts) {
 					if (post.verdict !== 'pass' && !post.explicitVvAward) continue;
-					const rawHandle = (post.to !== 'all' && post.verdict === 'pass' ? post.to : post.from)
-						.trim()
-						.toLowerCase();
-					const brief = board.briefs[rawHandle];
-					const personaId = (brief?.personaName ?? rawHandle)
-						.trim()
-						.toLowerCase()
-						.replace(/[^a-z0-9_-]/g, '');
-					if (!personaId || personaId === 'coordinator' || personaId === 'all') continue;
-					const gatePassed = post.verdict === 'pass' && boardGatesOk;
+					const classified = classifyBoardPostForTelemetry(board, post, {
+						context: handleResolverCtx,
+						rosterKindByHandle: rosterKindMap,
+					});
+					if (classified.kind === 'skip') continue;
+					// Only verifier reviews can mark a slice gatePassed; worker self-posts
+					// without explicit VV awards are never persisted as verified runs.
+					if (classified.kind === 'worker_post' && !post.explicitVvAward) continue;
+					const personaId = classified.workerPersonaId;
+					if (!personaId) continue;
+					const gatePassed =
+						classified.kind === 'verifier_review' && post.verdict === 'pass' && boardGatesOk;
 					const vv = gatePassed && post.explicitVvAward ? post.explicitVvAward.vv : 0;
-					const localRunId = `tierB:board:${ws.workspaceHash}:${board.slug}:p${post.postNumber}:${personaId}`;
+					const localRunId = formatTierBBoardLocalRunId(
+						ws.workspaceHash,
+						board.slug,
+						post.postNumber,
+						personaId
+					);
 					try {
 						this.cacheDb.upsertLocalPersonaRun({
 							localRunId,
@@ -1085,7 +1103,7 @@ export class CrewService {
 							effortId: `flashmob:${board.slug}`,
 							effortLabel: board.plan?.title ?? board.slug,
 							flashmobSlug: board.slug,
-							sliceId: rawHandle,
+							sliceId: classified.workerHandle,
 							summary: post.body.slice(0, 140),
 							sourceTier: 'B',
 							workflowMode: 'standard',
@@ -1299,7 +1317,25 @@ export class CrewService {
 			workspaceHash: defaultWsHash,
 			workspaceScope: effectiveScope,
 			allWorkspaces: effectiveScope === 'all',
+			knownPersonas: this.loadKnownPersonaDescriptors(),
+			nowMs: this.now(),
 		});
+	}
+
+	private loadKnownPersonaDescriptors(): CrewPersonaHandleDescriptor[] {
+		const settings = this.readSettingsInternal();
+		const registry = readCrewRegistry({
+			configDirOverride: settings.configDirOverride,
+			pluginPersonaPacks: this.cacheDb.isOpen()
+				? this.collectOptedInPluginPersonaEntries()
+				: [...this.getPluginPersonaPacks()],
+		});
+		return registry.personas.map((p) => ({
+			id: p.id,
+			handle: p.handle,
+			displayName: p.displayName,
+			alterEgos: p.alterEgos,
+		}));
 	}
 
 	private collectOptedInPluginPersonaEntries(): CrewPluginPersonaPackEntry[] {
@@ -1349,14 +1385,32 @@ export class CrewService {
 			pluginPersonaPacks: this.collectOptedInPluginPersonaEntries(),
 		});
 
+		const effectiveScope = filter.workspaceScope ?? settings.workspaceScope;
+		const targetWorkspaceHash = (filter.workspaceHash ?? '').trim();
+
 		const engagedMap: Record<string, CrewEngagementStatus> = {};
 		for (const obs of this.sessionTap.getRecentObservations(50)) {
+			if (effectiveScope === 'current') {
+				if (!targetWorkspaceHash || obs.workspaceHash !== targetWorkspaceHash) continue;
+			}
 			engagedMap[obs.personaId] = 'engaged';
 		}
 
-		const activeSidecars = this.cachedWorkspaces[0]?.sidecars ?? null;
+		// Sync and attach real locally persisted VVU stats per agent (across runs & projects)
+		if (!this.cachedLedger) {
+			this.cachedLedger = this.ledgerReader.readSnapshot();
+		}
+		this.ensureFreshWorkspaceData();
+
+		const activeSidecars =
+			effectiveScope === 'current'
+				? targetWorkspaceHash
+					? (this.cachedWorkspaces.find((w) => w.workspaceHash === targetWorkspaceHash)?.sidecars ??
+						null)
+					: null
+				: (this.cachedWorkspaces[0]?.sidecars ?? null);
 		let profiles = this.rosterService.mergeRosterProfiles(registry.personas, {
-			scopeKey: filter.workspaceHash,
+			scopeKey: targetWorkspaceHash || undefined,
 			defaultBanterLevel: settings.defaultBanterLevel,
 			engagedStatusByPersona: engagedMap,
 			sidecars: activeSidecars,
@@ -1371,11 +1425,6 @@ export class CrewService {
 			encodeRasterArtwork: this.encodeRasterArtwork,
 		});
 
-		// Sync and attach real locally persisted VVU stats per agent (across runs & projects)
-		if (!this.cachedLedger) {
-			this.cachedLedger = this.ledgerReader.readSnapshot();
-		}
-		this.ensureFreshWorkspaceData();
 		if (!this.cachedMaestroStats) {
 			const persistedAttributions = this.cacheDb.listSessionAttributions({ limit: 500 });
 			this.cachedMaestroStats = this.sessionTap.readStatsTelemetrySnapshot({
@@ -1383,9 +1432,12 @@ export class CrewService {
 			});
 		}
 		this.syncLocalRunLedger();
-		const vvuByPersona = this.cacheDb.getPersonaVvuSummaryMap({
-			workspaceHash: settings.workspaceScope === 'current' ? filter.workspaceHash : undefined,
-		});
+		const vvuByPersona =
+			effectiveScope === 'current'
+				? targetWorkspaceHash
+					? this.cacheDb.getPersonaVvuSummaryMap({ workspaceHash: targetWorkspaceHash })
+					: {}
+				: this.cacheDb.getPersonaVvuSummaryMap({});
 		profiles = profiles.map((p) => ({
 			...p,
 			vvuStats: vvuByPersona[p.id.toLowerCase()] ?? {
@@ -1415,7 +1467,10 @@ export class CrewService {
 		this.requireCrew();
 		this.ensureCacheOpen();
 		const unified = this.getUnifiedTelemetry(req);
-		const roster = this.buildMergedRoster({ workspaceHash: req.workspaceHash });
+		const roster = this.buildMergedRoster({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+		});
 		const tasks = this.listTasks({
 			workspaceHash: req.workspaceHash,
 			workspaceScope: req.workspaceScope,
@@ -1461,7 +1516,10 @@ export class CrewService {
 		this.requireCrew();
 		this.ensureCacheOpen();
 		const personaId = req.personaId.trim().toLowerCase();
-		const roster = this.buildMergedRoster({ workspaceHash: req.workspaceHash });
+		const roster = this.buildMergedRoster({
+			workspaceHash: req.workspaceHash,
+			workspaceScope: req.workspaceScope,
+		});
 		const profile = roster.find((p) => p.id === personaId);
 		if (!profile) {
 			throw new Error(`Unknown Crew persona: "${req.personaId}"`);
@@ -1777,6 +1835,7 @@ export class CrewService {
 				? null
 				: (filter.workspaceHash ?? this.cachedWorkspaces[0]?.workspaceHash ?? null);
 
+		const knownPersonas = this.loadKnownPersonaDescriptors();
 		for (const ws of this.cachedWorkspaces) {
 			if (targetHash !== null && ws.workspaceHash !== targetHash) continue;
 			for (const board of ws.boards) {
@@ -1787,6 +1846,7 @@ export class CrewService {
 					board,
 					waveTelemetry: ws.waveTelemetry.filter((e) => e.flashmobSlug === board.slug),
 					sidecars: ws.sidecars,
+					knownPersonas,
 				});
 				const status: CrewTaskSession['status'] =
 					graph.overallProgressPct >= 100
@@ -1895,6 +1955,7 @@ export class CrewService {
 
 	getTaskGraph(req: CrewTaskGraphRequest): CrewGraphModel | null {
 		this.requireCrew();
+		this.ensureCacheOpen();
 		this.ensureFreshWorkspaceData();
 		for (const ws of this.cachedWorkspaces) {
 			for (const board of ws.boards) {
@@ -1908,6 +1969,7 @@ export class CrewService {
 							board,
 							waveTelemetry: ws.waveTelemetry.filter((e) => e.flashmobSlug === board.slug),
 							sidecars: ws.sidecars,
+							knownPersonas: this.loadKnownPersonaDescriptors(),
 						},
 						{
 							atStep: req.atStep,
@@ -2152,7 +2214,9 @@ export class CrewService {
 	async triggerBanter(req: CrewBanterRequest): Promise<CrewBanterEvent> {
 		this.requireCrew();
 		this.ensureCacheOpen();
-		const roster = this.buildMergedRoster({ workspaceHash: req.workspaceHash });
+		const roster = this.buildMergedRoster({
+			workspaceHash: req.workspaceHash,
+		});
 		const persona = req.personaId
 			? roster.find((p) => p.id === req.personaId?.trim().toLowerCase())
 			: (roster.find((p) => p.hired) ?? roster[0]);
@@ -2703,12 +2767,18 @@ export class CrewService {
 	}
 
 	private collectPushbackItems(req: CrewPushbackListRequest = {}): CrewPushbackItem[] {
-		const scopeAll = req.workspaceScope === 'all';
-		const targetWs = req.workspaceHash;
+		const settings = this.readSettingsInternal();
+		const effectiveScope = req.workspaceScope ?? settings.workspaceScope;
+		const targetWs = (req.workspaceHash ?? '').trim();
+		// Fail closed when `workspaceScope === 'current'` and no `workspaceHash` is provided,
+		// preventing cross-workspace pushback leakage.
+		if (effectiveScope === 'current' && !targetWs) {
+			return [];
+		}
 		const items: CrewPushbackItem[] = [];
 
 		for (const ws of this.cachedWorkspaces) {
-			if (!scopeAll && targetWs && ws.workspaceHash !== targetWs) continue;
+			if (effectiveScope === 'current' && ws.workspaceHash !== targetWs) continue;
 			for (const board of ws.boards) {
 				const taskId = `flashmob:${ws.workspaceHash}:${board.slug}`;
 				for (const post of board.posts) {

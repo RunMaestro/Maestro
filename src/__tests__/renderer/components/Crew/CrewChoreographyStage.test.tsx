@@ -1031,10 +1031,10 @@ describe('CrewStageScore (TX-03-03)', () => {
 			/>
 		);
 
-		// Step #11 pushback beat ID is board-10-11
-		expect(screen.queryByTestId('crew-tx-drawer-board-10-11')).toBeNull();
-		fireEvent.click(screen.getByTestId('crew-score-note-board-10-11'));
-		expect(screen.getByTestId('crew-tx-drawer-board-10-11')).toBeTruthy();
+		// Step #11 pushback beat ID is board-11-11 (1-based stepIndex 11)
+		expect(screen.queryByTestId('crew-tx-drawer-board-11-11')).toBeNull();
+		fireEvent.click(screen.getByTestId('crew-score-note-board-11-11'));
+		expect(screen.getByTestId('crew-tx-drawer-board-11-11')).toBeTruthy();
 	});
 
 	it('applies Recent 30 | All windowing on 60-beat stress inputs and collapses >8 personas into clickable Tacet / Bench rail', () => {

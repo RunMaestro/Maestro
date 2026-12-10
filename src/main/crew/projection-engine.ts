@@ -26,6 +26,16 @@ import {
 	OVERVIEW_CLUSTER_MAX_EDGES,
 	OVERVIEW_CLUSTER_MAX_NODES,
 } from '../../shared/crew/constants';
+import {
+	buildBoardRosterKindMap,
+	buildCrewHandleResolverContext,
+	findBoardBriefCaseInsensitive,
+	isBoardVerifierHandle,
+	normalizeCrewHandle,
+	resolveCrewHandleToPersonaId,
+	type CrewHandleResolverContext,
+	type CrewPersonaHandleDescriptor,
+} from '../../shared/crew/handleResolver';
 import type {
 	CrewBoardAuditGates,
 	CrewEdgeKind,
@@ -62,10 +72,14 @@ export interface CrewProjectionTaskInput {
 	waveTelemetry?: readonly CrewWaveTelemetryEvent[];
 	liveObservations?: readonly LiveCrewObservation[];
 	sidecars?: WorkspaceSidecarsSnapshot | null;
+	/** Dynamically loaded registry/roster personas for open-string handle resolution. */
+	knownPersonas?: readonly CrewPersonaHandleDescriptor[];
+	/** Optional additional known open-string persona IDs. */
+	knownPersonaIds?: Iterable<string>;
 }
 
 export interface ProjectCrewTaskGraphOptions {
-	/** Optional 1-based step index for deterministic time-travel replay. */
+	/** Optional 1-based step index (1..totalSteps) for deterministic time-travel replay. */
 	atStep?: number;
 	/** View hint (`'sequence' | 'activity'`). Both views populate from the same model. */
 	view?: 'sequence' | 'activity';
@@ -77,6 +91,10 @@ export interface ProjectCrewTaskGraphOptions {
 	revision?: number;
 	/** Deterministic timestamp override for tests. */
 	nowMs?: number;
+	/** Dynamically loaded registry/roster personas for open-string handle resolution. */
+	knownPersonas?: readonly CrewPersonaHandleDescriptor[];
+	/** Optional additional known open-string persona IDs. */
+	knownPersonaIds?: Iterable<string>;
 }
 
 export interface ExportCrewDiagramOptions {
@@ -108,35 +126,44 @@ function cleanLabel(raw: string, maxChars = 80): string {
 
 function resolvePersonaId(
 	handleOrName: string | null | undefined,
-	briefPersonaName?: string | null
+	briefPersonaName?: string | null,
+	context?: CrewHandleResolverContext
 ): string | null {
-	const candidates = [briefPersonaName, handleOrName].filter(
-		(v): v is string => typeof v === 'string' && v.trim().length > 0
-	);
-	for (const raw of candidates) {
-		const lowered = raw.trim().replace(/^@/, '').toLowerCase();
-		if (CREW_BUILTIN_PERSONA_MAP[lowered]) return lowered;
-		for (const id of Object.keys(CREW_BUILTIN_PERSONA_MAP)) {
-			if (lowered.includes(id)) return id;
-		}
-	}
-	return null;
+	return resolveCrewHandleToPersonaId(handleOrName, {
+		briefPersonaName,
+		context,
+	});
 }
 
-function classifyEdgeKindFromPost(post: {
-	from: string;
-	to: string;
-	wireTags: string[];
-	verdict: 'pass' | 'reject' | 'blocked' | 'info';
-}): CrewEdgeKind {
-	if (post.from === 'coordinator') return 'brief';
+function classifyEdgeKindFromPost(
+	post: {
+		from: string;
+		to: string;
+		wireTags: string[];
+		verdict: 'pass' | 'reject' | 'blocked' | 'info';
+	},
+	roles?: {
+		fromIsVerifier?: boolean;
+		toIsVerifier?: boolean;
+		fromKind?: CrewGraphNode['kind'];
+		toKind?: CrewGraphNode['kind'];
+	}
+): CrewEdgeKind {
+	const fromKey = normalizeCrewHandle(post.from);
+	const toKey = normalizeCrewHandle(post.to);
+	if (fromKey === 'coordinator') return 'brief';
 	if (post.wireTags.some((t) => t.includes('PUSHBACK'))) return 'pushback';
-	if (post.to === 'coordinator') {
-		return post.from === 'monitor' && post.verdict === 'pass' ? 'review_pass' : 'handoff';
+	if (toKey === 'coordinator') {
+		return fromKey === 'monitor' && post.verdict === 'pass' ? 'review_pass' : 'handoff';
+	}
+	// A worker sending a deliverable to a verifier is ALWAYS a handoff (never a review verdict
+	// on the verifier, even if the worker's message includes "tests PASS").
+	if (roles?.fromKind === 'worker' && (roles.toKind === 'verifier' || roles.toIsVerifier)) {
+		return 'handoff';
 	}
 	if (post.verdict === 'pass') return 'review_pass';
 	if (post.verdict === 'reject' || post.verdict === 'blocked') return 'review_reject';
-	if (post.to === 'all') return 'sync';
+	if (toKey === 'all') return 'sync';
 	return 'handoff';
 }
 
@@ -224,6 +251,20 @@ export function projectCrewTaskGraph(
 	const plan = task.plan ?? board?.plan ?? null;
 	const waveEvents = task.waveTelemetry ?? [];
 	const liveObs = task.liveObservations ?? [];
+	const handleResolverCtx = buildCrewHandleResolverContext({
+		knownPersonas: [...(task.knownPersonas ?? []), ...(options.knownPersonas ?? [])],
+		knownPersonaIds: [
+			...(task.knownPersonaIds ? Array.from(task.knownPersonaIds) : []),
+			...(options.knownPersonaIds ? Array.from(options.knownPersonaIds) : []),
+		],
+	});
+	const knownPersonaDisplayById = new Map<string, string>();
+	for (const p of [...(task.knownPersonas ?? []), ...(options.knownPersonas ?? [])]) {
+		const pid = normalizeCrewHandle(p.id);
+		if (pid && p.displayName) {
+			knownPersonaDisplayById.set(pid, p.displayName);
+		}
+	}
 
 	const boardAuditGates: CrewBoardAuditGates = board?.auditGates ?? {
 		disjointOwnership: 'unknown',
@@ -246,12 +287,16 @@ export function projectCrewTaskGraph(
 			if (!existing.personaId && spec.personaId) existing.personaId = spec.personaId;
 			return existing;
 		}
-		const personaId = spec.personaId ?? resolvePersonaId(spec.id);
+		const personaId = spec.personaId ?? resolvePersonaId(spec.id, null, handleResolverCtx);
 		const builtin = personaId ? CREW_BUILTIN_PERSONA_MAP[personaId] : undefined;
+		const dynamicDisplay = personaId ? knownPersonaDisplayById.get(personaId) : undefined;
 		const node: CrewGraphNode = {
 			id: spec.id,
 			personaId,
-			displayName: cleanLabel(spec.displayName || builtin?.displayName || spec.id, 64),
+			displayName: cleanLabel(
+				spec.displayName || dynamicDisplay || builtin?.displayName || spec.id,
+				64
+			),
 			role: cleanLabel(spec.role || builtin?.squad || spec.kind, 48),
 			kind: spec.kind,
 			status: spec.kind === 'coordinator' ? 'working' : 'queued',
@@ -288,7 +333,7 @@ export function projectCrewTaskGraph(
 			const handle = slice.handle || slice.sliceId;
 			const node = ensureNode({
 				id: handle,
-				personaId: slice.personaId ?? resolvePersonaId(handle),
+				personaId: slice.personaId ?? resolvePersonaId(handle, null, handleResolverCtx),
 				displayName: handle,
 				role: 'worker',
 				kind: 'worker',
@@ -301,7 +346,7 @@ export function projectCrewTaskGraph(
 			if (slice.checkerHandle) {
 				const verifier = ensureNode({
 					id: slice.checkerHandle,
-					personaId: resolvePersonaId(slice.checkerHandle),
+					personaId: resolvePersonaId(slice.checkerHandle, null, handleResolverCtx),
 					displayName: slice.checkerHandle,
 					role: 'verifier',
 					kind: 'verifier',
@@ -328,8 +373,8 @@ export function projectCrewTaskGraph(
 		});
 
 		for (const entry of board.roster) {
-			const brief = board.briefs[entry.handle];
-			const personaId = resolvePersonaId(entry.handle, brief?.personaName);
+			const brief = findBoardBriefCaseInsensitive(board.briefs, entry.handle);
+			const personaId = resolvePersonaId(entry.handle, brief?.personaName, handleResolverCtx);
 			const layer = entry.kind === 'worker' ? 1 : entry.kind === 'verifier' ? 2 : 3;
 			const node = ensureNode({
 				id: entry.handle,
@@ -355,7 +400,7 @@ export function projectCrewTaskGraph(
 				const kind: CrewGraphNode['kind'] = brief.checksWorkers.length > 0 ? 'verifier' : 'worker';
 				const node = ensureNode({
 					id: brief.handle,
-					personaId: resolvePersonaId(brief.handle, brief.personaName),
+					personaId: resolvePersonaId(brief.handle, brief.personaName, handleResolverCtx),
 					displayName: brief.personaName ? `${brief.personaName} (${brief.handle})` : brief.handle,
 					role: kind,
 					kind,
@@ -373,7 +418,7 @@ export function projectCrewTaskGraph(
 		const id = ev.sliceId || ev.personaId || 'worker';
 		const node = ensureNode({
 			id,
-			personaId: resolvePersonaId(ev.personaId),
+			personaId: resolvePersonaId(ev.personaId, null, handleResolverCtx),
 			displayName: ev.personaId || id,
 			role: ev.lane || 'worker',
 			kind: 'worker',
@@ -390,7 +435,7 @@ export function projectCrewTaskGraph(
 		if (ev.checkerHandle) {
 			const verifier = ensureNode({
 				id: ev.checkerHandle,
-				personaId: resolvePersonaId(ev.checkerHandle),
+				personaId: resolvePersonaId(ev.checkerHandle, null, handleResolverCtx),
 				displayName: ev.checkerHandle,
 				role: 'verifier',
 				kind: 'verifier',
@@ -404,11 +449,16 @@ export function projectCrewTaskGraph(
 	}
 
 	for (const obs of liveObs) {
+		const resolvedObsPersona =
+			resolvePersonaId(obs.personaId, null, handleResolverCtx) ?? obs.personaId;
 		const node = ensureNode({
 			id: obs.personaId,
-			personaId: obs.personaId,
-			displayName: CREW_BUILTIN_PERSONA_MAP[obs.personaId]?.displayName ?? obs.personaId,
-			role: CREW_BUILTIN_PERSONA_MAP[obs.personaId]?.squad ?? 'worker',
+			personaId: resolvedObsPersona,
+			displayName:
+				knownPersonaDisplayById.get(resolvedObsPersona) ??
+				CREW_BUILTIN_PERSONA_MAP[resolvedObsPersona]?.displayName ??
+				obs.personaId,
+			role: CREW_BUILTIN_PERSONA_MAP[resolvedObsPersona]?.squad ?? 'worker',
 			kind: 'worker',
 			layer: 1,
 			waveNumber: 1,
@@ -425,7 +475,7 @@ export function projectCrewTaskGraph(
 		for (const pid of task.sidecars.crewConfig.activeSquad) {
 			ensureNode({
 				id: pid,
-				personaId: resolvePersonaId(pid),
+				personaId: resolvePersonaId(pid, null, handleResolverCtx),
 				displayName: pid,
 				role: 'worker',
 				kind: 'worker',
@@ -476,13 +526,15 @@ export function projectCrewTaskGraph(
 
 	// Build raw timeline items (board posts first, then live observations not already represented)
 	if (board) {
+		const rosterKindMap = buildBoardRosterKindMap(board);
 		for (const post of board.posts) {
 			const fromId = post.from;
 			const toId = post.to;
 			if (!nodeMap.has(fromId)) {
+				const fromBrief = findBoardBriefCaseInsensitive(board.briefs, fromId);
 				ensureNode({
 					id: fromId,
-					personaId: resolvePersonaId(fromId),
+					personaId: resolvePersonaId(fromId, fromBrief?.personaName, handleResolverCtx),
 					displayName: fromId,
 					role: fromId === 'coordinator' ? 'coordinator' : 'worker',
 					kind: fromId === 'coordinator' ? 'coordinator' : 'worker',
@@ -490,9 +542,10 @@ export function projectCrewTaskGraph(
 				});
 			}
 			if (toId !== 'all' && !nodeMap.has(toId)) {
+				const toBrief = findBoardBriefCaseInsensitive(board.briefs, toId);
 				ensureNode({
 					id: toId,
-					personaId: resolvePersonaId(toId),
+					personaId: resolvePersonaId(toId, toBrief?.personaName, handleResolverCtx),
 					displayName: toId,
 					role: 'worker',
 					kind: 'worker',
@@ -500,15 +553,31 @@ export function projectCrewTaskGraph(
 				});
 			}
 
-			const firstLine = post.body.split('\n').find((l) => l.trim().length > 0) ?? '';
+			const fromNodeRef = nodeMap.get(fromId);
+			const toNodeRef = toId !== 'all' ? nodeMap.get(toId) : undefined;
+			const fromIsVerifier = isBoardVerifierHandle(fromId, board, rosterKindMap);
+			const toIsVerifier = toId !== 'all' && isBoardVerifierHandle(toId, board, rosterKindMap);
+
+			const bodyLines = post.body
+				.split('\n')
+				.map((l) => l.trim())
+				.filter((l) => l.length > 0);
+			const firstLine = bodyLines[0] ?? '';
+			const goalLine = bodyLines.find((l) => /^Goal:\s*/i.test(l))?.replace(/^Goal:\s*/i, '');
+			const summarySource = /^You are\b/i.test(firstLine) && goalLine ? goalLine : firstLine;
 			fullSteps.push({
 				stepIndex: fullSteps.length + 1,
 				postNumber: post.postNumber,
 				fromNodeId: fromId,
 				toNodeId: toId,
-				kind: classifyEdgeKindFromPost(post),
+				kind: classifyEdgeKindFromPost(post, {
+					fromIsVerifier,
+					toIsVerifier,
+					fromKind: fromNodeRef?.kind,
+					toKind: toNodeRef?.kind,
+				}),
 				wireTag: post.wireTags[0] ?? null,
-				summary: cleanLabel(firstLine, 140),
+				summary: cleanLabel(summarySource, 140),
 				verdict: post.verdict,
 				timestampMs: null,
 				latencyMs: null,
@@ -531,10 +600,14 @@ export function projectCrewTaskGraph(
 		});
 	}
 
+	// Standardize `atStep` strictly on 1-based indexing (`1..totalSteps`) so step 1
+	// always replays step #1 cleanly (never empty `slice(0, 0)` on `atStep: 0`).
 	const totalSteps = fullSteps.length;
 	const requestedAtStep =
 		typeof options.atStep === 'number' && Number.isFinite(options.atStep)
-			? Math.max(0, Math.min(Math.floor(options.atStep), totalSteps))
+			? totalSteps > 0
+				? Math.max(1, Math.min(Math.floor(options.atStep), totalSteps))
+				: 0
 			: null;
 	const effectiveStepLimit = requestedAtStep ?? totalSteps;
 
@@ -542,6 +615,31 @@ export function projectCrewTaskGraph(
 	const replayedSteps = fullSteps.slice(0, effectiveStepLimit);
 	const stepsOmitted = Math.max(0, replayedSteps.length - MAX_SEQUENCE_STEPS);
 	const visibleSequenceSteps = replayedSteps.slice(-MAX_SEQUENCE_STEPS);
+
+	const updateVerifierProgress = (verifierNode: CrewGraphNode): void => {
+		const checkedTargets = verifierNode.checksHandles
+			.map((h) => nodeMap.get(h))
+			.filter((n): n is CrewGraphNode => Boolean(n));
+		const targets =
+			checkedTargets.length > 0
+				? checkedTargets
+				: Array.from(nodeMap.values()).filter((n) => n.kind === 'worker');
+
+		if (targets.length === 0) {
+			verifierNode.status = 'verified';
+			verifierNode.progressPct = 100;
+			return;
+		}
+		const verifiedCount = targets.filter((n) => n.status === 'verified').length;
+		if (verifiedCount >= targets.length) {
+			verifierNode.status = 'verified';
+			verifierNode.progressPct = 100;
+		} else {
+			verifierNode.status = 'in_review';
+			const ratioPct = Math.round((verifiedCount / targets.length) * 90);
+			verifierNode.progressPct = Math.min(90, Math.max(STATUS_PROGRESS_PCT.in_review, ratioPct));
+		}
+	};
 
 	// Reset dynamic statuses before replay so `atStep` is strictly deterministic
 	for (const node of nodeMap.values()) {
@@ -576,8 +674,28 @@ export function projectCrewTaskGraph(
 			toNode.status = 'verified';
 			toNode.progressPct = 100;
 			if (fromNode) {
-				fromNode.status = 'verified';
-				fromNode.progressPct = 100;
+				if (fromNode.kind === 'verifier') {
+					// Prevent verifier nodes from hitting premature 100% completion until
+					// every checked worker slice is verified.
+					updateVerifierProgress(fromNode);
+				} else if (fromNode.kind === 'monitor') {
+					const workerAndVerifierNodes = Array.from(nodeMap.values()).filter(
+						(n) => n.kind === 'worker' || n.kind === 'verifier'
+					);
+					if (
+						workerAndVerifierNodes.length === 0 ||
+						workerAndVerifierNodes.every((n) => n.status === 'verified')
+					) {
+						fromNode.status = 'verified';
+						fromNode.progressPct = 100;
+					} else {
+						fromNode.status = 'in_review';
+						fromNode.progressPct = STATUS_PROGRESS_PCT.in_review;
+					}
+				} else {
+					fromNode.status = 'verified';
+					fromNode.progressPct = 100;
+				}
 			}
 		} else if (step.kind === 'pushback') {
 			if (toNode) {
@@ -588,16 +706,29 @@ export function projectCrewTaskGraph(
 				fromNode.progressPct = STATUS_PROGRESS_PCT.blocked;
 			}
 		} else if (fromNode && fromNode.kind !== 'coordinator') {
-			if (step.toNodeId === 'coordinator' && step.kind === 'handoff') {
+			if (
+				step.kind === 'handoff' &&
+				(step.toNodeId === 'coordinator' || toNode?.kind === 'verifier')
+			) {
 				if (
 					fromNode.status === 'queued' ||
 					fromNode.status === 'dispatched' ||
-					fromNode.status === 'working'
+					fromNode.status === 'working' ||
+					fromNode.status === 'changes_requested'
 				) {
 					fromNode.status = 'in_review';
 					fromNode.progressPct = STATUS_PROGRESS_PCT.in_review;
 				}
-			} else if (step.verdict === 'pass') {
+				if (
+					toNode?.kind === 'verifier' &&
+					(toNode.status === 'queued' ||
+						toNode.status === 'dispatched' ||
+						toNode.status === 'working')
+				) {
+					toNode.status = 'in_review';
+					toNode.progressPct = STATUS_PROGRESS_PCT.in_review;
+				}
+			} else if (step.verdict === 'pass' && fromNode.kind !== 'worker') {
 				fromNode.status = 'verified';
 				fromNode.progressPct = 100;
 			} else if (step.verdict === 'blocked') {
@@ -648,6 +779,13 @@ export function projectCrewTaskGraph(
 			} else if (ev.checkerVerdict === 'error') {
 				node.status = 'failed';
 				node.progressPct = STATUS_PROGRESS_PCT.failed;
+			}
+		}
+		if (waveEvents.length > 0) {
+			for (const node of nodeMap.values()) {
+				if (node.kind === 'verifier') {
+					updateVerifierProgress(node);
+				}
 			}
 		}
 	}
@@ -924,8 +1062,11 @@ export function exportCrewGraphToSvg(
 		const participants = model.nodes.slice(0, MAX_VISIBLE_GRAPH_NODES);
 		const colWidth = 170;
 		const rowHeight = 42;
-		const headerHeight = 96;
-		const steps = model.sequenceSteps.slice(0, 40);
+		const steps = model.sequenceSteps.slice(-MAX_SEQUENCE_STEPS);
+		const droppedBySvgCap = Math.max(0, model.sequenceSteps.length - steps.length);
+		const earlierOmitted = Math.max(0, model.truncated.stepsOmitted) + droppedBySvgCap;
+		const hasOmissionBanner = earlierOmitted > 0;
+		const headerHeight = hasOmissionBanner ? 124 : 96;
 		const width = Math.max(560, participants.length * colWidth + 80);
 		const height = Math.max(240, headerHeight + steps.length * rowHeight + 60);
 
@@ -956,6 +1097,17 @@ export function exportCrewGraphToSvg(
 				`<line x1="${cx}" y1="76" x2="${cx}" y2="${height - 24}" stroke="#3F3F46" stroke-dasharray="4 4"/>`
 			);
 		});
+
+		if (hasOmissionBanner) {
+			const totalCount = steps.length + earlierOmitted;
+			const notice = `Showing latest ${steps.length} of ${totalCount} steps (${earlierOmitted} earlier omitted)`;
+			parts.push(
+				`<rect x="20" y="84" width="${width - 40}" height="24" rx="4" fill="#18181B" stroke="#52525B"/>`
+			);
+			parts.push(
+				`<text x="${Math.round(width / 2)}" y="100" text-anchor="middle" fill="#D4D4D8" font-family="monospace" font-size="10">${escapeXml(notice)}</text>`
+			);
+		}
 
 		steps.forEach((step, idx) => {
 			const y = headerHeight + idx * rowHeight + 20;

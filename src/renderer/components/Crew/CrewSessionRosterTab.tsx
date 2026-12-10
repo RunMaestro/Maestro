@@ -39,6 +39,7 @@ import type {
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import {
 	formatCost,
+	formatRelativeTime,
 	formatTokensCompact,
 	truncateAtWordBoundary,
 } from '../../../shared/formatters';
@@ -56,6 +57,7 @@ import {
 import {
 	detectSessionOperatingPersonas,
 	detectTabOperatingPersonas,
+	extractSessionPromptRuns,
 	extractTabCrewBadge,
 	extractTabCurrentTask,
 	extractTabLatestAssistantSummary,
@@ -64,15 +66,18 @@ import {
 	formatElapsedDurationMs,
 	type DetectedOperatingPersona,
 	type LiveToolInvocation,
+	type SessionPromptRun,
 } from './crewLiveActivity';
 import {
 	buildCrewChoreographyModel,
+	resolveMonitorRoleOwnerPersonaId,
 	sliceChoreographyAtBeat,
 	type CrewChoreographyModel,
 } from './crewChoreography';
 import { CrewChoreographyStage } from './CrewChoreographyStage';
 import { CrewWorkDistributionBar } from './CrewWorkDistributionBar';
 import { CrewTransactionsFeed } from './CrewTransactionsFeed';
+import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 
 export type RosterMemberStatusKind =
 	| 'working'
@@ -477,23 +482,54 @@ export function buildSessionRosterMembers(args: {
 		}
 	}
 
-	// 2. FlashMob Graph Nodes (adds any worker/verifier/coordinator slices not yet mapped)
+	// 2. FlashMob Graph Nodes (adds any worker/verifier/coordinator slices not yet mapped;
+	// folds unbound `monitor` watchdog role onto a real team persona instead of a fake "MO" card)
+	const monitorOwnerPersonaId = resolveMonitorRoleOwnerPersonaId(graph, rosterById);
+	const hasFlashMobTeam = Boolean(graph && graph.nodes.length > 0);
+	let coordinatorMemberKey: string | null = null;
+
 	for (const node of graph?.nodes ?? []) {
-		const personaKey = node.personaId?.toLowerCase() ?? null;
-		if (personaKey && members.has(personaKey)) continue;
+		const rawPersonaKey = node.personaId?.toLowerCase() ?? null;
+		const isUnboundMonitor = node.kind === 'monitor' && !rawPersonaKey;
+		const personaKey =
+			rawPersonaKey ??
+			(isUnboundMonitor
+				? monitorOwnerPersonaId
+				: node.kind === 'coordinator'
+					? 'headhoncho'
+					: null);
+		if (node.kind === 'coordinator' && personaKey) {
+			coordinatorMemberKey = personaKey;
+		}
+		if (personaKey && members.has(personaKey)) {
+			if (isUnboundMonitor) {
+				const existing = members.get(personaKey)!;
+				if (!existing.subtitle.toLowerCase().includes('monitor')) {
+					existing.subtitle = `${existing.subtitle} · Monitor`;
+				}
+				const extraSteps = collectBoardStepsForPersona(graph, node.personaId, node.id);
+				for (const st of extraSteps) {
+					if (!existing.boardSteps.some((b) => b.stepIndex === st.stepIndex)) {
+						existing.boardSteps.push(st);
+					}
+				}
+			}
+			continue;
+		}
 		const id = personaKey ?? `node:${node.id}`;
 		if (members.has(id)) continue;
 
 		const profile = personaKey ? (rosterById.get(personaKey) ?? null) : null;
 		const visual = mapNodeStatus(node);
-		const boardSteps = collectBoardStepsForPersona(graph, node.personaId, node.id);
+		const boardSteps = collectBoardStepsForPersona(graph, personaKey ?? node.personaId, node.id);
+		const baseSubtitle = profile ? getPersonaSubtitle(profile) : node.role;
 
 		members.set(id, {
 			id,
 			kind: personaKey ? 'persona' : 'node',
-			personaId: node.personaId,
+			personaId: personaKey,
 			displayName: profile?.displayName ?? node.displayName,
-			subtitle: profile ? getPersonaSubtitle(profile) : node.role,
+			subtitle: isUnboundMonitor ? `${baseSubtitle} · Monitor` : baseSubtitle,
 			squad: profile?.squad ?? node.kind,
 			roleSummary: profile?.roleSummary ?? `${node.role} (Wave ${node.waveNumber})`,
 			avatarDataUrl: profile?.avatarDataUrl ?? null,
@@ -502,7 +538,7 @@ export function buildSessionRosterMembers(args: {
 			statusLabel: visual.statusLabel,
 			statusTooltip: visual.statusTooltip,
 			statusTone: visual.statusTone,
-			rank: visual.rank,
+			rank: isUnboundMonitor ? Math.max(visual.rank, 2) : visual.rank,
 			thinkingStartTime: null,
 			detectionSource: null,
 			rigorLevel: profile?.rigorLevel ?? null,
@@ -533,10 +569,16 @@ export function buildSessionRosterMembers(args: {
 	}
 
 	// 3. Live AI Tabs inside the focused session that have no detected Crew persona yet
-	// (ensures active agents are ALWAYS visible & inspectable in the Team Roster even before SKILL.md loads)
+	// Only materialize standalone `tab:<id>` roster cards when NO FlashMob team is active (solo mode).
+	// During a FlashMob run, fold unattributed host-tab metadata onto the run Coordinator instead of
+	// creating a fake character named after the chat tab (e.g. "Analyze Crew Flashmob").
 	if (session) {
 		const buffer = thoughtBuffers[session.id];
 		const tabs = getInspectableTabsForRoster(session);
+		const coordinatorMember =
+			(coordinatorMemberKey ? members.get(coordinatorMemberKey) : null) ??
+			members.get('headhoncho') ??
+			null;
 		tabs.forEach((tab, idx) => {
 			const tabKey = `${session.id}:${tab.id}`;
 			if (coveredTabIds.has(tabKey)) return;
@@ -557,6 +599,28 @@ export function buildSessionRosterMembers(args: {
 			const providerLabel = getAgentDisplayName(tab.turnProvider ?? session.toolType);
 			const modelLabel = tab.turnModel ?? tab.customModel ?? null;
 			const tabTokens = (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0);
+
+			if (hasFlashMobTeam) {
+				if (coordinatorMember) {
+					if (!coordinatorMember.tabId) {
+						coordinatorMember.tabId = tab.id;
+						coordinatorMember.tabName = tabName;
+					}
+					if (!coordinatorMember.modelLabel && modelLabel) {
+						coordinatorMember.modelLabel = modelLabel;
+					}
+					if (toolInvocations.length > 0) {
+						coordinatorMember.toolInvocations = [
+							...coordinatorMember.toolInvocations,
+							...toolInvocations,
+						].slice(0, 30);
+					}
+					if (queuedItems.length > 0) {
+						coordinatorMember.queuedItems = [...coordinatorMember.queuedItems, ...queuedItems];
+					}
+				}
+				return;
+			}
 
 			let statusKind: RosterMemberStatusKind = 'standby';
 			let statusLabel = 'Idle';
@@ -748,6 +812,12 @@ export function CrewSessionRosterTab({
 	onJumpToTab,
 	renderChoreographyStage,
 }: CrewSessionRosterTabProps) {
+	// Keep crewStore.workspaceHash synchronized with the drilled-in session's workspace.
+	useSyncCrewWorkspaceHash({
+		explicitPath: session?.cwd || session?.projectRoot || null,
+		enabled: Boolean(session),
+	});
+
 	const [rosterFilter, setRosterFilter] = useState<'all' | 'active'>('all');
 	/** `null` = unified `All Crew` view (default); non-null solos that member/persona. */
 	const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
@@ -755,6 +825,10 @@ export function CrewSessionRosterTab({
 	const [hoveredBeatId, setHoveredBeatId] = useState<string | null>(null);
 	const [activeBeatId, setActiveBeatId] = useState<string | null>(null);
 	const [activeBeatIndex, setActiveBeatIndex] = useState<number | null>(null);
+	// 'auto' automatically follows any currently processing live prompt, falling back to
+	// the FlashMob board (when idle) or latest completed prompt. Users can also pick any
+	// previous prompt or FlashMob board run explicitly.
+	const [selectedRunSource, setSelectedRunSource] = useState<string>('auto');
 
 	const members = useMemo(
 		() =>
@@ -769,6 +843,48 @@ export function CrewSessionRosterTab({
 		[session, allSessions, thoughtBuffers, roster, activeTask, graph]
 	);
 
+	const promptRuns = useMemo(
+		() =>
+			extractSessionPromptRuns({
+				session,
+				allSessions,
+				thoughtBuffers,
+				roster,
+				graph,
+			}),
+		[session, allSessions, thoughtBuffers, roster, graph]
+	);
+
+	const livePromptRun = useMemo(() => promptRuns.find((run) => run.isLive) ?? null, [promptRuns]);
+	const hasBoardSteps = Boolean(graph && graph.sequenceSteps.length > 0);
+	const isBoardHistorical = Boolean(hasBoardSteps && activeTask?.status === 'completed');
+	const livePromptHasActivity = Boolean(
+		livePromptRun &&
+		(livePromptRun.hasUserPrompt ||
+			livePromptRun.toolInvocations.length > 0 ||
+			Boolean(livePromptRun.latestReasoning) ||
+			Boolean(livePromptRun.latestAssistant))
+	);
+	const shouldAutoFocusLivePrompt = Boolean(
+		livePromptRun && (!hasBoardSteps || (isBoardHistorical && livePromptHasActivity))
+	);
+
+	const activePromptRun: SessionPromptRun | null = useMemo(() => {
+		if (selectedRunSource === 'board') return null;
+		if (selectedRunSource === 'auto') {
+			if (shouldAutoFocusLivePrompt && livePromptRun) return livePromptRun;
+			if (hasBoardSteps) return null;
+			return promptRuns[0] ?? null;
+		}
+		const explicit = promptRuns.find((r) => r.id === selectedRunSource);
+		if (explicit) return explicit;
+		if (shouldAutoFocusLivePrompt && livePromptRun) return livePromptRun;
+		if (hasBoardSteps) return null;
+		return promptRuns[0] ?? null;
+	}, [selectedRunSource, shouldAutoFocusLivePrompt, livePromptRun, hasBoardSteps, promptRuns]);
+
+	const effectiveRunValue = activePromptRun ? activePromptRun.id : hasBoardSteps ? 'board' : 'auto';
+
 	const choreographyModel = useMemo(
 		() =>
 			buildCrewChoreographyModel({
@@ -778,8 +894,9 @@ export function CrewSessionRosterTab({
 				roster,
 				activeTask,
 				graph,
+				promptRun: activePromptRun,
 			}),
-		[session, allSessions, thoughtBuffers, roster, activeTask, graph]
+		[session, allSessions, thoughtBuffers, roster, activeTask, graph, activePromptRun]
 	);
 
 	const displayModel = useMemo(
@@ -803,6 +920,7 @@ export function CrewSessionRosterTab({
 		setHoveredBeatId(null);
 		setActiveBeatId(null);
 		setActiveBeatIndex(null);
+		setSelectedRunSource('auto');
 		setRosterFilter('all');
 	}, [session?.id]);
 
@@ -1151,6 +1269,132 @@ export function CrewSessionRosterTab({
 							<X className="w-3.5 h-3.5" aria-hidden="true" />
 						</button>
 					)}
+				</div>
+			)}
+
+			{/* Live vs Previous Prompt / Run Switcher (auto-follows active live prompt while processing) */}
+			{promptRuns.length > 0 && (
+				<div
+					className="flex flex-wrap items-center justify-between gap-2 px-2.5 py-1.5 rounded-lg border text-xs"
+					style={{
+						backgroundColor: theme.colors.bgMain,
+						borderColor: activePromptRun?.isLive ? theme.colors.accent : theme.colors.border,
+					}}
+					data-testid="crew-stage-prompt-bar"
+				>
+					<div className="flex items-center gap-2 min-w-0">
+						{activePromptRun?.isLive ? (
+							<span
+								className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-semibold uppercase tracking-wide shrink-0"
+								style={{
+									backgroundColor: theme.colors.accentDim,
+									color: theme.colors.accent,
+								}}
+								data-testid="crew-stage-live-prompt-badge"
+							>
+								<span
+									className={`w-1.5 h-1.5 rounded-full ${paused ? '' : 'animate-pulse'}`}
+									style={{ backgroundColor: theme.colors.accent }}
+									aria-hidden="true"
+								/>
+								Live Prompt
+							</span>
+						) : activePromptRun ? (
+							<span
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold uppercase tracking-wide shrink-0"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-stage-previous-prompt-badge"
+							>
+								<Clock className="w-2.5 h-2.5" aria-hidden="true" />
+								Previous Prompt #{activePromptRun.turnIndex}
+							</span>
+						) : (
+							<span
+								className="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-2xs font-semibold uppercase tracking-wide shrink-0"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									color: theme.colors.textDim,
+								}}
+							>
+								FlashMob Run
+							</span>
+						)}
+						<span className="text-2xs truncate" style={{ color: theme.colors.textDim }}>
+							{activePromptRun
+								? `${activePromptRun.isLive ? 'Processing now' : activePromptRun.startedAtMs > 0 ? formatRelativeTime(activePromptRun.startedAtMs) : 'Completed'} · ${activePromptRun.toolInvocations.length} tool action${activePromptRun.toolInvocations.length === 1 ? '' : 's'}`
+								: `${graph?.sequenceSteps.length ?? 0} board steps`}
+						</span>
+					</div>
+
+					<div className="flex items-center gap-1.5 min-w-0">
+						{livePromptRun && activePromptRun?.id !== livePromptRun.id && (
+							<button
+								type="button"
+								onClick={() => {
+									setSelectedRunSource(shouldAutoFocusLivePrompt ? 'auto' : livePromptRun.id);
+									setActiveBeatIndex(null);
+									setActiveBeatId(null);
+								}}
+								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-semibold shrink-0 cursor-pointer"
+								style={{
+									backgroundColor: theme.colors.accentDim,
+									borderColor: theme.colors.accent,
+									color: theme.colors.accent,
+								}}
+								data-testid="crew-stage-watch-live-btn"
+							>
+								<Activity className="w-3 h-3" aria-hidden="true" />
+								Watch Live
+							</button>
+						)}
+						<label className="sr-only" htmlFor="crew-stage-prompt-select">
+							Select live or previous prompt run
+						</label>
+						<select
+							id="crew-stage-prompt-select"
+							value={effectiveRunValue}
+							onChange={(e) => {
+								const nextVal = e.target.value;
+								setSelectedRunSource(
+									livePromptRun && nextVal === livePromptRun.id && shouldAutoFocusLivePrompt
+										? 'auto'
+										: nextVal
+								);
+								setActiveBeatIndex(null);
+								setActiveBeatId(null);
+							}}
+							aria-label="Select live or previous prompt run"
+							className="max-w-[300px] px-2 py-1 rounded border text-2xs truncate"
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-stage-prompt-selector"
+						>
+							{promptRuns.map((run) => {
+								const prefix = run.isLive ? 'LIVE: ' : `Prompt #${run.turnIndex}: `;
+								const suffix = run.isLive
+									? ' (processing)'
+									: run.startedAtMs > 0
+										? ` (${formatRelativeTime(run.startedAtMs)})`
+										: '';
+								return (
+									<option key={run.id} value={run.id}>
+										{`${prefix}${run.shortLabel}${suffix}`}
+									</option>
+								);
+							})}
+							{hasBoardSteps && (
+								<option value="board">
+									{`FlashMob Board: ${sanitizeBoardDisplayText(activeTask?.title || graph?.taskId || 'Board Run')} (${graph?.sequenceSteps.length ?? 0} posts)`}
+								</option>
+							)}
+						</select>
+					</div>
 				</div>
 			)}
 

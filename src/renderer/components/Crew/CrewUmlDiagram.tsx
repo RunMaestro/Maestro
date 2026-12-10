@@ -837,8 +837,14 @@ export function CrewUmlDiagram({
 	const [fitToWidth, setFitToWidth] = useState(false);
 	const reducedMotion = usePrefersReducedMotion();
 
+	// 1-based time-travel replay convention (`1..totalSteps`; `null` = live head).
 	const totalSteps = graph?.totalSteps ?? 0;
-	const currentStepValue = atStep === null ? Math.max(0, totalSteps - 1) : atStep;
+	const currentStepValue =
+		totalSteps <= 0
+			? 0
+			: atStep === null
+				? totalSteps
+				: Math.max(1, Math.min(totalSteps, Math.floor(atStep)));
 
 	const handleZoom = useCallback(() => {
 		if (!svgRef.current) return;
@@ -1130,8 +1136,8 @@ export function CrewUmlDiagram({
 						</span>
 						<button
 							type="button"
-							onClick={() => onAtStepChange(Math.max(0, currentStepValue - 1))}
-							disabled={currentStepValue <= 0}
+							onClick={() => onAtStepChange(Math.max(1, currentStepValue - 1))}
+							disabled={currentStepValue <= 1}
 							aria-label="Previous step"
 							className="p-1 rounded border disabled:opacity-40"
 							style={{
@@ -1145,9 +1151,9 @@ export function CrewUmlDiagram({
 						</button>
 						<input
 							type="range"
-							min={0}
-							max={Math.max(0, totalSteps - 1)}
-							value={currentStepValue}
+							min={1}
+							max={Math.max(1, totalSteps)}
+							value={Math.max(1, currentStepValue)}
 							onChange={(e) => onAtStepChange(Number(e.target.value))}
 							aria-label="Time-travel replay step"
 							className="flex-1 min-w-[120px]"
@@ -1158,9 +1164,9 @@ export function CrewUmlDiagram({
 							type="button"
 							onClick={() => {
 								const next = currentStepValue + 1;
-								onAtStepChange(next >= totalSteps - 1 ? null : next);
+								onAtStepChange(next >= totalSteps ? null : next);
 							}}
-							disabled={atStep === null}
+							disabled={atStep === null || currentStepValue >= totalSteps}
 							aria-label="Next step"
 							className="p-1 rounded border disabled:opacity-40"
 							style={{
@@ -1179,7 +1185,7 @@ export function CrewUmlDiagram({
 						>
 							{atStep === null
 								? `Live (${totalSteps}/${totalSteps})`
-								: `Step ${atStep + 1}/${totalSteps}`}
+								: `Step ${currentStepValue}/${totalSteps}`}
 						</span>
 						{atStep !== null && (
 							<button

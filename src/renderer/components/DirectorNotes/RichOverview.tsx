@@ -42,6 +42,8 @@ import { richSectionId } from './directorNotesToc';
 import { useNarrativeGroupLookup } from './useNarrativeGroupLookup';
 import { NarrativeParseError } from './NarrativeParseError';
 import { CrewStandupCard } from '../Crew/CrewStandupCard';
+import { useCrewStore } from '../../stores/crewStore';
+import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import {
 	looksLikeStructuredOutput,
 	STRUCTURED_OUTPUT_UNPARSED_MESSAGE,
@@ -100,6 +102,8 @@ export function RichOverview({
 	const colorBlindMode = useSettingsStore((s) => s.colorBlindMode);
 	const maestroCueEnabled = useSettingsStore((s) => s.encoreFeatures?.maestroCue === true);
 	const crewEnabled = useSettingsStore((s) => s.encoreFeatures?.crew === true);
+	const crewWorkspaceScope = useCrewStore((s) => s.workspaceScope);
+	const crewWorkspaceHash = useSyncCrewWorkspaceHash({ enabled: crewEnabled });
 	const retentionLimit = useSettingsStore((s) => resolveHistoryEntryLimit(s.maxLogBuffer));
 	// Agent -> group mapping for narrative bucketing. Derived from live session
 	// state, never from the model.
@@ -312,6 +316,8 @@ export function RichOverview({
 				<CrewStandupCard
 					theme={theme}
 					lookbackDays={lookbackDays}
+					workspaceScope={crewWorkspaceScope}
+					workspaceHash={crewWorkspaceHash}
 					sectionId={richSectionId('Crew Shift Handoff (Standup)')}
 				/>
 			)}

@@ -188,6 +188,8 @@ export interface CrewLedgerHarnessSessionCacheRow {
 	sessionKey: string;
 	harnessType: string;
 	workspaceLabel: string;
+	workspaceHash?: string | null;
+	effortId?: string | null;
 	attributedPersonas: string[];
 	tokensInput: number;
 	tokensOutput: number;
@@ -986,11 +988,16 @@ export class CrewLedgerReader {
 			// 9. Harness Sessions Cache (INV-13: NEVER SELECT workspace_root_canonical; gated by enclave compartment)
 			const harnessSessionsCache: CrewLedgerHarnessSessionCacheRow[] = [];
 			if (tables.has('harness_sessions_cache')) {
+				const effortWorkspaceHashById = new Map<string, string>();
+				for (const eff of efforts) {
+					effortWorkspaceHashById.set(eff.effortId, eff.workspaceHash);
+				}
 				const hCols = getColumns('harness_sessions_cache');
 				const sql = `SELECT
 					${hCols.has('session_key') ? 'session_key' : "'' AS session_key"},
 					${hCols.has('harness_type') ? 'harness_type' : "'' AS harness_type"},
 					${hCols.has('workspace_label') ? 'workspace_label' : "'' AS workspace_label"},
+					${hCols.has('workspace_hash') ? 'workspace_hash' : 'NULL AS workspace_hash'},
 					${hCols.has('attributed_personas_json') ? 'attributed_personas_json' : "'[]' AS attributed_personas_json"},
 					${hCols.has('tokens_input') ? 'tokens_input' : '0 AS tokens_input'},
 					${hCols.has('tokens_output') ? 'tokens_output' : '0 AS tokens_output'},
@@ -1006,10 +1013,22 @@ export class CrewLedgerReader {
 				for (const r of rows) {
 					if (!isCompartmentRowPermitted(r, hCols)) continue;
 					const rawLabel = safeCleanString(r.workspace_label, 120);
+					const rawEffortId =
+						r.effort_id === null || r.effort_id === undefined
+							? null
+							: safeCleanString(r.effort_id, 120) || null;
+					const rawWsHash =
+						r.workspace_hash === null || r.workspace_hash === undefined
+							? null
+							: safeCleanString(r.workspace_hash, 64) || null;
+					const resolvedWsHash =
+						rawWsHash ?? (rawEffortId ? (effortWorkspaceHashById.get(rawEffortId) ?? null) : null);
 					harnessSessionsCache.push({
 						sessionKey: safeCleanString(r.session_key, 160),
 						harnessType: safeCleanString(r.harness_type, 64),
 						workspaceLabel: rawLabel ? path.basename(rawLabel) : 'Workspace',
+						workspaceHash: resolvedWsHash,
+						effortId: rawEffortId,
 						attributedPersonas: parseJsonStringArray(r.attributed_personas_json),
 						tokensInput: toFiniteNumber(r.tokens_input),
 						tokensOutput: toFiniteNumber(r.tokens_output),

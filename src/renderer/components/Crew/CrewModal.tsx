@@ -55,6 +55,7 @@ import {
 	type ModalPosition,
 } from '../../utils/modalSizing';
 import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
+import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewStageView } from './CrewStageView';
 import { CrewRosterView } from './CrewRosterView';
 import { CrewDossierModal } from './CrewDossierView';
@@ -139,6 +140,7 @@ export function CrewModal({
 	const setVisibility = useCrewStore((s) => s.setVisibility);
 	const subscribeToEvents = useCrewStore((s) => s.subscribeToEvents);
 	const loading = useCrewStore((s) => s.loading);
+	const workspaceHash = useSyncCrewWorkspaceHash({ enabled: isOpen });
 
 	const boardFilterInputRef = useRef<HTMLInputElement>(null);
 	const [windowBlurred, setWindowBlurred] = useState(false);
@@ -203,6 +205,31 @@ export function CrewModal({
 		void loadMeter();
 		void loadFederationPeers();
 	}, [isOpen, loadSetupStatus, loadPushbacks, loadPosture, loadMeter, loadFederationPeers]);
+
+	// Re-hydrate scoped Crew telemetry when the active session's workspaceHash changes while open.
+	const prevWorkspaceHashRef = useRef<string | undefined>(workspaceHash);
+	useEffect(() => {
+		if (prevWorkspaceHashRef.current === workspaceHash) return;
+		prevWorkspaceHashRef.current = workspaceHash;
+		if (!isOpen || workspaceScope !== 'current') return;
+		void loadSnapshot();
+		void loadPushbacks();
+		void loadPosture();
+		void loadMeter();
+		if (dossierModalPersonaId) {
+			void loadDossier(dossierModalPersonaId);
+		}
+	}, [
+		workspaceHash,
+		isOpen,
+		workspaceScope,
+		dossierModalPersonaId,
+		loadSnapshot,
+		loadPushbacks,
+		loadPosture,
+		loadMeter,
+		loadDossier,
+	]);
 
 	const onMovePointerDown = useCallback(
 		(event: ReactPointerEvent<HTMLDivElement>) => {
@@ -506,6 +533,7 @@ export function CrewModal({
 				isOpen={standupModalOpen}
 				onClose={() => setStandupModalOpen(false)}
 				workspaceScope={workspaceScope}
+				workspaceHash={workspaceHash}
 				sanitized={false}
 			/>
 
@@ -514,6 +542,7 @@ export function CrewModal({
 				isOpen={yearbookModalOpen}
 				onClose={() => setYearbookModalOpen(false)}
 				workspaceScope={workspaceScope}
+				workspaceHash={workspaceHash}
 				banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
 			/>
 		</>

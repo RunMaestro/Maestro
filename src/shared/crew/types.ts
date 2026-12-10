@@ -238,6 +238,7 @@ export interface CrewGraphEdge {
 }
 
 export interface CrewSequenceStep {
+	/** 1-based chronological step index (`1..totalSteps`). */
 	stepIndex: number;
 	postNumber: number | null;
 	fromNodeId: string;
@@ -275,7 +276,7 @@ export interface CrewGraphModel {
 	generatedAtMs: number;
 	overallProgressPct: number;
 	activePhaseLabel: string;
-	/** Step index when replaying history (`null` means live head). */
+	/** 1-based step index when replaying history (`1..totalSteps`; `null` means live head). */
 	atStep: number | null;
 	/** Total available sequence steps for time-travel replay scrubbing. */
 	totalSteps: number;

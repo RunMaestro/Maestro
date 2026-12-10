@@ -29,6 +29,15 @@ import {
 	MAX_EVIDENCE_SNIPPET_CHARS,
 	MIN_SAMPLE_SIZE_ESTABLISHED,
 } from '../../shared/crew/constants';
+import {
+	buildBoardRosterKindMap,
+	buildCrewHandleResolverContext,
+	classifyBoardPostForTelemetry,
+	findBoardReviewRoundsCaseInsensitive,
+	formatTierBBoardLocalRunId,
+	resolveCrewHandleToPersonaId,
+	type CrewPersonaHandleDescriptor,
+} from '../../shared/crew/handleResolver';
 import type {
 	CrewAcceptanceAuthority,
 	CrewDataProvenance,
@@ -97,6 +106,12 @@ export interface UnifyCrewTelemetryInput {
 	sinceMs?: number;
 	/** Optional inclusive window end (ms). */
 	untilMs?: number;
+	/** Dynamically loaded registry/roster personas for open-string handle resolution. */
+	knownPersonas?: readonly CrewPersonaHandleDescriptor[];
+	/** Optional additional known open-string persona IDs. */
+	knownPersonaIds?: Iterable<string>;
+	/** Optional deterministic clock override (replaces impure `Date.now()`). */
+	nowMs?: number;
 }
 
 /**
@@ -231,6 +246,8 @@ export function computeMergedActiveDurationMs(
 	intervals: ReadonlyArray<{ startMs: number; endMs: number }>,
 	maxGapMs = MAX_ACTIVE_TURN_GAP_MS
 ): number {
+	const safeMaxGapMs =
+		Number.isFinite(maxGapMs) && maxGapMs >= 0 ? maxGapMs : MAX_ACTIVE_TURN_GAP_MS;
 	const valid = intervals
 		.filter(
 			(i) =>
@@ -239,10 +256,7 @@ export function computeMergedActiveDurationMs(
 				i.startMs > 0 &&
 				i.endMs >= i.startMs
 		)
-		.map((i) => ({
-			startMs: i.startMs,
-			endMs: Math.min(i.endMs, i.startMs + Math.max(maxGapMs, i.endMs - i.startMs)),
-		}))
+		.map((i) => ({ startMs: i.startMs, endMs: i.endMs }))
 		.sort((a, b) => a.startMs - b.startMs || a.endMs - b.endMs);
 
 	if (valid.length === 0) return 0;
@@ -253,9 +267,7 @@ export function computeMergedActiveDurationMs(
 
 	for (let idx = 1; idx < valid.length; idx++) {
 		const next = valid[idx];
-		if (next.startMs <= curEnd) {
-			curEnd = Math.max(curEnd, next.endMs);
-		} else if (next.startMs - curEnd <= maxGapMs) {
+		if (next.startMs - curEnd <= safeMaxGapMs) {
 			curEnd = Math.max(curEnd, next.endMs);
 		} else {
 			totalMs += Math.max(0, curEnd - curStart);
@@ -562,13 +574,29 @@ function recordEffortTouch(
  * reconciliation checksums.
  */
 export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTelemetryOutput {
+	const nowMs =
+		typeof input.nowMs === 'number' && Number.isFinite(input.nowMs) ? input.nowMs : Date.now();
+	const explicitCurrentMissingHash =
+		input.allWorkspaces !== true &&
+		input.workspaceScope === 'current' &&
+		(!input.workspaceHash || input.workspaceHash.trim().length === 0);
 	const useAllWorkspaces =
 		input.allWorkspaces === true ||
 		input.workspaceScope === 'all' ||
-		!input.workspaceHash ||
-		input.workspaceHash.trim().length === 0;
-	const targetWorkspaceHash = useAllWorkspaces ? null : (input.workspaceHash?.trim() ?? null);
+		(!explicitCurrentMissingHash &&
+			(!input.workspaceHash || input.workspaceHash.trim().length === 0));
+	// When `workspaceScope === 'current'` and `workspaceHash` is missing, fail closed with an
+	// unmatchable sentinel so zero cross-workspace rows leak across Tier A/B/C/localRuns.
+	const targetWorkspaceHash = useAllWorkspaces
+		? null
+		: explicitCurrentMissingHash
+			? '__missing_workspace_hash__'
+			: (input.workspaceHash?.trim() ?? null);
 	const targetEnclaveId = input.enclaveId?.trim() || null;
+	const handleResolverCtx = buildCrewHandleResolverContext({
+		knownPersonas: input.knownPersonas,
+		knownPersonaIds: input.knownPersonaIds,
+	});
 
 	const personas = new Map<string, PersonaAccumulator>();
 	const getPersona = (rawId: string): PersonaAccumulator | null => {
@@ -645,19 +673,28 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				effortFaults.add(`flashmob:${board.slug}`);
 			}
 
+			const rosterKindMap = buildBoardRosterKindMap(board);
 			for (const post of board.posts) {
-				if (post.verdict === 'pass' && post.to !== 'all') {
-					const workerKey = normalizeId(post.to);
-					const sliceKey = `${ws.workspaceHash}::${board.slug}::${workerKey}`;
-					tierBBoardMetadataBySlice.set(sliceKey, {
-						flashmobSlug: board.slug,
-						postNumber: post.postNumber,
-						checkerHandle: post.from !== 'coordinator' ? post.from : null,
-						retryCount: Math.max(0, (board.reviewRoundsByWorker[post.to] ?? 1) - 1),
-						approvedOnBoard: gatesPass,
-						explicitVv: post.explicitVvAward,
-					});
-				}
+				if (post.verdict !== 'pass') continue;
+				const classified = classifyBoardPostForTelemetry(board, post, {
+					context: handleResolverCtx,
+					rosterKindByHandle: rosterKindMap,
+				});
+				if (classified.kind !== 'verifier_review') continue;
+				const workerKey = classified.workerHandle;
+				const sliceKey = `${ws.workspaceHash}::${board.slug}::${workerKey}`;
+				const roundsForWorker = findBoardReviewRoundsCaseInsensitive(
+					board.reviewRoundsByWorker,
+					workerKey
+				);
+				tierBBoardMetadataBySlice.set(sliceKey, {
+					flashmobSlug: board.slug,
+					postNumber: post.postNumber,
+					checkerHandle: classified.reviewerHandle,
+					retryCount: Math.max(0, (roundsForWorker ?? 1) - 1),
+					approvedOnBoard: gatesPass,
+					explicitVv: post.explicitVvAward,
+				});
 			}
 		}
 	}
@@ -824,7 +861,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			acc.tokensCacheWrite += stat.tokensCacheWrite;
 			totalReconciledTokens += grossTok;
 
-			const isPriced = stat.costUsd !== null || grossTok > 0;
+			const isPriced = typeof stat.costUsd === 'number' && Number.isFinite(stat.costUsd);
 			if (isPriced) {
 				acc.pricedTurnsCount += 1;
 			}
@@ -1206,47 +1243,252 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			}
 		}
 
-		// Also ingest standalone `board.md` approved posts with explicit VV awards when wave-telemetry is absent
+		// Ingest standalone `board.md` slices, gate verdicts, verifications, and evidence receipts
+		// whenever `wave-telemetry.sqlite` is absent for that FlashMob slug.
 		const waveCoveredSlugs = new Set((ws.waveTelemetry ?? []).map((ev) => ev.flashmobSlug));
 		for (const board of ws.boards ?? []) {
 			if (waveCoveredSlugs.has(board.slug)) continue;
+			const boardTs =
+				typeof board.updatedAtMs === 'number' && board.updatedAtMs > 0 ? board.updatedAtMs : 0;
+			if (boardTs > 0 && !inTimeRange(boardTs, input.sinceMs, input.untilMs)) continue;
+
 			const boardGatesOk =
 				board.auditGates.disjointOwnership !== 'fail' &&
 				board.auditGates.verified1to4 !== 'fail' &&
 				board.auditGates.idempotentBoard !== 'fail';
-			if (!boardGatesOk) continue;
+			const effortId = `flashmob:${board.slug}`;
+			const effortTitle = board.plan?.title ?? board.slug;
+			const multiPersonaCount = new Set(
+				Object.values(board.briefs)
+					.map((b) =>
+						resolveCrewHandleToPersonaId(b.handle, {
+							briefPersonaName: b.personaName,
+							context: handleResolverCtx,
+						})
+					)
+					.filter((id): id is string => Boolean(id))
+			).size;
+
+			const rosterKindByHandle = buildBoardRosterKindMap(board);
+
+			// Group work deliverables and verifier reviews per worker slice handle
+			const sliceBuckets = new Map<
+				string,
+				{
+					handle: string;
+					personaId: string;
+					workPosts: typeof board.posts;
+					reviewPosts: typeof board.posts;
+				}
+			>();
+			const ensureSlice = (
+				handleKey: string,
+				personaId: string | null
+			): ReturnType<typeof sliceBuckets.get> => {
+				if (!handleKey || !personaId) return undefined;
+				let bucket = sliceBuckets.get(handleKey);
+				if (!bucket) {
+					bucket = { handle: handleKey, personaId, workPosts: [], reviewPosts: [] };
+					sliceBuckets.set(handleKey, bucket);
+				}
+				return bucket;
+			};
+
+			const markBoardPostSeen = (
+				postNumber: number,
+				workerHandle: string,
+				workerPersonaId: string
+			): void => {
+				seenTierBLocalRunIds.add(
+					formatTierBBoardLocalRunId(ws.workspaceHash, board.slug, postNumber, workerPersonaId)
+				);
+				if (workerHandle && workerHandle !== workerPersonaId) {
+					seenTierBLocalRunIds.add(
+						formatTierBBoardLocalRunId(ws.workspaceHash, board.slug, postNumber, workerHandle)
+					);
+				}
+			};
 
 			for (const post of board.posts) {
-				if (post.verdict !== 'pass' || !post.explicitVvAward) continue;
-				const rawHandle = (post.to !== 'all' ? post.to : post.from).trim().toLowerCase();
-				const brief = board.briefs[rawHandle];
-				const resolved = resolvePersonaFromHandle(brief?.personaName ?? rawHandle);
-				if (!resolved || resolved === 'coordinator') continue;
-				const acc = getPersona(resolved);
+				const classified = classifyBoardPostForTelemetry(board, post, {
+					context: handleResolverCtx,
+					rosterKindByHandle,
+				});
+				if (classified.kind === 'skip') continue;
+
+				if (classified.kind === 'verifier_review') {
+					const targetSlice = ensureSlice(classified.workerHandle, classified.workerPersonaId);
+					if (targetSlice) {
+						targetSlice.reviewPosts.push(post);
+						markBoardPostSeen(post.postNumber, targetSlice.handle, targetSlice.personaId);
+					}
+					// Credit reviewer persona for performing verification
+					if (
+						classified.reviewerPersonaId &&
+						(post.verdict === 'pass' || post.verdict === 'reject')
+					) {
+						const reviewerAcc = getPersona(classified.reviewerPersonaId);
+						if (reviewerAcc) {
+							reviewerAcc.provenance.add('flashmob_telemetry');
+							reviewerAcc.verificationsPerformed += 1;
+							if (boardTs > 0) recordTimestamp(reviewerAcc, boardTs);
+						}
+					}
+					continue;
+				}
+
+				// Worker deliverable / worker-to-verifier handoff post
+				const authorSlice = ensureSlice(classified.workerHandle, classified.workerPersonaId);
+				if (authorSlice) {
+					authorSlice.workPosts.push(post);
+					markBoardPostSeen(post.postNumber, authorSlice.handle, authorSlice.personaId);
+				}
+			}
+
+			for (const slice of sliceBuckets.values()) {
+				// Skip pure verifier handles that never authored their own slice deliverable
+				const isPureVerifier =
+					slice.workPosts.length === 0 &&
+					slice.reviewPosts.length === 0 &&
+					rosterKindByHandle.get(slice.handle) === 'verifier';
+				if (isPureVerifier) continue;
+
+				const acc = getPersona(slice.personaId);
 				if (!acc) continue;
 
-				const localRunId = `tierB:board:${ws.workspaceHash}:${board.slug}:p${post.postNumber}:${acc.personaId}`;
-				seenTierBLocalRunIds.add(localRunId);
-				const vv = post.explicitVvAward.vv;
+				// Check if Tier A already owns this slice
+				const matchedInTierA =
+					tierASliceKeys.has(`${ws.workspaceHash}::${slice.handle}::${acc.personaId}`) ||
+					tierASliceKeys.has(`slice::${slice.handle}::${acc.personaId}`);
+				if (matchedInTierA) continue;
+
+				const sliceKey = `b:${ws.workspaceHash}:${board.slug}:${slice.handle}`;
 				acc.provenance.add('flashmob_telemetry');
 				acc.tierBRuns += 1;
 				acc.totalTurnsCount += 1;
-				acc.verifiedRunsCount += 1;
-				acc.totalAuditedVv += vv;
-				totalAuditedVv += vv;
-				const effortId = `flashmob:${board.slug}`;
-				const effortTitle = board.plan?.title ?? board.slug;
-				acc.distinctEffortKeys.add(effortId);
-				effortVerified.add(effortId);
+				acc.slicesOwnedKeys.add(sliceKey);
+				acc.distinctEffortKeys.add(`flashmob:${ws.workspaceHash}:${board.slug}`);
+
+				const roundsFromBoard = findBoardReviewRoundsCaseInsensitive(
+					board.reviewRoundsByWorker,
+					slice.handle
+				);
+				const rounds =
+					typeof roundsFromBoard === 'number' && roundsFromBoard > 0
+						? roundsFromBoard
+						: Math.max(1, slice.reviewPosts.length);
+				if (slice.reviewPosts.length > 0 || roundsFromBoard) {
+					acc.reviewRoundsSamples.push(rounds);
+					if (rounds > acc.maxReviewRounds) {
+						acc.maxReviewRounds = rounds;
+					}
+				}
+
+				const lastReview =
+					slice.reviewPosts.length > 0 ? slice.reviewPosts[slice.reviewPosts.length - 1] : null;
+				const hasPassingReview = slice.reviewPosts.some((p) => p.verdict === 'pass');
+				const hasRejectReview = slice.reviewPosts.some(
+					(p) => p.verdict === 'reject' || p.verdict === 'blocked'
+				);
+				const slicePassed =
+					boardGatesOk &&
+					hasPassingReview &&
+					lastReview?.verdict !== 'reject' &&
+					lastReview?.verdict !== 'blocked';
+
+				if (slice.reviewPosts.length > 0) {
+					const cleanFirstPass = slicePassed && rounds <= 1 && !hasRejectReview;
+					recordSliceGateOutcome(acc, sliceKey, cleanFirstPass);
+					acc.evaluatedGateRunsCount += 1;
+					if (rounds > 1 || hasRejectReview) {
+						acc.retryChurnRunsCount += 1;
+					}
+					if (!slicePassed && hasRejectReview) {
+						acc.failedGateRunsCount += 1;
+					}
+				}
+
+				const explicitVvPost =
+					slice.reviewPosts.find((p) => p.verdict === 'pass' && p.explicitVvAward) ??
+					slice.workPosts.find((p) => p.explicitVvAward) ??
+					null;
+				const explicitVv =
+					slicePassed && explicitVvPost?.explicitVvAward ? explicitVvPost.explicitVvAward : null;
+				const vv = explicitVv ? explicitVv.vv : 0;
+				const effectiveTs = boardTs > 0 ? boardTs : nowMs;
+				if (boardTs > 0) recordTimestamp(acc, boardTs);
+
+				if (slicePassed) {
+					acc.verifiedRunsCount += 1;
+					acc.specialtyCounters.slicesVerified += 1;
+					effortVerified.add(effortId);
+					if (vv > 0) {
+						acc.totalAuditedVv += vv;
+						totalAuditedVv += vv;
+					}
+
+					const bestPost = lastReview ?? slice.workPosts[slice.workPosts.length - 1] ?? null;
+					const workBody = slice.workPosts[slice.workPosts.length - 1]?.body ?? '';
+					const reviewBody = lastReview?.body ?? '';
+					const snippetSource =
+						reviewBody || workBody || `FlashMob ${board.slug} slice @${slice.handle} verified`;
+
+					acc.candidates.push({
+						candidateId: `flashmob:${ws.workspaceHash}:${board.slug}:${slice.handle}`,
+						personaId: acc.personaId,
+						sourceTier: 'B',
+						sourceKind: 'flashmob_telemetry',
+						effortId,
+						effortTitle,
+						workspaceHash: ws.workspaceHash,
+						workspaceLabel: ws.workspaceLabel,
+						runId: null,
+						statId: null,
+						flashmobSlug: board.slug,
+						postNumber: bestPost?.postNumber ?? null,
+						sliceId: slice.handle,
+						milestoneId: null,
+						releaseVersion: null,
+						commitSha: null,
+						effectiveVv: vv,
+						vvTier: explicitVv ? 'tier_b_board' : 'unscored_board_approved',
+						tokensInput: 0,
+						tokensOutput: 0,
+						tokensCacheRead: 0,
+						tokensCacheWrite: 0,
+						billableTokens: 0,
+						costUsd: null,
+						retryCount: Math.max(0, rounds - 1),
+						gatePassed: true,
+						acceptedBy: explicitVv?.acceptedBy ?? null,
+						checkerHandle: lastReview?.from ?? null,
+						vibesSealVerified: null,
+						hasVerifiedRelease: false,
+						hasCanonOrTeamLink: false,
+						isMultiPersonaEffort: multiPersonaCount >= 2,
+						isActiveOnTrackOrApproved: true,
+						domainSignals: { slicesVerified: 1 },
+						timestampMs: effectiveTs,
+						evidenceSnippet: cleanSnippet(snippetSource),
+					});
+				} else {
+					acc.unverifiedRunsCount += 1;
+					acc.unverifiedEvents.push({
+						timestampMs: effectiveTs,
+						tokensTotal: 0,
+						costUsd: null,
+					});
+				}
+
 				recordEffortTouch(acc, {
 					effortId,
 					title: effortTitle,
 					projectName: ws.workspaceLabel,
-					status: 'verified',
+					status: slicePassed ? 'verified' : 'active',
 					vv,
 					tokens: 0,
 					costUsd: null,
-					timestampMs: 0,
+					timestampMs: boardTs,
 				});
 			}
 		}
@@ -1295,7 +1537,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 
 			// Credit verifier persona if distinct checker performed verification
 			if (ev.checkerHandle && (ev.checkerVerdict === 'pass' || ev.checkerVerdict === 'reject')) {
-				const checkerPersonaId = resolvePersonaFromHandle(ev.checkerHandle);
+				const checkerPersonaId = resolveCrewHandleToPersonaId(ev.checkerHandle, {
+					context: handleResolverCtx,
+				});
 				if (checkerPersonaId && checkerPersonaId !== acc.personaId) {
 					const checkerAcc = getPersona(checkerPersonaId);
 					if (checkerAcc) {
@@ -1333,7 +1577,8 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			acc.tokensCacheRead += ev.tokensCacheRead;
 			totalReconciledTokens += grossTok;
 
-			const isPriced = ev.estimatedCostUsd !== null || grossTok > 0;
+			const isPriced =
+				typeof ev.estimatedCostUsd === 'number' && Number.isFinite(ev.estimatedCostUsd);
 			if (isPriced) acc.pricedTurnsCount += 1;
 			if (ev.estimatedCostUsd !== null) {
 				acc.totalCostUsd += ev.estimatedCostUsd;
@@ -1362,7 +1607,9 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			const checkerIsDistinct =
 				ev.checkerHandle !== null &&
 				normalizeId(ev.checkerHandle) !== acc.personaId &&
-				resolvePersonaFromHandle(ev.checkerHandle) !== acc.personaId;
+				resolveCrewHandleToPersonaId(ev.checkerHandle, {
+					context: handleResolverCtx,
+				}) !== acc.personaId;
 
 			const boardGatesApproved = board
 				? board.auditGates.disjointOwnership !== 'fail' &&
@@ -1560,9 +1807,42 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 	// TIER C2: Crew `ledger.db` `harness_sessions_cache` with INTRA-TIER-C DEDUP
 	// -----------------------------------------------------------------------
 	if (ledger && ledger.ledgerStatus === 'connected') {
+		// Known non-generic workspace labels belonging to `targetWorkspaceHash` (fallback for
+		// legacy `harness_sessions_cache` rows that predate `workspaceHash`/`effortId` columns).
+		const targetWorkspaceLabels = new Set<string>();
+		if (targetWorkspaceHash !== null) {
+			for (const ws of filteredWorkspaces) {
+				const lbl = normalizeId(ws.workspaceLabel);
+				if (lbl && lbl !== 'workspace') targetWorkspaceLabels.add(lbl);
+			}
+			for (const eff of permittedEffortsById.values()) {
+				const lbl = normalizeId(eff.workspaceLabel);
+				if (lbl && lbl !== 'workspace') targetWorkspaceLabels.add(lbl);
+			}
+		}
+
 		for (const cachedSession of ledger.harnessSessionsCache) {
 			if (!inTimeRange(cachedSession.updatedAtMs, input.sinceMs, input.untilMs)) continue;
 			if (cachedSession.attributedPersonas.length === 0) continue;
+
+			// Scope Tier C2 harness_sessions_cache strictly to `targetWorkspaceHash` when
+			// `workspaceScope === 'current'` (fail closed when row cannot be attributed to target).
+			if (targetWorkspaceHash !== null) {
+				const rowWsHash = cachedSession.workspaceHash?.trim() || null;
+				const rowEffortId = cachedSession.effortId?.trim() || null;
+				const matchesHash = rowWsHash !== null && rowWsHash === targetWorkspaceHash;
+				const matchesEffort = rowEffortId !== null && permittedEffortsById.has(rowEffortId);
+				const rowLabel = normalizeId(cachedSession.workspaceLabel);
+				const matchesLabel =
+					rowWsHash === null &&
+					rowEffortId === null &&
+					rowLabel.length > 0 &&
+					rowLabel !== 'workspace' &&
+					targetWorkspaceLabels.has(rowLabel);
+				if (!matchesHash && !matchesEffort && !matchesLabel) {
+					continue;
+				}
+			}
 
 			const grossTok =
 				cachedSession.tokensInput +
@@ -1615,7 +1895,7 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 				acc.tokensOutput += Math.round(cachedSession.tokensOutput / split);
 				acc.tokensCacheRead += Math.round(cachedSession.tokensCacheRead / split);
 				acc.tokensCacheWrite += Math.round(cachedSession.tokensCacheWrite / split);
-				if (cachedSession.costUsd !== null || grossTok > 0) {
+				if (typeof cachedSession.costUsd === 'number' && Number.isFinite(cachedSession.costUsd)) {
 					acc.pricedTurnsCount += 1;
 				}
 				if (cachedSession.costUsd !== null) {
@@ -1680,21 +1960,108 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 			acc.tierCRuns += 1;
 		}
 		acc.totalTurnsCount += 1;
+		const localSliceKey = run.sliceId
+			? `local:${run.workspaceHash}:${run.flashmobSlug ?? run.effortId ?? 'run'}:${run.sliceId}`
+			: null;
+		if (localSliceKey) {
+			acc.slicesOwnedKeys.add(localSliceKey);
+		}
+		if (run.effortId || run.flashmobSlug) {
+			acc.distinctEffortKeys.add(
+				run.effortId ?? `flashmob:${run.workspaceHash}:${run.flashmobSlug}`
+			);
+		}
+		acc.specialtyCounters.slicesVerified += Math.max(0, run.slicesVerified);
+		acc.specialtyCounters.frictionRemoved += Math.max(0, run.frictionRemoved);
+		acc.specialtyCounters.vectorsBlocked += Math.max(0, run.vectorsBlocked);
+		acc.specialtyCounters.invariantsLocked += Math.max(0, run.invariantsLocked);
+		acc.specialtyCounters.rootCausesResolved += Math.max(0, run.rootCausesResolved);
+		acc.specialtyCounters.liveGlassProofs += Math.max(0, run.liveGlassProofs);
+		acc.specialtyCounters.bloatCutUsd += Math.max(0, run.bloatCutUsd);
+
+		if (run.sourceTier === 'A' || run.sourceTier === 'B') {
+			const gateKey = localSliceKey ?? `local-run:${run.localRunId}`;
+			recordSliceGateOutcome(acc, gateKey, run.gatePassed && !run.isRetryChurn);
+			acc.evaluatedGateRunsCount += 1;
+			if (run.isRetryChurn) {
+				acc.retryChurnRunsCount += 1;
+				acc.retryBillableTokens += run.tokensInput + run.tokensOutput + run.tokensCacheWrite;
+			}
+		}
+
 		if (isAuditedTier) {
 			acc.verifiedRunsCount += 1;
 			if (effectiveLocalVv > 0) {
 				acc.totalAuditedVv += effectiveLocalVv;
 				totalAuditedVv += effectiveLocalVv;
 			}
+			const effortId = run.effortId ?? (run.flashmobSlug ? `flashmob:${run.flashmobSlug}` : null);
+			const effortTitle = run.effortLabel || run.flashmobSlug || run.summary || 'Crew Run';
+			acc.candidates.push({
+				candidateId: run.localRunId,
+				personaId: acc.personaId,
+				sourceTier: run.sourceTier === 'A' ? 'A' : 'B',
+				sourceKind: run.sourceTier === 'A' ? 'crew_ledger' : 'flashmob_telemetry',
+				effortId,
+				effortTitle,
+				workspaceHash: run.workspaceHash,
+				workspaceLabel: run.workspaceLabel || 'Workspace',
+				runId: run.localRunId,
+				statId: null,
+				flashmobSlug: run.flashmobSlug,
+				postNumber: null,
+				sliceId: run.sliceId,
+				milestoneId: null,
+				releaseVersion: null,
+				commitSha: null,
+				effectiveVv: effectiveLocalVv,
+				vvTier:
+					effectiveLocalVv > 0
+						? run.sourceTier === 'A'
+							? 'tier_a_ledger'
+							: 'tier_b_board'
+						: 'unscored_board_approved',
+				tokensInput: run.tokensInput,
+				tokensOutput: run.tokensOutput,
+				tokensCacheRead: run.tokensCacheRead,
+				tokensCacheWrite: run.tokensCacheWrite,
+				billableTokens: run.tokensInput + run.tokensOutput + run.tokensCacheWrite,
+				costUsd: run.costUsd,
+				retryCount: run.isRetryChurn ? 1 : 0,
+				gatePassed: true,
+				acceptedBy: run.acceptedBy,
+				checkerHandle: null,
+				vibesSealVerified: null,
+				hasVerifiedRelease: false,
+				hasCanonOrTeamLink: false,
+				isMultiPersonaEffort: Boolean(run.flashmobSlug),
+				isActiveOnTrackOrApproved: true,
+				domainSignals: {
+					slicesVerified: run.slicesVerified,
+					frictionRemoved: run.frictionRemoved,
+					vectorsBlocked: run.vectorsBlocked,
+					invariantsLocked: run.invariantsLocked,
+					rootCausesResolved: run.rootCausesResolved,
+					liveGlassProofs: run.liveGlassProofs,
+					bloatCutUsd: run.bloatCutUsd,
+				},
+				timestampMs: run.createdAtMs > 0 ? run.createdAtMs : nowMs,
+				evidenceSnippet: cleanSnippet(run.summary || effortTitle),
+			});
 		} else {
 			acc.unverifiedRunsCount += 1;
+			acc.unverifiedEvents.push({
+				timestampMs: run.createdAtMs > 0 ? run.createdAtMs : nowMs,
+				tokensTotal: grossTok,
+				costUsd: run.costUsd,
+			});
 		}
 		acc.tokensInput += run.tokensInput;
 		acc.tokensOutput += run.tokensOutput;
 		acc.tokensCacheRead += run.tokensCacheRead;
 		acc.tokensCacheWrite += run.tokensCacheWrite;
 		totalReconciledTokens += grossTok;
-		if (run.costUsd !== null || grossTok > 0) acc.pricedTurnsCount += 1;
+		if (typeof run.costUsd === 'number' && Number.isFinite(run.costUsd)) acc.pricedTurnsCount += 1;
 		if (run.costUsd !== null) {
 			acc.totalCostUsd += run.costUsd;
 			if (!isAuditedTier) {
@@ -1933,33 +2300,12 @@ export function unifyCrewTelemetry(input: UnifyCrewTelemetryInput): UnifyCrewTel
 }
 
 /**
- * Resolve a persona ID from a FlashMob handle like `@hipster-verifier`, `edgelord`,
- * or `crew-security-audit` when crediting verifications.
+ * Resolve a persona ID from a FlashMob handle like `@hipster-verifier`, `cipherpunk`,
+ * or custom DomainCraft IDs using the shared dynamic resolver.
  */
-function resolvePersonaFromHandle(handle: string): string | null {
-	const cleaned = handle.trim().replace(/^@/, '').toLowerCase();
-	if (!cleaned) return null;
-	const known = [
-		'headhoncho',
-		'rainmaker',
-		'propellerhead',
-		'neckbeard',
-		'hipster',
-		'edgelord',
-		'infrasmith',
-		'userchamp',
-		'redline',
-		'storyteller',
-		'cloutchaser',
-		'measureup',
-		'dealmaker',
-		'pacemaker',
-		'tinfoil',
-	];
-	for (const id of known) {
-		if (cleaned === id || cleaned.startsWith(`${id}-`) || cleaned.endsWith(`-${id}`)) {
-			return id;
-		}
-	}
-	return null;
+export function resolvePersonaFromHandle(
+	handle: string,
+	knownPersonas?: readonly CrewPersonaHandleDescriptor[]
+): string | null {
+	return resolveCrewHandleToPersonaId(handle, { knownPersonas });
 }

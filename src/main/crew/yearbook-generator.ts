@@ -429,6 +429,7 @@ function aggregatePeriod(
 		enclaveId,
 		sinceMs: windowStartMs,
 		untilMs: windowEndMs,
+		nowMs,
 	});
 
 	// Count distinct non-go_fast scored slices & verified efforts directly from scoped Tier A stats.

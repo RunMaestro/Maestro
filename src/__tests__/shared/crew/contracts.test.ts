@@ -572,9 +572,11 @@ describe('Bundle safety and dash hygiene of src/shared/crew/', () => {
 		const files = readdirSync(crewDir).filter((name) => name.endsWith('.ts'));
 		expect(files.sort()).toEqual([
 			'constants.ts',
+			'handleResolver.ts',
 			'index.ts',
 			'ipc.ts',
 			'promptGuardrails.ts',
+			'textSanitize.ts',
 			'types.ts',
 		]);
 

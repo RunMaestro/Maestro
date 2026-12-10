@@ -10,6 +10,7 @@ import {
 	type CrewSettingsStore,
 } from '../../../main/crew';
 import { CrewCacheDB } from '../../../main/crew/crew-cache-db';
+import { resolveCrewWorkspaceHash } from '../../../main/crew/crew-service';
 import { hasForbiddenCrewDtoKeys, isCrewDossierFirewallIntact } from '../../../shared/crew';
 import type { CrewStateDelta } from '../../../shared/crew/types';
 
@@ -750,8 +751,12 @@ module.exports = {
 		});
 		activeServices.push(service);
 
+		const wsHash = resolveCrewWorkspaceHash(workspaceDir);
+
 		// Warm `cachedWorkspaces` BEFORE any SafeGate pushback exists on disk
-		expect(service.listPushbacks()).toHaveLength(0);
+		expect(
+			service.listPushbacks({ workspaceScope: 'current', workspaceHash: wsHash })
+		).toHaveLength(0);
 
 		// Append a SafeGate hard-block pushback directly to board.md on disk (while cache is warm)
 		const initialBoard = fs.readFileSync(boardPath, 'utf8');
@@ -774,7 +779,10 @@ module.exports = {
 		expect(bypassAttempt.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
 
 		// listPushbacks() also refreshes immediately and returns the new SafeGate item
-		const livePushbacks = service.listPushbacks();
+		const livePushbacks = service.listPushbacks({
+			workspaceScope: 'current',
+			workspaceHash: wsHash,
+		});
 		expect(
 			livePushbacks.some((p) => p.pushbackId === 'PB-STALE-SAFEGATE' && p.safeGateHardBlock)
 		).toBe(true);
@@ -789,5 +797,115 @@ module.exports = {
 		expect(unknownOverride.ok).toBe(false);
 		expect(unknownOverride.errorCode).toBe('SAFEGATE_NON_OVERRIDABLE');
 		expect(unknownOverride.error).toMatch(/fail-closed|metadata/i);
+	});
+
+	it('scopes roster VVU and pushbacks strictly to Current Workspace (failing closed when workspaceHash is absent) and deduplicates Tier B board+localRuns without ghost IDs', async () => {
+		const wsA = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ws-a-'));
+		const wsB = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-ws-b-'));
+		try {
+			const boardDirA = path.join(wsA, '.crew', 'flashmob', 'sprint-a');
+			const boardDirB = path.join(wsB, '.crew', 'flashmob', 'sprint-b');
+			fs.mkdirSync(boardDirA, { recursive: true });
+			fs.mkdirSync(boardDirB, { recursive: true });
+
+			fs.writeFileSync(
+				path.join(boardDirA, 'board.md'),
+				[
+					'<!-- crew-board:v1 flashmob=sprint-a -->',
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @NeckBeard-S1 implement @edgelord-verifier verify @monitor monitor',
+					'<!-- /post -->',
+					'<!-- post 2 from=coordinator to=NeckBeard-S1 -->',
+					'You are NeckBeard (implement) in flashmob sprint-a.',
+					'You own: src/a.ts',
+					'<!-- /post -->',
+					'<!-- post 3 from=coordinator to=edgelord-verifier -->',
+					'You are EdgeLord (verify) in flashmob sprint-a.',
+					'Check these workers: NeckBeard-S1',
+					'<!-- /post -->',
+					'<!-- post 4 from=NeckBeard-S1 to=edgelord-verifier -->',
+					'Implemented slice A, all tests PASS.',
+					'<!-- /post -->',
+					'<!-- post 5 from=edgelord-verifier to=NeckBeard-S1 -->',
+					'APPROVED vv=5.5 signed_by=rainmaker',
+					'<!-- /post -->',
+					'<!-- post 6 from=edgelord-verifier to=coordinator -->',
+					'[CREW-PUSHBACK] id=PB-WS-A Critical check on workspace A',
+					'<!-- /post -->',
+					'<!-- post 7 from=monitor to=coordinator -->',
+					'Monitor check PASS',
+					'<!-- /post -->',
+				].join('\n')
+			);
+			fs.writeFileSync(
+				path.join(boardDirB, 'board.md'),
+				[
+					'<!-- crew-board:v1 flashmob=sprint-b -->',
+					'<!-- post 1 from=coordinator to=all -->',
+					'Roster: @hipster-s1 ux @edgelord-verifier verify',
+					'<!-- /post -->',
+					'<!-- post 2 from=edgelord-verifier to=hipster-s1 -->',
+					'APPROVED vv=9.0 signed_by=rainmaker',
+					'<!-- /post -->',
+					'<!-- post 3 from=edgelord-verifier to=coordinator -->',
+					'[CREW-PUSHBACK] id=PB-WS-B Critical check on workspace B',
+					'<!-- /post -->',
+				].join('\n')
+			);
+
+			const hashA = resolveCrewWorkspaceHash(wsA);
+			const hashB = resolveCrewWorkspaceHash(wsB);
+
+			const store = makeMemorySettingsStore({
+				encoreFeatures: { crew: true },
+				crewSettings: { workspaceScope: 'current' },
+			});
+			const service = new CrewService({
+				settingsStore: store,
+				cacheDbPath,
+				configDirOverride: configDir,
+				watchLedgerWal: false,
+				getActiveWorkspaces: () => [
+					{ workspaceId: 'sess-a', workspaceRoot: wsA },
+					{ workspaceId: 'sess-b', workspaceRoot: wsB },
+				],
+			});
+			activeServices.push(service);
+
+			// 1. Fail-closed when workspaceScope === 'current' and workspaceHash is absent
+			expect(service.listPushbacks({ workspaceScope: 'current' })).toEqual([]);
+			const unscopedCurrentRoster = service.getRoster({ workspaceScope: 'current' });
+			expect(unscopedCurrentRoster.find((p) => p.id === 'neckbeard')?.vvuStats?.totalVvu).toBe(0);
+			expect(unscopedCurrentRoster.find((p) => p.id === 'hipster')?.vvuStats?.totalVvu).toBe(0);
+
+			// 2. Current workspace A never leaks workspace B pushbacks or VVU stats
+			const pushbacksA = service.listPushbacks({
+				workspaceScope: 'current',
+				workspaceHash: hashA,
+			});
+			expect(pushbacksA.map((p) => p.pushbackId)).toEqual(['PB-WS-A']);
+
+			const rosterA = service.getRoster({ workspaceScope: 'current', workspaceHash: hashA });
+			expect(rosterA.find((p) => p.id === 'neckbeard')?.vvuStats?.totalVvu).toBe(5.5);
+			expect(rosterA.find((p) => p.id === 'hipster')?.vvuStats?.totalVvu).toBe(0);
+			expect(rosterA.some((p) => p.id === 'neckbeard-s1' || p.id === 'monitor')).toBe(false);
+
+			// 3. Dossier on workspace A yields exact single-counted VV (5.5, never 11.0 double-counted)
+			const dossierA = await service.getDossier({
+				personaId: 'neckbeard',
+				workspaceScope: 'current',
+				workspaceHash: hashA,
+			});
+			expect(dossierA.auditedMetrics.totalAuditedVv).toBe(5.5);
+			expect(dossierA.auditedMetrics.verifiedRunsCount).toBe(1);
+
+			// 4. All workspaces scope returns both pushbacks cleanly
+			const allPushbacks = service.listPushbacks({ workspaceScope: 'all' });
+			expect(allPushbacks.map((p) => p.pushbackId).sort()).toEqual(['PB-WS-A', 'PB-WS-B']);
+			expect(hashA).not.toBe(hashB);
+		} finally {
+			fs.rmSync(wsA, { recursive: true, force: true });
+			fs.rmSync(wsB, { recursive: true, force: true });
+		}
 	});
 });

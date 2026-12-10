@@ -128,7 +128,9 @@ function formatSetupIpcError(err: unknown): string {
 }
 
 /** Sandboxed sample roster used strictly in the empty-state Sample Run preview. */
-export function buildSampleCrewRoster(): CrewPersonaProfile[] {
+export function buildSampleCrewRoster(
+	liveRoster?: readonly CrewPersonaProfile[]
+): CrewPersonaProfile[] {
 	const sampleIds = [
 		'headhoncho',
 		'rainmaker',
@@ -138,8 +140,19 @@ export function buildSampleCrewRoster(): CrewPersonaProfile[] {
 		'measureup',
 		'edgelord',
 	];
+	const liveProfileById = new Map<string, CrewPersonaProfile>();
+	if (liveRoster) {
+		for (const p of liveRoster) {
+			liveProfileById.set(p.id.toLowerCase(), p);
+		}
+	}
 	return CREW_BUILTIN_PERSONA_CATALOG.map((entry, idx) => {
 		const engaged = sampleIds.includes(entry.id);
+		const live = liveProfileById.get(entry.id.toLowerCase());
+		const alterEgos =
+			live && live.alterEgos.length > 0
+				? live.alterEgos.map((a) => ({ ...a }))
+				: entry.alterEgos.map((a) => ({ ...a }));
 		return {
 			id: entry.id,
 			handle: entry.handle,
@@ -153,9 +166,9 @@ export function buildSampleCrewRoster(): CrewPersonaProfile[] {
 			skills: [entry.id],
 			gates: [...entry.gates],
 			pushbackDomain: entry.pushbackDomain,
-			alterEgos: entry.alterEgos.map((a) => ({ ...a })),
-			activeAlterEgoId: entry.alterEgos[0]?.id ?? null,
-			avatarDataUrl: null,
+			alterEgos,
+			activeAlterEgoId: live?.activeAlterEgoId ?? alterEgos[0]?.id ?? null,
+			avatarDataUrl: live?.avatarDataUrl ?? null,
 			accentColor: String(idx),
 			installed: engaged,
 			hired: engaged,
@@ -169,7 +182,7 @@ export function buildSampleCrewRoster(): CrewPersonaProfile[] {
 							: 'idle',
 			rigorLevel: 'full',
 			banterLevel: 'playful',
-			nickname: null,
+			nickname: live?.nickname ?? null,
 			source: 'builtin_fallback',
 		};
 	});
@@ -228,12 +241,12 @@ export function buildSampleCrewTask(): CrewTaskSession {
 	};
 }
 
-/** Sandboxed sample UML graph used strictly for the empty-state Sample Run preview. */
+/** Sandboxed sample UML graph used strictly for the empty-state Sample Run preview (1-based `atStep`: `1..14`, `null` = live head). */
 export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphModel {
 	const now = Date.now();
 	const allSteps: CrewGraphModel['sequenceSteps'] = [
 		{
-			stepIndex: 0,
+			stepIndex: 1,
 			postNumber: 1,
 			fromNodeId: 'user',
 			toNodeId: 'coordinator',
@@ -246,7 +259,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 0,
 		},
 		{
-			stepIndex: 1,
+			stepIndex: 2,
 			postNumber: 2,
 			fromNodeId: 'rainmaker',
 			toNodeId: 'coordinator',
@@ -259,7 +272,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 14_000,
 		},
 		{
-			stepIndex: 2,
+			stepIndex: 3,
 			postNumber: 3,
 			fromNodeId: 'edgelord',
 			toNodeId: 'propellerhead',
@@ -272,7 +285,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 15_000,
 		},
 		{
-			stepIndex: 3,
+			stepIndex: 4,
 			postNumber: 4,
 			fromNodeId: 'propellerhead',
 			toNodeId: 'coordinator',
@@ -285,7 +298,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 19_000,
 		},
 		{
-			stepIndex: 4,
+			stepIndex: 5,
 			postNumber: 5,
 			fromNodeId: 'coordinator',
 			toNodeId: 'neckbeard',
@@ -298,7 +311,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 14_000,
 		},
 		{
-			stepIndex: 5,
+			stepIndex: 6,
 			postNumber: 6,
 			fromNodeId: 'coordinator',
 			toNodeId: 'hipster',
@@ -311,7 +324,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 3_000,
 		},
 		{
-			stepIndex: 6,
+			stepIndex: 7,
 			postNumber: 7,
 			fromNodeId: 'coordinator',
 			toNodeId: 'measureup',
@@ -324,7 +337,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 3_000,
 		},
 		{
-			stepIndex: 7,
+			stepIndex: 8,
 			postNumber: 8,
 			fromNodeId: 'neckbeard',
 			toNodeId: 'edgelord',
@@ -337,7 +350,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 28_000,
 		},
 		{
-			stepIndex: 8,
+			stepIndex: 9,
 			postNumber: 9,
 			fromNodeId: 'hipster',
 			toNodeId: 'coordinator',
@@ -350,7 +363,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 15_000,
 		},
 		{
-			stepIndex: 9,
+			stepIndex: 10,
 			postNumber: 10,
 			fromNodeId: 'measureup',
 			toNodeId: 'rainmaker',
@@ -363,7 +376,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 13_000,
 		},
 		{
-			stepIndex: 10,
+			stepIndex: 11,
 			postNumber: 11,
 			fromNodeId: 'edgelord',
 			toNodeId: 'neckbeard',
@@ -376,7 +389,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 22_000,
 		},
 		{
-			stepIndex: 11,
+			stepIndex: 12,
 			postNumber: 12,
 			fromNodeId: 'neckbeard',
 			toNodeId: 'edgelord',
@@ -389,7 +402,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 28_000,
 		},
 		{
-			stepIndex: 12,
+			stepIndex: 13,
 			postNumber: 13,
 			fromNodeId: 'edgelord',
 			toNodeId: 'coordinator',
@@ -402,7 +415,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 			latencyMs: 24_000,
 		},
 		{
-			stepIndex: 13,
+			stepIndex: 14,
 			postNumber: 14,
 			fromNodeId: 'coordinator',
 			toNodeId: 'user',
@@ -417,28 +430,32 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 	];
 
 	const clampedStep =
-		atStep === null ? null : Math.max(0, Math.min(allSteps.length - 1, Math.floor(atStep)));
-	const visibleSteps = clampedStep === null ? allSteps : allSteps.slice(0, clampedStep + 1);
+		atStep === null ? null : Math.max(1, Math.min(allSteps.length, Math.floor(atStep)));
+	const visibleSteps = clampedStep === null ? allSteps : allSteps.slice(0, clampedStep);
 	const progressPct =
-		clampedStep === null ? 100 : Math.round(((clampedStep + 1) / allSteps.length) * 100);
+		clampedStep === null ? 100 : Math.round((clampedStep / allSteps.length) * 100);
 	const s1Status =
-		clampedStep === null || clampedStep >= 12
+		clampedStep === null || clampedStep >= 13
 			? 'verified'
-			: clampedStep === 10
+			: clampedStep === 11
 				? 'changes_requested'
-				: clampedStep === 11
+				: clampedStep === 12
 					? 'in_review'
-					: clampedStep >= 4
+					: clampedStep >= 5
 						? 'working'
 						: 'queued';
 	const s2Status =
-		clampedStep === null || clampedStep >= 8 ? 'verified' : clampedStep >= 5 ? 'working' : 'queued';
-	const s3Status =
 		clampedStep === null || clampedStep >= 9 ? 'verified' : clampedStep >= 6 ? 'working' : 'queued';
-	const edgeStatus =
-		clampedStep === null || clampedStep >= 12
+	const s3Status =
+		clampedStep === null || clampedStep >= 10
 			? 'verified'
-			: clampedStep >= 10
+			: clampedStep >= 7
+				? 'working'
+				: 'queued';
+	const edgeStatus =
+		clampedStep === null || clampedStep >= 13
+			? 'verified'
+			: clampedStep >= 11
 				? 'in_review'
 				: 'working';
 
@@ -447,7 +464,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 		revision: 1,
 		generatedAtMs: now,
 		overallProgressPct: progressPct,
-		activePhaseLabel: clampedStep === null ? 'Verified Ship' : `Replay Step ${clampedStep + 1}`,
+		activePhaseLabel: clampedStep === null ? 'Verified Ship' : `Replay Step ${clampedStep}`,
 		atStep: clampedStep,
 		totalSteps: allSteps.length,
 		boardAuditGates: {
@@ -460,17 +477,17 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				nodeId: 'rainmaker',
 				personaId: 'rainmaker',
 				label: 'Cutline (RainMaker)',
-				status: clampedStep !== null && clampedStep < 1 ? 'queued' : 'verified',
+				status: clampedStep !== null && clampedStep < 2 ? 'queued' : 'verified',
 				weight: 1,
-				completionPct: clampedStep !== null && clampedStep < 1 ? 0 : 100,
+				completionPct: clampedStep !== null && clampedStep < 2 ? 0 : 100,
 			},
 			{
 				nodeId: 'propellerhead',
 				personaId: 'propellerhead',
 				label: 'DAG Blueprint (PropellerHead)',
-				status: clampedStep !== null && clampedStep < 3 ? 'queued' : 'verified',
+				status: clampedStep !== null && clampedStep < 4 ? 'queued' : 'verified',
 				weight: 1,
-				completionPct: clampedStep !== null && clampedStep < 3 ? 0 : 100,
+				completionPct: clampedStep !== null && clampedStep < 4 ? 0 : 100,
 			},
 			{
 				nodeId: 'neckbeard',
@@ -533,8 +550,8 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				displayName: 'RainMaker',
 				role: '80% MVP Cutline',
 				kind: 'worker',
-				status: clampedStep !== null && clampedStep < 1 ? 'queued' : 'verified',
-				progressPct: clampedStep !== null && clampedStep < 1 ? 0 : 100,
+				status: clampedStep !== null && clampedStep < 2 ? 'queued' : 'verified',
+				progressPct: clampedStep !== null && clampedStep < 2 ? 0 : 100,
 				ownedPaths: ['docs/oauth-cutline.md'],
 				checksHandles: ['measureup'],
 				waveNumber: 1,
@@ -554,8 +571,8 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				displayName: 'PropellerHead',
 				role: 'Disjoint DAG Spec',
 				kind: 'worker',
-				status: clampedStep !== null && clampedStep < 3 ? 'queued' : 'verified',
-				progressPct: clampedStep !== null && clampedStep < 3 ? 0 : 100,
+				status: clampedStep !== null && clampedStep < 4 ? 'queued' : 'verified',
+				progressPct: clampedStep !== null && clampedStep < 4 ? 0 : 100,
 				ownedPaths: ['src/auth/contracts.ts'],
 				checksHandles: [],
 				waveNumber: 1,
@@ -661,7 +678,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'rainmaker',
 				kind: 'brief',
 				label: '[RAINMAKER-TASK]',
-				active: clampedStep === 1,
+				active: clampedStep === 2,
 				postNumber: 2,
 				timestampMs: now - 208_000,
 			},
@@ -671,7 +688,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'propellerhead',
 				kind: 'handoff',
 				label: '[PROPELLERHEAD-SPEC]',
-				active: clampedStep === 3,
+				active: clampedStep === 4,
 				postNumber: 4,
 				timestampMs: now - 174_000,
 			},
@@ -681,7 +698,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'neckbeard',
 				kind: 'owns_slice',
 				label: 'S1 Auth Core',
-				active: clampedStep === 4,
+				active: clampedStep === 5,
 				postNumber: 5,
 				timestampMs: now - 160_000,
 			},
@@ -691,7 +708,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'hipster',
 				kind: 'owns_slice',
 				label: 'S2 Passkey UX',
-				active: clampedStep === 5,
+				active: clampedStep === 6,
 				postNumber: 6,
 				timestampMs: now - 157_000,
 			},
@@ -701,7 +718,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'measureup',
 				kind: 'owns_slice',
 				label: 'S3 Auth Funnel',
-				active: clampedStep === 6,
+				active: clampedStep === 7,
 				postNumber: 7,
 				timestampMs: now - 154_000,
 			},
@@ -711,7 +728,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'neckbeard',
 				kind: 'review_reject',
 				label: 'R1 Hard-Block',
-				active: clampedStep === 10,
+				active: clampedStep === 11,
 				postNumber: 11,
 				timestampMs: now - 76_000,
 			},
@@ -721,7 +738,7 @@ export function buildSampleCrewGraph(atStep: number | null = null): CrewGraphMod
 				toNodeId: 'edgelord',
 				kind: 'review_pass',
 				label: 'R2 Fail-Closed',
-				active: clampedStep === null || clampedStep >= 12,
+				active: clampedStep === null || clampedStep >= 13,
 				postNumber: 13,
 				timestampMs: now - 24_000,
 			},
@@ -1040,9 +1057,17 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	setWorkspaceScope: (scope) => {
 		set({ workspaceScope: scope });
 		void get().loadSnapshot();
+		const state = get();
+		const dossierId = state.dossierModalPersonaId ?? state.selectedPersonaId;
+		if (dossierId) {
+			void get().loadDossier(dossierId);
+		}
 	},
 
-	setWorkspaceHash: (hash) => set({ workspaceHash: hash }),
+	setWorkspaceHash: (hash) => {
+		if (get().workspaceHash === hash) return;
+		set({ workspaceHash: hash });
+	},
 
 	setSanitizedShareMode: (enabled) => {
 		set({ sanitizedShareMode: enabled });
@@ -1153,15 +1178,26 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 					? selectedTaskId
 					: (tasks[0]?.taskId ?? null);
 
-			set({
-				status,
-				roster,
-				tasks,
-				settings,
-				banterHistory,
-				selectedTaskId: nextSelectedTaskId,
-				loading: false,
-				error: null,
+			set((prev) => {
+				const syncedDossier = prev.dossier
+					? (() => {
+							const refreshed = roster.find(
+								(p) => p.id.toLowerCase() === prev.dossier!.profile.id.toLowerCase()
+							);
+							return refreshed ? { ...prev.dossier, profile: refreshed } : prev.dossier;
+						})()
+					: prev.dossier;
+				return {
+					status,
+					roster,
+					dossier: syncedDossier,
+					tasks,
+					settings,
+					banterHistory,
+					selectedTaskId: nextSelectedTaskId,
+					loading: false,
+					error: null,
+				};
 			});
 
 			if (!sampleRunActive && nextSelectedTaskId) {

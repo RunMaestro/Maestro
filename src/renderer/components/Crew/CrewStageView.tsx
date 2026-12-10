@@ -183,8 +183,8 @@ export function CrewStageView({
 		[sampleRunActive]
 	);
 	const sampleRoster = useMemo(
-		() => (sampleRunActive ? buildSampleCrewRoster() : null),
-		[sampleRunActive]
+		() => (sampleRunActive ? buildSampleCrewRoster(roster) : null),
+		[sampleRunActive, roster]
 	);
 
 	const effectiveTasks: CrewTaskSession[] = useMemo(() => {
@@ -1149,7 +1149,9 @@ export function CrewStageView({
 										className="text-2xs tabular-nums shrink-0"
 										style={{ color: theme.colors.textDim }}
 									>
-										{step.postNumber !== null ? `#${step.postNumber}` : `S${step.stepIndex + 1}`}
+										{step.postNumber !== null
+											? `#${step.postNumber}`
+											: `S${Math.max(1, step.stepIndex)}`}
 									</span>
 									<span
 										className="text-2xs font-mono px-1.5 py-0.5 rounded border shrink-0"
