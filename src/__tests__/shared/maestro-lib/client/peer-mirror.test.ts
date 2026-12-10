@@ -556,4 +556,24 @@ describe('Auto Run the host drives', () => {
 		const removed = applyPeerEvent(peer, { type: 'agent.removed', agentId: 'a2' }, ctx());
 		expect(removed.peer.autoRuns).toEqual({ a1: frame(1) });
 	});
+
+	it('a reconnect drops a run that ended in the outage and keeps one the host replayed (#2290)', () => {
+		let peer = peerWith([agent('a1'), agent('a2')]);
+		peer = setAgentAutoRun(peer, 'a1', frame(1)).peer;
+		peer = setAgentAutoRun(peer, 'a2', frame(2)).peer;
+		// The link drops; a1's run ends on the host with no end frame reaching here.
+		peer = setPeerConnection(peer, 'reconnecting').peer;
+		expect(peer.unconfirmedAutoRuns?.sort()).toEqual(['a1', 'a2']);
+		peer = setPeerConnection(peer, 'connected').peer;
+		// On attach the host replays only its live run, before the agent list.
+		peer = applyPeerEvent(peer, { ...stateEvent(frame(2)), agentId: 'a2' }, ctx()).peer;
+		const listed = replacePeerAgents(peer, [agent('a1'), agent('a2')], [], 2000);
+		expect(listed.peer.autoRuns).toEqual({ a2: frame(2) });
+		expect(listed.peer.unconfirmedAutoRuns).toBeUndefined();
+		expect(listed.push[0]).toEqual({ type: 'agent.autorun', agentId: 'a1', state: null });
+		// With no outage in between, a list read leaves every run alone.
+		const again = replacePeerAgents(listed.peer, [agent('a1'), agent('a2')], [], 3000);
+		expect(again.peer.autoRuns).toEqual({ a2: frame(2) });
+		expect(again.push.some((p) => p.type === 'agent.autorun')).toBe(false);
+	});
 });

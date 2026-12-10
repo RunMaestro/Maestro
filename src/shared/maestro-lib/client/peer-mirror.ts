@@ -66,6 +66,14 @@ export interface MirroredPeer {
 	 * the run goes on on the host, and the host replays every live run when the connection resumes.
 	 */
 	autoRuns: Record<string, AutoRunBroadcastState>;
+	/**
+	 * Agents whose `autoRuns` entry predates the last time the link went down. A run that ended in
+	 * the outage sends no end frame, and a reconnect replays only live runs (both hosts send every
+	 * live run's frame on attach, before any request's reply). A frame since the outage confirms the
+	 * run; the first whole agent list after it drops every run still unconfirmed
+	 * (`replacePeerAgents()`).
+	 */
+	unconfirmedAutoRuns?: string[];
 	/** Tabs whose transcript must be read again on next open, by `liveTurnKey(agentId, tabId)`. */
 	staleTabs: Record<string, true>;
 	/** When the agent list was last replaced whole, epoch ms. */
@@ -248,15 +256,26 @@ export function setPeerConnection(
 	connection: PeerMirrorConnection,
 	error?: string
 ): MirrorStep {
-	const forgetsReport = connection !== 'connected' && peer.reportedSinceLink === true;
-	if (peer.connection === connection && peer.error === error && !forgetsReport) {
+	const linkDown = connection !== 'connected';
+	const forgetsReport = linkDown && peer.reportedSinceLink === true;
+	const unconfirmed = linkDown ? runsToReconfirm(peer) : undefined;
+	if (peer.connection === connection && peer.error === error && !forgetsReport && !unconfirmed) {
 		return { peer, push: [] };
 	}
 	const next: MirroredPeer = { ...peer, connection };
 	if (error) next.error = error;
 	else delete next.error;
 	if (forgetsReport) delete next.reportedSinceLink;
+	if (unconfirmed) next.unconfirmedAutoRuns = unconfirmed;
 	return stateStep(next);
+}
+
+/** Every held run's agent, when the link going down adds one to `unconfirmedAutoRuns`; else undefined. */
+function runsToReconfirm(peer: MirroredPeer): string[] | undefined {
+	const held = new Set(peer.unconfirmedAutoRuns);
+	const before = held.size;
+	for (const agentId of Object.keys(peer.autoRuns)) held.add(agentId);
+	return held.size > before ? [...held] : undefined;
 }
 
 function tabKeysOf(agents: readonly AgentRecord[]): Set<string> {
@@ -413,15 +432,27 @@ export function setAgentAutoRun(
 	state: AutoRunBroadcastState | null
 ): MirrorStep {
 	if (!peer.agents.some((agent) => agent.id === agentId)) return { peer, push: [] };
+	// Any frame from the host since the outage is its word on the run (`unconfirmedAutoRuns`).
+	const confirmed = peer.unconfirmedAutoRuns?.includes(agentId)
+		? withoutUnconfirmedRun(peer, agentId)
+		: peer;
 	const running = state?.isRunning ? state : null;
-	if (!running && !peer.autoRuns[agentId]) return { peer, push: [] };
-	const autoRuns = { ...peer.autoRuns };
+	if (!running && !confirmed.autoRuns[agentId]) return { peer: confirmed, push: [] };
+	const autoRuns = { ...confirmed.autoRuns };
 	if (running) autoRuns[agentId] = running;
 	else delete autoRuns[agentId];
 	return {
-		peer: { ...peer, autoRuns },
+		peer: { ...confirmed, autoRuns },
 		push: [{ type: 'agent.autorun', agentId, state: running }],
 	};
+}
+
+function withoutUnconfirmedRun(peer: MirroredPeer, agentId: string): MirroredPeer {
+	const rest = (peer.unconfirmedAutoRuns ?? []).filter((id) => id !== agentId);
+	const next = { ...peer };
+	if (rest.length > 0) next.unconfirmedAutoRuns = rest;
+	else delete next.unconfirmedAutoRuns;
+	return next;
 }
 
 /** Mark every tab stale (a connection that did not resume, a wake). */
@@ -448,6 +479,14 @@ export function replacePeerAgents(
 	now: number
 ): MirrorStep {
 	const keys = tabKeysOf(agents);
+	// A run the host did not replay since the outage ended in it: no end frame will come.
+	const autoRuns = pruneByAgent(peer.autoRuns, agents);
+	const endedUnseen: string[] = [];
+	for (const agentId of peer.unconfirmedAutoRuns ?? []) {
+		if (!autoRuns[agentId]) continue;
+		delete autoRuns[agentId];
+		endedUnseen.push(agentId);
+	}
 	const next: MirroredPeer = {
 		...peer,
 		agents,
@@ -456,15 +495,17 @@ export function replacePeerAgents(
 		queues: pruneByAgent(peer.queues, agents),
 		...(peer.queueExits ? { queueExits: pruneByAgent(peer.queueExits, agents) } : {}),
 		...(peer.queueReads ? { queueReads: pruneByAgent(peer.queueReads, agents) } : {}),
-		autoRuns: pruneByAgent(peer.autoRuns, agents),
+		autoRuns,
 		staleTabs: pruneByTabs(peer.staleTabs, keys),
 		lastSyncAt: now,
 		// Only a live link lists the agents: this is the host's report as it is now.
 		reportedSinceLink: true,
 	};
+	delete next.unconfirmedAutoRuns;
 	return {
 		peer: next,
 		push: [
+			...endedUnseen.map((agentId) => ({ type: 'agent.autorun' as const, agentId, state: null })),
 			{ type: 'peer.agents', agents, groups, lastSyncAt: now },
 			{ type: 'peer.state', peer: summarizePeer(next) },
 		],
