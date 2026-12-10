@@ -27,7 +27,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **Shared widget library now exists** (`src/renderer/components/widgets/`). Full reference: [WIDGET-LIBRARY.md](WIDGET-LIBRARY.md).
 - **Shared UI primitives that now exist** (April said missing): `GhostIconButton`, `Spinner`, `EmptyStatePlaceholder` in `src/renderer/components/ui/`. There is still no component named exactly `EmptyState`.
 - **Test helpers that now exist:** `src/__tests__/helpers/` (`mockSession`, `mockTheme`, `mockTab`, `resetStores`, and others). Finding #9 is no longer "create the folder".
-- **Resolved since August / still open:** `src/main/group-chat/spawnGroupChatAgent.ts` now exists and backs `desktop-engine.ts` and `consult-runner.ts`. `tabHelpers.ts` has been split into `src/renderer/utils/tabHelpers/` (`index.ts`, `focusFields.ts`, `groupFocus.ts`) (#1444 merged). `src/main/spec-command-manager.ts` (`createSpecCommandManager`) now provides the shared manager base for SpecKit and OpenSpec, PR #2284 (`0a0ea84b06`) unified the SpecKit/OpenSpec settings panel onto `SpecCommandsPanel.tsx`, and PR #2302 unified the IPC handlers, preload bridge, and renderer services for SpecKit, OpenSpec, and BMAD; the BMAD settings panel (open in PR #2301), prompts, manager refresh wrappers, and `bmad-manager.ts` remain (see #13).
+- **Resolved since August / still open:** `src/main/group-chat/spawnGroupChatAgent.ts` now exists and backs `desktop-engine.ts` and `consult-runner.ts`. `tabHelpers.ts` has been split into `src/renderer/utils/tabHelpers/` (`index.ts`, `focusFields.ts`, `groupFocus.ts`) (#1444 merged). `src/main/spec-command-manager.ts` (`createSpecCommandManager`) now provides the shared manager base for SpecKit and OpenSpec, PR #2284 (`0a0ea84b06`) unified the SpecKit/OpenSpec settings panel onto `SpecCommandsPanel.tsx`, PR #2301 moved the BMAD settings panel onto it too, and PR #2302 unified the IPC handlers, preload bridge, and renderer services for SpecKit, OpenSpec, and BMAD; prompts, manager refresh wrappers, and `bmad-manager.ts` remain (see #13).
 
 ## Priority Legend
 
@@ -165,13 +165,13 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **Evidence:** SCAN-PATTERNS.md, "SpecKit vs OpenSpec"
 - **Status (2026-12-10):**
   - **Managers (base extracted):** `src/main/spec-command-manager.ts` (316 lines, `createSpecCommandManager`) now provides the shared manager base; `speckit-manager.ts` (332, down from 530) and `openspec-manager.ts` (249, down from 471) wrap it with separate refresh logic. (`bmad-manager.ts` at 620 lines is not yet on the shared manager base.)
-  - **Settings panel (DONE for SpecKit and OpenSpec via PR #2284, `0a0ea84b06`):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx` (559 lines on rc); `SpecKitCommandsPanel.tsx` (12) and `OpenSpecCommandsPanel.tsx` (12) are thin config wrappers (down from 424 + 426). BMAD is moving onto the shared panel in #2301 (open).
+  - **Settings panel (DONE via PR #2284, `0a0ea84b06`, and PR #2301):** Consolidated onto `src/renderer/components/SpecCommandsPanel.tsx` (639 lines); `SpecKitCommandsPanel.tsx` (12), `OpenSpecCommandsPanel.tsx` (12), and `BmadCommandsPanel.tsx` (12) are thin config wrappers (down from 424 + 426 + 436).
   - **IPC handlers, preload bridge, and renderer services (DONE via PR #2302):**
     - IPC handlers: consolidated onto `src/main/ipc/handlers/commandPack.ts` (102 lines, `registerCommandPackHandlers`); `speckit.ts` (38, down from 100), `openspec.ts` (38, down from 100), and `bmad.ts` (37, down from 92) are thin pack configs.
     - Preload bridge: `src/main/preload/commands.ts` reduced from 184 to 116 lines via `createCommandPackApi`.
     - Renderer services: consolidated onto `src/renderer/services/commandPack.ts` (89 lines, `createCommandPackService`); `speckit.ts` (28, down from 57), `openspec.ts` (28, down from 57), and `bmad.ts` (28, down from 69) are thin bindings.
-- **KEEP:** `src/main/spec-command-manager.ts`, `src/renderer/components/SpecCommandsPanel.tsx`, `src/main/ipc/handlers/commandPack.ts`, `src/main/preload/commands.ts`, and `src/renderer/services/commandPack.ts`. (`AICommandsPanel.tsx`'s `EditingCommand` has a different shape (`id`, `command`, `description`, `prompt`) and stays separate; BMAD's `EditingCommand` copy goes away with #2301.)
-- **OPEN REMAINDER:** BMAD settings panel (in #2301), `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `bmad-manager.ts` (not yet on `createSpecCommandManager`), and `prompts/speckit/` / `prompts/openspec/`.
+- **KEEP:** `src/main/spec-command-manager.ts`, `src/renderer/components/SpecCommandsPanel.tsx`, `src/main/ipc/handlers/commandPack.ts`, `src/main/preload/commands.ts`, and `src/renderer/services/commandPack.ts`. (`AICommandsPanel.tsx`'s `EditingCommand` has a different shape (`id`, `command`, `description`, `prompt`) and stays separate; BMAD's copy was removed in #2301.)
+- **OPEN REMAINDER:** `speckit-manager.ts` / `openspec-manager.ts` refresh wrappers, `bmad-manager.ts` (not yet on `createSpecCommandManager`), and `prompts/speckit/` / `prompts/openspec/`.
 - **Estimated savings:** ~150-200 lines remaining (down from ~1,100 lines)
 
 ### 14. Duplicate Type/Interface Definitions (top offenders reduced; full 28-interface list not re-scanned)
@@ -502,7 +502,7 @@ _Last validated: 2026-04-01 against origin/rc. All 40 findings re-verified. Chan
 
 3. **Delete remaining formatter wrappers (P2 #23, #24, P3 #31, #32, #33)** - #12 (`formatDuration`) and #22 (`formatElapsedTime`) are resolved; #33 (`formatFileSize`) is pending #2286 (merged into `main`, not yet on `rc`). Remaining work is deleting the 6 local `formatTime`/`formatTimestamp` wrappers (#23) and replacing 1 exact-count `formatNumber` with `formatCount()` (#24).
 
-4. **Finish SpecKit/OpenSpec/BMAD command-pack unification (P1 #13)** - `SpecCommandManager` (`src/main/spec-command-manager.ts`), `SpecCommandsPanel.tsx` (#2284), and the IPC handlers, preload bridge, and renderer services (#2302) are done. Remaining work is the BMAD settings panel (#2301, open), prompts, manager refresh wrappers, and `bmad-manager.ts`. Saves ~150-200 lines.
+4. **Finish SpecKit/OpenSpec/BMAD command-pack unification (P1 #13)** - `SpecCommandManager` (`src/main/spec-command-manager.ts`), `SpecCommandsPanel.tsx` (#2284, BMAD in #2301), and the IPC handlers, preload bridge, and renderer services (#2302) are done. Remaining work is prompts, manager refresh wrappers, and `bmad-manager.ts`. Saves ~150-200 lines.
 
 5. **Fix remaining type duplication (P1 #14)** - Top offenders (`AgentCapabilities`, `SessionInfo`, `AgentConfigsData`, `UsageStats`, `AgentConfig`) are consolidated or intentional; audit remaining interfaces from the 28-interface list.
 
