@@ -18,6 +18,10 @@ import { markDesktopOnlyChannel } from '../desktop-only-channels';
 import type { SafeSendFn } from '../../utils/safe-send';
 import { resolveEncoreFeatures } from '../../../shared/encoreFeatureDefaults';
 import {
+	validateCrewAntigravityMode,
+	validateCrewSetupPreset,
+} from '../../../shared/crew/constants';
+import {
 	CREW_FEDERATION_IPC_CHANNELS,
 	CREW_IPC_CHANNELS,
 	CREW_IPC_EVENTS,
@@ -196,21 +200,36 @@ export function registerCrewHandlers(deps: CrewHandlerDependencies): () => void 
 	registerGated(CREW_IPC_CHANNELS.setupStatus, 'setupStatus', () =>
 		requireService().getSetupStatus()
 	);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupPreview);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupInstall);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupUpdate);
+	markDesktopOnlyChannel(CREW_IPC_CHANNELS.setupCancel);
 	registerGated(
 		CREW_IPC_CHANNELS.setupPreview,
 		'setupPreview',
-		(opts?: Partial<CrewSetupInstallOptions>) =>
-			requireService().previewSetupInstall({ ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts })
+		(opts?: Partial<CrewSetupInstallOptions>) => {
+			const merged = { ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts };
+			validateCrewSetupPreset(merged.preset);
+			validateCrewAntigravityMode(merged.antigravityMode);
+			return requireService().previewSetupInstall(merged);
+		}
 	);
 	registerGated(
 		CREW_IPC_CHANNELS.setupInstall,
 		'setupInstall',
-		(opts?: Partial<CrewSetupInstallOptions>) =>
-			requireService().installCrew({ ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts })
+		(opts?: Partial<CrewSetupInstallOptions>) => {
+			const merged = { ...DEFAULT_SETUP_INSTALL_OPTIONS, ...opts };
+			validateCrewSetupPreset(merged.preset);
+			validateCrewAntigravityMode(merged.antigravityMode);
+			return requireService().installCrew(merged);
+		}
 	);
-	registerGated(CREW_IPC_CHANNELS.setupUpdate, 'setupUpdate', (opts?: CrewSetupUpdateOptions) =>
-		requireService().updateCrew(opts)
-	);
+	registerGated(CREW_IPC_CHANNELS.setupUpdate, 'setupUpdate', (opts?: CrewSetupUpdateOptions) => {
+		if (opts?.antigravityMode !== undefined) {
+			validateCrewAntigravityMode(opts.antigravityMode);
+		}
+		return requireService().updateCrew(opts);
+	});
 	registerGated(CREW_IPC_CHANNELS.setupValidate, 'setupValidate', () =>
 		requireService().validateCrewSetup()
 	);

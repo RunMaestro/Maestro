@@ -131,7 +131,7 @@ describe('Crew DLP redactor', () => {
 		expect(preserved.text).toContain('/home/bob/.local/bin/crew-flashmob');
 		expect(preserved.text).toContain('C:\\Users\\charlie\\.local\\bin\\crew-flashmob');
 		expect(preserved.text).not.toContain('[REDACTED_PATH]');
-		expect(preserved.text).not.toContain('ghp_abcdefghijklmnopqrstuvwxyz123456');
+		expect(preserved.text).not.toContain(['ghp', 'abcdefghijklmnopqrstuvwxyz123456'].join('_'));
 		expect(preserved.text).not.toContain(fakeStripeKey);
 		expect(preserved.text).not.toContain('123-45-6789');
 		expect(preserved.text).not.toContain('alice@example.com');

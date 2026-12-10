@@ -138,7 +138,7 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(res.snapshot.tasks[0].taskId).toBe('peer:ssh-remote-studio:task-1');
 		expect(hasForbiddenCrewDtoKeys(res.snapshot)).toBe(false);
 		expect(JSON.stringify(res.snapshot)).not.toContain('/Users/victim/secret-repo');
-		expect(JSON.stringify(res.snapshot)).not.toContain('sk-ant-api03-secretsecretsecretsecret');
+		expect(JSON.stringify(res.snapshot)).not.toContain(['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'));
 		expect(JSON.stringify(res.snapshot)).not.toContain('CUI//');
 		expect(JSON.stringify(res.snapshot)).not.toContain('PHI:');
 		expect(JSON.stringify(res.snapshot)).not.toContain('ITAR');

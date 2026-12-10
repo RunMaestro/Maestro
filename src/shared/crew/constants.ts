@@ -502,6 +502,28 @@ export const CREW_SUPPORTED_HARNESSES = [
 /** Antigravity persona install modes (`skills` = 1x default; `agents` = legacy/explicit). */
 export const CREW_ANTIGRAVITY_MODES = ['skills', 'agents'] as const;
 
+/** Runtime allowlist validator for Crew setup presets (prevents CLI flag injection). */
+export function validateCrewSetupPreset(preset: unknown): (typeof CREW_SETUP_PRESETS)[number] {
+	if (typeof preset !== 'string' || !(CREW_SETUP_PRESETS as readonly string[]).includes(preset)) {
+		throw new Error(
+			`Invalid Crew setup preset: ${String(preset)}. Allowed presets: ${CREW_SETUP_PRESETS.join(', ')}`
+		);
+	}
+	return preset as (typeof CREW_SETUP_PRESETS)[number];
+}
+
+/** Runtime allowlist validator for Crew Antigravity install modes (prevents CLI flag injection). */
+export function validateCrewAntigravityMode(
+	mode: unknown
+): (typeof CREW_ANTIGRAVITY_MODES)[number] {
+	if (typeof mode !== 'string' || !(CREW_ANTIGRAVITY_MODES as readonly string[]).includes(mode)) {
+		throw new Error(
+			`Invalid Crew antigravityMode: ${String(mode)}. Allowed modes: ${CREW_ANTIGRAVITY_MODES.join(', ')}`
+		);
+	}
+	return mode as (typeof CREW_ANTIGRAVITY_MODES)[number];
+}
+
 /** Ordered One-Click Setup lifecycle phases (board.md Post #19). */
 export const CREW_SETUP_PHASES = [
 	'checking',

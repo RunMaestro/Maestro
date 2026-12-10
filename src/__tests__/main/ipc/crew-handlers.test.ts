@@ -300,6 +300,17 @@ describe('CP-04-01: Crew IPC Handlers, Preload & Encore Lifecycle', () => {
 		const updateReceipt = await api.updateCrew({ dryRun: true });
 		expect(updateReceipt.readiness).toBeDefined();
 
+		// Invalid preset / antigravityMode rejected at IPC handler layer before service dispatch
+		await expect(
+			api.previewSetupInstall({ preset: '--injected' as never, antigravityMode: 'skills' })
+		).rejects.toThrow(/Invalid Crew setup preset/);
+		await expect(
+			api.installCrew({ preset: 'all', antigravityMode: 'agents --evil' as never })
+		).rejects.toThrow(/Invalid Crew antigravityMode/);
+		await expect(api.updateCrew({ antigravityMode: 'invalid-mode' as never })).rejects.toThrow(
+			/Invalid Crew antigravityMode/
+		);
+
 		// Phase 6 Control Loop & Watchdog IPC parity (CP-07-03)
 		const draft = await api.draftSquad({ presetId: 'founding-5', targetMode: 'composer' });
 		expect(draft.personas).toHaveLength(5);

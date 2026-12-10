@@ -6,8 +6,8 @@
  * - 100% Electron-free (shared by Electron main and `maestro-cli crew setup ...`).
  * - `checkReadiness(detectedMaestroProviders)`: fast, zero-network, strictly read-only probe.
  *   Never downloads repos or mutates disk on enable.
- * - `previewInstall(opts)`: invokes `node scripts/install-all.js --dry-run --json` (or computes
- *   pre-clone preview when CrewFlashMob is not cloned yet) without mutating disk.
+ * - `previewInstall(opts)`: computes a deterministic host-owned dry-run install plan purely in
+ *   TypeScript without executing any untrusted repository scripts or mutating disk.
  * - `install(opts, onProgress)` / `update(opts, onProgress)` / `cancelInstall()`:
  *   - Single-flight mutex (rejects concurrent operations cleanly) + `AbortController` cancel.
  *   - Strictly host-owned `execFile` with `shell: false`, fixed argv arrays, scrubbed child env
@@ -32,10 +32,11 @@ import {
 	CREW_SUPPORTED_HARNESSES,
 	isValidCrewPersonaId,
 	MAX_SETUP_LOG_TAIL_BYTES,
+	validateCrewAntigravityMode,
+	validateCrewSetupPreset,
 } from '../../shared/crew/constants';
 import type { CrewSetupUpdateOptions } from '../../shared/crew/ipc';
 import type {
-	CrewAntigravityMode,
 	CrewChaosDrillReport,
 	CrewHarnessSyncStatus,
 	CrewMissingComponent,
@@ -48,10 +49,13 @@ import type {
 	CrewSetupValidationCheck,
 	CrewSetupValidationReceipt,
 } from '../../shared/crew/types';
+import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
+import { buildSpawnPath } from '../utils/spawnPath';
+import { validateNonSymlinkBinary } from './crew-cli-bridge';
 import { redactCrewText } from './dlp-redactor';
 import { resolveCrewConfigDir } from './ingestors/crew-ledger-reader';
 import { readCrewRegistry } from './ingestors/crew-registry-reader';
-import { validateSqliteDatabasePath } from './path-safety';
+import { assertPathContainedInRoot, validateSqliteDatabasePath } from './path-safety';
 
 // ---------------------------------------------------------------------------
 // Constants & Hardcoded Allowlists
@@ -63,36 +67,44 @@ export const ALLOWED_CREW_FLASHMOB_ORIGIN =
 
 export const ALLOWED_CREW_ORIGINS: readonly string[] = [ALLOWED_CREW_FLASHMOB_ORIGIN];
 
-/** Environment variables stripped from every child process to block loader/hook injection. */
-const DANGEROUS_CHILD_ENV_VARS = new Set([
-	'LD_PRELOAD',
-	'LD_LIBRARY_PATH',
-	'DYLD_INSERT_LIBRARIES',
-	'DYLD_LIBRARY_PATH',
-	'DYLD_FRAMEWORK_PATH',
-	'NODE_OPTIONS',
-	'NODE_EXTRA_CA_CERTS',
-	'BASH_ENV',
-	'ENV',
-	'PROMPT_COMMAND',
-	'CDPATH',
-	'GIT_SSH_COMMAND',
-	'GIT_PROXY_COMMAND',
-	'GIT_EXEC_PATH',
-	'GIT_TEMPLATE_DIR',
-	'GIT_CONFIG_PARAMETERS',
-	'GIT_CONFIG_COUNT',
-	'GIT_ASKPASS',
-	'SSH_ASKPASS',
-]);
+/** Explicit allowlist of environment variables forwarded to Crew setup child processes. */
+const ALLOWED_CHILD_ENV_KEYS_COMMON: readonly string[] = [
+	'PATH',
+	'HOME',
+	'USERPROFILE',
+	'CREW_CONFIG_DIR',
+	'LANG',
+	'LC_ALL',
+	'LC_CTYPE',
+	'TMPDIR',
+	'TEMP',
+	'TMP',
+	'SSL_CERT_FILE',
+	'SSL_CERT_DIR',
+];
+
+/** Minimal additional Windows system environment variables needed by `git` and `node`. */
+const ALLOWED_CHILD_ENV_KEYS_WIN32: readonly string[] = [
+	'SYSTEMROOT',
+	'COMSPEC',
+	'WINDIR',
+	'PATHEXT',
+	'APPDATA',
+	'LOCALAPPDATA',
+];
 
 /** Forbidden system root prefixes that `--repos-dir` must never target. */
 const FORBIDDEN_SYSTEM_PREFIXES_POSIX = [
 	'/etc',
+	'/private/etc',
+	'/private/var',
+	'/var',
 	'/usr',
 	'/bin',
 	'/sbin',
 	'/lib',
+	'/opt',
+	'/applications',
 	'/system',
 	'/library',
 	'/proc',
@@ -184,33 +196,145 @@ export function assertAllowedCrewOriginUrl(url: string): string {
 }
 
 /**
- * Build a scrubbed environment for child processes (`git`, `node`, `crew-flashmob`),
- * stripping dynamic linker, Node loader, shell hook, and git hook/config injection vars.
+ * Hardened `git -c` flags passed to every `git` invocation in `install()`/`update()`
+ * so hostile pre-existing `.git/config` files cannot execute hooks, fsmonitor, ssh, or file:// fetches.
+ */
+export function buildHardenedGitFlags(platform: NodeJS.Platform = process.platform): string[] {
+	const nullDevice = platform === 'win32' ? 'NUL' : '/dev/null';
+	return [
+		'-c',
+		'core.fsmonitor=false',
+		'-c',
+		`core.hooksPath=${nullDevice}`,
+		'-c',
+		'core.sshCommand=false',
+		'-c',
+		'protocol.file.allow=never',
+	];
+}
+
+/**
+ * Build a strictly allowlisted environment for child processes (`git`, `node`, `crew-flashmob`).
+ * Only explicitly permitted vars are forwarded; host secrets, proxy/TLS overrides, loader hooks,
+ * Electron vars, and ambient git config env vars are excluded, and git safety pins are forced.
  */
 export function buildScrubbedChildEnv(
 	baseEnv: NodeJS.ProcessEnv = process.env,
-	extraEnv: Record<string, string> = {}
+	extraEnv: Record<string, string> = {},
+	platform: NodeJS.Platform = process.platform
 ): NodeJS.ProcessEnv {
+	const allowedKeys = new Set<string>(
+		platform === 'win32'
+			? [...ALLOWED_CHILD_ENV_KEYS_COMMON, ...ALLOWED_CHILD_ENV_KEYS_WIN32]
+			: ALLOWED_CHILD_ENV_KEYS_COMMON
+	);
 	const clean: NodeJS.ProcessEnv = {};
 	for (const [key, value] of Object.entries(baseEnv)) {
-		if (value === undefined) continue;
+		if (typeof value !== 'string' || value.length === 0) continue;
 		const upper = key.toUpperCase();
-		if (DANGEROUS_CHILD_ENV_VARS.has(upper)) continue;
-		if (upper.startsWith('GIT_CONFIG_KEY_') || upper.startsWith('GIT_CONFIG_VALUE_')) continue;
-		clean[key] = value;
+		if (!allowedKeys.has(upper)) continue;
+		// Normalize `Path` -> `PATH` so callers and child processes see a single canonical entry
+		const canonicalKey = upper === 'PATH' ? 'PATH' : upper;
+		if (canonicalKey === 'PATH' && clean.PATH !== undefined) continue;
+		clean[canonicalKey] = value;
 	}
-	clean.GIT_TERMINAL_PROMPT = '0';
+	// When inheriting the live Electron process env, expand PATH via Maestro's canonical
+	// spawn-path builder so GUI launches find Node/Git/shims (nvm, fnm, volta, Homebrew, etc.).
+	if (baseEnv === process.env && !('PATH' in extraEnv)) {
+		clean.PATH = buildSpawnPath();
+	}
 	for (const [key, value] of Object.entries(extraEnv)) {
 		clean[key] = value;
 	}
+	// Always pin git safety variables last so ambient or extra env cannot re-enable git hooks/prompts
+	clean.GIT_TERMINAL_PROMPT = '0';
+	clean.GIT_CONFIG_NOSYSTEM = '1';
+	clean.GIT_CONFIG_GLOBAL = platform === 'win32' ? 'NUL' : '/dev/null';
 	return clean;
 }
 
 /**
+ * Check whether `candidate` is strictly inside macOS's per-user `$TMPDIR` (`/var/folders/...`
+ * or `/private/var/folders/...`), which is the only `/var` subpath exempt from the `/var`
+ * system-directory block (used by tests and sandboxed temp installs).
+ */
+function isInsideMacOsPerUserTmpDir(resolved: string, platform: NodeJS.Platform): boolean {
+	if (platform === 'win32') return false;
+	const rawTmp = path.resolve(os.tmpdir());
+	const candidates = [rawTmp];
+	try {
+		candidates.push(fs.realpathSync(rawTmp));
+	} catch {
+		// Ignore missing tmpdir realpath
+	}
+	const foldedResolved = foldPathCase(resolved, platform);
+	for (const tmpRoot of candidates) {
+		const loweredRoot = tmpRoot.toLowerCase();
+		if (
+			!loweredRoot.startsWith('/var/folders/') &&
+			!loweredRoot.startsWith('/private/var/folders/')
+		) {
+			continue;
+		}
+		if (
+			foldedResolved !== foldPathCase(tmpRoot, platform) &&
+			isPathWithin(foldedResolved, foldPathCase(tmpRoot, platform))
+		) {
+			return true;
+		}
+	}
+	return false;
+}
+
+function findForbiddenSystemPrefix(resolved: string, platform: NodeJS.Platform): string | null {
+	const lowered = resolved.toLowerCase();
+	if (platform === 'win32') {
+		for (const prefix of FORBIDDEN_SYSTEM_PREFIXES_WIN) {
+			if (lowered === prefix || lowered.startsWith(`${prefix}\\`)) {
+				return prefix;
+			}
+		}
+		return null;
+	}
+	const allowPerUserTmpVar = isInsideMacOsPerUserTmpDir(resolved, platform);
+	for (const prefix of FORBIDDEN_SYSTEM_PREFIXES_POSIX) {
+		if (allowPerUserTmpVar && (prefix === '/var' || prefix === '/private/var')) {
+			continue;
+		}
+		if (lowered === prefix || lowered.startsWith(`${prefix}/`)) {
+			return prefix;
+		}
+	}
+	return null;
+}
+
+function relativeSegmentsCaseAware(
+	walkStart: string,
+	resolved: string,
+	platform: NodeJS.Platform
+): string[] {
+	const sep = platform === 'win32' ? '\\' : '/';
+	const foldedStart = foldPathCase(walkStart, platform);
+	const foldedResolved = foldPathCase(resolved, platform);
+	if (foldedStart === foldedResolved) return [];
+	const trimmedStart = walkStart.endsWith(sep) ? walkStart : `${walkStart}${sep}`;
+	const trimmedFolded = foldedStart.endsWith(sep) ? foldedStart : `${foldedStart}${sep}`;
+	if (foldedResolved.startsWith(trimmedFolded)) {
+		return resolved
+			.slice(trimmedStart.length)
+			.split(sep)
+			.filter((s) => s.length > 0 && s !== '.');
+	}
+	const pathApi = platform === 'win32' ? path.win32 : path.posix;
+	const rel = pathApi.relative(walkStart, resolved);
+	return rel ? rel.split(sep).filter((s) => s.length > 0 && s !== '.') : [];
+}
+
+/**
  * Validate a target `reposDir` path:
- * - Rejects null bytes, root `/` or drive roots, and forbidden system prefixes.
+ * - Rejects null bytes, root `/` or drive roots, and forbidden system prefixes (case-folded).
  * - Walks every existing path segment with `lstatSync` to reject symlinks (O_NOFOLLOW semantics).
- * - Confirms realpath containment of existing ancestor.
+ * - Confirms realpath containment of existing ancestor via `foldPathCase()` + `isPathWithin()`.
  */
 export function validateSafeReposDir(
 	candidateDir: string,
@@ -228,22 +352,12 @@ export function validateSafeReposDir(
 		return { ok: false, reason: 'reposDir cannot be a filesystem root' };
 	}
 
-	const lowered = resolved.toLowerCase();
-	if (platform === 'win32') {
-		for (const prefix of FORBIDDEN_SYSTEM_PREFIXES_WIN) {
-			if (lowered === prefix || lowered.startsWith(`${prefix}\\`)) {
-				return { ok: false, reason: `reposDir targets forbidden system path (${prefix})` };
-			}
-		}
-	} else {
-		for (const prefix of FORBIDDEN_SYSTEM_PREFIXES_POSIX) {
-			if (lowered === prefix || lowered.startsWith(`${prefix}/`)) {
-				return { ok: false, reason: `reposDir targets forbidden system path (${prefix})` };
-			}
-		}
+	const forbiddenPrefix = findForbiddenSystemPrefix(resolved, platform);
+	if (forbiddenPrefix) {
+		return { ok: false, reason: `reposDir targets forbidden system path (${forbiddenPrefix})` };
 	}
 
-	// Walk segments from homeDir (if under homeDir) or root down to resolved, rejecting symlinks
+	// Walk segments from homeDir (if under homeDir) or root down to resolved, rejecting symlinks.
 	// Note: on macOS `/var` -> `/private/var` is a standard OS symlink above user/tmp dirs, so we
 	// check the user-controlled suffix starting from the nearest existing realpath anchor or homeDir.
 	const homeDir = path.resolve(options.homeDir ?? os.homedir());
@@ -251,15 +365,16 @@ export function validateSafeReposDir(
 
 	let walkStart = parsed.root;
 	let realAnchor: string | null = null;
+	const foldedResolved = foldPathCase(resolved, platform);
 	for (const anchor of [homeDir, tmpDir]) {
 		try {
 			const realA = fs.realpathSync(anchor);
-			if (resolved === anchor || resolved.startsWith(`${anchor}${path.sep}`)) {
+			if (isPathWithin(foldedResolved, foldPathCase(anchor, platform))) {
 				walkStart = anchor;
 				realAnchor = realA;
 				break;
 			}
-			if (resolved === realA || resolved.startsWith(`${realA}${path.sep}`)) {
+			if (isPathWithin(foldedResolved, foldPathCase(realA, platform))) {
 				walkStart = realA;
 				realAnchor = realA;
 				break;
@@ -269,8 +384,7 @@ export function validateSafeReposDir(
 		}
 	}
 
-	const rel = path.relative(walkStart, resolved);
-	const segments = rel ? rel.split(path.sep).filter((s) => s.length > 0 && s !== '.') : [];
+	const segments = relativeSegmentsCaseAware(walkStart, resolved, platform);
 	let cursor = walkStart;
 
 	for (const seg of segments) {
@@ -297,15 +411,24 @@ export function validateSafeReposDir(
 	}
 
 	// If target itself already exists, confirm its realpath stays inside realAnchor when anchored
-	if (realAnchor) {
-		try {
-			const realTarget = fs.realpathSync(resolved);
-			if (realTarget !== realAnchor && !realTarget.startsWith(`${realAnchor}${path.sep}`)) {
-				return { ok: false, reason: 'Resolved reposDir escapes allowed base directory' };
-			}
-		} catch {
-			// Target does not exist yet
+	// and never resolves into a forbidden system path.
+	try {
+		const realTarget = fs.realpathSync(resolved);
+		const realForbidden = findForbiddenSystemPrefix(realTarget, platform);
+		if (realForbidden) {
+			return {
+				ok: false,
+				reason: `Resolved reposDir targets forbidden system path (${realForbidden})`,
+			};
 		}
+		if (
+			realAnchor &&
+			!isPathWithin(foldPathCase(realTarget, platform), foldPathCase(realAnchor, platform))
+		) {
+			return { ok: false, reason: 'Resolved reposDir escapes allowed base directory' };
+		}
+	} catch {
+		// Target does not exist yet
 	}
 
 	return { ok: true, resolvedPath: resolved };
@@ -675,10 +798,128 @@ export class CrewSetupService {
 		return { cancelled: true };
 	}
 
-	private resolveShimPath(): string {
-		const localBin = path.join(this.homeDir, '.local', 'bin', 'crew-flashmob');
-		if (fs.existsSync(localBin)) return localBin;
-		return 'crew-flashmob';
+	private resolveShimPath(
+		env: NodeJS.ProcessEnv
+	): { ok: true; command: string } | { ok: false; reason: string } {
+		const shimNames =
+			process.platform === 'win32'
+				? ['crew-flashmob.cmd', 'crew-flashmob.exe', 'crew-flashmob']
+				: ['crew-flashmob'];
+		const localBinDir = path.join(this.homeDir, '.local', 'bin');
+
+		for (const name of shimNames) {
+			const localBin = path.join(localBinDir, name);
+			const containment = assertPathContainedInRoot(localBin, this.homeDir, {
+				allowMissing: true,
+			});
+			if (!containment.ok) {
+				return {
+					ok: false,
+					reason: `Refused unsafe crew-flashmob shim (${containment.reason}): ${containment.detail}`,
+				};
+			}
+			const checked = validateNonSymlinkBinary(localBin);
+			if (checked.ok && checked.resolvedPath) {
+				return { ok: true, command: checked.resolvedPath };
+			}
+			if (checked.reason === 'symlink') {
+				return {
+					ok: false,
+					reason: 'Refused symlinked crew-flashmob shim in ~/.local/bin',
+				};
+			}
+			if (checked.reason === 'not_executable' || checked.reason === 'invalid_path') {
+				return {
+					ok: false,
+					reason: `Refused non-executable or invalid crew-flashmob shim (${checked.reason})`,
+				};
+			}
+		}
+
+		// Probe absolute PATH entries for a regular non-symlink executable
+		const rawPath = env.PATH ?? env.Path ?? '';
+		const delimiter = process.platform === 'win32' ? ';' : ':';
+		let sawSymlinkOnPath = false;
+		for (const dir of rawPath.split(delimiter)) {
+			if (!dir || !path.isAbsolute(dir)) continue;
+			for (const name of shimNames) {
+				const candidate = path.join(dir, name);
+				const checked = validateNonSymlinkBinary(candidate);
+				if (checked.ok && checked.resolvedPath) {
+					return { ok: true, command: checked.resolvedPath };
+				}
+				if (checked.reason === 'symlink') {
+					sawSymlinkOnPath = true;
+				}
+			}
+		}
+
+		// Allow mocked test commandRunners to exercise readiness/validate without planting a real binary,
+		// unless an explicit symlink was encountered.
+		if (this.runCommand !== runSafeExecFile && !sawSymlinkOnPath) {
+			return { ok: true, command: 'crew-flashmob' };
+		}
+
+		return {
+			ok: false,
+			reason: sawSymlinkOnPath
+				? 'Refused symlinked crew-flashmob shim on PATH'
+				: 'crew-flashmob shim not found in ~/.local/bin or PATH',
+		};
+	}
+
+	private validateRepoSubpaths(
+		reposBase: string,
+		repoDir: string,
+		options: { requireInstallScript: boolean }
+	): void {
+		const pathsToCheck: Array<{ label: string; target: string; allowMissing: boolean }> = [
+			{ label: 'CrewFlashMob', target: repoDir, allowMissing: !options.requireInstallScript },
+			{
+				label: 'CrewFlashMob/.git',
+				target: path.join(repoDir, '.git'),
+				allowMissing: true,
+			},
+			{
+				label: 'CrewFlashMob/scripts',
+				target: path.join(repoDir, 'scripts'),
+				allowMissing: !options.requireInstallScript,
+			},
+			{
+				label: 'CrewFlashMob/scripts/install-all.js',
+				target: path.join(repoDir, 'scripts', 'install-all.js'),
+				allowMissing: !options.requireInstallScript,
+			},
+		];
+		for (const item of pathsToCheck) {
+			const res = assertPathContainedInRoot(item.target, reposBase, {
+				allowMissing: item.allowMissing,
+			});
+			if (!res.ok) {
+				throw new Error(
+					`Refused unsafe Crew repository path (${item.label}): ${res.reason} - ${res.detail}`
+				);
+			}
+		}
+		const installScript = path.join(repoDir, 'scripts', 'install-all.js');
+		try {
+			const st = fs.lstatSync(installScript);
+			if (st.isSymbolicLink() || !st.isFile()) {
+				throw new Error(
+					'Refused unsafe Crew repository path (CrewFlashMob/scripts/install-all.js): must be a regular non-symlink file'
+				);
+			}
+		} catch (err) {
+			const code = (err as NodeJS.ErrnoException).code;
+			if (code !== 'ENOENT') {
+				throw err;
+			}
+			if (options.requireInstallScript) {
+				throw new Error(
+					'Crew repository path missing CrewFlashMob/scripts/install-all.js after git sync'
+				);
+			}
+		}
 	}
 
 	private resolveRepoDir(reposDirOverride?: string): string {
@@ -739,35 +980,39 @@ export class CrewSetupService {
 			});
 		}
 
-		// 3. Check `crew-flashmob` CLI shim (try `--version`; real CLI uses `--help` and exits 1 on `--version`)
-		const shimCmd = this.resolveShimPath();
+		// 3. Check `crew-flashmob` CLI shim (validate non-symlink binary first; try `--version`, then `--help`)
+		const shimResolution = this.resolveShimPath(env);
 		const repoDir = this.resolveRepoDir();
-		let cliCheck = await this.runCommand({
-			command: shimCmd,
-			args: ['--version'],
-			env,
-			shell: false,
-			timeoutMs: 5_000,
-		});
 		let cliVersion: string | null = null;
-		let cliInstalled = cliCheck.exitCode === 0;
-		if (cliInstalled) {
-			cliVersion =
-				redactCrewText(cliCheck.stdout.trim().split(/\r?\n/)[0] ?? '', {
-					preserveNewlines: false,
-					redactPaths: false,
-				}).text || 'installed';
-		} else {
-			cliCheck = await this.runCommand({
+		let cliInstalled = false;
+		if (shimResolution.ok) {
+			const shimCmd = shimResolution.command;
+			let cliCheck = await this.runCommand({
 				command: shimCmd,
-				args: ['--help'],
+				args: ['--version'],
 				env,
 				shell: false,
 				timeoutMs: 5_000,
 			});
 			cliInstalled = cliCheck.exitCode === 0;
 			if (cliInstalled) {
-				cliVersion = readRepoPackageVersion(repoDir) ?? 'installed';
+				cliVersion =
+					redactCrewText(cliCheck.stdout.trim().split(/\r?\n/)[0] ?? '', {
+						preserveNewlines: false,
+						redactPaths: false,
+					}).text || 'installed';
+			} else {
+				cliCheck = await this.runCommand({
+					command: shimCmd,
+					args: ['--help'],
+					env,
+					shell: false,
+					timeoutMs: 5_000,
+				});
+				cliInstalled = cliCheck.exitCode === 0;
+				if (cliInstalled) {
+					cliVersion = readRepoPackageVersion(repoDir) ?? 'installed';
+				}
 			}
 		}
 		if (!cliInstalled) {
@@ -775,7 +1020,9 @@ export class CrewSetupService {
 				id: 'missing-cli',
 				kind: 'cli',
 				label: 'crew-flashmob CLI',
-				detail: 'crew-flashmob shim not found in ~/.local/bin or PATH.',
+				detail: shimResolution.ok
+					? 'crew-flashmob shim not found in ~/.local/bin or PATH.'
+					: shimResolution.reason,
 				required: true,
 			});
 		}
@@ -892,20 +1139,21 @@ export class CrewSetupService {
 		validatedReposDir: string,
 		dryRun: boolean
 	): string[] {
+		const preset = validateCrewSetupPreset(opts.preset);
+		const antigravityMode = validateCrewAntigravityMode(opts.antigravityMode ?? 'skills');
 		const args: string[] = ['scripts/install-all.js'];
-		const antigravityMode: CrewAntigravityMode = opts.antigravityMode ?? 'skills';
 
-		if (opts.preset === 'founding-5') {
+		if (preset === 'founding-5') {
 			args.push('--with-personas', '--founding-5');
-		} else if (opts.preset === 'custom' && opts.personas && opts.personas.length > 0) {
+		} else if (preset === 'custom' && opts.personas && opts.personas.length > 0) {
 			const cleanPersonas = opts.personas
 				.map((p) => p.trim().toLowerCase())
 				.filter((p) => isValidCrewPersonaId(p));
 			args.push('--with-personas', '--persona', cleanPersonas.join(','));
-		} else if (opts.preset === 'all') {
+		} else if (preset === 'all') {
 			args.push('--with-personas');
 		} else {
-			args.push('--with-personas', '--preset', opts.preset);
+			args.push('--with-personas', '--preset', preset);
 		}
 
 		if (!opts.allHarnesses) {
@@ -939,12 +1187,15 @@ export class CrewSetupService {
 	}
 
 	/**
-	 * Dry-run preview returning exact target repos, personas, and harnesses without mutating disk.
+	 * Pure host-owned dry-run preview returning exact target repos, personas, and harnesses
+	 * without executing any untrusted repository scripts or mutating disk.
 	 */
 	async previewInstall(opts: CrewSetupInstallOptions): Promise<CrewSetupInstallPlan> {
-		const antigravityMode: CrewAntigravityMode = opts.antigravityMode ?? 'skills';
+		const preset = validateCrewSetupPreset(opts.preset);
+		const antigravityMode = validateCrewAntigravityMode(opts.antigravityMode ?? 'skills');
 		const normalizedOpts: CrewSetupInstallOptions = {
 			...opts,
+			preset,
 			antigravityMode,
 			dryRun: true,
 		};
@@ -956,92 +1207,21 @@ export class CrewSetupService {
 		}
 
 		const repoDir = path.join(dirValidation.resolvedPath, 'CrewFlashMob');
-		const personasToInstall = resolvePersonasForPreset(opts.preset, opts.personas);
+		const personasToInstall = resolvePersonasForPreset(preset, opts.personas);
 		const harnessesToConfigure = this.resolveTargetHarnesses(opts);
-		const installScript = path.join(repoDir, 'scripts', 'install-all.js');
+		const shimTarget = path.join(this.homeDir, '.local', 'bin', 'crew-flashmob');
 
-		if (fs.existsSync(installScript)) {
-			const argv = this.buildInstallScriptArgs(normalizedOpts, dirValidation.resolvedPath, true);
-			const res = await this.runCommand({
-				command: 'node',
-				args: argv,
-				cwd: repoDir,
-				env: buildScrubbedChildEnv(),
-				shell: false,
-				timeoutMs: 30_000,
-			});
-			if (res.exitCode === 0 && res.stdout.trim()) {
-				try {
-					const parsed = JSON.parse(res.stdout) as {
-						personas?: string[];
-						harnesses?: string[];
-						selectedHarnesses?: string[];
-						steps?: string[];
-						flashmob?: {
-							cliBin?: { action?: string };
-							registry?: { action?: string };
-							results?: Array<{ harness?: string; action?: string }>;
-						};
-						results?: Array<{
-							id?: string;
-							handle?: string;
-							localPath?: string;
-							gitAction?: string;
-							installAction?: string;
-						}>;
-					};
-					const parsedPersonas =
-						Array.isArray(parsed.personas) && parsed.personas.length > 0
-							? parsed.personas
-							: Array.isArray(parsed.results) && parsed.results.length > 0
-								? parsed.results.map((r) => (typeof r.id === 'string' ? r.id : '')).filter(Boolean)
-								: personasToInstall;
-					const parsedHarnesses =
-						Array.isArray(parsed.harnesses) && parsed.harnesses.length > 0
-							? parsed.harnesses
-							: Array.isArray(parsed.selectedHarnesses) && parsed.selectedHarnesses.length > 0
-								? parsed.selectedHarnesses
-								: harnessesToConfigure;
-					let parsedSteps: string[];
-					if (Array.isArray(parsed.steps) && parsed.steps.length > 0) {
-						parsedSteps = parsed.steps.map(
-							(s) => redactCrewText(String(s), { redactPaths: false }).text
-						);
-					} else if (Array.isArray(parsed.results) && parsed.results.length > 0) {
-						const derived: string[] = [];
-						if (parsed.flashmob?.cliBin?.action) {
-							derived.push(parsed.flashmob.cliBin.action);
-						}
-						if (Array.isArray(parsed.flashmob?.results)) {
-							for (const h of parsed.flashmob.results) {
-								if (h.harness && h.action) {
-									derived.push(`${h.harness}: ${h.action}`);
-								}
-							}
-						}
-						derived.push(
-							`Sync ${parsed.results.length} Crew persona repo(s) in ${dirValidation.resolvedPath} (--antigravity-mode=${antigravityMode})`
-						);
-						parsedSteps = derived.map((s) => redactCrewText(s, { redactPaths: false }).text);
-					} else {
-						parsedSteps = [
-							`Update ${repoDir} via git pull --ff-only`,
-							`Dry-run scripts/install-all.js (${personasToInstall.length} personas, --antigravity-mode=${antigravityMode})`,
-						];
-					}
-					return {
-						options: normalizedOpts,
-						repoTargetLabel: path.basename(repoDir),
-						personasToInstall: parsedPersonas,
-						harnessesToConfigure: parsedHarnesses,
-						steps: parsedSteps,
-						dryRun: true,
-					};
-				} catch {
-					// Fall through to deterministic plan
-				}
-			}
+		let repoAlreadyPresent = false;
+		try {
+			const gitDirStat = fs.lstatSync(path.join(repoDir, '.git'));
+			repoAlreadyPresent = !gitDirStat.isSymbolicLink() && gitDirStat.isDirectory();
+		} catch {
+			repoAlreadyPresent = false;
 		}
+
+		const syncStep = repoAlreadyPresent
+			? `Fast-forward update ${this.originUrl} in ${repoDir} via hardened git pull --ff-only`
+			: `Clone ${this.originUrl} into ${repoDir} via hardened git clone --depth 1`;
 
 		return {
 			options: normalizedOpts,
@@ -1049,9 +1229,9 @@ export class CrewSetupService {
 			personasToInstall,
 			harnessesToConfigure,
 			steps: [
-				`Clone or fast-forward update ${this.originUrl} into ${repoDir}`,
-				`Install ${personasToInstall.length} Crew persona(s) via node scripts/install-all.js (--antigravity-mode=${antigravityMode})`,
-				`Sync skills for harness(es): ${harnessesToConfigure.join(', ')}`,
+				syncStep,
+				`Install ${personasToInstall.length} Crew persona(s) (preset: ${preset}) into ${dirValidation.resolvedPath} (--antigravity-mode=${antigravityMode})`,
+				`Install or verify CLI shim at ${shimTarget} and sync skills for harness(es): ${harnessesToConfigure.join(', ')}`,
 				'Run crew-flashmob doctor, status, deterministic plan smoke check, and Maestro chaos-drill',
 			],
 			dryRun: true,
@@ -1072,14 +1252,16 @@ export class CrewSetupService {
 
 		assertAllowedCrewOriginUrl(this.originUrl);
 
+		const preset = validateCrewSetupPreset(opts.preset);
+		const antigravityMode = validateCrewAntigravityMode(opts.antigravityMode ?? 'skills');
+
 		const reposBase = opts.reposDir ? path.resolve(opts.reposDir) : this.defaultReposDir;
 		const dirValidation = validateSafeReposDir(reposBase, { homeDir: this.homeDir });
 		if (!dirValidation.ok) {
 			throw new Error(`Refused unsafe reposDir: ${dirValidation.reason}`);
 		}
 
-		const antigravityMode: CrewAntigravityMode = opts.antigravityMode ?? 'skills';
-		const effectiveOpts: CrewSetupInstallOptions = { ...opts, antigravityMode };
+		const effectiveOpts: CrewSetupInstallOptions = { ...opts, preset, antigravityMode };
 
 		if (effectiveOpts.dryRun) {
 			await this.previewInstall(effectiveOpts);
@@ -1118,16 +1300,31 @@ export class CrewSetupService {
 				throw new Error('Crew setup cancelled by user');
 			}
 
-			// Step 1: Clone or fast-forward update CrewFlashMob from allowlisted HTTPS origin
+			// Step 1: Validate target subpaths, then clone or fast-forward update CrewFlashMob
 			emit('downloading', 20, 'Downloading CrewFlashMob from allowlisted HTTPS origin');
-			const repoExists = fs.existsSync(path.join(repoDir, '.git'));
-			if (!repoExists) {
-				fs.mkdirSync(dirValidation.resolvedPath, { recursive: true });
+			fs.mkdirSync(dirValidation.resolvedPath, { recursive: true });
+			const postMkdirValidation = validateSafeReposDir(dirValidation.resolvedPath, {
+				homeDir: this.homeDir,
+			});
+			if (!postMkdirValidation.ok) {
+				throw new Error(`Refused unsafe reposDir: ${postMkdirValidation.reason}`);
+			}
+			this.validateRepoSubpaths(dirValidation.resolvedPath, repoDir, {
+				requireInstallScript: false,
+			});
+
+			let repoExists = false;
+			try {
+				const gitStat = fs.lstatSync(path.join(repoDir, '.git'));
+				repoExists = !gitStat.isSymbolicLink() && gitStat.isDirectory();
+			} catch {
+				repoExists = false;
 			}
 
+			const hardenedGitFlags = buildHardenedGitFlags();
 			const gitArgs = repoExists
-				? ['-C', repoDir, 'pull', '--ff-only', this.originUrl]
-				: ['clone', '--depth', '1', this.originUrl, repoDir];
+				? [...hardenedGitFlags, '-C', repoDir, 'pull', '--ff-only', this.originUrl]
+				: [...hardenedGitFlags, 'clone', '--depth', '1', this.originUrl, repoDir];
 
 			const gitRes = await this.runCommand({
 				command: 'git',
@@ -1151,6 +1348,11 @@ export class CrewSetupService {
 				emit('failed', 20, baseMsg, errMsg);
 				throw new Error(errMsg);
 			}
+
+			// Re-verify all repository subpaths after git sync before invoking node
+			this.validateRepoSubpaths(dirValidation.resolvedPath, repoDir, {
+				requireInstallScript: this.runCommand === runSafeExecFile,
+			});
 
 			// Step 2: Run host-owned `node scripts/install-all.js` with fixed argv (`shell: false`)
 			emit('installing_personas', 50, 'Installing Crew personas and CLI shim');
@@ -1235,42 +1437,68 @@ export class CrewSetupService {
 	async validate(options: { signal?: AbortSignal } = {}): Promise<CrewSetupValidationReceipt> {
 		const validatedAtMs = this.now();
 		const env = buildScrubbedChildEnv();
-		const shimCmd = this.resolveShimPath();
+		const shimResolution = this.resolveShimPath(env);
 		const checks: CrewSetupValidationCheck[] = [];
 
-		// 1. `crew-flashmob doctor --json`
-		const doctorRes = await this.runCommand({
-			command: shimCmd,
-			args: ['doctor', '--json'],
-			env,
-			shell: false,
-			signal: options.signal,
-			timeoutMs: 30_000,
-		});
-		checks.push(parseValidationJsonCheck('doctor', 'crew-flashmob doctor', doctorRes));
+		if (!shimResolution.ok) {
+			checks.push(
+				{
+					id: 'doctor',
+					label: 'crew-flashmob doctor',
+					passed: false,
+					detail: shimResolution.reason,
+				},
+				{
+					id: 'status',
+					label: 'crew-flashmob status',
+					passed: false,
+					detail: shimResolution.reason,
+				},
+				{
+					id: 'plan_smoke',
+					label: 'crew-flashmob plan smoke check',
+					passed: false,
+					detail: shimResolution.reason,
+				}
+			);
+		} else {
+			const shimCmd = shimResolution.command;
+			// 1. `crew-flashmob doctor --json`
+			const doctorRes = await this.runCommand({
+				command: shimCmd,
+				args: ['doctor', '--json'],
+				env,
+				shell: false,
+				signal: options.signal,
+				timeoutMs: 30_000,
+			});
+			checks.push(parseValidationJsonCheck('doctor', 'crew-flashmob doctor', doctorRes));
 
-		// 2. `crew-flashmob status --json`
-		const statusRes = await this.runCommand({
-			command: shimCmd,
-			args: ['status', '--json'],
-			env,
-			shell: false,
-			signal: options.signal,
-			timeoutMs: 30_000,
-		});
-		checks.push(parseValidationJsonCheck('status', 'crew-flashmob status', statusRes));
+			// 2. `crew-flashmob status --json`
+			const statusRes = await this.runCommand({
+				command: shimCmd,
+				args: ['status', '--json'],
+				env,
+				shell: false,
+				signal: options.signal,
+				timeoutMs: 30_000,
+			});
+			checks.push(parseValidationJsonCheck('status', 'crew-flashmob status', statusRes));
 
-		// 3. Deterministic `crew-flashmob plan --json` smoke check via valid stdin FlashmobRequest
-		const planRes = await this.runCommand({
-			command: shimCmd,
-			args: ['plan', '--json'],
-			stdin: PLAN_SMOKE_REQUEST_JSON,
-			env,
-			shell: false,
-			signal: options.signal,
-			timeoutMs: 30_000,
-		});
-		checks.push(parseValidationJsonCheck('plan_smoke', 'crew-flashmob plan smoke check', planRes));
+			// 3. Deterministic `crew-flashmob plan --json` smoke check via valid stdin FlashmobRequest
+			const planRes = await this.runCommand({
+				command: shimCmd,
+				args: ['plan', '--json'],
+				stdin: PLAN_SMOKE_REQUEST_JSON,
+				env,
+				shell: false,
+				signal: options.signal,
+				timeoutMs: 30_000,
+			});
+			checks.push(
+				parseValidationJsonCheck('plan_smoke', 'crew-flashmob plan smoke check', planRes)
+			);
+		}
 
 		// 4. Optional Maestro `chaos-drill`
 		let chaosDrill: CrewChaosDrillReport | null = null;

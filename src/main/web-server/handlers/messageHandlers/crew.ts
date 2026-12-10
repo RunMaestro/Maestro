@@ -62,8 +62,9 @@ import { getCrewService, type CrewService } from '../../../crew/crew-service';
 import { LOG_CONTEXT } from './shared';
 import type { MessageHandlerContext, WebClient, WebClientMessage } from './types';
 
-/** Host-mutating One-Click Setup & desktop-only Federation mirror actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
+/** Host setup & desktop-only Federation mirror actions that answer authenticated `maestro-cli` clients only (NEVER web-desktop). */
 const CLI_ONLY_ACTIONS: ReadonlySet<CrewWsCommandAction> = new Set<CrewWsCommandAction>([
+	'setupPreview',
 	'setupInstall',
 	'setupUpdate',
 	'setupCancel',

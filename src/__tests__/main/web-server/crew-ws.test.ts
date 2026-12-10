@@ -271,10 +271,10 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		expect(mockCrewService.getStatus).not.toHaveBeenCalled();
 	});
 
-	it('restricts host-mutating setup actions to CLI clients while allowing read-only setupStatus/Preview/Validate on web clients', async () => {
+	it('restricts host setup actions (including setupPreview) to CLI clients while allowing read-only setupStatus/Validate on web clients', async () => {
 		const webClient = createMockClient(false);
 
-		for (const action of ['setupInstall', 'setupUpdate', 'setupCancel'] as const) {
+		for (const action of ['setupPreview', 'setupInstall', 'setupUpdate', 'setupCancel'] as const) {
 			handler.handleMessage(webClient, {
 				type: 'crew_command',
 				requestId: `web-${action}`,
@@ -288,6 +288,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 				code: 'CliOnlyAction',
 			});
 		}
+		expect(mockCrewService.previewSetupInstall).not.toHaveBeenCalled();
 		expect(mockCrewService.installCrew).not.toHaveBeenCalled();
 		expect(mockCrewService.updateCrew).not.toHaveBeenCalled();
 		expect(mockCrewService.cancelSetupInstall).not.toHaveBeenCalled();
@@ -344,7 +345,6 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			CREW_IPC_CHANNELS.chaosDrill,
 			CREW_IPC_CHANNELS.refresh,
 			CREW_IPC_CHANNELS.setupStatus,
-			CREW_IPC_CHANNELS.setupPreview,
 			CREW_IPC_CHANNELS.setupValidate,
 			CREW_IPC_CHANNELS.draftSquad,
 			CREW_IPC_CHANNELS.pushbackList,
@@ -370,6 +370,7 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 		// Host-only lifecycle / installer mutations remain denied on remote web bridge
 		const deniedChannels = [
 			CREW_IPC_CHANNELS.setVisibility,
+			CREW_IPC_CHANNELS.setupPreview,
 			CREW_IPC_CHANNELS.setupInstall,
 			CREW_IPC_CHANNELS.setupUpdate,
 			CREW_IPC_CHANNELS.setupCancel,
@@ -394,6 +395,11 @@ describe('CP-04-02: Crew WebSocket Bridge & bridgeDenyList', () => {
 			'rigorSet',
 			'autonomySet',
 			'exportPlaybook',
+			'setupInstall',
+			'setupUpdate',
+			'setupPreview',
+			'settingsSet',
+			'rosterAction',
 		] as const) {
 			handler.handleMessage(agentClient, {
 				type: 'crew_command',

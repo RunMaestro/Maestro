@@ -321,6 +321,11 @@ export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
 	'exportPlaybook',
 	'packOptIn',
 	'packOptOut',
+	'setupInstall',
+	'setupUpdate',
+	'setupPreview',
+	'settingsSet',
+	'rosterAction',
 ] as const;
 
 export interface CrewDraftSquadRequest {

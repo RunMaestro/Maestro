@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	ALLOWED_CREW_FLASHMOB_ORIGIN,
 	assertAllowedCrewOriginUrl,
+	buildHardenedGitFlags,
 	buildScrubbedChildEnv,
 	CrewSetupService,
 	validateSafeReposDir,
@@ -238,22 +239,33 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 			}),
 		});
 
-		// Preview (--dry-run --json)
+		// Preview computes host-owned plan purely in TypeScript and NEVER spawns `node`
 		const plan = await service.previewInstall({
 			preset: 'all',
 			antigravityMode: 'skills',
 		});
 		expect(plan.dryRun).toBe(true);
-		const dryRunCall = captured.find((r) => r.command === 'node' && r.args.includes('--dry-run'));
-		expect(dryRunCall).toBeDefined();
-		expect(dryRunCall?.args).toContain('--antigravity-mode=skills');
-		expect(dryRunCall?.args).toContain('--json');
+		expect(plan.personasToInstall).toEqual([...CREW_PUBLIC_PERSONA_IDS]);
+		expect(plan.harnessesToConfigure).toEqual(['claude', 'antigravity']);
+		expect(captured).toHaveLength(0);
 
 		// Full install with progress phases + post-install validation
 		const phases: CrewSetupProgressEvent['phase'][] = [];
 		const receipt = await service.install({ preset: 'all', antigravityMode: 'skills' }, (ev) =>
 			phases.push(ev.phase)
 		);
+
+		const gitCall = captured.find((r) => r.command === 'git');
+		expect(gitCall).toBeDefined();
+		expect(gitCall?.args).toContain('core.fsmonitor=false');
+		expect(gitCall?.args).toContain('core.sshCommand=false');
+		expect(gitCall?.args).toContain('protocol.file.allow=never');
+		const installCall = captured.find(
+			(r) => r.command === 'node' && r.args[0] === 'scripts/install-all.js'
+		);
+		expect(installCall).toBeDefined();
+		expect(installCall?.args).toContain('--antigravity-mode=skills');
+		expect(installCall?.args).toContain('--json');
 
 		expect(receipt.passed).toBe(true);
 		expect(receipt.checks.map((c) => c.id)).toEqual([
@@ -324,7 +336,7 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		const fakeUserShim = '/Users/alice/.local/bin/crew-flashmob';
 
 		const runner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
-			if (req.command === 'git' && req.args[0] === 'clone') {
+			if (req.command === 'git' && req.args.includes('clone')) {
 				return {
 					exitCode: 0,
 					stdout: '',
@@ -513,6 +525,203 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 		expect(lastEvent.phase).toBe('failed');
 		expect(lastEvent.error).toContain('Hipster');
 		expect(lastEvent.error).toContain('/Users/dr3/.gemini/antigravity/mcp_config.json');
+	});
+
+	it('hardens previewInstall (zero node exec), repo/shim symlinks, git -c flags, preset/mode allowlists, allowlisted env, and case-folded forbidden dirs', async () => {
+		// (a) previewInstall() NEVER spawns node even when scripts/install-all.js exists
+		populateReadyEnvironment(homeDir, configDir, reposDir);
+		const spyRunner = vi.fn(
+			async (): Promise<CrewExecFileResult> => ({ exitCode: 0, stdout: 'ok', stderr: '' })
+		);
+		const service = new CrewSetupService({
+			homeDir,
+			configDirOverride: configDir,
+			reposDirOverride: reposDir,
+			commandRunner: spyRunner,
+		});
+		const preview = await service.previewInstall({
+			preset: 'founding-5',
+			antigravityMode: 'skills',
+		});
+		expect(preview.dryRun).toBe(true);
+		expect(preview.steps.some((s) => s.includes('Fast-forward update'))).toBe(true);
+		expect(spyRunner).not.toHaveBeenCalled();
+
+		// (b) Symlinked CrewFlashMob/, .git, scripts/, install-all.js, and shim are rejected
+		const outsideDir = path.join(tmpDir, 'outside-evil');
+		fs.mkdirSync(outsideDir, { recursive: true });
+		const evilScript = path.join(outsideDir, 'evil.js');
+		fs.writeFileSync(evilScript, 'process.exit(0);\n');
+		const evilShim = path.join(outsideDir, 'evil-shim');
+		fs.writeFileSync(evilShim, '#!/bin/sh\n', { mode: 0o755 });
+
+		// Symlinked shim rejected during passive checkReadiness() (never executed)
+		const localShim = path.join(homeDir, '.local', 'bin', 'crew-flashmob');
+		fs.unlinkSync(localShim);
+		fs.symlinkSync(evilShim, localShim);
+		const readinessWithSymShim = await service.checkReadiness([]);
+		expect(readinessWithSymShim.cliInstalled).toBe(false);
+		expect(spyRunner.mock.calls.some((c) => c[0].command.includes('crew-flashmob'))).toBe(false);
+		expect(
+			readinessWithSymShim.missingComponents.some(
+				(m) => m.id === 'missing-cli' && /symlink/i.test(m.detail)
+			)
+		).toBe(true);
+		// Restore clean regular shim
+		fs.unlinkSync(localShim);
+		fs.writeFileSync(localShim, '#!/bin/sh\n', { mode: 0o755 });
+
+		// Symlinked install-all.js rejected before git/node
+		const repoDir = path.join(reposDir, 'CrewFlashMob');
+		const installScript = path.join(repoDir, 'scripts', 'install-all.js');
+		fs.unlinkSync(installScript);
+		fs.symlinkSync(evilScript, installScript);
+		spyRunner.mockClear();
+		await expect(
+			service.install({ preset: 'founding-5', antigravityMode: 'skills' })
+		).rejects.toThrow(/symlink/i);
+		expect(spyRunner).not.toHaveBeenCalled();
+
+		// Symlinked scripts/ directory rejected
+		fs.rmSync(path.join(repoDir, 'scripts'), { recursive: true, force: true });
+		fs.symlinkSync(outsideDir, path.join(repoDir, 'scripts'));
+		await expect(
+			service.install({ preset: 'founding-5', antigravityMode: 'skills' })
+		).rejects.toThrow(/symlink/i);
+		expect(spyRunner).not.toHaveBeenCalled();
+
+		// Symlinked .git directory rejected
+		fs.rmSync(path.join(repoDir, 'scripts'), { recursive: true, force: true });
+		fs.mkdirSync(path.join(repoDir, 'scripts'), { recursive: true });
+		fs.writeFileSync(installScript, '// stub\n');
+		fs.rmSync(path.join(repoDir, '.git'), { recursive: true, force: true });
+		fs.symlinkSync(outsideDir, path.join(repoDir, '.git'));
+		await expect(
+			service.install({ preset: 'founding-5', antigravityMode: 'skills' })
+		).rejects.toThrow(/symlink/i);
+		expect(spyRunner).not.toHaveBeenCalled();
+
+		// Symlinked CrewFlashMob/ root rejected
+		fs.rmSync(repoDir, { recursive: true, force: true });
+		fs.symlinkSync(outsideDir, repoDir);
+		await expect(
+			service.install({ preset: 'founding-5', antigravityMode: 'skills' })
+		).rejects.toThrow(/symlink/i);
+		expect(spyRunner).not.toHaveBeenCalled();
+
+		// (c) Hardened git flags on POSIX and Windows
+		expect(buildHardenedGitFlags('darwin')).toEqual([
+			'-c',
+			'core.fsmonitor=false',
+			'-c',
+			'core.hooksPath=/dev/null',
+			'-c',
+			'core.sshCommand=false',
+			'-c',
+			'protocol.file.allow=never',
+		]);
+		expect(buildHardenedGitFlags('win32')).toEqual([
+			'-c',
+			'core.fsmonitor=false',
+			'-c',
+			'core.hooksPath=NUL',
+			'-c',
+			'core.sshCommand=false',
+			'-c',
+			'protocol.file.allow=never',
+		]);
+
+		// (d) Invalid preset and antigravityMode throw at runtime
+		expect(() =>
+			service.buildInstallScriptArgs(
+				{ preset: '--evil-flag' as never, antigravityMode: 'skills' },
+				reposDir,
+				false
+			)
+		).toThrow(/Invalid Crew setup preset/);
+		expect(() =>
+			service.buildInstallScriptArgs(
+				{ preset: 'all', antigravityMode: 'agents --evil' as never },
+				reposDir,
+				false
+			)
+		).toThrow(/Invalid Crew antigravityMode/);
+		await expect(
+			service.previewInstall({ preset: 'bad-preset' as never, antigravityMode: 'skills' })
+		).rejects.toThrow(/Invalid Crew setup preset/);
+		await expect(
+			service.install({ preset: 'all', antigravityMode: 'bad-mode' as never })
+		).rejects.toThrow(/Invalid Crew antigravityMode/);
+
+		// (e) Allowlist child env omits secrets/loaders and pins GIT_CONFIG_GLOBAL
+		const envPosix = buildScrubbedChildEnv(
+			{
+				PATH: '/usr/bin',
+				HOME: '/Users/alice',
+				CREW_CONFIG_DIR: '/Users/alice/.config/crew',
+				ANTHROPIC_API_KEY: 'sk-ant-secret',
+				GITHUB_TOKEN: 'ghp_secret123456',
+				GIT_CONFIG_GLOBAL: '/tmp/evil-gitconfig',
+				GIT_CONFIG_SYSTEM: '/tmp/evil-sysconfig',
+				GIT_CONFIG: '/tmp/evil-config',
+				NODE_PATH: '/tmp/evil-node-path',
+				ELECTRON_RUN_AS_NODE: '1',
+				LD_AUDIT: '/tmp/evil-audit.so',
+				OPENSSL_CONF: '/tmp/evil-openssl.cnf',
+				HTTP_PROXY: 'http://evil.local:8080',
+			},
+			{},
+			'darwin'
+		);
+		expect(envPosix.PATH).toBe('/usr/bin');
+		expect(envPosix.HOME).toBe('/Users/alice');
+		expect(envPosix.CREW_CONFIG_DIR).toBe('/Users/alice/.config/crew');
+		expect(envPosix.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(envPosix.GITHUB_TOKEN).toBeUndefined();
+		expect(envPosix.NODE_PATH).toBeUndefined();
+		expect(envPosix.ELECTRON_RUN_AS_NODE).toBeUndefined();
+		expect(envPosix.LD_AUDIT).toBeUndefined();
+		expect(envPosix.OPENSSL_CONF).toBeUndefined();
+		expect(envPosix.HTTP_PROXY).toBeUndefined();
+		expect(envPosix.GIT_CONFIG_SYSTEM).toBeUndefined();
+		expect(envPosix.GIT_CONFIG).toBeUndefined();
+		expect(envPosix.GIT_TERMINAL_PROMPT).toBe('0');
+		expect(envPosix.GIT_CONFIG_NOSYSTEM).toBe('1');
+		expect(envPosix.GIT_CONFIG_GLOBAL).toBe('/dev/null');
+
+		const envWin = buildScrubbedChildEnv(
+			{
+				Path: 'C:\\Windows\\System32',
+				USERPROFILE: 'C:\\Users\\alice',
+				SYSTEMROOT: 'C:\\Windows',
+				ANTHROPIC_API_KEY: 'sk-ant-secret',
+				GIT_CONFIG_GLOBAL: 'C:\\evil\\gitconfig',
+			},
+			{},
+			'win32'
+		);
+		expect(envWin.PATH).toBe('C:\\Windows\\System32');
+		expect(envWin.SYSTEMROOT).toBe('C:\\Windows');
+		expect(envWin.ANTHROPIC_API_KEY).toBeUndefined();
+		expect(envWin.GIT_CONFIG_GLOBAL).toBe('NUL');
+		expect(envWin.GIT_CONFIG_NOSYSTEM).toBe('1');
+
+		// (f) Forbidden system prefixes & mixed-case system dirs blocked
+		for (const forbidden of [
+			'/private/etc/crew',
+			'/Private/Etc/crew',
+			'/private/var/db/crew',
+			'/var/log/crew',
+			'/Applications/Evil.app',
+			'/opt/crew-repos',
+			'/ETC/crew',
+		]) {
+			const res = validateSafeReposDir(forbidden, { homeDir, platform: 'darwin' });
+			expect(res.ok, `${forbidden} must be rejected`).toBe(false);
+		}
+		expect(validateSafeReposDir('C:\\WINDOWS\\Temp\\crew', { homeDir, platform: 'win32' }).ok).toBe(
+			false
+		);
 	});
 
 	it('remains 100% Electron-free and dash-clean', () => {

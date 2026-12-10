@@ -114,7 +114,7 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 
 		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
 			invokedCommands.push(`${req.command} ${req.args.join(' ')}`);
-			if (req.command === 'git' && req.args[0] === 'clone') {
+			if (req.command === 'git' && req.args.includes('clone')) {
 				return new Promise<CrewExecFileResult>((resolvePromise) => {
 					req.signal?.addEventListener('abort', () => {
 						installAborted = true;
@@ -259,7 +259,7 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
 		const fakeCloneTarget = '/Users/alice/.local/share/crew-flashmob/repos/CrewFlashMob';
 		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
-			if (req.command === 'git' && req.args[0] === 'clone') {
+			if (req.command === 'git' && req.args.includes('clone')) {
 				return {
 					exitCode: 0,
 					stdout: '',
