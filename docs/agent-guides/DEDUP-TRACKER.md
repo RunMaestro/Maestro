@@ -13,7 +13,7 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - This is a targeted refresh of P0, P1, and the formatter group (#12, #22-#24), not a full re-scan of P2/P3. P2/P3 findings that still quote April 2026 counts should be re-grepped before treating those numbers as current.
 - Component decomposition PARTIALLY RESOLVED: `MainPanel/`, `TabBar/`, `FilePreview/`, `AutoRun/`, `NewInstanceModal/`, `CueModal/` all exist as decomposed directories. Over-800-line files have grown since April: `AutoRun/AutoRun.tsx` (1,064), `NewInstanceModal/NewInstanceModal.tsx` (1,250), `FilePreview/FilePreview.tsx` (2,622). `DocumentGraphView.tsx` is 2,239.
 - **Canonical duration engine now exists:** `src/shared/duration.ts` (`humanizeDuration` plus presets). Re-exported from `src/shared/formatters.ts`. Do not add another unit ladder. PR #1446 (`refactor/thinking-status-duration`) merged: `ThinkingStatusPill.tsx` now uses `formatElapsedTicker` from `src/shared/duration.ts` with no local `formatTime` ladder remaining.
-- **Canonical `formatTimestamp` now exists** at `src/shared/formatters.ts`. Finding #23 is no longer "create a canonical". PR #1445 (`refactor/dedup-format-time`) merged: `ParticipantCard.tsx` and `HistoryEntryItem.tsx` now use `formatTimestamp` / `formatRelativeTime` from `src/shared/formatters.ts`. Remaining work is deleting the 6 local wrappers listed in #23 (the 3 other local formats there are intentional).
+- **Canonical `formatTimestamp` now exists** at `src/shared/formatters.ts`. Finding #23 is resolved: PR #1445 (`ParticipantCard.tsx`, `HistoryEntryItem.tsx`), PR #1446 (`ThinkingStatusPill.tsx`), and the remaining 4 wrappers (`tabExport.ts`, `groupChatExport.ts`, `HistoryDetailModal.tsx`, `GroupChatHistoryPanel.tsx`) are removed; the other local formats listed in #23 are intentional.
 - **Shared hooks that now exist in rc:**
   - `useModalLayer` at `src/renderer/hooks/ui/useModalLayer.ts`
   - `useActiveSession` at `src/renderer/hooks/session/useActiveSession.ts`
@@ -59,20 +59,20 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **REMOVE:** Remaining unused value exports in `settingsStore.ts` (`getSettingsState`, `getSettingsActions`, etc., after checking test usage)
 - **Estimated savings:** ~40 lines across 2 files (down from ~200 lines across 9 files)
 
-### 3. Dead Shared Utility Exports (RESOLVED on `refactor/formatter-leftovers`)
+### 3. Dead Shared Utility Exports (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Shared Utils"
 - **Count (2026-12-09):** Of the 22 exported symbols listed below (excluding `ParsedSynopsis` in `src/shared/synopsis.ts:22`, which is a non-exported interface), 16 were removed, 4 became used externally (`CliServerInfo`, `TemplateSessionInfo`, `AGENT_DISPLAY_NAMES`, `BETA_AGENTS`), and 2 remained (`PipelineNodeType` in `src/shared/cue-pipeline-types.ts`, `SshRemoteStatus` in `src/shared/types.ts`).
-- **RESOLVED (branch `refactor/formatter-leftovers`):** Removed unused `SshRemoteStatus` from `src/shared/types.ts` and dropped the `export` keyword from `PipelineNodeType` in `src/shared/cue-pipeline-types.ts` (still used internally). Checked `src/shared/cli-activity.ts`: all 5 exported functions are used externally, and `CliActivityStatus` is part of the exported signatures of `registerCliActivity` and `getCliActivityForSession`.
+- **RESOLVED 2026-12-10:** Removed unused `SshRemoteStatus` from `src/shared/types.ts` and dropped the `export` keyword from `PipelineNodeType` in `src/shared/cue-pipeline-types.ts` (still used internally). Checked `src/shared/cli-activity.ts`: all 5 exported functions are used externally, and `CliActivityStatus` is part of the exported signatures of `registerCliActivity` and `getCliActivityForSession`.
 - **KEEP:** Files that still have used exports
 - **NOTE (re-vetted 2026-03-28):** `ORPHANED_SESSION_ID` removed from this list - it IS used in `main/ipc/handlers/history.ts:18`
 - **Estimated savings:** ~15 lines (realized; down from ~290 lines across 18 files)
 
-### 4. Dead Main Process Exports (RESOLVED on `refactor/formatter-leftovers`)
+### 4. Dead Main Process Exports (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Main Process Exports"
 - **Count (2026-12-09):** Of the 22 named exports listed in the original finding, 13 are removed, 6 are used externally (`detectSessionNotFoundError`, `sanitizeDisplayName`, `registerAllHandlers`, `setupProcessListeners`, `initializeSessionStorages`, `needsWindowsShell`), and 3 remain (`extractPendingTasks` in `src/main/cue/cue-task-scanner.ts`, `getShellCommand` in `src/main/utils/shellDetector.ts`, `buildRemoteCommand` in `src/shared/maestro-lib/launch/ssh-command-builder.ts`). (Grouped module counts like `cue-db` or `cliDetection` were not re-scanned.)
-- **RESOLVED (branch `refactor/formatter-leftovers`):** No code change; all 3 remaining exports are intentional test-surface exports, used inside their own file and imported directly by unit tests (`cue-task-scanner.test.ts`, `shellDetector.test.ts`, `ssh-command-builder.test.ts`, `shellTemplateVariables.test.ts`; `process.test.ts` also mocks `buildRemoteCommand`).
+- **RESOLVED 2026-12-10:** Kept as intentional; all 3 remaining exports are test-surface exports, used inside their own file and imported directly by unit tests (`cue-task-scanner.test.ts`, `shellDetector.test.ts`, `ssh-command-builder.test.ts`, `shellTemplateVariables.test.ts`; `process.test.ts` also mocks `buildRemoteCommand`).
 - **KEEP:** All 3 files and their test-imported exports
 - **Estimated savings:** 0 lines (remaining 3 are intentional; ~440+ lines already realized)
 
@@ -274,23 +274,22 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **2026-08-26: RESOLVED.** Grep finds no local `function formatElapsedTime` outside `src/shared/duration.ts`. The listed modal/overlay copies are gone.
 - **Estimated savings:** ~50 lines
 
-### 23. formatTime/formatTimestamp (RESOLVED on `refactor/formatter-leftovers`)
+### 23. formatTime/formatTimestamp (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatTime / formatTimestamp re-definitions"
 - **Count (April):** 15 local `formatTime`/`formatTimestamp` definitions with no canonical source
 - **KEEP:** Canonical `formatTimestamp(timestamp, style)` in `src/shared/formatters.ts`. Relative "just now" / "Xm ago" is `formatRelativeTime`. Elapsed tickers belong in `src/shared/duration.ts`, not this finding.
-- **RESOLVED (branch `refactor/formatter-leftovers`):** Canonical `formatTimestamp` exists and PRs #1445 (`ParticipantCard.tsx`, `HistoryEntryItem.tsx`) and #1446 (`ThinkingStatusPill.tsx`) merged. Of the 6 remaining items from the 2026-12-09 check:
-  - Removed local `formatTimestamp` wrappers (2): `src/renderer/utils/tabExport.ts` and `src/renderer/utils/groupChatExport.ts` now call `formatTimestamp(..., 'full')` directly.
-  - Already using shared `formatTimestamp` (2): `src/renderer/components/HistoryDetailModal.tsx` (`'datetime'` one-line alias) and `src/renderer/components/GroupChatHistoryPanel.tsx` (`'smart'` one-line alias).
+- **RESOLVED 2026-12-10:** Canonical `formatTimestamp` exists and PRs #1445 (`ParticipantCard.tsx`, `HistoryEntryItem.tsx`) and #1446 (`ThinkingStatusPill.tsx`) merged. Of the 6 remaining items from the 2026-12-09 check:
+  - Removed local wrappers/aliases (4): `src/renderer/utils/tabExport.ts` and `src/renderer/utils/groupChatExport.ts` now call `formatTimestamp(..., 'full')` directly; `src/renderer/components/HistoryDetailModal.tsx` (`'datetime'`) and `src/renderer/components/GroupChatHistoryPanel.tsx` (`'smart'`) inlined their one-line `formatTime` aliases.
   - Intentional formats/layouts not covered by `formatTimestamp` styles (`time`, `datetime`, `smart`, `full`) (5): `src/renderer/components/GroupChatMessages.tsx` (returns two-line JSX for non-today dates while reusing `formatTimestamp(..., 'time')`), `src/renderer/components/CueModal/BackupTab.tsx` (local `YYYY-MM-DD HH:mm` with year; `'datetime'` drops year and `'full'` is locale-dependent with seconds), `ParquetViewer/parquetFormat.ts` (ISO-ordered `YYYY-MM-DD HH:MM:SS[.mmm]`), `cli/commands/cue-policy.ts` (`toISOString()`), `cli/commands/steer-auto-run.ts` (includes seconds).
   - Not a timestamp: `AgentRunDashboard/dashboardHelpers.ts`
-- **Estimated savings:** ~14 lines (realized from export wrappers; remaining local helpers are intentional)
+- **Estimated savings:** ~18 lines (realized from the 4 removed wrappers/aliases; remaining local helpers are intentional)
 
-### 24. formatNumber Re-definitions (RESOLVED on `refactor/formatter-leftovers`)
+### 24. formatNumber Re-definitions (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "formatNumber / formatSize / formatFileSize definitions"
 - **Count (2026-12-09):** All 5 UsageDashboard copies (`AgentComparisonChart.tsx`, `AutoRunStats.tsx`, `LocationDistributionChart.tsx`, `SourceDistributionChart.tsx`, `SummaryCards.tsx`) and `symphony.ts:928` are gone. 1 local `formatNumber` remains (`src/main/ipc/handlers/symphony/lifecycle.ts:83`), which uses `n.toLocaleString('en-US')`.
-- **RESOLVED (branch `refactor/formatter-leftovers`):** Intentional; `src/main/ipc/handlers/symphony/lifecycle.ts:83` formats token counts in a GitHub PR comment body (`gh pr comment ... --body`) where locale-invariant `en-US` grouping is required, whereas `formatCount()` uses the user's locale.
+- **RESOLVED 2026-12-10:** Kept as intentional; `src/main/ipc/handlers/symphony/lifecycle.ts:83` formats token counts in a GitHub PR comment body (`gh pr comment ... --body`) where locale-invariant `en-US` grouping is required, whereas `formatCount()` uses the user's locale.
 - **KEEP:** `src/shared/formatters.ts:138` (`formatNumber`) and `src/shared/formatters.ts:157` (`formatCount`)
 - **Estimated savings:** 0 lines (remaining 1 is intentional; ~38 lines already realized)
 
@@ -386,10 +385,10 @@ Numbered out of document order like #41: found while back-merging main into rc o
 - **REMOVE:** 4 local copies plus reconcile the 2 canonical sources into 1
 - **Estimated savings:** ~40 lines
 
-### 32. stripAnsi Duplication (RESOLVED on `refactor/strip-ansi-wrapper`)
+### 32. stripAnsi Duplication (RESOLVED 2026-12-10)
 
 - **Evidence:** SCAN-FORMATTERS.md, "stripAnsi definitions"
-- **RESOLVED (branch `refactor/strip-ansi-wrapper`):** Removed the main-process `stripAnsi` wrapper and its test file (all 12 cases already covered in `src/__tests__/shared/stringUtils.test.ts`). Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`, and dropped the pass-through mock in `agents.test.ts`.
+- **RESOLVED 2026-12-10:** Removed the main-process `stripAnsi` wrapper and its test file (all 12 cases already covered in `src/__tests__/shared/stringUtils.test.ts`). Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`, and dropped the pass-through mock in `agents.test.ts`.
 - **KEEP:** `src/shared/stringUtils.ts` (`stripAnsiCodes`)
 - **Estimated savings:** ~30 lines (realized)
 
@@ -479,23 +478,23 @@ _Last validated: 2026-04-01 against origin/rc. All 40 findings re-verified. Chan
 - Port generation duplication: 5 -> 6 locations
 - keydown listeners: 38 -> 43
 
-| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                              |
-| --------- | ------ | -------- | --------------------- | --------------------------------------------------------------------------------------- |
-| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 remaining)                               |
-| P1        | 8      | 2        | ~2,000                | State management patterns, remaining test mocks (#10 nearly done), #13/#14 partial      |
-| P2        | 12     | 4        | ~1,155                | UI components, logging, selectors, hooks, error handling (#16, #22, #23, #24 resolved)  |
-| P3        | 12     | 1        | ~621                  | Constants (#28 resolved), minor formatters (#33 pending #2286), CSS patterns, file size |
-| **Total** | **33** | **11**   | **~3,816+**           | 44 headings total; P0, P1, and #22-#24 refreshed 2026-12-09; P2/P3 largely April 2026   |
+| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                                            |
+| --------- | ------ | -------- | --------------------- | ----------------------------------------------------------------------------------------------------- |
+| P0        | 1      | 4        | ~40                   | Dead code removal (#1, #3, #4, #5 resolved; #2 remaining)                                             |
+| P1        | 8      | 2        | ~2,000                | State management patterns, remaining test mocks (#10 nearly done), #13/#14 partial                    |
+| P2        | 12     | 4        | ~1,155                | UI components, logging, selectors, hooks, error handling (#16, #22, #23, #24 resolved)                |
+| P3        | 11     | 2        | ~591                  | Constants (#28 resolved), minor formatters (#32 resolved; #33 pending #2286), CSS patterns, file size |
+| **Total** | **32** | **12**   | **~3,786+**           | 44 headings total; P0, P1, and #22-#24 refreshed 2026-12-09; P2/P3 largely April 2026                 |
 
 ---
 
 ## Recommended Execution Order
 
-1. **Delete remaining dead code (P0 #2-4)** - #1 (dead components) and #5 (`AgentCapabilities` self-conflict) are resolved. Verify remaining #2-#4 removals with `rtk tsc` after each batch.
+1. **Delete remaining dead code (P0 #2)** - #1, #3, #4, and #5 are resolved (or intentional). Verify remaining #2 removals with `rtk tsc` after each batch.
 
 2. **Consolidate remaining test mock factories (P1 #9, #10, #11, P3 #34)** - `src/__tests__/helpers/` now exists (`mockSession`, `mockTheme`, `mockTab`). `mockTheme` (#10) is down to 2 fixture files; remaining work is migrating the 28 `createMockSession` (#9) and 42 `window.maestro` (#11) setups.
 
-3. **Delete remaining formatter wrappers (P2 #23, #24, P3 #31, #32, #33)** - #12 (`formatDuration`) and #22 (`formatElapsedTime`) are resolved; #33 (`formatFileSize`) is pending #2286 (merged into `main`, not yet on `rc`). Remaining work is deleting the 6 local `formatTime`/`formatTimestamp` wrappers (#23) and replacing 1 exact-count `formatNumber` with `formatCount()` (#24).
+3. **Delete remaining formatter wrappers (P3 #31, #33)** - #12 (`formatDuration`), #22 (`formatElapsedTime`), #23 (`formatTime`/`formatTimestamp`), #24 (`formatNumber`), and #32 (`stripAnsi`) are resolved; #33 (`formatFileSize`) is pending #2286 (merged into `main`, not yet on `rc`). Remaining work is consolidating `estimateTokenCount` (#31).
 
 4. **Finish SpecKit/OpenSpec unification (P1 #13)** - `SpecCommandManager` (`src/main/spec-command-manager.ts`) and `SpecCommandsPanel.tsx` (#2284) are done. Remaining work is the IPC handlers, services, prompts, manager refresh wrappers, and `EditingCommand`. Saves ~300-400 lines.
 
