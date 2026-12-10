@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
-import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import {
 	SpecCommandsPanel,
 	SPECKIT_PANEL_CONFIG,
@@ -200,6 +200,7 @@ describe('SpecCommandsPanel', () => {
 						`${namespace}-cmd-1`,
 						updatedPrompt
 					);
+					expect(screen.queryByRole('textbox')).toBeNull();
 				},
 				{ interval: 5 }
 			);
@@ -356,5 +357,54 @@ describe('SpecCommandsPanel', () => {
 		expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
 			'Unsaved speckit draft'
 		);
+	});
+
+	it('keeps newer draft text open if edited while a save is pending', async () => {
+		let resolveSave!: (value: { success: boolean }) => void;
+		window.maestro.bmad.savePrompt = vi.fn().mockImplementation(
+			() =>
+				new Promise<{ success: boolean }>((resolve) => {
+					resolveSave = resolve;
+				})
+		);
+
+		render(
+			<SpecCommandsPanel
+				theme={mockTheme}
+				enabled={true}
+				onEnabledChange={vi.fn()}
+				config={BMAD_PANEL_CONFIG}
+			/>
+		);
+
+		await waitFor(
+			() => {
+				expect(screen.getByText('/bmad-bmm-create-prd')).toBeTruthy();
+			},
+			{ interval: 5 }
+		);
+
+		fireEvent.click(screen.getByText('/bmad-bmm-create-prd'));
+		fireEvent.click(screen.getByTitle('Edit prompt'));
+
+		const textarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+		fireEvent.change(textarea, { target: { value: 'Submitted snapshot' } });
+		fireEvent.click(screen.getByText('Save'));
+
+		// Edit again while savePrompt is still pending
+		fireEvent.change(textarea, { target: { value: 'Newer unsaved text' } });
+
+		await act(async () => {
+			resolveSave({ success: true });
+		});
+
+		expect(window.maestro.bmad.savePrompt).toHaveBeenCalledWith('bmad-cmd-1', 'Submitted snapshot');
+		const openTextarea = screen.getByRole('textbox') as HTMLTextAreaElement;
+		expect(openTextarea.value).toBe('Newer unsaved text');
+
+		// Closing edit mode reveals the saved snapshot in the command list, not the newer unsaved draft
+		fireEvent.click(screen.getByText('Cancel'));
+		expect(screen.getByText('Submitted snapshot')).toBeTruthy();
+		expect(screen.queryByText('Newer unsaved text')).toBeNull();
 	});
 });

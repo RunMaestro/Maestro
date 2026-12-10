@@ -202,18 +202,19 @@ export function SpecCommandsPanel({
 
 	const handleSaveEdit = async () => {
 		if (!editingCommand) return;
+		const submitted = editingCommand;
 
 		try {
-			const result = await config.getApi().savePrompt(editingCommand.id, editingCommand.prompt);
+			const result = await config.getApi().savePrompt(submitted.id, submitted.prompt);
 			if (result.success) {
-				setCommands(
-					commands.map((cmd) =>
-						cmd.id === editingCommand.id
-							? { ...cmd, prompt: editingCommand.prompt, isModified: true }
-							: cmd
+				setCommands((prev) =>
+					prev.map((cmd) =>
+						cmd.id === submitted.id ? { ...cmd, prompt: submitted.prompt, isModified: true } : cmd
 					)
 				);
-				setEditingCommand(null);
+				setEditingCommand((current) =>
+					current?.id === submitted.id && current.prompt === submitted.prompt ? null : current
+				);
 			}
 		} catch (error) {
 			logger.error('Failed to save prompt:', undefined, error);
@@ -229,8 +230,8 @@ export function SpecCommandsPanel({
 		try {
 			const result = await config.getApi().resetPrompt(id);
 			if (result.success && result.prompt) {
-				setCommands(
-					commands.map((cmd) =>
+				setCommands((prev) =>
+					prev.map((cmd) =>
 						cmd.id === id ? { ...cmd, prompt: result.prompt!, isModified: false } : cmd
 					)
 				);
