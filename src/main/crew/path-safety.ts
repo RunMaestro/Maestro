@@ -16,7 +16,14 @@ import { foldPathCase, isPathWithin } from '../utils/real-path-containment';
 // ---------------------------------------------------------------------------
 
 /** Forbidden object keys stripped to prevent prototype pollution. */
-const PROTO_POLLUTION_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+export const PROTO_POLLUTION_KEYS: ReadonlySet<string> = new Set([
+	'__proto__',
+	'constructor',
+	'prototype',
+]);
+
+/** Maximum nesting depth allowed when walking or parsing untrusted JSON payloads. */
+export const MAX_WALK_DEPTH = 32;
 
 /**
  * Unicode bidirectional override / isolate characters (CVE-2021-42574 / Trojan Source):
@@ -150,39 +157,89 @@ export function sanitizeUntrustedText(text: string, options: SanitizeTextOptions
 }
 
 /**
+ * Linear O(N) pre-scan that rejects deeply nested JSON strings BEFORE `JSON.parse()`
+ * so 15,000-level nested payloads fail closed with `SyntaxError` instead of throwing
+ * `RangeError: Maximum call stack size exceeded` inside V8.
+ */
+function assertJsonNestingWithinLimit(raw: string, maxDepth: number): void {
+	let depth = 0;
+	let inString = false;
+	let escaped = false;
+	for (let i = 0; i < raw.length; i++) {
+		const ch = raw.charCodeAt(i);
+		if (inString) {
+			if (escaped) {
+				escaped = false;
+			} else if (ch === 92 /* \ */) {
+				escaped = true;
+			} else if (ch === 34 /* " */) {
+				inString = false;
+			}
+			continue;
+		}
+		if (ch === 34 /* " */) {
+			inString = true;
+		} else if (ch === 123 /* { */ || ch === 91 /* [ */) {
+			depth += 1;
+			if (depth > maxDepth) {
+				throw new SyntaxError(`JSON nesting depth exceeds maximum allowed (${maxDepth})`);
+			}
+		} else if (ch === 125 /* } */ || ch === 93 /* ] */) {
+			if (depth > 0) depth -= 1;
+		}
+	}
+}
+
+/**
  * Deeply clone a parsed JSON value while stripping `__proto__`, `constructor`,
  * and `prototype` keys at every object level so untrusted JSON can never pollute
  * `Object.prototype` or trick downstream property lookups.
+ *
+ * Fails closed once nesting reaches `maxDepth` (dropping deeper subtrees instead of
+ * returning raw untrusted objects or overflowing the call stack).
  */
-export function stripPrototypePollution<T>(value: T): T {
+export function stripPrototypePollution<T>(
+	value: T,
+	depth = 0,
+	maxDepth: number = MAX_WALK_DEPTH
+): T {
 	if (value === null || typeof value !== 'object') {
 		return value;
 	}
+	if (depth >= maxDepth) {
+		return (Array.isArray(value) ? [] : {}) as unknown as T;
+	}
 	if (Array.isArray(value)) {
-		return value.map((item) => stripPrototypePollution(item)) as unknown as T;
+		return value.map((item) => stripPrototypePollution(item, depth + 1, maxDepth)) as unknown as T;
 	}
 	const clean: Record<string, unknown> = {};
 	for (const key of Object.keys(value as Record<string, unknown>)) {
 		if (PROTO_POLLUTION_KEYS.has(key)) {
 			continue;
 		}
-		clean[key] = stripPrototypePollution((value as Record<string, unknown>)[key]);
+		Object.defineProperty(clean, key, {
+			value: stripPrototypePollution((value as Record<string, unknown>)[key], depth + 1, maxDepth),
+			enumerable: true,
+			writable: true,
+			configurable: true,
+		});
 	}
 	return clean as T;
 }
 
 /**
- * Parse JSON while stripping `__proto__`, `constructor`, and `prototype` keys
- * at every nesting depth.
+ * Parse JSON while enforcing a strict pre-parse nesting limit and stripping
+ * `__proto__`, `constructor`, and `prototype` keys at every nesting depth.
  */
-export function parseSafeJson<T = unknown>(raw: string): T {
+export function parseSafeJson<T = unknown>(raw: string, maxDepth: number = MAX_WALK_DEPTH): T {
+	assertJsonNestingWithinLimit(raw, maxDepth);
 	const parsed: unknown = JSON.parse(raw, (key, value: unknown) => {
 		if (PROTO_POLLUTION_KEYS.has(key)) {
 			return undefined;
 		}
 		return value;
 	});
-	return stripPrototypePollution(parsed) as T;
+	return stripPrototypePollution(parsed, 0, maxDepth) as T;
 }
 
 // ---------------------------------------------------------------------------

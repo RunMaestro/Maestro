@@ -9,6 +9,7 @@ import {
 	readBoundedFileSync,
 	readBoundedJsonSync,
 	sanitizeUntrustedText,
+	stripPrototypePollution,
 	validateSqliteDatabasePath,
 } from '../../../main/crew/path-safety';
 
@@ -190,5 +191,28 @@ describe('Crew path-safety', () => {
 		if (!dbLinkRes.ok) {
 			expect(dbLinkRes.reason).toBe('symlink');
 		}
+	});
+
+	it('fails closed on 15,000-level nested JSON and objects without throwing RangeError', () => {
+		const nestedJson = '{"a":'.repeat(15_000) + '1' + '}'.repeat(15_000);
+		expect(() => parseSafeJson(nestedJson)).toThrow(SyntaxError);
+
+		const root: Record<string, unknown> = {};
+		let cur = root;
+		for (let i = 0; i < 15_000; i++) {
+			const next: Record<string, unknown> = {};
+			cur.child = next;
+			cur = next;
+		}
+		Object.defineProperty(cur, '__proto__', {
+			value: { pollutedDeep: true },
+			enumerable: true,
+			configurable: true,
+		});
+
+		expect(() => stripPrototypePollution(root)).not.toThrow();
+		const cleaned = stripPrototypePollution(root);
+		expect(({} as Record<string, unknown>).pollutedDeep).toBeUndefined();
+		expect(typeof cleaned).toBe('object');
 	});
 });

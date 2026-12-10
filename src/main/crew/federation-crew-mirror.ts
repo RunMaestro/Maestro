@@ -24,22 +24,41 @@ import {
 	CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS,
 	CREW_FEDERATION_MIN_PEER_INTERVAL_MS,
 	CREW_FEDERATION_STALE_MS,
+	type CrewAlterEgo,
+	type CrewBanterLevel,
+	type CrewBoardAuditGates,
 	type CrewBurnAnomalyAlert,
+	type CrewDataProvenance,
+	type CrewEdgeKind,
+	type CrewEngagementStatus,
 	type CrewFederationPeerConnectionState,
 	type CrewFederationPeerSnapshot,
 	type CrewFederationPeerSummary,
+	type CrewGateAuditState,
+	type CrewGateLedgerBadge,
 	type CrewGraphEdge,
 	type CrewGraphModel,
 	type CrewGraphNode,
+	type CrewGraphOverflowCluster,
+	type CrewLiveMeter,
+	type CrewMeterPricingStatus,
+	type CrewNodeStatus,
+	type CrewPersonaKind,
+	type CrewPersonaPackTrustStatus,
 	type CrewPersonaProfile,
+	type CrewPersonaVvuStats,
+	type CrewProgressSegment,
+	type CrewRigorLevel,
+	type CrewSequenceStep,
 	type CrewTaskSession,
+	type CrewWatchdogRuleId,
 } from '../../shared/crew/types';
 import { FORBIDDEN_CREW_DTO_KEYS } from '../../shared/crew/constants';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
 import type { MaestroClient } from '../../shared/maestro-lib/client/types';
 import type { PeerMirrorConnection } from '../../shared/maestro-lib/client/peer-mirror';
-import { redactCrewPayload } from './dlp-redactor';
-import { sanitizeUntrustedText } from './path-safety';
+import { redactCrewPayload, redactCrewText } from './dlp-redactor';
+import { parseSafeJson, PROTO_POLLUTION_KEYS, sanitizeUntrustedText } from './path-safety';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -52,10 +71,102 @@ export const CREW_FEDERATION_POLL_INTERVAL_MS = 10_000;
 
 const FORBIDDEN_KEY_SET: ReadonlySet<string> = new Set<string>([
 	...FORBIDDEN_CREW_DTO_KEYS,
-	'__proto__',
-	'constructor',
-	'prototype',
+	...PROTO_POLLUTION_KEYS,
 ]);
+
+const STRIP_MAX_DEPTH = 16;
+
+const ALLOWED_PROVENANCE = new Set<CrewDataProvenance>([
+	'crew_ledger',
+	'flashmob_telemetry',
+	'maestro_live',
+	'merged',
+]);
+const ALLOWED_TASK_STATUS = new Set<CrewTaskSession['status']>([
+	'queued',
+	'running',
+	'waiting_review',
+	'completed',
+	'blocked',
+	'failed',
+]);
+const ALLOWED_GATE_AUDIT = new Set<CrewGateAuditState>(['pass', 'fail', 'unknown']);
+const ALLOWED_GATE_BADGE = new Set<CrewGateLedgerBadge>(['BULLETPROOF', 'FAULT', 'UNVERIFIED']);
+const ALLOWED_PERSONA_KIND = new Set<CrewPersonaKind>([
+	'core',
+	'specialist',
+	'domaincraft',
+	'session_ephemeral',
+	'plugin_pack',
+]);
+const ALLOWED_ENGAGEMENT_STATUS = new Set<CrewEngagementStatus>([
+	'idle',
+	'hired',
+	'engaged',
+	'verifying',
+	'blocked',
+	'benched',
+]);
+const ALLOWED_RIGOR_LEVEL = new Set<CrewRigorLevel>(['lite', 'full', 'paranoid', 'off']);
+const ALLOWED_BANTER_LEVEL = new Set<CrewBanterLevel>(['off', 'playful', 'unhinged-lite']);
+const ALLOWED_PERSONA_SOURCE = new Set<CrewPersonaProfile['source']>([
+	'crew_registry',
+	'workspace_manifest',
+	'plugin_pack',
+	'builtin_fallback',
+	'ephemeral',
+]);
+const ALLOWED_TRUST_STATUS = new Set<CrewPersonaPackTrustStatus>([
+	'trusted',
+	'unsigned',
+	'untrusted',
+	'invalid',
+]);
+const ALLOWED_NODE_KIND = new Set<CrewGraphNode['kind']>([
+	'coordinator',
+	'worker',
+	'verifier',
+	'monitor',
+]);
+const ALLOWED_NODE_STATUS = new Set<CrewNodeStatus>([
+	'queued',
+	'dispatched',
+	'working',
+	'in_review',
+	'changes_requested',
+	'verified',
+	'blocked',
+	'failed',
+]);
+const ALLOWED_EDGE_KIND = new Set<CrewEdgeKind>([
+	'brief',
+	'owns_slice',
+	'verifies',
+	'depends_on',
+	'handoff',
+	'review_pass',
+	'review_reject',
+	'pushback',
+	'sync',
+]);
+const ALLOWED_STEP_KIND = new Set<CrewSequenceStep['kind']>([
+	...ALLOWED_EDGE_KIND,
+	'banter',
+	'tool_event',
+]);
+const ALLOWED_STEP_VERDICT = new Set<CrewSequenceStep['verdict']>([
+	'pass',
+	'reject',
+	'info',
+	'blocked',
+]);
+const ALLOWED_WATCHDOG_RULE = new Set<CrewWatchdogRuleId>([
+	'iqr_outlier',
+	'p95_tail_spike',
+	'inv_llm_07_retry_loop',
+	'inv_llm_07_slice_stall',
+]);
+const ALLOWED_PRICING_STATUS = new Set<CrewMeterPricingStatus>(['priced', 'unpriced_model']);
 
 // ---------------------------------------------------------------------------
 // Types
@@ -118,17 +229,26 @@ export function measureRawFrameBytes(raw: string | Buffer | Uint8Array): number 
 
 /**
  * Strip forbidden keys (`workspace_root_canonical`, `workspaceRootCanonical`, prototype keys)
- * recursively from any untrusted remote payload.
+ * recursively from any untrusted remote payload. Fails closed once nesting reaches
+ * `STRIP_MAX_DEPTH` (16), dropping deeper subtrees instead of returning raw untrusted objects.
  */
 function stripForbiddenKeysDeep(value: unknown, depth = 0): unknown {
-	if (depth > 16 || value === null || typeof value !== 'object') return value;
+	if (value === null || typeof value !== 'object') return value;
+	if (depth >= STRIP_MAX_DEPTH) {
+		return Array.isArray(value) ? [] : {};
+	}
 	if (Array.isArray(value)) {
 		return value.map((item) => stripForbiddenKeysDeep(item, depth + 1));
 	}
 	const out: Record<string, unknown> = {};
-	for (const key of Object.getOwnPropertyNames(value)) {
+	for (const key of Object.keys(value as Record<string, unknown>)) {
 		if (FORBIDDEN_KEY_SET.has(key)) continue;
-		out[key] = stripForbiddenKeysDeep((value as Record<string, unknown>)[key], depth + 1);
+		Object.defineProperty(out, key, {
+			value: stripForbiddenKeysDeep((value as Record<string, unknown>)[key], depth + 1),
+			enumerable: true,
+			writable: true,
+			configurable: true,
+		});
 	}
 	return out;
 }
@@ -164,26 +284,255 @@ function sanitizeLabel(raw: unknown, fallback: string, maxChars = 64): string {
 	return clean || fallback;
 }
 
+function sanitizeNullableLabel(raw: unknown, maxChars = 64): string | null {
+	if (typeof raw !== 'string') return null;
+	const clean = sanitizeUntrustedText(raw, { preserveNewlines: false, maxChars }).trim();
+	return clean || null;
+}
+
+function sanitizeRemoteError(raw: unknown): string {
+	if (typeof raw !== 'string') return 'Remote peer error.';
+	const clean = sanitizeUntrustedText(raw, { preserveNewlines: false, maxChars: 240 }).trim();
+	if (!clean) return 'Remote peer error.';
+	return redactCrewText(clean, { preserveNewlines: false }).text;
+}
+
+function finiteNumber(raw: unknown, fallback = 0): number {
+	return typeof raw === 'number' && Number.isFinite(raw) ? raw : fallback;
+}
+
+function nullableFiniteNumber(raw: unknown): number | null {
+	return typeof raw === 'number' && Number.isFinite(raw) ? raw : null;
+}
+
+function enumValue<T extends string>(raw: unknown, allowed: ReadonlySet<T>, fallback: T): T {
+	return typeof raw === 'string' && allowed.has(raw as T) ? (raw as T) : fallback;
+}
+
+function sanitizeStringArray(raw: unknown, maxItems: number, maxChars: number): string[] {
+	if (!Array.isArray(raw)) return [];
+	const out: string[] = [];
+	for (const item of raw) {
+		if (out.length >= maxItems) break;
+		const clean = sanitizeLabel(item, '', maxChars);
+		if (clean) out.push(clean);
+	}
+	return out;
+}
+
+function sanitizeBoardAuditGates(raw: unknown): CrewBoardAuditGates {
+	const rec = isPlainRecord(raw) ? raw : {};
+	return {
+		disjointOwnership: enumValue(rec.disjointOwnership, ALLOWED_GATE_AUDIT, 'unknown'),
+		verified1to4: enumValue(rec.verified1to4, ALLOWED_GATE_AUDIT, 'unknown'),
+		idempotentBoard: enumValue(rec.idempotentBoard, ALLOWED_GATE_AUDIT, 'unknown'),
+	};
+}
+
+function sanitizeRemoteTask(
+	rawTask: Record<string, unknown>,
+	cleanPeerId: string,
+	cleanHostLabel: string,
+	nowMs: number
+): CrewTaskSession | null {
+	const strippedPrefix =
+		typeof rawTask.taskId === 'string' && rawTask.taskId.startsWith(`peer:${cleanPeerId}:`)
+			? rawTask.taskId.slice(`peer:${cleanPeerId}:`.length)
+			: rawTask.taskId;
+	const remoteTaskId = sanitizeLabel(strippedPrefix, '', 80);
+	if (!remoteTaskId) return null;
+	const namespacedTaskId = `peer:${cleanPeerId}:${remoteTaskId}`;
+
+	return {
+		taskId: namespacedTaskId,
+		workspaceHash: sanitizeLabel(rawTask.workspaceHash, cleanPeerId, 64),
+		workspaceLabel: sanitizeLabel(rawTask.workspaceLabel, cleanHostLabel, 64),
+		maestroSessionId: sanitizeNullableLabel(rawTask.maestroSessionId, 80),
+		maestroTabId: sanitizeNullableLabel(rawTask.maestroTabId, 80),
+		flashmobSlug: sanitizeNullableLabel(rawTask.flashmobSlug, 80),
+		effortId: sanitizeNullableLabel(rawTask.effortId, 80),
+		provenance: enumValue(rawTask.provenance, ALLOWED_PROVENANCE, 'maestro_live'),
+		title: sanitizeLabel(rawTask.title, remoteTaskId, 140),
+		promptPreview: sanitizeLabel(rawTask.promptPreview, '', 200),
+		status: enumValue(rawTask.status, ALLOWED_TASK_STATUS, 'running'),
+		progressPct: Math.max(0, Math.min(100, finiteNumber(rawTask.progressPct, 0))),
+		engagedPersonaIds: sanitizeStringArray(rawTask.engagedPersonaIds, 32, 48),
+		hiredPersonaIds: sanitizeStringArray(rawTask.hiredPersonaIds, 32, 48),
+		tokensInput: Math.max(0, finiteNumber(rawTask.tokensInput, 0)),
+		tokensOutput: Math.max(0, finiteNumber(rawTask.tokensOutput, 0)),
+		tokensCacheRead: Math.max(0, finiteNumber(rawTask.tokensCacheRead, 0)),
+		tokensCacheWrite: Math.max(0, finiteNumber(rawTask.tokensCacheWrite, 0)),
+		costUsd: nullableFiniteNumber(rawTask.costUsd),
+		vvProduced: Math.max(0, finiteNumber(rawTask.vvProduced, 0)),
+		startedAtMs: finiteNumber(rawTask.startedAtMs, nowMs),
+		updatedAtMs: finiteNumber(rawTask.updatedAtMs, nowMs),
+		endedAtMs: nullableFiniteNumber(rawTask.endedAtMs),
+		boardAuditGates: sanitizeBoardAuditGates(rawTask.boardAuditGates),
+		gateLedgerBadge: enumValue(rawTask.gateLedgerBadge, ALLOWED_GATE_BADGE, 'UNVERIFIED'),
+	};
+}
+
+function sanitizeRemoteAlterEgos(raw: unknown): CrewAlterEgo[] {
+	if (!Array.isArray(raw)) return [];
+	const out: CrewAlterEgo[] = [];
+	for (const item of raw) {
+		if (out.length >= 16) break;
+		if (!isPlainRecord(item)) continue;
+		const id = sanitizeLabel(item.id, '', 48);
+		const name = sanitizeLabel(item.name, id, 64);
+		if (id) out.push({ id, name });
+	}
+	return out;
+}
+
+function sanitizeRemoteVvuStats(raw: unknown): CrewPersonaVvuStats | undefined {
+	if (!isPlainRecord(raw)) return undefined;
+	const sparkline = Array.isArray(raw.sparkline)
+		? raw.sparkline
+				.filter((n): n is number => typeof n === 'number' && Number.isFinite(n))
+				.slice(0, 12)
+		: [];
+	return {
+		totalVvu: Math.max(0, finiteNumber(raw.totalVvu, 0)),
+		runsCount: Math.max(0, Math.floor(finiteNumber(raw.runsCount, 0))),
+		projectsCount: Math.max(0, Math.floor(finiteNumber(raw.projectsCount, 0))),
+		sparkline,
+		lastRunAtMs: nullableFiniteNumber(raw.lastRunAtMs),
+	};
+}
+
+function sanitizeRemotePersona(rawPersona: Record<string, unknown>): CrewPersonaProfile | null {
+	const personaId = sanitizeLabel(rawPersona.id, '', 48).toLowerCase();
+	if (!personaId) return null;
+
+	const rawProv = isPlainRecord(rawPersona.packProvenance) ? rawPersona.packProvenance : null;
+	const packProvenance =
+		rawProv && typeof rawProv.pluginId === 'string' && typeof rawProv.packId === 'string'
+			? {
+					pluginId: sanitizeLabel(rawProv.pluginId, '', 80),
+					packId: sanitizeLabel(rawProv.packId, '', 80),
+					trustStatus: enumValue(rawProv.trustStatus, ALLOWED_TRUST_STATUS, 'untrusted'),
+					badge:
+						rawProv.badge === 'Verified Plugin'
+							? ('Verified Plugin' as const)
+							: ('Community / Unverified' as const),
+				}
+			: undefined;
+
+	const vvuStats = sanitizeRemoteVvuStats(rawPersona.vvuStats);
+
+	return {
+		id: personaId,
+		handle: sanitizeLabel(rawPersona.handle, personaId, 64),
+		displayName: sanitizeLabel(rawPersona.displayName, personaId, 64),
+		version: sanitizeLabel(rawPersona.version, '0.0.0', 32),
+		kind: enumValue(rawPersona.kind, ALLOWED_PERSONA_KIND, 'specialist'),
+		squad: sanitizeLabel(rawPersona.squad, 'core', 48),
+		roleSummary: sanitizeLabel(rawPersona.roleSummary, '', 200),
+		wireEnvelope: sanitizeNullableLabel(rawPersona.wireEnvelope, 64),
+		storeFile: sanitizeNullableLabel(rawPersona.storeFile, 64),
+		skills: sanitizeStringArray(rawPersona.skills, 32, 64),
+		gates: sanitizeStringArray(rawPersona.gates, 32, 64),
+		pushbackDomain: sanitizeLabel(rawPersona.pushbackDomain, '', 64),
+		alterEgos: sanitizeRemoteAlterEgos(rawPersona.alterEgos),
+		activeAlterEgoId: sanitizeNullableLabel(rawPersona.activeAlterEgoId, 48),
+		avatarDataUrl: typeof rawPersona.avatarDataUrl === 'string' ? rawPersona.avatarDataUrl : null,
+		accentColor: sanitizeLabel(rawPersona.accentColor, '', 32),
+		installed: rawPersona.installed === true,
+		hired: rawPersona.hired === true,
+		engagementStatus: enumValue(rawPersona.engagementStatus, ALLOWED_ENGAGEMENT_STATUS, 'idle'),
+		rigorLevel: enumValue(rawPersona.rigorLevel, ALLOWED_RIGOR_LEVEL, 'full'),
+		banterLevel: enumValue(rawPersona.banterLevel, ALLOWED_BANTER_LEVEL, 'playful'),
+		nickname: sanitizeNullableLabel(rawPersona.nickname, 64),
+		source: enumValue(rawPersona.source, ALLOWED_PERSONA_SOURCE, 'crew_registry'),
+		...(packProvenance ? { packProvenance } : {}),
+		...(vvuStats ? { vvuStats } : {}),
+	};
+}
+
+function sanitizeRemoteMeter(raw: unknown, fallbackKey: string, nowMs: number): CrewLiveMeter {
+	const rec = isPlainRecord(raw) ? raw : {};
+	return {
+		runOrSliceKey: sanitizeLabel(rec.runOrSliceKey, fallbackKey, 96),
+		personaId: sanitizeLabel(rec.personaId, '', 48),
+		workspaceId: sanitizeLabel(rec.workspaceId, '', 64),
+		kTurns: Math.max(0, Math.floor(finiteNumber(rec.kTurns, 0))),
+		elapsedActiveMs: Math.max(0, finiteNumber(rec.elapsedActiveMs, 0)),
+		observedBillableTokens: Math.max(0, finiteNumber(rec.observedBillableTokens, 0)),
+		billableTokensPerMin: nullableFiniteNumber(rec.billableTokensPerMin),
+		projectedNext3TurnsBillable: Math.max(0, finiteNumber(rec.projectedNext3TurnsBillable, 0)),
+		pricingStatus: enumValue(rec.pricingStatus, ALLOWED_PRICING_STATUS, 'unpriced_model'),
+		estimatedCostUsd: nullableFiniteNumber(rec.estimatedCostUsd),
+		observedCostUsd: nullableFiniteNumber(rec.observedCostUsd),
+		costBurnRateUsdPerHr: nullableFiniteNumber(rec.costBurnRateUsdPerHr),
+		projectedNext3TurnsCostUsd: nullableFiniteNumber(rec.projectedNext3TurnsCostUsd),
+		updatedAtMs: finiteNumber(rec.updatedAtMs, nowMs),
+	};
+}
+
+function sanitizeRemoteAlert(
+	rawAlert: Record<string, unknown>,
+	nowMs: number
+): CrewBurnAnomalyAlert | null {
+	const alertId = sanitizeLabel(rawAlert.alertId, '', 80);
+	if (!alertId) return null;
+	const runOrSliceKey = sanitizeLabel(rawAlert.runOrSliceKey, alertId, 96);
+	const triggeredRules: CrewWatchdogRuleId[] = Array.isArray(rawAlert.triggeredRules)
+		? rawAlert.triggeredRules
+				.filter(
+					(r): r is CrewWatchdogRuleId =>
+						typeof r === 'string' && ALLOWED_WATCHDOG_RULE.has(r as CrewWatchdogRuleId)
+				)
+				.slice(0, 8)
+		: [];
+
+	return {
+		alertId,
+		runOrSliceKey,
+		personaId: sanitizeLabel(rawAlert.personaId, '', 48),
+		workspaceId: sanitizeLabel(rawAlert.workspaceId, '', 64),
+		severity: rawAlert.severity === 'critical' ? 'critical' : 'warning',
+		triggeredRules,
+		invLlm07Reason: sanitizeNullableLabel(rawAlert.invLlm07Reason, 160),
+		baselineN: Math.max(0, Math.floor(finiteNumber(rawAlert.baselineN, 0))),
+		baselineP50Billable: nullableFiniteNumber(rawAlert.baselineP50Billable),
+		baselineEffectiveIqr: nullableFiniteNumber(rawAlert.baselineEffectiveIqr),
+		iqrThresholdBillable: nullableFiniteNumber(rawAlert.iqrThresholdBillable),
+		p95ThresholdBillable: nullableFiniteNumber(rawAlert.p95ThresholdBillable),
+		observedTurnBillable: Math.max(0, finiteNumber(rawAlert.observedTurnBillable, 0)),
+		attemptCount: Math.max(0, Math.floor(finiteNumber(rawAlert.attemptCount, 0))),
+		stallDurationMs: nullableFiniteNumber(rawAlert.stallDurationMs),
+		meter: sanitizeRemoteMeter(rawAlert.meter, runOrSliceKey, nowMs),
+		acknowledged: rawAlert.acknowledged === true,
+		emittedAtMs: finiteNumber(rawAlert.emittedAtMs, nowMs),
+	};
+}
+
 function clampGraphs(
 	rawGraphs: unknown,
 	allowedTaskIds: ReadonlySet<string>,
-	localPeerId: string
+	localPeerId: string,
+	nowMs: number
 ): Record<string, CrewGraphModel> {
 	const result: Record<string, CrewGraphModel> = {};
-	if (!isPlainRecord(rawGraphs)) return result;
+	if (!isPlainRecord(rawGraphs) || allowedTaskIds.size === 0) return result;
 
 	let remainingNodes = CREW_FEDERATION_MAX_NODES;
 	let remainingEdges = CREW_FEDERATION_MAX_EDGES;
+	const peerPrefix = `peer:${localPeerId}:`;
 
 	for (const [rawTaskId, candidate] of Object.entries(rawGraphs)) {
 		if (remainingNodes <= 0) break;
 		if (!isPlainRecord(candidate)) continue;
 		if (isRegulatedEnclaveRecord(candidate)) continue;
 
-		const namespacedId = rawTaskId.startsWith(`peer:${localPeerId}:`)
-			? rawTaskId
-			: `peer:${localPeerId}:${sanitizeLabel(rawTaskId, 'task', 80)}`;
-		if (allowedTaskIds.size > 0 && !allowedTaskIds.has(namespacedId)) continue;
+		const unprefixed = rawTaskId.startsWith(peerPrefix)
+			? rawTaskId.slice(peerPrefix.length)
+			: rawTaskId;
+		const cleanTaskId = sanitizeLabel(unprefixed, '', 80);
+		if (!cleanTaskId) continue;
+		const namespacedId = `${peerPrefix}${cleanTaskId}`;
+		if (!allowedTaskIds.has(namespacedId)) continue;
 
 		const rawNodes = Array.isArray(candidate.nodes) ? candidate.nodes : [];
 		const keptNodes: CrewGraphNode[] = [];
@@ -195,10 +544,25 @@ function clampGraphs(
 			if (!nodeId || keptNodeIds.has(nodeId)) continue;
 			keptNodeIds.add(nodeId);
 			keptNodes.push({
-				...(stripForbiddenKeysDeep(item) as unknown as CrewGraphNode),
 				id: nodeId,
+				personaId: sanitizeNullableLabel(item.personaId, 48),
 				displayName: sanitizeLabel(item.displayName, nodeId, 64),
-				personaId: sanitizeLabel(item.personaId, nodeId, 48),
+				role: sanitizeLabel(item.role, 'worker', 48),
+				kind: enumValue(item.kind, ALLOWED_NODE_KIND, 'worker'),
+				status: enumValue(item.status, ALLOWED_NODE_STATUS, 'working'),
+				progressPct: Math.max(0, Math.min(100, finiteNumber(item.progressPct, 0))),
+				ownedPaths: sanitizeStringArray(item.ownedPaths, 32, 160),
+				checksHandles: sanitizeStringArray(item.checksHandles, 16, 48),
+				waveNumber: Math.max(0, Math.floor(finiteNumber(item.waveNumber, 0))),
+				layer: Math.max(0, Math.floor(finiteNumber(item.layer, 0))),
+				laneIndex: Math.max(0, Math.floor(finiteNumber(item.laneIndex, 0))),
+				tokensTotal: Math.max(0, finiteNumber(item.tokensTotal, 0)),
+				costUsd: nullableFiniteNumber(item.costUsd),
+				vvProduced: Math.max(0, finiteNumber(item.vvProduced, 0)),
+				reviewRounds: Math.max(0, Math.floor(finiteNumber(item.reviewRounds, 0))),
+				maxReviewRounds: Math.max(0, Math.floor(finiteNumber(item.maxReviewRounds, 3))),
+				lastActivityAtMs: nullableFiniteNumber(item.lastActivityAtMs),
+				clusterId: sanitizeNullableLabel(item.clusterId, 64),
 			});
 			remainingNodes -= 1;
 		}
@@ -214,21 +578,96 @@ function clampGraphs(
 				continue;
 			}
 			keptEdges.push({
-				...(stripForbiddenKeysDeep(item) as unknown as CrewGraphEdge),
 				id: sanitizeLabel(item.id, `${fromNodeId}->${toNodeId}`, 96),
 				fromNodeId,
 				toNodeId,
+				kind: enumValue(item.kind, ALLOWED_EDGE_KIND, 'handoff'),
 				label: sanitizeLabel(item.label, '', 80),
+				active: item.active === true,
+				postNumber: nullableFiniteNumber(item.postNumber),
+				timestampMs: nullableFiniteNumber(item.timestampMs),
 			});
 			remainingEdges -= 1;
 		}
 
-		const baseGraph = stripForbiddenKeysDeep(candidate) as unknown as CrewGraphModel;
+		const rawSegments = Array.isArray(candidate.segments) ? candidate.segments : [];
+		const keptSegments: CrewProgressSegment[] = [];
+		for (const seg of rawSegments) {
+			if (keptSegments.length >= CREW_FEDERATION_MAX_NODES) break;
+			if (!isPlainRecord(seg) || isRegulatedEnclaveRecord(seg)) continue;
+			const nodeId = sanitizeLabel(seg.nodeId, '', 64);
+			if (!nodeId) continue;
+			keptSegments.push({
+				nodeId,
+				personaId: sanitizeNullableLabel(seg.personaId, 48),
+				label: sanitizeLabel(seg.label, nodeId, 64),
+				status: enumValue(seg.status, ALLOWED_NODE_STATUS, 'working'),
+				weight: Math.max(0, finiteNumber(seg.weight, 1)),
+				completionPct: Math.max(0, Math.min(100, finiteNumber(seg.completionPct, 0))),
+			});
+		}
+
+		const rawSteps = Array.isArray(candidate.sequenceSteps) ? candidate.sequenceSteps : [];
+		const keptSteps: CrewSequenceStep[] = [];
+		for (const step of rawSteps) {
+			if (keptSteps.length >= CREW_FEDERATION_MAX_EDGES) break;
+			if (!isPlainRecord(step) || isRegulatedEnclaveRecord(step)) continue;
+			const fromNodeId = sanitizeLabel(step.fromNodeId, '', 64);
+			const toNodeId = sanitizeLabel(step.toNodeId, '', 64);
+			if (!fromNodeId || !toNodeId) continue;
+			keptSteps.push({
+				stepIndex: Math.max(0, Math.floor(finiteNumber(step.stepIndex, keptSteps.length))),
+				postNumber: nullableFiniteNumber(step.postNumber),
+				fromNodeId,
+				toNodeId,
+				kind: enumValue(step.kind, ALLOWED_STEP_KIND, 'handoff'),
+				wireTag: sanitizeNullableLabel(step.wireTag, 48),
+				summary: sanitizeLabel(step.summary, '', 160),
+				verdict: enumValue(step.verdict, ALLOWED_STEP_VERDICT, 'info'),
+				timestampMs: nullableFiniteNumber(step.timestampMs),
+				latencyMs: nullableFiniteNumber(step.latencyMs),
+			});
+		}
+
+		const rawClusters = Array.isArray(candidate.overflowClusters) ? candidate.overflowClusters : [];
+		const keptClusters: CrewGraphOverflowCluster[] = [];
+		for (const cluster of rawClusters) {
+			if (keptClusters.length >= 32) break;
+			if (!isPlainRecord(cluster) || isRegulatedEnclaveRecord(cluster)) continue;
+			const clusterId = sanitizeLabel(cluster.clusterId, '', 64);
+			if (!clusterId) continue;
+			keptClusters.push({
+				clusterId,
+				label: sanitizeLabel(cluster.label, clusterId, 64),
+				phase: sanitizeLabel(cluster.phase, '', 48),
+				memberNodeIds: sanitizeStringArray(cluster.memberNodeIds, 32, 64),
+				memberCount: Math.max(0, Math.floor(finiteNumber(cluster.memberCount, 0))),
+				status: enumValue(cluster.status, ALLOWED_NODE_STATUS, 'working'),
+				expanded: cluster.expanded === true,
+			});
+		}
+
+		const rawTruncated = isPlainRecord(candidate.truncated) ? candidate.truncated : {};
 		result[namespacedId] = {
-			...baseGraph,
 			taskId: namespacedId,
+			revision: Math.max(0, Math.floor(finiteNumber(candidate.revision, 0))),
+			generatedAtMs: finiteNumber(candidate.generatedAtMs, nowMs),
+			overallProgressPct: Math.max(0, Math.min(100, finiteNumber(candidate.overallProgressPct, 0))),
+			activePhaseLabel: sanitizeLabel(candidate.activePhaseLabel, '', 64),
+			atStep: nullableFiniteNumber(candidate.atStep),
+			totalSteps: Math.max(0, Math.floor(finiteNumber(candidate.totalSteps, keptSteps.length))),
+			boardAuditGates: sanitizeBoardAuditGates(candidate.boardAuditGates),
+			segments: keptSegments,
 			nodes: keptNodes,
 			edges: keptEdges,
+			sequenceSteps: keptSteps,
+			overflowClusters: keptClusters,
+			truncated: {
+				nodesOmitted: Math.max(0, Math.floor(finiteNumber(rawTruncated.nodesOmitted, 0))),
+				edgesOmitted: Math.max(0, Math.floor(finiteNumber(rawTruncated.edgesOmitted, 0))),
+				stepsOmitted: Math.max(0, Math.floor(finiteNumber(rawTruncated.stepsOmitted, 0))),
+			},
+			boardParseWarning: sanitizeNullableLabel(candidate.boardParseWarning, 160),
 		};
 	}
 
@@ -273,7 +712,7 @@ export function sanitizeCrewMirrorPayload(
 		};
 	}
 
-	// Sanitize tasks (quarantine non-commercial/enclave tasks, strip forbidden keys, namespace taskId)
+	// Sanitize tasks (quarantine non-commercial/enclave tasks, whitelist schema fields, namespace taskId)
 	const rawTasks = Array.isArray(rawPayload.tasks) ? rawPayload.tasks : [];
 	const tasks: CrewTaskSession[] = [];
 	const allowedTaskIds = new Set<string>();
@@ -284,23 +723,13 @@ export function sanitizeCrewMirrorPayload(
 			quarantinedEnclaveCount += 1;
 			continue;
 		}
-		const remoteTaskId = sanitizeLabel(rawTask.taskId, '', 80);
-		if (!remoteTaskId) continue;
-		const stripped = stripForbiddenKeysDeep(rawTask) as unknown as CrewTaskSession;
-		const namespacedTaskId = remoteTaskId.startsWith(`peer:${cleanPeerId}:`)
-			? remoteTaskId
-			: `peer:${cleanPeerId}:${remoteTaskId}`;
-		allowedTaskIds.add(namespacedTaskId);
-		tasks.push({
-			...stripped,
-			taskId: namespacedTaskId,
-			workspaceLabel: sanitizeLabel(stripped.workspaceLabel, cleanHostLabel, 64),
-			title: sanitizeLabel(stripped.title, remoteTaskId, 140),
-			promptPreview: sanitizeLabel(stripped.promptPreview, '', 200),
-		});
+		const cleanTask = sanitizeRemoteTask(rawTask, cleanPeerId, cleanHostLabel, nowMs);
+		if (!cleanTask) continue;
+		allowedTaskIds.add(cleanTask.taskId);
+		tasks.push(cleanTask);
 	}
 
-	// Sanitize roster (cap <= 64, quarantine regulated records)
+	// Sanitize roster (cap <= 64, quarantine regulated records, whitelist schema fields)
 	const rawRoster = Array.isArray(rawPayload.roster) ? rawPayload.roster : [];
 	const roster: CrewPersonaProfile[] = [];
 	for (const rawPersona of rawRoster) {
@@ -310,18 +739,12 @@ export function sanitizeCrewMirrorPayload(
 			quarantinedEnclaveCount += 1;
 			continue;
 		}
-		const personaId = sanitizeLabel(rawPersona.id, '', 48).toLowerCase();
-		if (!personaId) continue;
-		const stripped = stripForbiddenKeysDeep(rawPersona) as unknown as CrewPersonaProfile;
-		roster.push({
-			...stripped,
-			id: personaId,
-			displayName: sanitizeLabel(stripped.displayName, personaId, 64),
-			handle: sanitizeLabel(stripped.handle, personaId, 64),
-		});
+		const cleanPersona = sanitizeRemotePersona(rawPersona);
+		if (!cleanPersona) continue;
+		roster.push(cleanPersona);
 	}
 
-	// Sanitize alerts (cap <= 32, quarantine regulated records)
+	// Sanitize alerts (cap <= 32, quarantine regulated records, whitelist schema fields)
 	const rawAlerts = Array.isArray(rawPayload.alerts) ? rawPayload.alerts : [];
 	const alerts: CrewBurnAnomalyAlert[] = [];
 	for (const rawAlert of rawAlerts) {
@@ -331,12 +754,13 @@ export function sanitizeCrewMirrorPayload(
 			quarantinedEnclaveCount += 1;
 			continue;
 		}
-		const stripped = stripForbiddenKeysDeep(rawAlert) as unknown as CrewBurnAnomalyAlert;
-		alerts.push(stripped);
+		const cleanAlert = sanitizeRemoteAlert(rawAlert, nowMs);
+		if (!cleanAlert) continue;
+		alerts.push(cleanAlert);
 	}
 
 	// Sanitize and clamp graphs (<= 64 nodes / <= 256 edges TOTAL across the snapshot)
-	const graphsByTaskId = clampGraphs(rawPayload.graphsByTaskId, allowedTaskIds, cleanPeerId);
+	const graphsByTaskId = clampGraphs(rawPayload.graphsByTaskId, allowedTaskIds, cleanPeerId, nowMs);
 
 	// Ingress DLP scrubbing (strips secrets, CUI//, PHI:, ITAR markers, paths)
 	const scrubbed = redactCrewPayload({
@@ -385,7 +809,7 @@ export function parseRawCrewMirrorFrame(
 	let parsed: unknown;
 	try {
 		const text = typeof rawFrame === 'string' ? rawFrame : Buffer.from(rawFrame).toString('utf8');
-		parsed = JSON.parse(text);
+		parsed = parseSafeJson(text);
 	} catch {
 		return {
 			accepted: false,
@@ -500,8 +924,8 @@ export class FederationCrewMirror {
 
 	/** Strictly memory-only store: NEVER persisted to `crew-cache.sqlite`. */
 	private readonly snapshots = new Map<string, CrewFederationPeerSnapshot>();
-	private readonly lastAcceptedByPeer = new Map<string, number>();
-	private lastAggregateAcceptedMs = 0;
+	private readonly lastReceivedByPeer = new Map<string, number>();
+	private lastAggregateReceivedMs = 0;
 
 	private pollTimer: ReturnType<typeof setInterval> | null = null;
 	private running = false;
@@ -545,8 +969,8 @@ export class FederationCrewMirror {
 		this.paused = false;
 		this.clearPollTimer();
 		this.snapshots.clear();
-		this.lastAcceptedByPeer.clear();
-		this.lastAggregateAcceptedMs = 0;
+		this.lastReceivedByPeer.clear();
+		this.lastAggregateReceivedMs = 0;
 	}
 
 	private ensurePollTimer(): void {
@@ -573,13 +997,13 @@ export class FederationCrewMirror {
 		if (!this.snapshots.has(peerId) && this.snapshots.size >= CREW_FEDERATION_MAX_PEERS) {
 			return 'peer_cap_exceeded';
 		}
-		const prevPeerMs = this.lastAcceptedByPeer.get(peerId) ?? 0;
+		const prevPeerMs = this.lastReceivedByPeer.get(peerId) ?? 0;
 		if (prevPeerMs > 0 && nowMs - prevPeerMs < CREW_FEDERATION_MIN_PEER_INTERVAL_MS) {
 			return 'throttled_peer';
 		}
 		if (
-			this.lastAggregateAcceptedMs > 0 &&
-			nowMs - this.lastAggregateAcceptedMs < CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS
+			this.lastAggregateReceivedMs > 0 &&
+			nowMs - this.lastAggregateReceivedMs < CREW_FEDERATION_MIN_AGGREGATE_INTERVAL_MS
 		) {
 			return 'throttled_aggregate';
 		}
@@ -622,6 +1046,11 @@ export class FederationCrewMirror {
 			};
 		}
 
+		// Record throttle timestamps on RECEIVED frames BEFORE JSON.parse so malformed or
+		// schema-invalid floods cannot bypass the 1 Hz/peer and 4 Hz aggregate ceilings.
+		this.lastReceivedByPeer.set(cleanPeerId, nowMs);
+		this.lastAggregateReceivedMs = nowMs;
+
 		const parsed = parseRawCrewMirrorFrame(cleanPeerId, localHostLabel, rawFrame, {
 			latencyMs,
 			nowMs,
@@ -629,8 +1058,6 @@ export class FederationCrewMirror {
 		if (!parsed.accepted) return parsed;
 
 		this.snapshots.set(cleanPeerId, parsed.snapshot);
-		this.lastAcceptedByPeer.set(cleanPeerId, nowMs);
-		this.lastAggregateAcceptedMs = nowMs;
 		this.onChange?.(cleanPeerId);
 		return parsed;
 	}
@@ -662,7 +1089,7 @@ export class FederationCrewMirror {
 						stale: true,
 						offline: !isReconnecting,
 						readOnly: true,
-						...(source.error ? { error: source.error } : {}),
+						...(source.error ? { error: sanitizeRemoteError(source.error) } : {}),
 					}
 				: {
 						peerId,
@@ -678,7 +1105,7 @@ export class FederationCrewMirror {
 						alerts: [],
 						graphsByTaskId: {},
 						quarantinedEnclaveCount: 0,
-						...(source.error ? { error: source.error } : {}),
+						...(source.error ? { error: sanitizeRemoteError(source.error) } : {}),
 					};
 			this.snapshots.set(peerId, next);
 			return next;
@@ -709,6 +1136,8 @@ export class FederationCrewMirror {
 		if (gateFailure) {
 			return this.decorateFreshness(existing);
 		}
+		this.lastReceivedByPeer.set(peerId, nowMs);
+		this.lastAggregateReceivedMs = nowMs;
 
 		const startedAt = this.now();
 		const result = await source.client.crewMirror.getSnapshot({
@@ -737,7 +1166,7 @@ export class FederationCrewMirror {
 				offline: !isUnsupported,
 				readOnly: true,
 				latencyMs,
-				error: result.error.message,
+				error: sanitizeRemoteError(result.error.message),
 			};
 			this.snapshots.set(peerId, next);
 			return next;
@@ -777,8 +1206,8 @@ export class FederationCrewMirror {
 		if (!sanitized) return this.decorateFreshness(existing);
 
 		this.snapshots.set(peerId, sanitized);
-		this.lastAcceptedByPeer.set(peerId, finishedAt);
-		this.lastAggregateAcceptedMs = finishedAt;
+		this.lastReceivedByPeer.set(peerId, finishedAt);
+		this.lastAggregateReceivedMs = finishedAt;
 		this.onChange?.(peerId);
 		return sanitized;
 	}
@@ -791,7 +1220,7 @@ export class FederationCrewMirror {
 		for (const knownPeerId of [...this.snapshots.keys()]) {
 			if (!activeIds.has(knownPeerId) && sources.length > 0) {
 				this.snapshots.delete(knownPeerId);
-				this.lastAcceptedByPeer.delete(knownPeerId);
+				this.lastReceivedByPeer.delete(knownPeerId);
 			}
 		}
 		for (const source of sources) {
@@ -810,7 +1239,7 @@ export class FederationCrewMirror {
 			stale: true,
 			offline: true,
 			readOnly: true,
-			...(error ? { error } : {}),
+			...(error ? { error: sanitizeRemoteError(error) } : {}),
 		});
 		this.onChange?.(peerId);
 	}
@@ -818,7 +1247,7 @@ export class FederationCrewMirror {
 	/** Drop a disconnected or removed peer completely from memory. */
 	removePeer(peerId: string): void {
 		this.snapshots.delete(peerId);
-		this.lastAcceptedByPeer.delete(peerId);
+		this.lastReceivedByPeer.delete(peerId);
 	}
 
 	private decorateFreshness(
@@ -873,7 +1302,9 @@ export class FederationCrewMirror {
 						(t) => t.status === 'running' || t.status === 'waiting_review' || t.status === 'queued'
 					).length ?? 0,
 				alertCount: snap?.alerts.length ?? 0,
-				...(snap?.error || source.error ? { error: snap?.error ?? source.error } : {}),
+				...(snap?.error || source.error
+					? { error: snap?.error ?? sanitizeRemoteError(source.error) }
+					: {}),
 			});
 		}
 

@@ -163,4 +163,45 @@ describe('Crew DLP redactor', () => {
 		expect(sanitizedExport.data.summary).toContain('[REDACTED_PATH]');
 		expect(sanitizedExport.data.summary).not.toContain('/Users/alice');
 	});
+
+	it('caps recursion depth on 15,000-level nested objects and strips prototype pollution keys safely', () => {
+		// Build a 15,000-level nested object iteratively (would blow V8 call stack without MAX_WALK_DEPTH)
+		const root: Record<string, unknown> = {};
+		let cur = root;
+		for (let i = 0; i < 15_000; i++) {
+			const next: Record<string, unknown> = {};
+			cur.child = next;
+			cur = next;
+		}
+		cur.secret = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz123456'].join('-');
+
+		expect(() => redactCrewPayload(root)).not.toThrow();
+		const deepResult = redactCrewPayload(root);
+		expect(JSON.stringify(deepResult.data)).not.toContain('sk-ant-api03-');
+
+		// Explicit __proto__ / constructor / prototype own properties must be stripped without invoking setter
+		const hostile: Record<string, unknown> = { safe: 'hello' };
+		Object.defineProperty(hostile, '__proto__', {
+			value: { pollutedViaDlp: true },
+			enumerable: true,
+			configurable: true,
+		});
+		Object.defineProperty(hostile, 'constructor', {
+			value: { prototype: { bad: true } },
+			enumerable: true,
+			configurable: true,
+		});
+		Object.defineProperty(hostile, 'prototype', {
+			value: { bad2: true },
+			enumerable: true,
+			configurable: true,
+		});
+
+		const cleaned = redactCrewPayload(hostile);
+		expect(({} as Record<string, unknown>).pollutedViaDlp).toBeUndefined();
+		expect(Object.prototype.hasOwnProperty.call(cleaned.data, '__proto__')).toBe(false);
+		expect(Object.prototype.hasOwnProperty.call(cleaned.data, 'constructor')).toBe(false);
+		expect(Object.prototype.hasOwnProperty.call(cleaned.data, 'prototype')).toBe(false);
+		expect(cleaned.data.safe).toBe('hello');
+	});
 });

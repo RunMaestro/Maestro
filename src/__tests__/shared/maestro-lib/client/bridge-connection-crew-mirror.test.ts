@@ -1,0 +1,126 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { WebSocketServer } from 'ws';
+import { BridgeConnection } from '../../../../shared/maestro-lib/client/bridge-connection';
+import {
+	CREW_FEDERATION_MAX_FRAME_BYTES,
+	CREW_MIRROR_REQUEST_TYPE,
+	CREW_MIRROR_RESULT_TYPE,
+} from '../../../../shared/crew/types';
+
+async function startRawWsServer(
+	onClientMessage: (sendRaw: (payload: string | Buffer) => void, rawMsg: string) => void
+): Promise<{ port: number; close: () => Promise<void> }> {
+	const wss = new WebSocketServer({ host: '127.0.0.1', port: 0, maxPayload: 32 * 1024 * 1024 });
+	await new Promise<void>((resolve) => wss.once('listening', resolve));
+	const addr = wss.address();
+	const port = typeof addr === 'object' && addr ? addr.port : 0;
+
+	wss.on('connection', (socket) => {
+		socket.on('message', (data) => {
+			onClientMessage((payload) => socket.send(payload), data.toString());
+		});
+	});
+
+	return {
+		port,
+		close: () =>
+			new Promise<void>((resolve) => {
+				for (const client of wss.clients) client.terminate();
+				wss.close(() => resolve());
+			}),
+	};
+}
+
+describe('BridgeConnection Crew mirror pre-parse 256 KB ceiling (SEC-05)', () => {
+	const cleanups: Array<() => Promise<void>> = [];
+
+	afterEach(async () => {
+		while (cleanups.length > 0) {
+			const fn = cleanups.pop();
+			if (fn) await fn();
+		}
+	});
+
+	it('rejects >256 KB crew_mirror_result frames with >2 KB leading padding strictly BEFORE JSON.parse', async () => {
+		const server = await startRawWsServer((sendRaw, rawMsg) => {
+			const req = JSON.parse(rawMsg) as { type: string; requestId?: string };
+			if (req.type === CREW_MIRROR_REQUEST_TYPE) {
+				// Place >2 KB of leading keys/padding before "type":"crew_mirror_result"
+				const leadingPad = ' '.repeat(2048);
+				const filler = 'x'.repeat(CREW_FEDERATION_MAX_FRAME_BYTES + 4096);
+				const oversizedFrame = `{"pad":"${leadingPad}","type":"${CREW_MIRROR_RESULT_TYPE}","requestId":"${req.requestId}","blob":"${filler}"}`;
+				sendRaw(Buffer.from(oversizedFrame, 'utf8'));
+			}
+		});
+		cleanups.push(server.close);
+
+		const conn = new BridgeConnection({
+			endpoint: { port: server.port, token: 'tok', cliSecret: 'sec' },
+			timeoutMs: 2000,
+		});
+		await conn.connect();
+		cleanups.push(async () => conn.disconnect());
+
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		try {
+			await expect(
+				conn.sendCommand(
+					{ type: CREW_MIRROR_REQUEST_TYPE, maxTasks: 8, includeRoster: false },
+					CREW_MIRROR_RESULT_TYPE,
+					2000
+				)
+			).rejects.toThrow(/pre-parse limit/i);
+
+			// JSON.parse must NEVER have been called on the oversized Crew mirror frame
+			for (const call of parseSpy.mock.calls) {
+				const arg = String(call[0] ?? '');
+				expect(arg.length).toBeLessThanOrEqual(CREW_FEDERATION_MAX_FRAME_BYTES);
+			}
+		} finally {
+			parseSpy.mockRestore();
+		}
+	});
+
+	it('rejects >256 KB frames pre-parse when mixed requests are pending and crew_mirror_result appears past byte 512', async () => {
+		const server = await startRawWsServer((sendRaw, rawMsg) => {
+			const req = JSON.parse(rawMsg) as { type: string; requestId?: string };
+			if (req.type === CREW_MIRROR_REQUEST_TYPE) {
+				const leadingKey = 'a'.repeat(3000);
+				const filler = 'y'.repeat(CREW_FEDERATION_MAX_FRAME_BYTES + 2048);
+				const frame = `{"leading":"${leadingKey}","type":"${CREW_MIRROR_RESULT_TYPE}","requestId":"${req.requestId}","data":"${filler}"}`;
+				sendRaw(Buffer.from(frame, 'utf8'));
+			}
+		});
+		cleanups.push(server.close);
+
+		const conn = new BridgeConnection({
+			endpoint: { port: server.port, token: 'tok', cliSecret: 'sec' },
+			timeoutMs: 2000,
+		});
+		await conn.connect();
+		cleanups.push(async () => conn.disconnect());
+
+		// Also queue a non-Crew pending request so onlyPendingCrewMirror is false
+		const otherPending = conn.sendCommand({ type: 'ping' }, 'pong', 2000).catch(() => null);
+
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		try {
+			await expect(
+				conn.sendCommand(
+					{ type: CREW_MIRROR_REQUEST_TYPE, maxTasks: 4, includeRoster: false },
+					CREW_MIRROR_RESULT_TYPE,
+					2000
+				)
+			).rejects.toThrow(/pre-parse limit/i);
+
+			for (const call of parseSpy.mock.calls) {
+				const arg = String(call[0] ?? '');
+				expect(arg.length).toBeLessThanOrEqual(CREW_FEDERATION_MAX_FRAME_BYTES);
+			}
+		} finally {
+			parseSpy.mockRestore();
+			conn.disconnect();
+			await otherPending;
+		}
+	});
+});

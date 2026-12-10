@@ -343,4 +343,172 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		);
 		expect(typeof isDesktopOnlyChannel).toBe('function');
 	});
+
+	it('hardens against depth-17 __proto__ pollution, 15,000-level nested JSON DoS, and arbitrary property injection', () => {
+		// Depth-17 nested __proto__ payload must fail closed and never pollute Object.prototype
+		let deepObj: Record<string, unknown> = {};
+		let cur = deepObj;
+		for (let i = 0; i < 18; i++) {
+			const next: Record<string, unknown> = {};
+			cur.nested = next;
+			cur = next;
+		}
+		Object.defineProperty(cur, '__proto__', {
+			value: { pollutedByDepth17: true },
+			enumerable: true,
+			configurable: true,
+		});
+		const deepFrame = JSON.stringify({
+			tasks: [
+				{
+					...makeValidPayload().tasks[0],
+					extraEvilField: 'should-be-dropped',
+					deepPayload: deepObj,
+				},
+			],
+			roster: [
+				{
+					id: 'neckbeard',
+					displayName: 'NeckBeard',
+					handle: 'neckbeard',
+					injectedField: 'drop-me',
+				},
+			],
+			alerts: [
+				{
+					alertId: 'a-1',
+					runOrSliceKey: 's-1',
+					personaId: 'neckbeard',
+					workspaceId: 'ws-1',
+					severity: 'warning',
+					triggeredRules: ['iqr_outlier'],
+					injectedAlertProp: 'drop-me',
+				},
+			],
+			graphsByTaskId: {
+				'task-1': {
+					taskId: 'task-1',
+					evilGraphProp: 'drop-me',
+					nodes: [
+						{
+							id: 'n-1',
+							displayName: 'Node 1',
+							evilNodeProp: 'drop-me',
+						},
+					],
+					edges: [
+						{
+							id: 'e-1',
+							fromNodeId: 'n-1',
+							toNodeId: 'n-1',
+							label: 'loop',
+							evilEdgeProp: 'drop-me',
+						},
+					],
+				},
+			},
+		});
+
+		const res = parseRawCrewMirrorFrame('peer-sec', 'studio-mac', deepFrame);
+		expect(res.accepted).toBe(true);
+		expect(({} as Record<string, unknown>).pollutedByDepth17).toBeUndefined();
+		if (res.accepted) {
+			expect('extraEvilField' in res.snapshot.tasks[0]).toBe(false);
+			expect('deepPayload' in res.snapshot.tasks[0]).toBe(false);
+			expect('injectedField' in res.snapshot.roster[0]).toBe(false);
+			expect('injectedAlertProp' in res.snapshot.alerts[0]).toBe(false);
+			const g = res.snapshot.graphsByTaskId['peer:peer-sec:task-1'];
+			expect('evilGraphProp' in g).toBe(false);
+			expect('evilNodeProp' in g.nodes[0]).toBe(false);
+			expect('evilEdgeProp' in g.edges[0]).toBe(false);
+		}
+
+		// 15,000-level nested JSON (<256 KB) must fail closed without throwing RangeError
+		const nested15k = '{"a":'.repeat(15_000) + '1' + '}'.repeat(15_000);
+		expect(Buffer.byteLength(nested15k, 'utf8')).toBeLessThan(CREW_FEDERATION_MAX_FRAME_BYTES);
+		const nestedRes = parseRawCrewMirrorFrame('peer-sec', 'studio-mac', nested15k);
+		expect(nestedRes.accepted).toBe(false);
+		if (!nestedRes.accepted) {
+			expect(nestedRes.reason).toBe('invalid_json');
+		}
+	});
+
+	it('rate-limits invalid-frame floods pre-parse at 1 Hz/peer and 4 Hz aggregate', () => {
+		let nowMs = 1_700_000_000_000;
+		const mirror = new FederationCrewMirror({ now: () => nowMs });
+		const parseSpy = vi.spyOn(JSON, 'parse');
+		try {
+			// First invalid JSON frame consumes the peer + aggregate rate budget
+			const first = mirror.ingestRawFrame('peer-flood', 'evil-host', '{not-valid-json');
+			expect(first.accepted).toBe(false);
+			if (!first.accepted) expect(first.reason).toBe('invalid_json');
+			const callsAfterFirst = parseSpy.mock.calls.length;
+
+			// Immediate second invalid frame from same peer (<1000ms) is throttled BEFORE JSON.parse
+			nowMs += 50;
+			const second = mirror.ingestRawFrame('peer-flood', 'evil-host', '{still-bad');
+			expect(second.accepted).toBe(false);
+			if (!second.accepted) expect(second.reason).toBe('throttled_peer');
+			expect(parseSpy.mock.calls.length).toBe(callsAfterFirst);
+
+			// Immediate invalid frame from another peer (<250ms) is throttled_aggregate BEFORE JSON.parse
+			nowMs += 50;
+			const other = mirror.ingestRawFrame('peer-other', 'evil-host-2', '{still-bad');
+			expect(other.accepted).toBe(false);
+			if (!other.accepted) expect(other.reason).toBe('throttled_aggregate');
+			expect(parseSpy.mock.calls.length).toBe(callsAfterFirst);
+		} finally {
+			parseSpy.mockRestore();
+		}
+	});
+
+	it('drops all graphs when tasks is empty, sanitizes prefixed graph taskIds, and scrubs remote error messages', async () => {
+		// When tasks is empty, clampGraphs must drop ALL graphs
+		const emptyTasksFrame = JSON.stringify({
+			tasks: [],
+			graphsByTaskId: {
+				'peer:peer-x:evil\u202Etask': {
+					taskId: 'peer:peer-x:evil\u202Etask',
+					nodes: [{ id: 'n1', displayName: 'N1' }],
+					edges: [],
+				},
+				'orphan-task': {
+					taskId: 'orphan-task',
+					nodes: [{ id: 'n2', displayName: 'N2' }],
+					edges: [],
+				},
+			},
+		});
+		const emptyRes = parseRawCrewMirrorFrame('peer-x', 'host-x', emptyTasksFrame);
+		expect(emptyRes.accepted).toBe(true);
+		if (emptyRes.accepted) {
+			expect(Object.keys(emptyRes.snapshot.graphsByTaskId)).toEqual([]);
+		}
+
+		// Remote result.error.message containing bidi overrides, control chars, and secrets is scrubbed
+		const mirror = new FederationCrewMirror({ now: () => 1_700_000_000_000 });
+		const fakeClient = {
+			crewMirror: {
+				getSnapshot: vi.fn(async () => ({
+					ok: false as const,
+					error: {
+						code: 'internal' as const,
+						message:
+							'Auth failed \u202E\u0007 for /Users/victim/secret token ' + ['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'),
+					},
+				})),
+			},
+		} as unknown as MaestroClient;
+		const snap = await mirror.pollPeer({
+			peerId: 'peer-err',
+			hostLabel: 'remote-host',
+			connection: 'connected',
+			client: fakeClient,
+		});
+		expect(snap?.error).toBeDefined();
+		expect(snap?.error).not.toContain('\u202E');
+		expect(snap?.error).not.toContain('\u0007');
+		expect(snap?.error).not.toContain('/Users/victim/secret');
+		expect(snap?.error).not.toContain(['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'));
+	});
 });

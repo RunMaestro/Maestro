@@ -17,7 +17,7 @@ import * as crypto from 'crypto';
 import * as os from 'os';
 import { FORBIDDEN_CREW_DTO_KEYS } from '../../shared/crew/constants';
 import { redactSecrets } from '../../shared/redactSecrets';
-import { sanitizeUntrustedText } from './path-safety';
+import { MAX_WALK_DEPTH, PROTO_POLLUTION_KEYS, sanitizeUntrustedText } from './path-safety';
 
 // ---------------------------------------------------------------------------
 // Constants & Placeholders
@@ -315,7 +315,7 @@ export function redactCrewPayload<T>(
 	let totalRedactions = 0;
 	const seen = new WeakMap<object, unknown>();
 
-	const walk = (value: unknown, inheritedSeed: string, parentKey?: string): unknown => {
+	const walk = (value: unknown, inheritedSeed: string, parentKey?: string, depth = 0): unknown => {
 		if (value === null || value === undefined) return value;
 
 		if (typeof value === 'string') {
@@ -342,6 +342,11 @@ export function redactCrewPayload<T>(
 
 		if (typeof value !== 'object') return value;
 
+		if (depth >= MAX_WALK_DEPTH) {
+			totalRedactions += 1;
+			return Array.isArray(value) ? [] : {};
+		}
+
 		if (seen.has(value)) {
 			return seen.get(value);
 		}
@@ -350,7 +355,7 @@ export function redactCrewPayload<T>(
 			const outArr: unknown[] = [];
 			seen.set(value, outArr);
 			for (const item of value) {
-				outArr.push(walk(item, inheritedSeed));
+				outArr.push(walk(item, inheritedSeed, undefined, depth + 1));
 			}
 			return outArr;
 		}
@@ -369,18 +374,24 @@ export function redactCrewPayload<T>(
 		seen.set(value, outObj);
 
 		for (const [key, entry] of Object.entries(record)) {
-			// Defense in depth: never allow workspace_root_canonical to cross any boundary (INV-13).
-			if (FORBIDDEN_CREW_DTO_KEYS.includes(key)) {
+			// Defense in depth: never allow prototype pollution keys or workspace_root_canonical
+			// to cross any boundary (INV-13).
+			if (PROTO_POLLUTION_KEYS.has(key) || FORBIDDEN_CREW_DTO_KEYS.includes(key)) {
 				totalRedactions += 1;
 				continue;
 			}
-			outObj[key] = walk(entry, localSeed, key);
+			Object.defineProperty(outObj, key, {
+				value: walk(entry, localSeed, key, depth + 1),
+				enumerable: true,
+				writable: true,
+				configurable: true,
+			});
 		}
 
 		return outObj;
 	};
 
-	const data = walk(payload, options.workspaceHashSeed ?? '') as T;
+	const data = walk(payload, options.workspaceHashSeed ?? '', undefined, 0) as T;
 	return {
 		data,
 		redactionCount: totalRedactions,

@@ -27,6 +27,41 @@ import { MaestroNotRunningError } from './not-running';
 
 const CONNECT_TIMEOUT_MS = 5000;
 const DEFAULT_COMMAND_TIMEOUT_MS = 10000;
+const CREW_MIRROR_RESULT_NEEDLE = Buffer.from(CREW_MIRROR_RESULT_TYPE, 'utf8');
+
+/**
+ * Full-buffer raw byte scan for `CREW_MIRROR_RESULT_TYPE` that never allocates a 32 MiB
+ * string or concatenated buffer and catches matches even past 512 bytes of leading padding
+ * or split across `Buffer[]` chunk boundaries.
+ */
+function rawWsDataContainsNeedle(data: WebSocket.RawData, needle: Buffer): boolean {
+	if (Buffer.isBuffer(data)) {
+		return data.indexOf(needle) !== -1;
+	}
+	if (Array.isArray(data)) {
+		const overlapLen = Math.max(0, needle.byteLength - 1);
+		let prevTail: Buffer | null = null;
+		for (const chunk of data) {
+			if (chunk.indexOf(needle) !== -1) return true;
+			if (prevTail && overlapLen > 0 && chunk.byteLength > 0) {
+				const boundary = Buffer.concat([
+					prevTail,
+					chunk.subarray(0, Math.min(chunk.byteLength, overlapLen)),
+				]);
+				if (boundary.indexOf(needle) !== -1) return true;
+			}
+			if (chunk.byteLength > 0 && overlapLen > 0) {
+				const tailStart = Math.max(0, chunk.byteLength - overlapLen);
+				prevTail = chunk.subarray(tailStart);
+			}
+		}
+		return false;
+	}
+	if (data instanceof ArrayBuffer) {
+		return Buffer.from(data).indexOf(needle) !== -1;
+	}
+	return String(data).includes(CREW_MIRROR_RESULT_TYPE);
+}
 
 /**
  * Thrown when the running app echoes a command back unhandled - i.e. it does
@@ -373,23 +408,27 @@ export class BridgeConnection {
 						? data.byteLength
 						: Buffer.byteLength(String(data), 'utf8');
 			if (rawByteLength > CREW_FEDERATION_MAX_FRAME_BYTES) {
-				const head = Buffer.isBuffer(data)
-					? data.subarray(0, 512).toString('utf8')
-					: Array.isArray(data)
-						? Buffer.concat(data, Math.min(rawByteLength, 512)).toString('utf8')
-						: data instanceof ArrayBuffer
-							? Buffer.from(data, 0, Math.min(rawByteLength, 512)).toString('utf8')
-							: String(data).slice(0, 512);
-				if (head.includes(CREW_MIRROR_RESULT_TYPE)) {
-					for (const [reqId, pending] of this.pendingRequests) {
-						if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
-							clearTimeout(pending.timeout);
-							this.pendingRequests.delete(reqId);
-							pending.reject(
-								new Error(
-									`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
-								)
-							);
+				let hasPendingCrewMirror = false;
+				let onlyPendingCrewMirror = this.pendingRequests.size > 0;
+				for (const [, pending] of this.pendingRequests) {
+					if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
+						hasPendingCrewMirror = true;
+					} else {
+						onlyPendingCrewMirror = false;
+					}
+				}
+				if (onlyPendingCrewMirror || rawWsDataContainsNeedle(data, CREW_MIRROR_RESULT_NEEDLE)) {
+					if (hasPendingCrewMirror) {
+						for (const [reqId, pending] of this.pendingRequests) {
+							if (pending.expectedType === CREW_MIRROR_RESULT_TYPE) {
+								clearTimeout(pending.timeout);
+								this.pendingRequests.delete(reqId);
+								pending.reject(
+									new Error(
+										`Crew mirror frame (${rawByteLength} bytes) exceeds ${CREW_FEDERATION_MAX_FRAME_BYTES} byte pre-parse limit`
+									)
+								);
+							}
 						}
 					}
 					return;
