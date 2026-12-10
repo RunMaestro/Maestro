@@ -228,6 +228,14 @@ export class PeerMirrorService {
 	private turnTimer: unknown = null;
 	private readonly transcriptCache = new Map<string, LogEntryRecord[]>();
 	/**
+	 * When each tab's cached transcript (key `peerId` NUL `liveTurnKey`) or a whole peer's (key
+	 * `peerId`) was last dropped, as a count of drops (`transcriptDrops`). A read that started before
+	 * a drop of its tab or peer is behind the host: it neither clears the tab's stale mark nor fills
+	 * the cache, so a turn that ended while it was out is read again (#2291).
+	 */
+	private readonly transcriptDroppedAt = new Map<string, number>();
+	private transcriptDrops = 0;
+	/**
 	 * Each mirrored agent's History as the host last sent it, by `peerId` NUL `agentId`, with when it
 	 * was read. Dropped when the host says it wrote the agent's History, when a turn of the agent
 	 * ends, and for the whole peer on a reload, so the next read is fresh; a read from a host that
@@ -376,9 +384,17 @@ export class PeerMirrorService {
 			this.transcriptCache.set(cacheKey, cached);
 			return cached;
 		}
+		const readFrom = this.transcriptDrops;
 		const read = await client.tabs.transcript(agentId, tabId, { tail });
 		if (!read.ok) throw new Error(`Peer "${peerId}": ${read.error.message}`);
-		if (!entry.dropped) {
+		// A turn that ended (or a resync) while the read was out made what it read stale: keep the mark
+		// and leave the cache empty, so the next read goes to the host for the newer entries.
+		const behind =
+			Math.max(
+				this.transcriptDroppedAt.get(peerId) ?? 0,
+				this.transcriptDroppedAt.get(`${peerId}\u0000${liveTurnKey(agentId, tabId)}`) ?? 0
+			) > readFrom;
+		if (!entry.dropped && !behind) {
 			entry.state = clearTabStale(entry.state, agentId, tabId);
 			this.transcriptCache.delete(cacheKey);
 			this.transcriptCache.set(cacheKey, read.value);
@@ -633,6 +649,7 @@ export class PeerMirrorService {
 		}
 		this.turnBuffer.clear();
 		this.transcriptCache.clear();
+		this.transcriptDroppedAt.clear();
 		this.historyCache.clear();
 		const entries = [...this.entries.values()];
 		this.entries.clear();
@@ -991,14 +1008,22 @@ export class PeerMirrorService {
 	}
 
 	private forgetTranscript(entry: PeerEntry, agentId: string, tabId: string): void {
-		const prefix = `${entry.state.peerId}\u0000${liveTurnKey(agentId, tabId)}\u0000`;
+		const tabKey = `${entry.state.peerId}\u0000${liveTurnKey(agentId, tabId)}`;
+		this.transcriptDroppedAt.set(tabKey, ++this.transcriptDrops);
+		const prefix = `${tabKey}\u0000`;
 		for (const key of [...this.transcriptCache.keys()]) {
 			if (key.startsWith(prefix)) this.transcriptCache.delete(key);
 		}
 	}
 
 	private forgetTranscripts(entry: PeerEntry): void {
-		const prefix = `${entry.state.peerId}\u0000`;
+		const peerId = entry.state.peerId;
+		const prefix = `${peerId}\u0000`;
+		// The peer's mark covers its tabs from here on.
+		for (const key of [...this.transcriptDroppedAt.keys()]) {
+			if (key.startsWith(prefix)) this.transcriptDroppedAt.delete(key);
+		}
+		this.transcriptDroppedAt.set(peerId, ++this.transcriptDrops);
 		for (const key of [...this.transcriptCache.keys()]) {
 			if (key.startsWith(prefix)) this.transcriptCache.delete(key);
 		}
