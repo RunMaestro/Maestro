@@ -426,6 +426,9 @@ export class CrewService {
 		this.ledgerReader = new CrewLedgerReader({ configDirOverride: configDir });
 		this.sessionTap = new MaestroSessionTap({
 			statsDbPath: options.statsDbPath,
+			statsDbAllowedRoot:
+				this.explicitUserDataDir ??
+				(options.statsDbPath ? path.dirname(path.resolve(options.statsDbPath)) : undefined),
 			callbacks: options.tapCallbacks,
 			onAttribution: (attr) => {
 				if (this.cacheDb.isOpen()) {

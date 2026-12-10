@@ -53,12 +53,17 @@ import {
 	type CrewTaskSession,
 	type CrewWatchdogRuleId,
 } from '../../shared/crew/types';
-import { FORBIDDEN_CREW_DTO_KEYS } from '../../shared/crew/constants';
+import { FORBIDDEN_CREW_DTO_KEYS, isRegulatedEnclaveValues } from '../../shared/crew/constants';
 import { serializedJsonByteLength } from '../../shared/jsonUtils';
 import type { MaestroClient } from '../../shared/maestro-lib/client/types';
 import type { PeerMirrorConnection } from '../../shared/maestro-lib/client/peer-mirror';
 import { redactCrewPayload, redactCrewText } from './dlp-redactor';
-import { parseSafeJson, PROTO_POLLUTION_KEYS, sanitizeUntrustedText } from './path-safety';
+import {
+	MAX_WALK_DEPTH,
+	parseSafeJson,
+	PROTO_POLLUTION_KEYS,
+	sanitizeUntrustedText,
+} from './path-safety';
 
 // ---------------------------------------------------------------------------
 // Constants
@@ -75,6 +80,8 @@ const FORBIDDEN_KEY_SET: ReadonlySet<string> = new Set<string>([
 ]);
 
 const STRIP_MAX_DEPTH = 16;
+const MAX_REMOTE_AVATAR_BYTES = 64 * 1024;
+const SAFE_REMOTE_RASTER_AVATAR_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i;
 
 const ALLOWED_PROVENANCE = new Set<CrewDataProvenance>([
 	'crew_ledger',
@@ -253,26 +260,76 @@ function stripForbiddenKeysDeep(value: unknown, depth = 0): unknown {
 	return out;
 }
 
+const ENVELOPE_COLLECTION_KEYS: ReadonlySet<string> = new Set([
+	'tasks',
+	'roster',
+	'alerts',
+	'graphsByTaskId',
+]);
+
 /**
- * Floor #7 Enclave & Compliance Posture Wall:
- * Returns `true` if a record carries a non-null `enclave_id` / `enclaveId` or a
- * non-commercial `compliance_posture` / `compliancePosture` (e.g. `itar`, `hipaa`, `cui`,
- * `fedramp`, `airgap`, `govcloud`), and MUST be quarantined.
+ * Floor #7 Enclave & Compliance Posture Wall (SEC-08):
+ * Recursively inspects a record and all nested objects/arrays up to `MAX_WALK_DEPTH`.
+ * Returns `true` (quarantined) if ANY level carries a non-empty `enclave_id` / `enclaveId`,
+ * any `compliance_posture` / `compliancePosture` not strictly equal to `'commercial'`
+ * (failing closed on unknown or non-string values), or exceeds `MAX_WALK_DEPTH`.
  */
-export function isRegulatedEnclaveRecord(record: unknown): boolean {
-	if (!isPlainRecord(record)) return false;
-	const rawEnclave = record.enclaveId ?? record.enclave_id;
-	if (typeof rawEnclave === 'string' && rawEnclave.trim().length > 0) {
+export function isRegulatedEnclaveRecord(
+	record: unknown,
+	depth = 0,
+	seen: WeakSet<object> = new WeakSet(),
+	skipTopLevelKeys?: ReadonlySet<string>
+): boolean {
+	if (record === null || typeof record !== 'object') return false;
+	if (depth >= MAX_WALK_DEPTH) return true;
+	if (seen.has(record)) return false;
+	seen.add(record);
+
+	if (Array.isArray(record)) {
+		for (const item of record) {
+			if (isRegulatedEnclaveRecord(item, depth + 1, seen)) return true;
+		}
+		return false;
+	}
+
+	const rec = record as Record<string, unknown>;
+	const hasEnclaveCamel = Object.prototype.hasOwnProperty.call(rec, 'enclaveId');
+	const hasEnclaveSnake = Object.prototype.hasOwnProperty.call(rec, 'enclave_id');
+	const hasPostureCamel = Object.prototype.hasOwnProperty.call(rec, 'compliancePosture');
+	const hasPostureSnake = Object.prototype.hasOwnProperty.call(rec, 'compliance_posture');
+
+	if (
+		hasEnclaveCamel &&
+		isRegulatedEnclaveValues(undefined, rec.enclaveId, { posturePresent: false })
+	) {
 		return true;
 	}
-	if (rawEnclave !== undefined && rawEnclave !== null && rawEnclave !== '') {
+	if (
+		hasEnclaveSnake &&
+		isRegulatedEnclaveValues(undefined, rec.enclave_id, { posturePresent: false })
+	) {
 		return true;
 	}
-	const rawPosture = record.compliancePosture ?? record.compliance_posture;
-	if (typeof rawPosture === 'string') {
-		const norm = rawPosture.trim().toLowerCase();
-		if (norm.length > 0 && norm !== 'commercial') {
-			return true;
+	if (
+		hasPostureCamel &&
+		rec.compliancePosture !== undefined &&
+		isRegulatedEnclaveValues(rec.compliancePosture, undefined, { posturePresent: true })
+	) {
+		return true;
+	}
+	if (
+		hasPostureSnake &&
+		rec.compliance_posture !== undefined &&
+		isRegulatedEnclaveValues(rec.compliance_posture, undefined, { posturePresent: true })
+	) {
+		return true;
+	}
+
+	for (const key of Object.keys(rec)) {
+		if (depth === 0 && skipTopLevelKeys?.has(key)) continue;
+		const child = rec[key];
+		if (child !== null && typeof child === 'object') {
+			if (isRegulatedEnclaveRecord(child, depth + 1, seen)) return true;
 		}
 	}
 	return false;
@@ -436,7 +493,12 @@ function sanitizeRemotePersona(rawPersona: Record<string, unknown>): CrewPersona
 		pushbackDomain: sanitizeLabel(rawPersona.pushbackDomain, '', 64),
 		alterEgos: sanitizeRemoteAlterEgos(rawPersona.alterEgos),
 		activeAlterEgoId: sanitizeNullableLabel(rawPersona.activeAlterEgoId, 48),
-		avatarDataUrl: typeof rawPersona.avatarDataUrl === 'string' ? rawPersona.avatarDataUrl : null,
+		avatarDataUrl:
+			typeof rawPersona.avatarDataUrl === 'string' &&
+			rawPersona.avatarDataUrl.length <= MAX_REMOTE_AVATAR_BYTES &&
+			SAFE_REMOTE_RASTER_AVATAR_RE.test(rawPersona.avatarDataUrl)
+				? rawPersona.avatarDataUrl
+				: null,
 		accentColor: sanitizeLabel(rawPersona.accentColor, '', 32),
 		installed: rawPersona.installed === true,
 		hired: rawPersona.hired === true,
@@ -693,8 +755,9 @@ export function sanitizeCrewMirrorPayload(
 
 	let quarantinedEnclaveCount = 0;
 
-	// Whole-snapshot enclave quarantine check
-	if (isRegulatedEnclaveRecord(rawPayload)) {
+	// Whole-snapshot enclave quarantine check (inspect top-level envelope metadata recursively;
+	// per-item collections `tasks`/`roster`/`alerts`/`graphsByTaskId` are filtered individually below)
+	if (isRegulatedEnclaveRecord(rawPayload, 0, new WeakSet(), ENVELOPE_COLLECTION_KEYS)) {
 		return {
 			peerId: cleanPeerId,
 			hostLabel: cleanHostLabel,

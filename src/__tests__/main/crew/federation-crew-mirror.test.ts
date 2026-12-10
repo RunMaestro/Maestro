@@ -15,6 +15,7 @@ import { CREW_FEDERATION_IPC_CHANNELS } from '../../../shared/crew/ipc';
 import {
 	buildLocalCrewMirrorEgressPayload,
 	FederationCrewMirror,
+	isRegulatedEnclaveRecord,
 	parseRawCrewMirrorFrame,
 } from '../../../main/crew/federation-crew-mirror';
 import { CrewService } from '../../../main/crew/crew-service';
@@ -510,5 +511,71 @@ describe('FederationCrewMirror (Floor #7 P0)', () => {
 		expect(snap?.error).not.toContain('\u0007');
 		expect(snap?.error).not.toContain('/Users/victim/secret');
 		expect(snap?.error).not.toContain(['sk', 'ant', 'api03', 'secretsecretsecretsecret'].join('-'));
+	});
+
+	it('restricts remote avatarDataUrl to raster png/webp <= 64 KiB and enforces unified recursive regulated enclave detection (SEC-07/SEC-08)', () => {
+		const validPng = 'data:image/png;base64,iVBORw0KGgo=';
+		const oversizedPng = `data:image/png;base64,${'A'.repeat(70 * 1024)}`;
+		const svgAvatar = 'data:image/svg+xml;base64,PHN2ZyBvbmxvYWQ9ImFsZXJ0KDEpIj48L3N2Zz4=';
+
+		const frame = JSON.stringify({
+			tasks: [
+				makeValidPayload().tasks[0],
+				// Nested enclave metadata inside a task must be caught recursively
+				{
+					...makeValidPayload().tasks[0],
+					taskId: 'nested-itar',
+					meta: { deep: { enclave_id: 'itar-deep-01' } },
+				},
+				// Commercial posture with non-empty enclave_id must be quarantined
+				{
+					...makeValidPayload().tasks[0],
+					taskId: 'comm-with-enclave',
+					compliance_posture: 'commercial',
+					enclave_id: 'enclave-sneaky',
+				},
+				// Unknown / non-string compliance posture fails closed
+				{
+					...makeValidPayload().tasks[0],
+					taskId: 'unknown-posture',
+					compliance_posture: 'govcloud',
+				},
+				{
+					...makeValidPayload().tasks[0],
+					taskId: 'nonstring-posture',
+					compliance_posture: 42,
+				},
+			],
+			roster: [
+				{ id: 'p_ok', displayName: 'Ok', handle: 'ok', avatarDataUrl: validPng },
+				{ id: 'p_svg', displayName: 'Svg', handle: 'svg', avatarDataUrl: svgAvatar },
+				{ id: 'p_big', displayName: 'Big', handle: 'big', avatarDataUrl: oversizedPng },
+			],
+		});
+
+		const res = parseRawCrewMirrorFrame('peer-enclave', 'host-e', frame);
+		expect(res.accepted).toBe(true);
+		if (res.accepted) {
+			expect(res.snapshot.tasks).toHaveLength(1);
+			expect(res.snapshot.quarantinedEnclaveCount).toBe(4);
+			expect(res.snapshot.roster.find((p) => p.id === 'p_ok')?.avatarDataUrl).toBe(validPng);
+			expect(res.snapshot.roster.find((p) => p.id === 'p_svg')?.avatarDataUrl).toBeNull();
+			expect(res.snapshot.roster.find((p) => p.id === 'p_big')?.avatarDataUrl).toBeNull();
+		}
+
+		// Direct unit checks on unified isRegulatedEnclaveRecord()
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'itar' })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'cui' })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'fedramp' })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'airgap' })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'govcloud' })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'unknown_regime' })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'commercial', enclave_id: 'e1' })).toBe(
+			true
+		);
+		expect(isRegulatedEnclaveRecord({ nested: [{ compliancePosture: 'cui' }] })).toBe(true);
+		expect(isRegulatedEnclaveRecord({ compliance_posture: 'commercial', enclave_id: null })).toBe(
+			false
+		);
 	});
 });

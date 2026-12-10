@@ -1109,7 +1109,10 @@ export class CrewSetupService {
 
 		// 7. Optional Crew Desktop ledger.db (informational ONLY; never marks setup incomplete)
 		const ledgerPath = path.join(this.configDir, 'ledger.db');
-		const ledgerDbPresent = validateSqliteDatabasePath(ledgerPath, { mustExist: true }).ok;
+		const ledgerDbPresent = validateSqliteDatabasePath(ledgerPath, {
+			allowedRoot: this.configDir,
+			mustExist: true,
+		}).ok;
 
 		const ready = missingComponents.every((m) => !m.required);
 

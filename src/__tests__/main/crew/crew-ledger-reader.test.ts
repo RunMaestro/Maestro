@@ -310,9 +310,9 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 		expect(tcVerified?.vvContributed).toBe(6.5);
 		expect(tcPending?.vvContributed).toBe(0.0);
 
-		// Canon decision matched via owner_slug
-		expect(commercial.canonDecisions).toHaveLength(1);
-		expect(commercial.canonDecisions[0].ownerSlug).toBe('edgelord');
+		// Untagged canon_decisions and harness_sessions_cache are withheld when regulated teams exist (SEC-08)
+		expect(commercial.canonDecisions).toHaveLength(0);
+		expect(commercial.harnessSessionsCache).toHaveLength(0);
 
 		// Explicit enclave query sees ONLY that enclave compartment (never commercial)
 		const enclaveSnap = reader.readSnapshot({ enclaveId: 'enclave-cmmc-01' });
@@ -366,6 +366,82 @@ describe('CrewLedgerReader (Source A1 Ingestor)', () => {
 			expect(snap.ledgerStatus).toBe('unsafe-path');
 		} finally {
 			fs.rmSync(outside, { recursive: true, force: true });
+		}
+	});
+
+	it('fails closed on itar/cui/fedramp/airgap/govcloud/unknown postures and non-empty enclave_id with commercial posture, and gates canon/harness tables (SEC-08)', () => {
+		createFixtureLedgerDb(ledgerPath, 'WAL');
+		const db = new Database(ledgerPath);
+		try {
+			// Add teams for every regulated posture + unknown posture + commercial-with-enclave_id
+			const extraTeams: Array<[string, string, string, string | null]> = [
+				['team-itar', 'ITAR Team', 'itar', null],
+				['team-cui', 'CUI Team', 'cui', null],
+				['team-fedramp', 'FedRAMP Team', 'fedramp', null],
+				['team-airgap', 'Airgap Team', 'airgap', null],
+				['team-govcloud', 'GovCloud Team', 'govcloud', null],
+				['team-unknown', 'Unknown Posture Team', 'future_classified', null],
+				['team-comm-enclave', 'Commercial With Enclave', 'commercial', 'enclave-hidden-01'],
+			];
+			for (const [tid, name, posture, enclave] of extraTeams) {
+				db.prepare(`INSERT INTO teams VALUES (?, ?, ?, '["edgelord"]', ?)`).run(
+					tid,
+					name,
+					posture,
+					enclave
+				);
+				db.prepare(
+					`INSERT INTO efforts VALUES (
+						?, ?, 'defense', 'on_track', 'Secret', '/tmp/sec', 'Sec',
+						100, 10, 100, 100, 0, 0, 5, 'edgelord', 'claude-code',
+						'v1', 'verified', ?, 1700000000000, 1700000200000
+					)`
+				).run(`eff-${tid}`, `SECRET-${tid}`, tid);
+			}
+			// Add effort_id column to canon_decisions and tag one commercial, one regulated
+			db.exec(`ALTER TABLE canon_decisions ADD COLUMN effort_id TEXT`);
+			db.prepare(
+				`INSERT INTO canon_decisions VALUES ('canon-comm', 'Commercial Canon', 'neckbeard', 'Safe', 'active', 1700000060000, 'eff-comm')`
+			).run();
+			db.prepare(
+				`INSERT INTO canon_decisions VALUES ('canon-cmmc', 'Classified Canon', 'edgelord', 'Secret', 'active', 1700000060000, 'eff-cmmc')`
+			).run();
+		} finally {
+			db.close();
+		}
+
+		reader = new CrewLedgerReader({ configDirOverride: tempDir });
+		const commercial = reader.readSnapshot();
+		expect(commercial.ledgerStatus).toBe('connected');
+		// Only eff-comm survives; all 8 regulated teams/efforts are withheld
+		expect(commercial.efforts.map((e) => e.effortId)).toEqual(['eff-comm']);
+		expect(commercial.regulatedEffortsWithheldCount).toBe(8);
+		expect(commercial.teams.map((t) => t.teamId)).toEqual(['team-comm']);
+		// Only explicitly commercial-tagged canon decision survives; untagged and regulated are withheld
+		expect(commercial.canonDecisions.map((c) => c.canonId)).toEqual(['canon-comm']);
+		expect(JSON.stringify(commercial)).not.toContain('Classified Canon');
+		expect(JSON.stringify(commercial)).not.toContain('SECRET-team-');
+
+		// Enclave query sees ONLY its tagged canon decision
+		const enclaveSnap = reader.readSnapshot({ enclaveId: 'enclave-cmmc-01' });
+		expect(enclaveSnap.canonDecisions.map((c) => c.canonId)).toEqual(['canon-cmmc']);
+
+		// Pure commercial ledger (zero regulated teams) preserves untagged canon_decisions & harness_sessions_cache
+		const pureDir = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-pure-comm-'));
+		try {
+			const pureDbPath = path.join(pureDir, 'ledger.db');
+			createFixtureLedgerDb(pureDbPath, 'WAL');
+			const pdb = new Database(pureDbPath);
+			pdb.exec(`DELETE FROM teams WHERE team_id = 'team-cmmc'`);
+			pdb.exec(`DELETE FROM efforts WHERE effort_id = 'eff-cmmc'`);
+			pdb.close();
+			const pureReader = new CrewLedgerReader({ configDirOverride: pureDir });
+			const pureSnap = pureReader.readSnapshot();
+			expect(pureSnap.canonDecisions).toHaveLength(1);
+			expect(pureSnap.harnessSessionsCache).toHaveLength(1);
+			pureReader.close();
+		} finally {
+			fs.rmSync(pureDir, { recursive: true, force: true });
 		}
 	});
 });

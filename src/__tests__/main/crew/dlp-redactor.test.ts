@@ -204,4 +204,54 @@ describe('Crew DLP redactor', () => {
 		expect(Object.prototype.hasOwnProperty.call(cleaned.data, 'prototype')).toBe(false);
 		expect(cleaned.data.safe).toBe('hello');
 	});
+
+	it('closes avatarDataUrl DLP bypass, redacts full regulated lines, redacts case-insensitive/spaced home paths, and redacts object keys', () => {
+		const fakeKey = ['sk', 'ant', 'api03', 'abcdefghijklmnopqrstuvwxyz123456'].join('-');
+		const payload = {
+			// Unanchored raster prefix with trailing secret MUST be redacted
+			avatarDataUrl: `data:image/png;base64,iVBORw0KGgo= ${fakeKey}`,
+			nested: {
+				// Arbitrary svg+xml with embedded secret MUST NOT be exempted from DLP
+				avatarDataUrl: `data:image/svg+xml;base64,PHN2Zz4= ${fakeKey} /users/alice/secret`,
+				validRaster: {
+					avatarDataUrl: 'data:image/webp;base64,UklGRhIAAABXRUJQ',
+				},
+			},
+			// Secret and home path smuggled inside object keys MUST be redacted
+			[fakeKey]: 'val1',
+			'/users/alice/secret-repo': 'val2',
+			'alice@corp.example': 'val3',
+		};
+
+		const res = redactCrewPayload(payload);
+		const serialized = JSON.stringify(res.data);
+		expect(serialized).not.toContain(fakeKey);
+		expect(serialized).not.toContain('/users/alice/secret');
+		expect(serialized).not.toContain('alice@corp.example');
+		expect(res.data.nested.validRaster.avatarDataUrl).toBe(
+			'data:image/webp;base64,UklGRhIAAABXRUJQ'
+		);
+
+		// Regulated CUI//, PHI:, and ITAR markers redact the ENTIRE line past commas, quotes, and >128 chars
+		const longTail = 'x'.repeat(200) + ', "secret-after-comma-and-quote"';
+		const regulatedLines = [
+			`Header CUI//SP-PRVCY ${longTail}`,
+			`Record PHI: patient, "Jane Doe" ${longTail}`,
+			`Export ITAR ${longTail}`,
+			'Clean second line stays visible',
+		].join('\n');
+		const regRes = redactCrewText(regulatedLines);
+		expect(regRes.text).not.toContain('secret-after-comma-and-quote');
+		expect(regRes.text).not.toContain('Jane Doe');
+		expect(regRes.text).toContain('Clean second line stays visible');
+
+		// Lowercase /users/... and active homeDir with spaces redact completely up to terminators
+		const pathLine =
+			'Case /users/bob/repo/a.ts | Spaced "/Users/Alice Smith/My Secret Work/file.ts"';
+		const pathRes = redactCrewText(pathLine, { homeDir: '/Users/Alice Smith' });
+		expect(pathRes.text).not.toContain('/users/bob');
+		expect(pathRes.text).not.toContain('Alice Smith');
+		expect(pathRes.text).not.toContain('My Secret Work');
+		expect(pathRes.text).toContain('[REDACTED_PATH]');
+	});
 });

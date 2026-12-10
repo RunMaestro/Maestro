@@ -15,7 +15,7 @@
 
 import * as crypto from 'crypto';
 import * as os from 'os';
-import { FORBIDDEN_CREW_DTO_KEYS } from '../../shared/crew/constants';
+import { FORBIDDEN_CREW_DTO_KEYS, MAX_SIDECAR_BYTES } from '../../shared/crew/constants';
 import { redactSecrets } from '../../shared/redactSecrets';
 import { MAX_WALK_DEPTH, PROTO_POLLUTION_KEYS, sanitizeUntrustedText } from './path-safety';
 
@@ -75,8 +75,12 @@ export const SANITIZED_PROJECT_CODENAMES: readonly string[] = [
 /** Keys treated as project/workspace display labels when `--sanitized` is enabled. */
 const WORKSPACE_LABEL_KEYS = new Set(['workspaceLabel', 'projectName', 'workspace_label']);
 
-/** Keys whose `data:image/...` base64 payloads are preserved without regex mangling. */
+/** Keys whose strictly validated raster `data:image/(png|webp);base64,...` payloads are preserved without regex mangling. */
 const SAFE_DATA_URL_KEYS = new Set(['avatarDataUrl']);
+
+/** Anchored raster-only base64 data URL allowlist (never exempts arbitrary svg+xml or trailing prose). */
+const SAFE_DLP_EXEMPT_RASTER_DATA_URL_RE = /^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i;
+const MAX_DLP_EXEMPT_ARTWORK_BYTES = MAX_SIDECAR_BYTES;
 
 // ---------------------------------------------------------------------------
 // Additional Crew DLP Regex Rules (Linear / Non-Backtracking)
@@ -92,18 +96,18 @@ const US_SSN_RE = /\b(?!000|666|9\d\d)\d{3}-(?!00)\d{2}-(?!0000)\d{4}\b/g;
 /** Standard email addresses (bounded classes to stay strictly linear). */
 const EMAIL_RE = /\b[A-Za-z0-9._%+-]{1,64}@[A-Za-z0-9.-]{1,128}\.[A-Za-z]{2,24}\b/g;
 
-/** macOS and Linux user home directory paths (with optional subpath). */
+/** macOS and Linux user home directory paths (case-insensitive, with optional subpath). */
 const POSIX_HOME_PATH_RE =
-	/(?:\/Users\/|\/home\/)[^\s"'`<>|)\]},;:/\\]{1,128}(?:\/[^\s"'`<>|)\]},;:]*)?/g;
+	/(?:\/Users\/|\/home\/)[^\s"'`<>|)\]},;:/\\]{1,128}(?:\/[^\s"'`<>|)\]},;:]*)?/gi;
 
 /** Windows user home directory paths (backslash or forward-slash forms). */
 const WINDOWS_HOME_PATH_RE =
 	/\b[A-Za-z]:(?:\\Users\\|\/Users\/)[^\s"'`<>|)\]},;:/\\]{1,128}(?:[\\/][^\s"'`<>|)\]},;:]*)?/gi;
 
-/** Floor #12 regulated enclave markings (`CUI//...`, `PHI:...`, `ITAR...`). */
-const REGULATED_CUI_RE = /\bCUI\/\/[^\n\r"'`<>|)\]},;]{1,128}/gi;
-const REGULATED_PHI_RE = /\bPHI:\s*[^\n\r"'`<>|)\]},;]{1,128}/gi;
-const REGULATED_ITAR_RE = /\bITAR\b(?:[:/\s-][^\n\r"'`<>|)\]},;]{0,128})?/gi;
+/** Floor #12 regulated enclave markings (`CUI//...`, `PHI:...`, `ITAR...`) - redact entire line. */
+const REGULATED_CUI_RE = /\bCUI\/\/[^\n\r]*/gi;
+const REGULATED_PHI_RE = /\bPHI:[^\n\r]*/gi;
+const REGULATED_ITAR_RE = /\bITAR\b[^\n\r]*/gi;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -177,12 +181,14 @@ function escapeRegExp(literal: string): string {
 function buildActiveHomeDirPattern(homeDir?: string): RegExp | null {
 	const candidate = (homeDir ?? os.homedir() ?? '').trim();
 	if (!candidate || candidate === '/' || candidate.length < 4) return null;
-	// Already covered by POSIX/Windows home regexes if standard `/Users/...`, `/home/...`, `C:\Users\...`.
-	if (/^(?:\/Users\/|\/home\/|[A-Za-z]:[\\/]Users[\\/])/i.test(candidate)) {
-		return null;
-	}
-	const escaped = escapeRegExp(candidate.replace(/[\\/]+$/, ''));
-	return new RegExp(`${escaped}(?:[\\\\/][^\\s"'\`<>|)\\]},;:]*)?`, 'g');
+	const trimmed = candidate.replace(/[\\/]+$/, '');
+	if (!trimmed || trimmed.length < 4) return null;
+	const escaped = escapeRegExp(trimmed);
+	const caseInsensitive =
+		process.platform === 'darwin' ||
+		process.platform === 'win32' ||
+		/^[A-Za-z]:[\\/]/.test(trimmed);
+	return new RegExp(`${escaped}(?:[\\\\/][^\\n\\r"'<>|]*)?`, caseInsensitive ? 'gi' : 'g');
 }
 
 /**
@@ -259,9 +265,16 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 		});
 	}
 
-	// 6. Raw host home/user paths (POSIX + Windows + custom HOME), unless preserved for local
-	//    host-only operational surfaces (e.g. built-in installer logs/plans/settings).
+	// 6. Raw host home/user paths (active HOME first so spaces in home paths are redacted whole,
+	//    followed by generic POSIX + Windows patterns), unless preserved for local host-only surfaces.
 	if (options.redactPaths !== false) {
+		const activeHomeRe = buildActiveHomeDirPattern(options.homeDir);
+		if (activeHomeRe) {
+			out = out.replace(activeHomeRe, () => {
+				redactionCount += 1;
+				return CREW_DLP_PLACEHOLDERS.path;
+			});
+		}
 		out = out.replace(POSIX_HOME_PATH_RE, () => {
 			redactionCount += 1;
 			return CREW_DLP_PLACEHOLDERS.path;
@@ -270,13 +283,6 @@ export function redactCrewText(input: string, options: CrewDlpTextOptions = {}):
 			redactionCount += 1;
 			return CREW_DLP_PLACEHOLDERS.path;
 		});
-		const customHomeRe = buildActiveHomeDirPattern(options.homeDir);
-		if (customHomeRe) {
-			out = out.replace(customHomeRe, () => {
-				redactionCount += 1;
-				return CREW_DLP_PLACEHOLDERS.path;
-			});
-		}
 	}
 
 	// 7. Regulated enclave markings (CUI//, PHI:, ITAR - EdgeLord Floor #12).
@@ -322,7 +328,8 @@ export function redactCrewPayload<T>(
 			if (
 				parentKey &&
 				SAFE_DATA_URL_KEYS.has(parentKey) &&
-				/^data:image\/(png|webp|svg\+xml);base64,/i.test(value)
+				value.length <= MAX_DLP_EXEMPT_ARTWORK_BYTES &&
+				SAFE_DLP_EXEMPT_RASTER_DATA_URL_RE.test(value)
 			) {
 				return value;
 			}
@@ -380,8 +387,22 @@ export function redactCrewPayload<T>(
 				totalRedactions += 1;
 				continue;
 			}
-			Object.defineProperty(outObj, key, {
-				value: walk(entry, localSeed, key, depth + 1),
+			const keyRes = redactCrewText(key, {
+				homeDir: options.homeDir,
+				preserveNewlines: false,
+				redactPaths,
+				redactEmails,
+			});
+			const safeKey = keyRes.text;
+			if (keyRes.redacted) {
+				totalRedactions += keyRes.redactionCount;
+			}
+			if (PROTO_POLLUTION_KEYS.has(safeKey) || FORBIDDEN_CREW_DTO_KEYS.includes(safeKey)) {
+				totalRedactions += 1;
+				continue;
+			}
+			Object.defineProperty(outObj, safeKey, {
+				value: walk(entry, localSeed, safeKey, depth + 1),
 				enumerable: true,
 				writable: true,
 				configurable: true,

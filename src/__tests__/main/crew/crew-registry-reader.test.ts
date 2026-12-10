@@ -3,6 +3,7 @@ import * as os from 'os';
 import * as path from 'path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
+	applyLocalRepoAlterEgoArtwork,
 	buildDeterministicMonogramDataUrl,
 	readCrewRegistry,
 	resolveSafePersonaArtwork,
@@ -160,5 +161,179 @@ describe('CrewRegistryReader (Source A2 Ingestor)', () => {
 		expect(darkMono).toMatch(/^data:image\/svg\+xml;base64,/);
 		expect(lightMono).toMatch(/^data:image\/svg\+xml;base64,/);
 		expect(darkMono).not.toBe(lightMono);
+	});
+
+	it('discovers real hero character portraits safely from local Crew reposDir and refuses symlinks', () => {
+		const reposDir = path.join(tempDir, 'repos');
+		const hipsterAssets = path.join(reposDir, 'Hipster', 'assets');
+		const infraAssets = path.join(reposDir, 'InfraSmith', 'assets');
+		const evilAssets = path.join(reposDir, 'EdgeLord', 'assets');
+		fs.mkdirSync(hipsterAssets, { recursive: true });
+		fs.mkdirSync(infraAssets, { recursive: true });
+		fs.mkdirSync(evilAssets, { recursive: true });
+
+		fs.writeFileSync(path.join(hipsterAssets, 'logo.png'), TINY_PNG_BYTES);
+		// InfraSmith uses alter-ego portrait (`zack.png`) with no `logo.png`
+		fs.writeFileSync(path.join(infraAssets, 'zack.png'), TINY_PNG_BYTES);
+		// Symlink escaping reposDir must be rejected cleanly
+		const outsidePng = path.join(outsideDir, 'outside.png');
+		fs.writeFileSync(outsidePng, TINY_PNG_BYTES);
+		fs.symlinkSync(outsidePng, path.join(evilAssets, 'logo.png'));
+
+		let encoderCalls = 0;
+		const missingConfigDir = path.join(tempDir, 'no-crew-dir');
+		const snap = readCrewRegistry({
+			configDirOverride: missingConfigDir,
+			reposDir,
+			encodeRasterArtwork: (buf, mime) => {
+				encoderCalls += 1;
+				return `data:${mime};base64,${buf.toString('base64')}`;
+			},
+		});
+
+		const hipster = snap.personas.find((p) => p.id === 'hipster');
+		const infra = snap.personas.find((p) => p.id === 'infrasmith');
+		const edgelord = snap.personas.find((p) => p.id === 'edgelord');
+
+		expect(hipster?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
+		expect(infra?.avatarDataUrl).toMatch(/^data:image\/png;base64,/);
+		// Symlink rejected -> safe deterministic SVG monogram fallback
+		expect(edgelord?.avatarDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
+		expect(encoderCalls).toBe(2);
+	});
+
+	it('resolves distinct male vs female alter-ego portraits across naming conventions and post-merge applyLocalRepoAlterEgoArtwork', () => {
+		// Two distinct valid 1x1 PNG buffers (different pixel bytes -> distinct base64 URLs)
+		const MALE_PNG = TINY_PNG_BYTES;
+		const FEMALE_PNG = Buffer.from(
+			'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aRX0AAAAASUVORK5CYII=',
+			'base64'
+		);
+
+		const reposDir = path.join(tempDir, 'repos');
+		const writeAsset = (repo: string, file: string, buf: Buffer) => {
+			const dir = path.join(reposDir, repo, 'assets');
+			fs.mkdirSync(dir, { recursive: true });
+			fs.writeFileSync(path.join(dir, file), buf);
+		};
+
+		// EdgeLord: logo.png is female (ronica), male is ron-logo.png
+		writeAsset('EdgeLord', 'logo.png', FEMALE_PNG);
+		writeAsset('EdgeLord', 'ron-logo.png', MALE_PNG);
+		writeAsset('EdgeLord', 'ronica-logo.png', FEMALE_PNG);
+		// Hipster: logo-samuel.png / logo-samantha.png
+		writeAsset('Hipster', 'logo.png', MALE_PNG);
+		writeAsset('Hipster', 'logo-samuel.png', MALE_PNG);
+		writeAsset('Hipster', 'logo-samantha.png', FEMALE_PNG);
+		// RainMaker: valentino.png / valentina.png
+		writeAsset('RainMaker', 'logo.png', MALE_PNG);
+		writeAsset('RainMaker', 'valentino.png', MALE_PNG);
+		writeAsset('RainMaker', 'valentina.png', FEMALE_PNG);
+		// PaceMaker: carl-dark.png / clara-dark.png (dark-only portraits)
+		writeAsset('PaceMaker', 'carl-dark.png', MALE_PNG);
+		writeAsset('PaceMaker', 'clara-dark.png', FEMALE_PNG);
+		// NeckBeard: only logo.png (graceful fallback for female alter-ego)
+		writeAsset('NeckBeard', 'logo.png', MALE_PNG);
+
+		// Registry descriptors carrying canonical short alter-ego IDs
+		const personasDir = path.join(tempDir, 'registry', 'personas');
+		fs.mkdirSync(personasDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(personasDir, 'rainmaker.json'),
+			JSON.stringify({
+				id: 'rainmaker',
+				handle: 'RainMaker',
+				displayName: 'RainMaker',
+				alterEgos: [
+					{ id: 'valentino', name: 'Value Valentino' },
+					{ id: 'valentina', name: 'Value Valentina' },
+				],
+			}),
+			'utf8'
+		);
+
+		const baseSnap = readCrewRegistry({ configDirOverride: tempDir });
+		const rmBase = baseSnap.personas.find((p) => p.id === 'rainmaker');
+		// mergeDescriptor must align activeAlterEgoId with the registry descriptor's alterEgos
+		expect(rmBase?.activeAlterEgoId).toBe('valentino');
+
+		const maleProfiles = applyLocalRepoAlterEgoArtwork(baseSnap.personas, { reposDir });
+		const femaleMerged = baseSnap.personas.map((p) => {
+			if (p.id === 'edgelord') return { ...p, activeAlterEgoId: 'ruckus-ronica' };
+			if (p.id === 'hipster') return { ...p, activeAlterEgoId: 'slick-samantha' };
+			if (p.id === 'rainmaker') return { ...p, activeAlterEgoId: 'valentina' };
+			if (p.id === 'pacemaker') return { ...p, activeAlterEgoId: 'tempo-tessa' };
+			if (p.id === 'neckbeard') return { ...p, activeAlterEgoId: 'ashy-lari' };
+			return p;
+		});
+		const femaleProfiles = applyLocalRepoAlterEgoArtwork(femaleMerged, { reposDir });
+
+		const byId = (list: typeof maleProfiles, id: string) => list.find((p) => p.id === id);
+
+		const maleUrl = `data:image/png;base64,${MALE_PNG.toString('base64')}`;
+		const femaleUrl = `data:image/png;base64,${FEMALE_PNG.toString('base64')}`;
+
+		for (const id of ['edgelord', 'hipster', 'rainmaker', 'pacemaker']) {
+			expect(byId(maleProfiles, id)?.avatarDataUrl).toBe(maleUrl);
+			expect(byId(femaleProfiles, id)?.avatarDataUrl).toBe(femaleUrl);
+		}
+		// NeckBeard falls back cleanly to logo.png when no separate female PNG exists
+		expect(byId(femaleProfiles, 'neckbeard')?.avatarDataUrl).toBe(maleUrl);
+	});
+
+	it('enforces containment before cache/stat, PNG/WebP magic bytes, fail-closed encoder, no external .svg loading, and pack size cap (SEC-07)', () => {
+		const artDir = path.join(tempDir, 'assets');
+		fs.mkdirSync(artDir, { recursive: true });
+
+		// 1. Even benign external .svg files must NEVER be loaded as raw base64
+		fs.writeFileSync(
+			path.join(artDir, 'benign.svg'),
+			'<svg xmlns="http://www.w3.org/2000/svg" width="16" height="16"><circle cx="8" cy="8" r="6"/></svg>',
+			'utf8'
+		);
+		expect(resolveSafePersonaArtwork('assets/benign.svg', tempDir)).toBeNull();
+
+		// 2. Spoofed PNG / WebP magic bytes must be rejected
+		fs.writeFileSync(path.join(artDir, 'fake.png'), Buffer.from('<svg onload=alert(1)>', 'utf8'));
+		fs.writeFileSync(path.join(artDir, 'fake.webp'), Buffer.from('NOT_A_WEBP_HEADER_1234', 'utf8'));
+		expect(resolveSafePersonaArtwork('assets/fake.png', tempDir)).toBeNull();
+		expect(resolveSafePersonaArtwork('assets/fake.webp', tempDir)).toBeNull();
+
+		// Valid WebP magic bytes (RIFF....WEBP) are accepted
+		const validWebp = Buffer.from([
+			0x52, 0x49, 0x46, 0x46, 0x10, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50, 0x56, 0x50, 0x38,
+			0x20,
+		]);
+		const webpPath = path.join(artDir, 'ok.webp');
+		fs.writeFileSync(webpPath, validWebp);
+		expect(resolveSafePersonaArtwork('assets/ok.webp', tempDir)).toMatch(
+			/^data:image\/webp;base64,/
+		);
+
+		// 3. Cache key MUST include realRoot so caching under tempDir cannot leak when called with outsideDir
+		const cachedPngPath = path.join(artDir, 'cached.png');
+		fs.writeFileSync(cachedPngPath, TINY_PNG_BYTES);
+		expect(resolveSafePersonaArtwork(cachedPngPath, tempDir)).toMatch(/^data:image\/png;base64,/);
+		expect(resolveSafePersonaArtwork(cachedPngPath, outsideDir)).toBeNull();
+
+		// 4. Fail closed when encodeRasterArtwork returns null (never fall back to raw base64)
+		expect(resolveSafePersonaArtwork(cachedPngPath, tempDir, () => null)).toBeNull();
+
+		// 5. Plugin-pack oversized avatarDataUrl (> MAX_ARTWORK_BYTES) falls back to deterministic monogram
+		const oversizedDataUrl = `data:image/png;base64,${TINY_PNG_BYTES.toString('base64')}${'A'.repeat(600_000)}`;
+		const snap = readCrewRegistry({
+			configDirOverride: tempDir,
+			pluginPersonaPacks: [
+				{
+					id: 'oversized_pack_persona',
+					displayName: 'Oversized Pack',
+					avatarDataUrl: oversizedDataUrl,
+					trustStatus: 'trusted',
+					optedIn: true,
+				},
+			],
+		});
+		const packPersona = snap.personas.find((p) => p.id === 'oversized_pack_persona');
+		expect(packPersona?.avatarDataUrl).toMatch(/^data:image\/svg\+xml;base64,/);
 	});
 });

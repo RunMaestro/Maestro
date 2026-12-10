@@ -158,6 +158,29 @@ describe('redactSecrets - options', () => {
 		);
 		expect(out.text).toBe('Authorization: Bearer [REDACTED] [REDACTED_GITHUB_TOKEN]');
 	});
+
+	it('redacts GCP, npm, Hugging Face, PyPI, PGP private key blocks, and URI credentials', () => {
+		const gcpKey = 'AIzaSyD-1234567890abcdefghijklmnopqrstu';
+		const npmTok = 'npm_abcdefghijklmnopqrstuvwxyz123456';
+		const hfTok = 'hf_abcdefghijklmnopqrstuvwxyz123456';
+		const pypiTok = 'pypi-AgEIcHlwaS5vcmcCJDEyMzQ1Njc4OTA';
+		const pgpBlock =
+			'-----BEGIN PGP PRIVATE KEY BLOCK-----\nlQOYBGP1234567890==\n-----END PGP PRIVATE KEY BLOCK-----';
+		const uri = 'postgres://admin:SuperSecretPass99@db.internal:5432/prod';
+
+		expect(redactSecrets(`gcp ${gcpKey}`).text).toBe('gcp [REDACTED_API_KEY]');
+		expect(redactSecrets(`npm ${npmTok}`).text).toBe('npm [REDACTED_API_KEY]');
+		expect(redactSecrets(`hf ${hfTok}`).text).toBe('hf [REDACTED_API_KEY]');
+		expect(redactSecrets(`pypi ${pypiTok}`).text).toBe('pypi [REDACTED_API_KEY]');
+		expect(redactSecrets(`before\n${pgpBlock}\nafter`).text).toBe(
+			'before\n[REDACTED_SECRET]\nafter'
+		);
+		expect(redactSecrets(`db ${uri} ok`).text).toBe(
+			'db postgres://[REDACTED_SECRET]@db.internal:5432/prod ok'
+		);
+		// Ordinary HTTPS URL with port (no @ credentials) must remain untouched
+		expect(redactSecrets('visit https://example.com:8443/docs').redacted).toBe(false);
+	});
 });
 
 describe('passesLuhn', () => {
@@ -191,6 +214,8 @@ describe('redactSecrets - adversarial input stays linear (ReDoS)', () => {
 		'your-word chain': 'your code '.repeat(K / 10),
 		'code with no digits': 'verification code '.repeat(K / 18),
 		'digits before is your': '1234 is your '.repeat(K / 13),
+		'repeated URI cred prefix': '://user:pass'.repeat(Math.floor(K / 12)),
+		'repeated PGP header': '-----BEGIN PGP PRIVATE KEY BLOCK-----'.repeat(Math.floor(K / 37)),
 	};
 
 	// A linear pass over 64 KB takes about 20 ms on a laptop and about 60 ms on

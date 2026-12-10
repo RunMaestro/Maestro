@@ -126,6 +126,18 @@ const RULES: readonly Rule[] = [
 		pattern:
 			/-----BEGIN (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY-----[\s\S]*?(?:-----END (?:[A-Z0-9]{1,16} ){0,4}PRIVATE KEY-----|$)/g,
 	},
+	// PGP private key blocks.
+	{
+		kind: 'secret',
+		pattern:
+			/-----BEGIN PGP PRIVATE KEY BLOCK-----[\s\S]*?(?:-----END PGP PRIVATE KEY BLOCK-----|$)/g,
+	},
+	// URI embedded credentials (`scheme://user:pass@host`). Bounded classes keep this linear.
+	{
+		kind: 'secret',
+		pattern: /(:\/\/)[^:@/\s"'<>]{1,128}:[^@/\s"'<>]{1,256}(?=@)/g,
+		keepGroup: 1,
+	},
 	// JSON Web Tokens: three base64url segments, the first a JSON header.
 	// Each segment is matched ATOMICALLY (`(?=(x+))\1`: a lookahead never gives
 	// characters back) and bounded, because the segment class contains `-`,
@@ -165,6 +177,14 @@ const RULES: readonly Rule[] = [
 	{ kind: 'api_key', pattern: /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g },
 	// AWS access key ids (long-term AKIA, temporary ASIA).
 	{ kind: 'aws_access_key', pattern: /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g },
+	// Google Cloud / Firebase API keys (`AIza` + 35 base64url chars).
+	{ kind: 'api_key', pattern: /\bAIza[0-9A-Za-z_-]{35}\b/g },
+	// npm access tokens (`npm_...`).
+	{ kind: 'api_key', pattern: /\bnpm_[A-Za-z0-9]{20,}\b/g },
+	// Hugging Face access tokens (`hf_...`).
+	{ kind: 'api_key', pattern: /\bhf_[A-Za-z0-9]{20,}\b/g },
+	// PyPI API tokens (`pypi-...`).
+	{ kind: 'api_key', pattern: /\bpypi-[A-Za-z0-9_-]{20,}\b/g },
 	// Card numbers: 13-19 digits, optionally grouped by spaces or dashes.
 	{
 		kind: 'credit_card',

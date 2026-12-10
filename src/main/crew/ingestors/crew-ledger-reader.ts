@@ -20,6 +20,8 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import {
+	CREW_REGULATED_COMPLIANCE_POSTURES,
+	isRegulatedEnclaveValues,
 	SQLITE_BUSY_TIMEOUT_MS,
 	SQLITE_IDLE_CLOSE_MS,
 	SQLITE_MAX_QUERY_ROWS,
@@ -37,12 +39,8 @@ import { sanitizeUntrustedText, validateSqliteDatabasePath } from '../path-safet
 export const MAX_SUPPORTED_LEDGER_USER_VERSION = 20;
 
 /** Compliance postures that MUST be isolated behind the regulated enclave compartment wall. */
-export const REGULATED_COMPLIANCE_POSTURES = new Set([
-	'cmmc',
-	'finsec',
-	'hipaa',
-	'regulated_custom',
-]);
+export const REGULATED_COMPLIANCE_POSTURES: ReadonlySet<string> =
+	CREW_REGULATED_COMPLIANCE_POSTURES;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -269,14 +267,8 @@ export function resolveCrewConfigDir(configDirOverride?: string | null): string 
 	return path.resolve(posixDefault);
 }
 
-function isTeamRegulated(compliancePosture: string | null, enclaveId: string | null): boolean {
-	const posture = (compliancePosture ?? '').trim().toLowerCase();
-	if (REGULATED_COMPLIANCE_POSTURES.has(posture)) return true;
-	const enclave = (enclaveId ?? '').trim();
-	if (enclave.length > 0 && posture !== 'commercial' && posture !== 'standard') {
-		return true;
-	}
-	return false;
+function isTeamRegulated(compliancePosture: unknown, enclaveId: unknown): boolean {
+	return isRegulatedEnclaveValues(compliancePosture, enclaveId, { posturePresent: true });
 }
 
 function safeCleanString(value: unknown, maxChars = 400): string {
@@ -347,6 +339,7 @@ function isSqliteLockedOrBusy(err: unknown): boolean {
 export class CrewLedgerReader {
 	private readonly configDir: string;
 	private readonly ledgerPath: string;
+	private readonly allowedRoot: string;
 	private readonly idleCloseMs: number;
 	private readonly maxSupportedUserVersion: number;
 	private readonly defaultMaxRows: number;
@@ -359,6 +352,11 @@ export class CrewLedgerReader {
 		this.ledgerPath = options.ledgerDbPathOverride
 			? path.resolve(options.ledgerDbPathOverride)
 			: path.join(this.configDir, 'ledger.db');
+		this.allowedRoot = options.configDirOverride
+			? this.configDir
+			: options.ledgerDbPathOverride
+				? path.dirname(this.ledgerPath)
+				: this.configDir;
 		this.idleCloseMs = options.idleCloseMs ?? SQLITE_IDLE_CLOSE_MS;
 		this.maxSupportedUserVersion =
 			options.maxSupportedUserVersion ?? MAX_SUPPORTED_LEDGER_USER_VERSION;
@@ -410,7 +408,10 @@ export class CrewLedgerReader {
 	 * WAL appends without opening SQLite.
 	 */
 	getWalMtimeFingerprint(): string | null {
-		const check = validateSqliteDatabasePath(this.ledgerPath, { mustExist: true });
+		const check = validateSqliteDatabasePath(this.ledgerPath, {
+			allowedRoot: this.allowedRoot,
+			mustExist: true,
+		});
 		if (!check.ok) return null;
 		const parts: string[] = [];
 		for (const candidate of [check.resolvedPath, `${check.resolvedPath}-wal`]) {
@@ -460,7 +461,10 @@ export class CrewLedgerReader {
 			queriedAtMs,
 		});
 
-		const validation = validateSqliteDatabasePath(this.ledgerPath, { mustExist: true });
+		const validation = validateSqliteDatabasePath(this.ledgerPath, {
+			allowedRoot: this.allowedRoot,
+			mustExist: true,
+		});
 		if (!validation.ok) {
 			this.close();
 			if (validation.reason === 'missing') {
@@ -531,15 +535,19 @@ export class CrewLedgerReader {
 				FROM teams LIMIT ?`;
 				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
 				for (const r of rows) {
-					const posture = safeCleanString(r.compliance_posture || 'commercial', 64);
+					const rawPosture = tCols.has('compliance_posture') ? r.compliance_posture : 'commercial';
+					const posture = typeof rawPosture === 'string' ? safeCleanString(rawPosture, 64) : '';
+					const rawEnclaveId = tCols.has('enclave_id') ? r.enclave_id : null;
 					const enclaveId =
-						r.enclave_id === null ? null : safeCleanString(r.enclave_id, 128) || null;
+						rawEnclaveId === null || rawEnclaveId === undefined
+							? null
+							: safeCleanString(rawEnclaveId, 128) || null;
 					const team: CrewLedgerTeamRow = {
 						teamId: safeCleanString(r.team_id, 128),
 						displayName: safeCleanString(r.display_name, 160),
 						compliancePosture: posture,
 						enclaveId,
-						isRegulated: isTeamRegulated(posture, enclaveId),
+						isRegulated: isTeamRegulated(rawPosture, rawEnclaveId),
 						memberPersonaIds: parseJsonStringArray(r.member_persona_ids_json),
 					};
 					teamsById.set(team.teamId, team);
@@ -880,7 +888,40 @@ export class CrewLedgerReader {
 				}
 			}
 
-			// 7. Canon Decisions (matched via owner_slug)
+			const hasRegulatedTeams = Array.from(teamsById.values()).some((t) => t.isRegulated);
+			const isCompartmentRowPermitted = (
+				row: Record<string, unknown>,
+				cols: Set<string>
+			): boolean => {
+				if (cols.has('effort_id') && row.effort_id !== null && row.effort_id !== undefined) {
+					const rowEffortId = safeCleanString(row.effort_id, 128);
+					if (rowEffortId) return isEffortPermitted(rowEffortId);
+				}
+				if (cols.has('team_id') && row.team_id !== null && row.team_id !== undefined) {
+					const rowTeamId = safeCleanString(row.team_id, 128);
+					if (rowTeamId) {
+						const team = teamsById.get(rowTeamId);
+						if (!team) return false;
+						return activeEnclaveId === null
+							? !team.isRegulated
+							: team.enclaveId === activeEnclaveId;
+					}
+				}
+				if (cols.has('enclave_id')) {
+					const rawEnc = row.enclave_id;
+					if (rawEnc !== null && rawEnc !== undefined) {
+						if (typeof rawEnc !== 'string') return false;
+						const rowEnc = safeCleanString(rawEnc, 128);
+						if (rowEnc.length > 0) {
+							return activeEnclaveId !== null && rowEnc === activeEnclaveId;
+						}
+					}
+				}
+				// Untagged row: fail closed whenever regulated teams exist or querying a specific enclave
+				return activeEnclaveId === null && !hasRegulatedTeams;
+			};
+
+			// 7. Canon Decisions (matched via owner_slug, gated by enclave compartment)
 			const canonDecisions: CrewLedgerCanonDecisionRow[] = [];
 			if (tables.has('canon_decisions')) {
 				const dCols = getColumns('canon_decisions');
@@ -890,10 +931,14 @@ export class CrewLedgerReader {
 					${dCols.has('owner_slug') ? 'owner_slug' : "'' AS owner_slug"},
 					${dCols.has('summary') ? 'summary' : "'' AS summary"},
 					${dCols.has('status') ? 'status' : "'' AS status"},
+					${dCols.has('effort_id') ? 'effort_id' : 'NULL AS effort_id'},
+					${dCols.has('team_id') ? 'team_id' : 'NULL AS team_id'},
+					${dCols.has('enclave_id') ? 'enclave_id' : 'NULL AS enclave_id'},
 					${dCols.has('updated_at') ? 'updated_at' : dCols.has('updated_at_ms') ? 'updated_at_ms AS updated_at' : '0 AS updated_at'}
 				FROM canon_decisions LIMIT ?`;
 				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
 				for (const r of rows) {
+					if (!isCompartmentRowPermitted(r, dCols)) continue;
 					canonDecisions.push({
 						canonId: safeCleanString(r.canon_id, 128),
 						title: safeCleanString(r.title, 200),
@@ -938,7 +983,7 @@ export class CrewLedgerReader {
 				}
 			}
 
-			// 9. Harness Sessions Cache (INV-13: NEVER SELECT workspace_root_canonical)
+			// 9. Harness Sessions Cache (INV-13: NEVER SELECT workspace_root_canonical; gated by enclave compartment)
 			const harnessSessionsCache: CrewLedgerHarnessSessionCacheRow[] = [];
 			if (tables.has('harness_sessions_cache')) {
 				const hCols = getColumns('harness_sessions_cache');
@@ -952,10 +997,14 @@ export class CrewLedgerReader {
 					${hCols.has('tokens_cache_read') ? 'tokens_cache_read' : '0 AS tokens_cache_read'},
 					${hCols.has('tokens_cache_write') ? 'tokens_cache_write' : '0 AS tokens_cache_write'},
 					${hCols.has('cost_usd') ? 'cost_usd' : 'NULL AS cost_usd'},
+					${hCols.has('effort_id') ? 'effort_id' : 'NULL AS effort_id'},
+					${hCols.has('team_id') ? 'team_id' : 'NULL AS team_id'},
+					${hCols.has('enclave_id') ? 'enclave_id' : 'NULL AS enclave_id'},
 					${hCols.has('updated_at_ms') ? 'updated_at_ms' : '0 AS updated_at_ms'}
 				FROM harness_sessions_cache ORDER BY updated_at_ms DESC LIMIT ?`;
 				const rows = db.prepare(sql).all(rowLimit) as Array<Record<string, unknown>>;
 				for (const r of rows) {
+					if (!isCompartmentRowPermitted(r, hCols)) continue;
 					const rawLabel = safeCleanString(r.workspace_label, 120);
 					harnessSessionsCache.push({
 						sessionKey: safeCleanString(r.session_key, 160),

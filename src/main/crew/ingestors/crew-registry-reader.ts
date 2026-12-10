@@ -49,14 +49,33 @@ const SQUAD_ACCENT_COLORS: Readonly<Record<string, string>> = {
 	domaincraft: '#0891B2',
 };
 
-const DANGEROUS_SVG_PATTERNS = [
-	/<script\b/i,
-	/\bon[a-z]+\s*=/i,
-	/<foreignObject\b/i,
-	/<iframe\b/i,
-	/javascript:/i,
-	/https?:\/\//i,
-];
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+
+function hasValidRasterMagicBytes(buf: Buffer, mime: 'image/png' | 'image/webp'): boolean {
+	if (mime === 'image/png') {
+		return buf.length >= 8 && buf.subarray(0, 8).equals(PNG_MAGIC);
+	}
+	return (
+		buf.length >= 12 &&
+		buf[0] === 0x52 /* R */ &&
+		buf[1] === 0x49 /* I */ &&
+		buf[2] === 0x46 /* F */ &&
+		buf[3] === 0x46 /* F */ &&
+		buf[8] === 0x57 /* W */ &&
+		buf[9] === 0x45 /* E */ &&
+		buf[10] === 0x42 /* B */ &&
+		buf[11] === 0x50 /* P */
+	);
+}
+
+function isValidRasterDataUrl(raw: string): boolean {
+	if (raw.length > MAX_ARTWORK_BYTES) return false;
+	const match = /^data:image\/(png|webp);base64,([A-Za-z0-9+/=]+)$/i.exec(raw);
+	if (!match) return false;
+	const mime = match[1].toLowerCase() === 'png' ? 'image/png' : 'image/webp';
+	const headerBuf = Buffer.from(match[2].slice(0, 24), 'base64');
+	return hasValidRasterMagicBytes(headerBuf, mime);
+}
 
 // ---------------------------------------------------------------------------
 // Types
@@ -90,11 +109,22 @@ export interface CrewPluginPersonaPackEntry {
 	optedIn?: boolean;
 }
 
+export type CrewRasterArtworkEncoder = (
+	buffer: Buffer,
+	mime: 'image/png' | 'image/webp'
+) => string | null;
+
 export interface CrewRegistryReadOptions {
 	configDirOverride?: string | null;
+	/** Optional local CrewFlashMob repos root (e.g. `~/.local/share/crew-flashmob/repos`) for hero portrait discovery. */
+	reposDir?: string | null;
+	/** Optional host-provided raster encoder/downscaler (e.g. Electron `nativeImage`), keeping this module Electron-free. */
+	encodeRasterArtwork?: CrewRasterArtworkEncoder;
 	pluginPersonaPacks?: readonly CrewPluginPersonaPackEntry[];
 	/** Preferred artwork polarity (`'dark'` or `'light'`). Defaults to `'dark'`. */
 	polarity?: 'dark' | 'light';
+	/** Optional persisted active alter-ego overrides keyed by lowercase persona ID. */
+	activeAlterEgoByPersona?: Readonly<Record<string, string | null | undefined>>;
 }
 
 export interface CrewRegistryReadWarning {
@@ -159,21 +189,35 @@ export function buildDeterministicMonogramDataUrl(
 	return `data:image/svg+xml;base64,${Buffer.from(svg, 'utf8').toString('base64')}`;
 }
 
+const MAX_ARTWORK_CACHE_ENTRIES = 128;
+const ARTWORK_DATA_URL_CACHE = new Map<string, string>();
+
+function setArtworkCache(key: string, value: string): void {
+	if (ARTWORK_DATA_URL_CACHE.size >= MAX_ARTWORK_CACHE_ENTRIES) {
+		const oldestKey = ARTWORK_DATA_URL_CACHE.keys().next().value;
+		if (oldestKey !== undefined) {
+			ARTWORK_DATA_URL_CACHE.delete(oldestKey);
+		}
+	}
+	ARTWORK_DATA_URL_CACHE.set(key, value);
+}
+
 /**
  * Resolve a local artwork asset strictly contained within `allowedRoot` via FD-pinned
  * `readBoundedFileSync` (`O_NOFOLLOW`, `<= 512 KB`). Falls back to `null` if unsafe or missing.
  */
 export function resolveSafePersonaArtwork(
 	candidatePath: string | null | undefined,
-	allowedRoot: string
+	allowedRoot: string,
+	encodeRasterArtwork?: CrewRasterArtworkEncoder
 ): string | null {
 	if (!candidatePath || typeof candidatePath !== 'string') return null;
 	const trimmed = candidatePath.trim();
 	if (!trimmed) return null;
 
-	// Allow already-encoded raster data URLs only if strictly png/webp
-	if (/^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i.test(trimmed)) {
-		return trimmed.length <= MAX_ARTWORK_BYTES ? trimmed : null;
+	// Allow already-encoded raster data URLs only if strictly png/webp with valid magic bytes <= MAX_ARTWORK_BYTES
+	if (trimmed.startsWith('data:')) {
+		return isValidRasterDataUrl(trimmed) ? trimmed : null;
 	}
 	// Reject external URLs or arbitrary schemes
 	if (/^[a-zA-Z][a-zA-Z0-9+.-]*:/.test(trimmed) && !path.isAbsolute(trimmed)) {
@@ -182,12 +226,32 @@ export function resolveSafePersonaArtwork(
 
 	const resolvedCandidate = path.isAbsolute(trimmed) ? trimmed : path.join(allowedRoot, trimmed);
 	const ext = path.extname(resolvedCandidate).toLowerCase();
-	if (ext !== '.png' && ext !== '.webp' && ext !== '.svg') {
+	// Only allow raster PNG/WebP artwork files (never load arbitrary external .svg files as raw base64)
+	if (ext !== '.png' && ext !== '.webp') {
 		return null;
 	}
 
-	const read = readBoundedFileSync(resolvedCandidate, {
-		allowedRoot,
+	// Enforce root containment strictly BEFORE any lstatSync or cache lookup (SEC-07)
+	const containment = assertPathContainedInRoot(resolvedCandidate, allowedRoot);
+	if (!containment.ok) {
+		return null;
+	}
+
+	let cacheKey: string | null = null;
+	try {
+		const st = fs.lstatSync(containment.realPath);
+		if (st.isSymbolicLink() || !st.isFile() || st.size === 0 || st.size > MAX_ARTWORK_BYTES) {
+			return null;
+		}
+		cacheKey = `${containment.realRoot}|${containment.realPath}|${st.mtimeMs}|${st.size}|${encodeRasterArtwork ? 'enc' : 'raw'}`;
+		const cached = ARTWORK_DATA_URL_CACHE.get(cacheKey);
+		if (cached) return cached;
+	} catch {
+		return null;
+	}
+
+	const read = readBoundedFileSync(containment.realPath, {
+		allowedRoot: containment.realRoot,
 		maxBytes: MAX_ARTWORK_BYTES,
 		mode: 'head',
 	});
@@ -195,15 +259,497 @@ export function resolveSafePersonaArtwork(
 		return null;
 	}
 
-	if (ext === '.svg') {
-		if (DANGEROUS_SVG_PATTERNS.some((re) => re.test(read.content))) {
-			return null;
-		}
-		return `data:image/svg+xml;base64,${read.buffer.toString('base64')}`;
+	const mime = ext === '.png' ? 'image/png' : 'image/webp';
+	if (!hasValidRasterMagicBytes(read.buffer, mime)) {
+		return null;
 	}
 
-	const mime = ext === '.png' ? 'image/png' : 'image/webp';
-	return `data:${mime};base64,${read.buffer.toString('base64')}`;
+	let encoded: string | null = null;
+	if (encodeRasterArtwork) {
+		try {
+			const maybe = encodeRasterArtwork(read.buffer, mime);
+			if (
+				typeof maybe === 'string' &&
+				/^data:image\/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/i.test(maybe) &&
+				maybe.length <= MAX_ARTWORK_BYTES
+			) {
+				encoded = maybe;
+			}
+		} catch {
+			encoded = null;
+		}
+		// Fail closed when the host raster encoder rejects or fails to encode the image
+		if (!encoded) {
+			return null;
+		}
+	} else {
+		encoded = `data:${mime};base64,${read.buffer.toString('base64')}`;
+		if (encoded.length > MAX_ARTWORK_BYTES) {
+			return null;
+		}
+	}
+
+	if (cacheKey) setArtworkCache(cacheKey, encoded);
+	return encoded;
+}
+
+function isRasterAvatarDataUrl(url: string | null | undefined): boolean {
+	return typeof url === 'string' && /^data:image\/(png|webp|jpeg);base64,/i.test(url);
+}
+
+/**
+ * Scan top-level non-symlink persona repository directories inside `reposDir`
+ * and return a case-insensitive map (`lowercase -> directoryName`).
+ */
+function indexPersonaRepoDirs(reposDir: string): Map<string, string> {
+	const index = new Map<string, string>();
+	try {
+		const rootStat = fs.lstatSync(reposDir);
+		if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) return index;
+		const entries = fs.readdirSync(reposDir, { withFileTypes: true });
+		for (const entry of entries) {
+			if (entry.isSymbolicLink() || !entry.isDirectory()) continue;
+			const key = entry.name.toLowerCase().replace(/[^a-z0-9]/g, '');
+			if (key && !index.has(key)) {
+				index.set(key, entry.name);
+			}
+		}
+	} catch {
+		// Fail closed if reposDir is absent or unreadable
+	}
+	return index;
+}
+
+/**
+ * Verified per-persona portrait candidate filenames keyed by alter-ego slot (`0` = primary/male,
+ * `1` = companion/female) plus explicit alter-ego ID aliases covering BOTH canonical repo
+ * `crew-persona.json` alter-ego IDs (e.g. `mike`/`michele`, `valentino`/`valentina`, `ron`/`ronica`)
+ * AND builtin fallback catalog IDs (e.g. `chief-chad`/`chief-chloe`, `ruckus-ronnie`/`ruckus-ronica`).
+ *
+ * Checked strictly BEFORE generic `logo.png` so personas whose `logo.png` is female (EdgeLord,
+ * MeasureUp) or an emblem (CloutChaser, PaceMaker) always render the exact selected character.
+ */
+interface PersonaAlterEgoPortraitMap {
+	readonly primary: readonly string[];
+	readonly companion: readonly string[];
+	readonly byAlias: Readonly<Record<string, 'primary' | 'companion'>>;
+}
+
+const PERSONA_ALTER_EGO_PORTRAITS: Readonly<Record<string, PersonaAlterEgoPortraitMap>> = {
+	headhoncho: {
+		primary: ['mike.png', 'mike-sticker.png', 'mike-dark.png', 'logo.png'],
+		companion: ['michele.png', 'michele-sticker.png', 'michele-dark.png'],
+		byAlias: {
+			mike: 'primary',
+			chad: 'primary',
+			'chief-chad': 'primary',
+			michele: 'companion',
+			chloe: 'companion',
+			'chief-chloe': 'companion',
+		},
+	},
+	rainmaker: {
+		primary: ['valentino.png', 'valentino-dark.png', 'logo.png'],
+		companion: ['valentina.png', 'valentina-dark.png'],
+		byAlias: {
+			valentino: 'primary',
+			'value-valentino': 'primary',
+			valentina: 'companion',
+			'value-valentina': 'companion',
+			'value-val': 'companion',
+		},
+	},
+	propellerhead: {
+		primary: ['logo-danny.png', 'danny.png', 'logo.png', 'logo-dark.png'],
+		companion: ['logo-dani.png', 'dani.png', 'logo-dani-dark.png'],
+		byAlias: {
+			danny: 'primary',
+			'decomp-danny': 'primary',
+			dani: 'companion',
+			'decomp-dani': 'companion',
+		},
+	},
+	neckbeard: {
+		primary: ['logo-larry.png', 'larry.png', 'logo.png', 'logo-dark.png'],
+		companion: ['logo-lari.png', 'lari.png', 'lari-logo.png', 'logo.png', 'logo-dark.png'],
+		byAlias: {
+			larry: 'primary',
+			'ashy-larry': 'primary',
+			lari: 'companion',
+			'ashy-lari': 'companion',
+		},
+	},
+	hipster: {
+		primary: ['logo-samuel.png', 'hero-samuel.png', 'logo-samuel-dark.png', 'logo.png'],
+		companion: ['logo-samantha.png', 'hero-samantha.png', 'logo-samantha-dark.png'],
+		byAlias: {
+			samuel: 'primary',
+			sammy: 'primary',
+			'slick-sammy': 'primary',
+			samantha: 'companion',
+			'slick-samantha': 'companion',
+		},
+	},
+	edgelord: {
+		primary: ['ron-logo.png', 'ron-hero.png', 'ron-logo-dark.png'],
+		companion: ['ronica-logo.png', 'ronica-hero.png', 'ronica-logo-dark.png', 'logo.png'],
+		byAlias: {
+			ron: 'primary',
+			ronnie: 'primary',
+			'ruckus-ron': 'primary',
+			'ruckus-ronnie': 'primary',
+			ronica: 'companion',
+			'ruckus-ronica': 'companion',
+		},
+	},
+	infrasmith: {
+		primary: ['zack.png', 'zack-dark.png'],
+		companion: ['zoe.png', 'zoe-dark.png'],
+		byAlias: {
+			zack: 'primary',
+			ike: 'primary',
+			'iron-ike': 'primary',
+			zoe: 'companion',
+			iris: 'companion',
+			'iron-iris': 'companion',
+		},
+	},
+	userchamp: {
+		primary: ['ray.png', 'logo-ray.png', 'ray-dark.png', 'logo.png'],
+		companion: ['rae.png', 'logo-rae.png', 'rae-dark.png'],
+		byAlias: {
+			ray: 'primary',
+			charlie: 'primary',
+			'champ-charlie': 'primary',
+			rae: 'companion',
+			charlotte: 'companion',
+			'champ-charlotte': 'companion',
+		},
+	},
+	redline: {
+		primary: ['julian.png', 'julian-dark.png', 'logo.png'],
+		companion: ['julia.png', 'julia-dark.png'],
+		byAlias: {
+			julian: 'primary',
+			carl: 'primary',
+			'clause-carl': 'primary',
+			julia: 'companion',
+			claire: 'companion',
+			'clause-claire': 'companion',
+		},
+	},
+	storyteller: {
+		primary: ['nate.png', 'nate-dark.png'],
+		companion: ['nora.png', 'nora-dark.png'],
+		byAlias: {
+			nate: 'primary',
+			sam: 'primary',
+			'scribe-sam': 'primary',
+			nora: 'companion',
+			sara: 'companion',
+			'scribe-sara': 'companion',
+		},
+	},
+	cloutchaser: {
+		primary: ['victor.png', 'victor-dark.png', 'logo.png'],
+		companion: ['victoria.png', 'victoria-dark.png'],
+		byAlias: {
+			victor: 'primary',
+			hank: 'primary',
+			'hype-hank': 'primary',
+			victoria: 'companion',
+			hannah: 'companion',
+			'hype-hannah': 'companion',
+		},
+	},
+	measureup: {
+		primary: ['dave.png', 'dave-dark.png'],
+		companion: ['dana.png', 'dana-dark.png', 'logo.png'],
+		byAlias: {
+			dave: 'primary',
+			'delta-dave': 'primary',
+			dana: 'companion',
+			'delta-dana': 'companion',
+		},
+	},
+	dealmaker: {
+		primary: ['quincy.png', 'quincy-dark.png', 'logo.png'],
+		companion: ['quinn.png', 'quinn-dark.png'],
+		byAlias: {
+			quincy: 'primary',
+			mike: 'primary',
+			'closer-mike': 'primary',
+			quinn: 'companion',
+			michele: 'companion',
+			'closer-michele': 'companion',
+		},
+	},
+	pacemaker: {
+		primary: ['carl.png', 'carl-dark.png', 'seal-carl-light.png', 'logo-dark.png'],
+		companion: ['clara.png', 'clara-dark.png', 'seal-clara-light.png'],
+		byAlias: {
+			carl: 'primary',
+			tom: 'primary',
+			'tempo-tom': 'primary',
+			clara: 'companion',
+			tessa: 'companion',
+			'tempo-tessa': 'companion',
+		},
+	},
+	tinfoil: {
+		primary: ['pete.png', 'pete-dark.png', 'logo.png'],
+		companion: ['petra.png', 'logo-petra.png', 'petra-dark.png'],
+		byAlias: {
+			pete: 'primary',
+			sid: 'primary',
+			'cipher-sid': 'primary',
+			petra: 'companion',
+			sylvia: 'companion',
+			'cipher-sylvia': 'companion',
+		},
+	},
+	cipherpunk: {
+		primary: ['quint.png', 'logo-quint.png', 'quint-dark.png', 'logo.png'],
+		companion: ['quinn.png', 'logo-quinn.png', 'quinn-dark.png'],
+		byAlias: {
+			quint: 'primary',
+			quinn: 'companion',
+		},
+	},
+};
+
+function collectEgoTokens(raw: string): string[] {
+	const tokens: string[] = [];
+	const norm = raw
+		.trim()
+		.toLowerCase()
+		.replace(/[^a-z0-9_-]/g, '');
+	if (norm) tokens.push(norm);
+	const parts = norm.split(/[-_]+/).filter(Boolean);
+	const last = parts[parts.length - 1];
+	if (last && last.length >= 3 && !tokens.includes(last)) {
+		tokens.push(last);
+	}
+	return tokens;
+}
+
+function pushUniqueCandidates(dest: string[], items: readonly string[]): void {
+	for (const item of items) {
+		if (item && !dest.includes(item)) {
+			dest.push(item);
+		}
+	}
+}
+
+function buildAlterEgoTokenFilenames(token: string, polarity: 'dark' | 'light'): string[] {
+	return polarity === 'dark'
+		? [
+				`${token}.png`,
+				`logo-${token}.png`,
+				`${token}-logo.png`,
+				`hero-${token}.png`,
+				`${token}-hero.png`,
+				`${token}-dark.png`,
+				`logo-${token}-dark.png`,
+				`${token}-logo-dark.png`,
+				`seal-${token}-light.png`,
+				`seal-${token}.png`,
+			]
+		: [
+				`${token}.png`,
+				`logo-${token}.png`,
+				`${token}-logo.png`,
+				`hero-${token}.png`,
+				`${token}-hero.png`,
+				`seal-${token}-light.png`,
+				`seal-${token}.png`,
+				`${token}-dark.png`,
+				`logo-${token}-dark.png`,
+				`${token}-logo-dark.png`,
+			];
+}
+
+/**
+ * Discover a persona's comic-ink hero portrait from its locally installed Crew repo
+ * (`<reposDir>/<PersonaRepo>/assets/...`) strictly contained within `reposDir`.
+ * Prioritizes the active alter-ego's portrait (e.g. female/companion vs male/primary)
+ * before falling back to generic `logo.png` or seals.
+ */
+function resolveLocalRepoHeroArtwork(
+	profile: Pick<CrewPersonaProfile, 'id' | 'handle' | 'alterEgos' | 'activeAlterEgoId'>,
+	reposDir: string,
+	repoDirIndex: ReadonlyMap<string, string>,
+	polarity: 'dark' | 'light',
+	encodeRasterArtwork?: CrewRasterArtworkEncoder
+): string | null {
+	const personaKey = profile.id.toLowerCase().replace(/[^a-z0-9]/g, '');
+	const lookupKeys = [personaKey, profile.handle.toLowerCase().replace(/[^a-z0-9]/g, '')];
+	let repoFolder: string | undefined;
+	for (const k of lookupKeys) {
+		if (!k) continue;
+		repoFolder = repoDirIndex.get(k);
+		if (repoFolder) break;
+	}
+	if (!repoFolder) return null;
+
+	const candidates: string[] = [];
+	const activeEgoId = profile.activeAlterEgoId?.trim().toLowerCase() || null;
+	const activeEgo = activeEgoId
+		? (profile.alterEgos.find((e) => e.id.toLowerCase() === activeEgoId) ?? null)
+		: (profile.alterEgos[0] ?? null);
+	const activeEgoIndex = activeEgoId
+		? profile.alterEgos.findIndex((e) => e.id.toLowerCase() === activeEgoId)
+		: 0;
+
+	// 1. Active alter-ego explicit curated mapping (verified across all 16 public Crew repos)
+	const curated = PERSONA_ALTER_EGO_PORTRAITS[personaKey];
+	if (curated) {
+		const lookupTokens: string[] = [];
+		if (activeEgoId) {
+			lookupTokens.push(...collectEgoTokens(activeEgoId));
+		}
+		if (activeEgo?.name) {
+			lookupTokens.push(...collectEgoTokens(activeEgo.name.replace(/\s+/g, '-')));
+		}
+		let matchedSlot: 'primary' | 'companion' | null = null;
+		for (const tok of lookupTokens) {
+			const slot = curated.byAlias[tok];
+			if (slot) {
+				matchedSlot = slot;
+				break;
+			}
+		}
+		if (!matchedSlot && activeEgoIndex >= 1) {
+			matchedSlot = 'companion';
+		} else if (!matchedSlot) {
+			matchedSlot = 'primary';
+		}
+		pushUniqueCandidates(
+			candidates,
+			matchedSlot === 'companion' ? curated.companion : curated.primary
+		);
+	}
+
+	// 2. Active alter-ego dynamic filename patterns (supports any drop-in or DomainCraft persona)
+	const activeTokens: string[] = [];
+	if (activeEgoId) {
+		for (const t of collectEgoTokens(activeEgoId)) {
+			if (!activeTokens.includes(t)) activeTokens.push(t);
+		}
+	}
+	if (activeEgo?.name) {
+		for (const t of collectEgoTokens(activeEgo.name.replace(/\s+/g, '-'))) {
+			if (!activeTokens.includes(t)) activeTokens.push(t);
+		}
+	}
+	for (const tok of activeTokens) {
+		pushUniqueCandidates(candidates, buildAlterEgoTokenFilenames(tok, polarity));
+	}
+
+	// 3. Generic persona logo / hero fallback (only if active alter-ego has no dedicated portrait)
+	pushUniqueCandidates(
+		candidates,
+		polarity === 'dark'
+			? ['logo.png', 'logo-dark.png', 'hero-character.png']
+			: ['logo.png', 'hero-character.png', 'logo-dark.png']
+	);
+
+	// 4. Other alter-egos as last-resort named portrait fallback
+	for (const ego of profile.alterEgos) {
+		for (const tok of collectEgoTokens(ego.id)) {
+			pushUniqueCandidates(candidates, buildAlterEgoTokenFilenames(tok, polarity));
+		}
+	}
+
+	for (const fileName of candidates) {
+		const relPath = path.join(repoFolder, 'assets', fileName);
+		const resolved = resolveSafePersonaArtwork(relPath, reposDir, encodeRasterArtwork);
+		if (resolved) return resolved;
+	}
+
+	// Fallback 1: discover a single-character bust PNG in `<repo>/assets/` (e.g. `zack.png`, `nate.png`)
+	const assetsDir = path.join(reposDir, repoFolder, 'assets');
+	const assetsCheck = assertPathContainedInRoot(assetsDir, reposDir);
+	if (assetsCheck.ok) {
+		try {
+			const entries = fs
+				.readdirSync(assetsCheck.realPath, { withFileTypes: true })
+				.filter((e) => !e.isSymbolicLink() && e.isFile() && /\.png$/i.test(e.name))
+				.map((e) => e.name)
+				.sort((a, b) => a.localeCompare(b));
+			const portraitMatch = entries.find(
+				(name) =>
+					!/^(?:hero-dual|duo-|banner|icon-|apple-touch|favicon|seal[-.]|og[-.]|social[-.])/i.test(
+						name
+					) && !/(?:-sticker|-banner|-badge|-dark)\.png$/i.test(name)
+			);
+			if (portraitMatch) {
+				const resolved = resolveSafePersonaArtwork(
+					path.join(repoFolder, 'assets', portraitMatch),
+					reposDir,
+					encodeRasterArtwork
+				);
+				if (resolved) return resolved;
+			}
+		} catch {
+			// Fall through to seal fallback
+		}
+	}
+
+	// Fallback 2: persona seal badges
+	for (const sealName of ['seal-light.png', 'seal-dark.png', 'seal.png']) {
+		const resolved = resolveSafePersonaArtwork(
+			path.join(repoFolder, 'assets', sealName),
+			reposDir,
+			encodeRasterArtwork
+		);
+		if (resolved) return resolved;
+	}
+	return null;
+}
+
+/**
+ * Resolve alter-ego-aware hero portrait artwork from a local Crew repos directory
+ * (`<reposDir>/<PersonaRepo>/assets/...`) onto already-merged roster profiles.
+ *
+ * Called after `CrewRosterService.mergeRosterProfiles()` so user-selected female/male
+ * alter-egos always resolve their matching character portrait consistently across every
+ * Maestro surface. Respects explicit non-monogram artwork from `$CREW_CONFIG_DIR` or
+ * plugin packs unless `overrideExistingRaster` is true.
+ */
+export function applyLocalRepoAlterEgoArtwork(
+	profiles: readonly CrewPersonaProfile[],
+	options: {
+		reposDir?: string | null;
+		polarity?: 'dark' | 'light';
+		encodeRasterArtwork?: CrewRasterArtworkEncoder;
+		overrideExistingRaster?: boolean;
+	} = {}
+): CrewPersonaProfile[] {
+	const reposDir =
+		typeof options.reposDir === 'string' && options.reposDir.trim().length > 0
+			? path.resolve(options.reposDir.trim())
+			: null;
+	if (!reposDir) return [...profiles];
+
+	const repoDirIndex = indexPersonaRepoDirs(reposDir);
+	if (repoDirIndex.size === 0) return [...profiles];
+
+	const polarity = options.polarity ?? 'dark';
+	return profiles.map((profile) => {
+		if (profile.source === 'plugin_pack') return profile;
+		if (!options.overrideExistingRaster && isRasterAvatarDataUrl(profile.avatarDataUrl)) {
+			return profile;
+		}
+		const repoArt = resolveLocalRepoHeroArtwork(
+			profile,
+			reposDir,
+			repoDirIndex,
+			polarity,
+			options.encodeRasterArtwork
+		);
+		return repoArt ? { ...profile, avatarDataUrl: repoArt } : profile;
+	});
 }
 
 // ---------------------------------------------------------------------------
@@ -426,8 +972,7 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 			});
 			const safeAvatar =
 				buildSafePackBadgeDataUrl(pack.badgeIcon, accentColor, polarity) ??
-				(pack.avatarDataUrl &&
-				/^data:image\/(png|webp);base64,[A-Za-z0-9+/=]+$/i.test(pack.avatarDataUrl)
+				(pack.avatarDataUrl && isValidRasterDataUrl(pack.avatarDataUrl)
 					? pack.avatarDataUrl
 					: buildDeterministicMonogramDataUrl(displayName, accentColor, polarity));
 
@@ -500,8 +1045,46 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 		configDirExists = false;
 	}
 
+	const reposDir =
+		typeof options.reposDir === 'string' && options.reposDir.trim().length > 0
+			? path.resolve(options.reposDir.trim())
+			: null;
+	const repoDirIndex = reposDir ? indexPersonaRepoDirs(reposDir) : null;
+	const applyRequestedAlterEgos = (): void => {
+		const overrides = options.activeAlterEgoByPersona;
+		if (!overrides) return;
+		for (const [id, profile] of byId.entries()) {
+			const requested = overrides[id]?.trim().toLowerCase();
+			if (!requested) continue;
+			const matched = profile.alterEgos.find(
+				(e) => e.id.toLowerCase() === requested || e.name.toLowerCase() === requested
+			);
+			if (matched) {
+				byId.set(id, { ...profile, activeAlterEgoId: matched.id });
+			}
+		}
+	};
+	const enrichWithLocalRepoArtwork = (): void => {
+		applyRequestedAlterEgos();
+		if (!reposDir || !repoDirIndex || repoDirIndex.size === 0) return;
+		for (const [id, profile] of byId.entries()) {
+			if (isRasterAvatarDataUrl(profile.avatarDataUrl)) continue;
+			const repoArt = resolveLocalRepoHeroArtwork(
+				profile,
+				reposDir,
+				repoDirIndex,
+				polarity,
+				options.encodeRasterArtwork
+			);
+			if (repoArt) {
+				byId.set(id, { ...profile, avatarDataUrl: repoArt });
+			}
+		}
+	};
+
 	if (!configDirExists) {
 		mergePluginPersonaPacks();
+		enrichWithLocalRepoArtwork();
 		const personas = Array.from(byId.values());
 		return {
 			configDirExists: false,
@@ -555,7 +1138,7 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 
 		const artCandidate = pickArtworkPath(raw, polarity);
 		const resolvedArtwork =
-			resolveSafePersonaArtwork(artCandidate, configDir) ??
+			resolveSafePersonaArtwork(artCandidate, configDir, options.encodeRasterArtwork) ??
 			existing?.avatarDataUrl ??
 			buildDeterministicMonogramDataUrl(displayName, accentColor, polarity);
 
@@ -603,7 +1186,10 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 				{ preserveNewlines: false, maxChars: 64 }
 			),
 			alterEgos,
-			activeAlterEgoId: existing?.activeAlterEgoId ?? alterEgos[0]?.id ?? null,
+			activeAlterEgoId:
+				existing?.activeAlterEgoId && alterEgos.some((a) => a.id === existing.activeAlterEgoId)
+					? existing.activeAlterEgoId
+					: (alterEgos[0]?.id ?? null),
 			avatarDataUrl: resolvedArtwork,
 			accentColor,
 			installed: true,
@@ -692,6 +1278,7 @@ export function readCrewRegistry(options: CrewRegistryReadOptions = {}): CrewReg
 	}
 
 	mergePluginPersonaPacks();
+	enrichWithLocalRepoArtwork();
 	const personas = Array.from(byId.values());
 	return {
 		configDirExists: true,

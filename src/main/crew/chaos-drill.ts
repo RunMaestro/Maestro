@@ -231,7 +231,10 @@ export async function runCrewChaosDrill(
 			const walSymlink = `${dbPath}-wal`;
 			fs.symlinkSync(dummyTarget, walSymlink);
 
-			const symlinkCheck = validateSqliteDatabasePath(dbPath, { mustExist: true });
+			const symlinkCheck = validateSqliteDatabasePath(dbPath, {
+				allowedRoot: dbDir,
+				mustExist: true,
+			});
 			fs.unlinkSync(walSymlink);
 
 			// Part B: verify CrewLedgerReader degrades gracefully on SQLITE_BUSY when writer holds EXCLUSIVE lock

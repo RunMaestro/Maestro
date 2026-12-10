@@ -215,4 +215,32 @@ describe('Crew path-safety', () => {
 		expect(({} as Record<string, unknown>).pollutedDeep).toBeUndefined();
 		expect(typeof cleaned).toBe('object');
 	});
+
+	it('rejects symlinked allowedRoot and symlinked ancestor directories in validateSqliteDatabasePath (SEC-08)', () => {
+		// Symlinked intermediate ancestor directory inside allowedRoot
+		const realSub = path.join(outsideRoot, 'real-sub');
+		fs.mkdirSync(realSub, { recursive: true });
+		const realDb = path.join(realSub, 'wave-telemetry.sqlite');
+		fs.writeFileSync(realDb, 'sqlite', 'utf8');
+
+		const linkedAncestor = path.join(tempRoot, '.local');
+		fs.symlinkSync(realSub, linkedAncestor);
+		const viaAncestor = path.join(linkedAncestor, 'wave-telemetry.sqlite');
+		const ancRes = validateSqliteDatabasePath(viaAncestor, { allowedRoot: tempRoot });
+		expect(ancRes.ok).toBe(false);
+		if (!ancRes.ok) {
+			expect(ancRes.reason).toBe('symlink');
+		}
+
+		// Symlinked allowedRoot itself must also fail closed
+		const linkedRoot = path.join(tempRoot, 'linked-root');
+		fs.symlinkSync(realSub, linkedRoot);
+		const rootRes = validateSqliteDatabasePath(path.join(linkedRoot, 'wave-telemetry.sqlite'), {
+			allowedRoot: linkedRoot,
+		});
+		expect(rootRes.ok).toBe(false);
+		if (!rootRes.ok) {
+			expect(rootRes.reason).toBe('symlink');
+		}
+	});
 });

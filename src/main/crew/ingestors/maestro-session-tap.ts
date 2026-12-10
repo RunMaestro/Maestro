@@ -208,6 +208,8 @@ export interface TierCStatsSnapshot {
 export interface MaestroSessionTapOptions {
 	/** Optional path to Maestro's `stats.db` (opened strictly read-only when queried). */
 	statsDbPath?: string;
+	/** Explicit allowed root directory (Maestro `userDataDir`) containing `stats.db`. */
+	statsDbAllowedRoot?: string;
 	/** Optional extra persona descriptors (dynamic registry / DomainCraft). */
 	personas?: readonly CrewTapPersonaDescriptor[];
 	/** Optional callback invoked whenever a new live persona attribution is observed. */
@@ -492,6 +494,7 @@ interface StatsQueryEventRow {
 
 export class MaestroSessionTap {
 	private readonly statsDbPath?: string;
+	private readonly statsDbAllowedRoot?: string;
 	private readonly extraPersonas: readonly CrewTapPersonaDescriptor[];
 	private readonly onAttribution?: (
 		attribution: CrewSessionAttributionRow,
@@ -511,6 +514,7 @@ export class MaestroSessionTap {
 
 	constructor(options: MaestroSessionTapOptions = {}) {
 		this.statsDbPath = options.statsDbPath;
+		this.statsDbAllowedRoot = options.statsDbAllowedRoot;
 		this.extraPersonas = options.personas ?? [];
 		this.onAttribution = options.onAttribution;
 		this.callbacks = options.callbacks;
@@ -756,7 +760,11 @@ export class MaestroSessionTap {
 			return emptyResult('missing', 'No statsDbPath configured');
 		}
 
-		const pathCheck = validateSqliteDatabasePath(targetPath, { mustExist: true });
+		const allowedRoot = this.statsDbAllowedRoot ?? path.dirname(path.resolve(targetPath));
+		const pathCheck = validateSqliteDatabasePath(targetPath, {
+			allowedRoot,
+			mustExist: true,
+		});
 		if (!pathCheck.ok) {
 			return emptyResult(
 				pathCheck.reason === 'missing' ? 'missing' : 'unsafe_path',

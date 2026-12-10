@@ -672,7 +672,31 @@ export function validateSqliteDatabasePath(
 
 	let resolvedPath = path.resolve(dbPath);
 	if (options.allowedRoot) {
-		const contained = assertPathContainedInRoot(dbPath, options.allowedRoot, {
+		const resolvedAllowedRoot = path.resolve(options.allowedRoot);
+		const rootCheck = safeLstat(resolvedAllowedRoot);
+		if (rootCheck.error) {
+			return {
+				ok: false,
+				reason: isSymlinkErrno(rootCheck.error) ? 'symlink' : 'io_error',
+				detail: `Allowed root stat failed: ${rootCheck.error.code ?? rootCheck.error.message}`,
+			};
+		}
+		if (!rootCheck.stat) {
+			return { ok: false, reason: 'missing', detail: 'Allowed root directory does not exist' };
+		}
+		if (rootCheck.stat.isSymbolicLink()) {
+			return { ok: false, reason: 'symlink', detail: 'Allowed root directory is a symlink' };
+		}
+		if (!rootCheck.stat.isDirectory()) {
+			return {
+				ok: false,
+				reason: 'invalid_path',
+				detail: 'Allowed root path is not a directory',
+			};
+		}
+
+		// Walk every ancestor segment from `allowedRoot` down to `dbPath` and verify realpath containment
+		const contained = assertPathContainedInRoot(dbPath, resolvedAllowedRoot, {
 			platform,
 			allowMissing: !mustExist,
 		});

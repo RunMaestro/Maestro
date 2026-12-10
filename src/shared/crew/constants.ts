@@ -804,3 +804,51 @@ export const YEARBOOK_BLOOPER_MIN_OUTLIER_RATIO = 3.0;
 export const YEARBOOK_BLOOPER_MIN_OUTLIER_TOKENS = 25_000;
 export const YEARBOOK_BLOOPER_MIN_BASELINE_N = 10;
 export const YEARBOOK_BLOOPER_MIN_WASTE_TOKENS = 25_000;
+
+/**
+ * Compliance postures explicitly classified as regulated enclaves (SEC-08).
+ * Note: `isRegulatedEnclaveValues()` fails CLOSED on ANY posture not strictly equal
+ * to `'commercial'`, so unknown or future regimes are also isolated automatically.
+ */
+export const CREW_REGULATED_COMPLIANCE_POSTURES: ReadonlySet<string> = new Set([
+	'cmmc',
+	'finsec',
+	'hipaa',
+	'regulated_custom',
+	'itar',
+	'cui',
+	'fedramp',
+	'airgap',
+	'govcloud',
+]);
+
+/**
+ * Unified fail-closed regulated enclave wall check shared by `crew-ledger-reader.ts`
+ * and `federation-crew-mirror.ts` (SEC-08).
+ *
+ * Returns `true` (regulated / quarantined) if:
+ * - `enclaveId` is any non-empty string or any non-nullish non-string value, OR
+ * - `compliancePosture` is present and NOT strictly equal to `'commercial'`
+ *   (case-insensitive, trimmed), failing closed on unknown strings, empty strings,
+ *   `null` (when `requireExplicitPosture` is true or property is explicitly present),
+ *   and non-string values.
+ */
+export function isRegulatedEnclaveValues(
+	compliancePosture: unknown,
+	enclaveId: unknown,
+	options: { posturePresent?: boolean } = {}
+): boolean {
+	if (enclaveId !== undefined && enclaveId !== null) {
+		if (typeof enclaveId !== 'string') return true;
+		if (enclaveId.trim().length > 0) return true;
+	}
+
+	const posturePresent = options.posturePresent ?? compliancePosture !== undefined;
+	if (posturePresent) {
+		if (typeof compliancePosture !== 'string') return true;
+		const norm = compliancePosture.trim().toLowerCase();
+		if (norm !== 'commercial') return true;
+	}
+
+	return false;
+}

@@ -16,6 +16,7 @@ import {
 	CrewPersonaGlyph,
 	getCrewPersonaColor,
 	getCrewPersonaTokens,
+	isSafeAvatarDataUrl,
 	resolvePersonaColorSlot,
 	sanitizeBoardDisplayText,
 	type CrewPersonaGlyphKind,
@@ -326,5 +327,29 @@ describe('crewTheme deterministic per-persona color & glyph tokens', () => {
 		expect(out).not.toContain('evil.example');
 		expect(out).not.toContain('javascript:');
 		expect(out).toContain('[image omitted: pic]');
+	});
+
+	it('accepts only strictly validated raster data URLs or host-generated base64 monogram SVGs in isSafeAvatarDataUrl (SEC-07)', () => {
+		const validPng = 'data:image/png;base64,iVBORw0KGgo=';
+		const validWebp = 'data:image/webp;base64,UklGRhIAAABXRUJQ';
+		const hostMonogramSvg =
+			'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64">' +
+			'<rect x="2" y="2" width="60" height="60" rx="14" fill="#18181B" stroke="#2563EB" stroke-width="3"/>' +
+			'<text x="32" y="39" text-anchor="middle">EL</text></svg>';
+		const validMonogram = `data:image/svg+xml;base64,${Buffer.from(hostMonogramSvg, 'utf8').toString('base64')}`;
+
+		expect(isSafeAvatarDataUrl(validPng)).toBe(true);
+		expect(isSafeAvatarDataUrl(validWebp)).toBe(true);
+		expect(isSafeAvatarDataUrl(validMonogram)).toBe(true);
+
+		// Reject raw unencoded SVG, malicious base64 SVG, GIF, external URLs, and unanchored strings
+		const xssSvg =
+			'<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="0 0 64 64"><script>alert(1)</script></svg>';
+		const xssMonogram = `data:image/svg+xml;base64,${Buffer.from(xssSvg, 'utf8').toString('base64')}`;
+		expect(isSafeAvatarDataUrl('data:image/svg+xml,<svg onload=alert(1)>')).toBe(false);
+		expect(isSafeAvatarDataUrl(xssMonogram)).toBe(false);
+		expect(isSafeAvatarDataUrl('data:image/gif;base64,R0lGODlhAQABAAAAACw=')).toBe(false);
+		expect(isSafeAvatarDataUrl('data:image/png;base64,iVBORw0KGgo= trailing')).toBe(false);
+		expect(isSafeAvatarDataUrl('https://evil.example/a.png')).toBe(false);
 	});
 });

@@ -556,17 +556,52 @@ export function CrewPersonaGlyph({
  * Reusable persona identity pill carrying deterministic monogram/glyph + display name
  * styled exclusively with WCAG AA persona tokens.
  */
+const SAFE_RASTER_DATA_URL_RE = /^data:image\/(png|webp|jpeg);base64,[A-Za-z0-9+/=]+$/i;
+const SAFE_BASE64_SVG_DATA_URL_RE = /^data:image\/svg\+xml;base64,([A-Za-z0-9+/=]+)$/;
+const MAX_RENDERER_RASTER_DATA_URL_BYTES = 512 * 1024;
+const MAX_RENDERER_MONOGRAM_SVG_BYTES = 16 * 1024;
+const UNSAFE_MONOGRAM_SVG_RE =
+	/<(?:script|foreignObject|iframe|object|embed|use|image|animate|set|feImage|a)\b|<!(?:ENTITY|DOCTYPE)|\bon[a-z]+\s*=|javascript:|https?:\/\/|data:/i;
+
 /**
  * Return true strictly for safe raster hero portrait data URLs (`png`, `webp`, `jpeg`),
  * distinguishing real character illustrations from deterministic SVG monograms or `null`.
  */
 export function isRasterPortraitDataUrl(url?: string | null): url is string {
+	if (typeof url !== 'string' || url.length > MAX_RENDERER_RASTER_DATA_URL_BYTES) return false;
+	return SAFE_RASTER_DATA_URL_RE.test(url);
+}
+
+/**
+ * Return true ONLY for strictly validated raster data URLs (`png`/`webp`/`jpeg` base64)
+ * or host-generated base64 SVG monograms/pack badges (`<svg xmlns="http://www.w3.org/2000/svg"
+ * width="64" height="64" ...>...</svg>` with zero active/external SVG constructs) (SEC-07).
+ */
+export function isSafeAvatarDataUrl(url?: string | null): url is string {
 	if (typeof url !== 'string') return false;
-	return (
-		url.startsWith('data:image/png;base64,') ||
-		url.startsWith('data:image/webp;base64,') ||
-		url.startsWith('data:image/jpeg;base64,')
-	);
+	const candidate: string = url;
+	if (
+		candidate.length <= MAX_RENDERER_RASTER_DATA_URL_BYTES &&
+		SAFE_RASTER_DATA_URL_RE.test(candidate)
+	) {
+		return true;
+	}
+	if (candidate.length > MAX_RENDERER_MONOGRAM_SVG_BYTES) return false;
+	const svgMatch = SAFE_BASE64_SVG_DATA_URL_RE.exec(candidate);
+	if (!svgMatch) return false;
+	try {
+		const decoded = atob(svgMatch[1]);
+		const svgPrefix = '<svg xmlns="http://www.w3.org/2000/svg" width="64" height="64" viewBox="';
+		if (!decoded.startsWith(svgPrefix) || !decoded.endsWith('</svg>')) {
+			return false;
+		}
+		if (UNSAFE_MONOGRAM_SVG_RE.test(decoded.slice(svgPrefix.length))) {
+			return false;
+		}
+		return true;
+	} catch {
+		return false;
+	}
 }
 
 export function CrewPersonaBadge({
@@ -597,10 +632,7 @@ export function CrewPersonaBadge({
 	const initials = getPersonaInitials(safeName);
 	const renderGlyph = colorBlindMode || showGlyph;
 	const iconSize = compact ? 15 : 18;
-	const safeAvatarUrl =
-		!imgFailed && typeof avatarDataUrl === 'string' && avatarDataUrl.startsWith('data:image/')
-			? avatarDataUrl
-			: null;
+	const safeAvatarUrl = !imgFailed && isSafeAvatarDataUrl(avatarDataUrl) ? avatarDataUrl : null;
 	const portraitBackdrop = isRasterPortraitDataUrl(safeAvatarUrl)
 		? blendColors(
 				theme.mode === 'light' ? theme.colors.bgMain : theme.colors.textMain,
@@ -682,11 +714,7 @@ export function CrewAvatar({
 	}, [profile.avatarDataUrl]);
 	const tokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
 	const safeDataUrl =
-		!imgFailed &&
-		typeof profile.avatarDataUrl === 'string' &&
-		profile.avatarDataUrl.startsWith('data:image/')
-			? profile.avatarDataUrl
-			: null;
+		!imgFailed && isSafeAvatarDataUrl(profile.avatarDataUrl) ? profile.avatarDataUrl : null;
 
 	const portraitBackdrop = isRasterPortraitDataUrl(safeDataUrl)
 		? blendColors(
