@@ -1435,7 +1435,7 @@ export class WebServer {
 		// Setup WebSocket route callbacks and register route
 		this.wsRoute.setCallbacks({
 			isOriginAllowed: (origin, host) => this.isRequestOriginAllowed(origin, host),
-			getSessions: () => this.callbackRegistry.getSessions(),
+			getSessions: (hostRoster) => this.callbackRegistry.getSessions(hostRoster),
 			getTheme: () => this.callbackRegistry.getTheme(),
 			getBionifyReadingMode: () => this.callbackRegistry.getBionifyReadingMode(),
 			getCustomCommands: () => this.callbackRegistry.getCustomCommands(),
@@ -1691,7 +1691,7 @@ export class WebServer {
 			) => this.callbackRegistry.launchGoalRun(sessionId, config),
 			setSessionAutoRunFolder: async (sessionId: string, folderPath: string) =>
 				this.callbackRegistry.setSessionAutoRunFolder(sessionId, folderPath),
-			getSessions: () => this.callbackRegistry.getSessions(),
+			getSessions: (hostRoster) => this.callbackRegistry.getSessions(hostRoster),
 			getLiveSessionInfo: (sessionId: string) =>
 				this.liveSessionManager.getLiveSessionInfo(sessionId),
 			isSessionLive: (sessionId: string) => this.liveSessionManager.isSessionLive(sessionId),

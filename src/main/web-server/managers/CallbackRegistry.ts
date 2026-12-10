@@ -516,8 +516,8 @@ export class CallbackRegistry {
 
 	// ============ Getter Methods ============
 
-	getSessions(): ReturnType<GetSessionsCallback> | [] {
-		return this.callbacks.getSessions?.() ?? [];
+	getSessions(hostRoster?: boolean): ReturnType<GetSessionsCallback> | [] {
+		return this.callbacks.getSessions?.(hostRoster) ?? [];
 	}
 
 	getSessionDetail(sessionId: string, tabId?: string): ReturnType<GetSessionDetailCallback> | null {

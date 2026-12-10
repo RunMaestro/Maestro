@@ -69,7 +69,7 @@ export interface WsRouteCallbacks {
 	 * URL from driving the server. Missing callback = refuse.
 	 */
 	isOriginAllowed: (origin: string | string[] | undefined, host: string | undefined) => boolean;
-	getSessions: () => SessionData[];
+	getSessions: (hostRoster?: boolean) => SessionData[];
 	getTheme: () => Theme | null;
 	getBionifyReadingMode: () => boolean;
 	getCustomCommands: () => CustomAICommand[];
@@ -266,7 +266,7 @@ export class WsRoute {
 
 			// Send initial sessions list (all sessions, not just "live" ones)
 			if (this.callbacks.getSessions) {
-				const allSessions = this.callbacks.getSessions();
+				const allSessions = this.callbacks.getSessions(auth.cli === true);
 				const sessionsWithLiveInfo = allSessions.map((s) => {
 					const liveInfo = this.callbacks.getLiveSessionInfo?.(s.id);
 					return {

@@ -832,6 +832,8 @@ export class PeerMirrorService {
 		}
 		const [agents, groups] = await Promise.all([client.agents.list(), client.groups.list()]);
 		if (entry.dropped || this.stopped) return;
+		// A reload begun on a lost link cannot establish membership on its successor.
+		if (client.connection.state() !== 'connected' || entry.state.connection !== 'connected') return;
 		if (!agents.ok) {
 			this.commit(entry, setPeerConnection(entry.state, 'lost', agents.error.message));
 			return;

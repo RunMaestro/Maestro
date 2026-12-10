@@ -68,6 +68,12 @@ A hosted agent's state is not in `sessionStore`; it is in the peer mirror, and i
 
 A station-created row stores its origin on the local pointer as `liftedTo.stationRemoteId`. This machine-only value binds the row to the SSH configuration ID. Use it with the exact `liftedTo.agentId` for station actions. Peer labels can change. Station rows use the normal hosted settings and turn overrides, and their host owns move and export operations.
 
+## Linked stations
+
+Station links live in the desktop profile, keyed by SSH configuration ID. The lifecycle owner reconciles membership only after local sessions have loaded successfully and `hostReportIsCurrent()` accepts the peer's full report. The shared hosted row builder creates missing pointers. Existing hosted rows retain their IDs and group assignments.
+
+A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
+
 ## For acappella: consult, delegation, peers, and the other branch-only settings
 
 acappella carries settings rc does not have yet: agent peers and their grants (`peerAgents`, `groupPeerAccess`, `worktreePeerAccess`), Agent Delegation, consults beyond `ask`, Local Models, Models, System One, and Ensemble. When acappella merges this Federation work, **every one of its agent and tab settings goes through the checklist above**, and these need more than a row:

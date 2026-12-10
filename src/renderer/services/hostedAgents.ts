@@ -4,9 +4,8 @@
  *
  * The Left Bar draws local records only. A hosted agent is a local record with a `liftedTo` pointer
  * to the agent its host runs: either it moved from here (Move to Host) or the person added it from
- * the host's roster here. Every other agent a host runs belongs to whoever runs that host, so it
- * never shows until someone adds it. Adding builds the record a lift leaves behind (pointer plus the
- * SSH remote the host is reached over), so the rest of the app treats both the same way.
+ * the host's roster here, or it belongs to a linked station. All three use a pointer and the SSH
+ * remote the host is reached over, so the rest of the app handles them as hosted agents.
  *
  * One implementation for every way in: the Add Hosted Agent modal, and `maestro-cli federation
  * agents|add`, which main routes here through `answerFederationWindowRequest()`.

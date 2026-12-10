@@ -1,0 +1,203 @@
+import { create } from 'zustand';
+import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostReportIsCurrent } from '../../shared/maestro-lib/client/peer-mirror';
+import { usePeerMirrorStore } from '../stores/peerMirrorStore';
+import { useSessionStore } from '../stores/sessionStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import type { Session } from '../types';
+import { logger } from '../utils/logger';
+import { safeLocalStorage, safeStorageGet } from '../utils/safeLocalStorage';
+import { buildHostedAgentSession } from './hostedAgents';
+import { cleanupLocalAgent, removeLocalAgentRows } from './localAgentRemoval';
+import { askForHostReport } from './peerMirror';
+import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
+
+const STATION_KEY_PREFIX = 'maestro.federation.station:';
+
+interface StationLink {
+	remoteId: string;
+	name: string;
+	/** Keep an explicit unlink so a restart can finish removing its persisted pointers. */
+	linked: boolean;
+}
+
+function readStationLinks(): StationLink[] {
+	const storage = safeLocalStorage();
+	if (!storage) return [];
+	const links: StationLink[] = [];
+	for (let i = 0; i < storage.length; i++) {
+		const key = storage.key(i);
+		if (!key?.startsWith(STATION_KEY_PREFIX)) continue;
+		const remoteId = key.slice(STATION_KEY_PREFIX.length);
+		const raw = safeStorageGet(key);
+		if (!remoteId || !raw) continue;
+		try {
+			const link = JSON.parse(raw);
+			if (typeof link?.name === 'string' && typeof link.linked === 'boolean') {
+				links.push({ remoteId, name: link.name, linked: link.linked });
+			}
+		} catch {
+			// A damaged setting does not stand for an unlink.
+		}
+	}
+	return links;
+}
+
+export const useFederationStationStore = create<{ links: StationLink[] }>()(() => ({ links: [] }));
+
+/** Every desktop window sees local link changes; the lifecycle owner alone changes sessions. */
+export function followFederationStationLinks(): () => void {
+	const refresh = () => useFederationStationStore.setState({ links: readStationLinks() });
+	const onStorage = (event: StorageEvent) => {
+		if (event.key === null || event.key.startsWith(STATION_KEY_PREFIX)) refresh();
+	};
+	refresh();
+	window.addEventListener('storage', onStorage);
+	return () => window.removeEventListener('storage', onStorage);
+}
+
+function saveLink({ remoteId, name, linked }: StationLink): boolean {
+	const storage = safeLocalStorage();
+	if (!storage) return false;
+	try {
+		storage.setItem(STATION_KEY_PREFIX + remoteId, JSON.stringify({ name, linked }));
+		useFederationStationStore.setState({ links: readStationLinks() });
+		return true;
+	} catch (error) {
+		logger.warn('[Federation] Could not save the station link', undefined, error);
+		return false;
+	}
+}
+
+/** Link an existing reachable Federation peer by its SSH configuration ID. */
+export function linkFederationStation(remoteId: string): boolean {
+	if (!remoteId || useSettingsStore.getState().federationHostedAgents !== true) return false;
+	const peer = Object.values(usePeerMirrorStore.getState().peers).find(
+		(candidate) => candidate.remoteId === remoteId
+	);
+	if (!peer || peer.connection !== 'connected') return false;
+	return saveLink({ remoteId, name: peer.name, linked: true });
+}
+
+/** Forget this station locally, even while the station is offline. */
+export function unlinkFederationStation(remoteId: string): boolean {
+	const link = readStationLinks().find((candidate) => candidate.remoteId === remoteId);
+	return !!link && saveLink({ ...link, linked: false });
+}
+
+function reconcileStationMembers(): void {
+	const store = useSessionStore.getState();
+	if (!store.sessionsLoaded || !store.sessionsReadOk) return;
+	const { links } = useFederationStationStore.getState();
+	if (links.length === 0) return;
+	const stationRows = new Map<string, Session[]>();
+	const manualRows: Session[] = [];
+	for (const session of store.sessions) {
+		const remoteId = readLiftedTo(session.liftedTo)?.stationRemoteId;
+		if (!remoteId) {
+			manualRows.push(session);
+			continue;
+		}
+		const rows = stationRows.get(remoteId);
+		if (rows) rows.push(session);
+		else stationRows.set(remoteId, [session]);
+	}
+	const peers = new Map(
+		Object.values(usePeerMirrorStore.getState().peers).map((peer) => [peer.remoteId, peer])
+	);
+	const hosting = useSettingsStore.getState().federationHostedAgents === true;
+	const remove: Session[] = [];
+	const additions: Session[] = [];
+	for (const { remoteId, linked } of links) {
+		const rows = stationRows.get(remoteId) ?? [];
+		if (!linked) {
+			remove.push(...rows);
+			continue;
+		}
+		const peer = peers.get(remoteId);
+		if (!hosting || !peer) continue;
+		if (!hostReportIsCurrent(peer)) {
+			if (peer.connection === 'connected') askForHostReport(peer.peerId);
+			continue;
+		}
+		const reusable = [...manualRows, ...rows];
+		const kept = new Set<string>();
+		const seen = new Set<string>();
+		for (const agent of peer.agents) {
+			if (seen.has(agent.id) || readLiftedTo(agent.liftedTo)) continue;
+			seen.add(agent.id);
+			const existing = findLiftedAgent(reusable, peer.peerId, agent.id, remoteId);
+			if (existing) kept.add(existing.id);
+			else additions.push(buildHostedAgentSession(peer, agent, { station: true }));
+		}
+		for (const row of rows) if (!kept.has(row.id)) remove.push(row);
+	}
+	if (!additions.length && !remove.length) return;
+	if (additions.length) store.setSessions((sessions) => [...sessions, ...additions]);
+	if (remove.length) removeLocalAgentRows(new Set(remove.map((session) => session.id)));
+	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error: unknown) =>
+		logger.warn('[Federation] Could not persist station members', undefined, error)
+	);
+	for (const row of remove) void cleanupLocalAgent(row);
+}
+
+/** Start membership reconciliation beside hosted-state sync, in the lifecycle owner only. */
+export function startFederationStationSync(): () => void {
+	let scheduled = false;
+	let stopped = false;
+	const schedule = () => {
+		if (scheduled) return;
+		scheduled = true;
+		queueMicrotask(() => {
+			scheduled = false;
+			if (!stopped) reconcileStationMembers();
+		});
+	};
+	const offMirror = usePeerMirrorStore.subscribe((state, prev) => {
+		if (
+			state.order !== prev.order ||
+			state.order.some((id) => {
+				const peer = state.peers[id];
+				const before = prev.peers[id];
+				return (
+					!before ||
+					peer.remoteId !== before.remoteId ||
+					peer.agents !== before.agents ||
+					peer.connection !== before.connection ||
+					peer.reportedSinceLink !== before.reportedSinceLink
+				);
+			})
+		)
+			schedule();
+	});
+	const offLinks = useFederationStationStore.subscribe(schedule);
+	const offSettings = useSettingsStore.subscribe((state, prev) => {
+		if (state.federationHostedAgents !== prev.federationHostedAgents) schedule();
+	});
+	const offSessions = useSessionStore.subscribe((state, prev) => {
+		if (
+			state.sessionsLoaded !== prev.sessionsLoaded ||
+			state.sessionsReadOk !== prev.sessionsReadOk ||
+			state.sessions.length !== prev.sessions.length ||
+			(state.sessions !== prev.sessions &&
+				useFederationStationStore.getState().links.length > 0 &&
+				state.sessions.some((row, index) => {
+					const before = prev.sessions[index];
+					return (
+						row.id !== before.id ||
+						row.liftedTo !== before.liftedTo ||
+						row.sessionSshRemoteConfig !== before.sessionSshRemoteConfig
+					);
+				}))
+		)
+			schedule();
+	});
+	schedule();
+	return () => {
+		stopped = true;
+		offMirror();
+		offLinks();
+		offSettings();
+		offSessions();
+	};
+}

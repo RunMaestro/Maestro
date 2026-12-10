@@ -10,7 +10,10 @@
  * answers an error at once, shown as a toast.
  */
 
-import type { MirroredPeerAddress } from '../../shared/maestro-lib/client/peer-mirror';
+import {
+	hostReportIsCurrent,
+	type MirroredPeerAddress,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import { useSettingsStore } from '../stores/settingsStore';
 import {
 	normalizeTurnOverrides,
@@ -96,12 +99,51 @@ export async function reconnectPeer(peerId: string): Promise<void> {
  * on its own (a resumed attach sends no snapshot). A failure says nothing here: the caller keeps
  * waiting, and its own bound decides.
  */
-export async function requestPeerReport(peerId: string): Promise<void> {
+async function requestPeerReport(peerId: string): Promise<void> {
 	try {
 		await window.maestro?.federation?.reconnect(peerId);
 	} catch {
 		// The connection state already says why; the caller's wait ends on its own bound.
 	}
+}
+
+/** Give the host time to send its full report before requesting it. */
+export const HOST_REPORT_REQUEST_MS = 3_000;
+const HOST_REPORT_REQUEST_EVERY_MS = 30_000;
+const reportRequests = new Map<
+	string,
+	{ timer?: ReturnType<typeof setTimeout>; askedAt?: number }
+>();
+
+/**
+ * A resumed attach sends no snapshot. Hosted turn recovery and linked stations (even empty
+ * ones) share one throttled request per SSH remote to obtain a complete report.
+ */
+export function askForHostReport(peerId: string): void {
+	const peer = usePeerMirrorStore.getState().peers[peerId];
+	if (!peer || hostReportIsCurrent(peer)) return;
+	const { remoteId } = peer;
+	const request = reportRequests.get(remoteId) ?? {};
+	if (request.timer) return;
+	const nextAllowed = (request.askedAt ?? Number.NEGATIVE_INFINITY) + HOST_REPORT_REQUEST_EVERY_MS;
+	request.timer = setTimeout(
+		() => {
+			request.timer = undefined;
+			const current = Object.values(usePeerMirrorStore.getState().peers).find(
+				(peer) => peer.remoteId === remoteId
+			);
+			if (!current || current.connection !== 'connected' || hostReportIsCurrent(current)) return;
+			request.askedAt = Date.now();
+			void requestPeerReport(current.peerId);
+		},
+		Math.max(HOST_REPORT_REQUEST_MS, nextAllowed - Date.now())
+	);
+	reportRequests.set(remoteId, request);
+}
+
+export function clearHostReportRequests(): void {
+	for (const request of reportRequests.values()) clearTimeout(request.timer);
+	reportRequests.clear();
 }
 
 /** The toast title for a failed action, by kind. */

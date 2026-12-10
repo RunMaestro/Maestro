@@ -153,6 +153,8 @@ vi.mock('../../../../main/utils/logger', () => ({
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
 	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
+	isCliBridgeInvokeEvent: (event: { type?: unknown; cli?: boolean } | undefined) =>
+		event?.type === 'bridge' && event.cli === true,
 }));
 
 const { backupSessionsBeforeWipeMock } = vi.hoisted(() => ({
@@ -7966,6 +7968,47 @@ describe('persistence IPC handlers', () => {
 			);
 			expect(lastBridgePayload()?.added[0].aiTabs[0].logs).toEqual([]);
 			expect(lastBridgePayload()?.added[0].deferredContent.tabIds).toEqual(['t1']);
+		});
+
+		it('keeps station pointers in desktop and browser state and out of the host roster', async () => {
+			const pointer = {
+				...baseSession,
+				id: 'station-row',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'ssh-1' },
+			};
+			mockSessionsStore.get.mockReturnValue([]);
+			await handlers.get('sessions:setMany')!({}, [baseSession, pointer]);
+
+			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				[
+					{
+						added: [expect.objectContaining({ id: 's1' }), expect.objectContaining(pointer)],
+						removedIds: [],
+					},
+				],
+				'browser'
+			);
+			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				[{ added: [expect.objectContaining({ id: 's1' })], removedIds: [] }],
+				'cli'
+			);
+			mockSessionsStore.get.mockReturnValue([baseSession, pointer]);
+			const bootstrap = handlers.get('sessions:getBootstrap')!;
+			vi.useFakeTimers();
+			try {
+				const cli = bootstrap({ type: 'bridge', cli: true });
+				const browser = bootstrap({ type: 'bridge' });
+				await vi.advanceTimersByTimeAsync(5_000);
+				await expect(cli).resolves.toEqual([expect.objectContaining({ id: 's1' })]);
+				await expect(browser).resolves.toEqual([
+					expect.objectContaining({ id: 's1' }),
+					expect.objectContaining(pointer),
+				]);
+			} finally {
+				vi.useRealTimers();
+			}
 		});
 
 		it('skips windows the recipient filter rejects (feature windows never listen)', async () => {

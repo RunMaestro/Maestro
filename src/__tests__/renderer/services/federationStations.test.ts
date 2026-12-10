@@ -1,0 +1,248 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+	followFederationStationLinks,
+	linkFederationStation,
+	startFederationStationSync,
+	unlinkFederationStation,
+	useFederationStationStore,
+} from '../../../renderer/services/federationStations';
+import {
+	clearHostReportRequests,
+	HOST_REPORT_REQUEST_MS,
+} from '../../../renderer/services/peerMirror';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import type { Session } from '../../../renderer/types';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+	type MirroredPeer,
+} from '../../../shared/maestro-lib/client/peer-mirror';
+import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
+import { createMockSession, resetStores } from '../../helpers';
+
+const agent = (id: string, liftedTo?: AgentRecord['liftedTo']): AgentRecord => ({
+	id,
+	name: 'Same label',
+	toolType: 'claude-code',
+	cwd: '/host/checkout',
+	liftedTo,
+});
+
+function report(remoteId: string, agents: AgentRecord[], peerId = remoteId): MirroredPeer {
+	const peer = createMirroredPeer({ peerId, remoteId, name: 'Same station label' });
+	return { ...replacePeerAgents(peer, agents, [], 1).peer, connection: 'connected' };
+}
+
+const rows = () => useSessionStore.getState().sessions;
+const hydrate = (...peers: MirroredPeer[]) => usePeerMirrorStore.getState().hydrate(peers);
+const ready = (sessions: Session[] = []) =>
+	useSessionStore.setState({ sessions, sessionsLoaded: true, sessionsReadOk: true });
+
+describe('linked station membership', () => {
+	let stop: () => void;
+	let stopFollowing: () => void;
+	const flush = vi.fn(async (_sessions?: Session[]) => {});
+
+	beforeEach(() => {
+		resetStores(usePeerMirrorStore, useSessionStore, useSettingsStore, useFederationStationStore);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		flush.mockClear();
+		registerSessionPersistenceFlush(flush);
+		stopFollowing = followFederationStationLinks();
+		stop = startFederationStationSync();
+	});
+
+	afterEach(() => {
+		stop();
+		stopFollowing();
+		clearHostReportRequests();
+		registerSessionPersistenceFlush(null);
+		vi.restoreAllMocks();
+		vi.useRealTimers();
+	});
+
+	it('waits for loaded sessions, reuses existing local rows and applies additions idempotently', async () => {
+		const build = report('ssh-build', [agent('existing'), agent('new'), agent('new')], 'renamed');
+		const second = report('ssh-second', [agent('new')], 'second');
+		const individual = createMockSession({
+			id: 'keep-this-id',
+			groupId: 'original-group',
+			liftedTo: { peer: 'previous-label', agentId: 'existing', at: 1 },
+			sessionSshRemoteConfig: { enabled: true, remoteId: build.remoteId },
+		});
+		hydrate(build, second);
+		expect(linkFederationStation(build.remoteId)).toBe(true);
+		expect(linkFederationStation(second.remoteId)).toBe(true);
+		await Promise.resolve();
+		expect(rows()).toEqual([]);
+		expect(flush).not.toHaveBeenCalled();
+
+		ready([individual]);
+		await Promise.resolve();
+		const first = rows();
+		expect(first).toHaveLength(3);
+		expect(first[0]).toBe(individual);
+		expect(first[1].liftedTo).toMatchObject({ stationRemoteId: 'ssh-build', agentId: 'new' });
+		expect(first[2].liftedTo).toMatchObject({ stationRemoteId: 'ssh-second', agentId: 'new' });
+		expect(flush).toHaveBeenCalledTimes(1);
+		expect(flush).toHaveBeenCalledWith(first);
+
+		hydrate({ ...build, peerId: 'renamed-again' }, second);
+		await Promise.resolve();
+		expect(rows()).toBe(first);
+		expect(flush).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps restored rows through stale and offline reports and removes them after a fresh deletion', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		const reconnect = vi.fn().mockResolvedValue({ ok: true });
+		const previousApi = window.maestro.federation;
+		window.maestro.federation = { ...previousApi, reconnect };
+		try {
+			ready();
+			hydrate(report('ssh-restart', [agent('a1')]));
+			expect(linkFederationStation('ssh-restart')).toBe(true);
+			await Promise.resolve();
+			const [saved] = JSON.parse(JSON.stringify(rows())) as Session[];
+			stop();
+			stopFollowing();
+			resetStores(usePeerMirrorStore, useSessionStore, useFederationStationStore);
+
+			// A new window reads both the saved local link and the saved session row.
+			stopFollowing = followFederationStationLinks();
+			stop = startFederationStationSync();
+			ready([saved]);
+			await Promise.resolve();
+			expect(useFederationStationStore.getState().links).toEqual([
+				{ remoteId: 'ssh-restart', name: 'Same station label', linked: true },
+			]);
+			const empty = report('ssh-restart', []);
+			hydrate({ ...empty, connection: 'lost' });
+			await Promise.resolve();
+			expect(rows()).toEqual([saved]);
+			hydrate({ ...empty, reportedSinceLink: false });
+			await Promise.resolve();
+			expect(rows()).toEqual([saved]);
+			await vi.advanceTimersByTimeAsync(HOST_REPORT_REQUEST_MS);
+			expect(reconnect).toHaveBeenCalledWith('ssh-restart');
+
+			hydrate(empty);
+			await Promise.resolve();
+			expect(rows()).toEqual([]);
+		} finally {
+			window.maestro.federation = previousApi;
+		}
+	});
+
+	it('follows additions and removals after a linked empty station reports its roster', async () => {
+		const peer = report('ssh-empty', []);
+		const mirror = usePeerMirrorStore.getState();
+		ready();
+		hydrate(peer);
+		expect(linkFederationStation(peer.remoteId)).toBe(true);
+		await Promise.resolve();
+		expect(rows()).toEqual([]);
+		expect(flush).not.toHaveBeenCalled();
+
+		mirror.applyPush({
+			peerId: peer.peerId,
+			event: { type: 'agent.updated', agent: agent('new') },
+		});
+		await Promise.resolve();
+		const [fresh] = rows();
+		expect(fresh.liftedTo).toMatchObject({ stationRemoteId: peer.remoteId, agentId: 'new' });
+		useSessionStore.getState().setActiveSessionId(fresh.id);
+
+		mirror.applyPush({ peerId: peer.peerId, event: { type: 'agent.removed', agentId: 'new' } });
+		await Promise.resolve();
+		expect(rows()).toEqual([]);
+		expect(useSessionStore.getState().activeSessionId).toBe('');
+		expect(flush).toHaveBeenLastCalledWith([]);
+	});
+
+	it('keeps the existing local row when a move to the host finishes after the roster changed', async () => {
+		const moving = createMockSession({ id: 'moving', groupId: 'original-group' });
+		const peer = report('ssh-move', [agent('moved')]);
+		ready([moving]);
+		hydrate(peer);
+		expect(linkFederationStation(peer.remoteId)).toBe(true);
+		await Promise.resolve();
+		expect(rows()).toHaveLength(2);
+
+		useSessionStore.getState().updateSession(moving.id, {
+			liftedTo: { peer: peer.peerId, agentId: 'moved', at: 1 },
+			sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId },
+		});
+		await Promise.resolve();
+		expect(rows()).toEqual([expect.objectContaining({ id: moving.id, groupId: moving.groupId })]);
+	});
+
+	it('unlinks offline, removes only its generated rows and finishes a pending unlink after restart', async () => {
+		const firstHost = report('ssh-first', [agent('moved'), agent('generated')]);
+		const otherHost = report('ssh-other', [agent('generated')]);
+		const legacy = createMockSession({
+			id: 'moved-local',
+			groupId: 'original-group',
+			liftedTo: { peer: firstHost.peerId, agentId: 'moved', at: 1 },
+		});
+		ready([legacy]);
+		hydrate(firstHost, otherHost);
+		expect(linkFederationStation(firstHost.remoteId)).toBe(true);
+		expect(linkFederationStation(otherHost.remoteId)).toBe(true);
+		await Promise.resolve();
+		const [, removed, kept] = rows();
+		useSessionStore.getState().setActiveSessionId(removed.id);
+		usePeerMirrorStore.getState().reset();
+		useSettingsStore.setState({ federationHostedAgents: false });
+
+		// The link write lands, then the app closes before the session write.
+		stop();
+		expect(unlinkFederationStation(firstHost.remoteId)).toBe(true);
+		expect(rows()).toEqual([legacy, removed, kept]);
+		stopFollowing();
+		resetStores(useFederationStationStore);
+		stopFollowing = followFederationStationLinks();
+		stop = startFederationStationSync();
+		await Promise.resolve();
+
+		expect(rows()).toEqual([legacy, kept]);
+		expect(rows()[0]).toBe(legacy);
+		expect(useSessionStore.getState().activeSessionId).toBe(legacy.id);
+		expect(flush).toHaveBeenLastCalledWith([legacy, kept]);
+		expect(window.maestro.stats.recordSessionClosed).toHaveBeenCalledWith(
+			removed.id,
+			expect.any(Number)
+		);
+		expect(window.maestro.shell.trashItem).not.toHaveBeenCalled();
+	});
+
+	it('shows each side of a reciprocal link once, even if a report includes hosted rows', async () => {
+		for (const [own, remote] of [
+			['a', 'b'],
+			['b', 'a'],
+		]) {
+			const local = createMockSession({ id: own, name: 'Same label' });
+			ready([local]);
+			hydrate(
+				report(remote, [
+					agent(remote),
+					agent('foreign-station-pointer', {
+						peer: own,
+						agentId: own,
+						at: 1,
+						stationRemoteId: own,
+					}),
+					agent('foreign-individual-pointer', { peer: own, agentId: own, at: 1 }),
+				])
+			);
+			expect(linkFederationStation(remote)).toBe(true);
+			await Promise.resolve();
+			expect(rows()).toHaveLength(2);
+			expect(rows()[0]).toBe(local);
+			expect(rows()[1].liftedTo?.agentId).toBe(remote);
+		}
+	});
+});

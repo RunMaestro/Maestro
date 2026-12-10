@@ -76,6 +76,7 @@ const CLI_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
  */
 type BridgeScope =
 	| { kind: 'all' }
+	| { kind: 'browser' }
 	/** Subscribers of the session, plus unsubscribed (dashboard) clients. */
 	| { kind: 'session'; sessionId: string }
 	/** Subscribers of the session only: tool events are high-volume. */
@@ -105,6 +106,8 @@ function frameReaches(
 	switch (scope.kind) {
 		case 'all':
 			return true;
+		case 'browser':
+			return !cli;
 		case 'cli':
 			return cli && (!scope.audience || scope.audience === cliAudienceOf(queueChanges));
 		case 'session':
@@ -277,6 +280,11 @@ export class BroadcastService {
 	broadcastToAll(message: object): void {
 		if (!this.getWebClients) return;
 		this.deliver(this.stampForBridge(message, { kind: 'all' }));
+	}
+
+	broadcastToBrowsers(message: object): void {
+		if (!this.getWebClients) return;
+		this.deliver(this.stampForBridge(message, { kind: 'browser' }));
 	}
 
 	/**

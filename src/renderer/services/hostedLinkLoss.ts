@@ -65,7 +65,12 @@ import { sameImages } from '../utils/hostedSession';
 import { generateId } from '../utils/ids';
 import { settleTabThinkingState } from '../utils/tabHelpers';
 import { keepTurnForHost } from './hostedQueuedTurn';
-import { MIRROR_TRANSCRIPT_TAIL, readMirrorTranscript, requestPeerReport } from './peerMirror';
+import {
+	askForHostReport,
+	clearHostReportRequests,
+	MIRROR_TRANSCRIPT_TAIL,
+	readMirrorTranscript,
+} from './peerMirror';
 
 /** How the mirror stands with the host a hosted record runs on. */
 export interface HostLink {
@@ -461,45 +466,6 @@ function hostReportCurrent(peerId: string, remoteId?: string): boolean {
 	return (
 		!!peer && (remoteId === undefined || peer.remoteId === remoteId) && hostReportIsCurrent(peer)
 	);
-}
-
-/** How long after the link is back a decision waits for the host's report before asking for it. */
-export const HOST_REPORT_REQUEST_MS = 3_000;
-
-/** At most one ask per peer in this long, so a host that cannot answer is not asked in a loop. */
-const HOST_REPORT_REQUEST_EVERY_MS = 30_000;
-
-/** Per peer: the ask timer waiting to fire, and when the last ask went. */
-const reportRequests = new Map<
-	string,
-	{ timer?: ReturnType<typeof setTimeout>; askedAt?: number }
->();
-
-/**
- * A decision waits for the host's report since the link came back (`hostReportCurrent()`). One
- * normally lands at once (a restarted host's snapshot); a link that resumed without one sends
- * none, and the decision would wait for ever. So when none came within `HOST_REPORT_REQUEST_MS`,
- * ask the host for its agent list (`requestPeerReport()`), at most once per
- * `HOST_REPORT_REQUEST_EVERY_MS` per peer.
- */
-function askForHostReport(peerId: string): void {
-	if (hostReportCurrent(peerId)) return;
-	const request = reportRequests.get(peerId) ?? {};
-	if (request.timer) return;
-	if (
-		request.askedAt !== undefined &&
-		Date.now() - request.askedAt < HOST_REPORT_REQUEST_EVERY_MS
-	) {
-		return;
-	}
-	request.timer = setTimeout(() => {
-		request.timer = undefined;
-		const peer = usePeerMirrorStore.getState().peers[peerId];
-		if (!peer || peer.connection !== 'connected' || hostReportIsCurrent(peer)) return;
-		request.askedAt = Date.now();
-		void requestPeerReport(peerId);
-	}, HOST_REPORT_REQUEST_MS);
-	reportRequests.set(peerId, request);
 }
 
 /**
@@ -1031,10 +997,6 @@ export function pruneHostedLinkLoss(hostedIds: ReadonlySet<string>): void {
 	for (const key of [...erroredResends.keys()]) if (gone(key)) erroredResends.delete(key);
 	for (const id of [...linkErrors.keys()]) if (!hostedIds.has(id)) linkErrors.delete(id);
 	for (const id of [...endedHere.keys()]) if (!hostedIds.has(id)) endedHere.delete(id);
-	if (hostedIds.size === 0) {
-		for (const request of reportRequests.values()) clearTimeout(request.timer);
-		reportRequests.clear();
-	}
 }
 
 /** Test-only: forget every cut turn and local stop. */
@@ -1044,7 +1006,6 @@ export function __resetHostedLinkLossForTests(): void {
 	cutTurns.clear();
 	stoppedTurns.clear();
 	erroredResends.clear();
-	for (const request of reportRequests.values()) clearTimeout(request.timer);
-	reportRequests.clear();
+	clearHostReportRequests();
 	endedHere.clear();
 }

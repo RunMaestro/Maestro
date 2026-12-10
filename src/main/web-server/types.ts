@@ -356,7 +356,7 @@ export interface WebClientMessage {
 /**
  * Callback type for fetching sessions data.
  */
-export type GetSessionsCallback = () => SessionData[];
+export type GetSessionsCallback = (hostRoster?: boolean) => SessionData[];
 
 /**
  * Callback type for fetching single session details.

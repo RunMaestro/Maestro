@@ -29,6 +29,7 @@ import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
 	broadcastBridgeEvent,
 	isBridgeInvokeEvent,
+	isCliBridgeInvokeEvent,
 } from '../../web-server/handlers/bridgeHandlers';
 import { forgetAgentActors } from '../../web-server/auth/turn-attribution';
 import { deleteJourney } from '../../user-journey-manager';
@@ -75,6 +76,7 @@ import type {
 } from '../../stores/queue-item-receipt';
 import { mergeGroupPersistenceChanges } from '../../../shared/groupHierarchy';
 import { withFederationHostingDefaultOff } from '../../../shared/federationAuto';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { isHostingSwitchKey, readHostingSwitches } from '../../federation/hosting-gate';
 import { migrateFederationHostingDefaultOff } from '../../stores/migrations/federation-hosting-default-off';
 
@@ -251,16 +253,40 @@ export function broadcastSessionLifecycle(
 		if (!isSessionLifecycleRecipient(win)) continue;
 		win.webContents.send(SESSION_LIFECYCLE_SYNC_CHANNEL, payload);
 	}
-	broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [
-		{
-			...payload,
-			added: payload.added.map(projectWebSession),
-			...(payload.updated?.length && {
-				updated: payload.updated.map(projectWebSession),
-				baselines: payload.baselines?.map(projectWebSession),
-			}),
-		},
-	]);
+	const projected: SessionLifecycleSyncPayload = {
+		...payload,
+		added: payload.added.map(projectWebSession),
+		...(payload.updated?.length && {
+			updated: payload.updated.map(projectWebSession),
+			baselines: payload.baselines?.map(projectWebSession),
+		}),
+	};
+	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
+	const added = projected.added.filter(hostedHere);
+	const updated = projected.updated?.filter(hostedHere);
+	if (added.length === projected.added.length && updated?.length === projected.updated?.length) {
+		broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [projected]);
+		return;
+	}
+	// Browsers mirror the local desktop. A Federation peer follows the CLI host roster.
+	broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [projected], 'browser');
+	if (added.length || updated?.length || projected.removedIds.length) {
+		const visibleIds = new Set(updated?.map((session) => session.id));
+		broadcastBridgeEvent(
+			SESSION_LIFECYCLE_SYNC_CHANNEL,
+			[
+				{
+					added,
+					removedIds: projected.removedIds,
+					...(updated?.length && {
+						updated,
+						baselines: projected.baselines?.filter((session) => visibleIds.has(session.id)),
+					}),
+				},
+			],
+			'cli'
+		);
+	}
 }
 
 /**
@@ -963,7 +989,10 @@ export function registerPersistenceHandlers(
 		}
 	);
 	ipcMain.handle('sessions:getBootstrap', async (event) => {
-		const sessions = (await loadStoredSessions()).map(projectWebSession);
+		const stored = await loadStoredSessions();
+		const sessions = (
+			isCliBridgeInvokeEvent(event) ? stored.filter((s) => !isStationPointer(s.liftedTo)) : stored
+		).map(projectWebSession);
 		if (!isBridgeInvokeEvent(event)) return sessions;
 		return Promise.all(
 			sessions.map(async (session) => {

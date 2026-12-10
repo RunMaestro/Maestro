@@ -2236,7 +2236,7 @@ function MaestroConsoleInner() {
 	// replays menu clicks as keystrokes through the handler above.
 	useAppMenuBridge();
 
-	// Federation: follow the main-process peer mirror (memory only; nothing while the feature is off).
+	// Federation: follow the peer mirror and reconcile the membership of linked stations.
 	usePeerMirrorBridge();
 	// Federation: a lifted agent's settings changed here reach its host, and the host's come back.
 	useLiftedAgentSettingsSync(isLifecycleOwner);

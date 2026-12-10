@@ -18,11 +18,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { syncHostedAgents } from '../../../renderer/services/hostedAgentSync';
 import {
 	__resetHostedLinkLossForTests,
-	HOST_REPORT_REQUEST_MS,
 	cutHostedTurnTabs,
 	cutTurnFate,
 	hostedCutsKept,
 } from '../../../renderer/services/hostedLinkLoss';
+import { HOST_REPORT_REQUEST_MS } from '../../../renderer/services/peerMirror';
 import {
 	handQueuedItemToHost,
 	keepTurnForHost,

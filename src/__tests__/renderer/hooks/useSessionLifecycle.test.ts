@@ -126,7 +126,7 @@ beforeEach(() => {
 			kill: vi.fn().mockResolvedValue(undefined),
 		},
 		stats: {
-			recordSessionClosed: vi.fn(),
+			recordSessionClosed: vi.fn().mockResolvedValue(true),
 		},
 		playbooks: {
 			deleteAll: vi.fn().mockResolvedValue(undefined),

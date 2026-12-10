@@ -364,7 +364,7 @@ export interface MessageHandlerCallbacks {
 		sessionId: string,
 		folderPath: string
 	) => Promise<{ success: boolean; error?: string }>;
-	getSessions: () => Array<{
+	getSessions: (hostRoster?: boolean) => Array<{
 		id: string;
 		name: string;
 		toolType: string;
