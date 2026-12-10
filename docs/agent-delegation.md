@@ -102,7 +102,7 @@ When more than one grant covers one peer, the peer gets the union of them, so an
 
 ## Group Leads
 
-A group can name one of its members its **Group Lead**: the group's gateway in your org structure. Set it in **Group Settings** (right-click a group, then "Group Settings...") on the **General** tab, under **Group Lead**. The lead carries a medal mark beside its name in the Left Bar, and it is drawn as a hub on the Delegation Graph.
+A group can name one of its members its **Group Lead**: the group's gateway in your org structure. Set it in **Group Settings** (right-click a group, then "Group Settings...") on the **Peers** tab, under **Group Lead**. The lead carries a medal mark beside its name in the Left Bar, and it is drawn as a hub on the Delegation Graph.
 
 A lead changes who can reach whom only through the grants that name leads:
 

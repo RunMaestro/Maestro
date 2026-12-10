@@ -630,24 +630,15 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 							theme={theme}
 							idPrefix={TAB_ID_PREFIX}
 							lead={
-								// First on the page: the two fields here that are about the group
-								// itself and not about its agents.
-								<div className="space-y-4">
-									<GroupPillLabelField
-										theme={theme}
-										groupName={group.name}
-										value={shortLabel}
-										onChange={setShortLabel}
-										onLeaveForSettings={onClose}
-									/>
-									<GroupLeadField
-										theme={theme}
-										groupId={group.id}
-										groupName={group.name}
-										value={leadAgentId}
-										onChange={setLeadAgentId}
-									/>
-								</div>
+								// First on the page: the field here that is about the group itself
+								// and not about its agents.
+								<GroupPillLabelField
+									theme={theme}
+									groupName={group.name}
+									value={shortLabel}
+									onChange={setShortLabel}
+									onLeaveForSettings={onClose}
+								/>
 							}
 							workingDirectory={
 								<FormInput
@@ -937,6 +928,18 @@ export function GroupSettingsModal({ theme, group, setGroups, onClose }: GroupSe
 						<PeersTab
 							theme={theme}
 							idPrefix={TAB_ID_PREFIX}
+							lead={
+								// About the group, not its agents: saved with the group and never
+								// copied into a new agent. It sits here because a lead is reached
+								// through the grants below.
+								<GroupLeadField
+									theme={theme}
+									groupId={group.id}
+									groupName={group.name}
+									value={leadAgentId}
+									onChange={setLeadAgentId}
+								/>
+							}
 							peers={own.peerAgents}
 							onChange={(peers) => setField('peerAgents', peers)}
 							grants={peerGrantAccessMap(own)}
