@@ -17,7 +17,7 @@ import {
 	PeerMirrorService,
 	type PeerMirrorServiceDeps,
 } from '../../../main/federation/peer-mirror-service';
-import type { MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
+import type { MirrorEvent, MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 import {
 	SshForwardError,
@@ -399,6 +399,47 @@ describe('PeerMirrorService', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('a reconnect ends only the Auto Run the host did not replay, after its held frames (#2290)', async () => {
+		const runFrame = (completedTasks: number) => ({
+			isRunning: true,
+			totalTasks: 3,
+			completedTasks,
+			currentTaskIndex: completedTasks,
+			documents: ['phase-1'],
+		});
+		const runEvent = (agentId: string, completedTasks: number) =>
+			({
+				type: 'autorun',
+				agentId,
+				event: { kind: 'state', at: 1, state: null, frame: runFrame(completedTasks) },
+			}) as unknown as MaestroEvent;
+		const agents = [agent('a-a1'), agent('a-a2')];
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		a.emit({ type: 'snapshot', agents, groups: [] });
+		a.emit(runEvent('a-a1', 1));
+		a.emit(runEvent('a-a2', 1));
+		a.emit({ type: 'host.lost', reason: 'socket closed' });
+		h.pushes.length = 0;
+		// The client's order on a reconnect that cannot resume: the snapshot, then (same synchronous
+		// run) the frames it held during the attach. The host replays only a-a2's live run.
+		a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+		a.emit({ type: 'snapshot', agents, groups: [] });
+		const beforeReplay = h.pushes.filter((p) => p.event.type === 'agent.autorun');
+		a.emit(runEvent('a-a2', 2));
+		await settle();
+		// Nothing was cleared before the replay landed, and the live run never blinked to finished.
+		expect(beforeReplay).toEqual([]);
+		const cleared = h.pushes
+			.filter((p) => p.event.type === 'agent.autorun')
+			.map((p) => p.event as Extract<MirrorEvent, { type: 'agent.autorun' }>)
+			.filter((event) => event.state === null)
+			.map((event) => event.agentId);
+		expect(cleared).toEqual(['a-a1']);
 	});
 
 	it('keeps the last known agents when the host or the forward drops', async () => {
