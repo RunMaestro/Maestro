@@ -823,8 +823,15 @@ export function CrewSessionRosterTab({
 	const [selectedMemberId, setSelectedMemberId] = useState<string | null>(null);
 	const [hoveredParticipantId, setHoveredParticipantId] = useState<string | null>(null);
 	const [hoveredBeatId, setHoveredBeatId] = useState<string | null>(null);
-	const [activeBeatId, setActiveBeatId] = useState<string | null>(null);
-	const [activeBeatIndex, setActiveBeatIndex] = useState<number | null>(null);
+	const [beatSelection, setBeatSelection] = useState<{
+		runKey: string;
+		beatId: string | null;
+		beatIndex: number | null;
+	}>({
+		runKey: 'none',
+		beatId: null,
+		beatIndex: null,
+	});
 	// 'auto' automatically follows any currently processing live prompt, falling back to
 	// the FlashMob board (when idle) or latest completed prompt. Users can also pick any
 	// previous prompt or FlashMob board run explicitly.
@@ -870,8 +877,8 @@ export function CrewSessionRosterTab({
 	);
 
 	const activePromptRun: SessionPromptRun | null = useMemo(() => {
-		if (selectedRunSource === 'board') return null;
-		if (selectedRunSource === 'auto') {
+		if (selectedRunSource === 'board' && hasBoardSteps) return null;
+		if (selectedRunSource === 'auto' || selectedRunSource === 'board') {
 			if (shouldAutoFocusLivePrompt && livePromptRun) return livePromptRun;
 			if (hasBoardSteps) return null;
 			return promptRuns[0] ?? null;
@@ -883,7 +890,15 @@ export function CrewSessionRosterTab({
 		return promptRuns[0] ?? null;
 	}, [selectedRunSource, shouldAutoFocusLivePrompt, livePromptRun, hasBoardSteps, promptRuns]);
 
-	const effectiveRunValue = activePromptRun ? activePromptRun.id : hasBoardSteps ? 'board' : 'auto';
+	const effectiveRunValue = activePromptRun
+		? activePromptRun.id
+		: hasBoardSteps
+			? 'board'
+			: (promptRuns[0]?.id ?? 'auto');
+
+	const activeRunKey = activePromptRun?.id ?? (hasBoardSteps ? 'board' : 'none');
+	const activeBeatId = beatSelection.runKey === activeRunKey ? beatSelection.beatId : null;
+	const activeBeatIndex = beatSelection.runKey === activeRunKey ? beatSelection.beatIndex : null;
 
 	const choreographyModel = useMemo(
 		() =>
@@ -918,11 +933,27 @@ export function CrewSessionRosterTab({
 		setSelectedMemberId(null);
 		setHoveredParticipantId(null);
 		setHoveredBeatId(null);
-		setActiveBeatId(null);
-		setActiveBeatIndex(null);
+		setBeatSelection({ runKey: 'none', beatId: null, beatIndex: null });
 		setSelectedRunSource('auto');
 		setRosterFilter('all');
 	}, [session?.id]);
+
+	// Automatically fall back to 'auto' when explicit 'board' selection loses its board steps
+	useEffect(() => {
+		if (selectedRunSource === 'board' && !hasBoardSteps) {
+			setSelectedRunSource('auto');
+		}
+	}, [selectedRunSource, hasBoardSteps]);
+
+	// Reset beat scrubber and hover state whenever the active prompt/board run transitions
+	useEffect(() => {
+		setBeatSelection((prev) =>
+			prev.runKey === activeRunKey && prev.beatId === null && prev.beatIndex === null
+				? prev
+				: { runKey: activeRunKey, beatId: null, beatIndex: null }
+		);
+		setHoveredBeatId(null);
+	}, [activeRunKey]);
 
 	// Clear persona filter back to All Crew if the filtered participant disappears
 	useEffect(() => {
@@ -975,9 +1006,27 @@ export function CrewSessionRosterTab({
 		setSelectedMemberId((prev) => (prev === memberId ? null : memberId));
 	}, []);
 
-	const handleSelectBeat = useCallback((beatId: string) => {
-		setActiveBeatId(beatId);
-	}, []);
+	const handleSelectBeat = useCallback(
+		(beatId: string) => {
+			setBeatSelection((prev) => ({
+				runKey: activeRunKey,
+				beatId,
+				beatIndex: prev.runKey === activeRunKey ? prev.beatIndex : null,
+			}));
+		},
+		[activeRunKey]
+	);
+
+	const handleActiveBeatIndexChange = useCallback(
+		(beatIndex: number | null) => {
+			setBeatSelection((prev) => ({
+				runKey: activeRunKey,
+				beatId: prev.runKey === activeRunKey ? prev.beatId : null,
+				beatIndex,
+			}));
+		},
+		[activeRunKey]
+	);
 
 	if (members.length === 0 && choreographyModel.beats.length === 0) {
 		return (
@@ -1335,8 +1384,7 @@ export function CrewSessionRosterTab({
 								type="button"
 								onClick={() => {
 									setSelectedRunSource(shouldAutoFocusLivePrompt ? 'auto' : livePromptRun.id);
-									setActiveBeatIndex(null);
-									setActiveBeatId(null);
+									setBeatSelection({ runKey: activeRunKey, beatId: null, beatIndex: null });
 								}}
 								className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-semibold shrink-0 cursor-pointer"
 								style={{
@@ -1363,8 +1411,7 @@ export function CrewSessionRosterTab({
 										? 'auto'
 										: nextVal
 								);
-								setActiveBeatIndex(null);
-								setActiveBeatId(null);
+								setBeatSelection({ runKey: activeRunKey, beatId: null, beatIndex: null });
 							}}
 							aria-label="Select live or previous prompt run"
 							className="max-w-[300px] px-2 py-1 rounded border text-2xs truncate"
@@ -1412,10 +1459,11 @@ export function CrewSessionRosterTab({
 						onHoverParticipant: setHoveredParticipantId,
 						onHoverBeat: setHoveredBeatId,
 						onSelectBeat: handleSelectBeat,
-						onActiveBeatIndexChange: setActiveBeatIndex,
+						onActiveBeatIndexChange: handleActiveBeatIndexChange,
 					})
 				) : (
 					<CrewChoreographyStage
+						key={activeRunKey}
 						theme={theme}
 						colorBlindMode={colorBlindMode}
 						paused={paused}
@@ -1425,7 +1473,7 @@ export function CrewSessionRosterTab({
 						hoveredBeatId={hoveredBeatId}
 						activeBeatId={activeBeatId}
 						activeBeatIndex={activeBeatIndex}
-						onActiveBeatIndexChange={setActiveBeatIndex}
+						onActiveBeatIndexChange={handleActiveBeatIndexChange}
 						onSelectParticipant={setSelectedMemberId}
 						onHoverParticipant={setHoveredParticipantId}
 						onHoverBeat={setHoveredBeatId}

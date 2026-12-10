@@ -487,9 +487,13 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 			'Refactor live streaming diorama for current prompt'
 		);
 
-		// Switch selector to Previous Prompt #1
+		// Switch selector to Previous Prompt #1 using its stable timestamp+hash option value
 		const selector = screen.getByTestId('crew-stage-prompt-selector') as HTMLSelectElement;
-		fireEvent.change(selector, { target: { value: 'prompt:sess-multi:tab-multi:1' } });
+		const prompt1Option = Array.from(selector.options).find((o) =>
+			o.textContent?.includes('Prompt #1:')
+		);
+		expect(prompt1Option).toBeDefined();
+		fireEvent.change(selector, { target: { value: prompt1Option!.value } });
 		expect(screen.getByTestId('crew-stage-previous-prompt-badge').textContent).toContain(
 			'Previous Prompt #1'
 		);
@@ -507,5 +511,338 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 		// Switching to the FlashMob Board shows the previous completed board run
 		fireEvent.change(selector, { target: { value: 'board' } });
 		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(oldTask.title);
+	});
+
+	it('recovers cleanly without deadlock when selectedRunSource is board and board steps disappear (AUDIT-04-01)', () => {
+		const t0 = 1_750_000_000_000;
+		const tab = makeTab({
+			id: 'tab-deadlock',
+			name: 'Crew Runner',
+			state: 'idle',
+			logs: [
+				{
+					id: 'u-1',
+					timestamp: t0,
+					source: 'user',
+					text: 'Older prompt run one',
+				},
+				{
+					id: 't-1',
+					timestamp: t0 + 1_000,
+					source: 'tool',
+					text: 'Read',
+					metadata: { toolState: { status: 'completed', input: { file_path: 'src/one.ts' } } },
+				},
+				{
+					id: 'u-2',
+					timestamp: t0 + 10_000,
+					source: 'user',
+					text: 'Latest prompt run two',
+				},
+				{
+					id: 't-2',
+					timestamp: t0 + 11_000,
+					source: 'tool',
+					text: 'Edit',
+					metadata: { toolState: { status: 'completed', input: { file_path: 'src/two.ts' } } },
+				},
+			],
+		});
+		const session = makeSession({
+			id: 'sess-deadlock',
+			state: 'idle',
+			aiTabs: [tab],
+			activeTabId: tab.id,
+		});
+		const roster = buildSampleCrewRoster();
+		const task = buildSampleCrewTask();
+		const graph = buildSampleCrewGraph(null);
+
+		const { rerender } = render(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={t0 + 20_000}
+				session={session}
+				thoughtBuffers={{}}
+				roster={roster}
+				activeTask={task}
+				graph={graph}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+
+		// Explicitly select the FlashMob Board
+		const selector = screen.getByTestId('crew-stage-prompt-selector') as HTMLSelectElement;
+		fireEvent.change(selector, { target: { value: 'board' } });
+		expect(selector.value).toBe('board');
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(task.title);
+
+		// Board disappears (hasBoardSteps becomes false) -> must immediately fall back to promptRuns[0]
+		rerender(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={t0 + 21_000}
+				session={session}
+				thoughtBuffers={{}}
+				roster={roster}
+				activeTask={null}
+				graph={null}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+
+		const updatedSelector = screen.getByTestId('crew-stage-prompt-selector') as HTMLSelectElement;
+		const optionValues = Array.from(updatedSelector.options).map((o) => o.value);
+		expect(optionValues).not.toContain('board');
+		expect(updatedSelector.value).not.toBe('auto');
+		expect(updatedSelector.value).toBe(optionValues[0]);
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Latest prompt run two'
+		);
+
+		// Switching to promptRuns[1] and back to promptRuns[0] works with zero deadlock
+		fireEvent.change(updatedSelector, { target: { value: optionValues[1] } });
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Older prompt run one'
+		);
+		fireEvent.change(updatedSelector, { target: { value: optionValues[0] } });
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Latest prompt run two'
+		);
+	});
+
+	it('resets activeBeatIndex and replay playback cleanly when activePromptRun transitions and keeps selection across log rotation (AUDIT-04-01)', () => {
+		vi.useFakeTimers();
+		try {
+			const t0 = 1_750_000_000_000;
+			const baseLogs: AITab['logs'] = [
+				{ id: 'u-0', timestamp: t0, source: 'user', text: 'Rotatable old prompt zero' },
+				{
+					id: 't-0',
+					timestamp: t0 + 500,
+					source: 'tool',
+					text: 'Read',
+					metadata: { toolState: { status: 'completed', input: { file_path: 'src/zero.ts' } } },
+				},
+				{ id: 'u-1', timestamp: t0 + 10_000, source: 'user', text: 'First active live prompt' },
+				{
+					id: 't-1a',
+					timestamp: t0 + 10_500,
+					source: 'tool',
+					text: 'Read',
+					metadata: { toolState: { status: 'completed', input: { file_path: 'src/a.ts' } } },
+				},
+				{
+					id: 't-1b',
+					timestamp: t0 + 11_000,
+					source: 'tool',
+					text: 'Edit',
+					metadata: { toolState: { status: 'completed', input: { file_path: 'src/b.ts' } } },
+				},
+			];
+
+			const makeTabWithLogs = (logs: AITab['logs'], state: 'idle' | 'busy' = 'busy') =>
+				makeTab({
+					id: 'tab-beat-reset',
+					name: 'Crew Runner',
+					state,
+					logs,
+				});
+
+			const roster = buildSampleCrewRoster();
+			const observedBeatIndices: Array<number | null> = [];
+
+			const session1 = makeSession({
+				id: 'sess-beat-reset',
+				state: 'busy',
+				aiTabs: [makeTabWithLogs(baseLogs)],
+				activeTabId: 'tab-beat-reset',
+			});
+
+			const { rerender } = render(
+				<CrewSessionRosterTab
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					nowMs={t0 + 12_000}
+					session={session1}
+					thoughtBuffers={{}}
+					roster={roster}
+					activeTask={null}
+					graph={null}
+					banterEnabled={false}
+					activePokeBubble={null}
+					renderChoreographyStage={(ctx) => {
+						observedBeatIndices.push(ctx.activeBeatIndex);
+						return (
+							<div data-testid="mock-beat-stage">
+								<span data-testid="mock-beat-index">
+									{ctx.activeBeatIndex === null ? 'live' : String(ctx.activeBeatIndex)}
+								</span>
+								<button
+									type="button"
+									data-testid="mock-scrub-beat-1"
+									onClick={() => ctx.onActiveBeatIndexChange(1)}
+								>
+									Scrub 1
+								</button>
+							</div>
+						);
+					}}
+				/>
+			);
+
+			// Scrub back to beat 1 while on Prompt #2 ('First active live prompt')
+			expect(screen.getByTestId('mock-beat-index').textContent).toBe('live');
+			fireEvent.click(screen.getByTestId('mock-scrub-beat-1'));
+			expect(screen.getByTestId('mock-beat-index').textContent).toBe('1');
+
+			// A new live prompt arrives automatically -> activePromptRun.id transitions -> activeBeatIndex resets to live (null)
+			const logsWithNewLive: AITab['logs'] = [
+				...baseLogs,
+				{
+					id: 'u-2',
+					timestamp: t0 + 20_000,
+					source: 'user',
+					text: 'Second newer live prompt',
+				},
+				{
+					id: 't-2a',
+					timestamp: t0 + 20_500,
+					source: 'tool',
+					text: 'Bash',
+					metadata: { toolState: { status: 'running', input: { command: 'npx vitest run' } } },
+				},
+			];
+
+			const session2 = makeSession({
+				id: 'sess-beat-reset',
+				state: 'busy',
+				aiTabs: [makeTabWithLogs(logsWithNewLive)],
+				activeTabId: 'tab-beat-reset',
+			});
+
+			rerender(
+				<CrewSessionRosterTab
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					nowMs={t0 + 21_000}
+					session={session2}
+					thoughtBuffers={{}}
+					roster={roster}
+					activeTask={null}
+					graph={null}
+					banterEnabled={false}
+					activePokeBubble={null}
+					renderChoreographyStage={(ctx) => {
+						observedBeatIndices.push(ctx.activeBeatIndex);
+						return (
+							<div data-testid="mock-beat-stage">
+								<span data-testid="mock-beat-index">
+									{ctx.activeBeatIndex === null ? 'live' : String(ctx.activeBeatIndex)}
+								</span>
+								<button
+									type="button"
+									data-testid="mock-scrub-beat-1"
+									onClick={() => ctx.onActiveBeatIndexChange(1)}
+								>
+									Scrub 1
+								</button>
+							</div>
+						);
+					}}
+				/>
+			);
+
+			expect(screen.getByTestId('mock-beat-index').textContent).toBe('live');
+			// Must reset synchronously on the transition render (no stale beat index 1 frame)
+			expect(observedBeatIndices[observedBeatIndices.length - 1]).toBeNull();
+
+			// Switch to the real CrewChoreographyStage so we verify mission title, log rotation, and Play timer reset
+			rerender(
+				<CrewSessionRosterTab
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					nowMs={t0 + 21_500}
+					session={session2}
+					thoughtBuffers={{}}
+					roster={roster}
+					activeTask={null}
+					graph={null}
+					banterEnabled={false}
+					activePokeBubble={null}
+				/>
+			);
+
+			// Explicitly select 'First active live prompt', then rotate out 'u-0' + 't-0' -> selection MUST stay locked
+			const selector = screen.getByTestId('crew-stage-prompt-selector') as HTMLSelectElement;
+			const targetOption = Array.from(selector.options).find((o) =>
+				o.textContent?.includes('First active live prompt')
+			);
+			expect(targetOption).toBeDefined();
+			fireEvent.change(selector, { target: { value: targetOption!.value } });
+			expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+				'First active live prompt'
+			);
+
+			const rotatedSession = makeSession({
+				id: 'sess-beat-reset',
+				state: 'busy',
+				aiTabs: [makeTabWithLogs(logsWithNewLive.slice(2))],
+				activeTabId: 'tab-beat-reset',
+			});
+
+			rerender(
+				<CrewSessionRosterTab
+					theme={mockTheme}
+					colorBlindMode={false}
+					paused={false}
+					nowMs={t0 + 22_000}
+					session={rotatedSession}
+					thoughtBuffers={{}}
+					roster={roster}
+					activeTask={null}
+					graph={null}
+					banterEnabled={false}
+					activePokeBubble={null}
+				/>
+			);
+
+			expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+				'First active live prompt'
+			);
+
+			// Real CrewChoreographyStage stops Play timer cleanly when switching prompt runs
+			const playBtn = screen.getByTestId('crew-stage-replay-play');
+			fireEvent.click(playBtn);
+			expect(playBtn.getAttribute('aria-label')).toContain('Pause');
+
+			const liveSelector = screen.getByTestId('crew-stage-prompt-selector') as HTMLSelectElement;
+			const newerOption = Array.from(liveSelector.options).find((o) =>
+				o.textContent?.includes('Second newer live prompt')
+			);
+			expect(newerOption).toBeDefined();
+			fireEvent.change(liveSelector, { target: { value: newerOption!.value } });
+
+			// After switching prompt runs, Play mode is stopped and advancing fake timers stays at Live Head
+			const resetPlayBtn = screen.getByTestId('crew-stage-replay-play');
+			expect(resetPlayBtn.getAttribute('aria-label')).toContain('Play');
+			act(() => {
+				vi.advanceTimersByTime(5_000);
+			});
+			expect(screen.getByTestId('crew-stage-replay-play').getAttribute('aria-label')).toContain(
+				'Play'
+			);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });

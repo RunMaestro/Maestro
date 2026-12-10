@@ -56,11 +56,19 @@ export interface LiveToolInvocation {
 	attributionConfidence: ToolAttributionConfidence;
 	/** Parent subagent spawn tool call ID when invoked inside a subagent. */
 	parentToolUseId: string | null;
+	/** True when this invocation spawned a subagent (e.g. `Agent`, `Task`, `invoke_subagent`). */
+	isSubagentSpawn?: boolean;
+	/** Resolved target Crew persona ID when this invocation spawned a subagent. */
+	subagentTargetPersonaId?: string | null;
+	/** True when this invocation belongs to a verifier/auditor/postmortem/reviewer role. */
+	isVerifierRole?: boolean;
 }
 
 export interface ExtractTabToolInvocationsOptions {
 	roster?: readonly CrewPersonaProfile[];
 	graph?: CrewGraphModel | null;
+	/** Optional 0-based `tab.logs` index to begin scanning from (overrides the default 120/200 tail window). */
+	logStartIndex?: number;
 }
 
 export interface SessionUnifiedToolInvocation extends LiveToolInvocation {
@@ -201,6 +209,29 @@ function getTabStreamEvents(
 	if (totalTabsInSession <= 1) return buffer.entries;
 	return [];
 }
+
+function isValidTimestamp(ts: unknown): ts is number {
+	return typeof ts === 'number' && Number.isFinite(ts);
+}
+
+function pickTimestamp(...candidates: Array<number | null | undefined>): number {
+	for (const ts of candidates) {
+		if (isValidTimestamp(ts)) return ts;
+	}
+	return 0;
+}
+
+/** Deterministic FNV-1a 32-bit hex digest (8 chars) for anchoring stable prompt run IDs. */
+function hashPromptContent(text: string): string {
+	let hash = 0x811c9dc5;
+	for (let i = 0; i < text.length; i += 1) {
+		hash ^= text.charCodeAt(i);
+		hash = Math.imul(hash, 0x01000193);
+	}
+	return (hash >>> 0).toString(16).padStart(8, '0');
+}
+
+const MAX_TOOLS_PER_PROMPT = 80;
 
 function normalizeBareName(name: string): string {
 	return name.toLowerCase().replace(/[-_\s]/g, '');
@@ -370,6 +401,32 @@ function detectPersonaInShortLabel(raw: string, index: PersonaLookupIndex): stri
 	return null;
 }
 
+const VERIFIER_SUBAGENT_CUE_RE =
+	/(?:-(?:postmortem|verifier|reviewer|auditor|redteam|audit)\b|\bread-only verifier\b|\bpre-mortem verify\b|\bverification gate\b)/i;
+
+function isVerifierSubagentInput(input: unknown): boolean {
+	if (input && typeof input === 'object' && !Array.isArray(input)) {
+		const rec = input as Record<string, unknown>;
+		for (const field of [
+			'subagent_type',
+			'subagentType',
+			'role',
+			'Role',
+			'description',
+			'Description',
+			'prompt',
+			'Prompt',
+		]) {
+			const val = rec[field];
+			if (typeof val === 'string' && VERIFIER_SUBAGENT_CUE_RE.test(val)) {
+				return true;
+			}
+		}
+		return false;
+	}
+	return typeof input === 'string' && VERIFIER_SUBAGENT_CUE_RE.test(input);
+}
+
 function detectSubagentSpawnPersona(input: unknown, index: PersonaLookupIndex): string | null {
 	if (input && typeof input === 'object' && !Array.isArray(input)) {
 		const rec = input as Record<string, unknown>;
@@ -449,6 +506,9 @@ function toolLogToInvocation(
 		personaId: string | null;
 		attributionConfidence: ToolAttributionConfidence;
 		parentToolUseId: string | null;
+		isSubagentSpawn?: boolean;
+		subagentTargetPersonaId?: string | null;
+		isVerifierRole?: boolean;
 	}
 ): LiveToolInvocation {
 	const toolName = (entry.text || 'tool').trim();
@@ -482,11 +542,14 @@ function toolLogToInvocation(
 		description,
 		outputPreview: outputPreview ? sanitizeBoardDisplayText(outputPreview) : null,
 		status,
-		timestamp: entry.timestamp,
+		timestamp: isValidTimestamp(entry.timestamp) ? entry.timestamp : 0,
 		isBareWrapper,
 		personaId: attribution.personaId,
 		attributionConfidence: attribution.attributionConfidence,
 		parentToolUseId: attribution.parentToolUseId,
+		isSubagentSpawn: attribution.isSubagentSpawn,
+		subagentTargetPersonaId: attribution.subagentTargetPersonaId,
+		isVerifierRole: attribution.isVerifierRole,
 	};
 }
 
@@ -526,6 +589,7 @@ export function extractTabToolInvocations(
 	}
 
 	const parentPersonaMap = new Map<string, string>();
+	const parentVerifierMap = new Map<string, boolean>();
 	const spawnToolEntryIds = new Set<string>();
 	for (const entry of logs) {
 		if (!entry || entry.source !== 'tool') continue;
@@ -533,6 +597,11 @@ export function extractTabToolInvocations(
 		const isSpawn = referencedParentIds.has(normId) || isSubagentSpawnToolName(entry.text || '');
 		if (!isSpawn) continue;
 		spawnToolEntryIds.add(entry.id);
+		const isVerifierSpawn = isVerifierSubagentInput(entry.metadata?.toolState?.input);
+		if (isVerifierSpawn) {
+			parentVerifierMap.set(normId, true);
+			parentVerifierMap.set(`tool-${normId}`, true);
+		}
 		const detected = detectSubagentSpawnPersona(entry.metadata?.toolState?.input, index);
 		if (detected) {
 			parentPersonaMap.set(normId, detected);
@@ -541,12 +610,18 @@ export function extractTabToolInvocations(
 	}
 
 	// Build unified chronological timeline over recent logs (extending back to the latest user prompt
-	// when nearby) + live thoughtStreamStore events for this tab.
-	let startIdx = Math.max(0, logs.length - 120);
-	for (let i = startIdx; i >= Math.max(0, logs.length - 200); i -= 1) {
-		if (logs[i]?.source === 'user') {
-			startIdx = i;
-			break;
+	// when nearby, or honoring an explicit `logStartIndex` for multi-turn prompt extraction) + live
+	// thoughtStreamStore events for this tab.
+	let startIdx: number;
+	if (typeof options?.logStartIndex === 'number' && Number.isFinite(options.logStartIndex)) {
+		startIdx = Math.max(0, Math.min(logs.length, Math.floor(options.logStartIndex)));
+	} else {
+		startIdx = Math.max(0, logs.length - 120);
+		for (let i = startIdx; i >= Math.max(0, logs.length - 200); i -= 1) {
+			if (logs[i]?.source === 'user') {
+				startIdx = i;
+				break;
+			}
 		}
 	}
 
@@ -558,13 +633,23 @@ export function extractTabToolInvocations(
 	for (let i = startIdx; i < logs.length; i += 1) {
 		const entry = logs[i];
 		if (!entry) continue;
-		timeline.push({ kind: 'log', entry, timestamp: entry.timestamp, order: i });
+		timeline.push({
+			kind: 'log',
+			entry,
+			timestamp: isValidTimestamp(entry.timestamp) ? entry.timestamp : 0,
+			order: i,
+		});
 	}
 
 	const streamEvents = getTabStreamEvents(buffer, tab.id, totalTabsInSession);
 	for (let i = 0; i < streamEvents.length; i += 1) {
 		const ev = streamEvents[i];
-		timeline.push({ kind: 'stream', event: ev, timestamp: ev.timestamp, order: 1_000_000 + i });
+		timeline.push({
+			kind: 'stream',
+			event: ev,
+			timestamp: isValidTimestamp(ev.timestamp) ? ev.timestamp : 0,
+			order: 1_000_000 + i,
+		});
 	}
 
 	timeline.sort((a, b) => a.timestamp - b.timestamp || a.order - b.order);
@@ -668,10 +753,28 @@ export function extractTabToolInvocations(
 				}
 			}
 
+			const isSpawnEntry = spawnToolEntryIds.has(entry.id);
+			const spawnTargetPersonaId = isSpawnEntry
+				? (parentPersonaMap.get(normalizeToolLookupId(entry.id)) ?? null)
+				: null;
+			const isReportFindings = toolName.toLowerCase() === 'reportfindings';
+			const isVerifierFromParent = Boolean(
+				parentRaw &&
+				(parentVerifierMap.get(normalizeToolLookupId(parentRaw)) ||
+					parentVerifierMap.get(parentRaw))
+			);
+			const isVerifierRole =
+				isReportFindings ||
+				isVerifierFromParent ||
+				(isSpawnEntry && isVerifierSubagentInput(input));
+
 			const inv = toolLogToInvocation(entry, {
 				personaId,
 				attributionConfidence,
 				parentToolUseId: parentRaw,
+				isSubagentSpawn: isSpawnEntry,
+				subagentTargetPersonaId: spawnTargetPersonaId,
+				isVerifierRole,
 			});
 			byKey.set(inv.id, inv);
 			continue;
@@ -753,7 +856,9 @@ export function extractTabToolInvocations(
 	// whenever we have real tool invocations with actual details.
 	const meaningful = all.filter((item) => !item.isBareWrapper);
 	const chosen = meaningful.length > 0 ? meaningful : all;
-	return chosen.slice(-maxItems);
+	if (!Number.isFinite(maxItems)) return chosen;
+	if (maxItems <= 0) return [];
+	return chosen.slice(-Math.floor(maxItems));
 }
 
 /**
@@ -1026,6 +1131,10 @@ export function detectTabOperatingPersonas(
 		}
 		if (entry.source === 'tool' && entry.metadata?.toolState?.input !== undefined) {
 			const input = entry.metadata.toolState.input;
+			const spawnedPersona = detectSubagentSpawnPersona(input, index);
+			if (spawnedPersona && index.byId.has(spawnedPersona) && !found.has(spawnedPersona)) {
+				found.set(spawnedPersona, 'subagent');
+			}
 			const inputText =
 				typeof input === 'string'
 					? input
@@ -1105,4 +1214,310 @@ export function detectSessionOperatingPersonas(
 		}
 	}
 	return Array.from(byPersona.values());
+}
+
+// ---------------------------------------------------------------------------
+// Prompt Run Extraction (Current Live Processing Prompt + Previous Prompts)
+// ---------------------------------------------------------------------------
+
+export interface SessionPromptRun {
+	/** Stable timestamp + content-hash anchored identifier (`prompt:<sessionId>:<tabId>:<anchorTs>:<hash>`). */
+	id: string;
+	sessionId: string;
+	sessionName: string;
+	tabId: string;
+	tabName: string;
+	/** 1-based chronological prompt index within the tab. */
+	turnIndex: number;
+	/** Cleaned user prompt text (with `[CREW-DRAFT]` wrapper stripped). */
+	promptText: string;
+	/** Short compact label for the run/prompt selector. */
+	shortLabel: string;
+	/** True when this is the active turn on a currently processing (`busy`) tab/session. */
+	isLive: boolean;
+	/** True when backed by an explicit user prompt log entry (vs. a bare busy-tab placeholder). */
+	hasUserPrompt: boolean;
+	/** Epoch ms when this prompt turn started. */
+	startedAtMs: number;
+	/** Epoch ms when the next user prompt began, or `null` for the latest turn on this tab. */
+	endedAtMs: number | null;
+	/** Latest thinking/reasoning line scoped strictly to this prompt turn. */
+	latestReasoning: string | null;
+	/** Latest non-tool assistant prose scoped strictly to this prompt turn. */
+	latestAssistant: string | null;
+	/** Personas detected specifically within this prompt turn. */
+	personaIds: string[];
+	/** Personas operating in a verifier/auditor/postmortem/reviewer role during this prompt turn. */
+	verifierPersonaIds: string[];
+	/** Tool invocations belonging strictly to this prompt turn. */
+	toolInvocations: SessionUnifiedToolInvocation[];
+}
+
+/**
+ * Extract all prompt runs (previous completed prompts + any currently processing live prompt)
+ * across one session (or all live sessions when `session` is `null`), sorted with active live
+ * prompts first and then newest-first.
+ */
+export function extractSessionPromptRuns(args: {
+	session: Session | null;
+	allSessions?: readonly Session[];
+	thoughtBuffers: Record<string, ThoughtBuffer | undefined>;
+	roster?: readonly CrewPersonaProfile[];
+	graph?: CrewGraphModel | null;
+	maxPrompts?: number;
+}): SessionPromptRun[] {
+	const { session, allSessions, thoughtBuffers, roster = [], graph = null, maxPrompts = 24 } = args;
+	const targetSessions: readonly Session[] = session ? [session] : (allSessions ?? []);
+	if (targetSessions.length === 0) return [];
+
+	const index = buildPersonaLookupIndex(roster, graph);
+	const runs: SessionPromptRun[] = [];
+
+	for (const s of targetSessions) {
+		const buffer = thoughtBuffers[s.id];
+		const seenTabs = new Set<string>();
+		const inspectableTabs: AITab[] = [];
+		for (const t of s.aiTabs ?? []) {
+			if (t.hidden && t.state !== 'busy') continue;
+			if (seenTabs.has(t.id)) continue;
+			seenTabs.add(t.id);
+			inspectableTabs.push(t);
+		}
+		for (const ot of s.orphanedThinkingTabs ?? []) {
+			if (seenTabs.has(ot.id)) continue;
+			seenTabs.add(ot.id);
+			inspectableTabs.push(ot);
+		}
+
+		const totalTabs = inspectableTabs.length;
+		const safeSessionName = sanitizeBoardDisplayText(s.name || 'Session');
+
+		for (const tab of inspectableTabs) {
+			const safeTabName = sanitizeBoardDisplayText(tab.name || 'Main Agent');
+			// Flag live strictly when THIS specific tab is busy (never when an idle activeTabId
+			// merely coexists with a busy background tab in the same session).
+			const isTabLive = tab.state === 'busy';
+			const logs = tab.logs ?? [];
+
+			// Partition tab.logs into chronological user-prompt turns and track every tool log ID
+			// across the tab so adjacent turns can never steal each other's log tools via slack windows.
+			const userIndices: number[] = [];
+			const allLogToolIds = new Set<string>();
+			for (let i = 0; i < logs.length; i += 1) {
+				const entry = logs[i];
+				if (!entry) continue;
+				if (entry.source === 'tool') {
+					allLogToolIds.add(entry.id);
+					allLogToolIds.add(normalizeToolLookupId(entry.id));
+				} else if (entry.source === 'user' && entry.text) {
+					const cleaned = sanitizeBoardDisplayText(stripCrewDraftPreamble(entry.text))
+						.replace(/\s+/g, ' ')
+						.trim();
+					if (cleaned.length > 0) {
+						userIndices.push(i);
+					}
+				}
+			}
+
+			// Retain tool invocations aligned with extracted prompt turns rather than letting the
+			// default 120/200 tail window or global 80-tool cap wipe older historical prompt turns.
+			const earliestPromptLogIdx =
+				userIndices.length > 0
+					? logs.length <= 4000
+						? userIndices[0]
+						: userIndices[Math.max(0, userIndices.length - Math.max(1, maxPrompts))]
+					: undefined;
+
+			const tabTools = extractTabToolInvocations(
+				tab,
+				buffer,
+				totalTabs,
+				userIndices.length > 0 ? Number.POSITIVE_INFINITY : MAX_TOOLS_PER_PROMPT,
+				{
+					roster,
+					graph,
+					...(earliestPromptLogIdx !== undefined ? { logStartIndex: earliestPromptLogIdx } : {}),
+				}
+			).map(
+				(inv): SessionUnifiedToolInvocation => ({
+					...inv,
+					sessionId: s.id,
+					sessionName: safeSessionName,
+					tabId: tab.id,
+					tabName: safeTabName,
+				})
+			);
+
+			if (userIndices.length === 0) {
+				// If the tab is actively processing even before a user log entry is recorded,
+				// still expose a live prompt run so the Diorama tracks live execution immediately.
+				if (isTabLive || tabTools.length > 0) {
+					const liveReasoning = extractTabLatestReasoning(tab, buffer, totalTabs, 200);
+					const liveAssistant = extractTabLatestAssistantSummary(tab, 200);
+					const found = new Map<string, DetectedOperatingPersona['source']>();
+					if (liveReasoning) scanTextForPersonaIds(liveReasoning, index, found);
+					if (liveAssistant) scanTextForPersonaIds(liveAssistant, index, found);
+					const verifierIds = new Set<string>();
+					for (const inv of tabTools) {
+						if (inv.personaId) {
+							const pid = inv.personaId.toLowerCase();
+							found.set(pid, 'subagent');
+							if (inv.isVerifierRole) verifierIds.add(pid);
+						}
+					}
+					const fallbackPrompt =
+						sanitizeBoardDisplayText(tab.name || '').trim() ||
+						(isTabLive ? 'Processing live prompt...' : 'Active agent run');
+					runs.push({
+						id: `prompt:${s.id}:${tab.id}:live`,
+						sessionId: s.id,
+						sessionName: safeSessionName,
+						tabId: tab.id,
+						tabName: safeTabName,
+						turnIndex: 1,
+						promptText: truncateAtWordBoundary(fallbackPrompt, 180),
+						shortLabel: truncateAtWordBoundary(fallbackPrompt, 48),
+						isLive: isTabLive,
+						hasUserPrompt: false,
+						startedAtMs: pickTimestamp(tab.thinkingStartTime, tab.createdAt),
+						endedAtMs: null,
+						latestReasoning: liveReasoning,
+						latestAssistant: liveAssistant,
+						personaIds: Array.from(found.keys()),
+						verifierPersonaIds: Array.from(verifierIds),
+						toolInvocations: tabTools,
+					});
+				}
+				continue;
+			}
+
+			const seenBaseRunIds = new Map<string, number>();
+
+			for (let tIdx = 0; tIdx < userIndices.length; tIdx += 1) {
+				const startLogIdx = userIndices[tIdx];
+				const endLogIdx = tIdx + 1 < userIndices.length ? userIndices[tIdx + 1] : logs.length;
+				const isLastTurn = tIdx === userIndices.length - 1;
+				const userEntry = logs[startLogIdx];
+				const rawPrompt = sanitizeBoardDisplayText(stripCrewDraftPreamble(userEntry.text ?? ''))
+					.replace(/\s+/g, ' ')
+					.trim();
+				const promptText = truncateAtWordBoundary(rawPrompt, 200);
+				const startedAtMs = pickTimestamp(
+					userEntry.timestamp,
+					isLastTurn ? tab.thinkingStartTime : undefined,
+					tab.createdAt
+				);
+				const nextUserEntry = tIdx + 1 < userIndices.length ? logs[userIndices[tIdx + 1]] : null;
+				const endedAtMs =
+					nextUserEntry && isValidTimestamp(nextUserEntry.timestamp)
+						? nextUserEntry.timestamp
+						: null;
+
+				// Collect tool log entry IDs belonging strictly to this turn slice
+				const turnLogToolIds = new Set<string>();
+				const foundPersonas = new Map<string, DetectedOperatingPersona['source']>();
+				scanTextForPersonaIds(userEntry.text ?? '', index, foundPersonas);
+
+				let turnThinking: string | null = null;
+				let turnAssistant: string | null = null;
+
+				for (let li = startLogIdx + 1; li < endLogIdx; li += 1) {
+					const entry = logs[li];
+					if (!entry) continue;
+					if (entry.source === 'tool') {
+						turnLogToolIds.add(entry.id);
+						turnLogToolIds.add(normalizeToolLookupId(entry.id));
+					} else if (entry.source === 'thinking' && entry.text) {
+						const cleaned = sanitizeBoardDisplayText(entry.text).replace(/\s+/g, ' ').trim();
+						if (cleaned) turnThinking = truncateAtWordBoundary(cleaned, 200);
+					} else if (entry.source !== 'user' && entry.text) {
+						const cleaned = sanitizeBoardDisplayText(entry.text).replace(/\s+/g, ' ').trim();
+						if (cleaned) turnAssistant = truncateAtWordBoundary(cleaned, 200);
+					}
+					if (entry.text) {
+						scanTextForPersonaIds(entry.text, index, foundPersonas);
+					}
+				}
+
+				// On the latest live turn, also fold in live streaming thoughtBuffer reasoning
+				if (isLastTurn && isTabLive) {
+					const streamReasoning = extractTabLatestReasoning(tab, buffer, totalTabs, 200);
+					if (streamReasoning) {
+						turnThinking = streamReasoning;
+						scanTextForPersonaIds(streamReasoning, index, foundPersonas);
+					}
+				}
+
+				const turnTools = tabTools
+					.filter((inv) => {
+						const normId = normalizeToolLookupId(inv.id);
+						if (turnLogToolIds.has(inv.id) || turnLogToolIds.has(normId)) {
+							return true;
+						}
+						// Tools already present in tab.logs belong strictly to their own turn slice;
+						// never let adjacent turns steal them via timestamp slack windows.
+						if (allLogToolIds.has(inv.id) || allLogToolIds.has(normId)) {
+							return false;
+						}
+						// Live thoughtStream-only tools associate by non-overlapping turn timestamp windows.
+						// Allow -1500ms clock/IPC slack only on the first turn (no preceding turn to contaminate).
+						if (isValidTimestamp(startedAtMs) && isValidTimestamp(inv.timestamp)) {
+							const lowerBound = tIdx === 0 ? startedAtMs - 1500 : startedAtMs;
+							const afterStart = inv.timestamp >= lowerBound;
+							const beforeEnd = endedAtMs === null || inv.timestamp < endedAtMs;
+							return afterStart && beforeEnd;
+						}
+						return isLastTurn && userIndices.length === 1;
+					})
+					.slice(-MAX_TOOLS_PER_PROMPT);
+
+				const verifierIds = new Set<string>();
+				for (const inv of turnTools) {
+					if (inv.personaId) {
+						const pid = inv.personaId.toLowerCase();
+						foundPersonas.set(pid, 'subagent');
+						if (inv.isVerifierRole) verifierIds.add(pid);
+					}
+				}
+
+				// Anchor run ID on timestamp + content hash (not positional tIdx) so active
+				// selection survives log rotation cleanly.
+				const anchorTs = isValidTimestamp(userEntry.timestamp)
+					? userEntry.timestamp
+					: pickTimestamp(tab.createdAt);
+				const baseRunId = `prompt:${s.id}:${tab.id}:${anchorTs}:${hashPromptContent(rawPrompt)}`;
+				const seenCount = (seenBaseRunIds.get(baseRunId) ?? 0) + 1;
+				seenBaseRunIds.set(baseRunId, seenCount);
+				const stableRunId = seenCount === 1 ? baseRunId : `${baseRunId}#${seenCount}`;
+
+				runs.push({
+					id: stableRunId,
+					sessionId: s.id,
+					sessionName: safeSessionName,
+					tabId: tab.id,
+					tabName: safeTabName,
+					turnIndex: tIdx + 1,
+					promptText,
+					shortLabel: truncateAtWordBoundary(rawPrompt, 48),
+					isLive: isLastTurn && isTabLive,
+					hasUserPrompt: true,
+					startedAtMs,
+					endedAtMs,
+					latestReasoning: turnThinking,
+					latestAssistant: turnAssistant,
+					personaIds: Array.from(foundPersonas.keys()),
+					verifierPersonaIds: Array.from(verifierIds),
+					toolInvocations: turnTools,
+				});
+			}
+		}
+	}
+
+	return runs
+		.sort((a, b) => {
+			if (a.isLive !== b.isLive) return a.isLive ? -1 : 1;
+			if (b.startedAtMs !== a.startedAtMs) return b.startedAtMs - a.startedAtMs;
+			return b.turnIndex - a.turnIndex;
+		})
+		.slice(0, maxPrompts);
 }

@@ -9,6 +9,7 @@ import type { AITab, Session } from '../../../../renderer/types';
 import type { ThoughtBuffer } from '../../../../renderer/stores/thoughtStreamStore';
 import type { CrewGraphModel, CrewPersonaProfile } from '../../../../shared/crew/types';
 import {
+	extractSessionPromptRuns,
 	extractSessionUnifiedToolInvocations,
 	extractTabToolInvocations,
 } from '../../../../renderer/components/Crew/crewLiveActivity';
@@ -593,5 +594,364 @@ describe('crewLiveActivity 4-tier persona attribution resolver', () => {
 		expect(unified[1].personaId).toBe('hipster');
 		expect(unified[1].attributionConfidence).toBe('inferred');
 		expect(unified[1].tabId).toBe('tab-b');
+	});
+});
+
+describe('extractSessionPromptRuns edge cases (AUDIT-04-01)', () => {
+	it('eliminates adjacent-turn -1500ms tool cross-contamination for both log tools and stream tools', () => {
+		const t0 = 1_750_000_000_000;
+		const tab = makeTab({
+			id: 'tab-adjacent',
+			state: 'busy',
+			logs: [
+				{
+					id: 'u-1',
+					timestamp: t0,
+					source: 'user',
+					text: 'First prompt turn',
+				},
+				{
+					id: 'tool-turn-1',
+					timestamp: t0 + 4_500, // Only 500ms before Turn 2 (within -1500ms slack)
+					source: 'tool',
+					text: 'Read',
+					metadata: {
+						toolState: { status: 'completed', input: { file_path: 'src/turn1.ts' } },
+					},
+				},
+				{
+					id: 'u-2',
+					timestamp: t0 + 5_000,
+					source: 'user',
+					text: 'Second prompt turn',
+				},
+				{
+					id: 'tool-turn-2',
+					timestamp: t0 + 5_300,
+					source: 'tool',
+					text: 'Edit',
+					metadata: {
+						toolState: { status: 'completed', input: { file_path: 'src/turn2.ts' } },
+					},
+				},
+			],
+		});
+
+		const buffer: ThoughtBuffer = {
+			entries: [
+				{
+					id: 'stream-turn-1',
+					timestamp: t0 + 4_600, // 400ms before Turn 2
+					tabId: 'tab-adjacent',
+					tool: {
+						name: 'Bash',
+						toolCallId: 'stream_t1',
+						status: 'completed',
+						label: { verb: 'Running', target: 'npm run lint', targetIsCode: true },
+					},
+				},
+				{
+					id: 'stream-turn-2',
+					timestamp: t0 + 5_400,
+					tabId: 'tab-adjacent',
+					tool: {
+						name: 'Bash',
+						toolCallId: 'stream_t2',
+						status: 'running',
+						label: { verb: 'Running', target: 'npx vitest run', targetIsCode: true },
+					},
+				},
+			],
+			trimmed: false,
+		};
+
+		const session = makeSession([tab]);
+		const runs = extractSessionPromptRuns({
+			session,
+			thoughtBuffers: { [session.id]: buffer },
+		});
+
+		expect(runs).toHaveLength(2);
+		const turn2 = runs.find((r) => r.promptText === 'Second prompt turn');
+		const turn1 = runs.find((r) => r.promptText === 'First prompt turn');
+		expect(turn1).toBeDefined();
+		expect(turn2).toBeDefined();
+
+		expect(turn1!.toolInvocations.map((i) => i.id)).toEqual(['tool-turn-1', 'tool-stream_t1']);
+		expect(turn2!.toolInvocations.map((i) => i.id)).toEqual(['tool-turn-2', 'tool-stream_t2']);
+	});
+
+	it('preserves epoch 0 timestamps without falsy coercion or dropping stream tools', () => {
+		const tab = makeTab({
+			id: 'tab-epoch-zero',
+			state: 'idle',
+			createdAt: 999_999,
+			thinkingStartTime: 888_888,
+			logs: [
+				{
+					id: 'u-epoch-0',
+					timestamp: 0,
+					source: 'user',
+					text: 'Epoch zero prompt',
+				},
+				{
+					id: 'tool-epoch-0',
+					timestamp: 0,
+					source: 'tool',
+					text: 'Read',
+					metadata: {
+						toolState: { status: 'completed', input: { file_path: 'src/epoch.ts' } },
+					},
+				},
+				{
+					id: 'u-later',
+					timestamp: 5_000,
+					source: 'user',
+					text: 'Later prompt',
+				},
+			],
+		});
+
+		const buffer: ThoughtBuffer = {
+			entries: [
+				{
+					id: 'stream-epoch-0',
+					timestamp: 0,
+					tabId: 'tab-epoch-zero',
+					tool: {
+						name: 'Grep',
+						toolCallId: 'call_epoch_0',
+						status: 'completed',
+						label: { verb: 'Searching', target: 'epochZero', targetIsCode: true },
+					},
+				},
+			],
+			trimmed: false,
+		};
+
+		const session = makeSession([tab], { state: 'idle' });
+		const runs = extractSessionPromptRuns({
+			session,
+			thoughtBuffers: { [session.id]: buffer },
+		});
+
+		const epochRun = runs.find((r) => r.promptText === 'Epoch zero prompt');
+		expect(epochRun).toBeDefined();
+		expect(epochRun!.startedAtMs).toBe(0);
+		expect(epochRun!.endedAtMs).toBe(5_000);
+		expect(epochRun!.toolInvocations.map((i) => i.id)).toEqual([
+			'tool-epoch-0',
+			'tool-call_epoch_0',
+		]);
+
+		// No-user-prompt live tab with thinkingStartTime === 0 also preserves 0
+		const bareZeroTab = makeTab({
+			id: 'tab-bare-zero',
+			state: 'busy',
+			createdAt: 777_777,
+			thinkingStartTime: 0,
+			logs: [],
+		});
+		const bareSession = makeSession([bareZeroTab], { state: 'busy' });
+		const bareRuns = extractSessionPromptRuns({
+			session: bareSession,
+			thoughtBuffers: {},
+		});
+		expect(bareRuns).toHaveLength(1);
+		expect(bareRuns[0].startedAtMs).toBe(0);
+	});
+
+	it('retains tools on older prompt turns even when tab.logs exceeds the 120/200 tail window and 80-tool global cap', () => {
+		const t0 = 1_750_000_000_000;
+		const logs: AITab['logs'] = [
+			{
+				id: 'u-old',
+				timestamp: t0,
+				source: 'user',
+				text: 'Early historical prompt turn',
+			},
+			{
+				id: 'tool-old-1',
+				timestamp: t0 + 100,
+				source: 'tool',
+				text: 'Read',
+				metadata: {
+					toolState: { status: 'completed', input: { file_path: 'src/early-a.ts' } },
+				},
+			},
+			{
+				id: 'tool-old-2',
+				timestamp: t0 + 200,
+				source: 'tool',
+				text: 'Edit',
+				metadata: {
+					toolState: { status: 'completed', input: { file_path: 'src/early-b.ts' } },
+				},
+			},
+			{
+				id: 'u-mid',
+				timestamp: t0 + 10_000,
+				source: 'user',
+				text: 'Middle heavy turn',
+			},
+		];
+
+		// Push 130 non-tool + tool logs in the middle turn and 110 tools in the latest turn (> 240 total logs)
+		for (let i = 0; i < 130; i += 1) {
+			logs.push({
+				id: `mid-log-${i}`,
+				timestamp: t0 + 10_100 + i * 10,
+				source: i % 2 === 0 ? 'tool' : 'ai',
+				text: i % 2 === 0 ? 'Grep' : `Middle note ${i}`,
+				...(i % 2 === 0
+					? {
+							metadata: {
+								toolState: { status: 'completed', input: { pattern: `mid_${i}` } },
+							},
+						}
+					: {}),
+			});
+		}
+
+		logs.push({
+			id: 'u-latest',
+			timestamp: t0 + 50_000,
+			source: 'user',
+			text: 'Latest busy turn',
+		});
+
+		for (let i = 0; i < 110; i += 1) {
+			logs.push({
+				id: `latest-tool-${i}`,
+				timestamp: t0 + 50_100 + i * 10,
+				source: 'tool',
+				text: 'Bash',
+				metadata: {
+					toolState: { status: 'completed', input: { command: `echo step ${i}` } },
+				},
+			});
+		}
+
+		const tab = makeTab({ id: 'tab-deep-history', state: 'busy', logs });
+		const session = makeSession([tab]);
+		const runs = extractSessionPromptRuns({ session, thoughtBuffers: {} });
+
+		expect(runs).toHaveLength(3);
+		const oldRun = runs.find((r) => r.promptText === 'Early historical prompt turn');
+		const midRun = runs.find((r) => r.promptText === 'Middle heavy turn');
+		const latestRun = runs.find((r) => r.promptText === 'Latest busy turn');
+
+		expect(oldRun?.toolInvocations.map((i) => i.id)).toEqual(['tool-old-1', 'tool-old-2']);
+		expect(midRun?.toolInvocations).toHaveLength(65);
+		expect(latestRun?.toolInvocations).toHaveLength(80);
+		expect(latestRun?.toolInvocations[0].id).toBe('latest-tool-30');
+		expect(latestRun?.toolInvocations[79].id).toBe('latest-tool-109');
+	});
+
+	it('produces stable timestamp + content-hash prompt run IDs that survive log rotation and deduplicate identical turns', () => {
+		const t0 = 1_750_000_000_000;
+		const fullLogs: AITab['logs'] = [
+			{ id: 'u-1', timestamp: t0, source: 'user', text: 'Rotate me out first' },
+			{ id: 'u-2', timestamp: t0 + 10_000, source: 'user', text: 'Keep selected across rotation' },
+			{ id: 'u-3', timestamp: t0 + 20_000, source: 'user', text: 'Newest prompt turn' },
+		];
+
+		const beforeRuns = extractSessionPromptRuns({
+			session: makeSession([makeTab({ id: 'tab-rot', state: 'idle', logs: fullLogs })], {
+				state: 'idle',
+			}),
+			thoughtBuffers: {},
+		});
+		const selectedBefore = beforeRuns.find((r) => r.promptText === 'Keep selected across rotation');
+		expect(selectedBefore).toBeDefined();
+		expect(selectedBefore!.id).not.toBe('prompt:sess-1:tab-rot:2');
+
+		// Simulate log rotation dropping the oldest turn from the front of tab.logs
+		const rotatedRuns = extractSessionPromptRuns({
+			session: makeSession([makeTab({ id: 'tab-rot', state: 'idle', logs: fullLogs.slice(1) })], {
+				state: 'idle',
+			}),
+			thoughtBuffers: {},
+		});
+		const selectedAfter = rotatedRuns.find((r) => r.promptText === 'Keep selected across rotation');
+		expect(selectedAfter).toBeDefined();
+		expect(selectedAfter!.id).toBe(selectedBefore!.id);
+		expect(selectedAfter!.turnIndex).toBe(1);
+
+		// Two identical prompt entries at the exact same timestamp still receive distinct IDs
+		const duplicateRuns = extractSessionPromptRuns({
+			session: makeSession(
+				[
+					makeTab({
+						id: 'tab-dup',
+						state: 'idle',
+						logs: [
+							{ id: 'u-d1', timestamp: t0, source: 'user', text: 'Retry build' },
+							{ id: 'u-d2', timestamp: t0, source: 'user', text: 'Retry build' },
+						],
+					}),
+				],
+				{ state: 'idle' }
+			),
+			thoughtBuffers: {},
+		});
+		expect(duplicateRuns).toHaveLength(2);
+		expect(new Set(duplicateRuns.map((r) => r.id)).size).toBe(2);
+	});
+
+	it('marks isLive strictly per busy tab and never flags an idle activeTabId coexisting with a busy background tab', () => {
+		const t0 = 1_750_000_000_000;
+		const idleActiveTab = makeTab({
+			id: 'tab-active-idle',
+			name: 'Idle Active Tab',
+			state: 'idle',
+			logs: [
+				{
+					id: 'u-idle',
+					timestamp: t0 + 20_000, // Newer timestamp than the busy background tab
+					source: 'user',
+					text: 'Finished prompt on active tab',
+				},
+			],
+		});
+		const busyBackgroundTab = makeTab({
+			id: 'tab-bg-busy',
+			name: 'Busy Background Tab',
+			state: 'busy',
+			hidden: true,
+			logs: [
+				{
+					id: 'u-bg-old',
+					timestamp: t0,
+					source: 'user',
+					text: 'Earlier turn on busy tab',
+				},
+				{
+					id: 'u-bg-live',
+					timestamp: t0 + 10_000,
+					source: 'user',
+					text: 'Currently running background task',
+				},
+			],
+		});
+
+		const session = makeSession([idleActiveTab, busyBackgroundTab], {
+			state: 'busy',
+			activeTabId: 'tab-active-idle',
+		});
+
+		const runs = extractSessionPromptRuns({ session, thoughtBuffers: {} });
+		expect(runs).toHaveLength(3);
+
+		// Live run from busyBackgroundTab sorts first even though idleActiveTab has a newer timestamp
+		expect(runs[0].tabId).toBe('tab-bg-busy');
+		expect(runs[0].promptText).toBe('Currently running background task');
+		expect(runs[0].isLive).toBe(true);
+
+		const idleRun = runs.find((r) => r.tabId === 'tab-active-idle');
+		expect(idleRun?.isLive).toBe(false);
+
+		const earlierBusyTabRun = runs.find((r) => r.promptText === 'Earlier turn on busy tab');
+		expect(earlierBusyTabRun?.isLive).toBe(false);
 	});
 });
