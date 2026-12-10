@@ -292,4 +292,69 @@ describe('SpecCommandsPanel', () => {
 		);
 		expect(captureException).not.toHaveBeenCalled();
 	});
+
+	it('scopes Cmd/Ctrl+S to the panel whose editor has focus', async () => {
+		render(
+			<div>
+				<SpecCommandsPanel
+					theme={mockTheme}
+					enabled={true}
+					onEnabledChange={vi.fn()}
+					config={SPECKIT_PANEL_CONFIG}
+				/>
+				<SpecCommandsPanel
+					theme={mockTheme}
+					enabled={true}
+					onEnabledChange={vi.fn()}
+					config={BMAD_PANEL_CONFIG}
+				/>
+				<button type="button">Outside control</button>
+			</div>
+		);
+
+		await waitFor(
+			() => {
+				expect(screen.getByText('/speckit.plan')).toBeTruthy();
+				expect(screen.getByText('/bmad-bmm-create-prd')).toBeTruthy();
+			},
+			{ interval: 5 }
+		);
+
+		fireEvent.click(screen.getByText('/speckit.plan'));
+		fireEvent.click(screen.getByText('/bmad-bmm-create-prd'));
+
+		const editButtons = screen.getAllByTitle('Edit prompt');
+		fireEvent.click(editButtons[0]);
+		fireEvent.click(editButtons[1]);
+
+		const textareas = screen.getAllByRole('textbox') as HTMLTextAreaElement[];
+		fireEvent.change(textareas[0], { target: { value: 'Unsaved speckit draft' } });
+		fireEvent.change(textareas[1], { target: { value: 'Focused bmad draft' } });
+
+		// Focus outside both panels: neither panel should save
+		const outsideButton = screen.getByText('Outside control');
+		outsideButton.focus();
+		fireEvent.keyDown(outsideButton, { key: 's', metaKey: true });
+		expect(window.maestro.speckit.savePrompt).not.toHaveBeenCalled();
+		expect(window.maestro.bmad.savePrompt).not.toHaveBeenCalled();
+
+		// Focus BMAD editor: only BMAD should save, SpecKit draft remains open
+		textareas[1].focus();
+		fireEvent.keyDown(textareas[1], { key: 's', metaKey: true });
+
+		await waitFor(
+			() => {
+				expect(window.maestro.bmad.savePrompt).toHaveBeenCalledWith(
+					'bmad-cmd-1',
+					'Focused bmad draft'
+				);
+			},
+			{ interval: 5 }
+		);
+		expect(window.maestro.speckit.savePrompt).not.toHaveBeenCalled();
+		expect(screen.getAllByRole('textbox')).toHaveLength(1);
+		expect((screen.getByRole('textbox') as HTMLTextAreaElement).value).toBe(
+			'Unsaved speckit draft'
+		);
+	});
 });

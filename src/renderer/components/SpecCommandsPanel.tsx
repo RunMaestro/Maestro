@@ -142,6 +142,7 @@ export function SpecCommandsPanel({
 	const [revealWhileDisabled, setRevealWhileDisabled] = useState(false);
 	const showCommands = enabled || revealWhileDisabled;
 
+	const panelRef = useRef<HTMLDivElement>(null);
 	const editCommandTextareaRef = useRef<HTMLTextAreaElement>(null);
 	const Icon = config.icon;
 
@@ -222,7 +223,7 @@ export function SpecCommandsPanel({
 		}
 	};
 
-	useSaveShortcut(handleSaveEdit, Boolean(editingCommand));
+	useSaveShortcut(handleSaveEdit, Boolean(editingCommand), { scopeRef: panelRef });
 
 	const handleReset = async (id: string) => {
 		try {
@@ -329,7 +330,7 @@ export function SpecCommandsPanel({
 
 	if (isLoading) {
 		return (
-			<div className="space-y-4">
+			<div ref={panelRef} className="space-y-4">
 				<div>
 					<div className="flex items-start justify-between gap-3 mb-1">
 						{headerLabel}
@@ -344,7 +345,7 @@ export function SpecCommandsPanel({
 	}
 
 	return (
-		<div className="space-y-4">
+		<div ref={panelRef} className="space-y-4">
 			<div>
 				<div className="flex items-start justify-between gap-3 mb-1">
 					{headerLabel}
