@@ -1,0 +1,579 @@
+import Database from 'better-sqlite3';
+import * as fs from 'fs';
+import * as os from 'os';
+import * as path from 'path';
+import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import {
+	readCrewModelRuns,
+	readCrewSessionFootprint,
+	readUserModelProfiles,
+	resetUserModelProfile,
+	validateModelProfilePatch,
+	writeUserModelProfilePatch,
+} from '../../../main/crew/ingestors/model-efficacy-reader';
+
+const LEGACY_26_COL_DDL = `
+CREATE TABLE model_runs (
+	run_id TEXT PRIMARY KEY NOT NULL,
+	recorded_at TEXT NOT NULL,
+	model_id TEXT NOT NULL,
+	model_family TEXT NOT NULL,
+	model_version TEXT NOT NULL,
+	provider TEXT NOT NULL,
+	tier TEXT NOT NULL,
+	harness TEXT NOT NULL,
+	task_type TEXT NOT NULL,
+	topology TEXT NOT NULL,
+	prompt_weight TEXT NOT NULL,
+	slice_count INTEGER NOT NULL,
+	success INTEGER NOT NULL,
+	first_pass INTEGER NOT NULL,
+	score REAL NOT NULL,
+	checks_passed INTEGER NOT NULL,
+	checks_total INTEGER NOT NULL,
+	vvu REAL NOT NULL,
+	retries INTEGER NOT NULL,
+	rejections INTEGER NOT NULL,
+	wall_clock_ms INTEGER NOT NULL,
+	input_tokens INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	cached_tokens INTEGER NOT NULL,
+	cost_usd REAL NOT NULL,
+	notes TEXT NOT NULL
+);
+`;
+
+const EXTENDED_37_COL_DDL = `
+CREATE TABLE model_runs (
+	run_id TEXT PRIMARY KEY NOT NULL,
+	recorded_at TEXT NOT NULL,
+	model_id TEXT NOT NULL,
+	model_family TEXT NOT NULL,
+	model_version TEXT NOT NULL,
+	provider TEXT NOT NULL,
+	tier TEXT NOT NULL,
+	harness TEXT NOT NULL,
+	task_type TEXT NOT NULL,
+	topology TEXT NOT NULL,
+	prompt_weight TEXT NOT NULL,
+	slice_count INTEGER NOT NULL,
+	success INTEGER NOT NULL,
+	first_pass INTEGER NOT NULL,
+	score REAL NOT NULL,
+	checks_passed INTEGER NOT NULL,
+	checks_total INTEGER NOT NULL,
+	vvu REAL NOT NULL,
+	retries INTEGER NOT NULL,
+	rejections INTEGER NOT NULL,
+	wall_clock_ms INTEGER NOT NULL,
+	input_tokens INTEGER NOT NULL,
+	output_tokens INTEGER NOT NULL,
+	cached_tokens INTEGER NOT NULL,
+	cost_usd REAL NOT NULL,
+	notes TEXT NOT NULL,
+	pricing_known INTEGER NOT NULL DEFAULT 0,
+	tokens_known INTEGER NOT NULL DEFAULT 0,
+	outcome TEXT NOT NULL DEFAULT 'failed',
+	timed_out INTEGER NOT NULL DEFAULT 0,
+	failure_reason TEXT NOT NULL DEFAULT '',
+	task_label TEXT NOT NULL DEFAULT '',
+	benchmark_id TEXT NOT NULL DEFAULT '',
+	persona_id TEXT NOT NULL DEFAULT '',
+	lane TEXT NOT NULL DEFAULT '',
+	model_fallback INTEGER NOT NULL DEFAULT 0,
+	work_domain TEXT NOT NULL DEFAULT ''
+);
+CREATE TABLE sessions_cache (
+	session_key TEXT PRIMARY KEY NOT NULL,
+	harness TEXT NOT NULL,
+	mtime_ms INTEGER NOT NULL,
+	size_bytes INTEGER NOT NULL,
+	payload_json TEXT NOT NULL
+);
+`;
+
+describe('ME-01-02: Read-Only crew-hq.sqlite Ingestor & Safe Atomic Profile Writer', () => {
+	let tempRoot: string;
+	let configDir: string;
+	let telemetryDir: string;
+
+	beforeEach(() => {
+		tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'crew-model-efficacy-reader-'));
+		configDir = path.join(tempRoot, 'crew-config');
+		telemetryDir = path.join(configDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+	});
+
+	afterEach(() => {
+		try {
+			fs.rmSync(tempRoot, { recursive: true, force: true });
+		} catch {
+			// Best-effort cleanup
+		}
+	});
+
+	it('remains 100% Electron-free and dash-clean', () => {
+		const src = fs.readFileSync(
+			path.resolve('src/main/crew/ingestors/model-efficacy-reader.ts'),
+			'utf8'
+		);
+		expect(src).not.toMatch(/\bfrom\s+['"]electron['"]/);
+		expect(src).not.toMatch(/[\u2013\u2014]/);
+	});
+
+	it('reads legacy 26-column crew-hq.sqlite cleanly and normalizes timeout, pricing, tokens, version & workDomain', () => {
+		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const db = new Database(dbPath);
+		db.exec(LEGACY_26_COL_DDL);
+		const ins = db.prepare(`
+			INSERT INTO model_runs VALUES (
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			)
+		`);
+
+		// Row 1: Timed-out run with score=100% and vvu=1.5 in legacy DB -> MUST normalize to success=false, timedOut=true, vvu=0, pricingKnown=false
+		ins.run(
+			'mr-legacy-to',
+			'2026-12-08T23:02:49.780Z',
+			'claude-fable-5-2',
+			'claude-fable',
+			'v5.2',
+			'anthropic',
+			'frontier',
+			'claude',
+			'single-slice-bugfix',
+			'flashmob-guided',
+			'guided',
+			1,
+			0,
+			0,
+			100,
+			14,
+			14,
+			1.5,
+			1,
+			1,
+			360306,
+			0,
+			0,
+			0,
+			0,
+			'promptBytes=3324, turns=0, exit=143, TIMEOUT\u202E, boardPassed=false'
+		);
+
+		// Row 2: Clean passing priced run with rainmaker hint in notes -> infers architecture workDomain
+		ins.run(
+			'mr-legacy-pass',
+			'2026-12-10T08:20:33.432Z',
+			'claude-sonnet-4-6',
+			'claude-sonnet',
+			'',
+			'anthropic',
+			'frontier',
+			'claude',
+			'custom',
+			'single-freehand',
+			'lean',
+			1,
+			1,
+			1,
+			98,
+			9,
+			9,
+			3.0,
+			0,
+			0,
+			44375,
+			12000,
+			3500,
+			80000,
+			0.42,
+			'source=crew-bench arm=crew-rainmaker-gated taskId=tier3-arch'
+		);
+		db.close();
+
+		const snap = readCrewModelRuns(configDir);
+		expect(snap.status).toBe('ok');
+		expect(snap.source).toBe('sqlite');
+		expect(snap.runs).toHaveLength(2);
+
+		const passRun = snap.runs.find((r) => r.runId === 'mr-legacy-pass')!;
+		expect(passRun.success).toBe(true);
+		expect(passRun.firstPass).toBe(true);
+		expect(passRun.outcome).toBe('passed');
+		expect(passRun.timedOut).toBe(false);
+		expect(passRun.pricingKnown).toBe(true);
+		expect(passRun.tokensKnown).toBe(true);
+		expect(passRun.costUsd).toBe(0.42);
+		expect(passRun.vvu).toBe(3);
+		expect(passRun.modelVersion).toBe('4.6');
+		expect(passRun.personaId).toBe('rainmaker');
+		expect(passRun.workDomain).toBe('architecture');
+
+		const toRun = snap.runs.find((r) => r.runId === 'mr-legacy-to')!;
+		expect(toRun.timedOut).toBe(true);
+		expect(toRun.outcome).toBe('timeout');
+		expect(toRun.success).toBe(false);
+		expect(toRun.firstPass).toBe(false);
+		expect(toRun.vvu).toBe(0);
+		expect(toRun.pricingKnown).toBe(false);
+		expect(toRun.tokensKnown).toBe(false);
+		expect(toRun.modelVersion).toBe('5.2');
+		expect(toRun.workDomain).toBe('software-dev');
+		expect(toRun.failureReason).toBe('timeout (exit=143)');
+		// Bidi override U+202E stripped by sanitizeUntrustedText
+		expect(toRun.notes).not.toContain('\u202E');
+	});
+
+	it('reads extended 37-column crew-hq.sqlite including open-string custom work_domain and sessions_cache footprint', () => {
+		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const db = new Database(dbPath);
+		db.exec(EXTENDED_37_COL_DDL);
+		db.prepare(
+			`
+			INSERT INTO model_runs VALUES (
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?,
+				?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?
+			)
+		`
+		).run(
+			'mr-ext-1',
+			'2026-12-10T10:00:00.000Z',
+			'gpt-5-codex',
+			'gpt-5',
+			'5.4',
+			'openai',
+			'frontier',
+			'codex',
+			'refactor',
+			'single-freehand',
+			'lean',
+			2,
+			1,
+			1,
+			99,
+			10,
+			10,
+			2.8,
+			0,
+			0,
+			58000,
+			40000,
+			4200,
+			29000,
+			0.24,
+			'clean custom domain run',
+			1,
+			1,
+			'passed',
+			0,
+			'',
+			'finops-budget-refactor',
+			'bench-2026',
+			'measureup',
+			'analytics',
+			0,
+			'FinOps / Billing'
+		);
+
+		db.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:/Users/secret/private-repo/session-1.jsonl',
+			'claude',
+			1700000001000,
+			4096,
+			JSON.stringify({
+				sessionId: 'sess_secret_1',
+				harness: 'claude',
+				project: '/Users/secret/private-repo',
+				model: 'claude-sonnet-4-6',
+				turns: 14,
+				inputTokens: 12000,
+				outputTokens: 3200,
+				cacheReadTokens: 180000,
+				costUsd: 0.85,
+				cacheSavingsUsd: 1.4,
+				agentComputeMs: 42000,
+			})
+		);
+		db.prepare('INSERT INTO sessions_cache VALUES (?, ?, ?, ?, ?)').run(
+			'claude:/Users/secret/private-repo/session-2.jsonl',
+			'claude',
+			1700000002000,
+			2048,
+			JSON.stringify({
+				sessionId: 'sess_secret_2',
+				harness: 'claude',
+				project: '/Users/secret/other-repo',
+				model: 'claude-sonnet-4-6',
+				turns: 6,
+				inputTokens: 8000,
+				outputTokens: 1800,
+				cacheReadTokens: 20000,
+				costUsd: 0.35,
+				cacheSavingsUsd: 0.25,
+				agentComputeMs: 18000,
+			})
+		);
+		db.close();
+
+		const runsSnap = readCrewModelRuns(configDir);
+		expect(runsSnap.status).toBe('ok');
+		expect(runsSnap.source).toBe('sqlite');
+		expect(runsSnap.runs).toHaveLength(1);
+		expect(runsSnap.runs[0].workDomain).toBe('finops-/-billing');
+		expect(runsSnap.runs[0].taskLabel).toBe('finops-budget-refactor');
+		expect(runsSnap.runs[0].benchmarkId).toBe('bench-2026');
+		expect(runsSnap.runs[0].personaId).toBe('measureup');
+		expect(runsSnap.runs[0].lane).toBe('analytics');
+		expect(runsSnap.runs[0].pricingKnown).toBe(true);
+		expect(runsSnap.runs[0].tokensKnown).toBe(true);
+
+		const footSnap = readCrewSessionFootprint(configDir);
+		expect(footSnap.status).toBe('ok');
+		expect(footSnap.source).toBe('sqlite');
+		expect(footSnap.entries).toHaveLength(1);
+		expect(footSnap.entries[0]).toEqual({
+			harness: 'claude',
+			model: 'claude-sonnet-4-6',
+			sessions: 2,
+			turns: 20,
+			inputTokens: 20000,
+			outputTokens: 5000,
+			cacheReadTokens: 200000,
+			costUsd: 1.2,
+			cacheSavingsUsd: 1.65,
+			agentComputeMs: 60000,
+		});
+		// Privacy guarantee: no raw paths or session IDs present on rollup DTO
+		expect(JSON.stringify(footSnap.entries)).not.toContain('private-repo');
+		expect(JSON.stringify(footSnap.entries)).not.toContain('sess_secret');
+	});
+
+	it('falls back to model-runs.json and sessions-cache.json when SQLite is absent', () => {
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify({
+				schema: 'crew-flashmob.model-runs.v1',
+				runs: [
+					{
+						runId: 'mr-json-1',
+						recordedAt: '2026-12-10T09:00:00.000Z',
+						modelId: 'gemini-4-antigravity',
+						modelFamily: 'gemini-4',
+						modelVersion: '4',
+						provider: 'google',
+						tier: 'frontier',
+						harness: 'antigravity',
+						taskType: 'ux-polish',
+						topology: 'single-freehand',
+						promptWeight: 'lean',
+						sliceCount: 1,
+						success: true,
+						firstPass: true,
+						score: 96,
+						checksPassed: 8,
+						checksTotal: 8,
+						vvu: 2.5,
+						retries: 0,
+						rejections: 0,
+						wallClockMs: 82000,
+						inputTokens: 50000,
+						outputTokens: 5200,
+						cachedTokens: 32000,
+						costUsd: 0.18,
+						notes: 'json fallback ok',
+					},
+				],
+			}),
+			'utf8'
+		);
+
+		fs.writeFileSync(
+			path.join(telemetryDir, 'sessions-cache.json'),
+			JSON.stringify({
+				'codex:s1': {
+					mtimeMs: 1700000000000,
+					sizeBytes: 1024,
+					data: {
+						harness: 'codex',
+						model: 'gpt-5.4',
+						turns: 11,
+						inputTokens: 90000,
+						outputTokens: 4000,
+						cacheReadTokens: 60000,
+						costUsd: 0.92,
+						cacheSavingsUsd: 0.44,
+						agentComputeMs: 25000,
+					},
+				},
+			}),
+			'utf8'
+		);
+
+		const runsSnap = readCrewModelRuns(configDir);
+		expect(runsSnap.status).toBe('ok');
+		expect(runsSnap.source).toBe('json');
+		expect(runsSnap.runs).toHaveLength(1);
+		expect(runsSnap.runs[0].workDomain).toBe('ui-ux');
+		expect(runsSnap.runs[0].pricingKnown).toBe(true);
+
+		const footSnap = readCrewSessionFootprint(configDir);
+		expect(footSnap.status).toBe('ok');
+		expect(footSnap.source).toBe('json');
+		expect(footSnap.entries).toHaveLength(1);
+		expect(footSnap.entries[0].model).toBe('gpt-5.4');
+		expect(footSnap.entries[0].turns).toBe(11);
+	});
+
+	it('rejects symlinks on crew-hq.sqlite, WAL sidecars, and model-profiles.json (fail-closed)', () => {
+		// 1. Symlinked SQLite DB
+		const outsideDb = path.join(tempRoot, 'outside.sqlite');
+		const db = new Database(outsideDb);
+		db.exec(LEGACY_26_COL_DDL);
+		db.close();
+
+		const dbLink = path.join(telemetryDir, 'crew-hq.sqlite');
+		fs.symlinkSync(outsideDb, dbLink);
+		const dbRes = readCrewModelRuns(configDir);
+		expect(dbRes.status).toBe('unsafe_path');
+		expect(dbRes.runs).toEqual([]);
+		fs.unlinkSync(dbLink);
+
+		// 2. Real SQLite DB with symlinked -wal sidecar
+		const realDbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const realDb = new Database(realDbPath);
+		realDb.exec(LEGACY_26_COL_DDL);
+		realDb.close();
+		const outsideWal = path.join(tempRoot, 'evil.wal');
+		fs.writeFileSync(outsideWal, 'evil', 'utf8');
+		fs.symlinkSync(outsideWal, `${realDbPath}-wal`);
+
+		const walRes = readCrewModelRuns(configDir);
+		expect(walRes.status).toBe('unsafe_path');
+		expect(walRes.runs).toEqual([]);
+
+		// 3. Symlinked model-profiles.json rejected for both read and write
+		const outsideProfiles = path.join(tempRoot, 'outside-profiles.json');
+		fs.writeFileSync(outsideProfiles, JSON.stringify({ profiles: {} }), 'utf8');
+		const profilesLink = path.join(configDir, 'model-profiles.json');
+		fs.symlinkSync(outsideProfiles, profilesLink);
+
+		const readProf = readUserModelProfiles(configDir);
+		expect(readProf.status).toBe('unsafe_path');
+
+		expect(() =>
+			writeUserModelProfilePatch(configDir, 'claude-sonnet-4-6', { promptWeight: 'lean' })
+		).toThrow(/symlink|unsafe/i);
+		expect(() => resetUserModelProfile(configDir, 'claude-sonnet-4-6')).toThrow(/symlink|unsafe/i);
+	});
+
+	it('degrades gracefully with status busy when crew-hq.sqlite holds an exclusive lock', () => {
+		const dbPath = path.join(telemetryDir, 'crew-hq.sqlite');
+		const writer = new Database(dbPath);
+		writer.exec(EXTENDED_37_COL_DDL);
+		writer.exec('BEGIN EXCLUSIVE;');
+		try {
+			const runsSnap = readCrewModelRuns(configDir);
+			expect(runsSnap.status).toBe('busy');
+			expect(runsSnap.runs).toEqual([]);
+
+			const footSnap = readCrewSessionFootprint(configDir);
+			expect(footSnap.status).toBe('busy');
+			expect(footSnap.entries).toEqual([]);
+		} finally {
+			writer.exec('ROLLBACK;');
+			writer.close();
+		}
+	});
+
+	it('rejects invalid model keys and out-of-allowlist profile patches fail-closed', () => {
+		expect(() =>
+			writeUserModelProfilePatch(configDir, '../escape', { promptWeight: 'lean' })
+		).toThrow(/Invalid model profile key/i);
+		expect(() =>
+			writeUserModelProfilePatch(configDir, '-leading-dash', { promptWeight: 'lean' })
+		).toThrow(/Invalid model profile key/i);
+		expect(() =>
+			writeUserModelProfilePatch(configDir, 'foo..bar', { promptWeight: 'lean' })
+		).toThrow(/Invalid model profile key/i);
+
+		expect(() => validateModelProfilePatch({ promptWeight: 'hyper' })).toThrow(/promptWeight/);
+		expect(() => validateModelProfilePatch({ preferSingleBelowSlices: 99 })).toThrow(
+			/preferSingleBelowSlices/
+		);
+		expect(() => validateModelProfilePatch({ preferSingleBelowSlices: 1.5 })).toThrow(
+			/preferSingleBelowSlices/
+		);
+		expect(() => validateModelProfilePatch({ boardCeremony: 'verbose' })).toThrow(/boardCeremony/);
+		expect(() => validateModelProfilePatch({ mcpTools: 'all' })).toThrow(/mcpTools/);
+		expect(() => validateModelProfilePatch({ verifierRatio: 0 })).toThrow(/verifierRatio/);
+		expect(() => validateModelProfilePatch({ preferredVerifierProvider: 'meta' })).toThrow(
+			/preferredVerifierProvider/
+		);
+		expect(() => validateModelProfilePatch({ maxSlicesPerWave: 32 })).toThrow(/maxSlicesPerWave/);
+		expect(() => validateModelProfilePatch({ effort: 'ultra' })).toThrow(/effort/);
+		expect(() => validateModelProfilePatch({ customGuidance: 'x'.repeat(241) })).toThrow(
+			/customGuidance/
+		);
+		expect(() => validateModelProfilePatch({ unknownField: true })).toThrow(/Unknown/);
+		expect(() => validateModelProfilePatch({})).toThrow(/at least one valid field/);
+	});
+
+	it('round-trips writeUserModelProfilePatch and resetUserModelProfile atomically with 0o600 permissions', () => {
+		const initial = readUserModelProfiles(configDir);
+		expect(initial.status).toBe('missing');
+		expect(initial.profiles).toEqual({});
+
+		const receipt1 = writeUserModelProfilePatch(configDir, 'Claude-Sonnet-4-6', {
+			promptWeight: 'lean',
+			preferSingleBelowSlices: 3,
+			boardCeremony: 'minimal',
+			mcpTools: 'minimal',
+			verifierRatio: 4,
+			preferredVerifierProvider: 'openai',
+			maxSlicesPerWave: 6,
+			effort: 'high',
+			customGuidance: 'Keep slices disjoint.\u202E',
+		});
+		expect(receipt1.ok).toBe(true);
+		expect(receipt1.action).toBe('update');
+		expect(receipt1.modelKey).toBe('claude-sonnet-4-6');
+		expect(receipt1.previousProfile).toBeNull();
+		expect(receipt1.profile?.promptWeight).toBe('lean');
+		expect(receipt1.profile?.customGuidance).toBe('Keep slices disjoint.');
+
+		// Write second sibling profile to confirm merge preserves existing keys
+		writeUserModelProfilePatch(configDir, 'gpt-5-codex', {
+			promptWeight: 'guided',
+			effort: null,
+		});
+
+		const loaded = readUserModelProfiles(configDir);
+		expect(loaded.status).toBe('ok');
+		expect(Object.keys(loaded.profiles).sort()).toEqual(['claude-sonnet-4-6', 'gpt-5-codex']);
+		expect(loaded.profiles['claude-sonnet-4-6'].preferredVerifierProvider).toBe('openai');
+		expect(loaded.profiles['gpt-5-codex'].effort).toBeNull();
+
+		// Confirm 0o600 permissions on POSIX and zero leftover temp files
+		const targetFile = path.join(configDir, 'model-profiles.json');
+		if (process.platform !== 'win32') {
+			const mode = fs.statSync(targetFile).mode & 0o777;
+			expect(mode).toBe(0o600);
+		}
+		const filesInConfig = fs.readdirSync(configDir);
+		expect(filesInConfig.filter((f) => f.endsWith('.tmp'))).toEqual([]);
+
+		// Reset claude-sonnet-4-6 while preserving gpt-5-codex
+		const resetReceipt = resetUserModelProfile(configDir, 'claude-sonnet-4-6');
+		expect(resetReceipt.ok).toBe(true);
+		expect(resetReceipt.action).toBe('reset');
+		expect(resetReceipt.removed).toBe(true);
+		expect(resetReceipt.profile).toBeNull();
+		expect(resetReceipt.previousProfile?.promptWeight).toBe('lean');
+
+		const afterReset = readUserModelProfiles(configDir);
+		expect(afterReset.status).toBe('ok');
+		expect(afterReset.profiles['claude-sonnet-4-6']).toBeUndefined();
+		expect(afterReset.profiles['gpt-5-codex']?.promptWeight).toBe('guided');
+	});
+});
