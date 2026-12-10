@@ -231,6 +231,8 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	'window list': ['maestro-cli window list'],
 	'window move-agent': ['maestro-cli window move-agent <agent-id> --to new'],
 	'window move-group': ['maestro-cli window move-group <group-id> --to main'],
+	'account list': ['maestro-cli account list --agent <agent-id>'],
+	'account switch': ['maestro-cli account switch --agent <agent-id> --to <account-key>'],
 	'snooze tab': [
 		'maestro-cli snooze tab <tab-id> 2h --note "Check the deploy"',
 		'maestro-cli snooze tab <tab-id> "tomorrow 9am" --wake-prompt "Continue where you left off"',
@@ -257,6 +259,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	// Open things in the desktop app
 	'open-file': ['maestro-cli open-file ./README.md --agent <agent-id> --background'],
 	'open-graph': ['maestro-cli open-graph ./docs --agent <agent-id>'],
+	'open-visualization': ['maestro-cli open-visualization <path> --agent <agent-id>'],
 	'open-browser': ['maestro-cli open-browser https://example.com --agent <agent-id> --background'],
 	'close-browser': ['maestro-cli close-browser <tab-id>'],
 	open: [
@@ -306,6 +309,7 @@ export const COMMAND_EXAMPLES: Readonly<Record<string, readonly string[]>> = {
 	// Cue
 	'cue trigger': ['maestro-cli cue trigger "Nightly review" --prompt "Focus on the auth module"'],
 	'cue list': ['maestro-cli cue list --json'],
+	'cue status': ['maestro-cli cue status --json'],
 	'cue model': [
 		'maestro-cli cue model "Nightly review" --tier high --effort low',
 		'maestro-cli cue model "Nightly review" --clear-model',

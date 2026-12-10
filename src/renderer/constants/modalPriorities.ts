@@ -236,7 +236,7 @@ export const MODAL_PRIORITIES = {
 	SNOOZED_TABS: 703,
 
 	/** Tab Cleanup Suggestions (suggested closes, snoozes, and wakes across every agent) */
-	TAB_CLEANUP: 702,
+	TAB_CLEANUP: 701,
 
 	/**
 	 * Snooze history log. Must rank ABOVE SNOOZED_TABS: it opens on top of that
