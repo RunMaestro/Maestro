@@ -26,6 +26,9 @@ interface BuildFederationCommandsArgs {
 	/** Host agents that are not in the Left Bar yet (`listHostedAgents()`), and the picker. */
 	addableHostedAgentCount?: number;
 	openAddHostedAgent?: () => void;
+	openLinkStation?: () => void;
+	linkedStations?: { remoteId: string; name: string }[];
+	requestUnlinkStation?: (remoteId: string, name: string) => void;
 	setQuickActionOpen: (open: boolean) => void;
 }
 
@@ -47,9 +50,36 @@ export function buildFederationCommands({
 	openSettingsConflicts,
 	addableHostedAgentCount = 0,
 	openAddHostedAgent,
+	openLinkStation,
+	linkedStations = [],
+	requestUnlinkStation,
 	setQuickActionOpen,
 }: BuildFederationCommandsArgs): QuickAction[] {
 	const actions: QuickAction[] = [];
+	if (openLinkStation) {
+		actions.push({
+			id: 'federation-link-station',
+			label: 'Link Station...',
+			subtext: 'Show the agents reported by a Maestro host in your Left Bar',
+			action: () => {
+				openLinkStation();
+				setQuickActionOpen(false);
+			},
+		});
+	}
+	if (requestUnlinkStation) {
+		for (const station of linkedStations) {
+			actions.push({
+				id: `federation-unlink-station-${station.remoteId}`,
+				label: `Unlink Station: ${station.name}`,
+				subtext: 'Remove the station and the agent rows it added to your Left Bar',
+				action: () => {
+					requestUnlinkStation(station.remoteId, station.name);
+					setQuickActionOpen(false);
+				},
+			});
+		}
+	}
 	if (addableHostedAgentCount > 0 && openAddHostedAgent) {
 		actions.push({
 			id: 'federation-add-hosted-agent',
@@ -91,7 +121,7 @@ export function buildFederationCommands({
 			id: 'federation-toggle-hosted-agents',
 			label: hostedAgents.enabled ? 'Turn Hosted Agents Off' : 'Turn Hosted Agents On',
 			subtext: hostedAgents.enabled
-				? 'Every hosted agent works as its SSH agent from this machine; nothing on the host changes'
+				? 'Disconnect from hosts. Agents added by a station stay unavailable until hosting is back on'
 				: 'Run hosted agents on their Maestro host again',
 			action: () => {
 				hostedAgents.setEnabled(!hostedAgents.enabled);

@@ -17,6 +17,8 @@ const STATION_KEY_PREFIX = 'maestro.federation.station:';
 interface StationLink {
 	remoteId: string;
 	name: string;
+	peerId?: string;
+	collapsed?: boolean;
 	/** Keep an explicit unlink so a restart can finish removing its persisted pointers. */
 	linked: boolean;
 }
@@ -34,7 +36,13 @@ function readStationLinks(): StationLink[] {
 		try {
 			const link = JSON.parse(raw);
 			if (typeof link?.name === 'string' && typeof link.linked === 'boolean') {
-				links.push({ remoteId, name: link.name, linked: link.linked });
+				links.push({
+					remoteId,
+					name: link.name,
+					linked: link.linked,
+					peerId: typeof link.peerId === 'string' ? link.peerId : undefined,
+					collapsed: link.collapsed === true,
+				});
 			}
 		} catch {
 			// A damaged setting does not stand for an unlink.
@@ -56,11 +64,11 @@ export function followFederationStationLinks(): () => void {
 	return () => window.removeEventListener('storage', onStorage);
 }
 
-function saveLink({ remoteId, name, linked }: StationLink): boolean {
+function saveLink({ remoteId, ...link }: StationLink): boolean {
 	const storage = safeLocalStorage();
 	if (!storage) return false;
 	try {
-		storage.setItem(STATION_KEY_PREFIX + remoteId, JSON.stringify({ name, linked }));
+		storage.setItem(STATION_KEY_PREFIX + remoteId, JSON.stringify(link));
 		useFederationStationStore.setState({ links: readStationLinks() });
 		return true;
 	} catch (error) {
@@ -76,7 +84,12 @@ export function linkFederationStation(remoteId: string): boolean {
 		(candidate) => candidate.remoteId === remoteId
 	);
 	if (!peer || peer.connection !== 'connected') return false;
-	return saveLink({ remoteId, name: peer.name, linked: true });
+	return saveLink({ remoteId, name: peer.name, peerId: peer.peerId, linked: true });
+}
+
+export function setFederationStationCollapsed(remoteId: string, collapsed: boolean): boolean {
+	const link = readStationLinks().find((candidate) => candidate.remoteId === remoteId);
+	return !!link?.linked && (link.collapsed === collapsed || saveLink({ ...link, collapsed }));
 }
 
 /** Forget this station locally, even while the station is offline. */

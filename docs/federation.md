@@ -178,9 +178,13 @@ maestro-cli remote-host uninstall build-box
 
 ### See the host's agents
 
-The Left Bar shows only the hosted agents you keep there: the ones you moved from this machine, and the ones you added. A host's other agents belong to whoever runs that host, so they stay out of your Left Bar, the Thinking pill, and the command palette until you add them.
+The Left Bar shows the agents you moved to a host, added individually, or included by linking a station.
 
 To add one, open **Add Hosted Agent** from the command palette or the Left Bar hamburger menu. It lists every agent your hosts run that your Left Bar does not show yet, per host. Pick a group and click **Add**. The new row opens the agent on its host. **Remove Agent** on that row later removes only your row; the host keeps its agent.
+
+To follow a host's whole roster, open **Link Station** from the same menu or palette and select a reachable Federation host. The Left Bar adds a collapsible group with the station's connection status. It keeps the last known rows while the station is offline and updates them from the host when it reconnects. A host with no agents still has a group.
+
+Use **Unlink Station** on the group header or in the palette to remove the link from this desktop. Rows the station added are removed locally. Agents you added individually or moved to that host return to their previous placement with their existing tabs. The host keeps its agents and continues running its work.
 
 Right-click a hosted row to copy its `peer:agent` target or to reconnect its host, and to start the host while it is down. When the connection drops, the rows stay where they are with their last known state, and Maestro reconnects on its own. After the laptop wakes, it reconnects every peer and reloads its agents.
 

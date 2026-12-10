@@ -94,6 +94,7 @@ export interface GroupSectionLayoutContext {
 	childrenByParentId: ReadonlyMap<string, Group[]>;
 	groupsPlusEnabled: boolean;
 	showUnreadAgentsOnly: boolean;
+	alwaysShowGroupIds?: ReadonlyMap<string, unknown>;
 }
 
 /**
@@ -120,7 +121,13 @@ export function layoutGroupSections(
 			(child) => (ctx.sessionsByGroupId.get(child.id) ?? []).length > 0
 		);
 		// Keep a parent visible for a matching child while filtering by unread agents.
-		if (ctx.showUnreadAgentsOnly && sessions.length === 0 && !hasVisibleChild) continue;
+		if (
+			ctx.showUnreadAgentsOnly &&
+			sessions.length === 0 &&
+			!hasVisibleChild &&
+			!ctx.alwaysShowGroupIds?.has(group.id)
+		)
+			continue;
 		layouts.push({
 			group,
 			sessions,

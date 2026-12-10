@@ -7,6 +7,11 @@ import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { isImeComposing } from '../../utils/ime';
+import { stationRemoteOfGroup } from '../federation/useStationSidebar';
+import {
+	setFederationStationCollapsed,
+	useFederationStationStore,
+} from '../../services/federationStations';
 
 /**
  * Minimal group-chat shape the sidebar navigation needs. Mirrors the fields
@@ -307,27 +312,47 @@ export function useKeyboardNavigation(
 		return order;
 	}, []);
 
-	/** Is this entry currently visible (its section expanded)? */
-	const isEntryVisible = useCallback((entry: VirtualEntry): boolean => {
-		switch (entry.type) {
-			case 'starred':
-				return !starredSectionCollapsedRef.current;
-			case 'groupChat':
-				return groupChatsExpandedRef.current;
-			case 'session': {
-				if (entry.section === 'bookmarks') return !bookmarksCollapsedRef.current;
-				if (entry.section.startsWith('group:')) {
-					const group = groupsRef.current.find((g) => g.id === entry.session.groupId);
-					return !group?.collapsed;
-				}
-				// Ungrouped is a collapsible section like any other. It used to return
-				// an unconditional `true`, so with the section collapsed the cursor
-				// walked onto rows the sidebar was not drawing (SessionList only
-				// renders them when `!ungroupedCollapsed`) and the highlight vanished.
-				return !ungroupedCollapsedRef.current;
-			}
+	const groupCollapsed = useCallback((groupId: string | undefined) => {
+		const remoteId = stationRemoteOfGroup(groupId);
+		if (remoteId) {
+			return useFederationStationStore.getState().links.find((link) => link.remoteId === remoteId)
+				?.collapsed;
 		}
+		return groupsRef.current.find((group) => group.id === groupId)?.collapsed;
 	}, []);
+
+	const setGroupCollapsed = useCallback(
+		(groupId: string | undefined, collapsed: boolean) => {
+			const remoteId = stationRemoteOfGroup(groupId);
+			if (remoteId) setFederationStationCollapsed(remoteId, collapsed);
+			else setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, collapsed } : g)));
+		},
+		[setGroups]
+	);
+
+	/** Is this entry currently visible (its section expanded)? */
+	const isEntryVisible = useCallback(
+		(entry: VirtualEntry): boolean => {
+			switch (entry.type) {
+				case 'starred':
+					return !starredSectionCollapsedRef.current;
+				case 'groupChat':
+					return groupChatsExpandedRef.current;
+				case 'session': {
+					if (entry.section === 'bookmarks') return !bookmarksCollapsedRef.current;
+					if (entry.section.startsWith('group:')) {
+						return !groupCollapsed(entry.session.groupId);
+					}
+					// Ungrouped is a collapsible section like any other. It used to return
+					// an unconditional `true`, so with the section collapsed the cursor
+					// walked onto rows the sidebar was not drawing (SessionList only
+					// renders them when `!ungroupedCollapsed`) and the highlight vanished.
+					return !ungroupedCollapsedRef.current;
+				}
+			}
+		},
+		[groupCollapsed]
+	);
 
 	/** Expand the (collapsed) section an entry belongs to, so the cursor can land on it. */
 	const expandSectionFor = useCallback(
@@ -343,10 +368,7 @@ export function useKeyboardNavigation(
 					if (entry.section === 'bookmarks') {
 						if (bookmarksCollapsedRef.current) setBookmarksCollapsed(false);
 					} else if (entry.section.startsWith('group:')) {
-						const groupId = entry.session.groupId;
-						setGroups((prev) =>
-							prev.map((g) => (g.id === groupId ? { ...g, collapsed: false } : g))
-						);
+						setGroupCollapsed(entry.session.groupId, false);
 					} else {
 						// Arrows OPEN what they cross into. Skipping on the collapse flag
 						// would make the arrows SKIP the section - which is Cmd+[ / Cmd+]
@@ -362,7 +384,7 @@ export function useKeyboardNavigation(
 			setStarredSectionCollapsed,
 			setGroupChatsExpanded,
 			setBookmarksCollapsed,
-			setGroups,
+			setGroupCollapsed,
 			setUngroupedCollapsed,
 		]
 	);
@@ -460,12 +482,7 @@ export function useKeyboardNavigation(
 					if (!bookmarksCollapsedRef.current) setBookmarksCollapsed(true);
 				} else if (currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
-					const group = groupsRef.current.find((g) => g.id === groupId);
-					if (group && !group.collapsed) {
-						setGroups((prev) =>
-							prev.map((g) => (g.id === groupId ? { ...g, collapsed: true } : g))
-						);
-					}
+					if (groupCollapsed(groupId) === false) setGroupCollapsed(groupId, true);
 				}
 				return true;
 			}
@@ -480,12 +497,7 @@ export function useKeyboardNavigation(
 					if (bookmarksCollapsedRef.current) setBookmarksCollapsed(false);
 				} else if (currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
-					const group = groupsRef.current.find((g) => g.id === groupId);
-					if (group && group.collapsed) {
-						setGroups((prev) =>
-							prev.map((g) => (g.id === groupId ? { ...g, collapsed: false } : g))
-						);
-					}
+					if (groupCollapsed(groupId)) setGroupCollapsed(groupId, false);
 				}
 				return true;
 			}
@@ -497,10 +509,8 @@ export function useKeyboardNavigation(
 					return true;
 				}
 				const groupId = currentEntry.session.groupId;
-				const group = groupsRef.current.find((g) => g.id === groupId);
-				if (!group || group.collapsed) return true;
-
-				setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, collapsed: true } : g)));
+				if (groupCollapsed(groupId) !== false) return true;
+				setGroupCollapsed(groupId, true);
 
 				// Treat every entry in the group being collapsed as hidden, then find the
 				// nearest still-visible entry below, else above.
@@ -572,7 +582,8 @@ export function useKeyboardNavigation(
 			setStarredSectionCollapsed,
 			setGroupChatsExpanded,
 			setBookmarksCollapsed,
-			setGroups,
+			groupCollapsed,
+			setGroupCollapsed,
 			setActiveSessionId,
 		]
 	);

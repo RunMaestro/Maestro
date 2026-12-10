@@ -26,6 +26,8 @@ import {
 	Eye,
 	EyeOff,
 	Link2,
+	Network,
+	Unlink2,
 } from 'lucide-react';
 import { GhostIconButton } from '../ui/GhostIconButton';
 import { HamburgerDropdown } from './HamburgerDropdown';
@@ -84,6 +86,9 @@ import { WizardIndicator } from './WizardIndicator';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
 import { BusyWand } from './BusyWand';
 import { HamburgerMenuContent } from './HamburgerMenuContent';
+import { requestUnlinkStation } from '../LinkStationModal';
+import { setFederationStationCollapsed } from '../../services/federationStations';
+import { stationRemoteOfGroup } from '../../hooks/federation/useStationSidebar';
 import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
@@ -271,7 +276,7 @@ function SessionListInner(props: SessionListProps) {
 	const pluginContributions = usePluginContributions();
 	// Store subscriptions
 	// PERF: Equality fn skips re-renders driven purely by streaming log/usage
-	// updates. The sidebar only reads name/state/bookmarked/groupId/aiTabs.hasUnread,
+	// updates. The sidebar reads placement, status, and unread state,
 	// so the 200ms batched flush no longer cascades a sidebar re-render unless a
 	// sidebar-relevant field actually changed. See sessionEquality.ts.
 	const allSessions = useStoreWithEqualityFn(
@@ -303,6 +308,13 @@ function SessionListInner(props: SessionListProps) {
 		[scopeSessionsToWindow, allSessions]
 	);
 	const groups = useSessionStore((s) => s.groups);
+	const occupiedGroupIds = useMemo(
+		() =>
+			new Set(
+				sessions.filter((session) => !session.parentSessionId).map((session) => session.groupId)
+			),
+		[sessions]
+	);
 	const activeSessionId = useSessionStore((s) => s.activeSessionId);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
 	const activeFocus = useUIStore((s) => s.activeFocus);
@@ -1016,6 +1028,7 @@ function SessionListInner(props: SessionListProps) {
 		sortedFilteredSessions,
 		sortedGroups,
 		hiddenGroupIds,
+		stationsByGroupId,
 	} = useSessionCategories(
 		deferredSessionFilter,
 		sortedSessions,
@@ -1026,7 +1039,8 @@ function SessionListInner(props: SessionListProps) {
 		// useSessionCategories reads sessions from the store itself, so the scope must
 		// be applied here, not just via the scoped sortedSessions param above.
 		scopeSessionsToWindow,
-		stuckOutageSignature
+		stuckOutageSignature,
+		isSecondaryWindow
 	);
 
 	const pluginGroupings = usePluginGroupings();
@@ -1046,7 +1060,10 @@ function SessionListInner(props: SessionListProps) {
 	const virtualGrouping = useMemo(
 		() =>
 			activeVirtualGrouping
-				? buildVirtualGrouping(activeVirtualGrouping, sortedFilteredSessions)
+				? buildVirtualGrouping(
+						activeVirtualGrouping,
+						sortedFilteredSessions.filter((session) => !stationRemoteOfGroup(session.groupId))
+					)
 				: undefined,
 		[activeVirtualGrouping, sortedFilteredSessions]
 	);
@@ -1086,11 +1103,20 @@ function SessionListInner(props: SessionListProps) {
 		const holdsOwned = (groupId: string) => (sortedGroupSessionsById.get(groupId)?.length ?? 0) > 0;
 		return orderedGroups.filter(
 			(group) =>
+				stationsByGroupId.has(group.id) ||
 				holdsOwned(group.id) ||
 				(childrenByParentId.get(group.id) ?? []).some((child) => holdsOwned(child.id))
 		);
-	}, [isSecondaryWindow, orderedGroups, sortedGroupSessionsById, childrenByParentId]);
-	const hasDisplayGroups = isSecondaryWindow ? displayGroups.length > 0 : groups.length > 0;
+	}, [
+		isSecondaryWindow,
+		orderedGroups,
+		sortedGroupSessionsById,
+		childrenByParentId,
+		stationsByGroupId,
+	]);
+	const hasDisplayGroups =
+		stationsByGroupId.size > 0 ||
+		(isSecondaryWindow ? displayGroups.length > 0 : groups.length > 0);
 
 	// ---------------------------------------------------------------------------
 	// What the list draws. Every section decision below is read by BOTH the JSX
@@ -1117,13 +1143,19 @@ function SessionListInner(props: SessionListProps) {
 		bookmarkedSessions.length > 0 && !showUnreadAgentsOnly && !isSecondaryWindow;
 	const groupSectionLayouts = useMemo(
 		() =>
-			layoutGroupSections(displayGroups, {
-				sessionsByGroupId: sortedGroupSessionsById,
-				groupById,
-				childrenByParentId,
-				groupsPlusEnabled,
-				showUnreadAgentsOnly,
-			}),
+			layoutGroupSections(
+				activeVirtualGrouping
+					? displayGroups.filter((group) => stationsByGroupId.has(group.id))
+					: displayGroups,
+				{
+					sessionsByGroupId: sortedGroupSessionsById,
+					groupById,
+					childrenByParentId,
+					groupsPlusEnabled,
+					showUnreadAgentsOnly,
+					alwaysShowGroupIds: stationsByGroupId,
+				}
+			),
 		[
 			displayGroups,
 			sortedGroupSessionsById,
@@ -1131,6 +1163,8 @@ function SessionListInner(props: SessionListProps) {
 			childrenByParentId,
 			groupsPlusEnabled,
 			showUnreadAgentsOnly,
+			activeVirtualGrouping,
+			stationsByGroupId,
 		]
 	);
 	const virtualGroupSectionLayouts = useMemo(
@@ -1170,11 +1204,10 @@ function SessionListInner(props: SessionListProps) {
 			for (const layout of virtualGroupSectionLayouts) {
 				if (!layout.collapsed) sections.push({ variant: 'group', sessions: layout.sessions });
 			}
-		} else {
-			for (const layout of groupSectionLayouts) {
-				if (layout.expanded) {
-					sections.push({ variant: 'group', groupId: layout.group.id, sessions: layout.sessions });
-				}
+		}
+		for (const layout of groupSectionLayouts) {
+			if (layout.expanded) {
+				sections.push({ variant: 'group', groupId: layout.group.id, sessions: layout.sessions });
 			}
 		}
 		if (ungroupedLayout === 'flat') {
@@ -1380,10 +1413,12 @@ function SessionListInner(props: SessionListProps) {
 		// When wrapped, use 'ungrouped' styling for flat sessions (no mx-3, consistent with grouped look)
 		const effectiveVariant = needsWorktreeWrapper ? 'ungrouped' : variant;
 
-		// The Bookmarks section is a filtered view, not a real container - dragging
-		// agents out of it or dropping them into it has no meaningful target (drops
-		// previously fell through to "ungroup"). Disable drag/drop for those rows.
-		const dragDisabled = variant === 'bookmark' || activeVirtualGrouping !== undefined;
+		// Bookmarks, plugin groupings and stations derive placement. A drop in
+		// one of these views would otherwise fall through to ungroup.
+		const dragDisabled =
+			variant === 'bookmark' ||
+			activeVirtualGrouping !== undefined ||
+			!!stationRemoteOfGroup(options.groupId);
 
 		const content = (
 			<>
@@ -2102,12 +2137,90 @@ function SessionListInner(props: SessionListProps) {
 
 					{/* GROUPS - a secondary window draws only the groups holding its owned
 					    agents (see `displayGroups`). */}
-					{!activeVirtualGrouping &&
+					{groupSectionLayouts.length > 0 &&
 						groupSectionLayouts.map((layout) => {
 							const { group, sessions: groupSessions, nested: isNestedGroup, expanded } = layout;
+							const station = stationsByGroupId.get(group.id);
+							const toggle = () => {
+								if (station) setFederationStationCollapsed(station.remoteId, expanded);
+								else toggleGroup(group.id);
+							};
 							const groupCollapsedPills = groupSessions.filter(
 								(session) => !session.parentSessionId
 							);
+							const rows = expanded ? (
+								<div
+									className="flex flex-col border-l ml-4"
+									style={{ borderColor: theme.colors.border }}
+								>
+									{groupSessions.map((session) =>
+										renderSessionWithWorktrees(session, 'group', {
+											keyPrefix: `group-${group.id}`,
+											groupId: group.id,
+											onDrop: dropOnGroupHandlers.get(group.id),
+										})
+									)}
+								</div>
+							) : groupCollapsedPills.length > 0 ? (
+								/* Collapsed Group Palette - uses subdivided pills for worktrees */
+								<CollapsedSessionPillRows
+									sessions={groupCollapsedPills}
+									keyPrefix={`group-collapsed-${group.id}`}
+									maxPerRow={leftPanelCollapsedPillsPerRow}
+									onContainerClick={toggle}
+									theme={theme}
+									activeBatchSessionIds={activeBatchSessionIds}
+									leftSidebarWidth={leftSidebarWidthState}
+									contextWarningYellowThreshold={contextWarningYellowThreshold}
+									contextWarningRedThreshold={contextWarningRedThreshold}
+									getFileCount={getFileCount}
+									getWorktreeChildren={getWorktreeChildren}
+									setActiveSessionId={setActiveSessionId}
+								/>
+							) : null;
+							if (station) {
+								return (
+									<div key={group.id} className="mb-1 rounded">
+										<div className="flex items-center pr-2">
+											<button
+												type="button"
+												className="min-w-0 flex-1 px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
+												style={{ color: theme.colors.textDim }}
+												title={group.name}
+												aria-label={`${group.name}, ${station.status}`}
+												aria-expanded={expanded}
+												onClick={toggle}
+												onKeyDown={(event) => {
+													if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+												}}
+											>
+												{expanded ? (
+													<ChevronDown className="w-3 h-3 shrink-0" />
+												) : (
+													<ChevronRight className="w-3 h-3 shrink-0" />
+												)}
+												<Network className="w-4 h-4 shrink-0" />
+												<span className="truncate">{group.name}</span>
+												<span className="ml-auto shrink-0 normal-case font-normal">
+													{station.status}
+												</span>
+											</button>
+											<GhostIconButton
+												title="Unlink Station"
+												ariaLabel={`Unlink Station: ${group.name}`}
+												color={theme.colors.textDim}
+												onClick={() => requestUnlinkStation(station.remoteId, group.name)}
+												onKeyDown={(event) => {
+													if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
+												}}
+											>
+												<Unlink2 className="w-3.5 h-3.5" />
+											</GhostIconButton>
+										</div>
+										{rows}
+									</div>
+								);
+							}
 							const appearance = resolveGroupAppearance(
 								groupsPlusEnabled ? group.icon : undefined,
 								groupsPlusEnabled ? group.color : undefined,
@@ -2246,7 +2359,7 @@ function SessionListInner(props: SessionListProps) {
 										</div>
 										<PluginUiItemsSlot surface="groupHeaderBadge" className="mr-2 shrink-0" />
 										{/* Delete button for empty groups */}
-										{groupSessions.length === 0 && (
+										{!occupiedGroupIds.has(group.id) && (
 											<button
 												onClick={(e) => {
 													e.stopPropagation();
@@ -2266,7 +2379,7 @@ function SessionListInner(props: SessionListProps) {
 										)}
 										{/* Delete button for worktree groups with agents */}
 										{isWorktreeGroup(group) &&
-											groupSessions.length > 0 &&
+											occupiedGroupIds.has(group.id) &&
 											onDeleteWorktreeGroup && (
 												<button
 													onClick={(e) => {
@@ -2282,36 +2395,7 @@ function SessionListInner(props: SessionListProps) {
 											)}
 									</LongPressable>
 
-									{expanded ? (
-										<div
-											className="flex flex-col border-l ml-4"
-											style={{ borderColor: theme.colors.border }}
-										>
-											{groupSessions.map((session) =>
-												renderSessionWithWorktrees(session, 'group', {
-													keyPrefix: `group-${group.id}`,
-													groupId: group.id,
-													onDrop: dropOnGroupHandlers.get(group.id),
-												})
-											)}
-										</div>
-									) : groupCollapsedPills.length > 0 ? (
-										/* Collapsed Group Palette - uses subdivided pills for worktrees */
-										<CollapsedSessionPillRows
-											sessions={groupCollapsedPills}
-											keyPrefix={`group-collapsed-${group.id}`}
-											maxPerRow={leftPanelCollapsedPillsPerRow}
-											onContainerClick={() => toggleGroup(group.id)}
-											theme={theme}
-											activeBatchSessionIds={activeBatchSessionIds}
-											leftSidebarWidth={leftSidebarWidthState}
-											contextWarningYellowThreshold={contextWarningYellowThreshold}
-											contextWarningRedThreshold={contextWarningRedThreshold}
-											getFileCount={getFileCount}
-											getWorktreeChildren={getWorktreeChildren}
-											setActiveSessionId={setActiveSessionId}
-										/>
-									) : null}
+									{rows}
 								</div>
 							);
 						})}

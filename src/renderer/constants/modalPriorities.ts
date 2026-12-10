@@ -142,6 +142,9 @@ export const MODAL_PRIORITIES = {
 	/** Add Hosted Agent: show an agent a Federation host runs in the Left Bar */
 	ADD_HOSTED_AGENT: 826,
 
+	/** Link a Federation host as a station in the Left Bar. */
+	LINK_STATION: 825,
+
 	/** Create new group modal */
 	CREATE_GROUP: 800,
 

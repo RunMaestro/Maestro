@@ -43,6 +43,7 @@ import { AgentBundleModals } from './Bundles/AgentBundleModals';
 import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 import { MoveToHostModalHost } from './MoveToHostModal';
 import { AddHostedAgentModalHost } from './AddHostedAgentModal';
+import { LinkStationModalHost } from './LinkStationModal';
 
 import type {
 	Theme,
@@ -341,6 +342,7 @@ function AppStandaloneModalsInner({
 			<AgentBundleModals theme={theme} />
 			<MoveToHostModalHost theme={theme} />
 			<AddHostedAgentModalHost theme={theme} />
+			<LinkStationModalHost theme={theme} />
 			{notificationCenterEnabled && <NotificationCenterHost theme={theme} />}
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			<DebugPackageModal

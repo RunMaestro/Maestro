@@ -437,6 +437,7 @@ export type ModalId =
 	| 'agentImport'
 	| 'moveToHost'
 	| 'addHostedAgent'
+	| 'linkStation'
 	| 'renameInstance'
 	| 'agentError'
 	| 'reauth'

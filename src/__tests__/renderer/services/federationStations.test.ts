@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
 	followFederationStationLinks,
 	linkFederationStation,
+	setFederationStationCollapsed,
 	startFederationStationSync,
 	unlinkFederationStation,
 	useFederationStationStore,
@@ -117,7 +118,13 @@ describe('linked station membership', () => {
 			ready([saved]);
 			await Promise.resolve();
 			expect(useFederationStationStore.getState().links).toEqual([
-				{ remoteId: 'ssh-restart', name: 'Same station label', linked: true },
+				{
+					remoteId: 'ssh-restart',
+					name: 'Same station label',
+					linked: true,
+					peerId: 'ssh-restart',
+					collapsed: false,
+				},
 			]);
 			const empty = report('ssh-restart', []);
 			hydrate({ ...empty, connection: 'lost' });
@@ -135,6 +142,23 @@ describe('linked station membership', () => {
 		} finally {
 			window.maestro.federation = previousApi;
 		}
+	});
+
+	it('restores a station’s collapsed state independently of the session store', async () => {
+		const peer = report('ssh-collapse', []);
+		hydrate(peer);
+		ready();
+		expect(linkFederationStation(peer.remoteId)).toBe(true);
+		expect(setFederationStationCollapsed(peer.remoteId, true)).toBe(true);
+		stopFollowing();
+		useFederationStationStore.setState({ links: [] });
+		stopFollowing = followFederationStationLinks();
+		expect(useFederationStationStore.getState().links[0]).toMatchObject({
+			remoteId: peer.remoteId,
+			collapsed: true,
+		});
+		await Promise.resolve();
+		expect(flush).not.toHaveBeenCalled();
 	});
 
 	it('follows additions and removals after a linked empty station reports its roster', async () => {
