@@ -51,9 +51,11 @@ import {
 	CrewStatusIcon,
 	getCrewPersonaTokens,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { transparentize } from '../../../shared/colorContrast';
 import {
 	detectSessionOperatingPersonas,
 	detectTabOperatingPersonas,
@@ -1093,7 +1095,10 @@ export function CrewSessionRosterTab({
 								style={{
 									backgroundColor: activeCount > 0 ? theme.colors.accentDim : theme.colors.bgMain,
 									borderColor: activeCount > 0 ? theme.colors.accent : theme.colors.border,
-									color: activeCount > 0 ? theme.colors.accent : theme.colors.textDim,
+									color:
+										activeCount > 0
+											? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+											: theme.colors.textDim,
 								}}
 								data-testid="crew-session-roster-summary"
 							>
@@ -1109,7 +1114,10 @@ export function CrewSessionRosterTab({
 										selectedMemberId === null ? theme.colors.accentDim : theme.colors.bgMain,
 									borderColor:
 										selectedMemberId === null ? theme.colors.accent : theme.colors.border,
-									color: selectedMemberId === null ? theme.colors.accent : theme.colors.textMain,
+									color:
+										selectedMemberId === null
+											? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+											: theme.colors.textMain,
 								}}
 								data-testid="crew-roster-all-crew-btn"
 							>
@@ -1140,7 +1148,10 @@ export function CrewSessionRosterTab({
 									style={{
 										backgroundColor:
 											rosterFilter === 'all' ? theme.colors.accentDim : 'transparent',
-										color: rosterFilter === 'all' ? theme.colors.accent : theme.colors.textDim,
+										color:
+											rosterFilter === 'all'
+												? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+												: theme.colors.textDim,
 									}}
 									data-testid="crew-roster-filter-all"
 								>
@@ -1153,7 +1164,10 @@ export function CrewSessionRosterTab({
 									style={{
 										backgroundColor:
 											rosterFilter === 'active' ? theme.colors.accentDim : 'transparent',
-										color: rosterFilter === 'active' ? theme.colors.accent : theme.colors.textDim,
+										color:
+											rosterFilter === 'active'
+												? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+												: theme.colors.textDim,
 									}}
 									data-testid="crew-roster-filter-active"
 								>
@@ -1354,12 +1368,16 @@ export function CrewSessionRosterTab({
 								className="inline-flex items-center gap-1.5 px-2 py-0.5 rounded-full text-2xs font-semibold uppercase tracking-wide shrink-0"
 								style={{
 									backgroundColor: theme.colors.accentDim,
-									color: theme.colors.accent,
+									color: getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+										theme.colors.bgMain,
+										theme.colors.bgSidebar,
+										transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+									]),
 								}}
 								data-testid="crew-stage-live-prompt-badge"
 							>
 								<span
-									className={`w-1.5 h-1.5 rounded-full ${paused ? '' : 'animate-pulse'}`}
+									className={`w-1.5 h-1.5 rounded-full ${paused ? '' : 'motion-safe:animate-pulse'}`}
 									style={{ backgroundColor: theme.colors.accent }}
 									aria-hidden="true"
 								/>
@@ -1407,7 +1425,11 @@ export function CrewSessionRosterTab({
 								style={{
 									backgroundColor: theme.colors.accentDim,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+										theme.colors.bgMain,
+										theme.colors.bgSidebar,
+										transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+									]),
 								}}
 								data-testid="crew-stage-watch-live-btn"
 							>
@@ -1807,7 +1829,7 @@ export function CrewSessionRosterTab({
 									style={{
 										backgroundColor: theme.colors.bgSidebar,
 										borderColor: theme.colors.border,
-										color: getCrewSemanticColor('success', theme, colorBlindMode),
+										color: getCrewSemanticTextColor('success', theme, colorBlindMode),
 									}}
 								>
 									+{selectedMember.vvProduced} VV
@@ -1831,7 +1853,11 @@ export function CrewSessionRosterTab({
 									style={{
 										backgroundColor: theme.colors.accentDim,
 										borderColor: theme.colors.accent,
-										color: theme.colors.accent,
+										color: getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+											theme.colors.bgMain,
+											theme.colors.bgSidebar,
+											transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+										]),
 									}}
 								>
 									<Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
@@ -1932,7 +1958,7 @@ export function CrewSessionRosterTab({
 								<div
 									className="text-2xs font-semibold uppercase tracking-wide"
 									style={{
-										color: getCrewSemanticColor('warning', theme, colorBlindMode),
+										color: getCrewSemanticTextColor('warning', theme, colorBlindMode),
 									}}
 								>
 									Queued ({selectedMember.queuedItems.length})
@@ -1954,6 +1980,11 @@ export function CrewSessionRosterTab({
 										);
 									})}
 								</ul>
+								{selectedMember.queuedItems.length > 4 && (
+									<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+										+{selectedMember.queuedItems.length - 4} more queued
+									</div>
+								)}
 							</div>
 						)}
 					</div>

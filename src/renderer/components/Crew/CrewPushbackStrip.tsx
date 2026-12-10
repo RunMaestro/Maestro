@@ -28,7 +28,11 @@ import type { Theme } from '../../types';
 import { MAX_PUSHBACK_REASON_CHARS } from '../../../shared/crew/constants';
 import type { CrewPushbackItem, CrewPushbackReceipt } from '../../../shared/crew/types';
 import { Spinner } from '../ui/Spinner';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 export interface CrewPushbackStripProps {
 	theme: Theme;
@@ -159,6 +163,9 @@ export function CrewPushbackStrip({
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	if (showLocalJournalNotice && lastReceipt) {
 		return (
@@ -187,7 +194,7 @@ export function CrewPushbackStrip({
 							type="button"
 							onClick={onOpenSetup}
 							className="text-2xs font-medium underline"
-							style={{ color: theme.colors.accent }}
+							style={{ color: accentText }}
 							data-testid="crew-pushback-open-setup"
 						>
 							Open Setup
@@ -213,6 +220,7 @@ export function CrewPushbackStrip({
 	const isSafeGate = currentCard.safeGateHardBlock || currentCard.severity === 'hard-block';
 	const isBusy = resolvingPushbackId === currentCard.pushbackId;
 	const accentTone = isSafeGate ? errorColor : warningColor;
+	const accentToneText = isSafeGate ? errorText : warningText;
 
 	return (
 		<section
@@ -239,7 +247,10 @@ export function CrewPushbackStrip({
 							aria-hidden="true"
 						/>
 					)}
-					<span className="text-xs font-bold uppercase tracking-wide" style={{ color: accentTone }}>
+					<span
+						className="text-xs font-bold uppercase tracking-wide"
+						style={{ color: accentToneText }}
+					>
 						Crew Pushback
 					</span>
 					<span className="text-xs font-medium truncate" style={{ color: theme.colors.textMain }}>
@@ -249,7 +260,7 @@ export function CrewPushbackStrip({
 						<span
 							className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-2xs font-semibold border"
 							style={{
-								color: errorColor,
+								color: errorText,
 								borderColor: errorColor,
 								backgroundColor: theme.colors.bgMain,
 							}}
@@ -432,7 +443,7 @@ export function CrewPushbackStrip({
 			)}
 
 			{inlineError && (
-				<div className="text-2xs" style={{ color: errorColor }} data-testid="crew-pushback-error">
+				<div className="text-2xs" style={{ color: errorText }} data-testid="crew-pushback-error">
 					{inlineError}
 				</div>
 			)}

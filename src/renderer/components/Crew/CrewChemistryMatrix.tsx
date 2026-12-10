@@ -25,7 +25,11 @@ import { getColorBlindHeatmapColor } from '../../constants/colorblindPalettes';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 export interface CrewChemistryMatrixProps {
 	theme: Theme;
@@ -109,6 +113,10 @@ export function CrewChemistryMatrix({
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	const getCellFill = (cell: CrewChemistryPairCell): { bg: string; fg: string; border: string } => {
 		if (!cell.meetsMinSample) {
@@ -241,7 +249,7 @@ export function CrewChemistryMatrix({
 							}}
 							data-testid="crew-chemistry-best-duo"
 						>
-							<strong style={{ color: successColor }}>Best Duo:</strong>{' '}
+							<strong style={{ color: successText }}>Best Duo:</strong>{' '}
 							{sanitizeBoardDisplayText(report.bestDuo.writerPersonaId)} -&gt;{' '}
 							{sanitizeBoardDisplayText(report.bestDuo.verifierPersonaId)} (
 							{sanitizeBoardDisplayText(report.bestDuo.reason)})
@@ -257,7 +265,7 @@ export function CrewChemistryMatrix({
 							}}
 							data-testid="crew-chemistry-highest-friction"
 						>
-							<strong style={{ color: warningColor }}>Highest Friction:</strong>{' '}
+							<strong style={{ color: warningText }}>Highest Friction:</strong>{' '}
 							{sanitizeBoardDisplayText(report.highestFrictionPair.writerPersonaId)} -&gt;{' '}
 							{sanitizeBoardDisplayText(report.highestFrictionPair.verifierPersonaId)} (
 							{sanitizeBoardDisplayText(report.highestFrictionPair.reason)})
@@ -270,165 +278,310 @@ export function CrewChemistryMatrix({
 				<div className="text-xs py-6 text-center" style={{ color: theme.colors.textDim }}>
 					Computing $0 local Writer x Verifier Chemistry Matrix...
 				</div>
-			) : viewMode === 'heatmap' ? (
+			) : (
 				<div className="grid grid-cols-1 lg:grid-cols-12 gap-3">
-					<div
-						className={`${selectedCell ? 'lg:col-span-8' : 'lg:col-span-12'} rounded-lg border p-3 overflow-x-auto`}
-						style={{
-							backgroundColor: theme.colors.bgSidebar,
-							borderColor: theme.colors.border,
-						}}
-					>
-						{visibleWriters.length === 0 || visibleVerifiers.length === 0 ? (
-							<div
-								className="text-xs py-10 text-center"
-								style={{ color: theme.colors.textDim }}
-								data-testid="crew-chemistry-empty"
-							>
-								No directed Writer x Verifier pairs recorded in this window yet.
-							</div>
-						) : (
-							<div
-								role="grid"
-								aria-label="Writer by Verifier Chemistry Matrix"
-								className="space-y-1.5"
-								data-testid="crew-chemistry-grid"
-							>
-								<table className="w-full border-collapse text-2xs tabular-nums">
-									<thead>
+					{viewMode === 'heatmap' ? (
+						<div
+							className={`${selectedCell ? 'lg:col-span-8' : 'lg:col-span-12'} rounded-lg border p-3 overflow-x-auto`}
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+							}}
+						>
+							{visibleWriters.length === 0 || visibleVerifiers.length === 0 ? (
+								<div
+									className="text-xs py-10 text-center"
+									style={{ color: theme.colors.textDim }}
+									data-testid="crew-chemistry-empty"
+								>
+									No directed Writer x Verifier pairs recorded in this window yet.
+								</div>
+							) : (
+								<div
+									role="grid"
+									aria-label="Writer by Verifier Chemistry Matrix"
+									className="space-y-1.5"
+									data-testid="crew-chemistry-grid"
+								>
+									<table className="w-full border-collapse text-2xs tabular-nums">
+										<thead>
+											<tr>
+												<th
+													className="p-1.5 text-left font-semibold"
+													style={{ color: theme.colors.textDim }}
+												>
+													Writer \ Verifier
+												</th>
+												{visibleVerifiers.map((v) => (
+													<th
+														key={v}
+														className="p-1.5 text-center font-semibold truncate max-w-[76px]"
+														style={{ color: theme.colors.textMain }}
+														title={v}
+													>
+														{sanitizeBoardDisplayText(v)}
+													</th>
+												))}
+											</tr>
+										</thead>
+										<tbody>
+											{visibleWriters.map((w) => (
+												<tr key={w}>
+													<td
+														className="p-1.5 font-semibold truncate max-w-[110px]"
+														style={{ color: theme.colors.textMain }}
+													>
+														{sanitizeBoardDisplayText(w)}
+													</td>
+													{visibleVerifiers.map((v) => {
+														if (w === v) {
+															return (
+																<td key={`${w}-${v}`} className="p-1 text-center">
+																	<div
+																		className="rounded px-1.5 py-2 text-center border"
+																		style={{
+																			backgroundColor: theme.colors.bgMain,
+																			borderColor: theme.colors.border,
+																			color: theme.colors.textDim,
+																		}}
+																		aria-label="Self-review not applicable under cross-family rule"
+																	>
+																		--
+																	</div>
+																</td>
+															);
+														}
+														const cell = cellLookup.get(`${w}::${v}`);
+														if (!cell || !cell.meetsEarlySignal) {
+															return (
+																<td key={`${w}-${v}`} className="p-1 text-center">
+																	<div
+																		className="rounded px-1.5 py-2 border"
+																		style={{
+																			backgroundColor: theme.colors.bgMain,
+																			borderColor: theme.colors.border,
+																			color: theme.colors.textDim,
+																		}}
+																	>
+																		{cell ? `n=${cell.sharedSlices}` : '·'}
+																	</div>
+																</td>
+															);
+														}
+
+														const styleColors = getCellFill(cell);
+														const isSelected =
+															selectedCell?.writerPersonaId === w &&
+															selectedCell?.verifierPersonaId === v;
+
+														return (
+															<td key={`${w}-${v}`} className="p-1 text-center">
+																<button
+																	type="button"
+																	role="gridcell"
+																	onClick={() => setSelectedCell(cell)}
+																	className="w-full rounded px-1.5 py-1.5 border cursor-pointer transition-opacity hover:opacity-90 flex flex-col items-center justify-center gap-0.5"
+																	style={{
+																		backgroundColor: styleColors.bg,
+																		borderColor: isSelected ? accentColor : styleColors.border,
+																		borderStyle: cell.meetsMinSample ? 'solid' : 'dashed',
+																		color: styleColors.fg,
+																	}}
+																	aria-label={`${w} verified by ${v}: ${cell.firstPassSlices}/${cell.sharedSlices} first pass${cell.rubberStampBadge ? `, ${cell.rubberStampBadge}` : ''}`}
+																	data-testid={`crew-chemistry-cell-${w}-${v}`}
+																>
+																	<span className="font-semibold">
+																		{cell.meetsMinSample && cell.pairFirstPassRatePct !== null
+																			? `${Math.round(cell.pairFirstPassRatePct)}%`
+																			: `${cell.firstPassSlices}/${cell.sharedSlices}`}
+																	</span>
+																	{cell.rubberStampBadge && (
+																		<span
+																			className="inline-flex items-center gap-0.5 text-3xs font-semibold leading-none"
+																			style={{
+																				color:
+																					cell.rubberStampStatus === 'confirmed_rubber_stamp'
+																						? errorText
+																						: warningText,
+																			}}
+																			data-testid={`crew-chemistry-rs-${w}-${v}`}
+																		>
+																			{cell.rubberStampStatus === 'confirmed_rubber_stamp' ? (
+																				<AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" />
+																			) : (
+																				<Eye className="w-2.5 h-2.5" aria-hidden="true" />
+																			)}
+																			{cell.rubberStampStatus === 'confirmed_rubber_stamp'
+																				? 'RS!'
+																				: 'Check'}
+																		</span>
+																	)}
+																</button>
+															</td>
+														);
+													})}
+												</tr>
+											))}
+										</tbody>
+									</table>
+									<div
+										className="flex flex-wrap items-center gap-3 pt-1 text-2xs"
+										style={{ color: theme.colors.textDim }}
+									>
+										<span>[-- Self N/A]</span>
+										<span>[dashed: early_signal n&gt;=3]</span>
+										<span>[solid: ranked n&gt;=5]</span>
+										<span>[RS! / Check: approved &gt;=15, 0% reject]</span>
+									</div>
+								</div>
+							)}
+						</div>
+					) : (
+						/* Accessible Table Mode */
+						<div
+							className={`${selectedCell ? 'lg:col-span-8' : 'lg:col-span-12'} rounded-lg border overflow-x-auto`}
+							style={{
+								backgroundColor: theme.colors.bgSidebar,
+								borderColor: theme.colors.border,
+							}}
+							data-testid="crew-chemistry-table"
+						>
+							<table className="w-full text-left border-collapse text-xs">
+								<thead>
+									<tr className="border-b" style={{ borderColor: theme.colors.border }}>
+										<SortableTh
+											columnKey="pair"
+											label="Writer -> Verifier"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											className="py-2 px-3"
+										/>
+										<SortableTh
+											columnKey="slices"
+											label="Slices"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align="right"
+											className="py-2 px-3"
+										/>
+										<SortableTh
+											columnKey="firstPass"
+											label="1st-Pass %"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align="right"
+											className="py-2 px-3"
+										/>
+										<SortableTh
+											columnKey="rounds"
+											label="Avg Rounds"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align="right"
+											className="py-2 px-3"
+										/>
+										<SortableTh
+											columnKey="cost"
+											label="Cost / Slice"
+											sortKey={sortKey}
+											direction={direction}
+											onSort={toggleSort}
+											theme={theme}
+											align="right"
+											className="py-2 px-3"
+										/>
+										<th
+											className="py-2 px-3 text-left font-medium"
+											style={{ color: theme.colors.textDim }}
+										>
+											Signal / Rigor
+										</th>
+									</tr>
+								</thead>
+								<tbody>
+									{sortedCells.map((c) => (
+										<tr
+											key={`${c.writerPersonaId}-${c.verifierPersonaId}`}
+											tabIndex={0}
+											role="button"
+											className="border-b last:border-b-0 cursor-pointer hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+											style={{
+												borderColor: theme.colors.border,
+												outlineColor: theme.colors.accent,
+											}}
+											onClick={() => setSelectedCell(c)}
+											onKeyDown={(e) => {
+												if (e.key === 'Enter' || e.key === ' ') {
+													e.preventDefault();
+													setSelectedCell(c);
+												}
+											}}
+										>
+											<td
+												className="py-2 px-3 font-medium"
+												style={{ color: theme.colors.textMain }}
+											>
+												{sanitizeBoardDisplayText(c.writerPersonaId)} -&gt;{' '}
+												{sanitizeBoardDisplayText(c.verifierPersonaId)}
+											</td>
+											<td
+												className="py-2 px-3 text-right tabular-nums"
+												style={{ color: theme.colors.textMain }}
+											>
+												{c.sharedSlices}
+											</td>
+											<td
+												className="py-2 px-3 text-right tabular-nums"
+												style={{ color: theme.colors.textMain }}
+											>
+												{c.pairFirstPassRatePct !== null
+													? `${c.pairFirstPassRatePct.toFixed(1)}%`
+													: 'n/a'}
+											</td>
+											<td
+												className="py-2 px-3 text-right tabular-nums"
+												style={{ color: theme.colors.textMain }}
+											>
+												{c.avgReviewRounds !== null ? c.avgReviewRounds.toFixed(2) : 'n/a'}
+											</td>
+											<td
+												className="py-2 px-3 text-right tabular-nums"
+												style={{ color: theme.colors.textMain }}
+											>
+												{c.combinedCostPerAcceptedSliceUsd !== null
+													? `$${c.combinedCostPerAcceptedSliceUsd.toFixed(2)}`
+													: 'n/a'}
+											</td>
+											<td className="py-2 px-3 text-2xs" style={{ color: theme.colors.textDim }}>
+												{c.rubberStampBadge ?? c.sampleTier}
+											</td>
+										</tr>
+									))}
+									{sortedCells.length === 0 && (
 										<tr>
-											<th
-												className="p-1.5 text-left font-semibold"
+											<td
+												colSpan={6}
+												className="py-6 text-center text-xs"
 												style={{ color: theme.colors.textDim }}
 											>
-												Writer \ Verifier
-											</th>
-											{visibleVerifiers.map((v) => (
-												<th
-													key={v}
-													className="p-1.5 text-center font-semibold truncate max-w-[76px]"
-													style={{ color: theme.colors.textMain }}
-													title={v}
-												>
-													{sanitizeBoardDisplayText(v)}
-												</th>
-											))}
+												No directed Writer x Verifier pairs recorded in this window.
+											</td>
 										</tr>
-									</thead>
-									<tbody>
-										{visibleWriters.map((w) => (
-											<tr key={w}>
-												<td
-													className="p-1.5 font-semibold truncate max-w-[110px]"
-													style={{ color: theme.colors.textMain }}
-												>
-													{sanitizeBoardDisplayText(w)}
-												</td>
-												{visibleVerifiers.map((v) => {
-													if (w === v) {
-														return (
-															<td key={`${w}-${v}`} className="p-1 text-center">
-																<div
-																	className="rounded px-1.5 py-2 text-center border"
-																	style={{
-																		backgroundColor: theme.colors.bgMain,
-																		borderColor: theme.colors.border,
-																		color: theme.colors.textDim,
-																	}}
-																	aria-label="Self-review not applicable under cross-family rule"
-																>
-																	--
-																</div>
-															</td>
-														);
-													}
-													const cell = cellLookup.get(`${w}::${v}`);
-													if (!cell || !cell.meetsEarlySignal) {
-														return (
-															<td key={`${w}-${v}`} className="p-1 text-center">
-																<div
-																	className="rounded px-1.5 py-2 border"
-																	style={{
-																		backgroundColor: theme.colors.bgMain,
-																		borderColor: theme.colors.border,
-																		color: theme.colors.textDim,
-																	}}
-																>
-																	{cell ? `n=${cell.sharedSlices}` : '·'}
-																</div>
-															</td>
-														);
-													}
+									)}
+								</tbody>
+							</table>
+						</div>
+					)}
 
-													const styleColors = getCellFill(cell);
-													const isSelected =
-														selectedCell?.writerPersonaId === w &&
-														selectedCell?.verifierPersonaId === v;
-
-													return (
-														<td key={`${w}-${v}`} className="p-1 text-center">
-															<button
-																type="button"
-																role="gridcell"
-																onClick={() => setSelectedCell(cell)}
-																className="w-full rounded px-1.5 py-1.5 border cursor-pointer transition-opacity hover:opacity-90 flex flex-col items-center justify-center gap-0.5"
-																style={{
-																	backgroundColor: styleColors.bg,
-																	borderColor: isSelected ? accentColor : styleColors.border,
-																	borderStyle: cell.meetsMinSample ? 'solid' : 'dashed',
-																	color: styleColors.fg,
-																}}
-																aria-label={`${w} verified by ${v}: ${cell.firstPassSlices}/${cell.sharedSlices} first pass${cell.rubberStampBadge ? `, ${cell.rubberStampBadge}` : ''}`}
-																data-testid={`crew-chemistry-cell-${w}-${v}`}
-															>
-																<span className="font-semibold">
-																	{cell.meetsMinSample && cell.pairFirstPassRatePct !== null
-																		? `${Math.round(cell.pairFirstPassRatePct)}%`
-																		: `${cell.firstPassSlices}/${cell.sharedSlices}`}
-																</span>
-																{cell.rubberStampBadge && (
-																	<span
-																		className="inline-flex items-center gap-0.5 text-3xs font-semibold leading-none"
-																		style={{
-																			color:
-																				cell.rubberStampStatus === 'confirmed_rubber_stamp'
-																					? errorColor
-																					: warningColor,
-																		}}
-																		data-testid={`crew-chemistry-rs-${w}-${v}`}
-																	>
-																		{cell.rubberStampStatus === 'confirmed_rubber_stamp' ? (
-																			<AlertTriangle className="w-2.5 h-2.5" aria-hidden="true" />
-																		) : (
-																			<Eye className="w-2.5 h-2.5" aria-hidden="true" />
-																		)}
-																		{cell.rubberStampStatus === 'confirmed_rubber_stamp'
-																			? 'RS!'
-																			: 'Check'}
-																	</span>
-																)}
-															</button>
-														</td>
-													);
-												})}
-											</tr>
-										))}
-									</tbody>
-								</table>
-								<div
-									className="flex flex-wrap items-center gap-3 pt-1 text-2xs"
-									style={{ color: theme.colors.textDim }}
-								>
-									<span>[-- Self N/A]</span>
-									<span>[dashed: early_signal n&gt;=3]</span>
-									<span>[solid: ranked n&gt;=5]</span>
-									<span>[RS! / Check: approved &gt;=15, 0% reject]</span>
-								</div>
-							</div>
-						)}
-					</div>
-
-					{/* Pair Detail Drawer */}
+					{/* Pair Detail Drawer (shared across Heatmap and Accessible Table modes) */}
 					{selectedCell && (
 						<aside
 							aria-label="Pair chemistry detail"
@@ -474,8 +627,8 @@ export function CrewChemistryMatrix({
 												: warningColor,
 										color:
 											selectedCell.rubberStampStatus === 'confirmed_rubber_stamp'
-												? errorColor
-												: warningColor,
+												? errorText
+												: warningText,
 									}}
 									data-testid="crew-chemistry-drawer-rs-badge"
 								>
@@ -537,7 +690,7 @@ export function CrewChemistryMatrix({
 
 							{selectedCell.downstreamDefectCanonicalIds.length > 0 && (
 								<div className="space-y-1 text-2xs">
-									<div className="font-semibold" style={{ color: errorColor }}>
+									<div className="font-semibold" style={{ color: errorText }}>
 										Downstream Defect Receipts:
 									</div>
 									<ul className="space-y-0.5 font-mono">
@@ -547,6 +700,11 @@ export function CrewChemistryMatrix({
 											</li>
 										))}
 									</ul>
+									{selectedCell.downstreamDefectCanonicalIds.length > 5 && (
+										<div className="text-2xs" style={{ color: theme.colors.textDim }}>
+											+{selectedCell.downstreamDefectCanonicalIds.length - 5} more receipts
+										</div>
+									)}
 								</div>
 							)}
 
@@ -577,7 +735,7 @@ export function CrewChemistryMatrix({
 										type="button"
 										onClick={() => onSelectPersona(selectedCell.writerPersonaId)}
 										className="text-2xs underline cursor-pointer"
-										style={{ color: accentColor }}
+										style={{ color: accentText }}
 									>
 										Inspect Writer Dossier
 									</button>
@@ -585,135 +743,6 @@ export function CrewChemistryMatrix({
 							</div>
 						</aside>
 					)}
-				</div>
-			) : (
-				/* Accessible Table Mode */
-				<div
-					className="rounded-lg border overflow-x-auto"
-					style={{
-						backgroundColor: theme.colors.bgSidebar,
-						borderColor: theme.colors.border,
-					}}
-					data-testid="crew-chemistry-table"
-				>
-					<table className="w-full text-left border-collapse text-xs">
-						<thead>
-							<tr className="border-b" style={{ borderColor: theme.colors.border }}>
-								<SortableTh
-									columnKey="pair"
-									label="Writer -> Verifier"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="slices"
-									label="Slices"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="firstPass"
-									label="1st-Pass %"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="rounds"
-									label="Avg Rounds"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<SortableTh
-									columnKey="cost"
-									label="Cost / Slice"
-									sortKey={sortKey}
-									direction={direction}
-									onSort={toggleSort}
-									theme={theme}
-									align="right"
-									className="py-2 px-3"
-								/>
-								<th
-									className="py-2 px-3 text-left font-medium"
-									style={{ color: theme.colors.textDim }}
-								>
-									Signal / Rigor
-								</th>
-							</tr>
-						</thead>
-						<tbody>
-							{sortedCells.map((c) => (
-								<tr
-									key={`${c.writerPersonaId}-${c.verifierPersonaId}`}
-									className="border-b last:border-b-0 cursor-pointer hover:opacity-90"
-									style={{ borderColor: theme.colors.border }}
-									onClick={() => setSelectedCell(c)}
-								>
-									<td className="py-2 px-3 font-medium" style={{ color: theme.colors.textMain }}>
-										{sanitizeBoardDisplayText(c.writerPersonaId)} -&gt;{' '}
-										{sanitizeBoardDisplayText(c.verifierPersonaId)}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{c.sharedSlices}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{c.pairFirstPassRatePct !== null
-											? `${c.pairFirstPassRatePct.toFixed(1)}%`
-											: 'n/a'}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{c.avgReviewRounds !== null ? c.avgReviewRounds.toFixed(2) : 'n/a'}
-									</td>
-									<td
-										className="py-2 px-3 text-right tabular-nums"
-										style={{ color: theme.colors.textMain }}
-									>
-										{c.combinedCostPerAcceptedSliceUsd !== null
-											? `$${c.combinedCostPerAcceptedSliceUsd.toFixed(2)}`
-											: 'n/a'}
-									</td>
-									<td className="py-2 px-3 text-2xs" style={{ color: theme.colors.textDim }}>
-										{c.rubberStampBadge ?? c.sampleTier}
-									</td>
-								</tr>
-							))}
-							{sortedCells.length === 0 && (
-								<tr>
-									<td
-										colSpan={6}
-										className="py-6 text-center text-xs"
-										style={{ color: theme.colors.textDim }}
-									>
-										No directed Writer x Verifier pairs recorded in this window.
-									</td>
-								</tr>
-							)}
-						</tbody>
-					</table>
 				</div>
 			)}
 		</div>

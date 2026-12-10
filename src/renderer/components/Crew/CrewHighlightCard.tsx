@@ -38,7 +38,11 @@ import {
 import { formatTokensCompact } from '../../../shared/formatters';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 export interface CrewHighlightCardProps {
 	theme: Theme;
@@ -93,6 +97,9 @@ export function CrewHighlightCard({
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	return (
 		<section
@@ -180,7 +187,7 @@ export function CrewHighlightCard({
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: accentText,
 								}}
 								data-testid="crew-highlight-nearest-btn"
 							>
@@ -193,7 +200,7 @@ export function CrewHighlightCard({
 					<div className="space-y-2 py-1" data-testid="crew-highlight-unverified">
 						<div
 							className="flex items-center gap-2 text-xs font-semibold"
-							style={{ color: warningColor }}
+							style={{ color: warningText }}
 						>
 							<AlertCircle className="w-3.5 h-3.5" aria-hidden="true" />
 							<span>Unverified Activity Only ({CREW_HORIZON_SHORT_LABELS[horizon]})</span>
@@ -211,7 +218,7 @@ export function CrewHighlightCard({
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: accentText,
 								}}
 								data-testid="crew-highlight-nearest-btn"
 							>
@@ -230,7 +237,7 @@ export function CrewHighlightCard({
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										borderColor: activeHighlight.pinned ? theme.colors.accent : theme.colors.border,
-										color: activeHighlight.pinned ? theme.colors.accent : theme.colors.textMain,
+										color: activeHighlight.pinned ? accentText : theme.colors.textMain,
 									}}
 									data-testid="crew-highlight-source-badge"
 								>
@@ -285,7 +292,7 @@ export function CrewHighlightCard({
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: warningColor,
-											color: warningColor,
+											color: warningText,
 										}}
 										data-testid="crew-highlight-vv-badge"
 									>
@@ -297,7 +304,7 @@ export function CrewHighlightCard({
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: successColor,
-											color: successColor,
+											color: successText,
 										}}
 										data-testid="crew-highlight-vv-badge"
 									>
@@ -387,7 +394,9 @@ export function CrewHighlightCard({
 											borderColor: activeHighlight.pinned
 												? theme.colors.accent
 												: theme.colors.border,
-											color: activeHighlight.pinned ? theme.colors.accent : theme.colors.textMain,
+											color: activeHighlight.pinned
+												? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+												: theme.colors.textMain,
 										}}
 										data-testid="crew-highlight-pin-btn"
 									>
@@ -417,7 +426,7 @@ export function CrewHighlightCard({
 												borderColor: theme.colors.border,
 												color: theme.colors.textMain,
 											}}
-											title="Re-evaluate deterministic CIS ranking ($0)"
+											title="Re-evaluate deterministic impact ranking ($0)"
 											data-testid="crew-highlight-reeval-btn"
 										>
 											{refreshingMode === 'deterministic' ? (

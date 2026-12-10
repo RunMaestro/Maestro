@@ -91,6 +91,7 @@ import {
 	getCrewPersonaColor,
 	getCrewPersonaTokens,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
@@ -197,6 +198,9 @@ export function CrewDossierView({
 	const [kudosStamp, setKudosStamp] = useState<'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>(
 		'MVP'
 	);
+	const [showAllEfforts, setShowAllEfforts] = useState(false);
+	const [showAllTeammates, setShowAllTeammates] = useState(false);
+	const [showAllCommendations, setShowAllCommendations] = useState(false);
 	const storeTasks = useCrewStore((s) => s.tasks);
 	const meterSnapshot = useCrewStore((s) => s.meterSnapshot);
 	const acknowledgeWatchdogAlert = useCrewStore((s) => s.acknowledgeWatchdogAlert);
@@ -223,6 +227,9 @@ export function CrewDossierView({
 		setKudosFeedbackIsError(false);
 		setKudosSubmitting(false);
 		setKudosStamp('MVP');
+		setShowAllEfforts(false);
+		setShowAllTeammates(false);
+		setShowAllCommendations(false);
 	}, [personaIdForTrophies]);
 
 	useEffect(() => {
@@ -432,6 +439,10 @@ export function CrewDossierView({
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	// Post #18 STRICT KPI strip order:
 	// 1. Audited VV -> 2. First-Pass Gate Rate (+95% Wilson CI) -> 3. VV/$ & VV/1M Billable -> 4. Token Burn & Usage
@@ -723,7 +734,7 @@ export function CrewDossierView({
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.accent,
-								color: theme.colors.accent,
+								color: accentText,
 							}}
 						>
 							Sanitized
@@ -868,7 +879,7 @@ export function CrewDossierView({
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: errorColor,
-											color: errorColor,
+											color: errorText,
 										}}
 										title={
 											m.openCriticalRisks > 0
@@ -895,7 +906,7 @@ export function CrewDossierView({
 											backgroundColor: theme.colors.bgMain,
 											borderColor:
 												ledgerBadge === 'BULLETPROOF' ? successColor : theme.colors.border,
-											color: ledgerBadge === 'BULLETPROOF' ? successColor : theme.colors.textDim,
+											color: ledgerBadge === 'BULLETPROOF' ? successText : theme.colors.textDim,
 										}}
 										data-testid="crew-dossier-ledger-badge"
 									>
@@ -1136,9 +1147,9 @@ export function CrewDossierView({
 											: theme.colors.border,
 								color:
 									m.sampleTier === 'established'
-										? successColor
+										? successText
 										: m.sampleTier === 'early_signal'
-											? warningColor
+											? warningText
 											: theme.colors.textDim,
 							}}
 							data-testid="crew-dossier-sample-tier"
@@ -1167,7 +1178,7 @@ export function CrewDossierView({
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									borderColor: warningColor,
-									color: warningColor,
+									color: warningText,
 								}}
 								title="Fewer than 80% of recorded turns have known USD pricing"
 								data-testid="crew-dossier-priced-coverage-pill"
@@ -1183,7 +1194,7 @@ export function CrewDossierView({
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									borderColor: errorColor,
-									color: errorColor,
+									color: errorText,
 								}}
 								title="INV-LLM-07 retry churn warning: elevated rework rounds or wasted retry tokens"
 								data-testid="crew-dossier-churn-warning"
@@ -1321,87 +1332,102 @@ export function CrewDossierView({
 							scope yet.
 						</div>
 					) : (
-						<ul className="divide-y" style={{ borderColor: theme.colors.border }}>
-							{recentEfforts.slice(0, 6).map((effort) => {
-								const isVerified = effort.status === 'verified' || effort.status === 'completed';
-								return (
-									<li
-										key={effort.effortId}
-										className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
-										style={{ borderColor: theme.colors.border }}
-									>
-										<div className="min-w-0 flex-1">
-											<div className="flex items-center gap-2 min-w-0">
-												<span
-													className="text-xs font-semibold truncate"
-													style={{ color: theme.colors.textMain }}
-													title={sanitizeBoardDisplayText(effort.title)}
+						<>
+							<ul className="divide-y" style={{ borderColor: theme.colors.border }}>
+								{(showAllEfforts ? recentEfforts : recentEfforts.slice(0, 6)).map((effort) => {
+									const isVerified = effort.status === 'verified' || effort.status === 'completed';
+									return (
+										<li
+											key={effort.effortId}
+											className="py-2 first:pt-0 last:pb-0 flex items-center justify-between gap-3"
+											style={{ borderColor: theme.colors.border }}
+										>
+											<div className="min-w-0 flex-1">
+												<div className="flex items-center gap-2 min-w-0">
+													<span
+														className="text-xs font-semibold truncate"
+														style={{ color: theme.colors.textMain }}
+														title={sanitizeBoardDisplayText(effort.title)}
+													>
+														{sanitizeBoardDisplayText(effort.title)}
+													</span>
+													<span
+														className="text-2xs px-1.5 py-0.5 rounded border shrink-0 font-medium"
+														style={{
+															backgroundColor: theme.colors.bgMain,
+															borderColor: isVerified ? successColor : theme.colors.border,
+															color: isVerified ? successText : theme.colors.textDim,
+														}}
+													>
+														{isVerified ? 'Verified' : 'In Progress'}
+													</span>
+												</div>
+												<div
+													className="text-2xs mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums"
+													style={{ color: theme.colors.textDim }}
 												>
-													{sanitizeBoardDisplayText(effort.title)}
-												</span>
-												<span
-													className="text-2xs px-1.5 py-0.5 rounded border shrink-0 font-medium"
+													<span>{sanitizeBoardDisplayText(effort.projectName)}</span>
+													<span>·</span>
+													<span>
+														{effort.runs} run{effort.runs === 1 ? '' : 's'}
+													</span>
+													{effort.tokensTotal > 0 && (
+														<>
+															<span>·</span>
+															<span>{formatTokensCompact(effort.tokensTotal)} tok</span>
+														</>
+													)}
+													{effort.costUsd !== null && (
+														<>
+															<span>·</span>
+															<span>{formatCost(effort.costUsd)}</span>
+														</>
+													)}
+													{effort.lastActiveAtMs > 0 && (
+														<>
+															<span>·</span>
+															<span>{formatRelativeTime(effort.lastActiveAtMs)}</span>
+														</>
+													)}
+												</div>
+											</div>
+											<div className="text-right shrink-0 tabular-nums">
+												<div
+													className="text-xs font-semibold"
 													style={{
-														backgroundColor: theme.colors.bgMain,
-														borderColor: isVerified ? successColor : theme.colors.border,
-														color: isVerified ? successColor : theme.colors.textDim,
+														color:
+															effort.vvProduced > 0
+																? successText
+																: isVerified
+																	? theme.colors.textMain
+																	: theme.colors.textDim,
 													}}
 												>
-													{isVerified ? 'Verified' : 'In Progress'}
-												</span>
+													{effort.vvProduced > 0
+														? `${effort.vvProduced.toFixed(1)} VV`
+														: isVerified
+															? 'Approved'
+															: 'Active'}
+												</div>
 											</div>
-											<div
-												className="text-2xs mt-0.5 flex flex-wrap items-center gap-1.5 tabular-nums"
-												style={{ color: theme.colors.textDim }}
-											>
-												<span>{sanitizeBoardDisplayText(effort.projectName)}</span>
-												<span>·</span>
-												<span>
-													{effort.runs} run{effort.runs === 1 ? '' : 's'}
-												</span>
-												{effort.tokensTotal > 0 && (
-													<>
-														<span>·</span>
-														<span>{formatTokensCompact(effort.tokensTotal)} tok</span>
-													</>
-												)}
-												{effort.costUsd !== null && (
-													<>
-														<span>·</span>
-														<span>{formatCost(effort.costUsd)}</span>
-													</>
-												)}
-												{effort.lastActiveAtMs > 0 && (
-													<>
-														<span>·</span>
-														<span>{formatRelativeTime(effort.lastActiveAtMs)}</span>
-													</>
-												)}
-											</div>
-										</div>
-										<div className="text-right shrink-0 tabular-nums">
-											<div
-												className="text-xs font-semibold"
-												style={{
-													color:
-														effort.vvProduced > 0
-															? successColor
-															: isVerified
-																? theme.colors.textMain
-																: theme.colors.textDim,
-												}}
-											>
-												{effort.vvProduced > 0
-													? `${effort.vvProduced.toFixed(1)} VV`
-													: isVerified
-														? 'Approved'
-														: 'Active'}
-											</div>
-										</div>
-									</li>
-								);
-							})}
-						</ul>
+										</li>
+									);
+								})}
+							</ul>
+							{recentEfforts.length > 6 && (
+								<button
+									type="button"
+									onClick={() => setShowAllEfforts((prev) => !prev)}
+									className="text-2xs font-medium hover:underline cursor-pointer"
+									style={{ color: accentText }}
+									data-testid="crew-dossier-efforts-show-more"
+								>
+									{showAllEfforts
+										? 'Show fewer efforts'
+										: `Show all ${recentEfforts.length} efforts (+${recentEfforts.length - 6} more)`}
+								</button>
+							)}
+						</>
 					)}
 
 					{chartLabels.length >= 2 && (
@@ -1534,83 +1560,109 @@ export function CrewDossierView({
 								No shared runs or board handoffs recorded in this scope yet.
 							</div>
 						) : (
-							<table className="w-full text-left border-collapse text-xs">
-								<thead>
-									<tr className="border-b" style={{ borderColor: theme.colors.border }}>
-										<SortableTh
-											columnKey="name"
-											label="Agent"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											className="py-1 pr-2"
-										/>
-										<SortableTh
-											columnKey="handoffs"
-											label="Shared"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="py-1 px-2"
-										/>
-										<SortableTh
-											columnKey="agreement"
-											label="Pass"
-											sortKey={sortKey}
-											direction={direction}
-											onSort={toggleSort}
-											theme={theme}
-											align="right"
-											className="py-1 pl-2"
-										/>
-									</tr>
-								</thead>
-								<tbody>
-									{teammates.slice(0, 5).map((tm) => (
-										<tr
-											key={tm.personaId}
-											className="border-b last:border-b-0 cursor-pointer hover:opacity-90"
-											style={{ borderColor: theme.colors.border }}
-											onClick={() => onSelectTeammate?.(tm.personaId)}
-										>
-											<td
-												className="py-1.5 pr-2 font-medium"
-												style={{ color: theme.colors.textMain }}
-											>
-												<span className="inline-flex items-center gap-1.5">
-													<CrewAvatar
-														profile={{
-															id: tm.personaId,
-															displayName: tm.name,
-															squad: tm.squad,
-															avatarDataUrl: tm.avatarDataUrl,
-														}}
-														theme={theme}
-														colorBlindMode={colorBlindMode}
-														size={18}
-													/>
-													<span className="truncate">{tm.name}</span>
-												</span>
-											</td>
-											<td
-												className="py-1.5 px-2 text-right tabular-nums"
-												style={{ color: theme.colors.textDim }}
-											>
-												{tm.handoffs}
-											</td>
-											<td
-												className="py-1.5 pl-2 text-right tabular-nums"
-												style={{ color: theme.colors.textDim }}
-											>
-												{tm.agreement !== null ? `${tm.agreement}%` : '--'}
-											</td>
+							<>
+								<table className="w-full text-left border-collapse text-xs">
+									<thead>
+										<tr className="border-b" style={{ borderColor: theme.colors.border }}>
+											<SortableTh
+												columnKey="name"
+												label="Agent"
+												sortKey={sortKey}
+												direction={direction}
+												onSort={toggleSort}
+												theme={theme}
+												className="py-1 pr-2"
+											/>
+											<SortableTh
+												columnKey="handoffs"
+												label="Shared"
+												sortKey={sortKey}
+												direction={direction}
+												onSort={toggleSort}
+												theme={theme}
+												align="right"
+												className="py-1 px-2"
+											/>
+											<SortableTh
+												columnKey="agreement"
+												label="Pass"
+												sortKey={sortKey}
+												direction={direction}
+												onSort={toggleSort}
+												theme={theme}
+												align="right"
+												className="py-1 pl-2"
+											/>
 										</tr>
-									))}
-								</tbody>
-							</table>
+									</thead>
+									<tbody>
+										{(showAllTeammates ? teammates : teammates.slice(0, 5)).map((tm) => (
+											<tr
+												key={tm.personaId}
+												tabIndex={0}
+												role="button"
+												className="border-b last:border-b-0 cursor-pointer hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+												style={{
+													borderColor: theme.colors.border,
+													outlineColor: theme.colors.accent,
+												}}
+												onClick={() => onSelectTeammate?.(tm.personaId)}
+												onKeyDown={(e) => {
+													if (e.key === 'Enter' || e.key === ' ') {
+														e.preventDefault();
+														onSelectTeammate?.(tm.personaId);
+													}
+												}}
+											>
+												<td
+													className="py-1.5 pr-2 font-medium"
+													style={{ color: theme.colors.textMain }}
+												>
+													<span className="inline-flex items-center gap-1.5">
+														<CrewAvatar
+															profile={{
+																id: tm.personaId,
+																displayName: tm.name,
+																squad: tm.squad,
+																avatarDataUrl: tm.avatarDataUrl,
+															}}
+															theme={theme}
+															colorBlindMode={colorBlindMode}
+															size={18}
+														/>
+														<span className="truncate">{tm.name}</span>
+													</span>
+												</td>
+												<td
+													className="py-1.5 px-2 text-right tabular-nums"
+													style={{ color: theme.colors.textDim }}
+												>
+													{tm.handoffs}
+												</td>
+												<td
+													className="py-1.5 pl-2 text-right tabular-nums"
+													style={{ color: theme.colors.textDim }}
+												>
+													{tm.agreement !== null ? `${tm.agreement}%` : '--'}
+												</td>
+											</tr>
+										))}
+									</tbody>
+								</table>
+								{teammates.length > 5 && (
+									<button
+										type="button"
+										onClick={() => setShowAllTeammates((prev) => !prev)}
+										className="text-2xs font-medium hover:underline cursor-pointer"
+										style={{ color: accentText }}
+										data-testid="crew-dossier-teammates-show-more"
+									>
+										{showAllTeammates
+											? 'Show fewer collaborators'
+											: `Show all ${teammates.length} collaborators (+${teammates.length - 5} more)`}
+									</button>
+								)}
+							</>
 						)}
 					</div>
 				</div>
@@ -1658,7 +1710,7 @@ export function CrewDossierView({
 							}}
 							data-testid="crew-non-vv-firewall-badge"
 						>
-							Non-VV · Never affects Audited VV or CIS rankings
+							Non-VV · Never affects Audited VV or impact rankings
 						</span>
 					</div>
 
@@ -1696,7 +1748,7 @@ export function CrewDossierView({
 							style={{
 								backgroundColor: theme.colors.bgMain,
 								borderColor: theme.colors.accent,
-								color: theme.colors.accent,
+								color: accentText,
 							}}
 						>
 							Stamp: {socialStats.managerStamp.label} (Non-VV)
@@ -1732,7 +1784,7 @@ export function CrewDossierView({
 								className="block text-2xs"
 								style={{ color: theme.colors.textDim }}
 							>
-								Task / Work Awarded For (feeds Crew&apos;s installed memory &amp; GRPO loop)
+								Task / Work Awarded For (reinforces persona memory &amp; reward learning)
 							</label>
 							<select
 								id="crew-dossier-kudos-task-select"
@@ -1792,7 +1844,7 @@ export function CrewDossierView({
 						style={{
 							backgroundColor: theme.colors.bgMain,
 							borderColor: kudosFeedbackIsError ? errorColor : theme.colors.border,
-							color: kudosFeedbackIsError ? errorColor : theme.colors.textDim,
+							color: kudosFeedbackIsError ? errorText : theme.colors.textDim,
 						}}
 						role={kudosFeedbackIsError ? 'alert' : 'status'}
 						data-testid="crew-dossier-kudos-feedback"
@@ -1802,68 +1854,86 @@ export function CrewDossierView({
 				)}
 
 				{socialStats.commendations.length > 0 && (
-					<ul className="space-y-1">
-						{socialStats.commendations.slice(0, 5).map((item) => (
-							<li
-								key={item.commendationId}
-								className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded border"
-								style={{
-									backgroundColor: theme.colors.bgMain,
-									borderColor: theme.colors.border,
-								}}
-							>
-								<div className="min-w-0 flex-1 space-y-0.5">
-									<div style={{ color: theme.colors.textMain }}>
-										{sanitizeBoardDisplayText(item.note)}
-									</div>
-									{(item.taskTitle || item.reinforcement) && (
-										<div className="flex flex-wrap items-center gap-1.5 text-2xs">
-											{item.taskTitle && (
-												<span
-													className="px-1.5 py-0.5 rounded border"
-													style={{
-														backgroundColor: theme.colors.bgSidebar,
-														borderColor: theme.colors.border,
-														color: theme.colors.textDim,
-													}}
-												>
-													{`Task: ${sanitizeBoardDisplayText(item.taskTitle)}`}
-												</span>
-											)}
-											{item.reinforcement && (
-												<span
-													className="px-1.5 py-0.5 rounded border font-mono"
-													style={{
-														backgroundColor: theme.colors.bgSidebar,
-														borderColor:
-															item.reinforcement.status === 'recorded'
-																? theme.colors.accent
-																: theme.colors.border,
-														color:
-															item.reinforcement.status === 'recorded'
-																? theme.colors.accent
-																: theme.colors.textDim,
-													}}
-												>
-													{item.reinforcement.status === 'recorded'
-														? item.reinforcement.grpoDelta !== null
-															? `Crew GRPO ${item.reinforcement.grpoDelta >= 0 ? '+' : ''}${item.reinforcement.grpoDelta.toFixed(2)} -> ${item.reinforcement.bucket ?? 'memory'}`
-															: `Crew Memory (${item.reinforcement.bucket ?? 'pinned'})`
-														: 'Local only'}
-												</span>
-											)}
-										</div>
-									)}
-								</div>
-								<span
-									className="text-2xs tabular-nums shrink-0"
-									style={{ color: theme.colors.textDim }}
+					<>
+						<ul className="space-y-1">
+							{(showAllCommendations
+								? socialStats.commendations
+								: socialStats.commendations.slice(0, 5)
+							).map((item) => (
+								<li
+									key={item.commendationId}
+									className="flex items-center justify-between gap-2 text-xs px-2.5 py-1.5 rounded border"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+									}}
 								>
-									{formatRelativeTime(item.createdAtMs)}
-								</span>
-							</li>
-						))}
-					</ul>
+									<div className="min-w-0 flex-1 space-y-0.5">
+										<div style={{ color: theme.colors.textMain }}>
+											{sanitizeBoardDisplayText(item.note)}
+										</div>
+										{(item.taskTitle || item.reinforcement) && (
+											<div className="flex flex-wrap items-center gap-1.5 text-2xs">
+												{item.taskTitle && (
+													<span
+														className="px-1.5 py-0.5 rounded border"
+														style={{
+															backgroundColor: theme.colors.bgSidebar,
+															borderColor: theme.colors.border,
+															color: theme.colors.textDim,
+														}}
+													>
+														{`Task: ${sanitizeBoardDisplayText(item.taskTitle)}`}
+													</span>
+												)}
+												{item.reinforcement && (
+													<span
+														className="px-1.5 py-0.5 rounded border font-mono"
+														style={{
+															backgroundColor: theme.colors.bgSidebar,
+															borderColor:
+																item.reinforcement.status === 'recorded'
+																	? theme.colors.accent
+																	: theme.colors.border,
+															color:
+																item.reinforcement.status === 'recorded'
+																	? accentText
+																	: theme.colors.textDim,
+														}}
+													>
+														{item.reinforcement.status === 'recorded'
+															? item.reinforcement.grpoDelta !== null
+																? `Feedback signal ${item.reinforcement.grpoDelta >= 0 ? '+' : ''}${item.reinforcement.grpoDelta.toFixed(2)} -> ${item.reinforcement.bucket ?? 'memory'}`
+																: `Crew Memory (${item.reinforcement.bucket ?? 'pinned'})`
+															: 'Local only'}
+													</span>
+												)}
+											</div>
+										)}
+									</div>
+									<span
+										className="text-2xs tabular-nums shrink-0"
+										style={{ color: theme.colors.textDim }}
+									>
+										{formatRelativeTime(item.createdAtMs)}
+									</span>
+								</li>
+							))}
+						</ul>
+						{socialStats.commendations.length > 5 && (
+							<button
+								type="button"
+								onClick={() => setShowAllCommendations((prev) => !prev)}
+								className="text-2xs font-medium hover:underline cursor-pointer"
+								style={{ color: accentText }}
+								data-testid="crew-dossier-commendations-show-more"
+							>
+								{showAllCommendations
+									? 'Show fewer commendations'
+									: `Show all ${socialStats.commendations.length} commendations (+${socialStats.commendations.length - 5} more)`}
+							</button>
+						)}
+					</>
 				)}
 			</section>
 		</div>

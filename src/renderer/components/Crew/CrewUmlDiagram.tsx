@@ -55,6 +55,7 @@ import {
 	CrewPausedIcon,
 	getCrewNodeStatusVisual,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
 import { computeCrewDiagramLayout } from './crewDagLayout';
@@ -269,10 +270,11 @@ function CrewUmlSvgCanvas({
 
 	return (
 		<div
-			className="relative overflow-auto rounded-lg border outline-none"
+			className="relative overflow-auto rounded-lg border focus-visible:outline-2 focus-visible:outline-offset-2"
 			style={{
 				backgroundColor: theme.colors.bgMain,
 				borderColor: theme.colors.border,
+				outlineColor: theme.colors.accent,
 				minHeight: 320,
 				maxHeight: 560,
 			}}
@@ -665,7 +667,8 @@ function CrewUmlSvgCanvas({
 										onSelectNode(pn.node.id);
 									}
 								}}
-								className="cursor-pointer outline-none"
+								className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+								style={{ outlineColor: theme.colors.accent }}
 								data-testid={`crew-uml-node-${pn.node.id}`}
 							>
 								<title>
@@ -1021,7 +1024,7 @@ export function CrewUmlDiagram({
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
 								}}
 								data-testid="crew-sample-badge"
 							>
@@ -1048,7 +1051,9 @@ export function CrewUmlDiagram({
 							style={{
 								backgroundColor: fitToWidth ? theme.colors.accentDim : theme.colors.bgActivity,
 								borderColor: fitToWidth ? theme.colors.accent : theme.colors.border,
-								color: fitToWidth ? theme.colors.accent : theme.colors.textMain,
+								color: fitToWidth
+									? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+									: theme.colors.textMain,
 							}}
 							title={
 								fitToWidth ? 'Switch to 100% scrollable scale' : 'Fit entire diagram to panel width'

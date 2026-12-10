@@ -25,7 +25,12 @@ import { SegmentedControl } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
 import { ChartErrorBoundary } from '../widgets';
 import { useTableSort } from '../../hooks/ui/useTableSort';
-import { getCrewPersonaColor, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewPersonaColor,
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 export interface CrewEfficiencyQuadrantProps {
 	theme: Theme;
@@ -52,8 +57,8 @@ const ARCHETYPE_LABELS: Record<CrewQuadrantArchetype, string> = {
 
 const BENCH_REASON_LABELS: Record<CrewQuadrantBenchReason, string> = {
 	insufficient_verified_runs: 'n < 5 verified runs',
-	unscored_vv_only: 'Unscored Tier B only',
-	tier_c_unverified_only: 'Tier C unverified only',
+	unscored_vv_only: 'Board-verified only (unscored VV)',
+	tier_c_unverified_only: 'Unverified local turns only',
 	missing_token_telemetry: 'Missing token telemetry',
 	no_activity: 'No activity',
 };
@@ -238,7 +243,7 @@ export function CrewEfficiencyQuadrant({
 							style={{
 								backgroundColor: theme.colors.bgSidebar,
 								borderColor: warningColor,
-								color: warningColor,
+								color: getCrewSemanticTextColor('warning', theme, colorBlindMode),
 							}}
 							data-testid="crew-quadrant-fallback-badge"
 						>
@@ -435,7 +440,8 @@ export function CrewEfficiencyQuadrant({
 												tabIndex={0}
 												role="button"
 												aria-label={`${pt.displayName}: ${ARCHETYPE_LABELS[pt.archetype]}, X ${pt.xValue.toFixed(2)}, 1st-pass ${pt.firstPassGateRatePct.toFixed(1)}%, Audited VV ${pt.totalAuditedVv.toFixed(1)}, n=${pt.nEvaluated}`}
-												className="cursor-pointer outline-none"
+												className="cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-2"
+												style={{ outlineColor: theme.colors.accent }}
 												onClick={() => onSelectPersona?.(pt.personaId)}
 												onKeyDown={(e) => {
 													if (e.key === 'Enter' || e.key === ' ') {
@@ -600,9 +606,20 @@ export function CrewEfficiencyQuadrant({
 							{sortedPoints.map((pt) => (
 								<tr
 									key={pt.personaId}
-									className="border-b last:border-b-0 cursor-pointer hover:opacity-90"
-									style={{ borderColor: theme.colors.border }}
+									tabIndex={0}
+									role="button"
+									className="border-b last:border-b-0 cursor-pointer hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+									style={{
+										borderColor: theme.colors.border,
+										outlineColor: theme.colors.accent,
+									}}
 									onClick={() => onSelectPersona?.(pt.personaId)}
+									onKeyDown={(e) => {
+										if (e.key === 'Enter' || e.key === ' ') {
+											e.preventDefault();
+											onSelectPersona?.(pt.personaId);
+										}
+									}}
 								>
 									<td className="py-2 px-3 font-medium" style={{ color: theme.colors.textMain }}>
 										{sanitizeBoardDisplayText(pt.displayName)}

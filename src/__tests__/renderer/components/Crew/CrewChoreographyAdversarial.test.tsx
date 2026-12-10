@@ -27,7 +27,7 @@ import React, { useState } from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { THEMES } from '../../../../shared/themes';
-import { AA_CONTRAST, contrastRatio } from '../../../../shared/colorContrast';
+import { AA_CONTRAST, contrastRatio, transparentize } from '../../../../shared/colorContrast';
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../../shared/crew/constants';
 import type { AITab, Session } from '../../../../renderer/types';
 import type {
@@ -35,7 +35,14 @@ import type {
 	CrewGraphNode,
 	CrewSequenceStep,
 } from '../../../../shared/crew/types';
-import { getCrewPersonaTokens } from '../../../../renderer/components/Crew/crewTheme';
+import {
+	getCrewEngagementVisual,
+	getCrewNodeStatusVisual,
+	getCrewPersonaTokens,
+	getCrewSemanticTextColor,
+	getGateAuditVisual,
+} from '../../../../renderer/components/Crew/crewTheme';
+import { CrewProgressBar } from '../../../../renderer/components/Crew/CrewProgressBar';
 import {
 	buildCrewChoreographyModel,
 	isBoardHistorical,
@@ -352,9 +359,13 @@ describe('Crew HQ Transactions & Choreography Adversarial Regression Suite (TX-0
 	// 1. Static Guardrail Test
 	// =========================================================================
 	describe('1. Static guardrail across all Crew renderer files', () => {
-		it('enforces 0 hardcoded hex colors, 0 dangerouslySetInnerHTML/innerHTML, and 0 em/en dashes across src/renderer/components/Crew/**', () => {
+		it('enforces 0 hardcoded hex colors, 0 dangerouslySetInnerHTML/innerHTML, 0 em/en dashes, 0 bare outline-none, 0 ungated motion classes, and keyboard-accessible <tr> rows across Crew & CrewSettingsSection', () => {
 			const crewDir = path.resolve(process.cwd(), 'src/renderer/components/Crew');
-			const files = walkFilesRecursive(crewDir);
+			const settingsFile = path.resolve(
+				process.cwd(),
+				'src/renderer/components/Settings/CrewSettingsSection.tsx'
+			);
+			const files = [...walkFilesRecursive(crewDir), settingsFile];
 			expect(files.length).toBeGreaterThan(20);
 
 			for (const file of files) {
@@ -372,6 +383,35 @@ describe('Crew HQ Transactions & Choreography Adversarial Regression Suite (TX-0
 				expect(/[\u2013\u2014]/.test(source), `Forbidden em-dash or en-dash found in ${rel}`).toBe(
 					false
 				);
+				expect(
+					/\boutline-none\b/.test(source),
+					`Bare outline-none found in ${rel} (use focus-visible outline instead)`
+				).toBe(false);
+				expect(
+					/(?<!motion-safe:)\banimate-(spin|pulse)\b/.test(source),
+					`Un-gated animate-spin/animate-pulse found in ${rel} (prefix with motion-safe:)`
+				).toBe(false);
+
+				// Every clickable <tr> must support keyboard activation (tabIndex + onKeyDown)
+				let pos = 0;
+				while ((pos = source.indexOf('<tr', pos)) !== -1) {
+					let i = pos + 3;
+					let braceDepth = 0;
+					while (i < source.length) {
+						if (source[i] === '{') braceDepth++;
+						else if (source[i] === '}') braceDepth--;
+						else if (source[i] === '>' && braceDepth === 0) break;
+						i++;
+					}
+					const tag = source.slice(pos, i + 1);
+					if (tag.includes('onClick')) {
+						expect(
+							tag.includes('tabIndex') && tag.includes('onKeyDown'),
+							`Clickable <tr> in ${rel} must include tabIndex and onKeyDown`
+						).toBe(true);
+					}
+					pos = i + 1;
+				}
 			}
 		});
 	});
@@ -413,6 +453,162 @@ describe('Crew HQ Transactions & Choreography Adversarial Regression Suite (TX-0
 					}
 				}
 			}
+		});
+
+		it('clears WCAG AA >= 4.5:1 for getCrewSemanticTextColor, node/engagement/gate visuals across all 20+ Maestro THEMES in normal and colorBlindMode (AUDIT-05-03)', () => {
+			const tones = ['success', 'warning', 'error', 'accent', 'dim'] as const;
+			const nodeStatuses = [
+				'pending',
+				'running',
+				'verifying',
+				'approved',
+				'pushback',
+				'blocked',
+				'failed',
+				'skipped',
+			] as const;
+			const engagementStatuses = [
+				'active',
+				'verifying',
+				'pushback',
+				'idle',
+				'uninstalled',
+			] as const;
+			const gateStates = ['pass', 'fail', 'unknown'] as const;
+
+			for (const theme of ALL_THEMES) {
+				const baseSurfaces: Array<[string, string]> = [
+					['bgMain', theme.colors.bgMain],
+					['bgSidebar', theme.colors.bgSidebar],
+					['bgActivity', theme.colors.bgActivity],
+				];
+				const accentTint = transparentize(theme.colors.accent, theme.colors.bgMain, 0.18);
+
+				for (const colorBlindMode of [false, true]) {
+					for (const tone of tones) {
+						const fg = getCrewSemanticTextColor(tone, theme, colorBlindMode);
+						const surfacesToCheck =
+							tone === 'accent'
+								? [...baseSurfaces, ['accentTint', accentTint] as [string, string]]
+								: baseSurfaces;
+						for (const [surfaceName, bg] of surfacesToCheck) {
+							const ratio = contrastRatio(fg, bg);
+							expect(
+								ratio,
+								`Semantic text ${tone} contrast ${ratio.toFixed(2)} < ${AA_CONTRAST} on theme=${theme.id} cb=${colorBlindMode} surface=${surfaceName} (fg=${fg}, bg=${bg})`
+							).toBeGreaterThanOrEqual(AA_CONTRAST);
+						}
+					}
+
+					for (const status of nodeStatuses) {
+						const vis = getCrewNodeStatusVisual(status, theme, colorBlindMode);
+						for (const [surfaceName, bg] of baseSurfaces) {
+							expect(
+								contrastRatio(vis.color, bg),
+								`Node status ${status} contrast < ${AA_CONTRAST} on theme=${theme.id} cb=${colorBlindMode} surface=${surfaceName}`
+							).toBeGreaterThanOrEqual(AA_CONTRAST);
+						}
+					}
+
+					for (const eng of engagementStatuses) {
+						const vis = getCrewEngagementVisual(eng, theme, colorBlindMode);
+						for (const [surfaceName, bg] of baseSurfaces) {
+							expect(
+								contrastRatio(vis.color, bg),
+								`Engagement ${eng} contrast < ${AA_CONTRAST} on theme=${theme.id} cb=${colorBlindMode} surface=${surfaceName}`
+							).toBeGreaterThanOrEqual(AA_CONTRAST);
+						}
+					}
+
+					for (const gate of gateStates) {
+						const vis = getGateAuditVisual(gate, theme, colorBlindMode);
+						for (const [surfaceName, bg] of baseSurfaces) {
+							expect(
+								contrastRatio(vis.color, bg),
+								`Gate ${gate} contrast < ${AA_CONTRAST} on theme=${theme.id} cb=${colorBlindMode} surface=${surfaceName}`
+							).toBeGreaterThanOrEqual(AA_CONTRAST);
+						}
+					}
+				}
+			}
+		});
+
+		it('supports keyboard Enter and Space activation on CrewProgressBar slice rows (AUDIT-05-03)', () => {
+			const onSelectNode = vi.fn();
+			const task = buildSampleCrewTask();
+			const graph: CrewGraphModel = {
+				taskId: task.taskId,
+				revision: 1,
+				generatedAtMs: 1_750_000_000_000,
+				overallProgressPct: 50,
+				activePhaseLabel: 'Wave 1',
+				atStep: null,
+				totalSteps: 1,
+				boardAuditGates: {
+					disjointOwnership: 'pass',
+					verified1to4: 'pass',
+					idempotentBoard: 'pass',
+				},
+				segments: [
+					{
+						nodeId: 'slice-a',
+						label: 'S1',
+						personaId: 'hipster',
+						status: 'running',
+						progressPct: 50,
+						weight: 1,
+					},
+				],
+				nodes: [
+					{
+						id: 'slice-a',
+						kind: 'slice',
+						personaId: 'hipster',
+						displayName: 'Hipster',
+						alterEgoName: 'Slick Sammy',
+						squad: 'build',
+						roleLabel: 'Slice S1',
+						status: 'running',
+						progressPct: 50,
+						ownedPaths: ['src/a.ts', 'src/b.ts', 'src/c.ts'],
+						reviewRound: 1,
+						maxReviewRounds: 3,
+						tokensTotal: 12_000,
+						costUsd: 0.12,
+						verifyingNodeIds: [],
+						stepIndexFirstSeen: 0,
+						stepIndexLastSeen: 0,
+					},
+				],
+				edges: [],
+				sequenceSteps: [],
+				overflowClusters: [],
+				truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+				boardParseWarning: null,
+			};
+
+			render(
+				<CrewProgressBar
+					theme={THEMES['github-light']}
+					colorBlindMode={true}
+					task={task}
+					graph={graph}
+					onSelectNode={onSelectNode}
+				/>
+			);
+
+			fireEvent.click(screen.getByTestId('crew-progress-expand-toggle'));
+			const drawer = screen.getByTestId('crew-progress-slice-drawer');
+			const row = drawer.querySelector('tbody tr');
+			expect(row).not.toBeNull();
+			expect(row!.getAttribute('tabindex')).toBe('0');
+			expect(row!.getAttribute('role')).toBe('button');
+			expect(row!.textContent).toContain('+1 more');
+
+			fireEvent.keyDown(row!, { key: 'Enter' });
+			fireEvent.keyDown(row!, { key: ' ' });
+			expect(onSelectNode).toHaveBeenCalledTimes(2);
+			expect(onSelectNode).toHaveBeenCalledWith('slice-a');
 		});
 	});
 

@@ -45,7 +45,11 @@ import { useCrewStore } from '../../stores/crewStore';
 import { launchFromSettings } from '../../utils/launchFromSettings';
 import { CrewSetupCard } from '../Crew/CrewSetupCard';
 import { CrewPostureControls } from '../Crew/CrewPostureControls';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from '../Crew/crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from '../Crew/crewTheme';
 
 export interface CrewSettingsSectionProps {
 	theme: Theme;
@@ -233,6 +237,9 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	return (
 		<div data-setting-id="encore-crew" className="space-y-4 pt-3">
@@ -528,11 +535,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 											? 'http://127.0.0.1:1234'
 											: 'http://127.0.0.1:11434'
 									}
-									className="w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+									className="w-full px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-2 focus-visible:outline-offset-2"
 									style={{
 										backgroundColor: theme.colors.bgMain,
 										borderColor: theme.colors.border,
 										color: theme.colors.textMain,
+										outlineColor: theme.colors.accent,
 									}}
 									data-testid="crew-settings-local-endpoint"
 								/>
@@ -550,11 +558,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 											setModelDraft(nextModel);
 											void handleLocalInferencePatch({ model: nextModel });
 										}}
-										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-2 focus-visible:outline-offset-2"
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: theme.colors.border,
 											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
 										}}
 										data-testid="crew-settings-local-model-select"
 									>
@@ -577,11 +586,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 											}
 										}}
 										placeholder="Auto (or e.g. qwen3.8:latest)"
-										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono outline-none"
+										className="w-full px-2.5 py-1.5 rounded border text-xs font-mono focus-visible:outline-2 focus-visible:outline-offset-2"
 										style={{
 											backgroundColor: theme.colors.bgMain,
 											borderColor: theme.colors.border,
 											color: theme.colors.textMain,
+											outlineColor: theme.colors.accent,
 										}}
 										data-testid="crew-settings-local-model-input"
 									/>
@@ -603,7 +613,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								data-testid="crew-settings-local-probe-btn"
 							>
 								<RefreshCw
-									className={`w-3 h-3 ${localInferenceProbing ? 'animate-spin' : ''}`}
+									className={`w-3 h-3 ${localInferenceProbing ? 'motion-safe:animate-spin' : ''}`}
 									aria-hidden="true"
 								/>
 								{localInferenceProbing ? 'Detecting Models...' : 'Test & Detect Models'}
@@ -620,7 +630,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								style={{
 									backgroundColor: theme.colors.bgMain,
 									borderColor: localInferenceProbe.reachable ? successColor : errorColor,
-									color: localInferenceProbe.reachable ? successColor : errorColor,
+									color: localInferenceProbe.reachable ? successText : errorText,
 								}}
 								data-testid="crew-settings-local-probe-status"
 							>
@@ -635,7 +645,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 						)}
 
 						{(localSaveError || localInferenceError) && !localInferenceProbe && (
-							<div className="text-2xs" style={{ color: errorColor }}>
+							<div className="text-2xs" style={{ color: errorText }}>
 								{sanitizeBoardDisplayText(localSaveError ?? localInferenceError ?? '')}
 							</div>
 						)}
@@ -655,11 +665,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 									: 'auto'
 							}
 							onChange={(e) => void updateSettings({ spotlightProvider: e.target.value })}
-							className="px-2.5 py-1 rounded border text-xs outline-none"
+							className="px-2.5 py-1 rounded border text-xs focus-visible:outline-2 focus-visible:outline-offset-2"
 							style={{
 								backgroundColor: theme.colors.bgMain,
 								borderColor: theme.colors.border,
 								color: theme.colors.textMain,
+								outlineColor: theme.colors.accent,
 							}}
 							aria-label="Crew CLI synthesis provider"
 							data-testid="crew-settings-cli-provider-select"
@@ -724,7 +735,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 							<span
 								className="text-2xs tabular-nums font-mono"
 								style={{
-									color: promptValidation.ok ? theme.colors.textDim : errorColor,
+									color: promptValidation.ok ? theme.colors.textDim : errorText,
 								}}
 								data-testid="crew-power-user-budget"
 							>
@@ -743,11 +754,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								setPromptSaveError(null);
 							}}
 							rows={3}
-							className="w-full rounded border px-2.5 py-2 text-xs font-mono resize-y outline-none"
+							className="w-full rounded border px-2.5 py-2 text-xs font-mono resize-y focus-visible:outline-2 focus-visible:outline-offset-2"
 							style={{
 								backgroundColor: theme.colors.bgMain,
 								borderColor: promptValidation.ok ? theme.colors.border : errorColor,
 								color: theme.colors.textMain,
+								outlineColor: theme.colors.accent,
 							}}
 							data-testid="crew-power-user-prompt-input"
 						/>
@@ -761,7 +773,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 									style={{
 										backgroundColor: theme.colors.bgMain,
 										borderColor: theme.colors.border,
-										color: key === 'personas' ? theme.colors.accent : theme.colors.textMain,
+										color: key === 'personas' ? accentText : theme.colors.textMain,
 									}}
 								>
 									{`{{${key}}}`}
@@ -775,7 +787,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								style={{
 									backgroundColor: theme.colors.bgMain,
 									borderColor: errorColor,
-									color: errorColor,
+									color: errorText,
 								}}
 								role="alert"
 								data-testid="crew-power-user-guardrail-errors"
@@ -792,7 +804,7 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 									borderColor: theme.colors.border,
 								}}
 							>
-								<div className="font-medium" style={{ color: successColor }}>
+								<div className="font-medium" style={{ color: successText }}>
 									Guardrails passed - skills remain lazily loaded on demand.
 								</div>
 								<div className="font-mono break-words" style={{ color: theme.colors.textDim }}>
@@ -832,12 +844,12 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 								</button>
 							</div>
 							{promptSaveNotice && (
-								<span className="text-2xs" style={{ color: successColor }}>
+								<span className="text-2xs" style={{ color: successText }}>
 									{promptSaveNotice}
 								</span>
 							)}
 							{promptSaveError && (
-								<span className="text-2xs" style={{ color: errorColor }}>
+								<span className="text-2xs" style={{ color: errorText }}>
 									{promptSaveError}
 								</span>
 							)}

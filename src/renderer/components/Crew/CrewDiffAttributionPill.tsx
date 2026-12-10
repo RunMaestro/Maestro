@@ -26,7 +26,7 @@ import type { Theme } from '../../types';
 import type { CrewDiffProvenance, CrewFileAttribution } from '../../../shared/crew/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import { getCrewSemanticTextColor, sanitizeBoardDisplayText } from './crewTheme';
 
 export interface CrewDiffAttributionPillProps {
 	theme: Theme;
@@ -45,20 +45,20 @@ export function getProvenanceMeta(
 		case 'ledger_verified':
 			return {
 				label: 'Ledger Verified',
-				color: getCrewSemanticColor('success', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('success', theme, colorBlindMode),
 				description:
 					'Confirmed across verified run history (commit SHA / path) and FlashMob board.',
 			};
 		case 'board_slice':
 			return {
 				label: 'Board Slice',
-				color: getCrewSemanticColor('accent', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
 				description: 'Matched disjoint plan.json owns[] / board.md slice ownership.',
 			};
 		case 'git_trailer_unverified':
 			return {
 				label: 'Git Trailer (Unverified)',
-				color: getCrewSemanticColor('warning', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('warning', theme, colorBlindMode),
 				description:
 					'Parsed from commit Crew: trailer without corroborating ledger or board slice.',
 			};

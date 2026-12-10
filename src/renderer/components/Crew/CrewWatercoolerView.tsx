@@ -49,9 +49,11 @@ import { getModalActions } from '../../stores/modalStore';
 import {
 	CrewAvatar,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { transparentize } from '../../../shared/colorContrast';
 
 export interface CrewWatercoolerViewProps {
 	theme: Theme;
@@ -170,6 +172,7 @@ export function CrewWatercoolerView({
 	const [kudosSubmitting, setKudosSubmitting] = useState(false);
 	const [kudosSavedMessage, setKudosSavedMessage] = useState<string | null>(null);
 	const [kudosErrorMessage, setKudosErrorMessage] = useState<string | null>(null);
+	const [showAllLoungeHistory, setShowAllLoungeHistory] = useState(false);
 	const chatEndRef = useRef<HTMLDivElement | null>(null);
 
 	useEffect(() => {
@@ -375,7 +378,15 @@ export function CrewWatercoolerView({
 
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
-	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+		theme.colors.bgMain,
+		theme.colors.bgSidebar,
+		theme.colors.bgActivity,
+		transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+	]);
 
 	return (
 		<div
@@ -409,7 +420,7 @@ export function CrewWatercoolerView({
 										? theme.colors.accentDim
 										: theme.colors.bgMain,
 									borderColor: localInferenceActive ? theme.colors.accent : theme.colors.border,
-									color: localInferenceActive ? theme.colors.accent : theme.colors.textDim,
+									color: localInferenceActive ? accentText : theme.colors.textDim,
 								}}
 								data-testid="crew-watercooler-cost-disclosure"
 							>
@@ -425,7 +436,7 @@ export function CrewWatercoolerView({
 										getModalActions().openSettings('encore', 'encore-crew-local-inference')
 									}
 									className="text-2xs hover:underline"
-									style={{ color: theme.colors.accent }}
+									style={{ color: accentText }}
 									data-testid="crew-watercooler-local-ai-link"
 								>
 									Configure Local AI
@@ -458,7 +469,7 @@ export function CrewWatercoolerView({
 						style={{
 							backgroundColor: theme.colors.bgMain,
 							borderColor: warningColor,
-							color: warningColor,
+							color: warningText,
 						}}
 						data-testid="crew-watercooler-auto-suppressed"
 					>
@@ -488,7 +499,9 @@ export function CrewWatercoolerView({
 							style={{
 								backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgSidebar,
 								borderColor: isSelected ? theme.colors.accent : theme.colors.border,
-								color: isSelected ? theme.colors.accent : theme.colors.textMain,
+								color: isSelected
+									? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+									: theme.colors.textMain,
 							}}
 							data-testid={`crew-watercooler-persona-pill-${persona.id}`}
 						>
@@ -836,7 +849,7 @@ export function CrewWatercoolerView({
 									data-testid="crew-watercooler-chat-send"
 								>
 									{busyKind === 'watercooler' ? (
-										<Loader2 className="w-3.5 h-3.5 animate-spin" aria-hidden="true" />
+										<Loader2 className="w-3.5 h-3.5 motion-safe:animate-spin" aria-hidden="true" />
 									) : (
 										<Send className="w-3.5 h-3.5" aria-hidden="true" />
 									)}
@@ -1061,7 +1074,7 @@ export function CrewWatercoolerView({
 								})}
 							</select>
 							<p className="text-2xs" style={{ color: theme.colors.textDim }}>
-								Feeds Crew&apos;s installed memory &amp; GRPO reinforcement loop (never alters VV).
+								Reinforces persona memory and reward learning (never alters Verified Value).
 							</p>
 						</div>
 
@@ -1108,7 +1121,7 @@ export function CrewWatercoolerView({
 						{kudosErrorMessage && (
 							<div
 								className="text-2xs"
-								style={{ color: errorColor }}
+								style={{ color: errorText }}
 								role="alert"
 								data-testid="crew-kudos-error"
 							>
@@ -1119,7 +1132,7 @@ export function CrewWatercoolerView({
 						{kudosSavedMessage && (
 							<div
 								className="text-2xs"
-								style={{ color: successColor }}
+								style={{ color: successText }}
 								role="status"
 								data-testid="crew-kudos-saved"
 							>
@@ -1155,42 +1168,65 @@ export function CrewWatercoolerView({
 								No lounge chats yet. Pick a persona and ask a question or click a starter above.
 							</p>
 						) : (
-							<ul className="space-y-1.5 max-h-[260px] overflow-y-auto">
-								{combinedHistory.slice(0, 15).map((item) => {
-									const speaker = personaLookup.get(item.personaId);
-									const cap =
-										item.kind === 'watercooler' ? MAX_WATERCOOLER_CHAT_CHARS : MAX_BANTER_CHARS;
-									const safeReply = sanitizeBoardDisplayText(item.reply).slice(0, cap);
-									return (
-										<li key={item.banterId}>
-											<button
-												type="button"
-												onClick={() => setSelectedPersonaId(item.personaId)}
-												className="w-full text-left rounded border px-2.5 py-2 text-xs space-y-1 transition-colors"
-												style={{
-													backgroundColor: theme.colors.bgMain,
-													borderColor:
-														item.personaId === activePersona?.id
-															? theme.colors.accent
-															: theme.colors.border,
-												}}
-											>
-												<div className="flex flex-wrap items-center justify-between gap-1 text-2xs">
-													<span className="font-semibold" style={{ color: theme.colors.textMain }}>
-														{speaker?.displayName ?? item.personaId}
-													</span>
-													<span className="tabular-nums" style={{ color: theme.colors.textDim }}>
-														{formatRelativeTime(item.createdAtMs)}
-													</span>
-												</div>
-												<p className="line-clamp-2" style={{ color: theme.colors.textDim }}>
-													{safeReply}
-												</p>
-											</button>
-										</li>
-									);
-								})}
-							</ul>
+							<>
+								<ul className="space-y-1.5 max-h-[260px] overflow-y-auto">
+									{(showAllLoungeHistory ? combinedHistory : combinedHistory.slice(0, 15)).map(
+										(item) => {
+											const speaker = personaLookup.get(item.personaId);
+											const cap =
+												item.kind === 'watercooler' ? MAX_WATERCOOLER_CHAT_CHARS : MAX_BANTER_CHARS;
+											const safeReply = sanitizeBoardDisplayText(item.reply).slice(0, cap);
+											return (
+												<li key={item.banterId}>
+													<button
+														type="button"
+														onClick={() => setSelectedPersonaId(item.personaId)}
+														className="w-full text-left rounded border px-2.5 py-2 text-xs space-y-1 transition-colors"
+														style={{
+															backgroundColor: theme.colors.bgMain,
+															borderColor:
+																item.personaId === activePersona?.id
+																	? theme.colors.accent
+																	: theme.colors.border,
+														}}
+													>
+														<div className="flex flex-wrap items-center justify-between gap-1 text-2xs">
+															<span
+																className="font-semibold"
+																style={{ color: theme.colors.textMain }}
+															>
+																{speaker?.displayName ?? item.personaId}
+															</span>
+															<span
+																className="tabular-nums"
+																style={{ color: theme.colors.textDim }}
+															>
+																{formatRelativeTime(item.createdAtMs)}
+															</span>
+														</div>
+														<p className="line-clamp-2" style={{ color: theme.colors.textDim }}>
+															{safeReply}
+														</p>
+													</button>
+												</li>
+											);
+										}
+									)}
+								</ul>
+								{combinedHistory.length > 15 && (
+									<button
+										type="button"
+										onClick={() => setShowAllLoungeHistory((prev) => !prev)}
+										className="text-2xs font-medium hover:underline cursor-pointer"
+										style={{ color: accentText }}
+										data-testid="crew-watercooler-history-show-more"
+									>
+										{showAllLoungeHistory
+											? 'Show recent 15'
+											: `Show all ${combinedHistory.length} lounge messages (+${combinedHistory.length - 15} more)`}
+									</button>
+								)}
+							</>
 						)}
 					</section>
 				</div>

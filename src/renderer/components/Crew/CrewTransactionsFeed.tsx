@@ -31,12 +31,13 @@ import {
 	X,
 } from 'lucide-react';
 import type { Theme } from '../../types';
-import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { formatRelativeTime } from '../../../shared/formatters';
 import {
 	CrewPersonaBadge,
 	getCrewPersonaTokens,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
 import type { CrewChoreographyBeat, CrewChoreographyParticipant } from './crewChoreography';
@@ -282,7 +283,11 @@ export function CrewTransactionsFeed({
 							style={{
 								backgroundColor: theme.colors.accentDim,
 								borderColor: theme.colors.accent,
-								color: theme.colors.accent,
+								color: getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+									theme.colors.bgMain,
+									theme.colors.bgSidebar,
+									transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+								]),
 							}}
 							data-testid="crew-tx-active-filter-chip"
 						>
@@ -473,7 +478,7 @@ export function CrewTransactionsFeed({
 										/>
 									) : isRunning ? (
 										<Loader2
-											className={`w-3 h-3 shrink-0 ${allowMotion ? 'animate-spin motion-reduce:animate-none' : ''}`}
+											className={`w-3 h-3 shrink-0 ${allowMotion ? 'motion-safe:animate-spin' : ''}`}
 											style={{ color: statusColor }}
 											aria-hidden="true"
 										/>

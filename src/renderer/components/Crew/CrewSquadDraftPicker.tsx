@@ -39,7 +39,7 @@ import { getModalActions } from '../../stores/modalStore';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { PhoneSheetOptionRow, PhoneSheetSection } from '../ui/PhoneSheetRows';
-import { CrewAvatar, getCrewSemanticColor } from './crewTheme';
+import { CrewAvatar, getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
 
 export type CrewSquadDraftSurface = 'toolbar' | 'prompt-modal' | 'phone-sheet' | 'batch-section';
 
@@ -183,6 +183,7 @@ export function CrewSquadDraftPicker({
 	const enabled = forceEnabled ?? encoreCrewEnabled;
 
 	const roster = useCrewStore((s) => s.roster);
+	const loadSnapshot = useCrewStore((s) => s.loadSnapshot);
 	const crewSettings = useCrewStore((s) => s.settings);
 	const activeDraft = useCrewStore((s) => s.activeDraft);
 	const draftLoading = useCrewStore((s) => s.draftLoading);
@@ -199,6 +200,13 @@ export function CrewSquadDraftPicker({
 	const [open, setOpen] = useState(false);
 	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const containerRef = useRef<HTMLDivElement | null>(null);
+
+	useEffect(() => {
+		if (!enabled || roster.length > 0) return;
+		if (open || surface === 'batch-section' || surface === 'phone-sheet') {
+			void loadSnapshot();
+		}
+	}, [enabled, open, roster.length, surface, loadSnapshot]);
 
 	useEffect(() => {
 		if (!open || (surface !== 'toolbar' && surface !== 'prompt-modal')) return;
@@ -427,7 +435,9 @@ export function CrewSquadDraftPicker({
 					style={{
 						backgroundColor: !activeDraft ? theme.colors.accentDim : theme.colors.bgMain,
 						borderColor: !activeDraft ? theme.colors.accent : theme.colors.border,
-						color: !activeDraft ? theme.colors.accent : theme.colors.textDim,
+						color: !activeDraft
+							? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+							: theme.colors.textDim,
 					}}
 					data-testid="crew-draft-preset-off"
 				>
@@ -445,7 +455,9 @@ export function CrewSquadDraftPicker({
 							style={{
 								backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgMain,
 								borderColor: isSelected ? theme.colors.accent : theme.colors.border,
-								color: isSelected ? theme.colors.accent : theme.colors.textMain,
+								color: isSelected
+									? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+									: theme.colors.textMain,
 							}}
 							title={
 								preset.id === 'auto'
@@ -555,7 +567,7 @@ export function CrewSquadDraftPicker({
 					{activeDraft.personas.length > 6 && (
 						<div
 							className="text-2xs"
-							style={{ color: getCrewSemanticColor('warning', theme, colorBlindMode) }}
+							style={{ color: getCrewSemanticTextColor('warning', theme, colorBlindMode) }}
 						>
 							Large squads ({activeDraft.personas.length}/{MAX_SQUAD_DRAFT_PERSONAS}) increase
 							coordination latency and billable token load.
@@ -575,7 +587,7 @@ export function CrewSquadDraftPicker({
 									type="button"
 									onClick={handleOpenPowerUserSettings}
 									className="inline-flex items-center gap-1 text-2xs hover:underline"
-									style={{ color: theme.colors.accent }}
+									style={{ color: getCrewSemanticTextColor('accent', theme, colorBlindMode) }}
 									data-testid="crew-draft-power-user-link"
 								>
 									<Settings className="w-3 h-3" aria-hidden="true" />
@@ -622,7 +634,7 @@ export function CrewSquadDraftPicker({
 					type="button"
 					onClick={() => setCustomizeOpen((prev) => !prev)}
 					className="inline-flex items-center gap-1 text-2xs font-medium"
-					style={{ color: theme.colors.accent }}
+					style={{ color: getCrewSemanticTextColor('accent', theme, colorBlindMode) }}
 					data-testid="crew-draft-customize-toggle"
 				>
 					{customizeOpen ? (
@@ -656,7 +668,9 @@ export function CrewSquadDraftPicker({
 									style={{
 										backgroundColor: selected ? theme.colors.accentDim : theme.colors.bgActivity,
 										borderColor: selected ? theme.colors.accent : theme.colors.border,
-										color: selected ? theme.colors.accent : theme.colors.textMain,
+										color: selected
+											? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+											: theme.colors.textMain,
 									}}
 									data-testid={`crew-draft-persona-${entry.id}`}
 								>
@@ -671,7 +685,7 @@ export function CrewSquadDraftPicker({
 			{draftError && (
 				<div
 					className="text-2xs"
-					style={{ color: getCrewSemanticColor('error', theme, colorBlindMode) }}
+					style={{ color: getCrewSemanticTextColor('error', theme, colorBlindMode) }}
 				>
 					{draftError}
 				</div>
@@ -784,7 +798,9 @@ export function CrewSquadDraftPicker({
 				}`}
 				style={{
 					backgroundColor: activeDraft ? theme.colors.accentDim : 'transparent',
-					color: activeDraft ? theme.colors.accent : theme.colors.textDim,
+					color: activeDraft
+						? getCrewSemanticTextColor('accent', theme, colorBlindMode)
+						: theme.colors.textDim,
 					border: `1px solid ${activeDraft ? theme.colors.accent : 'transparent'}`,
 				}}
 				title="Select a Crew squad (attached seamlessly when you send)"

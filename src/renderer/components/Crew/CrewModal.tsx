@@ -523,7 +523,7 @@ export function CrewModal({
 							color={theme.colors.textDim}
 							testId="crew-refresh-btn"
 						>
-							<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
+							<RefreshCw className={`w-3.5 h-3.5 ${loading ? 'motion-safe:animate-spin' : ''}`} />
 						</GhostIconButton>
 
 						<GhostIconButton

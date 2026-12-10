@@ -17,7 +17,11 @@ import type {
 	CrewTrophyCase as CrewTrophyCaseData,
 	CrewTrophyId,
 } from '../../../shared/crew/types';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 export interface CrewTrophyCaseProps {
 	theme: Theme;
@@ -115,6 +119,8 @@ export function CrewTrophyCase({
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	const handleReceiptClick = (receiptId: string, trophyId: CrewTrophyId) => {
 		setSelectedReceiptId(receiptId);
@@ -168,7 +174,7 @@ export function CrewTrophyCase({
 					style={{
 						backgroundColor: theme.colors.bgMain,
 						borderColor: unlockedRecords.length > 0 ? successColor : theme.colors.border,
-						color: unlockedRecords.length > 0 ? successColor : theme.colors.textDim,
+						color: unlockedRecords.length > 0 ? successText : theme.colors.textDim,
 					}}
 					data-testid="crew-trophy-unlocked-count"
 				>
@@ -190,7 +196,7 @@ export function CrewTrophyCase({
 					}}
 					data-testid="crew-trophy-empty-state"
 				>
-					No verified personal records unlocked yet. Milestones unlock only from audited Tier A
+					No verified personal records unlocked yet. Milestones unlock only from verified ledger
 					receipts (no participation trophies or XP).
 				</div>
 			) : expanded ? (
@@ -248,7 +254,7 @@ export function CrewTrophyCase({
 												type="button"
 												onClick={() => handleReceiptClick(primaryReceipt, record.trophyId)}
 												className="inline-flex items-center gap-1 font-medium cursor-pointer hover:underline"
-												style={{ color: accentColor }}
+												style={{ color: accentText }}
 												data-testid={`crew-trophy-receipt-${record.trophyId}`}
 											>
 												<span>Receipt</span>

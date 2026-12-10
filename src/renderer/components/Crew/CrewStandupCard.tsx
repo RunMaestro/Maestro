@@ -24,6 +24,7 @@ import type { Theme } from '../../types';
 import type { CrewStandupDigest, CrewWorkspaceScope } from '../../../shared/crew/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { notifyToast } from '../../stores/notificationStore';
@@ -130,6 +131,16 @@ export function CrewStandupCard({
 	const successColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.success : theme.colors.success;
 	const warningColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.warning : theme.colors.warning;
 	const errorColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.error : theme.colors.error;
+	const accentTintSurface = transparentize(theme.colors.accent, theme.colors.bgMain, 0.18);
+	const baseSurfaces = [theme.colors.bgMain, theme.colors.bgSidebar, theme.colors.bgActivity];
+	const successText = readableTextOn(successColor, baseSurfaces, AA_CONTRAST);
+	const warningText = readableTextOn(warningColor, baseSurfaces, AA_CONTRAST);
+	const errorText = readableTextOn(errorColor, baseSurfaces, AA_CONTRAST);
+	const accentText = readableTextOn(
+		theme.colors.accent,
+		[...baseSurfaces, accentTintSurface],
+		AA_CONTRAST
+	);
 
 	const headerAction = (
 		<div className="flex items-center gap-1.5 flex-wrap">
@@ -156,7 +167,7 @@ export function CrewStandupCard({
 				style={{
 					backgroundColor: theme.colors.accentDim,
 					borderColor: theme.colors.accent,
-					color: theme.colors.accent,
+					color: accentText,
 					opacity: loading || polishing ? 0.6 : 1,
 				}}
 				data-testid="crew-standup-polish-ai-btn"
@@ -196,7 +207,10 @@ export function CrewStandupCard({
 					color: theme.colors.textDim,
 				}}
 			>
-				<RefreshCw className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`} aria-hidden="true" />
+				<RefreshCw
+					className={`w-3 h-3 ${loading ? 'motion-safe:animate-spin' : ''}`}
+					aria-hidden="true"
+				/>
 			</button>
 		</div>
 	);
@@ -217,7 +231,7 @@ export function CrewStandupCard({
 					style={{
 						backgroundColor: theme.colors.bgActivity,
 						borderColor: errorColor,
-						color: errorColor,
+						color: errorText,
 					}}
 					role="alert"
 				>
@@ -234,7 +248,7 @@ export function CrewStandupCard({
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: warningColor,
-								color: warningColor,
+								color: warningText,
 							}}
 							role="status"
 							data-testid="crew-standup-ai-fallback"
@@ -268,10 +282,7 @@ export function CrewStandupCard({
 							<div className="text-2xs" style={{ color: theme.colors.textDim }}>
 								Audited VV ({digest.sinceWindow})
 							</div>
-							<div
-								className="text-sm font-bold tabular-nums mt-0.5"
-								style={{ color: successColor }}
-							>
+							<div className="text-sm font-bold tabular-nums mt-0.5" style={{ color: successText }}>
 								{digest.stats.auditedVvDelta}
 							</div>
 						</div>
@@ -305,7 +316,7 @@ export function CrewStandupCard({
 							<div
 								className="text-sm font-bold tabular-nums mt-0.5"
 								style={{
-									color: digest.stats.openPushbacks > 0 ? warningColor : theme.colors.textMain,
+									color: digest.stats.openPushbacks > 0 ? warningText : theme.colors.textMain,
 								}}
 							>
 								{digest.stats.openPushbacks}
@@ -324,7 +335,7 @@ export function CrewStandupCard({
 							<div
 								className="text-sm font-bold tabular-nums mt-0.5"
 								style={{
-									color: digest.stats.activeAnomalies > 0 ? errorColor : theme.colors.textMain,
+									color: digest.stats.activeAnomalies > 0 ? errorText : theme.colors.textMain,
 								}}
 							>
 								{digest.stats.activeAnomalies}
@@ -366,9 +377,9 @@ export function CrewStandupCard({
 									{section.items.map((item, idx) => {
 										const itemColor =
 											item.severity === 'critical'
-												? errorColor
+												? errorText
 												: item.severity === 'warn'
-													? warningColor
+													? warningText
 													: theme.colors.textMain;
 										return (
 											<li
@@ -383,7 +394,7 @@ export function CrewStandupCard({
 															className="inline-block mr-1.5 px-1.5 py-0.5 rounded text-2xs font-medium"
 															style={{
 																backgroundColor: theme.colors.bgActivity,
-																color: theme.colors.accent,
+																color: accentText,
 															}}
 														>
 															{item.agent}
@@ -408,7 +419,7 @@ export function CrewStandupCard({
 								style={{
 									backgroundColor: theme.colors.accentDim,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: accentText,
 								}}
 								data-testid="crew-standup-open-crew-hq-btn"
 							>

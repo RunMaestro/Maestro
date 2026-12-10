@@ -19,7 +19,11 @@ import { Activity, AlertTriangle, Check, Flame, Search } from 'lucide-react';
 import type { Theme } from '../../types';
 import type { CrewBurnAnomalyAlert, CrewLiveMeter } from '../../../shared/crew/types';
 import { formatTokensCompact } from '../../../shared/formatters';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 export interface CrewWatchdogBadgeProps {
 	theme: Theme;
@@ -68,8 +72,11 @@ export function CrewWatchdogBadge({
 
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+	const tone: 'error' | 'warning' | 'accent' =
+		topAlert?.severity === 'critical' ? 'error' : topAlert ? 'warning' : 'accent';
 	const toneColor =
-		topAlert?.severity === 'critical' ? errorColor : topAlert ? warningColor : theme.colors.accent;
+		tone === 'error' ? errorColor : tone === 'warning' ? warningColor : theme.colors.accent;
+	const toneTextColor = getCrewSemanticTextColor(tone, theme, colorBlindMode);
 
 	const costText = primaryMeter
 		? formatCrewMeterUsd(primaryMeter.estimatedCostUsd)
@@ -95,7 +102,7 @@ export function CrewWatchdogBadge({
 				style={{
 					backgroundColor: theme.colors.bgActivity,
 					borderColor: toneColor,
-					color: toneColor,
+					color: toneTextColor,
 				}}
 				title={
 					topAlert
@@ -138,7 +145,7 @@ export function CrewWatchdogBadge({
 					/>
 				)}
 
-				<span className="font-mono font-semibold" style={{ color: toneColor }}>
+				<span className="font-mono font-semibold" style={{ color: toneTextColor }}>
 					[crew-meter]
 				</span>
 
@@ -160,7 +167,16 @@ export function CrewWatchdogBadge({
 				</span>
 
 				{topAlert && (
-					<span className="font-medium" style={{ color: toneColor }}>
+					<span
+						className="font-medium"
+						style={{
+							color: getCrewSemanticTextColor(
+								topAlert.severity === 'critical' ? 'error' : 'warning',
+								theme,
+								colorBlindMode
+							),
+						}}
+					>
 						{topAlert.invLlm07Reason
 							? sanitizeBoardDisplayText(topAlert.invLlm07Reason)
 							: `${topAlert.personaId}: ${topAlert.triggeredRules.join(', ')}`}
@@ -176,7 +192,7 @@ export function CrewWatchdogBadge({
 					className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border font-medium"
 					style={{
 						borderColor: theme.colors.border,
-						color: theme.colors.accent,
+						color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
 						backgroundColor: theme.colors.bgMain,
 					}}
 					data-testid="crew-watchdog-inspect-btn"

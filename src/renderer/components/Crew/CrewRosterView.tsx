@@ -49,6 +49,7 @@ import {
 	CrewStatusIcon,
 	getCrewEngagementVisual,
 	getCrewPersonaTokens,
+	getCrewSemanticTextColor,
 	getCrewSquadColor,
 	getPersonaSubtitle,
 } from './crewTheme';
@@ -639,7 +640,7 @@ export function CrewRosterView({
 												type="button"
 												onClick={() => setSelectedPersonaId(profile.id)}
 												className="text-xs font-medium hover:underline"
-												style={{ color: theme.colors.accent }}
+												style={{ color: getCrewSemanticTextColor('accent', theme, colorBlindMode) }}
 												data-testid={`crew-open-dossier-${profile.id}`}
 											>
 												Open Dossier
@@ -842,7 +843,9 @@ export function CrewRosterView({
 															type="button"
 															onClick={() => setSelectedPersonaId(profile.id)}
 															className="text-2xs font-medium hover:underline"
-															style={{ color: theme.colors.accent }}
+															style={{
+																color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
+															}}
 														>
 															Dossier
 														</button>

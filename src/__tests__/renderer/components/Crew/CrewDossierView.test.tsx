@@ -856,4 +856,62 @@ describe('CrewDossierView', () => {
 			expect(screen.getByTestId('crew-trophy-card-clean_sweep_streak')).toBeTruthy();
 		});
 	});
+
+	it('activates collaborator table rows via Enter/Space and expands truncated lists with Show all toggles (AUDIT-05-03)', () => {
+		const onSelectTeammate = vi.fn();
+		const manyCollaborators = Array.from({ length: 8 }, (_, idx) => ({
+			personaId: `collab-${idx}`,
+			displayName: `Collaborator ${idx}`,
+			squad: 'build' as const,
+			handoffs: 10 - idx,
+			verifications: 4,
+			firstPassRatePct: 90,
+		}));
+		const manyEfforts = Array.from({ length: 12 }, (_, idx) => ({
+			effortId: `eff-${idx}`,
+			title: `Effort #${idx + 1}`,
+			projectName: 'maestro',
+			status: 'completed' as const,
+			runs: 2,
+			vvProduced: 2,
+			tokensTotal: 1000,
+			costUsd: 0.05,
+			lastActiveAtMs: 1_750_000_000_000 - idx * 1000,
+		}));
+
+		render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={true}
+				dossier={makeDossier({
+					collaborators: manyCollaborators,
+					recentEfforts: manyEfforts,
+				})}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+				onSelectTeammate={onSelectTeammate}
+			/>
+		);
+
+		// Collaborators table initially shows 5 rows + "Show all (8)" toggle
+		const collabRow = screen.getByText('Collaborator 0').closest('tr');
+		expect(collabRow).not.toBeNull();
+		expect(collabRow?.getAttribute('tabindex')).toBe('0');
+		expect(collabRow?.getAttribute('role')).toBe('button');
+		fireEvent.keyDown(collabRow!, { key: 'Enter' });
+		fireEvent.keyDown(collabRow!, { key: ' ' });
+		expect(onSelectTeammate).toHaveBeenCalledTimes(2);
+		expect(onSelectTeammate).toHaveBeenCalledWith('collab-0');
+
+		expect(screen.queryByText('Collaborator 7')).toBeNull();
+		fireEvent.click(screen.getByTestId('crew-dossier-teammates-show-more'));
+		expect(screen.getByText('Collaborator 7')).toBeTruthy();
+
+		// Recent efforts list initially shows 8 items + "Show all (12)" toggle
+		expect(screen.queryByText('Effort #12')).toBeNull();
+		fireEvent.click(screen.getByTestId('crew-dossier-efforts-show-more'));
+		expect(screen.getByText('Effort #12')).toBeTruthy();
+	});
 });

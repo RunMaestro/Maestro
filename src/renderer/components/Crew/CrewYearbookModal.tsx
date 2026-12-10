@@ -33,6 +33,7 @@ import type {
 } from '../../../shared/crew/types';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { notifyToast } from '../../stores/notificationStore';
@@ -246,6 +247,15 @@ export function CrewYearbookModal({
 
 	const successColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.success : theme.colors.success;
 	const warningColor = colorBlindMode ? COLORBLIND_STATUS_COLORS.warning : theme.colors.warning;
+	const baseSurfaces = [theme.colors.bgMain, theme.colors.bgSidebar, theme.colors.bgActivity];
+	const accentTintSurface = transparentize(theme.colors.accent, theme.colors.bgMain, 0.18);
+	const successText = readableTextOn(successColor, baseSurfaces, AA_CONTRAST);
+	const warningText = readableTextOn(warningColor, baseSurfaces, AA_CONTRAST);
+	const accentText = readableTextOn(
+		theme.colors.accent,
+		[...baseSurfaces, accentTintSurface],
+		AA_CONTRAST
+	);
 
 	const reviewStatCards: StatCardDatum[] = useMemo(() => {
 		if (!review) return [];
@@ -255,7 +265,7 @@ export function CrewYearbookModal({
 				value: review.headline.totalAuditedVv,
 				displayValue: String(review.headline.totalAuditedVv),
 				caption: `${review.headline.verifiedEfforts} verified efforts`,
-				color: theme.colors.accent,
+				color: accentText,
 			},
 			{
 				label: '1st-Pass Gate Rate',
@@ -349,7 +359,7 @@ export function CrewYearbookModal({
 							style={{
 								backgroundColor: theme.colors.accentDim,
 								borderColor: theme.colors.accent,
-								color: theme.colors.accent,
+								color: accentText,
 							}}
 							data-testid="crew-yearbook-redaction-badge"
 						>
@@ -372,7 +382,7 @@ export function CrewYearbookModal({
 							className="text-xs px-3 py-2 rounded border"
 							style={{
 								borderColor: warningColor,
-								color: warningColor,
+								color: warningText,
 								backgroundColor: theme.colors.bgActivity,
 							}}
 							role="alert"
@@ -467,7 +477,7 @@ export function CrewYearbookModal({
 												</span>
 												<span
 													className="shrink-0 font-semibold tabular-nums"
-													style={{ color: successColor }}
+													style={{ color: successText }}
 												>
 													+{c.vvDelivered} VV
 												</span>
@@ -666,7 +676,7 @@ export function CrewYearbookModal({
 											style={{
 												backgroundColor: theme.colors.bgSidebar,
 												borderColor: warningColor,
-												color: warningColor,
+												color: warningText,
 											}}
 											data-testid="crew-blooper-non-vv-badge"
 										>
@@ -764,7 +774,7 @@ export function CrewYearbookModal({
 								style={{
 									backgroundColor: theme.colors.accentDim,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: accentText,
 								}}
 								data-testid="crew-yearbook-export-svg"
 							>

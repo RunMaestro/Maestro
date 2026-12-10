@@ -1244,7 +1244,16 @@ export function CrewChoreographyStage({
 								className="p-1 rounded disabled:opacity-35 cursor-pointer"
 								style={{
 									backgroundColor: isPlaying ? theme.colors.accentDim : 'transparent',
-									color: isPlaying ? theme.colors.accent : theme.colors.textMain,
+									color: isPlaying
+										? readableTextOn(
+												theme.colors.accent,
+												[
+													theme.colors.bgMain,
+													transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+												],
+												AA_CONTRAST
+											)
+										: theme.colors.textMain,
 								}}
 								data-testid="crew-stage-replay-play"
 							>

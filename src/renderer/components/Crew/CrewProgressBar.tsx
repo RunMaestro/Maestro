@@ -32,6 +32,7 @@ import {
 	CrewStatusIcon,
 	getCrewNodeStatusVisual,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	getGateAuditVisual,
 } from './crewTheme';
 
@@ -272,12 +273,20 @@ export function CrewProgressBar({
 
 	const totalWeight = segments.reduce((sum, seg) => sum + Math.max(1, seg.weight), 0) || 1;
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 	const badgeColor =
 		task.gateLedgerBadge === 'BULLETPROOF'
 			? getCrewSemanticColor('success', theme, colorBlindMode)
 			: task.gateLedgerBadge === 'FAULT'
 				? errorColor
 				: getCrewSemanticColor('dim', theme, colorBlindMode);
+	const badgeText =
+		task.gateLedgerBadge === 'BULLETPROOF'
+			? getCrewSemanticTextColor('success', theme, colorBlindMode)
+			: task.gateLedgerBadge === 'FAULT'
+				? errorText
+				: getCrewSemanticTextColor('dim', theme, colorBlindMode);
 
 	const nodesById = useMemo(() => new Map(nodes.map((n) => [n.id, n])), [nodes]);
 
@@ -324,7 +333,7 @@ export function CrewProgressBar({
 							className="inline-flex items-center gap-1 px-2 py-0.5 rounded border text-2xs font-semibold cursor-pointer"
 							style={{
 								borderColor: errorColor,
-								color: errorColor,
+								color: errorText,
 								backgroundColor: theme.colors.bgMain,
 							}}
 							title="Click to inspect faults and resolve them"
@@ -348,7 +357,7 @@ export function CrewProgressBar({
 							className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-2xs font-semibold"
 							style={{
 								borderColor: badgeColor,
-								color: badgeColor,
+								color: badgeText,
 								backgroundColor: theme.colors.bgMain,
 							}}
 							title="Breach & Gate Ledger verification seal"
@@ -426,11 +435,12 @@ export function CrewProgressBar({
 								key={seg.nodeId}
 								type="button"
 								onClick={() => onSelectNode?.(seg.nodeId)}
-								className="h-full transition-opacity hover:opacity-90 focus-visible:outline-none"
+								className="h-full transition-opacity hover:opacity-90 focus-visible:outline-2 focus-visible:outline-offset-1"
 								style={{
 									width: `${widthPct}%`,
 									backgroundColor: fillColor,
 									opacity: seg.status === 'queued' ? 0.55 : 0.9,
+									outlineColor: theme.colors.accent,
 								}}
 								title={`${seg.label}: ${visual.label} (${Math.round(seg.completionPct)}%)`}
 								aria-label={`${seg.label}: ${visual.label}, ${Math.round(seg.completionPct)}%`}
@@ -515,7 +525,7 @@ export function CrewProgressBar({
 					<div className="flex items-center justify-between gap-2">
 						<div
 							className="inline-flex items-center gap-1.5 text-xs font-semibold"
-							style={{ color: errorColor }}
+							style={{ color: errorText }}
 						>
 							<AlertTriangle className="w-3.5 h-3.5 shrink-0" aria-hidden="true" />
 							<span>
@@ -567,7 +577,7 @@ export function CrewProgressBar({
 													style={{
 														backgroundColor: theme.colors.bgActivity,
 														borderColor: theme.colors.border,
-														color: theme.colors.accent,
+														color: accentText,
 													}}
 													data-testid={`crew-fault-focus-${nid}`}
 												>
@@ -684,9 +694,20 @@ export function CrewProgressBar({
 									return (
 										<tr
 											key={node.id}
-											className="border-b last:border-b-0 cursor-pointer hover:opacity-95"
-											style={{ borderColor: theme.colors.border }}
+											tabIndex={0}
+											role="button"
+											className="border-b last:border-b-0 cursor-pointer hover:opacity-95 focus-visible:outline-2 focus-visible:outline-offset-[-2px]"
+											style={{
+												borderColor: theme.colors.border,
+												outlineColor: theme.colors.accent,
+											}}
 											onClick={() => onSelectNode?.(node.id)}
+											onKeyDown={(e) => {
+												if (e.key === 'Enter' || e.key === ' ') {
+													e.preventDefault();
+													onSelectNode?.(node.id);
+												}
+											}}
 										>
 											<td className="py-1.5 px-2">
 												<div className="font-medium" style={{ color: theme.colors.textMain }}>
@@ -715,7 +736,9 @@ export function CrewProgressBar({
 												className="py-1.5 px-2 font-mono text-2xs"
 												style={{ color: theme.colors.textDim }}
 											>
-												{node.ownedPaths.length > 0 ? node.ownedPaths.slice(0, 2).join(', ') : '--'}
+												{node.ownedPaths.length > 0
+													? `${node.ownedPaths.slice(0, 2).join(', ')}${node.ownedPaths.length > 2 ? ` (+${node.ownedPaths.length - 2} more)` : ''}`
+													: '--'}
 											</td>
 											<td
 												className="py-1.5 px-2 text-right tabular-nums font-medium"

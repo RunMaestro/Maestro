@@ -87,6 +87,28 @@ export function getCrewSemanticColor(
 	}
 }
 
+/**
+ * Resolve a WCAG AA (`>= 4.5:1`) readable foreground text color for a semantic tone
+ * across all Maestro dark/light themes and colorblind mode.
+ */
+export function getCrewSemanticTextColor(
+	tone: 'success' | 'warning' | 'error' | 'accent' | 'dim',
+	theme: Theme,
+	colorBlindMode: boolean,
+	surfaces?: readonly string[]
+): string {
+	const raw = getCrewSemanticColor(tone, theme, colorBlindMode);
+	const defaultSurfaces = [
+		theme.colors.bgMain,
+		theme.colors.bgSidebar,
+		theme.colors.bgActivity,
+		...(tone === 'dim' ? [] : [transparentize(raw, theme.colors.bgMain, 0.18)]),
+		...(tone === 'accent' ? [transparentize(theme.colors.accent, theme.colors.bgMain, 0.18)] : []),
+	];
+	const targetSurfaces = surfaces && surfaces.length > 0 ? [...surfaces] : defaultSurfaces;
+	return readableTextOn(raw, targetSurfaces, AA_CONTRAST);
+}
+
 export type CrewPersonaGlyphKind =
 	| 'star'
 	| 'diamond'
@@ -232,7 +254,7 @@ export function getCrewPersonaTokens(
 	const border = transparentize(solid, theme.colors.border, 0.55);
 	const text = readableTextOn(
 		solid,
-		[theme.colors.bgMain, theme.colors.bgSidebar, tint],
+		[theme.colors.bgMain, theme.colors.bgSidebar, theme.colors.bgActivity, tint],
 		AA_CONTRAST
 	);
 	const glyph = PERSONA_GLYPHS[rawSlot % PERSONA_GLYPHS.length];
@@ -281,7 +303,7 @@ export function getCrewNodeStatusVisual(
 		case 'verified':
 			return {
 				tone: 'success',
-				color: getCrewSemanticColor('success', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('success', theme, colorBlindMode),
 				label: 'Done · Passed',
 				tooltip: 'Assigned task slice finished and passed its verification gate',
 			};
@@ -289,14 +311,14 @@ export function getCrewNodeStatusVisual(
 		case 'dispatched':
 			return {
 				tone: 'warning',
-				color: getCrewSemanticColor('warning', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('warning', theme, colorBlindMode),
 				label: status === 'dispatched' ? 'Dispatched' : 'Working',
 				tooltip: 'Actively executing an assigned task slice',
 			};
 		case 'in_review':
 			return {
 				tone: 'accent',
-				color: getCrewSemanticColor('accent', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
 				label: 'Reviewing Work',
 				tooltip: 'Actively reviewing output or running a verification gate',
 			};
@@ -305,7 +327,7 @@ export function getCrewNodeStatusVisual(
 		case 'failed':
 			return {
 				tone: 'error',
-				color: getCrewSemanticColor('error', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('error', theme, colorBlindMode),
 				label:
 					status === 'changes_requested' ? 'Revising' : status === 'blocked' ? 'Blocked' : 'Failed',
 				tooltip:
@@ -319,7 +341,7 @@ export function getCrewNodeStatusVisual(
 		default:
 			return {
 				tone: 'dim',
-				color: getCrewSemanticColor('dim', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('dim', theme, colorBlindMode),
 				label: 'Queued',
 				tooltip: 'Waiting for upstream dependencies before starting',
 			};
@@ -336,35 +358,35 @@ export function getCrewEngagementVisual(
 		case 'engaged':
 			return {
 				tone: 'warning',
-				color: getCrewSemanticColor('warning', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('warning', theme, colorBlindMode),
 				label: 'Working',
 				tooltip: 'Actively running a task right now',
 			};
 		case 'verifying':
 			return {
 				tone: 'accent',
-				color: getCrewSemanticColor('accent', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('accent', theme, colorBlindMode),
 				label: 'Reviewing Work',
 				tooltip: 'Actively reviewing output or running a verification gate',
 			};
 		case 'blocked':
 			return {
 				tone: 'error',
-				color: getCrewSemanticColor('error', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('error', theme, colorBlindMode),
 				label: 'Blocked',
 				tooltip: 'Waiting on a blocker or human decision',
 			};
 		case 'hired':
 			return {
 				tone: 'success',
-				color: getCrewSemanticColor('success', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('success', theme, colorBlindMode),
 				label: 'Available',
 				tooltip: 'On your hired Crew roster and ready for work',
 			};
 		case 'benched':
 			return {
 				tone: 'dim',
-				color: getCrewSemanticColor('dim', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('dim', theme, colorBlindMode),
 				label: 'Benched',
 				tooltip: 'Paused from automatic squad selection',
 			};
@@ -372,7 +394,7 @@ export function getCrewEngagementVisual(
 		default:
 			return {
 				tone: 'dim',
-				color: getCrewSemanticColor('dim', theme, colorBlindMode),
+				color: getCrewSemanticTextColor('dim', theme, colorBlindMode),
 				label: 'Available',
 				tooltip: 'On your Crew roster and ready, not currently running a task',
 			};
@@ -395,7 +417,11 @@ export function CrewStatusIcon({
 		return <CheckCircle2 className={className} style={{ color }} aria-hidden="true" />;
 	if (tone === 'warning') {
 		return spinning ? (
-			<Loader2 className={`${className} animate-spin`} style={{ color }} aria-hidden="true" />
+			<Loader2
+				className={`${className} motion-safe:animate-spin`}
+				style={{ color }}
+				aria-hidden="true"
+			/>
 		) : (
 			<Clock className={className} style={{ color }} aria-hidden="true" />
 		);
@@ -454,20 +480,20 @@ export function getGateAuditVisual(
 	if (state === 'pass') {
 		return {
 			tone: 'success',
-			color: getCrewSemanticColor('success', theme, colorBlindMode),
+			color: getCrewSemanticTextColor('success', theme, colorBlindMode),
 			label: 'Pass',
 		};
 	}
 	if (state === 'fail') {
 		return {
 			tone: 'error',
-			color: getCrewSemanticColor('error', theme, colorBlindMode),
+			color: getCrewSemanticTextColor('error', theme, colorBlindMode),
 			label: 'Fail',
 		};
 	}
 	return {
 		tone: 'dim',
-		color: getCrewSemanticColor('dim', theme, colorBlindMode),
+		color: getCrewSemanticTextColor('dim', theme, colorBlindMode),
 		label: 'Unknown',
 	};
 }

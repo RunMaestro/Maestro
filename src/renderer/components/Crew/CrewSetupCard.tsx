@@ -50,7 +50,11 @@ import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
-import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
 
 const CREW_SETUP_PRESET_LABELS: Record<CrewSetupPreset, { label: string; shortLabel?: string }> = {
 	all: { label: 'All 15 Personas (Default)', shortLabel: 'All 15' },
@@ -237,6 +241,9 @@ export function CrewSetupCard({
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
 
 	const isPartiallyInstalled = Boolean(
 		readiness &&
@@ -350,7 +357,7 @@ export function CrewSetupCard({
 								style={{ color: errorColor }}
 								aria-hidden="true"
 							/>
-							<span className="break-words" style={{ color: errorColor }}>
+							<span className="break-words" style={{ color: errorText }}>
 								{sanitizeBoardDisplayText(error)}
 							</span>
 						</div>
@@ -437,7 +444,7 @@ export function CrewSetupCard({
 							data-testid="crew-setup-refresh-btn"
 						>
 							<RefreshCw
-								className={`w-3 h-3 ${loading ? 'animate-spin' : ''}`}
+								className={`w-3 h-3 ${loading ? 'motion-safe:animate-spin' : ''}`}
 								aria-hidden="true"
 							/>
 							Re-check
@@ -472,7 +479,7 @@ export function CrewSetupCard({
 					role="alert"
 					data-testid="crew-setup-error"
 				>
-					<div className="font-semibold break-words" style={{ color: errorColor }}>
+					<div className="font-semibold break-words" style={{ color: errorText }}>
 						{sanitizeBoardDisplayText(error)}
 					</div>
 					<div className="text-2xs" style={{ color: theme.colors.textDim }}>
@@ -606,7 +613,7 @@ export function CrewSetupCard({
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: errorColor,
-								color: errorColor,
+								color: errorText,
 							}}
 							data-testid="crew-setup-cancel-btn"
 						>
@@ -666,7 +673,7 @@ export function CrewSetupCard({
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										borderColor: item.required ? warningColor : theme.colors.border,
-										color: item.required ? warningColor : theme.colors.textDim,
+										color: item.required ? warningText : theme.colors.textDim,
 									}}
 								>
 									{item.required ? 'Required' : 'Recommended'}
@@ -808,7 +815,7 @@ export function CrewSetupCard({
 											onChange={() => toggleHarness(harnessId)}
 										/>
 										<span>{harnessId}</span>
-										{status?.detected && <span style={{ color: successColor }}>(detected)</span>}
+										{status?.detected && <span style={{ color: successText }}>(detected)</span>}
 									</label>
 								);
 							})}

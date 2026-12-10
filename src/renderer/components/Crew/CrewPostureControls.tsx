@@ -21,7 +21,7 @@ import type {
 import type { CrewPostureSetRequest } from '../../../shared/crew/ipc';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { Spinner } from '../ui/Spinner';
-import { getCrewSemanticColor } from './crewTheme';
+import { getCrewSemanticColor, getCrewSemanticTextColor } from './crewTheme';
 
 export interface CrewPostureControlsProps {
 	theme: Theme;
@@ -168,7 +168,8 @@ export function CrewPostureControls({
 
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
-	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
+	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
+	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
 
 	const confirmationBlocks = (
 		<>
@@ -352,7 +353,7 @@ export function CrewPostureControls({
 						{confirmationBlocks}
 
 						{error && (
-							<div className="text-2xs" style={{ color: errorColor }}>
+							<div className="text-2xs" style={{ color: errorText }}>
 								{error}
 							</div>
 						)}
@@ -384,7 +385,7 @@ export function CrewPostureControls({
 				<div className="flex items-center gap-1.5 text-2xs" style={{ color: theme.colors.textDim }}>
 					{saving && <Spinner size={12} />}
 					{savedFlash && (
-						<span className="inline-flex items-center gap-1" style={{ color: successColor }}>
+						<span className="inline-flex items-center gap-1" style={{ color: successText }}>
 							<Check className="w-3 h-3" aria-hidden="true" />
 							Saved
 						</span>
@@ -426,7 +427,7 @@ export function CrewPostureControls({
 			{confirmationBlocks}
 
 			{error && (
-				<div className="text-2xs" style={{ color: errorColor }}>
+				<div className="text-2xs" style={{ color: errorText }}>
 					{error}
 				</div>
 			)}

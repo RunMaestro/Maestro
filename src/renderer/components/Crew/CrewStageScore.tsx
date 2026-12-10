@@ -319,8 +319,10 @@ export function CrewStageScore({
 	};
 
 	const coordinator =
+		fullModel.allParticipants.find((p) => p.isCoordinator && p.personaId === 'headhoncho') ??
 		fullModel.allParticipants.find((p) => p.isCoordinator) ??
 		fullModel.allParticipants.find((p) => p.personaId === 'headhoncho') ??
+		fullModel.allParticipants.find((p) => !p.isVerifier) ??
 		visibleStaves[0] ??
 		null;
 	const coordTokens = getCrewPersonaTokens(
@@ -336,7 +338,8 @@ export function CrewStageScore({
 
 	return (
 		<div
-			className="relative outline-none"
+			className="relative focus-visible:outline-2 focus-visible:outline-offset-2"
+			style={{ outlineColor: theme.colors.accent }}
 			tabIndex={0}
 			onKeyDown={handleKeyDown}
 			aria-label="Living Score timeline (use Left and Right arrow keys to step noteheads)"

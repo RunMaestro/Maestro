@@ -605,4 +605,50 @@ describe('Phase 7 UI: GitDiffViewer Attribution, Quadrant, Chemistry & Trophy Ca
 			'ledger:stat:99'
 		);
 	});
+
+	it('activates clickable table rows with Enter and Space in CrewEfficiencyQuadrant and CrewChemistryMatrix (AUDIT-05-03)', () => {
+		const onSelectPersona = vi.fn();
+		const { unmount } = render(
+			<CrewEfficiencyQuadrant
+				theme={mockTheme}
+				colorBlindMode={true}
+				report={makeQuadrantReport()}
+				horizon="1m"
+				onHorizonChange={vi.fn()}
+				workspaceScope="all"
+				onWorkspaceScopeChange={vi.fn()}
+				onSelectPersona={onSelectPersona}
+			/>
+		);
+
+		fireEvent.click(screen.getByRole('radio', { name: /table/i }));
+		const effTable = screen.getByTestId('crew-quadrant-table');
+		const firstEffRow = effTable.querySelector('tbody tr');
+		expect(firstEffRow).not.toBeNull();
+		expect(firstEffRow?.getAttribute('tabindex')).toBe('0');
+		fireEvent.keyDown(firstEffRow!, { key: 'Enter' });
+		fireEvent.keyDown(firstEffRow!, { key: ' ' });
+		expect(onSelectPersona).toHaveBeenCalledTimes(2);
+		unmount();
+
+		render(
+			<CrewChemistryMatrix
+				theme={mockTheme}
+				colorBlindMode={true}
+				report={makeChemistryReport()}
+				horizon="1m"
+				onHorizonChange={vi.fn()}
+				workspaceScope="all"
+				onWorkspaceScopeChange={vi.fn()}
+				banterEnabled={true}
+			/>
+		);
+		fireEvent.click(screen.getByRole('radio', { name: /table/i }));
+		const chemTable = screen.getByTestId('crew-chemistry-table');
+		const firstChemRow = chemTable.querySelector('tbody tr');
+		expect(firstChemRow).not.toBeNull();
+		expect(firstChemRow?.getAttribute('tabindex')).toBe('0');
+		fireEvent.keyDown(firstChemRow!, { key: 'Enter' });
+		expect(screen.getByTestId('crew-chemistry-pair-drawer')).toBeTruthy();
+	});
 });

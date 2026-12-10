@@ -63,8 +63,10 @@ import {
 	CrewAvatar,
 	CrewStatusIcon,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { transparentize } from '../../../shared/colorContrast';
 import {
 	detectSessionOperatingPersonas,
 	detectTabOperatingPersonas,
@@ -355,7 +357,7 @@ export function CrewLiveSessionsPanel({
 		}
 	}, [selectedLiveSessionId, setCurrentSessionTab]);
 
-	const rosterById = useMemo(() => new Map(roster.map((p) => [p.id, p])), [roster]);
+	const rosterById = useMemo(() => new Map(roster.map((p) => [p.id.toLowerCase(), p])), [roster]);
 
 	const toggleToolExpanded = useCallback((toolId: string) => {
 		setExpandedToolIds((prev) => {
@@ -473,6 +475,13 @@ export function CrewLiveSessionsPanel({
 		return null;
 	}
 
+	const accentTextColor = getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+		theme.colors.bgMain,
+		theme.colors.bgSidebar,
+		theme.colors.bgActivity,
+		transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+	]);
+
 	// =========================================================================
 	// Level 2: Session Drill-Down View (Operating Personas, Agents, Commands)
 	// =========================================================================
@@ -481,6 +490,7 @@ export function CrewLiveSessionsPanel({
 		const displayName = sanitizeBoardDisplayText(session.name);
 		const workspaceName = getBasename(session.cwd || session.projectRoot || '') || 'Workspace';
 		const statusColor = getCrewSemanticColor(summary.tone, theme, colorBlindMode);
+		const statusTextColor = getCrewSemanticTextColor(summary.tone, theme, colorBlindMode);
 		const elapsedText = summary.isActive
 			? formatElapsedDurationMs(summary.thinkingStartTime, nowMs)
 			: null;
@@ -554,14 +564,14 @@ export function CrewLiveSessionsPanel({
 								style={{
 									backgroundColor: theme.colors.bgMain,
 									borderColor: statusColor,
-									color: statusColor,
+									color: statusTextColor,
 								}}
 								data-testid="crew-live-detail-status"
 							>
 								<CrewStatusIcon
 									tone={summary.tone}
 									spinning={summary.isActive && !paused}
-									color={statusColor}
+									color={statusTextColor}
 									className="w-2.5 h-2.5"
 								/>
 								<span>{summary.label}</span>
@@ -663,8 +673,8 @@ export function CrewLiveSessionsPanel({
 				{(() => {
 					const activeRosterMembersCount =
 						summary.operatingPersonas.filter((p) => p.isWorking).length || summary.busyTabCount;
-					const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
-					const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+					const errorColor = getCrewSemanticTextColor('error', theme, colorBlindMode);
+					const warningColor = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 					const sessionTabs: Array<{
 						id: CrewSessionSubTab;
 						label: string;
@@ -678,7 +688,7 @@ export function CrewLiveSessionsPanel({
 							icon: Users,
 							badge:
 								activeRosterMembersCount > 0 ? `${activeRosterMembersCount} active` : undefined,
-							badgeColor: theme.colors.accent,
+							badgeColor: accentTextColor,
 						},
 						{
 							id: 'agents',
@@ -735,7 +745,7 @@ export function CrewLiveSessionsPanel({
 										style={{
 											backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgMain,
 											borderColor: isSelected ? theme.colors.accent : theme.colors.border,
-											color: isSelected ? theme.colors.accent : theme.colors.textMain,
+											color: isSelected ? accentTextColor : theme.colors.textMain,
 										}}
 										data-testid={`crew-session-tab-${tabItem.id}`}
 									>
@@ -796,7 +806,7 @@ export function CrewLiveSessionsPanel({
 								{summary.queuedCount > 0 && (
 									<span
 										className="inline-flex items-center gap-1 font-medium"
-										style={{ color: getCrewSemanticColor('warning', theme, colorBlindMode) }}
+										style={{ color: getCrewSemanticTextColor('warning', theme, colorBlindMode) }}
 									>
 										<ListOrdered className="w-3 h-3" aria-hidden="true" />
 										{summary.queuedCount} queued
@@ -855,6 +865,11 @@ export function CrewLiveSessionsPanel({
 													? 'warning'
 													: 'dim';
 										const tabStatusColor = getCrewSemanticColor(tabTone, theme, colorBlindMode);
+										const tabStatusTextColor = getCrewSemanticTextColor(
+											tabTone,
+											theme,
+											colorBlindMode
+										);
 										const tabElapsed = isTabBusy
 											? formatElapsedDurationMs(
 													tab.thinkingStartTime ?? session.thinkingStartTime,
@@ -896,7 +911,7 @@ export function CrewLiveSessionsPanel({
 																	className="inline-flex items-center gap-1 text-2xs font-medium px-1.5 py-0.5 rounded border"
 																	style={{
 																		borderColor: tabStatusColor,
-																		color: tabStatusColor,
+																		color: tabStatusTextColor,
 																		backgroundColor: theme.colors.bgSidebar,
 																	}}
 																	data-testid={`crew-live-tab-status-${tab.id}`}
@@ -904,7 +919,7 @@ export function CrewLiveSessionsPanel({
 																	<CrewStatusIcon
 																		tone={tabTone}
 																		spinning={isTabBusy && !paused}
-																		color={tabStatusColor}
+																		color={tabStatusTextColor}
 																		className="w-2.5 h-2.5"
 																	/>
 																	<span>
@@ -944,7 +959,7 @@ export function CrewLiveSessionsPanel({
 																		style={{
 																			backgroundColor: theme.colors.accentDim,
 																			borderColor: theme.colors.accent,
-																			color: theme.colors.accent,
+																			color: accentTextColor,
 																		}}
 																		data-testid={`crew-live-tab-badge-${tab.id}`}
 																	>
@@ -958,7 +973,7 @@ export function CrewLiveSessionsPanel({
 															{tabPersonas.length > 0 && (
 																<div className="flex flex-wrap items-center gap-1 pt-0.5">
 																	{tabPersonas.map((p) => {
-																		const prof = rosterById.get(p.personaId);
+																		const prof = rosterById.get(p.personaId.toLowerCase());
 																		return (
 																			<span
 																				key={p.personaId}
@@ -1098,7 +1113,7 @@ export function CrewLiveSessionsPanel({
 																					/>
 																				) : (
 																					<Loader2
-																						className={`w-3 h-3 shrink-0 ${paused ? '' : 'animate-spin'}`}
+																						className={`w-3 h-3 shrink-0 ${paused ? '' : 'motion-safe:animate-spin'}`}
 																						style={{ color: evColor }}
 																						aria-hidden="true"
 																					/>
@@ -1209,7 +1224,7 @@ export function CrewLiveSessionsPanel({
 															<div
 																className="text-2xs font-semibold uppercase tracking-wide"
 																style={{
-																	color: getCrewSemanticColor('warning', theme, colorBlindMode),
+																	color: getCrewSemanticTextColor('warning', theme, colorBlindMode),
 																}}
 															>
 																Queued ({queuedItems.length})
@@ -1233,6 +1248,14 @@ export function CrewLiveSessionsPanel({
 																		</li>
 																	);
 																})}
+																{queuedItems.length > 3 && (
+																	<li
+																		className="text-2xs italic pl-4"
+																		style={{ color: theme.colors.textDim }}
+																	>
+																		+{queuedItems.length - 3} more queued
+																	</li>
+																)}
 															</ul>
 														</div>
 													)}
@@ -1336,7 +1359,7 @@ export function CrewLiveSessionsPanel({
 							backgroundColor:
 								activeSessionCount > 0 ? theme.colors.accentDim : theme.colors.bgMain,
 							borderColor: activeSessionCount > 0 ? theme.colors.accent : theme.colors.border,
-							color: activeSessionCount > 0 ? theme.colors.accent : theme.colors.textDim,
+							color: activeSessionCount > 0 ? accentTextColor : theme.colors.textDim,
 						}}
 						data-testid="crew-live-sessions-count"
 					>
@@ -1348,7 +1371,7 @@ export function CrewLiveSessionsPanel({
 						</span>
 					)}
 					{totalAutoRuns > 0 && (
-						<span className="text-2xs tabular-nums" style={{ color: theme.colors.accent }}>
+						<span className="text-2xs tabular-nums" style={{ color: accentTextColor }}>
 							{totalAutoRuns} Auto Run{totalAutoRuns === 1 ? '' : 's'}
 						</span>
 					)}
@@ -1370,7 +1393,7 @@ export function CrewLiveSessionsPanel({
 							className="px-2 py-0.5 rounded text-2xs font-medium"
 							style={{
 								backgroundColor: filterMode === 'all' ? theme.colors.accentDim : 'transparent',
-								color: filterMode === 'all' ? theme.colors.accent : theme.colors.textDim,
+								color: filterMode === 'all' ? accentTextColor : theme.colors.textDim,
 							}}
 							data-testid="crew-live-sessions-filter-all"
 						>
@@ -1382,7 +1405,7 @@ export function CrewLiveSessionsPanel({
 							className="px-2 py-0.5 rounded text-2xs font-medium"
 							style={{
 								backgroundColor: filterMode === 'active' ? theme.colors.accentDim : 'transparent',
-								color: filterMode === 'active' ? theme.colors.accent : theme.colors.textDim,
+								color: filterMode === 'active' ? accentTextColor : theme.colors.textDim,
 							}}
 							data-testid="crew-live-sessions-filter-active"
 						>
@@ -1423,7 +1446,7 @@ export function CrewLiveSessionsPanel({
 							type="button"
 							onClick={() => setFilterMode('all')}
 							className="text-2xs font-medium hover:underline shrink-0"
-							style={{ color: theme.colors.accent }}
+							style={{ color: accentTextColor }}
 						>
 							Show all sessions
 						</button>
@@ -1436,6 +1459,7 @@ export function CrewLiveSessionsPanel({
 						const workspaceName =
 							getBasename(session.cwd || session.projectRoot || '') || 'Workspace';
 						const statusColor = getCrewSemanticColor(summary.tone, theme, colorBlindMode);
+						const statusTextColor = getCrewSemanticTextColor(summary.tone, theme, colorBlindMode);
 						const elapsedText = summary.isActive
 							? formatElapsedDurationMs(summary.thinkingStartTime, nowMs)
 							: null;
@@ -1500,14 +1524,14 @@ export function CrewLiveSessionsPanel({
 										style={{
 											backgroundColor: theme.colors.bgSidebar,
 											borderColor: statusColor,
-											color: statusColor,
+											color: statusTextColor,
 										}}
 										data-testid={`crew-live-session-status-${session.id}`}
 									>
 										<CrewStatusIcon
 											tone={summary.tone}
 											spinning={summary.isActive && !paused}
-											color={statusColor}
+											color={statusTextColor}
 											className="w-2.5 h-2.5"
 										/>
 										<span>{summary.label}</span>
@@ -1535,7 +1559,7 @@ export function CrewLiveSessionsPanel({
 										data-testid={`crew-live-session-personas-${session.id}`}
 									>
 										{summary.operatingPersonas.slice(0, 4).map((op) => {
-											const prof = rosterById.get(op.personaId);
+											const prof = rosterById.get(op.personaId.toLowerCase());
 											return (
 												<span
 													key={op.personaId}
@@ -1585,7 +1609,7 @@ export function CrewLiveSessionsPanel({
 												style={{
 													backgroundColor: theme.colors.accentDim,
 													borderColor: theme.colors.accent,
-													color: theme.colors.accent,
+													color: accentTextColor,
 												}}
 											>
 												<Sparkles className="w-2.5 h-2.5" aria-hidden="true" />
@@ -1623,7 +1647,7 @@ export function CrewLiveSessionsPanel({
 										</button>
 										<span
 											className="inline-flex items-center gap-0.5 text-2xs font-medium"
-											style={{ color: theme.colors.accent }}
+											style={{ color: accentTextColor }}
 										>
 											Inspect
 											<ChevronRight className="w-3 h-3" aria-hidden="true" />

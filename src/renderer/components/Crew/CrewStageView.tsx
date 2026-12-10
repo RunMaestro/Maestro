@@ -65,9 +65,11 @@ import {
 	getCrewNodeStatusVisual,
 	getCrewPersonaTokens,
 	getCrewSemanticColor,
+	getCrewSemanticTextColor,
 	getPersonaSubtitle,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import { transparentize } from '../../../shared/colorContrast';
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
 
 export type CrewTopStageTab = 'sessions' | 'roster' | 'workflow' | 'board';
@@ -156,6 +158,14 @@ export function CrewStageView({
 	const [playbookNameModalOpen, setPlaybookNameModalOpen] = useState(false);
 	const [draftPlaybookPreview, setDraftPlaybookPreview] =
 		useState<CrewPlaybookExportReceipt | null>(null);
+	const [showAllTasks, setShowAllTasks] = useState(false);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode, [
+		theme.colors.bgMain,
+		theme.colors.bgSidebar,
+		theme.colors.bgActivity,
+		transparentize(theme.colors.accent, theme.colors.bgMain, 0.18),
+	]);
+	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const [pendingPlaybookName, setPendingPlaybookName] = useState<string>('');
 	const [exportingPlaybook, setExportingPlaybook] = useState(false);
 
@@ -522,31 +532,48 @@ export function CrewStageView({
 								style={{
 									backgroundColor: theme.colors.bgActivity,
 									borderColor: theme.colors.accent,
-									color: theme.colors.accent,
+									color: accentText,
 								}}
 							>
 								<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
 								Sandboxed Sample Run Preview (read-only, never writes to local stats)
 							</span>
 						) : (
-							effectiveTasks.slice(0, 6).map((t) => {
-								const isActive = t.taskId === activeTask?.taskId;
-								return (
+							<>
+								{(showAllTasks ? effectiveTasks : effectiveTasks.slice(0, 6)).map((t) => {
+									const isActive = t.taskId === activeTask?.taskId;
+									return (
+										<button
+											key={t.taskId}
+											type="button"
+											onClick={() => setSelectedTaskId(t.taskId)}
+											className="px-2.5 py-1 rounded border text-xs truncate max-w-[260px]"
+											style={{
+												backgroundColor: isActive ? theme.colors.accentDim : theme.colors.bgSidebar,
+												borderColor: isActive ? theme.colors.accent : theme.colors.border,
+												color: isActive ? accentText : theme.colors.textMain,
+											}}
+										>
+											{t.title}
+										</button>
+									);
+								})}
+								{effectiveTasks.length > 6 && (
 									<button
-										key={t.taskId}
 										type="button"
-										onClick={() => setSelectedTaskId(t.taskId)}
-										className="px-2.5 py-1 rounded border text-xs truncate max-w-[260px]"
+										onClick={() => setShowAllTasks((prev) => !prev)}
+										className="px-2 py-1 rounded border text-2xs font-medium cursor-pointer"
 										style={{
-											backgroundColor: isActive ? theme.colors.accentDim : theme.colors.bgSidebar,
-											borderColor: isActive ? theme.colors.accent : theme.colors.border,
-											color: isActive ? theme.colors.accent : theme.colors.textMain,
+											backgroundColor: theme.colors.bgActivity,
+											borderColor: theme.colors.border,
+											color: accentText,
 										}}
+										data-testid="crew-stage-tasks-show-more"
 									>
-										{t.title}
+										{showAllTasks ? 'Show fewer' : `+${effectiveTasks.length - 6} more`}
 									</button>
-								);
-							})
+								)}
+							</>
 						)}
 					</div>
 					{sampleRunActive && (
@@ -603,7 +630,7 @@ export function CrewStageView({
 									style={{
 										backgroundColor: theme.colors.accentDim,
 										borderColor: theme.colors.accent,
-										color: theme.colors.accent,
+										color: accentText,
 									}}
 									data-testid="crew-save-dag-playbook-btn"
 								>
@@ -632,7 +659,7 @@ export function CrewStageView({
 									/>
 									<span
 										className="text-xs font-bold uppercase tracking-wide"
-										style={{ color: theme.colors.warning }}
+										style={{ color: warningText }}
 									>
 										{draftPlaybookPreview.untrustedBanner || PLAYBOOK_UNTRUSTED_HEADER}
 									</span>
@@ -667,7 +694,7 @@ export function CrewStageView({
 											color: theme.colors.textMain,
 										}}
 									>
-										<div className="font-semibold mb-1" style={{ color: theme.colors.accent }}>
+										<div className="font-semibold mb-1" style={{ color: accentText }}>
 											{file.relativePath} ({file.taskCount} tasks)
 										</div>
 										{file.previewMarkdown}
@@ -725,7 +752,7 @@ export function CrewStageView({
 									style={{
 										backgroundColor: theme.colors.accentDim,
 										borderColor: theme.colors.accent,
-										color: theme.colors.accent,
+										color: accentText,
 									}}
 									data-testid="crew-confirm-save-draft-playbook-btn"
 								>
@@ -1044,7 +1071,7 @@ export function CrewStageView({
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.accent,
-								color: theme.colors.accent,
+								color: accentText,
 							}}
 						>
 							Persona: {boardPersonaFilter}
@@ -1290,7 +1317,7 @@ export function CrewStageView({
 									? theme.colors.accentDim
 									: theme.colors.bgActivity,
 								borderColor: !isViewingHostedPeer ? theme.colors.accent : theme.colors.border,
-								color: !isViewingHostedPeer ? theme.colors.accent : theme.colors.textDim,
+								color: !isViewingHostedPeer ? accentText : theme.colors.textDim,
 							}}
 							data-testid="crew-source-local-btn"
 						>
@@ -1298,11 +1325,13 @@ export function CrewStageView({
 						</button>
 						{federationPeers.map((peer) => {
 							const isSelected = selectedPeerId === peer.peerId;
-							const toneColor = peer.offline
-								? getCrewSemanticColor('error', theme, colorBlindMode)
+							const tone: 'error' | 'warning' | 'accent' = peer.offline
+								? 'error'
 								: peer.stale
-									? getCrewSemanticColor('warning', theme, colorBlindMode)
-									: theme.colors.accent;
+									? 'warning'
+									: 'accent';
+							const toneColor = getCrewSemanticColor(tone, theme, colorBlindMode);
+							const toneTextColor = getCrewSemanticTextColor(tone, theme, colorBlindMode);
 							return (
 								<button
 									key={peer.peerId}
@@ -1312,7 +1341,7 @@ export function CrewStageView({
 									style={{
 										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgActivity,
 										borderColor: isSelected ? toneColor : theme.colors.border,
-										color: toneColor,
+										color: toneTextColor,
 									}}
 									title={`Hosted on ${peer.hostLabel} (read-only mirror)`}
 									data-testid={`crew-hosted-peer-pill-${peer.peerId}`}
@@ -1409,7 +1438,7 @@ export function CrewStageView({
 									style={{
 										backgroundColor: isSelected ? theme.colors.accentDim : theme.colors.bgSidebar,
 										borderColor: isSelected ? theme.colors.accent : theme.colors.border,
-										color: isSelected ? theme.colors.accent : theme.colors.textMain,
+										color: isSelected ? accentText : theme.colors.textMain,
 									}}
 									data-testid={`crew-stage-tab-${tabItem.id}`}
 								>
