@@ -78,6 +78,7 @@ import { CrewModelCapabilityRadar } from './CrewModelCapabilityRadar';
 import { CrewModelWorkTypeTracks } from './CrewModelWorkTypeTracks';
 import { CrewModelEfficacyMatrix } from './CrewModelEfficacyMatrix';
 import { CrewModelParetoScatter } from './CrewModelParetoScatter';
+import { CrewModelOrchestrationView } from './CrewModelOrchestrationView';
 
 export {
 	CrewModelProviderGlyph,
@@ -581,7 +582,7 @@ export function CrewModelEfficacyView({
 						type="button"
 						onClick={() => setGroupVersions(!groupVersions)}
 						aria-pressed={!groupVersions}
-						className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+						className="inline-flex items-center gap-1.5 rounded border px-2.5 py-1 text-xs font-medium motion-safe:transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
 						style={{
 							backgroundColor: theme.colors.bgActivity,
 							borderColor: theme.colors.border,
@@ -604,7 +605,7 @@ export function CrewModelEfficacyView({
 						type="button"
 						onClick={handleToggleTuning}
 						aria-pressed={drawer?.kind === 'tuning'}
-						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+						className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs font-semibold motion-safe:transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
 						style={{
 							backgroundColor:
 								actionableTuningCount > 0 || drawer?.kind === 'tuning'
@@ -669,7 +670,7 @@ export function CrewModelEfficacyView({
 					<button
 						type="button"
 						onClick={() => void loadModelEfficacy()}
-						className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-2xs font-semibold"
+						className="inline-flex items-center gap-1 rounded border px-2 py-0.5 text-2xs font-semibold focus-visible:outline-2 focus-visible:outline-offset-2"
 						style={{
 							backgroundColor: theme.colors.bgMain,
 							borderColor: errorColor,
@@ -923,7 +924,7 @@ export function CrewModelEfficacyView({
 									aria-label={
 										quickPickExpanded ? 'Collapse Quick Pick details' : 'Expand Quick Pick details'
 									}
-									className="inline-flex items-center justify-center w-6 h-6 rounded border text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+									className="inline-flex items-center justify-center w-6 h-6 rounded border text-xs motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 									style={{
 										backgroundColor: theme.colors.bgActivity,
 										borderColor: theme.colors.border,
@@ -953,7 +954,7 @@ export function CrewModelEfficacyView({
 										type="button"
 										onClick={() => setSelectedBucketId('all')}
 										aria-pressed={selectedBucketId === 'all'}
-										className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+										className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium motion-safe:transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
 										style={{
 											backgroundColor:
 												selectedBucketId === 'all' ? accentTint : theme.colors.bgMain,
@@ -976,7 +977,7 @@ export function CrewModelEfficacyView({
 												type="button"
 												onClick={() => setSelectedBucketId(bucket.id)}
 												aria-pressed={isActive}
-												className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
+												className="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-2xs font-medium motion-safe:transition-colors tabular-nums focus-visible:outline-2 focus-visible:outline-offset-2"
 												style={{
 													backgroundColor: isActive ? accentTint : theme.colors.bgMain,
 													borderColor: isActive ? accentColor : theme.colors.border,
@@ -1220,14 +1221,12 @@ export function CrewModelEfficacyView({
 									onSelectCell={handleOpenCell}
 								/>
 							) : (
-								<DefaultSubViewCanvas
-									subView={subView}
+								<CrewModelOrchestrationView
 									report={report}
-									selectedBucketId={selectedBucketId}
-									selectedCell={selectedCellCoords}
 									theme={theme}
 									colorBlindMode={colorBlindMode}
 									onSelectCell={handleOpenCell}
+									onOpenTuning={handleOpenTuning}
 								/>
 							)}
 						</div>
@@ -1308,205 +1307,6 @@ export function CrewModelEfficacyView({
 				</>
 			)}
 		</div>
-	);
-}
-
-// ---------------------------------------------------------------------------
-// Default Sub-View Shell Canvas (replaced incrementally by ME-03-02 & ME-04)
-// ---------------------------------------------------------------------------
-
-function DefaultSubViewCanvas({
-	subView,
-	report,
-	selectedBucketId,
-	selectedCell,
-	theme,
-	colorBlindMode,
-	onSelectCell,
-}: {
-	subView: CrewModelEfficacySubView;
-	report: CrewModelEfficacyReport;
-	selectedBucketId: string;
-	selectedCell: { modelKey: string; bucketId: string } | null;
-	theme: Theme;
-	colorBlindMode: boolean;
-	onSelectCell: (modelKey: string, bucketId: string) => void;
-}) {
-	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
-	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
-	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
-	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
-
-	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
-	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
-	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
-
-	const successTint = transparentize(successColor, theme.colors.bgMain, 0.14);
-	const warningTint = transparentize(warningColor, theme.colors.bgMain, 0.14);
-	const errorTint = transparentize(errorColor, theme.colors.bgMain, 0.14);
-
-	const subViewTitle: Record<CrewModelEfficacySubView, string> = {
-		profiles: 'Model Strengths & Weaknesses',
-		worktypes: 'Comparison by Work Type',
-		matrix: 'Model x Work-Type Matrix',
-		efficiency: 'Quality vs. Cost / Speed Efficiency',
-		ops: 'Orchestration & Cross-Family Pairings',
-	};
-
-	const activeBucketId = selectedBucketId === 'all' ? 'ALL' : selectedBucketId;
-
-	return (
-		<section
-			className="rounded-lg border p-3 flex flex-col gap-3"
-			style={{
-				backgroundColor: theme.colors.bgSidebar,
-				borderColor: theme.colors.border,
-			}}
-			aria-label={subViewTitle[subView]}
-			data-testid={`crew-models-subview-panel-${subView}`}
-		>
-			<div className="flex flex-wrap items-center justify-between gap-2">
-				<div>
-					<h3 className="text-xs font-bold" style={{ color: theme.colors.textMain }}>
-						{subViewTitle[subView]}
-					</h3>
-					<p className="text-2xs" style={{ color: theme.colors.textDim }}>
-						{formatCount(report.totalRuns)} verified runs across {report.byModel.length} tracked
-						models. Select any model cell to inspect run receipts.
-					</p>
-				</div>
-				<span className="text-2xs tabular-nums" style={{ color: theme.colors.textDim }}>
-					Lens: {report.lens === 'domain' ? 'Work Domain' : 'Task Shape'}
-				</span>
-			</div>
-
-			<div className="grid grid-cols-1 sm:grid-cols-2 xl:grid-cols-3 gap-2.5">
-				{report.byModel.map((model) => {
-					const cell =
-						activeBucketId === 'ALL'
-							? model.overall
-							: (report.cells[`${model.key}||${activeBucketId}`] ?? null);
-					const isSelected =
-						selectedCell?.modelKey === model.key && selectedCell?.bucketId === activeBucketId;
-					const toneColor = !cell
-						? theme.colors.border
-						: cell.passRate >= 80 && !cell.hasTimeoutOrFail
-							? successColor
-							: cell.passRate >= 50
-								? warningColor
-								: errorColor;
-					const toneText = !cell
-						? theme.colors.textDim
-						: cell.passRate >= 80 && !cell.hasTimeoutOrFail
-							? successText
-							: cell.passRate >= 50
-								? warningText
-								: errorText;
-					const toneTint = !cell
-						? theme.colors.bgMain
-						: cell.passRate >= 80 && !cell.hasTimeoutOrFail
-							? successTint
-							: cell.passRate >= 50
-								? warningTint
-								: errorTint;
-
-					return (
-						<button
-							key={model.key}
-							type="button"
-							disabled={!cell}
-							onClick={() => {
-								if (cell) onSelectCell(model.key, activeBucketId);
-							}}
-							className="text-left rounded-lg border p-2.5 min-h-[44px] flex flex-col gap-1.5 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 disabled:opacity-50"
-							style={{
-								backgroundColor: theme.colors.bgMain,
-								borderColor: isSelected ? accentColor : theme.colors.border,
-								borderStyle: cell ? getConfidenceBorderStyle(cell.confidenceTier) : 'solid',
-							}}
-							data-testid={`crew-models-card-${model.key}`}
-						>
-							<div className="flex items-center justify-between gap-2">
-								<span className="inline-flex items-center gap-1.5 text-xs font-semibold truncate">
-									<CrewModelProviderGlyph
-										provider={model.provider}
-										theme={theme}
-										colorBlindMode={colorBlindMode}
-										size={12}
-									/>
-									<span className="truncate">{sanitizeBoardDisplayText(model.key)}</span>
-								</span>
-								{cell && (
-									<span
-										className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-bold tabular-nums shrink-0"
-										style={{
-											backgroundColor: toneTint,
-											borderColor: toneColor,
-											color: toneText,
-										}}
-									>
-										{cell.composite}
-									</span>
-								)}
-							</div>
-
-							{cell ? (
-								<div
-									className="flex flex-wrap items-center gap-2 text-2xs tabular-nums"
-									style={{ color: theme.colors.textDim }}
-								>
-									<span>
-										{cell.n <= 2
-											? `${cell.passes}/${cell.n} pass`
-											: `${Math.round(cell.passRate)}% pass`}
-									</span>
-									<span>n={cell.n}</span>
-									<span>{formatModelSpeed(cell.medianMs)}</span>
-									<span>
-										{cell.costPerPass !== null ? formatModelCost(cell.costPerPass) : '$0'}
-									</span>
-								</div>
-							) : (
-								<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-									No runs recorded in this work filter
-								</div>
-							)}
-
-							{(model.strengths.length > 0 || model.weaknesses.length > 0) && (
-								<div className="flex flex-wrap gap-1 pt-0.5">
-									{model.strengths.slice(0, 1).map((st) => (
-										<span
-											key={`s-${st.bucketId}`}
-											className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-medium"
-											style={{
-												backgroundColor: successTint,
-												borderColor: successColor,
-												color: successText,
-											}}
-										>
-											Strong: {sanitizeBoardDisplayText(st.bucketShort)}
-										</span>
-									))}
-									{model.weaknesses.slice(0, 1).map((wk) => (
-										<span
-											key={`w-${wk.bucketId}`}
-											className="inline-flex items-center rounded-full border px-1.5 py-0.5 text-2xs font-medium"
-											style={{
-												backgroundColor: errorTint,
-												borderColor: errorColor,
-												color: errorText,
-											}}
-										>
-											Weak: {sanitizeBoardDisplayText(wk.bucketShort)}
-										</span>
-									))}
-								</div>
-							)}
-						</button>
-					);
-				})}
-			</div>
-		</section>
 	);
 }
 

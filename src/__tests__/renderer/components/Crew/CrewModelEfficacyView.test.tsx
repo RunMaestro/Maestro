@@ -14,10 +14,18 @@ import {
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
 import { computeModelEfficacyReport } from '../../../../main/crew/model-efficacy-engine';
+import { THEMES } from '../../../../shared/themes';
+import { AA_CONTRAST, contrastRatio, transparentize } from '../../../../shared/colorContrast';
+import {
+	getCrewPersonaTokens,
+	getCrewSemanticColor,
+	getCrewSemanticTextColor,
+} from '../../../../renderer/components/Crew/crewTheme';
 import type {
 	CrewModelEfficacyReport,
 	CrewModelProfileMutationReceipt,
 	CrewModelRunRecord,
+	CrewWaveTelemetryEvent,
 } from '../../../../shared/crew/types';
 
 function makeRun(overrides: Partial<CrewModelRunRecord> = {}): CrewModelRunRecord {
@@ -1055,6 +1063,214 @@ describe('CrewModelEfficacyView', () => {
 		);
 	});
 
+	it('renders Orchestration & Pairings across all 3 inner tabs: Topology & Slice Size, Cross-Family Verifiers (-- Self N/A + RS!), and Persona Lanes & Volume (sessions_cache)', () => {
+		const waveEvents: CrewWaveTelemetryEvent[] = [
+			// Cross-family claude-sonnet -> gpt-5: high rigor
+			...Array.from({ length: 6 }, (_, i) => ({
+				eventId: `ev-cs-gpt-${i}`,
+				workspaceId: 'ws-1',
+				flashmobSlug: 'slug-1',
+				waveNumber: 1,
+				sliceId: `slice-a-${i}`,
+				personaId: 'neckbeard',
+				lane: 'implement',
+				workerModelFamily: 'claude-sonnet',
+				checkerModelFamily: 'gpt-5',
+				checkerVerdict: (i === 0 ? 'reject' : 'pass') as 'pass' | 'reject',
+				retryCount: i === 0 ? 1 : 0,
+				latencyMs: 92_000,
+				estimatedCostUsd: 0.38,
+				filesOwnedCount: 2,
+				recordedAtMs: Date.parse('2026-12-10T10:00:00.000Z') + i * 1000,
+			})),
+			// Same-family echo pair: claude-sonnet -> claude-fable (both normalize to 'claude' => diagonal -- Self N/A + RS!)
+			...Array.from({ length: 6 }, (_, i) => ({
+				eventId: `ev-self-${i}`,
+				workspaceId: 'ws-1',
+				flashmobSlug: 'slug-2',
+				waveNumber: 1,
+				sliceId: `slice-self-${i}`,
+				personaId: 'hipster',
+				lane: 'experience',
+				workerModelFamily: 'claude-sonnet',
+				checkerModelFamily: 'claude-fable',
+				checkerVerdict: 'pass' as const,
+				retryCount: 0,
+				latencyMs: 110_000,
+				estimatedCostUsd: 0.72,
+				filesOwnedCount: 2,
+				recordedAtMs: Date.parse('2026-12-10T10:05:00.000Z') + i * 1000,
+			})),
+			// Off-diagonal rubber-stamp pair: gpt-5 -> gemini-4 (15 approved, 0 rejected => RS!)
+			...Array.from({ length: 15 }, (_, i) => ({
+				eventId: `ev-rs-${i}`,
+				workspaceId: 'ws-1',
+				flashmobSlug: 'slug-3',
+				waveNumber: 1,
+				sliceId: `slice-rs-${i}`,
+				personaId: 'tinfoil',
+				lane: 'audit',
+				workerModelFamily: 'gpt-5',
+				checkerModelFamily: 'gemini-4',
+				checkerVerdict: 'pass' as const,
+				retryCount: 0,
+				latencyMs: 88_000,
+				estimatedCostUsd: 0.25,
+				filesOwnedCount: 2,
+				recordedAtMs: Date.parse('2026-12-10T10:10:00.000Z') + i * 1000,
+			})),
+		];
+
+		const report = buildPopulatedReport({
+			waveTelemetry: waveEvents,
+			sessionFootprint: [
+				{
+					harness: 'claude',
+					model: 'claude-sonnet-4-6',
+					sessions: 24,
+					turns: 1420,
+					inputTokens: 920_000,
+					outputTokens: 120_000,
+					cacheReadTokens: 640_000,
+					costUsd: 18.42,
+					cacheSavingsUsd: 11.25,
+					agentComputeMs: 5_400_000,
+				},
+				{
+					harness: 'codex',
+					model: '/Users/secret/path/gpt-5-codex',
+					sessions: 12,
+					turns: 480,
+					inputTokens: 410_000,
+					outputTokens: 54_000,
+					cacheReadTokens: 280_000,
+					costUsd: 6.15,
+					cacheSavingsUsd: 4.1,
+					agentComputeMs: 2_100_000,
+				},
+			],
+		});
+
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'ops' });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Tab 1: Topology & Slice Size (default)
+		expect(screen.getByTestId('crew-models-ops-orchestration')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-topology-svg')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-slice-degradation')).toBeTruthy();
+
+		// Slice degradation displays active preferSingleBelowSlices threshold from model-profiles.json
+		const thresholdBtn = screen.getByTestId('crew-models-slice-threshold-claude-sonnet-4-6');
+		expect(thresholdBtn.textContent).toContain('preferSingle < 3');
+		fireEvent.click(thresholdBtn);
+		expect(screen.getByTestId('crew-models-tuning-drawer')).toBeTruthy();
+		fireEvent.keyDown(window, { key: 'Escape' });
+
+		// Switch shootout to Prompt Weight and activate SVG point with Enter
+		fireEvent.click(screen.getByTestId('crew-models-shootout-mode-promptWeight'));
+		const leanPt = screen.getByTestId('crew-models-dumbbell-pt-claude-sonnet-4-6-lean');
+		fireEvent.keyDown(leanPt, { key: 'Enter' });
+		expect(screen.getByTestId('crew-models-evidence-drawer').textContent).toContain(
+			'claude-sonnet-4-6'
+		);
+		fireEvent.keyDown(window, { key: 'Escape' });
+
+		// Tab 2: Cross-Family Verifiers (-- Self N/A diagonal, RS! alert, Cross-Family Lift)
+		fireEvent.click(screen.getByTestId('crew-models-ops-tabs-verifiers'));
+		expect(screen.getByTestId('crew-models-ops-verifiers')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-verifier-self-claude').textContent).toContain(
+			'-- Self N/A'
+		);
+		expect(screen.getByTestId('crew-models-verifier-rs-claude-claude').textContent).toContain(
+			'RS!'
+		);
+		expect(screen.getByTestId('crew-models-verifier-rs-openai-gemini').textContent).toContain(
+			'RS!'
+		);
+		expect(
+			screen
+				.getByTestId('crew-models-verifier-cell-openai-gemini')
+				.getAttribute('data-rubber-stamp')
+		).toBe('true');
+		expect(screen.getByTestId('crew-models-cross-family-lift').textContent).toContain(
+			'Cross-Family Lift'
+		);
+
+		// Tab 3: Persona Lanes & Volume (Sortable table + CrewPersonaGlyph + sessions_cache strip)
+		fireEvent.click(screen.getByTestId('crew-models-ops-tabs-personas'));
+		const personasTab = screen.getByTestId('crew-models-ops-personas');
+		expect(personasTab).toBeTruthy();
+
+		const personaTable = screen.getByTestId('crew-models-persona-lanes-table');
+		expect(personaTable.querySelectorAll('[data-glyph]').length).toBeGreaterThanOrEqual(2);
+		const firstPassHeader = screen.getByTestId('crew-models-personas-sort-firstPass');
+		fireEvent.click(within(firstPassHeader).getByRole('button'));
+		expect(firstPassHeader.getAttribute('aria-sort')).toBe('descending');
+
+		// Live Multi-Harness Volume & Cache Savings strip (zero raw file paths!)
+		const sessionsStrip = screen.getByTestId('crew-models-sessions-cache-strip');
+		expect(sessionsStrip.textContent).toContain('claude-sonnet-4-6');
+		expect(sessionsStrip.textContent).toContain('1,420 turns');
+		expect(sessionsStrip.textContent).toContain('Saved $11.25');
+		expect(sessionsStrip.textContent).toContain('gpt-5-codex');
+		expect(sessionsStrip.textContent).not.toContain('/Users/secret/path');
+	});
+
+	it('passes WCAG AA >= 4.5:1 contrast across light themes (github-light, solarized-light), dark themes, and colorblind mode', () => {
+		const themeList = Object.values(THEMES);
+		expect(themeList.some((t) => t.id === 'github-light')).toBe(true);
+		expect(themeList.some((t) => t.id === 'solarized-light')).toBe(true);
+
+		const tones = ['success', 'warning', 'error', 'accent'] as const;
+		const personas = ['neckbeard', 'hipster', 'tinfoil', 'propellerhead', 'cloutchaser'];
+
+		for (const theme of themeList) {
+			for (const colorBlindMode of [false, true]) {
+				for (const tone of tones) {
+					const text = getCrewSemanticTextColor(tone, theme, colorBlindMode);
+					const raw = getCrewSemanticColor(tone, theme, colorBlindMode);
+					const tint = transparentize(raw, theme.colors.bgMain, 0.16);
+
+					expect(
+						contrastRatio(text, theme.colors.bgMain),
+						`${theme.id} cb=${colorBlindMode} ${tone} on bgMain`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+					expect(
+						contrastRatio(text, theme.colors.bgSidebar),
+						`${theme.id} cb=${colorBlindMode} ${tone} on bgSidebar`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+					expect(
+						contrastRatio(text, tint),
+						`${theme.id} cb=${colorBlindMode} ${tone} on tint`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+				}
+
+				for (const personaId of personas) {
+					const tokens = getCrewPersonaTokens(personaId, theme, colorBlindMode);
+					expect(
+						contrastRatio(tokens.text, tokens.tint),
+						`${theme.id} cb=${colorBlindMode} persona ${personaId} text on tint`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+					expect(
+						contrastRatio(tokens.text, theme.colors.bgMain),
+						`${theme.id} cb=${colorBlindMode} persona ${personaId} text on bgMain`
+					).toBeGreaterThanOrEqual(AA_CONTRAST);
+				}
+			}
+		}
+
+		// Smoke-render all 5 sub-views under github-light + colorBlindMode without errors
+		const report = buildPopulatedReport();
+		for (const subView of ['profiles', 'worktypes', 'matrix', 'efficiency', 'ops'] as const) {
+			useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: subView });
+			const { unmount } = render(
+				<CrewModelEfficacyView theme={THEMES['github-light']} colorBlindMode={true} />
+			);
+			expect(screen.getByTestId(`crew-models-subview-panel-${subView}`)).toBeTruthy();
+			unmount();
+		}
+	});
+
 	it('enforces zero hardcoded hex colors, zero dangerouslySetInnerHTML, and zero em/en dashes across Model Efficacy components', () => {
 		const files = [
 			'src/renderer/components/Crew/CrewModelEfficacyView.tsx',
@@ -1062,6 +1278,7 @@ describe('CrewModelEfficacyView', () => {
 			'src/renderer/components/Crew/CrewModelWorkTypeTracks.tsx',
 			'src/renderer/components/Crew/CrewModelEfficacyMatrix.tsx',
 			'src/renderer/components/Crew/CrewModelParetoScatter.tsx',
+			'src/renderer/components/Crew/CrewModelOrchestrationView.tsx',
 			'src/renderer/components/Crew/crewModelVisuals.tsx',
 		];
 		for (const relPath of files) {

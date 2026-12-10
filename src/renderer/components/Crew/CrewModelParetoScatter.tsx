@@ -30,7 +30,7 @@ import type {
 	CrewModelParetoSeries,
 	CrewModelParetoXAxis,
 } from '../../../shared/crew/types';
-import { transparentize } from '../../../shared/colorContrast';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { SortableTh } from '../ui/SortableTh';
 import { useTableSort } from '../../hooks/ui/useTableSort';
@@ -266,6 +266,7 @@ export function CrewModelParetoScatter({
 
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
+	const svgDimText = readableTextOn(theme.colors.textDim, [theme.colors.bgMain], AA_CONTRAST);
 
 	const successTint = transparentize(successColor, theme.colors.bgMain, 0.14);
 	const warningTint = transparentize(warningColor, theme.colors.bgMain, 0.14);
@@ -518,7 +519,7 @@ export function CrewModelParetoScatter({
 												x={PAD_L - 8}
 												y={y + 3.5}
 												textAnchor="end"
-												fill={theme.colors.textDim}
+												fill={svgDimText}
 												fontSize={10}
 											>
 												{yv}%
@@ -545,7 +546,7 @@ export function CrewModelParetoScatter({
 												x={x}
 												y={PAD_T + PLOT_H + 16}
 												textAnchor="middle"
-												fill={theme.colors.textDim}
+												fill={svgDimText}
 												fontSize={10}
 											>
 												{formatXAxisValue(xAxis, val)}
@@ -559,7 +560,7 @@ export function CrewModelParetoScatter({
 									x={PAD_L + PLOT_W / 2}
 									y={SVG_H - 8}
 									textAnchor="middle"
-									fill={theme.colors.textDim}
+									fill={svgDimText}
 									fontSize={10}
 									fontWeight={600}
 								>
@@ -569,7 +570,7 @@ export function CrewModelParetoScatter({
 									x={15}
 									y={PAD_T + PLOT_H / 2}
 									textAnchor="middle"
-									fill={theme.colors.textDim}
+									fill={svgDimText}
 									fontSize={10}
 									fontWeight={600}
 									transform={`rotate(-90 15 ${PAD_T + PLOT_H / 2})`}

@@ -27,7 +27,7 @@ import type {
 	CrewModelRadarMetric,
 	CrewModelSummary,
 } from '../../../shared/crew/types';
-import { transparentize } from '../../../shared/colorContrast';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { ChartErrorBoundary } from '../widgets';
 import {
@@ -165,6 +165,7 @@ export function CrewModelCapabilityRadar({
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
 	const warningText = getCrewSemanticTextColor('warning', theme, colorBlindMode);
 	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
 
 	const successTint = transparentize(successColor, theme.colors.bgMain, 0.16);
 	const warningTint = transparentize(warningColor, theme.colors.bgMain, 0.16);
@@ -174,6 +175,11 @@ export function CrewModelCapabilityRadar({
 	const errorBarFill = transparentize(errorColor, theme.colors.bgMain, 0.72);
 	const outerRingFill = transparentize(theme.colors.bgActivity, theme.colors.bgMain, 0.28);
 	const miniBarTrackBg = transparentize(theme.colors.bgSidebar, theme.colors.bgMain, 0.65);
+	const svgDimText = readableTextOn(
+		theme.colors.textDim,
+		[theme.colors.bgMain, outerRingFill],
+		AA_CONTRAST
+	);
 
 	const handleToggleOverlay = useCallback(
 		(modelKey: string) => {
@@ -317,7 +323,7 @@ export function CrewModelCapabilityRadar({
 									type="button"
 									onClick={() => handleToggleOverlay(model.key)}
 									aria-pressed={isOn}
-									className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+									className="inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-2xs font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 									style={{
 										backgroundColor: activeTint,
 										borderColor: isOn ? seriesColor : theme.colors.border,
@@ -378,9 +384,8 @@ export function CrewModelCapabilityRadar({
 											<text
 												x={RADAR_CX + 4}
 												y={RADAR_CY - (ring / 100) * RADAR_RADIUS + 3}
-												fill={theme.colors.textDim}
+												fill={svgDimText}
 												fontSize={9}
-												opacity={0.85}
 											>
 												{ring}
 											</text>
@@ -412,7 +417,7 @@ export function CrewModelCapabilityRadar({
 												x={lbl.x.toFixed(1)}
 												y={(lbl.y + dy).toFixed(1)}
 												textAnchor={anchor}
-												fill={isHighlightedAxis ? accentColor : theme.colors.textMain}
+												fill={isHighlightedAxis ? accentText : theme.colors.textMain}
 												fontSize={10.5}
 												fontWeight={isHighlightedAxis ? 700 : 600}
 											>
@@ -765,7 +770,7 @@ export function CrewModelCapabilityRadar({
 									type="button"
 									onClick={() => onSelectCell(focusedModel.key, ax.id)}
 									onKeyDown={(e) => handleActivateCellKeyDown(e, focusedModel.key, ax.id)}
-									className="grid grid-cols-[118px_minmax(0,1fr)_88px] gap-2 items-center text-left rounded border px-1.5 py-1.5 min-h-[44px] transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+									className="grid grid-cols-[118px_minmax(0,1fr)_88px] gap-2 items-center text-left rounded border px-1.5 py-1.5 min-h-[44px] motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 									style={{
 										backgroundColor: isSelectedRow
 											? transparentize(accentColor, theme.colors.bgMain, 0.12)
@@ -907,7 +912,7 @@ export function CrewModelCapabilityRadar({
 								type="button"
 								onClick={() => handleFocusCard(model.key)}
 								aria-pressed={isFocused}
-								className="text-left rounded-lg border p-2.5 flex flex-col gap-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+								className="text-left rounded-lg border p-2.5 flex flex-col gap-2 motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 								style={{
 									backgroundColor: theme.colors.bgMain,
 									borderColor: isFocused ? accentColor : theme.colors.border,

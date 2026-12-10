@@ -27,7 +27,7 @@ import type {
 	CrewModelWorkCell,
 	CrewModelWorkTrackRow,
 } from '../../../shared/crew/types';
-import { transparentize } from '../../../shared/colorContrast';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { SegmentedControl } from '../ui/SegmentedControl';
 import { ChartErrorBoundary } from '../widgets';
 import {
@@ -132,6 +132,8 @@ export function CrewModelWorkTypeTracks({
 
 	const successText = getCrewSemanticTextColor('success', theme, colorBlindMode);
 	const errorText = getCrewSemanticTextColor('error', theme, colorBlindMode);
+	const accentText = getCrewSemanticTextColor('accent', theme, colorBlindMode);
+	const svgDimText = readableTextOn(theme.colors.textDim, [theme.colors.bgMain], AA_CONTRAST);
 
 	const computedRows: ComputedTrackRow[] = useMemo(() => {
 		return rowsToShow.map((track, rowIdx) => {
@@ -304,7 +306,7 @@ export function CrewModelWorkTypeTracks({
 							type="button"
 							onClick={() => setTracedModelKeyState(model.key)}
 							aria-pressed={isTraced}
-							className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+							className="inline-flex items-center gap-1.5 rounded-full border px-2.5 py-0.5 text-2xs font-medium motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 							style={{
 								backgroundColor: isTraced ? activeTint : theme.colors.bgMain,
 								borderColor: isTraced ? col : theme.colors.border,
@@ -381,7 +383,7 @@ export function CrewModelWorkTypeTracks({
 								x={scaleX(65)}
 								y={23}
 								textAnchor="middle"
-								fill={theme.colors.textDim}
+								fill={svgDimText}
 								fontSize={10}
 								fontWeight={600}
 							>
@@ -417,7 +419,7 @@ export function CrewModelWorkTypeTracks({
 											x={x.toFixed(1)}
 											y={svgHeight - 9}
 											textAnchor="middle"
-											fill={theme.colors.textDim}
+											fill={svgDimText}
 											fontSize={10}
 										>
 											{tick}
@@ -476,13 +478,13 @@ export function CrewModelWorkTypeTracks({
 										<text
 											x={12}
 											y={row.cy - 3}
-											fill={isFilterHighlighted ? accentColor : theme.colors.textMain}
+											fill={isFilterHighlighted ? accentText : theme.colors.textMain}
 											fontSize={12}
 											fontWeight={700}
 										>
 											{sanitizeBoardDisplayText(row.track.short)}
 										</text>
-										<text x={12} y={row.cy + 13} fill={theme.colors.textDim} fontSize={10}>
+										<text x={12} y={row.cy + 13} fill={svgDimText} fontSize={10}>
 											n={row.track.totalRuns} runs
 										</text>
 
@@ -502,7 +504,7 @@ export function CrewModelWorkTypeTracks({
 											<text
 												x={rx}
 												y={row.cy - 4}
-												fill={theme.colors.textDim}
+												fill={svgDimText}
 												fontSize={10}
 												data-testid={`crew-models-track-best-${row.track.bucketId}`}
 											>
@@ -522,7 +524,7 @@ export function CrewModelWorkTypeTracks({
 												{`! Caution: ${sanitizeBoardDisplayText(row.caution.modelKey)} (${sanitizeBoardDisplayText(row.caution.reason)})`}
 											</text>
 										) : (
-											<text x={rx} y={row.cy + 13} fill={theme.colors.textDim} fontSize={10}>
+											<text x={rx} y={row.cy + 13} fill={svgDimText} fontSize={10}>
 												{`${row.dots.length} ${row.dots.length === 1 ? 'model' : 'models'} evaluated`}
 											</text>
 										)}

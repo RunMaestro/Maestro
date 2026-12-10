@@ -83,6 +83,12 @@ export {
 	type CrewModelParetoYAxis,
 } from './CrewModelParetoScatter';
 export {
+	CrewModelOrchestrationView,
+	type CrewModelOpsSubTab,
+	type CrewModelOrchestrationViewProps,
+	type CrewModelShootoutMode,
+} from './CrewModelOrchestrationView';
+export {
 	CREW_MODEL_OVERLAY_DASHES,
 	CREW_MODEL_RADAR_METRIC_OPTIONS,
 	CrewModelProviderShapeMark,

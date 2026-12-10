@@ -586,7 +586,7 @@ export function CrewModelEfficacyMatrix({
 															onClick={() => toggleExpandModel(model.key)}
 															aria-expanded={isExpanded}
 															aria-label={`${isExpanded ? 'Collapse' : 'Expand'} ${model.versionBreakdowns.length} version tags for ${model.key}`}
-															className="inline-flex items-center justify-center w-6 h-6 rounded border shrink-0 transition-colors motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
+															className="inline-flex items-center justify-center w-6 h-6 rounded border shrink-0 motion-safe:transition-colors focus-visible:outline-2 focus-visible:outline-offset-2"
 															style={{
 																backgroundColor: theme.colors.bgActivity,
 																borderColor: theme.colors.border,
