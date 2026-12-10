@@ -1142,6 +1142,36 @@ describe('a turn cut by a lost link is kept under the retry card, drawn once (R1
 		expect(queue()).toHaveLength(0);
 	});
 
+	it('keeps the station tab and never resends its accepted turn after a link cut', async () => {
+		const before = record();
+		useSessionStore.getState().updateSession(before.id, {
+			liftedTo: { ...before.liftedTo!, stationRemoteId: 'r1' },
+		});
+		cut();
+		expect(queue()).toHaveLength(0);
+		const partial: LogEntry = { id: 'o1', timestamp: 15, source: 'stdout', text: 'Partial reply' };
+		transcript.mockResolvedValue([QUESTION, partial]);
+		useSshOutageStore.getState().applyReachability({ ...hostOutage, reachable: true, since: 60 });
+		usePeerMirrorStore
+			.getState()
+			.hydrate([{ ...peerWith('idle', 'connected'), peerId: 'renamed', hostKind: 'desktop' }]);
+		syncHostedAgents();
+		await flush();
+		syncHostedAgents();
+		await flush();
+		expect(record().id).toBe(before.id);
+		expect(tab().id).toBe(before.activeTabId);
+		expect(tab().logs).toEqual(expect.arrayContaining([expect.objectContaining(partial)]));
+		expect(transcript).toHaveBeenCalledWith(
+			{ remoteId: 'r1' },
+			'h1',
+			't1',
+			expect.objectContaining({ tail: expect.any(Number) })
+		);
+		expect(sends()).toHaveLength(0);
+		expect(queue()).toHaveLength(0);
+	});
+
 	it('never sends again a cut turn that ended on its own provider error on the host (R31)', async () => {
 		cut();
 		await hostBack('idle', [

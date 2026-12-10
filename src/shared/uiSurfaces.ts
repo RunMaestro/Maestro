@@ -401,6 +401,15 @@ export const UI_SURFACES: UiSurface[] = [
 		commandPalette: 'Add Hosted Agent...',
 		click: 'Add Hosted Agent in the Left Bar hamburger menu',
 	},
+	{
+		id: 'link-station',
+		label: 'Link Station',
+		modal: 'linkStation',
+		description: "Show a reachable Federation host's agents together in the Left Bar.",
+		shortcutId: 'linkFederationStation',
+		commandPalette: 'Link Station...',
+		click: 'Link Station in the Left Bar hamburger menu',
+	},
 ];
 
 /** Every valid `--tab` value for a surface, or an empty array when it has none. */

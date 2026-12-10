@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+	answerFederationStationRequest,
 	followFederationStationLinks,
 	linkFederationStation,
 	setFederationStationCollapsed,
@@ -7,6 +8,7 @@ import {
 	unlinkFederationStation,
 	useFederationStationStore,
 } from '../../../renderer/services/federationStations';
+import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
 import {
 	clearHostReportRequests,
 	HOST_REPORT_REQUEST_MS,
@@ -85,7 +87,13 @@ describe('linked station membership', () => {
 		await Promise.resolve();
 		const first = rows();
 		expect(first).toHaveLength(3);
-		expect(first[0]).toBe(individual);
+		expect(first[0]).toMatchObject({
+			id: individual.id,
+			groupId: individual.groupId,
+			liftedTo: { peer: 'renamed', agentId: 'existing', at: 1 },
+		});
+		expect(first[0].aiTabs).toBe(individual.aiTabs);
+		expect(hostedTargetOf(first[0])?.agent?.id).toBe('existing');
 		expect(first[1].liftedTo).toMatchObject({ stationRemoteId: 'ssh-build', agentId: 'new' });
 		expect(first[2].liftedTo).toMatchObject({ stationRemoteId: 'ssh-second', agentId: 'new' });
 		expect(flush).toHaveBeenCalledTimes(1);
@@ -93,8 +101,13 @@ describe('linked station membership', () => {
 
 		hydrate({ ...build, peerId: 'renamed-again' }, second);
 		await Promise.resolve();
-		expect(rows()).toBe(first);
-		expect(flush).toHaveBeenCalledTimes(1);
+		expect(hostedTargetOf(rows()[0])).toMatchObject({
+			peerId: 'renamed-again',
+			agent: { id: 'existing' },
+		});
+		expect(rows()[1]).toBe(first[1]);
+		expect(rows()[2]).toBe(first[2]);
+		expect(flush).toHaveBeenCalledTimes(2);
 	});
 
 	it('keeps restored rows through stale and offline reports and removes them after a fresh deletion', async () => {
@@ -142,6 +155,37 @@ describe('linked station membership', () => {
 		} finally {
 			window.maestro.federation = previousApi;
 		}
+	});
+
+	it('lets CLI requests read and change the same station links as the Left Bar', async () => {
+		const peer = report('ssh-cli', [agent('a1')], 'box');
+		ready();
+		hydrate(peer);
+		expect(
+			answerFederationStationRequest({ action: 'link-station', remoteId: 'box' })
+		).toMatchObject({
+			success: false,
+		});
+		expect(
+			answerFederationStationRequest({ action: 'link-station', remoteId: peer.remoteId })
+		).toMatchObject({ success: true, stations: [{ remoteId: peer.remoteId, peerId: 'box' }] });
+		await Promise.resolve();
+		expect(rows()).toHaveLength(1);
+
+		expect(setFederationStationCollapsed(peer.remoteId, true)).toBe(true);
+		expect(answerFederationStationRequest({ action: 'stations' }).stations).toMatchObject([
+			{ collapsed: true },
+		]);
+		useSettingsStore.setState({ federationHostedAgents: false });
+		usePeerMirrorStore.getState().reset();
+		expect(
+			answerFederationStationRequest({ action: 'expand-station', remoteId: peer.remoteId }).stations
+		).toMatchObject([{ collapsed: false, connection: 'federation-off' }]);
+		expect(
+			answerFederationStationRequest({ action: 'unlink-station', remoteId: peer.remoteId })
+		).toEqual({ success: true, stations: [] });
+		await Promise.resolve();
+		expect(rows()).toEqual([]);
 	});
 
 	it('restores a station’s collapsed state independently of the session store', async () => {

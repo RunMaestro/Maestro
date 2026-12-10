@@ -43,7 +43,8 @@ function LinkStationModal({ theme, close }: { theme: Theme; close: () => void })
 			onClose={close}
 			headerIcon={<Network className="w-4 h-4" style={{ color: theme.colors.accent }} />}
 			width={500}
-			contentClassName="p-5"
+			resizeKey="linkStation"
+			contentClassName="p-5 select-none"
 			footer={
 				<ModalFooter
 					theme={theme}

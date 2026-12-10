@@ -56,7 +56,7 @@ afterEach(() => {
 	dispose = undefined;
 });
 
-it('links two hosts, shows empty and offline stations, and restores a manually added row on unlink', async () => {
+it('shows local agents beside two stations and restores the original group on unlink', async () => {
 	resetStores(
 		useFederationStationStore,
 		useModalStore,
@@ -76,8 +76,9 @@ it('links two hosts, shows empty and offline stations, and restores a manually a
 		liftedTo: { peer: first.peerId, agentId: agent.id, at: 1 },
 		sessionSshRemoteConfig: { enabled: true, remoteId: first.remoteId },
 	});
+	const local = createMockSession({ id: 'local-id', name: 'Local agent', groupId: 'original' });
 	useSessionStore.setState({
-		sessions: [saved],
+		sessions: [saved, local],
 		groups: [{ id: 'original', name: 'Original Group', emoji: '', collapsed: false }],
 		sessionsLoaded: true,
 		sessionsReadOk: true,
@@ -147,7 +148,10 @@ it('links two hosts, shows empty and offline stations, and restores a manually a
 			.visibleRows?.flatMap((row) => (row.type === 'session' ? [row.id] : []));
 	expect(screen.getByRole('button', { name: 'Lab · ssh-two, Connected' })).toBeInTheDocument();
 	expect(screen.getAllByText('Same agent')).toHaveLength(1);
-	expect(navIds()).toEqual([saved.id]);
+	expect(navIds()?.sort()).toEqual([local.id, saved.id].sort());
+	fireEvent.click(screen.getByText(local.name));
+	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+	expect(hostedTargetOf(local)).toBeUndefined();
 	fireEvent.click(screen.getByText('Same agent'));
 	expect(useSessionStore.getState().activeSessionId).toBe(saved.id);
 	expect(useSessionStore.getState().sessions[0]).toBe(saved);
@@ -156,14 +160,16 @@ it('links two hosts, shows empty and offline stations, and restores a manually a
 		usePeerMirrorStore.getState().hydrate([first, peer(empty.remoteId, [agent])])
 	);
 	expect(screen.getAllByText('Same agent')).toHaveLength(2);
-	const [secondRow] = useSessionStore.getState().sessions.filter((row) => row.id !== saved.id);
+	const secondRow = useSessionStore
+		.getState()
+		.sessions.find((row) => row.liftedTo?.stationRemoteId)!;
 	expect(hostedTargetOf(saved)).toMatchObject({ peerId: first.peerId, agentId: agent.id });
 	expect(hostedTargetOf(secondRow)).toMatchObject({
 		peerId: empty.peerId,
 		agentId: agent.id,
 		address: { remoteId: empty.remoteId },
 	});
-	expect(navIds()).toEqual([saved.id, secondRow.id]);
+	expect(navIds()?.sort()).toEqual([local.id, saved.id, secondRow.id].sort());
 	await act(async () =>
 		usePeerMirrorStore
 			.getState()
@@ -172,7 +178,7 @@ it('links two hosts, shows empty and offline stations, and restores a manually a
 	const firstHeader = screen.getByRole('button', { name: 'Lab · ssh-one, Offline' });
 	fireEvent.click(firstHeader);
 	expect(firstHeader).toHaveAttribute('aria-expanded', 'false');
-	expect(navIds()).toEqual([secondRow.id]);
+	expect(navIds()?.sort()).toEqual([local.id, secondRow.id].sort());
 	fireEvent.click(firstHeader);
 
 	fireEvent.click(screen.getByRole('button', { name: 'Unlink Station: Lab · ssh-one' }));
@@ -195,6 +201,6 @@ it('links two hosts, shows empty and offline stations, and restores a manually a
 	});
 	act(() => unlinkFromPalette.action());
 	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
-	expect(useSessionStore.getState().sessions.map((row) => row.id)).toEqual([saved.id]);
+	expect(useSessionStore.getState().sessions.map((row) => row.id)).toEqual([saved.id, local.id]);
 	expect(screen.queryByRole('button', { name: 'Lab, Connected' })).toBeNull();
 });

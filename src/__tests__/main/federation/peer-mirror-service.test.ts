@@ -1109,6 +1109,42 @@ describe('PeerMirrorService', () => {
 			return { turns, tabs };
 		}
 
+		it('keeps send and Stop usable across stations with different host capabilities', async () => {
+			const older = fakeHost('older');
+			const newer = fakeHost('newer');
+			const olderInput = withInput(older);
+			const newerInput = withInput(newer);
+			newerInput.tabs.closed = vi.fn(async () => ({ ok: true, value: [] }));
+			const h = harness([remoteOf('older'), remoteOf('newer')], { older, newer });
+			h.service.start();
+			await settle();
+
+			expect(
+				await h.service.act({ remoteId: 'older' }, 'older-a1', { kind: 'closed-tabs' })
+			).toMatchObject({ ok: false, code: 'unsupported' });
+			expect(
+				await h.service.act({ remoteId: 'newer' }, 'newer-a1', { kind: 'closed-tabs' })
+			).toMatchObject({ ok: true, result: { closedTabs: [] } });
+			for (const [remoteId, input] of [
+				['older', olderInput],
+				['newer', newerInput],
+			] as const) {
+				const id = `${remoteId}-a1`;
+				expect(
+					await h.service.act({ remoteId }, id, { kind: 'send', tabId: 't1', text: 'hi' })
+				).toMatchObject({ ok: true, result: { receipt: { status: 'started' } } });
+				expect(
+					await h.service.act({ remoteId }, id, { kind: 'interrupt', tabId: 't1' })
+				).toMatchObject({ ok: true, result: { stoppedTabIds: ['t1'] } });
+				expect(input.turns.send).toHaveBeenCalledExactlyOnceWith(
+					id,
+					't1',
+					expect.objectContaining({ text: 'hi' })
+				);
+				expect(input.turns.interrupt).toHaveBeenCalledExactlyOnceWith(id, 't1');
+			}
+		});
+
 		// Parity R16 and R18: an act (an auto-retry's send too) on a peer whose forward waits out a
 		// backoff dials at once and waits for that dial, as for a reconnect in progress.
 		describe('on a peer whose forward is down (R16, R18)', () => {

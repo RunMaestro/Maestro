@@ -783,6 +783,14 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				e.preventDefault();
 				openRandomDidYouKnowTip();
 				trackShortcut('didYouKnow');
+			} else if (
+				ctx.isShortcut(e, 'linkFederationStation') &&
+				!isWebDesktop() &&
+				useSettingsStore.getState().federationHostedAgents
+			) {
+				e.preventDefault();
+				useModalStore.getState().openModal('linkStation');
+				trackShortcut('linkFederationStation');
 			} else if (ctx.isShortcut(e, 'clearAllNotifications')) {
 				e.preventDefault();
 				useNotificationStore.getState().clearToasts();

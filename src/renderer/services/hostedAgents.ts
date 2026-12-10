@@ -16,6 +16,7 @@ import type {
 	AddHostedAgentRequest,
 	FederationWindowReply,
 	FederationWindowRequest,
+	FederationStationRequest,
 	HostedAgentListing,
 } from '../../shared/federationCommands';
 import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
@@ -214,7 +215,7 @@ export function buildHostedAgentSession(
 
 /** Answer main's Federation questions for the CLI (`maestro-cli federation ...`). */
 export async function answerFederationWindowRequest(
-	request: FederationWindowRequest
+	request: Exclude<FederationWindowRequest, FederationStationRequest>
 ): Promise<FederationWindowReply> {
 	switch (request.action) {
 		case 'hosted-agents':

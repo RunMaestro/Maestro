@@ -1,4 +1,8 @@
 import { create } from 'zustand';
+import type {
+	FederationStationRequest,
+	FederationWindowReply,
+} from '../../shared/federationCommands';
 import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { hostReportIsCurrent } from '../../shared/maestro-lib/client/peer-mirror';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
@@ -80,6 +84,7 @@ function saveLink({ remoteId, ...link }: StationLink): boolean {
 /** Link an existing reachable Federation peer by its SSH configuration ID. */
 export function linkFederationStation(remoteId: string): boolean {
 	if (!remoteId || useSettingsStore.getState().federationHostedAgents !== true) return false;
+	if (readStationLinks().some((link) => link.remoteId === remoteId && link.linked)) return true;
 	const peer = Object.values(usePeerMirrorStore.getState().peers).find(
 		(candidate) => candidate.remoteId === remoteId
 	);
@@ -95,7 +100,51 @@ export function setFederationStationCollapsed(remoteId: string, collapsed: boole
 /** Forget this station locally, even while the station is offline. */
 export function unlinkFederationStation(remoteId: string): boolean {
 	const link = readStationLinks().find((candidate) => candidate.remoteId === remoteId);
-	return !!link && saveLink({ ...link, linked: false });
+	return !!link && (!link.linked || saveLink({ ...link, linked: false }));
+}
+
+/** Answer CLI requests with the same link operations the Left Bar uses. */
+export function answerFederationStationRequest(
+	request: FederationStationRequest
+): FederationWindowReply {
+	if (request.action !== 'stations') {
+		const { action, remoteId } = request;
+		const saved =
+			action === 'link-station'
+				? linkFederationStation(remoteId)
+				: action === 'unlink-station'
+					? unlinkFederationStation(remoteId)
+					: setFederationStationCollapsed(remoteId, action === 'collapse-station');
+		if (!saved) {
+			return {
+				success: false,
+				error:
+					action === 'link-station'
+						? 'Could not link the station. Enable hosted agents and check that the host is reachable.'
+						: 'Could not update the station. Check the linked SSH remote ID and try again.',
+			};
+		}
+	}
+	const peers = new Map(
+		Object.values(usePeerMirrorStore.getState().peers).map((peer) => [peer.remoteId, peer])
+	);
+	const hosting = useSettingsStore.getState().federationHostedAgents === true;
+	return {
+		success: true,
+		stations: readStationLinks().flatMap((link) => {
+			if (!link.linked) return [];
+			const peer = peers.get(link.remoteId);
+			return [
+				{
+					remoteId: link.remoteId,
+					name: peer?.name ?? link.name,
+					peerId: peer?.peerId ?? link.peerId,
+					collapsed: link.collapsed === true,
+					connection: hosting ? (peer?.connection ?? 'offline') : 'federation-off',
+				},
+			];
+		}),
+	};
 }
 
 function reconcileStationMembers(): void {
@@ -121,6 +170,7 @@ function reconcileStationMembers(): void {
 	const hosting = useSettingsStore.getState().federationHostedAgents === true;
 	const remove: Session[] = [];
 	const additions: Session[] = [];
+	const renamedPeers = new Map<string, NonNullable<Session['liftedTo']>>();
 	for (const { remoteId, linked } of links) {
 		const rows = stationRows.get(remoteId) ?? [];
 		if (!linked) {
@@ -140,13 +190,30 @@ function reconcileStationMembers(): void {
 			if (seen.has(agent.id) || readLiftedTo(agent.liftedTo)) continue;
 			seen.add(agent.id);
 			const existing = findLiftedAgent(reusable, peer.peerId, agent.id, remoteId);
-			if (existing) kept.add(existing.id);
-			else additions.push(buildHostedAgentSession(peer, agent, { station: true }));
+			if (!existing) {
+				additions.push(buildHostedAgentSession(peer, agent, { station: true }));
+				continue;
+			}
+			kept.add(existing.id);
+			// A reused row still routes by peer label. Refresh it only after matching the
+			// same agent on the same SSH remote in an authoritative report.
+			const pointer = readLiftedTo(existing.liftedTo);
+			if (pointer && !pointer.stationRemoteId && pointer.peer !== peer.peerId) {
+				renamedPeers.set(existing.id, { ...pointer, peer: peer.peerId });
+			}
 		}
 		for (const row of rows) if (!kept.has(row.id)) remove.push(row);
 	}
-	if (!additions.length && !remove.length) return;
-	if (additions.length) store.setSessions((sessions) => [...sessions, ...additions]);
+	if (!additions.length && !remove.length && !renamedPeers.size) return;
+	if (additions.length || renamedPeers.size) {
+		store.setSessions((sessions) => [
+			...sessions.map((session) => {
+				const liftedTo = renamedPeers.get(session.id);
+				return liftedTo ? { ...session, liftedTo } : session;
+			}),
+			...additions,
+		]);
+	}
 	if (remove.length) removeLocalAgentRows(new Set(remove.map((session) => session.id)));
 	void flushSessionPersistenceNow(useSessionStore.getState().sessions).catch((error: unknown) =>
 		logger.warn('[Federation] Could not persist station members', undefined, error)

@@ -382,7 +382,10 @@ export function noteHostedTurnsCut(session: Session, link: HostLink, lost?: Agen
 				: {}),
 		};
 		cutTurns.set(key, entry);
-		if (lost && entry.message && !entry.stopped) keepCutMessage(entry, lost.message);
+		// The linked station owns any retry of a turn it already accepted.
+		if (lost && entry.message && !entry.stopped && !link.address) {
+			keepCutMessage(entry, lost.message);
+		}
 		cut = true;
 	}
 	if (cut && useSshOutageStore.getState().outages[link.remoteId]) {
@@ -528,7 +531,7 @@ export function cutTurnFate(
 	// The retry of a turn that ended on its own error there (`routeErroredTurn()`): sent now, while
 	// that retry still holds this copy. A retry stopped or settled since leaves the record behind:
 	// it is dropped, and the host's transcript decides (CodeRabbit on #2167).
-	if (erroredResends.get(key) === item.hostEntryId) {
+	if (!host.address && erroredResends.get(key) === item.hostEntryId) {
 		erroredResends.delete(key);
 		const held = getRetryEntry(sessionId, item.tabId)?.heldItemId;
 		if (held === item.id) return null;
@@ -606,6 +609,7 @@ async function readKeptEntryFate(
 	if (!isSameUserEntry(slot.entries[at], entry)) return 'send';
 	// The host's own retry holds it (a desktop host's Agent Resilience): the host sends it.
 	if (hostRetriesTurn(slot.entries, at, hostTab.retryPending)) return 'host-retries';
+	if (host.address) return 'answered';
 	// The host's retry card is the turn's last word but no retry runs behind it (stopped there, or
 	// lost to a restart): the host's queue holds the message. Never retried from here on its own;
 	// the user's Force Send still goes (CodeRabbit on #2171).
@@ -815,7 +819,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 	}
 	const fate = turnFateAfter(slot.entries, at, transcriptHostKind(link.peerId));
 	// Ended on its own error: retried by that error's rule, as a local turn that ends on it is.
-	if (fate === 'errored') {
+	if (fate === 'errored' && !link.address) {
 		const error = turnErrorAfter(cut.sessionId, slot.entries, at);
 		const kept = cut.keptItemId
 			? selectSessionById(cut.sessionId)(useSessionStore.getState())?.executionQueue?.find(
@@ -835,7 +839,7 @@ function decideCutTurn(key: string, link: HostAgentRef): void {
 		settleKeptCut(cut, held);
 		return;
 	}
-	if (fate !== 'unended') {
+	if (fate !== 'unended' || link.address) {
 		if (fate === 'answered') dropCutReplies(cut);
 		settleKeptCut(cut);
 		return;
