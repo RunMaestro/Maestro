@@ -592,6 +592,10 @@ export interface UseSettingsReturn {
 	// Spell check
 	spellCheck: boolean;
 	setSpellCheck: (value: boolean) => void;
+
+	// Quit confirmation
+	confirmQuitWhileBusy: boolean;
+	setConfirmQuitWhileBusy: (value: boolean) => void;
 }
 
 // PERF: Identity selector reused across renders so the hook doesn't allocate a new

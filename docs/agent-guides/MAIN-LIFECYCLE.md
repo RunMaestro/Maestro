@@ -660,12 +660,14 @@ Managed by `src/main/app-lifecycle/quit-handler.ts`.
 
 ### Quit Flow
 
-1. User attempts to quit (Cmd+Q, menu, window close on Windows/Linux)
+1. User attempts to quit (Cmd+Q, menu)
 2. `before-quit` event fires
 3. If not yet confirmed, event is prevented
 4. Renderer is asked to check for busy agents via `app:requestQuitConfirmation`
 5. User confirms or cancels via `app:quitConfirmed` / `app:quitCancelled` IPC
 6. On confirm, cleanup runs
+
+Closing the main window takes the same path first: its `close` event calls `quitHandler.handleMainWindowClose()`, which prevents the close and asks the renderer, because the close ends every running agent (macOS kills them in `window-all-closed`; Windows and Linux quit). On confirm the handler closes only the window. A quit that arrives while a close is pending turns the pending request into a quit. The renderer skips the modal and confirms at once when the `confirmQuitWhileBusy` setting is off.
 
 ### Cleanup Operations
 

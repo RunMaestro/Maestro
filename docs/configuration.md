@@ -388,6 +388,12 @@ The same applies when you quit Maestro with an Auto Run going. Confirm the quit,
 
 The quit dialog has a **Resume Auto Runs on next launch** checkbox, on by default. Clear it to use the quit as an emergency stop: every Auto Run stops and none of them comes back. This is the fastest way to stop a batch of runs you started by mistake. Press `Cmd+Q` / `Ctrl+Q`, clear the box, and choose **Quit Anyway**.
 
+### Quit Confirmation
+
+Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Closing the main window asks too, because it stops every running agent (on macOS the app stays in the dock, but its agents stop). If a secondary window is open, closing the main window quits the app instead.
+
+To turn the dialog off, clear **Settings > General > Quit Confirmation > Confirm before quitting while agents are working**. It is on by default. With it off, Maestro quits and the window closes at once.
+
 ### Rolling Back to an Earlier Version
 
 If an update causes a problem, you can go back to an earlier release from the same window. Open **Check for Updates or Rollback** and expand **Roll back to an earlier version** below the update status. From the CLI, `maestro-cli rollback` lists the earlier releases, and `maestro-cli rollback 1.0.3` downloads one.

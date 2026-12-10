@@ -57,6 +57,13 @@ vi.mock('../../../renderer/hooks/batch/useBatchProcessor', () => ({
 const mockQueueLeaderboardDelta = vi.fn(() => Promise.resolve());
 const mockNoteAutoRunCreditSettled = vi.fn(() => Promise.resolve());
 
+const mockSaveAutoRunsForRestart = vi.fn(() => Promise.resolve(0));
+
+vi.mock('../../../renderer/services/autoRunRestartResume', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/autoRunRestartResume')>()),
+	saveAutoRunsForRestart: (reason: unknown) => mockSaveAutoRunsForRestart(reason as never),
+}));
+
 vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
 	queueLeaderboardDelta: (args: unknown) => mockQueueLeaderboardDelta(args as never),
 	noteAutoRunCreditSettled: (ms: unknown) => mockNoteAutoRunCreditSettled(ms as never),
@@ -765,6 +772,39 @@ describe('useBatchHandlers', () => {
 			expect(window.maestro.app.confirmQuit).not.toHaveBeenCalled();
 			const quitModal = useModalStore.getState().modals.get('quitConfirm');
 			expect(quitModal?.open).toBe(true);
+		});
+
+		it('quits without the modal when the quit-confirmation setting is off', async () => {
+			const busySession = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				busySource: 'ai',
+				toolType: 'claude-code',
+			});
+			useSessionStore.setState({ sessions: [busySession], activeSessionId: 'session-1' });
+			useSettingsStore.setState({ confirmQuitWhileBusy: false });
+
+			let quitCallback: () => Promise<void> = async () => {};
+			(window.maestro.app.onQuitConfirmationRequest as any).mockImplementation(
+				(cb: () => Promise<void>) => {
+					quitCallback = cb;
+					return vi.fn();
+				}
+			);
+
+			try {
+				renderHook(() => useBatchHandlers(createDeps()));
+
+				await act(async () => {
+					await quitCallback();
+				});
+
+				expect(mockSaveAutoRunsForRestart).toHaveBeenCalledWith('quit');
+				expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
+				expect(useModalStore.getState().modals.get('quitConfirm')?.open).not.toBe(true);
+			} finally {
+				useSettingsStore.setState({ confirmQuitWhileBusy: true });
+			}
 		});
 
 		it('opens quit confirm modal when auto-runs are active', async () => {

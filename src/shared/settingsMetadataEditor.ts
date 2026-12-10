@@ -14,6 +14,13 @@ export const EDITOR_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		default: false,
 		category: 'editor',
 	},
+	confirmQuitWhileBusy: {
+		description:
+			'Ask before quitting Maestro or closing its main window while agents are working (thinking agents, Auto Runs, terminal tasks, Cue runs, group chats).',
+		type: 'boolean',
+		default: true,
+		category: 'editor',
+	},
 	conductorProfile: {
 		description: 'Custom persona/instructions for the conductor (system prompt context).',
 		type: 'string',
