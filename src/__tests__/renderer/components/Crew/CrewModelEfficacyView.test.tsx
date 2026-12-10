@@ -522,8 +522,9 @@ describe('CrewModelEfficacyView', () => {
 		useCrewStore.setState({ modelEfficacy: report });
 		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
 
-		// Click claude-sonnet-4-6 card to open Evidence Drawer
-		fireEvent.click(screen.getByTestId('crew-models-card-claude-sonnet-4-6'));
+		// Focus claude-sonnet-4-6 capability card and open All Runs Evidence Drawer
+		fireEvent.click(screen.getByTestId('crew-models-capability-card-claude-sonnet-4-6'));
+		fireEvent.click(screen.getByTestId('crew-models-diverging-all-runs-btn'));
 
 		const drawer = screen.getByTestId('crew-models-evidence-drawer');
 		expect(drawer.getAttribute('role')).toBe('complementary');
@@ -655,13 +656,190 @@ describe('CrewModelEfficacyView', () => {
 		expect(screen.queryByTestId('crew-models-tuning-drawer')).toBeNull();
 	});
 
-	it('enforces zero hardcoded hex colors and zero dangerouslySetInnerHTML in CrewModelEfficacyView source', () => {
-		const srcPath = path.resolve(
-			process.cwd(),
-			'src/renderer/components/Crew/CrewModelEfficacyView.tsx'
+	it('renders Multi-Model Capability Radar with active Work Domain axes, max 3 overlays, metric switcher, and clickable vertices', () => {
+		const report = buildPopulatedReport();
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'profiles' });
+		const { container } = render(
+			<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />
 		);
-		const source = fs.readFileSync(srcPath, 'utf8');
-		expect(source).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
-		expect(source).not.toContain('dangerouslySetInnerHTML');
+
+		const radarSvg = screen.getByTestId('crew-models-radar-svg');
+		// All 7 canonical Work Domain axes rendered
+		const axisNodes = radarSvg.querySelectorAll('[data-radar-axis]');
+		expect(axisNodes.length).toBe(7);
+		expect(radarSvg.textContent).toContain('Software Dev');
+		expect(radarSvg.textContent).toContain('UI / UX');
+		expect(radarSvg.textContent).toContain('Security & QA');
+
+		// Dashed Fleet Average polygon present
+		expect(screen.getByTestId('crew-models-radar-fleet')).toBeTruthy();
+
+		// Initially up to 3 model overlays are active (out of 5 tracked models)
+		const activeOverlaysBefore = container.querySelectorAll('[data-overlay-active="true"]');
+		expect(activeOverlaysBefore.length).toBe(3);
+
+		// Toggling a 4th model keeps overlay count capped at 3
+		const fourthModel = report.byModel[3];
+		fireEvent.click(screen.getByTestId(`crew-models-radar-overlay-${fourthModel.key}`));
+		const activeOverlaysAfter = container.querySelectorAll('[data-overlay-active="true"]');
+		expect(activeOverlaysAfter.length).toBe(3);
+		expect(
+			screen
+				.getByTestId(`crew-models-radar-overlay-${fourthModel.key}`)
+				.getAttribute('data-overlay-active')
+		).toBe('true');
+
+		// Switching metric updates radar metric state and vertex metric values
+		fireEvent.click(screen.getByTestId('crew-models-radar-metric-passRate'));
+		expect(
+			screen.getByTestId('crew-models-subview-panel-profiles').getAttribute('data-radar-metric')
+		).toBe('passRate');
+
+		// Clicking a radar vertex opens Cell Evidence Drawer for that (Model, Work Domain)
+		const sonnetVertex = screen.getByTestId(
+			'crew-models-radar-vertex-claude-sonnet-4-6-software-dev'
+		);
+		fireEvent.click(sonnetVertex);
+		const drawer = screen.getByTestId('crew-models-evidence-drawer');
+		expect(drawer.textContent).toContain('claude-sonnet-4-6');
+		expect(drawer.textContent).toContain('Software Dev');
+	});
+
+	it('renders Diverging Good At vs Weak At bars (right positive, left negative, empty rows) and opens Evidence Drawer on click and Enter', () => {
+		const report = buildPopulatedReport();
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'profiles' });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Focus gpt-5-codex which beats fleet on software-dev (+) and fails on marketing (-)
+		fireEvent.click(screen.getByTestId('crew-models-capability-card-gpt-5-codex'));
+		const divergingPanel = screen.getByTestId('crew-models-diverging-panel');
+		expect(divergingPanel.getAttribute('data-focused-model')).toBe('gpt-5-codex');
+
+		// Positive right-shooting bar on software-dev
+		const devRow = screen.getByTestId('crew-models-diverging-row-software-dev');
+		expect(devRow.getAttribute('data-direction')).toBe('positive');
+		expect(
+			screen.getByTestId('crew-models-diverging-bar-software-dev').getAttribute('data-bar-side')
+		).toBe('right');
+		expect(devRow.textContent).toContain('vs fleet');
+		expect(devRow.textContent).toContain('NeckBeard');
+
+		// Negative left-shooting bar on marketing with explicit failure reason
+		const mktgRow = screen.getByTestId('crew-models-diverging-row-marketing');
+		expect(mktgRow.getAttribute('data-direction')).toBe('negative');
+		expect(
+			screen.getByTestId('crew-models-diverging-bar-marketing').getAttribute('data-bar-side')
+		).toBe('left');
+		expect(mktgRow.textContent).toContain('0/1 pass');
+		expect(mktgRow.textContent).toContain('CloutChaser');
+
+		// Untested domain renders clean muted "No runs recorded" track
+		const emptyRow = screen.getByTestId('crew-models-diverging-empty-research');
+		expect(emptyRow.textContent).toContain('No runs recorded');
+
+		// Pressing Enter on a diverging row opens Cell Evidence Drawer
+		fireEvent.keyDown(mktgRow, { key: 'Enter' });
+		const drawer = screen.getByTestId('crew-models-evidence-drawer');
+		expect(drawer.textContent).toContain('gpt-5-codex');
+		expect(drawer.textContent).toContain('Robotic phrasing rejected');
+	});
+
+	it('renders Model Capability Cards with 7-bar spark profiles, Good At / Weak At pills, and focuses/overlays clicked card', () => {
+		const report = buildPopulatedReport();
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'profiles' });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		// Every tracked model has a capability card with a 7-bar mini work-domain spark profile
+		const codexCard = screen.getByTestId('crew-models-capability-card-gpt-5-codex');
+		expect(codexCard.textContent).toContain('Good At');
+		expect(codexCard.textContent).toContain('Weak At');
+		expect(codexCard.textContent).toContain('0/1 pass');
+
+		const sparkProfile = screen.getByTestId('crew-models-spark-profile-gpt-5-codex');
+		expect(sparkProfile.querySelectorAll('[data-spark-state]').length).toBe(7);
+		expect(sparkProfile.querySelectorAll('[data-spark-state="filled"]').length).toBe(3);
+		expect(sparkProfile.querySelectorAll('[data-spark-state="hollow"]').length).toBe(4);
+
+		// Clicking a card outside the initial top 3 focuses it AND overlays it on the radar
+		const grokCard = screen.getByTestId('crew-models-capability-card-grok-4');
+		expect(grokCard.textContent).toContain('1 timeout');
+		fireEvent.click(grokCard);
+
+		expect(grokCard.getAttribute('data-focused')).toBe('true');
+		expect(
+			screen.getByTestId('crew-models-diverging-panel').getAttribute('data-focused-model')
+		).toBe('grok-4');
+		expect(
+			screen.getByTestId('crew-models-radar-overlay-grok-4').getAttribute('data-overlay-active')
+		).toBe('true');
+	});
+
+	it('renders By Work Type tracks with Risk/Strong zones, zig-zag trace polyline, Best/Caution callouts, and clickable markers', () => {
+		const report = buildPopulatedReport();
+		useCrewStore.setState({ modelEfficacy: report, modelEfficacySubView: 'worktypes' });
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		const panel = screen.getByTestId('crew-models-subview-panel-worktypes');
+		expect(panel).toBeTruthy();
+
+		// Risk (< 50) and Strong (>= 80) shaded zone rects rendered
+		expect(screen.getByTestId('crew-models-worktracks-risk-zone')).toBeTruthy();
+		expect(screen.getByTestId('crew-models-worktracks-strong-zone')).toBeTruthy();
+
+		// Trace Model pill updates bold zig-zag polyline across rows
+		fireEvent.click(screen.getByTestId('crew-models-trace-pill-gpt-5-codex'));
+		const tracePoly = screen.getByTestId('crew-models-worktracks-trace-polyline');
+		expect(tracePoly.getAttribute('data-traced-model')).toBe('gpt-5-codex');
+		expect(
+			(tracePoly.getAttribute('points') ?? '').trim().split(/\s+/).length
+		).toBeGreaterThanOrEqual(3);
+
+		// ★ Best and ! Caution callouts rendered on Security (claude-sonnet-4-6 vs grok-4 timeout)
+		expect(screen.getByTestId('crew-models-track-best-security').textContent).toContain(
+			'★ Best: claude-sonnet-4-6'
+		);
+		expect(screen.getByTestId('crew-models-track-caution-security').textContent).toContain(
+			'! Caution: grok-4 (1 timeout)'
+		);
+
+		// Clicking a dot opens Cell Evidence Drawer
+		const grokSecurityDot = screen.getByTestId('crew-models-track-dot-grok-4-security');
+		fireEvent.click(grokSecurityDot);
+		const drawer = screen.getByTestId('crew-models-evidence-drawer');
+		expect(drawer.textContent).toContain('grok-4');
+		expect(drawer.textContent).toContain('TIMEOUT during deep audit');
+	});
+
+	it('adapts radar axes cleanly to >= 3 axes in sparse live coverage mode', () => {
+		useCrewStore.setState({
+			modelEfficacy: buildSparseReport(),
+			modelEfficacySubView: 'profiles',
+		});
+		render(<CrewModelEfficacyView theme={mockTheme} colorBlindMode={false} />);
+
+		const radarSvg = screen.getByTestId('crew-models-radar-svg');
+		expect(radarSvg.querySelectorAll('[data-radar-axis]').length).toBeGreaterThanOrEqual(3);
+	});
+
+	it('enforces zero hardcoded hex colors, zero dangerouslySetInnerHTML, and zero em/en dashes across Model Efficacy components', () => {
+		const files = [
+			'src/renderer/components/Crew/CrewModelEfficacyView.tsx',
+			'src/renderer/components/Crew/CrewModelCapabilityRadar.tsx',
+			'src/renderer/components/Crew/CrewModelWorkTypeTracks.tsx',
+			'src/renderer/components/Crew/crewModelVisuals.tsx',
+		];
+		for (const relPath of files) {
+			const srcPath = path.resolve(process.cwd(), relPath);
+			const source = fs.readFileSync(srcPath, 'utf8');
+			expect(source, `${relPath} must not contain hardcoded hex colors`).not.toMatch(
+				/#[0-9a-fA-F]{3,8}\b/
+			);
+			expect(source, `${relPath} must not use dangerouslySetInnerHTML`).not.toContain(
+				'dangerouslySetInnerHTML'
+			);
+			expect(source, `${relPath} must not contain em-dash or en-dash`).not.toMatch(
+				/[\u2013\u2014]/
+			);
+		}
 	});
 });

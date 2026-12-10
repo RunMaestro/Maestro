@@ -49,7 +49,6 @@ import { formatCost, formatCount } from '../../../shared/formatters';
 import { formatDurationHuman } from '../../../shared/duration';
 import type {
 	CrewAnalyticsHorizon,
-	CrewModelConfidenceTier,
 	CrewModelEfficacyGoal,
 	CrewModelEfficacyLens,
 	CrewModelEfficacyReport,
@@ -61,166 +60,38 @@ import type {
 	CrewModelWorkCell,
 } from '../../../shared/crew/types';
 import {
-	getCrewPersonaColor,
 	getCrewSemanticColor,
 	getCrewSemanticTextColor,
 	sanitizeBoardDisplayText,
 } from './crewTheme';
+import {
+	CrewModelProviderGlyph,
+	formatConfidenceLabel,
+	formatModelCost,
+	formatModelSpeed,
+	getConfidenceBorderStyle,
+	getCrewProviderVisual,
+	type CrewModelProviderShape,
+	type CrewModelProviderVisual,
+} from './crewModelVisuals';
+import { CrewModelCapabilityRadar } from './CrewModelCapabilityRadar';
+import { CrewModelWorkTypeTracks } from './CrewModelWorkTypeTracks';
+
+export {
+	CrewModelProviderGlyph,
+	formatConfidenceLabel,
+	formatModelCost,
+	formatModelSpeed,
+	getConfidenceBorderStyle,
+	getCrewProviderVisual,
+	type CrewModelProviderShape,
+	type CrewModelProviderVisual,
+};
 
 const VERBATIM_ALL_WORKSPACES_ENCLAVE_NOTICE =
 	'All Workspaces (commercial compartment only; regulated enclaves excluded)';
 
 type CrewModelHorizonChoice = '1w' | '1m' | '1q' | 'all';
-
-export type CrewModelProviderShape = 'circle' | 'diamond' | 'square' | 'triangle' | 'hex';
-
-export interface CrewModelProviderVisual {
-	id: string;
-	label: string;
-	shape: CrewModelProviderShape;
-	color: string;
-}
-
-/** Map a normalized provider identifier to a distinct geometric shape + theme/colorblind-safe color. */
-export function getCrewProviderVisual(
-	provider: string,
-	theme: Theme,
-	colorBlindMode: boolean
-): CrewModelProviderVisual {
-	const key = (provider || '').trim().toLowerCase();
-	switch (key) {
-		case 'anthropic':
-			return {
-				id: 'anthropic',
-				label: 'Anthropic',
-				shape: 'circle',
-				color: getCrewPersonaColor(0, theme, colorBlindMode),
-			};
-		case 'openai':
-			return {
-				id: 'openai',
-				label: 'OpenAI',
-				shape: 'diamond',
-				color: getCrewSemanticColor('success', theme, colorBlindMode),
-			};
-		case 'google':
-			return {
-				id: 'google',
-				label: 'Google',
-				shape: 'square',
-				color: getCrewPersonaColor(1, theme, colorBlindMode),
-			};
-		case 'xai':
-			return {
-				id: 'xai',
-				label: 'xAI',
-				shape: 'triangle',
-				color: getCrewSemanticColor('warning', theme, colorBlindMode),
-			};
-		case 'local':
-			return {
-				id: 'local',
-				label: 'Local',
-				shape: 'hex',
-				color: getCrewPersonaColor(3, theme, colorBlindMode),
-			};
-		default:
-			return {
-				id: key || 'unknown',
-				label: key ? key.toUpperCase() : 'Other',
-				shape: 'circle',
-				color: theme.colors.textDim,
-			};
-	}
-}
-
-/** Strictly declarative geometric SVG provider glyph (zero color-only encoding). */
-export function CrewModelProviderGlyph({
-	provider,
-	theme,
-	colorBlindMode,
-	size = 12,
-	colorOverride,
-	className = 'shrink-0 inline-block align-middle',
-}: {
-	provider: string;
-	theme: Theme;
-	colorBlindMode: boolean;
-	size?: number;
-	colorOverride?: string;
-	className?: string;
-}) {
-	const visual = getCrewProviderVisual(provider, theme, colorBlindMode);
-	const fill = colorOverride ?? visual.color;
-	const c = size / 2;
-	const r = size * 0.4;
-
-	return (
-		<svg
-			width={size}
-			height={size}
-			viewBox={`0 0 ${size} ${size}`}
-			aria-hidden="true"
-			className={className}
-			data-provider-shape={visual.shape}
-		>
-			{visual.shape === 'diamond' && (
-				<polygon points={`${c},${c - r} ${c + r},${c} ${c},${c + r} ${c - r},${c}`} fill={fill} />
-			)}
-			{visual.shape === 'square' && (
-				<rect
-					x={c - r * 0.85}
-					y={c - r * 0.85}
-					width={r * 1.7}
-					height={r * 1.7}
-					rx={1.5}
-					fill={fill}
-				/>
-			)}
-			{visual.shape === 'triangle' && (
-				<polygon
-					points={`${c},${c - r} ${c + r},${c + r * 0.85} ${c - r},${c + r * 0.85}`}
-					fill={fill}
-				/>
-			)}
-			{visual.shape === 'hex' && (
-				<polygon
-					points={Array.from({ length: 6 }, (_, i) => {
-						const angle = (Math.PI / 3) * i - Math.PI / 6;
-						return `${(c + r * Math.cos(angle)).toFixed(1)},${(c + r * Math.sin(angle)).toFixed(1)}`;
-					}).join(' ')}
-					fill={fill}
-				/>
-			)}
-			{visual.shape === 'circle' && <circle cx={c} cy={c} r={r} fill={fill} />}
-		</svg>
-	);
-}
-
-export function formatConfidenceLabel(n: number): string {
-	if (!Number.isFinite(n) || n <= 0) return 'No data';
-	if (n <= 2) return `Early n=${n}`;
-	if (n <= 4) return `Developing n=${n}`;
-	return `Ranked n=${n}`;
-}
-
-export function getConfidenceBorderStyle(
-	tier: CrewModelConfidenceTier
-): 'dashed' | 'dotted' | 'solid' {
-	if (tier === 'early') return 'dashed';
-	if (tier === 'developing') return 'dotted';
-	return 'solid';
-}
-
-export function formatModelSpeed(ms: number): string {
-	if (!Number.isFinite(ms) || ms <= 0) return '--';
-	return formatDurationHuman(ms);
-}
-
-export function formatModelCost(usd: number | null): string {
-	if (usd === null || !Number.isFinite(usd)) return '--';
-	return formatCost(usd);
-}
 
 export interface CrewQuickPickVerdict {
 	winner: CrewModelSummary;
@@ -1310,6 +1181,24 @@ export function CrewModelEfficacyView({
 									onSelectCell: handleOpenCell,
 									onOpenTuning: handleOpenTuning,
 								})
+							) : subView === 'profiles' ? (
+								<CrewModelCapabilityRadar
+									report={report}
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									selectedBucketId={selectedBucketId}
+									selectedCell={selectedCellCoords}
+									onSelectCell={handleOpenCell}
+								/>
+							) : subView === 'worktypes' ? (
+								<CrewModelWorkTypeTracks
+									report={report}
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									selectedBucketId={selectedBucketId}
+									selectedCell={selectedCellCoords}
+									onSelectCell={handleOpenCell}
+								/>
 							) : (
 								<DefaultSubViewCanvas
 									subView={subView}

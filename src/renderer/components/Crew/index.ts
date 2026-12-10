@@ -61,6 +61,22 @@ export {
 	type CrewModelProviderVisual,
 	type CrewQuickPickVerdict,
 } from './CrewModelEfficacyView';
+export {
+	CrewModelCapabilityRadar,
+	type CrewModelCapabilityRadarProps,
+} from './CrewModelCapabilityRadar';
+export {
+	CrewModelWorkTypeTracks,
+	type CrewModelWorkTypeTracksProps,
+} from './CrewModelWorkTypeTracks';
+export {
+	CREW_MODEL_OVERLAY_DASHES,
+	CREW_MODEL_RADAR_METRIC_OPTIONS,
+	CrewModelProviderShapeMark,
+	formatCellWeaknessReason,
+	getCellMetricValue,
+	getCrewModelSeriesColor,
+} from './crewModelVisuals';
 export { CrewDossierView, CrewDossierModal } from './CrewDossierView';
 export { CrewHighlightCard } from './CrewHighlightCard';
 export { CrewSetupCard } from './CrewSetupCard';
