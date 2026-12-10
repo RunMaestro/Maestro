@@ -1306,20 +1306,6 @@ export interface SshRemoteConfig {
 }
 
 /**
- * Status of an SSH remote connection from last test.
- */
-export interface SshRemoteStatus {
-	/** Last connection test result */
-	lastTestSuccess: boolean | null;
-
-	/** Last connection test timestamp */
-	lastTestAt: number | null;
-
-	/** Error message from last test */
-	lastTestError: string | null;
-}
-
-/**
  * Result of testing an SSH remote connection.
  */
 export interface SshRemoteTestResult {

@@ -204,7 +204,7 @@ export interface ErrorNodeData {
 	message: string;
 }
 
-export type PipelineNodeType = 'trigger' | 'agent' | 'command' | 'error';
+type PipelineNodeType = 'trigger' | 'agent' | 'command' | 'error';
 
 export interface PipelineNode {
 	id: string;
