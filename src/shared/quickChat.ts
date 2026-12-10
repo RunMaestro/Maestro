@@ -48,9 +48,17 @@ export const QUICK_CHAT_SETTINGS_KEY = 'quickChatSettings' as const;
  * message, or the next one after the chat's tab was closed.
  * - `auto` ("Choose tab"): Maestro finds the tab (see src/shared/quickChatRouting.ts).
  * - `new`: always a new tab; nothing is searched.
+ * - `daily` ("Daily tab"): the day's tab, named `Quick Chat YYYY-MM-DD`, made or
+ *   reopened as needed and always kept. See src/shared/quickChatDaily.ts for when
+ *   a chat moves on to the next day's tab.
  * The user can still pick a tab, a new tab, or `auto` for any one message.
  */
-export type QuickChatDefaultTab = 'auto' | 'new';
+export type QuickChatDefaultTab = 'auto' | 'new' | 'daily';
+
+/** Whether a stored value is a {@link QuickChatDefaultTab}. */
+export function isQuickChatDefaultTab(value: unknown): value is QuickChatDefaultTab {
+	return value === 'auto' || value === 'new' || value === 'daily';
+}
 
 export interface QuickChatSettings {
 	/** System-wide hotkey as a key array (same format as in-app shortcuts). Empty disables it. */
@@ -98,10 +106,9 @@ export function resolveQuickChatSettings(raw: unknown): QuickChatSettings {
 			typeof stored.persistent === 'boolean'
 				? stored.persistent
 				: DEFAULT_QUICK_CHAT_SETTINGS.persistent,
-		defaultTab:
-			stored.defaultTab === 'auto' || stored.defaultTab === 'new'
-				? stored.defaultTab
-				: DEFAULT_QUICK_CHAT_SETTINGS.defaultTab,
+		defaultTab: isQuickChatDefaultTab(stored.defaultTab)
+			? stored.defaultTab
+			: DEFAULT_QUICK_CHAT_SETTINGS.defaultTab,
 		ephemeralHistory:
 			typeof stored.ephemeralHistory === 'boolean'
 				? stored.ephemeralHistory
@@ -208,21 +215,25 @@ export interface QuickChatTabOption {
  * - `tab`: that tab, which becomes the chat's tab from then on.
  * - `new`: a new tab, which becomes the chat's tab.
  * - `auto`: let Maestro find the tab, as for a chat's first message.
+ * - `daily`: today's daily tab (`Quick Chat YYYY-MM-DD`), made or reopened as needed.
  */
 export type QuickChatTabChoice =
 	| { kind: 'auto' }
 	| { kind: 'new' }
+	| { kind: 'daily' }
 	| { kind: 'tab'; tabId: string };
 
 /** Where the next message will go, as the window shows it. */
 export type QuickChatNextTarget =
 	| { kind: 'auto' }
 	| { kind: 'new' }
+	/** Today's daily tab, by the name it has or will have. */
+	| { kind: 'daily'; name: string }
 	/** `chosen`: the user picked it; otherwise it is the tab the chat is in. */
 	| { kind: 'tab'; tabId: string; name: string; chosen: boolean };
 
 /**
- * `new`, `auto`, or a tab id, as `maestro-cli quick-chat tab` and the
+ * `new`, `auto`, `daily` (or `today`), or a tab id, as `maestro-cli quick-chat tab` and the
  * WebSocket take it. Null for an empty value.
  */
 export function parseQuickChatTabChoice(raw: unknown): QuickChatTabChoice | null {
@@ -230,6 +241,7 @@ export function parseQuickChatTabChoice(raw: unknown): QuickChatTabChoice | null
 	const value = raw.trim();
 	if (value.toLowerCase() === 'new') return { kind: 'new' };
 	if (value.toLowerCase() === 'auto') return { kind: 'auto' };
+	if (value.toLowerCase() === 'daily' || value.toLowerCase() === 'today') return { kind: 'daily' };
 	return { kind: 'tab', tabId: value };
 }
 
@@ -258,6 +270,22 @@ export interface QuickChatSnapshot {
 	agents: QuickChatAgentOption[];
 	/** Last failure to act on a command, shown inline in the window. */
 	error: string | null;
+	/**
+	 * Daily tab mode only: the day changed while the chat's conversation in an
+	 * earlier day's tab may still be going. The window offers to start today's
+	 * tab or keep going; a message sent without choosing keeps going.
+	 */
+	dailyRollover: QuickChatDailyRollover | null;
+}
+
+/** The new-day question the window shows (see {@link QuickChatSnapshot.dailyRollover}). */
+export interface QuickChatDailyRollover {
+	/** The earlier day's tab the chat is in, and its day (`YYYY-MM-DD`). */
+	fromTabId: string;
+	fromDay: string;
+	/** Today (`YYYY-MM-DD`) and the name its tab has or will have. */
+	toDay: string;
+	toName: string;
 }
 
 export const EMPTY_QUICK_CHAT_SNAPSHOT: Readonly<QuickChatSnapshot> = {
@@ -274,6 +302,7 @@ export const EMPTY_QUICK_CHAT_SNAPSHOT: Readonly<QuickChatSnapshot> = {
 	messages: [],
 	agents: [],
 	error: null,
+	dailyRollover: null,
 };
 
 /** Actions the quick window (and `maestro-cli quick-chat`) can ask the engine for. */

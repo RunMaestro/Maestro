@@ -59,7 +59,8 @@ import type { UseFontScaleReturn } from '../hooks/ui/useFontScale';
 import { FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN } from '../../shared/scaleRange';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
+import { CenterFlash } from '../components/CenterFlash';
 import { isImeComposing } from '../utils/ime';
 import { isEditingTextTarget } from '../utils/editableTarget';
 import { shortcutText } from '../components/ui/ShortcutHint';
@@ -75,6 +76,7 @@ import { ChatWorkingLine } from '../components/ui/ChatWorkingLine';
 import { StagedImageTile } from '../components/InputArea/components/StagedImageTile';
 import { useChatImageDraft } from '../hooks/input/useChatImageDraft';
 import { openZoomViewer } from '../components/ZoomViewer';
+import { addLocalDays, parseLocalYmd, toLocalYmd } from '../../shared/localDay';
 
 /** The reply box under a conversation: the conversation keeps the room. */
 const COMPOSER_MAX_HEIGHT = 120;
@@ -277,7 +279,7 @@ function MessageView({
 			<MarkdownRenderer
 				content={message.text}
 				theme={theme}
-				onCopy={(text) => safeClipboardWrite(text)}
+				onCopy={copyTextWithFlash}
 				chatLineBreaks
 				chatMath
 			/>
@@ -295,6 +297,12 @@ export function QuickChatRoot() {
 			<QuickChatWindow />
 		</LayerStackProvider>
 	);
+}
+
+/** When the next local day starts (ms). */
+function nextLocalMidnight(): number {
+	const tomorrow = parseLocalYmd(addLocalDays(toLocalYmd(Date.now()), 1));
+	return tomorrow ? tomorrow.getTime() : Date.now() + 24 * 60 * 60 * 1000;
 }
 
 function QuickChatWindow() {
@@ -359,6 +367,41 @@ function QuickChatWindow() {
 		setError(result.ok ? null : (result.error ?? 'Something went wrong'));
 		return result.ok;
 	}, []);
+
+	// Daily tab mode: the engine reads the day only when asked, so ask when the
+	// window is summoned and when the local day turns while it is open. That only
+	// redraws (the new-day banner); the chat moves to a new day's tab on a send.
+	useEffect(() => {
+		const offFocus = window.maestro.quickChat.onFocusInput(() => {
+			void run({ type: 'sync' });
+		});
+		let timer: ReturnType<typeof setTimeout>;
+		const armMidnight = () => {
+			timer = setTimeout(
+				() => {
+					void run({ type: 'sync' });
+					armMidnight();
+				},
+				nextLocalMidnight() - Date.now() + 1000
+			);
+		};
+		armMidnight();
+		return () => {
+			offFocus();
+			clearTimeout(timer);
+		};
+	}, [run]);
+
+	const rolloverFromTabId = snapshot.dailyRollover?.fromTabId ?? null;
+	const startNewDay = useCallback(() => {
+		void run({ type: 'setTab', choice: { kind: 'daily' } });
+		textareaRef.current?.focus();
+	}, [run]);
+	const keepGoing = useCallback(() => {
+		if (rolloverFromTabId)
+			void run({ type: 'setTab', choice: { kind: 'tab', tabId: rolloverFromTabId } });
+		textareaRef.current?.focus();
+	}, [run, rolloverFromTabId]);
 
 	// The picker needs room the composer-only window does not have, so the
 	// window grows while it is open and shrinks back when it closes. A live voice
@@ -492,7 +535,8 @@ function QuickChatWindow() {
 			draft.length === 0 &&
 			images.length === 0 &&
 			snapshot.messages.length === 0 &&
-			!snapshot.busy;
+			!snapshot.busy &&
+			(snapshot.next.kind === 'new' || snapshot.next.kind === 'auto');
 		if (untouched) {
 			void run({
 				type: 'setTab',
@@ -647,6 +691,7 @@ function QuickChatWindow() {
 		[theme]
 	);
 	const agentName = snapshot.agentName ?? 'your agent';
+	const rollover = snapshot.dailyRollover;
 	const shownError = error ?? voice.error ?? snapshot.error;
 	const c = theme.colors;
 
@@ -684,18 +729,26 @@ function QuickChatWindow() {
 	// message Maestro finds the tab; after it, the chat stays in its tab until
 	// the user picks another one (or a new one) here.
 	const next = snapshot.next;
-	const tabLabel = next.kind === 'tab' ? next.name : next.kind === 'new' ? 'New tab' : 'Choose tab';
+	const tabLabel =
+		next.kind === 'tab' || next.kind === 'daily'
+			? next.name
+			: next.kind === 'new'
+				? 'New tab'
+				: 'Choose tab';
 	const tabHint =
 		next.kind === 'tab'
 			? next.chosen
 				? 'Your next message goes to this tab, and the chat stays there.'
 				: 'This chat continues in this tab. Pick another tab, or a new one, to move it.'
-			: next.kind === 'new'
-				? 'Your next message starts a new tab, and the chat continues there.'
-				: 'Maestro finds the tab that fits your message. Pick one to choose it yourself.';
+			: next.kind === 'daily'
+				? "Your next message goes to today's tab, and the chat continues there."
+				: next.kind === 'new'
+					? 'Your next message starts a new tab, and the chat continues there.'
+					: 'Maestro finds the tab that fits your message. Pick one to choose it yourself.';
 	// Before the first message, a second Cmd+N flips between the two defaults.
+	// Daily tab mode keeps today's tab: Cmd+N there only starts a fresh chat.
 	const tabHintWithToggle =
-		!hasConversation && next.kind !== 'tab'
+		!hasConversation && (next.kind === 'new' || next.kind === 'auto')
 			? `${tabHint} Press ${shortcutText(['Meta', QUICK_CHAT_KEYS.newChat])} again to switch between Choose tab and New tab.`
 			: tabHint;
 	const tabButton = (
@@ -943,6 +996,8 @@ function QuickChatWindow() {
 			<style>{proseStyles}</style>
 			{/* Expand on a diagram or image opens here, over the whole (grown) window. */}
 			<ZoomViewerHost theme={theme} />
+			{/* This window boots its own renderer, so it hosts its own "Copied" flash. */}
+			<CenterFlash theme={theme} />
 			{expanded && <DragHandle theme={theme} />}
 			{expanded && (
 				<div className="h-7 mb-3 flex items-center gap-2 px-4 shrink-0" style={DRAG_REGION}>
@@ -1071,6 +1126,36 @@ function QuickChatWindow() {
 			{shownError && (
 				<div className="px-5 pb-1 text-xs" style={{ color: c.error, ...NO_DRAG_REGION }}>
 					{shownError}
+				</div>
+			)}
+			{rollover && (
+				<div
+					className="mx-3 mb-2 px-3 py-2 rounded-xl flex items-center gap-2 flex-wrap text-xs"
+					style={{ backgroundColor: c.bgActivity, color: c.textMain, ...NO_DRAG_REGION }}
+					role="status"
+					data-testid="quick-chat-daily-banner"
+				>
+					<span className="font-medium">New day.</span>
+					<button
+						type="button"
+						onClick={startNewDay}
+						className="px-2 py-0.5 rounded-md hover:opacity-100 opacity-90"
+						style={{ border: `1px solid ${c.border}`, color: c.textMain }}
+						data-testid="quick-chat-daily-start"
+					>
+						Start {rollover.toName}
+					</button>
+					<button
+						type="button"
+						onClick={keepGoing}
+						// The default: Enter sends to this conversation, as if this were pressed.
+						className="px-2 py-0.5 rounded-md"
+						style={{ backgroundColor: c.accent, color: c.accentForeground }}
+						title="The default: pressing Enter keeps going here"
+						data-testid="quick-chat-daily-keep"
+					>
+						Keep going in {rollover.fromDay}
+					</button>
 				</div>
 			)}
 			<div className={expanded ? 'px-3 pb-3 shrink-0' : 'h-full'}>{composer}</div>

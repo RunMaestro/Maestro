@@ -393,7 +393,7 @@ Registered in `src/main/ipc/handlers/speckit.ts`:
 
 ### Renderer Component
 
-`src/renderer/components/SpecKitCommandsPanel.tsx` provides the UI for browsing, running, and customizing SpecKit commands.
+`src/renderer/components/SpecKitCommandsPanel.tsx` is a thin wrapper over the shared `SpecCommandsPanel` (`src/renderer/components/SpecCommandsPanel.tsx`) providing the UI for browsing, running, and customizing SpecKit commands.
 
 ## OpenSpec System
 
@@ -469,7 +469,7 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 
 ### Renderer Component
 
-`src/renderer/components/OpenSpecCommandsPanel.tsx` provides the UI for browsing, running, and customizing OpenSpec commands.
+`src/renderer/components/OpenSpecCommandsPanel.tsx` is a thin wrapper over the shared `SpecCommandsPanel` (`src/renderer/components/SpecCommandsPanel.tsx`) providing the UI for browsing, running, and customizing OpenSpec commands.
 
 ## Prompt Loading Flow
 
@@ -518,5 +518,6 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 | `src/main/openspec-manager.ts`                      | OpenSpec prompt loading, updates, and customization |
 | `src/main/ipc/handlers/speckit.ts`                  | SpecKit IPC handlers                                |
 | `src/main/ipc/handlers/openspec.ts`                 | OpenSpec IPC handlers                               |
-| `src/renderer/components/SpecKitCommandsPanel.tsx`  | SpecKit UI                                          |
-| `src/renderer/components/OpenSpecCommandsPanel.tsx` | OpenSpec UI                                         |
+| `src/renderer/components/SpecCommandsPanel.tsx`     | Shared SpecKit / OpenSpec UI                        |
+| `src/renderer/components/SpecKitCommandsPanel.tsx`  | SpecKit UI (thin wrapper over `SpecCommandsPanel`)  |
+| `src/renderer/components/OpenSpecCommandsPanel.tsx` | OpenSpec UI (thin wrapper over `SpecCommandsPanel`) |

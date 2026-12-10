@@ -21,7 +21,7 @@ import type {
 } from '../../../../shared/cue-pipeline-types';
 import { isWindows } from '../../../../shared/platformDetection';
 import { isSessionRemote, type SessionSshInfo } from '../../../utils/sessionHelpers';
-import { rewriteShellTemplateVarsToEnv } from './shellTemplateRewrite';
+import { rewriteShellCueVariablesToEnv } from '../../../../shared/shellTemplateVariables';
 
 const TRIGGER_SAFE_FIX_KEYS = ['interval_minutes', 'poll_minutes', 'max_notifications'] as const;
 
@@ -307,7 +307,7 @@ export function resolvePolicySafeFix(
 			if (!isPosixShellTarget) return null;
 
 			const currentShell = data.shell ?? '';
-			const rewritten = rewriteShellTemplateVarsToEnv(currentShell);
+			const rewritten = rewriteShellCueVariablesToEnv(currentShell);
 			if (rewritten === null || rewritten === currentShell) return null;
 
 			return {

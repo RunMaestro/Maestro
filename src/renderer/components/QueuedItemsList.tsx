@@ -28,6 +28,7 @@ import {
 	getSteerTitle,
 } from '../utils/executionQueue';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { displayImageSrc } from '../utils/sessionImageSrc';
 import { formatNumber } from '../../shared/formatters';
 import { Modal, ModalFooter } from './ui/Modal';
@@ -812,7 +813,7 @@ function QueuedItemRow({
 							<MarkdownRenderer
 								content={visibleText}
 								theme={theme}
-								onCopy={(text) => void safeClipboardWrite(text)}
+								onCopy={copyTextWithFlash}
 								chatLineBreaks
 								chatMath
 							/>

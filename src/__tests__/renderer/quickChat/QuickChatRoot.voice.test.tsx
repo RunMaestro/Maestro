@@ -8,7 +8,8 @@
  * `useQuickChatVoice`; both have their own tests. This file covers what the
  * window does with them: no microphone with A Cappella off, room for a live
  * session before there is a conversation, what is being heard drawn where the
- * message will land, and a voice failure said inline.
+ * message will land, and a voice failure said inline. It also pins how the
+ * untouched-window Cmd+N toggle meets Daily tab mode, since both merged here.
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
@@ -207,5 +208,39 @@ describe('a live voice session', () => {
 		await renderRoot();
 
 		expect(screen.getByText('Speech-to-Text needs a model.')).toBeInTheDocument();
+	});
+});
+
+describe('Cmd+N before the first message', () => {
+	/** The first Cmd+N starts a fresh chat; the second is the one that toggles. */
+	async function pressNewChatTwice(chat: QuickChatSnapshot) {
+		vi.mocked(window.maestro.quickChat.command).mockResolvedValue({
+			ok: true,
+			snapshot: chat,
+		} as never);
+		await renderRoot(chat);
+		for (let press = 0; press < 2; press++) {
+			await act(async () => {
+				fireEvent.keyDown(window, { key: 'n', metaKey: true });
+			});
+		}
+	}
+
+	it('flips Choose tab to New tab', async () => {
+		await pressNewChatTwice(snapshot({ next: { kind: 'auto' } }));
+
+		expect(window.maestro.quickChat.command).toHaveBeenCalledWith({
+			type: 'setTab',
+			choice: { kind: 'new' },
+		});
+	});
+
+	it("keeps today's tab in Daily tab mode and only starts a fresh chat", async () => {
+		await pressNewChatTwice(snapshot({ next: { kind: 'daily', name: 'Dec 9' } }));
+
+		expect(window.maestro.quickChat.command).toHaveBeenCalledWith({ type: 'new' });
+		expect(window.maestro.quickChat.command).not.toHaveBeenCalledWith(
+			expect.objectContaining({ type: 'setTab' })
+		);
 	});
 });

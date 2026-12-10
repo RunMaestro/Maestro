@@ -6861,7 +6861,7 @@ quickChatCmd
 quickChatCmd
 	.command('tab [target]')
 	.description(
-		'Where the next message goes: a tab id (from status), new, or auto; the chat stays there (no target prints it)'
+		"Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)"
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((target: string | undefined, options) => quickChat('tab', { state: target }, options));

@@ -12,20 +12,23 @@
  */
 
 import { useRef, useState } from 'react';
-import { Clipboard, Code2, Maximize2, Workflow } from 'lucide-react';
+import { Check, Clipboard, Code2, Maximize2, Workflow } from 'lucide-react';
 import type { Theme } from '../../../types';
+import type { CodeCopyHandler } from '../../CodeFence/CodeCopyButton';
+import { useCopiedFeedback } from '../../../hooks/ui/useCopiedFeedback';
 import { MermaidRenderer } from '../../MermaidRenderer';
 import { openZoomViewer } from '../../ZoomViewer/zoomViewerStore';
 
 interface MermaidCodeBlockProps {
 	code: string;
 	theme: Theme;
-	onCopy: (text: string) => void;
+	onCopy: CodeCopyHandler;
 }
 
 export function MermaidCodeBlock({ code, theme, onCopy }: MermaidCodeBlockProps) {
 	const [view, setView] = useState<'diagram' | 'source'>('diagram');
 	const blockRef = useRef<HTMLDivElement>(null);
+	const { copied, runCopy } = useCopiedFeedback();
 
 	// The SVG is injected by MermaidRenderer after render, so look it up at click
 	// time. Nothing to expand while it is still rendering or failed to parse.
@@ -88,12 +91,13 @@ export function MermaidCodeBlock({ code, theme, onCopy }: MermaidCodeBlockProps)
 						</button>
 					)}
 					<button
-						onClick={() => onCopy(code)}
+						onClick={() => void runCopy(() => onCopy(code))}
 						className="p-1 rounded opacity-70 hover:opacity-100 transition-opacity"
-						style={{ color: theme.colors.textDim }}
-						title="Copy source"
+						style={{ color: copied ? theme.colors.success : theme.colors.textDim }}
+						title={copied ? 'Copied' : 'Copy source'}
+						aria-label={copied ? 'Copied' : 'Copy source'}
 					>
-						<Clipboard className="w-3.5 h-3.5" />
+						{copied ? <Check className="w-3.5 h-3.5" /> : <Clipboard className="w-3.5 h-3.5" />}
 					</button>
 				</div>
 			</div>

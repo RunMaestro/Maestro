@@ -32,7 +32,7 @@ import { AGENT_COLOR } from '../../../shared/crossAgentTypes';
 import { formatCount, formatNumber, formatDurationLong } from '../../../shared/formatters';
 import { resolveHistoryEntryLimit } from '../../../shared/history';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
-import { safeClipboardWrite } from '../../utils/clipboard';
+import { copyTextWithFlash } from '../../utils/inlineCodeCopy';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { COLORBLIND_STATUS_COLORS } from '../../constants/colorblindPalettes';
 import { logger } from '../../utils/logger';
@@ -342,7 +342,7 @@ export function RichOverview({
 							<MarkdownRenderer
 								content={synopsis}
 								theme={theme}
-								onCopy={(text) => safeClipboardWrite(text)}
+								onCopy={copyTextWithFlash}
 								enableBionifyReadingMode={enableBionifyReadingMode}
 								chatMath={chatMath}
 							/>

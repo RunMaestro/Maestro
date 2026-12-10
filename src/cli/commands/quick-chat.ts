@@ -121,6 +121,7 @@ export function parseQuickChatThinkingArg(arg: string): ThinkingMode | 'cycle' {
 export function describeQuickChatNextTarget(next: QuickChatNextTarget): string {
 	if (next.kind === 'new') return 'a new tab';
 	if (next.kind === 'auto') return 'any tab (Maestro finds the one that fits)';
+	if (next.kind === 'daily') return `today's tab "${next.name}"`;
 	return `tab "${next.name}" (${next.tabId})${next.chosen ? ', chosen' : ''}`;
 }
 
@@ -243,7 +244,7 @@ export async function quickChat(
 	if (action === 'tab' && args.state !== undefined) {
 		const choice = parseQuickChatTabChoice(args.state);
 		if (!choice) {
-			failCommand('Give a tab id, new, or auto', options.json);
+			failCommand('Give a tab id, new, auto, or daily', options.json);
 			return;
 		}
 		message.tab = args.state.trim();

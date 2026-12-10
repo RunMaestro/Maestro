@@ -33,6 +33,7 @@ import { useModalLayer } from '../../../hooks/ui/useModalLayer';
 import { useFocusAfterRender } from '../../../hooks/utils/useFocusAfterRender';
 import { useListNavigation } from '../../../hooks/keyboard/useListNavigation';
 import { MODAL_PRIORITIES } from '../../../constants/modalPriorities';
+import { useUIStore } from '../../../stores/uiStore';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { StartTruncatedText } from '../../ui/StartTruncatedText';
 
@@ -208,6 +209,10 @@ export const FileTreeRootSwitcher = memo(function FileTreeRootSwitcher({
 	const browsing = isBrowsingAdditionalDirectory(rootFields);
 	const [open, setOpen] = useState(false);
 	const anchorRef = useRef<HTMLButtonElement>(null);
+	// Collapsing the Right Bar keeps this panel mounted at zero width, so the
+	// portaled menu would float on with nothing under it. Close it instead.
+	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
+	if (open && !rightPanelOpen) setOpen(false);
 
 	if (options.length === 0) return null;
 
