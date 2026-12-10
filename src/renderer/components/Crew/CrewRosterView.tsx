@@ -39,6 +39,7 @@ import { useTableSort } from '../../hooks/ui/useTableSort';
 import { usePagination } from '../../hooks/ui/usePagination';
 import { useCrewStore } from '../../stores/crewStore';
 import { notifyToast } from '../../stores/notificationStore';
+import { safeClipboardWrite } from '../../utils/clipboard';
 import { CrewDossierView } from './CrewDossierView';
 import { CrewEfficiencyQuadrant } from './CrewEfficiencyQuadrant';
 import { CrewChemistryMatrix } from './CrewChemistryMatrix';
@@ -276,23 +277,31 @@ export function CrewRosterView({
 	const handleExportDossier = useCallback(
 		async (personaId: string, format: 'md' | 'json') => {
 			const res = await exportDossier(personaId, format, false);
-			if (!res) return;
-			try {
-				if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-					await navigator.clipboard.writeText(res.content);
-					notifyToast({
-						color: 'green',
-						title: 'Dossier Exported',
-						message: `Copied audited dossier${res.sanitized ? ' (sanitized share card)' : ''} to clipboard.`,
-					});
-				}
-			} catch {
+			if (!res) {
 				notifyToast({
-					color: 'green',
+					type: 'error',
+					title: 'Dossier Export Failed',
+					message:
+						useCrewStore.getState().dossierError ??
+						'Could not export persona dossier. Please try again.',
+				});
+				return null;
+			}
+			const copied = await safeClipboardWrite(res.content);
+			if (copied) {
+				notifyToast({
+					type: 'success',
 					title: 'Dossier Exported',
-					message: `Generated ${res.format.toUpperCase()} dossier (${res.content.length} chars).`,
+					message: `Copied audited dossier${res.sanitized ? ' (sanitized share card)' : ''} to clipboard.`,
+				});
+			} else {
+				notifyToast({
+					type: 'warning',
+					title: 'Dossier Exported',
+					message: `Generated ${res.format.toUpperCase()} dossier (${res.content.length} chars), but clipboard write was unavailable.`,
 				});
 			}
+			return res;
 		},
 		[exportDossier]
 	);

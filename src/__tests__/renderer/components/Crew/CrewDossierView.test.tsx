@@ -3,7 +3,7 @@
  */
 
 import { describe, expect, it, vi } from 'vitest';
-import { fireEvent, render, screen } from '@testing-library/react';
+import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewDossierView } from '../../../../renderer/components/Crew/CrewDossierView';
 import { CrewRosterView } from '../../../../renderer/components/Crew/CrewRosterView';
@@ -678,5 +678,182 @@ describe('CrewDossierView', () => {
 		const delivered = screen.getByTestId('crew-dossier-work-delivered');
 		expect(delivered.textContent).toContain('Maestro Crew Plugin');
 		expect(delivered.textContent).toContain('Usage Dashboard Polish');
+	});
+
+	it('renders real cacheHitPct and unverifiedRunsCount stats and uses modal-specific empty copy', () => {
+		const dossier = makeDossier({
+			auditedMetrics: {
+				...makeDossier().auditedMetrics,
+				cacheHitPct: 68.4,
+				unverifiedRunsCount: 3,
+			},
+		});
+
+		const { rerender } = render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={dossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+
+		expect(screen.getByTestId('crew-dossier-unverified-runs-pill').textContent).toContain(
+			'3 Unverified Runs'
+		);
+		expect(screen.getByTestId('crew-dossier-cache-hit').textContent).toContain('68%');
+		expect(screen.getByTestId('crew-dossier-audited-kpis').textContent).toContain('Cache 68%');
+
+		// Modal empty-state copy should not tell the user to pick from Team Roster
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={null}
+				isModal
+				onRetry={vi.fn()}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-dossier-empty').textContent).not.toContain('Team Roster');
+		expect(screen.getByTestId('crew-dossier-empty-retry-btn')).toBeTruthy();
+	});
+
+	it('guards Kudos against IPC failure, prevents duplicate submissions, and resets state on persona switch', async () => {
+		let resolveDeferred: ((val: unknown) => void) | null = null;
+		const onRosterAction = vi
+			.fn()
+			.mockResolvedValueOnce(null)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolveDeferred = resolve;
+					})
+			);
+
+		const hipsterDossier = makeDossier();
+		const edgelordDossier = makeDossier({
+			profile: {
+				...hipsterDossier.profile,
+				id: 'edgelord',
+				displayName: 'EdgeLord',
+			},
+		});
+
+		const { rerender } = render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={hipsterDossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+				onRosterAction={onRosterAction}
+			/>
+		);
+
+		fireEvent.click(screen.getByTestId('crew-dossier-award-kudos-toggle'));
+		const noteInput = screen.getByLabelText('Manager kudos note') as HTMLInputElement;
+		fireEvent.change(noteInput, { target: { value: 'Great visual polish' } });
+
+		// First submission fails (IPC returns null) -> shows alert, preserves input, never claims saved
+		fireEvent.click(screen.getByTestId('crew-dossier-kudos-submit-btn'));
+		await waitFor(() => {
+			const fb = screen.getByTestId('crew-dossier-kudos-feedback');
+			expect(fb.getAttribute('role')).toBe('alert');
+			expect(fb.textContent).toContain('Award not saved');
+		});
+		expect(noteInput.value).toBe('Great visual polish');
+
+		// Second submission stays locked while in-flight so double-clicks cannot duplicate
+		fireEvent.click(screen.getByTestId('crew-dossier-kudos-submit-btn'));
+		fireEvent.click(screen.getByTestId('crew-dossier-kudos-submit-btn'));
+		expect(onRosterAction).toHaveBeenCalledTimes(2);
+		expect(
+			(screen.getByTestId('crew-dossier-kudos-submit-btn') as HTMLButtonElement).disabled
+		).toBe(true);
+
+		resolveDeferred?.({ id: 'hipster' });
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-dossier-kudos-feedback').textContent).toContain(
+				'Award saved'
+			);
+		});
+
+		// Switching persona resets feedback receipt, note, and kudos drawer state
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={edgelordDossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+				onRosterAction={onRosterAction}
+			/>
+		);
+		expect(screen.queryByTestId('crew-dossier-kudos-feedback')).toBeNull();
+	});
+
+	it('auto-expands CrewTrophyCase once async trophies resolve after mount', async () => {
+		const dossier = makeDossier();
+		const { rerender } = render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={dossier}
+				trophyCase={null}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+
+		expect(screen.getByTestId('crew-trophy-empty-state')).toBeTruthy();
+
+		rerender(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={dossier}
+				trophyCase={{
+					personaId: 'hipster',
+					unlockedCount: 1,
+					totalCount: 5,
+					evaluatedAtMs: 1_750_000_000_000,
+					trophies: [
+						{
+							trophyId: 'clean_sweep_streak',
+							title: 'Clean Sweep Streak',
+							summaryLine: '5 consecutive first-pass gates',
+							unlocked: true,
+							progress: 1,
+							currentValue: 5,
+							thresholdValue: 5,
+							totalQualifyingReceipts: 5,
+							proofIds: ['run-clean-1'],
+							winningCanonicalId: 'run-clean-1',
+						},
+					],
+				}}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-trophy-card-clean_sweep_streak')).toBeTruthy();
+		});
 	});
 });

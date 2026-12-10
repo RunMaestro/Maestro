@@ -813,6 +813,7 @@ export interface CrewStoreState {
 	graphError: string | null;
 	dossierError: string | null;
 	setupError: string | null;
+	setupBannerDismissed: boolean;
 	localInferenceError: string | null;
 
 	// UI state mutations
@@ -841,6 +842,7 @@ export interface CrewStoreState {
 	setActivePokeBubble: (bubble: CrewPokeBubble | null) => void;
 	setDossierHorizon: (horizon: CrewContributionHorizon) => void;
 	setDossierWindowMode: (mode: CrewWindowMode) => void;
+	setSetupBannerDismissed: (dismissed: boolean) => void;
 
 	// IPC actions
 	loadSnapshot: (options?: { preserveScope?: boolean }) => Promise<void>;
@@ -990,6 +992,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	graphError: null,
 	dossierError: null,
 	setupError: null,
+	setupBannerDismissed: false,
 	localInferenceError: null,
 
 	activeDraft: null,
@@ -1179,6 +1182,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			void get().loadDossier(target, state.dossierHorizon, mode);
 		}
 	},
+
+	setSetupBannerDismissed: (dismissed) => set({ setupBannerDismissed: dismissed }),
 
 	loadSnapshot: async (options) => {
 		const bridge = getCrewBridge();
@@ -1636,7 +1641,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	installCrew: async (opts) => {
 		const bridge = getCrewBridge();
 		if (!bridge?.installCrew) return null;
-		set({ setupInstalling: true, setupError: null });
+		set({ setupInstalling: true, setupError: null, setupBannerDismissed: false });
 		try {
 			const receipt = await bridge.installCrew(opts);
 			set({
@@ -1659,7 +1664,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	updateCrew: async (opts) => {
 		const bridge = getCrewBridge();
 		if (!bridge?.updateCrew) return null;
-		set({ setupInstalling: true, setupError: null });
+		set({ setupInstalling: true, setupError: null, setupBannerDismissed: false });
 		try {
 			const receipt = await bridge.updateCrew(opts);
 			set({

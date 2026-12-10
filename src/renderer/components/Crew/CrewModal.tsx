@@ -28,6 +28,7 @@ import {
 import {
 	Award,
 	Compass,
+	Download,
 	FileText,
 	Globe,
 	Maximize2,
@@ -55,6 +56,8 @@ import {
 	type ModalPosition,
 } from '../../utils/modalSizing';
 import { useCrewStore, type CrewModalTab } from '../../stores/crewStore';
+import { notifyToast } from '../../stores/notificationStore';
+import { safeClipboardWrite } from '../../utils/clipboard';
 import { useSyncCrewWorkspaceHash } from '../../utils/crewWorkspaceHash';
 import { CrewStageView } from './CrewStageView';
 import { CrewRosterView } from './CrewRosterView';
@@ -118,6 +121,11 @@ export function CrewModal({
 	const setDossierWindowMode = useCrewStore((s) => s.setDossierWindowMode);
 	const roster = useCrewStore((s) => s.roster);
 	const settings = useCrewStore((s) => s.settings);
+	const sanitizedShareMode = useCrewStore((s) => s.sanitizedShareMode);
+	const setupReadiness = useCrewStore((s) => s.setupReadiness);
+	const setupError = useCrewStore((s) => s.setupError);
+	const setupBannerDismissed = useCrewStore((s) => s.setupBannerDismissed);
+	const setSetupBannerDismissed = useCrewStore((s) => s.setSetupBannerDismissed);
 	const applyRosterAction = useCrewStore((s) => s.applyRosterAction);
 	const triggerBanter = useCrewStore((s) => s.triggerBanter);
 	const refreshHighlight = useCrewStore((s) => s.refreshHighlight);
@@ -325,6 +333,57 @@ export function CrewModal({
 		}
 	}, [floating, onClose]);
 
+	const handleExportDossier = useCallback(
+		async (personaId: string, format: 'md' | 'json') => {
+			const res = await exportDossier(personaId, format, false);
+			if (!res) {
+				notifyToast({
+					type: 'error',
+					title: 'Dossier Export Failed',
+					message:
+						useCrewStore.getState().dossierError ??
+						'Could not export persona dossier. Please try again.',
+				});
+				return null;
+			}
+			const copied = await safeClipboardWrite(res.content);
+			if (copied) {
+				notifyToast({
+					type: 'success',
+					title: 'Dossier Exported',
+					message: `Copied audited dossier${res.sanitized ? ' (sanitized share card)' : ''} to clipboard.`,
+				});
+			} else {
+				notifyToast({
+					type: 'warning',
+					title: 'Dossier Exported',
+					message: `Generated ${res.format.toUpperCase()} dossier (${res.content.length} chars), but clipboard write was unavailable.`,
+				});
+			}
+			return res;
+		},
+		[exportDossier]
+	);
+
+	const handleOpenCrewHqFromStandup = useCallback(
+		(pushbackId?: string) => {
+			setStandupModalOpen(false);
+			setActiveTab('stage');
+			const state = useCrewStore.getState();
+			const targetPushbackId =
+				pushbackId ?? state.pushbacks.find((pb) => pb.status === 'open')?.pushbackId ?? null;
+			state.setFocusedPushbackId(targetPushbackId);
+			if (targetPushbackId) {
+				const matching = state.pushbacks.find((pb) => pb.pushbackId === targetPushbackId);
+				if (matching?.taskId) {
+					state.setSelectedTaskId(matching.taskId);
+				}
+			}
+			void state.loadPushbacks();
+		},
+		[setStandupModalOpen, setActiveTab]
+	);
+
 	return (
 		<>
 			<Modal
@@ -404,6 +463,25 @@ export function CrewModal({
 									: undefined
 							}
 						/>
+
+						{setupBannerDismissed &&
+							((setupReadiness && !setupReadiness.ready) || Boolean(setupError)) && (
+								<button
+									type="button"
+									onClick={() => setSetupBannerDismissed(false)}
+									title="Show Crew setup readiness banner"
+									className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium"
+									style={{
+										backgroundColor: theme.colors.bgActivity,
+										borderColor: theme.colors.warning,
+										color: theme.colors.textMain,
+									}}
+									data-testid="crew-restore-setup-banner-btn"
+								>
+									<Download className="w-3 h-3" aria-hidden="true" />
+									Show Setup
+								</button>
+							)}
 
 						<button
 							type="button"
@@ -511,7 +589,7 @@ export function CrewModal({
 					autonomyLevel={settings?.autonomyLevel ?? 'critical_only'}
 					banterEnabled={(settings?.defaultBanterLevel ?? 'playful') !== 'off'}
 					aiPolishEnabled={settings?.spotlightAiPolishEnabled ?? false}
-					sanitizedShareMode={false}
+					sanitizedShareMode={sanitizedShareMode}
 					horizon={dossierHorizon}
 					onHorizonChange={setDossierHorizon}
 					windowMode={dossierWindowMode}
@@ -524,7 +602,7 @@ export function CrewModal({
 					onRosterAction={applyRosterAction}
 					onTriggerBanter={(kind, pid) => triggerBanter(kind, pid)}
 					onRefreshHighlight={(pid, h, ai) => refreshHighlight(pid, h, ai)}
-					onExportDossier={(pid, fmt) => exportDossier(pid, fmt, false)}
+					onExportDossier={handleExportDossier}
 					onSelectTeammate={(pid) => setDossierModalPersonaId(pid)}
 				/>
 			)}
@@ -534,7 +612,8 @@ export function CrewModal({
 				onClose={() => setStandupModalOpen(false)}
 				workspaceScope={workspaceScope}
 				workspaceHash={workspaceHash}
-				sanitized={false}
+				sanitized={sanitizedShareMode}
+				onOpenCrewHq={handleOpenCrewHqFromStandup}
 			/>
 
 			<CrewYearbookModal

@@ -10,7 +10,7 @@
  * - Explicit calm empty state when unearned; clickable receipt links on unlocked records.
  */
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { ChevronDown, ChevronRight, ExternalLink } from 'lucide-react';
 import type { Theme } from '../../types';
 import type {
@@ -95,6 +95,23 @@ export function CrewTrophyCase({
 	);
 	const [expanded, setExpanded] = useState(unlockedRecords.length > 0);
 	const [selectedReceiptId, setSelectedReceiptId] = useState<string | null>(null);
+	const userToggledRef = useRef(false);
+	const prevPersonaIdRef = useRef<string | null>(trophyCase?.personaId ?? null);
+
+	// Expand cleanly once async trophies load, and reset toggle state when switching personas.
+	useEffect(() => {
+		const nextPersonaId = trophyCase?.personaId ?? null;
+		if (prevPersonaIdRef.current !== nextPersonaId) {
+			prevPersonaIdRef.current = nextPersonaId;
+			userToggledRef.current = false;
+			setSelectedReceiptId(null);
+			setExpanded(unlockedRecords.length > 0);
+			return;
+		}
+		if (!userToggledRef.current && unlockedRecords.length > 0 && !expanded) {
+			setExpanded(true);
+		}
+	}, [trophyCase?.personaId, unlockedRecords.length, expanded]);
 
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
 	const accentColor = getCrewSemanticColor('accent', theme, colorBlindMode);
@@ -117,7 +134,10 @@ export function CrewTrophyCase({
 			<div className="flex flex-wrap items-center justify-between gap-2">
 				<button
 					type="button"
-					onClick={() => setExpanded((prev) => !prev)}
+					onClick={() => {
+						userToggledRef.current = true;
+						setExpanded((prev) => !prev);
+					}}
 					className="inline-flex items-center gap-1.5 text-left cursor-pointer"
 					aria-expanded={expanded}
 					data-testid="crew-trophy-case-toggle"

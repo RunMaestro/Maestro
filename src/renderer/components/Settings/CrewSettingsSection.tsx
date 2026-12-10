@@ -71,6 +71,8 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 	const probeLocalInference = useCrewStore((s) => s.probeLocalInference);
 	const activeDraft = useCrewStore((s) => s.activeDraft);
 	const requestDraftSquad = useCrewStore((s) => s.requestDraftSquad);
+	const setupBannerDismissed = useCrewStore((s) => s.setupBannerDismissed);
+	const setSetupBannerDismissed = useCrewStore((s) => s.setSetupBannerDismissed);
 
 	const [runningDrill, setRunningDrill] = useState(false);
 	const [endpointDraft, setEndpointDraft] = useState('http://127.0.0.1:11434');
@@ -257,6 +259,34 @@ export function CrewSettingsSection({ theme, isOpen = true }: CrewSettingsSectio
 			{/* Setup & One-Click Install + Read-only config dir override */}
 			<div data-setting-id="encore-crew-setup" className="space-y-3">
 				<CrewSetupCard theme={theme} />
+
+				{setupBannerDismissed && (
+					<div
+						className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border text-xs"
+						style={{
+							backgroundColor: theme.colors.bgActivity,
+							borderColor: theme.colors.border,
+						}}
+						data-testid="crew-settings-restore-banner-row"
+					>
+						<span style={{ color: theme.colors.textDim }}>
+							The Crew HQ setup readiness banner is currently hidden.
+						</span>
+						<button
+							type="button"
+							onClick={() => setSetupBannerDismissed(false)}
+							className="px-2.5 py-1 rounded border text-2xs font-medium"
+							style={{
+								backgroundColor: theme.colors.bgMain,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-settings-restore-banner-btn"
+						>
+							Show Banner in Crew HQ
+						</button>
+					</div>
+				)}
 
 				<div
 					className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 rounded border text-xs"

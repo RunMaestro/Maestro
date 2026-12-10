@@ -44,7 +44,7 @@ export interface CrewStandupCardProps {
 	/** When true, renders the card content without an outer SectionCard wrapper (for modal body). */
 	bare?: boolean;
 	/** Callback to jump to Crew HQ Live Stage for open pushbacks. */
-	onOpenCrewHq?: () => void;
+	onOpenCrewHq?: (pushbackId?: string) => void;
 }
 
 export function CrewStandupCard({
@@ -403,13 +403,14 @@ export function CrewStandupCard({
 						<div className="flex justify-end">
 							<button
 								type="button"
-								onClick={onOpenCrewHq}
+								onClick={() => onOpenCrewHq(digest.openPushbackItems[0]?.pushbackId)}
 								className="px-2.5 py-1 rounded border text-xs font-medium"
 								style={{
 									backgroundColor: theme.colors.accentDim,
 									borderColor: theme.colors.accent,
 									color: theme.colors.accent,
 								}}
+								data-testid="crew-standup-open-crew-hq-btn"
 							>
 								Open in Crew HQ
 							</button>
@@ -446,6 +447,7 @@ export interface CrewStandupModalProps {
 	workspaceHash?: string;
 	sanitized?: boolean;
 	initialDigest?: CrewStandupDigest | null;
+	onOpenCrewHq?: (pushbackId?: string) => void;
 }
 
 /**
@@ -461,6 +463,7 @@ export function CrewStandupModal({
 	workspaceHash,
 	sanitized = false,
 	initialDigest = null,
+	onOpenCrewHq,
 }: CrewStandupModalProps) {
 	if (!isOpen) return null;
 
@@ -484,6 +487,7 @@ export function CrewStandupModal({
 					workspaceHash={workspaceHash}
 					sanitized={sanitized}
 					initialDigest={initialDigest}
+					onOpenCrewHq={onOpenCrewHq}
 					bare
 				/>
 			</div>

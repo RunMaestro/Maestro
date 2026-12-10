@@ -43,6 +43,7 @@ import type {
 import type { CrewSetupUpdateOptions } from '../../../shared/crew/ipc';
 import {
 	CREW_BUILTIN_PERSONA_CATALOG,
+	CREW_SETUP_PRESETS,
 	CREW_SUPPORTED_HARNESSES,
 } from '../../../shared/crew/constants';
 import { SegmentedControl } from '../ui/SegmentedControl';
@@ -50,6 +51,16 @@ import { Spinner } from '../ui/Spinner';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useCrewStore } from '../../stores/crewStore';
 import { getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+
+const CREW_SETUP_PRESET_LABELS: Record<CrewSetupPreset, { label: string; shortLabel?: string }> = {
+	all: { label: 'All 15 Personas (Default)', shortLabel: 'All 15' },
+	'founding-5': { label: 'Founding 5', shortLabel: 'Founding 5' },
+	executive: { label: 'Executive', shortLabel: 'Exec' },
+	build: { label: 'Build', shortLabel: 'Build' },
+	ops: { label: 'Ops', shortLabel: 'Ops' },
+	growth: { label: 'Growth', shortLabel: 'Growth' },
+	custom: { label: 'Custom', shortLabel: 'Custom' },
+};
 
 const PHASE_STEPS: ReadonlyArray<{ phase: CrewSetupPhase; label: string }> = [
 	{ phase: 'checking', label: 'Checking' },
@@ -109,6 +120,8 @@ export function CrewSetupCard({
 	const storeInstalling = useCrewStore((s) => s.setupInstalling);
 	const storeLoading = useCrewStore((s) => s.setupLoading);
 	const storeError = useCrewStore((s) => s.setupError);
+	const storeBannerDismissed = useCrewStore((s) => s.setupBannerDismissed);
+	const setStoreBannerDismissed = useCrewStore((s) => s.setSetupBannerDismissed);
 	const storeLoadStatus = useCrewStore((s) => s.loadSetupStatus);
 	const storePreview = useCrewStore((s) => s.previewSetupInstall);
 	const storeInstall = useCrewStore((s) => s.installCrew);
@@ -126,7 +139,6 @@ export function CrewSetupCard({
 
 	const [customizeOpen, setCustomizeOpen] = useState(false);
 	const [logOpen, setLogOpen] = useState(false);
-	const [bannerDismissed, setBannerDismissed] = useState(false);
 	const [preset, setPreset] = useState<CrewSetupPreset>('all');
 	const [customPersonas, setCustomPersonas] = useState<string[]>(() =>
 		CREW_BUILTIN_PERSONA_CATALOG.slice(0, 5).map((p) => p.id)
@@ -213,11 +225,11 @@ export function CrewSetupCard({
 		);
 	};
 
-	// When mounted as a compact top banner in CrewModal, hide when ready (or user dismissed).
+	// When mounted as a compact top banner in CrewModal, hide when ready (with no error) or dismissed.
 	if (compactBanner && readiness?.ready && !installing && !error) {
 		return null;
 	}
-	if (compactBanner && bannerDismissed && !installing) {
+	if (compactBanner && storeBannerDismissed && !installing) {
 		return null;
 	}
 
@@ -232,70 +244,133 @@ export function CrewSetupCard({
 		(readiness.cliInstalled || readiness.repoInstalled || readiness.installedPersonaIds.length > 0)
 	);
 	const syncedHarnessesCount = readiness?.harnesses.filter((h) => h.synced).length ?? 0;
+	const doctorCheck = validation?.checks.find(
+		(c) => c.id === 'doctor' || c.label.toLowerCase().includes('doctor')
+	);
+	const doctorStatusLabel = validation
+		? (doctorCheck ? doctorCheck.passed : validation.passed)
+			? 'doctor PASS'
+			: 'doctor WARN'
+		: 'doctor not run';
 
-	// State: Ready (compact green receipt)
-	if (readiness?.ready && !installing && !error) {
+	// State: Ready (compact green receipt; runtime check/update errors stay inline instead of hijacking to Retry Install)
+	if (readiness?.ready && !installing) {
 		return (
 			<section
 				aria-label="Crew setup readiness"
-				className="rounded-lg border px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2"
+				className={`${compactBanner ? 'mx-4 mt-3 ' : ''}rounded-lg border px-3.5 py-2.5 space-y-2`}
 				style={{
 					backgroundColor: theme.colors.bgSidebar,
-					borderColor: successColor,
+					borderColor: error ? warningColor : successColor,
 				}}
 				data-testid="crew-setup-ready"
 			>
-				<div className="flex flex-wrap items-center gap-2 min-w-0">
-					<CheckCircle2
-						className="w-4 h-4 shrink-0"
-						style={{ color: successColor }}
-						aria-hidden="true"
-					/>
-					<span className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
-						Crew Ready
-					</span>
-					<span className="text-xs tabular-nums" style={{ color: theme.colors.textDim }}>
-						{readiness.installedPersonaIds.length}/{readiness.expectedPersonaCount} personas ·{' '}
-						{syncedHarnessesCount} harnesses synced ·{' '}
-						{readiness.antigravityDriftDetected
-							? 'Antigravity drift detected'
-							: 'Antigravity 1x verified'}{' '}
-						· {validation ? (validation.passed ? 'doctor PASS' : 'doctor WARN') : 'doctor PASS'}
-					</span>
+				<div className="flex flex-wrap items-center justify-between gap-2">
+					<div className="flex flex-wrap items-center gap-2 min-w-0">
+						<CheckCircle2
+							className="w-4 h-4 shrink-0"
+							style={{ color: successColor }}
+							aria-hidden="true"
+						/>
+						<span className="text-xs font-semibold" style={{ color: theme.colors.textMain }}>
+							Crew Ready
+						</span>
+						<span className="text-xs tabular-nums" style={{ color: theme.colors.textDim }}>
+							{readiness.installedPersonaIds.length}/{readiness.expectedPersonaCount} personas ·{' '}
+							{syncedHarnessesCount} harnesses synced ·{' '}
+							{readiness.antigravityDriftDetected
+								? 'Antigravity drift detected'
+								: 'Antigravity 1x verified'}{' '}
+							· {doctorStatusLabel}
+						</span>
+					</div>
+
+					<div className="flex items-center gap-1.5">
+						<button
+							type="button"
+							onClick={handleValidate}
+							disabled={loading}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-setup-revalidate-btn"
+						>
+							<ShieldCheck className="w-3 h-3" aria-hidden="true" />
+							Re-validate
+						</button>
+						<button
+							type="button"
+							onClick={handleUpdate}
+							disabled={loading}
+							className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-setup-update-btn"
+						>
+							<RefreshCw className="w-3 h-3" aria-hidden="true" />
+							Update Crew
+						</button>
+						{compactBanner && (
+							<button
+								type="button"
+								onClick={() => setStoreBannerDismissed(true)}
+								className="px-2 py-1 rounded border text-2xs"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								data-testid="crew-setup-hide-btn"
+							>
+								Hide
+							</button>
+						)}
+					</div>
 				</div>
 
-				<div className="flex items-center gap-1.5">
-					<button
-						type="button"
-						onClick={handleValidate}
-						disabled={loading}
-						className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
+				{error && (
+					<div
+						className="rounded border px-2.5 py-2 flex flex-wrap items-center justify-between gap-2 text-xs"
 						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
+							backgroundColor: theme.colors.bgMain,
+							borderColor: errorColor,
 						}}
-						data-testid="crew-setup-revalidate-btn"
+						role="alert"
+						data-testid="crew-setup-ready-error"
 					>
-						<ShieldCheck className="w-3 h-3" aria-hidden="true" />
-						Re-validate
-					</button>
-					<button
-						type="button"
-						onClick={handleUpdate}
-						disabled={loading}
-						className="inline-flex items-center gap-1 px-2.5 py-1 rounded border text-2xs font-medium disabled:opacity-50"
-						style={{
-							backgroundColor: theme.colors.bgActivity,
-							borderColor: theme.colors.border,
-							color: theme.colors.textMain,
-						}}
-						data-testid="crew-setup-update-btn"
-					>
-						<RefreshCw className="w-3 h-3" aria-hidden="true" />
-						Update Crew
-					</button>
-				</div>
+						<div className="flex items-start gap-1.5 min-w-0 flex-1">
+							<AlertTriangle
+								className="w-3.5 h-3.5 shrink-0 mt-0.5"
+								style={{ color: errorColor }}
+								aria-hidden="true"
+							/>
+							<span className="break-words" style={{ color: errorColor }}>
+								{sanitizeBoardDisplayText(error)}
+							</span>
+						</div>
+						<button
+							type="button"
+							onClick={handleProbeRefresh}
+							disabled={loading}
+							className="inline-flex items-center gap-1 px-2 py-1 rounded border text-2xs font-medium shrink-0 disabled:opacity-50"
+							style={{
+								backgroundColor: theme.colors.bgActivity,
+								borderColor: theme.colors.border,
+								color: theme.colors.textMain,
+							}}
+							data-testid="crew-setup-ready-recheck-btn"
+						>
+							<RefreshCw className="w-3 h-3" aria-hidden="true" />
+							Re-check Status
+						</button>
+					</div>
+				)}
 			</section>
 		);
 	}
@@ -371,13 +446,14 @@ export function CrewSetupCard({
 					{compactBanner && !installing && (
 						<button
 							type="button"
-							onClick={() => setBannerDismissed(true)}
+							onClick={() => setStoreBannerDismissed(true)}
 							className="px-2 py-1 rounded border text-2xs"
 							style={{
 								backgroundColor: theme.colors.bgActivity,
 								borderColor: theme.colors.border,
 								color: theme.colors.textDim,
 							}}
+							data-testid="crew-setup-hide-btn"
 						>
 							Hide
 						</button>
@@ -400,9 +476,9 @@ export function CrewSetupCard({
 						{sanitizeBoardDisplayText(error)}
 					</div>
 					<div className="text-2xs" style={{ color: theme.colors.textDim }}>
-						Recovery: Inspect the setup log below for the exact failing step, verify git and Node.js
-						18+ are on PATH, or run Preview Plan (--dry-run) to inspect target directories before
-						retrying.
+						{(progress?.logTail.length ?? 0) > 0
+							? 'Recovery: Inspect the setup log below for the exact failing step, verify git and Node.js 18+ are on PATH, or run Preview Plan (--dry-run) to inspect target directories before retrying.'
+							: 'Recovery: Verify git and Node.js 18+ are on PATH, run Re-check, or open Customize & Preview (--dry-run) to inspect target directories before retrying.'}
 					</div>
 					<div className="flex flex-wrap items-center gap-2 pt-0.5">
 						<button
@@ -665,17 +741,17 @@ export function CrewSetupCard({
 						>
 							Persona Preset
 						</div>
-						<SegmentedControl<'all' | 'founding-5' | 'custom'>
-							value={preset === 'founding-5' || preset === 'custom' ? preset : 'all'}
+						<SegmentedControl<CrewSetupPreset>
+							value={preset}
 							onChange={(next) => setPreset(next)}
 							theme={theme}
 							ariaLabel="Crew persona preset"
 							testId="crew-setup-preset"
-							options={[
-								{ value: 'all', label: 'All 15 Personas (Default)', shortLabel: 'All 15' },
-								{ value: 'founding-5', label: 'Founding 5' },
-								{ value: 'custom', label: 'Custom' },
-							]}
+							options={CREW_SETUP_PRESETS.map((presetId) => ({
+								value: presetId,
+								label: CREW_SETUP_PRESET_LABELS[presetId].label,
+								shortLabel: CREW_SETUP_PRESET_LABELS[presetId].shortLabel,
+							}))}
 						/>
 					</div>
 

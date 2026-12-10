@@ -9,6 +9,7 @@ import { CrewModal } from '../../../../renderer/components/Crew/CrewModal';
 import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackContext';
 import { buildCrewCommands } from '../../../../renderer/components/QuickActionsModal/commands/crewCommands';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
+import { useNotificationStore } from '../../../../renderer/stores/notificationStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { computeCrewWorkspaceHash } from '../../../../renderer/utils/crewWorkspaceHash';
 
@@ -30,12 +31,31 @@ vi.mock('../../../../renderer/components/Crew/CrewStageView', () => ({
 }));
 
 vi.mock('../../../../renderer/components/Crew/CrewStandupCard', () => ({
-	CrewStandupModal: ({ isOpen, onClose }: { isOpen: boolean; onClose: () => void }) =>
+	CrewStandupModal: ({
+		isOpen,
+		onClose,
+		sanitized,
+		onOpenCrewHq,
+	}: {
+		isOpen: boolean;
+		onClose: () => void;
+		sanitized?: boolean;
+		onOpenCrewHq?: (pushbackId?: string) => void;
+	}) =>
 		isOpen ? (
-			<div data-testid="mock-standup-modal">
+			<div data-testid="mock-standup-modal" data-sanitized={String(Boolean(sanitized))}>
 				<button type="button" onClick={onClose}>
 					Close Standup
 				</button>
+				{onOpenCrewHq && (
+					<button
+						type="button"
+						data-testid="mock-standup-open-hq"
+						onClick={() => onOpenCrewHq('PB-777')}
+					>
+						Open in Crew HQ
+					</button>
+				)}
 			</div>
 		) : null,
 }));
@@ -335,5 +355,274 @@ describe('CrewModal & buildCrewCommands', () => {
 		});
 
 		useSessionStore.setState({ activeSessionId: '', sessions: [] });
+	});
+
+	it('forwards sanitizedShareMode, copies exported dossier with toast feedback, and handles Standup Open in Crew HQ', async () => {
+		const copySpy = vi.fn().mockResolvedValue(undefined);
+		(window as unknown as { maestro?: unknown }).maestro = {
+			shell: { copyTextToClipboard: copySpy },
+		};
+		const exportDossierMock = vi
+			.fn()
+			.mockResolvedValueOnce({
+				format: 'md',
+				content: '# Sanitized Dossier Content',
+				sanitized: true,
+			})
+			.mockResolvedValueOnce(null);
+		useNotificationStore.setState({ toasts: [] });
+		useCrewStore.setState({
+			activeTab: 'roster',
+			sanitizedShareMode: true,
+			standupModalOpen: true,
+			dossierModalPersonaId: 'hipster',
+			dossierError: 'Disk read failed',
+			exportDossier: exportDossierMock,
+			pushbacks: [
+				{
+					pushbackId: 'PB-777',
+					taskId: 'task-pb-777',
+					personaId: 'edgelord',
+					personaName: 'EdgeLord',
+					title: 'Missing edge case test',
+					severity: 'blocking',
+					status: 'open',
+					safeGateHardBlock: false,
+					summary: 'Verify retry loop',
+					createdAtMs: 1_750_000_000_000,
+				} as never,
+			],
+			dossier: {
+				profile: {
+					id: 'hipster',
+					handle: '@hipster',
+					displayName: 'Hipster',
+					version: '1.0.0',
+					kind: 'builtin',
+					squad: 'build',
+					roleSummary: 'UX lead',
+					wireEnvelope: '[HIPSTER-UX]',
+					storeFile: 'hipster.json',
+					skills: ['hipster'],
+					gates: ['Gate 1'],
+					pushbackDomain: 'UX',
+					alterEgos: [{ id: 'pixel-pete', name: 'Pixel Pete', polarity: 'masculine' }],
+					activeAlterEgoId: 'pixel-pete',
+					avatarDataUrl: null,
+					accentColor: '1',
+					installed: true,
+					hired: true,
+					engagementStatus: 'engaged',
+					rigorLevel: 'full',
+					banterLevel: 'playful',
+					nickname: null,
+					source: 'builtin_fallback',
+				},
+				auditedMetrics: {
+					runsCount: 1,
+					verifiedRunsCount: 1,
+					unverifiedRunsCount: 0,
+					totalAuditedVv: 10,
+					firstPassGatePassedCount: 1,
+					firstPassGateEvaluatedCount: 1,
+					firstPassGateRatePct: 100,
+					wilson95Ci: null,
+					vvPerUsd: 10,
+					vvPerMillionBillableTokens: 100,
+					vvPerMillionGrossTokens: 90,
+					grossTokens: 10_000,
+					billableTokens: 8_000,
+					cacheHitPct: 40,
+					totalCostUsd: 1,
+					totalTurnsCount: 2,
+					pricedTurnsCount: 2,
+					pricedTurnCoveragePct: 100,
+					avgReviewRounds: 1,
+					retryChurnRatePct: 0,
+					retryTokenWastePct: 0,
+					openCriticalRisks: 0,
+					slicesOwned: 1,
+					verificationsPerformed: 1,
+					distinctEfforts: 1,
+					sampleTier: 'early_signal',
+					latencyDistribution: { sampleCount: 1, p50Ms: 500, iqrMs: 50, p95Ms: null },
+					specialtyCounters: {
+						bloatCutUsd: 0,
+						slicesVerified: 1,
+						frictionRemoved: 0,
+						vectorsBlocked: 0,
+						invariantsLocked: 0,
+						rootCausesResolved: 0,
+						liveGlassProofs: 0,
+					},
+				},
+				socialStats: {
+					kudosCount: 0,
+					roastsSurvivedCount: 0,
+					banterCount: 0,
+					managerStamp: null,
+					commendations: [],
+				},
+				highlights: {
+					day: {
+						horizon: 'day',
+						windowMode: 'rolling',
+						status: 'no_activity',
+						candidateId: null,
+						cisScore: null,
+						receipt: null,
+						runnersUp: [],
+						unverifiedRunsCount: 0,
+						unverifiedTokens: 0,
+						nearestVerifiedHorizon: null,
+					},
+					week: {
+						horizon: 'week',
+						windowMode: 'rolling',
+						status: 'no_activity',
+						candidateId: null,
+						cisScore: null,
+						receipt: null,
+						runnersUp: [],
+						unverifiedRunsCount: 0,
+						unverifiedTokens: 0,
+						nearestVerifiedHorizon: null,
+					},
+					month: {
+						horizon: 'month',
+						windowMode: 'rolling',
+						status: 'no_activity',
+						candidateId: null,
+						cisScore: null,
+						receipt: null,
+						runnersUp: [],
+						unverifiedRunsCount: 0,
+						unverifiedTokens: 0,
+						nearestVerifiedHorizon: null,
+					},
+					quarter: {
+						horizon: 'quarter',
+						windowMode: 'rolling',
+						status: 'no_activity',
+						candidateId: null,
+						cisScore: null,
+						receipt: null,
+						runnersUp: [],
+						unverifiedRunsCount: 0,
+						unverifiedTokens: 0,
+						nearestVerifiedHorizon: null,
+					},
+					year: {
+						horizon: 'year',
+						windowMode: 'rolling',
+						status: 'no_activity',
+						candidateId: null,
+						cisScore: null,
+						receipt: null,
+						runnersUp: [],
+						unverifiedRunsCount: 0,
+						unverifiedTokens: 0,
+						nearestVerifiedHorizon: null,
+					},
+				},
+				recentEfforts: [],
+				sanitized: true,
+			} as never,
+		});
+
+		render(
+			<LayerStackProvider>
+				<CrewModal
+					theme={mockTheme}
+					isOpen
+					onClose={vi.fn()}
+					setupBannerSlot={<div />}
+					rosterTabSlot={<div />}
+					watercoolerTabSlot={<div />}
+				/>
+			</LayerStackProvider>
+		);
+
+		// Standup modal received sanitizedShareMode=true and onOpenCrewHq callback
+		expect(screen.getByTestId('mock-standup-modal').getAttribute('data-sanitized')).toBe('true');
+		fireEvent.click(screen.getByTestId('mock-standup-open-hq'));
+		expect(useCrewStore.getState().standupModalOpen).toBe(false);
+		expect(useCrewStore.getState().activeTab).toBe('stage');
+		expect(useCrewStore.getState().focusedPushbackId).toBe('PB-777');
+		expect(useCrewStore.getState().selectedTaskId).toBe('task-pb-777');
+
+		// Dossier modal received sanitizedShareMode=true ("Export Sanitized") and copies with toast
+		const exportBtn = screen.getByTestId('crew-dossier-export-btn');
+		expect(exportBtn.textContent).toContain('Export Sanitized');
+		fireEvent.click(exportBtn);
+		await waitFor(() => {
+			expect(copySpy).toHaveBeenCalledWith('# Sanitized Dossier Content');
+		});
+		expect(useNotificationStore.getState().toasts.some((t) => t.title === 'Dossier Exported')).toBe(
+			true
+		);
+
+		// Failed export emits explicit error toast instead of silently succeeding
+		fireEvent.click(exportBtn);
+		await waitFor(() => {
+			expect(
+				useNotificationStore.getState().toasts.some((t) => t.title === 'Dossier Export Failed')
+			).toBe(true);
+		});
+	});
+
+	it('lets the user recover a hidden compact setup banner via the Crew HQ header button', () => {
+		useCrewStore.setState({
+			setupBannerDismissed: false,
+			setupReadiness: {
+				ready: false,
+				checkedAtMs: 1_750_000_000_000,
+				hasGit: true,
+				hasNode18Plus: true,
+				nodeVersion: 'v22.10.0',
+				cliInstalled: false,
+				cliVersion: null,
+				repoInstalled: false,
+				installedPersonaIds: [],
+				expectedPersonaCount: 15,
+				harnesses: [],
+				antigravityDriftDetected: false,
+				ledgerDbPresent: false,
+				missingComponents: [
+					{
+						id: 'cli',
+						kind: 'cli',
+						label: 'crew-flashmob CLI not found',
+						detail: 'Install CLI',
+						required: true,
+					},
+				],
+			},
+			setupError: null,
+			setupInstalling: false,
+			setupLoading: false,
+		});
+
+		render(
+			<LayerStackProvider>
+				<CrewModal
+					theme={mockTheme}
+					isOpen
+					onClose={vi.fn()}
+					rosterTabSlot={<div />}
+					watercoolerTabSlot={<div />}
+					dossierDetailModalSlot={<div />}
+				/>
+			</LayerStackProvider>
+		);
+
+		expect(screen.getByTestId('crew-setup-card')).toBeTruthy();
+		fireEvent.click(screen.getByTestId('crew-setup-hide-btn'));
+		expect(screen.queryByTestId('crew-setup-card')).toBeNull();
+
+		// Header exposes recoverable Show Setup button
+		const restoreBtn = screen.getByTestId('crew-restore-setup-banner-btn');
+		fireEvent.click(restoreBtn);
+		expect(screen.getByTestId('crew-setup-card')).toBeTruthy();
 	});
 });

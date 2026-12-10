@@ -163,10 +163,13 @@ export function CrewWatercoolerView({
 	const [chatDraft, setChatDraft] = useState('');
 	const [kudosStamp, setKudosStamp] = useState<ManagerStampChoice>('MVP');
 	const [kudosNote, setKudosNote] = useState('');
+	const [kudosTaskId, setKudosTaskId] = useState<string>('');
 	const [latestCard, setLatestCard] = useState<CrewBanterEvent | null>(null);
 	const [localThreadExtras, setLocalThreadExtras] = useState<CrewBanterEvent[]>([]);
 	const [busyKind, setBusyKind] = useState<CrewBanterKind | null>(null);
+	const [kudosSubmitting, setKudosSubmitting] = useState(false);
 	const [kudosSavedMessage, setKudosSavedMessage] = useState<string | null>(null);
+	const [kudosErrorMessage, setKudosErrorMessage] = useState<string | null>(null);
 	const chatEndRef = useRef<HTMLDivElement | null>(null);
 
 	useEffect(() => {
@@ -181,6 +184,48 @@ export function CrewWatercoolerView({
 		coHostId !== 'none' && coHostId !== activePersona?.id
 			? (effectiveRoster.find((p) => p.id === coHostId) ?? null)
 			: null;
+
+	// Build task options for the active persona (persona's own runs first, then other recent tasks)
+	const awardTaskOptions = useMemo(() => {
+		const pid = activePersona?.id.toLowerCase() ?? '';
+		const owned: typeof storeTasks = [];
+		const other: typeof storeTasks = [];
+		for (const t of storeTasks) {
+			if (pid && t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)) {
+				owned.push(t);
+			} else {
+				other.push(t);
+			}
+		}
+		return [...owned, ...other];
+	}, [activePersona?.id, storeTasks]);
+
+	// Reset kudos form inputs, confirmation/error receipt, and default task when switching personas.
+	const prevActivePersonaIdRef = useRef<string | undefined>(activePersona?.id);
+	useEffect(() => {
+		const nextPersonaId = activePersona?.id;
+		const personaChanged = prevActivePersonaIdRef.current !== nextPersonaId;
+		if (personaChanged) {
+			prevActivePersonaIdRef.current = nextPersonaId;
+			setKudosNote('');
+			setKudosStamp('MVP');
+			setKudosSavedMessage(null);
+			setKudosErrorMessage(null);
+			setKudosSubmitting(false);
+			const pid = nextPersonaId?.toLowerCase() ?? '';
+			const firstOwned = awardTaskOptions.find((t) =>
+				t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)
+			);
+			setKudosTaskId(firstOwned?.taskId ?? '');
+			return;
+		}
+		if (kudosTaskId && awardTaskOptions.some((t) => t.taskId === kudosTaskId)) return;
+		const pid = nextPersonaId?.toLowerCase() ?? '';
+		const firstOwned = awardTaskOptions.find((t) =>
+			t.engagedPersonaIds.some((id) => id.toLowerCase() === pid)
+		);
+		setKudosTaskId(firstOwned?.taskId ?? '');
+	}, [activePersona?.id, awardTaskOptions, kudosTaskId]);
 
 	const personaLookup = useMemo(
 		() => new Map(effectiveRoster.map((p) => [p.id, p])),
@@ -274,21 +319,63 @@ export function CrewWatercoolerView({
 
 	const handleSubmitKudos = async () => {
 		const trimmed = kudosNote.trim().slice(0, MAX_COMMENDATION_CHARS);
-		if (!trimmed || !activePersona) return;
+		if (!trimmed || !activePersona || kudosSubmitting) return;
+		const selectedTask = awardTaskOptions.find((t) => t.taskId === kudosTaskId) ?? null;
 		const action: CrewRosterAction = {
 			action: 'kudos',
 			personaId: activePersona.id,
 			note: trimmed,
 			stamp: kudosStamp,
+			...(selectedTask
+				? {
+						taskId: selectedTask.taskId,
+						taskTitle: selectedTask.title,
+						workspaceHash: selectedTask.workspaceHash,
+					}
+				: {}),
 		};
-		if (onAwardKudos) await onAwardKudos(action);
-		else await storeApplyRosterAction(action);
-		setKudosNote('');
-		setKudosSavedMessage(`Awarded "${kudosStamp}" kudos (Non-VV) to ${activePersona.displayName}.`);
+		setKudosSubmitting(true);
+		setKudosErrorMessage(null);
+		setKudosSavedMessage(null);
+		try {
+			let updatedProfile: CrewPersonaProfile | null | void = undefined;
+			if (onAwardKudos) {
+				const callbackRes = await onAwardKudos(action);
+				if (callbackRes === null || callbackRes === false) {
+					setKudosErrorMessage('Could not save award. Please try again.');
+					return;
+				}
+				if (callbackRes && typeof callbackRes === 'object' && 'id' in callbackRes) {
+					updatedProfile = callbackRes as CrewPersonaProfile;
+				}
+			} else {
+				updatedProfile = await storeApplyRosterAction(action);
+				if (!updatedProfile) {
+					const errMsg = useCrewStore.getState().error ?? 'Could not save award. Please try again.';
+					setKudosErrorMessage(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
+					return;
+				}
+			}
+			setKudosNote('');
+			const receipt = updatedProfile?.lastRewardReinforcement ?? null;
+			const taskSuffix = selectedTask
+				? ` for "${sanitizeBoardDisplayText(selectedTask.title)}"`
+				: '';
+			const learnSuffix = receipt ? ` - ${receipt.detail}` : '';
+			setKudosSavedMessage(
+				`Awarded "${kudosStamp}" kudos (Non-VV) to ${activePersona.displayName}${taskSuffix}${learnSuffix}.`
+			);
+		} catch (err) {
+			const errMsg = err instanceof Error ? err.message : 'Could not save award. Please try again.';
+			setKudosErrorMessage(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
+		} finally {
+			setKudosSubmitting(false);
+		}
 	};
 
 	const warningColor = getCrewSemanticColor('warning', theme, colorBlindMode);
 	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 
 	return (
 		<div
@@ -938,6 +1025,46 @@ export function CrewWatercoolerView({
 							]}
 						/>
 
+						<div className="space-y-1">
+							<label
+								htmlFor="crew-kudos-task-select"
+								className="block text-2xs font-medium"
+								style={{ color: theme.colors.textDim }}
+							>
+								Task / Work Awarded For (Crew self-learning signal)
+							</label>
+							<select
+								id="crew-kudos-task-select"
+								value={kudosTaskId}
+								onChange={(e) => setKudosTaskId(e.target.value)}
+								aria-label="Task or work this award is for"
+								className="w-full rounded border px-2 py-1.5 text-xs"
+								style={{
+									backgroundColor: theme.colors.bgMain,
+									borderColor: theme.colors.border,
+									color: theme.colors.textMain,
+								}}
+								data-testid="crew-kudos-task-select"
+							>
+								<option value="">General feedback (no specific task)</option>
+								{awardTaskOptions.map((t) => {
+									const participated =
+										activePersona &&
+										t.engagedPersonaIds.some(
+											(id) => id.toLowerCase() === activePersona.id.toLowerCase()
+										);
+									return (
+										<option key={t.taskId} value={t.taskId}>
+											{`${participated ? '' : '[Other] '}${sanitizeBoardDisplayText(t.title)} (${sanitizeBoardDisplayText(t.workspaceLabel)})`}
+										</option>
+									);
+								})}
+							</select>
+							<p className="text-2xs" style={{ color: theme.colors.textDim }}>
+								Feeds Crew&apos;s installed memory &amp; GRPO reinforcement loop (never alters VV).
+							</p>
+						</div>
+
 						<textarea
 							rows={2}
 							value={kudosNote}
@@ -965,7 +1092,7 @@ export function CrewWatercoolerView({
 							<button
 								type="button"
 								onClick={() => void handleSubmitKudos()}
-								disabled={!kudosNote.trim()}
+								disabled={!kudosNote.trim() || kudosSubmitting}
 								className="inline-flex items-center gap-1 px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
 								style={{
 									backgroundColor: theme.colors.accent,
@@ -974,12 +1101,28 @@ export function CrewWatercoolerView({
 								data-testid="crew-kudos-submit-btn"
 							>
 								<Sparkles className="w-3.5 h-3.5" aria-hidden="true" />
-								Award Stamp
+								{kudosSubmitting ? 'Saving...' : 'Award Stamp'}
 							</button>
 						</div>
 
+						{kudosErrorMessage && (
+							<div
+								className="text-2xs"
+								style={{ color: errorColor }}
+								role="alert"
+								data-testid="crew-kudos-error"
+							>
+								{kudosErrorMessage}
+							</div>
+						)}
+
 						{kudosSavedMessage && (
-							<div className="text-2xs" style={{ color: successColor }} role="status">
+							<div
+								className="text-2xs"
+								style={{ color: successColor }}
+								role="status"
+								data-testid="crew-kudos-saved"
+							>
 								{kudosSavedMessage}
 							</div>
 						)}

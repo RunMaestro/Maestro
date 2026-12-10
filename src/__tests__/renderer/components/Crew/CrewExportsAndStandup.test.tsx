@@ -11,6 +11,7 @@ import { LayerStackProvider } from '../../../../renderer/contexts/LayerStackCont
 import { MODAL_PRIORITIES } from '../../../../renderer/constants/modalPriorities';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { useCrewStore } from '../../../../renderer/stores/crewStore';
+import { useModalStore } from '../../../../renderer/stores/modalStore';
 import {
 	CrewStandupCard,
 	CrewStandupModal,
@@ -511,20 +512,78 @@ describe('CP-09-03 (P8-C): Crew Phase 8 UI (Standup, Draft Playbook Review, Year
 		});
 	});
 
-	it('renders CrewStandupModal at standalone priority 721 with EscCloseButton', () => {
+	it('renders CrewStandupModal at standalone priority 721 with EscCloseButton and forwards onOpenCrewHq', () => {
 		const onClose = vi.fn();
+		const onOpenCrewHq = vi.fn();
+		const digest = makeStandupDigest({
+			openPushbackItems: [
+				{
+					pushbackId: 'PB-901',
+					personaId: 'edgelord',
+					title: 'Review auth timeout cap',
+					severity: 'blocking',
+					safeGateHardBlock: false,
+				},
+			],
+		});
 		render(
 			<LayerStackProvider>
 				<CrewStandupModal
 					theme={mockTheme}
 					isOpen={true}
 					onClose={onClose}
-					initialDigest={makeStandupDigest()}
+					onOpenCrewHq={onOpenCrewHq}
+					initialDigest={digest}
 				/>
 			</LayerStackProvider>
 		);
 		expect(screen.getByTestId('crew-standup-modal')).toBeTruthy();
 		expect(screen.getByTestId('crew-standup-esc')).toBeTruthy();
+		const openBtn = screen.getByTestId('crew-standup-open-crew-hq-btn');
+		fireEvent.click(openBtn);
+		expect(onOpenCrewHq).toHaveBeenCalledWith('PB-901');
+	});
+
+	it('wires Open in Crew HQ from RichOverview CrewStandupCard to open Crew HQ focused on the pushback', async () => {
+		(window.maestro.crew.getStandupDigest as ReturnType<typeof vi.fn>).mockResolvedValueOnce(
+			makeStandupDigest({
+				openPushbackItems: [
+					{
+						pushbackId: 'PB-902',
+						personaId: 'edgelord',
+						title: 'Review auth timeout cap',
+						severity: 'blocking',
+						safeGateHardBlock: false,
+					},
+				],
+			})
+		);
+		useSettingsStore.setState({
+			encoreFeatures: {
+				...useSettingsStore.getState().encoreFeatures,
+				crew: true,
+			},
+		});
+		useCrewStore.setState({
+			activeTab: 'roster',
+			focusedPushbackId: null,
+			pushbacks: [],
+		});
+		useModalStore.getState().openModal('directorNotes');
+
+		render(
+			<LayerStackProvider>
+				<RichOverview theme={mockTheme} stats={null} synopsis="" lookbackDays={7} />
+			</LayerStackProvider>
+		);
+
+		const jumpBtn = await screen.findByTestId('crew-standup-open-crew-hq-btn');
+		fireEvent.click(jumpBtn);
+
+		expect(useCrewStore.getState().activeTab).toBe('stage');
+		expect(useCrewStore.getState().focusedPushbackId).toBe('PB-902');
+		expect(useModalStore.getState().isOpen('crewHq')).toBe(true);
+		expect(useModalStore.getState().isOpen('directorNotes')).toBe(false);
 	});
 
 	it('shows mandatory Draft-only Playbook review with UNTRUSTED REPO SOURCE notice and NEVER offers 1-click Auto Run', async () => {

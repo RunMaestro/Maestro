@@ -124,6 +124,8 @@ export interface CrewDossierViewProps {
 	) => Promise<void> | void;
 	onExportDossier?: (personaId: string, format: 'md' | 'json') => Promise<unknown> | void;
 	onSelectTeammate?: (personaId: string) => void;
+	/** True when rendered inside CrewDossierModal so empty-state copy reflects modal context. */
+	isModal?: boolean;
 }
 
 type TeammateSortKey = 'name' | 'handoffs' | 'agreement';
@@ -181,6 +183,7 @@ export function CrewDossierView({
 	onRefreshHighlight,
 	onExportDossier,
 	onSelectTeammate,
+	isModal = false,
 }: CrewDossierViewProps) {
 	const [editingNickname, setEditingNickname] = useState(false);
 	const [nicknameDraft, setNicknameDraft] = useState('');
@@ -189,6 +192,8 @@ export function CrewDossierView({
 	const [kudosNote, setKudosNote] = useState('');
 	const [kudosTaskId, setKudosTaskId] = useState('');
 	const [kudosFeedback, setKudosFeedback] = useState<string | null>(null);
+	const [kudosFeedbackIsError, setKudosFeedbackIsError] = useState(false);
+	const [kudosSubmitting, setKudosSubmitting] = useState(false);
 	const [kudosStamp, setKudosStamp] = useState<'MVP' | 'Needs Coffee' | 'On Watch' | 'Promoted'>(
 		'MVP'
 	);
@@ -206,6 +211,20 @@ export function CrewDossierView({
 	const [trophyLoading, setTrophyLoading] = useState(false);
 
 	const personaIdForTrophies = dossier?.profile.id ?? null;
+
+	// Reset persona-scoped kudos and nickname editor state whenever the active persona changes.
+	useEffect(() => {
+		setEditingNickname(false);
+		setNicknameDraft('');
+		setKudosOpen(false);
+		setKudosNote('');
+		setKudosTaskId('');
+		setKudosFeedback(null);
+		setKudosFeedbackIsError(false);
+		setKudosSubmitting(false);
+		setKudosStamp('MVP');
+	}, [personaIdForTrophies]);
+
 	useEffect(() => {
 		if (externalTrophyCase !== undefined || !personaIdForTrophies) return;
 		const bridge = typeof window !== 'undefined' ? window.maestro?.crew : null;
@@ -374,16 +393,34 @@ export function CrewDossierView({
 		);
 	}
 
-	// Empty state (no dossier selected)
+	// Empty state (no dossier selected or unavailable)
 	if (!dossier) {
 		return (
 			<div
-				className="p-6 text-center text-xs"
+				className="p-6 flex flex-col items-center justify-center text-center gap-3 text-xs"
 				style={{ color: theme.colors.textDim }}
 				data-testid="crew-dossier-empty"
 			>
-				Select a persona from the Team Roster to view their audited performance dossier and
-				5-horizon contribution spotlight.
+				<span>
+					{isModal
+						? 'No audited dossier data is available for this persona in the current scope yet.'
+						: 'Select a persona from the Team Roster to view their audited performance dossier and 5-horizon contribution spotlight.'}
+				</span>
+				{isModal && onRetry && (
+					<button
+						type="button"
+						onClick={onRetry}
+						className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded text-xs font-medium"
+						style={{
+							backgroundColor: theme.colors.accent,
+							color: theme.colors.accentForeground,
+						}}
+						data-testid="crew-dossier-empty-retry-btn"
+					>
+						<RefreshCw className="w-3.5 h-3.5" aria-hidden="true" />
+						Refresh Dossier
+					</button>
+				)}
 			</div>
 		);
 	}
@@ -420,12 +457,16 @@ export function CrewDossierView({
 		vvEfficiencyCaptionParts.push(`Gross: ${m.vvPerMillionGrossTokens.toFixed(1)} VV/1M`);
 	}
 
+	const unverifiedSuffix =
+		m.unverifiedRunsCount > 0 ? ` · ${m.unverifiedRunsCount} unverified` : '';
 	const auditedVvCaption =
 		m.verifiedRunsCount > 0 && m.totalAuditedVv === 0
-			? `${m.verifiedRunsCount} board-verified / ${m.runsCount} runs (unscored VV)`
+			? `${m.verifiedRunsCount} board-verified / ${m.runsCount} runs (unscored VV)${unverifiedSuffix}`
 			: m.runsCount > 0
-				? `${m.verifiedRunsCount} verified / ${m.runsCount} runs`
-				: 'No recorded runs in this scope';
+				? `${m.verifiedRunsCount} verified / ${m.runsCount} runs${unverifiedSuffix}`
+				: m.unverifiedRunsCount > 0
+					? `${m.unverifiedRunsCount} unverified run${m.unverifiedRunsCount === 1 ? '' : 's'} (0.0 audited VV)`
+					: 'No recorded runs in this scope';
 
 	const kpiCards: StatCardDatum[] = [
 		{
@@ -468,8 +509,8 @@ export function CrewDossierView({
 			color: warningColor,
 			caption:
 				m.grossTokens > 0
-					? `${m.totalCostUsd !== null ? formatCost(m.totalCostUsd) : 'Cost --'} · Billable ${formatTokensCompact(m.billableTokens)}`
-					: `${m.slicesOwned} slice${m.slicesOwned === 1 ? '' : 's'} · ${m.verificationsPerformed} review${m.verificationsPerformed === 1 ? '' : 's'}`,
+					? `${m.totalCostUsd !== null ? formatCost(m.totalCostUsd) : 'Cost --'} · Billable ${formatTokensCompact(m.billableTokens)}${m.cacheHitPct !== null ? ` · Cache ${Math.round(m.cacheHitPct)}%` : ''}`
+					: `${m.slicesOwned} slice${m.slicesOwned === 1 ? '' : 's'} · ${m.verificationsPerformed} review${m.verificationsPerformed === 1 ? '' : 's'}${m.cacheHitPct !== null ? ` · Cache ${Math.round(m.cacheHitPct)}%` : ''}`,
 		},
 	];
 
@@ -563,32 +604,61 @@ export function CrewDossierView({
 
 	const handleSubmitKudos = async () => {
 		const trimmed = kudosNote.trim();
-		if (!trimmed) return;
+		if (!trimmed || kudosSubmitting || !onRosterAction) return;
 		const picked = dossierTaskOptions.find((o) => o.taskId === kudosTaskId) ?? null;
-		const res = await onRosterAction?.({
-			action: 'kudos',
-			personaId: profile.id,
-			note: trimmed,
-			stamp: kudosStamp,
-			...(picked
-				? {
-						taskId: picked.taskId,
-						taskTitle: picked.title,
-						workspaceHash: picked.workspaceHash,
-					}
-				: {}),
-		});
-		const receipt =
-			res && typeof res === 'object' && 'lastRewardReinforcement' in res
-				? (res as { lastRewardReinforcement?: { detail?: string } | null }).lastRewardReinforcement
-				: null;
-		setKudosFeedback(
-			receipt?.detail
-				? `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''} - ${receipt.detail}.`
-				: `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''}.`
-		);
-		setKudosNote('');
-		setKudosOpen(false);
+		setKudosSubmitting(true);
+		setKudosFeedback(null);
+		setKudosFeedbackIsError(false);
+		try {
+			const res = await onRosterAction({
+				action: 'kudos',
+				personaId: profile.id,
+				note: trimmed,
+				stamp: kudosStamp,
+				...(picked
+					? {
+							taskId: picked.taskId,
+							taskTitle: picked.title,
+							workspaceHash: picked.workspaceHash,
+						}
+					: {}),
+			});
+			const isExplicitFailure =
+				res === null ||
+				res === false ||
+				(typeof res === 'object' &&
+					res !== null &&
+					(('ok' in res && (res as { ok?: unknown }).ok === false) ||
+						('error' in res && Boolean((res as { error?: unknown }).error))));
+			if (isExplicitFailure) {
+				const errMsg =
+					res && typeof res === 'object' && 'error' in res && typeof res.error === 'string'
+						? res.error
+						: (useCrewStore.getState().error ?? 'Could not save award. Please try again.');
+				setKudosFeedbackIsError(true);
+				setKudosFeedback(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
+				return;
+			}
+			const receipt =
+				res && typeof res === 'object' && 'lastRewardReinforcement' in res
+					? (res as { lastRewardReinforcement?: { detail?: string } | null })
+							.lastRewardReinforcement
+					: null;
+			setKudosFeedbackIsError(false);
+			setKudosFeedback(
+				receipt?.detail
+					? `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''} - ${receipt.detail}.`
+					: `Award saved${picked ? ` for "${sanitizeBoardDisplayText(picked.title)}"` : ''}.`
+			);
+			setKudosNote('');
+			setKudosOpen(false);
+		} catch (err) {
+			const errMsg = err instanceof Error ? err.message : 'Could not save award. Please try again.';
+			setKudosFeedbackIsError(true);
+			setKudosFeedback(`Award not saved: ${sanitizeBoardDisplayText(errMsg)}`);
+		} finally {
+			setKudosSubmitting(false);
+		}
 	};
 
 	return (
@@ -1076,6 +1146,21 @@ export function CrewDossierView({
 							{sampleTierLabel(m.sampleTier, m.verifiedRunsCount)}
 						</span>
 
+						{m.unverifiedRunsCount > 0 && (
+							<span
+								className="text-2xs px-2 py-0.5 rounded border font-medium tabular-nums"
+								style={{
+									backgroundColor: theme.colors.bgActivity,
+									borderColor: theme.colors.border,
+									color: theme.colors.textDim,
+								}}
+								title="Unverified runs count toward activity and token burn, but always produce 0.0 audited VV"
+								data-testid="crew-dossier-unverified-runs-pill"
+							>
+								{m.unverifiedRunsCount} Unverified Run{m.unverifiedRunsCount === 1 ? '' : 's'}
+							</span>
+						)}
+
 						{showLowPricedCoverageWarning && (
 							<span
 								className="inline-flex items-center gap-1 text-2xs px-2 py-0.5 rounded border font-medium"
@@ -1424,6 +1509,14 @@ export function CrewDossierView({
 											: 'gated (n<20)'}
 									</strong>
 								</span>
+								{m.cacheHitPct !== null && (
+									<span
+										style={{ color: theme.colors.textMain }}
+										data-testid="crew-dossier-cache-hit"
+									>
+										Cache Hit: <strong>{Math.round(m.cacheHitPct)}%</strong>
+									</span>
+								)}
 							</div>
 						</div>
 					</div>
@@ -1679,14 +1772,15 @@ export function CrewDossierView({
 							<button
 								type="button"
 								onClick={() => void handleSubmitKudos()}
-								disabled={!kudosNote.trim()}
+								disabled={!kudosNote.trim() || kudosSubmitting}
 								className="px-3 py-1.5 rounded text-xs font-medium disabled:opacity-40"
 								style={{
 									backgroundColor: theme.colors.accent,
 									color: theme.colors.accentForeground,
 								}}
+								data-testid="crew-dossier-kudos-submit-btn"
 							>
-								Save Kudos
+								{kudosSubmitting ? 'Saving...' : 'Save Kudos'}
 							</button>
 						</div>
 					</div>
@@ -1697,10 +1791,10 @@ export function CrewDossierView({
 						className="text-2xs px-2.5 py-1 rounded border"
 						style={{
 							backgroundColor: theme.colors.bgMain,
-							borderColor: theme.colors.border,
-							color: theme.colors.textDim,
+							borderColor: kudosFeedbackIsError ? errorColor : theme.colors.border,
+							color: kudosFeedbackIsError ? errorColor : theme.colors.textDim,
 						}}
-						role="status"
+						role={kudosFeedbackIsError ? 'alert' : 'status'}
 						data-testid="crew-dossier-kudos-feedback"
 					>
 						{kudosFeedback}
@@ -1800,7 +1894,7 @@ export function CrewDossierModal({
 			testId="crew-dossier-detail-modal"
 			portal
 		>
-			<CrewDossierView {...props} />
+			<CrewDossierView {...props} isModal />
 		</Modal>
 	);
 }

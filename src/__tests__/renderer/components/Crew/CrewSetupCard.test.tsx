@@ -2,14 +2,17 @@
  * @vitest-environment jsdom
  */
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewSetupCard } from '../../../../renderer/components/Crew/CrewSetupCard';
+import { useCrewStore } from '../../../../renderer/stores/crewStore';
+import { CREW_SETUP_PRESETS } from '../../../../shared/crew/constants';
 import type {
 	CrewSetupInstallPlan,
 	CrewSetupProgressEvent,
 	CrewSetupReadiness,
+	CrewSetupValidationReceipt,
 } from '../../../../shared/crew/types';
 
 function makeMissingReadiness(): CrewSetupReadiness {
@@ -88,6 +91,10 @@ function makeReadyReadiness(): CrewSetupReadiness {
 }
 
 describe('CrewSetupCard', () => {
+	beforeEach(() => {
+		useCrewStore.setState({ setupBannerDismissed: false });
+	});
+
 	it('lists every missing component and triggers One-Click Install with selected preset/harnesses', () => {
 		const onInstall = vi.fn();
 		const readiness = makeMissingReadiness();
@@ -273,5 +280,74 @@ describe('CrewSetupCard', () => {
 		expect(screen.getByTestId('crew-setup-log-drawer').textContent).toContain('Hipster');
 		fireEvent.click(screen.getByTestId('crew-setup-retry-btn'));
 		expect(onInstall).toHaveBeenCalledTimes(1);
+	});
+
+	it('keeps ready-state errors inline without hijacking to Retry Install, reports real doctor status, and exposes all CREW_SETUP_PRESETS', () => {
+		const onValidate = vi.fn();
+		const onProbe = vi.fn();
+		const ready = makeReadyReadiness();
+
+		// Without validation receipt, never fabricates 'doctor PASS'
+		const { rerender } = render(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={ready}
+				validationOverride={null}
+				installingOverride={false}
+				errorOverride="Transient check timeout"
+				onValidate={onValidate}
+				onProbeStatus={onProbe}
+			/>
+		);
+
+		const readyCard = screen.getByTestId('crew-setup-ready');
+		expect(readyCard.textContent).toContain('doctor not run');
+		expect(readyCard.textContent).not.toContain('doctor PASS');
+		expect(screen.getByTestId('crew-setup-ready-error').textContent).toContain(
+			'Transient check timeout'
+		);
+		expect(screen.queryByTestId('crew-setup-retry-btn')).toBeNull();
+
+		fireEvent.click(screen.getByTestId('crew-setup-ready-recheck-btn'));
+		expect(onProbe).toHaveBeenCalledTimes(1);
+
+		// With explicit validation receipt, reflects real doctor PASS / WARN status
+		const warnValidation: CrewSetupValidationReceipt = {
+			passed: false,
+			validatedAtMs: 1_750_000_000_000,
+			checks: [{ id: 'doctor', label: 'crew-flashmob doctor', passed: false, detail: '1 warning' }],
+			readiness: ready,
+			chaosDrill: null,
+			summary: 'doctor reported warning',
+		};
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={ready}
+				validationOverride={warnValidation}
+				installingOverride={false}
+				errorOverride={null}
+			/>
+		);
+		expect(screen.getByTestId('crew-setup-ready').textContent).toContain('doctor WARN');
+
+		// All 7 canonical CREW_SETUP_PRESETS appear in Customize & Preview drawer
+		rerender(
+			<CrewSetupCard
+				theme={mockTheme}
+				readinessOverride={makeMissingReadiness()}
+				installingOverride={false}
+				errorOverride="git not found on PATH"
+				progressOverride={null}
+			/>
+		);
+		// Non-ready error with empty logTail never falsely tells the user to inspect a log below
+		expect(screen.getByTestId('crew-setup-error').textContent).not.toContain(
+			'Inspect the setup log below'
+		);
+		fireEvent.click(screen.getByTestId('crew-setup-customize-toggle'));
+		for (const presetId of CREW_SETUP_PRESETS) {
+			expect(screen.getByTestId(`crew-setup-preset-${presetId}`)).toBeTruthy();
+		}
 	});
 });

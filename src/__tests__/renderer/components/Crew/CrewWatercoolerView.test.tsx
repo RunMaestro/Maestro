@@ -6,6 +6,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import { CrewWatercoolerView } from '../../../../renderer/components/Crew/CrewWatercoolerView';
+import { useCrewStore } from '../../../../renderer/stores/crewStore';
 import type { CrewBanterEvent } from '../../../../shared/crew/types';
 
 function makeBanterEvent(overrides: Partial<CrewBanterEvent> = {}): CrewBanterEvent {
@@ -173,5 +174,60 @@ describe('CrewWatercoolerView', () => {
 				'I am Value Val.'
 			);
 		});
+	});
+
+	it('handles Kudos IPC failure honestly, prevents double submit, and resets state across personas', async () => {
+		let resolvePending: ((val: unknown) => void) | null = null;
+		const applyRosterActionMock = vi
+			.fn()
+			.mockResolvedValueOnce(null)
+			.mockImplementationOnce(
+				() =>
+					new Promise((resolve) => {
+						resolvePending = resolve;
+					})
+			);
+		useCrewStore.setState({
+			error: 'Roster write failed',
+			applyRosterAction: applyRosterActionMock,
+		});
+
+		render(
+			<CrewWatercoolerView
+				theme={mockTheme}
+				colorBlindMode={false}
+				banterLevelOverride="playful"
+				banterHistoryOverride={[]}
+			/>
+		);
+
+		const noteInput = screen.getByTestId('crew-kudos-note-input') as HTMLTextAreaElement;
+		fireEvent.change(noteInput, { target: { value: 'Shipped clean fix' } });
+
+		// IPC returns null -> shows error alert, does not claim awarded, preserves draft note
+		fireEvent.click(screen.getByTestId('crew-kudos-submit-btn'));
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-kudos-error').textContent).toContain('Award not saved');
+		});
+		expect(screen.queryByTestId('crew-kudos-saved')).toBeNull();
+		expect(noteInput.value).toBe('Shipped clean fix');
+
+		// Submitting lock prevents double-click duplicate submissions
+		fireEvent.click(screen.getByTestId('crew-kudos-submit-btn'));
+		fireEvent.click(screen.getByTestId('crew-kudos-submit-btn'));
+		expect(applyRosterActionMock).toHaveBeenCalledTimes(2);
+		expect((screen.getByTestId('crew-kudos-submit-btn') as HTMLButtonElement).disabled).toBe(true);
+
+		resolvePending?.({ id: 'rainmaker', displayName: 'RainMaker' });
+		await waitFor(() => {
+			expect(screen.getByTestId('crew-kudos-saved')).toBeTruthy();
+		});
+
+		// Switching personas clears previous kudos receipt and draft note
+		fireEvent.change(noteInput, { target: { value: 'Draft for persona A' } });
+		fireEvent.click(screen.getByTestId('crew-watercooler-persona-pill-hipster'));
+		expect(noteInput.value).toBe('');
+		expect(screen.queryByTestId('crew-kudos-saved')).toBeNull();
+		expect(screen.queryByTestId('crew-kudos-error')).toBeNull();
 	});
 });
