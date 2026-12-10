@@ -46,7 +46,7 @@ import {
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { useCrewStore, type CrewChoreographyLayout } from '../../stores/crewStore';
-import { AA_CONTRAST, readableTextOn } from '../../../shared/colorContrast';
+import { AA_CONTRAST, readableTextOn, transparentize } from '../../../shared/colorContrast';
 import { elevatedSurfaceStyle } from '../../utils/elevatedSurface';
 import { SegmentedControl, type SegmentedOption } from '../ui/SegmentedControl';
 import { ChartErrorBoundary } from '../widgets';
@@ -953,18 +953,175 @@ export function CrewChoreographyStage({
 	const phaseTextColor = readableTextOn(phaseColor, [theme.colors.bgMain], AA_CONTRAST);
 	const errorColor = getCrewSemanticColor('error', theme, colorBlindMode);
 	const errorTextColor = readableTextOn(errorColor, [theme.colors.bgMain], AA_CONTRAST);
+	const successColor = getCrewSemanticColor('success', theme, colorBlindMode);
+	const successTextColor = readableTextOn(successColor, [theme.colors.bgMain], AA_CONTRAST);
+	const warnColor = getCrewSemanticColor('warning', theme, colorBlindMode);
+	const warnTextColor = readableTextOn(warnColor, [theme.colors.bgMain], AA_CONTRAST);
+	const accentTextColor = readableTextOn(theme.colors.accent, [theme.colors.bgMain], AA_CONTRAST);
 	const safeMissionTitle = sanitizeBoardDisplayText(activeModel.missionTitle);
+
+	// Stage phase badge (Planning vs. Executing vs. Verifying vs. Shipped) in the footer status bar
+	const stagePhaseMeta = (() => {
+		const phase = speakerBeat?.phase ?? activeModel.currentPhase;
+		const isDelivered =
+			phase === 'verified' ||
+			(activeModel.slices.length > 0 && activeModel.slices.every((s) => s.status === 'shipped'));
+		if (isDelivered) {
+			return {
+				kind: 'delivered' as const,
+				label: 'SHIPPED',
+				color: successColor,
+				bg: transparentize(successColor, theme.colors.bgSidebar, 0.16),
+				text: successTextColor,
+			};
+		}
+		if (phase === 'intake' || phase === 'discuss' || phase === 'slice') {
+			return {
+				kind: 'planning' as const,
+				label: 'PLANNING',
+				color: theme.colors.accent,
+				bg: transparentize(theme.colors.accent, theme.colors.bgSidebar, 0.16),
+				text: accentTextColor,
+			};
+		}
+		if (phase === 'review' || phase === 'pushback') {
+			const c = phase === 'pushback' ? errorColor : theme.colors.accent;
+			return {
+				kind: 'verification' as const,
+				label: phase === 'pushback' ? 'PUSHBACK' : 'VERIFYING',
+				color: c,
+				bg: transparentize(c, theme.colors.bgSidebar, 0.16),
+				text: phase === 'pushback' ? errorTextColor : accentTextColor,
+			};
+		}
+		return {
+			kind: 'execution' as const,
+			label: 'EXECUTING',
+			color: warnColor,
+			bg: transparentize(warnColor, theme.colors.bgSidebar, 0.16),
+			text: warnTextColor,
+		};
+	})();
 
 	const speakerActorKey = speakerBeat ? getBeatActorKey(speakerBeat) : null;
 	const speakerParticipant = speakerActorKey ? participantById.get(speakerActorKey) : undefined;
+	const speakerTokens = getCrewPersonaTokens(
+		speakerActorKey ?? 'headhoncho',
+		theme,
+		colorBlindMode
+	);
 	const speakerDisplayName = speakerBeat
 		? speakerBeat.fromParticipantId === 'user' && speakerBeat.toDisplayName
 			? speakerBeat.toDisplayName
 			: speakerBeat.fromDisplayName
 		: 'Crew';
+	const recipientParticipant =
+		speakerBeat?.toParticipantId &&
+		speakerBeat.toParticipantId !== 'user' &&
+		speakerBeat.toParticipantId !== speakerBeat.fromParticipantId
+			? participantById.get(speakerBeat.toParticipantId)
+			: undefined;
+	const recipientDisplayName =
+		recipientParticipant?.displayName ??
+		(speakerBeat?.toParticipantId &&
+		speakerBeat.toParticipantId !== 'user' &&
+		speakerBeat.toParticipantId !== speakerBeat.fromParticipantId
+			? speakerBeat.toDisplayName
+			: null);
 	const speakerCaptionText = speakerBeat
 		? sanitizeBoardDisplayText(speakerBeat.quote ?? speakerBeat.detail)
 		: sanitizeBoardDisplayText(activeModel.missionSubtitle);
+
+	// Semantic directional action chip for the dedicated Current Step Status Bar
+	const stepStatusMeta = (() => {
+		if (!speakerBeat) {
+			return {
+				label: 'standby',
+				border: theme.colors.border,
+				bg: theme.colors.bgMain,
+				text: theme.colors.textDim,
+				rail: speakerTokens.solid,
+			};
+		}
+		const verdict = speakerBeat.sequenceStep?.verdict;
+		const isReject =
+			speakerBeat.phase === 'pushback' ||
+			verdict === 'reject' ||
+			verdict === 'blocked' ||
+			speakerBeat.status === 'blocked' ||
+			speakerBeat.status === 'failed';
+		if (isReject) {
+			return {
+				label: recipientDisplayName ? 'rejected' : 'blocked',
+				border: errorColor,
+				bg: transparentize(errorColor, theme.colors.bgSidebar, 0.14),
+				text: errorTextColor,
+				rail: errorColor,
+			};
+		}
+		const isReturningToCoord = Boolean(
+			recipientParticipant?.isCoordinator && !speakerParticipant?.isCoordinator
+		);
+		if (isReturningToCoord) {
+			return {
+				label: 'returns work to',
+				border: successColor,
+				bg: transparentize(successColor, theme.colors.bgSidebar, 0.14),
+				text: successTextColor,
+				rail: successColor,
+			};
+		}
+		if (
+			speakerBeat.phase === 'verified' ||
+			verdict === 'pass' ||
+			speakerBeat.status === 'verified'
+		) {
+			return {
+				label: recipientDisplayName ? 'verified' : 'shipped',
+				border: successColor,
+				bg: transparentize(successColor, theme.colors.bgSidebar, 0.14),
+				text: successTextColor,
+				rail: successColor,
+			};
+		}
+		if (
+			(speakerBeat.phase === 'handoff' || speakerBeat.phase === 'slice') &&
+			recipientDisplayName
+		) {
+			return {
+				label: 'hands work to',
+				border: speakerTokens.border,
+				bg: speakerTokens.tint,
+				text: speakerTokens.text,
+				rail: speakerTokens.solid,
+			};
+		}
+		if (speakerBeat.phase === 'execute' || speakerBeat.status === 'running') {
+			return {
+				label: 'is working',
+				border: speakerTokens.border,
+				bg: speakerTokens.tint,
+				text: speakerTokens.text,
+				rail: speakerTokens.solid,
+			};
+		}
+		if (speakerBeat.phase === 'review') {
+			return {
+				label: recipientDisplayName ? 'reviews' : 'verifying',
+				border: speakerTokens.border,
+				bg: speakerTokens.tint,
+				text: speakerTokens.text,
+				rail: speakerTokens.solid,
+			};
+		}
+		return {
+			label: speakerBeat.phase === 'intake' ? 'starts mission' : 'plans',
+			border: speakerTokens.border,
+			bg: speakerTokens.tint,
+			text: speakerTokens.text,
+			rail: speakerTokens.solid,
+		};
+	})();
 
 	const StageRenderer = stageRenderers?.[layout] ?? REGISTERED_STAGE_RENDERERS[layout];
 	const isLiveHead = replayBeatIndex === null;
@@ -1252,19 +1409,47 @@ export function CrewChoreographyStage({
 						)}
 					</div>
 
-					{/* Footer Strip: Live Huddle Caption + Color-Coded Beat Scrubber Dots */}
+					{/* Dedicated Current Step Status Bar + Color-Coded Beat Scrubber Dots */}
 					<div
 						className="flex flex-wrap items-center justify-between gap-2 px-3 py-2 border-t text-xs"
 						style={{
 							backgroundColor: theme.colors.bgSidebar,
 							borderColor: theme.colors.border,
+							borderLeftWidth: 3,
+							borderLeftColor: stepStatusMeta.rail,
 						}}
 						data-testid="crew-stage-footer"
 					>
 						<div
-							className="flex items-center gap-2 min-w-0 flex-1"
+							className="flex flex-wrap items-center gap-1.5 min-w-0 flex-1"
+							aria-live="polite"
 							data-testid="crew-stage-huddle-caption"
 						>
+							{fullModel.beats.length > 0 && (
+								<span
+									className="font-mono text-2xs tabular-nums px-1.5 py-0.5 rounded border shrink-0"
+									style={{
+										backgroundColor: theme.colors.bgMain,
+										borderColor: theme.colors.border,
+										color: theme.colors.textDim,
+									}}
+									data-testid="crew-stage-step-pill"
+								>
+									{`Step ${currentStep}/${fullModel.beats.length}`}
+								</span>
+							)}
+							<span
+								className="font-mono text-2xs font-bold uppercase tracking-wide px-1.5 py-0.5 rounded border shrink-0"
+								style={{
+									backgroundColor: stagePhaseMeta.bg,
+									borderColor: stagePhaseMeta.color,
+									color: stagePhaseMeta.text,
+								}}
+								data-testid="crew-stage-footer-stage-pill"
+								data-stage-kind={stagePhaseMeta.kind}
+							>
+								{stagePhaseMeta.label}
+							</span>
 							<CrewPersonaBadge
 								personaId={speakerParticipant?.personaId ?? speakerActorKey}
 								displayName={speakerDisplayName}
@@ -1273,6 +1458,27 @@ export function CrewChoreographyStage({
 								colorBlindMode={colorBlindMode}
 								compact
 							/>
+							<span
+								className="text-2xs font-semibold px-1.5 py-0.5 rounded border shrink-0"
+								style={{
+									backgroundColor: stepStatusMeta.bg,
+									borderColor: stepStatusMeta.border,
+									color: stepStatusMeta.text,
+								}}
+								data-testid="crew-stage-action-pill"
+							>
+								{stepStatusMeta.label}
+							</span>
+							{recipientDisplayName && (
+								<CrewPersonaBadge
+									personaId={recipientParticipant?.personaId ?? speakerBeat?.toPersonaId ?? null}
+									displayName={recipientDisplayName}
+									avatarDataUrl={recipientParticipant?.avatarDataUrl ?? null}
+									theme={theme}
+									colorBlindMode={colorBlindMode}
+									compact
+								/>
+							)}
 							{speakerBeat?.wireTag && (
 								<span
 									className="font-mono text-2xs font-semibold px-1.5 py-0.5 rounded border shrink-0"
@@ -1288,7 +1494,7 @@ export function CrewChoreographyStage({
 								</span>
 							)}
 							<span
-								className="text-xs truncate"
+								className="text-xs min-w-0 flex-1 basis-[180px] truncate"
 								style={{ color: theme.colors.textMain }}
 								title={speakerCaptionText}
 								data-testid="crew-stage-caption-text"
@@ -1299,7 +1505,7 @@ export function CrewChoreographyStage({
 
 						{fullModel.beats.length > 0 && (
 							<div
-								className="flex flex-wrap items-center gap-1 min-w-0 max-w-full"
+								className="flex flex-wrap items-center gap-0 min-w-0 max-w-full"
 								role="group"
 								aria-label="Beat timeline scrubber"
 								data-testid="crew-stage-beat-scrubber"
@@ -1329,21 +1535,27 @@ export function CrewChoreographyStage({
 											aria-label={`Jump to beat ${beat.stepNumber}: ${sanitizeBoardDisplayText(beat.fromDisplayName)} - ${sanitizeBoardDisplayText(beat.verb)}`}
 											aria-pressed={isCurrent}
 											title={`#${beat.stepNumber} · ${sanitizeBoardDisplayText(beat.fromDisplayName)} · ${sanitizeBoardDisplayText(beat.verb)}`}
-											className="h-2 rounded-sm border transition-transform cursor-pointer"
-											style={{
-												width: isCurrent || isHovered ? 16 : 11,
-												backgroundColor: isFilled ? dotColor : theme.colors.bgActivity,
-												borderColor:
-													isCurrent || isHovered
-														? theme.colors.textMain
-														: isFilled
-															? dotColor
-															: theme.colors.border,
-												transform: isCurrent ? 'scaleY(1.35)' : undefined,
-											}}
+											className="min-w-[24px] min-h-[24px] inline-flex items-center justify-center p-0 rounded cursor-pointer focus-visible:outline-2 focus-visible:outline-offset-1"
+											style={{ outlineColor: theme.colors.accent }}
 											data-testid={`crew-stage-scrub-dot-${beat.stepNumber}`}
 											data-beat-id={beat.id}
-										/>
+										>
+											<span
+												aria-hidden="true"
+												className="block h-2 rounded-sm border transition-transform"
+												style={{
+													width: isCurrent || isHovered ? 16 : 11,
+													backgroundColor: isFilled ? dotColor : theme.colors.bgActivity,
+													borderColor:
+														isCurrent || isHovered
+															? theme.colors.textMain
+															: isFilled
+																? dotColor
+																: theme.colors.border,
+													transform: isCurrent ? 'scaleY(1.35)' : undefined,
+												}}
+											/>
+										</button>
 									);
 								})}
 							</div>

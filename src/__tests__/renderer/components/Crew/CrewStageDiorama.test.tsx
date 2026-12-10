@@ -26,8 +26,11 @@ import {
 	sortByIsoDepth,
 } from '../../../../renderer/components/Crew/crewIsoGeometry';
 import { CrewChoreographyStage } from '../../../../renderer/components/Crew/CrewChoreographyStage';
+import { CrewHeroCharacter } from '../../../../renderer/components/Crew/CrewHeroCharacter';
+import { CrewStageDiorama } from '../../../../renderer/components/Crew/CrewStageDiorama';
 import {
 	buildCrewChoreographyModel,
+	sliceChoreographyAtBeat,
 	type CrewChoreographyModel,
 } from '../../../../renderer/components/Crew/crewChoreography';
 import {
@@ -435,6 +438,7 @@ describe('CrewStageDiorama (TX-04-01 component & visual invariants)', () => {
 	it('enforces zero hardcoded hexes, zero raw HTML injection, and zero em/en dashes in geometry and component', () => {
 		for (const relPath of [
 			'src/renderer/components/Crew/crewIsoGeometry.ts',
+			'src/renderer/components/Crew/CrewHeroCharacter.tsx',
 			'src/renderer/components/Crew/CrewStageDiorama.tsx',
 		]) {
 			const source = fs.readFileSync(path.resolve(process.cwd(), relPath), 'utf8');
@@ -495,7 +499,11 @@ describe('CrewStageDiorama (TX-04-01 component & visual invariants)', () => {
 			/>
 		);
 		expect(screen.getByTestId('crew-diorama-task-monolith')).toBeTruthy();
-		expect(screen.getByTestId('crew-diorama-huddle-chip')).toBeTruthy();
+		// Current step status lives cleanly in the native HTML status bar (no colliding SVG chips!)
+		expect(screen.queryByTestId('crew-diorama-huddle-chip')).toBeNull();
+		expect(screen.queryByTestId('crew-diorama-action-pill')).toBeNull();
+		expect(screen.getByTestId('crew-stage-huddle-caption').textContent).toContain('Step 1/');
+		expect(screen.getByTestId('crew-stage-action-pill')).toBeTruthy();
 
 		// Step 11 (Pushback beat) -> Elevated Pushback Spark Arc rendered cleanly in Layer 4
 		rerender(
@@ -652,5 +660,1058 @@ describe('CrewStageDiorama (TX-04-01 component & visual invariants)', () => {
 
 			unmount();
 		}
+	});
+
+	it('seats illustrated hero characters at assigned desks, animates desk-to-desk walks on handoff, and shows cartoonish rejection displeasure FX', () => {
+		const sample = makeSampleFlashmobModel();
+
+		// Step 1 (Intake): Heroes sit in their assigned isometric chairs
+		const { rerender, unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={1}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		expect(
+			screen.getByTestId('crew-diorama-chair-neckbeard').getAttribute('data-chair-empty')
+		).toBe('false');
+		expect(screen.getByTestId('crew-diorama-hero-neckbeard').getAttribute('data-hero-pose')).toBe(
+			'seated'
+		);
+
+		// Step 5 (Handoff HeadHoncho -> NeckBeard): HeadHoncho gets up (empty chair!) and walks down aisle
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={5}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		expect(screen.getByTestId('crew-diorama-walk-trail')).toBeTruthy();
+		const handoffWalker = screen.getByTestId('crew-diorama-walker-headhoncho');
+		expect(handoffWalker.getAttribute('data-walker-rejection')).toBe('false');
+		expect(handoffWalker.getAttribute('class')).toContain('crew-diorama-walker');
+		expect(
+			screen.getByTestId('crew-diorama-chair-headhoncho').getAttribute('data-chair-empty')
+		).toBe('true');
+
+		// Step 11 (Rejection / Pushback EdgeLord -> NeckBeard): Angry stomping EdgeLord + comic burst + shocked NeckBeard!
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={11}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const rejectWalker = screen.getByTestId('crew-diorama-walker-edgelord');
+		expect(rejectWalker.getAttribute('data-walker-rejection')).toBe('true');
+		expect(screen.getByTestId('crew-diorama-hero-edgelord').getAttribute('data-hero-mood')).toBe(
+			'angry'
+		);
+		expect(screen.getByTestId('crew-diorama-rejection-fx')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-rejection-burst')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-reject-stamp')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-hero-neckbeard').getAttribute('data-hero-mood')).toBe(
+			'shocked'
+		);
+		expect(screen.getByTestId('crew-diorama-shock-sweat')).toBeTruthy();
+
+		// Pausing freezes every walker and cartoon rejection animation class cleanly
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={true}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={11}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const pausedSvg = screen.getByTestId('crew-stage-svg-diorama');
+		expect(pausedSvg.querySelector('.crew-diorama-walker')).toBeNull();
+		expect(pausedSvg.querySelector('.crew-diorama-anger-shake')).toBeNull();
+		expect(pausedSvg.querySelector('.crew-diorama-steam-l')).toBeNull();
+		expect(pausedSvg.querySelector('.crew-diorama-sweat')).toBeNull();
+		unmount();
+	});
+
+	it('renders clipped raster hero character portraits for seated and walking heroes with rejection overlays and SVG fallback', () => {
+		const tinyPngDataUrl =
+			'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+		const svgMonogramUrl =
+			'data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciPjwvc3ZnPg==';
+
+		const rosterWithPortraits = buildSampleCrewRoster().map((p) => ({
+			...p,
+			avatarDataUrl:
+				p.id === 'edgelord' || p.id === 'neckbeard' || p.id === 'headhoncho'
+					? tinyPngDataUrl
+					: p.id === 'hipster'
+						? svgMonogramUrl
+						: null,
+		}));
+		const modelWithPortraits = buildCrewChoreographyModel({
+			sessions: [],
+			roster: rosterWithPortraits,
+			activeTask: buildSampleCrewTask(),
+			graph: buildSampleCrewGraph(),
+			thoughtBuffers: {},
+		});
+
+		const { unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={true}
+				paused={false}
+				model={modelWithPortraits}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={11}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		// Walking angry EdgeLord uses raster portrait medallion + comic displeasure FX
+		const angryEdgeLord = screen.getByTestId('crew-diorama-hero-edgelord');
+		expect(angryEdgeLord.getAttribute('data-hero-portrait')).toBe('raster');
+		expect(angryEdgeLord.querySelector('[data-testid="crew-hero-portrait-img"]')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-rejection-fx')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-speed-lines')).toBeTruthy();
+
+		// Seated shocked NeckBeard uses raster portrait medallion + startled radial spike halo + sweat drop
+		const shockedNeckBeard = screen.getByTestId('crew-diorama-hero-neckbeard');
+		expect(shockedNeckBeard.getAttribute('data-hero-portrait')).toBe('raster');
+		expect(shockedNeckBeard.querySelector('[data-testid="crew-hero-portrait-img"]')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-shock-halo')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-shock-sweat')).toBeTruthy();
+
+		// SVG monogram fallback (Hipster) and null avatar (PropellerHead) render vector fallback cleanly
+		const vectorHipster = screen.getByTestId('crew-diorama-hero-hipster');
+		expect(vectorHipster.getAttribute('data-hero-portrait')).toBe('vector');
+		expect(vectorHipster.querySelector('[data-testid="crew-hero-portrait-img"]')).toBeNull();
+
+		unmount();
+	});
+
+	it('follows work across Coordinator handoff, active desk execution ("$Agent is working"), and returning completed work to Coordinator', () => {
+		const sample = buildCrewChoreographyModel({
+			sessions: [],
+			roster: buildSampleCrewRoster(),
+			activeTask: buildSampleCrewTask(),
+			graph: buildSampleCrewGraph(),
+			thoughtBuffers: {},
+		});
+		// Step 9 in Sample Run: Hipster returns completed Slice S2 to Coordinator (HeadHoncho)
+		const { unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={9}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const returnWalker = screen.getByTestId('crew-diorama-walker-hipster');
+		expect(returnWalker.getAttribute('data-walker-return')).toBe('true');
+		expect(screen.getByTestId('crew-diorama-completed-cube')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-focus-halo')).toBeTruthy();
+		// Native HTML status bar shows Hipster returning work to Coordinator with zero SVG overlap
+		expect(screen.queryByTestId('crew-diorama-action-pill')).toBeNull();
+		expect(screen.getByTestId('crew-stage-action-pill').textContent).toContain('returns work to');
+		expect(screen.getByTestId('crew-stage-huddle-caption').textContent).toContain('Hipster');
+		expect(screen.getByTestId('crew-stage-huddle-caption').textContent).toContain('HeadHoncho');
+		// Spotlight Nameplates: ONLY interacting agents (Hipster & HeadHoncho) show nameplates, NOT idle desks!
+		expect(screen.getByTestId('crew-diorama-nameplate-hipster')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-station-label-huddle')).toBeTruthy();
+		expect(screen.queryByTestId('crew-diorama-nameplate-measureup')).toBeNull();
+		expect(screen.queryByTestId('crew-diorama-nameplate-propellerhead')).toBeNull();
+		unmount();
+	});
+
+	it('keeps every agent permanently assigned to the exact same desk across every beat of replay', () => {
+		const sample = buildCrewChoreographyModel({
+			sessions: [],
+			roster: buildSampleCrewRoster(),
+			activeTask: buildSampleCrewTask(),
+			graph: buildSampleCrewGraph(),
+			thoughtBuffers: {},
+		});
+
+		const chairPosByBeat: Array<Record<string, string | null>> = [];
+		const { rerender, unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={true}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={1}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		const trackedIds = [
+			'headhoncho',
+			'neckbeard',
+			'hipster',
+			'measureup',
+			'rainmaker',
+			'propellerhead',
+			'edgelord',
+		];
+		for (let step = 1; step <= sample.beats.length; step += 1) {
+			rerender(
+				<CrewChoreographyStage
+					theme={darkTheme}
+					colorBlindMode={false}
+					paused={true}
+					model={sample}
+					layout="diorama"
+					collapsed={false}
+					activeBeatIndex={step}
+					selectedParticipantId={null}
+					hoveredParticipantId={null}
+					hoveredBeatId={null}
+					activeBeatId={null}
+					onSelectParticipant={vi.fn()}
+					onHoverParticipant={vi.fn()}
+					onHoverBeat={vi.fn()}
+					onSelectBeat={vi.fn()}
+				/>
+			);
+			const snapshot: Record<string, string | null> = {};
+			for (const id of trackedIds) {
+				snapshot[id] = screen.getByTestId(`crew-diorama-chair-${id}`).getAttribute('transform');
+			}
+			chairPosByBeat.push(snapshot);
+		}
+
+		// Every agent's assigned chair/desk coordinates at step 2..14 must be 100% identical to step 1!
+		const baseline = chairPosByBeat[0];
+		for (let i = 1; i < chairPosByBeat.length; i += 1) {
+			expect(chairPosByBeat[i]).toEqual(baseline);
+		}
+		unmount();
+	});
+
+	it('renders the Big Idea Cloud fracturing into labeled slice boxes, tracks boxes through handoffs, splits sub-slices, and delivers them to the monument', () => {
+		const sample = buildCrewChoreographyModel({
+			session: null,
+			allSessions: [],
+			roster: buildSampleCrewRoster(),
+			activeTask: buildSampleCrewTask(),
+			graph: buildSampleCrewGraph(null),
+			thoughtBuffers: {},
+		});
+
+		// 1. Beat 1 (Intake / Discuss before slicing): Big Idea Cloud in thinking state above Huddle Table
+		const beat1 = sliceChoreographyAtBeat(sample, 1);
+		const { rerender, unmount } = render(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={beat1}
+				animate={true}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+		const thinkingCloud = screen.getByTestId('crew-diorama-idea-cloud');
+		expect(thinkingCloud.getAttribute('data-cloud-state')).toBe('thinking');
+		expect(screen.getByTestId('crew-diorama-task-monolith')).toBeTruthy();
+
+		// 2. Act 3 Slice Fracture: Idea Cloud splits with fracture rays dropping down into labeled slice boxes
+		const sliceBeatIdx = sample.beats.findIndex((b) => b.phase === 'slice');
+		expect(sliceBeatIdx).toBeGreaterThan(-1);
+		const sliceModel = sliceChoreographyAtBeat(sample, sliceBeatIdx + 1);
+		rerender(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={sliceModel}
+				animate={true}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-diorama-idea-cloud').getAttribute('data-cloud-state')).toBe(
+			'splitting'
+		);
+		expect(screen.getByTestId('crew-diorama-fracture-rays')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-fractured-cubes')).toBeTruthy();
+		const s1Huddle = screen.getByTestId('crew-diorama-slice-box-S1');
+		expect(s1Huddle.getAttribute('data-slice-location')).toBe('huddle');
+		expect(s1Huddle.textContent).toContain('S1');
+
+		// 3. Coordinator Handoff: Coordinator carries the exact labeled slice box across the studio
+		const handoffBeatIdx = sample.beats.findIndex(
+			(b) => b.phase === 'handoff' && b.fromParticipantId === 'headhoncho' && b.toParticipantId
+		);
+		expect(handoffBeatIdx).toBeGreaterThan(-1);
+		const handoffModel = sliceChoreographyAtBeat(sample, handoffBeatIdx + 1);
+		rerender(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={handoffModel}
+				animate={true}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-diorama-carried-cube')).toBeTruthy();
+		expect(screen.getByTestId('crew-diorama-carried-slice-tag').textContent).toMatch(/^S\d+/);
+
+		// 4. Sub-slice breakout: S1 splits into sub-slices S1.1 (active at Hipster's desk) & S1.2 (in review)
+		const subSliceModel: CrewChoreographyModel = {
+			...handoffModel,
+			currentAct: 4,
+			currentPhase: 'execute',
+			activeBeat: null,
+			slices: [
+				{
+					id: 'S1',
+					label: 'Core Engine',
+					ownerPersonaId: 'neckbeard',
+					ownerParticipantId: 'neckbeard',
+					ownerNodeId: 'neckbeard',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: null,
+					isSubSlice: false,
+					holderParticipantId: 'neckbeard',
+				},
+				{
+					id: 'S1.1',
+					label: 'UI Controls Sub-Slice',
+					ownerPersonaId: 'hipster',
+					ownerParticipantId: 'hipster',
+					ownerNodeId: 'hipster',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/ui'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: 'S1',
+					isSubSlice: true,
+					holderParticipantId: 'hipster',
+				},
+				{
+					id: 'S1.2',
+					label: 'Metrics Sub-Slice',
+					ownerPersonaId: 'measureup',
+					ownerParticipantId: 'measureup',
+					ownerNodeId: 'measureup',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/metrics'],
+					status: 'in_review',
+					reviewRounds: 0,
+					parentSliceId: 'S1',
+					isSubSlice: true,
+					holderParticipantId: 'edgelord',
+				},
+			],
+		};
+		rerender(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={subSliceModel}
+				animate={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-diorama-subslice-split-S1')).toBeTruthy();
+		const deskSub = screen.getByTestId('crew-diorama-slice-box-S1.1');
+		expect(deskSub.getAttribute('data-slice-location')).toBe('desk');
+		expect(deskSub.getAttribute('data-slice-sub')).toBe('true');
+		const verifierSub = screen.getByTestId('crew-diorama-slice-box-S1.2');
+		expect(verifierSub.getAttribute('data-slice-location')).toBe('verifier');
+		expect(verifierSub.getAttribute('data-slice-sub')).toBe('true');
+
+		// Motion strictly gated when animate=false
+		const svg = screen.getByTestId('crew-stage-svg-diorama');
+		expect(svg.querySelector('.crew-diorama-cloud-float')).toBeNull();
+		expect(svg.querySelector('.crew-diorama-slice-pop')).toBeNull();
+
+		// 5. Final delivery: all slices & sub-slices delivered on Assembly Pedestal
+		rerender(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={sample}
+				animate={true}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-diorama-shipped-pennant')).toBeTruthy();
+		expect(
+			screen.getByTestId('crew-diorama-mosaic-cube-S1').getAttribute('data-slice-location')
+		).toBe('pedestal');
+		expect(screen.getByTestId('crew-diorama-mosaic-cube-S1').textContent).toContain('S1');
+		unmount();
+	});
+
+	it('visually differentiates Planning, Execution, Verification, and Delivered stages across floor lighting, blueprint grid, stage stepper, and status bar', () => {
+		const sample = buildCrewChoreographyModel({
+			session: null,
+			allSessions: [],
+			roster: buildSampleCrewRoster(),
+			activeTask: buildSampleCrewTask(),
+			graph: buildSampleCrewGraph(null),
+			thoughtBuffers: {},
+		});
+
+		const planningStep = sample.beats.findIndex((b) => b.phase === 'discuss') + 1;
+		const executionStep = sample.beats.findIndex((b) => b.phase === 'execute') + 1;
+		const pushbackStep = sample.beats.findIndex((b) => b.phase === 'pushback') + 1;
+		const shippedStep = sample.beats.length;
+		expect(planningStep).toBeGreaterThan(0);
+		expect(executionStep).toBeGreaterThan(0);
+		expect(pushbackStep).toBeGreaterThan(0);
+
+		const { rerender, unmount } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={planningStep}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+
+		// 1. Planning stage: Blueprint grid, West Huddle Plaza illuminated, 1 PLAN active, footer PLANNING
+		expect(screen.getByTestId('crew-stage-svg-diorama').getAttribute('data-diorama-stage')).toBe(
+			'planning'
+		);
+		expect(screen.getByTestId('crew-diorama-floor-grid').getAttribute('data-grid-style')).toBe(
+			'blueprint'
+		);
+		expect(screen.getByTestId('crew-diorama-slab-west').getAttribute('data-slab-active')).toBe(
+			'true'
+		);
+		expect(screen.getByTestId('crew-diorama-slab-center').getAttribute('data-slab-active')).toBe(
+			'false'
+		);
+		expect(
+			screen.getByTestId('crew-diorama-stage-seg-planning').getAttribute('data-stage-active')
+		).toBe('true');
+		expect(screen.getByTestId('crew-stage-footer-stage-pill').textContent).toBe('PLANNING');
+
+		// 2. Execution / Work stage: Workshop grid, Center Hall illuminated, 2 WORK active, footer EXECUTING
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={executionStep}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-svg-diorama').getAttribute('data-diorama-stage')).toBe(
+			'execution'
+		);
+		expect(screen.getByTestId('crew-diorama-floor-grid').getAttribute('data-grid-style')).toBe(
+			'workshop'
+		);
+		expect(screen.getByTestId('crew-diorama-slab-west').getAttribute('data-slab-active')).toBe(
+			'false'
+		);
+		expect(screen.getByTestId('crew-diorama-slab-center').getAttribute('data-slab-active')).toBe(
+			'true'
+		);
+		expect(
+			screen.getByTestId('crew-diorama-stage-seg-execution').getAttribute('data-stage-active')
+		).toBe('true');
+		expect(screen.getByTestId('crew-stage-footer-stage-pill').textContent).toBe('EXECUTING');
+
+		// 3. Verification / Pushback stage: East Terrace illuminated, 3 VERIFY active, footer PUSHBACK
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={pushbackStep}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-svg-diorama').getAttribute('data-diorama-stage')).toBe(
+			'verification'
+		);
+		expect(screen.getByTestId('crew-diorama-slab-east').getAttribute('data-slab-active')).toBe(
+			'true'
+		);
+		expect(screen.getByTestId('crew-stage-footer-stage-pill').textContent).toBe('PUSHBACK');
+
+		// 4. Delivered / Shipped stage: East Terrace emerald, 3 SHIPPED active, footer SHIPPED
+		rerender(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={shippedStep}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-svg-diorama').getAttribute('data-diorama-stage')).toBe(
+			'delivered'
+		);
+		expect(screen.getByTestId('crew-diorama-stage-seg-verification').textContent).toContain(
+			'3 SHIPPED'
+		);
+		expect(screen.getByTestId('crew-stage-footer-stage-pill').textContent).toBe('SHIPPED');
+		unmount();
+	});
+
+	it('AUDIT-05-02: enforces non-overlapping geometry for desk breakouts, 3-slice bounds, Idea Cloud, shocked Coordinator ?!, floor labels, Layer 5 HUD, and alter-ego vector fallback', () => {
+		const sample = buildCrewChoreographyModel({
+			session: null,
+			allSessions: [],
+			roster: buildSampleCrewRoster(),
+			activeTask: buildSampleCrewTask(),
+			graph: buildSampleCrewGraph(null),
+			thoughtBuffers: {},
+		});
+
+		// (a) Desk sub-slice breakout vs. lampHead AND 3-slice desk bounds strictly inside desk & clear of monitor
+		const threeSliceAndBreakoutModel: CrewChoreographyModel = {
+			...sample,
+			currentAct: 4,
+			currentPhase: 'execute',
+			activeBeat: null,
+			slices: [
+				{
+					id: 'S1',
+					label: 'Core Slice',
+					ownerPersonaId: 'neckbeard',
+					ownerParticipantId: 'neckbeard',
+					ownerNodeId: 'neckbeard',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: null,
+					isSubSlice: false,
+					holderParticipantId: 'neckbeard',
+				},
+				{
+					id: 'S2',
+					label: 'Secondary Slice',
+					ownerPersonaId: 'neckbeard',
+					ownerParticipantId: 'neckbeard',
+					ownerNodeId: 'neckbeard',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/b'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: null,
+					isSubSlice: false,
+					holderParticipantId: 'neckbeard',
+				},
+				{
+					id: 'S3',
+					label: 'Tertiary Slice',
+					ownerPersonaId: 'neckbeard',
+					ownerParticipantId: 'neckbeard',
+					ownerNodeId: 'neckbeard',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/c'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: null,
+					isSubSlice: false,
+					holderParticipantId: 'neckbeard',
+				},
+				{
+					id: 'S1.1',
+					label: 'Sub-slice 1',
+					ownerPersonaId: 'hipster',
+					ownerParticipantId: 'hipster',
+					ownerNodeId: 'hipster',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/1'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: 'S1',
+					isSubSlice: true,
+					holderParticipantId: 'hipster',
+				},
+				{
+					id: 'S1.2',
+					label: 'Sub-slice 2',
+					ownerPersonaId: 'measureup',
+					ownerParticipantId: 'measureup',
+					ownerNodeId: 'measureup',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/2'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: 'S1',
+					isSubSlice: true,
+					holderParticipantId: 'measureup',
+				},
+				{
+					id: 'S1.3',
+					label: 'Sub-slice 3',
+					ownerPersonaId: 'rainmaker',
+					ownerParticipantId: 'rainmaker',
+					ownerNodeId: 'rainmaker',
+					verifierPersonaId: 'edgelord',
+					ownedPaths: ['src/core/3'],
+					status: 'in_flight',
+					reviewRounds: 0,
+					parentSliceId: 'S1',
+					isSubSlice: true,
+					holderParticipantId: 'rainmaker',
+				},
+			],
+		};
+
+		const { rerender, unmount } = render(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={threeSliceAndBreakoutModel}
+				animate={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+
+		const lampEl = screen.getByTestId('crew-diorama-lamp-neckbeard');
+		const lampHeadX = Number(lampEl.getAttribute('data-lamp-head-x'));
+		const lampHeadY = Number(lampEl.getAttribute('data-lamp-head-y'));
+		for (const subId of ['S1.1', 'S1.2', 'S1.3']) {
+			const subEl = screen.getByTestId(`crew-diorama-subslice-cube-${subId}`);
+			const sx = Number(subEl.getAttribute('data-sub-x'));
+			const sy = Number(subEl.getAttribute('data-sub-y'));
+			const dist = Math.hypot(sx - lampHeadX, sy - lampHeadY);
+			// Strictly clear of lampHead (radius 3.5 + cube half-extent 5.2 => >= 14px center clearance)
+			expect(dist).toBeGreaterThanOrEqual(14);
+		}
+		for (const slId of ['S1', 'S2', 'S3']) {
+			const box = screen.getByTestId(`crew-diorama-slice-box-${slId}`);
+			const uMin = Number(box.getAttribute('data-slice-u-min'));
+			const uMax = Number(box.getAttribute('data-slice-u-max'));
+			const vMin = Number(box.getAttribute('data-slice-v-min'));
+			const vMax = Number(box.getAttribute('data-slice-v-max'));
+			const du = Number(box.getAttribute('data-desk-du'));
+			const dv = Number(box.getAttribute('data-desk-dv'));
+			expect(uMin).toBeGreaterThanOrEqual(0);
+			expect(uMax).toBeLessThanOrEqual(du);
+			// Clear of back-left monitor (v <= 0.12*dv + 0.12) and within front desk edge
+			expect(vMin).toBeGreaterThan(dv * 0.12 + 0.12);
+			expect(vMax).toBeLessThanOrEqual(dv);
+		}
+
+		// (b) Idea Cloud thought dots strictly clear above Task Monolith & S1, and shocked Coordinator ?! clear of cloud belly
+		const fakePortraitDataUrl =
+			'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+		const beat1 = sliceChoreographyAtBeat(sample, 1);
+		const shockedCoordModel: CrewChoreographyModel = {
+			...beat1,
+			allParticipants: beat1.allParticipants.map((p) =>
+				p.id === 'headhoncho' ? { ...p, avatarDataUrl: fakePortraitDataUrl } : p
+			),
+			activeBeat: {
+				...(beat1.activeBeat ?? sample.beats[0]),
+				phase: 'pushback',
+				fromParticipantId: 'edgelord',
+				toParticipantId: 'headhoncho',
+				status: 'blocked',
+			},
+		};
+		rerender(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={shockedCoordModel}
+				animate={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+
+		const fp = computeDioramaFloorPlan(
+			Array.from({ length: 8 }, (_, idx) => ({ id: `desk-${idx}` })),
+			DIORAMA_ORIGIN,
+			DIORAMA_TILE_W,
+			DIORAMA_TILE_H
+		);
+		const monolithTopY = isoPrismFaces(
+			fp.huddle.u + 0.34,
+			fp.huddle.v + 0.32,
+			fp.huddle.dz,
+			0.82,
+			0.78,
+			24,
+			DIORAMA_ORIGIN,
+			DIORAMA_TILE_W,
+			DIORAMA_TILE_H
+		).bounds.y;
+		const s1TopY = isoPrismFaces(
+			fp.huddle.u + 0.14,
+			fp.huddle.v + 0.2,
+			fp.huddle.dz + 5,
+			0.38,
+			0.38,
+			12,
+			DIORAMA_ORIGIN,
+			DIORAMA_TILE_W,
+			DIORAMA_TILE_H
+		).bounds.y;
+
+		const dot1 = screen.getByTestId('crew-diorama-cloud-dot-1');
+		const dot2 = screen.getByTestId('crew-diorama-cloud-dot-2');
+		expect(Number(dot1.getAttribute('cy')) + Number(dot1.getAttribute('r'))).toBeLessThan(
+			Math.min(monolithTopY, s1TopY) - 4
+		);
+		expect(Number(dot2.getAttribute('cy')) + Number(dot2.getAttribute('r'))).toBeLessThan(
+			Math.min(monolithTopY, s1TopY) - 4
+		);
+
+		const cloudEl = screen.getByTestId('crew-diorama-idea-cloud');
+		const cloudCx = Number(cloudEl.getAttribute('data-cloud-cx'));
+		const cloudCy = Number(cloudEl.getAttribute('data-cloud-cy'));
+		const cloudBellyRect = {
+			x: cloudCx - 52,
+			y: cloudCy - 26,
+			width: 100,
+			height: 37,
+		};
+		const shockBadge = screen.getByTestId('crew-diorama-shock-badge');
+		const badgeX = Number(shockBadge.getAttribute('data-badge-x'));
+		const badgeY = Number(shockBadge.getAttribute('data-badge-y'));
+		const shockBadgeRect = {
+			x: badgeX - 8.2,
+			y: badgeY - 5.5,
+			width: 16.4,
+			height: 10.5,
+		};
+		expect(computeScreenRectGap(shockBadgeRect, cloudBellyRect)).toBeGreaterThan(4);
+
+		// (c) All 3 floor zone labels clear Huddle Table / Desk 6 nameplate / stay inside slab-east
+		const westLabel = screen.getByTestId('crew-diorama-zone-label-west');
+		const centerLabel = screen.getByTestId('crew-diorama-zone-label-center');
+		const eastLabel = screen.getByTestId('crew-diorama-zone-label-east');
+
+		const huddleBounds = isoPrismFaces(
+			fp.huddle.u,
+			fp.huddle.v,
+			0,
+			fp.huddle.du,
+			fp.huddle.dv,
+			fp.huddle.dz,
+			DIORAMA_ORIGIN,
+			DIORAMA_TILE_W,
+			DIORAMA_TILE_H
+		).bounds;
+		const westRect = {
+			x: Number(westLabel.getAttribute('x')) - 68,
+			y: Number(westLabel.getAttribute('y')) - 9,
+			width: 136,
+			height: 11,
+		};
+		expect(computeScreenRectGap(westRect, huddleBounds)).toBeGreaterThan(10);
+		expect(computeScreenRectGap(westRect, fp.huddle.nameplateRect)).toBeGreaterThan(10);
+
+		const centerRect = {
+			x: Number(centerLabel.getAttribute('x')) - 64,
+			y: Number(centerLabel.getAttribute('y')) - 9,
+			width: 128,
+			height: 11,
+		};
+		expect(computeScreenRectGap(centerRect, fp.desks[6].nameplateRect)).toBeGreaterThan(10);
+		expect(computeScreenRectGap(centerRect, fp.desks[7].nameplateRect)).toBeGreaterThan(10);
+
+		const eastSlab = fp.slabs.find((s) => s.id === 'slab-east')!;
+		const eastX = Number(eastLabel.getAttribute('x'));
+		const eastY = Number(eastLabel.getAttribute('y'));
+		const ang = Math.atan2(DIORAMA_TILE_H, DIORAMA_TILE_W);
+		const eastHalfW = 58;
+		const eastCorners = [
+			{ x: eastX - eastHalfW * Math.cos(ang), y: eastY - eastHalfW * Math.sin(ang) },
+			{ x: eastX + eastHalfW * Math.cos(ang), y: eastY + eastHalfW * Math.sin(ang) },
+		];
+		for (const pt of eastCorners) {
+			const a = (pt.x - DIORAMA_ORIGIN.x) / DIORAMA_TILE_W;
+			const b = (pt.y - DIORAMA_ORIGIN.y) / DIORAMA_TILE_H;
+			const u = (a + b) / 2;
+			const v = (b - a) / 2;
+			expect(u).toBeGreaterThanOrEqual(eastSlab.u);
+			expect(u).toBeLessThanOrEqual(eastSlab.u + eastSlab.du);
+			expect(v).toBeGreaterThanOrEqual(eastSlab.v);
+			expect(v).toBeLessThanOrEqual(eastSlab.v + eastSlab.dv);
+		}
+
+		// (d) Stage Banner & Mezzanine live in Layer 5 (crew-diorama-layer-overlays), NOT Layer 1 (floor)
+		const campusParticipants = Array.from({ length: 12 }, (_, idx) => ({
+			...sample.allParticipants[idx % sample.allParticipants.length],
+			id: `campus-agent-${idx}`,
+			personaId: `campus-agent-${idx}`,
+			displayName: `Agent ${idx}`,
+			isCoordinator: idx === 0,
+			isVerifier: idx === 1,
+		}));
+		rerender(
+			<CrewStageDiorama
+				theme={darkTheme}
+				colorBlindMode={false}
+				model={{ ...sample, allParticipants: campusParticipants }}
+				animate={false}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+				onShowTooltip={vi.fn()}
+			/>
+		);
+		const floorLayer = screen.getByTestId('crew-diorama-layer-floor');
+		const propsLayer = screen.getByTestId('crew-diorama-layer-props');
+		const overlayLayer = screen.getByTestId('crew-diorama-layer-overlays');
+		const stageBanner = screen.getByTestId('crew-diorama-stage-banner');
+		const mezzanine = screen.getByTestId('crew-diorama-mezzanine');
+
+		expect(floorLayer.contains(stageBanner)).toBe(false);
+		expect(floorLayer.contains(mezzanine)).toBe(false);
+		expect(overlayLayer.contains(stageBanner)).toBe(true);
+		expect(overlayLayer.contains(mezzanine)).toBe(true);
+		// DOM order: Layer 5 overlays come AFTER Layer 3 props
+		expect(
+			Boolean(propsLayer.compareDocumentPosition(overlayLayer) & Node.DOCUMENT_POSITION_FOLLOWING)
+		).toBe(true);
+		unmount();
+
+		// (e) Alter-ego vector fallback omits male beard when female alter-ego ('Ashy Lari') is active
+		const { container: altContainer, unmount: unmountHero } = render(
+			<svg>
+				<CrewHeroCharacter
+					personaId="neckbeard"
+					mono="NB"
+					subtitle="Ashy Lari"
+					alterEgoId="ashy-lari"
+					avatarDataUrl={null}
+					theme={darkTheme}
+					colorBlindMode={false}
+					x={100}
+					y={100}
+					pose="seated"
+					mood="working"
+					animate={false}
+					testId="hero-ashy-lari"
+				/>
+				<CrewHeroCharacter
+					personaId="neckbeard"
+					mono="NB"
+					subtitle="Ashy Larry"
+					alterEgoId="ashy-larry"
+					avatarDataUrl={null}
+					theme={darkTheme}
+					colorBlindMode={false}
+					x={200}
+					y={100}
+					pose="seated"
+					mood="working"
+					animate={false}
+					testId="hero-ashy-larry"
+				/>
+			</svg>
+		);
+		const lariEl = altContainer.querySelector('[data-testid="hero-ashy-lari"]')!;
+		const larryEl = altContainer.querySelector('[data-testid="hero-ashy-larry"]')!;
+		expect(lariEl.querySelector('[data-accessory-part="beard"]')).toBeNull();
+		expect(lariEl.querySelector('[data-accessory-part="alt-hair"]')).toBeTruthy();
+		expect(larryEl.querySelector('[data-accessory-part="beard"]')).toBeTruthy();
+		unmountHero();
+
+		// (f) Narrow-viewport footer caption wraps cleanly and scrubber beat buttons have >= 24px hit targets
+		const { unmount: unmountStage } = render(
+			<CrewChoreographyStage
+				theme={darkTheme}
+				colorBlindMode={false}
+				paused={false}
+				model={sample}
+				layout="diorama"
+				collapsed={false}
+				activeBeatIndex={1}
+				selectedParticipantId={null}
+				hoveredParticipantId={null}
+				hoveredBeatId={null}
+				activeBeatId={null}
+				onSelectParticipant={vi.fn()}
+				onHoverParticipant={vi.fn()}
+				onHoverBeat={vi.fn()}
+				onSelectBeat={vi.fn()}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-huddle-caption').className).toContain('flex-wrap');
+		const scrubDot1 = screen.getByTestId('crew-stage-scrub-dot-1');
+		expect(scrubDot1.className).toContain('min-w-[24px]');
+		expect(scrubDot1.className).toContain('min-h-[24px]');
+		unmountStage();
 	});
 });

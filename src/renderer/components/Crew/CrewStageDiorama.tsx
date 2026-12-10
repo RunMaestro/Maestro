@@ -24,6 +24,7 @@
 
 import {
 	useId,
+	type CSSProperties,
 	type KeyboardEvent as ReactKeyboardEvent,
 	type MouseEvent as ReactMouseEvent,
 } from 'react';
@@ -34,7 +35,18 @@ import {
 	transparentize,
 } from '../../../shared/colorContrast';
 import { getElevatedSurfaceColors } from '../../utils/elevatedSurface';
-import { getCrewPersonaTokens, getCrewSemanticColor, sanitizeBoardDisplayText } from './crewTheme';
+import {
+	getCrewPersonaTokens,
+	getCrewSemanticColor,
+	isRasterPortraitDataUrl,
+	sanitizeBoardDisplayText,
+} from './crewTheme';
+import {
+	CrewHeroCharacter,
+	CrewIsoChair,
+	type CrewHeroCarry,
+	type CrewHeroMood,
+} from './CrewHeroCharacter';
 import type { CrewChoreographyParticipant, CrewChoreographySlice } from './crewChoreography';
 import type { CrewStageCanvasProps, CrewStageTooltipContent } from './CrewChoreographyStage';
 import {
@@ -158,12 +170,12 @@ export function CrewStageDiorama({
 	const floorTop = blendColors(bg, sidebar, isLight ? 0.45 : 0.62);
 	const floorLeft = blendColors(sidebar, border, isLight ? 0.35 : 0.25);
 	const floorRight = blendColors(bg, border, isLight ? 0.48 : 0.42);
-	const floorGridStroke = transparentize(border, floorTop, isLight ? 0.55 : 0.45);
+	const floorGridStroke = transparentize(border, floorTop, isLight ? 0.28 : 0.22);
 	const floorOutline = blendColors(border, textDim, 0.25);
 
 	// Furniture matte neutral shades
 	const furnitureBase = blendColors(sidebar, bg, isLight ? 0.22 : 0.16);
-	const railBaseColor = transparentize(border, floorTop, isLight ? 0.72 : 0.62);
+	const railBaseColor = transparentize(border, floorTop, 0.25);
 
 	const activeBeat = model.activeBeat;
 	const hoveredBeat = hoveredBeatId
@@ -174,6 +186,19 @@ export function CrewStageDiorama({
 	const isShipped =
 		model.currentPhase === 'verified' ||
 		(model.slices.length > 0 && model.slices.every((s) => s.status === 'shipped'));
+
+	// Canonical high-level diorama stage for instant Planning vs. Execution vs. Verification visual clarity
+	const activePhase = focusBeat?.phase ?? model.currentPhase;
+	const dioramaStage: 'planning' | 'execution' | 'verification' | 'delivered' =
+		isShipped || activePhase === 'verified'
+			? 'delivered'
+			: activePhase === 'intake' || activePhase === 'discuss' || activePhase === 'slice'
+				? 'planning'
+				: activePhase === 'review' || activePhase === 'pushback'
+					? 'verification'
+					: 'execution';
+	const planningAccent = theme.colors.accent;
+	const executionAccent = warnColor;
 
 	const isDimmed = (participantId: string | null): boolean => {
 		if (!participantId) return false;
@@ -208,40 +233,79 @@ export function CrewStageDiorama({
 		},
 	});
 
-	// Identify Coordinator, Verifier, and Desk Specialists cleanly
+	// Stable canonical participant order (NEVER depends on per-beat dynamic `isActive` rank so
+	// every agent keeps their exact same assigned desk for the entire run and replay animation!)
+	const stableParticipants = [...model.allParticipants].sort((a, b) => a.id.localeCompare(b.id));
+
+	// Identify Coordinator, Verifier, and Desk Specialists deterministically (immutable across beats)
 	const coordinator =
-		model.allParticipants.find((p) => p.isCoordinator) ??
-		model.allParticipants.find((p) => p.personaId === 'headhoncho') ??
-		model.participants[0] ??
+		stableParticipants.find((p) => p.isCoordinator && p.personaId === 'headhoncho') ??
+		stableParticipants.find((p) => p.isCoordinator) ??
+		stableParticipants.find((p) => p.personaId === 'headhoncho') ??
+		stableParticipants.find((p) => !p.isVerifier) ??
+		stableParticipants[0] ??
 		null;
 	const coordKey = coordinator?.personaId ?? coordinator?.id ?? 'headhoncho';
 	const coordTokens = getCrewPersonaTokens(coordKey, theme, colorBlindMode);
 
+	// Slice lookup, sub-slice provenance map, and permanent slice ordering by owner participant ID
+	const sliceById = new Map<string, CrewChoreographySlice>();
+	const sliceByOwnerId = new Map<string, CrewChoreographySlice>();
+	const slicesByOwnerId = new Map<string, CrewChoreographySlice[]>();
+	const subSlicesByParentId = new Map<string, CrewChoreographySlice[]>();
+	const sliceOrderByOwnerId = new Map<string, number>();
+	model.slices.forEach((sl, idx) => {
+		sliceById.set(sl.id, sl);
+		if (sl.ownerParticipantId) {
+			if (!sliceByOwnerId.has(sl.ownerParticipantId)) {
+				sliceByOwnerId.set(sl.ownerParticipantId, sl);
+				sliceOrderByOwnerId.set(sl.ownerParticipantId, idx);
+			}
+			const arr = slicesByOwnerId.get(sl.ownerParticipantId) ?? [];
+			arr.push(sl);
+			slicesByOwnerId.set(sl.ownerParticipantId, arr);
+		}
+		if (sl.parentSliceId) {
+			const children = subSlicesByParentId.get(sl.parentSliceId) ?? [];
+			children.push(sl);
+			subSlicesByParentId.set(sl.parentSliceId, children);
+		}
+	});
+
 	const verifier =
-		model.allParticipants.find((p) => p.isVerifier && p.id !== coordinator?.id) ??
-		model.allParticipants.find((p) => p.personaId === 'edgelord') ??
+		stableParticipants.find(
+			(p) =>
+				p.isVerifier &&
+				p.id !== coordinator?.id &&
+				!sliceByOwnerId.has(p.id) &&
+				p.personaId === 'edgelord'
+		) ??
+		stableParticipants.find(
+			(p) =>
+				p.isVerifier &&
+				p.id !== coordinator?.id &&
+				!sliceByOwnerId.has(p.id) &&
+				p.personaId === 'tinfoil'
+		) ??
+		stableParticipants.find(
+			(p) => p.isVerifier && p.id !== coordinator?.id && !sliceByOwnerId.has(p.id)
+		) ??
+		stableParticipants.find((p) => p.personaId === 'edgelord' && p.id !== coordinator?.id) ??
+		stableParticipants.find((p) => p.isVerifier && p.id !== coordinator?.id) ??
 		null;
 	const verifierKey = verifier?.personaId ?? verifier?.id ?? 'edgelord';
 	const verifierTokens = getCrewPersonaTokens(verifierKey, theme, colorBlindMode);
 
-	// Slice lookup by owner participant ID
-	const sliceByOwnerId = new Map<string, CrewChoreographySlice>();
-	for (const sl of model.slices) {
-		if (sl.ownerParticipantId && !sliceByOwnerId.has(sl.ownerParticipantId)) {
-			sliceByOwnerId.set(sl.ownerParticipantId, sl);
-		}
-	}
-
-	// Build specialist desk candidate list preserving active-first ordering
+	// Build permanent specialist desk assignment (immutable slice order -> alphabetical ID; NEVER shuffles on replay!)
 	const allDeskCandidates: CrewChoreographyParticipant[] = [];
 	if (model.mode === 'solo') {
-		if (model.participants[0]) {
-			allDeskCandidates.push(model.participants[0]);
+		if (stableParticipants[0]) {
+			allDeskCandidates.push(stableParticipants[0]);
 		}
 	} else {
 		const sliceOwners: CrewChoreographyParticipant[] = [];
 		const otherSpecialists: CrewChoreographyParticipant[] = [];
-		for (const p of model.allParticipants) {
+		for (const p of stableParticipants) {
 			if (p.id === coordinator?.id) continue;
 			if (p.id === verifier?.id && !sliceByOwnerId.has(p.id)) continue;
 			if (sliceByOwnerId.has(p.id)) {
@@ -250,6 +314,13 @@ export function CrewStageDiorama({
 				otherSpecialists.push(p);
 			}
 		}
+		sliceOwners.sort((a, b) => {
+			const orderA = sliceOrderByOwnerId.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+			const orderB = sliceOrderByOwnerId.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+			if (orderA !== orderB) return orderA - orderB;
+			return a.id.localeCompare(b.id);
+		});
+		otherSpecialists.sort((a, b) => a.id.localeCompare(b.id));
 		allDeskCandidates.push(...sliceOwners, ...otherSpecialists);
 		if (allDeskCandidates.length === 0 && coordinator) {
 			allDeskCandidates.push(coordinator);
@@ -407,8 +478,7 @@ export function CrewStageDiorama({
 			(focusBeat?.fromParticipantId === desk.participantId &&
 				(focusBeat.phase === 'execute' || focusBeat.phase === 'handoff')) ||
 			hoveredParticipantId === desk.participantId ||
-			selectedParticipantId === desk.participantId ||
-			slice?.status === 'in_flight';
+			selectedParticipantId === desk.participantId;
 
 		const inbound = routeIsoFloorRail(
 			floorPlan.huddle.railPort,
@@ -427,11 +497,10 @@ export function CrewStageDiorama({
 		});
 
 		const isOutboundActive =
-			slice?.status === 'in_review' ||
-			slice?.status === 'verified' ||
-			slice?.status === 'shipped' ||
 			(focusBeat?.fromParticipantId === desk.participantId && focusBeat.phase === 'review') ||
-			hoveredParticipantId === desk.participantId;
+			(focusBeat?.toParticipantId === desk.participantId && focusBeat.phase === 'pushback') ||
+			hoveredParticipantId === desk.participantId ||
+			selectedParticipantId === desk.participantId;
 
 		const outbound = routeIsoFloorRail(
 			desk.railEntry,
@@ -459,7 +528,7 @@ export function CrewStageDiorama({
 		floorPlan.tileW,
 		floorPlan.tileH
 	);
-	const shipRailActive = isShipped || verifiedSlices.length > 0 || focusBeat?.phase === 'verified';
+	const shipRailActive = focusBeat?.phase === 'verified' || (isShipped && !activeBeat);
 	rails.push({
 		id: 'rail-verify-to-ship',
 		pathD: shipRailRoute.pathD,
@@ -467,6 +536,307 @@ export function CrewStageDiorama({
 		active: shipRailActive,
 		participantId: null,
 	});
+
+	// Build station lookup for every participant (home chair + visitor stand point + aisle rail port)
+	interface StationGeo {
+		stationId: string;
+		seatPt: { x: number; y: number };
+		visitorPt: { x: number; y: number };
+		railPort: { u: number; v: number };
+		seatFacing: 'left' | 'right';
+	}
+
+	const stationByParticipantId = new Map<string, StationGeo>();
+	if (coordinator) {
+		const h = floorPlan.huddle;
+		stationByParticipantId.set(coordinator.id, {
+			stationId: 'huddle',
+			seatPt: isoProject(
+				h.u - 0.28,
+				h.v + h.dv * 0.44,
+				2,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			),
+			visitorPt: isoProject(
+				h.u + h.du + 0.22,
+				h.v + h.dv * 0.45,
+				2,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			),
+			railPort: h.railPort,
+			seatFacing: 'right',
+		});
+	}
+	if (verifier) {
+		const v = floorPlan.verifier;
+		stationByParticipantId.set(verifier.id, {
+			stationId: 'verifier',
+			seatPt: isoProject(
+				v.u + v.du * 0.56,
+				v.v - 0.26,
+				2,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			),
+			visitorPt: isoProject(
+				v.u - 0.26,
+				v.v + v.dv * 0.54,
+				2,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			),
+			railPort: v.railPort,
+			seatFacing: 'left',
+		});
+	}
+	for (const desk of floorPlan.desks) {
+		stationByParticipantId.set(desk.participantId, {
+			stationId: `desk-${desk.participantId}`,
+			seatPt: isoProject(
+				desk.u - 0.34,
+				desk.v + desk.dv * 0.42,
+				2,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			),
+			visitorPt: isoProject(
+				desk.u + desk.du + 0.22,
+				desk.v + desk.dv * 0.54,
+				2,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			),
+			railPort: desk.railEntry,
+			seatFacing: 'right',
+		});
+	}
+
+	const pedestalVisitorPt = isoProject(
+		floorPlan.pedestal.u - 0.26,
+		floorPlan.pedestal.v + floorPlan.pedestal.dv * 0.56,
+		2,
+		floorPlan.origin,
+		floorPlan.tileW,
+		floorPlan.tileH
+	);
+
+	// Determine whether an agent is actively walking to another agent's desk for handoff, feedback, or rejection
+	const focusVerdict = focusBeat?.sequenceStep?.verdict;
+	const isRejectionBeat = Boolean(
+		focusBeat &&
+		(focusBeat.phase === 'pushback' ||
+			focusVerdict === 'reject' ||
+			focusVerdict === 'blocked' ||
+			focusBeat.status === 'blocked' ||
+			focusBeat.status === 'failed')
+	);
+
+	interface ActiveHeroWalk {
+		beatId: string;
+		walker: CrewChoreographyParticipant;
+		targetParticipantId: string | null;
+		fromStation: StationGeo;
+		destPt: { x: number; y: number };
+		routePathD: string;
+		walkVars: CSSProperties;
+		facing: 'left' | 'right';
+		mood: CrewHeroMood;
+		carrying: CrewHeroCarry;
+		carryingColor: string;
+		carryingSliceId: string | null;
+		isRejection: boolean;
+		isReturningToCoordinator: boolean;
+		burstLabel: string;
+	}
+
+	const activeWalk: ActiveHeroWalk | null = (() => {
+		if (!focusBeat || model.mode === 'empty') return null;
+
+		const rawFromId = focusBeat.fromParticipantId;
+		const rawToId = focusBeat.toParticipantId;
+		const walker =
+			(rawFromId ? participantById.get(rawFromId) : null) ??
+			(isRejectionBeat && verifier ? verifier : null);
+		if (!walker) return null;
+
+		const fromStation = stationByParticipantId.get(walker.id);
+		if (!fromStation) return null;
+
+		let destPt: { x: number; y: number } | null = null;
+		let toPort: { u: number; v: number } | null = null;
+		let targetParticipantId: string | null = null;
+
+		if (
+			rawToId &&
+			rawToId !== walker.id &&
+			stationByParticipantId.has(rawToId) &&
+			stationByParticipantId.get(rawToId)!.stationId !== fromStation.stationId
+		) {
+			const targetStation = stationByParticipantId.get(rawToId)!;
+			destPt = targetStation.visitorPt;
+			toPort = targetStation.railPort;
+			targetParticipantId = rawToId;
+		} else if (
+			isRejectionBeat &&
+			pushbackTargetDesk &&
+			pushbackTargetDesk.participantId !== walker.id
+		) {
+			const targetStation = stationByParticipantId.get(pushbackTargetDesk.participantId);
+			if (targetStation) {
+				destPt = targetStation.visitorPt;
+				toPort = targetStation.railPort;
+				targetParticipantId = pushbackTargetDesk.participantId;
+			}
+		} else if (focusBeat.phase === 'verified' && walker.id === coordinator?.id) {
+			destPt = pedestalVisitorPt;
+			toPort = floorPlan.pedestal.railPort;
+			targetParticipantId = null;
+		}
+
+		if (!destPt || !toPort) return null;
+
+		const route = routeIsoFloorRail(
+			fromStation.railPort,
+			toPort,
+			floorPlan.corridorV,
+			floorPlan.origin,
+			floorPlan.tileW,
+			floorPlan.tileH
+		);
+		const pts = route.screenPoints;
+		const p0 = fromStation.seatPt;
+		const p1 = pts.length >= 2 ? pts[1] : { x: (p0.x + destPt.x) / 2, y: p0.y };
+		const p2 = pts.length >= 3 ? pts[pts.length - 2] : { x: (p0.x + destPt.x) / 2, y: destPt.y };
+
+		const walkVars = {
+			'--w0x': `${Math.round(p0.x - destPt.x)}px`,
+			'--w0y': `${Math.round(p0.y - destPt.y)}px`,
+			'--w1x': `${Math.round(p1.x - destPt.x)}px`,
+			'--w1y': `${Math.round(p1.y - destPt.y)}px`,
+			'--w2x': `${Math.round(p2.x - destPt.x)}px`,
+			'--w2y': `${Math.round(p2.y - destPt.y)}px`,
+		} as CSSProperties;
+
+		const walkerTokens = getCrewPersonaTokens(walker.personaId ?? walker.id, theme, colorBlindMode);
+		const targetTokens = targetParticipantId
+			? getCrewPersonaTokens(
+					participantById.get(targetParticipantId)?.personaId ?? targetParticipantId,
+					theme,
+					colorBlindMode
+				)
+			: walkerTokens;
+
+		const isPlanningPhase =
+			focusBeat.phase === 'intake' || focusBeat.phase === 'discuss' || focusBeat.phase === 'slice';
+		const isReturningToCoordinator = Boolean(
+			coordinator &&
+			targetParticipantId === coordinator.id &&
+			walker.id !== coordinator.id &&
+			!isRejectionBeat &&
+			!isPlanningPhase
+		);
+		const isCoordinatorHandingOut = Boolean(
+			coordinator &&
+			walker.id === coordinator.id &&
+			targetParticipantId !== null &&
+			targetParticipantId !== coordinator.id &&
+			!isRejectionBeat &&
+			!isPlanningPhase
+		);
+
+		const mood: CrewHeroMood = isRejectionBeat
+			? 'angry'
+			: isReturningToCoordinator ||
+				  focusBeat.phase === 'verified' ||
+				  focusVerdict === 'pass' ||
+				  focusBeat.status === 'verified'
+				? 'happy'
+				: 'working';
+		const carrying: CrewHeroCarry = isRejectionBeat
+			? 'reject_stamp'
+			: isReturningToCoordinator
+				? 'completed_cube'
+				: focusBeat.phase === 'verified' ||
+					  focusVerdict === 'pass' ||
+					  focusBeat.status === 'verified'
+					? 'check'
+					: isCoordinatorHandingOut ||
+						  focusBeat.phase === 'handoff' ||
+						  focusBeat.phase === 'execute'
+						? 'cube'
+						: 'packet';
+		let carryingSlice: CrewChoreographySlice | null = null;
+		if (focusBeat.sliceId) {
+			carryingSlice = sliceById.get(focusBeat.sliceId) ?? null;
+		}
+		if (!carryingSlice && isCoordinatorHandingOut && targetParticipantId) {
+			carryingSlice = sliceByOwnerId.get(targetParticipantId) ?? null;
+		}
+		if (!carryingSlice) {
+			carryingSlice = sliceByOwnerId.get(walker.id) ?? null;
+		}
+		if (!carryingSlice && targetParticipantId) {
+			carryingSlice = sliceByOwnerId.get(targetParticipantId) ?? null;
+		}
+		const carryingSliceId =
+			carrying === 'cube' || carrying === 'completed_cube' ? (carryingSlice?.id ?? null) : null;
+		const carryingColor = isRejectionBeat
+			? errColor
+			: carryingSlice
+				? getCrewPersonaTokens(
+						carryingSlice.ownerPersonaId ?? carryingSlice.ownerParticipantId ?? walker.id,
+						theme,
+						colorBlindMode
+					).solid
+				: isCoordinatorHandingOut || (focusBeat.phase === 'handoff' && !isReturningToCoordinator)
+					? targetTokens.solid
+					: walkerTokens.solid;
+		const burstLabel =
+			focusVerdict === 'blocked' || focusBeat.status === 'blocked' ? 'NOPE! #!@%' : 'REJECTED!';
+
+		return {
+			beatId: focusBeat.id,
+			walker,
+			targetParticipantId,
+			fromStation,
+			destPt,
+			routePathD: route.pathD,
+			walkVars,
+			facing: destPt.x >= fromStation.seatPt.x ? 'left' : 'right',
+			mood,
+			carrying,
+			carryingColor,
+			carryingSliceId,
+			isRejection: isRejectionBeat,
+			isReturningToCoordinator,
+			burstLabel,
+		};
+	})();
+
+	const walkingParticipantId = activeWalk?.walker.id ?? null;
+	const inTransitSliceId = activeWalk?.carryingSliceId ?? null;
+	const shockedParticipantId = activeWalk?.isRejection ? activeWalk.targetParticipantId : null;
+	const coordinatorReceivingReturn = Boolean(activeWalk?.isReturningToCoordinator);
+	const seatedHeroScale = floorPlan.desks.length >= 5 ? 0.94 : 1;
+
+	// Spotlight Set: show nameplates & bright desk lighting ONLY for agents active in the current step,
+	// hovered, or explicitly selected (eliminates the wall of 9-10 always-on nameplates!)
+	const spotlightIds = new Set<string>();
+	if (focusBeat?.fromParticipantId) spotlightIds.add(focusBeat.fromParticipantId);
+	if (focusBeat?.toParticipantId) spotlightIds.add(focusBeat.toParticipantId);
+	if (activeWalk?.walker.id) spotlightIds.add(activeWalk.walker.id);
+	if (activeWalk?.targetParticipantId) spotlightIds.add(activeWalk.targetParticipantId);
+	if (hoveredParticipantId) spotlightIds.add(hoveredParticipantId);
+	if (selectedParticipantId) spotlightIds.add(selectedParticipantId);
+	if (spotlightIds.size === 0 && coordinator) spotlightIds.add(coordinator.id);
 
 	// Build Layer 3 unified painter's-algorithm sorted 3D studio props
 	const unsortedProps: DepthPropItem[] = [
@@ -503,34 +873,181 @@ export function CrewStageDiorama({
 	];
 	const sortedProps = sortByIsoDepth(unsortedProps);
 
-	// Determine active floating Action Pill target (Layer 5)
-	const activeDeskTarget = (() => {
-		const preferredId =
-			hoveredParticipantId ??
-			selectedParticipantId ??
-			focusBeat?.fromParticipantId ??
-			focusBeat?.toParticipantId ??
-			null;
-		if (preferredId && deskByParticipantId.has(preferredId)) {
-			return deskByParticipantId.get(preferredId) ?? null;
-		}
-		const workingDesk = floorPlan.desks.find((d) => {
-			const p = participantById.get(d.participantId);
-			return p?.statusKind === 'working' || p?.isActive;
-		});
-		return workingDesk ?? floorPlan.desks[0] ?? null;
-	})();
+	// Determine active floating Action Pill & studio Work-Follower spotlight (Layer 5 + Floor)
+	interface ActiveFocusStation {
+		anchor: { x: number; y: number };
+		participant: CrewChoreographyParticipant;
+		label: string;
+		accent: string;
+		border: string;
+		textColor: string;
+		floorHaloPoints: string | null;
+	}
 
-	const activeDeskParticipant = activeDeskTarget
-		? (participantById.get(activeDeskTarget.participantId) ?? null)
-		: null;
-	const activePillVerb = activeDeskParticipant
-		? sanitizeBoardDisplayText(
-				(focusBeat?.fromParticipantId === activeDeskParticipant.id ? focusBeat.verb : null) ??
-					activeDeskParticipant.latestVerb ??
-					activeDeskParticipant.statusLabel
-			)
-		: null;
+	const resolveStationFocusGeo = (
+		participantId: string | null
+	): { anchor: { x: number; y: number }; haloPoints: string } | null => {
+		if (!participantId) return null;
+		const desk = deskByParticipantId.get(participantId);
+		if (desk) {
+			const pad = isoPrismFaces(
+				desk.u - 0.14,
+				desk.v - 0.14,
+				0,
+				desk.du + 0.28,
+				desk.dv + 0.28,
+				0,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			);
+			return { anchor: desk.topCenter, haloPoints: pad.top };
+		}
+		if (coordinator && participantId === coordinator.id) {
+			const h = floorPlan.huddle;
+			const pad = isoPrismFaces(
+				h.u - 0.16,
+				h.v - 0.16,
+				0,
+				h.du + 0.32,
+				h.dv + 0.32,
+				0,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			);
+			return { anchor: floorPlan.huddle.topCenter, haloPoints: pad.top };
+		}
+		if (verifier && participantId === verifier.id) {
+			const v = floorPlan.verifier;
+			const pad = isoPrismFaces(
+				v.u - 0.16,
+				v.v - 0.16,
+				0,
+				v.du + 0.32,
+				v.dv + 0.32,
+				0,
+				floorPlan.origin,
+				floorPlan.tileW,
+				floorPlan.tileH
+			);
+			return { anchor: floorPlan.verifier.topCenter, haloPoints: pad.top };
+		}
+		return null;
+	};
+
+	const activeFocusStation: ActiveFocusStation | null = (() => {
+		// 1. User-hovered or selected station takes explicit priority
+		const explicitId = hoveredParticipantId ?? selectedParticipantId ?? null;
+		if (explicitId) {
+			const p = participantById.get(explicitId);
+			const geo = resolveStationFocusGeo(explicitId);
+			if (p && geo) {
+				const pTokens = getCrewPersonaTokens(p.personaId ?? p.id, theme, colorBlindMode);
+				const verb =
+					focusBeat?.fromParticipantId === p.id && focusBeat.phase === 'execute'
+						? `${p.displayName} is working`
+						: `${p.displayName} · ${sanitizeBoardDisplayText(p.latestVerb ?? p.statusLabel)}`;
+				return {
+					anchor: geo.anchor,
+					participant: p,
+					label: truncateSvgLabel(verb, 26),
+					accent: pTokens.solid,
+					border: pTokens.border,
+					textColor: pTokens.text,
+					floorHaloPoints: geo.haloPoints,
+				};
+			}
+		}
+
+		// 2. Active walk (Coordinator handing out work, Specialist returning completed work to Coordinator, or Rejection)
+		if (activeWalk) {
+			const destGeo =
+				resolveStationFocusGeo(activeWalk.targetParticipantId) ??
+				resolveStationFocusGeo(activeWalk.walker.id);
+			const targetParticipant = activeWalk.targetParticipantId
+				? participantById.get(activeWalk.targetParticipantId)
+				: null;
+			const walkerTokens = getCrewPersonaTokens(
+				activeWalk.walker.personaId ?? activeWalk.walker.id,
+				theme,
+				colorBlindMode
+			);
+			const accent = activeWalk.isRejection
+				? errColor
+				: activeWalk.isReturningToCoordinator
+					? okColor
+					: walkerTokens.solid;
+			const rawLabel = activeWalk.isRejection
+				? `${activeWalk.walker.displayName} rejects!`
+				: activeWalk.isReturningToCoordinator
+					? `${activeWalk.walker.displayName} returns work`
+					: targetParticipant
+						? `${activeWalk.walker.displayName} -> ${targetParticipant.displayName}`
+						: `${activeWalk.walker.displayName} delivers`;
+			return {
+				anchor: destGeo?.anchor ?? activeWalk.destPt,
+				participant: activeWalk.walker,
+				label: truncateSvgLabel(rawLabel, 26),
+				accent,
+				border: activeWalk.isRejection ? errColor : walkerTokens.border,
+				textColor: activeWalk.isRejection ? errColor : walkerTokens.text,
+				floorHaloPoints: destGeo?.haloPoints ?? null,
+			};
+		}
+
+		// 3. Follow the active beat's agent doing work at their station ("$AgentName is working")
+		const beatActorId = focusBeat?.fromParticipantId ?? focusBeat?.toParticipantId ?? null;
+		if (beatActorId) {
+			const actor = participantById.get(beatActorId);
+			const geo = resolveStationFocusGeo(beatActorId);
+			if (actor && geo) {
+				const pTokens = getCrewPersonaTokens(actor.personaId ?? actor.id, theme, colorBlindMode);
+				const isWorkBeat =
+					focusBeat?.phase === 'execute' ||
+					focusBeat?.status === 'running' ||
+					actor.statusKind === 'working';
+				const rawLabel = isWorkBeat
+					? `${actor.displayName} is working`
+					: `${actor.displayName} · ${sanitizeBoardDisplayText(focusBeat?.verb ?? actor.statusLabel)}`;
+				return {
+					anchor: geo.anchor,
+					participant: actor,
+					label: truncateSvgLabel(rawLabel, 26),
+					accent: pTokens.solid,
+					border: pTokens.border,
+					textColor: pTokens.text,
+					floorHaloPoints: geo.haloPoints,
+				};
+			}
+		}
+
+		// 4. Fallback to first working specialist desk
+		const fallbackDesk =
+			floorPlan.desks.find((d) => {
+				const p = participantById.get(d.participantId);
+				return p?.statusKind === 'working' || p?.isActive;
+			}) ?? floorPlan.desks[0];
+		if (!fallbackDesk) return null;
+		const fp = participantById.get(fallbackDesk.participantId);
+		const geo = resolveStationFocusGeo(fallbackDesk.participantId);
+		if (!fp || !geo) return null;
+		const fpTokens = getCrewPersonaTokens(fp.personaId ?? fp.id, theme, colorBlindMode);
+		return {
+			anchor: geo.anchor,
+			participant: fp,
+			label: truncateSvgLabel(
+				fp.statusKind === 'working'
+					? `${fp.displayName} is working`
+					: `${fp.displayName} · ${sanitizeBoardDisplayText(fp.latestVerb ?? fp.statusLabel)}`,
+				26
+			),
+			accent: fpTokens.solid,
+			border: fpTokens.border,
+			textColor: fpTokens.text,
+			floorHaloPoints: geo.haloPoints,
+		};
+	})();
 
 	// Compute Pushback Spark elevated arc coordinates (Layer 4)
 	const pushbackArcGeometry = (() => {
@@ -566,35 +1083,60 @@ export function CrewStageDiorama({
 		};
 	})();
 
-	// Zone label anchors projected cleanly onto the floor margins
+	// Zone label anchors positioned strictly clear of Huddle Table, Desk 6/7 nameplates, and inside slab-east
 	const westZoneLabel = isoProject(
-		0.3,
-		12.15,
+		4.0,
+		12.5,
+		0,
+		floorPlan.origin,
+		floorPlan.tileW,
+		floorPlan.tileH
+	);
+	const centerZoneLabel = isoProject(
+		9.0,
+		9.6,
 		0,
 		floorPlan.origin,
 		floorPlan.tileW,
 		floorPlan.tileH
 	);
 	const eastZoneLabel = isoProject(
-		11.6,
-		4.15,
+		9.95,
+		4.3,
 		0,
 		floorPlan.origin,
 		floorPlan.tileW,
 		floorPlan.tileH
 	);
+	const eastZoneAngleDeg =
+		Math.round(((Math.atan2(floorPlan.tileH, floorPlan.tileW) * 180) / Math.PI) * 1000) / 1000;
 
-	const safeMissionShort = truncateSvgLabel(model.missionTitle, 26);
+	const verificationAccent = showPushbackArc ? errColor : verifierTokens.solid;
+	const activeStageColor =
+		dioramaStage === 'planning'
+			? planningAccent
+			: dioramaStage === 'execution'
+				? executionAccent
+				: dioramaStage === 'verification'
+					? verificationAccent
+					: okColor;
+	const activeGridStroke =
+		dioramaStage === 'planning'
+			? transparentize(planningAccent, floorTop, isLight ? 0.34 : 0.3)
+			: dioramaStage === 'execution'
+				? transparentize(executionAccent, floorTop, isLight ? 0.24 : 0.2)
+				: floorGridStroke;
 
 	return (
 		<svg
 			viewBox={`0 0 ${DIORAMA_VIEWBOX_W} ${DIORAMA_VIEWBOX_H}`}
 			role="img"
-			aria-label={`Crew Studio Diorama - ${sanitizeBoardDisplayText(model.missionTitle)}`}
+			aria-label={`Crew Studio Diorama (${dioramaStage}) - ${sanitizeBoardDisplayText(model.missionTitle)}`}
 			className="block w-full h-auto select-none"
 			data-testid="crew-stage-svg-diorama"
 			data-stage-mode={model.mode}
 			data-diorama-preset={floorPlan.preset}
+			data-diorama-stage={dioramaStage}
 			data-animate={animate ? 'true' : 'false'}
 		>
 			<defs>
@@ -626,14 +1168,22 @@ export function CrewStageDiorama({
 				})}
 			</defs>
 
-			{/* Backdrop */}
+			{/* Backdrop + Subtle Stage Atmosphere Wash (Blueprint for Planning, Warm Workshop for Execution) */}
 			<rect x={0} y={0} width={DIORAMA_VIEWBOX_W} height={DIORAMA_VIEWBOX_H} fill={bg} />
+			<rect
+				x={0}
+				y={0}
+				width={DIORAMA_VIEWBOX_W}
+				height={DIORAMA_VIEWBOX_H}
+				fill={activeStageColor}
+				opacity={dioramaStage === 'planning' ? (isLight ? 0.05 : 0.07) : isLight ? 0.035 : 0.045}
+			/>
 
 			{/* ================================================================ */}
 			{/* LAYER 1: Studio Cutaway Floor, Isometric Tile Grid & Mezzanine   */}
 			{/* ================================================================ */}
 			<g data-testid="crew-diorama-layer-floor">
-				{/* Architectural Studio Floor Cutaway Slabs (drawn back-to-front) */}
+				{/* Architectural Studio Floor Cutaway Slabs (stage-illuminated active terrace!) */}
 				{sortByIsoDepth(
 					floorPlan.slabs.map((s) => ({
 						...s,
@@ -653,35 +1203,67 @@ export function CrewStageDiorama({
 						floorPlan.tileW,
 						floorPlan.tileH
 					);
+					const isSlabActive =
+						(raw.id === 'slab-west' && dioramaStage === 'planning') ||
+						(raw.id === 'slab-center' && dioramaStage === 'execution') ||
+						(raw.id === 'slab-east' &&
+							(dioramaStage === 'verification' || dioramaStage === 'delivered'));
+					const slabAccent =
+						raw.id === 'slab-west'
+							? planningAccent
+							: raw.id === 'slab-center'
+								? executionAccent
+								: dioramaStage === 'delivered'
+									? okColor
+									: verificationAccent;
+					const slabTopFill = isSlabActive
+						? blendColors(floorTop, slabAccent, isLight ? 0.13 : 0.17)
+						: floorTop;
+					const slabLeftFill = isSlabActive
+						? blendColors(floorLeft, slabAccent, isLight ? 0.16 : 0.22)
+						: floorLeft;
+					const slabRightFill = isSlabActive
+						? blendColors(floorRight, slabAccent, isLight ? 0.12 : 0.16)
+						: floorRight;
+					const slabStroke = isSlabActive ? slabAccent : floorOutline;
 					return (
-						<g key={raw.id}>
+						<g
+							key={raw.id}
+							data-testid={`crew-diorama-${raw.id}`}
+							data-slab-active={isSlabActive ? 'true' : 'false'}
+						>
 							<polygon
 								points={faces.left}
-								fill={floorLeft}
-								stroke={floorOutline}
-								strokeWidth={0.9}
+								fill={slabLeftFill}
+								stroke={slabStroke}
+								strokeWidth={isSlabActive ? 1.15 : 0.9}
 								strokeLinejoin="round"
 							/>
 							<polygon
 								points={faces.right}
-								fill={floorRight}
-								stroke={floorOutline}
-								strokeWidth={0.9}
+								fill={slabRightFill}
+								stroke={slabStroke}
+								strokeWidth={isSlabActive ? 1.15 : 0.9}
 								strokeLinejoin="round"
 							/>
 							<polygon
 								points={faces.top}
-								fill={floorTop}
-								stroke={floorOutline}
-								strokeWidth={1}
+								fill={slabTopFill}
+								stroke={slabStroke}
+								strokeWidth={isSlabActive ? 1.65 : 1}
+								strokeDasharray={isSlabActive && dioramaStage === 'planning' ? '6 3' : undefined}
 								strokeLinejoin="round"
 							/>
 						</g>
 					);
 				})}
 
-				{/* Crisp 2:1 Isometric Tile Grid Hairlines */}
-				<g opacity={0.55}>
+				{/* Crisp 2:1 Isometric Tile Grid Hairlines (Blueprint dashed grid during Planning, solid in Execution) */}
+				<g
+					opacity={dioramaStage === 'planning' ? 0.72 : 0.55}
+					data-testid="crew-diorama-floor-grid"
+					data-grid-style={dioramaStage === 'planning' ? 'blueprint' : 'workshop'}
+				>
 					{floorGridLines.map((line) => (
 						<line
 							key={line.key}
@@ -689,140 +1271,84 @@ export function CrewStageDiorama({
 							y1={line.y1}
 							x2={line.x2}
 							y2={line.y2}
-							stroke={floorGridStroke}
-							strokeWidth={0.75}
+							stroke={activeGridStroke}
+							strokeWidth={dioramaStage === 'planning' ? 0.75 : 0.65}
+							strokeDasharray={dioramaStage === 'planning' ? '3 3' : undefined}
 						/>
 					))}
 				</g>
 
-				{/* Subtle architectural floor wing etchings */}
+				{/* Stage-Aware Architectural Floor Wing Etchings (collision-free margins + isometric east slab etching) */}
 				<text
-					x={westZoneLabel.x + 12}
-					y={westZoneLabel.y + 4}
-					fill={textDim}
+					x={westZoneLabel.x}
+					y={westZoneLabel.y + 26}
+					textAnchor="middle"
+					fill={
+						dioramaStage === 'planning'
+							? readableTextOn(planningAccent, [bg], AA_CONTRAST)
+							: textDim
+					}
 					fontSize={8.5}
-					fontWeight={700}
+					fontWeight={dioramaStage === 'planning' ? 800 : 700}
 					letterSpacing="0.08em"
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-					opacity={0.72}
+					opacity={dioramaStage === 'planning' ? 1 : 0.58}
+					data-testid="crew-diorama-zone-label-west"
 				>
-					HUDDLE PLAZA
+					{dioramaStage === 'planning' ? 'PLANNING · HUDDLE PLAZA' : 'HUDDLE PLAZA'}
 				</text>
 				<text
-					x={eastZoneLabel.x - 16}
-					y={eastZoneLabel.y + 4}
-					textAnchor="end"
-					fill={textDim}
+					x={centerZoneLabel.x}
+					y={centerZoneLabel.y + 22}
+					textAnchor="middle"
+					fill={
+						dioramaStage === 'execution'
+							? readableTextOn(executionAccent, [bg], AA_CONTRAST)
+							: textDim
+					}
 					fontSize={8.5}
-					fontWeight={700}
+					fontWeight={dioramaStage === 'execution' ? 800 : 700}
 					letterSpacing="0.08em"
 					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-					opacity={0.72}
+					opacity={dioramaStage === 'execution' ? 1 : 0.45}
+					data-testid="crew-diorama-zone-label-center"
 				>
-					VERIFY &amp; SHIP TERRACE
+					{dioramaStage === 'execution' ? 'WORKSHOP · EXECUTING' : 'WORKSHOP FLOOR'}
 				</text>
-
-				{/* Upper-Left Architectural Header / Mission Tag (only when Mezzanine is absent) */}
-				{mezzanineParticipants.length === 0 && (
-					<g>
-						<rect
-							x={18}
-							y={14}
-							width={254}
-							height={26}
-							rx={6}
-							fill={sidebar}
-							stroke={border}
-							strokeWidth={1}
-						/>
-						<circle cx={31} cy={27} r={4} fill={isShipped ? okColor : coordTokens.solid} />
-						<text
-							x={42}
-							y={30.5}
-							fill={textMain}
-							fontSize={10}
-							fontWeight={600}
-							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-						>
-							{safeMissionShort}
-						</text>
-					</g>
-				)}
-
-				{/* Mezzanine Bench Row (N > 8 overflow personas cleanly isolated at top-left) */}
-				{mezzanineParticipants.length > 0 && (
-					<g data-testid="crew-diorama-mezzanine">
-						<rect
-							x={18}
-							y={12}
-							width={Math.min(430, 108 + Math.min(mezzanineParticipants.length, 4) * 76)}
-							height={32}
-							rx={7}
-							fill={elevated.background}
-							stroke={elevated.border}
-							strokeWidth={1}
-						/>
-						<text
-							x={28}
-							y={31}
-							fill={textDim}
-							fontSize={9}
-							fontWeight={700}
-							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-						>
-							{`MEZZANINE +${mezzanineParticipants.length}`}
-						</text>
-						{mezzanineParticipants.slice(0, 4).map((p, idx) => {
-							const pTokens = getCrewPersonaTokens(p.personaId ?? p.id, theme, colorBlindMode);
-							const chipX = 116 + idx * 74;
-							const chipSelected = selectedParticipantId === p.id;
-							return (
-								<g
-									key={p.id}
-									data-testid={`crew-diorama-mezzanine-${p.id}`}
-									{...bindStationHandlers(p.id, {
-										title: p.displayName,
-										subtitle: `Mezzanine standby - ${p.actionCount} actions`,
-										detail: p.latestVerb ?? p.statusLabel,
-										accentColor: pTokens.solid,
-									})}
-								>
-									<rect
-										x={chipX}
-										y={18}
-										width={68}
-										height={20}
-										rx={4}
-										fill={chipSelected ? pTokens.tint : bg}
-										stroke={chipSelected ? pTokens.solid : pTokens.border}
-										strokeWidth={chipSelected ? 1.4 : 1}
-									/>
-									<rect x={chipX} y={18} width={3} height={20} rx={1} fill={pTokens.solid} />
-									<text
-										x={chipX + 8}
-										y={31}
-										fill={textMain}
-										fontSize={8.5}
-										fontWeight={600}
-										fontFamily="ui-sans-serif, system-ui, sans-serif"
-									>
-										{truncateSvgLabel(
-											colorBlindMode ? `${pTokens.glyphSymbol} ${p.mono}` : p.displayName,
-											9
-										)}
-									</text>
-								</g>
-							);
-						})}
-					</g>
-				)}
+				<text
+					x={eastZoneLabel.x}
+					y={eastZoneLabel.y}
+					textAnchor="middle"
+					transform={`rotate(${eastZoneAngleDeg} ${eastZoneLabel.x} ${eastZoneLabel.y})`}
+					fill={
+						dioramaStage === 'verification'
+							? readableTextOn(verificationAccent, [floorTop], AA_CONTRAST)
+							: dioramaStage === 'delivered'
+								? readableTextOn(okColor, [floorTop], AA_CONTRAST)
+								: textDim
+					}
+					fontSize={8}
+					fontWeight={dioramaStage === 'verification' || dioramaStage === 'delivered' ? 800 : 700}
+					letterSpacing="0.06em"
+					fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+					opacity={dioramaStage === 'verification' || dioramaStage === 'delivered' ? 1 : 0.58}
+					data-testid="crew-diorama-zone-label-east"
+				>
+					{dioramaStage === 'delivered'
+						? 'DELIVERED · SHIPPED'
+						: dioramaStage === 'verification'
+							? showPushbackArc
+								? 'PUSHBACK · REVISION GATE'
+								: 'VERIFYING · GATE CHECK'
+							: 'VERIFY & SHIP TERRACE'}
+				</text>
 			</g>
 
 			{/* ================================================================ */}
 			{/* LAYER 2: Orthogonal Manhattan Isometric Floor Guide-Rails        */}
 			{/* ================================================================ */}
 			<g data-testid="crew-diorama-layer-rails">
-				{/* Inactive recessed rails first */}
+				{/* Inactive recessed rails first (whisper-quiet inlays so only active path pops) */}
 				{rails
 					.filter((r) => !r.active)
 					.map((rail) => (
@@ -831,10 +1357,10 @@ export function CrewStageDiorama({
 							d={rail.pathD}
 							fill="none"
 							stroke={railBaseColor}
-							strokeWidth={2}
+							strokeWidth={1.1}
 							strokeLinecap="round"
 							strokeLinejoin="round"
-							opacity={0.75}
+							opacity={0.32}
 							data-testid={`crew-diorama-rail-${rail.id}`}
 						/>
 					))}
@@ -849,8 +1375,8 @@ export function CrewStageDiorama({
 								<path
 									d={rail.pathD}
 									fill="none"
-									stroke={transparentize(rail.color, floorTop, 0.32)}
-									strokeWidth={4.2}
+									stroke={transparentize(rail.color, floorTop, 0.18)}
+									strokeWidth={4.8}
 									strokeLinecap="round"
 									strokeLinejoin="round"
 								/>
@@ -858,7 +1384,7 @@ export function CrewStageDiorama({
 									d={rail.pathD}
 									fill="none"
 									stroke={rail.color}
-									strokeWidth={2.2}
+									strokeWidth={2.4}
 									strokeLinecap="round"
 									strokeLinejoin="round"
 									strokeDasharray={animate ? '6 5' : undefined}
@@ -869,6 +1395,40 @@ export function CrewStageDiorama({
 							</g>
 						);
 					})}
+
+				{/* Active Footstep / Walking Route Trail when a Hero walks to another desk */}
+				{activeWalk && activeWalk.routePathD && (
+					<path
+						d={activeWalk.routePathD}
+						fill="none"
+						stroke={
+							activeWalk.isRejection
+								? errColor
+								: activeWalk.isReturningToCoordinator
+									? okColor
+									: activeWalk.carryingColor
+						}
+						strokeWidth={activeWalk.isRejection ? 3.2 : 2.8}
+						strokeDasharray="2 6"
+						strokeLinecap="round"
+						opacity={0.95}
+						className={animate ? 'crew-stage-dash' : undefined}
+						data-testid="crew-diorama-walk-trail"
+					/>
+				)}
+
+				{/* Work-Follower Floor Focus Halo under the currently active station */}
+				{activeFocusStation?.floorHaloPoints && (
+					<polygon
+						points={activeFocusStation.floorHaloPoints}
+						fill={transparentize(activeFocusStation.accent, floorTop, 0.16)}
+						stroke={activeFocusStation.accent}
+						strokeWidth={1.6}
+						strokeDasharray="5 3"
+						className={animate ? 'crew-stage-pulse' : undefined}
+						data-testid="crew-diorama-focus-halo"
+					/>
+				)}
 			</g>
 
 			{/* ================================================================ */}
@@ -899,10 +1459,52 @@ export function CrewStageDiorama({
 							isLight
 						);
 
-						// Unborn / cut / queued slices shown cleanly floating above table during fracture
+						// Unborn / cut / queued slices shown cleanly on the Huddle Table while breaking out & handing off
 						const tableSlices = model.slices.filter(
-							(sl) => sl.status === 'unborn' || sl.status === 'cut' || sl.status === 'queued'
+							(sl) =>
+								sl.id !== inTransitSliceId &&
+								(sl.status === 'unborn' ||
+									sl.status === 'cut' ||
+									sl.status === 'queued' ||
+									(coordinator &&
+										sl.holderParticipantId === coordinator.id &&
+										sl.status !== 'verified' &&
+										sl.status !== 'shipped'))
 						);
+						const isCoordDispatching = Boolean(
+							coordinator &&
+							activeWalk &&
+							activeWalk.walker.id === coordinator.id &&
+							!activeWalk.isRejection
+						);
+						const showIdeaCloud =
+							!hasSliced ||
+							focusBeat?.phase === 'intake' ||
+							focusBeat?.phase === 'discuss' ||
+							focusBeat?.phase === 'slice' ||
+							tableSlices.length > 0 ||
+							isCoordDispatching;
+						const cloudState = !hasSliced ? 'thinking' : 'splitting';
+						const cloudCx = Math.max(88, tableFaces.topCenter.x + 12);
+						const cloudCy = Math.max(36, tableFaces.topCenter.y - 82);
+						const cloudPreviewSlices = model.slices.slice(0, 4);
+						const visibleTableSlices = tableSlices.slice(0, 6);
+						const extraTableSlices = Math.max(0, tableSlices.length - visibleTableSlices.length);
+						const tableCubeSlot = (sIdx: number, count: number) => {
+							if (count <= 3) {
+								const uOff = sIdx === 0 ? 0.14 : sIdx === 1 ? 0.78 : 0.46;
+								const vOff = sIdx === 0 ? 0.2 : sIdx === 1 ? 0.22 : 0.74;
+								return { uOff, vOff, size: 0.38, height: 12 };
+							}
+							const col = sIdx % 3;
+							const row = Math.floor(sIdx / 3);
+							return {
+								uOff: 0.1 + col * 0.4,
+								vOff: 0.16 + row * 0.52,
+								size: 0.31,
+								height: 10,
+							};
+						};
 						const monolithFaces = isoPrismFaces(
 							h.u + 0.34,
 							h.v + 0.32,
@@ -934,6 +1536,51 @@ export function CrewStageDiorama({
 									accentColor: coordTokens.solid,
 								})}
 							>
+								{/* Coordinator Isometric Chair & Seated Hero Character behind Huddle Table (empty while walking!) */}
+								{coordinator &&
+									stationByParticipantId.has(coordinator.id) &&
+									(() => {
+										const st = stationByParticipantId.get(coordinator.id)!;
+										const away = walkingParticipantId === coordinator.id;
+										const coordMood: CrewHeroMood =
+											shockedParticipantId === coordinator.id
+												? 'shocked'
+												: coordinatorReceivingReturn || isShipped
+													? 'happy'
+													: focusBeat?.fromParticipantId === coordinator.id
+														? 'working'
+														: 'neutral';
+										return (
+											<g>
+												<CrewIsoChair
+													x={st.seatPt.x}
+													y={st.seatPt.y}
+													theme={theme}
+													accentColor={coordTokens.solid}
+													empty={away}
+													testId={`crew-diorama-chair-${coordinator.id}`}
+												/>
+												{!away && (
+													<CrewHeroCharacter
+														personaId={coordinator.personaId ?? coordinator.id}
+														mono={coordinator.mono}
+														subtitle={coordinator.subtitle}
+														avatarDataUrl={coordinator.avatarDataUrl}
+														theme={theme}
+														colorBlindMode={colorBlindMode}
+														x={st.seatPt.x}
+														y={st.seatPt.y - 2}
+														pose="seated"
+														mood={coordMood}
+														facing={st.seatFacing}
+														animate={animate}
+														testId={`crew-diorama-hero-${coordinator.id}`}
+													/>
+												)}
+											</g>
+										);
+									})()}
+
 								{renderIsoPrism(tableFaces, huddleShading, 1.1)}
 
 								{/* Subtle registration diamond inlaid on the Huddle Table top */}
@@ -957,7 +1604,7 @@ export function CrewStageDiorama({
 									strokeDasharray="3 2"
 								/>
 
-								{/* Pre-fracture Raw Task Monolith vs Separated Floating Slice Cubes */}
+								{/* Pre-fracture Raw Task Monolith vs Separated Labeled Slice Boxes */}
 								{!hasSliced ? (
 									<g data-testid="crew-diorama-task-monolith">
 										{renderIsoPrism(monolithFaces, monolithShading, 1)}
@@ -973,23 +1620,57 @@ export function CrewStageDiorama({
 											opacity={0.65}
 										/>
 									</g>
-								) : tableSlices.length > 0 ? (
+								) : visibleTableSlices.length > 0 ? (
 									<g data-testid="crew-diorama-fractured-cubes">
-										{tableSlices.slice(0, 3).map((sl, sIdx) => {
+										{/* Dashed fracture drop-rays from Idea Cloud down onto each cut Slice Box */}
+										{showIdeaCloud && (
+											<g data-testid="crew-diorama-fracture-rays" opacity={0.72}>
+												{visibleTableSlices.map((sl, sIdx) => {
+													const slot = tableCubeSlot(sIdx, visibleTableSlices.length);
+													const targetPt = isoProject(
+														h.u + slot.uOff + slot.size / 2,
+														h.v + slot.vOff + slot.size / 2,
+														h.dz + 6 + slot.height,
+														floorPlan.origin,
+														floorPlan.tileW,
+														floorPlan.tileH
+													);
+													const slTokens = getCrewPersonaTokens(
+														sl.ownerPersonaId ?? sl.ownerParticipantId ?? 'headhoncho',
+														theme,
+														colorBlindMode
+													);
+													return (
+														<line
+															key={`ray-${sl.id}`}
+															x1={cloudCx + (sIdx - (visibleTableSlices.length - 1) / 2) * 12}
+															y1={cloudCy + 12}
+															x2={targetPt.x}
+															y2={targetPt.y}
+															stroke={slTokens.solid}
+															strokeWidth={1.15}
+															strokeDasharray="3 3"
+															className={animate ? 'crew-stage-dash' : undefined}
+														/>
+													);
+												})}
+											</g>
+										)}
+
+										{visibleTableSlices.map((sl, sIdx) => {
 											const slTokens = getCrewPersonaTokens(
 												sl.ownerPersonaId ?? sl.ownerParticipantId ?? 'headhoncho',
 												theme,
 												colorBlindMode
 											);
-											const offsetU = sIdx === 0 ? 0.15 : sIdx === 1 ? 0.78 : 0.45;
-											const offsetV = sIdx === 0 ? 0.2 : sIdx === 1 ? 0.22 : 0.76;
+											const slot = tableCubeSlot(sIdx, visibleTableSlices.length);
 											const cubeFaces = isoPrismFaces(
-												h.u + offsetU,
-												h.v + offsetV,
-												h.dz + 6,
-												0.4,
-												0.4,
-												13,
+												h.u + slot.uOff,
+												h.v + slot.vOff,
+												h.dz + 5,
+												slot.size,
+												slot.size,
+												slot.height,
 												floorPlan.origin,
 												floorPlan.tileW,
 												floorPlan.tileH
@@ -1001,24 +1682,105 @@ export function CrewStageDiorama({
 												border,
 												isLight
 											);
+											const labelColor = readableTextOn(textMain, [cubeShading.top], AA_CONTRAST);
+											const childSubs = subSlicesByParentId.get(sl.id) ?? [];
 											return (
-												<g key={sl.id}>
+												<g
+													key={sl.id}
+													className={animate ? 'crew-diorama-slice-pop' : undefined}
+													data-testid={`crew-diorama-slice-box-${sl.id}`}
+													data-slice-location="huddle"
+													data-slice-sub={sl.isSubSlice ? 'true' : 'false'}
+													onMouseMove={(e) => {
+														e.stopPropagation();
+														onShowTooltip(
+															{
+																title: `${sl.id}: ${sanitizeBoardDisplayText(sl.label)}`,
+																subtitle: sl.parentSliceId
+																	? `Sub-slice of ${sl.parentSliceId} - queued for dispatch`
+																	: 'Cut from Idea Cloud - ready to hand out',
+																accentColor: slTokens.solid,
+															},
+															{ clientX: e.clientX, clientY: e.clientY }
+														);
+													}}
+												>
 													{renderIsoPrism(cubeFaces, cubeShading, 0.8)}
-													{colorBlindMode && (
-														<text
-															x={cubeFaces.topCenter.x}
-															y={cubeFaces.topCenter.y + 3}
-															textAnchor="middle"
-															fill={readableTextOn(textMain, [cubeShading.top], AA_CONTRAST)}
-															fontSize={8}
-															fontWeight={700}
-														>
-															{slTokens.glyphSymbol}
-														</text>
+													<text
+														x={cubeFaces.topCenter.x}
+														y={cubeFaces.topCenter.y + 2.4}
+														textAnchor="middle"
+														fill={labelColor}
+														fontSize={sl.id.length > 3 ? 5.6 : 6.4}
+														fontWeight={800}
+														fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+													>
+														{colorBlindMode ? slTokens.glyphSymbol : sl.id.slice(0, 5)}
+													</text>
+													{childSubs.length > 0 && (
+														<g data-testid={`crew-diorama-subslice-split-${sl.id}`}>
+															{childSubs.slice(0, 3).map((sub, subIdx) => {
+																const subTok = getCrewPersonaTokens(
+																	sub.ownerPersonaId ?? sub.ownerParticipantId ?? 'headhoncho',
+																	theme,
+																	colorBlindMode
+																);
+																const angle = (-40 + subIdx * 40) * (Math.PI / 180);
+																const sx = cubeFaces.topCenter.x + Math.cos(angle) * 16;
+																const sy = cubeFaces.topCenter.y - 11 + Math.sin(angle) * 7;
+																return (
+																	<g key={`hsub-${sub.id}`}>
+																		<line
+																			x1={cubeFaces.topCenter.x}
+																			y1={cubeFaces.topCenter.y - 2}
+																			x2={sx}
+																			y2={sy}
+																			stroke={subTok.solid}
+																			strokeWidth={0.95}
+																			strokeDasharray="2 2"
+																		/>
+																		<polygon
+																			points={`${sx},${sy - 4.2} ${sx + 4.8},${sy - 1.8} ${sx},${sy + 0.6} ${sx - 4.8},${sy - 1.8}`}
+																			fill={subTok.solid}
+																			stroke={border}
+																			strokeWidth={0.6}
+																		/>
+																	</g>
+																);
+															})}
+														</g>
 													)}
 												</g>
 											);
 										})}
+
+										{extraTableSlices > 0 && (
+											<g
+												transform={`translate(${tableFaces.topCenter.x + 26}, ${tableFaces.topCenter.y + 12})`}
+											>
+												<rect
+													x={-11}
+													y={-6}
+													width={22}
+													height={12}
+													rx={3}
+													fill={elevated.background}
+													stroke={coordTokens.solid}
+													strokeWidth={0.9}
+												/>
+												<text
+													x={0}
+													y={2.5}
+													textAnchor="middle"
+													fill={coordTokens.text}
+													fontSize={6.5}
+													fontWeight={800}
+													fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+												>
+													+{extraTableSlices}
+												</text>
+											</g>
+										)}
 									</g>
 								) : (
 									/* Post-dispatch coordinator badge puck */
@@ -1030,6 +1792,107 @@ export function CrewStageDiorama({
 										stroke={coordTokens.solid}
 										strokeWidth={1.3}
 									/>
+								)}
+
+								{/* Big Editorial Idea Cloud above Coordinator Huddle Table while processing/fracturing prompt */}
+								{showIdeaCloud && (
+									<g
+										className={animate ? 'crew-diorama-cloud-float' : undefined}
+										data-testid="crew-diorama-idea-cloud"
+										data-cloud-state={cloudState}
+										data-cloud-cx={cloudCx}
+										data-cloud-cy={cloudCy}
+									>
+										{/* Rising thought dots cleanly clear of Task Monolith, S1 box, and Coordinator portrait */}
+										<circle
+											cx={cloudCx - 24}
+											cy={cloudCy + 24}
+											r={2.4}
+											fill={elevated.background}
+											stroke={coordTokens.solid}
+											strokeWidth={0.9}
+											data-testid="crew-diorama-cloud-dot-1"
+										/>
+										<circle
+											cx={cloudCx - 16}
+											cy={cloudCy + 17}
+											r={3.3}
+											fill={elevated.background}
+											stroke={coordTokens.solid}
+											strokeWidth={0.95}
+											data-testid="crew-diorama-cloud-dot-2"
+										/>
+										{/* Soft tinted cloud backdrop */}
+										<path
+											d={`M ${cloudCx - 42},${cloudCy + 11} C ${cloudCx - 52},${cloudCy + 11} ${cloudCx - 54},${cloudCy - 5} ${cloudCx - 41},${cloudCy - 8} C ${cloudCx - 38},${cloudCy - 21} ${cloudCx - 16},${cloudCy - 24} ${cloudCx - 6},${cloudCy - 15} C ${cloudCx + 5},${cloudCy - 26} ${cloudCx + 28},${cloudCy - 22} ${cloudCx + 32},${cloudCy - 9} C ${cloudCx + 48},${cloudCy - 7} ${cloudCx + 50},${cloudCy + 11} ${cloudCx + 36},${cloudCy + 11} Z`}
+											fill={elevated.background}
+											stroke={coordTokens.solid}
+											strokeWidth={1.35}
+											strokeDasharray={cloudState === 'splitting' ? '4 2.5' : undefined}
+										/>
+										{/* Subtle inner highlight wash */}
+										<path
+											d={`M ${cloudCx - 38},${cloudCy + 8} C ${cloudCx - 46},${cloudCy + 8} ${cloudCx - 47},${cloudCy - 4} ${cloudCx - 37},${cloudCy - 6} C ${cloudCx - 34},${cloudCy - 16} ${cloudCx - 16},${cloudCy - 19} ${cloudCx - 7},${cloudCy - 12} C ${cloudCx + 3},${cloudCy - 21} ${cloudCx + 23},${cloudCy - 17} ${cloudCx + 27},${cloudCy - 7} C ${cloudCx + 41},${cloudCy - 5} ${cloudCx + 43},${cloudCy + 8} ${cloudCx + 32},${cloudCy + 8} Z`}
+											fill={coordTokens.tint}
+											opacity={0.45}
+										/>
+										{/* Prompt Idea Header inside Cloud */}
+										<text
+											x={cloudCx}
+											y={cloudCy - 5}
+											textAnchor="middle"
+											fill={readableTextOn(textMain, [elevated.background], AA_CONTRAST)}
+											fontSize={7.2}
+											fontWeight={800}
+											fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+										>
+											{cloudState === 'thinking'
+												? truncateSvgLabel(model.missionTitle || 'IDEA', 14)
+												: `SLICING ${Math.max(1, model.slices.length)} BOX${model.slices.length === 1 ? '' : 'ES'}`}
+										</text>
+										{/* Miniature preview boxes crystallizing inside the Idea Cloud */}
+										<g transform={`translate(${cloudCx}, ${cloudCy + 3.5})`}>
+											{(cloudPreviewSlices.length > 0
+												? cloudPreviewSlices
+												: [
+														{
+															id: 'S1',
+															ownerPersonaId: coordinator?.personaId ?? 'headhoncho',
+															ownerParticipantId: coordinator?.id ?? 'headhoncho',
+														},
+													]
+											).map((preview, pIdx, arr) => {
+												const pTok = getCrewPersonaTokens(
+													preview.ownerPersonaId ?? preview.ownerParticipantId ?? 'headhoncho',
+													theme,
+													colorBlindMode
+												);
+												const px = (pIdx - (arr.length - 1) / 2) * 14;
+												return (
+													<g key={`cloud-box-${preview.id}`} transform={`translate(${px}, 0)`}>
+														<polygon
+															points="0,-4.2 4.6,-2 0,0.2 -4.6,-2"
+															fill={blendColors(pTok.solid, bg, 0.14)}
+															stroke={border}
+															strokeWidth={0.5}
+														/>
+														<polygon
+															points="-4.6,-2 0,0.2 0,4.2 -4.6,2"
+															fill={pTok.solid}
+															stroke={border}
+															strokeWidth={0.5}
+														/>
+														<polygon
+															points="0,0.2 4.6,-2 4.6,2 0,4.2"
+															fill={blendColors(pTok.solid, bg, 0.34)}
+															stroke={border}
+															strokeWidth={0.5}
+														/>
+													</g>
+												);
+											})}
+										</g>
+									</g>
 								)}
 							</g>
 						);
@@ -1062,27 +1925,13 @@ export function CrewStageDiorama({
 							haloColor,
 							isLight
 						);
-						const reviewSlice = inReviewSlices[0] ?? null;
-						const reviewCubeTokens = reviewSlice
-							? getCrewPersonaTokens(
-									reviewSlice.ownerPersonaId ?? reviewSlice.ownerParticipantId ?? verifierKey,
-									theme,
-									colorBlindMode
-								)
-							: null;
-						const reviewCubeFaces = reviewSlice
-							? isoPrismFaces(
-									v.u + 0.44,
-									v.v + 0.4,
-									v.dz,
-									0.42,
-									0.42,
-									14,
-									floorPlan.origin,
-									floorPlan.tileW,
-									floorPlan.tileH
-								)
-							: null;
+						const visibleReviewSlices = inReviewSlices
+							.filter(
+								(sl) =>
+									sl.id !== inTransitSliceId &&
+									(!coordinator || sl.holderParticipantId !== coordinator.id)
+							)
+							.slice(0, 3);
 
 						return (
 							<g
@@ -1100,6 +1949,54 @@ export function CrewStageDiorama({
 									accentColor: haloColor,
 								})}
 							>
+								{/* Verifier Isometric Chair & Seated Hero Character behind Inspection Bench (empty while walking!) */}
+								{verifier &&
+									stationByParticipantId.has(verifier.id) &&
+									(() => {
+										const st = stationByParticipantId.get(verifier.id)!;
+										const away = walkingParticipantId === verifier.id;
+										const verMood: CrewHeroMood =
+											shockedParticipantId === verifier.id
+												? 'shocked'
+												: showPushbackArc && !away
+													? 'angry'
+													: isShipped
+														? 'happy'
+														: inReviewSlices.length > 0
+															? 'working'
+															: 'neutral';
+										return (
+											<g>
+												<CrewIsoChair
+													x={st.seatPt.x}
+													y={st.seatPt.y}
+													theme={theme}
+													accentColor={verifierTokens.solid}
+													empty={away}
+													testId={`crew-diorama-chair-${verifier.id}`}
+												/>
+												{!away && (
+													<CrewHeroCharacter
+														personaId={verifier.personaId ?? verifier.id}
+														mono={verifier.mono}
+														subtitle={verifier.subtitle}
+														avatarDataUrl={verifier.avatarDataUrl}
+														theme={theme}
+														colorBlindMode={colorBlindMode}
+														x={st.seatPt.x}
+														y={st.seatPt.y - 2}
+														pose="seated"
+														mood={verMood}
+														facing={st.seatFacing}
+														carrying={verMood === 'angry' ? 'reject_stamp' : 'none'}
+														animate={animate}
+														testId={`crew-diorama-hero-${verifier.id}`}
+													/>
+												)}
+											</g>
+										);
+									})()}
+
 								{renderIsoPrism(benchFaces, benchShading, 1.1)}
 
 								{/* Crisp geometric inspection halo on top surface */}
@@ -1119,14 +2016,52 @@ export function CrewStageDiorama({
 									}
 								/>
 
-								{/* Cube currently under inspection */}
-								{reviewCubeFaces && reviewCubeTokens && (
+								{/* Tracked Slice Box(es) currently under inspection on Verifier Bench */}
+								{visibleReviewSlices.length > 0 && (
 									<g data-testid="crew-diorama-review-cube">
-										{renderIsoPrism(
-											reviewCubeFaces,
-											getIsoShading(reviewCubeTokens.solid, bg, textMain, border, isLight),
-											0.85
-										)}
+										{visibleReviewSlices.map((revSlice, rIdx) => {
+											const revTok = getCrewPersonaTokens(
+												revSlice.ownerPersonaId ?? revSlice.ownerParticipantId ?? verifierKey,
+												theme,
+												colorBlindMode
+											);
+											const offsetU = visibleReviewSlices.length === 1 ? 0.44 : 0.22 + rIdx * 0.34;
+											const offsetV =
+												visibleReviewSlices.length === 1 ? 0.4 : 0.32 + (rIdx % 2) * 0.28;
+											const revFaces = isoPrismFaces(
+												v.u + offsetU,
+												v.v + offsetV,
+												v.dz,
+												visibleReviewSlices.length === 1 ? 0.42 : 0.34,
+												visibleReviewSlices.length === 1 ? 0.42 : 0.34,
+												revSlice.isSubSlice ? 10 : 14,
+												floorPlan.origin,
+												floorPlan.tileW,
+												floorPlan.tileH
+											);
+											const revShading = getIsoShading(revTok.solid, bg, textMain, border, isLight);
+											return (
+												<g
+													key={`rev-${revSlice.id}`}
+													data-testid={`crew-diorama-slice-box-${revSlice.id}`}
+													data-slice-location="verifier"
+													data-slice-sub={revSlice.isSubSlice ? 'true' : 'false'}
+												>
+													{renderIsoPrism(revFaces, revShading, 0.85)}
+													<text
+														x={revFaces.topCenter.x}
+														y={revFaces.topCenter.y + 2.4}
+														textAnchor="middle"
+														fill={readableTextOn(textMain, [revShading.top], AA_CONTRAST)}
+														fontSize={revSlice.id.length > 3 ? 5.6 : 6.5}
+														fontWeight={800}
+														fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+													>
+														{colorBlindMode ? revTok.glyphSymbol : revSlice.id.slice(0, 5)}
+													</text>
+												</g>
+											);
+										})}
 									</g>
 								)}
 							</g>
@@ -1212,6 +2147,7 @@ export function CrewStageDiorama({
 
 								{/* Flush-stacked color-mosaic monument cubes (back-to-front, bottom-to-top) */}
 								{mosaicCubes.map((cube) => {
+									const matchedSlice = sliceById.get(cube.sliceId) ?? null;
 									const cTokens = getCrewPersonaTokens(
 										cube.ownerPersonaId ?? cube.ownerParticipantId ?? 'headhoncho',
 										theme,
@@ -1223,7 +2159,7 @@ export function CrewStageDiorama({
 										cube.z,
 										cube.du,
 										cube.dv,
-										cube.dz,
+										matchedSlice?.isSubSlice ? Math.max(8, cube.dz - 2) : cube.dz,
 										floorPlan.origin,
 										floorPlan.tileW,
 										floorPlan.tileH
@@ -1234,20 +2170,21 @@ export function CrewStageDiorama({
 											key={cube.sliceId}
 											data-testid={`crew-diorama-mosaic-cube-${cube.sliceId}`}
 											data-cube-tier={cube.tier}
+											data-slice-location="pedestal"
+											data-slice-sub={matchedSlice?.isSubSlice ? 'true' : 'false'}
 										>
 											{renderIsoPrism(cFaces, cShading, 0.85)}
-											{colorBlindMode && (
-												<text
-													x={cFaces.topCenter.x}
-													y={cFaces.topCenter.y + 3}
-													textAnchor="middle"
-													fill={readableTextOn(textMain, [cShading.top], AA_CONTRAST)}
-													fontSize={8}
-													fontWeight={700}
-												>
-													{cTokens.glyphSymbol}
-												</text>
-											)}
+											<text
+												x={cFaces.topCenter.x}
+												y={cFaces.topCenter.y + 2.4}
+												textAnchor="middle"
+												fill={readableTextOn(textMain, [cShading.top], AA_CONTRAST)}
+												fontSize={cube.sliceId.length > 3 ? 5.6 : 6.5}
+												fontWeight={800}
+												fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+											>
+												{colorBlindMode ? cTokens.glyphSymbol : cube.sliceId.slice(0, 5)}
+											</text>
 										</g>
 									);
 								})}
@@ -1305,16 +2242,8 @@ export function CrewStageDiorama({
 					const slice = sliceByOwnerId.get(participant.id) ?? null;
 					const isSelected = selectedParticipantId === participant.id;
 					const isHovered = hoveredParticipantId === participant.id;
-					const isSpeaking =
-						focusBeat?.fromParticipantId === participant.id ||
-						focusBeat?.toParticipantId === participant.id;
-					const isLit =
-						isSelected ||
-						isHovered ||
-						isSpeaking ||
-						participant.statusKind === 'working' ||
-						slice?.status === 'in_flight' ||
-						slice?.status === 'revising';
+					const isSpotlight = spotlightIds.has(participant.id);
+					const isLit = isSpotlight || isSelected || isHovered;
 					const dimmed = isDimmed(participant.id);
 
 					const deskZ = isSelected || isHovered ? 2 : 0;
@@ -1336,7 +2265,7 @@ export function CrewStageDiorama({
 						deskTint,
 						bg,
 						textMain,
-						isSelected || isHovered ? pTokens.solid : border,
+						isLit ? pTokens.solid : transparentize(border, floorTop, 0.55),
 						isLight
 					);
 
@@ -1378,48 +2307,53 @@ export function CrewStageDiorama({
 						isLight
 					);
 
-					// Work Cube on desk while active/in_flight/revising/pushback
-					const hasDeskCube =
-						slice !== null &&
-						(slice.status === 'in_flight' ||
-							slice.status === 'revising' ||
-							slice.status === 'pushback' ||
-							slice.status === 'queued');
-					const workCubeFaces = hasDeskCube
-						? isoPrismFaces(
-								desk.u + desk.du * 0.44,
-								desk.v + desk.dv * 0.42,
-								deskZ + desk.dz,
-								0.38,
-								0.38,
-								13,
-								floorPlan.origin,
-								floorPlan.tileW,
-								floorPlan.tileH
-							)
-						: null;
-					const workCubeColor = slice?.status === 'pushback' ? errColor : pTokens.solid;
-					const workCubeShading = getIsoShading(workCubeColor, bg, textMain, border, isLight);
+					// Tracked Work Boxes on desk (supports multiple slices & visual sub-slice breakout!)
+					const ownedDeskSlices = (slicesByOwnerId.get(participant.id) ?? []).filter(
+						(sl) =>
+							sl.id !== inTransitSliceId &&
+							(sl.status === 'in_flight' ||
+								sl.status === 'revising' ||
+								sl.status === 'pushback' ||
+								(sl.status === 'queued' &&
+									(!coordinator || sl.holderParticipantId !== coordinator.id)))
+					);
+					const visibleDeskSlices = ownedDeskSlices.slice(0, 3);
 
 					// Progress mini-chips reflecting actionCount (up to 4 clean stacked pips)
 					const chipCount = Math.min(4, Math.max(0, Math.ceil(participant.actionCount / 2)));
 
-					// Avatar badge anchor cleanly offset on West corner away from lamp post
+					// Desk-front enamel monogram pin on South-West desk rim (>31px clear of seated portrait head)
 					const avatarPt = isoProject(
-						desk.u + desk.du * 0.14,
-						desk.v + desk.dv * 0.82,
-						deskZ + desk.dz + 12,
+						desk.u + desk.du * 0.26,
+						desk.v + desk.dv * 0.96,
+						deskZ + desk.dz - 3,
 						floorPlan.origin,
 						floorPlan.tileW,
 						floorPlan.tileH
 					);
+					const deskStation = stationByParticipantId.get(participant.id);
+					const isHeroAway = walkingParticipantId === participant.id;
+					const hasSeatedPortrait =
+						!isHeroAway && isRasterPortraitDataUrl(participant.avatarDataUrl);
+					const quietMonogramPin = hasSeatedPortrait && !isSelected && !isHovered;
+					const heroMood: CrewHeroMood =
+						shockedParticipantId === participant.id
+							? 'shocked'
+							: slice?.status === 'pushback'
+								? 'shocked'
+								: isShipped || slice?.status === 'verified' || slice?.status === 'shipped'
+									? 'happy'
+									: isLit
+										? 'working'
+										: 'neutral';
 
 					return (
 						<g
 							key={prop.id}
-							opacity={dimmed ? 0.32 : 1}
+							opacity={dimmed ? 0.3 : isSpotlight ? 1 : 0.72}
 							data-testid={`crew-diorama-desk-${participant.id}`}
 							data-desk-lit={isLit ? 'true' : 'false'}
+							data-desk-spotlight={isSpotlight ? 'true' : 'false'}
 							data-desk-wing={desk.wing}
 							{...bindStationHandlers(participant.id, {
 								title: participant.displayName,
@@ -1428,8 +2362,40 @@ export function CrewStageDiorama({
 								accentColor: pTokens.solid,
 							})}
 						>
+							{/* Assigned Isometric Desk Chair & Illustrated Hero Character (chair stays visibly empty while walking) */}
+							{deskStation && (
+								<g>
+									<CrewIsoChair
+										x={deskStation.seatPt.x}
+										y={deskStation.seatPt.y - deskZ}
+										theme={theme}
+										accentColor={pTokens.solid}
+										empty={isHeroAway}
+										testId={`crew-diorama-chair-${participant.id}`}
+									/>
+									{!isHeroAway && (
+										<CrewHeroCharacter
+											personaId={participant.personaId ?? participant.id}
+											mono={participant.mono}
+											subtitle={participant.subtitle}
+											avatarDataUrl={participant.avatarDataUrl}
+											theme={theme}
+											colorBlindMode={colorBlindMode}
+											x={deskStation.seatPt.x}
+											y={deskStation.seatPt.y - deskZ - 2}
+											pose="seated"
+											mood={heroMood}
+											facing={deskStation.seatFacing}
+											animate={animate}
+											scale={seatedHeroScale}
+											testId={`crew-diorama-hero-${participant.id}`}
+										/>
+									)}
+								</g>
+							)}
+
 							{/* Isometric Desk Slab */}
-							{renderIsoPrism(deskFaces, deskShading, isSelected || isHovered ? 1.5 : 1)}
+							{renderIsoPrism(deskFaces, deskShading, isLit ? 1.5 : 0.85)}
 
 							{/* Clipped Desk-Top Lamp Light Cone Polygon (NEVER bleeds outside desk top) */}
 							{isLit && (
@@ -1467,27 +2433,163 @@ export function CrewStageDiorama({
 								);
 							})}
 
-							{/* Active Work Cube on Desk */}
-							{workCubeFaces && (
+							{/* Active Tracked Slice Box(es) & Visual Sub-Slice Breakout on Desk */}
+							{visibleDeskSlices.length > 0 && (
 								<g data-testid={`crew-diorama-work-cube-${participant.id}`}>
-									{renderIsoPrism(workCubeFaces, workCubeShading, 0.8)}
-									{colorBlindMode && (
-										<text
-											x={workCubeFaces.topCenter.x}
-											y={workCubeFaces.topCenter.y + 3}
-											textAnchor="middle"
-											fill={readableTextOn(textMain, [workCubeShading.top], AA_CONTRAST)}
-											fontSize={8}
-											fontWeight={700}
-										>
-											{pTokens.glyphSymbol}
-										</text>
-									)}
+									{visibleDeskSlices.map((dSlice, dIdx) => {
+										const count = visibleDeskSlices.length;
+										const [uRatio, vRatio] =
+											count === 1
+												? [0.38, 0.4]
+												: count === 2
+													? dIdx === 0
+														? [0.18, 0.42]
+														: [0.48, 0.4]
+													: dIdx === 0
+														? [0.12, 0.44]
+														: dIdx === 1
+															? [0.4, 0.34]
+															: [0.58, 0.56];
+										const uOff = desk.du * uRatio;
+										const vOff = desk.dv * vRatio;
+										const cubeSize =
+											count >= 3 ? 0.23 : count === 2 ? 0.26 : dSlice.isSubSlice ? 0.3 : 0.36;
+										const cubeH =
+											count >= 3 ? (dSlice.isSubSlice ? 8.5 : 10.5) : dSlice.isSubSlice ? 9.5 : 13;
+										const dFaces = isoPrismFaces(
+											desk.u + uOff,
+											desk.v + vOff,
+											deskZ + desk.dz,
+											cubeSize,
+											cubeSize,
+											cubeH,
+											floorPlan.origin,
+											floorPlan.tileW,
+											floorPlan.tileH
+										);
+										const dColor = dSlice.status === 'pushback' ? errColor : pTokens.solid;
+										const dShading = getIsoShading(dColor, bg, textMain, border, isLight);
+										const childSubSlices = subSlicesByParentId.get(dSlice.id) ?? [];
+										return (
+											<g
+												key={`desk-slice-${dSlice.id}`}
+												className={
+													animate && dSlice.isSubSlice ? 'crew-diorama-slice-pop' : undefined
+												}
+												data-testid={`crew-diorama-slice-box-${dSlice.id}`}
+												data-slice-location="desk"
+												data-slice-sub={dSlice.isSubSlice ? 'true' : 'false'}
+												data-slice-u-min={Math.round(uOff * 1000) / 1000}
+												data-slice-u-max={Math.round((uOff + cubeSize) * 1000) / 1000}
+												data-slice-v-min={Math.round(vOff * 1000) / 1000}
+												data-slice-v-max={Math.round((vOff + cubeSize) * 1000) / 1000}
+												data-desk-du={desk.du}
+												data-desk-dv={desk.dv}
+												onMouseMove={(e) => {
+													e.stopPropagation();
+													onShowTooltip(
+														{
+															title: `${dSlice.id}: ${sanitizeBoardDisplayText(dSlice.label)}`,
+															subtitle: dSlice.parentSliceId
+																? `Sub-slice of ${dSlice.parentSliceId} - ${dSlice.status}`
+																: `${participant.displayName} - ${dSlice.status}`,
+															accentColor: dColor,
+														},
+														{ clientX: e.clientX, clientY: e.clientY }
+													);
+												}}
+											>
+												{renderIsoPrism(dFaces, dShading, 0.8)}
+												<text
+													x={dFaces.topCenter.x}
+													y={dFaces.topCenter.y + 2.4}
+													textAnchor="middle"
+													fill={readableTextOn(textMain, [dShading.top], AA_CONTRAST)}
+													fontSize={dSlice.id.length > 3 ? 5.5 : 6.4}
+													fontWeight={800}
+													fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+												>
+													{colorBlindMode ? pTokens.glyphSymbol : dSlice.id.slice(0, 5)}
+												</text>
+
+												{/* Visual Sub-Slice Breakout fanned North-West clear of the North-East lampHead */}
+												{childSubSlices.length > 0 && (
+													<g
+														className={animate ? 'crew-diorama-slice-pop' : undefined}
+														data-testid={`crew-diorama-subslice-split-${dSlice.id}`}
+													>
+														{childSubSlices.slice(0, 3).map((sub, subIdx, arr) => {
+															const subTok = getCrewPersonaTokens(
+																sub.ownerPersonaId ?? sub.ownerParticipantId ?? participant.id,
+																theme,
+																colorBlindMode
+															);
+															const angleDeg =
+																arr.length === 1
+																	? -118
+																	: arr.length === 2
+																		? -138 + subIdx * 40
+																		: -150 + subIdx * 32;
+															const spreadAngle = (angleDeg * Math.PI) / 180;
+															const sx =
+																Math.round(
+																	(dFaces.topCenter.x + Math.cos(spreadAngle) * 16) * 100
+																) / 100;
+															const sy =
+																Math.round(
+																	(dFaces.topCenter.y - 14 + Math.sin(spreadAngle) * 9) * 100
+																) / 100;
+															return (
+																<g
+																	key={`dsub-${sub.id}`}
+																	data-testid={`crew-diorama-subslice-cube-${sub.id}`}
+																	data-sub-x={sx}
+																	data-sub-y={sy}
+																>
+																	<line
+																		x1={dFaces.topCenter.x}
+																		y1={dFaces.topCenter.y - 3}
+																		x2={sx}
+																		y2={sy}
+																		stroke={subTok.solid}
+																		strokeWidth={1.05}
+																		strokeDasharray="2.5 2"
+																	/>
+																	<polygon
+																		points={`${sx},${sy - 4.4} ${sx + 5.2},${sy - 1.8} ${sx},${sy + 0.8} ${sx - 5.2},${sy - 1.8}`}
+																		fill={blendColors(subTok.solid, bg, 0.12)}
+																		stroke={border}
+																		strokeWidth={0.6}
+																	/>
+																	<polygon
+																		points={`${sx - 5.2},${sy - 1.8} ${sx},${sy + 0.8} ${sx},${sy + 5.2} ${sx - 5.2},${sy + 2.6}`}
+																		fill={subTok.solid}
+																		stroke={border}
+																		strokeWidth={0.6}
+																	/>
+																	<polygon
+																		points={`${sx},${sy + 0.8} ${sx + 5.2},${sy - 1.8} ${sx + 5.2},${sy + 2.6} ${sx},${sy + 5.2}`}
+																		fill={blendColors(subTok.solid, bg, 0.32)}
+																		stroke={border}
+																		strokeWidth={0.6}
+																	/>
+																</g>
+															);
+														})}
+													</g>
+												)}
+											</g>
+										);
+									})}
 								</g>
 							)}
 
 							{/* Architectural Desk Lamp Post + Head (North-East corner) */}
-							<g data-testid={`crew-diorama-lamp-${participant.id}`}>
+							<g
+								data-testid={`crew-diorama-lamp-${participant.id}`}
+								data-lamp-head-x={lampHead.x}
+								data-lamp-head-y={lampHead.y}
+							>
 								<path
 									d={`M ${lampBase.x} ${lampBase.y} L ${lampBase.x + 2} ${lampHead.y + 2} L ${lampHead.x} ${lampHead.y}`}
 									fill="none"
@@ -1516,24 +2618,27 @@ export function CrewStageDiorama({
 								/>
 							</g>
 
-							{/* Clean Circular Avatar Monogram Badge (West corner, clear of lamp post) */}
-							<g data-testid={`crew-diorama-avatar-${participant.id}`}>
+							{/* Recessed Desk-Front Enamel Monogram Pin (quiet when portrait is seated, bold when empty/selected) */}
+							<g
+								data-testid={`crew-diorama-avatar-${participant.id}`}
+								opacity={quietMonogramPin ? 0.48 : 1}
+							>
 								<circle
 									cx={avatarPt.x}
 									cy={avatarPt.y}
-									r={10}
+									r={quietMonogramPin ? 4.6 : 5.8}
 									fill={isSelected ? pTokens.solid : elevated.background}
 									stroke={pTokens.solid}
-									strokeWidth={isSelected || isLit ? 2 : 1.3}
+									strokeWidth={quietMonogramPin ? 0.85 : 1.4}
 								/>
 								<text
 									x={avatarPt.x}
-									y={avatarPt.y + 3.2}
+									y={avatarPt.y + (quietMonogramPin ? 1.7 : 2.1)}
 									textAnchor="middle"
 									fill={
 										isSelected ? readableTextOn(bg, [pTokens.solid], AA_CONTRAST) : pTokens.text
 									}
-									fontSize={8}
+									fontSize={quietMonogramPin ? 4.5 : 5.4}
 									fontWeight={700}
 									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
 								>
@@ -1544,6 +2649,42 @@ export function CrewStageDiorama({
 					);
 				})}
 			</g>
+
+			{/* ================================================================ */}
+			{/* LAYER 3B: Animated Walking Hero Character (Handoff / Feedback /  */}
+			{/*           Cartoonish Rejection Displeasure at Recipient's Desk)  */}
+			{/* ================================================================ */}
+			{activeWalk && (
+				<g
+					key={`walk-${activeWalk.beatId}-${activeWalk.walker.id}-${activeWalk.targetParticipantId ?? 'pedestal'}`}
+					className={animate ? 'crew-diorama-walker' : undefined}
+					style={animate ? activeWalk.walkVars : undefined}
+					data-testid={`crew-diorama-walker-${activeWalk.walker.id}`}
+					data-walker-rejection={activeWalk.isRejection ? 'true' : 'false'}
+					data-walker-return={activeWalk.isReturningToCoordinator ? 'true' : 'false'}
+				>
+					<CrewHeroCharacter
+						personaId={activeWalk.walker.personaId ?? activeWalk.walker.id}
+						mono={activeWalk.walker.mono}
+						subtitle={activeWalk.walker.subtitle}
+						avatarDataUrl={activeWalk.walker.avatarDataUrl}
+						theme={theme}
+						colorBlindMode={colorBlindMode}
+						x={activeWalk.destPt.x}
+						y={activeWalk.destPt.y}
+						pose={animate ? 'walking' : 'standing'}
+						mood={activeWalk.mood}
+						facing={activeWalk.facing}
+						carrying={activeWalk.carrying}
+						carryingColor={activeWalk.carryingColor}
+						carryingSliceId={activeWalk.carryingSliceId}
+						rejectionBurstLabel={activeWalk.burstLabel}
+						animate={animate}
+						scale={1.12}
+						testId={`crew-diorama-hero-${activeWalk.walker.id}`}
+					/>
+				</g>
+			)}
 
 			{/* ================================================================ */}
 			{/* LAYER 4: Elevated Pushback Spark Arc (z + 40 above desks)        */}
@@ -1573,23 +2714,23 @@ export function CrewStageDiorama({
 						fill={errColor}
 						className={animate ? 'crew-stage-pulse' : undefined}
 					/>
-					{/* Opaque Elevated Apex Badge */}
+					{/* Slim Opaque Elevated Apex Badge lifted clear of angry walker */}
 					<rect
-						x={pushbackArcGeometry.apexX - 38}
-						y={pushbackArcGeometry.apexY - 10}
-						width={76}
-						height={19}
-						rx={5}
+						x={pushbackArcGeometry.apexX - 27}
+						y={pushbackArcGeometry.apexY - 14}
+						width={54}
+						height={15}
+						rx={4}
 						fill={elevated.background}
 						stroke={errColor}
-						strokeWidth={1.4}
+						strokeWidth={1.25}
 					/>
 					<text
 						x={pushbackArcGeometry.apexX}
-						y={pushbackArcGeometry.apexY + 3}
+						y={pushbackArcGeometry.apexY - 4}
 						textAnchor="middle"
 						fill={readableTextOn(errColor, [elevated.background], AA_CONTRAST)}
-						fontSize={8.5}
+						fontSize={7.5}
 						fontWeight={800}
 						fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
 					>
@@ -1599,10 +2740,190 @@ export function CrewStageDiorama({
 			)}
 
 			{/* ================================================================ */}
-			{/* LAYER 5: Collision-Avoided Nameplates & Floating Action Pills    */}
+			{/* LAYER 5: Top-Most HUD Overlays (Stage Banner, Mezzanine &        */}
+			{/*          Spotlight Nameplates - never occluded by active props)  */}
 			{/* ================================================================ */}
 			<g data-testid="crew-diorama-layer-overlays">
-				{/* Fixed Station Nameplates (Huddle, Verifier, Pedestal) */}
+				{/* Top-Right Studio Stage Stepper Banner: Plan -> Work -> Verify/Ship */}
+				<g
+					data-testid="crew-diorama-stage-banner"
+					data-diorama-stage={dioramaStage}
+					transform="translate(772, 12)"
+				>
+					<rect
+						x={0}
+						y={0}
+						width={290}
+						height={26}
+						rx={7}
+						fill={elevated.background}
+						stroke={activeStageColor}
+						strokeWidth={1.15}
+					/>
+					{(
+						[
+							{
+								key: 'planning',
+								label: '1 PLAN',
+								color: planningAccent,
+								x: 4,
+								w: 88,
+								active: dioramaStage === 'planning',
+								done: dioramaStage !== 'planning',
+							},
+							{
+								key: 'execution',
+								label: '2 WORK',
+								color: executionAccent,
+								x: 98,
+								w: 88,
+								active: dioramaStage === 'execution',
+								done: dioramaStage === 'verification' || dioramaStage === 'delivered',
+							},
+							{
+								key: 'verification',
+								label: dioramaStage === 'delivered' ? '3 SHIPPED' : '3 VERIFY',
+								color: dioramaStage === 'delivered' ? okColor : verificationAccent,
+								x: 192,
+								w: 94,
+								active: dioramaStage === 'verification' || dioramaStage === 'delivered',
+								done: dioramaStage === 'delivered',
+							},
+						] as const
+					).map((seg, idx) => {
+						const segFill = seg.active
+							? seg.color
+							: seg.done
+								? transparentize(seg.color, elevated.background, 0.16)
+								: 'transparent';
+						const segText = seg.active
+							? readableTextOn(bg, [seg.color], AA_CONTRAST)
+							: seg.done
+								? readableTextOn(seg.color, [elevated.background], AA_CONTRAST)
+								: textDim;
+						return (
+							<g
+								key={seg.key}
+								data-testid={`crew-diorama-stage-seg-${seg.key}`}
+								data-stage-active={seg.active ? 'true' : 'false'}
+							>
+								<rect
+									x={seg.x}
+									y={3}
+									width={seg.w}
+									height={20}
+									rx={5}
+									fill={segFill}
+									stroke={seg.active || seg.done ? seg.color : 'none'}
+									strokeWidth={seg.active ? 0 : 0.8}
+								/>
+								{seg.active && (
+									<circle
+										cx={seg.x + 11}
+										cy={13}
+										r={2.6}
+										fill={segText}
+										className={animate ? 'crew-stage-pulse' : undefined}
+									/>
+								)}
+								<text
+									x={seg.x + seg.w / 2 + (seg.active ? 4 : 0)}
+									y={16}
+									textAnchor="middle"
+									fill={segText}
+									fontSize={8.2}
+									fontWeight={seg.active ? 900 : 700}
+									letterSpacing="0.04em"
+									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+								>
+									{seg.label}
+								</text>
+								{idx < 2 && (
+									<text
+										x={seg.x + seg.w + 3}
+										y={15.5}
+										textAnchor="middle"
+										fill={textDim}
+										fontSize={8}
+										fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+									>
+										&gt;
+									</text>
+								)}
+							</g>
+						);
+					})}
+				</g>
+
+				{/* Mezzanine Bench Row (N > 8 overflow personas cleanly isolated at top-left HUD layer) */}
+				{mezzanineParticipants.length > 0 && (
+					<g data-testid="crew-diorama-mezzanine">
+						<rect
+							x={18}
+							y={12}
+							width={Math.min(430, 108 + Math.min(mezzanineParticipants.length, 4) * 76)}
+							height={32}
+							rx={7}
+							fill={elevated.background}
+							stroke={elevated.border}
+							strokeWidth={1}
+						/>
+						<text
+							x={28}
+							y={31}
+							fill={textDim}
+							fontSize={9}
+							fontWeight={700}
+							fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+						>
+							{`MEZZANINE +${mezzanineParticipants.length}`}
+						</text>
+						{mezzanineParticipants.slice(0, 4).map((p, idx) => {
+							const pTokens = getCrewPersonaTokens(p.personaId ?? p.id, theme, colorBlindMode);
+							const chipX = 116 + idx * 74;
+							const chipSelected = selectedParticipantId === p.id;
+							return (
+								<g
+									key={p.id}
+									data-testid={`crew-diorama-mezzanine-${p.id}`}
+									{...bindStationHandlers(p.id, {
+										title: p.displayName,
+										subtitle: `Mezzanine standby - ${p.actionCount} actions`,
+										detail: p.latestVerb ?? p.statusLabel,
+										accentColor: pTokens.solid,
+									})}
+								>
+									<rect
+										x={chipX}
+										y={18}
+										width={68}
+										height={20}
+										rx={4}
+										fill={chipSelected ? pTokens.tint : bg}
+										stroke={chipSelected ? pTokens.solid : pTokens.border}
+										strokeWidth={chipSelected ? 1.4 : 1}
+									/>
+									<rect x={chipX} y={18} width={3} height={20} rx={1} fill={pTokens.solid} />
+									<text
+										x={chipX + 8}
+										y={31}
+										fill={textMain}
+										fontSize={8.5}
+										fontWeight={600}
+										fontFamily="ui-sans-serif, system-ui, sans-serif"
+									>
+										{truncateSvgLabel(
+											colorBlindMode ? `${pTokens.glyphSymbol} ${p.mono}` : p.displayName,
+											9
+										)}
+									</text>
+								</g>
+							);
+						})}
+					</g>
+				)}
+
+				{/* Fixed Station Spotlight Nameplates (Huddle, Verifier, Pedestal) */}
 				{[
 					{
 						id: 'huddle',
@@ -1611,6 +2932,7 @@ export function CrewStageDiorama({
 						accent: coordTokens.solid,
 						border: coordTokens.border,
 						participantId: coordinator?.id ?? null,
+						visible: Boolean(coordinator && spotlightIds.has(coordinator.id)),
 					},
 					{
 						id: 'verifier',
@@ -1619,6 +2941,10 @@ export function CrewStageDiorama({
 						accent: showPushbackArc ? errColor : verifierTokens.solid,
 						border: showPushbackArc ? errColor : verifierTokens.border,
 						participantId: verifier?.id ?? null,
+						visible: Boolean(
+							verifier &&
+							(spotlightIds.has(verifier.id) || showPushbackArc || inReviewSlices.length > 0)
+						),
 					},
 					{
 						id: 'pedestal',
@@ -1629,52 +2955,55 @@ export function CrewStageDiorama({
 						accent: okColor,
 						border: isShipped ? okColor : border,
 						participantId: null,
+						visible: isShipped || focusBeat?.phase === 'verified',
 					},
-				].map((st) => {
-					const dimmed = st.participantId ? isDimmed(st.participantId) : false;
-					return (
-						<g
-							key={st.id}
-							opacity={dimmed ? 0.35 : 1}
-							data-testid={`crew-diorama-station-label-${st.id}`}
-						>
-							<rect
-								x={st.rect.x}
-								y={st.rect.y}
-								width={st.rect.width}
-								height={st.rect.height}
-								rx={4}
-								fill={elevated.background}
-								stroke={st.border}
-								strokeWidth={1}
-							/>
-							<rect
-								x={st.rect.x}
-								y={st.rect.y}
-								width={3}
-								height={st.rect.height}
-								rx={1}
-								fill={st.accent}
-							/>
-							<text
-								x={st.rect.x + st.rect.width / 2 + 1.5}
-								y={st.rect.y + 12}
-								textAnchor="middle"
-								fill={readableTextOn(textMain, [elevated.background], AA_CONTRAST)}
-								fontSize={8.5}
-								fontWeight={700}
-								fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+				]
+					.filter((st) => st.visible)
+					.map((st) => {
+						const dimmed = st.participantId ? isDimmed(st.participantId) : false;
+						return (
+							<g
+								key={st.id}
+								opacity={dimmed ? 0.35 : 1}
+								data-testid={`crew-diorama-station-label-${st.id}`}
 							>
-								{st.label}
-							</text>
-						</g>
-					);
-				})}
+								<rect
+									x={st.rect.x}
+									y={st.rect.y}
+									width={st.rect.width}
+									height={st.rect.height}
+									rx={4}
+									fill={elevated.background}
+									stroke={st.border}
+									strokeWidth={1}
+								/>
+								<rect
+									x={st.rect.x}
+									y={st.rect.y}
+									width={3}
+									height={st.rect.height}
+									rx={1}
+									fill={st.accent}
+								/>
+								<text
+									x={st.rect.x + st.rect.width / 2 + 1.5}
+									y={st.rect.y + 12}
+									textAnchor="middle"
+									fill={readableTextOn(textMain, [elevated.background], AA_CONTRAST)}
+									fontSize={8.5}
+									fontWeight={700}
+									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
+								>
+									{st.label}
+								</text>
+							</g>
+						);
+					})}
 
-				{/* Specialist Desk Nameplates (verified >= 18px clearance) */}
+				{/* Specialist Desk Spotlight Nameplates (ONLY shown for active/interacting/hovered/selected agents!) */}
 				{floorPlan.desks.map((desk) => {
 					const p = participantById.get(desk.participantId);
-					if (!p) return null;
+					if (!p || !spotlightIds.has(p.id)) return null;
 					const pTokens = getCrewPersonaTokens(p.personaId ?? p.id, theme, colorBlindMode);
 					const isSelected = selectedParticipantId === p.id;
 					const isHovered = hoveredParticipantId === p.id;
@@ -1749,105 +3078,6 @@ export function CrewStageDiorama({
 						</g>
 					);
 				})}
-
-				{/* Active Floating Action Pill (above the active or hovered specialist's desk) */}
-				{activeDeskTarget &&
-					activeDeskParticipant &&
-					activePillVerb &&
-					(() => {
-						const pTokens = getCrewPersonaTokens(
-							activeDeskParticipant.personaId ?? activeDeskParticipant.id,
-							theme,
-							colorBlindMode
-						);
-						const pillLabel = truncateSvgLabel(
-							`${activeDeskParticipant.mono} · ${activePillVerb}`,
-							20
-						);
-						const pillW = Math.min(148, Math.max(78, pillLabel.length * 6.1 + 18));
-						const pillH = 20;
-						const rawX = activeDeskTarget.topCenter.x - pillW / 2;
-						const rawY = activeDeskTarget.topCenter.y - 54;
-						const pillX = Math.max(12, Math.min(DIORAMA_VIEWBOX_W - pillW - 12, Math.round(rawX)));
-						const pillY = Math.max(12, Math.min(DIORAMA_VIEWBOX_H - pillH - 12, Math.round(rawY)));
-
-						return (
-							<g data-testid="crew-diorama-action-pill">
-								<line
-									x1={pillX + pillW / 2}
-									y1={pillY + pillH}
-									x2={activeDeskTarget.topCenter.x}
-									y2={activeDeskTarget.topCenter.y - 14}
-									stroke={pTokens.border}
-									strokeWidth={1}
-									strokeDasharray="2 2"
-								/>
-								<rect
-									x={pillX}
-									y={pillY}
-									width={pillW}
-									height={pillH}
-									rx={5}
-									fill={elevated.background}
-									stroke={pTokens.solid}
-									strokeWidth={1.2}
-								/>
-								<text
-									x={pillX + pillW / 2}
-									y={pillY + 13}
-									textAnchor="middle"
-									fill={readableTextOn(pTokens.text, [elevated.background], AA_CONTRAST)}
-									fontSize={8.5}
-									fontWeight={700}
-									fontFamily="ui-monospace, SFMono-Regular, Menlo, monospace"
-								>
-									{pillLabel}
-								</text>
-							</g>
-						);
-					})()}
-
-				{/* Huddle Speech Chip during Acts 1-2 (Intake / Huddle) */}
-				{model.currentAct <= 2 &&
-					activeBeat &&
-					(() => {
-						const chipText = truncateSvgLabel(activeBeat.quote ?? activeBeat.verb, 22);
-						const chipW = Math.min(164, Math.max(84, chipText.length * 6 + 18));
-						const chipH = 20;
-						const chipX = Math.max(
-							12,
-							Math.min(
-								DIORAMA_VIEWBOX_W - chipW - 12,
-								Math.round(floorPlan.huddle.topCenter.x - chipW / 2)
-							)
-						);
-						const chipY = Math.max(14, Math.round(floorPlan.huddle.topCenter.y - 56));
-						return (
-							<g data-testid="crew-diorama-huddle-chip">
-								<rect
-									x={chipX}
-									y={chipY}
-									width={chipW}
-									height={chipH}
-									rx={5}
-									fill={elevated.background}
-									stroke={coordTokens.solid}
-									strokeWidth={1.1}
-								/>
-								<text
-									x={chipX + chipW / 2}
-									y={chipY + 13}
-									textAnchor="middle"
-									fill={readableTextOn(textMain, [elevated.background], AA_CONTRAST)}
-									fontSize={8.5}
-									fontWeight={600}
-									fontFamily="ui-sans-serif, system-ui, sans-serif"
-								>
-									{chipText}
-								</text>
-							</g>
-						);
-					})()}
 			</g>
 		</svg>
 	);
