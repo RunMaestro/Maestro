@@ -2772,42 +2772,15 @@ interface MaestroAPI {
 		getStatus: () => Promise<{ isRunning: boolean; url: string | null; error: string | null }>;
 	};
 	sshRemote: {
-		saveConfig: (config: {
-			id?: string;
-			name?: string;
-			host?: string;
-			port?: number;
-			username?: string;
-			privateKeyPath?: string;
-			remoteEnv?: Record<string, string>;
-			enabled?: boolean;
-		}) => Promise<{
+		saveConfig: (config: Partial<import('../shared/types').SshRemoteConfig>) => Promise<{
 			success: boolean;
-			config?: {
-				id: string;
-				name: string;
-				host: string;
-				port: number;
-				username: string;
-				privateKeyPath: string;
-				remoteEnv?: Record<string, string>;
-				enabled: boolean;
-			};
+			config?: import('../shared/types').SshRemoteConfig;
 			error?: string;
 		}>;
 		deleteConfig: (id: string) => Promise<{ success: boolean; error?: string }>;
 		getConfigs: () => Promise<{
 			success: boolean;
-			configs?: Array<{
-				id: string;
-				name: string;
-				host: string;
-				port: number;
-				username: string;
-				privateKeyPath: string;
-				remoteEnv?: Record<string, string>;
-				enabled: boolean;
-			}>;
+			configs?: import('../shared/types').SshRemoteConfig[];
 			error?: string;
 		}>;
 		getDefaultId: () => Promise<{ success: boolean; id?: string | null; error?: string }>;

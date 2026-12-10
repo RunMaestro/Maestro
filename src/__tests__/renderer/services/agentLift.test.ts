@@ -21,10 +21,12 @@ import {
 	requestMoveToHost,
 	setupRemoteHostFromWindow,
 	startPeerHost,
+	turnOnHostingForRemote,
 } from '../../../renderer/services/agentLift';
 import { notifyToast } from '../../../renderer/stores/notificationStore';
 import { useModalStore } from '../../../renderer/stores/modalStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -137,5 +139,69 @@ describe('setupRemoteHostFromWindow / startPeerHost', () => {
 			'Starting the host on box',
 			'Host running on box',
 		]);
+	});
+});
+
+describe('turnOnHostingForRemote', () => {
+	const remote = {
+		id: 'r1',
+		name: 'box',
+		host: 'box.local',
+		port: 22,
+		username: 'me',
+		privateKeyPath: '',
+		enabled: true,
+		sshOptions: { ServerAliveInterval: '30' },
+	};
+	const settingsSet = vi.fn(async () => undefined);
+	const getConfigs = vi.fn();
+	const saveConfig = vi.fn();
+
+	beforeEach(() => {
+		useSettingsStore.setState({ federationHostedAgents: false });
+		settingsSet.mockClear();
+		getConfigs.mockReset();
+		saveConfig.mockReset();
+		const maestro = (window as unknown as { maestro: Record<string, unknown> }).maestro;
+		maestro.settings = { ...(maestro.settings as object), set: settingsSet };
+		maestro.sshRemote = { getConfigs, saveConfig };
+	});
+
+	it('turns hosted agents on and the remote back into Federation, keeping its other fields', async () => {
+		getConfigs.mockResolvedValue({ success: true, configs: [{ ...remote, federation: false }] });
+		saveConfig.mockResolvedValue({ success: true, config: remote });
+		expect(await turnOnHostingForRemote('r1')).toEqual({ ok: true });
+		expect(useSettingsStore.getState().federationHostedAgents).toBe(true);
+		expect(settingsSet).toHaveBeenCalledWith('federationHostedAgents', true);
+		expect(saveConfig).toHaveBeenCalledWith({ ...remote, enabled: true, federation: undefined });
+	});
+
+	it('enables a disabled remote', async () => {
+		getConfigs.mockResolvedValue({ success: true, configs: [{ ...remote, enabled: false }] });
+		saveConfig.mockResolvedValue({ success: true, config: remote });
+		await turnOnHostingForRemote('r1');
+		expect(saveConfig).toHaveBeenCalledWith(expect.objectContaining({ id: 'r1', enabled: true }));
+	});
+
+	it('writes nothing that is already on', async () => {
+		useSettingsStore.setState({ federationHostedAgents: true });
+		getConfigs.mockResolvedValue({ success: true, configs: [remote] });
+		expect(await turnOnHostingForRemote('r1')).toEqual({ ok: true });
+		expect(settingsSet).not.toHaveBeenCalled();
+		expect(saveConfig).not.toHaveBeenCalled();
+	});
+
+	it('answers a missing remote or a refused save as a failure', async () => {
+		getConfigs.mockResolvedValue({ success: true, configs: [] });
+		expect(await turnOnHostingForRemote('r1')).toEqual({
+			ok: false,
+			error: 'SSH remote not found',
+		});
+		getConfigs.mockResolvedValue({ success: true, configs: [{ ...remote, federation: false }] });
+		saveConfig.mockResolvedValue({ success: false, error: 'Invalid configuration' });
+		expect(await turnOnHostingForRemote('r1')).toEqual({
+			ok: false,
+			error: 'Invalid configuration',
+		});
 	});
 });
