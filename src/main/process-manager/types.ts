@@ -430,7 +430,8 @@ export interface ProcessManagerEvents {
 	'call-usage': (sessionId: string, usage: CallUsage) => void;
 	/** One model API call timed off the live stream (see `StreamCallTimer`). */
 	'token-speed': (sessionId: string, agentType: string, sample: TokenSpeedSample) => void;
-	'session-id': (sessionId: string, agentSessionId: string) => void;
+	/** `forkedFromSessionId`: the resumed session `agentSessionId` is a copy of (see ParsedEvent). */
+	'session-id': (sessionId: string, agentSessionId: string, forkedFromSessionId?: string) => void;
 	'agent-error': (sessionId: string, error: AgentError) => void;
 	/** `answer`: the chunk is also answer text (Claude streams its reply as thinking). */
 	'thinking-chunk': (sessionId: string, text: string, answer?: boolean) => void;

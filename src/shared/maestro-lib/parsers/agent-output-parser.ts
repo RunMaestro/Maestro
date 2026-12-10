@@ -143,6 +143,13 @@ export interface ParsedEvent {
 	sessionId?: string;
 
 	/**
+	 * The native session `sessionId` was copied from. A resumed Claude turn on
+	 * maestro-p runs in a copy when claude carries the conversation to the
+	 * signed-in account; the copy replaces the resumed id for the next turn.
+	 */
+	forkedFromSessionId?: string;
+
+	/**
 	 * The model the provider says this turn runs on, read from its own payload
 	 * (Claude Code's `init`, the Codex thread). Never a configured or requested
 	 * model: a turn sent on Auto with no model named shows this as what it ran on.

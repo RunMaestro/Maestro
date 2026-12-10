@@ -493,16 +493,26 @@ export function createProcessCoreApi() {
 			callback: (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				forkedFromSessionId?: string
 			) => void
 		): (() => void) => {
 			const handler = (
 				_: unknown,
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch | null,
+				forkedFromSessionId?: string
 			) => {
-				if (nativeSessionLaunch) callback(sessionId, agentSessionId, nativeSessionLaunch);
+				// A copy's id names the resumed id it replaces (see ParsedEvent.forkedFromSessionId).
+				if (typeof forkedFromSessionId === 'string' && forkedFromSessionId)
+					callback(
+						sessionId,
+						agentSessionId,
+						nativeSessionLaunch ?? undefined,
+						forkedFromSessionId
+					);
+				else if (nativeSessionLaunch) callback(sessionId, agentSessionId, nativeSessionLaunch);
 				else callback(sessionId, agentSessionId);
 			};
 			ipcRenderer.on('process:session-id', handler);

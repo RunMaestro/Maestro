@@ -33,6 +33,12 @@ export interface EmitInitOptions {
 	sessionId: string;
 	model: string | null;
 	cwd: string;
+	/**
+	 * The resumed session `sessionId` is a copy of. Set when claude copied the
+	 * conversation to the signed-in account on an account switch: the copy, not
+	 * the resumed id, is what the next turn must resume.
+	 */
+	forkedFromSessionId?: string;
 }
 
 export interface EmitResultOptions {
@@ -131,6 +137,9 @@ export class JsonEmitter {
 			session_id: options.sessionId,
 			model: options.model,
 			cwd: options.cwd,
+			...(options.forkedFromSessionId
+				? { forked_from_session_id: options.forkedFromSessionId }
+				: {}),
 		});
 	}
 

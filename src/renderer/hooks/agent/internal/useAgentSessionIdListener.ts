@@ -8,7 +8,9 @@
  *
  * Special case: claude-code emits fresh fork IDs on every spawn that have
  * no backing JSONL - for that agent the original tab ID is treated as
- * immutable and the session-level field is never written. Grok likewise owns
+ * immutable and the session-level field is never written. The one exception
+ * is an id that names the tab's id as its source (`forkedFromSessionId`):
+ * maestro-p followed claude's account-switch copy, which replaces it. Grok likewise owns
  * one native ID per tab: a different returned ID is a failed resume, never a
  * replacement conversation. Its IDs require an explicit, existing tab target.
  */
@@ -153,7 +155,8 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 			async (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				forkedFromSessionId?: string
 			) => {
 				// Window scoping: ignore agents this window doesn't own (broadcast events).
 				if (!ownedGate.current?.(sessionId)) return;
@@ -390,6 +393,22 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 						}
 
 						if (targetTab.agentSessionId && targetTab.agentSessionId !== agentSessionId) {
+							// maestro-p followed the copy claude made of THIS tab's conversation
+							// (an account switch on resume). The copy holds the turn that just
+							// ran, so the next turn must resume it, not the original.
+							if (isClaudeCode && forkedFromSessionId === targetTab.agentSessionId) {
+								const updatedAiTabs = s.aiTabs.map((tab) =>
+									tab.id === targetTab.id
+										? {
+												...tab,
+												agentSessionId,
+												turnSessionId: agentSessionId,
+												awaitingSessionId: false,
+											}
+										: tab
+								);
+								return { ...s, aiTabs: updatedAiTabs };
+							}
 							if (isClaudeCode) {
 								const updatedAiTabs = s.aiTabs.map((tab) => {
 									if (tab.id !== targetTab.id) return tab;

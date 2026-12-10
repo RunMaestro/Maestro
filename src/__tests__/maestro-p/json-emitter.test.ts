@@ -91,6 +91,19 @@ describe('JsonEmitter', () => {
 			]);
 		});
 
+		it('names the resumed session a copy came from, and only then', () => {
+			const emitter = new JsonEmitter();
+			emitter.emitInit({
+				sessionId: 'copy-id',
+				model: null,
+				cwd: '/cwd',
+				forkedFromSessionId: 'resumed-id',
+			});
+
+			const events = parseEmissions() as Array<Record<string, unknown>>;
+			expect(events[0]).toHaveProperty('forked_from_session_id', 'resumed-id');
+		});
+
 		it('writes model as null when the caller does not know it yet', () => {
 			const emitter = new JsonEmitter();
 			emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });

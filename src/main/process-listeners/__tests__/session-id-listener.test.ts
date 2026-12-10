@@ -75,6 +75,21 @@ describe('Session ID Listener', () => {
 			);
 		});
 
+		it('forwards the id a copy replaces in the fourth slot, with a null receipt', () => {
+			setupListener();
+			const handler = eventHandlers.get('session-id');
+
+			handler?.('regular-session-123', 'copy-id', 'resumed-id');
+
+			expect(mockDeps.safeSend).toHaveBeenCalledWith(
+				'process:session-id',
+				'regular-session-123',
+				'copy-id',
+				null,
+				'resumed-id'
+			);
+		});
+
 		it('should skip the engine for sessions that are not a group chat (prefix check)', () => {
 			setupListener();
 			const handler = eventHandlers.get('session-id');
