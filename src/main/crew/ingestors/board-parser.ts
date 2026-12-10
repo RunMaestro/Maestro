@@ -21,6 +21,10 @@ import {
 	MAX_FLASHMOB_DIRS,
 	MAX_SIDECAR_BYTES,
 } from '../../../shared/crew/constants';
+import {
+	stripHtmlTagsLinear,
+	stripMarkdownImagesAndDangerousLinksLinear,
+} from '../../../shared/crew/textSanitize';
 import type {
 	CrewAcceptanceAuthority,
 	CrewBoardAuditGates,
@@ -66,11 +70,8 @@ const EXPLICIT_VV_TAG_RE =
 const CREW_SYNC_VV_RE =
 	/\[CREW-SYNC\b[^\]]{0,200}\bfrom=(rainmaker|headhoncho|measureup)\b[^\]]{0,200}\bvv=(\d+(?:\.\d+)?)\b[^\]]*\]/i;
 
-/** Matches external Markdown image URLs (`![alt](https://...)` or `http://...`). */
-const EXTERNAL_MD_IMAGE_RE = /!\[[^\]]*\]\(\s*https?:\/\/[^)\s]+(?:\s+["'][^"']*["'])?\s*\)/gi;
-
-/** Matches raw HTML tags (opening, closing, self-closing) to strip from untrusted board prose. */
-const RAW_HTML_TAG_RE = /<\/?[A-Za-z][A-Za-z0-9-]*(?:\s+[^<>]{0,512})?\/?>/g;
+/** Strict single-segment allowlist for FlashMob directory slugs (no `.`, `..`, `/`, or `\`). */
+const SAFE_FLASHMOB_SLUG_RE = /^[A-Za-z0-9._-]+$/;
 
 // ---------------------------------------------------------------------------
 // Types
@@ -134,6 +135,8 @@ export interface ParsedFlashMobBoard {
 	rawHtmlStrippedCount: number;
 	externalImagesBlockedCount: number;
 	plan: ParsedFlashMobPlan | null;
+	/** File modification timestamp (`mtimeMs`) when read from disk; undefined for raw string parses. */
+	updatedAtMs?: number;
 }
 
 export interface WorkspaceFlashMobScanResult {
@@ -148,6 +151,7 @@ export interface ParseBoardOptions {
 	truncated?: boolean;
 	liveTailOnly?: boolean;
 	plan?: ParsedFlashMobPlan | null;
+	updatedAtMs?: number;
 }
 
 // ---------------------------------------------------------------------------
@@ -167,18 +171,14 @@ export function sanitizeBoardText(raw: string): {
 	externalImagesBlockedCount: number;
 } {
 	let text = sanitizeUntrustedText(raw, { preserveNewlines: true });
-	let externalImagesBlockedCount = 0;
-	let rawHtmlStrippedCount = 0;
 
-	text = text.replace(EXTERNAL_MD_IMAGE_RE, () => {
-		externalImagesBlockedCount += 1;
-		return '[external image blocked]';
-	});
+	const mdRes = stripMarkdownImagesAndDangerousLinksLinear(text, { mode: 'board' });
+	text = mdRes.text;
+	const externalImagesBlockedCount = mdRes.blockedCount;
 
-	text = text.replace(RAW_HTML_TAG_RE, () => {
-		rawHtmlStrippedCount += 1;
-		return '';
-	});
+	const htmlRes = stripHtmlTagsLinear(text);
+	text = htmlRes.text;
+	const rawHtmlStrippedCount = htmlRes.strippedCount;
 
 	text = redactCrewText(text, { preserveNewlines: true }).text;
 	return { text: text.trim(), rawHtmlStrippedCount, externalImagesBlockedCount };
@@ -412,6 +412,9 @@ export function parseBoardMarkdown(
 		rawHtmlStrippedCount: totalHtmlStripped,
 		externalImagesBlockedCount: totalImagesBlocked,
 		plan: options.plan ?? null,
+		...(typeof options.updatedAtMs === 'number' && Number.isFinite(options.updatedAtMs)
+			? { updatedAtMs: options.updatedAtMs }
+			: {}),
 	};
 }
 
@@ -571,14 +574,27 @@ export function readFlashMobBoard(
 	slug: string,
 	options: { liveTail?: boolean } = {}
 ): ParsedFlashMobBoard | null {
-	const flashmobDir = path.join(workspaceRoot, '.crew', 'flashmob', slug);
-	const dirCheck = assertPathContainedInRoot(flashmobDir, workspaceRoot);
+	if (
+		typeof slug !== 'string' ||
+		!SAFE_FLASHMOB_SLUG_RE.test(slug) ||
+		slug === '.' ||
+		slug === '..'
+	) {
+		return null;
+	}
+
+	const flashmobRoot = path.join(workspaceRoot, '.crew', 'flashmob');
+	const rootCheck = assertPathContainedInRoot(flashmobRoot, workspaceRoot);
+	if (!rootCheck.ok) return null;
+
+	const flashmobDir = path.join(rootCheck.realPath, slug);
+	const dirCheck = assertPathContainedInRoot(flashmobDir, rootCheck.realPath);
 	if (!dirCheck.ok) return null;
 
 	const boardPath = path.join(dirCheck.realPath, 'board.md');
 	const maxBytes = options.liveTail ? MAX_BOARD_LIVE_TAIL_BYTES : MAX_BOARD_BYTES;
 	const boardRead = readBoundedFileSync(boardPath, {
-		allowedRoot: workspaceRoot,
+		allowedRoot: rootCheck.realPath,
 		maxBytes,
 		mode: options.liveTail ? 'tail' : 'head',
 	});
@@ -587,11 +603,21 @@ export function readFlashMobBoard(
 	let plan: ParsedFlashMobPlan | null = null;
 	const planPath = path.join(dirCheck.realPath, 'plan.json');
 	const planRead = readBoundedJsonSync<Record<string, unknown>>(planPath, {
-		allowedRoot: workspaceRoot,
+		allowedRoot: rootCheck.realPath,
 		maxBytes: MAX_SIDECAR_BYTES,
 	});
 	if (planRead.ok && planRead.value && typeof planRead.value === 'object') {
 		plan = parsePlanJsonObject(planRead.value, slug);
+	}
+
+	let updatedAtMs: number | undefined;
+	try {
+		const st = fs.lstatSync(boardPath);
+		if (Number.isFinite(st.mtimeMs) && st.mtimeMs > 0) {
+			updatedAtMs = Math.round(st.mtimeMs);
+		}
+	} catch {
+		updatedAtMs = undefined;
 	}
 
 	return parseBoardMarkdown(boardRead.content, {
@@ -599,6 +625,7 @@ export function readFlashMobBoard(
 		truncated: boardRead.truncated,
 		liveTailOnly: Boolean(options.liveTail && boardRead.truncated),
 		plan,
+		updatedAtMs,
 	});
 }
 

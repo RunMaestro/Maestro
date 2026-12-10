@@ -5,6 +5,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import {
 	parseBoardMarkdown,
 	readFlashMobBoard,
+	sanitizeBoardText,
 	scanWorkspaceFlashMobs,
 } from '../../../main/crew/ingestors/board-parser';
 import {
@@ -209,5 +210,80 @@ describe('CrewFlashMob board-parser (Source B1)', () => {
 		expect(parsed.posts.find((p) => p.postNumber === 4)?.verdict).toBe('pass');
 		expect(parsed.reviewRoundsByWorker['coordinator']).toBeUndefined();
 		expect(parsed.reviewRoundsByWorker['code-arch']).toBe(1);
+	});
+
+	it('runs strictly linear O(N) on 60 KB ReDoS payloads and strips >600-char tags, nested tags, and dangerous Markdown URLs', () => {
+		// 60 KB repeated `![` and 60 KB repeated `<a` must complete in < 50ms
+		const repeatedImg = '!['.repeat(30_000);
+		const t0 = performance.now();
+		sanitizeBoardText(repeatedImg);
+		expect(performance.now() - t0).toBeLessThan(50);
+
+		const repeatedTag = '<a'.repeat(30_000);
+		const t1 = performance.now();
+		sanitizeBoardText(repeatedTag);
+		expect(performance.now() - t1).toBeLessThan(50);
+
+		// Long >600-char HTML tag and nested tag reconstruction (<scr<script>ipt>, <<script>script>)
+		const longImgTag = `<img src="x" data-pad="${'a'.repeat(650)}" onerror="alert(1)">`;
+		const nestedTag = '<scr<script>ipt>alert(1)</scr</script>ipt> <<script>script>bad';
+		const htmlRes = sanitizeBoardText(`safe ${longImgTag} ${nestedTag}`);
+		expect(htmlRes.text).not.toContain('<img');
+		expect(htmlRes.text).not.toContain('<script');
+		expect(htmlRes.text).not.toContain('</script');
+		expect(htmlRes.text).not.toContain('onerror');
+		expect(htmlRes.rawHtmlStrippedCount).toBeGreaterThanOrEqual(5);
+
+		// Reference-style definitions, angle-bracketed URLs, protocol-relative, data:, file://, javascript:
+		const mdPayload = [
+			'![angle](<https://evil.example/a.png>)',
+			'![proto](//evil.example/b.png)',
+			'![data](data:image/svg+xml;base64,PHN2Zz4=)',
+			'![file](file:///etc/passwd)',
+			'![js](javascript:alert(1))',
+			'[badlink](javascript:alert(2))',
+			'[ref1]: https://evil.example/ref.png',
+			'  [ref2]: <//evil.example/ref2.png>',
+			'[ref3]: data:text/html,evil',
+		].join('\n');
+		const mdRes = sanitizeBoardText(mdPayload);
+		expect(mdRes.text).not.toContain('evil.example');
+		expect(mdRes.text).not.toContain('data:image');
+		expect(mdRes.text).not.toContain('data:text/html');
+		expect(mdRes.text).not.toContain('file:///etc/passwd');
+		expect(mdRes.text).not.toContain('javascript:');
+		expect(mdRes.externalImagesBlockedCount).toBe(9);
+	});
+
+	it('strictly validates slug format and contains readFlashMobBoard within .crew/flashmob/', () => {
+		const fmRoot = path.join(tempDir, '.crew', 'flashmob');
+		fs.mkdirSync(fmRoot, { recursive: true });
+
+		// Create a decoy board outside .crew/flashmob/ (at workspaceRoot/other/board.md)
+		const outsideDir = path.join(tempDir, 'other');
+		fs.mkdirSync(outsideDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(outsideDir, 'board.md'),
+			'<!-- crew-board:v1 flashmob=other -->\n<!-- post 1 from=coordinator to=all -->\nSecret\n<!-- /post -->\n',
+			'utf8'
+		);
+
+		expect(readFlashMobBoard(tempDir, '../../other')).toBeNull();
+		expect(readFlashMobBoard(tempDir, '..')).toBeNull();
+		expect(readFlashMobBoard(tempDir, '.')).toBeNull();
+		expect(readFlashMobBoard(tempDir, 'a/b')).toBeNull();
+		expect(readFlashMobBoard(tempDir, 'a\\b')).toBeNull();
+
+		// Valid slug inside .crew/flashmob/ still works
+		const validDir = path.join(fmRoot, 'valid-run_01');
+		fs.mkdirSync(validDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(validDir, 'board.md'),
+			'<!-- crew-board:v1 flashmob=valid-run_01 -->\n<!-- post 1 from=coordinator to=all -->\nRoster: @w1 build\n<!-- /post -->\n',
+			'utf8'
+		);
+		const valid = readFlashMobBoard(tempDir, 'valid-run_01');
+		expect(valid).not.toBeNull();
+		expect(valid?.slug).toBe('valid-run_01');
 	});
 });

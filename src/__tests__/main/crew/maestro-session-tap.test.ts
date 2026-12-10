@@ -350,4 +350,28 @@ describe('MaestroSessionTap (Source C Ingestor)', () => {
 		expect(snapshot.excludedAutoRunTasksCount).toBe(1);
 		expect(snapshot.uncoveredAutoRunTasksCount).toBe(1);
 	});
+
+	it('avoids quadratic newline backtracking on 30 KB newlines and bounds handleHistoryEntry scan size', () => {
+		const newlines30k = '\n'.repeat(30_000) + 'Crew: NeckBeard\n';
+		const t0 = performance.now();
+		const signals = detectCrewSignals(newlines30k);
+		expect(performance.now() - t0).toBeLessThan(50);
+		expect(signals.some((s) => s.kind === 'git_trailer' && s.personaId === 'neckbeard')).toBe(true);
+
+		// Huge transcript in handleHistoryEntry stays fast and captures head + tail signals
+		const tap = new MaestroSessionTap({ statsDbPath });
+		const middle = 'x'.repeat(250_000);
+		const t1 = performance.now();
+		const obs = tap.handleHistoryEntry({
+			sessionId: 'sess-big',
+			tabId: 'tab-big',
+			summary: '[RAINMAKER-TASK] kickoff',
+			fullResponse: middle,
+			commitMessage: 'Crew: EdgeLord',
+			timestampMs: 1_700_000_200_000,
+		});
+		expect(performance.now() - t1).toBeLessThan(100);
+		expect(obs.some((o) => o.personaId === 'rainmaker')).toBe(true);
+		expect(obs.some((o) => o.personaId === 'edgelord')).toBe(true);
+	});
 });

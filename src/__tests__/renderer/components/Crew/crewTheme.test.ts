@@ -17,6 +17,7 @@ import {
 	getCrewPersonaColor,
 	getCrewPersonaTokens,
 	resolvePersonaColorSlot,
+	sanitizeBoardDisplayText,
 	type CrewPersonaGlyphKind,
 } from '../../../../renderer/components/Crew/crewTheme';
 import { computeCrewDiagramLayout } from '../../../../renderer/components/Crew/crewDagLayout';
@@ -301,5 +302,29 @@ describe('crewTheme deterministic per-persona color & glyph tokens', () => {
 		});
 		const seqA = seq.positionedNodes.find((n) => n.node.id === 'n-edgelord')?.color;
 		expect(seqA).toBe(colorA1);
+	});
+
+	it('sanitizes 60 KB ReDoS payloads in < 50ms and strips >600-char tags, nested tags, and dangerous Markdown URLs', () => {
+		const repeatedImg = '!['.repeat(30_000);
+		const t0 = performance.now();
+		sanitizeBoardDisplayText(repeatedImg);
+		expect(performance.now() - t0).toBeLessThan(50);
+
+		const repeatedTag = '<a'.repeat(30_000);
+		const t1 = performance.now();
+		sanitizeBoardDisplayText(repeatedTag);
+		expect(performance.now() - t1).toBeLessThan(50);
+
+		const longImgTag = `<img src="x" data-pad="${'z'.repeat(650)}" onerror="alert(1)">`;
+		const nested = '<scr<script>ipt>hi</scr</script>ipt>';
+		const md =
+			'![pic](https://evil.example/x.png) ![ang](<https://evil.example/y.png>) [x](javascript:alert(1))\n[r]: //evil.example/z.png';
+		const out = sanitizeBoardDisplayText(`${longImgTag} ${nested} ${md}`);
+		expect(out).not.toContain('<img');
+		expect(out).not.toContain('<script');
+		expect(out).not.toContain('</script');
+		expect(out).not.toContain('evil.example');
+		expect(out).not.toContain('javascript:');
+		expect(out).toContain('[image omitted: pic]');
 	});
 });

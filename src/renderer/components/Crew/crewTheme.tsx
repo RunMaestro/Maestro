@@ -10,7 +10,7 @@
  *   and external Markdown image URLs before rendering.
  */
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import {
 	AlertOctagon,
 	CheckCircle2,
@@ -41,6 +41,10 @@ import type {
 	CrewNodeStatus,
 	CrewPersonaProfile,
 } from '../../../shared/crew/types';
+import {
+	stripHtmlTagsLinear,
+	stripMarkdownImagesAndDangerousLinksLinear,
+} from '../../../shared/crew/textSanitize';
 
 export interface CrewStatusVisual {
 	color: string;
@@ -552,6 +556,19 @@ export function CrewPersonaGlyph({
  * Reusable persona identity pill carrying deterministic monogram/glyph + display name
  * styled exclusively with WCAG AA persona tokens.
  */
+/**
+ * Return true strictly for safe raster hero portrait data URLs (`png`, `webp`, `jpeg`),
+ * distinguishing real character illustrations from deterministic SVG monograms or `null`.
+ */
+export function isRasterPortraitDataUrl(url?: string | null): url is string {
+	if (typeof url !== 'string') return false;
+	return (
+		url.startsWith('data:image/png;base64,') ||
+		url.startsWith('data:image/webp;base64,') ||
+		url.startsWith('data:image/jpeg;base64,')
+	);
+}
+
 export function CrewPersonaBadge({
 	personaId,
 	displayName,
@@ -572,6 +589,9 @@ export function CrewPersonaBadge({
 	className?: string;
 }) {
 	const [imgFailed, setImgFailed] = useState(false);
+	useEffect(() => {
+		setImgFailed(false);
+	}, [avatarDataUrl]);
 	const tokens = getCrewPersonaTokens(personaId, theme, colorBlindMode);
 	const safeName = sanitizeBoardDisplayText(displayName) || 'Crew';
 	const initials = getPersonaInitials(safeName);
@@ -581,6 +601,13 @@ export function CrewPersonaBadge({
 		!imgFailed && typeof avatarDataUrl === 'string' && avatarDataUrl.startsWith('data:image/')
 			? avatarDataUrl
 			: null;
+	const portraitBackdrop = isRasterPortraitDataUrl(safeAvatarUrl)
+		? blendColors(
+				theme.mode === 'light' ? theme.colors.bgMain : theme.colors.textMain,
+				tokens.solid,
+				0.08
+			)
+		: undefined;
 
 	return (
 		<span
@@ -605,8 +632,12 @@ export function CrewPersonaBadge({
 					width={iconSize}
 					height={iconSize}
 					onError={() => setImgFailed(true)}
-					className="rounded-sm shrink-0 object-cover"
-					style={{ width: iconSize, height: iconSize }}
+					className="rounded-sm shrink-0 object-cover object-top"
+					style={{
+						width: iconSize,
+						height: iconSize,
+						backgroundColor: portraitBackdrop,
+					}}
 				/>
 			) : !renderGlyph ? (
 				<span
@@ -646,6 +677,9 @@ export function CrewAvatar({
 	className?: string;
 }) {
 	const [imgFailed, setImgFailed] = useState(false);
+	useEffect(() => {
+		setImgFailed(false);
+	}, [profile.avatarDataUrl]);
 	const tokens = getCrewPersonaTokens(profile.id, theme, colorBlindMode);
 	const safeDataUrl =
 		!imgFailed &&
@@ -653,6 +687,14 @@ export function CrewAvatar({
 		profile.avatarDataUrl.startsWith('data:image/')
 			? profile.avatarDataUrl
 			: null;
+
+	const portraitBackdrop = isRasterPortraitDataUrl(safeDataUrl)
+		? blendColors(
+				theme.mode === 'light' ? theme.colors.bgMain : theme.colors.textMain,
+				tokens.solid,
+				0.08
+			)
+		: tokens.tint;
 
 	if (safeDataUrl) {
 		return (
@@ -662,12 +704,12 @@ export function CrewAvatar({
 				width={size}
 				height={size}
 				onError={() => setImgFailed(true)}
-				className={`rounded shrink-0 object-cover border ${className}`}
+				className={`rounded shrink-0 object-cover object-top border ${className}`}
 				style={{
 					width: size,
 					height: size,
 					borderColor: tokens.border,
-					backgroundColor: tokens.tint,
+					backgroundColor: portraitBackdrop,
 				}}
 			/>
 		);
@@ -722,12 +764,12 @@ export function sanitizeBoardDisplayText(input: string): string {
 	const withoutControls = input
 		.replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, '')
 		.replace(/[\u202A-\u202E\u2066-\u2069\u200E\u200F\u061C]/g, '');
-	// Replace Markdown image embeds ![alt](url) with plain text notice.
-	const withoutImages = withoutControls.replace(/!\[([^\]]*)\]\([^)]*\)/g, (_m, alt: string) =>
-		alt ? `[image omitted: ${alt}]` : '[image omitted]'
-	);
-	// Strip raw HTML tags while keeping plain angle-bracketed text minimal.
-	const withoutHtml = withoutImages.replace(/<\/?[a-zA-Z][^>]*>/g, '');
+	// Strictly O(N) Markdown image/dangerous link stripping (zero regex backtracking).
+	const withoutImages = stripMarkdownImagesAndDangerousLinksLinear(withoutControls, {
+		mode: 'display',
+	}).text;
+	// Strictly O(N) HTML tag stripping (handles >512-char tags and nested tag reconstruction).
+	const withoutHtml = stripHtmlTagsLinear(withoutImages).text;
 	return withoutHtml.trim();
 }
 

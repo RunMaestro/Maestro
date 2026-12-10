@@ -8,3 +8,4 @@ export * from './constants';
 export * from './types';
 export * from './ipc';
 export * from './promptGuardrails';
+export * from './textSanitize';

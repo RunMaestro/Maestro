@@ -294,8 +294,18 @@ const SLASH_INVOCATION_RE = /(?:^|[\s(`"'])\/(crew-flashmob|crew|[a-z][a-z0-9_-]
 /** Matches Crew wire envelopes such as `[RAINMAKER-TASK]`, `[NECKBEARD-DONE]`, `[CREW-PUSHBACK]`. */
 const WIRE_ENVELOPE_RE = /\[([A-Z][A-Z0-9_]{2,31}-[A-Z][A-Z0-9_-]{1,31})\]/g;
 
-/** Matches `Crew: <Handle/Persona> [(<skill>)] [<url>]` git commit trailers. */
-const GIT_CREW_TRAILER_RE = /^\s*Crew:\s*([A-Za-z0-9_-]{2,48})(?:\s*\(([a-z0-9_-]{2,48})\))?/gim;
+/** Matches `Crew: <Handle/Persona> [(<skill>)] [<url>]` git commit trailers (horizontal whitespace only to avoid /m newline backtracking). */
+const GIT_CREW_TRAILER_RE =
+	/^[ \t]*Crew:[ \t]*([A-Za-z0-9_-]{2,48})(?:[ \t]*\(([a-z0-9_-]{2,48})\))?/gim;
+
+/** Maximum combined characters scanned per history entry (32 KiB head + 32 KiB tail). */
+const MAX_HISTORY_SCAN_CHARS = 64 * 1024;
+
+function boundHistoryScanText(text: string, maxChars: number = MAX_HISTORY_SCAN_CHARS): string {
+	if (text.length <= maxChars) return text;
+	const half = Math.floor(maxChars / 2);
+	return `${text.slice(0, half)}\n${text.slice(-half)}`;
+}
 
 /** Matches host-templated `[CREW-DRAFT ...]` preambles attached seamlessly at dispatch time. */
 const CREW_DRAFT_PREAMBLE_RE = /\[CREW-DRAFT\s+([^\]]{1,512})\]/gi;
@@ -590,7 +600,8 @@ export class MaestroSessionTap {
 			Boolean
 		);
 		if (parts.length === 0) return [];
-		return this.recordSignalsFromText(parts.join('\n'), {
+		const bounded = boundHistoryScanText(parts.join('\n'));
+		return this.recordSignalsFromText(bounded, {
 			sessionId: event.sessionId,
 			tabId: event.tabId ?? null,
 			projectPath: event.projectPath ?? null,
