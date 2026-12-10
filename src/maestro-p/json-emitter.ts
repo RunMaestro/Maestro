@@ -113,6 +113,22 @@ export class JsonEmitter {
 		this.harnessRulesSerial = serial;
 	}
 
+	/** See setCopiedFromSessionId(). */
+	private copiedFromSessionId: string | null = null;
+
+	/**
+	 * The resumed session this run's session is a COPY of: claude carried the
+	 * conversation to the signed-in account under a new id (see
+	 * findForkedSession). Ships on init and result as `copied_from_session_id`, a
+	 * maestro-p extension that tells the desktop to adopt the new `session_id`
+	 * for the tab. Without it the desktop keeps the resumed id (a `claude -p`
+	 * fork id has no transcript), and every later turn would meet the
+	 * account-switch dialog again and lose the turns made in the copies.
+	 */
+	setCopiedFromSessionId(sessionId: string): void {
+		this.copiedFromSessionId = sessionId;
+	}
+
 	emitInit(options: EmitInitOptions): void {
 		if (this.finalEmitted) {
 			throw new Error('JsonEmitter: emitInit() called after final envelope');
@@ -131,6 +147,7 @@ export class JsonEmitter {
 			session_id: options.sessionId,
 			model: options.model,
 			cwd: options.cwd,
+			...(this.copiedFromSessionId ? { copied_from_session_id: this.copiedFromSessionId } : {}),
 		});
 	}
 
@@ -196,6 +213,7 @@ export class JsonEmitter {
 		if (options.lastScreen) envelope.last_screen = options.lastScreen;
 		if (this.harnessRulesSerial !== undefined)
 			envelope.harness_rules_serial = this.harnessRulesSerial;
+		if (this.copiedFromSessionId) envelope.copied_from_session_id = this.copiedFromSessionId;
 		this.writeLine(envelope);
 	}
 

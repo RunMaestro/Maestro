@@ -13,7 +13,12 @@ import { switchTabProvider } from '../../../../../renderer/utils/providerTabSess
 import type { BatchedUpdater } from '../../../../../renderer/hooks/agent/internal/types';
 
 let handler:
-	| ((sessionId: string, agentSessionId: string, launch?: NativeSessionLaunch) => Promise<void>)
+	| ((
+			sessionId: string,
+			agentSessionId: string,
+			launch?: NativeSessionLaunch,
+			copiedFromSessionId?: string
+	  ) => Promise<void>)
 	| undefined;
 let attemptHandler: ((attempt: ProcessSpawnAttempt) => void) | undefined;
 const mockAttemptUnsubscribe = vi.fn();
@@ -169,6 +174,46 @@ describe('useAgentSessionIdListener', () => {
 		await handler!('sess-1-ai-tab-1', 'fork-id');
 
 		expect(batched.updateContextUsage).not.toHaveBeenCalled();
+		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBe('old-id');
+	});
+
+	it("adopts the copy claude made of the tab's session on an account switch", async () => {
+		// maestro-p followed claude's copy (copied_from_session_id): the turn ran in
+		// it, so the next turn must resume it, or it meets the dialog again.
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'old-id', awaitingSessionId: true });
+		const session = createMockSession({
+			id: 'sess-1',
+			toolType: 'claude-code',
+			aiTabs: [tab],
+			activeTabId: 'tab-1',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		const batched = makeBatched();
+		renderHook(() => useAgentSessionIdListener({ batchedUpdater: batched }));
+		await handler!('sess-1-ai-tab-1', 'copy-id', undefined, 'old-id');
+
+		const updated = useSessionStore.getState().sessions[0];
+		expect(updated.aiTabs[0].agentSessionId).toBe('copy-id');
+		expect(updated.aiTabs[0].awaitingSessionId).toBe(false);
+		// Not a resume failure: same conversation, so no reset and no warning.
+		expect(batched.updateContextUsage).not.toHaveBeenCalled();
+		expect(updated.aiTabs[0].logs.some((l) => l.text.includes('resume failed'))).toBe(false);
+	});
+
+	it("keeps the tab's id when the copy names another session", async () => {
+		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'old-id', awaitingSessionId: true });
+		const session = createMockSession({
+			id: 'sess-1',
+			toolType: 'claude-code',
+			aiTabs: [tab],
+			activeTabId: 'tab-1',
+		});
+		useSessionStore.setState({ sessions: [session] } as any);
+
+		renderHook(() => useAgentSessionIdListener({ batchedUpdater: makeBatched() }));
+		await handler!('sess-1-ai-tab-1', 'copy-id', undefined, 'some-other-id');
+
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBe('old-id');
 	});
 

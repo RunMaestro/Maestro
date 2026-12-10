@@ -1353,6 +1353,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				sessionId = fork.sessionId;
 				jsonlPath = fork.jsonlPath;
 				resolvedSessionId = fork.sessionId;
+				emitter.setCopiedFromSessionId(resumedId);
 				tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
 				// A copied row still landing is history, not this turn's output.
 				tailer.on('entry', (entry: unknown) => {

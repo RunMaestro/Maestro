@@ -684,7 +684,9 @@ interface MaestroAPI {
 			callback: (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				/** The tab's resumed claude session, when `agentSessionId` is a copy of it. */
+				copiedFromSessionId?: string
 			) => void
 		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;
