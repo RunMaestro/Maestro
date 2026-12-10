@@ -79,6 +79,7 @@ import {
 	type MirrorSteeringAnswer,
 } from './peerMirror';
 import { requestTabAutoNameForMessage } from './tabAutoNaming';
+import { useFederationStationStore } from './federationStations';
 import {
 	hostedTranscriptBaseline,
 	watchHostedHistoryCommand,
@@ -104,19 +105,33 @@ export function hostingEnabled(): boolean {
 }
 
 export function hostedTargetOf(
-	session: { liftedTo?: unknown } | null | undefined
+	session:
+		| { liftedTo?: unknown; sessionSshRemoteConfig?: Session['sessionSshRemoteConfig'] }
+		| null
+		| undefined
 ): HostedTarget | undefined {
 	const enabled = hostingEnabled();
 	const pointer = session ? hostedPointer(session, enabled) : undefined;
 	if (!pointer) return undefined;
+	// A reused row keeps its original pointer and SSH fallback. While linked, its actions
+	// use the same SSH identity as its station group, even before a renamed peer reports.
+	const ssh = session?.sessionSshRemoteConfig;
+	const linkedRemote =
+		ssh?.enabled &&
+		useFederationStationStore
+			.getState()
+			.links.some((link) => link.linked && link.remoteId === ssh.remoteId)
+			? ssh.remoteId
+			: undefined;
+	const remoteId = pointer.stationRemoteId ?? linkedRemote ?? undefined;
 	const peer = enabled
-		? peerOfHostedPointer(pointer, usePeerMirrorStore.getState().peers)
+		? peerOfHostedPointer(pointer, usePeerMirrorStore.getState().peers, remoteId)
 		: undefined;
 	const agent = peer?.agents.find((candidate) => candidate.id === pointer.agentId);
 	return {
 		peerId: peer?.peerId ?? pointer.peer,
 		agentId: pointer.agentId,
-		...(pointer.stationRemoteId ? { address: { remoteId: pointer.stationRemoteId } } : {}),
+		...(remoteId ? { address: { remoteId } } : {}),
 		...(agent ? { agent } : {}),
 	};
 }
@@ -887,7 +902,7 @@ export async function sendHostedTurn(
 
 /** Stop the host's turn on one tab, or every busy tab without `tabId`. */
 export async function interruptHostedTurn(
-	session: Pick<Session, 'liftedTo'>,
+	session: Pick<Session, 'liftedTo' | 'sessionSshRemoteConfig'>,
 	tabId?: string
 ): Promise<HostStopAnswer | undefined> {
 	const target = hostedTargetOf(session);

@@ -67,13 +67,14 @@ export function isStationPointer(value: unknown): boolean {
 	return readLiftedTo(value)?.stationRemoteId !== undefined;
 }
 
-/** Resolve a pointer against the current peers, using the remote ID for station rows. */
+/** Resolve a pointer against the current peers, using a remote ID when the row is bound to one. */
 export function peerOfHostedPointer<T extends { remoteId: string; peerId: string }>(
 	pointer: LiftedToPointer,
-	peers: Readonly<Record<string, T>>
+	peers: Readonly<Record<string, T>>,
+	remoteId = pointer.stationRemoteId
 ): T | undefined {
-	return pointer.stationRemoteId
-		? Object.values(peers).find((peer) => peer.remoteId === pointer.stationRemoteId)
+	return remoteId
+		? Object.values(peers).find((peer) => peer.remoteId === remoteId)
 		: peers[pointer.peer];
 }
 

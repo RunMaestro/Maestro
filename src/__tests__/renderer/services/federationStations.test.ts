@@ -8,7 +8,11 @@ import {
 	unlinkFederationStation,
 	useFederationStationStore,
 } from '../../../renderer/services/federationStations';
-import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
+import {
+	hostedTargetOf,
+	interruptHostedTurn,
+	sendHostedTurn,
+} from '../../../renderer/services/hostedTurns';
 import {
 	clearHostReportRequests,
 	HOST_REPORT_REQUEST_MS,
@@ -25,6 +29,7 @@ import {
 } from '../../../shared/maestro-lib/client/peer-mirror';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
 import { createMockSession, resetStores } from '../../helpers';
+import { createMockAITab } from '../../helpers/mockTab';
 
 const agent = (id: string, liftedTo?: AgentRecord['liftedTo']): AgentRecord => ({
 	id,
@@ -108,6 +113,56 @@ describe('linked station membership', () => {
 		expect(rows()[1]).toBe(first[1]);
 		expect(rows()[2]).toBe(first[2]);
 		expect(flush).toHaveBeenCalledTimes(2);
+	});
+
+	it('sends and stops on a reused row’s SSH remote while its saved label is stale', async () => {
+		const api = window.maestro.federation;
+		const act = vi
+			.fn()
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'send', receipt: { status: 'started' } } })
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'interrupt' } });
+		window.maestro.federation = { ...api, act };
+		try {
+			const hostAgent = { ...agent('existing'), aiTabs: [{ id: 'tab' }] };
+			const original = report('ssh-build', [hostAgent], 'previous-label');
+			hydrate(original);
+			expect(linkFederationStation(original.remoteId)).toBe(true);
+			ready([
+				createMockSession({
+					liftedTo: { peer: original.peerId, agentId: hostAgent.id, at: 1 },
+					sessionSshRemoteConfig: { enabled: true, remoteId: original.remoteId },
+					aiTabs: [createMockAITab({ id: 'tab' })],
+					activeTabId: 'tab',
+				}),
+			]);
+			await Promise.resolve();
+
+			const replacement = report('ssh-other', [hostAgent], original.peerId);
+			hydrate(replacement, { ...original, peerId: 'renamed', reportedSinceLink: false });
+			await Promise.resolve();
+			const [reused] = rows();
+			expect(reused.liftedTo?.peer).toBe(original.peerId);
+			expect(await sendHostedTurn(reused, 'tab', 'hello', [])).toEqual({ status: 'started' });
+			expect(await interruptHostedTurn(reused, 'tab')).toEqual({});
+			expect(act.mock.calls).toEqual([
+				[
+					{ remoteId: original.remoteId },
+					hostAgent.id,
+					expect.objectContaining({ kind: 'send', tabId: 'tab', text: 'hello' }),
+				],
+				[{ remoteId: original.remoteId }, hostAgent.id, { kind: 'interrupt', tabId: 'tab' }],
+			]);
+
+			hydrate(replacement);
+			expect(await sendHostedTurn(reused, 'tab', 'offline', [])).toBeNull();
+			useSettingsStore.setState({ federationHostedAgents: false });
+			// A reused row still takes the ordinary SSH path with hosting switched off.
+			expect(hostedTargetOf(reused)).toBeUndefined();
+			expect(await interruptHostedTurn(reused, 'tab')).toBeUndefined();
+			expect(act).toHaveBeenCalledTimes(2);
+		} finally {
+			window.maestro.federation = api;
+		}
 	});
 
 	it('keeps restored rows through stale and offline reports and removes them after a fresh deletion', async () => {

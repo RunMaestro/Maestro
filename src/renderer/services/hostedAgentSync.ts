@@ -90,7 +90,7 @@ import {
 } from '../utils/hostedTabLine';
 
 /** The mirror's view of the agent a record points at, or undefined when it holds none. */
-function hostedInput(session: { id: string; liftedTo?: unknown; aiTabs: Session['aiTabs'] }):
+function hostedInput(session: Session):
 	| {
 			peerId: string;
 			agentId: string;

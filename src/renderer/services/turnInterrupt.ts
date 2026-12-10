@@ -163,7 +163,8 @@ export async function interruptTurn(
 	// this machine's own (it runs over SSH from here), so it keeps the local path below.
 	const terminalCommand =
 		tabId === null && session.state === 'busy' && session.busySource === 'terminal';
-	if (hostedTargetOf(session) && !terminalCommand) {
+	const hostedTarget = hostedTargetOf(session);
+	if (hostedTarget && !terminalCommand) {
 		const hostBusy = scopedTab
 			? scopedTab.state === 'busy'
 				? [scopedTab.id]
@@ -178,7 +179,11 @@ export async function interruptTurn(
 		// armed for the turn, the same as below. The hand-off goes first, before any await, so a
 		// host update that lands meanwhile cannot release it.
 		dropMentionHandoffs(sessionId, scopeTabId);
-		const peer = usePeerMirrorStore.getState().peers[hostedTargetOf(session)?.peerId ?? ''];
+		const mirrored = usePeerMirrorStore.getState().peers[hostedTarget.peerId];
+		const peer =
+			!hostedTarget.address || mirrored?.remoteId === hostedTarget.address.remoteId
+				? mirrored
+				: undefined;
 		// A turn the lost link cut is drawn idle here while the host may still run it, or may not
 		// have: Stop ends it too, so it is never sent again when the host is back.
 		const cutTabs = cutHostedTurnTabs(sessionId, scopeTabId);
