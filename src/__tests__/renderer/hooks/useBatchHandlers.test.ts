@@ -57,6 +57,13 @@ vi.mock('../../../renderer/hooks/batch/useBatchProcessor', () => ({
 const mockQueueLeaderboardDelta = vi.fn(() => Promise.resolve());
 const mockNoteAutoRunCreditSettled = vi.fn(() => Promise.resolve());
 
+const mockSaveAutoRunsForRestart = vi.fn(() => Promise.resolve(0));
+
+vi.mock('../../../renderer/services/autoRunRestartResume', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/autoRunRestartResume')>()),
+	saveAutoRunsForRestart: (reason: unknown) => mockSaveAutoRunsForRestart(reason as never),
+}));
+
 vi.mock('../../../renderer/services/leaderboard', async (importOriginal) => ({
 	queueLeaderboardDelta: (args: unknown) => mockQueueLeaderboardDelta(args as never),
 	noteAutoRunCreditSettled: (ms: unknown) => mockNoteAutoRunCreditSettled(ms as never),
@@ -792,6 +799,7 @@ describe('useBatchHandlers', () => {
 					await quitCallback();
 				});
 
+				expect(mockSaveAutoRunsForRestart).toHaveBeenCalledWith('quit');
 				expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
 				expect(useModalStore.getState().modals.get('quitConfirm')?.open).not.toBe(true);
 			} finally {

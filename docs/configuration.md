@@ -390,7 +390,7 @@ The quit dialog has a **Resume Auto Runs on next launch** checkbox, on by defaul
 
 ### Quit Confirmation
 
-Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Closing the main window asks too, because it stops every running agent (on macOS the app stays in the dock, but its agents stop).
+Maestro asks before it quits, or before you close its main window, while work is running: an agent that is thinking, an Auto Run, a terminal task, a Cue run, or a group chat. The dialog lists the busy agents. Choose **Cancel** to keep everything running. Closing the main window asks too, because it stops every running agent (on macOS the app stays in the dock, but its agents stop). If a secondary window is open, closing the main window quits the app instead.
 
 To turn the dialog off, clear **Settings > General > Quit Confirmation > Confirm before quitting while agents are working**. It is on by default. With it off, Maestro quits and the window closes at once.
 

@@ -37,6 +37,7 @@ import { takeNextRunnableQueueItem } from '../../utils/executionQueue';
 import { useBatchProcessor, type UseBatchProcessorProps } from './useBatchProcessor';
 import { useBatchStore } from '../../stores/batchStore';
 import { consumeGroupChatAutoRun } from '../../utils/groupChatAutoRunRegistry';
+import { saveAutoRunsForRestart } from '../../services/autoRunRestartResume';
 import type { RightPanelHandle } from '../../components/RightPanel';
 import type { AgentSpawnResult, SpawnAgentOptions } from '../agent/useAgentExecution';
 import * as Sentry from '@sentry/electron/renderer';
@@ -890,7 +891,16 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			await useFeedbackDraftStore.getState().saveActiveDraft();
 
 			// The user turned the warning off: quit (or close the window) at once.
+			// Same resume save as the modal's confirm path, so a running Auto Run
+			// still continues on the next launch.
 			if (!useSettingsStore.getState().confirmQuitWhileBusy) {
+				try {
+					await saveAutoRunsForRestart('quit');
+				} catch (error) {
+					logger.error('[Quit] Could not save Auto Runs to resume', undefined, {
+						error: String(error),
+					});
+				}
 				window.maestro.app.confirmQuit();
 				return;
 			}
