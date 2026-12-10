@@ -12,7 +12,7 @@ import {
 } from '../utils/envBuilder';
 import { DEFAULT_QUERY_SOURCE } from '../../../shared/querySource';
 import { resolveShellPath } from '../utils/pathResolver';
-import { escapeArgsForShell } from '../utils/shellEscape';
+import { escapeArgsForShell, isPowerShellShell } from '../utils/shellEscape';
 import { isWindows } from '../../../shared/platformDetection';
 import { nextSpawnGeneration, isSupersededGeneration } from '../generation';
 
@@ -39,6 +39,7 @@ export class PtySpawner {
 			args,
 			shell,
 			shellArgs,
+			oneShotCommand,
 			shellEnvVars,
 			customEnvVars,
 		} = config;
@@ -77,6 +78,22 @@ export class PtySpawner {
 								shellArgs: cleanedArgs,
 							});
 							ptyArgs = [...ptyArgs, ...cleanedArgs];
+						}
+					}
+					if (oneShotCommand) {
+						// Pass the whole script as an argument so a later line can never be
+						// consumed by a prompt raised by an earlier line.
+						if (isWindows() && isPowerShellShell(ptyCommand)) {
+							ptyArgs.push(
+								'-EncodedCommand',
+								Buffer.from(oneShotCommand, 'utf16le').toString('base64')
+							);
+						} else if (isWindows() && /(?:^|[/\\])cmd(?:\.exe)?$/i.test(ptyCommand)) {
+							ptyArgs.push('/c', oneShotCommand);
+						} else if (isWindows() && /(?:^|[/\\])wsl(?:\.exe)?$/i.test(ptyCommand)) {
+							ptyArgs.push('--exec', 'bash', '-l', '-i', '-c', oneShotCommand);
+						} else {
+							ptyArgs.push('-c', oneShotCommand);
 						}
 					}
 				}

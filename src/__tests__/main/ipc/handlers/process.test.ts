@@ -3973,6 +3973,36 @@ describe('process IPC handlers', () => {
 			expect(result).toEqual({ pid: 5001, success: true });
 		});
 
+		it('starts a one-shot command on the SSH PTY with the complete script quoted', async () => {
+			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) =>
+				key === 'sshRemotes' ? [mockSshRemoteForTerminal] : defaultValue
+			);
+			mockProcessManager.spawn.mockReturnValue({ pid: 5001, success: true });
+			const command = "read -rs -p 'Fixture prompt: ' answer\nprintf 'complete\\n'";
+
+			const handler = handlers.get('process:spawnTerminalTab')!;
+			await handler({} as any, {
+				sessionId: 'session-1-terminal-tab-1',
+				cwd: '/local/project',
+				oneShotCommand: command,
+				sessionSshRemoteConfig: {
+					enabled: true,
+					remoteId: 'remote-1',
+					workingDirOverride: '/remote/project',
+				},
+			});
+
+			const { args } = mockProcessManager.spawn.mock.calls[0][0];
+			expect(args).toContain('-t');
+			expect(args.at(-1)).toBe(
+				'cd ' +
+					"'/remote/project'" +
+					' && exec "$SHELL" -l -i -c ' +
+					"'read -rs -p '\\''Fixture prompt: '\\'' answer\nprintf '\\''complete\\n'\\'''"
+			);
+			expect(mockProcessManager.spawnTerminalTab).not.toHaveBeenCalled();
+		});
+
 		it('reports the SSH terminal exit to the reachability tracker, once, for its own session', async () => {
 			mockSettingsStore.get.mockImplementation((key: string, defaultValue: unknown) => {
 				if (key === 'sshRemotes') return [mockSshRemoteForTerminal];

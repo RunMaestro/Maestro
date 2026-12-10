@@ -121,6 +121,18 @@ describe('PtySpawner', () => {
 			expect(args).toContain('--no-rcs');
 		});
 
+		it('passes the entire one-shot script as a shell argument instead of typing it into stdin', () => {
+			const { spawner } = createTestContext();
+			const command = "read -rs -p 'Fixture prompt: ' answer\nprintf 'complete\\n'";
+			spawner.spawn(createBaseConfig({ shell: 'bash', oneShotCommand: command }));
+
+			expect(mockPtySpawn).toHaveBeenCalledWith(
+				'bash',
+				['-l', '-i', '-c', command],
+				expect.objectContaining({ cwd: '/home/user' })
+			);
+		});
+
 		it('returns success with pid from PTY process', () => {
 			const { spawner } = createTestContext();
 			const result = spawner.spawn(createBaseConfig({ shell: 'bash' }));

@@ -20,7 +20,13 @@
  * live xterm buffer, the handler cannot. That is the `onSpawnFailure` hook.
  */
 
-import { getTerminalSessionId } from '../utils/terminalTabHelpers';
+import {
+	addTerminalTab,
+	createTerminalTab,
+	getTerminalSessionId,
+} from '../utils/terminalTabHelpers';
+import { selectSessionById, updateSessionWith, useSessionStore } from '../stores/sessionStore';
+import { resolveCommandCwd } from './shellCommand';
 import { useSettingsStore } from '../stores/settingsStore';
 import { captureException } from '../utils/sentry';
 import { buildTerminalOwnerEnv } from '../../shared/agentDelegation';
@@ -43,6 +49,26 @@ import type { Session, TerminalTab } from '../types';
  * is tracked separately from the PID, which ConPTY can report as zero.
  */
 const spawnInFlight = new Set<string>();
+
+// Keep one-shot scripts outside the persisted tab. TerminalView starts them
+// after xterm subscribes to output, so the first prompt cannot be missed.
+const pendingCommands = new Map<string, { command: string; clear: () => void }>();
+
+export function openTerminalForCommand(session: Session, command: string): void {
+	const tab = createTerminalTab(undefined, resolveCommandCwd(session), 'Interactive command');
+	const processId = getTerminalSessionId(session.id, tab.id);
+	const selectSession = selectSessionById(session.id);
+	const unsubscribe = useSessionStore.subscribe((state) => {
+		if (!selectSession(state)?.terminalTabs?.some((item) => item.id === tab.id)) clear();
+	});
+	const clear = () => {
+		pendingCommands.delete(processId);
+		unsubscribe();
+	};
+	pendingCommands.set(processId, { command, clear });
+	updateSessionWith(session.id, (current) => addTerminalTab(current, tab));
+	if (!selectSession(useSessionStore.getState())) clear();
+}
 
 /** Whether a spawn for this tab is already on its way. Exported for tests. */
 export function isSpawnInFlight(sessionId: string, tabId: string): boolean {
@@ -89,6 +115,9 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 	)
 		return;
 	spawnInFlight.add(terminalSessionId);
+	const pending = pendingCommands.get(terminalSessionId);
+	pending?.clear();
+	const oneShotCommand = pending?.command;
 
 	// Build effective SSH config: prefer explicit sessionSshRemoteConfig, then fall back
 	// to sshRemoteId which is set after an AI agent connects. Without this fallback,
@@ -138,6 +167,7 @@ export async function spawnPtyForTab(options: SpawnPtyForTabOptions): Promise<vo
 		const result = await window.maestro.process.spawnTerminalTab({
 			sessionId: terminalSessionId,
 			cwd: spawnCwd,
+			...(oneShotCommand && { oneShotCommand }),
 			shell: defaultShell || undefined,
 			shellArgs,
 			// Name the owning agent so `maestro-cli open-file` typed here targets it

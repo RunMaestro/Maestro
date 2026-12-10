@@ -1170,6 +1170,7 @@ export class ProcessManager extends EventEmitter {
 	spawnTerminalTab(config: {
 		sessionId: string;
 		cwd: string;
+		oneShotCommand?: string;
 		shell?: string;
 		shellArgs?: string;
 		shellEnvVars?: Record<string, string>;
@@ -1193,6 +1194,7 @@ export class ProcessManager extends EventEmitter {
 			args: [],
 			shell,
 			shellArgs: config.shellArgs,
+			...(config.oneShotCommand && { oneShotCommand: config.oneShotCommand }),
 			shellEnvVars: config.shellEnvVars,
 			cols: config.cols || 80,
 			rows: config.rows || 24,

@@ -128,6 +128,7 @@ export interface ProcessConfig {
 	promptArtifact?: Extract<PromptDelivery, { via: 'file' }>['artifact'];
 	shell?: string;
 	shellArgs?: string;
+	oneShotCommand?: string;
 	shellEnvVars?: Record<string, string>;
 	images?: string[];
 	imageArgs?: (imagePath: string) => string[];

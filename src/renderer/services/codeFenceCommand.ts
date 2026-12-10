@@ -14,11 +14,9 @@
  * at the top of the tree. So the click raises one app-level CustomEvent and a
  * single listener in `App.tsx` answers it.
  *
- * The request names the conversation the fence was drawn in, and the listener
- * CHECKS it against what is on screen through `resolveCodexFollowup()`: the
- * command is agent-authored, so a click that lands after the user switched away
- * degrades to a prefill in the composer they are looking at, never a run in a
- * conversation they are not.
+ * The listener checks the request against the visible conversation. Ordinary
+ * Run uses resolveCodexFollowup() to prefill the composer if the user moved
+ * away. The terminal action requires the originating AI pane to be focused.
  */
 
 /** Event name the app-level listener in `App.tsx` answers. */
@@ -33,8 +31,8 @@ export interface CodeFenceCommandTarget {
 export interface CodeFenceCommandRequest extends CodeFenceCommandTarget {
 	/** The command line to run, already extracted from the fence body. */
 	command: string;
-	/** `'run'` executes it now; `'prefill'` loads it into the composer in command mode. */
-	mode: 'run' | 'prefill';
+	/** Run in chat, open an interactive terminal, or load the command for editing. */
+	mode: 'run' | 'terminal' | 'prefill';
 }
 
 /**
