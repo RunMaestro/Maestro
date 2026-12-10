@@ -28,6 +28,8 @@ import type {
 	CrewGraphModel,
 	CrewLocalInferenceProbeResult,
 	CrewMeterSnapshot,
+	CrewModelEfficacyReport,
+	CrewModelProfileMutationReceipt,
 	CrewPersonaProfile,
 	CrewPostureConfig,
 	CrewPushbackItem,
@@ -148,6 +150,82 @@ function makeDossier(personaId = 'neckbeard'): CrewDossier {
 			recentKudos: [],
 		},
 		gateLedgerBadge: 'BULLETPROOF',
+	};
+}
+
+function makeModelEfficacyReport(
+	overrides: Partial<CrewModelEfficacyReport> = {}
+): CrewModelEfficacyReport {
+	return {
+		generatedAtMs: 1_700_000_000_000,
+		horizon: 'all',
+		lens: 'domain',
+		groupVersions: true,
+		workspaceScope: 'current',
+		enclaveNotice: null,
+		dataSource: 'sqlite',
+		totalRuns: 6,
+		modelsTracked: 1,
+		untaggedRunCount: 0,
+		untaggedSharePct: 0,
+		populatedBucketCount: 1,
+		isSparseCoverage: false,
+		buckets: [],
+		byModel: [],
+		cells: {},
+		fleetStatsByBucket: {},
+		leadersByBucket: {},
+		workTracks: [],
+		paretoByAxis: {
+			costPerPass: {
+				xAxis: 'costPerPass',
+				lowerXBetter: true,
+				points: [],
+				frontierModelKeysPassRate: [],
+				frontierModelKeysFirstPass: [],
+				bench: [],
+			},
+			vvuPerDollar: {
+				xAxis: 'vvuPerDollar',
+				lowerXBetter: false,
+				points: [],
+				frontierModelKeysPassRate: [],
+				frontierModelKeysFirstPass: [],
+				bench: [],
+			},
+			medianSpeed: {
+				xAxis: 'medianSpeed',
+				lowerXBetter: true,
+				points: [],
+				frontierModelKeysPassRate: [],
+				frontierModelKeysFirstPass: [],
+				bench: [],
+			},
+			vvuPerMtok: {
+				xAxis: 'vvuPerMtok',
+				lowerXBetter: false,
+				points: [],
+				frontierModelKeysPassRate: [],
+				frontierModelKeysFirstPass: [],
+				bench: [],
+			},
+		},
+		topologyComparisons: [],
+		sliceDegradation: [],
+		verifierFamilies: [],
+		verifierPairs: [],
+		crossFamilyLift: {
+			crossFamilyCatchRatePct: null,
+			sameFamilyCatchRatePct: null,
+			crossFamilySlices: 0,
+			sameFamilySlices: 0,
+		},
+		personaLanes: [],
+		sessionFootprint: [],
+		userProfiles: {},
+		recommendations: [],
+		warnings: [],
+		...overrides,
 	};
 }
 
@@ -358,6 +436,24 @@ function createMockCrewBridge() {
 			graphsByTaskId: {},
 			fetchedAtMs: 2000,
 		} satisfies CrewFederationPeerSnapshot),
+		getModelEfficacy: vi.fn().mockResolvedValue(makeModelEfficacyReport()),
+		updateModelProfile: vi.fn().mockResolvedValue({
+			ok: true,
+			action: 'update',
+			modelKey: 'claude-opus-4-6',
+			profile: { promptWeight: 'lean' },
+			previousProfile: null,
+			updatedAt: '2026-12-10T00:00:00.000Z',
+		} satisfies CrewModelProfileMutationReceipt),
+		resetModelProfile: vi.fn().mockResolvedValue({
+			ok: true,
+			action: 'reset',
+			modelKey: 'claude-opus-4-6',
+			profile: null,
+			previousProfile: { promptWeight: 'lean' },
+			removed: true,
+			updatedAt: '2026-12-10T00:00:00.000Z',
+		} satisfies CrewModelProfileMutationReceipt),
 		onStateChanged: vi.fn((cb: (delta: CrewStateDelta) => void) => {
 			stateCb = cb;
 			return unsubState;
@@ -449,6 +545,14 @@ describe('crewStore', () => {
 			selectedPeerId: null,
 			federationSnapshot: null,
 			federationLoading: false,
+			modelEfficacy: null,
+			modelEfficacyLoading: false,
+			modelEfficacyError: null,
+			modelEfficacyLens: 'domain',
+			modelEfficacyHorizon: 'all',
+			modelEfficacyGroupVersions: true,
+			modelEfficacySubView: 'profiles',
+			modelProfileSaving: false,
 		});
 	});
 
@@ -960,5 +1064,116 @@ describe('crewStore', () => {
 		expect(bridge.getDossier).toHaveBeenCalledTimes(1);
 		expect(bridge.listPushbacks).toHaveBeenCalledTimes(1);
 		expect(bridge.getMeter).toHaveBeenCalledTimes(1);
+	});
+
+	it('ME-02-02: guards loadModelEfficacy with monotonic sequence checks, reloads on workspace scope/hash changes when activeTab=models, and handles profile mutations & errors', async () => {
+		const { bridge } = createMockCrewBridge();
+		(window as unknown as { maestro: { crew: typeof bridge } }).maestro = { crew: bridge };
+
+		// 1. Default Model Efficacy state & activeTab='models'
+		useCrewStore.getState().setActiveTab('models');
+		expect(useCrewStore.getState().activeTab).toBe('models');
+		expect(useCrewStore.getState().modelEfficacyLens).toBe('domain');
+		expect(useCrewStore.getState().modelEfficacyHorizon).toBe('all');
+		expect(useCrewStore.getState().modelEfficacyGroupVersions).toBe(true);
+		expect(useCrewStore.getState().modelEfficacySubView).toBe('profiles');
+
+		// 2. Monotonic sequence guard: stale slow lens reply cannot overwrite newer taskShape reply
+		let resolveOld!: (r: CrewModelEfficacyReport) => void;
+		let resolveNew!: (r: CrewModelEfficacyReport) => void;
+		bridge.getModelEfficacy
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewModelEfficacyReport>((r) => {
+						resolveOld = r;
+					})
+			)
+			.mockImplementationOnce(
+				() =>
+					new Promise<CrewModelEfficacyReport>((r) => {
+						resolveNew = r;
+					})
+			);
+
+		const pOld = useCrewStore.getState().loadModelEfficacy({ lens: 'domain', horizon: '1w' });
+		const pNew = useCrewStore
+			.getState()
+			.loadModelEfficacy({ lens: 'taskShape', horizon: '1m', groupVersions: false });
+
+		resolveNew(
+			makeModelEfficacyReport({
+				lens: 'taskShape',
+				horizon: '1m',
+				groupVersions: false,
+				totalRuns: 42,
+			})
+		);
+		await pNew;
+		resolveOld(makeModelEfficacyReport({ lens: 'domain', horizon: '1w', totalRuns: 3 }));
+		await pOld;
+
+		expect(useCrewStore.getState().modelEfficacy?.lens).toBe('taskShape');
+		expect(useCrewStore.getState().modelEfficacy?.totalRuns).toBe(42);
+		expect(useCrewStore.getState().modelEfficacyLens).toBe('taskShape');
+		expect(useCrewStore.getState().modelEfficacyHorizon).toBe('1m');
+		expect(useCrewStore.getState().modelEfficacyGroupVersions).toBe(false);
+		expect(useCrewStore.getState().modelEfficacyLoading).toBe(false);
+
+		// 3. Changing workspaceScope and workspaceHash while activeTab='models' reloads modelEfficacy
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.getState().setWorkspaceScope('all');
+		expect(bridge.getModelEfficacy).toHaveBeenCalledWith(
+			expect.objectContaining({ workspaceScope: 'all' })
+		);
+
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.getState().setWorkspaceHash('ws-2');
+		expect(bridge.getModelEfficacy).toHaveBeenCalledWith(
+			expect.objectContaining({ workspaceHash: 'ws-2' })
+		);
+
+		// Changing workspaceScope while on another tab clears modelEfficacy without fetching
+		useCrewStore.getState().setActiveTab('stage');
+		bridge.getModelEfficacy.mockClear();
+		useCrewStore.getState().setWorkspaceScope('current');
+		expect(useCrewStore.getState().modelEfficacy).toBeNull();
+		expect(bridge.getModelEfficacy).not.toHaveBeenCalled();
+
+		// 4. updateModelProfile & resetModelProfile refresh modelEfficacy and surface structured errors
+		useCrewStore.getState().setActiveTab('models');
+		bridge.getModelEfficacy.mockClear();
+		const updated = await useCrewStore.getState().updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { promptWeight: 'lean' },
+		});
+		expect(updated.ok).toBe(true);
+		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+
+		bridge.getModelEfficacy.mockClear();
+		const resetRes = await useCrewStore.getState().resetModelProfile('claude-opus-4-6');
+		expect(resetRes.ok).toBe(true);
+		expect(resetRes.previousProfile).toEqual({ promptWeight: 'lean' });
+		expect(bridge.getModelEfficacy).toHaveBeenCalledTimes(1);
+
+		// Rejected IPC returns structured { ok: false, error } without throwing
+		bridge.updateModelProfile.mockRejectedValueOnce(
+			new Error("Error invoking remote method 'crew:model-profile-update': Error: invalid patch")
+		);
+		const failedUpdate = await useCrewStore.getState().updateModelProfile({
+			modelKey: 'claude-opus-4-6',
+			patch: { promptWeight: 'lean' },
+		});
+		expect(failedUpdate.ok).toBe(false);
+		expect(failedUpdate.error).toBe('invalid patch');
+		expect(useCrewStore.getState().modelEfficacyError).toBe('invalid patch');
+		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
+
+		bridge.resetModelProfile.mockRejectedValueOnce(new Error('disk readonly'));
+		const failedReset = await useCrewStore.getState().resetModelProfile('claude-opus-4-6');
+		expect(failedReset.ok).toBe(false);
+		expect(failedReset.error).toBe('disk readonly');
+		expect(useCrewStore.getState().modelEfficacyError).toBe('disk readonly');
+		expect(useCrewStore.getState().modelProfileSaving).toBe(false);
 	});
 });

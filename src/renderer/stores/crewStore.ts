@@ -9,6 +9,7 @@
 
 import { create } from 'zustand';
 import type {
+	CrewAnalyticsHorizon,
 	CrewBanterEvent,
 	CrewBanterKind,
 	CrewChaosDrillReport,
@@ -19,6 +20,11 @@ import type {
 	CrewGraphModel,
 	CrewLocalInferenceProbeResult,
 	CrewMeterSnapshot,
+	CrewModelEfficacyLens,
+	CrewModelEfficacyReport,
+	CrewModelEfficacySubView,
+	CrewModelProfileMutationReceipt,
+	CrewModelProfilePatchRequest,
 	CrewPersonaProfile,
 	CrewPostureConfig,
 	CrewPushbackItem,
@@ -43,6 +49,7 @@ import type {
 	CrewDossierExportResult,
 	CrewDraftSquadRequest,
 	CrewLocalInferenceProbeRequest,
+	CrewModelEfficacyRequest,
 	CrewPostureSetRequest,
 	CrewSettingsPatch,
 	CrewSetupUpdateOptions,
@@ -52,7 +59,7 @@ import { CREW_BUILTIN_PERSONA_CATALOG } from '../../shared/crew/constants';
 import type { ModalPosition } from '../utils/modalSizing';
 import { safeStorageGet, safeStorageSet } from '../utils/safeLocalStorage';
 
-export type CrewModalTab = 'stage' | 'roster' | 'watercooler';
+export type CrewModalTab = 'stage' | 'roster' | 'models' | 'watercooler';
 export type CrewDiagramView = 'sequence' | 'activity';
 export type CrewChoreographyLayout = 'atelier' | 'pneumatic' | 'score' | 'diorama';
 
@@ -81,6 +88,7 @@ let snapshotReqSeq = 0;
 let taskGraphReqSeq = 0;
 let dossierReqSeq = 0;
 let federationPeerReqSeq = 0;
+let modelEfficacySeq = 0;
 
 function isCrewChoreographyLayout(value: unknown): value is CrewChoreographyLayout {
 	return (
@@ -916,6 +924,16 @@ export interface CrewStoreState {
 	federationSnapshot: CrewFederationPeerSnapshot | null;
 	federationLoading: boolean;
 
+	// Model Efficacy analytics & desktop-only harness profile overrides (CREW-ME-02)
+	modelEfficacy: CrewModelEfficacyReport | null;
+	modelEfficacyLoading: boolean;
+	modelEfficacyError: string | null;
+	modelEfficacyLens: CrewModelEfficacyLens;
+	modelEfficacyHorizon: CrewAnalyticsHorizon;
+	modelEfficacyGroupVersions: boolean;
+	modelEfficacySubView: CrewModelEfficacySubView;
+	modelProfileSaving: boolean;
+
 	// Phase 6 Control Loop & Watchdog actions
 	requestDraftSquad: (req: CrewDraftSquadRequest) => Promise<CrewSquadDraft | null>;
 	setActiveDraft: (draft: CrewSquadDraft | null) => void;
@@ -932,6 +950,19 @@ export interface CrewStoreState {
 	// Phase 9 Federation mirror read-only actions
 	loadFederationPeers: () => Promise<CrewFederationPeerSummary[]>;
 	selectFederationPeer: (peerId: string | null) => Promise<CrewFederationPeerSnapshot | null>;
+
+	// Model Efficacy actions (CREW-ME-02)
+	setModelEfficacyLens: (lens: CrewModelEfficacyLens) => void;
+	setModelEfficacyHorizon: (horizon: CrewAnalyticsHorizon) => void;
+	setModelEfficacyGroupVersions: (groupVersions: boolean) => void;
+	setModelEfficacySubView: (subView: CrewModelEfficacySubView) => void;
+	loadModelEfficacy: (
+		overrides?: Partial<CrewModelEfficacyRequest>
+	) => Promise<CrewModelEfficacyReport | null>;
+	updateModelProfile: (
+		req: CrewModelProfilePatchRequest
+	) => Promise<CrewModelProfileMutationReceipt>;
+	resetModelProfile: (modelKey: string) => Promise<CrewModelProfileMutationReceipt>;
 
 	// Event bridge
 	handleStateDelta: (delta: CrewStateDelta) => void;
@@ -1012,6 +1043,15 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 	federationSnapshot: null,
 	federationLoading: false,
 
+	modelEfficacy: null,
+	modelEfficacyLoading: false,
+	modelEfficacyError: null,
+	modelEfficacyLens: 'domain',
+	modelEfficacyHorizon: 'all',
+	modelEfficacyGroupVersions: true,
+	modelEfficacySubView: 'profiles',
+	modelProfileSaving: false,
+
 	setActiveTab: (tab) => set({ activeTab: tab }),
 
 	setSelectedLiveSessionId: (sessionId) => set({ selectedLiveSessionId: sessionId }),
@@ -1068,6 +1108,7 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		const prev = get();
 		taskGraphReqSeq += 1;
 		dossierReqSeq += 1;
+		modelEfficacySeq += 1;
 		set({
 			workspaceScope: scope,
 			selectedNodeId: null,
@@ -1079,6 +1120,8 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			dossierError: null,
 			pushbacks: [],
 			meterSnapshot: null,
+			modelEfficacy: prev.activeTab === 'models' ? prev.modelEfficacy : null,
+			modelEfficacyError: null,
 		});
 		void get().loadSnapshot({ preserveScope: true });
 		const state = get();
@@ -1086,13 +1129,25 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		if (dossierId) {
 			void get().loadDossier(dossierId);
 		}
+		if (state.activeTab === 'models') {
+			void get().loadModelEfficacy();
+		}
 		void get().loadPushbacks();
 		void get().loadMeter();
 	},
 
 	setWorkspaceHash: (hash) => {
 		if (get().workspaceHash === hash) return;
-		set({ workspaceHash: hash });
+		const activeTab = get().activeTab;
+		modelEfficacySeq += 1;
+		set((prev) => ({
+			workspaceHash: hash,
+			modelEfficacy: activeTab === 'models' ? prev.modelEfficacy : null,
+			modelEfficacyError: null,
+		}));
+		if (activeTab === 'models') {
+			void get().loadModelEfficacy();
+		}
 	},
 
 	setSanitizedShareMode: (enabled) => {
@@ -1573,6 +1628,9 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 		try {
 			await bridge.refresh();
 			await get().loadSnapshot();
+			if (get().activeTab === 'models') {
+				await get().loadModelEfficacy();
+			}
 		} catch (err) {
 			set({
 				loading: false,
@@ -1598,6 +1656,9 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			const dossierId = state.dossierModalPersonaId ?? state.selectedPersonaId;
 			if (dossierId) {
 				void state.loadDossier(dossierId);
+			}
+			if (state.activeTab === 'models') {
+				void state.loadModelEfficacy();
 			}
 			void state.loadPushbacks();
 			void state.loadMeter();
@@ -1944,6 +2005,159 @@ export const useCrewStore = create<CrewStoreState>((set, get) => ({
 			if (reqSeq !== federationPeerReqSeq) return get().federationSnapshot;
 			set({ federationLoading: false });
 			return get().federationSnapshot;
+		}
+	},
+
+	setModelEfficacyLens: (lens) => {
+		set({ modelEfficacyLens: lens });
+		void get().loadModelEfficacy({ lens });
+	},
+
+	setModelEfficacyHorizon: (horizon) => {
+		set({ modelEfficacyHorizon: horizon });
+		void get().loadModelEfficacy({ horizon });
+	},
+
+	setModelEfficacyGroupVersions: (groupVersions) => {
+		set({ modelEfficacyGroupVersions: groupVersions });
+		void get().loadModelEfficacy({ groupVersions });
+	},
+
+	setModelEfficacySubView: (subView) => set({ modelEfficacySubView: subView }),
+
+	loadModelEfficacy: async (overrides) => {
+		const reqSeq = ++modelEfficacySeq;
+		const state = get();
+		const lens = overrides?.lens ?? state.modelEfficacyLens;
+		const horizon = overrides?.horizon ?? state.modelEfficacyHorizon;
+		const groupVersions = overrides?.groupVersions ?? state.modelEfficacyGroupVersions;
+		const workspaceScope = overrides?.workspaceScope ?? state.workspaceScope;
+		const workspaceHash =
+			overrides && 'workspaceHash' in overrides ? overrides.workspaceHash : state.workspaceHash;
+
+		set({
+			modelEfficacyLens: lens,
+			modelEfficacyHorizon: horizon,
+			modelEfficacyGroupVersions: groupVersions,
+			modelEfficacyLoading: true,
+			modelEfficacyError: null,
+		});
+
+		const bridge = getCrewBridge();
+		if (!bridge?.getModelEfficacy) {
+			if (reqSeq === modelEfficacySeq) {
+				set({ modelEfficacyLoading: false });
+			}
+			return null;
+		}
+
+		try {
+			const report = await bridge.getModelEfficacy({
+				...overrides,
+				lens,
+				horizon,
+				groupVersions,
+				workspaceScope,
+				workspaceHash,
+			});
+			if (reqSeq !== modelEfficacySeq) return get().modelEfficacy;
+			set({
+				modelEfficacy: report,
+				modelEfficacyLoading: false,
+				modelEfficacyError: null,
+			});
+			return report;
+		} catch (err) {
+			if (reqSeq !== modelEfficacySeq) return null;
+			set({
+				modelEfficacyLoading: false,
+				modelEfficacyError: formatSetupIpcError(err),
+			});
+			return null;
+		}
+	},
+
+	updateModelProfile: async (req) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.updateModelProfile) {
+			const error = 'Model profile updates are only available on desktop.';
+			set({ modelProfileSaving: false, modelEfficacyError: error });
+			return {
+				ok: false,
+				action: 'update',
+				modelKey: req.modelKey,
+				profile: null,
+				previousProfile: null,
+				updatedAt: new Date().toISOString(),
+				error,
+			};
+		}
+		set({ modelProfileSaving: true, modelEfficacyError: null });
+		try {
+			const receipt = await bridge.updateModelProfile(req);
+			set({
+				modelProfileSaving: false,
+				modelEfficacyError: receipt.ok ? null : (receipt.error ?? null),
+			});
+			if (receipt.ok) {
+				await get().loadModelEfficacy();
+			}
+			return receipt;
+		} catch (err) {
+			const error = formatSetupIpcError(err);
+			set({ modelProfileSaving: false, modelEfficacyError: error });
+			return {
+				ok: false,
+				action: 'update',
+				modelKey: req.modelKey,
+				profile: null,
+				previousProfile: null,
+				updatedAt: new Date().toISOString(),
+				error,
+			};
+		}
+	},
+
+	resetModelProfile: async (modelKey) => {
+		const bridge = getCrewBridge();
+		if (!bridge?.resetModelProfile) {
+			const error = 'Model profile resets are only available on desktop.';
+			set({ modelProfileSaving: false, modelEfficacyError: error });
+			return {
+				ok: false,
+				action: 'reset',
+				modelKey,
+				profile: null,
+				previousProfile: null,
+				removed: false,
+				updatedAt: new Date().toISOString(),
+				error,
+			};
+		}
+		set({ modelProfileSaving: true, modelEfficacyError: null });
+		try {
+			const receipt = await bridge.resetModelProfile(modelKey);
+			set({
+				modelProfileSaving: false,
+				modelEfficacyError: receipt.ok ? null : (receipt.error ?? null),
+			});
+			if (receipt.ok) {
+				await get().loadModelEfficacy();
+			}
+			return receipt;
+		} catch (err) {
+			const error = formatSetupIpcError(err);
+			set({ modelProfileSaving: false, modelEfficacyError: error });
+			return {
+				ok: false,
+				action: 'reset',
+				modelKey,
+				profile: null,
+				previousProfile: null,
+				removed: false,
+				updatedAt: new Date().toISOString(),
+				error,
+			};
 		}
 	},
 

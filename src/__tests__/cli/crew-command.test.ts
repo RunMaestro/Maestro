@@ -1343,4 +1343,227 @@ describe('CP-04-03: maestro-cli crew command tree & Encore hiding', () => {
 		expect(updatedHuman).toContain('localInference.endpoint: http://localhost:11434');
 		expect(updatedHuman).toContain('localInference.model: llama3.2');
 	});
+
+	it('ME-02-02: supports crew models summary/profile-set/profile-reset and enforces agent blocklist online & offline', async () => {
+		const crewConfigDir = path.join(tmpDir, 'crew-models-config');
+		const telemetryDir = path.join(crewConfigDir, 'telemetry');
+		fs.mkdirSync(telemetryDir, { recursive: true });
+		const nowIso = new Date(Date.now() - 3_600_000).toISOString();
+		fs.writeFileSync(
+			path.join(telemetryDir, 'model-runs.json'),
+			JSON.stringify(
+				{
+					runs: [
+						{
+							run_id: 'cli-m-1',
+							recorded_at: nowIso,
+							model_id: 'claude-opus-4-6',
+							model_family: 'claude',
+							model_version: '4.6',
+							provider: 'anthropic',
+							tier: 'flagship',
+							harness: 'claude-code',
+							task_type: 'single-slice-bugfix',
+							topology: 'single-freehand',
+							prompt_weight: 'lean',
+							slice_count: 1,
+							success: 1,
+							first_pass: 1,
+							score: 94,
+							checks_passed: 8,
+							checks_total: 8,
+							vvu: 9.0,
+							retries: 0,
+							rejections: 0,
+							wall_clock_ms: 42_000,
+							input_tokens: 10_000,
+							output_tokens: 1_500,
+							cached_tokens: 2_000,
+							cost_usd: 0.35,
+							pricing_known: 1,
+							tokens_known: 1,
+							outcome: 'passed',
+							timed_out: 0,
+							work_domain: 'software-dev',
+							notes: 'clean single slice run',
+						},
+						{
+							run_id: 'cli-m-2',
+							recorded_at: nowIso,
+							model_id: 'claude-opus-4-6',
+							model_family: 'claude',
+							model_version: '4.6-rc1',
+							provider: 'anthropic',
+							tier: 'flagship',
+							harness: 'claude-code',
+							task_type: 'security-audit',
+							topology: 'flashmob-guided',
+							prompt_weight: 'guided',
+							slice_count: 3,
+							success: 0,
+							first_pass: 0,
+							score: 40,
+							checks_passed: 2,
+							checks_total: 5,
+							vvu: 0,
+							retries: 2,
+							rejections: 1,
+							wall_clock_ms: 190_000,
+							input_tokens: 18_000,
+							output_tokens: 3_000,
+							cached_tokens: 1_000,
+							cost_usd: 0.65,
+							pricing_known: 1,
+							tokens_known: 1,
+							outcome: 'failed',
+							timed_out: 0,
+							work_domain: 'security',
+							notes: 'missed edge case',
+						},
+					],
+				},
+				null,
+				2
+			)
+		);
+
+		const origCrewConfigDir = process.env.CREW_CONFIG_DIR;
+		process.env.CREW_CONFIG_DIR = crewConfigDir;
+		try {
+			// 1. Default `crew models` and explicit `crew models summary`
+			const humanOut = await runCli(['crew', 'models']);
+			expect(humanOut).toContain('Crew Model Efficacy (domain');
+			expect(humanOut).toContain('claude-opus-4-6');
+			expect(humanOut).toContain('Verified Pass %');
+			expect(humanOut).toContain('Good At');
+			expect(humanOut).toContain('Weak At');
+
+			const summaryJson = JSON.parse(
+				await runCli([
+					'crew',
+					'models',
+					'summary',
+					'--lens',
+					'taskShape',
+					'--horizon',
+					'1m',
+					'--split-versions',
+					'--json',
+				])
+			) as {
+				lens: string;
+				horizon: string;
+				groupVersions: boolean;
+				modelsTracked: number;
+			};
+			expect(summaryJson.lens).toBe('taskShape');
+			expect(summaryJson.horizon).toBe('1m');
+			expect(summaryJson.groupVersions).toBe(false);
+			expect(summaryJson.modelsTracked).toBe(2);
+
+			// 2. Human CLI can set and reset model profiles
+			const setRes = JSON.parse(
+				await runCli([
+					'crew',
+					'models',
+					'profile-set',
+					'claude-opus-4-6',
+					'--prompt-weight',
+					'lean',
+					'--prefer-single-below',
+					'3',
+					'--board-ceremony',
+					'minimal',
+					'--mcp-tools',
+					'off',
+					'--verifier-ratio',
+					'2',
+					'--preferred-verifier',
+					'openai',
+					'--max-slices',
+					'4',
+					'--effort',
+					'high',
+					'--json',
+				])
+			) as { ok: boolean; modelKey: string; profile: Record<string, unknown> };
+			expect(setRes.ok).toBe(true);
+			expect(setRes.modelKey).toBe('claude-opus-4-6');
+			expect(setRes.profile).toMatchObject({
+				promptWeight: 'lean',
+				preferSingleBelowSlices: 3,
+				boardCeremony: 'minimal',
+				mcpTools: 'off',
+				verifierRatio: 2,
+				preferredVerifierProvider: 'openai',
+				maxSlicesPerWave: 4,
+				effort: 'high',
+			});
+
+			const afterSet = JSON.parse(await runCli(['crew', 'models', '--json'])) as {
+				userProfiles: Record<string, Record<string, unknown>>;
+			};
+			expect(afterSet.userProfiles['claude-opus-4-6']?.promptWeight).toBe('lean');
+
+			const resetRes = JSON.parse(
+				await runCli(['crew', 'models', 'profile-reset', 'claude-opus-4-6', '--json'])
+			) as { ok: boolean; removed: boolean };
+			expect(resetRes.ok).toBe(true);
+			expect(resetRes.removed).toBe(true);
+
+			// 3. Agent-spawned callers are blocked on BOTH offline and online paths (POLICY_DENIED)
+			process.env[CALLER_AGENT_ID_ENV_VAR] = 'agent-models-guard';
+			for (const argv of [
+				['crew', 'models', 'profile-set', 'claude-opus-4-6', '--prompt-weight', 'lean', '--json'],
+				['crew', 'models', 'profile-reset', 'claude-opus-4-6', '--json'],
+			]) {
+				let caught: unknown = null;
+				try {
+					await runCli(argv);
+				} catch (err) {
+					caught = err;
+				}
+				expect(caught).toBeInstanceOf(ProcessExitError);
+				const payload = JSON.parse(stdoutLines.join('\n') || stderrLines.join('\n')) as {
+					code?: string;
+					error?: string;
+				};
+				expect(payload.code).toBe('POLICY_DENIED');
+				expect(payload.error).toMatch(/POLICY_DENIED/);
+			}
+
+			// Online WS mock must NOT even be contacted for blocked agent mutations
+			const sendCommand = vi.fn();
+			withMaestroClientMock.mockImplementation(async (fn: (c: unknown) => Promise<unknown>) =>
+				fn({ sendCommand })
+			);
+			await expect(
+				runCli([
+					'crew',
+					'models',
+					'profile-set',
+					'claude-opus-4-6',
+					'--prompt-weight',
+					'guided',
+					'--json',
+				])
+			).rejects.toBeInstanceOf(ProcessExitError);
+			expect(sendCommand).not.toHaveBeenCalled();
+
+			// Read-only `crew models` still succeeds for agent callers offline
+			withMaestroClientMock.mockRejectedValue(
+				new MaestroNotRunningError('no-discovery-file', 'Maestro is not running')
+			);
+			const agentRead = JSON.parse(await runCli(['crew', 'models', '--json'])) as {
+				totalRuns: number;
+			};
+			expect(agentRead.totalRuns).toBe(2);
+		} finally {
+			if (origCrewConfigDir === undefined) {
+				delete process.env.CREW_CONFIG_DIR;
+			} else {
+				process.env.CREW_CONFIG_DIR = origCrewConfigDir;
+			}
+		}
+	});
 });

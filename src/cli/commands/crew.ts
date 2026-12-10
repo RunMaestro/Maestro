@@ -37,6 +37,7 @@ import {
 	type CrewFederationSnapshotRequest,
 	type CrewHighlightsRequest,
 	type CrewMeterRequest,
+	type CrewModelEfficacyRequest,
 	type CrewPersonaPackToggleRequest,
 	type CrewPostureGetRequest,
 	type CrewPostureSetRequest,
@@ -59,13 +60,25 @@ import {
 	type CrewYearbookRequest,
 } from '../../shared/crew/ipc';
 import {
+	CREW_MODEL_BOARD_CEREMONIES,
+	CREW_MODEL_EFFORTS,
+	CREW_MODEL_MCP_MODES,
+	CREW_MODEL_PROMPT_WEIGHTS,
+	CREW_MODEL_VERIFIER_PROVIDERS,
 	CREW_REVIEW_EXPORT_FORMATS,
 	CREW_SETUP_PRESETS,
 	CREW_YEARBOOK_EXPORT_FORMATS,
 	CREW_YEARBOOK_HORIZONS,
+	isCrewModelBoardCeremony,
+	isCrewModelEffort,
+	isCrewModelMcpMode,
+	isCrewModelPromptWeight,
+	isCrewModelVerifierProvider,
 	isCrewPostureAutonomyLevel,
 	isCrewRigorLevel,
 	isCrewSquadDraftPreset,
+	isValidCrewModelKey,
+	MAX_MODEL_CUSTOM_GUIDANCE_CHARS,
 	normalizeCrewPostureAutonomy,
 } from '../../shared/crew/constants';
 import type {
@@ -86,6 +99,11 @@ import type {
 	CrewLocalInferenceConfig,
 	CrewLocalInferenceProtocol,
 	CrewMeterSnapshot,
+	CrewModelEfficacyLens,
+	CrewModelEfficacyReport,
+	CrewModelProfileConfig,
+	CrewModelProfileMutationReceipt,
+	CrewModelProfilePatchRequest,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
@@ -560,9 +578,13 @@ export async function runOfflineCrewAction<T>(
 					params as unknown as CrewFederationSnapshotRequest
 				)) as T;
 			case 'modelEfficacy':
+				return service.getModelEfficacyReport(params as unknown as CrewModelEfficacyRequest) as T;
 			case 'modelProfileUpdate':
+				return service.updateModelProfile(params as unknown as CrewModelProfilePatchRequest) as T;
 			case 'modelProfileReset':
-				throw new Error(`Crew action "${action}" is not yet wired in offline CLI mode`);
+				return service.resetModelProfile(
+					typeof params.modelKey === 'string' ? params.modelKey : ''
+				) as T;
 		}
 	} finally {
 		service.stopAll();
@@ -574,6 +596,16 @@ async function callCrew<T>(
 	params: Record<string, unknown>,
 	options: { json?: boolean; explicitWorkspaceRoot?: string }
 ): Promise<T> {
+	// Floor #6 & CREW-ME-02: Enforce agent-spawned caller blocklist on BOTH online and offline paths.
+	if (OFFLINE_AGENT_BLOCKED_ACTIONS.has(action) && isAgentSubprocessCaller(process.env)) {
+		fail(
+			`POLICY_DENIED: Agent-spawned callers cannot invoke Crew ${action}`,
+			options,
+			ExitCode.GeneralError,
+			{ code: 'POLICY_DENIED' }
+		);
+	}
+
 	try {
 		const reply = await withMaestroClient((client) =>
 			client.sendCommand<CrewWsResultEnvelope<T>>(
@@ -2288,6 +2320,54 @@ export function registerCrewCommands(
 		.option('--json', 'Output structured JSON')
 		.action((packId: string, options) => crewPackOptOut(packId, options));
 
+	// Model Efficacy Analytics & Harness Profile Overrides (CREW-ME-02)
+	const modelsCmd = crewCmd
+		.command('models')
+		.description('Inspect $0 local Model Efficacy analytics and manage harness profile overrides');
+
+	addScopeOptions(
+		modelsCmd
+			.command('summary', { isDefault: true })
+			.description(
+				'Show per-model Strengths, Weaknesses, Verified Pass %, Median Speed, Cost/Pass & Tuning'
+			)
+			.option('--lens <lens>', 'Grouping lens: domain | taskShape', 'domain')
+			.option('--horizon <horizon>', 'Horizon: 1w | 1m | 1q | 1y | all', 'all')
+			.option('--split-versions', 'Split rows by model version instead of grouping versions')
+			.option('--enclave <id>', 'Restrict query to a specific regulated enclave compartment')
+	).action((options) => crewModelsSummary(options));
+
+	modelsCmd
+		.command('profile-set <model-key>')
+		.description(
+			'Atomically update a harness tuning override in $CREW_CONFIG_DIR/model-profiles.json'
+		)
+		.option('--prompt-weight <weight>', `Prompt weight: ${CREW_MODEL_PROMPT_WEIGHTS.join(' | ')}`)
+		.option('--prefer-single-below <n>', 'Prefer single-agent below slice count (integer 0..12)')
+		.option(
+			'--board-ceremony <mode>',
+			`Board ceremony mode: ${CREW_MODEL_BOARD_CEREMONIES.join(' | ')}`
+		)
+		.option('--mcp-tools <mode>', `MCP tool mode: ${CREW_MODEL_MCP_MODES.join(' | ')}`)
+		.option('--verifier-ratio <n>', 'Verifier-to-worker ratio (integer 1..8)')
+		.option(
+			'--preferred-verifier <provider>',
+			`Preferred verifier provider: ${CREW_MODEL_VERIFIER_PROVIDERS.join(' | ')}`
+		)
+		.option('--max-slices <n>', 'Max slices per wave (integer 1..16)')
+		.option('--effort <level>', `Reasoning effort: ${CREW_MODEL_EFFORTS.join(' | ')} | none`)
+		.option('--custom-guidance <text>', 'Optional custom guidance note (<= 240 chars)')
+		.option('--json', 'Output structured JSON')
+		.action((modelKey: string, options) => crewModelsProfileSet(modelKey, options));
+
+	modelsCmd
+		.command('profile-reset <model-key>')
+		.description(
+			'Atomically remove a custom harness tuning override from $CREW_CONFIG_DIR/model-profiles.json'
+		)
+		.option('--json', 'Output structured JSON')
+		.action((modelKey: string, options) => crewModelsProfileReset(modelKey, options));
+
 	return crewCmd;
 }
 
@@ -3228,5 +3308,317 @@ export async function crewPackOptOut(packId: string, options: { json?: boolean }
 	}
 	console.log(
 		`Opted out Crew persona pack "${summary.packId}" (${summary.provenanceBadge}, active=${summary.active}).`
+	);
+}
+
+// ---------------------------------------------------------------------------
+// Model Efficacy Analytics & Harness Profile Override Handlers (CREW-ME-02)
+// ---------------------------------------------------------------------------
+
+function normalizeModelEfficacyLens(
+	raw: string | undefined,
+	options: { json?: boolean }
+): CrewModelEfficacyLens {
+	if (!raw) return 'domain';
+	const key = raw.trim().toLowerCase();
+	if (key === 'domain') return 'domain';
+	if (key === 'taskshape' || key === 'task-shape' || key === 'task_shape') return 'taskShape';
+	fail(`Invalid --lens "${raw}". Use domain or taskShape.`, options, ExitCode.InvalidUsage);
+}
+
+function parseBoundedIntOption(
+	raw: string | undefined,
+	flag: string,
+	min: number,
+	max: number,
+	options: { json?: boolean }
+): number | undefined {
+	if (raw === undefined) return undefined;
+	const trimmed = String(raw).trim();
+	if (!/^-?\d+$/.test(trimmed)) {
+		fail(
+			`Invalid ${flag} "${raw}". Expected integer ${min}..${max}.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	const num = Number.parseInt(trimmed, 10);
+	if (!Number.isInteger(num) || num < min || num > max) {
+		fail(
+			`Invalid ${flag} "${raw}". Expected integer ${min}..${max}.`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+	return num;
+}
+
+function formatModelSpeedMs(ms: number): string {
+	if (!Number.isFinite(ms) || ms <= 0) return '--';
+	const sec = ms / 1000;
+	return sec >= 120 ? `${(sec / 60).toFixed(1)}m` : `${Math.round(sec)}s`;
+}
+
+export async function crewModelsSummary(
+	options: CrewCommonOptions & {
+		lens?: string;
+		horizon?: string;
+		splitVersions?: boolean;
+		enclave?: string;
+	}
+): Promise<void> {
+	const ws = resolveWorkspaceFilter(options);
+	const lens = normalizeModelEfficacyLens(options.lens, options);
+	const horizon = normalizeAnalyticsHorizon(options.horizon ?? 'all', options);
+	const groupVersions = options.splitVersions !== true;
+
+	const report = await callCrew<CrewModelEfficacyReport>(
+		'modelEfficacy',
+		{
+			lens,
+			horizon,
+			groupVersions,
+			workspaceHash: ws.workspaceHash,
+			workspaceScope: ws.workspaceScope,
+			allWorkspaces: options.allWorkspaces === true,
+			...(options.enclave ? { enclaveId: options.enclave.trim() } : {}),
+		},
+		{ json: options.json, explicitWorkspaceRoot: ws.explicitWorkspaceRoot }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(report, null, 2));
+		return;
+	}
+
+	console.log(
+		`Crew Model Efficacy (${report.lens}, horizon=${report.horizon}, scope=${report.workspaceScope}, versions=${report.groupVersions ? 'grouped' : 'split'}, runs=${report.totalRuns}, models=${report.modelsTracked})`
+	);
+	if (report.enclaveNotice) {
+		console.log(`Notice: ${report.enclaveNotice}`);
+	}
+	if (report.byModel.length === 0) {
+		console.log('No model efficacy runs recorded for this scope/horizon.');
+		return;
+	}
+
+	const rows = report.byModel.map((m) => [
+		m.key,
+		String(m.overall.n),
+		`${Math.round(m.overall.passRate)}% (${m.overall.passes}/${m.overall.n})`,
+		formatModelSpeedMs(m.overall.medianMs),
+		m.overall.costPerPass !== null ? `$${m.overall.costPerPass.toFixed(2)}` : '--',
+		m.strengths
+			.slice(0, 2)
+			.map((s) => `${s.bucketShort} (${s.score})`)
+			.join(', ') || '--',
+		m.weaknesses
+			.slice(0, 2)
+			.map((w) => `${w.bucketShort} (${w.score})`)
+			.join(', ') || '--',
+	]);
+
+	console.log(
+		formatTextTable(
+			['Model', 'Runs', 'Verified Pass %', 'Median Speed', 'Cost/Pass', 'Good At', 'Weak At'],
+			rows,
+			{ maxWidth: terminalWidth() }
+		)
+	);
+
+	if (report.recommendations.length > 0) {
+		console.log(`\nTuning Recommendations (${report.recommendations.length}):`);
+		for (const rec of report.recommendations) {
+			console.log(`- ${rec.modelId} [${rec.taskType}] (n=${rec.sampleN}): ${rec.evidence}`);
+		}
+	}
+
+	if (report.warnings.length > 0) {
+		console.log('\nWarnings:');
+		for (const warning of report.warnings) {
+			console.log(`- ${warning}`);
+		}
+	}
+}
+
+export async function crewModelsProfileSet(
+	modelKey: string,
+	options: {
+		promptWeight?: string;
+		preferSingleBelow?: string;
+		boardCeremony?: string;
+		mcpTools?: string;
+		verifierRatio?: string;
+		preferredVerifier?: string;
+		maxSlices?: string;
+		effort?: string;
+		customGuidance?: string;
+		json?: boolean;
+	}
+): Promise<void> {
+	const cleanKey = modelKey.trim().toLowerCase();
+	if (!isValidCrewModelKey(cleanKey)) {
+		fail(
+			`Invalid model key "${modelKey}". Expected lowercase alphanumeric/._:/- identifier (1..64 chars).`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>> = {};
+
+	if (options.promptWeight !== undefined) {
+		const pw = options.promptWeight.trim().toLowerCase();
+		if (!isCrewModelPromptWeight(pw)) {
+			fail(
+				`Invalid --prompt-weight "${options.promptWeight}". Use ${CREW_MODEL_PROMPT_WEIGHTS.join(', ')}.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		patch.promptWeight = pw;
+	}
+
+	const preferSingle = parseBoundedIntOption(
+		options.preferSingleBelow,
+		'--prefer-single-below',
+		0,
+		12,
+		options
+	);
+	if (preferSingle !== undefined) {
+		patch.preferSingleBelowSlices = preferSingle;
+	}
+
+	if (options.boardCeremony !== undefined) {
+		const bc = options.boardCeremony.trim().toLowerCase();
+		if (!isCrewModelBoardCeremony(bc)) {
+			fail(
+				`Invalid --board-ceremony "${options.boardCeremony}". Use ${CREW_MODEL_BOARD_CEREMONIES.join(', ')}.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		patch.boardCeremony = bc;
+	}
+
+	if (options.mcpTools !== undefined) {
+		const mode = options.mcpTools.trim().toLowerCase();
+		if (!isCrewModelMcpMode(mode)) {
+			fail(
+				`Invalid --mcp-tools "${options.mcpTools}". Use ${CREW_MODEL_MCP_MODES.join(', ')}.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		patch.mcpTools = mode;
+	}
+
+	const verifierRatio = parseBoundedIntOption(
+		options.verifierRatio,
+		'--verifier-ratio',
+		1,
+		8,
+		options
+	);
+	if (verifierRatio !== undefined) {
+		patch.verifierRatio = verifierRatio;
+	}
+
+	if (options.preferredVerifier !== undefined) {
+		const provider = options.preferredVerifier.trim().toLowerCase();
+		if (!isCrewModelVerifierProvider(provider)) {
+			fail(
+				`Invalid --preferred-verifier "${options.preferredVerifier}". Use ${CREW_MODEL_VERIFIER_PROVIDERS.join(', ')}.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		patch.preferredVerifierProvider = provider;
+	}
+
+	const maxSlices = parseBoundedIntOption(options.maxSlices, '--max-slices', 1, 16, options);
+	if (maxSlices !== undefined) {
+		patch.maxSlicesPerWave = maxSlices;
+	}
+
+	if (options.effort !== undefined) {
+		const effortRaw = options.effort.trim().toLowerCase();
+		if (effortRaw === 'none' || effortRaw === 'null' || effortRaw === '') {
+			patch.effort = null;
+		} else if (isCrewModelEffort(effortRaw)) {
+			patch.effort = effortRaw;
+		} else {
+			fail(
+				`Invalid --effort "${options.effort}". Use ${CREW_MODEL_EFFORTS.join(', ')}, or none.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+	}
+
+	if (options.customGuidance !== undefined) {
+		if (options.customGuidance.length > MAX_MODEL_CUSTOM_GUIDANCE_CHARS) {
+			fail(
+				`--custom-guidance exceeds ${MAX_MODEL_CUSTOM_GUIDANCE_CHARS} character limit.`,
+				options,
+				ExitCode.InvalidUsage
+			);
+		}
+		patch.customGuidance = options.customGuidance;
+	}
+
+	if (Object.keys(patch).length === 0) {
+		fail(
+			'Specify at least one profile field (--prompt-weight, --prefer-single-below, --board-ceremony, --mcp-tools, --verifier-ratio, --preferred-verifier, --max-slices, --effort, or --custom-guidance).',
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const receipt = await callCrew<CrewModelProfileMutationReceipt>(
+		'modelProfileUpdate',
+		{ modelKey: cleanKey, patch },
+		{ json: options.json }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+
+	console.log(
+		`Updated model profile "${receipt.modelKey}" (updatedAt=${receipt.updatedAt}): ${JSON.stringify(patch)}`
+	);
+}
+
+export async function crewModelsProfileReset(
+	modelKey: string,
+	options: { json?: boolean }
+): Promise<void> {
+	const cleanKey = modelKey.trim().toLowerCase();
+	if (!isValidCrewModelKey(cleanKey)) {
+		fail(
+			`Invalid model key "${modelKey}". Expected lowercase alphanumeric/._:/- identifier (1..64 chars).`,
+			options,
+			ExitCode.InvalidUsage
+		);
+	}
+
+	const receipt = await callCrew<CrewModelProfileMutationReceipt>(
+		'modelProfileReset',
+		{ modelKey: cleanKey },
+		{ json: options.json }
+	);
+
+	if (options.json) {
+		console.log(JSON.stringify(receipt, null, 2));
+		return;
+	}
+
+	console.log(
+		receipt.removed
+			? `Reset custom model profile "${receipt.modelKey}" back to defaults.`
+			: `No custom model profile existed for "${receipt.modelKey}" (already at defaults).`
 	);
 }
