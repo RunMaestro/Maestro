@@ -279,7 +279,7 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 			cliExitCode: null,
 			reasonRedacted: req.reason ?? null,
 			actor: 'human-desktop',
-			resolvedAtMs: Date.now(),
+			resolvedAtMs: 1_750_000_000_000,
 			item: null,
 		}));
 
@@ -539,7 +539,7 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 						cliExitCode: 0,
 						reasonRedacted: null,
 						actor: 'human-desktop',
-						resolvedAtMs: Date.now(),
+						resolvedAtMs: 1_750_000_000_000,
 						item: null,
 					})
 				),
@@ -590,7 +590,7 @@ describe('CP-07-04: Phase 6 Control Loop & Watchdog UI', () => {
 			color: 'orange' as const,
 			title: 'Crew Pushback: edgelord',
 			message: 'JWT replay check missing',
-			timestamp: Date.now(),
+			timestamp: 1_750_000_000_000,
 			read: false,
 			actionUrl: 'maestro://crew/stage?pushback=PB-404',
 			actionLabel: 'Review Pushback',

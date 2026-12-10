@@ -15,7 +15,7 @@ import type {
 function makeMissingReadiness(): CrewSetupReadiness {
 	return {
 		ready: false,
-		checkedAtMs: Date.now(),
+		checkedAtMs: 1_750_000_000_000,
 		hasGit: true,
 		hasNode18Plus: true,
 		nodeVersion: 'v22.10.0',
@@ -67,7 +67,7 @@ function makeMissingReadiness(): CrewSetupReadiness {
 function makeReadyReadiness(): CrewSetupReadiness {
 	return {
 		ready: true,
-		checkedAtMs: Date.now(),
+		checkedAtMs: 1_750_000_000_000,
 		hasGit: true,
 		hasNode18Plus: true,
 		nodeVersion: 'v22.10.0',
@@ -181,7 +181,7 @@ describe('CrewSetupCard', () => {
 			percent: 55,
 			stepLabel: 'Installing 15 public personas...',
 			logTail: ['Cloning CrewFlashMob...', 'Synced rainmaker', 'Synced hipster'],
-			timestampMs: Date.now(),
+			timestampMs: 1_750_000_000_000,
 		};
 
 		render(
@@ -252,7 +252,7 @@ describe('CrewSetupCard', () => {
 				'ERROR: 15/16 succeeded, 1 failed - Hipster: Error: Refused symlink mcp_config.json',
 			],
 			error: 'Crew installer script failed (exit 1): Hipster failed',
-			timestampMs: Date.now(),
+			timestampMs: 1_750_000_000_000,
 		};
 
 		render(

@@ -112,16 +112,28 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
 		const invokedCommands: string[] = [];
 		let installAborted = false;
+		let markProbesDone!: () => void;
+		const probesDone = new Promise<void>((resolve) => {
+			markProbesDone = resolve;
+		});
+		let markCloneEntered!: () => void;
+		const cloneEntered = new Promise<void>((resolve) => {
+			markCloneEntered = resolve;
+		});
 
 		const setupRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
 			invokedCommands.push(`${req.command} ${req.args.join(' ')}`);
 			if (req.command === 'git' && req.args.includes('clone')) {
+				markCloneEntered();
 				return new Promise<CrewExecFileResult>((resolvePromise) => {
 					req.signal?.addEventListener('abort', () => {
 						installAborted = true;
 						resolvePromise({ exitCode: 1, stdout: '', stderr: 'aborted', cancelled: true });
 					});
 				});
+			}
+			if (invokedCommands.length >= 2) {
+				markProbesDone();
 			}
 			return { exitCode: 0, stdout: 'v22.5.0', stderr: '' };
 		});
@@ -139,7 +151,8 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 
 		const hooks = createCrewSupervisorHooks(() => service);
 		hooks.reconcile();
-		await new Promise((r) => setTimeout(r, 30));
+		await probesDone;
+		await Promise.resolve();
 
 		// On enable: ONLY read-only probe commands ran (ZERO git clone / install-all.js!)
 		expect(service.isStarted()).toBe(true);
@@ -152,7 +165,7 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 
 		// Kick off an explicit user-initiated install, then invoke supervisor stopAll() mid-flight
 		const installPromise = service.installCrew({ preset: 'founding-5', antigravityMode: 'skills' });
-		await new Promise((r) => setTimeout(r, 15));
+		await cloneEntered;
 		expect(service.getOpenHandleCounts().installInFlight).toBe(true);
 
 		hooks.stopAll();
@@ -171,38 +184,43 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 	});
 
 	it('coalesces onChange bursts at 250ms and pauses/resumes broadcasts when hidden/blurred', async () => {
-		const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
-		const service = new CrewService({
-			settingsStore: store,
-			cacheDbPath,
-			configDirOverride: configDir,
-			watchLedgerWal: false,
-			throttleMs: 250,
-		});
-		activeServices.push(service);
+		vi.useFakeTimers();
+		try {
+			const store = makeMemorySettingsStore({ encoreFeatures: { crew: true } });
+			const service = new CrewService({
+				settingsStore: store,
+				cacheDbPath,
+				configDirOverride: configDir,
+				watchLedgerWal: false,
+				throttleMs: 250,
+			});
+			activeServices.push(service);
 
-		const deltas: CrewStateDelta[] = [];
-		const unsub = service.onChange((d) => deltas.push(d));
+			const deltas: CrewStateDelta[] = [];
+			const unsub = service.onChange((d) => deltas.push(d));
 
-		// Burst of 3 mutations within 10ms -> coalesces into 1 delta after 250ms
-		service.hire('edgelord');
-		service.hire('neckbeard');
-		service.setNickname('edgelord', 'RedTeam');
-		expect(deltas).toHaveLength(0);
+			// Burst of 3 mutations within 10ms -> coalesces into 1 delta after 250ms
+			service.hire('edgelord');
+			service.hire('neckbeard');
+			service.setNickname('edgelord', 'RedTeam');
+			expect(deltas).toHaveLength(0);
 
-		await new Promise((r) => setTimeout(r, 310));
-		expect(deltas).toHaveLength(1);
+			vi.advanceTimersByTime(260);
+			expect(deltas).toHaveLength(1);
 
-		// Pause when hidden/blurred -> mutations do NOT broadcast until resumed
-		service.setVisibilityPaused(true);
-		service.bench('neckbeard');
-		await new Promise((r) => setTimeout(r, 310));
-		expect(deltas).toHaveLength(1);
+			// Pause when hidden/blurred -> mutations do NOT broadcast until resumed
+			service.setVisibilityPaused(true);
+			service.bench('neckbeard');
+			vi.advanceTimersByTime(260);
+			expect(deltas).toHaveLength(1);
 
-		// Resume -> flushes queued delta once
-		service.setVisibilityPaused(false);
-		expect(deltas).toHaveLength(2);
-		unsub();
+			// Resume -> flushes queued delta once
+			service.setVisibilityPaused(false);
+			expect(deltas).toHaveLength(2);
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('exports --sanitized executive dossiers (omitting socialStats by default) and diagrams with zero leaked secrets or canonical roots', async () => {
@@ -344,7 +362,7 @@ describe('CrewService Facade, FirstPartySupervisorHooks & Chaos Drill', () => {
 	it('persists per-agent, per-project, per-run VVU stats locally in crew-cache.sqlite and surfaces real vvuStats on getRoster()', () => {
 		const cache = new CrewCacheDB(cacheDbPath);
 		cache.initialize();
-		const baseTs = Date.now() - 60_000;
+		const baseTs = 1_750_000_000_000 - 60_000;
 		cache.upsertLocalPersonaRun({
 			localRunId: 'tierB:board:proj-a:slug-1:p1:neckbeard',
 			taskId: 'proj-a:slug-1',
@@ -1042,25 +1060,31 @@ module.exports = {
 		activeServices.push(service);
 
 		// Pause visibility, stopAll(), then start() -> visibilityPaused resets to false
-		await service.start();
-		service.setVisibilityPaused(true);
-		expect(service.isVisibilityPaused()).toBe(true);
-		service.stopAll();
-		expect(service.isVisibilityPaused()).toBe(false);
-		await service.start();
-		expect(service.isVisibilityPaused()).toBe(false);
+		vi.useFakeTimers();
+		try {
+			await service.start();
+			service.setVisibilityPaused(true);
+			expect(service.isVisibilityPaused()).toBe(true);
+			service.stopAll();
+			expect(service.isVisibilityPaused()).toBe(false);
+			await service.start();
+			expect(service.isVisibilityPaused()).toBe(false);
+			vi.advanceTimersByTime(260);
 
-		// Heterogeneous burst within 250ms preserves distinct delta kinds instead of overwriting a single slot
-		const receivedKinds: string[] = [];
-		const unsub = service.onChange((d) => receivedKinds.push(d.kind));
-		await service.triggerBanter({ kind: 'poke', personaId: 'edgelord' });
-		await service.setPosture({ workspaceId: 'ws-1', rigor: 'paranoid' });
-		service.hire('neckbeard');
-		await new Promise((r) => setTimeout(r, 320));
-		expect(receivedKinds).toContain('banter_added');
-		expect(receivedKinds).toContain('posture_updated');
-		expect(receivedKinds).toContain('roster_updated');
-		unsub();
+			// Heterogeneous burst within 250ms preserves distinct delta kinds instead of overwriting a single slot
+			const receivedKinds: string[] = [];
+			const unsub = service.onChange((d) => receivedKinds.push(d.kind));
+			await service.triggerBanter({ kind: 'poke', personaId: 'edgelord' });
+			await service.setPosture({ workspaceId: 'ws-1', rigor: 'paranoid' });
+			service.hire('neckbeard');
+			vi.advanceTimersByTime(260);
+			expect(receivedKinds).toContain('banter_added');
+			expect(receivedKinds).toContain('posture_updated');
+			expect(receivedKinds).toContain('roster_updated');
+			unsub();
+		} finally {
+			vi.useRealTimers();
+		}
 
 		// Updating configDirOverride & reposDirOverride reloads path-bound subsystems cleanly
 		const updated = service.updateSettings({

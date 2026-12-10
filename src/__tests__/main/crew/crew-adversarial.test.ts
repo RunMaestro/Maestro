@@ -382,7 +382,7 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			const configDir = path.join(tmpDir, 'crew-config');
 			const ledgerPath = path.join(configDir, 'ledger.db');
 			const writerDb = createWalCrewLedger(ledgerPath);
-			const now = Date.now();
+			const now = 1_750_000_000_000;
 
 			writerDb
 				.prepare(
@@ -471,7 +471,7 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			const writerDb = createWalCrewLedger(ledgerPath);
 			writerDb.pragma('wal_autocheckpoint = 0');
 
-			const now = Date.now();
+			const now = 1_750_000_000_000;
 			writerDb
 				.prepare(
 					`INSERT INTO efforts (effort_id, title, domain, status, workspace_label, created_at_ms, updated_at_ms)
@@ -1215,8 +1215,15 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			const fakeRepos = path.join(fakeHome, '.local', 'share', 'crew-flashmob', 'repos');
 			fs.mkdirSync(fakeHome, { recursive: true });
 
+			let markProbesDone!: () => void;
+			const probesDone = new Promise<void>((resolve) => {
+				markProbesDone = resolve;
+			});
 			const spyRunner: CrewCommandRunner = async (req) => {
 				invokedCommands.push(req);
+				if (invokedCommands.length >= 2) {
+					markProbesDone();
+				}
 				if (req.command === 'git' && req.args[0] === '--version') {
 					return { exitCode: 0, stdout: 'git version 2.45.0\n', stderr: '' };
 				}
@@ -1239,8 +1246,9 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 			try {
 				const hooks = createCrewSupervisorHooks(() => service);
 				hooks.reconcile();
-				// Allow async start() -> checkReadiness() promise to settle
-				await new Promise((resolve) => setTimeout(resolve, 50));
+				// Wait deterministically for async start() -> checkReadiness() probes to fire
+				await probesDone;
+				await Promise.resolve();
 
 				expect(service.isStarted()).toBe(true);
 				expect(invokedCommands.length).toBeGreaterThanOrEqual(2);
@@ -1382,7 +1390,7 @@ describe('CP-06-01 (P5-A): Crew Adversarial Security, WAL Concurrency & Electron
 					return {
 						passed: true,
 						badge: 'BULLETPROOF',
-						executedAtMs: Date.now(),
+						executedAtMs: 1_750_000_000_000,
 						summary: 'All adversarial checks passed.',
 						checks: [{ id: 'c1', name: 'Read-only WAL', passed: true, detail: 'ok' }],
 					};

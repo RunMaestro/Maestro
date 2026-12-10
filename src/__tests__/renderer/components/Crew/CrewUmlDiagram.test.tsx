@@ -35,7 +35,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 		vvProduced: idx,
 		reviewRounds: idx === 2 ? 2 : 1,
 		maxReviewRounds: 3,
-		lastActivityAtMs: Date.now() - idx * 1000,
+		lastActivityAtMs: 1_750_000_000_000 - idx * 1000,
 		clusterId: null,
 	}));
 
@@ -47,13 +47,13 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 		label: `[WIRE-${idx}]`,
 		active: idx === 0,
 		postNumber: idx + 1,
-		timestampMs: Date.now() - idx * 500,
+		timestampMs: 1_750_000_000_000 - idx * 500,
 	}));
 
 	return {
 		taskId: 'large-task',
 		revision: 3,
-		generatedAtMs: Date.now(),
+		generatedAtMs: 1_750_000_000_000,
 		overallProgressPct: 75,
 		activePhaseLabel: 'Parallel Build',
 		atStep: null,
@@ -76,7 +76,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				wireTag: '[RAINMAKER-TASK]',
 				summary: 'Assigned initial slice',
 				verdict: 'pass',
-				timestampMs: Date.now() - 4000,
+				timestampMs: 1_750_000_000_000 - 4000,
 				latencyMs: 1200,
 			},
 			{
@@ -88,7 +88,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				wireTag: '[PROPELLERHEAD-SPEC]',
 				summary: 'Spec locked',
 				verdict: 'pass',
-				timestampMs: Date.now() - 3000,
+				timestampMs: 1_750_000_000_000 - 3000,
 				latencyMs: 900,
 			},
 			{
@@ -100,7 +100,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				wireTag: '[EDGELORD-REPORT]',
 				summary: 'Round 1 rejection',
 				verdict: 'reject',
-				timestampMs: Date.now() - 2000,
+				timestampMs: 1_750_000_000_000 - 2000,
 				latencyMs: 650,
 			},
 			{
@@ -112,7 +112,7 @@ function buildLargeGraph(nodeCount: number, edgeCount: number): CrewGraphModel {
 				wireTag: '[NECKBEARD-DONE]',
 				summary: 'Round 2 verified',
 				verdict: 'pass',
-				timestampMs: Date.now() - 1000,
+				timestampMs: 1_750_000_000_000 - 1000,
 				latencyMs: 500,
 			},
 		],
@@ -414,7 +414,7 @@ describe('CrewUmlDiagram', () => {
 					label: '[SKIP-GATE]',
 					active: false,
 					postNumber: 90,
-					timestampMs: Date.now(),
+					timestampMs: 1_750_000_000_000,
 				},
 				{
 					id: 'edge-backward-critic',
@@ -424,7 +424,7 @@ describe('CrewUmlDiagram', () => {
 					label: '[EDGELORD-REJECT]',
 					active: true,
 					postNumber: 91,
-					timestampMs: Date.now(),
+					timestampMs: 1_750_000_000_000,
 				},
 			],
 		};

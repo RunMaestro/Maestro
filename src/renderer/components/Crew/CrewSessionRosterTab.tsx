@@ -70,6 +70,7 @@ import {
 } from './crewLiveActivity';
 import {
 	buildCrewChoreographyModel,
+	isBoardHistorical,
 	resolveMonitorRoleOwnerPersonaId,
 	sliceChoreographyAtBeat,
 	type CrewChoreographyModel,
@@ -864,7 +865,12 @@ export function CrewSessionRosterTab({
 
 	const livePromptRun = useMemo(() => promptRuns.find((run) => run.isLive) ?? null, [promptRuns]);
 	const hasBoardSteps = Boolean(graph && graph.sequenceSteps.length > 0);
-	const isBoardHistorical = Boolean(hasBoardSteps && activeTask?.status === 'completed');
+	const boardIsHistorical = isBoardHistorical({
+		graph,
+		activeTask,
+		session,
+		livePromptRun,
+	});
 	const livePromptHasActivity = Boolean(
 		livePromptRun &&
 		(livePromptRun.hasUserPrompt ||
@@ -873,7 +879,7 @@ export function CrewSessionRosterTab({
 			Boolean(livePromptRun.latestAssistant))
 	);
 	const shouldAutoFocusLivePrompt = Boolean(
-		livePromptRun && (!hasBoardSteps || (isBoardHistorical && livePromptHasActivity))
+		livePromptRun && (!hasBoardSteps || (boardIsHistorical && livePromptHasActivity))
 	);
 
 	const activePromptRun: SessionPromptRun | null = useMemo(() => {
@@ -900,6 +906,7 @@ export function CrewSessionRosterTab({
 	const activeBeatId = beatSelection.runKey === activeRunKey ? beatSelection.beatId : null;
 	const activeBeatIndex = beatSelection.runKey === activeRunKey ? beatSelection.beatIndex : null;
 
+	const liveChoreographyNowMs = activePromptRun?.isLive ? nowMs : undefined;
 	const choreographyModel = useMemo(
 		() =>
 			buildCrewChoreographyModel({
@@ -910,8 +917,18 @@ export function CrewSessionRosterTab({
 				activeTask,
 				graph,
 				promptRun: activePromptRun,
+				nowMs: liveChoreographyNowMs,
 			}),
-		[session, allSessions, thoughtBuffers, roster, activeTask, graph, activePromptRun]
+		[
+			session,
+			allSessions,
+			thoughtBuffers,
+			roster,
+			activeTask,
+			graph,
+			activePromptRun,
+			liveChoreographyNowMs,
+		]
 	);
 
 	const displayModel = useMemo(

@@ -123,7 +123,7 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 				theme={mockTheme}
 				colorBlindMode={false}
 				paused={false}
-				nowMs={Date.now()}
+				nowMs={1_750_000_000_000}
 				session={null}
 				allSessions={[]}
 				thoughtBuffers={{}}
@@ -173,7 +173,7 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 				theme={mockTheme}
 				colorBlindMode={true}
 				paused={false}
-				nowMs={Date.now()}
+				nowMs={1_750_000_000_000}
 				session={null}
 				allSessions={[]}
 				thoughtBuffers={{}}
@@ -844,5 +844,107 @@ describe('CrewSessionRosterTab, CrewWorkDistributionBar & CrewTransactionsFeed (
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('never lets null, failed, or cross-session boards hijack an active session live prompt (AUDIT-04-02)', () => {
+		const t0 = 1_750_000_000_000;
+		const liveTab = makeTab({
+			id: 'tab-live-hijack',
+			name: 'Current Live Tab',
+			state: 'busy',
+			logs: [
+				{
+					id: 'u-live-hj',
+					timestamp: t0,
+					source: 'user',
+					text: 'Active live prompt must stay focused',
+				},
+			],
+		});
+		const liveSession = makeSession({
+			id: 'sess-current-hj',
+			name: 'Current Repo',
+			state: 'busy',
+			cwd: '/Users/dev/current-repo',
+			fullPath: '/Users/dev/current-repo',
+			aiTabs: [liveTab],
+			activeTabId: liveTab.id,
+		});
+		const roster = buildSampleCrewRoster();
+		const staleGraph = buildSampleCrewGraph(null);
+		const failedTask = {
+			...buildSampleCrewTask(),
+			taskId: staleGraph.taskId,
+			status: 'failed' as const,
+			endedAtMs: null,
+			maestroSessionId: liveSession.id,
+		};
+		const crossSessionTask = {
+			...buildSampleCrewTask(),
+			taskId: staleGraph.taskId,
+			status: 'running' as const,
+			endedAtMs: null,
+			maestroSessionId: 'sess-other-repo',
+		};
+
+		// Case 1: activeTask === null with stale graph -> live prompt stays focused
+		const { rerender } = render(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={t0 + 2_000}
+				session={liveSession}
+				thoughtBuffers={{}}
+				roster={roster}
+				activeTask={null}
+				graph={staleGraph}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Active live prompt must stay focused'
+		);
+
+		// Case 2: activeTask.status === 'failed' -> live prompt stays focused
+		rerender(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={t0 + 3_000}
+				session={liveSession}
+				thoughtBuffers={{}}
+				roster={roster}
+				activeTask={failedTask}
+				graph={staleGraph}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Active live prompt must stay focused'
+		);
+
+		// Case 3: cross-session running task -> live prompt stays focused
+		rerender(
+			<CrewSessionRosterTab
+				theme={mockTheme}
+				colorBlindMode={false}
+				paused={false}
+				nowMs={t0 + 4_000}
+				session={liveSession}
+				thoughtBuffers={{}}
+				roster={roster}
+				activeTask={crossSessionTask}
+				graph={staleGraph}
+				banterEnabled={false}
+				activePokeBubble={null}
+			/>
+		);
+		expect(screen.getByTestId('crew-stage-mission-title').textContent).toContain(
+			'Active live prompt must stay focused'
+		);
 	});
 });

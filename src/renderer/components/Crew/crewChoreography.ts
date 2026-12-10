@@ -27,13 +27,14 @@ import type {
 } from '../../../shared/crew/types';
 import { CREW_BUILTIN_PERSONA_CATALOG } from '../../../shared/crew/constants';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
-import { truncateAtWordBoundary } from '../../../shared/formatters';
+import { getBasename, truncateAtWordBoundary } from '../../../shared/formatters';
 import type { ThoughtBuffer } from '../../stores/thoughtStreamStore';
 import { getPersonaInitials, getPersonaSubtitle, sanitizeBoardDisplayText } from './crewTheme';
 import {
 	detectSessionOperatingPersonas,
 	extractSessionUnifiedToolInvocations,
 	extractTabCurrentTask,
+	type SessionPromptRun,
 	type SessionUnifiedToolInvocation,
 	type ToolAttributionConfidence,
 } from './crewLiveActivity';
@@ -123,6 +124,12 @@ export interface CrewChoreographySlice {
 	ownedPaths: string[];
 	status: CrewChoreographySliceStatus;
 	reviewRounds: number;
+	/** Parent slice ID when this work unit was split out as a sub-slice (e.g. `S1` -> `S1.1`). */
+	parentSliceId?: string | null;
+	/** True when this slice represents a sub-slice decomposed from a parent work box. */
+	isSubSlice?: boolean;
+	/** Current holder station (`participantId` or `'pedestal'` once delivered) for end-to-end visual tracking. */
+	holderParticipantId?: string | null;
 }
 
 export interface CrewChoreographyBeat {
@@ -213,6 +220,61 @@ export interface BuildCrewChoreographyArgs {
 	roster: readonly CrewPersonaProfile[];
 	activeTask: CrewTaskSession | null;
 	graph: CrewGraphModel | null;
+	/**
+	 * Optional focused prompt run (either the currently processing live prompt OR a
+	 * user-selected previous prompt). When provided, the choreography scopes beats,
+	 * mission header, and active status strictly to that prompt run instead of showing
+	 * an older completed FlashMob board.
+	 */
+	promptRun?: SessionPromptRun | null;
+	/** Optional clock override (epoch ms) for deterministic live-working beat timestamps. */
+	nowMs?: number;
+}
+
+export interface IsBoardHistoricalArgs {
+	graph: CrewGraphModel | null;
+	activeTask: CrewTaskSession | null;
+	session?: Session | null;
+	livePromptRun?: SessionPromptRun | null;
+}
+
+/**
+ * Determine whether a loaded FlashMob board should be treated as historical relative to
+ * the currently viewed Maestro session or live prompt run so stale, failed, unattached,
+ * or cross-session boards never hijack an active session's live prompt.
+ */
+export function isBoardHistorical(args: IsBoardHistoricalArgs): boolean {
+	const { graph, activeTask, session, livePromptRun } = args;
+	if (!graph || graph.sequenceSteps.length === 0) {
+		return false;
+	}
+	if (!activeTask) {
+		return true;
+	}
+	if (
+		activeTask.status === 'completed' ||
+		activeTask.status === 'failed' ||
+		(typeof activeTask.endedAtMs === 'number' && Number.isFinite(activeTask.endedAtMs))
+	) {
+		return true;
+	}
+	if (graph.taskId && activeTask.taskId && graph.taskId !== activeTask.taskId) {
+		return true;
+	}
+	const targetSessionId = livePromptRun?.sessionId ?? session?.id ?? null;
+	if (targetSessionId && activeTask.maestroSessionId) {
+		if (activeTask.maestroSessionId !== targetSessionId) {
+			return true;
+		}
+	} else if (session && !activeTask.maestroSessionId && activeTask.workspaceLabel) {
+		const sessionRoot = session.projectRoot || session.cwd || '';
+		const sessionBase = sessionRoot ? getBasename(sessionRoot).trim().toLowerCase() : '';
+		const taskLabel = activeTask.workspaceLabel.trim().toLowerCase();
+		if (sessionBase && taskLabel && sessionBase !== taskLabel) {
+			return true;
+		}
+	}
+	return false;
 }
 
 export const CREW_CHOREOGRAPHY_OVERVIEW_CAP = 9;
@@ -314,25 +376,85 @@ function normalizePathForMatch(raw: string): string {
 	return raw.trim().replace(/\\/g, '/').replace(/^\.\//, '').replace(/\/+/g, '/').toLowerCase();
 }
 
+/**
+ * Resolve which real team persona wears the FlashMob `monitor` (wave-watchdog) role
+ * so `monitor` never spawns a synthetic `"MO"` standalone character.
+ * Priority: explicit persona on the monitor node -> PaceMaker (if on team) -> run Coordinator -> HeadHoncho.
+ */
+export function resolveMonitorRoleOwnerPersonaId(
+	graph: CrewGraphModel | null,
+	rosterById?: ReadonlyMap<string, CrewPersonaProfile>
+): string {
+	const nodes = graph?.nodes ?? [];
+	const explicitMonitorPersona = nodes
+		.find((n) => n.kind === 'monitor' && n.personaId && n.personaId.trim().length > 0)
+		?.personaId?.trim()
+		.toLowerCase();
+	if (explicitMonitorPersona) return explicitMonitorPersona;
+
+	const hasPaceMakerOnTeam = nodes.some((n) => n.personaId?.trim().toLowerCase() === 'pacemaker');
+	if (hasPaceMakerOnTeam) return 'pacemaker';
+
+	const coordinatorPersona = nodes
+		.find((n) => n.kind === 'coordinator' && n.personaId && n.personaId.trim().length > 0)
+		?.personaId?.trim()
+		.toLowerCase();
+	if (coordinatorPersona) return coordinatorPersona;
+
+	if (rosterById?.has('headhoncho')) return 'headhoncho';
+	return 'headhoncho';
+}
+
 function resolveParticipantRef(
 	rawNodeId: string,
 	graphNodeById: ReadonlyMap<string, CrewGraphNode>,
-	rosterById: ReadonlyMap<string, CrewPersonaProfile>
+	rosterById: ReadonlyMap<string, CrewPersonaProfile>,
+	monitorOwnerPersonaId: string = 'headhoncho'
 ): {
 	participantId: string;
 	personaId: string | null;
 	displayName: string;
 	isUser: boolean;
+	isBroadcast: boolean;
 } {
 	const cleaned = sanitizeBoardDisplayText(rawNodeId).trim();
 	const lower = cleaned.toLowerCase();
 	if (lower === 'user' || lower === 'human' || lower === 'sponsor') {
-		return { participantId: 'user', personaId: null, displayName: 'You', isUser: true };
+		return {
+			participantId: 'user',
+			personaId: null,
+			displayName: 'You',
+			isUser: true,
+			isBroadcast: false,
+		};
+	}
+	if (
+		!lower ||
+		lower === 'all' ||
+		lower === 'everyone' ||
+		lower === 'board' ||
+		lower === 'crew' ||
+		lower === '*'
+	) {
+		return {
+			participantId: 'all',
+			personaId: null,
+			displayName: 'All Crew',
+			isUser: false,
+			isBroadcast: true,
+		};
 	}
 
 	const node = graphNodeById.get(lower);
 	if (node) {
-		const personaId = node.personaId?.trim().toLowerCase() ?? null;
+		const rawPersonaId = node.personaId?.trim().toLowerCase() ?? null;
+		const personaId =
+			rawPersonaId ??
+			(node.kind === 'monitor'
+				? monitorOwnerPersonaId
+				: node.kind === 'coordinator'
+					? 'headhoncho'
+					: null);
 		const profile = personaId ? rosterById.get(personaId) : undefined;
 		const builtin = personaId ? BUILTIN_BY_ID.get(personaId) : undefined;
 		return {
@@ -342,6 +464,21 @@ function resolveParticipantRef(
 				profile?.displayName ?? builtin?.displayName ?? node.displayName
 			),
 			isUser: false,
+			isBroadcast: false,
+		};
+	}
+
+	if (lower === 'monitor') {
+		const profile = rosterById.get(monitorOwnerPersonaId);
+		const builtin = BUILTIN_BY_ID.get(monitorOwnerPersonaId);
+		return {
+			participantId: monitorOwnerPersonaId,
+			personaId: monitorOwnerPersonaId,
+			displayName: sanitizeBoardDisplayText(
+				profile?.displayName ?? builtin?.displayName ?? 'HeadHoncho'
+			),
+			isUser: false,
+			isBroadcast: false,
 		};
 	}
 
@@ -355,6 +492,7 @@ function resolveParticipantRef(
 				profile?.displayName ?? builtin?.displayName ?? 'HeadHoncho'
 			),
 			isUser: false,
+			isBroadcast: false,
 		};
 	}
 
@@ -365,6 +503,7 @@ function resolveParticipantRef(
 			personaId: profile.id.toLowerCase(),
 			displayName: sanitizeBoardDisplayText(profile.displayName),
 			isUser: false,
+			isBroadcast: false,
 		};
 	}
 
@@ -375,6 +514,7 @@ function resolveParticipantRef(
 			personaId: builtin.id.toLowerCase(),
 			displayName: sanitizeBoardDisplayText(builtin.displayName),
 			isUser: false,
+			isBroadcast: false,
 		};
 	}
 
@@ -383,6 +523,40 @@ function resolveParticipantRef(
 		personaId: lower || null,
 		displayName: cleaned || 'Crew',
 		isUser: false,
+		isBroadcast: false,
+	};
+}
+
+const SECOND_PERSON_BRIEF_RE =
+	/^You are\s+([A-Za-z0-9_-]+)(?:\s*\(([^)]+)\))?(?:\s+in\s+flashmob\s+[^\s.]+)?\.?\s*(.*)$/i;
+
+/**
+ * Rewrite second-person FlashMob brief boilerplate ("You are NeckBeard (implement)...")
+ * into natural third-person narration ("NeckBeard is working..." / "RainMaker hands work to NeckBeard...").
+ */
+export function stripSecondPersonBriefPrefix(raw: string): {
+	wasSecondPerson: boolean;
+	targetName: string | null;
+	role: string | null;
+	goal: string;
+} {
+	const cleaned = sanitizeBoardDisplayText(raw).trim();
+	const m = cleaned.match(SECOND_PERSON_BRIEF_RE);
+	if (!m) {
+		const goalOnly = cleaned.replace(/^Goal:\s*/i, '').trim();
+		return {
+			wasSecondPerson: false,
+			targetName: null,
+			role: null,
+			goal: goalOnly,
+		};
+	}
+	const rest = (m[3] ?? '').replace(/^Goal:\s*/i, '').trim();
+	return {
+		wasSecondPerson: true,
+		targetName: m[1] ?? null,
+		role: m[2]?.trim() ?? null,
+		goal: rest,
 	};
 }
 
@@ -392,7 +566,12 @@ function classifySequenceStep(
 	fromIsUser: boolean,
 	toIsUser: boolean,
 	hasPriorPushback: boolean,
-	profileGate: string | null
+	profileGate: string | null,
+	context: {
+		fromIsCoordinator?: boolean;
+		toIsCoordinator?: boolean;
+		sameActor?: boolean;
+	} = {}
 ): {
 	phase: CrewChoreographyPhase;
 	act: CrewChoreographyAct;
@@ -466,6 +645,33 @@ function classifySequenceStep(
 			status: 'completed',
 			verb: 'Fractured DAG',
 			gateStamp: DEFAULT_GATE_STAMPS.propellerhead,
+		};
+	}
+
+	// 4B. Coordinator handing out a task brief directly to a specialist (or working on own slice)
+	if (
+		step.kind === 'brief' &&
+		context.fromIsCoordinator &&
+		!toIsUser &&
+		step.toNodeId.toLowerCase() !== 'all'
+	) {
+		if (context.sameActor) {
+			return {
+				phase: 'execute',
+				act: 4,
+				actionType: 'tool',
+				status: 'running',
+				verb: 'Working',
+				gateStamp: null,
+			};
+		}
+		return {
+			phase: 'handoff',
+			act: 3,
+			actionType: 'board',
+			status: 'completed',
+			verb: 'Handed Off Work',
+			gateStamp: null,
 		};
 	}
 
@@ -544,6 +750,27 @@ function classifySequenceStep(
 		};
 	}
 
+	// 7B. Specialist returning completed work to Coordinator's desk
+	if (
+		step.kind === 'handoff' &&
+		context.toIsCoordinator &&
+		!context.sameActor &&
+		!fromIsUser &&
+		!toIsUser
+	) {
+		return {
+			phase: 'handoff',
+			act: 4,
+			actionType: 'board',
+			status: step.verdict === 'pass' ? 'verified' : 'completed',
+			verb: 'Returned Completed Work',
+			gateStamp:
+				step.verdict === 'pass'
+					? ((fromPersonaId ? DEFAULT_GATE_STAMPS[fromPersonaId] : null) ?? profileGate)
+					: null,
+		};
+	}
+
 	// 8. Slice Handoff Relay (Act IV)
 	if (
 		step.kind === 'owns_slice' ||
@@ -575,7 +802,7 @@ function inferSliceIdFromText(
 	text: string,
 	slices: readonly CrewChoreographySlice[]
 ): string | null {
-	const match = /\b(S\d+)\b/i.exec(text);
+	const match = /\b(S\d+(?:\.\d+)*(?:[a-z])?)\b/i.exec(text);
 	if (match) {
 		const candidate = match[1].toUpperCase();
 		if (slices.some((s) => s.id.toUpperCase() === candidate)) {
@@ -583,6 +810,35 @@ function inferSliceIdFromText(
 		}
 	}
 	return null;
+}
+
+function parseExplicitParentSliceId(sliceId: string): string | null {
+	const trimmed = sliceId.trim();
+	const dotted = /^(S\d+(?:\.\d+)*)\.\d+$/i.exec(trimmed);
+	if (dotted) return dotted[1].toUpperCase();
+	const letter = /^(S\d+)[A-Z]$/i.exec(trimmed);
+	return letter ? letter[1].toUpperCase() : null;
+}
+
+function pathIsUnderParent(childPath: string, parentPath: string): boolean {
+	const c = normalizePathForMatch(childPath);
+	const p = normalizePathForMatch(parentPath);
+	if (!c || !p || c === p) return false;
+	return c.startsWith(`${p}/`);
+}
+
+function computePromptRunSliceStatus(
+	participant: CrewChoreographyParticipant,
+	pTools: readonly SessionUnifiedToolInvocation[],
+	isLive: boolean
+): CrewChoreographySliceStatus {
+	const hasFailed = pTools.some((t) => t.status === 'failed');
+	const hasRunning = pTools.some((t) => t.status === 'running') || isLive;
+	const hasDone = pTools.length > 0 && pTools.every((t) => t.status === 'completed') && !isLive;
+	if (hasFailed) return 'pushback';
+	if (hasDone) return 'verified';
+	if (hasRunning) return participant.isVerifier ? 'in_review' : 'in_flight';
+	return 'queued';
 }
 
 function buildGraphSlices(
@@ -615,11 +871,21 @@ function buildGraphSlices(
 		(n) => n.kind === 'verifier' || n.checksHandles.length > 0
 	);
 
-	return fallbackWorkers.map((node, idx) => {
+	interface InternalSliceEntry {
+		slice: CrewChoreographySlice;
+		hasExplicitId: boolean;
+		explicitParentId: string | null;
+		parentEntry: InternalSliceEntry | null;
+	}
+
+	const entries: InternalSliceEntry[] = fallbackWorkers.map((node, idx) => {
 		const roleClean = sanitizeBoardDisplayText(node.role);
-		const explicitSliceMatch = /\b(S\d+)\b/i.exec(roleClean);
+		const explicitSliceMatch = /\b(S\d+(?:\.\d+)*(?:[a-z])?)\b/i.exec(roleClean);
 		const sliceId = explicitSliceMatch ? explicitSliceMatch[1].toUpperCase() : `S${idx + 1}`;
-		const labelWithoutPrefix = roleClean.replace(/^S\d+\s*[:-]?\s*/i, '').trim();
+		const explicitParent = parseExplicitParentSliceId(sliceId);
+		const labelWithoutPrefix = roleClean
+			.replace(/^S\d+(?:\.\d+)*(?:[a-z])?\s*[:-]?\s*/i, '')
+			.trim();
 		const label = labelWithoutPrefix || sanitizeBoardDisplayText(node.displayName);
 
 		const ownerPersonaId = node.personaId?.trim().toLowerCase() ?? null;
@@ -632,17 +898,209 @@ function buildGraphSlices(
 		);
 
 		return {
-			id: sliceId,
-			label,
-			ownerPersonaId,
-			ownerParticipantId: ownerPersonaId ?? `node:${node.id.toLowerCase()}`,
-			ownerNodeId: node.id,
-			verifierPersonaId: matchingVerifier?.personaId?.toLowerCase() ?? null,
-			ownedPaths: node.ownedPaths.map((p) => sanitizeBoardDisplayText(p)),
-			status: mapNodeToSliceStatus(node.status, runShipped),
-			reviewRounds: node.reviewRounds,
+			slice: {
+				id: sliceId,
+				label,
+				ownerPersonaId,
+				ownerParticipantId: ownerPersonaId ?? `node:${node.id.toLowerCase()}`,
+				ownerNodeId: node.id,
+				verifierPersonaId: matchingVerifier?.personaId?.toLowerCase() ?? null,
+				ownedPaths: node.ownedPaths.map((p) => sanitizeBoardDisplayText(p)),
+				status: mapNodeToSliceStatus(node.status, runShipped),
+				reviewRounds: node.reviewRounds,
+				parentSliceId: explicitParent,
+				isSubSlice: Boolean(explicitParent),
+				holderParticipantId: null,
+			},
+			hasExplicitId: Boolean(explicitSliceMatch),
+			explicitParentId: explicitParent,
+			parentEntry: null,
 		};
 	});
+
+	const entryByOriginalId = new Map<string, InternalSliceEntry>();
+	const entryByNodeId = new Map<string, InternalSliceEntry>();
+	for (const entry of entries) {
+		const upperId = entry.slice.id.toUpperCase();
+		if (!entryByOriginalId.has(upperId)) {
+			entryByOriginalId.set(upperId, entry);
+		}
+		if (entry.slice.ownerNodeId && !entryByNodeId.has(entry.slice.ownerNodeId.toLowerCase())) {
+			entryByNodeId.set(entry.slice.ownerNodeId.toLowerCase(), entry);
+		}
+		if (
+			entry.slice.ownerParticipantId &&
+			!entryByNodeId.has(entry.slice.ownerParticipantId.toLowerCase())
+		) {
+			entryByNodeId.set(entry.slice.ownerParticipantId.toLowerCase(), entry);
+		}
+	}
+
+	const wouldCreateEntryCycle = (
+		child: InternalSliceEntry,
+		candidateParent: InternalSliceEntry
+	): boolean => {
+		const visited = new Set<InternalSliceEntry>([child]);
+		let curr: InternalSliceEntry | null = candidateParent;
+		while (curr !== null) {
+			if (visited.has(curr)) return true;
+			visited.add(curr);
+			curr = curr.parentEntry;
+		}
+		return false;
+	};
+
+	// Link explicit parentSliceId references first (cycle-safe across full ancestor chain)
+	for (const entry of entries) {
+		if (!entry.explicitParentId) continue;
+		const parent = entryByOriginalId.get(entry.explicitParentId);
+		if (parent && parent !== entry && !wouldCreateEntryCycle(entry, parent)) {
+			entry.parentEntry = parent;
+		}
+	}
+
+	// Detect implicit sub-slices created via specialist-to-specialist sub-delegation
+	const nodeById = new Map(graph.nodes.map((n) => [n.id.toLowerCase(), n]));
+	for (const step of sortedSteps) {
+		if (step.kind !== 'brief' && step.kind !== 'owns_slice' && step.kind !== 'handoff') continue;
+		const fromKey = step.fromNodeId.toLowerCase();
+		const toKey = step.toNodeId.toLowerCase();
+		if (fromKey === 'coordinator' || fromKey === 'headhoncho' || fromKey === toKey) continue;
+		const parentEntry = entryByNodeId.get(fromKey);
+		const childEntry = entryByNodeId.get(toKey);
+		if (
+			parentEntry &&
+			childEntry &&
+			parentEntry !== childEntry &&
+			!childEntry.parentEntry &&
+			!childEntry.explicitParentId &&
+			!wouldCreateEntryCycle(childEntry, parentEntry)
+		) {
+			childEntry.parentEntry = parentEntry;
+		}
+	}
+
+	// Also detect child-wave slices whose owned paths are strict sub-paths of an earlier-wave parent slice
+	for (const child of entries) {
+		if (child.parentEntry || child.explicitParentId || child.slice.ownedPaths.length === 0) {
+			continue;
+		}
+		const childNode = child.slice.ownerNodeId
+			? nodeById.get(child.slice.ownerNodeId.toLowerCase())
+			: null;
+		for (const candidate of entries) {
+			if (candidate === child || wouldCreateEntryCycle(child, candidate)) continue;
+			if (candidate.slice.ownedPaths.length === 0) continue;
+			const parentNode = candidate.slice.ownerNodeId
+				? nodeById.get(candidate.slice.ownerNodeId.toLowerCase())
+				: null;
+			if (childNode && parentNode && childNode.waveNumber <= parentNode.waveNumber) continue;
+			const isSubPath = child.slice.ownedPaths.some((cp) =>
+				candidate.slice.ownedPaths.some((pp) => pathIsUnderParent(cp, pp))
+			);
+			if (isSubPath) {
+				child.parentEntry = candidate;
+				break;
+			}
+		}
+	}
+
+	// Defensive ancestor-chain cycle break pass (guarantees DAG invariant)
+	for (const entry of entries) {
+		const visited = new Set<InternalSliceEntry>([entry]);
+		let curr = entry;
+		while (curr.parentEntry !== null) {
+			if (visited.has(curr.parentEntry)) {
+				curr.parentEntry = null;
+				break;
+			}
+			visited.add(curr.parentEntry);
+			curr = curr.parentEntry;
+		}
+	}
+
+	// Order parents before children so multi-level sub-slice renames always resolve final parent IDs
+	const visitState = new Map<InternalSliceEntry, 0 | 1 | 2>();
+	const topoOrdered: InternalSliceEntry[] = [];
+	const visitTopo = (entry: InternalSliceEntry) => {
+		const state = visitState.get(entry) ?? 0;
+		if (state === 2) return;
+		if (state === 1) {
+			entry.parentEntry = null;
+			return;
+		}
+		visitState.set(entry, 1);
+		if (entry.parentEntry) {
+			visitTopo(entry.parentEntry);
+		}
+		visitState.set(entry, 2);
+		topoOrdered.push(entry);
+	};
+	for (const entry of entries) {
+		visitTopo(entry);
+	}
+
+	// Assign unique, collision-free slice and sub-slice IDs
+	const usedFinalIds = new Set<string>();
+	const subCountByParent = new Map<string, number>();
+	let nextRootNum = 1;
+
+	const allocateSubId = (parentId: string): string => {
+		let nextNum = (subCountByParent.get(parentId) ?? 0) + 1;
+		while (usedFinalIds.has(`${parentId}.${nextNum}`.toUpperCase())) {
+			nextNum += 1;
+		}
+		subCountByParent.set(parentId, nextNum);
+		const candidate = `${parentId}.${nextNum}`;
+		usedFinalIds.add(candidate.toUpperCase());
+		return candidate;
+	};
+
+	const allocateRootId = (): string => {
+		while (usedFinalIds.has(`S${nextRootNum}`)) {
+			nextRootNum += 1;
+		}
+		const candidate = `S${nextRootNum}`;
+		nextRootNum += 1;
+		usedFinalIds.add(candidate);
+		return candidate;
+	};
+
+	// Pass 1: finalize root slices (no internal parentEntry) so explicit top-level IDs claim their slots first
+	for (const entry of topoOrdered) {
+		if (entry.parentEntry) continue;
+		entry.slice.parentSliceId = entry.explicitParentId;
+		entry.slice.isSubSlice = Boolean(entry.explicitParentId);
+		const upper = entry.slice.id.toUpperCase();
+		if (entry.hasExplicitId && !usedFinalIds.has(upper)) {
+			usedFinalIds.add(upper);
+		} else if (!entry.hasExplicitId && !usedFinalIds.has(upper)) {
+			usedFinalIds.add(upper);
+		} else if (entry.explicitParentId) {
+			entry.slice.id = allocateSubId(entry.explicitParentId);
+		} else {
+			entry.slice.id = allocateRootId();
+		}
+	}
+
+	// Pass 2: finalize child slices in topological order (parents already finalized)
+	for (const entry of topoOrdered) {
+		if (!entry.parentEntry) continue;
+		const parentFinalId = entry.parentEntry.slice.id;
+		entry.slice.parentSliceId = parentFinalId;
+		entry.slice.isSubSlice = true;
+		const upper = entry.slice.id.toUpperCase();
+		const explicitParentMatches =
+			entry.hasExplicitId &&
+			parseExplicitParentSliceId(entry.slice.id) === parentFinalId.toUpperCase();
+		if (explicitParentMatches && !usedFinalIds.has(upper)) {
+			usedFinalIds.add(upper);
+		} else {
+			entry.slice.id = allocateSubId(parentFinalId);
+		}
+	}
+
+	return entries.map((e) => e.slice);
 }
 
 function buildWorkloadShares(
@@ -790,11 +1248,16 @@ function orderAndCapParticipants(
  * roster profiles, active task, and FlashMob graph into a unified `CrewChoreographyModel`.
  */
 export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): CrewChoreographyModel {
-	const { session, allSessions, thoughtBuffers, roster, activeTask, graph } = args;
+	const { session, allSessions, thoughtBuffers, roster, activeTask, graph, promptRun, nowMs } =
+		args;
+	const getNowMs = (): number =>
+		typeof nowMs === 'number' && Number.isFinite(nowMs) ? nowMs : Date.now();
+	const isFocusedPromptRun = Boolean(promptRun);
+	const effectiveGraph = isFocusedPromptRun ? null : graph;
 	const targetSessions: readonly Session[] = session ? [session] : (allSessions ?? []);
 	const rosterById = new Map(roster.map((p) => [p.id.toLowerCase(), p]));
 	const graphNodeById = new Map<string, CrewGraphNode>();
-	for (const node of graph?.nodes ?? []) {
+	for (const node of effectiveGraph?.nodes ?? []) {
 		graphNodeById.set(node.id.toLowerCase(), node);
 		if (node.personaId) {
 			graphNodeById.set(node.personaId.toLowerCase(), node);
@@ -803,22 +1266,26 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 
 	// 1. Deterministically sort FlashMob board.md sequenceSteps strictly by postNumber ?? stepIndex
 	//    (NEVER by timestampMs, which is null on timeless board.md posts).
-	const sortedBoardSteps: CrewSequenceStep[] = [...(graph?.sequenceSteps ?? [])].sort((a, b) => {
-		const aKey = a.postNumber ?? a.stepIndex;
-		const bKey = b.postNumber ?? b.stepIndex;
-		if (aKey !== bKey) return aKey - bKey;
-		return a.stepIndex - b.stepIndex;
-	});
+	const sortedBoardSteps: CrewSequenceStep[] = [...(effectiveGraph?.sequenceSteps ?? [])].sort(
+		(a, b) => {
+			const aKey = a.postNumber ?? a.stepIndex;
+			const bKey = b.postNumber ?? b.stepIndex;
+			if (aKey !== bKey) return aKey - bKey;
+			return a.stepIndex - b.stepIndex;
+		}
+	);
 
-	// 2. Collect attributed live tool invocations across target session(s)
-	const liveTools = extractSessionUnifiedToolInvocations({
-		session,
-		allSessions,
-		thoughtBuffers,
-		roster,
-		graph,
-		maxItems: 80,
-	});
+	// 2. Collect attributed live tool invocations across target session(s) (or focused prompt run)
+	const liveTools = promptRun
+		? promptRun.toolInvocations
+		: extractSessionUnifiedToolInvocations({
+				session,
+				allSessions,
+				thoughtBuffers,
+				roster,
+				graph: effectiveGraph,
+				maxItems: 80,
+			});
 
 	// 3. Collect operating personas and active tabs across target session(s)
 	const participantMap = new Map<string, CrewChoreographyParticipant>();
@@ -867,14 +1334,49 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 	};
 
 	const coveredTabKeys = new Set<string>();
-	let fallbackSoloTask: string | null = null;
-	let fallbackSoloSessionName: string | null = null;
+	let fallbackSoloTask: string | null = promptRun?.promptText ?? null;
+	let fallbackSoloSessionName: string | null = promptRun?.sessionName ?? null;
+	const hasGraphData = Boolean(
+		effectiveGraph && (effectiveGraph.nodes.length > 0 || effectiveGraph.sequenceSteps.length > 0)
+	);
+	const hasCrewWorkspaceContext = Boolean(
+		hasGraphData ||
+		(graph?.nodes.length ?? 0) > 0 ||
+		(activeTask?.engagedPersonaIds?.length ?? 0) > 0
+	);
+	const liveVerifierPersonaIds = new Set<string>(
+		(promptRun?.verifierPersonaIds ?? []).map((id) => id.toLowerCase())
+	);
+	for (const inv of liveTools) {
+		if (inv.isVerifierRole && inv.personaId) {
+			liveVerifierPersonaIds.add(inv.personaId.toLowerCase());
+		}
+	}
+	const monitorOwnerPersonaId = resolveMonitorRoleOwnerPersonaId(effectiveGraph, rosterById);
+	const promptRunPersonaSet = new Set<string>();
+	if (promptRun) {
+		for (const rawPid of promptRun.personaIds) {
+			promptRunPersonaSet.add(rawPid.toLowerCase());
+		}
+		for (const inv of liveTools) {
+			if (inv.personaId) promptRunPersonaSet.add(inv.personaId.toLowerCase());
+			if (inv.subagentTargetPersonaId) {
+				promptRunPersonaSet.add(inv.subagentTargetPersonaId.toLowerCase());
+			}
+		}
+	}
 
 	for (const s of targetSessions) {
+		if (promptRun && s.id !== promptRun.sessionId) continue;
 		const buffer = thoughtBuffers[s.id];
-		const tabs = getInspectableTabs(s);
+		const allTabs = getInspectableTabs(s);
+		const tabs = promptRun ? allTabs.filter((t) => t.id === promptRun.tabId) : allTabs;
 		const tabById = new Map(tabs.map((t) => [t.id, t]));
-		const operating = detectSessionOperatingPersonas(s, buffer, roster);
+		const operating = detectSessionOperatingPersonas(s, buffer, roster).filter((op) => {
+			if (!promptRun) return true;
+			if (op.tabId !== promptRun.tabId) return false;
+			return promptRun.isLive || promptRunPersonaSet.has(op.personaId.toLowerCase());
+		});
 
 		for (const op of operating) {
 			const pid = op.personaId.toLowerCase();
@@ -891,8 +1393,12 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			const tabTokens = tab
 				? (tab.usageStats?.inputTokens ?? 0) + (tab.usageStats?.outputTokens ?? 0)
 				: 0;
-			const isBusy = Boolean(op.isWorking || tab?.state === 'busy');
-			const hasErr = Boolean(tab?.agentError);
+			const isBusy = promptRun
+				? promptRun.isLive && Boolean(op.isWorking || tab?.state === 'busy')
+				: Boolean(op.isWorking || tab?.state === 'busy');
+			const hasErr = promptRun
+				? promptRun.isLive && Boolean(tab?.agentError)
+				: Boolean(tab?.agentError);
 
 			ensureParticipant(
 				pid,
@@ -910,7 +1416,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 					avatarDataUrl: profile?.avatarDataUrl ?? null,
 					isActive: isBusy || hasErr,
 					isCoordinator: pid === 'headhoncho',
-					isVerifier: pid === 'edgelord',
+					isVerifier: pid === 'edgelord' || liveVerifierPersonaIds.has(pid),
 					statusKind: isBusy ? 'working' : hasErr ? 'error' : 'recent',
 					statusLabel: isBusy ? 'Working' : hasErr ? 'Error' : 'Recent',
 					tokensTotal: tabTokens,
@@ -928,17 +1434,28 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 		}
 
 		// Solo / non-persona live tabs that have tools, a prompt, or are busy
+		// Only materialize `tab:<id>` as a standalone character in solo mode (no FlashMob graph);
+		// during a FlashMob run, the host chat tab (e.g. "Analyze Crew Flashmob") is NOT a separate agent.
 		for (let idx = 0; idx < tabs.length; idx += 1) {
 			const tab = tabs[idx];
 			if (coveredTabKeys.has(`${s.id}:${tab.id}`)) continue;
 			const tabTask = extractTabCurrentTask(tab, 180);
 			const hasTools = liveTools.some((t) => t.sessionId === s.id && t.tabId === tab.id);
-			const isBusy = tab.state === 'busy';
-			const hasErr = Boolean(tab.agentError);
+			const isBusy = promptRun ? promptRun.isLive : tab.state === 'busy';
+			const hasErr = promptRun
+				? promptRun.isLive && Boolean(tab.agentError)
+				: Boolean(tab.agentError);
 			if (!isBusy && !hasErr && !hasTools && !tabTask) continue;
 
 			if (!fallbackSoloTask && tabTask) fallbackSoloTask = tabTask;
 			if (!fallbackSoloSessionName) fallbackSoloSessionName = sanitizeBoardDisplayText(s.name);
+			if (
+				hasGraphData ||
+				hasCrewWorkspaceContext ||
+				Array.from(participantMap.values()).some((p) => p.personaId !== null)
+			) {
+				continue;
+			}
 
 			const tabName = sanitizeBoardDisplayText(
 				tab.name || (idx === 0 ? s.name || 'Main Agent' : `Agent Tab ${idx + 1}`)
@@ -979,9 +1496,17 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 		}
 	}
 
-	// 4. Merge FlashMob Graph Nodes
-	for (const node of graph?.nodes ?? []) {
-		const personaId = node.personaId?.trim().toLowerCase() ?? null;
+	// 4. Merge FlashMob Graph Nodes (folding monitor watchdog role onto a real team persona)
+	for (const node of effectiveGraph?.nodes ?? []) {
+		const rawPersonaId = node.personaId?.trim().toLowerCase() ?? null;
+		const isUnboundMonitor = node.kind === 'monitor' && !rawPersonaId;
+		const personaId =
+			rawPersonaId ??
+			(isUnboundMonitor
+				? monitorOwnerPersonaId
+				: node.kind === 'coordinator'
+					? 'headhoncho'
+					: null);
 		const id = personaId ?? `node:${node.id.toLowerCase()}`;
 		const profile = personaId ? rosterById.get(personaId) : undefined;
 		const builtin = personaId ? BUILTIN_BY_ID.get(personaId) : undefined;
@@ -989,15 +1514,16 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			profile?.displayName ?? builtin?.displayName ?? node.displayName
 		);
 		const st = mapNodeToParticipantStatus(node);
+		const baseSubtitle = sanitizeBoardDisplayText(
+			profile ? getPersonaSubtitle(profile) : (builtin?.alterEgos[0]?.name ?? node.role)
+		);
 
 		ensureParticipant(
 			id,
 			{
 				personaId,
 				displayName,
-				subtitle: sanitizeBoardDisplayText(
-					profile ? getPersonaSubtitle(profile) : (builtin?.alterEgos[0]?.name ?? node.role)
-				),
+				subtitle: isUnboundMonitor ? `${baseSubtitle} · Monitor` : baseSubtitle,
 				mono: getPersonaInitials(displayName),
 				squad: profile?.squad ?? builtin?.squad ?? node.kind,
 				roleSummary: sanitizeBoardDisplayText(
@@ -1020,15 +1546,21 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				sessionId: activeTask?.maestroSessionId ?? session?.id ?? null,
 				tabId: activeTask?.maestroTabId ?? null,
 			},
-			st.rank
+			isUnboundMonitor ? 3 : st.rank
 		);
+		if (isUnboundMonitor) {
+			const assigned = participantMap.get(id);
+			if (assigned && !assigned.subtitle.toLowerCase().includes('monitor')) {
+				assigned.subtitle = `${assigned.subtitle} · Monitor`;
+			}
+		}
 	}
 
 	// 5. Ensure any persona referenced only in board sequenceSteps or live tool attribution exists
 	for (const step of sortedBoardSteps) {
 		for (const rawId of [step.fromNodeId, step.toNodeId]) {
-			const ref = resolveParticipantRef(rawId, graphNodeById, rosterById);
-			if (ref.isUser || participantMap.has(ref.participantId)) continue;
+			const ref = resolveParticipantRef(rawId, graphNodeById, rosterById, monitorOwnerPersonaId);
+			if (ref.isUser || ref.isBroadcast || participantMap.has(ref.participantId)) continue;
 			const profile = ref.personaId ? rosterById.get(ref.personaId) : undefined;
 			const builtin = ref.personaId ? BUILTIN_BY_ID.get(ref.personaId) : undefined;
 			ensureParticipant(
@@ -1093,7 +1625,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				avatarDataUrl: profile?.avatarDataUrl ?? null,
 				isActive: inv.status === 'running',
 				isCoordinator: pid === 'headhoncho',
-				isVerifier: pid === 'edgelord',
+				isVerifier: pid === 'edgelord' || liveVerifierPersonaIds.has(pid),
 				statusKind:
 					inv.status === 'running' ? 'working' : inv.status === 'failed' ? 'error' : 'recent',
 				statusLabel:
@@ -1112,11 +1644,218 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 		);
 	}
 
+	// 5b. When focusing a specific prompt run (live processing prompt or previous prompt),
+	// ensure every persona mentioned in that prompt turn is seated on the stage.
+	if (promptRun) {
+		for (const rawPid of promptRun.personaIds) {
+			const pid = rawPid.toLowerCase();
+			if (participantMap.has(pid)) continue;
+			const profile = rosterById.get(pid);
+			const builtin = BUILTIN_BY_ID.get(pid);
+			const displayName = sanitizeBoardDisplayText(
+				profile?.displayName ?? builtin?.displayName ?? rawPid
+			);
+			ensureParticipant(
+				pid,
+				{
+					personaId: pid,
+					displayName,
+					subtitle: sanitizeBoardDisplayText(
+						profile ? getPersonaSubtitle(profile) : (builtin?.alterEgos[0]?.name ?? 'Crew')
+					),
+					mono: getPersonaInitials(displayName),
+					squad: profile?.squad ?? builtin?.squad ?? 'build',
+					roleSummary: sanitizeBoardDisplayText(
+						profile?.roleSummary ?? builtin?.roleSummary ?? 'Crew specialist'
+					),
+					avatarDataUrl: profile?.avatarDataUrl ?? null,
+					isActive: promptRun.isLive,
+					isCoordinator: pid === 'headhoncho',
+					isVerifier: pid === 'edgelord' || liveVerifierPersonaIds.has(pid),
+					statusKind: promptRun.isLive ? 'working' : 'recent',
+					statusLabel: promptRun.isLive ? 'Working' : 'Recent',
+					tokensTotal: 0,
+					vvProduced: 0,
+					ownedPaths: [],
+					sliceId: null,
+					gateStamp: DEFAULT_GATE_STAMPS[pid] ?? profile?.gates?.[0] ?? null,
+					reviewRounds: null,
+					maxReviewRounds: null,
+					sessionId: promptRun.sessionId,
+					tabId: promptRun.tabId,
+				},
+				promptRun.isLive ? 0 : 2
+			);
+		}
+		// If no persona or tab was materialized yet, seat HeadHoncho on Crew workspaces
+		// (never a fake agent named after a chat tab like "Analyze Crew Flashmob") or the
+		// active provider agent in pure non-Crew solo sessions.
+		if (participantMap.size === 0) {
+			if (hasCrewWorkspaceContext) {
+				const hhProfile = rosterById.get('headhoncho');
+				const hhBuiltin = BUILTIN_BY_ID.get('headhoncho');
+				const hhDisplay = sanitizeBoardDisplayText(
+					hhProfile?.displayName ?? hhBuiltin?.displayName ?? 'HeadHoncho'
+				);
+				ensureParticipant(
+					'headhoncho',
+					{
+						personaId: 'headhoncho',
+						displayName: hhDisplay,
+						subtitle: sanitizeBoardDisplayText(
+							hhProfile
+								? getPersonaSubtitle(hhProfile)
+								: (hhBuiltin?.alterEgos[0]?.name ?? 'Chief of Staff')
+						),
+						mono: getPersonaInitials(hhDisplay),
+						squad: hhProfile?.squad ?? hhBuiltin?.squad ?? 'governance',
+						roleSummary: sanitizeBoardDisplayText(
+							hhProfile?.roleSummary ??
+								hhBuiltin?.roleSummary ??
+								'Coordinates Crew work and delegates tasks to specialists'
+						),
+						avatarDataUrl: hhProfile?.avatarDataUrl ?? null,
+						isActive: promptRun.isLive,
+						isCoordinator: true,
+						isVerifier: false,
+						statusKind: promptRun.isLive ? 'working' : 'recent',
+						statusLabel: promptRun.isLive ? 'Working' : 'Recent',
+						tokensTotal: 0,
+						vvProduced: 0,
+						ownedPaths: [],
+						sliceId: null,
+						gateStamp: DEFAULT_GATE_STAMPS.headhoncho ?? hhProfile?.gates?.[0] ?? null,
+						reviewRounds: null,
+						maxReviewRounds: null,
+						sessionId: promptRun.sessionId,
+						tabId: promptRun.tabId,
+					},
+					promptRun.isLive ? 0 : 2
+				);
+			} else {
+				const sourceSession =
+					targetSessions.find((s) => s.id === promptRun.sessionId) ?? session ?? null;
+				const sourceTab = sourceSession?.aiTabs?.find((t) => t.id === promptRun.tabId) ?? null;
+				const providerDisplay = sourceSession
+					? getAgentDisplayName(sourceTab?.turnProvider ?? sourceSession.toolType)
+					: sanitizeBoardDisplayText(promptRun.sessionName || 'Session Agent');
+				ensureParticipant(
+					`tab:${promptRun.tabId}`,
+					{
+						personaId: null,
+						displayName: providerDisplay,
+						subtitle: promptRun.isLive ? 'Processing live prompt' : 'Previous prompt',
+						mono: getPersonaInitials(providerDisplay),
+						squad: 'Session Agent',
+						roleSummary: `Live session agent (${promptRun.sessionName})`,
+						avatarDataUrl: null,
+						isActive: promptRun.isLive,
+						isCoordinator: false,
+						isVerifier: false,
+						statusKind: promptRun.isLive ? 'working' : 'recent',
+						statusLabel: promptRun.isLive ? 'Working' : 'Recent',
+						tokensTotal: 0,
+						vvProduced: 0,
+						ownedPaths: [],
+						sliceId: null,
+						gateStamp: null,
+						reviewRounds: null,
+						maxReviewRounds: null,
+						sessionId: promptRun.sessionId,
+						tabId: promptRun.tabId,
+					},
+					promptRun.isLive ? 0 : 2
+				);
+			}
+		}
+	}
+
+	// 5c. Remove any synthetic `tab:<id>` placeholder for a tab that now has a detected Crew persona,
+	// and ensure HeadHoncho holds the Coordinator/Conductor seat during focused Crew prompt runs or
+	// Crew workspace runs whenever specialists/verifiers are orchestrated without an explicit Coordinator.
+	const crewTabIds = new Set<string>();
+	for (const p of participantMap.values()) {
+		if (p.personaId !== null && p.tabId) {
+			crewTabIds.add(p.tabId);
+		}
+	}
+	for (const [id, p] of Array.from(participantMap.entries())) {
+		if (id.startsWith('tab:') && p.personaId === null && p.tabId && crewTabIds.has(p.tabId)) {
+			participantMap.delete(id);
+			rankById.delete(id);
+		}
+	}
+
+	const crewParticipantsSoFar = Array.from(participantMap.values()).filter(
+		(p) => p.personaId !== null
+	);
+	const hasCoordinatorAlready = Array.from(participantMap.values()).some((p) => p.isCoordinator);
+	const hasHostOrchestration =
+		liveTools.some((t) => !t.personaId) ||
+		liveTools.some((t) => Boolean(t.isSubagentSpawn || t.parentToolUseId)) ||
+		liveVerifierPersonaIds.size > 0 ||
+		crewParticipantsSoFar.length >= 2;
+	if (
+		(isFocusedPromptRun || hasCrewWorkspaceContext) &&
+		crewParticipantsSoFar.length > 0 &&
+		!hasCoordinatorAlready &&
+		hasHostOrchestration
+	) {
+		const hhProfile = rosterById.get('headhoncho');
+		const hhBuiltin = BUILTIN_BY_ID.get('headhoncho');
+		const hhDisplay = sanitizeBoardDisplayText(
+			hhProfile?.displayName ?? hhBuiltin?.displayName ?? 'HeadHoncho'
+		);
+		const hhBusy = Boolean(
+			promptRun?.isLive || liveTools.some((t) => !t.personaId && t.status === 'running')
+		);
+		ensureParticipant(
+			'headhoncho',
+			{
+				personaId: 'headhoncho',
+				displayName: hhDisplay,
+				subtitle: sanitizeBoardDisplayText(
+					hhProfile
+						? getPersonaSubtitle(hhProfile)
+						: (hhBuiltin?.alterEgos[0]?.name ?? 'Chief of Staff')
+				),
+				mono: getPersonaInitials(hhDisplay),
+				squad: hhProfile?.squad ?? hhBuiltin?.squad ?? 'governance',
+				roleSummary: sanitizeBoardDisplayText(
+					hhProfile?.roleSummary ??
+						hhBuiltin?.roleSummary ??
+						'Coordinates Crew work, delegates slices, and integrates verified findings'
+				),
+				avatarDataUrl: hhProfile?.avatarDataUrl ?? null,
+				isActive: hhBusy,
+				isCoordinator: true,
+				isVerifier: false,
+				statusKind: hhBusy ? 'working' : 'recent',
+				statusLabel: hhBusy ? 'Working' : 'Recent',
+				tokensTotal: 0,
+				vvProduced: 0,
+				ownedPaths: [],
+				sliceId: null,
+				gateStamp: DEFAULT_GATE_STAMPS.headhoncho ?? hhProfile?.gates?.[0] ?? null,
+				reviewRounds: null,
+				maxReviewRounds: null,
+				sessionId: promptRun?.sessionId ?? session?.id ?? null,
+				tabId: promptRun?.tabId ?? null,
+			},
+			hhBusy ? 0 : 1
+		);
+	}
+
 	// 6. Determine cardinality mode (`empty`, `solo`, `flashmob`)
-	const hasGraphData = Boolean(graph && (graph.nodes.length > 0 || graph.sequenceSteps.length > 0));
 	const participantCount = participantMap.size;
 
-	if (!hasGraphData && !activeTask && participantCount === 0 && liveTools.length === 0) {
+	if (
+		!isFocusedPromptRun &&
+		!hasGraphData &&
+		!activeTask &&
+		participantCount === 0 &&
+		liveTools.length === 0
+	) {
 		return {
 			mode: 'empty',
 			missionTitle: 'Crew Studio Standby',
@@ -1146,7 +1885,7 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 	const isSolo =
 		!hasGraphData &&
 		participantCount <= 1 &&
-		(!activeTask || (activeTask.engagedPersonaIds?.length ?? 0) <= 1);
+		(isFocusedPromptRun || !activeTask || (activeTask.engagedPersonaIds?.length ?? 0) <= 1);
 	const mode: CrewChoreographyMode = isSolo ? 'solo' : 'flashmob';
 
 	// 7. Build slices
@@ -1157,21 +1896,67 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				(s.fromNodeId.toLowerCase() === 'coordinator' ||
 					s.fromNodeId.toLowerCase() === 'headhoncho'))
 	);
-	const runShipped = Boolean(activeTask?.status === 'completed' || hasFinalShipStep);
+	const runShipped = Boolean(
+		!promptRun?.isLive && (activeTask?.status === 'completed' || hasFinalShipStep)
+	);
+
+	// Track nested subagent spawn parent map once so both prompt-run slice synthesis and toolBeats share it
+	const coordinatorParticipantForSpawn =
+		Array.from(participantMap.values()).find((p) => p.isCoordinator) ?? null;
+	const spawnParentByTarget = new Map<string, string>();
+	const wouldCreateSpawnCycle = (childId: string, candidateParentId: string): boolean => {
+		const visited = new Set<string>([childId]);
+		let curr: string | undefined = candidateParentId;
+		while (curr !== undefined) {
+			if (visited.has(curr)) return true;
+			visited.add(curr);
+			curr = spawnParentByTarget.get(curr);
+		}
+		return false;
+	};
+	for (const inv of liveTools) {
+		if (!inv.isSubagentSpawn || !inv.subagentTargetPersonaId || !inv.parentToolUseId) continue;
+		const normParentId = inv.parentToolUseId.replace(/^tool-/, '');
+		const parentTool = liveTools.find(
+			(candidate) => candidate.id.replace(/^tool-/, '') === normParentId
+		);
+		const targetPid = inv.subagentTargetPersonaId.toLowerCase();
+		const parentPid =
+			parentTool?.subagentTargetPersonaId?.toLowerCase() ??
+			parentTool?.personaId?.toLowerCase() ??
+			(inv.personaId && inv.personaId.toLowerCase() !== targetPid
+				? inv.personaId.toLowerCase()
+				: null);
+		if (
+			parentPid &&
+			parentPid !== targetPid &&
+			parentPid !== 'headhoncho' &&
+			parentPid !== coordinatorParticipantForSpawn?.id &&
+			!spawnParentByTarget.has(targetPid) &&
+			!wouldCreateSpawnCycle(targetPid, parentPid)
+		) {
+			spawnParentByTarget.set(targetPid, parentPid);
+		}
+	}
 
 	let slices: CrewChoreographySlice[];
 	if (mode === 'solo') {
 		const soloParticipant = Array.from(participantMap.values())[0] ?? null;
-		const soloStatus: CrewChoreographySliceStatus = soloParticipant?.isActive
-			? 'in_flight'
-			: liveTools.some((t) => t.status === 'failed')
-				? 'pushback'
-				: liveTools.length > 0
-					? 'verified'
-					: 'queued';
+		const soloStatus: CrewChoreographySliceStatus =
+			promptRun?.isLive || soloParticipant?.isActive
+				? 'in_flight'
+				: liveTools.some((t) => t.status === 'failed')
+					? 'pushback'
+					: liveTools.length > 0 || Boolean(promptRun?.latestAssistant)
+						? 'verified'
+						: 'queued';
 		const soloLabel = truncateAtWordBoundary(
 			sanitizeBoardDisplayText(
-				fallbackSoloTask ?? activeTask?.title ?? soloParticipant?.displayName ?? 'Active Task'
+				promptRun?.promptText ??
+					fallbackSoloTask ??
+					activeTask?.title ??
+					soloParticipant?.displayName ??
+					'Active Task'
 			),
 			42
 		);
@@ -1186,16 +1971,101 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				ownedPaths: [],
 				status: soloStatus,
 				reviewRounds: 0,
+				holderParticipantId: soloStatus === 'verified' ? 'pedestal' : (soloParticipant?.id ?? null),
 			},
 		];
 		if (soloParticipant) {
 			soloParticipant.sliceId = 'S1';
 		}
 	} else {
-		slices = buildGraphSlices(graph, sortedBoardSteps, runShipped);
+		slices = buildGraphSlices(effectiveGraph, sortedBoardSteps, runShipped);
+		// When focusing a live/previous prompt run with 2+ Crew personas (no FlashMob board graph),
+		// synthesize honest tracked work slices from the dispatched specialists & nested subagents
+		// so the Idea Cloud -> Slice Boxes -> Handoff -> Delivery visual works end-to-end.
+		if (slices.length === 0) {
+			const nonCoordinators = Array.from(participantMap.values()).filter((p) => !p.isCoordinator);
+			const nonCoordById = new Map(nonCoordinators.map((p) => [p.id, p]));
+
+			// Order non-coordinators topologically (parents before children) with cycle-safe visit states
+			const visitState = new Map<string, 0 | 1 | 2>();
+			const topoNonCoords: CrewChoreographyParticipant[] = [];
+			const visitParticipant = (p: CrewChoreographyParticipant) => {
+				const st = visitState.get(p.id) ?? 0;
+				if (st === 2) return;
+				if (st === 1) {
+					spawnParentByTarget.delete(p.id);
+					return;
+				}
+				visitState.set(p.id, 1);
+				const parentOwnerId = spawnParentByTarget.get(p.id);
+				const parentParticipant = parentOwnerId ? nonCoordById.get(parentOwnerId) : undefined;
+				if (parentParticipant) {
+					visitParticipant(parentParticipant);
+				}
+				visitState.set(p.id, 2);
+				topoNonCoords.push(p);
+			};
+			for (const p of nonCoordinators) {
+				visitParticipant(p);
+			}
+
+			const sliceIdByOwner = new Map<string, string>();
+			const usedSliceIds = new Set<string>();
+			const subCountByParent = new Map<string, number>();
+			let topIdx = 0;
+
+			for (const p of topoNonCoords) {
+				const parentOwnerId = spawnParentByTarget.get(p.id) ?? null;
+				const parentSliceId = parentOwnerId ? (sliceIdByOwner.get(parentOwnerId) ?? null) : null;
+
+				let sid: string;
+				if (parentSliceId) {
+					let nextSub = (subCountByParent.get(parentSliceId) ?? 0) + 1;
+					while (usedSliceIds.has(`${parentSliceId}.${nextSub}`.toUpperCase())) {
+						nextSub += 1;
+					}
+					subCountByParent.set(parentSliceId, nextSub);
+					sid = `${parentSliceId}.${nextSub}`;
+				} else {
+					topIdx += 1;
+					while (usedSliceIds.has(`S${topIdx}`)) {
+						topIdx += 1;
+					}
+					sid = `S${topIdx}`;
+				}
+				usedSliceIds.add(sid.toUpperCase());
+				sliceIdByOwner.set(p.id, sid);
+
+				const pTools = liveTools.filter(
+					(t) =>
+						t.personaId?.toLowerCase() === p.id || t.subagentTargetPersonaId?.toLowerCase() === p.id
+				);
+				const slStatus = computePromptRunSliceStatus(p, pTools, Boolean(promptRun?.isLive));
+				const labelSource =
+					pTools.find((t) => t.description)?.description ??
+					pTools.find((t) => t.target)?.target ??
+					p.roleSummary;
+
+				slices.push({
+					id: sid,
+					label: truncateAtWordBoundary(sanitizeBoardDisplayText(labelSource), 42),
+					ownerPersonaId: p.personaId,
+					ownerParticipantId: p.id,
+					ownerNodeId: null,
+					verifierPersonaId: p.isVerifier ? p.personaId : null,
+					ownedPaths: [],
+					status: slStatus,
+					reviewRounds: p.isVerifier ? 1 : 0,
+					parentSliceId,
+					isSubSlice: Boolean(parentSliceId),
+					holderParticipantId: slStatus === 'verified' ? 'pedestal' : p.id,
+				});
+			}
+		}
+
 		for (const slice of slices) {
 			const ownerKey = slice.ownerParticipantId;
-			if (ownerKey && participantMap.has(ownerKey)) {
+			if (ownerKey && participantMap.has(ownerKey) && !participantMap.get(ownerKey)!.sliceId) {
 				participantMap.get(ownerKey)!.sliceId = slice.id;
 			}
 		}
@@ -1206,13 +2076,62 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 	const seenPushbackSlices = new Set<string>();
 
 	for (const step of sortedBoardSteps) {
-		const fromRef = resolveParticipantRef(step.fromNodeId, graphNodeById, rosterById);
-		const toRef = resolveParticipantRef(step.toNodeId, graphNodeById, rosterById);
-		const safeSummary = sanitizeBoardDisplayText(step.summary);
+		const fromRef = resolveParticipantRef(
+			step.fromNodeId,
+			graphNodeById,
+			rosterById,
+			monitorOwnerPersonaId
+		);
+		const toRef = resolveParticipantRef(
+			step.toNodeId,
+			graphNodeById,
+			rosterById,
+			monitorOwnerPersonaId
+		);
+		const rawSafeSummary = sanitizeBoardDisplayText(step.summary);
+		const parsedBrief = stripSecondPersonBriefPrefix(rawSafeSummary);
 		const safeWire = step.wireTag ? sanitizeBoardDisplayText(step.wireTag) : null;
 		const profileGate = fromRef.personaId
 			? (rosterById.get(fromRef.personaId)?.gates?.[0] ?? null)
 			: null;
+
+		const fromIsCoordinator =
+			step.fromNodeId.toLowerCase() === 'coordinator' ||
+			Boolean(participantMap.get(fromRef.participantId)?.isCoordinator);
+		const toIsCoordinator =
+			step.toNodeId.toLowerCase() === 'coordinator' ||
+			Boolean(participantMap.get(toRef.participantId)?.isCoordinator);
+		const sameActor = fromRef.participantId === toRef.participantId;
+		const isCoordinatorWorkerBrief =
+			step.kind === 'brief' &&
+			step.fromNodeId.toLowerCase() === 'coordinator' &&
+			step.toNodeId.toLowerCase() !== 'all' &&
+			!toRef.isUser;
+		const isReturnToCoordinator =
+			step.kind === 'handoff' && toIsCoordinator && !sameActor && !fromRef.isUser && !toRef.isUser;
+
+		let safeSummary = rawSafeSummary;
+		if (isCoordinatorWorkerBrief) {
+			const taskGoal = parsedBrief.goal;
+			if (sameActor) {
+				safeSummary = taskGoal
+					? `${fromRef.displayName} is working: ${taskGoal}`
+					: `${fromRef.displayName} is working on ${sanitizeBoardDisplayText(step.toNodeId)}`;
+			} else {
+				safeSummary = taskGoal
+					? `${fromRef.displayName} hands work to ${toRef.displayName}: ${taskGoal}`
+					: `${fromRef.displayName} hands work to ${toRef.displayName} (${parsedBrief.role || sanitizeBoardDisplayText(step.toNodeId)})`;
+			}
+		} else if (parsedBrief.wasSecondPerson) {
+			const actorName = parsedBrief.targetName ?? toRef.displayName;
+			safeSummary = parsedBrief.goal
+				? `${actorName} is working: ${parsedBrief.goal}`
+				: `${actorName} is working`;
+		} else if (isReturnToCoordinator) {
+			safeSummary = rawSafeSummary
+				? `${fromRef.displayName} returns completed work to ${toRef.displayName}: ${rawSafeSummary}`
+				: `${fromRef.displayName} returns completed work to ${toRef.displayName}`;
+		}
 
 		let sliceId = inferSliceIdFromText(safeSummary, slices);
 		if (!sliceId) {
@@ -1226,7 +2145,12 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 					(fromRef.personaId && s.ownerPersonaId === fromRef.personaId) ||
 					s.ownerParticipantId === fromRef.participantId
 			);
-			if (step.kind === 'owns_slice' || step.kind === 'review_reject' || step.kind === 'pushback') {
+			if (
+				step.kind === 'owns_slice' ||
+				step.kind === 'review_reject' ||
+				step.kind === 'pushback' ||
+				isCoordinatorWorkerBrief
+			) {
 				sliceId = matchByTo?.id ?? matchByFrom?.id ?? null;
 			} else if (step.kind === 'review_pass') {
 				sliceId = matchByFrom?.id ?? matchByTo?.id ?? null;
@@ -1242,13 +2166,19 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			fromRef.isUser,
 			toRef.isUser,
 			hadPriorPushback,
-			profileGate
+			profileGate,
+			{
+				fromIsCoordinator,
+				toIsCoordinator,
+				sameActor,
+			}
 		);
 		if (classified.phase === 'pushback' && sliceId) {
 			seenPushbackSlices.add(sliceId);
 		}
 
 		const isHandoff =
+			!toRef.isBroadcast &&
 			fromRef.participantId !== toRef.participantId &&
 			(classified.phase === 'handoff' ||
 				classified.phase === 'pushback' ||
@@ -1265,12 +2195,12 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			act: classified.act,
 			phase: classified.phase,
 			actionType: classified.actionType,
-			fromPersonaId: fromRef.personaId,
-			fromParticipantId: fromRef.participantId,
+			fromPersonaId: fromRef.isBroadcast ? null : fromRef.personaId,
+			fromParticipantId: fromRef.isBroadcast ? 'shared' : fromRef.participantId,
 			fromDisplayName: fromRef.displayName,
-			toPersonaId: toRef.personaId,
-			toParticipantId: toRef.participantId,
-			toDisplayName: toRef.displayName,
+			toPersonaId: toRef.isBroadcast ? null : toRef.personaId,
+			toParticipantId: toRef.isBroadcast ? null : toRef.participantId,
+			toDisplayName: toRef.isBroadcast ? null : toRef.displayName,
 			sliceId,
 			wireTag: safeWire,
 			verb: classified.verb,
@@ -1284,10 +2214,47 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			attributionConfidence: null,
 			sequenceStep: step,
 		});
+
+		// Right after Coordinator hands out a brief to a specialist on a real board.md,
+		// show that specialist actively working at their desk ("$AgentName is working")
+		// before Coordinator hands out the next task or the specialist returns completed work.
+		if (isCoordinatorWorkerBrief && !sameActor) {
+			const workDetail = parsedBrief.goal
+				? `${toRef.displayName} is working: ${parsedBrief.goal}`
+				: `${toRef.displayName} is working on ${sanitizeBoardDisplayText(step.toNodeId)}`;
+			boardBeats.push({
+				id: `board-${step.stepIndex}-work-${toRef.participantId}`,
+				index: 0,
+				stepNumber: 0,
+				act: 4,
+				phase: 'execute',
+				actionType: 'tool',
+				fromPersonaId: toRef.personaId,
+				fromParticipantId: toRef.participantId,
+				fromDisplayName: toRef.displayName,
+				toPersonaId: toRef.personaId,
+				toParticipantId: toRef.participantId,
+				toDisplayName: toRef.displayName,
+				sliceId,
+				wireTag: null,
+				verb: 'Working',
+				detail: workDetail,
+				quote: truncateAtWordBoundary(workDetail, 110),
+				status: 'running',
+				gateStamp: null,
+				timestampMs: step.timestampMs,
+				postNumber: step.postNumber,
+				isHandoff: false,
+				attributionConfidence: null,
+				sequenceStep: undefined,
+			});
+		}
 	}
 
 	// 9. Build deterministic live tool beats
 	const soloParticipant = mode === 'solo' ? (Array.from(participantMap.values())[0] ?? null) : null;
+	const coordinatorParticipant =
+		Array.from(participantMap.values()).find((p) => p.isCoordinator) ?? null;
 	const toolBeats: CrewChoreographyBeat[] = liveTools.map((inv) => {
 		let fromPersonaId = inv.personaId ? inv.personaId.toLowerCase() : null;
 		let fromParticipantId: string;
@@ -1306,6 +2273,10 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 			fromPersonaId = soloParticipant.personaId;
 			fromParticipantId = soloParticipant.id;
 			fromDisplayName = soloParticipant.displayName;
+		} else if (coordinatorParticipant) {
+			fromPersonaId = coordinatorParticipant.personaId;
+			fromParticipantId = coordinatorParticipant.id;
+			fromDisplayName = coordinatorParticipant.displayName;
 		} else {
 			fromParticipantId = 'shared';
 			fromDisplayName = 'Coordinator / Shared';
@@ -1329,8 +2300,24 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 				);
 				if (byPath) sliceId = byPath.id;
 			}
+			if (!sliceId && inv.isSubagentSpawn && inv.subagentTargetPersonaId) {
+				const spawnTargetLower = inv.subagentTargetPersonaId.toLowerCase();
+				sliceId =
+					slices.find(
+						(s) =>
+							s.ownerPersonaId === spawnTargetLower || s.ownerParticipantId === spawnTargetLower
+					)?.id ?? null;
+			}
 			if (!sliceId && fromPersonaId) {
 				sliceId = slices.find((s) => s.ownerPersonaId === fromPersonaId)?.id ?? null;
+			}
+			if (!sliceId && inv.subagentTargetPersonaId) {
+				const spawnTargetLower = inv.subagentTargetPersonaId.toLowerCase();
+				sliceId =
+					slices.find(
+						(s) =>
+							s.ownerPersonaId === spawnTargetLower || s.ownerParticipantId === spawnTargetLower
+					)?.id ?? null;
 			}
 		}
 
@@ -1339,31 +2326,107 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 		);
 		const beatStatus: CrewChoreographyBeatStatus =
 			inv.status === 'failed' ? 'failed' : inv.status === 'running' ? 'running' : 'completed';
-		const isVerifierTool = Boolean(fromPersonaId && participantMap.get(fromPersonaId)?.isVerifier);
+		const isVerifierTool = Boolean(
+			inv.isVerifierRole || (fromPersonaId && participantMap.get(fromPersonaId)?.isVerifier)
+		);
+		const spawnTargetPersonaId =
+			inv.subagentTargetPersonaId?.toLowerCase() ?? (inv.isSubagentSpawn ? fromPersonaId : null);
+		const spawnTargetParticipant = spawnTargetPersonaId
+			? (participantMap.get(spawnTargetPersonaId) ?? null)
+			: null;
+		// Resolve the real spawner for subagent dispatches (preserving nested specialist spawners
+		// rather than unconditionally overwriting them with HeadHoncho / coordinator).
+		const spawnerParticipant = (() => {
+			if (!inv.isSubagentSpawn || !spawnTargetPersonaId) return null;
+			if (inv.parentToolUseId) {
+				const normParentId = inv.parentToolUseId.replace(/^tool-/, '');
+				const parentTool = liveTools.find(
+					(candidate) => candidate.id.replace(/^tool-/, '') === normParentId
+				);
+				const nestedSpawnerPid =
+					(fromPersonaId && fromPersonaId !== spawnTargetPersonaId ? fromPersonaId : null) ??
+					parentTool?.subagentTargetPersonaId?.toLowerCase() ??
+					parentTool?.personaId?.toLowerCase() ??
+					null;
+				if (nestedSpawnerPid && nestedSpawnerPid !== spawnTargetPersonaId) {
+					return participantMap.get(nestedSpawnerPid) ?? null;
+				}
+			}
+			if (fromPersonaId && fromPersonaId !== spawnTargetPersonaId) {
+				return participantMap.get(fromPersonaId) ?? null;
+			}
+			if (coordinatorParticipant && spawnTargetPersonaId !== coordinatorParticipant.id) {
+				return coordinatorParticipant;
+			}
+			return null;
+		})();
+		const isSpawnHandoff = Boolean(
+			inv.isSubagentSpawn &&
+			spawnTargetPersonaId &&
+			spawnerParticipant &&
+			spawnTargetPersonaId !== spawnerParticipant.id
+		);
+		const findingsReturnTarget = (() => {
+			if (inv.toolName.toLowerCase() !== 'reportfindings' || !fromPersonaId) return null;
+			const nestedParentId = spawnParentByTarget.get(fromPersonaId);
+			if (nestedParentId && nestedParentId !== fromPersonaId) {
+				const nestedTarget = participantMap.get(nestedParentId);
+				if (nestedTarget) return nestedTarget;
+			}
+			if (coordinatorParticipant && fromPersonaId !== coordinatorParticipant.id) {
+				return coordinatorParticipant;
+			}
+			return null;
+		})();
+		const isFindingsReturn = Boolean(findingsReturnTarget);
+
+		const beatFromPersonaId = isSpawnHandoff ? spawnerParticipant!.personaId : fromPersonaId;
+		const beatFromParticipantId = isSpawnHandoff ? spawnerParticipant!.id : fromParticipantId;
+		const beatFromDisplayName = isSpawnHandoff ? spawnerParticipant!.displayName : fromDisplayName;
+		const beatToPersonaId = isSpawnHandoff
+			? spawnTargetPersonaId
+			: isFindingsReturn
+				? findingsReturnTarget!.personaId
+				: null;
+		const beatToParticipantId = isSpawnHandoff
+			? (spawnTargetParticipant?.id ?? spawnTargetPersonaId)
+			: isFindingsReturn
+				? findingsReturnTarget!.id
+				: null;
+		const beatToDisplayName = isSpawnHandoff
+			? (spawnTargetParticipant?.displayName ??
+				sanitizeBoardDisplayText(spawnTargetPersonaId ?? 'Crew'))
+			: isFindingsReturn
+				? findingsReturnTarget!.displayName
+				: null;
 
 		return {
 			id: `tool-${inv.sessionId}-${inv.tabId}-${inv.id}`,
 			index: 0,
 			stepNumber: 0,
-			act: 5,
-			phase: isVerifierTool ? 'review' : 'execute',
+			act: isSpawnHandoff ? 3 : 5,
+			phase: isSpawnHandoff ? 'handoff' : isVerifierTool ? 'review' : 'execute',
 			actionType: 'tool',
-			fromPersonaId,
-			fromParticipantId,
-			fromDisplayName,
-			toPersonaId: null,
-			toParticipantId: null,
-			toDisplayName: null,
+			fromPersonaId: beatFromPersonaId,
+			fromParticipantId: beatFromParticipantId,
+			fromDisplayName: beatFromDisplayName,
+			toPersonaId: beatToPersonaId,
+			toParticipantId: beatToParticipantId,
+			toDisplayName: beatToDisplayName,
 			sliceId,
 			wireTag: null,
-			verb: sanitizeBoardDisplayText(inv.verb),
+			verb: isSpawnHandoff
+				? 'Dispatched'
+				: isFindingsReturn
+					? 'Reported findings'
+					: sanitizeBoardDisplayText(inv.verb),
 			detail,
 			quote: inv.description ? truncateAtWordBoundary(inv.description, 110) : null,
 			status: beatStatus,
 			gateStamp: null,
 			timestampMs: inv.timestamp,
 			postNumber: null,
-			isHandoff: false,
+			isHandoff: isSpawnHandoff || isFindingsReturn,
 			attributionConfidence: inv.attributionConfidence,
 			toolInvocation: inv,
 		};
@@ -1371,14 +2434,179 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 
 	// 10. Combine boardBeats and toolBeats WITHOUT sorting board.md (timestampMs: null)
 	//     against epoch-ms tool invocations on one mixed timestamp axis.
+	//     Also synthesize live intake/working beats when focusing a prompt run so the Diorama
+	//     immediately illustrates the live prompt as it processes (even before the first tool call).
+	const hasRunningToolBeat = toolBeats.some((b) => b.status === 'running');
+	const hasAnyBusySession = targetSessions.some(
+		(s) => s.state === 'busy' || (s.aiTabs ?? []).some((t) => t.state === 'busy')
+	);
 	let combinedBeats: CrewChoreographyBeat[];
-	if (boardBeats.length === 0) {
+	if (promptRun) {
+		const leadParticipant =
+			Array.from(participantMap.values()).find((p) => p.isActive) ??
+			coordinatorParticipant ??
+			soloParticipant ??
+			Array.from(participantMap.values())[0] ??
+			null;
+		const leadPersonaId = leadParticipant?.personaId ?? null;
+		const leadParticipantId = leadParticipant?.id ?? 'shared';
+		const leadDisplayName = leadParticipant?.displayName ?? promptRun.tabName;
+		const leadSliceId = leadParticipant?.sliceId ?? (mode === 'solo' ? 'S1' : null);
+
+		if (toolBeats.length > 0) {
+			combinedBeats = [...toolBeats];
+			if (promptRun.isLive && !hasRunningToolBeat) {
+				const liveDetail = promptRun.latestReasoning
+					? `${leadDisplayName} is working: ${promptRun.latestReasoning}`
+					: `${leadDisplayName} is working: ${promptRun.promptText}`;
+				combinedBeats.push({
+					id: `${promptRun.id}-live-working`,
+					index: 0,
+					stepNumber: 0,
+					act: 5,
+					phase: 'execute',
+					actionType: 'tool',
+					fromPersonaId: leadPersonaId,
+					fromParticipantId: leadParticipantId,
+					fromDisplayName: leadDisplayName,
+					toPersonaId: leadPersonaId,
+					toParticipantId: leadParticipantId,
+					toDisplayName: leadDisplayName,
+					sliceId: leadSliceId,
+					wireTag: null,
+					verb: 'Working',
+					detail: liveDetail,
+					quote: truncateAtWordBoundary(liveDetail, 110),
+					status: 'running',
+					gateStamp: null,
+					timestampMs: getNowMs(),
+					postNumber: null,
+					isHandoff: false,
+					attributionConfidence: null,
+				});
+			} else if (!promptRun.isLive && promptRun.latestAssistant) {
+				combinedBeats.push({
+					id: `${promptRun.id}-completed`,
+					index: 0,
+					stepNumber: 0,
+					act: 6,
+					phase: 'verified',
+					actionType: 'verdict',
+					fromPersonaId: leadPersonaId,
+					fromParticipantId: leadParticipantId,
+					fromDisplayName: leadDisplayName,
+					toPersonaId: null,
+					toParticipantId: 'user',
+					toDisplayName: 'You',
+					sliceId: leadSliceId,
+					wireTag: null,
+					verb: 'Completed',
+					detail: promptRun.latestAssistant,
+					quote: truncateAtWordBoundary(promptRun.latestAssistant, 110),
+					status: 'completed',
+					gateStamp: null,
+					timestampMs: promptRun.endedAtMs ?? promptRun.startedAtMs ?? null,
+					postNumber: null,
+					isHandoff: true,
+					attributionConfidence: null,
+				});
+			}
+		} else {
+			combinedBeats = [
+				{
+					id: `${promptRun.id}-intake`,
+					index: 0,
+					stepNumber: 0,
+					act: 1,
+					phase: 'intake',
+					actionType: 'board',
+					fromPersonaId: null,
+					fromParticipantId: 'user',
+					fromDisplayName: 'You',
+					toPersonaId: leadPersonaId,
+					toParticipantId: leadParticipantId,
+					toDisplayName: leadDisplayName,
+					sliceId: leadSliceId,
+					wireTag: null,
+					verb: 'Prompt',
+					detail: promptRun.promptText,
+					quote: truncateAtWordBoundary(promptRun.promptText, 110),
+					status: promptRun.isLive ? 'running' : 'completed',
+					gateStamp: null,
+					timestampMs:
+						typeof promptRun.startedAtMs === 'number' && Number.isFinite(promptRun.startedAtMs)
+							? promptRun.startedAtMs
+							: null,
+					postNumber: null,
+					isHandoff: true,
+					attributionConfidence: null,
+				},
+			];
+			if (promptRun.isLive) {
+				const liveDetail = promptRun.latestReasoning
+					? `${leadDisplayName} is working: ${promptRun.latestReasoning}`
+					: `${leadDisplayName} is working on your prompt: ${promptRun.promptText}`;
+				combinedBeats.push({
+					id: `${promptRun.id}-live-working`,
+					index: 0,
+					stepNumber: 0,
+					act: 4,
+					phase: 'execute',
+					actionType: 'tool',
+					fromPersonaId: leadPersonaId,
+					fromParticipantId: leadParticipantId,
+					fromDisplayName: leadDisplayName,
+					toPersonaId: leadPersonaId,
+					toParticipantId: leadParticipantId,
+					toDisplayName: leadDisplayName,
+					sliceId: leadSliceId,
+					wireTag: null,
+					verb: 'Working',
+					detail: liveDetail,
+					quote: truncateAtWordBoundary(liveDetail, 110),
+					status: 'running',
+					gateStamp: null,
+					timestampMs: getNowMs(),
+					postNumber: null,
+					isHandoff: false,
+					attributionConfidence: null,
+				});
+			} else if (promptRun.latestAssistant) {
+				combinedBeats.push({
+					id: `${promptRun.id}-completed`,
+					index: 0,
+					stepNumber: 0,
+					act: 6,
+					phase: 'verified',
+					actionType: 'verdict',
+					fromPersonaId: leadPersonaId,
+					fromParticipantId: leadParticipantId,
+					fromDisplayName: leadDisplayName,
+					toPersonaId: null,
+					toParticipantId: 'user',
+					toDisplayName: 'You',
+					sliceId: leadSliceId,
+					wireTag: null,
+					verb: 'Completed',
+					detail: promptRun.latestAssistant,
+					quote: truncateAtWordBoundary(promptRun.latestAssistant, 110),
+					status: 'completed',
+					gateStamp: null,
+					timestampMs: promptRun.endedAtMs ?? promptRun.startedAtMs ?? null,
+					postNumber: null,
+					isHandoff: true,
+					attributionConfidence: null,
+				});
+			}
+		}
+	} else if (boardBeats.length === 0) {
 		combinedBeats = toolBeats;
 	} else if (toolBeats.length === 0) {
 		combinedBeats = boardBeats;
 	} else {
 		const lastBoard = boardBeats[boardBeats.length - 1];
-		if (lastBoard && lastBoard.phase === 'verified') {
+		// Never bury actively running live tools behind an older completed board's final verified beat
+		if (lastBoard && lastBoard.phase === 'verified' && !hasRunningToolBeat && !hasAnyBusySession) {
 			combinedBeats = [...boardBeats.slice(0, -1), ...toolBeats, lastBoard];
 		} else {
 			combinedBeats = [...boardBeats, ...toolBeats];
@@ -1422,18 +2650,23 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 	).length;
 
 	const missionTitle = sanitizeBoardDisplayText(
-		activeTask?.title ||
+		promptRun?.promptText ||
+			activeTask?.title ||
 			fallbackSoloTask ||
 			(session ? session.name : null) ||
 			fallbackSoloSessionName ||
 			'Crew Session'
 	);
 	const missionSubtitle = sanitizeBoardDisplayText(
-		activeTask?.promptPreview ||
-			graph?.activePhaseLabel ||
-			(mode === 'solo'
-				? `${participants[0]?.displayName ?? 'Agent'} · ${beats.length} action${beats.length === 1 ? '' : 's'}`
-				: `${allParticipants.length} personas · ${beats.length} beat${beats.length === 1 ? '' : 's'}`)
+		promptRun
+			? promptRun.isLive
+				? `Live prompt · Processing now · ${beats.length} beat${beats.length === 1 ? '' : 's'}`
+				: `Previous prompt #${promptRun.turnIndex} · ${beats.length} beat${beats.length === 1 ? '' : 's'}`
+			: activeTask?.promptPreview ||
+					effectiveGraph?.activePhaseLabel ||
+					(mode === 'solo'
+						? `${participants[0]?.displayName ?? 'Agent'} · ${beats.length} action${beats.length === 1 ? '' : 's'}`
+						: `${allParticipants.length} personas · ${beats.length} beat${beats.length === 1 ? '' : 's'}`)
 	);
 
 	return {
@@ -1462,6 +2695,129 @@ export function buildCrewChoreographyModel(args: BuildCrewChoreographyArgs): Cre
 	};
 }
 
+function resolveFallbackSliceHolder(
+	slice: CrewChoreographySlice,
+	coordinatorId: string | null,
+	defaultVerifierId: string | null
+): string | null {
+	if (slice.status === 'shipped' || slice.status === 'verified') {
+		return 'pedestal';
+	}
+	if (slice.status === 'unborn' || slice.status === 'cut') {
+		return coordinatorId;
+	}
+	if (slice.status === 'in_review') {
+		return (
+			slice.verifierPersonaId ?? defaultVerifierId ?? slice.ownerParticipantId ?? coordinatorId
+		);
+	}
+	return slice.ownerParticipantId ?? coordinatorId;
+}
+
+function computeReplaySlices(
+	model: CrewChoreographyModel,
+	visibleBeats: readonly CrewChoreographyBeat[],
+	activeBeat: CrewChoreographyBeat | null
+): {
+	slices: CrewChoreographySlice[];
+	touchedFlags: boolean[];
+	coordinatorId: string | null;
+	defaultVerifierId: string | null;
+} {
+	const hasSliced = visibleBeats.some((b) => b.phase === 'slice' || b.act >= 3);
+	const hasShipped = visibleBeats.some((b) => b.phase === 'verified' && b.act === 6);
+	const coordinatorId =
+		model.allParticipants.find((p) => p.isCoordinator)?.id ??
+		model.allParticipants.find((p) => p.personaId === 'headhoncho')?.id ??
+		null;
+	const defaultVerifierId =
+		model.allParticipants.find((p) => p.isVerifier && p.id !== coordinatorId)?.id ?? null;
+
+	const touchedFlags: boolean[] = [];
+	const slices: CrewChoreographySlice[] = model.slices.map((slice) => {
+		let status: CrewChoreographySliceStatus = hasSliced ? 'cut' : 'unborn';
+		let reviewRounds = 0;
+		let sawPushback = false;
+		let holderParticipantId: string | null = coordinatorId;
+		let touched = false;
+
+		for (const beat of visibleBeats) {
+			const targetsThisSlice =
+				beat.sliceId === slice.id ||
+				(beat.sliceId === null &&
+					((slice.ownerPersonaId !== null && beat.fromPersonaId === slice.ownerPersonaId) ||
+						(slice.ownerParticipantId !== null &&
+							beat.fromParticipantId === slice.ownerParticipantId)));
+
+			if (!targetsThisSlice) continue;
+			touched = true;
+
+			if (beat.phase === 'handoff') {
+				const isReturnToCoord = Boolean(
+					coordinatorId &&
+					beat.toParticipantId === coordinatorId &&
+					beat.fromParticipantId !== coordinatorId
+				);
+				if (isReturnToCoord) {
+					status = beat.status === 'verified' ? 'verified' : 'in_review';
+					holderParticipantId = beat.status === 'verified' ? 'pedestal' : coordinatorId;
+				} else {
+					status = beat.index === activeBeat?.index ? 'in_flight' : 'queued';
+					holderParticipantId = beat.toParticipantId ?? slice.ownerParticipantId ?? coordinatorId;
+				}
+			} else if (beat.phase === 'pushback') {
+				sawPushback = true;
+				reviewRounds += 1;
+				status = 'pushback';
+				holderParticipantId = slice.ownerParticipantId ?? beat.toParticipantId ?? coordinatorId;
+			} else if (beat.phase === 'execute') {
+				if (beat.status === 'verified') {
+					status = 'verified';
+					holderParticipantId = 'pedestal';
+				} else if (sawPushback) {
+					status = beat.status === 'resolved' ? 'in_review' : 'revising';
+					holderParticipantId =
+						beat.status === 'resolved'
+							? (slice.verifierPersonaId ?? defaultVerifierId ?? slice.ownerParticipantId)
+							: slice.ownerParticipantId;
+				} else {
+					status = 'in_flight';
+					holderParticipantId = slice.ownerParticipantId ?? beat.fromParticipantId;
+				}
+			} else if (beat.phase === 'review') {
+				if (beat.status === 'verified') {
+					reviewRounds = Math.max(1, reviewRounds);
+					status = 'verified';
+					holderParticipantId = 'pedestal';
+				} else {
+					status = 'in_review';
+					holderParticipantId =
+						slice.verifierPersonaId ?? defaultVerifierId ?? beat.fromParticipantId;
+				}
+			}
+		}
+
+		if (hasShipped && (status === 'verified' || status === 'in_review' || status === 'in_flight')) {
+			status = 'shipped';
+			holderParticipantId = 'pedestal';
+		} else if (status === 'verified') {
+			holderParticipantId = 'pedestal';
+		} else if (status === 'unborn' || status === 'cut') {
+			holderParticipantId = coordinatorId;
+		}
+
+		touchedFlags.push(touched);
+		return {
+			...slice,
+			status,
+			reviewRounds,
+			holderParticipantId,
+		};
+	});
+
+	return { slices, touchedFlags, coordinatorId, defaultVerifierId };
+}
+
 /**
  * Pure replay slicer for the interactive Step Scrubber.
  * Given a `CrewChoreographyModel` and a 1-based beat count (`1..beats.length`) or `null`
@@ -1476,12 +2832,44 @@ export function sliceChoreographyAtBeat(
 		return model;
 	}
 
-	const count = Math.max(1, Math.min(model.beats.length, Math.floor(beatIndex)));
+	const rawBeatIndex = Number.isNaN(beatIndex)
+		? model.beats.length
+		: beatIndex === Number.POSITIVE_INFINITY
+			? model.beats.length
+			: beatIndex === Number.NEGATIVE_INFINITY
+				? 1
+				: Math.floor(beatIndex);
+	const count = Math.max(1, Math.min(model.beats.length, rawBeatIndex));
 	if (count >= model.beats.length) {
+		const headBeat = model.beats[model.beats.length - 1] ?? null;
+		const {
+			slices: replayed,
+			touchedFlags,
+			coordinatorId,
+			defaultVerifierId,
+		} = computeReplaySlices(model, model.beats, headBeat);
+		const slices = model.slices.map((orig, idx) => {
+			let resolvedHolder: string | null;
+			if (orig.status === 'shipped' || orig.status === 'verified') {
+				resolvedHolder = 'pedestal';
+			} else if (orig.holderParticipantId) {
+				resolvedHolder = orig.holderParticipantId;
+			} else if (touchedFlags[idx]) {
+				resolvedHolder =
+					replayed[idx]?.holderParticipantId ??
+					resolveFallbackSliceHolder(orig, coordinatorId, defaultVerifierId);
+			} else {
+				resolvedHolder = resolveFallbackSliceHolder(orig, coordinatorId, defaultVerifierId);
+			}
+			return resolvedHolder === orig.holderParticipantId
+				? orig
+				: { ...orig, holderParticipantId: resolvedHolder };
+		});
 		return {
 			...model,
+			slices,
 			replayBeatCount: count,
-			activeBeat: model.beats[model.beats.length - 1] ?? null,
+			activeBeat: headBeat,
 		};
 	}
 
@@ -1491,59 +2879,8 @@ export function sliceChoreographyAtBeat(
 	const currentPhase: CrewChoreographyPhase = activeBeat ? activeBeat.phase : 'intake';
 	const pushbackCount = visibleBeats.filter((b) => b.phase === 'pushback').length;
 
-	// Recompute slice statuses purely from visibleBeats
-	const hasSliced = visibleBeats.some((b) => b.phase === 'slice' || b.act >= 3);
-	const hasShipped = visibleBeats.some((b) => b.phase === 'verified' && b.act === 6);
-
-	const slices: CrewChoreographySlice[] = model.slices.map((slice) => {
-		let status: CrewChoreographySliceStatus = hasSliced ? 'cut' : 'unborn';
-		let reviewRounds = 0;
-		let sawPushback = false;
-
-		for (const beat of visibleBeats) {
-			const targetsThisSlice =
-				beat.sliceId === slice.id ||
-				(beat.sliceId === null &&
-					((slice.ownerPersonaId !== null && beat.fromPersonaId === slice.ownerPersonaId) ||
-						(slice.ownerParticipantId !== null &&
-							beat.fromParticipantId === slice.ownerParticipantId)));
-
-			if (!targetsThisSlice) continue;
-
-			if (beat.phase === 'handoff') {
-				status = beat.index === activeBeat?.index ? 'in_flight' : 'queued';
-			} else if (beat.phase === 'pushback') {
-				sawPushback = true;
-				reviewRounds += 1;
-				status = 'pushback';
-			} else if (beat.phase === 'execute') {
-				if (beat.status === 'verified') {
-					status = 'verified';
-				} else if (sawPushback) {
-					status = beat.status === 'resolved' ? 'in_review' : 'revising';
-				} else {
-					status = 'in_flight';
-				}
-			} else if (beat.phase === 'review') {
-				if (beat.status === 'verified') {
-					reviewRounds = Math.max(1, reviewRounds);
-					status = 'verified';
-				} else {
-					status = 'in_review';
-				}
-			}
-		}
-
-		if (hasShipped && (status === 'verified' || status === 'in_review' || status === 'in_flight')) {
-			status = 'shipped';
-		}
-
-		return {
-			...slice,
-			status,
-			reviewRounds,
-		};
-	});
+	// Recompute slice statuses and current box holder purely from visibleBeats
+	const { slices } = computeReplaySlices(model, visibleBeats, activeBeat);
 
 	const verifiedSliceCount = slices.filter(
 		(s) => s.status === 'verified' || s.status === 'shipped'

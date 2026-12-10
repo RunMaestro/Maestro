@@ -117,8 +117,8 @@ function createMinimalLedgerDb(ledgerPath: string): void {
 		'active',
 		'repo-a',
 		5.0,
-		Date.now(),
-		Date.now()
+		1_750_000_000_000,
+		1_750_000_000_000
 	);
 	db.close();
 }
@@ -281,7 +281,8 @@ describe('CP-06-01 (P5-A): Crew Zero-Footprint & Synchronous Teardown', () => {
 		// 1. Toggle ON
 		settingsStore.setCrewEnabled(true);
 		lifecycle.apply(settingsStore.get('encoreFeatures'));
-		await new Promise((resolve) => setTimeout(resolve, 40));
+		await Promise.resolve();
+		await Promise.resolve();
 
 		// Trigger a status read so the read-only ledger.db handle is actively opened too
 		const statusHandler = ipcHandlers.get(CREW_IPC_CHANNELS.status)!;

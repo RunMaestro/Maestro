@@ -46,7 +46,7 @@ function makeReceipt(overrides: Partial<NonNullable<CrewContributionHighlight['r
 		checkerHandle: 'hipster-verifier',
 		vibesSealVerified: true,
 		domainSignals: { frictionRemoved: 4 },
-		timestampMs: Date.now() - 3600_000,
+		timestampMs: 1_750_000_000_000 - 3600_000,
 		evidenceSnippet: 'Eliminated 3 modal focus traps and locked 5-layer React SVG diagram.',
 		...overrides,
 	};
@@ -56,7 +56,7 @@ function makeHighlight(
 	horizon: CrewContributionHorizon,
 	overrides: Partial<CrewContributionHighlight> = {}
 ): CrewContributionHighlight {
-	const now = Date.now();
+	const now = 1_750_000_000_000;
 	return {
 		personaId: 'hipster',
 		horizon,
@@ -118,7 +118,7 @@ function makeHighlight(
 }
 
 function makeDossier(overrides: Partial<CrewDossier> = {}): CrewDossier {
-	const now = Date.now();
+	const now = 1_750_000_000_000;
 	return {
 		profile: {
 			id: 'hipster',
@@ -560,7 +560,7 @@ describe('CrewDossierView', () => {
 						runsCount: 3,
 						projectsCount: 2,
 						sparkline: [3.5, 5, 6],
-						lastRunAtMs: Date.now() - 10_000,
+						lastRunAtMs: 1_750_000_000_000 - 10_000,
 					},
 				},
 				{
@@ -621,5 +621,62 @@ describe('CrewDossierView', () => {
 		expect(hpVvu.textContent).toContain('Value Units Generated');
 		// Zero fake sparkline when no real runs exist
 		expect(hpVvu.querySelector('svg')).toBeNull();
+	});
+
+	it('normalizes 0..1 Wilson CI proportions, hides zero-value impact chips, and renders strictly real collaborators', () => {
+		const dossier = makeDossier({
+			auditedMetrics: {
+				...makeDossier().auditedMetrics,
+				wilson95Ci: [0.3, 0.95],
+				specialtyCounters: {
+					bloatCutUsd: 0,
+					slicesVerified: 2,
+					frictionRemoved: 0,
+					vectorsBlocked: 0,
+					invariantsLocked: 0,
+					rootCausesResolved: 0,
+					liveGlassProofs: 0,
+				},
+				verificationsPerformed: 3,
+				distinctEfforts: 2,
+			},
+			collaborators: [
+				{
+					personaId: 'neckbeard',
+					displayName: 'NeckBeard',
+					squad: 'build',
+					handoffs: 4,
+					verifications: 2,
+					firstPassRatePct: 100,
+				},
+			],
+		});
+
+		render(
+			<CrewDossierView
+				theme={mockTheme}
+				colorBlindMode={false}
+				dossier={dossier}
+				horizon="week"
+				onHorizonChange={vi.fn()}
+				windowMode="rolling"
+				onWindowModeChange={vi.fn()}
+			/>
+		);
+
+		const kpis = screen.getByTestId('crew-dossier-audited-kpis');
+		expect(kpis.textContent).toContain('95% CI 30%-95%');
+
+		// Earned impact strip omits zero-value counters (no noisy "0 Vectors Blocked" / "$0.00 Bloat Cut")
+		const impactStrip = screen.getByTestId('crew-dossier-specialty-counters');
+		expect(impactStrip.textContent).toContain('Slices Verified');
+		expect(impactStrip.textContent).toContain('Reviews Performed');
+		expect(impactStrip.textContent).not.toContain('Vectors Blocked');
+		expect(impactStrip.textContent).not.toContain('Bloat Cut');
+
+		// Work & Value Delivered lists real efforts cleanly
+		const delivered = screen.getByTestId('crew-dossier-work-delivered');
+		expect(delivered.textContent).toContain('Maestro Crew Plugin');
+		expect(delivered.textContent).toContain('Usage Dashboard Polish');
 	});
 });

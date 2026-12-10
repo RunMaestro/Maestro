@@ -307,8 +307,12 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 	});
 
 	it('serializes concurrent resolutions on the same pushbackId and rejects the loser with CONFLICT', async () => {
+		let markFirstEntered!: () => void;
+		const firstEntered = new Promise<void>((resolve) => {
+			markFirstEntered = resolve;
+		});
 		let releaseFirst!: () => void;
-		const firstStarted = new Promise<void>((resolve) => {
+		const firstGate = new Promise<void>((resolve) => {
 			releaseFirst = resolve;
 		});
 		let execCount = 0;
@@ -316,8 +320,8 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 		const execRunner: CrewCliExecRunner = async () => {
 			execCount += 1;
 			if (execCount === 1) {
-				await new Promise((r) => setTimeout(r, 35));
-				releaseFirst();
+				markFirstEntered();
+				await firstGate;
 			}
 			return { exitCode: 0, stdout: '{}', stderr: '', timedOut: false, notFound: false };
 		};
@@ -329,22 +333,22 @@ describe('CP-07-01: CrewCliBridge, crew-cache.sqlite v2 & Phase 6 Contracts', ()
 			execRunner,
 		});
 
-		const [first, second] = await Promise.all([
-			bridge.resolvePushback({
-				pushbackId: 'PB-RACE-1',
-				action: 'approve',
-				expectedStatus: 'open',
-				personaId: 'hipster',
-			}),
-			bridge.resolvePushback({
-				pushbackId: 'PB-RACE-1',
-				action: 'override',
-				reason: 'second caller racing',
-				expectedStatus: 'open',
-				personaId: 'hipster',
-			}),
-		]);
-		await firstStarted;
+		const firstPromise = bridge.resolvePushback({
+			pushbackId: 'PB-RACE-1',
+			action: 'approve',
+			expectedStatus: 'open',
+			personaId: 'hipster',
+		});
+		await firstEntered;
+		const secondPromise = bridge.resolvePushback({
+			pushbackId: 'PB-RACE-1',
+			action: 'override',
+			reason: 'second caller racing',
+			expectedStatus: 'open',
+			personaId: 'hipster',
+		});
+		releaseFirst();
+		const [first, second] = await Promise.all([firstPromise, secondPromise]);
 
 		expect(execCount).toBe(1);
 		expect(first.ok).toBe(true);

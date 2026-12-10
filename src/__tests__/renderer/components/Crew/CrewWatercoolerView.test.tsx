@@ -19,7 +19,7 @@ function makeBanterEvent(overrides: Partial<CrewBanterEvent> = {}): CrewBanterEv
 		reply: 'Token Diet PIP issued: 3 retries on a 12-line diff. Hydrate and write a unit test.',
 		receiptRefs: ['run-99'],
 		nonVvBadge: true,
-		createdAtMs: Date.now() - 60_000,
+		createdAtMs: 1_750_000_000_000 - 60_000,
 		...overrides,
 	};
 }

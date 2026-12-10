@@ -4,7 +4,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { mockTheme } from '../../../helpers/mockTheme';
 import type { AITab, Session } from '../../../../renderer/types';
@@ -25,6 +25,8 @@ import type {
 	CrewPersonaProfile,
 	CrewTaskSession,
 } from '../../../../shared/crew/types';
+
+const FIXED_NOW_MS = 1_750_000_000_000;
 
 function makeTab(overrides: Partial<AITab> = {}): AITab {
 	return {
@@ -87,6 +89,8 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 
 describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () => {
 	beforeEach(() => {
+		vi.useFakeTimers();
+		vi.setSystemTime(FIXED_NOW_MS);
 		useSessionStore.setState({
 			sessions: [],
 			activeSessionId: '',
@@ -101,6 +105,10 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			selectedLiveSessionId: null,
 			selectedTaskId: null,
 		});
+	});
+
+	afterEach(() => {
+		vi.useRealTimers();
 	});
 
 	it('has zero hardcoded hex colors, zero dangerouslySetInnerHTML, and zero em/en dashes', () => {
@@ -145,7 +153,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			state: 'busy',
 			turnProvider: 'antigravity',
 			turnModel: 'gemini-3-pro',
-			thinkingStartTime: Date.now() - 25_000,
+			thinkingStartTime: FIXED_NOW_MS - 25_000,
 			usageStats: {
 				inputTokens: 12_000,
 				outputTokens: 3_400,
@@ -157,7 +165,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			logs: [
 				{
 					id: 'l-1',
-					timestamp: Date.now() - 25_000,
+					timestamp: FIXED_NOW_MS - 25_000,
 					source: 'user',
 					text: '[CREW-DRAFT preset=auto personas=auto mode=composer autonomy=strategic verify=single_verifier waves=1 weight=2.0x]\nAnalyze the request and use Crew (/crew) to dynamically select and lazily load only the minimal installed Crew persona skills needed for this work.\n\nRefactor OAuth token rotation and add replay tests',
 				},
@@ -170,7 +178,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			logs: [
 				{
 					id: 'l-2',
-					timestamp: Date.now() - 60_000,
+					timestamp: FIXED_NOW_MS - 60_000,
 					source: 'user',
 					text: 'Update API changelog',
 				},
@@ -185,11 +193,11 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			cwd: '/Users/dev/repos/payments-core',
 			aiTabs: [idleTab, busyTab],
 			activeTabId: busyTab.id,
-			thinkingStartTime: Date.now() - 25_000,
+			thinkingStartTime: FIXED_NOW_MS - 25_000,
 			executionQueue: [
 				{
 					id: 'q-1',
-					timestamp: Date.now() - 5_000,
+					timestamp: FIXED_NOW_MS - 5_000,
 					tabId: busyTab.id,
 					type: 'message',
 					text: 'Run full integration suite after refactor',
@@ -238,7 +246,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 				toolName: 'edit_file',
 				label: { verb: 'Editing', target: 'src/auth/tokenRotation.ts' },
 				status: 'running',
-				timestamp: Date.now() - 2_000,
+				timestamp: FIXED_NOW_MS - 2_000,
 			});
 		});
 
@@ -317,7 +325,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			logs: [
 				{
 					id: 'l-live',
-					timestamp: Date.now() - 3_000,
+					timestamp: FIXED_NOW_MS - 3_000,
 					source: 'user',
 					text: 'Inspect /Users/alice/repos/billing/routes.ts for webhook retries',
 				},
@@ -338,7 +346,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 				toolName: 'read_file',
 				label: { verb: 'Reading', target: '/Users/alice/repos/billing/routes.ts' },
 				status: 'running',
-				timestamp: Date.now() - 1_000,
+				timestamp: FIXED_NOW_MS - 1_000,
 			});
 		});
 
@@ -364,7 +372,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 	});
 
 	it('formats elapsed time in seconds (not ms), renders full tool commands/outputs instead of bare sub_agent_invoked, and surfaces operating Crew personas', () => {
-		const started25sAgo = Date.now() - 25_000;
+		const started25sAgo = FIXED_NOW_MS - 25_000;
 		const richTab = makeTab({
 			id: 'tab-rich',
 			name: 'Crew Audit',
@@ -453,9 +461,9 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			/>
 		);
 
-		// Timer must be ~0:25 (seconds), NEVER 6:56:40 (milliseconds passed as seconds)
+		// Timer must be 0:25 (seconds), NEVER 6:56:40 (milliseconds passed as seconds)
 		const statusBadge = screen.getByTestId('crew-live-session-status-sess-rich').textContent ?? '';
-		expect(statusBadge).toMatch(/0:2[4-9]|0:30/);
+		expect(statusBadge).toContain('0:25');
 		expect(statusBadge).not.toMatch(/6:5/);
 
 		// Session card shows real command instead of bare sub_agent_invoked
@@ -499,7 +507,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 	});
 
 	it('wires full CrewStageView session tabs: defaults to Team Roster with member click-through, and switches cleanly to Workflow & Gates and Board Stream', () => {
-		const startedAt = Date.now() - 20_000;
+		const startedAt = FIXED_NOW_MS - 20_000;
 		const activeTab = makeTab({
 			id: 'tab-crew-stage',
 			name: 'Crew Runner',
@@ -589,7 +597,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 			costUsd: 0.12,
 			vvProduced: 2,
 			startedAtMs: startedAt,
-			updatedAtMs: Date.now(),
+			updatedAtMs: FIXED_NOW_MS,
 			endedAtMs: null,
 			boardAuditGates: {
 				disjointOwnership: 'fail',
@@ -602,7 +610,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 		const graph: CrewGraphModel = {
 			taskId: task.taskId,
 			revision: 1,
-			generatedAtMs: Date.now(),
+			generatedAtMs: FIXED_NOW_MS,
 			overallProgressPct: 50,
 			activePhaseLabel: 'Wave 1',
 			atStep: null,
@@ -626,7 +634,7 @@ describe('CrewLiveSessionsPanel (Live Stage Active Sessions & Drill-Down)', () =
 					vvProduced: 2,
 					reviewRounds: 1,
 					maxReviewRounds: 2,
-					lastActivityAtMs: Date.now(),
+					lastActivityAtMs: FIXED_NOW_MS,
 					clusterId: null,
 				},
 			],

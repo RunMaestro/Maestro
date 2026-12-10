@@ -38,12 +38,15 @@ import type {
 import { getCrewPersonaTokens } from '../../../../renderer/components/Crew/crewTheme';
 import {
 	buildCrewChoreographyModel,
+	isBoardHistorical,
+	sliceChoreographyAtBeat,
 	type CrewChoreographyBeat,
 	type CrewChoreographyLayout,
 	type CrewChoreographyModel,
 	type CrewChoreographyParticipant,
 	type CrewWorkloadShare,
 } from '../../../../renderer/components/Crew/crewChoreography';
+import { extractSessionPromptRuns } from '../../../../renderer/components/Crew/crewLiveActivity';
 import { CrewChoreographyStage } from '../../../../renderer/components/Crew/CrewChoreographyStage';
 import { CrewWorkDistributionBar } from '../../../../renderer/components/Crew/CrewWorkDistributionBar';
 import { CrewTransactionsFeed } from '../../../../renderer/components/Crew/CrewTransactionsFeed';
@@ -1128,6 +1131,350 @@ describe('Crew HQ Transactions & Choreography Adversarial Regression Suite (TX-0
 				).toBe(0);
 				feedRender.unmount();
 			}
+		});
+	});
+
+	// =========================================================================
+	// 6. Adversarial Choreography Edge Cases (AUDIT-04-02)
+	// =========================================================================
+	describe('6. Adversarial choreography edge cases (AUDIT-04-02)', () => {
+		it('renders >=3-node sub-slice cycles and duplicate S1.1 IDs across all 4 layouts with unique slice IDs and valid NaN/beat-N replay states', () => {
+			const cycleAndDupGraph: CrewGraphModel = {
+				taskId: 'adv-cycle-dup',
+				revision: 1,
+				generatedAtMs: 1_750_000_000_000,
+				overallProgressPct: 60,
+				activePhaseLabel: 'Wave 2',
+				atStep: null,
+				totalSteps: 4,
+				boardAuditGates: {
+					disjointOwnership: 'pass',
+					verified1to4: 'pass',
+					idempotentBoard: 'pass',
+				},
+				segments: [],
+				nodes: [
+					{
+						id: 'coordinator',
+						kind: 'coordinator',
+						personaId: 'headhoncho',
+						displayName: 'HeadHoncho',
+						role: 'Coordinator',
+						status: 'working',
+						progressPct: 100,
+						waveNumber: 1,
+						layer: 0,
+						laneIndex: 0,
+						ownedPaths: [],
+						checksHandles: [],
+						tokensTotal: 1_000,
+						costUsd: null,
+						vvProduced: 1,
+						reviewRounds: 0,
+						maxReviewRounds: 3,
+						lastActivityAtMs: null,
+						clusterId: null,
+					},
+					{
+						id: 'n-a',
+						kind: 'worker',
+						personaId: 'domaincraft-quant-01',
+						displayName: 'Quant Alpha',
+						role: 'S1 Core',
+						status: 'working',
+						progressPct: 50,
+						waveNumber: 2,
+						layer: 1,
+						laneIndex: 1,
+						ownedPaths: ['src/quant'],
+						checksHandles: [],
+						tokensTotal: 500,
+						costUsd: null,
+						vvProduced: 1,
+						reviewRounds: 0,
+						maxReviewRounds: 3,
+						lastActivityAtMs: null,
+						clusterId: null,
+					},
+					{
+						id: 'n-b',
+						kind: 'worker',
+						personaId: 'domaincraft:fintech-auditor',
+						displayName: 'Fintech Beta',
+						role: 'S1.1 Duplicate A',
+						status: 'working',
+						progressPct: 50,
+						waveNumber: 3,
+						layer: 1,
+						laneIndex: 2,
+						ownedPaths: ['src/quant/a.ts'],
+						checksHandles: [],
+						tokensTotal: 400,
+						costUsd: null,
+						vvProduced: 1,
+						reviewRounds: 0,
+						maxReviewRounds: 3,
+						lastActivityAtMs: null,
+						clusterId: null,
+					},
+					{
+						id: 'n-c',
+						kind: 'worker',
+						personaId: 'plugin:redteam-scanner',
+						displayName: 'RedTeam Gamma',
+						role: 'S1.1 Duplicate B',
+						status: 'working',
+						progressPct: 50,
+						waveNumber: 3,
+						layer: 1,
+						laneIndex: 3,
+						ownedPaths: ['src/quant/b.ts'],
+						checksHandles: [],
+						tokensTotal: 300,
+						costUsd: null,
+						vvProduced: 1,
+						reviewRounds: 0,
+						maxReviewRounds: 3,
+						lastActivityAtMs: null,
+						clusterId: null,
+					},
+				],
+				edges: [],
+				sequenceSteps: [
+					{
+						stepIndex: 0,
+						postNumber: 1,
+						fromNodeId: 'coordinator',
+						toNodeId: 'n-a',
+						kind: 'owns_slice',
+						wireTag: '[HEADHONCHO-DECISION]',
+						summary: 'Handed off S1 to Quant Alpha',
+						verdict: 'info',
+						timestampMs: null,
+						latencyMs: null,
+					},
+					{
+						stepIndex: 1,
+						postNumber: 2,
+						fromNodeId: 'n-a',
+						toNodeId: 'n-b',
+						kind: 'handoff',
+						wireTag: null,
+						summary: 'Cycle leg A -> B',
+						verdict: 'info',
+						timestampMs: null,
+						latencyMs: null,
+					},
+					{
+						stepIndex: 2,
+						postNumber: 3,
+						fromNodeId: 'n-b',
+						toNodeId: 'n-c',
+						kind: 'handoff',
+						wireTag: null,
+						summary: 'Cycle leg B -> C',
+						verdict: 'info',
+						timestampMs: null,
+						latencyMs: null,
+					},
+					{
+						stepIndex: 3,
+						postNumber: 4,
+						fromNodeId: 'n-c',
+						toNodeId: 'n-a',
+						kind: 'handoff',
+						wireTag: null,
+						summary: 'Cycle leg C -> A',
+						verdict: 'info',
+						timestampMs: null,
+						latencyMs: null,
+					},
+				],
+				overflowClusters: [],
+				truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+				boardParseWarning: null,
+			};
+
+			const model = buildCrewChoreographyModel({
+				session: null,
+				allSessions: [],
+				thoughtBuffers: {},
+				roster: buildSampleCrewRoster(),
+				activeTask: null,
+				graph: cycleAndDupGraph,
+			});
+
+			expect(new Set(model.slices.map((s) => s.id)).size).toBe(model.slices.length);
+			expect(model.slices.map((s) => s.id)).toEqual(['S1', 'S1.1', 'S1.2']);
+
+			const nanSliced = sliceChoreographyAtBeat(model, Number.NaN);
+			expect(nanSliced.beats.length).toBe(model.beats.length);
+			expect(nanSliced.replayBeatCount).toBe(model.beats.length);
+			expect(nanSliced.slices.every((s) => Boolean(s.holderParticipantId))).toBe(true);
+
+			for (const layout of ALL_LAYOUTS) {
+				useCrewStore.setState({ txVisualLayout: layout, txVisualCollapsed: false });
+				const { unmount } = render(
+					<CrewChoreographyStage
+						model={nanSliced}
+						theme={THEMES.dracula}
+						colorBlindMode={false}
+						paused={true}
+						selectedParticipantId={null}
+						hoveredParticipantId={null}
+						hoveredBeatId={null}
+						onSelectParticipant={vi.fn()}
+						onHoverParticipant={vi.fn()}
+						onHoverBeat={vi.fn()}
+						onSelectBeat={vi.fn()}
+					/>
+				);
+				expect(screen.getByTestId('crew-choreography-stage')).toBeInTheDocument();
+				unmount();
+			}
+		});
+
+		it('preserves nested spawner attribution, failed/verifier sub-slice states, sibling-tab isolation, and isBoardHistorical invariants end-to-end', () => {
+			const t0 = 1_750_000_000_000;
+			const focusedTab = makeTab({
+				id: 'tab-adv-focus',
+				name: 'Focused Prompt Tab',
+				state: 'busy',
+				logs: [
+					{ id: 'u-adv', timestamp: t0, source: 'user', text: 'Run nested verification audit' },
+					{
+						id: 'sp-nb',
+						timestamp: t0 + 100,
+						source: 'tool',
+						text: 'Agent',
+						metadata: {
+							toolState: {
+								status: 'completed',
+								input: { subagent_type: 'neckbeard', description: 'Core implementation' },
+							},
+						},
+					},
+					{
+						id: 'sp-hip',
+						timestamp: t0 + 200,
+						source: 'tool',
+						text: 'Agent',
+						metadata: {
+							parentToolUseId: 'sp-nb',
+							toolState: {
+								status: 'completed',
+								input: { subagent_type: 'hipster', description: 'UI check' },
+							},
+						},
+					},
+					{
+						id: 'hip-bash-fail',
+						timestamp: t0 + 250,
+						source: 'tool',
+						text: 'Bash',
+						metadata: {
+							parentToolUseId: 'sp-hip',
+							toolState: { status: 'failed', input: { command: 'npm run lint:css' } },
+						},
+					},
+				],
+			});
+			const siblingTab = makeTab({
+				id: 'tab-adv-sibling',
+				name: 'Leaky Sibling Tab',
+				state: 'busy',
+				logs: [{ id: 'u-sib', timestamp: t0, source: 'user', text: 'Unrelated sibling work' }],
+			});
+			const session = makeSession([focusedTab, siblingTab], { id: 'sess-adv-iso' });
+			const roster = buildSampleCrewRoster();
+			const runs = extractSessionPromptRuns({
+				session,
+				allSessions: [session],
+				thoughtBuffers: {},
+				roster,
+				graph: null,
+			});
+			const targetRun = runs.find((r) => r.tabId === 'tab-adv-focus')!;
+			const model = buildCrewChoreographyModel({
+				session,
+				allSessions: [session],
+				thoughtBuffers: {},
+				roster,
+				activeTask: null,
+				graph: null,
+				promptRun: targetRun,
+				nowMs: t0 + 500,
+			});
+
+			expect(model.allParticipants.some((p) => p.id === 'tab:tab-adv-sibling')).toBe(false);
+			expect(model.slices.find((s) => s.ownerPersonaId === 'hipster')?.status).toBe('pushback');
+
+			const nestedHandoff = model.beats.find(
+				(b) => b.phase === 'handoff' && b.toParticipantId === 'hipster'
+			);
+			expect(nestedHandoff?.fromParticipantId).toBe('neckbeard');
+
+			const { unmount } = render(
+				<CrewTransactionsFeed
+					theme={THEMES.dracula}
+					colorBlindMode={false}
+					paused={true}
+					beats={model.beats}
+					participants={model.allParticipants}
+					selectedParticipantId={null}
+				/>
+			);
+			expect(screen.getByTestId('crew-handoff-pill-neckbeard-to-hipster')).toBeInTheDocument();
+			unmount();
+
+			// Cross-session running board must be marked historical so it never hijacks focusedTab
+			const otherTask = {
+				...buildSampleCrewTask(),
+				status: 'running' as const,
+				endedAtMs: null,
+				maestroSessionId: 'sess-different',
+			};
+			expect(
+				isBoardHistorical({
+					graph: {
+						taskId: otherTask.taskId,
+						revision: 1,
+						generatedAtMs: t0,
+						overallProgressPct: 50,
+						activePhaseLabel: 'Wave 1',
+						atStep: null,
+						totalSteps: 1,
+						boardAuditGates: {
+							disjointOwnership: 'pass',
+							verified1to4: 'pass',
+							idempotentBoard: 'pass',
+						},
+						segments: [],
+						nodes: [],
+						edges: [],
+						sequenceSteps: [
+							{
+								stepIndex: 0,
+								postNumber: 1,
+								fromNodeId: 'user',
+								toNodeId: 'coordinator',
+								kind: 'brief',
+								wireTag: '[CREW-DRAFT]',
+								summary: 'Other session task',
+								verdict: 'info',
+								timestampMs: null,
+								latencyMs: null,
+							},
+						],
+						overflowClusters: [],
+						truncated: { nodesOmitted: 0, edgesOmitted: 0, stepsOmitted: 0 },
+						boardParseWarning: null,
+					},
+					activeTask: otherTask,
+					session,
+					livePromptRun: targetRun,
+				})
+			).toBe(true);
 		});
 	});
 });

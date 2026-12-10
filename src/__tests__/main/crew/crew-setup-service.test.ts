@@ -284,10 +284,15 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 	it('enforces single-flight mutex and cancels cleanly via AbortController', async () => {
 		let resolveBlocking!: (val: CrewExecFileResult) => void;
 		let receivedSignal: AbortSignal | undefined;
+		let markGitEntered!: () => void;
+		const gitEntered = new Promise<void>((resolve) => {
+			markGitEntered = resolve;
+		});
 
 		const blockingRunner = vi.fn(async (req: CrewExecFileRequest): Promise<CrewExecFileResult> => {
 			if (req.command === 'git') {
 				receivedSignal = req.signal;
+				markGitEntered();
 				return new Promise<CrewExecFileResult>((resolvePromise) => {
 					resolveBlocking = resolvePromise;
 					req.signal?.addEventListener('abort', () => {
@@ -311,8 +316,8 @@ describe('CrewSetupService (Enablement Readiness & Host-Owned One-Click Installe
 			(ev) => phases.push(ev.phase)
 		);
 
-		// Wait a tick for git call to register
-		await new Promise((r) => setTimeout(r, 10));
+		// Wait deterministically until git command starts instead of sleeping on a real timer
+		await gitEntered;
 		expect(service.isInstallInFlight()).toBe(true);
 
 		// Concurrent install rejected by single-flight mutex

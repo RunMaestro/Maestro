@@ -403,7 +403,7 @@ describe('Phase 7 UI: GitDiffViewer Attribution, Quadrant, Chemistry & Trophy Ca
 			workspaceLabel: 'demo',
 			ref: null,
 			headSha: 'abc1234',
-			generatedAtMs: Date.now(),
+			generatedAtMs: 1_750_000_000_000,
 			sanitized: false,
 			fileCap: 200,
 			totalFilesInspected: 1,

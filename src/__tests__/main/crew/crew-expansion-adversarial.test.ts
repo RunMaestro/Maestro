@@ -209,6 +209,14 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 			const dummyBin = path.join(tempDir, 'crew-dummy');
 			fs.writeFileSync(dummyBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
 			const order: string[] = [];
+			let markR1Entered!: () => void;
+			const r1Entered = new Promise<void>((resolve) => {
+				markR1Entered = resolve;
+			});
+			let releaseR1!: () => void;
+			const r1Gate = new Promise<void>((resolve) => {
+				releaseR1 = resolve;
+			});
 			const raceBridge = new CrewCliBridge({
 				cacheDb,
 				crewBinaryPath: dummyBin,
@@ -216,34 +224,36 @@ describe('Crew Expansion Adversarial Security Suite (EdgeLord Floors #6-#12)', (
 					const cardArg = argv.find((a) => a.startsWith('--card=')) ?? '';
 					order.push(`start:${cardArg}`);
 					if (cardArg.includes('PB-R1')) {
-						await new Promise((r) => setTimeout(r, 25));
+						markR1Entered();
+						await r1Gate;
 					}
 					order.push(`end:${cardArg}`);
 					return { ok: true, exitCode: 0, stdout: '{}', stderr: '', timedOut: false };
 				},
 			});
-			const [r1, r2] = await Promise.all([
-				raceBridge.resolvePushback({
-					pushbackId: 'PB-R1',
-					workspaceId: 'ws-race',
-					personaId: 'edgelord',
-					severity: 'strategic',
-					action: 'approve',
-					expectedStatus: 'open',
-					currentStatus: 'open',
-					actor: 'human-desktop',
-				}),
-				raceBridge.resolvePushback({
-					pushbackId: 'PB-R2',
-					workspaceId: 'ws-race',
-					personaId: 'edgelord',
-					severity: 'strategic',
-					action: 'approve',
-					expectedStatus: 'open',
-					currentStatus: 'open',
-					actor: 'human-desktop',
-				}),
-			]);
+			const r1Promise = raceBridge.resolvePushback({
+				pushbackId: 'PB-R1',
+				workspaceId: 'ws-race',
+				personaId: 'edgelord',
+				severity: 'strategic',
+				action: 'approve',
+				expectedStatus: 'open',
+				currentStatus: 'open',
+				actor: 'human-desktop',
+			});
+			await r1Entered;
+			const r2Promise = raceBridge.resolvePushback({
+				pushbackId: 'PB-R2',
+				workspaceId: 'ws-race',
+				personaId: 'edgelord',
+				severity: 'strategic',
+				action: 'approve',
+				expectedStatus: 'open',
+				currentStatus: 'open',
+				actor: 'human-desktop',
+			});
+			releaseR1();
+			const [r1, r2] = await Promise.all([r1Promise, r2Promise]);
 			expect(r1.ok).toBe(true);
 			expect(r2.ok).toBe(true);
 			expect(order).toEqual([
