@@ -36,7 +36,7 @@
 
 import type { ClientError, MaestroClient } from '../client/types';
 import type { AITabRecord, AgentRecord } from '../store/records';
-import { peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
+import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
 import { LiftRunError } from './lift-run';
 import {
 	HOST_COPY_RETRY_MS,
@@ -166,6 +166,12 @@ export async function runReturnFromHost(
 	}
 	const agent = deps.readAgents().find((record) => record.id === agentId);
 	if (!agent) throw new LiftRunError('AGENT_NOT_FOUND', `Agent not found: ${agentRef}`);
+	if (isStationPointer(agent.liftedTo)) {
+		throw new LiftRunError(
+			'RETURN_NOT_HOSTED',
+			`"${agent.name}" belongs to a linked station and cannot be moved back.`
+		);
+	}
 	// Home already, with a host copy an earlier return did not get to remove: finish that return.
 	const left: HostCopyLeft | undefined = readLiftedTo(agent.liftedTo)
 		? undefined

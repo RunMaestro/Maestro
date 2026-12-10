@@ -27,11 +27,12 @@ function modeFieldsEqual(
 	a: Pick<Session, 'liftedTo' | 'sshRemoteId' | 'sessionSshRemoteConfig' | 'sshConnectionFailed'>,
 	b: Pick<Session, 'liftedTo' | 'sshRemoteId' | 'sessionSshRemoteConfig' | 'sshConnectionFailed'>
 ): boolean {
-	const pa = a.liftedTo as { peer?: unknown; agentId?: unknown } | undefined;
-	const pb = b.liftedTo as { peer?: unknown; agentId?: unknown } | undefined;
+	const pa = a.liftedTo;
+	const pb = b.liftedTo;
 	return (
 		pa?.peer === pb?.peer &&
 		pa?.agentId === pb?.agentId &&
+		pa?.stationRemoteId === pb?.stationRemoteId &&
 		a.sshRemoteId === b.sshRemoteId &&
 		a.sessionSshRemoteConfig?.enabled === b.sessionSshRemoteConfig?.enabled &&
 		a.sessionSshRemoteConfig?.remoteId === b.sessionSshRemoteConfig?.remoteId &&

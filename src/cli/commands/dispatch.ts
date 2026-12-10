@@ -511,7 +511,13 @@ export async function runDispatch(
 	// desktop, which hands the turn to its host and arms the callback and the routing here (a
 	// callback wakes a local agent, a routing steers local @mentions). Only with no desktop does
 	// the dispatch go straight to the host, below, where those flags cannot apply.
-	const hostRoute = liftedPeerTarget(getSessionById(agentId));
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(getSessionById(agentId));
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		return peerFailureResponse(error);
+	}
 
 	// A routing only steers the consults a message's `@mentions` start, so a
 	// message that mentions no other agent has nothing for it to route. Resolved

@@ -42,13 +42,14 @@ import { isImeComposing } from '../utils/ime';
 import type { PrecomputedGraphBucket } from './History/ActivityGraph';
 import { useUIStore } from '../stores/uiStore';
 import { useSettingsStore } from '../stores/settingsStore';
+import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import {
 	localHistorySource,
 	mirrorHistorySource,
 	type HistorySource,
 } from './History/historySource';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostedPointer, peerOfHostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -215,10 +216,20 @@ export const HistoryPanel = React.memo(
 		// keeps its identity across unrelated session field updates.
 		// With hosted agents switched off, a hosted agent reads its own History, as an SSH agent.
 		const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
+		const pointer = hostedPointer(session, hostingOn);
+		const stationPeerId = usePeerMirrorStore((state) =>
+			pointer?.stationRemoteId ? peerOfHostedPointer(pointer, state.peers)?.peerId : undefined
+		);
 		const historySource = useMemo(() => {
 			if (source) return source;
-			const hosted = hostingOn ? readLiftedTo(session.liftedTo) : undefined;
-			if (hosted) return mirrorHistorySource(hosted.peer, hosted.agentId);
+			const hosted = hostedPointer(session, hostingOn);
+			if (hosted) {
+				return mirrorHistorySource(
+					stationPeerId ?? hosted.peer,
+					hosted.agentId,
+					hosted.stationRemoteId ? { remoteId: hosted.stationRemoteId } : hosted.peer
+				);
+			}
 			return localHistorySource({
 				id: session.id,
 				cwd: session.cwd,
@@ -228,6 +239,7 @@ export const HistoryPanel = React.memo(
 		}, [
 			source,
 			hostingOn,
+			stationPeerId,
 			session.liftedTo,
 			session.id,
 			session.cwd,

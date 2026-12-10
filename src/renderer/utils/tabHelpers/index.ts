@@ -950,7 +950,8 @@ export function isAwaitingComeHome(
 	hostingOn: boolean = useSettingsStore.getState().federationHostedAgents === true
 ): boolean {
 	if (hostingOn) return false;
-	return readLiftedTo(session.liftedTo) !== undefined;
+	const pointer = readLiftedTo(session.liftedTo);
+	return pointer !== undefined && !pointer.stationRemoteId;
 }
 
 /**

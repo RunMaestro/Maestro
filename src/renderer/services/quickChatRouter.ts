@@ -169,17 +169,21 @@ async function readClosedConversations(session: Session): Promise<ClosedConversa
  */
 async function readHostedClosedConversations(host: HostedTarget): Promise<ClosedConversation[]> {
 	const since = Date.now() - QUICK_CHAT_ROUTE_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
-	const closed = (await readMirrorClosedTabs(host.peerId, host.agentId)).filter(
+	const closed = (await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId)).filter(
 		(entry) => entry.type === 'ai' && entry.agentSessionId && entry.closedAt >= since
 	);
 	if (closed.length === 0) return [];
 	const summaries = new Map<string, { text: string[]; at: number }>();
 	try {
-		const page = await window.maestro.federation?.historyPage(host.peerId, host.agentId, {
-			lookbackHours: QUICK_CHAT_ROUTE_LOOKBACK_DAYS * 24,
-			types: ['USER'],
-			pagination: { limit: HISTORY_SCAN_LIMIT, offset: 0 },
-		});
+		const page = await window.maestro.federation?.historyPage(
+			host.address ?? host.peerId,
+			host.agentId,
+			{
+				lookbackHours: QUICK_CHAT_ROUTE_LOOKBACK_DAYS * 24,
+				types: ['USER'],
+				pagination: { limit: HISTORY_SCAN_LIMIT, offset: 0 },
+			}
+		);
 		for (const entry of page?.entries ?? []) {
 			if (!entry.agentSessionId) continue;
 			const seen = summaries.get(entry.agentSessionId) ?? { text: [], at: 0 };
@@ -373,7 +377,7 @@ async function reopenHostedConversation(
 ): Promise<string | null> {
 	const hostTabId =
 		conversation.hostTabId ??
-		(await readMirrorClosedTabs(host.peerId, host.agentId)).find(
+		(await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId)).find(
 			(entry) => entry.type === 'ai' && entry.agentSessionId === conversation.agentSessionId
 		)?.tabId;
 	if (!hostTabId || !isCurrent()) return null;

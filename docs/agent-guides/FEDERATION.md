@@ -63,8 +63,10 @@ A hosted agent's state is not in `sessionStore`; it is in the peer mirror, and i
 
 - **Does it make sense on a hosted agent?** If yes, it needs a peer action (`PeerAgentAction` and `runPeerAgentAction()`), a host-side handler, a route at the existing control's choke point (`src/renderer/services/hostedTurns.ts`), and the CLI's `peer:agent` routing (`routeAgentTarget()`), all the same change. Never a second, hosted-only control.
 - **Does it read the agent's settings?** Read the host record for a hosted agent, never the pointer's copy.
-- **Does it start a turn?** A turn of a hosted agent runs on the host, never here: the renderer routes it (`sendHostedTurn()`), and main's spawn and the CLI refuse a lifted agent (`liftedSendRefusal()`), unless hosted agents are switched off (`federationHostedAgents`).
+- **Does it start a turn?** The renderer routes hosted turns through `sendHostedTurn()`. The CLI routes a local hosted-agent ID through `liftedPeerTarget()`, and direct provider launch paths use the hosted launch guards. Station rows stay remote-only when `federationHostedAgents` is off or the host is unavailable. Existing unmarked rows keep their prior behavior when hosting is off.
 - **Does it name another agent by id?** Ids differ across machines: a lifted agent's id on the host is not its local id (`liftedTo.agentId`). See the peers section below.
+
+A station-created row stores its origin on the local pointer as `liftedTo.stationRemoteId`. This machine-only value binds the row to the SSH configuration ID. Use it with the exact `liftedTo.agentId` for station actions. Peer labels can change. Station rows use the normal hosted settings and turn overrides, and their host owns move and export operations.
 
 ## For acappella: consult, delegation, peers, and the other branch-only settings
 

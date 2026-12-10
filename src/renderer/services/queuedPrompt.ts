@@ -23,7 +23,7 @@ import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
 import type { AITab, ModalSaveOutcome, QueuedItem, QueuedItemEditPatch, Session } from '../types';
 import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
-import { hostedTargetOf } from './hostedTurns';
+import { hostedTargetOf, type HostedTarget } from './hostedTurns';
 import { notifyToast } from '../stores/notificationStore';
 import { handQueuedItemToHost } from './hostedQueuedTurn';
 import {
@@ -385,7 +385,7 @@ export function enqueuePromptForTab(
 function hostQueuedItemTarget(
 	sessionId: string,
 	itemId: string
-): { peerId: string; agentId: string; item: QueuedItem; hostQueue: QueuedItem[] } | undefined {
+): (HostedTarget & { item: QueuedItem; hostQueue: QueuedItem[] }) | undefined {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const item = session?.executionQueue?.find((candidate) => candidate.id === itemId);
 	if (!item?.hostQueued) return undefined;
@@ -393,7 +393,7 @@ function hostQueuedItemTarget(
 	if (!target) return undefined;
 	// The host's own items, in its order: a message can only merge into one the host holds.
 	const hostQueue = (session?.executionQueue ?? []).filter((candidate) => candidate.hostQueued);
-	return { peerId: target.peerId, agentId: target.agentId, item, hostQueue };
+	return { ...target, item, hostQueue };
 }
 
 type HostQueueTarget = NonNullable<ReturnType<typeof hostQueuedItemTarget>>;
@@ -424,7 +424,7 @@ export function removeQueuedItem(sessionId: string, itemId: string): boolean {
 	// A hosted agent's host queue: the host removes it, and its update takes the card away.
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		void removeMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId);
+		void removeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId);
 		return true;
 	}
 	let removed = false;
@@ -449,7 +449,9 @@ export function removeQueuedItem(sessionId: string, itemId: string): boolean {
 export async function removeQueuedItemSettled(sessionId: string, itemId: string): Promise<boolean> {
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		return settledHostAnswer(removeMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId));
+		return settledHostAnswer(
+			removeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId)
+		);
 	}
 	return removeQueuedItem(sessionId, itemId);
 }
@@ -495,7 +497,7 @@ function pauseOnHost(
 	next: (current: boolean) => boolean
 ): Promise<HostQueueAnswer> {
 	return setMirrorQueuedItemPaused(
-		hosted.peerId,
+		hosted.address ?? hosted.peerId,
 		hosted.agentId,
 		itemId,
 		next(hosted.item.paused === true)
@@ -588,7 +590,7 @@ function mergeOnHost(
 	if (!above) return null;
 	return {
 		targetId: above.id,
-		answer: mergeMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId),
+		answer: mergeMirrorQueuedItem(hosted.address ?? hosted.peerId, hosted.agentId, itemId),
 	};
 }
 
@@ -653,7 +655,12 @@ function editOnHost(
 	itemId: string,
 	edit: QueuedTurnEdit
 ): Promise<HostQueueAnswer> {
-	return editMirrorQueuedItem(hosted.peerId, hosted.agentId, itemId, hostQueuedEdit(edit));
+	return editMirrorQueuedItem(
+		hosted.address ?? hosted.peerId,
+		hosted.agentId,
+		itemId,
+		hostQueuedEdit(edit)
+	);
 }
 
 /**
@@ -706,7 +713,7 @@ export async function saveQueuedItemEdit(
 		return { saved: false, reason: QUEUED_EDIT_IMAGES_PENDING_REASON };
 	}
 	const hostEdit = hostQueuedEdit(edit);
-	const answer = await actOnMirroredAgentQuietly(hosted.peerId, hosted.agentId, {
+	const answer = await actOnMirroredAgentQuietly(hosted.address ?? hosted.peerId, hosted.agentId, {
 		kind: 'edit-queued',
 		itemId,
 		edit: imagesPending ? withoutEditImages(hostEdit) : hostEdit,
@@ -836,7 +843,13 @@ function moveOnHost(
 	const hostScoped = hosted.hostQueue.filter((item) => !tabId || item.tabId === tabId);
 	const hostToIndex = hostScoped.findIndex((item) => item.id === target.id);
 	if (hostToIndex === -1) return false;
-	return moveMirrorQueuedItem(hosted.peerId, hosted.agentId, moved.id, hostToIndex, tabId);
+	return moveMirrorQueuedItem(
+		hosted.address ?? hosted.peerId,
+		hosted.agentId,
+		moved.id,
+		hostToIndex,
+		tabId
+	);
 }
 
 /** Runs one dequeued item. The default goes through `agentStore.processQueuedItem`. */
@@ -882,7 +895,7 @@ export function sendQueuedItemNow(
 	// A hosted agent's host item runs on its host, which applies this same rule to its own tabs.
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		void sendMirrorQueuedItemNow(hosted.peerId, hosted.agentId, itemId);
+		void sendMirrorQueuedItemNow(hosted.address ?? hosted.peerId, hosted.agentId, itemId);
 		return true;
 	}
 	// Without the dispatch deps nothing could run it: leave it for the queue.
@@ -918,7 +931,9 @@ export async function sendQueuedItemNowSettled(
 	if (!eligibility.canForce) return false;
 	const hosted = hostQueuedItemTarget(sessionId, itemId);
 	if (hosted) {
-		return settledHostAnswer(sendMirrorQueuedItemNow(hosted.peerId, hosted.agentId, itemId));
+		return settledHostAnswer(
+			sendMirrorQueuedItemNow(hosted.address ?? hosted.peerId, hosted.agentId, itemId)
+		);
 	}
 	return sendQueuedItemNow(sessionId, itemId);
 }

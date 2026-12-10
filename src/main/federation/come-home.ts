@@ -26,7 +26,11 @@
  */
 
 import { isFederationRemote } from '../../shared/federationRemote';
-import { peerAgentRef, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isStationPointer,
+	peerAgentRef,
+	readLiftedTo,
+} from '../../shared/maestro-lib/agents/lift-pointer';
 import {
 	HOST_COPY_RETRY_MS,
 	readHostCopyLeft,
@@ -88,7 +92,9 @@ export interface ComeHomeTiming {
 
 /** The records that still point at a host. */
 export function movedAgents(agents: readonly AgentRecord[]): AgentRecord[] {
-	return agents.filter((agent) => readLiftedTo(agent.liftedTo) !== undefined);
+	return agents.filter(
+		(agent) => readLiftedTo(agent.liftedTo) && !isStationPointer(agent.liftedTo)
+	);
 }
 
 /** The records home again whose host copy is still to remove, and still worth a dial at `now`. */

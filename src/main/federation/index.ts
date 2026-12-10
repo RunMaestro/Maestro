@@ -89,7 +89,7 @@ export interface FederationRuntimeDeps {
 	/** The all-windows push. */
 	safeSend: SafeSendFn;
 	/** Whether an agent on this machine is hosted on `peerId` (`PeerMirrorServiceDeps.hostsAgents`). */
-	hostsAgents?(peerId: string): boolean;
+	hostsAgents?: PeerMirrorServiceDeps['hostsAgents'];
 	/** Test seam: build the service from these deps instead of the real forward and client. */
 	overrides?: Partial<PeerMirrorServiceDeps>;
 }

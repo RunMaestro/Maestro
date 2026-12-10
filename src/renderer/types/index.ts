@@ -1791,8 +1791,7 @@ export interface Session {
 	// SSH Remote context (session-wide, for all operations - file explorer, git, auto run, etc.)
 	sshRemoteId?: string; // ID of SSH remote config being used (flattened from sshRemote.id)
 	remoteCwd?: string; // Current working directory on remote host
-	// Federation: set once this SSH agent was lifted onto its remote's host. Every tab and
-	// transcript stays; sends are refused with a pointer at `peer:agentId` (liftedSendRefusal()).
+	// Federation: local pointer to an agent on a host. Station rows include the stable SSH remote ID.
 	liftedTo?: LiftedToPointer;
 	// Federation: moved back from its host by the person (Move Back from Host, `maestro-cli
 	// unlift`). Automatic Federation leaves it an SSH agent; Move to Host clears it.

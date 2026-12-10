@@ -724,11 +724,16 @@ setModelsRefreshedBroadcaster(safeSend);
  * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
  * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
  */
-const hostsAgentsOn = (peerId: string): boolean => {
+const hostsAgentsOn = (peerId: string, remoteId: string): boolean => {
 	// The Federation gate's own rule: on only with the default-off migration's marker written.
 	if (!hostingSettingOf(store).isOn()) return false;
 	const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
-	return sessions.some((session) => readLiftedTo(session?.liftedTo)?.peer === peerId);
+	return sessions.some((session) => {
+		const pointer = readLiftedTo(session?.liftedTo);
+		return pointer?.stationRemoteId
+			? pointer.stationRemoteId === remoteId
+			: pointer?.peer === peerId;
+	});
 };
 
 // One dialog per unreachable SSH remote, in every window and web client, fed by

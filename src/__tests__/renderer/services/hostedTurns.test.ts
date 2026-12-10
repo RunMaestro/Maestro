@@ -89,6 +89,31 @@ describe('hostedTurns', () => {
 		expect(hostedTargetOf(row())).toMatchObject({ peerId: 'box', agentId: 'h1' });
 	});
 
+	it('routes station sends by remote ID and keeps them remote-only while unavailable or disabled', async () => {
+		hydrateHost();
+		const host = usePeerMirrorStore.getState().peers.box;
+		const replacement = { ...host, remoteId: 'unrelated' };
+		const renamed = { ...host, peerId: 'renamed', name: 'Renamed' };
+		const base = row();
+		const station = { ...base, liftedTo: { ...base.liftedTo!, stationRemoteId: host.remoteId } };
+		usePeerMirrorStore.getState().hydrate([replacement]);
+		expect(hostedTargetOf(station)).toMatchObject({ address: { remoteId: 'r1' } });
+		expect(await sendHostedTurn(station, 't1', 'offline', [])).toBeNull();
+		usePeerMirrorStore.getState().hydrate([replacement, renamed]);
+		useSettingsStore.setState({ federationHostedAgents: false });
+		expect(hostedTargetOf(station)).toBeDefined();
+		expect(await sendHostedTurn(station, 't1', 'disabled', [])).toBeNull();
+		expect(act$).not.toHaveBeenCalled();
+
+		useSettingsStore.setState({ federationHostedAgents: true });
+		expect(await sendHostedTurn(station, 't1', 'online', [])).toEqual({ status: 'started' });
+		expect(act$).toHaveBeenCalledWith(
+			{ remoteId: 'r1' },
+			'h1',
+			expect.objectContaining({ kind: 'send', text: 'online', tabId: 't1' })
+		);
+	});
+
 	it("reads the tab's own model, effort, read-only, and save to History as overrides", () => {
 		expect(
 			hostedTurnOverrides(

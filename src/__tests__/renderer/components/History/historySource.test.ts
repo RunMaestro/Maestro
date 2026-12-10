@@ -207,6 +207,13 @@ describe('historySource', () => {
 			expect(federation.historyUpdate).not.toHaveBeenCalled();
 		});
 
+		it('uses the stored SSH identity for station History mutations', async () => {
+			const address = { remoteId: 'original-remote' };
+			const source = mirrorHistorySource('buildbox', 'a1', address);
+			expect(await source.remove?.('h1')).toBe(true);
+			expect(federation.historyDelete).toHaveBeenCalledWith(address, 'a1', 'h1');
+		});
+
 		it('resets when its own agent History version moves, and only then', () => {
 			usePeerMirrorStore.setState({ historyVersions: { 'buildbox:a1': 1, 'buildbox:a2': 1 } });
 			const onEntry = vi.fn();

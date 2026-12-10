@@ -417,8 +417,8 @@ export interface SessionInfo {
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
 	/**
-	 * Federation: set once this SSH agent was lifted onto its remote's host. The agent keeps every
-	 * tab and transcript, but its sends are refused with a pointer at `peer:agentId`. Read it
+	 * Federation: local pointer to an agent on a host. Station rows also carry their stable
+	 * SSH remote ID here. Read it
 	 * through `readLiftedTo()` / `liftedSendRefusal()` in `src/shared/maestro-lib/agents/lift-pointer.ts`.
 	 */
 	liftedTo?: LiftedToPointer;

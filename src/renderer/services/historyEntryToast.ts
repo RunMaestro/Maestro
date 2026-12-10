@@ -23,6 +23,7 @@ import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import type { HistoryEntry, Session } from '../types';
 import { readMirrorTranscript } from './peerMirror';
+import type { HostedTarget } from './hostedTurns';
 
 /** How long a window waits for a hosted `/history` to finish before it stops watching. */
 export const HOSTED_HISTORY_WATCH_MS = 10 * 60 * 1000;
@@ -65,13 +66,14 @@ export function notifyHistoryEntryAdded(
 export async function hostedTranscriptBaseline(
 	peerId: string,
 	agentId: string,
-	tabId: string
+	tabId: string,
+	address?: HostedTarget['address']
 ): Promise<ReadonlySet<string> | undefined> {
 	const slotOf = () =>
 		usePeerMirrorStore.getState().transcripts[peerId]?.[liveTurnKey(agentId, tabId)];
 	let slot = slotOf();
 	if (!slot?.loaded || slot.stale || slot.loading) {
-		await readMirrorTranscript(peerId, agentId, tabId);
+		await readMirrorTranscript(peerId, agentId, tabId, address);
 		slot = slotOf();
 	}
 	if (!slot?.loaded || slot.stale || slot.error) return undefined;
@@ -89,7 +91,7 @@ export async function hostedTranscriptBaseline(
  */
 export function watchHostedHistoryCommand(
 	sessionId: string,
-	target: { peerId: string; agentId: string },
+	target: Pick<HostedTarget, 'peerId' | 'agentId' | 'address'>,
 	tabId: string,
 	opts: { baseline: ReadonlySet<string>; timeoutMs?: number }
 ): () => void {
@@ -116,7 +118,8 @@ export function watchHostedHistoryCommand(
 		seen = slot;
 		// A tab that is not shown is not read on its stale mark: this watch reads it.
 		if (!slot || (slot.stale && !slot.loading)) {
-			if (!slot?.loading) void readMirrorTranscript(target.peerId, target.agentId, tabId);
+			if (!slot?.loading)
+				void readMirrorTranscript(target.peerId, target.agentId, tabId, target.address);
 			// The read marks the slot loading at once, which runs this check again inside it: a stale
 			// slot can already hold the saved line, and that inner run raised the one toast (M22).
 			if (!slot || done) return;
@@ -222,7 +225,7 @@ export function resetHostedSynopsisWatchesForTest(): void {
  */
 export function watchHostedTurnSynopsis(
 	sessionId: string,
-	target: { peerId: string; agentId: string },
+	target: Pick<HostedTarget, 'peerId' | 'agentId' | 'address'>,
 	tabId: string,
 	opts: {
 		/**
@@ -273,10 +276,14 @@ export function watchHostedTurnSynopsis(
 
 	const readPage = async (): Promise<HistoryEntry[] | undefined> => {
 		try {
-			const page = await window.maestro.federation.historyPage(target.peerId, target.agentId, {
-				types: ['USER'],
-				pagination: { offset: 0, limit: HOSTED_SYNOPSIS_PAGE },
-			});
+			const page = await window.maestro.federation.historyPage(
+				target.address ?? target.peerId,
+				target.agentId,
+				{
+					types: ['USER'],
+					pagination: { offset: 0, limit: HOSTED_SYNOPSIS_PAGE },
+				}
+			);
 			return Array.isArray(page?.entries) ? page.entries : undefined;
 		} catch {
 			return undefined;

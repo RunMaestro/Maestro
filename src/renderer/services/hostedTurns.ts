@@ -21,7 +21,11 @@
  */
 
 import { joinPath } from '../../shared/formatters';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	hostedPointer,
+	peerOfHostedPointer,
+	readLiftedTo,
+} from '../../shared/maestro-lib/agents/lift-pointer';
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../shared/maestroBuiltinCommands';
 import type {
@@ -84,6 +88,8 @@ import {
 export interface HostedTarget {
 	peerId: string;
 	agentId: string;
+	/** Use an exact SSH remote ID for actions on station rows. */
+	address?: { remoteId: string };
 	/** The host's record, when the mirror holds it. */
 	agent?: AgentRecord;
 }
@@ -91,8 +97,7 @@ export interface HostedTarget {
 /** Where a record's AI work runs, or undefined for an agent that is not hosted. */
 /**
  * Whether hosted agents are on (`federationHostedAgents`, Settings > SSH Hosts). Off unless the
- * setting is exactly `true` (opt-in). Off, every lifted record works as its SSH agent: nothing
- * here routes to a host, and the host sync stops.
+ * setting is exactly `true` (opt-in). Off, host sync stops and station rows remain remote-only.
  */
 export function hostingEnabled(): boolean {
 	return useSettingsStore.getState().federationHostedAgents === true;
@@ -101,13 +106,19 @@ export function hostingEnabled(): boolean {
 export function hostedTargetOf(
 	session: { liftedTo?: unknown } | null | undefined
 ): HostedTarget | undefined {
-	if (!hostingEnabled()) return undefined;
-	const pointer = session ? readLiftedTo(session.liftedTo) : undefined;
+	const enabled = hostingEnabled();
+	const pointer = session ? hostedPointer(session, enabled) : undefined;
 	if (!pointer) return undefined;
-	const agent = usePeerMirrorStore
-		.getState()
-		.peers[pointer.peer]?.agents.find((candidate) => candidate.id === pointer.agentId);
-	return { peerId: pointer.peer, agentId: pointer.agentId, ...(agent ? { agent } : {}) };
+	const peer = enabled
+		? peerOfHostedPointer(pointer, usePeerMirrorStore.getState().peers)
+		: undefined;
+	const agent = peer?.agents.find((candidate) => candidate.id === pointer.agentId);
+	return {
+		peerId: peer?.peerId ?? pointer.peer,
+		agentId: pointer.agentId,
+		...(pointer.stationRemoteId ? { address: { remoteId: pointer.stationRemoteId } } : {}),
+		...(agent ? { agent } : {}),
+	};
 }
 
 /**
@@ -116,7 +127,7 @@ export function hostedTargetOf(
  */
 const openedHostTabs = new Set<string>();
 const hostTabKey = (target: HostedTarget, tabId: string) =>
-	`${target.peerId}/${target.agentId}/${tabId}`;
+	`${target.address ? `station/${target.address.remoteId}` : target.peerId}/${target.agentId}/${tabId}`;
 
 /** Whether `tabId` is one of the host's tabs (a lift keeps tab ids, so most local tabs are). */
 export function isHostTab(target: HostedTarget, tabId: string | undefined): boolean {
@@ -267,7 +278,9 @@ export async function openHostedTab(
 ): Promise<string | null> {
 	const target = hostedTargetOf(session);
 	if (!target) return null;
-	const result = await actOnMirroredAgent(target.peerId, target.agentId, { kind: 'new-tab' });
+	const result = await actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
+		kind: 'new-tab',
+	});
 	if (result?.kind !== 'new-tab') return null;
 	openedHostTabs.add(hostTabKey(target, result.tabId));
 	const saveToHistory = placement.fields?.saveToHistory ?? DEFAULT_TAB_DEFAULTS.saveToHistory;
@@ -278,7 +291,7 @@ export async function openHostedTab(
 		{ ...placement, fields: { ...placement.fields, saveToHistory, showThinking } },
 		'new'
 	);
-	void actOnMirroredAgent(target.peerId, target.agentId, {
+	void actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
 		kind: 'update-tab',
 		tabId: result.tabId,
 		patch: { saveToHistory, thinking: showThinking },
@@ -381,7 +394,11 @@ export function createPendingHostTab(
 	const asked = session.aiTabs.find((candidate) => candidate.id === tabId);
 	const action = { kind: 'new-tab', tabId } as const;
 	awaitingHostAnswer.add(key);
-	const created = callMirroredAgentAction(target.peerId, target.agentId, action).then((answer) => {
+	const created = callMirroredAgentAction(
+		target.address ?? target.peerId,
+		target.agentId,
+		action
+	).then((answer) => {
 		awaitingHostAnswer.delete(key);
 		const result = opts.quiet
 			? answer?.ok
@@ -422,7 +439,7 @@ export function createPendingHostTab(
 		const local = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs.find(
 			(candidate) => candidate.id === (adopted ?? tabId)
 		);
-		void actOnMirroredAgent(target.peerId, target.agentId, {
+		void actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
 			kind: 'update-tab',
 			tabId: hostTabId,
 			// What the tab holds now: a change made while the host made it is the one that counts
@@ -435,7 +452,8 @@ export function createPendingHostTab(
 		});
 		// A name given here while it waited goes too: the host's update takes the name from there.
 		const name = local?.name || asked?.name;
-		if (name) void renameMirrorTab(target.peerId, target.agentId, hostTabId, name);
+		if (name)
+			void renameMirrorTab(target.address ?? target.peerId, target.agentId, hostTabId, name);
 		return hostTabId;
 	});
 	pendingTabCreations.set(key, created);
@@ -541,14 +559,15 @@ export function pruneHostedTabBooks(sessions: readonly Session[]): void {
 	for (const session of sessions) {
 		const pointer = readLiftedTo(session.liftedTo);
 		if (!pointer) continue;
-		const peer = mirror.peers[pointer.peer];
+		const peer = peerOfHostedPointer(pointer, mirror.peers);
 		const goneOnHost =
 			mirror.enabled &&
 			(!peer ||
 				(peer.lastSyncAt !== undefined &&
 					!peer.agents.some((agent) => agent.id === pointer.agentId)));
 		if (goneOnHost) continue;
-		const target: HostedTarget = { peerId: pointer.peer, agentId: pointer.agentId };
+		const target = hostedTargetOf(session);
+		if (!target) continue;
 		agents.add(hostTabKey(target, ''));
 		for (const tab of session.aiTabs) tabs.add(hostTabKey(target, tab.id));
 	}
@@ -614,7 +633,7 @@ export async function reopenHostedClosedTab(
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
 	const host = hostedTargetOf(session);
 	if (!host) return null;
-	const reopened = await reopenMirrorClosedTab(host.peerId, host.agentId, target);
+	const reopened = await reopenMirrorClosedTab(host.address ?? host.peerId, host.agentId, target);
 	if (!reopened) return null;
 	openedHostTabs.add(hostTabKey(host, reopened.tabId));
 	focusHostTab(session.id, reopened.tabId, placement);
@@ -655,13 +674,13 @@ export async function startHostedConversation(
 		...(start.background ? { background: true } : {}),
 	});
 	if (!tabId) return null;
-	await renameMirrorTab(target.peerId, target.agentId, tabId, start.name);
+	await renameMirrorTab(target.address ?? target.peerId, target.agentId, tabId, start.name);
 	if (start.prompt === undefined) return tabId;
 	const tab = selectSessionById(session.id)(useSessionStore.getState())?.aiTabs.find(
 		(candidate) => candidate.id === tabId
 	);
 	const receipt = await sendToMirroredTab(
-		target.peerId,
+		target.address ?? target.peerId,
 		target.agentId,
 		tabId,
 		start.prompt,
@@ -720,7 +739,16 @@ export async function sendHostedTurn(
 	const target = hostedTargetOf(session);
 	if (!target) return null;
 	const connection = usePeerMirrorStore.getState().peers[target.peerId]?.connection;
-	if (!target.agent || (opts.onHostUnavailable && connection !== 'connected')) {
+	if (target.address && !hostingEnabled()) {
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'red',
+			title: 'Message not sent',
+			message: 'Enable hosted agents to send to this linked Federation station.',
+		});
+		return null;
+	}
+	if (!target.agent || ((target.address || opts.onHostUnavailable) && connection !== 'connected')) {
 		// Nothing is sent to a host that is not connected, including the steps ahead of the send
 		// (a new host tab, merged context): the caller keeps the message for a retry, or it is told.
 		// Worded as the outage dialog names the cause (`SshUnreachableModal`).
@@ -786,7 +814,7 @@ export async function sendHostedTurn(
 	);
 	const mergedContext = (liveTab ?? tab)?.pendingMergedContext;
 	if (mergedContext) {
-		const handed = await actOnMirroredAgent(target.peerId, target.agentId, {
+		const handed = await actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
 			kind: 'update-tab',
 			tabId: hostTabId as string,
 			patch: { mergedContext },
@@ -797,10 +825,15 @@ export async function sendHostedTurn(
 	const historyCommand =
 		!opts.held && parseMaestroBuiltinCommand(text, session.toolType)?.name === '/history';
 	const historyBaseline = historyCommand
-		? await hostedTranscriptBaseline(target.peerId, target.agentId, hostTabId as string)
+		? await hostedTranscriptBaseline(
+				target.peerId,
+				target.agentId,
+				hostTabId as string,
+				target.address
+			)
 		: undefined;
 	const receipt = await sendToMirroredTab(
-		target.peerId,
+		target.address ?? target.peerId,
 		target.agentId,
 		hostTabId as string,
 		text,
@@ -858,7 +891,9 @@ export async function interruptHostedTurn(
 	tabId?: string
 ): Promise<HostStopAnswer | undefined> {
 	const target = hostedTargetOf(session);
-	return target ? interruptMirroredAgent(target.peerId, target.agentId, tabId) : undefined;
+	return target
+		? interruptMirroredAgent(target.address ?? target.peerId, target.agentId, tabId)
+		: undefined;
 }
 
 /**
@@ -875,7 +910,7 @@ export function closingHostTabIds(
 	target: HostedTarget,
 	local?: Pick<Session, 'aiTabs'>
 ): Set<string> {
-	const prefix = `${target.peerId}/${target.agentId}/`;
+	const prefix = hostTabKey(target, '');
 	// A pending tab the host is making that left this record by a path that never told the host:
 	// marked closed now, before the host's report of it could draw it back.
 	if (local) {
@@ -916,7 +951,7 @@ export function closeHostedTab(session: Pick<Session, 'liftedTo'>, tabId: string
 	}
 	openedHostTabs.delete(key);
 	closingHostTabs.add(key);
-	void closeMirrorTab(target.peerId, target.agentId, tabId).then((closed) => {
+	void closeMirrorTab(target.address ?? target.peerId, target.agentId, tabId).then((closed) => {
 		if (closed) return;
 		closingHostTabs.delete(key);
 		// The tab is still on the host: wake the sync so it draws it again.
@@ -975,7 +1010,7 @@ function hostReportsField(
  * (`HostedProjectionInput.editing`). An edit the host took and now reports is settled here.
  */
 export function hostTabEditsOf(target: HostedTarget): Map<string, HostTabEdit> {
-	const prefix = `${target.peerId}/${target.agentId}/`;
+	const prefix = hostTabKey(target, '');
 	const edits = new Map<string, HostTabEdit>();
 	for (const [key, pending] of [...pendingHostTabEdits]) {
 		if (!key.startsWith(prefix)) continue;
@@ -1057,10 +1092,12 @@ function sendHostTabEdit(
 		field === 'name'
 			? { kind: 'rename-tab', tabId, name: value as string }
 			: { kind: 'star-tab', tabId, starred: value === true };
-	void actOnMirroredAgent(target.peerId, target.agentId, action).then((result) => {
-		if (result === null) settleHostTabField(key, field, token, 'drop');
-		else hostTookTabField(key, field, token);
-	});
+	void actOnMirroredAgent(target.address ?? target.peerId, target.agentId, action).then(
+		(result) => {
+			if (result === null) settleHostTabField(key, field, token, 'drop');
+			else hostTookTabField(key, field, token);
+		}
+	);
 }
 
 /** Rename a host tab too. An empty name clears it. */
@@ -1085,7 +1122,7 @@ export function renameHostedTabSettled(
 ): Promise<ModalSaveOutcome> | null {
 	const target = hostedTargetOf(session);
 	if (!target || !isHostTab(target, tabId)) return null;
-	return actOnMirroredAgentQuietly(target.peerId, target.agentId, {
+	return actOnMirroredAgentQuietly(target.address ?? target.peerId, target.agentId, {
 		kind: 'rename-tab',
 		tabId,
 		name,
@@ -1112,7 +1149,11 @@ export function updateHostedTab(
 ): void {
 	const target = hostedTargetOf(session);
 	if (target && isHostTab(target, tabId)) {
-		void actOnMirroredAgent(target.peerId, target.agentId, { kind: 'update-tab', tabId, patch });
+		void actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
+			kind: 'update-tab',
+			tabId,
+			patch,
+		});
 	}
 }
 
@@ -1131,10 +1172,10 @@ export function settleHostedWizardTab(sessionId: string, tabId: string): void {
 	const hostTab = target.agent?.aiTabs?.find((candidate) => candidate.id === tabId);
 	if (!tab || !hostTab) return;
 	if (tab.name && tab.name !== hostTab.name) {
-		void renameMirrorTab(target.peerId, target.agentId, tabId, tab.name);
+		void renameMirrorTab(target.address ?? target.peerId, target.agentId, tabId, tab.name);
 	}
 	if (tab.agentSessionId && tab.agentSessionId !== hostTab.agentSessionId) {
-		void actOnMirroredAgent(target.peerId, target.agentId, {
+		void actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
 			kind: 'update-tab',
 			tabId,
 			patch: { agentSessionId: tab.agentSessionId },
@@ -1170,7 +1211,7 @@ export async function startHostedAutoRun(
 	if (!target) return false;
 	const goal = config.goalConfig;
 	if (goal) {
-		const result = await actOnMirroredAgent(target.peerId, target.agentId, {
+		const result = await actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
 			kind: 'goal-run',
 			launch: {
 				goal: goal.goal,
@@ -1188,7 +1229,7 @@ export async function startHostedAutoRun(
 	// behind), and a document outside it is refused by the host instead of running the wrong file.
 	const hostFolder =
 		folderPath || session.autoRunFolderPath || target.agent?.autoRunFolderPath || '';
-	const result = await actOnMirroredAgent(target.peerId, target.agentId, {
+	const result = await actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
 		kind: 'auto-run',
 		launch: {
 			documents: config.documents.map((document) => ({
@@ -1219,7 +1260,7 @@ export function steerHostedAutoRun(
 ): Promise<MirrorSteeringAnswer> | undefined {
 	const target = hostedTargetOf(session);
 	if (!target) return undefined;
-	return steerMirrorAutoRun(target.peerId, target.agentId, input);
+	return steerMirrorAutoRun(target.address ?? target.peerId, target.agentId, input);
 }
 
 /**
@@ -1232,6 +1273,9 @@ export function controlHostedAutoRun(
 ): boolean {
 	const target = hostedTargetOf(session);
 	if (!target) return false;
-	void actOnMirroredAgent(target.peerId, target.agentId, { kind: 'auto-run-control', control });
+	void actOnMirroredAgent(target.address ?? target.peerId, target.agentId, {
+		kind: 'auto-run-control',
+		control,
+	});
 	return true;
 }

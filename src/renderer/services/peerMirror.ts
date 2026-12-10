@@ -10,6 +10,8 @@
  * answers an error at once, shown as a toast.
  */
 
+import type { MirroredPeerAddress } from '../../shared/maestro-lib/client/peer-mirror';
+import { useSettingsStore } from '../stores/settingsStore';
 import {
 	normalizeTurnOverrides,
 	type QueuedTurnEdit,
@@ -44,17 +46,23 @@ export const MIRROR_TRANSCRIPT_TAIL = 500;
 export async function readMirrorTranscript(
 	peerId: string,
 	agentId: string,
-	tabId: string
+	tabId: string,
+	address: MirroredPeerAddress = peerId
 ): Promise<void> {
 	const api = window.maestro?.federation;
-	if (!api) return;
+	const ownsSlot = () =>
+		typeof address === 'string' ||
+		usePeerMirrorStore.getState().peers[peerId]?.remoteId === address.remoteId;
+	if (!api || !ownsSlot()) return;
 	const staleVersion = usePeerMirrorStore.getState().beginTranscriptRead(peerId, agentId, tabId);
 	try {
-		const entries = await api.transcript(peerId, agentId, tabId, { tail: MIRROR_TRANSCRIPT_TAIL });
+		const entries = await api.transcript(address, agentId, tabId, { tail: MIRROR_TRANSCRIPT_TAIL });
+		if (!ownsSlot()) return;
 		usePeerMirrorStore
 			.getState()
 			.finishTranscriptRead(peerId, agentId, tabId, entries, staleVersion);
 	} catch (error) {
+		if (!ownsSlot()) return;
 		usePeerMirrorStore
 			.getState()
 			.failTranscriptRead(peerId, agentId, tabId, ipcErrorMessage(error));
@@ -135,10 +143,17 @@ export type MirroredActionAnswer = Awaited<
  * is down). An IPC failure answers `{ ok: false }` with no `code`. Null without the API.
  */
 export async function callMirroredAgentAction(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<MirroredActionAnswer | null> {
+	if (typeof peerId !== 'string' && useSettingsStore.getState().federationHostedAgents !== true) {
+		return {
+			ok: false,
+			notSent: true,
+			error: 'Enable hosted agents to use this linked Federation station.',
+		};
+	}
 	const api = window.maestro?.federation;
 	if (!api) return null;
 	try {
@@ -154,7 +169,7 @@ export async function callMirroredAgentAction(
  * a reconnect.
  */
 export async function actOnMirroredAgent(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<PeerAgentActionResult | null> {
@@ -187,7 +202,7 @@ export const HOST_NO_ANSWER_REASON =
  * action (the host's own words, or `HOST_NO_ANSWER_REASON`).
  */
 export async function actOnMirroredAgentQuietly(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<{ result: PeerAgentActionResult } | { error: string }> {
@@ -227,7 +242,7 @@ export function isHostUnavailableAnswer(answer: MirroredActionAnswer | null): bo
  * transcript entry the message already is (`entryId`, a resend drawn once).
  */
 export async function sendToMirroredTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	text: string,
@@ -265,7 +280,7 @@ export async function sendToMirroredTab(
 
 /** Stop a mirrored tab's turn, or every busy tab of the agent without `tabId` (the Stop pill). */
 export async function interruptMirroredAgent(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId?: string
 ): Promise<HostStopAnswer | undefined> {
@@ -286,7 +301,7 @@ export async function interruptMirroredAgent(
 
 /** Rename a mirrored tab on its host. An empty name clears it. */
 export async function renameMirrorTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	name: string
@@ -308,7 +323,7 @@ export type HostQueueAnswer = boolean | null;
  * error to fix, so it is a notice, not a red toast.
  */
 export async function removeMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<HostQueueAnswer> {
@@ -330,7 +345,7 @@ export async function removeMirrorQueuedItem(
  * that already started is a notice, not a red toast.
  */
 export async function setMirrorQueuedItemPaused(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string,
 	paused: boolean
@@ -364,7 +379,7 @@ export type HostMergeAnswer = string | boolean | null;
  * queue update redraws both cards; a message that no longer waits is a notice, not a red toast.
  */
 export async function mergeMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<HostMergeAnswer> {
@@ -387,7 +402,7 @@ export async function mergeMirrorQueuedItem(
  * the card; a message that no longer waits is a notice, not a red toast.
  */
 export async function editMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string,
 	edit: QueuedTurnEdit
@@ -411,7 +426,7 @@ export async function editMirrorQueuedItem(
  * no longer waits is a notice, not a red toast.
  */
 export async function moveMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string,
 	toIndex: number,
@@ -440,7 +455,7 @@ export async function moveMirrorQueuedItem(
  * The host decides as a local Force Send does; a message it cannot start is a notice.
  */
 export async function sendMirrorQueuedItemNow(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<HostQueueAnswer> {
@@ -463,7 +478,7 @@ export async function sendMirrorQueuedItemNow(
  * not be reached (already a red toast): the message still waits there.
  */
 export async function steerMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<QueueSteerResult | null> {
@@ -485,7 +500,7 @@ export type MirrorSteeringAnswer =
  * toast: the caller says a failure where the user looked, and keeps what the user typed.
  */
 export async function steerMirrorAutoRun(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	input: SteeringCommandInput
 ): Promise<MirrorSteeringAnswer> {
@@ -514,7 +529,7 @@ export async function steerMirrorAutoRun(
  * the answer would have gone, as it does for a local agent.
  */
 export async function askMirrorSideQuestion(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	question: string
@@ -538,7 +553,7 @@ export async function askMirrorSideQuestion(
  * bubble shows the failure where the answer would have gone, as it does for a local target.
  */
 export async function askMirrorConsult(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	consult: Omit<Extract<PeerAgentAction, { kind: 'consult' }>, 'kind'>
 ): Promise<{ answer: string; agentName?: string } | { error: string }> {
@@ -560,7 +575,7 @@ export async function askMirrorConsult(
  * since the host may still finish that consult. Answers whether the host took it.
  */
 export async function cancelMirrorConsult(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	asker: { agentId: string; tabId: string }
 ): Promise<boolean> {
@@ -581,7 +596,7 @@ export async function cancelMirrorConsult(
  * has no closed conversation to offer, as a local agent with none.
  */
 export async function readMirrorClosedTabs(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string
 ): Promise<ClosedTabSummary[]> {
 	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'closed-tabs' });
@@ -593,7 +608,7 @@ export async function readMirrorClosedTabs(
  * closed as `tabId`. The tab open there now, or null after a red toast when the host refused.
  */
 export async function reopenMirrorClosedTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	target: { index?: number; tabId?: string }
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
@@ -608,7 +623,7 @@ export async function reopenMirrorClosedTab(
  * took it (a refusal is a red toast).
  */
 export async function closeMirrorTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string
 ): Promise<boolean> {
@@ -618,7 +633,7 @@ export async function closeMirrorTab(
 
 /** Star or unstar a mirrored tab on its host. */
 export async function starMirrorTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	starred: boolean

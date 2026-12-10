@@ -18,7 +18,7 @@
  * Pure.
  */
 
-import { readLiftedTo } from './lift-pointer';
+import { isStationPointer, readLiftedTo } from './lift-pointer';
 
 /**
  * The launches that may run here for a hosted agent, each with the reason it is safe. A new
@@ -102,14 +102,15 @@ export function statelessHelperOfProcess(
  * What a launch of `feature` for this agent record is: `not-hosted` (no pointer, or hosted agents
  * are off: it runs as the SSH or local agent it is), `allowed` (a stateless helper, or a run
  * `HOSTED_SSH_RUNS` names), or `unlisted` (a hosted agent's launch this file does not allow: the
- * caller reports it; today an unmanaged consult that did not go to the host, and an unnamed
- * one-shot).
+ * caller reports it), or `blocked` (a station pointer, which cannot start a provider here).
  */
 export function hostedLaunchVerdict(
 	agent: { liftedTo?: unknown } | undefined,
 	feature: HostedLaunchFeature,
-	hostedEnabled: boolean
-): 'not-hosted' | 'allowed' | 'unlisted' {
-	if (!agent || !hostedEnabled || !readLiftedTo(agent.liftedTo)) return 'not-hosted';
+	hostedEnabled: boolean | (() => boolean)
+): 'not-hosted' | 'allowed' | 'unlisted' | 'blocked' {
+	if (isStationPointer(agent?.liftedTo)) return 'blocked';
+	if (!readLiftedTo(agent?.liftedTo)) return 'not-hosted';
+	if (!(typeof hostedEnabled === 'function' ? hostedEnabled() : hostedEnabled)) return 'not-hosted';
 	return isHostedStatelessHelper(feature) || isHostedSshRun(feature) ? 'allowed' : 'unlisted';
 }

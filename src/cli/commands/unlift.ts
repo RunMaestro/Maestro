@@ -22,7 +22,7 @@ import {
 	type ReturnResult,
 	type ReturnRunDeps,
 } from '../../shared/maestro-lib/agents/lift-return';
-import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { AgentRecord } from '../../shared/maestro-lib/store/records';
 import {
 	readSessionsStoreFile,
@@ -221,7 +221,9 @@ export async function unliftAll(
 	overrides: Partial<UnliftDeps> = {}
 ): Promise<void> {
 	const deps = { ...defaultDeps, ...overrides };
-	const moved = deps.readAgents().filter((agent) => readLiftedTo(agent.liftedTo));
+	const moved = deps
+		.readAgents()
+		.filter((agent) => readLiftedTo(agent.liftedTo) && !isStationPointer(agent.liftedTo));
 	const outcomes: UnliftAllOutcome[] = [];
 	for (const agent of moved) {
 		try {

@@ -400,6 +400,18 @@ describe('readReturnedFromHost and returnRestoreRefusal', () => {
 });
 
 describe('runReturnFromHost', () => {
+	it.each([true, false])('refuses to move a station row back (offline=%s)', async (offline) => {
+		const agent = hostedAgent({
+			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1, stationRemoteId: 'remote-1' },
+		});
+		const d = deps(agent);
+		expect(returnRestoreRefusal(agent)).toContain('cannot be moved back');
+		await expect(runReturnFromHost(agent.id, { offline }, d.value)).rejects.toThrow(
+			'cannot be moved back'
+		);
+		expect(d.connect).not.toHaveBeenCalled();
+		expect(d.restore).not.toHaveBeenCalled();
+	});
 	it('reads the host tabs, restores here, then removes the host copy', async () => {
 		const agent = hostedAgent();
 		const d = deps(agent);

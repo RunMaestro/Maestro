@@ -37,8 +37,12 @@ import {
 	type LiftSyncPlan,
 	type LiftSyncPush,
 } from '../../shared/maestro-lib/agents/lift-settings-sync';
-import { readLiftedTo, type LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
-import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
+import { peerOfHostedPointer, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	mirrorKey,
+	type MirroredPeer,
+	type MirroredPeerAddress,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import type { ClientErrorCode } from '../../shared/maestro-lib/client/types';
 import type {
 	FederationWindowReply,
@@ -216,16 +220,17 @@ export function startLiftedAgentSettingsSync(): () => void {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
 			lifted.add(session.id);
-			const key = mirrorKey(pointer.peer, pointer.agentId);
+			const peer = peerOfHostedPointer(pointer, peers);
+			if (pointer.stationRemoteId && !peer) continue;
+			const key = mirrorKey(peer?.peerId ?? pointer.peer, pointer.agentId);
 			targets.add(key);
 			if (inFlight.has(key)) {
 				rerun = true;
 				continue;
 			}
-			const peer = peers[pointer.peer];
 			if (peer?.connection !== 'connected') continue;
 			const host = peer.agents.find((agent) => agent.id === pointer.agentId);
-			if (host) void syncPointer(session, pointer, host);
+			if (host) void syncPointer(session, peer.peerId, host, pointer.stationRemoteId);
 		}
 		for (const [key, edit] of Object.entries(hosted.pending)) {
 			if (targets.has(key)) continue;
@@ -275,10 +280,11 @@ export function startLiftedAgentSettingsSync(): () => void {
 
 	const syncPointer = async (
 		session: Session,
-		pointer: LiftedToPointer,
-		host: AgentRecord
+		peerId: string,
+		host: AgentRecord,
+		stationRemoteId?: string
 	): Promise<void> => {
-		const key = mirrorKey(pointer.peer, pointer.agentId);
+		const key = mirrorKey(peerId, host.id);
 		inFlight.add(key);
 		let again = false;
 		try {
@@ -293,7 +299,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 				resolutions,
 				now,
 			});
-			reportConflicts(key, pointer.peer, host, plan);
+			reportConflicts(key, peerId, host, plan);
 			if (plan.pulls) {
 				updateSessionWith(
 					session.id,
@@ -301,7 +307,14 @@ export function startLiftedAgentSettingsSync(): () => void {
 						applyLiftSyncPull(current as unknown as AgentRecord, plan.pull) as unknown as Session
 				);
 			}
-			const outcome = await sendPushes(session.name, pointer.peer, pointer.agentId, plan, echoes);
+			const outcome = await sendPushes(
+				session.name,
+				peerId,
+				host.id,
+				plan,
+				echoes,
+				stationRemoteId ? { remoteId: stationRemoteId } : peerId
+			);
 			again = outcome.refused;
 			// A merged value is pulled AND pushed: its pick stays until the host has taken it.
 			const settled = [
@@ -384,7 +397,8 @@ export function startLiftedAgentSettingsSync(): () => void {
 		peerId: string,
 		hostAgentId: string,
 		plan: LiftSyncPlan,
-		echoes: Record<string, LiftSyncEcho>
+		echoes: Record<string, LiftSyncEcho>,
+		address: MirroredPeerAddress = peerId
 	): Promise<{ baseline: LiftSyncBaseline; refused: boolean; settledIds: string[] }> => {
 		let baseline = plan.baseline;
 		let refused = false;
@@ -405,7 +419,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			}
 		};
 		for (const push of plan.pushes) {
-			const answer = await callMirroredAgentAction(peerId, hostAgentId, push.action);
+			const answer = await callMirroredAgentAction(address, hostAgentId, push.action);
 			if (!answer) break;
 			if (answer.ok) {
 				baseline = settleLiftSyncBaseline(plan, baseline, push.ids);

@@ -1193,6 +1193,30 @@ describe('PeerMirrorService', () => {
 			expect(h.deps.acquireForward).toHaveBeenCalledTimes(1);
 		});
 
+		it('resolves station actions by SSH remote ID even when a peer label collides', async () => {
+			const a = fakeHost('a');
+			const b = fakeHost('b');
+			const h = harness([remoteOf('a', { name: 'renamed' }), remoteOf('b', { name: 'a' })], {
+				a,
+				b,
+			});
+			const { turns } = withInput(a);
+			const replacement = withInput(b);
+			h.service.start();
+			await settle();
+			const action = { kind: 'send', tabId: 't1', text: 'hello' } as const;
+			await expect(h.service.act({ remoteId: 'a' }, 'a-a1', action)).resolves.toMatchObject({
+				ok: true,
+			});
+			expect(turns.send).toHaveBeenCalledOnce();
+			expect(replacement.turns.send).not.toHaveBeenCalled();
+			await expect(h.service.act({ remoteId: 'renamed' }, 'a-a1', action)).resolves.toMatchObject({
+				ok: false,
+				code: 'host-unavailable',
+				notSent: true,
+			});
+		});
+
 		it('removes, holds, and resumes a waiting message on the host', async () => {
 			const a = fakeHost('a');
 			const h = harness([remoteOf('a')], { a });

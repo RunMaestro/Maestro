@@ -227,7 +227,7 @@ async function reopenNewestOnHost(
 	host: HostedTarget,
 	options: { background?: boolean; tabId?: string }
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
-	const stack = await readMirrorClosedTabs(host.peerId, host.agentId);
+	const stack = await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId);
 	const entry = stack.find(
 		(candidate) =>
 			candidate.type === 'ai' &&

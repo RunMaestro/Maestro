@@ -68,12 +68,20 @@ export async function askSideQuestion(options: {
 	// agent's is: a fork only reads the conversation and never writes it.
 	const hosted = hostedTargetOf(session);
 	if (hosted && isHostTab(hosted, tabId)) {
-		const reply = await askMirrorSideQuestion(hosted.peerId, hosted.agentId, tabId, question);
+		const reply = await askMirrorSideQuestion(
+			hosted.address ?? hosted.peerId,
+			hosted.agentId,
+			tabId,
+			question
+		);
 		if ('error' in reply) return fail(reply.error);
 		if (!reply.answer) return fail('No answer came back.');
 		useSideQuestionStore.getState().resolveSideQuestion(requestId, reply.answer);
 		return { success: true, answer: reply.answer, tabId, agentName: session.name };
 	}
+
+	if (hosted?.address)
+		return fail('Open a tab on the linked station before asking a side question.');
 
 	try {
 		const result = await window.maestro.sideQuestion.ask({
