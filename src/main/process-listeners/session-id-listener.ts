@@ -19,36 +19,23 @@ export function setupSessionIdListener(
 ): void {
 	const { safeSend, groupChatEngine } = deps;
 
-	processManager.on(
-		'session-id',
-		(sessionId: string, agentSessionId: string, forkedFromSessionId?: string) => {
-			// Capture before any callback can finish the process and clear its receipt.
-			// This scope belongs to the emitting launch, not the agent's current settings.
-			const nativeSessionLaunch = processManager.nativeSessionLaunchOf(sessionId);
+	processManager.on('session-id', (sessionId: string, agentSessionId: string) => {
+		// Capture before any callback can finish the process and clear its receipt.
+		// This scope belongs to the emitting launch, not the agent's current settings.
+		const nativeSessionLaunch = processManager.nativeSessionLaunchOf(sessionId);
 
-			// Fast path: skip the engine for non-group-chat sessions (performance optimization)
-			if (sessionId.startsWith(GROUP_CHAT_PREFIX)) {
-				void groupChatEngine.sessionAnnounced(sessionId, agentSessionId);
-			}
-
-			// Still send to renderer for logging purposes
-			// Keep the observed and requested IDs separate: the consumer must refuse a
-			// mismatched resume without replacing the retained conversation or its scope.
-			// A copy names the id it replaces in a fourth slot; the third stays the
-			// (Grok-only) launch receipt, null when there is none.
-			if (forkedFromSessionId) {
-				safeSend(
-					'process:session-id',
-					sessionId,
-					agentSessionId,
-					nativeSessionLaunch ?? null,
-					forkedFromSessionId
-				);
-			} else if (nativeSessionLaunch) {
-				safeSend('process:session-id', sessionId, agentSessionId, nativeSessionLaunch);
-			} else {
-				safeSend('process:session-id', sessionId, agentSessionId);
-			}
+		// Fast path: skip the engine for non-group-chat sessions (performance optimization)
+		if (sessionId.startsWith(GROUP_CHAT_PREFIX)) {
+			void groupChatEngine.sessionAnnounced(sessionId, agentSessionId);
 		}
-	);
+
+		// Still send to renderer for logging purposes
+		// Keep the observed and requested IDs separate: the consumer must refuse a
+		// mismatched resume without replacing the retained conversation or its scope.
+		if (nativeSessionLaunch) {
+			safeSend('process:session-id', sessionId, agentSessionId, nativeSessionLaunch);
+		} else {
+			safeSend('process:session-id', sessionId, agentSessionId);
+		}
+	});
 }

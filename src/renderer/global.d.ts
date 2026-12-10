@@ -684,9 +684,7 @@ interface MaestroAPI {
 			callback: (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch,
-				/** The resumed id `agentSessionId` is a copy of (a Claude account-switch copy). */
-				forkedFromSessionId?: string
+				nativeSessionLaunch?: NativeSessionLaunch
 			) => void
 		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;

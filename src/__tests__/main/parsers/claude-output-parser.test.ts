@@ -47,19 +47,6 @@ describe('ClaudeOutputParser', () => {
 			expect(event?.servedModel).toBe('claude-opus-4-5-20251101');
 		});
 
-		it('carries the resumed id a maestro-p copy replaces', () => {
-			const event = parser.parseJsonLine(
-				JSON.stringify({
-					type: 'system',
-					subtype: 'init',
-					session_id: 'copy-id',
-					forked_from_session_id: 'resumed-id',
-				})
-			);
-			expect(event?.sessionId).toBe('copy-id');
-			expect(event?.forkedFromSessionId).toBe('resumed-id');
-		});
-
 		it('should parse result messages', () => {
 			const line = JSON.stringify({
 				type: 'result',

@@ -456,9 +456,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// Set once the session id is known. init then waits for the first row that
 	// names the model (see init-model.ts), as `claude -p`'s init names it.
 	let initSessionId: string | null = null;
-	// The resumed session claude copied this run into (see findForkedSession);
-	// init names it so the desktop resumes the copy next turn.
-	let forkedFromSessionId: string | undefined;
 	// The model an earlier turn of a resumed session named; see init-model.ts.
 	let resumedModel: string | null = null;
 	// Buffer for entries that race ahead of emitInit. Should be empty in
@@ -1012,7 +1009,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			sessionId: initSessionId ?? resolvedSessionId,
 			model: resolveInitModel(model, resumedModel),
 			cwd,
-			...(forkedFromSessionId ? { forkedFromSessionId } : {}),
 		});
 		initEmitted = true;
 		flushPending();
@@ -1357,7 +1353,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				sessionId = fork.sessionId;
 				jsonlPath = fork.jsonlPath;
 				resolvedSessionId = fork.sessionId;
-				forkedFromSessionId = resumedId;
 				tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
 				// A copied row still landing is history, not this turn's output.
 				tailer.on('entry', (entry: unknown) => {

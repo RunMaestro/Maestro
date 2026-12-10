@@ -76,8 +76,6 @@ interface ClaudeRawMessage {
 	type: string;
 	subtype?: string;
 	session_id?: string;
-	/** maestro-p's `init` only: the resumed session `session_id` is a copy of. */
-	forked_from_session_id?: string;
 	/**
 	 * Set on assistant/user messages produced by a Task subagent; references the
 	 * tool_use id of the Task call that spawned it. Absent on main-transcript
@@ -370,9 +368,6 @@ export class ClaudeOutputParser implements AgentOutputParser {
 				sessionId: msg.session_id,
 				slashCommands: msg.slash_commands,
 				...(typeof msg.model === 'string' && msg.model ? { servedModel: msg.model } : {}),
-				...(typeof msg.forked_from_session_id === 'string' && msg.forked_from_session_id
-					? { forkedFromSessionId: msg.forked_from_session_id }
-					: {}),
 				raw: msg,
 			};
 		}

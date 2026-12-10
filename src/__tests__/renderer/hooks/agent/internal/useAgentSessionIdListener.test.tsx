@@ -13,12 +13,7 @@ import { switchTabProvider } from '../../../../../renderer/utils/providerTabSess
 import type { BatchedUpdater } from '../../../../../renderer/hooks/agent/internal/types';
 
 let handler:
-	| ((
-			sessionId: string,
-			agentSessionId: string,
-			launch?: NativeSessionLaunch,
-			forkedFromSessionId?: string
-	  ) => Promise<void>)
+	| ((sessionId: string, agentSessionId: string, launch?: NativeSessionLaunch) => Promise<void>)
 	| undefined;
 let attemptHandler: ((attempt: ProcessSpawnAttempt) => void) | undefined;
 const mockAttemptUnsubscribe = vi.fn();
@@ -174,53 +169,6 @@ describe('useAgentSessionIdListener', () => {
 		await handler!('sess-1-ai-tab-1', 'fork-id');
 
 		expect(batched.updateContextUsage).not.toHaveBeenCalled();
-		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBe('old-id');
-	});
-
-	// maestro-p follows the copy claude 2.1.341 makes when a resume switches
-	// accounts; the copy holds the turn, so the next turn must resume it.
-	it('adopts a claude-code copy that names the tab id as its source', async () => {
-		const tab = createMockAITab({
-			id: 'tab-1',
-			agentSessionId: 'old-id',
-			awaitingSessionId: true,
-		});
-		const session = createMockSession({
-			id: 'sess-1',
-			toolType: 'claude-code',
-			agentSessionId: 'agent-level',
-			aiTabs: [tab],
-			activeTabId: 'tab-1',
-		});
-		useSessionStore.setState({ sessions: [session] } as any);
-
-		const batched = makeBatched();
-		renderHook(() => useAgentSessionIdListener({ batchedUpdater: batched }));
-		await handler!('sess-1-ai-tab-1', 'copy-id', undefined, 'old-id');
-
-		const stored = useSessionStore.getState().sessions[0];
-		expect(stored.aiTabs[0].agentSessionId).toBe('copy-id');
-		expect(stored.aiTabs[0].turnSessionId).toBe('copy-id');
-		expect(stored.aiTabs[0].awaitingSessionId).toBe(false);
-		// Not a resume failure, and the claude-code session-level field stays untouched.
-		expect(stored.agentSessionId).toBe('agent-level');
-		expect(batched.updateContextUsage).not.toHaveBeenCalled();
-		expect(useNotificationStore.getState().toasts).toEqual([]);
-	});
-
-	it('keeps the claude-code tab id when a copy names a different source', async () => {
-		const tab = createMockAITab({ id: 'tab-1', agentSessionId: 'old-id' });
-		const session = createMockSession({
-			id: 'sess-1',
-			toolType: 'claude-code',
-			aiTabs: [tab],
-			activeTabId: 'tab-1',
-		});
-		useSessionStore.setState({ sessions: [session] } as any);
-
-		renderHook(() => useAgentSessionIdListener({ batchedUpdater: makeBatched() }));
-		await handler!('sess-1-ai-tab-1', 'copy-id', undefined, 'some-other-id');
-
 		expect(useSessionStore.getState().sessions[0].aiTabs[0].agentSessionId).toBe('old-id');
 	});
 

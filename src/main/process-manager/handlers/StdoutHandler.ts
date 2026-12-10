@@ -956,12 +956,7 @@ export class StdoutHandler {
 
 		// Extract session ID
 		const eventSessionId = outputParser.extractSessionId(event);
-		this.emitSessionIdIfNeeded(
-			sessionId,
-			managedProcess,
-			eventSessionId,
-			event.forkedFromSessionId
-		);
+		this.emitSessionIdIfNeeded(sessionId, managedProcess, eventSessionId);
 
 		// Extract slash commands
 		const slashCommands = outputParser.extractSlashCommands(event);
@@ -1299,8 +1294,7 @@ export class StdoutHandler {
 	private emitSessionIdIfNeeded(
 		sessionId: string,
 		managedProcess: ManagedProcess,
-		eventSessionId: string | null | undefined,
-		forkedFromSessionId?: string
+		eventSessionId: string | null | undefined
 	): void {
 		if (!eventSessionId) {
 			return;
@@ -1322,10 +1316,6 @@ export class StdoutHandler {
 			eventSessionId,
 			toolType: managedProcess.toolType,
 		});
-		if (forkedFromSessionId) {
-			this.emitter.emit('session-id', sessionId, eventSessionId, forkedFromSessionId);
-		} else {
-			this.emitter.emit('session-id', sessionId, eventSessionId);
-		}
+		this.emitter.emit('session-id', sessionId, eventSessionId);
 	}
 }
