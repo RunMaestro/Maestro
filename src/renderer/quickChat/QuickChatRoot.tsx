@@ -46,7 +46,8 @@ import type { UseFontScaleReturn } from '../hooks/ui/useFontScale';
 import { FONT_SCALE_DEFAULT, FONT_SCALE_MAX, FONT_SCALE_MIN } from '../../shared/scaleRange';
 import { MarkdownRenderer } from '../components/MarkdownRenderer';
 import { generateTerminalProseStyles } from '../utils/markdownConfig';
-import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
+import { CenterFlash } from '../components/CenterFlash';
 import { HoverTooltip } from '../components/ui/HoverTooltip';
 import { isImeComposing } from '../utils/ime';
 import type { ShortcutChords } from '../components/ui/ShortcutHint';
@@ -348,7 +349,7 @@ function MessageView({
 			<MarkdownRenderer
 				content={message.text}
 				theme={theme}
-				onCopy={(text) => safeClipboardWrite(text)}
+				onCopy={copyTextWithFlash}
 				chatLineBreaks
 				chatMath
 			/>
@@ -1031,6 +1032,8 @@ function QuickChatWindow() {
 			<style>{proseStyles}</style>
 			{/* Expand on a diagram or image opens here, over the whole (grown) window. */}
 			<ZoomViewerHost theme={theme} />
+			{/* This window boots its own renderer, so it hosts its own "Copied" flash. */}
+			<CenterFlash theme={theme} />
 			{expanded && <DragHandle theme={theme} />}
 			{expanded && (
 				<div className="h-7 mb-3 flex items-center gap-2 px-4 shrink-0" style={DRAG_REGION}>
