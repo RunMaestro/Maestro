@@ -21,7 +21,7 @@ import {
 	execSshCommand,
 	RemoteCommandOptions,
 } from '../utils/ssh-command-builder';
-import { stripAnsi } from '../utils/stripAnsi';
+import { stripAnsiCodes } from '../../shared/stringUtils';
 import type { SshRemoteConfig } from '../../shared/types';
 import { parseJsonWithBom } from '../../shared/jsonUtils';
 import { parseAntigravityModelList } from '../../shared/antigravityModels';
@@ -198,7 +198,7 @@ export async function discoverModelsRemote(
 
 		const seen = new Set<string>();
 		const models: string[] = [];
-		const sanitizedStdout = stripAnsi(result.stdout);
+		const sanitizedStdout = stripAnsiCodes(result.stdout);
 
 		if (agentId === 'omp') {
 			// `omp models` prints a human table; the machine-readable form is

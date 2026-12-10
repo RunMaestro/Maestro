@@ -28,7 +28,7 @@ import {
 	execSshCommand,
 	RemoteCommandOptions,
 } from '../utils/ssh-command-builder';
-import { stripAnsi } from '../utils/stripAnsi';
+import { stripAnsiCodes } from '../../shared/stringUtils';
 import { logger } from '../utils/logger';
 import type { SshRemoteConfig } from '../../shared/types';
 import {
@@ -100,7 +100,7 @@ export async function probeRemoteMaestroP(sshRemote: SshRemoteConfig): Promise<b
 			return null;
 		}
 
-		const cleanedOutput = stripAnsi(result.stdout).trim();
+		const cleanedOutput = stripAnsiCodes(result.stdout).trim();
 		const available = result.exitCode === 0 && VERSION_OUTPUT_REGEX.test(cleanedOutput);
 		const canSteer =
 			available && parseMaestroPCapabilities(cleanedOutput).includes(STEERING_RELAY_CAPABILITY);
@@ -117,7 +117,7 @@ export async function probeRemoteMaestroP(sshRemote: SshRemoteConfig): Promise<b
 				result.exitCode === 127
 					? 'maestro-p not found on PATH'
 					: `maestro-p failed to launch (exit ${result.exitCode}): ${
-							stripAnsi(result.stderr).trim().split('\n')[0] || 'no error output'
+							stripAnsiCodes(result.stderr).trim().split('\n')[0] || 'no error output'
 						}`;
 			logger.info(`maestro-p unavailable on remote - ${reason} (${sshRemote.host})`, LOG_CONTEXT);
 		}
