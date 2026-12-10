@@ -1,4 +1,5 @@
-import { lazy, Suspense, memo, useMemo } from 'react';
+import { lazy, memo, useMemo } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import type {
 	Theme,
 	Session,
@@ -155,7 +156,7 @@ export const AppInfoModals = memo(function AppInfoModals({
 		<>
 			{/* --- SHORTCUTS HELP MODAL --- */}
 			{shortcutsHelpOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<ShortcutsHelpModal
 						theme={theme}
 						shortcuts={shortcuts}
@@ -170,12 +171,12 @@ export const AppInfoModals = memo(function AppInfoModals({
 							getModalActions().openSettings('shortcuts');
 						}}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- ABOUT MODAL --- */}
 			{aboutModalOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<AboutModal
 						theme={theme}
 						autoRunStats={autoRunStats}
@@ -186,31 +187,31 @@ export const AppInfoModals = memo(function AppInfoModals({
 						isLeaderboardRegistered={isLeaderboardRegistered}
 						leaderboardRegistration={leaderboardRegistration}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- FEEDBACK MODAL --- */}
 			{feedbackModalOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<FeedbackModal
 						theme={theme}
 						sessions={liveSessions}
 						onClose={onCloseFeedbackModal}
 						onSwitchToSession={onSwitchToSession}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- UPDATE CHECK MODAL --- */}
 			{updateCheckModalOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<UpdateCheckModal theme={theme} onClose={onCloseUpdateCheckModal} />
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROCESS MONITOR (lazy-loaded) --- */}
 			{processMonitorOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<ProcessMonitor
 						theme={theme}
 						sessions={liveSessions}
@@ -220,12 +221,12 @@ export const AppInfoModals = memo(function AppInfoModals({
 						onNavigateToSession={onNavigateToSession}
 						onNavigateToGroupChat={onNavigateToGroupChat}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- USAGE DASHBOARD MODAL (lazy-loaded) --- */}
 			{usageDashboardOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<UsageDashboardModal
 						isOpen={usageDashboardOpen}
 						onClose={onCloseUsageDashboard}
@@ -238,19 +239,19 @@ export const AppInfoModals = memo(function AppInfoModals({
 						handsOnTimeMs={handsOnTimeMs}
 						leaderboardRegistration={leaderboardRegistration}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- AGENTRUN DASHBOARD MODAL (lazy-loaded) --- */}
 			{agentRunDashboardOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<AgentRunDashboardModal
 						isOpen={agentRunDashboardOpen}
 						onClose={onCloseAgentRunDashboard}
 						theme={theme}
 						onNavigateToSession={onNavigateToSession}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 		</>
 	);

@@ -66,7 +66,7 @@ function getSavedScrollWindow(conversationKey: string): number | undefined {
 		const raw = window.localStorage.getItem(`${SCROLL_WINDOW_STORAGE_PREFIX}${conversationKey}`);
 		if (raw === null) return undefined;
 		const parsed = Number.parseInt(raw, 10);
-		if (Number.isInteger(parsed) && parsed >= 0) {
+		if (Number.isInteger(parsed) && parsed > 0) {
 			savedScrollWindowByConversation.set(conversationKey, parsed);
 			return parsed;
 		}
@@ -76,27 +76,29 @@ function getSavedScrollWindow(conversationKey: string): number | undefined {
 	return undefined;
 }
 
-function recordSavedScrollWindow(conversationKey: string, startIndex: number): void {
+function recordSavedScrollWindow(conversationKey: string, tailCount: number): void {
+	const clampedTail = Math.max(INITIAL_VISIBLE_LOG_COUNT, tailCount);
 	const prev = savedScrollWindowByConversation.get(conversationKey);
 	if (savedScrollWindowByConversation.has(conversationKey)) {
 		savedScrollWindowByConversation.delete(conversationKey);
 	}
-	savedScrollWindowByConversation.set(conversationKey, startIndex);
+	savedScrollWindowByConversation.set(conversationKey, clampedTail);
 	if (savedScrollWindowByConversation.size > MAX_SAVED_SCROLL_WINDOWS) {
 		const oldestKey = savedScrollWindowByConversation.keys().next().value;
 		if (oldestKey !== undefined) {
 			savedScrollWindowByConversation.delete(oldestKey);
+			try {
+				window?.localStorage?.removeItem(`${SCROLL_WINDOW_STORAGE_PREFIX}${oldestKey}`);
+			} catch {
+				// Ignore storage access errors
+			}
 		}
 	}
-	if (prev !== startIndex) {
+	if (prev !== clampedTail) {
 		try {
 			if (typeof window !== 'undefined' && window.localStorage) {
 				const storageKey = `${SCROLL_WINDOW_STORAGE_PREFIX}${conversationKey}`;
-				if (startIndex > 0) {
-					window.localStorage.setItem(storageKey, String(startIndex));
-				} else {
-					window.localStorage.removeItem(storageKey);
-				}
+				window.localStorage.setItem(storageKey, String(clampedTail));
 			}
 		} catch {
 			// Non-fatal: in-memory map still preserves same-session switches
@@ -385,35 +387,40 @@ export const TerminalOutput = memo(
 
 		const conversationKey = `${session.id}-${activeTabId ?? ''}`;
 
-		// Snapshot the restore window target AND initialRenderCount ONLY when switching
-		// conversations (once logs are present) so neither a live scroll-up nor a later
-		// history prepend re-clamps the render window and bypasses absorbPrepend.
+		// Snapshot the restore tail count ONLY when switching conversations so
+		// neither a live scroll-up nor a later history prepend re-clamps the render
+		// window. Storing tail count (rather than raw startIndex) avoids drift when
+		// persisted tabs are trimmed on restart.
 		const restoreWindowTargetRef = useRef<{
 			key: string;
-			startIndex: number | null;
+			tailCount: number | null;
 			initialCount: number | null;
 		}>({
 			key: '',
-			startIndex: null,
+			tailCount: null,
 			initialCount: null,
 		});
 		if (restoreWindowTargetRef.current.key !== conversationKey) {
 			const hasSavedScrollPosition =
 				initialIsAtBottom === false && initialScrollTop !== undefined && initialScrollTop >= 0;
-			const savedStartIndex = hasSavedScrollPosition
+			const savedTailCount = hasSavedScrollPosition
 				? getSavedScrollWindow(conversationKey)
 				: undefined;
-			const targetStartIndex = hasSavedScrollPosition ? (savedStartIndex ?? 0) : null;
 			restoreWindowTargetRef.current = {
 				key: conversationKey,
-				startIndex: targetStartIndex,
-				initialCount:
-					targetStartIndex !== null && filteredLogs.length > 0
-						? Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogs.length - targetStartIndex)
-						: null,
+				tailCount: hasSavedScrollPosition ? (savedTailCount ?? null) : null,
+				initialCount: hasSavedScrollPosition
+					? savedTailCount !== undefined
+						? Math.max(INITIAL_VISIBLE_LOG_COUNT, savedTailCount)
+						: filteredLogs.length > 0
+							? Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogs.length)
+							: null
+					: null,
 			};
 		} else if (
-			restoreWindowTargetRef.current.startIndex !== null &&
+			initialIsAtBottom === false &&
+			initialScrollTop !== undefined &&
+			initialScrollTop >= 0 &&
 			restoreWindowTargetRef.current.initialCount === null &&
 			filteredLogs.length > 0
 		) {
@@ -421,7 +428,7 @@ export const TerminalOutput = memo(
 			// restore count once so subsequent history prepends still flow through absorbPrepend.
 			restoreWindowTargetRef.current.initialCount = Math.max(
 				INITIAL_VISIBLE_LOG_COUNT,
-				filteredLogs.length - restoreWindowTargetRef.current.startIndex
+				restoreWindowTargetRef.current.tailCount ?? filteredLogs.length
 			);
 		}
 
@@ -457,14 +464,17 @@ export const TerminalOutput = memo(
 
 		const logStartIndexRef = useRef(logStartIndex);
 		logStartIndexRef.current = logStartIndex;
+		const filteredLogsLengthRef = useRef(filteredLogs.length);
+		filteredLogsLengthRef.current = filteredLogs.length;
 
-		// When in-transcript Find opens, reveal full local history so match counts
-		// and highlights cover every message in the tab.
+		// When in-transcript Find opens, anchor the viewport before revealing full
+		// local history so prepending earlier messages does not yank the user upward.
 		useEffect(() => {
 			if (outputSearchOpen && logStartIndex > 0) {
+				handleBeforeBackfill();
 				revealLogIndex(0);
 			}
-		}, [outputSearchOpen, logStartIndex, revealLogIndex]);
+		}, [outputSearchOpen, logStartIndex, handleBeforeBackfill, revealLogIndex]);
 
 		// ============================================================================
 		// Scroll-to-top history backfill (issue #1407)
@@ -502,7 +512,10 @@ export const TerminalOutput = memo(
 			// so switching tabs immediately after a backfill never pairs the new
 			// startIndex with the pre-backfill scrollTop.
 			if (savedScrollWindowByConversation.has(conversationKey)) {
-				recordSavedScrollWindow(conversationKey, logStartIndex);
+				recordSavedScrollWindow(
+					conversationKey,
+					Math.max(INITIAL_VISIBLE_LOG_COUNT, filteredLogsLengthRef.current - logStartIndex)
+				);
 				onScrollPositionChangeRef.current?.(nextScrollTop);
 			}
 		}, [logStartIndex, conversationKey]);
@@ -584,7 +597,13 @@ export const TerminalOutput = memo(
 		const handleScrollPositionChangeWithWindow = useCallback(
 			(scrollTop: number) => {
 				if (savedScrollWindowByConversation.has(conversationKey)) {
-					recordSavedScrollWindow(conversationKey, logStartIndexRef.current);
+					recordSavedScrollWindow(
+						conversationKey,
+						Math.max(
+							INITIAL_VISIBLE_LOG_COUNT,
+							filteredLogsLengthRef.current - logStartIndexRef.current
+						)
+					);
 				}
 				onScrollPositionChange?.(scrollTop);
 			},
@@ -597,7 +616,13 @@ export const TerminalOutput = memo(
 					clearSavedScrollWindow(conversationKey);
 					setExpandOnScrolledUp(false);
 				} else {
-					recordSavedScrollWindow(conversationKey, logStartIndexRef.current);
+					recordSavedScrollWindow(
+						conversationKey,
+						Math.max(
+							INITIAL_VISIBLE_LOG_COUNT,
+							filteredLogsLengthRef.current - logStartIndexRef.current
+						)
+					);
 					setExpandOnScrolledUp(true);
 				}
 				onAtBottomChange?.(atBottom);
@@ -781,6 +806,13 @@ export const TerminalOutput = memo(
 						if (container) {
 							e.preventDefault();
 							noteUserScrollInput(e);
+							if (
+								e.key === 'ArrowUp' &&
+								logStartIndexRef.current > 0 &&
+								container.scrollTop < 200
+							) {
+								expandLogWindow();
+							}
 							jumpToMessageEdge(container, '[data-log-index]', e.key === 'ArrowUp' ? 'up' : 'down');
 						}
 						return;
@@ -828,11 +860,20 @@ export const TerminalOutput = memo(
 						scrollContainerRef.current?.scrollBy({ top: height });
 						return;
 					}
-					// Cmd+Up to jump to top
+					// Cmd+Up to jump to top: reveal full local slice first so it reaches
+					// the real top rather than stopping at the progressive slice boundary.
 					if (e.key === 'ArrowUp' && (e.metaKey || e.ctrlKey) && !e.altKey) {
 						e.preventDefault();
 						noteUserScrollInput(e);
-						scrollContainerRef.current?.scrollTo({ top: 0 });
+						if (logStartIndexRef.current > 0) {
+							revealLogIndex(0);
+							setExpandOnScrolledUp(true);
+							requestAnimationFrame(() => {
+								scrollContainerRef.current?.scrollTo({ top: 0 });
+							});
+						} else {
+							scrollContainerRef.current?.scrollTo({ top: 0 });
+						}
 						return;
 					}
 					// Cmd+Down to jump to bottom

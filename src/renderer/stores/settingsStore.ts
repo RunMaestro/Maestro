@@ -176,13 +176,16 @@ export async function loadSettingsStorePrompts(
 				cachedCommitCommandPrompt = commitCmd.prompt;
 			}
 		} else if (!commitCmd.prompt || force || result.isModified) {
-			// First load (empty), explicit prompt customization, or Settings refresh -
-			// sync store with loaded prompt without clobbering AI Commands edits on reload.
-			useSettingsStore.setState({
-				customAICommands: currentCommands.map((c) =>
-					c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
-				),
-			});
+			// First load (empty), explicit prompt customization, or Settings refresh/reset -
+			// sync store (and persist on explicit Settings reset/refresh so a legacy
+			// customAICommands /commit entry cannot re-migrate over a reset on restart).
+			const updatedCommands = currentCommands.map((c) =>
+				c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
+			);
+			useSettingsStore.setState({ customAICommands: updatedCommands });
+			if (force) {
+				window.maestro?.settings?.set?.('customAICommands', updatedCommands);
+			}
 		}
 	}
 	if (settingsLoaded || force) {

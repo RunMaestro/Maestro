@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense } from 'react';
+import { lazy, memo } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import type { Theme, GroupChat, GroupChatMessage, ModeratorConfig } from '../../types';
 
 // Lazy-loaded Group Chat Modal Components (never open at cold start)
@@ -115,63 +116,73 @@ export const AppGroupChatModals = memo(function AppGroupChatModals({
 		: null;
 
 	return (
-		<Suspense fallback={null}>
+		<>
 			{/* --- NEW GROUP CHAT MODAL --- */}
 			{showNewGroupChatModal && (
-				<GroupChatModal
-					mode="create"
-					theme={theme}
-					isOpen={showNewGroupChatModal}
-					onClose={onCloseNewGroupChatModal}
-					onCreate={onCreateGroupChat}
-				/>
+				<LazyBoundary>
+					<GroupChatModal
+						mode="create"
+						theme={theme}
+						isOpen={showNewGroupChatModal}
+						onClose={onCloseNewGroupChatModal}
+						onCreate={onCreateGroupChat}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- DELETE GROUP CHAT MODAL --- */}
 			{showDeleteGroupChatModal && deleteGroupChat && (
-				<DeleteGroupChatModal
-					theme={theme}
-					isOpen={!!showDeleteGroupChatModal}
-					groupChatName={deleteGroupChat.name}
-					onClose={onCloseDeleteGroupChatModal}
-					onConfirm={onConfirmDeleteGroupChat}
-				/>
+				<LazyBoundary>
+					<DeleteGroupChatModal
+						theme={theme}
+						isOpen={!!showDeleteGroupChatModal}
+						groupChatName={deleteGroupChat.name}
+						onClose={onCloseDeleteGroupChatModal}
+						onConfirm={onConfirmDeleteGroupChat}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- RENAME GROUP CHAT MODAL --- */}
 			{showRenameGroupChatModal && renameGroupChat && (
-				<RenameGroupChatModal
-					theme={theme}
-					isOpen={!!showRenameGroupChatModal}
-					currentName={renameGroupChat.name}
-					onClose={onCloseRenameGroupChatModal}
-					onRename={onRenameGroupChat}
-				/>
+				<LazyBoundary>
+					<RenameGroupChatModal
+						theme={theme}
+						isOpen={!!showRenameGroupChatModal}
+						currentName={renameGroupChat.name}
+						onClose={onCloseRenameGroupChatModal}
+						onRename={onRenameGroupChat}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- EDIT GROUP CHAT MODAL --- */}
 			{showEditGroupChatModal && (
-				<GroupChatModal
-					mode="edit"
-					theme={theme}
-					isOpen={!!showEditGroupChatModal}
-					groupChat={editGroupChat || null}
-					onClose={onCloseEditGroupChatModal}
-					onSave={onUpdateGroupChat}
-				/>
+				<LazyBoundary>
+					<GroupChatModal
+						mode="edit"
+						theme={theme}
+						isOpen={!!showEditGroupChatModal}
+						groupChat={editGroupChat || null}
+						onClose={onCloseEditGroupChatModal}
+						onSave={onUpdateGroupChat}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- GROUP CHAT INFO OVERLAY --- */}
 			{showGroupChatInfo && activeGroupChatId && infoGroupChat && (
-				<GroupChatInfoOverlay
-					theme={theme}
-					isOpen={showGroupChatInfo}
-					groupChat={infoGroupChat}
-					messages={groupChatMessages}
-					onClose={onCloseGroupChatInfo}
-					onOpenModeratorSession={onOpenModeratorSession}
-				/>
+				<LazyBoundary>
+					<GroupChatInfoOverlay
+						theme={theme}
+						isOpen={showGroupChatInfo}
+						groupChat={infoGroupChat}
+						messages={groupChatMessages}
+						onClose={onCloseGroupChatInfo}
+						onOpenModeratorSession={onOpenModeratorSession}
+					/>
+				</LazyBoundary>
 			)}
-		</Suspense>
+		</>
 	);
 });

@@ -1,4 +1,5 @@
-import { lazy, Suspense, memo, useCallback, useMemo } from 'react';
+import { lazy, memo, useCallback, useEffect, useMemo } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import type React from 'react';
 import type {
 	Theme,
@@ -652,6 +653,25 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 		[]
 	);
 
+	// Idle-prefetch keyboard-first utility modals after cold start settles so
+	// Cmd+P, Cmd+Shift+F, tab switcher, and model effort open immediately on
+	// first keypress without dropping muscle-memory keystrokes into the input.
+	useEffect(() => {
+		if (
+			typeof window === 'undefined' ||
+			(typeof process !== 'undefined' && Boolean(process.env?.VITEST))
+		) {
+			return;
+		}
+		const timer = window.setTimeout(() => {
+			void import('../FileSearchModal').catch(() => {});
+			void import('../TabSwitcherModal').catch(() => {});
+			void import('../CrossTabSearchModal').catch(() => {});
+			void import('../ModelEffortModal').catch(() => {});
+		}, 1500);
+		return () => window.clearTimeout(timer);
+	}, []);
+
 	return (
 		<>
 			{/* --- QUICK ACTIONS MODAL (Cmd+K) --- */}
@@ -775,7 +795,7 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 
 			{/* --- LIGHTBOX MODAL --- */}
 			{lightboxImage && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<LightboxModal
 						image={lightboxImage}
 						stagedImages={lightboxImages.length > 0 ? lightboxImages : stagedImages}
@@ -785,14 +805,14 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onUpdateImage={onUpdateLightboxImage}
 						theme={theme}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- GIT DIFF VIEWER (lazy-loaded) ---
 			    `gitDiffCwd` is set when the diff was taken for a specific agent
 			    (Left Bar right-click); otherwise it follows the active agent. */}
 			{gitDiffPreview && (gitDiffCwd || activeSession) && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<GitDiffViewer
 						diffText={gitDiffPreview}
 						cwd={gitDiffCwd ?? gitViewerCwd}
@@ -807,14 +827,14 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseGitDiff}
 						onOpenFile={onOpenGitFile}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- GIT LOG VIEWER (lazy-loaded) ---
 			    `gitLogTarget` is set when the log was opened for a specific agent
 			    (Left Bar right-click); otherwise it follows the active agent. */}
 			{gitLogOpen && (gitLogTarget || activeSession) && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<GitLogViewer
 						cwd={gitLogTarget?.cwd ?? gitViewerCwd}
 						sessionId={gitLogTarget?.sessionId ?? activeSession?.id}
@@ -831,12 +851,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 									undefined
 						}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- AUTO RUN SETUP MODAL --- */}
 			{autoRunSetupModalOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<AutoRunSetupModal
 						theme={theme}
 						onClose={onCloseAutoRunSetup}
@@ -845,12 +865,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						sessionName={activeSession?.name}
 						sshRemoteId={pathPickerRemoteId(activeSession)}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- BATCH RUNNER MODAL --- */}
 			{batchRunnerModalOpen && activeSession && activeSession.autoRunFolderPath && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<BatchRunnerModal
 						theme={theme}
 						onClose={onCloseBatchRunner}
@@ -868,12 +888,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						sessionId={activeSession.id}
 						onOpenMarketplace={onOpenMarketplace}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- TAB SWITCHER MODAL --- */}
 			{tabSwitcherOpen && activeSession?.aiTabs && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<TabSwitcherModal
 						theme={theme}
 						tabs={activeSession.aiTabs}
@@ -895,12 +915,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onClose={onCloseTabSwitcher}
 						colorBlindMode={colorBlindMode}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- CROSS-TAB MESSAGE SEARCH MODAL --- */}
 			{crossTabSearchOpen && activeSession?.aiTabs && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<CrossTabSearchModal
 						theme={theme}
 						tabs={activeSession.aiTabs}
@@ -909,12 +929,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onJump={onCrossTabSearchJump}
 						onClose={onCloseCrossTabSearch}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- FUZZY FILE SEARCH MODAL --- */}
 			{fuzzyFileSearchOpen && activeSession && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<FileSearchModal
 						theme={theme}
 						fileTree={filteredFileTree}
@@ -922,12 +942,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onFileSelect={onFileSearchSelect}
 						onClose={onCloseFileSearch}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROMPT COMPOSER MODAL --- */}
 			{promptComposerOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<PromptComposerModal
 						isOpen={promptComposerOpen}
 						onClose={onClosePromptComposer}
@@ -954,12 +974,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						sessions={activeGroupChatId ? liveSessions : undefined}
 						groups={activeGroupChatId ? groups : undefined}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- EXECUTION QUEUE BROWSER --- */}
 			{queueBrowserOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<ExecutionQueueBrowser
 						isOpen={queueBrowserOpen}
 						onClose={onCloseQueueBrowser}
@@ -974,12 +994,12 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 						onForceSendItem={onForceSendQueueItem}
 						onMergeItem={onMergeQueueItem}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- SNOOZE TAB (pick a wake time) --- */}
 			{snoozeTabOpen && snoozeTabData && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<SnoozeTabModal
 						theme={theme}
 						tabLabel={snoozeTabData.tabLabel}
@@ -990,52 +1010,52 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 							closeSnoozeTab();
 						}}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROMPT LINKS (create, copy, revoke maestro://run links) --- */}
 			{recallOpen && recallEnabled && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<RecallModal theme={theme} onClose={closeRecall} />
-				</Suspense>
+				</LazyBoundary>
 			)}
 			{promptLinksOpen && promptLinksEnabled && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<PromptLinksModal theme={theme} data={promptLinksData} onClose={closePromptLinks} />
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- MODEL & EFFORT (keyboard-only per-tab tuning) --- */}
 			{modelEffortOpen && modelEffortData && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<ModelEffortModal
 						theme={theme}
 						tabId={modelEffortData.tabId}
 						onClose={closeModelEffort}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- SNOOZED TABS (list across all agents) --- */}
 			{snoozedTabsOpen && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<SnoozedTabsModal
 						theme={theme}
 						onClose={closeSnoozedTabs}
 						onJumpToTab={onSwitchQueueSession}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 
 			{/* --- SWITCH ACCOUNT (provider account for one agent) --- */}
 			{accountSwitcherOpen && accountSwitcherSession && (
-				<Suspense fallback={null}>
+				<LazyBoundary>
 					<AccountSwitcherModal
 						theme={theme}
 						session={accountSwitcherSession}
 						onClose={closeAccountSwitcher}
 					/>
-				</Suspense>
+				</LazyBoundary>
 			)}
 		</>
 	);

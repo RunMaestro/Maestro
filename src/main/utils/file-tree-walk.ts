@@ -222,11 +222,11 @@ export async function walkLocalFileTree(
 					const task = takeNextTask();
 					if (!task) break;
 
-					if (!hasRemainingBudget(state, task.unlimitedBudget)) {
-						markBudgetTruncated(state, task.unlimitedBudget);
+					if (task.depth >= state.maxDepth && !state.expandedPaths.has(task.relPath)) {
 						continue;
 					}
-					if (task.depth >= state.maxDepth && !state.expandedPaths.has(task.relPath)) {
+					if (!hasRemainingBudget(state, task.unlimitedBudget)) {
+						markBudgetTruncated(state, task.unlimitedBudget);
 						continue;
 					}
 

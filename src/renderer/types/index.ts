@@ -1663,6 +1663,8 @@ export interface Session {
 	activeTimeMs: number;
 	// Agent slash commands available for this session (fetched per session based on cwd)
 	agentCommands?: { command: string; description: string; prompt?: string }[];
+	/** Whether the full agent CLI slash-command probe has completed for this session. */
+	agentCommandsProbed?: boolean;
 	// Bookmark flag - bookmarked sessions appear in a dedicated section at the top
 	bookmarked?: boolean;
 	// Pianola flag - the single pinned autonomous-manager agent. Rendered at the

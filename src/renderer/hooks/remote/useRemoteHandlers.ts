@@ -38,7 +38,7 @@ import { isAgentAlreadyRunningError } from '../../../shared/processErrors';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { prepareMaestroSystemPrompt } from '../../utils/spawnHelpers';
-import { DEFAULT_IMAGE_ONLY_PROMPT } from '../input/useInputProcessing';
+import { DEFAULT_IMAGE_ONLY_PROMPT, loadInputProcessingPrompts } from '../input/useInputProcessing';
 import {
 	planCrossAgentMentions,
 	dispatchCrossAgentMentions,
@@ -755,13 +755,21 @@ export function useRemoteHandlers(deps: UseRemoteHandlersDeps): UseRemoteHandler
 			try {
 				// Managed sends read the same host prompt as the spawn guard. Resolve it
 				// after routing so a customized default remains literal image prompt text.
-				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, () => {
-					if (!pianolaDispatchId) return DEFAULT_IMAGE_ONLY_PROMPT;
-					return window.maestro.prompts.get('image-only-default').then((result) => {
-						if (!result.success || result.content === undefined)
-							throw new Error('Image-only prompt unavailable');
-						return result.content;
-					});
+				const imagePrompt = resolveImageOnlyPrompt(command, !!images?.length, async () => {
+					if (!pianolaDispatchId) {
+						if (!DEFAULT_IMAGE_ONLY_PROMPT) {
+							try {
+								await loadInputProcessingPrompts();
+							} catch {
+								// Non-fatal: fall back to current value if prompt bridge is unavailable
+							}
+						}
+						return DEFAULT_IMAGE_ONLY_PROMPT;
+					}
+					const result = await window.maestro.prompts.get('image-only-default');
+					if (!result.success || result.content === undefined)
+						throw new Error('Image-only prompt unavailable');
+					return result.content;
 				});
 
 				const promptToSend = typeof imagePrompt === 'string' ? imagePrompt : await imagePrompt;

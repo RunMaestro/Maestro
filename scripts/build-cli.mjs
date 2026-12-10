@@ -62,6 +62,7 @@ async function build() {
 			format: 'cjs',
 			sourcemap: process.env.MAESTRO_CLI_SOURCEMAPS === '1',
 			minify: true,
+			keepNames: true,
 			// Note: shebang is already in src/cli/index.ts, no banner needed
 			// fsevents is an optional native module (.node) pulled in transitively
 			// by chokidar on macOS. esbuild can't bundle .node files, and chokidar

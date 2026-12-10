@@ -396,6 +396,12 @@ export function watchCueConfigFile(
 		}, 1000);
 	};
 
+	let readyFired = false;
+	const notifyReady = () => {
+		if (readyFired || torn) return;
+		readyFired = true;
+		opts?.onReady?.();
+	};
 	const attachChokidarWatcher = () => {
 		if (torn || watcher) return;
 		const instance = chokidar.watch([canonicalPath, legacyPath, promptsGlob], {
@@ -416,7 +422,7 @@ export function watchCueConfigFile(
 		instance.on('unlink', debouncedOnChange);
 		instance.on('ready', () => {
 			reconcile();
-			opts?.onReady?.();
+			notifyReady();
 		});
 		watcher = instance;
 	};
@@ -478,7 +484,7 @@ export function watchCueConfigFile(
 		attachChokidarWatcher();
 	} else {
 		queueMicrotask(() => {
-			if (!torn) opts?.onReady?.();
+			notifyReady();
 		});
 	}
 

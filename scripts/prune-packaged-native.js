@@ -35,6 +35,14 @@ function removePath(targetPath) {
 
 async function prunePackagedNative(context) {
 	const platform = context.electronPlatformName === 'mas' ? 'darwin' : context.electronPlatformName;
+	// electron-builder --mac --universal runs afterPack on intermediate
+	// -x64-temp and -arm64-temp sub-packs before @electron/universal merges
+	// them. Leave those temp bundles untouched so mergeASARs does not see
+	// mismatched unpacked trees; the final universal afterPack prunes non-darwin
+	// binaries once.
+	if (platform === 'darwin' && /-(x64|arm64)-temp$/.test(context.appOutDir)) {
+		return;
+	}
 	const archName = typeof context.arch === 'string' ? context.arch : ARCH_NAMES[context.arch];
 	const unpackedModules = path.join(resourcesDir(context), 'app.asar.unpacked', 'node_modules');
 	if (!fs.existsSync(unpackedModules)) return;

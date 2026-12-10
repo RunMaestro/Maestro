@@ -17,11 +17,12 @@ import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
 import ReactMarkdown from 'react-markdown';
 import type { PluggableList } from 'unified';
 
-let katexCssLoaded = false;
+let katexCssPromise: Promise<unknown> | null = null;
 function ensureKatexCss(): void {
-	if (katexCssLoaded) return;
-	katexCssLoaded = true;
-	void import('katex/dist/katex.min.css');
+	if (katexCssPromise) return;
+	katexCssPromise = import('katex/dist/katex.min.css').catch(() => {
+		katexCssPromise = null;
+	});
 }
 import type { Theme } from '../../types';
 import type { FileNode } from '../../types/fileTree';
@@ -190,9 +191,11 @@ export const Markdown = memo(function Markdown({
 		codexDirectives &&
 		(processedContent.includes(':') || processedContent.includes('\uE200'));
 
-	if (hasMath) {
-		ensureKatexCss();
-	}
+	useEffect(() => {
+		if (hasMath) {
+			ensureKatexCss();
+		}
+	}, [hasMath]);
 
 	// Chat surfaces render sanitized raw HTML (inline SVG, etc.) by default so
 	// agents can show diagrams and illustrations, not just a terminal's worth of

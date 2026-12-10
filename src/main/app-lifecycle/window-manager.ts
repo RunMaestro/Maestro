@@ -26,7 +26,6 @@ import { isWebContentsAvailable } from '../utils/safe-send';
 import { attachGuestWebviewSecurity } from './guest-webview-security';
 import { attachMainWindowNavigationGuards } from './main-window-navigation';
 import { attachSpellCheckContextMenu } from './spell-check-menu';
-import { initAutoUpdater } from '../auto-updater';
 import { attachWindowCrashHandlers } from './window-crash-handlers';
 import { registerDevAutoUpdaterStubs } from './dev-auto-updater-stubs';
 import { resolveVisibleWindowPosition, resolveWindowSizeConstraints } from './window-position';
@@ -406,13 +405,23 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 		// window - update checks/installs are a single app-wide concern).
 		if (isMain) {
 			if (!isDevelopment) {
-				initAutoUpdater(browserWindow, {
-					onBeforeQuitAndInstall: () => {
-						const confirmQuit = getConfirmQuit?.();
-						confirmQuit?.();
-					},
+				setImmediate(() => {
+					if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+					void import('../auto-updater')
+						.then(({ initAutoUpdater }) => {
+							if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+							initAutoUpdater(browserWindow, {
+								onBeforeQuitAndInstall: () => {
+									const confirmQuit = getConfirmQuit?.();
+									confirmQuit?.();
+								},
+							});
+							logger.info('Auto-updater initialized', 'Window');
+						})
+						.catch((err) => {
+							logger.error(`Failed to initialize auto-updater: ${err}`, 'Window');
+						});
 				});
-				logger.info('Auto-updater initialized', 'Window');
 			} else {
 				// Register stub handlers in development mode so users get a helpful error
 				registerDevAutoUpdaterStubs();

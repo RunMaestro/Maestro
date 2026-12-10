@@ -396,7 +396,7 @@ export function LoginTerminal({
 						ref={(handle) => {
 							terminalRef.current = handle;
 							if (handle) {
-								handleTerminalReady(ptySessionId);
+								queueMicrotask(() => handleTerminalReady(ptySessionId));
 							}
 						}}
 						onReady={handleTerminalReady}

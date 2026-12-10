@@ -62,16 +62,21 @@ function loadHljs(): Promise<HighlightJsApi> {
 		import('highlight.js/lib/languages/dockerfile'),
 		import('highlight.js/lib/languages/ini'),
 		import('highlight.js/lib/languages/kotlin'),
-	]).then(([coreMod, ...langMods]) => {
-		const hljs = unwrapDefault(coreMod) as unknown as HighlightJsCoreApi;
-		if (!hljs || typeof hljs.highlightAuto !== 'function') {
-			throw new Error('highlight.js/lib/core did not expose highlightAuto');
-		}
-		for (let i = 0; i < HLJS_DETECT_SUBSET.length; i++) {
-			hljs.registerLanguage(HLJS_DETECT_SUBSET[i], unwrapDefault(langMods[i]));
-		}
-		return hljs;
-	});
+	])
+		.then(([coreMod, ...langMods]) => {
+			const hljs = unwrapDefault(coreMod) as unknown as HighlightJsCoreApi;
+			if (!hljs || typeof hljs.highlightAuto !== 'function') {
+				throw new Error('highlight.js/lib/core did not expose highlightAuto');
+			}
+			for (let i = 0; i < HLJS_DETECT_SUBSET.length; i++) {
+				hljs.registerLanguage(HLJS_DETECT_SUBSET[i], unwrapDefault(langMods[i]));
+			}
+			return hljs;
+		})
+		.catch((err) => {
+			hljsPromise = null;
+			throw err;
+		});
 	return hljsPromise;
 }
 

@@ -430,10 +430,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		if (!replacesStored && currentSession.agentCommands?.length) {
 			if (storedFoundOn === undefined) {
 				commandsFoundOnRef.current.set(sessionId, foundOn);
-				agentProbeCompletedOnRef.current.set(sessionId, foundOn);
-				return;
-			}
-			if (storedFoundOn === foundOn) {
+				if (!isLocalClaude || currentSession.agentCommandsProbed !== false) {
+					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					return;
+				}
+			} else if (storedFoundOn === foundOn) {
 				if (!isLocalClaude || agentProbeDone) return;
 			} else {
 				// The agent moved off the machine or the account its list was found on: drop the list.
@@ -441,7 +442,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				commandsFoundOnRef.current.set(sessionId, foundOn);
 				customCommandsFetchedOnRef.current.delete(sessionId);
 				agentProbeCompletedOnRef.current.delete(sessionId);
-				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					agentCommands: [],
+					agentCommandsProbed: false,
+				}));
 				return;
 			}
 		}
@@ -483,6 +488,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 						return {
 							...s,
 							agentCommands: mergeCommands(existingCommands, customCommandObjects),
+							// Keep probe-completed false unless the full CLI probe has already
+							// run so quitting before the 15s deferred probe never skips built-in
+							// slash commands on the next launch.
+							agentCommandsProbed: s.agentCommandsProbed ?? false,
 						};
 					});
 				} else {
@@ -533,10 +542,14 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 							agentCommands: replacesStored
 								? agentCommandObjects
 								: mergeCommands(existingCommands, agentCommandObjects),
+							agentCommandsProbed: true,
 						};
 					});
 				} else if (agentSlashCommands !== null) {
 					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					updateSessionWith(sessionId, (s) =>
+						s.agentCommandsProbed === true ? s : { ...s, agentCommandsProbed: true }
+					);
 				}
 			} catch (error) {
 				// A remote agent never keeps a list that was not found on its remote,

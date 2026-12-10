@@ -127,6 +127,18 @@ export const TerminalView = memo(
 				setReadyTerminalCount((c) => c + 1);
 			}
 		}, []);
+		// Prune closed terminal tab IDs so readyTerminalSessionIdsRef does not grow
+		// unbounded across long sessions with many opened/closed terminal tabs.
+		useEffect(() => {
+			const liveIds = new Set(
+				(session.terminalTabs ?? []).map((tab) => getTerminalSessionId(session.id, tab.id))
+			);
+			for (const id of readyTerminalSessionIdsRef.current) {
+				if (!liveIds.has(id)) {
+					readyTerminalSessionIdsRef.current.delete(id);
+				}
+			}
+		}, [session.id, session.terminalTabs]);
 		// Track previous tab states to detect transitions (for exit message)
 		const prevTabStatesRef = useRef<Map<string, TerminalTab['state']>>(new Map());
 		// tabId → the signal that killed the PTY, captured off the exit event. Held in a
@@ -609,7 +621,9 @@ export const TerminalView = memo(
 										ref={(handle) => {
 											if (handle) {
 												terminalRefs.current.set(tab.id, handle);
-												handleTerminalReady(terminalSessionId);
+												if (!readyTerminalSessionIdsRef.current.has(terminalSessionId)) {
+													queueMicrotask(() => handleTerminalReady(terminalSessionId));
+												}
 												if (
 													pendingFocusTabIdRef.current === tab.id &&
 													isVisible !== false &&

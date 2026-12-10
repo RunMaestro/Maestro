@@ -24,7 +24,12 @@ export function getEncoder(): Promise<Tiktoken> {
 		encoderPromise = Promise.all([
 			import('js-tiktoken/lite'),
 			import('js-tiktoken/ranks/cl100k_base'),
-		]).then(([{ Tiktoken }, { default: cl100kBase }]) => new Tiktoken(cl100kBase));
+		])
+			.then(([{ Tiktoken }, { default: cl100kBase }]) => new Tiktoken(cl100kBase))
+			.catch((err) => {
+				encoderPromise = null;
+				throw err;
+			});
 	}
 	return encoderPromise;
 }

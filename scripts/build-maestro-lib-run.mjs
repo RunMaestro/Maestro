@@ -34,6 +34,7 @@ async function build() {
 			format: 'cjs',
 			sourcemap: process.env.MAESTRO_CLI_SOURCEMAPS === '1',
 			minify: true,
+			keepNames: true,
 			// Shebang lives in the entry file; esbuild preserves it.
 			// node-pty is only ever imported for its types by the library, so
 			// nothing is left of it in the bundle; it stays external so a future

@@ -74,16 +74,21 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 
 		// --- Initial scan after sessions are loaded ---
 		// Defer briefly past first paint and bound concurrency so 40+ agents do not
-		// fire a 40-way IPC + filesystem burst during cold startup.
+		// fire a 40-way IPC + filesystem burst during cold startup. Mark
+		// `initialScanDoneRef` only when the timer fires so React StrictMode
+		// cleanup or a session/flag change within 1200ms reschedules cleanly
+		// instead of permanently skipping discovery.
 		if (!initialScanDoneRef.current) {
-			initialScanDoneRef.current = true;
-			prevSessionRootsRef.current = currentRoots;
-			const targets = sessions
-				.filter((s) => Boolean(s.projectRoot))
-				.map((s) => ({ id: s.id, projectRoot: s.projectRoot! }));
-			if (targets.length === 0) return;
 			const generation = lifecycleGenerationRef.current;
 			const runScan = async () => {
+				const liveSessions = filterLiveAgents(useSessionStore.getState().sessions, encoreFeatures);
+				const liveRoots = new Map(liveSessions.map((s) => [s.id, s.projectRoot ?? '']));
+				initialScanDoneRef.current = true;
+				prevSessionRootsRef.current = liveRoots;
+				const targets = liveSessions
+					.filter((s) => Boolean(s.projectRoot))
+					.map((s) => ({ id: s.id, projectRoot: s.projectRoot! }));
+				if (targets.length === 0) return;
 				const CONCURRENCY = 4;
 				let cursor = 0;
 				const worker = async () => {

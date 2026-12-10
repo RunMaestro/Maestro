@@ -29,7 +29,7 @@ vi.mock('../../../main/utils/atomic-json-store', async (importOriginal) => {
 				return actual.atomicWriteJson(file, data);
 			})();
 			writeGate.inFlight.add(pending);
-			void pending.finally(() => writeGate.inFlight.delete(pending));
+			void pending.finally(() => writeGate.inFlight.delete(pending)).catch(() => {});
 			return pending;
 		}),
 	};

@@ -10,6 +10,7 @@
 import React, { lazy, Suspense } from 'react';
 import type { ExtraProps } from 'react-markdown';
 import type { Theme } from '../../../types';
+import { SyntaxHighlightBoundary } from '../../SyntaxHighlightBoundary';
 import { CodeCopyButton } from '../../CodeFence/CodeCopyButton';
 
 // Lazy-load react-syntax-highlighter + refractor/all (~600 KB) so initial app
@@ -68,7 +69,9 @@ export function PrismHighlightedCode(props: PrismHighlightedCodeProps) {
 					padding: codeBlockStyle?.padding ?? '1em',
 					background: codeBlockStyle?.backgroundColor ?? theme.colors.bgActivity,
 					color: theme.colors.textMain,
+					fontFamily: 'var(--maestro-font-mono, ui-monospace, SFMono-Regular, monospace)',
 					fontSize: codeBlockStyle?.fontSize ?? '0.9em',
+					lineHeight: 1.5,
 					borderRadius: codeBlockStyle?.borderRadius ?? '6px',
 					overflowX: 'auto',
 				},
@@ -78,11 +81,17 @@ export function PrismHighlightedCode(props: PrismHighlightedCodeProps) {
 		React.createElement(CodeCopyButton, { code, theme })
 	);
 
-	return React.createElement(
-		Suspense,
-		{ fallback },
-		React.createElement(LazyPrismHighlightedCode, props)
-	);
+	// Keep SyntaxHighlightBoundary OUTSIDE Suspense so chunk load failures fall
+	// back to plain code instead of crashing the app to the root ErrorBoundary.
+	return React.createElement(SyntaxHighlightBoundary, {
+		code,
+		theme,
+		children: React.createElement(
+			Suspense,
+			{ fallback },
+			React.createElement(LazyPrismHighlightedCode, props)
+		),
+	});
 }
 
 export function createPrismCodeBlock(options: PrismCodeBlockOptions) {

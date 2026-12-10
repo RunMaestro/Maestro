@@ -23,7 +23,14 @@ import {
 // Lazy-load mermaid (2.5MB+) only when a diagram actually renders.
 let mermaidModulePromise: Promise<typeof mermaidType> | null = null;
 function loadMermaid(): Promise<typeof mermaidType> {
-	mermaidModulePromise ??= import('mermaid').then((m) => m.default ?? m);
+	if (!mermaidModulePromise) {
+		mermaidModulePromise = import('mermaid')
+			.then((m) => m.default ?? m)
+			.catch((err) => {
+				mermaidModulePromise = null;
+				throw err;
+			});
+	}
 	return mermaidModulePromise;
 }
 

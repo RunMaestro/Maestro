@@ -180,9 +180,26 @@ export const LogItem = memo(
 			setActionsMounted(true);
 			measureTurnPillsCollision();
 		}, [measureTurnPillsCollision]);
+		const handleRowMouseLeave = useCallback(() => {
+			if (deleteConfirmLogId === log.id) return;
+			const row = logItemRef.current;
+			if (row && document.activeElement && row.contains(document.activeElement)) return;
+			setActionsMounted(false);
+		}, [deleteConfirmLogId, log.id]);
 		const handleRowFocusCapture = useCallback(() => {
 			setActionsMounted(true);
 		}, []);
+		const handleRowBlurCapture = useCallback(
+			(e: React.FocusEvent<HTMLDivElement>) => {
+				if (deleteConfirmLogId === log.id) return;
+				const nextTarget = e.relatedTarget as Node | null;
+				if (nextTarget && logItemRef.current?.contains(nextTarget)) return;
+				if (!logItemRef.current?.matches(':hover')) {
+					setActionsMounted(false);
+				}
+			},
+			[deleteConfirmLogId, log.id]
+		);
 
 		// Handle expand toggle with scroll adjustment
 		const handleExpandToggle = useCallback(() => {
@@ -567,16 +584,17 @@ export const LogItem = memo(
 		return (
 			<div
 				ref={logItemRef}
-				tabIndex={0}
 				onMouseEnter={handleRowMouseEnter}
+				onMouseLeave={handleRowMouseLeave}
 				onFocusCapture={handleRowFocusCapture}
+				onBlurCapture={handleRowBlurCapture}
 				// Narrow screens (phones / web-desktop mobile): the fixed side gutter
 				// for the timestamp costs ~96px of bubble width, so the row stacks -
 				// timestamp above, bubble full-width. From `sm` up it's the classic
 				// side-by-side layout with the w-20 timestamp column.
 				// A stitched steer pulls itself up over the previous row's bottom padding
 				// so its connector starts at the bubble above (see SteerTurnConnector).
-				className={`flex flex-col gap-1 sm:gap-4 group focus:outline-none focus-visible:ring-1 focus-visible:ring-inset ${isReversed ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2 ${isStitchedSteer ? 'sm:-mt-2' : ''}`}
+				className={`flex flex-col gap-1 sm:gap-4 group ${isReversed ? 'sm:flex-row-reverse' : 'sm:flex-row'} px-3 sm:px-6 py-2 ${isStitchedSteer ? 'sm:-mt-2' : ''}`}
 				data-log-index={index}
 				// Jump anchor for cross-tab message search. For a collapsed response
 				// group this is the FIRST entry's id (see buildRenderedIdMap).
@@ -1184,6 +1202,7 @@ export const LogItem = memo(
 										? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
 										: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
 								}
+								aria-label={markdownEditMode ? 'Show formatted' : 'Show plain text'}
 							>
 								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
 							</button>
@@ -1195,6 +1214,7 @@ export const LogItem = memo(
 								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Replay message"
+								aria-label="Replay message"
 							>
 								<RotateCcw className="w-3.5 h-3.5" />
 							</button>
@@ -1206,6 +1226,7 @@ export const LogItem = memo(
 								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Copy to clipboard"
+								aria-label="Copy to clipboard"
 							>
 								<Copy className="w-3.5 h-3.5" />
 							</button>
@@ -1217,6 +1238,7 @@ export const LogItem = memo(
 								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Save to file"
+								aria-label="Save to file"
 							>
 								<Save className="w-3.5 h-3.5" />
 							</button>
@@ -1231,6 +1253,7 @@ export const LogItem = memo(
 									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 									style={{ color: theme.colors.textDim }}
 									title="Fork conversation from here"
+									aria-label="Fork conversation from here"
 								>
 									<GitFork className="w-3.5 h-3.5" />
 								</button>
@@ -1250,6 +1273,7 @@ export const LogItem = memo(
 									}`}
 									style={{ color: isPinned ? theme.colors.accent : theme.colors.textDim }}
 									title={isPinned ? 'Unpin message' : 'Pin message'}
+									aria-label={isPinned ? 'Unpin message' : 'Pin message'}
 									aria-pressed={isPinned}
 									data-testid="log-pin-toggle"
 								>
@@ -1276,6 +1300,9 @@ export const LogItem = memo(
 										publishedGistUrl
 											? `Published as Gist: ${publishedGistUrl}`
 											: 'Publish as GitHub Gist'
+									}
+									aria-label={
+										publishedGistUrl ? 'View published GitHub Gist' : 'Publish as GitHub Gist'
 									}
 								>
 									<Share2 className="w-3.5 h-3.5" />
@@ -1304,8 +1331,9 @@ export const LogItem = memo(
 											if (nextIndex !== null && nextIndex >= 0) {
 												setTimeout(() => {
 													const container = scrollContainerRef.current;
-													const items = container?.querySelectorAll('[data-log-index]');
-													const targetItem = items?.[nextIndex] as HTMLElement;
+													const targetItem = container?.querySelector(
+														`[data-log-index="${nextIndex}"]`
+													) as HTMLElement | null;
 													if (targetItem && container) {
 														container.scrollTop = targetItem.offsetTop;
 													}
@@ -1331,6 +1359,9 @@ export const LogItem = memo(
 									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100 transition-opacity"
 									style={{ color: theme.colors.textDim }}
 									title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
+									aria-label={
+										isAIMode ? 'Delete message and response' : 'Delete command and output'
+									}
 								>
 									<Trash2 className="w-3.5 h-3.5" />
 								</button>

@@ -1,4 +1,5 @@
-import { lazy, memo, Suspense, useCallback } from 'react';
+import { lazy, memo, useCallback } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import { selectModalData, useModalStore } from '../../stores/modalStore';
 import { selectAuthOutage, useAuthOutageStore } from '../../stores/authOutageStore';
 import { selectSessionById, useSessionStore } from '../../stores/sessionStore';
@@ -245,91 +246,105 @@ export const AppAgentModals = memo(function AppAgentModals({
 	}, [providerInstallData, closeReauthModal]);
 
 	return (
-		<Suspense fallback={null}>
+		<>
 			{/* --- LEADERBOARD REGISTRATION MODAL --- */}
 			{leaderboardRegistrationOpen && (
-				<LeaderboardRegistrationModal
-					theme={theme}
-					autoRunStats={autoRunStats}
-					keyboardMasteryStats={keyboardMasteryStats}
-					existingRegistration={leaderboardRegistration}
-					onClose={onCloseLeaderboardRegistration}
-					onSave={onSaveLeaderboardRegistration}
-					onOptOut={onLeaderboardOptOut}
-					onSyncStats={onSyncAutoRunStats}
-				/>
+				<LazyBoundary>
+					<LeaderboardRegistrationModal
+						theme={theme}
+						autoRunStats={autoRunStats}
+						keyboardMasteryStats={keyboardMasteryStats}
+						existingRegistration={leaderboardRegistration}
+						onClose={onCloseLeaderboardRegistration}
+						onSave={onSaveLeaderboardRegistration}
+						onOptOut={onLeaderboardOptOut}
+						onSyncStats={onSyncAutoRunStats}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- AGENT ERROR MODAL (individual agents) --- */}
 			{effectiveAgentError && (
-				<AgentErrorModal
-					theme={theme}
-					error={effectiveAgentError}
-					agentName={
-						errorSession
-							? errorSession.toolType === 'claude-code'
-								? 'Claude Code'
-								: errorSession.toolType
-							: undefined
-					}
-					sessionName={errorSession?.name}
-					recoveryActions={recoveryActions}
-					onDismiss={onDismissAgentError}
-					dismissible={effectiveAgentError.recoverable !== false}
-					onJumpToAgent={onJumpToAgent}
-				/>
+				<LazyBoundary>
+					<AgentErrorModal
+						theme={theme}
+						error={effectiveAgentError}
+						agentName={
+							errorSession
+								? errorSession.toolType === 'claude-code'
+									? 'Claude Code'
+									: errorSession.toolType
+								: undefined
+						}
+						sessionName={errorSession?.name}
+						recoveryActions={recoveryActions}
+						onDismiss={onDismissAgentError}
+						dismissible={effectiveAgentError.recoverable !== false}
+						onJumpToAgent={onJumpToAgent}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROVIDER RE-AUTHENTICATION MODAL --- */}
 			{reauthOutage && reauthSession && (
-				<ReauthModal
-					theme={theme}
-					outage={reauthOutage}
-					session={reauthSession}
-					onClose={() => closeReauthModal('reauth')}
-				/>
+				<LazyBoundary>
+					<ReauthModal
+						theme={theme}
+						outage={reauthOutage}
+						session={reauthSession}
+						onClose={() => closeReauthModal('reauth')}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- PROVIDER CLI INSTALL MODAL --- */}
 			{providerInstallData && providerInstallSession && (
-				<ProviderInstallModal
-					theme={theme}
-					session={providerInstallSession}
-					reason={providerInstallData.reason}
-					onClose={() => closeReauthModal('providerInstall')}
-					onRetry={handleProviderInstallRetry}
-				/>
+				<LazyBoundary>
+					<ProviderInstallModal
+						theme={theme}
+						session={providerInstallSession}
+						reason={providerInstallData.reason}
+						onClose={() => closeReauthModal('providerInstall')}
+						onRetry={handleProviderInstallRetry}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- SSH REMOTE UNREACHABLE (one per remote, self-sourced) --- */}
-			<SshUnreachableModal theme={theme} sessions={sessions} />
+			<LazyBoundary>
+				<SshUnreachableModal theme={theme} sessions={sessions} />
+			</LazyBoundary>
 
 			{/* --- AGENT ERROR MODAL (group chats) --- */}
 			{groupChatError && (
-				<AgentErrorModal
-					theme={theme}
-					error={groupChatError.error}
-					agentName={groupChatError.participantName || 'Group Chat'}
-					sessionName={
-						groupChats.find((c) => c.id === groupChatError.groupChatId)?.name || 'Unknown'
-					}
-					recoveryActions={groupChatRecoveryActions}
-					onDismiss={onClearGroupChatError}
-					dismissible={groupChatError.error.recoverable !== false}
-				/>
+				<LazyBoundary>
+					<AgentErrorModal
+						theme={theme}
+						error={groupChatError.error}
+						agentName={groupChatError.participantName || 'Group Chat'}
+						sessionName={
+							groupChats.find((c) => c.id === groupChatError.groupChatId)?.name || 'Unknown'
+						}
+						recoveryActions={groupChatRecoveryActions}
+						onDismiss={onClearGroupChatError}
+						dismissible={groupChatError.error.recoverable !== false}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- MERGE SESSION MODAL --- */}
 			{mergeSessionModalOpen && activeSession && activeSession.activeTabId && (
-				<MergeSessionModal
-					theme={theme}
-					isOpen={mergeSessionModalOpen}
-					sourceSession={activeSession}
-					sourceTabId={activeSession.activeTabId}
-					allSessions={transferTargets}
-					onClose={onCloseMergeSession}
-					onMerge={onMerge}
-				/>
+				<LazyBoundary>
+					<MergeSessionModal
+						theme={theme}
+						isOpen={mergeSessionModalOpen}
+						sourceSession={activeSession}
+						sourceTabId={activeSession.activeTabId}
+						allSessions={transferTargets}
+						onClose={onCloseMergeSession}
+						onMerge={onMerge}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- TRANSFER PROGRESS MODAL --- */}
@@ -339,29 +354,33 @@ export const AppAgentModals = memo(function AppAgentModals({
 				transferProgress &&
 				transferSourceAgent &&
 				transferTargetAgent && (
-					<TransferProgressModal
-						theme={theme}
-						isOpen={true}
-						progress={transferProgress}
-						sourceAgent={transferSourceAgent}
-						targetAgent={transferTargetAgent}
-						onCancel={onCancelTransfer}
-						onComplete={onCompleteTransfer}
-					/>
+					<LazyBoundary>
+						<TransferProgressModal
+							theme={theme}
+							isOpen={true}
+							progress={transferProgress}
+							sourceAgent={transferSourceAgent}
+							targetAgent={transferTargetAgent}
+							onCancel={onCancelTransfer}
+							onComplete={onCompleteTransfer}
+						/>
+					</LazyBoundary>
 				)}
 
 			{/* --- SEND TO AGENT MODAL --- */}
 			{sendToAgentModalOpen && activeSession && activeSession.activeTabId && (
-				<SendToAgentModal
-					theme={theme}
-					isOpen={sendToAgentModalOpen}
-					sourceSession={activeSession}
-					sourceTabId={activeSession.activeTabId}
-					allSessions={transferTargets}
-					onClose={onCloseSendToAgent}
-					onSend={onSendToAgent}
-				/>
+				<LazyBoundary>
+					<SendToAgentModal
+						theme={theme}
+						isOpen={sendToAgentModalOpen}
+						sourceSession={activeSession}
+						sourceTabId={activeSession.activeTabId}
+						allSessions={transferTargets}
+						onClose={onCloseSendToAgent}
+						onSend={onSendToAgent}
+					/>
+				</LazyBoundary>
 			)}
-		</Suspense>
+		</>
 	);
 });

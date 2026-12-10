@@ -6,7 +6,8 @@
  * stay in App.tsx and are passed in as slots.
  */
 
-import React, { lazy, Suspense, useEffect, type ComponentProps, type ReactNode } from 'react';
+import React, { lazy, useEffect, type ComponentProps, type ReactNode } from 'react';
+import { LazyBoundary } from './LazyBoundary';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
@@ -342,10 +343,14 @@ export function AppShell({
 			    resizable window (Alt+C / command palette / hamburger menu). Both stay
 			    MOUNTED while hidden so an interactive panel keeps its state. */}
 			{concertoEnabled && (
-				<Suspense fallback={null}>
-					<CadenzaLayer theme={theme} />
-					<ConcertoStageModal theme={theme} />
-				</Suspense>
+				<>
+					<LazyBoundary>
+						<CadenzaLayer theme={theme} />
+					</LazyBoundary>
+					<LazyBoundary>
+						<ConcertoStageModal theme={theme} />
+					</LazyBoundary>
+				</>
 			)}
 		</div>
 	);

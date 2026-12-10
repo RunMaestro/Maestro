@@ -3973,9 +3973,33 @@ app
 
 		logger.info('Core services initialized', 'Startup');
 
+		// Initialize StatsDB and start HistoryManager initialization BEFORE wiring
+		// IPC handlers and creating windows so early stats:* and history:* IPCs
+		// never race ahead of initialization. HistoryManager.initialize() sets
+		// this.initPromise synchronously before its first await, so early IPCs
+		// wait cleanly without blocking BrowserWindow creation.
+		logger.info('Initializing stats database', 'Startup');
+		try {
+			initializeStatsDB();
+			logger.info('Stats database initialized', 'Startup');
+		} catch (error) {
+			void captureException(error);
+			logger.error(`Failed to initialize stats database: ${error}`, 'Startup');
+			logger.warn('Continuing without stats - usage tracking will be unavailable', 'Startup');
+		}
+
+		logger.info('Initializing history manager', 'Startup');
+		const historyManager = getHistoryManager();
+		// Before initialize(): every writer that passes no explicit cap - and the
+		// legacy-format migration, which never does - must trim to the user's
+		// maxLogBuffer. A writer using the lower built-in fallback silently
+		// truncates history the user raised the cap to keep.
+		historyManager.setMaxEntriesResolver(() => store.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION));
+		const historyInitPromise = historyManager.initialize();
+
 		// Set up IPC handlers and application menu, then restore the BrowserWindow(s)
-		// BEFORE initializing StatsDB, HistoryManager, and background engines so the
-		// renderer process spawns and loads HTML/JS in parallel with main-process boot.
+		// BEFORE background engines so the renderer process spawns and loads HTML/JS
+		// in parallel with remaining main-process boot.
 		logger.debug('Setting up IPC handlers', 'Startup');
 		setupIpcHandlers({
 			debugPackageDeps,
@@ -4042,36 +4066,10 @@ app
 		restoreWindows();
 
 		// Yield one turn so Chromium starts loading the renderer immediately while
-		// main finishes opening SQLite, HistoryManager, and background services.
+		// main finishes HistoryManager watchers and background services.
 		await new Promise<void>((resolve) => setImmediate(resolve));
 
-		// Initialize stats database for usage tracking. Opened whatever the
-		// usageStats flag says: Cue's dashboard token attribution reads it too, and
-		// its readers throw on an unopened database. Nothing is WRITTEN
-		// while Usage & Stats is off - every recorder goes through
-		// isStatsCollectionEnabled(), which requires the flag.
-		logger.info('Initializing stats database', 'Startup');
-		try {
-			initializeStatsDB();
-			logger.info('Stats database initialized', 'Startup');
-		} catch (error) {
-			void captureException(error);
-			// Stats initialization failed - log error but continue with app startup
-			// Stats will be unavailable but the app will still function
-			logger.error(`Failed to initialize stats database: ${error}`, 'Startup');
-			logger.warn('Continuing without stats - usage tracking will be unavailable', 'Startup');
-		}
-
-		// Initialize history manager (handles migration from legacy format if needed)
-		logger.info('Initializing history manager', 'Startup');
-		const historyManager = getHistoryManager();
-		// Before initialize(): every writer that passes no explicit cap - and the
-		// legacy-format migration, which never does - must trim to the user's
-		// maxLogBuffer. A writer using the lower built-in fallback silently
-		// truncates history the user raised the cap to keep.
-		historyManager.setMaxEntriesResolver(() => store.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION));
-		void historyManager
-			.initialize()
+		void historyInitPromise
 			.then(() => {
 				logger.info('History manager initialized', 'Startup');
 				// Start watching history directory for external changes (from CLI, etc.)
@@ -4262,13 +4260,23 @@ app
 
 			// Start CLI web server + discovery watchdog in the background after the
 			// window has loaded so Fastify/WebServer init is off the critical path.
-			void ensureCliServer(cliServerDeps)
-				.then(() => startCliDiscoveryWatchdog(cliServerDeps))
+			const cliServerDepsWithQuit = {
+				...cliServerDeps,
+				isShuttingDown: () => Boolean(quitHandler?.isQuitConfirmed()),
+			};
+			void ensureCliServer(cliServerDepsWithQuit)
+				.then(() => {
+					if (!quitHandler?.isQuitConfirmed()) {
+						startCliDiscoveryWatchdog(cliServerDepsWithQuit);
+					}
+				})
 				.catch((err: unknown) => {
 					logger.warn('Deferred CLI server startup failed', 'Startup', {
 						error: err instanceof Error ? err.message : String(err),
 					});
-					startCliDiscoveryWatchdog(cliServerDeps);
+					if (!quitHandler?.isQuitConfirmed()) {
+						startCliDiscoveryWatchdog(cliServerDepsWithQuit);
+					}
 				});
 		});
 
@@ -4345,16 +4353,29 @@ app
 				captureException(error, { context: 'caller run shutdown' });
 			}
 		});
-		// Release parquet file descriptors (and their cached scans) on the way
-		// out. Lazy-imported so hyparquet never loads at startup.
+		// Release parquet file descriptors and read-only SQLite viewer connections
+		// synchronously on quit ONLY if their lazy modules were actually loaded
+		// during this session (never load unused heavy modules during shutdown).
+		const getLoadedMainModule = <T>(modulePath: string): T | null => {
+			if (typeof require === 'undefined' || !require.cache) return null;
+			try {
+				const resolved = require.resolve(modulePath);
+				const cached = require.cache[resolved];
+				return cached ? (cached.exports as T) : null;
+			} catch {
+				return null;
+			}
+		};
 		app.on('will-quit', () => {
-			void import('./parquet/parquet-file').then((m) => m.closeAllParquetFiles()).catch(() => {});
+			const parquetMod =
+				getLoadedMainModule<typeof import('./parquet/parquet-file')>('./parquet/parquet-file');
+			parquetMod?.closeAllParquetFiles();
 		});
-		// Same for the SQLite viewer's read-only connections.
 		app.on('will-quit', () => {
-			void import('./sqlite/sqlite-database')
-				.then((m) => m.closeAllSqliteDatabases())
-				.catch(() => {});
+			const sqliteMod = getLoadedMainModule<typeof import('./sqlite/sqlite-database')>(
+				'./sqlite/sqlite-database'
+			);
+			sqliteMod?.closeAllSqliteDatabases();
 		});
 
 		// Flush any deep link URL that arrived before the window was ready (cold start)

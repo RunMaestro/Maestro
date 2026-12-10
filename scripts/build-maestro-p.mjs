@@ -36,6 +36,7 @@ async function build() {
 			format: 'cjs',
 			sourcemap: process.env.MAESTRO_CLI_SOURCEMAPS === '1',
 			minify: true,
+			keepNames: true,
 			// Shebang lives in src/maestro-p/index.ts; esbuild preserves it.
 			// node-pty ships a native prebuild that resolves relative to its
 			// own package directory at runtime; bundling it breaks the
