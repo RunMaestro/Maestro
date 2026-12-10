@@ -338,8 +338,11 @@ export const DEFAULT_SHORTCUTS = {
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
 	},
-	// Recall (Encore). Opt+Cmd+A, "A" for all agents: it sits in the same
-	// modifier pair as Opt+Cmd+F, which searches this agent's tabs.
+	// Recall (Encore). Opt+Cmd+Shift+A, "A" for all agents: it sits beside
+	// Opt+Cmd+F, which searches this agent's tabs. Not Opt+Cmd+A, which is the
+	// A Cappella global hotkey Talk to Current Agent (VOICE_AGENT_HOTKEY_ID); a
+	// global hotkey outranks an in-app one, so Recall would go dead while voice
+	// is on.
 	//
 	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
 	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
@@ -348,7 +351,7 @@ export const DEFAULT_SHORTCUTS = {
 	recall: {
 		id: 'recall',
 		label: 'Recall: Search All Agents',
-		keys: ['Alt', 'Meta', 'a'],
+		keys: ['Alt', 'Meta', 'Shift', 'a'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',

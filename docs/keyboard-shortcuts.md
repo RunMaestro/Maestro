@@ -484,7 +484,7 @@ Use `@` in AI chat and Group Chat rooms to reference files or mention agents:
 | Jump to Entry Session (History)     | `Cmd+Enter` on selected entry      | `Ctrl+Enter` on selected entry     |
 | Search Output (in Main Window)      | `Cmd+F`                            | `Ctrl+F`                           |
 | Search Messages (This Agent's Tabs) | `Opt+Cmd+F`                        | `Alt+Ctrl+F`                       |
-| Recall: Search All Agents (Encore)  | `Opt+Cmd+A`                        | `Alt+Ctrl+A`                       |
+| Recall: Search All Agents (Encore)  | `Opt+Cmd+Shift+A`                  | `Alt+Ctrl+Shift+A`                 |
 | Search System Logs                  | `Cmd+F`                            | `Ctrl+F`                           |
 | Search Director's Notes             | `Cmd+F`                            | `Ctrl+F`                           |
 | Open File Preview                   | `Enter` on selected file           | `Enter` on selected file           |
@@ -497,11 +497,11 @@ Use `@` in AI chat and Group Chat rooms to reference files or mention agents:
 Three searches cover your conversations, all reachable from the magnifying-glass
 menu in the tab bar and all supporting plain text or regex:
 
-| Search           | Shortcut                   | Scope                                                                |
-| ---------------- | -------------------------- | -------------------------------------------------------------------- |
-| Find bar         | `Cmd+F` / `Ctrl+F`         | The tab you're currently viewing                                     |
-| Cross-tab search | `Opt+Cmd+F` / `Alt+Ctrl+F` | Every open tab in the current agent                                  |
-| Recall (Encore)  | `Opt+Cmd+A` / `Alt+Ctrl+A` | Every agent's tabs, open and recently closed. See [Recall](./recall) |
+| Search           | Shortcut                               | Scope                                                                |
+| ---------------- | -------------------------------------- | -------------------------------------------------------------------- |
+| Find bar         | `Cmd+F` / `Ctrl+F`                     | The tab you're currently viewing                                     |
+| Cross-tab search | `Opt+Cmd+F` / `Alt+Ctrl+F`             | Every open tab in the current agent                                  |
+| Recall (Encore)  | `Opt+Cmd+Shift+A` / `Alt+Ctrl+Shift+A` | Every agent's tabs, open and recently closed. See [Recall](./recall) |
 
 The Find bar highlights matches inline; `Enter` and `Shift+Enter` step through
 them. Cross-tab search opens a modal listing hits grouped by tab. Choosing one
