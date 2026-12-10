@@ -453,6 +453,15 @@ The Remote tab automatically activates when the tunnel connects successfully.
 
 You can also do all of this from a terminal: `maestro-cli live on --tunnel` starts the web interface and the tunnel, `maestro-cli live tunnel on` or `maestro-cli live tunnel off` starts or stops only the tunnel (it needs the web interface on), `maestro-cli live status` prints both URLs, and `maestro-cli live off` stops them. The LIVE panel follows whatever the CLI does. See [CLI: Live Mode](./cli#live-mode-live).
 
+## Persistent Web Link
+
+By default, the LAN URL changes every time the server starts: new token, new random port. Turn on **Persistent Web Link** in the Live overlay panel to keep one URL you can bookmark:
+
+- The token and the port stay the same across restarts and app updates.
+- If **LIVE** was on when Maestro quit, it comes back on at launch. If you turned **LIVE** off first, it stays off.
+- If another program took the port while Maestro was closed, Maestro starts on a new port and keeps that one from then on. The token does not change.
+- The Cloudflare tunnel URL (`*.trycloudflare.com`) is still new each time the tunnel starts. Quick tunnels cannot keep a hostname. Bookmark the LAN URL, or put your own tunnel in front of a [custom port](#custom-port-configuration).
+
 ## Custom Port Configuration
 
 By default, Maestro assigns a **random port** each time the web server starts. The URL token and optional Web Login provide authentication; an unpredictable port is not a substitute for access control.

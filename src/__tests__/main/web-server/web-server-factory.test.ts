@@ -474,6 +474,62 @@ describe('web-server/web-server-factory', () => {
 			expect((server as any).port).toBe(9999);
 		});
 
+		describe('persistent web link port', () => {
+			function settings(values: Record<string, unknown>) {
+				vi.mocked(mockSettingsStore.get).mockImplementation((key: string, defaultValue?: any) =>
+					key in values ? values[key] : defaultValue
+				);
+			}
+
+			it('binds the Live Mode port it held last time, so the URL survives a restart', () => {
+				settings({ persistentWebLink: true, webInterfaceLastPort: 51234 });
+
+				const server = createWebServerFactory(deps)({ lanAccess: true });
+
+				expect((server as any).port).toBe(51234);
+			});
+
+			it('keeps the loopback CLI server on a random port', () => {
+				settings({ persistentWebLink: true, webInterfaceLastPort: 51234 });
+
+				const server = createWebServerFactory(deps)();
+
+				expect((server as any).port).toBe(0);
+			});
+
+			it('uses a random port when the link is not persistent', () => {
+				settings({ persistentWebLink: false, webInterfaceLastPort: 51234 });
+
+				const server = createWebServerFactory(deps)({ lanAccess: true });
+
+				expect((server as any).port).toBe(0);
+			});
+
+			it('lets a custom port win over the remembered one', () => {
+				settings({
+					persistentWebLink: true,
+					webInterfaceLastPort: 51234,
+					webInterfaceUseCustomPort: true,
+					webInterfaceCustomPort: 9999,
+				});
+
+				const server = createWebServerFactory(deps)({ lanAccess: true });
+
+				expect((server as any).port).toBe(9999);
+			});
+
+			it.each([null, 0, -1, 70000, 1.5, '51234'])(
+				'ignores a remembered port that cannot be bound (%s)',
+				(lastPort) => {
+					settings({ persistentWebLink: true, webInterfaceLastPort: lastPort });
+
+					const server = createWebServerFactory(deps)({ lanAccess: true });
+
+					expect((server as any).port).toBe(0);
+				}
+			);
+		});
+
 		it('should not pass security token when persistentWebLink is false', () => {
 			vi.mocked(mockSettingsStore.get).mockImplementation((key: string, defaultValue?: any) => {
 				if (key === 'persistentWebLink') return false;

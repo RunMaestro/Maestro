@@ -110,6 +110,8 @@ export function useAgentErrorListener(deps: UseAgentErrorListenerDeps): void {
 				failureScreen: error.failureScreen,
 				// Lets an ssh failure defer to the one outage dialog for its remote.
 				sshRemoteId: error.sshRemoteId,
+				// A turn machine sleep cut off resends as a continuation.
+				interruption: error.interruption,
 			};
 
 			// A provider refusing the effort level a turn asked for. Noted (and

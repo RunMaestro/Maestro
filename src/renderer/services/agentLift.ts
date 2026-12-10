@@ -24,8 +24,11 @@ import type {
 	DesktopSetupHostOptions,
 } from '../../main/federation/setup-host';
 import { FEDERATION_NOT_RUNNING_MESSAGE } from '../../shared/federationCommands';
+import { federationFieldFor, isFederationRemote } from '../../shared/federationRemote';
 import { getModalActions, useModalStore } from '../stores/modalStore';
 import { notifyToast } from '../stores/notificationStore';
+import { useSettingsStore } from '../stores/settingsStore';
+import { ipcCache } from './ipcWrapper';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
 
@@ -78,6 +81,37 @@ export async function setupRemoteHostFromWindow(
 		notifyToast({ color: 'red', title: 'Could not set up the host', message: answer.error });
 	}
 	return answer;
+}
+
+/**
+ * Move to Host's Set Up Host on a remote whose hosting is off. Asking to set a host up is the
+ * opt-in, so this turns on exactly what the setup needs: hosted agents app-wide (Settings > SSH
+ * Hosts > Run hosted agents on their host, `maestro-cli settings set federationHostedAgents true`)
+ * and the remote itself (`maestro-cli update-ssh-remote <id> --enabled true --federation on`).
+ * Both writes are awaited, so main runs the peer mirror and reads the remote as on before the setup
+ * that follows reaches it. Automatic moves stay as they are.
+ */
+export async function turnOnHostingForRemote(
+	remoteId: string
+): Promise<{ ok: true } | { ok: false; error: string }> {
+	try {
+		const settings = useSettingsStore.getState();
+		if (!settings.federationHostedAgents) await settings.setFederationHostedAgents(true);
+		const listed = await window.maestro.sshRemote.getConfigs();
+		const remote = listed.success ? listed.configs?.find((r) => r.id === remoteId) : undefined;
+		if (!remote) return { ok: false, error: listed.error ?? 'SSH remote not found' };
+		if (remote.enabled && isFederationRemote(remote)) return { ok: true };
+		const saved = await window.maestro.sshRemote.saveConfig({
+			...remote,
+			enabled: true,
+			federation: federationFieldFor(true),
+		});
+		if (!saved.success) return { ok: false, error: saved.error ?? 'Could not save the SSH remote' };
+		ipcCache.invalidate('ssh-configs');
+		return { ok: true };
+	} catch (error) {
+		return { ok: false, error: ipcErrorMessage(error) };
+	}
 }
 
 /**

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { splitDigestBody, splitDigestSummary } from '../../../shared/computer-history/digestBody';
+import {
+	digestRepeatsPrevious,
+	splitDigestBody,
+	splitDigestSummary,
+} from '../../../shared/computer-history/digestBody';
 
 describe('splitDigestBody', () => {
 	it('separates the header and provenance line from the summary', () => {
@@ -112,5 +116,54 @@ describe('splitDigestSummary', () => {
 	it('does not read bold text inside a sentence as the title', () => {
 		const summary = 'Worked on **Maestro** all morning.';
 		expect(splitDigestSummary(summary).title).toBeNull();
+	});
+});
+
+describe('digestRepeatsPrevious', () => {
+	const previous = [
+		'**Bounty Review**',
+		'',
+		'The person reviewed scanner status and replied in Slack.',
+		'',
+		'### Threads',
+		'- **Scanner:** reviewed scan status.',
+		'- **Career:** messaged a recruiter.',
+		'',
+		'### Open items',
+		'- None seen.',
+	].join('\n');
+
+	it('flags a copied lead sentence even under a new title', () => {
+		const next = previous.replace('Bounty Review', 'Security and Bounty Review');
+		expect(digestRepeatsPrevious(previous, next)).toBe(true);
+	});
+
+	it('flags copied bullets, ignoring case and spacing', () => {
+		const next = [
+			'**Bounty Review**',
+			'',
+			'The person kept at the scanner.',
+			'',
+			'### Threads',
+			'- **scanner:**  reviewed scan status.',
+			'- **Career:** messaged a recruiter.',
+			'- **Calendar:** opened the calendar.',
+		].join('\n');
+		expect(digestRepeatsPrevious(previous, next)).toBe(true);
+	});
+
+	it('accepts a continued thread with new work under the same title', () => {
+		const next = [
+			'**Bounty Review**',
+			'',
+			'The person filed the scanner report.',
+			'',
+			'### Threads',
+			'- **Scanner:** filed the report for the finished scans.',
+			'',
+			'### Open items',
+			'- None seen.',
+		].join('\n');
+		expect(digestRepeatsPrevious(previous, next)).toBe(false);
 	});
 });

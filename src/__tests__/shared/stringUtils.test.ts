@@ -10,8 +10,30 @@ import {
 	revealHiddenCharacters,
 	safeDecodeURIComponent,
 	stripAnsiCodes,
+	stripBlankLineEdges,
 	stripControlCharacters,
 } from '../../shared/stringUtils';
+
+describe('stripBlankLineEdges', () => {
+	it('drops trailing line breaks from copied text', () => {
+		expect(stripBlankLineEdges('hello\n\n\n')).toBe('hello');
+		expect(stripBlankLineEdges('hello\r\n\r\n')).toBe('hello');
+		expect(stripBlankLineEdges('hello\n  \n\t\n')).toBe('hello');
+	});
+
+	it('drops leading blank lines but keeps the first line indentation', () => {
+		expect(stripBlankLineEdges('\n\n  indented\n')).toBe('  indented');
+	});
+
+	it('keeps a dictation trailing space and inner blank lines', () => {
+		expect(stripBlankLineEdges('dictated text ')).toBe('dictated text ');
+		expect(stripBlankLineEdges('a\n\nb')).toBe('a\n\nb');
+	});
+
+	it('reduces blank-only text to an empty string', () => {
+		expect(stripBlankLineEdges('\n\n')).toBe('');
+	});
+});
 
 describe('normalizedEditSimilarity', () => {
 	it('handles identical and empty inputs without division by zero', () => {

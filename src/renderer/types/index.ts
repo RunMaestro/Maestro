@@ -2373,7 +2373,7 @@ export interface EncoreFeatureFlags {
 	// and send a stored prompt. Off by default. Optional so older fixtures and
 	// persisted settings remain valid.
 	promptLinks?: boolean;
-	// Recall - one search over every agent's conversations (Cmd+Shift+/). Off by
+	// Recall - one search over every agent's conversations (Opt+Cmd+A). Off by
 	// default. Optional so older fixtures and persisted settings remain valid.
 	recall?: boolean;
 }

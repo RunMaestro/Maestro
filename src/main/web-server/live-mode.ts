@@ -18,6 +18,11 @@
  *   the LAN server, so it starts only while Live is on: the only server running
  *   otherwise is the loopback CLI server, and tunneling that would publish the
  *   CLI's control channel to the internet.
+ * - A Persistent Web Link remembers that Live was on and which port it held
+ *   (`LIVE_MODE_WAS_ON_KEY`, `LIVE_LAST_PORT_KEY`). `restorePersistent()` turns
+ *   it back on at launch, and the factory binds the same port, so the whole
+ *   URL survives a restart or an update. Turning Live off clears the memory;
+ *   quitting does not.
  */
 
 import { logger } from '../utils/logger';
@@ -39,6 +44,67 @@ const LOG_CONTEXT = 'LiveMode';
 
 /** One queue key: every switch runs strictly after the previous one. */
 const SWITCH_KEY = 'live';
+
+// ============================================================================
+// Persistent Web Link memory
+// ============================================================================
+
+/**
+ * Settings key: whether Live Mode was on when Maestro last ran. With a
+ * Persistent Web Link, launch turns Live back on so the link keeps working
+ * across a restart or an update. Quitting does not clear it; only turning
+ * Live off does.
+ */
+export const LIVE_MODE_WAS_ON_KEY = 'webInterfaceWasLive';
+
+/**
+ * Settings key: the port the Live Mode server last bound. With a Persistent
+ * Web Link and no custom port, the factory binds it again so the URL (host,
+ * port, and token) stays the same across restarts.
+ */
+export const LIVE_LAST_PORT_KEY = 'webInterfaceLastPort';
+
+/** A port the server can bind: a whole number from 1 to 65535. */
+export function isBindablePort(value: unknown): value is number {
+	return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= 65535;
+}
+
+/**
+ * The port a Persistent Web Link should bind again, or null to use the
+ * normal choice (the custom port when set, otherwise a random one).
+ */
+export function rememberedLivePort(settingsStore: SettingsStoreInterface): number | null {
+	if (!settingsStore.get<boolean>('persistentWebLink', false)) return null;
+	if (settingsStore.get<boolean>('webInterfaceUseCustomPort', false)) return null;
+	const port = settingsStore.get<number | null>(LIVE_LAST_PORT_KEY, null);
+	return isBindablePort(port) ? port : null;
+}
+
+/**
+ * Record that Live Mode is on and which port it holds. A write failure only
+ * costs the link its restart memory, so it is logged and not raised.
+ */
+function rememberLiveMode(settingsStore: SettingsStoreInterface, port: number): void {
+	try {
+		settingsStore.set(LIVE_MODE_WAS_ON_KEY, true);
+		if (isBindablePort(port)) settingsStore.set(LIVE_LAST_PORT_KEY, port);
+	} catch (err) {
+		logger.warn(`Failed to remember Live Mode state: ${errorMessage(err)}`, 'WebServer');
+	}
+}
+
+/** Record that the user turned Live Mode off, so launch leaves it off. */
+function forgetLiveMode(settingsStore: SettingsStoreInterface): void {
+	try {
+		settingsStore.set(LIVE_MODE_WAS_ON_KEY, false);
+	} catch (err) {
+		logger.warn(`Failed to clear Live Mode state: ${errorMessage(err)}`, 'WebServer');
+	}
+}
+
+function isAddressInUse(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException | null)?.code === 'EADDRINUSE';
+}
 
 export interface LiveModeControllerDeps {
 	getWebServer: () => WebServer | null;
@@ -74,6 +140,13 @@ export interface LiveModeController {
 	startRemoteControl(): Promise<RemoteControlSetResult>;
 	/** Stop Remote Control. Live stays as it is. */
 	stopRemoteControl(): Promise<RemoteControlSetResult>;
+	/**
+	 * At launch, turn Live back on when the user has a Persistent Web Link and
+	 * Live was on when Maestro last ran (quit, crash, or update restart). A
+	 * no-op otherwise, and when "start the web interface automatically" is on:
+	 * the renderer makes that start.
+	 */
+	restorePersistent(): Promise<{ restored: boolean; error?: string }>;
 }
 
 function errorMessage(error: unknown): string {
@@ -206,6 +279,10 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			webServer = null;
 		}
 
+		// The factory binds this port again for a Persistent Web Link; read it
+		// first so a bind failure on it can fall back to a fresh port.
+		const rememberedPort = webServer ? null : rememberedLivePort(settingsStore);
+
 		try {
 			if (!webServer) {
 				logger.info('Creating LAN web server for Live Mode', 'WebServer');
@@ -215,8 +292,27 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 
 			if (!webServer.isActive()) {
 				logger.info('Starting web server', 'WebServer');
-				const { port, token, url } = await webServer.start();
+				let started: { port: number; token: string; url: string };
+				try {
+					started = await webServer.start();
+				} catch (error) {
+					if (rememberedPort === null || !isAddressInUse(error)) throw error;
+					// Another program took the remembered port while Maestro was
+					// closed. Serving on a new port beats not serving at all; the
+					// token still persists, and the new port is remembered below.
+					logger.warn(
+						`Persistent Web Link port ${rememberedPort} is in use; starting on a new port`,
+						'WebServer'
+					);
+					setWebServer(null);
+					settingsStore.set(LIVE_LAST_PORT_KEY, null);
+					webServer = createWebServer({ lanAccess: true });
+					setWebServer(webServer);
+					started = await webServer.start();
+				}
+				const { port, token, url } = started;
 				logger.info(`Web server running at ${url} (port ${port})`, 'WebServer');
+				rememberLiveMode(settingsStore, port);
 
 				// Refresh the CLI discovery file so the CLI can reconnect after a
 				// stop/start cycle. Non-fatal: the server is genuinely up - a
@@ -231,6 +327,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			}
 
 			// Already running - refresh the discovery file in case it's stale.
+			rememberLiveMode(settingsStore, webServer.getPort());
 			try {
 				deps.publishCliDiscovery(webServer.getPort(), webServer.getSecurityToken());
 			} catch (err) {
@@ -244,6 +341,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	}
 
 	async function stopServerBody(): Promise<{ success: boolean; error?: string }> {
+		forgetLiveMode(settingsStore);
 		const webServer = getWebServer();
 		if (webServer) {
 			try {
@@ -265,6 +363,7 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 	}
 
 	async function disableAllBody(): Promise<{ success: boolean; count: number; error?: string }> {
+		forgetLiveMode(settingsStore);
 		const webServer = getWebServer();
 		if (!webServer) {
 			await deps.ensureCliServer();
@@ -359,9 +458,27 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 		return { ...result, status: getStatus() };
 	}
 
+	async function restorePersistent(): Promise<{ restored: boolean; error?: string }> {
+		if (!settingsStore.get<boolean>('persistentWebLink', false)) return { restored: false };
+		if (!settingsStore.get<boolean>(LIVE_MODE_WAS_ON_KEY, false)) return { restored: false };
+		// The renderer makes the auto-start (`live:set`), on this same queue.
+		if (settingsStore.get<boolean>('webInterfaceAutoStart', false)) return { restored: false };
+		return queue.enqueue(SWITCH_KEY, async () => {
+			if (isLive()) return { restored: false };
+			logger.info('Restoring Live Mode for the Persistent Web Link', 'WebServer');
+			const result = await settle(startServerBody);
+			if (!result.success) {
+				logger.error(`Failed to restore Live Mode at launch: ${result.error}`, 'WebServer');
+				return { restored: false, ...(result.error ? { error: result.error } : {}) };
+			}
+			return { restored: true };
+		});
+	}
+
 	return {
 		getStatus,
 		set,
+		restorePersistent,
 		startServer: () => runSwitch(startServerBody),
 		stopServer: () => runSwitch(stopServerBody),
 		disableAll: () => runSwitch(disableAllBody),

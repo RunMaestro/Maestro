@@ -284,3 +284,26 @@ export function revealHiddenCharacters(text: string): RevealedText {
 	});
 	return { text: revealed, hiddenCount };
 }
+
+const LEADING_BLANK_LINES = /^(?:[ \t]*\r?\n)+/;
+const TRAILING_LINE_BREAKS = /(?:\r?\n[ \t]*)+$/;
+
+/**
+ * Drop the blank lines before and after a block of text, and nothing else.
+ *
+ * Text copied from a rendered page (a chat message, a triple-click selection)
+ * often carries trailing line breaks. A full `trim()` is wrong for a paste:
+ * dictation tools such as Scribe append a trailing SPACE on purpose, and the
+ * first line's indentation matters in code. So only whole blank lines at the
+ * start and the line breaks at the end go.
+ *
+ * @example
+ * ```typescript
+ * stripBlankLineEdges('\n\nhello\n\n\n'); // 'hello'
+ * stripBlankLineEdges('dictated text '); // 'dictated text ' (unchanged)
+ * stripBlankLineEdges('\n  indented\n'); // '  indented'
+ * ```
+ */
+export function stripBlankLineEdges(text: string): string {
+	return text.replace(LEADING_BLANK_LINES, '').replace(TRAILING_LINE_BREAKS, '');
+}

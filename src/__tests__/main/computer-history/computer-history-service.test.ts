@@ -233,6 +233,23 @@ describe('ingest pipeline', () => {
 		await service.stop();
 	});
 
+	it('never stores a password handed over in a chat or email on screen', async () => {
+		const service = makeService();
+		await service.start();
+		expect(
+			await service.ingest(
+				textEvent('The password for all three files is: juniper-meadow-amber59', {
+					kind: 'content.snapshot',
+					element: undefined,
+				})
+			)
+		).toBe(true);
+		expect(segmentEvents().map((e) => e.text)).toEqual([
+			'The password for all three files is: [REDACTED_SECRET]',
+		]);
+		await service.stop();
+	});
+
 	it('re-checks exclusions: built-ins, rules, own pids, private windows, blocked domains, snapshots off', async () => {
 		const service = makeService();
 		await service.start();

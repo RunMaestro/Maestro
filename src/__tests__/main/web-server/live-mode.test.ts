@@ -22,6 +22,9 @@ import {
 	createLiveModeController,
 	getLiveModeController,
 	setLiveModeController,
+	rememberedLivePort,
+	LIVE_LAST_PORT_KEY,
+	LIVE_MODE_WAS_ON_KEY,
 	type LiveModeControllerDeps,
 } from '../../../main/web-server/live-mode';
 import { deleteCliServerInfo } from '../../../shared/cli-server-discovery';
@@ -87,6 +90,9 @@ function harness(initial: FakeServer | null = null, settings: Record<string, unk
 		}),
 		settingsStore: {
 			get: vi.fn((key: string, fallback?: unknown) => (key in settings ? settings[key] : fallback)),
+			set: vi.fn((key: string, value: unknown) => {
+				settings[key] = value;
+			}),
 		} as unknown as LiveModeControllerDeps['settingsStore'],
 		ensureCliServer: vi.fn(async () => true),
 		publishCliDiscovery: vi.fn(),
@@ -382,6 +388,190 @@ describe('createLiveModeController', () => {
 			await controller.stopServer();
 			expect(controller.getStatus().revision).toBe(2);
 			expect(deps.onStateChanged).toHaveBeenCalledTimes(2);
+		});
+	});
+});
+
+describe('Persistent Web Link across a restart', () => {
+	const TOKEN = 'persisted-token';
+
+	beforeEach(() => {
+		vi.clearAllMocks();
+	});
+
+	/** Settings that outlive a launch, as the settings file does. */
+	function memoryStore(initial: Record<string, unknown>) {
+		const values = new Map<string, unknown>(Object.entries(initial));
+		const store = {
+			get: (key: string, fallback?: unknown) => (values.has(key) ? values.get(key) : fallback),
+			set: (key: string, value: unknown) => {
+				values.set(key, value);
+			},
+		} as unknown as LiveModeControllerDeps['settingsStore'];
+		return { values, store };
+	}
+
+	/**
+	 * One run of the app over `memory`. The fake factory does what the real one
+	 * does for a LAN server: it binds the remembered port and reuses the
+	 * persistent token. A port in `takenPorts` refuses to bind.
+	 */
+	function launch(
+		memory: ReturnType<typeof memoryStore>,
+		options: { takenPorts?: number[]; startError?: Error } = {}
+	) {
+		let current: FakeServer | null = null;
+		const created: FakeServer[] = [];
+		const onStateChanged = vi.fn();
+		const createWebServer = vi.fn((serverOptions?: { lanAccess?: boolean }) => {
+			const server = fakeServer(serverOptions?.lanAccess === true);
+			const remembered = server.lan ? rememberedLivePort(memory.store) : null;
+			if (remembered !== null) server.port = remembered;
+			if (memory.values.get('persistentWebLink')) server.token = TOKEN;
+			if (options.startError) {
+				server.start = vi.fn().mockRejectedValue(options.startError);
+			} else if (options.takenPorts?.includes(server.port)) {
+				const wanted = server.port;
+				server.start = vi.fn(async () => {
+					throw Object.assign(new Error(`listen EADDRINUSE :::${wanted}`), {
+						code: 'EADDRINUSE',
+					});
+				});
+			}
+			created.push(server);
+			return server as unknown as WebServer;
+		});
+		const controller = createLiveModeController({
+			getWebServer: () => current as unknown as WebServer | null,
+			setWebServer: (server) => {
+				current = server as unknown as FakeServer | null;
+			},
+			createWebServer,
+			settingsStore: memory.store,
+			ensureCliServer: async () => true,
+			publishCliDiscovery: vi.fn(),
+			tunnel: {
+				start: async () => ({ success: true, url: 'https://abc.trycloudflare.com' }),
+				stop: async () => {},
+				getStatus: () => ({ isRunning: false, url: null, error: null }),
+			},
+			onStateChanged,
+		});
+		return { controller, created, createWebServer, onStateChanged, current: () => current };
+	}
+
+	it('comes back on at the same URL after a quit and relaunch (update restart)', async () => {
+		const memory = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+		const first = launch(memory);
+		const before = await first.controller.set(true);
+		expect(before.success).toBe(true);
+
+		// Quitting stops the server without a Live switch, so the memory stays.
+		const second = launch(memory);
+		expect(await second.controller.restorePersistent()).toEqual({ restored: true });
+
+		const status = second.controller.getStatus();
+		expect(status.live).toBe(true);
+		expect(status.url).toBe(before.status.url);
+		expect(second.onStateChanged).toHaveBeenCalledWith(
+			expect.objectContaining({ live: true, url: before.status.url })
+		);
+	});
+
+	it('stays off after a relaunch when the user turned Live off first', async () => {
+		const memory = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+		const first = launch(memory);
+		await first.controller.set(true);
+		await first.controller.set(false);
+		expect(memory.values.get(LIVE_MODE_WAS_ON_KEY)).toBe(false);
+
+		const second = launch(memory);
+		expect(await second.controller.restorePersistent()).toEqual({ restored: false });
+		expect(second.createWebServer).not.toHaveBeenCalled();
+		expect(second.onStateChanged).not.toHaveBeenCalled();
+	});
+
+	it('stopServer clears the memory too, so launch leaves Live off', async () => {
+		const memory = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+		const first = launch(memory);
+		await first.controller.startServer();
+		expect(memory.values.get(LIVE_MODE_WAS_ON_KEY)).toBe(true);
+		await first.controller.stopServer();
+		expect(memory.values.get(LIVE_MODE_WAS_ON_KEY)).toBe(false);
+	});
+
+	it('does not restore Live when the link is not persistent', async () => {
+		const memory = memoryStore({ persistentWebLink: false });
+		const first = launch(memory);
+		await first.controller.set(true);
+
+		const second = launch(memory);
+		expect(await second.controller.restorePersistent()).toEqual({ restored: false });
+		expect(second.current()).toBeNull();
+	});
+
+	it('leaves the start to the renderer when the web interface auto-starts', async () => {
+		const run = launch(
+			memoryStore({
+				persistentWebLink: true,
+				webInterfaceAutoStart: true,
+				[LIVE_MODE_WAS_ON_KEY]: true,
+			})
+		);
+		expect(await run.controller.restorePersistent()).toEqual({ restored: false });
+		expect(run.current()).toBeNull();
+	});
+
+	it('does nothing while Live is already on', async () => {
+		const memory = memoryStore({ persistentWebLink: true, webAuthToken: TOKEN });
+		const run = launch(memory);
+		await run.controller.set(true);
+		run.onStateChanged.mockClear();
+
+		expect(await run.controller.restorePersistent()).toEqual({ restored: false });
+		expect(run.created).toHaveLength(1);
+		expect(run.created[0].start).toHaveBeenCalledOnce();
+		expect(run.onStateChanged).not.toHaveBeenCalled();
+	});
+
+	it('starts on a new port, and remembers it, when the old port was taken', async () => {
+		const memory = memoryStore({
+			persistentWebLink: true,
+			webAuthToken: TOKEN,
+			[LIVE_MODE_WAS_ON_KEY]: true,
+			[LIVE_LAST_PORT_KEY]: 51234,
+		});
+		const run = launch(memory, { takenPorts: [51234] });
+
+		expect(await run.controller.restorePersistent()).toEqual({ restored: true });
+
+		const server = run.current();
+		expect(run.created).toHaveLength(2);
+		expect(server?.getPort()).not.toBe(51234);
+		expect(memory.values.get(LIVE_LAST_PORT_KEY)).toBe(server?.getPort());
+		expect(server?.getSecurityToken()).toBe(TOKEN);
+	});
+
+	it('does not retry other start failures on a new port', async () => {
+		const memory = memoryStore({
+			persistentWebLink: true,
+			webAuthToken: TOKEN,
+			[LIVE_LAST_PORT_KEY]: 51234,
+		});
+		const run = launch(memory, { startError: new Error('setup failed') });
+
+		expect(await run.controller.startServer()).toEqual({ success: false, error: 'setup failed' });
+		expect(run.createWebServer).toHaveBeenCalledOnce();
+		expect(memory.values.get(LIVE_LAST_PORT_KEY)).toBe(51234);
+	});
+
+	it('reports why a launch-time restore failed', async () => {
+		const memory = memoryStore({ persistentWebLink: true, [LIVE_MODE_WAS_ON_KEY]: true });
+		const run = launch(memory, { startError: new Error('setup failed') });
+
+		expect(await run.controller.restorePersistent()).toEqual({
+			restored: false,
+			error: 'setup failed',
 		});
 	});
 });

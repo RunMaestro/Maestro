@@ -6,7 +6,7 @@ You get one of three inputs, named by the request above it:
 - Notes taken earlier on parts of that record.
 - Digests written earlier for shorter windows of time.
 
-A request can also give the digest of the window just before, in its own block, for continuity. It is context, not more record: do not summarize it again.
+A request can also give the digest of the window just before, in its own block, for continuity. It is context, not more record: do not summarize it again, and never copy its sentence or its bullets.
 
 Rules:
 

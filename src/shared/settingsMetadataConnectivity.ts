@@ -174,10 +174,25 @@ export const CONNECTIVITY_SETTINGS_METADATA: Record<string, SettingMetadata> = {
 		category: 'web',
 	},
 	persistentWebLink: {
-		description: 'Reuse the same web link token across app restarts.',
+		description:
+			'Keep the same web link across app restarts and updates: same token, same port, and Live Mode back on if it was on.',
 		type: 'boolean',
 		default: false,
 		category: 'web',
+	},
+	webInterfaceWasLive: {
+		description:
+			'Whether Live Mode was on when Maestro last ran. With a persistent web link, launch turns it back on.',
+		type: 'boolean',
+		default: false,
+		category: 'internal',
+	},
+	webInterfaceLastPort: {
+		description:
+			'The port Live Mode last bound. With a persistent web link and no custom port, it is bound again.',
+		type: 'number',
+		default: null,
+		category: 'internal',
 	},
 	webInterfaceAutoStart: {
 		description: 'Turn on the full web interface automatically when Maestro starts.',

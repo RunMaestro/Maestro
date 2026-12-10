@@ -44,7 +44,15 @@
  * Safety (security review): nothing runs after stop(); clear() cancels
  * queued and in-flight jobs for the cleared range; right before writing, a
  * job re-checks that its window was not cleared and its inputs still exist;
- * the writer's answer goes through redactSecrets; files are written 0600.
+ * the writer's answer goes through redactSecrets with SCREEN_REDACTION_OPTIONS,
+ * the same rules captured screen text gets; files are written 0600.
+ *
+ * Continuity: a window gets the previous digest only when it has
+ * MIN_EVENTS_FOR_PREVIOUS_DIGEST events, and an answer that restates the
+ * previous digest (digestRepeatsPrevious) is asked for again without it. Both
+ * writers go through this one guard: a small writer (the local model above
+ * all) otherwise copies the fuller digest into a quiet window, and the
+ * roll-up built from those copies reports work that did not happen.
  */
 
 import * as fs from 'fs/promises';
@@ -65,12 +73,14 @@ import { readIndex } from '../../shared/computer-history/reader';
 import type { ComputerHistoryConfig, SegmentIndexEntry } from '../../shared/computer-history/types';
 import {
 	DIGEST_ACCURACY_RULES,
+	MIN_EVENTS_FOR_PREVIOUS_DIGEST,
 	PREVIOUS_DIGEST_LOOKBACK_WINDOWS,
 	PREVIOUS_DIGEST_RULE,
 	digestFormatInstructions,
 	formatDigestSources,
 } from '../../shared/computer-history/digestFormat';
-import { redactSecrets } from '../../shared/redactSecrets';
+import { digestRepeatsPrevious, splitDigestBody } from '../../shared/computer-history/digestBody';
+import { SCREEN_REDACTION_OPTIONS, redactSecrets } from '../../shared/redactSecrets';
 import type { DigestStatus } from '../../shared/computer-history/status';
 import type { HistoryDigestRequest, HistoryDigestWriter } from '../local-models/history-digests';
 import { STORE_DIR_MODE, STORE_FILE_MODE } from './segment-writer';
@@ -164,6 +174,17 @@ export function buildRollupPrompt(opts: {
 		'',
 		UNTRUSTED_RULE,
 	].join('\n');
+}
+
+/** Whether `answer` restates the digest file at `previousPath` (unreadable = no). */
+async function repeatsDigestFile(previousPath: string, answer: string): Promise<boolean> {
+	let previous: string;
+	try {
+		previous = await fs.readFile(previousPath, 'utf-8');
+	} catch {
+		return false; // cleared or pruned since it was picked: nothing to compare
+	}
+	return digestRepeatsPrevious(splitDigestBody(previous).summary, answer);
 }
 
 async function exists(abs: string): Promise<boolean> {
@@ -446,7 +467,7 @@ export class DigestScheduler {
 		const abs = resolveStorePath(this.deps.storeDir, rel);
 		await fs.mkdir(path.dirname(abs), { recursive: true, mode: STORE_DIR_MODE });
 		// The writer read untrusted, possibly secret-bearing text: scrub its answer.
-		const parts = [...header, '', redactSecrets(answer.trim()).text];
+		const parts = [...header, '', redactSecrets(answer.trim(), SCREEN_REDACTION_OPTIONS).text];
 		if (footer) parts.push('', footer);
 		const body = [...parts, ''].join('\n');
 		await fs.writeFile(abs, body, { encoding: 'utf-8', mode: STORE_FILE_MODE });
@@ -460,8 +481,11 @@ export class DigestScheduler {
 		const windowStartIso = new Date(startMs).toISOString();
 		const windowEndIso = new Date(startMs + SEGMENT_MS).toISOString();
 		const segmentPath = resolveStorePath(this.deps.storeDir, entry.file);
-		const previousDigestPath = await this.previousDigestPath(startMs);
-		const written = await this.ask(digests, {
+		// One request shape for both writers, so the retry below asks the
+		// local model and the agent the same way.
+		const request = (
+			previousDigestPath: string | null
+		): { question: string; local: HistoryDigestRequest } => ({
 			question: buildDigestPrompt({
 				segmentPath,
 				schemaPath: resolveStorePath(this.deps.storeDir, SCHEMA_FILE),
@@ -470,8 +494,30 @@ export class DigestScheduler {
 				windowEndIso,
 				previousDigestPath,
 			}),
-			local: { kind: '15m', segmentPath, windowStartIso, windowEndIso, previousDigestPath },
+			local: {
+				kind: '15m',
+				segmentPath,
+				windowStartIso,
+				windowEndIso,
+				previousDigestPath,
+			},
 		});
+		const previousDigestPath =
+			entry.events >= MIN_EVENTS_FOR_PREVIOUS_DIGEST
+				? await this.previousDigestPath(startMs)
+				: null;
+		let written = await this.ask(digests, request(previousDigestPath));
+		if (
+			written !== null &&
+			previousDigestPath &&
+			(await repeatsDigestFile(previousDigestPath, written.answer))
+		) {
+			this.deps.log?.(
+				'info',
+				`Computer History digest for ${windowStartIso} restated the previous digest; asking again without it`
+			);
+			written = await this.ask(digests, request(null));
+		}
 		if (written === null) return;
 		// The writer can take minutes. Re-check right before writing: the user
 		// may have stopped the feature, cleared this window, or the segment may

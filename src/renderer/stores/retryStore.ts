@@ -147,7 +147,29 @@ export interface RetryEntry {
 	heldItemId?: string;
 	/** Present on a `context-compaction` entry. */
 	compaction?: ContextCompactionRecovery;
+	/**
+	 * The turn was cut off by machine sleep (`AgentError.interruption`), so the
+	 * provider session already holds part of its work. Every resend of this
+	 * outage carries {@link SLEEP_CONTINUATION_NOTE} so the agent picks up where
+	 * it stopped instead of redoing it.
+	 */
+	continueAfterSleep?: boolean;
 }
+
+/**
+ * A turn the wake-stall guard ended has already waited out its grace period,
+ * and the network is back by then, so the first resend goes almost at once
+ * rather than after the availability strategy's 30s opening delay. A resend
+ * that fails again falls back to the normal backoff.
+ */
+const SLEEP_INTERRUPTION_RETRY_DELAY_MS = 2 * 1000;
+
+/**
+ * Agent-only text sent ahead of a resent turn that machine sleep cut off. The
+ * transcript never shows it (it rides `QueuedItem.agentContext`).
+ */
+export const SLEEP_CONTINUATION_NOTE =
+	'[Maestro] Your previous attempt at this request was cut off when the computer went to sleep and the connection to the model dropped. Any work it already did (tool calls, file edits) still stands. Check where it stopped and continue from there; do not start over or repeat completed steps. The original request follows.';
 
 /**
  * Lifecycle of an outage as shown on its transcript status card.
@@ -939,12 +961,16 @@ function armRetry(
 	// message named the wrong window). The parsed time still matters - it is what
 	// keeps us from arriving a poll interval late - it just is not the only
 	// moment we look. See tokenExhaustionDelayMs.
+	const interruptedBySleep = error.interruption === 'system-sleep';
+	const continueAfterSleep = existing?.continueAfterSleep || interruptedBySleep;
 	const nextRetryAt =
 		opts?.delayMs !== undefined
 			? now + opts.delayMs
-			: strategy === 'availability'
-				? now + availabilityDelayMs(attempt)
-				: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
+			: interruptedBySleep
+				? now + SLEEP_INTERRUPTION_RETRY_DELAY_MS
+				: strategy === 'availability'
+					? now + availabilityDelayMs(attempt)
+					: now + tokenExhaustionDelayMs(attempt, tokenExhaustionResetAt(error, now), now);
 
 	clearTimer(key);
 	const heldSnapshot = mode === 'resend' ? snapshots.get(key) : undefined;
@@ -967,6 +993,7 @@ function armRetry(
 		nextRetryAt,
 		lastMessage: error.message,
 		heldItemId: heldSnapshot?.item.id,
+		...(continueAfterSleep && { continueAfterSleep: true }),
 	};
 	useRetryStore.getState().setEntry(key, entry);
 
@@ -1065,10 +1092,14 @@ export function scheduleHarnessRulesRetry(
  * turn that went out on the Auto model and is resent on it keeps its answer:
  * the words are the same, so they are not routed twice. It is dropped by the
  * capture when the agent is on a named model now.
+ *
+ * A turn machine sleep cut off also gets {@link SLEEP_CONTINUATION_NOTE} as
+ * agent-only context (see `withSleepContinuation`).
  */
 function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
+	const resumed = entry.continueAfterSleep ? withSleepContinuation(item) : item;
 	const session = selectSessionById(entry.sessionId)(useSessionStore.getState());
-	if (!session) return item;
+	if (!session) return resumed;
 	const tab = session.aiTabs?.find((t) => t.id === entry.tabId);
 	const projected = projectTabProvider(
 		session,
@@ -1076,12 +1107,29 @@ function replayItem(entry: RetryEntry, item: QueuedItem): QueuedItem {
 		item.turnSettings?.provider ?? resolveTabProvider(tab, session)
 	);
 	return {
-		...item,
+		...resumed,
 		turnSettings: captureQueuedTurnSettings(
 			projected.tab,
 			projected.agent,
 			item.turnSettings?.route
 		),
+	};
+}
+
+/**
+ * Prefix a resent message with the continuation note, ahead of any agent-only
+ * context it already carries. Only messages: `agentContext` is read by the
+ * message branch of `processQueuedItem`, and a slash command re-expands its own
+ * prompt on resend.
+ */
+export function withSleepContinuation(item: QueuedItem): QueuedItem {
+	if (item.type !== 'message') return item;
+	if (item.agentContext?.startsWith(SLEEP_CONTINUATION_NOTE)) return item;
+	return {
+		...item,
+		agentContext: item.agentContext
+			? `${SLEEP_CONTINUATION_NOTE}\n\n${item.agentContext}`
+			: SLEEP_CONTINUATION_NOTE,
 	};
 }
 
