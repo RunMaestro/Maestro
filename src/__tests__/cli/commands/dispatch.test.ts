@@ -60,7 +60,11 @@ import { admitCliConsult } from '../../../cli/services/consult-budget-guard';
 import { CONSULT_BUDGET_EXHAUSTED_CODE } from '../../../shared/consultBudget';
 import { isolateAgentEnv } from '../../helpers/agentEnvIsolation';
 import { AGENT_MODES, agentModeFields, type AgentMode } from '../../helpers/mockSession';
-import { CALLER_AGENT_ID_ENV_VAR, CALLER_TAB_ID_ENV_VAR } from '../../../shared/agentDelegation';
+import {
+	CALLER_AGENT_ID_ENV_VAR,
+	CALLER_TAB_ID_ENV_VAR,
+	DISPATCH_CALLBACK_TURN_RULE,
+} from '../../../shared/agentDelegation';
 import { HOSTED_TURN_ENV_VAR } from '../../../shared/maestro-lib/agents/lift-pointer';
 
 /** The place in the chain the guard hands the dispatch target by default. */
@@ -324,6 +328,27 @@ describe('dispatch command', () => {
 	});
 
 	describe('--new-tab flow', () => {
+		// Regression: an agent that armed a callback then polled for the result in
+		// the same turn deadlocked on its own queued callback for six hours.
+		it('tells the caller to end its turn once a callback is armed, and only then', async () => {
+			vi.mocked(resolveAgentId).mockImplementation((id: string) => id);
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValueOnce({ success: true, tabId: 'new-tab', callbackId: 'cb_1' })
+				.mockResolvedValueOnce({ success: true, tabId: 'new-tab' });
+			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
+				action({ sendCommand } as never)
+			);
+
+			await dispatch('agent-abc', 'Hello', { newTab: true, notifyOnComplete: 'caller' });
+			const armed = JSON.parse(consoleSpy.mock.calls[0][0]);
+			expect(armed).toMatchObject({ callbackId: 'cb_1', note: DISPATCH_CALLBACK_TURN_RULE });
+			expect(armed.note).toMatch(/end your turn/);
+
+			await dispatch('agent-abc', 'Hello', { newTab: true });
+			expect(JSON.parse(consoleSpy.mock.calls[1][0])).not.toHaveProperty('note');
+		});
+
 		it('preserves the dispatch ID on a transport timeout and never retries', async () => {
 			vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
 			const sendCommand = vi.fn().mockRejectedValue(new Error('WebSocket request timed out'));
@@ -1514,6 +1539,7 @@ describe('dispatch command', () => {
 					tabId: 'tab-new',
 					callbackId: 'cb-1',
 					notifyOnComplete: 'caller-agent',
+					note: DISPATCH_CALLBACK_TURN_RULE,
 				});
 				expect(resolvePeerAgent).not.toHaveBeenCalled();
 				expect(processExitSpy).not.toHaveBeenCalled();

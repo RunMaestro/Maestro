@@ -296,7 +296,8 @@ The response echoes the armed callback:
 	"sessionId": "tab-xyz",
 	"tabId": "tab-xyz",
 	"callbackId": "cb_01j...",
-	"notifyOnComplete": "orchestrator-..."
+	"notifyOnComplete": "orchestrator-...",
+	"note": "The result arrives as a new turn, queued until your current turn ends. ..."
 }
 ```
 
@@ -317,7 +318,7 @@ The response echoes the armed callback:
 - **Busy-safe delivery.** The wake-up turn goes through the same execution queue `dispatch --queue` uses, so a busy caller gets it on its next idle turn instead of having it dropped or interleaved.
 - **Lands where it was asked for.** The wake-up goes to the tab that ran `dispatch` (or `--callback-tab`). When there is no such tab, because the dispatch came from a Cue or bot run, from your own shell, or the tab was closed meanwhile, it opens a new background tab in the caller agent. It never lands in whatever tab happens to be active.
 - **Self-cleaning.** Entries live in a main-process registry, never in `cue.yaml`. They expire on timeout and are dropped when the dispatch is rejected. They do not survive a desktop restart.
-- **Non-blocking.** The dispatching turn ends normally; the callback opens a new turn later.
+- **Non-blocking, and it needs the turn to end.** The callback is a new turn in the caller's tab, queued until the dispatching turn ends; no provider takes it mid-turn. A turn that waits for the result (a `sleep` loop, a poll) waits for its own queued callback and never ends. After a dispatch, finish the work that does not depend on the result and end the turn. The response's `note` field says the same, for the agent that reads it.
 - **Shown as a result card.** In the caller's transcript the wake-up is a collapsed card, not the raw prompt: the agent it came from, the exit code, the duration, and Auto Run task counts. Click it to read a short preview of the result, with a link to the source tab for the full transcript. The agent still receives the full prompt. A custom `--callback-prompt` shows as plain text.
 
 **Callback prompt variables** (usable in `--callback-prompt`):

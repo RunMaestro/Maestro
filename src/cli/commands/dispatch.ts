@@ -24,6 +24,7 @@ import { getSettingDefault } from '../../shared/settingsMetadata';
 import { resolveBackgroundFlag } from '../../shared/focusPlacement';
 import {
 	callerMessageFields,
+	DISPATCH_CALLBACK_TURN_RULE,
 	readCallerAutoRunId,
 	readCallerIdentity,
 	type CallerIdentity,
@@ -1083,6 +1084,9 @@ export async function dispatch(
 				...(result.itemId ? { itemId: result.itemId } : {}),
 				...(result.callbackId ? { callbackId: result.callbackId } : {}),
 				...(result.notifyOnComplete ? { notifyOnComplete: result.notifyOnComplete } : {}),
+				// Read by the dispatching agent as it decides its next step: a turn
+				// that waits for the result deadlocks on its own queued callback.
+				...(result.callbackId ? { note: DISPATCH_CALLBACK_TURN_RULE } : {}),
 				...(result.autoRunTracked !== undefined ? { autoRunTracked: result.autoRunTracked } : {}),
 				...(result.peer ? { peer: result.peer } : {}),
 			},

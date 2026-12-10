@@ -38,6 +38,7 @@
  */
 
 import { sanitizeDescriptionCell } from './additionalDirectories';
+import { DISPATCH_CALLBACK_TURN_RULE } from './agentDelegation';
 import { remainingConsultBudget, type ConsultBudgetStatus } from './consultBudget';
 import { resolveGroupLeads, type PeerRosterGroup } from './groupLead';
 import type { PeerAccess, PeerAgent } from './types';
@@ -929,7 +930,7 @@ export function formatPeerAgentsForPrompt(
 		// tab, so `dispatch` refuses `--notify-on-complete` without a tab.
 		...(canDelegate
 			? [
-					`- **Delegate** (access includes \`Delegate\`): \`${cli} dispatch <agent-id> "<task>" --new-tab --notify-on-complete ${self}\` hands the work to a new tab of the peer and wakes you with a turn when it finishes. Use it when you are handing off work rather than asking a question.`,
+					`- **Delegate** (access includes \`Delegate\`): \`${cli} dispatch <agent-id> "<task>" --new-tab --notify-on-complete ${self}\` hands the work to a new tab of the peer and wakes you with a turn when it finishes. Use it when you are handing off work rather than asking a question. ${DISPATCH_CALLBACK_TURN_RULE}`,
 				]
 			: []),
 		...(budgetLine ? [budgetLine] : []),

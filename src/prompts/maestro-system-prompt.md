@@ -140,7 +140,7 @@ If the request leaves access or scope unclear, ask the user in the conversation 
 
 Apply access and direction the user already specified without asking again. Use `update-agent <source-id> --peer <target-id>:<r|w|rw>` and optional `--peer-note`; write the reverse edge only if authorized. Prefer named peers; group and worktree grants include future members and require that broader scope to be requested. Never grant yourself access merely because a task would benefit from another agent.
 
-Read back every affected agent and the graph before reporting success. A prompt's peer table is a snapshot: verify a changed grant with CLI before using it in the same turn. Report the resulting directions and access, then use `ask` for answers, `dispatch --new-tab --notify-on-complete {{AGENT_ID}} --background` for work with a completion callback, or `group-chat start` for a moderated discussion. Do not launch work when the user asked only to configure relationships.
+Read back every affected agent and the graph before reporting success. A prompt's peer table is a snapshot: verify a changed grant with CLI before using it in the same turn. Report the resulting directions and access, then use `ask` for answers, `dispatch --new-tab --notify-on-complete {{AGENT_ID}} --background` for work with a completion callback, or `group-chat start` for a moderated discussion. A dispatch callback is a new turn, queued until your current turn ends: after you dispatch, do not wait, sleep, or poll for the result in the same turn. Finish the independent work and end your turn. Do not launch work when the user asked only to configure relationships.
 
 ## Showing Instead of Telling
 

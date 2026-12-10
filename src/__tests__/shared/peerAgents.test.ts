@@ -33,6 +33,7 @@ import {
 	formatPeerAgentsForPrompt,
 } from '../../shared/peerAgents';
 import type { PeerRosterInput, ResolvedPeer } from '../../shared/peerAgents';
+import { DISPATCH_CALLBACK_TURN_RULE } from '../../shared/agentDelegation';
 import type { PeerAccess, PeerAgent } from '../../shared/types';
 
 const R: PeerAccess = { read: true, write: false };
@@ -1122,6 +1123,21 @@ describe('formatPeerAgentsForPrompt', () => {
 				'`maestro-cli dispatch <agent-id> "<task>" --new-tab --notify-on-complete <your-agent-id>`'
 			);
 			expect(block).not.toContain('ask <agent-id>');
+		});
+
+		// Regression: a turn that dispatched and then polled for the result waited
+		// on its own callback, which queues behind that very turn.
+		it('tells a delegating agent to end its turn instead of waiting for the callback', () => {
+			const delegateLine = (block: string) =>
+				block.split('\n').find((line) => line.startsWith('- **Delegate**')) ?? '';
+			const line = delegateLine(formatPeerAgentsForPrompt([peer('a', 'Alpha', W)]));
+			expect(line).toContain(DISPATCH_CALLBACK_TURN_RULE);
+			expect(line).toMatch(/new turn, queued until your current turn ends/);
+			expect(line).toMatch(/do not wait, sleep, or poll/);
+			expect(line).not.toMatch(/[\u2013\u2014]/);
+			expect(formatPeerAgentsForPrompt([peer('a', 'Alpha', R)])).not.toContain(
+				DISPATCH_CALLBACK_TURN_RULE
+			);
 		});
 
 		it('teaches both commands when the roster holds both kinds of access', () => {
