@@ -22,7 +22,17 @@ const DEFAULT_TAB_OPTIONS: ReadonlyArray<RadioOption<QuickChatDefaultTab>> = [
 		description:
 			'Every chat starts in a new tab. Maestro does not look at your other tabs, so the first message sends at once.',
 	},
+	{
+		value: 'daily',
+		label: 'Daily tab',
+		description:
+			"One tab per day, named Quick Chat YYYY-MM-DD. When the day changes in the middle of a conversation, Maestro asks before it starts the new day's tab.",
+	},
 ];
+
+/** The day's tab is always kept, so in Daily tab mode this toggle covers only the tabs you start yourself. */
+const DAILY_PERSISTENCE_NOTE =
+	" In Daily tab mode the day's tab is always kept; this applies to a new tab you pick in the window.";
 
 interface QuickChatSectionProps {
 	theme: Theme;
@@ -125,9 +135,10 @@ export function QuickChatSection({
 						theme={theme}
 						title="Keep new chats as tabs"
 						description={
-							quickChatSettings.persistent
+							(quickChatSettings.persistent
 								? 'A tab a chat creates is visible on its agent and stays after you start the next chat.'
-								: 'A tab a chat creates is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had are never touched.'
+								: 'A tab a chat creates is ephemeral: hidden, and deleted when you start the next chat. The bookmark in the window keeps one. Tabs you already had are never touched.') +
+							(quickChatSettings.defaultTab === 'daily' ? DAILY_PERSISTENCE_NOTE : '')
 						}
 						checked={quickChatSettings.persistent}
 						onChange={(persistent) => update({ persistent })}
