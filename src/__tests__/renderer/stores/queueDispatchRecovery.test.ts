@@ -33,8 +33,11 @@ import { useSessionTranscriptSync } from '../../../renderer/hooks/session/useSes
 import { useAgentStore, type ProcessQueuedItemDeps } from '../../../renderer/stores/agentStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
+import { BridgeTransportError } from '../../../shared/bridgeError';
+import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
 import {
 	applyQueuedItemDispatch,
+	releaseConnectionHeldQueueItems,
 	resetSpawnCollisionsForTest,
 	spawnCollisionCooldownMs,
 	SPAWN_COLLISION_MAX_ATTEMPTS,
@@ -340,6 +343,70 @@ describe('a dispatch that fails for a real reason', () => {
 		await expect(useAgentStore.getState().processQueuedItem(SESSION, item!, deps)).rejects.toThrow(
 			'boom'
 		);
+	});
+});
+
+describe('a dispatch the bridge refused while reconnecting (#2306)', () => {
+	const notSent = () =>
+		new BridgeTransportError(
+			'Not submitted: reconnecting to the host. Your current work is retained.',
+			'BRIDGE_RECONNECTING',
+			'not-sent',
+			'process:spawn'
+		);
+
+	it('holds the prompt until reconnected, quietly, and releases the tab', async () => {
+		setSession({ ...session(), executionQueue: [queued('q1', 'hello'), queued('q2', 'next')] });
+		mockSpawn.mockRejectedValueOnce(notSent());
+		const reconcile = vi.fn();
+		window.addEventListener(WEB_BRIDGE_RECONCILE_EVENT, reconcile);
+		try {
+			await drainOnce();
+		} finally {
+			window.removeEventListener(WEB_BRIDGE_RECONCILE_EVENT, reconcile);
+		}
+
+		const queue = session().executionQueue;
+		expect(queue.map((i) => i.id)).toEqual(['q1', 'q2']);
+		// Waiting for the connection, not held for the user: the reconnect releases it.
+		expect(queue[0].waitingForConnection).toBe(true);
+		expect(queue[0].paused).toBeFalsy();
+		// The connection hold is a barrier: nothing behind it drains meanwhile.
+		expect(takeNextRunnableQueueItem(queue).item).toBeNull();
+		// No red frame, no card for the undelivered prompt, and nothing Thinking.
+		expect(session().aiTabs[0].logs.filter((l) => l.source === 'error')).toHaveLength(0);
+		expect(cardsFor('q1')).toBe(0);
+		expect(session().aiTabs[0].state).toBe('idle');
+		expect(session().state).toBe('idle');
+		// The ownership probe would be refused the same way, so it is not asked.
+		expect(mockGetActiveProcesses).not.toHaveBeenCalled();
+		expect(reconcile).toHaveBeenCalled();
+
+		// Reconnected: the reconcile releases the hold and the prompt goes out once.
+		setSession({
+			...session(),
+			executionQueue: releaseConnectionHeldQueueItems(session().executionQueue),
+		});
+		await drainOnce();
+		expect(mockSpawn).toHaveBeenCalledTimes(2);
+		expect(mockSpawn.mock.calls[1][0].prompt).toBe('hello');
+		expect(cardsFor('q1')).toBe(1);
+	});
+
+	it('still treats a submission of unknown delivery as a real failure', async () => {
+		setSession({ ...session(), executionQueue: [queued('q1', 'hello')] });
+		mockSpawn.mockRejectedValueOnce(
+			new BridgeTransportError(
+				'Submission uncertainty: connection lost before acknowledgement of process:spawn.',
+				'BRIDGE_SUBMISSION_UNCERTAIN',
+				'unknown',
+				'process:spawn'
+			)
+		);
+		await drainOnce();
+		const [item] = session().executionQueue;
+		expect(item.paused).toBe(true);
+		expect(item.waitingForConnection).toBeUndefined();
 	});
 });
 

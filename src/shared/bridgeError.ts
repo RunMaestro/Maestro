@@ -42,6 +42,16 @@ export function isBridgeTransportError(error: unknown): error is BridgeTransport
 	);
 }
 
+/**
+ * A request the host provably never received: the bridge refused it locally
+ * (reconnecting, restoring host state, never connected). Sending it again once
+ * the bridge is back cannot run it twice. A submission that went out and lost
+ * its answer is `unknown`, never this: the host may have run it.
+ */
+export function isBridgeNotSentError(error: unknown): error is BridgeTransportError {
+	return isBridgeTransportError(error) && error.submission === 'not-sent';
+}
+
 /** Do not suppress uncertain mutations: callers must reconcile before retrying. */
 export function isExpectedBridgeError(error: unknown): boolean {
 	if (isBridgeTransportError(error))
@@ -80,4 +90,26 @@ export function isBridgeTransportReady(): boolean {
 	const bridgeWindow = (globalThis as unknown as { window?: Record<string, unknown> }).window;
 	const state = bridgeWindow?.__MAESTRO_BRIDGE_STATE__;
 	return state === undefined || state === 'connected';
+}
+
+/**
+ * Resolves true once the bridge reports connected (at once when it already is,
+ * or in native Electron), false when `timeoutMs` passes first.
+ */
+export function waitForBridgeTransportReady(timeoutMs: number): Promise<boolean> {
+	if (isBridgeTransportReady()) return Promise.resolve(true);
+	const target = (globalThis as unknown as { window?: EventTarget }).window;
+	if (!target) return Promise.resolve(false);
+	return new Promise((resolve) => {
+		const finish = (ready: boolean) => {
+			clearTimeout(timer);
+			target.removeEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+			resolve(ready);
+		};
+		const onState = () => {
+			if (isBridgeTransportReady()) finish(true);
+		};
+		const timer = setTimeout(() => finish(false), timeoutMs);
+		target.addEventListener(WEB_BRIDGE_STATE_EVENT, onState);
+	});
 }

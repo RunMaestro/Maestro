@@ -5,6 +5,22 @@ export const isHiddenProgressEntry = (log: LogEntry): boolean =>
 	log.source === 'system' && log.id.startsWith('hidden-progress:');
 
 /**
+ * The text of a response group. Streamed chunks join as they arrived, but a
+ * `system` entry is a whole message of its own: run straight into its
+ * neighbour, two errors read as one sentence ("...retained.Error: ..."). It
+ * gets a paragraph break unless the text before it already ends a line.
+ */
+function joinResponseGroupText(group: LogEntry[]): string {
+	let text = '';
+	group.forEach((log, index) => {
+		const discrete = log.source === 'system' || group[index - 1]?.source === 'system';
+		if (index > 0 && discrete && text && !text.endsWith('\n')) text += '\n\n';
+		text += log.text;
+	});
+	return text;
+}
+
+/**
  * Collapse a tab's logs into render groups for the AI transcript.
  *
  * Consecutive LOCAL response entries (the active agent's own stdout/ai/system
@@ -32,7 +48,7 @@ export function collapseAiResponseLogs(logs: LogEntry[]): LogEntry[] {
 	// Flush the accumulated LOCAL response group into one combined entry.
 	const flushResponseGroup = () => {
 		if (currentResponseGroup.length > 0) {
-			const combinedText = currentResponseGroup.map((l) => l.text).join('');
+			const combinedText = joinResponseGroupText(currentResponseGroup);
 			// The token-source pill keys off `renderStyle === 'text-stream'`
 			// (maestro-p TUI capture). A response group can lead with a non-stream
 			// entry (e.g. the "Adaptive Mode: switched ..." system banner), and
