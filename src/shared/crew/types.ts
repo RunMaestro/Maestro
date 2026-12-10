@@ -19,6 +19,12 @@ import {
 	CREW_CANONICAL_TROPHY_IDS,
 	CREW_CONTRIBUTION_HORIZONS,
 	CREW_DIFF_PROVENANCES,
+	CREW_MODEL_BOARD_CEREMONIES,
+	CREW_MODEL_EFFORTS,
+	CREW_MODEL_MCP_MODES,
+	CREW_MODEL_PROMPT_WEIGHTS,
+	CREW_MODEL_RUN_OUTCOMES,
+	CREW_MODEL_VERIFIER_PROVIDERS,
 	CREW_POSTURE_AUTONOMY_LEVELS,
 	CREW_PUSHBACK_ACTIONS,
 	CREW_PUSHBACK_SEVERITIES,
@@ -35,6 +41,7 @@ import {
 	FORBIDDEN_CREW_DTO_KEYS,
 	PLAYBOOK_UNTRUSTED_HEADER,
 	YEARBOOK_WATERCOOLER_BADGE,
+	type CrewWorkDomainMeta,
 } from './constants';
 
 // ---------------------------------------------------------------------------
@@ -1730,4 +1737,370 @@ export function hasForbiddenCrewDtoKeys(value: unknown, seen = new Set<unknown>(
 		if (hasForbiddenCrewDtoKeys(entry, seen)) return true;
 	}
 	return false;
+}
+
+// ---------------------------------------------------------------------------
+// Model Efficacy Visualizations & Harness Profile Contracts (CREW-ME-01)
+// ---------------------------------------------------------------------------
+
+export type CrewModelEfficacyLens = 'domain' | 'taskShape';
+
+export type CrewModelEfficacySubView = 'profiles' | 'worktypes' | 'matrix' | 'efficiency' | 'ops';
+
+export type CrewModelEfficacyGoal = 'quality' | 'speed' | 'value';
+
+export type CrewModelConfidenceTier = 'none' | 'early' | 'developing' | 'ranked';
+
+export type CrewModelPromptWeight = (typeof CREW_MODEL_PROMPT_WEIGHTS)[number];
+
+export type CrewModelBoardCeremony = (typeof CREW_MODEL_BOARD_CEREMONIES)[number];
+
+export type CrewModelMcpMode = (typeof CREW_MODEL_MCP_MODES)[number];
+
+export type CrewModelEffort = (typeof CREW_MODEL_EFFORTS)[number];
+
+export type CrewModelVerifierProvider = (typeof CREW_MODEL_VERIFIER_PROVIDERS)[number];
+
+export type CrewModelRunOutcome = (typeof CREW_MODEL_RUN_OUTCOMES)[number];
+
+export type CrewModelParetoXAxis = 'costPerPass' | 'vvuPerDollar' | 'medianSpeed' | 'vvuPerMtok';
+
+export type CrewModelRadarMetric =
+	| 'composite'
+	| 'passRate'
+	| 'firstPassRate'
+	| 'speedScore'
+	| 'valueScore';
+
+/** Normalized row mirroring all 37 columns of `crew-hq.sqlite` `model_runs` (v0.7.0+ and legacy 26-col). */
+export interface CrewModelRunRecord {
+	runId: string;
+	recordedAt: string;
+	recordedAtMs: number;
+	modelId: string;
+	modelFamily: string;
+	modelVersion: string;
+	provider: string;
+	tier: string;
+	harness: string;
+	taskType: string;
+	topology: string;
+	promptWeight: string;
+	sliceCount: number;
+	success: boolean;
+	firstPass: boolean;
+	score: number;
+	checksPassed: number;
+	checksTotal: number;
+	vvu: number;
+	retries: number;
+	rejections: number;
+	wallClockMs: number;
+	inputTokens: number;
+	outputTokens: number;
+	cachedTokens: number;
+	costUsd: number;
+	notes: string;
+	pricingKnown: boolean;
+	tokensKnown: boolean;
+	outcome: CrewModelRunOutcome;
+	timedOut: boolean;
+	failureReason: string;
+	taskLabel: string;
+	benchmarkId: string;
+	personaId: string;
+	lane: string;
+	modelFallback: boolean;
+	workDomain: string;
+}
+
+/** Aggregated stats for a single `(modelKey, bucketId)` cell or overall model summary. */
+export interface CrewModelWorkCell {
+	modelKey: string;
+	bucketId: string;
+	n: number;
+	passes: number;
+	firstPasses: number;
+	passedWithRetries: number;
+	failedOrTimeout: number;
+	timeouts: number;
+	errors: number;
+	hasTimeoutOrFail: boolean;
+	passRate: number;
+	firstPassRate: number;
+	avgScore: number;
+	totalVvu: number;
+	avgVvu: number;
+	avgRetries: number;
+	avgRejections: number;
+	medianMs: number;
+	/** Median extra latency (ms) on retried passing runs vs clean 1st-pass runs, or null if N/A. */
+	retryTaxMs: number | null;
+	pricedCount: number;
+	unpricedCount: number;
+	totalCostUsd: number;
+	avgCostPriced: number | null;
+	costPerPass: number | null;
+	vvuPerDollar: number | null;
+	totalTokens: number;
+	vvuPerMtok: number | null;
+	wilson95Ci: [number, number];
+	confidenceTier: CrewModelConfidenceTier;
+	speedScore: number;
+	valueScore: number;
+	composite: number;
+	/** Recent run receipts for Cell Evidence Drawer (sanitized, newest first). */
+	runs: CrewModelRunRecord[];
+}
+
+export interface CrewModelStrengthWeakness {
+	bucketId: string;
+	bucketLabel: string;
+	bucketShort: string;
+	score: number;
+	fleetScore: number;
+	deltaVsFleet: number;
+	passRate: number;
+	medianMs: number;
+	n: number;
+	passes: number;
+	timeouts: number;
+	confidenceTier: CrewModelConfidenceTier;
+	reason: string;
+}
+
+export interface CrewModelVersionBreakdown {
+	modelVersion: string;
+	overall: CrewModelWorkCell;
+	byBucket: Record<string, CrewModelWorkCell>;
+}
+
+export interface CrewModelSummary {
+	key: string;
+	modelId: string;
+	modelFamily: string;
+	canonicalVersion: string;
+	versions: string[];
+	provider: string;
+	tier: string;
+	overall: CrewModelWorkCell;
+	strengths: CrewModelStrengthWeakness[];
+	weaknesses: CrewModelStrengthWeakness[];
+	versionBreakdowns: CrewModelVersionBreakdown[];
+}
+
+export interface CrewModelWorkTrackEntry {
+	modelKey: string;
+	modelId: string;
+	provider: string;
+	score: number;
+	passRate: number;
+	firstPassRate: number;
+	speedScore: number;
+	valueScore: number;
+	composite: number;
+	n: number;
+	passes: number;
+	timeouts: number;
+	medianMs: number;
+	confidenceTier: CrewModelConfidenceTier;
+	reason: string;
+}
+
+export interface CrewModelWorkTrackRow {
+	bucketId: string;
+	label: string;
+	short: string;
+	tiny: string;
+	personas: string | null;
+	isCustom: boolean;
+	totalRuns: number;
+	fleetStats: CrewModelWorkCell | null;
+	leaderModelKey: string | null;
+	cautionModelKey: string | null;
+	cautionReason: string | null;
+	entries: CrewModelWorkTrackEntry[];
+}
+
+export interface CrewModelParetoPoint {
+	modelKey: string;
+	modelId: string;
+	provider: string;
+	x: number;
+	yPassRate: number;
+	yFirstPassRate: number;
+	n: number;
+	passes: number;
+	confidenceTier: CrewModelConfidenceTier;
+	onFrontierPassRate: boolean;
+	onFrontierFirstPass: boolean;
+}
+
+export interface CrewModelBenchEntry {
+	modelKey: string;
+	modelId: string;
+	provider: string;
+	n: number;
+	passes: number;
+	passRate: number;
+	confidenceTier: CrewModelConfidenceTier;
+	reason: string;
+}
+
+export interface CrewModelParetoSeries {
+	xAxis: CrewModelParetoXAxis;
+	lowerXBetter: boolean;
+	points: CrewModelParetoPoint[];
+	frontierModelKeysPassRate: string[];
+	frontierModelKeysFirstPass: string[];
+	bench: CrewModelBenchEntry[];
+}
+
+export interface CrewModelTopologyComparison {
+	modelKey: string;
+	modelId: string;
+	provider: string;
+	singleFreehand: CrewModelWorkCell | null;
+	flashmobLean: CrewModelWorkCell | null;
+	flashmobGuided: CrewModelWorkCell | null;
+	promptLean: CrewModelWorkCell | null;
+	promptGuided: CrewModelWorkCell | null;
+}
+
+export interface CrewModelSliceDegradation {
+	modelKey: string;
+	modelId: string;
+	provider: string;
+	preferSingleBelowSlices: number;
+	bucket1to2: CrewModelWorkCell | null;
+	bucket3to4: CrewModelWorkCell | null;
+	bucket5Plus: CrewModelWorkCell | null;
+}
+
+export interface CrewModelVerifierPair {
+	workerFamily: string;
+	verifierFamily: string;
+	isSameFamily: boolean;
+	slices: number;
+	approvedSlices: number;
+	rejectedSlices: number;
+	errorSlices: number;
+	catchRatePct: number;
+	rejectionRatePct: number;
+	avgCostUsd: number | null;
+	confidenceTier: CrewModelConfidenceTier;
+	rubberStamp: boolean;
+	rubberStampReason: string | null;
+}
+
+export interface CrewModelPersonaLane {
+	personaId: string;
+	lane: string;
+	modelFamily: string;
+	slices: number;
+	firstPassRatePct: number;
+	avgRetries: number;
+	medianLatencyMs: number;
+	avgCostUsd: number | null;
+}
+
+/** Privacy-safe rollup from `sessions_cache` (zero raw file paths or prompts). */
+export interface CrewModelSessionFootprint {
+	harness: string;
+	model: string;
+	sessions: number;
+	turns: number;
+	inputTokens: number;
+	outputTokens: number;
+	cacheReadTokens: number;
+	costUsd: number;
+	cacheSavingsUsd: number;
+	agentComputeMs: number;
+}
+
+/** Persisted per-model harness tuning override in `$CREW_CONFIG_DIR/model-profiles.json`. */
+export interface CrewModelProfileConfig {
+	promptWeight?: CrewModelPromptWeight;
+	preferSingleBelowSlices?: number;
+	boardCeremony?: CrewModelBoardCeremony;
+	mcpTools?: CrewModelMcpMode;
+	verifierRatio?: number;
+	preferredVerifierProvider?: CrewModelVerifierProvider;
+	maxSlicesPerWave?: number;
+	effort?: CrewModelEffort | null;
+	customGuidance?: string;
+	updatedAt?: string;
+}
+
+export interface CrewModelTuningRecommendation {
+	id: string;
+	modelId: string;
+	taskType: string;
+	winner: string;
+	loser: string;
+	sampleN: number;
+	confidenceTier: CrewModelConfidenceTier;
+	patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>>;
+	currentProfile: CrewModelProfileConfig | null;
+	hasDiff: boolean;
+	evidence: string;
+}
+
+export interface CrewModelProfilePatchRequest {
+	modelKey: string;
+	patch: Partial<Omit<CrewModelProfileConfig, 'updatedAt'>>;
+}
+
+export interface CrewModelProfileResetRequest {
+	modelKey: string;
+}
+
+export interface CrewModelProfileMutationReceipt {
+	ok: boolean;
+	action: 'update' | 'reset';
+	modelKey: string;
+	profile: CrewModelProfileConfig | null;
+	previousProfile: CrewModelProfileConfig | null;
+	removed?: boolean;
+	updatedAt: string;
+	error?: string;
+}
+
+export interface CrewModelEfficacyReport {
+	generatedAtMs: number;
+	horizon: CrewAnalyticsHorizon;
+	lens: CrewModelEfficacyLens;
+	groupVersions: boolean;
+	workspaceScope: CrewWorkspaceScope;
+	enclaveNotice: string | null;
+	dataSource: 'sqlite' | 'json' | 'empty';
+	totalRuns: number;
+	modelsTracked: number;
+	untaggedRunCount: number;
+	untaggedSharePct: number;
+	populatedBucketCount: number;
+	isSparseCoverage: boolean;
+	buckets: CrewWorkDomainMeta[];
+	byModel: CrewModelSummary[];
+	/** Keyed by `${modelKey}||${bucketId}` for O(1) lookup across Radar, Matrix, and Evidence Drawer. */
+	cells: Record<string, CrewModelWorkCell>;
+	fleetStatsByBucket: Record<string, CrewModelWorkCell | null>;
+	leadersByBucket: Record<string, string | null>;
+	workTracks: CrewModelWorkTrackRow[];
+	paretoByAxis: Record<CrewModelParetoXAxis, CrewModelParetoSeries>;
+	topologyComparisons: CrewModelTopologyComparison[];
+	sliceDegradation: CrewModelSliceDegradation[];
+	verifierFamilies: string[];
+	verifierPairs: CrewModelVerifierPair[];
+	crossFamilyLift: {
+		crossFamilyCatchRatePct: number | null;
+		sameFamilyCatchRatePct: number | null;
+		crossFamilySlices: number;
+		sameFamilySlices: number;
+	};
+	personaLanes: CrewModelPersonaLane[];
+	sessionFootprint: CrewModelSessionFootprint[];
+	userProfiles: Record<string, CrewModelProfileConfig>;
+	recommendations: CrewModelTuningRecommendation[];
+	warnings: string[];
 }

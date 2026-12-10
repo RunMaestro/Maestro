@@ -559,6 +559,10 @@ export async function runOfflineCrewAction<T>(
 				return (await service.getFederationPeerSnapshot(
 					params as unknown as CrewFederationSnapshotRequest
 				)) as T;
+			case 'modelEfficacy':
+			case 'modelProfileUpdate':
+			case 'modelProfileReset':
+				throw new Error(`Crew action "${action}" is not yet wired in offline CLI mode`);
 		}
 	} finally {
 		service.stopAll();

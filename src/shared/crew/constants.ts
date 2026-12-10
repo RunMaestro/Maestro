@@ -852,3 +852,255 @@ export function isRegulatedEnclaveValues(
 
 	return false;
 }
+
+// ---------------------------------------------------------------------------
+// Model Efficacy Visualizations & Harness Profile Constants (CREW-ME-01)
+// ---------------------------------------------------------------------------
+
+export interface CrewWorkDomainMeta {
+	readonly id: string;
+	readonly label: string;
+	readonly short: string;
+	readonly tiny: string;
+	readonly personas: string;
+	readonly isCustom?: boolean;
+}
+
+export interface CrewTaskShapeMeta {
+	readonly id: string;
+	readonly label: string;
+	readonly short: string;
+	readonly tiny: string;
+	readonly isCustom?: boolean;
+}
+
+/** Canonical human Work Domains mapped to Crew personas (open-string custom domains also supported). */
+export const CREW_WORK_DOMAINS: readonly CrewWorkDomainMeta[] = [
+	{
+		id: 'software-dev',
+		label: 'Software Dev',
+		short: 'Software Dev',
+		tiny: 'Dev',
+		personas: 'NeckBeard',
+	},
+	{
+		id: 'ui-ux',
+		label: 'UI / UX Design',
+		short: 'UI / UX',
+		tiny: 'UX',
+		personas: 'Hipster',
+	},
+	{
+		id: 'security',
+		label: 'Security & QA',
+		short: 'Security & QA',
+		tiny: 'Sec',
+		personas: 'TinFoil · EdgeLord',
+	},
+	{
+		id: 'architecture',
+		label: 'Architecture & Product',
+		short: 'Architecture',
+		tiny: 'Arch',
+		personas: 'PropellerHead · RainMaker',
+	},
+	{
+		id: 'marketing',
+		label: 'Marketing & Comms',
+		short: 'Marketing',
+		tiny: 'Mktg',
+		personas: 'CloutChaser · StoryTeller',
+	},
+	{
+		id: 'research',
+		label: 'Research & Strategy',
+		short: 'Research',
+		tiny: 'Res',
+		personas: 'UserChamp · PaceMaker',
+	},
+	{
+		id: 'ops-docs',
+		label: 'Ops & Docs',
+		short: 'Ops & Docs',
+		tiny: 'Ops',
+		personas: 'PaceMaker · Release',
+	},
+] as const;
+
+export const CREW_WORK_DOMAIN_IDS: readonly string[] = CREW_WORK_DOMAINS.map((d) => d.id);
+
+export const CREW_UNCLASSIFIED_WORK_DOMAIN: CrewWorkDomainMeta = {
+	id: 'unclassified',
+	label: 'Untagged / Other',
+	short: 'Untagged',
+	tiny: 'Other',
+	personas: 'Untagged',
+	isCustom: true,
+} as const;
+
+/** Granular CrewFlashMob task_type shapes for the secondary Task Shape lens. */
+export const CREW_TASK_SHAPES: readonly CrewTaskShapeMeta[] = [
+	{ id: 'single-slice-bugfix', label: 'Bugfix (1-Slice)', short: 'Bugfix', tiny: 'Fix' },
+	{ id: 'single-slice-feature', label: 'Feature (1-Slice)', short: '1-Slice Feat', tiny: '1-Ft' },
+	{ id: 'multi-slice-feature', label: 'Multi-Slice Feature', short: 'Multi-Slice', tiny: 'Multi' },
+	{ id: 'security-audit', label: 'Security Audit', short: 'Security', tiny: 'Sec' },
+	{ id: 'refactor', label: 'Refactor', short: 'Refactor', tiny: 'Ref' },
+	{ id: 'ux-polish', label: 'UX Polish', short: 'UX Polish', tiny: 'UX' },
+	{ id: 'research', label: 'Research', short: 'Research', tiny: 'Res' },
+	{ id: 'custom', label: 'Custom / Untagged', short: 'Custom', tiny: 'Cust', isCustom: true },
+] as const;
+
+export const CREW_TASK_SHAPE_IDS: readonly string[] = CREW_TASK_SHAPES.map((t) => t.id);
+
+/** Persona -> Work Domain mapping mirroring CrewFlashMob `lib/model-profiles.js`. */
+export const CREW_PERSONA_WORK_DOMAIN_MAP: Readonly<Record<string, string>> = {
+	hipster: 'ui-ux',
+	neckbeard: 'software-dev',
+	tinfoil: 'security',
+	edgelord: 'security',
+	cipherpunk: 'security',
+	redline: 'security',
+	propellerhead: 'architecture',
+	rainmaker: 'architecture',
+	headhoncho: 'architecture',
+	cloutchaser: 'marketing',
+	storyteller: 'marketing',
+	dealmaker: 'marketing',
+	userchamp: 'research',
+	measureup: 'research',
+	pacemaker: 'ops-docs',
+	infrasmith: 'ops-docs',
+};
+
+/** Lane -> Work Domain mapping mirroring CrewFlashMob `lib/model-profiles.js`. */
+export const CREW_LANE_WORK_DOMAIN_MAP: Readonly<Record<string, string>> = {
+	experience: 'ui-ux',
+	design: 'ui-ux',
+	ux: 'ui-ux',
+	ui: 'ui-ux',
+	frontend: 'ui-ux',
+	implement: 'software-dev',
+	review: 'software-dev',
+	code: 'software-dev',
+	backend: 'software-dev',
+	test: 'software-dev',
+	refactor: 'software-dev',
+	bugfix: 'software-dev',
+	appsec: 'security',
+	security: 'security',
+	crypto: 'security',
+	audit: 'security',
+	redteam: 'security',
+	policy: 'security',
+	privacy: 'security',
+	decompose: 'architecture',
+	value: 'architecture',
+	architecture: 'architecture',
+	plan: 'architecture',
+	system: 'architecture',
+	growth: 'marketing',
+	narrative: 'marketing',
+	sales: 'marketing',
+	marketing: 'marketing',
+	copy: 'marketing',
+	content: 'marketing',
+	support: 'research',
+	metrics: 'research',
+	research: 'research',
+	analytics: 'research',
+	triage: 'research',
+	discovery: 'research',
+	progress: 'ops-docs',
+	infra: 'ops-docs',
+	ops: 'ops-docs',
+	devops: 'ops-docs',
+	docs: 'ops-docs',
+	documentation: 'ops-docs',
+	release: 'ops-docs',
+};
+
+/** Task shape -> Work Domain fallback mapping mirroring CrewFlashMob `lib/model-profiles.js`. */
+export const CREW_TASK_TYPE_WORK_DOMAIN_MAP: Readonly<Record<string, string>> = {
+	'ux-polish': 'ui-ux',
+	'single-slice-bugfix': 'software-dev',
+	'single-slice-feature': 'software-dev',
+	'multi-slice-feature': 'software-dev',
+	refactor: 'software-dev',
+	'security-audit': 'security',
+	research: 'research',
+};
+
+/** Allowlists matching `$CREW_CONFIG_DIR/model-profiles.json` (`CrewFlashMob/lib/model-profiles.js`). */
+export const CREW_MODEL_PROMPT_WEIGHTS = ['auto', 'lean', 'guided'] as const;
+export type CrewModelPromptWeightValue = (typeof CREW_MODEL_PROMPT_WEIGHTS)[number];
+
+export const CREW_MODEL_BOARD_CEREMONIES = ['full', 'minimal', 'off'] as const;
+export type CrewModelBoardCeremonyValue = (typeof CREW_MODEL_BOARD_CEREMONIES)[number];
+
+export const CREW_MODEL_MCP_MODES = ['off', 'minimal', 'default'] as const;
+export type CrewModelMcpModeValue = (typeof CREW_MODEL_MCP_MODES)[number];
+
+export const CREW_MODEL_EFFORTS = ['low', 'medium', 'high', 'max'] as const;
+export type CrewModelEffortValue = (typeof CREW_MODEL_EFFORTS)[number];
+
+export const CREW_MODEL_VERIFIER_PROVIDERS = [
+	'anthropic',
+	'openai',
+	'google',
+	'xai',
+	'cross-family',
+] as const;
+export type CrewModelVerifierProviderValue = (typeof CREW_MODEL_VERIFIER_PROVIDERS)[number];
+
+export const CREW_MODEL_TOPOLOGIES = [
+	'single-freehand',
+	'solo-guided',
+	'flashmob-lean',
+	'flashmob-guided',
+	'flashmob-audit',
+] as const;
+export type CrewModelTopologyValue = (typeof CREW_MODEL_TOPOLOGIES)[number];
+
+export const CREW_MODEL_RUN_OUTCOMES = ['passed', 'failed', 'timeout', 'error'] as const;
+export type CrewModelRunOutcomeValue = (typeof CREW_MODEL_RUN_OUTCOMES)[number];
+
+/** Schema marker and safety ceilings for `crew-hq.sqlite` and `model-profiles.json`. */
+export const CREW_MODEL_PROFILES_SCHEMA = 'crew-flashmob.model-profiles.v1' as const;
+export const CREW_MODEL_KEY_RE = /^[a-z0-9][a-z0-9._:/-]{0,63}$/;
+export const MAX_MODEL_PROFILES_BYTES = 256 * 1024;
+export const MAX_MODEL_RUNS_JSON_BYTES = 16 * 1024 * 1024;
+export const MAX_MODEL_RUNS_QUERY_ROWS = 2000;
+export const MAX_MODEL_CUSTOM_GUIDANCE_CHARS = 240;
+
+export function isValidCrewModelKey(value: unknown): value is string {
+	return typeof value === 'string' && CREW_MODEL_KEY_RE.test(value);
+}
+
+export function isCrewModelPromptWeight(value: unknown): value is CrewModelPromptWeightValue {
+	return (
+		typeof value === 'string' && (CREW_MODEL_PROMPT_WEIGHTS as readonly string[]).includes(value)
+	);
+}
+
+export function isCrewModelBoardCeremony(value: unknown): value is CrewModelBoardCeremonyValue {
+	return (
+		typeof value === 'string' && (CREW_MODEL_BOARD_CEREMONIES as readonly string[]).includes(value)
+	);
+}
+
+export function isCrewModelMcpMode(value: unknown): value is CrewModelMcpModeValue {
+	return typeof value === 'string' && (CREW_MODEL_MCP_MODES as readonly string[]).includes(value);
+}
+
+export function isCrewModelEffort(value: unknown): value is CrewModelEffortValue {
+	return typeof value === 'string' && (CREW_MODEL_EFFORTS as readonly string[]).includes(value);
+}
+
+export function isCrewModelVerifierProvider(
+	value: unknown
+): value is CrewModelVerifierProviderValue {
+	return (
+		typeof value === 'string' &&
+		(CREW_MODEL_VERIFIER_PROVIDERS as readonly string[]).includes(value)
+	);
+}

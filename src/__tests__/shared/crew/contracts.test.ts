@@ -11,12 +11,23 @@ import {
 	CREW_FOUNDING_FIVE_IDS,
 	CREW_IPC_CHANNELS,
 	CREW_IPC_EVENTS,
+	CREW_MODEL_BOARD_CEREMONIES,
+	CREW_MODEL_EFFORTS,
+	CREW_MODEL_EFFICACY_IPC_CHANNELS,
+	CREW_MODEL_EFFICACY_WS_ACTIONS,
+	CREW_MODEL_MCP_MODES,
+	CREW_MODEL_PROMPT_WEIGHTS,
+	CREW_MODEL_VERIFIER_PROVIDERS,
 	CREW_PERSONA_ID_RE,
+	CREW_PERSONA_WORK_DOMAIN_MAP,
 	CREW_PUBLIC_PERSONA_IDS,
 	CREW_SETUP_PHASES,
 	CREW_SETUP_PRESETS,
+	CREW_TASK_SHAPES,
 	CREW_UNIVERSAL_PERSONA_IDS,
+	CREW_WORK_DOMAINS,
 	CREW_WS_ACTIONS,
+	CREW_AGENT_BLOCKED_WS_ACTIONS,
 	CREW_WS_COMMAND_TYPE,
 	CREW_WS_RESULT_TYPE,
 	IPC_THROTTLE_MS,
@@ -40,7 +51,13 @@ import {
 	hasForbiddenCrewDtoKeys,
 	isCrewBanterLevel,
 	isCrewDossierFirewallIntact,
+	isCrewModelBoardCeremony,
+	isCrewModelEffort,
+	isCrewModelMcpMode,
+	isCrewModelPromptWeight,
+	isCrewModelVerifierProvider,
 	isCrewWsCommandAction,
+	isValidCrewModelKey,
 	isValidCrewPersonaId,
 	parseCrewHorizon,
 	stripSocialStatsForExecutiveExport,
@@ -493,6 +510,78 @@ describe('IPC channels, WS bridge envelopes, and Post #19 Setup contracts', () =
 		expect(isCrewWsCommandAction('setupValidate')).toBe(true);
 		expect(isCrewWsCommandAction('unknownAction')).toBe(false);
 		expect(isCrewWsCommandAction(null)).toBe(false);
+	});
+
+	it('defines Model Efficacy work domains, task shapes, allowlists, and desktop-only profile mutations', () => {
+		expect(CREW_WORK_DOMAINS.map((d) => d.id)).toEqual([
+			'software-dev',
+			'ui-ux',
+			'security',
+			'architecture',
+			'marketing',
+			'research',
+			'ops-docs',
+		]);
+		expect(CREW_TASK_SHAPES.map((t) => t.id)).toEqual([
+			'single-slice-bugfix',
+			'single-slice-feature',
+			'multi-slice-feature',
+			'security-audit',
+			'refactor',
+			'ux-polish',
+			'research',
+			'custom',
+		]);
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.neckbeard).toBe('software-dev');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.hipster).toBe('ui-ux');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.edgelord).toBe('security');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.propellerhead).toBe('architecture');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.cloutchaser).toBe('marketing');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.userchamp).toBe('research');
+		expect(CREW_PERSONA_WORK_DOMAIN_MAP.pacemaker).toBe('ops-docs');
+
+		expect(CREW_MODEL_PROMPT_WEIGHTS).toEqual(['auto', 'lean', 'guided']);
+		expect(CREW_MODEL_BOARD_CEREMONIES).toEqual(['full', 'minimal', 'off']);
+		expect(CREW_MODEL_MCP_MODES).toEqual(['off', 'minimal', 'default']);
+		expect(CREW_MODEL_EFFORTS).toEqual(['low', 'medium', 'high', 'max']);
+		expect(CREW_MODEL_VERIFIER_PROVIDERS).toEqual([
+			'anthropic',
+			'openai',
+			'google',
+			'xai',
+			'cross-family',
+		]);
+
+		expect(isValidCrewModelKey('claude-sonnet-4-6')).toBe(true);
+		expect(isValidCrewModelKey('openai/gpt-5.4:high')).toBe(true);
+		expect(isValidCrewModelKey('../evil')).toBe(false);
+		expect(isValidCrewModelKey('-flag')).toBe(false);
+		expect(isCrewModelPromptWeight('lean')).toBe(true);
+		expect(isCrewModelPromptWeight('invalid')).toBe(false);
+		expect(isCrewModelBoardCeremony('minimal')).toBe(true);
+		expect(isCrewModelMcpMode('off')).toBe(true);
+		expect(isCrewModelEffort('high')).toBe(true);
+		expect(isCrewModelVerifierProvider('cross-family')).toBe(true);
+
+		expect(CREW_MODEL_EFFICACY_IPC_CHANNELS).toEqual({
+			modelEfficacy: 'crew:model-efficacy',
+			modelProfileUpdate: 'crew:model-profile-update',
+			modelProfileReset: 'crew:model-profile-reset',
+		});
+		expect(CREW_IPC_CHANNELS.modelEfficacy).toBe('crew:model-efficacy');
+		expect(CREW_IPC_CHANNELS.modelProfileUpdate).toBe('crew:model-profile-update');
+		expect(CREW_IPC_CHANNELS.modelProfileReset).toBe('crew:model-profile-reset');
+
+		expect(CREW_MODEL_EFFICACY_WS_ACTIONS).toEqual([
+			'modelEfficacy',
+			'modelProfileUpdate',
+			'modelProfileReset',
+		]);
+		expect(isCrewWsCommandAction('modelEfficacy')).toBe(true);
+		expect(isCrewWsCommandAction('modelProfileUpdate')).toBe(true);
+		expect(isCrewWsCommandAction('modelProfileReset')).toBe(true);
+		expect(CREW_AGENT_BLOCKED_WS_ACTIONS).toContain('modelProfileUpdate');
+		expect(CREW_AGENT_BLOCKED_WS_ACTIONS).toContain('modelProfileReset');
 	});
 
 	it('pins Post #19 One-Click Setup presets, Antigravity modes, and phase shapes', () => {

@@ -26,6 +26,11 @@ import type {
 	CrewLocalInferenceProbeResult,
 	CrewLocalInferenceProtocol,
 	CrewMeterSnapshot,
+	CrewModelEfficacyLens,
+	CrewModelEfficacyReport,
+	CrewModelProfileMutationReceipt,
+	CrewModelProfilePatchRequest,
+	CrewModelProfileResetRequest,
 	CrewPersonaPackSummary,
 	CrewPersonaProfile,
 	CrewPlaybookExportReceipt,
@@ -97,6 +102,20 @@ export const CREW_ANALYTICS_IPC_CHANNELS = {
 export type CrewAnalyticsIpcChannel =
 	(typeof CREW_ANALYTICS_IPC_CHANNELS)[keyof typeof CREW_ANALYTICS_IPC_CHANNELS];
 
+/**
+ * Model Efficacy analytics (read) and desktop-only harness profile mutations.
+ * `modelProfileUpdate` and `modelProfileReset` MUST be registered with `markDesktopOnlyChannel()`,
+ * MUST stay in `CREW_AGENT_BLOCKED_WS_ACTIONS`, and MUST remain absent from `bridgeDenyList.ts`.
+ */
+export const CREW_MODEL_EFFICACY_IPC_CHANNELS = {
+	modelEfficacy: 'crew:model-efficacy',
+	modelProfileUpdate: 'crew:model-profile-update',
+	modelProfileReset: 'crew:model-profile-reset',
+} as const;
+
+export type CrewModelEfficacyIpcChannel =
+	(typeof CREW_MODEL_EFFICACY_IPC_CHANNELS)[keyof typeof CREW_MODEL_EFFICACY_IPC_CHANNELS];
+
 export const CREW_EXPORT_IPC_CHANNELS = {
 	standupDigest: 'crew:standup-digest',
 	exportPlaybook: 'crew:export-playbook',
@@ -134,12 +153,15 @@ export const CREW_IPC_CHANNELS = {
 	setupCancel: 'crew:setup-cancel',
 	...CREW_CONTROL_IPC_CHANNELS,
 	...CREW_ANALYTICS_IPC_CHANNELS,
+	...CREW_MODEL_EFFICACY_IPC_CHANNELS,
 	...CREW_EXPORT_IPC_CHANNELS,
 	packsList: 'crew:packs-list',
 	packOptIn: 'crew:pack-opt-in',
 	packOptOut: 'crew:pack-opt-out',
 	...CREW_FEDERATION_IPC_CHANNELS,
 } as const;
+
+export const CREW_ALL_IPC_CHANNELS = CREW_IPC_CHANNELS;
 
 export type CrewIpcChannel = (typeof CREW_IPC_CHANNELS)[keyof typeof CREW_IPC_CHANNELS];
 
@@ -323,6 +345,8 @@ export const CREW_AGENT_BLOCKED_WS_ACTIONS = [
 	'setupPreview',
 	'settingsSet',
 	'rosterAction',
+	'modelProfileUpdate',
+	'modelProfileReset',
 ] as const;
 
 export interface CrewDraftSquadRequest {
@@ -422,6 +446,39 @@ export const CREW_ANALYTICS_WS_ACTIONS = [
 ] as const;
 
 export type CrewAnalyticsWsAction = (typeof CREW_ANALYTICS_WS_ACTIONS)[number];
+
+export const CREW_MODEL_EFFICACY_WS_ACTIONS = [
+	'modelEfficacy',
+	'modelProfileUpdate',
+	'modelProfileReset',
+] as const;
+
+export type CrewModelEfficacyWsAction = (typeof CREW_MODEL_EFFICACY_WS_ACTIONS)[number];
+
+export interface CrewModelEfficacyRequest {
+	horizon?: CrewAnalyticsHorizon;
+	lens?: CrewModelEfficacyLens;
+	groupVersions?: boolean;
+	workspaceHash?: string;
+	workspaceScope?: CrewWorkspaceScope;
+	allWorkspaces?: boolean;
+	enclaveId?: string | null;
+}
+
+export interface CrewModelEfficacyIpcChannelMap {
+	[CREW_MODEL_EFFICACY_IPC_CHANNELS.modelEfficacy]: {
+		request: CrewModelEfficacyRequest | undefined;
+		response: CrewModelEfficacyReport;
+	};
+	[CREW_MODEL_EFFICACY_IPC_CHANNELS.modelProfileUpdate]: {
+		request: CrewModelProfilePatchRequest;
+		response: CrewModelProfileMutationReceipt;
+	};
+	[CREW_MODEL_EFFICACY_IPC_CHANNELS.modelProfileReset]: {
+		request: CrewModelProfileResetRequest;
+		response: CrewModelProfileMutationReceipt;
+	};
+}
 
 export interface CrewDiffAttributionRequest {
 	workspaceHash?: string;
@@ -556,7 +613,11 @@ export interface CrewFederationSnapshotRequest {
 }
 
 export interface CrewIpcChannelMap
-	extends CrewControlIpcChannelMap, CrewAnalyticsIpcChannelMap, CrewExportIpcChannelMap {
+	extends
+		CrewControlIpcChannelMap,
+		CrewAnalyticsIpcChannelMap,
+		CrewModelEfficacyIpcChannelMap,
+		CrewExportIpcChannelMap {
 	[CREW_IPC_CHANNELS.status]: {
 		request: CrewStatusRequest | undefined;
 		response: CrewStatusSummary;
@@ -675,6 +736,20 @@ export interface CrewIpcChannelMap
 	};
 }
 
+export type CrewIpcInvokeMap = CrewIpcChannelMap;
+
+export interface CrewWsRequestMap {
+	modelEfficacy: CrewModelEfficacyRequest | undefined;
+	modelProfileUpdate: CrewModelProfilePatchRequest;
+	modelProfileReset: CrewModelProfileResetRequest;
+}
+
+export interface CrewWsResponseMap {
+	modelEfficacy: CrewModelEfficacyReport;
+	modelProfileUpdate: CrewModelProfileMutationReceipt;
+	modelProfileReset: CrewModelProfileMutationReceipt;
+}
+
 export interface CrewIpcEventPayloadMap {
 	[CREW_IPC_EVENTS.stateChanged]: CrewStateDelta;
 	[CREW_IPC_EVENTS.setupProgress]: CrewSetupProgressEvent;
@@ -712,6 +787,7 @@ export const CREW_WS_ACTIONS = [
 	'setupCancel',
 	...CREW_CONTROL_WS_ACTIONS,
 	...CREW_ANALYTICS_WS_ACTIONS,
+	...CREW_MODEL_EFFICACY_WS_ACTIONS,
 	...CREW_EXPORT_WS_ACTIONS,
 	'packsList',
 	'packOptIn',
