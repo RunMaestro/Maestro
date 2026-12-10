@@ -91,6 +91,23 @@ describe('JsonEmitter', () => {
 			]);
 		});
 
+		it('names the resumed session on init and result when the run followed a copy of it', () => {
+			const emitter = new JsonEmitter();
+			emitter.setCopiedFromSessionId('resumed-id');
+			emitter.emitInit({ sessionId: 'copy-id', model: null, cwd: '/cwd' });
+			emitter.emitResult({ sessionId: 'copy-id', durationMs: 5, isError: false });
+
+			const events = parseEmissions() as Array<Record<string, unknown>>;
+			expect(events[0]).toMatchObject({
+				session_id: 'copy-id',
+				copied_from_session_id: 'resumed-id',
+			});
+			expect(events[1]).toMatchObject({
+				session_id: 'copy-id',
+				copied_from_session_id: 'resumed-id',
+			});
+		});
+
 		it('writes model as null when the caller does not know it yet', () => {
 			const emitter = new JsonEmitter();
 			emitter.emitInit({ sessionId: 'abc', model: null, cwd: '/cwd' });
