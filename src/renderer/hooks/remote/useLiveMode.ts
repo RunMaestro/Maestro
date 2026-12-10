@@ -133,6 +133,26 @@ export function useLiveMode(autoStart = false): UseLiveModeReturn {
 		return () => unsubscribe?.();
 	}, []);
 
+	// Main can turn Live on before this window mounts (a Persistent Web Link
+	// restored at launch), and that broadcast is gone by the time the listener
+	// below subscribes. Ask once on mount so the panel starts from the truth.
+	useEffect(() => {
+		let cancelled = false;
+		void (async () => {
+			try {
+				const url = await window.maestro?.live?.getDashboardUrl?.();
+				if (cancelled || !url || restartingRef.current) return;
+				setIsLiveMode(true);
+				setWebInterfaceUrl(url);
+			} catch (error) {
+				logger.error('[useLiveMode] Failed to read Live Mode state:', undefined, error);
+			}
+		})();
+		return () => {
+			cancelled = true;
+		};
+	}, []);
+
 	// Main pushes the real state whenever the server or tunnel starts or stops,
 	// including when `maestro-cli live` did it. Without this the panel keeps
 	// whatever this hook last set and contradicts the running server.

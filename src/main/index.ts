@@ -180,7 +180,7 @@ import { createSafeSend, isWebContentsAvailable } from './utils/safe-send';
 import { capabilitySnapshots, createSnapshotBroadcaster } from './agents/capability-snapshot';
 import { setModelsRefreshedBroadcaster } from './agents/model-discovery';
 import { createWebServerFactory } from './web-server/web-server-factory';
-import { configureLiveMode } from './web-server/live-mode';
+import { configureLiveMode, restorePersistentLiveMode } from './web-server/live-mode';
 import type { DebugPackageDependencies } from './debug-package';
 // Phase 4 refactoring - app lifecycle
 import {
@@ -3251,6 +3251,12 @@ app
 		// to a real window and a stale file from a previous run shouldn't outlive
 		// our actual port/token.
 		await ensureCliServer(cliServerDeps);
+
+		// A Persistent Web Link that was live when Maestro last ran (quit,
+		// crash, or update restart) comes back on, at the same URL. Without
+		// this the link reads as "off" after every update. Its own failure is
+		// logged inside; it must not stop the rest of startup.
+		await restorePersistentLiveMode(cliServerDeps);
 
 		// Start settings file watcher for external changes (e.g., maestro-cli settings set)
 		settingsWatcher.start();

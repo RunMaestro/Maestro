@@ -250,7 +250,7 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 								className="text-3xs mt-0.5"
 								style={{ color: theme.colors.textDim, opacity: 0.7 }}
 							>
-								Keep the same access token across restarts
+								Same local URL after restarts and updates. The remote URL still changes.
 							</div>
 						</div>
 

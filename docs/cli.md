@@ -1227,7 +1227,7 @@ maestro-cli live status --json
 maestro-cli live off
 ```
 
-The tunnel needs `cloudflared` on your PATH (macOS: `brew install cloudflared`). `live on` gives the web interface a new URL token each time unless Persistent Web Link is on in Settings. `live on` and `live off` restart the server that `maestro-cli` talks to, so each waits a moment for the app to come back before it reports.
+The tunnel needs `cloudflared` on your PATH (macOS: `brew install cloudflared`). `live on` gives the web interface a new URL token each time unless Persistent Web Link is on in the LIVE panel, which also keeps the port and brings Live back on after a restart. `live on` and `live off` restart the server that `maestro-cli` talks to, so each waits a moment for the app to come back before it reports.
 
 ### Custom Theme Palette
 
