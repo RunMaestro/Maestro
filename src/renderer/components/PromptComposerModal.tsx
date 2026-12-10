@@ -37,6 +37,7 @@ import { useAtMentionCompletion } from '../hooks/input/useAtMentionCompletion';
 import { useModalStore } from '../stores/modalStore';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { displayImageSrc } from '../utils/sessionImageSrc';
+import { pasteTextWithoutBlankLineEdges } from '../utils/pasteText';
 
 const EMPTY_STAGED_IMAGES: string[] = [];
 
@@ -414,12 +415,15 @@ export function PromptComposerModal({
 		}
 	};
 
-	// Handle paste for images. Text pastes land verbatim (native paste, no
-	// trimming).
+	// Handle paste for images. A text paste loses only the blank lines around
+	// it (no full trim: dictation tools append a trailing space on purpose).
 	const handlePaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
 		const items = e.clipboardData.items;
 		const hasImage = Array.from(items).some((item) => item.type.startsWith('image/'));
-		if (!hasImage) return;
+		if (!hasImage) {
+			pasteTextWithoutBlankLineEdges(e);
+			return;
+		}
 
 		if (!setStagedImages) {
 			if (hasImage) {
