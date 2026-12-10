@@ -588,6 +588,7 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **A modal whose save can be refused (it closes only on a save that landed):** `useModalSave()`, `MODAL_SAVE_CHANGED_REASON` in `src/renderer/hooks/ui/useModalSave.ts`; `<ModalSaveError>` in `src/renderer/components/ui/ModalSaveError.tsx`; `ModalSaveOutcome` in `src/renderer/types/index.ts`
 - **Whether a surface is the topmost layer:** `useIsTopLayer(priority)` in `src/renderer/hooks/ui/useIsTopLayer.ts`
 - **Modal / find-bar ESC pill:** `<EscCloseButton>` in `src/renderer/components/ui/EscCloseButton.tsx`
+- **The header of a modal the user works in (large title, ESC pill):** `headerVariant="surface"` on `<Modal>` in `src/renderer/components/ui/Modal.tsx`
 - **A modal default sized to the screen:** `viewportModalSize({ width, height })` in `src/renderer/utils/modalSizing.ts`
 - **A widget that floats over the whole desktop:** `createFloatingWidgetWindow()` in `src/main/floating-widgets/floating-widget-window.ts`, `publishStoreState()` / `mirrorStoreState()` in `src/renderer/utils/windowStoreMirror.ts`, `floatingWidgetsAvailable()` in `src/renderer/utils/floatingWidgetMode.ts`
 - **Which macOS spaces a floating window appears in:** `followSpacesWhenSummoned(win)` in `src/main/utils/summoned-spaces.ts`
@@ -672,6 +673,7 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **Reaching the open file preview from a modal:** `requestHeadingPalette()`, `HEADING_PALETTE_EVENT` in `src/renderer/services/headingPalette.ts`
 - **Highlighting a search hit:** `highlightMatches()`, `searchMatchRanges()` in `src/renderer/utils/highlightMatches.tsx`; `<TextareaHighlightOverlay>` in `src/renderer/components/ui/TextareaHighlightOverlay.tsx`
 - **Highlighting a FUZZY hit:** `renderFuzzyHighlight()`, `fuzzyMatchWithIndices()` in `src/renderer/utils/search.ts`
+- **Highlighting a search hit in rendered text (markdown, a transcript):** `collectTextMatchRanges()`, `setNamedHighlight()`, `clearNamedHighlight()`, `supportsNamedHighlights()` in `src/renderer/utils/textHighlight.ts`
 - **Rendering a surface containing `<MarkdownEditor>` in a test:** `markdownEditorModuleMock()` in `src/__tests__/helpers/mockMarkdownEditor.tsx` (CM6 cannot lay itself out in jsdom)
 - **Line numbers beside a `<textarea>`:** `<TextareaLineNumbers>` + `lineNumberGutterMetrics()` in `src/renderer/components/ui/TextareaLineNumbers.tsx`
 - **Font-family fallback chain:** `withMonoFallback()`, `resolveSurfaceFont()`, `MONO_FALLBACK_STACK`, `WORDMARK_FONT_STACK` in `src/shared/fontStack.ts`
@@ -704,7 +706,7 @@ Keep rationale OUT of this list. `npm run docs:verify` fails when an index line 
 - **How a floating surface looks (popover, menu, hover card, tooltip):** `elevatedSurfaceStyle(theme)`, `getElevatedSurfaceColors(colors)` in `src/renderer/utils/elevatedSurface.ts`
 - **Dropdown/tooltip anchored to a header element:** `useAnchoredMenuPosition(menuRef, anchorRef)` in `src/renderer/hooks/ui/useAnchoredMenuPosition.ts`, rendered via `createPortal(..., document.body)`
 - **A menu that opens on mouse hover AND on click:** `useHoverPopover({ triggerRef, contentRef, hoverEnabled? })` in `src/renderer/hooks/ui/useHoverPopover.ts`
-- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()` and omits `settingsKey`
+- **A pane width the user sets by dragging:** `useResizablePanel()` in `src/renderer/hooks/ui/useResizablePanel.ts`; a pane inside another surface pairs it with `usePersistedPanelWidth()` and omits `settingsKey`; the edge handle is `<PanelResizeHandle>` in `src/renderer/components/ui/PanelResizeHandle.tsx`
 - **A dropdown the user resizes by its bottom edge (never off screen):** `useResizableDropdownHeight()`, `fitDropdownHeight` in `src/renderer/hooks/ui/useResizableDropdownHeight.ts`
 - **Sizing a surface to its longest label:** `widestLabelWidth(labels, opts)`, `estimateLabelWidth()` in `src/renderer/utils/labelWidth.ts`
 - **Remembered textarea height:** `useResizableTextarea()` in `src/renderer/hooks/ui/useResizableTextarea.ts`

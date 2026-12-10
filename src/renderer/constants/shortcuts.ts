@@ -325,12 +325,17 @@ export const DEFAULT_SHORTCUTS = {
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
 	},
-	// Recall (Encore). Shift+/ arrives as '?', which the matcher folds back to '/';
-	// Cmd+/ (help) stays distinct because Shift is matched strictly.
+	// Recall (Encore). Opt+Cmd+A, "A" for all agents: it sits in the same
+	// modifier pair as Opt+Cmd+F, which searches this agent's tabs.
+	//
+	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
+	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
+	// web contents: the keydown reaches neither `before-input-event` nor the
+	// renderer, so the binding was dead on every Mac that kept the default.
 	recall: {
 		id: 'recall',
 		label: 'Recall: Search All Agents',
-		keys: ['Meta', 'Shift', '/'],
+		keys: ['Alt', 'Meta', 'a'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',

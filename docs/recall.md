@@ -14,13 +14,13 @@ It is an Encore Feature and starts **off**. Turn it on from **Settings > Plugins
 
 | Way in          | How                                                         |
 | --------------- | ----------------------------------------------------------- |
-| Shortcut        | `Cmd+Shift+/` (macOS) or `Ctrl+Shift+/` (Windows and Linux) |
+| Shortcut        | `Opt+Cmd+A` (macOS) or `Alt+Ctrl+A` (Windows and Linux)     |
 | Command palette | `Cmd+K`, then **Recall: Search All Agents**                 |
 | Menu            | The hamburger menu, then **Recall**                         |
 | Tab bar         | The magnifying glass, then **Search Messages (all agents)** |
 | CLI             | `maestro-cli open recall`                                   |
 
-`Esc` clears the search box, and a second `Esc` closes Recall. The window remembers its size.
+`Esc` clears the search box, and a second `Esc` closes Recall. The window remembers its size. Drag the inner edge of the filter column or the preview to resize it; each remembers its width, and a double-click on the edge restores the default.
 
 ## What it searches
 
@@ -37,7 +37,7 @@ Click a row to show only that value. Click it again to exclude it, and a third t
 
 ## Results and actions
 
-Results list newest first, with the agent, the tab, who said it and when. The pane on the right shows the whole message with every match marked.
+Results list newest first, with the agent, the tab, who said it and when. The pane on the right shows the whole message, rendered as markdown the way the chat shows it, with every match marked.
 
 | Key                            | Action                     |
 | ------------------------------ | -------------------------- |

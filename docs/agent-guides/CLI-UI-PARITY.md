@@ -806,8 +806,9 @@ entry needs a stated reason, the same way a Covered row needs a verb.
   viewing; there is no result for an agent to read back.
 - **Drag-resized pane sizes and phone composer folds kept in renderer
   localStorage** (the Auto Run document dropdown's height via
-  `useResizableDropdownHeight`, the Document Graph preview width via
-  `usePersistedPanelWidth`, and the phone composer fold in `InputArea` and
+  `useResizableDropdownHeight`, the Document Graph preview width and Recall's
+  facet rail and preview widths via `usePersistedPanelWidth`, and the phone
+  composer fold in `InputArea` and
   `GroupChatInput` via `usePersistedToggle` under `phone.composer.collapsed` and
   `phone.groupChatComposer.collapsed`). Pure per-device view preferences with
   nothing for an agent to act on; the values never reach main, so a verb needs
