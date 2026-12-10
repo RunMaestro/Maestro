@@ -102,6 +102,37 @@ Under **Team Roster**, switch between `Roster | Quadrant | Chemistry` (`<= 32` p
 - **Cost-to-VV Efficiency Quadrant**: declarative React `<svg>` scatter plot (with accessible Table toggle) plotting `VV/$` (falling back to `VV / 1M billable tokens` when priced turn coverage is `< 80%`) against First-Pass Gate Rate (`+95%` Wilson CI) with `sqrt(direct audited VV)` bubble area, `n >= 5` verified run gate + Low-Sample Bench tray, and four archetypes (`Surgical Aces`, `Heavy Lifters`, `Volatile Bargains`, `Retry Burners`).
 - **Writer x Verifier Chemistry Matrix**: cross-family (`Writer != Verifier`) NxN grid (default `<= 16x16` UI with Table toggle) pre-aggregating per-slice costs without retry double-counting, showing early signal at `n >= 3`, ranking at `n >= 5`, and flagging `0%` rejection across `approvedSlices >= 15` as **Rubber-Stamp Alert** (when downstream defect receipts exist) or **Low-Friction / Check Rigor** (when unobserved).
 
+## Model Efficacy
+
+The top-level **Model Efficacy** tab (`Live Stage | Team Roster | Model Efficacy | Watercooler`) makes it effortless to see which AI models excel at which types of work, where they struggle, and which orchestration topology and cross-family verifier pairing perform best.
+
+It runs `$0` locally with zero Crew Desktop `ledger.db` dependency, reading strictly read-only from `$CREW_CONFIG_DIR/telemetry/crew-hq.sqlite` (supporting both legacy 26-column and extended 37-column schemas, with JSON fallbacks `model-runs.json` and `sessions-cache.json`), `$CREW_CONFIG_DIR/model-profiles.json`, and workspace `.local/wave-telemetry.sqlite`.
+
+### Lenses, Controls & Quick Pick
+
+- **Work Domain Lens (Default)**: groups runs by human work discipline mapped naturally to Crew personas (`Software Dev`, `UI / UX`, `Security & QA`, `Architecture & Product`, `Marketing & Comms`, `Research & Strategy`, `Ops & Docs`, plus any custom open-string domains such as `domaincraft-quant`), with `Untagged` pinned rightmost behind a vertical divider when present.
+- **Task Shape Lens**: switchable secondary lens grouping runs by granular `CrewFlashMob` `task_type` slices (`single-slice-bugfix`, `single-slice-feature`, `multi-slice-feature`, `security-audit`, `refactor`, `ux-polish`, `research`, `custom`).
+- **Persistent Toolbar Controls**: toggle `Lens` (`Work Domain | Task Shape`), `Versions` (`Grouped` merges inconsistent version tags with expandable inline breakdowns vs. `Split` showing each version tag separately), time horizon (`1W | 1M | 1Q | 1Y | All`), and the on-demand **Tuning (N)** button opening the **Harness Profile Diff Drawer**.
+- **Collapsible Quick Pick Bar**: select a Work Domain chip and priority (`Quality | Fastest | Value`) to surface a Recommended Worker, Cross-Family Verifier, Suggested Topology, Confidence pill, **Inspect Runs**, and **Diff Profile** shortcuts.
+
+### 5 Model Efficacy Sub-Views
+
+1. **Strengths & Weaknesses** _(Default Hero)_: pairs a declarative Multi-Model 7-Axis **Capability Radar** (overlay up to 3 model silhouettes with distinct dash patterns against the dashed Fleet Average) with a focused **Diverging "Good At vs. Weak At" Bar Chart** (delta vs. Fleet Average) and bottom **Model Capability Cards** featuring inline 7-bar domain profiles and `Good At` / `Weak At` badges. Clicking any capability card focuses that model across the Diverging Chart and Radar.
+2. **By Work Type**: full-width `0 -> 100` dot-strip tracks per Work Domain or Task Shape with Risk (`< 50`) and Strong (`>= 80`) bands, distinct geometric provider shapes (`circle`, `diamond`, `square`, `triangle`, `hex`) for zero color-only encoding, a `Best` / `Caution` leader column, and an interactive **Model Zig-Zag Trace Polyline**.
+3. **Matrix**: dense Model x Work-Type **Heatmap** (`>= 44px` hit targets) with a sortable **Table** toggle, expandable multi-version tag sub-rows when `Versions: Grouped` is active, small-sample visual grammar (`n=0` muted dot, `n=1..2` dashed border + `k/n` fraction + diagonal hatch in colorblind mode, `n=3..4` dotted border, `n>=5` solid border + column leader crown), **`Verified Pass %` default** (never raw check score), and a **`Check Score*` Timeout Guardrail** that marks any cell containing a timeout or failed run with `*` + warning badge and bars solid green styling.
+4. **Efficiency**: declarative SVG **Pareto Frontier** scatter plot (switchable X-axis: `Cost / Pass | VVU / $ | Median Speed | VVU / 1M Tok`, Y-axis `Verified Pass %` or `1st-Pass %`) paired with the **Unpriced & Zero-Pass Bench** tray that quarantines `$0` unpriced harnesses (e.g., local Ollama/MLX or unpriced OAuth runs) and `0%`-pass timed-out models instead of plotting them dishonestly at `$0`.
+5. **Orchestration & Pairings**: inner view switcher across:
+   - **Topology & Slice Size**: dumbbell shootout comparing `Single` vs. `FlashMob-Lean` vs. `FlashMob-Guided` (or `Lean` vs. `Guided` prompt weight) beside a `1-2`, `3-4`, `5+` slice-size degradation grid annotated with each model's active `preferSingleBelowSlices` threshold from `model-profiles.json`.
+   - **Cross-Family Verifiers**: Worker Model Family x Verifier Model Family heatmap with `-- Self N/A` diagonal markers, `RS!` rubber-stamp / correlated blind-spot detection, and a Cross-Family Lift callout.
+   - **Persona Lanes & Volume**: sortable `Crew Persona x Lane x Model Family` table with deterministic persona glyphs plus a bottom **Live Multi-Harness Volume & Cache Savings** strip aggregated from `sessions_cache` with zero raw file paths or session IDs.
+
+### Slide-Over Evidence & Harness Profile Diff Drawers
+
+Press `Escape` to close either slide-over drawer cleanly:
+
+- **Cell Evidence Drawer**: opens from any cell, track dot, or scatter point to show the 3-way outcome breakdown (`1st-Pass` / `Retried Pass` / `Fail-TO`), Wilson 95% CI, Retry Tax readout, Cost/Pass (with `priced/total` count), Median Speed, VVU, and DLP-scrubbed run receipts.
+- **Harness Profile Diff Drawer (`model-profiles.json`)**: shows line-by-line JSON diffs against `$CREW_CONFIG_DIR/model-profiles.json`, supporting evidence and sample sizes (never recommending a `0%`-pass or timed-out topology as a winner), **Copy Patch**, and desktop-only **Apply** with an **Undo** toast.
+
 ## Shift Handoff Standup, Executive Review & Crew Yearbook
 
 - **Shift Handoff / Crew Standup Digest**: renders a `$0` deterministic standup card inside **Director's Notes** (and a standalone drawer in Crew HQ) summarizing completed efforts, open `[CREW-PUSHBACK]` items, audited VV delta, watchdog flags, and queued next-up slices. Optional **Polish (AI)** runs fail-closed via `groomContext({ requireDisabledTools: true, disableTools: true, projectRoot: emptyIsolatedTmpDir })` with closing-tag-escaped `<untrusted_event_data>` and DLP scrubbing.
@@ -141,9 +172,9 @@ The **Watercooler** tab adds lightweight, work-safe studio personality strictly 
 
 Maestro Crew enforces five non-negotiable security and privacy floors:
 
-- **Read-Only Crew WAL Access**: opens optional `ledger.db` strictly `{ readonly: true, fileMustExist: true, timeout: 1500 }` with `PRAGMA query_only = ON` and `PRAGMA temp_store = MEMORY`, rejects symlinked DBs and `-wal`/`-shm` sidecars, never checkpoints or unlinks sidecars, and closes handles synchronously on disable.
-- **Workspace Scoping & Enclave Wall**: defaults to **Current Workspace** (`All Workspaces` requires explicit opt-in). Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `itar`, `cui`, `fedramp`, `airgap`, `govcloud`, `regulated_custom`, or any non-empty `enclave_id`) are strictly isolated from commercial rollups. `workspace_root_canonical` is never selected or emitted in any IPC/CLI DTO.
-- **Desktop-Only Trust Boundaries & Agent Mutation Floor**: path overrides (`configDirOverride`, `reposDirOverride`) and installer channels (`setupPreview`, `setupInstall`, `setupUpdate`, `setupCancel`) are strictly desktop-only; external child processes (installer, reward reinforcement, CLI bridges) run with `shell: false` and strictly allowlisted environments. Agent-spawned CLI callers are refused across mutation, setup, settings, and roster actions (both over the WebSocket bridge and in offline CLI mode).
+- **Read-Only Crew WAL Access**: opens optional `ledger.db` and `$CREW_CONFIG_DIR/telemetry/crew-hq.sqlite` strictly `{ readonly: true, fileMustExist: true, timeout: 1500 }` with `PRAGMA query_only = ON`, `PRAGMA temp_store = MEMORY`, and bounded `LIMIT` queries, rejects symlinked DBs and `-wal`/`-shm` sidecars, never checkpoints or unlinks sidecars, and closes handles synchronously on disable.
+- **Workspace Scoping & Enclave Wall**: defaults to **Current Workspace** (`All Workspaces` requires explicit opt-in, displaying the verbatim Enclave Notice whenever `All Workspaces` is selected). Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `itar`, `cui`, `fedramp`, `airgap`, `govcloud`, `regulated_custom`, or any non-empty `enclave_id`) are strictly isolated from commercial rollups. `workspace_root_canonical` is never selected or emitted in any IPC/CLI DTO.
+- **Desktop-Only Trust Boundaries & Agent Mutation Floor**: path overrides (`configDirOverride`, `reposDirOverride`), installer channels (`setupPreview`, `setupInstall`, `setupUpdate`, `setupCancel`), and harness profile writes (`crew:model-profile-update`, `crew:model-profile-reset`) are strictly desktop-only (`markDesktopOnlyChannel`, absent from web-desktop `bridgeDenyList`, and written atomically to `$CREW_CONFIG_DIR/model-profiles.json` with `O_NOFOLLOW`, `0o600` POSIX permissions, and strict allowlist validation). External child processes (installer, reward reinforcement, CLI bridges) run with `shell: false` and strictly allowlisted environments. Agent-spawned CLI callers are refused (`403 / POLICY_DENIED`) across mutation, setup, settings, roster, and harness profile actions (both over the WebSocket bridge and in offline CLI mode).
 - **Shared DLP Redaction & `--sanitized` Share Cards**: every IPC response, CLI output, banter line, spotlight, standup, federation mirror, and export passes through Crew's DLP scrubber (stripping cloud keys, GitHub/Anthropic tokens, Luhn-valid payment cards, SSNs, emails, `CUI//`, `PHI:`, `ITAR` markers, and raw user home paths). Enabling **Sanitized Share Mode** (or `--sanitized`) replaces project labels with deterministic codenames (`Project-Cobalt`, `Project-Cedar`, etc.) and stamps exports with `REDACTION VERIFIED`.
 - **Chaos Drill Self-Test**: run **Run Chaos Drill** in **Settings -> Encore -> Maestro Crew** (or `maestro-cli crew chaos-drill`) to execute an ephemeral in-memory/temp-dir adversarial suite verifying WAL read-only isolation, symlink rejection, DLP scrubbing, XSS neutralization, and zero-tool prompt-injection fencing (`BULLETPROOF` or `FAULT` receipt).
 
@@ -277,4 +308,31 @@ maestro-cli crew status --remote studio-mac --json
 maestro-cli crew packs list --json
 maestro-cli crew packs opt-in com.community.arcade/retro --json
 maestro-cli crew packs opt-out com.community.arcade/retro --json
+```
+
+### Model Efficacy & Harness Profiles
+
+`profile-set` and `profile-reset` are strictly desktop/human-CLI-only: web-desktop clients are refused (`CliOnlyAction`), and agent-spawned CLI callers are refused fail-closed (`403 / POLICY_DENIED`) both over the WebSocket bridge and in offline CLI mode.
+
+```bash
+# Inspect $0 local Model Efficacy summary (Work Domain lens by default, or --lens taskShape)
+maestro-cli crew models
+maestro-cli crew models summary --lens domain --horizon all --json
+maestro-cli crew models summary --lens taskShape --horizon 1m --split-versions --all-workspaces --json
+
+# Atomically update a harness tuning override in $CREW_CONFIG_DIR/model-profiles.json (human CLI only)
+maestro-cli crew models profile-set claude-sonnet-4-6 \
+  --prompt-weight lean \
+  --prefer-single-below 3 \
+  --board-ceremony minimal \
+  --mcp-tools minimal \
+  --verifier-ratio 4 \
+  --preferred-verifier openai \
+  --max-slices 6 \
+  --effort high \
+  --custom-guidance "Keep slices disjoint and verify cross-family" \
+  --json
+
+# Atomically remove a custom harness tuning override (human CLI only)
+maestro-cli crew models profile-reset claude-sonnet-4-6 --json
 ```
