@@ -1067,8 +1067,8 @@ export const LogItem = memo(
 								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
 								title={
 									markdownEditMode
-										? `Show formatted (${formatShortcutKeys(['Meta', 'e'])})`
-										: `Show plain text (${formatShortcutKeys(['Meta', 'e'])})`
+										? `Show formatted in all chats (${formatShortcutKeys(['Meta', 'e'])})`
+										: `Show plain text in all chats (${formatShortcutKeys(['Meta', 'e'])})`
 								}
 							>
 								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}

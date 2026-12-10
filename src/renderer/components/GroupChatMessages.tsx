@@ -667,8 +667,8 @@ export const GroupChatMessages = memo(
 													}}
 													title={
 														markdownEditMode
-															? `Show formatted (${formatShortcutKeys(['Meta', 'e'])})`
-															: `Show plain text (${formatShortcutKeys(['Meta', 'e'])})`
+															? `Show formatted in all chats (${formatShortcutKeys(['Meta', 'e'])})`
+															: `Show plain text in all chats (${formatShortcutKeys(['Meta', 'e'])})`
 													}
 												>
 													{markdownEditMode ? (

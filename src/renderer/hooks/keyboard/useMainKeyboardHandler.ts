@@ -38,6 +38,7 @@ import { editClipboardImage } from '../../components/ImageAnnotator/editClipboar
 import { FORCED_PARALLEL_SEND_EVENT } from '../input/useInputKeyDown';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
+import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
 
 /**
  * Open the floating media player on whatever it should be showing.
@@ -1149,7 +1150,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (!isInAutoRunPanel && !isAutoRunLocked) {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
-					ctx.setChatRawTextMode(!ctx.chatRawTextMode);
+					toggleChatRawTextMode();
 					trackShortcut('toggleMarkdownMode');
 				}
 			} else if (ctx.isShortcut(e, 'openBatchRunner')) {
