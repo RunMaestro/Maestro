@@ -386,13 +386,12 @@ Numbered out of document order like #41: found while back-merging main into rc o
 - **REMOVE:** 4 local copies plus reconcile the 2 canonical sources into 1
 - **Estimated savings:** ~40 lines
 
-### 32. stripAnsi Duplication (2 definitions)
+### 32. stripAnsi Duplication (RESOLVED on `refactor/strip-ansi-wrapper`)
 
 - **Evidence:** SCAN-FORMATTERS.md, "stripAnsi definitions"
-- **Count:** 2 definitions: `main/utils/stripAnsi.ts:47` and `shared/stringUtils.ts:36` (same functionality, different names)
-- **KEEP:** `shared/stringUtils.ts:36` (more discoverable location)
-- **REMOVE:** `main/utils/stripAnsi.ts` (or redirect as re-export)
-- **Estimated savings:** ~30 lines
+- **RESOLVED (branch `refactor/strip-ansi-wrapper`):** Removed the main-process `stripAnsi` wrapper and its test file (all 12 cases already covered in `src/__tests__/shared/stringUtils.test.ts`). Migrated the 4 main-process callers (`claude-slash-command-probe.ts`, `model-discovery.ts`, `probeRemoteMaestroP.ts`, `ipc/handlers/agents.ts`) to import `stripAnsiCodes` directly from `src/shared/stringUtils.ts`, and dropped the pass-through mock in `agents.test.ts`.
+- **KEEP:** `src/shared/stringUtils.ts` (`stripAnsiCodes`)
+- **Estimated savings:** ~30 lines (realized)
 
 ### 33. formatFileSize (pending #2286, merged into main, not yet on rc)
 
