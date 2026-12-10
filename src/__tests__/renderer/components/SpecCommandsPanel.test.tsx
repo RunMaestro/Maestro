@@ -4,24 +4,33 @@ import {
 	SpecCommandsPanel,
 	SPECKIT_PANEL_CONFIG,
 	OPENSPEC_PANEL_CONFIG,
+	BMAD_PANEL_CONFIG,
 	type SpecCommandsPanelConfig,
 } from '../../../renderer/components/SpecCommandsPanel';
 import { openUrl } from '../../../renderer/utils/openUrl';
+import { captureException } from '../../../renderer/utils/sentry';
 import { mockTheme } from '../../helpers/mockTheme';
 
 vi.mock('../../../renderer/utils/openUrl', () => ({
 	openUrl: vi.fn(),
 }));
 
+vi.mock('../../../renderer/utils/sentry', () => ({
+	captureException: vi.fn(),
+}));
+
+type CommandNamespace = 'speckit' | 'openspec' | 'bmad';
+
 interface ProviderCase {
 	name: string;
 	config: SpecCommandsPanelConfig;
-	namespace: 'speckit' | 'openspec';
-	otherNamespace: 'speckit' | 'openspec';
+	namespace: CommandNamespace;
+	otherNamespaces: CommandNamespace[];
 	commandSlash: string;
 	expectedTitle: string;
 	expectedRepoLabel: string;
 	expectedRepoUrl: string;
+	updatesFrozen?: boolean;
 }
 
 const PROVIDER_CASES: ProviderCase[] = [
@@ -29,7 +38,7 @@ const PROVIDER_CASES: ProviderCase[] = [
 		name: 'SpecKit',
 		config: SPECKIT_PANEL_CONFIG,
 		namespace: 'speckit',
-		otherNamespace: 'openspec',
+		otherNamespaces: ['openspec', 'bmad'],
 		commandSlash: '/speckit.plan',
 		expectedTitle: 'Spec Kit Commands',
 		expectedRepoLabel: 'github/spec-kit',
@@ -39,11 +48,22 @@ const PROVIDER_CASES: ProviderCase[] = [
 		name: 'OpenSpec',
 		config: OPENSPEC_PANEL_CONFIG,
 		namespace: 'openspec',
-		otherNamespace: 'speckit',
+		otherNamespaces: ['speckit', 'bmad'],
 		commandSlash: '/openspec.proposal',
 		expectedTitle: 'OpenSpec Commands',
 		expectedRepoLabel: 'Fission-AI/OpenSpec',
 		expectedRepoUrl: 'https://github.com/Fission-AI/OpenSpec',
+	},
+	{
+		name: 'BMAD',
+		config: BMAD_PANEL_CONFIG,
+		namespace: 'bmad',
+		otherNamespaces: ['speckit', 'openspec'],
+		commandSlash: '/bmad-bmm-create-prd',
+		expectedTitle: 'BMAD Commands',
+		expectedRepoLabel: 'bmad-code-org/BMAD-METHOD',
+		expectedRepoUrl: 'https://github.com/bmad-code-org/BMAD-METHOD',
+		updatesFrozen: true,
 	},
 ];
 
@@ -94,6 +114,7 @@ describe('SpecCommandsPanel', () => {
 		vi.clearAllMocks();
 		window.maestro.speckit = createProviderMock('speckit', '/speckit.plan');
 		window.maestro.openspec = createProviderMock('openspec', '/openspec.proposal');
+		window.maestro.bmad = createProviderMock('bmad', '/bmad-bmm-create-prd');
 	});
 
 	it.each(PROVIDER_CASES)(
@@ -101,11 +122,12 @@ describe('SpecCommandsPanel', () => {
 		async ({
 			config,
 			namespace,
-			otherNamespace,
+			otherNamespaces,
 			commandSlash,
 			expectedTitle,
 			expectedRepoLabel,
 			expectedRepoUrl,
+			updatesFrozen,
 		}) => {
 			render(
 				<SpecCommandsPanel
@@ -126,8 +148,19 @@ describe('SpecCommandsPanel', () => {
 			expect(screen.getByText(expectedTitle)).toBeTruthy();
 			expect(window.maestro[namespace].getPrompts).toHaveBeenCalledTimes(1);
 			expect(window.maestro[namespace].getMetadata).toHaveBeenCalledTimes(1);
-			expect(window.maestro[otherNamespace].getPrompts).not.toHaveBeenCalled();
-			expect(window.maestro[otherNamespace].getMetadata).not.toHaveBeenCalled();
+			for (const otherNamespace of otherNamespaces) {
+				expect(window.maestro[otherNamespace].getPrompts).not.toHaveBeenCalled();
+				expect(window.maestro[otherNamespace].getMetadata).not.toHaveBeenCalled();
+			}
+
+			if (updatesFrozen) {
+				expect(screen.getByText('Frozen')).toBeTruthy();
+				expect(screen.getByTitle('BMAD updates are intentionally disabled')).toBeTruthy();
+				expect(screen.queryByText('Check for Updates')).toBeNull();
+			} else {
+				expect(screen.getByText('Check for Updates')).toBeTruthy();
+				expect(screen.queryByText('Frozen')).toBeNull();
+			}
 
 			fireEvent.click(screen.getByText(expectedRepoLabel));
 			expect(openUrl).toHaveBeenCalledWith(expectedRepoUrl);
@@ -136,7 +169,7 @@ describe('SpecCommandsPanel', () => {
 
 	it.each(PROVIDER_CASES)(
 		'edits and saves a $name prompt to its own IPC namespace',
-		async ({ config, namespace, otherNamespace, commandSlash }) => {
+		async ({ config, namespace, otherNamespaces, commandSlash }) => {
 			render(
 				<SpecCommandsPanel
 					theme={mockTheme}
@@ -170,7 +203,9 @@ describe('SpecCommandsPanel', () => {
 				},
 				{ interval: 5 }
 			);
-			expect(window.maestro[otherNamespace].savePrompt).not.toHaveBeenCalled();
+			for (const otherNamespace of otherNamespaces) {
+				expect(window.maestro[otherNamespace].savePrompt).not.toHaveBeenCalled();
+			}
 			expect(screen.getByText(updatedPrompt)).toBeTruthy();
 		}
 	);
@@ -203,5 +238,58 @@ describe('SpecCommandsPanel', () => {
 		);
 		expect(window.maestro.openspec.resetPrompt).not.toHaveBeenCalled();
 		expect(screen.getByText('Bundled default speckit prompt')).toBeTruthy();
+	});
+
+	it('reports unexpected load failures to Sentry', async () => {
+		const loadError = new Error('Unexpected IPC failure');
+		window.maestro.bmad.getPrompts = vi.fn().mockRejectedValue(loadError);
+
+		render(
+			<SpecCommandsPanel
+				theme={mockTheme}
+				enabled={true}
+				onEnabledChange={vi.fn()}
+				config={BMAD_PANEL_CONFIG}
+			/>
+		);
+
+		await waitFor(
+			() => {
+				expect(captureException).toHaveBeenCalledWith(loadError, {
+					extra: { context: 'BMAD commands panel: load' },
+				});
+			},
+			{ interval: 5 }
+		);
+	});
+
+	it('does not report refresh failures to Sentry', async () => {
+		window.maestro.speckit.refresh = vi.fn().mockRejectedValue(new Error('GitHub unreachable'));
+
+		render(
+			<SpecCommandsPanel
+				theme={mockTheme}
+				enabled={true}
+				onEnabledChange={vi.fn()}
+				config={SPECKIT_PANEL_CONFIG}
+			/>
+		);
+
+		await waitFor(
+			() => {
+				expect(screen.getByText('/speckit.plan')).toBeTruthy();
+			},
+			{ interval: 5 }
+		);
+
+		fireEvent.click(screen.getByText('Check for Updates'));
+
+		await waitFor(
+			() => {
+				expect(window.maestro.speckit.refresh).toHaveBeenCalledTimes(1);
+			},
+			{ interval: 5 }
+		);
+		expect(captureException).not.toHaveBeenCalled();
 	});
 });
