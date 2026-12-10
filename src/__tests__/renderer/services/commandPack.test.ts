@@ -3,7 +3,7 @@
  * (SpecKit, OpenSpec, BMAD).
  */
 
-import { describe, test, expect, vi, beforeEach } from 'vitest';
+import { describe, test, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import {
 	getSpeckitCommands,
@@ -60,6 +60,10 @@ describe.each(PACKS)(
 				[namespace]: mockApi,
 			};
 			vi.spyOn(logger, 'error').mockImplementation(() => {});
+		});
+
+		afterEach(() => {
+			vi.restoreAllMocks();
 		});
 
 		test('returns commands, metadata, and single command on success', async () => {
