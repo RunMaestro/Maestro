@@ -460,6 +460,14 @@ const ARROW_DOWN = '\x1b[B';
 // ceiling; callers pass `readyTimeoutMs` to raise it.
 export const READY_TAP_INTERVAL_MS = 1500;
 export const READY_MAX_TAPS = 3;
+// How long after the driver answers a held dialog the blind tap stays silent.
+// Answering one dialog can reveal the next (claude 2.1.341 follows the
+// account-switch dialog with a copy confirmation whose selector starts on
+// "Go Back"), and a tap that lands in that window confirms the new dialog's
+// default before its rule has read it. One full tap interval means the tick
+// right after an answer never taps; the next one may, if ready still has not
+// fired. Fresh runs only: resumed runs never tap at all (see tryUnblockTap).
+export const DIALOG_ANSWER_TAP_QUIET_MS = READY_TAP_INTERVAL_MS;
 export const READY_TIMEOUT_MS = 8000;
 
 export type TuiDriverEvent =
@@ -536,6 +544,8 @@ export class TuiDriver extends EventEmitter {
 	/** send()'s pending submit taps; see cancelSubmitRetries(). */
 	private submitTapTimers: Array<ReturnType<typeof setTimeout>> = [];
 	private tapsSent = 0;
+	/** Date.now() when confirmHeldDialog last answered a dialog; see DIALOG_ANSWER_TAP_QUIET_MS. */
+	private lastDialogAnswerAt: number | null = null;
 	private tapTimer: ReturnType<typeof setInterval> | null = null;
 	private readyTimeoutTimer: ReturnType<typeof setTimeout> | null = null;
 	/** See RESUME_READY_QUIET_MS. */
@@ -636,6 +646,21 @@ export class TuiDriver extends EventEmitter {
 		// not know, and an Enter would end the run with nothing to say why (claude
 		// 2.1.326's add-dir prompt did exactly that). Stop and name it instead.
 		if (this.blockRefusingDialog(false)) return false;
+		// A resumed run never taps blind. Every dialog claude shows on a resume
+		// (workspace trust, add-dir, account switch and its copy confirmation) is
+		// answered by a rule, so an unexplained hold is a dialog no rule knows: it
+		// must stay on screen and end the run as ready-timeout, which is what makes
+		// the harness rules pack get re-checked, rather than have its default
+		// confirmed by a guess.
+		if (this.resumed) return false;
+		// A fresh run keeps the fallback, but not right after a dialog answer: the
+		// screen may already show the next dialog, which its rule has not read yet.
+		if (
+			this.lastDialogAnswerAt !== null &&
+			Date.now() - this.lastDialogAnswerAt < DIALOG_ANSWER_TAP_QUIET_MS
+		) {
+			return false;
+		}
 		try {
 			this.ptyProcess?.write('\r');
 		} catch {
@@ -875,6 +900,7 @@ export class TuiDriver extends EventEmitter {
 			return;
 		}
 		selection.confirmed = true;
+		this.lastDialogAnswerAt = Date.now();
 		// The dialog's own `❯` must not satisfy READY_REGEX afterward, and its
 		// heading must not read as the next held dialog.
 		this.rollingBuffer = '';
