@@ -9,6 +9,7 @@
 
 import { describe, expect, it } from 'vitest';
 import {
+	canvasMaxDepth,
 	formatNeighborDepth,
 	NEIGHBOR_DEPTH_ALL,
 	NEIGHBOR_DEPTH_MAX,
@@ -50,5 +51,22 @@ describe('formatNeighborDepth', () => {
 	it('names the sentinel rather than printing 0', () => {
 		expect(formatNeighborDepth(NEIGHBOR_DEPTH_ALL)).toBe('All');
 		expect(formatNeighborDepth(3)).toBe('3');
+	});
+});
+
+describe('canvasMaxDepth', () => {
+	it('passes a numbered depth through', () => {
+		expect(canvasMaxDepth(1, 40)).toBe(1);
+		expect(canvasMaxDepth(NEIGHBOR_DEPTH_MAX, 40)).toBe(NEIGHBOR_DEPTH_MAX);
+	});
+
+	it('turns All into a finite bound no document can sit beyond', () => {
+		// Was `depth || 2`, which drew All as two levels.
+		expect(canvasMaxDepth(NEIGHBOR_DEPTH_ALL, 40)).toBe(40);
+		expect(Number.isFinite(canvasMaxDepth(NEIGHBOR_DEPTH_ALL, 40))).toBe(true);
+	});
+
+	it('never returns zero for an empty graph', () => {
+		expect(canvasMaxDepth(NEIGHBOR_DEPTH_ALL, 0)).toBe(1);
 	});
 });

@@ -40,6 +40,8 @@ vi.mock('../../../../renderer/components/DocumentGraph/graphDataBuilder', () => 
 		backlinksLoading: false,
 		startBacklinkScan: vi.fn().mockReturnValue(() => {}),
 	}),
+	// Not a collection document: the view builds in plain focus mode.
+	loadGraphCollection: vi.fn().mockResolvedValue(null),
 	isDocumentNode: (data: any) => data?.nodeType === 'document',
 	isExternalLinkNode: (data: any) => data?.nodeType === 'external',
 }));
