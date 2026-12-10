@@ -111,6 +111,8 @@ The AI Overview renders the same synopsis two ways, switchable with the **Rich /
 
 You can set which mode opens by default in **Settings > Plugins > Director's Notes**; the in-tab toggle overrides it for the current session.
 
+When [Maestro Crew](./crew) is enabled, Rich Mode also renders a `$0` deterministic **Crew Shift Handoff (Standup)** card summarizing recent Crew efforts, audited VV delta, watchdog flags, and open `[CREW-PUSHBACK]` items with one-click **Open in Crew HQ** navigation.
+
 #### Jumping between sections
 
 Both reading modes carry the same table of contents as the Markdown file preview, in the same place (the round button at the bottom right) with the same behavior:

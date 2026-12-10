@@ -74,6 +74,7 @@ The two system-wide hotkeys cannot share a combo. If you set one to the other's 
 | Director's Notes              | `Cmd+Shift+O`           | `Ctrl+Shift+O`            |
 | Maestro Cue                   | `Opt+Q`                 | `Alt+Q`                   |
 | Computer History              | `Ctrl+Cmd+H`            | `Ctrl+Win+H`              |
+| Maestro Crew HQ               | `Ctrl+Cmd+C`            | `Ctrl+Win+C`              |
 | Show/Hide Concerto Stage      | `Opt+Cmd+C`             | `Alt+Ctrl+C`              |
 | Show/Hide All Cadenzas        | `Opt+Cmd+Shift+C`       | `Alt+Ctrl+Shift+C`        |
 | Show/Hide Throughput Gauge    | `Opt+Cmd+Shift+T`       | `Alt+Ctrl+Shift+T`        |
@@ -90,6 +91,12 @@ replace each other rather than stacking, and their hotkeys stay live while one
 of them is up. Press `Opt+Cmd+U` from Director's Notes to land on the Usage
 Dashboard, then `Cmd+Shift+O` to go straight back. This holds for a rebound
 surface too, so a chord you chose yourself behaves the same as the default.
+
+When [Maestro Crew](./crew) is enabled in **Settings > Plugins**, `Ctrl+Cmd+C`
+(`Ctrl+Win+C` on Windows/Linux) toggles Crew HQ without intercepting copy
+(`Cmd+C` / `Ctrl+C`); **Crew: Open Team Dossiers** and **Crew: Dock / Float Live
+Stage** ship unbound and can be bound in **Settings > Shortcuts** or invoked
+from Quick Actions (`Cmd+K` / `Ctrl+K`).
 
 ## Panel Shortcuts
 

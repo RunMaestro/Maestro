@@ -29,11 +29,11 @@ The probe inspects:
 If anything is missing, Maestro lists every missing component and offers:
 
 - **One-Click Install** (or **Install Missing Components**): streams live phased progress (`Checking -> Downloading CrewFlashMob -> Installing Personas -> Configuring Harnesses -> Validating`) with a bounded log drawer and a **Cancel** button.
-- **Customize & Preview**: pick a persona preset (`All 15 Personas (Default)`, `Founding 5`, `Executive`, `Build`, `Ops`, `Growth`, or `Custom`), choose target harnesses, toggle **Antigravity 1x skills-only** (default on), and click **Preview Plan (`--dry-run`)** to inspect exact targets before touching disk.
-- **Verified Ready Receipt**: once installation finishes, Maestro automatically runs `crew-flashmob doctor --json`, `crew-flashmob status --json`, a deterministic `crew-flashmob plan --json --dry-run` smoke check, and Maestro's `chaos-drill`, then collapses the setup card into a compact green **Crew Ready** receipt with **Re-validate** and **Update Crew** actions.
+- **Customize & Preview**: pick a persona preset from `CREW_SETUP_PRESETS` (`all` / `All 15 Personas (Default)`, `founding-5` / `Founding 5`, `executive` / `Executive`, `build` / `Build`, `ops` / `Ops`, `growth` / `Growth`, or `custom` / `Custom`), choose target harnesses, toggle **Antigravity 1x skills-only** (`skills` default vs. explicit `agents`), and click **Preview Plan (`--dry-run`)** to inspect exact targets before touching disk.
+- **Verified Ready Receipt**: once installation finishes, Maestro automatically runs `crew-flashmob doctor --json`, `crew-flashmob status --json`, a deterministic `crew-flashmob plan --json --dry-run` smoke check, and Maestro's `chaos-drill`, then collapses the setup card into a compact green **Crew Ready** receipt with **Re-validate** and **Update Crew** actions (plus a recoverable **Hide** / **Show Setup** toggle).
 
 <Note>
-All installer commands run directly via host-owned `execFile` with `shell: false`, fixed `argv` arrays, scrubbed child environments, a hardcoded HTTPS origin allowlist (`https://github.com/openasocket/CrewFlashMob.git`), symlink-safe `--repos-dir` validation, and a single-flight mutex. Maestro never pipes remote scripts into a shell.
+All installer commands run directly via host-owned `execFile` with `shell: false`, fixed `argv` arrays, strict runtime allowlist validation (`validateCrewSetupPreset` / `validateCrewAntigravityMode`), a strictly allowlisted child environment, a hardcoded HTTPS origin allowlist (`https://github.com/openasocket/CrewFlashMob.git`), full-segment symlink-safe `--repos-dir` validation, and a single-flight mutex. Setup mutation/preview IPC channels (`setupPreview`, `setupInstall`, `setupUpdate`, `setupCancel`) and path overrides (`configDirOverride`, `reposDirOverride`) are strictly desktop-only and refused from web-desktop or agent-spawned CLI callers. Maestro never pipes remote scripts into a shell.
 </Note>
 
 ## Opening & Closing Crew HQ
@@ -58,7 +58,7 @@ The **Live Stage** tab gives you an operational view of active and recent Crew F
   - **Atelier Drafting Table**: architectural cutting mat where the Coordinator shears the master brief into color-banded slice tickets dispatched to specialist drafting desks, verified under an optical loupe, and stamped onto the shipping pedestal.
   - **Pneumatic Switchboard**: Braun-inspired dispatch console with a rotary huddle drum, vacuum tubes routing work capsules to specialist workbays, an optical verification gate with a red-ink divert loop on pushback, and a mechanical Solari split-flap status board.
   - **Living Score & Ribbon Loom**: musical staff view mapping each persona to a colored stave with chronological beat noteheads, handoff slur arcs, `D.C. al Revise` pushback loops, an expandable `Tacet / Bench` rail for `> 8` personas, and a `Recent 30 | All` window toggle for long runs.
-  - **Crew Studio Diorama**: mathematically projected 2:1 isometric studio (`isoProject`, painter's-algorithm depth sorting, orthogonal Manhattan floor rails, clipped desk lamp cones, elevated pushback arcs, and flush-stacked mosaic cubes on the Assembly Pedestal) with non-overlapping floor presets (`Solo`, `Boutique 2x2`, `Full Atelier`, plus an upper **Mezzanine Bench** when `N > 8` so foreground stations stay capped at `<= 9`).
+  - **Crew Studio Diorama**: mathematically projected 2:1 isometric studio (`isoProject`, painter's-algorithm depth sorting, orthogonal Manhattan floor rails, clipped desk lamp cones, elevated pushback arcs, and flush-stacked mosaic cubes on the Assembly Pedestal) with a **Coordinator Idea Cloud** (thought dots + active prompt/task brief clear of the Task Monolith and `?!` revision callout), collision-free desk sub-slice breakout stacks, isometric floor zone labels (`PLANNING · HUDDLE PLAZA`, `WORKSHOP · EXECUTING`, east verification/shipping zone), a top-most Layer 5 HUD **Stage Banner** (`1 PLAN > 2 WORK > 3 VERIFY/SHIPPED`) and **Mezzanine Bench** (`N > 8` so foreground stations stay capped at `<= 9`), non-overlapping floor presets (`Solo`, `Boutique 2x2`, `Full Atelier`), and an interactive per-prompt run selector to scrub individual user prompts from live Maestro sessions.
 - **Segmented Progress Bar & Audit Health Pills**: breaks down per-slice completion with an inline expand drawer, elapsed time, token burn, live 3-gate CrewFlashMob audit pills (`Disjoint Ownership`, `1:4 Verified`, `Idempotent Board`), and a Breach & Gate Ledger badge (`BULLETPROOF`, `FAULT`, or `UNVERIFIED`).
 - **Dual-View Deterministic UML Diagram**: rendered strictly as declarative 5-layer React JSX `<svg>` (zero `dangerouslySetInnerHTML` or loose HTML injection). Switch between:
   - **Sequence View**: chronological lifelines and wire-envelope handoffs (`[RAINMAKER-TASK]`, `[PROPELLERHEAD-SPEC]`, `[EDGELORD-REPORT]`, `[CREW-PUSHBACK]`).
@@ -82,7 +82,7 @@ The **Live Stage** tab gives you an operational view of active and recent Crew F
 
 The **Team Roster** tab lists all 15 built-in public Crew personas plus any local `$CREW_CONFIG_DIR/registry/personas/*.json` or plugin drop-ins. Filter by squad (`All | Governance | Core Build | Ops | Growth`), search by name or role, toggle grid or table views, and **Hire** or **Bench** personas with one click.
 
-Clicking any persona opens its **Agent Dossier**, which fuses Crew's strictly read-only `ledger.db` (Tier A), workspace FlashMob boards and wave telemetry (Tier B), and Maestro's local `stats.db` (Tier C) with hierarchical deduplication so tokens and cost are never double-counted.
+Clicking any persona opens its **Agent Dossier**, which works completely standalone with zero Crew Desktop dependency by computing honest audited VV, spotlights, standup digests, and Diorama choreography directly from Maestro live sessions, workspace FlashMob boards and wave telemetry (Tier B), public Crew repos, and local `stats.db` / `crew-cache.sqlite` (Tier C). When an optional Crew Desktop `ledger.db` (Tier A) is present on disk, Maestro fuses it strictly read-only with hierarchical deduplication so tokens and cost are never double-counted.
 
 ### Audited KPI Strip (`INV-14` Honest Verified Value)
 
@@ -133,15 +133,17 @@ Every Dossier includes a **Most Important Contribution Spotlight** across five t
 The **Watercooler** tab adds lightweight, work-safe studio personality strictly isolated from audited VV (`INV-CREW-FUN-01`):
 
 - **Banter Level**: `Off | Playful | Unhinged-Lite` (configurable globally or per persona; `$0` deterministic templates by default; automatically suppressed during active errors or `[CREW-PUSHBACK]` decisions).
-- **Playful Interactions**: **Desk Poke / Vibe Check**, **Roast My Diff / Roast a Teammate**, **Mock 1-on-1 PIP Card**, **Coffee Run / Pep Talk**, and **Manager Stamp & Kudos** (`MVP`, `Needs Coffee`, `On Watch`, `Promoted` + sticky note).
+- **Playful Interactions**: **Desk Poke / Vibe Check**, **Roast My Diff / Roast a Teammate**, **Mock 1-on-1 PIP Card**, **Coffee Run / Pep Talk**, and **Manager Stamp & Kudos** (`MVP`, `Needs Coffee`, `On Watch`, `Promoted` + sticky note and optional linked task).
+- **Reward Reinforcement Bridge**: when a Manager Award / Kudos is linked to a task, Maestro forwards a non-blocking reinforcement signal to the persona's existing local self-learning engine (`<reposDir>/<Persona>/hooks/memory.js` GRPO + `verified-human` memory, or `engine/memory.js` enclave pin for security personas) without ever mutating VV, CIS, or audited run metrics (`INV-CREW-FUN-01`). Reinforcement runs inside an async isolated `node` child process (`execFile`, `shell: false`, `4s` timeout) with a strictly allowlisted child environment, full-segment symlink containment (`validateSafeReposDir`), `O_NOFOLLOW` + SHA-256 TOCTOU digest verification before loading the persona module, and DLP-scrubbed receipts. If local Crew repos are absent, awards still succeed and report `not_installed`.
 - Every Watercooler card and Manager Kudos entry carries a **Non-VV** badge and is excluded from executive dossier exports unless you explicitly pass `--include-banter`.
 
 ## Security, Privacy, `--sanitized` Share Cards & `chaos-drill`
 
 Maestro Crew enforces five non-negotiable security and privacy floors:
 
-- **Read-Only Crew WAL Access**: opens `ledger.db` strictly `{ readonly: true, fileMustExist: true, timeout: 1500 }` with `PRAGMA query_only = ON` and `PRAGMA temp_store = MEMORY`, rejects symlinked DBs and `-wal`/`-shm` sidecars, never checkpoints or unlinks sidecars, and closes handles synchronously on disable.
-- **Workspace Scoping & Enclave Wall**: defaults to **Current Workspace** (`All Workspaces` requires explicit opt-in). Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `regulated_custom`) are strictly isolated from commercial rollups. `workspace_root_canonical` is never selected or emitted in any IPC/CLI DTO.
+- **Read-Only Crew WAL Access**: opens optional `ledger.db` strictly `{ readonly: true, fileMustExist: true, timeout: 1500 }` with `PRAGMA query_only = ON` and `PRAGMA temp_store = MEMORY`, rejects symlinked DBs and `-wal`/`-shm` sidecars, never checkpoints or unlinks sidecars, and closes handles synchronously on disable.
+- **Workspace Scoping & Enclave Wall**: defaults to **Current Workspace** (`All Workspaces` requires explicit opt-in). Regulated team compartments (`hipaa`, `cmmc`, `finsec`, `itar`, `cui`, `fedramp`, `airgap`, `govcloud`, `regulated_custom`, or any non-empty `enclave_id`) are strictly isolated from commercial rollups. `workspace_root_canonical` is never selected or emitted in any IPC/CLI DTO.
+- **Desktop-Only Trust Boundaries & Agent Mutation Floor**: path overrides (`configDirOverride`, `reposDirOverride`) and installer channels (`setupPreview`, `setupInstall`, `setupUpdate`, `setupCancel`) are strictly desktop-only; external child processes (installer, reward reinforcement, CLI bridges) run with `shell: false` and strictly allowlisted environments. Agent-spawned CLI callers are refused across mutation, setup, settings, and roster actions (both over the WebSocket bridge and in offline CLI mode).
 - **Shared DLP Redaction & `--sanitized` Share Cards**: every IPC response, CLI output, banter line, spotlight, standup, federation mirror, and export passes through Crew's DLP scrubber (stripping cloud keys, GitHub/Anthropic tokens, Luhn-valid payment cards, SSNs, emails, `CUI//`, `PHI:`, `ITAR` markers, and raw user home paths). Enabling **Sanitized Share Mode** (or `--sanitized`) replaces project labels with deterministic codenames (`Project-Cobalt`, `Project-Cedar`, etc.) and stamps exports with `REDACTION VERIFIED`.
 - **Chaos Drill Self-Test**: run **Run Chaos Drill** in **Settings -> Encore -> Maestro Crew** (or `maestro-cli crew chaos-drill`) to execute an ephemeral in-memory/temp-dir adversarial suite verifying WAL read-only isolation, symlink rejection, DLP scrubbing, XSS neutralization, and zero-tool prompt-injection fencing (`BULLETPROOF` or `FAULT` receipt).
 
@@ -166,6 +168,9 @@ maestro-cli crew setup update --all-harnesses --antigravity-mode skills
 
 # Run doctor, status, deterministic plan smoke check, and Maestro chaos-drill
 maestro-cli crew setup validate
+
+# Cancel an in-flight setup install or update
+maestro-cli crew setup cancel
 
 # Run the standalone adversarial security self-test
 maestro-cli crew chaos-drill
@@ -215,8 +220,8 @@ maestro-cli crew nickname edgelord "Gatekeeper"
 ### Watercooler, Kudos & Settings
 
 ```bash
-# Record Non-VV manager kudos with an optional stamp
-maestro-cli crew kudos edgelord "Caught the WAL symlink attack before release" --stamp mvp
+# Record Non-VV manager kudos with an optional stamp and task link (triggers local reward reinforcement)
+maestro-cli crew kudos edgelord "Caught the WAL symlink attack before release" --stamp mvp --task TASK-42 --task-title "WAL symlink guard"
 
 # Trigger in-character deterministic banter or read the Watercooler feed
 maestro-cli crew banter edgelord --kind roast --target hipster
@@ -239,13 +244,15 @@ maestro-cli crew draft --preset founding-5 --waves 3 --autonomy critical-only --
 maestro-cli crew pushback list --json
 maestro-cli crew pushback approve PB-01
 maestro-cli crew pushback override PB-02 --reason "Approved hotfix exception"
+maestro-cli crew pushback guidance PB-03 --reason "Keep read-only fallback when offline"
 
 # Inspect or update Rigor & Autonomy posture overrides
 maestro-cli crew posture get --json
 maestro-cli crew posture set --rigor paranoid --autonomy strategic
 
-# Inspect live [crew-meter] burn projections & Watchdog alerts
+# Inspect live [crew-meter] burn projections & acknowledge Watchdog alerts
 maestro-cli crew meter --json
+maestro-cli crew watchdog ack alert-01 --persona edgelord
 
 # Resolve git diff-to-persona attribution provenance
 maestro-cli crew diff-attribution --ref HEAD~1..HEAD --json
@@ -257,11 +264,13 @@ maestro-cli crew trophies edgelord --json
 
 # Shift Handoff Standup, DAG-to-Playbook Draft Export, Executive Review & Yearbook
 maestro-cli crew standup --days 7 --sanitized
+maestro-cli crew standup --days 7 --ai
 maestro-cli crew export-playbook <task-id> --output ./draft-playbook.md --dry-run
 maestro-cli crew export review --horizon 1q --format md --output ./q-review.md --sanitized
 maestro-cli crew export yearbook --horizon 1q --format svg --output ./yearbook.svg --sanitized
 
 # Read-only Hosted Remote Peer Crew Mirror
+maestro-cli crew federation peers --json
 maestro-cli crew status --remote studio-mac --json
 
 # Tier-0 Community Persona Flavor Packs (explicit opt-in)
