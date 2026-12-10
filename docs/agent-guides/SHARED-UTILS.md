@@ -881,10 +881,9 @@ Renderer performance integration in `src/renderer/utils/logger.ts`:
 
 ### Shell Detection (`src/main/utils/shellDetector.ts`)
 
-| Function                   | Signature                    | Purpose                                                                                          |
-| -------------------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
-| `detectShells()`           | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
-| `getShellCommand(shellId)` | `(string) => string`         | Map shell ID to executable name.                                                                 |
+| Function         | Signature                    | Purpose                                                                                          |
+| ---------------- | ---------------------------- | ------------------------------------------------------------------------------------------------ |
+| `detectShells()` | `() => Promise<ShellInfo[]>` | Detect available shells. Platform-aware (PowerShell/cmd/bash on Windows; zsh/bash/fish on Unix). |
 
 ### SSH Spawn Wrapper (`src/main/utils/ssh-spawn-wrapper.ts`)
 

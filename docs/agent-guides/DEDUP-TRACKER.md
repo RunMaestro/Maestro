@@ -72,9 +72,9 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 
 - **Evidence:** SCAN-DEADCODE.md, "Dead Main Process Exports"
 - **Count (2026-12-09):** Of the 22 named exports listed in the original finding, 13 are removed, 6 are used externally (`detectSessionNotFoundError`, `sanitizeDisplayName`, `registerAllHandlers`, `setupProcessListeners`, `initializeSessionStorages`, `needsWindowsShell`), and 3 remain (`extractPendingTasks` in `src/main/cue/cue-task-scanner.ts`, `getShellCommand` in `src/main/utils/shellDetector.ts`, `buildRemoteCommand` in `src/shared/maestro-lib/launch/ssh-command-builder.ts`). (Grouped module counts like `cue-db` or `cliDetection` were not re-scanned.)
-- **RESOLVED 2026-12-10:** Kept as intentional; all 3 remaining exports are test-surface exports, used inside their own file and imported directly by unit tests (`cue-task-scanner.test.ts`, `shellDetector.test.ts`, `ssh-command-builder.test.ts`, `shellTemplateVariables.test.ts`; `process.test.ts` also mocks `buildRemoteCommand`).
-- **KEEP:** All 3 files and their test-imported exports
-- **Estimated savings:** 0 lines (remaining 3 are intentional; ~440+ lines already realized)
+- **RESOLVED 2026-12-10:** Removed `getShellCommand` from `src/main/utils/shellDetector.ts` (no production caller; only unit tests called it). Kept `extractPendingTasks` (`src/main/cue/cue-task-scanner.ts`) and `buildRemoteCommand` (`src/shared/maestro-lib/launch/ssh-command-builder.ts`) as intentional: each is used inside its own file and imported directly by unit tests (`cue-task-scanner.test.ts`, `ssh-command-builder.test.ts`, `shellTemplateVariables.test.ts`; `process.test.ts` also mocks `buildRemoteCommand`).
+- **KEEP:** `src/main/cue/cue-task-scanner.ts` (`extractPendingTasks`) and `src/shared/maestro-lib/launch/ssh-command-builder.ts` (`buildRemoteCommand`)
+- **Estimated savings:** ~29 lines (realized from removing `getShellCommand`; remaining 2 are intentional; ~440+ lines already realized)
 
 ### 5. Duplicate Interface with Self-Conflict (RESOLVED 2026-12-09)
 
