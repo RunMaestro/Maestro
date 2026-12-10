@@ -13,15 +13,21 @@
 // JSON output marks it with `untrusted: true`.
 
 import { isEncoreEnabled, requireEncore } from '../utils/encore-gate';
-import { computerHistoryDir, resolveStorePath } from '../../shared/computer-history/paths';
+import {
+	SEGMENT_MS,
+	computerHistoryDir,
+	resolveStorePath,
+} from '../../shared/computer-history/paths';
 import {
 	compileGrep,
 	digestMatches,
 	listDigests,
 	readDigest,
 	type DigestInfo,
+	type TimeRange,
 	listSegments,
 	queryEvents,
+	readActivity,
 	readStoreConfig,
 	readStoreStats,
 	summarizeApps,
@@ -455,9 +461,15 @@ export async function computerHistoryQuery(options: QueryCliOptions): Promise<vo
 	console.log(`${result.events.length} event(s)${notes.map((n) => `, ${n}`).join('')}`);
 }
 
-export async function computerHistoryApps(options: RangeOptions): Promise<void> {
+export async function computerHistoryApps(
+	options: RangeOptions & { byWindow?: boolean }
+): Promise<void> {
 	ensureComputerHistoryEnabled(options.json);
 	const range = parseRange(options, '1d');
+	if (options.byWindow) {
+		await printAppsByWindow(range, options.json);
+		return;
+	}
 	const apps = await summarizeApps(storeDir(), range);
 	if (options.json) {
 		console.log(JSON.stringify({ success: true, apps }));
@@ -472,6 +484,45 @@ export async function computerHistoryApps(options: RangeOptions): Promise<void> 
 		console.log(
 			`${a.name.padEnd(width)}  ${formatDurationCompact(a.activeMs).padStart(8)}  ${String(a.events).padStart(6)} events  ${a.id}`
 		);
+	}
+}
+
+/**
+ * `apps --by-window`: each 15-minute window with activity, newest first, and
+ * its apps by foreground time. The same read the viewer's Timeline draws
+ * (`readActivity`), so an agent sees the per-window app time a person sees.
+ */
+async function printAppsByWindow(range: TimeRange, json?: boolean): Promise<void> {
+	const activity = await readActivity(storeDir(), range);
+	const names = new Map(activity.apps.map((a) => [a.id, a.name]));
+	const windows = [...activity.buckets].reverse().map((b) => ({
+		start: new Date(b.startMs).toISOString(),
+		end: new Date(b.startMs + SEGMENT_MS).toISOString(),
+		events: b.events,
+		apps: Object.keys(b.apps)
+			.map((id) => ({
+				id,
+				name: names.get(id) ?? id,
+				activeMs: b.activeMs[id] ?? 0,
+				events: b.apps[id],
+			}))
+			.sort((x, y) => y.activeMs - x.activeMs || y.events - x.events),
+	}));
+	if (json) {
+		console.log(JSON.stringify({ success: true, windows }));
+		return;
+	}
+	if (windows.length === 0) {
+		console.log('No recorded activity in that range.');
+		return;
+	}
+	for (const w of windows) {
+		console.log(`${w.start}  ${w.events} events`);
+		for (const a of w.apps) {
+			console.log(
+				`  ${a.name.slice(0, 32).padEnd(32)}  ${formatDurationCompact(a.activeMs).padStart(8)}  ${String(a.events).padStart(5)} events`
+			);
+		}
 	}
 }
 
