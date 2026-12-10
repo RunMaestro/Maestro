@@ -65,6 +65,7 @@ Built-in features work with the community plugin subsystem switched off - that i
 | [Recall](./recall)                        | Data       | `Cmd+Shift+/` / `Ctrl+Shift+/`         | One search over every agent's conversations, filtered by group, agent, provider, host, speaker and date, with a jump to the message   |
 | [MaestroRun](./maestro-run)               | Automation | -                                      | macOS only. Installs a signed launcher that holds one Full Disk Access grant for your scheduled scripts                               |
 | [Dataview](./dataview)                    | Data       | -                                      | Renders Obsidian Dataview queries as live tables, lists, and task lists in File Preview and the Auto Run preview                      |
+| [Studio](./studio)                        | UI         | -                                      | A calmer, conversation-first main window: a quiet Left Bar, a centered transcript, and a floating composer                            |
 
 Features without a shortcut are not opened from the keyboard: they change how something you already use behaves, rather than putting a new surface on screen.
 

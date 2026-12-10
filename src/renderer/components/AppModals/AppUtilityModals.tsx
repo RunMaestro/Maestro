@@ -207,10 +207,14 @@ export interface AppUtilityModalsProps {
 
 	// GitDiffViewer
 	gitDiffPreview: string | null;
-	/** Repo the diff came from, when taken for a non-active agent. */
+	/** Repo the diff came from, pinned when the diff was fetched. */
 	gitDiffCwd?: string | null;
-	/** Agent the diff was taken for, so the viewer can name it. */
+	/** Agent the diff was taken for, so the viewer can name it and send reviews to it. */
 	gitDiffSessionId?: string | null;
+	/** Pinned SSH remote identity captured when the diff was fetched. */
+	gitDiffSshRemoteId?: string | null;
+	/** True when the modal captured an explicit repository target (local or SSH). */
+	gitDiffPinned?: boolean;
 	gitViewerCwd: string;
 	onCloseGitDiff: () => void;
 
@@ -470,6 +474,8 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 	gitDiffPreview,
 	gitDiffCwd,
 	gitDiffSessionId,
+	gitDiffSshRemoteId,
+	gitDiffPinned,
 	gitViewerCwd,
 	onCloseGitDiff,
 	// GitLogViewer
@@ -759,16 +765,18 @@ export const AppUtilityModals = memo(function AppUtilityModals({
 			)}
 
 			{/* --- GIT DIFF VIEWER (lazy-loaded) ---
-			    `gitDiffCwd` is set when the diff was taken for a specific agent
-			    (Left Bar right-click); otherwise it follows the active agent. */}
+			    `gitDiffCwd` / `gitDiffSessionId` / `gitDiffSshRemoteId` pin the repo
+			    captured when the diff was fetched so switching the active agent
+			    while the viewer is open cannot retarget Stage/Revert/Commit. */}
 			{gitDiffPreview && (gitDiffCwd || activeSession) && (
 				<Suspense fallback={null}>
 					<GitDiffViewer
 						diffText={gitDiffPreview}
+						workingTree
 						cwd={gitDiffCwd ?? gitViewerCwd}
-						// Falls back to the active agent, matching the cwd fallback
-						// above: the header names whichever agent's repo is on screen.
+						// Falls back to the active agent only when opened without a pinned target.
 						sessionId={gitDiffSessionId ?? activeSession?.id}
+						pinnedSshRemoteId={gitDiffPinned ? (gitDiffSshRemoteId ?? null) : undefined}
 						// Line comments go back to that same agent as one review.
 						enableReview={canReceiveReview(
 							gitDiffSessionId ? sessions.find((s) => s.id === gitDiffSessionId) : activeSession

@@ -920,4 +920,61 @@ describe('keepTurnsCutByQuit: a quit keeps what each running turn streamed', () 
 		expect(tab('tab-c').logs).toEqual([]);
 		expect(order).toEqual(['output']);
 	});
+
+	it('preserves sticky thinking and tool history on Stop and settles any running tool', async () => {
+		seedAgent({
+			aiTabs: [
+				{
+					id: 'tab-sticky',
+					agentSessionId: 'sess-1',
+					name: 'Sticky',
+					starred: false,
+					inputValue: '',
+					stagedImages: [],
+					createdAt: 1,
+					state: 'busy',
+					showThinking: 'sticky',
+					logs: [
+						{ id: 'u1', timestamp: 1, source: 'user', text: 'turn 1' },
+						{ id: 't1', timestamp: 2, source: 'thinking', text: 'earlier thought' },
+						{
+							id: 'tool-1',
+							timestamp: 3,
+							source: 'tool',
+							text: 'edit',
+							metadata: { toolState: { status: 'completed', input: { path: 'calc.js' } } },
+						},
+						{ id: 'a1', timestamp: 4, source: 'stdout', text: 'done' },
+						{ id: 'u2', timestamp: 5, source: 'user', text: 'turn 2' },
+						{
+							id: 'tool-2',
+							timestamp: 6,
+							source: 'tool',
+							text: 'bash',
+							metadata: { toolState: { status: 'running', input: { command: 'sleep 99' } } },
+						},
+					],
+				},
+			],
+			activeTabId: 'tab-sticky',
+		} as any);
+		processApi.getActiveProcesses.mockResolvedValue([
+			{ sessionId: 'agent-1-ai-tab-sticky', isTerminal: false },
+		]);
+
+		await interruptTurn('agent-1', { tabId: 'tab-sticky' });
+
+		const logs = tab('tab-sticky').logs;
+		expect(logs.map((l) => `${l.source}:${l.text}`)).toEqual([
+			'user:turn 1',
+			'thinking:earlier thought',
+			'tool:edit',
+			'stdout:done',
+			'user:turn 2',
+			'tool:bash',
+			`system:${TURN_CANCELED_NOTE}`,
+		]);
+		expect(logs.find((l) => l.id === 'tool-1')?.metadata?.toolState?.status).toBe('completed');
+		expect(logs.find((l) => l.id === 'tool-2')?.metadata?.toolState?.status).toBe('failed');
+	});
 });

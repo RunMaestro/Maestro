@@ -1505,6 +1505,8 @@ export interface CreateSessionConfig {
 	codexTransport?: CodexTransport;
 	/** Optional native protocol mode. Absent means current. */
 	harnessControlMode?: HarnessControlMode;
+	/** Studio Left Bar kind: omitted or `'agent'` = long-lasting agent; `'conversation'` = lightweight thread. */
+	sessionKind?: 'agent' | 'conversation';
 }
 
 export type CreateSessionCallback = (

@@ -56,7 +56,11 @@ import { useViewportBreakpoint } from '../../hooks/ui/useViewportBreakpoint';
 import { useGitFileStatus } from '../../contexts/GitStatusContext';
 import { useUIStore } from '../../stores/uiStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import { selectGroupsPlusEnabled, useSettingsStore } from '../../stores/settingsStore';
+import {
+	selectGroupsPlusEnabled,
+	selectStudioEnabled,
+	useSettingsStore,
+} from '../../stores/settingsStore';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
 import { useActiveOutageSessionSignature } from '../../stores/retryStore';
 import { useShallow } from 'zustand/react/shallow';
@@ -69,6 +73,7 @@ import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { rollUpWizardActivityToSessions } from '../../utils/wizardActivity';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { collectHiddenGroupIds, countHiddenGroups } from '../../utils/sidebarMembership';
+import { isPinnedSectionCollapsed } from '../../utils/pinnedGroup';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
@@ -88,6 +93,19 @@ import { CollapsedSessionPillRows } from './CollapsedSessionPill';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { SidebarActions } from './SidebarActions';
 import { SkinnySidebar } from './SkinnySidebar';
+import { StudioSidebarTopActions } from './StudioSidebarTopActions';
+import { ArchivedThreadsDrawer, StudioProjectThreadsSection } from './StudioProjectThreadsSection';
+import {
+	groupConversationsByProject,
+	isArchivedConversation,
+	isConversationSession,
+} from '../../utils/studioThreads';
+import {
+	archiveConversation,
+	promoteConversationToAgent,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
+import { useStudioThreadsStore } from '../../stores/studioThreadsStore';
 import { LiveOverlayPanel } from './LiveOverlayPanel';
 import { useSessionCategories } from '../../hooks/session/useSessionCategories';
 import { useSessionFilterMode } from '../../hooks/session/useSessionFilterMode';
@@ -742,6 +760,7 @@ function SessionListInner(props: SessionListProps) {
 		});
 	const sessionFilterOpen = useUIStore((s) => s.sessionFilterOpen);
 	const setSessionFilterOpen = useUIStore((s) => s.setSessionFilterOpen);
+	const studio = useSettingsStore(selectStudioEnabled);
 	const showUnreadAgentsOnly = useUIStore((s) => s.showUnreadAgentsOnly);
 	const toggleShowUnreadAgentsOnly = useUIStore((s) => s.toggleShowUnreadAgentsOnly);
 	// Agent Resilience: agents stuck auto-retrying an outage count as "needs
@@ -921,28 +940,32 @@ function SessionListInner(props: SessionListProps) {
 	);
 
 	const handleDeleteSession = (sessionId: string) => {
+		const session = sessions.find((s) => s.id === sessionId);
+		if (session && isConversationSession(session) && !isArchivedConversation(session)) {
+			void archiveConversation(session.id);
+			return;
+		}
 		// Use the parent's delete handler if provided (includes proper cleanup)
 		if (onDeleteSession) {
 			onDeleteSession(sessionId);
 			return;
 		}
 		// Fallback to local delete logic
-		const session = sessions.find((s) => s.id === sessionId);
 		if (!session) return;
-		showConfirmation(
-			`Are you sure you want to remove "${session.name}"? This action cannot be undone.`,
-			() => {
-				setSessions((prev) => {
-					const remaining = prev.filter((s) => s.id !== sessionId);
-					// If deleting the active session, switch to another one
-					const currentActive = useSessionStore.getState().activeSessionId;
-					if (currentActive === sessionId && remaining.length > 0) {
-						setActiveSessionId(remaining[0].id);
-					}
-					return remaining;
-				});
-			}
-		);
+		const confirmMessage = isConversationSession(session)
+			? `Permanently delete archived thread "${session.name}"? Your project folder and files will not be touched. This action cannot be undone.`
+			: `Are you sure you want to remove "${session.name}"? This action cannot be undone.`;
+		showConfirmation(confirmMessage, () => {
+			setSessions((prev) => {
+				const remaining = prev.filter((s) => s.id !== sessionId);
+				// If deleting the active session, switch to another one
+				const currentActive = useSessionStore.getState().activeSessionId;
+				if (currentActive === sessionId && remaining.length > 0) {
+					setActiveSessionId(remaining[0].id);
+				}
+				return remaining;
+			});
+		});
 	};
 
 	// Close menu when clicking outside. Clicks inside the phone full-screen
@@ -1010,7 +1033,6 @@ function SessionListInner(props: SessionListProps) {
 		sortedBookmarkedSessions,
 		sortedBookmarkedParentSessions,
 		sortedGroupSessionsById,
-		ungroupedSessions,
 		sortedUngroupedSessions,
 		sortedUngroupedParentSessions,
 		sortedFilteredSessions,
@@ -1115,6 +1137,84 @@ function SessionListInner(props: SessionListProps) {
 		starredItems.length > 0;
 	const bookmarksSectionDrawn =
 		bookmarkedSessions.length > 0 && !showUnreadAgentsOnly && !isSecondaryWindow;
+	const renderStudioThreadsSection = studio && !isSecondaryWindow && !activeVirtualGrouping;
+	const studioSavedProjects = useStudioThreadsStore((s) => s.projectFolders);
+	const studioCollapsedProjects = useStudioThreadsStore((s) => s.collapsedProjects);
+	// In Studio (primary window, manual grouping), standalone single-conversation
+	// threads live in their own project-grouped Threads section rather than mixing
+	// with long-lasting Agents. Threads assigned to a user group or owning worktree
+	// children stay in the regular agent list so groups and worktree trees never vanish
+	// or desync from `visibleRows`.
+	const isStandaloneStudioThread = useCallback(
+		(s: Session) =>
+			isConversationSession(s) &&
+			!s.groupId &&
+			(sortedWorktreeChildrenByParentId.get(s.id)?.length ?? 0) === 0,
+		[sortedWorktreeChildrenByParentId]
+	);
+	const studioConversationSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedFilteredSessions.filter(
+						(s) => isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: [],
+		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
+	);
+	const archivedConversationSessions = useMemo(
+		() => sortedFilteredSessions.filter((s) => isArchivedConversation(s)),
+		[sortedFilteredSessions]
+	);
+	const flatAgentSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedFilteredSessions.filter(
+						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: sortedFilteredSessions.filter((s) => !isArchivedConversation(s)),
+		[renderStudioThreadsSection, sortedFilteredSessions, isStandaloneStudioThread]
+	);
+	const ungroupedAgentSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedUngroupedSessions.filter(
+						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: sortedUngroupedSessions.filter((s) => !isArchivedConversation(s)),
+		[renderStudioThreadsSection, sortedUngroupedSessions, isStandaloneStudioThread]
+	);
+	const ungroupedAgentParentSessions = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? sortedUngroupedParentSessions.filter(
+						(s) => !isStandaloneStudioThread(s) && !isArchivedConversation(s)
+					)
+				: sortedUngroupedParentSessions.filter((s) => !isArchivedConversation(s)),
+		[renderStudioThreadsSection, sortedUngroupedParentSessions, isStandaloneStudioThread]
+	);
+	const studioThreadGroups = useMemo(
+		() =>
+			renderStudioThreadsSection
+				? groupConversationsByProject(
+						studioConversationSessions,
+						showUnreadAgentsOnly ? [] : studioSavedProjects
+					)
+				: [],
+		[
+			renderStudioThreadsSection,
+			studioConversationSessions,
+			showUnreadAgentsOnly,
+			studioSavedProjects,
+		]
+	);
+	const visibleStudioThreads = useMemo(
+		() =>
+			studioThreadGroups.flatMap((project) =>
+				studioCollapsedProjects[project.key] ? [] : project.threads
+			),
+		[studioThreadGroups, studioCollapsedProjects]
+	);
+
 	const groupSectionLayouts = useMemo(
 		() =>
 			layoutGroupSections(displayGroups, {
@@ -1136,16 +1236,21 @@ function SessionListInner(props: SessionListProps) {
 	const virtualGroupSectionLayouts = useMemo(
 		() =>
 			virtualGrouping
-				? layoutVirtualGroupSections(virtualGrouping, virtualCollapsed, sortedFilteredSessions)
+				? layoutVirtualGroupSections(
+						virtualGrouping,
+						virtualCollapsed,
+						sortedFilteredSessions.filter((s) => !isArchivedConversation(s))
+					)
 				: [],
 		[virtualGrouping, virtualCollapsed, sortedFilteredSessions]
 	);
+
 	// 'flat' when no groups are drawn, 'folder' for the Ungrouped Agents folder.
 	const ungroupedLayout: 'flat' | 'folder' | 'none' = activeVirtualGrouping
 		? 'none'
 		: sessions.length > 0 && !hasDisplayGroups
 			? 'flat'
-			: hasDisplayGroups && ungroupedSessions.length > 0
+			: hasDisplayGroups && ungroupedAgentSessions.length > 0
 				? 'folder'
 				: 'none';
 	const groupChatSectionDrawn =
@@ -1163,8 +1268,11 @@ function SessionListInner(props: SessionListProps) {
 		if (pianolaRowDrawn && pianolaSession) {
 			sections.push({ variant: 'flat', sessions: [pianolaSession] });
 		}
-		if (bookmarksSectionDrawn && !bookmarksCollapsed) {
+		if (bookmarksSectionDrawn && !isPinnedSectionCollapsed(bookmarksCollapsed, studio)) {
 			sections.push({ variant: 'bookmark', sessions: sortedBookmarkedSessions });
+		}
+		if (renderStudioThreadsSection && visibleStudioThreads.length > 0) {
+			sections.push({ variant: 'flat', sessions: visibleStudioThreads });
 		}
 		if (activeVirtualGrouping) {
 			for (const layout of virtualGroupSectionLayouts) {
@@ -1178,12 +1286,15 @@ function SessionListInner(props: SessionListProps) {
 			}
 		}
 		if (ungroupedLayout === 'flat') {
-			sections.push({ variant: 'flat', sessions: sortedFilteredSessions });
+			sections.push({ variant: 'flat', sessions: flatAgentSessions });
 		} else if (ungroupedLayout === 'folder' && !ungroupedCollapsed) {
-			sections.push({ variant: 'ungrouped', sessions: sortedUngroupedSessions });
+			sections.push({ variant: 'ungrouped', sessions: ungroupedAgentSessions });
 		}
 		return buildSidebarRowOrder({
-			starredItems: starredSectionDrawn && !starredSectionCollapsed ? starredItems : [],
+			starredItems:
+				starredSectionDrawn && !isPinnedSectionCollapsed(starredSectionCollapsed, studio)
+					? starredItems
+					: [],
 			sections,
 			drawnWorktreeChildren: (parent) =>
 				onToggleWorktreeExpanded && sidebarWorktreesExpanded(parent, showUnreadAgentsOnly)
@@ -1203,18 +1314,21 @@ function SessionListInner(props: SessionListProps) {
 		});
 	}, [
 		leftSidebarOpen,
+		studio,
 		pianolaRowDrawn,
 		pianolaSession,
 		bookmarksSectionDrawn,
 		bookmarksCollapsed,
 		sortedBookmarkedSessions,
+		renderStudioThreadsSection,
+		visibleStudioThreads,
 		activeVirtualGrouping,
 		virtualGroupSectionLayouts,
 		groupSectionLayouts,
 		ungroupedLayout,
 		ungroupedCollapsed,
-		sortedFilteredSessions,
-		sortedUngroupedSessions,
+		flatAgentSessions,
+		ungroupedAgentSessions,
 		starredSectionDrawn,
 		starredSectionCollapsed,
 		starredItems,
@@ -1520,6 +1634,87 @@ function SessionListInner(props: SessionListProps) {
 		return jumpNumberMap.get(sessionId) ?? null;
 	};
 
+	const renderStarredRow = (item: StarredItem) => {
+		// Not focus-gated: a starred row has no separate "active" highlight,
+		// so this doubles as the indicator when Cmd+[ / Cmd+] (a global
+		// shortcut, fired with focus on the main panel) lands here.
+		const isStarredKeyboardSelected =
+			sidebarExtraSelection?.kind === 'starred' && sidebarExtraSelection.key === item.key;
+		// Open rows carry a tab, so they get the same deep link and unread
+		// dot as the tab itself. A closed row has no tab for a link to open.
+		const showUnread = item.kind === 'open' && item.hasUnread;
+		return (
+			<div
+				key={item.key}
+				className="group flex items-center hover:bg-white/5 transition-colors"
+				style={{
+					backgroundColor: isStarredKeyboardSelected ? theme.colors.bgActivity + '40' : undefined,
+					boxShadow: isStarredKeyboardSelected
+						? `inset 2px 0 0 0 ${theme.colors.accent}`
+						: undefined,
+				}}
+			>
+				<button
+					type="button"
+					data-nav-key={`starred:${item.key}`}
+					onClick={() => void activateStarredItem(item)}
+					className="flex-1 min-w-0 px-3 py-1.5 flex flex-col text-left"
+					style={{ color: theme.colors.textMain }}
+					title={`${item.displayName} - ${item.agentName}${showUnread ? ' (unread)' : ''}`}
+				>
+					<span className="flex items-center gap-1.5 text-sm min-w-0 w-full">
+						<Star
+							className="w-3 h-3 flex-shrink-0"
+							fill={theme.colors.accent}
+							stroke={theme.colors.accent}
+						/>
+						<span className="truncate">{item.displayName}</span>
+						{showUnread && (
+							<span
+								className="w-1.5 h-1.5 rounded-full flex-shrink-0"
+								style={{ backgroundColor: theme.colors.error }}
+								title="Unread messages"
+								data-testid="starred-unread-dot"
+							/>
+						)}
+					</span>
+					<span
+						className="text-xs opacity-60 truncate ml-[1.125rem]"
+						style={{ color: theme.colors.textDim }}
+					>
+						{item.agentName}
+					</span>
+				</button>
+				{item.kind === 'open' && (
+					<GhostIconButton
+						onClick={() => {
+							const link = buildSessionDeepLink(item.parentSessionId, item.tabId);
+							void safeClipboardWrite(link).then((ok) => {
+								if (ok) flashCopiedToClipboard(link);
+							});
+						}}
+						stopPropagation
+						title="Copy Deep Link"
+						ariaLabel={`Copy deep link to ${item.displayName}`}
+						color={theme.colors.textDim}
+						className="mr-2 flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+						testId="starred-copy-link"
+					>
+						<Link2 className="w-3.5 h-3.5" />
+					</GhostIconButton>
+				)}
+			</div>
+		);
+	};
+
+	const renderBookmarkRow = (session: Session) => {
+		const group = groups.find((g) => g.id === session.groupId);
+		return renderSessionWithWorktrees(session, 'bookmark', {
+			keyPrefix: 'bookmark',
+			group,
+		});
+	};
+
 	return (
 		<div
 			ref={sidebarContainerRef}
@@ -1579,6 +1774,8 @@ function SessionListInner(props: SessionListProps) {
 			{/* Branding Header */}
 			<div
 				className="p-4 border-b flex items-center justify-between h-16 shrink-0 relative z-20"
+				// Styling hook only (studio.css).
+				data-panel-header
 				style={{ borderColor: theme.colors.border }}
 			>
 				{leftSidebarOpen ? (
@@ -1825,6 +2022,19 @@ function SessionListInner(props: SessionListProps) {
 						</div>
 					)}
 
+					{/* Studio: New agent and Search agents lead the list, where the
+					    reference apps put New and Search. */}
+					{studio && !sessionFilterOpen && (
+						<StudioSidebarTopActions
+							theme={theme}
+							onNewAgent={addNewSession}
+							onSearch={() => {
+								setSessionFilterOpen(true);
+								setTimeout(() => sessionFilterInputRef.current?.focus(), 0);
+							}}
+						/>
+					)}
+
 					{pluginGroupings.length > 0 && !isSecondaryWindow && (
 						<label
 							className="mx-3 mb-2 flex items-center gap-2 text-xs"
@@ -1855,13 +2065,71 @@ function SessionListInner(props: SessionListProps) {
 					    the pianola Encore flag. Stays pinned at the top even while filtering by
 					    unread agents (it is the control surface, always reachable), rendered before
 					    the empty state so it is not pushed down. Excluded from all normal categories. */}
-					{pianolaRowDrawn && pianolaSession && (
+					{!studio && pianolaRowDrawn && pianolaSession && (
 						<div className="mb-1">
 							{renderSessionWithWorktrees(pianolaSession, 'flat', {
 								keyPrefix: 'pianola',
 							})}
 							<div className="mx-3 mt-1 border-t" style={{ borderColor: theme.colors.border }} />
 						</div>
+					)}
+
+					{/* Studio: ONE PINNED GROUP. The pinned manager agent, then starred tabs,
+					    then bookmarked agents, under one Pinned label instead of three
+					    blocks. Each kind keeps its own order, visibility rules and rows
+					    (star icon, bookmark toggle, context menu); only the Starred and
+					    Bookmarks headers go, and with them their collapse, so a collapse
+					    flag saved in Classic never hides rows here. A kind with nothing to
+					    show adds no rows. */}
+					{studio && (pianolaRowDrawn || starredSectionDrawn || bookmarksSectionDrawn) && (
+						<div className="mb-1" role="group" aria-label="Pinned" data-pinned-group>
+							<div className="px-3 py-1.5 flex items-center" aria-hidden="true">
+								<div
+									className="flex items-center gap-2 text-xs font-bold uppercase tracking-wider flex-1"
+									style={{ color: theme.colors.textDim }}
+								>
+									<span>Pinned</span>
+								</div>
+							</div>
+							{pianolaRowDrawn &&
+								pianolaSession &&
+								renderSessionWithWorktrees(pianolaSession, 'flat', {
+									keyPrefix: 'pianola',
+								})}
+							{starredSectionDrawn && (
+								<div className="flex flex-col" data-group-body>
+									{starredItems.map(renderStarredRow)}
+								</div>
+							)}
+							{bookmarksSectionDrawn && (
+								<div className="flex flex-col" data-group-body>
+									{sortedBookmarkedSessions.map(renderBookmarkRow)}
+								</div>
+							)}
+						</div>
+					)}
+
+					{/* Studio: Project-grouped single-conversation threads, right above
+					    long-lasting Agents (T3 Code-style quick threads). */}
+					{renderStudioThreadsSection && (
+						<StudioProjectThreadsSection
+							theme={theme}
+							conversations={studioConversationSessions}
+							archivedConversations={archivedConversationSessions}
+							activeSessionId={activeSessionId}
+							activeGroupChatId={activeGroupChatId}
+							showUnreadAgentsOnly={showUnreadAgentsOnly}
+							onSelectSession={setActiveSessionId}
+							onArchiveSession={(id) => void archiveConversation(id)}
+							onDeleteArchivedSession={handleDeleteSession}
+							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
+							navIndexMap={navIndexMap}
+							sortedSessionIndexById={sortedSessionIndexById}
+							selectedSidebarIndex={selectedSidebarIndex}
+							activeFocus={activeFocus}
+							sidebarExtraSelection={sidebarExtraSelection}
+							getSessionJumpNumber={getSessionJumpNumber}
+						/>
 					)}
 
 					{/* Empty state for unread agents filter */}
@@ -1880,7 +2148,7 @@ function SessionListInner(props: SessionListProps) {
 					    aggregated from agentSessions.getAllNamedSessions, across all agents.
 					    Click switches to the owning agent and either jumps to the open tab
 					    or resumes the closed session. */}
-					{starredSectionDrawn && (
+					{!studio && starredSectionDrawn && (
 						<div className="mb-1">
 							<button
 								type="button"
@@ -1910,90 +2178,17 @@ function SessionListInner(props: SessionListProps) {
 							{!starredSectionCollapsed && (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.accent }}
 								>
-									{starredItems.map((item) => {
-										// Not focus-gated: a starred row has no separate "active" highlight,
-										// so this doubles as the indicator when Cmd+[ / Cmd+] (a global
-										// shortcut, fired with focus on the main panel) lands here.
-										const isStarredKeyboardSelected =
-											sidebarExtraSelection?.kind === 'starred' &&
-											sidebarExtraSelection.key === item.key;
-										// Open rows carry a tab, so they get the same deep link and unread
-										// dot as the tab itself. A closed row has no tab for a link to open.
-										const showUnread = item.kind === 'open' && item.hasUnread;
-										return (
-											<div
-												key={item.key}
-												className="group flex items-center hover:bg-white/5 transition-colors"
-												style={{
-													backgroundColor: isStarredKeyboardSelected
-														? theme.colors.bgActivity + '40'
-														: undefined,
-													boxShadow: isStarredKeyboardSelected
-														? `inset 2px 0 0 0 ${theme.colors.accent}`
-														: undefined,
-												}}
-											>
-												<button
-													type="button"
-													data-nav-key={`starred:${item.key}`}
-													onClick={() => void activateStarredItem(item)}
-													className="flex-1 min-w-0 px-3 py-1.5 flex flex-col text-left"
-													style={{ color: theme.colors.textMain }}
-													title={`${item.displayName} - ${item.agentName}${showUnread ? ' (unread)' : ''}`}
-												>
-													<span className="flex items-center gap-1.5 text-sm min-w-0 w-full">
-														<Star
-															className="w-3 h-3 flex-shrink-0"
-															fill={theme.colors.accent}
-															stroke={theme.colors.accent}
-														/>
-														<span className="truncate">{item.displayName}</span>
-														{showUnread && (
-															<span
-																className="w-1.5 h-1.5 rounded-full flex-shrink-0"
-																style={{ backgroundColor: theme.colors.error }}
-																title="Unread messages"
-																data-testid="starred-unread-dot"
-															/>
-														)}
-													</span>
-													<span
-														className="text-xs opacity-60 truncate ml-[1.125rem]"
-														style={{ color: theme.colors.textDim }}
-													>
-														{item.agentName}
-													</span>
-												</button>
-												{item.kind === 'open' && (
-													<GhostIconButton
-														onClick={() => {
-															const link = buildSessionDeepLink(item.parentSessionId, item.tabId);
-															void safeClipboardWrite(link).then((ok) => {
-																if (ok) flashCopiedToClipboard(link);
-															});
-														}}
-														stopPropagation
-														title="Copy Deep Link"
-														ariaLabel={`Copy deep link to ${item.displayName}`}
-														color={theme.colors.textDim}
-														className="mr-2 flex-shrink-0 opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
-														testId="starred-copy-link"
-													>
-														<Link2 className="w-3.5 h-3.5" />
-													</GhostIconButton>
-												)}
-											</div>
-										);
-									})}
+									{starredItems.map(renderStarredRow)}
 								</div>
 							)}
 						</div>
 					)}
 
 					{/* BOOKMARKS SECTION - hidden when filtering by unread agents */}
-					{bookmarksSectionDrawn && (
+					{!studio && bookmarksSectionDrawn && (
 						<div className="mb-1">
 							<button
 								type="button"
@@ -2029,15 +2224,10 @@ function SessionListInner(props: SessionListProps) {
 							{!bookmarksCollapsed ? (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.accent }}
 								>
-									{sortedBookmarkedSessions.map((session) => {
-										const group = groups.find((g) => g.id === session.groupId);
-										return renderSessionWithWorktrees(session, 'bookmark', {
-											keyPrefix: 'bookmark',
-											group,
-										});
-									})}
+									{sortedBookmarkedSessions.map(renderBookmarkRow)}
 								</div>
 							) : (
 								/* Collapsed Bookmarks Palette - uses subdivided pills for worktrees */
@@ -2058,6 +2248,40 @@ function SessionListInner(props: SessionListProps) {
 							)}
 						</div>
 					)}
+
+					{studio &&
+						!showUnreadAgentsOnly &&
+						(flatAgentSessions.length > 0 ||
+							groupSectionLayouts.length > 0 ||
+							ungroupedAgentSessions.length > 0) && (
+							<div
+								className="px-3 py-1 flex items-center justify-between group"
+								data-studio-agents-heading
+							>
+								<div
+									data-studio-section-heading
+									className="flex items-center gap-1.5 text-2xs font-semibold uppercase tracking-wider flex-1"
+									style={{ color: theme.colors.textDim }}
+								>
+									<Bot className="w-3 h-3 shrink-0" aria-hidden="true" />
+									<span>Agents</span>
+								</div>
+								{!isSecondaryWindow && !activeVirtualGrouping && (
+									<button
+										type="button"
+										onClick={() => createNewGroup()}
+										title="Create new group"
+										aria-label="Create new group"
+										data-section-action
+										data-studio-hover-btn
+										className="p-1 rounded transition-colors"
+										style={{ color: theme.colors.textDim }}
+									>
+										<Plus className="w-3 h-3" />
+									</button>
+								)}
+							</div>
+						)}
 
 					{activeVirtualGrouping &&
 						virtualGroupSectionLayouts.map((layout) => {
@@ -2087,6 +2311,7 @@ function SessionListInner(props: SessionListProps) {
 									{!collapsed && (
 										<div
 											className="flex flex-col border-l ml-4"
+											data-group-body
 											style={{ borderColor: theme.colors.border }}
 										>
 											{groupSessions.map((session) =>
@@ -2285,6 +2510,7 @@ function SessionListInner(props: SessionListProps) {
 									{expanded ? (
 										<div
 											className="flex flex-col border-l ml-4"
+											data-group-body
 											style={{ borderColor: theme.colors.border }}
 										>
 											{groupSessions.map((session) =>
@@ -2322,13 +2548,14 @@ function SessionListInner(props: SessionListProps) {
 						/* FLAT LIST - No groups exist yet, show sessions directly with New Group button */
 						<>
 							<div className="flex flex-col">
-								{sortedFilteredSessions.map((session) =>
+								{flatAgentSessions.map((session) =>
 									renderSessionWithWorktrees(session, 'flat', { keyPrefix: 'flat' })
 								)}
 							</div>
 							{!showUnreadAgentsOnly && !isSecondaryWindow && (
-								<div className="mt-4 px-3">
+								<div className="mt-3 px-3">
 									<button
+										type="button"
 										onClick={() => createNewGroup()}
 										className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 										style={{
@@ -2337,6 +2564,7 @@ function SessionListInner(props: SessionListProps) {
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
 										title="Create new group"
+										data-new-group-action
 									>
 										<Plus className="w-3 h-3" />
 										<span>New Group</span>
@@ -2383,9 +2611,9 @@ function SessionListInner(props: SessionListProps) {
 									<Folder className="w-3.5 h-3.5" />
 									<span>
 										Ungrouped Agents
-										{showLeftPanelGroupMemberCount && sortedUngroupedParentSessions.length > 0 && (
+										{showLeftPanelGroupMemberCount && ungroupedAgentParentSessions.length > 0 && (
 											<span className="ml-1 opacity-60">
-												({sortedUngroupedParentSessions.length})
+												({ungroupedAgentParentSessions.length})
 											</span>
 										)}
 									</span>
@@ -2407,6 +2635,7 @@ function SessionListInner(props: SessionListProps) {
 											border: `1px solid ${theme.colors.accent}40`,
 										}}
 										title="Create new group"
+										data-section-action
 									>
 										<Plus className="w-3 h-3" />
 										<span>New Group</span>
@@ -2417,16 +2646,17 @@ function SessionListInner(props: SessionListProps) {
 							{!ungroupedCollapsed ? (
 								<div
 									className="flex flex-col border-l ml-4"
+									data-group-body
 									style={{ borderColor: theme.colors.border }}
 								>
-									{sortedUngroupedSessions.map((session) =>
+									{ungroupedAgentSessions.map((session) =>
 										renderSessionWithWorktrees(session, 'ungrouped', { keyPrefix: 'ungrouped' })
 									)}
 								</div>
 							) : (
 								/* Collapsed Ungrouped Palette - uses subdivided pills for worktrees */
 								<CollapsedSessionPillRows
-									sessions={sortedUngroupedParentSessions}
+									sessions={ungroupedAgentParentSessions}
 									keyPrefix="ungrouped-collapsed"
 									maxPerRow={leftPanelCollapsedPillsPerRow}
 									onContainerClick={() => setUngroupedCollapsed(false)}
@@ -2474,6 +2704,7 @@ function SessionListInner(props: SessionListProps) {
 								</div>
 							)}
 							<button
+								type="button"
 								onClick={() => createNewGroup()}
 								className="w-full px-2 py-1.5 rounded-full text-2xs font-medium hover:opacity-80 transition-opacity flex items-center justify-center gap-1"
 								style={{
@@ -2482,12 +2713,29 @@ function SessionListInner(props: SessionListProps) {
 									border: `1px solid ${theme.colors.accent}40`,
 								}}
 								title="Create new group"
+								data-new-group-action
 							>
 								<Plus className="w-3 h-3" />
 								<span>New Group</span>
 							</button>
 						</div>
 					) : null}
+
+					{/* ARCHIVED THREADS FALLBACK - when Studio's Threads section is not
+					    drawn (Classic mode, plugin virtual grouping, or secondary windows),
+					    keep archived threads reachable and restorable at the foot of the list. */}
+					{!renderStudioThreadsSection && archivedConversationSessions.length > 0 && (
+						<ArchivedThreadsDrawer
+							theme={theme}
+							archivedConversations={archivedConversationSessions}
+							activeSessionId={activeSessionId}
+							activeGroupChatId={activeGroupChatId}
+							sidebarExtraSelection={sidebarExtraSelection}
+							onSelectSession={setActiveSessionId}
+							onDeleteArchivedSession={handleDeleteSession}
+							onContextMenu={(e, thread) => handleContextMenu(e, thread.id)}
+						/>
+					)}
 
 					{/* SHOW HIDDEN - only exists once something is actually parked, so the
 					    foot of the list stays empty for anyone not using the feature. It is
@@ -2525,8 +2773,10 @@ function SessionListInner(props: SessionListProps) {
 							</div>
 						)}
 
-					{/* Flexible spacer to push group chats to bottom */}
-					<div className="flex-grow min-h-4" />
+					{/* Flexible spacer to push group chats to bottom. `data-group-chats-spacer`
+					    is a styling hook only: Studio (studio.css) collapses it so group chats
+					    follow the agent list. */}
+					<div className="flex-grow min-h-4" data-group-chats-spacer />
 
 					{/* GROUP CHATS SECTION - Only show when at least 2 AI agents exist */}
 					{groupChatSectionDrawn &&
@@ -2630,6 +2880,21 @@ function SessionListInner(props: SessionListProps) {
 					showGroupActions={!activeVirtualGrouping}
 					onMoveToGroup={(groupId) => handleMoveToGroup(contextMenuSession.id, groupId)}
 					onDelete={() => handleDeleteSession(contextMenuSession.id)}
+					onArchive={
+						isConversationSession(contextMenuSession)
+							? () => void archiveConversation(contextMenuSession.id)
+							: undefined
+					}
+					onRestore={
+						isArchivedConversation(contextMenuSession)
+							? () => void unarchiveConversation(contextMenuSession.id)
+							: undefined
+					}
+					onPromoteToAgent={
+						isConversationSession(contextMenuSession)
+							? () => promoteConversationToAgent(contextMenuSession.id)
+							: undefined
+					}
 					onDismiss={() => setContextMenu(null)}
 					onCreatePR={
 						onOpenCreatePR && contextMenuSession.parentSessionId

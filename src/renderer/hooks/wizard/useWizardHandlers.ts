@@ -203,8 +203,8 @@ export interface UseWizardHandlersReturn {
 	handleHistoryCommand: (target?: BuiltinCommandTarget) => Promise<void>;
 	/** Handler for /skills command - lists Claude Code skills, for the active tab or `target` */
 	handleSkillsCommand: (target?: BuiltinCommandTarget) => Promise<void>;
-	/** Handler for /wizard command - starts inline wizard */
-	handleWizardCommand: (args: string) => void;
+	/** Handler for /wizard command - starts inline wizard, for the active tab or `target` */
+	handleWizardCommand: (args: string, target?: BuiltinCommandTarget) => void;
 	/** Launch wizard in a new tab from Auto Run panel */
 	handleLaunchWizardTab: () => void;
 	/** Whether wizard is active on the current tab */
@@ -992,14 +992,13 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// handleWizardCommand - /wizard slash command
 	// ========================================================================
 	const handleWizardCommand = useCallback(
-		(args: string) => {
-			const currentSession = selectActiveSession(useSessionStore.getState());
+		(args: string, target?: BuiltinCommandTarget) => {
+			const { session: currentSession, tab: activeTab } = resolveBuiltinCommandTarget(target);
 			if (!currentSession) {
 				logger.warn('[handleWizardCommand] No active session');
 				return;
 			}
 
-			const activeTab = getActiveTab(currentSession);
 			if (!activeTab) {
 				logger.warn('[handleWizardCommand] No active tab');
 				return;
@@ -1070,7 +1069,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					? `Starting wizard with: "${args}"`
 					: 'Starting wizard for Auto Run documents...',
 			};
-			useSessionStore.getState().addLogToTab(currentSession.id, wizardLog);
+			useSessionStore.getState().addLogToTab(currentSession.id, wizardLog, activeTab.id);
 		},
 		[activeSessionId, startInlineWizard]
 	);

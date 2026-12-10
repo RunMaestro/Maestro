@@ -159,6 +159,7 @@ export class FactoryDroidOutputParser implements AgentOutputParser {
 			return {
 				type: 'init',
 				sessionId: data.session_id,
+				reportedModel: data.model,
 				raw: data,
 			};
 		}

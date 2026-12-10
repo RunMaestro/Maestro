@@ -335,11 +335,13 @@ export interface UseDebouncedPersistenceReturn {
 	 * data or nothing at all. Passing the post-mutation sessions snapshot lets
 	 * the flush persist the just-made change without waiting for the debounce.
 	 *
-	 * Resolves once the write is done (a failed write is logged and still
-	 * resolves; `isPending` stays set for the retry). Callers that must answer
-	 * only after the change is on disk, like `maestro-cli tab reopen`, await it.
+	 * Resolves once the write is done with `true` when the change reached disk
+	 * (or nothing was pending) and `false` when the write failed or could not run
+	 * (`isPending` stays set for retry). Callers that must answer only after the
+	 * change is durable, like `maestro-cli tab reopen` or thread archiving, await
+	 * and check this boolean.
 	 */
-	flushNow: (latestSessions?: Session[]) => Promise<void>;
+	flushNow: (latestSessions?: Session[]) => Promise<boolean>;
 }
 
 /** Default debounce delay in milliseconds */
@@ -448,9 +450,12 @@ export function useDebouncedPersistence(
 	const flushingRef = useRef(false);
 	// A forced membership save must not disappear behind an older in-flight write.
 	const flushRequestedRef = useRef(false);
+	// Speculative snapshot passed to flushNow before mutating sessionStore (e.g.
+	// pre-commit delete). Restored to live store BEFORE any queued rerun starts.
+	const speculativeSnapshotRef = useRef<Session[] | null>(null);
 	// Callers of a flush that was folded into the rerun above: they resolve when
 	// that rerun has written, not when the older in-flight write lands.
-	const rerunWaitersRef = useRef<Array<() => void>>([]);
+	const rerunWaitersRef = useRef<Array<(saved: boolean) => void>>([]);
 
 	// Snapshot of the sessions array as it existed at the previous flush.
 	// Captured from the successful initial load. If this hook did not observe
@@ -640,35 +645,37 @@ export function useDebouncedPersistence(
 	 * timer callback - there's no caller above that could meaningfully
 	 * handle it, and an unhandled rejection here would just produce noise.
 	 */
-	const persistSessions = useCallback(async (): Promise<void> => {
+	const persistSessions = useCallback(async (): Promise<boolean> => {
 		// Reconnect is control flow. Keep the dirty streak without producing a
 		// rejected invoke for every background flush; connected retries it below.
-		if (!isBridgeTransportReady() || uncertainBaselineRef.current) return;
+		if (!isBridgeTransportReady() || uncertainBaselineRef.current) return false;
 		if (flushingRef.current) {
 			flushRequestedRef.current = true;
-			return new Promise<void>((resolve) => rerunWaitersRef.current.push(resolve));
+			return new Promise<boolean>((resolve) => rerunWaitersRef.current.push(resolve));
 		}
 
 		flushingRef.current = true;
 		const snapshot = sessionsRef.current;
 		const recoveryGeneration = recoveryGenerationRef.current;
 		attemptedSessionsRef.current = snapshot;
+		let saved = false;
 		try {
 			await persistInternal();
-			if (recoveryGeneration !== recoveryGenerationRef.current) return;
+			if (recoveryGeneration !== recoveryGenerationRef.current) return false;
+			saved = true;
 			uncertainBaselineRef.current = null;
 			if (sessionsRef.current === snapshot && !flushRequestedRef.current) {
 				isPendingRef.current = false;
 				if (mountedRef.current) setIsPending(false);
 			}
 		} catch (err) {
-			if (recoveryGeneration !== recoveryGenerationRef.current) return;
+			if (recoveryGeneration !== recoveryGenerationRef.current) return false;
 			const uncertain = isBridgeTransportError(err)
 				? err.submission === 'unknown'
 				: err instanceof Error && err.message.startsWith('Submission uncertainty:');
 			if (uncertain) uncertainBaselineRef.current = snapshot;
 			if (mountedRef.current) setIsPending(true);
-			if (isExpectedBridgeError(err)) return;
+			if (isExpectedBridgeError(err)) return false;
 			logger.warn('[Persistence] flush failed; pending changes retained for retry', undefined, err);
 			// persistInternal throws a "recoverable disk error" only when the main
 			// process deliberately returned false from setAll/setMany (e.g. a
@@ -685,20 +692,40 @@ export function useDebouncedPersistence(
 			// The dirty streak survives. Reconnect, the next mutation, or
 			// beforeunload can retry once the bridge is ready.
 		} finally {
+			if (!saved && speculativeSnapshotRef.current === snapshot) {
+				const liveSessions = useSessionStore.getState().sessions;
+				if (sessionsRef.current === snapshot && liveSessions !== snapshot) {
+					sessionsRef.current = liveSessions;
+					const baseline = previouslyPersistedRef.current;
+					if (baseline) {
+						const { dirty, tombstones } = diffSessions(baseline, liveSessions);
+						if (dirty.length === 0 && tombstones.length === 0) {
+							isPendingRef.current = false;
+							if (mountedRef.current) setIsPending(false);
+							flushRequestedRef.current = false;
+						}
+					}
+				}
+			}
+			if (speculativeSnapshotRef.current === snapshot) {
+				speculativeSnapshotRef.current = null;
+			}
 			if (attemptedSessionsRef.current === snapshot) attemptedSessionsRef.current = null;
 			if (!uncertainBaselineRef.current && recoveryGeneration === recoveryGenerationRef.current)
 				submittedQueueRemovalsRef.current = null;
 			flushingRef.current = false;
 			const waiters = rerunWaitersRef.current;
 			rerunWaitersRef.current = [];
-			const release = () => waiters.forEach((resolve) => resolve());
 			if (flushRequestedRef.current) {
 				flushRequestedRef.current = false;
-				void persistSessions().then(release);
+				void persistSessions().then((rerunSaved) => {
+					waiters.forEach((resolve) => resolve(rerunSaved));
+				});
 			} else {
-				release();
+				waiters.forEach((resolve) => resolve(saved));
 			}
 		}
+		return saved;
 	}, [persistInternal]);
 
 	/**
@@ -724,17 +751,38 @@ export function useDebouncedPersistence(
 			// just written to the store reads as "not pending" yet. persistInternal
 			// diffs against the baseline, so a no-op flush is harmless.
 			if (latestSessions) {
+				const liveSessions = useSessionStore.getState().sessions;
+				speculativeSnapshotRef.current = latestSessions !== liveSessions ? latestSessions : null;
 				sessionsRef.current = latestSessions;
 				isPendingRef.current = true;
 				if (!isBridgeTransportReady() || uncertainBaselineRef.current) setIsPending(true);
-				return persistSessions();
+				return persistSessions().then((ok) => {
+					// Handle the early-return path (e.g. offline bridge) where persistSessions
+					// returned false before entering try/finally.
+					if (!ok && speculativeSnapshotRef.current === latestSessions) {
+						speculativeSnapshotRef.current = null;
+						const currentLive = useSessionStore.getState().sessions;
+						if (sessionsRef.current === latestSessions && currentLive !== latestSessions) {
+							sessionsRef.current = currentLive;
+							const baseline = previouslyPersistedRef.current;
+							if (baseline) {
+								const { dirty, tombstones } = diffSessions(baseline, currentLive);
+								if (dirty.length === 0 && tombstones.length === 0) {
+									isPendingRef.current = false;
+									if (mountedRef.current) setIsPending(false);
+								}
+							}
+						}
+					}
+					return ok;
+				});
 			}
 
 			// No snapshot: only flush if there are known pending changes.
 			if (isPendingRef.current) {
 				return persistSessions();
 			}
-			return Promise.resolve();
+			return Promise.resolve(true);
 		},
 		[persistSessions]
 	);

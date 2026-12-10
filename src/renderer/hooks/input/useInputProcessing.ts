@@ -22,6 +22,17 @@ import { generateId, getInputBroadcastOriginId } from '../../utils/ids';
 import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/providerTabSessions';
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
+import {
+	deriveConversationTitle,
+	isArchivedConversation,
+	isConversationSession,
+	isDefaultConversationName,
+} from '../../utils/studioThreads';
+import {
+	isConversationArchiving,
+	isConversationRestoring,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
@@ -30,6 +41,7 @@ import { useAgentStore } from '../../stores/agentStore';
 import { stripShellCommandEscape, type ComposerCommandMode } from '../../utils/shellCommandInput';
 import { dispatchShellCommand } from '../../services/shellCommand';
 import { requestAiCommand } from '../../services/aiCommand';
+import type { BuiltinCommandTarget } from '../../services/maestroBuiltinCommands';
 import { getStagedDesignPicks, removeStagedDesignPicks } from '../../services/stagedDesignPicks';
 import { expandDesignPicks, withoutDesignPickPageText } from '../../utils/designModePicker';
 import {
@@ -61,7 +73,9 @@ import {
 	useSessionStore,
 	selectActiveSession,
 	updateSessionWith,
+	restorePendingProviderHandoff,
 	takePendingMergedContext,
+	takePendingProviderHandoff,
 } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { requestWebBridgeReconcile } from '../../services/webBridgeReconcile';
@@ -294,9 +308,9 @@ export interface UseInputProcessingDeps {
 	/** Flush any pending batched session updates (ensures AI output is flushed before user message appears) */
 	flushBatchedUpdates?: () => void;
 	/** Handler for the /history built-in command (requests synopsis and saves to history) */
-	onHistoryCommand?: () => Promise<void>;
+	onHistoryCommand?: (target?: BuiltinCommandTarget) => Promise<void>;
 	/** Handler for the /wizard built-in command (starts the inline wizard for Auto Run documents) */
-	onWizardCommand?: (args: string) => void;
+	onWizardCommand?: (args: string, target?: BuiltinCommandTarget) => void;
 	/** Handler for sending messages to the wizard (when wizard is active) */
 	onWizardSendMessage?: (content: string, images?: string[]) => Promise<void>;
 	/** Whether the wizard is currently active for the active tab */
@@ -449,6 +463,16 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				selectActiveSession(useSessionStore.getState())?.id ||
 				'';
 
+			// Refuse starting a new turn while this thread is mid-archive or mid-restore
+			// so cleanup cannot hide a newly spawned process and a second submit cannot
+			// overtake a pending restore.
+			if (
+				resolvedSessionId &&
+				(isConversationArchiving(resolvedSessionId) || isConversationRestoring(resolvedSessionId))
+			) {
+				return;
+			}
+
 			// PERF: When activeSession is omitted, resolve at submit time via
 			// sessionsRef / getState so callers need not pass a React-subscribed
 			// Session (streaming would re-render App). Explicit null means "no
@@ -501,15 +525,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			const clearSubmittedDraftOnTab = (
 				sessionId: string,
 				tabId: string | undefined,
-				images: readonly string[]
+				images: readonly string[],
+				fields: { text?: boolean; images?: boolean } = { text: true, images: true }
 			) => {
+				const includeText = fields.text !== false;
+				const includeImages = fields.images !== false;
 				updateSessionWith(sessionId, (session) => ({
 					...session,
 					aiTabs: session.aiTabs.map((tab) => {
 						if (tab.id !== tabId) return tab;
-						const clearText = tab.inputValue === inputValueAtSubmit;
+						const clearText = includeText && tab.inputValue === inputValueAtSubmit;
 						const staged = tab.stagedImages ?? [];
 						const clearImages =
+							includeImages &&
 							!usingOverrideImages &&
 							staged.length === images.length &&
 							staged.every((image, index) => image === images[index]);
@@ -546,15 +574,73 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					designPicks.map((pick) => pick.id)
 				);
 			};
+			// When sending an AI turn or command into an archived thread, restore and
+			// persist it AFTER capturing the original tab, draft text, images, and design
+			// picks, and BEFORE clearing the composer or starting work so a failed restore
+			// keeps the draft intact and switching agents during the await never touches
+			// another agent's composer. Callers gate on `needsUnarchive()` synchronously so
+			// normal (non-archived) submits never introduce an extra microtask tick.
+			let restoredBeforeSubmit = false;
+			const needsUnarchive = (): boolean =>
+				!restoredBeforeSubmit &&
+				!!activeSession &&
+				activeSession.inputMode === 'ai' &&
+				isArchivedConversation(activeSession);
+			const ensureUnarchivedBeforeAiTurn = async (): Promise<boolean> => {
+				if (!needsUnarchive() || !activeSession) return true;
+				const restored = await unarchiveConversation(activeSession.id, { select: false });
+				if (!restored) return false;
+				restoredBeforeSubmit = true;
+				return true;
+			};
 			// Clears the draft text after a slash command or command-mode run. A no-op
 			// for a send that did not come from the composer, because that text was
-			// never in it.
+			// never in it. When an archived thread restored first, verify composer
+			// ownership so switching agents during restore never wipes another agent.
 			const clearComposerText = () => {
 				if (!isComposerSubmit) return;
+				if (restoredBeforeSubmit) {
+					const selected = selectActiveSession(useSessionStore.getState());
+					const ownsComposer =
+						selected?.id === activeSession?.id &&
+						!!selected &&
+						getActiveTab(selected)?.id === targetTabId &&
+						getInputValue() === inputValueAtSubmit;
+					if (!ownsComposer) {
+						if (activeSession) {
+							clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages, {
+								text: true,
+								images: false,
+							});
+						}
+						return;
+					}
+				}
 				setInputValue('');
 				setSlashCommandOpen(false);
 				syncAiInputToSession('', syncTarget);
 				if (inputRef.current) inputRef.current.style.height = 'auto';
+			};
+			const clearComposerStagedImages = () => {
+				if (!isComposerSubmit || usingOverrideImages) return;
+				if (restoredBeforeSubmit) {
+					const selected = selectActiveSession(useSessionStore.getState());
+					const ownsImages =
+						selected?.id === activeSession?.id &&
+						!!selected &&
+						getActiveTab(selected)?.id === targetTabId &&
+						stagedImagesRef.current === effectiveImages;
+					if (!ownsImages) {
+						if (activeSession) {
+							clearSubmittedDraftOnTab(activeSession.id, targetTabId, effectiveImages, {
+								text: false,
+								images: true,
+							});
+						}
+						return;
+					}
+				}
+				setStagedImages([]);
 			};
 			if (options?.forceParallel) {
 				logger.info('[ForcedParallel] processInput called:', undefined, {
@@ -617,9 +703,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					return;
 				}
 
-				clearComposerText();
-
 				if (composerMode === 'ai') {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+					clearComposerText();
 					// AI command mode: nothing runs yet. Ask for a command line and let
 					// the composer's proposal card take the keyboard until the user
 					// answers. A second Enter while one is already pending would start a
@@ -636,6 +722,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					return;
 				}
 
+				clearComposerText();
 				dispatchShellCommand({
 					session: activeSession,
 					tabId: targetTab.id,
@@ -661,6 +748,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (sideQuestion !== null && activeSession.toolType === 'claude-code' && !isWizardActive) {
 				const targetTab = resolveTargetTab(activeSession);
 				if (targetTab) {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 					clearComposerText();
 					void askSideQuestion({
 						session: activeSession,
@@ -738,6 +826,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					);
 					return;
 				}
+				if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 				const releaseSubmit = isComposerSubmit
 					? holdComposerSubmit(hostedKey, hostedSubmit)
 					: undefined;
@@ -849,10 +938,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// This is intercepted here because it requires Maestro to handle the synopsis generation
 				// rather than passing through to the agent (which may not support it or require special permissions)
 				if (!isTerminalMode && commandText === '/history' && onHistoryCommand) {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+					const resolvedTabId = targetTabId ?? resolveTargetTab(activeSession)?.id;
 					clearComposerText();
 
-					// Execute the history command handler asynchronously
-					onHistoryCommand().catch((error) => {
+					// Execute the history command handler asynchronously, pinning the captured
+					// submit target whenever an async archived-thread restore preceded it so
+					// switching agents/tabs during restore never summarizes another thread.
+					const historyCall = restoredBeforeSubmit
+						? resolvedTabId
+							? onHistoryCommand({ sessionId: activeSession.id, tabId: resolvedTabId })
+							: Promise.resolve()
+						: onHistoryCommand();
+					historyCall.catch((error) => {
 						logger.error('[processInput] /history command failed:', undefined, error);
 					});
 					return;
@@ -864,13 +962,22 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				// Match exactly "/wizard" or "/wizard " followed by arguments (not "/wizardry" etc.)
 				const isWizardCommand = commandText === '/wizard' || commandText.startsWith('/wizard ');
 				if (!isTerminalMode && isWizardCommand && onWizardCommand) {
+					if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+					const resolvedTabId = targetTabId ?? resolveTargetTab(activeSession)?.id;
 					// Extract arguments after '/wizard ' (everything after the command)
 					const args = commandText.slice('/wizard'.length).trim();
 
 					clearComposerText();
 
-					// Execute the wizard command handler with the argument text
-					onWizardCommand(args);
+					// Execute the wizard command handler with the argument text, pinning the
+					// original session/tab after an async restore.
+					if (restoredBeforeSubmit) {
+						if (resolvedTabId) {
+							onWizardCommand(args, { sessionId: activeSession.id, tabId: resolvedTabId });
+						}
+					} else {
+						onWizardCommand(args);
+					}
 					return;
 				}
 
@@ -937,7 +1044,16 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							? { command: baseCommand, description: 'Grok native command' }
 							: undefined);
 					if (queuedCommand) {
-						const activeTab = resolveTargetTab(activeSession);
+						if (!resolveTargetTab(activeSession)) {
+							logger.error('[processInput] Custom command has no target AI tab');
+							return;
+						}
+						if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
+						const latestSession = restoredBeforeSubmit
+							? (useSessionStore.getState().sessions.find((s) => s.id === activeSession.id) ??
+								activeSession)
+							: activeSession;
+						const activeTab = resolveTargetTab(latestSession);
 						if (!activeTab) {
 							logger.error('[processInput] Custom command has no target AI tab');
 							return;
@@ -949,7 +1065,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Custom prompts use the existing queue dispatcher, including idle sends.
 						// Check both session busy state AND AutoRun state
 						// AutoRun runs in isolation and doesn't set session to busy, so we check it explicitly
-						const isAutoRunActive = getBatchState(activeSession.id).isRunning;
+						const isAutoRunActive = getBatchState(latestSession.id).isRunning;
 						// Forced parallel: explicit user override (Cmd+Shift+Enter / Force Send button).
 						// Mirrors the regular message path - only THIS tab's state matters; cross-tab
 						// busyness and AutoRun are intentionally bypassed.
@@ -958,31 +1074,31 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// path below for the full reasoning. A held tab is idle, so
 						// without this the command would spawn straight into the wall.
 						const retryHoldsTab = hasPendingRetry(
-							activeSession.id,
-							activeTab?.id || activeSession.activeTabId
+							latestSession.id,
+							activeTab?.id || latestSession.activeTabId
 						);
 						// A hosted tab whose turn is on its way to the host, or whose consult waits for
 						// its turn there, holds its line here: the command waits behind it, as a
 						// message does (`hostedTabHoldsLine()`).
 						const hostedLineHoldsTab = hostedTabHoldsLine(
-							activeSession.id,
-							activeTab?.id || activeSession.activeTabId
+							latestSession.id,
+							activeTab?.id || latestSession.activeTabId
 						);
 						// Still moved onto a host: queue it like a message, it runs once the agent is home.
 						const sessionIsIdle =
 							!options?.hold &&
 							!retryHoldsTab &&
 							!hostedLineHoldsTab &&
-							!isAwaitingComeHome(activeSession) &&
+							!isAwaitingComeHome(latestSession) &&
 							(forceParallel
 								? activeTab?.state !== 'busy'
-								: activeSession.state !== 'busy' && !isAutoRunActive);
+								: latestSession.state !== 'busy' && !isAutoRunActive);
 
 						// Keep the raw command and arguments. The queue owns expansion once,
 						// against the target it admits; no Git read or template pass runs here.
 						const queuedItem: QueuedItem = {
 							...buildQueuedMessageItem({
-								session: activeSession,
+								session: latestSession,
 								tab: activeTab,
 								text: commandText,
 								images: effectiveImages,
@@ -1055,7 +1171,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							}));
 						}
 						// A replayed command never took the draft's images, so it leaves them.
-						if (isComposerSubmit && !usingOverrideImages) setStagedImages([]);
+						clearComposerStagedImages();
 						return;
 					}
 				}
@@ -1108,6 +1224,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			// Desktop owns its queue and takes the draft before probing. Remote
 			// clients keep it until readiness is known: a failed read cannot turn
 			// unsubmitted input into a local-only host queue item.
+			if (needsUnarchive() && !(await ensureUnarchivedBeforeAiTurn())) return;
 			let composerTaken = false;
 			const clearComposer = () => {
 				if (!isComposerSubmit) return;
@@ -1118,7 +1235,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 				if (inputRef.current) inputRef.current.style.height = 'auto';
 			};
 			const canClearComposer = () => {
-				if (!isWebDesktop() || currentMode !== 'ai') return true;
+				if ((!isWebDesktop() && !restoredBeforeSubmit) || currentMode !== 'ai') return true;
 				const selected = selectActiveSession(useSessionStore.getState());
 				return (
 					selected?.id === activeSession.id &&
@@ -1133,9 +1250,11 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					clearComposer();
 					return;
 				}
-				if (!isWebDesktop() || currentMode !== 'ai' || !isComposerSubmit) return;
+				if ((!isWebDesktop() && !restoredBeforeSubmit) || currentMode !== 'ai' || !isComposerSubmit)
+					return;
 				// Switching owners flushes the original draft. Clear only the submitted
 				// fields there, without cancelling or stamping the new owner's composer.
+				clearSentDesignPicks();
 				clearSubmittedDraftOnTab(activeSession.id, targetTabId, submitted.images);
 			};
 			const probeForSubmit = async (tabId: string | undefined) => {
@@ -1144,7 +1263,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					: undefined;
 				try {
 					if (isComposerSubmit && !isWebDesktop()) {
-						clearComposer();
+						clearComposerUnlessTaken();
 						composerTaken = true;
 					}
 					const state = await probeSessionAiProcesses(activeSession.id, tabId);
@@ -1847,8 +1966,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						: tab
 				);
 
+				const autoConversationTitle =
+					currentMode === 'ai' && isConversationSession(s) && isDefaultConversationName(s.name)
+						? deriveConversationTitle(
+								effectiveInputValue,
+								useSessionStore.getState().sessions,
+								s.id
+							)
+						: null;
+
 				return {
 					...s,
+					...(autoConversationTitle ? { name: autoConversationTitle } : {}),
 					state: 'busy',
 					busySource: currentMode,
 					thinkingStartTime: Date.now(),
@@ -1966,14 +2095,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			if (isBatchModeAgent) {
 				// Batch mode: Spawn new agent process with prompt
 				(async () => {
+					let claimedProviderHandoff: NonNullable<AITab['pendingProviderHandoff']> | undefined;
 					try {
-						// Get agent configuration
-						const agent = await window.maestro.agents.get(activeSession.toolType);
-						if (!agent) throw new Error(`${activeSession.toolType} agent not found`);
-
-						// Read mutable session fields from the ref, but keep the submitted tab pinned.
-						const freshSession = sessionsRef.current.find((s) => s.id === resolvedSessionId);
+						// Read mutable session fields FIRST so agent config lookup and spawn
+						// always use one consistent provider snapshot (never mixing old and new
+						// toolType if an inline CLI switch raced with Enter).
+						const freshSession =
+							useSessionStore.getState().sessions.find((s) => s.id === resolvedSessionId) ??
+							sessionsRef.current.find((s) => s.id === resolvedSessionId);
 						if (!freshSession) throw new Error('Session not found');
+
+						const agent = await window.maestro.agents.get(freshSession.toolType);
+						if (!agent) throw new Error(`${freshSession.toolType} agent not found`);
 
 						const freshActiveTab = resolveTargetTab(freshSession);
 						if (!freshActiveTab) throw new Error('Target tab not found');
@@ -1981,7 +2114,12 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Use the target tab's agentSessionId (not the deprecated session-level one)
 						const tabAgentSessionId = freshActiveTab?.agentSessionId;
 
-						if (!tabAgentSessionId && freshActiveTab?.logs && freshActiveTab.logs.length > 0) {
+						if (
+							!tabAgentSessionId &&
+							freshActiveTab?.logs &&
+							(freshActiveTab.logs.length > 1 ||
+								freshActiveTab.logs.some((l) => l.source !== 'user'))
+						) {
 							console.warn(
 								'[InputProcessing] Spawning batch agent without agentSessionId for tab with existing logs',
 								{
@@ -2017,7 +2155,7 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 						// Use agent.path (full path) if available, otherwise fall back to agent.command
 						const commandToUse = agent.path || agent.command;
 						if (!commandToUse) {
-							throw new Error(`${activeSession.toolType} agent has no command configured`);
+							throw new Error(`${freshSession.toolType} agent has no command configured`);
 						}
 
 						// If user sends only an image without text, inject the default image-only prompt
@@ -2039,14 +2177,22 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 								'\n\n---\n\nIMPORTANT: You are in read-only/plan mode. Do NOT write a plan file. Instead, return your plan directly to the user in beautiful markdown formatting.';
 						}
 
-						// Check for pending merged context that needs to be injected
-						// (merge, Send to Agent, session-not-found recovery)
+						// Check for pending merged context (merge, Send to Agent, recovery)
+						// and destination-bound inline CLI handoff context.
 						if (freshActiveTab) {
 							effectivePrompt = takePendingMergedContext(
 								resolvedSessionId,
 								freshActiveTab.id,
 								effectivePrompt
 							);
+							const handoffResult = takePendingProviderHandoff(
+								resolvedSessionId,
+								freshActiveTab.id,
+								freshSession.toolType,
+								effectivePrompt
+							);
+							effectivePrompt = handoffResult.prompt;
+							claimedProviderHandoff = handoffResult.claimed;
 						}
 
 						// A mid-message @mention is being answered by the consulted agent
@@ -2076,6 +2222,18 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							resolvedSessionId,
 							buildComposerQueuedItem(freshActiveTab.id, freshActiveTab, freshSession)
 						);
+
+						// Re-check live archive state right before spawning: if Archive started
+						// or completed during the awaits above, refuse to spawn a new turn.
+						const liveBeforeSpawn = useSessionStore
+							.getState()
+							.sessions.find((s) => s.id === resolvedSessionId);
+						if (
+							isConversationArchiving(resolvedSessionId) ||
+							isArchivedConversation(liveBeforeSpawn)
+						) {
+							throw new Error('Thread was archived before the turn could start');
+						}
 
 						// Spawn agent with generic config - the main process will use agent-specific
 						// argument builders (resumeArgs, readOnlyArgs, etc.) to construct the final args
@@ -2114,6 +2272,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(spawnResult.error ?? 'Agent spawn was refused');
 						}
 					} catch (error) {
+						if (targetTabId) {
+							restorePendingProviderHandoff(resolvedSessionId, targetTabId, claimedProviderHandoff);
+						}
 						logger.error('Failed to spawn agent batch process:', undefined, error);
 						// "Agent process already running" is a COLLISION, not an outcome:
 						// this dispatch arrived while the tab was already mid-turn. The

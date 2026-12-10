@@ -35,6 +35,8 @@ import { removeGroupAndPromoteChildren } from '../../../shared/groupHierarchy';
 import { withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { getAgentDisplayName, getPermissionModeLabel } from '../../../shared/agentMetadata';
 import { permissionModeFields } from '../../utils/tabHelpers/focusFields';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import { archiveConversation, deleteConversationRecord } from '../../services/studioProviderSwitch';
 
 // ============================================================================
 // Dependencies interface
@@ -346,14 +348,34 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	);
 
 	// ========================================================================
-	// deleteSession - opens the delete agent confirmation modal
+	// deleteSession - archives threads or opens the delete agent confirmation modal
 	// ========================================================================
-	const deleteSession = useCallback((id: string) => {
-		const session = selectSessionById(id)(useSessionStore.getState());
-		if (!session) return;
-		// Event-time modal open - stable callback identity for SessionList memo.
-		useModalStore.getState().openModal('deleteAgent', { session });
-	}, []);
+	const deleteSession = useCallback(
+		(id: string) => {
+			const session = selectSessionById(id)(useSessionStore.getState());
+			if (!session) return;
+			// Studio threads are lightweight conversations, not long-lasting agents
+			// whose working directories should ever be offered for deletion. Archive
+			// active threads in one click; only offer permanent thread-record removal
+			// once a thread is already archived.
+			if (isConversationSession(session)) {
+				if (!isArchivedConversation(session)) {
+					void archiveConversation(session.id);
+					return;
+				}
+				showConfirmation(
+					`Permanently delete archived thread "${session.name}"? Your project folder and files will not be touched. This action cannot be undone.`,
+					() => {
+						void deleteConversationRecord(session.id);
+					}
+				);
+				return;
+			}
+			// Event-time modal open - stable callback identity for SessionList memo.
+			useModalStore.getState().openModal('deleteAgent', { session });
+		},
+		[showConfirmation]
+	);
 
 	// ========================================================================
 	// deleteWorktreeGroup - removes group + all agents

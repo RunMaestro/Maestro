@@ -36,6 +36,7 @@ const mockProcess = {
 		handler = h;
 		return vi.fn();
 	}),
+	onModelReported: vi.fn(() => vi.fn()),
 };
 
 const getCaptures = vi.fn();

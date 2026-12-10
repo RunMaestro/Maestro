@@ -16,6 +16,12 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { logger } from '../../../renderer/utils/logger';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { useDebouncedPersistence } from '../../../renderer/hooks/utils/useDebouncedPersistence';
+import { registerSessionPersistenceFlush } from '../../../renderer/services/sessionPersistenceFlush';
+import {
+	archiveConversation,
+	deleteConversationRecord,
+	unarchiveConversation,
+} from '../../../renderer/services/studioProviderSwitch';
 vi.mock('../../../renderer/utils/sentry', () => ({
 	captureException: vi.fn(),
 	captureMessage: vi.fn(),
@@ -1098,6 +1104,281 @@ describe('useSessionCrud', () => {
 			});
 
 			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+		});
+
+		it('archives an active Studio thread instead of opening the delete agent modal', async () => {
+			const thread = createSession({
+				id: 'thread-1',
+				name: 'Software Folder Sizes 2',
+				sessionKind: 'conversation',
+			});
+			const agent = createSession({ id: 'agent-1', name: 'Main Agent' });
+			useSessionStore.setState({ sessions: [thread, agent], activeSessionId: 'thread-1' });
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			await act(async () => {
+				result.current.deleteSession('thread-1');
+				await Promise.resolve();
+			});
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(deps.showConfirmation).not.toHaveBeenCalled();
+			const updated = useSessionStore.getState().sessions.find((s) => s.id === 'thread-1');
+			expect(typeof updated?.archivedAt).toBe('number');
+			expect(useSessionStore.getState().activeSessionId).toBe('agent-1');
+		});
+
+		it('uses thread-only confirmation (never deleteAgent modal) when deleting an archived thread', async () => {
+			const archived = createSession({
+				id: 'thread-arch',
+				name: 'Old Thread',
+				sessionKind: 'conversation',
+				archivedAt: 1000,
+			});
+			useSessionStore.setState({ sessions: [archived], activeSessionId: 'thread-arch' });
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			act(() => {
+				result.current.deleteSession('thread-arch');
+			});
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(deps.showConfirmation).toHaveBeenCalledTimes(1);
+			const [message, onConfirm] = (deps.showConfirmation as ReturnType<typeof vi.fn>).mock
+				.calls[0];
+			expect(message).toContain('Permanently delete archived thread "Old Thread"');
+			expect(message).toContain('will not be touched');
+
+			await act(async () => {
+				onConfirm();
+				await Promise.resolve();
+			});
+			expect(useSessionStore.getState().sessions).toHaveLength(0);
+		});
+
+		it('blocks archiving a Studio thread that has worktree children and pauses queued work on archive', async () => {
+			const parentThread = createSession({
+				id: 'thread-parent',
+				name: 'Parent Thread',
+				sessionKind: 'conversation',
+			});
+			const childWorktree = createSession({
+				id: 'wt-child',
+				name: 'Child Worktree',
+				parentSessionId: 'thread-parent',
+			});
+			const queuedThread = createSession({
+				id: 'thread-queued',
+				name: 'Queued Thread',
+				sessionKind: 'conversation',
+				executionQueue: [
+					{
+						id: 'q1',
+						type: 'message',
+						text: 'pending',
+						timestamp: 1,
+						tabId: 'tab-1',
+					} as any,
+				],
+			});
+			useSessionStore.setState({
+				sessions: [parentThread, childWorktree, queuedThread],
+				activeSessionId: 'thread-queued',
+			});
+
+			const deps = createDeps();
+			const { result } = renderHook(() => useSessionCrud(deps));
+
+			await act(async () => {
+				result.current.deleteSession('thread-parent');
+				await Promise.resolve();
+			});
+			expect(
+				useSessionStore.getState().sessions.find((s) => s.id === 'thread-parent')?.archivedAt
+			).toBeUndefined();
+
+			await act(async () => {
+				result.current.deleteSession('thread-queued');
+				await Promise.resolve();
+			});
+			const archivedQueued = useSessionStore
+				.getState()
+				.sessions.find((s) => s.id === 'thread-queued');
+			expect(typeof archivedQueued?.archivedAt).toBe('number');
+			expect(archivedQueued?.executionQueue[0]?.paused).toBe(true);
+		});
+
+		it('rolls back and reports failure when archive, restore, or permanent delete cannot persist to disk', async () => {
+			registerSessionPersistenceFlush(async () => false);
+			try {
+				const active = createSession({
+					id: 'thread-fail-save',
+					name: 'Unsaved Thread',
+					sessionKind: 'conversation',
+					bookmarked: true,
+				});
+				const agent = createSession({ id: 'agent-stay', name: 'Stay Agent' });
+				useSessionStore.setState({
+					sessions: [active, agent],
+					activeSessionId: 'thread-fail-save',
+				});
+
+				const archiveResult = await archiveConversation('thread-fail-save', { silent: true });
+				expect(archiveResult.archived).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-save')?.archivedAt
+				).toBeUndefined();
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-save')?.bookmarked
+				).toBe(true);
+				expect(useSessionStore.getState().activeSessionId).toBe('thread-fail-save');
+
+				const archived = createSession({
+					id: 'thread-fail-restore',
+					name: 'Archived Thread',
+					sessionKind: 'conversation',
+					archivedAt: 12345,
+				});
+				useSessionStore.setState({
+					sessions: [archived, agent],
+					activeSessionId: 'agent-stay',
+				});
+
+				expect(await unarchiveConversation('thread-fail-restore', { silent: true })).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
+						?.archivedAt
+				).toBe(12345);
+				expect(useSessionStore.getState().activeSessionId).toBe('agent-stay');
+
+				mockMaestro.playbooks.deleteAll.mockClear();
+				expect(await deleteConversationRecord('thread-fail-restore')).toBe(false);
+				expect(
+					useSessionStore.getState().sessions.find((s) => s.id === 'thread-fail-restore')
+				).toBeDefined();
+				expect(mockMaestro.playbooks.deleteAll).not.toHaveBeenCalled();
+
+				// Refuse permanently deleting an active (restored) thread.
+				expect(await deleteConversationRecord('thread-fail-save')).toBe(false);
+
+				// An unrelated draft write while restore is awaiting a failing save must
+				// still roll back `archivedAt` AND preserve the newly typed draft.
+				let releaseDraftFlush!: (ok: boolean) => void;
+				registerSessionPersistenceFlush(
+					() => new Promise<boolean>((resolve) => (releaseDraftFlush = resolve))
+				);
+				const pendingDraftRestore = unarchiveConversation('thread-fail-restore', { silent: true });
+				useSessionStore.getState().setSessions((prev) =>
+					prev.map((s) =>
+						s.id === 'thread-fail-restore'
+							? {
+									...s,
+									aiTabs: s.aiTabs.map((t, i) =>
+										i === 0 ? { ...t, inputValue: 'draft while restoring' } : t
+									),
+								}
+							: s
+					)
+				);
+				releaseDraftFlush(false);
+				expect(await pendingDraftRestore).toBe(false);
+				const afterDraftRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterDraftRace?.archivedAt).toBe(12345);
+				expect(afterDraftRace?.aiTabs[0]?.inputValue).toBe('draft while restoring');
+
+				// Pre-existing paused queued items (kept when archiving) must NOT block
+				// rolling back `archivedAt` when a restore save fails.
+				useSessionStore.getState().setSessions((prev) =>
+					prev.map((s) =>
+						s.id === 'thread-fail-restore'
+							? {
+									...s,
+									executionQueue: [
+										{
+											id: 'paused-q-1',
+											type: 'message',
+											text: 'queued before archive',
+											timestamp: 1000,
+											tabId: s.activeTabId,
+											paused: true,
+										},
+									],
+								}
+							: s
+					)
+				);
+				registerSessionPersistenceFlush(async () => false);
+				expect(await unarchiveConversation('thread-fail-restore', { silent: true })).toBe(false);
+				const afterPausedQueueFail = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterPausedQueueFail?.archivedAt).toBe(12345);
+				expect(afterPausedQueueFail?.executionQueue).toHaveLength(1);
+				expect(afterPausedQueueFail?.executionQueue[0]?.paused).toBe(true);
+
+				// A failed archive rollback must preserve an intervening group assignment
+				// made while archive persistence was pending.
+				const groupRaceThread = createSession({
+					id: 'thread-archive-group-race',
+					name: 'Group Race Thread',
+					sessionKind: 'conversation',
+					groupId: 'g-old',
+					bookmarked: true,
+				});
+				useSessionStore.setState({
+					sessions: [...useSessionStore.getState().sessions, groupRaceThread],
+				});
+				let releaseArchiveFlush!: (ok: boolean) => void;
+				let resolveFlushStarted!: () => void;
+				const flushStarted = new Promise<void>((resolve) => (resolveFlushStarted = resolve));
+				registerSessionPersistenceFlush(() => {
+					resolveFlushStarted();
+					return new Promise<boolean>((resolve) => (releaseArchiveFlush = resolve));
+				});
+				const pendingArchive = archiveConversation('thread-archive-group-race', { silent: true });
+				await flushStarted;
+				useSessionStore
+					.getState()
+					.setSessions((prev) =>
+						prev.map((s) => (s.id === 'thread-archive-group-race' ? { ...s, groupId: 'g-new' } : s))
+					);
+				releaseArchiveFlush(false);
+				expect((await pendingArchive).archived).toBe(false);
+				const afterArchiveGroupRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-archive-group-race');
+				expect(afterArchiveGroupRace?.archivedAt).toBeUndefined();
+				expect(afterArchiveGroupRace?.groupId).toBe('g-new');
+				expect(afterArchiveGroupRace?.bookmarked).toBe(true);
+
+				// If new work starts while restore is awaiting a failing save, the failed
+				// rollback must NOT re-archive the running thread.
+				let releaseFlush!: (ok: boolean) => void;
+				registerSessionPersistenceFlush(
+					() => new Promise<boolean>((resolve) => (releaseFlush = resolve))
+				);
+				const pendingRestore = unarchiveConversation('thread-fail-restore', { silent: true });
+				useSessionStore
+					.getState()
+					.setSessions((prev) =>
+						prev.map((s) => (s.id === 'thread-fail-restore' ? { ...s, state: 'busy' } : s))
+					);
+				releaseFlush(false);
+				expect(await pendingRestore).toBe(false);
+				const afterRace = useSessionStore
+					.getState()
+					.sessions.find((s) => s.id === 'thread-fail-restore');
+				expect(afterRace?.state).toBe('busy');
+				expect(afterRace?.archivedAt).toBeUndefined();
+			} finally {
+				registerSessionPersistenceFlush(null);
+			}
 		});
 	});
 

@@ -139,6 +139,10 @@ export interface LogItemProps {
 	isAdaptiveMode: boolean;
 	/** Display setting: when false the provider mode pill is suppressed entirely. */
 	showProviderModePill: boolean;
+	/** Studio: true when this thinking log is actively streaming in a busy tab. */
+	isStreamingThinking?: boolean;
+	/** Studio: elapsed reasoning duration in ms for settled thinking rows ("Thought for 14s"). */
+	thinkingDurationMs?: number;
 	// Session recovery (session_not_found inline card). Only consumed when
 	// log.recoveryAction is set; otherwise these props are ignored.
 	sessionId: string;
@@ -172,6 +176,10 @@ export type TranscriptViewSession = Pick<
 	Partial<
 		Pick<
 			Session,
+			| 'name'
+			| 'sessionKind'
+			| 'busySource'
+			| 'thinkingStartTime'
 			| 'projectRoot'
 			| 'remoteCwd'
 			| 'sshRemoteId'

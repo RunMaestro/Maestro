@@ -539,6 +539,8 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 		gitLogTarget,
 		gitDiffCwd,
 		gitDiffSessionId,
+		gitDiffSshRemoteId,
+		gitDiffPinned,
 		showNewGroupChatModal,
 		showGroupChatInfo,
 		leaderboardRegistrationOpen,
@@ -605,6 +607,12 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 			gitDiffCwd: (s.modals.get('gitDiff')?.data as GitDiffModalData | undefined)?.cwd ?? null,
 			gitDiffSessionId:
 				(s.modals.get('gitDiff')?.data as GitDiffModalData | undefined)?.sessionId ?? null,
+			gitDiffSshRemoteId:
+				(s.modals.get('gitDiff')?.data as GitDiffModalData | undefined)?.sshRemoteId ?? null,
+			gitDiffPinned: Boolean(
+				(s.modals.get('gitDiff')?.data as GitDiffModalData | undefined)?.cwd !== undefined ||
+				(s.modals.get('gitDiff')?.data as GitDiffModalData | undefined)?.sessionId !== undefined
+			),
 			showNewGroupChatModal: s.modals.get('newGroupChat')?.open ?? false,
 			showGroupChatInfo: s.modals.get('groupChatInfo')?.open ?? false,
 			leaderboardRegistrationOpen: s.modals.get('leaderboard')?.open ?? false,
@@ -1180,6 +1188,8 @@ export const AppModals = memo(function AppModals(props: AppModalsProps) {
 				gitDiffPreview={gitDiffPreview}
 				gitDiffCwd={gitDiffCwd}
 				gitDiffSessionId={gitDiffSessionId}
+				gitDiffSshRemoteId={gitDiffSshRemoteId}
+				gitDiffPinned={gitDiffPinned}
 				gitViewerCwd={gitViewerCwd}
 				onCloseGitDiff={onCloseGitDiff}
 				gitLogOpen={gitLogOpen}

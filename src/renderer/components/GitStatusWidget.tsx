@@ -101,6 +101,8 @@ export const GitStatusWidget = memo(function GitStatusWidget({
 			<button
 				onClick={onViewDiff}
 				className="flex items-center gap-2 px-2 py-1 rounded text-xs transition-colors hover:bg-white/5"
+				// Styling hook only (studio.css): Studio joins it to the branch pill.
+				data-header-git-changes
 				style={{ color: theme.colors.textMain }}
 				title={formatGitChangeSummary(totals)}
 			>

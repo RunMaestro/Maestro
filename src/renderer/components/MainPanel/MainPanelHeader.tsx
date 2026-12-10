@@ -2,17 +2,30 @@ import React, { useCallback, useEffect, useMemo, useRef } from 'react';
 import { AgentModePill } from '../SessionList/AgentModePill';
 // Menu + Command are rc-only: the narrow-viewport sidebar opener and the Quick
 // Actions button, neither of which exists on main's header.
-import { Wand2, Columns, GitBranch, List, Bookmark, Brain, Menu, Command } from 'lucide-react';
+import {
+	Archive,
+	ArchiveRestore,
+	ArrowUpRight,
+	Wand2,
+	Columns,
+	GitBranch,
+	List,
+	Bookmark,
+	Brain,
+	Menu,
+	Command,
+	Pencil,
+} from 'lucide-react';
 import { Spinner } from '../ui/Spinner';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { GitStatusWidget } from '../GitStatusWidget';
 import { GitPillMenu } from '../GitPillMenu';
 import { useHoverTooltip } from '../../hooks/ui/useHoverTooltip';
 import { useGitAgentActions } from '../../hooks/git/useGitAgentActions';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { NowPlayingIndicator } from '../MediaPlayback/NowPlayingIndicator';
 import { useUIStore } from '../../stores/uiStore';
-import { getModalActions } from '../../stores/modalStore';
+import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useViewportBreakpoint, usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import {
@@ -45,6 +58,15 @@ import {
 	profileAccountShortLabel,
 } from '../../../shared/providerProfiles';
 import { PluginUiItemsSlot } from '../plugins/PluginUiItemsSlot';
+import { StudioHeaderMoreMenu, type StudioHeaderMoreItem } from './StudioHeaderMoreMenu';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
+import {
+	archiveConversation,
+	archiveConversationBlocker,
+	promoteConversationToAgent,
+	unarchiveConversation,
+} from '../../services/studioProviderSwitch';
+import { useSessionStore } from '../../stores/sessionStore';
 
 /** Snapshot an element's viewport rect as plain numbers for the timeline anchor. */
 function rectOf(el: HTMLElement): TimelineAnchorRect {
@@ -101,6 +123,12 @@ export interface MainPanelHeaderProps {
 	onStopBatchRun?: (sessionId?: string) => void;
 	onOpenWorktreeConfig?: () => void;
 	hasCapability: (cap: keyof AgentCapabilities) => boolean;
+	/**
+	 * Studio's unified header: the tab strip rendered inside this row, between
+	 * the title group and the controls, instead of in a second row below.
+	 * Omitted in Classic (and in Studio below the wide breakpoint).
+	 */
+	tabStrip?: React.ReactNode;
 }
 
 export const MainPanelHeader = React.memo(function MainPanelHeader({
@@ -126,6 +154,7 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	onStopBatchRun,
 	onOpenWorktreeConfig,
 	hasCapability,
+	tabStrip,
 }: MainPanelHeaderProps) {
 	const shortcuts = useSettingsStore((s) => s.shortcuts);
 	const showAgentName = useSettingsStore((s) => s.showAgentName);
@@ -134,6 +163,23 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	const rightPanelOpen = useUIStore((s) => s.rightPanelOpen);
 	const leftSidebarHidden = useUIStore((s) => s.leftSidebarHidden);
 	const leftSidebarOpen = useUIStore((s) => s.leftSidebarOpen);
+	const studio = useSettingsStore(selectStudioEnabled);
+	// Studio quiets the context readout until it crosses the user's own warning
+	// thresholds (the same ones App binds into getContextColor), so a mostly
+	// empty window does not read as a status signal in the title row.
+	const contextWarningYellowThreshold = useSettingsStore(
+		(s) => s.contextManagementSettings.contextWarningYellowThreshold ?? 60
+	);
+	const contextWarningRedThreshold = useSettingsStore(
+		(s) => s.contextManagementSettings.contextWarningRedThreshold ?? 80
+	);
+	const contextLevel = !studio
+		? undefined
+		: activeTabContextUsage >= contextWarningRedThreshold
+			? 'high'
+			: activeTabContextUsage >= contextWarningYellowThreshold
+				? 'warn'
+				: 'ok';
 	const { isXs, isNarrow } = useViewportBreakpoint();
 	const isPhone = usePhoneLayout();
 	// On web-desktop phones the collapsed 64px strip is hidden entirely (see
@@ -347,6 +393,80 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 	// there is spare width; once the left cluster has shrunk to fit, nothing
 	// else separated the zones and the AUTO pill sat flush against the context
 	// readout beside it.
+	// Memory Viewer and Agent Sessions: Classic draws each as its own icon
+	// button, Studio lists them by name in the "..." menu. Both read the same
+	// capability gates and shortcut hints from here so the two cannot drift.
+	const showMemoryViewer = hasCapability('supportsProjectMemory');
+	const showAgentSessions = hasCapability('supportsSessionStorage');
+	const memoryViewerKeys = shortcuts.openMemoryViewer
+		? formatShortcutKeys(shortcuts.openMemoryViewer.keys)
+		: formatShortcutKeys(['Meta', 'Shift', 'm']);
+	const agentSessionsKeys = shortcuts.agentSessions
+		? formatShortcutKeys(shortcuts.agentSessions.keys)
+		: formatShortcutKeys(['Meta', 'Shift', 'l']);
+	const openAgentSessions = () => {
+		setActiveAgentSessionId(null);
+		setAgentSessionsOpen(true);
+	};
+	const studioMoreItems: StudioHeaderMoreItem[] = [];
+	if (studio && showMemoryViewer) {
+		studioMoreItems.push({
+			id: 'memory',
+			label: 'Memory Viewer',
+			icon: Brain,
+			hint: memoryViewerKeys,
+			onSelect: () => setMemoryViewerOpen(true),
+		});
+	}
+	if (studio && showAgentSessions) {
+		studioMoreItems.push({
+			id: 'sessions',
+			label: 'Agent Sessions',
+			icon: List,
+			hint: agentSessionsKeys,
+			onSelect: openAgentSessions,
+		});
+	}
+	if (studio && isConversationSession(activeSession)) {
+		studioMoreItems.push({
+			id: 'rename-thread',
+			label: 'Rename Thread',
+			icon: Pencil,
+			onSelect: () => {
+				useModalStore.getState().openModal('renameInstance', {
+					sessionId: activeSession.id,
+					value: activeSession.name,
+				});
+			},
+		});
+		studioMoreItems.push({
+			id: 'promote-agent',
+			label: 'Promote to Agent',
+			icon: ArrowUpRight,
+			onSelect: () => {
+				promoteConversationToAgent(activeSession.id);
+			},
+		});
+		if (isArchivedConversation(activeSession)) {
+			studioMoreItems.push({
+				id: 'restore-thread',
+				label: 'Restore Thread',
+				icon: ArchiveRestore,
+				onSelect: () => {
+					void unarchiveConversation(activeSession.id);
+				},
+			});
+		} else if (!archiveConversationBlocker(activeSession, useSessionStore.getState().sessions)) {
+			studioMoreItems.push({
+				id: 'archive-thread',
+				label: 'Archive Thread',
+				icon: Archive,
+				onSelect: () => {
+					void archiveConversation(activeSession.id);
+				},
+			});
+		}
+	}
 	return (
 		<div
 			ref={headerRef}
@@ -484,6 +604,12 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 				</button>
 			)}
 
+			{tabStrip && (
+				<div className="flex-1 min-w-0 self-stretch flex items-end" data-header-tabs>
+					{tabStrip}
+				</div>
+			)}
+
 			<div className="flex items-center gap-3 justify-end shrink-0">
 				{/* Session UUID Pill - click to copy full UUID, hidden at narrow widths via CSS container query */}
 				{/* Hide when file preview tab is focused - session stats are only relevant for AI tabs */}
@@ -558,6 +684,14 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 							role="button"
 							tabIndex={0}
 							aria-label="Toggle context timeline"
+							// Styling hooks only (studio.css): Studio draws the readout as a
+							// fill bar, neutral until the context level reaches a warning.
+							data-context-level={contextLevel}
+							style={
+								{
+									'--studio-context-pct': `${Math.min(100, Math.max(0, activeTabContextUsage))}%`,
+								} as React.CSSProperties
+							}
 							{...contextTooltip.triggerHandlers}
 							onClick={(e) => toggleContextTimeline(e.currentTarget)}
 							onKeyDown={(e) => {
@@ -924,33 +1058,46 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 
 				<PluginUiItemsSlot surface="toolbar" />
 
-				{/* Memory Viewer Button - only show if agent maintains per-project memory */}
-				{hasCapability('supportsProjectMemory') && (
-					<button
-						onClick={() => setMemoryViewerOpen(true)}
-						aria-label="Memory Viewer"
-						className="header-secondary-btn p-2 rounded hover:bg-white/5"
-						title={`Memory Viewer (${shortcuts.openMemoryViewer ? formatShortcutKeys(shortcuts.openMemoryViewer.keys) : formatShortcutKeys(['Meta', 'Shift', 'm'])})`}
-						data-tour="memory-viewer-button"
-					>
-						<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
-				)}
+				{studio ? (
+					studioMoreItems.length > 0 && (
+						<StudioHeaderMoreMenu
+							theme={theme}
+							items={studioMoreItems}
+							// The guided tour's Agent Sessions step points at the button
+							// that now holds it.
+							dataTour={showAgentSessions ? 'agent-sessions-button' : undefined}
+						/>
+					)
+				) : (
+					<>
+						{/* Memory Viewer Button - only show if agent maintains per-project memory */}
+						{showMemoryViewer && (
+							<button
+								onClick={() => setMemoryViewerOpen(true)}
+								className="header-secondary-btn p-2 rounded hover:bg-white/5"
+								data-header-tool="memory"
+								title={`Memory Viewer (${memoryViewerKeys})`}
+								aria-label="Memory Viewer"
+								data-tour="memory-viewer-button"
+							>
+								<Brain className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+							</button>
+						)}
 
-				{/* Agent Sessions Button - only show if agent supports session storage */}
-				{hasCapability('supportsSessionStorage') && (
-					<button
-						onClick={() => {
-							setActiveAgentSessionId(null);
-							setAgentSessionsOpen(true);
-						}}
-						className="header-secondary-btn p-2 rounded hover:bg-white/5"
-						title={`Agent Sessions (${shortcuts.agentSessions ? formatShortcutKeys(shortcuts.agentSessions.keys) : formatShortcutKeys(['Meta', 'Shift', 'l'])})`}
-						aria-label="Agent Sessions"
-						data-tour="agent-sessions-button"
-					>
-						<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
-					</button>
+						{/* Agent Sessions Button - only show if agent supports session storage */}
+						{showAgentSessions && (
+							<button
+								onClick={openAgentSessions}
+								className="header-secondary-btn p-2 rounded hover:bg-white/5"
+								data-header-tool="sessions"
+								title={`Agent Sessions (${agentSessionsKeys})`}
+								aria-label="Agent Sessions"
+								data-tour="agent-sessions-button"
+							>
+								<List className="w-4 h-4" style={{ color: theme.colors.textDim }} />
+							</button>
+						)}
+					</>
 				)}
 
 				{/* Quick Actions / command palette opener. Cmd+K is keyboard-only, so
@@ -967,11 +1114,16 @@ export const MainPanelHeader = React.memo(function MainPanelHeader({
 					</button>
 				)}
 
-				{!rightPanelOpen && (
+				{/* Studio keeps this toggle in place while the Right Bar is open,
+				    drawn pressed, so its state reads from the title row the way the
+				    references' panel toggles do. Classic shows it only to reopen. */}
+				{(studio || !rightPanelOpen) && (
 					<button
-						onClick={() => useUIStore.getState().setRightPanelOpen(true)}
+						onClick={() => useUIStore.getState().setRightPanelOpen(studio ? !rightPanelOpen : true)}
 						className="p-2 rounded hover:bg-white/5"
-						title={`Show right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
+						data-header-tool="right-panel"
+						aria-pressed={studio ? rightPanelOpen : undefined}
+						title={`${studio && rightPanelOpen ? 'Hide' : 'Show'} right panel (${formatShortcutKeys(shortcuts.toggleRightPanel.keys)})`}
 					>
 						<Columns className="w-4 h-4" />
 					</button>

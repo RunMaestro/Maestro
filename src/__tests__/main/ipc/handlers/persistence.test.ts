@@ -8406,9 +8406,10 @@ describe('persistence IPC handlers', () => {
 				expect(await save({}, ended, [running])).toBe(true);
 				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
 					'prompt',
+					'tool',
 					'reply',
 				]);
-				expect(stored[0].aiTabs[0].logs[1].turnEnded).toBe(true);
+				expect(stored[0].aiTabs[0].logs[2].turnEnded).toBe(true);
 
 				// A browser's first hydrated snapshot can still hold cards that the owner
 				// has since cleared. Its baseline is the metadata-only bootstrap record.
@@ -8418,6 +8419,7 @@ describe('persistence IPC handlers', () => {
 				expect(stored[0].name).toBe('Renamed');
 				expect(stored[0].aiTabs[0].logs.map((log: LogEntry) => log.id)).toEqual([
 					'prompt',
+					'tool',
 					'reply',
 				]);
 			}

@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useMemo, useRef } from 'react';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import {
 	useComposerInputStore,
 	selectAiComposerValue,
@@ -20,6 +20,7 @@ import { useImageAnnotatorStore } from '../ImageAnnotator/imageAnnotatorStore';
 import { useAgentCapabilities } from '../../hooks/agent/useAgentCapabilities';
 import { useScrollIntoView } from '../../hooks/ui/useScrollIntoView';
 import { useVoiceInput } from '../../hooks/utils/useVoiceInput';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useThinkingItems } from '../../hooks/session/useThinkingItems';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
 import { filterSlashCommands } from '../../utils/search';
@@ -56,7 +57,9 @@ import { dismissSideQuestion } from '../../services/sideQuestion';
 import { useAiCommandStore, selectAiCommandEntry, aiCommandKey } from '../../stores/aiCommandStore';
 import { acceptAiCommand, dismissAiCommand } from '../../services/aiCommand';
 import { codifyTurnSettings } from '../../utils/providerTabSessions';
-import { hasStandardApprovalChannel } from '../../../shared/agentMetadata';
+import { hasStandardApprovalChannel, getAgentDisplayName } from '../../../shared/agentMetadata';
+import { updateAiTab } from '../../stores/sessionStore';
+import { Sparkles, X } from 'lucide-react';
 import { removeStagedDesignPick, setStagedDesignPickNote } from '../../services/stagedDesignPicks';
 import type { StagedDesignPick } from '../../types';
 
@@ -176,6 +179,24 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 	// are not re-rendered on every streaming log flush.
 	const ownsSession = useWindowContextOptional()?.ownsSession;
 	const thinkingItems = useThinkingItems(ownsSession);
+	// Studio shows the active tab's own progress inline in the transcript
+	// (StudioWorkingLine), so the busy pill above the composer keeps only work
+	// elsewhere: other tabs, other agents. On phone layouts ComposerSendColumn
+	// is omitted and Stop lives in the thinking pill, so keep the active tab's
+	// thinking item there.
+	const studio = useSettingsStore(selectStudioEnabled);
+	const phone = usePhoneLayout();
+	const pillItems = useMemo(
+		() =>
+			studio && !phone
+				? thinkingItems.filter(
+						(item) =>
+							item.session.id !== session.id ||
+							(item.tab !== null && item.tab.id !== session.activeTabId)
+					)
+				: thinkingItems,
+		[studio, phone, thinkingItems, session.id, session.activeTabId]
+	);
 
 	const spellCheckEnabled = useSettingsStore((state) => state.spellCheck);
 	const encoreFeatures = useSettingsStore((state) => state.encoreFeatures);
@@ -473,6 +494,19 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		stagedImages.length > 0 ||
 		(!isTerminalMode && stagedDesignPicks.length > 0);
 
+	// Studio: while the active tab works, Stop sits in the composer corner. With
+	// nothing to send it takes the Send slot; once there is a draft (or staged
+	// images), Send returns beside it, so typing ahead never stops the agent.
+	const activeTabState =
+		studio && activeTab?.state === 'busy'
+			? stagedImages.length > 0
+				? 'busy-with-images'
+				: 'busy'
+			: null;
+	const sendStop = studio && !isTerminalMode && activeTabState !== null;
+	const sendVisible =
+		!sendStop || inputValue.trim().length > 0 || activeTabState === 'busy-with-images';
+
 	const sendMenu = useAiSendMenu(theme, isTerminalMode, processInput);
 
 	// The AI-only toolbar fields. The toolbar is memoized field by field, so this
@@ -481,6 +515,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		isTerminalMode,
 		terminalCwd: isTerminalMode ? formatTerminalCwd(session) : undefined,
 		agentId: session.toolType,
+		session,
 		hasStandardCapability,
 		permissionMode: toolbarBinding.permissionMode,
 		onPermissionModeChange: toolbarBinding.onPermissionModeChange,
@@ -491,6 +526,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 		onToggleTabShowThinking,
 		currentModel,
 		currentEffort,
+		lastReportedModel: activeTab?.lastReportedModel,
 		availableModels,
 		availableEfforts,
 		onModelChange,
@@ -579,6 +615,9 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 			isBusy={phoneHandleBusy}
 			hasDraft={phoneHandleHasDraft}
 			warningBorder={showQueueingBorder}
+			sendStop={sendStop}
+			onInterrupt={handleInterrupt}
+			sendVisible={sendVisible}
 			// MainPanelContent registers the toast avoid zone around all of InputArea.
 			avoidToasts={false}
 			raised
@@ -619,7 +658,7 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					    watches Auto Runs on OTHER agents, which only it subscribes to. */}
 					{session.inputMode === 'ai' && (
 						<ThinkingStatusPill
-							thinkingItems={thinkingItems}
+							thinkingItems={pillItems}
 							theme={theme}
 							onSessionClick={onSessionClick}
 							namedSessions={namedSessions}
@@ -644,6 +683,47 @@ export const InputArea = React.memo(function InputArea(props: InputAreaProps) {
 					{/* AgentTaskListBar - the agent's current checklist, pinned above the
 					    composer so it doesn't scroll away with the conversation. */}
 					{session.inputMode === 'ai' && <AgentTaskListBar theme={theme} logs={activeTab?.logs} />}
+
+					{/* Mid-thread CLI handoff notice - docked cleanly above the composer until sent or cleared. */}
+					{session.inputMode === 'ai' &&
+						activeTab?.pendingProviderHandoff?.toProvider === session.toolType && (
+							<div className="flex items-center">
+								<div
+									data-studio-handoff-strip
+									className="inline-flex items-center gap-2 text-xs px-3 py-1 rounded-t-lg border border-b-0 ml-5 -mb-px relative z-[1]"
+									style={{
+										borderColor: theme.colors.border,
+										backgroundColor: theme.colors.bgSidebar,
+										color: theme.colors.textDim,
+									}}
+								>
+									<Sparkles className="w-3 h-3 shrink-0" style={{ color: theme.colors.accent }} />
+									<span>
+										Continuing in{' '}
+										<strong style={{ color: theme.colors.textMain }}>
+											{getAgentDisplayName(session.toolType)}
+										</strong>{' '}
+										with prior thread context
+									</span>
+									<button
+										type="button"
+										data-studio-handoff-clear
+										onClick={() =>
+											updateAiTab(session.id, activeTab.id, (t) => ({
+												...t,
+												pendingProviderHandoff: undefined,
+											}))
+										}
+										title="Start fresh without prior thread context"
+										aria-label="Clear pending CLI handoff context"
+										className="p-0.5 rounded transition-colors"
+										style={{ color: theme.colors.textDim }}
+									>
+										<X className="w-3 h-3" />
+									</button>
+								</div>
+							</div>
+						)}
 				</>
 			}
 			overlays={

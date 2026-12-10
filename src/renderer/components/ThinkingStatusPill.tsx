@@ -52,7 +52,7 @@ interface ThinkingStatusPillProps {
 // Machine sleep is subtracted: the agent was suspended along with the app, so
 // counting the sleep would report an overnight wake as hours of work. For an
 // Auto Run, pass the tracker fields too: a paused run's clock stops.
-const ElapsedTimeDisplay = memo(
+export const ElapsedTimeDisplay = memo(
 	({
 		startTime,
 		accumulatedElapsedMs,

@@ -15,8 +15,10 @@ import React from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { generateId } from '../../utils/ids';
 import { withFileTreeRoot } from '../../utils/fileTreeRoot';
-import { useSessionStore, selectSessionById } from '../../stores/sessionStore';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { useSessionStore, selectSessionById, updateSessionWith } from '../../stores/sessionStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
+import { switchSessionProviderInline } from '../../services/studioProviderSwitch';
+import { isSessionRemote } from '../../utils/sessionHelpers';
 import { buildNewAgentRecord, newAgentClaudeInteractive } from '../../../shared/newAgentRecord';
 import { asThinkingMode } from '../../../shared/types';
 import { resolveAutoRunDocumentNames } from '../../../shared/autoRunDocumentPaths';
@@ -89,6 +91,8 @@ import {
 	type TabContextOpEventDetail,
 	type TabContextOpHandlers,
 } from '../../services/tabContextOps';
+import { archiveConversation, unarchiveConversation } from '../../services/studioProviderSwitch';
+import { isArchivedConversation, isConversationSession } from '../../utils/studioThreads';
 
 /**
  * True when `autorun:listDocs` failed because the folder itself is missing,
@@ -1599,6 +1603,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 						toolType,
 						cwd,
 						groupId: groupId || undefined,
+						sessionKind: config?.sessionKind === 'conversation' ? 'conversation' : undefined,
 						saveToHistory: currentDefaults.defaultSaveToHistory,
 						showThinking: currentDefaults.defaultShowThinking,
 					},
@@ -1865,12 +1870,25 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			typeof patchObj.migrationAction === 'string' ? patchObj.migrationAction : undefined;
 		if (migrationAction === 'switch') {
 			// Edit Agent's default: change the provider without converting memory
-			// or session history. Flushed before the ack so a follow-up read sees it.
+			// or session history. In Studio for local sessions, share the inline
+			// provider switch so mid-thread CLI handoff behaves identically to the UI pill.
+			// Flushed before the ack so a follow-up read sees it.
 			try {
 				if (!requestedToolType) throw new Error('Switching provider requires a destination');
-				const notices = switchProviderWithoutConversion(sessionId, requestedToolType);
+				const studioOn = selectStudioEnabled(useSettingsStore.getState());
+				let notices: string[];
+				if (studioOn && !isSessionRemote(session) && !session.liftedTo) {
+					const inlineResult = switchSessionProviderInline(sessionId, requestedToolType);
+					if (inlineResult.blockedReason) throw new Error(inlineResult.blockedReason);
+					notices = inlineResult.notices;
+				} else {
+					notices = switchProviderWithoutConversion(sessionId, requestedToolType);
+				}
 				const switched = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
-				if (switched) await window.maestro.sessions.setMany([switched as any], []);
+				if (switched) {
+					const saved = await window.maestro.sessions.setMany([switched as any], []);
+					if (saved === false) throw new Error('Failed to save switched provider');
+				}
 				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 					success: true,
 					notices,
@@ -2189,11 +2207,24 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			'harnessControlMode',
 			// UI state
 			'bookmarked',
+			'sessionKind',
 		]);
 
 		// Build the field patch. A `null` value clears the field (sets undefined);
 		// any other provided value is written through as-is.
 		const patch = patchObj;
+		const hasArchivedOp = Object.prototype.hasOwnProperty.call(patch, 'archived');
+		let archivedOp: boolean | undefined;
+		if (hasArchivedOp) {
+			if (typeof patch.archived !== 'boolean') {
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: "Invalid value for field 'archived'",
+				});
+				return;
+			}
+			archivedOp = patch.archived;
+		}
 		const updated: Partial<Session> = {};
 		for (const key of Object.keys(patch)) {
 			if (!EDITABLE_KEYS.has(key)) continue;
@@ -2216,6 +2247,21 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 				updated.harnessControlMode = undefined;
 				continue;
 			}
+			if (key === 'sessionKind') {
+				if (value !== null && value !== 'agent' && value !== 'conversation') {
+					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+						success: false,
+						error: `Invalid value for field '${key}'`,
+					});
+					return;
+				}
+				updated.sessionKind = value === 'conversation' ? 'conversation' : undefined;
+				if (value !== 'conversation') {
+					// Promoting a thread to a long-lasting agent clears archived state too.
+					updated.archivedAt = undefined;
+				}
+				continue;
+			}
 			(updated as Record<string, unknown>)[key] = value === null ? undefined : value;
 		}
 
@@ -2227,7 +2273,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			updated.contextWindowSource = undefined;
 		}
 
-		if (Object.keys(updated).length === 0) {
+		if (Object.keys(updated).length === 0 && archivedOp === undefined) {
 			window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
 				success: false,
 				error: 'No editable config fields in patch',
@@ -2235,14 +2281,85 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			return;
 		}
 
-		setSessions((prev: Session[]) =>
-			prev.map((s) => (s.id === sessionId ? { ...s, ...updated } : s))
-		);
+		if (Object.keys(updated).length > 0) {
+			const previousValues: Partial<Session> = {};
+			let committedSession: Session | undefined;
+			updateSessionWith(sessionId, (s) => {
+				for (const key of Object.keys(updated) as Array<keyof Session>) {
+					(previousValues as Record<string, unknown>)[key] = s[key];
+				}
+				committedSession = { ...s, ...updated };
+				return committedSession;
+			});
 
-		try {
-			await window.maestro.sessions.setMany([{ ...session, ...updated } as any], []);
-		} catch (persistErr) {
-			logger.error('[Remote] Failed to persist session config:', undefined, persistErr);
+			const rollback = () => {
+				updateSessionWith(sessionId, (s) => {
+					let changed = false;
+					const next = { ...s };
+					for (const key of Object.keys(updated) as Array<keyof Session>) {
+						// Only restore fields still holding this request's written value so a
+						// failing save cannot overwrite a newer concurrent config update.
+						if (Object.is(s[key], updated[key])) {
+							(next as Record<string, unknown>)[key] = previousValues[key];
+							changed = true;
+						}
+					}
+					return changed ? next : s;
+				});
+			};
+
+			try {
+				const toPersist = committedSession ?? { ...session, ...updated };
+				const saved = await window.maestro.sessions.setMany([toPersist as any], []);
+				if (saved === false) {
+					rollback();
+					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+						success: false,
+						error: 'Failed to save session config',
+					});
+					return;
+				}
+			} catch (persistErr) {
+				rollback();
+				logger.error('[Remote] Failed to persist session config:', undefined, persistErr);
+				window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+					success: false,
+					error: persistErr instanceof Error ? persistErr.message : 'Failed to save session config',
+				});
+				return;
+			}
+		}
+
+		if (archivedOp !== undefined) {
+			if (archivedOp) {
+				const result = await archiveConversation(sessionId, { silent: true });
+				if (!result.archived) {
+					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+						success: false,
+						error: result.blockedReason ?? 'Failed to archive thread',
+					});
+					return;
+				}
+			} else {
+				const live = useSessionStore.getState().sessions.find((s) => s.id === sessionId);
+				if (!live || !isConversationSession(live)) {
+					window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+						success: false,
+						error: 'Only single-conversation threads can be restored from archive',
+					});
+					return;
+				}
+				if (isArchivedConversation(live)) {
+					const restored = await unarchiveConversation(sessionId, { select: false, silent: true });
+					if (!restored) {
+						window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {
+							success: false,
+							error: 'Failed to save restored thread state',
+						});
+						return;
+					}
+				}
+			}
 		}
 
 		window.maestro.process.sendRemoteUpdateSessionConfigResponse(responseChannel, {

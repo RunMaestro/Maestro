@@ -104,7 +104,10 @@ export interface UseMainPanelPropsDeps {
 	ghCliAvailable: boolean;
 
 	// Setters (these are stable callbacks - should be memoized at definition site)
-	setGitDiffPreview: (preview: string | null) => void;
+	setGitDiffPreview: (
+		preview: string | null,
+		target?: import('../../stores/modalStore').GitDiffTarget
+	) => void;
 	setLogViewerOpen: (open: boolean) => void;
 	setAgentSessionsOpen: (open: boolean) => void;
 	setMemoryViewerOpen: (open: boolean) => void;

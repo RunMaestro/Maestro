@@ -10,7 +10,7 @@
  */
 
 import { memo, useRef, useState, type MouseEvent, type ReactNode, type RefObject } from 'react';
-import { ArrowUp, Bell } from 'lucide-react';
+import { ArrowUp, Bell, Square } from 'lucide-react';
 import type { Theme } from '../../types';
 import { NotificationPopover } from '../NotificationPopover';
 
@@ -35,6 +35,12 @@ export interface ComposerSendColumnProps {
 	/** `warning` is the room's "this will queue" tint. Defaults to `accent`. */
 	sendTone?: 'accent' | 'warning';
 	sendMenu?: ComposerSendMenu;
+	/** Studio: while the active tab works, draw Stop in the composer corner. */
+	sendStop?: boolean;
+	/** Whether Send draws beside Stop (or alone). Defaults to true. */
+	sendVisible?: boolean;
+	/** Stops the active tab's turn; `sendStop` only draws when this is set. */
+	onInterrupt?: () => void;
 	/** Extra classes for the column, e.g. its alignment in the surface's row. */
 	className?: string;
 }
@@ -46,6 +52,9 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	sendDisabled = false,
 	sendTone = 'accent',
 	sendMenu,
+	sendStop = false,
+	sendVisible = true,
+	onInterrupt,
 	className,
 }: ComposerSendColumnProps) {
 	const [notificationPopoverOpen, setNotificationPopoverOpen] = useState(false);
@@ -74,14 +83,20 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 	};
 
 	const menuAvailable = !!sendMenu?.available;
+	const showStop = sendStop && !!onInterrupt;
 
 	return (
-		<div className={`flex flex-shrink-0 flex-col gap-2${className ? ` ${className}` : ''}`}>
+		// Styling hooks only (studio.css): Studio docks this column inside the composer card.
+		<div
+			className={`flex flex-shrink-0 flex-col gap-2${className ? ` ${className}` : ''}`}
+			data-composer-actions
+		>
 			<button
 				ref={notificationBtnRef}
 				type="button"
 				onClick={() => setNotificationPopoverOpen((prev) => !prev)}
 				className="p-2 rounded-lg border transition-all"
+				data-composer-bell
 				style={{
 					backgroundColor: theme.colors.bgMain,
 					borderColor: theme.colors.border,
@@ -98,27 +113,44 @@ export const ComposerSendColumn = memo(function ComposerSendColumn({
 					onClose={() => setNotificationPopoverOpen(false)}
 				/>
 			)}
-			<button
-				ref={sendBtnRef}
-				type="button"
-				onClick={handleSendClick}
-				onContextMenu={handleSendContextMenu}
-				disabled={sendDisabled}
-				className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
-				style={{
-					backgroundColor: sendDisabled
-						? theme.colors.border
-						: sendTone === 'warning'
-							? theme.colors.warning
-							: theme.colors.accent,
-					color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
-				}}
-				title={sendTitle}
-				aria-haspopup={menuAvailable ? 'menu' : undefined}
-				aria-expanded={menuAvailable ? sendMenuOpen : undefined}
-			>
-				<ArrowUp className="w-4 h-4" />
-			</button>
+			{showStop && (
+				<button
+					type="button"
+					onClick={onInterrupt}
+					className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
+					data-composer-send={sendVisible ? undefined : true}
+					data-composer-stop
+					style={{ backgroundColor: theme.colors.textMain, color: theme.colors.bgMain }}
+					title="Stop"
+					aria-label="Stop"
+				>
+					<Square className="w-4 h-4" fill="currentColor" />
+				</button>
+			)}
+			{sendVisible && (
+				<button
+					ref={sendBtnRef}
+					type="button"
+					onClick={handleSendClick}
+					onContextMenu={handleSendContextMenu}
+					disabled={sendDisabled}
+					className="p-2 rounded-md shadow-sm transition-all hover:opacity-90 cursor-pointer"
+					data-composer-send
+					style={{
+						backgroundColor: sendDisabled
+							? theme.colors.border
+							: sendTone === 'warning'
+								? theme.colors.warning
+								: theme.colors.accent,
+						color: sendDisabled ? theme.colors.textDim : theme.colors.accentForeground,
+					}}
+					title={sendTitle}
+					aria-haspopup={menuAvailable ? 'menu' : undefined}
+					aria-expanded={menuAvailable ? sendMenuOpen : undefined}
+				>
+					<ArrowUp className="w-4 h-4" />
+				</button>
+			)}
 			{sendMenuOpen && sendMenu?.render(sendBtnRef, () => setSendMenuOpen(false))}
 		</div>
 	);

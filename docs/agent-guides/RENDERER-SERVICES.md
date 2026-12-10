@@ -74,7 +74,7 @@ Two overloaded option interfaces enforce mutual exclusivity:
 
 Git operations service. Every method takes an optional `sshRemoteId` parameter for remote execution.
 
-All methods use `createIpcMethod` with `defaultValue` (swallow mode):
+Read methods generally use `createIpcMethod` with `defaultValue` (swallow mode):
 
 - `isRepo(cwd, sshRemoteId?)` - Returns `false` on error
 - `getStatus(cwd, sshRemoteId?)` - Parallel fetches status + branch, parses porcelain format via `parseGitStatusPorcelain` from shared utils
@@ -83,6 +83,11 @@ All methods use `createIpcMethod` with `defaultValue` (swallow mode):
 - `getRemoteBrowserUrl(cwd, sshRemoteId?)` - Converts remote URL to browser-friendly URL
 - `getBranches(cwd, sshRemoteId?)` - Deduplicated local + remote branches
 - `getTags(cwd, sshRemoteId?)` - All tags
+- `getReviewDiff(cwd, sshRemoteId?)` - Studio's combined staged, unstaged, and untracked diff; throws on read failure rather than displaying a false clean tree
+- `stage(cwd, paths, sshRemoteId?)`, `unstage(...)`, `revert(...)` - Repository-relative path mutations; IPC failures throw, Git failures return `{ success: false, error }`
+- `commitAll(cwd, message, sshRemoteId?)` - Stages and commits every pending change; a clean tree returns `committed: false`
+
+Path mutations and commits share `src/main/services/gitActions.ts` with `maestro-cli git`. Revert restores HEAD-tracked files, removes selected new index entries, and cleans only selected untracked files. Callers must explicitly confirm that staged and working changes are discarded and new files deleted.
 
 Exported as `gitService` object (not a class).
 

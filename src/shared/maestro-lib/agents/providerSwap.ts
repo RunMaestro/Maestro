@@ -120,6 +120,11 @@ export interface ProviderTabSession {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	lastReportedModel?: string;
+	/** Stable id of the last tab log entry already seen by this provider session when parked. */
+	parkedAtLogId?: string;
+	/** Timestamp of that last seen log entry (fallback if log trimming drops parkedAtLogId). */
+	parkedAtTimestamp?: number;
 }
 
 /** The AI tab fields a provider switch reads and writes. */
@@ -129,6 +134,7 @@ export interface ProviderSwitchTab {
 	usageStats?: UsageStats;
 	customModel?: string;
 	customEffort?: string;
+	lastReportedModel?: string;
 	awaitingSessionId?: boolean;
 	providerSessions?: Partial<Record<ToolType, ProviderTabSession>>;
 	/** The provider that owns the tab's most recent turn, captured at send. */
