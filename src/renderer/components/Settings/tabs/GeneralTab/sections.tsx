@@ -20,6 +20,7 @@ import {
 	MaestroCliSection,
 	PowerSection,
 	PrivacySection,
+	QuitConfirmationSection,
 	RenderingSection,
 	ShellSettingsSection,
 	SpellCheckSection,
@@ -247,6 +248,17 @@ function SpellCheck({ theme }: SettingsSectionProps) {
 	);
 }
 
+function QuitConfirmation({ theme }: SettingsSectionProps) {
+	const settings = useSettingsValues();
+	return (
+		<QuitConfirmationSection
+			theme={theme}
+			confirmQuitWhileBusy={settings.confirmQuitWhileBusy}
+			setConfirmQuitWhileBusy={settings.setConfirmQuitWhileBusy}
+		/>
+	);
+}
+
 function Power({ theme }: SettingsSectionProps) {
 	const settings = useSettingsValues();
 	return (
@@ -376,6 +388,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{ key: 'utilityAgent', settingIds: ['general-utility-agent'], Component: UtilityAgent },
 	{ key: 'spellCheck', settingIds: ['general-spell-check'], Component: SpellCheck },
+	{
+		key: 'quitConfirmation',
+		settingIds: ['general-confirm-quit-while-busy'],
+		Component: QuitConfirmation,
+	},
 	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: Power },
 	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
 	{ key: 'updates', settingIds: ['general-updates', 'general-beta-updates'], Component: Updates },

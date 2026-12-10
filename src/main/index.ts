@@ -797,6 +797,9 @@ function createWindow(options?: { sessionIds?: string[]; bounds?: Partial<Shared
 	// The plugin registry may have discovered static views before the renderer
 	// existed. Re-forward host-owned data after every renderer load/reload.
 	mainWindow.webContents.on('did-finish-load', () => pluginHostViews.replay());
+	// Closing the main window ends every running agent (macOS kills them in
+	// 'window-all-closed'; Windows and Linux quit), so it asks first, like a quit.
+	mainWindow.on('close', (event) => quitHandler?.handleMainWindowClose(event));
 	// Handle closed event to clear the reference
 	mainWindow.on('closed', () => {
 		mainWindow = null;

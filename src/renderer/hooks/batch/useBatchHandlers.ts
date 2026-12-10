@@ -889,6 +889,12 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			// the user has to act on.
 			await useFeedbackDraftStore.getState().saveActiveDraft();
 
+			// The user turned the warning off: quit (or close the window) at once.
+			if (!useSettingsStore.getState().confirmQuitWhileBusy) {
+				window.maestro.app.confirmQuit();
+				return;
+			}
+
 			// Snapshot every active-operation source (busy agents, Auto Run, terminal
 			// tasks, Maestro Cue runs, group chats).
 			const ops = await collectActiveOperations();

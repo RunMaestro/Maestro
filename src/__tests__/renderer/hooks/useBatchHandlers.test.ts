@@ -767,6 +767,38 @@ describe('useBatchHandlers', () => {
 			expect(quitModal?.open).toBe(true);
 		});
 
+		it('quits without the modal when the quit-confirmation setting is off', async () => {
+			const busySession = createMockSession({
+				id: 'session-1',
+				state: 'busy',
+				busySource: 'ai',
+				toolType: 'claude-code',
+			});
+			useSessionStore.setState({ sessions: [busySession], activeSessionId: 'session-1' });
+			useSettingsStore.setState({ confirmQuitWhileBusy: false });
+
+			let quitCallback: () => Promise<void> = async () => {};
+			(window.maestro.app.onQuitConfirmationRequest as any).mockImplementation(
+				(cb: () => Promise<void>) => {
+					quitCallback = cb;
+					return vi.fn();
+				}
+			);
+
+			try {
+				renderHook(() => useBatchHandlers(createDeps()));
+
+				await act(async () => {
+					await quitCallback();
+				});
+
+				expect(window.maestro.app.confirmQuit).toHaveBeenCalled();
+				expect(useModalStore.getState().modals.get('quitConfirm')?.open).not.toBe(true);
+			} finally {
+				useSettingsStore.setState({ confirmQuitWhileBusy: true });
+			}
+		});
+
 		it('opens quit confirm modal when auto-runs are active', async () => {
 			const session = createMockSession({ id: 'session-1', state: 'idle' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
