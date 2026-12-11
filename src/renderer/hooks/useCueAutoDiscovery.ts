@@ -1,8 +1,9 @@
 import { useEffect, useRef } from 'react';
 import type { EncoreFeatureFlags } from '../types';
-import { useSessionStore } from '../stores/sessionStore';
+import { selectSessionById, useSessionStore } from '../stores/sessionStore';
 import { selectCueDiscoverySignature } from '../stores/sessionEquality';
 import { notifyToast } from '../stores/notificationStore';
+import { flushSessionPersistenceNow } from '../services/sessionPersistenceFlush';
 import { captureException } from '../utils/sentry';
 import { logger } from '../utils/logger';
 import { filterLiveAgents } from '../../shared/agentVisibility';
@@ -116,17 +117,27 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 		}
 
 		// --- Detect new sessions and projectRoot moves ---
+		// Main reads an agent's root from its saved copy, and saves are debounced. Asked any
+		// sooner, it does not know a new agent yet (so its cue.yaml stayed unloaded until a
+		// restart) and reads a moved one's old directory. One save covers the whole pass.
+		let saved: Promise<void> | null = null;
+		const refreshOnceSaved = async (sessionId: string, root: string) => {
+			saved ??= flushSessionPersistenceNow(useSessionStore.getState().sessions);
+			await saved;
+			// Closed, or moved again, while the save ran: that change has its own pass.
+			const current = selectSessionById(sessionId)(useSessionStore.getState());
+			if (current?.projectRoot !== root) return;
+			await window.maestro.cue.refreshSession(sessionId, root);
+		};
 		for (const session of sessions) {
 			const root = session.projectRoot ?? '';
 			const prevRoot = prevRoots.get(session.id);
 
 			if (prevRoot === undefined) {
 				if (root) {
-					window.maestro.cue
-						.refreshSession(session.id, root)
-						.catch((err) =>
-							logger.error('[CueAutoDiscovery] Failed to refresh session:', undefined, err)
-						);
+					refreshOnceSaved(session.id, root).catch((err) =>
+						logger.error('[CueAutoDiscovery] Failed to refresh session:', undefined, err)
+					);
 				}
 				continue;
 			}
@@ -139,7 +150,7 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 				.removeSession(session.id)
 				.then(() => {
 					if (!root) return;
-					return window.maestro.cue.refreshSession(session.id, root);
+					return refreshOnceSaved(session.id, root);
 				})
 				.catch((err) =>
 					logger.error('[CueAutoDiscovery] Failed to move session projectRoot:', undefined, err)
