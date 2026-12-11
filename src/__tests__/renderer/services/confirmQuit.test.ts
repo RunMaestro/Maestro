@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { saveSessionsAndConfirmQuit } from '../../../renderer/services/confirmQuit';
+import {
+	QUIT_SAVE_MAX_MS,
+	saveSessionsAndConfirmQuit,
+} from '../../../renderer/services/confirmQuit';
 import {
 	registerBatchedOutputFlush,
 	registerSessionPersistenceFlush,
@@ -13,6 +16,7 @@ vi.mock('../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }))
 describe('saveSessionsAndConfirmQuit', () => {
 	const steps: string[] = [];
 	const confirmQuit = vi.fn(() => steps.push('confirm'));
+	const quitConfirmationPending = vi.fn(() => steps.push('pending'));
 	const originalMaestro = window.maestro;
 
 	beforeEach(() => {
@@ -20,7 +24,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 		vi.clearAllMocks();
 		window.maestro = {
 			...originalMaestro,
-			app: { ...originalMaestro?.app, confirmQuit },
+			app: { ...originalMaestro?.app, confirmQuit, quitConfirmationPending },
 		} as typeof window.maestro;
 	});
 
@@ -30,7 +34,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 		window.maestro = originalMaestro;
 	});
 
-	it('lands held output, saves the sessions that include it, then confirms', async () => {
+	it('tells main to wait, saves the sessions with any held output, then confirms', async () => {
 		const before = createMockSession({ id: 'agent-1', name: 'before the reply' });
 		const after = { ...before, name: 'with the reply' };
 		useSessionStore.setState({ sessions: [before] });
@@ -45,7 +49,7 @@ describe('saveSessionsAndConfirmQuit', () => {
 
 		await saveSessionsAndConfirmQuit();
 
-		expect(steps).toEqual(['output', 'save with the reply', 'confirm']);
+		expect(steps).toEqual(['pending', 'output', 'save with the reply', 'confirm']);
 	});
 
 	it('still quits when the save fails, and reports it', async () => {
@@ -56,5 +60,23 @@ describe('saveSessionsAndConfirmQuit', () => {
 
 		expect(captureException).toHaveBeenCalledWith(failure, expect.anything());
 		expect(confirmQuit).toHaveBeenCalledTimes(1);
+	});
+
+	it('waits for a slow save, but not for one that never finishes', async () => {
+		vi.useFakeTimers();
+		try {
+			registerSessionPersistenceFlush(() => new Promise(() => {}));
+			const quit = saveSessionsAndConfirmQuit();
+
+			await vi.advanceTimersByTimeAsync(QUIT_SAVE_MAX_MS - 1);
+			expect(confirmQuit).not.toHaveBeenCalled();
+
+			await vi.advanceTimersByTimeAsync(1);
+			await quit;
+			expect(captureException).toHaveBeenCalledTimes(1);
+			expect(confirmQuit).toHaveBeenCalledTimes(1);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 });
