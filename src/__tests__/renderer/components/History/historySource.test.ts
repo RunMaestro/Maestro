@@ -12,8 +12,15 @@ import {
 	type HistorySourceQuery,
 } from '../../../../renderer/components/History/historySource';
 import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../../shared/maestro-lib/client/peer-mirror';
 import type { HistoryEntry } from '../../../../renderer/types';
 import { resetStores } from '../../../helpers';
+import { createMockSession } from '../../../helpers/mockSession';
 
 const entry: HistoryEntry = {
 	id: 'h1',
@@ -41,7 +48,7 @@ describe('historySource', () => {
 	let originalMaestro: unknown;
 
 	beforeEach(() => {
-		resetStores(usePeerMirrorStore);
+		resetStores(usePeerMirrorStore, useSessionStore, useSettingsStore);
 		history = {
 			getAllPaginated: vi.fn(async () => ({
 				entries: [entry],
@@ -168,6 +175,71 @@ describe('historySource', () => {
 	});
 
 	describe('mirrorHistorySource', () => {
+		it('opens a host-owned History entry on the station identified by the SSH remote ID', async () => {
+			const remoteId = 'r-build';
+			const agentId = 'host-agent';
+			const pointer = { peer: 'buildbox', agentId, at: 1 };
+			const station = createMockSession({
+				id: 'station-row',
+				liftedTo: { ...pointer, stationRemoteId: remoteId },
+			});
+			const otherStation = createMockSession({
+				id: 'other-station',
+				liftedTo: { ...pointer, stationRemoteId: 'r-other' },
+			});
+			const local = createMockSession({ id: agentId });
+			useSessionStore.setState({ sessions: [otherStation, local, station] });
+			useSettingsStore.setState({ federationHostedAgents: true });
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ remoteId, peerId: 'renamed-box', name: 'Renamed Box' }),
+				[
+					{
+						id: agentId,
+						name: 'Builder',
+						toolType: 'claude-code',
+						aiTabs: [{ id: 'open-tab', agentSessionId: 'still-open' }],
+					},
+				],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+			const act = vi
+				.fn()
+				.mockResolvedValueOnce({
+					ok: true,
+					result: {
+						kind: 'closed-tabs',
+						closedTabs: [
+							{ tabId: 'old-tab', type: 'ai', agentSessionId: 'past-session', closedAt: 1 },
+						],
+					},
+				})
+				.mockResolvedValueOnce({ ok: true, result: { kind: 'reopen-tab', tabId: 'reopened-tab' } });
+			federation.act = act;
+			const source = mirrorHistorySource('renamed-box', agentId, { remoteId });
+			const selected = { sessionId: agentId, agentSessionId: 'past-session' };
+			expect(await source.reopenHostedEntry?.(selected)).toBe(station.id);
+			expect(act.mock.calls).toEqual([
+				[{ remoteId }, agentId, { kind: 'closed-tabs' }],
+				[{ remoteId }, agentId, { kind: 'reopen-tab', tabId: 'old-tab' }],
+			]);
+			const shown = () =>
+				useSessionStore.getState().sessions.find((session) => session.id === station.id);
+			expect(shown()?.activeTabId).toBe('reopened-tab');
+			expect(await source.reopenHostedEntry?.({ ...selected, agentSessionId: 'still-open' })).toBe(
+				station.id
+			);
+			expect(shown()?.activeTabId).toBe('open-tab');
+			expect(
+				await source.reopenHostedEntry?.({ ...selected, sessionId: 'shared' })
+			).toBeUndefined();
+
+			useSessionStore.setState({ sessions: [otherStation, local] });
+			expect(await source.reopenHostedEntry?.(selected)).toBe(false);
+			expect(act).toHaveBeenCalledTimes(2);
+		});
+
 		it('pages through federation.historyPage with the Cue grouping a local read takes', async () => {
 			// A hosted agent's Cue runs run on this machine and are merged into the host's page,
 			// so the grouping setting reaches them as it does a local agent's.

@@ -58,10 +58,12 @@ export function projectStationSidebar(
 ) {
 	const byPeerId = new Map(peers.map((peer) => [peer.peerId, peer.remoteId]));
 	const stations = describeLinkedStations(links, peers);
-	for (const { peerId, remoteId } of stations) {
-		// Prefer a mirror's current identity. The saved ID also covers legacy pointers without
-		// an SSH config while the mirror is empty. Never match those by a display name.
-		if (peerId && !byPeerId.has(peerId)) byPeerId.set(peerId, remoteId);
+	const savedAliases = new Map<string, string | undefined>();
+	for (const { linked, peerId, remoteId } of links) {
+		if (!linked || !peerId || byPeerId.has(peerId)) continue;
+		// A renamed station may still have rows that only know its saved peer ID.
+		// Use that alias only when no current peer or other saved station claims it.
+		savedAliases.set(peerId, savedAliases.has(peerId) ? undefined : remoteId);
 	}
 	const remoteIds = new Set(stations.map((station) => station.remoteId));
 	const bySessionId = new Map<string, string>();
@@ -75,7 +77,8 @@ export function projectStationSidebar(
 			const remoteId =
 				pointer.stationRemoteId ??
 				(ssh?.enabled ? ssh.remoteId : undefined) ??
-				byPeerId.get(pointer.peer);
+				byPeerId.get(pointer.peer) ??
+				savedAliases.get(pointer.peer);
 			if (!remoteId || !remoteIds.has(remoteId)) continue;
 			bySessionId.set(session.id, remoteId);
 			const seen =

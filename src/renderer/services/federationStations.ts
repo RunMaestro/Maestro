@@ -3,7 +3,11 @@ import type {
 	FederationStationRequest,
 	FederationWindowReply,
 } from '../../shared/federationCommands';
-import { findLiftedAgent, readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	findLiftedAgent,
+	readLiftedTo,
+	type LiftedToPointer,
+} from '../../shared/maestro-lib/agents/lift-pointer';
 import { hostReportIsCurrent } from '../../shared/maestro-lib/client/peer-mirror';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -56,6 +60,19 @@ function readStationLinks(): StationLink[] {
 }
 
 export const useFederationStationStore = create<{ links: StationLink[] }>()(() => ({ links: [] }));
+
+/** The SSH identity of a station row, including a reused row that keeps its legacy pointer. */
+export function linkedStationRemoteId(
+	pointer: LiftedToPointer,
+	ssh: Session['sessionSshRemoteConfig'],
+	links: readonly StationLink[] = useFederationStationStore.getState().links
+): string | undefined {
+	if (pointer.stationRemoteId) return pointer.stationRemoteId;
+	const remoteId = ssh?.enabled ? ssh.remoteId : undefined;
+	return remoteId && links.some((link) => link.linked && link.remoteId === remoteId)
+		? remoteId
+		: undefined;
+}
 
 /** Every desktop window sees local link changes; the lifecycle owner alone changes sessions. */
 export function followFederationStationLinks(): () => void {
@@ -195,8 +212,8 @@ function reconcileStationMembers(): void {
 				continue;
 			}
 			kept.add(existing.id);
-			// A reused row still routes by peer label. Refresh it only after matching the
-			// same agent on the same SSH remote in an authoritative report.
+			// Keep the saved label current for legacy lookups. Refresh it only after matching
+			// the same agent on the same SSH remote in an authoritative report.
 			const pointer = readLiftedTo(existing.liftedTo);
 			if (pointer && !pointer.stationRemoteId && pointer.peer !== peer.peerId) {
 				renamedPeers.set(existing.id, { ...pointer, peer: peer.peerId });

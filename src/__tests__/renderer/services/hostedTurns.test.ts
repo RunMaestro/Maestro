@@ -26,6 +26,7 @@ import {
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { projectHostedSession } from '../../../renderer/utils/hostedSession';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -311,34 +312,43 @@ describe('hostedTurns', () => {
 
 	// #2292: the host's answer draws the new tab before the host's report lists it. Until it does,
 	// the tab is reported as opening, so the sync keeps it in front instead of dropping it.
-	it('shows a tab opened on the host and holds it as opening until the host lists it (#2292)', async () => {
-		hydrateHost();
-		const session = row();
-		const target = () => hostedTargetOf(session)!;
-		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
-		act$.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 't-open' } });
-		await act(async () => {
-			expect(await openHostedTab(session)).toBe('t-open');
-		});
-		expect(useSessionStore.getState().sessions[0].activeTabId).toBe('t-open');
-		// Earlier tests' tabs stay in the module's book, so only this tab is checked.
-		expect(openingHostTabIds(target()).has('t-open')).toBe(true);
-		const { peer } = replacePeerAgents(
-			createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
-			[
-				{
-					id: 'h1',
-					name: 'Docs',
-					toolType: 'claude-code',
-					aiTabs: [{ id: 't1' }, { id: 't-open' }],
-				},
-			],
-			[],
-			2
-		);
-		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
-		expect(openingHostTabIds(target()).has('t-open')).toBe(false);
-	});
+	it.each([undefined, 'r1'])(
+		'holds a new host tab open until listed (station %s)',
+		async (stationRemoteId) => {
+			hydrateHost();
+			const base = row();
+			const session = { ...base, liftedTo: { ...base.liftedTo!, stationRemoteId } };
+			const target = () => hostedTargetOf(session)!;
+			useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+			const tabId = stationRemoteId ? 'station-open' : 't-open';
+			act$.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId } });
+			await act(async () => {
+				expect(await openHostedTab(session)).toBe(tabId);
+			});
+			const opened = useSessionStore.getState().sessions[0];
+			const opening = openingHostTabIds(target());
+			expect(opened.activeTabId).toBe(tabId);
+			expect(opening.has(tabId)).toBe(true);
+			expect(projectHostedSession(opened, { agent: target().agent!, opening }).activeTabId).toBe(
+				tabId
+			);
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
+				[
+					{
+						id: 'h1',
+						name: 'Docs',
+						toolType: 'claude-code',
+						aiTabs: [{ id: 't1' }, { id: tabId }],
+					},
+				],
+				[],
+				2
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+			expect(openingHostTabIds(target()).has(tabId)).toBe(false);
+		}
+	);
 
 	// CodeRabbit on #2293: once the host has listed a tab it is settled. A later report that drops
 	// it (another client closed it) must not hold it as opening, or a blank tab would stay forever;

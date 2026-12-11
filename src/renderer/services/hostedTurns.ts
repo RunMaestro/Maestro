@@ -26,6 +26,7 @@ import {
 	peerOfHostedPointer,
 	readLiftedTo,
 } from '../../shared/maestro-lib/agents/lift-pointer';
+import { hostReportIsCurrent } from '../../shared/maestro-lib/client/peer-mirror';
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../shared/maestroBuiltinCommands';
 import type {
@@ -54,7 +55,7 @@ import type { AITab, ModalSaveOutcome, Session, UnifiedTabRef } from '../types';
 import { mirrorTab } from '../utils/peerMirrorView';
 import type { HostTabEdit } from '../utils/hostedSession';
 import { appendBlockToDraft } from '../utils/quoteSelection';
-import { closeTab, insertAiTabAtUnifiedIndex, setActiveTab } from '../utils/tabHelpers';
+import { closeTab, focusAiTabInSession, insertAiTabAtUnifiedIndex } from '../utils/tabHelpers';
 import { generateId } from '../utils/ids';
 import { getRetryEntry } from '../stores/retryStore';
 import { insertAfterActiveInUnifiedTabOrder } from '../utils/unifiedTabOrderUtils';
@@ -79,7 +80,7 @@ import {
 	type MirrorSteeringAnswer,
 } from './peerMirror';
 import { requestTabAutoNameForMessage } from './tabAutoNaming';
-import { useFederationStationStore } from './federationStations';
+import { linkedStationRemoteId } from './federationStations';
 import {
 	hostedTranscriptBaseline,
 	watchHostedHistoryCommand,
@@ -113,17 +114,7 @@ export function hostedTargetOf(
 	const enabled = hostingEnabled();
 	const pointer = session ? hostedPointer(session, enabled) : undefined;
 	if (!pointer) return undefined;
-	// A reused row keeps its original pointer and SSH fallback. While linked, its actions
-	// use the same SSH identity as its station group, even before a renamed peer reports.
-	const ssh = session?.sessionSshRemoteConfig;
-	const linkedRemote =
-		ssh?.enabled &&
-		useFederationStationStore
-			.getState()
-			.links.some((link) => link.linked && link.remoteId === ssh.remoteId)
-			? ssh.remoteId
-			: undefined;
-	const remoteId = pointer.stationRemoteId ?? linkedRemote ?? undefined;
+	const remoteId = linkedStationRemoteId(pointer, session?.sessionSshRemoteConfig);
 	const peer = enabled
 		? peerOfHostedPointer(pointer, usePeerMirrorStore.getState().peers, remoteId)
 		: undefined;
@@ -273,7 +264,7 @@ function placeHostTab(
  * Show `tabId` on the record, adding a blank tab for it until the host's update fills it in. The
  * host's update may land first (it appends the tab); the placement then moves it into place.
  */
-function focusHostTab(
+export function focusHostTab(
 	sessionId: string,
 	tabId: string,
 	placement: HostedTabPlacement = {},
@@ -297,7 +288,7 @@ function focusHostTab(
 			next = placeHostTab(session, tab, placement, arrival);
 		}
 		if (placement.background) return next;
-		return setActiveTab(next, tabId)?.session ?? next;
+		return focusAiTabInSession(next, tabId);
 	});
 }
 
@@ -581,29 +572,34 @@ export function nextPendingHostTabRetryAt(sessions: readonly Session[]): number 
 }
 
 /**
- * Forget what the pending-tab path keeps for a tab, an agent or a peer that is gone (R28): a copy's
+ * Forget what the pending-tab path keeps for a tab or agent that is gone (R28): a copy's
  * host tab and a failed try once the tab here is closed, and a close owed to a host tab once no
- * record points at that hosted agent, or the mirror says the agent is gone (its peer removed, or a
- * synced peer no longer lists it). A mirror switched off, or a peer not read yet, says nothing, so
- * an owed close is kept until the host can be told (CodeRabbit on #2164). The sync calls it with
- * every record, after each pass.
+ * record points at that hosted agent, or a fresh host report no longer lists it. A disabled
+ * mirror or an absent peer tells us nothing about the agent, so keep its owed close (CodeRabbit
+ * on #2164). The sync calls this with every record after each pass.
  */
 export function pruneHostedTabBooks(sessions: readonly Session[]): void {
 	const mirror = usePeerMirrorStore.getState();
+	const canConfirmGone = hostingEnabled() && mirror.enabled;
 	const agents = new Set<string>();
 	const tabs = new Set<string>();
 	for (const session of sessions) {
 		const pointer = readLiftedTo(session.liftedTo);
 		if (!pointer) continue;
-		const peer = peerOfHostedPointer(pointer, mirror.peers);
-		const goneOnHost =
-			mirror.enabled &&
-			(!peer ||
-				(peer.lastSyncAt !== undefined &&
-					!peer.agents.some((agent) => agent.id === pointer.agentId)));
-		if (goneOnHost) continue;
-		const target = hostedTargetOf(session);
-		if (!target) continue;
+		const remoteId = linkedStationRemoteId(pointer, session.sessionSshRemoteConfig);
+		const peer = peerOfHostedPointer(pointer, mirror.peers, remoteId);
+		if (
+			canConfirmGone &&
+			peer &&
+			hostReportIsCurrent(peer) &&
+			!peer.agents.some((agent) => agent.id === pointer.agentId)
+		)
+			continue;
+		const target = {
+			peerId: peer?.peerId ?? pointer.peer,
+			agentId: pointer.agentId,
+			address: remoteId ? { remoteId } : undefined,
+		};
 		agents.add(hostTabKey(target, ''));
 		for (const tab of session.aiTabs) tabs.add(hostTabKey(target, tab.id));
 	}
@@ -643,12 +639,15 @@ export function __hostedTabBookSizesForTests(): {
 export function createPendingHostTabs(session: Session): void {
 	const target = hostedTargetOf(session);
 	if (!target) return;
-	// A tab closed here whose making the host may have done: closed there once it lists it.
-	for (const tab of target.agent?.aiTabs ?? []) {
-		const key = hostTabKey(target, tab.id);
-		if (!closeWhenListed.delete(key)) continue;
-		openedHostTabs.add(key);
-		closeHostedTab(session, tab.id);
+	// A tab closed here whose making the host may have done: close against a fresh roster.
+	const peer = usePeerMirrorStore.getState().peers[target.peerId];
+	if (target.agent && peer && hostReportIsCurrent(peer)) {
+		for (const tab of target.agent.aiTabs ?? []) {
+			const key = hostTabKey(target, tab.id);
+			if (!closeWhenListed.delete(key)) continue;
+			openedHostTabs.add(key);
+			closeHostedTab(session, tab.id);
+		}
 	}
 	const now = Date.now();
 	for (const tab of session.aiTabs) {
@@ -949,7 +948,7 @@ const closingHostTabs = new Set<string>();
  * most.
  */
 export function openingHostTabIds(target: HostedTarget, now = Date.now()): Set<string> {
-	const prefix = `${target.peerId}/${target.agentId}/`;
+	const prefix = hostTabKey(target, '');
 	const listed = new Set((target.agent?.aiTabs ?? []).map((tab) => tab.id));
 	const opening = new Set<string>();
 	for (const [key, openedAt] of [...openingHostTabs]) {

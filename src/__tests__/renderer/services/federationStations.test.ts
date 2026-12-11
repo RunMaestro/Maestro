@@ -13,6 +13,9 @@ import {
 	interruptHostedTurn,
 	sendHostedTurn,
 } from '../../../renderer/services/hostedTurns';
+import { startLiftedAgentSettingsSync } from '../../../renderer/services/liftedAgentSettingsSync';
+import { projectStationSidebar } from '../../../renderer/hooks/federation/useStationSidebar';
+import { useHostedAgentSettingsStore } from '../../../renderer/stores/hostedAgentSettingsStore';
 import {
 	clearHostReportRequests,
 	HOST_REPORT_REQUEST_MS,
@@ -210,6 +213,82 @@ describe('linked station membership', () => {
 		} finally {
 			window.maestro.federation = previousApi;
 		}
+	});
+
+	it('waits for the real station to report before pulling or pushing settings after a label is reused', async () => {
+		vi.useFakeTimers();
+		resetStores(useHostedAgentSettingsStore);
+		const api = window.maestro.federation;
+		const act = vi.fn().mockResolvedValue({ ok: true, result: { kind: 'update-agent' } });
+		window.maestro.federation = { ...api, act };
+		const stored = { ...agent('existing'), nudgeMessage: 'original', customModel: 'base' };
+		const original = report('ssh-build', [stored], 'old-label');
+		hydrate(original);
+		expect(linkFederationStation(original.remoteId)).toBe(true);
+		ready([
+			createMockSession({
+				...stored,
+				id: 'reused',
+				liftedTo: { peer: original.peerId, agentId: stored.id, at: 1 },
+				sessionSshRemoteConfig: { enabled: true, remoteId: original.remoteId },
+			}),
+		]);
+		const stopSettings = startLiftedAgentSettingsSync();
+		try {
+			await vi.advanceTimersByTimeAsync(300);
+			const replacement = report(
+				'ssh-other',
+				[{ ...stored, nudgeMessage: 'other host' }],
+				original.peerId
+			);
+			const renamed = report('ssh-build', [{ ...stored, nudgeMessage: 'real host' }], 'new-label');
+			hydrate(replacement);
+			useSessionStore
+				.getState()
+				.setSessions((sessions) =>
+					sessions.map((session) => ({ ...session, customModel: 'edited here' }))
+				);
+			await vi.advanceTimersByTimeAsync(300);
+			expect(rows()[0].liftedTo?.peer).toBe(original.peerId);
+			expect.soft(rows()[0].nudgeMessage).toBe('original');
+			expect.soft(act).not.toHaveBeenCalled();
+
+			hydrate(replacement, { ...renamed, reportedSinceLink: false });
+			await vi.advanceTimersByTimeAsync(300);
+			expect(rows()[0].liftedTo?.peer).toBe(original.peerId);
+			expect(rows()[0].nudgeMessage).toBe('original');
+			expect(act).not.toHaveBeenCalled();
+
+			hydrate(replacement, renamed);
+			await vi.advanceTimersByTimeAsync(300);
+			expect(rows()[0].liftedTo?.peer).toBe(renamed.peerId);
+			expect(rows()[0].nudgeMessage).toBe('real host');
+			expect(act.mock.calls).toEqual([
+				[
+					{ remoteId: original.remoteId },
+					stored.id,
+					{ kind: 'update-agent', patch: { model: 'edited here' } },
+				],
+			]);
+		} finally {
+			stopSettings();
+			window.maestro.federation = api;
+		}
+	});
+
+	it('keeps a legacy row under its station after a peer rename if its saved label is unclaimed', () => {
+		const saved = createMockSession({
+			id: 'reused',
+			liftedTo: { peer: 'old-label', agentId: 'existing', at: 1 },
+			sessionSshRemoteConfig: { enabled: false, remoteId: 'ssh-build' },
+		});
+		const links = [{ remoteId: 'ssh-build', name: 'Build', peerId: 'old-label', linked: true }];
+		const renamed = report('ssh-build', [], 'new-label');
+		const other = report('ssh-other', [], 'old-label');
+		const groupOf = (peers: MirroredPeer[]) =>
+			projectStationSidebar([saved], [], links, peers, true, false).sessions[0].groupId;
+		expect(groupOf([renamed])).toBe('federation-station:ssh-build');
+		expect(groupOf([renamed, other])).toBe(saved.groupId);
 	});
 
 	it('lets CLI requests read and change the same station links as the Left Bar', async () => {

@@ -14,6 +14,7 @@ import { sideQuestionKey, useSideQuestionStore } from '../../../renderer/stores/
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
+import { useFederationStationStore } from '../../../renderer/services/federationStations';
 import {
 	createMirroredPeer,
 	replacePeerAgents,
@@ -36,6 +37,7 @@ function makeSession(overrides: Partial<Session> = {}): Session {
 
 describe('sideQuestion service', () => {
 	beforeEach(() => {
+		useFederationStationStore.setState({ links: [] });
 		ask.mockReset();
 		(window as unknown as { maestro: unknown }).maestro = {
 			...(window as unknown as { maestro?: object }).maestro,
@@ -183,6 +185,9 @@ describe('sideQuestion service', () => {
 		});
 
 		it('answers in a tab kept from before the move, as an SSH agent answers, by forking it over SSH', async () => {
+			useFederationStationStore.setState({
+				links: [{ remoteId: ssh.remoteId, peerId: 'box', name: 'Box', linked: true }],
+			});
 			ask.mockResolvedValue({ success: true, answer: 'the old plan' });
 			const cards: unknown[] = [];
 			const requests: unknown[] = [];
@@ -218,6 +223,23 @@ describe('sideQuestion service', () => {
 			// The same fork of the tab's own session over the record's remote.
 			expect(requests[1]).toEqual(requests[0]);
 			expect(requests[0]).toMatchObject({ agentSessionId: 'older', sessionSshRemoteConfig: ssh });
+			expect(federationAct).not.toHaveBeenCalled();
+		});
+
+		it('refuses the fallback for a station-only row even if it has SSH settings', async () => {
+			const outcome = await askSideQuestion({
+				session: makeSession({
+					liftedTo: { ...liftedTo, stationRemoteId: ssh.remoteId },
+					sessionSshRemoteConfig: ssh,
+				}),
+				tabId: 'unlisted',
+				question: 'q',
+			});
+			expect(outcome).toMatchObject({
+				success: false,
+				error: 'Open a tab on the linked station before asking a side question.',
+			});
+			expect(ask).not.toHaveBeenCalled();
 			expect(federationAct).not.toHaveBeenCalled();
 		});
 	});

@@ -9,6 +9,7 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startHostedAgentSync } from '../../../renderer/services/hostedAgentSync';
+import { useFederationStationStore } from '../../../renderer/services/federationStations';
 import {
 	HOST_TAB_EDIT_ECHO_MS,
 	pruneHostedTabBooks,
@@ -96,7 +97,7 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 	}
 
 	beforeEach(() => {
-		resetStores(usePeerMirrorStore, useSessionStore);
+		resetStores(usePeerMirrorStore, useSessionStore, useFederationStationStore);
 		pruneHostedTabBooks([]);
 		useSettingsStore.setState({ federationHostedAgents: true });
 		act$.mockReset();
@@ -144,6 +145,41 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 		await flush();
 		await flush();
 		expect(tabOf().name).toBe('Main');
+	});
+
+	it('keeps a pending name edit on a reused station row through a peer rename', async () => {
+		await setUp('hosted');
+		useFederationStationStore.setState({
+			links: [{ remoteId: 'r1', peerId: 'box', name: 'Box', linked: true }],
+		});
+		useSessionStore.getState().setSessions((sessions) =>
+			sessions.map((session) => ({
+				...session,
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			}))
+		);
+		updateAiTab('row', 't1', (tab) => ({ ...tab, name: 'Named' }));
+		renameHostedTab(useSessionStore.getState().sessions[0], 't1', 'Named');
+		await flush();
+		expect(act$).toHaveBeenCalledWith(
+			{ remoteId: 'r1' },
+			'h1',
+			expect.objectContaining({ kind: 'rename-tab', name: 'Named' })
+		);
+
+		const { box } = usePeerMirrorStore.getState().peers;
+		const renamed = { ...box, peerId: 'new-box', reportedSinceLink: false };
+		usePeerMirrorStore.getState().hydrate([renamed]);
+		await flush();
+		usePeerMirrorStore.getState().hydrate([{ ...renamed, reportedSinceLink: true }]);
+		await flush();
+		expect(tabOf().name).toBe('Named');
+		usePeerMirrorStore.getState().applyPush({
+			peerId: renamed.peerId,
+			event: { type: 'agent.updated', agent: hostAgent({ id: 't1', name: 'Named' }) },
+		});
+		await flush();
+		expect(tabOf().name).toBe('Named');
 	});
 
 	it("draws the host's name again when it took the rename but never reports it", async () => {

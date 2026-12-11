@@ -72,6 +72,10 @@ A station-created row stores its origin on the local pointer as `liftedTo.statio
 
 Station links live in the desktop profile, keyed by SSH configuration ID. The lifecycle owner reconciles membership only after local sessions have loaded successfully and `hostReportIsCurrent()` accepts the peer's full report. The shared hosted row builder creates missing pointers. Existing hosted rows retain their IDs and group assignments.
 
+A reused row with the linked SSH remote enabled addresses settings and tab actions by that remote's ID. Settings sync waits for that host's current report before applying changes in either direction. A saved peer label can still place a row without SSH enabled under its station if the label is unclaimed.
+
+Opening a host-owned History entry uses that host's agent ID to find the desktop row. The History panel focuses the host's open tab or reopens its retained closed tab through the host. A conversation that requires native ownership also needs a matching account and host binding.
+
 A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
 
 ## For acappella: consult, delegation, peers, and the other branch-only settings

@@ -19,6 +19,7 @@
  */
 
 import { resolveSideQuestionTarget } from '../../shared/sideQuestion';
+import { isStationPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import type { Session } from '../types';
 import { generateId } from '../utils/ids';
 import { logger } from '../utils/logger';
@@ -80,7 +81,7 @@ export async function askSideQuestion(options: {
 		return { success: true, answer: reply.answer, tabId, agentName: session.name };
 	}
 
-	if (hosted?.address)
+	if (isStationPointer(session.liftedTo))
 		return fail('Open a tab on the linked station before asking a side question.');
 
 	try {

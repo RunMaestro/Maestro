@@ -314,13 +314,24 @@ describe('New Tab while the link is down (R15)', () => {
 		answer({ ok: false, error: 'The host did not answer in time.', code: 'timeout' });
 		await flush();
 
-		// The mirror is switched off: it says nothing about the agent, and the record still points at it.
+		// Federation is switched off: the record still points at the host.
+		useSettingsStore.setState({ federationHostedAgents: false });
 		usePeerMirrorStore.getState().reset();
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
 
 		// Back on, the host lists the tab: never drawn, and closed there.
+		useSettingsStore.setState({ federationHostedAgents: true });
 		hydrateHost(['t1', tabId], 'connected');
+		const { box } = usePeerMirrorStore.getState().peers;
+		usePeerMirrorStore.getState().hydrate([{ ...box, reportedSinceLink: false }]);
+		pruneHostedTabBooks(useSessionStore.getState().sessions);
+		createPendingHostTabs(current());
+		await flush();
+		expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
+		expect(act$.mock.calls.some(([, , action]) => action?.kind === 'close-tab')).toBe(false);
+
+		usePeerMirrorStore.getState().hydrate([box]);
 		pruneHostedTabBooks(useSessionStore.getState().sessions);
 		expect(closingHostTabIds(hostedTargetOf(current())!, current()).has(tabId)).toBe(true);
 		createPendingHostTabs(current());
@@ -332,8 +343,8 @@ describe('New Tab while the link is down (R15)', () => {
 		).toEqual([tabId]);
 	});
 
-	it.each(['agent', 'peer'] as const)(
-		'forgets a close owed to a host tab once the %s is gone (R28)',
+	it.each(['host reports deletion', 'local row is removed'] as const)(
+		'forgets a close owed to a host tab when the %s',
 		async (gone) => {
 			pruneHostedTabBooks([]);
 			const session = seed('hosted');
@@ -361,20 +372,29 @@ describe('New Tab while the link is down (R15)', () => {
 			pruneHostedTabBooks(useSessionStore.getState().sessions);
 			expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
 
-			if (gone === 'agent') {
+			// A missing peer or a stale report can be part of a reconnect.
+			usePeerMirrorStore.getState().hydrate([]);
+			pruneHostedTabBooks(useSessionStore.getState().sessions);
+			expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
+
+			if (gone === 'host reports deletion') {
 				const { peer } = replacePeerAgents(
 					createMirroredPeer({ peerId: 'box', remoteId: 'r1', name: 'Box' }),
 					[],
 					[],
 					2
 				);
-				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+				const report = { ...peer, connection: 'connected' as const };
+				usePeerMirrorStore.getState().hydrate([{ ...report, reportedSinceLink: false }]);
+				pruneHostedTabBooks(useSessionStore.getState().sessions);
+				expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
+				usePeerMirrorStore.getState().hydrate([report]);
 			} else {
-				usePeerMirrorStore.getState().hydrate([]);
+				useSessionStore.getState().setSessions([]);
 			}
 			pruneHostedTabBooks(useSessionStore.getState().sessions);
 			expect(__hostedTabBookSizesForTests().closesOwed).toBe(0);
-			expect(closingHostTabIds(hostedTargetOf(current())!, current()).has(tabId)).toBe(false);
+			expect(closingHostTabIds(hostedTargetOf(session)!).has(tabId)).toBe(false);
 		}
 	);
 

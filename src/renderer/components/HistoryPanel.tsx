@@ -50,6 +50,7 @@ import {
 	type HistorySource,
 } from './History/historySource';
 import { hostedPointer, peerOfHostedPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import { linkedStationRemoteId, useFederationStationStore } from '../services/federationStations';
 import { trackShortcutUsage } from '../utils/shortcutTracking';
 import { notifyCenterFlash } from '../stores/centerFlashStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -217,8 +218,13 @@ export const HistoryPanel = React.memo(
 		// With hosted agents switched off, a hosted agent reads its own History, as an SSH agent.
 		const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 		const pointer = hostedPointer(session, hostingOn);
+		const stationRemoteId = useFederationStationStore(({ links }) =>
+			pointer ? linkedStationRemoteId(pointer, session.sessionSshRemoteConfig, links) : undefined
+		);
 		const stationPeerId = usePeerMirrorStore((state) =>
-			pointer?.stationRemoteId ? peerOfHostedPointer(pointer, state.peers)?.peerId : undefined
+			pointer && stationRemoteId
+				? peerOfHostedPointer(pointer, state.peers, stationRemoteId)?.peerId
+				: undefined
 		);
 		const historySource = useMemo(() => {
 			if (source) return source;
@@ -227,7 +233,7 @@ export const HistoryPanel = React.memo(
 				return mirrorHistorySource(
 					stationPeerId ?? hosted.peer,
 					hosted.agentId,
-					hosted.stationRemoteId ? { remoteId: hosted.stationRemoteId } : hosted.peer
+					stationRemoteId ? { remoteId: stationRemoteId } : hosted.peer
 				);
 			}
 			return localHistorySource({
@@ -240,6 +246,7 @@ export const HistoryPanel = React.memo(
 			source,
 			hostingOn,
 			stationPeerId,
+			stationRemoteId,
 			session.liftedTo,
 			session.id,
 			session.cwd,
@@ -643,21 +650,33 @@ export const HistoryPanel = React.memo(
 					});
 					return false;
 				}
-				const targetSessionId = entry.sessionId;
 				const activeSessionId = useSessionStore.getState().activeSessionId;
+				const hostedReopen = await historySource.reopenHostedEntry?.({
+					sessionId: entry.sessionId,
+					agentSessionId: entry.agentSessionId,
+					nativeSessionBinding: entry.nativeSessionBinding,
+				});
+				if (hostedReopen === false) {
+					notifyCenterFlash({
+						message: 'Cannot reopen this conversation on its Federation host',
+						color: 'yellow',
+					});
+					return false;
+				}
+				const targetSessionId = hostedReopen ?? entry.sessionId;
 				const opts: ResumeSessionOptions = {
 					targetSessionId,
 					nativeSessionBinding: entry.nativeSessionBinding,
 				};
-				let resumed = false;
-				if (onOpenSessionAsTab) {
+				let resumed = hostedReopen !== undefined;
+				if (hostedReopen === undefined && onOpenSessionAsTab) {
 					resumed = await onOpenSessionAsTab(
 						entry.agentSessionId,
 						entry.projectPath,
 						entry.sessionName,
 						opts
 					);
-				} else if (onResumeSession) {
+				} else if (hostedReopen === undefined && onResumeSession) {
 					// The full callback puts path/scope after display metadata.
 					resumed = await onResumeSession(
 						entry.agentSessionId,
@@ -682,7 +701,7 @@ export const HistoryPanel = React.memo(
 				}
 				return resumed;
 			},
-			[onOpenSessionAsTab, onResumeSession]
+			[historySource, onOpenSessionAsTab, onResumeSession]
 		);
 
 		// Cmd/Ctrl+Enter jumps to the agent session the entry came from and

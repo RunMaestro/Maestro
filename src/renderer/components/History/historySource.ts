@@ -13,6 +13,10 @@ import type { PaginatedPage } from '../../hooks/history/useHistoryPagination';
 import type { PrecomputedGraphBucket } from './ActivityGraph';
 import { buildSharedHistoryContext } from '../../utils/sessionHelpers';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
+import { useSessionStore } from '../../stores/sessionStore';
+import { findLiftedAgent } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { hostedTargetOf, hostingEnabled } from '../../services/hostedTurns';
+import { openHostedHistoryConversation } from '../../services/quickChatRouter';
 import {
 	mirrorKey,
 	type MirroredPeerAddress,
@@ -56,6 +60,10 @@ export interface HistorySource {
 		types: HistoryEntryType[]
 	): Promise<number>;
 	subscribe(listener: HistorySourceListener): () => void;
+	/** Open an entry owned by this host agent. Undefined leaves a shared entry to its local owner. */
+	reopenHostedEntry?(
+		entry: Pick<HistoryEntry, 'sessionId' | 'nativeSessionBinding'> & { agentSessionId: string }
+	): Promise<string | false | undefined>;
 	/** Absent: entries cannot be deleted here. */
 	remove?(entryId: string): Promise<boolean>;
 	/** Absent: entries cannot be marked validated here. */
@@ -127,7 +135,33 @@ export function mirrorHistorySource(
 	address: MirroredPeerAddress = peerId
 ): HistorySource {
 	const key = mirrorKey(peerId, agentId);
+	const remoteId = typeof address === 'string' ? undefined : address.remoteId;
+	const owner = () => {
+		const peers = usePeerMirrorStore.getState().peers;
+		const ownerPeer = remoteId
+			? (Object.values(peers).find((peer) => peer.remoteId === remoteId)?.peerId ?? '')
+			: peerId;
+		return findLiftedAgent(useSessionStore.getState().sessions, ownerPeer, agentId, remoteId);
+	};
 	return {
+		reopenHostedEntry: async (entry) => {
+			// Shared project History may also have entries owned by other agents.
+			if (entry.sessionId !== agentId) return undefined;
+			const session = owner();
+			if (!session) return false;
+			const isCurrent = () => {
+				const current = owner();
+				const target = hostedTargetOf(current);
+				return (
+					hostingEnabled() &&
+					current?.id === session.id &&
+					target?.agentId === agentId &&
+					target.address?.remoteId === remoteId &&
+					(remoteId !== undefined || target.peerId === peerId)
+				);
+			};
+			return (await openHostedHistoryConversation(session, entry, isCurrent)) && session.id;
+		},
 		getPage: async (query) => {
 			const result = await window.maestro.federation.historyPage(address, agentId, {
 				lookbackHours: query.lookbackHours,

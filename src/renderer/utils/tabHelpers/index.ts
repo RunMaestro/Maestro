@@ -937,7 +937,7 @@ export function resolveQueuedItemTarget(
 }
 
 /**
- * True while hosting is off and the agent still points at a Federation host (`liftedTo`). Its
+ * True while hosting is off and a legacy lifted agent waits to come home. Its
  * local queue holds: a turn spawned here would resume the provider session the host owns. The
  * come-home job (`src/main/federation/come-home.ts`) clears the pointer, and the queue drains then.
  * With hosting on, nothing is held: sends go to the host (`hostedTargetOf()`) as before. Same
@@ -954,9 +954,16 @@ export function isAwaitingComeHome(
 	return pointer !== undefined && !pointer.stationRemoteId;
 }
 
+/** Hold local queue items until the agent comes home or Federation is available again. */
+export function isQueueHeldByHosting(session: Pick<Session, 'liftedTo'>): boolean {
+	return (
+		useSettingsStore.getState().federationHostedAgents !== true &&
+		readLiftedTo(session.liftedTo) !== undefined
+	);
+}
+
 /**
- * True when the tab a queued item would run on is already mid-turn, or the agent is still moved
- * onto a host ({@link isAwaitingComeHome}).
+ * True when the tab a queued item would run on is already mid-turn or hosting holds its queue.
  *
  * The agent process is keyed per tab (`${sessionId}-ai-${tabId}`), so an agent can
  * read idle - or a parallel `-batch-` Auto Run task can exit - while that exact tab
@@ -971,7 +978,7 @@ export function isAwaitingComeHome(
  * item must not overtake it (U1).
  */
 export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 'tabId'>): boolean {
-	if (isAwaitingComeHome(session)) return true;
+	if (isQueueHeldByHosting(session)) return true;
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) return false;
 	if (hostedTabHoldsLine(session.id, target.tabId)) return true;

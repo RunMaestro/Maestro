@@ -32,6 +32,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act, cleanup } from '@testing-library/react';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 
 // ============================================================================
 // Mocks (declared before imports)
@@ -123,13 +124,16 @@ vi.mock('../../../renderer/utils/tabHelpers', () => {
 		const active = mockGetActiveTab(session);
 		return active ? { tabId: active.id, location: 'active' } : null;
 	};
+	const isQueueHeldByHosting = (session: Session) =>
+		useSettingsStore.getState().federationHostedAgents !== true &&
+		readLiftedTo(session.liftedTo) !== undefined;
 	return {
 		getActiveTab: (...args: unknown[]) => mockGetActiveTab(...args),
 		resolveQueuedItemTarget,
 		// Mirrors the real helpers over the resolver above.
-		isAwaitingComeHome: (session: any) => readLiftedTo(session?.liftedTo) !== undefined,
+		isQueueHeldByHosting,
 		isQueuedItemTargetBusy: (session: any, item: any) => {
-			if (readLiftedTo(session?.liftedTo) !== undefined) return true;
+			if (isQueueHeldByHosting(session)) return true;
 			const target = resolveQueuedItemTarget(session, item);
 			if (!target) return false;
 			const tab =
@@ -1508,6 +1512,37 @@ describe('dispatch - an agent still moved onto a host', () => {
 		});
 		expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledTimes(1);
 		expect(mockAgentStoreProcessQueuedItem.mock.calls[0][1]).toMatchObject({ id: 'held-1' });
+	});
+
+	it('leaves a station queue untouched while disabled and drains on enable without a session edit', () => {
+		vi.useFakeTimers();
+		const previous = useSettingsStore.getState().federationHostedAgents;
+		useSettingsStore.setState({ federationHostedAgents: false });
+		mockSessionStoreState.sessionsLoaded = true;
+		const held = createQueuedItem({ id: 'station-queued', paused: false });
+		const station = createSession({
+			executionQueue: [held],
+			liftedTo: { peer: 'build-box', agentId: 'host-1', stationRemoteId: 'r-build', at: 1 },
+		});
+		mockSessionStoreState.sessions = [station];
+
+		try {
+			renderHook(() => useQueueProcessing(createDeps()));
+			act(() => vi.advanceTimersByTime(600));
+			expect(mockSetSessions).not.toHaveBeenCalled();
+			expect(mockAgentStoreProcessQueuedItem).not.toHaveBeenCalled();
+			expect(vi.getTimerCount()).toBe(0);
+
+			act(() => useSettingsStore.setState({ federationHostedAgents: true }));
+			expect(mockAgentStoreProcessQueuedItem).toHaveBeenCalledExactlyOnceWith(
+				station.id,
+				expect.objectContaining({ id: held.id, paused: false }),
+				expect.anything()
+			);
+		} finally {
+			cleanup();
+			useSettingsStore.setState({ federationHostedAgents: previous });
+		}
 	});
 });
 
