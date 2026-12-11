@@ -1,3 +1,4 @@
+import type { ClosedTabTarget } from '../../shared/closedTabCommands';
 /**
  * Where a hosted agent's AI work goes. A hosted agent draws and behaves like any agent (its Left
  * Bar record, kept in step by `startHostedAgentSync()`); the one difference is that a turn runs on
@@ -26,7 +27,10 @@ import {
 	peerOfHostedPointer,
 	readLiftedTo,
 } from '../../shared/maestro-lib/agents/lift-pointer';
-import { hostReportIsCurrent } from '../../shared/maestro-lib/client/peer-mirror';
+import {
+	hostReportIsCurrent,
+	type MirroredRemoteAddress,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import { DEFAULT_TAB_DEFAULTS } from '../../shared/maestro-lib/agents/rules';
 import { parseMaestroBuiltinCommand } from '../../shared/maestroBuiltinCommands';
 import type {
@@ -91,7 +95,7 @@ export interface HostedTarget {
 	peerId: string;
 	agentId: string;
 	/** Use an exact SSH remote ID for actions on station rows. */
-	address?: { remoteId: string };
+	address?: MirroredRemoteAddress;
 	/** The host's record, when the mirror holds it. */
 	agent?: AgentRecord;
 }
@@ -668,8 +672,8 @@ export function createPendingHostTabs(session: Session): void {
  * view where it is. The tab open now, or null when the host refused (a red toast).
  */
 export async function reopenHostedClosedTab(
-	session: Pick<Session, 'id' | 'liftedTo'>,
-	target: { index?: number; tabId?: string },
+	session: Pick<Session, 'id' | 'liftedTo' | 'sessionSshRemoteConfig'>,
+	target: ClosedTabTarget,
 	placement?: HostedTabPlacement
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
 	const host = hostedTargetOf(session);

@@ -124,11 +124,13 @@ import {
 	layoutGroupSections,
 	layoutVirtualGroupSections,
 	sidebarChildNavKey,
+	sidebarNavGroupId,
 	sidebarNavKey,
 	sidebarWorktreeChildren,
 	sidebarWorktreesExpanded,
 	type SidebarRowVariant,
 	type SidebarNavigationSection,
+	type SidebarNavGroup,
 	type SidebarSessionSection,
 } from '../../utils/sidebarRowOrder';
 
@@ -1437,10 +1439,8 @@ function SessionListInner(props: SessionListProps) {
 	const renderSessionWithWorktrees = (
 		session: Session,
 		variant: SidebarRowVariant,
-		options: {
+		options: SidebarNavGroup & {
 			keyPrefix: string;
-			groupId?: string;
-			useSavedGroup?: boolean;
 			group?: Group;
 			onDrop?: () => void;
 		}
@@ -1452,7 +1452,7 @@ function SessionListInner(props: SessionListProps) {
 		const hasWorktrees = worktreeChildren.length > 0;
 		const worktreesExpanded = sidebarWorktreesExpanded(session, showUnreadAgentsOnly);
 		// Use navIndexMap for keyboard selection (context-aware: distinguishes bookmark vs group instances)
-		const navGroupId = options.useSavedGroup ? session.groupId : options.groupId;
+		const navGroupId = sidebarNavGroupId(session, options);
 		const navKey = sidebarNavKey(variant, session.id, navGroupId);
 		const globalIdx = navIndexMap?.get(navKey) ?? sortedSessionIndexById.get(session.id) ?? -1;
 		// Suppressed while a Starred/Group-Chat cursor is live so only one row is highlighted.

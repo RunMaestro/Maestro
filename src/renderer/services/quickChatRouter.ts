@@ -5,6 +5,7 @@ import {
 } from '../../shared/maestro-lib/agents/providerSwap';
 import { canonicalJson } from '../../shared/canonicalJson';
 import type { HistoryEntry } from '../../shared/types';
+import type { ClosedTabSummary } from '../../shared/closedTabCommands';
 /**
  * Quick Chat router - finds the conversation a Quick Chat message belongs in.
  *
@@ -379,26 +380,41 @@ async function reopenHostedConversation(
 	conversation: Pick<ClosedConversation, 'agentSessionId' | 'hostTabId'>,
 	isCurrent: () => boolean,
 	onCreated?: (tabId: string) => void,
-	isMatchingTab: (tabId: string) => boolean = () => true
+	expectedNativeSessionBinding?: NativeSessionBinding
 ): Promise<string | null> {
+	const matches = (entry: Pick<ClosedTabSummary, 'nativeSessionBinding'>) =>
+		!expectedNativeSessionBinding ||
+		matchesNativeSessionBinding(entry.nativeSessionBinding, expectedNativeSessionBinding);
 	const hostTabId =
-		conversation.hostTabId ??
+		(expectedNativeSessionBinding ? undefined : conversation.hostTabId) ??
 		(await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId)).find(
 			(entry) =>
 				entry.type === 'ai' &&
 				entry.agentSessionId === conversation.agentSessionId &&
-				isMatchingTab(entry.tabId)
+				matches(entry)
 		)?.tabId;
 	if (!hostTabId || !isCurrent()) return null;
 	const local = session.unifiedClosedTabHistory?.find(
-		(entry) => entry.type === 'ai' && entry.tab.id === hostTabId
+		(entry) => entry.type === 'ai' && entry.tab.id === hostTabId && matches(entry.tab)
 	);
+	const target = {
+		tabId: hostTabId,
+		...(expectedNativeSessionBinding ? { expectedNativeSessionBinding } : {}),
+	};
 	const reopened = local
-		? await reopenHostedClosedEntry(session, local, { background: true })
-		: await reopenHostedClosedTab(session, { tabId: hostTabId }, { background: true });
+		? await reopenHostedClosedEntry(session, local, {
+				background: true,
+				expectedNativeSessionBinding,
+			})
+		: await reopenHostedClosedTab(session, target, { background: true });
 	if (!reopened) return null;
 	if (!reopened.wasDuplicate) onCreated?.(reopened.tabId);
 	return reopened.tabId;
+}
+
+interface HostedHistoryTab {
+	agentSessionId?: string | null;
+	nativeSessionBinding?: NativeSessionBinding;
 }
 
 /** Open a hosted History conversation on its owning row using the host's open or closed tabs. */
@@ -415,13 +431,11 @@ export async function openHostedHistoryConversation(
 		scoped &&
 		(nativeSessionBinding?.state !== 'bound' ||
 			nativeSessionBinding.provider !== session.toolType ||
+			nativeSessionBinding.provider !== host.agent.toolType ||
 			nativeSessionBinding.nativeSessionId !== agentSessionId)
 	)
 		return false;
-	const matches = (tab: {
-		agentSessionId?: string | null;
-		nativeSessionBinding?: NativeSessionBinding;
-	}) =>
+	const matches = (tab: HostedHistoryTab) =>
 		tab.agentSessionId === agentSessionId &&
 		(!scoped || matchesNativeSessionBinding(tab.nativeSessionBinding, nativeSessionBinding));
 	const open = host.agent.aiTabs?.find(matches);
@@ -433,13 +447,7 @@ export async function openHostedHistoryConversation(
 			conversation,
 			isCurrent,
 			undefined,
-			(id) =>
-				// Closed-tab summaries name the provider session. A scoped resume also needs
-				// its binding, which may be available in the local archive of this host tab.
-				!scoped ||
-				!!session.unifiedClosedTabHistory?.some(
-					(entry) => entry.type === 'ai' && entry.tab.id === id && matches(entry.tab)
-				)
+			scoped ? nativeSessionBinding : undefined
 		));
 	if (!tabId || !isCurrent()) return false;
 	focusHostTab(session.id, tabId);

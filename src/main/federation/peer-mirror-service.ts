@@ -214,6 +214,11 @@ interface PeerEntry {
 	historyPushes?: Map<string, { timer: unknown }>;
 }
 
+interface PeerHistoryClient {
+	entry: PeerEntry;
+	client: MaestroClient;
+}
+
 export class PeerMirrorService {
 	private readonly deps: PeerMirrorServiceDeps;
 	private readonly ctx: MirrorContext;
@@ -499,7 +504,7 @@ export class PeerMirrorService {
 	}
 
 	/** The peer's client for a History call. A peer that is not attached is an error that names it. */
-	private historyClient(peer: MirroredPeerAddress): { entry: PeerEntry; client: MaestroClient } {
+	private historyClient(peer: MirroredPeerAddress): PeerHistoryClient {
 		const entry = this.entryForPeer(peer);
 		const { peerId } = entry.state;
 		const client = entry.connection?.client;

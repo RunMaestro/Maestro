@@ -2,7 +2,7 @@ import type {
 	GroupChatWorkflowAction,
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
  * The `MaestroClient` interface: the one surface the TUI programs against.
@@ -459,7 +459,7 @@ export interface TabsApi {
 	 */
 	reopen?(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	star(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	update(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;

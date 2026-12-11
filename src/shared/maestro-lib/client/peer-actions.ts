@@ -31,7 +31,8 @@ import {
 	type RemoteAskerContext,
 } from '../../crossAgentTypes';
 import { parseWireClosedTabs } from '../../closedTabHistory';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { parseNativeSessionBinding } from '../agents/providerSwap';
 import { isCodexTransport } from '../../codexTransport';
 import {
 	validateAutoRunLaunch,
@@ -138,7 +139,7 @@ export type PeerAgentAction =
 	/** Read the agent's closed-tab stack on the host (Quick Chat, Cmd+Shift+T). */
 	| { kind: 'closed-tabs' }
 	/** Reopen a closed tab on the host in the background: the newest, or the one closed as `tabId`. */
-	| { kind: 'reopen-tab'; index?: number; tabId?: string }
+	| ({ kind: 'reopen-tab' } & ClosedTabTarget)
 	/** Change the agent's settings on the host (Federation settings sync). `ssh` is never sent. */
 	| { kind: 'update-agent'; patch: AgentPatch }
 	/** Change one tab's composer settings on the host. */
@@ -508,6 +509,9 @@ export async function runPeerAgentAction(
 			if (!client.tabs.reopen) return unsupportedAction('tabs.reopen', 'reopen a closed tab');
 			const reopened = await client.tabs.reopen(agent.id, {
 				...(action.tabId ? { tabId: action.tabId } : { index: action.index ?? 0 }),
+				...(action.expectedNativeSessionBinding
+					? { expectedNativeSessionBinding: action.expectedNativeSessionBinding }
+					: {}),
 			});
 			return reopened.ok
 				? {
@@ -715,6 +719,15 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 		case 'closed-tabs':
 			return { kind };
 		case 'reopen-tab': {
+			if (value.expectedNativeSessionBinding !== undefined) {
+				const expectedNativeSessionBinding = parseNativeSessionBinding(
+					value.expectedNativeSessionBinding
+				);
+				if (expectedNativeSessionBinding?.state !== 'bound' || value.index !== undefined) {
+					throw new Error('Scoped reopen requires a tab ID and a valid native session binding');
+				}
+				return { kind, tabId: tabId(), expectedNativeSessionBinding };
+			}
 			if (typeof value.tabId === 'string' && value.tabId.trim()) {
 				return { kind, tabId: value.tabId.trim() };
 			}

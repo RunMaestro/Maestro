@@ -14,10 +14,10 @@ import type { PrecomputedGraphBucket } from './ActivityGraph';
 import { buildSharedHistoryContext } from '../../utils/sessionHelpers';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { useSessionStore } from '../../stores/sessionStore';
-import { findLiftedAgent } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { hostedTargetOf, hostingEnabled } from '../../services/hostedTurns';
 import { openHostedHistoryConversation } from '../../services/quickChatRouter';
 import {
+	hostReportIsCurrent,
 	mirrorKey,
 	type MirroredPeerAddress,
 } from '../../../shared/maestro-lib/client/peer-mirror';
@@ -51,6 +51,13 @@ export interface HistorySourceListener {
 	onReset(): void;
 }
 
+export interface HostedHistoryEntry extends Pick<
+	HistoryEntry,
+	'sessionId' | 'nativeSessionBinding'
+> {
+	agentSessionId: string;
+}
+
 export interface HistorySource {
 	getPage(query: HistorySourceQuery): Promise<PaginatedPage<HistoryEntry>>;
 	getGraphData(bucketCount: number, lookbackHours: number | null): Promise<HistorySourceGraph>;
@@ -61,9 +68,7 @@ export interface HistorySource {
 	): Promise<number>;
 	subscribe(listener: HistorySourceListener): () => void;
 	/** Open an entry owned by this host agent. Undefined leaves a shared entry to its local owner. */
-	reopenHostedEntry?(
-		entry: Pick<HistoryEntry, 'sessionId' | 'nativeSessionBinding'> & { agentSessionId: string }
-	): Promise<string | false | undefined>;
+	reopenHostedEntry?(entry: HostedHistoryEntry): Promise<string | false | undefined>;
 	/** Absent: entries cannot be deleted here. */
 	remove?(entryId: string): Promise<boolean>;
 	/** Absent: entries cannot be marked validated here. */
@@ -137,11 +142,22 @@ export function mirrorHistorySource(
 	const key = mirrorKey(peerId, agentId);
 	const remoteId = typeof address === 'string' ? undefined : address.remoteId;
 	const owner = () => {
+		if (!hostingEnabled()) return undefined;
 		const peers = usePeerMirrorStore.getState().peers;
-		const ownerPeer = remoteId
-			? (Object.values(peers).find((peer) => peer.remoteId === remoteId)?.peerId ?? '')
-			: peerId;
-		return findLiftedAgent(useSessionStore.getState().sessions, ownerPeer, agentId, remoteId);
+		const peer = remoteId
+			? Object.values(peers).find((candidate) => candidate.remoteId === remoteId)
+			: peers[peerId];
+		if (!peer || !hostReportIsCurrent(peer) || !peer.agents.some((agent) => agent.id === agentId)) {
+			return undefined;
+		}
+		return useSessionStore.getState().sessions.find((session) => {
+			const target = hostedTargetOf(session);
+			return (
+				target?.agentId === agentId &&
+				target.peerId === peer.peerId &&
+				target.address?.remoteId === remoteId
+			);
+		});
 	};
 	return {
 		reopenHostedEntry: async (entry) => {
@@ -149,17 +165,7 @@ export function mirrorHistorySource(
 			if (entry.sessionId !== agentId) return undefined;
 			const session = owner();
 			if (!session) return false;
-			const isCurrent = () => {
-				const current = owner();
-				const target = hostedTargetOf(current);
-				return (
-					hostingEnabled() &&
-					current?.id === session.id &&
-					target?.agentId === agentId &&
-					target.address?.remoteId === remoteId &&
-					(remoteId !== undefined || target.peerId === peerId)
-				);
-			};
+			const isCurrent = () => owner()?.id === session.id;
 			return (await openHostedHistoryConversation(session, entry, isCurrent)) && session.id;
 		},
 		getPage: async (query) => {

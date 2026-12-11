@@ -25,6 +25,7 @@ import {
 } from '../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../ids';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
@@ -2220,12 +2221,16 @@ function restoreClosedAiTab(
 	unifiedIndex: number,
 	restoredTabId?: string
 ): ReopenUnifiedClosedTabResult {
+	const ownershipMatches = (tab: AITab) =>
+		(tab.nativeSessionBinding === undefined && tabToRestore.nativeSessionBinding === undefined) ||
+		matchesNativeSessionBinding(tab.nativeSessionBinding, tabToRestore.nativeSessionBinding);
 	// If this closed tab is still tracked as an orphan, restore the orphan
 	// (preserving its original ID so the still-running agent re-attaches)
 	// instead of creating a duplicate tab with a fresh ID.
 	const matchingOrphan = session.orphanedThinkingTabs?.find(
 		(t) =>
 			(!restoredTabId || t.id === restoredTabId) &&
+			ownershipMatches(t) &&
 			(t.id === tabToRestore.id ||
 				(t.agentSessionId !== null && t.agentSessionId === tabToRestore.agentSessionId))
 	);
@@ -2241,10 +2246,12 @@ function restoreClosedAiTab(
 		}
 	}
 
-	// Check for duplicate: does a tab with the same agentSessionId already exist?
+	// A native ID may be shared by conversations from different accounts or hosts.
 	if (restoredTabId || tabToRestore.agentSessionId !== null) {
 		const existingTab = session.aiTabs.find((tab) =>
-			restoredTabId ? tab.id === restoredTabId : tab.agentSessionId === tabToRestore.agentSessionId
+			restoredTabId
+				? tab.id === restoredTabId
+				: tab.agentSessionId === tabToRestore.agentSessionId && ownershipMatches(tab)
 		);
 
 		if (existingTab) {

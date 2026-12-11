@@ -33,7 +33,7 @@ import type {
 	SteeringCommandInput,
 	SteeringCommandResult,
 } from '../../shared/autoRunSteeringCommands';
-import type { ClosedTabSummary } from '../../shared/closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../shared/closedTabCommands';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
@@ -659,7 +659,7 @@ export async function readMirrorClosedTabs(
 export async function reopenMirrorClosedTab(
 	peerId: MirroredPeerAddress,
 	agentId: string,
-	target: { index?: number; tabId?: string }
+	target: ClosedTabTarget
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
 	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'reopen-tab', ...target });
 	return result?.kind === 'reopen-tab'

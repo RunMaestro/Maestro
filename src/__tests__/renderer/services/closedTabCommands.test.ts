@@ -117,6 +117,63 @@ describe('closedTabCommands', () => {
 		});
 	});
 
+	it('checks the current native binding before a scoped reopen on the desktop host', async () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'claude-code',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'local', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const archived: ClosedTabEntry = {
+			type: 'ai',
+			tab: createMockAITab({ id: 'tab', agentSessionId: 'native', nativeSessionBinding: binding }),
+			unifiedIndex: 1,
+			closedAt: 1,
+		};
+		const session = seed([archived]);
+		const sibling = createMockAITab({
+			id: 'unrelated',
+			agentSessionId: 'native',
+			nativeSessionBinding: { ...binding, accountRef: 'other' },
+		});
+		useSessionStore.setState({
+			sessions: [{ ...session, aiTabs: [openTab, sibling] }],
+		});
+		expect(listClosedTabs(current())[0].nativeSessionBinding).toEqual(binding);
+		const target = {
+			action: 'reopen',
+			sessionId: 'agent-1',
+			tabId: 'tab',
+			background: true,
+		} as const;
+		expect(
+			await runRemoteClosedTabCommand({
+				...target,
+				expectedNativeSessionBinding: { ...binding, accountRef: 'other' },
+			})
+		).toMatchObject({ success: false });
+		expect(
+			await runRemoteClosedTabCommand({
+				...target,
+				tabId: 'ta',
+				expectedNativeSessionBinding: binding,
+			})
+		).toMatchObject({ success: false });
+		expect(current().unifiedClosedTabHistory).toEqual([archived]);
+		const reopened = await runRemoteClosedTabCommand({
+			...target,
+			expectedNativeSessionBinding: binding,
+		});
+		expect(reopened).toMatchObject({ success: true, tabType: 'ai' });
+		expect(current().aiTabs.find((tab) => tab.id === reopened.tabId)?.nativeSessionBinding).toEqual(
+			binding
+		);
+		expect(current().activeTabId).toBe('open-1');
+	});
+
 	describe('reopen', () => {
 		it('reopens the head like Cmd+Shift+T and replies with the restored tab id', async () => {
 			seed([closedAi('ai-a', 'Refactor', 300), closedFile('file-b', 200)]);

@@ -106,11 +106,28 @@ export interface UseKeyboardNavigationReturn {
  * entries carry their navSessions index so the existing selectedSidebarIndex /
  * navIndexMap render highlight keeps working unchanged.
  */
-type VirtualEntry = (
-	| { type: 'starred'; section: string; item: StarredItem }
-	| { type: 'session'; section: string; navIndex: number; session: Session }
-	| { type: 'groupChat'; section: string; id: string }
-) & { layout?: SidebarNavigationSection };
+interface VirtualEntryBase {
+	section: string;
+	layout?: SidebarNavigationSection;
+}
+
+interface VirtualStarredEntry extends VirtualEntryBase {
+	type: 'starred';
+	item: StarredItem;
+}
+
+interface VirtualSessionEntry extends VirtualEntryBase {
+	type: 'session';
+	navIndex: number;
+	session: Session;
+}
+
+interface VirtualGroupChatEntry extends VirtualEntryBase {
+	type: 'groupChat';
+	id: string;
+}
+
+type VirtualEntry = VirtualStarredEntry | VirtualSessionEntry | VirtualGroupChatEntry;
 
 /**
  * Sort group chats the same way GroupChatList renders them so the keyboard

@@ -1,6 +1,11 @@
 import type { MirroredPeer } from '../../../../shared/maestro-lib/client/peer-mirror';
 import type { QuickAction } from '../types';
 
+interface LinkedStationCommandTarget {
+	remoteId: string;
+	name: string;
+}
+
 interface BuildFederationCommandsArgs {
 	/** Peers in stored order, from `peerMirrorStore`. Empty while the feature is off. */
 	peers: MirroredPeer[];
@@ -28,7 +33,7 @@ interface BuildFederationCommandsArgs {
 	openAddHostedAgent?: () => void;
 	openLinkStation?: () => void;
 	linkStationShortcut?: QuickAction['shortcut'];
-	linkedStations?: { remoteId: string; name: string }[];
+	linkedStations?: LinkedStationCommandTarget[];
 	requestUnlinkStation?: (remoteId: string, name: string) => void;
 	setQuickActionOpen: (open: boolean) => void;
 }

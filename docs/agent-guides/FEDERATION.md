@@ -76,7 +76,7 @@ A reused row with the linked SSH remote enabled addresses settings and tab actio
 
 Settings sync waits for a current report before applying changes in either direction. For a linked station, pending settings work and conflict decisions follow the SSH ID and host agent ID through label changes. Use the target printed by `maestro-cli federation conflicts` when resolving a conflict from the CLI.
 
-Opening a host-owned History entry uses that host's agent ID to find the desktop row. The History panel focuses the host's open tab or reopens its retained closed tab through the host. A conversation that requires native ownership also needs a matching account and host binding.
+Opening a host-owned History entry requires a current roster from its owning host. The History panel focuses the host's open tab or reopens a tab from the host's retained stack. A scoped conversation requires a matching native-session binding, including the account and host. The host checks a retained tab against that binding again when it reopens the tab.
 
 A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
 

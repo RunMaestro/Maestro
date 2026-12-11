@@ -1160,6 +1160,43 @@ describe('agent repository', () => {
 
 	// -----------------------------------------------------------------------
 
+	it('checks the current native binding before taking a scoped closed tab on the headless host', async () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'claude-code',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'local', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const repo = await setup({ sessions: { sessions: [seedAgent('a1', 'A')] } });
+		await archiveClosedTab(paths.syncDir, 'a1', {
+			tab: { id: 'closed', agentSessionId: 'native', nativeSessionBinding: binding },
+			index: 1,
+			closedAt: 1,
+		});
+		expect(value(await repo.listClosedTabs('a1'))[0].nativeSessionBinding).toEqual(binding);
+		expect(
+			errorOf(
+				await repo.reopenClosedTab('a1', {
+					tabId: 'closed',
+					expectedNativeSessionBinding: { ...binding, accountRef: 'other' },
+				})
+			).code
+		).toBe('rejected');
+		expect(value(await repo.listClosedTabs('a1'))).toHaveLength(1);
+		expect(
+			value(
+				await repo.reopenClosedTab('a1', {
+					tabId: 'closed',
+					expectedNativeSessionBinding: binding,
+				})
+			)
+		).toMatchObject({ tabId: 'closed' });
+		expect(value(await repo.listClosedTabs('a1'))).toEqual([]);
+	});
+
 	describe('the fence (RT11)', () => {
 		it('answers host-lost and writes nothing when the fence says another process took over', async () => {
 			const repo = await setup(

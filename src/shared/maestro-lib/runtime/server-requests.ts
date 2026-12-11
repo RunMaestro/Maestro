@@ -1160,6 +1160,9 @@ export function createRequestHandler(
 					'closed_tab_command_result',
 					await client.tabs.reopen(request.sessionId, {
 						...(request.tabId ? { tabId: request.tabId } : { index: request.index ?? 0 }),
+						...(request.expectedNativeSessionBinding
+							? { expectedNativeSessionBinding: request.expectedNativeSessionBinding }
+							: {}),
 					}),
 					(reopened) => ({
 						tabId: reopened.tabId,

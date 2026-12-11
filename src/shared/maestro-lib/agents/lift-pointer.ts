@@ -70,6 +70,9 @@ export function isStationPointer(value: unknown): boolean {
 	return readLiftedTo(value)?.stationRemoteId !== undefined;
 }
 
+export const STATION_AGENT_REMOVAL_REFUSAL =
+	'Use Unlink Station to remove the station and its agents from your Left Bar.';
+
 /** Resolve a pointer against the current peers, using a remote ID when the row is bound to one. */
 export function peerOfHostedPointer<T extends { remoteId: string; peerId: string }>(
 	pointer: LiftedToPointer,
@@ -192,13 +195,23 @@ export function liftedAgentKeys(agents: readonly { liftedTo?: unknown }[]): Set<
 	return keys;
 }
 
+interface LiftedLookupSshConfig {
+	enabled: boolean;
+	remoteId: string | null;
+}
+
+interface LiftedLookupRecord {
+	liftedTo?: unknown;
+	sessionSshRemoteConfig?: LiftedLookupSshConfig;
+}
+
 /** The local record that points at `peer:agentId`, or undefined when none does. */
-export function findLiftedAgent<
-	T extends {
-		liftedTo?: unknown;
-		sessionSshRemoteConfig?: { enabled: boolean; remoteId: string | null };
-	},
->(agents: readonly T[], peer: string, agentId: string, remoteId?: string): T | undefined {
+export function findLiftedAgent<T extends LiftedLookupRecord>(
+	agents: readonly T[],
+	peer: string,
+	agentId: string,
+	remoteId?: string
+): T | undefined {
 	return agents.find((agent) => {
 		const pointer = readLiftedTo(agent?.liftedTo);
 		if (!pointer || pointer.agentId !== agentId) return false;

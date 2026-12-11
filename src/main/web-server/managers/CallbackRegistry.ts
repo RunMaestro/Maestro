@@ -138,6 +138,7 @@ import type {
 	CreateWorktreeSessionCallback,
 	CreateSessionConfig,
 	DeleteSessionCallback,
+	DeleteSessionResult,
 	RenameSessionCallback,
 	UpdateSessionCwdCallback,
 	UpdateSessionSshCallback,
@@ -1179,8 +1180,9 @@ export class CallbackRegistry {
 		return this.callbacks.createWorktreeSession(parentSessionId, config, background);
 	}
 
-	async deleteSession(sessionId: string): Promise<boolean> {
-		if (!this.callbacks.deleteSession) return false;
+	async deleteSession(sessionId: string): Promise<DeleteSessionResult> {
+		if (!this.callbacks.deleteSession)
+			return { success: false, error: 'Session deletion not configured' };
 		return this.callbacks.deleteSession(sessionId);
 	}
 

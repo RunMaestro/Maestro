@@ -381,11 +381,13 @@ export function enqueuePromptForTab(
 	return item;
 }
 
+interface HostQueueTarget extends HostedTarget {
+	item: QueuedItem;
+	hostQueue: QueuedItem[];
+}
+
 /** The host a queued item waits on, when it is a hosted agent's host queue item (`hostQueued`). */
-function hostQueuedItemTarget(
-	sessionId: string,
-	itemId: string
-): (HostedTarget & { item: QueuedItem; hostQueue: QueuedItem[] }) | undefined {
+function hostQueuedItemTarget(sessionId: string, itemId: string): HostQueueTarget | undefined {
 	const session = selectSessionById(sessionId)(useSessionStore.getState());
 	const item = session?.executionQueue?.find((candidate) => candidate.id === itemId);
 	if (!item?.hostQueued) return undefined;
@@ -395,8 +397,6 @@ function hostQueuedItemTarget(
 	const hostQueue = (session?.executionQueue ?? []).filter((candidate) => candidate.hostQueued);
 	return { ...target, item, hostQueue };
 }
-
-type HostQueueTarget = NonNullable<ReturnType<typeof hostQueuedItemTarget>>;
 
 /**
  * A host's answer as a caller that reports the outcome needs it (`maestro-cli queue`, a client's

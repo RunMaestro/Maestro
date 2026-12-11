@@ -17,6 +17,11 @@
  * request, main validates it on the way through, and the renderer answers it.
  */
 
+import {
+	parseNativeSessionBinding,
+	type NativeSessionBinding,
+} from './maestro-lib/agents/providerSwap';
+
 /** The verbs a closed-tab command can carry. */
 export const CLOSED_TAB_COMMAND_ACTIONS = ['list', 'reopen'] as const;
 
@@ -30,11 +35,7 @@ export function isClosedTabCommandAction(value: unknown): value is ClosedTabComm
 	);
 }
 
-/** One closed-tab command, already validated. */
-export interface ClosedTabCommandRequest {
-	action: ClosedTabCommandAction;
-	/** Agent whose stack is read or reopened from. */
-	sessionId: string;
+export interface ClosedTabTarget {
 	/**
 	 * `reopen` only: position in the stack, 0 being the entry Cmd+Shift+T
 	 * reopens next. Absent (and no `tabId`) means 0.
@@ -45,6 +46,15 @@ export interface ClosedTabCommandRequest {
 	 * prefix). Mutually exclusive with `index`.
 	 */
 	tabId?: string;
+	/** For scoped resumes, the exact ownership the host must still have when reopening. */
+	expectedNativeSessionBinding?: NativeSessionBinding;
+}
+
+/** One closed-tab command, already validated. */
+export interface ClosedTabCommandRequest extends ClosedTabTarget {
+	action: ClosedTabCommandAction;
+	/** Agent whose stack is read or reopened from. */
+	sessionId: string;
 	/**
 	 * Restore the tab without changing the agent's active tab or the selected
 	 * agent (`--background`). Opt-in only: read with `readBackgroundField`.
@@ -76,6 +86,8 @@ export interface ClosedTabSummary {
 	tiled?: boolean;
 	/** AI only: the provider session the transcript is read back from. */
 	agentSessionId?: string;
+	/** AI only: observed ownership of the retained provider session. */
+	nativeSessionBinding?: NativeSessionBinding;
 }
 
 /**
@@ -186,6 +198,15 @@ export function parseClosedTabCommandRequest(
 	if (index !== undefined && tabId) {
 		return { ok: false, error: 'Name the closed tab by index or by tab id, not both' };
 	}
+	const expectedNativeSessionBinding = parseNativeSessionBinding(
+		message.expectedNativeSessionBinding
+	);
+	if (expectedNativeSessionBinding && (!tabId || expectedNativeSessionBinding.state !== 'bound')) {
+		return {
+			ok: false,
+			error: 'Scoped reopen requires a tab ID and a valid native session binding',
+		};
+	}
 
 	return {
 		ok: true,
@@ -194,6 +215,7 @@ export function parseClosedTabCommandRequest(
 			sessionId,
 			...(index !== undefined ? { index } : {}),
 			...(tabId ? { tabId } : {}),
+			...(expectedNativeSessionBinding ? { expectedNativeSessionBinding } : {}),
 			...(message.background === true ? { background: true } : {}),
 		},
 	};

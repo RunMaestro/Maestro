@@ -22,9 +22,15 @@ import { logger } from './logger';
 
 const LOG_CONTEXT = '[HostedLaunchGuard]';
 
+interface HostedLaunchRecord {
+	id: string;
+	name?: string;
+	liftedTo?: unknown;
+}
+
 export interface HostedLaunchRecords {
 	/** The stored agent records. */
-	sessions(): readonly { id: string; name?: string; liftedTo?: unknown }[];
+	sessions(): readonly HostedLaunchRecord[];
 	/** `HOSTED_AGENTS_SETTING`, read at the launch. */
 	hostedEnabled(): boolean;
 }

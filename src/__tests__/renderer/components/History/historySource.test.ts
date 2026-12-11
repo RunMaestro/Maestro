@@ -21,6 +21,7 @@ import {
 import type { HistoryEntry } from '../../../../renderer/types';
 import { resetStores } from '../../../helpers';
 import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
 
 const entry: HistoryEntry = {
 	id: 'h1',
@@ -239,6 +240,136 @@ describe('historySource', () => {
 			expect(await source.reopenHostedEntry?.(selected)).toBe(false);
 			expect(act).toHaveBeenCalledTimes(2);
 		});
+
+		it('does not focus a cached open tab while its station is disconnected', async () => {
+			const remoteId = 'r-build';
+			const agentId = 'host-agent';
+			const station = createMockSession({
+				id: 'station-row',
+				liftedTo: { peer: 'build', agentId, at: 1, stationRemoteId: remoteId },
+			});
+			useSessionStore.setState({ sessions: [station] });
+			useSettingsStore.setState({ federationHostedAgents: true });
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ remoteId, peerId: 'build', name: 'Build' }),
+				[
+					{
+						id: agentId,
+						name: 'Builder',
+						toolType: 'claude-code',
+						aiTabs: [{ id: 'old-open', agentSessionId: 'past-session' }],
+					},
+				],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'disconnected' }]);
+			const source = mirrorHistorySource('build', agentId, { remoteId });
+			const selected = { sessionId: agentId, agentSessionId: 'past-session' };
+			expect.soft(await source.reopenHostedEntry?.(selected)).toBe(false);
+			expect.soft(useSessionStore.getState().sessions[0].activeTabId).not.toBe('old-open');
+		});
+
+		it.each(['matching', 'mismatched', 'missing'] as const)(
+			'uses the fresh host stack for a scoped receipt with a %s binding',
+			async (kind) => {
+				const remoteId = 'r-build';
+				const agentId = 'host-agent';
+				const nativeSessionBinding = {
+					version: 1,
+					state: 'bound',
+					provider: 'grok',
+					nativeSessionId: 'past-session',
+					accountRef: 'fixture-account',
+					host: { kind: 'ssh', identity: 'fixture-host' },
+					cwd: '/host/checkout',
+				} as const;
+				const station = createMockSession({
+					id: 'station-row',
+					toolType: 'grok',
+					liftedTo: { peer: 'build', agentId, at: 1, stationRemoteId: remoteId },
+					unifiedClosedTabHistory:
+						kind === 'matching'
+							? []
+							: [
+									{
+										type: 'ai',
+										tab: createMockAITab({
+											id: 'closed-on-host',
+											agentSessionId: nativeSessionBinding.nativeSessionId,
+											nativeSessionBinding,
+										}),
+										closedAt: 1,
+										unifiedIndex: 0,
+									},
+								],
+				});
+				useSessionStore.setState({ sessions: [station] });
+				useSettingsStore.setState({ federationHostedAgents: true });
+				const { peer } = replacePeerAgents(
+					createMirroredPeer({ remoteId, peerId: 'build', name: 'Build' }),
+					[{ id: agentId, name: 'Builder', toolType: 'grok' }],
+					[],
+					1
+				);
+				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+				const act = vi
+					.fn()
+					.mockResolvedValueOnce({
+						ok: true,
+						result: {
+							kind: 'closed-tabs',
+							closedTabs: [
+								{
+									tabId: 'closed-on-host',
+									type: 'ai',
+									agentSessionId: 'past-session',
+									closedAt: 1,
+									...(kind === 'matching'
+										? { nativeSessionBinding }
+										: kind === 'mismatched'
+											? {
+													nativeSessionBinding: {
+														...nativeSessionBinding,
+														accountRef: 'different',
+													},
+												}
+											: {}),
+								},
+							],
+						},
+					})
+					.mockResolvedValueOnce({
+						ok: true,
+						result: { kind: 'reopen-tab', tabId: 'reopened-tab' },
+					});
+				federation.act = act;
+				const source = mirrorHistorySource('build', agentId, { remoteId });
+				const selected = {
+					sessionId: agentId,
+					agentSessionId: 'past-session',
+					nativeSessionBinding,
+				};
+				const reopened = await source.reopenHostedEntry?.(selected);
+				expect(reopened).toBe(kind === 'matching' ? station.id : false);
+				expect(act.mock.calls).toEqual([
+					[{ remoteId }, agentId, { kind: 'closed-tabs' }],
+					...(kind === 'matching'
+						? [
+								[
+									{ remoteId },
+									agentId,
+									{
+										kind: 'reopen-tab',
+										tabId: 'closed-on-host',
+										expectedNativeSessionBinding: nativeSessionBinding,
+									},
+								],
+							]
+						: []),
+				]);
+			}
+		);
 
 		it('pages through federation.historyPage with the Cue grouping a local read takes', async () => {
 			// A hosted agent's Cue runs run on this machine and are merged into the host's page,

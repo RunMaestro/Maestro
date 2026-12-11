@@ -1,4 +1,7 @@
-import { isStationPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isStationPointer,
+	STATION_AGENT_REMOVAL_REFUSAL,
+} from '../../shared/maestro-lib/agents/lift-pointer';
 import { notifyToast } from '../stores/notificationStore';
 import { useSessionStore } from '../stores/sessionStore';
 import type { Session } from '../types';
@@ -12,7 +15,7 @@ export function refuseStationAgentRemoval(session: Session): boolean {
 	notifyToast({
 		color: 'yellow',
 		title: 'Station agent cannot be removed individually',
-		message: 'Use Unlink Station to remove the station and its agents from your Left Bar.',
+		message: STATION_AGENT_REMOVAL_REFUSAL,
 	});
 	return true;
 }

@@ -319,10 +319,10 @@ export function handleDeleteSession(
 
 	ctx.callbacks
 		.deleteSession(sessionId)
-		.then((success) => {
+		.then((result) => {
 			ctx.send(client, {
 				type: 'delete_session_result',
-				success,
+				...result,
 				sessionId,
 				requestId: message.requestId,
 			});

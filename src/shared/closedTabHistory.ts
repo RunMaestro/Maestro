@@ -33,6 +33,7 @@
 import { trimPersistedLogs } from './deferredSessionContent';
 import { isEphemeralBrowserTab } from './browserTabPartition';
 import { hasCapability } from './maestro-lib/providers/capabilities';
+import { parseNativeSessionBinding } from './maestro-lib/agents/providerSwap';
 import type { ClosedTabSummary, ClosedTabType } from './closedTabCommands';
 
 /** Closed tabs kept per agent, in memory and on disk. */
@@ -268,6 +269,8 @@ export function parseWireClosedTabs(value: unknown): ClosedTabSummary[] {
 		if (typeof entry.tabId !== 'string' || !entry.tabId || entry.tabId.length > 200) continue;
 		const closedAt =
 			typeof entry.closedAt === 'number' && Number.isFinite(entry.closedAt) ? entry.closedAt : 0;
+		const binding =
+			type === 'ai' ? parseNativeSessionBinding(entry.nativeSessionBinding) : undefined;
 		kept.push({
 			index: kept.length,
 			type,
@@ -279,6 +282,9 @@ export function parseWireClosedTabs(value: unknown): ClosedTabSummary[] {
 			entry.agentSessionId &&
 			entry.agentSessionId.length <= 200
 				? { agentSessionId: entry.agentSessionId }
+				: {}),
+			...(binding?.state === 'bound' && binding.nativeSessionId === entry.agentSessionId
+				? { nativeSessionBinding: binding }
 				: {}),
 		});
 	}

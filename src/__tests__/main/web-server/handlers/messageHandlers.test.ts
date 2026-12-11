@@ -50,6 +50,7 @@ import { describe, it, expect, vi, beforeAll, beforeEach, afterEach, afterAll } 
 import { WebSocket } from 'ws';
 import { ipcMain } from 'electron';
 import { registerCommandCallbacks } from '../../../../main/web-server/callbacks/commandCallbacks';
+import { registerSessionCrudCallbacks } from '../../../../main/web-server/callbacks/sessionCrudCallbacks';
 import type { WebServer } from '../../../../main/web-server/WebServer';
 import * as fs from 'fs';
 import * as os from 'os';
@@ -300,7 +301,7 @@ function createMockCallbacks(): MessageHandlerCallbacks {
 		createWorktreeSession: vi
 			.fn()
 			.mockResolvedValue({ success: true, sessionId: 'new-worktree-1' }),
-		deleteSession: vi.fn().mockResolvedValue(true),
+		deleteSession: vi.fn().mockResolvedValue({ success: true }),
 		renameSession: vi.fn().mockResolvedValue(true),
 		updateSessionCwd: vi.fn().mockResolvedValue({ success: true }),
 		updateSessionConfig: vi.fn().mockResolvedValue({ success: true }),
@@ -417,6 +418,62 @@ describe('WebSocketMessageHandler', () => {
 		callbacks = createMockCallbacks();
 		handler.setCallbacks(callbacks);
 	});
+
+	it.each(['station', 'hosted', 'local'] as const)(
+		'answers the bridge removal request for a %s row',
+		async (kind) => {
+			const send = vi.fn();
+			const webContents = { send, isDestroyed: () => false };
+			const session = {
+				id: 'row-1',
+				...(kind === 'local'
+					? {}
+					: {
+							liftedTo: {
+								peer: 'host',
+								agentId: 'host-row',
+								at: 1,
+								...(kind === 'station' ? { stationRemoteId: 'ssh-1' } : {}),
+							},
+						}),
+			};
+			const server = new Proxy(
+				{},
+				{
+					get: (_target, property) =>
+						property === 'setDeleteSessionCallback'
+							? (callback: MessageHandlerCallbacks['deleteSession']) => {
+									callbacks.deleteSession = callback;
+								}
+							: vi.fn(),
+				}
+			) as WebServer;
+			registerSessionCrudCallbacks(server, {
+				getMainWindow: () => ({ webContents, isDestroyed: () => false }) as never,
+				sessionsStore: { get: () => [session] } as never,
+			});
+			handler.setCallbacks(callbacks);
+			handler.handleMessage(client, {
+				type: 'delete_session',
+				sessionId: session.id,
+				requestId: 'remove-row',
+			});
+			await vi.waitFor(() => expect(client.socket.send).toHaveBeenCalled(), { interval: 5 });
+			const reply = JSON.parse(vi.mocked(client.socket.send).mock.lastCall![0] as string);
+			expect(reply).toMatchObject({
+				type: 'delete_session_result',
+				success: kind !== 'station',
+				sessionId: session.id,
+				requestId: 'remove-row',
+			});
+			if (kind === 'station') {
+				expect(reply.error).toContain('Unlink Station');
+				expect(send).not.toHaveBeenCalled();
+			} else {
+				expect(send).toHaveBeenCalledExactlyOnceWith('remote:deleteSession', session.id);
+			}
+		}
+	);
 
 	describe('agent dispatch without native admission', () => {
 		afterEach(() => vi.restoreAllMocks());

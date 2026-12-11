@@ -189,11 +189,21 @@ export function layoutVirtualGroupSections<G extends VirtualGroupNode>(
 }
 
 /** A run of parent agent rows drawn in one render context. */
-export interface SidebarSessionSection {
-	variant: SidebarRowVariant;
+export interface SidebarNavGroup {
 	groupId?: string;
 	/** Plugin groups keep the row's saved group as its navigation key. */
 	useSavedGroup?: boolean;
+}
+
+export function sidebarNavGroupId(
+	session: Pick<Session, 'groupId'>,
+	group: SidebarNavGroup
+): string | undefined {
+	return group.useSavedGroup ? session.groupId : group.groupId;
+}
+
+export interface SidebarSessionSection extends SidebarNavGroup {
+	variant: SidebarRowVariant;
 	sessions: readonly Session[];
 }
 
@@ -218,7 +228,7 @@ export function buildSidebarRowOrder(input: SidebarRowOrderInput): SidebarRow[] 
 	for (const section of input.sections) {
 		for (const session of section.sessions) {
 			if (session.parentSessionId) continue;
-			const groupId = section.useSavedGroup ? session.groupId : section.groupId;
+			const groupId = sidebarNavGroupId(session, section);
 			rows.push({
 				type: 'session',
 				id: session.id,
