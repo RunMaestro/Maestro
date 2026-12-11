@@ -38,6 +38,9 @@ import { Modal } from './ui/Modal';
 import { CollapsibleJsonViewer } from './CollapsibleJsonViewer';
 import { QuotaLimitEvidence } from './ui/QuotaLimitEvidence';
 import { parseQuotaLimitDetail } from '../../shared/quotaLimitDetail';
+import { CopyIconButton } from './ui/CopyIconButton';
+import { getErrorTitleForType } from '../hooks/agent/internal/helpers/errorTitles';
+import { formatAgentErrorReport } from '../utils/agentErrorReport';
 
 /**
  * Props for recovery action buttons
@@ -94,30 +97,6 @@ function getErrorIcon(type: AgentErrorType): React.ReactNode {
 }
 
 /**
- * Get a human-readable title for an error type
- */
-function getErrorTitle(type: AgentErrorType): string {
-	switch (type) {
-		case 'auth_expired':
-			return 'Authentication Required';
-		case 'token_exhaustion':
-			return 'Context Limit Reached';
-		case 'rate_limited':
-			return 'Rate Limit Exceeded';
-		case 'network_error':
-			return 'Connection Error';
-		case 'agent_crashed':
-			return 'Agent Error';
-		case 'agent_not_installed':
-			return 'Provider CLI Not Installed';
-		case 'permission_denied':
-			return 'Permission Denied';
-		default:
-			return 'Error';
-	}
-}
-
-/**
  * Get the error color based on recoverability
  */
 function getErrorColor(error: AgentError, theme: Theme): string {
@@ -155,7 +134,7 @@ export function AgentErrorModal({
 
 	const errorColor = getErrorColor(error, theme);
 	const errorIcon = getErrorIcon(error.type);
-	const errorTitle = getErrorTitle(error.type);
+	const errorTitle = getErrorTitleForType(error.type);
 
 	return (
 		<Modal
@@ -199,10 +178,24 @@ export function AgentErrorModal({
 					</div>
 				)}
 
-				{/* Error message */}
-				<p className="text-sm leading-relaxed" style={{ color: theme.colors.textMain }}>
-					{error.message}
-				</p>
+				{/* Error message, with one button that copies the whole error
+				    (message, context, untruncated JSON, raw output) */}
+				<div className="flex items-start gap-2">
+					<p
+						className="flex-1 min-w-0 text-sm leading-relaxed"
+						style={{ color: theme.colors.textMain }}
+					>
+						{error.message}
+					</p>
+					<CopyIconButton
+						value={() => formatAgentErrorReport(error, { agentName, sessionName })}
+						theme={theme}
+						title="Copy full error to clipboard"
+						flash
+						className="shrink-0 -mt-0.5"
+						testId="agent-error-copy"
+					/>
+				</div>
 
 				{/* Plan-limit evidence: a provider's limit notice collapses to one
 				    sentence that can't say which window was exhausted or whether
