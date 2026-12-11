@@ -506,6 +506,7 @@ interface MaestroAPI {
 		spawnTerminalTab: (config: {
 			sessionId: string;
 			cwd: string;
+			oneShotCommand?: string;
 			shell?: string;
 			shellArgs?: string;
 			shellEnvVars?: Record<string, string>;

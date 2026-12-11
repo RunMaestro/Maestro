@@ -371,6 +371,8 @@ You will know you are in command mode: a `$` appears at the left of the input, t
 
 When an agent answers with a shell code block (`bash`, `sh`, `zsh`, `console`), the block gets a **Run** button beside its copy button. Clicking it runs the command exactly as if you had typed it after `!`: same card, same working directory, same recall history. **Alt-click** puts the command in the composer in command mode instead, so you can edit it before pressing Enter. Hover the button to see the full command line, which matters when a long line scrolls off the side of the block.
 
+For a command that expects input, click the terminal icon beside **Run** in the desktop app. The command runs once in a new terminal tab. Answer prompts such as sudo's hidden password prompt or an installer's confirmation directly in that terminal.
+
 A block written as a terminal session (`$ npm test` followed by its output) runs only the `$` lines, so the sample output is never executed. Blocks in your own messages, and blocks in other languages, have no Run button.
 
 ### Tab Completion in Command Mode

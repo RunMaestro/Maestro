@@ -724,6 +724,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			async (config: {
 				sessionId: string;
 				cwd: string;
+				oneShotCommand?: string;
 				shell?: string;
 				shellArgs?: string;
 				shellEnvVars?: Record<string, string>;
@@ -851,7 +852,11 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						// missing every /etc/paths + /etc/paths.d entry (/opt/homebrew/bin, TeX, etc.)
 						// while still having the ~/.zshrc additions. Local terminals already spawn with
 						// `-l -i` (see PtySpawner), so this keeps remote terminals consistent.
-						remoteParts.push('exec "$SHELL" -l');
+						remoteParts.push(
+							config.oneShotCommand
+								? `exec "$SHELL" -l -i -c ${shellEscape(config.oneShotCommand)}`
+								: 'exec "$SHELL" -l'
+						);
 						sshArgs.push(remoteParts.join(' && '));
 
 						// The terminal shows ssh's own error text; also tell the reachability
@@ -930,6 +935,7 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 						sessionId: config.sessionId,
 						cwd: config.cwd,
 						shell: shellToUse,
+						...(config.oneShotCommand && { oneShotCommand: config.oneShotCommand }),
 						shellArgs: config.shellArgs || settingsStore.get('shellArgs', ''),
 						shellEnvVars: mergedEnvVars,
 						cols: config.cols || 80,

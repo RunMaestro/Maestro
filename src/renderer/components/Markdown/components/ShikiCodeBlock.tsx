@@ -8,6 +8,7 @@
 
 import React from 'react';
 import type { ExtraProps } from 'react-markdown';
+import type { CodeFenceCommandRequest } from '../../../services/codeFenceCommand';
 import type { Theme } from '../../../types';
 import { CodeFence } from '../../CodeFence/CodeFence';
 import { MermaidCodeBlock } from './MermaidCodeBlock';
@@ -15,7 +16,7 @@ import { MermaidCodeBlock } from './MermaidCodeBlock';
 export function createShikiCodeBlock(
 	theme: Theme,
 	onCopy: (text: string) => void,
-	onRun?: (command: string, mode: 'run' | 'prefill') => void
+	onRun?: (command: string, mode: CodeFenceCommandRequest['mode']) => void
 ) {
 	return function ShikiCodeBlock({ children }: JSX.IntrinsicElements['pre'] & ExtraProps) {
 		const codeElement = React.Children.toArray(children).find(

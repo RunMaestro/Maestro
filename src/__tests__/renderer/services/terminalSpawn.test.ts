@@ -21,7 +21,12 @@ vi.stubGlobal('window', {
 	maestro: { process: { spawnTerminalTab, write } },
 });
 
-import { spawnPtyForTab, isSpawnInFlight } from '../../../renderer/services/terminalSpawn';
+import {
+	openTerminalForCommand,
+	spawnPtyForTab,
+	isSpawnInFlight,
+} from '../../../renderer/services/terminalSpawn';
+import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
 import type { Session, TerminalTab } from '../../../renderer/types';
 import { AGENT_MODES, agentModeFields } from '../../helpers';
@@ -116,6 +121,34 @@ describe('spawnPtyForTab', () => {
 			FOO: 'bar',
 			MAESTRO_TERMINAL_AGENT_ID: 'sess-1',
 		});
+	});
+
+	it('passes a code fence script to the PTY once and leaves restart as a plain shell', async () => {
+		const owner = session({ aiTabs: [], terminalTabs: [], unifiedTabOrder: [] });
+		useSessionStore.setState({ sessions: [owner] });
+		const command = "read -rs -p 'Fixture prompt: ' answer\nprintf 'complete\\n'";
+
+		openTerminalForCommand(owner, command);
+		const [updated] = useSessionStore.getState().sessions;
+		const [terminal] = updated.terminalTabs!;
+		expect(updated.activeTerminalTabId).toBe(terminal.id);
+		expect(updated.inputMode).toBe('terminal');
+		expect(JSON.stringify(updated)).not.toContain('Fixture prompt');
+
+		await spawnPtyForTab({ session: updated, tab: terminal, onPid, onSpawnFailure });
+		expect(spawnTerminalTab).toHaveBeenLastCalledWith(
+			expect.objectContaining({ oneShotCommand: command, cwd: '/repo' })
+		);
+		expect(write).not.toHaveBeenCalled();
+
+		const restarted = restartTerminalTab(updated, terminal.id);
+		await spawnPtyForTab({
+			session: restarted,
+			tab: restarted.terminalTabs![0],
+			onPid,
+			onSpawnFailure,
+		});
+		expect(spawnTerminalTab.mock.lastCall?.[0]).not.toHaveProperty('oneShotCommand');
 	});
 
 	it('runs a startup command once the shell is up', async () => {
