@@ -232,7 +232,7 @@ describe('hostedQueuedTurn', () => {
 				expect.objectContaining({ userMessage: 'wake up' })
 			);
 			expect(useSessionStore.getState().sessions[0].aiTabs[0].name).toBe('Wake Up Call');
-			expect(act$).toHaveBeenCalledWith('box', 'h1', {
+			expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 				kind: 'rename-tab',
 				tabId: 't1',
 				name: 'Wake Up Call',

@@ -1,5 +1,5 @@
 import type { PropsWithChildren } from 'react';
-import { act, fireEvent, render, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
 	LinkStationModalHost,
@@ -11,6 +11,7 @@ import { buildFederationCommands } from '../../../renderer/components/QuickActio
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
 import { useKeyboardNavigation } from '../../../renderer/hooks/keyboard/useKeyboardNavigation';
 import { SidebarNavSync } from '../../../renderer/hooks/session/SidebarNavSync';
+import { useSessionCategories } from '../../../renderer/hooks/session/useSessionCategories';
 import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
 import {
 	followFederationStationLinks,
@@ -42,7 +43,16 @@ vi.mock('../../../renderer/contexts/InlineWizardContext', () => ({
 
 vi.mock('../../../renderer/hooks/usePluginGroupings', () => {
 	const groupings = [
-		{ id: 'test-plugin:grouping', pluginId: 'test-plugin', label: 'Test Grouping' },
+		{
+			id: 'test-plugin:grouping',
+			pluginId: 'test-plugin',
+			label: 'Test Grouping',
+			groups: [
+				{ id: 'parent', label: 'Parent' },
+				{ id: 'child', label: 'Child', parentId: 'parent' },
+			],
+			assignments: { 'early-local': 'parent', 'local-id': 'child' },
+		},
 	];
 	return { usePluginGroupings: () => groupings };
 });
@@ -276,6 +286,13 @@ it('shows local agents beside two stations and restores the original group on un
 	expect(selectedId()).toBe(saved.id);
 	fireEvent.keyDown(localRow, { key: 'ArrowUp' });
 	expect(selectedId()).toBe(local.id);
+	const parentRow = screen.getByText(earlyLocal.name);
+	fireEvent.click(parentRow);
+	act(() => useUIStore.setState({ activeFocus: 'sidebar' }));
+	fireEvent.keyDown(parentRow, { key: ' ' });
+	expect(navIds()).toEqual([saved.id, secondRow.id]);
+	expect(selectedId()).toBe(saved.id);
+	expect(useSessionStore.getState().activeSessionId).toBe(saved.id);
 	fireEvent.change(grouping, { target: { value: 'manual' } });
 
 	fireEvent.click(screen.getByRole('button', { name: 'Unlink Station: Lab · ssh-one' }));
@@ -304,6 +321,38 @@ it('shows local agents beside two stations and restores the original group on un
 		earlyLocal.id,
 	]);
 	expect(screen.queryByRole('button', { name: 'Lab, Connected' })).toBeNull();
+});
+
+it('keeps a confirmed legacy row in its station when another SSH host claims its former label', () => {
+	resetStores(useFederationStationStore, usePeerMirrorStore, useSessionStore, useSettingsStore);
+	const first = { ...peer('ssh-one', [agent]), peerId: 'old' };
+	const saved = createMockSession({
+		id: 'legacy',
+		liftedTo: { peer: first.peerId, agentId: agent.id, at: 1 },
+	});
+	useSessionStore.setState({ sessions: [saved] });
+	usePeerMirrorStore.getState().hydrate([first]);
+	useSettingsStore.setState({ federationHostedAgents: true });
+	useFederationStationStore.setState({
+		links: [{ remoteId: first.remoteId, peerId: first.peerId, name: first.name, linked: true }],
+	});
+	const sorted = [saved];
+	const { result } = renderHook(() => useSessionCategories('', sorted));
+	const groupId = () =>
+		result.current.sortedFilteredSessions.find((row) => row.id === saved.id)?.groupId;
+	expect(groupId()).toBe('federation-station:ssh-one');
+	act(() =>
+		useSessionStore.setState({
+			sessions: [{ ...saved, liftedTo: { ...saved.liftedTo!, hostRemoteId: first.remoteId } }],
+		})
+	);
+	act(() =>
+		usePeerMirrorStore.getState().hydrate([
+			{ ...first, peerId: 'new', reportedSinceLink: false },
+			{ ...peer('ssh-two', [agent]), peerId: 'old' },
+		])
+	);
+	expect(groupId()).toBe('federation-station:ssh-one');
 });
 
 it('shows read-only station ownership in Edit Agent and retains Move Back for a lifted row', async () => {

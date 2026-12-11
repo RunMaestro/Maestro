@@ -27,6 +27,8 @@ export type SidebarRow =
 
 export interface SidebarNavigationSection {
 	id: string;
+	/** Collapsing this section's parent hides the section and its rows. */
+	parentSectionId?: string;
 	rows: SidebarRow[];
 	collapsed: boolean;
 	setCollapsed?: (collapsed: boolean) => boolean;

@@ -559,10 +559,12 @@ export function useKeyboardNavigation(
 					: setGroupCollapsed(groupId, true);
 				if (!collapsed) return true;
 
-				// Treat every entry in the group being collapsed as hidden, then find the
-				// nearest still-visible entry below, else above.
+				// The published layout still includes this group and its nested sections
+				// until React renders the collapse.
 				const willBeVisible = (entry: VirtualEntry) =>
-					entry.section === currentEntry.section ? false : isEntryVisible(entry);
+					entry.section !== currentEntry.section &&
+					entry.layout?.parentSectionId !== currentEntry.section &&
+					isEntryVisible(entry);
 
 				let target: number | undefined;
 				for (let i = currentPos + 1; i < order.length; i++) {

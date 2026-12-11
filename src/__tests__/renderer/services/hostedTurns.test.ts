@@ -23,6 +23,7 @@ import {
 	startHostedConversation,
 	starHostedTab,
 } from '../../../renderer/services/hostedTurns';
+import { useFederationStationStore } from '../../../renderer/services/federationStations';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -62,7 +63,7 @@ const row = () =>
 
 describe('hostedTurns', () => {
 	beforeEach(() => {
-		resetStores(usePeerMirrorStore, useSessionStore);
+		resetStores(usePeerMirrorStore, useSessionStore, useFederationStationStore);
 		useSettingsStore.setState({ federationHostedAgents: true });
 		act$.mockReset();
 		act$.mockResolvedValue({ ok: true, result: { kind: 'send', receipt: { status: 'started' } } });
@@ -224,15 +225,21 @@ describe('hostedTurns', () => {
 			.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 't-new' } })
 			.mockResolvedValueOnce({
 				ok: true,
-				result: { kind: 'send', receipt: { status: 'started' } },
+				result: { kind: 'update-tab', tabId: 't-new' },
 			});
 		expect(await sendHostedTurn(session, 'kept', 'carry on', [])).toEqual({ status: 'started' });
-		expect(act$).toHaveBeenNthCalledWith(1, 'box', 'h1', { kind: 'new-tab' });
+		expect(act$).toHaveBeenNthCalledWith(1, { remoteId: 'r1' }, 'h1', { kind: 'new-tab' });
 		expect(act$).toHaveBeenNthCalledWith(
 			2,
-			'box',
+			{ remoteId: 'r1' },
 			'h1',
-			expect.objectContaining({ tabId: 't-new' })
+			expect.objectContaining({ kind: 'update-tab', tabId: 't-new' })
+		);
+		expect(act$).toHaveBeenNthCalledWith(
+			3,
+			{ remoteId: 'r1' },
+			'h1',
+			expect.objectContaining({ kind: 'send', tabId: 't-new', text: 'carry on' })
 		);
 		const shown = useSessionStore.getState().sessions[0];
 		expect(shown.activeTabId).toBe('t-new');
@@ -270,7 +277,7 @@ describe('hostedTurns', () => {
 			const tabs = useSessionStore.getState().sessions[0].aiTabs;
 			expect(tabs.find((tab) => tab.id === 't-new')?.name).toBe('Carry On');
 			expect(tabs.find((tab) => tab.id === 'kept')?.name).toBeNull();
-			expect(act$).toHaveBeenCalledWith('box', 'h1', {
+			expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 				kind: 'rename-tab',
 				tabId: 't-new',
 				name: 'Carry On',
@@ -349,6 +356,44 @@ describe('hostedTurns', () => {
 			expect(openingHostTabIds(target()).has(tabId)).toBe(false);
 		}
 	);
+
+	it('keeps a tab opened before station linking until its original host lists it', async () => {
+		hydrateHost();
+		const session = row();
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		let answer!: (value: unknown) => void;
+		act$.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+		const opening = openHostedTab(session);
+		useFederationStationStore.setState({
+			links: [{ remoteId: 'r1', peerId: 'box', name: 'Box', linked: true }],
+		});
+		useSessionStore.getState().setSessions((rows) =>
+			rows.map((row) => ({
+				...row,
+				liftedTo: { ...row.liftedTo!, hostRemoteId: 'r1' },
+			}))
+		);
+		const { box } = usePeerMirrorStore.getState().peers;
+		usePeerMirrorStore.getState().hydrate([
+			{ ...box, remoteId: 'r2' },
+			{ ...box, peerId: 'renamed' },
+		]);
+		answer({ ok: true, result: { kind: 'new-tab', tabId: 'opening-through-link' } });
+		expect(await opening).toBe('opening-through-link');
+		const target = () => hostedTargetOf(useSessionStore.getState().sessions[0])!;
+		expect(openingHostTabIds(target())).toContain('opening-through-link');
+		useFederationStationStore.setState({ links: [] });
+		expect(openingHostTabIds(target())).toContain('opening-through-link');
+		expect(act$).toHaveBeenNthCalledWith(
+			2,
+			{ remoteId: 'r1' },
+			'h1',
+			expect.objectContaining({
+				kind: 'update-tab',
+				tabId: 'opening-through-link',
+			})
+		);
+	});
 
 	// CodeRabbit on #2293: once the host has listed a tab it is settled. A later report that drops
 	// it (another client closed it) must not hold it as opening, or a blank tab would stay forever;

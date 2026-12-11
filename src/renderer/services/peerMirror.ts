@@ -674,19 +674,6 @@ export async function reopenMirrorClosedTab(
 		: null;
 }
 
-/**
- * Close a mirrored tab on its host: it moves to the host's closed-tab history. Whether the host
- * took it (a refusal is a red toast).
- */
-export async function closeMirrorTab(
-	peerId: MirroredPeerAddress,
-	agentId: string,
-	tabId: string
-): Promise<boolean> {
-	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'close-tab', tabId });
-	return result !== null;
-}
-
 /** Star or unstar a mirrored tab on its host. */
 export async function starMirrorTab(
 	peerId: MirroredPeerAddress,

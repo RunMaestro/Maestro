@@ -231,6 +231,12 @@ describe('mode pill fields', () => {
 		).toBe(false);
 	});
 
+	it('refreshes the Left Bar snapshot when only the hosted SSH binding is confirmed', () => {
+		const before = lifted(ssh());
+		const bound = { ...before, liftedTo: { ...before.liftedTo!, hostRemoteId: 'r1' } };
+		expect(sidebarSessionEquality([before], [bound])).toBe(false);
+	});
+
 	it('the header re-renders when the shown agent is lifted or its connection mark changes', () => {
 		const before = ssh();
 		expect(activeSessionChromeEquality(before, lifted(before))).toBe(false);

@@ -74,6 +74,8 @@ Station links live in the desktop profile, keyed by SSH configuration ID. The li
 
 A reused row with the linked SSH remote enabled addresses settings and tab actions by that remote's ID. A legacy row can use a saved peer label when it identifies a single linked remote. A current roster that includes the agent confirms the association, and the row saves the SSH ID for future renames. Competing label claims leave an unbound row outside the station group and suspend its hosted actions.
 
+The renderer tracks pending creation, opening, close, and tab edits by SSH remote, host agent, and tab ID. Linking or unlinking a station keeps those operations on the same host. An owed close stays associated with the original host while a local row still points to that agent and the host has not confirmed the agent's removal.
+
 Settings sync waits for a current report before applying changes in either direction. For a linked station, pending settings work and conflict decisions follow the SSH ID and host agent ID through label changes. Use the target printed by `maestro-cli federation conflicts` when resolving a conflict from the CLI.
 
 Opening a host-owned History entry requires a current roster from its owning host. The History panel focuses the host's open tab or reopens a tab from the host's retained stack. For scoped requests the client requires the `scoped-tab-reopen` host capability before dispatch, and the host checks the native-session binding again. Unscoped tab reopen remains available on older hosts.

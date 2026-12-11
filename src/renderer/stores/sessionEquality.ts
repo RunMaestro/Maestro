@@ -33,6 +33,7 @@ function modeFieldsEqual(
 		pa?.peer === pb?.peer &&
 		pa?.agentId === pb?.agentId &&
 		pa?.stationRemoteId === pb?.stationRemoteId &&
+		pa?.hostRemoteId === pb?.hostRemoteId &&
 		a.sshRemoteId === b.sshRemoteId &&
 		a.sessionSshRemoteConfig?.enabled === b.sessionSshRemoteConfig?.enabled &&
 		a.sessionSshRemoteConfig?.remoteId === b.sessionSshRemoteConfig?.remoteId &&

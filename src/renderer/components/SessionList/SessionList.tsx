@@ -1220,7 +1220,8 @@ function SessionListInner(props: SessionListProps) {
 			id: string,
 			section: SidebarSessionSection,
 			collapsed = false,
-			setCollapsed?: SidebarNavigationSection['setCollapsed']
+			setCollapsed?: SidebarNavigationSection['setCollapsed'],
+			parentSectionId?: string
 		) => {
 			const rows = buildSidebarRowOrder({
 				starredItems: [],
@@ -1228,7 +1229,7 @@ function SessionListInner(props: SessionListProps) {
 				drawnWorktreeChildren,
 				groupChats: [],
 			});
-			sections.push({ id, rows, collapsed, setCollapsed });
+			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed });
 		};
 		if (pianolaRowDrawn && pianolaSession) {
 			addAgentSection('pianola', { variant: 'flat', sessions: [pianolaSession] });
@@ -1249,20 +1250,22 @@ function SessionListInner(props: SessionListProps) {
 				bookmarksCollapsed
 			);
 		}
-		for (const { group, collapsed, sessions } of virtualGroupSectionLayouts) {
+		for (const { group, parent, collapsed, sessions } of virtualGroupSectionLayouts) {
 			addAgentSection(
 				`group:${group.id}`,
 				{ variant: 'group', useSavedGroup: true, sessions },
 				collapsed,
-				(next) => setVirtualGroupCollapsed(group.id, next)
+				(next) => setVirtualGroupCollapsed(group.id, next),
+				parent ? `group:${parent.id}` : undefined
 			);
 		}
-		for (const { group, expanded, sessions } of groupSectionLayouts) {
+		for (const { group, nested, expanded, sessions } of groupSectionLayouts) {
 			addAgentSection(
 				`group:${group.id}`,
 				{ variant: 'group', groupId: group.id, sessions },
 				!expanded,
-				(next) => setSidebarGroupCollapsed(group.id, next)
+				(next) => setSidebarGroupCollapsed(group.id, next),
+				nested ? `group:${group.parentGroupId}` : undefined
 			);
 		}
 		if (ungroupedLayout === 'flat') {

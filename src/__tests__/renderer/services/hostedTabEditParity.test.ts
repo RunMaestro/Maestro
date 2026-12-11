@@ -147,39 +147,34 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 		expect(tabOf().name).toBe('Main');
 	});
 
-	it('keeps a pending name edit on a reused station row through a peer rename', async () => {
+	it('keeps a pending name edit on a reused station row through link, peer rename and unlink', async () => {
+		vi.useFakeTimers();
 		await setUp('hosted');
+		let answer!: (value: unknown) => void;
+		act$.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+		updateAiTab('row', 't1', (tab) => ({ ...tab, name: 'Named' }));
+		renameHostedTab(useSessionStore.getState().sessions[0], 't1', 'Named');
 		useFederationStationStore.setState({
 			links: [{ remoteId: 'r1', peerId: 'box', name: 'Box', linked: true }],
 		});
-		useSessionStore.getState().setSessions((sessions) =>
-			sessions.map((session) => ({
-				...session,
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
-			}))
-		);
-		updateAiTab('row', 't1', (tab) => ({ ...tab, name: 'Named' }));
-		renameHostedTab(useSessionStore.getState().sessions[0], 't1', 'Named');
-		await flush();
-		expect(act$).toHaveBeenCalledWith(
-			{ remoteId: 'r1' },
-			'h1',
-			expect.objectContaining({ kind: 'rename-tab', name: 'Named' })
-		);
-
 		const { box } = usePeerMirrorStore.getState().peers;
-		const renamed = { ...box, peerId: 'new-box', reportedSinceLink: false };
-		usePeerMirrorStore.getState().hydrate([renamed]);
+		const renamed = { ...box, peerId: 'new-box' };
+		const replacement = {
+			...box,
+			remoteId: 'r2',
+			agents: [hostAgent({ id: 't1', name: 'Other' })],
+		};
+		usePeerMirrorStore.getState().hydrate([renamed, replacement]);
 		await flush();
-		usePeerMirrorStore.getState().hydrate([{ ...renamed, reportedSinceLink: true }]);
+		expect.soft(tabOf().name).toBe('Named');
+		useFederationStationStore.setState({ links: [] });
+		answer({ ok: true, result: { kind: 'rename-tab', tabId: 't1' } });
 		await flush();
-		expect(tabOf().name).toBe('Named');
-		usePeerMirrorStore.getState().applyPush({
-			peerId: renamed.peerId,
-			event: { type: 'agent.updated', agent: hostAgent({ id: 't1', name: 'Named' }) },
+		expect.soft(tabOf().name).toBe('Named');
+		await act(async () => {
+			await vi.advanceTimersByTimeAsync(HOST_TAB_EDIT_ECHO_MS + 1);
 		});
-		await flush();
-		expect(tabOf().name).toBe('Named');
+		expect(tabOf().name).toBe('Main');
 	});
 
 	it("draws the host's name again when it took the rename but never reports it", async () => {
