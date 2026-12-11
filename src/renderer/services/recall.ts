@@ -80,16 +80,15 @@ export function recallHostInfoFor(session: Session): RecallHostInfo {
 	return RECALL_LOCAL_HOST;
 }
 
-const DEFERRED_RECALL_READ_CONCURRENCY = 6;
-
 export type DeferredRecallTabLogs = ReadonlyMap<string, ReadonlyMap<string, LogEntry[]>>;
 
 /**
  * On web-desktop/Lite, inactive or MRU-dehydrated sessions omit transcript logs
  * (`deferredContent.tabIds`). Load current owning-renderer transcripts via
- * `getDeferredContent` with bounded concurrency into a temporary lookup map so
+ * `getDeferredContent` one tab at a time into a temporary lookup map so
  * dehydrated tabs remain searchable (including messages beyond the 100-row
- * persistence cap) without permanently inflating the live session store.
+ * persistence cap) without piling multiple large replies into the host's
+ * 8 MiB `sendBounded` WebSocket backlog or permanently inflating the live store.
  */
 export async function loadDeferredRecallSessions(options?: {
 	isCancelled?: () => boolean;
@@ -113,39 +112,33 @@ export async function loadDeferredRecallSessions(options?: {
 	}
 	if (targets.length === 0) return result;
 
-	let cursor = 0;
 	let reportedUnexpected = false;
-	const worker = async (): Promise<void> => {
-		while (cursor < targets.length) {
-			if (options?.isCancelled?.()) return;
-			const target = targets[cursor++];
-			try {
-				const content = await getDeferredContent(target.sessionId, target.tabId, false);
-				if (options?.isCancelled?.()) return;
-				if (content?.logs?.length) {
-					let byTab = result.get(target.sessionId);
-					if (!byTab) {
-						byTab = new Map<string, LogEntry[]>();
-						result.set(target.sessionId, byTab);
-					}
-					byTab.set(target.tabId, content.logs as LogEntry[]);
+	for (const target of targets) {
+		if (options?.isCancelled?.()) break;
+		try {
+			const content = await getDeferredContent(target.sessionId, target.tabId, false);
+			if (options?.isCancelled?.()) break;
+			if (content?.logs?.length) {
+				let byTab = result.get(target.sessionId);
+				if (!byTab) {
+					byTab = new Map<string, LogEntry[]>();
+					result.set(target.sessionId, byTab);
 				}
-			} catch (err) {
-				if (!isExpectedBridgeError(err) && !reportedUnexpected) {
-					reportedUnexpected = true;
-					captureException(err, {
-						extra: {
-							operation: 'recall.loadDeferredContent',
-							sessionId: target.sessionId,
-							tabId: target.tabId,
-						},
-					});
-				}
+				byTab.set(target.tabId, content.logs as LogEntry[]);
+			}
+		} catch (err) {
+			if (!isExpectedBridgeError(err) && !reportedUnexpected) {
+				reportedUnexpected = true;
+				captureException(err, {
+					extra: {
+						operation: 'recall.loadDeferredContent',
+						sessionId: target.sessionId,
+						tabId: target.tabId,
+					},
+				});
 			}
 		}
-	};
-	const workerCount = Math.min(DEFERRED_RECALL_READ_CONCURRENCY, targets.length);
-	await Promise.all(Array.from({ length: workerCount }, () => worker()));
+	}
 	return result;
 }
 
