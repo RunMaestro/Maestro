@@ -1,8 +1,10 @@
 import { createHash } from 'crypto';
-import { readFile, writeFile, mkdir, rename } from 'fs/promises';
+import { readFile, mkdir } from 'fs/promises';
 import path from 'path';
 import type { LiteProfile } from '../../shared/lite-control';
+import { assertSerializedJsonIsSafe } from '../../shared/jsonUtils';
 import { validateSshOption } from '../../shared/sshOptions';
+import { atomicWriteFile } from '../utils/atomic-json-store';
 import { CONNECT_PATH } from './pairing/protocol';
 import { directTailnetOrigin } from './tailnet-origin';
 import { lanOrigin } from './lan';
@@ -137,8 +139,9 @@ export class LiteProfiles {
 		return removing;
 	}
 	private async persist(): Promise<void> {
+		const text = JSON.stringify(this.profiles, null, 2);
+		assertSerializedJsonIsSafe(text, this.file);
 		await mkdir(path.dirname(this.file), { recursive: true });
-		await writeFile(`${this.file}.tmp`, JSON.stringify(this.profiles, null, 2), { mode: 0o600 });
-		await rename(`${this.file}.tmp`, this.file);
+		await atomicWriteFile(this.file, text, { mode: 0o600, durable: true });
 	}
 }

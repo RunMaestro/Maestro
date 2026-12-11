@@ -1,6 +1,8 @@
 import { MdnsBrowser } from './mdns';
 import { availableLanInterfaces } from './interfaces';
 import { parseInvitation } from './invitation';
+import { invalidateTailnetCache } from '../tailnet';
+import { TAILNET_PORTS } from '../tailnet-origin';
 import {
 	readTailscaleStatus,
 	readTailscaleServices,
@@ -108,6 +110,17 @@ export class DiscoveryManager {
 			throw new Error('Host is stale, unavailable or incompatible; refresh discovery');
 		return { ...row };
 	}
+	isSearchingTailscalePeers(): boolean {
+		return (
+			this.state.running && this.config.tailscale !== false && this.config.tailscalePeers === true
+		);
+	}
+	isSearchingLan(): boolean {
+		return this.state.running && this.config.lan !== false;
+	}
+	currentConfig(): DiscoveryConfig {
+		return { ...this.config };
+	}
 	private publish(search: Search, bucket: string, rows: Candidate[]): void {
 		if (search !== this.search) return;
 		this.rows.set(bucket, rows.slice(0, 128));
@@ -117,14 +130,22 @@ export class DiscoveryManager {
 	private schedule(search: Search): void {
 		if (search !== this.search) return;
 		const now = this.now();
-		for (const [key, entry] of search.cache) if (entry.until <= now) search.cache.delete(key);
+		const activeKeys = new Set<string>();
+		for (const rows of this.rows.values())
+			for (const row of rows) if (row.expiresAt > now) activeKeys.add(probeKey(row));
+		// Keep previously verified results warm while re-probing (stale-while-revalidate) so
+		// hosts do not briefly vanish from the picker every 20s when their probe TTL expires.
+		for (const [key, entry] of search.cache) {
+			if (!activeKeys.has(key) || entry.until + 60000 <= now) search.cache.delete(key);
+		}
 		for (const rows of this.rows.values())
 			for (const row of rows) {
 				const key = probeKey(row);
+				const cached = search.cache.get(key);
 				if (
 					row.expiresAt <= now ||
 					row.availability === 'peer-offline' ||
-					search.cache.has(key) ||
+					(cached !== undefined && cached.until > now) ||
 					search.pending.has(key) ||
 					search.pending.size >= 128
 				)
@@ -135,7 +156,7 @@ export class DiscoveryManager {
 		this.drain(search);
 	}
 	private drain(search: Search): void {
-		while (search === this.search && search.active < 4 && search.queue.length) {
+		while (search === this.search && search.active < 8 && search.queue.length) {
 			const row = search.queue.shift()!;
 			const key = probeKey(row);
 			if (
@@ -155,6 +176,16 @@ export class DiscoveryManager {
 				.then((result) => {
 					if (search === this.search) {
 						search.cache.set(key, { result, until: this.now() + 20000 });
+						if (
+							result.version &&
+							row.source === 'tailscale' &&
+							this.state.sources.tailscale?.status === 'empty'
+						) {
+							this.state.sources.tailscale = {
+								status: 'ready',
+								message: 'Maestro host verified over Tailscale.',
+							};
+						}
 						this.changed();
 					}
 				})
@@ -162,6 +193,27 @@ export class DiscoveryManager {
 					search.active--;
 					search.pending.delete(key);
 					this.drain(search);
+					if (
+						search === this.search &&
+						search.active === 0 &&
+						search.queue.length === 0 &&
+						this.config.tailscalePeers === true &&
+						this.state.sources.tailscale?.status === 'ready'
+					) {
+						const peerRows = this.rows.get('tailscale-peers') ?? [];
+						const advertisedRows = this.rows.get('tailscale') ?? [];
+						const anyVerified = [...peerRows, ...advertisedRows].some(
+							(candidate) => !!search.cache.get(probeKey(candidate))?.result?.version
+						);
+						if (!anyVerified && peerRows.length > 0 && advertisedRows.length === 0) {
+							const uniquePeers = new Set(peerRows.map((row) => row.peerId ?? row.endpoint)).size;
+							this.state.sources.tailscale = {
+								status: 'empty',
+								message: `Checked ${uniquePeers} Tailscale ${uniquePeers === 1 ? 'device' : 'devices'} on ports 56036-56039, but none answered as a Maestro host. Keep Maestro open on the host, enable direct Tailscale access in Connect another device, and check that the firewall allows TCP 56036-56039.`,
+							};
+							this.changed();
+						}
+					}
 				});
 		}
 	}
@@ -179,6 +231,7 @@ export class DiscoveryManager {
 			(config.interfaceAddress !== undefined && typeof config.interfaceAddress !== 'string')
 		)
 			throw new Error('Invalid discovery options');
+		invalidateTailnetCache();
 		this.stop();
 		this.config = { ...config };
 		const search: Search = {
@@ -303,7 +356,7 @@ export class DiscoveryManager {
 				tailscaleCandidates(status, '[]', this.now());
 				let peers: Candidate[] = [];
 				if (config.tailscalePeers === true) {
-					const discovery = tailscalePeerDiscovery(status, this.now());
+					const discovery = tailscalePeerDiscovery(status, this.now(), TAILNET_PORTS);
 					if (peerScopeChecked && discovery.tailnet !== peerTailnet) {
 						this.networkChanged();
 						void this.start({ ...config, tailscalePeers: false });
@@ -364,8 +417,17 @@ export class DiscoveryManager {
 		let ticks = 0;
 		this.timer = setInterval(() => {
 			if (search !== this.search) return;
+			const now = this.now();
+			let expired = false;
+			for (const [bucket, rows] of this.rows) {
+				const active = rows.filter((row) => row.expiresAt > now);
+				if (active.length !== rows.length) {
+					this.rows.set(bucket, active);
+					expired = true;
+				}
+			}
 			this.schedule(search);
-			this.changed();
+			if (expired) this.changed();
 			if (++ticks % 30 !== 0) return;
 			if (config.lan !== false && !config.interfaceAddress) {
 				try {

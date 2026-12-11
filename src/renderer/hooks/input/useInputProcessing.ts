@@ -1898,7 +1898,9 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			window.maestro.process.broadcastUserInput(userInputBroadcast).catch((error) => {
 				logger.error('[processInput] Failed to broadcast user input:', undefined, error);
 			});
-			window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode);
+			void Promise.resolve(
+				window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode)
+			).catch(() => {});
 
 			// Desktop already took an AI draft; remote clients clear only the
 			// submitted draft, not input typed or selected while readiness was pending.

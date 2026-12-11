@@ -36,9 +36,13 @@ export function tunnelArgs(config: SshRemoteConfig, endpoint: URL, localPort: nu
 		'-o',
 		'ForkAfterAuthentication=no',
 		'-o',
-		'ServerAliveInterval=15',
+		'ServerAliveInterval=10',
 		'-o',
 		'ServerAliveCountMax=2',
+		'-o',
+		'ConnectTimeout=10',
+		'-o',
+		'TCPKeepAlive=yes',
 		'-L',
 		`127.0.0.1:${localPort}:${target}:${remotePort}`,
 		...buildSshConnectionArgs(config),
@@ -48,15 +52,45 @@ export function tunnelArgs(config: SshRemoteConfig, endpoint: URL, localPort: nu
 export class OwnedTunnel {
 	private stopped = false;
 	private readonly closed: Promise<void>;
+	private forceKillTimer?: NodeJS.Timeout;
+	private resolveTimer?: NodeJS.Timeout;
 	constructor(private readonly child: ChildProcess) {
 		const closed = Promise.withResolvers<void>();
 		this.closed = closed.promise;
-		child.once('close', () => closed.resolve());
+		const finish = () => {
+			clearTimeout(this.forceKillTimer);
+			clearTimeout(this.resolveTimer);
+			closed.resolve();
+		};
+		child.once('close', finish);
+		child.once('exit', () => {
+			// Guard against inherited stdio handles keeping 'close' from firing after the process exits.
+			this.resolveTimer ??= setTimeout(finish, 1000);
+			this.resolveTimer.unref?.();
+		});
 	}
 	stop(): Promise<void> {
 		if (!this.stopped) {
 			this.stopped = true;
-			this.child.kill();
+			try {
+				this.child.kill();
+			} catch {
+				/* Child may already have exited. */
+			}
+			// Escalate to SIGKILL if ssh stalls on SIGTERM so teardown/reconnect can never deadlock.
+			this.forceKillTimer = setTimeout(() => {
+				try {
+					this.child.kill('SIGKILL');
+				} catch {
+					/* Already exited. */
+				}
+			}, 2000);
+			this.forceKillTimer.unref?.();
+			// Bounded fallback in case an orphaned child handle never emits 'close'.
+			this.resolveTimer ??= setTimeout(() => {
+				this.child.emit('close');
+			}, 4000);
+			this.resolveTimer.unref?.();
 		}
 		return this.closed;
 	}
@@ -91,7 +125,7 @@ export async function openTunnel(
 		forwards.length !== 1 ||
 		forwards[0].trim() !== `localforward [127.0.0.1]:${port} [${target}]:${remotePort}`
 	)
-		throw new Error(
+		throw new HostConnectionError(
 			'SSH config contains additional forwarding. Use a connection-only SSH alias without LocalForward, RemoteForward, or DynamicForward.'
 		);
 	if (signal.aborted) throw new Error('Connection canceled.');
@@ -110,7 +144,16 @@ export async function openTunnel(
 	child.once('error', (error) => {
 		failure = new HostConnectionError(error.message, true);
 	});
-	child.once('exit', (code) => {
+	// Prefer 'close' so stderr flushes before classifying auth/host-key failures,
+	// with a 250ms fallback after 'exit' in case a ProxyCommand/ProxyJump grandchild inherits stderr.
+	let exitHandled = false;
+	let exitCloseTimer: NodeJS.Timeout | undefined;
+	const stop = () => tunnel.stop();
+	const finalizeExit = (code: number | null) => {
+		if (exitHandled) return;
+		exitHandled = true;
+		clearTimeout(exitCloseTimer);
+		signal.removeEventListener('abort', stop);
 		const message =
 			describeSshConnectionError(stderr) ??
 			`SSH forwarding ended (${code ?? 'signal'}): ${stderr.trim()}`;
@@ -119,10 +162,21 @@ export async function openTunnel(
 			established || !/host key|authenticity|verification|permission denied/i.test(message)
 		);
 		if (established && !signal.aborted) onExit(failure);
+	};
+	child.once('close', (code) => finalizeExit(code));
+	child.once('exit', (code) => {
+		if (exitHandled) return;
+		exitCloseTimer = setTimeout(() => {
+			try {
+				child.stderr?.destroy();
+			} catch {
+				/* Stream may already be destroyed. */
+			}
+			finalizeExit(code);
+		}, 250);
+		exitCloseTimer.unref?.();
 	});
-	const stop = () => tunnel.stop();
 	signal.addEventListener('abort', stop, { once: true });
-	child.once('exit', () => signal.removeEventListener('abort', stop));
 	try {
 		const listening = await waitForLocalPort(port, {
 			timeoutMs: 15000,

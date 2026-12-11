@@ -111,8 +111,11 @@ const BACKGROUND_CHANNELS = new Set([
 	'documentGraph:unwatchFolder',
 	'git:watchWorktreeDirectory',
 	'git:unwatchWorktreeDirectory',
+	'live:broadcastActiveSession',
+	'web:broadcastAutoRunState',
 	'web:broadcastSessionState',
 	'web:broadcastTabsChange',
+	'web:broadcastUserInput',
 	'claude:usage:refresh-all',
 	'codex:usage:refresh-all',
 	'stats:record-image-annotation',
@@ -297,8 +300,24 @@ interface PendingInvoke {
 	/** The invoke's arguments, kept so banner rules can read a settings key. */
 	args: readonly unknown[];
 	timer: ReturnType<typeof setTimeout>;
+	timeoutMs: number;
+	startedAt: number;
+	onTimeout: () => void;
 	recoveryController?: AbortController;
 }
+
+const CHUNK_PROGRESS_REFRESH_INTERVAL_MS = 2_000;
+const MAX_CHUNKED_TRANSFER_LIFETIME_MS = 10 * 60_000;
+/** Only authoritative state-restoration reads may renew the recovery deadline during chunked transfers. */
+const RECOVERY_READ_CHANNELS = new Set([
+	'sessions:getBootstrap',
+	'sessions:getAll',
+	'sessions:getDeferredContent',
+	'groups:getAll',
+	'settings:getAll',
+	'logger:getLogLevel',
+	'web:getAutoRunStates',
+]);
 
 interface BridgeConfig {
 	wsUrl: string;
@@ -352,7 +371,9 @@ class BridgeClient {
 	private uncertainPersistence = false;
 	private invalidState = false;
 	private recoveryController: AbortController | undefined;
+	private extendRecoveryDeadline: (() => void) | undefined;
 	private recoveryTimer: ReturnType<typeof setTimeout> | undefined;
+	private lastChunkProgressRefreshAt = -Infinity;
 	private recoveryEvents: Array<{ channel: string; args: unknown[] }> = [];
 	private recoveryEventBytes = 0;
 	private recoveryWarnings = new Map<string, number>();
@@ -369,9 +390,13 @@ class BridgeClient {
 	// Heartbeats detect dead peers, but renderer suspension is not a peer failure.
 	private heartbeatTimer: ReturnType<typeof setInterval> | undefined;
 	private pongDeadline: ReturnType<typeof setTimeout> | undefined;
+	private consecutiveThrottledProbes = 0;
 	private connectDeadline: ReturnType<typeof setTimeout> | undefined;
+	private resumeDeadline: ReturnType<typeof setTimeout> | undefined;
 	private reconnectTimer: ReturnType<typeof setTimeout> | undefined;
 	private reconnectAttempt = 0;
+	private wsCreatedAt = 0;
+	private networkChangedDuringConnect = false;
 	private terminalDisconnect = false;
 	private messageChunks: { parts: string[]; offset: number; total: number } | undefined;
 	constructor(private readonly config: BridgeConfig) {
@@ -387,19 +412,46 @@ class BridgeClient {
 		document.addEventListener('visibilitychange', () => {
 			if (!document.hidden) this.recoverConnection();
 		});
-		window.addEventListener('pageshow', () => this.recoverConnection());
-		window.addEventListener('online', () => this.recoverConnection());
+		// Normal initial page load fires PageTransitionEvent('pageshow') with persisted === false
+		// right while the first WebSocket is still CONNECTING; never abort that healthy handshake.
+		window.addEventListener('pageshow', (event) => {
+			if (
+				event.persisted === false &&
+				!this.hadOpenConnection &&
+				this.ws?.readyState === WebSocket.CONNECTING
+			) {
+				return;
+			}
+			this.recoverConnection();
+		});
+		window.addEventListener('online', () => this.recoverConnection(true));
 	}
 
-	private recoverConnection(): void {
+	private recoverConnection(fromOnline = false): void {
 		if (this.terminalDisconnect) return;
 		const socket = this.ws;
 		if (socket?.readyState === WebSocket.OPEN) {
 			this.probeHeartbeat();
 			return;
 		}
-		if (socket?.readyState === WebSocket.CONNECTING) {
-			this.disconnect(socket, 4000);
+		// Coalesce burst wake events (online + visibilitychange + pageshow) onto an active
+		// fresh handshake instead of aborting healthy <2s CONNECTING sockets. If `online`
+		// arrived while connecting, remember it so any failure/timeout retries immediately
+		// without exponential backoff.
+		if (socket?.readyState === WebSocket.CONNECTING && Date.now() - this.wsCreatedAt < 2000) {
+			if (fromOnline) {
+				this.networkChangedDuringConnect = true;
+				this.reconnectAttempt = 0;
+			}
+			return;
+		}
+		if (
+			socket &&
+			(socket.readyState === WebSocket.CONNECTING ||
+				socket.readyState === WebSocket.CLOSING ||
+				socket.readyState === WebSocket.CLOSED)
+		) {
+			this.disconnect(socket, 4000, true);
 			try {
 				socket.close(4000, 'connection superseded');
 			} catch {
@@ -407,7 +459,6 @@ class BridgeClient {
 			}
 			return;
 		}
-		if (socket) return;
 		this.scheduleReconnect(true);
 	}
 
@@ -449,8 +500,10 @@ class BridgeClient {
 		try {
 			const target = new URL(this.hadOpenConnection ? this.resumeUrl(url) : url);
 			target.searchParams.set('bridgeChunks', '1');
+			target.searchParams.set('sparseLifecycle', '1');
 			socket = new WebSocket(target.toString());
 			this.ws = socket;
+			this.wsCreatedAt = Date.now();
 		} catch (error) {
 			console.error('[bridge] WebSocket construction failed - scheduling recovery', error);
 			this.scheduleReconnect();
@@ -469,11 +522,23 @@ class BridgeClient {
 		}, BRIDGE_CONNECT_TIMEOUT_MS);
 		socket.addEventListener('open', () => {
 			if (this.ws !== socket) return;
+			this.networkChangedDuringConnect = false;
 			clearTimeout(this.connectDeadline);
 			this.connectDeadline = undefined;
 			this.startHeartbeat();
 			if (this.hadOpenConnection) {
 				this.resumePending = true;
+				clearTimeout(this.resumeDeadline);
+				this.resumeDeadline = setTimeout(() => {
+					if (this.ws !== socket || !this.resumePending) return;
+					console.warn('[bridge] WebSocket resume handshake timed out');
+					this.disconnect(socket, 4000);
+					try {
+						socket.close(4000, 'resume timed out');
+					} catch {
+						/* Already retired locally. */
+					}
+				}, BRIDGE_CONNECT_TIMEOUT_MS);
 				return;
 			}
 			this.hadOpenConnection = true;
@@ -482,10 +547,11 @@ class BridgeClient {
 		socket.addEventListener('message', (ev: MessageEvent) => {
 			if (this.ws !== socket) return;
 			this.notePong();
-			let messageLength = String(ev.data).length;
+			const rawData = typeof ev.data === 'string' ? ev.data : String(ev.data);
+			let messageLength = rawData.length;
 			let msg: { type?: string; [key: string]: unknown };
 			try {
-				msg = JSON.parse(typeof ev.data === 'string' ? ev.data : String(ev.data));
+				msg = JSON.parse(rawData);
 				if (msg.type === 'bridge.chunk') {
 					const { data, offset, total, final } = msg;
 					if (
@@ -507,6 +573,7 @@ class BridgeClient {
 					socket.send(
 						JSON.stringify({ type: 'bridge.chunkAck', offset: this.messageChunks.offset })
 					);
+					this.noteChunkProgress();
 					if (!final) return;
 					const assembled = this.messageChunks.parts.join('');
 					this.messageChunks = undefined;
@@ -515,8 +582,12 @@ class BridgeClient {
 				}
 			} catch (error) {
 				captureException(error, { extra: { component: 'BridgeClient', action: 'message.parse' } });
-				this.disconnect(socket, 1003);
-				socket.close(1003, 'invalid bridge frame');
+				this.disconnect(socket, 4003);
+				try {
+					socket.close(4003, 'invalid bridge frame');
+				} catch {
+					/* Already retired locally. */
+				}
 				return;
 			}
 			if (typeof msg.seq === 'number') {
@@ -528,6 +599,8 @@ class BridgeClient {
 				if (msg.resumed !== true && typeof msg.bridgeSeq === 'number') this.lastSeq = msg.bridgeSeq;
 				if (!this.resumePending) return;
 				this.resumePending = false;
+				clearTimeout(this.resumeDeadline);
+				this.resumeDeadline = undefined;
 				if (msg.resumed === true && !this.uncertainPersistence && !this.invalidState) {
 					this.markReady();
 				} else {
@@ -618,7 +691,7 @@ class BridgeClient {
 		this.pending.clear();
 	}
 
-	private disconnect(socket: WebSocket, code?: number): void {
+	private disconnect(socket: WebSocket, code?: number, immediateReconnect = false): void {
 		if (this.ws !== socket) return;
 		// Retire locally. A dead peer can leave close() hanging for many seconds;
 		// neither that handshake nor late events may hold the next socket hostage.
@@ -626,6 +699,8 @@ class BridgeClient {
 		this.messageChunks = undefined;
 		this.connected = false;
 		this.resumePending = false;
+		clearTimeout(this.resumeDeadline);
+		this.resumeDeadline = undefined;
 		this.recoveryController?.abort();
 		this.recoveryController = undefined;
 		this.recoveryEvents = [];
@@ -648,9 +723,11 @@ class BridgeClient {
 			setConnectionState('disconnected');
 			return;
 		}
+		const shouldReconnectImmediately = immediateReconnect || this.networkChangedDuringConnect;
+		this.networkChangedDuringConnect = false;
 		setConnectionState('reconnecting');
 		console.warn('[bridge] WebSocket closed (code ' + (code ?? 'unavailable') + ')');
-		this.scheduleReconnect();
+		this.scheduleReconnect(shouldReconnectImmediately);
 	}
 
 	private dispatchEvent(channel: string, args: unknown[]): Promise<void> {
@@ -660,18 +737,21 @@ class BridgeClient {
 				this.pendingAutoRunFrames.set(args[0] as string, args[1]);
 			return Promise.resolve();
 		}
-		const work: Promise<unknown>[] = [];
+		let work: Promise<unknown>[] | undefined;
 		const socket = this.ws;
 		for (const listener of listeners) {
 			try {
 				const result = listener({ senderFrame: null }, ...args);
-				if (result && typeof (result as PromiseLike<unknown>).then === 'function')
+				if (result && typeof (result as PromiseLike<unknown>).then === 'function') {
+					work ??= [];
 					work.push(Promise.resolve(result));
+				}
 			} catch (error) {
 				if (this.ws === socket) this.listenerFailed(channel, error);
 				return Promise.resolve();
 			}
 		}
+		if (!work) return Promise.resolve();
 		return Promise.all(work).then(
 			() => {},
 			(error) => {
@@ -707,7 +787,22 @@ class BridgeClient {
 				},
 			})
 		);
-		const deadline = setTimeout(() => controller.abort(), BRIDGE_RECOVERY_TIMEOUT_MS);
+		const recoveryStartedAt = Date.now();
+		let deadline: ReturnType<typeof setTimeout> | undefined;
+		const armRecoveryDeadline = () => {
+			clearTimeout(deadline);
+			const remainingLifetime = recoveryStartedAt + MAX_CHUNKED_TRANSFER_LIFETIME_MS - Date.now();
+			if (remainingLifetime <= 0) {
+				controller.abort();
+				return;
+			}
+			deadline = setTimeout(
+				() => controller.abort(),
+				Math.min(BRIDGE_RECOVERY_TIMEOUT_MS, remainingLifetime)
+			);
+		};
+		armRecoveryDeadline();
+		this.extendRecoveryDeadline = armRecoveryDeadline;
 		const interrupted = Promise.withResolvers<void>();
 		controller.signal.addEventListener(
 			'abort',
@@ -766,6 +861,9 @@ class BridgeClient {
 				}
 			} finally {
 				clearTimeout(deadline);
+				if (this.extendRecoveryDeadline === armRecoveryDeadline) {
+					this.extendRecoveryDeadline = undefined;
+				}
 				if (!recovered) controller.abort();
 				// Reads from an abandoned attempt must not outlive its budget or be
 				// mistaken for the next snapshot when their late replies arrive.
@@ -847,13 +945,18 @@ class BridgeClient {
 		this.pongDeadline = setTimeout(() => {
 			this.pongDeadline = undefined;
 			if (this.ws !== socket) return;
-			// A suspended/blocked renderer has not been observing the peer. Give a
-			// fresh probe its full deadline instead of closing before queued pongs run.
+			// A suspended/blocked renderer has not been observing the peer. Allow one fresh
+			// probe when a timer was heavily throttled, but do not defer forever if no server
+			// frame arrives across consecutive throttled probes.
 			const elapsed = Date.now() - started;
-			if (elapsed < 0 || elapsed > BRIDGE_PONG_TIMEOUT_MS + 1000) {
+			if (
+				(elapsed < 0 || elapsed > BRIDGE_PONG_TIMEOUT_MS + 1000) &&
+				++this.consecutiveThrottledProbes <= 1
+			) {
 				this.probeHeartbeat();
 				return;
 			}
+			this.consecutiveThrottledProbes = 0;
 			console.warn('[bridge] Heartbeat deadline expired');
 			this.disconnect(socket, 4000);
 			try {
@@ -879,6 +982,40 @@ class BridgeClient {
 	private notePong(): void {
 		if (this.pongDeadline !== undefined) clearTimeout(this.pongDeadline);
 		this.pongDeadline = undefined;
+		this.consecutiveThrottledProbes = 0;
+	}
+
+	/**
+	 * Extend pending read and recovery stall deadlines while a large chunked transfer
+	 * is actively making progress over a slow/high-RTT link (e.g., Tailscale DERP/WAN).
+	 * Throttled to avoid timer churn on fast LAN streams and capped at 10 minutes total.
+	 */
+	private noteChunkProgress(): void {
+		const now = Date.now();
+		if (now - this.lastChunkProgressRefreshAt < CHUNK_PROGRESS_REFRESH_INTERVAL_MS) return;
+		this.lastChunkProgressRefreshAt = now;
+		let hasPendingRecoveryRead = false;
+		for (const entry of this.pending.values()) {
+			if (isSubmissionChannel(entry.channel)) continue;
+			if (
+				this.recoveryController &&
+				entry.recoveryController === this.recoveryController &&
+				RECOVERY_READ_CHANNELS.has(entry.channel)
+			) {
+				hasPendingRecoveryRead = true;
+			}
+			const maxDeadline =
+				entry.startedAt + Math.max(entry.timeoutMs, MAX_CHUNKED_TRANSFER_LIFETIME_MS);
+			const remaining = maxDeadline - now;
+			if (remaining <= 0) continue;
+			clearTimeout(entry.timer);
+			entry.timer = setTimeout(entry.onTimeout, Math.min(entry.timeoutMs, remaining));
+		}
+		// Only renew the authoritative recovery deadline while recovery is actually waiting on
+		// a host read; a locally hung recovery participant must still abort at 30s.
+		if (hasPendingRecoveryRead) {
+			this.extendRecoveryDeadline?.();
+		}
 	}
 
 	private invalidateState(reason: string): void {
@@ -951,7 +1088,9 @@ class BridgeClient {
 		}
 		const requestId = this.nextRequestId++;
 		return new Promise((resolve, reject) => {
-			const timer = setTimeout(() => {
+			const timeoutMs = requestTimeoutMs(channel);
+			const startedAt = Date.now();
+			const onTimeout = () => {
 				if (!this.pending.delete(requestId)) return;
 				const submission = isSubmissionChannel(channel);
 				const message = submission
@@ -972,13 +1111,17 @@ class BridgeClient {
 					this.uncertainPersistence = true;
 					this.invalidateState('persistence acknowledgement timed out');
 				}
-			}, requestTimeoutMs(channel));
+			};
+			const timer = setTimeout(onTimeout, timeoutMs);
 			this.pending.set(requestId, {
 				resolve,
 				reject,
 				channel,
 				args,
 				timer,
+				timeoutMs,
+				startedAt,
+				onTimeout,
 				recoveryController: this.invalidState ? this.recoveryController : undefined,
 			});
 			try {

@@ -1,4 +1,3 @@
-import * as opaque from '@serenity-kit/opaque';
 import { displayName } from '../discovery/types';
 import {
 	token,
@@ -10,11 +9,13 @@ import {
 	grantBody,
 	mac,
 	verifies,
+	loadOpaque,
 	PROTOCOL,
 	SCOPE,
 	CONNECT_PATH,
 	CONNECTION_CAPABILITIES,
 	PIN_TTL,
+	CONFIRM_TTL,
 	GRANT_TTL,
 	type PairingTransport,
 	type Route,
@@ -24,6 +25,10 @@ import {
 	type RemoteStatus,
 } from './protocol';
 import type { ClientState, Metadata } from '../../../shared/lite-discovery';
+
+/** Allow modest wall-clock drift between host and client without falsely failing pairing. */
+const CLOCK_SKEW_TOLERANCE_MS = 60_000;
+
 /** Client holds no host object and has no PIN-display or approval API. Never persists trust or credentials. */
 export class PairingClient {
 	private challenge?: Challenge;
@@ -85,7 +90,8 @@ export class PairingClient {
 		return this.active(async () => {
 			const revision = this.revision;
 			this.state.phase = 'requesting';
-			await opaque.ready;
+			// Pre-warm OPAQUE WASM in the background while the user reads the PIN on the host.
+			void loadOpaque().catch(() => undefined);
 			if (revision !== this.revision) fail('cancelled');
 			const descriptor = await this.transport.call<Descriptor>('describe', {}, this.abort.signal);
 			if (
@@ -112,6 +118,7 @@ export class PairingClient {
 					capabilityHash: hash(capability),
 					scope: SCOPE,
 					epoch: descriptor.epoch,
+					supportsIssuedAt: true,
 				},
 				this.abort.signal
 			);
@@ -122,6 +129,9 @@ export class PairingClient {
 			}
 			requireToken(c.requestId);
 			requireToken(c.hostNonce);
+			const now = this.now();
+			const hasIssuedAt = c.issuedAt !== undefined;
+			const ttl = hasIssuedAt ? c.expiresAt - c.issuedAt! : undefined;
 			if (
 				c.protocol !== PROTOCOL ||
 				c.clientNonce !== nonce ||
@@ -133,16 +143,19 @@ export class PairingClient {
 				c.source !== this.route.source ||
 				c.scope !== SCOPE ||
 				!Number.isSafeInteger(c.expiresAt) ||
-				c.expiresAt <= this.now() ||
-				c.expiresAt > this.now() + PIN_TTL
+				(hasIssuedAt
+					? !Number.isSafeInteger(c.issuedAt) || ttl! <= 0 || ttl! > PIN_TTL
+					: c.expiresAt <= now || c.expiresAt > now + PIN_TTL + CLOCK_SKEW_TOLERANCE_MS)
 			)
 				fail('channel-mismatch');
+			const localExpiresAt = hasIssuedAt ? now + ttl! : Math.min(c.expiresAt, now + PIN_TTL);
+			if (localExpiresAt <= now) fail('expired');
 			this.challenge = c;
 			this.state = {
 				phase: 'awaiting-host',
 				hostKey: c.hostKey,
 				instanceId: c.instanceId,
-				expiresAt: c.expiresAt,
+				expiresAt: localExpiresAt,
 			};
 		});
 	}
@@ -185,6 +198,8 @@ export class PairingClient {
 			fail('six-digits-and-host-approval-required');
 		return this.active(async () => {
 			const revision = this.revision;
+			const opaque = await loadOpaque();
+			if (revision !== this.revision) fail('cancelled');
 			const login = opaque.client.startLogin({ password: pin });
 			const response = await this.transport.call<{ attemptId: string; loginResponse: string }>(
 				'start',
@@ -219,6 +234,7 @@ export class PairingClient {
 			if (revision !== this.revision) fail('cancelled');
 			this.key = result.sessionKey;
 			this.state.phase = 'awaiting-confirmation';
+			this.state.expiresAt = Math.max(this.state.expiresAt ?? 0, this.now() + CONFIRM_TTL);
 			this.state.error = undefined;
 		});
 	}
@@ -233,6 +249,9 @@ export class PairingClient {
 			);
 			if (revision !== this.revision) fail('cancelled');
 			const g = response.grant;
+			const now = this.now();
+			const hasIssuedAt = g?.issuedAt !== undefined;
+			const ttl = hasIssuedAt ? g.expiresAt - g.issuedAt! : undefined;
 			if (
 				!g ||
 				g.scope !== SCOPE ||
@@ -240,13 +259,21 @@ export class PairingClient {
 				g.requestId !== challenge.requestId ||
 				g.binding !== binding(challenge) ||
 				!Number.isSafeInteger(g.expiresAt) ||
-				g.expiresAt <= this.now() ||
-				g.expiresAt > this.now() + GRANT_TTL ||
+				(hasIssuedAt
+					? !Number.isSafeInteger(g.issuedAt) || ttl! <= 0 || ttl! > GRANT_TTL
+					: g.expiresAt <= now || g.expiresAt > now + GRANT_TTL + CLOCK_SKEW_TOLERANCE_MS) ||
 				!verifies(this.key, response.proof, ['grant', ...grantBody(g)])
 			)
 				fail('channel-mismatch');
+			const localGrantExpiry = hasIssuedAt ? now + ttl! : Math.min(g.expiresAt, now + GRANT_TTL);
+			if (localGrantExpiry <= now) fail('expired');
 			this.grant = g;
-			this.state = { ...this.state, phase: 'paired', expiresAt: g.expiresAt, error: undefined };
+			this.state = {
+				...this.state,
+				phase: 'paired',
+				expiresAt: localGrantExpiry,
+				error: undefined,
+			};
 		});
 	}
 	async read(): Promise<Metadata> {

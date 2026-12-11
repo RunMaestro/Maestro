@@ -104,3 +104,142 @@ it('completes a 5 MiB read at 100 ms RTT within the unchanged read deadline', as
 	expect(largestOutstanding).toBeLessThanOrEqual(256 * 1024);
 	for (const peer of peers) peer.emit('close');
 });
+
+it('queues one >8 MiB response behind an active stream without 1013 and still rejects runaway oversized backlogs', () => {
+	const sentFrames: string[] = [];
+	const close = vi.fn();
+	const host = Object.assign(new EventEmitter(), {
+		readyState: 1,
+		bufferedAmount: 0,
+		send(data: string, _options?: unknown, complete?: () => void) {
+			sentFrames.push(data);
+			complete?.();
+		},
+		close,
+		terminate: vi.fn(),
+	});
+	enableWebSocketChunks(host as never);
+	const hugeA = JSON.stringify({
+		type: 'bridge.response',
+		requestId: 1,
+		ok: true,
+		result: 'a'.repeat(9 * 1024 * 1024),
+	});
+	const hugeB = JSON.stringify({
+		type: 'bridge.response',
+		requestId: 2,
+		ok: true,
+		result: 'b'.repeat(9 * 1024 * 1024),
+	});
+	const hugeC = JSON.stringify({
+		type: 'bridge.response',
+		requestId: 3,
+		ok: true,
+		result: 'c'.repeat(9 * 1024 * 1024),
+	});
+	const smallEvent = JSON.stringify({ type: 'sessions_changed', seq: 1, data: 'ok' });
+
+	// First oversized payload starts streaming immediately; a small event and a second
+	// oversized payload queue cleanly without disconnecting a healthy client with 1013.
+	expect(sendBounded(host as never, hugeA)).toBe(true);
+	expect(sendBounded(host as never, smallEvent)).toBe(true);
+	expect(sendBounded(host as never, hugeB)).toBe(true);
+	expect(close).not.toHaveBeenCalled();
+
+	// A third oversized payload while one is already active and one is already queued exceeds
+	// the bounded oversized queue slot and disconnects with 1013.
+	expect(sendBounded(host as never, hugeC)).toBe(false);
+	expect(close).toHaveBeenCalledWith(
+		1013,
+		'Client output backlog exceeded; reconnect to resynchronize'
+	);
+	host.emit('close');
+});
+
+it('keeps slow WAN chunked reads alive past 30s while chunks advance, and still times out on a stall', async () => {
+	vi.useFakeTimers();
+	const payload = 'w'.repeat(4 * 1024 * 1024);
+	const peers: EventEmitter[] = [];
+	let stalled = false;
+	class SlowWanSocket extends EventTarget {
+		static readonly OPEN = 1;
+		static readonly CONNECTING = 0;
+		readyState = 0;
+		readonly host;
+		constructor(_url: string) {
+			super();
+			const browser = this;
+			this.host = Object.assign(new EventEmitter(), {
+				readyState: 1,
+				bufferedAmount: 0,
+				send(data: string, _options?: unknown, complete?: () => void) {
+					const parsed = JSON.parse(data);
+					if (stalled && parsed.type !== 'pong') return;
+					// 1200ms one-way latency (2.4s RTT) forces a 4 MiB transfer past 30s total.
+					setTimeout(() => browser.dispatchEvent(new MessageEvent('message', { data })), 1200);
+					setTimeout(() => complete?.(), 0);
+				},
+				close: vi.fn(),
+				terminate: vi.fn(),
+			});
+			peers.push(this.host);
+			enableWebSocketChunks(this.host as never);
+			setTimeout(() => {
+				this.readyState = 1;
+				this.dispatchEvent(new Event('open'));
+			}, 0);
+		}
+		send(data: string) {
+			setTimeout(() => {
+				const packet = JSON.parse(data);
+				if (packet.type === 'bridge.chunkAck') {
+					acknowledgeWebSocketChunk(this.host as never, packet.offset);
+				} else if (packet.type === 'bridge.invoke') {
+					sendBounded(
+						this.host as never,
+						JSON.stringify({
+							type: 'bridge.response',
+							requestId: packet.requestId,
+							ok: true,
+							result: payload,
+						})
+					);
+				} else if (packet.type === 'ping') {
+					sendBounded(this.host as never, JSON.stringify({ type: 'pong' }), undefined, true);
+				}
+			}, 1200);
+		}
+		close() {
+			this.readyState = 3;
+			this.dispatchEvent(new Event('close'));
+		}
+	}
+	vi.stubGlobal('WebSocket', SlowWanSocket);
+	window.__MAESTRO_CONFIG__ = { wsUrl: 'ws://localhost/test-slow-wan' } as never;
+	const { ipcRenderer } = await import('../../web-desktop/electron-shim');
+	await vi.advanceTimersByTimeAsync(0);
+
+	const startedAt = Date.now();
+	let settledAt: number | undefined;
+	let result: unknown;
+	void ipcRenderer.invoke('sessions:getAll').then(
+		(value) => {
+			result = value;
+			settledAt = Date.now();
+		},
+		(error) => {
+			result = error;
+		}
+	);
+	await vi.advanceTimersByTimeAsync(60_000);
+	expect(result === payload).toBe(true);
+	expect((settledAt ?? 0) - startedAt).toBeGreaterThan(30_000);
+
+	// Verify a stalled read with no incoming chunks still times out after 30s.
+	stalled = true;
+	const stalledCall = ipcRenderer.invoke('sessions:getAll');
+	const stalledRejection = expect(stalledCall).rejects.toThrow(/Bridge request timed out/);
+	await vi.advanceTimersByTimeAsync(31_000);
+	await stalledRejection;
+	for (const peer of peers) peer.emit('close');
+});

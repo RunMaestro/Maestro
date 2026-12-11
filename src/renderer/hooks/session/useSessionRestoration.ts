@@ -22,6 +22,7 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import type { Session, SessionState, ToolType, LogEntry } from '../../types';
 import { isLimitError } from '../../../shared/types';
 import { updateSessionWith, useSessionStore } from '../../stores/sessionStore';
+import { useModalStore } from '../../stores/modalStore';
 import { useGroupChatStore } from '../../stores/groupChatStore';
 import { loadAllSettings, useSettingsStore } from '../../stores/settingsStore';
 import { isAgentDormant } from '../../../shared/agentVisibility';
@@ -58,8 +59,12 @@ import type { SessionRuntimeSnapshot } from '../../../shared/sessionTranscript';
 import { useEventListener } from '../utils/useEventListener';
 import {
 	SESSION_PERSISTENCE_BASELINE_EVENT,
+	SESSION_PERSISTENCE_DEHYDRATE_EVENT,
+	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
 	rebasePendingSessionChanges,
 	type SessionPersistenceBaseline,
+	type SessionPersistenceDehydrateDetail,
+	type SessionPersistenceBaselineSwapDetail,
 } from '../utils/useDebouncedPersistence';
 import {
 	WEB_BRIDGE_RECONCILE_EVENT,
@@ -474,6 +479,21 @@ export function useSessionRestoration(): SessionRestorationReturn {
 							updated.unifiedTabOrder = getRepairedUnifiedTabOrder(updated);
 						}
 					}
+					if (updated !== current) {
+						window.dispatchEvent(
+							new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+								SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+								{
+									detail: {
+										mode: 'hydrate',
+										candidates: new Map([[current, updated]]),
+										hydratedTabId: tabId,
+										hydratedCommands: Boolean(commandsLoaded),
+									},
+								}
+							)
+						);
+					}
 					return updated;
 				});
 				return true;
@@ -504,12 +524,99 @@ export function useSessionRestoration(): SessionRestorationReturn {
 		void refreshGroupChats();
 	});
 
+	const recentWebSessionIds = useRef<string[]>([]);
+	const dehydrateInactiveWebSessions = useCallback(() => {
+		if (!isWebDesktop()) return;
+		// Keep visited sessions intact in memory while the Recall search modal is open.
+		if (useModalStore.getState().modals.get('recall')?.open) return;
+		const { sessions, activeSessionId, sessionsReadOk } = useSessionStore.getState();
+		if (!sessionsReadOk || !activeSessionId) return;
+		const recent = recentWebSessionIds.current.filter((id) => id !== activeSessionId);
+		recent.unshift(activeSessionId);
+		const MAX_HYDRATED_WEB_SESSIONS = 4;
+		recentWebSessionIds.current = recent.slice(0, MAX_HYDRATED_WEB_SESSIONS);
+		const hotIds = new Set(recentWebSessionIds.current);
+		const candidates = new Map<Session, Session>();
+		for (const session of sessions) {
+			if (hotIds.has(session.id)) continue;
+			if (session.state !== 'idle' || session.aiTabs.some((tab) => tab.state !== 'idle')) continue;
+			if (
+				session.terminalDraftInput ||
+				(session.executionQueue?.length ?? 0) > 0 ||
+				session.deferredContent?.ownerUnavailable
+			) {
+				continue;
+			}
+			if (
+				session.aiTabs.some(
+					(tab) =>
+						!!tab.inputValue ||
+						(tab.stagedImages?.length ?? 0) > 0 ||
+						tab.logs.some((log) => !!log.shellCommand)
+				)
+			) {
+				continue;
+			}
+			const hasHydratedLogs =
+				session.aiTabs.some((tab) => tab.logs.length > 0) ||
+				(session.aiLogs?.length ?? 0) > 0 ||
+				(session.shellLogs?.length ?? 0) > 0;
+			const hasLoadedFileTree = (session.fileTree?.length ?? 0) > 0;
+			if (!hasHydratedLogs && !hasLoadedFileTree) continue;
+			const hasInFlightLoad = Array.from(deferredLoadsInFlight.current.keys()).some((key) =>
+				key.startsWith(`${session.id}:`)
+			);
+			if (hasInFlightLoad) continue;
+			const clearedTabIds = session.aiTabs
+				.filter((tab) => tab.logs.length > 0)
+				.map((tab) => tab.id);
+			const tabIds = [...new Set([...(session.deferredContent?.tabIds ?? []), ...clearedTabIds])];
+			const dehydrated: Session = {
+				...session,
+				...(hasLoadedFileTree ? unloadedFileTreeState() : {}),
+				aiTabs: session.aiTabs.map((tab) => (tab.logs.length > 0 ? { ...tab, logs: [] } : tab)),
+				aiLogs: [],
+				shellLogs: [],
+				agentCommands: undefined,
+				aiCommandHistory: undefined,
+				deferredContent: {
+					...session.deferredContent,
+					tabIds,
+					commands: true,
+				},
+			};
+			candidates.set(session, dehydrated);
+		}
+		if (candidates.size === 0) return;
+		const accepted = new Map<Session, Session>();
+		window.dispatchEvent(
+			new CustomEvent<SessionPersistenceDehydrateDetail>(SESSION_PERSISTENCE_DEHYDRATE_EVENT, {
+				detail: { candidates, accepted },
+			})
+		);
+		if (accepted.size === 0) return;
+		for (const dehydrated of accepted.values()) {
+			for (const key of deferredLoadsFailed.current) {
+				if (key.startsWith(`${dehydrated.id}:`)) deferredLoadsFailed.current.delete(key);
+			}
+		}
+		useSessionStore
+			.getState()
+			.setSessions((prev) => prev.map((session) => accepted.get(session) ?? session));
+	}, []);
+
 	useEffect(() => {
 		if (!isWebDesktop()) return;
-		const unsubscribe = useSessionStore.subscribe(() => void loadActiveDeferredContent());
+		const unsubscribe = useSessionStore.subscribe((state, prevState) => {
+			if (state.activeSessionId !== prevState.activeSessionId) {
+				dehydrateInactiveWebSessions();
+			}
+			void loadActiveDeferredContent();
+		});
+		dehydrateInactiveWebSessions();
 		loadActiveDeferredContent();
 		return unsubscribe;
-	}, [loadActiveDeferredContent]);
+	}, [loadActiveDeferredContent, dehydrateInactiveWebSessions]);
 
 	// A closed tab restored from a stored entry comes back without its transcript
 	// or file content (the entry is a pointer); read it back once it is visible.
@@ -1156,6 +1263,7 @@ export function useSessionRestoration(): SessionRestorationReturn {
 					await reattachLiveAiTurns(signal, true);
 					await refreshWebRuntime(signal);
 					signal.throwIfAborted();
+					dehydrateInactiveWebSessions();
 				} finally {
 					signal.removeEventListener('abort', invalidateDeferredReads);
 					if (authoritativeRecoverySignal.current === signal)

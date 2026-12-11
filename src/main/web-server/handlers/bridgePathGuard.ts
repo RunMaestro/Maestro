@@ -151,6 +151,96 @@ export interface ProtectedPathHit {
 	protectedPath: string;
 }
 
+interface ProtectedTargets {
+	cacheKey: string;
+	cwd: string;
+	cwdFolded: string;
+	protectedRoots: Array<{ raw: string; folded: string }>;
+	protectedFiles: Array<{ raw: string; folded: string }>;
+	protectedBasenames: Set<string>;
+	cwdNearProtected: boolean;
+}
+
+const PROTECTED_TARGETS_TTL_MS = 30_000;
+let cachedProtectedTargets: (ProtectedTargets & { expiresAt: number }) | undefined;
+
+function getProtectedTargets(ctx: BridgeGuardContext): ProtectedTargets {
+	const cliPath = cliServerInfoPath();
+	const cwd = process.cwd();
+	const cacheKey = `${ctx.platform}|${ctx.userDataDir ?? ''}|${cliPath}|${cwd}`;
+	const now = Date.now();
+	if (
+		cachedProtectedTargets &&
+		cachedProtectedTargets.cacheKey === cacheKey &&
+		now < cachedProtectedTargets.expiresAt
+	) {
+		return cachedProtectedTargets;
+	}
+	const roots: string[] = [];
+	const files: string[] = [cliPath];
+	if (ctx.userDataDir) {
+		roots.push(path.join(ctx.userDataDir, COMPUTER_HISTORY_DIR_NAME));
+		files.push(path.join(ctx.userDataDir, 'cli-server.json'));
+	}
+	for (const f of [...files]) files.push(`${f}.tmp`);
+	const fold = (p: string) => foldPathCase(realpathThroughAncestor(path.resolve(p)), ctx.platform);
+	const protectedRoots = roots.map((r) => ({ raw: r, folded: fold(r) }));
+	const protectedFiles = files.map((f) => ({ raw: f, folded: fold(f) }));
+	const cwdFolded = fold(cwd);
+	const protectedBasenames = new Set<string>();
+	for (const r of protectedRoots)
+		protectedBasenames.add(foldPathCase(path.basename(r.folded), ctx.platform));
+	for (const f of protectedFiles)
+		protectedBasenames.add(foldPathCase(path.basename(f.folded), ctx.platform));
+	const cwdNearProtected =
+		protectedRoots.some(
+			(r) => isPathWithin(cwdFolded, r.folded) || isPathWithin(r.folded, cwdFolded)
+		) || protectedFiles.some((f) => isPathWithin(f.folded, cwdFolded));
+	const targets: ProtectedTargets = {
+		cacheKey,
+		cwd,
+		cwdFolded,
+		protectedRoots,
+		protectedFiles,
+		protectedBasenames,
+		cwdNearProtected,
+	};
+	cachedProtectedTargets = { ...targets, expiresAt: now + PROTECTED_TARGETS_TTL_MS };
+	return targets;
+}
+
+/**
+ * Fast pre-filter: a bare string without any path separator, drive letter, `~`, `file://`,
+ * or `.` segment resolves to `<cwd>/<s_trimmed>`. Unless `cwd` itself is inside or an ancestor
+ * of a protected path, or the bare name matches a protected basename (or could be a symlink in
+ * `cwd`, which is checked on strict `fs:`/destructive channels), it cannot point to a protected path.
+ */
+function mayBePathLike(
+	raw: string,
+	targets: ProtectedTargets,
+	platform: NodeJS.Platform,
+	strictOrDestructive: boolean
+): boolean {
+	const v = raw.trim();
+	if (!v || v.length > MAX_PATH_CHARS || v.includes('\0')) return false;
+	if (targets.cwdNearProtected) return true;
+	if (
+		v.includes('/') ||
+		v.includes('\\') ||
+		v.startsWith('~') ||
+		v.startsWith('file://') ||
+		v === '.' ||
+		v === '..' ||
+		(platform === 'win32' && v.length >= 2 && v[1] === ':')
+	) {
+		return true;
+	}
+	if (targets.protectedBasenames.has(foldPathCase(v, platform))) return true;
+	// On explicit filesystem or tree-mutating channels, still check bare filenames in case a
+	// relative symlink in `cwd` points into a protected path.
+	return strictOrDestructive;
+}
+
 /**
  * The first argument that touches a protected path, or null. Pure apart from
  * `realpath` lookups; exported for tests.
@@ -160,24 +250,19 @@ export function findProtectedPathArg(
 	args: readonly unknown[],
 	ctx: BridgeGuardContext
 ): ProtectedPathHit | null {
-	const roots: string[] = [];
-	const files: string[] = [cliServerInfoPath()];
-	if (ctx.userDataDir) {
-		roots.push(path.join(ctx.userDataDir, COMPUTER_HISTORY_DIR_NAME));
-		files.push(path.join(ctx.userDataDir, 'cli-server.json'));
-	}
-	for (const f of [...files]) files.push(`${f}.tmp`);
-	const fold = (p: string) => foldPathCase(realpathThroughAncestor(path.resolve(p)), ctx.platform);
-	const protectedRoots = roots.map((r) => ({ raw: r, folded: fold(r) }));
-	const protectedFiles = files.map((f) => ({ raw: f, folded: fold(f) }));
+	const targets = getProtectedTargets(ctx);
+	const { protectedRoots, protectedFiles } = targets;
 	const destructive = TREE_CHANNEL_RE.test(channel);
+	const strict = STRICT_SCAN_CHANNEL_RE.test(channel);
 
 	const strings: string[] = [];
 	const complete = collectStrings(args, strings, 0);
-	if (!complete && STRICT_SCAN_CHANNEL_RE.test(channel) && protectedRoots.length > 0) {
+	if (!complete && strict && protectedRoots.length > 0) {
 		return { argument: '(arguments too large to check)', protectedPath: protectedRoots[0].raw };
 	}
+	const strictOrDestructive = strict || destructive;
 	for (const s of strings) {
+		if (!mayBePathLike(s, targets, ctx.platform, strictOrDestructive)) continue;
 		const resolved = toPath(s);
 		if (!resolved) continue;
 		const candidate = foldPathCase(realpathThroughAncestor(resolved), ctx.platform);

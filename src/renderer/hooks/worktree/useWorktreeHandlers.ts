@@ -1774,7 +1774,9 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			cleanupRemovalListener();
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			for (const session of watchableSessions) {
-				window.maestro.git.unwatchWorktreeDirectory(session.id);
+				void Promise.resolve(window.maestro.git.unwatchWorktreeDirectory(session.id)).catch(
+					() => {}
+				);
 			}
 		};
 	}, [isLifecycleOwner, worktreeConfigKey, defaultSaveToHistory, scanWorktreeConfigs]);

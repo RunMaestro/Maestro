@@ -373,12 +373,14 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 		thinkingStartTime: tab.thinkingStartTime,
 		hasUnread: tab.hasUnread,
 	}));
-	window.maestro.web.broadcastTabsChange(
-		session.id,
-		tabsForBroadcast,
-		session.activeTabId || session.aiTabs[0]?.id || '',
-		activeTabChanged
-	);
+	void Promise.resolve(
+		window.maestro.web.broadcastTabsChange(
+			session.id,
+			tabsForBroadcast,
+			session.activeTabId || session.aiTabs[0]?.id || '',
+			activeTabChanged
+		)
+	).catch(() => {});
 }
 
 /**
@@ -412,7 +414,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	// Broadcast active session change to web clients
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
-			window.maestro.live.broadcastActiveSession(activeSessionId);
+			void Promise.resolve(window.maestro.live.broadcastActiveSession(activeSessionId)).catch(
+				() => {}
+			);
 		}
 	}, [activeSessionId, isLiveMode]);
 
@@ -3253,12 +3257,14 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// This bypasses the debounced persistence which resets state to 'idle' before saving
 				const prevState = prevSessionStatesRef.current.get(session.id);
 				if (prevState !== session.state) {
-					window.maestro.web.broadcastSessionState(session.id, session.state, {
-						name: session.name,
-						toolType: session.toolType,
-						inputMode: session.inputMode,
-						cwd: session.cwd,
-					});
+					void Promise.resolve(
+						window.maestro.web.broadcastSessionState(session.id, session.state, {
+							name: session.name,
+							toolType: session.toolType,
+							inputMode: session.inputMode,
+							cwd: session.cwd,
+						})
+					).catch(() => {});
 					prevSessionStatesRef.current.set(session.id, session.state);
 				}
 

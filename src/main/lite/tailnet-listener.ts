@@ -1,36 +1,45 @@
 import { createServer, type IncomingMessage } from 'node:http';
 import type { FastifyInstance } from 'fastify';
 import type { Socket } from 'node:net';
-import { TAILNET_PORT, tailnetIPv4 } from './tailnet-origin';
-import { LAN_PORT, lanInterface } from './lan';
+import { isTailnetPort, TAILNET_PORT, tailnetIPv4 } from './tailnet-origin';
+import { isLanPort, LAN_PORT, lanInterface } from './lan';
+import { logger } from '../utils/logger';
+
+const LISTENER_KEEPALIVE_MS = 15_000;
+
 /** Reuses production Fastify routes on a private interface when the normal server uses another port. */
 export async function listenTailnet(
 	server: FastifyInstance,
-	address: string
+	address: string,
+	port = TAILNET_PORT
 ): Promise<() => Promise<void>> {
 	if (!tailnetIPv4(address)) throw new Error('A current Tailscale interface is required.');
-	return listenDirect(server, address);
+	if (!isTailnetPort(port)) throw new Error('Direct Tailscale listener requires a Maestro port.');
+	return listenDirect(server, address, port);
 }
 /** Reuse an existing LAN-port server without owning its shutdown, or open a listener on the selected interface. */
 export async function listenLan(
 	server: FastifyInstance,
-	address: string
+	address: string,
+	port = LAN_PORT
 ): Promise<() => Promise<void>> {
 	if (!lanInterface(address)) throw new Error('Choose an eligible private LAN interface.');
+	if (!isLanPort(port)) throw new Error('Direct LAN listener requires a Maestro port.');
 	const bound = server.server.address();
 	if (
 		bound &&
 		typeof bound === 'object' &&
-		bound.port === LAN_PORT &&
+		bound.port === port &&
 		['0.0.0.0', '::', address].includes(bound.address)
 	)
 		return async () => {};
-	return listenDirect(server, address);
+	return listenDirect(server, address, port);
 }
 /** Route only Maestro's well-known subtree; the returned idempotent stop closes this listener and its sockets. */
 async function listenDirect(
 	server: FastifyInstance,
-	address: string
+	address: string,
+	port: number
 ): Promise<() => Promise<void>> {
 	const scoped = (req: IncomingMessage) => !!req.url && req.url.startsWith('/.well-known/maestro/');
 	const listener = createServer((req, res) => {
@@ -49,14 +58,22 @@ async function listenDirect(
 	});
 	const sockets = new Set<Socket>();
 	listener.on('connection', (socket) => {
+		socket.setNoDelay?.(true);
+		socket.setKeepAlive?.(true, LISTENER_KEEPALIVE_MS);
 		sockets.add(socket);
 		socket.once('close', () => sockets.delete(socket));
 	});
 	await new Promise<void>((resolve, reject) => {
 		listener.once('error', reject);
-		listener.listen(TAILNET_PORT, address, () => {
+		listener.listen(port, address, () => {
 			listener.removeListener('error', reject);
 			resolve();
+		});
+	});
+	// Guard against post-listen accept errors (Windows accept UNKNOWN, EMFILE) crashing the host.
+	listener.on('error', (error: NodeJS.ErrnoException) => {
+		logger.warn(`Private Lite listener error on ${address}: ${error.message}`, 'LiteListener', {
+			code: error.code,
 		});
 	});
 	let stopped: Promise<void> | undefined;

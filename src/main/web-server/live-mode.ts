@@ -336,6 +336,19 @@ export function createLiveModeController(deps: LiveModeControllerDeps): LiveMode
 			return { success: true, url: webServer.getSecureUrl() };
 		} catch (error) {
 			logger.error(`Failed to start web server: ${errorMessage(error)}`, 'WebServer');
+			// Never leave a failed, inactive WebServer stored (it blocks the CLI discovery watchdog
+			// and kills direct Lite pairing until app restart). Tear it down and restore loopback CLI.
+			if (webServer && !webServer.isActive()) {
+				try {
+					await webServer.stop();
+				} catch {
+					/* Best-effort cleanup of unstarted server. */
+				}
+				if (getWebServer() === webServer) {
+					setWebServer(null);
+				}
+				await deps.ensureCliServer().catch(() => {});
+			}
 			return { success: false, error: errorMessage(error) };
 		}
 	}

@@ -23,7 +23,8 @@ interface UnacknowledgedChunk {
 interface FragmentedOutput {
 	current?: PendingMessage;
 	queue: PendingMessage[];
-	queuedBytes: number;
+	normalQueuedBytes: number;
+	oversizedQueued: number;
 	writePending?: boolean;
 	continuation?: ReturnType<typeof setImmediate>;
 	burst: number;
@@ -88,7 +89,10 @@ function sendFragment(socket: WebSocket, output: FragmentedOutput): void {
 	if (current.finished) {
 		if (output.unacknowledged.length > 0) return;
 		output.current = output.queue.shift();
-		output.queuedBytes -= output.current?.bytes ?? 0;
+		if (output.current) {
+			if (output.current.bytes > WEB_CLIENT_MAX_BUFFERED_BYTES) output.oversizedQueued--;
+			else output.normalQueuedBytes -= output.current.bytes;
+		}
 		output.acknowledgedOffset = 0;
 		sendFragment(socket, output);
 		return;
@@ -186,12 +190,28 @@ export function sendBounded(
 	// be interleaved with another data message at all.
 	const interleave = chunked.has(socket) && priority && bytes <= 16_384;
 	if (output?.current && !interleave) {
-		if (output.queuedBytes + (socket.bufferedAmount ?? 0) > WEB_CLIENT_MAX_BUFFERED_BYTES - bytes) {
+		const buffered = socket.bufferedAmount ?? 0;
+		if (bytes > WEB_CLIENT_MAX_BUFFERED_BYTES) {
+			// Only chunked sockets enforce CHUNK_ACK_TIMEOUT_MS on active transfers; legacy
+			// sockets keep the strict 8 MiB ceiling so a stalled peer cannot pin >8 MiB.
+			if (
+				!chunked.has(socket) ||
+				output.oversizedQueued >= 1 ||
+				buffered >= WEB_CLIENT_MAX_BUFFERED_BYTES
+			) {
+				disconnectSlowClient(socket);
+				return false;
+			}
+			output.queue.push({ data, bytes, offset: 0 });
+			output.oversizedQueued++;
+			return true;
+		}
+		if (output.normalQueuedBytes + buffered > WEB_CLIENT_MAX_BUFFERED_BYTES - bytes) {
 			disconnectSlowClient(socket);
 			return false;
 		}
 		output.queue.push({ data, bytes, offset: 0 });
-		output.queuedBytes += bytes;
+		output.normalQueuedBytes += bytes;
 		return true;
 	}
 	if (bytes > (chunked.has(socket) ? 16_384 : WEB_CLIENT_MAX_BUFFERED_BYTES)) {
@@ -199,7 +219,8 @@ export function sendBounded(
 			output = {
 				queue: [],
 				burst: 0,
-				queuedBytes: 0,
+				normalQueuedBytes: 0,
+				oversizedQueued: 0,
 				acknowledgedOffset: 0,
 				unacknowledged: [],
 				unacknowledgedBytes: 0,

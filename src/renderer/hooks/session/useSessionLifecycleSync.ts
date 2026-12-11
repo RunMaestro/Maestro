@@ -31,6 +31,10 @@ import { captureException } from '../../utils/sentry';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getValidTabSelection } from '../../utils/tabHelpers';
+import {
+	SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+	type SessionPersistenceBaselineSwapDetail,
+} from '../utils/useDebouncedPersistence';
 import { useSessionTranscriptSync } from './useSessionTranscriptSync';
 
 export interface SessionLifecycleSyncPayload {
@@ -38,6 +42,20 @@ export interface SessionLifecycleSyncPayload {
 	removedIds?: string[];
 	updated?: Session[];
 	baselines?: Session[];
+}
+
+function sessionChanged(a: Session, b: Session): boolean {
+	if (a === b) return false;
+	const aRec = a as unknown as Record<string, unknown>;
+	const bRec = b as unknown as Record<string, unknown>;
+	const keys = new Set([...Object.keys(aRec), ...Object.keys(bRec)]);
+	for (const key of keys) {
+		const av = aRec[key];
+		const bv = bRec[key];
+		if (av === bv) continue;
+		if (JSON.stringify(av) !== JSON.stringify(bv)) return true;
+	}
+	return false;
 }
 
 /**
@@ -89,6 +107,80 @@ export function useSessionLifecycleSync(
 		// the agent the user just closed.
 		let queue: Promise<void> = Promise.resolve();
 		let queueGeneration = useSessionStore.getState().sessionReconciliationGeneration;
+		const pendingPayloads: SessionLifecycleSyncPayload[] = [];
+		let drainingGeneration = -1;
+		const isUpdateOnlyPayload = (p: SessionLifecycleSyncPayload): boolean =>
+			!p.added?.length && !p.removedIds?.length && Boolean(p.updated?.length);
+		const coalescePendingBatch = (): SessionLifecycleSyncPayload | undefined => {
+			const first = pendingPayloads.shift();
+			if (!first) return undefined;
+			if (!isUpdateOnlyPayload(first)) return first;
+			const updateById = new Map<string, Session>();
+			const baselineById = new Map<string, Session>();
+			// Keys that were explicitly absent (undefined) in the earliest baseline when an
+			// earlier update introduced them must never be backfilled by a later payload's baseline.
+			const absentInBaseline = new Map<string, Set<string>>();
+			const absorb = (p: SessionLifecycleSyncPayload) => {
+				const pBaseById = new Map<string, Record<string, unknown>>();
+				for (const base of p.baselines ?? []) {
+					pBaseById.set(base.id, base as unknown as Record<string, unknown>);
+					const existingBase = baselineById.get(base.id) as unknown as
+						| Record<string, unknown>
+						| undefined;
+					if (!existingBase) {
+						baselineById.set(base.id, { ...base });
+					} else {
+						const absent = absentInBaseline.get(base.id);
+						for (const [key, val] of Object.entries(base)) {
+							if (!(key in existingBase) && !absent?.has(key)) {
+								existingBase[key] = val;
+							}
+						}
+					}
+				}
+				for (const upd of p.updated ?? []) {
+					const pBase = pBaseById.get(upd.id);
+					const existingBase = baselineById.get(upd.id) as unknown as
+						| Record<string, unknown>
+						| undefined;
+					if (pBase) {
+						let absent = absentInBaseline.get(upd.id);
+						for (const key of Object.keys(upd)) {
+							if (!(key in pBase) && (!existingBase || !(key in existingBase))) {
+								if (!absent) {
+									absent = new Set<string>();
+									absentInBaseline.set(upd.id, absent);
+								}
+								absent.add(key);
+							}
+						}
+					}
+					const existingUpd = updateById.get(upd.id) as unknown as
+						| Record<string, unknown>
+						| undefined;
+					if (!existingUpd) {
+						updateById.set(upd.id, { ...upd });
+					} else {
+						if (pBase) {
+							for (const key of Object.keys(pBase)) {
+								if (!(key in upd)) delete existingUpd[key];
+							}
+						}
+						Object.assign(existingUpd, upd);
+					}
+				}
+			};
+			absorb(first);
+			while (pendingPayloads.length > 0 && isUpdateOnlyPayload(pendingPayloads[0])) {
+				absorb(pendingPayloads.shift()!);
+			}
+			return {
+				added: [],
+				removedIds: [],
+				updated: [...updateById.values()],
+				baselines: [...baselineById.values()],
+			};
+		};
 		void whenSessionsLoaded().then(() => {
 			if (!disposed) resumeDeferredProviderTranslations(useSessionStore.getState().sessions);
 		});
@@ -117,7 +209,14 @@ export function useSessionLifecycleSync(
 
 			const removeSet = new Set(removedIds);
 			useSessionStore.getState().setSessions((prev) => {
-				const kept = prev.filter((s) => !removeSet.has(s.id));
+				const removedSessions = new Set<Session>();
+				const kept = prev.filter((s) => {
+					if (removeSet.has(s.id)) {
+						removedSessions.add(s);
+						return false;
+					}
+					return true;
+				});
 				// Re-check against the live list: the await above gives the local UI
 				// room to have created or closed something in the meantime.
 				const present = new Set(kept.map((s) => s.id));
@@ -127,6 +226,7 @@ export function useSessionLifecycleSync(
 				);
 				const updateMap = new Map((payload.updated ?? []).map((session) => [session.id, session]));
 				let changed = kept.length !== prev.length || additions.length > 0;
+				const peerSwaps = new Map<Session, Session>();
 				const updated = kept.map((session) => {
 					const update = updateMap.get(session.id);
 					const baseline = baselineMap.get(session.id);
@@ -153,11 +253,29 @@ export function useSessionLifecycleSync(
 								},
 							};
 					}
-					if (JSON.stringify(merged) === JSON.stringify(session)) return session;
+					if (!sessionChanged(merged, session)) return session;
 					changed = true;
+					peerSwaps.set(session, merged);
 					return merged;
 				});
-				return changed ? [...updated, ...additions] : prev;
+				if (!changed) return prev;
+				// Advance clean persistence baselines synchronously before Zustand notifies
+				// subscribers so peer-originated updates/removals are not echoed back via setMany.
+				if (peerSwaps.size > 0 || removedSessions.size > 0) {
+					window.dispatchEvent(
+						new CustomEvent<SessionPersistenceBaselineSwapDetail>(
+							SESSION_PERSISTENCE_BASELINE_SWAP_EVENT,
+							{
+								detail: {
+									mode: 'peer-sync',
+									candidates: peerSwaps,
+									removedSessions,
+								},
+							}
+						)
+					);
+				}
+				return [...updated, ...additions];
 			});
 
 			// The agent this client was looking at may be the one that closed.
@@ -178,21 +296,43 @@ export function useSessionLifecycleSync(
 			);
 		};
 
+		const drainQueue = async (generation: number): Promise<void> => {
+			if (drainingGeneration === generation) return;
+			drainingGeneration = generation;
+			try {
+				while (pendingPayloads.length > 0) {
+					if (
+						disposed ||
+						generation !== useSessionStore.getState().sessionReconciliationGeneration
+					) {
+						return;
+					}
+					const batch = coalescePendingBatch();
+					if (!batch) return;
+					try {
+						await applyDelta(batch, generation);
+					} catch (err) {
+						captureException(err instanceof Error ? err : new Error(String(err)), {
+							extra: { operation: 'useSessionLifecycleSync.applyDelta' },
+						});
+					}
+				}
+			} finally {
+				if (drainingGeneration === generation) drainingGeneration = -1;
+			}
+		};
+
 		const unsubscribe = api.onLifecycleSync((payload: SessionLifecycleSyncPayload) => {
 			const generation = useSessionStore.getState().sessionReconciliationGeneration;
 			if (generation !== queueGeneration) {
 				queueGeneration = generation;
+				pendingPayloads.length = 0;
+				drainingGeneration = -1;
 				queue = Promise.resolve();
 			}
-			// Report a failed delta but keep the chain alive: it is what preserves
-			// arrival order for every delta behind it, and a rejected link would
-			// silently stop this client following its peers for the rest of the run.
-			const applied = queue.then(() => applyDelta(payload, generation));
-			queue = applied.catch((err) => {
-				captureException(err instanceof Error ? err : new Error(String(err)), {
-					extra: { operation: 'useSessionLifecycleSync.applyDelta' },
-				});
-			});
+			pendingPayloads.push(payload);
+			const applied = queue.then(() => drainQueue(generation));
+			queue = applied;
 			return applied;
 		});
 

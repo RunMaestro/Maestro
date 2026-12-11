@@ -84,6 +84,10 @@ async function fixture() {
 		'<html><head></head><body><script src="./assets/desktop.js"></script></body></html>'
 	);
 	writeFileSync(path.join(directory, 'assets/desktop.js'), 'window.desktopAssetLoaded = true;');
+	writeFileSync(
+		path.join(directory, 'assets/index-AbCd1234.js'),
+		'window.hashedDesktopAssetLoaded = true;'
+	);
 	const api = new ApiRoutes('unexposed-secret', {
 		max: 100,
 		maxPost: 100,
@@ -117,8 +121,11 @@ async function fixture() {
 		onClientError: () => {},
 		handleMessage: (_client, message) => messages.push(message),
 	});
+	let temporarilyUnavailable = false;
+	let hostAvailable = true;
 	registerLiteConnectionRoutes(server, {
-		getHost: () => host,
+		getHost: () => (hostAvailable ? host : undefined),
+		isHostTemporarilyUnavailable: () => temporarilyUnavailable,
 		webDesktopPath: directory,
 		webAssetsPath: directory,
 		apiRoutes: api,
@@ -167,6 +174,10 @@ async function fixture() {
 		server,
 		get host() {
 			return host;
+		},
+		setTemporarilyUnavailable: (value: boolean) => {
+			temporarilyUnavailable = value;
+			hostAvailable = !value;
 		},
 		client,
 		id,
@@ -297,5 +308,43 @@ describe('code-only paired-device authorization on production application routes
 			(await f.server.inject({ url: CONNECT_PATH + '/api/sessions', headers: f.headers }))
 				.statusCode
 		).toBe(403);
+	});
+	it('caches content-hashed desktop assets immutably while keeping HTML and API responses no-store', async () => {
+		const f = await fixture();
+		const hashed = await f.server.inject({
+			url: CONNECT_PATH + '/desktop/assets/index-AbCd1234.js',
+			headers: f.headers,
+		});
+		expect(hashed.statusCode).toBe(200);
+		expect(hashed.headers['cache-control']).toBe('private, max-age=31536000, immutable');
+
+		const html = await f.server.inject({
+			url: CONNECT_PATH + '/desktop',
+			headers: f.headers,
+		});
+		expect(html.statusCode).toBe(200);
+		expect(html.headers['cache-control']).toBe('no-store');
+	});
+	it('returns retryable 503 / WS 1012 instead of 403 / 4403 when direct host transport is temporarily refreshing', async () => {
+		const f = await fixture();
+		const socket = await f.server.injectWS(CONNECT_PATH + '/ws', {
+			headers: f.headers,
+			socket: { remoteAddress: '127.0.0.1' },
+		});
+		f.setTemporarilyUnavailable(true);
+		const httpRes = await f.server.inject({
+			url: CONNECT_PATH + '/api/lite/handshake',
+			headers: f.headers,
+		});
+		expect(httpRes.statusCode).toBe(503);
+		expect(httpRes.json().error).toBe('host-transport-unavailable');
+		const closed = once(socket, 'close');
+		socket.send(JSON.stringify({ type: 'ping' }));
+		expect((await closed)[0]).toBe(1012);
+		f.setTemporarilyUnavailable(false);
+		expect(
+			(await f.server.inject({ url: CONNECT_PATH + '/api/sessions', headers: f.headers }))
+				.statusCode
+		).toBe(200);
 	});
 });
