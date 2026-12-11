@@ -656,6 +656,13 @@ export const TerminalOutput = memo(
 			if (pendingLogJump.sessionId !== session.id) return;
 			// Wait for the tab switch to land before hunting for the entry.
 			if (!activeTab || pendingLogJump.tabId !== activeTab.id) return;
+			// Wait for deferred web-desktop transcript content to load before consuming the jump.
+			if (
+				session.deferredContent?.tabIds?.includes(activeTab.id) &&
+				!activeLogs.some((l) => l.id === pendingLogJump.logId)
+			) {
+				return;
+			}
 
 			const { logId } = pendingLogJump;
 			const renderedId = buildRenderedIdMap(filteredLogs, activeLogs).get(logId) ?? logId;
@@ -702,6 +709,7 @@ export const TerminalOutput = memo(
 		}, [
 			pendingLogJump,
 			session.id,
+			session.deferredContent,
 			activeTab,
 			activeLogs,
 			theme.colors.accent,

@@ -7968,6 +7968,67 @@ describe('persistence IPC handlers', () => {
 			expect(lastBridgePayload()?.added[0].deferredContent.tabIds).toEqual(['t1']);
 		});
 
+		it('omits log-only updated sessions and baselines from bridge payload even when another session is added', async () => {
+			const existing = {
+				...baseSession,
+				id: 'existing-agent',
+				aiTabs: [{ id: 't1', logs: [{ id: 'l1', text: 'before' }] }],
+			};
+			mockSessionsStore.get.mockReturnValue([existing]);
+			await handlers.get('sessions:setMany')!({} as any, [
+				{
+					...existing,
+					aiTabs: [
+						{
+							id: 't1',
+							logs: [
+								{ id: 'l1', text: 'before' },
+								{ id: 'l2', text: 'streamed-only' },
+							],
+						},
+					],
+				},
+				{ ...baseSession, id: 'brand-new' },
+			]);
+			const payload = lastBridgePayload() as Record<string, unknown> | null;
+			expect(payload).not.toBeNull();
+			expect((payload?.added as Array<{ id: string }>).map((s) => s.id)).toEqual(['brand-new']);
+			expect(payload?.updated).toBeUndefined();
+			expect(payload?.baselines).toBeUndefined();
+		});
+
+		it('ships full projected records to standard bridge clients and sparse field-only deltas to sparse-capable bridge clients', async () => {
+			const existing = {
+				...baseSession,
+				id: 'sparse-agent',
+				name: 'Before',
+				aiTabs: [{ id: 't1', name: 'Heavy Tab', logs: [{ id: 'l1', text: 'saved' }] }],
+			};
+			mockSessionsStore.get.mockReturnValue([existing]);
+			await handlers.get('sessions:setMany')!({} as any, [{ ...existing, name: 'After' }]);
+			const calls = vi
+				.mocked(broadcastBridgeEvent)
+				.mock.calls.filter(([channel]) => channel === SESSION_LIFECYCLE_SYNC_CHANNEL);
+			const lastCall = calls[calls.length - 1];
+			const fullPayload = (lastCall[1] as Array<Record<string, unknown>>)[0] as {
+				updated?: Array<Record<string, unknown>>;
+				baselines?: Array<Record<string, unknown>>;
+			};
+			const sparsePayload = (lastCall[2] as Array<Record<string, unknown>>)[0] as {
+				updated?: Array<Record<string, unknown>>;
+				baselines?: Array<Record<string, unknown>>;
+			};
+			// Standard/Federation/CLI bridge clients still receive full projected records with id/name/toolType
+			expect(fullPayload.updated?.[0]).toMatchObject({
+				id: 'sparse-agent',
+				name: 'After',
+				toolType: 'claude-code',
+			});
+			// Sparse-capable (`?sparseLifecycle=1`) clients receive only changed fields + baseline values
+			expect(sparsePayload.updated).toEqual([{ id: 'sparse-agent', name: 'After' }]);
+			expect(sparsePayload.baselines).toEqual([{ id: 'sparse-agent', name: 'Before' }]);
+		});
+
 		it('skips windows the recipient filter rejects (feature windows never listen)', async () => {
 			const makeWindow = (id: number) => ({
 				isDestroyed: () => false,

@@ -4460,6 +4460,7 @@ app
 			noteSystemSuspend();
 			gpuWakeRecovery.onSuspend();
 			wakeStallGuard?.noteSuspend();
+			webServer?.onSystemSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -4484,7 +4485,10 @@ app
 			// interface on a new LAN address. Re-detect it now so the URL and QR
 			// code are right before the user looks, instead of up to one poll
 			// interval later.
-			void webServer?.recheckLocalAddress();
+			// Re-detect the LAN address and refresh direct Tailscale/LAN Lite
+			// transports immediately on wake so paired Lite clients do not get
+			// evicted by a stale snapshot before the 15s poll fires.
+			void webServer?.onSystemResume();
 
 			// Apply any timezone change BEFORE reconciling: a laptop that flew
 			// across zones while asleep must measure the sleep gap and its missed

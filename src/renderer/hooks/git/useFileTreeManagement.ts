@@ -3,6 +3,7 @@ import {
 	isExpectedBridgeError,
 	WEB_BRIDGE_STATE_EVENT,
 } from '../../../shared/bridgeError';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
@@ -151,6 +152,63 @@ function sameFileTreeStats(cur: FileTreeStats | undefined, next: FileTreeStats):
 		cur.folderCount === next.folderCount &&
 		cur.totalSize === next.totalSize
 	);
+}
+
+const WEB_DIR_SIZE_CACHE_TTL_MS = 30_000;
+const WEB_DIR_SIZE_CACHE_MAX_ENTRIES = 12;
+type DirSizeRawResult = Awaited<ReturnType<typeof window.maestro.fs.directorySize>>;
+const webDirSizeCache = new Map<string, { result: DirSizeRawResult; expiresAt: number }>();
+const webDirSizeInFlight = new Map<string, Promise<DirSizeRawResult>>();
+
+function fetchDirectorySizeCached(
+	dirPath: string,
+	sshRemoteId: string | undefined,
+	ignoreArgs: ReturnType<typeof fileTreeStatsIgnore>,
+	bypassCache: boolean
+): Promise<DirSizeRawResult> {
+	if (!isWebDesktop()) {
+		return window.maestro.fs.directorySize(dirPath, sshRemoteId, ...ignoreArgs);
+	}
+	const key = canonicalJson([
+		dirPath,
+		sshRemoteId ?? null,
+		ignoreArgs.map((arg) => (arg === undefined ? null : arg)),
+	]);
+	const now = Date.now();
+	if (!bypassCache) {
+		const cached = webDirSizeCache.get(key);
+		if (cached && cached.expiresAt > now) {
+			webDirSizeCache.delete(key);
+			webDirSizeCache.set(key, cached);
+			return Promise.resolve(cached.result);
+		}
+		const inFlight = webDirSizeInFlight.get(key);
+		if (inFlight) return inFlight;
+	}
+	const req = window.maestro.fs
+		.directorySize(dirPath, sshRemoteId, ...ignoreArgs)
+		.then((fresh) => {
+			if (webDirSizeInFlight.get(key) === req) {
+				webDirSizeCache.delete(key);
+				webDirSizeCache.set(key, {
+					result: fresh,
+					expiresAt: Date.now() + WEB_DIR_SIZE_CACHE_TTL_MS,
+				});
+				while (webDirSizeCache.size > WEB_DIR_SIZE_CACHE_MAX_ENTRIES) {
+					const oldest = webDirSizeCache.keys().next().value;
+					if (oldest === undefined) break;
+					webDirSizeCache.delete(oldest);
+				}
+			}
+			return fresh;
+		})
+		.finally(() => {
+			if (webDirSizeInFlight.get(key) === req) {
+				webDirSizeInFlight.delete(key);
+			}
+		});
+	webDirSizeInFlight.set(key, req);
+	return req;
 }
 
 /**
@@ -550,6 +608,7 @@ export function useFileTreeManagement(
 				 * `null` for unlimited ("Load all").
 				 */
 				alwaysVisibleMaxEntries?: number | null;
+				bypassCache?: boolean;
 				signal?: AbortSignal;
 				onProgress?: (p: FileTreeProgress) => void;
 				onPhase?: (
@@ -573,14 +632,16 @@ export function useFileTreeManagement(
 					onPhase: extras?.onPhase,
 				});
 			}
+			const bypassWebCache = Boolean(extras?.bypassCache && isWebDesktop());
 			const effectiveLocalOptions: LocalFileTreeOptions | undefined =
-				expandedPaths || extras?.alwaysVisibleMaxEntries !== undefined
+				expandedPaths || extras?.alwaysVisibleMaxEntries !== undefined || bypassWebCache
 					? {
 							...localOptions,
 							...(expandedPaths ? { expandedPaths } : {}),
 							...(extras?.alwaysVisibleMaxEntries !== undefined
 								? { alwaysVisibleMaxEntries: extras.alwaysVisibleMaxEntries }
 								: {}),
+							...(bypassWebCache ? { bypassCache: true } : {}),
 						}
 					: localOptions;
 			return loadFileTree(
@@ -641,12 +702,12 @@ export function useFileTreeManagement(
 			try {
 				// Fire stats independently - update asynchronously without blocking tree refresh.
 				if (!options?.skipStats) {
-					window.maestro.fs
-						.directorySize(
-							treeRoot,
-							sshContext?.sshRemoteId,
-							...fileTreeStatsIgnore(sshContext, localOptions)
-						)
+					fetchDirectorySizeCached(
+						treeRoot,
+						sshContext?.sshRemoteId,
+						fileTreeStatsIgnore(sshContext, localOptions),
+						true
+					)
 						.then((stats) => {
 							if (isStale(sessionId, seq)) return;
 							setSessions((prev) =>
@@ -670,6 +731,7 @@ export function useFileTreeManagement(
 				const loadResult = await loadFullTree(treeRoot, sshContext, maxEntriesForRefresh, {
 					expandedPaths: session.fileExplorerExpanded,
 					alwaysVisibleMaxEntries: alwaysVisibleMaxEntriesOverride,
+					bypassCache: true,
 				});
 
 				// Discard if a newer load started for this session while we were awaiting
@@ -857,6 +919,7 @@ export function useFileTreeManagement(
 				const [loadResult, isGitRepo] = await Promise.all([
 					loadFullTree(treeRoot, sshContext, maxEntriesForRefresh, {
 						expandedPaths: session.fileExplorerExpanded,
+						bypassCache: true,
 					}),
 					gitService.isRepo(gitRoot, sshContext?.sshRemoteId),
 				]);
@@ -1114,12 +1177,12 @@ export function useFileTreeManagement(
 			// Fetch stats independently - a directorySize failure (e.g., `du` timeout
 			// on large repos over SSH) should not prevent the file tree from loading.
 			// Stats update the UI asynchronously after the tree is already displayed.
-			window.maestro.fs
-				.directorySize(
-					treeRoot,
-					sshContext?.sshRemoteId,
-					...fileTreeStatsIgnore(sshContext, localOptions)
-				)
+			fetchDirectorySizeCached(
+				treeRoot,
+				sshContext?.sshRemoteId,
+				fileTreeStatsIgnore(sshContext, localOptions),
+				false
+			)
 				.then((stats) => {
 					if (isStale(sessionId, seq)) return;
 					setSessions((prev) =>

@@ -6,6 +6,7 @@ import { gitService } from '../../services/git';
 import { updateSessionWith } from '../../stores/sessionStore';
 import { subscribeToActivity } from '../../utils/activityBus';
 import { captureException } from '../../utils/sentry';
+import { isWebDesktop } from '../../utils/runtimeContext';
 
 /**
  * Extended git status data for a session.
@@ -182,44 +183,65 @@ function gitStatusMapsEqual(
  * anything that reaches us here is a real bug worth seeing.
  */
 async function detectGitRepoTransitions(sessions: Session[]): Promise<void> {
-	const results = await Promise.allSettled(
-		sessions.map(async (session) => {
-			const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
-			const sshRemoteId =
-				session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
-
-			const isRepo = await gitService.isRepo(cwd, sshRemoteId);
-			if (!isRepo) return;
-
-			const [gitBranches, gitTags] = await Promise.all([
-				gitService.getBranches(cwd, sshRemoteId),
-				gitService.getTags(cwd, sshRemoteId),
-			]);
-
-			updateSessionWith(session.id, (s) =>
-				s.isGitRepo
-					? s
-					: {
-							...s,
-							isGitRepo: true,
-							gitBranches,
-							gitTags,
-							gitRefsCacheTime: Date.now(),
-						}
-			);
-		})
-	);
-
-	results.forEach((result, idx) => {
-		if (result.status === 'rejected') {
-			captureException(result.reason, {
-				extra: {
-					context: 'detectGitRepoTransitions',
-					sessionId: sessions[idx]?.id,
-				},
-			});
+	// Deduplicate by (sshRemoteId, cwd) and bound concurrency to 4 so dozens or hundreds
+	// of non-git sessions sharing folders never spawn a git:isRepo storm over IPC/bridge.
+	const targetsByKey = new Map<
+		string,
+		{ cwd: string; sshRemoteId: string | undefined; sessionIds: string[] }
+	>();
+	for (const session of sessions) {
+		const cwd = session.inputMode === 'terminal' ? session.shellCwd || session.cwd : session.cwd;
+		const sshRemoteId =
+			session.sshRemoteId || session.sessionSshRemoteConfig?.remoteId || undefined;
+		const key = `${sshRemoteId ?? ''}\0${cwd}`;
+		const existing = targetsByKey.get(key);
+		if (existing) {
+			existing.sessionIds.push(session.id);
+		} else {
+			targetsByKey.set(key, { cwd, sshRemoteId, sessionIds: [session.id] });
 		}
-	});
+	}
+	const targets = [...targetsByKey.values()];
+	const CONCURRENCY = 4;
+	let cursor = 0;
+	const runWorker = async () => {
+		while (cursor < targets.length) {
+			const target = targets[cursor++];
+			try {
+				const isRepo = await gitService.isRepo(target.cwd, target.sshRemoteId);
+				if (!isRepo) continue;
+
+				const [gitBranches, gitTags] = await Promise.all([
+					gitService.getBranches(target.cwd, target.sshRemoteId),
+					gitService.getTags(target.cwd, target.sshRemoteId),
+				]);
+				const now = Date.now();
+				for (const sessionId of target.sessionIds) {
+					updateSessionWith(sessionId, (s) =>
+						s.isGitRepo
+							? s
+							: {
+									...s,
+									isGitRepo: true,
+									gitBranches,
+									gitTags,
+									gitRefsCacheTime: now,
+								}
+					);
+				}
+			} catch (err) {
+				captureException(err, {
+					extra: {
+						context: 'detectGitRepoTransitions',
+						sessionId: target.sessionIds[0],
+					},
+				});
+			}
+		}
+	};
+	await Promise.all(
+		Array.from({ length: Math.min(CONCURRENCY, targets.length) }, () => runWorker())
+	);
 }
 
 /**
@@ -317,6 +339,7 @@ export function useGitStatusPolling(
 	// which means nothing else stops it from overlapping itself on a slow
 	// folder. One at a time, the same rule `runPoll` applies to the main poll.
 	const transitionCheckInFlightRef = useRef(false);
+	const lastBackgroundTransitionCheckRef = useRef(0);
 
 	// Poll git status for all Git sessions
 	const pollGitStatusOnce = useCallback(async () => {
@@ -340,10 +363,22 @@ export function useGitStatusPolling(
 		// menu and other git-gated features unlock without restart.
 		// Fire-and-forget - runs in parallel with the main git poll.
 		if (nonGitSessions.length > 0 && !transitionCheckInFlightRef.current) {
-			transitionCheckInFlightRef.current = true;
-			void detectGitRepoTransitions(nonGitSessions).finally(() => {
-				transitionCheckInFlightRef.current = false;
-			});
+			const now = Date.now();
+			let sessionsToCheck = nonGitSessions;
+			if (isWebDesktop() && now - lastBackgroundTransitionCheckRef.current < 60_000) {
+				// Over the remote bridge, re-check only the active non-git session on every tick
+				// and scan background non-git sessions at most once per minute.
+				const activeId = activeSessionIdRef.current;
+				sessionsToCheck = nonGitSessions.filter((s) => s.id === activeId);
+			} else if (isWebDesktop()) {
+				lastBackgroundTransitionCheckRef.current = now;
+			}
+			if (sessionsToCheck.length > 0) {
+				transitionCheckInFlightRef.current = true;
+				void detectGitRepoTransitions(sessionsToCheck).finally(() => {
+					transitionCheckInFlightRef.current = false;
+				});
+			}
 		}
 
 		if (gitSessions.length === 0) {

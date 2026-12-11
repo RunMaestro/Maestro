@@ -53,6 +53,7 @@ import { app, type BrowserWindow } from 'electron';
 import { tunnelManager } from '../tunnel-manager';
 import { HostPairingWindow } from '../lite/pairing/host-window';
 import { listenLan, listenTailnet } from '../lite/tailnet-listener';
+import { TAILNET_DEV_PORT, TAILNET_PORT } from '../lite/tailnet-origin';
 import { registerPairingRoutes } from '../lite/pairing/routes';
 
 import { registerLiteConnectionRoutes } from './routes/liteConnectionRoutes';
@@ -83,6 +84,7 @@ import {
 	isContentHashedAsset,
 	mayCacheAssetResponse,
 } from './asset-cache-policy';
+import { registerAssetCompression } from './asset-compression';
 import { webLoginPreHandler } from './auth/web-login-hook';
 import { registerLiteRoutes, type RemoteHostStatus } from './routes/liteRoutes';
 import { FileRoutes } from './routes/fileRoutes';
@@ -293,23 +295,28 @@ export class WebServer {
 	private port: number;
 	private litePairing = new HostPairingWindow();
 	private getPairingParent: () => BrowserWindow | null = () => null;
+	private buildLitePairingOptions(status: { hostName: string; appVersion: string }) {
+		const isDev = !app.isPackaged;
+		return {
+			name: isDev ? `${status.hostName} (Dev)` : status.hostName,
+			appVersion: status.appVersion,
+			parent: this.getPairingParent,
+			backendPort: () => (this.lanAccess ? this.port : undefined),
+			listenTailnet: (address: string, port?: number) => listenTailnet(this.server, address, port),
+			listenLan: (address: string, port?: number) => listenLan(this.server, address, port),
+			preferredDirectPort: isDev ? TAILNET_DEV_PORT : TAILNET_PORT,
+			endpoints: () => {
+				const tunnel = tunnelManager.getStatus();
+				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
+			},
+		};
+	}
 	/** Open the host owner's pairing controls using the running server's identity and scoped private listeners. */
 	async openLitePairing(parent: BrowserWindow): Promise<void> {
 		if (!this.isRunning || !this.getRemoteHostStatus)
 			throw new Error('Existing Maestro server must be running');
 		const status = await this.getRemoteHostStatus();
-		await this.litePairing.open(parent, status.instanceId, {
-			name: status.hostName,
-			appVersion: status.appVersion,
-			parent: this.getPairingParent,
-			backendPort: () => this.port,
-			listenTailnet: (address) => listenTailnet(this.server, address),
-			listenLan: (address) => listenLan(this.server, address),
-			endpoints: () => {
-				const tunnel = tunnelManager.getStatus();
-				return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
-			},
-		});
+		await this.litePairing.open(parent, status.instanceId, this.buildLitePairingOptions(status));
 	}
 	private isRunning: boolean = false;
 	private webClients: Map<string, WebClient> = new Map();
@@ -1270,8 +1277,17 @@ export class WebServer {
 		// (which closes with its own code). See auth/web-login-hook.ts.
 		this.server.addHook('preHandler', webLoginPreHandler(this.securityToken));
 
-		// Enable WebSocket support
-		await this.server.register(websocket);
+		// Enable WebSocket support with per-message deflate for large bridge JSON payloads.
+		// Disable context takeover to prevent cross-message context leakage and bound per-socket zlib memory.
+		await this.server.register(websocket, {
+			options: {
+				perMessageDeflate: {
+					threshold: 1024,
+					serverNoContextTakeover: true,
+					clientNoContextTakeover: true,
+				},
+			},
+		});
 
 		// Enable rate limiting for web interface endpoints to prevent abuse
 		await this.server.register(rateLimit, {
@@ -1327,8 +1343,9 @@ export class WebServer {
 			const wdAssets = path.join(this.webDesktopPath, 'assets');
 			if (existsSync(wdAssets)) {
 				const prefix = `/${this.securityToken}/desktop/assets/`;
-				// Encapsulated so the onSend hook below sees only this mount.
+				// Encapsulated so the onSend hooks below see only this mount.
 				await this.server.register(async (scope) => {
+					registerAssetCompression(scope);
 					// setHeaders runs before the file opens, so a failed open still
 					// carries the immutable header into its error response (#2158).
 					scope.addHook('onSend', async (_request, reply, payload) => {
@@ -1463,18 +1480,29 @@ export class WebServer {
 			},
 			getBridgeEpoch: () => this.broadcastService.bridgeEpoch,
 			getBridgeSeq: () => this.broadcastService.getBridgeSeq(),
-			resumeBridgeClient: (epoch, lastSeq, subscribedSessionId, cli, queueChanges) =>
+			resumeBridgeClient: (
+				epoch,
+				lastSeq,
+				subscribedSessionId,
+				cli,
+				queueChanges,
+				bridgeClient,
+				sparseLifecycle
+			) =>
 				this.broadcastService.resumeBridgeClient(
 					epoch,
 					lastSeq,
 					subscribedSessionId,
 					cli,
-					queueChanges
+					queueChanges,
+					bridgeClient,
+					sparseLifecycle
 				),
 		});
 		this.wsRoute.registerRoute(this.server);
 		registerLiteConnectionRoutes(this.server, {
 			getHost: () => this.litePairing.host,
+			isHostTemporarilyUnavailable: () => this.litePairing.isTemporarilyUnavailable(),
 			webDesktopPath: this.webDesktopPath,
 			webAssetsPath: this.webAssetsPath,
 			apiRoutes: this.apiRoutes,
@@ -2301,18 +2329,10 @@ export class WebServer {
 			if (this.getRemoteHostStatus) {
 				try {
 					const status = await this.getRemoteHostStatus();
-					await this.litePairing.initialize(status.instanceId, {
-						name: status.hostName,
-						appVersion: status.appVersion,
-						parent: this.getPairingParent,
-						backendPort: () => (this.lanAccess ? this.port : undefined),
-						listenTailnet: (address) => listenTailnet(this.server, address),
-						listenLan: (address) => listenLan(this.server, address),
-						endpoints: () => {
-							const tunnel = tunnelManager.getStatus();
-							return tunnel.isRunning && tunnel.url ? [tunnel.url] : [];
-						},
-					});
+					await this.litePairing.initialize(
+						status.instanceId,
+						this.buildLitePairingOptions(status)
+					);
 				} catch (error) {
 					logger.error(
 						'Device pairing is unavailable; the core web server remains running',
@@ -2352,6 +2372,17 @@ export class WebServer {
 		await this.addressWatcher?.check();
 	}
 
+	/** Record direct transport snapshot freshness before system sleep. */
+	onSystemSuspend(): void {
+		this.litePairing.onSystemSuspend();
+	}
+
+	/** Refresh LAN address and direct Tailscale/LAN Lite transports immediately after system wake. */
+	async onSystemResume(): Promise<void> {
+		this.litePairing.onSystemResume();
+		await this.recheckLocalAddress();
+	}
+
 	private startAddressWatcher(): void {
 		if (this.addressWatcher) return;
 
@@ -2372,15 +2403,13 @@ export class WebServer {
 
 	async stop(): Promise<void> {
 		await this.litePairing.close();
+		this.addressWatcher?.stop();
+		this.addressWatcher = null;
+		this.unsubscribeWebUsers?.();
+		this.unsubscribeWebUsers = null;
 		if (!this.isRunning) {
 			return;
 		}
-
-		this.addressWatcher?.stop();
-		this.addressWatcher = null;
-
-		this.unsubscribeWebUsers?.();
-		this.unsubscribeWebUsers = null;
 
 		// Clear all session state (handles live sessions and autorun states)
 		this.liveSessionManager.clearAll();

@@ -20,6 +20,8 @@ export interface HostPairingOptions {
 	backendPort?: () => number | undefined;
 	listenTailnet?: TailnetListener;
 	listenLan?: TailnetListener;
+	/** Preferred direct-access port (defaults to 56036 in prod, 56037 in dev). */
+	preferredDirectPort?: number;
 	parent?: () => BrowserWindow | null;
 }
 /** Host-only consent and code display. Remote content never receives this local capability. */
@@ -130,7 +132,8 @@ export class HostPairingWindow {
 			options.name,
 			() => options.backendPort?.(),
 			options.listenTailnet,
-			this.incomingRequest
+			this.incomingRequest,
+			options.preferredDirectPort
 		);
 		await this.direct.initialize();
 		this.lan ??= new DirectLanHost(
@@ -140,9 +143,25 @@ export class HostPairingWindow {
 			options.name,
 			options.listenLan,
 			this.incomingRequest,
-			() => !this.direct?.state.enabled && !this.currentHost
+			() => !this.direct?.state.enabled && !this.currentHost,
+			options.preferredDirectPort
 		);
 		await this.lan.initialize();
+	}
+	/** True when user-consented direct Tailscale/LAN access is enabled and momentarily refreshing (e.g. after sleep). */
+	isTemporarilyUnavailable(): boolean {
+		if (this.direct?.isTemporarilyUnavailable()) return true;
+		if (this.lan?.isTemporarilyUnavailable()) return true;
+		return false;
+	}
+	/** Record snapshot freshness before host sleep. */
+	onSystemSuspend(): void {
+		this.direct?.onSystemSuspend();
+	}
+	/** Refresh direct Tailscale/LAN transports immediately after system wake from sleep. */
+	onSystemResume(): void {
+		this.direct?.onSystemResume();
+		this.lan?.onSystemResume();
 	}
 	/** Resolve the enabled transport and revoke temporary HTTPS access when its published origin changes. */
 	get host(): PairingHost | undefined {
@@ -398,7 +417,14 @@ export class HostPairingWindow {
 			this.window = undefined;
 			ipcMain.removeHandler(channel);
 		});
-		await window.loadURL(localUrl);
+		try {
+			await window.loadURL(localUrl);
+		} catch (error) {
+			this.window = undefined;
+			ipcMain.removeHandler(channel);
+			if (!window.isDestroyed()) window.close();
+			throw error;
+		}
 		void this.direct!.refresh();
 	}
 	/** Cancel pending prompts and release both direct transport listeners when the host shuts down. */

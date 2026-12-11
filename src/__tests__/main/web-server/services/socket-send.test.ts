@@ -49,8 +49,10 @@ describe('bounded WebSocket output', () => {
 				}
 				expect(continuations).toHaveLength(1);
 				if (action === 'close') socket.emit('close');
-				if (action === 'backlog')
-					expect(sendBounded(socket, 'x'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(false);
+				if (action === 'backlog') {
+					expect(sendBounded(socket, 'x'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(true);
+					expect(sendBounded(socket, 'y'.repeat(WEB_CLIENT_MAX_BUFFERED_BYTES + 1))).toBe(false);
+				}
 				if (action === 'timeout') vi.advanceTimersByTime(30_000);
 				continuations[0]();
 				if (action === 'resume') {
