@@ -1342,54 +1342,107 @@ describe('createWsMaestroClient', () => {
 			expect(bridge.sent('remove_queue_item')[0]).toMatchObject({ sessionId: A1, itemId: 'q1' });
 		});
 
+		/** Reconnect as a headless host: only it serves `get_history` and its edits. */
+		async function reconnectHeadless(): Promise<void> {
+			await client.connection.close();
+			bridge.writeDiscovery({ hostKind: 'headless' });
+			client = makeClient();
+			await connect();
+		}
+
 		describe('history.list', () => {
 			const good = { id: 'h1', type: 'USER', timestamp: 5, summary: 's', projectPath: '/p' };
 
-			it('reads get_history, with the limit when given, and keeps only well-formed entries', async () => {
-				bridge.typed.set(
-					'get_history',
-					reply('get_history_result', {
-						entries: [
-							good,
-							'not an entry',
-							null,
-							{ ...good, id: 7 },
-							{ ...good, id: 'h2', timestamp: '5' },
-							{ id: 'h3', timestamp: 6 },
-							{ ...good, id: 'h4', hostname: 'laptop' },
-						],
-					})
-				);
-				expect(await client.history.list(A1, { limit: 10 })).toEqual({
-					ok: true,
-					value: [good, { ...good, id: 'h4', hostname: 'laptop' }],
+			describe('on a desktop host', () => {
+				it("reads the host's own history:getAll for the agent and its project, never get_history", async () => {
+					bridge.invokes.set('history:getAll', () => [good, { id: 'h3', timestamp: 6 }, good]);
+					expect(await client.history.list(A1, { limit: 1 })).toEqual({
+						ok: true,
+						value: [good],
+					});
+					expect(bridge.invoked('history:getAll').map((m) => m.args)).toEqual([
+						[`/work/${A1}`, A1],
+					]);
+					expect(bridge.sent('get_history')).toEqual([]);
 				});
-				await client.history.list(A1);
-				expect(bridge.sent('get_history')).toEqual([
-					expect.objectContaining({ type: 'get_history', sessionId: A1, limit: 10 }),
-					expect.not.objectContaining({ limit: expect.anything() }),
-				]);
+
+				it('reports a refused read as a failure of history.list', async () => {
+					bridge.invokes.set('history:getAll', () => {
+						throw new Error('disk gone');
+					});
+					const result = await client.history.list(A1);
+					expect(result).toMatchObject({ ok: false, error: { method: 'history.list' } });
+				});
+
+				it('deletes and validates through history:delete and history:update, agent id last', async () => {
+					bridge.invokes.set('history:delete', () => true);
+					bridge.invokes.set('history:update', () => false);
+					expect(await client.history.remove(A1, 'h1')).toEqual({
+						ok: true,
+						value: { removed: true },
+					});
+					expect(await client.history.update(A1, 'h1', { validated: true })).toEqual({
+						ok: true,
+						value: { updated: false },
+					});
+					expect(bridge.invoked('history:delete').map((m) => m.args)).toEqual([['h1', A1]]);
+					expect(bridge.invoked('history:update').map((m) => m.args)).toEqual([
+						['h1', { validated: true }, A1],
+					]);
+					expect(bridge.sent('delete_history_entry')).toEqual([]);
+					expect(bridge.sent('update_history_entry')).toEqual([]);
+				});
 			});
 
-			it('answers an empty list for a reply with no entries array', async () => {
-				bridge.typed.set('get_history', reply('get_history_result', { entries: 'nope' }));
-				expect(await client.history.list(A1)).toEqual({ ok: true, value: [] });
-			});
+			describe('on a headless host', () => {
+				beforeEach(reconnectHeadless);
 
-			it('reports a refused read as a failure', async () => {
-				bridge.typed.set('get_history', () => ({
-					type: 'get_history_result',
-					success: false,
-					error: 'No agent a1.',
-				}));
-				const result = await client.history.list(A1);
-				expect(result.ok).toBe(false);
-				expect(!result.ok && result.error.method).toBe('history.list');
-			});
+				it('reads get_history, with the limit when given, and keeps only well-formed entries', async () => {
+					bridge.typed.set(
+						'get_history',
+						reply('get_history_result', {
+							entries: [
+								good,
+								'not an entry',
+								null,
+								{ ...good, id: 7 },
+								{ ...good, id: 'h2', timestamp: '5' },
+								{ id: 'h3', timestamp: 6 },
+								{ ...good, id: 'h4', hostname: 'laptop' },
+							],
+						})
+					);
+					expect(await client.history.list(A1, { limit: 10 })).toEqual({
+						ok: true,
+						value: [good, { ...good, id: 'h4', hostname: 'laptop' }],
+					});
+					await client.history.list(A1);
+					expect(bridge.sent('get_history')).toEqual([
+						expect.objectContaining({ type: 'get_history', sessionId: A1, limit: 10 }),
+						expect.not.objectContaining({ limit: expect.anything() }),
+					]);
+				});
 
-			it('answers unsupported from a desktop bridge that does not know get_history', async () => {
-				const result = await client.history.list(A1);
-				expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+				it('answers an empty list for a reply with no entries array', async () => {
+					bridge.typed.set('get_history', reply('get_history_result', { entries: 'nope' }));
+					expect(await client.history.list(A1)).toEqual({ ok: true, value: [] });
+				});
+
+				it('reports a refused read as a failure', async () => {
+					bridge.typed.set('get_history', () => ({
+						type: 'get_history_result',
+						success: false,
+						error: 'No agent a1.',
+					}));
+					const result = await client.history.list(A1);
+					expect(result.ok).toBe(false);
+					expect(!result.ok && result.error.method).toBe('history.list');
+				});
+
+				it('answers unsupported from a host that does not know get_history', async () => {
+					const result = await client.history.list(A1);
+					expect(result).toMatchObject({ ok: false, error: { code: 'unsupported' } });
+				});
 			});
 		});
 
@@ -1439,7 +1492,9 @@ describe('createWsMaestroClient', () => {
 			});
 		});
 
-		describe('history.remove and history.update', () => {
+		describe('history.remove and history.update on a headless host', () => {
+			beforeEach(reconnectHeadless);
+
 			it('deletes with delete_history_entry and reads back whether one was removed', async () => {
 				bridge.typed.set(
 					'delete_history_entry',
