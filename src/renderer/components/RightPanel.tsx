@@ -55,6 +55,7 @@ import { PluginUiItemsSlot } from './plugins/PluginUiItemsSlot';
 import { autoRunActiveElapsedMs } from '../hooks/batch/useTimeTracking';
 import { AutoRunProgressStats } from './AutoRun/AutoRunProgressStats';
 import { autoRunProgressPercent } from '../../shared/autorunProgress';
+import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
@@ -923,9 +924,10 @@ export const RightPanel = memo(
 									title={
 										currentSessionBatchState.goalMode
 											? [
-													currentSessionBatchState.goalIteration
-														? `Iteration ${currentSessionBatchState.goalIteration}`
-														: undefined,
+													`Loop ${goalLoopInFlight(
+														currentSessionBatchState.goalIteration,
+														currentSessionBatchState.goalLoops?.maxIterations
+													)}`,
 													currentSessionBatchState.goalRationale || undefined,
 												]
 													.filter(Boolean)
