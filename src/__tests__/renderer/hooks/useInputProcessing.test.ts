@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { renderHook, act } from '@testing-library/react';
+import { withReturnedFromHost } from '../../../shared/maestro-lib/agents/lift-return-record';
 
 // Mock hasCapabilityCached - batch mode agents should return true for supportsBatchMode
 vi.mock('../../../renderer/hooks/agent/useAgentCapabilities', async () => {
@@ -1854,6 +1855,33 @@ describe('useInputProcessing', () => {
 			expect(live.aiTabs).toEqual(session.aiTabs);
 			expect(live.aiCommandHistory).toEqual(['hello']);
 			expect(mockSetInputValue).toHaveBeenCalledWith('');
+		});
+
+		it('uses the edited SSH fallback after the agent comes home with hosting off', async () => {
+			vi.mocked(sendHostedTurn).mockClear();
+			useSettingsStore.setState({ federationHostedAgents: false });
+			const fallback = { enabled: true, remoteId: 'edited-fallback' };
+			const lifted = createMockSession({
+				liftedTo: { ...liftedTo, hostRemoteId: 'federation-owner' },
+				sessionSshRemoteConfig: fallback,
+			});
+			const session = withReturnedFromHost({ ...lifted }, { tabs: [] });
+			expect(session.liftedTo).toBeUndefined();
+			const deps = createDeps({
+				activeSession: session,
+				sessionsRef: { current: [session] },
+				inputValue: 'hello',
+			});
+			const { result } = renderHook(() => useInputProcessing(deps));
+
+			await act(async () => {
+				await result.current.processInput();
+			});
+
+			expect(sendHostedTurn).not.toHaveBeenCalled();
+			expect(window.maestro.process.spawn).toHaveBeenCalledWith(
+				expect.objectContaining({ sessionSshRemoteConfig: fallback })
+			);
 		});
 
 		it('keeps a message the host could not take (not connected) for a retry, and clears the draft', async () => {

@@ -1,6 +1,7 @@
 import React, {
 	useState,
 	useEffect,
+	useLayoutEffect,
 	useRef,
 	useCallback,
 	useImperativeHandle,
@@ -220,14 +221,7 @@ export const HistoryPanel = React.memo(
 		const pointer = hostedPointer(session, hostingOn);
 		const links = useFederationStationStore((state) => state.links);
 		const stationRemoteId = usePeerMirrorStore(({ peers }) =>
-			pointer
-				? linkedStationRemoteId(
-						pointer,
-						session.sessionSshRemoteConfig,
-						links,
-						Object.values(peers)
-					)
-				: undefined
+			pointer ? linkedStationRemoteId(pointer, links, Object.values(peers)) : undefined
 		);
 		const stationPeerId = usePeerMirrorStore((state) =>
 			pointer && stationRemoteId
@@ -647,6 +641,11 @@ export const HistoryPanel = React.memo(
 		// Capture the selected record itself. A native ID can occur in several
 		// accounts or hosts, and shared History can belong to another agent.
 		const historySelectionGeneration = useRef(0);
+		useLayoutEffect(() => {
+			return () => {
+				historySelectionGeneration.current++;
+			};
+		}, []);
 		const handleOpenHistoryEntry = useCallback(
 			async (entry: HistoryEntry): Promise<boolean> => {
 				const generation = ++historySelectionGeneration.current;

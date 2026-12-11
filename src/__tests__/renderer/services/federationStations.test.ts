@@ -81,7 +81,7 @@ describe('linked station membership', () => {
 		const individual = createMockSession({
 			id: 'keep-this-id',
 			groupId: 'original-group',
-			liftedTo: { peer: 'previous-label', agentId: 'existing', at: 1 },
+			liftedTo: { peer: 'renamed', agentId: 'existing', at: 1 },
 			sessionSshRemoteConfig: { enabled: true, remoteId: build.remoteId },
 		});
 		hydrate(build, second);
@@ -98,7 +98,7 @@ describe('linked station membership', () => {
 		expect(first[0]).toMatchObject({
 			id: individual.id,
 			groupId: individual.groupId,
-			liftedTo: { peer: 'renamed', agentId: 'existing', at: 1 },
+			liftedTo: { peer: 'renamed', agentId: 'existing', at: 1, hostRemoteId: build.remoteId },
 		});
 		expect(first[0].aiTabs).toBe(individual.aiTabs);
 		expect(hostedTargetOf(first[0])?.agent?.id).toBe('existing');

@@ -1,0 +1,148 @@
+import { act, cleanup, fireEvent, render } from '@testing-library/react';
+import { createRef } from 'react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+	HistoryPanel,
+	type HistoryPanelHandle,
+} from '../../../../renderer/components/HistoryPanel';
+import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
+import { useSessionStore } from '../../../../renderer/stores/sessionStore';
+import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
+import type { HistoryEntry } from '../../../../renderer/types';
+import {
+	createMirroredPeer,
+	replacePeerAgents,
+} from '../../../../shared/maestro-lib/client/peer-mirror';
+import { resetStores } from '../../../helpers';
+import { createMockSession } from '../../../helpers/mockSession';
+import { createMockAITab } from '../../../helpers/mockTab';
+import { mockTheme } from '../../../helpers/mockTheme';
+
+describe('hosted History navigation', () => {
+	const originalMaestro = window.maestro;
+
+	afterEach(() => {
+		cleanup();
+		window.maestro = originalMaestro;
+		resetStores(usePeerMirrorStore, useSessionStore, useSettingsStore);
+	});
+
+	it.each([
+		{ scenario: 'the panel closes', closePanel: true },
+		{ scenario: 'another retained tab is selected', closePanel: false },
+	])('keeps an earlier reopen in the background when $scenario', async ({ closePanel }) => {
+		const remoteId = 'r-build';
+		const agentId = 'host-agent';
+		const entries: HistoryEntry[] = ['a', 'b'].map((id, index) => ({
+			id,
+			type: 'USER',
+			timestamp: Date.now() - index,
+			summary: `History ${id}`,
+			projectPath: '/project',
+			sessionId: agentId,
+			agentSessionId: `native-${id}`,
+		}));
+		const station = createMockSession({
+			id: 'station-row',
+			toolType: 'claude-code',
+			liftedTo: { peer: 'build', agentId, at: 1, stationRemoteId: remoteId },
+			activeTabId: 'original',
+			aiTabs: [createMockAITab({ id: 'original' })],
+			unifiedClosedTabHistory: entries.map((entry, index) => ({
+				type: 'ai',
+				tab: createMockAITab({
+					id: `tab-${entry.id}`,
+					agentSessionId: entry.agentSessionId,
+					inputValue: `Draft ${entry.id}`,
+				}),
+				closedAt: entry.timestamp,
+				unifiedIndex: index + 1,
+			})),
+		});
+		const { peer } = replacePeerAgents(
+			createMirroredPeer({ remoteId, peerId: 'build', name: 'Build' }),
+			[{ id: agentId, name: 'Builder', toolType: 'claude-code', aiTabs: [{ id: 'original' }] }],
+			[],
+			1
+		);
+		useSettingsStore.setState({ federationHostedAgents: true });
+		useSessionStore.setState({ sessions: [station], activeSessionId: station.id });
+		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+
+		const reply = Promise.withResolvers<unknown>();
+		const dispatch = vi.fn(async (_address, _agent, action) => {
+			if (action.kind === 'closed-tabs') {
+				return {
+					ok: true,
+					result: {
+						kind: 'closed-tabs',
+						closedTabs: entries.map((entry) => ({
+							tabId: `tab-${entry.id}`,
+							type: 'ai',
+							agentSessionId: entry.agentSessionId,
+							closedAt: entry.timestamp,
+						})),
+					},
+				};
+			}
+			if (action.tabId === 'tab-a') return reply.promise;
+			return { ok: true, result: { kind: 'reopen-tab', tabId: 'tab-b' } };
+		});
+		window.maestro = {
+			...window.maestro,
+			federation: {
+				act: dispatch,
+				historyPage: vi.fn(async () => ({ entries, total: entries.length, hasMore: false })),
+				historyGraph: vi.fn(async () => ({
+					buckets: [],
+					earliestTimestamp: 0,
+					latestTimestamp: 0,
+				})),
+			},
+		} as typeof window.maestro;
+		const ref = createRef<HistoryPanelHandle>();
+		const localResume = vi.fn();
+		const view = render(
+			<HistoryPanel
+				ref={ref}
+				session={station}
+				theme={mockTheme}
+				onOpenSessionAsTab={localResume}
+			/>
+		);
+		await act(async () => {});
+		act(() => ref.current?.focus());
+		const list = document.activeElement!;
+		await act(async () => {
+			fireEvent.keyDown(list, { key: 'Enter', ctrlKey: true });
+		});
+		expect(dispatch).toHaveBeenLastCalledWith({ remoteId }, agentId, {
+			kind: 'reopen-tab',
+			tabId: 'tab-a',
+		});
+
+		const current = () => useSessionStore.getState().sessions[0];
+		let focusedTab = 'original';
+		if (closePanel) {
+			view.rerender(<div>Files</div>);
+		} else {
+			fireEvent.keyDown(list, { key: 'ArrowDown' });
+			await act(async () => fireEvent.keyDown(list, { key: 'Enter', ctrlKey: true }));
+			expect(dispatch).toHaveBeenLastCalledWith({ remoteId }, agentId, {
+				kind: 'reopen-tab',
+				tabId: 'tab-b',
+			});
+			focusedTab = 'tab-b';
+			expect(current().activeTabId).toBe(focusedTab);
+		}
+		await act(async () => {
+			reply.resolve({ ok: true, result: { kind: 'reopen-tab', tabId: 'tab-a' } });
+		});
+		expect(useSessionStore.getState().activeSessionId).toBe(station.id);
+		expect(current().activeTabId).toBe(focusedTab);
+		expect(current().aiTabs).toContainEqual(
+			expect.objectContaining({ id: 'tab-a', inputValue: 'Draft a' })
+		);
+		expect(localResume).not.toHaveBeenCalled();
+	});
+});

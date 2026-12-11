@@ -195,18 +195,8 @@ export function liftedAgentKeys(agents: readonly { liftedTo?: unknown }[]): Set<
 	return keys;
 }
 
-interface LiftedLookupSshConfig {
-	enabled: boolean;
-	remoteId: string | null;
-}
-
-interface LiftedLookupRecord {
-	liftedTo?: unknown;
-	sessionSshRemoteConfig?: LiftedLookupSshConfig;
-}
-
 /** The local record that points at `peer:agentId`, or undefined when none does. */
-export function findLiftedAgent<T extends LiftedLookupRecord>(
+export function findLiftedAgent<T extends { liftedTo?: unknown }>(
 	agents: readonly T[],
 	peer: string,
 	agentId: string,
@@ -215,10 +205,7 @@ export function findLiftedAgent<T extends LiftedLookupRecord>(
 	return agents.find((agent) => {
 		const pointer = readLiftedTo(agent?.liftedTo);
 		if (!pointer || pointer.agentId !== agentId) return false;
-		const boundRemote =
-			pointer.stationRemoteId ??
-			pointer.hostRemoteId ??
-			(agent.sessionSshRemoteConfig?.enabled ? agent.sessionSshRemoteConfig.remoteId : undefined);
+		const boundRemote = pointer.stationRemoteId ?? pointer.hostRemoteId;
 		return boundRemote && remoteId
 			? boundRemote === remoteId
 			: !pointer.stationRemoteId && pointer.peer === peer;

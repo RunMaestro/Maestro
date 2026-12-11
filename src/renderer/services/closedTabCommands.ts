@@ -30,7 +30,12 @@ import { getParkedTabLabel } from '../utils/snoozeHelpers';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { loadReopenedTabContent } from './reopenedTabContent';
 import { flushSessionPersistenceNow } from './sessionPersistenceFlush';
-import { hostedTargetOf, reopenHostedClosedTab, type HostedTarget } from './hostedTurns';
+import {
+	hostedTargetOf,
+	hostTabKey,
+	reopenHostedClosedTab,
+	type HostedTarget,
+} from './hostedTurns';
 import { readMirrorClosedTabs } from './peerMirror';
 
 /**
@@ -145,7 +150,7 @@ async function awaitContent(read: Promise<ReopenedContentState>): Promise<Reopen
 	}
 }
 
-/** Hosted agents with a reopen on the way to their host: a second press waits for the first. */
+/** Retained host tabs with a reopen in flight. Other tabs can reopen independently. */
 const pendingHostedReopens = new Set<string>();
 
 interface HostedClosedEntryOptions {
@@ -165,8 +170,12 @@ export async function reopenHostedClosedEntry(
 	entry: ClosedTabEntry,
 	options: HostedClosedEntryOptions = {}
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
-	if (entry.type !== 'ai' || pendingHostedReopens.has(session.id)) return null;
-	pendingHostedReopens.add(session.id);
+	if (entry.type !== 'ai') return null;
+	const host = hostedTargetOf(session);
+	if (!host) return null;
+	const key = hostTabKey(host, entry.tab.id);
+	if (pendingHostedReopens.has(key)) return null;
+	pendingHostedReopens.add(key);
 	try {
 		// Back in its old slot, as a local reopen restores it (`restoreClosedAiTab()`).
 		const reopened = await reopenHostedClosedTab(
@@ -204,7 +213,7 @@ export async function reopenHostedClosedEntry(
 		}
 		return reopened;
 	} finally {
-		pendingHostedReopens.delete(session.id);
+		pendingHostedReopens.delete(key);
 	}
 }
 

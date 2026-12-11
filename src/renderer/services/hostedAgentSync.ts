@@ -380,6 +380,7 @@ export function syncHostedAgents(): void {
 export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {}): () => void {
 	announcesRunEnds = options.announcesRunEnds === true;
 	let scheduled = false;
+	let stopped = false;
 	// A consult or hand-off waiting on a host start runs out of time with no change from the host
 	// to run the sync (a quiet host, an idle user): one timer runs it again at the soonest limit.
 	let recheck: ReturnType<typeof setTimeout> | undefined;
@@ -389,7 +390,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 		const deadlines = [
 			nextHostStartDeadline(),
 			nextHostedHandoffDeadline(useSessionStore.getState().sessions),
-			// A pending tab whose making failed is asked again when its wait ends (R15).
+			// Pending tab creations and owed closes retry without waiting for another mirror update.
 			nextPendingHostTabRetryAt(useSessionStore.getState().sessions),
 			// A host-queue hand-over past its limit reads queued, with no change from the host (U6).
 			nextHostHandOverDeadline(),
@@ -406,6 +407,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 		scheduled = true;
 		queueMicrotask(() => {
 			scheduled = false;
+			if (stopped) return;
 			syncHostedAgents();
 			armRecheck();
 		});
@@ -427,6 +429,7 @@ export function startHostedAgentSync(options: { announcesRunEnds?: boolean } = {
 	});
 	schedule();
 	return () => {
+		stopped = true;
 		announcesRunEnds = false;
 		if (recheck !== undefined) clearTimeout(recheck);
 		recheck = undefined;

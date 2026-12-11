@@ -20,6 +20,7 @@ import { ExitCode } from '../../../cli/exit-codes';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import type { PeerConnection } from '../../../cli/services/peer-resolver';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
+import type { SshRemoteConfig } from '../../../shared/types';
 
 const ok = <T>(value: T) => ({ ok: true as const, value });
 
@@ -57,6 +58,7 @@ function depsWith(overrides: Partial<UnliftDeps> = {}) {
 	const { connection, remove } = fakeConnection();
 	const deps: UnliftDeps = {
 		readAgents: () => [hosted],
+		readRemotes: () => [{ id: 'remote-1', name: 'build-box' } as SshRemoteConfig],
 		resolveAgentId: (ref) => {
 			if (ref !== hosted.id && ref !== hosted.name) throw new Error(`Agent not found: ${ref}`);
 			return hosted.id;

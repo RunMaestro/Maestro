@@ -253,12 +253,7 @@ export function startLiftedAgentSettingsSync(): () => void {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
 			lifted.add(session.id);
-			const remoteId = linkedStationRemoteId(
-				pointer,
-				session.sessionSshRemoteConfig,
-				links,
-				reports
-			);
+			const remoteId = linkedStationRemoteId(pointer, links, reports);
 			if (remoteId === null) continue;
 			const peer = peerOfHostedPointer(pointer, peers, remoteId);
 			const key = settingsTargetKey(peer?.peerId ?? pointer.peer, pointer.agentId, remoteId);

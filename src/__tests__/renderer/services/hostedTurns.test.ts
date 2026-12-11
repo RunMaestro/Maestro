@@ -24,6 +24,7 @@ import {
 	starHostedTab,
 } from '../../../renderer/services/hostedTurns';
 import { useFederationStationStore } from '../../../renderer/services/federationStations';
+import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { usePeerMirrorStore } from '../../../renderer/stores/peerMirrorStore';
 import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -32,6 +33,7 @@ import {
 	createMirroredPeer,
 	replacePeerAgents,
 } from '../../../shared/maestro-lib/client/peer-mirror';
+import { HISTORY_COMMAND_TEXT } from '../../../shared/maestroBuiltinCommandText';
 import { resetStores } from '../../helpers';
 import { createMockSession } from '../../helpers/mockSession';
 import { createMockAITab } from '../../helpers/mockTab';
@@ -92,6 +94,50 @@ describe('hostedTurns', () => {
 		expect(hostedTargetOf(createMockSession())).toBeUndefined();
 		expect(hostedTargetOf(row())).toMatchObject({ peerId: 'box', agentId: 'h1' });
 	});
+
+	it.each([undefined, 'r1'])(
+		'uses the saved Federation owner for Send and Stop after an SSH edit (binding %s)',
+		async (hostRemoteId) => {
+			hydrateHost();
+			const { box } = usePeerMirrorStore.getState().peers;
+			usePeerMirrorStore.getState().hydrate([
+				{ ...box, peerId: hostRemoteId ? 'renamed' : box.peerId },
+				{
+					...box,
+					peerId: hostRemoteId ? box.peerId : 'fallback',
+					remoteId: 'r2',
+					agents: [],
+				},
+			]);
+			const base = row();
+			const session = {
+				...base,
+				liftedTo: { ...base.liftedTo!, hostRemoteId },
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			};
+			useSessionStore.setState({ sessions: [session] });
+			useSessionStore
+				.getState()
+				.updateSession(session.id, { sessionSshRemoteConfig: { enabled: true, remoteId: 'r2' } });
+			const edited = useSessionStore.getState().sessions[0];
+			act$
+				.mockResolvedValueOnce({
+					ok: true,
+					result: { kind: 'send', receipt: { status: 'started' } },
+				})
+				.mockResolvedValueOnce({ ok: true, result: { kind: 'interrupt' } });
+			expect(await sendHostedTurn(edited, 't1', 'hello', [])).toEqual({ status: 'started' });
+			expect(await interruptHostedTurn(edited, 't1')).toEqual({});
+			expect(act$.mock.calls).toEqual([
+				[
+					{ remoteId: 'r1' },
+					'h1',
+					expect.objectContaining({ kind: 'send', tabId: 't1', text: 'hello' }),
+				],
+				[{ remoteId: 'r1' }, 'h1', { kind: 'interrupt', tabId: 't1' }],
+			]);
+		}
+	);
 
 	it('routes station sends by remote ID and keeps them remote-only while unavailable or disabled', async () => {
 		hydrateHost();
@@ -395,6 +441,23 @@ describe('hostedTurns', () => {
 		);
 	});
 
+	it('reports no local New Tab when unlink removes the row before the host answers', async () => {
+		hydrateHost();
+		const base = row();
+		const station = { ...base, liftedTo: { ...base.liftedTo!, stationRemoteId: 'r1' } };
+		useSessionStore.setState({ sessions: [station], activeSessionId: station.id });
+		const answer = Promise.withResolvers<unknown>();
+		act$.mockReturnValueOnce(answer.promise);
+
+		const opening = openHostedTab(station);
+		useSessionStore.setState({ sessions: [] });
+		answer.resolve({ ok: true, result: { kind: 'new-tab', tabId: 'removed-row-new-tab' } });
+
+		expect(await opening).toBeNull();
+		expect(useSessionStore.getState().sessions).toEqual([]);
+		expect(act$.mock.calls).toEqual([[{ remoteId: 'r1' }, 'h1', { kind: 'new-tab' }]]);
+	});
+
 	it('sends from a newly opened tab to its SSH owner after the peer label changes during context handoff', async () => {
 		hydrateHost();
 		const session = row();
@@ -430,6 +493,61 @@ describe('hostedTurns', () => {
 			'h1',
 			expect.objectContaining({ kind: 'send', tabId: 'opening-send' })
 		);
+	});
+
+	it('reads the /history baseline and outcome from the pinned remote across two renames', async () => {
+		hydrateHost();
+		useNotificationStore.setState({ toasts: [] });
+		const base = row();
+		const session = { ...base, liftedTo: { ...base.liftedTo!, stationRemoteId: 'r1' } };
+		useSessionStore.setState({ sessions: [session] });
+		updateAiTab(session.id, 't1', (tab) => ({ ...tab, pendingMergedContext: 'prior context' }));
+		const original = usePeerMirrorStore.getState().peers.box;
+		const merged = Promise.withResolvers<unknown>();
+		const sent = Promise.withResolvers<unknown>();
+		const dispatch = Promise.withResolvers<void>();
+		act$.mockReturnValueOnce(merged.promise).mockImplementationOnce(() => {
+			dispatch.resolve();
+			return sent.promise;
+		});
+		const old = {
+			id: 'previous',
+			source: 'system',
+			text: HISTORY_COMMAND_TEXT.saved('Previous run'),
+			timestamp: 1,
+		};
+		const saved = {
+			...old,
+			id: 'current',
+			text: HISTORY_COMMAND_TEXT.saved('Saved on the owning host'),
+		};
+		const transcript = vi.fn().mockResolvedValueOnce([old]).mockResolvedValueOnce([old, saved]);
+		maestro.federation = { act: act$, transcript };
+		const sending = sendHostedTurn(useSessionStore.getState().sessions[0], 't1', '/history', []);
+		usePeerMirrorStore.getState().hydrate([
+			{ ...original, remoteId: 'r2' },
+			{ ...original, peerId: 'renamed' },
+		]);
+		merged.resolve({ ok: true, result: { kind: 'update-tab', tabId: 't1' } });
+		await dispatch.promise;
+		expect(transcript).toHaveBeenCalledTimes(1);
+		usePeerMirrorStore.getState().hydrate([
+			{ ...original, remoteId: 'r3', peerId: 'renamed' },
+			{ ...original, peerId: 'renamed-again' },
+		]);
+		sent.resolve({ ok: true, result: { kind: 'send', receipt: { status: 'ran' } } });
+		expect(await sending).toEqual({ status: 'ran' });
+		expect(
+			transcript.mock.calls.map(([address, agentId, tabId]) => [address, agentId, tabId])
+		).toEqual([
+			[{ remoteId: 'r1' }, 'h1', 't1'],
+			[{ remoteId: 'r1' }, 'h1', 't1'],
+		]);
+		expect(
+			useNotificationStore
+				.getState()
+				.toasts.filter((toast) => toast.title === 'History Entry Added')
+		).toEqual([expect.objectContaining({ message: 'Saved on the owning host' })]);
 	});
 
 	// CodeRabbit on #2293: once the host has listed a tab it is settled. A later report that drops

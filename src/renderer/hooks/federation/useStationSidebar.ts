@@ -68,7 +68,7 @@ export function projectStationSidebar(
 		for (const session of sessions) {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
-			const remoteId = linkedStationRemoteId(pointer, session.sessionSshRemoteConfig, links, peers);
+			const remoteId = linkedStationRemoteId(pointer, links, peers);
 			if (!remoteId || !remoteIds.has(remoteId)) continue;
 			bySessionId.set(session.id, remoteId);
 			const seen =

@@ -35,7 +35,9 @@
  */
 
 import type { ClientError, MaestroClient } from '../client/types';
+import { peerIdFor } from '../client/peer-connection';
 import type { AITabRecord, AgentRecord } from '../store/records';
+import type { SshRemoteConfig } from '../../types';
 import { isStationPointer, peerAgentRef, readLiftedTo, type LiftedToPointer } from './lift-pointer';
 import { LiftRunError } from './lift-run';
 import {
@@ -101,6 +103,7 @@ export interface ReturnHostConnection {
 
 export interface ReturnRunDeps {
 	readAgents(): AgentRecord[];
+	readRemotes(): SshRemoteConfig[];
 	/** The agent id `ref` names. Throws when it names none. Default: `ref` is the id. */
 	resolveAgentId?(ref: string): string;
 	/** Reach the host that runs on SSH remote `remoteId`. Throws when it cannot. */
@@ -144,6 +147,16 @@ function sshRemoteIdOf(agent: AgentRecord): string | undefined {
 	return ssh?.enabled && typeof ssh.remoteId === 'string' && ssh.remoteId
 		? ssh.remoteId
 		: undefined;
+}
+
+/** The owner a return can dial. Legacy pointers need a unique configured peer label. */
+export function returnHostRemoteId(
+	pointer: LiftedToPointer,
+	remotes: readonly SshRemoteConfig[]
+): string | undefined {
+	if (pointer.hostRemoteId) return pointer.hostRemoteId;
+	const matches = remotes.filter((remote) => peerIdFor(remote, remotes) === pointer.peer);
+	return matches.length === 1 ? matches[0].id : undefined;
 }
 
 /**
@@ -191,13 +204,12 @@ export async function runReturnFromHost(
 		peer: pointer.peer,
 		agentId: pointer.agentId,
 		at: pointer.at,
+		...(pointer.hostRemoteId ? { hostRemoteId: pointer.hostRemoteId } : {}),
 	};
 	const copyLeft = (fetched: boolean, carried: readonly string[] = []): HostCopyLeft => {
 		const all = [...new Set([...(left?.carried ?? []), ...carried])];
 		return {
-			peer: pointer.peer,
-			agentId: pointer.agentId,
-			at: pointer.at,
+			...leftOnHost,
 			fetched: fetched || left?.fetched === true,
 			returnedAt: left?.returnedAt ?? now(),
 			...(all.length > 0 ? { carried: all } : {}),
@@ -234,11 +246,17 @@ export async function runReturnFromHost(
 	}
 
 	// Only the offline return above may run without an SSH remote: the host is reached through it.
-	const remoteId = sshRemoteIdOf(agent);
-	if (!remoteId) {
+	if (!sshRemoteIdOf(agent)) {
 		throw new LiftRunError(
 			'RETURN_NO_SSH',
 			`"${agent.name}" has no SSH remote to reach its host through. Move it back offline, or set one in Edit Agent first.`
+		);
+	}
+	const remoteId = returnHostRemoteId(pointer, deps.readRemotes());
+	if (!remoteId) {
+		throw new LiftRunError(
+			'RETURN_NO_SSH',
+			`The Federation peer "${pointer.peer}" does not identify a configured SSH remote. Move the agent back offline.`
 		);
 	}
 	const connection = await deps.connect(remoteId, pointer.peer);

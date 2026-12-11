@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { AgentRecord, AITabRecord } from '../../store/records';
 import { queuedItemRunsReadOnly } from '../../../queuedTurnSettings';
 import { LiftRunError } from '../lift-run';
+import type { SshRemoteConfig } from '../../../types';
 import {
 	hostDraftsNotKept,
 	readReturnedFromHost,
@@ -125,6 +126,7 @@ function deps(agent: AgentRecord, client = hostClient()) {
 	const connect = vi.fn().mockResolvedValue({ peer: 'build-box', client, release });
 	const value: ReturnRunDeps = {
 		readAgents: () => [agent],
+		readRemotes: () => [{ id: 'remote-1', name: 'build-box' } as SshRemoteConfig],
 		connect,
 		restore,
 		now: () => NOW,
@@ -500,6 +502,33 @@ describe('runReturnFromHost', () => {
 			await expect(runReturnFromHost('agent-1', {}, d.value)).rejects.toMatchObject({ code });
 			expect(d.connect).not.toHaveBeenCalled();
 		}
+	});
+
+	it('will not dial an SSH fallback when the saved Federation peer is ambiguous', async () => {
+		const d = deps(hostedAgent());
+		d.value.readRemotes = () =>
+			['remote-1', 'remote-2'].map((id) => ({ id, name: 'build-box' }) as SshRemoteConfig);
+
+		await expect(runReturnFromHost('agent-1', {}, d.value)).rejects.toMatchObject({
+			code: 'RETURN_NO_SSH',
+		});
+		expect(d.connect).not.toHaveBeenCalled();
+	});
+
+	it('preserves the confirmed remote on a host copy left by an offline return', async () => {
+		const agent = hostedAgent();
+		const pointer = { ...agent.liftedTo!, hostRemoteId: 'original-remote' };
+		const d = deps({ ...agent, liftedTo: pointer });
+
+		await runReturnFromHost(agent.id, { offline: true }, d.value);
+		expect(d.restore).toHaveBeenCalledExactlyOnceWith(
+			agent.id,
+			expect.objectContaining({
+				leftOnHost: pointer,
+				hostCopyLeft: expect.objectContaining(pointer),
+			})
+		);
+		expect(d.connect).not.toHaveBeenCalled();
 	});
 
 	it('refuses a running turn on the host, and changes nothing', async () => {

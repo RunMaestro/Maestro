@@ -7,6 +7,7 @@
 
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { startHostedAgentSync } from '../../../renderer/services/hostedAgentSync';
 import {
 	__hostedTabBookSizesForTests,
 	closeHostedTab,
@@ -298,15 +299,15 @@ describe('New Tab while the link is down (R15)', () => {
 		expect(__hostedTabBookSizesForTests().copies).toBe(0);
 	});
 
-	it.each(['configured SSH', 'saved peer label'] as const)(
+	it.each(['confirmed host identity', 'saved peer label'] as const)(
 		'keeps a close owed by a row with a %s while the mirror is off (CodeRabbit on #2164)',
 		async (ownership) => {
 			pruneHostedTabBooks([]);
 			const hosted = seed('hosted');
 			const session =
-				ownership === 'configured SSH'
-					? hosted
-					: { ...hosted, sessionSshRemoteConfig: undefined, sshRemoteId: undefined };
+				ownership === 'confirmed host identity'
+					? { ...hosted, liftedTo: { ...hosted.liftedTo!, hostRemoteId: 'r1' } }
+					: hosted;
 			useSessionStore.setState({ sessions: [session] });
 			hydrateHost(['t1'], 'lost');
 			let tabId = '';
@@ -378,6 +379,10 @@ describe('New Tab while the link is down (R15)', () => {
 			});
 			createPendingHostTabs(current());
 			expect(linkFederationStation('r1')).toBe(true);
+			// The linking roster confirms the independent row's host before the rename.
+			useSessionStore
+				.getState()
+				.updateSession(session.id, { liftedTo: { ...session.liftedTo!, hostRemoteId: 'r1' } });
 			createPendingHostTabs(current());
 			expect.soft(act$.mock.calls.filter(([, , a]) => a.kind === 'new-tab')).toHaveLength(1);
 			if (outcome === 'close link loss') hydrateHost(['t1', tabId], 'connected');
@@ -401,7 +406,12 @@ describe('New Tab while the link is down (R15)', () => {
 			await flush();
 			pruneHostedTabBooks([current()]);
 			expect.soft(closingHostTabIds(hostedTargetOf(current())!).has(tabId)).toBe(true);
-			createPendingHostTabs(current());
+			const now = vi.spyOn(Date, 'now').mockReturnValue(Date.now() + PENDING_HOST_TAB_RETRY_MS);
+			try {
+				createPendingHostTabs(current());
+			} finally {
+				now.mockRestore();
+			}
 			await flush();
 			const expectedClose = [{ remoteId: 'r1' }, 'h1', { kind: 'close-tab', tabId }];
 			expect(act$.mock.calls.filter(([, , a]) => a.kind === 'close-tab')).toEqual(
@@ -409,6 +419,58 @@ describe('New Tab while the link is down (R15)', () => {
 			);
 		}
 	);
+
+	it('backs off repeated owed-close timeouts and retries on a quiet current roster', async () => {
+		pruneHostedTabBooks([]);
+		vi.useFakeTimers();
+		const session = seed('hosted');
+		hydrateHost(['t1'], 'lost');
+		const tabId = (await openHostedTabOrHere(session))!;
+		const creation = Promise.withResolvers<unknown>();
+		const firstClose = Promise.withResolvers<unknown>();
+		const timeout = { ok: false, code: 'timeout', error: 'The host did not answer in time.' };
+		const close = vi
+			.fn()
+			.mockReturnValueOnce(firstClose.promise)
+			.mockResolvedValueOnce(timeout)
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'close-tab', tabId } });
+		act$.mockImplementation((_peer, _agent, action) =>
+			action.kind === 'new-tab' ? creation.promise : close()
+		);
+		hydrateHost(['t1'], 'connected');
+		createPendingHostTabs(current());
+		const before = current();
+		useSessionStore.setState({ sessions: [closeTab(before, tabId)!.session] });
+		closeHostedTab(before, tabId);
+		hydrateHost(['t1', tabId], 'connected');
+		const stop = startHostedAgentSync();
+		try {
+			await vi.advanceTimersByTimeAsync(0);
+			expect(close).not.toHaveBeenCalled();
+			creation.resolve({ ok: true, result: { kind: 'new-tab', tabId } });
+			await vi.advanceTimersByTimeAsync(0);
+			expect(close).toHaveBeenCalledTimes(1);
+			firstClose.resolve(timeout);
+			await vi.advanceTimersByTimeAsync(PENDING_HOST_TAB_RETRY_MS - 1);
+			expect(close).toHaveBeenCalledTimes(1);
+			expect(current().aiTabs.some((tab) => tab.id === tabId)).toBe(false);
+			await vi.advanceTimersByTimeAsync(2);
+			expect(close).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(PENDING_HOST_TAB_RETRY_MS - 1);
+			expect(close).toHaveBeenCalledTimes(2);
+			await vi.advanceTimersByTimeAsync(2);
+			expect(close).toHaveBeenCalledTimes(3);
+			await vi.advanceTimersByTimeAsync(PENDING_HOST_TAB_RETRY_MS);
+			expect(close).toHaveBeenCalledTimes(3);
+			expect(__hostedTabBookSizesForTests().closesOwed).toBe(0);
+			expect(act$.mock.calls.filter(([, , action]) => action.kind === 'close-tab')).toEqual(
+				Array.from({ length: 3 }, () => [{ remoteId: 'r1' }, 'h1', { kind: 'close-tab', tabId }])
+			);
+		} finally {
+			stop();
+			vi.useRealTimers();
+		}
+	});
 
 	it.each(['host reports deletion', 'local row is removed'] as const)(
 		'forgets a close owed to a host tab when the %s',

@@ -67,7 +67,6 @@ export const useFederationStationStore = create<FederationStationState>()(() => 
 /** The exact SSH identity, undefined for ordinary label routing, or null for a conflicting alias. */
 export function linkedStationRemoteId(
 	pointer: LiftedToPointer,
-	ssh: Session['sessionSshRemoteConfig'],
 	links: readonly StationLink[] = useFederationStationStore.getState().links,
 	peers: readonly Pick<MirroredPeer, 'remoteId' | 'peerId'>[] = Object.values(
 		usePeerMirrorStore.getState().peers
@@ -75,9 +74,6 @@ export function linkedStationRemoteId(
 ): string | null | undefined {
 	const boundRemote = pointer.stationRemoteId ?? pointer.hostRemoteId;
 	if (boundRemote) return boundRemote;
-	const remoteId = ssh?.enabled ? ssh.remoteId : undefined;
-	if (remoteId)
-		return links.some((link) => link.linked && link.remoteId === remoteId) ? remoteId : undefined;
 	if (links.length === 0) return undefined;
 
 	const claims = new Set(
@@ -193,7 +189,7 @@ function reconcileStationMembers(): void {
 	for (const session of store.sessions) {
 		const pointer = readLiftedTo(session.liftedTo);
 		if (!pointer) continue;
-		const remoteId = linkedStationRemoteId(pointer, session.sessionSshRemoteConfig, links, reports);
+		const remoteId = linkedStationRemoteId(pointer, links, reports);
 		if (!remoteId) continue;
 		if (!pointer.stationRemoteId) {
 			const rows = manualRows.get(remoteId) ?? new Map<string, Session>();
@@ -243,13 +239,11 @@ function reconcileStationMembers(): void {
 			const pointer = readLiftedTo(existing.liftedTo);
 			if (!pointer || pointer.stationRemoteId) continue;
 			// Once the roster confirms a legacy match, remember the SSH ID across later renames.
-			const ssh = existing.sessionSshRemoteConfig;
-			const needsBinding = !pointer.hostRemoteId && !(ssh?.enabled && ssh.remoteId);
-			if (needsBinding || pointer.peer !== peer.peerId) {
+			if (!pointer.hostRemoteId || pointer.peer !== peer.peerId) {
 				pointerUpdates.set(existing.id, {
 					...pointer,
 					peer: peer.peerId,
-					...(needsBinding ? { hostRemoteId: remoteId } : {}),
+					hostRemoteId: remoteId,
 				});
 			}
 		}
