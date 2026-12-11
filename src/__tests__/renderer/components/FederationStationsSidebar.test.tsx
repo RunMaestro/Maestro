@@ -1,13 +1,5 @@
 import { useRef, type PropsWithChildren } from 'react';
-import {
-	act,
-	fireEvent,
-	render,
-	renderHook,
-	screen,
-	waitFor,
-	within,
-} from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
 	LinkStationModalHost,
@@ -143,6 +135,7 @@ afterEach(() => {
 	dispose?.();
 	dispose = undefined;
 	localStorage.clear();
+	vi.useRealTimers();
 });
 
 function renderStationSidebar() {
@@ -242,8 +235,12 @@ it('reaches and operates both controls on an empty station using the sidebar cur
 	const { empty, local, earlyLocal } = renderStationSidebar();
 	await act(async () => expect(linkFederationStation(empty.remoteId)).toBe(true));
 	const sidebar = screen.getByText(local.name).closest<HTMLElement>('[data-panel="left"]')!;
-	const header = screen.getByRole('button', { name: 'Lab, Connected' });
-	const unlink = screen.getByRole('button', { name: 'Unlink Station: Lab' });
+	const header = within(sidebar).getByLabelText('Lab, Connected');
+	const unlink = within(sidebar).getByLabelText('Unlink Station: Lab');
+	const mainInput = screen.getByLabelText('Main input');
+	vi.useFakeTimers({
+		toFake: ['setTimeout', 'clearTimeout', 'requestAnimationFrame', 'cancelAnimationFrame'],
+	});
 	const focusBeforeStation = () => {
 		useUIStore
 			.getState()
@@ -273,7 +270,8 @@ it('reaches and operates both controls on an empty station using the sidebar cur
 	press('ArrowDown');
 	expect(unlink).toHaveFocus();
 	press('Tab');
-	await waitFor(() => expect(screen.getByRole('textbox', { name: 'Main input' })).toHaveFocus());
+	act(() => vi.advanceTimersByTime(0));
+	expect(mainInput).toHaveFocus();
 	expect(useUIStore.getState().activeFocus).toBe('main');
 
 	act(focusBeforeStation);
@@ -284,7 +282,8 @@ it('reaches and operates both controls on an empty station using the sidebar cur
 	const confirm = within(screen.getByRole('dialog', { name: 'Confirm' })).getByRole('button', {
 		name: 'Confirm',
 	});
-	await waitFor(() => expect(confirm).toHaveFocus());
+	act(() => vi.advanceTimersToNextFrame());
+	expect(confirm).toHaveFocus();
 	press('Enter');
 	expect(unlink).not.toBeInTheDocument();
 	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
