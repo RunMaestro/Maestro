@@ -30,6 +30,7 @@ describe('useCueAutoDiscovery', () => {
 			...originalMaestro,
 			cue: {
 				...originalMaestro?.cue,
+				enable: vi.fn(async () => {}),
 				removeSession,
 				refreshSession: vi.fn(async (id: string, root: string) => {
 					registered.push(`${id} ${resolveHostProjectRoot(root, savedAgents, [], id)}`);
@@ -38,7 +39,7 @@ describe('useCueAutoDiscovery', () => {
 		} as typeof window.maestro;
 		registerSessionPersistenceFlush(async (latest) => {
 			await Promise.resolve();
-			savedAgents = latest ?? savedAgents;
+			savedAgents = latest ?? useSessionStore.getState().sessions;
 		});
 	});
 
@@ -71,6 +72,29 @@ describe('useCueAutoDiscovery', () => {
 
 		expect(registered).toEqual(['new /work/new']);
 		expect(logger.error).not.toHaveBeenCalled();
+	});
+
+	it('registers an agent created just before the startup scan', async () => {
+		useSessionStore.setState({ sessions: [], sessionsLoaded: true });
+		renderHook(() => useCueAutoDiscovery(FLAGS));
+		await changeAgents([agent('early', '/work/early')]);
+
+		await act(() => vi.advanceTimersByTimeAsync(1500));
+
+		expect(registered).toEqual(['early /work/early']);
+	});
+
+	it('registers an agent created just before Cue is switched on', async () => {
+		useSessionStore.setState({ sessions: [], sessionsLoaded: true });
+		const { rerender } = renderHook(({ flags }) => useCueAutoDiscovery(flags), {
+			initialProps: { flags: { maestroCue: false } as EncoreFeatureFlags },
+		});
+		await changeAgents([agent('new', '/work/new')]);
+
+		rerender({ flags: FLAGS });
+		await act(() => vi.advanceTimersByTimeAsync(0));
+
+		expect(registered).toEqual(['new /work/new']);
 	});
 
 	it('reads the new directory of an agent that just moved', async () => {

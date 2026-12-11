@@ -90,6 +90,8 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 					.filter((s) => Boolean(s.projectRoot))
 					.map((s) => ({ id: s.id, projectRoot: s.projectRoot! }));
 				if (targets.length === 0) return;
+				// An agent added or moved just before the scan may not be saved yet (see below).
+				await flushSessionPersistenceNow();
 				const CONCURRENCY = 4;
 				let cursor = 0;
 				const worker = async () => {
@@ -203,6 +205,7 @@ export function useCueAutoDiscovery(encoreFeatures: EncoreFeatureFlags, isLifecy
 				try {
 					if (!canRun()) return;
 					await window.maestro.cue.enable();
+					await flushSessionPersistenceNow();
 					if (!canRun()) return;
 					await Promise.all(
 						sessionsSnapshot.map((session) =>
