@@ -68,6 +68,7 @@ import { AutoRunProgressStats } from './AutoRun/AutoRunProgressStats';
 import { autoRunProgressPercent } from '../../shared/autorunProgress';
 import { describePendingDelegations } from '../../shared/autoRunDelegation';
 import { getSessionSshRemoteId } from '../utils/sessionHelpers';
+import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	MIRRORED_RUN_CONTROL_TITLE,
 	useIsMirroredBatchRun,
@@ -1000,9 +1001,10 @@ export const RightPanel = memo(
 													.join('\n')
 											: currentSessionBatchState.goalMode
 												? [
-														currentSessionBatchState.goalIteration
-															? `Iteration ${currentSessionBatchState.goalIteration}`
-															: undefined,
+														`Loop ${goalLoopInFlight(
+															currentSessionBatchState.goalIteration,
+															currentSessionBatchState.goalLoops?.maxIterations
+														)}`,
 														currentSessionBatchState.goalRationale || undefined,
 													]
 														.filter(Boolean)

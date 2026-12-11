@@ -114,7 +114,7 @@ export interface AutoRunState {
 	goalMode?: boolean;
 	goalProgress?: number; // 0-100 self-reported progress
 	goalRationale?: string; // One-line rationale for the latest progress report
-	goalIteration?: number; // 1-based iteration the goal loop is on
+	goalIteration?: number; // Goal loops finished so far (0 while the first loop runs)
 }
 
 /**
