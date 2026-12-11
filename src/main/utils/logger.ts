@@ -84,6 +84,7 @@ class Logger extends EventEmitter {
 	private logFilePath: string;
 	private logFileStream: fs.WriteStream | null = null;
 	private currentLogDate: string = '';
+	private lastRotateCheckMs = 0;
 	private consoleToStderr = false;
 	/** `console.log` as it was before `consoleJson()` took it over. */
 	private stdoutConsoleLog: ((...args: unknown[]) => void) | null = null;
@@ -396,8 +397,9 @@ class Logger extends EventEmitter {
 		if (entry.data !== undefined) entry.data = toLoggableData(entry.data);
 		this.logs.push(entry);
 
-		// Keep only the last maxLogs entries
-		if (this.logs.length > this.maxLogs) {
+		// Keep only the last maxLogs entries (amortized trim to avoid O(N) copy per log line)
+		const trimThreshold = this.maxLogs + Math.max(100, this.maxLogs >> 2);
+		if (this.logs.length > trimThreshold) {
 			this.logs = this.logs.slice(-this.maxLogs);
 		}
 
@@ -409,8 +411,9 @@ class Logger extends EventEmitter {
 		const prefix = `[${timestamp}] [${entry.level.toUpperCase()}]${entry.context ? ` [${entry.context}]` : ''}`;
 		const message = `${prefix} ${entry.message}`;
 
-		// Check if we need to rotate to a new day's log file
-		if (this.fileLogEnabled) {
+		// Check if we need to rotate to a new day's log file (throttled to every 30s)
+		if (this.fileLogEnabled && entry.timestamp - this.lastRotateCheckMs >= 30_000) {
+			this.lastRotateCheckMs = entry.timestamp;
 			this.rotateIfNeeded();
 		}
 
@@ -547,7 +550,8 @@ class Logger extends EventEmitter {
 	}
 
 	getLogs(filter?: { level?: MainLogLevel; context?: string; limit?: number }): SystemLogEntry[] {
-		let filtered = [...this.logs];
+		let filtered =
+			this.logs.length > this.maxLogs ? this.logs.slice(-this.maxLogs) : [...this.logs];
 
 		if (filter?.level) {
 			const minPriority = this.levelPriority[filter.level];

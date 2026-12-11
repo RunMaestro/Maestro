@@ -116,7 +116,7 @@ import { AgentDetector } from '../../agents';
 import { groomContext, GroomingAgentError } from '../../utils/context-groomer';
 import { createSshRemoteStoreAdapter } from '../../utils/ssh-remote-resolver';
 import { getSessionsStore, getSettingsStore, getAgentConfigsStore } from '../../stores';
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../../shared/uuid';
 import { captureException } from '../../utils/sentry';
 import { cheapTurnSettings } from '../../../shared/modelTiers';
 import type { AgentErrorType, ToolType } from '../../../shared/types';

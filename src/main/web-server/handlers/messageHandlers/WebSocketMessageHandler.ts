@@ -43,6 +43,7 @@ import { HOST_CAPABILITIES } from '../../../../shared/maestro-lib/client/types';
 import { app } from 'electron';
 import { newTabAdmission } from './tabs';
 import { logger } from '../../../utils/logger';
+import { handleBridgeInvoke as dispatchBridgeInvoke } from '../bridgeHandlers';
 import { captureException } from '../../../utils/sentry';
 import { getCommitHash } from '../../../utils/build-info';
 import { LOG_CONTEXT } from './shared';
@@ -437,8 +438,8 @@ export class WebSocketMessageHandler {
 	 * @param message - The parsed message from the client
 	 */
 	handleMessage(client: WebClient, message: WebClientMessage): void {
-		// Log all incoming messages for debugging
-		logger.info(
+		// Keep per-frame WebSocket traffic at debug level to avoid saturating the log buffer/disk.
+		logger.debug(
 			`[Web] handleWebClientMessage: type=${message.type}, clientId=${client.id}`,
 			LOG_CONTEXT
 		);
@@ -1489,10 +1490,9 @@ export class WebSocketMessageHandler {
 	 * backs the web-desktop bundle, the default browser interface.
 	 */
 	private async handleBridgeInvoke(client: WebClient, message: WebClientMessage): Promise<void> {
-		const { handleBridgeInvoke } = await import('../bridgeHandlers');
-		await handleBridgeInvoke(
+		await dispatchBridgeInvoke(
 			client,
-			message as unknown as Parameters<typeof handleBridgeInvoke>[1],
+			message as unknown as Parameters<typeof dispatchBridgeInvoke>[1],
 			(c, payload) => {
 				sendBounded(c.socket, JSON.stringify(payload), undefined, true);
 			}

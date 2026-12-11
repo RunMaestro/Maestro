@@ -5,6 +5,7 @@ import {
 import { notifyToast } from '../stores/notificationStore';
 import { probeSessionAiProcesses } from './process';
 import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { isWebDesktop } from '../utils/runtimeContext';
 import { canonicalJson } from '../../shared/canonicalJson';
 import { limitationsNeedingAcceptance } from '../../shared/maestro-lib/translation/limitations';
 import {
@@ -109,7 +110,11 @@ async function applyReport(agentId: string, report: TranslationReport): Promise<
 	if (!report.success || report.result?.state !== 'committed' || !report.plan) return;
 	const result = report.result;
 	// The host resolves the destination account, config and binding. Never infer them in the renderer.
-	const stored = (await window.maestro.sessions.getAll()).find((s: any) => s.id === agentId) as any;
+	// On web-desktop/Lite, use getBootstrap() so we don't download full multi-MB transcripts just to read metadata.
+	const allStored = isWebDesktop()
+		? await window.maestro.sessions.getBootstrap()
+		: await window.maestro.sessions.getAll();
+	const stored = allStored.find((s: any) => s.id === agentId) as any;
 	updateSessionWith(agentId, (s) => {
 		// The lifecycle push can reach this renderer before the IPC reply.
 		const committed = commitTranslationSession(

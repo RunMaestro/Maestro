@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import { mergeSessionPersistenceChanges } from '../../shared/sessionPersistenceMerge';
+import {
+	buildSparseSessionDeltaPair,
+	hasRemotePersistedDiff,
+	mergeSessionPersistenceChanges,
+} from '../../shared/sessionPersistenceMerge';
 
 describe('observed session changes', () => {
 	it('does not mint host release evidence from renderer additions or saves without a baseline', () => {
@@ -499,5 +503,68 @@ describe('queue recovery generations', () => {
 				true
 			).executionQueue
 		).toEqual([]);
+	});
+});
+
+describe('sparse delta pairs and remote diff detection', () => {
+	it('builds minimal sparse delta pairs that merge identically to full records (including deletions)', () => {
+		const prev = {
+			id: 's1',
+			name: 'Before',
+			groupId: 'g1',
+			aiTabs: [{ id: 't1', name: 'Tab 1', logs: [] }],
+			workLog: [{ id: 'w1', summary: 'heavy' }],
+			deferredContent: { tabIds: ['t1'], commands: true },
+		};
+		const next = {
+			id: 's1',
+			name: 'After',
+			aiTabs: [{ id: 't1', name: 'Tab 1', logs: [] }],
+			workLog: [{ id: 'w1', summary: 'heavy' }],
+			deferredContent: { tabIds: ['t1'], commands: true },
+		};
+		const sparse = buildSparseSessionDeltaPair(next, prev);
+		expect(sparse).toEqual({
+			update: { id: 's1', name: 'After' },
+			baseline: { id: 's1', name: 'Before', groupId: 'g1' },
+		});
+		const stored = { ...prev, activeTabId: 'client-local-tab' };
+		const mergedSparse = mergeSessionPersistenceChanges(
+			sparse!.update,
+			stored,
+			sparse!.baseline,
+			true,
+			true
+		);
+		const mergedFull = mergeSessionPersistenceChanges(next, stored, prev, true, true);
+		expect(mergedSparse).toEqual(mergedFull);
+		expect(mergedSparse.name).toBe('After');
+		expect('groupId' in mergedSparse).toBe(false);
+		expect(mergedSparse.aiTabs).toBe(stored.aiTabs);
+		expect(buildSparseSessionDeltaPair(prev, { ...prev })).toBeNull();
+	});
+
+	it('ignores client-local fields and deferredContent in hasRemotePersistedDiff', () => {
+		const base = {
+			id: 's1',
+			name: 'Agent',
+			activeTabId: 't1',
+			inputMode: 'ai',
+			terminalDraftInput: '',
+			deferredContent: { tabIds: ['t1'], commands: true },
+		};
+		expect(
+			hasRemotePersistedDiff(
+				{
+					...base,
+					activeTabId: 't2',
+					inputMode: 'terminal',
+					terminalDraftInput: 'ls',
+					deferredContent: undefined,
+				},
+				base
+			)
+		).toBe(false);
+		expect(hasRemotePersistedDiff({ ...base, name: 'Renamed' }, base)).toBe(true);
 	});
 });

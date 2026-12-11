@@ -315,6 +315,10 @@ function Updates({ theme }: SettingsSectionProps) {
 			theme={theme}
 			checkForUpdatesOnStartup={settings.checkForUpdatesOnStartup}
 			setCheckForUpdatesOnStartup={settings.setCheckForUpdatesOnStartup}
+			autoInstallUpdates={settings.autoInstallUpdates}
+			setAutoInstallUpdates={settings.setAutoInstallUpdates}
+			autoInstallUpdatesMaxWaitHours={settings.autoInstallUpdatesMaxWaitHours}
+			setAutoInstallUpdatesMaxWaitHours={settings.setAutoInstallUpdatesMaxWaitHours}
 			enableBetaUpdates={settings.enableBetaUpdates}
 			setEnableBetaUpdates={settings.setEnableBetaUpdates}
 			harnessRuleUpdates={settings.harnessRuleUpdates}
@@ -436,7 +440,12 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	},
 	{
 		key: 'updates',
-		settingIds: ['general-updates', 'general-beta-updates', 'general-harness-rule-updates'],
+		settingIds: [
+			'general-updates',
+			'general-auto-install-updates',
+			'general-beta-updates',
+			'general-harness-rule-updates',
+		],
 		Component: Updates,
 	},
 	{

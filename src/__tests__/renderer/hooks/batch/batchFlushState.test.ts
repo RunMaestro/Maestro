@@ -9,6 +9,7 @@ const makeFlushState = (overrides: Partial<AutoRunFlushState> = {}): AutoRunFlus
 	statsAutoRunId: 'stats-1',
 	sessionName: 'demo',
 	projectPath: '/repo',
+	carriedElapsedMs: 0,
 	getCompletedTasks: () => 0,
 	getTotalTasks: () => 0,
 	getInputTokens: () => 0,

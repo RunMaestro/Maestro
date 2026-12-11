@@ -41,6 +41,7 @@ import { requestSteerSend } from '../../services/chatSteering';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { canOpenComputerHistory } from '../../utils/computerHistoryAvailability';
 import { noteDesktopAiTabSelection } from '../../utils/desktopTabSelectionSync';
+import { toggleChatRawTextMode } from '../../services/chatRawTextMode';
 
 /**
  * Open the floating media player on whatever it should be showing.
@@ -1253,7 +1254,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				if (!isInAutoRunPanel) {
 					e.preventDefault();
 					// Toggle chat raw text mode (not file preview edit mode)
-					ctx.setChatRawTextMode(!ctx.chatRawTextMode);
+					toggleChatRawTextMode();
 					trackShortcut('toggleChatRawText');
 				}
 			} else if (ctx.isShortcut(e, 'openBatchRunner')) {

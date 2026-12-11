@@ -4210,11 +4210,12 @@ maestro-cli computer-history query --since 30m --kind text --grep "invoice"
 
 Apps used in a time range, by foreground time and event count
 
-| Option           | Description                    | Default |
-| ---------------- | ------------------------------ | ------- |
-| `--since <time>` | Start (default 1d)             | -       |
-| `--until <time>` | End (default now)              | -       |
-| `--json`         | Output as JSON (for scripting) | -       |
+| Option           | Description                                                 | Default |
+| ---------------- | ----------------------------------------------------------- | ------- |
+| `--since <time>` | Start (default 1d)                                          | -       |
+| `--until <time>` | End (default now)                                           | -       |
+| `--by-window`    | One entry per 15-minute window, newest first, with its apps | -       |
+| `--json`         | Output as JSON (for scripting)                              | -       |
 
 ```bash
 maestro-cli computer-history apps --since 1d

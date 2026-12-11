@@ -17,6 +17,7 @@ import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import {
 	addAiTabToUnifiedHistory,
 	aiTabFocusFields,
@@ -389,12 +390,20 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 		thinkingStartTime: tab.thinkingStartTime,
 		hasUnread: tab.hasUnread,
 	}));
-	window.maestro.web.broadcastTabsChange(
-		session.id,
-		tabsForBroadcast,
-		session.activeTabId || session.aiTabs[0]?.id || '',
-		activeTabChanged
-	);
+	void Promise.resolve(
+		window.maestro.web.broadcastTabsChange(
+			session.id,
+			tabsForBroadcast,
+			session.activeTabId || session.aiTabs[0]?.id || '',
+			activeTabChanged
+		)
+	).catch((error) => {
+		if (!isExpectedBridgeError(error)) {
+			captureException(error, {
+				extra: { operation: 'web:broadcastTabsChange', sessionId: session.id },
+			});
+		}
+	});
 }
 
 /**
@@ -428,7 +437,15 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	// Broadcast active session change to web clients
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
-			window.maestro.live.broadcastActiveSession(activeSessionId);
+			void Promise.resolve(window.maestro.live.broadcastActiveSession(activeSessionId)).catch(
+				(error) => {
+					if (!isExpectedBridgeError(error)) {
+						captureException(error, {
+							extra: { operation: 'live:broadcastActiveSession', sessionId: activeSessionId },
+						});
+					}
+				}
+			);
 		}
 	}, [activeSessionId, isLiveMode]);
 
@@ -3342,13 +3359,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// This bypasses the debounced persistence which resets state to 'idle' before saving
 				const prevState = prevSessionStatesRef.current.get(session.id);
 				if (prevState !== session.state) {
-					window.maestro.web.broadcastSessionState(session.id, session.state, {
-						name: session.name,
-						toolType: session.toolType,
-						inputMode: session.inputMode,
-						cwd: session.cwd,
+					const sentState = session.state;
+					prevSessionStatesRef.current.set(session.id, sentState);
+					void Promise.resolve(
+						window.maestro.web.broadcastSessionState(session.id, sentState, {
+							name: session.name,
+							toolType: session.toolType,
+							inputMode: session.inputMode,
+							cwd: session.cwd,
+						})
+					).catch((error) => {
+						if (prevSessionStatesRef.current.get(session.id) === sentState) {
+							prevSessionStatesRef.current.delete(session.id);
+						}
+						if (!isExpectedBridgeError(error)) {
+							captureException(error, {
+								extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
+							});
+						}
 					});
-					prevSessionStatesRef.current.set(session.id, session.state);
 				}
 
 				const activeTabChanged = consumeDesktopAiTabSelection(

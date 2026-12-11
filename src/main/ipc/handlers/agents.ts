@@ -39,7 +39,7 @@ import {
 	resolveAgentAccountKey,
 } from '../../../shared/providerProfiles';
 import {
-	probeClaudeSlashCommands,
+	probeClaudeSlashCommandsCached,
 	probeClaudeSlashCommandsRemoteCached,
 } from '../../agents/claude-slash-command-probe';
 import { logger } from '../../utils/logger';
@@ -2373,7 +2373,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					// Probed in the environment a turn gets (the shell vars too); the skill
 					// descriptions below read the same account's config dir.
 					const env = buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}));
-					const names = await probeClaudeSlashCommands(commandPath, cwd, env);
+					const names = await probeClaudeSlashCommandsCached(commandPath, cwd, env);
 					if (!names) return null;
 					logger.info(`Discovered ${names.length} slash commands for ${agentId}`, LOG_CONTEXT);
 					// Description enrichment is best-effort: a permission/IO

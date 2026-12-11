@@ -23,6 +23,11 @@ import {
 	consumeDesktopAiTabSelection,
 } from '../../../renderer/utils/desktopTabSelectionSync';
 
+vi.mock('../../../renderer/services/chatRawTextMode', () => ({
+	toggleChatRawTextMode: vi.fn(),
+}));
+import { toggleChatRawTextMode } from '../../../renderer/services/chatRawTextMode';
+
 // Cmd+Shift+J delegates to the shared tile action. Mocked so the test asserts the
 // wiring rather than re-running the layout transform (covered in tileNewTab.test).
 const { mockTileNewTabInSession } = vi.hoisted(() => ({ mockTileNewTabInSession: vi.fn() }));
@@ -3137,12 +3142,10 @@ describe('useMainKeyboardHandler', () => {
 	describe('chat raw-text toggle (toggleChatRawText)', () => {
 		it('does not toggle chatRawTextMode on toggleMarkdownMode (Cmd+E stays off the chat)', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleMarkdownMode',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: null,
@@ -3156,17 +3159,15 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).not.toHaveBeenCalled();
+			expect(toggleChatRawTextMode).not.toHaveBeenCalled();
 		});
 
 		it('should toggle chatRawTextMode when on AI tab with no file tab', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: null,
@@ -3188,17 +3189,15 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 		});
 
 		it('should toggle chatRawTextMode even when a file tab exists in the session', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: true,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: null,
@@ -3223,7 +3222,7 @@ describe('useMainKeyboardHandler', () => {
 
 			// Should still toggle - FilePreview handles its own Cmd+E with stopPropagation
 			// when focused, so if the event reaches the main handler, toggle chat mode
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(false);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 		});
 
 		// With nothing focused, the Auto Run panel's own Cmd+E handler (on its
@@ -3231,12 +3230,10 @@ describe('useMainKeyboardHandler', () => {
 		// window handler stand down too: that left the chord answering to nobody.
 		it('toggles when nothing is focused even if the right panel was last on Auto Run', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'right',
 				activeRightTab: 'autorun',
 				activeBatchRunState: null,
@@ -3258,19 +3255,17 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 		});
 
 		// The Auto Run lock guards the Auto Run DOCUMENT editor. The chat transcript
 		// has nothing to do with it, so a running playbook must not kill Cmd+E there.
 		it('toggles while Auto Run is running without a worktree', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: { isRunning: true, worktreeActive: false },
@@ -3292,17 +3287,15 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 		});
 
 		it('should toggle even when a modal layer is open (Cmd+E passes through modals)', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: null,
@@ -3326,17 +3319,15 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 		});
 
 		it('should toggle when only overlay layers are open (Cmd+E passes through overlays)', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: true,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: null,
@@ -3360,7 +3351,7 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(false);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 		});
 
 		// The old guard read `activeElement?.closest(...) !== null`, which is
@@ -3368,15 +3359,13 @@ describe('useMainKeyboardHandler', () => {
 		// document claimed the caret was in Auto Run and swallowed the toggle.
 		it('toggles when nothing at all is focused', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 			const activeElement = vi
 				.spyOn(document, 'activeElement', 'get')
 				.mockReturnValue(null as unknown as Element);
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'main',
 				activeRightTab: 'files',
 				activeBatchRunState: null,
@@ -3390,7 +3379,7 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 			activeElement.mockRestore();
 		});
 
@@ -3399,15 +3388,13 @@ describe('useMainKeyboardHandler', () => {
 		// not disable the toggle.
 		it('toggles when the caret is in the chat but the right panel is parked on Auto Run', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 			const composer = document.createElement('textarea');
 			document.body.appendChild(composer);
 			const activeElement = vi.spyOn(document, 'activeElement', 'get').mockReturnValue(composer);
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				activeFocus: 'right',
 				activeRightTab: 'autorun',
 				activeBatchRunState: null,
@@ -3421,7 +3408,7 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).toHaveBeenCalledWith(true);
+			expect(toggleChatRawTextMode).toHaveBeenCalledTimes(1);
 			activeElement.mockRestore();
 			composer.remove();
 		});
@@ -3429,7 +3416,7 @@ describe('useMainKeyboardHandler', () => {
 		// The guard still has to do its job: the Auto Run editor owns Cmd+E.
 		it('does not toggle when the caret really is inside the Auto Run panel', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
-			const mockSetChatRawTextMode = vi.fn();
+			vi.mocked(toggleChatRawTextMode).mockClear();
 			const panel = document.createElement('div');
 			panel.setAttribute('data-tour', 'autorun-panel');
 			const editor = document.createElement('textarea');
@@ -3439,8 +3426,6 @@ describe('useMainKeyboardHandler', () => {
 
 			result.current.keyboardHandlerRef.current = createMockContext({
 				isShortcut: (_e: KeyboardEvent, id: string) => id === 'toggleChatRawText',
-				chatRawTextMode: false,
-				setChatRawTextMode: mockSetChatRawTextMode,
 				// Deliberately the opposite of the DOM, to prove the DOM decides.
 				activeFocus: 'main',
 				activeRightTab: 'files',
@@ -3455,7 +3440,7 @@ describe('useMainKeyboardHandler', () => {
 				);
 			});
 
-			expect(mockSetChatRawTextMode).not.toHaveBeenCalled();
+			expect(toggleChatRawTextMode).not.toHaveBeenCalled();
 			activeElement.mockRestore();
 			panel.remove();
 		});

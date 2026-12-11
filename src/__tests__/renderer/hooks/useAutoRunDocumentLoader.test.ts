@@ -1575,5 +1575,43 @@ describe('useAutoRunDocumentLoader', () => {
 				expect(mockListDocs).toHaveBeenCalledWith('/new/path', undefined);
 			});
 		});
+
+		it('swallows expected BRIDGE_RECONNECTING rejections when switching sessions mid-reconnect', async () => {
+			mockListDocs.mockRejectedValue(
+				new BridgeTransportError(
+					'Not submitted: reconnecting to the host.',
+					'BRIDGE_RECONNECTING',
+					'not-sent',
+					'autorun:listDocs'
+				)
+			);
+
+			const unhandled: unknown[] = [];
+			const onUnhandled = (reason: unknown) => unhandled.push(reason);
+			process.on('unhandledRejection', onUnhandled);
+
+			const session = createMockSession({
+				id: 'session-reconnect',
+				autoRunFolderPath: '/docs',
+			});
+			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-reconnect' });
+
+			try {
+				renderHook(() => useAutoRunDocumentLoader());
+
+				await waitFor(() => {
+					expect(mockListDocs).toHaveBeenCalledWith('/docs', undefined);
+					expect(useBatchStore.getState().isLoadingDocuments).toBe(false);
+				});
+
+				await act(async () => {
+					await Promise.resolve();
+				});
+				expect(unhandled).toEqual([]);
+				expect(captureException).not.toHaveBeenCalled();
+			} finally {
+				process.off('unhandledRejection', onUnhandled);
+			}
+		});
 	});
 });

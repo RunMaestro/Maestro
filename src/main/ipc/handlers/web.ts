@@ -63,6 +63,11 @@ export interface WebHandlerDependencies {
 	tunnelManager?: Pick<typeof tunnelManager, 'start' | 'stop' | 'getStatus'>;
 }
 
+export interface EnsureCliServerDependencies extends WebHandlerDependencies {
+	/** Optional shutdown predicate so fast-quit aborts in-flight CLI server boot. */
+	isShuttingDown?: () => boolean;
+}
+
 /**
  * Write the CLI discovery file for the currently-running server so the CLI
  * can locate it. Centralized so `ensureCliServer` and `live:startServer`
@@ -111,10 +116,11 @@ const ENSURE_CLI_MAX_ATTEMPTS = 3;
  * before we got here, leaving the CLI unable to connect until the user
  * manually toggled Live Mode.
  */
-export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boolean> {
+export async function ensureCliServer(deps: EnsureCliServerDependencies): Promise<boolean> {
 	const { getWebServer, setWebServer, createWebServer } = deps;
 
 	for (let attempt = 1; attempt <= ENSURE_CLI_MAX_ATTEMPTS; attempt++) {
+		if (deps.isShuttingDown?.()) return false;
 		try {
 			let webServer = getWebServer();
 
@@ -127,12 +133,19 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 			if (!webServer.isActive()) {
 				logger.info(`Starting CLI server (attempt ${attempt})`, 'CliServer');
 				const { port, token } = await webServer.start();
+				if (deps.isShuttingDown?.()) {
+					await webServer.stop().catch(() => {});
+					setWebServer(null);
+					return false;
+				}
 				logger.info(`CLI server running on port ${port}`, 'CliServer');
 				refreshCliDiscoveryFile(port, token);
 			} else {
+				if (deps.isShuttingDown?.()) return false;
 				refreshCliDiscoveryFile(webServer.getPort(), webServer.getSecurityToken());
 			}
 
+			if (deps.isShuttingDown?.()) return false;
 			if (discoveryFileMatches(webServer.getPort(), webServer.getSecurityToken())) {
 				if (attempt > 1) {
 					logger.info(`CLI discovery file confirmed after ${attempt} attempt(s)`, 'CliServer');
@@ -145,6 +158,7 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 				'CliServer'
 			);
 		} catch (error: any) {
+			if (deps.isShuttingDown?.()) return false;
 			logger.error(
 				`Failed to start CLI server (attempt ${attempt}): ${error?.message ?? error}`,
 				'CliServer'
@@ -163,6 +177,7 @@ export async function ensureCliServer(deps: WebHandlerDependencies): Promise<boo
 		}
 
 		if (attempt < ENSURE_CLI_MAX_ATTEMPTS) {
+			if (deps.isShuttingDown?.()) return false;
 			await new Promise((resolve) => setTimeout(resolve, 250 * attempt));
 		}
 	}

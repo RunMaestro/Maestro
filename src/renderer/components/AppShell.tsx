@@ -6,7 +6,8 @@
  * stay in App.tsx and are passed in as slots.
  */
 
-import React, { useEffect, type ComponentProps, type ReactNode } from 'react';
+import React, { lazy, useEffect, type ComponentProps, type ReactNode } from 'react';
+import { LazyBoundary } from './LazyBoundary';
 import { shouldShowAppTitleStrip } from '../utils/appTitleStrip';
 import { SessionList } from './SessionList';
 import { RightPanel, type RightPanelHandle } from './RightPanel';
@@ -30,8 +31,10 @@ import { ContextTimelinePanel } from './ContextTimelinePanel';
 import { PermissionPrompt } from './PermissionPrompt';
 import { HarnessInteractionPrompt } from './HarnessInteractionPrompt';
 import { StatsIndexingHost } from './StatsIndexing/StatsIndexingHost';
-import { CadenzaLayer } from './Cadenza';
-import { ConcertoStageModal } from './Concerto/ConcertoStageModal';
+const CadenzaLayer = lazy(() => import('./Cadenza').then((m) => ({ default: m.CadenzaLayer })));
+const ConcertoStageModal = lazy(() =>
+	import('./Concerto/ConcertoStageModal').then((m) => ({ default: m.ConcertoStageModal }))
+);
 import { VoiceHud } from './ACappella';
 import { useCadenzaStore } from '../stores/cadenzaStore';
 import { useMovementStore } from '../stores/movementStore';
@@ -362,8 +365,12 @@ export function AppShell({
 			    MOUNTED while hidden so an interactive panel keeps its state. */}
 			{concertoEnabled && (
 				<>
-					<CadenzaLayer theme={theme} />
-					<ConcertoStageModal theme={theme} />
+					<LazyBoundary>
+						<CadenzaLayer theme={theme} />
+					</LazyBoundary>
+					<LazyBoundary>
+						<ConcertoStageModal theme={theme} />
+					</LazyBoundary>
 				</>
 			)}
 		</div>

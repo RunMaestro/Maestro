@@ -58,6 +58,7 @@ import { ResizeHandles } from '../ui/ResizeHandles';
 import { useDebouncedCallback } from '../../hooks/utils';
 import {
 	buildGraphData,
+	loadGraphCollection,
 	ProgressData,
 	GraphNodeData,
 	CachedExternalData,
@@ -84,6 +85,7 @@ import {
 	SPACING_SCALE_STEP,
 } from './mindMapLayouts';
 import {
+	canvasMaxDepth,
 	formatNeighborDepth,
 	NEIGHBOR_DEPTH_ALL,
 	NEIGHBOR_DEPTH_MAX,
@@ -405,6 +407,14 @@ export function DocumentGraphView({
 
 	// Track whether data has been loaded
 	const hasLoadedDataRef = useRef(false);
+	// The collection document whose `graph-layout` / `graph-depth` already
+	// seeded this open. Those are starting points, not settings: once applied,
+	// a rebuild (file change, preview limit) must not undo what the user picked.
+	const collectionSeededForRef = useRef<string | null>(null);
+	// The center the in-flight build was asked for, read by the streaming
+	// handler. Differs from `focusFilePath` when a collection document hands
+	// the center to its `graph-focus` (or to the builder's auto-pick).
+	const buildFocusRef = useRef(focusFilePath);
 	const prevRootPathRef = useRef(rootPath);
 
 	// Focus file tracking - activeFocusFile is the current center of the mind map
@@ -641,7 +651,7 @@ export function DocumentGraphView({
 				setAllNodesWithExternal(newMindMapNodes);
 				setAllLinksWithExternal(newMindMapLinks);
 				setLoadedDocuments(update.loadedDocuments);
-				setActiveFocusFile(focusFilePath);
+				setActiveFocusFile(buildFocusRef.current);
 				setLoading(false);
 				setExpandingGraph(true);
 				setExpandProgress({ depth: 0, loaded: update.loadedDocuments });
@@ -660,7 +670,7 @@ export function DocumentGraphView({
 			setLoadedDocuments(update.loadedDocuments);
 			setExpandProgress({ depth: update.currentDepth, loaded: update.loadedDocuments });
 		},
-		[previewCharLimit, focusFilePath]
+		[previewCharLimit]
 	);
 
 	/**
@@ -695,12 +705,47 @@ export function DocumentGraphView({
 					sshRemoteId: !!sshRemoteId,
 				});
 
+				// One document opened on its own may be a collection document that
+				// asks to be graphed as a scope (see graphCollection.ts). "On its
+				// own" is the focus graph, or a scope of exactly one file, which is
+				// how `maestro-cli open-graph <file>` arrives. A wider scope wins.
+				const singleDocument =
+					scopeDirectory !== undefined
+						? null
+						: scopeFiles?.length
+							? scopeFiles.length === 1
+								? scopeFiles[0]
+								: null
+							: focusFilePath;
+				const collection = singleDocument
+					? await loadGraphCollection(rootPath, singleDocument, fileOpRemoteId(sshRemoteId))
+					: null;
+				// `neighborDepth` in this closure predates the seed below, so the
+				// build reads the seeded depth directly.
+				let buildDepth = neighborDepth;
+				if (collection && collectionSeededForRef.current !== singleDocument) {
+					collectionSeededForRef.current = singleDocument;
+					// Local state only: the per-agent layout and depth preferences
+					// stay as they were.
+					const { layout, depth } = collection.directives;
+					if (layout) setLayoutType(layout);
+					if (depth !== undefined) {
+						setNeighborDepth(depth);
+						buildDepth = depth;
+					}
+				}
+				const collectionScope = collection?.scopeFiles;
+				const buildFocus = collectionScope ? (collection?.focusFile ?? '') : focusFilePath;
+				buildFocusRef.current = buildFocus;
+
 				const graphData = await buildGraphData({
 					rootPath,
-					focusFile: focusFilePath,
-					scopeFiles,
-					scopeDirectory,
-					maxDepth: neighborDepth > 0 ? neighborDepth : 10, // Use large depth for "all"
+					// In collection scope the collection document is not drawn, so it
+					// cannot be the center: take `graph-focus`, or '' to auto-pick.
+					focusFile: buildFocus,
+					scopeFiles: collectionScope ?? scopeFiles,
+					scopeDirectory: collectionScope ? undefined : scopeDirectory,
+					maxDepth: buildDepth > 0 ? buildDepth : 10, // Use large depth for "all"
 					maxNodes: resetPagination ? defaultMaxNodes : maxNodes,
 					onProgress: handleProgress,
 					onPartialUpdate: handlePartialUpdate,
@@ -790,7 +835,7 @@ export function DocumentGraphView({
 				// have auto-picked the highest-degree file, and keeping the
 				// requested (possibly empty) path here renders an empty graph on
 				// top of a perfectly good node set.
-				setActiveFocusFile(graphData.centerFile || focusFilePath);
+				setActiveFocusFile(graphData.centerFile || buildFocus);
 				setOrphanFiles(graphData.orphanFiles);
 
 				// Streaming BFS is done - clear the in-flight badge.
@@ -2245,7 +2290,7 @@ export function DocumentGraphView({
 							theme={theme}
 							width={graphDimensions.width}
 							height={graphDimensions.height}
-							maxDepth={neighborDepth || 2}
+							maxDepth={canvasMaxDepth(neighborDepth, nodes.length)}
 							showExternalLinks={includeExternalLinks}
 							showOrphans={showOrphans}
 							selectedNodeId={selectedNodeId}

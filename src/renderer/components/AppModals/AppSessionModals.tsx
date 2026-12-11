@@ -1,13 +1,31 @@
-import { memo } from 'react';
+import { lazy, memo } from 'react';
+import { LazyBoundary } from '../LazyBoundary';
 import type { AdditionalDirectory, ModalSaveOutcome, Theme, Session } from '../../types';
 
-// Session Management Modal Components
-import { NewInstanceModal, EditAgentModal } from '../NewInstanceModal';
-import { NewAgentChoiceModal } from '../NewAgentChoiceModal';
-import { RenameSessionModal } from '../RenameSessionModal';
-import { RenameTabModal } from '../RenameTabModal';
-import { TerminalTabRenameModal } from '../TerminalTabRenameModal';
-import { TerminalStartupCommandModal } from '../TerminalStartupCommandModal';
+// Lazy-loaded Session Management Modal Components (never open at cold start)
+const NewInstanceModal = lazy(() =>
+	import('../NewInstanceModal').then((m) => ({ default: m.NewInstanceModal }))
+);
+const EditAgentModal = lazy(() =>
+	import('../NewInstanceModal').then((m) => ({ default: m.EditAgentModal }))
+);
+const NewAgentChoiceModal = lazy(() =>
+	import('../NewAgentChoiceModal').then((m) => ({ default: m.NewAgentChoiceModal }))
+);
+const RenameSessionModal = lazy(() =>
+	import('../RenameSessionModal').then((m) => ({ default: m.RenameSessionModal }))
+);
+const RenameTabModal = lazy(() =>
+	import('../RenameTabModal').then((m) => ({ default: m.RenameTabModal }))
+);
+const TerminalTabRenameModal = lazy(() =>
+	import('../TerminalTabRenameModal').then((m) => ({ default: m.TerminalTabRenameModal }))
+);
+const TerminalStartupCommandModal = lazy(() =>
+	import('../TerminalStartupCommandModal').then((m) => ({
+		default: m.TerminalStartupCommandModal,
+	}))
+);
 import { getTerminalTabDisplayName } from '../../utils/terminalTabHelpers';
 import { useModalStore, selectModalOpen, selectModalData } from '../../stores/modalStore';
 import { useTabStore } from '../../stores/tabStore';
@@ -176,110 +194,126 @@ export const AppSessionModals = memo(function AppSessionModals({
 		<>
 			{/* --- NEW AGENT CHOICE MODAL --- */}
 			{newAgentChoiceOpen && (
-				<NewAgentChoiceModal
-					theme={theme}
-					onClose={closeNewAgentChoice}
-					onManualSetup={onOpenManualSetup}
-					onWizardSetup={onOpenWizardSetup}
-					wizardAvailable={wizardAvailable}
-				/>
+				<LazyBoundary>
+					<NewAgentChoiceModal
+						theme={theme}
+						onClose={closeNewAgentChoice}
+						onManualSetup={onOpenManualSetup}
+						onWizardSetup={onOpenWizardSetup}
+						wizardAvailable={wizardAvailable}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- NEW INSTANCE MODAL --- */}
 			{newInstanceModalOpen && (
-				<NewInstanceModal
-					isOpen={newInstanceModalOpen}
-					onClose={onCloseNewInstanceModal}
-					onCreate={onCreateSession}
-					theme={theme}
-					existingSessions={existingSessions}
-					sourceSession={sourceSession}
-					presetGroupId={newInstancePresetGroupId}
-					presetWorkingDir={newInstancePresetWorkingDir}
-					presetSshRemoteId={newInstancePresetSshRemoteId}
-				/>
+				<LazyBoundary>
+					<NewInstanceModal
+						isOpen={newInstanceModalOpen}
+						onClose={onCloseNewInstanceModal}
+						onCreate={onCreateSession}
+						theme={theme}
+						existingSessions={existingSessions}
+						sourceSession={sourceSession}
+						presetGroupId={newInstancePresetGroupId}
+						presetWorkingDir={newInstancePresetWorkingDir}
+						presetSshRemoteId={newInstancePresetSshRemoteId}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- EDIT AGENT MODAL --- */}
 			{editAgentModalOpen && (
-				<EditAgentModal
-					isOpen={editAgentModalOpen}
-					onClose={onCloseEditAgentModal}
-					onSave={onSaveEditAgent}
-					theme={theme}
-					session={editAgentSession}
-					existingSessions={existingSessions}
-				/>
+				<LazyBoundary>
+					<EditAgentModal
+						isOpen={editAgentModalOpen}
+						onClose={onCloseEditAgentModal}
+						onSave={onSaveEditAgent}
+						theme={theme}
+						session={editAgentSession}
+						existingSessions={existingSessions}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- RENAME SESSION MODAL --- */}
 			{renameSessionModalOpen && (
-				<RenameSessionModal
-					theme={theme}
-					value={renameSessionValue}
-					setValue={setRenameSessionValue}
-					onClose={onCloseRenameSessionModal}
-					sessions={sessions}
-					setSessions={setSessions}
-					activeSessionId={activeSessionId}
-					targetSessionId={renameSessionTargetId || undefined}
-					onAfterRename={onAfterRename}
-				/>
+				<LazyBoundary>
+					<RenameSessionModal
+						theme={theme}
+						value={renameSessionValue}
+						setValue={setRenameSessionValue}
+						onClose={onCloseRenameSessionModal}
+						sessions={sessions}
+						setSessions={setSessions}
+						activeSessionId={activeSessionId}
+						targetSessionId={renameSessionTargetId || undefined}
+						onAfterRename={onAfterRename}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- RENAME TAB MODAL (AI tabs) --- */}
 			{renameTabModalOpen && renameTabId && !renamingTerminalTab && (
-				<RenameTabModal
-					theme={theme}
-					initialName={renameTabInitialName}
-					title={renamingGroup ? 'Rename Tab Group' : 'Rename Tab'}
-					agentSessionId={activeSession?.aiTabs?.find((t) => t.id === renameTabId)?.agentSessionId}
-					onClose={onCloseRenameTabModal}
-					onRename={onRenameTab}
-					onAutoName={renamingGroup ? undefined : onAutoNameTab}
-					hasLogs={
-						(activeSession?.aiTabs?.find((t) => t.id === renameTabId)?.logs?.length ?? 0) > 0
-					}
-				/>
+				<LazyBoundary>
+					<RenameTabModal
+						theme={theme}
+						initialName={renameTabInitialName}
+						title={renamingGroup ? 'Rename Tab Group' : 'Rename Tab'}
+						agentSessionId={
+							activeSession?.aiTabs?.find((t) => t.id === renameTabId)?.agentSessionId
+						}
+						onClose={onCloseRenameTabModal}
+						onRename={onRenameTab}
+						onAutoName={renamingGroup ? undefined : onAutoNameTab}
+						hasLogs={
+							(activeSession?.aiTabs?.find((t) => t.id === renameTabId)?.logs?.length ?? 0) > 0
+						}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- RENAME TERMINAL TAB MODAL --- */}
 			{renameTabModalOpen && renamingTerminalTab && (
-				<TerminalTabRenameModal
-					theme={theme}
-					isOpen={true}
-					currentName={renamingTerminalTab.name ?? null}
-					defaultName={getTerminalTabDisplayName(renamingTerminalTab, renamingTerminalTabIndex)}
-					onSave={onRenameTab}
-					onClose={onCloseRenameTabModal}
-				/>
+				<LazyBoundary>
+					<TerminalTabRenameModal
+						theme={theme}
+						isOpen={true}
+						currentName={renamingTerminalTab.name ?? null}
+						defaultName={getTerminalTabDisplayName(renamingTerminalTab, renamingTerminalTabIndex)}
+						onSave={onRenameTab}
+						onClose={onCloseRenameTabModal}
+					/>
+				</LazyBoundary>
 			)}
 
 			{/* --- TERMINAL STARTUP COMMAND MODAL --- */}
 			{startupCommandOpen && startupCommandData && (
-				<TerminalStartupCommandModal
-					theme={theme}
-					isOpen={true}
-					initialCommand={startupCommandData.initialCommand}
-					initialCwd={startupCommandData.initialCwd}
-					defaultCwd={startupCommandData.defaultCwd}
-					onSave={(command, cwd) => {
-						setTerminalTabStartupCommand(
-							startupCommandData.sessionId,
-							startupCommandData.tabId,
-							command,
-							cwd
-						);
-						// Force immediate persistence so a quick quit after Save
-						// doesn't lose the configuration to the 2s debounce. The
-						// store mutation above is synchronous, so reading it back
-						// here yields the post-mutation snapshot - pass it to flushNow
-						// so the flush sees the new startup command instead of the
-						// stale, pre-render sessions held by the persistence hook.
-						onAfterRename?.(useSessionStore.getState().sessions);
-					}}
-					onClose={closeStartupCommandModal}
-				/>
+				<LazyBoundary>
+					<TerminalStartupCommandModal
+						theme={theme}
+						isOpen={true}
+						initialCommand={startupCommandData.initialCommand}
+						initialCwd={startupCommandData.initialCwd}
+						defaultCwd={startupCommandData.defaultCwd}
+						onSave={(command, cwd) => {
+							setTerminalTabStartupCommand(
+								startupCommandData.sessionId,
+								startupCommandData.tabId,
+								command,
+								cwd
+							);
+							// Force immediate persistence so a quick quit after Save
+							// doesn't lose the configuration to the 2s debounce. The
+							// store mutation above is synchronous, so reading it back
+							// here yields the post-mutation snapshot - pass it to flushNow
+							// so the flush sees the new startup command instead of the
+							// stale, pre-render sessions held by the persistence hook.
+							onAfterRename?.(useSessionStore.getState().sessions);
+						}}
+						onClose={closeStartupCommandModal}
+					/>
+				</LazyBoundary>
 			)}
 		</>
 	);

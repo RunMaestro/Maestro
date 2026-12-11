@@ -17,7 +17,7 @@ import {
 	PeerMirrorService,
 	type PeerMirrorServiceDeps,
 } from '../../../main/federation/peer-mirror-service';
-import type { MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
+import type { MirrorEvent, MirrorPush } from '../../../shared/maestro-lib/client/peer-mirror';
 import { STREAM_FLUSH_INTERVAL_MS } from '../../../shared/streamFlushInterval';
 import {
 	SshForwardError,
@@ -403,6 +403,47 @@ describe('PeerMirrorService', () => {
 		}
 	});
 
+	it('a reconnect ends only the Auto Run the host did not replay, after its held frames (#2290)', async () => {
+		const runFrame = (completedTasks: number) => ({
+			isRunning: true,
+			totalTasks: 3,
+			completedTasks,
+			currentTaskIndex: completedTasks,
+			documents: ['phase-1'],
+		});
+		const runEvent = (agentId: string, completedTasks: number) =>
+			({
+				type: 'autorun',
+				agentId,
+				event: { kind: 'state', at: 1, state: null, frame: runFrame(completedTasks) },
+			}) as unknown as MaestroEvent;
+		const agents = [agent('a-a1'), agent('a-a2')];
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		a.emit({ type: 'snapshot', agents, groups: [] });
+		a.emit(runEvent('a-a1', 1));
+		a.emit(runEvent('a-a2', 1));
+		a.emit({ type: 'host.lost', reason: 'socket closed' });
+		h.pushes.length = 0;
+		// The client's order on a reconnect that cannot resume: the snapshot, then (same synchronous
+		// run) the frames it held during the attach. The host replays only a-a2's live run.
+		a.emit({ type: 'host.connected', host: { kind: 'headless', label: 'h' }, resumed: false });
+		a.emit({ type: 'snapshot', agents, groups: [] });
+		const beforeReplay = h.pushes.filter((p) => p.event.type === 'agent.autorun');
+		a.emit(runEvent('a-a2', 2));
+		await settle();
+		// Nothing was cleared before the replay landed, and the live run never blinked to finished.
+		expect(beforeReplay).toEqual([]);
+		const cleared = h.pushes
+			.filter((p) => p.event.type === 'agent.autorun')
+			.map((p) => p.event as Extract<MirrorEvent, { type: 'agent.autorun' }>)
+			.filter((event) => event.state === null)
+			.map((event) => event.agentId);
+		expect(cleared).toEqual(['a-a1']);
+	});
+
 	it('keeps the last known agents when the host or the forward drops', async () => {
 		const a = fakeHost('a');
 		const h = harness([remoteOf('a')], { a });
@@ -445,6 +486,69 @@ describe('PeerMirrorService', () => {
 		await h.service.transcript('a', 'a-a1', 't1');
 		expect(a.transcript).toHaveBeenCalledTimes(2);
 		expect(h.service.snapshot().peers[0].staleTabs[key]).toBeUndefined();
+	});
+
+	it('keeps a tab stale when a turn ends during a read, so the next read gets the new entries (#2291)', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		const key = 'a-a1\u0000t1';
+		const before = [{ id: 'u1', timestamp: 1, source: 'user', text: 'first' }];
+		const after = [...before, { id: 'u2', timestamp: 3, source: 'user', text: 'follow-up' }];
+		// A slow read (a long transcript over SSH) is still out when the follow-up turn ends.
+		let release!: () => void;
+		a.transcript.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve({ ok: true, value: before });
+				})
+		);
+		const inFlight = h.service.transcript('a', 'a-a1', 't1');
+		await settle();
+		a.emit({
+			type: 'turn',
+			agentId: 'a-a1',
+			tabId: 't1',
+			event: { kind: 'outcome', at: 5, outcome: 'completed' as never, exitCode: 0 },
+		});
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBe(true);
+		release();
+		// The read that started before the turn ended answers with what the host had then...
+		expect((await inFlight).map((entry) => entry.id)).toEqual(['u1']);
+		// ...but neither clears the mark the turn's end set nor stands in for the host's newer copy.
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBe(true);
+		a.transcript.mockResolvedValueOnce({ ok: true, value: after });
+		const reread = await h.service.transcript('a', 'a-a1', 't1');
+		expect(reread.map((entry) => entry.id)).toEqual(['u1', 'u2']);
+		expect(h.service.snapshot().peers[0].staleTabs[key]).toBeUndefined();
+		// Now current: served from the cache.
+		await h.service.transcript('a', 'a-a1', 't1');
+		expect(a.transcript).toHaveBeenCalledTimes(2);
+	});
+
+	it('keeps a read that started before a peer-wide resync out of the cache (#2291)', async () => {
+		const a = fakeHost('a');
+		const h = harness([remoteOf('a')], { a });
+		h.service.start();
+		await settle();
+		let release!: () => void;
+		a.transcript.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					release = () => resolve({ ok: true, value: [] });
+				})
+		);
+		const inFlight = h.service.transcript('a', 'a-a1', 't1');
+		await settle();
+		// The host's agent list arrives again (a resync): every cached transcript of the peer is
+		// dropped, so a read that started before it is behind too.
+		a.emit({ type: 'snapshot', agents: [agent('a-a1')], groups: [] });
+		await settle();
+		release();
+		await inFlight;
+		await h.service.transcript('a', 'a-a1', 't1');
+		expect(a.transcript).toHaveBeenCalledTimes(2);
 	});
 
 	it('refuses a transcript read for a peer that is not attached', async () => {

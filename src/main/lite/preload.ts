@@ -13,9 +13,11 @@ window.addEventListener('DOMContentLoaded', () => {
 	let saving = false;
 	let initialized = false;
 	let forgottenError = '';
+	let lastStateError = '';
 	const setError = (text: string) => {
 		if (element('error').textContent !== text) element('error').textContent = text;
-		element('error-actions').hidden = !/forget this pairing/i.test(text);
+		element('error-actions').hidden =
+			!/forget (?:this|its old) pairing|pair (?:this device )?again/i.test(text);
 	};
 	const report = (error: unknown) => {
 		const text = readableError(error);
@@ -25,19 +27,19 @@ window.addEventListener('DOMContentLoaded', () => {
 	const discovery = installDiscoveryControls(report);
 	function refresh(): void {
 		const saved = profiles.length > 0;
-		element('saved').hidden = !saved || !element('profile').hidden;
-		element('manual-new').hidden = !saved || !element('profile').hidden;
+		const editing = !element('profile').hidden;
+		element('saved').hidden = !saved || editing;
+		element('manual-new').hidden = saved || editing;
 		element<HTMLButtonElement>('guide-back').disabled = pending;
 		element<HTMLButtonElement>('cancel').disabled = saving;
 		element<HTMLSelectElement>('profiles').disabled = pending;
-		element('saved').hidden = !saved;
-		element('manual-new').hidden = saved;
 		for (const id of ['connect', 'edit', 'remove'])
 			element<HTMLButtonElement>(id).disabled = pending || !saved;
 		for (const id of ['new', 'save', 'save-connect'])
 			element<HTMLButtonElement>(id).disabled = pending;
 		const reconnectable =
 			profiles.some((profile) => profile.id === state?.selected) ||
+			(!!state?.selected && state.selected.startsWith('discovered-')) ||
 			(!!state?.selected && state.discoveryPairing?.pairing.phase === 'connected');
 		element<HTMLButtonElement>('reconnect').disabled = pending || !reconnectable;
 		element<HTMLButtonElement>('disconnect').disabled = !state?.selected;
@@ -173,7 +175,13 @@ window.addEventListener('DOMContentLoaded', () => {
 		if (shownError !== forgottenError) forgottenError = '';
 		if (shownError && shownError !== forgottenError && element('error').textContent !== shownError)
 			report(state.error);
-		else if (!state.picker || state.status.startsWith('Disconnected')) setError('');
+		else if (
+			!state.picker ||
+			state.status.startsWith('Disconnected') ||
+			(!shownError && lastStateError !== '')
+		)
+			setError('');
+		lastStateError = shownError;
 		element('aliases').replaceChildren(
 			...state.aliases.map((alias) => {
 				const option = document.createElement('option');
@@ -282,11 +290,14 @@ window.addEventListener('DOMContentLoaded', () => {
 			const saved = await action('save', profile);
 			pending = false;
 			saving = false;
-			refresh();
-			if (!saved) return;
+			if (!saved) {
+				refresh();
+				return;
+			}
 			selected = id;
 			element<HTMLSelectElement>('profiles').value = id;
 			element('profile').hidden = true;
+			refresh();
 			element('notice').textContent = connectAfterSave ? '' : 'Connection saved.';
 			element('connect').focus();
 			if (connectAfterSave) await connect('connect', id);

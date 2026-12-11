@@ -14,6 +14,7 @@ import { useEffect, useCallback, useRef } from 'react';
 import { useSessionStore, selectActiveSession } from '../../stores/sessionStore';
 import { useBatchStore } from '../../stores/batchStore';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { countMarkdownTasks } from './batchUtils';
 
 // ============================================================================
@@ -257,7 +258,13 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			}
 		};
 
-		load();
+		void load().catch((error) => {
+			if (isExpectedBridgeError(error)) return;
+			console.warn('[AutoRun] Failed to load documents', error);
+			captureException(error, {
+				extra: { operation: 'useAutoRunDocumentLoader.load' },
+			});
+		});
 		// Note: Use primitive values (remoteId) not object refs (sessionSshRemoteConfig) to avoid infinite re-render loops
 	}, [activeSessionId, autoRunFolderPath, autoRunSelectedFile, autoRunSshRemoteId]);
 
@@ -432,15 +439,20 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 				} else {
 					fullRefreshQueued = true;
 				}
-				await refreshCoalesced();
+				await refreshCoalesced().catch((error) => {
+					if (isExpectedBridgeError(error)) return;
+					throw error;
+				});
 			});
 		})().catch((error) => {
 			// The bridge can lose the acknowledgement after the host accepted
 			// this request. Report the failure without retrying the mutation.
 			console.warn('[AutoRun] Failed to watch folder', error);
-			captureException(error, {
-				extra: { operation: 'useAutoRunDocumentLoader.watchFolder' },
-			});
+			if (!isExpectedBridgeError(error)) {
+				captureException(error, {
+					extra: { operation: 'useAutoRunDocumentLoader.watchFolder' },
+				});
+			}
 		});
 
 		// Cleanup: stop watching when folder changes or unmount
@@ -452,9 +464,11 @@ export function useAutoRunDocumentLoader(): UseAutoRunDocumentLoaderReturn {
 			}
 			void window.maestro.autorun.unwatchFolder(folderPath).catch((error) => {
 				console.warn('[AutoRun] Failed to unwatch folder', error);
-				captureException(error, {
-					extra: { operation: 'useAutoRunDocumentLoader.unwatchFolder' },
-				});
+				if (!isExpectedBridgeError(error)) {
+					captureException(error, {
+						extra: { operation: 'useAutoRunDocumentLoader.unwatchFolder' },
+					});
+				}
 			});
 			unsubscribe();
 		};

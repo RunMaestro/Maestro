@@ -46,8 +46,8 @@ vi.mock('electron', () => ({
 }));
 
 // Mock uuid
-vi.mock('uuid', () => ({
-	v4: vi.fn(() => 'mock-uuid-1234'),
+vi.mock('../../../../shared/uuid', () => ({
+	generateUUID: vi.fn(() => 'mock-uuid-1234'),
 }));
 
 // The Local Models router answers `use-provider` (the default assignment)

@@ -19,8 +19,6 @@ import { withIpcErrorLogging, CreateHandlerOptions } from '../../utils/ipcHandle
 import { createSafeSend, SafeSendFn } from '../../utils/safe-send';
 import { getStatsDB } from '../../stats';
 import { isStatsCollectionEnabled } from '../../stats/utils';
-import { flushTelemetry } from '../../cue/cue-telemetry';
-import { exportUsageData } from '../../stats/usage-export';
 import { getDelegationByDay, getDelegationTotals } from '../../stats/usage-dashboard-reads';
 import {
 	enqueueQueryEvent,
@@ -225,11 +223,13 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				// flush leaves rows in the outbox for the next attempt and must
 				// not delay the IPC return. The submitter checks Encore flags
 				// internally; nothing happens if Cue/usageStats are off.
-				flushTelemetry({ reason: 'autorun' }).catch((error) => {
-					void captureException(error, {
-						operation: 'stats:end-autorun.flushTelemetry',
+				void import('../../cue/cue-telemetry')
+					.then((m) => m.flushTelemetry({ reason: 'autorun' }))
+					.catch((error) => {
+						void captureException(error, {
+							operation: 'stats:end-autorun.flushTelemetry',
+						});
 					});
-				});
 
 				return updated;
 			}
@@ -366,13 +366,15 @@ export function registerStatsHandlers(deps: StatsHandlerDependencies): void {
 				format: UsageExportFormat,
 				filePath: string
 			): Promise<UsageExportResult> =>
-				exportUsageData({
-					range,
-					format,
-					filePath,
-					settingsStore: settingsStore ?? { get: () => undefined },
-					appVersion: app.getVersion(),
-				})
+				import('../../stats/usage-export').then(({ exportUsageData }) =>
+					exportUsageData({
+						range,
+						format,
+						filePath,
+						settingsStore: settingsStore ?? { get: () => undefined },
+						appVersion: app.getVersion(),
+					})
+				)
 		)
 	);
 

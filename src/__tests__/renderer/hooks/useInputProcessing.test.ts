@@ -90,6 +90,8 @@ import { updateAiTab, useSessionStore } from '../../../renderer/stores/sessionSt
 import { useAgentStore } from '../../../renderer/stores/agentStore';
 import { useNotificationStore } from '../../../renderer/stores/notificationStore';
 import { agentAlreadyRunningMessage } from '../../../shared/processErrors';
+import { BridgeTransportError } from '../../../shared/bridgeError';
+import { WEB_BRIDGE_RECONCILE_EVENT } from '../../../shared/webClientConfig';
 import {
 	releaseConnectionHeldQueueItems,
 	takeNextRunnableQueueItem,
@@ -3431,6 +3433,106 @@ describe('useInputProcessing', () => {
 					)
 				)
 			).toBe(true);
+		});
+
+		describe('a send the bridge refused while reconnecting (#2306)', () => {
+			// The exact error the web-desktop shim throws for any invoke made while
+			// its socket reconnects: the host never received the spawn.
+			const reconnectingError = () =>
+				new BridgeTransportError(
+					'Not submitted: reconnecting to the host. Your current work is retained.',
+					'BRIDGE_RECONNECTING',
+					'not-sent',
+					'process:spawn'
+				);
+
+			const sendWhileReconnecting = async (error: Error, otherTabBusy = false) => {
+				const busyTab = createMockTab({ id: 'tab-other', state: 'busy', thinkingStartTime: 1 });
+				const base = createMockSession({ state: 'idle' });
+				// A read-only send spawns beside another tab's live turn (a write
+				// would queue behind it before reaching the spawn).
+				const session = otherTabBusy
+					? {
+							...base,
+							state: 'busy' as const,
+							busySource: 'ai' as const,
+							aiTabs: [{ ...base.aiTabs[0], readOnlyMode: true }, busyTab],
+						}
+					: base;
+				vi.mocked(window.maestro.process.spawn).mockRejectedValue(error);
+				const deps = createDeps({
+					activeSession: session,
+					sessionsRef: { current: [session] },
+					inputValue: 'sent from a phone on cellular',
+				});
+				const reconcile = vi.fn();
+				window.addEventListener(WEB_BRIDGE_RECONCILE_EVENT, reconcile);
+				const { result } = renderHook(() => useInputProcessing(deps));
+				try {
+					await act(async () => {
+						await result.current.processInput();
+						await Promise.resolve();
+						await Promise.resolve();
+					});
+				} finally {
+					window.removeEventListener(WEB_BRIDGE_RECONCILE_EVENT, reconcile);
+				}
+				return { live: useSessionStore.getState().sessions[0], session, reconcile };
+			};
+
+			it('queues the message until reconnected instead of writing a spawn error', async () => {
+				const { live, session, reconcile } = await sendWhileReconnecting(reconnectingError());
+
+				// Quiet: no red "Failed to spawn" line for a message that is simply waiting.
+				const tab = live.aiTabs.find((t) => t.id === session.activeTabId)!;
+				expect(tab.logs.some((log) => log.text?.includes('Failed to spawn agent process'))).toBe(
+					false
+				);
+				// Held for the reconnect, in its "waiting for connection" state.
+				expect(live.executionQueue).toHaveLength(1);
+				expect(live.executionQueue[0]).toMatchObject({
+					text: 'sent from a phone on cellular',
+					tabId: session.activeTabId,
+					waitingForConnection: true,
+				});
+				// The card the send drew is taken back: the queued item draws its own
+				// when it runs, so the message is never shown twice.
+				expect(tab.logs.some((log) => log.text === 'sent from a phone on cellular')).toBe(false);
+				// Nothing spawned, so nothing is Thinking.
+				expect(tab.state).toBe('idle');
+				expect(tab.thinkingStartTime).toBeUndefined();
+				expect(live.state).toBe('idle');
+				// The reconnect reconcile releases the hold (releaseConnectionHeldQueueItems).
+				expect(reconcile).toHaveBeenCalled();
+				const released = releaseConnectionHeldQueueItems(live.executionQueue);
+				expect(released[0].waitingForConnection).toBeUndefined();
+			});
+
+			it('settles only its own tab when another tab keeps the agent busy', async () => {
+				const { live, session } = await sendWhileReconnecting(reconnectingError(), true);
+				const tab = live.aiTabs.find((t) => t.id === session.activeTabId)!;
+				expect(tab.state).toBe('idle');
+				expect(live.aiTabs.find((t) => t.id === 'tab-other')?.state).toBe('busy');
+				expect(live.state).toBe('busy');
+				expect(live.executionQueue[0]?.waitingForConnection).toBe(true);
+			});
+
+			it('never replays a submission whose delivery is unknown', async () => {
+				// Sent, then the socket died before the ack: the host may have spawned it.
+				const { live, session } = await sendWhileReconnecting(
+					new BridgeTransportError(
+						'bridge disconnected: Submission uncertainty: connection lost before acknowledgement of process:spawn.',
+						'BRIDGE_SUBMISSION_UNCERTAIN',
+						'unknown',
+						'process:spawn'
+					)
+				);
+				expect(live.executionQueue).toHaveLength(0);
+				const tab = live.aiTabs.find((t) => t.id === session.activeTabId)!;
+				expect(tab.logs.some((log) => log.text?.includes('Failed to spawn agent process'))).toBe(
+					true
+				);
+			});
 		});
 
 		it('a second send that resumes after the first queues instead of racing it', async () => {

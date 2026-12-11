@@ -1,4 +1,4 @@
-import React, { useRef, useCallback, memo } from 'react';
+import React, { useRef, useCallback, useLayoutEffect, useState, memo } from 'react';
 import {
 	ChevronDown,
 	ChevronUp,
@@ -162,14 +162,47 @@ export const LogItem = memo(
 		// Turn attribution pills in the footer. They yield to the hover-revealed
 		// footer controls, but only when the two actually overlap: measured on
 		// hover and written straight to the DOM so a hover never re-renders.
+		// Hover-only action controls are deferred until first pointer enter / focus
+		// so long transcripts do not keep ~35 hidden button/SVG DOM nodes per row.
+		const [actionsMounted, setActionsMounted] = useState(false);
+		const showHoverActions = actionsMounted || deleteConfirmLogId === log.id;
 		const turnPillsRef = useRef<HTMLDivElement>(null);
-		const handleRowMouseEnter = useCallback(() => {
+		const measureTurnPillsCollision = useCallback(() => {
 			const pills = turnPillsRef.current;
 			const bubble = pills?.parentElement;
 			if (!pills || !bubble) return;
 			const controls = bubble.querySelectorAll(':scope > [data-message-footer-control]');
 			pills.toggleAttribute('data-collides', elementOverlapsAny(pills, controls));
 		}, []);
+		useLayoutEffect(() => {
+			if (showHoverActions) {
+				measureTurnPillsCollision();
+			}
+		}, [showHoverActions, measureTurnPillsCollision]);
+		const handleRowMouseEnter = useCallback(() => {
+			setActionsMounted(true);
+			measureTurnPillsCollision();
+		}, [measureTurnPillsCollision]);
+		const handleRowMouseLeave = useCallback(() => {
+			if (deleteConfirmLogId === log.id) return;
+			const row = logItemRef.current;
+			if (row && document.activeElement && row.contains(document.activeElement)) return;
+			setActionsMounted(false);
+		}, [deleteConfirmLogId, log.id]);
+		const handleRowFocusCapture = useCallback(() => {
+			setActionsMounted(true);
+		}, []);
+		const handleRowBlurCapture = useCallback(
+			(e: React.FocusEvent<HTMLDivElement>) => {
+				if (deleteConfirmLogId === log.id) return;
+				const nextTarget = e.relatedTarget as Node | null;
+				if (nextTarget && logItemRef.current?.contains(nextTarget)) return;
+				if (!logItemRef.current?.matches(':hover')) {
+					setActionsMounted(false);
+				}
+			},
+			[deleteConfirmLogId, log.id]
+		);
 
 		// Handle expand toggle with scroll adjustment
 		const handleExpandToggle = useCallback(() => {
@@ -558,6 +591,9 @@ export const LogItem = memo(
 			<div
 				ref={logItemRef}
 				onMouseEnter={handleRowMouseEnter}
+				onMouseLeave={handleRowMouseLeave}
+				onFocusCapture={handleRowFocusCapture}
+				onBlurCapture={handleRowBlurCapture}
 				// Narrow screens (phones / web-desktop mobile): the fixed side gutter
 				// for the timestamp costs ~96px of bubble width, so the row stacks -
 				// timestamp above, bubble full-width. From `sm` up it's the classic
@@ -1158,11 +1194,14 @@ export const LogItem = memo(
 							</div>
 						)}
 					{/* Jump to top of this message - bottom left corner */}
-					<JumpToMessageTopButton
-						scrollContainerRef={scrollContainerRef}
-						messageRef={logItemRef}
-						theme={theme}
-					/>
+					{showHoverActions && (
+						<JumpToMessageTopButton
+							scrollContainerRef={scrollContainerRef}
+							messageRef={logItemRef}
+							evaluateOnMount
+							theme={theme}
+						/>
+					)}
 					{/* Action buttons - bottom right corner */}
 					<div
 						className="absolute bottom-2 right-2 flex items-center gap-1"
@@ -1171,101 +1210,125 @@ export const LogItem = memo(
 					>
 						{/* Markdown toggle button - available on both user and assistant
 						    messages in AI mode for consistent UX (#622). */}
-						{isAIMode && (
+						{showHoverActions && isAIMode && (
 							<button
 								onClick={onToggleMarkdownEditMode}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
 								title={
 									markdownEditMode
-										? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
-										: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
+										? `Show formatted in all chats${shortcutSuffix(chatRawTextKeys)}`
+										: `Show plain text in all chats${shortcutSuffix(chatRawTextKeys)}`
 								}
+								aria-label={markdownEditMode ? 'Show formatted' : 'Show plain text'}
 							>
 								{markdownEditMode ? <Eye className="w-4 h-4" /> : <FileText className="w-4 h-4" />}
 							</button>
 						)}
 						{/* Replay button for user messages in AI mode */}
-						{isUserMessage && isAIMode && onReplayMessage && (
+						{showHoverActions && isUserMessage && isAIMode && onReplayMessage && (
 							<button
 								onClick={() => onReplayMessage(log.text, log.images)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Replay message"
+								aria-label="Replay message"
 							>
 								<RotateCcw className="w-3.5 h-3.5" />
 							</button>
 						)}
 						{/* Copy to Clipboard Button */}
-						<button
-							onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
-							className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
-							style={{ color: theme.colors.textDim }}
-							title="Copy to clipboard"
-						>
-							<Copy className="w-3.5 h-3.5" />
-						</button>
+						{showHoverActions && (
+							<button
+								onClick={() => copyToClipboard(stripBlankLineEdges(log.text))}
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
+								style={{ color: theme.colors.textDim }}
+								title="Copy to clipboard"
+								aria-label="Copy to clipboard"
+							>
+								<Copy className="w-3.5 h-3.5" />
+							</button>
+						)}
 						{/* Save to File Button - only for AI responses */}
-						{log.source !== 'user' && isAIMode && onSaveToFile && (
+						{showHoverActions && log.source !== 'user' && isAIMode && onSaveToFile && (
 							<button
 								onClick={() => onSaveToFile(log.text)}
-								className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+								className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 								style={{ color: theme.colors.textDim }}
 								title="Save to file"
+								aria-label="Save to file"
 							>
 								<Save className="w-3.5 h-3.5" />
 							</button>
 						)}
 						{/* Fork conversation - user messages and AI responses (source='stdout' in AI mode, or 'ai' if ever set) */}
-						{(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
+						{showHoverActions &&
+							(log.source === 'user' || log.source === 'ai' || log.source === 'stdout') &&
 							isAIMode &&
 							onForkConversation && (
 								<button
 									onClick={() => onForkConversation(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100"
+									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100"
 									style={{ color: theme.colors.textDim }}
 									title="Fork conversation from here"
+									aria-label="Fork conversation from here"
 								>
 									<GitFork className="w-3.5 h-3.5" />
 								</button>
 							)}
 						{/* Pin / unpin - user messages and agent replies. Stays visible while
 						    pinned, the way a published Gist's button does. */}
-						{(log.source === 'user' || log.source === 'stdout') && isAIMode && onTogglePin && (
-							<button
-								onClick={() => onTogglePin(log)}
-								className={`p-1.5 rounded hover:!opacity-100 ${
-									isPinned ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
-								}`}
-								style={{ color: isPinned ? theme.colors.accent : theme.colors.textDim }}
-								title={isPinned ? 'Unpin message' : 'Pin message'}
-								aria-pressed={isPinned}
-								data-testid="log-pin-toggle"
-							>
-								<Pin className="w-3.5 h-3.5" fill={isPinned ? 'currentColor' : 'none'} />
-							</button>
-						)}
+						{(showHoverActions || isPinned) &&
+							(log.source === 'user' || log.source === 'stdout') &&
+							isAIMode &&
+							onTogglePin && (
+								<button
+									onClick={() => onTogglePin(log)}
+									className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${
+										isPinned
+											? 'opacity-100'
+											: 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'
+									}`}
+									style={{ color: isPinned ? theme.colors.accent : theme.colors.textDim }}
+									title={isPinned ? 'Unpin message' : 'Pin message'}
+									aria-label={isPinned ? 'Unpin message' : 'Pin message'}
+									aria-pressed={isPinned}
+									data-testid="log-pin-toggle"
+								>
+									<Pin className="w-3.5 h-3.5" fill={isPinned ? 'currentColor' : 'none'} />
+								</button>
+							)}
 						{/* Publish to GitHub Gist - only for AI responses when gh CLI available */}
-						{log.source !== 'user' && isAIMode && ghCliAvailable && onPublishGist && (
-							<button
-								onClick={() => onPublishGist(log.text, log.id)}
-								className={`p-1.5 rounded hover:!opacity-100 ${
-									publishedGistUrl ? 'opacity-100' : 'opacity-0 group-hover:opacity-50'
-								}`}
-								style={{
-									color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
-								}}
-								title={
-									publishedGistUrl
-										? `Published as Gist: ${publishedGistUrl}`
-										: 'Publish as GitHub Gist'
-								}
-							>
-								<Share2 className="w-3.5 h-3.5" />
-							</button>
-						)}
+						{(showHoverActions || publishedGistUrl) &&
+							log.source !== 'user' &&
+							isAIMode &&
+							ghCliAvailable &&
+							onPublishGist && (
+								<button
+									onClick={() => onPublishGist(log.text, log.id)}
+									className={`p-1.5 rounded hover:!opacity-100 focus:!opacity-100 ${
+										publishedGistUrl
+											? 'opacity-100'
+											: 'opacity-0 group-hover:opacity-50 group-focus-within:opacity-50'
+									}`}
+									style={{
+										color: publishedGistUrl ? theme.colors.accent : theme.colors.textDim,
+									}}
+									title={
+										publishedGistUrl
+											? `Published as Gist: ${publishedGistUrl}`
+											: 'Publish as GitHub Gist'
+									}
+									aria-label={
+										publishedGistUrl ? 'View published GitHub Gist' : 'Publish as GitHub Gist'
+									}
+								>
+									<Share2 className="w-3.5 h-3.5" />
+								</button>
+							)}
 						{/* Delete button for user messages (both AI and terminal modes) */}
-						{log.source === 'user' &&
+						{showHoverActions &&
+							log.source === 'user' &&
 							onDeleteLog &&
 							(deleteConfirmLogId === log.id ? (
 								<div
@@ -1286,8 +1349,9 @@ export const LogItem = memo(
 											if (nextIndex !== null && nextIndex >= 0) {
 												setTimeout(() => {
 													const container = scrollContainerRef.current;
-													const items = container?.querySelectorAll('[data-log-index]');
-													const targetItem = items?.[nextIndex] as HTMLElement;
+													const targetItem = container?.querySelector(
+														`[data-log-index="${nextIndex}"]`
+													) as HTMLElement | null;
 													if (targetItem && container) {
 														container.scrollTop = targetItem.offsetTop;
 													}
@@ -1310,9 +1374,12 @@ export const LogItem = memo(
 							) : (
 								<button
 									onClick={() => onSetDeleteConfirmLogId(log.id)}
-									className="p-1.5 rounded opacity-0 group-hover:opacity-50 hover:!opacity-100 transition-opacity"
+									className="p-1.5 rounded opacity-0 group-hover:opacity-50 group-focus-within:opacity-50 hover:!opacity-100 focus:!opacity-100 transition-opacity"
 									style={{ color: theme.colors.textDim }}
 									title={isAIMode ? 'Delete message and response' : 'Delete command and output'}
+									aria-label={
+										isAIMode ? 'Delete message and response' : 'Delete command and output'
+									}
 								>
 									<Trash2 className="w-3.5 h-3.5" />
 								</button>

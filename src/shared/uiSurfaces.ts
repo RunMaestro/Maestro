@@ -387,7 +387,7 @@ export const UI_SURFACES: UiSurface[] = [
 	},
 	{
 		id: 'marketplace',
-		label: 'Playbook Marketplace',
+		label: 'Playbook Exchange',
 		aliases: ['playbooks'],
 		modal: 'marketplace',
 		description: 'Browse and import Auto Run playbooks from GitHub.',

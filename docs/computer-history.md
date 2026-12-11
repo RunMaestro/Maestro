@@ -187,6 +187,7 @@ maestro-cli computer-history status
 maestro-cli computer-history query --since 1h --grep "invoice"
 maestro-cli computer-history query --since 30m --app slack --kind text --json
 maestro-cli computer-history apps --since 1d
+maestro-cli computer-history apps --since 2h --by-window
 maestro-cli computer-history list --since 2h
 maestro-cli computer-history pause --for 1h
 maestro-cli computer-history resume

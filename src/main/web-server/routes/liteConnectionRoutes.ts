@@ -5,6 +5,15 @@ import fastifyStatic from '@fastify/static';
 import { CONNECT_PATH, ADMISSION_HEADER } from '../../lite/pairing/protocol';
 import type { PairingHost } from '../../lite/pairing/host';
 import { bindPairedDeviceAuth } from '../auth/web-login-policy';
+import {
+	ERROR_RESPONSE_CACHE_CONTROL,
+	isContentHashedAsset,
+	mayCacheAssetResponse,
+} from '../asset-cache-policy';
+import { registerAssetCompression } from '../asset-compression';
+
+/** Use private immutable caching on admission-gated mounts so shared edge proxies never cache gated assets. */
+const PRIVATE_IMMUTABLE_ASSET_CACHE_CONTROL = 'private, max-age=31536000, immutable';
 
 import { StaticRoutes } from './staticRoutes';
 
@@ -21,7 +30,8 @@ import { registerLiteRoutes, type RemoteHostStatus } from './liteRoutes';
 export function registerLiteConnectionRoutes(
 	server: FastifyInstance,
 	options: {
-		getHost: () => PairingHost | undefined;
+		getHost: (request?: FastifyRequest) => PairingHost | undefined;
+		isHostTemporarilyUnavailable?: () => boolean;
 		webDesktopPath: string | null;
 		webAssetsPath: string | null;
 		apiRoutes: ApiRoutes;
@@ -30,16 +40,26 @@ export function registerLiteConnectionRoutes(
 	}
 ): void {
 	const token = CONNECT_PATH.slice(1);
+	const resolveHost = (request: FastifyRequest) => options.getHost(request);
 	const resolveDevice = (request: FastifyRequest) =>
-		options
-			.getHost()
-			?.resolveDevice(
-				request.headers[ADMISSION_HEADER],
-				request.headers.host,
-				request.ip,
-				request.raw.socket.localAddress
-			);
-	const admitted = (request: FastifyRequest) => !!resolveDevice(request);
+		resolveHost(request)?.resolveDevice(
+			request.headers[ADMISSION_HEADER],
+			request.headers.host,
+			request.ip,
+			request.raw.socket.localAddress
+		);
+	const admissionStatus = (request: FastifyRequest): 'admitted' | 'unavailable' | 'revoked' => {
+		const host = resolveHost(request);
+		if (!host) {
+			return options.isHostTemporarilyUnavailable?.() ? 'unavailable' : 'revoked';
+		}
+		return host.admissionStatus(
+			request.headers[ADMISSION_HEADER],
+			request.headers.host,
+			request.ip,
+			request.raw.socket.localAddress
+		);
+	};
 	server.register(async (scope) => {
 		scope.addHook('onRequest', async (request, reply) => {
 			bindPairedDeviceAuth(request, () => {
@@ -53,7 +73,18 @@ export function registerLiteConnectionRoutes(
 					: undefined;
 			});
 			reply.header('cache-control', 'no-store');
-			if (!admitted(request))
+			const status = admissionStatus(request);
+			if (status === 'unavailable') {
+				const isPairedWsUpgrade =
+					request.headers.upgrade?.toLowerCase() === 'websocket' &&
+					request.routeOptions.url === `${CONNECT_PATH}/ws`;
+				if (isPairedWsUpgrade) return;
+				return reply.code(503).send({
+					error: 'host-transport-unavailable',
+					message: 'Host private transport is temporarily refreshing. Reconnecting automatically.',
+				});
+			}
+			if (status !== 'admitted')
 				return reply.code(403).send({
 					error: 'device-pairing-required',
 					message:
@@ -61,17 +92,40 @@ export function registerLiteConnectionRoutes(
 				});
 		});
 
-		for (const [directory, suffix] of [
-			['assets', 'desktop/assets'],
-			['icons', 'icons'],
-		]) {
-			const base = directory === 'assets' ? options.webDesktopPath : options.webAssetsPath;
-			if (base && existsSync(path.join(base, directory)))
-				await scope.register(fastifyStatic, {
-					root: path.join(base, directory),
-					prefix: CONNECT_PATH + '/' + suffix + '/',
-					decorateReply: false,
+		const assetsDir = options.webDesktopPath ? path.join(options.webDesktopPath, 'assets') : null;
+		if (assetsDir && existsSync(assetsDir)) {
+			// Serve content-hashed JS/CSS/font bundles with immutable caching so Lite doesn't
+			// re-download the entire web-desktop bundle on every launch or reconnect.
+			await scope.register(async (assetScope) => {
+				registerAssetCompression(assetScope);
+				assetScope.addHook('onSend', async (_request, reply, payload) => {
+					if (
+						!mayCacheAssetResponse(reply.statusCode) &&
+						reply.getHeader('Cache-Control') === PRIVATE_IMMUTABLE_ASSET_CACHE_CONTROL
+					) {
+						reply.header('Cache-Control', ERROR_RESPONSE_CACHE_CONTROL);
+					}
+					return payload;
 				});
+				await assetScope.register(fastifyStatic, {
+					root: assetsDir,
+					prefix: CONNECT_PATH + '/desktop/assets/',
+					decorateReply: false,
+					setHeaders: (reply, filePath) => {
+						if (isContentHashedAsset(assetsDir, filePath)) {
+							reply.header('Cache-Control', PRIVATE_IMMUTABLE_ASSET_CACHE_CONTROL);
+						}
+					},
+				});
+			});
+		}
+		const iconsDir = options.webAssetsPath ? path.join(options.webAssetsPath, 'icons') : null;
+		if (iconsDir && existsSync(iconsDir)) {
+			await scope.register(fastifyStatic, {
+				root: iconsDir,
+				prefix: CONNECT_PATH + '/icons/',
+				decorateReply: false,
+			});
 		}
 		new StaticRoutes(token, options.webAssetsPath, options.webDesktopPath, token).registerRoutes(
 			scope,
@@ -84,6 +138,6 @@ export function registerLiteConnectionRoutes(
 		new MediaRoutes(token).registerRoutes(scope);
 		new ImageRoutes(token).registerRoutes(scope);
 		new ConcertoRoutes(token).registerRoutes(scope);
-		options.wsRoute.registerRoute(scope, token, admitted);
+		options.wsRoute.registerRoute(scope, token, admissionStatus);
 	});
 }

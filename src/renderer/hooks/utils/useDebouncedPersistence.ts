@@ -46,7 +46,10 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
-import { trimPersistedTabLogs } from '../../../shared/deferredSessionContent';
+import {
+	compactRemoteSessionPairForWire,
+	trimPersistedTabLogs,
+} from '../../../shared/deferredSessionContent';
 import { closedTabHistoryContext, projectClosedTabHistory } from '../../../shared/closedTabHistory';
 import { persistClientSessionView } from '../../utils/activeSessionPersistence';
 import { isWebDesktop } from '../../utils/runtimeContext';
@@ -57,7 +60,10 @@ import {
 	WEB_BRIDGE_STATE_EVENT,
 } from '../../../shared/bridgeError';
 import { canonicalJson } from '../../../shared/canonicalJson';
-import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import {
+	hasRemotePersistedDiff,
+	mergeSessionPersistenceChanges,
+} from '../../../shared/sessionPersistenceMerge';
 import { useEventListener } from './useEventListener';
 
 /**
@@ -349,7 +355,41 @@ export interface UseDebouncedPersistenceReturn {
 /** Default debounce delay in milliseconds */
 export const DEFAULT_DEBOUNCE_DELAY = 2000;
 export const SESSION_PERSISTENCE_BASELINE_EVENT = 'maestro:session-persistence-baseline';
+export const SESSION_PERSISTENCE_DEHYDRATE_EVENT = 'maestro:session-persistence-dehydrate';
+export const SESSION_PERSISTENCE_BASELINE_SWAP_EVENT = 'maestro:session-persistence-baseline-swap';
 const SESSION_PERSISTENCE_REBASE_EVENT = 'maestro:session-persistence-rebase';
+
+export interface SessionPersistenceDehydrateDetail {
+	candidates: Map<Session, Session>;
+	accepted: Map<Session, Session>;
+}
+
+export interface SessionPersistenceBaselineSwapDetail {
+	mode: 'dehydrate' | 'hydrate' | 'peer-sync';
+	candidates?: Map<Session, Session>;
+	accepted?: Map<Session, Session>;
+	removedSessions?: ReadonlySet<Session>;
+	hydratedTabId?: string | null;
+	hydratedCommands?: boolean;
+}
+
+/** Pairwise persistence diff that short-circuits on reference equality and first mismatch. */
+function sessionsDifferForPersistence(current: Session[], baseline: Session[]): boolean {
+	if (current === baseline) return false;
+	if (current.length !== baseline.length) return true;
+	for (let i = 0; i < current.length; i++) {
+		const a = current[i];
+		const b = baseline[i];
+		if (a === b) continue;
+		if (
+			canonicalJson(prepareSessionForPersistence(a)) !==
+			canonicalJson(prepareSessionForPersistence(b))
+		) {
+			return true;
+		}
+	}
+	return false;
+}
 
 /** Reconcile unsent persistence intent with host state before restoring the view. */
 export function rebasePendingSessionChanges(hostSessions: Session[]): Session[] {
@@ -622,7 +662,42 @@ export function useDebouncedPersistence(
 		}
 		const dirtyForPersistence = sessionsToPersist.map(prepareSessionForPersistence);
 		const baselines = observedBaselines(previouslyPersistedRef.current, sessionsToPersist);
-		const ok = await window.maestro.sessions.setMany(dirtyForPersistence, tombstones, baselines);
+		let wireUpdates = dirtyForPersistence;
+		let wireBaselines = baselines;
+		if (isWebDesktop()) {
+			const baselineById = new Map(baselines.map((session) => [session.id, session]));
+			wireUpdates = [];
+			wireBaselines = [];
+			for (const session of dirtyForPersistence) {
+				const compacted = compactRemoteSessionPairForWire(
+					session as unknown as Parameters<typeof compactRemoteSessionPairForWire>[0],
+					baselineById.get(session.id) as unknown as Parameters<
+						typeof compactRemoteSessionPairForWire
+					>[1]
+				);
+				// Skip sessions whose host-persisted fields are identical to their observed baseline
+				// (for example when only client-local view fields or non-persisted runtime state changed).
+				if (
+					compacted.baseline &&
+					!startupBaselineNeedsFullFlushRef.current &&
+					!hasRemotePersistedDiff(compacted.incoming, compacted.baseline)
+				) {
+					continue;
+				}
+				wireUpdates.push(compacted.incoming as unknown as Session);
+				if (compacted.baseline) {
+					wireBaselines.push(compacted.baseline as unknown as Session);
+				}
+			}
+			if (wireUpdates.length === 0 && tombstones.length === 0) {
+				previouslyPersistedRef.current = current;
+				releaseSavedPeerBaselines(dirtyForPersistence, baselines);
+				forgetSavedQueueRemovals();
+				startupBaselineNeedsFullFlushRef.current = false;
+				return;
+			}
+		}
+		const ok = await window.maestro.sessions.setMany(wireUpdates, tombstones, wireBaselines);
 		if (recoveryGeneration !== recoveryGenerationRef.current) return;
 		if (ok === false) {
 			throw new Error('sessions:setMany returned false (recoverable disk error)');
@@ -814,14 +889,160 @@ export function useDebouncedPersistence(
 			startupBaselineNeedsFullFlushRef.current = false;
 			// Restoration can preserve unsent edits and client workflows. The
 			// recovered host is their new baseline, not proof they were saved.
-			isPendingRef.current =
-				canonicalJson(sessionsRef.current.map(prepareSessionForPersistence)) !==
-				canonicalJson(sessions.map(prepareSessionForPersistence));
+			isPendingRef.current = sessionsDifferForPersistence(sessionsRef.current, sessions);
 			flushSync(() => setIsPending(isPendingRef.current));
 		}
 		for (const session of sessions) {
 			peerBaselinesRef.current.set(session.id, structuredClone(session));
 		}
+	});
+	const applyBaselineSwap = useCallback((detail: SessionPersistenceBaselineSwapDetail) => {
+		const hasCandidates = (detail.candidates?.size ?? 0) > 0;
+		const hasRemovals = (detail.removedSessions?.size ?? 0) > 0;
+		if (
+			(!hasCandidates && !hasRemovals) ||
+			flushingRef.current ||
+			attemptedSessionsRef.current !== null ||
+			uncertainBaselineRef.current !== null ||
+			!previouslyPersistedRef.current
+		) {
+			return;
+		}
+		if (
+			detail.mode === 'dehydrate' &&
+			startupBaselineNeedsFullFlushRef.current &&
+			!isWebDesktop()
+		) {
+			return;
+		}
+		const cleanSet = new Set(previouslyPersistedRef.current);
+		const prevById = isWebDesktop()
+			? new Map(previouslyPersistedRef.current.map((session) => [session.id, session]))
+			: null;
+		const acceptedByPersisted = new Map<Session, Session>();
+		if (detail.candidates) {
+			for (const [before, after] of detail.candidates) {
+				let persistedMatch: Session | undefined = cleanSet.has(before) ? before : undefined;
+				if (!persistedMatch && prevById) {
+					const candidatePrev = prevById.get(before.id);
+					if (
+						candidatePrev &&
+						!hasRemotePersistedDiff(
+							prepareSessionForPersistence(before),
+							prepareSessionForPersistence(candidatePrev)
+						)
+					) {
+						persistedMatch = candidatePrev;
+					}
+				}
+				if (!persistedMatch) continue;
+				acceptedByPersisted.set(persistedMatch, after);
+				detail.accepted?.set(before, after);
+			}
+		}
+		const cleanRemoved = new Set<Session>();
+		if (detail.removedSessions) {
+			for (const removed of detail.removedSessions) {
+				if (cleanSet.has(removed)) {
+					cleanRemoved.add(removed);
+				} else if (prevById) {
+					const candidatePrev = prevById.get(removed.id);
+					if (
+						candidatePrev &&
+						!hasRemotePersistedDiff(
+							prepareSessionForPersistence(removed),
+							prepareSessionForPersistence(candidatePrev)
+						)
+					) {
+						cleanRemoved.add(candidatePrev);
+					}
+				}
+			}
+		}
+		if (acceptedByPersisted.size === 0 && cleanRemoved.size === 0) return;
+		previouslyPersistedRef.current = previouslyPersistedRef.current
+			.filter((session) => !cleanRemoved.has(session))
+			.map((session) => acceptedByPersisted.get(session) ?? session);
+
+		if (detail.mode === 'dehydrate') {
+			for (const after of acceptedByPersisted.values()) {
+				const existingPeer = peerBaselinesRef.current.get(after.id);
+				if (existingPeer) {
+					// Strip only the dehydrated log arrays from the existing peer baseline so any
+					// queued peer metadata edits already folded into peerBaselinesRef are preserved.
+					const deferredTabIds = new Set(after.deferredContent?.tabIds ?? []);
+					peerBaselinesRef.current.set(after.id, {
+						...existingPeer,
+						aiTabs: existingPeer.aiTabs.map((tab) =>
+							deferredTabIds.has(tab.id) && tab.logs.length > 0 ? { ...tab, logs: [] } : tab
+						),
+						aiLogs: [],
+						shellLogs: [],
+						agentCommands: undefined,
+						aiCommandHistory: undefined,
+						deferredContent: {
+							...existingPeer.deferredContent,
+							tabIds: [
+								...new Set([...(existingPeer.deferredContent?.tabIds ?? []), ...deferredTabIds]),
+							],
+							commands: true,
+						},
+					});
+				}
+			}
+		} else if (detail.mode === 'hydrate') {
+			for (const after of acceptedByPersisted.values()) {
+				const existingPeer = peerBaselinesRef.current.get(after.id);
+				if (!existingPeer) continue;
+				const hydratedTab = detail.hydratedTabId
+					? after.aiTabs.find((tab) => tab.id === detail.hydratedTabId)
+					: undefined;
+				const nextTabIds = (existingPeer.deferredContent?.tabIds ?? []).filter(
+					(id) => id !== detail.hydratedTabId
+				);
+				const stillDeferredCommands =
+					existingPeer.deferredContent?.commands === true && !detail.hydratedCommands;
+				peerBaselinesRef.current.set(after.id, {
+					...existingPeer,
+					...(hydratedTab
+						? {
+								aiTabs: existingPeer.aiTabs.map((tab) =>
+									tab.id === hydratedTab.id ? { ...tab, logs: hydratedTab.logs } : tab
+								),
+							}
+						: {}),
+					...(detail.hydratedCommands
+						? {
+								shellLogs: after.shellLogs,
+								agentCommands: after.agentCommands,
+								aiCommandHistory: after.aiCommandHistory,
+							}
+						: {}),
+					deferredContent:
+						nextTabIds.length > 0 || stillDeferredCommands
+							? {
+									...existingPeer.deferredContent,
+									tabIds: nextTabIds,
+									...(stillDeferredCommands ? { commands: true as const } : {}),
+								}
+							: undefined,
+				});
+			}
+		}
+	}, []);
+	useEventListener(SESSION_PERSISTENCE_DEHYDRATE_EVENT, (event) => {
+		const detail = (event as CustomEvent<SessionPersistenceDehydrateDetail>).detail;
+		if (!detail) return;
+		applyBaselineSwap({
+			mode: 'dehydrate',
+			candidates: detail.candidates,
+			accepted: detail.accepted,
+		});
+	});
+	useEventListener(SESSION_PERSISTENCE_BASELINE_SWAP_EVENT, (event) => {
+		const detail = (event as CustomEvent<SessionPersistenceBaselineSwapDetail>).detail;
+		if (!detail) return;
+		applyBaselineSwap(detail);
 	});
 
 	// Debounced persistence via store subscribe (no App-level sessions subscription)
@@ -850,7 +1071,7 @@ export function useDebouncedPersistence(
 				if (!before || !base) continue;
 				peerBaselinesRef.current.set(
 					update.id,
-					structuredClone(mergeSessionPersistenceChanges(update, base, before, true, true))
+					mergeSessionPersistenceChanges(update, base, before, true, true)
 				);
 			}
 			for (const id of payload.removedIds ?? []) peerBaselinesRef.current.delete(id);
@@ -910,10 +1131,23 @@ export function useDebouncedPersistence(
 				previouslyPersistedRef.current === null
 			) {
 				previouslyPersistedRef.current = state.sessions;
-				startupBaselineNeedsFullFlushRef.current = true;
+				// Web-desktop boots from a projected host snapshot; only the host owns startup disk repairs.
+				startupBaselineNeedsFullFlushRef.current = !isWebDesktop();
 				return;
 			}
 			if (state.sessions === prevState.sessions) return;
+			// If every session in the new store array is already reference-equal to our clean
+			// persisted baseline (for example after LRU dehydration of inactive web sessions),
+			// do not schedule a no-op persistence flush.
+			const persisted = previouslyPersistedRef.current;
+			if (
+				persisted &&
+				!startupBaselineNeedsFullFlushRef.current &&
+				persisted.length === state.sessions.length &&
+				state.sessions.every((session, index) => session === persisted[index])
+			) {
+				return;
+			}
 			let queueChanged = false;
 			for (const session of state.sessions) {
 				const before = previous.get(session.id)?.executionQueue;

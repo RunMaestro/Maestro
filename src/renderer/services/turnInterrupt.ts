@@ -43,6 +43,7 @@ import {
 import { takeNextRunnableQueueItem } from '../utils/executionQueue';
 import { parseSessionId } from '../utils/sessionIdParser';
 import { canAppendToLogEntry } from '../utils/logEntries';
+import { isBridgeNotSentError } from '../../shared/bridgeError';
 import { logger } from '../utils/logger';
 import { flushBatchedOutputNow, flushSessionPersistenceNow } from './sessionPersistenceFlush';
 import {
@@ -102,6 +103,10 @@ export interface InterruptTurnOptions {
 export const FORCE_KILL_PROMPT =
 	'Failed to interrupt the process gracefully. Would you like to force kill it?\n\n' +
 	'Warning: This may cause data loss or leave the process in an inconsistent state.';
+
+/** What the tab says when Stop could not reach the host because the bridge is reconnecting. */
+export const STOP_NOT_SENT_NOTE =
+	'Stop not sent: reconnecting to the host. Press Stop again once reconnected.';
 
 /** The queue item ids of the turns `tabIds` of the agent run now (`runningQueuedItemIds()`). */
 function queuedItemsOfRunningTurns(sessionId: string, tabIds: readonly string[]): string[] {
@@ -330,6 +335,22 @@ export async function interruptTurn(
 	// Only the primary (the active or named tab) failing is a failure. Secondary
 	// targets (other busy tabs, forced-parallel siblings) are best effort.
 	const signalError = results[0].reason;
+	// The web-desktop bridge refused the signal locally while it reconnects: the
+	// host never received it, and a force kill would be refused the same way. The
+	// turn may still be running on the host, so nothing settles here: the tab
+	// says once that Stop did not go out, and Stop works again after reconnect.
+	if (isBridgeNotSentError(signalError)) {
+		logger.info('[turnInterrupt] Stop not sent while the bridge reconnects', undefined, {
+			sessionId,
+			tabId,
+		});
+		noteStopNotSent(sessionId, primaryTabId);
+		return {
+			...interruptTurnFailure(sessionId, tabId, 'SIGNAL_FAILED', STOP_NOT_SENT_NOTE),
+			wasBusy: true,
+			interrupted,
+		};
+	}
 	logger.error('Failed to interrupt process:', undefined, signalError);
 	if (!options.confirmForceKill?.()) {
 		return {
@@ -455,6 +476,17 @@ async function collectInterruptTargets(
 // ============================================================================
 // Settling the store
 // ============================================================================
+
+/** Say once on `tabId` that Stop did not go out; repeated presses add nothing. */
+function noteStopNotSent(sessionId: string, tabId: string): void {
+	const tab = selectSessionById(sessionId)(useSessionStore.getState())?.aiTabs.find(
+		(candidate) => candidate.id === tabId
+	);
+	if (!tab || tab.logs[tab.logs.length - 1]?.text === STOP_NOT_SENT_NOTE) return;
+	useSessionStore
+		.getState()
+		.addLogToTab(sessionId, { source: 'system', text: STOP_NOT_SENT_NOTE }, tabId);
+}
 
 function systemLog(text: string): LogEntry {
 	return { id: generateId(), timestamp: Date.now(), source: 'system', text };

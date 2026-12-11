@@ -173,10 +173,19 @@ export const LiveOverlayPanel = memo(function LiveOverlayPanel({
 									.openLitePairing()
 									.catch((error: Error) => setPairingError(error.message));
 							}}
+							className="w-full px-3 py-1.5 rounded text-xs font-medium transition-colors hover:opacity-90"
+							style={{
+								backgroundColor: theme.colors.accent,
+								color: theme.colors.accentForeground,
+							}}
 						>
 							Connect another device...
 						</button>
-						{pairingError && <p role="alert">{pairingError}</p>}
+						{pairingError && (
+							<p role="alert" className="text-2xs text-red-400 mt-1.5">
+								{pairingError}
+							</p>
+						)}
 					</div>
 				)}
 

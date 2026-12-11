@@ -15,6 +15,8 @@ export interface AutoRunFlushState {
 	statsAutoRunId: string | null;
 	sessionName: string;
 	projectPath: string;
+	/** Active time carried in from before an app quit; see `BatchCompleteInfo.carriedElapsedMs`. */
+	carriedElapsedMs: number;
 	getCompletedTasks: () => number;
 	getTotalTasks: () => number;
 	getInputTokens: () => number;

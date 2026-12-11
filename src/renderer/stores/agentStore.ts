@@ -50,6 +50,8 @@ import { buildSnapshotKey } from '../../shared/agentCapabilities';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../shared/newSessionMessage';
 import { isAgentAlreadyRunningError } from '../../shared/processErrors';
+import { isBridgeNotSentError } from '../../shared/bridgeError';
+import { requestWebBridgeReconcile } from '../services/webBridgeReconcile';
 import { createTab, getActiveTab, markTabRunningQueuedItem } from '../utils/tabHelpers';
 import { codifyQueuedTurnSettings } from '../utils/providerTabSessions';
 import { isAutoModel } from '../../shared/autoModel';
@@ -74,7 +76,10 @@ import {
 	expandCommandArguments,
 	withTurnAgentText,
 } from '../../shared/maestro-lib/turns/prompt';
-import { DEFAULT_IMAGE_ONLY_PROMPT } from '../hooks/input/useInputProcessing';
+import {
+	DEFAULT_IMAGE_ONLY_PROMPT,
+	loadInputProcessingPrompts,
+} from '../hooks/input/useInputProcessing';
 import { substituteTemplateVariables } from '../utils/templateVariables';
 import { gitService } from '../services/git';
 import { hostedTargetOf, openHostedTab } from '../services/hostedTurns';
@@ -824,7 +829,15 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const isImageOnlyMessage = item.type === 'message' && hasImages && !hasText;
 
 			if (item.type === 'message' && (hasText || isImageOnlyMessage)) {
-				// Process a message - spawn agent with the message text
+				// Process a message - spawn agent with the message text.
+				// Ensure prompts are loaded if an early queued send beats deferred prompt init.
+				if (isImageOnlyMessage && !DEFAULT_IMAGE_ONLY_PROMPT) {
+					try {
+						await loadInputProcessingPrompts();
+					} catch {
+						// Non-fatal: fall back to current value if prompt bridge is unavailable
+					}
+				}
 				const messagePrompt = isImageOnlyMessage ? DEFAULT_IMAGE_ONLY_PROMPT : item.text!;
 				// `agentContext` is agent-only text the transcript never shows (a
 				// released consult hold carries the replies verbatim in it), and
@@ -1272,10 +1285,17 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// failed, so collisions are counted: the drain backs off between them
 			// (see noteSpawnCollision), and past the cap the item is held with an
 			// error frame like any other failure rather than spinning forever.
+			// The web-desktop bridge refused the dispatch locally while it reconnects:
+			// the host never received it. Held quietly until the reconnect reconcile
+			// releases it (no red frame), never paused. The ownership probe below
+			// would be refused the same way, so it is not asked.
+			const notSent = isBridgeNotSentError(error);
 			// A refused command can arrive beside a live read-only/forced turn.
 			// Recovery must hold this item without releasing that process's tab.
 			const liveCommandOwner =
-				scopedCommand && (await probeSessionAiProcesses(sessionId, targetTab.id)).targetTabActive;
+				!notSent &&
+				scopedCommand &&
+				(await probeSessionAiProcesses(sessionId, targetTab.id)).targetTabActive;
 			const isSpawnCollision = isAgentAlreadyRunningError(error);
 			const isTransientCollision =
 				isSpawnCollision && noteSpawnCollision(item.id) < SPAWN_COLLISION_MAX_ATTEMPTS;
@@ -1294,8 +1314,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					if (s.id !== sessionId) return s;
 					let recovered = applyQueuedItemDispatchFailure(
 						s,
-						isTransientCollision ? recoveryItem : { ...recoveryItem, paused: true },
-						{ collision: isTransientCollision || liveCommandOwner }
+						isTransientCollision || notSent ? recoveryItem : { ...recoveryItem, paused: true },
+						{ collision: isTransientCollision || liveCommandOwner, waitForConnection: notSent }
 					);
 					if (commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command) {
 						recovered = {
@@ -1303,7 +1323,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							pendingAICommandForSynopsis: synopsisBeforeCommand,
 						};
 					}
-					if (isTransientCollision) return recovered;
+					if (isTransientCollision || notSent) return recovered;
 
 					const resolvedTabId = recoveryItem.tabId;
 					const withError = (tab: AITab): AITab =>
@@ -1327,6 +1347,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					return recovered;
 				})
 			);
+
+			// Ask the bridge to reconcile now: that pass releases the hold.
+			if (notSent) requestWebBridgeReconcile();
 
 			// Rethrow. Recovery is not the same as handling: `retryStore.fireRetry`
 			// documents that it expects a dispatch-time throw so it can reschedule

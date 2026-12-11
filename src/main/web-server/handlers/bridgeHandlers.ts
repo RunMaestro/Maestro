@@ -65,7 +65,8 @@ const FAKE_EVENT: BridgeFakeEvent = {
 	type: 'bridge',
 };
 
-let broadcastSink: ((channel: string, args: unknown[]) => void) | null = null;
+let broadcastSink: ((channel: string, args: unknown[], sparseArgs?: unknown[]) => void) | null =
+	null;
 
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
@@ -88,13 +89,24 @@ let sessionBridge: SessionBridge | null = null;
  * fanout explicitly from `safeSend` removes that race.
  */
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
-	broadcastSink = (channel, args) => {
-		broadcastService.broadcastToAll({
-			type: 'bridge.event',
-			channel,
-			args,
-			timestamp: Date.now(),
-		});
+	broadcastSink = (channel, args, sparseArgs) => {
+		const timestamp = Date.now();
+		broadcastService.broadcastToAll(
+			{
+				type: 'bridge.event',
+				channel,
+				args,
+				timestamp,
+			},
+			sparseArgs
+				? {
+						type: 'bridge.event',
+						channel,
+						args: sparseArgs,
+						timestamp,
+					}
+				: undefined
+		);
 	};
 	sessionBridge = {
 		broadcast: (channel, args, sessionId) =>
@@ -132,12 +144,22 @@ export function uninstallWebContentsBridgeHook(): void {
  * A channel under a denied prefix is never fanned out either: a browser that
  * may not invoke `computerHistory:*` must not receive its pushes.
  */
-export function broadcastBridgeEvent(channel: string, args: unknown[]): void {
+export function broadcastBridgeEvent(
+	channel: string,
+	args: unknown[],
+	sparseArgs?: unknown[]
+): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
 	try {
+		const isLifecycle = channel === 'sessions:lifecycleSync';
 		broadcastSink(
 			channel,
-			channel === 'sessions:lifecycleSync' ? (sanitizeRemoteConfiguration(args) as unknown[]) : args
+			isLifecycle ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
+			sparseArgs
+				? isLifecycle
+					? (sanitizeRemoteConfiguration(sparseArgs) as unknown[])
+					: sparseArgs
+				: undefined
 		);
 	} catch (err) {
 		logger.warn(`bridge fanout failed: ${(err as Error).message}`, LOG_CONTEXT);

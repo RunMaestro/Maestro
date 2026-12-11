@@ -5504,7 +5504,9 @@ interface MaestroAPI {
 	};
 
 	prompts: {
-		get: (id: string) => Promise<{ success: boolean; content?: string; error?: string }>;
+		get: (
+			id: string
+		) => Promise<{ success: boolean; content?: string; isModified?: boolean; error?: string }>;
 		getAll: () => Promise<{
 			success: boolean;
 			prompts?: Array<{

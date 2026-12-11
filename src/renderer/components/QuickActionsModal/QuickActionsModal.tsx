@@ -6,7 +6,7 @@ import type { QuickAction, QuickActionsModalProps } from './types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
-import { useFocusAfterRender } from '../../hooks/utils/useFocusAfterRender';
+import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import {
 	notifyToast,
@@ -534,7 +534,14 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// and the only way to reach it is to dismiss a keyboard they never asked for.
 	// A phone user taps the field when they want to filter; a desktop user is
 	// already typing, and there the keyboard costs nothing.
-	useFocusAfterRender(inputRef, !phone, 0);
+	useFocusOnMount(inputRef, 0, !phone);
+	useEffect(() => {
+		if (phone) return;
+		const el = inputRef.current;
+		if (el && document.activeElement !== el) {
+			el.focus({ preventScroll: true });
+		}
+	}, [mode, renamingSession, renamingWindow, phone]);
 
 	// Track scroll position to determine which items are visible.
 	// Items have variable height (subtext / runningInfo presence, plus LIVE/IDLE
@@ -1150,14 +1157,17 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		pluginPaletteActions
 	).items.map((entry) => entry.item);
 
-	const groupActions = buildMoveToGroupCommands({
-		initialMode,
-		groups,
-		handleMoveToGroup,
-		handleCreateGroup,
-		setMode,
-		resetSelectionToFirst,
-	});
+	const groupActions =
+		mode === 'move-to-group'
+			? buildMoveToGroupCommands({
+					initialMode,
+					groups,
+					handleMoveToGroup,
+					handleCreateGroup,
+					setMode,
+					resetSelectionToFirst,
+				})
+			: [];
 
 	// The RAW hidden set, not the Left Bar's resolved one: the switcher always
 	// lists a hidden agent (that is how you reach one), so what it needs to know
@@ -1165,23 +1175,26 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// happens to be revealing it in the sidebar right now.
 	const hiddenGroupIds = useMemo(() => collectHiddenGroupIds(groups), [groups]);
 
-	const agentActions = [
-		...buildAgentSwitcherCommands({
-			sessions: switchableSessions,
-			activeBatchSessionIds,
-			batchRunStates,
-			setActiveSessionId,
-			revealJumpTarget,
-			getSessionWindow,
-			jumpSlots,
-			hiddenGroupIds,
-		}),
-		...buildGroupChatSwitcherCommands({
-			groupChats,
-			busySnapshot: groupChatBusySnapshot,
-			onOpenGroupChat,
-		}),
-	];
+	const agentActions =
+		mode === 'agents'
+			? [
+					...buildAgentSwitcherCommands({
+						sessions: switchableSessions,
+						activeBatchSessionIds,
+						batchRunStates,
+						setActiveSessionId,
+						revealJumpTarget,
+						getSessionWindow,
+						jumpSlots,
+						hiddenGroupIds,
+					}),
+					...buildGroupChatSwitcherCommands({
+						groupChats,
+						busySnapshot: groupChatBusySnapshot,
+						onOpenGroupChat,
+					}),
+				]
+			: [];
 
 	const actions =
 		mode === 'agents' ? agentActions : mode === 'main' ? mainActionsWithPlugins : groupActions;
@@ -1232,9 +1245,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	});
 	resetSelectionToFirstRef.current = () => setSelectedIndex(0);
 
-	// Scroll selected item into view
+	// Scroll selected item into view (instant so rapid arrow-key repeats do not queue smooth animations)
 	useEffect(() => {
-		selectedItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+		selectedItemRef.current?.scrollIntoView({ block: 'nearest' });
 	}, [selectedIndex]);
 
 	// Reset selection when search or mode changes.

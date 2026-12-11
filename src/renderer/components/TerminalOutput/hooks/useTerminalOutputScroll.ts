@@ -174,6 +174,10 @@ export function useTerminalOutputScroll({
 	// them - this component moves the offset constantly on its own, and each of
 	// those writes fires an indistinguishable `scroll` event.
 	const lastUserInputAtRef = useRef(0);
+	// True while the user holds the pointer down on the container/scrollbar so
+	// scrollbar-thumb drags lasting longer than USER_SCROLL_WINDOW_MS still count
+	// as user scrolling and trigger top-backfill.
+	const isPointerDraggingRef = useRef(false);
 	// ONE shared guard timer so overlapping jumps can't clear each other's guard.
 	const programmaticGuardTimerRef = useRef<number | undefined>(undefined);
 	const tabReadStateRef = useRef<Map<string, number>>(new Map());
@@ -193,11 +197,14 @@ export function useTerminalOutputScroll({
 		// the guard is armed; handle everything else - including a user scroll-up
 		// within the guard window - as a real position change so it correctly
 		// pauses auto-scroll. (#1140)
+		const userScrolledRecently =
+			isPointerDraggingRef.current ||
+			Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS;
 		const { scrollTop, atBottom, parkedAtProgrammaticTarget } = measureScrollState(
 			scrollContainerRef.current,
 			isProgrammaticScrollRef.current,
 			programmaticTargetTopRef.current,
-			Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
+			userScrolledRecently
 		);
 		// A restore in flight owns these three refs outright. Every offset it
 		// writes fires a real scroll event, and while it is still short of its
@@ -241,11 +248,17 @@ export function useTerminalOutputScroll({
 		}
 
 		// Reaching the top pulls the next page of older history in from the
-		// provider transcript (issue #1407). Guarded on the container actually
-		// being scrollable so a short transcript that sits at scrollTop 0 does
-		// not fire a read on every scroll event.
+		// provider transcript (issue #1407) or expands the local render window.
+		// Guarded on actual user scrolling (not mount-time scrollTop=0 or
+		// programmatic restores) and on the container being scrollable.
 		const { scrollHeight, clientHeight } = scrollContainerRef.current;
-		if (scrollTop < TRANSCRIPT_BACKFILL_TOP_THRESHOLD && scrollHeight > clientHeight) {
+		if (
+			userScrolledRecently &&
+			!isProgrammaticScrollRef.current &&
+			!restoreInFlightRef.current &&
+			scrollTop < TRANSCRIPT_BACKFILL_TOP_THRESHOLD &&
+			scrollHeight > clientHeight
+		) {
 			onNearTopRef.current?.();
 		}
 
@@ -287,7 +300,8 @@ export function useTerminalOutputScroll({
 				container,
 				isProgrammaticScrollRef.current,
 				programmaticTargetTopRef.current,
-				Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
+				isPointerDraggingRef.current ||
+					Date.now() - lastUserInputAtRef.current < USER_SCROLL_WINDOW_MS
 			);
 
 			// The throttled handler persists position and updates UI state, but the
@@ -711,6 +725,23 @@ export function useTerminalOutputScroll({
 		scrollToBottomAndResume();
 	});
 
+	// Release pointer-drag tracking on window pointerup/pointercancel so a drag
+	// that ends outside the scroll container never leaves the flag stuck.
+	useEffect(() => {
+		const clearPointerDrag = () => {
+			if (isPointerDraggingRef.current) {
+				isPointerDraggingRef.current = false;
+				lastUserInputAtRef.current = Date.now();
+			}
+		};
+		window.addEventListener('pointerup', clearPointerDrag);
+		window.addEventListener('pointercancel', clearPointerDrag);
+		return () => {
+			window.removeEventListener('pointerup', clearPointerDrag);
+			window.removeEventListener('pointercancel', clearPointerDrag);
+		};
+	}, []);
+
 	// Timestamp the user's own scroll input. Pointer events are included for the
 	// scrollbar itself, which drags without ever sending a wheel. Keys are
 	// filtered to the ones that actually move a scroll box - typing in an inline
@@ -719,6 +750,9 @@ export function useTerminalOutputScroll({
 		if (event.type === 'keydown') {
 			const key = (event as React.KeyboardEvent).key;
 			if (!SCROLL_KEYS.has(key)) return;
+		}
+		if (event.type === 'pointerdown') {
+			isPointerDraggingRef.current = true;
 		}
 		lastUserInputAtRef.current = Date.now();
 		// Their input supersedes wherever we last put the view, so stop treating

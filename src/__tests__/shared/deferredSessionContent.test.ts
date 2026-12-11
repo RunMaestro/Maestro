@@ -1,11 +1,14 @@
 import { describe, it, expect } from 'vitest';
 import {
+	compactRemoteSessionPairForWire,
+	hydrateRemoteSessionLogs,
 	MAX_PERSISTED_SESSION_LOGS,
 	mergeDeferredItems,
 	mergeDeferredLogs,
 	trimPersistedLogs,
 	trimPersistedTabLogs,
 } from '../../shared/deferredSessionContent';
+import { mergeSessionPersistenceChanges } from '../../shared/sessionPersistenceMerge';
 
 describe('mergeDeferredLogs', () => {
 	it('puts older leftover rows from a phone before the host window, so the cap drops them', () => {
@@ -127,5 +130,147 @@ describe('trimPersistedTabLogs', () => {
 
 	it('keeps the whole transcript of a document chat', () => {
 		expect(trimPersistedTabLogs({ documentOrigin: { path: '/docs/plan.md' } }, logs)).toBe(logs);
+	});
+});
+
+describe('remote session wire compaction and hydration', () => {
+	it('strips host-owned log bodies to lightweight stubs and hydrates them back on the host', () => {
+		const bigText = 'M'.repeat(50_000);
+		const stored = {
+			id: 's1',
+			name: 'Agent',
+			aiTabs: [
+				{
+					id: 't1',
+					logs: [
+						{ id: 'l1', text: bigText, timestamp: 1 },
+						{ id: 'l2', text: bigText, timestamp: 2 },
+						{ id: 'cmd1', text: 'ls', shellCommand: { command: 'ls' }, timestamp: 3 },
+					],
+				},
+			],
+			aiLogs: [{ id: 'a1', text: bigText }],
+			shellLogs: [{ id: 'sh1', text: bigText }],
+		};
+		const baseline = structuredClone(stored);
+		// Simulate renaming the agent and deleting l2 while keeping l1 and updating cmd1.
+		const incoming = {
+			...structuredClone(stored),
+			name: 'Renamed Agent',
+			aiTabs: [
+				{
+					id: 't1',
+					logs: [
+						{ id: 'l1', text: bigText, timestamp: 1 },
+						{ id: 'cmd1', text: 'ls -la', shellCommand: { command: 'ls -la' }, timestamp: 3 },
+					],
+				},
+			],
+		};
+
+		const rawSize = JSON.stringify([incoming, baseline]).length;
+		const compacted = compactRemoteSessionPairForWire(incoming, baseline);
+		const compactedSize = JSON.stringify([compacted.incoming, compacted.baseline]).length;
+
+		// Wire payload drops sharply by stubbing shared host-owned rows (only deleted l2 keeps its
+		// observed baseline body for three-way conflict evidence).
+		expect(compactedSize).toBeLessThan(rawSize * 0.25);
+		expect(compacted.incoming.aiTabs[0].logs[0]).toEqual({ id: 'l1', __logStub: true });
+		// Shell command cards remain intact (never stubbed).
+		expect(compacted.incoming.aiTabs[0].logs[1]).toMatchObject({
+			id: 'cmd1',
+			text: 'ls -la',
+			shellCommand: { command: 'ls -la' },
+		});
+		expect(compacted.baseline?.aiTabs[0].logs[0]).toEqual({ id: 'l1', __logStub: true });
+		expect(compacted.baseline?.aiTabs[0].logs[1]).toEqual(baseline.aiTabs[0].logs[1]);
+		expect(compacted.baseline?.aiTabs[0].logs.map((l) => l.id)).toEqual(['l1', 'l2', 'cmd1']);
+
+		// Host hydrates stubs back to full stored rows before merge; deleted l2 stays absent.
+		const hydratedIncoming = hydrateRemoteSessionLogs(compacted.incoming, stored)!;
+		const hydratedBaseline = hydrateRemoteSessionLogs(compacted.baseline, stored)!;
+		expect(hydratedIncoming.aiTabs[0].logs[0]).toEqual(stored.aiTabs[0].logs[0]);
+		expect(hydratedIncoming.aiTabs[0].logs.map((l) => l.id)).toEqual(['l1', 'cmd1']);
+		expect(hydratedBaseline.aiTabs[0].logs).toEqual(stored.aiTabs[0].logs);
+		expect(hydratedIncoming.aiLogs).toEqual(stored.aiLogs);
+		expect(hydratedIncoming.shellLogs).toEqual(stored.shellLogs);
+
+		// Stray stubs for trimmed/unknown rows are dropped so __logStub never reaches disk.
+		const sanitized = hydrateRemoteSessionLogs(
+			{ id: 's1', aiTabs: [{ id: 't1', logs: [{ id: 'gone', __logStub: true }] }] },
+			stored
+		)!;
+		expect(sanitized.aiTabs[0].logs).toEqual([]);
+	});
+
+	it('preserves baseline-only deleted rows intact so concurrent host edits survive three-way merge', () => {
+		const observedRow = { id: 'l2', text: 'initial response', timestamp: 2 };
+		const hostAppendedRow = { id: 'l2', text: 'initial response + appended chunk', timestamp: 2 };
+		const baseline = {
+			id: 's1',
+			aiTabs: [
+				{
+					id: 't1',
+					logs: [{ id: 'l1', text: 'prompt', timestamp: 1 }, observedRow],
+				},
+			],
+		};
+		// Stale client deleted l2 based on the earlier observedRow.
+		const incoming = {
+			id: 's1',
+			aiTabs: [
+				{
+					id: 't1',
+					logs: [{ id: 'l1', text: 'prompt', timestamp: 1 }],
+				},
+			],
+		};
+		const storedOnHost = {
+			id: 's1',
+			aiTabs: [
+				{
+					id: 't1',
+					logs: [{ id: 'l1', text: 'prompt', timestamp: 1 }, hostAppendedRow],
+				},
+			],
+		};
+
+		const compacted = compactRemoteSessionPairForWire(incoming, baseline);
+		// l1 is shared and stubbed; deleted l2 keeps its original observed body in baseline.
+		expect(compacted.baseline?.aiTabs[0].logs[0]).toEqual({ id: 'l1', __logStub: true });
+		expect(compacted.baseline?.aiTabs[0].logs[1]).toEqual(observedRow);
+
+		const hydratedIncoming = hydrateRemoteSessionLogs(compacted.incoming, storedOnHost)!;
+		const hydratedBaseline = hydrateRemoteSessionLogs(compacted.baseline, storedOnHost)!;
+		const merged = mergeSessionPersistenceChanges(
+			hydratedIncoming,
+			storedOnHost,
+			hydratedBaseline,
+			true,
+			false
+		);
+		// Host's concurrently appended l2 is preserved rather than erased by the stale deletion.
+		expect(merged.aiTabs[0].logs).toEqual(storedOnHost.aiTabs[0].logs);
+	});
+
+	it('compacts equal aiLogs and shellLogs even when object key order differs', () => {
+		const incoming = {
+			id: 's1',
+			aiTabs: [],
+			aiLogs: [{ text: 'hello', id: 'a1', source: 'ai', timestamp: 1 }],
+			shellLogs: [{ timestamp: 2, source: 'stdout', id: 'sh1', text: 'world' }],
+		};
+		const baseline = {
+			id: 's1',
+			aiTabs: [],
+			aiLogs: [{ id: 'a1', timestamp: 1, source: 'ai', text: 'hello' }],
+			shellLogs: [{ id: 'sh1', text: 'world', timestamp: 2, source: 'stdout' }],
+		};
+
+		const compacted = compactRemoteSessionPairForWire(incoming, baseline);
+		expect(compacted.incoming.aiLogs).toEqual([{ id: 'a1', __logStub: true }]);
+		expect(compacted.baseline?.aiLogs).toEqual([{ id: 'a1', __logStub: true }]);
+		expect(compacted.incoming.shellLogs).toEqual([{ id: 'sh1', __logStub: true }]);
+		expect(compacted.baseline?.shellLogs).toEqual([{ id: 'sh1', __logStub: true }]);
 	});
 });

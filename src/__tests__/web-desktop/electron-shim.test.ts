@@ -34,6 +34,12 @@ class InertWebSocket {
 	closeCalls = 0;
 	closeCodes: Array<number | undefined> = [];
 	close(code?: number): void {
+		if (code !== undefined && code !== 1000 && (code < 3000 || code > 4999)) {
+			throw new DOMException(
+				`Failed to execute 'close' on 'WebSocket': The close code must be either 1000, or between 3000 and 4999. ${code} is neither.`,
+				'InvalidAccessError'
+			);
+		}
 		this.closeCalls += 1;
 		this.closeCodes.push(code);
 	}
@@ -75,6 +81,7 @@ const reconcileInPlace = (event: Event) => {
 	const detail = (event as CustomEvent).detail;
 	if (detail?.authoritative) detail.waitUntil(Promise.resolve());
 };
+const cleanups: Array<() => void> = [];
 beforeEach(async () => {
 	vi.resetModules();
 	vi.useFakeTimers();
@@ -85,18 +92,36 @@ beforeEach(async () => {
 		writable: true,
 		value: { ...originalLocation, reload: vi.fn() },
 	});
-	({
-		ipcRenderer,
-		webFrame,
-		BRIDGE_HEARTBEAT_INTERVAL_MS,
-		BRIDGE_PONG_TIMEOUT_MS,
-		requestTimeoutMs,
-	} = await import('../../web-desktop/electron-shim'));
+	const origWinAdd = window.addEventListener.bind(window);
+	const origDocAdd = document.addEventListener.bind(document);
+	const winSpy = vi.spyOn(window, 'addEventListener').mockImplementation((type, listener, opts) => {
+		cleanups.push(() => window.removeEventListener(type, listener, opts));
+		return origWinAdd(type, listener, opts);
+	});
+	const docSpy = vi
+		.spyOn(document, 'addEventListener')
+		.mockImplementation((type, listener, opts) => {
+			cleanups.push(() => document.removeEventListener(type, listener, opts));
+			return origDocAdd(type, listener, opts);
+		});
+	try {
+		({
+			ipcRenderer,
+			webFrame,
+			BRIDGE_HEARTBEAT_INTERVAL_MS,
+			BRIDGE_PONG_TIMEOUT_MS,
+			requestTimeoutMs,
+		} = await import('../../web-desktop/electron-shim'));
+	} finally {
+		winSpy.mockRestore();
+		docSpy.mockRestore();
+	}
 	window.addEventListener('maestro:webBridgeReconcile', reconcileInPlace);
 });
 afterEach(() => {
-	InertWebSocket.instances.at(-1)?.emit('close');
+	InertWebSocket.instances.at(-1)?.emit('close', { code: 4403 });
 	window.removeEventListener('maestro:webBridgeReconcile', reconcileInPlace);
+	for (const cleanup of cleanups.splice(0)) cleanup();
 	vi.clearAllTimers();
 	vi.useRealTimers();
 });
@@ -527,7 +552,7 @@ describe('web-desktop electron-shim chunked transfers', () => {
 		{ name: 'payload beyond total', start: false, data: '{}', offset: 0, total: 1, final: true },
 		{ name: 'premature final flag', start: false, data: '{', offset: 0, total: 2, final: true },
 		{ name: 'missing final flag', start: false, data: '{}', offset: 0, total: 2, final: false },
-	])('closes malformed chunk streams with 1003: $name', ({ start, data, offset, total, final }) => {
+	])('closes malformed chunk streams with 4003: $name', ({ start, data, offset, total, final }) => {
 		const socket = InertWebSocket.instances[0];
 		socket.readyState = InertWebSocket.OPEN;
 		socket.emit('open');
@@ -537,12 +562,20 @@ describe('web-desktop electron-shim chunked transfers', () => {
 				frame({ type: 'bridge.chunk', data: '{', offset: 0, total: 5, final: false })
 			);
 		socket.emit('message', frame({ type: 'bridge.chunk', data, offset, total, final }));
-		expect(socket.closeCodes).toEqual([1003]);
+		expect(socket.closeCodes).toEqual([4003]);
 		expect(
 			socket.sent
 				.map((packet) => JSON.parse(packet))
 				.filter((packet) => packet.type === 'bridge.chunkAck')
 		).toHaveLength(start ? 1 : 0);
+		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
+	});
+	it('closes malformed JSON frames with valid application code 4003 without throwing', () => {
+		const socket = InertWebSocket.instances[0];
+		socket.readyState = InertWebSocket.OPEN;
+		socket.emit('open');
+		expect(() => socket.emit('message', { data: '{corrupted-json' })).not.toThrow();
+		expect(socket.closeCodes).toEqual([4003]);
 		expect((window as any).__MAESTRO_BRIDGE_STATE__).toBe('reconnecting');
 	});
 });
@@ -1041,6 +1074,44 @@ describe('web-desktop electron-shim bridge heartbeat', () => {
 		vi.advanceTimersByTime(BRIDGE_HEARTBEAT_INTERVAL_MS * 2);
 
 		expect(ws.sent.slice(before).filter((f) => JSON.parse(f).type === 'ping')).toHaveLength(0);
+	});
+
+	it('disconnects dead sockets after consecutive throttled heartbeat probes instead of deferring forever', () => {
+		const ws = liveSocket();
+		let fakeNow = Date.now();
+		const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => fakeNow);
+		try {
+			// Start first probe; simulate background timer throttling (>BRIDGE_PONG_TIMEOUT_MS + 1000).
+			vi.advanceTimersByTime(BRIDGE_HEARTBEAT_INTERVAL_MS);
+			fakeNow += BRIDGE_PONG_TIMEOUT_MS + 2000;
+			vi.advanceTimersByTime(BRIDGE_PONG_TIMEOUT_MS);
+			// First throttled probe is deferred once to give a waking tab a chance.
+			expect(ws.closeCalls).toBe(0);
+			// Second consecutive throttled probe with zero inbound server frames closes the dead socket.
+			fakeNow += BRIDGE_PONG_TIMEOUT_MS + 2000;
+			vi.advanceTimersByTime(BRIDGE_PONG_TIMEOUT_MS);
+			expect(ws.closeCalls).toBe(1);
+			expect(ws.closeCodes).toEqual([4000]);
+		} finally {
+			nowSpy.mockRestore();
+		}
+	});
+
+	it('coalesces coincident wake events onto a healthy <2s CONNECTING socket and retries immediately if an online-flagged handshake fails', () => {
+		const initial = InertWebSocket.instances[0];
+		expect(initial.readyState).toBe(InertWebSocket.CONNECTING);
+		// Rapid wake burst while the initial socket is <2s old must not abort the handshake.
+		window.dispatchEvent(new Event('online'));
+		document.dispatchEvent(new Event('visibilitychange'));
+		window.dispatchEvent(new Event('pageshow'));
+		window.dispatchEvent(new Event('online'));
+		expect(initial.closeCalls).toBe(0);
+		expect(InertWebSocket.instances).toHaveLength(1);
+		// If that socket was started on a dead network right before `online` fired,
+		// its failure must trigger an immediate (0ms) reconnect instead of exponential backoff.
+		initial.emit('close', { code: 1006 });
+		vi.advanceTimersByTime(0);
+		expect(InertWebSocket.instances).toHaveLength(2);
 	});
 
 	it('reconciles a lost save acknowledgement even when retained events resume', async () => {

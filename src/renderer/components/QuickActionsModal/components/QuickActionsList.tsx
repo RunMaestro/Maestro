@@ -1,10 +1,15 @@
-import React from 'react';
+import React, { useCallback, useEffect, useState } from 'react';
 import type { Theme } from '../../../types';
 import { getStatusColor } from '../../../utils/theme';
 import { usePhoneLayout } from '../../../hooks/ui/useViewportBreakpoint';
 import { getAgentBucket, type QuickAction } from '../types';
 import { QuickActionRow } from './QuickActionRow';
 import { SectionHeader } from './SectionHeader';
+
+/** Initial rows mounted on palette open; grows seamlessly as the user scrolls or arrows down. */
+const INITIAL_VISIBLE_ROWS = 30;
+const VISIBLE_ROW_CHUNK = 30;
+const LOAD_MORE_SCROLL_THRESHOLD_PX = 240;
 
 interface QuickActionsListProps {
 	filtered: QuickAction[];
@@ -34,13 +39,58 @@ export function QuickActionsList({
 	// The number badges are the Cmd+1..9 hotkeys; a phone has no keyboard to
 	// press them on, so the column reads as ten unexplained digits.
 	const phone = usePhoneLayout();
+	// Window the list to the first screenful + buffer on open and grow on demand
+	// via scroll or keyboard navigation so Ctrl+K paints and dismisses cleanly
+	// even with 150+ actions / 40+ agents.
+	const [renderedCap, setRenderedCap] = useState(INITIAL_VISIBLE_ROWS);
+
+	// Reset cap when filter list shrinks dramatically (e.g. new search query).
+	useEffect(() => {
+		setRenderedCap((prev) =>
+			prev > INITIAL_VISIBLE_ROWS && filtered.length <= INITIAL_VISIBLE_ROWS
+				? INITIAL_VISIBLE_ROWS
+				: prev
+		);
+	}, [filtered.length]);
+
+	// Expand automatically if keyboard navigation (End, PageDown, ArrowDown, wrap-around)
+	// approaches or jumps past the currently mounted tail.
+	useEffect(() => {
+		if (selectedIndex >= renderedCap - 8 && renderedCap < filtered.length) {
+			setRenderedCap(
+				Math.min(
+					filtered.length,
+					Math.max(selectedIndex + VISIBLE_ROW_CHUNK, renderedCap + VISIBLE_ROW_CHUNK)
+				)
+			);
+		}
+	}, [selectedIndex, renderedCap, filtered.length]);
+
+	const handleScroll = useCallback(
+		(e: React.UIEvent<HTMLDivElement>) => {
+			onScroll();
+			const el = e.currentTarget;
+			if (
+				renderedCap < filtered.length &&
+				el.scrollHeight - el.scrollTop - el.clientHeight < LOAD_MORE_SCROLL_THRESHOLD_PX
+			) {
+				setRenderedCap((prev) => Math.min(filtered.length, prev + VISIBLE_ROW_CHUNK));
+			}
+		},
+		[onScroll, renderedCap, filtered.length]
+	);
+
+	const visibleCount = Math.min(filtered.length, Math.max(renderedCap, selectedIndex + 8));
+	const visibleItems = visibleCount < filtered.length ? filtered.slice(0, visibleCount) : filtered;
+
 	return (
 		<div
 			className="overflow-y-auto py-2 scrollbar-thin"
+			style={{ contain: 'layout style' }}
 			ref={scrollContainerRef}
-			onScroll={onScroll}
+			onScroll={handleScroll}
 		>
-			{filtered.map((action, index) => {
+			{visibleItems.map((action, index) => {
 				const maxFirstIndex = Math.max(0, filtered.length - 10);
 				const effectiveFirstIndex = Math.min(firstVisibleIndex, maxFirstIndex);
 				const distanceFromFirstVisible = index - effectiveFirstIndex;

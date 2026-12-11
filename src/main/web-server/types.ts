@@ -301,6 +301,18 @@ export interface WebClient {
 	/** Set only from the verified per-boot CLI secret on WebSocket upgrade. */
 	cliAuthenticated?: boolean;
 	/**
+	 * True when the client negotiated the web-desktop/Lite bridge protocol (`?bridgeChunks=1`).
+	 * Bridge clients consume `bridge.event`, `tabs_changed`, and `autorun_state` frames; legacy
+	 * pre-bridge broadcast types are skipped so they neither burn bandwidth nor evict bridge replay.
+	 */
+	bridgeClient?: boolean;
+	/**
+	 * True when a bridge client explicitly opted into sparse `sessions:lifecycleSync` delta pairs
+	 * (`?sparseLifecycle=1`). Federation peers, CLI clients, and older Lite/web-desktop clients
+	 * omit this flag and continue receiving full projected session records.
+	 */
+	sparseLifecycle?: boolean;
+	/**
 	 * The upgrade said this client reads queue changes (`QUEUE_CHANGES_QUERY_PARAM`, M28): its
 	 * `queue_changed` frames carry the change only. Read only for a client the CLI secret admitted.
 	 */

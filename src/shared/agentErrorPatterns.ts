@@ -515,6 +515,21 @@ const CODEX_ERROR_PATTERNS: AgentErrorPatterns = {
 			recoverable: true,
 		},
 		{
+			// ChatGPT sign-in whose refresh token died. Codex says "log out and sign
+			// in again"; an API key has nothing to do with it.
+			pattern: /refresh token (?:has )?expired|could not be refreshed/i,
+			message: 'Codex sign-in expired. Run `codex login` again on the machine this agent runs on.',
+			recoverable: true,
+		},
+		{
+			// The request went out with no credentials at all: Codex is signed out
+			// (or the sign-in was cleared) on the machine that ran the turn. These
+			// precede the bare /unauthorized/ so the message names the real fix.
+			pattern: /missing bearer or basic authentication|workspace routing discovery unauthorized/i,
+			message: 'Codex is not signed in on the machine this agent runs on. Run `codex login` there.',
+			recoverable: true,
+		},
+		{
 			pattern: /unauthorized/i,
 			message: 'Unauthorized access. Please check your API key.',
 			recoverable: true,

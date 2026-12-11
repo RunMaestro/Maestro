@@ -72,13 +72,10 @@
 
 		// Wait for fonts to be loaded to prevent layout shift from font swap
 		if (document.fonts && document.fonts.ready) {
-			document.fonts.ready.then(function () {
-				// Small delay after fonts ready for any final layout settling
-				setTimeout(fadeOut, 50);
-			});
+			document.fonts.ready.then(fadeOut);
 		} else {
 			// Fallback for browsers without Font Loading API
-			setTimeout(fadeOut, 200);
+			setTimeout(fadeOut, 100);
 		}
 	};
 })();

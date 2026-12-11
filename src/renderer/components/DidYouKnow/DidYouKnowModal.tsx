@@ -21,7 +21,7 @@ import type { Theme } from '../../types';
 import { EscCloseButton } from '../ui/EscCloseButton';
 import { OrnateFrame } from './OrnateFrame';
 import { FRAME_ASPECT } from './frameGeometry';
-import { TipArtwork } from './TipArtwork';
+import { galleryTone, TipArtwork } from './TipArtwork';
 import { TipCard } from './TipCard';
 import { useDidYouKnowRotation } from './useDidYouKnowRotation';
 
@@ -303,8 +303,8 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 
 	if (!tip) return null;
 
-	// The gallery paints its chrome on dark velvet whatever the theme; the compact
-	// reading card is an ordinary themed surface.
+	// The gallery paints its chrome in its own tone (dark velvet, or ivory for a
+	// light theme); the compact reading card is an ordinary themed surface.
 	const dimColor = isReading ? theme.colors.textDim : undefined;
 	const header = (
 		<header className="dyk-header flex items-center gap-2 text-sm">
@@ -423,6 +423,7 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 				role="dialog"
 				aria-modal={!passive}
 				aria-label="Did You Know"
+				data-tone={galleryTone(theme)}
 				tabIndex={-1}
 				className={`dyk-dialog outline-none ${isReading ? 'rounded-xl shadow-2xl' : ''}`}
 				style={{

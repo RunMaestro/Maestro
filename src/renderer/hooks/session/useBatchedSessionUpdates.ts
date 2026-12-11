@@ -625,24 +625,31 @@ export function useBatchedSessionUpdates(
 	}, []);
 
 	/**
-	 * Start the flush interval timer
+	 * Arm a single deferred flush timer when the first update arrives.
+	 * Idle sessions run zero timers.
 	 */
-	useEffect(() => {
-		timerRef.current = setInterval(() => {
-			if (hasPendingRef.current) {
-				flush();
-			}
-		}, flushInterval);
+	const markPending = useCallback(() => {
+		hasPendingRef.current = true;
+		if (!timerRef.current) {
+			timerRef.current = setTimeout(() => {
+				timerRef.current = null;
+				if (hasPendingRef.current) {
+					flush();
+				}
+			}, flushInterval);
+		}
+	}, [flushInterval, flush]);
 
+	useEffect(() => {
 		return () => {
 			if (timerRef.current) {
-				clearInterval(timerRef.current);
+				clearTimeout(timerRef.current);
 				timerRef.current = null;
 			}
 			// Flush any pending updates on unmount
 			flush();
 		};
-	}, [flushInterval, flush]);
+	}, [flush]);
 
 	/**
 	 * Queue methods (memoized for stability)
@@ -698,18 +705,18 @@ export function useBatchedSessionUpdates(
 
 			logAcc.chunks.push(data);
 			logAcc.timestamp = Date.now();
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator, flush]
+		[getAccumulator, flush, markPending]
 	);
 
 	const setStatus = useCallback(
 		(sessionId: string, status: SessionState) => {
 			const acc = getAccumulator(sessionId);
 			acc.status = status;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const setTabStatus = useCallback(
@@ -719,9 +726,9 @@ export function useBatchedSessionUpdates(
 				acc.tabStatuses = new Map();
 			}
 			acc.tabStatuses.set(tabId, status);
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateUsage = useCallback(
@@ -768,7 +775,7 @@ export function useBatchedSessionUpdates(
 								contextWindowCorrectionOnly: true,
 							}
 				);
-				hasPendingRef.current = true;
+				markPending();
 				return;
 			}
 
@@ -801,18 +808,18 @@ export function useBatchedSessionUpdates(
 			} else {
 				acc.usageDeltas.set(usageKey, { ...usage });
 			}
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateContextUsage = useCallback(
 		(sessionId: string, percentage: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.contextUsage = percentage;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	// resetContextUsage now does the same as updateContextUsage since we removed high water mark
@@ -820,9 +827,9 @@ export function useBatchedSessionUpdates(
 		(sessionId: string, percentage: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.contextUsage = percentage;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const markDelivered = useCallback(
@@ -832,27 +839,27 @@ export function useBatchedSessionUpdates(
 				acc.deliveredTabs = new Set();
 			}
 			acc.deliveredTabs.add(tabId);
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateCycleBytes = useCallback(
 		(sessionId: string, bytes: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.cycleBytesDelta = (acc.cycleBytesDelta || 0) + bytes;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const updateCycleTokens = useCallback(
 		(sessionId: string, tokens: number) => {
 			const acc = getAccumulator(sessionId);
 			acc.cycleTokensDelta = (acc.cycleTokensDelta || 0) + tokens;
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const markUnread = useCallback(
@@ -862,12 +869,16 @@ export function useBatchedSessionUpdates(
 				acc.unreadTabs = new Map();
 			}
 			acc.unreadTabs.set(tabId, unread);
-			hasPendingRef.current = true;
+			markPending();
 		},
-		[getAccumulator]
+		[getAccumulator, markPending]
 	);
 
 	const flushNow = useCallback(() => {
+		if (timerRef.current) {
+			clearTimeout(timerRef.current);
+			timerRef.current = null;
+		}
 		flush();
 	}, [flush]);
 

@@ -750,4 +750,38 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 1)).toHaveLength(2000);
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 2000)).toHaveLength(1);
 	});
+
+	it('skips legacy-only frames for bridge clients and keeps legacy storms from evicting bridge replay', () => {
+		const legacyClient = createMockClient('legacy-1');
+		const bridgeClient: WebClientInfo = { ...createMockClient('bridge-1'), bridgeClient: true };
+		const clients = new Map<string, WebClientInfo>([
+			['legacy-1', legacyClient],
+			['bridge-1', bridgeClient],
+		]);
+		service.setGetWebClientsCallback(() => clients);
+
+		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: ['hello'] });
+		const afterFirst = service.getBridgeSeq();
+		// Flood >2000 legacy-only frames (e.g., raw terminal_data / session_output).
+		for (let i = 0; i < 2100; i++) {
+			service.broadcastToSession('s1', { type: 'terminal_data', sessionId: 's1', data: 'x' });
+		}
+		service.broadcastToAll({ type: 'bridge.event', channel: 'process:data', args: ['world'] });
+
+		// Bridge client only received the 2 bridge.event frames, never the 2100 legacy frames.
+		expect(bridgeClient.socket.send).toHaveBeenCalledTimes(2);
+		expect(legacyClient.socket.send).toHaveBeenCalledTimes(2102);
+
+		// Bridge replay still holds the second bridge.event even though legacy replay evicted past afterFirst.
+		expect(service.resumeBridgeClient(service.bridgeEpoch, afterFirst)).toBeNull();
+		const bridgeResumed = service.resumeBridgeClient(
+			service.bridgeEpoch,
+			afterFirst,
+			undefined,
+			false,
+			false,
+			true
+		);
+		expect(bridgeResumed?.map((f) => JSON.parse(f).args[0])).toEqual(['world']);
+	});
 });

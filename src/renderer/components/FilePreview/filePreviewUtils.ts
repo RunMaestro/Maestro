@@ -7,24 +7,71 @@ import type { FileTreeIndices } from '../../utils/fileLinks';
 
 // ─── Image Cache ──────────────────────────────────────────────────────────────
 
-/** Global cache for loaded images to prevent re-fetching and flickering */
-export const imageCache = new Map<
-	string,
-	{ dataUrl: string; width?: number; height?: number; loadedAt: number }
->();
-
 /** Cache entries older than this are evicted (10 minutes) */
 export const IMAGE_CACHE_TTL = 10 * 60 * 1000;
+const IMAGE_CACHE_MAX_ENTRIES = 64;
+const IMAGE_CACHE_MAX_BYTES = 48 * 1024 * 1024; // 48 MB cap
 
-// Clean up old cache entries periodically
-setInterval(() => {
-	const now = Date.now();
-	for (const [key, value] of imageCache.entries()) {
-		if (now - value.loadedAt > IMAGE_CACHE_TTL) {
-			imageCache.delete(key);
+type ImageCacheEntry = { dataUrl: string; width?: number; height?: number; loadedAt: number };
+
+class BoundedImageCache extends Map<string, ImageCacheEntry> {
+	private totalBytes = 0;
+
+	override get(key: string): ImageCacheEntry | undefined {
+		const entry = super.get(key);
+		if (!entry) return undefined;
+		if (Date.now() - entry.loadedAt > IMAGE_CACHE_TTL) {
+			this.delete(key);
+			return undefined;
+		}
+		// Refresh LRU position
+		super.delete(key);
+		super.set(key, entry);
+		return entry;
+	}
+
+	override set(key: string, value: ImageCacheEntry): this {
+		if (this.has(key)) {
+			this.delete(key);
+		}
+		this.pruneExpired();
+		const bytes = value.dataUrl.length;
+		if (bytes > IMAGE_CACHE_MAX_BYTES) return this;
+		super.set(key, value);
+		this.totalBytes += bytes;
+		while (this.size > IMAGE_CACHE_MAX_ENTRIES || this.totalBytes > IMAGE_CACHE_MAX_BYTES) {
+			const oldest = this.keys().next().value;
+			if (oldest === undefined) break;
+			this.delete(oldest);
+		}
+		return this;
+	}
+
+	override delete(key: string): boolean {
+		const existing = super.get(key);
+		if (existing) {
+			this.totalBytes = Math.max(0, this.totalBytes - existing.dataUrl.length);
+		}
+		return super.delete(key);
+	}
+
+	override clear(): void {
+		this.totalBytes = 0;
+		super.clear();
+	}
+
+	private pruneExpired(): void {
+		const now = Date.now();
+		for (const [k, v] of super.entries()) {
+			if (now - v.loadedAt > IMAGE_CACHE_TTL) {
+				this.delete(k);
+			}
 		}
 	}
-}, IMAGE_CACHE_TTL);
+}
+
+/** Global cache for loaded images to prevent re-fetching and flickering */
+export const imageCache: Map<string, ImageCacheEntry> = new BoundedImageCache();
 
 // ─── Large File Thresholds ────────────────────────────────────────────────────
 

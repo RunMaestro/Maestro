@@ -143,6 +143,8 @@ export class HistoryManager {
 	 * Entries appended by another process (`maestro-cli`) do not pass through.
 	 */
 	private entryAddedListeners = new Set<(sessionId: string, entry: HistoryEntry) => void>();
+	private initPromise: Promise<void> | null = null;
+	private initialized = false;
 
 	constructor() {
 		this.configDir = app.getPath('userData');
@@ -187,25 +189,71 @@ export class HistoryManager {
 	}
 
 	/**
-	 * Initialize history manager - create directory and run migration if needed
+	 * Initialize history manager - create directory and run migration if needed.
+	 * Deduplicates concurrent calls and lets read/write operations await an
+	 * in-flight initialization without blocking window creation.
 	 */
 	async initialize(): Promise<void> {
-		// Ensure history directory exists
-		await fsp.mkdir(this.historyDir, { recursive: true });
-		logger.debug('Created history directory', LOG_CONTEXT);
+		if (this.initialized) return;
+		if (this.initPromise) return this.initPromise;
 
-		// Check if migration is needed
-		const migrationState = await this.checkMigrationState();
-		if (migrationState === 'migrate') {
-			await this.migrateFromLegacy();
-		} else if (migrationState === 'nothing') {
-			// A fresh data directory has nothing to migrate, but the marker is also
-			// how maestro-cli picks a format (`hasMigrated` in cli/services/storage.ts).
-			// Without it the CLI wrote send, run-doc, and playbook History to the
-			// legacy file, which this app never reads, and the next launch's
-			// migration then replaced the agents' per-session files with those
-			// entries. Writing it here puts both on the per-session format.
-			await this.writeMigrationMarker(0, 0);
+		let completed = false;
+		const run = (async () => {
+			// Ensure history directory exists
+			await fsp.mkdir(this.historyDir, { recursive: true });
+			logger.debug('Created history directory', LOG_CONTEXT);
+
+			// Check if migration is needed
+			const migrationState = await this.checkMigrationState();
+			if (migrationState === 'migrate') {
+				await this.migrateFromLegacy();
+				completed = true;
+			} else if (migrationState === 'nothing') {
+				// A fresh data directory has nothing to migrate, but the marker is also
+				// how maestro-cli picks a format (`hasMigrated` in cli/services/storage.ts).
+				// Without it the CLI wrote send, run-doc, and playbook History to the
+				// legacy file, which this app never reads, and the next launch's
+				// migration then replaced the agents' per-session files with those
+				// entries. Writing it here puts both on the per-session format.
+				await this.writeMigrationMarker(0, 0);
+				completed = true;
+			} else if (migrationState === 'already-migrated') {
+				completed = true;
+			}
+			if (completed) {
+				this.initialized = true;
+			}
+		})();
+
+		this.initPromise = run;
+		try {
+			await run;
+			if (!completed && this.initPromise === run) {
+				// 'read-failed': leave uninitialized so a subsequent initialize() retries
+				// once the transient I/O error clears.
+				this.initPromise = null;
+			}
+		} catch (error) {
+			if (this.initPromise === run) {
+				this.initPromise = null;
+			}
+			throw error;
+		}
+	}
+
+	/**
+	 * Wait for an in-flight startup initialize() (including legacy migration) to
+	 * settle before reading or mutating session history files. No-op when
+	 * initialize() has already completed or was never started (e.g. unit tests
+	 * operating on an already-prepared directory).
+	 */
+	private async waitForInitialization(): Promise<void> {
+		if (this.initialized || !this.initPromise) return;
+		try {
+			await this.initPromise;
+		} catch {
+			// Initialization error is already logged by initialize(); allow fallback
+			// operations to proceed rather than permanently hanging every IPC call.
 		}
 	}
 
@@ -337,9 +385,10 @@ export class HistoryManager {
 			}
 
 			// Write per-session files in parallel - independent writes to
-			// distinct paths.
-			const writes = Array.from(entriesBySession.entries()).map(
-				async ([sessionId, sessionEntries]) => {
+			// distinct paths, each serialized through the per-session write queue
+			// so concurrent appends can never be overwritten by a stale snapshot.
+			const writes = Array.from(entriesBySession.entries()).map(([sessionId, sessionEntries]) =>
+				this.writeQueue.enqueue(sessionId, async () => {
 					// A per-session file can already exist: the desktop writes that
 					// format whether or not this marker does, so a data directory
 					// that never had one held the app's own entries there while the
@@ -357,7 +406,7 @@ export class HistoryManager {
 						`Migrated ${sessionEntries.length} entries for session ${sessionId}`,
 						LOG_CONTEXT
 					);
-				}
+				})
 			);
 			await Promise.all(writes);
 			const sessionsMigrated = entriesBySession.size;
@@ -508,6 +557,7 @@ export class HistoryManager {
 	 * reversed here rather than at each call site.
 	 */
 	async getEntries(sessionId: string): Promise<HistoryEntry[]> {
+		await this.waitForInitialization();
 		const entries = await this.readEntriesInFileOrder(sessionId);
 		// Re-map legacy cross-agent consults (written as AUTO before the AGENT
 		// type existed) so no consumer has to special-case them. Applied here
@@ -530,6 +580,7 @@ export class HistoryManager {
 		/** Host-owned live authority for an optional brokered write, checked after queue/preflight waits. */
 		beforeWrite?: () => void
 	): Promise<void> {
+		await this.waitForInitialization();
 		const filePath = this.getSessionFilePath(sessionId);
 		const limit = this.resolveMaxEntries(maxEntries);
 
@@ -714,6 +765,7 @@ export class HistoryManager {
 		entryId: string,
 		mutate: (entries: HistoryEntry[]) => HistoryEntry[] | null
 	): Promise<boolean> {
+		await this.waitForInitialization();
 		return this.writeQueue.enqueue(sessionId, async () => {
 			const entries = await this.readEntriesInFileOrder(sessionId);
 			if (entries.length === 0) return false;
@@ -746,6 +798,7 @@ export class HistoryManager {
 	 * Clear all history for a session
 	 */
 	async clearSession(sessionId: string): Promise<void> {
+		await this.waitForInitialization();
 		// Serialize against queued mutations so the unlink can't land between a
 		// pending append and its rotation check (which would resurrect the file).
 		await this.writeQueue.enqueue(sessionId, async () => {
@@ -774,6 +827,7 @@ export class HistoryManager {
 	 * written, legacy not yet retired) is not reported twice.
 	 */
 	async listSessionsWithHistory(): Promise<string[]> {
+		await this.waitForInitialization();
 		try {
 			const files = await fsp.readdir(this.historyDir);
 			const sessionIds = new Set<string>();
@@ -798,6 +852,7 @@ export class HistoryManager {
 	 * session first so the caller always receives a JSONL path.
 	 */
 	async getHistoryFilePath(sessionId: string): Promise<string | null> {
+		await this.waitForInitialization();
 		const filePath = this.getSessionFilePath(sessionId);
 		if (await pathExists(filePath)) return filePath;
 		await this.ensureJsonlFile(sessionId);

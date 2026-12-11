@@ -1043,10 +1043,18 @@ describe('agent-detector', () => {
 			});
 
 			await detector.getAgent('claude-code');
-			const callCount = mockExecFileNoThrow.mock.calls.length;
+			const singleCallCount = mockExecFileNoThrow.mock.calls.length;
+
+			// Per-agent cache serves repeated lookups for the same agent without re-probing.
+			await detector.getAgent('claude-code');
+			expect(mockExecFileNoThrow.mock.calls.length).toBe(singleCallCount);
+
+			// Full detection populates the cache for all agents.
+			await detector.detectAgents();
+			const fullCallCount = mockExecFileNoThrow.mock.calls.length;
 
 			await detector.getAgent('terminal');
-			expect(mockExecFileNoThrow.mock.calls.length).toBe(callCount);
+			expect(mockExecFileNoThrow.mock.calls.length).toBe(fullCallCount);
 		});
 	});
 

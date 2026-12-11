@@ -218,4 +218,136 @@ describe('direct tailnet transport and consent', () => {
 			true
 		);
 	});
+	it('tolerates transient CLI hiccups while active and keeps host alive across onSystemResume', async () => {
+		const h = await host();
+		await h.enable(true);
+		expect(h.host).toBeDefined();
+		const transient = Object.assign(new Error('Tailscale service discovery could not complete'), {
+			status: 'unavailable',
+		});
+		vi.mocked(readTailscaleStatus).mockRejectedValueOnce(transient);
+		await h.refresh();
+		expect(h.host).toBeDefined();
+		vi.mocked(readTailscaleStatus).mockRejectedValueOnce(transient);
+		await h.refresh();
+		expect(h.host).toBeDefined();
+		expect(h.isTemporarilyUnavailable()).toBe(true);
+		// Third consecutive transient error closes access cleanly and is no longer marked transient.
+		vi.mocked(readTailscaleStatus).mockRejectedValueOnce(transient);
+		await h.refresh();
+		expect(h.host).toBeUndefined();
+		expect(h.isTemporarilyUnavailable()).toBe(false);
+		// Recovers cleanly when daemon responds again.
+		await h.refresh();
+		expect(h.host).toBeDefined();
+		expect(h.isTemporarilyUnavailable()).toBe(false);
+	});
+	it('returns unavailable for valid paired Tailscale peers missing from state.peers and revoked for invalid credentials', async () => {
+		const devices = new PairedDevices(directory);
+		const origin = 'http://100.64.0.10:56036';
+		const cred = 'A'.repeat(43) + '.' + 'B'.repeat(43);
+		await devices.add(cred, 'Laptop', 'aster-id', origin);
+		const h = new DirectTailnetHost(
+			directory,
+			devices,
+			'aster-id',
+			'Aster',
+			() => undefined,
+			async () => async () => {}
+		);
+		hosts.push(h);
+		await h.enable(true);
+		// Known online peer with valid credential is admitted.
+		expect(h.host!.admissionStatus(cred, '100.64.0.10:56036', '100.64.0.20', '100.64.0.10')).toBe(
+			'admitted'
+		);
+		// Tailscale peer temporarily absent from state.peers with valid paired credential gets 'unavailable' (503/1012), not 'revoked'.
+		expect(h.host!.admissionStatus(cred, '100.64.0.10:56036', '100.64.0.99', '100.64.0.10')).toBe(
+			'unavailable'
+		);
+		// Invalid or revoked credential on the same missing peer still gets 'revoked' (403/4403).
+		expect(
+			h.host!.admissionStatus(
+				'X'.repeat(43) + '.' + 'Y'.repeat(43),
+				'100.64.0.10:56036',
+				'100.64.0.99',
+				'100.64.0.10'
+			)
+		).toBe('revoked');
+		// Non-tailnet IP always gets 'revoked'.
+		expect(h.host!.admissionStatus(cred, '100.64.0.10:56036', '192.0.2.20', '100.64.0.10')).toBe(
+			'revoked'
+		);
+	});
+	it('tolerates Tailscale Starting / not-running during the wake resume grace window', async () => {
+		const h = new DirectTailnetHost(
+			directory,
+			new PairedDevices(directory),
+			'aster-id',
+			'Aster',
+			() => undefined,
+			async () => async () => {}
+		);
+		hosts.push(h);
+		await h.enable(true);
+		expect(h.host).toBeDefined();
+		h.onSystemSuspend();
+		const startingStatus = JSON.stringify({
+			BackendState: 'Starting',
+			Self: { ID: 'self-id', DNSName: 'aster.synthetic.ts.net.', TailscaleIPs: ['100.64.0.10'] },
+			CurrentTailnet: { MagicDNSSuffix: 'synthetic.ts.net' },
+			Peer: {},
+		});
+		vi.mocked(readTailscaleStatus).mockResolvedValueOnce(startingStatus);
+		h.onSystemResume();
+		await h.refresh();
+		// Kept alive during wake grace instead of tearing down active sockets immediately.
+		expect(h.host).toBeDefined();
+		expect(h.isTemporarilyUnavailable()).toBe(true);
+	});
+	it('falls back to the next Maestro port in 56036-56039 on EADDRINUSE so multiple instances coexist', async () => {
+		const listen = vi.fn(async (_address: string, port?: number) => {
+			if ((port ?? 56036) === 56036) {
+				const err = Object.assign(new Error('Port 56036 in use'), { code: 'EADDRINUSE' });
+				throw err;
+			}
+			return async () => {};
+		});
+		const h = new DirectTailnetHost(
+			directory,
+			new PairedDevices(directory),
+			'dev-id',
+			'Aster (Dev)',
+			() => undefined,
+			listen
+		);
+		hosts.push(h);
+		await h.enable(true);
+		expect(h.state.ready).toBe(true);
+		expect(h.state.origin).toBe('http://100.64.0.10:56037');
+		expect(h.host?.isPublishedRequest('100.64.0.10:56037', '100.64.0.20', '100.64.0.10')).toBe(
+			true
+		);
+		expect(h.host?.isPublishedRequest('100.64.0.10:56036', '100.64.0.20', '100.64.0.10')).toBe(
+			false
+		);
+	});
+	it('reports temporarily unavailable (503) and triggers refresh when snapshot goes stale after a >60s blackout', async () => {
+		const h = await host();
+		await h.enable(true);
+		expect(h.host).toBeDefined();
+		const realNow = Date.now;
+		const nowSpy = vi.spyOn(Date, 'now').mockReturnValue(realNow() + 75_000);
+		try {
+			// Snapshot is >60s stale without onSystemResume firing: host getter denies admission,
+			// but isTemporarilyUnavailable() returns true (503) instead of false (403 revocation)
+			// and immediately kicks off a refresh.
+			expect(h.host).toBeUndefined();
+			expect(h.isTemporarilyUnavailable()).toBe(true);
+		} finally {
+			nowSpy.mockRestore();
+		}
+		await vi.waitFor(() => expect(h.host).toBeDefined());
+		expect(h.isTemporarilyUnavailable()).toBe(false);
+	});
 });

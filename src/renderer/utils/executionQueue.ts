@@ -392,11 +392,20 @@ export function recoverQueuedItem(item: QueuedItem, existing?: QueuedItem): Queu
  * `translationHold` says the failure was a context translation that needs the
  * user's review. The restored item carries it (the card's Review Translation
  * button, `queue list`); any other failure clears a hold an earlier attempt left.
+ *
+ * `waitForConnection` is a dispatch the web-desktop bridge refused locally while
+ * it reconnects (`isBridgeNotSentError`): the host never received it. The tab is
+ * released (nothing runs) and the item comes back `waitingForConnection`, not
+ * paused: the reconnect reconcile releases it and the queue drains it then.
  */
 export function applyQueuedItemDispatchFailure(
 	session: Session,
 	item: QueuedItem,
-	opts: { collision: boolean; translationHold?: QueuedTranslationHold }
+	opts: {
+		collision: boolean;
+		translationHold?: QueuedTranslationHold;
+		waitForConnection?: boolean;
+	}
 ): Session {
 	const released = stripQueuedItemCard(
 		opts.collision ? session : applyQueuedItemRelease(session, item.tabId),
@@ -411,7 +420,14 @@ export function applyQueuedItemDispatchFailure(
 		: (released.executionQueue ?? []);
 	const existing = queue.find((queued) => queued.id === item.id);
 	const held = withTranslationHold(item, opts.translationHold);
-	const restored = recoverQueuedItem(opts.collision ? held : { ...held, paused: true }, existing);
+	const restored = recoverQueuedItem(
+		opts.collision
+			? held
+			: opts.waitForConnection
+				? { ...held, waitingForConnection: true }
+				: { ...held, paused: true },
+		existing
+	);
 	const executionQueue = existing
 		? queue.map((i) => (i.id === item.id ? restored : i))
 		: [restored, ...queue];

@@ -259,11 +259,16 @@ function noteMirrorFrame(sessionId: string): void {
  */
 export async function reapStaleMirrors(now: number = Date.now()): Promise<void> {
 	const { batchRunStates } = useBatchStore.getState();
+	const sessionState = useSessionStore.getState();
 	const quiet = Object.entries(batchRunStates)
 		.filter(
 			([sessionId, state]) =>
 				state.mirrored === true &&
 				state.errorPaused !== true &&
+				// A hosted agent's run is on its Federation host: no `-batch-` process exists here to
+				// probe, and the host sends a frame only when the run moves, so a long task reads quiet.
+				// The host link owns that mirror (`syncHostedAutoRun()` clears it), never this reaper.
+				hostedTargetOf(selectSessionById(sessionId)(sessionState)) === undefined &&
 				now - (lastFrameAt.get(sessionId) ?? 0) >= MIRROR_STALE_AFTER_MS
 		)
 		.map(([sessionId]) => ({ sessionId, lastSeen: lastFrameAt.get(sessionId) ?? 0 }));

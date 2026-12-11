@@ -14,12 +14,6 @@ import type {
 } from '../../../shared/coworkingBrowser';
 import { setBrowserResolver, setTerminalBufferResolver } from '../../coworking/coworking-tools';
 import {
-	getInstallStatus,
-	installFor,
-	installForAll,
-	uninstallFor,
-} from '../../coworking/coworking-installer';
-import {
 	createDefaultBrowserAuditSink,
 	setBrowserAuditSink,
 } from '../../coworking/coworking-audit';
@@ -71,7 +65,10 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 		'coworking:getInstallStatus',
 		withIpcErrorLogging(
 			handlerOpts('getInstallStatus'),
-			async (): Promise<CoworkingInstallStatus[]> => getInstallStatus()
+			async (): Promise<CoworkingInstallStatus[]> => {
+				const { getInstallStatus } = await import('../../coworking/coworking-installer');
+				return getInstallStatus();
+			}
 		)
 	);
 
@@ -79,6 +76,7 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 		'coworking:install',
 		withIpcErrorLogging(handlerOpts('install'), async (agentId: string): Promise<void> => {
 			requireCoworking();
+			const { installFor } = await import('../../coworking/coworking-installer');
 			await installFor(agentId);
 		})
 	);
@@ -86,6 +84,7 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 	ipcMain.handle(
 		'coworking:uninstall',
 		withIpcErrorLogging(handlerOpts('uninstall'), async (agentId: string): Promise<void> => {
+			const { uninstallFor } = await import('../../coworking/coworking-installer');
 			await uninstallFor(agentId);
 		})
 	);
@@ -94,6 +93,7 @@ export function registerCoworkingHandlers(deps: CoworkingHandlerDependencies): v
 		'coworking:installAll',
 		withIpcErrorLogging(handlerOpts('installAll'), async () => {
 			requireCoworking();
+			const { installForAll } = await import('../../coworking/coworking-installer');
 			return installForAll();
 		})
 	);

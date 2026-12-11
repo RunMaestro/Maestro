@@ -576,7 +576,9 @@ describe('app-lifecycle/quit-handler', () => {
 
 			beforeQuitHandler!({ preventDefault: vi.fn() });
 
-			expect(mockShutdownDataview).toHaveBeenCalledTimes(1);
+			await vi.waitFor(() => {
+				expect(mockShutdownDataview).toHaveBeenCalledTimes(1);
+			});
 		});
 
 		it('finishes cleanup when the device-state write fails', async () => {

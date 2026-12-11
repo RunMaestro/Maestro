@@ -44,7 +44,9 @@ import {
 	keepTurnsCutByQuit,
 	registerTurnInterruptDeps,
 	resetTurnsCutByQuitForTests,
+	STOP_NOT_SENT_NOTE,
 } from '../../../renderer/services/turnInterrupt';
+import { BridgeTransportError } from '../../../shared/bridgeError';
 import {
 	registerBatchedOutputFlush,
 	registerSessionPersistenceFlush,
@@ -514,6 +516,42 @@ describe('interruptTurn: a signal that fails', () => {
 		expect(result).toMatchObject({ success: true, interrupted: true, stoppedTabIds: ['tab-b'] });
 		expect(tab('tab-b').state).toBe('idle');
 		expect(tab('tab-b').logs.at(-1)?.text).toBe('Process forcefully terminated');
+	});
+});
+
+describe('interruptTurn: Stop while the web bridge reconnects (#2306)', () => {
+	const notSent = () =>
+		new BridgeTransportError(
+			'Not submitted: reconnecting to the host. Your current work is retained.',
+			'BRIDGE_RECONNECTING',
+			'not-sent',
+			'process:interrupt'
+		);
+
+	it('fails once with a retryable note, never force-kills, and settles nothing', async () => {
+		seedAgent();
+		processApi.interrupt.mockRejectedValue(notSent());
+		const confirmForceKill = vi.fn(() => true);
+
+		const result = await interruptTurn('agent-1', { confirmForceKill });
+
+		expect(result).toMatchObject({
+			success: false,
+			code: 'SIGNAL_FAILED',
+			error: STOP_NOT_SENT_NOTE,
+			wasBusy: true,
+		});
+		// The kill would be refused the same way: the user is not asked about it.
+		expect(confirmForceKill).not.toHaveBeenCalled();
+		expect(processApi.kill).not.toHaveBeenCalled();
+		// The turn may still run on the host, so the tab stays as it was.
+		expect(tab('tab-a').state).toBe('busy');
+		expect(tab('tab-a').logs.at(-1)).toMatchObject({ source: 'system', text: STOP_NOT_SENT_NOTE });
+		expect(tab('tab-a').logs.some((log) => log.text?.includes('Failed to terminate'))).toBe(false);
+
+		// Pressing Stop again during the same outage adds nothing.
+		await interruptTurn('agent-1', { confirmForceKill });
+		expect(tab('tab-a').logs.filter((log) => log.text === STOP_NOT_SENT_NOTE)).toHaveLength(1);
 	});
 });
 

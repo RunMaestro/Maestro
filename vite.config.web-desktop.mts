@@ -106,7 +106,7 @@ export default defineConfig(({ mode }) => ({
 		'process.env.NODE_ENV': JSON.stringify(mode === 'production' ? 'production' : 'development'),
 	},
 
-	esbuild: {
+	oxc: {
 		drop: mode === 'production' ? ['debugger'] : [],
 	},
 
@@ -126,7 +126,10 @@ export default defineConfig(({ mode }) => ({
 	build: {
 		outDir: path.join(__dirname, 'dist/web-desktop'),
 		emptyOutDir: true,
-		sourcemap: true,
+		sourcemap: process.env.MAESTRO_WEB_SOURCEMAPS === '1',
+		// Never inline fonts as data: URIs so bundled webfonts stay cacheable files.
+		assetsInlineLimit: (filePath: string) =>
+			/\.(woff2?|ttf|otf|eot)$/i.test(filePath) ? false : undefined,
 		rollupOptions: {
 			input: {
 				main: path.join(__dirname, 'src/web-desktop/index.html'),
@@ -136,6 +139,67 @@ export default defineConfig(({ mode }) => ({
 				// the desktop's WebRTC transport is tested against.
 				'acappella-client': path.join(__dirname, 'src/web-desktop/acappella-client/index.html'),
 			},
+			// Mirror vite.config.mts's skip-xterm-minify guard so xterm's pre-minified CSI
+			// parser is never double-minified in web-desktop / Maestro Lite either.
+			plugins: (() => {
+				const xtermPreMinifyCache = new Map<string, string>();
+				const placeholderRe = /([\w./-]+)-!~\{\d+\}~\.([a-z]+)/g;
+				return [
+					{
+						name: 'skip-xterm-minify',
+						renderChunk(code: string, chunk: { name: string }) {
+							if (chunk.name === 'vendor-xterm') {
+								xtermPreMinifyCache.set(chunk.name, code);
+							}
+							return null;
+						},
+						generateBundle(
+							_options: unknown,
+							bundle: Record<
+								string,
+								{ type: string; name?: string; fileName: string; code?: string; map?: unknown }
+							>
+						) {
+							for (const asset of Object.values(bundle)) {
+								if (
+									asset.type !== 'chunk' ||
+									!asset.name ||
+									!xtermPreMinifyCache.has(asset.name) ||
+									typeof asset.code !== 'string'
+								) {
+									continue;
+								}
+								const preMinified = xtermPreMinifyCache.get(asset.name)!;
+								const resolvedSource = asset.code;
+								let fixed = preMinified;
+								const seen = new Set<string>();
+								for (const match of preMinified.matchAll(placeholderRe)) {
+									const placeholder = match[0];
+									if (seen.has(placeholder)) continue;
+									seen.add(placeholder);
+									const prefix = match[1];
+									const ext = match[2];
+									const escapedPrefix = prefix.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+									const resolvedMatch = resolvedSource.match(
+										new RegExp(`${escapedPrefix}-([\\w-]+)\\.${ext}`)
+									);
+									if (!resolvedMatch) {
+										throw new Error(
+											`skip-xterm-minify: could not resolve placeholder ${placeholder} ` +
+												`in ${asset.fileName} - Rolldown internals may have changed.`
+										);
+									}
+									fixed = fixed.split(placeholder).join(`${prefix}-${resolvedMatch[1]}.${ext}`);
+								}
+								asset.code = fixed;
+								asset.map = null;
+								delete bundle[`${asset.fileName}.map`];
+							}
+							xtermPreMinifyCache.clear();
+						},
+					},
+				];
+			})(),
 			output: {
 				manualChunks: (id) => {
 					if (id.includes('node_modules/react-dom')) {
@@ -146,6 +210,23 @@ export default defineConfig(({ mode }) => ({
 					}
 					if (id.includes('node_modules/scheduler')) {
 						return 'vendor-react';
+					}
+					// Terminal (xterm) in its own chunk so non-terminal views don't parse it eagerly.
+					if (id.includes('node_modules/@xterm') || id.includes('node_modules/xterm')) {
+						return 'vendor-xterm';
+					}
+					// Markdown processing libraries in a dedicated cacheable vendor chunk.
+					if (
+						id.includes('node_modules/react-markdown') ||
+						id.includes('node_modules/remark-') ||
+						id.includes('node_modules/rehype-') ||
+						id.includes('node_modules/unified') ||
+						id.includes('node_modules/unist-') ||
+						id.includes('node_modules/mdast-') ||
+						id.includes('node_modules/hast-') ||
+						id.includes('node_modules/micromark')
+					) {
+						return 'vendor-markdown';
 					}
 					// Keep these CJS-heavy libraries isolated. Letting Rollup tuck
 					// their interop helpers into unrelated lazy chunks has produced
