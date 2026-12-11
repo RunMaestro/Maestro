@@ -200,9 +200,8 @@ function renderStationSidebar() {
 	return { first, empty, saved, local, earlyLocal };
 }
 
-it('shows local agents beside two stations and restores the original group on unlink', async () => {
-	const { first, empty, saved, local, earlyLocal } = renderStationSidebar();
-
+it('links a station from the sidebar menu', async () => {
+	const { first } = renderStationSidebar();
 	fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
 	fireEvent.click(screen.getByRole('button', { name: /Link Station/ }));
 	fireEvent.click(screen.getByLabelText('Federation host'));
@@ -212,7 +211,14 @@ it('shows local agents beside two stations and restores the original group on un
 			within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' })
 		)
 	);
+	expect(useFederationStationStore.getState().links).toContainEqual(
+		expect.objectContaining({ remoteId: first.remoteId, linked: true })
+	);
+});
 
+it('offers the configured shortcut and opens Link Station from the palette', async () => {
+	const { first } = renderStationSidebar();
+	await act(async () => expect(linkFederationStation(first.remoteId)).toBe(true));
 	const [linkFromPalette] = buildFederationCommands({
 		peers: [],
 		reconnectPeer: noop,
@@ -225,12 +231,15 @@ it('shows local agents beside two stations and restores the original group on un
 	act(() => linkFromPalette.action());
 	fireEvent.click(screen.getByLabelText('Federation host'));
 	expect(screen.queryByRole('option', { name: /ssh-one/ })).toBeNull();
-	fireEvent.click(screen.getByRole('option', { name: /ssh-two/ }));
-	await act(async () =>
-		fireEvent.click(
-			within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' })
-		)
-	);
+	expect(screen.getByRole('option', { name: /ssh-two/ })).toBeInTheDocument();
+});
+
+it('shows local agents beside two stations and restores the original group on unlink', async () => {
+	const { first, empty, saved, local, earlyLocal } = renderStationSidebar();
+	await act(async () => {
+		expect(linkFederationStation(first.remoteId)).toBe(true);
+		expect(linkFederationStation(empty.remoteId)).toBe(true);
+	});
 
 	const navIds = () =>
 		useSidebarNavStore
