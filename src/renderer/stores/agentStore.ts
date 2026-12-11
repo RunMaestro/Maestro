@@ -40,6 +40,8 @@ import { buildSnapshotKey } from '../../shared/agentCapabilities';
 import { resolveTabPermissionMode } from '../../shared/agentMetadata';
 import { prependNewSessionMessageOnFirstTurn } from '../../shared/newSessionMessage';
 import { isAgentAlreadyRunningError } from '../../shared/processErrors';
+import { isBridgeNotSentError } from '../../shared/bridgeError';
+import { requestWebBridgeReconcile } from '../services/webBridgeReconcile';
 import { createTab, getActiveTab, markTabRunningQueuedItem } from '../utils/tabHelpers';
 import { codifyQueuedTurnSettings } from '../utils/providerTabSessions';
 import { queuedItemRunsReadOnly } from '../../shared/queuedTurnSettings';
@@ -1172,10 +1174,17 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			// failed, so collisions are counted: the drain backs off between them
 			// (see noteSpawnCollision), and past the cap the item is held with an
 			// error frame like any other failure rather than spinning forever.
+			// The web-desktop bridge refused the dispatch locally while it reconnects:
+			// the host never received it. Held quietly until the reconnect reconcile
+			// releases it (no red frame), never paused. The ownership probe below
+			// would be refused the same way, so it is not asked.
+			const notSent = isBridgeNotSentError(error);
 			// A refused command can arrive beside a live read-only/forced turn.
 			// Recovery must hold this item without releasing that process's tab.
 			const liveCommandOwner =
-				scopedCommand && (await probeSessionAiProcesses(sessionId, targetTab.id)).targetTabActive;
+				!notSent &&
+				scopedCommand &&
+				(await probeSessionAiProcesses(sessionId, targetTab.id)).targetTabActive;
 			const isSpawnCollision = isAgentAlreadyRunningError(error);
 			const isTransientCollision =
 				isSpawnCollision && noteSpawnCollision(item.id) < SPAWN_COLLISION_MAX_ATTEMPTS;
@@ -1194,8 +1203,8 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					if (s.id !== sessionId) return s;
 					let recovered = applyQueuedItemDispatchFailure(
 						s,
-						isTransientCollision ? recoveryItem : { ...recoveryItem, paused: true },
-						{ collision: isTransientCollision || liveCommandOwner }
+						isTransientCollision || notSent ? recoveryItem : { ...recoveryItem, paused: true },
+						{ collision: isTransientCollision || liveCommandOwner, waitForConnection: notSent }
 					);
 					if (commandSynopsisWritten && recovered.pendingAICommandForSynopsis === item.command) {
 						recovered = {
@@ -1203,7 +1212,7 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 							pendingAICommandForSynopsis: synopsisBeforeCommand,
 						};
 					}
-					if (isTransientCollision) return recovered;
+					if (isTransientCollision || notSent) return recovered;
 
 					const resolvedTabId = recoveryItem.tabId;
 					const withError = (tab: AITab): AITab =>
@@ -1227,6 +1236,9 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 					return recovered;
 				})
 			);
+
+			// Ask the bridge to reconcile now: that pass releases the hold.
+			if (notSent) requestWebBridgeReconcile();
 
 			// Rethrow. Recovery is not the same as handling: `retryStore.fireRetry`
 			// documents that it expects a dispatch-time throw so it can reschedule

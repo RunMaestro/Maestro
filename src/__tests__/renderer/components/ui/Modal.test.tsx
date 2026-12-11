@@ -67,6 +67,17 @@ describe('Modal', () => {
 		expect(onClose).toHaveBeenCalledTimes(1);
 	});
 
+	it('draws the surface header with the ESC pill as its close control', () => {
+		const { onClose } = renderModal({ headerVariant: 'surface' });
+
+		expect(screen.queryByLabelText('Close modal')).not.toBeInTheDocument();
+		expect(screen.getByRole('heading', { name: 'Shared Modal' })).toHaveClass('text-base');
+
+		fireEvent.click(screen.getByRole('button', { name: 'Close (Esc)' }));
+
+		expect(onClose).toHaveBeenCalledTimes(1);
+	});
+
 	it('keeps backdrop close behavior opt-in', () => {
 		const { onClose } = renderModal({ closeOnBackdropClick: true });
 

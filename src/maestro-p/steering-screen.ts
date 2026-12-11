@@ -13,6 +13,27 @@ import { readWorkspaceTrustDialog } from './workspace-trust-prompt';
 // accepted so a glyph change does not silently disable steering.
 const EDITOR_PROMPT_RE = /^[›❯>]/;
 const RULE_RE = /^[─-]{40,}$/;
+// The box's TOP border can carry one label: claude writes the conversation
+// title, and on a resumed fork "(Branch N)", into it (2.1.341, observed on a
+// session carried to another account). Still an allowlist: a run of `─`, one
+// label, and a closing run of `─`, nothing else. The label holds no `─`, no box
+// side and no prompt or selector glyph, and the `─` outnumber its characters,
+// so a dialog row or a transcript line never reads as a border.
+const LABELED_RULE_RE = /^(─{4,}) +([^─│›❯>\s](?:[^─│›❯>]*[^─│›❯>\s])?) +(─+)$/u;
+const RULE_MIN_WIDTH = 40;
+
+function isPlainRule(line: string): boolean {
+	return RULE_RE.test(line);
+}
+
+/** A plain rule, or the top border with claude's one embedded label. */
+function isTopBorder(line: string): boolean {
+	if (isPlainRule(line)) return true;
+	const match = LABELED_RULE_RE.exec(line);
+	if (!match || [...line].length < RULE_MIN_WIDTH) return false;
+	const dashes = match[1].length + match[3].length;
+	return dashes > [...match[2]].length;
+}
 
 /**
  * Most rows the editor box is allowed to span between its two rules. A typed
@@ -26,7 +47,7 @@ export const MAX_EDITOR_ROWS = 64;
  * The rows INSIDE the input editor box, prompt row first, or null when no box is
  * drawn. The box is a full-width rule, a row opening with the prompt glyph, any
  * number of continuation rows (a multi-line or soft-wrapped draft), and another
- * full-width rule. Only the LOWEST rule-delimited region is considered: claude
+ * full-width rule. The top rule may carry one label (see LABELED_RULE_RE). Only the LOWEST rule-delimited region is considered: claude
  * draws the live editor at the bottom, and anything above it is scrollback. If
  * that region is not the editor (a dialog framed below stale editor rows), the
  * answer is null rather than a search upward, which would find the stale box
@@ -35,10 +56,10 @@ export const MAX_EDITOR_ROWS = 64;
 export function findEditorRegion(screen: string): string[] | null {
 	const lines = screen.split('\n').map((l) => l.trim());
 	let bottom = lines.length - 1;
-	while (bottom >= 0 && !RULE_RE.test(lines[bottom])) bottom -= 1;
+	while (bottom >= 0 && !isPlainRule(lines[bottom])) bottom -= 1;
 	if (bottom < 2) return null;
 	let top = bottom - 1;
-	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !RULE_RE.test(lines[top])) {
+	while (top >= 0 && bottom - top - 1 <= MAX_EDITOR_ROWS && !isTopBorder(lines[top])) {
 		top -= 1;
 	}
 	if (top < 0 || bottom - top - 1 > MAX_EDITOR_ROWS) return null;

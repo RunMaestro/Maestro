@@ -27,7 +27,7 @@ import { useDebouncedCallback } from '../../../hooks/utils';
 import { registerPendingEdit } from '../../../hooks/cue/pendingEditsRegistry';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { isSessionRemote } from '../../../utils/sessionHelpers';
-import { rewriteShellTemplateVarsToEnv } from '../utils/shellTemplateRewrite';
+import { rewriteShellCueVariablesToEnv } from '../../../../shared/shellTemplateVariables';
 import { CuePolicyFloorNotice } from '../../CueModal/policy/CuePolicyFloorNotice';
 import { getInputStyle, getLabelStyle } from './triggers/triggerConfigStyles';
 import { CueSelect } from './CueSelect';
@@ -387,7 +387,7 @@ export function CommandConfigPanel({
 						if (matches.length === 0) return null;
 						const firstVar = matches[0];
 						const fixedCommand = isPosixShellTarget
-							? rewriteShellTemplateVarsToEnv(localShell)
+							? rewriteShellCueVariablesToEnv(localShell)
 							: null;
 						const floorViolation: CuePolicyViolation = {
 							policyId: 'cue.floor.shell-arg-safety',

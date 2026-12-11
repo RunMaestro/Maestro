@@ -2917,11 +2917,12 @@ Search recorded events (text, selections, snapshots, app and window changes)
 
 Apps used in a time range, by foreground time and event count
 
-| Option           | Description                    | Default |
-| ---------------- | ------------------------------ | ------- |
-| `--since <time>` | Start (default 1d)             | -       |
-| `--until <time>` | End (default now)              | -       |
-| `--json`         | Output as JSON (for scripting) | -       |
+| Option           | Description                                                 | Default |
+| ---------------- | ----------------------------------------------------------- | ------- |
+| `--since <time>` | Start (default 1d)                                          | -       |
+| `--until <time>` | End (default now)                                           | -       |
+| `--by-window`    | One entry per 15-minute window, newest first, with its apps | -       |
+| `--json`         | Output as JSON (for scripting)                              | -       |
 
 ## `maestro-cli computer-history digests`
 
@@ -3930,7 +3931,7 @@ Float the window above other windows ("off" lets it fall behind them)
 
 ## `maestro-cli quick-chat tab [target]`
 
-Where the next message goes: a tab id (from status), new, or auto; the chat stays there (no target prints it)
+Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

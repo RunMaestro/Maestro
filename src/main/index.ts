@@ -311,6 +311,7 @@ import type {
 	createWebServerFactory,
 	WebServerFactoryDependencies,
 } from './web-server/web-server-factory';
+import { getLiveModeController } from './web-server/live-mode';
 import { registerBrowserRelayHandlers } from './browser/browser-relay';
 import { isHostBrowserPageWindow } from './browser/browser-pages';
 import type { DebugPackageDependencies } from './debug-package';
@@ -354,6 +355,7 @@ import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
 import { createTimeZoneWatcher } from './utils/timezone-watcher';
 import { noteSystemSuspend, noteSystemResume } from './utils/sleep-tracker';
+import { createWakeStallGuard } from './process-manager/wake-stall-guard';
 import { clearGhCache } from './utils/cliDetection';
 import { WakaTimeManager } from './wakatime-manager';
 import { setWakaTimeManager } from './wakatime-instance';
@@ -4279,10 +4281,15 @@ app
 				isShuttingDown: () => Boolean(quitHandler?.isQuitConfirmed()),
 			};
 			void ensureCliServer(cliServerDepsWithQuit)
-				.then(() => {
-					if (!quitHandler?.isQuitConfirmed()) {
-						startCliDiscoveryWatchdog(cliServerDepsWithQuit);
-					}
+				.then(async () => {
+					if (quitHandler?.isQuitConfirmed()) return;
+					startCliDiscoveryWatchdog(cliServerDepsWithQuit);
+					// A Persistent Web Link that was live when Maestro last ran (quit,
+					// crash, or update restart) comes back on, at the same URL. Without
+					// this the link reads as "off" after every update. Its own failure is
+					// logged inside; it must not stop the rest of startup. The controller
+					// is registered with the web IPC handlers, long before this point.
+					await getLiveModeController()?.restorePersistent();
 				})
 				.catch((err: unknown) => {
 					logger.warn('Deferred CLI server startup failed', 'Startup', {
@@ -4290,6 +4297,7 @@ app
 					});
 					if (!quitHandler?.isQuitConfirmed()) {
 						startCliDiscoveryWatchdog(cliServerDepsWithQuit);
+						void getLiveModeController()?.restorePersistent();
 					}
 				});
 		});
@@ -4438,6 +4446,11 @@ app
 			);
 		}
 
+		// Turns that were waiting on their provider across a sleep can come back
+		// holding a dead connection and never finish. The guard watches them after
+		// wake and fails the silent ones so Agent Resilience resends them.
+		const wakeStallGuard = processManager ? createWakeStallGuard({ processManager, logger }) : null;
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -4446,6 +4459,7 @@ app
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
 			gpuWakeRecovery.onSuspend();
+			wakeStallGuard?.noteSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -4458,6 +4472,7 @@ app
 				'PowerMonitor'
 			);
 			gpuWakeRecovery.onResume();
+			wakeStallGuard?.noteResume(sleptMs);
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {

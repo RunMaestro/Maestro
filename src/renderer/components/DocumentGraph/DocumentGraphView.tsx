@@ -112,7 +112,8 @@ import {
 import { usePersistedToggle } from '../../hooks/ui/usePersistedToggle';
 import { MarkdownRenderer } from '../MarkdownRenderer';
 import { generateProseStyles } from '../../utils/markdownConfig';
-import { safeClipboardWrite, safeClipboardWriteImage } from '../../utils/clipboard';
+import { safeClipboardWriteImage } from '../../utils/clipboard';
+import { copyTextWithFlash } from '../../utils/inlineCodeCopy';
 import { saveImageDataUrlToDisk } from '../../utils/imageExport';
 import { notifyToast } from '../../stores/notificationStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
@@ -2512,9 +2513,7 @@ export function DocumentGraphView({
 									<MarkdownRenderer
 										content={previewFile.content}
 										theme={theme}
-										onCopy={async (text: string) => {
-											await safeClipboardWrite(text);
-										}}
+										onCopy={copyTextWithFlash}
 										fileTree={previewFileTree}
 										projectRoot={previewFile.rootPath}
 										cwd={previewFile.relativePath.split('/').slice(0, -1).join('/')}

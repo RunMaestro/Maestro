@@ -257,6 +257,13 @@ export interface ManagedProcess {
 	 *  Currently only populated for agents whose post-exit lifecycle we
 	 *  need to inspect on disk (Copilot CLI events.jsonl). */
 	agentSessionId?: string;
+	/**
+	 * The resumed claude session this turn's session is a copy of (maestro-p's
+	 * `copied_from_session_id`: claude carried the conversation to the signed-in
+	 * account under a new id). Forwarded with `process:session-id` so the tab
+	 * adopts the copy instead of keeping the resumed id.
+	 */
+	sessionCopiedFrom?: string;
 	resultEmitted?: boolean;
 	errorEmitted?: boolean;
 	/** Set by `ProcessManager.interrupt()` before it sends SIGINT (or writes

@@ -77,7 +77,7 @@ Hosting is opt-in. Both **Run hosted agents on their host** and **Move SSH agent
 
 When it cannot do a step on its own, it tells you what to do. See [When Maestro needs you](#when-maestro-needs-you).
 
-To do the same steps by hand (or with automatic moves off), right-click the agent in the Left Bar and choose **Move to Host**. When the remote runs no host yet, the window first offers **Set Up Host**, which installs and starts it. Once the host answers, the same window shows the plan: what moves and which env vars stay. Confirm to move the agent. From the CLI:
+To do the same steps by hand (or with automatic moves off), right-click the agent in the Left Bar and choose **Move to Host**. When the remote runs no host yet, the window first offers **Set Up Host**, which installs and starts it. If hosting is off, Set Up Host also turns on **Run hosted agents on their host** and the remote's **Hosted agents** switch (enabling the remote if it was disabled), since asking for a host is the opt-in. Once the host answers, the same window shows the plan: what moves and which env vars stay. Confirm to move the agent. From the CLI:
 
 ```bash
 maestro-cli remote-host install build-box --start

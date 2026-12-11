@@ -21,7 +21,12 @@ import type { DesktopLiftAnswer } from '../../main/federation/lift';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { selectModalData, selectModalOpen, useModalStore } from '../stores/modalStore';
 import { selectSessionById, useSessionStore } from '../stores/sessionStore';
-import { moveAgentToHost, planMoveToHost, setupRemoteHostFromWindow } from '../services/agentLift';
+import {
+	moveAgentToHost,
+	planMoveToHost,
+	setupRemoteHostFromWindow,
+	turnOnHostingForRemote,
+} from '../services/agentLift';
 import { useAgentFederationStatus } from '../hooks/federation/useAgentLift';
 import type { AgentFederationStatus } from '../utils/peerMirrorView';
 import type { DesktopSetupHostOptions } from '../../main/federation/setup-host';
@@ -195,8 +200,10 @@ export function MoveToHostModal({
 
 	const sshStatus = status.kind === 'ssh' ? status : null;
 	const hostReady = sshStatus?.hostReady === true;
-	const remoteName = sshStatus?.peer?.name ?? 'its SSH remote';
-	const canSetUp = sshStatus !== null && sshStatus.peer !== undefined;
+	const remoteName = sshStatus?.peer?.name ?? "This agent's SSH remote";
+	// No mirror entry: hosting is off app-wide or for this remote. Set Up Host turns it on first,
+	// since asking for a host is the opt-in.
+	const hostingOff = sshStatus !== null && sshStatus.peer === undefined;
 
 	// The plan follows the secret env vars choice, exactly as `--with-env` changes the dry run. It
 	// is built once the remote's host is connected; before that the modal is in its setup stage.
@@ -219,6 +226,14 @@ export function MoveToHostModal({
 			setSettingUp(true);
 			setSetupError(null);
 			setSetupNote(null);
+			if (sshStatus.peer === undefined) {
+				const turnedOn = await turnOnHostingForRemote(sshStatus.remoteId);
+				if (!turnedOn.ok) {
+					setSettingUp(false);
+					setSetupError({ code: 'HOSTING_OFF', error: turnedOn.error });
+					return;
+				}
+			}
 			const answer = await setupRemoteHostFromWindow(sshStatus.remoteId, options, {
 				toastOnError: false,
 			});
@@ -323,7 +338,7 @@ export function MoveToHostModal({
 						<button
 							type="button"
 							onClick={() => void handleSetUp({ ...setupOptions, ...retry?.options })}
-							disabled={!canSetUp || settingUp}
+							disabled={sshStatus === null || settingUp}
 							className="flex items-center gap-2 px-3 py-1.5 rounded text-xs font-medium transition-colors disabled:opacity-50"
 							style={{ backgroundColor: theme.colors.accent, color: theme.colors.bgMain }}
 							data-testid="move-to-host-setup"
@@ -349,14 +364,15 @@ export function MoveToHostModal({
 							through Git Bash or WSL), into ~/.maestro as your SSH user, and starts the host. Then
 							this agent can move onto it. Same as maestro-cli remote-host install --start.
 						</p>
-						{!canSetUp && (
-							<BundleNotice theme={theme} tone="error" title="Hosting is off for this remote">
-								<div>
-									Turn on Settings &gt; SSH Hosts &gt; Run hosted agents on their host, and Hosted
-									agents in this remote&apos;s settings (maestro-cli update-ssh-remote &lt;id&gt;
-									--enabled true --federation on).
-								</div>
-							</BundleNotice>
+						{hostingOff && (
+							<p
+								className="text-xs"
+								style={{ color: theme.colors.textDim }}
+								data-testid="move-to-host-hosting-off"
+							>
+								Hosting is off for this remote. Set Up Host turns on Run hosted agents on their host
+								and this remote&apos;s Hosted agents switch first.
+							</p>
 						)}
 						{settingUp && (
 							<div

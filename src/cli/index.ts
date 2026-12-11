@@ -4110,6 +4110,7 @@ computerHistory
 	.description('Apps used in a time range, by foreground time and event count')
 	.option('--since <time>', 'Start (default 1d)')
 	.option('--until <time>', 'End (default now)')
+	.option('--by-window', 'One entry per 15-minute window, newest first, with its apps')
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => computerHistoryApps(options));
 
@@ -5159,7 +5160,7 @@ quickChatCmd
 quickChatCmd
 	.command('tab [target]')
 	.description(
-		'Where the next message goes: a tab id (from status), new, or auto; the chat stays there (no target prints it)'
+		"Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)"
 	)
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((target: string | undefined, options) => quickChat('tab', { state: target }, options));
