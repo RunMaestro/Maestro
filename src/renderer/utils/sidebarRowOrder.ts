@@ -30,6 +30,8 @@ export interface SidebarNavigationSection {
 	/** Collapsing this section's parent hides the section and its rows. */
 	parentSectionId?: string;
 	rows: SidebarRow[];
+	/** DOM ids of header controls reachable with arrow keys, outside agent cycling. */
+	controlIds?: string[];
 	collapsed: boolean;
 	setCollapsed?: (collapsed: boolean) => boolean;
 }

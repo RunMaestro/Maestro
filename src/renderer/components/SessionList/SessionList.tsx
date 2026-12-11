@@ -1221,7 +1221,8 @@ function SessionListInner(props: SessionListProps) {
 			section: SidebarSessionSection,
 			collapsed = false,
 			setCollapsed?: SidebarNavigationSection['setCollapsed'],
-			parentSectionId?: string
+			parentSectionId?: string,
+			unlinkControlId?: string
 		) => {
 			const rows = buildSidebarRowOrder({
 				starredItems: [],
@@ -1229,7 +1230,12 @@ function SessionListInner(props: SessionListProps) {
 				drawnWorktreeChildren,
 				groupChats: [],
 			});
-			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed });
+			const controlIds = unlinkControlId
+				? [`sidebar-header:${id}`, unlinkControlId]
+				: setCollapsed && rows.length === 0
+					? [`sidebar-header:${id}`]
+					: undefined;
+			sections.push({ id, parentSectionId, rows, collapsed, setCollapsed, controlIds });
 		};
 		if (pianolaRowDrawn && pianolaSession) {
 			addAgentSection('pianola', { variant: 'flat', sessions: [pianolaSession] });
@@ -1265,7 +1271,8 @@ function SessionListInner(props: SessionListProps) {
 				{ variant: 'group', groupId: group.id, sessions },
 				!expanded,
 				(next) => setSidebarGroupCollapsed(group.id, next),
-				nested ? `group:${group.parentGroupId}` : undefined
+				nested ? `group:${group.parentGroupId}` : undefined,
+				stationsByGroupId.has(group.id) ? `sidebar-unlink:${group.id}` : undefined
 			);
 		}
 		if (ungroupedLayout === 'flat') {
@@ -1303,6 +1310,7 @@ function SessionListInner(props: SessionListProps) {
 		sortedBookmarkedSessions,
 		virtualGroupSectionLayouts,
 		groupSectionLayouts,
+		stationsByGroupId,
 		setVirtualGroupCollapsed,
 		setSidebarGroupCollapsed,
 		ungroupedLayout,
@@ -2159,6 +2167,7 @@ function SessionListInner(props: SessionListProps) {
 							return (
 								<div key={group.id} className={parent ? 'ml-4 mb-1 rounded' : 'mb-1 rounded'}>
 									<button
+										id={`sidebar-header:group:${group.id}`}
 										type="button"
 										className="w-full px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
 										style={{ color: theme.colors.textDim }}
@@ -2238,6 +2247,7 @@ function SessionListInner(props: SessionListProps) {
 									<div key={group.id} className="mb-1 rounded">
 										<div className="flex items-center pr-2">
 											<button
+												id={`sidebar-header:group:${group.id}`}
 												type="button"
 												className="min-w-0 flex-1 px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
 												style={{ color: theme.colors.textDim }}
@@ -2245,9 +2255,6 @@ function SessionListInner(props: SessionListProps) {
 												aria-label={`${group.name}, ${station.status}`}
 												aria-expanded={expanded}
 												onClick={toggle}
-												onKeyDown={(event) => {
-													if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
-												}}
 											>
 												{expanded ? (
 													<ChevronDown className="w-3 h-3 shrink-0" />
@@ -2261,13 +2268,11 @@ function SessionListInner(props: SessionListProps) {
 												</span>
 											</button>
 											<GhostIconButton
+												id={`sidebar-unlink:${group.id}`}
 												title="Unlink Station"
 												ariaLabel={`Unlink Station: ${group.name}`}
 												color={theme.colors.textDim}
 												onClick={() => requestUnlinkStation(station.remoteId, group.name)}
-												onKeyDown={(event) => {
-													if (event.key === ' ' || event.key === 'Enter') event.stopPropagation();
-												}}
 											>
 												<Unlink2 className="w-3.5 h-3.5" />
 											</GhostIconButton>
@@ -2304,6 +2309,7 @@ function SessionListInner(props: SessionListProps) {
 									onDragLeave={handleDropTargetLeave}
 								>
 									<LongPressable
+										id={`sidebar-header:group:${group.id}`}
 										role="button"
 										tabIndex={0}
 										draggable={groupsPlusEnabled && editingGroupId !== group.id}

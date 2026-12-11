@@ -174,6 +174,7 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 			// work in interactive TUIs like vi/vim/nano.
 			const isTerminalRecoveryContext =
 				activeSession?.inputMode === 'terminal' &&
+				ctx.activeFocus !== 'sidebar' &&
 				!ctx.activeGroupChatId &&
 				!ctx.hasOpenLayers() &&
 				!e.defaultPrevented &&
@@ -733,7 +734,10 @@ export function useMainKeyboardHandler(): UseMainKeyboardHandlerReturn {
 				}
 			} else if (ctx.isShortcut(e, 'quickAction')) {
 				e.preventDefault();
-				if (useSessionStore.getState().sessions.length > 0) {
+				if (
+					useSessionStore.getState().sessions.length > 0 ||
+					(!isWebDesktop() && useSettingsStore.getState().federationHostedAgents)
+				) {
 					ctx.setQuickActionOpen(true, 'main');
 					trackShortcut('quickAction');
 				}

@@ -1,11 +1,20 @@
-import type { PropsWithChildren } from 'react';
-import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
+import { useRef, type PropsWithChildren } from 'react';
+import {
+	act,
+	fireEvent,
+	render,
+	renderHook,
+	screen,
+	waitFor,
+	within,
+} from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
 	LinkStationModalHost,
 	requestUnlinkStation,
 } from '../../../renderer/components/LinkStationModal';
 import { EditAgentModal } from '../../../renderer/components/NewInstanceModal/EditAgentModal';
+import { ConfirmModal } from '../../../renderer/components/ConfirmModal';
 import { SessionList } from '../../../renderer/components/SessionList/SessionList';
 import { buildFederationCommands } from '../../../renderer/components/QuickActionsModal/commands/federationCommands';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
@@ -64,6 +73,7 @@ function SidebarKeys({ children }: PropsWithChildren) {
 	const ui = useUIStore();
 	const session = useSessionStore();
 	const settings = useSettingsStore();
+	const inputRef = useRef<HTMLTextAreaElement>(null);
 	const keys = useKeyboardNavigation({
 		selectedSidebarIndex: ui.selectedSidebarIndex,
 		setSelectedSidebarIndex: ui.setSelectedSidebarIndex,
@@ -77,7 +87,7 @@ function SidebarKeys({ children }: PropsWithChildren) {
 		setGroups: session.setGroups,
 		bookmarksCollapsed: ui.bookmarksCollapsed,
 		setBookmarksCollapsed: ui.setBookmarksCollapsed,
-		inputRef: { current: null },
+		inputRef,
 		terminalOutputRef: { current: null },
 		starredSectionCollapsed: settings.starredSessionsCollapsed,
 		setStarredSectionCollapsed: settings.setStarredSessionsCollapsed,
@@ -93,12 +103,27 @@ function SidebarKeys({ children }: PropsWithChildren) {
 	return (
 		<div
 			onKeyDown={(event) => {
-				keys.handleSidebarNavigation(event.nativeEvent);
-				keys.handleEnterToActivate(event.nativeEvent);
+				if (keys.handleSidebarNavigation(event.nativeEvent)) return;
+				if (keys.handleEnterToActivate(event.nativeEvent)) return;
+				keys.handleTabNavigation(event.nativeEvent);
 			}}
 		>
 			{children}
+			<textarea aria-label="Main input" ref={inputRef} />
 		</div>
+	);
+}
+
+function UnlinkConfirmation() {
+	const confirm = useModalStore((s) => (s.isOpen('confirm') ? s.getData('confirm') : undefined));
+	if (!confirm) return null;
+	return (
+		<ConfirmModal
+			theme={mockTheme}
+			message={confirm.message}
+			onConfirm={confirm.onConfirm}
+			onClose={() => useModalStore.getState().closeModal('confirm')}
+		/>
 	);
 }
 const agent: AgentRecord = {
@@ -175,7 +200,15 @@ function renderStationSidebar() {
 					webInterfaceUrl={null}
 					toggleGlobalLive={async () => {}}
 					restartWebServer={async () => null}
-					toggleGroup={noop}
+					toggleGroup={(id) =>
+						useSessionStore
+							.getState()
+							.setGroups((groups) =>
+								groups.map((group) =>
+									group.id === id ? { ...group, collapsed: !group.collapsed } : group
+								)
+							)
+					}
 					toggleGroupHidden={noop}
 					handleDragStart={noop}
 					handleDragOver={noop}
@@ -194,11 +227,144 @@ function renderStationSidebar() {
 				/>
 			</SidebarKeys>
 			<LinkStationModalHost theme={mockTheme} />
+			<UnlinkConfirmation />
 		</LayerStackProvider>
 	);
 
 	return { first, empty, saved, local, earlyLocal };
 }
+
+function press(key: string) {
+	fireEvent.keyDown(document.activeElement ?? document.body, { key });
+}
+
+it('reaches and operates both controls on an empty station using the sidebar cursor', async () => {
+	const { empty, local, earlyLocal } = renderStationSidebar();
+	await act(async () => expect(linkFederationStation(empty.remoteId)).toBe(true));
+	const sidebar = screen.getByText(local.name).closest<HTMLElement>('[data-panel="left"]')!;
+	const header = screen.getByRole('button', { name: 'Lab, Connected' });
+	const unlink = screen.getByRole('button', { name: 'Unlink Station: Lab' });
+	const focusBeforeStation = () => {
+		useUIStore
+			.getState()
+			.setSelectedSidebarIndex(
+				useSidebarNavStore.getState().navIndexMap.get(`group:early:${earlyLocal.id}`)!
+			);
+		sidebar.focus();
+	};
+	act(() => useSessionStore.getState().setActiveSessionId(local.id));
+	act(focusBeforeStation);
+
+	press('ArrowDown');
+	expect(header).toHaveFocus();
+	press('Enter');
+	expect(header).toHaveAttribute('aria-expanded', 'false');
+	press(' ');
+	expect(header).toHaveAttribute('aria-expanded', 'true');
+	press('ArrowDown');
+	expect(unlink).toHaveFocus();
+	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+
+	fireEvent.keyDown(unlink, { key: 'Tab', shiftKey: true });
+	expect(useUIStore.getState().activeFocus).toBe('right');
+	expect(unlink).not.toHaveFocus();
+	act(focusBeforeStation);
+	press('ArrowDown');
+	press('ArrowDown');
+	expect(unlink).toHaveFocus();
+	press('Tab');
+	await waitFor(() => expect(screen.getByRole('textbox', { name: 'Main input' })).toHaveFocus());
+	expect(useUIStore.getState().activeFocus).toBe('main');
+
+	act(focusBeforeStation);
+	press('ArrowDown');
+	press('ArrowDown');
+	expect(unlink).toHaveFocus();
+	press('Enter');
+	const confirm = within(screen.getByRole('dialog', { name: 'Confirm' })).getByRole('button', {
+		name: 'Confirm',
+	});
+	await waitFor(() => expect(confirm).toHaveFocus());
+	press('Enter');
+	expect(unlink).not.toBeInTheDocument();
+	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+});
+
+it('reopens a virtual parent with only nested agents using the keyboard', async () => {
+	const { local, earlyLocal } = renderStationSidebar();
+	const independent = { ...earlyLocal, id: 'outside-virtual-groups' };
+	await act(async () => useSessionStore.getState().setSessions([local, independent]));
+	fireEvent.change(screen.getByLabelText('Session grouping mode'), {
+		target: { value: 'test-plugin:grouping' },
+	});
+	const parent = screen.getByRole('button', { name: /^Parent/ });
+	const sidebar = parent.closest<HTMLElement>('[data-panel="left"]')!;
+	act(() => {
+		useSessionStore.getState().setActiveSessionId(independent.id);
+		useUIStore
+			.getState()
+			.setSelectedSidebarIndex(
+				useSidebarNavStore.getState().navIndexMap.get(`group:early:${independent.id}`)!
+			);
+		sidebar.focus();
+	});
+	press('ArrowDown');
+	expect(parent).toHaveFocus();
+	press(' ');
+	expect(parent).toHaveAttribute('aria-expanded', 'false');
+	expect(screen.queryByText(local.name)).toBeNull();
+	expect(useSessionStore.getState().activeSessionId).toBe(independent.id);
+
+	press('ArrowDown');
+	expect(sidebar).toHaveFocus();
+	press('Enter');
+	expect(useSessionStore.getState().activeSessionId).toBe(independent.id);
+	press('ArrowUp');
+	expect(parent).toHaveFocus();
+	press('ArrowRight');
+	expect(parent).toHaveAttribute('aria-expanded', 'true');
+	expect(screen.getByText(local.name)).toBeInTheDocument();
+	press('ArrowDown');
+	expect(sidebar).toHaveFocus();
+	await act(async () => press('Enter'));
+	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+});
+
+it('reaches a collapsed Groups+ parent whose only agent is in a subgroup', async () => {
+	const { local, earlyLocal } = renderStationSidebar();
+	await act(async () => {
+		useSettingsStore.setState((settings) => ({
+			encoreFeatures: { ...settings.encoreFeatures, groupsPlus: true },
+		}));
+		useSessionStore.setState({
+			sessions: [local, earlyLocal],
+			activeSessionId: earlyLocal.id,
+			groups: [
+				{ id: 'early', name: 'Aardvark Group', emoji: '', collapsed: false },
+				{ id: 'parent', name: 'Parent Group', emoji: '', collapsed: true },
+				{
+					id: 'original',
+					name: 'Subgroup',
+					emoji: '',
+					collapsed: false,
+					parentGroupId: 'parent',
+				},
+			],
+		});
+	});
+	const parent = screen.getByRole('button', { name: 'Parent Group' });
+	const sidebar = parent.closest<HTMLElement>('[data-panel="left"]')!;
+	expect(screen.queryByText(local.name)).toBeNull();
+	act(() => sidebar.focus());
+	press('ArrowDown');
+	expect(parent).toHaveFocus();
+	press('Enter');
+	expect(parent).toHaveAttribute('aria-expanded', 'true');
+	press('ArrowDown');
+	expect(sidebar).toHaveFocus();
+	await act(async () => press('Enter'));
+	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+});
 
 it('links a station from the sidebar menu', async () => {
 	const { first } = renderStationSidebar();
@@ -232,6 +398,16 @@ it('offers the configured shortcut and opens Link Station from the palette', asy
 	fireEvent.click(screen.getByLabelText('Federation host'));
 	expect(screen.queryByRole('option', { name: /ssh-one/ })).toBeNull();
 	expect(screen.getByRole('option', { name: /ssh-two/ })).toBeInTheDocument();
+	const hostList = screen.getByRole('listbox');
+	fireEvent.keyDown(hostList, { key: 'End' });
+	fireEvent.keyDown(hostList, { key: 'Enter' });
+	const confirm = within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' });
+	expect(confirm).toBeEnabled();
+	act(() => confirm.focus());
+	press('Enter');
+	expect(useFederationStationStore.getState().links).toContainEqual(
+		expect.objectContaining({ remoteId: 'ssh-two', linked: true })
+	);
 });
 
 it('shows local agents beside two stations and restores the original group on unlink', async () => {
@@ -253,7 +429,11 @@ it('shows local agents beside two stations and restores the original group on un
 	expect(hostedTargetOf(local)).toBeUndefined();
 	fireEvent.click(screen.getByText('Same agent'));
 	expect(useSessionStore.getState().activeSessionId).toBe(saved.id);
-	expect(useSessionStore.getState().sessions[0]).toBe(saved);
+	const confirmed = useSessionStore.getState().sessions[0];
+	expect(confirmed).toEqual({
+		...saved,
+		liftedTo: { ...saved.liftedTo, hostRemoteId: first.remoteId },
+	});
 
 	await act(async () =>
 		usePeerMirrorStore.getState().hydrate([first, peer(empty.remoteId, [agent])])
@@ -283,7 +463,7 @@ it('shows local agents beside two stations and restores the original group on un
 	fireEvent.click(screen.getByLabelText('Unlink Station: Lab · ssh-one'));
 	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
 	expect(screen.queryByLabelText('Lab · ssh-one, Offline')).toBeNull();
-	expect(useSessionStore.getState().sessions[0]).toBe(saved);
+	expect(useSessionStore.getState().sessions[0]).toBe(confirmed);
 	expect(useSidebarNavStore.getState().visibleRows).toContainEqual({
 		type: 'session',
 		id: saved.id,
@@ -353,12 +533,22 @@ it('navigates stations and only visible virtual group rows', async () => {
 	fireEvent.keyDown(localRow, { key: 'ArrowDown' });
 	expect(firstHeader).toHaveAttribute('aria-expanded', 'true');
 	expect(selectedId()).toBe(saved.id);
+	fireEvent.keyDown(localRow, { key: 'ArrowDown' });
+	expect(firstHeader).toHaveFocus();
+	press('ArrowDown');
+	press('ArrowDown');
+	expect(selectedId()).toBe(secondRow.id);
+	fireEvent.click(firstHeader);
+	expect(firstHeader).toHaveAttribute('aria-expanded', 'false');
+	press('ArrowUp');
+	expect(firstHeader).toHaveAttribute('aria-expanded', 'true');
+	expect(selectedId()).toBe(saved.id);
 	fireEvent.keyDown(localRow, { key: 'ArrowUp' });
 	expect(selectedId()).toBe(local.id);
 	const parentRow = screen.getByText(earlyLocal.name);
 	fireEvent.click(parentRow);
 	act(() => useUIStore.setState({ activeFocus: 'sidebar' }));
-	fireEvent.keyDown(parentRow, { key: ' ' });
+	await act(async () => fireEvent.keyDown(parentRow, { key: ' ' }));
 	expect(navIds()).toEqual([saved.id, secondRow.id]);
 	expect(selectedId()).toBe(saved.id);
 	expect(useSessionStore.getState().activeSessionId).toBe(saved.id);

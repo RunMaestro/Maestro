@@ -127,7 +127,27 @@ interface VirtualGroupChatEntry extends VirtualEntryBase {
 	id: string;
 }
 
-type VirtualEntry = VirtualStarredEntry | VirtualSessionEntry | VirtualGroupChatEntry;
+interface VirtualControlEntry {
+	type: 'control';
+	id: string;
+	section: string;
+	layout: SidebarNavigationSection;
+}
+
+type VirtualEntry =
+	| VirtualStarredEntry
+	| VirtualSessionEntry
+	| VirtualGroupChatEntry
+	| VirtualControlEntry;
+
+function focusedSidebarControl(order: VirtualEntry[]) {
+	const id = document.activeElement?.id;
+	return id
+		? order.find(
+				(entry): entry is VirtualControlEntry => entry.type === 'control' && entry.id === id
+			)
+		: undefined;
+}
 
 /**
  * Sort group chats the same way GroupChatList renders them so the keyboard
@@ -316,6 +336,11 @@ export function useKeyboardNavigation(
 						order.push({ type: 'groupChat', section, id: row.id, layout });
 					}
 				}
+				// Visit the agent rows first so entering a populated station can
+				// still open it and land on the edge agent.
+				for (const id of layout.controlIds ?? []) {
+					order.push({ type: 'control', section, id, layout });
+				}
 			}
 			return order;
 		}
@@ -372,6 +397,7 @@ export function useKeyboardNavigation(
 	/** Is this entry currently visible (its section expanded)? */
 	const isEntryVisible = useCallback(
 		(entry: VirtualEntry): boolean => {
+			if (entry.type === 'control') return true;
 			if (entry.layout) return !entry.layout.collapsed;
 			switch (entry.type) {
 				case 'starred':
@@ -433,7 +459,20 @@ export function useKeyboardNavigation(
 
 	/** Move the keyboard cursor onto a virtual entry (highlight only - no activation). */
 	const selectEntry = useCallback(
-		(entry: VirtualEntry): void => {
+		(entry: VirtualEntry, previousControl?: VirtualControlEntry): void => {
+			if (entry.type === 'control') {
+				setSelectedSidebarIndex(-1);
+				setSidebarExtraSelection(null);
+				document.getElementById(entry.id)?.focus();
+				return;
+			}
+			// Rows use the sidebar's virtual cursor. Move DOM focus off a header
+			// before selecting one, without scrolling away from the destination.
+			if (previousControl) {
+				document.activeElement
+					?.closest<HTMLElement>('[data-panel="left"]')
+					?.focus({ preventScroll: true });
+			}
 			// Arrow navigation is the case the reveal exists for: the user moved the
 			// cursor and may have moved it off screen. A click never comes through
 			// here, which is what keeps a click from re-aiming the list.
@@ -476,7 +515,7 @@ export function useKeyboardNavigation(
 			const focus = activeFocusRef.current;
 
 			// Only handle when sidebar has focus
-			if (focus !== 'sidebar') return false;
+			if (focus !== 'sidebar' || e.defaultPrevented) return false;
 
 			// Skip if event originated from an input element (text areas, inputs)
 			const target = e.target as HTMLElement | null;
@@ -505,14 +544,34 @@ export function useKeyboardNavigation(
 			const order = buildVirtualOrder();
 			if (order.length === 0) return true;
 
-			let currentPos = findCurrentPos(order);
+			const control = focusedSidebarControl(order);
+			let currentPos = control ? order.indexOf(control) : findCurrentPos(order);
 			// Cursor not found (e.g. just focused the sidebar) - seed it on the first
 			// visible entry so the first keypress has a defined starting point.
 			if (currentPos === -1) {
 				const firstVisible = order.findIndex(isEntryVisible);
 				currentPos = firstVisible === -1 ? 0 : firstVisible;
+				if (order[currentPos].type === 'control' && e.key === 'ArrowDown') {
+					selectEntry(order[currentPos]);
+					return true;
+				}
 			}
 			const currentEntry = order[currentPos];
+
+			if (control) {
+				const button = document.getElementById(control.id);
+				if (e.key === ' ') {
+					if (!e.repeat) button?.click();
+					return true;
+				}
+				if (e.key === 'ArrowLeft' || e.key === 'ArrowRight') {
+					const collapsed = e.key === 'ArrowLeft';
+					if (button?.hasAttribute('aria-expanded') && control.layout.collapsed !== collapsed) {
+						control.layout.setCollapsed?.(collapsed);
+					}
+					return true;
+				}
+			}
 
 			// ArrowLeft: collapse the current entry's section.
 			if (e.key === 'ArrowLeft') {
@@ -520,9 +579,9 @@ export function useKeyboardNavigation(
 					if (!starredSectionCollapsedRef.current) setStarredSectionCollapsed(true);
 				} else if (currentEntry.type === 'groupChat') {
 					if (groupChatsExpandedRef.current) setGroupChatsExpanded(false);
-				} else if (currentEntry.section === 'bookmarks') {
+				} else if (currentEntry.type === 'session' && currentEntry.section === 'bookmarks') {
 					if (!bookmarksCollapsedRef.current) setBookmarksCollapsed(true);
-				} else if (currentEntry.section.startsWith('group:')) {
+				} else if (currentEntry.type === 'session' && currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
 					if (isEntryVisible(currentEntry)) {
 						if (currentEntry.layout?.setCollapsed) currentEntry.layout.setCollapsed(true);
@@ -562,6 +621,7 @@ export function useKeyboardNavigation(
 				// The published layout still includes this group and its nested sections
 				// until React renders the collapse.
 				const willBeVisible = (entry: VirtualEntry) =>
+					entry.type !== 'control' &&
 					entry.section !== currentEntry.section &&
 					entry.layout?.parentSectionId !== currentEntry.section &&
 					isEntryVisible(entry);
@@ -599,8 +659,17 @@ export function useKeyboardNavigation(
 				const candIdx = (currentPos + step * i + total * i) % total;
 				const cand = order[candIdx];
 
+				if (
+					cand.type === 'control' &&
+					cand.layout.collapsed &&
+					cand.layout.rows.length > 0 &&
+					cand.section !== currentSection
+				) {
+					continue;
+				}
+
 				if (isEntryVisible(cand)) {
-					selectEntry(cand);
+					selectEntry(cand, control);
 					return true;
 				}
 
@@ -611,7 +680,7 @@ export function useKeyboardNavigation(
 				if (cand.section === currentSection) continue;
 
 				if (!expandSectionFor(cand)) return true;
-				selectEntry(cand);
+				selectEntry(cand, control);
 				return true;
 			}
 
@@ -657,6 +726,12 @@ export function useKeyboardNavigation(
 			const order: FocusArea[] = ['sidebar', 'main', 'right'];
 			const currentIdx = order.indexOf(focus);
 			if (e.shiftKey) {
+				// Hand back DOM focus too when moving out of a focused header
+				// control. The Right Bar manages its own focus on entry.
+				if (focus === 'sidebar') {
+					const control = focusedSidebarControl(buildVirtualOrder());
+					if (control) document.getElementById(control.id)?.blur();
+				}
 				const next = currentIdx === 0 ? order.length - 1 : currentIdx - 1;
 				setActiveFocus(order[next]);
 			} else {
@@ -665,7 +740,7 @@ export function useKeyboardNavigation(
 			}
 			return true;
 		},
-		[setActiveFocus, inputRef]
+		[buildVirtualOrder, setActiveFocus, inputRef]
 	);
 
 	/**
@@ -677,7 +752,14 @@ export function useKeyboardNavigation(
 		(e: KeyboardEvent): boolean => {
 			const focus = activeFocusRef.current;
 			// Only handle plain Enter, not Cmd+Enter or other modifier combinations
-			if (focus !== 'sidebar' || e.key !== 'Enter' || e.metaKey || e.ctrlKey || e.altKey)
+			if (
+				focus !== 'sidebar' ||
+				e.defaultPrevented ||
+				e.key !== 'Enter' ||
+				e.metaKey ||
+				e.ctrlKey ||
+				e.altKey
+			)
 				return false;
 
 			// Skip if event originated from an input element (text areas, inputs)
@@ -692,6 +774,13 @@ export function useKeyboardNavigation(
 
 			e.preventDefault();
 
+			const order = buildVirtualOrder();
+			const control = focusedSidebarControl(order);
+			if (control) {
+				if (!e.repeat) document.getElementById(control.id)?.click();
+				return true;
+			}
+
 			// Extra-section cursor: activate the starred row or group chat directly.
 			const extra = sidebarExtraSelectionRef.current;
 			if (extra) {
@@ -704,14 +793,13 @@ export function useKeyboardNavigation(
 				return true;
 			}
 
-			const sessions = navSessionsRef.current;
-			const currentIndex = selectedSidebarIndexRef.current;
-			if (sessions[currentIndex]) {
-				setActiveSessionId(sessions[currentIndex].id);
+			const current = order[findCurrentPos(order)];
+			if (current?.type === 'session' && isEntryVisible(current)) {
+				setActiveSessionId(current.session.id);
 			}
 			return true;
 		},
-		[setActiveSessionId, handleOpenGroupChat]
+		[buildVirtualOrder, findCurrentPos, isEntryVisible, setActiveSessionId, handleOpenGroupChat]
 	);
 
 	/**

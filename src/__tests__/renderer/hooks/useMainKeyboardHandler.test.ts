@@ -4114,6 +4114,32 @@ describe('useMainKeyboardHandler', () => {
 	});
 
 	describe('terminal focus recovery forwards lost terminal keys', () => {
+		it('keeps navigation in the focused sidebar while the agent is in terminal mode', () => {
+			const { result } = renderHook(() => useMainKeyboardHandler());
+			const focusActiveTerminal = vi.fn();
+			const handleSidebarNavigation = vi.fn().mockReturnValue(true);
+			result.current.keyboardHandlerRef.current = createMockContext({
+				activeSessionId: 'test-session',
+				activeSession: {
+					id: 'test-session',
+					name: 'Test',
+					inputMode: 'terminal',
+					activeTerminalTabId: 'term-1',
+				},
+				activeFocus: 'sidebar',
+				handleSidebarNavigation,
+				mainPanelRef: { current: { focusActiveTerminal } },
+			});
+
+			const event = new KeyboardEvent('keydown', { key: 'ArrowDown', cancelable: true });
+			act(() => {
+				window.dispatchEvent(event);
+			});
+
+			expect(handleSidebarNavigation).toHaveBeenCalledWith(event);
+			expect(focusActiveTerminal).not.toHaveBeenCalled();
+		});
+
 		it('should refocus and consume ArrowUp without synthesizing PTY sequences', () => {
 			const { result } = renderHook(() => useMainKeyboardHandler());
 			const mockFocusActiveTerminal = vi.fn();
@@ -4179,6 +4205,28 @@ describe('useMainKeyboardHandler', () => {
 			expect((window as any).maestro.process.write).not.toHaveBeenCalled();
 			input.remove();
 		});
+	});
+
+	it('opens Quick Actions to link a station even with no agent rows', () => {
+		const { result } = renderHook(() => useMainKeyboardHandler());
+		const setQuickActionOpen = vi.fn();
+		const previousHosting = useSettingsStore.getState().federationHostedAgents;
+		useSettingsStore.setState({ federationHostedAgents: true });
+		result.current.keyboardHandlerRef.current = createMockContext({
+			sessions: [],
+			activeFocus: 'sidebar',
+			isShortcut: (event: KeyboardEvent, actionId: string) =>
+				actionId === 'quickAction' && event.metaKey && event.key === 'k',
+			setQuickActionOpen,
+		});
+		try {
+			act(() => {
+				window.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', metaKey: true }));
+			});
+			expect(setQuickActionOpen).toHaveBeenCalledWith(true, 'main');
+		} finally {
+			useSettingsStore.setState({ federationHostedAgents: previousHosting });
+		}
 	});
 
 	describe('browser tab shortcut IPC forwarding', () => {

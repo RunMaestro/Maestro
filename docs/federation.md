@@ -190,6 +190,8 @@ Select an agent in the group to use the usual chat, tabs, streaming output, and 
 
 Use **Unlink Station** on the group header or in the palette to remove the link from this desktop. Rows the station added are removed locally. Agents you added individually or moved to that host return to their previous placement with their existing tabs. The host keeps its agents and continues running its work.
 
+With the Left Bar focused, use Up and Down to reach the station header and **Unlink Station**, including on an empty station. Press Enter or Space to activate the focused button. Tab moves between panels. To link from the keyboard, open Quick Actions with Cmd+K or Ctrl+K and run **Link Station**.
+
 Right-click a hosted row to copy its current `peer:agent` target, reconnect its host, or start a stopped host. Maestro reconnects peers automatically after the laptop wakes.
 
 For station commands, use the SSH configuration ID shown as `remoteId` in `federation peers --json`. Use `federation station list --json` to find a linked station's ID even while Federation is off.
