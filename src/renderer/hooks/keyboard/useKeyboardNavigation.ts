@@ -7,6 +7,7 @@ import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { isImeComposing } from '../../utils/ime';
+import { isTextInputTarget } from '../../utils/messageScrollNavigation';
 
 /**
  * Minimal group-chat shape the sidebar navigation needs. Mirrors the fields
@@ -415,14 +416,7 @@ export function useKeyboardNavigation(
 			if (focus !== 'sidebar') return false;
 
 			// Skip if event originated from an input element (text areas, inputs)
-			const target = e.target as HTMLElement | null;
-			if (
-				target?.tagName === 'INPUT' ||
-				target?.tagName === 'TEXTAREA' ||
-				target?.isContentEditable
-			) {
-				return false;
-			}
+			if (isTextInputTarget(e.target)) return false;
 
 			// Sidebar navigation owns BARE arrow keys only. A modified arrow is an app
 			// shortcut (Opt+Cmd+Left/Right panel toggles, Opt+Cmd+Down next-unread,
@@ -627,14 +621,7 @@ export function useKeyboardNavigation(
 				return false;
 
 			// Skip if event originated from an input element (text areas, inputs)
-			const target = e.target as HTMLElement | null;
-			if (
-				target?.tagName === 'INPUT' ||
-				target?.tagName === 'TEXTAREA' ||
-				target?.isContentEditable
-			) {
-				return false;
-			}
+			if (isTextInputTarget(e.target)) return false;
 
 			e.preventDefault();
 
