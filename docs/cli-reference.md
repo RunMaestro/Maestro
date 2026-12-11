@@ -1946,6 +1946,50 @@ List the peers the desktop mirrors, with connection state and agent count
 | -------- | ------------------------------ | ------- |
 | `--json` | Output as JSON (for scripting) | -       |
 
+## `maestro-cli federation station`
+
+Manage the desktop's linked station groups
+
+## `maestro-cli federation station list`
+
+List linked stations with their SSH remote IDs and connection and collapse state
+
+| Option   | Description                    | Default |
+| -------- | ------------------------------ | ------- |
+| `--json` | Output as JSON (for scripting) | -       |
+
+## `maestro-cli federation station link <remote-id>`
+
+Show a reachable host's agents in a station group
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station unlink <remote-id>`
+
+Remove a station group and its automatically added rows from this desktop
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station collapse <remote-id>`
+
+Collapse a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
+## `maestro-cli federation station expand <remote-id>`
+
+Expand a station's group in the Left Bar
+
+| Option   | Description                                    | Default |
+| -------- | ---------------------------------------------- | ------- |
+| `--json` | Output linked stations as JSON (for scripting) | -       |
+
 ## `maestro-cli federation auto`
 
 Show what automatic Federation did, waits on, or needs from you, per SSH remote and SSH agent (exit 1 when something needs you)
@@ -1964,7 +2008,7 @@ Run an automatic Federation pass now: start stopped hosts, install where SSH age
 
 ## `maestro-cli federation agents`
 
-List every agent the mirrored hosts run, and which ones the Left Bar shows (a host agent shows only once added)
+List every agent the mirrored hosts run, and which ones the Left Bar shows
 
 | Option          | Description                                    | Default |
 | --------------- | ---------------------------------------------- | ------- |
@@ -2917,11 +2961,12 @@ Search recorded events (text, selections, snapshots, app and window changes)
 
 Apps used in a time range, by foreground time and event count
 
-| Option           | Description                    | Default |
-| ---------------- | ------------------------------ | ------- |
-| `--since <time>` | Start (default 1d)             | -       |
-| `--until <time>` | End (default now)              | -       |
-| `--json`         | Output as JSON (for scripting) | -       |
+| Option           | Description                                                 | Default |
+| ---------------- | ----------------------------------------------------------- | ------- |
+| `--since <time>` | Start (default 1d)                                          | -       |
+| `--until <time>` | End (default now)                                           | -       |
+| `--by-window`    | One entry per 15-minute window, newest first, with its apps | -       |
+| `--json`         | Output as JSON (for scripting)                              | -       |
 
 ## `maestro-cli computer-history digests`
 
@@ -3930,7 +3975,7 @@ Float the window above other windows ("off" lets it fall behind them)
 
 ## `maestro-cli quick-chat tab [target]`
 
-Where the next message goes: a tab id (from status), new, or auto; the chat stays there (no target prints it)
+Where the next message goes: a tab id (from status), new, auto, or daily (today's Quick Chat YYYY-MM-DD tab); the chat stays there (no target prints it)
 
 | Option   | Description                    | Default |
 | -------- | ------------------------------ | ------- |

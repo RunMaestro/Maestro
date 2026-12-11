@@ -45,6 +45,7 @@ import {
 	applyPeerEvent,
 	clearTabStale,
 	createMirroredPeer,
+	endUnconfirmedAutoRuns,
 	markAllTabsStale,
 	MIRROR_HISTORY_PUSH_MERGE_MS,
 	replacePeerAgents,
@@ -58,6 +59,7 @@ import {
 	type MirrorPush,
 	type MirrorStep,
 	type MirroredPeer,
+	type MirroredPeerAddress,
 } from '../../shared/maestro-lib/client/peer-mirror';
 import { coalesceTurnEvents, liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import {
@@ -145,7 +147,7 @@ export interface PeerMirrorServiceDeps {
 	 * on): the one predicate the outage tracker reads. A host it says no to redials slowly while it
 	 * stays down (`MIRROR_IDLE_REDIAL_MAX_MS`). Absent: every host redials at the forward's own pace.
 	 */
-	hostsAgents?(peerId: string): boolean;
+	hostsAgents?(peerId: string, remoteId: string): boolean;
 }
 
 /** What `snapshot()` answers: every peer with its agents and live turns. */
@@ -212,6 +214,11 @@ interface PeerEntry {
 	historyPushes?: Map<string, { timer: unknown }>;
 }
 
+interface PeerHistoryClient {
+	entry: PeerEntry;
+	client: MaestroClient;
+}
+
 export class PeerMirrorService {
 	private readonly deps: PeerMirrorServiceDeps;
 	private readonly ctx: MirrorContext;
@@ -227,6 +234,14 @@ export class PeerMirrorService {
 	>();
 	private turnTimer: unknown = null;
 	private readonly transcriptCache = new Map<string, LogEntryRecord[]>();
+	/**
+	 * When each tab's cached transcript (key `peerId` NUL `liveTurnKey`) or a whole peer's (key
+	 * `peerId`) was last dropped, as a count of drops (`transcriptDrops`). A read that started before
+	 * a drop of its tab or peer is behind the host: it neither clears the tab's stale mark nor fills
+	 * the cache, so a turn that ended while it was out is read again (#2291).
+	 */
+	private readonly transcriptDroppedAt = new Map<string, number>();
+	private transcriptDrops = 0;
 	/**
 	 * Each mirrored agent's History as the host last sent it, by `peerId` NUL `agentId`, with when it
 	 * was read. Dropped when the host says it wrote the agent's History, when a turn of the agent
@@ -336,7 +351,7 @@ export class PeerMirrorService {
 	private applyRedialPace(entry: PeerEntry): void {
 		const lease = entry.connection?.lease;
 		if (!lease || entry.dropped || !this.deps.hostsAgents) return;
-		const idle = !this.deps.hostsAgents(entry.state.peerId);
+		const idle = !this.deps.hostsAgents(entry.state.peerId, entry.state.remoteId);
 		lease.setBackoffCeiling?.(idle ? MIRROR_IDLE_REDIAL_MAX_MS : undefined);
 	}
 
@@ -355,12 +370,13 @@ export class PeerMirrorService {
 	 * mark. A peer that is not attached is an error that names it.
 	 */
 	async transcript(
-		peerId: string,
+		peer: MirroredPeerAddress,
 		agentId: string,
 		tabId: string,
 		options: TranscriptReadOptions = {}
 	): Promise<LogEntryRecord[]> {
-		const entry = this.entryForPeer(peerId);
+		const entry = this.entryForPeer(peer);
+		const { peerId } = entry.state;
 		const client = entry.connection?.client;
 		if (!client) {
 			throw new Error(
@@ -376,9 +392,17 @@ export class PeerMirrorService {
 			this.transcriptCache.set(cacheKey, cached);
 			return cached;
 		}
+		const readFrom = this.transcriptDrops;
 		const read = await client.tabs.transcript(agentId, tabId, { tail });
 		if (!read.ok) throw new Error(`Peer "${peerId}": ${read.error.message}`);
-		if (!entry.dropped) {
+		// A turn that ended (or a resync) while the read was out made what it read stale: keep the mark
+		// and leave the cache empty, so the next read goes to the host for the newer entries.
+		const behind =
+			Math.max(
+				this.transcriptDroppedAt.get(peerId) ?? 0,
+				this.transcriptDroppedAt.get(`${peerId}\u0000${liveTurnKey(agentId, tabId)}`) ?? 0
+			) > readFrom;
+		if (!entry.dropped && !behind) {
 			entry.state = clearTabStale(entry.state, agentId, tabId);
 			this.transcriptCache.delete(cacheKey);
 			this.transcriptCache.set(cacheKey, read.value);
@@ -397,8 +421,9 @@ export class PeerMirrorService {
 	 * it, a few seconds only (its synopsis lands after the turn's end). The History panel pages and
 	 * filters it (`peer-history.ts`). A peer that is not attached is an error that names it.
 	 */
-	async history(peerId: string, agentId: string): Promise<HistoryEntry[]> {
-		const { entry, client } = this.historyClient(peerId);
+	async history(peer: MirroredPeerAddress, agentId: string): Promise<HistoryEntry[]> {
+		const { entry, client } = this.historyClient(peer);
+		const { peerId } = entry.state;
 		const key = `${peerId}\u0000${agentId}`;
 		const cached = this.historyCache.get(key);
 		const now = this.ctx.now();
@@ -429,8 +454,13 @@ export class PeerMirrorService {
 	 * the agent has no such entry. The cached History is dropped either way, so the next page reads
 	 * what the host now holds.
 	 */
-	async historyRemove(peerId: string, agentId: string, entryId: string): Promise<boolean> {
-		const { entry, client } = this.historyClient(peerId);
+	async historyRemove(
+		peer: MirroredPeerAddress,
+		agentId: string,
+		entryId: string
+	): Promise<boolean> {
+		const { entry, client } = this.historyClient(peer);
+		const { peerId } = entry.state;
 		const result = await client.history.remove(agentId, entryId);
 		this.forgetHistory(entry, agentId);
 		if (!result.ok) throw new Error(`Peer "${peerId}": ${result.error.message}`);
@@ -439,12 +469,13 @@ export class PeerMirrorService {
 
 	/** Change one entry of a mirrored agent's History on its host (the History panel's Validate). */
 	async historyUpdate(
-		peerId: string,
+		peer: MirroredPeerAddress,
 		agentId: string,
 		entryId: string,
 		updates: HistoryEntryUpdates
 	): Promise<boolean> {
-		const { entry, client } = this.historyClient(peerId);
+		const { entry, client } = this.historyClient(peer);
+		const { peerId } = entry.state;
 		const result = await client.history.update(agentId, entryId, updates);
 		this.forgetHistory(entry, agentId);
 		if (!result.ok) throw new Error(`Peer "${peerId}": ${result.error.message}`);
@@ -473,8 +504,9 @@ export class PeerMirrorService {
 	}
 
 	/** The peer's client for a History call. A peer that is not attached is an error that names it. */
-	private historyClient(peerId: string): { entry: PeerEntry; client: MaestroClient } {
-		const entry = this.entryForPeer(peerId);
+	private historyClient(peer: MirroredPeerAddress): PeerHistoryClient {
+		const entry = this.entryForPeer(peer);
+		const { peerId } = entry.state;
 		const client = entry.connection?.client;
 		if (!client) {
 			throw new Error(
@@ -493,13 +525,26 @@ export class PeerMirrorService {
 	 * (`notSent`), and nothing is held for a later reconnect. The host's
 	 * own events then update the mirror (a new tab, a rename, the turn's stream).
 	 */
-	async act(peerId: string, agentId: string, action: PeerAgentAction): Promise<PeerActionAnswer> {
+	async act(
+		peer: MirroredPeerAddress,
+		agentId: string,
+		action: PeerAgentAction
+	): Promise<PeerActionAnswer> {
 		let entry: PeerEntry;
 		try {
-			entry = this.entryForPeer(peerId);
+			entry = this.entryForPeer(peer);
 		} catch (error) {
+			if (typeof peer !== 'string') {
+				return {
+					ok: false,
+					code: 'host-unavailable',
+					notSent: true,
+					error: 'The linked Federation station is unavailable.',
+				};
+			}
 			return { ok: false, error: error instanceof Error ? error.message : String(error) };
 		}
+		const peerId = entry.state.peerId;
 		// A send (or any act, an auto-retry too) on a peer whose forward waits out a backoff: dial now
 		// and start the wait over, as Check Now does, and wait for that dial as for a reconnect in
 		// progress (bounded by `MIRROR_ACT_RECONNECT_WAIT_MS`), never failing ahead of it.
@@ -633,6 +678,7 @@ export class PeerMirrorService {
 		}
 		this.turnBuffer.clear();
 		this.transcriptCache.clear();
+		this.transcriptDroppedAt.clear();
 		this.historyCache.clear();
 		const entries = [...this.entries.values()];
 		this.entries.clear();
@@ -710,11 +756,16 @@ export class PeerMirrorService {
 		return failure;
 	}
 
-	private entryForPeer(peerId: string): PeerEntry {
-		for (const entry of this.entries.values()) {
-			if (entry.state.peerId === peerId) return entry;
+	private entryForPeer(peer: MirroredPeerAddress): PeerEntry {
+		if (typeof peer !== 'string') {
+			const entry = this.entries.get(peer.remoteId);
+			if (entry) return entry;
+			throw new Error(`Not a mirrored SSH remote: ${peer.remoteId}`);
 		}
-		throw new Error(`Not a mirrored peer: ${peerId}`);
+		for (const entry of this.entries.values()) {
+			if (entry.state.peerId === peer) return entry;
+		}
+		throw new Error(`Not a mirrored peer: ${peer}`);
 	}
 
 	/** Run `task` for `remoteId` in the one queue, unless one is already waiting for it. */
@@ -804,6 +855,8 @@ export class PeerMirrorService {
 		}
 		const [agents, groups] = await Promise.all([client.agents.list(), client.groups.list()]);
 		if (entry.dropped || this.stopped) return;
+		// A reload begun on a lost link cannot establish membership on its successor.
+		if (client.connection.state() !== 'connected' || entry.state.connection !== 'connected') return;
 		if (!agents.ok) {
 			this.commit(entry, setPeerConnection(entry.state, 'lost', agents.error.message));
 			return;
@@ -818,6 +871,8 @@ export class PeerMirrorService {
 			)
 		);
 		this.commit(entry, setPeerConnection(entry.state, 'connected'));
+		// The reconnect and the reads are done: every frame the host replayed is applied.
+		this.commit(entry, endUnconfirmedAutoRuns(entry.state));
 		this.commit(entry, markAllTabsStale(entry.state));
 		await this.refreshQueues(entry);
 	}
@@ -864,6 +919,14 @@ export class PeerMirrorService {
 			entry.queueVersions.set(event.agentId, (entry.queueVersions.get(event.agentId) ?? 0) + 1);
 		}
 		this.commit(entry, applyPeerEvent(entry.state, event, this.ctx));
+		// The client delivers the frames it held during the attach right after the snapshot, in the
+		// same synchronous run: a run the host replayed is confirmed before this ends the rest.
+		if (event.type === 'snapshot') {
+			queueMicrotask(() => {
+				if (entry.dropped || this.stopped) return;
+				this.commit(entry, endUnconfirmedAutoRuns(entry.state));
+			});
+		}
 		// A resync after a connection that could not resume: the queues may have moved meanwhile.
 		// The first attach reads them itself, once `connect()` holds the client.
 		if (event.type === 'snapshot' && entry.connection) {
@@ -991,14 +1054,22 @@ export class PeerMirrorService {
 	}
 
 	private forgetTranscript(entry: PeerEntry, agentId: string, tabId: string): void {
-		const prefix = `${entry.state.peerId}\u0000${liveTurnKey(agentId, tabId)}\u0000`;
+		const tabKey = `${entry.state.peerId}\u0000${liveTurnKey(agentId, tabId)}`;
+		this.transcriptDroppedAt.set(tabKey, ++this.transcriptDrops);
+		const prefix = `${tabKey}\u0000`;
 		for (const key of [...this.transcriptCache.keys()]) {
 			if (key.startsWith(prefix)) this.transcriptCache.delete(key);
 		}
 	}
 
 	private forgetTranscripts(entry: PeerEntry): void {
-		const prefix = `${entry.state.peerId}\u0000`;
+		const peerId = entry.state.peerId;
+		const prefix = `${peerId}\u0000`;
+		// The peer's mark covers its tabs from here on.
+		for (const key of [...this.transcriptDroppedAt.keys()]) {
+			if (key.startsWith(prefix)) this.transcriptDroppedAt.delete(key);
+		}
+		this.transcriptDroppedAt.set(peerId, ++this.transcriptDrops);
 		for (const key of [...this.transcriptCache.keys()]) {
 			if (key.startsWith(prefix)) this.transcriptCache.delete(key);
 		}

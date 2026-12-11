@@ -239,6 +239,11 @@ export interface UseSettingsReturn {
 	// Update settings
 	checkForUpdatesOnStartup: boolean;
 	setCheckForUpdatesOnStartup: (value: boolean) => void;
+	// Install a downloaded update and restart on its own once no work would be lost
+	autoInstallUpdates: boolean;
+	setAutoInstallUpdates: (value: boolean) => void;
+	autoInstallUpdatesMaxWaitHours: number;
+	setAutoInstallUpdatesMaxWaitHours: (value: number) => void;
 	// Auto-resume paused agents when provider limits/credits become available again
 	autoResumeOnLimit: boolean;
 	setAutoResumeOnLimit: (value: boolean) => void;

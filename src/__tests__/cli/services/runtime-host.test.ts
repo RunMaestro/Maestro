@@ -24,6 +24,10 @@ import {
 	writeCliServerInfoTo,
 } from '../../../shared/maestro-lib';
 import { BridgeConnection } from '../../../shared/maestro-lib/client/bridge-connection';
+import {
+	archiveClosedTab,
+	MAX_CLOSED_TAB_ARCHIVE,
+} from '../../../shared/maestro-lib/agents/closed-tabs';
 import { createHostTokenUsageAnswer } from '../../../cli/services/host-token-usage';
 import {
 	PROJECT_TOKEN_USAGE_REPLY,
@@ -151,6 +155,83 @@ describe('startRuntimeHost', () => {
 			version: '1.2.3',
 			cue: { state: 'disabled' },
 		});
+	});
+
+	it('refuses an evicted scoped tab and reopens a matching retained tab', async () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'local', identity: 'fixture-host' },
+			cwd: dir,
+		} as const;
+		const sessionsFile = path.join(dir, 'maestro-sessions.json');
+		fs.writeFileSync(
+			sessionsFile,
+			JSON.stringify({
+				sessions: [
+					{ id: 'a1', name: 'Alpha', toolType: 'grok', cwd: dir, aiTabs: [{ id: 'open' }] },
+				],
+			})
+		);
+		const archived = {
+			tab: { id: 'evicted', agentSessionId: 'native', nativeSessionBinding: binding },
+			index: 1,
+			closedAt: 0,
+		};
+		await archiveClosedTab(dir, 'a1', {
+			...archived,
+			tab: {
+				...archived.tab,
+				agentSessionId: 'past-native',
+				nativeSessionBinding: { ...binding, nativeSessionId: 'past-native' },
+			},
+		});
+		for (let i = 0; i < MAX_CLOSED_TAB_ARCHIVE - 1; i++) {
+			await archiveClosedTab(dir, 'a1', { tab: { id: `new-${i}` }, index: 1, closedAt: i + 1 });
+		}
+		await archiveClosedTab(dir, 'a1', {
+			...archived,
+			tab: { ...archived.tab, id: 'retained' },
+			closedAt: MAX_CLOSED_TAB_ARCHIVE,
+		});
+		await start();
+		const client = createWsMaestroClient({ userDataDir: dir, reconcileIntervalMs: 0 });
+		try {
+			expect((await client.connection.connect()).ok).toBe(true);
+			const before = await client.tabs.closed?.('a1');
+			expect(before?.ok && before.value).toHaveLength(MAX_CLOSED_TAB_ARCHIVE);
+			expect(before?.ok && before.value.map((tab) => tab.tabId)).not.toContain('evicted');
+			for (const target of [
+				{
+					tabId: 'evicted',
+					expectedNativeSessionBinding: { ...binding, nativeSessionId: 'past-native' },
+				},
+				{
+					tabId: 'retained',
+					expectedNativeSessionBinding: { ...binding, accountRef: 'wrong-account' },
+				},
+			]) {
+				expect(await client.tabs.reopen?.('a1', target)).toMatchObject({ ok: false });
+			}
+			const persisted = () => JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions[0];
+			expect(persisted().aiTabs.map((tab: { id: string }) => tab.id)).toEqual(['open']);
+			expect(await client.tabs.closed?.('a1')).toEqual(before);
+			expect(
+				await client.tabs.reopen?.('a1', {
+					tabId: 'retained',
+					expectedNativeSessionBinding: binding,
+				})
+			).toEqual({ ok: true, value: { tabId: 'retained' } });
+			expect(persisted().aiTabs[1]).toMatchObject({
+				id: 'retained',
+				nativeSessionBinding: binding,
+			});
+		} finally {
+			await client.connection.close();
+		}
 	});
 
 	it('serves an agent History with the project shared History, skipping its own <hostname>.host file', async () => {

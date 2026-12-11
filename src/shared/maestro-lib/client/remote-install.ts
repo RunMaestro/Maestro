@@ -32,7 +32,7 @@
 import { spawn } from 'child_process';
 import * as fs from 'fs';
 import * as path from 'path';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 
 import { redactSecrets } from '../../redactSecrets';
 import { describeSshConnectionError } from '../../sshConnection';
@@ -152,6 +152,10 @@ function listFiles(dir: string): string[] {
  */
 export function packLocalCliBundle(bundle: LocalCliBundle): Promise<Buffer> {
 	return new Promise<Buffer>((resolve, reject) => {
+		const archiverMod = require('archiver') as typeof ArchiverModule & {
+			default?: typeof ArchiverModule;
+		};
+		const archiver = archiverMod.default ?? archiverMod;
 		const archive = archiver('tar', { gzip: true });
 		const chunks: Buffer[] = [];
 		archive.on('data', (chunk: Buffer) => chunks.push(chunk));

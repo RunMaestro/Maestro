@@ -1211,8 +1211,55 @@ describe('useBatchProcessor hook', () => {
 					sessionId: 'test-session-id',
 					sessionName: 'Test Session',
 					kind: 'spec-driven',
+					// A run that never crossed a quit carries nothing.
+					carriedElapsedMs: 0,
 				})
 			);
+		});
+
+		it('reports the time a resumed run carried across a quit on completion', async () => {
+			// The pre-quit time already reached the leaderboard through the
+			// uncommitted-credit recovery; the completion must name it so the
+			// handler ships only the time added after the relaunch.
+			const sessions = [createMockSession()];
+			const groups = [createMockGroup()];
+
+			let callCount = 0;
+			mockReadDoc.mockImplementation(async () => {
+				callCount++;
+				return callCount <= 2
+					? { success: true, content: '# Tasks\n- [ ] Task 1' }
+					: { success: true, content: '# Tasks\n- [x] Task 1' };
+			});
+
+			useSessionStore.setState({ sessions: sessions, activeSessionId: sessions[0]?.id ?? '' });
+			const { result } = renderHook(() =>
+				useBatchProcessor({
+					groups,
+					onUpdateSession: mockOnUpdateSession,
+					onSpawnAgent: mockOnSpawnAgent,
+					onAddHistoryEntry: mockOnAddHistoryEntry,
+					onComplete: mockOnComplete,
+				})
+			);
+
+			await act(async () => {
+				await result.current.startBatchRun(
+					'test-session-id',
+					{
+						documents: [{ filename: 'tasks', resetOnCompletion: false }],
+						prompt: 'Complete the next task',
+						loopEnabled: false,
+						carryOver: { elapsedMs: 36_000_000 },
+					},
+					'/test/folder'
+				);
+			});
+
+			const info = mockOnComplete.mock.calls[0][0];
+			expect(info.carriedElapsedMs).toBe(36_000_000);
+			// The clock itself still continues from the carried time.
+			expect(info.elapsedTimeMs).toBeGreaterThanOrEqual(36_000_000);
 		});
 
 		it('should handle agent failure gracefully', async () => {
@@ -1632,6 +1679,7 @@ describe('useBatchProcessor hook', () => {
 			expect(completeArg.sessionId).toBe('test-session-id');
 			// The kill path reads the kind from the runner's flush-state registration.
 			expect(completeArg.kind).toBe('spec-driven');
+			expect(completeArg.carriedElapsedMs).toBe(0);
 
 			// Let the held processTask resolve so the loop's natural cleanup can run.
 			resolveAgent!({ success: true, agentSessionId: 'test-session' });

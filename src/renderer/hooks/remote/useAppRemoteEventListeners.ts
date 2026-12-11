@@ -56,6 +56,7 @@ import { DEFAULT_BATCH_PROMPT } from '../batch/batchUtils';
 import { gitService } from '../../services/git';
 import { spawnWorktreeAgentAndDispatch } from '../../utils/worktreeSpawn';
 import { resolveAutoRunDispatchTarget } from '../../services/autoRunDispatchTarget';
+import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { notifyToast } from '../../stores/notificationStore';
 import { reserveGoalRunLaunch, releaseGoalRunLaunch, waitForGoalRunStart } from './goalRunLaunch';
 import { killAgentAiProcesses } from '../../services/process';
@@ -77,7 +78,11 @@ import { isHarnessControlMode } from '../../../shared/maestro-lib/providers/nati
 import { TAB_EDITABLE_KEYS, withAgentInGroup } from '../../../shared/maestro-lib/agents/rules';
 import { setTabThinkingMode } from '../../services/tabThinkingMode';
 import { starHostedTab, updateHostedTab } from '../../services/hostedTurns';
-import { liftBusyReason, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import {
+	isStationPointer,
+	liftBusyReason,
+	readLiftedTo,
+} from '../../../shared/maestro-lib/agents/lift-pointer';
 import {
 	readReturnedFromHost,
 	returnRestoreRefusal,
@@ -1705,7 +1710,7 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 	useEventListener('maestro:remoteDeleteSession', async (e: Event) => {
 		const { sessionId } = (e as CustomEvent).detail;
 		const session = sessionsRef.current.find((s) => s.id === sessionId);
-		if (!session) return;
+		if (!session || refuseStationAgentRemoval(session)) return;
 
 		// Kill processes
 		try {
@@ -1797,6 +1802,13 @@ export function useAppRemoteEventListeners(deps: UseAppRemoteEventListenersDeps)
 			window.maestro.process.sendRemoteUpdateSessionSshResponse(responseChannel, {
 				success: false,
 				error: 'Agent not found',
+			});
+			return;
+		}
+		if (isStationPointer(session.liftedTo)) {
+			window.maestro.process.sendRemoteUpdateSessionSshResponse(responseChannel, {
+				success: false,
+				error: 'This agent’s SSH configuration is managed by its Federation station.',
 			});
 			return;
 		}

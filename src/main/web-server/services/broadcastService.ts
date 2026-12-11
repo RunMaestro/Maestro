@@ -76,6 +76,7 @@ const CLI_REPLAY_MAX_BYTES = 2 * 1024 * 1024;
  */
 type BridgeScope =
 	| { kind: 'all' }
+	| { kind: 'browser' }
 	/** Subscribers of the session, plus unsubscribed (dashboard) clients. */
 	| { kind: 'session'; sessionId: string }
 	/** Subscribers of the session only: tool events are high-volume. */
@@ -87,12 +88,25 @@ type BridgeScope =
 	 */
 	| { kind: 'cli'; audience?: CliAudience };
 
+/** Frame types consumed by the web-desktop/Lite bridge shim (`src/web-desktop/electron-shim.ts`). */
+const BRIDGE_CONSUMED_TYPES = new Set(['bridge.event', 'tabs_changed', 'autorun_state']);
+
+function isBridgeConsumedMessage(message: object): boolean {
+	const type = (message as { type?: unknown }).type;
+	return typeof type === 'string' && BRIDGE_CONSUMED_TYPES.has(type);
+}
+
 interface ReplayFrame {
 	seq: number;
 	data: string;
 	/** UTF-8 size on the wire. `data.length` counts UTF-16 code units. */
 	bytes: number;
+	/** Optional sparse wire payload for bridge clients advertising `?sparseLifecycle=1`. */
+	sparseData?: string;
+	sparseBytes?: number;
 	scope: BridgeScope;
+	/** True when `electron-shim.ts` handles this frame type. */
+	bridgeConsumed: boolean;
 }
 
 function frameReaches(
@@ -105,6 +119,8 @@ function frameReaches(
 	switch (scope.kind) {
 		case 'all':
 			return true;
+		case 'browser':
+			return !cli;
 		case 'cli':
 			return cli && (!scope.audience || scope.audience === cliAudienceOf(queueChanges));
 		case 'session':
@@ -176,6 +192,8 @@ export class BroadcastService {
 	readonly bridgeEpoch = randomUUID();
 	private bridgeSeq = 0;
 	private replay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
+	/** Dedicated replay ring for bridge-mode clients (`?bridgeChunks=1`) so legacy unbatched frames cannot evict bridge events. */
+	private bridgeReplay = new ReplayBuffer(REPLAY_MAX_FRAMES, REPLAY_MAX_BYTES);
 	private cliReplay = new ReplayBuffer(CLI_REPLAY_MAX_FRAMES, CLI_REPLAY_MAX_BYTES);
 
 	/**
@@ -189,11 +207,28 @@ export class BroadcastService {
 	 * Serialize a frame for the wire, stamping it with the next `seq` and
 	 * recording it for {@link resumeBridgeClient}.
 	 */
-	private stampForBridge(message: object, scope: BridgeScope): ReplayFrame {
+	private stampForBridge(message: object, scope: BridgeScope, sparseMessage?: object): ReplayFrame {
 		const seq = ++this.bridgeSeq;
 		const data = JSON.stringify({ ...message, seq });
-		const frame: ReplayFrame = { seq, data, bytes: Buffer.byteLength(data), scope };
-		(scope.kind === 'cli' ? this.cliReplay : this.replay).push(frame);
+		const bridgeConsumed = isBridgeConsumedMessage(message);
+		const sparseData = sparseMessage ? JSON.stringify({ ...sparseMessage, seq }) : undefined;
+		const sparseBytes = sparseData !== undefined ? Buffer.byteLength(sparseData) : undefined;
+		const frame: ReplayFrame = {
+			seq,
+			data,
+			bytes: Buffer.byteLength(data),
+			...(sparseData !== undefined ? { sparseData, sparseBytes } : {}),
+			scope,
+			bridgeConsumed,
+		};
+		if (scope.kind === 'cli') {
+			this.cliReplay.push(frame);
+		} else {
+			this.replay.push(frame);
+			if (bridgeConsumed) {
+				this.bridgeReplay.push(frame);
+			}
+		}
 		return frame;
 	}
 
@@ -204,6 +239,9 @@ export class BroadcastService {
 		const policy: WebLoginPolicyContext = {};
 		let delivered = false;
 		for (const client of this.getWebClients().values()) {
+			if (client.bridgeClient === true && !frame.bridgeConsumed && frame.scope.kind !== 'cli') {
+				continue;
+			}
 			if (
 				client.socket.readyState === WebSocket.OPEN &&
 				client.isAuthorized?.(policy) !== false &&
@@ -214,7 +252,13 @@ export class BroadcastService {
 					client.readsQueueChanges === true
 				)
 			) {
-				delivered = sendBounded(client.socket, frame.data, frame.bytes) || delivered;
+				const useSparse = client.sparseLifecycle === true && frame.sparseData !== undefined;
+				delivered =
+					sendBounded(
+						client.socket,
+						useSparse ? frame.sparseData! : frame.data,
+						useSparse ? frame.sparseBytes : frame.bytes
+					) || delivered;
 			}
 		}
 		return delivered;
@@ -233,7 +277,11 @@ export class BroadcastService {
 		/** The client was admitted by the CLI secret: it was sent the `cli` frames too. */
 		cli = false,
 		/** It reads queue changes: it was sent that audience's `cli` frames, not the whole ones. */
-		queueChanges = false
+		queueChanges = false,
+		/** Bridge-mode web-desktop/Lite client: replay only bridge-consumed frames. */
+		bridgeClient = false,
+		/** Bridge client opted into sparse `sessions:lifecycleSync` deltas. */
+		sparseLifecycle = false
 	): string[] | null {
 		if (
 			epoch !== this.bridgeEpoch ||
@@ -246,17 +294,22 @@ export class BroadcastService {
 		if (lastSeq === this.bridgeSeq) return [];
 		// A frame after `lastSeq` was let go: the client may have missed it, so it reloads. A browser
 		// is judged by the frames it is sent only, so the `cli` replay's evictions never reach it.
-		if (lastSeq < this.replay.evictedThrough) return null;
+		const primaryReplay = bridgeClient ? this.bridgeReplay : this.replay;
+		if (lastSeq < primaryReplay.evictedThrough) return null;
 		if (cli && lastSeq < this.cliReplay.evictedThrough) return null;
 		const frames = cli
-			? [...this.replay.frames, ...this.cliReplay.frames].sort((a, b) => a.seq - b.seq)
-			: this.replay.frames;
+			? [...primaryReplay.frames, ...this.cliReplay.frames].sort((a, b) => a.seq - b.seq)
+			: primaryReplay.frames;
 		return frames
 			.filter(
 				(frame) =>
-					frame.seq > lastSeq && frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
+					frame.seq > lastSeq &&
+					(!bridgeClient || frame.bridgeConsumed || frame.scope.kind === 'cli') &&
+					frameReaches(frame.scope, subscribedSessionId, cli, queueChanges)
 			)
-			.map((frame) => frame.data);
+			.map((frame) =>
+				sparseLifecycle && frame.sparseData !== undefined ? frame.sparseData : frame.data
+			);
 	}
 
 	/**
@@ -274,9 +327,14 @@ export class BroadcastService {
 	/**
 	 * Broadcast a message to all connected web clients
 	 */
-	broadcastToAll(message: object): void {
+	broadcastToAll(message: object, sparseBridgeMessage?: object): void {
 		if (!this.getWebClients) return;
-		this.deliver(this.stampForBridge(message, { kind: 'all' }));
+		this.deliver(this.stampForBridge(message, { kind: 'all' }, sparseBridgeMessage));
+	}
+
+	broadcastToBrowsers(message: object, sparseBridgeMessage?: object): void {
+		if (!this.getWebClients) return;
+		this.deliver(this.stampForBridge(message, { kind: 'browser' }, sparseBridgeMessage));
 	}
 
 	/**

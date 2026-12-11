@@ -60,6 +60,7 @@ import type {
 	RenameTabResult,
 	SnoozeCommandCallback,
 	ClosedTabCommandCallback,
+	DeleteSessionCallback,
 	RecallCommandCallback,
 	MessagePinCommandCallback,
 	TabContextOpCallback,
@@ -364,7 +365,7 @@ export interface MessageHandlerCallbacks {
 		sessionId: string,
 		folderPath: string
 	) => Promise<{ success: boolean; error?: string }>;
-	getSessions: () => Array<{
+	getSessions: (hostRoster?: boolean) => Array<{
 		id: string;
 		name: string;
 		toolType: string;
@@ -435,7 +436,7 @@ export interface MessageHandlerCallbacks {
 		},
 		background?: boolean
 	) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-	deleteSession: (sessionId: string) => Promise<boolean>;
+	deleteSession: DeleteSessionCallback;
 	renameSession: (sessionId: string, newName: string) => Promise<boolean>;
 	updateSessionCwd: (
 		sessionId: string,

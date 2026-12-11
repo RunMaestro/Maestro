@@ -2833,7 +2833,7 @@ describe('mode parity: tab bar actions', () => {
 			expect(outcomes[0]).toMatchObject({ addedSaveToHistory: false, addedShowThinking: 'sticky' });
 			expect(outcomes[1]).toEqual(outcomes[0]);
 			expect(outcomes[2]).toEqual(outcomes[0]);
-			expect(federationAct).toHaveBeenCalledWith('box', 'h1', {
+			expect(federationAct).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 				kind: 'update-tab',
 				tabId: 'tab-new',
 				patch: { saveToHistory: false, thinking: 'sticky' },

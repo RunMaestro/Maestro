@@ -1,9 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { assertSerializedJsonIsSafe, parseJsonWithBom } from '../../../shared/jsonUtils';
 import { displayName, connectionOrigin } from '../discovery/types';
-import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
+import { atomicWriteFile, createKeyedWriteQueue } from '../../utils/atomic-json-store';
 
 export interface PairedDevice {
 	id: string;
@@ -28,7 +28,14 @@ export class PairedDevices {
 		if (directory) this.file = path.join(directory, 'lite-paired-devices.json');
 	}
 	load(): Promise<void> {
-		return (this.loaded ??= this.read());
+		if (!this.loaded) {
+			const loading = this.read().catch((error) => {
+				if (this.loaded === loading) this.loaded = undefined;
+				throw error;
+			});
+			this.loaded = loading;
+		}
+		return this.loaded;
 	}
 	private async read(): Promise<void> {
 		if (!this.file) return;
@@ -121,9 +128,7 @@ export class PairedDevices {
 		if (!this.file) return;
 		const text = JSON.stringify([...this.records.values()]);
 		assertSerializedJsonIsSafe(text, this.file);
-		const file = this.file;
-		await mkdir(path.dirname(file), { recursive: true });
-		await writeFile(file + '.tmp', text, { mode: 0o600 });
-		await rename(file + '.tmp', file);
+		await mkdir(path.dirname(this.file), { recursive: true });
+		await atomicWriteFile(this.file, text, { mode: 0o600, durable: true });
 	}
 }

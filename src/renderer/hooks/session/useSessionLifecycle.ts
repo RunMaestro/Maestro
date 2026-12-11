@@ -26,6 +26,7 @@ import type { ToolType } from '../../../shared/types';
 import {
 	useSessionStore,
 	selectActiveSession,
+	selectSessionById,
 	updateSessionWith,
 	updateAiTab,
 } from '../../stores/sessionStore';
@@ -34,10 +35,7 @@ import { useModalStore } from '../../stores/modalStore';
 import { notifyToast } from '../../stores/notificationStore';
 import { getActiveTab } from '../../utils/tabHelpers';
 import { collectNamingPrompt, requestTabAutoName } from '../../services/tabAutoNaming';
-import {
-	renameTerminalTab as renameTerminalTabHelper,
-	getTerminalSessionId,
-} from '../../utils/terminalTabHelpers';
+import { renameTerminalTab as renameTerminalTabHelper } from '../../utils/terminalTabHelpers';
 import { useTabStore } from '../../stores/tabStore';
 import { collectLeafTabRefs, generateGroupName, resolveTabRefTitle } from '../../utils/panelLayout';
 import { resolveActiveNavTab } from './useNavigationHistory';
@@ -48,8 +46,13 @@ import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/n
 import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
-import { killAgentAiProcesses } from '../../services/process';
+import {
+	cleanupLocalAgent,
+	refuseStationAgentRemoval,
+	removeLocalAgentRows,
+} from '../../services/localAgentRemoval';
 import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
@@ -285,7 +288,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					customEffort,
 					customContextWindow,
 					contextWindowSource,
-					sessionSshRemoteConfig,
+					sessionSshRemoteConfig: isStationPointer(s.liftedTo)
+						? s.sessionSshRemoteConfig
+						: sessionSshRemoteConfig,
 					enableMaestroP,
 					maestroPPath,
 					maestroPMode,
@@ -500,56 +505,19 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 	}, [renameTabId]);
 
 	const performDeleteSession = useCallback(
-		async (session: Session, eraseWorkingDirectory: boolean) => {
-			const id = session.id;
+		async ({ id }: Session, eraseWorkingDirectory: boolean) => {
+			const session = selectSessionById(id)(useSessionStore.getState());
+			if (!session || refuseStationAgentRemoval(session)) return;
 
-			// Record session closure for Usage Dashboard (before cleanup)
-			window.maestro.stats.recordSessionClosed(id, Date.now());
-
-			// Kill all processes for this session (AI + legacy terminal + terminal tabs)
-			try {
-				await killAgentAiProcesses(id);
-			} catch (error) {
-				captureException(error, {
-					extra: { sessionId: id, operation: 'kill-ai' },
-				});
-			}
-
-			try {
-				await window.maestro.process.kill(`${id}-terminal`);
-			} catch (error) {
-				captureException(error, {
-					extra: { sessionId: id, operation: 'kill-terminal' },
-				});
-			}
-
-			// Kill terminal tab PTYs - each tab has its own PTY with ID {sessionId}-terminal-{tabId}
-			for (const tab of session.terminalTabs || []) {
-				try {
-					await window.maestro.process.kill(getTerminalSessionId(id, tab.id));
-				} catch (error) {
-					captureException(error, {
-						extra: { sessionId: id, tabId: tab.id, operation: 'kill-terminal-tab' },
-					});
-				}
-			}
-
-			// Delete associated playbooks
-			try {
-				await window.maestro.playbooks.deleteAll(id);
-			} catch (error) {
-				captureException(error, {
-					extra: { sessionId: id, operation: 'delete-playbooks' },
-				});
-			}
+			await cleanupLocalAgent(session);
 
 			// If this is a worktree session, track its path to prevent re-discovery
 			if (session.worktreeParentPath && session.cwd) {
 				setRemovedWorktreePaths((prev) => new Set([...prev, session.cwd]));
 			}
 
-			// Optionally erase the working directory (move to trash)
-			if (eraseWorkingDirectory && session.cwd) {
+			// A hosted checkout belongs to its host, even if the same path exists here.
+			if (eraseWorkingDirectory && session.cwd && !readLiftedTo(session.liftedTo)) {
 				try {
 					await window.maestro.shell.trashItem(session.cwd);
 				} catch (error) {
@@ -564,16 +532,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				}
 			}
 
-			const { sessions: currentSessions } = useSessionStore.getState();
-			const newSessions = currentSessions.filter((s) => s.id !== id);
-			useSessionStore.getState().setSessions(newSessions);
+			removeLocalAgentRows(new Set([id]), true);
 			// Flush immediately for critical operation (session deletion)
 			setTimeout(() => flushSessionPersistence(), 0);
-			if (newSessions.length > 0) {
-				useSessionStore.getState().setActiveSessionId(newSessions[0].id);
-			} else {
-				useSessionStore.getState().setActiveSessionId('');
-			}
 		},
 		[flushSessionPersistence, setRemovedWorktreePaths]
 	);

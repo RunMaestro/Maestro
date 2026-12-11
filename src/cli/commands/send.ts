@@ -370,7 +370,15 @@ export async function send(
 
 	// A hosted agent's turns run on its host: the message goes there, as a desktop send does. A
 	// local turn would resume the session the host owns.
-	const hostRoute = liftedPeerTarget(agent);
+	let hostRoute: PeerTarget | undefined;
+	try {
+		hostRoute = liftedPeerTarget(agent);
+	} catch (error) {
+		if (!(error instanceof PeerResolveError)) throw error;
+		emitErrorJson(error.message, peerErrorCode(error.code));
+		process.exit(error.exitCode);
+		return;
+	}
 	if (hostRoute) return sendToPeer(hostRoute, message, options);
 
 	// Past this point the turn runs from this machine. `--model` and `--effort` apply to one turn

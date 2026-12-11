@@ -1,11 +1,11 @@
 import { safeStorage } from 'electron';
 import { createHash } from 'node:crypto';
-import { mkdir, readFile, rename, writeFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { assertSerializedJsonIsSafe, parseJsonWithBom } from '../../shared/jsonUtils';
 import { connectionOrigin } from './discovery/types';
 import { tailnetIPv4 } from './tailnet-origin';
-import { createKeyedWriteQueue } from '../utils/atomic-json-store';
+import { atomicWriteFile, createKeyedWriteQueue } from '../utils/atomic-json-store';
 
 interface SavedDevice {
 	instanceId: string;
@@ -37,30 +37,45 @@ export class DeviceCredentials {
 			.digest('hex');
 	}
 	private load(): Promise<void> {
-		return (this.loaded ??= (async () => {
-			let text: string;
-			try {
-				text = await readFile(this.file, 'utf8');
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
-				throw error;
-			}
-			if (text.length > 1024 * 1024) throw new Error('Saved device credentials are invalid.');
-			const rows = parseJsonWithBom<unknown>(text);
-			if (!Array.isArray(rows) || rows.length > 128)
-				throw new Error('Saved device credentials are invalid.');
-			for (const row of rows) {
-				if (
-					!row ||
-					typeof row.instanceId !== 'string' ||
-					!row.instanceId ||
-					typeof row.encrypted !== 'string' ||
-					!/^[A-Za-z0-9+/=]+$/.test(row.encrypted)
-				)
+		if (!this.loaded) {
+			const loading = (async () => {
+				let text: string;
+				try {
+					text = await readFile(this.file, 'utf8');
+				} catch (error) {
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+						this.rows = new Map();
+						return;
+					}
+					throw error;
+				}
+				if (text.length > 1024 * 1024) throw new Error('Saved device credentials are invalid.');
+				const rows = parseJsonWithBom<unknown>(text);
+				if (!Array.isArray(rows) || rows.length > 128)
 					throw new Error('Saved device credentials are invalid.');
-				this.rows.set(this.key(row.instanceId, connectionOrigin(row.origin)), row);
-			}
-		})());
+				const loadedRows = new Map<
+					string,
+					{ instanceId: string; origin: string; encrypted: string }
+				>();
+				for (const row of rows) {
+					if (
+						!row ||
+						typeof row.instanceId !== 'string' ||
+						!row.instanceId ||
+						typeof row.encrypted !== 'string' ||
+						!/^[A-Za-z0-9+/=]+$/.test(row.encrypted)
+					)
+						throw new Error('Saved device credentials are invalid.');
+					loadedRows.set(this.key(row.instanceId, connectionOrigin(row.origin)), row);
+				}
+				this.rows = loadedRows;
+			})().catch((error) => {
+				if (this.loaded === loading) this.loaded = undefined;
+				throw error;
+			});
+			this.loaded = loading;
+		}
+		return this.loaded;
 	}
 	/** Decrypt only an exact host/origin match; Tailscale also requires the currently verified node identity. */
 	async get(instanceId: string, origin: string, peerId?: string): Promise<string | undefined> {
@@ -124,6 +139,27 @@ export class DeviceCredentials {
 			}
 		});
 	}
+	/** Return public partition identifiers (instanceId + credentialId prefix, never secret) for an origin. */
+	async partitionKeysForOrigin(
+		origin: string
+	): Promise<Array<{ instanceId: string; credentialId: string }>> {
+		await this.load();
+		const normalized = connectionOrigin(origin);
+		const results: Array<{ instanceId: string; credentialId: string }> = [];
+		for (const row of this.rows.values()) {
+			if (row.origin !== normalized) continue;
+			try {
+				const value = JSON.parse(
+					safeStorage.decryptString(Buffer.from(row.encrypted, 'base64'))
+				) as SavedDevice;
+				const credentialId = value.credential?.split('.')[0];
+				if (credentialId) results.push({ instanceId: row.instanceId, credentialId });
+			} catch {
+				/* Skip unreadable entries during cleanup. */
+			}
+		}
+		return results;
+	}
 	async forget(origin: string, expectedCredential?: string): Promise<void> {
 		await this.writes.enqueue(this.file, async () => {
 			await this.load();
@@ -144,7 +180,6 @@ export class DeviceCredentials {
 		const text = JSON.stringify([...this.rows.values()]);
 		assertSerializedJsonIsSafe(text, this.file);
 		await mkdir(path.dirname(this.file), { recursive: true });
-		await writeFile(this.file + '.tmp', text, { mode: 0o600 });
-		await rename(this.file + '.tmp', this.file);
+		await atomicWriteFile(this.file, text, { mode: 0o600, durable: true });
 	}
 }

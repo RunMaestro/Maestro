@@ -7,7 +7,8 @@ const loadResumableSession = vi.fn();
 const readFilePreviewContent = vi.fn();
 const notifyToast = vi.fn();
 
-vi.mock('../../../renderer/services/resumableSession', () => ({
+vi.mock('../../../renderer/services/resumableSession', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../renderer/services/resumableSession')>()),
 	loadResumableSession: (...args: unknown[]) => loadResumableSession(...args),
 }));
 vi.mock('../../../renderer/hooks/tabs/internal/filePreviewTabHelpers', () => ({
@@ -103,6 +104,39 @@ describe('reopenedTabContent', () => {
 		);
 		expect(current().aiTabs[0].logs).toEqual(transcript);
 	});
+
+	it.each([false, true])(
+		'hydrates a retained Grok tab only while its scope is current (changed: %s)',
+		async (changed) => {
+			const session = { ...strippedAiSession(), toolType: 'grok' } as const;
+			const binding = {
+				version: 1,
+				state: 'bound',
+				provider: 'grok',
+				nativeSessionId: 'provider-1',
+				accountRef: 'account',
+				host: { kind: 'local', identity: 'fixture-host' },
+				cwd: '/test/project',
+			} as const;
+			session.aiTabs[0] = { ...session.aiTabs[0], nativeSessionBinding: binding };
+			seed(session);
+			const read = Promise.withResolvers<unknown>();
+			loadResumableSession.mockReturnValue(read.promise);
+
+			const pending = loadReopenedTabContent(session.id, { type: 'ai', id: 'ai-1' });
+			expect(loadResumableSession).toHaveBeenCalledWith(
+				expect.objectContaining({
+					ownerAgentId: session.id,
+					toolType: 'grok',
+					nativeSessionBinding: binding,
+				})
+			);
+			if (changed) seed({ ...session, cwd: '/different' });
+			read.resolve({ messages: transcript, name: null, starred: false });
+			expect(await pending).toBe(changed ? 'skipped' : 'loaded');
+			expect(current().aiTabs[0].logs).toEqual(changed ? [] : transcript);
+		}
+	);
 
 	it("adopts the origin record's pins only when the reopened tab carries none", async () => {
 		const pin = (id: string) => ({

@@ -91,6 +91,25 @@ export function nativeAccountRef(providerId: string, accountDir: string): string
 	return sha256Hex(canonicalJson({ providerId, accountDir: normalized }));
 }
 
+/** Resolve Grok's account from the child process environment and working directory. */
+export function resolveLocalGrokLaunchAccount(
+	launchCwd: string,
+	env: NodeJS.ProcessEnv,
+	homedir: () => string
+): string | undefined {
+	const nativeHome = isWindows() ? env.USERPROFILE : env.HOME;
+	const rawAccount = env.GROK_HOME;
+	if (!rawAccount && nativeHome !== undefined && !path.isAbsolute(nativeHome)) return undefined;
+	if (rawAccount !== undefined && rawAccount !== rawAccount.trim()) return undefined;
+	return resolveAgentAccountDir(
+		{
+			toolType: 'grok',
+			customEnvVars: !rawAccount ? {} : { GROK_HOME: path.resolve(launchCwd, rawAccount) },
+		},
+		{ homeDir: nativeHome || homedir(), env: {} }
+	);
+}
+
 /** Host-owned observations; none may read credentials or historical content. */
 export interface GrokLaunchScopePorts {
 	local: {
@@ -184,21 +203,10 @@ export async function observeGrokLaunchScope(
 			return next.success && canonicalJson(next.data) === canonicalJson(observed.data);
 		};
 	} else {
-		const homeDir = (isWindows() ? env.USERPROFILE : env.HOME) || ports.local.homedir();
 		// Resolve a relative provider root in the CHILD's cwd, not the desktop's.
 		if (!path.isAbsolute(config.cwd)) return unknown;
 		const launchCwd = path.resolve(expandTilde(config.cwd));
-		const rawAccount = env.GROK_HOME;
-		const nativeHome = isWindows() ? env.USERPROFILE : env.HOME;
-		if (!rawAccount && nativeHome !== undefined && !path.isAbsolute(nativeHome)) return unknown;
-		if (rawAccount !== undefined && rawAccount !== rawAccount.trim()) return unknown;
-		const accountDir = resolveAgentAccountDir(
-			{
-				toolType: 'grok',
-				customEnvVars: !rawAccount ? {} : { GROK_HOME: path.resolve(launchCwd, rawAccount) },
-			},
-			{ homeDir, env: {} }
-		);
+		const accountDir = resolveLocalGrokLaunchAccount(launchCwd, env, ports.local.homedir);
 		if (!accountDir) return unknown;
 		try {
 			[cwd, account] = await Promise.all([

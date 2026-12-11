@@ -32,6 +32,38 @@ interface CodeFenceProps {
 
 const FALLBACK_LANG = 'text';
 
+// Bounded LRU cache for Shiki HTML output so switching agents/tabs renders
+// previously highlighted code fences synchronously without re-running WASM.
+const HIGHLIGHT_CACHE_MAX_ENTRIES = 256;
+const HIGHLIGHT_CACHE_MAX_CODE_LEN = 32_768;
+const highlightedCodeCache = new Map<string, string>();
+
+function getHighlightCacheKey(themeMode: Theme['mode'], lang: string, code: string): string | null {
+	if (code.length > HIGHLIGHT_CACHE_MAX_CODE_LEN) return null;
+	return `${themeNameForMode(themeMode)}\0${lang}\0${code}`;
+}
+
+function readHighlightCache(key: string | null): string | null {
+	if (!key) return null;
+	const hit = highlightedCodeCache.get(key);
+	if (hit === undefined) return null;
+	// Refresh LRU position.
+	highlightedCodeCache.delete(key);
+	highlightedCodeCache.set(key, hit);
+	return hit;
+}
+
+function writeHighlightCache(key: string | null, rendered: string): void {
+	if (!key) return;
+	if (highlightedCodeCache.has(key)) {
+		highlightedCodeCache.delete(key);
+	} else if (highlightedCodeCache.size >= HIGHLIGHT_CACHE_MAX_ENTRIES) {
+		const oldest = highlightedCodeCache.keys().next().value;
+		if (oldest !== undefined) highlightedCodeCache.delete(oldest);
+	}
+	highlightedCodeCache.set(key, rendered);
+}
+
 // Auto-detection only needs to run once a fence has settled, not on every
 // streamed character. Debouncing the `code` value that feeds detection keeps
 // `detectLanguage` from churning (and flickering the picker) while tokens
@@ -63,7 +95,11 @@ export const CodeFence = memo(function CodeFence({
 	const [resolvedLang, setResolvedLang] = useState<string>(
 		() => resolveLanguageSync(language) ?? language ?? FALLBACK_LANG
 	);
-	const [html, setHtml] = useState<string | null>(null);
+	const [html, setHtml] = useState<string | null>(() => {
+		const initialLang = resolveLanguageSync(language) ?? language ?? FALLBACK_LANG;
+		if (initialLang === FALLBACK_LANG) return null;
+		return readHighlightCache(getHighlightCacheKey(theme.mode, initialLang, code));
+	});
 	const userOverrodeRef = useRef(false);
 
 	// Debounced code feeds auto-detection only. Without this, the effect below
@@ -113,6 +149,12 @@ export const CodeFence = memo(function CodeFence({
 			setHtml(null);
 			return;
 		}
+		const cacheKey = getHighlightCacheKey(theme.mode, resolvedLang, code);
+		const cached = readHighlightCache(cacheKey);
+		if (cached !== null) {
+			setHtml(cached);
+			return;
+		}
 		let cancelled = false;
 		void (async () => {
 			try {
@@ -124,6 +166,7 @@ export const CodeFence = memo(function CodeFence({
 				}
 				const themeName = themeNameForMode(theme.mode);
 				const rendered = highlighter.codeToHtml(code, { lang, theme: themeName });
+				writeHighlightCache(cacheKey, rendered);
 				if (!cancelled) setHtml(rendered);
 			} catch (err) {
 				// Shiki failed (WASM load, missing grammar, malformed theme, …).

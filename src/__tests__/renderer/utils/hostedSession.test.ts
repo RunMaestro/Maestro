@@ -690,6 +690,25 @@ describe('projectHostedSession', () => {
 		expect(next.unifiedTabOrder).toEqual([{ type: 'ai', id: 't1' }]);
 	});
 
+	// #2292: New Tab on a hosted agent draws the host's new tab blank and active as soon as the host
+	// answers. A sync pass that runs before the host's next report lists it must not take it for an
+	// added agent's placeholder: that dropped it and put the old tab back in front, so the tab came
+	// back a moment later at the end of the strip, unfocused.
+	it('keeps a tab opened on the host here, and in front, until the host lists it (#2292)', () => {
+		const opened = createMockAITab({ id: 'new', logs: [], agentSessionId: null });
+		const session = {
+			...hostedRow([createMockAITab({ id: 't1', logs: [local('old')] }), opened]),
+			activeTabId: 'new',
+		};
+		const next = projectHostedSession(session, { agent: host(), opening: new Set(['new']) });
+		expect(next.aiTabs.map((tab) => tab.id)).toEqual(['t1', 'new']);
+		expect(next.activeTabId).toBe('new');
+		expect(next.unifiedTabOrder).toEqual([
+			{ type: 'ai', id: 't1' },
+			{ type: 'ai', id: 'new' },
+		]);
+	});
+
 	it('draws the host queue as host-only cards that no local drain can run', () => {
 		const next = projectHostedSession(hostedRow(), {
 			agent: host(),

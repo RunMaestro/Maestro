@@ -1,7 +1,7 @@
 import { createSocket, type Socket } from 'node:dgram';
 import { isIPv4 } from 'node:net';
-import * as dns from 'dns-packet';
-import { advertisement, SERVICE } from './mdns';
+import type * as DnsPacket from 'dns-packet';
+import { advertisement, getDnsPacket, SERVICE } from './mdns';
 /** Opt-in advertisement for an existing HTTPS or private LAN endpoint. No listener provisioning. */
 export class MdnsAdvertiser {
 	private socket?: Socket;
@@ -19,6 +19,7 @@ export class MdnsAdvertiser {
 		if (!isIPv4(address) || address === '0.0.0.0')
 			throw new Error('Choose an explicit IPv4 multicast interface');
 		this.stop();
+		const dns = getDnsPacket();
 		const packet = advertisement(id, name, endpoint);
 		const goodbye = advertisement(id, name, endpoint, 0);
 		const records = dns.decode(packet).answers!;
@@ -35,11 +36,13 @@ export class MdnsAdvertiser {
 				}
 			});
 		const later = (fn: () => void, ms: number) => {
-			this.timers.push(
-				setTimeout(() => {
-					if (this.socket === socket) fn();
-				}, ms)
-			);
+			const handle = setTimeout(() => {
+				const idx = this.timers.indexOf(handle);
+				if (idx >= 0) this.timers.splice(idx, 1);
+				if (this.socket === socket) fn();
+			}, ms);
+			handle.unref?.();
+			this.timers.push(handle);
 		};
 		socket.on('error', () => {
 			if (this.socket !== socket) return;
@@ -48,7 +51,7 @@ export class MdnsAdvertiser {
 		});
 		socket.on('message', (bytes) => {
 			if (bytes.length > 9000 || this.socket !== socket) return;
-			let received: dns.Packet;
+			let received: DnsPacket.Packet;
 			try {
 				received = dns.decode(bytes);
 			} catch {

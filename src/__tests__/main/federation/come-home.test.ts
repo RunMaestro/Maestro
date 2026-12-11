@@ -320,7 +320,8 @@ describe('runComeHome', () => {
 		const on = (id: string, remoteId: string) =>
 			({
 				...agent(id),
-				sessionSshRemoteConfig: { enabled: true, remoteId },
+				liftedTo: { ...agent(id).liftedTo, hostRemoteId: remoteId },
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'remote-2' },
 			}) as unknown as AgentRecord;
 
 		it('one agent at a time per remote, while a busy host on one remote does not hold up another', async () => {
@@ -349,6 +350,7 @@ describe('runComeHome', () => {
 					liftedTo: undefined,
 					hostCopyLeft: {
 						peer: 'build-box',
+						hostRemoteId: remoteId,
 						agentId: `host-${id}`,
 						at: MOVED_AT,
 						fetched: true,

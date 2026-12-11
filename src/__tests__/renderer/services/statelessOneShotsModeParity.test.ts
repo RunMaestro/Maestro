@@ -97,7 +97,7 @@ describe('stateless one-shots: same request and result in every mode', () => {
 			names.push(useSessionStore.getState().sessions[0].aiTabs[0].name);
 
 			if (mode === 'hosted') {
-				expect(act$).toHaveBeenCalledWith('box', 'h1', {
+				expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 					kind: 'rename-tab',
 					tabId: 'tab-1',
 					name: 'Ingest Pipeline',

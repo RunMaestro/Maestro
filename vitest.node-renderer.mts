@@ -181,6 +181,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/utils/safeLocalStorage.test.ts',
 	'src/__tests__/renderer/utils/search.test.ts',
 	'src/__tests__/renderer/utils/shortcutRecorder.test.ts',
+	'src/__tests__/renderer/utils/textHighlight.test.ts',
 	'src/__tests__/renderer/utils/xyChartAxisLabels.test.ts',
 	'src/__tests__/renderer/windowModeScript.test.ts',
 	'src/__tests__/web-desktop/bootstrap.test.ts',

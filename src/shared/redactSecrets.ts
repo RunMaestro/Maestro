@@ -68,6 +68,14 @@ export interface RedactSecretsOptions {
 	 * because a screen full of SMS and email is exactly where they appear.
 	 */
 	oneTimeCodes?: boolean;
+	/**
+	 * Also redact passwords given in prose ("The password for the files is:
+	 * juniper-meadow-59", "my passphrase was 'x'"). The key=value rule only sees
+	 * `password: X`. Off by default for the same reason as `oneTimeCodes`;
+	 * Computer History opts in, because chat and email are where people hand
+	 * each other passwords.
+	 */
+	prosePasswords?: boolean;
 }
 
 export interface RedactSecretsResult {
@@ -84,8 +92,11 @@ interface Rule {
 	 * `Bearer `). Absent = the whole match is the secret.
 	 */
 	keepGroup?: number;
-	/** Extra check on the matched secret; false = leave the match alone. */
-	accept?: (match: string) => boolean;
+	/**
+	 * Extra check on the match; false = leave it alone. `groups` are the
+	 * rule's capture groups, so a rule can judge the value apart from its key.
+	 */
+	accept?: (match: string, groups: readonly unknown[]) => boolean;
 }
 
 /** Luhn checksum over a digit string. */
@@ -219,6 +230,45 @@ const ONE_TIME_CODE_RULES: readonly Rule[] = [
 	{ kind: 'one_time_code', pattern: /\bG-\d{6}\b/g },
 ];
 
+const PLACEHOLDER_PREFIX = '[REDACTED_';
+
+/**
+ * Whether the word after "password ... is" is a password rather than prose
+ * ("your password is incorrect", "is case-sensitive"). A quoted value always
+ * counts; a bare one needs a digit or a symbol other than a hyphen, so plain
+ * words and hyphenated words stay readable. A link is never the password.
+ */
+function looksLikePasswordValue(raw: string): boolean {
+	if (raw.startsWith(PLACEHOLDER_PREFIX)) return false;
+	if (/^["'].*["']$/.test(raw)) return raw.length > 2;
+	if (raw.length < 6 || /^https?:/i.test(raw)) return false;
+	return /\d/.test(raw) || /[^A-Za-z0-9-]/.test(raw);
+}
+
+/**
+ * "The password for all three files is: X", "passphrase was 'x'", "PW = x".
+ * The gap between the keyword and "is" stays inside one clause (no newline,
+ * sentence end, `:` or `=`) and is bounded, so the rule is linear.
+ */
+const PROSE_PASSWORD_RULE: Rule = {
+	kind: 'secret',
+	pattern:
+		/\b((?:pass(?:word|phrase)|passwd|pw)\b[^\n.!?:=]{0,40}?(?:\s(?:is|was)\b\s{0,3}:?|[:=])\s{0,3})("[^"\r\n]{1,128}"|'[^'\r\n]{1,128}'|[^\s"',;]{0,127}[^\s"',;.!?)\]])/gi,
+	keepGroup: 1,
+	accept: (_match, groups) => typeof groups[1] === 'string' && looksLikePasswordValue(groups[1]),
+};
+
+/**
+ * The options a screen recorder uses: everything on by default, plus the
+ * prose rules that are too eager for prompts and logs but right for SMS,
+ * chat, and email. Computer History redacts captured text and its digests
+ * with this.
+ */
+export const SCREEN_REDACTION_OPTIONS: Readonly<RedactSecretsOptions> = {
+	oneTimeCodes: true,
+	prosePasswords: true,
+};
+
 // ReDoS audit (every rule is exercised on 64 KB adversarial inputs in
 // redactSecrets.test.ts): the remaining unbounded quantifiers either start at
 // a fixed literal and succeed by consuming their run (`sk-`, `xai-`, `ghp_`,
@@ -236,13 +286,14 @@ export function redactSecrets(
 	const rules = [
 		...RULES,
 		...(options.hexBlobs ? [HEX_BLOB_RULE] : []),
+		...(options.prosePasswords ? [PROSE_PASSWORD_RULE] : []),
 		...(options.oneTimeCodes ? ONE_TIME_CODE_RULES : []),
 	];
 	let out = text;
 	let redacted = false;
 	for (const rule of rules) {
 		out = out.replace(rule.pattern, (match: string, ...groups: unknown[]) => {
-			if (rule.accept && !rule.accept(match)) return match;
+			if (rule.accept && !rule.accept(match, groups)) return match;
 			redacted = true;
 			if (options.placeholder !== undefined) return options.placeholder;
 			const label = options.labels?.[rule.kind] ?? SECRET_PLACEHOLDERS[rule.kind];

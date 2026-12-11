@@ -1,17 +1,22 @@
 import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
 import { randomUUID } from 'crypto';
 import { AGENT_CREATION_REPLY_MS } from '../../../shared/agentConstants';
+import {
+	isStationPointer,
+	STATION_AGENT_REMOVAL_REFUSAL,
+} from '../../../shared/maestro-lib/agents/lift-pointer';
 import { ipcMain } from 'electron';
 import type { WebServer } from '../WebServer';
 import type { WebServerFactoryDependencies } from '../web-server-factory';
 import { logger } from '../../utils/logger';
 import { isWebContentsAvailable } from '../../utils/safe-send';
+import type { StoredSession } from '../../stores/types';
 
 export function registerSessionCrudCallbacks(
 	server: WebServer,
-	deps: Pick<WebServerFactoryDependencies, 'getMainWindow'>
+	deps: Pick<WebServerFactoryDependencies, 'getMainWindow' | 'sessionsStore'>
 ): void {
-	const { getMainWindow } = deps;
+	const { getMainWindow, sessionsStore } = deps;
 
 	// Set up callback for web server to create a session
 	// Uses IPC request-response pattern - renderer creates the session and responds with sessionId
@@ -125,21 +130,27 @@ export function registerSessionCrudCallbacks(
 		}
 	);
 
-	// Set up callback for web server to delete a session
-	// Fire-and-forget pattern
+	// Refuse station-owned rows before dispatching ordinary removals to the renderer.
 	server.setDeleteSessionCallback(async (sessionId: string) => {
+		const session = sessionsStore
+			.get<StoredSession[]>('sessions', [])
+			.find((row) => row.id === sessionId);
+		if (!session) return { success: false, error: 'Agent not found' };
+		if (isStationPointer(session.liftedTo)) {
+			return { success: false, error: STATION_AGENT_REMOVAL_REFUSAL };
+		}
 		const mainWindow = getMainWindow();
 		if (!mainWindow) {
 			logger.warn('mainWindow is null for deleteSession', 'WebServer');
-			return false;
+			return { success: false, error: 'Desktop window unavailable' };
 		}
 
 		if (!isWebContentsAvailable(mainWindow)) {
 			logger.warn('webContents is not available for deleteSession', 'WebServer');
-			return false;
+			return { success: false, error: 'Desktop renderer unavailable' };
 		}
 		mainWindow.webContents.send('remote:deleteSession', sessionId);
-		return true;
+		return { success: true };
 	});
 
 	// Set up callback for web server to rename a session

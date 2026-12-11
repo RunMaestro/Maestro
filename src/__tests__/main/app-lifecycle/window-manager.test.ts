@@ -1327,7 +1327,7 @@ describe('app-lifecycle/window-manager', () => {
 
 			windowManager.createWindow();
 
-			expect(mockInitAutoUpdater).toHaveBeenCalled();
+			await vi.waitFor(() => expect(mockInitAutoUpdater).toHaveBeenCalled());
 		});
 
 		it('passes onBeforeQuitAndInstall to auto-updater that invokes confirmQuit', async () => {
@@ -1351,9 +1351,11 @@ describe('app-lifecycle/window-manager', () => {
 			windowManager.createWindow();
 
 			// initAutoUpdater(window, options)
-			expect(mockInitAutoUpdater).toHaveBeenCalledWith(
-				expect.anything(),
-				expect.objectContaining({ onBeforeQuitAndInstall: expect.any(Function) })
+			await vi.waitFor(() =>
+				expect(mockInitAutoUpdater).toHaveBeenCalledWith(
+					expect.anything(),
+					expect.objectContaining({ onBeforeQuitAndInstall: expect.any(Function) })
+				)
 			);
 
 			// Pull the option and confirm it routes to confirmQuit
@@ -1384,6 +1386,7 @@ describe('app-lifecycle/window-manager', () => {
 
 			windowManager.createWindow();
 
+			await vi.waitFor(() => expect(mockInitAutoUpdater).toHaveBeenCalled());
 			const options = mockInitAutoUpdater.mock.calls[0][1] as {
 				onBeforeQuitAndInstall: () => void;
 			};

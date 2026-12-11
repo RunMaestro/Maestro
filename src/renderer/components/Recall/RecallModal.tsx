@@ -3,15 +3,18 @@
  *
  * O3 Facet rail layout: filters on the left (each row cycles include, exclude,
  * clear), results in the middle (newest first), the selected message on the
- * right. Enter jumps to the message; Cmd+Enter or a right-click opens the
- * actions menu. Design record: docs/recall-spec.md.
+ * right, rendered as the chat renders it. Enter jumps to the message;
+ * Cmd+Enter or a right-click opens the actions menu. The facet rail and the
+ * preview are resized by their inner edge and remember their width. Design
+ * record: docs/recall-spec.md.
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CornerDownLeft, Minus, Regex, ScanSearch, CaseSensitive } from 'lucide-react';
 import type { Theme } from '../../types';
 import { Modal } from '../ui/Modal';
-import { EscCloseButton } from '../ui/EscCloseButton';
 import { MiniBadge } from '../ui/MiniBadge';
+import { PanelResizeHandle } from '../ui/PanelResizeHandle';
+import { Markdown } from '../Markdown';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -22,11 +25,20 @@ import { useDebouncedValue } from '../../hooks/utils/useThrottle';
 import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useContextMenuPosition } from '../../hooks/ui/useContextMenuPosition';
+import { useElementWidth } from '../../hooks/ui/useElementWidth';
+import { usePersistedPanelWidth } from '../../hooks/ui/usePersistedPanelWidth';
+import { useResizablePanel } from '../../hooks/ui/useResizablePanel';
 import { formatRelativeTime } from '../../utils/formatters';
 import { isImeComposing } from '../../utils/ime';
 import { formatShortcutKeys } from '../../utils/shortcutFormatter';
 import { safeClipboardWrite } from '../../utils/clipboard';
 import { flashCopiedToClipboard } from '../../utils/flashCopiedToClipboard';
+import {
+	clearNamedHighlight,
+	collectTextMatchRanges,
+	setNamedHighlight,
+	supportsNamedHighlights,
+} from '../../utils/textHighlight';
 import { compileSearchRegex } from '../FilePreview/search/queryMatch';
 import {
 	RECALL_SPEAKER_LABELS,
@@ -43,9 +55,18 @@ import {
 import {
 	gatherRecallCorpus,
 	jumpToRecallHit,
+	loadDeferredRecallSessions,
 	recallHitDeepLink,
 	refreshRecallHostNames,
+	type DeferredRecallTabLogs,
 } from '../../services/recall';
+import {
+	RECALL_FACET_BOUNDS,
+	RECALL_FACET_WIDTH_KEY,
+	RECALL_PREVIEW_BOUNDS,
+	RECALL_PREVIEW_WIDTH_KEY,
+	layoutRecallColumns,
+} from './recallColumns';
 
 interface RecallModalProps {
 	theme: Theme;
@@ -56,6 +77,8 @@ interface RecallModalProps {
 const FACET_PREVIEW_COUNT = 8;
 /** Matches highlighted in the preview pane; past this the text still shows, unmarked. */
 const PREVIEW_MAX_MARKS = 200;
+/** `::highlight()` name for the preview's matches. Recall's own, so the find bar under the modal keeps its marks. */
+const PREVIEW_HIGHLIGHT = 'recall-preview-match';
 
 /** Render a snippet with its matched span marked. */
 const Snippet = memo(function Snippet({ hit, theme }: { hit: RecallHit; theme: Theme }) {
@@ -76,8 +99,12 @@ const Snippet = memo(function Snippet({ hit, theme }: { hit: RecallHit; theme: T
 	);
 });
 
-/** The full message, every match marked with the same matcher the search used. */
-function PreviewText({
+/**
+ * The full message, rendered as the chat renders it. Every match is painted with
+ * the same matcher the search used, through the Custom Highlight API, so the
+ * rendered markdown is not touched.
+ */
+const PreviewMessage = memo(function PreviewMessage({
 	text,
 	query,
 	regex,
@@ -90,49 +117,52 @@ function PreviewText({
 	caseSensitive: boolean;
 	theme: Theme;
 }) {
-	const parts = useMemo(() => {
+	const containerRef = useRef<HTMLDivElement>(null);
+
+	useEffect(() => {
+		const container = containerRef.current;
+		if (!container || !supportsNamedHighlights()) return;
 		const compiled = compileSearchRegex(query, { regex, caseSensitive }).regex;
-		if (!compiled) return [{ text, mark: false }];
-		const out: Array<{ text: string; mark: boolean }> = [];
-		let last = 0;
-		let marks = 0;
-		compiled.lastIndex = 0;
-		let m = compiled.exec(text);
-		while (m && marks < PREVIEW_MAX_MARKS) {
-			if (m[0].length === 0) {
-				compiled.lastIndex++;
-			} else {
-				if (m.index > last) out.push({ text: text.slice(last, m.index), mark: false });
-				out.push({ text: m[0], mark: true });
-				last = m.index + m[0].length;
-				marks++;
-			}
-			m = compiled.exec(text);
+		if (!compiled) {
+			clearNamedHighlight(PREVIEW_HIGHLIGHT);
+			return;
 		}
-		if (last < text.length) out.push({ text: text.slice(last), mark: false });
-		return out;
+		const paint = () =>
+			setNamedHighlight(
+				PREVIEW_HIGHLIGHT,
+				collectTextMatchRanges(container, compiled, PREVIEW_MAX_MARKS)
+			);
+		paint();
+		// Code blocks and diagrams finish rendering after the first paint and
+		// replace their text nodes, which empties the ranges made before it.
+		let frame = 0;
+		const observer = new MutationObserver(() => {
+			cancelAnimationFrame(frame);
+			frame = requestAnimationFrame(paint);
+		});
+		observer.observe(container, { childList: true, subtree: true, characterData: true });
+		return () => {
+			observer.disconnect();
+			cancelAnimationFrame(frame);
+			clearNamedHighlight(PREVIEW_HIGHLIGHT);
+		};
 	}, [text, query, regex, caseSensitive]);
+
+	// The rule sits outside the container, so the scan never reads its own CSS.
 	return (
-		<div
-			className="text-sm whitespace-pre-wrap break-words leading-relaxed"
-			style={{ color: theme.colors.textMain }}
-		>
-			{parts.map((part, i) =>
-				part.mark ? (
-					<mark
-						key={i}
-						className="rounded px-0.5"
-						style={{ backgroundColor: theme.colors.accentDim, color: theme.colors.textMain }}
-					>
-						{part.text}
-					</mark>
-				) : (
-					<span key={i}>{part.text}</span>
-				)
-			)}
-		</div>
+		<>
+			<style>{`
+				::highlight(${PREVIEW_HIGHLIGHT}) {
+					background-color: ${theme.colors.accentDim};
+					color: ${theme.colors.textMain};
+				}
+			`}</style>
+			<div ref={containerRef} data-testid="recall-preview-message">
+				<Markdown content={text} theme={theme} preset="chat" chatLineBreaks chatMath />
+			</div>
+		</>
 	);
-}
+});
 
 /** One facet row: label, match count, and its include or exclude mark. */
 function FacetRow({
@@ -313,17 +343,46 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const [filters, setFilters] = useState<RecallFacetFilters>({});
 	const [expanded, setExpanded] = useState<Partial<Record<RecallFacetDimension, boolean>>>({});
 	const [hostNamesVersion, setHostNamesVersion] = useState(0);
+	const [deferredRecallSessions, setDeferredRecallSessions] =
+		useState<DeferredRecallTabLogs | null>(null);
 	const [menu, setMenu] = useState<ActionsMenuState | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
+	const bodyRef = useRef<HTMLDivElement>(null);
 
 	useFocusOnMount(inputRef);
 
+	// Column widths: stored per user, then fitted to the modal's width right now.
+	const bodyWidth = useElementWidth(bodyRef);
+	const facetStore = usePersistedPanelWidth(RECALL_FACET_WIDTH_KEY, RECALL_FACET_BOUNDS);
+	const previewStore = usePersistedPanelWidth(RECALL_PREVIEW_WIDTH_KEY, RECALL_PREVIEW_BOUNDS);
+	const columns = layoutRecallColumns(bodyWidth, facetStore.width, previewStore.width);
+	// A drag starts from the width on screen, not the stored one: the stored
+	// width can be larger than the modal allows, and the pane would jump.
+	const facetResize = useResizablePanel({
+		width: columns.facetWidth,
+		minWidth: RECALL_FACET_BOUNDS.minWidth,
+		maxWidth: columns.facetMaxWidth,
+		setWidth: facetStore.setWidth,
+		side: 'left',
+	});
+	const previewResize = useResizablePanel({
+		width: columns.previewWidth,
+		minWidth: RECALL_PREVIEW_BOUNDS.minWidth,
+		maxWidth: columns.previewMaxWidth,
+		setWidth: previewStore.setWidth,
+		side: 'right',
+	});
+
 	// SSH remote names come over IPC; the Host facet shows ids until they land.
+	// On web-desktop/Lite, also load deferred/dehydrated transcripts into modal-local state.
 	useEffect(() => {
 		let live = true;
 		void refreshRecallHostNames().then(() => {
 			if (live) setHostNamesVersion((v) => v + 1);
+		});
+		void loadDeferredRecallSessions({ isCancelled: () => !live }).then((hydrated) => {
+			if (live && hydrated.size > 0) setDeferredRecallSessions(hydrated);
 		});
 		return () => {
 			live = false;
@@ -333,8 +392,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	// The corpus is rebuilt when an agent, a group, a host or the Pianola flag
 	// changes. The store is read inside the service; the deps are what can move it.
 	const corpus = useMemo(
-		() => gatherRecallCorpus(),
-		[sessions, groups, pianola, peers, hostNamesVersion]
+		() => gatherRecallCorpus(deferredRecallSessions ?? undefined),
+		[sessions, groups, pianola, peers, hostNamesVersion, deferredRecallSessions]
 	);
 
 	// PERF: the corpus is every message of every agent, so don't scan per keystroke.
@@ -464,68 +523,82 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 			theme={theme}
 			title="Recall"
 			subtitle={recallKeys ? formatShortcutKeys(recallKeys) : undefined}
-			headerIcon={<ScanSearch className="w-4 h-4" style={{ color: theme.colors.accent }} />}
+			headerIcon={<ScanSearch className="w-5 h-5" style={{ color: theme.colors.accent }} />}
+			headerVariant="surface"
 			priority={MODAL_PRIORITIES.RECALL}
 			onClose={onClose}
 			onEscape={clearQuery}
 			resizeKey="recall"
-			width={1100}
-			defaultSize={{ width: 1100, height: 680 }}
+			width={1200}
+			defaultSize={{ width: 1200, height: 720 }}
 			minSize={{ width: 720, height: 420 }}
 			testId="recall-modal"
 			contentClassName="flex-1 min-h-0 flex flex-col"
 		>
-			<div className="flex flex-1 min-h-0 select-none" data-testid="recall-body">
+			<div ref={bodyRef} className="flex flex-1 min-h-0 select-none" data-testid="recall-body">
 				{/* Facet rail */}
 				<aside
-					className="w-56 shrink-0 border-r overflow-y-auto p-2 space-y-3"
-					style={{ borderColor: theme.colors.border }}
+					ref={facetResize.panelRef}
+					className="relative shrink-0 border-r"
+					style={{ borderColor: theme.colors.border, width: columns.facetWidth }}
 					aria-label="Filters"
+					data-testid="recall-facets"
 				>
-					{filtersOn && (
-						<button
-							type="button"
-							onClick={() => setFilters({})}
-							className="w-full text-xs px-2 py-1 rounded hover:bg-white/10 text-left"
-							style={{ color: theme.colors.accent }}
-						>
-							Clear all filters
-						</button>
-					)}
-					{RECALL_FACET_DIMENSIONS.map((dimension) => {
-						const values = result.facets[dimension];
-						if (!values.length) return null;
-						const showAll = expanded[dimension] === true;
-						const visible = showAll ? values : values.slice(0, FACET_PREVIEW_COUNT);
-						return (
-							<section key={dimension} data-testid={`recall-facet-${dimension}`}>
-								<div
-									className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
-									style={{ color: theme.colors.textDim }}
-								>
-									{RECALL_FACET_LABELS[dimension]}
-								</div>
-								{visible.map((value) => (
-									<FacetRow
-										key={value.value}
-										value={value}
-										theme={theme}
-										onToggle={() => toggleFacet(dimension, value.value)}
-									/>
-								))}
-								{values.length > FACET_PREVIEW_COUNT && (
-									<button
-										type="button"
-										onClick={() => setExpanded((prev) => ({ ...prev, [dimension]: !showAll }))}
-										className="px-2 py-0.5 text-xs-plus hover:underline"
+					<PanelResizeHandle
+						theme={theme}
+						edge="right"
+						isResizing={facetResize.isResizing}
+						onResizeStart={facetResize.onResizeStart}
+						onReset={facetStore.reset}
+						label="Resize filters"
+						testId="recall-facets-resize"
+					/>
+					<div className="h-full overflow-y-auto p-2 space-y-3">
+						{filtersOn && (
+							<button
+								type="button"
+								onClick={() => setFilters({})}
+								className="w-full text-xs px-2 py-1 rounded hover:bg-white/10 text-left"
+								style={{ color: theme.colors.accent }}
+							>
+								Clear all filters
+							</button>
+						)}
+						{RECALL_FACET_DIMENSIONS.map((dimension) => {
+							const values = result.facets[dimension];
+							if (!values.length) return null;
+							const showAll = expanded[dimension] === true;
+							const visible = showAll ? values : values.slice(0, FACET_PREVIEW_COUNT);
+							return (
+								<section key={dimension} data-testid={`recall-facet-${dimension}`}>
+									<div
+										className="px-2 pb-1 text-2xs font-semibold uppercase tracking-wide"
 										style={{ color: theme.colors.textDim }}
 									>
-										{showAll ? 'Show fewer' : `Show all ${values.length}`}
-									</button>
-								)}
-							</section>
-						);
-					})}
+										{RECALL_FACET_LABELS[dimension]}
+									</div>
+									{visible.map((value) => (
+										<FacetRow
+											key={value.value}
+											value={value}
+											theme={theme}
+											onToggle={() => toggleFacet(dimension, value.value)}
+										/>
+									))}
+									{values.length > FACET_PREVIEW_COUNT && (
+										<button
+											type="button"
+											onClick={() => setExpanded((prev) => ({ ...prev, [dimension]: !showAll }))}
+											className="px-2 py-0.5 text-xs-plus hover:underline"
+											style={{ color: theme.colors.textDim }}
+										>
+											{showAll ? 'Show fewer' : `Show all ${values.length}`}
+										</button>
+									)}
+								</section>
+							);
+						})}
+					</div>
 				</aside>
 
 				{/* Search and results */}
@@ -572,11 +645,6 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 						>
 							<Regex className="w-4 h-4" />
 						</button>
-						<EscCloseButton
-							theme={theme}
-							onClose={clearQuery}
-							label={query ? 'Clear search (Esc closes Recall)' : 'Close (Esc)'}
-						/>
 					</div>
 					<div
 						className="px-3 py-1 text-xs-plus border-b"
@@ -643,11 +711,21 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 
 				{/* Preview */}
 				<section
-					className="w-80 shrink-0 border-l flex flex-col min-h-0"
-					style={{ borderColor: theme.colors.border }}
+					ref={previewResize.panelRef}
+					className="relative shrink-0 border-l flex flex-col min-h-0"
+					style={{ borderColor: theme.colors.border, width: columns.previewWidth }}
 					aria-label="Preview"
 					data-testid="recall-preview"
 				>
+					<PanelResizeHandle
+						theme={theme}
+						edge="left"
+						isResizing={previewResize.isResizing}
+						onResizeStart={previewResize.onResizeStart}
+						onReset={previewStore.reset}
+						label="Resize preview"
+						testId="recall-preview-resize"
+					/>
 					{selected ? (
 						<>
 							<div
@@ -665,7 +743,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 								</div>
 							</div>
 							<div className="flex-1 overflow-y-auto p-3 select-text">
-								<PreviewText
+								<PreviewMessage
 									text={selected.text}
 									query={trimmedQuery}
 									regex={regexMode}

@@ -95,6 +95,30 @@ vi.mock('@sentry/electron/renderer', () => ({
 	setUser: vi.fn(),
 }));
 
+// PrismCodeBlock lazy-loads PrismHighlightedCodeImpl (react-syntax-highlighter +
+// refractor/all, ~190 grammar modules). Without a lightweight stub in jsdom tests,
+// rendering any code block synchronously kicks off an unawaited background transform
+// of refractor/all that can block the worker event loop for >1s on Windows CI and
+// starve subsequent tests' waitFor() timers. Individual tests that want the real
+// implementation can call vi.unmock() or declare their own vi.mock().
+vi.mock('../renderer/components/Markdown/components/PrismHighlightedCodeImpl', () => ({
+	PrismHighlightedCodeImpl: ({
+		code,
+		sourceLine,
+	}: {
+		code: string;
+		sourceLine?: string | number;
+	}) =>
+		React.createElement(
+			'div',
+			{
+				className: 'relative',
+				...(sourceLine !== undefined ? { 'data-source-line': sourceLine } : null),
+			},
+			React.createElement('pre', { translate: 'no' }, React.createElement('code', null, code))
+		),
+}));
+
 // Global mock for shortcutFormatter to ensure platform-independent test output.
 // Without this, shortcutFormatter detects the platform via window.maestro.platform, producing
 // different output on macOS vs Linux CI. This mock always uses the non-Mac format (Ctrl+, Shift+, etc.)

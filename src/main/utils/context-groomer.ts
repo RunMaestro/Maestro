@@ -13,7 +13,7 @@
  * - Proper cleanup on completion or error
  */
 
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../shared/uuid';
 import { logger } from './logger';
 import { buildAgentArgs, applyAgentConfigOverrides } from './agent-args';
 import { wrapSpawnWithSsh, sshUnresolvedRemoteMessage } from './ssh-spawn-wrapper';

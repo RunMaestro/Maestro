@@ -356,20 +356,8 @@ export function watchCueConfigFile(
 	// fs.watch does not work on network roots (UNC shares, WSL's 9P mount: EISDIR on
 	// watch); chokidar's documented answer for those is polling.
 	const networkRoot = /^\\\\|^\/\//.test(projectRoot);
-	const watcher = chokidar.watch([canonicalPath, legacyPath, promptsGlob], {
-		persistent: true,
-		ignoreInitial: true,
-		...(networkRoot ? { usePolling: true, interval: 2000 } : {}),
-	});
-
-	// Swallow chokidar errors (EISDIR on WSL network paths, ENOENT races, permission
-	// changes). Without a listener, these bubble as unhandled promise rejections and
-	// crash the main process. The watcher recovers on its own for transient issues.
-	watcher.on('error', (error) => {
-		warn(
-			`[CUE] Config watcher unhealthy for ${projectRoot}: ${String(error)}; YAML reconciliation remains active`
-		);
-	});
+	const maestroDir = path.join(projectRoot, MAESTRO_DIR);
+	let watcher: chokidar.FSWatcher | null = null;
 
 	const debouncedOnChange = (changedPath?: string) => {
 		if (torn) return;
@@ -407,12 +395,53 @@ export function watchCueConfigFile(
 			}
 		}, 1000);
 	};
+
+	let readyFired = false;
+	const notifyReady = () => {
+		if (readyFired || torn) return;
+		readyFired = true;
+		opts?.onReady?.();
+	};
+	const attachChokidarWatcher = () => {
+		if (torn || watcher) return;
+		const instance = chokidar.watch([canonicalPath, legacyPath, promptsGlob], {
+			persistent: true,
+			ignoreInitial: true,
+			...(networkRoot ? { usePolling: true, interval: 2000 } : {}),
+		});
+		// Swallow chokidar errors (EISDIR on WSL network paths, ENOENT races, permission
+		// changes). Without a listener, these bubble as unhandled promise rejections and
+		// crash the main process. The watcher recovers on its own for transient issues.
+		instance.on('error', (error) => {
+			warn(
+				`[CUE] Config watcher unhealthy for ${projectRoot}: ${String(error)}; YAML reconciliation remains active`
+			);
+		});
+		instance.on('add', debouncedOnChange);
+		instance.on('change', debouncedOnChange);
+		instance.on('unlink', debouncedOnChange);
+		instance.on('ready', () => {
+			reconcile();
+			notifyReady();
+		});
+		watcher = instance;
+	};
+
 	/**
 	 * Compares disk YAML with loaded bytes and schedules missed reloads.
 	 * Leaves unchanged content quiet and reports read failures for retry.
 	 */
 	const reconcile = () => {
 		if (torn) return;
+		// Promote to a live chokidar watcher once .maestro/ (or legacy config) appears.
+		// Force one prompt-aware reload on promotion so prompt files edited while the
+		// watcher was dormant (with unchanged YAML) are picked up immediately.
+		let promoted = false;
+		if (!watcher && (fs.existsSync(maestroDir) || fs.existsSync(legacyPath))) {
+			attachChokidarWatcher();
+			promoted = true;
+			promptChangePending = true;
+		}
 		try {
 			const current = readCueConfigFile(projectRoot);
 			const loaded = opts?.getLoadedConfigFile?.();
@@ -421,7 +450,9 @@ export function watchCueConfigFile(
 			const baseline = opts?.getLoadedConfigFile ? loaded : observed;
 			lastReadError = null;
 			if (
+				!promoted &&
 				!reloadPending &&
+				!promptChangePending &&
 				baseline !== undefined &&
 				current?.filePath === baseline?.filePath &&
 				current?.raw === baseline?.raw
@@ -444,15 +475,20 @@ export function watchCueConfigFile(
 			}
 		}
 	};
-	const reconciliationTimer = setInterval(reconcile, 30_000);
 
-	watcher.on('add', debouncedOnChange);
-	watcher.on('change', debouncedOnChange);
-	watcher.on('unlink', debouncedOnChange);
-	watcher.on('ready', () => {
-		reconcile();
-		opts?.onReady?.();
-	});
+	// Avoid opening a chokidar watcher on projectRoot when .maestro/ and legacy
+	// config do not exist yet: on Windows, watching missing paths under 40+ agent
+	// roots opens 40+ persistent ReadDirectoryChangesW handles on every project
+	// root. The 30s reconcile loop below promotes to chokidar if .maestro/ appears.
+	if (observed !== null || fs.existsSync(maestroDir)) {
+		attachChokidarWatcher();
+	} else {
+		queueMicrotask(() => {
+			notifyReady();
+		});
+	}
+
+	const reconciliationTimer = setInterval(reconcile, 30_000);
 
 	return () => {
 		torn = true;
@@ -461,6 +497,7 @@ export function watchCueConfigFile(
 			clearTimeout(debounceTimer);
 			debounceTimer = null;
 		}
-		watcher.close();
+		void watcher?.close();
+		watcher = null;
 	};
 }

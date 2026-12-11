@@ -22,6 +22,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useShallow } from 'zustand/react/shallow';
 import { useBatchStore, selectActiveBatchSessionIds } from '../../stores/batchStore';
 import { useActiveOutageSessionSignature } from '../../stores/retryStore';
+import { useStationSidebar } from '../federation/useStationSidebar';
 
 function SidebarNavSyncInner() {
 	const windowCtx = useWindowContextOptional();
@@ -60,6 +61,11 @@ function SidebarNavSyncInner() {
 			}),
 		[sessions, ownsSession, pianolaEnabled]
 	);
+	const sidebar = useStationSidebar(
+		sessionsForWindow,
+		groups,
+		!!windowCtx && !windowCtx.isMainWindow
+	);
 
 	// useLayoutEffect (not useEffect): publish before paint and before parent
 	// passive effects so the first committed frame and same-tick nav commands
@@ -67,8 +73,9 @@ function SidebarNavSyncInner() {
 	useLayoutEffect(() => {
 		setSortedProjection(
 			computeSortedSessions({
-				sessions: sessionsForWindow,
-				groups,
+				sessions: sidebar.sessions,
+				groups: sidebar.groups,
+				stationGroups: sidebar.stationsByGroupId,
 				bookmarksCollapsed,
 				showUnreadAgentsOnly,
 				activeSessionId,
@@ -79,8 +86,9 @@ function SidebarNavSyncInner() {
 			})
 		);
 	}, [
-		sessionsForWindow,
-		groups,
+		sidebar.sessions,
+		sidebar.groups,
+		sidebar.stationsByGroupId,
 		bookmarksCollapsed,
 		showUnreadAgentsOnly,
 		activeSessionId,

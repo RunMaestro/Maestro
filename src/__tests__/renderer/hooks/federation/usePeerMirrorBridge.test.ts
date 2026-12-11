@@ -7,6 +7,11 @@
 import { act, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { usePeerMirrorBridge } from '../../../../renderer/hooks/federation/usePeerMirrorBridge';
+import {
+	linkFederationStation,
+	useFederationStationStore,
+} from '../../../../renderer/services/federationStations';
+import { HOST_REPORT_REQUEST_MS } from '../../../../renderer/services/peerMirror';
 import { useGroupChatStore } from '../../../../renderer/stores/groupChatStore';
 import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
@@ -85,7 +90,14 @@ describe('usePeerMirrorBridge', () => {
 	let fake: ReturnType<typeof fakeApi>;
 
 	beforeEach(() => {
-		resetStores(usePeerMirrorStore, useSessionStore, useSettingsStore, useGroupChatStore);
+		resetStores(
+			usePeerMirrorStore,
+			useSessionStore,
+			useSettingsStore,
+			useGroupChatStore,
+			useFederationStationStore
+		);
+		localStorage.clear();
 		fake = fakeApi();
 		maestro.federation = fake.api;
 	});
@@ -136,6 +148,47 @@ describe('usePeerMirrorBridge', () => {
 		await flush();
 		act(() => fake.emitReset());
 		expect(usePeerMirrorStore.getState()).toMatchObject({ enabled: false, order: [], peers: {} });
+	});
+
+	it('discards a delayed snapshot after reset and accepts reports from the next connection', async () => {
+		renderHook(() => usePeerMirrorBridge());
+		act(() => fake.emitReset());
+		fake.resolveSnapshot([peerWith('build', [agent('stale')])]);
+		await flush();
+		expect(usePeerMirrorStore.getState()).toMatchObject({ enabled: false, order: [], peers: {} });
+
+		const peer = peerWith('build', [agent('fresh')]);
+		act(() => {
+			fake.emit({
+				peerId: 'build',
+				event: { type: 'peer.state', peer: { ...peer, agentCount: 1 } },
+			});
+			fake.emit({
+				peerId: 'build',
+				event: { type: 'peer.agents', agents: peer.agents, groups: [] },
+			});
+		});
+		expect(usePeerMirrorStore.getState().enabled).toBe(true);
+		expect(usePeerMirrorStore.getState().peers.build.agents).toEqual([agent('fresh')]);
+	});
+
+	it('requests a fresh report after the link resumes even when the station has no rows', async () => {
+		vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+		try {
+			useSettingsStore.setState({ federationHostedAgents: true });
+			useSessionStore.setState({ sessionsLoaded: true, sessionsReadOk: true });
+			const { unmount } = renderHook(() => usePeerMirrorBridge());
+			const peer = { ...peerWith('empty', []), reportedSinceLink: false };
+			fake.resolveSnapshot([peer]);
+			await flush();
+			act(() => expect(linkFederationStation(peer.remoteId)).toBe(true));
+			await flush();
+			await act(() => vi.advanceTimersByTimeAsync(HOST_REPORT_REQUEST_MS));
+			expect(fake.api.reconnect).toHaveBeenCalledWith('empty');
+			unmount();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('unmounting unsubscribes and ignores a snapshot that lands afterwards', async () => {

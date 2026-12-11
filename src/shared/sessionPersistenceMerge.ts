@@ -1,8 +1,150 @@
+import { canonicalJson } from './canonicalJson';
+
 // Persistence deltas are based on the snapshot this client actually observed.
 // A stale full-session flush must not erase a peer's tabs, transcript or queue.
 type RecordData = Record<string, any>;
-const same = (a: unknown, b: unknown): boolean =>
-	a === b || JSON.stringify(a) === JSON.stringify(b);
+
+/**
+ * Zero-allocation structural equality matching JSON.stringify semantics (treats missing
+ * keys and undefined-valued object keys identically, compares arrays in order, and falls
+ * back to JSON.stringify only for non-plain objects with custom toJSON serialization).
+ */
+function deepEqualJson(a: unknown, b: unknown): boolean {
+	if (a === b) return true;
+	if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+		// Match JSON.stringify: NaN === NaN -> both serialize to null, undefined === undefined handled above
+		return Number.isNaN(a) && Number.isNaN(b);
+	}
+	const aArr = Array.isArray(a);
+	const bArr = Array.isArray(b);
+	if (aArr !== bArr) return false;
+	if (aArr && bArr) {
+		const len = (a as unknown[]).length;
+		if (len !== (b as unknown[]).length) return false;
+		for (let i = 0; i < len; i++) {
+			const av = (a as unknown[])[i];
+			const bv = (b as unknown[])[i];
+			// JSON.stringify turns undefined/function/symbol array elements into null
+			const aNullish =
+				av === undefined || typeof av === 'function' || typeof av === 'symbol' ? null : av;
+			const bNullish =
+				bv === undefined || typeof bv === 'function' || typeof bv === 'symbol' ? null : bv;
+			if (!deepEqualJson(aNullish, bNullish)) return false;
+		}
+		return true;
+	}
+	const protoA = Object.getPrototypeOf(a);
+	const protoB = Object.getPrototypeOf(b);
+	if (
+		(protoA !== Object.prototype && protoA !== null) ||
+		(protoB !== Object.prototype && protoB !== null)
+	) {
+		if (a instanceof Date && b instanceof Date) {
+			return Object.is(a.getTime(), b.getTime());
+		}
+		try {
+			const serializedA = JSON.stringify(a);
+			const serializedB = JSON.stringify(b);
+			if (serializedA === undefined || serializedB === undefined) {
+				return serializedA === serializedB;
+			}
+			return canonicalJson(JSON.parse(serializedA)) === canonicalJson(JSON.parse(serializedB));
+		} catch {
+			return false;
+		}
+	}
+	const objA = a as RecordData;
+	const objB = b as RecordData;
+	const keysA = Object.keys(objA);
+	const keysB = Object.keys(objB);
+	let definedA = 0;
+	for (let i = 0; i < keysA.length; i++) {
+		const k = keysA[i];
+		const v = objA[k];
+		if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+		definedA++;
+		const bv = objB[k];
+		if (bv === undefined || typeof bv === 'function' || typeof bv === 'symbol') return false;
+		if (!deepEqualJson(v, bv)) return false;
+	}
+	let definedB = 0;
+	for (let i = 0; i < keysB.length; i++) {
+		const v = objB[keysB[i]];
+		if (v === undefined || typeof v === 'function' || typeof v === 'symbol') continue;
+		definedB++;
+	}
+	return definedA === definedB;
+}
+
+export function samePersistedValue(a: unknown, b: unknown): boolean {
+	return deepEqualJson(a, b);
+}
+
+const same = (a: unknown, b: unknown): boolean => deepEqualJson(a, b);
+
+/**
+ * Returns true if `incoming` differs from `baseline` on any host-persisted field that
+ * `mergeRecord(..., preserveClient=true)` would actually consider (ignoring `deferredContent`,
+ * `admissionRelease`, and `clientFields`). Used by web-desktop clients to avoid echoing
+ * no-op `sessions:setMany` writes when only client-local or ephemeral UI fields changed.
+ */
+export function hasRemotePersistedDiff(
+	incoming: RecordData,
+	baseline: RecordData | undefined
+): boolean {
+	if (!baseline) return true;
+	if (incoming === baseline) return false;
+	const seen = new Set<string>();
+	for (const field of Object.keys(incoming)) {
+		seen.add(field);
+		if (field === 'deferredContent' || field === 'admissionRelease' || clientFields[field]) {
+			continue;
+		}
+		if (!deepEqualJson(incoming[field], baseline[field])) return true;
+	}
+	for (const field of Object.keys(baseline)) {
+		if (seen.has(field)) continue;
+		if (field === 'deferredContent' || field === 'admissionRelease' || clientFields[field]) {
+			continue;
+		}
+		if (!deepEqualJson(incoming[field], baseline[field])) return true;
+	}
+	return false;
+}
+
+/**
+ * Build a minimal sparse `{ update, baseline }` pair containing only `id` and fields that
+ * actually changed between two projected session records (`next` vs `prev`). Returns `null`
+ * when no field differs. Safe for `mergeSessionPersistenceChanges(..., stored, baseline, true, true)`
+ * because `mergeRecord` iterates `Object.keys(incoming) U Object.keys(baseline)` and leaves
+ * every omitted field untouched on `stored`.
+ */
+export function buildSparseSessionDeltaPair<T extends RecordData & { id: string }>(
+	next: T,
+	prev: T
+): { update: T; baseline: T } | null {
+	if (next === prev) return null;
+	const update: RecordData = { id: next.id };
+	const baseline: RecordData = { id: prev.id };
+	let hasDiff = false;
+	const seen = new Set<string>(['id', 'deferredContent']);
+	for (const field of Object.keys(next)) {
+		if (seen.has(field)) continue;
+		seen.add(field);
+		if (deepEqualJson(next[field], prev[field])) continue;
+		hasDiff = true;
+		if (next[field] !== undefined) update[field] = next[field];
+		if (prev[field] !== undefined) baseline[field] = prev[field];
+	}
+	for (const field of Object.keys(prev)) {
+		if (seen.has(field)) continue;
+		if (deepEqualJson(next[field], prev[field])) continue;
+		hasDiff = true;
+		if (next[field] !== undefined) update[field] = next[field];
+		if (prev[field] !== undefined) baseline[field] = prev[field];
+	}
+	return hasDiff ? { update: update as T, baseline: baseline as T } : null;
+}
 
 const clientFields: Record<string, true> = {
 	activeTabId: true,
@@ -181,7 +323,8 @@ function mergeRecord(
 	preserveClient: boolean,
 	preserveLive: boolean
 ): RecordData {
-	const result = { ...stored };
+	let result: RecordData | undefined;
+	const ensureResult = () => (result ??= { ...stored });
 	for (const field of new Set([...Object.keys(incoming), ...Object.keys(baseline)])) {
 		if (
 			field === 'deferredContent' ||
@@ -195,7 +338,7 @@ function mergeRecord(
 		const before = baseline[field];
 		if (same(change, before)) continue;
 		if (rows[field] && Array.isArray(change)) {
-			result[field] = mergeRows(
+			const mergedField = mergeRows(
 				change,
 				Array.isArray(current) ? current : [],
 				Array.isArray(before) ? before : [],
@@ -204,14 +347,19 @@ function mergeRecord(
 				field === 'executionQueue',
 				tabRows.has(field)
 			);
+			if (mergedField !== current) ensureResult()[field] = mergedField;
 		} else if (field === 'tab' && change && current && before) {
-			result[field] = mergeRecord(change, current, before, preserveClient, preserveLive);
+			const mergedTab = mergeRecord(change, current, before, preserveClient, preserveLive);
+			if (mergedTab !== current) ensureResult()[field] = mergedTab;
 		} else if (same(current, before)) {
-			if (change === undefined) delete result[field];
-			else result[field] = change;
+			if (change === undefined) {
+				if (field in stored) delete ensureResult()[field];
+			} else if (change !== current) {
+				ensureResult()[field] = change;
+			}
 		}
 	}
-	return result;
+	return result ?? stored;
 }
 
 /** Apply only observed session changes; conflicts retain the newer stored value. */

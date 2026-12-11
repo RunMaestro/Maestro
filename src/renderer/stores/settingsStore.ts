@@ -131,6 +131,10 @@ export {
 import type { TextareaHeights, TextareaSizeKey } from '../utils/textareaSizing';
 import { sanitizeTextareaHeights } from '../utils/textareaSizing';
 import { normalizeUnlockedMilestone } from '../../shared/delegation';
+import {
+	AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
+	normalizeAutoUpdateMaxWaitHours,
+} from '../../shared/autoUpdatePolicy';
 
 // ============================================================================
 // Prompt cache (loaded via IPC at startup)
@@ -138,36 +142,58 @@ import { normalizeUnlockedMilestone } from '../../shared/delegation';
 
 let cachedCommitCommandPrompt: string = '';
 let settingsStorePromptsLoaded = false;
+let legacyCommitMigrationChecked = false;
 
-export async function loadSettingsStorePrompts(force = false): Promise<void> {
-	if (settingsStorePromptsLoaded && !force) return;
+type CommitPromptResult = {
+	success: boolean;
+	content?: string;
+	isModified?: boolean;
+	error?: string;
+};
 
-	const result = await window.maestro.prompts.get('commit-command');
+export async function loadSettingsStorePrompts(
+	force = false,
+	prefetchedResult?: CommitPromptResult
+): Promise<void> {
+	if (settingsStorePromptsLoaded && !force && !prefetchedResult) return;
+
+	const result = prefetchedResult ?? (await window.maestro.prompts.get('commit-command'));
 	if (!result.success) {
 		throw new Error(`Failed to load commit-command prompt: ${result.error}`);
 	}
 	cachedCommitCommandPrompt = result.content!;
 
 	// Migrate legacy AI Commands override before finalizing the prompt value.
-	// On first load: the store was created with an empty prompt from module-load time.
-	// On refresh (force=true): the user edited/reset the prompt in Settings.
+	// Only check legacy migration once saved settings are loaded into the store
+	// (so an earlier initializeRendererPrompts() call before settings hydration
+	// never skips migrating a user's saved legacy /commit prompt).
+	const settingsLoaded = useSettingsStore.getState().settingsLoaded;
+	const canMigrateLegacy = !force && !legacyCommitMigrationChecked && !result.isModified;
 	const currentCommands = useSettingsStore.getState().customAICommands;
 	const commitCmd = currentCommands.find((c) => c.id === 'commit');
 	if (commitCmd && commitCmd.prompt !== cachedCommitCommandPrompt) {
-		if (commitCmd.prompt && !force) {
-			// User has a non-empty custom prompt from AI Commands (old way) - migrate it
+		if (commitCmd.prompt && canMigrateLegacy) {
+			// User has a non-empty custom prompt from AI Commands (old way) and no
+			// newer commit-command customization exists yet - migrate it.
 			const saveResult = await window.maestro.prompts.save('commit-command', commitCmd.prompt);
 			if (saveResult.success) {
 				cachedCommitCommandPrompt = commitCmd.prompt;
 			}
-		} else {
-			// First load (empty) or refresh - update store with loaded prompt
-			useSettingsStore.setState({
-				customAICommands: currentCommands.map((c) =>
-					c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
-				),
-			});
+		} else if (!commitCmd.prompt || force || result.isModified) {
+			// First load (empty), explicit prompt customization, or Settings refresh/reset -
+			// sync store (and persist on explicit Settings reset/refresh so a legacy
+			// customAICommands /commit entry cannot re-migrate over a reset on restart).
+			const updatedCommands = currentCommands.map((c) =>
+				c.id === 'commit' ? { ...c, prompt: cachedCommitCommandPrompt } : c
+			);
+			useSettingsStore.setState({ customAICommands: updatedCommands });
+			if (force) {
+				window.maestro?.settings?.set?.('customAICommands', updatedCommands);
+			}
 		}
+	}
+	if (settingsLoaded || force) {
+		legacyCommitMigrationChecked = true;
 	}
 
 	// Finalize after migration so DEFAULT_AI_COMMANDS reflects the final prompt value
@@ -416,6 +442,8 @@ export interface SettingsStoreState
 	maxLogBuffer: number;
 	maxOutputLines: number;
 	checkForUpdatesOnStartup: boolean;
+	autoInstallUpdates: boolean;
+	autoInstallUpdatesMaxWaitHours: number;
 	autoResumeOnLimit: boolean;
 	autoResumeCheckIntervalHours: number;
 	autoResumeGiveUpDays: number;
@@ -570,6 +598,8 @@ export interface SettingsStoreActions
 	setTerminalWidth: (value: number) => void;
 	setMaxOutputLines: (value: number) => void;
 	setCheckForUpdatesOnStartup: (value: boolean) => void;
+	setAutoInstallUpdates: (value: boolean) => void;
+	setAutoInstallUpdatesMaxWaitHours: (value: number) => void;
 	setAutoResumeOnLimit: (value: boolean) => void;
 	setAutoResumeCheckIntervalHours: (value: number) => void;
 	setAutoResumeGiveUpDays: (value: number) => void;
@@ -838,6 +868,8 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		maxLogBuffer: MAX_ENTRIES_PER_SESSION,
 		maxOutputLines: Infinity,
 		checkForUpdatesOnStartup: true,
+		autoInstallUpdates: false,
+		autoInstallUpdatesMaxWaitHours: AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
 		autoResumeOnLimit: true,
 		autoResumeCheckIntervalHours: 2,
 		autoResumeGiveUpDays: 7,
@@ -1188,6 +1220,17 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			const normalized = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 7;
 			set({ autoResumeGiveUpDays: normalized });
 			window.maestro.settings.set('autoResumeGiveUpDays', normalized);
+		},
+
+		setAutoInstallUpdates: (value) => {
+			set({ autoInstallUpdates: value });
+			window.maestro.settings.set('autoInstallUpdates', value);
+		},
+
+		setAutoInstallUpdatesMaxWaitHours: (value) => {
+			const normalized = normalizeAutoUpdateMaxWaitHours(value);
+			set({ autoInstallUpdatesMaxWaitHours: normalized });
+			window.maestro.settings.set('autoInstallUpdatesMaxWaitHours', normalized);
 		},
 
 		setEnableBetaUpdates: (value) => {
@@ -2178,15 +2221,18 @@ export async function loadAllSettings(): Promise<void> {
 	const pianolaAutoFixRevisionAtRead = ++pianolaAutoFixRevision;
 
 	try {
-		// Batch load all settings in a single IPC call
-		const allSettings = (await window.maestro.settings.getAll()) as Record<string, unknown>;
-
-		// Logger settings need separate calls (different IPC channel)
-		const savedLogLevel = await window.maestro.logger.getLogLevel();
-		// The native logger buffer is not exposed through the remote IPC bridge.
-		const savedMaxLogBuffer = isWebDesktop()
-			? undefined
-			: await window.maestro.logger.getMaxLogBuffer();
+		// Load settings, logger prefs, and prefetch the commit-command prompt in
+		// parallel so we add zero sequential round-trips to startup, then reconcile
+		// commit-command AFTER saved customAICommands are applied to the store.
+		const [allSettings, savedLogLevel, savedMaxLogBuffer, prefetchedCommitPrompt] =
+			await Promise.all([
+				window.maestro.settings.getAll() as Promise<Record<string, unknown>>,
+				window.maestro.logger.getLogLevel(),
+				isWebDesktop() ? Promise.resolve(undefined) : window.maestro.logger.getMaxLogBuffer(),
+				typeof window.maestro?.prompts?.get === 'function'
+					? window.maestro.prompts.get('commit-command').catch(() => undefined)
+					: Promise.resolve(undefined),
+			]);
 
 		// Build a single patch to apply to the store
 		const patch: Partial<SettingsStoreState> = {};
@@ -2377,6 +2423,13 @@ export async function loadAllSettings(): Promise<void> {
 			if (typeof raw === 'number' && Number.isFinite(raw))
 				patch.autoResumeGiveUpDays = Math.max(1, Math.floor(raw));
 		}
+
+		if (allSettings['autoInstallUpdates'] !== undefined)
+			patch.autoInstallUpdates = allSettings['autoInstallUpdates'] as boolean;
+		if (allSettings['autoInstallUpdatesMaxWaitHours'] !== undefined)
+			patch.autoInstallUpdatesMaxWaitHours = normalizeAutoUpdateMaxWaitHours(
+				allSettings['autoInstallUpdatesMaxWaitHours']
+			);
 
 		if (allSettings['enableBetaUpdates'] !== undefined)
 			patch.enableBetaUpdates = allSettings['enableBetaUpdates'] as boolean;
@@ -3000,6 +3053,13 @@ export async function loadAllSettings(): Promise<void> {
 		patch.settingsLoaded = true;
 		useSettingsStore.setState(patch);
 
+		// Reconcile the /commit prompt AFTER saved customAICommands are in the store:
+		// a newer commit-command customization takes precedence over any older saved
+		// /commit entry, while an uncustomized install still migrates legacy overrides.
+		if (prefetchedCommitPrompt?.success) {
+			await loadSettingsStorePrompts(false, prefetchedCommitPrompt).catch(() => {});
+		}
+
 		// Deliberately not awaited: it reads the Cue database over IPC and only
 		// refines a display subtotal, so it must not hold up settings load.
 		void backfillCueTimeIfNeeded(allSettings['cueTimeBackfillApplied'] === true);
@@ -3133,6 +3193,8 @@ export function getSettingsActions() {
 		setAutoResumeOnLimit: state.setAutoResumeOnLimit,
 		setAutoResumeCheckIntervalHours: state.setAutoResumeCheckIntervalHours,
 		setAutoResumeGiveUpDays: state.setAutoResumeGiveUpDays,
+		setAutoInstallUpdates: state.setAutoInstallUpdates,
+		setAutoInstallUpdatesMaxWaitHours: state.setAutoInstallUpdatesMaxWaitHours,
 		setEnableBetaUpdates: state.setEnableBetaUpdates,
 		setHarnessRuleUpdates: state.setHarnessRuleUpdates,
 		setCrashReportingEnabled: state.setCrashReportingEnabled,

@@ -11,6 +11,11 @@
  */
 
 import {
+	hostReportIsCurrent,
+	type MirroredPeerAddress,
+} from '../../shared/maestro-lib/client/peer-mirror';
+import { useSettingsStore } from '../stores/settingsStore';
+import {
 	normalizeTurnOverrides,
 	type QueuedTurnEdit,
 	type TurnInput,
@@ -28,7 +33,7 @@ import type {
 	SteeringCommandInput,
 	SteeringCommandResult,
 } from '../../shared/autoRunSteeringCommands';
-import type { ClosedTabSummary } from '../../shared/closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../shared/closedTabCommands';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { notifyToast } from '../stores/notificationStore';
 import { ipcErrorMessage } from '../utils/ipcErrorMessage';
@@ -44,17 +49,23 @@ export const MIRROR_TRANSCRIPT_TAIL = 500;
 export async function readMirrorTranscript(
 	peerId: string,
 	agentId: string,
-	tabId: string
+	tabId: string,
+	address: MirroredPeerAddress = peerId
 ): Promise<void> {
 	const api = window.maestro?.federation;
-	if (!api) return;
+	const ownsSlot = () =>
+		typeof address === 'string' ||
+		usePeerMirrorStore.getState().peers[peerId]?.remoteId === address.remoteId;
+	if (!api || !ownsSlot()) return;
 	const staleVersion = usePeerMirrorStore.getState().beginTranscriptRead(peerId, agentId, tabId);
 	try {
-		const entries = await api.transcript(peerId, agentId, tabId, { tail: MIRROR_TRANSCRIPT_TAIL });
+		const entries = await api.transcript(address, agentId, tabId, { tail: MIRROR_TRANSCRIPT_TAIL });
+		if (!ownsSlot()) return;
 		usePeerMirrorStore
 			.getState()
 			.finishTranscriptRead(peerId, agentId, tabId, entries, staleVersion);
 	} catch (error) {
+		if (!ownsSlot()) return;
 		usePeerMirrorStore
 			.getState()
 			.failTranscriptRead(peerId, agentId, tabId, ipcErrorMessage(error));
@@ -88,12 +99,51 @@ export async function reconnectPeer(peerId: string): Promise<void> {
  * on its own (a resumed attach sends no snapshot). A failure says nothing here: the caller keeps
  * waiting, and its own bound decides.
  */
-export async function requestPeerReport(peerId: string): Promise<void> {
+async function requestPeerReport(peerId: string): Promise<void> {
 	try {
 		await window.maestro?.federation?.reconnect(peerId);
 	} catch {
 		// The connection state already says why; the caller's wait ends on its own bound.
 	}
+}
+
+/** Give the host time to send its full report before requesting it. */
+export const HOST_REPORT_REQUEST_MS = 3_000;
+const HOST_REPORT_REQUEST_EVERY_MS = 30_000;
+const reportRequests = new Map<
+	string,
+	{ timer?: ReturnType<typeof setTimeout>; askedAt?: number }
+>();
+
+/**
+ * A resumed attach sends no snapshot. Hosted turn recovery and linked stations (even empty
+ * ones) share one throttled request per SSH remote to obtain a complete report.
+ */
+export function askForHostReport(peerId: string): void {
+	const peer = usePeerMirrorStore.getState().peers[peerId];
+	if (!peer || hostReportIsCurrent(peer)) return;
+	const { remoteId } = peer;
+	const request = reportRequests.get(remoteId) ?? {};
+	if (request.timer) return;
+	const nextAllowed = (request.askedAt ?? Number.NEGATIVE_INFINITY) + HOST_REPORT_REQUEST_EVERY_MS;
+	request.timer = setTimeout(
+		() => {
+			request.timer = undefined;
+			const current = Object.values(usePeerMirrorStore.getState().peers).find(
+				(peer) => peer.remoteId === remoteId
+			);
+			if (!current || current.connection !== 'connected' || hostReportIsCurrent(current)) return;
+			request.askedAt = Date.now();
+			void requestPeerReport(current.peerId);
+		},
+		Math.max(HOST_REPORT_REQUEST_MS, nextAllowed - Date.now())
+	);
+	reportRequests.set(remoteId, request);
+}
+
+export function clearHostReportRequests(): void {
+	for (const request of reportRequests.values()) clearTimeout(request.timer);
+	reportRequests.clear();
 }
 
 /** The toast title for a failed action, by kind. */
@@ -135,10 +185,24 @@ export type MirroredActionAnswer = Awaited<
  * is down). An IPC failure answers `{ ok: false }` with no `code`. Null without the API.
  */
 export async function callMirroredAgentAction(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<MirroredActionAnswer | null> {
+	if (peerId === '') {
+		return {
+			ok: false,
+			notSent: true,
+			error: 'This agent’s Federation station could not be identified.',
+		};
+	}
+	if (typeof peerId !== 'string' && useSettingsStore.getState().federationHostedAgents !== true) {
+		return {
+			ok: false,
+			notSent: true,
+			error: 'Enable hosted agents to use this linked Federation station.',
+		};
+	}
 	const api = window.maestro?.federation;
 	if (!api) return null;
 	try {
@@ -154,7 +218,7 @@ export async function callMirroredAgentAction(
  * a reconnect.
  */
 export async function actOnMirroredAgent(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<PeerAgentActionResult | null> {
@@ -187,7 +251,7 @@ export const HOST_NO_ANSWER_REASON =
  * action (the host's own words, or `HOST_NO_ANSWER_REASON`).
  */
 export async function actOnMirroredAgentQuietly(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<{ result: PeerAgentActionResult } | { error: string }> {
@@ -227,7 +291,7 @@ export function isHostUnavailableAnswer(answer: MirroredActionAnswer | null): bo
  * transcript entry the message already is (`entryId`, a resend drawn once).
  */
 export async function sendToMirroredTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	text: string,
@@ -265,7 +329,7 @@ export async function sendToMirroredTab(
 
 /** Stop a mirrored tab's turn, or every busy tab of the agent without `tabId` (the Stop pill). */
 export async function interruptMirroredAgent(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId?: string
 ): Promise<HostStopAnswer | undefined> {
@@ -286,7 +350,7 @@ export async function interruptMirroredAgent(
 
 /** Rename a mirrored tab on its host. An empty name clears it. */
 export async function renameMirrorTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	name: string
@@ -308,7 +372,7 @@ export type HostQueueAnswer = boolean | null;
  * error to fix, so it is a notice, not a red toast.
  */
 export async function removeMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<HostQueueAnswer> {
@@ -330,7 +394,7 @@ export async function removeMirrorQueuedItem(
  * that already started is a notice, not a red toast.
  */
 export async function setMirrorQueuedItemPaused(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string,
 	paused: boolean
@@ -364,7 +428,7 @@ export type HostMergeAnswer = string | boolean | null;
  * queue update redraws both cards; a message that no longer waits is a notice, not a red toast.
  */
 export async function mergeMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<HostMergeAnswer> {
@@ -387,7 +451,7 @@ export async function mergeMirrorQueuedItem(
  * the card; a message that no longer waits is a notice, not a red toast.
  */
 export async function editMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string,
 	edit: QueuedTurnEdit
@@ -411,7 +475,7 @@ export async function editMirrorQueuedItem(
  * no longer waits is a notice, not a red toast.
  */
 export async function moveMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string,
 	toIndex: number,
@@ -440,7 +504,7 @@ export async function moveMirrorQueuedItem(
  * The host decides as a local Force Send does; a message it cannot start is a notice.
  */
 export async function sendMirrorQueuedItemNow(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<HostQueueAnswer> {
@@ -463,7 +527,7 @@ export async function sendMirrorQueuedItemNow(
  * not be reached (already a red toast): the message still waits there.
  */
 export async function steerMirrorQueuedItem(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	itemId: string
 ): Promise<QueueSteerResult | null> {
@@ -485,7 +549,7 @@ export type MirrorSteeringAnswer =
  * toast: the caller says a failure where the user looked, and keeps what the user typed.
  */
 export async function steerMirrorAutoRun(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	input: SteeringCommandInput
 ): Promise<MirrorSteeringAnswer> {
@@ -514,7 +578,7 @@ export async function steerMirrorAutoRun(
  * the answer would have gone, as it does for a local agent.
  */
 export async function askMirrorSideQuestion(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	question: string
@@ -538,7 +602,7 @@ export async function askMirrorSideQuestion(
  * bubble shows the failure where the answer would have gone, as it does for a local target.
  */
 export async function askMirrorConsult(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	consult: Omit<Extract<PeerAgentAction, { kind: 'consult' }>, 'kind'>
 ): Promise<{ answer: string; agentName?: string } | { error: string }> {
@@ -560,7 +624,7 @@ export async function askMirrorConsult(
  * since the host may still finish that consult. Answers whether the host took it.
  */
 export async function cancelMirrorConsult(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	asker: { agentId: string; tabId: string }
 ): Promise<boolean> {
@@ -576,16 +640,15 @@ export async function cancelMirrorConsult(
 }
 
 /**
- * The closed-tab stack of a mirrored agent, read from its host, newest first and bounded. Empty
- * with no toast when the host cannot say (down, or an older host): a Quick Chat route then simply
- * has no closed conversation to offer, as a local agent with none.
+ * The closed-tab stack of a mirrored agent, read from its host, newest first and bounded.
+ * Null means the host could not report its stack.
  */
 export async function readMirrorClosedTabs(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string
-): Promise<ClosedTabSummary[]> {
+): Promise<ClosedTabSummary[] | null> {
 	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'closed-tabs' });
-	return answer?.ok && answer.result.kind === 'closed-tabs' ? answer.result.closedTabs : [];
+	return answer?.ok && answer.result.kind === 'closed-tabs' ? answer.result.closedTabs : null;
 }
 
 /**
@@ -593,32 +656,26 @@ export async function readMirrorClosedTabs(
  * closed as `tabId`. The tab open there now, or null after a red toast when the host refused.
  */
 export async function reopenMirrorClosedTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
-	target: { index?: number; tabId?: string }
+	target: ClosedTabTarget,
+	onRefused?: (message: string) => void
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
-	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'reopen-tab', ...target });
+	const action = { kind: 'reopen-tab' as const, ...target };
+	const answer = await callMirroredAgentAction(peerId, agentId, action);
+	if (onRefused && !answer?.ok) {
+		onRefused(answer ? mirroredActionError(answer) : HOST_NO_ANSWER_REASON);
+		return null;
+	}
+	const result = settleMirroredAnswer(action, answer);
 	return result?.kind === 'reopen-tab'
 		? { tabId: result.tabId, ...(result.wasDuplicate ? { wasDuplicate: true } : {}) }
 		: null;
 }
 
-/**
- * Close a mirrored tab on its host: it moves to the host's closed-tab history. Whether the host
- * took it (a refusal is a red toast).
- */
-export async function closeMirrorTab(
-	peerId: string,
-	agentId: string,
-	tabId: string
-): Promise<boolean> {
-	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'close-tab', tabId });
-	return result !== null;
-}
-
 /** Star or unstar a mirrored tab on its host. */
 export async function starMirrorTab(
-	peerId: string,
+	peerId: MirroredPeerAddress,
 	agentId: string,
 	tabId: string,
 	starred: boolean

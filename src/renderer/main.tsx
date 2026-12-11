@@ -1,26 +1,29 @@
 // IMPORTANT: wdyr must be imported BEFORE React
 import './wdyr';
-import React from 'react';
+import React, { lazy, Suspense } from 'react';
 import ReactDOM from 'react-dom/client';
 import * as Sentry from '@sentry/electron/renderer';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
 import { isExpectedBridgeError } from '../shared/bridgeError';
 import { sentryUserForInstallation } from '../shared/sentryContext';
 import MaestroConsole from './App';
-import { CadenzaHudRoot } from './cadenzaHud';
-import { QuickChatRoot } from './quickChat/QuickChatRoot';
-import {
-	FLOATING_WIDGET_QUERY_PARAM,
-	FloatingWidgetRoot,
-} from './floatingWidget/FloatingWidgetRoot';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { LayerStackProvider } from './contexts/LayerStackContext';
-// ToastProvider removed - notification state now managed by notificationStore (Zustand)
-// ModalProvider removed - modal state now managed by modalStore (Zustand)
-import { WizardProvider } from './components/Wizard';
+import { WizardProvider } from './components/Wizard/WizardContext';
 import { logger } from './utils/logger';
 import { installMotionPause } from './utils/motionPause';
 import './index.css';
+
+const FLOATING_WIDGET_QUERY_PARAM = 'floatingWidget';
+const CadenzaHudRoot = lazy(() =>
+	import('./cadenzaHud').then((m) => ({ default: m.CadenzaHudRoot }))
+);
+const QuickChatRoot = lazy(() =>
+	import('./quickChat/QuickChatRoot').then((m) => ({ default: m.QuickChatRoot }))
+);
+const FloatingWidgetRoot = lazy(() =>
+	import('./floatingWidget/FloatingWidgetRoot').then((m) => ({ default: m.FloatingWidgetRoot }))
+);
 
 // Initialize Sentry for renderer process
 // Uses IPCMode.Classic in main process to avoid "sentry-ipc://" protocol conflicts
@@ -157,7 +160,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<FloatingWidgetRoot />
+				<Suspense fallback={null}>
+					<FloatingWidgetRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);
@@ -168,7 +173,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<QuickChatRoot />
+				<Suspense fallback={null}>
+					<QuickChatRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);
@@ -181,7 +188,9 @@ if (isFloatingWidget) {
 	ReactDOM.createRoot(document.getElementById('root')!).render(
 		<React.StrictMode>
 			<ErrorBoundary>
-				<CadenzaHudRoot />
+				<Suspense fallback={null}>
+					<CadenzaHudRoot />
+				</Suspense>
 			</ErrorBoundary>
 		</React.StrictMode>
 	);
@@ -193,7 +202,9 @@ if (isFloatingWidget) {
 			<ErrorBoundary>
 				<LayerStackProvider>
 					<WizardProvider>
-						<MaestroConsole />
+						<Suspense fallback={null}>
+							<MaestroConsole />
+						</Suspense>
 					</WizardProvider>
 				</LayerStackProvider>
 			</ErrorBoundary>

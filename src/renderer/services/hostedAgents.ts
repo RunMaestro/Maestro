@@ -4,9 +4,8 @@
  *
  * The Left Bar draws local records only. A hosted agent is a local record with a `liftedTo` pointer
  * to the agent its host runs: either it moved from here (Move to Host) or the person added it from
- * the host's roster here. Every other agent a host runs belongs to whoever runs that host, so it
- * never shows until someone adds it. Adding builds the record a lift leaves behind (pointer plus the
- * SSH remote the host is reached over), so the rest of the app treats both the same way.
+ * the host's roster here, or it belongs to a linked station. All three use a pointer and the SSH
+ * remote the host is reached over, so the rest of the app handles them as hosted agents.
  *
  * One implementation for every way in: the Add Hosted Agent modal, and `maestro-cli federation
  * agents|add`, which main routes here through `answerFederationWindowRequest()`.
@@ -17,6 +16,7 @@ import type {
 	AddHostedAgentRequest,
 	FederationWindowReply,
 	FederationWindowRequest,
+	FederationStationRequest,
 	HostedAgentListing,
 } from '../../shared/federationCommands';
 import { mirrorKey, type MirroredPeer } from '../../shared/maestro-lib/client/peer-mirror';
@@ -43,14 +43,14 @@ import { answerHostedSettingsRequest } from './liftedAgentSettingsSync';
 export function buildHostedAgentListings(
 	peers: Readonly<Record<string, MirroredPeer>>,
 	order: readonly string[],
-	agents: readonly Pick<Session, 'id' | 'liftedTo'>[]
+	agents: readonly Pick<Session, 'id' | 'liftedTo' | 'sessionSshRemoteConfig'>[]
 ): HostedAgentListing[] {
 	const listings: HostedAgentListing[] = [];
 	for (const peerId of order) {
 		const peer = peers[peerId];
 		if (!peer || !isPeerFederated(peer)) continue;
 		for (const agent of peer.agents) {
-			const local = findLiftedAgent(agents, peerId, agent.id);
+			const local = findLiftedAgent(agents, peerId, agent.id, peer.remoteId);
 			const hostGroupName = agent.groupId
 				? peer.groups.find((group) => group.id === agent.groupId)?.name
 				: undefined;
@@ -147,7 +147,7 @@ export async function addHostedAgent(
 	const { peer, agent } = match;
 	const ref = mirrorKey(peer.peerId, agent.id);
 	const store = useSessionStore.getState();
-	const existing = findLiftedAgent(store.sessions, peer.peerId, agent.id);
+	const existing = findLiftedAgent(store.sessions, peer.peerId, agent.id, peer.remoteId);
 	if (existing) {
 		return { ok: false, error: `${ref} is in the Left Bar already, as "${existing.name}".` };
 	}
@@ -157,13 +157,38 @@ export async function addHostedAgent(
 		if (!group) return { ok: false, error: `No group "${request.group.trim()}".` };
 		groupId = group.id;
 	}
+	const record = buildHostedAgentSession(peer, agent, { groupId });
+	store.setSessions((prev) => [...prev, record]);
+	if (!request.background) store.setActiveSessionId(record.id);
+	// On disk before answering, so a `list agents` right after the CLI's add finds it.
+	try {
+		await window.maestro.sessions.setMany([record], []);
+	} catch (error) {
+		logger.error('[HostedAgents] Failed to persist an added hosted agent:', undefined, error);
+	}
+	return {
+		ok: true,
+		added: { id: record.id, name: record.name, ref, ...(groupId ? { groupId } : {}) },
+	};
+}
+
+interface HostedAgentSessionOptions {
+	groupId?: string;
+	station?: boolean;
+}
+
+/** Build the same local row for an individually added agent or a linked station's member. */
+export function buildHostedAgentSession(
+	peer: Pick<MirroredPeer, 'peerId' | 'remoteId'>,
+	agent: AgentRecord,
+	{ groupId, station = false }: HostedAgentSessionOptions = {}
+): Session {
 	const settings = useSettingsStore.getState();
-	const id = generateId();
 	const toolType = agent.toolType as ToolType;
 	const skeleton: Session = {
 		...buildNewAgentRecord(
 			{
-				id,
+				id: generateId(),
 				name: agent.name,
 				toolType,
 				cwd: agent.cwd ?? '',
@@ -177,32 +202,25 @@ export async function addHostedAgent(
 		// The host owns the checkout; nothing here probes it.
 		isGitRepo: false,
 		// The record a lift leaves behind: the pointer, and the SSH remote the host is reached over.
-		liftedTo: { peer: peer.peerId, agentId: agent.id, at: Date.now() },
+		liftedTo: {
+			peer: peer.peerId,
+			agentId: agent.id,
+			at: Date.now(),
+			...(station ? { stationRemoteId: peer.remoteId } : { hostRemoteId: peer.remoteId }),
+		},
 		sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId },
 		claudeInteractive: newAgentClaudeInteractive(toolType),
 	};
 	// The host's shared settings (name, model, env, ...), so the settings sync starts in step.
-	const record = applyLiftSyncPull(
+	return applyLiftSyncPull(
 		skeleton as unknown as AgentRecord,
 		hostSettingsPull(agent)
 	) as unknown as Session;
-	store.setSessions((prev) => [...prev, record]);
-	if (!request.background) store.setActiveSessionId(id);
-	// On disk before answering, so a `list agents` right after the CLI's add finds it.
-	try {
-		await window.maestro.sessions.setMany([record], []);
-	} catch (error) {
-		logger.error('[HostedAgents] Failed to persist an added hosted agent:', undefined, error);
-	}
-	return {
-		ok: true,
-		added: { id, name: record.name, ref, ...(groupId ? { groupId } : {}) },
-	};
 }
 
 /** Answer main's Federation questions for the CLI (`maestro-cli federation ...`). */
 export async function answerFederationWindowRequest(
-	request: FederationWindowRequest
+	request: Exclude<FederationWindowRequest, FederationStationRequest>
 ): Promise<FederationWindowReply> {
 	switch (request.action) {
 		case 'hosted-agents':

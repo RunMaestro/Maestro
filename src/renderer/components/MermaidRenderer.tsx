@@ -1,5 +1,5 @@
 import { useLayoutEffect, useRef, useState } from 'react';
-import mermaid from 'mermaid';
+import type mermaidType from 'mermaid';
 import DOMPurify from 'dompurify';
 import type { Theme } from '../types';
 import { logger } from '../utils/logger';
@@ -19,6 +19,20 @@ import {
 	readableTextOn,
 	transparentize,
 } from '../../shared/colorContrast';
+
+// Lazy-load mermaid (2.5MB+) only when a diagram actually renders.
+let mermaidModulePromise: Promise<typeof mermaidType> | null = null;
+function loadMermaid(): Promise<typeof mermaidType> {
+	if (!mermaidModulePromise) {
+		mermaidModulePromise = import('mermaid')
+			.then((m) => m.default ?? m)
+			.catch((err) => {
+				mermaidModulePromise = null;
+				throw err;
+			});
+	}
+	return mermaidModulePromise;
+}
 
 // Track theme for mermaid initialization
 let lastThemeId: string | null = null;
@@ -125,7 +139,7 @@ interface MermaidRendererProps {
  * Initialize mermaid with theme-aware settings using the app's color scheme
  * Designed for beautiful, readable diagrams with clear visual hierarchy
  */
-const initMermaid = (theme: Theme) => {
+const initMermaid = (mermaid: typeof mermaidType, theme: Theme) => {
 	const colors = theme.colors;
 
 	// Determine if this is a dark theme by checking background luminance
@@ -492,13 +506,16 @@ export function MermaidRenderer({ chart, theme, expandable = true }: MermaidRend
 			setError(null);
 			setSvgContent(null);
 
-			// Initialize mermaid with the app's theme colors (only when theme changes)
-			if (lastThemeId !== theme.name) {
-				initMermaid(theme);
-				lastThemeId = theme.name;
-			}
-
 			try {
+				const mermaid = await loadMermaid();
+				if (cancelled) return;
+
+				// Initialize mermaid with the app's theme colors (only when theme changes)
+				if (lastThemeId !== theme.name) {
+					initMermaid(mermaid, theme);
+					lastThemeId = theme.name;
+				}
+
 				// Pre-validate chart syntax before render to prevent DOM pollution.
 				// `prepareMermaidSource` repairs the grammar traps agents fall into
 				// (see mermaidSource / mermaidDiagramRepairs); the error branch

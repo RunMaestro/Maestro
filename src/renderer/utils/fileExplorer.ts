@@ -1,4 +1,5 @@
 import { isExpectedBridgeError } from '../../shared/bridgeError';
+import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	getAllFolderPaths as getAllFolderPathsShared,
 	walkTreePartitioned,
@@ -13,6 +14,7 @@ import {
 	ALWAYS_VISIBLE_MAX_ENTRIES,
 } from '../../shared/globUtils';
 import { logger } from './logger';
+import { isWebDesktop } from './runtimeContext';
 import type { Session } from '../types';
 
 /** Session fields that describe the in-memory file-tree scan, not the agent. */
@@ -255,6 +257,90 @@ export interface LocalFileTreeOptions {
 	 * "Load more" or `null` for unlimited ("Load all").
 	 */
 	alwaysVisibleMaxEntries?: number | null;
+	/** Skip the short-TTL web-desktop cache and force a fresh host scan (explicit refresh). */
+	bypassCache?: boolean;
+}
+
+const WEB_DIR_TREE_CACHE_TTL_MS = 30_000;
+const WEB_DIR_TREE_CACHE_MAX_ENTRIES = 8;
+// Trees above this entry count are held via WeakRef so they share across agents in the
+// same workspace while active, yet release immediately on GC once dehydrated out of MRU.
+const WEB_DIR_TREE_STRONG_MAX_FILES = 10_000;
+
+type DirTreeRawResult = Awaited<ReturnType<typeof window.maestro.fs.readDirTree>>;
+type DirTreeMeta = Omit<DirTreeRawResult, 'tree'>;
+interface WeakRefLike<T extends object> {
+	deref(): T | undefined;
+}
+type WeakRefCtor = new <T extends object>(target: T) => WeakRefLike<T>;
+type DirTreeCacheEntry = {
+	strong?: DirTreeRawResult;
+	// Reference `result.tree` (the array retained on `session.fileTree`), not the ephemeral wrapper.
+	weakTree?: WeakRefLike<DirTreeRawResult['tree']>;
+	meta?: DirTreeMeta;
+	expiresAt: number;
+};
+const webDirTreeCache = new Map<string, DirTreeCacheEntry>();
+const webDirTreeInFlight = new Map<string, Promise<DirTreeRawResult>>();
+
+function getWebDirTreeCacheKey(
+	dirPath: string,
+	maxDepth: number,
+	maxEntries: number,
+	localOptions?: LocalFileTreeOptions
+): string {
+	return canonicalJson([
+		dirPath,
+		Number.isFinite(maxDepth) ? maxDepth : null,
+		Number.isFinite(maxEntries) ? maxEntries : null,
+		localOptions?.ignorePatterns ?? null,
+		Boolean(localOptions?.honorGitignore),
+		localOptions?.expandedPaths ?? null,
+		localOptions?.alwaysVisibleMaxEntries !== undefined &&
+		Number.isFinite(localOptions.alwaysVisibleMaxEntries)
+			? localOptions.alwaysVisibleMaxEntries
+			: null,
+	]);
+}
+
+function readWebDirTreeCache(key: string, now: number): DirTreeRawResult | undefined {
+	const entry = webDirTreeCache.get(key);
+	if (!entry) return undefined;
+	if (entry.expiresAt <= now) {
+		webDirTreeCache.delete(key);
+		return undefined;
+	}
+	let result = entry.strong;
+	if (!result && entry.weakTree && entry.meta) {
+		const tree = entry.weakTree.deref();
+		if (tree) result = { ...entry.meta, tree };
+	}
+	if (!result) {
+		webDirTreeCache.delete(key);
+		return undefined;
+	}
+	webDirTreeCache.delete(key);
+	webDirTreeCache.set(key, entry);
+	return result;
+}
+
+function storeWebDirTreeCache(key: string, result: DirTreeRawResult): void {
+	webDirTreeCache.delete(key);
+	const expiresAt = Date.now() + WEB_DIR_TREE_CACHE_TTL_MS;
+	const WeakRefImpl = (globalThis as unknown as { WeakRef?: WeakRefCtor }).WeakRef;
+	let entry: DirTreeCacheEntry;
+	if (result.filesFound <= WEB_DIR_TREE_STRONG_MAX_FILES || typeof WeakRefImpl !== 'function') {
+		entry = { strong: result, expiresAt };
+	} else {
+		const { tree, ...meta } = result;
+		entry = { weakTree: new WeakRefImpl(tree), meta, expiresAt };
+	}
+	webDirTreeCache.set(key, entry);
+	while (webDirTreeCache.size > WEB_DIR_TREE_CACHE_MAX_ENTRIES) {
+		const oldest = webDirTreeCache.keys().next().value;
+		if (oldest === undefined) break;
+		webDirTreeCache.delete(oldest);
+	}
 }
 
 /** Find the node at a `/`-joined path relative to the tree root. */
@@ -354,7 +440,7 @@ export async function loadFileTree(
 	// a walk worth ~100ms of disk work stretched into minutes of spinner.
 	if (!isRemote) {
 		if (signal?.aborted) throw new FileTreeAbortError();
-		const result = await window.maestro.fs.readDirTree(dirPath, {
+		const readOptions = {
 			maxDepth,
 			maxEntries: Number.isFinite(maxEntries) ? maxEntries : undefined,
 			ignorePatterns: localOptions?.ignorePatterns,
@@ -363,7 +449,39 @@ export async function loadFileTree(
 			...(localOptions?.alwaysVisibleMaxEntries !== undefined
 				? { alwaysVisibleMaxEntries: localOptions.alwaysVisibleMaxEntries }
 				: {}),
-		});
+		};
+		let result: DirTreeRawResult;
+		if (isWebDesktop()) {
+			const cacheKey = getWebDirTreeCacheKey(dirPath, maxDepth, maxEntries, localOptions);
+			const cached = !localOptions?.bypassCache
+				? readWebDirTreeCache(cacheKey, Date.now())
+				: undefined;
+			if (cached) {
+				result = cached;
+			} else {
+				let req = !localOptions?.bypassCache ? webDirTreeInFlight.get(cacheKey) : undefined;
+				if (!req) {
+					const currentReq = window.maestro.fs
+						.readDirTree(dirPath, readOptions)
+						.then((fresh) => {
+							if (webDirTreeInFlight.get(cacheKey) === currentReq) {
+								storeWebDirTreeCache(cacheKey, fresh);
+							}
+							return fresh;
+						})
+						.finally(() => {
+							if (webDirTreeInFlight.get(cacheKey) === currentReq) {
+								webDirTreeInFlight.delete(cacheKey);
+							}
+						});
+					req = currentReq;
+					webDirTreeInFlight.set(cacheKey, currentReq);
+				}
+				result = await req;
+			}
+		} else {
+			result = await window.maestro.fs.readDirTree(dirPath, readOptions);
+		}
 		if (signal?.aborted) throw new FileTreeAbortError();
 		onProgress?.({
 			directoriesScanned: result.directoriesScanned,

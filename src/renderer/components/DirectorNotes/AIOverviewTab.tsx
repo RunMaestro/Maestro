@@ -25,6 +25,7 @@ import { useTocOverlay } from '../../hooks/ui/useTocOverlay';
 import { useSettings } from '../../hooks/settings/useSettings';
 import { generateTerminalProseStyles } from '../../utils/markdownConfig';
 import { safeClipboardWrite } from '../../utils/clipboard';
+import { copyTextWithFlash } from '../../utils/inlineCodeCopy';
 import { formatNumber } from '../../../shared/formatters';
 import {
 	isAutoSynopsisProvider,
@@ -720,7 +721,7 @@ export const AIOverviewTab = forwardRef<TabFocusHandle, AIOverviewTabProps>(func
 									<MarkdownRenderer
 										content={plainContent}
 										theme={theme}
-										onCopy={(text) => safeClipboardWrite(text)}
+										onCopy={copyTextWithFlash}
 										enableBionifyReadingMode={bionifyReadingMode}
 										chatMath
 										// Heading anchors for the table of contents' jump list.

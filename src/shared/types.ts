@@ -417,8 +417,8 @@ export interface SessionInfo {
 	/** Per-session SSH remote config - when enabled, CLI spawns via SSH. */
 	sessionSshRemoteConfig?: AgentSshRemoteConfig;
 	/**
-	 * Federation: set once this SSH agent was lifted onto its remote's host. The agent keeps every
-	 * tab and transcript, but its sends are refused with a pointer at `peer:agentId`. Read it
+	 * Federation: local pointer to an agent on a host. Station rows also carry their stable
+	 * SSH remote ID here. Read it
 	 * through `readLiftedTo()` / `liftedSendRefusal()` in `src/shared/maestro-lib/agents/lift-pointer.ts`.
 	 */
 	liftedTo?: LiftedToPointer;
@@ -1109,6 +1109,16 @@ export interface AgentError {
 	 * setting, NOT a raw attempt count.
 	 */
 	limitPausedAt?: number;
+
+	/**
+	 * Set when Maestro itself ended the turn because something outside the
+	 * provider cut it off. `'system-sleep'`: the turn's connection died while
+	 * the machine slept and it never resumed (see
+	 * `src/main/process-manager/wake-stall-guard.ts`). The work the turn already
+	 * did is still in the provider session, so a resend asks the agent to
+	 * continue rather than start over.
+	 */
+	interruption?: 'system-sleep';
 }
 
 /**

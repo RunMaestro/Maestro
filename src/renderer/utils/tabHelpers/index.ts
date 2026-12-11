@@ -25,6 +25,7 @@ import {
 } from '../../../shared/maestro-lib/store/tab-display';
 import { generateId } from '../ids';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { matchesNativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
 import { MAX_CLOSED_TAB_HISTORY } from '../../../shared/closedTabHistory';
 import { DEFAULT_TAB_DEFAULTS, turnEntryIdFor } from '../../../shared/maestro-lib/agents/rules';
 import type { MessagePin } from '../../../shared/messagePins';
@@ -937,7 +938,7 @@ export function resolveQueuedItemTarget(
 }
 
 /**
- * True while hosting is off and the agent still points at a Federation host (`liftedTo`). Its
+ * True while hosting is off and a legacy lifted agent waits to come home. Its
  * local queue holds: a turn spawned here would resume the provider session the host owns. The
  * come-home job (`src/main/federation/come-home.ts`) clears the pointer, and the queue drains then.
  * With hosting on, nothing is held: sends go to the host (`hostedTargetOf()`) as before. Same
@@ -950,12 +951,20 @@ export function isAwaitingComeHome(
 	hostingOn: boolean = useSettingsStore.getState().federationHostedAgents === true
 ): boolean {
 	if (hostingOn) return false;
-	return readLiftedTo(session.liftedTo) !== undefined;
+	const pointer = readLiftedTo(session.liftedTo);
+	return pointer !== undefined && !pointer.stationRemoteId;
+}
+
+/** Hold local queue items until the agent comes home or Federation is available again. */
+export function isQueueHeldByHosting(session: Pick<Session, 'liftedTo'>): boolean {
+	return (
+		useSettingsStore.getState().federationHostedAgents !== true &&
+		readLiftedTo(session.liftedTo) !== undefined
+	);
 }
 
 /**
- * True when the tab a queued item would run on is already mid-turn, or the agent is still moved
- * onto a host ({@link isAwaitingComeHome}).
+ * True when the tab a queued item would run on is already mid-turn or hosting holds its queue.
  *
  * The agent process is keyed per tab (`${sessionId}-ai-${tabId}`), so an agent can
  * read idle - or a parallel `-batch-` Auto Run task can exit - while that exact tab
@@ -970,7 +979,7 @@ export function isAwaitingComeHome(
  * item must not overtake it (U1).
  */
 export function isQueuedItemTargetBusy(session: Session, item: Pick<QueuedItem, 'tabId'>): boolean {
-	if (isAwaitingComeHome(session)) return true;
+	if (isQueueHeldByHosting(session)) return true;
 	const target = resolveQueuedItemTarget(session, item);
 	if (!target) return false;
 	if (hostedTabHoldsLine(session.id, target.tabId)) return true;
@@ -2212,12 +2221,16 @@ function restoreClosedAiTab(
 	unifiedIndex: number,
 	restoredTabId?: string
 ): ReopenUnifiedClosedTabResult {
+	const ownershipMatches = (tab: AITab) =>
+		(tab.nativeSessionBinding === undefined && tabToRestore.nativeSessionBinding === undefined) ||
+		matchesNativeSessionBinding(tab.nativeSessionBinding, tabToRestore.nativeSessionBinding);
 	// If this closed tab is still tracked as an orphan, restore the orphan
 	// (preserving its original ID so the still-running agent re-attaches)
 	// instead of creating a duplicate tab with a fresh ID.
 	const matchingOrphan = session.orphanedThinkingTabs?.find(
 		(t) =>
 			(!restoredTabId || t.id === restoredTabId) &&
+			ownershipMatches(t) &&
 			(t.id === tabToRestore.id ||
 				(t.agentSessionId !== null && t.agentSessionId === tabToRestore.agentSessionId))
 	);
@@ -2233,10 +2246,12 @@ function restoreClosedAiTab(
 		}
 	}
 
-	// Check for duplicate: does a tab with the same agentSessionId already exist?
+	// A native ID may be shared by conversations from different accounts or hosts.
 	if (restoredTabId || tabToRestore.agentSessionId !== null) {
 		const existingTab = session.aiTabs.find((tab) =>
-			restoredTabId ? tab.id === restoredTabId : tab.agentSessionId === tabToRestore.agentSessionId
+			restoredTabId
+				? tab.id === restoredTabId
+				: tab.agentSessionId === tabToRestore.agentSessionId && ownershipMatches(tab)
 		);
 
 		if (existingTab) {

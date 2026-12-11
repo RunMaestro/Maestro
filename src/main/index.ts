@@ -8,7 +8,7 @@ import {
 } from './ipc/handlers/persistence';
 import { transcriptMessagesToLogEntries, stripSynopsisTurns } from '../shared/transcriptMessages';
 import { canonicalJson } from '../shared/canonicalJson';
-import { realpathSync, lstatSync } from 'fs';
+import { realpathSync, lstatSync, existsSync } from 'fs';
 import { PluginAuthorityError } from './plugins/plugin-authority';
 import { PluginPrivateState } from './plugins/plugin-private-state';
 import { PluginTlsHost } from './plugins/plugin-tls';
@@ -55,7 +55,7 @@ import { readFile } from 'fs/promises';
 // which causes "Cannot read properties of undefined (reading 'getAppPath')" errors
 import { ProcessManager } from './process-manager';
 import { isRetiredOnRendererCrash } from './process-manager/utils/rendererCrashCleanup';
-import { WebServer } from './web-server';
+import type { WebServer } from './web-server';
 import { AgentDetector } from './agents';
 import { createAgentConfigLookup, customPathsFromAgentConfigs } from './agents/agent-config-lookup';
 import { shouldDropSentryEvent } from '../shared/sentryFilters';
@@ -68,7 +68,7 @@ import {
 	setGlobalShowHotkey,
 	disposeGlobalHotkey,
 } from './global-hotkey-manager';
-import { CueEngine } from './cue/cue-engine';
+import type { CueEngine } from './cue/cue-engine';
 import { CueEscalationGate } from './cue/policy/cue-escalation-gate';
 import {
 	createSettingsStorePresetAdapter,
@@ -81,10 +81,9 @@ import { createCueEngineLease } from './cue/cue-engine-lease';
 import { getCueSubscriptionTriggerStats } from './cue/cue-db';
 import { createCueSupervisorHooks } from './cue/cue-first-party';
 import { nativeCurrentTurns } from './pianola/current-turn';
-import { PianolaSupervisor } from './pianola/pianola-supervisor';
-import { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
+import type { PianolaSupervisor } from './pianola/pianola-supervisor';
+import type { PianolaRelearnScheduler } from './pianola/pianola-relearn-scheduler';
 import type { PianolaMemoryHost } from './pianola/memory-host';
-import { createPianolaLifecycle } from './pianola/pianola-lifecycle';
 import {
 	getComputerHistoryService,
 	createComputerHistorySupervisorHooks,
@@ -92,13 +91,34 @@ import {
 import { createComputerHistoryForApp } from './computer-history/bootstrap';
 import { getMaestroRunService } from './maestro-run';
 import { createMaestroRunForApp } from './maestro-run/bootstrap';
-import { createDataviewSupervisorHooks } from './dataview/dataview-service';
-import {
-	getPeerMirrorService,
-	noteHostedAgentsChanged,
-	onMirrorPush,
-	startFederationWhileHosting,
-} from './federation';
+// Dataview and Federation are lazy-loaded only when needed (both are off by
+// default, avoiding ~200ms of synchronous require() during startup).
+type FederationModule = typeof import('./federation');
+let federationModule: FederationModule | null = null;
+let mirrorPushWired = false;
+function loadFederation(): FederationModule {
+	if (!federationModule) {
+		federationModule = require('./federation') as FederationModule;
+	}
+	return federationModule;
+}
+function wireMirrorPushOnce(): void {
+	if (mirrorPushWired) return;
+	mirrorPushWired = true;
+	loadFederation().onMirrorPush(({ peerId, event }) => {
+		if (event.type === 'peer.state') {
+			noteHostConnection({
+				remoteId: event.peer.remoteId,
+				peerId: event.peer.peerId,
+				name: event.peer.name,
+				connection: event.peer.connection,
+				...(event.peer.error ? { error: event.peer.error } : {}),
+			});
+		} else if (event.type === 'peer.removed') {
+			forgetHostPeer(peerId);
+		}
+	});
+}
 import { hostingSettingOf, settleHostingAfterExternalChange } from './federation/hosting-gate';
 import { execFile } from 'child_process';
 import { PluginManager } from './plugins/plugin-manager';
@@ -138,7 +158,7 @@ import { setClaudeSessionOrigin } from './storage/claude-session-origins';
 import { getProviderProfileConfig } from '../shared/providerProfiles';
 import { getSessionStorage } from './agents';
 import { PluginEventBusImpl } from './plugins/plugin-event-bus';
-import { createEgressGuard } from './plugins/net-egress-guard';
+import type { EgressGuard } from './plugins/net-egress-guard';
 // [UiCommandeer] WS-ui-command host bridge (see runUiCommand wiring below).
 import { createRunUiCommand } from './plugins/run-ui-command';
 import {
@@ -174,12 +194,12 @@ import {
 	type ConsentOffer,
 	type OpenedConsentWindow,
 } from './plugins/consent-window';
-import { configureCueTelemetry } from './cue/cue-telemetry';
 import { executeCuePrompt, stopCueRun } from './cue/cue-executor';
 import { beginCueRunCapture, recordCommandLineRuns } from './cot-export/runtime';
 import { executeCueShell } from './cue/cue-shell-executor';
 import { executeCueCli, resolveMaestroCliScriptPath } from './cue/cue-cli-executor';
-import { spawnAgent } from '../cli/services/agent-spawner';
+// `spawnAgent` is lazy-loaded inside the plugin headless-agent callback so
+// native agent SDKs (~210ms / 18MB) are not loaded on normal desktop startup.
 import { prepareMaestroSystemPromptCli } from '../cli/services/system-prompt';
 import { getSessionIdsBusyWithCli } from '../shared/cli-activity';
 import { isAgentBusy } from './utils/agent-busy';
@@ -276,8 +296,6 @@ import { CONCERTO_HTML_SCHEME } from '../shared/concerto-html';
 import { createConcertoHtmlResponse } from './concerto-html';
 import { MEDIA_SCHEME } from '../shared/mediaTypes';
 import { handleMediaStreamRequest } from './media/media-stream';
-import { closeAllParquetFiles } from './parquet/parquet-file';
-import { closeAllSqliteDatabases } from './sqlite/sqlite-database';
 import { DEMO_MODE, DEMO_DATA_PATH, DEMO_SHOW_INACTIVE, resolveSharedDataPath } from './constants';
 // initAutoUpdater is now used by window-manager.ts (Phase 4 refactoring)
 import { checkWslEnvironment } from './utils/wslDetector';
@@ -289,7 +307,11 @@ import { wireProcessListeners } from './process-listeners-wiring';
 import { createSafeSend, isWebContentsAvailable } from './utils/safe-send';
 import { capabilitySnapshots, createSnapshotBroadcaster } from './agents/capability-snapshot';
 import { discoverAgentModels, setModelsRefreshedBroadcaster } from './agents/model-discovery';
-import { createWebServerFactory } from './web-server/web-server-factory';
+import type {
+	createWebServerFactory,
+	WebServerFactoryDependencies,
+} from './web-server/web-server-factory';
+import { getLiveModeController } from './web-server/live-mode';
 import { registerBrowserRelayHandlers } from './browser/browser-relay';
 import { isHostBrowserPageWindow } from './browser/browser-pages';
 import type { DebugPackageDependencies } from './debug-package';
@@ -327,12 +349,13 @@ import type { WindowState as SharedWindowState } from '../shared/window-types';
 import { setupAgentRunCapture } from './agent-run/setup-capture-listener';
 import { setAgentRunSink } from './agent-run/broadcast';
 import { configureSshReachability, forgetHostPeer, noteHostConnection } from './ssh-reachability';
-import { HOSTED_AGENTS_SETTING, readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
+import { readLiftedTo } from '../shared/maestro-lib/agents/lift-pointer';
 import { sshRemoteManager } from './ssh-remote-manager';
 import { startAgentRunStoreWatcher } from './agent-run/store-watcher';
 import { setupAgentRunRecovery } from './agent-run/setup-recovery';
 import { createTimeZoneWatcher } from './utils/timezone-watcher';
 import { noteSystemSuspend, noteSystemResume } from './utils/sleep-tracker';
+import { createWakeStallGuard } from './process-manager/wake-stall-guard';
 import { clearGhCache } from './utils/cliDetection';
 import { WakaTimeManager } from './wakatime-manager';
 import { setWakaTimeManager } from './wakatime-instance';
@@ -678,13 +701,25 @@ const { getAgentConfigForAgent, getCustomEnvVarsForAgent } =
 // See src/main/history-manager.ts for details.
 
 let mainWindow: BrowserWindow | null = null;
+let cancelDeferredStartup: (() => void) | null = null;
+let deferredProbeTimer: NodeJS.Timeout | null = null;
 let processManager: ProcessManager | null = null;
 let webServer: WebServer | null = null;
 let agentDetector: AgentDetector | null = null;
 let cueEngine: CueEngine | null = null;
+let ensureCueEngineFactory: (() => CueEngine) | null = null;
+function getOrCreateCueEngine(): CueEngine | null {
+	if (cueEngine) return cueEngine;
+	if (ensureCueEngineFactory) {
+		cueEngine = ensureCueEngineFactory();
+		return cueEngine;
+	}
+	return null;
+}
 let pianolaSupervisor: PianolaSupervisor | null = null;
 let pianolaRelearnScheduler: PianolaRelearnScheduler | null = null;
 let pianolaMemoryHost: PianolaMemoryHost | null = null;
+let ensurePianolaLifecycle: (() => void) | null = null;
 let pluginManager: PluginManager | null = null;
 let pluginStartupToken: object = {};
 let pluginScheduler: PluginSchedulerHost | null = null;
@@ -722,11 +757,16 @@ setModelsRefreshedBroadcaster(safeSend);
  * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent, with
  * hosted agents on). The one predicate the host outage and the mirror's redial pace both read.
  */
-const hostsAgentsOn = (peerId: string): boolean => {
+const hostsAgentsOn = (peerId: string, remoteId: string): boolean => {
 	// The Federation gate's own rule: on only with the default-off migration's marker written.
 	if (!hostingSettingOf(store).isOn()) return false;
 	const sessions = sessionsStore.get('sessions', []) as Array<{ liftedTo?: unknown }>;
-	return sessions.some((session) => readLiftedTo(session?.liftedTo)?.peer === peerId);
+	return sessions.some((session) => {
+		const pointer = readLiftedTo(session?.liftedTo);
+		return pointer?.stationRemoteId
+			? pointer.stationRemoteId === remoteId
+			: pointer?.peer === peerId;
+	});
 };
 
 // One dialog per unreachable SSH remote, in every window and web client, fed by
@@ -735,27 +775,15 @@ configureSshReachability({
 	resolveRemote: getSshRemoteById,
 	probe: (remote) => sshRemoteManager.probeReachability(remote),
 	emit: (event) => safeSend('ssh-remote:reachability', event),
-	hasLiveTransport: (remoteId) => getPeerMirrorService()?.isRemoteConnected(remoteId) ?? false,
+	hasLiveTransport: (remoteId) =>
+		federationModule?.getPeerMirrorService()?.isRemoteConnected(remoteId) ?? false,
 	// A hosted agent's host that stops answering is an outage of its remote, told through the
 	// same dialog. Only a host one of this machine's agents runs on counts.
 	hostsAgents: hostsAgentsOn,
 	reconnectHost: async (remoteId) => {
-		const result = await getPeerMirrorService()?.reconnectRemote(remoteId);
+		const result = await federationModule?.getPeerMirrorService()?.reconnectRemote(remoteId);
 		return result?.ok ?? false;
 	},
-});
-onMirrorPush(({ peerId, event }) => {
-	if (event.type === 'peer.state') {
-		noteHostConnection({
-			remoteId: event.peer.remoteId,
-			peerId: event.peer.peerId,
-			name: event.peer.name,
-			connection: event.peer.connection,
-			...(event.peer.error ? { error: event.peer.error } : {}),
-		});
-	} else if (event.type === 'peer.removed') {
-		forgetHostPeer(peerId);
-	}
 });
 
 // Create CLI activity watcher with dependency injection (Phase 4 refactoring)
@@ -916,7 +944,11 @@ registerCadenzaIpcHandlers({ getMainWindow: () => mainWindow, settingsStore: sto
 // (Stopping the community-plugin runtime when `plugins` turns off is the
 // plugins hook of the Encore lifecycle below.)
 store.onDidChange('encoreFeatures', (encoreFeatures) => {
-	nativeCurrentTurns.setEnabled(resolveEncoreFeatures(encoreFeatures).pianola);
+	const resolvedEncore = resolveEncoreFeatures(encoreFeatures);
+	nativeCurrentTurns.setEnabled(resolvedEncore.pianola);
+	if (resolvedEncore.pianola) {
+		ensurePianolaLifecycle?.();
+	}
 	pianolaMemoryHost?.reconcile();
 	if (!resolveEncoreFeatures(encoreFeatures).concerto) closeCadenzaHudWindow();
 	// A switched-off Throughput Gauge leaves no widget window behind.
@@ -1053,8 +1085,9 @@ function closeFloatingWidgetWindows(): void {
 const CUE_DISABLED_MESSAGE =
 	'Maestro Cue is turned off. Run `maestro-cli encore enable cue` first.';
 
-// Create web server factory with dependency injection (Phase 2 refactoring)
-const createWebServer = createWebServerFactory({
+// Lazy web-server factory: keeps WebServer + Fastify + Ajv + Pino off cold boot
+// until ensureCliServer / live-mode actually creates the server after renderer load.
+const webServerFactoryDeps: WebServerFactoryDependencies = {
 	releaseQueueItem: (...args) => {
 		if (!releaseQueueItemInPersistence)
 			return Promise.reject(new Error('DispatchQueueDrainUnavailable'));
@@ -1071,7 +1104,7 @@ const createWebServer = createWebServerFactory({
 	getWindowForSession: resolveWindowForSession,
 	deliverCadenza,
 	getProcessManager: () => processManager,
-	getCueEngine: () => cueEngine,
+	getCueEngine: () => getOrCreateCueEngine(),
 	// Cue writes refuse while Maestro Cue is off (the IPC handlers do the same),
 	// so `maestro-cli cue trigger|enable|disable` cannot act on a disabled
 	// feature. The web handler reports the thrown message to the caller.
@@ -1122,7 +1155,17 @@ const createWebServer = createWebServerFactory({
 			return { success: false, error: message };
 		}
 	},
-});
+};
+
+let _createWebServer: ReturnType<typeof createWebServerFactory> | null = null;
+const createWebServer: ReturnType<typeof createWebServerFactory> = (options) => {
+	if (!_createWebServer) {
+		const { createWebServerFactory: loadWebServerFactory } =
+			require('./web-server/web-server-factory') as typeof import('./web-server/web-server-factory');
+		_createWebServer = loadWebServerFactory(webServerFactoryDeps);
+	}
+	return _createWebServer(options);
+};
 
 // createWindow is now handled by windowManager (Phase 4 refactoring)
 // The window manager creates and configures the BrowserWindow with:
@@ -1501,9 +1544,8 @@ app
 
 		// Bring up the CLI server and publish the discovery file as early as
 		// possible. Done here (before initializePrompts / Cue / history / etc.)
-		// so an unhandled error later in startup can't silently leave maestro-cli
-		// without a discovery file - the symptom that previously forced users to
-		// toggle Live Mode on/off to coax the file into existence.
+		// Deferred until after restoreWindows() so Fastify/WebServer startup never
+		// blocks opening the main window.
 		const cliServerDeps = {
 			getWebServer: () => webServer,
 			setWebServer: (server: WebServer | null) => {
@@ -1512,7 +1554,6 @@ app
 			createWebServer,
 			settingsStore: store,
 		};
-		await ensureCliServer(cliServerDeps);
 
 		// dispatch --notify-on-complete. Wired here because it needs the same
 		// web-server handle the CLI round-trips through: the callback is
@@ -1560,12 +1601,6 @@ app
 				warn: (msg, context) => logger.warn(msg, context ?? 'DispatchCallback'),
 			},
 		});
-
-		// Defense in depth: if the initial attempt silently dropped the
-		// discovery file (or any later code deletes / clobbers it), the
-		// watchdog republishes within seconds so maestro-cli works without
-		// the user having to toggle Live Mode to coax it back.
-		startCliDiscoveryWatchdog(cliServerDeps);
 
 		// Initialize core prompts from disk (must happen before features that use them).
 		// A customizations file that is not valid JSON never reaches the catch below: the prompt
@@ -1636,60 +1671,24 @@ app
 			logger.info(`Loaded custom agent paths: ${JSON.stringify(customPaths)}`, 'Startup');
 		}
 
-		// Fire-and-forget: sample `maestro-p --status` for every CLAUDE_CONFIG_DIR
-		// account referenced by a recent Batch Mode-enabled Claude session so the
-		// context-window popover has fresh quota data on first turn. Failures here
-		// are non-fatal - the spawner's resolver tolerates a null snapshot by
-		// defaulting to interactive, and the next sampler refresh will repopulate.
-		const startupUsageSampling = runStartupUsageSampling({
-			sessionsStore,
-			agentConfigsStore,
-			settingsStore: store,
-			agentDetector,
-		}).catch((err: unknown) => {
-			logger.warn('Startup Claude usage sampling failed', 'Startup', {
-				error: err instanceof Error ? err.message : String(err),
-			});
-		});
-
-		// Background quota refresh: drives the Usage Dashboard's per-provider
-		// "Auto refresh" cadence from the main process so it keeps sampling even
-		// when the dashboard is closed (the old renderer setInterval died on
-		// unmount). Reads the persisted `usageRefreshIntervals` map and re-arms on
-		// change. Idempotent; arms nothing until the user picks an interval.
+		// Background quota refresh, canary, and harness rules: construct handles now
+		// so IPC/settings callbacks work immediately, but defer spawning external
+		// provider CLIs (maestro-p / claude / codex) until after the window is up
+		// and interactive so startup does not burn hundreds of MB of RAM and CPU.
 		usageRefreshScheduler = new UsageRefreshScheduler({
 			sessionsStore,
 			agentConfigsStore,
 			settingsStore: store,
 			agentDetector,
 		});
-		// L5 usage-stats lift: the sampling loop is the feature's supervised
-		// `stats.sampler` background service - don't arm it when the user has
-		// disabled the Usage & Stats tile (resolveEncoreFeatures supplies the
-		// default-ON value when the flag map was never persisted main-side). A
-		// later flag change starts or stops it through the Encore lifecycle.
-		if (isEncoreFeatureEnabled(store, 'usageStats')) {
-			usageRefreshScheduler.start();
-		}
-
-		// One real maestro-p turn after every Claude Code (or Maestro) update, so a
-		// release that breaks TUI-mode agents is known the morning it lands. See
-		// claude-tui-canary.ts. It runs only on an account with an authenticated
-		// usage snapshot, so it stays idle for anyone not on the TUI token source.
 		claudeTuiCanary = new ClaudeTuiCanary({
 			agentDetector,
 			maestroVersion: app.getVersion(),
 			notifyToast: (toast) => safeSend('remote:notifyToast', toast),
-			// A canary failure may be a new Claude Code dialog: check for a fix now.
 			onFailure: () => void harnessRulesService?.check('canary'),
 		});
 		setClaudeTuiCanary(claudeTuiCanary);
-		claudeTuiCanary.start();
 
-		// Signed Claude TUI dialog fixes from runmaestro.ai (harness-rules-service.ts).
-		// The handoff names the stored pack on every maestro-p spawn; the service
-		// keeps it current, and makes no network call while the setting is off or
-		// no Claude Code agent runs in TUI mode.
 		const harnessRulesDir = path.join(app.getPath('userData'), HARNESS_RULES_DIR_NAME);
 		setHarnessRulesDir(harnessRulesDir);
 		harnessRulesService = new HarnessRulesService({
@@ -1704,27 +1703,48 @@ app
 			},
 		});
 		setHarnessRulesService(harnessRulesService);
-		harnessRulesService.start();
 		store.onDidChange(HARNESS_RULE_UPDATES_SETTING, () => harnessRulesService?.applySetting());
 		sessionsStore.onDidChange('sessions', () => harnessRulesService?.noteAgentsChanged());
 
-		// Warm any provider the strict startup pass left cold (no auto-refresh
-		// interval picked, no eligible recent maestro-p session, Codex not sampled
-		// on boot at all). Runs after that pass settles so the two can't spawn
-		// `maestro-p --status` for the same account at once, and no-ops when the
-		// snapshots already hold renderable data. This is what makes the Usage
-		// Dashboard's Anthropic / OpenAI tabs show up on the first open instead of
-		// only after a close-and-reopen. Skipped while Usage & Stats is off: the
-		// warm-up spawns the same quota probes the sampler does.
-		void startupUsageSampling
-			.then(() => {
-				if (isEncoreFeatureEnabled(store, 'usageStats')) return usageRefreshScheduler?.warmUp();
-			})
-			.catch((err: unknown) => {
-				logger.warn('Provider quota warm-up failed', 'Startup', {
+		const startDeferredProviderProbes = () => {
+			deferredProbeTimer = null;
+			if (quitHandler?.isQuitConfirmed()) return;
+			if (isEncoreFeatureEnabled(store, 'usageStats')) {
+				usageRefreshScheduler?.start();
+			}
+			claudeTuiCanary?.start();
+			harnessRulesService?.start();
+
+			const startupUsageSampling = runStartupUsageSampling({
+				sessionsStore,
+				agentConfigsStore,
+				settingsStore: store,
+				agentDetector: agentDetector!,
+			}).catch((err: unknown) => {
+				logger.warn('Startup Claude usage sampling failed', 'Startup', {
 					error: err instanceof Error ? err.message : String(err),
 				});
 			});
+
+			void startupUsageSampling
+				.then(() => {
+					if (quitHandler?.isQuitConfirmed()) return;
+					if (isEncoreFeatureEnabled(store, 'usageStats')) return usageRefreshScheduler?.warmUp();
+				})
+				.catch((err: unknown) => {
+					logger.warn('Provider quota warm-up failed', 'Startup', {
+						error: err instanceof Error ? err.message : String(err),
+					});
+				});
+		};
+		deferredProbeTimer = setTimeout(startDeferredProviderProbes, 8_000);
+		deferredProbeTimer.unref?.();
+		app.once('will-quit', () => {
+			if (deferredProbeTimer) {
+				clearTimeout(deferredProbeTimer);
+				deferredProbeTimer = null;
+			}
+		});
 
 		// SusFactor blocks are raised deep in the GitHub poll path, which has no
 		// BrowserWindow in scope. Register the emitter here (the one place that
@@ -1882,128 +1902,146 @@ app
 		});
 		setActiveCueEscalationGate(desktopCueEscalationGate);
 
-		cueEngine = new CueEngine({
-			escalationGate: desktopCueEscalationGate,
-			hasStoredSession: (id) => {
-				const stored = getSessionsStore().get('sessions', []);
-				return !Array.isArray(stored) || stored.some((session) => session.id === id);
-			},
-			getSessions: () => {
-				// Live agents only: a dormant Pianola (flag off) is never watched.
-				const stored = getLiveSessions();
-				const remotes = (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[];
-				// Translate explicitly mounted remotes; sessions without a host mount keep
-				// the exact project root Cue used before host-mount support.
-				return stored.flatMap((s: any) => {
-					const projectRoot = hostVisibleProjectRoot(s, remotes, os.homedir());
-					if (!projectRoot) return [];
-					return [
-						{
-							id: s.id,
-							name: s.name,
-							toolType: s.toolType,
-							cwd: s.cwd || s.projectRoot || s.fullPath || os.homedir(),
-							projectRoot,
-						},
-					];
-				});
-			},
-			onCueRun: (params) => executeCueRunAction(cueRunDeps, params),
-			onStopCueRun: (runId) => cueRunDeps.stopCueRun(runId),
-			onLog: (_level, message, data) => {
-				logger.cue(message, 'Cue', data);
-				const payload = data as import('../shared/cue-log-types').CueLogPayload | undefined;
-				if (payload?.type === 'triggerHealthWarning') {
-					const now = Date.now();
-					for (const [id, at] of cueHealthToastAt) {
-						if (now - at >= 5 * DURATION_MS.minute) cueHealthToastAt.delete(id);
+		ensureCueEngineFactory = () => {
+			const { CueEngine: CueEngineCtor } =
+				require('./cue/cue-engine') as typeof import('./cue/cue-engine');
+			return new CueEngineCtor({
+				escalationGate: desktopCueEscalationGate,
+				hasStoredSession: (id) => {
+					const stored = getSessionsStore().get('sessions', []);
+					return !Array.isArray(stored) || stored.some((session) => session.id === id);
+				},
+				getSessions: () => {
+					// Live agents only: a dormant Pianola (flag off) is never watched.
+					const stored = getLiveSessions();
+					const remotes = (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[];
+					// Translate explicitly mounted remotes; sessions without a host mount keep
+					// the exact project root Cue used before host-mount support.
+					return stored.flatMap((s: any) => {
+						const projectRoot = hostVisibleProjectRoot(s, remotes, os.homedir());
+						if (!projectRoot) return [];
+						return [
+							{
+								id: s.id,
+								name: s.name,
+								toolType: s.toolType,
+								cwd: s.cwd || s.projectRoot || s.fullPath || os.homedir(),
+								projectRoot,
+							},
+						];
+					});
+				},
+				onCueRun: (params) => executeCueRunAction(cueRunDeps, params),
+				onStopCueRun: (runId) => cueRunDeps.stopCueRun(runId),
+				onLog: (_level, message, data) => {
+					logger.cue(message, 'Cue', data);
+					const payload = data as import('../shared/cue-log-types').CueLogPayload | undefined;
+					if (payload?.type === 'triggerHealthWarning') {
+						const now = Date.now();
+						for (const [id, at] of cueHealthToastAt) {
+							if (now - at >= 5 * DURATION_MS.minute) cueHealthToastAt.delete(id);
+						}
+						// Reach the always-mounted toast channel, even with Cue closed.
+						// Log every warning, but coalesce sticky notices per agent for 5m.
+						if (!cueHealthToastAt.has(payload.sessionId)) {
+							const delivered = emitCueNotifyToast(mainWindow, {
+								agentId: payload.sessionId,
+								title: 'Cue trigger health',
+								message: payload.message,
+								sticky: true,
+								color: 'orange',
+							});
+							if (delivered) cueHealthToastAt.set(payload.sessionId, now);
+						}
 					}
-					// Reach the always-mounted toast channel, even with Cue closed.
-					// Log every warning, but coalesce sticky notices per agent for 5m.
-					if (!cueHealthToastAt.has(payload.sessionId)) {
-						const delivered = emitCueNotifyToast(mainWindow, {
-							agentId: payload.sessionId,
-							title: 'Cue trigger health',
-							message: payload.message,
-							sticky: true,
-							color: 'orange',
-						});
-						if (delivered) cueHealthToastAt.set(payload.sessionId, now);
+					// A subscription failing N runs in a row. The engine emits this at
+					// most twice per streak, so no coalescing is needed here. Same
+					// always-mounted channel, so it lands with the Cue modal closed.
+					const streakToast = failureStreakToast(payload);
+					if (streakToast) emitCueNotifyToast(mainWindow, streakToast);
+					// Push activity updates to renderer (and web-desktop bridge clients)
+					if (data) {
+						safeSend('cue:activityUpdate', data);
 					}
-				}
-				// A subscription failing N runs in a row. The engine emits this at
-				// most twice per streak, so no coalescing is needed here. Same
-				// always-mounted channel, so it lands with the Cue modal closed.
-				const streakToast = failureStreakToast(payload);
-				if (streakToast) emitCueNotifyToast(mainWindow, streakToast);
-				// Push activity updates to renderer (and web-desktop bridge clients)
-				if (data) {
-					safeSend('cue:activityUpdate', data);
-				}
-			},
-			onPreventSleep: (reason) => powerManager.addBlockReason(reason),
-			onAllowSleep: (reason) => powerManager.removeBlockReason(reason),
-			// Phase 01 - gate cue_events stats lineage writes on the
-			// `encoreFeatures.usageStats` flag. Read on every record so toggling
-			// the Encore flag at runtime takes effect without an app restart.
-			// Surface `cue.fired` to subscribed plugins (events:subscribe). Type
-			// only - NEVER prompt text. Null-safe; no-op when plugins are disabled.
-			onTriggerFired: (cueType) =>
-				pluginEventBus?.emit({
-					topic: 'cue.fired',
-					at: new Date().toISOString(),
-					payload: { cueType },
+				},
+				onPreventSleep: (reason) => powerManager.addBlockReason(reason),
+				onAllowSleep: (reason) => powerManager.removeBlockReason(reason),
+				// Phase 01 - gate cue_events stats lineage writes on the
+				// `encoreFeatures.usageStats` flag. Read on every record so toggling
+				// the Encore flag at runtime takes effect without an app restart.
+				// Surface `cue.fired` to subscribed plugins (events:subscribe). Type
+				// only - NEVER prompt text. Null-safe; no-op when plugins are disabled.
+				onTriggerFired: (cueType) =>
+					pluginEventBus?.emit({
+						topic: 'cue.fired',
+						at: new Date().toISOString(),
+						payload: { cueType },
+					}),
+				// Surface Cue run lifecycle (`cue.runStarted` / `cue.runFinished`) to
+				// subscribed plugins (events:subscribe). Metadata-only; null-safe.
+				emitPluginEvent: (event) => pluginEventBus?.emit(event),
+				getUsageStatsEnabled: () => resolveEncoreFeatures(store.get('encoreFeatures')).usageStats,
+				// How far back the engine-start prune keeps cue_events. Read on every
+				// start (not captured once) so changing the setting takes effect the
+				// next time Cue is enabled, without an app restart.
+				getCueHistoryRetentionDays: () =>
+					store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
+				// One engine per data directory. The lease lives beside cue.db;
+				// `ownsDataDirectory` is only consulted when `probeProcess` is
+				// inconclusive (`'unknown'`), since `dev:prod-data` shares the
+				// directory without holding Electron's single-instance lock.
+				engineLease: createCueEngineLease({
+					lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
+					version: app.getVersion(),
+					ownsDataDirectory: () => app.hasSingleInstanceLock(),
 				}),
-			// Surface Cue run lifecycle (`cue.runStarted` / `cue.runFinished`) to
-			// subscribed plugins (events:subscribe). Metadata-only; null-safe.
-			emitPluginEvent: (event) => pluginEventBus?.emit(event),
-			getUsageStatsEnabled: () => resolveEncoreFeatures(store.get('encoreFeatures')).usageStats,
-			// How far back the engine-start prune keeps cue_events. Read on every
-			// start (not captured once) so changing the setting takes effect the
-			// next time Cue is enabled, without an app restart.
-			getCueHistoryRetentionDays: () =>
-				store.get('cueHistoryRetentionDays', DEFAULT_CUE_HISTORY_RETENTION_DAYS),
-			// One engine per data directory. The lease lives beside cue.db;
-			// `ownsDataDirectory` is only consulted when `probeProcess` is
-			// inconclusive (`'unknown'`), since `dev:prod-data` shares the
-			// directory without holding Electron's single-instance lock.
-			engineLease: createCueEngineLease({
-				lockPath: path.join(app.getPath('userData'), 'cue-engine.lock'),
-				version: app.getVersion(),
-				ownsDataDirectory: () => app.hasSingleInstanceLock(),
-			}),
-		});
+			});
+		};
 
 		// Configure Cue telemetry submitter. Reads installationId / encore flags
 		// on every event so toggling Cue or usageStats at runtime takes effect
 		// without an app restart. Same predicate as cue-stats.ts:isCueStatsEnabled
 		// - both flags required.
-		configureCueTelemetry({
-			getInstallationId: () => store.get('installationId') as string | null,
-			getAppVersion: () => app.getVersion(),
-			getPlatform: () => process.platform,
-			isEncoreEnabled: () => {
-				const ef = resolveEncoreFeatures(store.get('encoreFeatures'));
-				return ef.maestroCue && ef.usageStats;
-			},
-		});
+		// Lazy-load Cue telemetry config only when needed (keeps startup graph slim).
+		void import('./cue/cue-telemetry')
+			.then(({ configureCueTelemetry }) => {
+				configureCueTelemetry({
+					getInstallationId: () => store.get('installationId') as string | null,
+					getAppVersion: () => app.getVersion(),
+					getPlatform: () => process.platform,
+					isEncoreEnabled: () => {
+						const ef = resolveEncoreFeatures(store.get('encoreFeatures'));
+						return ef.maestroCue && ef.usageStats;
+					},
+				});
+			})
+			.catch((error) => {
+				logger.warn(`Failed to configure Cue telemetry: ${error}`, 'Startup');
+			});
 
-		// Initialize the Pianola supervised daemon and its scheduled re-learn job.
-		// See src/main/pianola/pianola-lifecycle.ts for what each one does.
-		const pianolaLifecycle = createPianolaLifecycle({
-			settingsStore: store,
-			sessionsStore,
-			agentConfigsStore,
-			agentDetector,
-			logger,
-		});
-		pianolaSupervisor = pianolaLifecycle.supervisor;
-		pianolaRelearnScheduler = pianolaLifecycle.relearnScheduler;
-		pianolaMemoryHost = pianolaLifecycle.memoryHost;
+		// Lazy-initialize the Pianola supervised daemon and its scheduled re-learn
+		// job only when the Pianola Encore feature is actually enabled.
+		const pianolaAgentDetector = agentDetector;
+		ensurePianolaLifecycle = () => {
+			if (pianolaSupervisor) return;
+			const { createPianolaLifecycle } =
+				require('./pianola/pianola-lifecycle') as typeof import('./pianola/pianola-lifecycle');
+			const pianolaLifecycle = createPianolaLifecycle({
+				settingsStore: store,
+				sessionsStore,
+				agentConfigsStore,
+				agentDetector: pianolaAgentDetector,
+				logger,
+			});
+			pianolaSupervisor = pianolaLifecycle.supervisor;
+			pianolaRelearnScheduler = pianolaLifecycle.relearnScheduler;
+			pianolaMemoryHost = pianolaLifecycle.memoryHost;
+		};
 		// Resume a configured durable queue at boot without waiting for the Memory UI.
 		if (resolveEncoreFeatures(store.get('encoreFeatures')).pianola) {
+			ensurePianolaLifecycle();
 			void pianolaMemoryHost
-				.request({ action: 'status' })
+				?.request({ action: 'status' })
 				.catch((error) => logger.error(`Pianola memory failed to resume: ${error}`, 'Startup'));
 		}
 
@@ -2212,6 +2250,7 @@ app
 			// = no targets file write, no fs.watch, no timer, no child process.
 			pianola: {
 				reconcile: () => {
+					ensurePianolaLifecycle?.();
 					// start() is a no-op once watching; reconcile() settles children.
 					pianolaSupervisor?.start();
 					pianolaSupervisor?.reconcile();
@@ -2226,8 +2265,12 @@ app
 				},
 			},
 			// [L3MaestroCue] cue engine lifecycle: reconcile (re)starts when the
-			// flag+grants hold; stopAll halts every watcher/poller/heartbeat.
-			maestroCue: createCueSupervisorHooks(() => cueEngine),
+			// flag+grants hold; stopAll halts every watcher/poller/heartbeat without
+			// constructing a CueEngine when none exists yet.
+			maestroCue: createCueSupervisorHooks(
+				() => getOrCreateCueEngine(),
+				() => cueEngine
+			),
 			// L5 usage-stats: `stats.sampler` - the background provider-quota
 			// sampling loop (UsageRefreshScheduler). Marketplace disable/revoke
 			// stops the timers; enable re-arms from the persisted intervals
@@ -2242,7 +2285,23 @@ app
 			computerHistory: createComputerHistorySupervisorHooks(() => getComputerHistoryService()),
 			// Dataview: `dataview.index` - every open vault index with its watcher
 			// or poller and idle timer. Indexes open on demand; off disposes them.
-			dataview: createDataviewSupervisorHooks(),
+			dataview: (() => {
+				let hooks: ReturnType<
+					typeof import('./dataview/dataview-service').createDataviewSupervisorHooks
+				> | null = null;
+				const ensure = () => {
+					if (!hooks) {
+						const mod =
+							require('./dataview/dataview-service') as typeof import('./dataview/dataview-service');
+						hooks = mod.createDataviewSupervisorHooks();
+					}
+					return hooks;
+				};
+				return {
+					reconcile: () => ensure().reconcile(),
+					stopAll: () => hooks?.stopAll(),
+				};
+			})(),
 			// MaestroRun: no long-running service, only the bounded poll that
 			// watches for the Full Disk Access grant. Disable/revoke stops it.
 			maestroRun: {
@@ -2436,14 +2495,32 @@ app
 			};
 			agentSessionOriginsStore.set('origins', origins);
 		};
-		const pluginEgressGuard = createEgressGuard({
-			// The app's own web/CLI server. Loopback + RFC1918 are already blocked by
-			// IP classification; this is belt-and-suspenders for a public-bind setup.
-			blockedPorts: () => {
-				const p = webServer?.getPort();
-				return typeof p === 'number' && p > 0 ? [p] : [];
+		// Lazy-load net-egress-guard (and Node's dns module) only when a plugin
+		// actually performs an outbound network request.
+		let resolvedPluginEgressGuard: EgressGuard | null = null;
+		const getPluginEgressGuard = (): EgressGuard => {
+			if (!resolvedPluginEgressGuard) {
+				const { createEgressGuard } =
+					require('./plugins/net-egress-guard') as typeof import('./plugins/net-egress-guard');
+				resolvedPluginEgressGuard = createEgressGuard({
+					// The app's own web/CLI server. Loopback + RFC1918 are already blocked by
+					// IP classification; this is belt-and-suspenders for a public-bind setup.
+					blockedPorts: () => {
+						const p = webServer?.getPort();
+						return typeof p === 'number' && p > 0 ? [p] : [];
+					},
+				});
+			}
+			return resolvedPluginEgressGuard;
+		};
+		const pluginEgressGuard: EgressGuard = {
+			assertUrlAllowed: (url) => getPluginEgressGuard().assertUrlAllowed(url),
+			lookup: (hostname, options, callback) =>
+				getPluginEgressGuard().lookup(hostname, options, callback),
+			get dispatcher() {
+				return getPluginEgressGuard().dispatcher;
 			},
-		});
+		};
 
 		// net:connect host sink. The SINK owns the raw ws.WebSocket objects; the
 		// handler (plugin-host-handlers) owns the socketId -> {pluginId,url} map it
@@ -3012,7 +3089,11 @@ app
 			getAgentConfig: getAgentConfigForAgent,
 			getGlobalEnvVars: () => store.get('shellEnvVars', {}),
 			hasPluginTools: () => (pluginManager?.getContributions().tools.length ?? 0) > 0,
-			spawn: spawnAgent,
+			spawn: (...args) => {
+				const mod =
+					require('../cli/services/agent-spawner') as typeof import('../cli/services/agent-spawner');
+				return mod.spawnAgent(...args);
+			},
 			recordRelayOrigin: markRelaySession,
 			prepareSystemPrompt: prepareMaestroSystemPromptCli,
 			issueRunToken: (agentId, ttlMs, receiptToolId, unattended) =>
@@ -3075,9 +3156,17 @@ app
 				return transcriptMessagesToLogEntries(stripSynopsisTurns(transcript.messages));
 			},
 		});
-		await relayConversations
-			.reconcileInterrupted()
-			.catch(() => logger.warn('Relay receipts unavailable; continuity remains closed', 'Plugins'));
+		// Only spawn the relay ledger worker if plugins are enabled or a persisted
+		// relay-conversations directory already exists on disk; run non-blocking so
+		// it never delays creating the main BrowserWindow.
+		const relayBaseDir = path.join(app.getPath('userData'), 'relay-conversations');
+		if (resolveEncoreFeatures(store.get('encoreFeatures')).plugins || existsSync(relayBaseDir)) {
+			void relayConversations
+				.reconcileInterrupted()
+				.catch(() =>
+					logger.warn('Relay receipts unavailable; continuity remains closed', 'Plugins')
+				);
+		}
 		onHeadlessAgentActivityChange(() => {
 			safeSend('process:headlessActivity', getHeadlessAgentActivity());
 		});
@@ -3905,7 +3994,21 @@ app
 
 		logger.info('Core services initialized', 'Startup');
 
-		// Initialize history manager (handles migration from legacy format if needed)
+		// Initialize StatsDB and start HistoryManager initialization BEFORE wiring
+		// IPC handlers and creating windows so early stats:* and history:* IPCs
+		// never race ahead of initialization. HistoryManager.initialize() sets
+		// this.initPromise synchronously before its first await, so early IPCs
+		// wait cleanly without blocking BrowserWindow creation.
+		logger.info('Initializing stats database', 'Startup');
+		try {
+			initializeStatsDB();
+			logger.info('Stats database initialized', 'Startup');
+		} catch (error) {
+			void captureException(error);
+			logger.error(`Failed to initialize stats database: ${error}`, 'Startup');
+			logger.warn('Continuing without stats - usage tracking will be unavailable', 'Startup');
+		}
+
 		logger.info('Initializing history manager', 'Startup');
 		const historyManager = getHistoryManager();
 		// Before initialize(): every writer that passes no explicit cap - and the
@@ -3913,58 +4016,11 @@ app
 		// maxLogBuffer. A writer using the lower built-in fallback silently
 		// truncates history the user raised the cap to keep.
 		historyManager.setMaxEntriesResolver(() => store.get('maxLogBuffer', MAX_ENTRIES_PER_SESSION));
-		try {
-			await historyManager.initialize();
-			logger.info('History manager initialized', 'Startup');
-			// Start watching history directory for external changes (from CLI, etc.)
-			historyManager.startWatching((sessionId) => {
-				logger.debug(
-					`History file changed for session ${sessionId}, notifying renderer`,
-					'HistoryWatcher'
-				);
-				safeSend('history:externalChange', sessionId);
-				// Surface a metadata-only update to subscribed plugins (events:subscribe).
-				pluginEventBus?.emit({
-					topic: 'session.updated',
-					at: new Date().toISOString(),
-					payload: { sessionId },
-				});
-			});
-		} catch (error) {
-			void captureException(error);
-			// Migration failed - log error but continue with app startup
-			// History will be unavailable but the app will still function
-			logger.error(`Failed to initialize history manager: ${error}`, 'Startup');
-			logger.warn('Continuing without history - history features will be unavailable', 'Startup');
-		}
+		const historyInitPromise = historyManager.initialize();
 
-		// Restore Claude tab names the origins store lost; history is the source.
-		// Not awaited: it reads every history file and nothing at startup needs it.
-		migrateClaudeSessionNamesFromHistory(store, claudeSessionOriginsStore, historyManager).catch(
-			(error) => {
-				void captureException(error);
-				logger.error(`Claude session names backfill failed: ${error}`, 'Migration');
-			}
-		);
-
-		// Initialize stats database for usage tracking. Opened whatever the
-		// usageStats flag says: Cue's dashboard token attribution reads it too, and
-		// its readers throw on an unopened database. Nothing is WRITTEN
-		// while Usage & Stats is off - every recorder goes through
-		// isStatsCollectionEnabled(), which requires the flag.
-		logger.info('Initializing stats database', 'Startup');
-		try {
-			initializeStatsDB();
-			logger.info('Stats database initialized', 'Startup');
-		} catch (error) {
-			void captureException(error);
-			// Stats initialization failed - log error but continue with app startup
-			// Stats will be unavailable but the app will still function
-			logger.error(`Failed to initialize stats database: ${error}`, 'Startup');
-			logger.warn('Continuing without stats - usage tracking will be unavailable', 'Startup');
-		}
-
-		// Set up IPC handlers
+		// Set up IPC handlers and application menu, then restore the BrowserWindow(s)
+		// BEFORE background engines so the renderer process spawns and loads HTML/JS
+		// in parallel with remaining main-process boot.
 		logger.debug('Setting up IPC handlers', 'Startup');
 		setupIpcHandlers({
 			debugPackageDeps,
@@ -3978,7 +4034,7 @@ app
 				webServer = server;
 			},
 			getAgentDetector: () => agentDetector,
-			getCueEngine: () => cueEngine,
+			getCueEngine: () => getOrCreateCueEngine(),
 			getPianolaSupervisor: () => pianolaSupervisor,
 			getPluginManager: () => pluginManager,
 			getPluginSandboxHost: () => pluginSandboxHost,
@@ -4013,6 +4069,59 @@ app
 			getAgentConfigForAgent,
 			getCustomEnvVarsForAgent,
 		});
+
+		// Install the application menu (File / Edit / View / Window on macOS,
+		// removed entirely on Windows/Linux).
+		setMenuEncoreFeatures(store.get('encoreFeatures'));
+		const cycle = (direction: WindowCycleDirection) => cycleWindows(windowRegistry, direction);
+		setMenuWindowCycler(cycle);
+		if (isMacOS()) {
+			app.on('browser-window-created', (_event, win) =>
+				attachWindowCycleShortcut(win.webContents, cycle)
+			);
+		}
+		installApplicationMenu();
+		store.onDidChange('encoreFeatures', (value) => setMenuEncoreFeatures(value));
+
+		logger.info('Restoring window layout', 'Startup');
+		restoreWindows();
+
+		// Yield one turn so Chromium starts loading the renderer immediately while
+		// main finishes HistoryManager watchers and background services.
+		await new Promise<void>((resolve) => setImmediate(resolve));
+
+		void historyInitPromise
+			.then(() => {
+				logger.info('History manager initialized', 'Startup');
+				// Start watching history directory for external changes (from CLI, etc.)
+				historyManager.startWatching((sessionId) => {
+					logger.debug(
+						`History file changed for session ${sessionId}, notifying renderer`,
+						'HistoryWatcher'
+					);
+					safeSend('history:externalChange', sessionId);
+					// Surface a metadata-only update to subscribed plugins (events:subscribe).
+					pluginEventBus?.emit({
+						topic: 'session.updated',
+						at: new Date().toISOString(),
+						payload: { sessionId },
+					});
+				});
+				// Restore Claude tab names the origins store lost; history is the source.
+				migrateClaudeSessionNamesFromHistory(
+					store,
+					claudeSessionOriginsStore,
+					historyManager
+				).catch((error) => {
+					void captureException(error);
+					logger.error(`Claude session names backfill failed: ${error}`, 'Migration');
+				});
+			})
+			.catch((error) => {
+				void captureException(error);
+				logger.error(`Failed to initialize history manager: ${error}`, 'Startup');
+				logger.warn('Continuing without history - history features will be unavailable', 'Startup');
+			});
 
 		// Older Relay turns predate origin recording. The private host binding is
 		// the proof: only a session owned by this exact plugin and agent qualifies.
@@ -4097,85 +4206,140 @@ app
 			}
 		}
 
-		// Start Cue engine if the Encore Feature flag is enabled
-		if (isEncoreFeatureEnabled(store, 'maestroCue') && cueEngine) {
-			logger.info('Maestro Cue Encore Feature enabled - starting Cue engine', 'Startup');
-			// start() is async; a failure must reach the same log/Sentry path as
-			// before instead of surfacing as an unhandled rejection.
-			cueEngine.start('system-boot').catch((err: unknown) => {
-				void captureException(err);
-				logger.error(
-					`Cue engine failed to start at boot - will remain available for retry via Settings: ${err}`,
-					'Startup'
-				);
-			});
-		}
+		// Start background services (Cue engine, Computer History, MaestroRun, Encore
+		// lifecycle, CLI Fastify server) after the renderer finishes its initial page
+		// load (or a 400ms fallback) so Fastify/SQLite/plugin initialization never
+		// competes with the app:// protocol handler or initial settings/sessions IPCs.
+		const waitForRendererLoad = new Promise<boolean>((resolve) => {
+			let settled = false;
+			const targetWebContents =
+				mainWindow && !mainWindow.isDestroyed() ? mainWindow.webContents : null;
+			const settle = (proceed: boolean) => {
+				if (settled) return;
+				settled = true;
+				clearTimeout(fallback);
+				targetWebContents?.removeListener('did-finish-load', onFinishLoad);
+				cancelDeferredStartup = null;
+				resolve(proceed);
+			};
+			const onFinishLoad = () => settle(true);
+			const fallback = setTimeout(() => settle(true), 400);
+			cancelDeferredStartup = () => settle(false);
+			if (targetWebContents && targetWebContents.isLoading()) {
+				targetWebContents.once('did-finish-load', onFinishLoad);
+			} else {
+				clearTimeout(fallback);
+				setImmediate(() => settle(true));
+			}
+		});
 
-		// Start Computer History when its Encore flag is on. start() re-checks the
-		// flag itself; a missing helper binary is reported in status, not thrown.
-		void getComputerHistoryService()
-			?.start()
-			.catch((err) => {
-				void captureException(err, { operation: 'computerHistory:boot' });
-				logger.error(`Computer History failed to start at boot: ${err}`, 'Startup');
-			});
+		void waitForRendererLoad.then((shouldStart) => {
+			if (!shouldStart || quitHandler?.isQuitConfirmed()) return;
+			// Start Cue engine if the Encore Feature flag is enabled
+			if (isEncoreFeatureEnabled(store, 'maestroCue')) {
+				const engine = getOrCreateCueEngine();
+				if (engine) {
+					logger.info('Maestro Cue Encore Feature enabled - starting Cue engine', 'Startup');
+					// start() is async; a failure must reach the same log/Sentry path as
+					// before instead of surfacing as an unhandled rejection.
+					engine.start('system-boot').catch((err: unknown) => {
+						void captureException(err);
+						logger.error(
+							`Cue engine failed to start at boot - will remain available for retry via Settings: ${err}`,
+							'Startup'
+						);
+					});
+				}
+			}
 
-		// Inspect MaestroRun when its Encore flag is on, so the first agent
-		// spawned after launch already knows whether the launcher is ready.
-		void getMaestroRunService()
-			?.reconcile()
-			.catch((err) => {
-				void captureException(err, { operation: 'maestroRun:boot' });
-				logger.error(`MaestroRun check failed at boot: ${err}`, 'Startup');
-			});
+			// Start Computer History when its Encore flag is on. start() re-checks the
+			// flag itself; a missing helper binary is reported in status, not thrown.
+			void getComputerHistoryService()
+				?.start()
+				.catch((err) => {
+					void captureException(err, { operation: 'computerHistory:boot' });
+					logger.error(`Computer History failed to start at boot: ${err}`, 'Startup');
+				});
 
-		// Start Pianola (the supervisor's store-file watch + relaunch of enabled
-		// targets, and the scheduled re-learn cadence) and the community-plugin
-		// runtime (bundled seeding, discovery, hot reload, trigger scheduler) only
-		// while their flags are on. Off, neither touches disk nor arms a timer; a
-		// later flag change starts or stops them through the Encore lifecycle.
-		const bootEncoreFeatures = store.get('encoreFeatures');
-		encoreLifecycle.startIfEnabled('pianola', bootEncoreFeatures);
-		encoreLifecycle.startIfEnabled('plugins', bootEncoreFeatures);
+			// Inspect MaestroRun when its Encore flag is on, so the first agent
+			// spawned after launch already knows whether the launcher is ready.
+			void getMaestroRunService()
+				?.reconcile()
+				.catch((err) => {
+					void captureException(err, { operation: 'maestroRun:boot' });
+					logger.error(`MaestroRun check failed at boot: ${err}`, 'Startup');
+				});
+
+			// Start Pianola (the supervisor's store-file watch + relaunch of enabled
+			// targets, and the scheduled re-learn cadence) and the community-plugin
+			// runtime (bundled seeding, discovery, hot reload, trigger scheduler) only
+			// while their flags are on. Off, neither touches disk nor arms a timer; a
+			// later flag change starts or stops them through the Encore lifecycle.
+			const bootEncoreFeatures = store.get('encoreFeatures');
+			encoreLifecycle.startIfEnabled('pianola', bootEncoreFeatures);
+			encoreLifecycle.startIfEnabled('plugins', bootEncoreFeatures);
+
+			// Start CLI web server + discovery watchdog in the background after the
+			// window has loaded so Fastify/WebServer init is off the critical path.
+			const cliServerDepsWithQuit = {
+				...cliServerDeps,
+				isShuttingDown: () => Boolean(quitHandler?.isQuitConfirmed()),
+			};
+			void ensureCliServer(cliServerDepsWithQuit)
+				.then(async () => {
+					if (quitHandler?.isQuitConfirmed()) return;
+					startCliDiscoveryWatchdog(cliServerDepsWithQuit);
+					// A Persistent Web Link that was live when Maestro last ran (quit,
+					// crash, or update restart) comes back on, at the same URL. Without
+					// this the link reads as "off" after every update. Its own failure is
+					// logged inside; it must not stop the rest of startup. The controller
+					// is registered with the web IPC handlers, long before this point.
+					await getLiveModeController()?.restorePersistent();
+				})
+				.catch((err: unknown) => {
+					logger.warn('Deferred CLI server startup failed', 'Startup', {
+						error: err instanceof Error ? err.message : String(err),
+					});
+					if (!quitHandler?.isQuitConfirmed()) {
+						startCliDiscoveryWatchdog(cliServerDepsWithQuit);
+						void getLiveModeController()?.restorePersistent();
+					}
+				});
+		});
+
 		// Federation runs only while hosted agents are on: then the peer mirror probes each
 		// enabled SSH remote that has not opted out, one at a time, and mirrors the ones that run
-		// a host. Off (the default), it is never built and no remote is dialed.
-		const stopFederation = startFederationWhileHosting({
-			readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
-			watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
-			safeSend,
-			// A host nothing here is hosted on redials slowly while it stays down.
-			hostsAgents: hostsAgentsOn,
-			hosting: hostingSettingOf(store),
-		});
-		// Hosted agents switched on or off: the host outages and the redial pace follow at once
-		// (a no-op on the mirror while hosting is off: no service runs).
-		store.onDidChange(HOSTED_AGENTS_SETTING, () => noteHostedAgentsChanged());
-		app.on('will-quit', () => stopFederation());
-
-		// Install the application menu (File / Edit / View / Window on macOS,
-		// removed entirely on Windows/Linux). See src/main/app-menu.ts for why the
-		// menu is display-only and how clicks are routed back to the renderer.
-		// The Encore flags go in first: an item for a switched-off feature is
-		// left out, and the menu follows the flags live from then on.
-		setMenuEncoreFeatures(store.get('encoreFeatures'));
-		// Cmd+` cycles Maestro's windows, Quick Chat included (AppKit skips the
-		// panel). The menu item takes the keystroke most of the time; the input
-		// hook takes it when Chromium hands it to the page. See window-cycle.ts.
-		const cycle = (direction: WindowCycleDirection) => cycleWindows(windowRegistry, direction);
-		setMenuWindowCycler(cycle);
-		if (isMacOS()) {
-			app.on('browser-window-created', (_event, win) =>
-				attachWindowCycleShortcut(win.webContents, cycle)
-			);
+		// a host. Off (the default), the federation module is not even loaded until enabled.
+		const hostingSetting = hostingSettingOf(store);
+		let stopFederation: (() => void) | null = null;
+		const ensureFederationStarted = (): void => {
+			if (stopFederation) return;
+			wireMirrorPushOnce();
+			stopFederation = loadFederation().startFederationWhileHosting({
+				readRemotes: () => (store.get('sshRemotes', []) ?? []) as SshRemoteConfig[],
+				watchRemotes: (onChange) => store.onDidChange('sshRemotes', () => onChange()),
+				safeSend,
+				// A host nothing here is hosted on redials slowly while it stays down.
+				hostsAgents: hostsAgentsOn,
+				hosting: hostingSetting,
+			});
+		};
+		if (hostingSetting.isOn()) {
+			ensureFederationStarted();
 		}
-		installApplicationMenu();
-		store.onDidChange('encoreFeatures', (value) => setMenuEncoreFeatures(value));
-
-		// Restore the saved multi-window layout (or a single primary window when
-		// there is nothing saved - backward compatible).
-		logger.info('Restoring window layout', 'Startup');
-		restoreWindows();
+		// Hosted agents switched on or off (via Settings UI or external CLI file edit):
+		// watch through hostingSetting so settleHostingAfterExternalChange reaches us even
+		// when Federation was not loaded at boot.
+		const unwatchHostingSetting = hostingSetting.watch(() => {
+			if (hostingSetting.isOn()) {
+				ensureFederationStarted();
+			}
+			federationModule?.noteHostedAgentsChanged();
+		});
+		app.on('will-quit', () => {
+			unwatchHostingSetting();
+			stopFederation?.();
+		});
 
 		// Wire the global "summon Maestro" hotkey. Register the saved binding (if
 		// any) and re-register live when the setting changes from any source
@@ -4216,12 +4380,30 @@ app
 				captureException(error, { context: 'caller run shutdown' });
 			}
 		});
-		// Release parquet file descriptors (and their cached scans) on the way
-		// out. The idle reaper would get to them eventually, but a preview tab
-		// left open otherwise holds a descriptor until the process dies.
-		app.on('will-quit', () => void closeAllParquetFiles());
-		// Same for the SQLite viewer's read-only connections.
-		app.on('will-quit', () => void closeAllSqliteDatabases());
+		// Release parquet file descriptors and read-only SQLite viewer connections
+		// synchronously on quit ONLY if their lazy modules were actually loaded
+		// during this session (never load unused heavy modules during shutdown).
+		const getLoadedMainModule = <T>(modulePath: string): T | null => {
+			if (typeof require === 'undefined' || !require.cache) return null;
+			try {
+				const resolved = require.resolve(modulePath);
+				const cached = require.cache[resolved];
+				return cached ? (cached.exports as T) : null;
+			} catch {
+				return null;
+			}
+		};
+		app.on('will-quit', () => {
+			const parquetMod =
+				getLoadedMainModule<typeof import('./parquet/parquet-file')>('./parquet/parquet-file');
+			parquetMod?.closeAllParquetFiles();
+		});
+		app.on('will-quit', () => {
+			const sqliteMod = getLoadedMainModule<typeof import('./sqlite/sqlite-database')>(
+				'./sqlite/sqlite-database'
+			);
+			sqliteMod?.closeAllSqliteDatabases();
+		});
 
 		// Flush any deep link URL that arrived before the window was ready (cold start)
 		flushPendingDeepLink(() => mainWindow);
@@ -4231,13 +4413,6 @@ app
 
 		// Start CLI activity watcher (Phase 4 refactoring)
 		cliWatcher.start();
-
-		// CLI server was already started + discovery file published earlier in
-		// startup (see ensureCliServer call right after agentDetector init).
-		// Republish here too, since callbacks like getMainWindow are now wired
-		// to a real window and a stale file from a previous run shouldn't outlive
-		// our actual port/token.
-		await ensureCliServer(cliServerDeps);
 
 		// Start settings file watcher for external changes (e.g., maestro-cli settings set)
 		settingsWatcher.start();
@@ -4276,6 +4451,11 @@ app
 			);
 		}
 
+		// Turns that were waiting on their provider across a sleep can come back
+		// holding a dead connection and never finish. The guard watches them after
+		// wake and fails the silent ones so Agent Resilience resends them.
+		const wakeStallGuard = processManager ? createWakeStallGuard({ processManager, logger }) : null;
+
 		// The main process is the only place that can measure a sleep gap: the
 		// renderer is frozen through the whole suspend and its Page Visibility
 		// state never changes, so a renderer-side `Date.now()` span silently
@@ -4284,6 +4464,8 @@ app
 			logger.info('System suspending', 'PowerMonitor');
 			noteSystemSuspend();
 			gpuWakeRecovery.onSuspend();
+			wakeStallGuard?.noteSuspend();
+			webServer?.onSystemSuspend();
 		});
 
 		// Listen for system resume (after sleep/suspend) and notify renderer
@@ -4296,6 +4478,7 @@ app
 				'PowerMonitor'
 			);
 			gpuWakeRecovery.onResume();
+			wakeStallGuard?.noteResume(sleptMs);
 			// Broadcast: every window runs its own Auto Run timers, so a secondary
 			// window must hear about the sleep too.
 			for (const win of BrowserWindow.getAllWindows()) {
@@ -4307,7 +4490,10 @@ app
 			// interface on a new LAN address. Re-detect it now so the URL and QR
 			// code are right before the user looks, instead of up to one poll
 			// interval later.
-			void webServer?.recheckLocalAddress();
+			// Re-detect the LAN address and refresh direct Tailscale/LAN Lite
+			// transports immediately on wake so paired Lite clients do not get
+			// evicted by a stale snapshot before the 15s poll fires.
+			void webServer?.onSystemResume();
 
 			// Apply any timezone change BEFORE reconciling: a laptop that flew
 			// across zones while asleep must measure the sleep gap and its missed
@@ -4327,7 +4513,7 @@ app
 			}
 			// Federation: reconnect every mirrored peer in turn and reload its agents.
 			// Idempotent against the several resume events one wake raises.
-			getPeerMirrorService()?.reloadAfterWake();
+			federationModule?.getPeerMirrorService()?.reloadAfterWake();
 		});
 	})
 	.catch(async (err) => {
@@ -4379,6 +4565,13 @@ quitHandler = createQuitHandler({
 	flushPendingRemoteWrites: flushRemoteCopyWriteBack,
 	listPendingRemoteWrites: pendingRemoteCopyWrites,
 	stopCliWatcher: () => {
+		// Cancel deferred startup timers before tearing down services so a fast quit
+		// during the boot grace window cannot spin Cue/CLI/provider probes back up.
+		cancelDeferredStartup?.();
+		if (deferredProbeTimer) {
+			clearTimeout(deferredProbeTimer);
+			deferredProbeTimer = null;
+		}
 		cliWatcher.stop();
 		// Tear down the discovery-file watchdog so it doesn't try to rewrite
 		// the file after the quit handler has just deleted it.

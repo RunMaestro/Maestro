@@ -37,8 +37,8 @@ async function build() {
 			target: 'node20',
 			outfile,
 			format: 'cjs',
-			sourcemap: true,
-			minify: false, // Keep readable for debugging
+			sourcemap: process.env.MAESTRO_CLI_SOURCEMAPS === '1',
+			minify: true,
 		});
 
 		fs.chmodSync(outfile, 0o755);

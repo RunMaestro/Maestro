@@ -662,7 +662,9 @@ interface MaestroAPI {
 			callback: (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				/** The tab's resumed claude session, when `agentSessionId` is a copy of it. */
+				copiedFromSessionId?: string
 			) => void
 		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;
@@ -1511,6 +1513,8 @@ interface MaestroAPI {
 					failureScreen?: string;
 					/** Set when the failing process ran over SSH. */
 					sshRemoteId?: string;
+					/** Set when machine sleep cut the turn off (see AgentError.interruption). */
+					interruption?: 'system-sleep';
 				}
 			) => void
 		) => () => void;
@@ -2768,42 +2772,15 @@ interface MaestroAPI {
 		getStatus: () => Promise<{ isRunning: boolean; url: string | null; error: string | null }>;
 	};
 	sshRemote: {
-		saveConfig: (config: {
-			id?: string;
-			name?: string;
-			host?: string;
-			port?: number;
-			username?: string;
-			privateKeyPath?: string;
-			remoteEnv?: Record<string, string>;
-			enabled?: boolean;
-		}) => Promise<{
+		saveConfig: (config: Partial<import('../shared/types').SshRemoteConfig>) => Promise<{
 			success: boolean;
-			config?: {
-				id: string;
-				name: string;
-				host: string;
-				port: number;
-				username: string;
-				privateKeyPath: string;
-				remoteEnv?: Record<string, string>;
-				enabled: boolean;
-			};
+			config?: import('../shared/types').SshRemoteConfig;
 			error?: string;
 		}>;
 		deleteConfig: (id: string) => Promise<{ success: boolean; error?: string }>;
 		getConfigs: () => Promise<{
 			success: boolean;
-			configs?: Array<{
-				id: string;
-				name: string;
-				host: string;
-				port: number;
-				username: string;
-				privateKeyPath: string;
-				remoteEnv?: Record<string, string>;
-				enabled: boolean;
-			}>;
+			configs?: import('../shared/types').SshRemoteConfig[];
 			error?: string;
 		}>;
 		getDefaultId: () => Promise<{ success: boolean; id?: string | null; error?: string }>;
@@ -5448,7 +5425,9 @@ interface MaestroAPI {
 	};
 
 	prompts: {
-		get: (id: string) => Promise<{ success: boolean; content?: string; error?: string }>;
+		get: (
+			id: string
+		) => Promise<{ success: boolean; content?: string; isModified?: boolean; error?: string }>;
 		getAll: () => Promise<{
 			success: boolean;
 			prompts?: Array<{

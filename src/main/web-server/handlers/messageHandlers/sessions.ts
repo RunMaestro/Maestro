@@ -37,7 +37,7 @@ export function handleGetSessions(ctx: MessageHandlerContext, client: WebClient)
 		ctx.callbacks.getLiveSessionInfo &&
 		ctx.callbacks.isSessionLive
 	) {
-		const allSessions = ctx.callbacks.getSessions();
+		const allSessions = ctx.callbacks.getSessions(client.cli === true);
 		// Enrich sessions with live info if available
 		const sessionsWithLiveInfo = allSessions.map((s) => {
 			const liveInfo = ctx.callbacks.getLiveSessionInfo!(s.id);
@@ -319,10 +319,10 @@ export function handleDeleteSession(
 
 	ctx.callbacks
 		.deleteSession(sessionId)
-		.then((success) => {
+		.then((result) => {
 			ctx.send(client, {
 				type: 'delete_session_result',
-				success,
+				...result,
 				sessionId,
 				requestId: message.requestId,
 			});

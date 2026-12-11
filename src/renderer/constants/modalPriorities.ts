@@ -142,6 +142,9 @@ export const MODAL_PRIORITIES = {
 	/** Add Hosted Agent: show an agent a Federation host runs in the Left Bar */
 	ADD_HOSTED_AGENT: 826,
 
+	/** Link a Federation host as a station in the Left Bar. */
+	LINK_STATION: 825,
+
 	/** Create new group modal */
 	CREATE_GROUP: 800,
 
@@ -205,7 +208,7 @@ export const MODAL_PRIORITIES = {
 	/** Cross-tab message search modal (Opt+Cmd+F) */
 	CROSS_TAB_SEARCH: 709,
 
-	/** Recall, message search across every agent (Cmd+Shift+/) */
+	/** Recall, message search across every agent (Opt+Cmd+A) */
 	RECALL: 714,
 
 	/** Recall's actions menu (Cmd+Enter or right-click on a result) */

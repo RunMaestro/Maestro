@@ -38,6 +38,7 @@ import React, { useRef, useEffect, useLayoutEffect, ReactNode, useCallback } fro
 import { createPortal } from 'react-dom';
 import { X } from 'lucide-react';
 import { GhostIconButton } from './GhostIconButton';
+import { EscCloseButton } from './EscCloseButton';
 import type { Theme } from '../../types';
 import { useModalLayer, type UseModalLayerOptions } from '../../hooks/ui/useModalLayer';
 import { useResizableModal, type ModalResizeDirection } from '../../hooks/ui/useResizableModal';
@@ -119,6 +120,19 @@ export interface ModalProps {
 	customHeader?: ReactNode;
 	/** Optional icon to display before the title */
 	headerIcon?: ReactNode;
+	/**
+	 * How the standard header is drawn.
+	 *
+	 * - `dialog` (default): the compact header of a dialog that asks or confirms
+	 *   something. Small bold title, X to close.
+	 * - `surface`: the header of a surface the user works in (a search, a
+	 *   dashboard), matching Maestro Cue and Pianola: larger bold title, roomier
+	 *   padding, and the ESC pill as the close control. Pass a `w-5 h-5`
+	 *   `headerIcon` with it.
+	 *
+	 * Use this instead of a `customHeader` copy of those classes.
+	 */
+	headerVariant?: 'dialog' | 'surface';
 	/**
 	 * Optional content rendered in the header, just before the close button.
 	 * For secondary affordances that belong to the modal as a whole (a "View
@@ -253,6 +267,7 @@ export function Modal({
 	footer,
 	customHeader,
 	headerIcon,
+	headerVariant = 'dialog',
 	headerActions,
 	width = 400,
 	scaleWidthWithFont = true,
@@ -280,6 +295,7 @@ export function Modal({
 	floating = null,
 }: ModalProps) {
 	const isFloating = floating !== null;
+	const isSurfaceHeader = headerVariant === 'surface';
 	const containerRef = useRef<HTMLDivElement>(null);
 	const cardElementRef = useRef<HTMLDivElement | null>(null);
 	// Resizing requires a caller-supplied resizeKey. A title-derived fallback key
@@ -419,7 +435,9 @@ export function Modal({
 				{showHeader &&
 					(customHeader || (
 						<div
-							className={`p-4 border-b flex items-center justify-between shrink-0 ${
+							className={`${
+								isSurfaceHeader ? 'px-5 py-4' : 'p-4'
+							} border-b flex items-center justify-between shrink-0 ${
 								isFloating ? 'cursor-grab active:cursor-grabbing select-none' : ''
 							}`}
 							style={{ borderColor: theme.colors.border }}
@@ -428,22 +446,28 @@ export function Modal({
 						>
 							<div className="flex items-center gap-2 min-w-0">
 								{headerIcon}
-								<h2 className="text-sm font-bold shrink-0" style={{ color: theme.colors.textMain }}>
+								<h2
+									className={`${isSurfaceHeader ? 'text-base' : 'text-sm'} font-bold shrink-0`}
+									style={{ color: theme.colors.textMain }}
+								>
 									{title}
 								</h2>
 								<ModalSubtitle theme={theme} subtitle={subtitle} />
 							</div>
 							<div className="flex items-center gap-2">
 								{headerActions}
-								{showCloseButton && (
-									<GhostIconButton
-										onClick={onClose}
-										ariaLabel="Close modal"
-										color={theme.colors.textDim}
-									>
-										<X className="w-4 h-4" />
-									</GhostIconButton>
-								)}
+								{showCloseButton &&
+									(isSurfaceHeader ? (
+										<EscCloseButton theme={theme} onClose={onClose} label="Close (Esc)" />
+									) : (
+										<GhostIconButton
+											onClick={onClose}
+											ariaLabel="Close modal"
+											color={theme.colors.textDim}
+										>
+											<X className="w-4 h-4" />
+										</GhostIconButton>
+									))}
 							</div>
 						</div>
 					))}

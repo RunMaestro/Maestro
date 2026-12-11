@@ -37,6 +37,7 @@ import { getContextColor } from '../utils/theme';
 import { DoubleCheck, getPillColor, getEntryIcon, hasRunOutcome } from './History';
 import { HoverTooltip } from './ui/HoverTooltip';
 import { safeClipboardWrite } from '../utils/clipboard';
+import { copyTextWithFlash } from '../utils/inlineCodeCopy';
 import { flashCopiedToClipboard } from '../utils/flashCopiedToClipboard';
 import { ResizeHandles } from './ui/ResizeHandles';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -650,7 +651,7 @@ export function HistoryDetailModal({
 						<MarkdownRenderer
 							content={cleanResponse}
 							theme={theme}
-							onCopy={(text) => safeClipboardWrite(text)}
+							onCopy={copyTextWithFlash}
 							fileTree={fileTree}
 							cwd={cwd}
 							projectRoot={projectRoot}

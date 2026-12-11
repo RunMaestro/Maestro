@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { passesLuhn, redactSecrets } from '../../shared/redactSecrets';
+import { SCREEN_REDACTION_OPTIONS, passesLuhn, redactSecrets } from '../../shared/redactSecrets';
 
 describe('redactSecrets - typed placeholders', () => {
 	it.each([
@@ -160,6 +160,38 @@ describe('redactSecrets - options', () => {
 	});
 });
 
+describe('redactSecrets - passwords in prose (prosePasswords)', () => {
+	it.each([
+		[
+			'The password for all three files is: juniper-meadow-amber59',
+			'The password for all three files is: [REDACTED_SECRET]',
+		],
+		['my password is hunter2.', 'my password is [REDACTED_SECRET].'],
+		["the passphrase was 'blue horse'", 'the passphrase was [REDACTED_SECRET]'],
+		['PW = Tr0ub4dor&3', 'PW = [REDACTED_SECRET]'],
+		['password for the VPN: s3cret!x', 'password for the VPN: [REDACTED_SECRET]'],
+	])('redacts %j', (input, expected) => {
+		expect(redactSecrets(input, SCREEN_REDACTION_OPTIONS).text).toBe(expected);
+	});
+
+	it.each([
+		'Your password is incorrect.',
+		'The password is case-sensitive',
+		'Your password was changed',
+		'The password reset link is: https://example.com/reset?x=1',
+	])('leaves prose about a password alone: %j', (input) => {
+		expect(redactSecrets(input, SCREEN_REDACTION_OPTIONS)).toEqual({
+			text: input,
+			redacted: false,
+		});
+	});
+
+	it('is off by default, so prompts and logs keep their prose', () => {
+		const input = 'The password for all three files is: juniper-meadow-amber59';
+		expect(redactSecrets(input).text).toBe(input);
+	});
+});
+
 describe('passesLuhn', () => {
 	it('validates known numbers', () => {
 		expect(passesLuhn('4111111111111111')).toBe(true);
@@ -191,6 +223,8 @@ describe('redactSecrets - adversarial input stays linear (ReDoS)', () => {
 		'your-word chain': 'your code '.repeat(K / 10),
 		'code with no digits': 'verification code '.repeat(K / 18),
 		'digits before is your': '1234 is your '.repeat(K / 13),
+		'password with no value': 'password for the '.repeat(Math.floor(K / 17)),
+		'repeated password is': 'password is '.repeat(Math.floor(K / 12)),
 	};
 
 	// A linear pass over 64 KB takes about 20 ms on a laptop and about 60 ms on
@@ -201,7 +235,7 @@ describe('redactSecrets - adversarial input stays linear (ReDoS)', () => {
 
 	it.each(Object.entries(adversarial))(`%s redacts in under ${BUDGET_MS} ms`, (_name, input) => {
 		const start = performance.now();
-		redactSecrets(input, { hexBlobs: true, oneTimeCodes: true });
+		redactSecrets(input, { hexBlobs: true, ...SCREEN_REDACTION_OPTIONS });
 		expect(performance.now() - start).toBeLessThan(BUDGET_MS);
 	});
 });

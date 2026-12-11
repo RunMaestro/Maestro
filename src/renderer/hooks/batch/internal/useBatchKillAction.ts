@@ -194,6 +194,7 @@ export function useBatchKillAction({
 							totalTasks: Math.max(flushState.getTotalTasks(), finalTotals.totalCompletedTasks),
 							wasStopped: true,
 							elapsedTimeMs: finalTotals.totalElapsedMs,
+							carriedElapsedMs: flushState.carriedElapsedMs,
 							inputTokens: finalTotals.totalInputTokens,
 							outputTokens: finalTotals.totalOutputTokens,
 							totalCostUsd: finalTotals.totalCost,

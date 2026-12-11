@@ -484,16 +484,20 @@ export function createProcessCoreApi() {
 			callback: (
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				copiedFromSessionId?: string
 			) => void
 		): (() => void) => {
 			const handler = (
 				_: unknown,
 				sessionId: string,
 				agentSessionId: string,
-				nativeSessionLaunch?: NativeSessionLaunch
+				nativeSessionLaunch?: NativeSessionLaunch,
+				copiedFromSessionId?: string
 			) => {
 				if (nativeSessionLaunch) callback(sessionId, agentSessionId, nativeSessionLaunch);
+				else if (typeof copiedFromSessionId === 'string' && copiedFromSessionId)
+					callback(sessionId, agentSessionId, undefined, copiedFromSessionId);
 				else callback(sessionId, agentSessionId);
 			};
 			ipcRenderer.on('process:session-id', handler);

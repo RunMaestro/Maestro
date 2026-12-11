@@ -65,7 +65,16 @@ const FAKE_EVENT: BridgeFakeEvent = {
 	type: 'bridge',
 };
 
-let broadcastSink: ((channel: string, args: unknown[]) => void) | null = null;
+type BridgeAudience = 'all' | 'browser' | 'cli';
+
+let broadcastSink:
+	| ((
+			channel: string,
+			args: unknown[],
+			sparseArgs: unknown[] | undefined,
+			audience: BridgeAudience
+	  ) => void)
+	| null = null;
 
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
@@ -88,13 +97,17 @@ let sessionBridge: SessionBridge | null = null;
  * fanout explicitly from `safeSend` removes that race.
  */
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
-	broadcastSink = (channel, args) => {
-		broadcastService.broadcastToAll({
+	broadcastSink = (channel, args, sparseArgs, audience) => {
+		const frame = {
 			type: 'bridge.event',
 			channel,
 			args,
 			timestamp: Date.now(),
-		});
+		};
+		const sparseFrame = sparseArgs ? { ...frame, args: sparseArgs } : undefined;
+		if (audience === 'browser') broadcastService.broadcastToBrowsers(frame, sparseFrame);
+		else if (audience === 'cli') broadcastService.broadcastToCliClients(frame);
+		else broadcastService.broadcastToAll(frame, sparseFrame);
 	};
 	sessionBridge = {
 		broadcast: (channel, args, sessionId) =>
@@ -132,12 +145,24 @@ export function uninstallWebContentsBridgeHook(): void {
  * A channel under a denied prefix is never fanned out either: a browser that
  * may not invoke `computerHistory:*` must not receive its pushes.
  */
-export function broadcastBridgeEvent(channel: string, args: unknown[]): void {
+export function broadcastBridgeEvent(
+	channel: string,
+	args: unknown[],
+	sparseArgs?: unknown[],
+	audience: BridgeAudience = 'all'
+): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
 	try {
+		const isLifecycle = channel === 'sessions:lifecycleSync';
 		broadcastSink(
 			channel,
-			channel === 'sessions:lifecycleSync' ? (sanitizeRemoteConfiguration(args) as unknown[]) : args
+			isLifecycle ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
+			sparseArgs
+				? isLifecycle
+					? (sanitizeRemoteConfiguration(sparseArgs) as unknown[])
+					: sparseArgs
+				: undefined,
+			audience
 		);
 	} catch (err) {
 		logger.warn(`bridge fanout failed: ${(err as Error).message}`, LOG_CONTEXT);
@@ -397,4 +422,9 @@ export function isBridgeInvokeMessage(message: { type: string }): message is Inv
  */
 export function isBridgeInvokeEvent(event: unknown): boolean {
 	return (event as { type?: unknown } | null | undefined)?.type === FAKE_EVENT.type;
+}
+
+/** Whether the bridge admitted this caller with the CLI secret (including Federation peers). */
+export function isCliBridgeInvokeEvent(event: unknown): boolean {
+	return isBridgeInvokeEvent(event) && (event as { cli?: unknown }).cli === true;
 }

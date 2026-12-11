@@ -704,6 +704,27 @@ describe('send command', () => {
 		expect(output.code).toBe('AGENT_UNSUPPORTED');
 	});
 
+	it('refuses a station row while hosting is disabled without handing it to the desktop or a provider', async () => {
+		vi.mocked(readSettings).mockReturnValueOnce({ federationHostedAgents: false });
+		vi.mocked(resolveAgentId).mockReturnValue('agent-abc-123');
+		vi.mocked(getSessionById).mockReturnValueOnce(
+			mockAgent({
+				liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1, stationRemoteId: 'r1' },
+				sessionSshRemoteConfig: { enabled: true, remoteId: 'r1' },
+			})
+		);
+
+		await send('agent-abc', 'Hello', {});
+
+		expect(JSON.parse(consoleSpy.mock.calls[0][0])).toMatchObject({
+			success: false,
+			code: 'PEER_FEDERATION_OFF',
+		});
+		expect(withPeerAgent).not.toHaveBeenCalled();
+		expect(desktop.connect).not.toHaveBeenCalled();
+		expect(spawnAgent).not.toHaveBeenCalled();
+	});
+
 	it('should exit with error for unsupported agent type', async () => {
 		vi.mocked(resolveAgentId).mockReturnValue('agent-term-1');
 		vi.mocked(getSessionById).mockReturnValue(

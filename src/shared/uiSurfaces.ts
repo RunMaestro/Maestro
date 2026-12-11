@@ -266,7 +266,7 @@ export const UI_SURFACES: UiSurface[] = [
 	},
 	{
 		id: 'marketplace',
-		label: 'Playbook Marketplace',
+		label: 'Playbook Exchange',
 		aliases: ['playbooks'],
 		modal: 'marketplace',
 		description: 'Browse and import Auto Run playbooks from GitHub.',
@@ -400,6 +400,15 @@ export const UI_SURFACES: UiSurface[] = [
 			'Show an agent a Federation host runs in your Left Bar. A host agent stays out of the Left Bar until you add it.',
 		commandPalette: 'Add Hosted Agent...',
 		click: 'Add Hosted Agent in the Left Bar hamburger menu',
+	},
+	{
+		id: 'link-station',
+		label: 'Link Station',
+		modal: 'linkStation',
+		description: "Show a reachable Federation host's agents together in the Left Bar.",
+		shortcutId: 'linkFederationStation',
+		commandPalette: 'Link Station...',
+		click: 'Link Station in the Left Bar hamburger menu',
 	},
 ];
 

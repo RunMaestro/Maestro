@@ -39,29 +39,28 @@ import { getSettingsStore, getSshRemoteById } from '../stores/getters';
 import { encoreDisabledMessage, isEncoreFeatureEnabled } from '../../shared/encoreFeatureDefaults';
 import { sshUnresolvedRemoteMessage } from '../../shared/maestro-lib/launch/ssh-spawn-wrapper';
 import { isAbsolutePath } from '../../shared/formatters';
-import {
-	extractDataviewBlocks,
-	type DataviewChangeEvent,
-	type DataviewErrorResult,
-	type DataviewFileBlock,
-	type DataviewFileQueryRequest,
-	type DataviewFileQueryResult,
-	type DataviewIndexStatus,
-	type DataviewInlineQueryRequest,
-	type DataviewInlineResult,
-	type DataviewQueryRequest,
-	type DataviewQueryResponse,
-	type DataviewJsRoot,
-	type DataviewJsRootRequest,
-	type DataviewJsSnapshotRequest,
-	type DataviewReadInRootRequest,
-	type DataviewReadInRootResponse,
-	type DataviewRebuildRequest,
-	type DataviewResult,
-	type DataviewStatusRequest,
-	type DataviewTrustRequest,
-	type DataviewTrustResponse,
-	type SandboxSnapshotPayload,
+import type {
+	DataviewChangeEvent,
+	DataviewErrorResult,
+	DataviewFileBlock,
+	DataviewFileQueryRequest,
+	DataviewFileQueryResult,
+	DataviewIndexStatus,
+	DataviewInlineQueryRequest,
+	DataviewInlineResult,
+	DataviewQueryRequest,
+	DataviewQueryResponse,
+	DataviewJsRoot,
+	DataviewJsRootRequest,
+	DataviewJsSnapshotRequest,
+	DataviewReadInRootRequest,
+	DataviewReadInRootResponse,
+	DataviewRebuildRequest,
+	DataviewResult,
+	DataviewStatusRequest,
+	DataviewTrustRequest,
+	DataviewTrustResponse,
+	SandboxSnapshotPayload,
 } from '../../shared/dataview';
 import {
 	cleanTrustedRoots,
@@ -81,8 +80,8 @@ import {
 	isIndexedVaultPath,
 	type VaultFs,
 } from './vault-fs';
-import { VaultIndex } from './vault-index';
-import { DataviewQueryRunner, type DataviewQueryRunnerOptions } from './query-runner';
+import type { VaultIndex } from './vault-index';
+import type { DataviewQueryRunner, DataviewQueryRunnerOptions } from './query-runner';
 import { resolveVaultRoot } from './vault-root';
 import { toVaultRelativePath } from './vault-watcher';
 import { resolveDataviewAgentContext } from './agent-context';
@@ -296,6 +295,7 @@ export class DataviewService {
 		return this.runForNote(
 			request,
 			async ({ index, runner }, thisPath): Promise<DataviewFileQueryResult> => {
+				const { extractDataviewBlocks } = await import('../../shared/dataview');
 				const fences = extractDataviewBlocks(await index.fs.readText(thisPath));
 				const blocks: DataviewFileBlock[] = [];
 				let position = 0;
@@ -618,7 +618,16 @@ export class DataviewService {
 			// Re-insert, so the map's order stays least recently queried first.
 			this.entries.delete(key);
 		} else {
-			entry = this.createEntry(key, normalized, sshRemoteId);
+			// Lazy-load VaultIndex and DataviewQueryRunner (which pull in luxon,
+			// markdown-it, and the DQL parser) only when a vault is actually opened.
+			const [{ VaultIndex: VaultIndexCtor }, { DataviewQueryRunner: QueryRunnerCtor }] =
+				await Promise.all([import('./vault-index'), import('./query-runner')]);
+			entry = this.entries.get(key);
+			if (entry) {
+				this.entries.delete(key);
+			} else {
+				entry = this.createEntry(key, normalized, sshRemoteId, VaultIndexCtor, QueryRunnerCtor);
+			}
 		}
 		this.entries.set(key, entry);
 		this.armIdleTimer(entry);
@@ -627,8 +636,14 @@ export class DataviewService {
 		return entry;
 	}
 
-	private createEntry(key: string, root: string, sshRemoteId: string | null): IndexEntry {
-		const index = new VaultIndex(this.createVaultFs(root, sshRemoteId), {
+	private createEntry(
+		key: string,
+		root: string,
+		sshRemoteId: string | null,
+		VaultIndexCtor: typeof import('./vault-index').VaultIndex,
+		QueryRunnerCtor: typeof import('./query-runner').DataviewQueryRunner
+	): IndexEntry {
+		const index = new VaultIndexCtor(this.createVaultFs(root, sshRemoteId), {
 			cacheDir: this.cacheDir() ?? undefined,
 			watch: this.watch,
 		});
@@ -638,7 +653,7 @@ export class DataviewService {
 		const entry: IndexEntry = {
 			key,
 			index,
-			runner: new DataviewQueryRunner(index, this.queryRunnerOptions),
+			runner: new QueryRunnerCtor(index, this.queryRunnerOptions),
 			ready: Promise.resolve(),
 			idleTimer: null,
 			unsubscribe,

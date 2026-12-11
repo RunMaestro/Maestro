@@ -382,6 +382,26 @@ describe('WsRoute', () => {
 			expect(sessionsMsg.sessions[0].liveEnabledAt).toBeDefined();
 		});
 
+		it('requests the host roster only for authenticated CLI clients using the initial push', () => {
+			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`)!;
+			const browser = createMockConnection();
+			const cli = createMockConnection();
+			const bridge = createMockConnection();
+			const headers = { host: 'localhost:3000', [CLI_SECRET_HEADER]: getCliSecret() };
+			route.handler(browser, createMockRequest());
+			route.handler(cli, createMockRequest(undefined, { headers }));
+			route.handler(bridge, createMockRequest(undefined, { url: '/test-token/ws?bridgeChunks=1' }));
+
+			expect(callbacks.getSessions).toHaveBeenCalledTimes(2);
+			expect(callbacks.getSessions).toHaveBeenNthCalledWith(1, false);
+			expect(callbacks.getSessions).toHaveBeenNthCalledWith(2, true);
+			const bridgeTypes = bridge.send.mock.calls.map(([frame]) => JSON.parse(frame).type);
+			expect(bridgeTypes).not.toContain('sessions_list');
+			expect(bridgeTypes).not.toContain('theme');
+			expect(bridgeTypes).not.toContain('custom_commands');
+			for (const connection of [browser, cli, bridge]) connection.emit('close');
+		});
+
 		it('should send theme', () => {
 			const route = mockFastify.getRoute('GET', `/${securityToken}/ws`);
 			const connection = createMockConnection();
@@ -864,6 +884,42 @@ describe('WsRoute bridge resume', () => {
 
 		route.handler(createMockConnection(), resumeRequest('queueChanges=1&since=3&epoch=run-1'));
 		expect(resumeBridgeClient).toHaveBeenLastCalledWith('run-1', 3, undefined, false, false);
+	});
+
+	it('negotiates sparse lifecycle replay for bridge browsers while keeping CLI records full', () => {
+		const resumeBridgeClient = vi.fn().mockReturnValue([]);
+		const route = setup({ resumeBridgeClient });
+		const request = resumeRequest('bridgeChunks=1&sparseLifecycle=1&since=3&epoch=run-1');
+		const browser = createMockConnection();
+		const cli = createMockConnection();
+		route.handler(browser, request);
+		route.handler(cli, {
+			...request,
+			headers: { ...request.headers, [CLI_SECRET_HEADER]: getCliSecret() },
+		});
+
+		expect(resumeBridgeClient).toHaveBeenNthCalledWith(
+			1,
+			'run-1',
+			3,
+			undefined,
+			false,
+			false,
+			true,
+			true
+		);
+		expect(resumeBridgeClient).toHaveBeenNthCalledWith(
+			2,
+			'run-1',
+			3,
+			undefined,
+			true,
+			false,
+			true,
+			false
+		);
+		browser.emit('close');
+		cli.emit('close');
 	});
 
 	it('reports resumed=false when the gap cannot be replayed, and never asks without a since', () => {

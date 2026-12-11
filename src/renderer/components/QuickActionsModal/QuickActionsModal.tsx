@@ -6,7 +6,7 @@ import type { QuickAction, QuickActionsModalProps } from './types';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import { useModalLayer } from '../../hooks/ui/useModalLayer';
 import { useResizableModal } from '../../hooks/ui/useResizableModal';
-import { useFocusAfterRender } from '../../hooks/utils/useFocusAfterRender';
+import { useFocusOnMount } from '../../hooks/utils/useFocusAfterRender';
 import { usePluginContributions } from '../../hooks/usePluginContributions';
 import {
 	notifyToast,
@@ -67,6 +67,7 @@ import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
 import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
 import { selectCanOpenMediaPlayer, useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { selectStatsIndexingActive, useStatsIndexingStore } from '../../stores/statsIndexingStore';
@@ -94,6 +95,8 @@ import {
 } from './commands/sessionCommands';
 import { buildStarredSessionCommands } from './commands/starredSessionCommands';
 import { buildFederationCommands } from './commands/federationCommands';
+import { requestUnlinkStation } from '../LinkStationModal';
+import { useFederationStationStore } from '../../services/federationStations';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import {
 	selectHostedConflictCount,
@@ -525,7 +528,14 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// and the only way to reach it is to dismiss a keyboard they never asked for.
 	// A phone user taps the field when they want to filter; a desktop user is
 	// already typing, and there the keyboard costs nothing.
-	useFocusAfterRender(inputRef, !phone, 0);
+	useFocusOnMount(inputRef, 0, !phone);
+	useEffect(() => {
+		if (phone) return;
+		const el = inputRef.current;
+		if (el && document.activeElement !== el) {
+			el.focus({ preventScroll: true });
+		}
+	}, [mode, renamingSession, renamingWindow, phone]);
 
 	// Track scroll position to determine which items are visible.
 	// Items have variable height (subtext / runningInfo presence, plus LIVE/IDLE
@@ -602,6 +612,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const hostedAgentsOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	const hasHostedAgents = sessions.some((session) => !!session.liftedTo);
 	const addableHostedAgentCount = useAddableHostedAgentCount();
+	const stationLinks = useFederationStationStore((s) => s.links);
+	const linkedStations = describeLinkedStations(stationLinks, Object.values(mirrorPeers));
 	const settingsConflictCount = useHostedAgentSettingsStore(selectHostedConflictCount);
 	const federationActions = buildFederationCommands({
 		// Only remotes that run a host: every other SSH remote was probed and is plain SSH.
@@ -640,6 +652,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		openSettingsConflicts: () => useHostedAgentSettingsStore.getState().setConflictsOpen(true),
 		addableHostedAgentCount,
 		openAddHostedAgent: () => openModal('addHostedAgent'),
+		openLinkStation: hostedAgentsOn && !isWebDesktop() ? () => openModal('linkStation') : undefined,
+		linkStationShortcut: shortcuts.linkFederationStation,
+		linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
+		requestUnlinkStation,
 		setQuickActionOpen,
 	});
 
@@ -1124,14 +1140,17 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		pluginPaletteActions
 	).items.map((entry) => entry.item);
 
-	const groupActions = buildMoveToGroupCommands({
-		initialMode,
-		groups,
-		handleMoveToGroup,
-		handleCreateGroup,
-		setMode,
-		resetSelectionToFirst,
-	});
+	const groupActions =
+		mode === 'move-to-group'
+			? buildMoveToGroupCommands({
+					initialMode,
+					groups,
+					handleMoveToGroup,
+					handleCreateGroup,
+					setMode,
+					resetSelectionToFirst,
+				})
+			: [];
 
 	// The RAW hidden set, not the Left Bar's resolved one: the switcher always
 	// lists a hidden agent (that is how you reach one), so what it needs to know
@@ -1139,23 +1158,26 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	// happens to be revealing it in the sidebar right now.
 	const hiddenGroupIds = useMemo(() => collectHiddenGroupIds(groups), [groups]);
 
-	const agentActions = [
-		...buildAgentSwitcherCommands({
-			sessions: switchableSessions,
-			activeBatchSessionIds,
-			batchRunStates,
-			setActiveSessionId,
-			revealJumpTarget,
-			getSessionWindow,
-			jumpSlots,
-			hiddenGroupIds,
-		}),
-		...buildGroupChatSwitcherCommands({
-			groupChats,
-			busySnapshot: groupChatBusySnapshot,
-			onOpenGroupChat,
-		}),
-	];
+	const agentActions =
+		mode === 'agents'
+			? [
+					...buildAgentSwitcherCommands({
+						sessions: switchableSessions,
+						activeBatchSessionIds,
+						batchRunStates,
+						setActiveSessionId,
+						revealJumpTarget,
+						getSessionWindow,
+						jumpSlots,
+						hiddenGroupIds,
+					}),
+					...buildGroupChatSwitcherCommands({
+						groupChats,
+						busySnapshot: groupChatBusySnapshot,
+						onOpenGroupChat,
+					}),
+				]
+			: [];
 
 	const actions =
 		mode === 'agents' ? agentActions : mode === 'main' ? mainActionsWithPlugins : groupActions;
@@ -1206,9 +1228,9 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	});
 	resetSelectionToFirstRef.current = () => setSelectedIndex(0);
 
-	// Scroll selected item into view
+	// Scroll selected item into view (instant so rapid arrow-key repeats do not queue smooth animations)
 	useEffect(() => {
-		selectedItemRef.current?.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+		selectedItemRef.current?.scrollIntoView({ block: 'nearest' });
 	}, [selectedIndex]);
 
 	// Reset selection when search or mode changes.

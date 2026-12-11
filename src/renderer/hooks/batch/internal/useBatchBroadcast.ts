@@ -4,6 +4,8 @@ import { useBatchStore } from '../../../stores/batchStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { useSessionDebounce } from '../useSessionDebounce';
 import { logger } from '../../../utils/logger';
+import { captureException } from '../../../utils/sentry';
+import { isExpectedBridgeError } from '../../../../shared/bridgeError';
 
 const BATCH_STATE_DEBOUNCE_MS = 200;
 
@@ -41,48 +43,64 @@ export function useBatchBroadcast({ dispatch }: UseBatchBroadcastDeps): UseBatch
 			state &&
 			(state.isRunning || state.completedTasks > 0 || state.completedTasksAcrossAllDocs > 0)
 		) {
-			window.maestro.web.broadcastAutoRunState(sessionId, {
-				isRunning: state.isRunning,
-				totalTasks: state.totalTasks,
-				completedTasks: state.completedTasks,
-				currentTaskIndex: state.currentTaskIndex,
-				isStopping: state.isStopping,
-				totalDocuments: state.documents?.length ?? 0,
-				currentDocumentIndex: state.currentDocumentIndex,
-				totalTasksAcrossAllDocs: state.totalTasksAcrossAllDocs,
-				completedTasksAcrossAllDocs: state.completedTasksAcrossAllDocs,
-				initialCompletedTasks: state.initialCompletedTasks,
-				errorPaused: state.errorPaused,
-				errorMessage: state.error?.message,
-				errorType: state.error?.type,
-				errorRecoverable: state.error?.recoverable,
-				errorDocumentIndex: state.errorDocumentIndex,
-				errorTaskDescription: state.errorTaskDescription,
-				// Goal-Driven mode - web/mobile render goal percent + iteration in
-				// place of task counts when goalMode is true.
-				goalMode: state.goalMode,
-				goalProgress: state.goalProgress,
-				goalRationale: state.goalRationale,
-				goalIteration: state.goalIteration,
-				// Delegated work the run is waiting on (both modes).
-				pendingDelegations: state.pendingDelegations,
-				goalLoops: state.goalLoops,
-				// Mirror fields - what a web-desktop client needs to draw the same
-				// Auto Run card the owning client draws. Auto Run is renderer-owned
-				// in-memory state, so this broadcast is the only way a second client
-				// learns a run exists at all.
-				documents: state.documents,
-				lockedDocuments: state.lockedDocuments,
-				currentDocTasksTotal: state.currentDocTasksTotal,
-				currentDocTasksCompleted: state.currentDocTasksCompleted,
-				worktreeActive: state.worktreeActive,
-				worktreeBranch: state.worktreeBranch,
-				startTime: state.startTime,
-				loopEnabled: state.loopEnabled,
-				loopIteration: state.loopIteration,
+			void Promise.resolve(
+				window.maestro.web.broadcastAutoRunState(sessionId, {
+					isRunning: state.isRunning,
+					totalTasks: state.totalTasks,
+					completedTasks: state.completedTasks,
+					currentTaskIndex: state.currentTaskIndex,
+					isStopping: state.isStopping,
+					totalDocuments: state.documents?.length ?? 0,
+					currentDocumentIndex: state.currentDocumentIndex,
+					totalTasksAcrossAllDocs: state.totalTasksAcrossAllDocs,
+					completedTasksAcrossAllDocs: state.completedTasksAcrossAllDocs,
+					initialCompletedTasks: state.initialCompletedTasks,
+					errorPaused: state.errorPaused,
+					errorMessage: state.error?.message,
+					errorType: state.error?.type,
+					errorRecoverable: state.error?.recoverable,
+					errorDocumentIndex: state.errorDocumentIndex,
+					errorTaskDescription: state.errorTaskDescription,
+					// Goal-Driven mode - web/mobile render goal percent + iteration in
+					// place of task counts when goalMode is true.
+					goalMode: state.goalMode,
+					goalProgress: state.goalProgress,
+					goalRationale: state.goalRationale,
+					goalIteration: state.goalIteration,
+					// Delegated work the run is waiting on (both modes).
+					pendingDelegations: state.pendingDelegations,
+					goalLoops: state.goalLoops,
+					// Mirror fields - what a web-desktop client needs to draw the same
+					// Auto Run card the owning client draws. Auto Run is renderer-owned
+					// in-memory state, so this broadcast is the only way a second client
+					// learns a run exists at all.
+					documents: state.documents,
+					lockedDocuments: state.lockedDocuments,
+					currentDocTasksTotal: state.currentDocTasksTotal,
+					currentDocTasksCompleted: state.currentDocTasksCompleted,
+					worktreeActive: state.worktreeActive,
+					worktreeBranch: state.worktreeBranch,
+					startTime: state.startTime,
+					loopEnabled: state.loopEnabled,
+					loopIteration: state.loopIteration,
+				})
+			).catch((err) => {
+				if (!isExpectedBridgeError(err)) {
+					captureException(err, {
+						extra: { operation: 'web:broadcastAutoRunState', sessionId },
+					});
+				}
 			});
 		} else {
-			window.maestro.web.broadcastAutoRunState(sessionId, null);
+			void Promise.resolve(window.maestro.web.broadcastAutoRunState(sessionId, null)).catch(
+				(err) => {
+					if (!isExpectedBridgeError(err)) {
+						captureException(err, {
+							extra: { operation: 'web:broadcastAutoRunState:clear', sessionId },
+						});
+					}
+				}
+			);
 		}
 	}, []);
 

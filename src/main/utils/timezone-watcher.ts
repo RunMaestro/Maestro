@@ -78,16 +78,18 @@ export interface TimeZoneWatcherOptions {
  * than a symlink) falls back to ICU's default zone.
  */
 export function readSystemTimeZone(): string | null {
-	try {
-		const target = fs.readlinkSync('/etc/localtime');
-		const marker = 'zoneinfo/';
-		const idx = target.lastIndexOf(marker);
-		if (idx !== -1) {
-			const zone = target.slice(idx + marker.length);
-			if (isPlausibleZoneId(zone)) return zone;
+	if (process.platform !== 'win32') {
+		try {
+			const target = fs.readlinkSync('/etc/localtime');
+			const marker = 'zoneinfo/';
+			const idx = target.lastIndexOf(marker);
+			if (idx !== -1) {
+				const zone = target.slice(idx + marker.length);
+				if (isPlausibleZoneId(zone)) return zone;
+			}
+		} catch {
+			// Not a symlink, or not POSIX. Fall through to ICU.
 		}
-	} catch {
-		// Not a symlink, or not POSIX. Fall through to ICU.
 	}
 
 	try {
