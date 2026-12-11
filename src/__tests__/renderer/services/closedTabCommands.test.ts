@@ -162,7 +162,15 @@ describe('closedTabCommands', () => {
 				expectedNativeSessionBinding: binding,
 			})
 		).toMatchObject({ success: false });
+		expect(
+			await runRemoteClosedTabCommand({
+				...target,
+				tabId: 'evicted',
+				expectedNativeSessionBinding: binding,
+			})
+		).toEqual({ success: false, error: 'No closed tab with id evicted' });
 		expect(current().unifiedClosedTabHistory).toEqual([archived]);
+		expect(loadReopenedTabContent).not.toHaveBeenCalled();
 		const reopened = await runRemoteClosedTabCommand({
 			...target,
 			expectedNativeSessionBinding: binding,
@@ -172,104 +180,6 @@ describe('closedTabCommands', () => {
 			binding
 		);
 		expect(current().activeTabId).toBe('open-1');
-	});
-
-	it('rehydrates a desktop host tab only from its own History and a matching native receipt', async () => {
-		const binding = {
-			version: 1,
-			state: 'bound',
-			provider: 'grok',
-			nativeSessionId: 'native',
-			accountRef: 'account',
-			host: { kind: 'local', identity: 'fixture-host' },
-			cwd: '/host/work',
-		} as const;
-		const session = seed([]);
-		useSessionStore.setState({
-			sessions: [{ ...session, toolType: 'grok', cwd: binding.cwd, projectRoot: binding.cwd }],
-		});
-		const entry = {
-			id: 'entry',
-			type: 'USER',
-			summary: 'Past turn',
-			timestamp: 1,
-			projectPath: binding.cwd,
-			sessionId: session.id,
-			agentSessionId: 'native',
-			nativeSessionBinding: binding,
-		} as const;
-		const getAll = vi.fn<typeof window.maestro.history.getAll>();
-		const read = vi.fn<typeof window.maestro.agentSessions.read>();
-		vi.stubGlobal('window', {
-			...window,
-			maestro: {
-				...window.maestro,
-				history: { getAll },
-				agentSessions: { ...window.maestro.agentSessions, read },
-			},
-		});
-		try {
-			getAll.mockResolvedValue([{ ...entry, sessionId: 'other-agent' }]);
-			const request = {
-				action: 'reopen',
-				sessionId: session.id,
-				historyEntryId: entry.id,
-				expectedNativeSessionBinding: binding,
-			} as const;
-			expect(await runRemoteClosedTabCommand(request)).toMatchObject({
-				success: false,
-				error: expect.stringContaining('matching History record'),
-			});
-			expect(read).not.toHaveBeenCalled();
-
-			getAll.mockResolvedValue([entry]);
-			const transcript = {
-				messages: [
-					{ type: 'user', content: 'From the native transcript', timestamp: '', uuid: 'u1' },
-				],
-				total: 1,
-				hasMore: false,
-				source: { provider: 'grok', status: 'available' },
-				nativeSessionBinding: binding,
-			} as const;
-			read.mockResolvedValue({
-				...transcript,
-				messages: [...transcript.messages],
-				nativeSessionBinding: { ...binding, accountRef: 'wrong-account' },
-			});
-			expect(await runRemoteClosedTabCommand(request)).toMatchObject({
-				success: false,
-				error: expect.stringContaining('could not be verified'),
-			});
-			expect(current().aiTabs).toHaveLength(1);
-
-			read.mockResolvedValue({ ...transcript, messages: [...transcript.messages] });
-			const result = await runRemoteClosedTabCommand(request);
-			expect(result).toMatchObject({ success: true, content: 'loaded' });
-			expect(getAll).toHaveBeenLastCalledWith(undefined, session.id);
-			expect(read).toHaveBeenLastCalledWith(
-				'grok',
-				binding.cwd,
-				'native',
-				expect.objectContaining({ ownerAgentId: session.id, nativeSessionBinding: binding }),
-				undefined
-			);
-			expect(current().aiTabs.find((tab) => tab.id === result.tabId)).toMatchObject({
-				agentSessionId: 'native',
-				nativeSessionBinding: binding,
-				logs: [{ source: 'user', text: 'From the native transcript' }],
-			});
-			expect(current().activeTabId).toBe('open-1');
-			expect(useSessionStore.getState().activeSessionId).toBe('other-agent');
-			expect(await runRemoteClosedTabCommand(request)).toMatchObject({
-				success: true,
-				tabId: result.tabId,
-				wasDuplicate: true,
-			});
-			expect(flushSessionPersistenceNow).toHaveBeenCalledTimes(1);
-		} finally {
-			vi.unstubAllGlobals();
-		}
 	});
 
 	describe('reopen', () => {

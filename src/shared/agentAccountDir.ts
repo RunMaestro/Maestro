@@ -159,7 +159,6 @@ export async function observeGrokLaunchScope(
 ) {
 	const unknown: {
 		scope: Extract<NativeSessionBinding, { state: 'unknown' }>;
-		accountDir?: never;
 		recheck?: never;
 	} = { scope: { version: 1, state: 'unknown', reason: 'unobserved' } };
 	let recheck: (() => boolean | Promise<boolean>) | undefined;
@@ -235,7 +234,6 @@ export async function observeGrokLaunchScope(
 	}
 	return {
 		recheck,
-		accountDir: account,
 		scope: Object.freeze({
 			version: 1 as const,
 			state: 'bound' as const,

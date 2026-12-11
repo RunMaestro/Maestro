@@ -18,11 +18,9 @@
  */
 
 import {
-	matchesNativeSessionBinding,
 	parseNativeSessionBinding,
 	type NativeSessionBinding,
 } from './maestro-lib/agents/providerSwap';
-import type { HistoryEntry } from './types';
 
 /** The verbs a closed-tab command can carry. */
 export const CLOSED_TAB_COMMAND_ACTIONS = ['list', 'reopen'] as const;
@@ -45,30 +43,11 @@ export interface ClosedTabTarget {
 	index?: number;
 	/**
 	 * `reopen` only: the id the tab had when it was closed (exact, or a unique
-	 * prefix). Mutually exclusive with `index`.
+	 * prefix for unscoped reopens). Mutually exclusive with `index`.
 	 */
 	tabId?: string;
-	/** Rebuild an evicted tab from the host agent's own History entry and native transcript. */
-	historyEntryId?: string;
 	/** For scoped resumes, the exact ownership the host must still have when reopening. */
 	expectedNativeSessionBinding?: NativeSessionBinding;
-}
-
-/** Match only an entry read from the owning host's own History store. */
-export function ownedHistoryConversation(
-	entries: readonly HistoryEntry[],
-	agentId: string,
-	target: ClosedTabTarget
-): HistoryEntry | undefined {
-	const expected = target.expectedNativeSessionBinding;
-	if (!target.historyEntryId || expected?.state !== 'bound') return undefined;
-	return entries.find(
-		(entry) =>
-			entry.id === target.historyEntryId &&
-			entry.sessionId === agentId &&
-			entry.agentSessionId === expected.nativeSessionId &&
-			matchesNativeSessionBinding(entry.nativeSessionBinding, expected)
-	);
 }
 
 /** One closed-tab command, already validated. */
@@ -223,31 +202,12 @@ export function parseClosedTabCommandRequest(
 		message.expectedNativeSessionBinding
 	);
 	if (message.historyEntryId !== undefined) {
-		const historyEntryId =
-			typeof message.historyEntryId === 'string' ? message.historyEntryId.trim() : '';
-		if (
-			!historyEntryId ||
-			tabId ||
-			index !== undefined ||
-			expectedNativeSessionBinding?.state !== 'bound'
-		) {
-			return {
-				ok: false,
-				error: 'History reopen requires an entry ID and a valid native session binding',
-			};
-		}
-		return {
-			ok: true,
-			request: {
-				action,
-				sessionId,
-				historyEntryId,
-				expectedNativeSessionBinding,
-				background: true,
-			},
-		};
+		return { ok: false, error: 'History reopen requires an exact retained tab ID' };
 	}
-	if (expectedNativeSessionBinding && (!tabId || expectedNativeSessionBinding.state !== 'bound')) {
+	if (
+		message.expectedNativeSessionBinding !== undefined &&
+		(!tabId || expectedNativeSessionBinding?.state !== 'bound')
+	) {
 		return {
 			ok: false,
 			error: 'Scoped reopen requires a tab ID and a valid native session binding',

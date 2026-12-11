@@ -445,13 +445,11 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Group chat and consults:** the group chat engine, its storage, and the cross-agent consult service.
 - **Client and discovery:** the `MaestroClient` interface with its WebSocket implementation, and the discovery file (`cli-server.json`) a client finds a running host by. See `Plans/maestro-tui-client-api.md`.
 
-Since `0.7.0`, `client.tabs.reopen(agentId, target)` accepts
-`{ historyEntryId, expectedNativeSessionBinding }` to reopen a host-owned native
-conversation after its tab leaves the retained archive. Supply a bound native session
-binding and the History entry ID as the sole selector. The host checks ownership
-against its own History and native transcript. The installed desktop and headless
-hosts support recovery for locally executed Grok sessions with verified ownership.
-Custom runtimes can supply a transcript adapter through `createMaestroRuntime({ …, readNativeHistory })`.
+Since `0.7.0`, `client.tabs.closed(agentId)` includes the observed native-session
+binding for retained AI tabs when available. `client.tabs.reopen(agentId, target)`
+accepts `{ tabId, expectedNativeSessionBinding }` for a scoped reopen. Supply the
+exact retained tab ID and its bound native-session binding. The host checks both
+against its retained stack before reopening.
 
 WebSocket clients require the host to advertise `scoped-tab-reopen` before sending
 a reopen with an expected binding. An older host returns `unsupported` from the client

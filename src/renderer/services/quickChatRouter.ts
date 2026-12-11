@@ -175,9 +175,9 @@ async function readClosedConversations(session: Session): Promise<ClosedConversa
  */
 async function readHostedClosedConversations(host: HostedTarget): Promise<ClosedConversation[]> {
 	const since = Date.now() - QUICK_CHAT_ROUTE_LOOKBACK_DAYS * 24 * 60 * 60 * 1000;
-	const closed = (await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId)).filter(
-		(entry) => entry.type === 'ai' && entry.agentSessionId && entry.closedAt >= since
-	);
+	const closed = (
+		(await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId)) ?? []
+	).filter((entry) => entry.type === 'ai' && entry.agentSessionId && entry.closedAt >= since);
 	if (closed.length === 0) return [];
 	const summaries = new Map<string, { text: string[]; at: number }>();
 	try {
@@ -405,8 +405,9 @@ async function findHostedClosedTab(
 	agentSessionId: string,
 	expectedNativeSessionBinding: NativeSessionBinding | undefined,
 	requireUnboundMatch: boolean
-): Promise<string | undefined> {
+): Promise<string | undefined | null> {
 	const tabs = await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId);
+	if (tabs === null) return null;
 	return tabs.find(
 		(entry) =>
 			entry.type === 'ai' &&
@@ -447,12 +448,10 @@ interface HostedHistoryTab {
 	nativeSessionBinding?: NativeSessionBinding;
 }
 
-/** Open a hosted History conversation on its owning host, including after archive eviction. */
+/** Focus an open or retained History conversation on its owning host. */
 export async function openHostedHistoryConversation(
 	session: Session,
-	conversation: Pick<ClosedConversation, 'agentSessionId' | 'nativeSessionBinding'> & {
-		id: string;
-	},
+	conversation: Pick<ClosedConversation, 'agentSessionId' | 'nativeSessionBinding'>,
 	isCurrent: () => boolean
 ): Promise<boolean | { error: string }> {
 	const host = hostedTargetOf(session);
@@ -480,41 +479,17 @@ export async function openHostedHistoryConversation(
 	if (!tabId) {
 		const closedTabId = await findHostedClosedTab(host, agentSessionId, nativeSessionBinding, true);
 		if (!isCurrent()) return false;
-		if (closedTabId) {
-			const reopened = await reopenHostedConversationTab(
-				session,
-				closedTabId,
-				nativeSessionBinding,
-				onRefused
-			);
-			tabId = reopened?.tabId;
-			// A tab can age out between the list and the reopen. Confirm it disappeared
-			// before switching to durable History after a refusal.
-			if (!tabId) {
-				if (!isCurrent()) return false;
-				if (
-					nativeSessionBinding?.state !== 'bound' ||
-					(await findHostedClosedTab(host, agentSessionId, nativeSessionBinding, true))
-				) {
-					return isCurrent() && error ? { error } : false;
-				}
-			}
-		}
-		if (!tabId && nativeSessionBinding?.state === 'bound') {
-			if (!isCurrent()) return false;
-			const reopened = await reopenHostedClosedTab(
-				session,
-				{ historyEntryId: conversation.id, expectedNativeSessionBinding: nativeSessionBinding },
-				{ background: true },
-				onRefused
-			);
-			tabId = reopened?.tabId;
-		} else if (!tabId) {
-			return {
-				error:
-					'The host has no retained tab and the History entry has no verified native ownership.',
-			};
-		}
+		if (closedTabId === null)
+			return { error: 'Could not read the host’s retained tabs. Try again.' };
+		if (!closedTabId)
+			return { error: 'The host has no matching retained tab for this History entry.' };
+		const reopened = await reopenHostedConversationTab(
+			session,
+			closedTabId,
+			nativeSessionBinding,
+			onRefused
+		);
+		tabId = reopened?.tabId;
 	}
 	if (!isCurrent()) return false;
 	if (!tabId) return error ? { error } : false;

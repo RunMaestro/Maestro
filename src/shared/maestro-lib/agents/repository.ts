@@ -71,19 +71,12 @@ import type {
 	SessionsDocument,
 } from '../store/records';
 import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../store/read-stores';
-import { readHistory } from '../store/read-history';
-import { formatSessionId, getTabDisplayName } from '../store/tab-display';
-import type { createNativeHistoryReader } from '../runtime/history-resume';
+import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
 import type { SteerBubbleState } from '../../chatSteering';
 import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
-import {
-	ownedHistoryConversation,
-	type ClosedTabSummary,
-	type ClosedTabTarget,
-} from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import { matchesNativeSessionBinding } from './providerSwap';
-import { readLiftedTo } from './lift-pointer';
 import {
 	activeAgentAfterRemoval,
 	addTabRecord,
@@ -158,8 +151,6 @@ export interface AgentRepositoryOptions {
 	context?: Partial<RuleContext>;
 	/** The settings a new tab starts from, read fresh. Default: the settings file. */
 	readTabDefaults?: () => Promise<TabDefaults>;
-	/** Verify and hydrate a native conversation on this host after its tab aged out. */
-	readNativeHistory?: ReturnType<typeof createNativeHistoryReader>;
 	/** Why a local working directory cannot be used, or null. Default: `unusableCwdReason`. */
 	checkCwd?: (cwd: string) => string | null;
 	/**
@@ -1372,7 +1363,6 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 		return run(method, async () => {
 			const agent = findAgent(agentId);
 			if (!agent) return noAgent(method, agentId);
-			if (target.historyEntryId !== undefined) return restoreHistoryTab(agent, target);
 			const taken = await takeClosedTab(paths.syncDir, agentId, (archive) =>
 				target.tabId
 					? archive.findIndex((entry) => entry.tab.id === target.tabId)
@@ -1425,95 +1415,6 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 				},
 			};
 		});
-	}
-
-	async function restoreHistoryTab(
-		agent: AgentRecord,
-		target: ClosedTabTarget
-	): Promise<Planned<{ tabId: string; wasDuplicate?: boolean }>> {
-		const method: ClientMethod = 'tabs.reopen';
-		const binding = target.expectedNativeSessionBinding;
-		if (
-			binding?.state !== 'bound' ||
-			agent.toolType !== binding.provider ||
-			readLiftedTo(agent.liftedTo) ||
-			target.tabId !== undefined ||
-			target.index !== undefined
-		) {
-			return failure(
-				method,
-				'rejected',
-				'The History conversation does not belong to this host agent and provider.'
-			);
-		}
-		if (
-			!options.readNativeHistory ||
-			binding.provider !== 'grok' ||
-			binding.host.kind !== 'local'
-		) {
-			return failure(
-				method,
-				'unsupported',
-				'This host cannot verify native History ownership for this provider or execution target.'
-			);
-		}
-		const ownEntry = () => {
-			const own = readHistory(paths, agent.id, { limit: Number.MAX_SAFE_INTEGER });
-			return own.status === 'ok'
-				? ownedHistoryConversation(own.entries, agent.id, target)
-				: undefined;
-		};
-		const entry = ownEntry();
-		if (!entry) {
-			return failure(
-				method,
-				'rejected',
-				'The host has no matching History record for this agent and native conversation.'
-			);
-		}
-		const defaults = await readTabDefaults();
-		const logs = await options.readNativeHistory(agent, binding);
-		if (!logs?.length) {
-			return failure(
-				method,
-				'rejected',
-				'The host could not verify a displayable native History transcript in the agent’s selected account and directory.'
-			);
-		}
-		if (!ownEntry()) {
-			return failure(
-				method,
-				'rejected',
-				'The matching History record changed during the native transcript read.'
-			);
-		}
-		const existing = visibleAiTabsOf(agent).find(
-			(tab) =>
-				tab.agentSessionId === binding.nativeSessionId &&
-				matchesNativeSessionBinding(tab.nativeSessionBinding, binding)
-		);
-		if (existing)
-			return { ok: true, plan: { value: { tabId: existing.id, wasDuplicate: true }, events: [] } };
-
-		const { agent: next, tab } = addTabRecord(agent, ctx, defaults);
-		tab.agentSessionId = binding.nativeSessionId;
-		tab.nativeSessionBinding = structuredClone(binding);
-		tab.name =
-			entry.sessionName && entry.sessionName !== formatSessionId(binding.nativeSessionId)
-				? entry.sessionName
-				: null;
-		tab.logs = logs;
-		return {
-			ok: true,
-			plan: {
-				value: { tabId: tab.id },
-				sessions: withAgents(new Map([[agent.id, next]])),
-				events: [
-					{ type: 'tab.added', agentId: agent.id, tab: projectTab(tab) },
-					{ type: 'agent.updated', agent: project(next) },
-				],
-			},
-		};
 	}
 
 	return {

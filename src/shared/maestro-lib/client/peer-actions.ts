@@ -31,11 +31,7 @@ import {
 	type RemoteAskerContext,
 } from '../../crossAgentTypes';
 import { parseWireClosedTabs } from '../../closedTabHistory';
-import {
-	parseClosedTabCommandRequest,
-	type ClosedTabSummary,
-	type ClosedTabTarget,
-} from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import { parseNativeSessionBinding } from '../agents/providerSwap';
 import { isCodexTransport } from '../../codexTransport';
 import {
@@ -512,11 +508,7 @@ export async function runPeerAgentAction(
 		case 'reopen-tab': {
 			if (!client.tabs.reopen) return unsupportedAction('tabs.reopen', 'reopen a closed tab');
 			const reopened = await client.tabs.reopen(agent.id, {
-				...(action.historyEntryId !== undefined
-					? { historyEntryId: action.historyEntryId }
-					: action.tabId
-						? { tabId: action.tabId }
-						: { index: action.index ?? 0 }),
+				...(action.tabId ? { tabId: action.tabId } : { index: action.index ?? 0 }),
 				...(action.expectedNativeSessionBinding
 					? { expectedNativeSessionBinding: action.expectedNativeSessionBinding }
 					: {}),
@@ -728,14 +720,7 @@ export function parsePeerAgentAction(raw: unknown): PeerAgentAction {
 			return { kind };
 		case 'reopen-tab': {
 			if (value.historyEntryId !== undefined) {
-				const parsed = parseClosedTabCommandRequest({
-					...value,
-					action: 'reopen',
-					sessionId: 'peer',
-				});
-				if (!parsed.ok) throw new Error(parsed.error);
-				const { historyEntryId, expectedNativeSessionBinding } = parsed.request;
-				return { kind, historyEntryId, expectedNativeSessionBinding };
+				throw new Error('History reopen requires an exact retained tab ID');
 			}
 			if (value.expectedNativeSessionBinding !== undefined) {
 				const expectedNativeSessionBinding = parseNativeSessionBinding(

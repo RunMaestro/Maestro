@@ -125,47 +125,38 @@ describe('createWsMaestroClient', () => {
 			}
 		);
 
-		it('uses the advertised capability for both selectors and preserves a host refusal', async () => {
+		it('sends an exact retained tab ID with the binding and preserves a host refusal', async () => {
 			bridge.typed.set(
 				'host_capabilities',
 				reply('host_capabilities_result', { capabilities: ['scoped-tab-reopen'] })
 			);
 			bridge.typed.set('closed_tab_command', (request) =>
-				request.historyEntryId
+				request.tabId === 'evicted'
 					? {
 							type: 'closed_tab_command_result',
 							success: false,
-							error: 'History ownership differs',
+							error: 'No closed tab with id evicted',
 						}
 					: { type: 'closed_tab_command_result', success: true, tabId: 'old', tabType: 'ai' }
 			);
 			await connect();
-			expect(
-				await client.tabs.reopen?.(A1, {
-					tabId: 'old',
-					expectedNativeSessionBinding: reopenBinding,
-				})
-			).toMatchObject({ ok: true });
-			expect(
-				await client.tabs.reopen?.(A1, {
-					historyEntryId: 'entry',
-					expectedNativeSessionBinding: reopenBinding,
-				})
-			).toMatchObject({ ok: false, error: { message: 'History ownership differs' } });
+			const target = { expectedNativeSessionBinding: reopenBinding };
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'old' })).toMatchObject({
+				ok: true,
+			});
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'evicted' })).toMatchObject({
+				ok: false,
+				error: { message: 'No closed tab with id evicted' },
+			});
 			expect(bridge.sent('host_capabilities')).toHaveLength(1);
-			expect(bridge.sent('closed_tab_command')).toEqual([
-				expect.objectContaining({
-					tabId: 'old',
-					expectedNativeSessionBinding: reopenBinding,
-					background: true,
-				}),
-				expect.objectContaining({
-					historyEntryId: 'entry',
-					expectedNativeSessionBinding: reopenBinding,
-					background: true,
-				}),
-			]);
-			expect(bridge.sent('closed_tab_command')[1]).not.toHaveProperty('index');
+			expect(bridge.sent('closed_tab_command')).toEqual(
+				['old', 'evicted'].map((tabId) =>
+					expect.objectContaining({ tabId, ...target, background: true })
+				)
+			);
+			for (const request of bridge.sent('closed_tab_command')) {
+				expect(request).not.toHaveProperty('index');
+			}
 		});
 	});
 

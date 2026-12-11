@@ -455,7 +455,8 @@ export interface TabsApi {
 	/**
 	 * Reopen one closed AI tab in the background (the host's view does not move): the newest, or the
 	 * one closed as `tabId`. `wasDuplicate`: the conversation was already open, and `tabId` names
-	 * that tab.
+	 * that tab. A scoped target requires the exact retained tab ID and its bound native-session
+	 * binding. WebSocket clients require the host to advertise `scoped-tab-reopen`.
 	 */
 	reopen?(
 		agentId: string,

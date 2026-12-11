@@ -80,7 +80,7 @@ Settings sync waits for a current report before applying changes in either direc
 
 Opening a host-owned History entry requires a current roster from its owning host. The History panel focuses the host's open tab or reopens a tab from the host's retained stack. For scoped requests the client requires the `scoped-tab-reopen` host capability before dispatch, and the host checks the native-session binding again. Unscoped tab reopen remains available on older hosts.
 
-After archive eviction, a desktop or headless host can rebuild a locally executed Grok conversation when its own agent History and native transcript both verify the same provider, account, installation, working directory, and native session. An unverified entry stays in History and the panel shows the host's refusal.
+When a conversation has no matching open or retained tab, its entry stays in History and the panel shows a refusal.
 
 A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
 

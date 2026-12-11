@@ -148,10 +148,6 @@ export async function startRuntimeHost(
 		productionDataDir: paths.productionDataDir,
 		mode: 'host',
 		turns: resolveRuntimeTurnOptions(options.moduleDirectory),
-		readNativeHistory: async (projectPath, sessionId, readOptions) => {
-			const { GrokSessionStorage } = await import('../../main/storage/grok-session-storage');
-			return new GrokSessionStorage().readSessionMessages(projectPath, sessionId, readOptions);
-		},
 		// The host takes part in each project's shared History under its own file, so the people
 		// working the project from a desktop see its work, and its clients see theirs.
 		sharedHistory: { label: hostSharedHistoryLabel(os.hostname()), hostname: os.hostname() },

@@ -270,136 +270,119 @@ describe('historySource', () => {
 			expect.soft(useSessionStore.getState().sessions[0].activeTabId).not.toBe('old-open');
 		});
 
-		it.each(['matching', 'mismatched', 'missing', 'evicted', 'evicted-after-list'] as const)(
-			'uses the fresh host stack for a scoped receipt with a %s binding',
-			async (kind) => {
-				const remoteId = 'r-build';
-				const agentId = 'host-agent';
-				const nativeSessionBinding = {
-					version: 1,
-					state: 'bound',
-					provider: 'grok',
-					nativeSessionId: 'past-session',
-					accountRef: 'fixture-account',
-					host: { kind: 'ssh', identity: 'fixture-host' },
-					cwd: '/host/checkout',
-				} as const;
-				const station = createMockSession({
-					id: 'station-row',
-					toolType: 'grok',
-					liftedTo: { peer: 'build', agentId, at: 1, stationRemoteId: remoteId },
-					unifiedClosedTabHistory:
-						kind === 'matching'
-							? []
-							: [
-									{
-										type: 'ai',
-										tab: createMockAITab({
-											id: 'closed-on-host',
-											agentSessionId: nativeSessionBinding.nativeSessionId,
-											nativeSessionBinding,
-										}),
-										closedAt: 1,
-										unifiedIndex: 0,
-									},
-								],
+		it.each([
+			'matching',
+			'mismatched',
+			'missing',
+			'evicted',
+			'evicted-after-list',
+			'unavailable',
+		] as const)('uses only the fresh retained stack for scoped History (%s)', async (kind) => {
+			const remoteId = 'r-build';
+			const agentId = 'host-agent';
+			const nativeSessionBinding = {
+				version: 1,
+				state: 'bound',
+				provider: 'grok',
+				nativeSessionId: 'past-session',
+				accountRef: 'fixture-account',
+				host: { kind: 'ssh', identity: 'fixture-host' },
+				cwd: '/host/checkout',
+			} as const;
+			const station = createMockSession({
+				id: 'station-row',
+				toolType: 'grok',
+				liftedTo: { peer: 'build', agentId, at: 1, stationRemoteId: remoteId },
+				unifiedClosedTabHistory: [
+					{
+						type: 'ai',
+						tab: createMockAITab({
+							id: 'closed-on-host',
+							agentSessionId: nativeSessionBinding.nativeSessionId,
+							nativeSessionBinding,
+						}),
+						closedAt: 1,
+						unifiedIndex: 0,
+					},
+				],
+			});
+			useSessionStore.setState({ sessions: [station] });
+			useSettingsStore.setState({ federationHostedAgents: true });
+			const { peer } = replacePeerAgents(
+				createMirroredPeer({ remoteId, peerId: 'build', name: 'Build' }),
+				[{ id: agentId, name: 'Builder', toolType: 'grok' }],
+				[],
+				1
+			);
+			usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
+			const retained = {
+				tabId: 'closed-on-host',
+				type: 'ai',
+				agentSessionId: 'past-session',
+				closedAt: 1,
+				nativeSessionBinding,
+			};
+			const listed = {
+				matching: [retained],
+				mismatched: [
+					{
+						...retained,
+						nativeSessionBinding: { ...nativeSessionBinding, accountRef: 'different' },
+					},
+				],
+				missing: [{ ...retained, nativeSessionBinding: undefined }],
+				evicted: [],
+				'evicted-after-list': [retained],
+				unavailable: [],
+			}[kind];
+			const act = vi
+				.fn()
+				.mockResolvedValueOnce(
+					kind === 'unavailable'
+						? { ok: false, error: 'The host could not read its archive.' }
+						: { ok: true, result: { kind: 'closed-tabs', closedTabs: listed } }
+				);
+			if (kind === 'matching') {
+				act.mockResolvedValueOnce({
+					ok: true,
+					result: { kind: 'reopen-tab', tabId: 'reopened-tab' },
 				});
-				useSessionStore.setState({ sessions: [station] });
-				useSettingsStore.setState({ federationHostedAgents: true });
-				const { peer } = replacePeerAgents(
-					createMirroredPeer({ remoteId, peerId: 'build', name: 'Build' }),
-					[{ id: agentId, name: 'Builder', toolType: 'grok' }],
-					[],
-					1
-				);
-				usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
-				const act = vi
-					.fn()
-					.mockResolvedValueOnce({
-						ok: true,
-						result: {
-							kind: 'closed-tabs',
-							closedTabs: [
-								...(kind === 'evicted'
-									? []
-									: [
-											{
-												tabId: 'closed-on-host',
-												type: 'ai',
-												agentSessionId: 'past-session',
-												closedAt: 1,
-												...(kind === 'matching' || kind === 'evicted-after-list'
-													? { nativeSessionBinding }
-													: kind === 'mismatched'
-														? {
-																nativeSessionBinding: {
-																	...nativeSessionBinding,
-																	accountRef: 'different',
-																},
-															}
-														: {}),
-											},
-										]),
-							],
-						},
-					})
-					.mockResolvedValueOnce(
-						kind === 'matching' || kind === 'evicted'
-							? { ok: true, result: { kind: 'reopen-tab', tabId: 'reopened-tab' } }
-							: { ok: false, error: 'The host has no matching History record.' }
-					);
-				if (kind === 'evicted-after-list') {
-					act
-						.mockResolvedValueOnce({ ok: true, result: { kind: 'closed-tabs', closedTabs: [] } })
-						.mockResolvedValueOnce({
-							ok: true,
-							result: { kind: 'reopen-tab', tabId: 'reopened-tab' },
-						});
-				}
-				federation.act = act;
-				const source = mirrorHistorySource('build', agentId, { remoteId });
-				const selected = {
-					id: 'history-past',
-					sessionId: agentId,
-					agentSessionId: 'past-session',
-					nativeSessionBinding,
-				};
-				const reopened = await source.reopenHostedEntry?.(selected);
-				expect(reopened).toEqual(
-					kind === 'matching' || kind === 'evicted' || kind === 'evicted-after-list'
-						? station.id
-						: { error: 'The host has no matching History record.' }
-				);
-				expect(act.mock.calls).toEqual([
-					[{ remoteId }, agentId, { kind: 'closed-tabs' }],
-					[
-						{ remoteId },
-						agentId,
-						{
-							kind: 'reopen-tab',
-							...(kind === 'matching' || kind === 'evicted-after-list'
-								? { tabId: 'closed-on-host' }
-								: { historyEntryId: 'history-past' }),
-							expectedNativeSessionBinding: nativeSessionBinding,
-						},
-					],
-					...(kind === 'evicted-after-list'
-						? [
-								[{ remoteId }, agentId, { kind: 'closed-tabs' }],
-								[
-									{ remoteId },
-									agentId,
-									{
-										kind: 'reopen-tab',
-										historyEntryId: 'history-past',
-										expectedNativeSessionBinding: nativeSessionBinding,
-									},
-								],
-							]
-						: []),
-				]);
 			}
-		);
+			if (kind === 'evicted-after-list') {
+				act.mockResolvedValueOnce({ ok: false, error: 'No closed tab with id closed-on-host' });
+			}
+			federation.act = act;
+			const source = mirrorHistorySource('build', agentId, { remoteId });
+			const reopened = await source.reopenHostedEntry?.({
+				id: 'history-past',
+				sessionId: agentId,
+				agentSessionId: 'past-session',
+				nativeSessionBinding,
+			});
+			const noMatch = { error: 'The host has no matching retained tab for this History entry.' };
+			expect(reopened).toEqual(
+				{
+					matching: station.id,
+					mismatched: noMatch,
+					missing: noMatch,
+					evicted: noMatch,
+					'evicted-after-list': { error: 'No closed tab with id closed-on-host' },
+					unavailable: { error: 'Could not read the host’s retained tabs. Try again.' },
+				}[kind]
+			);
+			expect(act).toHaveBeenNthCalledWith(1, { remoteId }, agentId, { kind: 'closed-tabs' });
+			if (kind === 'matching' || kind === 'evicted-after-list') {
+				expect(act).toHaveBeenNthCalledWith(2, { remoteId }, agentId, {
+					kind: 'reopen-tab',
+					tabId: 'closed-on-host',
+					expectedNativeSessionBinding: nativeSessionBinding,
+				});
+				expect(act).toHaveBeenCalledTimes(2);
+			} else {
+				expect(act).toHaveBeenCalledTimes(1);
+			}
+			if (kind !== 'matching') expect(useSessionStore.getState().sessions[0]).toEqual(station);
+		});
 
 		it('keeps a host-accepted reopen in the background after a newer History selection', async () => {
 			const remoteId = 'r-build';

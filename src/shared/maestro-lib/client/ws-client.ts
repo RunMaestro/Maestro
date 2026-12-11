@@ -3047,13 +3047,7 @@ class WsMaestroClient implements MaestroClient {
 		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
-		if (
-			target.historyEntryId !== undefined &&
-			(target.tabId !== undefined || target.index !== undefined)
-		) {
-			return this.fail(method, 'invalid', 'Name a History entry or a closed tab, not both.');
-		}
-		if (target.expectedNativeSessionBinding !== undefined || target.historyEntryId !== undefined) {
+		if (target.expectedNativeSessionBinding !== undefined) {
 			const pending = this.hostCapabilities(method);
 			const capabilities = await pending;
 			if (
@@ -3074,11 +3068,7 @@ class WsMaestroClient implements MaestroClient {
 				type: 'closed_tab_command',
 				action: 'reopen',
 				sessionId: agentId,
-				...(target.historyEntryId !== undefined
-					? { historyEntryId: target.historyEntryId }
-					: target.tabId
-						? { tabId: target.tabId }
-						: { index: target.index ?? 0 }),
+				...(target.tabId ? { tabId: target.tabId } : { index: target.index ?? 0 }),
 				...(target.expectedNativeSessionBinding !== undefined
 					? { expectedNativeSessionBinding: target.expectedNativeSessionBinding }
 					: {}),

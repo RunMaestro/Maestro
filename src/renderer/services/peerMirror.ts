@@ -640,16 +640,15 @@ export async function cancelMirrorConsult(
 }
 
 /**
- * The closed-tab stack of a mirrored agent, read from its host, newest first and bounded. Empty
- * with no toast when the host cannot say (down, or an older host): a Quick Chat route then simply
- * has no closed conversation to offer, as a local agent with none.
+ * The closed-tab stack of a mirrored agent, read from its host, newest first and bounded.
+ * Null means the host could not report its stack.
  */
 export async function readMirrorClosedTabs(
 	peerId: MirroredPeerAddress,
 	agentId: string
-): Promise<ClosedTabSummary[]> {
+): Promise<ClosedTabSummary[] | null> {
 	const answer = await callMirroredAgentAction(peerId, agentId, { kind: 'closed-tabs' });
-	return answer?.ok && answer.result.kind === 'closed-tabs' ? answer.result.closedTabs : [];
+	return answer?.ok && answer.result.kind === 'closed-tabs' ? answer.result.closedTabs : null;
 }
 
 /**
