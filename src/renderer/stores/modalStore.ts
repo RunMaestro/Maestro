@@ -349,19 +349,23 @@ export interface GitDiffModalData {
 	diff: string;
 	/**
 	 * Repo the diff was taken from, used to resolve files clicked inside the
-	 * viewer. Optional: opened without it (keyboard shortcut, command palette)
-	 * the viewer follows the active agent. The Left Bar's right-click menu passes
-	 * it so it can diff an agent that isn't active.
+	 * viewer and pin Studio working-tree mutations. Captured at open time so
+	 * switching the active agent cannot retarget Stage/Revert/Commit.
 	 */
 	cwd?: string;
 	/**
 	 * Agent the diff was taken for: names it in the header and receives a review
-	 * annotated in the viewer. Optional for the same reason as `cwd`: the
-	 * keyboard shortcut and command palette follow the active agent, so there is
-	 * nothing to disambiguate, and the review goes to the active agent.
+	 * annotated in the viewer.
 	 */
 	sessionId?: string;
+	/**
+	 * Pinned SSH remote identity captured when the diff was fetched. `undefined`
+	 * when opened against a local repository.
+	 */
+	sshRemoteId?: string;
 }
+
+export type GitDiffTarget = Omit<GitDiffModalData, 'diff'>;
 
 /**
  * Git log viewer data. Optional: opened without it (keyboard shortcut, command
@@ -1284,8 +1288,8 @@ export function getModalActions() {
 			open ? openModal('groupChatInfo') : closeModal('groupChatInfo'),
 
 		// Git Diff Viewer
-		setGitDiffPreview: (diff: string | null) =>
-			diff ? openModal('gitDiff', { diff }) : closeModal('gitDiff'),
+		setGitDiffPreview: (diff: string | null, target?: GitDiffTarget) =>
+			diff ? openModal('gitDiff', { diff, ...target }) : closeModal('gitDiff'),
 
 		// Git Log Viewer
 		setGitLogOpen: (open: boolean) => (open ? openModal('gitLog') : closeModal('gitLog')),

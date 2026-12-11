@@ -460,6 +460,8 @@ export class CopilotOutputParser implements AgentOutputParser {
 
 		return {
 			type: 'usage',
+			reportedModel:
+				Object.keys(modelMetrics).length === 1 ? Object.keys(modelMetrics)[0] : undefined,
 			usage: {
 				inputTokens,
 				outputTokens,

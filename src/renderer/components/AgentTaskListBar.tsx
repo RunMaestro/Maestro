@@ -76,6 +76,8 @@ export const AgentTaskListBar = React.memo(function AgentTaskListBar({
 	return (
 		<div
 			className="w-full mb-2 px-3 py-2 rounded-lg border text-sm"
+			// Styling hook only (studio.css).
+			data-composer-strip
 			style={{
 				backgroundColor: theme.colors.bgActivity,
 				borderColor: theme.colors.border,

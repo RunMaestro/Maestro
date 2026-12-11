@@ -31,6 +31,7 @@ const VALID_TYPES: Set<string> = new Set(CREATE_AGENT_TYPES);
 interface CreateAgentOptions {
 	cwd: string;
 	type: string;
+	kind?: string;
 	group?: string;
 	nudge?: string;
 	newSessionMessage?: string;
@@ -76,6 +77,22 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 			console.error(formatError(msg));
 		}
 		process.exit(1);
+	}
+
+	let sessionKind: 'agent' | 'conversation' | undefined;
+	if (options.kind !== undefined) {
+		const normalizedKind = options.kind.trim().toLowerCase();
+		if (normalizedKind !== 'agent' && normalizedKind !== 'conversation') {
+			const msg = `Invalid --kind "${options.kind}". Must be one of: agent, conversation`;
+			if (options.json) {
+				console.log(JSON.stringify({ success: false, error: msg }));
+			} else {
+				console.error(formatError(msg));
+			}
+			process.exit(1);
+			return;
+		}
+		sessionKind = normalizedKind;
 	}
 
 	// Over SSH the working directory is a path on the REMOTE, and the New Agent
@@ -237,6 +254,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 	}
 	if (options.providerPath) payload.customProviderPath = options.providerPath;
 	if (codexTransport) payload.codexTransport = codexTransport;
+	if (sessionKind) payload.sessionKind = sessionKind;
 	if (sessionSshRemoteConfig) payload.sessionSshRemoteConfig = sessionSshRemoteConfig;
 	if (options.autoRunFolder) payload.autoRunFolderPath = path.resolve(options.autoRunFolder);
 
@@ -251,6 +269,7 @@ export async function createAgent(name: string, options: CreateAgentOptions): Pr
 						agentId: result.sessionId,
 						name,
 						type: options.type,
+						...(sessionKind ? { sessionKind } : {}),
 						background,
 					})
 				);

@@ -22,6 +22,7 @@ import { hostedTargetOf, interruptHostedTurn } from './hostedTurns';
 import { cutHostedTurnTabs, endHostedTurnsHere, markHostedTurnsStopped } from './hostedLinkLoss';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { TURN_CANCELED_NOTE } from '../../shared/maestro-lib/store/transcript';
+import { logsKeptAtTurnEnd } from '../../shared/types';
 import type { HostStopAnswer } from '../../shared/maestro-lib/client/peer-actions';
 import type { AITab, LogEntry, QueuedItem, Session, SessionState } from '../types';
 import { useSessionStore, selectSessionById, updateSessionWith } from '../stores/sessionStore';
@@ -501,9 +502,25 @@ function errorMessage(error: unknown): string {
 	return error instanceof Error ? error.message : String(error);
 }
 
-/** A stopped tab: idle, with its thinking and tool rows stripped. */
+/**
+ * A stopped tab: idle, applying the tab's thinking-mode retention policy.
+ * Non-sticky tabs strip transient thinking/tool rows; sticky tabs preserve
+ * prior thinking/tool history and settle any in-flight running tool row so it
+ * stops pulsing once canceled.
+ */
 function idleStoppedTab(tab: AITab, note?: LogEntry): AITab {
-	const logs = tab.logs.filter((log) => log.source !== 'thinking' && log.source !== 'tool');
+	const retained = logsKeptAtTurnEnd(tab.logs, tab.showThinking);
+	const logs = retained.map((log) =>
+		log.source === 'tool' && log.metadata?.toolState?.status === 'running'
+			? {
+					...log,
+					metadata: {
+						...log.metadata,
+						toolState: { ...log.metadata.toolState, status: 'failed' as const },
+					},
+				}
+			: log
+	);
 	return {
 		...tab,
 		state: 'idle',

@@ -56,21 +56,39 @@ export interface StripMarkdownOptions {
  * are dropped unless `options.tables` asks for their cell text instead.
  */
 export const stripMarkdown = (text: string, options: StripMarkdownOptions = {}): string => {
-	const unwrapped = text
+	// Shield fenced code blocks and inline code spans while stripping emphasis so
+	// literal underscores/asterisks inside code (e.g. `some_value_name`) stay intact.
+	// Restore their unwrapped contents before table handling so tables inside
+	// code spans/fences are still recognized as pipe rows.
+	const protectedCode: string[] = [];
+	const stash = (inner: string): string => {
+		const idx = protectedCode.length;
+		protectedCode.push(inner);
+		return `\u0000CODE_${idx}\u0000`;
+	};
+
+	const shielded = text
 		// Remove code blocks (```...```) - keep the inner code content
 		.replace(/```[\s\S]*?```/g, (match) => {
 			const lines = match.split('\n');
-			return lines.slice(1, -1).join('\n');
+			return stash(lines.slice(1, -1).join('\n'));
 		})
 		// Remove inline code backticks
-		.replace(/`([^`]+)`/g, '$1')
-		// Remove bold/italic (***text***, **text**, *text*, ___text___, __text__, _text_)
+		.replace(/`([^`]+)`/g, (_match, inner: string) => stash(inner));
+
+	const unwrapped = shielded
+		// Remove bold/italic (___text___, __text__, _text_, ***text***, **text**, *text*).
+		// Evaluate underscore emphasis boundaries BEFORE stripping asterisks so
+		// adjacent runs like `**bold**_italic_` and `_italic_**bold**` unwrap cleanly
+		// while intraword underscores (`foo_bar_baz`) stay literal.
+		.replace(/(?<!\w)___(.+?)___(?!\w)/g, '$1')
+		.replace(/(?<!\w)__(.+?)__(?!\w)/g, '$1')
+		.replace(/(?<!\w)_(.+?)_(?!\w)/g, '$1')
 		.replace(/\*\*\*(.+?)\*\*\*/g, '$1')
 		.replace(/\*\*(.+?)\*\*/g, '$1')
 		.replace(/\*(.+?)\*/g, '$1')
-		.replace(/___(.+?)___/g, '$1')
-		.replace(/__(.+?)__/g, '$1')
-		.replace(/_(.+?)_/g, '$1')
+		// Restore unwrapped code contents before line/table normalization
+		.replace(/\u0000CODE_(\d+)\u0000/g, (_match, idx: string) => protectedCode[Number(idx)] ?? '')
 		// Remove headers (# text)
 		.replace(/^#{1,6}\s+/gm, '')
 		// Remove blockquotes (> text)

@@ -171,6 +171,12 @@ export interface ChatComposerFrameProps {
 	sendMenu?: ComposerSendMenu;
 	sendDisabled?: boolean;
 	sendTone?: 'accent' | 'warning';
+	/** Studio: draw Stop in the composer corner while the active tab works. */
+	sendStop?: boolean;
+	/** Whether Send draws beside Stop (or alone). Defaults to true. */
+	sendVisible?: boolean;
+	/** Stops the active tab's turn; forwarded to the send column. */
+	onInterrupt?: () => void;
 	sendColumnClassName?: string;
 
 	className?: string;
@@ -219,6 +225,9 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 	sendMenu,
 	sendDisabled,
 	sendTone,
+	sendStop,
+	sendVisible,
+	onInterrupt,
 	sendColumnClassName,
 	className,
 	style,
@@ -252,6 +261,9 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 					? 'chrome-raised relative flex min-w-0 flex-1 flex-col rounded-lg border bg-opacity-50'
 					: 'flex-1 relative border rounded-lg bg-opacity-50 flex flex-col'
 			}
+			// Styling hooks only (studio.css): the raised card, and its queueing border.
+			data-composer-card
+			data-queueing={warningBorder || undefined}
 			style={{
 				borderColor: warningBorder ? theme.colors.warning : theme.colors.border,
 				backgroundColor: warningBorder ? `${theme.colors.warning}15` : theme.colors.bgMain,
@@ -307,6 +319,8 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 		<div
 			ref={zoneRef}
 			className={`relative border-t ${phone ? 'px-3 pb-3 pt-0' : 'p-4'} ${className ?? ''}`}
+			// Styling hooks only (studio.css), like the card inside.
+			data-composer
 			style={{
 				borderColor: theme.colors.border,
 				backgroundColor: theme.colors.bgSidebar,
@@ -339,7 +353,7 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 
 			{belowStagedImages}
 
-			<div className={raised ? 'flex min-w-0 gap-3' : 'flex gap-3'}>
+			<div className={raised ? 'flex min-w-0 gap-3' : 'flex gap-3'} data-composer-row>
 				{raised ? (
 					<div className="flex min-w-0 flex-1 flex-col">
 						{box}
@@ -362,6 +376,9 @@ export const ChatComposerFrame = React.memo(function ChatComposerFrame({
 						sendDisabled={sendDisabled}
 						sendTone={sendTone}
 						sendMenu={sendMenu}
+						sendStop={sendStop}
+						sendVisible={sendVisible}
+						onInterrupt={onInterrupt}
 					/>
 				)}
 			</div>

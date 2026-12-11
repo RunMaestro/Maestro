@@ -142,6 +142,9 @@ export interface ParsedEvent {
 	 */
 	sessionId?: string;
 
+	/** Model named by this provider event, never a configuration fallback. */
+	reportedModel?: string;
+
 	/**
 	 * Structured settlement, when supplied by the protocol/lifecycle adapter.
 	 * A terminal envelope is not necessarily success; partial output and usage

@@ -48,6 +48,7 @@ import { SteeredMessageHeader, SteerTurnConnector } from '../../SteeredMessageHe
 import { steerJoinsRunningTurn } from '../../../utils/logEntries';
 import { isHiddenProgressEntry } from '../utils/collapseAiResponseLogs';
 import { SessionRecoveryCardConnector } from './SessionRecoveryCardConnector';
+import { StudioThinkingFold } from './StudioThinkingFold';
 import { ToolBadge } from './ToolBadge';
 import { codexDirectivesLiveForSource } from '../../../services/codexFollowup';
 
@@ -147,6 +148,8 @@ export const LogItem = memo(
 		isClaudeCode,
 		isAdaptiveMode,
 		showProviderModePill,
+		isStreamingThinking,
+		thinkingDurationMs,
 		sessionId,
 		onSessionRecover,
 		isRecoveringSession,
@@ -600,6 +603,9 @@ export const LogItem = memo(
 				// Jump anchor for cross-tab message search. For a collapsed response
 				// group this is the FIRST entry's id (see buildRenderedIdMap).
 				data-log-id={log.id}
+				// Styling hooks only (studio.css): who spoke, the bubble, and the time gutter.
+				data-log-role={isUserMessage ? 'user' : 'agent'}
+				data-log-source={log.source}
 				// PERF: the transcript is not virtualized, so every message stays in the
 				// DOM. content-visibility:auto lets the browser skip style/layout/paint for
 				// off-screen rows (the dominant scroll cost - a huge static layer tree the
@@ -611,6 +617,7 @@ export const LogItem = memo(
 			>
 				<div
 					className={`shrink-0 text-2xs sm:w-20 sm:pt-2 flex gap-1 sm:block ${isReversed ? 'text-right justify-end' : 'text-left'}`}
+					data-log-gutter
 					style={{ fontFamily, color: theme.colors.textDim, opacity: 0.6 }}
 				>
 					<LogTimestamp timestamp={log.timestamp} />
@@ -652,6 +659,7 @@ export const LogItem = memo(
 				)}
 				<div
 					className={`flex-1 min-w-0 p-4 pb-10 rounded-xl border ${isReversed ? 'rounded-tr-none' : 'rounded-tl-none'} relative overflow-hidden ${isCrossAgentStreaming ? 'animate-status-glow' : ''}`}
+					data-log-bubble
 					style={{
 						backgroundColor: crossAgent
 							? crossAgentBubbleBg
@@ -799,50 +807,60 @@ export const LogItem = memo(
 					)}
 					{/* Special rendering for thinking/streaming content (AI reasoning in real-time) */}
 					{log.source === 'thinking' && (
-						<div
-							className="px-4 py-2 text-sm font-mono border-l-2"
-							style={{
-								color: theme.colors.textMain,
-								borderColor: theme.colors.accent,
-							}}
+						<StudioThinkingFold
+							theme={theme}
+							text={log.text}
+							isStreaming={isStreamingThinking}
+							durationMs={thinkingDurationMs}
 						>
-							<div className="flex items-center gap-2 mb-1">
-								<span
-									className="text-2xs px-1.5 py-0.5 rounded"
-									style={{
-										backgroundColor: `${theme.colors.accent}30`,
-										color: theme.colors.accent,
-									}}
-								>
-									thinking
-								</span>
+							<div
+								className="px-4 py-2 text-sm font-mono border-l-2"
+								data-log-activity
+								style={{
+									color: theme.colors.textMain,
+									borderColor: theme.colors.accent,
+								}}
+							>
+								<div className="flex items-center gap-2 mb-1">
+									<span
+										className="text-2xs px-1.5 py-0.5 rounded"
+										data-log-tag
+										style={{
+											backgroundColor: `${theme.colors.accent}30`,
+											color: theme.colors.accent,
+										}}
+									>
+										thinking
+									</span>
+								</div>
+								<div className="whitespace-pre-wrap text-sm break-words">
+									{isAIMode && !markdownEditMode ? (
+										<MarkdownRenderer
+											content={log.text}
+											theme={theme}
+											onCopy={copyToClipboard}
+											enableBionifyReadingMode={bionifyReadingMode}
+											bionifyIntensity={bionifyIntensity}
+											bionifyAlgorithm={bionifyAlgorithm}
+											fileTree={fileTree}
+											cwd={cwd}
+											projectRoot={projectRoot}
+											onFileClick={onFileClick}
+											sshRemoteId={sshRemoteId}
+											chatLineBreaks
+											chatMath
+										/>
+									) : (
+										log.text
+									)}
+								</div>
 							</div>
-							<div className="whitespace-pre-wrap text-sm break-words">
-								{isAIMode && !markdownEditMode ? (
-									<MarkdownRenderer
-										content={log.text}
-										theme={theme}
-										onCopy={copyToClipboard}
-										enableBionifyReadingMode={bionifyReadingMode}
-										bionifyIntensity={bionifyIntensity}
-										bionifyAlgorithm={bionifyAlgorithm}
-										fileTree={fileTree}
-										cwd={cwd}
-										projectRoot={projectRoot}
-										onFileClick={onFileClick}
-										sshRemoteId={sshRemoteId}
-										chatLineBreaks
-										chatMath
-									/>
-								) : (
-									log.text
-								)}
-							</div>
-						</div>
+						</StudioThinkingFold>
 					)}
 					{isHiddenProgressEntry(log) && (
 						<div
 							className="px-4 py-1.5 text-xs border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,
@@ -851,6 +869,7 @@ export const LogItem = memo(
 							<div className="flex items-start gap-2">
 								<span
 									className="px-1.5 py-0.5 rounded shrink-0"
+									data-log-tag
 									style={{
 										backgroundColor: `${theme.colors.accent}30`,
 										color: theme.colors.accent,
@@ -890,12 +909,18 @@ export const LogItem = memo(
 					{log.source === 'tool' && (
 						<div
 							className="px-4 py-1.5 text-xs font-mono border-l-2"
+							data-log-activity
 							style={{
 								color: theme.colors.textMain,
 								borderColor: theme.colors.accent,
 							}}
 						>
-							<ToolBadge log={log} theme={theme} />
+							<ToolBadge
+								log={log}
+								theme={theme}
+								ansiConverter={ansiConverter}
+								onFileClick={onFileClick}
+							/>
 							{/* Subagent tool calls (claude-code Task): collapsed behind a
 							    count, expanded in place under the parent badge. */}
 							{subagentLogs && subagentLogs.length > 0 && (
@@ -918,7 +943,13 @@ export const LogItem = memo(
 											style={{ borderColor: `${theme.colors.accent}40` }}
 										>
 											{subagentLogs.map((child) => (
-												<ToolBadge key={child.id} log={child} theme={theme} />
+												<ToolBadge
+													key={child.id}
+													log={child}
+													theme={theme}
+													ansiConverter={ansiConverter}
+													onFileClick={onFileClick}
+												/>
 											))}
 										</div>
 									)}
@@ -1419,6 +1450,10 @@ export const LogItem = memo(
 			prevProps.log.renderStyle === nextProps.log.renderStyle &&
 			prevProps.log.metadata?.hiddenProgress === nextProps.log.metadata?.hiddenProgress &&
 			prevProps.log.metadata?.toolState?.status === nextProps.log.metadata?.toolState?.status &&
+			prevProps.log.metadata?.toolState?.input === nextProps.log.metadata?.toolState?.input &&
+			prevProps.log.metadata?.toolState?.output === nextProps.log.metadata?.toolState?.output &&
+			prevProps.isStreamingThinking === nextProps.isStreamingThinking &&
+			prevProps.thinkingDurationMs === nextProps.thinkingDurationMs &&
 			// A command card's whole header is driven by these, and none of them
 			// touch `text`. A command that prints NOTHING (`!true`, `!mkdir foo`)
 			// changes only these fields when it exits, so without them the card is

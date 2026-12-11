@@ -1,0 +1,2745 @@
+/* ============================================================================
+   STUDIO (Encore Feature `studio`, off by default)
+
+   A calmer, conversation-first presentation of the main window. Every rule in
+   this file is scoped to `html[data-studio]`, which `useThemeStyles` writes
+   only while the flag is on, so with Studio off this sheet matches nothing and
+   costs nothing.
+
+   Presentation only. Nothing here removes a control or changes what a click
+   does: row badges wait for hover, colored pills turn neutral, the clock column
+   moves onto hover, and the composer docks its Send button inside the card.
+
+   Colors come from the theme palette `useThemeStyles` already publishes
+   (`--bg-main`, `--text-main`, `--accent-color`, ...), mixed into quieter tones
+   below, so every theme keeps its own hues.
+
+   Why `!important` appears so often: most of the chrome takes its theme colors
+   from INLINE styles (CLAUDE-PATTERNS.md section 5), and an inline declaration
+   beats any selector. An opt-in skin over inline colors has no other lever.
+   Selectors lean on semantic hooks (`data-composer-*`, `data-log-*`,
+   `data-panel-*`, `data-row-active`, `data-tour`, `.session-row`) rather than
+   Tailwind class chains, so a utility-class refactor does not silently break
+   the skin. Add a hook to the component before reaching for a class chain.
+   ============================================================================ */
+
+html[data-studio] {
+	--studio-line: color-mix(in srgb, var(--text-main) 13%, transparent);
+	--studio-line-strong: color-mix(in srgb, var(--text-main) 22%, transparent);
+	--studio-hover: color-mix(in srgb, var(--text-main) 6%, transparent);
+	--studio-active: color-mix(in srgb, var(--text-main) 10%, transparent);
+	--studio-muted: color-mix(in srgb, var(--text-main) 66%, var(--bg-main));
+	--studio-faint: color-mix(in srgb, var(--text-main) 55%, var(--bg-main));
+	--studio-card: color-mix(in srgb, var(--text-main) 4%, var(--bg-main));
+	--studio-bubble: color-mix(in srgb, var(--text-main) 8%, var(--bg-main));
+	--studio-column: 48rem;
+	--studio-bar: 2.75rem;
+	--studio-radius: 8px;
+	--studio-radius-lg: 22px;
+	--studio-shadow: 0 1px 2px rgb(0 0 0 / 12%), 0 6px 24px rgb(0 0 0 / 18%);
+}
+
+html[data-studio][data-theme-mode='light'] {
+	/* On a light canvas a darker card reads as a recess; lift it toward white. */
+	--studio-card: color-mix(in srgb, #fff 60%, var(--bg-main));
+	--studio-shadow: 0 1px 2px rgb(0 0 0 / 6%), 0 6px 24px rgb(0 0 0 / 8%);
+	/* Light palettes put secondary text on tinted sidebars: darker steps keep
+	   it at a readable contrast (about 4.5:1 for the faint labels). */
+	--studio-muted: color-mix(in srgb, var(--text-main) 84%, var(--bg-main));
+	--studio-faint: color-mix(in srgb, var(--text-main) 76%, var(--bg-main));
+	--studio-active: color-mix(in srgb, var(--text-main) 13%, transparent);
+}
+
+/* The gloss sheen fights a flat, quiet surface. */
+html[data-studio] .chrome-sheen {
+	background-image: none !important;
+}
+
+/* One bar height across the window: Left Bar header, main header, Right Bar tabs. */
+html[data-studio] [data-panel-header] {
+	height: var(--studio-bar);
+	border-bottom-color: var(--studio-line) !important;
+}
+
+/* A quiet secondary button: no fill, no outline, a wash on hover. */
+html[data-studio] [data-section-action],
+html[data-studio] [data-feedback-button],
+html[data-studio] [data-panel='right'] .fx-btn,
+html[data-studio] [data-panel='right'] .fx-btn ~ button {
+	background-color: transparent !important;
+	border-color: transparent !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-section-action]:hover,
+html[data-studio] [data-feedback-button]:hover,
+html[data-studio] [data-panel='right'] .fx-btn:hover,
+html[data-studio] [data-panel='right'] .fx-btn ~ button:hover {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
+	opacity: 1;
+}
+
+/* ---------------------------------------------------------------------------
+   LEFT BAR
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-panel='left'] {
+	border-right-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-panel='left'] [data-panel-header] {
+	padding-left: 0.875rem;
+	padding-right: 0.5rem;
+}
+
+/* One calm line per agent: the provider sits beside the name instead of on a
+   second line, at the legibility it already had (no extra dimming - see the
+   contrast note above `.session-row` in index.css). */
+html[data-studio] .session-row {
+	grid-template-columns: minmax(0, 1fr) auto;
+	align-items: center;
+	margin: 0 0.5rem 1px;
+	padding: 0.25rem 0.625rem;
+	border-left-width: 0 !important;
+	border-radius: var(--studio-radius);
+}
+
+html[data-studio] .session-row .row-name {
+	font-size: 0.8125rem;
+	font-weight: 500;
+}
+
+html[data-studio] .session-row [data-studio-agent-icon] {
+	color: var(--studio-faint);
+	transition: color 0.15s ease;
+}
+
+html[data-studio] .session-row[data-row-active] [data-studio-agent-icon] {
+	color: var(--accent-color);
+}
+
+html[data-studio] .session-row:hover [data-studio-agent-icon] {
+	color: var(--studio-muted);
+}
+
+html[data-studio] .session-row [data-studio-agent-cli] {
+	flex: none;
+	max-width: 5.5rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	font-size: 0.625rem;
+	line-height: 1.2;
+	padding: 0.0625rem 0.3125rem;
+	border-radius: 4px;
+	border: 1px solid var(--studio-line);
+	color: var(--studio-faint);
+	background-color: color-mix(in srgb, var(--text-main) 3%, transparent);
+	white-space: nowrap;
+}
+
+html[data-studio] .session-row:hover [data-studio-agent-cli] {
+	display: none;
+}
+
+html[data-studio] .session-row .row-main {
+	display: flex;
+	flex-wrap: wrap;
+	align-items: baseline;
+	column-gap: 0.5rem;
+	grid-column: 1;
+	grid-row: 1;
+	min-width: 0;
+}
+
+/* One line per agent: the name, and on the right in small muted type when its
+   conversation last moved. The active row adds a second line naming the tab
+   it is on. */
+html[data-studio] .session-row [data-row-recent] {
+	display: contents;
+}
+
+html[data-studio] .session-row [data-row-recent-at] {
+	order: 2;
+	margin-left: auto;
+	flex: none;
+	color: var(--studio-faint);
+	font-size: 0.6875rem;
+	opacity: 0.8;
+	white-space: nowrap;
+}
+
+html[data-studio] .session-row [data-row-recent-tab] {
+	order: 3;
+	flex: 1 0 100%;
+	min-width: 0;
+	color: var(--studio-muted);
+	white-space: nowrap;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+html[data-studio] .session-row:not([data-row-active]) [data-row-recent-tab] {
+	display: none;
+}
+
+/* An agent with news: its name at full text color beside the dot (one marker
+   for unread, not bold as well). */
+html[data-studio] .session-row:has([data-unread-badge]) .row-name {
+	color: var(--text-main) !important;
+}
+
+html[data-studio] .session-row .row-title {
+	flex: 0 1 auto;
+	min-width: 0;
+}
+
+/* The provider repeats on nearly every row, so Studio leaves it to the header
+   and the row's tooltip; the name has the line to itself. */
+html[data-studio] .session-row .row-meta {
+	display: none;
+}
+
+html[data-studio] .session-row .row-actions {
+	grid-column: 2;
+	grid-row: 1;
+}
+
+/* Hover swaps the date for the row's badges and bookmark toggle in the same
+   slot at the right edge, so nothing else in the row moves; the status dot
+   (the last action) stays put either way. */
+html[data-studio] .session-row:not(:hover) .row-actions > :not(:last-child),
+html[data-studio] .session-row:hover [data-row-recent-at] {
+	display: none;
+}
+
+html[data-studio] .session-row[data-row-active] {
+	background-color: var(--studio-active) !important;
+	box-shadow: inset 2px 0 0 var(--accent-color);
+}
+
+html[data-studio] .session-row:not([data-row-active]) .row-name {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] .session-row:not([data-row-active]):hover .row-name {
+	color: var(--text-main) !important;
+}
+
+/* One meaning per dot. A ready agent shows none; busy, waiting, and error keep
+   their theme color (and busy keeps its pulse); unread is a single accent dot
+   in the same spot, the way Codex marks a thread with news. */
+html[data-studio] [data-status-rest] {
+	visibility: hidden;
+}
+
+html[data-studio] [data-unread-badge] {
+	inset: 0 !important;
+	width: 0.5rem !important;
+	height: 0.5rem !important;
+	background-color: var(--accent-color) !important;
+}
+
+/* Section labels (groups, Starred, Group Chats): keep custom group headers
+   quiet while top-level zone headers (`[data-studio-section-heading]`: Threads,
+   Agents) read clearly as structural dividers with their small leading icon. */
+html[data-studio] [data-panel='left'] .uppercase.tracking-wider:not([data-studio-section-heading]) {
+	margin-left: 0;
+	padding-left: 0.375rem;
+	font-size: 0.8125rem;
+	font-weight: 500;
+	font-variant-caps: all-small-caps;
+	letter-spacing: 0.03em;
+	text-transform: none;
+	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-panel='left'] [data-studio-section-heading] {
+	margin-left: 0;
+	padding-left: 0.25rem;
+	font-size: 0.6875rem;
+	font-weight: 600;
+	letter-spacing: 0.06em;
+	text-transform: uppercase;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-panel='left'] .uppercase.tracking-wider > span {
+	font-size: inherit;
+}
+
+/* Custom group labels hide redundant trailing icons while keeping their
+   collapse chevron subtly visible at rest so groups clearly read as collapsible. */
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading])
+	> :is(svg:not(:first-child), .text-sm) {
+	display: none;
+}
+
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading])
+	> svg:first-child {
+	order: 2;
+	opacity: 0.5;
+	transition: opacity 0.15s ease;
+}
+
+html[data-studio]
+	[data-panel='left']
+	:hover
+	> .uppercase.tracking-wider:not([data-studio-section-heading])
+	> svg:first-child,
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading]):hover
+	> svg:first-child,
+html[data-studio]
+	[data-panel='left']
+	.uppercase.tracking-wider:not([data-studio-section-heading]):focus-visible
+	> svg:first-child,
+html[data-studio]
+	[data-panel='left']
+	:focus-visible
+	> .uppercase.tracking-wider:not([data-studio-section-heading])
+	> svg:first-child {
+	opacity: 0.9;
+}
+
+/* Keep inline section `+` buttons visible at rest instead of invisible dead space. */
+html[data-studio] [data-panel='left'] [data-section-action] {
+	opacity: 0.65;
+	transition:
+		opacity 0.15s ease,
+		background-color 0.15s ease,
+		color 0.15s ease;
+}
+
+html[data-studio] [data-panel='left'] [data-section-action]:hover,
+html[data-studio] [data-panel='left'] [data-section-action]:focus-visible,
+html[data-studio] [data-panel='left'] :hover > [data-section-action],
+html[data-studio] [data-panel='left'] :hover > * > [data-section-action] {
+	opacity: 1;
+}
+
+/* Starred tabs: one line like an agent row, the tab name and then, muted right
+   after it, the agent it belongs to. The right-hand column stays the agent
+   rows' date column, so no row puts a name where the others put a date. */
+html[data-studio] [data-group-body] > button:has(> span.text-xs) {
+	flex-direction: row;
+	align-items: baseline;
+	gap: 0.5rem;
+	/* Ends on the agent rows' date column. */
+	padding-right: 2.125rem;
+	padding-left: 1.125rem;
+}
+
+html[data-studio] [data-group-body] > button > span.text-sm {
+	flex: 0 1 auto;
+	min-width: 0;
+	font-size: 0.8125rem;
+}
+
+html[data-studio] [data-group-body] > button > span.text-xs {
+	flex: 0 10 auto;
+	min-width: 0;
+	margin-left: 0 !important;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+	font-size: 0.6875rem;
+	opacity: 1;
+	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-group-body] > button > span.text-xs::before {
+	content: '\00b7\00a0';
+}
+
+html[data-studio] [data-panel='left'] .border-t.mt-4 {
+	border-top-color: var(--studio-line) !important;
+	margin-top: 0.75rem;
+	padding-top: 0.375rem;
+}
+
+html[data-studio] [data-group-body] {
+	border-left-width: 1px !important;
+	border-left-color: var(--studio-line) !important;
+	margin-left: 1rem;
+	padding-left: 0.125rem;
+}
+
+/* Group Chats follow the agents instead of sinking to the bottom of the bar. */
+html[data-studio] [data-group-chats-spacer] {
+	flex-grow: 0;
+	min-height: 0.5rem;
+}
+
+/* Inline section "+ New Group" / "+ New Chat" headers stay compact icon buttons
+   so narrow section headers never wrap, while standalone New Group buttons
+   (`data-new-group-action`) stay clearly labeled and outlined at rest. */
+html[data-studio] [data-section-action] {
+	padding: 0.25rem;
+	border-radius: var(--studio-radius);
+}
+
+html[data-studio] [data-section-action] > span:not([aria-hidden]) {
+	display: none;
+}
+
+html[data-studio] [data-new-group-action] {
+	opacity: 1 !important;
+	border-radius: var(--studio-radius) !important;
+	border: 1px dashed var(--studio-line-strong) !important;
+	background-color: color-mix(in srgb, var(--text-main) 3%, transparent) !important;
+	color: var(--studio-muted) !important;
+	padding: 0.375rem 0.625rem !important;
+	font-size: 0.75rem;
+	font-weight: 500;
+	transition:
+		background-color 0.15s ease,
+		border-color 0.15s ease,
+		color 0.15s ease;
+}
+
+html[data-studio] [data-new-group-action]:hover,
+html[data-studio] [data-new-group-action]:focus-visible {
+	background-color: var(--studio-hover) !important;
+	border-style: solid !important;
+	border-color: var(--studio-line-strong) !important;
+	color: var(--text-main) !important;
+	opacity: 1 !important;
+}
+
+/* Footer: separated by a clean hairline rule; both actions read clearly. */
+html[data-studio] [data-panel-footer] {
+	border-top-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-new-agent-button] {
+	border-radius: var(--studio-radius);
+	font-weight: 500;
+	background-color: var(--studio-hover) !important;
+	border: 1px solid var(--studio-line) !important;
+	color: var(--text-main) !important;
+}
+
+html[data-studio] [data-new-agent-button]:hover {
+	background-color: var(--studio-active) !important;
+	border-color: var(--studio-line-strong) !important;
+}
+
+html[data-studio] [data-feedback-button] {
+	border-radius: var(--studio-radius);
+	font-weight: 500;
+	border: 1px solid var(--studio-line) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   HEADER AND TAB STRIP
+   --------------------------------------------------------------------------- */
+
+/* The title row and the tab strip read as one block of chrome: no rule between
+   them, one rule under the tabs. */
+html[data-studio] .header-container {
+	height: var(--studio-bar);
+	padding-left: 1rem;
+	padding-right: 0.75rem;
+	background-color: var(--bg-main) !important;
+	border-bottom-color: transparent !important;
+}
+
+html[data-studio] .header-git-pill button,
+html[data-studio] .header-cost-widget {
+	background-color: transparent !important;
+	border-color: transparent !important;
+	color: var(--studio-muted) !important;
+	font-weight: 500;
+}
+
+html[data-studio] .header-git-pill button:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] {
+	align-items: center;
+	padding-top: 0;
+	padding-bottom: 0.375rem;
+	background-color: var(--bg-main) !important;
+	border-bottom-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] > .sticky,
+html[data-studio] [data-tour='tab-bar'] > :last-child {
+	margin-top: 0;
+	padding-top: 0;
+	background-color: var(--bg-main) !important;
+}
+
+/* The "+" new-tab group stays pinned to the strip's right edge whenever the
+   tabs overflow (a narrow window, or the Git Diff pane beside it), so it is
+   never scrolled out of reach. */
+html[data-studio] [data-tour='tab-bar'] > :last-child {
+	position: sticky;
+	right: 0;
+	z-index: 5;
+}
+
+/* Tabs are pills: the active one raised and at full contrast, the rest
+   secondary text until hovered. */
+html[data-studio] [data-tour='tab-bar'] [role='tab'] {
+	margin-bottom: 0 !important;
+	border-color: transparent !important;
+	border-radius: var(--studio-radius) !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='false'] [data-tab-label] {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] [role='tab']:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+/* An inactive tab's close button (it appears on hover) overlays the end of
+   the tab instead of widening it, so hovering one tab never slides the rest
+   of the strip. */
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='false'] > button:last-child {
+	position: absolute;
+	right: 0.375rem;
+	top: 50%;
+	transform: translateY(-50%);
+	border-radius: 9999px;
+	background: linear-gradient(var(--studio-hover), var(--studio-hover)), var(--bg-main);
+	box-shadow: -0.5rem 0 0.5rem var(--bg-main);
+}
+
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='true'] {
+	background-color: var(--studio-card) !important;
+	box-shadow:
+		0 0 0 1px var(--studio-line-strong),
+		0 1px 2px rgb(0 0 0 / 12%) !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='true'] [data-tab-label] {
+	color: var(--text-main) !important;
+}
+
+/* Red stays for errors: a tab with unread messages gets the accent dot the
+   Left Bar uses. */
+html[data-studio] [data-tab-unread] {
+	background-color: var(--accent-color) !important;
+	width: 0.4375rem;
+	height: 0.4375rem;
+}
+
+/* The Ctrl+N hint is for the keyboard; it shows while you hover the strip, as
+   a small badge over the tab's corner, so the tabs never change width. */
+html[data-studio] [data-tab-shortcut-hint] {
+	position: absolute;
+	top: -0.125rem;
+	left: -0.125rem;
+	z-index: 1;
+	width: 0.875rem !important;
+	height: 0.875rem !important;
+	font-size: 0.5625rem !important;
+	opacity: 1 !important;
+	pointer-events: none;
+}
+
+html[data-studio] [data-tour='tab-bar']:not(:hover) [data-tab-shortcut-hint],
+html[data-studio] [data-tab-separator] {
+	display: none;
+}
+
+/* ---------------------------------------------------------------------------
+   RIGHT BAR
+   --------------------------------------------------------------------------- */
+
+/* The Right Bar sits on the canvas color like a pane of the same window, not
+   a second app glued to the side. */
+html[data-studio] [data-panel='right'] {
+	border-left-color: var(--studio-line) !important;
+	background-color: var(--bg-main) !important;
+}
+
+html[data-studio] [data-panel='right'] .sticky {
+	background-color: var(--bg-main) !important;
+}
+
+html[data-studio] [data-panel='right'] [data-panel-header] > button[data-tour] {
+	font-weight: 600;
+	border-bottom-width: 2px;
+}
+
+html[data-studio] [data-panel='right'] .fx-btn,
+html[data-studio] [data-panel='right'] .fx-btn ~ button {
+	border-radius: var(--studio-radius);
+}
+
+/* ---------------------------------------------------------------------------
+   TRANSCRIPT
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-transcript] {
+	max-width: var(--studio-column);
+	margin: 0 auto;
+	padding: 1rem 0 4rem;
+}
+
+/* The transcript fades out over its last few pixels into the composer, so the
+   scroll-to-bottom button floats on the fade instead of on a line of text. The
+   fade stays short so the composer's tabs (queue, busy) never sit on half-read
+   text. */
+html[data-studio] [data-tour='main-terminal'] .terminal-output > .overflow-y-auto {
+	mask-image: linear-gradient(to bottom, #000 calc(100% - 1.25rem), transparent);
+}
+
+html[data-studio] [data-log-role] {
+	position: relative;
+}
+
+/* The clock column costs a fifth of the reading width; it shows on hover. */
+html[data-studio] [data-log-gutter] {
+	position: absolute;
+	width: auto !important;
+	padding-top: 0 !important;
+	display: flex !important;
+	gap: 0.375rem;
+	opacity: 0 !important;
+	transition: opacity 0.15s ease;
+	pointer-events: none;
+	z-index: 1;
+}
+
+html[data-studio] [data-log-role='user'] > [data-log-gutter] {
+	right: 1.5rem;
+	bottom: -0.25rem;
+}
+
+html[data-studio] [data-log-role='agent'] > [data-log-gutter] {
+	left: 1.5rem;
+	bottom: 0.5rem;
+}
+
+html[data-studio] [data-log-role]:hover > [data-log-gutter] {
+	opacity: 0.6 !important;
+}
+
+/* Your words: a quiet bubble on the right. */
+html[data-studio] [data-log-role='user'] > [data-log-bubble] {
+	flex: 0 1 auto;
+	max-width: min(85%, 40rem);
+	margin-left: auto;
+	padding: 0.625rem 1rem 1.75rem;
+	border-radius: var(--studio-radius-lg) !important;
+	border-color: transparent !important;
+	background-color: var(--studio-bubble) !important;
+}
+
+/* The agent's words: plain text on the canvas, no card. A reply keeps a slim
+   band under its last line for the hover row (time on the left; copy, fork
+   and the rest on the right), with compact buttons, so the space between a
+   reply and what follows matches the rest of the transcript's rhythm. */
+html[data-studio] [data-log-source='stdout'] {
+	padding-top: 0.25rem;
+	padding-bottom: 0.25rem;
+}
+
+html[data-studio] [data-log-role='agent'] > [data-log-bubble] {
+	padding: 0.25rem 0 1.5rem;
+	border-color: transparent !important;
+	background-color: transparent !important;
+}
+
+html[data-studio] [data-log-role='agent'] > [data-log-bubble] > .absolute.bottom-2 {
+	bottom: 0;
+}
+
+html[data-studio] [data-log-role='agent'] > [data-log-bubble] > .absolute.bottom-2 button,
+html[data-studio] [data-log-role='agent'] > [data-log-bubble] > button.absolute.bottom-2 {
+	padding: 0.25rem;
+}
+
+/* Thinking and tool activity: a quiet aside between replies, not a card of
+   its own. Muted text on a hairline rail, with a neutral tag. */
+html[data-studio] [data-log-source='thinking'],
+html[data-studio] [data-log-source='tool'] {
+	padding-top: 0;
+	padding-bottom: 0;
+}
+
+html[data-studio] :is([data-log-source='thinking'], [data-log-source='tool']) > [data-log-bubble] {
+	padding: 0.125rem 0 0.375rem;
+}
+
+html[data-studio] [data-log-activity] {
+	padding-top: 0.25rem;
+	padding-bottom: 0.25rem;
+	border-left-color: var(--studio-line-strong) !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-log-source='thinking'] [data-log-activity] {
+	font-family: var(--maestro-font-interface, inherit);
+	font-style: normal;
+}
+
+/* The "thinking" and tool-name tags read as a label, not a chip. */
+html[data-studio] [data-log-tag] {
+	background-color: transparent !important;
+	color: var(--text-main) !important;
+	font-style: normal;
+	font-weight: 600;
+	padding-left: 0 !important;
+	padding-right: 0 !important;
+	text-transform: capitalize;
+}
+
+/* One heading color: the text color. Weight and size carry the hierarchy at a
+   modest scale, so prose stays the focus, with air above each heading. */
+html[data-studio] .terminal-output .prose :is(h1, h2, h3, h4, h5, h6) {
+	color: var(--text-main) !important;
+	font-weight: 600;
+	letter-spacing: -0.005em;
+	line-height: 1.35 !important;
+	margin: 1.15em 0 0.25em !important;
+}
+
+html[data-studio] .terminal-output .prose > :first-child {
+	margin-top: 0 !important;
+}
+
+html[data-studio] .terminal-output .prose h1 {
+	font-size: 1.2em !important;
+}
+
+html[data-studio] .terminal-output .prose h2 {
+	font-size: 1.07em !important;
+	margin-top: 1.25em !important;
+}
+
+html[data-studio] .terminal-output .prose :is(h3, h4, h5, h6) {
+	font-size: 1em !important;
+	margin-top: 0.9em !important;
+}
+
+/* A transcript reads a step smaller than the interface, the density agent
+   apps use for long answers; it still follows the chat size setting. */
+html[data-studio] [data-transcript] {
+	font-size: calc(var(--maestro-size-chat, 15px) - 2px);
+}
+
+html[data-studio] .terminal-output .prose :is(p, li) {
+	line-height: 1.55 !important;
+}
+
+/* Code fences: monospace in the code face, a slim header strip for the
+   language label and the copy button, and the composer's border and radius. */
+html[data-studio] .terminal-output :is(pre, pre code, :not(pre) > code) {
+	font-family: var(--maestro-font-mono, ui-monospace, monospace) !important;
+}
+
+html[data-studio] .terminal-output .code-fence {
+	border-color: var(--studio-line-strong) !important;
+	border-radius: var(--studio-radius) !important;
+	font-size: 0.85em !important;
+}
+
+html[data-studio] .terminal-output .code-fence::before {
+	content: '';
+	position: absolute;
+	inset: 0 0 auto;
+	height: 1.875rem;
+	background-color: var(--studio-hover);
+	border-bottom: 1px solid var(--studio-line);
+	z-index: 1;
+	pointer-events: none;
+}
+
+html[data-studio] .terminal-output .code-fence pre {
+	padding-top: 2.5rem !important;
+}
+
+html[data-studio] .terminal-output .code-fence > .absolute.top-2.left-2 {
+	top: 0.25rem;
+	left: 0.5rem;
+}
+
+html[data-studio] .terminal-output .code-fence > .absolute.top-2.left-2 > button {
+	background-color: transparent !important;
+	border-color: transparent !important;
+	color: var(--studio-muted) !important;
+	opacity: 1;
+	padding-left: 0.25rem;
+}
+
+html[data-studio] .terminal-output .code-fence > button {
+	top: 0.1875rem !important;
+	right: 0.375rem !important;
+	z-index: 2;
+	padding: 0.25rem !important;
+	background-color: transparent !important;
+	border-color: transparent !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] .terminal-output .prose :is(ul, ol) {
+	margin: 0.4em 0 0.75em !important;
+}
+
+html[data-studio] .terminal-output .prose li + li {
+	margin-top: 0.2em !important;
+}
+
+/* Studio tool calls & turn-level activity: quiet human-readable rows with
+   hover-revealed chevrons, a subtle 1px timeline rail inside open turns, and
+   purpose-built single-card detail surfaces (no stacked grey section bars or
+   nested scrollboxes). */
+html[data-studio] [data-log-source='tool'] [data-log-activity] {
+	display: block;
+	min-width: 0;
+	font-family: var(--maestro-font-interface, inherit);
+	border-left-color: transparent !important;
+	padding: 0;
+}
+
+/* Inside a turn-level activity fold, remove horizontal outer padding on nested
+   log rows so they align flush against the 1px vertical timeline rail. */
+html[data-studio] [data-studio-timeline] {
+	border-color: var(--studio-line-strong);
+}
+
+html[data-studio] [data-studio-timeline] > [data-log-role] {
+	padding-left: 0 !important;
+	padding-right: 0 !important;
+}
+
+html[data-studio] [data-studio-timeline] > [data-log-role] > [data-log-bubble] {
+	padding-top: 0.0625rem;
+	padding-bottom: 0.0625rem;
+}
+
+/* Clear separation between activity (muted work) and the final reply (full contrast). */
+html[data-studio]
+	:is([data-studio-turn-activity], [data-log-source='tool'], [data-log-source='thinking'])
+	+ [data-log-source='stdout'] {
+	margin-top: 0.875rem;
+}
+
+html[data-studio] [data-studio-tool-toggle]:hover,
+html[data-studio] [data-studio-turn-activity-toggle]:hover,
+html[data-studio] [data-thinking-toggle]:hover {
+	background-color: var(--studio-hover);
+}
+
+/* Hover-revealed chevrons: keep idle rows clean; stay visible when open or focused. */
+html[data-studio] [data-studio-row-chevron] {
+	opacity: 0;
+}
+
+html[data-studio]
+	:is(
+		[data-studio-tool-toggle]:hover,
+		[data-studio-tool-toggle]:focus-visible,
+		[data-studio-tool-call][data-expanded] [data-studio-tool-toggle],
+		[data-thinking-toggle]:hover,
+		[data-thinking-toggle]:focus-visible,
+		[data-thinking-fold][data-open] [data-thinking-toggle]
+	)
+	[data-studio-row-chevron] {
+	opacity: 1;
+}
+
+html[data-studio] [data-studio-turn-activity-toggle]::-webkit-details-marker,
+html[data-studio] [data-thinking-toggle]::-webkit-details-marker {
+	display: none;
+}
+
+html[data-studio] [data-studio-turn-activity-label] {
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-studio-turn-activity][data-running] [data-studio-turn-activity-label] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-tool-verb] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-tool-preview],
+html[data-studio] [data-studio-tool-facts] {
+	color: var(--studio-muted);
+}
+
+/* Subtle live text shimmer for active running/thinking verbs (replaces pulsing dot). */
+@keyframes studio-text-shimmer {
+	0%,
+	100% {
+		opacity: 1;
+	}
+	50% {
+		opacity: 0.48;
+	}
+}
+
+html[data-studio] .studio-shimmer {
+	animation: studio-text-shimmer 1.6s ease-in-out infinite;
+}
+
+/* Purpose-built single-card detail surface for Bash, Read, Edit, Eval, Search. */
+html[data-studio] [data-studio-tool-card] {
+	background-color: var(--studio-card);
+	border-color: var(--studio-line-strong);
+	color: var(--text-main);
+}
+
+/* Calm error treatment: a single 2px error rail on the left instead of a loud red cage. */
+html[data-studio] [data-studio-tool-card][data-tool-failed] {
+	border-color: var(--studio-line-strong);
+	box-shadow: inset 2.5px 0 0 var(--error);
+}
+
+html[data-studio] [data-studio-card-strip] {
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-terminal-cmd] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-terminal-out] {
+	color: var(--text-main);
+	line-height: 1.5;
+	border-top: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action] {
+	opacity: 0.45;
+}
+
+html[data-studio] [data-studio-tool-card]:hover [data-studio-tool-action],
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:focus-visible {
+	opacity: 1;
+}
+
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:hover,
+html[data-studio] [data-studio-tool-card] [data-studio-tool-action]:focus-visible {
+	background-color: var(--studio-hover);
+}
+
+html[data-studio] [data-studio-search-match] {
+	background-color: color-mix(in srgb, var(--accent-color) 20%, transparent);
+	color: inherit;
+}
+
+html[data-studio] [data-studio-gutter-cell] {
+	color: var(--studio-faint);
+	width: 1%;
+	min-width: 2.25rem;
+}
+
+html[data-studio] [data-studio-code-cell] {
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-clamp-fade] {
+	position: absolute;
+	inset: auto 0 0 0;
+	height: 2.25rem;
+	background: linear-gradient(to bottom, transparent, var(--studio-card));
+}
+
+html[data-studio] [data-studio-clamp-bar] {
+	border-top: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-error-banner] {
+	border-color: var(--studio-line);
+	background-color: color-mix(in srgb, var(--error) 8%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='add'] {
+	background-color: color-mix(in srgb, var(--success) 12%, transparent);
+	box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--success) 72%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='remove'] {
+	background-color: color-mix(in srgb, var(--error) 12%, transparent);
+	box-shadow: inset 2.5px 0 0 color-mix(in srgb, var(--error) 72%, transparent);
+}
+
+html[data-studio] [data-studio-tool-diff] [data-diff-line='meta'] {
+	color: var(--studio-muted);
+	background-color: var(--studio-hover);
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-tool-diff] [data-diff-line='add'] {
+	background-color: color-mix(in srgb, var(--success) 9%, transparent);
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-tool-diff] [data-diff-line='remove'] {
+	background-color: color-mix(in srgb, var(--error) 9%, transparent);
+}
+
+/* Tool drawers have dedicated Copy actions and thinking rows stay compact;
+   suppress the message hover gutter/footer so timestamps and copy icons never
+   overlap activity content. */
+html[data-studio] :is([data-log-source='tool'], [data-log-source='thinking']) > [data-log-gutter],
+html[data-studio]
+	:is([data-log-source='tool'], [data-log-source='thinking'])
+	> [data-log-bubble]
+	> .absolute.bottom-2,
+html[data-studio]
+	:is([data-log-source='tool'], [data-log-source='thinking'])
+	> [data-log-bubble]
+	> button.absolute.bottom-2 {
+	display: none !important;
+}
+
+/* Tuck model/effort attribution pills cleanly into the hover turn footer beside
+   the left timestamp instead of floating centered on their own line. */
+html[data-studio]
+	[data-log-role='agent']
+	> [data-log-bubble]
+	> [data-testid='turn-attribution-pills'] {
+	left: 5.5rem;
+	bottom: 0.25rem;
+	transform: none;
+	opacity: 0;
+	transition: opacity 0.15s ease;
+}
+
+html[data-studio]
+	[data-log-role='agent']:hover
+	> [data-log-bubble]
+	> [data-testid='turn-attribution-pills'] {
+	opacity: 0.75;
+}
+
+html[data-studio] [data-log-source='thinking'] [data-log-activity] {
+	border-left-color: transparent !important;
+}
+
+/* Back to the latest message: a small round button in the right gutter, above
+   the composer, never on top of a line of text. */
+html[data-studio] [data-scroll-to-bottom] {
+	left: auto !important;
+	right: 1.25rem !important;
+	bottom: 0.75rem;
+	padding: 0.4rem;
+	box-shadow: var(--studio-shadow);
+}
+
+/* ---------------------------------------------------------------------------
+   EMPTY SESSION
+   A fresh AI tab greets (StudioEmptyState) and the composer rises to sit under
+   the greeting until the first message lands.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] :has(> [data-tour='main-terminal'] [data-studio-empty]) {
+	justify-content: center;
+	padding-bottom: 12vh;
+}
+
+html[data-studio] [data-tour='main-terminal']:has([data-studio-empty]) {
+	flex: 0 0 auto;
+}
+
+html[data-studio] [data-studio-empty] {
+	padding-bottom: 1.5rem;
+}
+
+/* ---------------------------------------------------------------------------
+   COMPOSER
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-composer] {
+	border-top-color: transparent !important;
+	background-color: var(--bg-main) !important;
+}
+
+/* Spacing applies where the desktop Send column exists; the phone composer
+   keeps its own handle, padding, and in-toolbar Send. */
+html[data-studio] [data-composer]:has([data-composer-actions]) {
+	padding: 0 1.5rem 1.25rem;
+}
+
+html[data-studio] [data-composer] > * {
+	max-width: var(--studio-column);
+	margin-left: auto;
+	margin-right: auto;
+}
+
+html[data-studio] [data-composer-row] {
+	position: relative;
+}
+
+html[data-studio] [data-composer-card] {
+	border-radius: var(--studio-radius-lg) !important;
+	border-color: var(--studio-line-strong) !important;
+	background-color: var(--studio-card) !important;
+	box-shadow: var(--studio-shadow) !important;
+}
+
+html[data-studio] [data-composer-card][data-queueing] {
+	border-color: color-mix(in srgb, var(--warning) 55%, transparent) !important;
+}
+
+html[data-studio] [data-composer-card] textarea {
+	padding: 0.875rem 1rem 0.25rem !important;
+	font-style: normal;
+}
+
+html[data-studio] [data-composer-card] textarea::placeholder {
+	font-style: normal;
+	opacity: 0.6;
+}
+
+html[data-studio][data-theme-mode='light'] [data-composer-card] textarea::placeholder {
+	opacity: 1;
+	color: var(--studio-muted);
+}
+
+/* A light composer card gets a crisp hairline as well as its lift, so it does
+   not dissolve into a pale canvas. */
+html[data-studio][data-theme-mode='light'] [data-composer-card] {
+	border-color: var(--studio-line-strong) !important;
+}
+
+/* The toolbar row leaves room for the Send button docked in its corner. */
+html[data-studio]
+	[data-composer-row]:has([data-composer-actions])
+	[data-composer-card]
+	> :last-child {
+	padding: 0.25rem 3.25rem 0.5rem 0.625rem;
+}
+
+/* Send docks inside the card's bottom-right corner, round like the card. The
+   notification bell it shared a column with is a setting, not a send control,
+   and stays reachable from Settings > Notifications. */
+html[data-studio] [data-composer-actions] {
+	position: absolute;
+	right: 0.625rem;
+	bottom: 0.5rem;
+	flex-direction: row;
+	gap: 0.375rem;
+}
+
+html[data-studio] :is([data-composer-send], [data-composer-stop]) {
+	width: 2rem;
+	height: 2rem;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	padding: 0;
+	border-radius: 9999px;
+	box-shadow: none;
+}
+
+/* Stop and Send side by side (the tab works and there is a draft): the
+   toolbar row leaves room for both. */
+html[data-studio]
+	[data-composer-row]:has([data-composer-stop] + [data-composer-send])
+	[data-composer-card]
+	> :last-child {
+	padding-right: 5.625rem;
+}
+
+html[data-studio] [data-composer-bell] {
+	display: none;
+}
+
+/* One toolbar row, laid out the way the references lay out theirs: the "+"
+   menu and the permission mode on the left, the model and effort on the right
+   next to Send. The two groups dissolve (`display: contents`) so their
+   children can be ordered as siblings. */
+html[data-studio]
+	[data-composer-row]:has([data-composer-actions])
+	[data-composer-card]
+	> :last-child
+	> div:not(.hidden) {
+	display: contents;
+}
+
+html[data-studio] [data-composer-card] [data-studio-composer-menu] {
+	order: 0;
+}
+
+html[data-studio] [data-composer-card] [data-permission-mode] {
+	order: 1;
+}
+
+/* Workspace context (StudioWorkspaceChips) follows the permission mode: what
+   the agent may do, then where it does it. It is quiet secondary text in both
+   themes, and a fresh tab leaves it to the greeting, which already names the
+   folder. */
+html[data-studio] [data-composer-card] [data-studio-workspace] {
+	order: 2;
+	min-width: 0;
+	max-width: 9.5rem;
+	flex-shrink: 1;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio]:has([data-studio-empty]) [data-studio-workspace] {
+	display: none;
+}
+
+html[data-studio] [data-composer-card] [data-tour='provider-selector'] {
+	order: 9;
+	margin-left: auto;
+}
+
+html[data-studio] [data-composer-card] [data-tour='model-selector'] {
+	order: 10;
+	margin-left: auto;
+}
+
+html[data-studio]
+	[data-composer-card]:has([data-tour='provider-selector'])
+	[data-tour='model-selector'] {
+	margin-left: 0;
+}
+
+html[data-studio] [data-composer-card] [data-tour='effort-selector'] {
+	order: 11;
+}
+
+/* These live in the "+" menu (StudioComposerMenu) while Studio is on, except
+   the Thinking toggle when active (live or sticky) so the user always sees
+   when reasoning display is enabled and can cycle it in one click. */
+html[data-studio]
+	[data-composer-card]:has([data-studio-composer-menu])
+	:is([data-composer-tool], [data-composer-toggle]:not([data-thinking-active='true'])) {
+	display: none !important;
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-composer-toggle='thinking'][data-thinking-active='true'] {
+	order: 4;
+	font-size: 0.75rem;
+	opacity: 1;
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-composer-toggle='thinking'][data-thinking-mode='sticky']
+	svg {
+	color: var(--warning);
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-composer-toggle='thinking'][data-thinking-mode='on']
+	svg {
+	color: var(--accent-color);
+}
+
+html[data-studio] [data-studio-composer-menu] > button:hover,
+html[data-studio] [data-studio-composer-menu] > button[aria-expanded='true'] {
+	background-color: var(--studio-active);
+	color: var(--text-main) !important;
+}
+
+/* Composer pills: neutral text. A toggle that is on gets a soft fill; one that
+   is off keeps the fade it already has. The permission pill keeps its own
+   color: Read-only versus Full Access is a safety signal, not decoration. */
+html[data-studio] [data-composer-card] [data-tour='provider-selector'] > button,
+html[data-studio] [data-composer-card] [data-tour='model-selector'] > button,
+html[data-studio] [data-composer-card] [data-tour='effort-selector'] > button,
+html[data-studio] [data-composer-card] [data-composer-toggle] {
+	color: var(--studio-muted) !important;
+	border-color: transparent !important;
+	background-color: transparent !important;
+}
+
+html[data-studio] [data-composer-card] [data-tour='provider-selector'] > button,
+html[data-studio] [data-composer-card] [data-tour='model-selector'] > button,
+html[data-studio] [data-composer-card] [data-tour='effort-selector'] > button {
+	opacity: 1;
+	font-size: 0.75rem;
+}
+
+html[data-studio] [data-composer-card] [data-composer-toggle][aria-pressed='true'] {
+	background-color: var(--studio-hover) !important;
+	color: var(--text-main) !important;
+}
+
+/* The permission mode is a quiet ghost pill with its words. Read-only keeps
+   its tint; Full Access (the agent skips every approval) marks its icon in
+   the warning tone; Standard, the default, stays muted. */
+html[data-studio] [data-composer-card] [data-permission-mode] {
+	border-color: transparent !important;
+	font-size: 0.75rem;
+}
+
+html[data-studio]
+	[data-composer-card]
+	[data-permission-mode]:not([data-permission-mode='readonly']) {
+	background-color: transparent !important;
+	color: var(--studio-muted) !important;
+	opacity: 1;
+}
+
+html[data-studio] [data-composer-card] [data-permission-mode='full'] svg {
+	color: var(--warning);
+}
+
+html[data-studio]
+	[data-composer-card]
+	:is(
+		[data-tour='provider-selector'] > button,
+		[data-tour='model-selector'] > button,
+		[data-tour='effort-selector'] > button,
+		[data-composer-toggle]
+	):hover {
+	background-color: var(--studio-active) !important;
+	color: var(--text-main) !important;
+}
+
+/* The queue strip is a compact chip at the composer's top-left ("7 items
+   queued") that opens the queue browser; the agent's task list keeps its
+   full-width strip, rounded and quiet. */
+html[data-studio] [data-composer-strip] {
+	border-radius: 14px;
+	border-color: var(--studio-line) !important;
+	background-color: var(--studio-card) !important;
+	font-size: 0.8125rem;
+}
+
+/* The queue tray docks to the top edge of the composer card like a tab, so it
+   reads as part of the input rather than floating over the transcript. */
+html[data-studio] [data-composer-strip]:has([data-queue-icon]) {
+	position: relative;
+	z-index: 1;
+	width: fit-content;
+	max-width: 100%;
+	margin-left: max(1.25rem, calc((100% - var(--studio-column)) / 2 + 1.25rem)) !important;
+	margin-bottom: -1px;
+	border-radius: 10px 10px 0 0;
+	border-color: var(--studio-line-strong) !important;
+	border-bottom-color: var(--studio-card) !important;
+	padding: 0.25rem 0.75rem;
+	font-size: 0.75rem;
+}
+
+/* The per-tab chips and "Click to view" stay Classic's: in Studio the strip is
+   one line, "7 items queued", and the whole line opens the queue browser. */
+html[data-studio] :is([data-queue-pills], [data-queue-view]) {
+	display: none;
+}
+
+html[data-studio] [data-queue-icon] {
+	color: var(--studio-muted) !important;
+}
+
+/* The busy line docks to the top edge of the composer card like a tab
+   ("◌ Development  Thinking...  0m 45s  Stop"), the same way the queue tray
+   does, so the working state reads as part of the input instead of floating
+   between transcript and composer. The tab name and the "Elapsed:" label
+   repeat what the window already shows. */
+html[data-studio] .status-pill-container {
+	position: relative;
+	z-index: 1;
+	justify-content: flex-start;
+	margin-top: 0;
+	margin-left: max(1.25rem, calc((100% - var(--studio-column)) / 2 + 1.25rem)) !important;
+	margin-bottom: -1px;
+	padding: 0 !important;
+}
+
+html[data-studio] .status-pill-container > div {
+	background-color: var(--studio-card) !important;
+	border: 1px solid var(--studio-line-strong) !important;
+	border-bottom-color: var(--studio-card) !important;
+	border-radius: 10px 10px 0 0 !important;
+	padding: 0.25rem 0.375rem 0.25rem 0.75rem !important;
+	font-size: 0.75rem;
+	gap: 0.625rem;
+}
+
+html[data-studio] .status-pill-container :is(.pill-seg-claude-id, .pill-label, .w-px) {
+	display: none;
+}
+
+html[data-studio] .status-pill-container button[title^='Stop'] {
+	padding: 0.0625rem 0.5rem;
+	border-radius: 9999px;
+}
+
+/* The title row keeps one readout, context use, drawn as a small ring that
+   fills with the share used, beside its percentage; hovering it opens the
+   context details as before. Spend lives on the Usage Dashboard. */
+html[data-studio] .header-cost-widget {
+	display: none !important;
+}
+
+html[data-studio] [data-testid='git-change-counts'] > span {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] .header-context-widget {
+	gap: 0.375rem;
+	padding: 0.25rem 0.375rem;
+	margin-right: 0 !important;
+}
+
+html[data-studio] .header-context-widget:hover {
+	background-color: var(--studio-hover);
+}
+
+/* The meter and the number share the readout's own color (it warms as the
+   window fills), so a nearly full context still reads as a warning. The meter
+   is a short fill bar, which never reads as a spinner the way a thin ring
+   arc does; the word "context" says what it measures. */
+html[data-studio] .header-context-widget > span {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.375rem;
+	font-family: var(--maestro-font-interface, inherit);
+}
+
+html[data-studio] .header-context-widget > span::before {
+	content: '';
+	width: 1.5rem;
+	height: 0.3125rem;
+	flex: none;
+	border-radius: 9999px;
+	background: linear-gradient(
+		to right,
+		currentColor var(--studio-context-pct, 0%),
+		var(--studio-line-strong) 0
+	);
+}
+
+html[data-studio] .header-context-widget > span::after {
+	content: 'context';
+	color: var(--studio-muted);
+	font-weight: 400;
+}
+
+/* The diff pane names the agent already; the absolute folder path and the
+   file counter repeat what the file tabs below show. */
+html[data-studio] :is([data-diff-cwd], [data-diff-file-counter]) {
+	display: none !important;
+}
+
+/* ---------------------------------------------------------------------------
+   DIFF VIEWER
+   Git Diff opens as a pane docked to the right edge, beside the conversation,
+   rather than a dimmed modal in the middle of the window. While it is open
+   (`<html data-git-diff-open>`, set by GitDiffViewer) the Right Bar slot widens
+   to the pane's width, so the conversation reflows into the space left of it.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] {
+	--studio-diff-width: min(40vw, 760px);
+}
+
+html[data-studio][data-git-diff-open] [data-panel='right'] {
+	width: var(--studio-diff-width) !important;
+}
+
+html[data-studio] .modal-overlay:has(> [data-modal-resize-key='git-diff']) {
+	justify-content: flex-end;
+	align-items: stretch;
+	background: transparent !important;
+	backdrop-filter: none !important;
+}
+
+html[data-studio] [data-modal-resize-key='git-diff'] {
+	width: var(--studio-diff-width) !important;
+	height: 100% !important;
+	max-height: none !important;
+	border-radius: 0 !important;
+	border-width: 0 0 0 1px !important;
+	border-color: var(--studio-line-strong) !important;
+	box-shadow: none !important;
+}
+
+html[data-studio] [data-modal-resize-key='git-diff'] > div:not([class*='absolute']) {
+	background-color: var(--bg-main) !important;
+	border-color: var(--studio-line) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   ROUND-OUT
+   --------------------------------------------------------------------------- */
+
+/* The Left Bar header keeps a subtle hairline so the top bar separates cleanly
+   from the quick actions and conversation lists below. */
+html[data-studio] [data-panel='left'] [data-panel-header] {
+	border-bottom-color: var(--studio-line) !important;
+}
+
+/* Held and queued agent messages live in the strip above the composer (which
+   opens the queue browser to edit, reorder, or send them); Group Chat keeps its
+   inline queue list visible because it has no replacement strip. */
+html[data-studio] [data-queued-list='studio-replaced'] {
+	display: none !important;
+}
+
+/* A folded run of tool calls (StudioToolRunSummary) and the call that is
+   still running read as one activity group: plain rows on the same indent,
+   the running call marked by its spinner rather than a card of its own. */
+html[data-studio] [data-studio-tool-run] + [data-log-source='tool'],
+html[data-studio] [data-log-source='tool']:has(.animate-pulse) {
+	margin-top: 0.125rem;
+}
+
+html[data-studio] [data-log-source='tool'] [data-log-activity]:has(.animate-pulse) {
+	color: var(--text-main) !important;
+}
+
+html[data-studio]
+	[data-log-source='tool']
+	[data-log-activity]:has(.animate-pulse)
+	:is(span, [data-tool-detail='input']) {
+	color: color-mix(in srgb, var(--text-main) 85%, var(--bg-main)) !important;
+	opacity: 1;
+}
+
+/* A fresh tab gets the whole window: the Right Bar steps aside until the
+   first message lands (its open/closed setting is untouched). */
+html[data-studio]:has([data-studio-empty]) [data-panel='right'] {
+	display: none;
+}
+
+/* Files footer: the counts as quiet text, not a boxed card. */
+html[data-studio] .file-stats-container {
+	background-color: transparent !important;
+	border-color: transparent !important;
+}
+
+/* Task-list checkboxes: an outlined rounded box in the theme's line color,
+   filled with the accent once done, the same in light and dark. */
+html[data-studio] .terminal-output .prose input[type='checkbox'] {
+	appearance: none;
+	width: 0.875em;
+	height: 0.875em;
+	margin: 0 0.4em 0 0;
+	vertical-align: -0.1em;
+	border: 1.5px solid var(--studio-faint);
+	opacity: 1;
+	border-radius: 4px;
+	background: transparent;
+}
+
+html[data-studio] .terminal-output .prose input[type='checkbox']:checked {
+	background-color: var(--accent-color);
+	border-color: var(--accent-color);
+}
+
+html[data-studio] .terminal-output .prose li.task-list-item {
+	list-style: none;
+	margin-left: -1.25em;
+}
+
+/* Tab strip: an inactive tab shows its name and unread dot only. */
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='false'] svg.fill-current {
+	display: none;
+}
+
+/* Files toolbar: ghost buttons that read as buttons, with a hover wash. */
+html[data-studio] [data-panel='right'] .fx-btn {
+	background-color: var(--studio-hover) !important;
+	padding-top: 0.25rem;
+	padding-bottom: 0.25rem;
+}
+
+/* Diff pane: the file reads as one card (path header plus its hunks), and the
+   footer's "Current file" and Enter hint repeat the tab and the toggle. */
+html[data-studio] [data-diff-file] {
+	border: 1px solid var(--studio-line-strong);
+	border-radius: var(--studio-radius);
+	overflow: hidden;
+}
+
+/* Long code lines soft-wrap at word boundaries (spaces, punctuation), so the
+   whole change is visible without scrolling sideways; only a single token
+   longer than the line breaks inside itself. A wrapped continuation hangs
+   four characters in, so it never reads as a line of its own. */
+html[data-studio] [data-diff-file] td.diff-code {
+	white-space: pre-wrap;
+	word-break: normal;
+	overflow-wrap: anywhere;
+	padding-left: calc(0.625rem + 4ch) !important;
+	text-indent: -4ch;
+}
+
+html[data-studio] [data-diff-file] > :first-child {
+	margin-bottom: 0 !important;
+	border-radius: 0 !important;
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-diff-footer] {
+	display: none !important;
+}
+
+html[data-studio] [data-diff-file-tabs] {
+	background-color: var(--bg-main) !important;
+	border-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-diff-file-tabs] > button {
+	background-color: transparent !important;
+}
+
+/* Tabs: the name carries the tab; the chat-bubble kind icon repeats what the
+   strip already says, and a long name ellipsizes instead of pushing the
+   others off the strip. */
+html[data-studio] [data-tab-kind-icon] {
+	display: none;
+}
+
+html[data-studio] [data-tour='tab-bar'] [data-tab-label] {
+	max-width: 10rem;
+	overflow: hidden;
+	text-overflow: ellipsis;
+}
+
+/* Working, not erroring: a busy agent's dot becomes a small accent ring that
+   spins, so it cannot be mistaken for the red of an error. */
+@keyframes studio-spin {
+	to {
+		transform: rotate(360deg);
+	}
+}
+
+html[data-studio] [data-status-busy] {
+	width: 0.6875rem !important;
+	height: 0.6875rem !important;
+	background-color: transparent !important;
+	box-shadow: none !important;
+	border: 2px solid var(--accent-color);
+	border-top-color: transparent;
+	animation: studio-spin 0.9s linear infinite;
+}
+
+html[data-studio] .session-row .animate-ping {
+	display: none;
+}
+
+/* The running tool call: its pulse dot becomes the same spinner; the working
+   line under it says the turn is still going. */
+html[data-studio] [data-log-source='tool'] [data-log-activity] .animate-pulse {
+	display: inline-block;
+	padding: 0 !important;
+	font-size: 0;
+	width: 0.625rem;
+	height: 0.625rem;
+	align-self: center;
+	border: 1.5px solid var(--accent-color);
+	border-top-color: transparent;
+	border-radius: 9999px;
+	animation: studio-spin 0.9s linear infinite;
+}
+
+/* The busy line's dot: the same spinner the Left Bar uses. */
+html[data-studio] .status-pill-container > div > .animate-pulse:first-child {
+	background-color: transparent !important;
+	border: 1.5px solid var(--accent-color);
+	border-top-color: transparent;
+	animation: studio-spin 0.9s linear infinite;
+}
+
+/* Studio's "Load earlier messages" (TerminalOutput): a small centered ghost
+   button; the failure that made it necessary lives in its tooltip. */
+html[data-studio] [data-history-notice] {
+	display: flex;
+	justify-content: center;
+	max-width: var(--studio-column);
+	margin: 0 auto;
+	padding: 0.25rem 1.5rem 0;
+}
+
+html[data-studio] [data-history-notice] > button {
+	padding: 0.25rem 0.75rem;
+	border: 1px solid var(--studio-line);
+	border-radius: 9999px;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-history-notice] > button:hover {
+	background-color: var(--studio-hover);
+	text-decoration: none;
+}
+
+/* Stop while an agent works: a neutral pill with its square, not an alarm.
+   Red stays for errors. */
+html[data-studio] .status-pill-container button[title^='Stop'] {
+	background-color: var(--studio-active) !important;
+	color: var(--text-main) !important;
+}
+
+/* The queue tray says how many are waiting; the per-kind breakdown is in the
+   queue browser it opens. */
+html[data-studio] [data-queue-breakdown] {
+	display: none;
+}
+
+/* Tab strip: no count on the search button, and unread dots in the accent
+   (the Left Bar's unread color) instead of red. */
+html[data-studio] [data-tour='tab-bar'] > .sticky span[aria-label$='open tabs'] {
+	display: none;
+}
+
+html[data-studio]
+	[data-tour='tab-bar']
+	> .sticky
+	button
+	span[class*='rounded-full'][style*='background'],
+html[data-studio] [data-panel-footer] button > span[aria-hidden='true'].rounded-full {
+	background-color: var(--accent-color) !important;
+}
+
+/* One unread bell: the Left Bar footer's. The tab strip's filter (Ctrl+U) shows
+   only while it is on, so the user can see why tabs are missing and turn it off;
+   each tab still carries its own unread dot. */
+html[data-studio] [data-tab-unread-filter='off'] {
+	display: none;
+}
+
+/* Send reads as ready only when there is something to send. Stop (Send's slot
+   while the tab works) keeps its ink fill. */
+html[data-studio]
+	[data-composer-row]:has(textarea:placeholder-shown)
+	[data-composer-send]:not([data-composer-stop]) {
+	background-color: var(--studio-active) !important;
+	color: var(--studio-muted) !important;
+}
+
+/* While Stop is in the composer, the busy tab above it (other work, when it
+   shows) drops its own Stop, so there is one place to stop the agent. */
+html[data-studio]
+	[data-composer]:has([data-composer-stop])
+	.status-pill-container
+	button[title^='Stop'] {
+	display: none;
+}
+
+/* Branch and changes read as one chip, "main | +3 -1 ~1": the branch half
+   opens the branch menu, the changes half opens the diff. */
+html[data-studio] [data-tour='header-controls'] .header-git-pill button {
+	border: 1px solid var(--studio-line-strong) !important;
+	color: var(--text-main) !important;
+}
+
+html[data-studio]
+	[data-tour='header-controls']:has([data-header-git-changes])
+	.header-git-pill
+	button {
+	border-right-width: 0 !important;
+	border-radius: 9999px 0 0 9999px !important;
+}
+
+html[data-studio] [data-tour='header-controls'] div:has(> [data-header-git-changes]) {
+	margin-left: -1rem;
+}
+
+html[data-studio] [data-header-git-changes] {
+	padding: 0.125rem 0.5rem;
+	border: 1px solid var(--studio-line-strong);
+	border-radius: 0 9999px 9999px 0;
+}
+
+html[data-studio] [data-header-git-changes] .header-git-status-full > svg {
+	display: none;
+}
+
+/* The tool buttons at the right of the title row form one segmented group,
+   each with its own hover, so they read as a set of distinct controls. */
+html[data-studio] [data-header-tool] {
+	border: 1px solid var(--studio-line);
+	border-radius: 0;
+	padding: 0.3125rem 0.4375rem;
+}
+
+html[data-studio] [data-header-tool] + [data-header-tool] {
+	margin-left: calc(-0.75rem - 1px);
+}
+
+html[data-studio] :not([data-header-tool]) + [data-header-tool] {
+	border-radius: 0.5rem 0 0 0.5rem;
+}
+
+html[data-studio] [data-header-tool]:not(:has(+ [data-header-tool])) {
+	border-radius: 0 0.5rem 0.5rem 0;
+}
+
+html[data-studio] :not([data-header-tool]) + [data-header-tool]:not(:has(+ [data-header-tool])) {
+	border-radius: 0.5rem;
+}
+
+html[data-studio] [data-header-tool]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+/* Diff pane header: the layout switch and close are icon buttons (their
+   aria-labels carry the words), the way the references' pane headers read. */
+html[data-studio] [data-modal-resize-key='git-diff'] button[aria-label^='Switch to'] {
+	font-size: 0;
+	gap: 0;
+	padding: 0.375rem;
+	border-color: transparent !important;
+}
+
+html[data-studio] [data-modal-resize-key='git-diff'] button[aria-label='Close diff viewer'] {
+	padding: 0.25rem 0.5rem;
+}
+
+html[data-studio]
+	[data-modal-resize-key='git-diff']
+	button[aria-label='Close diff viewer']
+	> span.md\:inline {
+	display: none;
+}
+
+html[data-studio]
+	[data-modal-resize-key='git-diff']
+	button[aria-label='Close diff viewer']
+	> span.md\:hidden {
+	display: inline;
+	font-size: 1.25rem;
+}
+
+/* On a light Left Bar a grey selection barely separates from the grey bar: a
+   firmer neutral fill, with the accent as a thin leading edge. */
+html[data-studio][data-theme-mode='light'] .session-row[data-row-active] {
+	background-color: color-mix(in srgb, var(--text-main) 9%, transparent) !important;
+}
+
+/* Light canvas: Send with something to send is an ink circle, the strongest
+   control in the composer; empty, it stays the quiet grey above. */
+html[data-studio][data-theme-mode='light']
+	[data-composer-row]:has(textarea:not(:placeholder-shown))
+	[data-composer-send] {
+	background-color: var(--text-main) !important;
+	color: var(--bg-main) !important;
+}
+
+/* Diff file tabs name files in the interface face, like the pane title. */
+html[data-studio] [data-diff-file-tabs] .font-mono {
+	font-family: var(--maestro-font-interface, inherit);
+}
+
+/* Model and effort open menus, so they read as pickers: a hairline pill with
+   a small chevron. Permission mode cycles on click, so it gets no chevron. */
+html[data-studio]
+	[data-composer-card]
+	:is([data-tour='model-selector'], [data-tour='effort-selector'])
+	> button {
+	border: 1px solid var(--studio-line) !important;
+	border-radius: 9999px;
+}
+
+html[data-studio]
+	[data-composer-card]
+	:is([data-tour='model-selector'], [data-tour='effort-selector'])
+	> button::after {
+	content: '';
+	width: 0.3125rem;
+	height: 0.3125rem;
+	margin: -0.1875rem 0 0 0.125rem;
+	border-right: 1.5px solid currentColor;
+	border-bottom: 1.5px solid currentColor;
+	transform: rotate(45deg);
+	opacity: 0.7;
+}
+
+/* Around 1100px the conversation needs the room more than the Left Bar does:
+   the bar narrows (its saved width is untouched) and drops the dates. */
+@media (max-width: 1200px) {
+	html[data-studio] [data-panel='left'][data-collapsed='false'] {
+		width: 15rem !important;
+	}
+
+	html[data-studio] [data-panel='left'] [data-panel-footer] {
+		gap: 0.25rem;
+	}
+
+	html[data-studio] .session-row [data-row-recent-at] {
+		display: none;
+	}
+}
+
+/* ---------------------------------------------------------------------------
+   LEFT BAR DETAILS
+   --------------------------------------------------------------------------- */
+
+/* One status column. Every agent row keeps a fixed slot before its name for
+   the agent's single status mark, so names start on one edge and the marks
+   line up down the list: a spinner while it works, the waiting or error color
+   when it needs you, an accent dot when it has news, nothing when it is idle.
+   The slot lines up with the leading icons of the starred and group chat rows
+   below. (The unread badge's own corner dot is not needed: the status mark
+   carries it.) */
+html[data-studio] .session-row {
+	position: relative;
+	padding-left: 1.5rem;
+}
+
+html[data-studio] .session-row .row-actions > :last-child {
+	position: absolute !important;
+	left: 0.6875rem;
+	top: 0.875rem;
+	margin: 0 !important;
+}
+
+html[data-studio] .session-row [data-unread-badge] {
+	display: none;
+}
+
+html[data-studio] .session-row:has([data-unread-badge]) [data-status-rest] {
+	visibility: visible;
+	border: 0 !important;
+	background-color: var(--accent-color) !important;
+}
+
+/* The Pinned label above it already says what the manager agent is. */
+html[data-studio] .session-row [aria-label='Pinned manager agent'] {
+	display: none;
+}
+
+/* The pinned manager agent gets its own label, so it does not sit unexplained
+   above the first section. */
+html[data-studio]
+	[data-panel='left']
+	div:has(> .session-row [aria-label='Pinned manager agent'])::before {
+	content: 'Pinned';
+	display: block;
+	padding: 0.25rem 1.125rem 0.25rem;
+	font-size: 0.8125rem;
+	font-weight: 500;
+	font-variant-caps: all-small-caps;
+	letter-spacing: 0.03em;
+	color: var(--studio-faint);
+}
+
+/* A group chat row's number reads as a participant count (a small people
+   glyph before it, "2 participants" in its tooltip) without the pill, so the
+   chat name keeps the width; an idle chat shows no dot, like an idle agent. */
+html[data-studio] [data-group-body] span[title$='participants'] {
+	display: inline-flex;
+	align-items: center;
+	gap: 0.1875rem;
+	padding: 0;
+	font-size: 0.6875rem;
+	color: var(--studio-faint) !important;
+	background-color: transparent !important;
+}
+
+html[data-studio] [data-group-body] span[title$='participants']::before {
+	content: '';
+	width: 0.75rem;
+	height: 0.75rem;
+	background-color: currentColor;
+	-webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/%3E%3Ccircle cx='9' cy='7' r='4'/%3E%3Cpath d='M22 21v-2a4 4 0 0 0-3-3.87'/%3E%3Cpath d='M16 3.13a4 4 0 0 1 0 7.75'/%3E%3C/svg%3E")
+		center / contain no-repeat;
+	mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='black' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2'/%3E%3Ccircle cx='9' cy='7' r='4'/%3E%3Cpath d='M22 21v-2a4 4 0 0 0-3-3.87'/%3E%3Cpath d='M16 3.13a4 4 0 0 1 0 7.75'/%3E%3C/svg%3E")
+		center / contain no-repeat;
+}
+
+html[data-studio] [data-group-body] div[title='Idle'] {
+	visibility: hidden;
+}
+
+/* The Pinned label already separates the manager agent from the sections
+   below; the rule under it would be a second divider. */
+html[data-studio]
+	[data-panel='left']
+	div:has(> .session-row [aria-label='Pinned manager agent'])
+	+ .border-t {
+	display: none;
+}
+
+/* The web interface toggle says what it is: "Web" while off, "Live" while on. */
+html[data-studio] [data-tour='remote-control'] > button {
+	font-size: 0;
+	gap: 0.3125rem;
+}
+
+html[data-studio]
+	[data-tour='remote-control']
+	> button[title='Click to enable web interface']::after {
+	content: 'Web';
+	font-size: 0.6875rem;
+	font-weight: 500;
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-tour='remote-control'] > button[title^='Web interface active']::after {
+	content: 'Live';
+	font-size: 0.6875rem;
+	font-weight: 600;
+}
+
+/* ---------------------------------------------------------------------------
+   LIGHT THEME BUSY SIGNALS
+   On a pale canvas a thin accent ring and muted text fade out; the busy tab
+   gets an accent wash and full-contrast text, and the spinners thicken.
+   --------------------------------------------------------------------------- */
+
+html[data-studio][data-theme-mode='light'] .status-pill-container > div {
+	background-color: color-mix(in srgb, var(--accent-color) 10%, var(--bg-main)) !important;
+	border-color: color-mix(in srgb, var(--accent-color) 35%, var(--bg-main)) !important;
+	border-bottom-color: color-mix(in srgb, var(--accent-color) 10%, var(--bg-main)) !important;
+}
+
+html[data-studio][data-theme-mode='light'] .status-pill-container :is(span, button, div) {
+	color: var(--text-main) !important;
+}
+
+html[data-studio][data-theme-mode='light']
+	:is(
+		[data-status-busy],
+		[data-log-activity] .animate-pulse,
+		.status-pill-container .animate-pulse
+	) {
+	border-width: 2.5px !important;
+}
+
+/* ---------------------------------------------------------------------------
+   THINKING FOLD (StudioThinkingFold)
+   Reasoning reads as one muted line until opened; opened, the toggle row is
+   the block's label, so the block's own "thinking" tag row steps aside.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-thinking-fold] [data-log-activity] > :first-child {
+	display: none;
+}
+
+html[data-studio] [data-thinking-toggle] {
+	font-family: var(--maestro-font-interface, inherit);
+	font-style: normal;
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-thinking-body] {
+	border-color: var(--studio-line-strong);
+	font-family: var(--maestro-font-interface, inherit);
+	font-style: normal;
+}
+
+html[data-studio] [data-thinking-step] {
+	color: var(--text-main);
+	opacity: 0.85;
+}
+
+html[data-studio] [data-thinking-para] {
+	color: var(--studio-muted);
+}
+
+html[data-studio] [data-thinking-body] [data-studio-clamp-fade] {
+	background: linear-gradient(to bottom, transparent, var(--bg-main));
+}
+
+/* The Left Bar's rail (folded in narrow windows): an idle agent is a neutral
+   initials badge, so busy, waiting, and error badges keep their color and
+   stand out; the active agent gets the accent ring; unread is the accent dot. */
+html[data-studio] [data-testid='skinny-initials-fill'][data-status='idle'] {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-testid='skinny-initials-badge']:has([data-status='idle']) > span {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-testid='skinny-initials-fill'][data-status='idle'][data-active] {
+	border-color: var(--accent-color) !important;
+}
+
+html[data-studio]
+	[data-testid='skinny-initials-badge']:has([data-status='idle'][data-active])
+	> span {
+	color: var(--text-main) !important;
+}
+
+html[data-studio] [data-panel='left'] [title='Unread messages'] {
+	background-color: var(--accent-color) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   WORKING LINE (StudioWorkingLine)
+   The active tab's progress at the end of the transcript: the Left Bar's
+   spinner, a label with a soft moving sheen, and the elapsed time.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-studio-spinner] {
+	width: 0.75rem;
+	height: 0.75rem;
+	border: 2px solid var(--accent-color);
+	border-top-color: transparent;
+	border-radius: 9999px;
+	animation: studio-spin 0.9s linear infinite;
+}
+
+@keyframes studio-sheen {
+	from {
+		background-position: 100% 0;
+	}
+	to {
+		background-position: -100% 0;
+	}
+}
+
+html[data-studio] [data-studio-working-label] {
+	font-weight: 500;
+	background: linear-gradient(
+			90deg,
+			var(--text-main) 0%,
+			var(--text-main) 40%,
+			var(--studio-faint) 50%,
+			var(--text-main) 60%,
+			var(--text-main) 100%
+		)
+		0 0 / 200% 100%;
+	-webkit-background-clip: text;
+	background-clip: text;
+	color: transparent !important;
+	animation: studio-sheen 2.2s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	html[data-studio] [data-studio-working-label] {
+		animation: none;
+	}
+}
+
+/* One spinner per turn: while the row above is a call that is still running,
+   that call carries the spinner and the Working line keeps only its label and
+   time (its icon slot stays, so the column of marks does not shift). */
+html[data-studio]
+	[data-transcript]
+	> [data-log-source='tool']:has(.animate-pulse)
+	+ [data-studio-working]
+	[data-studio-spinner] {
+	visibility: hidden;
+}
+
+/* ---------------------------------------------------------------------------
+   DIFF STACK (StudioDiffStack)
+   Every changed file is a card in one column, so the per-file tabs above it
+   would only repeat the cards' headers.
+   --------------------------------------------------------------------------- */
+
+html[data-studio]
+	[data-modal-resize-key='git-diff']:has([data-studio-diff-stack])
+	[data-diff-file-tabs] {
+	display: none;
+}
+
+html[data-studio] [data-studio-diff-header] {
+	background-color: var(--studio-card);
+}
+
+html[data-studio] [data-studio-diff-card]:not(:has(> :nth-child(2))) > [data-studio-diff-header] {
+	border-bottom-width: 0 !important;
+}
+
+html[data-studio] [data-studio-diff-stack] .diff {
+	font-family: var(--maestro-font-mono, ui-monospace, monospace);
+}
+
+/* One busy signal everywhere: the tab's pulsing dot becomes the same accent
+   spinner as the Left Bar and the working line; the star is the accent in the
+   tab strip as in the Left Bar. */
+html[data-studio] [data-tab-busy] {
+	width: 0.625rem !important;
+	height: 0.625rem !important;
+	background-color: transparent !important;
+	border: 2px solid var(--accent-color);
+	border-top-color: transparent;
+	animation: studio-spin 0.9s linear infinite !important;
+}
+
+html[data-studio] [data-tour='tab-bar'] [role='tab'] svg.fill-current {
+	color: var(--accent-color) !important;
+}
+
+/* Your message's delivered check shows while you hover it, not on every
+   bubble. */
+html[data-studio] [data-log-role='user'] span[title='Message delivered'] {
+	opacity: 0;
+	transition: opacity 0.15s ease;
+}
+
+html[data-studio] [data-log-role='user']:hover span[title='Message delivered'] {
+	opacity: 1;
+}
+
+/* New agent leads the Left Bar (StudioSidebarTopActions), so the footer keeps
+   only Feedback and the notification bell. */
+html[data-studio] [data-panel-footer] [data-new-agent-button] {
+	display: none;
+}
+
+/* The running tool call reads like its neighbours in the activity run: the
+   spinner leads the row in the icon column, and the tool name is a label,
+   not a bold tag. */
+html[data-studio] [data-log-source='tool'] [data-log-activity] > div:first-child > .animate-pulse {
+	order: -1;
+}
+
+html[data-studio] [data-log-source='tool'] [data-log-tag] {
+	font-weight: 500;
+}
+
+html[data-studio] [data-studio-sidebar-actions] > button {
+	font-size: 0.8125rem;
+}
+
+html[data-studio] [data-log-source='tool'] [data-log-activity] {
+	font-size: 0.875rem;
+}
+
+/* ---------------------------------------------------------------------------
+   UNIFIED HEADER (MainPanelHeader tabStrip, wide windows)
+   Title, tabs, and controls share one row: the tab strip sits between the
+   agent's title group and the controls, with no rule or padding of its own.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-header-tabs] {
+	align-items: center;
+	margin: 0 0.75rem;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] {
+	flex: 1 1 auto;
+	min-width: 0;
+	align-items: center;
+	padding: 0 !important;
+	border-bottom-width: 0 !important;
+	background-color: transparent !important;
+}
+
+html[data-studio] [data-header-tabs] > [data-tour='tab-bar'] > :is(.sticky, :last-child) {
+	background-color: var(--bg-main) !important;
+}
+
+/* With the tabs in the title row, that row carries the window's one rule. */
+html[data-studio] .header-container:has([data-header-tabs]) {
+	border-bottom-color: var(--studio-line) !important;
+}
+
+/* The activity run (Thinking, Used N tools, the running call, Working) shares
+   one icon column: each leading icon is nudged onto the same left edge as the
+   Thinking chevron (their labels already share one text edge). */
+html[data-studio] [data-log-source='tool'] [data-log-activity] > div:first-child > .animate-pulse {
+	position: relative;
+	left: -0.1875rem;
+}
+
+html[data-studio] [data-studio-working] [data-studio-spinner] {
+	position: relative;
+	left: 0.125rem;
+}
+
+/* Diff rows: a changed line carries a solid edge in its +/- color at the code's
+   left, so what changed reads from the line itself, not only from the tint;
+   context lines keep the plain pane background. */
+html[data-studio] [data-studio-diff-stack] td.diff-code-insert {
+	box-shadow: inset 3px 0 0 rgb(34 197 94 / 70%);
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-code-delete {
+	box-shadow: inset 3px 0 0 rgb(239 68 68 / 70%);
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-code-normal {
+	background-color: var(--bg-main) !important;
+}
+
+/* ---------------------------------------------------------------------------
+   DIFF REVIEW (StudioDiffStack)
+   Reads like the reference review panes: context rows sit on the plain pane,
+   and a changed row is a light wash of its +/- color with the strong color
+   kept to its edge. --studio-diff-add/-del are set inline by StudioDiffStack
+   from the same palette as its counts, so colorblind mode reaches every tint.
+   --------------------------------------------------------------------------- */
+
+html[data-studio] [data-studio-diff-stack] {
+	--studio-diff-add-tint: color-mix(in srgb, var(--studio-diff-add) 12%, var(--bg-main));
+	--studio-diff-del-tint: color-mix(in srgb, var(--studio-diff-del) 12%, var(--bg-main));
+}
+
+/* A light canvas shows the same share of green or red far louder. */
+html[data-studio][data-theme-mode='light'] [data-studio-diff-stack] {
+	--studio-diff-add-tint: color-mix(in srgb, var(--studio-diff-add) 9%, var(--bg-main));
+	--studio-diff-del-tint: color-mix(in srgb, var(--studio-diff-del) 9%, var(--bg-main));
+}
+
+/* Context rows, line numbers included, and the empty side of a split row are
+   the pane itself, so only changed rows carry color. */
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter, td.diff-code) {
+	background-color: var(--bg-main) !important;
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-gutter {
+	border-right-color: var(--studio-line) !important;
+}
+
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-insert, td.diff-code-insert) {
+	background-color: var(--studio-diff-add-tint) !important;
+}
+
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-delete, td.diff-code-delete) {
+	background-color: var(--studio-diff-del-tint) !important;
+}
+
+/* A changed row's numbers are worth reading at full strength; context numbers
+   stay dim. */
+html[data-studio] [data-studio-diff-stack] :is(td.diff-gutter-insert, td.diff-gutter-delete) {
+	color: var(--text-main) !important;
+}
+
+/* The edge carries the strong color, from the same palette as the tint. */
+html[data-studio] [data-studio-diff-stack] td.diff-code-insert {
+	box-shadow: inset 3px 0 0 var(--studio-diff-add);
+}
+
+html[data-studio] [data-studio-diff-stack] td.diff-code-delete {
+	box-shadow: inset 3px 0 0 var(--studio-diff-del);
+}
+
+/* ---------------------------------------------------------------------------
+   HEADER AND LEFT BAR POLISH
+   The title row's context readout stays neutral until it means something, its
+   tool toggles show when their surface is open, and the Left Bar keeps its
+   secondary text legible on light themes.
+   --------------------------------------------------------------------------- */
+
+/* Below the user's warning threshold (MainPanelHeader sets the level from the
+   same settings as getContextColor) the readout and its bar are secondary
+   text: a mostly empty window is not news. At warn or high the inline warning
+   or error color shows through unchanged. */
+html[data-studio] .header-context-widget[data-context-level='ok'] > span {
+	color: var(--studio-muted) !important;
+}
+
+/* A header tool whose surface is open reads as pressed: the selected fill,
+   a firmer edge, and its icon at full text color. */
+html[data-studio] [data-header-tool][aria-pressed='true'] {
+	background-color: var(--studio-active) !important;
+	border-color: var(--studio-line-strong);
+}
+
+html[data-studio] [data-header-tool][aria-pressed='true'] svg {
+	color: var(--text-main) !important;
+}
+
+/* Light themes tint the Left Bar, and the light tokens above are mixed against
+   the canvas, not the bar: mixed against the bar itself, dates, section labels
+   and the active row's tab line stay above 4.5:1. */
+html[data-studio][data-theme-mode='light'] [data-panel='left'] {
+	--studio-muted: color-mix(in srgb, var(--text-main) 88%, var(--bg-sidebar));
+	--studio-faint: color-mix(in srgb, var(--text-main) 80%, var(--bg-sidebar));
+}
+
+html[data-studio][data-theme-mode='light'] [data-panel='left'] .session-row [data-row-recent-at] {
+	opacity: 1;
+}
+
+/* The selected agent on a light bar: an opaque neutral fill with a hairline
+   around it, the accent edge kept, and the name a step heavier. */
+html[data-studio][data-theme-mode='light'] [data-panel='left'] .session-row[data-row-active] {
+	background-color: color-mix(in srgb, var(--text-main) 11%, var(--bg-sidebar)) !important;
+	box-shadow:
+		inset 2px 0 0 var(--accent-color),
+		inset 0 0 0 1px var(--studio-line-strong);
+}
+
+html[data-studio][data-theme-mode='light']
+	[data-panel='left']
+	.session-row[data-row-active]
+	.row-name {
+	font-weight: 500;
+}
+
+/* ---------------------------------------------------------------------------
+   TAB OVERFLOW (StudioTabOverflowMenu)
+   The active tab keeps its whole name, and the "+N" button beside "+" lists
+   the tabs that do not fit, so no tab is ever hidden without a way to reach
+   it.
+   --------------------------------------------------------------------------- */
+
+/* The active tab keeps its natural width: its name is the one being read. */
+html[data-studio] [data-tour='tab-bar'] [role='tab'][aria-selected='true'] [data-tab-label] {
+	max-width: none;
+}
+
+/* The "+N" button is quiet like the strip's other controls until it is
+   hovered or its menu is open. */
+html[data-studio] [data-studio-tab-overflow] > button {
+	min-width: 1.5rem;
+	color: var(--studio-muted) !important;
+	font-variant-numeric: tabular-nums;
+}
+
+html[data-studio] [data-studio-tab-overflow] > button:hover,
+html[data-studio] [data-studio-tab-overflow] > button[aria-expanded='true'] {
+	background-color: var(--studio-hover);
+	color: var(--text-main) !important;
+}
+
+/* Menu rows take the Studio wash on hover and on keyboard focus; the white
+   wash they carry otherwise cannot show on a light theme. */
+html[data-studio] [data-studio-tab-overflow-menu] > [role='menuitem']:is(:hover, :focus) {
+	background-color: var(--studio-hover) !important;
+}
+
+/* ----------------------------------------------------------------------------
+   NARROW COMPOSER
+   When the conversation column is narrow (a docked Git Diff pane, a small
+   window), the composer row keeps one line: the folder chip goes first, since
+   the greeting and the header already name the agent's place, and the pickers
+   never wrap under the Send button.
+   ---------------------------------------------------------------------------- */
+html[data-studio] [data-composer-card] {
+	container-type: inline-size;
+}
+
+@container (max-width: 50rem) {
+	html[data-studio] [data-composer-card] [data-studio-workspace] {
+		display: none;
+	}
+}
+
+/* ----------------------------------------------------------------------------
+   HEADER MORE MENU AND COMPOSER EDGES
+   The title row's "..." button names Memory Viewer and Agent Sessions in a
+   menu instead of showing them as look-alike icons; light themes give the
+   composer's pickers a visible edge; the greeting's subtitle stays neutral.
+   ---------------------------------------------------------------------------- */
+
+/* While its menu is open the "..." button reads as pressed, like a header
+   tool whose surface is open. */
+html[data-studio] [data-header-tool][aria-expanded='true'] {
+	background-color: var(--studio-active) !important;
+	border-color: var(--studio-line-strong);
+}
+
+html[data-studio] [data-header-tool][aria-expanded='true'] svg {
+	color: var(--text-main) !important;
+}
+
+/* Menu rows take the Studio wash on hover and on keyboard focus; the white
+   wash they carry otherwise cannot show on a light theme. */
+html[data-studio] [data-studio-header-more-menu] > [role='menuitem']:is(:hover, :focus) {
+	background-color: var(--studio-hover) !important;
+}
+
+/* On a light canvas the hairline around the model and effort pickers, and
+   the permission pill's transparent edge, leave them reading as plain text.
+   A firmer edge marks all three as controls; the hover wash above is kept. */
+html[data-studio][data-theme-mode='light']
+	[data-composer-card]
+	:is([data-tour='provider-selector'], [data-tour='model-selector'], [data-tour='effort-selector'])
+	> button,
+html[data-studio][data-theme-mode='light']
+	[data-composer-card]
+	:is([data-permission-mode], [data-composer-toggle='thinking'][data-thinking-active='true']) {
+	border: 1px solid var(--studio-line-strong) !important;
+}
+
+/* The greeting's provider and folder line is secondary text. textDim is a
+   saturated blue in some dark themes, which reads as a link here. */
+html[data-studio] [data-studio-empty-subtitle] {
+	color: var(--studio-muted) !important;
+}
+
+/* ----------------------------------------------------------------------------
+   ACTIVITY TAIL AND LIGHT CANVAS
+   The working line joins the activity run above it instead of floating a
+   row's worth of space below it, and light themes put the conversation on a
+   near-white surface beside the tinted Left Bar, the way the reference apps
+   do.
+   ---------------------------------------------------------------------------- */
+
+/* A thinking or tool row already ends in its own bottom band (the bubble's
+   0.375rem plus the activity's 0.25rem); the working line's full top padding
+   on top of that left a gap twice the run's step. Trimmed, the space from the
+   last call to "Working" matches the space from "Used N tools" to the call
+   under it. After a folded run summary, which ends in only its button's
+   padding, the default spacing already gives that step. */
+html[data-studio]
+	:is([data-log-source='thinking'], [data-log-source='tool'])
+	+ [data-studio-working] {
+	padding-top: 0.125rem;
+}
+
+/* The theme's main color is a tinted gray on most light palettes, so the
+   bubble, the composer and code blocks barely stand off it. The conversation
+   surface is lifted toward white; the Left Bar keeps the theme's sidebar
+   tint and the Right Bar the theme's own main color. The card goes fully
+   white: a 60% lift would now match the canvas, and its border and shadow
+   carry the edge. Declared here, on the root, so the Studio tokens mixed
+   against --bg-main keep resolving against the theme's color. */
+html[data-studio][data-theme-mode='light'] {
+	--studio-canvas: color-mix(in srgb, #fff 55%, var(--bg-main));
+	--studio-card: #fff;
+}
+
+/* The main panel's root (the header's parent, or the input area's
+   grandparent while the header is hidden in a phone's landscape view)
+   repaints --bg-main for its subtree, so every Studio rule there that paints
+   var(--bg-main) (title row, tab strip, composer area, diff rows) follows the
+   canvas without its own override. The root and the transcript paint the
+   theme color inline, so they take it explicitly. */
+html[data-studio][data-theme-mode='light']
+	:is(:has(> .header-container), :has(> * > [data-tour='input-area'])) {
+	--bg-main: var(--studio-canvas);
+	background-color: var(--bg-main) !important;
+}
+
+/* Outside the main panel --bg-main is still the theme color, the same value
+   the transcript paints inline, so this only changes the canvas inside it. */
+html[data-studio][data-theme-mode='light'] .terminal-output {
+	background-color: var(--bg-main) !important;
+}
+
+/* ----------------------------------------------------------------------------
+   PERMISSION HOVER
+   Permission mode is a button too (a click cycles the mode), so it takes the
+   same hover wash as model and effort. Read-only keeps its warning tint on
+   hover: that color is the safety signal. (The busy placeholder that came with
+   this round is set in InputTextarea.)
+   ---------------------------------------------------------------------------- */
+html[data-studio]
+	[data-composer-card]
+	[data-permission-mode]:not([data-permission-mode='readonly']):hover {
+	background-color: var(--studio-active) !important;
+	color: var(--text-main) !important;
+}
+
+/* ----------------------------------------------------------------------------
+   ONE PINNED GROUP
+   The pinned manager agent, starred tabs and bookmarked agents share one
+   Pinned group (SessionList). Its label is a real row, so it shows even when
+   there is no manager agent; the label drawn on the manager row itself would
+   repeat it, so it stands down inside the group.
+   ---------------------------------------------------------------------------- */
+html[data-studio]
+	[data-panel='left']
+	[data-pinned-group]
+	div:has(> .session-row [aria-label='Pinned manager agent'])::before {
+	content: none;
+}
+
+/* ----------------------------------------------------------------------------
+   DIFF REVIEW ACTIONS
+   Actions wrap rather than squeeze filenames off the narrow review pane.
+   Disabled controls stay visible so an in-flight mutation cannot be repeated.
+   ---------------------------------------------------------------------------- */
+html[data-studio] [data-studio-diff-summary] {
+	flex-wrap: wrap;
+}
+
+html[data-studio] [data-studio-diff-actions] button {
+	border: 1px solid var(--studio-line-strong);
+	border-radius: 0.375rem;
+	padding: 0.25rem 0.5rem;
+	white-space: nowrap;
+}
+
+html[data-studio] [data-studio-diff-actions] button:not([data-primary]):hover:not(:disabled) {
+	background-color: var(--studio-hover);
+	color: var(--text-main);
+}
+
+html[data-studio] [data-studio-diff-actions] button:disabled {
+	opacity: 0.45;
+	cursor: default;
+}
+
+/* ----------------------------------------------------------------------------
+   PROJECT THREADS & INLINE CLI SWITCHER
+   Single conversations grouped by project folder sit above long-lasting agents
+   with clean hairline section dividers, folder tree guides, and distinct thread
+   vs agent iconography in both dark and light themes.
+   ---------------------------------------------------------------------------- */
+html[data-studio] [data-studio-sidebar-actions] {
+	padding-bottom: 0.5rem;
+	margin-bottom: 0.625rem;
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-threads-section] {
+	padding-bottom: 0.625rem;
+	margin-bottom: 0.625rem;
+	border-bottom: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-project-threads] {
+	margin-left: 1.0625rem;
+	padding-left: 0.25rem;
+	border-left: 1px solid var(--studio-line);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-icon] {
+	color: var(--studio-faint);
+	opacity: 0.65;
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active]
+	[data-studio-thread-icon] {
+	color: var(--accent-color);
+	opacity: 0.9;
+}
+
+html[data-studio] [data-studio-sidebar-action]:hover,
+html[data-studio] [data-studio-hover-btn]:hover,
+html[data-studio] [data-studio-handoff-clear]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-project-header]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread] {
+	position: relative;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread]:hover,
+html[data-studio] [data-studio-threads-section] [data-studio-thread]:focus-within {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread][data-thread-active] {
+	background-color: var(--studio-active) !important;
+	box-shadow: inset 2px 0 0 var(--accent-color);
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-keyboard-selected]:not([data-thread-active]) {
+	background-color: var(--studio-hover) !important;
+	box-shadow: inset 2px 0 0 var(--accent-color);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread] .studio-thread-title {
+	font-size: 0.8125rem;
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active]
+	.studio-thread-title {
+	font-weight: 500;
+}
+
+html[data-studio][data-theme-mode='light']
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active] {
+	background-color: color-mix(in srgb, var(--text-main) 11%, var(--bg-sidebar)) !important;
+	box-shadow:
+		inset 2px 0 0 var(--accent-color),
+		inset 0 0 0 1px var(--studio-line-strong);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-time] {
+	color: var(--studio-faint) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-actions] {
+	background: linear-gradient(90deg, transparent 0%, var(--bg-sidebar) 24%);
+}
+
+html[data-studio]
+	[data-studio-threads-section]
+	[data-studio-thread][data-thread-active]
+	[data-studio-thread-actions] {
+	background: linear-gradient(
+		90deg,
+		transparent 0%,
+		color-mix(in srgb, var(--text-main) 10%, var(--bg-sidebar)) 24%
+	);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-archived-thread]:hover,
+html[data-studio] [data-studio-threads-section] [data-studio-archived-thread]:focus-within {
+	background-color: var(--studio-hover);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-archived-thread][data-thread-active] {
+	background-color: var(--studio-active-strong);
+	box-shadow:
+		inset 2px 0 0 var(--accent-color),
+		inset 0 0 0 1px var(--studio-line-strong);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-cli],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-promote],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-archive],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-restore],
+html[data-studio] [data-studio-threads-section] [data-studio-thread-delete-permanent] {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-promote]:hover,
+html[data-studio] [data-studio-threads-section] [data-studio-thread-archive]:hover {
+	color: var(--text-main) !important;
+	background-color: var(--studio-active);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-restore]:hover {
+	color: var(--accent-color) !important;
+	background-color: var(--studio-active);
+}
+
+html[data-studio] [data-studio-threads-section] [data-studio-thread-delete-permanent]:hover {
+	color: var(--error) !important;
+	background-color: var(--studio-active);
+}
+
+html[data-studio]
+	:is([data-studio-provider-menu], [data-studio-new-thread-popover])
+	[data-studio-menu-muted] {
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-handoff-strip] {
+	background-color: var(--studio-card) !important;
+	border-color: var(--studio-line-strong) !important;
+	border-bottom-color: var(--studio-card) !important;
+	color: var(--studio-muted) !important;
+}
+
+html[data-studio] [data-studio-empty-folder-picker]:hover {
+	background-color: var(--studio-hover);
+	border-color: var(--studio-line-strong) !important;
+}
+
+html[data-studio] [data-studio-provider-menu] [data-provider-row][data-highlighted],
+html[data-studio] [data-studio-provider-menu] [data-provider-row]:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-new-thread-popover] button:hover {
+	background-color: var(--studio-hover) !important;
+}
+
+html[data-studio] [data-studio-new-thread-popover] input::placeholder {
+	color: var(--studio-muted);
+	opacity: 1;
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-new-thread-popover] input {
+	background-color: var(--studio-card);
+	border-color: var(--studio-line-strong) !important;
+}
+
+html[data-studio][data-theme-mode='light'] [data-studio-empty-folder-picker] {
+	background-color: var(--studio-card);
+	border-color: var(--studio-line-strong) !important;
+}

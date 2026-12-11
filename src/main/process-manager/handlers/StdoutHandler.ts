@@ -744,6 +744,10 @@ export class StdoutHandler {
 		outputParser: NonNullable<ManagedProcess['outputParser']>
 	): void {
 		const usage = outputParser.extractUsage(event);
+		// Init and assistant events can name a model without reporting any tokens.
+		// Keep that metadata out of usage accounting and the context timeline.
+		const reportedModel = event.reportedModel || usage?.model;
+		if (reportedModel) this.emitter.emit('model-reported', sessionId, reportedModel);
 		if (usage?.accounting || (event.terminal && scopedUsageStates.has(managedProcess))) {
 			this.emitScopedUsage(sessionId, managedProcess, event, usage, outputParser);
 			return;

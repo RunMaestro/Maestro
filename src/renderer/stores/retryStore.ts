@@ -73,6 +73,7 @@ import type { AgentError, LogEntry, QueuedItem } from '../types';
 import { runningTurnMessageIndex, userTurnSpan } from '../../shared/maestro-lib/agents/rules';
 import { registerBatchResumer, getBatchResumer } from '../services/batchResumer';
 import { isSshTransportError } from './sshOutageStore';
+import { isArchivedConversation } from '../utils/studioThreads';
 import { ACCOUNT_SWITCH_HOLD_MS, isAccountSwitchInFlight } from './accountSwitchInFlight';
 
 // ============================================================================
@@ -1263,6 +1264,12 @@ function endBlockedResend(entry: RetryEntry, item: QueuedItem, reason: ReplayBlo
 async function fireRetry(key: string): Promise<void> {
 	const entry = useRetryStore.getState().retries[key];
 	if (!entry) {
+		removeEntry(key);
+		return;
+	}
+	const liveSession = selectSessionById(entry.sessionId)(useSessionStore.getState());
+	if (isArchivedConversation(liveSession)) {
+		resolveOutage(entry.outageId, 'stopped');
 		removeEntry(key);
 		return;
 	}

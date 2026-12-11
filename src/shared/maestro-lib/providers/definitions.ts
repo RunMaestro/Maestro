@@ -763,6 +763,16 @@ export const AGENT_DEFINITIONS: AgentDefinition[] = [
 				argBuilder: (value: string) => (value && value.trim() ? ['--model', value.trim()] : []),
 			},
 			{
+				key: 'effort',
+				type: 'select',
+				label: 'Thinking Level',
+				description:
+					'Reasoning level passed to --thinking (off, minimal, low, medium, high, xhigh, max, auto). Leave empty for the CLI default.',
+				options: ['', 'off', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'auto'],
+				default: '',
+				argBuilder: (value: string) => (value && value.trim() ? ['--thinking', value.trim()] : []),
+			},
+			{
 				key: 'contextWindow',
 				type: 'number',
 				label: 'Context Window Size',

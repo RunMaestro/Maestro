@@ -380,6 +380,7 @@ export const TerminalTabItem = memo(function TerminalTabItem({
 			{shortcutHint !== null && shortcutHint !== undefined && (
 				<span
 					className="w-4 h-4 flex items-center justify-center rounded text-2xs font-medium shrink-0 opacity-50"
+					data-tab-shortcut-hint
 					style={{ backgroundColor: theme.colors.border, color: theme.colors.textMain }}
 				>
 					{shortcutHint}

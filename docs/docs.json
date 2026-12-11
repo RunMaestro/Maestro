@@ -101,6 +101,7 @@
 					"dataview",
 					"maestro-run",
 					"federation",
+					"studio",
 					{
 						"group": "Maestro Cue",
 						"icon": "bolt",

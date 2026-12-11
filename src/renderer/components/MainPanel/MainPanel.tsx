@@ -43,7 +43,7 @@ import {
 	resolveModelEffortTabId,
 	resolveTabRefTitle,
 } from '../../utils/panelLayout';
-import { useSettingsStore } from '../../stores/settingsStore';
+import { selectStudioEnabled, useSettingsStore } from '../../stores/settingsStore';
 import { notifyCenterFlash } from '../../stores/centerFlashStore';
 import { useTerminalMounting } from '../../hooks/terminal/useTerminalMounting';
 import { useCoworkingBufferResponder } from '../../hooks/coworking/useCoworkingBufferResponder';
@@ -65,6 +65,8 @@ import { useFilePreviewHandlers } from '../../hooks/mainPanel/useFilePreviewHand
 import { useGitInfo } from '../../hooks/mainPanel/useGitInfo';
 import { useChatFileDropZone } from '../../hooks/ui/useChatFileDropZone';
 import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
+import { useStudioHeaderFit } from '../../hooks/ui/useStudioHeaderFit';
+import { isConversationSession } from '../../utils/studioThreads';
 import { MainPanelHeader } from './MainPanelHeader';
 import { MainPanelContent } from './MainPanelContent';
 import { AgentErrorBanner } from './AgentErrorBanner';
@@ -214,6 +216,24 @@ export const MainPanel = React.memo(
 		// beside it, so the floor made the panel 10px wider than the screen and
 		// pushed the header's last button past the edge.
 		const phone = usePhoneLayout();
+		// Studio's unified header: the tab strip moves into the header row (title,
+		// tabs, controls on one line) when every tab fits there; otherwise it keeps
+		// its own row so the active tab stays in view. The key re-measures when
+		// the tab list or its names change.
+		const studio = useSettingsStore(selectStudioEnabled);
+		const headerTabsKey = useSessionStore((s) => {
+			if (!studio) return '';
+			const session = s.sessions.find((x) => x.id === s.activeSessionId);
+			if (!session) return '';
+			return [
+				session.aiTabs.map((t) => t.name ?? t.id).join('|'),
+				session.filePreviewTabs?.length ?? 0,
+				session.terminalTabs?.length ?? 0,
+				session.browserTabs?.length ?? 0,
+			].join('#');
+		});
+		const headerFits = useStudioHeaderFit(studio && !isMobileLandscape, headerTabsKey);
+		const unifyHeader = studio && headerFits && !isMobileLandscape;
 
 		// Phase 3C: Direct store subscriptions (migrated from props)
 		const logLevel = useSettingsStore((s) => s.logLevel);
@@ -1077,14 +1097,18 @@ export const MainPanel = React.memo(
 		const handleViewGitDiff = useCallback(async () => {
 			if (!activeSession || !activeSession.isGitRepo) return;
 
+			const sessionId = activeSession.id;
 			const cwd =
 				activeSession.inputMode === 'terminal'
 					? activeSession.shellCwd || activeSession.cwd
 					: activeSession.cwd;
-			const diff = await gitService.getDiff(cwd, undefined, filePreviewSshRemoteId);
+			const sshRemoteId = filePreviewSshRemoteId;
+			const diff = selectStudioEnabled(useSettingsStore.getState())
+				? await gitService.getReviewDiff(cwd, sshRemoteId)
+				: await gitService.getDiff(cwd, undefined, sshRemoteId);
 
 			if (diff.diff) {
-				setGitDiffPreview(diff.diff);
+				setGitDiffPreview(diff.diff, { cwd, sessionId, sshRemoteId });
 			} else {
 				notifyCenterFlash({ message: 'No diff to examine', color: 'theme' });
 				// Polling cache said there were changes but `git diff` is empty -
@@ -1093,6 +1117,7 @@ export const MainPanel = React.memo(
 				void refreshGitStatus();
 			}
 		}, [
+			activeSession?.id,
 			activeSession?.isGitRepo,
 			activeSession?.inputMode,
 			activeSession?.shellCwd,
@@ -1191,6 +1216,185 @@ export const MainPanel = React.memo(
 			}
 
 			// File preview eligibility checked inline below
+			// Pianola is a manager surface: it uses the standard multi-type TabBar
+			// (chat/file/terminal/browser tabs, same "+" menu) with a pinned Dashboard
+			// view button + a Clear-chat action slotted in. Elsewhere the tab bar shows
+			// in AI and terminal modes when there are tabs of any kind: an agent can
+			// sit at zero AI tabs while terminal/file/browser tabs are open, so gating
+			// on aiTabs alone would hide the whole strip (and the "+" button).
+			const hideSingleConversationTabs =
+				studio &&
+				isConversationSession(activeSession) &&
+				(activeSession.aiTabs?.filter((t) => !t.hidden).length ?? 0) <= 1 &&
+				(activeSession.filePreviewTabs?.length ?? 0) === 0 &&
+				(activeSession.terminalTabs?.length ?? 0) === 0 &&
+				(activeSession.browserTabs?.length ?? 0) === 0 &&
+				(activeSession.tabGroups?.length ?? 0) === 0;
+			const tabStrip = showPianolaWorkspace ? (
+				onTabSelect && onTabClose && onNewTab ? (
+					<TabBar
+						tabs={activeSession.aiTabs}
+						activeTabId={pianolaView === 'dashboard' ? '' : activeSession.activeTabId}
+						theme={theme}
+						sessionId={activeSession.id}
+						sessionAgentSessionId={activeSession.agentSessionId}
+						onTabSelect={pianolaTabHandlers.onTabSelect}
+						onTabClose={onTabClose}
+						onNewTab={pianolaTabHandlers.onNewTab}
+						onRequestRename={onRequestTabRename}
+						onTabReorder={onTabReorder}
+						onUnifiedTabReorder={onUnifiedTabReorder}
+						onTabStar={onTabStar}
+						onTabMarkUnread={onTabMarkUnread}
+						onMergeWith={onMergeWith}
+						onSendToAgent={onSendToAgent}
+						onSummarizeAndContinue={onSummarizeAndContinue}
+						onCopyContext={onCopyContext}
+						onExportHtml={onExportHtml}
+						onPublishGist={props.onPublishTabGist}
+						ghCliAvailable={props.ghCliAvailable}
+						showUnreadOnly={showUnreadOnly}
+						queuedTabIds={queuedTabIds}
+						unreadGroupIds={unreadGroupIds}
+						onToggleUnreadFilter={onToggleUnreadFilter}
+						onOpenTabSearch={onOpenTabSearch}
+						onOpenOutputSearch={onOpenOutputSearch}
+						onCloseAllTabs={onCloseAllTabs}
+						onCloseOtherTabs={onCloseOtherTabs}
+						onCloseTabsLeft={onCloseTabsLeft}
+						onCloseTabsRight={onCloseTabsRight}
+						unifiedTabs={unifiedTabs}
+						activeFileTabId={pianolaView === 'dashboard' ? null : activeFileTabId}
+						activeBrowserTabId={pianolaView === 'dashboard' ? null : activeBrowserTabId}
+						onFileTabSelect={pianolaTabHandlers.onFileTabSelect}
+						onFileTabClose={onFileTabClose}
+						onFileTabRename={onFileTabRename}
+						onPublishFileGist={props.onPublishTextAsGist ? handlePublishFileTabGist : undefined}
+						onNewFileTab={pianolaTabHandlers.onNewFileTab}
+						onNewBrowserTab={pianolaTabHandlers.onNewBrowserTab}
+						onBrowserTabSelect={pianolaTabHandlers.onBrowserTabSelect}
+						onBrowserTabClose={onBrowserTabClose}
+						onBrowserTabRename={onBrowserTabRename}
+						onBrowserTabResetName={onBrowserTabResetName}
+						onNewTerminalTab={pianolaTabHandlers.onNewTerminalTab}
+						activeTerminalTabId={
+							pianolaView === 'dashboard' ? null : activeSession.activeTerminalTabId
+						}
+						inputMode={pianolaView === 'dashboard' ? 'ai' : activeSession.inputMode}
+						onTerminalTabSelect={pianolaTabHandlers.onTerminalTabSelect}
+						onTerminalTabClose={onTerminalTabClose}
+						onTerminalTabRename={onTerminalTabRename}
+						onTerminalTabConfigureStartupCommand={onTerminalTabConfigureStartupCommand}
+						onCopyTerminalBuffer={props.onCopyText ? handleCopyTerminalBuffer : undefined}
+						onPublishTerminalBufferGist={
+							props.onPublishTextAsGist ? handlePublishTerminalBufferGist : undefined
+						}
+						onSendTerminalBufferToAgent={
+							props.onSendTextToAgent ? handleSendTerminalBufferToAgent : undefined
+						}
+						onCopyBrowserContent={props.onCopyText ? handleCopyBrowserContent : undefined}
+						onSendBrowserContentToAgent={
+							props.onSendTextToAgent ? handleSendBrowserContentToAgent : undefined
+						}
+						colorBlindMode={colorBlindMode}
+						sshRemoteId={filePreviewSshRemoteId}
+						leadingSlot={
+							<PianolaDashboardTab
+								theme={theme}
+								active={pianolaView === 'dashboard'}
+								needsInputCount={pianolaNeedsInputCount}
+								onClick={() => setPianolaView('dashboard')}
+							/>
+						}
+					/>
+				) : null
+			) : (
+				!hideSingleConversationTabs &&
+				hasAnyTab &&
+				onTabSelect &&
+				onTabClose &&
+				onNewTab && (
+					<TabBar
+						tabs={activeSession.aiTabs}
+						activeTabId={activeSession.activeTabId}
+						theme={theme}
+						sessionId={activeSession.id}
+						sessionAgentSessionId={activeSession.agentSessionId}
+						onTabSelect={onTabSelect}
+						onTabClose={onTabClose}
+						onNewTab={onNewTab}
+						onRequestRename={onRequestTabRename}
+						onTabReorder={onTabReorder}
+						onUnifiedTabReorder={onUnifiedTabReorder}
+						onTabStar={onTabStar}
+						onTabMarkUnread={onTabMarkUnread}
+						onMergeWith={onMergeWith}
+						onSendToAgent={onSendToAgent}
+						onSummarizeAndContinue={onSummarizeAndContinue}
+						onCopyContext={onCopyContext}
+						onExportHtml={onExportHtml}
+						onSnooze={handleOpenSnooze}
+						onPublishGist={props.onPublishTabGist}
+						ghCliAvailable={props.ghCliAvailable}
+						showUnreadOnly={showUnreadOnly}
+						queuedTabIds={queuedTabIds}
+						onToggleUnreadFilter={onToggleUnreadFilter}
+						onOpenTabSearch={onOpenTabSearch}
+						onOpenOutputSearch={onOpenOutputSearch}
+						onOpenCrossTabSearch={onOpenCrossTabSearch}
+						onCloseAllTabs={onCloseAllTabs}
+						onCloseOtherTabs={onCloseOtherTabs}
+						onCloseTabsLeft={onCloseTabsLeft}
+						onCloseTabsRight={onCloseTabsRight}
+						// Unified tab system props (Phase 4)
+						unifiedTabs={unifiedTabs}
+						activeFileTabId={activeFileTabId}
+						activeBrowserTabId={activeBrowserTabId}
+						onFileTabSelect={onFileTabSelect}
+						onFileTabClose={onFileTabClose}
+						onFileTabRename={onFileTabRename}
+						onPublishFileGist={props.onPublishTextAsGist ? handlePublishFileTabGist : undefined}
+						onNewFileTab={onNewFileTab}
+						onNewBrowserTab={onNewBrowserTab}
+						onBrowserTabSelect={onBrowserTabSelect}
+						onBrowserTabClose={onBrowserTabClose}
+						onBrowserTabRename={onBrowserTabRename}
+						onBrowserTabResetName={onBrowserTabResetName}
+						// Terminal tab props (Phase 8)
+						onNewTerminalTab={onNewTerminalTab}
+						activeTerminalTabId={activeSession.activeTerminalTabId}
+						inputMode={activeSession.inputMode}
+						onTerminalTabSelect={onTerminalTabSelect}
+						onTerminalTabClose={onTerminalTabClose}
+						onTerminalTabRename={onTerminalTabRename}
+						onTerminalTabConfigureStartupCommand={onTerminalTabConfigureStartupCommand}
+						onCopyTerminalBuffer={props.onCopyText ? handleCopyTerminalBuffer : undefined}
+						onPublishTerminalBufferGist={
+							props.onPublishTextAsGist ? handlePublishTerminalBufferGist : undefined
+						}
+						onSendTerminalBufferToAgent={
+							props.onSendTextToAgent ? handleSendTerminalBufferToAgent : undefined
+						}
+						onCopyBrowserContent={props.onCopyText ? handleCopyBrowserContent : undefined}
+						onSendBrowserContentToAgent={
+							props.onSendTextToAgent ? handleSendBrowserContentToAgent : undefined
+						}
+						// Tab tiling (split panes)
+						tabGroups={activeSession.tabGroups}
+						unreadGroupIds={unreadGroupIds}
+						activeGroupId={activeSession.activeGroupId}
+						onGroupSelect={handleGroupSelect}
+						onGroupRename={handleGroupRename}
+						onGroupSetEmoji={setGroupEmojiAction}
+						onGroupBreakApart={handleGroupBreakApart}
+						onGroupClose={onCloseTabGroup}
+						// Accessibility
+						colorBlindMode={colorBlindMode}
+						// Hide local-only OS actions (Reveal in Finder) when the agent runs over SSH
+						sshRemoteId={filePreviewSshRemoteId}
+					/>
+				)
+			);
 
 			// Show normal session view
 			return (
@@ -1230,184 +1434,12 @@ export const MainPanel = React.memo(
 								onStopBatchRun={onStopBatchRun}
 								onOpenWorktreeConfig={onOpenWorktreeConfig}
 								hasCapability={hasCapability}
+								tabStrip={unifyHeader ? tabStrip : undefined}
 							/>
 						)}
 
-						{/* Pianola is a manager surface: it uses the standard multi-type TabBar
-						    (chat/file/terminal/browser tabs, same "+" menu) with a pinned
-						    Dashboard view button + a Clear-chat action slotted in. */}
-						{showPianolaWorkspace ? (
-							onTabSelect && onTabClose && onNewTab ? (
-								<TabBar
-									tabs={activeSession.aiTabs}
-									activeTabId={pianolaView === 'dashboard' ? '' : activeSession.activeTabId}
-									theme={theme}
-									sessionId={activeSession.id}
-									sessionAgentSessionId={activeSession.agentSessionId}
-									onTabSelect={pianolaTabHandlers.onTabSelect}
-									onTabClose={onTabClose}
-									onNewTab={pianolaTabHandlers.onNewTab}
-									onRequestRename={onRequestTabRename}
-									onTabReorder={onTabReorder}
-									onUnifiedTabReorder={onUnifiedTabReorder}
-									onTabStar={onTabStar}
-									onTabMarkUnread={onTabMarkUnread}
-									onMergeWith={onMergeWith}
-									onSendToAgent={onSendToAgent}
-									onSummarizeAndContinue={onSummarizeAndContinue}
-									onCopyContext={onCopyContext}
-									onExportHtml={onExportHtml}
-									onPublishGist={props.onPublishTabGist}
-									ghCliAvailable={props.ghCliAvailable}
-									showUnreadOnly={showUnreadOnly}
-									queuedTabIds={queuedTabIds}
-									unreadGroupIds={unreadGroupIds}
-									onToggleUnreadFilter={onToggleUnreadFilter}
-									onOpenTabSearch={onOpenTabSearch}
-									onOpenOutputSearch={onOpenOutputSearch}
-									onCloseAllTabs={onCloseAllTabs}
-									onCloseOtherTabs={onCloseOtherTabs}
-									onCloseTabsLeft={onCloseTabsLeft}
-									onCloseTabsRight={onCloseTabsRight}
-									unifiedTabs={unifiedTabs}
-									activeFileTabId={pianolaView === 'dashboard' ? null : activeFileTabId}
-									activeBrowserTabId={pianolaView === 'dashboard' ? null : activeBrowserTabId}
-									onFileTabSelect={pianolaTabHandlers.onFileTabSelect}
-									onFileTabClose={onFileTabClose}
-									onFileTabRename={onFileTabRename}
-									onPublishFileGist={
-										props.onPublishTextAsGist ? handlePublishFileTabGist : undefined
-									}
-									onNewFileTab={pianolaTabHandlers.onNewFileTab}
-									onNewBrowserTab={pianolaTabHandlers.onNewBrowserTab}
-									onBrowserTabSelect={pianolaTabHandlers.onBrowserTabSelect}
-									onBrowserTabClose={onBrowserTabClose}
-									onBrowserTabRename={onBrowserTabRename}
-									onBrowserTabResetName={onBrowserTabResetName}
-									onNewTerminalTab={pianolaTabHandlers.onNewTerminalTab}
-									activeTerminalTabId={
-										pianolaView === 'dashboard' ? null : activeSession.activeTerminalTabId
-									}
-									inputMode={pianolaView === 'dashboard' ? 'ai' : activeSession.inputMode}
-									onTerminalTabSelect={pianolaTabHandlers.onTerminalTabSelect}
-									onTerminalTabClose={onTerminalTabClose}
-									onTerminalTabRename={onTerminalTabRename}
-									onTerminalTabConfigureStartupCommand={onTerminalTabConfigureStartupCommand}
-									onCopyTerminalBuffer={props.onCopyText ? handleCopyTerminalBuffer : undefined}
-									onPublishTerminalBufferGist={
-										props.onPublishTextAsGist ? handlePublishTerminalBufferGist : undefined
-									}
-									onSendTerminalBufferToAgent={
-										props.onSendTextToAgent ? handleSendTerminalBufferToAgent : undefined
-									}
-									onCopyBrowserContent={props.onCopyText ? handleCopyBrowserContent : undefined}
-									onSendBrowserContentToAgent={
-										props.onSendTextToAgent ? handleSendBrowserContentToAgent : undefined
-									}
-									colorBlindMode={colorBlindMode}
-									sshRemoteId={filePreviewSshRemoteId}
-									leadingSlot={
-										<PianolaDashboardTab
-											theme={theme}
-											active={pianolaView === 'dashboard'}
-											needsInputCount={pianolaNeedsInputCount}
-											onClick={() => setPianolaView('dashboard')}
-										/>
-									}
-								/>
-							) : null
-						) : (
-							/* Tab Bar - shown in AI and terminal modes when we have tabs of any kind.
-							   An agent can sit at zero AI tabs while terminal/file/browser tabs are
-							   open, so gating this on aiTabs alone would hide the whole strip (and
-							   the "+" button) and strand the user in whatever view was last active. */
-							hasAnyTab &&
-							onTabSelect &&
-							onTabClose &&
-							onNewTab && (
-								<TabBar
-									tabs={activeSession.aiTabs}
-									activeTabId={activeSession.activeTabId}
-									theme={theme}
-									sessionId={activeSession.id}
-									sessionAgentSessionId={activeSession.agentSessionId}
-									onTabSelect={onTabSelect}
-									onTabClose={onTabClose}
-									onNewTab={onNewTab}
-									onRequestRename={onRequestTabRename}
-									onTabReorder={onTabReorder}
-									onUnifiedTabReorder={onUnifiedTabReorder}
-									onTabStar={onTabStar}
-									onTabMarkUnread={onTabMarkUnread}
-									onMergeWith={onMergeWith}
-									onSendToAgent={onSendToAgent}
-									onSummarizeAndContinue={onSummarizeAndContinue}
-									onCopyContext={onCopyContext}
-									onExportHtml={onExportHtml}
-									onSnooze={handleOpenSnooze}
-									onPublishGist={props.onPublishTabGist}
-									ghCliAvailable={props.ghCliAvailable}
-									showUnreadOnly={showUnreadOnly}
-									queuedTabIds={queuedTabIds}
-									onToggleUnreadFilter={onToggleUnreadFilter}
-									onOpenTabSearch={onOpenTabSearch}
-									onOpenOutputSearch={onOpenOutputSearch}
-									onOpenCrossTabSearch={onOpenCrossTabSearch}
-									onCloseAllTabs={onCloseAllTabs}
-									onCloseOtherTabs={onCloseOtherTabs}
-									onCloseTabsLeft={onCloseTabsLeft}
-									onCloseTabsRight={onCloseTabsRight}
-									// Unified tab system props (Phase 4)
-									unifiedTabs={unifiedTabs}
-									activeFileTabId={activeFileTabId}
-									activeBrowserTabId={activeBrowserTabId}
-									onFileTabSelect={onFileTabSelect}
-									onFileTabClose={onFileTabClose}
-									onFileTabRename={onFileTabRename}
-									onPublishFileGist={
-										props.onPublishTextAsGist ? handlePublishFileTabGist : undefined
-									}
-									onNewFileTab={onNewFileTab}
-									onNewBrowserTab={onNewBrowserTab}
-									onBrowserTabSelect={onBrowserTabSelect}
-									onBrowserTabClose={onBrowserTabClose}
-									onBrowserTabRename={onBrowserTabRename}
-									onBrowserTabResetName={onBrowserTabResetName}
-									// Terminal tab props (Phase 8)
-									onNewTerminalTab={onNewTerminalTab}
-									activeTerminalTabId={activeSession.activeTerminalTabId}
-									inputMode={activeSession.inputMode}
-									onTerminalTabSelect={onTerminalTabSelect}
-									onTerminalTabClose={onTerminalTabClose}
-									onTerminalTabRename={onTerminalTabRename}
-									onTerminalTabConfigureStartupCommand={onTerminalTabConfigureStartupCommand}
-									onCopyTerminalBuffer={props.onCopyText ? handleCopyTerminalBuffer : undefined}
-									onPublishTerminalBufferGist={
-										props.onPublishTextAsGist ? handlePublishTerminalBufferGist : undefined
-									}
-									onSendTerminalBufferToAgent={
-										props.onSendTextToAgent ? handleSendTerminalBufferToAgent : undefined
-									}
-									onCopyBrowserContent={props.onCopyText ? handleCopyBrowserContent : undefined}
-									onSendBrowserContentToAgent={
-										props.onSendTextToAgent ? handleSendBrowserContentToAgent : undefined
-									}
-									// Tab tiling (split panes)
-									tabGroups={activeSession.tabGroups}
-									unreadGroupIds={unreadGroupIds}
-									activeGroupId={activeSession.activeGroupId}
-									onGroupSelect={handleGroupSelect}
-									onGroupRename={handleGroupRename}
-									onGroupSetEmoji={setGroupEmojiAction}
-									onGroupBreakApart={handleGroupBreakApart}
-									onGroupClose={onCloseTabGroup}
-									// Accessibility
-									colorBlindMode={colorBlindMode}
-									// Hide local-only OS actions (Reveal in Finder) when the agent runs over SSH
-									sshRemoteId={filePreviewSshRemoteId}
-								/>
-							)
-						)}
+						{/* The tab strip, unless Studio's unified header holds it. */}
+						{!unifyHeader && tabStrip}
 
 						{/* Pianola's Dashboard view replaces the chat content while selected; the
 						    Chat view (and every non-Pianola agent) renders the normal content. */}

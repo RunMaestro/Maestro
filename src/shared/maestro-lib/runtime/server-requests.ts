@@ -125,6 +125,7 @@ export function agentPatchFromConfig(config: Record<string, unknown>): AgentPatc
 	// Passed as sent: `applyAgentConfigPatch` is what refuses a transport it does not know.
 	take('codexTransport', 'codexTransport');
 	take('harnessControlMode', 'harnessControlMode');
+	take('sessionKind', 'sessionKind');
 	return patch as AgentPatch;
 }
 
@@ -381,6 +382,9 @@ function agentInputFromMessage(message: Request): Omit<AgentCreateInput, 'ssh'> 
 		...(str(message.nudgeMessage) ? { nudgeMessage: str(message.nudgeMessage) } : {}),
 		...(str(message.newSessionMessage)
 			? { newSessionMessage: str(message.newSessionMessage) }
+			: {}),
+		...(message.sessionKind === 'agent' || message.sessionKind === 'conversation'
+			? { sessionKind: message.sessionKind }
 			: {}),
 	};
 }

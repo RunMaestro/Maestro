@@ -2588,6 +2588,24 @@ describe('ChildProcessSpawner', () => {
 			expect(args).toEqual(['-p', '--', 'short task']);
 		});
 
+		it('delivers quoted or multiline Windows omp prompts through a temp file so shell escaping cannot split them into multiple turns', () => {
+			const { spawner } = createTestContext();
+			const omp = getAgentDefinition('omp')!;
+			const prompt = 'Run `node -e "console.error(\'boom\'); process.exit(1)"`\nand report back.';
+			spawner.spawn(
+				createBaseConfig({
+					toolType: 'omp',
+					command: 'omp.exe',
+					args: [...omp.batchModePrefix!, ...omp.jsonOutputArgs!],
+					promptFileArgs: omp.promptFileArgs,
+					prompt,
+				})
+			);
+			const args = mockSpawn.mock.calls[0][1] as string[];
+			expect(args).toEqual(['-p', '--mode', 'json', '@C:\\tmp\\maestro-prompt-1.md']);
+			expect(savePromptToTempFile).toHaveBeenCalledWith(prompt);
+		});
+
 		it('delivers a long Hermes query through stdin with explicit one-shot query selection', () => {
 			const { spawner } = createTestContext();
 			const hermes = getAgentDefinition('hermes')!;

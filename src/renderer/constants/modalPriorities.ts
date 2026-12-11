@@ -85,6 +85,9 @@ export const MODAL_PRIORITIES = {
 	/** Gist publish confirmation modal - high priority */
 	GIST_PUBLISH: 980,
 
+	/** Commit message entry sits above the diff and below destructive confirmation. */
+	GIT_COMMIT: 970,
+
 	/** Playbook delete confirmation - high priority, appears on top of BatchRunner */
 	PLAYBOOK_DELETE_CONFIRM: 950,
 

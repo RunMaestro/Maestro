@@ -5,6 +5,9 @@ import type { Theme } from '../../../types';
 import { ShortcutHint, shortcutSuffix } from '../../ui/ShortcutHint';
 import { elevatedSurfaceStyle } from '../../../utils/elevatedSurface';
 import { isImeComposing } from '../../../utils/ime';
+import { selectStudioEnabled, useSettingsStore } from '../../../stores/settingsStore';
+import { getAgentDisplayName } from '../../../../shared/agentMetadata';
+import { formatModelDisplayName } from '../../../utils/modelFamily';
 
 interface ModelEffortPillsProps {
 	isVisible: boolean;
@@ -22,6 +25,10 @@ interface ModelEffortPillsProps {
 	shortcutKeys?: string[];
 	currentModel?: string;
 	currentEffort?: string;
+	provider?: string;
+	/** True when an inline CLI pill sits right beside this picker, so "Default model" avoids repeating the CLI name. */
+	providerShownBeside?: boolean;
+	lastReportedModel?: string;
 	availableModels: string[];
 	availableEfforts: string[];
 	onModelChange?: (model: string) => void;
@@ -48,6 +55,9 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	shortcutKeys,
 	currentModel,
 	currentEffort,
+	provider,
+	providerShownBeside = false,
+	lastReportedModel,
 	availableModels,
 	availableEfforts,
 	onModelChange,
@@ -62,10 +72,23 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 	effortMenuRef,
 }: ModelEffortPillsProps) {
 	const [typedModel, setTypedModel] = useState('');
+	// Reported models describe past execution, never the selection sent to the provider.
+	const studio = useSettingsStore(selectStudioEnabled);
 
 	if (!isVisible) {
 		return null;
 	}
+
+	const displayedModel = currentModel || lastReportedModel;
+	const modelLabel = studio
+		? displayedModel
+			? formatModelDisplayName(displayedModel)
+			: providerShownBeside
+				? 'Default model'
+				: provider
+					? `${getAgentDisplayName(provider)} default`
+					: 'Provider default'
+		: currentModel || 'default';
 
 	return (
 		<>
@@ -82,10 +105,10 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 							color: theme.colors.accent,
 							border: `1px solid ${theme.colors.accent}25`,
 						}}
-						title={`Change model${shortcutSuffix(shortcutKeys)}`}
+						title={`Change model${studio && displayedModel ? `: ${displayedModel}` : ''}${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Sparkles className="w-3 h-3" />
-						<span>{currentModel || 'default'}</span>
+						<span>{modelLabel}</span>
 					</button>
 					{modelMenuOpen && (
 						<div
@@ -208,7 +231,7 @@ export const ModelEffortPills = memo(function ModelEffortPills({
 						title={`Change effort level${shortcutSuffix(shortcutKeys)}`}
 					>
 						<Gauge className="w-3 h-3" />
-						<span>{currentEffort || 'default'}</span>
+						<span>{currentEffort || (studio ? 'Default effort' : 'default')}</span>
 					</button>
 					{effortMenuOpen && (
 						<div

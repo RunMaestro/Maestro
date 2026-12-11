@@ -121,6 +121,9 @@ interface QueuedItemsListProps {
 	onOpenLightbox?: (image: string, contextImages?: string[], source?: 'staged' | 'history') => void;
 	// Why every item waits, shown under the separator (an agent still moved onto a host).
 	waitingNote?: string;
+	// True only where Studio renders a replacement queue surface (ExecutionQueueIndicator).
+	// Surfaces without a replacement (e.g. Group Chat) keep this false so queued cards stay visible.
+	hideInStudio?: boolean;
 }
 
 /**
@@ -153,6 +156,7 @@ export const QueuedItemsList = memo(
 		shortcutEnabled = true,
 		onOpenLightbox,
 		waitingNote,
+		hideInStudio = false,
 	}: QueuedItemsListProps) => {
 		// Filter to only show items for the active tab if activeTabId is provided
 		const filteredQueue = activeTabId
@@ -333,7 +337,12 @@ export const QueuedItemsList = memo(
 		return (
 			<>
 				{/* QUEUED separator */}
-				<div className="mx-6 my-3 flex items-center gap-3">
+				{/* `data-queued-list="studio-replaced"` is set only when the host
+				    surface provides Studio's replacement queue strip above the composer. */}
+				<div
+					className="mx-6 my-3 flex items-center gap-3"
+					data-queued-list={hideInStudio ? 'studio-replaced' : ''}
+				>
 					<div className="flex-1 h-px" style={{ backgroundColor: theme.colors.border }} />
 					<span
 						className="text-xs font-bold tracking-wider"
@@ -354,7 +363,10 @@ export const QueuedItemsList = memo(
 				)}
 
 				{/* Queued items (wrapped so drop-indicator lines align to the cards) */}
-				<div className={`mx-6 ${QUEUE_PROSE_SCOPE}`}>
+				<div
+					className={`mx-6 ${QUEUE_PROSE_SCOPE}`}
+					data-queued-list={hideInStudio ? 'studio-replaced' : ''}
+				>
 					<style>{proseStyles}</style>
 					{filteredQueue.map((item, index) => {
 						// Ask for eligibility whenever a handler is wired and the item is

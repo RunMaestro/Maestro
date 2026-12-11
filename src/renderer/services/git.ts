@@ -112,6 +112,42 @@ export const gitService = {
 		});
 	},
 
+	async stage(cwd: string, paths: string[], sshRemoteId?: string) {
+		return createIpcMethod({
+			call: () => window.maestro.git.stage(cwd, paths, sshRemoteId),
+			errorContext: 'Git stage',
+			rethrow: true,
+		});
+	},
+
+	async unstage(cwd: string, paths: string[], sshRemoteId?: string) {
+		return createIpcMethod({
+			call: () => window.maestro.git.unstage(cwd, paths, sshRemoteId),
+			errorContext: 'Git unstage',
+			rethrow: true,
+		});
+	},
+
+	async revert(cwd: string, paths: string[], sshRemoteId?: string) {
+		return createIpcMethod({
+			call: () => window.maestro.git.revert(cwd, paths, sshRemoteId),
+			errorContext: 'Git revert',
+			rethrow: true,
+		});
+	},
+
+	async getReviewDiff(cwd: string, sshRemoteId?: string): Promise<GitDiff> {
+		return createIpcMethod({
+			call: async () => {
+				const result = await window.maestro.git.reviewDiff(cwd, sshRemoteId);
+				if (result.error) throw new Error(result.error);
+				return { diff: result.stdout };
+			},
+			errorContext: 'Git review diff',
+			rethrow: true,
+		});
+	},
+
 	/**
 	 * Get git status (porcelain format) and current branch
 	 * @param cwd Working directory path
