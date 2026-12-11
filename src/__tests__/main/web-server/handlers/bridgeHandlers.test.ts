@@ -552,7 +552,8 @@ describe('broadcastBridgeEvent', () => {
 		} as unknown as Parameters<typeof installWebContentsBridgeHook>[0]);
 
 		broadcastBridgeEvent(channel, [{ phase: 'downloading' }]);
-		expect(broadcastToAll).toHaveBeenCalledWith(expect.objectContaining({ channel }));
+		// The second argument is the sparse payload; a whole push carries none.
+		expect(broadcastToAll).toHaveBeenCalledWith(expect.objectContaining({ channel }), undefined);
 
 		uninstallWebContentsBridgeHook();
 	});
@@ -566,7 +567,8 @@ describe('broadcastBridgeEvent', () => {
 			} as unknown as Parameters<typeof installWebContentsBridgeHook>[0]);
 
 			broadcastBridgeEvent(channel, [{ active: [] }]);
-			expect(broadcastToAll).toHaveBeenCalledWith(expect.objectContaining({ channel }));
+			// The second argument is the sparse payload; a whole push carries none.
+			expect(broadcastToAll).toHaveBeenCalledWith(expect.objectContaining({ channel }), undefined);
 
 			uninstallWebContentsBridgeHook();
 		}
