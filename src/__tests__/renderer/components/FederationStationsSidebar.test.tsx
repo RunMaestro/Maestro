@@ -1,5 +1,5 @@
 import type { PropsWithChildren } from 'react';
-import { act, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
 	LinkStationModalHost,
@@ -15,6 +15,7 @@ import { useSessionCategories } from '../../../renderer/hooks/session/useSession
 import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
 import {
 	followFederationStationLinks,
+	linkFederationStation,
 	startFederationStationSync,
 	useFederationStationStore,
 } from '../../../renderer/services/federationStations';
@@ -116,9 +117,10 @@ let dispose: (() => void) | undefined;
 afterEach(() => {
 	dispose?.();
 	dispose = undefined;
+	localStorage.clear();
 });
 
-it('shows local agents beside two stations and restores the original group on unlink', async () => {
+function renderStationSidebar() {
 	resetStores(
 		useFederationStationStore,
 		useModalStore,
@@ -195,11 +197,21 @@ it('shows local agents beside two stations and restores the original group on un
 		</LayerStackProvider>
 	);
 
+	return { first, empty, saved, local, earlyLocal };
+}
+
+it('shows local agents beside two stations and restores the original group on unlink', async () => {
+	const { first, empty, saved, local, earlyLocal } = renderStationSidebar();
+
 	fireEvent.click(screen.getByRole('button', { name: 'Menu' }));
 	fireEvent.click(screen.getByRole('button', { name: /Link Station/ }));
-	fireEvent.click(screen.getByRole('button', { name: 'Federation host' }));
+	fireEvent.click(screen.getByLabelText('Federation host'));
 	fireEvent.click(screen.getByRole('option', { name: /ssh-one/ }));
-	await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Link Station' })));
+	await act(async () =>
+		fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' })
+		)
+	);
 
 	const [linkFromPalette] = buildFederationCommands({
 		peers: [],
@@ -211,16 +223,20 @@ it('shows local agents beside two stations and restores the original group on un
 	});
 	expect(linkFromPalette.shortcut?.keys).toEqual(['Alt', 'L']);
 	act(() => linkFromPalette.action());
-	fireEvent.click(screen.getByRole('button', { name: 'Federation host' }));
+	fireEvent.click(screen.getByLabelText('Federation host'));
 	expect(screen.queryByRole('option', { name: /ssh-one/ })).toBeNull();
 	fireEvent.click(screen.getByRole('option', { name: /ssh-two/ }));
-	await act(async () => fireEvent.click(screen.getByRole('button', { name: 'Link Station' })));
+	await act(async () =>
+		fireEvent.click(
+			within(screen.getByRole('dialog')).getByRole('button', { name: 'Link Station' })
+		)
+	);
 
 	const navIds = () =>
 		useSidebarNavStore
 			.getState()
 			.visibleRows?.flatMap((row) => (row.type === 'session' ? [row.id] : []));
-	expect(screen.getByRole('button', { name: 'Lab · ssh-two, Connected' })).toBeInTheDocument();
+	expect(screen.getByLabelText('Lab · ssh-two, Connected')).toBeInTheDocument();
 	expect(screen.getAllByText('Same agent')).toHaveLength(1);
 	expect(navIds()?.sort()).toEqual([earlyLocal.id, local.id, saved.id].sort());
 	fireEvent.click(screen.getByText(local.name));
@@ -249,14 +265,58 @@ it('shows local agents beside two stations and restores the original group on un
 			.getState()
 			.hydrate([{ ...first, connection: 'lost' }, peer(empty.remoteId, [agent])])
 	);
-	const firstHeader = screen.getByRole('button', { name: 'Lab · ssh-one, Offline' });
+	const firstHeader = screen.getByLabelText('Lab · ssh-one, Offline');
 	fireEvent.click(firstHeader);
 	expect(firstHeader).toHaveAttribute('aria-expanded', 'false');
 	expect(navIds()?.sort()).toEqual([earlyLocal.id, local.id, secondRow.id].sort());
 	fireEvent.click(firstHeader);
 
+	fireEvent.click(screen.getByLabelText('Unlink Station: Lab · ssh-one'));
+	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
+	expect(screen.queryByLabelText('Lab · ssh-one, Offline')).toBeNull();
+	expect(useSessionStore.getState().sessions[0]).toBe(saved);
+	expect(useSidebarNavStore.getState().visibleRows).toContainEqual({
+		type: 'session',
+		id: saved.id,
+		navKey: 'group:original:existing-id',
+	});
+
+	const [unlinkFromPalette] = buildFederationCommands({
+		peers: [],
+		reconnectPeer: noop,
+		requestMoveToHost: noop,
+		linkedStations: [{ remoteId: empty.remoteId, name: empty.name }],
+		requestUnlinkStation,
+		setQuickActionOpen: noop,
+	});
+	act(() => unlinkFromPalette.action());
+	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
+	expect(useSessionStore.getState().sessions.map((row) => row.id)).toEqual([
+		saved.id,
+		local.id,
+		earlyLocal.id,
+	]);
+	expect(screen.queryByLabelText('Lab, Connected')).toBeNull();
+});
+
+it('navigates stations and only visible virtual group rows', async () => {
+	const { first, empty, saved, local, earlyLocal } = renderStationSidebar();
+	await act(async () => {
+		usePeerMirrorStore.getState().hydrate([first, peer(empty.remoteId, [agent])]);
+		expect(linkFederationStation(first.remoteId)).toBe(true);
+		expect(linkFederationStation(empty.remoteId)).toBe(true);
+	});
+	const secondRow = useSessionStore
+		.getState()
+		.sessions.find((row) => row.liftedTo?.stationRemoteId)!;
+	const firstHeader = screen.getByLabelText('Lab · ssh-one, Connected');
+	const navIds = () =>
+		useSidebarNavStore
+			.getState()
+			.visibleRows?.flatMap((row) => (row.type === 'session' ? [row.id] : []));
+
 	// SessionList draws plugin groups first even if a station sorts before a saved group.
-	const grouping = screen.getByRole('combobox', { name: 'Session grouping mode' });
+	const grouping = screen.getByLabelText('Session grouping mode');
 	fireEvent.change(grouping, { target: { value: 'test-plugin:grouping' } });
 	const localRow = screen.getByText(local.name);
 	fireEvent.click(localRow);
@@ -293,34 +353,6 @@ it('shows local agents beside two stations and restores the original group on un
 	expect(navIds()).toEqual([saved.id, secondRow.id]);
 	expect(selectedId()).toBe(saved.id);
 	expect(useSessionStore.getState().activeSessionId).toBe(saved.id);
-	fireEvent.change(grouping, { target: { value: 'manual' } });
-
-	fireEvent.click(screen.getByRole('button', { name: 'Unlink Station: Lab · ssh-one' }));
-	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
-	expect(screen.queryByRole('button', { name: 'Lab · ssh-one, Offline' })).toBeNull();
-	expect(useSessionStore.getState().sessions[0]).toBe(saved);
-	expect(useSidebarNavStore.getState().visibleRows).toContainEqual({
-		type: 'session',
-		id: saved.id,
-		navKey: 'group:original:existing-id',
-	});
-
-	const [unlinkFromPalette] = buildFederationCommands({
-		peers: [],
-		reconnectPeer: noop,
-		requestMoveToHost: noop,
-		linkedStations: [{ remoteId: empty.remoteId, name: empty.name }],
-		requestUnlinkStation,
-		setQuickActionOpen: noop,
-	});
-	act(() => unlinkFromPalette.action());
-	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
-	expect(useSessionStore.getState().sessions.map((row) => row.id)).toEqual([
-		saved.id,
-		local.id,
-		earlyLocal.id,
-	]);
-	expect(screen.queryByRole('button', { name: 'Lab, Connected' })).toBeNull();
 });
 
 it('keeps a confirmed legacy row in its station when another SSH host claims its former label', () => {
