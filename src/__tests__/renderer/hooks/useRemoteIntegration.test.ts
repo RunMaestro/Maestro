@@ -6399,7 +6399,9 @@ describe('useRemoteIntegration', () => {
 				]);
 				const hostCloses = act$.mock.calls.filter(([, , action]) => action?.kind === 'close-tab');
 				expect(hostCloses).toEqual(
-					mode === 'hosted' ? [['box', 'h1', { kind: 'close-tab', tabId: 'tab-2' }]] : []
+					mode === 'hosted'
+						? [[{ remoteId: 'r1' }, 'h1', { kind: 'close-tab', tabId: 'tab-2' }]]
+						: []
 				);
 			}
 		);
