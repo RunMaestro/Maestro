@@ -113,6 +113,7 @@ import {
 	useIdleNotification,
 	// Deferred update-restart (installs downloaded update on idle transition)
 	useRestartWhenIdle,
+	useAutoInstallUpdates,
 	// Queue handlers (queue browser UI operations)
 	useQueueHandlers,
 	// Queue processing (execution queue processing + startup recovery)
@@ -2374,6 +2375,8 @@ function MaestroConsoleInner() {
 
 	// Restart-when-idle - installs a downloaded update once the app is idle
 	useRestartWhenIdle();
+	// Automatic updates (opt-in) - restarts into a downloaded update once no work would be lost
+	useAutoInstallUpdates();
 
 	// Queue processing - narrow idle-queue signature (not full sessions) so
 	// streaming updates do not re-render MaestroConsoleInner

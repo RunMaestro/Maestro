@@ -113,6 +113,10 @@ export {
 import type { TextareaHeights, TextareaSizeKey } from '../utils/textareaSizing';
 import { sanitizeTextareaHeights } from '../utils/textareaSizing';
 import { normalizeUnlockedMilestone } from '../../shared/delegation';
+import {
+	AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
+	normalizeAutoUpdateMaxWaitHours,
+} from '../../shared/autoUpdatePolicy';
 
 // ============================================================================
 // Prompt cache (loaded via IPC at startup)
@@ -394,6 +398,8 @@ export interface SettingsStoreState
 	maxLogBuffer: number;
 	maxOutputLines: number;
 	checkForUpdatesOnStartup: boolean;
+	autoInstallUpdates: boolean;
+	autoInstallUpdatesMaxWaitHours: number;
 	autoResumeOnLimit: boolean;
 	autoResumeCheckIntervalHours: number;
 	autoResumeGiveUpDays: number;
@@ -526,6 +532,8 @@ export interface SettingsStoreActions
 	setTerminalWidth: (value: number) => void;
 	setMaxOutputLines: (value: number) => void;
 	setCheckForUpdatesOnStartup: (value: boolean) => void;
+	setAutoInstallUpdates: (value: boolean) => void;
+	setAutoInstallUpdatesMaxWaitHours: (value: number) => void;
 	setAutoResumeOnLimit: (value: boolean) => void;
 	setAutoResumeCheckIntervalHours: (value: number) => void;
 	setAutoResumeGiveUpDays: (value: number) => void;
@@ -765,6 +773,8 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 		maxLogBuffer: MAX_ENTRIES_PER_SESSION,
 		maxOutputLines: Infinity,
 		checkForUpdatesOnStartup: true,
+		autoInstallUpdates: false,
+		autoInstallUpdatesMaxWaitHours: AUTO_UPDATE_DEFAULT_MAX_WAIT_HOURS,
 		autoResumeOnLimit: true,
 		autoResumeCheckIntervalHours: 2,
 		autoResumeGiveUpDays: 7,
@@ -1082,6 +1092,17 @@ export const useSettingsStore = create<SettingsStore>()((set, get, api) => {
 			const normalized = Number.isFinite(value) ? Math.max(1, Math.floor(value)) : 7;
 			set({ autoResumeGiveUpDays: normalized });
 			window.maestro.settings.set('autoResumeGiveUpDays', normalized);
+		},
+
+		setAutoInstallUpdates: (value) => {
+			set({ autoInstallUpdates: value });
+			window.maestro.settings.set('autoInstallUpdates', value);
+		},
+
+		setAutoInstallUpdatesMaxWaitHours: (value) => {
+			const normalized = normalizeAutoUpdateMaxWaitHours(value);
+			set({ autoInstallUpdatesMaxWaitHours: normalized });
+			window.maestro.settings.set('autoInstallUpdatesMaxWaitHours', normalized);
 		},
 
 		setEnableBetaUpdates: (value) => {
@@ -2113,6 +2134,13 @@ export async function loadAllSettings(): Promise<void> {
 				patch.autoResumeGiveUpDays = Math.max(1, Math.floor(raw));
 		}
 
+		if (allSettings['autoInstallUpdates'] !== undefined)
+			patch.autoInstallUpdates = allSettings['autoInstallUpdates'] as boolean;
+		if (allSettings['autoInstallUpdatesMaxWaitHours'] !== undefined)
+			patch.autoInstallUpdatesMaxWaitHours = normalizeAutoUpdateMaxWaitHours(
+				allSettings['autoInstallUpdatesMaxWaitHours']
+			);
+
 		if (allSettings['enableBetaUpdates'] !== undefined)
 			patch.enableBetaUpdates = allSettings['enableBetaUpdates'] as boolean;
 
@@ -2783,6 +2811,8 @@ export function getSettingsActions() {
 		setAutoResumeOnLimit: state.setAutoResumeOnLimit,
 		setAutoResumeCheckIntervalHours: state.setAutoResumeCheckIntervalHours,
 		setAutoResumeGiveUpDays: state.setAutoResumeGiveUpDays,
+		setAutoInstallUpdates: state.setAutoInstallUpdates,
+		setAutoInstallUpdatesMaxWaitHours: state.setAutoInstallUpdatesMaxWaitHours,
 		setEnableBetaUpdates: state.setEnableBetaUpdates,
 		setCrashReportingEnabled: state.setCrashReportingEnabled,
 		setLogViewerSelectedLevels: state.setLogViewerSelectedLevels,

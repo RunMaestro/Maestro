@@ -327,6 +327,8 @@ Notification center history uses the live desktop `notificationStore` over a req
 | Browser Design Mode: remove a chip from the composer (the chip's X)                                                       | `browser-picks --remove <pickId>`; read: `browser-picks`                                         |
 | Director's Notes Unified History: search box (same matcher, whole lookback window)                                        | `director-notes history --search <text> [-d <days>] [--json]`                                    |
 | Browser tab: viewport preset (toolbar Viewport control, palette "Browser: Viewport ...")                                  | `browser-viewport <tab> [preset] [-a <agent>] [--json]` (omit the preset to read it)             |
+| Install updates automatically (Settings -> General -> Updates; a setting, no new verb)                                    | `settings set autoInstallUpdates true\|false`; read: `settings get autoInstallUpdates`           |
+| Automatic updates: wait for Auto Runs that finish within N hours (a setting, no new verb)                                 | `settings set autoInstallUpdatesMaxWaitHours <hours>`; read: `settings get <key>`                |
 | Browser Design Mode: fold the side bars while it is on (a setting; `settings` covers it, no new verb)                     | `settings set designModeCollapsePanels true\|false`; read: `settings get <key>`                  |
 
 ## Open gaps

@@ -505,6 +505,26 @@ export const GENERAL_SETTINGS: SearchableSetting[] = [
 		keywords: ['update', 'check', 'startup', 'version', 'auto update'],
 	},
 	{
+		id: 'general-auto-install-updates',
+		tab: 'general',
+		tabLabel: 'General',
+		label: 'Install Updates Automatically',
+		toggle: 'autoInstallUpdates',
+		description:
+			'Restart into a downloaded update on its own once no work would be lost; long Auto Runs resume after the restart',
+		keywords: [
+			'update',
+			'auto update',
+			'automatic',
+			'install',
+			'restart',
+			'relaunch',
+			'resume',
+			'auto run',
+			'unattended',
+		],
+	},
+	{
 		id: 'general-beta-updates',
 		tab: 'general',
 		tabLabel: 'General',

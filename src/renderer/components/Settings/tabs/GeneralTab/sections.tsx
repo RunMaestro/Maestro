@@ -280,6 +280,10 @@ function Updates({ theme }: SettingsSectionProps) {
 			theme={theme}
 			checkForUpdatesOnStartup={settings.checkForUpdatesOnStartup}
 			setCheckForUpdatesOnStartup={settings.setCheckForUpdatesOnStartup}
+			autoInstallUpdates={settings.autoInstallUpdates}
+			setAutoInstallUpdates={settings.setAutoInstallUpdates}
+			autoInstallUpdatesMaxWaitHours={settings.autoInstallUpdatesMaxWaitHours}
+			setAutoInstallUpdatesMaxWaitHours={settings.setAutoInstallUpdatesMaxWaitHours}
 			enableBetaUpdates={settings.enableBetaUpdates}
 			setEnableBetaUpdates={settings.setEnableBetaUpdates}
 		/>
@@ -378,7 +382,11 @@ export const GENERAL_SECTIONS: readonly SettingsSectionDef[] = [
 	{ key: 'spellCheck', settingIds: ['general-spell-check'], Component: SpellCheck },
 	{ key: 'power', settingIds: ['general-power', 'general-display-sleep'], Component: Power },
 	{ key: 'rendering', settingIds: ['general-rendering'], Component: Rendering },
-	{ key: 'updates', settingIds: ['general-updates', 'general-beta-updates'], Component: Updates },
+	{
+		key: 'updates',
+		settingIds: ['general-updates', 'general-auto-install-updates', 'general-beta-updates'],
+		Component: Updates,
+	},
 	{ key: 'privacy', settingIds: ['general-crash-reporting'], Component: Privacy },
 	{
 		key: 'browser',

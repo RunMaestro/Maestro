@@ -154,6 +154,11 @@ vi.mock('../../../renderer/contexts/WindowContext', () => ({
 	useIsLifecycleOwner: () => mockIsLifecycleOwner,
 }));
 
+const mockDownloadUpdateForAutoInstall = vi.fn(() => Promise.resolve());
+vi.mock('../../../renderer/services/autoUpdate', () => ({
+	downloadUpdateForAutoInstall: (tag: string) => mockDownloadUpdateForAutoInstall(tag),
+}));
+
 vi.mock('../../../renderer/services/openspec', () => ({
 	getOpenSpecCommands: vi.fn(() => Promise.resolve(mockOpenspecCommands)),
 }));
@@ -221,6 +226,8 @@ function resetStores() {
 	mockSettingsState.suppressWindowsWarning = false;
 	mockSettingsState.enableBetaUpdates = false;
 	mockSettingsState.checkForUpdatesOnStartup = false;
+	mockSettingsState.autoInstallUpdates = false;
+	mockDownloadUpdateForAutoInstall.mockClear();
 	mockSettingsState.leaderboardRegistration = null;
 	mockSettingsState.toastDuration = 5000;
 	mockSettingsState.audioFeedbackEnabled = false;
@@ -635,6 +642,70 @@ describe('useAppInitialization', () => {
 			});
 
 			expect(mockUpdatesCheck).toHaveBeenCalled();
+			expect(mockSetUpdateCheckModalOpen).toHaveBeenCalledWith(true);
+		});
+
+		it('downloads instead of opening the modal when automatic updates are on', async () => {
+			vi.useFakeTimers();
+			mockSettingsState.settingsLoaded = true;
+			mockSettingsState.checkForUpdatesOnStartup = true;
+			mockSettingsState.autoInstallUpdates = true;
+			mockUpdatesCheck.mockResolvedValue({
+				updateAvailable: true,
+				assetsReady: true,
+				releases: [{ tag_name: 'v9.9.9' }],
+			});
+
+			renderHook(() => useAppInitialization());
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2500);
+			});
+
+			expect(mockDownloadUpdateForAutoInstall).toHaveBeenCalledWith('v9.9.9');
+			expect(mockSetUpdateCheckModalOpen).not.toHaveBeenCalled();
+		});
+
+		it('leaves the automatic download to the lifecycle-owner window', async () => {
+			vi.useFakeTimers();
+			mockIsLifecycleOwner = false;
+			mockSettingsState.settingsLoaded = true;
+			mockSettingsState.checkForUpdatesOnStartup = true;
+			mockSettingsState.autoInstallUpdates = true;
+			mockUpdatesCheck.mockResolvedValue({
+				updateAvailable: true,
+				assetsReady: true,
+				releases: [{ tag_name: 'v9.9.9' }],
+			});
+
+			renderHook(() => useAppInitialization());
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2500);
+			});
+
+			expect(mockDownloadUpdateForAutoInstall).not.toHaveBeenCalled();
+			expect(mockSetUpdateCheckModalOpen).not.toHaveBeenCalled();
+		});
+
+		it('opens the modal when automatic updates are on but the assets are not published yet', async () => {
+			vi.useFakeTimers();
+			mockSettingsState.settingsLoaded = true;
+			mockSettingsState.checkForUpdatesOnStartup = true;
+			mockSettingsState.autoInstallUpdates = true;
+			mockUpdatesCheck.mockResolvedValue({
+				updateAvailable: true,
+				assetsReady: false,
+				releases: [{ tag_name: 'v9.9.9' }],
+			});
+
+			renderHook(() => useAppInitialization());
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(2500);
+			});
+
+			expect(mockDownloadUpdateForAutoInstall).not.toHaveBeenCalled();
 			expect(mockSetUpdateCheckModalOpen).toHaveBeenCalledWith(true);
 		});
 

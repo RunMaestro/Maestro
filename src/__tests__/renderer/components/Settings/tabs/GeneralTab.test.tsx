@@ -65,6 +65,8 @@ const mockSetDisableGpuAcceleration = vi.fn();
 const mockSetDisableConfetti = vi.fn();
 const mockSetCheckForUpdatesOnStartup = vi.fn();
 const mockSetEnableBetaUpdates = vi.fn();
+const mockSetAutoInstallUpdates = vi.fn();
+const mockSetAutoInstallUpdatesMaxWaitHours = vi.fn();
 const mockSetCrashReportingEnabled = vi.fn();
 
 // Allow per-test overrides of settings
@@ -127,6 +129,10 @@ vi.mock('../../../../../renderer/hooks/settings/useSettings', () => {
 		// Updates
 		checkForUpdatesOnStartup: true,
 		setCheckForUpdatesOnStartup: mockSetCheckForUpdatesOnStartup,
+		autoInstallUpdates: false,
+		setAutoInstallUpdates: mockSetAutoInstallUpdates,
+		autoInstallUpdatesMaxWaitHours: 6,
+		setAutoInstallUpdatesMaxWaitHours: mockSetAutoInstallUpdatesMaxWaitHours,
 		enableBetaUpdates: false,
 		setEnableBetaUpdates: mockSetEnableBetaUpdates,
 		crashReportingEnabled: true,
@@ -1361,6 +1367,48 @@ describe('GeneralTab', () => {
 
 			fireEvent.click(toggleSwitch!);
 			expect(mockSetCheckForUpdatesOnStartup).toHaveBeenCalledWith(false);
+		});
+
+		it('should call setAutoInstallUpdates when the automatic install toggle is clicked', async () => {
+			render(<GeneralTab theme={mockTheme} isOpen={true} />);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(100);
+			});
+
+			const titleElement = screen.getByText('Install updates automatically');
+			const toggleContainer = titleElement.closest('[role="button"]');
+			const toggleSwitch = toggleContainer?.querySelector('button[role="switch"]');
+
+			fireEvent.click(toggleSwitch!);
+			expect(mockSetAutoInstallUpdates).toHaveBeenCalledWith(true);
+			// The wait window only shows once automatic install is on.
+			expect(screen.queryByLabelText(/Wait for Auto Runs that finish within/)).toBeNull();
+		});
+
+		it('hides automatic install while update checks are off', async () => {
+			mockUseSettingsOverrides = { checkForUpdatesOnStartup: false };
+			render(<GeneralTab theme={mockTheme} isOpen={true} />);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(100);
+			});
+
+			expect(screen.queryByText('Install updates automatically')).toBeNull();
+		});
+
+		it('edits the Auto Run wait window when automatic install is on', async () => {
+			mockUseSettingsOverrides = { autoInstallUpdates: true };
+			render(<GeneralTab theme={mockTheme} isOpen={true} />);
+
+			await act(async () => {
+				await vi.advanceTimersByTimeAsync(100);
+			});
+
+			const input = screen.getByLabelText(/Wait for Auto Runs that finish within/);
+			expect(input).toHaveValue(6);
+			fireEvent.change(input, { target: { value: '12' } });
+			expect(mockSetAutoInstallUpdatesMaxWaitHours).toHaveBeenCalledWith(12);
 		});
 
 		it('should render beta updates toggle', async () => {
