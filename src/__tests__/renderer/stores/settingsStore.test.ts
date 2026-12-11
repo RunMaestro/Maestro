@@ -137,6 +137,8 @@ function resetStore() {
 		idleNotificationEnabled: false,
 		idleNotificationCommand: 'say Maestro is idle',
 		checkForUpdatesOnStartup: true,
+		autoInstallUpdates: false,
+		autoInstallUpdatesMaxWaitHours: 6,
 		enableBetaUpdates: false,
 		harnessRuleUpdates: true,
 		crashReportingEnabled: true,
@@ -261,6 +263,7 @@ describe('settingsStore', () => {
 		['notificationCenterKeyboardNavigation', 'setNotificationCenterKeyboardNavigation'],
 		['notificationHistoryQueuedReplies', 'setNotificationHistoryQueuedReplies'],
 		['notificationHistoryAutoRunTasks', 'setNotificationHistoryAutoRunTasks'],
+		['autoInstallUpdates', 'setAutoInstallUpdates'],
 	] as const)('keeps %s opt-in and persists and restores it', async (key, setter) => {
 		expect(SETTINGS_METADATA[key].default).toBe(false);
 		expect(useSettingsStore.getInitialState()[key]).toBe(false);
@@ -366,6 +369,8 @@ describe('settingsStore', () => {
 			expect(state.audioFeedbackCommand).toBe('say');
 			expect(state.toastDuration).toBe(20);
 			expect(state.checkForUpdatesOnStartup).toBe(true);
+			expect(state.autoInstallUpdates).toBe(false);
+			expect(state.autoInstallUpdatesMaxWaitHours).toBe(6);
 			expect(state.enableBetaUpdates).toBe(false);
 			expect(state.harnessRuleUpdates).toBe(true);
 			expect(state.crashReportingEnabled).toBe(true);
@@ -825,6 +830,23 @@ describe('settingsStore', () => {
 				useSettingsStore.getState().setCheckForUpdatesOnStartup(false);
 				expect(useSettingsStore.getState().checkForUpdatesOnStartup).toBe(false);
 				expect(window.maestro.settings.set).toHaveBeenCalledWith('checkForUpdatesOnStartup', false);
+			});
+
+			it('setAutoInstallUpdates updates state and persists', () => {
+				useSettingsStore.getState().setAutoInstallUpdates(true);
+				expect(useSettingsStore.getState().autoInstallUpdates).toBe(true);
+				expect(window.maestro.settings.set).toHaveBeenCalledWith('autoInstallUpdates', true);
+			});
+
+			it('setAutoInstallUpdatesMaxWaitHours keeps whole hours from 0 up', () => {
+				useSettingsStore.getState().setAutoInstallUpdatesMaxWaitHours(12.7);
+				expect(useSettingsStore.getState().autoInstallUpdatesMaxWaitHours).toBe(12);
+				expect(window.maestro.settings.set).toHaveBeenCalledWith(
+					'autoInstallUpdatesMaxWaitHours',
+					12
+				);
+				useSettingsStore.getState().setAutoInstallUpdatesMaxWaitHours(-5);
+				expect(useSettingsStore.getState().autoInstallUpdatesMaxWaitHours).toBe(0);
 			});
 
 			it('setEnableBetaUpdates updates state and persists', () => {

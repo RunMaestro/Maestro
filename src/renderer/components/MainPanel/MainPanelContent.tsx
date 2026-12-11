@@ -36,6 +36,7 @@ import { updateSessionWith } from '../../stores/sessionStore';
 import { useBrowserTabMounting } from '../../hooks/browser/useBrowserTabMounting';
 import { useUIStore } from '../../stores/uiStore';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { setChatRawTextModeFromUser } from '../../services/chatRawTextMode';
 import { useSurfaceTypography } from '../../hooks/ui/useSurfaceTypography';
 import { useToastAvoidZone } from '../../hooks/ui/useToastAvoidZone';
 import { useTabStore } from '../../stores/tabStore';
@@ -778,7 +779,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 			onSteerQueuedItem,
 			onInterrupt: handleInterrupt,
 			setLightboxImage,
-			setMarkdownEditMode: useSettingsStore.getState().setChatRawTextMode,
+			setMarkdownEditMode: setChatRawTextModeFromUser,
 			onReplayMessage,
 			onForkConversation,
 			onSessionRecover,
@@ -1063,7 +1064,7 @@ export const MainPanelContent = React.memo(function MainPanelContent(props: Main
 								initialScrollTop={activeTab?.scrollTop}
 								initialIsAtBottom={activeTab?.isAtBottom}
 								markdownEditMode={chatRawTextMode}
-								setMarkdownEditMode={useSettingsStore.getState().setChatRawTextMode}
+								setMarkdownEditMode={setChatRawTextModeFromUser}
 								onReplayMessage={onReplayMessage}
 								onForkConversation={onForkConversation}
 								onSessionRecover={onSessionRecover}

@@ -101,6 +101,7 @@ import { useInterruptHandler } from './hooks/agent/useInterruptHandler';
 import { useTourActions } from './hooks/ui/useTourActions';
 import { useIdleNotification } from './hooks/ui/useIdleNotification';
 import { useRestartWhenIdle } from './hooks/ui/useRestartWhenIdle';
+import { useAutoInstallUpdates } from './hooks/ui/useAutoInstallUpdates';
 import { useQueueHandlers } from './hooks/agent/useQueueHandlers';
 import { useQueueProcessing } from './hooks/agent/useQueueProcessing';
 import { useTabExportHandlers } from './hooks/tabs/useTabExportHandlers';
@@ -137,6 +138,7 @@ import { useCuePolicyNotifications } from './hooks/cue/useCuePolicyNotifications
 import { useLayerStack } from './contexts/LayerStackContext';
 import { notifyToast } from './stores/notificationStore';
 import { notifyCenterFlash } from './stores/centerFlashStore';
+import { toggleChatRawTextMode } from './services/chatRawTextMode';
 import { useComposerInputStore } from './stores/composerInputStore';
 import { getModalActions, useModalActions, useModalStore } from './stores/modalStore';
 import { GitStatusProvider } from './contexts/GitStatusContext';
@@ -1332,9 +1334,7 @@ function MaestroConsoleInner() {
 	} = useGroupChatHandlers();
 
 	const handleToggleGroupChatMarkdownMode = useCallback(() => {
-		const { chatRawTextMode: currentMode, setChatRawTextMode: setCurrentMode } =
-			useSettingsStore.getState();
-		setCurrentMode(!currentMode);
+		toggleChatRawTextMode();
 	}, []);
 
 	const handleGroupChatFlashNotification = useCallback((message: string) => {
@@ -2453,6 +2453,8 @@ function MaestroConsoleInner() {
 
 	// Restart-when-idle - installs a downloaded update once the app is idle
 	useRestartWhenIdle();
+	// Automatic updates (opt-in) - restarts into a downloaded update once no work would be lost
+	useAutoInstallUpdates();
 
 	// Queue processing - narrow idle-queue signature (not full sessions) so
 	// streaming updates do not re-render MaestroConsoleInner

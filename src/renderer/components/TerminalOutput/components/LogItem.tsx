@@ -1200,8 +1200,8 @@ export const LogItem = memo(
 								style={{ color: markdownEditMode ? theme.colors.accent : theme.colors.textDim }}
 								title={
 									markdownEditMode
-										? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
-										: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
+										? `Show formatted in all chats${shortcutSuffix(chatRawTextKeys)}`
+										: `Show plain text in all chats${shortcutSuffix(chatRawTextKeys)}`
 								}
 								aria-label={markdownEditMode ? 'Show formatted' : 'Show plain text'}
 							>

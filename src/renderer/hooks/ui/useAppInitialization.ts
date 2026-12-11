@@ -47,6 +47,7 @@ import {
 import { useIsLifecycleOwner, useWindowContextOptional } from '../../contexts/WindowContext';
 import { logger } from '../../utils/logger';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { downloadUpdateForAutoInstall } from '../../services/autoUpdate';
 
 // ============================================================================
 // Return type
@@ -88,6 +89,7 @@ export function useAppInitialization(): AppInitializationReturn {
 	const hasAnySession = useSessionStore((s) => s.sessions.length > 0);
 	const enableBetaUpdates = useSettingsStore((s) => s.enableBetaUpdates);
 	const checkForUpdatesOnStartup = useSettingsStore((s) => s.checkForUpdatesOnStartup);
+	const autoInstallUpdates = useSettingsStore((s) => s.autoInstallUpdates);
 	const leaderboardAuthToken = useSettingsStore((s) => s.leaderboardRegistration?.authToken);
 	const toastDuration = useSettingsStore((s) => s.toastDuration);
 	const audioFeedbackEnabled = useSettingsStore((s) => s.audioFeedbackEnabled);
@@ -330,7 +332,16 @@ export function useAppInitialization(): AppInitializationReturn {
 			try {
 				const result = await window.maestro.updates.check(enableBetaUpdates);
 				if (result.updateAvailable && !result.error) {
-					getModalActions().setUpdateCheckModalOpen(true);
+					// Automatic updates download without asking (one window only, so two
+					// never download at once); `useAutoInstallUpdates` restarts into it.
+					// Until the release's assets are published, fall back to the modal.
+					const autoTag =
+						autoInstallUpdates && result.assetsReady ? result.releases[0]?.tag_name : undefined;
+					if (autoTag) {
+						if (isLifecycleOwner) await downloadUpdateForAutoInstall(autoTag);
+					} else {
+						getModalActions().setUpdateCheckModalOpen(true);
+					}
 				}
 			} catch (error) {
 				logger.error('Failed to check for updates:', undefined, error);
@@ -347,7 +358,13 @@ export function useAppInitialization(): AppInitializationReturn {
 			clearTimeout(timer);
 			if (intervalId) clearInterval(intervalId);
 		};
-	}, [settingsLoaded, checkForUpdatesOnStartup, enableBetaUpdates]);
+	}, [
+		settingsLoaded,
+		checkForUpdatesOnStartup,
+		enableBetaUpdates,
+		autoInstallUpdates,
+		isLifecycleOwner,
+	]);
 
 	// --- Leaderboard startup sync ---
 	useEffect(() => {
