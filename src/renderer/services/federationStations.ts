@@ -3,12 +3,11 @@ import type {
 	FederationStationRequest,
 	FederationWindowReply,
 } from '../../shared/federationCommands';
+import { readLiftedTo, type LiftedToPointer } from '../../shared/maestro-lib/agents/lift-pointer';
 import {
-	findLiftedAgent,
-	readLiftedTo,
-	type LiftedToPointer,
-} from '../../shared/maestro-lib/agents/lift-pointer';
-import { hostReportIsCurrent } from '../../shared/maestro-lib/client/peer-mirror';
+	hostReportIsCurrent,
+	type MirroredPeer,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import { usePeerMirrorStore } from '../stores/peerMirrorStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
@@ -65,17 +64,31 @@ interface FederationStationState {
 
 export const useFederationStationStore = create<FederationStationState>()(() => ({ links: [] }));
 
-/** The SSH identity of a station row, including a reused row that keeps its legacy pointer. */
+/** The exact SSH identity, undefined for ordinary label routing, or null for a conflicting alias. */
 export function linkedStationRemoteId(
 	pointer: LiftedToPointer,
 	ssh: Session['sessionSshRemoteConfig'],
-	links: readonly StationLink[] = useFederationStationStore.getState().links
-): string | undefined {
-	if (pointer.stationRemoteId) return pointer.stationRemoteId;
+	links: readonly StationLink[] = useFederationStationStore.getState().links,
+	peers: readonly Pick<MirroredPeer, 'remoteId' | 'peerId'>[] = Object.values(
+		usePeerMirrorStore.getState().peers
+	)
+): string | null | undefined {
+	const boundRemote = pointer.stationRemoteId ?? pointer.hostRemoteId;
+	if (boundRemote) return boundRemote;
 	const remoteId = ssh?.enabled ? ssh.remoteId : undefined;
-	return remoteId && links.some((link) => link.linked && link.remoteId === remoteId)
-		? remoteId
-		: undefined;
+	if (remoteId)
+		return links.some((link) => link.linked && link.remoteId === remoteId) ? remoteId : undefined;
+	if (links.length === 0) return undefined;
+
+	const claims = new Set(
+		peers.filter((peer) => peer.peerId === pointer.peer).map((peer) => peer.remoteId)
+	);
+	for (const link of links) {
+		if (link.linked && link.peerId === pointer.peer) claims.add(link.remoteId);
+	}
+	const station = links.find((link) => link.linked && claims.has(link.remoteId));
+	if (!station) return undefined;
+	return claims.size === 1 ? station.remoteId : null;
 }
 
 /** Every desktop window sees local link changes; the lifecycle owner alone changes sessions. */
@@ -173,25 +186,29 @@ function reconcileStationMembers(): void {
 	if (!store.sessionsLoaded || !store.sessionsReadOk) return;
 	const { links } = useFederationStationStore.getState();
 	if (links.length === 0) return;
+	const reports = Object.values(usePeerMirrorStore.getState().peers);
+	const peers = new Map(reports.map((peer) => [peer.remoteId, peer]));
 	const stationRows = new Map<string, Session[]>();
-	const manualRows: Session[] = [];
+	const manualRows = new Map<string, Map<string, Session>>();
 	for (const session of store.sessions) {
-		const remoteId = readLiftedTo(session.liftedTo)?.stationRemoteId;
-		if (!remoteId) {
-			manualRows.push(session);
+		const pointer = readLiftedTo(session.liftedTo);
+		if (!pointer) continue;
+		const remoteId = linkedStationRemoteId(pointer, session.sessionSshRemoteConfig, links, reports);
+		if (!remoteId) continue;
+		if (!pointer.stationRemoteId) {
+			const rows = manualRows.get(remoteId) ?? new Map<string, Session>();
+			if (!rows.has(pointer.agentId)) rows.set(pointer.agentId, session);
+			manualRows.set(remoteId, rows);
 			continue;
 		}
 		const rows = stationRows.get(remoteId);
 		if (rows) rows.push(session);
 		else stationRows.set(remoteId, [session]);
 	}
-	const peers = new Map(
-		Object.values(usePeerMirrorStore.getState().peers).map((peer) => [peer.remoteId, peer])
-	);
 	const hosting = useSettingsStore.getState().federationHostedAgents === true;
 	const remove: Session[] = [];
 	const additions: Session[] = [];
-	const renamedPeers = new Map<string, NonNullable<Session['liftedTo']>>();
+	const pointerUpdates = new Map<string, LiftedToPointer>();
 	for (const { remoteId, linked } of links) {
 		const rows = stationRows.get(remoteId) ?? [];
 		if (!linked) {
@@ -204,32 +221,45 @@ function reconcileStationMembers(): void {
 			if (peer.connection === 'connected') askForHostReport(peer.peerId);
 			continue;
 		}
-		const reusable = [...manualRows, ...rows];
+		const reusable = manualRows.get(remoteId) ?? new Map<string, Session>();
+		// Prefer a manual row so it keeps its ID and original group when a station is unlinked.
+		for (const session of rows) {
+			const pointer = readLiftedTo(session.liftedTo);
+			if (pointer && !reusable.has(pointer.agentId)) {
+				reusable.set(pointer.agentId, session);
+			}
+		}
 		const kept = new Set<string>();
 		const seen = new Set<string>();
 		for (const agent of peer.agents) {
 			if (seen.has(agent.id) || readLiftedTo(agent.liftedTo)) continue;
 			seen.add(agent.id);
-			const existing = findLiftedAgent(reusable, peer.peerId, agent.id, remoteId);
+			const existing = reusable.get(agent.id);
 			if (!existing) {
 				additions.push(buildHostedAgentSession(peer, agent, { station: true }));
 				continue;
 			}
 			kept.add(existing.id);
-			// Keep the saved label current for legacy lookups. Refresh it only after matching
-			// the same agent on the same SSH remote in an authoritative report.
 			const pointer = readLiftedTo(existing.liftedTo);
-			if (pointer && !pointer.stationRemoteId && pointer.peer !== peer.peerId) {
-				renamedPeers.set(existing.id, { ...pointer, peer: peer.peerId });
+			if (!pointer || pointer.stationRemoteId) continue;
+			// Once the roster confirms a legacy match, remember the SSH ID across later renames.
+			const ssh = existing.sessionSshRemoteConfig;
+			const needsBinding = !pointer.hostRemoteId && !(ssh?.enabled && ssh.remoteId);
+			if (needsBinding || pointer.peer !== peer.peerId) {
+				pointerUpdates.set(existing.id, {
+					...pointer,
+					peer: peer.peerId,
+					...(needsBinding ? { hostRemoteId: remoteId } : {}),
+				});
 			}
 		}
 		for (const row of rows) if (!kept.has(row.id)) remove.push(row);
 	}
-	if (!additions.length && !remove.length && !renamedPeers.size) return;
-	if (additions.length || renamedPeers.size) {
+	if (!additions.length && !remove.length && !pointerUpdates.size) return;
+	if (additions.length || pointerUpdates.size) {
 		store.setSessions((sessions) => [
 			...sessions.map((session) => {
-				const liftedTo = renamedPeers.get(session.id);
+				const liftedTo = pointerUpdates.get(session.id);
 				return liftedTo ? { ...session, liftedTo } : session;
 			}),
 			...additions,

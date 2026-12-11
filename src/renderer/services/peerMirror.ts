@@ -189,6 +189,13 @@ export async function callMirroredAgentAction(
 	agentId: string,
 	action: PeerAgentAction
 ): Promise<MirroredActionAnswer | null> {
+	if (peerId === '') {
+		return {
+			ok: false,
+			notSent: true,
+			error: 'This agent’s Federation station could not be identified.',
+		};
+	}
 	if (typeof peerId !== 'string' && useSettingsStore.getState().federationHostedAgents !== true) {
 		return {
 			ok: false,

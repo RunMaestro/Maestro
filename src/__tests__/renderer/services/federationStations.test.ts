@@ -291,6 +291,257 @@ describe('linked station membership', () => {
 		expect(groupOf([renamed, other])).toBe(saved.groupId);
 	});
 
+	it('keeps an approved settings resolution with its original station until its report is current', async () => {
+		vi.useFakeTimers();
+		resetStores(useHostedAgentSettingsStore);
+		const api = window.maestro.federation;
+		const act = vi.fn().mockResolvedValue({ ok: true, result: { kind: 'update-agent' } });
+		window.maestro.federation = { ...api, act };
+		const originalAgent = { ...agent('shared-id'), nudgeMessage: 'base' };
+		const first = report('ssh-first', [originalAgent], 'old-label');
+		const second = report('ssh-second', [originalAgent], 'other-label');
+		const pointer = (peer: MirroredPeer) =>
+			createMockSession({
+				...originalAgent,
+				id: peer.remoteId,
+				liftedTo: { peer: peer.peerId, agentId: originalAgent.id, at: 1 },
+				sessionSshRemoteConfig: { enabled: true, remoteId: peer.remoteId },
+			});
+		ready([pointer(first), pointer(second)]);
+		hydrate(first, second);
+		expect(linkFederationStation(first.remoteId)).toBe(true);
+		expect(linkFederationStation(second.remoteId)).toBe(true);
+		const stopSettings = startLiftedAgentSettingsSync();
+		try {
+			await vi.advanceTimersByTimeAsync(300);
+			const firstChanged = report(
+				first.remoteId,
+				[{ ...originalAgent, nudgeMessage: 'first host edit' }],
+				first.peerId
+			);
+			useSessionStore
+				.getState()
+				.setSessions((rows) =>
+					rows.map((row) =>
+						row.id === first.remoteId ? { ...row, nudgeMessage: 'first local edit' } : row
+					)
+				);
+			hydrate(firstChanged, second);
+			await vi.advanceTimersByTimeAsync(300);
+			const [key, conflictSet] = Object.entries(
+				useHostedAgentSettingsStore.getState().conflicts
+			)[0];
+			const [conflict] = conflictSet.conflicts;
+			expect(conflict).toMatchObject({ local: 'first local edit', host: 'first host edit' });
+			const approved = 'merge approved for first station';
+			useHostedAgentSettingsStore
+				.getState()
+				.resolve(key, conflict.id, { take: 'value', value: approved });
+			hydrate(
+				report(
+					second.remoteId,
+					[{ ...originalAgent, nudgeMessage: 'second host edit' }],
+					first.peerId
+				),
+				{ ...firstChanged, peerId: 'new-label', reportedSinceLink: false }
+			);
+			await vi.advanceTimersByTimeAsync(300);
+			expect.soft(act).not.toHaveBeenCalled();
+			expect
+				.soft(rows().find((row) => row.id === second.remoteId)?.nudgeMessage)
+				.toBe('second host edit');
+			expect
+				.soft(rows().find((row) => row.id === first.remoteId)?.nudgeMessage)
+				.toBe('first local edit');
+			expect.soft(useHostedAgentSettingsStore.getState().resolutions[key]?.[conflict.id]).toEqual({
+				take: 'value',
+				value: approved,
+			});
+
+			hydrate(second, { ...firstChanged, peerId: 'new-label' });
+			await vi.advanceTimersByTimeAsync(600);
+			expect(act.mock.calls).toEqual([
+				[
+					{ remoteId: first.remoteId },
+					originalAgent.id,
+					{ kind: 'update-agent', patch: { nudgeMessage: approved } },
+				],
+			]);
+			expect(rows().find((row) => row.id === first.remoteId)?.nudgeMessage).toBe(approved);
+			expect(useHostedAgentSettingsStore.getState().resolutions[key]).toBeUndefined();
+		} finally {
+			stopSettings();
+			window.maestro.federation = api;
+		}
+	});
+
+	it('drains a queued station edit and its approval only through the keyed remote', async () => {
+		vi.useFakeTimers();
+		resetStores(useHostedAgentSettingsStore);
+		stop();
+		ready();
+		const host = { ...agent('shared-id'), nudgeMessage: 'host edit' };
+		const station = report('ssh-first', [host], 'old-label');
+		hydrate(station);
+		expect(linkFederationStation(station.remoteId)).toBe(true);
+		const store = useHostedAgentSettingsStore.getState();
+		const target = 'station/ssh-first/shared-id';
+		store.setPending(target, {
+			values: { nudgeMessage: 'queued edit' },
+			base: { nudgeMessage: 'base' },
+			envKeys: [],
+		});
+		const api = window.maestro.federation;
+		const act = vi.fn().mockResolvedValue({
+			ok: true,
+			result: { kind: 'update-agent' },
+		});
+		window.maestro.federation = { ...api, act };
+		const stopSettings = startLiftedAgentSettingsSync();
+		try {
+			await vi.advanceTimersByTimeAsync(300);
+			expect(useHostedAgentSettingsStore.getState().conflicts[target]?.conflicts).toEqual([
+				expect.objectContaining({ id: 'nudgeMessage', local: 'queued edit', host: 'host edit' }),
+			]);
+			store.resolve(target, 'nudgeMessage', { take: 'local' });
+
+			const renamed = { ...station, peerId: 'new-label' };
+			const other = report('ssh-second', [host], station.peerId);
+			hydrate(other, { ...renamed, reportedSinceLink: false });
+			await vi.advanceTimersByTimeAsync(300);
+			expect(act).not.toHaveBeenCalled();
+			expect(useHostedAgentSettingsStore.getState().pending[target]).toBeDefined();
+			expect(useHostedAgentSettingsStore.getState().resolutions[target]).toBeDefined();
+
+			hydrate(other, renamed);
+			await vi.advanceTimersByTimeAsync(600);
+			expect(act.mock.calls).toEqual([
+				[
+					{ remoteId: station.remoteId },
+					host.id,
+					{ kind: 'update-agent', patch: { nudgeMessage: 'queued edit' } },
+				],
+			]);
+			expect(useHostedAgentSettingsStore.getState().pending[target]).toBeUndefined();
+			expect(useHostedAgentSettingsStore.getState().resolutions[target]).toBeUndefined();
+		} finally {
+			stopSettings();
+			store.setPending(target, null);
+			window.maestro.federation = api;
+		}
+	});
+
+	it('reuses and routes an unbound legacy row after an unclaimed station label changes', async () => {
+		const hostAgent = { ...agent('existing'), aiTabs: [{ id: 'tab' }] };
+		const oldReport = report('ssh-build', [hostAgent], 'old-label');
+		const legacy = createMockSession({
+			id: 'reused',
+			aiTabs: [createMockAITab({ id: 'tab' })],
+			activeTabId: 'tab',
+			liftedTo: { peer: 'old-label', agentId: 'existing', at: 1 },
+			sessionSshRemoteConfig: { enabled: false, remoteId: 'ssh-build' },
+		});
+		hydrate(oldReport);
+		expect(linkFederationStation(oldReport.remoteId)).toBe(true);
+		const renamed = report('ssh-build', oldReport.agents, 'new-label');
+		hydrate(renamed);
+		ready([legacy]);
+		await Promise.resolve();
+		const shown = projectStationSidebar(
+			rows(),
+			[],
+			useFederationStationStore.getState().links,
+			[renamed],
+			true,
+			false
+		).sessions;
+		expect(shown.map((row) => [row.id, row.groupId])).toEqual([
+			[legacy.id, 'federation-station:ssh-build'],
+		]);
+		expect.soft(rows().map((row) => row.id)).toEqual([legacy.id]);
+		expect.soft(hostedTargetOf(shown[0])).toMatchObject({
+			peerId: 'new-label',
+			agent: { id: 'existing' },
+			address: { remoteId: oldReport.remoteId },
+		});
+		const api = window.maestro.federation;
+		const act = vi
+			.fn()
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'send', receipt: { status: 'started' } } })
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'interrupt' } });
+		window.maestro.federation = { ...api, act };
+		try {
+			hydrate(
+				report('ssh-other', [hostAgent], 'old-label'),
+				report('ssh-build', [hostAgent], 'third-label')
+			);
+			await Promise.resolve();
+			expect(rows().map((row) => row.id)).toEqual([legacy.id]);
+			const [row] = rows();
+			expect(await sendHostedTurn(row, 'tab', 'hello', [])).toEqual({ status: 'started' });
+			expect(await interruptHostedTurn(row, 'tab')).toEqual({});
+			expect(act.mock.calls).toEqual([
+				[
+					{ remoteId: oldReport.remoteId },
+					hostAgent.id,
+					expect.objectContaining({ kind: 'send', tabId: 'tab' }),
+				],
+				[{ remoteId: oldReport.remoteId }, hostAgent.id, { kind: 'interrupt', tabId: 'tab' }],
+			]);
+		} finally {
+			window.maestro.federation = api;
+		}
+	});
+
+	it('holds an unbound row outside the station when two remotes claim its saved label', async () => {
+		const hostAgent = { ...agent('existing'), aiTabs: [{ id: 'tab' }] };
+		const station = report('ssh-build', [hostAgent], 'old-label');
+		const legacy = createMockSession({
+			id: 'reused',
+			groupId: 'original-group',
+			liftedTo: { peer: 'old-label', agentId: hostAgent.id, at: 1 },
+			aiTabs: [createMockAITab({ id: 'tab' })],
+		});
+		hydrate(station);
+		expect(linkFederationStation(station.remoteId)).toBe(true);
+		const renamed = { ...station, peerId: 'new-label' };
+		const other = report('ssh-other', [hostAgent], station.peerId);
+		hydrate(renamed, other);
+		ready([legacy]);
+		await Promise.resolve();
+		const shown = projectStationSidebar(
+			rows(),
+			[],
+			useFederationStationStore.getState().links,
+			[renamed, other],
+			true,
+			false
+		).sessions;
+		expect(shown.find((row) => row.id === legacy.id)).toBe(legacy);
+		expect(rows().filter((row) => row.liftedTo?.stationRemoteId === station.remoteId)).toHaveLength(
+			1
+		);
+		const api = window.maestro.federation;
+		const act = vi.fn();
+		window.maestro.federation = { ...api, act };
+		try {
+			expect(await sendHostedTurn(legacy, 'tab', 'hello', [])).toBeNull();
+			expect(await interruptHostedTurn(legacy, 'tab')).toBeUndefined();
+			expect(act).not.toHaveBeenCalled();
+		} finally {
+			window.maestro.federation = api;
+		}
+
+		hydrate(renamed);
+		await Promise.resolve();
+		expect(rows()).toEqual([
+			expect.objectContaining({
+				id: legacy.id,
+				liftedTo: { ...legacy.liftedTo, peer: renamed.peerId, hostRemoteId: station.remoteId },
+			}),
+		]);
+	});
+
 	it('lets CLI requests read and change the same station links as the Left Bar', async () => {
 		const peer = report('ssh-cli', [agent('a1')], 'box');
 		ready();
@@ -395,7 +646,11 @@ describe('linked station membership', () => {
 		expect(linkFederationStation(firstHost.remoteId)).toBe(true);
 		expect(linkFederationStation(otherHost.remoteId)).toBe(true);
 		await Promise.resolve();
-		const [, removed, kept] = rows();
+		const [reused, removed, kept] = rows();
+		expect(reused).toEqual({
+			...legacy,
+			liftedTo: { ...legacy.liftedTo, hostRemoteId: firstHost.remoteId },
+		});
 		useSessionStore.getState().setActiveSessionId(removed.id);
 		usePeerMirrorStore.getState().reset();
 		useSettingsStore.setState({ federationHostedAgents: false });
@@ -403,17 +658,17 @@ describe('linked station membership', () => {
 		// The link write lands, then the app closes before the session write.
 		stop();
 		expect(unlinkFederationStation(firstHost.remoteId)).toBe(true);
-		expect(rows()).toEqual([legacy, removed, kept]);
+		expect(rows()).toEqual([reused, removed, kept]);
 		stopFollowing();
 		resetStores(useFederationStationStore);
 		stopFollowing = followFederationStationLinks();
 		stop = startFederationStationSync();
 		await Promise.resolve();
 
-		expect(rows()).toEqual([legacy, kept]);
-		expect(rows()[0]).toBe(legacy);
+		expect(rows()).toEqual([reused, kept]);
+		expect(rows()[0]).toBe(reused);
 		expect(useSessionStore.getState().activeSessionId).toBe(legacy.id);
-		expect(flush).toHaveBeenLastCalledWith([legacy, kept]);
+		expect(flush).toHaveBeenLastCalledWith([reused, kept]);
 		expect(window.maestro.stats.recordSessionClosed).toHaveBeenCalledWith(
 			removed.id,
 			expect.any(Number)

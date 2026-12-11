@@ -218,8 +218,16 @@ export const HistoryPanel = React.memo(
 		// With hosted agents switched off, a hosted agent reads its own History, as an SSH agent.
 		const hostingOn = useSettingsStore((s) => s.federationHostedAgents === true);
 		const pointer = hostedPointer(session, hostingOn);
-		const stationRemoteId = useFederationStationStore(({ links }) =>
-			pointer ? linkedStationRemoteId(pointer, session.sessionSshRemoteConfig, links) : undefined
+		const links = useFederationStationStore((state) => state.links);
+		const stationRemoteId = usePeerMirrorStore(({ peers }) =>
+			pointer
+				? linkedStationRemoteId(
+						pointer,
+						session.sessionSshRemoteConfig,
+						links,
+						Object.values(peers)
+					)
+				: undefined
 		);
 		const stationPeerId = usePeerMirrorStore((state) =>
 			pointer && stationRemoteId
@@ -230,10 +238,11 @@ export const HistoryPanel = React.memo(
 			if (source) return source;
 			const hosted = hostedPointer(session, hostingOn);
 			if (hosted) {
+				const peerId = stationRemoteId === null ? '' : (stationPeerId ?? hosted.peer);
 				return mirrorHistorySource(
-					stationPeerId ?? hosted.peer,
+					peerId,
 					hosted.agentId,
-					stationRemoteId ? { remoteId: stationRemoteId } : hosted.peer
+					stationRemoteId ? { remoteId: stationRemoteId } : peerId
 				);
 			}
 			return localHistorySource({

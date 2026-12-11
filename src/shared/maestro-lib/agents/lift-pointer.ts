@@ -24,6 +24,8 @@ export interface LiftedToPointer {
 	at: number;
 	/** Present only on station-created rows. The SSH configuration ID survives peer renames. */
 	stationRemoteId?: string;
+	/** SSH identity confirmed by a linked station's roster for an independently managed row. */
+	hostRemoteId?: string;
 }
 
 /**
@@ -50,7 +52,7 @@ export function peerAgentRef(peer: string, agentId: string): string {
 /** The stored pointer, or undefined when the field is absent or malformed. */
 export function readLiftedTo(value: unknown): LiftedToPointer | undefined {
 	if (!value || typeof value !== 'object') return undefined;
-	const { peer, agentId, at, stationRemoteId } = value as Record<string, unknown>;
+	const { peer, agentId, at, stationRemoteId, hostRemoteId } = value as Record<string, unknown>;
 	if (typeof peer !== 'string' || !peer.trim()) return undefined;
 	if (typeof agentId !== 'string' || !agentId.trim()) return undefined;
 	if (typeof at !== 'number' || !Number.isFinite(at)) return undefined;
@@ -59,6 +61,7 @@ export function readLiftedTo(value: unknown): LiftedToPointer | undefined {
 		agentId,
 		at,
 		...(typeof stationRemoteId === 'string' && stationRemoteId.trim() ? { stationRemoteId } : {}),
+		...(typeof hostRemoteId === 'string' && hostRemoteId.trim() ? { hostRemoteId } : {}),
 	};
 }
 
@@ -71,7 +74,7 @@ export function isStationPointer(value: unknown): boolean {
 export function peerOfHostedPointer<T extends { remoteId: string; peerId: string }>(
 	pointer: LiftedToPointer,
 	peers: Readonly<Record<string, T>>,
-	remoteId = pointer.stationRemoteId
+	remoteId = pointer.stationRemoteId ?? pointer.hostRemoteId
 ): T | undefined {
 	return remoteId
 		? Object.values(peers).find((peer) => peer.remoteId === remoteId)
@@ -201,6 +204,7 @@ export function findLiftedAgent<
 		if (!pointer || pointer.agentId !== agentId) return false;
 		const boundRemote =
 			pointer.stationRemoteId ??
+			pointer.hostRemoteId ??
 			(agent.sessionSshRemoteConfig?.enabled ? agent.sessionSshRemoteConfig.remoteId : undefined);
 		return boundRemote && remoteId
 			? boundRemote === remoteId

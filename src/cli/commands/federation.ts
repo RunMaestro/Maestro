@@ -302,7 +302,7 @@ export function formatSettingsConflicts(sets: HostedSettingsConflictSummary[]): 
 	}
 	lines.push('');
 	lines.push(
-		'Settle one with: maestro-cli federation resolve <peer:agent> <field> --take host|local (or --value <merged text>)'
+		'Settle one using its listed target: maestro-cli federation resolve <agent> <field> --take host|local (or --value <merged text>)'
 	);
 	return lines.join('\n');
 }
@@ -330,8 +330,8 @@ export interface FederationResolveOptions extends FederationOptions {
 }
 
 /**
- * `maestro-cli federation resolve <peer:agent> <field>`: settle one conflict the way the modal's
- * buttons do. `--take host` keeps the host's value, `--take local` sends this machine's, and
+ * `maestro-cli federation resolve <agent> <field>`: settle a conflict using the listed target. The
+ * modal uses the same decision. `--take host` keeps the host's value, `--take local` sends this machine's, and
  * `--value <text>` sends a merged text (free-text fields only).
  */
 export async function federationResolve(

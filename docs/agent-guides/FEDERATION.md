@@ -72,7 +72,9 @@ A station-created row stores its origin on the local pointer as `liftedTo.statio
 
 Station links live in the desktop profile, keyed by SSH configuration ID. The lifecycle owner reconciles membership only after local sessions have loaded successfully and `hostReportIsCurrent()` accepts the peer's full report. The shared hosted row builder creates missing pointers. Existing hosted rows retain their IDs and group assignments.
 
-A reused row with the linked SSH remote enabled addresses settings and tab actions by that remote's ID. Settings sync waits for that host's current report before applying changes in either direction. A saved peer label can still place a row without SSH enabled under its station if the label is unclaimed.
+A reused row with the linked SSH remote enabled addresses settings and tab actions by that remote's ID. A legacy row can use a saved peer label when it identifies a single linked remote. A current roster that includes the agent confirms the association, and the row saves the SSH ID for future renames. Competing label claims leave an unbound row outside the station group and suspend its hosted actions.
+
+Settings sync waits for a current report before applying changes in either direction. For a linked station, pending settings work and conflict decisions follow the SSH ID and host agent ID through label changes. Use the target printed by `maestro-cli federation conflicts` when resolving a conflict from the CLI.
 
 Opening a host-owned History entry uses that host's agent ID to find the desktop row. The History panel focuses the host's open tab or reopens its retained closed tab through the host. A conversation that requires native ownership also needs a matching account and host binding.
 

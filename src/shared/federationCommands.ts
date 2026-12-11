@@ -133,7 +133,7 @@ export type FederationStationRequest =
 
 /** The conflicts of one hosted agent, as the modal lists them. */
 export interface HostedSettingsConflictSummary {
-	/** `peer:agentId`, the address `resolve-conflict` takes. */
+	/** The target key `resolve-conflict` takes. Linked stations use a stable SSH identity. */
 	agent: string;
 	peerId: string;
 	agentId: string;

@@ -115,12 +115,14 @@ export function hostedTargetOf(
 	const pointer = session ? hostedPointer(session, enabled) : undefined;
 	if (!pointer) return undefined;
 	const remoteId = linkedStationRemoteId(pointer, session?.sessionSshRemoteConfig);
-	const peer = enabled
-		? peerOfHostedPointer(pointer, usePeerMirrorStore.getState().peers, remoteId)
-		: undefined;
+	const peer =
+		enabled && remoteId !== null
+			? peerOfHostedPointer(pointer, usePeerMirrorStore.getState().peers, remoteId)
+			: undefined;
 	const agent = peer?.agents.find((candidate) => candidate.id === pointer.agentId);
 	return {
-		peerId: peer?.peerId ?? pointer.peer,
+		// Keep ambiguous pointers hosted so callers cannot fall back to a local turn.
+		peerId: remoteId === null ? '' : (peer?.peerId ?? pointer.peer),
 		agentId: pointer.agentId,
 		...(remoteId ? { address: { remoteId } } : {}),
 		...(agent ? { agent } : {}),
@@ -587,6 +589,7 @@ export function pruneHostedTabBooks(sessions: readonly Session[]): void {
 		const pointer = readLiftedTo(session.liftedTo);
 		if (!pointer) continue;
 		const remoteId = linkedStationRemoteId(pointer, session.sessionSshRemoteConfig);
+		if (remoteId === null) continue;
 		const peer = peerOfHostedPointer(pointer, mirror.peers, remoteId);
 		if (
 			canConfirmGone &&
@@ -776,6 +779,15 @@ export async function sendHostedTurn(
 ): Promise<TurnSendReceipt | null> {
 	const target = hostedTargetOf(session);
 	if (!target) return null;
+	if (!target.peerId) {
+		notifyToast({
+			flashWhenToastsOff: true,
+			color: 'red',
+			title: 'Message not sent',
+			message: 'This agent’s Federation station could not be identified.',
+		});
+		return null;
+	}
 	const connection = usePeerMirrorStore.getState().peers[target.peerId]?.connection;
 	if (target.address && !hostingEnabled()) {
 		notifyToast({
@@ -929,7 +941,7 @@ export async function interruptHostedTurn(
 	tabId?: string
 ): Promise<HostStopAnswer | undefined> {
 	const target = hostedTargetOf(session);
-	return target
+	return target?.peerId
 		? interruptMirroredAgent(target.address ?? target.peerId, target.agentId, tabId)
 		: undefined;
 }

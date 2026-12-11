@@ -203,6 +203,18 @@ describe('liftedPeerTarget', () => {
 		expect(liftedPeerTarget(agentModeFields('hosted'))).toBeUndefined();
 		expect(liftedPeerTarget(undefined)).toBeUndefined();
 	});
+
+	it('routes a roster-confirmed legacy row by its SSH identity while hosting is enabled', () => {
+		const legacy = {
+			liftedTo: { peer: 'previous-label', agentId: 'h1', at: 1, hostRemoteId: 'ssh-station' },
+		};
+		expect(liftedPeerTarget(legacy, () => true)).toEqual({
+			peer: 'previous-label',
+			agent: 'h1',
+			remoteId: 'ssh-station',
+		});
+		expect(liftedPeerTarget(legacy, () => false)).toBeUndefined();
+	});
 });
 
 describe('peer ids', () => {

@@ -2,7 +2,10 @@ import { useMemo } from 'react';
 import { shallow } from 'zustand/shallow';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
-import { useFederationStationStore } from '../../services/federationStations';
+import {
+	linkedStationRemoteId,
+	useFederationStationStore,
+} from '../../services/federationStations';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import { useSettingsStore } from '../../stores/settingsStore';
 import type { Group, Session } from '../../types';
@@ -56,15 +59,7 @@ export function projectStationSidebar(
 	hosting: boolean,
 	isSecondaryWindow: boolean
 ) {
-	const byPeerId = new Map(peers.map((peer) => [peer.peerId, peer.remoteId]));
 	const stations = describeLinkedStations(links, peers);
-	const savedAliases = new Map<string, string | undefined>();
-	for (const { linked, peerId, remoteId } of links) {
-		if (!linked || !peerId || byPeerId.has(peerId)) continue;
-		// A renamed station may still have rows that only know its saved peer ID.
-		// Use that alias only when no current peer or other saved station claims it.
-		savedAliases.set(peerId, savedAliases.has(peerId) ? undefined : remoteId);
-	}
 	const remoteIds = new Set(stations.map((station) => station.remoteId));
 	const bySessionId = new Map<string, string>();
 	const duplicateIds = new Set<string>();
@@ -73,12 +68,7 @@ export function projectStationSidebar(
 		for (const session of sessions) {
 			const pointer = readLiftedTo(session.liftedTo);
 			if (!pointer) continue;
-			const ssh = session.sessionSshRemoteConfig;
-			const remoteId =
-				pointer.stationRemoteId ??
-				(ssh?.enabled ? ssh.remoteId : undefined) ??
-				byPeerId.get(pointer.peer) ??
-				savedAliases.get(pointer.peer);
+			const remoteId = linkedStationRemoteId(pointer, session.sessionSshRemoteConfig, links, peers);
 			if (!remoteId || !remoteIds.has(remoteId)) continue;
 			bySessionId.set(session.id, remoteId);
 			const seen =

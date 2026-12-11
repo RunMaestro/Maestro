@@ -3103,7 +3103,7 @@ federation
 federation
 	.command('resolve <agent> <field>')
 	.description(
-		"Settle one settings conflict of a hosted agent (peer:agent): take the host's value, keep this machine's, or send a merged text"
+		"Settle a settings conflict using its listed target: take the host's value, keep this machine's, or send a merged text"
 	)
 	.option('--take <side>', 'host or local')
 	.option('--value <text>', 'A merged text to use instead (free-text fields only)')

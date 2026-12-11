@@ -200,10 +200,11 @@ export function liftedPeerTarget(
 			pointer.peer
 		);
 	}
+	const remoteId = pointer.stationRemoteId ?? pointer.hostRemoteId;
 	return {
 		peer: pointer.peer,
 		agent: pointer.agentId,
-		...(pointer.stationRemoteId ? { remoteId: pointer.stationRemoteId } : {}),
+		...(remoteId ? { remoteId } : {}),
 	};
 }
 
