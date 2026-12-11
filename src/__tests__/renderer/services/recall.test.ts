@@ -155,7 +155,7 @@ describe('recall service', () => {
 		expect(unknown.error).toMatch(/No group matches "No Such Group"/);
 	});
 
-	it('hydrates deferred web-desktop transcripts for Recall without mutating the live store', async () => {
+	it('hydrates deferred web-desktop transcripts via getDeferredContent without mutating the live store', async () => {
 		vi.mocked(isWebDesktop).mockReturnValueOnce(true);
 		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, recall: true } }));
 		useSessionStore.setState({
@@ -169,29 +169,20 @@ describe('recall service', () => {
 				}),
 			],
 		});
-		const getAll = vi.fn().mockResolvedValue([
-			createMockSession({
-				id: 'evicted-agent',
-				name: 'Evicted',
-				aiTabs: [
-					createMockAITab({
-						id: 'evicted-tab',
-						logs: [log('m-old', 'archived needle from dehydrated session')],
-					}),
-				],
-			}),
-		]);
-		const prevGetAll = window.maestro.sessions.getAll;
-		window.maestro.sessions.getAll = getAll;
+		const getDeferredContent = vi.fn().mockResolvedValue({
+			logs: [log('m-old', 'archived needle from dehydrated session')],
+		});
+		const prevGetDeferredContent = window.maestro.sessions.getDeferredContent;
+		window.maestro.sessions.getDeferredContent = getDeferredContent;
 		try {
 			const hydrated = await loadDeferredRecallSessions();
-			expect(getAll).toHaveBeenCalledTimes(1);
+			expect(getDeferredContent).toHaveBeenCalledWith('evicted-agent', 'evicted-tab', false);
 			const corpus = gatherRecallCorpus(hydrated);
 			expect(corpus[0]?.tabs[0]?.tab.logs.map((l) => l.id)).toEqual(['m-old']);
 			// Live store remains dehydrated.
 			expect(useSessionStore.getState().sessions[0]?.aiTabs[0]?.logs).toEqual([]);
 		} finally {
-			window.maestro.sessions.getAll = prevGetAll;
+			window.maestro.sessions.getDeferredContent = prevGetDeferredContent;
 		}
 	});
 });

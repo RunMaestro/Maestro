@@ -4,9 +4,10 @@
  * jump exist once. The pure core is `utils/recallSearch.ts`; the design record is
  * `docs/recall-spec.md`.
  */
-import type { Session } from '../types';
+import type { LogEntry, Session } from '../types';
 import type { SshRemoteConfig } from '../../shared/types';
 import { filterLiveAgents } from '../../shared/agentVisibility';
+import { isExpectedBridgeError } from '../../shared/bridgeError';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { buildSessionDeepLink } from '../../shared/deep-link-urls';
 import { mergeDeferredLogs } from '../../shared/deferredSessionContent';
@@ -24,6 +25,8 @@ import { getSessionSshRemoteId, isSessionRemote } from '../utils/sessionHelpers'
 import { outputSearchKeyFor } from '../utils/outputSearch';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { isWebDesktop } from '../utils/runtimeContext';
+import { captureException } from '../utils/sentry';
+import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
 import {
 	RECALL_LOCAL_HOST,
 	RECALL_SPEAKER_LABELS,
@@ -77,37 +80,77 @@ export function recallHostInfoFor(session: Session): RecallHostInfo {
 	return RECALL_LOCAL_HOST;
 }
 
+const DEFERRED_RECALL_READ_CONCURRENCY = 6;
+
+export type DeferredRecallTabLogs = ReadonlyMap<string, ReadonlyMap<string, LogEntry[]>>;
+
 /**
  * On web-desktop/Lite, inactive or MRU-dehydrated sessions omit transcript logs
- * (`deferredContent.tabIds`). Load the host's full session transcripts into a
- * temporary lookup map for Recall so dehydrated sessions remain searchable
- * without permanently inflating the live session store.
+ * (`deferredContent.tabIds`). Load current owning-renderer transcripts via
+ * `getDeferredContent` with bounded concurrency into a temporary lookup map so
+ * dehydrated tabs remain searchable (including messages beyond the 100-row
+ * persistence cap) without permanently inflating the live session store.
  */
-export async function loadDeferredRecallSessions(): Promise<Map<string, Session>> {
-	if (!isWebDesktop()) return new Map();
+export async function loadDeferredRecallSessions(options?: {
+	isCancelled?: () => boolean;
+}): Promise<Map<string, Map<string, LogEntry[]>>> {
+	const result = new Map<string, Map<string, LogEntry[]>>();
+	if (!isWebDesktop()) return result;
+	const getDeferredContent = window.maestro?.sessions?.getDeferredContent;
+	if (!getDeferredContent) return result;
 	const { sessions } = useSessionStore.getState();
 	const live = filterLiveAgents(sessions, useSettingsStore.getState().encoreFeatures);
-	if (!live.some((session) => (session.deferredContent?.tabIds?.length ?? 0) > 0)) {
-		return new Map();
-	}
-	try {
-		const loaded = await window.maestro.sessions.getAll();
-		if (!Array.isArray(loaded)) return new Map();
-		const byId = new Map<string, Session>();
-		for (const session of loaded) {
-			if (session?.id) byId.set(session.id, session as Session);
+	const targets: Array<{ sessionId: string; tabId: string }> = [];
+	for (const session of live) {
+		const deferredTabIds = session.deferredContent?.tabIds;
+		if (!deferredTabIds?.length) continue;
+		const deferredSet = new Set(deferredTabIds);
+		for (const tab of visibleAiTabs(session.aiTabs)) {
+			if (deferredSet.has(tab.id)) {
+				targets.push({ sessionId: session.id, tabId: tab.id });
+			}
 		}
-		return byId;
-	} catch {
-		// Expected when the bridge is down (web-desktop reconnecting): search in-memory logs only.
-		return new Map();
 	}
+	if (targets.length === 0) return result;
+
+	let cursor = 0;
+	let reportedUnexpected = false;
+	const worker = async (): Promise<void> => {
+		while (cursor < targets.length) {
+			if (options?.isCancelled?.()) return;
+			const target = targets[cursor++];
+			try {
+				const content = await getDeferredContent(target.sessionId, target.tabId, false);
+				if (options?.isCancelled?.()) return;
+				if (content?.logs?.length) {
+					let byTab = result.get(target.sessionId);
+					if (!byTab) {
+						byTab = new Map<string, LogEntry[]>();
+						result.set(target.sessionId, byTab);
+					}
+					byTab.set(target.tabId, content.logs as LogEntry[]);
+				}
+			} catch (err) {
+				if (!isExpectedBridgeError(err) && !reportedUnexpected) {
+					reportedUnexpected = true;
+					captureException(err, {
+						extra: {
+							operation: 'recall.loadDeferredContent',
+							sessionId: target.sessionId,
+							tabId: target.tabId,
+						},
+					});
+				}
+			}
+		}
+	};
+	const workerCount = Math.min(DEFERRED_RECALL_READ_CONCURRENCY, targets.length);
+	await Promise.all(Array.from({ length: workerCount }, () => worker()));
+	return result;
 }
 
 /** The corpus as it stands right now: every live agent's searchable tabs. */
-export function gatherRecallCorpus(
-	deferredHydrated?: ReadonlyMap<string, Session>
-): RecallCorpusAgent[] {
+export function gatherRecallCorpus(deferredHydrated?: DeferredRecallTabLogs): RecallCorpusAgent[] {
 	const { sessions, groups } = useSessionStore.getState();
 	const live = filterLiveAgents(sessions, useSettingsStore.getState().encoreFeatures);
 	const merged =
@@ -115,18 +158,16 @@ export function gatherRecallCorpus(
 			? live.map((session) => {
 					const deferredTabIds = session.deferredContent?.tabIds;
 					if (!deferredTabIds?.length) return session;
-					const stored = deferredHydrated.get(session.id);
-					if (!stored) return session;
+					const storedByTab = deferredHydrated.get(session.id);
+					if (!storedByTab?.size) return session;
 					const deferredSet = new Set(deferredTabIds);
-					const storedTabsById = new Map((stored.aiTabs ?? []).map((t) => [t.id, t]));
 					const aiTabs = (session.aiTabs ?? []).map((tab) => {
 						if (!deferredSet.has(tab.id)) return tab;
-						const storedTab = storedTabsById.get(tab.id);
-						if (!storedTab?.logs?.length) return tab;
+						const storedLogs = storedByTab.get(tab.id);
+						if (!storedLogs?.length) return tab;
 						return {
 							...tab,
-							logs:
-								tab.logs.length > 0 ? mergeDeferredLogs(storedTab.logs, tab.logs) : storedTab.logs,
+							logs: tab.logs.length > 0 ? mergeDeferredLogs(storedLogs, tab.logs) : storedLogs,
 						};
 					});
 					return { ...session, aiTabs };

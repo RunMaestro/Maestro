@@ -282,7 +282,6 @@ type DirTreeCacheEntry = {
 };
 const webDirTreeCache = new Map<string, DirTreeCacheEntry>();
 const webDirTreeInFlight = new Map<string, Promise<DirTreeRawResult>>();
-const webDirTreeGeneration = new Map<string, number>();
 
 function getWebDirTreeCacheKey(
 	dirPath: string,
@@ -462,22 +461,21 @@ export async function loadFileTree(
 			} else {
 				let req = !localOptions?.bypassCache ? webDirTreeInFlight.get(cacheKey) : undefined;
 				if (!req) {
-					const generation = (webDirTreeGeneration.get(cacheKey) ?? 0) + 1;
-					webDirTreeGeneration.set(cacheKey, generation);
-					req = window.maestro.fs
+					const currentReq = window.maestro.fs
 						.readDirTree(dirPath, readOptions)
 						.then((fresh) => {
-							if (webDirTreeGeneration.get(cacheKey) === generation) {
+							if (webDirTreeInFlight.get(cacheKey) === currentReq) {
 								storeWebDirTreeCache(cacheKey, fresh);
 							}
 							return fresh;
 						})
 						.finally(() => {
-							if (webDirTreeInFlight.get(cacheKey) === req) {
+							if (webDirTreeInFlight.get(cacheKey) === currentReq) {
 								webDirTreeInFlight.delete(cacheKey);
 							}
 						});
-					webDirTreeInFlight.set(cacheKey, req);
+					req = currentReq;
+					webDirTreeInFlight.set(cacheKey, currentReq);
 				}
 				result = await req;
 			}

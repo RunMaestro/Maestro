@@ -5,6 +5,10 @@ import { isTailnetPort, TAILNET_PORT, TAILNET_PORTS, tailnetIPv4 } from '../tail
 import { PairingHost } from './host';
 import type { PairedDevices } from './paired-devices';
 import { createKeyedWriteQueue } from '../../utils/atomic-json-store';
+import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
+
+const EXPECTED_CONSENT_WRITE_CODES = new Set(['EACCES', 'EPERM', 'ENOSPC', 'EROFS']);
 
 interface Consent {
 	version: 1;
@@ -376,7 +380,21 @@ export class DirectTailnetHost {
 					else delete nextConsent.port;
 					await this.save(nextConsent);
 				})
-				.catch(() => {});
+				.catch((err) => {
+					const code = (err as NodeJS.ErrnoException)?.code;
+					logger.warn(
+						`Failed to persist direct Tailscale port ${boundPort}: ${err instanceof Error ? err.message : String(err)}`,
+						'DirectTailnet',
+						{ code, port: boundPort }
+					);
+					if (!code || !EXPECTED_CONSENT_WRITE_CODES.has(code)) {
+						captureException(err, {
+							operation: 'direct-tailnet:persist-bound-port',
+							transport: 'tailscale',
+							port: boundPort,
+						});
+					}
+				});
 		}
 	}
 	async enable(consent: boolean): Promise<void> {

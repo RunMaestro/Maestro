@@ -1013,6 +1013,7 @@ export async function startLite(): Promise<void> {
 									try {
 										if (await confirmRevocation()) throw cause;
 									} catch (confirmCause) {
+										if (signal.aborted || myPollGen !== pollGeneration) return;
 										if (confirmCause === cause) throw cause;
 										if (confirmCause instanceof HostConnectionError && !confirmCause.retryable) {
 											throw confirmCause;

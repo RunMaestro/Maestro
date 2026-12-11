@@ -159,7 +159,6 @@ const WEB_DIR_SIZE_CACHE_MAX_ENTRIES = 12;
 type DirSizeRawResult = Awaited<ReturnType<typeof window.maestro.fs.directorySize>>;
 const webDirSizeCache = new Map<string, { result: DirSizeRawResult; expiresAt: number }>();
 const webDirSizeInFlight = new Map<string, Promise<DirSizeRawResult>>();
-const webDirSizeGeneration = new Map<string, number>();
 
 function fetchDirectorySizeCached(
 	dirPath: string,
@@ -186,12 +185,10 @@ function fetchDirectorySizeCached(
 		const inFlight = webDirSizeInFlight.get(key);
 		if (inFlight) return inFlight;
 	}
-	const generation = (webDirSizeGeneration.get(key) ?? 0) + 1;
-	webDirSizeGeneration.set(key, generation);
 	const req = window.maestro.fs
 		.directorySize(dirPath, sshRemoteId, ...ignoreArgs)
 		.then((fresh) => {
-			if (webDirSizeGeneration.get(key) === generation) {
+			if (webDirSizeInFlight.get(key) === req) {
 				webDirSizeCache.delete(key);
 				webDirSizeCache.set(key, {
 					result: fresh,

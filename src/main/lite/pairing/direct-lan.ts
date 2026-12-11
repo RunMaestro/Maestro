@@ -14,7 +14,11 @@ import { PairingHost } from './host';
 import type { PairedDevices } from './paired-devices';
 import type { DirectAccessState, TailnetListener } from './direct-tailnet';
 import { atomicWriteFile, createKeyedWriteQueue } from '../../utils/atomic-json-store';
+import { logger } from '../../utils/logger';
+import { captureException } from '../../utils/sentry';
 import { assertSerializedJsonIsSafe } from '../../../shared/jsonUtils';
+
+const EXPECTED_CONSENT_WRITE_CODES = new Set(['EACCES', 'EPERM', 'ENOSPC', 'EROFS']);
 
 interface Consent {
 	version: 1;
@@ -275,7 +279,21 @@ export class DirectLanHost {
 							else delete nextConsent.port;
 							await this.save(nextConsent);
 						})
-						.catch(() => {});
+						.catch((err) => {
+							const code = (err as NodeJS.ErrnoException)?.code;
+							logger.warn(
+								`Failed to persist direct LAN port ${boundPort}: ${err instanceof Error ? err.message : String(err)}`,
+								'DirectLan',
+								{ code, port: boundPort }
+							);
+							if (!code || !EXPECTED_CONSENT_WRITE_CODES.has(code)) {
+								captureException(err, {
+									operation: 'direct-lan:persist-bound-port',
+									transport: 'lan',
+									port: boundPort,
+								});
+							}
+						});
 				}
 				this.state.message = this.advertisementError
 					? this.advertisementError + '. LAN access remains enabled at ' + this.state.origin + '.'

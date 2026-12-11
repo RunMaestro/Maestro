@@ -1037,32 +1037,40 @@ class BridgeClient {
 	}
 
 	/**
-	 * Extend only the matching pending read (and recovery deadline, if that read
-	 * belongs to active authoritative recovery) while its chunked response is
-	 * actively making progress over a slow/high-RTT link (e.g., Tailscale DERP/WAN).
-	 * Throttled to avoid timer churn on fast LAN streams and capped at 10 minutes total.
+	 * Extend the matching pending read and any other pending reads that may be
+	 * queued behind it on the server's single-lane chunked socket while its
+	 * `bridge.response` is actively making progress over a slow/high-RTT link
+	 * (e.g., Tailscale DERP/WAN). Unrelated chunked server events (`requestId ===
+	 * undefined`) return early so they never postpone stalled reads or recovery.
 	 */
 	private noteChunkProgress(requestId: string | number | undefined): void {
 		if (requestId === undefined) return;
-		const entry = this.pending.get(requestId);
-		if (!entry || isSubmissionChannel(entry.channel)) return;
+		const activeEntry = this.pending.get(requestId);
+		if (!activeEntry || isSubmissionChannel(activeEntry.channel)) return;
 		const now = Date.now();
-		if (now - entry.lastProgressRefreshAt < CHUNK_PROGRESS_REFRESH_INTERVAL_MS) return;
-		entry.lastProgressRefreshAt = now;
-		const maxDeadline =
-			entry.startedAt + Math.max(entry.timeoutMs, MAX_CHUNKED_TRANSFER_LIFETIME_MS);
-		const remaining = maxDeadline - now;
-		if (remaining > 0) {
-			clearTimeout(entry.timer);
-			entry.timer = setTimeout(entry.onTimeout, Math.min(entry.timeoutMs, remaining));
+		if (now - activeEntry.lastProgressRefreshAt < CHUNK_PROGRESS_REFRESH_INTERVAL_MS) return;
+		let hasPendingRecoveryRead = false;
+		for (const entry of this.pending.values()) {
+			if (isSubmissionChannel(entry.channel)) continue;
+			if (
+				this.recoveryController &&
+				entry.recoveryController === this.recoveryController &&
+				RECOVERY_READ_CHANNELS.has(entry.channel)
+			) {
+				hasPendingRecoveryRead = true;
+			}
+			entry.lastProgressRefreshAt = now;
+			const maxDeadline =
+				entry.startedAt + Math.max(entry.timeoutMs, MAX_CHUNKED_TRANSFER_LIFETIME_MS);
+			const remaining = maxDeadline - now;
+			if (remaining > 0) {
+				clearTimeout(entry.timer);
+				entry.timer = setTimeout(entry.onTimeout, Math.min(entry.timeoutMs, remaining));
+			}
 		}
-		// Only renew the authoritative recovery deadline while recovery's own read is
-		// actively streaming chunks; unrelated chunked traffic must never postpone it.
-		if (
-			this.recoveryController &&
-			entry.recoveryController === this.recoveryController &&
-			RECOVERY_READ_CHANNELS.has(entry.channel)
-		) {
+		// Only renew the authoritative recovery deadline while a `bridge.response`
+		// is actively streaming and recovery is waiting on a host read.
+		if (hasPendingRecoveryRead) {
 			this.extendRecoveryDeadline?.();
 		}
 	}

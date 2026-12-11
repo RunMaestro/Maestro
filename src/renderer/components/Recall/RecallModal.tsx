@@ -10,7 +10,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CornerDownLeft, Minus, Regex, ScanSearch, CaseSensitive } from 'lucide-react';
-import type { Session, Theme } from '../../types';
+import type { Theme } from '../../types';
 import { Modal } from '../ui/Modal';
 import { MiniBadge } from '../ui/MiniBadge';
 import { PanelResizeHandle } from '../ui/PanelResizeHandle';
@@ -58,6 +58,7 @@ import {
 	loadDeferredRecallSessions,
 	recallHitDeepLink,
 	refreshRecallHostNames,
+	type DeferredRecallTabLogs,
 } from '../../services/recall';
 import {
 	RECALL_FACET_BOUNDS,
@@ -342,10 +343,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const [filters, setFilters] = useState<RecallFacetFilters>({});
 	const [expanded, setExpanded] = useState<Partial<Record<RecallFacetDimension, boolean>>>({});
 	const [hostNamesVersion, setHostNamesVersion] = useState(0);
-	const [deferredRecallSessions, setDeferredRecallSessions] = useState<ReadonlyMap<
-		string,
-		Session
-	> | null>(null);
+	const [deferredRecallSessions, setDeferredRecallSessions] =
+		useState<DeferredRecallTabLogs | null>(null);
 	const [menu, setMenu] = useState<ActionsMenuState | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
@@ -382,7 +381,7 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 		void refreshRecallHostNames().then(() => {
 			if (live) setHostNamesVersion((v) => v + 1);
 		});
-		void loadDeferredRecallSessions().then((hydrated) => {
+		void loadDeferredRecallSessions({ isCancelled: () => !live }).then((hydrated) => {
 			if (live && hydrated.size > 0) setDeferredRecallSessions(hydrated);
 		});
 		return () => {

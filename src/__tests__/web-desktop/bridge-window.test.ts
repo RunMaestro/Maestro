@@ -258,6 +258,7 @@ it('keeps slow WAN chunked reads alive past 30s while chunks advance, and still 
 	const startedAt = Date.now();
 	let settledAt: number | undefined;
 	let result: unknown;
+	let queuedResult: unknown;
 	void ipcRenderer.invoke('sessions:getAll').then(
 		(value) => {
 			result = value;
@@ -267,8 +268,20 @@ it('keeps slow WAN chunked reads alive past 30s while chunks advance, and still 
 			result = error;
 		}
 	);
-	await vi.advanceTimersByTimeAsync(60_000);
+	await vi.advanceTimersByTimeAsync(1_000);
+	// A second read queued behind the first >30s chunked response must not expire while
+	// the server's single chunked lane is actively streaming the first response.
+	void ipcRenderer.invoke('sessions:getDeferredContent', 's2', 't2', false).then(
+		(value) => {
+			queuedResult = value;
+		},
+		(error) => {
+			queuedResult = error;
+		}
+	);
+	await vi.advanceTimersByTimeAsync(120_000);
 	expect(result === payload).toBe(true);
+	expect(queuedResult === payload).toBe(true);
 	expect((settledAt ?? 0) - startedAt).toBeGreaterThan(30_000);
 
 	// Verify a stalled read with no incoming chunks still times out after 30s.
