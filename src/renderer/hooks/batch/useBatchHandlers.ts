@@ -364,11 +364,25 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 							.split('T')[0];
 					}
 
+					// The server accumulates deltas, so the delta is only the time
+					// this launch added. A run resumed after a quit carries its
+					// pre-quit time in elapsedTimeMs (one continuous run for the
+					// longest-run record), but the 60s timer accrued that time to the
+					// uncommitted counter before the quit, and this launch's
+					// recoverUncommittedAutoRunCredit already shipped it. Shipping it
+					// again here counted a resumed 10h run twice.
+					//
+					// Edge, decided: a user who registers after the quit accrued no
+					// counter for the pre-quit time, so leaving it out under-reports
+					// that run by its carried time. That matches the ledger's rule
+					// (noteAutoRunCreditSettled): it may under-report, never invent.
+					const leaderboardDeltaMs = Math.max(0, info.elapsedTimeMs - (info.carriedElapsedMs ?? 0));
+
 					// This run's time is already on the local badge (credited by the
 					// 60s timer), so every branch below must either ship the delta or
 					// queue it. Retire the uncommitted counter first: the delta is now
 					// this code's responsibility, not the crash-recovery counter's.
-					void noteAutoRunCreditSettled(info.elapsedTimeMs);
+					void noteAutoRunCreditSettled(leaderboardDeltaMs);
 
 					// Submit to leaderboard in background (only if we have an auth token)
 					if (!lbReg.authToken) {
@@ -377,7 +391,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 						// so time that never ships a delta is lost for good.
 						logger.warn('Leaderboard submission queued: no auth token');
 						void queueLeaderboardDelta({
-							deltaMs: info.elapsedTimeMs,
+							deltaMs: leaderboardDeltaMs,
 							deltaRuns: 1,
 							source: 'auto-run',
 						});
@@ -394,7 +408,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								currentRunMs: info.elapsedTimeMs,
 								theme: activeThemeId,
 								authToken: lbReg.authToken,
-								deltaMs: info.elapsedTimeMs,
+								deltaMs: leaderboardDeltaMs,
 								deltaRuns: 1,
 								clientTotalTimeMs: updatedCumulativeTimeMs,
 								source: 'auto-run',
@@ -410,7 +424,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 										}`
 									);
 									void queueLeaderboardDelta({
-										deltaMs: info.elapsedTimeMs,
+										deltaMs: leaderboardDeltaMs,
 										deltaRuns: 1,
 										source: 'auto-run',
 									});
@@ -473,7 +487,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 								// Network blip. Queue so the next launch ships it - a
 								// dropped delta can never be reconstructed from the client.
 								void queueLeaderboardDelta({
-									deltaMs: info.elapsedTimeMs,
+									deltaMs: leaderboardDeltaMs,
 									deltaRuns: 1,
 									source: 'auto-run',
 								});
