@@ -10,6 +10,7 @@
 
 import { useEffect } from 'react';
 import { useQuitWhenIdleStore } from '../stores/quitWhenIdleStore';
+import { saveSessionsAndConfirmQuit } from '../services/confirmQuit';
 import { collectActiveOperations } from '../utils/collectActiveOperations';
 
 /** How often to re-check for idle while a quit is armed. */
@@ -33,7 +34,7 @@ export function useQuitWhenIdle(): void {
 			}
 			if (!snapshot.hasActiveOperations) {
 				useQuitWhenIdleStore.getState().cancel();
-				window.maestro.app.confirmQuit();
+				await saveSessionsAndConfirmQuit();
 			}
 		};
 

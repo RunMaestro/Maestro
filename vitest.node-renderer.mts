@@ -124,6 +124,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/usePluginKeybindings.test.ts',
 	'src/__tests__/renderer/hooks/useQueueHandlers.test.ts',
 	'src/__tests__/renderer/hooks/useQueueProcessing.test.ts',
+	'src/__tests__/renderer/hooks/useQuitWhenIdle.test.ts',
 	'src/__tests__/renderer/hooks/useRemoteHandlers.test.ts',
 	'src/__tests__/renderer/hooks/useRemoteIntegration.test.ts',
 	'src/__tests__/renderer/hooks/useRemotePathValidation.test.ts',

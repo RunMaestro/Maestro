@@ -45,6 +45,7 @@ import {
 	noteAutoRunCreditSettled,
 	leaderboardProfileFields,
 } from '../../services/leaderboard';
+import { saveSessionsAndConfirmQuit } from '../../services/confirmQuit';
 import { logger } from '../../utils/logger';
 import { groupChatAutoRunSummary } from '../../../shared/maestro-lib/groupchat/autorun-summary';
 import {
@@ -875,7 +876,7 @@ export function useBatchHandlers(deps: UseBatchHandlersDeps): UseBatchHandlersRe
 			const ops = await collectActiveOperations();
 
 			if (!ops.hasActiveOperations) {
-				window.maestro.app.confirmQuit();
+				await saveSessionsAndConfirmQuit();
 			} else {
 				// Tell main the modal is up so it disarms the dead-renderer safety
 				// timeout - otherwise the app force-quits after a few seconds while
