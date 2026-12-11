@@ -686,6 +686,10 @@ export class StdoutHandler {
 		outputParser: NonNullable<ManagedProcess['outputParser']>
 	): void {
 		this.recordCallTiming(sessionId, managedProcess, parsed, outputParser);
+		// maestro-p's extension, read before the session id is announced (init carries both).
+		const copiedFrom = (parsed as { copied_from_session_id?: unknown } | null)
+			?.copied_from_session_id;
+		if (typeof copiedFrom === 'string' && copiedFrom) managedProcess.sessionCopiedFrom = copiedFrom;
 
 		const event = outputParser.parseJsonObject(parsed);
 

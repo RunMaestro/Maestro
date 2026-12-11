@@ -24,6 +24,10 @@ export function setupSessionIdListener(
 	const { REGEX_MODERATOR_SESSION_TIMESTAMP } = patterns;
 
 	processManager.on('session-id', (sessionId: string, agentSessionId: string) => {
+		// A claude copy made by an account switch (see ManagedProcess.sessionCopiedFrom).
+		// Read before any callback can finish the process and drop it.
+		const copiedFrom = processManager.get(sessionId)?.sessionCopiedFrom;
+
 		// Fast path: skip regex for non-group-chat sessions (performance optimization)
 		const isGroupChatSession = sessionId.startsWith(GROUP_CHAT_PREFIX);
 
@@ -77,6 +81,10 @@ export function setupSessionIdListener(
 			// Don't return - still send to renderer for logging purposes
 		}
 
-		safeSend('process:session-id', sessionId, agentSessionId);
+		if (copiedFrom) {
+			safeSend('process:session-id', sessionId, agentSessionId, copiedFrom);
+		} else {
+			safeSend('process:session-id', sessionId, agentSessionId);
+		}
 	});
 }

@@ -41,11 +41,32 @@ import { isRowFromBeforeRun, provesTurnStarted, rowTimestampMs } from './turn-st
 import { collectAssistantText, ReplyText } from './reply-text';
 import {
 	discoverSessionId,
+	findForkedSession,
 	findLatestSessionId,
+	isForkedFromRow,
 	noConversationFoundMessage,
 	sessionTranscriptPath,
 } from './session-watcher';
 import { installStopSignalHandlers, STOP_EXIT_CODES } from './stop-signals';
+import {
+	classifyQueueOperation,
+	STEERING_SOCKET_ENV_VAR,
+	steeringTextMatches,
+	type SteeringResultFrame,
+} from '../shared/chatSteering';
+import { expandTilde } from '../shared/pathUtils';
+import {
+	ensureSteeringSocketDir,
+	startSteeringServer,
+	sweepStaleSteeringSockets,
+	type SteeringServer,
+} from './steering-server';
+import {
+	formatVersionWithCapabilities,
+	parseMaestroPEarlyMode,
+	runSteeringRelay,
+	type MaestroPEarlyMode,
+} from './steering-relay';
 import { cleanupStreamJsonImages, translateStreamJsonInput } from './stream-json-input';
 import {
 	formatScreenTailReport,
@@ -55,6 +76,7 @@ import {
 } from './timeout-report';
 import { PROMPT_TAB_SPACES, TuiDriver } from './tui-driver';
 import { OpenToolCalls, skipsPermissionPrompts, withPermissionBypass } from './open-tool-calls';
+import { parseStreamTokenCount, StreamProgress } from './stream-progress';
 import {
 	addToCostState,
 	parseCostStateRow,
@@ -66,6 +88,7 @@ import { hasBlockOfType, SubagentStream, SubagentWatcher } from './subagent-watc
 import { initModelFromEntry, lastModelAttachment, resolveInitModel } from './init-model';
 import { parseUsage } from './usage-parser';
 import { VERSION } from './package-info';
+import { loadDialogRules } from './harness-rules';
 
 // Watchdog tick. Cheap; the real budget lives in args.maxWaitSeconds.
 const WATCHDOG_INTERVAL_MS = 1000;
@@ -74,6 +97,13 @@ const WATCHDOG_INTERVAL_MS = 1000;
 // unattended. Claude bounds its own Bash calls well under this; the ceiling
 // is for a call nothing else bounds, such as a hung MCP tool.
 const OPEN_TOOL_SILENCE_CEILING_MS = 60 * 60 * 1000;
+
+// Transcript silence after which the watchdog starts reading claude's live
+// token counter, and how often it reads it (see stream-progress.ts). Well under
+// the smallest real --max-wait, so a baseline and at least one comparison exist
+// before any budget runs out.
+const STREAM_SAMPLE_AFTER_MS = 20 * 1000;
+const STREAM_SAMPLE_INTERVAL_MS = 10 * 1000;
 
 // Interval between Enter re-submits while waiting for the first transcript
 // byte. send()'s initial burst all lands within ~3s; on agents that load
@@ -85,6 +115,16 @@ const OPEN_TOOL_SILENCE_CEILING_MS = 60 * 60 * 1000;
 const RESUBMIT_INTERVAL_MS = 8000;
 // Grace window after an `end_turn` to let trailing tool-result rows flush.
 const END_TURN_GRACE_MS = 600;
+// How long a finished turn is held open for a steer that was delivered but not yet
+// answered. A steer typed just as the turn ends becomes a fresh prompt, and claude
+// can take longer than END_TURN_GRACE_MS to log it: measured, the grace fired
+// 0.5s after delivery and quit the TUI with the user's message unanswered.
+const STEER_VERDICT_HOLD_MS = 5000;
+// How long finalize() waits for a steer that is mid-injection when the turn ends.
+// The driver aborts an injection at its next checkpoint once shutdown begins, so
+// this normally settles in well under a second; the cap only keeps a wedged PTY
+// from holding the exit open.
+const STEER_SETTLE_ON_FINALIZE_MS = 2000;
 // `/usage` panel paints synchronously but trickles bytes for several hundred ms.
 const STATUS_INITIAL_WAIT_MS = 1500;
 // Then debounce on no-new-lines for this long before declaring the panel done.
@@ -163,10 +203,15 @@ program
 	.allowUnknownOption(true)
 	.allowExcessArguments(true);
 
+// Invocations that are not turns (the capabilities probe, the steering relay),
+// recognized before commander answers `--version` and before parseArgs would
+// forward an unknown flag to claude.
+const earlyMode = parseMaestroPEarlyMode(process.argv.slice(2));
+
 // Commander handles --help/--version (prints and exits 0). For everything
 // else it returns and falls through to our own parseArgs walker - commander's
 // option schema doesn't know about claude's flag surface, so we re-parse.
-program.parse(process.argv);
+if (!earlyMode) program.parse(process.argv);
 
 function resolveConfigDir(): string {
 	const envDir = process.env.CLAUDE_CONFIG_DIR;
@@ -195,27 +240,6 @@ function resolveBinPath(): string {
 		return envBin;
 	}
 	return 'claude';
-}
-
-// Explicit opt-in to answer claude's folder-trust dialog with "Yes". Maestro's
-// usage sampler sets it for the empty probe folder it owns; a user can set it
-// for a folder they mean to trust. Trust persists in claude for that folder.
-function acceptsWorkspaceTrust(): boolean {
-	return process.env.MAESTRO_P_ACCEPT_WORKSPACE_TRUST === '1';
-}
-
-// What to tell the caller when claude's trust dialog defaulted to "No, exit"
-// (the home dir and the system temp dir, never-trusted folders). Without this
-// the TUI quit on the blind Enter and the only signal was `tui_exited`.
-function workspaceUntrustedHint(cwd: string): string {
-	return `maestro-p: claude has not been trusted to work in ${cwd}, and its folder-trust prompt defaults to "No, exit" there. Open claude in that folder once and choose "Yes, I trust this folder", or set MAESTRO_P_ACCEPT_WORKSPACE_TRUST=1 to have maestro-p accept it. Failing with workspace_untrusted.\n`;
-}
-
-// What to tell the caller when claude asked to add a directory maestro-p was
-// not given with --add-dir (see add-dir-prompt.ts). maestro-p answers that
-// dialog only for directories on its own command line.
-function addDirUntrustedHint(dir: string): string {
-	return `maestro-p: claude asked to add the directory ${dir}, which was not passed with --add-dir, and its prompt defaults to "No, exit". Pass it with --add-dir, or remove it from claude's additionalDirectories settings. Failing with add_dir_untrusted.\n`;
 }
 
 function waitForEvent(emitter: EventEmitter, event: string): Promise<void> {
@@ -340,14 +364,24 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		passThroughArgs.push('--session-id', freshSessionId);
 	}
 
+	// The dialogs this run answers: built-ins plus a handed-over pack (harness-rules.ts).
+	const dialogRules = loadDialogRules(binPath);
+	emitter.setHarnessRulesSerial(dialogRules.serial);
 	const childEnv = buildChildEnv();
+	// Steering has to READ the screen before it types (see TuiDriver.inject), and
+	// the check needs a replayed grid, which only the raw stream can produce - the
+	// ANSI-stripped rolling buffer cannot show the editor box's structure. Run mode
+	// otherwise leaves this off, so it is enabled exactly when a steering socket was
+	// named rather than unconditionally: the capture is bounded but not free.
+	const steeringEnabled = !!process.env[STEERING_SOCKET_ENV_VAR]?.trim();
 	const driver = new TuiDriver({
 		binPath,
 		args: withEnvApiKeyHelper(passThroughArgs, childEnv),
 		cwd,
 		env: childEnv,
-		acceptWorkspaceTrust: acceptsWorkspaceTrust(),
+		captureScreen: steeringEnabled,
 		readyTimeoutMs: args.readyTimeoutSeconds * 1000,
+		dialogRules: dialogRules.rules,
 	});
 
 	// A turn on API Usage Billing still completes, so nothing downstream would
@@ -359,6 +393,13 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		process.stderr.write(
 			`maestro-p: warning: ${diagnosis.reason} This turn is billed as per-token API credit, not plan quota.\n`
 		);
+	});
+
+	// When the driver carried a resumed conversation to the signed-in account (see
+	// findForkedSession), claude runs the turn in a copy, not the resumed transcript.
+	let accountSwitchAnsweredAt: number | null = null;
+	driver.on('account-switch-accepted', () => {
+		accountSwitchAnsweredAt ??= Date.now();
 	});
 
 	if (args.streamThinking) {
@@ -373,7 +414,13 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let rotatedTailer: JsonlTailer | null = null;
 	let resolvedSessionId: string = resumeSessionId ?? '';
 	let initEmitted = false;
+	// finalize() has BEGUN: nothing new may start (no steer, no second finalize).
 	let finalized = false;
+	// The one-shot result envelope is out, so nothing more may be written to stdout.
+	// Separate from `finalized` because finalize() can wait (see
+	// STEER_SETTLE_ON_FINALIZE_MS) between beginning and emitting, and the steers it
+	// waits on still have verdicts to report in that window.
+	let resultEmitted = false;
 	let watchdogTimer: NodeJS.Timeout | null = null;
 	let graceTimer: NodeJS.Timeout | null = null;
 	// Fires if no JSONL entry has arrived within firstByteTimeoutSeconds of the
@@ -389,6 +436,9 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	let firstEntrySeen = false;
 	// Set once the first prompt-echo row has been compared with what we typed.
 	let promptEchoChecked = false;
+	// That first prompt-echo row, so its replay from pendingEntries is not read
+	// as a steered message.
+	let promptEchoRow: unknown = null;
 	// Tool calls claude has issued and not yet answered; see the idle watchdog.
 	const openToolCalls = new OpenToolCalls();
 	const permissionsBypassed = skipsPermissionPrompts(passThroughArgs);
@@ -412,6 +462,77 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// the normal flow (tailer.start() / EOF-skip prevent racing), but keeps
 	// us robust against weird PTY timing.
 	const pendingEntries: unknown[] = [];
+
+	// Chat steering (see steering.ts). Injections delivered into the running turn
+	// and still waiting for the transcript to say what claude did with them, oldest
+	// first - the order matters, because a bare `dequeue` row carries no content and
+	// can only be attributed positionally.
+	const awaitingVerdict: Array<{ id: string; text: string }> = [];
+	let steeringServer: SteeringServer | null = null;
+	// onSteer calls still running. finalize() waits for these so a steer that was
+	// mid-injection when the turn ended still gets its `dropped` verdict on stdout
+	// before the result envelope, instead of a socket `delivered` and then silence.
+	const steersInFlight = new Set<Promise<unknown>>();
+
+	// Report a verdict on stdout. Silently dropped once the result has been
+	// emitted: the `result` envelope is one-shot and a verdict arriving after it
+	// describes a turn already reported, so emitting would throw and take the
+	// process down over an accessory.
+	const reportSteering = (frame: SteeringResultFrame): void => {
+		if (resultEmitted || !initEmitted) return;
+		emitter.emitSteering(frame);
+	};
+
+	// Resolve a delivered injection from a `queue-operation` row. Returns true when
+	// the row settled something, so the caller knows it was consumed.
+	const settleSteeringFromRow = (row: unknown): boolean => {
+		if (awaitingVerdict.length === 0) return false;
+		for (let i = 0; i < awaitingVerdict.length; i += 1) {
+			const pending = awaitingVerdict[i];
+			const classified = classifyQueueOperation(row, pending.text);
+			if (!classified) continue;
+			// A content-matched row names its own injection. A bare `dequeue` does
+			// not, so it is attributed to the OLDEST outstanding one - claude drains
+			// its queue in order, so position is the only evidence available, and
+			// guessing the newest would mislabel the common single-steer case whenever
+			// two are in flight.
+			if (!classified.matchedContent && i !== 0) continue;
+			awaitingVerdict.splice(i, 1);
+			reportSteering({ type: 'steering', id: pending.id, verdict: classified.verdict });
+			return true;
+		}
+		return false;
+	};
+
+	// Resolve a delivered injection from an ordinary `user` entry. A steer that
+	// lands after `end_turn` finds the editor idle, so claude takes it as a fresh
+	// prompt: no queue-operation rows at all, just the message and a follow-up turn
+	// (measured on claude 2.1.296). That is `queued`, not `dropped`.
+	const settleSteeringFromUserText = (text: string): void => {
+		const i = awaitingVerdict.findIndex((pending) => steeringTextMatches(text, pending.text));
+		if (i < 0) return;
+		const [pending] = awaitingVerdict.splice(i, 1);
+		reportSteering({ type: 'steering', id: pending.id, verdict: 'queued' });
+	};
+
+	// Delivery time of the newest steer still awaiting a verdict; see
+	// STEER_VERDICT_HOLD_MS.
+	let lastSteerDeliveredAt = 0;
+
+	// The end_turn grace, held open (bounded) while a delivered steer is still
+	// unanswered. The steer's own `user` entry clears the timer and its follow-up
+	// turn re-arms it, by which point nothing is outstanding.
+	const armEndTurnGrace = (): void => {
+		const onGrace = (): void => {
+			if (finalized) return;
+			if (awaitingVerdict.length > 0 && Date.now() - lastSteerDeliveredAt < STEER_VERDICT_HOLD_MS) {
+				graceTimer = setTimeout(onGrace, END_TURN_GRACE_MS);
+				return;
+			}
+			finalize({ isError: false, exitCode: 0 });
+		};
+		graceTimer = setTimeout(onGrace, END_TURN_GRACE_MS);
+	};
 
 	const cleanupTimers = (): void => {
 		if (watchdogTimer) {
@@ -438,6 +559,10 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	const markFirstEntrySeen = (): void => {
 		if (firstEntrySeen) return;
 		firstEntrySeen = true;
+		// The prompt is in, so send()'s remaining submit taps have nothing left to
+		// submit - and this is also the moment the steer gate opens, after which a
+		// stray tap would land inside a half-typed steer.
+		driver.cancelSubmitRetries();
 		if (firstByteTimer) {
 			clearTimeout(firstByteTimer);
 			firstByteTimer = null;
@@ -492,7 +617,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		}, RESUBMIT_INTERVAL_MS);
 	};
 
-	const finalize = (options: {
+	type FinalizeOptions = {
 		isError: boolean;
 		error?: string;
 		exitCode: number;
@@ -503,10 +628,56 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// The screen that explains a failure, read BEFORE finalize() quits the TUI
 		// (`/quit` repaints it). Carried on the result as `last_screen`.
 		screen?: string;
-	}): void => {
+	};
+
+	const finalize = (options: FinalizeOptions): void => {
 		if (finalized) return;
 		finalized = true;
+		// Stop steering first. No new steer may start, and one mid-injection stops
+		// before its Enter, so `/quit` can never be typed into the same composer as
+		// half a steer (see TuiDriver.beginShutdown). The server stops accepting
+		// connections; replies on the ones already open still go out.
+		driver.beginShutdown();
+		steeringServer?.close();
 		cleanupTimers();
+		if (steersInFlight.size === 0) {
+			completeFinalize(options);
+			return;
+		}
+		let capTimer: NodeJS.Timeout | null = null;
+		void Promise.race([
+			Promise.allSettled([...steersInFlight]),
+			new Promise<void>((resolve) => {
+				capTimer = setTimeout(resolve, STEER_SETTLE_ON_FINALIZE_MS);
+			}),
+		]).then(() => {
+			if (capTimer) clearTimeout(capTimer);
+			completeFinalize(options);
+		});
+	};
+
+	const completeFinalize = (options: FinalizeOptions): void => {
+		// Report every still-outstanding steer BEFORE the result envelope, after
+		// which reportSteering is closed. Silence here would be the worst outcome: the
+		// caller is holding these pending an answer, and never hearing back reads as
+		// delivered-and-fine.
+		//
+		// `dropped`, not `queued`: nothing was ever observed resolving these, and the
+		// run is ending regardless, so the text is gone and the caller has to re-send
+		// it. This is the uncommon path - a normally-parked steer resolves itself,
+		// because the dequeued message invalidates the end_turn grace and maestro-p
+		// lives to see it (see SteeringVerdict). What lands here is a run cut short:
+		// the TUI exited, a timeout fired, or the limit drain won the race.
+		for (const pending of awaitingVerdict) {
+			reportSteering({
+				type: 'steering',
+				id: pending.id,
+				verdict: 'dropped',
+				detail: 'the turn ended without claude absorbing this message, so it was not delivered',
+			});
+		}
+		awaitingVerdict.length = 0;
+		resultEmitted = true;
 		const exitCode = limitHit && !options.stopped ? 2 : options.exitCode;
 
 		const stopTailers = (): void => {
@@ -699,6 +870,17 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			}
 		}
 
+		// Steering bookkeeping. These rows are how claude reports what it did with
+		// input typed mid-turn, and they are the ONLY evidence for it - nothing on
+		// the screen distinguishes an absorbed steer from a parked one. They carry no
+		// `message`, so without this they would fall through to the ignore-unknown
+		// branch at the bottom. Never emitted onto the wire as transcript content:
+		// this is claude's own queue bookkeeping, not a turn the user sent.
+		if (e.type === 'queue-operation') {
+			settleSteeringFromRow(e);
+			return;
+		}
+
 		// Synthetic-model bookkeeping rows ("No response requested.") never
 		// reach the wire.
 		if (message && message.model === '<synthetic>') return;
@@ -739,19 +921,20 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				return;
 			}
 
-			if (message.stop_reason === 'end_turn') {
-				graceTimer = setTimeout(() => {
-					if (!finalized) {
-						finalize({ isError: false, exitCode: 0 });
-					}
-				}, END_TURN_GRACE_MS);
-			}
+			if (message.stop_reason === 'end_turn') armEndTurnGrace();
 			return;
 		}
 
 		if (e.type === 'user' && message) {
 			// A user entry after end_turn is typically a tool_result row;
 			// restart the grace so we don't truncate the turn mid-drain.
+			//
+			// Chat steering depends on this clear too, so do not narrow it to
+			// tool_result rows. When claude parks a steer rather than absorbing it, it
+			// drains the queue by writing the message as an ordinary `user` entry after
+			// `end_turn`; this is what keeps the process alive long enough to capture
+			// the follow-up turn instead of quitting the TUI with the user's words
+			// unanswered. See SteeringVerdict's note on `queued`.
 			if (graceTimer) {
 				clearTimeout(graceTimer);
 				graceTimer = null;
@@ -763,8 +946,14 @@ async function runMode(args: ParsedArgs): Promise<never> {
 				return;
 			}
 			// Otherwise it's the prompt echo claude logs on receipt. It is never
-			// re-emitted (see checkPromptEchoRow).
-			checkPromptEchoRow(e);
+			// re-emitted (see checkPromptEchoRow). Echoes after the first one are
+			// steered messages claude absorbed into the turn.
+			if (promptEchoChecked && e !== promptEchoRow) {
+				const later = promptEchoText(e);
+				if (later !== null) settleSteeringFromUserText(later);
+			} else {
+				checkPromptEchoRow(e);
+			}
 			return;
 		}
 
@@ -782,6 +971,7 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		const echo = promptEchoText(e);
 		if (echo === null) return;
 		promptEchoChecked = true;
+		promptEchoRow = e;
 		const mismatch = isPromptEchoVerifiable(prompt) ? checkPromptEcho(prompt, echo) : null;
 		if (mismatch) {
 			process.stderr.write(
@@ -876,7 +1066,8 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// first-byte timer before the init-gating buffer logic so a pre-init
 		// entry still counts as "first byte". A SessionStart hook row does not
 		// (claude writes it at boot), and neither does an unstamped bookkeeping
-		// row (it may be the previous claude's exit flush). See turn-start.ts.
+		// row: it may be the previous claude's exit flush, and on --resume those
+		// arrive while the TUI is still booting. See provesTurnStarted.
 		if (provesTurnStarted(entry, startMs)) markFirstEntrySeen();
 		if (!initEmitted) {
 			if (entry && typeof entry === 'object') {
@@ -938,6 +1129,100 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		);
 	};
 
+	// One steer, start to finish. See the server registration below.
+	const handleSteer = async (id: string, text: string): Promise<SteeringResultFrame> => {
+		// A turn that has not started cannot be steered, and typing into a
+		// not-yet-submitted prompt would CORRUPT it: the text would land in the
+		// same editor still holding the original prompt and be submitted as one
+		// merged message. The prompt-echo check would then fail the turn as
+		// `prompt_truncated`, which is a confusing way to report "you steered
+		// too early".
+		if (!firstEntrySeen) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail: 'the turn has not started yet, so there is nothing to steer',
+			};
+		}
+		if (finalized) {
+			return {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: 'not-running',
+				detail: 'the turn has already finished',
+			};
+		}
+		const outcome = await driver.inject(text);
+		if (outcome.submitted && resultEmitted) {
+			// Typed and submitted, but finalize() stopped waiting (its cap ran out)
+			// and the result is already out, so no verdict can follow on stdout.
+			// Say so here rather than claim a delivery nothing will ever settle.
+			return {
+				type: 'steering',
+				id,
+				verdict: 'dropped',
+				detail: 'the turn ended while this message was being submitted',
+			};
+		}
+		if (!outcome.submitted) {
+			const frame: SteeringResultFrame = {
+				type: 'steering',
+				id,
+				verdict: 'refused',
+				refusal: outcome.refusal,
+				detail: outcome.detail,
+			};
+			reportSteering(frame);
+			return frame;
+		}
+		// Delivered. What claude DOES with it is only knowable from the
+		// transcript, on a clock this reply cannot wait for (see
+		// SteeringVerdict), so the refinement is emitted on stdout later by
+		// settleSteeringFromRow.
+		// Match on what was TYPED: claude records the normalized text (tabs as
+		// spaces), so the raw request text never matches its own row.
+		awaitingVerdict.push({ id, text: outcome.typed ?? text });
+		lastSteerDeliveredAt = Date.now();
+		const frame: SteeringResultFrame = { type: 'steering', id, verdict: 'delivered' };
+		reportSteering(frame);
+		return frame;
+	};
+
+	// Chat steering: open the control channel only when the caller named a socket.
+	// Absent means this turn is not steerable, which is the default - a channel
+	// nobody asked for is an attack surface and a socket file to clean up.
+	const steeringSocketPath = steeringEnabled
+		? process.env[STEERING_SOCKET_ENV_VAR]?.trim()
+		: undefined;
+	const warnSteering = (message: string): void => {
+		process.stderr.write(`${message}\n`);
+	};
+	// A turn on an SSH remote is handed a home-relative path (the desktop does not
+	// know this host's home); its folder is made owner-only here.
+	if (steeringSocketPath && ensureSteeringSocketDir(steeringSocketPath, warnSteering)) {
+		const resolvedSteeringSocket = expandTilde(steeringSocketPath);
+		steeringServer = startSteeringServer({
+			socketPath: resolvedSteeringSocket,
+			onSteer: (id, text): Promise<SteeringResultFrame> => {
+				const handling = handleSteer(id, text);
+				steersInFlight.add(handling);
+				const forget = (): void => {
+					steersInFlight.delete(handling);
+				};
+				handling.then(forget, forget);
+				return handling;
+			},
+		});
+		// Each remote turn names a fresh socket, so a turn killed before its cleanup
+		// (a dropped connection) leaves one nothing else reclaims. Sweep those here.
+		if (steeringServer && steeringSocketPath.startsWith('~/')) {
+			sweepStaleSteeringSockets(path.dirname(resolvedSteeringSocket), resolvedSteeringSocket);
+		}
+	}
+
 	driver.on('limit-hit', markLimitHit);
 	driver.on('exit', () => {
 		if (finalized) return;
@@ -955,16 +1240,6 @@ async function runMode(args: ParsedArgs): Promise<never> {
 			exitCode: 1,
 			screen: driver.getFailureScreen(),
 		});
-	});
-	driver.on('workspace-untrusted', () => {
-		if (finalized) return;
-		process.stderr.write(workspaceUntrustedHint(cwd));
-		finalize({ isError: true, error: 'workspace_untrusted', exitCode: 7 });
-	});
-	driver.on('add-dir-untrusted', (dir: string) => {
-		if (finalized) return;
-		process.stderr.write(addDirUntrustedHint(dir));
-		finalize({ isError: true, error: 'add_dir_untrusted', exitCode: 10 });
 	});
 	driver.on('startup-dialog-blocked', (option: string) => {
 		if (finalized) return;
@@ -1009,6 +1284,10 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		onForce: (signal) => {
 			driver.kill('SIGKILL');
 			cleanupStreamJsonImages(tempImagePaths);
+			// close() is synchronous, so the socket file is gone before the exit. A
+			// leftover one is not just litter: the next run on this tab has to probe
+			// it before it can reclaim the path (see startSteeringServer).
+			steeringServer?.close();
 			process.exit(STOP_EXIT_CODES[signal]);
 		},
 	});
@@ -1050,18 +1329,52 @@ async function runMode(args: ParsedArgs): Promise<never> {
 		// Resume path: the JSONL already exists from the prior turn(s); tail
 		// from EOF so we don't replay history to stdout. The wait-for-ready
 		// step ensures the TUI is accepting input before we send our reply.
-		const jsonlPath = sessionTranscriptPath(configDir, cwd, resumeSessionId);
+		let sessionId = resumeSessionId;
+		let jsonlPath = sessionTranscriptPath(configDir, cwd, resumeSessionId);
 		tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
 		tailer.on('entry', handleEntry);
 		tailer.on('parse-error', handleParseError);
 		await tailer.start();
 		await waitForEvent(driver, 'ready');
 		if (finalized) return settled();
+		if (accountSwitchAnsweredAt !== null) {
+			// The copy is on disk by the time the editor shows ("Copied to ..."
+			// paints first), so this finds it at once; the timeout covers a slow disk.
+			const fork = await findForkedSession({
+				configDir,
+				cwd,
+				fromSessionId: resumeSessionId,
+				since: accountSwitchAnsweredAt,
+			});
+			if (finalized) return settled();
+			if (fork) {
+				const resumedId = resumeSessionId;
+				tailer.stop();
+				sessionId = fork.sessionId;
+				jsonlPath = fork.jsonlPath;
+				resolvedSessionId = fork.sessionId;
+				emitter.setCopiedFromSessionId(resumedId);
+				tailer = new JsonlTailer({ path: jsonlPath, skipExisting: true });
+				// A copied row still landing is history, not this turn's output.
+				tailer.on('entry', (entry: unknown) => {
+					if (!isForkedFromRow(entry, resumedId)) handleEntry(entry);
+				});
+				tailer.on('parse-error', handleParseError);
+				await tailer.start();
+				process.stderr.write(
+					`maestro-p: claude copied session ${resumedId} to ${fork.sessionId} for the signed-in account; following the copy.\n`
+				);
+			} else {
+				process.stderr.write(
+					`maestro-p: the account-switch dialog was answered but no copy of session ${resumeSessionId} appeared; still tailing it.\n`
+				);
+			}
+		}
 		resumedModel = lastModelAttachment(jsonlPath);
 		costBaseline = readLastClaudeCostState(jsonlPath) ?? null;
 		watchSubagents(jsonlPath);
-		armInit(resumeSessionId);
-		watchRotatedSession(resumeSessionId, Date.now());
+		armInit(sessionId);
+		watchRotatedSession(sessionId, Date.now());
 		// Await the whole paced prompt before the resubmit loop can press Enter.
 		await driver.send(prompt);
 		if (finalized) return settled();
@@ -1130,11 +1443,26 @@ async function runMode(args: ParsedArgs): Promise<never> {
 	// Watchdog: trips when no JSONL bytes have arrived for maxWaitSeconds.
 	// JsonlTailer seeds lastByteAt at start() time, so a fresh tailer with
 	// no data still gets the full window before timeout.
+	const streamProgress = new StreamProgress();
+	let lastStreamSampleAt = 0;
 	watchdogTimer = setInterval(() => {
 		if (finalized || !tailer) return;
+		const now = Date.now();
 		// A subagent writing its own transcript is the turn making progress too.
-		const lastByteAt = Math.max(tailer.getLastByteAt(), subagents?.getLastByteAt() ?? 0);
-		const idleMs = Date.now() - lastByteAt;
+		const transcriptAt = Math.max(tailer.getLastByteAt(), subagents?.getLastByteAt() ?? 0);
+		// So is a response still streaming into one long content block, which
+		// writes nothing to the transcript until it ends. Sampled from the screen
+		// only once the transcript has been quiet a while, and sparingly, since
+		// reading the screen replays the captured stream (see stream-progress.ts).
+		if (
+			now - transcriptAt >= STREAM_SAMPLE_AFTER_MS &&
+			now - lastStreamSampleAt >= STREAM_SAMPLE_INTERVAL_MS
+		) {
+			lastStreamSampleAt = now;
+			streamProgress.observe(parseStreamTokenCount(driver.getLiveScreen()), now);
+		}
+		const lastByteAt = Math.max(transcriptAt, streamProgress.getLastProgressAt());
+		const idleMs = now - lastByteAt;
 		if (idleMs > args.maxWaitSeconds * 1000) {
 			// A tool still running unattended (a long `npm test`, a subagent) is
 			// expected silence, not a stall, up to the ceiling (see open-tool-calls.ts).
@@ -1173,21 +1501,18 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 	const configDir = resolveConfigDir();
 	const binPath = resolveBinPath();
 
+	const dialogRules = loadDialogRules(binPath);
 	const childEnv = buildChildEnv();
 	const driver = new TuiDriver({
 		binPath,
 		args: args.passThroughArgs,
 		cwd,
 		env: childEnv,
+		dialogRules: dialogRules.rules,
 		// Parse the /usage panel from the full raw screen, not the `\n`-delimited
 		// 'line' events: heavier panels paint via cursor-addressing with no line
 		// feeds, so the 'line' stream is empty and the content would be lost.
 		captureScreen: true,
-		// Set by Maestro's usage sampler, which runs this from a dedicated folder
-		// it owns and keeps empty. In the home or temp dir claude's trust prompt
-		// defaults to "No, exit", so without this the probe cannot reach /usage.
-		// Never honored implicitly: trust persists for that folder.
-		acceptWorkspaceTrust: acceptsWorkspaceTrust(),
 	});
 
 	const lines: string[] = [];
@@ -1209,20 +1534,6 @@ async function statusMode(args: ParsedArgs): Promise<never> {
 	});
 
 	let statusFinalized = false;
-	driver.on('workspace-untrusted', () => {
-		if (statusFinalized) return;
-		statusFinalized = true;
-		process.stderr.write(workspaceUntrustedHint(cwd));
-		driver.kill('SIGTERM');
-		process.exit(1);
-	});
-	driver.on('add-dir-untrusted', (dir: string) => {
-		if (statusFinalized) return;
-		statusFinalized = true;
-		process.stderr.write(addDirUntrustedHint(dir));
-		driver.kill('SIGTERM');
-		process.exit(1);
-	});
 	driver.on('startup-dialog-blocked', (option: string) => {
 		if (statusFinalized) return;
 		statusFinalized = true;
@@ -1406,7 +1717,31 @@ for (const stream of [process.stdout, process.stderr]) {
 	});
 }
 
-main().catch((err) => {
+/** Answer an invocation that is not a turn. Resolves with the exit code. */
+async function runEarlyMode(mode: MaestroPEarlyMode): Promise<number> {
+	if (mode.kind === 'capabilities') {
+		process.stdout.write(formatVersionWithCapabilities(VERSION));
+		return 0;
+	}
+	if (mode.kind === 'usage-error') {
+		process.stderr.write(`maestro-p: ${mode.message}\n`);
+		return 2;
+	}
+	return runSteeringRelay({
+		socketSpec: mode.socketSpec,
+		stdinText: fs.readFileSync(0, 'utf-8'),
+		writeLine: (line) => {
+			process.stdout.write(`${line}\n`);
+		},
+	});
+}
+
+(earlyMode
+	? runEarlyMode(earlyMode).then((code) => {
+			process.exitCode = code;
+		})
+	: main()
+).catch((err) => {
 	const message = err instanceof Error ? err.message : String(err);
 	process.stderr.write(`maestro-p: ${message}\n`);
 	process.exit(1);

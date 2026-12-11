@@ -167,4 +167,31 @@ describe('provesTurnStarted', () => {
 			)
 		).toBe(false);
 	});
+
+	it('counts a stamped non-SessionStart hook row', () => {
+		expect(
+			provesTurnStarted(
+				{
+					type: 'attachment',
+					timestamp: '2026-11-27T16:59:12.000Z',
+					attachment: { type: 'hook_success', hookEvent: 'PreToolUse' },
+				},
+				runStartedAt
+			)
+		).toBe(true);
+	});
+
+	// The rows a resumed Pedsidian turn tailed while claude was still booting,
+	// before its SessionStart hook ran or its prompt was read (2026-11-27).
+	it('ignores the unstamped rows a --resume boot tails', () => {
+		for (const row of [
+			{ type: 'last-prompt', lastPrompt: 'earlier', sessionId: 's' },
+			{ type: 'tools-used', tools: ['Bash'], sessionId: 's' },
+			{ type: 'file-history-snapshot', messageId: 'm', snapshot: {} },
+			{ type: 'mode', mode: 'normal', sessionId: 's' },
+			{ type: 'permission-mode', permissionMode: 'default', sessionId: 's' },
+		]) {
+			expect(provesTurnStarted(row, runStartedAt)).toBe(false);
+		}
+	});
 });

@@ -1,47 +1,13 @@
 /**
  * @file add-dir-prompt.test.ts
- * @description Tests for src/maestro-p/add-dir-prompt.ts: which directories a
- * maestro-p command line grants, and which directory claude's add-dir dialog
- * names on a replayed screen.
+ * @description Tests for src/maestro-p/add-dir-prompt.ts: which directory
+ * claude's add-dir dialog names on a replayed screen, and telling the dialog
+ * apart from its wording quoted elsewhere.
  */
 
-import * as path from 'node:path';
 import { describe, expect, it } from 'vitest';
 
-import {
-	addDirPromptPaths,
-	grantedAddDirs,
-	isGrantedAddDir,
-	readAddDirDialog,
-} from '../../maestro-p/add-dir-prompt';
-
-const CWD = path.resolve('/work/project');
-const abs = (p: string) => path.resolve(CWD, p);
-
-describe('grantedAddDirs()', () => {
-	it('collects repeated, variadic, and `=` spellings', () => {
-		const granted = grantedAddDirs(
-			['--model', 'opus', '--add-dir', '/a', '/b', '--add-dir', '/c', '--add-dir=/d', '--verbose'],
-			CWD
-		);
-		for (const dir of ['/a', '/b', '/c', '/d']) expect(granted.has(abs(dir))).toBe(true);
-		expect(granted.has(abs('opus'))).toBe(false);
-	});
-
-	it('stops a variadic list at a short flag', () => {
-		const granted = grantedAddDirs(['--add-dir', '/a', '-c'], CWD);
-		expect(granted.has(abs('-c'))).toBe(false);
-		expect(granted.has(abs('/a'))).toBe(true);
-	});
-
-	it('resolves relative directories against cwd', () => {
-		expect(grantedAddDirs(['--add-dir', '../shared'], CWD).has(abs('../shared'))).toBe(true);
-	});
-
-	it('grants nothing without --add-dir', () => {
-		expect(grantedAddDirs(['--model', 'opus'], CWD).size).toBe(0);
-	});
-});
+import { addDirPromptPaths, readAddDirDialog } from '../../maestro-p/add-dir-prompt';
 
 describe('addDirPromptPaths()', () => {
 	const screen = (pathRows: string[]) =>
@@ -180,21 +146,5 @@ describe('readAddDirDialog()', () => {
 
 	it('returns none with no heading on screen', () => {
 		expect(readAddDirDialog(EDITOR.join('\n'))).toEqual({ kind: 'none' });
-	});
-});
-
-describe('isGrantedAddDir()', () => {
-	const granted = grantedAddDirs(['--add-dir', '/work/shared'], CWD);
-
-	it('matches a granted directory', () => {
-		expect(isGrantedAddDir(['/work/shared'], granted, CWD)).toBe(true);
-	});
-
-	it('refuses a sibling that only shares a prefix', () => {
-		expect(isGrantedAddDir(['/work/shared-evil'], granted, CWD)).toBe(false);
-	});
-
-	it('matches when either reading of a wrapped path is granted', () => {
-		expect(isGrantedAddDir(['/work/sha red', '/work/shared'], granted, CWD)).toBe(true);
 	});
 });

@@ -448,7 +448,14 @@ interface MaestroAPI {
 				| { behavior: 'allow'; updatedInput?: Record<string, unknown> }
 				| { behavior: 'deny'; message: string }
 		) => Promise<boolean>;
-		onSessionId: (callback: (sessionId: string, agentSessionId: string) => void) => () => void;
+		onSessionId: (
+			callback: (
+				sessionId: string,
+				agentSessionId: string,
+				/** The tab's resumed claude session, when `agentSessionId` is a copy of it. */
+				copiedFromSessionId?: string
+			) => void
+		) => () => void;
 		onSlashCommands: (callback: (sessionId: string, slashCommands: string[]) => void) => () => void;
 		onThinkingChunk: (callback: (sessionId: string, content: string) => void) => () => void;
 		onToolExecution: (

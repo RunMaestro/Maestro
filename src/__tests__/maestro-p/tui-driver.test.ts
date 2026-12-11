@@ -9,6 +9,8 @@
  * listener, without spawning a real PTY.
  */
 
+import fs from 'fs';
+import path from 'path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 // ── Mocks ──────────────────────────────────────────────────────────────────
@@ -73,8 +75,10 @@ vi.mock('../../shared/platformDetection', async (importOriginal) => ({
 import {
 	ADD_DIR_SETTLE_MS,
 	chunkPromptForPty,
+	DIALOG_ANSWER_TAP_QUIET_MS,
 	CLAUDE_PASTE_THRESHOLD_CHARS,
 	expandPromptTabs,
+	normalizeInjectedText,
 	MACOS_PTY_INPUT_QUEUE_BYTES,
 	PROMPT_CHUNK_DRAIN_TIMEOUT_MS,
 	PROMPT_CHUNK_INTERVAL_MS,
@@ -89,6 +93,9 @@ import {
 	READY_MAX_TAPS,
 	READY_TAP_INTERVAL_MS,
 	READY_TIMEOUT_MS,
+	RESUME_READY_MAX_WAIT_MS,
+	RESUME_READY_QUIET_MS,
+	resumesConversation,
 	selectedRefusalOption,
 	SEND_ENTER_DELAY_MS,
 	SUBMIT_ENTER_RETRIES,
@@ -98,6 +105,35 @@ import {
 	TRUST_REPAINT_WAIT_MS,
 	TuiDriver,
 } from '../../maestro-p/tui-driver';
+import {
+	BUILT_IN_HARNESS_RULES,
+	mergeHarnessRules,
+	parseHarnessRule,
+	type HarnessDialogRule,
+	type HarnessRuleWire,
+} from '../../shared/harness-rules';
+
+// claude 2.1.339's workspace-trust dialog as the PTY delivered it (a folder it
+// had not seen, "No, exit" highlighted). Only the folder path is renamed.
+const CLAUDE_2_1_339_TRUST_DIALOG =
+	'\x1b7\x1b[r\x1b8\x1b[?25h\x1b[?25l\x1b[?2004h\x1b[?2031h\x1b[?1004h\r\r\n' +
+	'\x1b[38;5;220m────────────────────────────────────────────────────────────────────────────────────────────────────────────────────────\x1b[39m\r\r\n' +
+	'\x1b[2G\x1b[38;5;220m\x1b[1mAccessing\x1b[12Gworkspace:\x1b[22m\x1b[39m\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2G\x1b[1m/Users/Shared/project\x1b[22m\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2GQuick\x1b[8Gsafety\x1b[15Gcheck:\x1b[22GIs\x1b[25Gthis\x1b[30Ga\x1b[32Gproject\x1b[40Gyou\x1b[44Gcreated\x1b[52Gor\x1b[55Gone\x1b[59Gyou\x1b[63Gtrust?\x1b[70G(Like\x1b[76Gyour\x1b[81Gown\x1b[85Gcode,\x1b[91Ga\x1b[93Gwell-known\x1b[104Gopen\x1b[109Gsource\r\r\n' +
+	"\x1b[2Gproject,\x1b[11Gor\x1b[14Gwork\x1b[19Gfrom\x1b[24Gyour\x1b[29Gteam).\x1b[36GIf\x1b[39Gnot,\x1b[44Gtake\x1b[49Ga\x1b[51Gmoment\x1b[58Gto\x1b[61Greview\x1b[68Gwhat's\x1b[75Gin\x1b[78Gthis\x1b[83Gfolder\x1b[90Gfirst.\r\r\n" +
+	'\r\r\n' +
+	"\x1b[2GClaude\x1b[9GCode'll\x1b[17Gbe\x1b[20Gable\x1b[25Gto\x1b[28Gread,\x1b[34Gedit,\x1b[40Gand\x1b[44Gexecute\x1b[52Gfiles\x1b[58Ghere.\r\r\n" +
+	'\r\r\n' +
+	'\x1b[2G\x1b]8;id=zaxmda;https://code.claude.com/docs/en/security\x07\x1b[38;5;246mSecurity guide\x1b[39m\x1b]8;;\x07\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2G\x1b[38;5;153m❯\x1b[4GNo,\x1b[8Gexit\x1b[39m\r\r\n' +
+	'\x1b[4GYes,\x1b[9GI\x1b[11Gtrust\x1b[17Gthis\x1b[22Gfolder\r\r\n' +
+	'\r\r\n' +
+	'\x1b[2G\x1b[38;5;246mEnter\x1b[8Gto\x1b[11Gconfirm\x1b[19G·\x1b[21GEsc\x1b[25Gto\x1b[28Gcancel\x1b[39m\r\r\n' +
+	'\x1b[1C\x1b[4A\x1b[>0q\x1b[?u\x1b]7501;?\x07\x1b[c';
 
 // ── Helpers ────────────────────────────────────────────────────────────────
 
@@ -121,6 +157,23 @@ async function makeDriver(): Promise<TuiDriver> {
 }
 
 // ── Tests ──────────────────────────────────────────────────────────────────
+
+// claude (Ink) repaints a frame by moving the cursor up to its top and erasing
+// each row before drawing it, so a repaint never leaves the old row's tail. A
+// fixture that overwrites a row with a bare `\r` leaves that tail behind
+// ("❯ Change loginCode"), which no real screen shows.
+function inkFrame(rows: string[]): string {
+	return `${rows.map((row) => `\x1b[2K${row}`).join('\r\n')}\r\n`;
+}
+function inkRepaint(rowsUp: number, rows: string[]): string {
+	return `\x1b[${rowsUp}A\r${inkFrame(rows)}`;
+}
+
+// The input editor box as claude draws it: full-width rules around the prompt.
+// A resumed run's `ready` waits for this box (steering-screen.ts reads a rule
+// only at 40+ cells, so a short rule is not an editor).
+const EDITOR_RULE = '─'.repeat(80);
+const EDITOR = `\r\n${EDITOR_RULE}\r\n❯ \r\n${EDITOR_RULE}\r\n`;
 
 describe('TuiDriver', () => {
 	beforeEach(() => {
@@ -255,25 +308,40 @@ describe('TuiDriver', () => {
 	});
 
 	describe("'trust-accepted' event (b')", () => {
-		it('auto-sends Enter and emits trust-accepted when the trust prompt arrives', async () => {
+		// Maestro always answers a directory-trust question "Yes". Where claude
+		// already highlights "Yes" the driver confirms it once the selection holds.
+		// The dialog is answered only once a settled screen shows it whole.
+		const ANSWER_MS = ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		it('confirms "Yes" and emits trust-accepted when the trust prompt arrives', async () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
-			// Claude TUI v2.1.143+ trust prompt - the ANSI-stripped form
-			// collapses cursor-positioning whitespace, so the highlighted
-			// option appears as `❯1.Yes,Itrustthisfolder` with no space.
+			// Claude TUI v2.1.143+ trust prompt with the spacing collapsed, as some
+			// paints arrive: `❯1.Yes,Itrustthisfolder` with no space.
 			feed(
 				'Accessingworkspace:\n\nQuicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n\n❯1.Yes,Itrustthisfolder\n2.No,exit\n'
 			);
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
 
-		it('matches the trust prompt even with the raw (un-collapsed) wording', async () => {
+		it('matches the trust prompt with the raw (un-collapsed) wording', async () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
+			feed('Quick safety check: Is this a project you created or one you trust?\n');
 			feed('❯ 1. Yes, I trust this folder\n  2. No, exit\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -286,8 +354,10 @@ describe('TuiDriver', () => {
 			// now would confirm whichever option the selector turns out to be on.
 			feed('Quick safety check: Is this a project you created or one you trust?\n');
 			feed('  1. Yes, I trust this folder\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(mockPtyProcess.write).not.toHaveBeenCalled();
 			feed('❯ 1. Yes, I trust this folder\n  2. No, exit\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('\r');
 		});
@@ -296,8 +366,9 @@ describe('TuiDriver', () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
+			feed('Quicksafetycheck:\n❯1.Yes,Itrustthisfolder\n');
 			feed('❯1.Yes,Itrustthisfolder\n');
-			feed('❯1.Yes,Itrustthisfolder\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
 			// Only one Enter written, even with the redraw.
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
@@ -309,21 +380,22 @@ describe('TuiDriver', () => {
 			driver.on('trust-accepted', trustHandler);
 			feed('Building trust between modules...\n');
 			feed('I trust the linter to catch this.\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).not.toHaveBeenCalled();
 		});
 
-		it('does NOT block the ready handshake - both can fire from one feed', async () => {
+		it('lets the ready handshake through once the trust prompt is answered', async () => {
 			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			const readyHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
 			driver.on('ready', readyHandler);
-			// Trust prompt followed (in the same rolling buffer window) by
-			// the real input indicator. Real captures often coalesce many
-			// redraws across short windows, so both regexes should match.
-			feed('❯1.Yes,Itrustthisfolder\n');
-			feed('\r❯ Try "edit <filepath>"\n');
+			feed('Quicksafetycheck:\n❯1.Yes,Itrustthisfolder\n');
+			vi.advanceTimersByTime(ANSWER_MS);
 			expect(trustHandler).toHaveBeenCalledTimes(1);
+			// The dialog's own `❯` did not count as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+			feed('\r❯ Try "edit <filepath>"\n');
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
 	});
@@ -385,9 +457,10 @@ describe('TuiDriver', () => {
 		});
 	});
 
-	describe('acceptWorkspaceTrust (usage probe folder)', () => {
-		// claude 2.1.26x defaults the trust prompt to "No, exit" in the temp dir and
-		// re-renders it shortly after painting, snapping a sent Down back to "No".
+	describe('trust prompt defaulting to "No, exit" (home and temp dirs)', () => {
+		// claude 2.1.26x defaults the trust prompt to "No, exit" in the home and
+		// temp dirs and re-renders it shortly after painting, snapping a sent Down
+		// back to "No". Maestro answers "Yes" there too, with no opt-in.
 		const PROMPT_ON_NO =
 			'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n❯No,exit\nYes,Itrustthisfolder\n';
 		const REPAINT_ON_YES = 'No, exit\r❯Yes, I trust this folder\r\n';
@@ -401,24 +474,14 @@ describe('TuiDriver', () => {
 			vi.useRealTimers();
 		});
 
-		async function makeTrustingDriver(): Promise<TuiDriver> {
-			const driver = new TuiDriver({
-				binPath: 'claude',
-				args: [],
-				cwd: '/tmp/maestro-claude-usage-probe',
-				env: {},
-				acceptWorkspaceTrust: true,
-			});
-			await driver.start();
-			return driver;
-		}
-
 		it('moves off "No, exit" and confirms "Yes" once the selection holds', async () => {
-			const driver = await makeTrustingDriver();
+			const driver = await makeDriver();
 			const trustHandler = vi.fn();
 			driver.on('trust-accepted', trustHandler);
 
 			feed(PROMPT_ON_NO);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
 
 			feed(REPAINT_ON_YES);
@@ -430,51 +493,104 @@ describe('TuiDriver', () => {
 		});
 
 		it('selects "Yes" again when a re-render snaps the selector back to "No"', async () => {
-			await makeTrustingDriver();
-			feed(PROMPT_ON_NO);
-			feed(REPAINT_ON_YES);
+			// The same dialog as real rows: its heading, then the two options read
+			// off the fixtures above, repainted whole the way claude does it.
+			const heading = PROMPT_ON_NO.split('\r')[0];
+			const [noRow, yesRow] = REPAINT_ON_NO.replace(/\r\n$/, '')
+				.split('\r')
+				.map((row) => row.replace(/^[❯ ]/, '').trim());
+			const frame = (onYes: boolean) => [
+				heading,
+				'',
+				onYes ? `  ${noRow}` : `❯ ${noRow}`,
+				onYes ? `❯ ${yesRow}` : `  ${yesRow}`,
+				'',
+				'Enter to confirm · Esc to exit',
+			];
+			const rows = frame(false).length;
+			await makeDriver();
+			feed(inkFrame(frame(false)));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed(inkRepaint(rows, frame(true)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS - 100);
 
-			feed(REPAINT_ON_NO);
+			feed(inkRepaint(rows, frame(false)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
-			// The pending Enter was cancelled: it would have confirmed "No, exit".
+			// The pending Enter was cancelled: it would have confirmed "No".
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
 
-			feed(REPAINT_ON_YES);
+			feed(inkRepaint(rows, frame(true)));
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
 		});
 
 		it('never presses Enter while the selector stays on "No", blind taps included', async () => {
-			await makeTrustingDriver();
+			await makeDriver();
 			feed(PROMPT_ON_NO);
 			// No repaint ever arrives: Downs retry up to the cap, and nothing confirms.
 			vi.advanceTimersByTime(
-				TRUST_REPAINT_WAIT_MS * (TRUST_MAX_DOWNS + 1) + READY_TAP_INTERVAL_MS * READY_MAX_TAPS
+				ADD_DIR_SETTLE_MS +
+					TRUST_REPAINT_WAIT_MS * (TRUST_MAX_DOWNS + 1) +
+					READY_TAP_INTERVAL_MS * READY_MAX_TAPS
 			);
 			expect(writes()).not.toContain('\r');
 			expect(writes().filter((key) => key === '\x1b[B')).toHaveLength(TRUST_MAX_DOWNS);
 		});
 
 		it("does not fire ready on the dialog's own ❯ selector", async () => {
-			const driver = await makeTrustingDriver();
+			const driver = await makeDriver();
 			const readyHandler = vi.fn();
 			driver.on('ready', readyHandler);
 
-			feed('Yes, I trust this folder\n❯ No, exit\n');
-			feed('❯ Yes, I trust this folder\n');
+			feed('Quick safety check:\n❯ No, exit\nYes, I trust this folder\n');
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed('No, exit\r❯ Yes, I trust this folder\r\n');
 			expect(readyHandler).not.toHaveBeenCalled();
 
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			feed('\r❯ Try "edit <filepath>"\n');
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 		});
+
+		it('answers "Yes" with "Yes" listed first and "No, exit" highlighted', async () => {
+			const driver = await makeDriver();
+			const trustHandler = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			feed(
+				'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n1.Yes,Itrustthisfolder\n❯2.No,exit\n'
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed('❯ 1. Yes, I trust this folder\r\n  2. No, exit\r\n');
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trustHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('answers the dialog exactly as claude 2.1.339 paints it', async () => {
+			// A raw capture: words placed by cursor moves, the cursor parked on the
+			// selector row afterward.
+			const driver = await makeDriver();
+			const trustHandler = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			feed(CLAUDE_2_1_339_TRUST_DIALOG);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			// claude repaints the two option rows from the selector row down.
+			feed(
+				'\r\x1b[2G \x1b[4GNo,\x1b[8Gexit\r\n\x1b[2G❯\x1b[4GYes,\x1b[9GI\x1b[11Gtrust\x1b[17Gthis\x1b[22Gfolder\r\n\x1b[1A'
+			);
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trustHandler).toHaveBeenCalledTimes(1);
+		});
 	});
 
-	describe('\'workspace-untrusted\' event (trust prompt on "No, exit", no opt-in)', () => {
-		// The home dir and the system temp dir: claude highlights "No, exit".
-		const PROMPT_ON_NO =
-			'Quicksafetycheck:Isthisaprojectyoucreatedoroneyoutrust?\n1.Yes,Itrustthisfolder\n❯2.No,exit\n';
+	describe('trust prompt wording quoted by a resumed conversation', () => {
+		// 2026-12-08: a tab whose conversation discussed auto-clicking "Yes, I
+		// trust this folder" failed every turn as ready_timeout. --resume repaints
+		// the conversation on the startup screen before the input editor, and the
+		// driver read the quote as the dialog and waited for its selector forever.
 		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
 
 		beforeEach(() => {
@@ -484,51 +600,84 @@ describe('TuiDriver', () => {
 			vi.useRealTimers();
 		});
 
-		it('emits workspace-untrusted instead of pressing Enter on "No, exit"', async () => {
-			const driver = await makeDriver();
-			const untrusted = vi.fn();
+		async function makeResumeDriver(): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			return driver;
+		}
+
+		it('starts a conversation that quotes the options in prose', async () => {
+			const driver = await makeResumeDriver();
 			const trustHandler = vi.fn();
-			driver.on('workspace-untrusted', untrusted);
+			const readyHandler = vi.fn();
+			const readyTimeout = vi.fn();
 			driver.on('trust-accepted', trustHandler);
-			feed(PROMPT_ON_NO);
-			expect(untrusted).toHaveBeenCalledTimes(1);
+			driver.on('ready', readyHandler);
+			driver.on('ready-timeout', readyTimeout);
+
+			feed(
+				'⏺ The dialog defaults to the first option, so we auto-click "Yes, I trust this folder":\r\n' +
+					'  ❯ 1. No, exit\r\n' +
+					'    2. Yes, I trust this folder\r\n'
+			);
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(readyTimeout).not.toHaveBeenCalled();
 			expect(trustHandler).not.toHaveBeenCalled();
 			expect(writes()).toEqual([]);
 		});
 
-		it('never presses Enter afterwards, and neither ready nor ready-timeout fires', async () => {
-			const driver = await makeDriver();
-			const untrusted = vi.fn();
+		it('starts a conversation that quotes the whole dialog, editor in a later chunk', async () => {
+			const driver = await makeResumeDriver();
+			const trustHandler = vi.fn();
 			const readyHandler = vi.fn();
-			const readyTimeout = vi.fn();
-			driver.on('workspace-untrusted', untrusted);
+			driver.on('trust-accepted', trustHandler);
 			driver.on('ready', readyHandler);
-			driver.on('ready-timeout', readyTimeout);
-			feed('Quick safety check\n  1. Yes, I trust this folder\n❯ 2. No, exit\n');
-			// A redraw of the same dialog is not a second event.
-			feed('❯ 2. No, exit\n');
+
+			feed(
+				'Quick safety check: Is this a project you created or one you trust?\r\n\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n'
+			);
+			// The editor lands inside the settle window, so the quote is never answered.
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
-			expect(untrusted).toHaveBeenCalledTimes(1);
-			// The dialog's own `❯ ` is not claude's input prompt.
-			expect(readyHandler).not.toHaveBeenCalled();
-			expect(readyTimeout).not.toHaveBeenCalled();
+
+			expect(trustHandler).not.toHaveBeenCalled();
+			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
 		});
 
-		it('is not raised when acceptWorkspaceTrust is set', async () => {
-			const driver = new TuiDriver({
-				binPath: 'claude',
-				args: [],
-				cwd: '/tmp',
-				env: {},
-				acceptWorkspaceTrust: true,
-			});
-			await driver.start();
-			const untrusted = vi.fn();
-			driver.on('workspace-untrusted', untrusted);
-			feed(PROMPT_ON_NO);
-			expect(untrusted).not.toHaveBeenCalled();
+		it('drops a selection whose dialog the editor proves was a quote', async () => {
+			// The quote held still past the settle window, so a selection began.
+			// Once the editor paints under it, the selection must not hold `ready`.
+			const driver = await makeResumeDriver();
+			const trustHandler = vi.fn();
+			const readyHandler = vi.fn();
+			const readyTimeout = vi.fn();
+			driver.on('trust-accepted', trustHandler);
+			driver.on('ready', readyHandler);
+			driver.on('ready-timeout', readyTimeout);
+
+			feed(
+				'Quick safety check: Is this a project you created or one you trust?\r\n\r\n❯ No, exit\r\n  Yes, I trust this folder\r\n'
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
+
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(readyTimeout).not.toHaveBeenCalled();
+			expect(trustHandler).not.toHaveBeenCalled();
+			expect(writes()).not.toContain('\r');
 		});
 	});
 
@@ -624,7 +773,7 @@ describe('TuiDriver', () => {
 		});
 	});
 
-	describe('add-dir prompt (claude 2.1.326+, one dialog per --add-dir directory)', () => {
+	describe('add-dir prompt (claude 2.1.326+, one dialog per added directory)', () => {
 		// As claude paints it: heading, blank, path, blank, body, "No, exit" selected.
 		const dialog = (dir: string) =>
 			`Adding a new directory:\r\n\r\n${dir}\r\n\r\nThis session hasn't worked here before. Is this a directory you created or one you trust?\r\n\r\n❯ No, exit\r\n  Yes, add it\r\n`;
@@ -644,7 +793,7 @@ describe('TuiDriver', () => {
 			return driver;
 		}
 
-		it('answers "Yes, add it" for each granted directory in turn', async () => {
+		it('answers "Yes, add it" for each directory in turn', async () => {
 			const driver = await makeAddDirDriver(['--add-dir', '/work/a', '--add-dir', '/work/b']);
 			const accepted = vi.fn();
 			const readyHandler = vi.fn();
@@ -686,26 +835,35 @@ describe('TuiDriver', () => {
 			);
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
 			expect(writes()).toEqual(['\x1b[B']);
-			feed('No, start without it\r❯ Yes, add it\r\n');
+			// Options and footer repainted in place, cursor up from below the footer.
+			feed(
+				inkRepaint(4, [
+					'  No, start without it',
+					'❯ Yes, add it',
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
 			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
 			expect(writes()).toEqual(['\x1b[B', '\r']);
 			expect(accepted).toHaveBeenCalledTimes(1);
 			expect(readyTimeout).not.toHaveBeenCalled();
 		});
 
-		it('refuses a directory it was not given, and never presses Enter on it', async () => {
+		it('also answers "Yes, add it" for a directory not passed with --add-dir', async () => {
+			// Maestro always answers a directory-trust question "Yes": a directory
+			// from a project's settings gets the same answer as an --add-dir one.
 			const driver = await makeAddDirDriver(['--add-dir', '/work/a']);
-			const untrusted = vi.fn();
-			const readyTimeout = vi.fn();
-			driver.on('add-dir-untrusted', untrusted);
-			driver.on('ready-timeout', readyTimeout);
+			const accepted = vi.fn();
+			driver.on('add-dir-accepted', accepted);
 
 			feed(dialog('/work/a-sibling'));
-			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
-			expect(untrusted).toHaveBeenCalledTimes(1);
-			expect(untrusted).toHaveBeenCalledWith('/work/a-sibling');
-			expect(readyTimeout).not.toHaveBeenCalled();
-			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(REPAINT_ON_YES);
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
 		});
 
 		it('reports the dialog as it was drawn when claude quits on it', async () => {
@@ -734,38 +892,572 @@ describe('TuiDriver', () => {
 			// turn as add_dir_untrusted, because --resume repaints the conversation on
 			// the startup screen before the input editor.
 			const driver = await makeAddDirDriver(['--resume', 'abc']);
-			const untrusted = vi.fn();
+			const accepted = vi.fn();
 			const readyHandler = vi.fn();
-			driver.on('add-dir-untrusted', untrusted);
+			driver.on('add-dir-accepted', accepted);
 			driver.on('ready', readyHandler);
 
 			feed(
 				'⏺ Today\'s error would have read "Adding a new directory: /work/sec590 … No, exit".\r\n'
 			);
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
-			expect(untrusted).not.toHaveBeenCalled();
+			expect(accepted).not.toHaveBeenCalled();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
 		});
 
 		it('starts a resumed conversation that quotes the whole dialog, editor in a later chunk', async () => {
 			const driver = await makeAddDirDriver(['--resume', 'abc']);
-			const untrusted = vi.fn();
+			const accepted = vi.fn();
 			const readyHandler = vi.fn();
-			driver.on('add-dir-untrusted', untrusted);
+			driver.on('add-dir-accepted', accepted);
 			driver.on('ready', readyHandler);
 
 			feed(dialog('/work/elsewhere'));
 			// The editor lands inside the settle window, so the quote is never answered.
 			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
-			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			feed(EDITOR);
 			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
 
-			expect(untrusted).not.toHaveBeenCalled();
+			expect(accepted).not.toHaveBeenCalled();
 			expect(readyHandler).toHaveBeenCalledTimes(1);
 			expect(writes()).toEqual([]);
+		});
+	});
+
+	describe('account-switch prompt (a resumed session started under another login)', () => {
+		// As claude paints it on --resume: "Exit Claude Code" selected by default.
+		const dialog = (email: string) =>
+			`This session belongs to another account\r\n\r\nStarted as    another account\r\nLogged in as  ${email}\r\n\r\n❯ Exit Claude Code\r\n  Change login\r\n  Copy to ${email} and continue\r\n\r\nEnter to confirm · Esc to exit\r\n`;
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeResumeDriver(): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			return driver;
+		}
+
+		it('moves past "Exit Claude Code" and "Change login" to "Copy to <email> and continue"', async () => {
+			const driver = await makeResumeDriver();
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			const blocked = vi.fn();
+			driver.on('account-switch-accepted', accepted);
+			driver.on('ready', readyHandler);
+			driver.on('startup-dialog-blocked', blocked);
+
+			feed(dialog('someone@example.com'));
+			// No blind Enter while the dialog waits: it would confirm "Exit Claude Code".
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 1);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(writes()).toEqual(['\x1b[B']);
+
+			// Options and footer repainted in place, cursor up from below the footer.
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(inkRepaint(5, [...options(1), '', 'Enter to confirm · Esc to exit']));
+			// "Change login" is not the answer either, so another Down and no Enter.
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+
+			feed(inkRepaint(5, [...options(2), '', 'Enter to confirm · Esc to exit']));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(blocked).not.toHaveBeenCalled();
+
+			// The dialog's own `❯` never read as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds the blind taps while the options are still painting', async () => {
+			await makeResumeDriver();
+			feed('This session belongs to another account\r\n\r\nStarted as    another account\r\n');
+			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			expect(writes()).toEqual([]);
+
+			feed(
+				'Logged in as  me@example.com\r\n\r\n❯ Exit Claude Code\r\n  Change login\r\n  Copy to me@example.com and continue\r\n'
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+		});
+
+		it('starts a resumed conversation that quotes the dialog without answering it', async () => {
+			const driver = await makeResumeDriver();
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('account-switch-accepted', accepted);
+			driver.on('ready', readyHandler);
+
+			feed(dialog('me@example.com'));
+			// The editor lands inside the settle window, so the quote is never answered.
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 50);
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(accepted).not.toHaveBeenCalled();
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+
+		it('starts a resumed conversation that quotes the heading mid-row', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed('⏺ claude said "This session belongs to another account" and quit.\r\n');
+			feed(EDITOR);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS * 2);
+
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+	});
+
+	describe('resumed run: `ready` waits for the input editor box', () => {
+		// 2026-12-10: --resume painted the conversation first, a past user message
+		// drew as "❯ old prompt", and `ready` fired on it before the account-switch
+		// dialog painted below. The runner typed the prompt and its Enter confirmed
+		// "Exit Claude Code", so the turn died as tui_exited.
+		const CONVERSATION = inkFrame([
+			'⏺ Earlier reply from the assistant.',
+			'',
+			'❯ old prompt',
+			'',
+			'⏺ Done.',
+			'',
+		]);
+		const footer = 'Enter to confirm · Esc to exit';
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeResumeDriver(args = ['--resume', 'abc']): Promise<TuiDriver> {
+			const driver = new TuiDriver({ binPath: 'claude', args, cwd: '/work', env: {} });
+			await driver.start();
+			return driver;
+		}
+
+		it('reads --resume, --resume=<id>, -r, --continue and -c as a resumed run', () => {
+			expect(resumesConversation(['--resume', 'abc'])).toBe(true);
+			expect(resumesConversation(['--resume=abc'])).toBe(true);
+			expect(resumesConversation(['-r', 'abc'])).toBe(true);
+			expect(resumesConversation(['--continue'])).toBe(true);
+			expect(resumesConversation(['-c'])).toBe(true);
+			expect(resumesConversation(['--add-dir', '/work/a', '--model', 'opus'])).toBe(false);
+		});
+
+		it('answers the account-switch dialog painted under a past "❯ old prompt" message', async () => {
+			const driver = await makeResumeDriver();
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			const blocked = vi.fn();
+			driver.on('account-switch-accepted', accepted);
+			driver.on('ready', readyHandler);
+			driver.on('startup-dialog-blocked', blocked);
+
+			feed(CONVERSATION);
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			// The old message's `❯ ` is not the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to me@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					'Started as    another account',
+					'Logged in as  me@example.com',
+					'',
+					...options(0),
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(5, [...options(1), '', footer]));
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B']);
+			feed(inkRepaint(5, [...options(2), '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			// Enter only once "Copy to <email> and continue" is highlighted.
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(blocked).not.toHaveBeenCalled();
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('answers the add-dir dialog painted under a past "❯ old prompt" message', async () => {
+			const driver = await makeResumeDriver(['--resume', 'abc', '--add-dir', '/work/a']);
+			const accepted = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('add-dir-accepted', accepted);
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			const options = (onYes: boolean) => [
+				onYes ? '  No, exit' : '❯ No, exit',
+				onYes ? '❯ Yes, add it' : '  Yes, add it',
+			];
+			feed(
+				inkFrame([
+					'Adding a new directory:',
+					'',
+					'/work/a',
+					'',
+					"This session hasn't worked here before. Is this a directory you created or one you trust?",
+					'',
+					...options(false),
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(4, [...options(true), '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(accepted).toHaveBeenCalledTimes(1);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('answers the workspace-trust dialog painted under a past "❯ old prompt" message', async () => {
+			const driver = await makeResumeDriver();
+			const trusted = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('trust-accepted', trusted);
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			const options = (onYes: boolean) => [
+				onYes ? '  No, exit' : '❯ No, exit',
+				onYes ? '❯ Yes, I trust this folder' : '  Yes, I trust this folder',
+			];
+			feed(
+				inkFrame([
+					'Quick safety check: Is this a project you created or one you trust?',
+					'',
+					...options(false),
+					'',
+					footer,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(4, [...options(true), '', footer]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(trusted).toHaveBeenCalledTimes(1);
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('fires ready once the editor paints under the conversation, after output pauses', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			feed(EDITOR);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS - 1);
+			expect(readyHandler).not.toHaveBeenCalled();
+			vi.advanceTimersByTime(1);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			expect(writes()).toEqual([]);
+		});
+
+		it('checks at least every RESUME_READY_MAX_WAIT_MS while output never pauses', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			feed(EDITOR);
+			// A row claude repaints in place, faster than the quiet window.
+			const step = RESUME_READY_QUIET_MS / 2;
+			for (let elapsed = 0; elapsed < RESUME_READY_MAX_WAIT_MS; elapsed += step) {
+				feed('\x1b[s\x1b[1;1H\x1b[2K⏺ Earlier reply from the assistant.\x1b[u');
+				vi.advanceTimersByTime(step);
+			}
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('never fires ready on a short rule that is not the editor box', async () => {
+			const driver = await makeResumeDriver();
+			const readyHandler = vi.fn();
+			driver.on('ready', readyHandler);
+
+			feed(CONVERSATION);
+			feed('\r\n────────\r\n❯ \r\n────────\r\n');
+			vi.advanceTimersByTime(RESUME_READY_MAX_WAIT_MS * 2);
+			expect(readyHandler).not.toHaveBeenCalled();
+		});
+	});
+
+	describe('harness rules (downloaded dialog rules, one answering path)', () => {
+		const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+		const packRule = (wire: HarnessRuleWire): HarnessDialogRule => {
+			const parsed = parseHarnessRule(wire, 'pack');
+			if (!('rule' in parsed)) throw new Error(parsed.skip.reason);
+			return parsed.rule;
+		};
+		const OPTION = String.raw`^[\s│]*(?:[›❯]\s*)?`;
+
+		beforeEach(() => {
+			vi.useFakeTimers();
+		});
+		afterEach(() => {
+			vi.useRealTimers();
+		});
+
+		async function makeRulesDriver(
+			dialogRules: readonly HarnessDialogRule[],
+			args: string[] = []
+		): Promise<TuiDriver> {
+			const driver = new TuiDriver({ binPath: 'claude', args, cwd: '/work', env: {}, dialogRules });
+			await driver.start();
+			return driver;
+		}
+
+		it('dismisses a downloaded dismiss-dialog rule with Esc and reports it answered', async () => {
+			const notice = packRule({
+				id: 'release-notice',
+				kind: 'dismiss-dialog',
+				heading: String.raw`^[\s│]*A new release notice`,
+				option: `${OPTION}(?:Got it|Show me)[\\s│]*$`,
+			});
+			const driver = await makeRulesDriver([...BUILT_IN_HARNESS_RULES, notice]);
+			const answered = vi.fn();
+			const readyHandler = vi.fn();
+			driver.on('dialog-answered', answered);
+			driver.on('ready', readyHandler);
+
+			feed(inkFrame(['A new release notice', '', '❯ Got it', '  Show me', '', 'Esc to exit']));
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS - 1);
+			expect(writes()).toEqual([]);
+			vi.advanceTimersByTime(1);
+			expect(writes()).toEqual(['\x1b']);
+			expect(answered).toHaveBeenCalledWith('release-notice');
+			// The dialog's own selector never reads as the input prompt.
+			expect(readyHandler).not.toHaveBeenCalled();
+		});
+
+		it('answers a built-in dialog with the downloaded rule that replaces it', async () => {
+			// A pack moves the account-switch answer to "Change login" for this
+			// Claude Code: the driver follows the pack, not the built-in target.
+			const replacer = packRule({
+				id: 'account-switch-v2',
+				kind: 'select-dialog',
+				replaces: 'account-switch',
+				heading: String.raw`^[\s│]*This session belongs to another account`,
+				option: `${OPTION}(?:Exit Claude Code|Change login|Copy to .+ and continue)[\\s│]*$`,
+				target: `${OPTION}Change login[\\s│]*$`,
+			});
+			const { rules } = mergeHarnessRules(BUILT_IN_HARNESS_RULES, [replacer], {
+				claudeVersion: '2.1.400',
+				maestroVersion: '1.1.4',
+			});
+			const driver = await makeRulesDriver(rules, ['--resume', 'abc']);
+			const legacy = vi.fn();
+			const answered = vi.fn();
+			driver.on('account-switch-accepted', legacy);
+			driver.on('dialog-answered', answered);
+
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					...options(0),
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B']);
+			feed(inkRepaint(5, [...options(1), '', 'Enter to confirm · Esc to exit']));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			// Confirmed on "Change login": no second Down toward the built-in target.
+			expect(writes()).toEqual(['\x1b[B', '\r']);
+			expect(answered).toHaveBeenCalledWith('account-switch-v2');
+			// Callers keyed on the built-in's event still hear it.
+			expect(legacy).toHaveBeenCalledTimes(1);
+		});
+
+		it('carries a resumed session to another account through both dialogs, with no blind Enter (A2b)', async () => {
+			// claude 2.1.341, as the publisher cycle's cross-account resume met it: the
+			// account-switch dialog, then a copy confirmation whose selector starts on
+			// "Go Back", then the editor with the conversation title written into its
+			// top border. A blind Enter 79 ms after the first answer used to land on
+			// "Go Back", and the labeled border kept `ready` from ever firing.
+			const source = JSON.parse(
+				fs.readFileSync(
+					path.join(__dirname, '../../../scripts/harness-rules/rules.source.json'),
+					'utf8'
+				)
+			) as { rules: HarnessRuleWire[] };
+			const copyConfirm = source.rules.find((r) => r.id === 'account-switch-copy-confirm');
+			if (!copyConfirm) throw new Error('rules.source.json lost account-switch-copy-confirm');
+			const { rules } = mergeHarnessRules(BUILT_IN_HARNESS_RULES, [packRule(copyConfirm)], {
+				claudeVersion: '2.1.341',
+				maestroVersion: '1.1.4',
+			});
+			const driver = await makeRulesDriver(rules, ['--resume', 'abc']);
+			const answered = vi.fn();
+			const readyHandler = vi.fn();
+			const blocked = vi.fn();
+			driver.on('dialog-answered', answered);
+			driver.on('ready', readyHandler);
+			driver.on('startup-dialog-blocked', blocked);
+
+			const switchOptions = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to me@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			const switchFooter = 'Enter to confirm · Esc to exit';
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					'Started as    another account',
+					'Logged in as  me@example.com',
+					'',
+					...switchOptions(0),
+					'',
+					switchFooter,
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			feed(inkRepaint(5, [...switchOptions(1), '', switchFooter]));
+			feed(inkRepaint(5, [...switchOptions(2), '', switchFooter]));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r']);
+			expect(answered).toHaveBeenLastCalledWith('account-switch');
+
+			const copyFooter = 'enter to confirm · esc to cancel';
+			feed(
+				inkRepaint(10, [
+					'Copy this session to me@example.com?',
+					'',
+					'The conversation is copied to the account you are signed in with.',
+					'',
+					'  Continue',
+					'❯ Go Back',
+					'',
+					copyFooter,
+					'',
+					'',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B']);
+			feed(inkRepaint(6, ['❯ Continue', '  Go Back', '', copyFooter, '', '']));
+			vi.advanceTimersByTime(TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(answered).toHaveBeenLastCalledWith('account-switch-copy-confirm');
+			expect(readyHandler).not.toHaveBeenCalled();
+
+			// The tap interval fires before claude paints the editor (the capture had
+			// a blind Enter 79 ms after "Continue"): nothing may be written.
+			vi.advanceTimersByTime(
+				READY_TAP_INTERVAL_MS - 2 * (ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS) + 50
+			);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+
+			const width = 120;
+			const label = ' An earlier prompt. (Branch 5) ';
+			const top = `${'─'.repeat(width - label.length - 1)}${label}─`;
+			feed(
+				inkRepaint(10, [
+					'∷ Copied to me@example.com. The original stays with the account that started it.',
+					'',
+					top,
+					'❯ ',
+					'─'.repeat(width),
+					'  [user:~/work]',
+					'  ⏵⏵ bypass permissions on (shift+tab to cycle)',
+					'',
+					'',
+					'',
+				])
+			);
+			vi.advanceTimersByTime(RESUME_READY_QUIET_MS);
+			expect(readyHandler).toHaveBeenCalledTimes(1);
+			vi.advanceTimersByTime(READY_TAP_INTERVAL_MS * READY_MAX_TAPS);
+			expect(writes()).toEqual(['\x1b[B', '\x1b[B', '\r', '\x1b[B', '\r']);
+			expect(blocked).not.toHaveBeenCalled();
+		});
+
+		it('emits dialog-answered with the built-in id when a built-in answers', async () => {
+			const driver = await makeRulesDriver(BUILT_IN_HARNESS_RULES, ['--resume', 'abc']);
+			const answered = vi.fn();
+			driver.on('dialog-answered', answered);
+			const options = (selected: number) =>
+				['Exit Claude Code', 'Change login', 'Copy to someone@example.com and continue'].map(
+					(option, i) => `${i === selected ? '❯' : ' '} ${option}`
+				);
+			feed(
+				inkFrame([
+					'This session belongs to another account',
+					'',
+					...options(2),
+					'',
+					'Enter to confirm · Esc to exit',
+				])
+			);
+			vi.advanceTimersByTime(ADD_DIR_SETTLE_MS + TRUST_CONFIRM_QUIET_MS);
+			expect(writes()).toEqual(['\r']);
+			expect(answered).toHaveBeenCalledWith('account-switch');
 		});
 	});
 
@@ -805,21 +1497,6 @@ describe('TuiDriver', () => {
 			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
 			expect(driver).toBeDefined();
-		});
-
-		it('counts the trust-regex fast-path Enter toward the tap budget', async () => {
-			await makeDriver();
-			// Trust prompt arrives immediately - fast-path writes Enter (tap 1/3).
-			feed('❯1.Yes,Itrustthisfolder\n');
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
-			// Interval still has 2 taps remaining if ready still doesn't match.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(2);
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(3);
-			// Total budget exhausted.
-			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
-			expect(mockPtyProcess.write).toHaveBeenCalledTimes(READY_MAX_TAPS);
 		});
 
 		it("emits 'ready-timeout' after READY_TIMEOUT_MS if ready never matches", async () => {
@@ -874,6 +1551,69 @@ describe('TuiDriver', () => {
 			triggerExit(0);
 			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS * 5);
 			expect(mockPtyProcess.write).toHaveBeenCalledTimes(1);
+		});
+
+		it('never taps blind on a resumed run: an unknown dialog ends as ready-timeout', async () => {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: ['--resume', 'abc'],
+				cwd: '/work',
+				env: {},
+			});
+			await driver.start();
+			const timeoutHandler = vi.fn();
+			driver.on('ready-timeout', timeoutHandler);
+			// A dialog no rule knows whose default does not refuse: on a fresh run the
+			// fallback would confirm it; on a resume it stays for the pack re-check.
+			feed(
+				inkFrame([
+					'Something new from Claude',
+					'',
+					'❯ 1. Proceed',
+					'  2. Later',
+					'',
+					'Enter to confirm · Esc to cancel',
+				])
+			);
+			await vi.advanceTimersByTimeAsync(READY_TIMEOUT_MS);
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+			expect(timeoutHandler).toHaveBeenCalledTimes(1);
+		});
+
+		it('holds the tap for DIALOG_ANSWER_TAP_QUIET_MS after a dialog answer on a fresh run', async () => {
+			const notice = parseHarnessRule(
+				{
+					id: 'release-notice',
+					kind: 'dismiss-dialog',
+					heading: String.raw`^[\s│]*A new release notice`,
+					option: String.raw`^[\s│]*(?:[›❯]\s*)?(?:Got it|Show me)[\s│]*$`,
+				},
+				'pack'
+			);
+			if (!('rule' in notice)) throw new Error(notice.skip.reason);
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: [],
+				cwd: '/work',
+				env: {},
+				dialogRules: [...BUILT_IN_HARNESS_RULES, notice.rule],
+			});
+			await driver.start();
+			const writes = () => mockPtyProcess.write.mock.calls.map((call) => call[0]);
+
+			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS - ADD_DIR_SETTLE_MS - 50);
+			feed(inkFrame(['A new release notice', '', '❯ Got it', '  Show me', '', 'Esc to exit']));
+			await vi.advanceTimersByTimeAsync(ADD_DIR_SETTLE_MS);
+			expect(writes()).toEqual(['\x1b']);
+			feed(inkRepaint(6, ['', '', '', '', '', '']));
+			// The first tick lands 50 ms after the answer: silent.
+			await vi.advanceTimersByTimeAsync(50);
+			expect(writes()).toEqual(['\x1b']);
+			// The next tick is past the quiet window, and ready still has not fired.
+			expect(READY_TAP_INTERVAL_MS + 50).toBeGreaterThanOrEqual(DIALOG_ANSWER_TAP_QUIET_MS);
+			await vi.advanceTimersByTimeAsync(READY_TAP_INTERVAL_MS);
+			expect(writes()).toEqual(['\x1b', '\r']);
+			expect(driver).toBeDefined();
 		});
 
 		it('keeps the tap window inside the ready-timeout (all taps fire before timeout)', async () => {
@@ -1067,6 +1807,25 @@ describe('TuiDriver', () => {
 		});
 	});
 
+	describe('normalizeInjectedText()', () => {
+		it('turns CRLF and lone CR into LF, then expands tabs', () => {
+			expect(normalizeInjectedText('a\r\nb\rc\td')).toBe('a\nb\nc    d');
+		});
+
+		it('leaves plain text untouched', () => {
+			expect(normalizeInjectedText('go left\nthen right')).toBe('go left\nthen right');
+		});
+
+		it('drops escape sequences and control keystrokes, keeping only newlines', () => {
+			// Each of these is a KEY to the TUI: ESC interrupts the running turn, DEL
+			// is Backspace, Ctrl+C quits, Ctrl+U clears the composer. A sequence goes
+			// whole, so no `[31m` debris is left once its ESC is removed.
+			expect(
+				normalizeInjectedText('a\u001b[31mred\u001b[0m\u0003\u007fb\u0015\nc\u001b\u0000\u009b')
+			).toBe('aredb\nc');
+		});
+	});
+
 	describe('expandPromptTabs()', () => {
 		it('replaces every tab with PROMPT_TAB_SPACES spaces, matching what claude does on paste', () => {
 			expect(PROMPT_TAB_SPACES).toBe(4);
@@ -1183,6 +1942,25 @@ describe('TuiDriver', () => {
 		// The point of drain-aware pacing: a chunk is held until claude has
 		// actually read the last one, so a slow editor render cannot let chunks
 		// pile up in the queue the way a fixed interval did.
+		it('cancelSubmitRetries() drops every submit tap that has not fired yet', async () => {
+			// The steer gate opens on the first transcript entry, about a second in,
+			// while the taps run to ~3s; a stray one would submit half a steer.
+			const driver = await makeDriver();
+			feed('❯ \n');
+			mockPtyProcess.write.mockClear();
+			const sending = driver.send('hello world');
+			await vi.advanceTimersByTimeAsync(PROMPT_SETTLE_QUIET_MS);
+			await sending;
+			await vi.advanceTimersByTimeAsync(SEND_ENTER_DELAY_MS);
+			expect(mockPtyProcess.write).toHaveBeenLastCalledWith('\r');
+			const before = mockPtyProcess.write.mock.calls.length;
+
+			driver.cancelSubmitRetries();
+			await vi.advanceTimersByTimeAsync(SUBMIT_ENTER_RETRIES * SUBMIT_ENTER_RETRY_INTERVAL_MS);
+
+			expect(mockPtyProcess.write).toHaveBeenCalledTimes(before);
+		});
+
 		it('holds the next chunk until claude paints, however long that takes', async () => {
 			const driver = await makeDriver();
 			feed('❯ \n');
@@ -1487,7 +2265,7 @@ describe('TuiDriver', () => {
 			expect(resolved).toBe(true);
 		});
 
-		it('signals instead of typing /quit onto a prompt that was never submitted', async () => {
+		it('terminates instead of typing /quit onto a prompt that was never submitted', async () => {
 			const driver = await makeDriver();
 			feed('❯ \n');
 			const sending = driver.send('summarize the session');
@@ -1496,19 +2274,20 @@ describe('TuiDriver', () => {
 			mockPtyProcess.write.mockClear();
 			const promise = driver.quit({ discardTypedInput: true });
 			// "/quit\r" would land after the parked prompt and submit both.
+			await vi.advanceTimersByTimeAsync(QUIT_GRACE_MS + QUIT_TERM_GRACE_MS);
+			await promise;
 			expect(mockPtyProcess.write).not.toHaveBeenCalledWith('/quit\r');
 			expect(mockPtyProcess.kill).toHaveBeenCalledWith('SIGTERM');
-			triggerExit(0);
-			await promise;
 		});
 
 		it('still types /quit when nothing was typed, even if asked to discard', async () => {
 			const driver = await makeDriver();
 			const promise = driver.quit({ discardTypedInput: true });
+			await vi.advanceTimersByTimeAsync(0);
 			expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r');
-			expect(mockPtyProcess.kill).not.toHaveBeenCalled();
 			triggerExit(0);
 			await promise;
+			expect(mockPtyProcess.kill).not.toHaveBeenCalled();
 		});
 
 		it('is a no-op when called before start()', async () => {
@@ -1598,6 +2377,397 @@ describe('TuiDriver', () => {
 			feed('\u001b[2J\u001b[H23% used');
 			expect(driver.getScreenCapture()).toContain('\u001b[2J');
 			expect(driver.getScreenCapture()).toContain('23% used');
+		});
+	});
+	// ── inject() / chat steering ───────────────────────────────────────────────
+	describe('inject (chat steering)', () => {
+		const RULE = '\u2500'.repeat(120);
+		// A screen with the input editor drawn. Steering types only when this is
+		// what the replayed grid shows.
+		const EDITOR_FRAME = `\u001b[2J\u001b[H${RULE}\r\n\u276f\r\n${RULE}\r\n`;
+		// A permission prompt. Note the editor box is gone, which is what the gate
+		// keys on.
+		const DIALOG_FRAME =
+			`\u001b[2J\u001b[H Do you want to create x.txt?\r\n \u276f 1. Yes\r\n   3. No\r\n` +
+			` Esc to cancel \u00b7 Tab to amend\r\n`;
+
+		// The global beforeEach only clears CALLS, not the implementation, so the echo
+		// simulator below would otherwise leak into every later test in the file.
+		afterEach(() => {
+			mockPtyProcess.write.mockImplementation(() => {});
+		});
+
+		/**
+		 * Make the mocked PTY behave like the real TUI for the one behaviour inject()
+		 * depends on: claude REPAINTS the composer with whatever has been typed. Without
+		 * an echo the injection correctly refuses with `echo-missing`, so a test that
+		 * expects a submit has to simulate the repaint.
+		 */
+		function simulateEditorEcho(): void {
+			let typed = '';
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r') return;
+				typed += chunk;
+				feed(`\u001b[2J\u001b[H${RULE}\r\n\u276f ${typed}\r\n${RULE}\r\n`);
+			});
+		}
+
+		async function makeSteerableDriver(): Promise<TuiDriver> {
+			const driver = new TuiDriver({
+				binPath: 'claude',
+				args: [],
+				cwd: '/tmp',
+				env: { HOME: '/home/test' },
+				captureScreen: true,
+			});
+			await driver.start();
+			return driver;
+		}
+
+		it('types the text and submits with exactly ONE Enter', async () => {
+			// The retry burst send() uses is safe on a cold start and dangerous here:
+			// mid-turn a dialog can be on screen and each extra tap is another chance
+			// to accept it.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			const outcome = await driver.inject('go left');
+
+			expect(outcome).toEqual({ submitted: true, typed: 'go left' });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes.filter((w) => w === '\r')).toHaveLength(1);
+			expect(writes.join('')).toContain('go left');
+		});
+
+		it('serializes concurrent injections so two steers never share one editor', async () => {
+			// Measured live: two steers sent together were typed back to back before
+			// either Enter, and claude received ONE merged message.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			const [first, second] = await Promise.all([
+				driver.inject('first steer'),
+				driver.inject('second steer'),
+			]);
+
+			expect(first.submitted).toBe(true);
+			expect(second.submitted).toBe(true);
+			// Ordering, not an exact list: earlier send() tests leave retry-Enter timers
+			// that can still tap the shared mock PTY.
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes.filter((w) => w !== '\r')).toEqual(['first steer', 'second steer']);
+			const firstAt = writes.indexOf('first steer');
+			const secondAt = writes.indexOf('second steer');
+			const firstEnterAt = writes.indexOf('\r', firstAt);
+			expect(firstEnterAt).toBeGreaterThan(firstAt);
+			expect(firstEnterAt).toBeLessThan(secondAt);
+		});
+
+		it('types normalized text: CR/CRLF become LF and tabs become spaces', async () => {
+			// A `\r` in the body is the Enter key and would submit half the message;
+			// a `\t` is the Tab key. Measured live: claude records a tab as four
+			// spaces, so `typed` is also what the verdict has to be matched against.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			const outcome = await driver.inject('line one\r\nline two\rcol1\tcol2');
+
+			expect(outcome).toEqual({ submitted: true, typed: 'line one\nline two\ncol1    col2' });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			// The only CR written is the single submitting Enter.
+			expect(writes.filter((w) => w.includes('\r'))).toEqual(['\r']);
+			expect(writes.join('')).not.toContain('\t');
+		});
+
+		it('refuses without typing anything when a dialog owns the keyboard', async () => {
+			// Measured consequence of getting this wrong: one Enter on a live
+			// permission prompt selected "1. Yes" and wrote the file, and the user's
+			// message never reached the transcript at all.
+			const driver = await makeSteerableDriver();
+			feed(DIALOG_FRAME);
+			mockPtyProcess.write.mockClear();
+
+			const outcome = await driver.inject('rename it instead');
+
+			expect(outcome.submitted).toBe(false);
+			expect(outcome.refusal).toBe('blocking-dialog');
+			expect(outcome.detail).toBe('a permission prompt');
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it('refuses an unknown screen with no editor box and no known dialog', async () => {
+			const driver = await makeSteerableDriver();
+			feed('\u001b[2J\u001b[H Something new entirely\r\n');
+			mockPtyProcess.write.mockClear();
+
+			const outcome = await driver.inject('anything');
+
+			expect(outcome.submitted).toBe(false);
+			expect(outcome.refusal).toBe('editor-unavailable');
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it('refuses without captureScreen rather than typing blind', async () => {
+			const driver = new TuiDriver({ binPath: 'claude', args: [], cwd: '/tmp', env: {} });
+			await driver.start();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+
+			const outcome = await driver.inject('go left');
+
+			expect(outcome.submitted).toBe(false);
+			expect(outcome.refusal).toBe('editor-unavailable');
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it('refuses after the PTY has exited', async () => {
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			triggerExit(0);
+			mockPtyProcess.write.mockClear();
+
+			const outcome = await driver.inject('go left');
+
+			expect(outcome).toEqual({ submitted: false, refusal: 'tui-exited' });
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it('does NOT wait for a quiet screen', async () => {
+			// send() waits for PROMPT_SETTLE_QUIET_MS of silence, which mid-response
+			// never arrives - it would burn the full PROMPT_SETTLE_MAX_MS and then type
+			// anyway. Constant output here would hang that path.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			simulateEditorEcho();
+			const noisy = setInterval(() => feed('\u001b[K'), 5);
+			try {
+				const started = Date.now();
+				const outcome = await driver.inject('go left');
+				expect(outcome.submitted).toBe(true);
+				expect(Date.now() - started).toBeLessThan(PROMPT_SETTLE_MAX_MS);
+			} finally {
+				clearInterval(noisy);
+			}
+		});
+
+		it('refuses at the Enter when a dialog replaced the editor mid-type, even with the text in scrollback', async () => {
+			// The gate passed, then a permission prompt opened while the steer was
+			// being typed. The transcript above it already quotes the steer, so a
+			// whole-screen echo search "finds" it - and the Enter would select
+			// "1. Yes".
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r') return;
+				feed(`\u001b[2J\u001b[H\u276f yes go ahead\r\n${DIALOG_FRAME.slice(7)}`);
+			});
+
+			const outcome = await driver.inject('yes go ahead');
+
+			expect(outcome.submitted).toBe(false);
+			expect(outcome.refusal).toBe('blocking-dialog');
+		});
+
+		it('looks for the echo INSIDE the editor box, not anywhere on screen', async () => {
+			// A short steer is usually in the transcript already. If the editor box
+			// itself stayed empty, the keystrokes went somewhere else.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r') return;
+				feed(
+					`\u001b[2J\u001b[H\u276f stop\r\n\u23fa Stopping.\r\n${RULE}\r\n\u276f\r\n${RULE}\r\n`
+				);
+			});
+
+			const outcome = await driver.inject('stop');
+
+			// Refused means no Enter was pressed: inject() only reports a submit after
+			// writing it. (The shared mock PTY also collects stray taps from other
+			// tests' drivers, so a raw '\r' count would be noise.)
+			expect(outcome).toMatchObject({ submitted: false, refusal: 'echo-missing' });
+		});
+
+		it('clears an earlier refused steer from the editor before typing the next one', async () => {
+			// A refusal after typing leaves the text in the editor; typing behind it
+			// would submit both as one message.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			let editor = '';
+			let echo = false;
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r') return;
+				if (chunk.startsWith('\u0015')) editor = '';
+				else editor += chunk;
+				feed(`\u001b[2J\u001b[H${RULE}\r\n\u276f ${echo ? editor : ''}\r\n${RULE}\r\n`);
+			});
+
+			const first = await driver.inject('go left');
+			expect(first).toMatchObject({ submitted: false, refusal: 'echo-missing' });
+
+			echo = true;
+			const second = await driver.inject('go right');
+
+			expect(second).toEqual({ submitted: true, typed: 'go right' });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			const clearAt = writes.findIndex((w) => w.startsWith('\u0015'));
+			const typeAt = writes.findIndex((w) => w.includes('go right'));
+			expect(clearAt).toBeGreaterThan(-1);
+			expect(clearAt).toBeLessThan(typeAt);
+		});
+
+		it('submits a multi-line steer that grows the editor box', async () => {
+			// The pre-Enter check re-requires the box, and a steer with a newline makes
+			// it taller than one row. A one-row-only box check would refuse every one.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			const outcome = await driver.inject('first do this\nthen do that');
+
+			expect(outcome).toEqual({ submitted: true, typed: 'first do this\nthen do that' });
+		});
+
+		it('never types an escape or control key, and reports what it did type', async () => {
+			// ESC mid-turn interrupts claude. The typed text is also what the verdict
+			// is matched against, so it must be the cleaned text.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+
+			const outcome = await driver.inject('go\u001b[A left\u001b');
+
+			expect(outcome).toEqual({ submitted: true, typed: 'go left' });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes.join('')).not.toContain('\u001b');
+		});
+
+		it('refuses a steer with nothing printable left, without typing or pressing Enter', async () => {
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+
+			const outcome = await driver.inject('\u001b[A\u0003 ');
+
+			expect(outcome).toMatchObject({ submitted: false, refusal: 'echo-missing' });
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it("cancels send()'s pending submit taps before typing", async () => {
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			const cancel = vi.spyOn(driver, 'cancelSubmitRetries');
+			simulateEditorEcho();
+
+			await driver.inject('go left');
+
+			expect(cancel).toHaveBeenCalled();
+		});
+
+		it('refuses as not-running once shutdown has begun, without typing', async () => {
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			driver.beginShutdown();
+
+			const outcome = await driver.inject('go left');
+
+			expect(outcome).toMatchObject({ submitted: false, refusal: 'not-running' });
+			expect(mockPtyProcess.write).not.toHaveBeenCalled();
+		});
+
+		it('quit() stops an in-flight steer before its Enter and clears it before typing /quit', async () => {
+			// Without this, `/quit\r` is appended to the half-typed steer and claude
+			// receives "<steer>/quit" as one message.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			let typed = '';
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r' || chunk === '/quit\r') return;
+				typed = chunk.startsWith('\u0015') ? '' : typed + chunk;
+				feed(`\u001b[2J\u001b[H${RULE}\r\n\u276f ${typed}\r\n${RULE}\r\n`);
+			});
+
+			const steering = driver.inject('b'.repeat(PROMPT_CHUNK_MAX_BYTES * 4));
+			// Quit once the steer is partway in, which is the race being fixed.
+			await vi.waitFor(() => expect(typed.length).toBeGreaterThan(0));
+			const quitting = driver.quit();
+			const outcome = await steering;
+			await vi.waitFor(() => expect(mockPtyProcess.write).toHaveBeenCalledWith('/quit\r'));
+			triggerExit(0);
+			await quitting;
+
+			expect(outcome).toMatchObject({ submitted: false, refusal: 'not-running' });
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			const clearAt = writes.findIndex((w) => w.startsWith('\u0015'));
+			const quitAt = writes.indexOf('/quit\r');
+			expect(clearAt).toBeGreaterThanOrEqual(0);
+			expect(quitAt).toBeGreaterThan(clearAt);
+		});
+
+		it('quit() terminates instead of typing /quit when an unsent steer will not clear', async () => {
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			// An editor that ignores Ctrl+U: the steer stays on screen.
+			let typed = '';
+			mockPtyProcess.write.mockImplementation((chunk: string) => {
+				if (chunk === '\r' || chunk.startsWith('\u0015')) return;
+				typed += chunk;
+				feed(`\u001b[2J\u001b[H${RULE}\r\n\u276f ${typed}\r\n${RULE}\r\n`);
+			});
+
+			const steering = driver.inject('c'.repeat(PROMPT_CHUNK_MAX_BYTES * 4));
+			await vi.waitFor(() => expect(typed.length).toBeGreaterThan(0));
+			const quitting = driver.quit();
+			await steering;
+			await vi.waitFor(() => {
+				expect(mockPtyProcess.write.mock.calls.some((c) => String(c[0]).startsWith('\u0015'))).toBe(
+					true
+				);
+			});
+			// Give the clear time to be read back and the /quit decision to be made.
+			await new Promise((resolve) => setTimeout(resolve, 600));
+			triggerExit(0);
+			await quitting;
+
+			const writes = mockPtyProcess.write.mock.calls.map((c) => c[0] as string);
+			expect(writes).not.toContain('/quit\r');
+		});
+
+		it('types a multi-KB steer in paced chunks, never one write', async () => {
+			// Not a startup concern: a macOS PTY holds 1,022 unread bytes and claude
+			// discards what is queued at a flush, so a single large write loses whole
+			// queues whenever it happens.
+			const driver = await makeSteerableDriver();
+			feed(EDITOR_FRAME);
+			mockPtyProcess.write.mockClear();
+			simulateEditorEcho();
+			const long = 'a'.repeat(3000);
+
+			const outcome = await driver.inject(long);
+
+			expect(outcome.submitted).toBe(true);
+			const bodyWrites = mockPtyProcess.write.mock.calls
+				.map((c) => c[0] as string)
+				.filter((w) => w !== '\r');
+			expect(bodyWrites.length).toBeGreaterThan(1);
+			for (const w of bodyWrites) {
+				expect(Buffer.byteLength(w, 'utf8')).toBeLessThanOrEqual(PROMPT_CHUNK_MAX_BYTES);
+			}
+			expect(bodyWrites.join('')).toBe(long);
 		});
 	});
 });

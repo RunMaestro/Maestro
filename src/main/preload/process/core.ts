@@ -295,9 +295,19 @@ export function createProcessCoreApi() {
 		/**
 		 * Subscribe to agent session ID events
 		 */
-		onSessionId: (callback: (sessionId: string, agentSessionId: string) => void): (() => void) => {
-			const handler = (_: unknown, sessionId: string, agentSessionId: string) =>
-				callback(sessionId, agentSessionId);
+		onSessionId: (
+			callback: (sessionId: string, agentSessionId: string, copiedFromSessionId?: string) => void
+		): (() => void) => {
+			const handler = (
+				_: unknown,
+				sessionId: string,
+				agentSessionId: string,
+				copiedFromSessionId?: string
+			) => {
+				if (typeof copiedFromSessionId === 'string' && copiedFromSessionId)
+					callback(sessionId, agentSessionId, copiedFromSessionId);
+				else callback(sessionId, agentSessionId);
+			};
 			ipcRenderer.on('process:session-id', handler);
 			return () => ipcRenderer.removeListener('process:session-id', handler);
 		},

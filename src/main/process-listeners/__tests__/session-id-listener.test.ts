@@ -37,6 +37,7 @@ describe('Session ID Listener', () => {
 		eventHandlers = new Map();
 
 		mockProcessManager = {
+			get: vi.fn().mockReturnValue(undefined),
 			on: vi.fn((event: string, handler: (...args: unknown[]) => void) => {
 				eventHandlers.set(event, handler);
 			}),
@@ -238,6 +239,22 @@ describe('Session ID Listener', () => {
 				'process:session-id',
 				'group-chat-test-chat-123-participant-TestAgent-abc123',
 				'agent-session-xyz'
+			);
+		});
+		it('forwards the resumed id a claude account-switch copy came from', () => {
+			vi.mocked(mockProcessManager.get).mockReturnValue({
+				sessionCopiedFrom: 'resumed-session',
+			} as never);
+			setupListener();
+			const handler = eventHandlers.get('session-id');
+
+			handler?.('regular-session-123', 'copy-session');
+
+			expect(mockDeps.safeSend).toHaveBeenCalledWith(
+				'process:session-id',
+				'regular-session-123',
+				'copy-session',
+				'resumed-session'
 			);
 		});
 	});

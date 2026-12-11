@@ -31,7 +31,7 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 	const ownedGate = useOwnedSessionGate();
 	useEffect(() => {
 		const unsubscribe = window.maestro.process.onSessionId(
-			async (sessionId: string, agentSessionId: string) => {
+			async (sessionId: string, agentSessionId: string, copiedFromSessionId?: string) => {
 				// Window scoping: ignore agents this window doesn't own (broadcast events).
 				if (!ownedGate.current?.(sessionId)) return;
 				if (isBatchSession(sessionId)) return;
@@ -118,6 +118,30 @@ export function useAgentSessionIdListener(deps: UseAgentSessionIdListenerDeps): 
 						}
 
 						if (targetTab.agentSessionId && targetTab.agentSessionId !== agentSessionId) {
+							// The one claude id change that IS a conversation: maestro-p followed
+							// the copy claude made of this tab's session when the agent's account
+							// changed (the account-switch dialog on resume). The copy has a
+							// transcript and holds the turn just run; keeping the old id would
+							// replay the dialog, and drop this turn, on every later turn.
+							if (isClaudeCode && copiedFromSessionId === targetTab.agentSessionId) {
+								logger.info(
+									'[onSessionId] Claude copied the session to the agent account',
+									undefined,
+									{
+										from: targetTab.agentSessionId.substring(0, 8),
+										to: agentSessionId.substring(0, 8),
+										tabId: targetTab.id,
+									}
+								);
+								return {
+									...s,
+									aiTabs: s.aiTabs.map((tab) =>
+										tab.id === targetTab.id
+											? { ...tab, agentSessionId, awaitingSessionId: false }
+											: tab
+									),
+								};
+							}
 							if (isClaudeCode) {
 								const updatedAiTabs = s.aiTabs.map((tab) => {
 									if (tab.id !== targetTab.id) return tab;
