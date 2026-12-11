@@ -1087,6 +1087,22 @@ describe('useSessionCrud', () => {
 			expect(data?.session?.id).toBe('sess-del');
 		});
 
+		it('explains how to remove a station instead of opening the agent removal dialog', () => {
+			const session = createSession({
+				id: 'station-row',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+			});
+			useSessionStore.setState({ sessions: [session] });
+			const { result } = renderHook(() => useSessionCrud(createDeps()));
+
+			act(() => result.current.deleteSession(session.id));
+
+			expect(useModalStore.getState().isOpen('deleteAgent')).toBe(false);
+			expect(notifyToast).toHaveBeenCalledWith(
+				expect.objectContaining({ message: expect.stringContaining('Unlink Station') })
+			);
+		});
+
 		it('does nothing when session not found', () => {
 			useSessionStore.setState({ sessions: [] });
 

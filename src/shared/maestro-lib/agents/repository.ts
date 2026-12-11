@@ -71,11 +71,12 @@ import type {
 	SessionsDocument,
 } from '../store/records';
 import { agentsOf, groupsOf, optionalArrayShape, visibleAiTabsOf } from '../store/read-stores';
+import { getTabDisplayName } from '../store/tab-display';
 import type { LogEntryRecord } from '../store/transcript';
 import type { SteerBubbleState } from '../../chatSteering';
 import { archiveClosedTab, closedTabsFile, readClosedTabs, takeClosedTab } from './closed-tabs';
-import type { ClosedTabSummary } from '../../closedTabCommands';
-import { getTabDisplayName } from '../store/tab-display';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
+import { matchesNativeSessionBinding } from './providerSwap';
 import {
 	activeAgentAfterRemoval,
 	addTabRecord,
@@ -224,7 +225,7 @@ export interface AgentRepository {
 	/** Reopen one archived tab in the background: the newest, or the one closed as `tabId`. */
 	reopenClosedTab(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>>;
 	starTab(agentId: string, tabId: string, starred: boolean): Promise<ClientResult<void>>;
 	updateTab(agentId: string, tabId: string, patch: TabPatch): Promise<ClientResult<void>>;
@@ -1342,6 +1343,9 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 				tabId: entry.tab.id,
 				closedAt: entry.closedAt,
 				...(entry.tab.agentSessionId ? { agentSessionId: entry.tab.agentSessionId } : {}),
+				...(entry.tab.nativeSessionBinding?.state === 'bound'
+					? { nativeSessionBinding: entry.tab.nativeSessionBinding }
+					: {}),
 			})),
 		};
 	}
@@ -1353,7 +1357,7 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 	 */
 	function reopenClosedTab(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
 		return run(method, async () => {
@@ -1366,6 +1370,22 @@ export function createAgentRepository(options: AgentRepositoryOptions): AgentRep
 			);
 			if (!taken) {
 				return failure(method, 'not-found', 'There is no closed tab to reopen.');
+			}
+			const expected = target.expectedNativeSessionBinding;
+			if (
+				expected &&
+				(expected.state !== 'bound' ||
+					!target.tabId ||
+					agent.toolType !== expected.provider ||
+					(taken.closed.toolType !== undefined && taken.closed.toolType !== expected.provider) ||
+					taken.closed.tab.agentSessionId !== expected.nativeSessionId ||
+					!matchesNativeSessionBinding(taken.closed.tab.nativeSessionBinding, expected))
+			) {
+				return failure(
+					method,
+					'rejected',
+					'The retained conversation no longer matches its History entry.'
+				);
 			}
 			const outcome = reopenTabRecord(agent, taken.closed, ctx);
 			const value = {

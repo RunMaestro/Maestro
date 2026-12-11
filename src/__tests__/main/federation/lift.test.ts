@@ -239,6 +239,36 @@ describe('returnAgentFromDesktop', () => {
 		expect(release).toHaveBeenCalledTimes(1);
 	});
 
+	it.each([undefined, 'remote-1'])(
+		'returns from the Federation owner after the SSH fallback was edited (binding %s)',
+		async (hostRemoteId) => {
+			const client = hostClient();
+			const connectHost = vi.fn().mockResolvedValue({
+				peer: 'build-box',
+				client,
+				release: vi.fn().mockResolvedValue(undefined),
+			});
+			const { deps } = depsWith({
+				readAgents: () => [
+					sshAgent({
+						liftedTo: { peer: 'build-box', agentId: 'host-1', at: NOW, hostRemoteId },
+						sessionSshRemoteConfig: { enabled: true, remoteId: 'edited-fallback' },
+					}),
+				],
+				readRemotes: () => [
+					{ ...remote, name: hostRemoteId ? 'renamed' : 'build-box' },
+					{ ...remote, id: 'edited-fallback', name: hostRemoteId ? 'build-box' : 'fallback' },
+				],
+				service: () => null,
+				connectHost,
+				restore: vi.fn().mockResolvedValue(undefined),
+			});
+			const result = await returnAgentFromDesktop('agent-1', {}, deps);
+			expect(result).toMatchObject({ ok: true, result: { hostCopyRemoved: true } });
+			expect(connectHost).toHaveBeenCalledExactlyOnceWith('remote-1', 'build-box');
+		}
+	);
+
 	it('releases its own connection when the host refuses mid-return', async () => {
 		const client = hostClient();
 		client.tabs.list.mockResolvedValue({ ok: false, error: { code: 'timeout', message: 'gone' } });

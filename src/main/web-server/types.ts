@@ -368,7 +368,7 @@ export interface WebClientMessage {
 /**
  * Callback type for fetching sessions data.
  */
-export type GetSessionsCallback = () => SessionData[];
+export type GetSessionsCallback = (hostRoster?: boolean) => SessionData[];
 
 /**
  * Callback type for fetching single session details.
@@ -1540,7 +1540,12 @@ export type CreateWorktreeSessionCallback = (
 	},
 	background?: boolean
 ) => Promise<{ success: boolean; sessionId?: string; error?: string }>;
-export type DeleteSessionCallback = (sessionId: string) => Promise<boolean>;
+export interface DeleteSessionResult {
+	success: boolean;
+	error?: string;
+}
+
+export type DeleteSessionCallback = (sessionId: string) => Promise<DeleteSessionResult>;
 export type RenameSessionCallback = (sessionId: string, newName: string) => Promise<boolean>;
 export type UpdateSessionCwdCallback = (
 	sessionId: string,

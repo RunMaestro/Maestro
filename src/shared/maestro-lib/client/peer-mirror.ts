@@ -171,6 +171,13 @@ export interface MirrorContext extends LiveTurnContext {
 	now(): number;
 }
 
+export interface MirroredRemoteAddress {
+	remoteId: string;
+}
+
+/** A peer label for interactive lookups, or the exact remote ID bound to a station pointer. */
+export type MirroredPeerAddress = string | MirroredRemoteAddress;
+
 /** How a mirrored agent is keyed and addressed: `peerId:agentId`. */
 export function mirrorKey(peerId: string, agentId: string): string {
 	return peerAgentRef(peerId, agentId);

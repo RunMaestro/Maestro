@@ -203,6 +203,18 @@ describe('liftedPeerTarget', () => {
 		expect(liftedPeerTarget(agentModeFields('hosted'))).toBeUndefined();
 		expect(liftedPeerTarget(undefined)).toBeUndefined();
 	});
+
+	it('routes a roster-confirmed legacy row by its SSH identity while hosting is enabled', () => {
+		const legacy = {
+			liftedTo: { peer: 'previous-label', agentId: 'h1', at: 1, hostRemoteId: 'ssh-station' },
+		};
+		expect(liftedPeerTarget(legacy, () => true)).toEqual({
+			peer: 'previous-label',
+			agent: 'h1',
+			remoteId: 'ssh-station',
+		});
+		expect(liftedPeerTarget(legacy, () => false)).toBeUndefined();
+	});
 });
 
 describe('peer ids', () => {
@@ -257,6 +269,28 @@ describe('listHostAgents', () => {
 });
 
 describe('resolvePeerAgent', () => {
+	it('opens only the exact station remote and accepts only the exact host agent ID', async () => {
+		const renamed = remoteOf({ name: 'renamed' });
+		const replacement = remoteOf({ id: 'replacement' });
+		const deps = depsWith({ remotes: [replacement, renamed] });
+		const route = liftedPeerTarget(
+			{
+				liftedTo: { peer: 'buildbox', agentId: agents[0].id, at: 1, stationRemoteId: renamed.id },
+			},
+			() => true
+		)!;
+		const resolved = await resolvePeerAgent(route, deps);
+		expect(resolved.agent).toEqual(agents[0]);
+		expect(deps.acquireForward).toHaveBeenCalledWith(renamed);
+		await resolved.release();
+
+		await expect(resolvePeerAgent({ ...route, agent: 'docs' }, deps)).rejects.toMatchObject({
+			code: 'agent-not-found',
+		});
+		const missing = depsWith({ remotes: [replacement] });
+		await expect(resolvePeerAgent(route, missing)).rejects.toMatchObject({ code: 'unknown-peer' });
+		expect(missing.acquireForward).not.toHaveBeenCalled();
+	});
 	it('opens the forward, attaches a client, and finds the agent by name or id prefix', async () => {
 		const deps = depsWith();
 		const byName = await resolvePeerAgent('buildbox:docs', deps);

@@ -10,7 +10,11 @@
  */
 
 import { ipcRenderer } from 'electron';
-import type { MirrorPeerSummary, MirrorPush } from '../../shared/maestro-lib/client/peer-mirror';
+import type {
+	MirroredPeerAddress,
+	MirrorPeerSummary,
+	MirrorPush,
+} from '../../shared/maestro-lib/client/peer-mirror';
 import type { PeerAgentAction } from '../../shared/maestro-lib/client/peer-actions';
 import type { LogEntryRecord } from '../../shared/maestro-lib/store/transcript';
 import type {
@@ -50,7 +54,7 @@ export function createFederationApi() {
 		snapshot: (): Promise<PeerMirrorSnapshot> => ipcRenderer.invoke('federation:snapshot'),
 		/** A tab's transcript as the host persisted it (newest 500 entries by default). */
 		transcript: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			tabId: string,
 			options?: TranscriptReadOptions
@@ -61,14 +65,14 @@ export function createFederationApi() {
 		 * host filters: the host's entries and the shared History of the agent's project.
 		 */
 		historyPage: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			query?: PeerHistoryPageQuery
 		): Promise<PaginatedResult<HistoryEntry>> =>
 			ipcRenderer.invoke('federation:historyPage', peerId, agentId, query ?? {}),
 		/** The activity graph of a mirrored agent's History. */
 		historyGraph: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			bucketCount: number,
 			lookbackHours: number | null
@@ -76,7 +80,7 @@ export function createFederationApi() {
 			ipcRenderer.invoke('federation:historyGraph', peerId, agentId, bucketCount, lookbackHours),
 		/** The page offset a bar of a mirrored agent's activity graph jumps to. */
 		historyOffset: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			timestamp: number,
 			lookbackHours: number | null,
@@ -91,11 +95,14 @@ export function createFederationApi() {
 				types
 			),
 		/** Delete one entry of a mirrored agent's History on its host. False: no such entry. */
-		historyDelete: (peerId: string, agentId: string, entryId: string): Promise<boolean> =>
-			ipcRenderer.invoke('federation:historyDelete', peerId, agentId, entryId),
+		historyDelete: (
+			peerId: MirroredPeerAddress,
+			agentId: string,
+			entryId: string
+		): Promise<boolean> => ipcRenderer.invoke('federation:historyDelete', peerId, agentId, entryId),
 		/** Mark one entry of a mirrored agent's History validated (or not) on its host. */
 		historyUpdate: (
-			peerId: string,
+			peerId: MirroredPeerAddress,
 			agentId: string,
 			entryId: string,
 			updates: { validated: boolean }
@@ -108,8 +115,11 @@ export function createFederationApi() {
 		 * Drive a mirrored agent: send, Stop, new tab, rename or star a tab, change the agent's or a
 		 * tab's settings. Never queued: a peer that is not connected answers `{ ok: false }` at once.
 		 */
-		act: (peerId: string, agentId: string, action: PeerAgentAction): Promise<PeerActionAnswer> =>
-			ipcRenderer.invoke('federation:act', peerId, agentId, action),
+		act: (
+			peerId: MirroredPeerAddress,
+			agentId: string,
+			action: PeerAgentAction
+		): Promise<PeerActionAnswer> => ipcRenderer.invoke('federation:act', peerId, agentId, action),
 		/**
 		 * Move to Host: lift a local SSH agent onto its remote's host (`maestro-cli lift`). With
 		 * `dryRun` it answers the plan only; nothing moves.

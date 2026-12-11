@@ -105,7 +105,7 @@ export interface SshReachabilityDeps {
 	 * Whether an agent on this machine runs on the Maestro host behind `peerId` (a hosted agent).
 	 * Optional: without it no host outage is ever raised.
 	 */
-	hostsAgents?: (peerId: string) => boolean;
+	hostsAgents?: (peerId: string, remoteId: string) => boolean;
 	/** Ask the Federation peer on `remoteId` to reconnect now. Resolves true when it attached. */
 	reconnectHost?: (remoteId: string) => Promise<boolean>;
 }
@@ -403,7 +403,7 @@ export function forgetAllHostConnections(): void {
  */
 function dropHostOutageIfUnused(remoteId: string): boolean {
 	const held = hostDown.get(remoteId);
-	if (!held || deps?.hostsAgents?.(held.peerId)) return false;
+	if (!held || deps?.hostsAgents?.(held.peerId, remoteId)) return false;
 	clearHostDown(remoteId, false);
 	return true;
 }
@@ -416,7 +416,7 @@ function dropHostOutageIfUnused(remoteId: string): boolean {
 export function noteHostedAgentsChanged(): void {
 	for (const remoteId of [...hostDown.keys()]) dropHostOutageIfUnused(remoteId);
 	for (const [remoteId, pending] of [...hostPending]) {
-		if (!deps?.hostsAgents?.(pending.report.peerId)) clearHostPending(remoteId);
+		if (!deps?.hostsAgents?.(pending.report.peerId, remoteId)) clearHostPending(remoteId);
 	}
 }
 
@@ -447,7 +447,7 @@ function clearHostPending(remoteId: string): void {
 async function confirmHostDown(remoteId: string): Promise<void> {
 	const pending = hostPending.get(remoteId);
 	if (!pending || !deps) return;
-	if (!deps.hostsAgents?.(pending.report.peerId)) {
+	if (!deps.hostsAgents?.(pending.report.peerId, remoteId)) {
 		// No agent here runs on this host: a remote without one is not an outage.
 		clearHostPending(remoteId);
 		return;
@@ -460,7 +460,7 @@ async function confirmHostDown(remoteId: string): Promise<void> {
 	if (still !== pending) return;
 	clearHostPending(remoteId);
 	// The last hosted agent moved back (or hosted agents were switched off) while the probe ran.
-	if (!deps?.hostsAgents?.(still.report.peerId)) return;
+	if (!deps?.hostsAgents?.(still.report.peerId, remoteId)) return;
 	markHostDown(still.report);
 }
 

@@ -13,6 +13,7 @@ import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
 import { useSessionStore } from '../stores/sessionStore';
 import { filterLiveAgents } from '../../shared/agentVisibility';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { notifyToast } from '../stores/notificationStore';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { THEMES } from '../constants/themes';
@@ -60,6 +61,7 @@ import { AgentBundleModals } from './Bundles/AgentBundleModals';
 import type { UnifiedHistoryTabProps } from './DirectorNotes/UnifiedHistoryTab';
 import { MoveToHostModalHost } from './MoveToHostModal';
 import { AddHostedAgentModalHost } from './AddHostedAgentModal';
+import { LinkStationModalHost } from './LinkStationModal';
 
 import type {
 	Theme,
@@ -358,6 +360,7 @@ function AppStandaloneModalsInner({
 			<AgentBundleModals theme={theme} />
 			<MoveToHostModalHost theme={theme} />
 			<AddHostedAgentModalHost theme={theme} />
+			<LinkStationModalHost theme={theme} />
 			{notificationCenterEnabled && <NotificationCenterHost theme={theme} />}
 			{/* --- DEBUG PACKAGE MODAL --- */}
 			{debugPackageModalOpen && (
@@ -741,7 +744,11 @@ function AppStandaloneModalsInner({
 					agentName={deleteAgentSession.name}
 					workingDirectory={deleteAgentSession.cwd}
 					onConfirm={() => onPerformDeleteSession(deleteAgentSession, false)}
-					onConfirmAndErase={() => onPerformDeleteSession(deleteAgentSession, true)}
+					onConfirmAndErase={
+						readLiftedTo(deleteAgentSession.liftedTo)
+							? undefined
+							: () => onPerformDeleteSession(deleteAgentSession, true)
+					}
 					onClose={onCloseDeleteAgentModal}
 				/>
 			)}

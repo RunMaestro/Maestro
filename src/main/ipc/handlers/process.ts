@@ -43,6 +43,7 @@ import { handleProcessSpawn, cancelPendingDesktopSpawns } from './process/handle
 import type { SpawnProcessConfig } from './process/spawn-types';
 import {
 	HOSTED_AGENTS_SETTING,
+	isStationPointer,
 	liftedOwnerOfProcess,
 	liftedSendRefusal,
 } from '../../../shared/maestro-lib/agents/lift-pointer';
@@ -299,7 +300,8 @@ export function registerProcessHandlers(deps: ProcessHandlerDependencies): void 
 			const lifted = liftedOwnerOfProcess(deps.sessionsStore.get('sessions', []), config.sessionId);
 			const refusal =
 				lifted &&
-				!statelessHelperOfProcess(config.sessionId, lifted.id) &&
+				(isStationPointer(lifted.liftedTo) ||
+					!statelessHelperOfProcess(config.sessionId, lifted.id)) &&
 				(liftedSendRefusal(lifted, readHostingSwitches(settingsStore)[HOSTED_AGENTS_SETTING]) ??
 					movedAgentWaitRefusal(lifted));
 			if (refusal) throw new Error(refusal);

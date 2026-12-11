@@ -62,7 +62,7 @@ import { parseWireAskerKey } from '../../crossAgentTypes';
 import { parseWireClosedTabs } from '../../closedTabHistory';
 import { INTERRUPT_TURN_REPLY_TIMEOUT_MS, parseStoppedItemIds } from '../../turnInterrupt';
 import { QUEUE_CHANGES_QUERY_PARAM } from '../../queueSnapshot';
-import type { ClosedTabSummary } from '../../closedTabCommands';
+import type { ClosedTabSummary, ClosedTabTarget } from '../../closedTabCommands';
 import type { AgentError, HistoryEntry, SshRemoteConfig } from '../../types';
 import {
 	parseQueueSteerResult,
@@ -545,8 +545,7 @@ class WsMaestroClient implements MaestroClient {
 		rename: (agentId: string, tabId: string, name: string) => this.tabsRename(agentId, tabId, name),
 		close: (agentId: string, tabId: string) => this.tabsClose(agentId, tabId),
 		closed: (agentId: string) => this.tabsClosed(agentId),
-		reopen: (agentId: string, target: { index?: number; tabId?: string }) =>
-			this.tabsReopen(agentId, target),
+		reopen: (agentId: string, target: ClosedTabTarget) => this.tabsReopen(agentId, target),
 		star: (agentId: string, tabId: string, starred: boolean) =>
 			this.tabsStar(agentId, tabId, starred),
 		update: (agentId: string, tabId: string, patch: TabPatch) =>
@@ -3045,9 +3044,24 @@ class WsMaestroClient implements MaestroClient {
 	/** Reopen a closed AI tab on the host in the background (`closed_tab_command` reopen). */
 	private async tabsReopen(
 		agentId: string,
-		target: { index?: number; tabId?: string }
+		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
+		if (target.expectedNativeSessionBinding !== undefined) {
+			const pending = this.hostCapabilities(method);
+			const capabilities = await pending;
+			if (
+				!capabilities.ok ||
+				pending !== this.capabilitySupport ||
+				!capabilities.value.includes('scoped-tab-reopen')
+			) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host has not confirmed support for scoped History reopen.'
+				);
+			}
+		}
 		const sent = await this.send(
 			method,
 			{
@@ -3055,6 +3069,9 @@ class WsMaestroClient implements MaestroClient {
 				action: 'reopen',
 				sessionId: agentId,
 				...(target.tabId ? { tabId: target.tabId } : { index: target.index ?? 0 }),
+				...(target.expectedNativeSessionBinding !== undefined
+					? { expectedNativeSessionBinding: target.expectedNativeSessionBinding }
+					: {}),
 				background: true,
 			},
 			'closed_tab_command_result'

@@ -21,6 +21,7 @@ import { useSettingsStore } from '../../stores/settingsStore';
 import { useUIStore } from '../../stores/uiStore';
 import { useModalStore } from '../../stores/modalStore';
 import { useWindowContextOptional } from '../../contexts/WindowContext';
+import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { notifyToast } from '../../stores/notificationStore';
 import { generateId } from '../../utils/ids';
 import { validateNewSession } from '../../utils/sessionValidation';
@@ -350,7 +351,7 @@ export function useSessionCrud(deps: UseSessionCrudDeps): UseSessionCrudReturn {
 	// ========================================================================
 	const deleteSession = useCallback((id: string) => {
 		const session = selectSessionById(id)(useSessionStore.getState());
-		if (!session) return;
+		if (!session || refuseStationAgentRemoval(session)) return;
 		// Event-time modal open - stable callback identity for SessionList memo.
 		useModalStore.getState().openModal('deleteAgent', { session });
 	}, []);

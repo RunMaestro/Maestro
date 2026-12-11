@@ -490,6 +490,7 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	didYouKnow: { id: 'didYouKnow', label: 'Did You Know?', keys: [] },
+	linkFederationStation: { id: 'linkFederationStation', label: 'Link Station', keys: [] },
 	clearAllNotifications: {
 		id: 'clearAllNotifications',
 		label: 'Clear All Notifications',

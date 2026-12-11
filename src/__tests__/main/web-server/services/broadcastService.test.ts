@@ -607,6 +607,19 @@ describe('BroadcastService bridge resume (seq stamping + replay)', () => {
 		expect(service.resumeBridgeClient(service.bridgeEpoch, 3)).toEqual([]);
 	});
 
+	it('keeps browser-only frames out of the CLI live stream and its replay', () => {
+		const browser = createMockClient('browser');
+		const cli = { ...createMockClient('cli'), cliAuthenticated: true };
+		clients.set('browser', browser);
+		clients.set('cli', cli);
+		service.broadcastToBrowsers({ type: 'browser-session' });
+
+		expect(browser.socket.send).toHaveBeenCalledTimes(1);
+		expect(cli.socket.send).not.toHaveBeenCalled();
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0)).toHaveLength(1);
+		expect(service.resumeBridgeClient(service.bridgeEpoch, 0, undefined, true)).toEqual([]);
+	});
+
 	it('replays only what the reconnecting client would have received live', () => {
 		service.broadcastToAll({ type: 'everyone' });
 		service.broadcastToSession('session-a', { type: 'for-a' });

@@ -5,6 +5,7 @@ vi.mock('../../../../main/utils/logger', () => ({
 }));
 
 import { registerSessionCallbacks } from '../../../../main/web-server/callbacks/sessionCallbacks';
+import type { GetSessionsCallback } from '../../../../main/web-server/types';
 import {
 	noteAiTabRetryPending,
 	resetAiTabRetryStateForTests,
@@ -43,6 +44,35 @@ function setup(sessions: unknown[]) {
 }
 
 const log = (text: string) => ({ id: text, source: 'user', text, timestamp: 1_000 });
+
+it('lists station pointers for the browser desktop and only owned rows for the Federation client', () => {
+	const stored = [
+		{ id: 'local', name: 'Local' },
+		{
+			id: 'station',
+			name: 'Station',
+			liftedTo: { peer: 'host', agentId: 'remote', at: 1, stationRemoteId: 'ssh-1' },
+		},
+	];
+	const install = vi.fn<(callback: GetSessionsCallback) => void>();
+	const server = new Proxy(
+		{},
+		{
+			get: (_target, prop) => (prop === 'setGetSessionsCallback' ? install : vi.fn()),
+		}
+	);
+	registerSessionCallbacks(
+		server as never,
+		{
+			sessionsStore: { get: () => stored },
+			groupsStore: { get: () => [] },
+			getProcessManager: () => null,
+		} as never
+	);
+	const [[list]] = install.mock.calls;
+	expect(list().map((row) => row.id)).toEqual(['local', 'station']);
+	expect(list(true).map((row) => row.id)).toEqual(['local']);
+});
 
 describe('session history callback', () => {
 	it('returns the history of an open tab', () => {

@@ -14,6 +14,15 @@ import { CLI_SECRET, FakeBridge, TOKEN, agentRecord, tabProcessId, type Frame } 
 const A1 = 'a1';
 const A1_TAB = 'a1-t1';
 const PID = tabProcessId(A1, A1_TAB);
+const reopenBinding = {
+	version: 1,
+	state: 'bound',
+	provider: 'grok',
+	nativeSessionId: 'native',
+	accountRef: 'account-a',
+	host: { kind: 'local', identity: 'test-host' },
+	cwd: '/host/work',
+} as const;
 
 /** Message types that would move the desktop's view (CO-4) or narrow the client's stream. */
 const NEVER_SENT = [
@@ -84,6 +93,72 @@ describe('createWsMaestroClient', () => {
 	});
 
 	// -----------------------------------------------------------------------
+
+	describe('scoped tab reopen', () => {
+		it.each([
+			{ capabilities: undefined },
+			{ capabilities: ['turn-agent-text'] },
+			{ capabilities: 'malformed' },
+		])(
+			'never dispatches scoped reopen on an unproven host (%j) and keeps legacy reopen',
+			async ({ capabilities }) => {
+				if (capabilities !== undefined)
+					bridge.typed.set(
+						'host_capabilities',
+						reply('host_capabilities_result', { capabilities })
+					);
+				bridge.typed.set(
+					'closed_tab_command',
+					reply('closed_tab_command_result', { tabId: 'old', tabType: 'ai' })
+				);
+				await connect();
+				expect(await client.tabs.reopen?.(A1, { tabId: 'old' })).toMatchObject({ ok: true });
+				expect(bridge.sent('host_capabilities')).toHaveLength(0);
+				bridge.clearReceived();
+				expect(
+					await client.tabs.reopen?.(A1, {
+						tabId: 'old',
+						expectedNativeSessionBinding: reopenBinding,
+					})
+				).toMatchObject({ ok: false, error: { code: 'unsupported', method: 'tabs.reopen' } });
+				expect(bridge.sent('closed_tab_command')).toHaveLength(0);
+			}
+		);
+
+		it('sends an exact retained tab ID with the binding and preserves a host refusal', async () => {
+			bridge.typed.set(
+				'host_capabilities',
+				reply('host_capabilities_result', { capabilities: ['scoped-tab-reopen'] })
+			);
+			bridge.typed.set('closed_tab_command', (request) =>
+				request.tabId === 'evicted'
+					? {
+							type: 'closed_tab_command_result',
+							success: false,
+							error: 'No closed tab with id evicted',
+						}
+					: { type: 'closed_tab_command_result', success: true, tabId: 'old', tabType: 'ai' }
+			);
+			await connect();
+			const target = { expectedNativeSessionBinding: reopenBinding };
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'old' })).toMatchObject({
+				ok: true,
+			});
+			expect(await client.tabs.reopen?.(A1, { ...target, tabId: 'evicted' })).toMatchObject({
+				ok: false,
+				error: { message: 'No closed tab with id evicted' },
+			});
+			expect(bridge.sent('host_capabilities')).toHaveLength(1);
+			expect(bridge.sent('closed_tab_command')).toEqual(
+				['old', 'evicted'].map((tabId) =>
+					expect.objectContaining({ tabId, ...target, background: true })
+				)
+			);
+			for (const request of bridge.sent('closed_tab_command')) {
+				expect(request).not.toHaveProperty('index');
+			}
+		});
+	});
 
 	describe('connection', () => {
 		it('discovers a live host without opening a socket', async () => {

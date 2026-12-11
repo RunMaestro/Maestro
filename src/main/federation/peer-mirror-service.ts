@@ -59,6 +59,7 @@ import {
 	type MirrorPush,
 	type MirrorStep,
 	type MirroredPeer,
+	type MirroredPeerAddress,
 } from '../../shared/maestro-lib/client/peer-mirror';
 import { coalesceTurnEvents, liveTurnKey } from '../../shared/maestro-lib/client/live-turn';
 import {
@@ -146,7 +147,7 @@ export interface PeerMirrorServiceDeps {
 	 * on): the one predicate the outage tracker reads. A host it says no to redials slowly while it
 	 * stays down (`MIRROR_IDLE_REDIAL_MAX_MS`). Absent: every host redials at the forward's own pace.
 	 */
-	hostsAgents?(peerId: string): boolean;
+	hostsAgents?(peerId: string, remoteId: string): boolean;
 }
 
 /** What `snapshot()` answers: every peer with its agents and live turns. */
@@ -211,6 +212,11 @@ interface PeerEntry {
 	 * timer: more History writes meanwhile join that one push.
 	 */
 	historyPushes?: Map<string, { timer: unknown }>;
+}
+
+interface PeerHistoryClient {
+	entry: PeerEntry;
+	client: MaestroClient;
 }
 
 export class PeerMirrorService {
@@ -345,7 +351,7 @@ export class PeerMirrorService {
 	private applyRedialPace(entry: PeerEntry): void {
 		const lease = entry.connection?.lease;
 		if (!lease || entry.dropped || !this.deps.hostsAgents) return;
-		const idle = !this.deps.hostsAgents(entry.state.peerId);
+		const idle = !this.deps.hostsAgents(entry.state.peerId, entry.state.remoteId);
 		lease.setBackoffCeiling?.(idle ? MIRROR_IDLE_REDIAL_MAX_MS : undefined);
 	}
 
@@ -364,12 +370,13 @@ export class PeerMirrorService {
 	 * mark. A peer that is not attached is an error that names it.
 	 */
 	async transcript(
-		peerId: string,
+		peer: MirroredPeerAddress,
 		agentId: string,
 		tabId: string,
 		options: TranscriptReadOptions = {}
 	): Promise<LogEntryRecord[]> {
-		const entry = this.entryForPeer(peerId);
+		const entry = this.entryForPeer(peer);
+		const { peerId } = entry.state;
 		const client = entry.connection?.client;
 		if (!client) {
 			throw new Error(
@@ -414,8 +421,9 @@ export class PeerMirrorService {
 	 * it, a few seconds only (its synopsis lands after the turn's end). The History panel pages and
 	 * filters it (`peer-history.ts`). A peer that is not attached is an error that names it.
 	 */
-	async history(peerId: string, agentId: string): Promise<HistoryEntry[]> {
-		const { entry, client } = this.historyClient(peerId);
+	async history(peer: MirroredPeerAddress, agentId: string): Promise<HistoryEntry[]> {
+		const { entry, client } = this.historyClient(peer);
+		const { peerId } = entry.state;
 		const key = `${peerId}\u0000${agentId}`;
 		const cached = this.historyCache.get(key);
 		const now = this.ctx.now();
@@ -446,8 +454,13 @@ export class PeerMirrorService {
 	 * the agent has no such entry. The cached History is dropped either way, so the next page reads
 	 * what the host now holds.
 	 */
-	async historyRemove(peerId: string, agentId: string, entryId: string): Promise<boolean> {
-		const { entry, client } = this.historyClient(peerId);
+	async historyRemove(
+		peer: MirroredPeerAddress,
+		agentId: string,
+		entryId: string
+	): Promise<boolean> {
+		const { entry, client } = this.historyClient(peer);
+		const { peerId } = entry.state;
 		const result = await client.history.remove(agentId, entryId);
 		this.forgetHistory(entry, agentId);
 		if (!result.ok) throw new Error(`Peer "${peerId}": ${result.error.message}`);
@@ -456,12 +469,13 @@ export class PeerMirrorService {
 
 	/** Change one entry of a mirrored agent's History on its host (the History panel's Validate). */
 	async historyUpdate(
-		peerId: string,
+		peer: MirroredPeerAddress,
 		agentId: string,
 		entryId: string,
 		updates: HistoryEntryUpdates
 	): Promise<boolean> {
-		const { entry, client } = this.historyClient(peerId);
+		const { entry, client } = this.historyClient(peer);
+		const { peerId } = entry.state;
 		const result = await client.history.update(agentId, entryId, updates);
 		this.forgetHistory(entry, agentId);
 		if (!result.ok) throw new Error(`Peer "${peerId}": ${result.error.message}`);
@@ -490,8 +504,9 @@ export class PeerMirrorService {
 	}
 
 	/** The peer's client for a History call. A peer that is not attached is an error that names it. */
-	private historyClient(peerId: string): { entry: PeerEntry; client: MaestroClient } {
-		const entry = this.entryForPeer(peerId);
+	private historyClient(peer: MirroredPeerAddress): PeerHistoryClient {
+		const entry = this.entryForPeer(peer);
+		const { peerId } = entry.state;
 		const client = entry.connection?.client;
 		if (!client) {
 			throw new Error(
@@ -510,13 +525,26 @@ export class PeerMirrorService {
 	 * (`notSent`), and nothing is held for a later reconnect. The host's
 	 * own events then update the mirror (a new tab, a rename, the turn's stream).
 	 */
-	async act(peerId: string, agentId: string, action: PeerAgentAction): Promise<PeerActionAnswer> {
+	async act(
+		peer: MirroredPeerAddress,
+		agentId: string,
+		action: PeerAgentAction
+	): Promise<PeerActionAnswer> {
 		let entry: PeerEntry;
 		try {
-			entry = this.entryForPeer(peerId);
+			entry = this.entryForPeer(peer);
 		} catch (error) {
+			if (typeof peer !== 'string') {
+				return {
+					ok: false,
+					code: 'host-unavailable',
+					notSent: true,
+					error: 'The linked Federation station is unavailable.',
+				};
+			}
 			return { ok: false, error: error instanceof Error ? error.message : String(error) };
 		}
+		const peerId = entry.state.peerId;
 		// A send (or any act, an auto-retry too) on a peer whose forward waits out a backoff: dial now
 		// and start the wait over, as Check Now does, and wait for that dial as for a reconnect in
 		// progress (bounded by `MIRROR_ACT_RECONNECT_WAIT_MS`), never failing ahead of it.
@@ -728,11 +756,16 @@ export class PeerMirrorService {
 		return failure;
 	}
 
-	private entryForPeer(peerId: string): PeerEntry {
-		for (const entry of this.entries.values()) {
-			if (entry.state.peerId === peerId) return entry;
+	private entryForPeer(peer: MirroredPeerAddress): PeerEntry {
+		if (typeof peer !== 'string') {
+			const entry = this.entries.get(peer.remoteId);
+			if (entry) return entry;
+			throw new Error(`Not a mirrored SSH remote: ${peer.remoteId}`);
 		}
-		throw new Error(`Not a mirrored peer: ${peerId}`);
+		for (const entry of this.entries.values()) {
+			if (entry.state.peerId === peer) return entry;
+		}
+		throw new Error(`Not a mirrored peer: ${peer}`);
 	}
 
 	/** Run `task` for `remoteId` in the one queue, unless one is already waiting for it. */
@@ -822,6 +855,8 @@ export class PeerMirrorService {
 		}
 		const [agents, groups] = await Promise.all([client.agents.list(), client.groups.list()]);
 		if (entry.dropped || this.stopped) return;
+		// A reload begun on a lost link cannot establish membership on its successor.
+		if (client.connection.state() !== 'connected' || entry.state.connection !== 'connected') return;
 		if (!agents.ok) {
 			this.commit(entry, setPeerConnection(entry.state, 'lost', agents.error.message));
 			return;

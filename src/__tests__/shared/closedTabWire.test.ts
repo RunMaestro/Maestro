@@ -47,4 +47,36 @@ describe('parseWireClosedTabs', () => {
 		expect(parseWireClosedTabs({ 0: many[0] })).toEqual([]);
 		expect(parseWireClosedTabs(undefined)).toEqual([]);
 	});
+
+	it('retains the canonical ownership only for its matching native session', () => {
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			host: { kind: 'ssh', identity: 'fixture-host' },
+			cwd: '/host/work',
+		} as const;
+		const parsed = parseWireClosedTabs([
+			{
+				type: 'ai',
+				tabId: 'valid',
+				agentSessionId: 'native',
+				nativeSessionBinding: { ...binding, extra: true },
+			},
+			{ type: 'ai', tabId: 'different', agentSessionId: 'other', nativeSessionBinding: binding },
+			{
+				type: 'ai',
+				tabId: 'invalid',
+				agentSessionId: 'native',
+				nativeSessionBinding: { ...binding, host: {} },
+			},
+		]);
+		expect(parsed.map((entry) => entry.nativeSessionBinding)).toEqual([
+			binding,
+			undefined,
+			undefined,
+		]);
+	});
 });

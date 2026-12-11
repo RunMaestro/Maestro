@@ -20,6 +20,7 @@ import { ExitCode } from '../../../cli/exit-codes';
 import { MaestroNotRunningError } from '../../../cli/services/maestro-not-running';
 import type { PeerConnection } from '../../../cli/services/peer-resolver';
 import type { AgentRecord } from '../../../shared/maestro-lib/store/records';
+import type { SshRemoteConfig } from '../../../shared/types';
 
 const ok = <T>(value: T) => ({ ok: true as const, value });
 
@@ -57,6 +58,7 @@ function depsWith(overrides: Partial<UnliftDeps> = {}) {
 	const { connection, remove } = fakeConnection();
 	const deps: UnliftDeps = {
 		readAgents: () => [hosted],
+		readRemotes: () => [{ id: 'remote-1', name: 'build-box' } as SshRemoteConfig],
 		resolveAgentId: (ref) => {
 			if (ref !== hosted.id && ref !== hosted.name) throw new Error(`Agent not found: ${ref}`);
 			return hosted.id;
@@ -108,7 +110,7 @@ describe('maestro-cli unlift', () => {
 		expect(deps.connect).toHaveBeenCalledWith('remote-1');
 		expect(deps.restoreInDesktop).toHaveBeenNthCalledWith(1, 'agent-1', {
 			tabs: [{ id: 'tab-1', agentSessionId: 'sess-1', logs: [] }],
-			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1, hostRemoteId: 'remote-1' },
 			hostCopyLeft: expect.objectContaining({
 				peer: 'build-box',
 				agentId: 'host-1',

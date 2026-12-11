@@ -153,6 +153,8 @@ vi.mock('../../../../main/utils/logger', () => ({
 vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 	broadcastBridgeEvent: vi.fn(),
 	isBridgeInvokeEvent: (event: { type?: unknown } | null | undefined) => event?.type === 'bridge',
+	isCliBridgeInvokeEvent: (event: { type?: unknown; cli?: boolean } | undefined) =>
+		event?.type === 'bridge' && event.cli === true,
 }));
 
 const { backupSessionsBeforeWipeMock } = vi.hoisted(() => ({
@@ -7966,6 +7968,117 @@ describe('persistence IPC handlers', () => {
 			);
 			expect(lastBridgePayload()?.added[0].aiTabs[0].logs).toEqual([]);
 			expect(lastBridgePayload()?.added[0].deferredContent.tabIds).toEqual(['t1']);
+		});
+
+		it('keeps station pointers in desktop and browser state and out of the host roster', async () => {
+			const pointer = {
+				...baseSession,
+				id: 'station-row',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'ssh-1' },
+			};
+			const desktop = {
+				isDestroyed: () => false,
+				webContents: { id: 7, isDestroyed: () => false, send: vi.fn() },
+			};
+			vi.mocked(BrowserWindow.getAllWindows).mockReturnValue([desktop] as any);
+			mockSessionsStore.get.mockReturnValue([]);
+			await handlers.get('sessions:setMany')!({}, [baseSession, pointer]);
+
+			expect(desktop.webContents.send).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				expect.objectContaining({
+					added: [expect.objectContaining(baseSession), expect.objectContaining(pointer)],
+				})
+			);
+			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				[
+					{
+						added: [expect.objectContaining({ id: 's1' }), expect.objectContaining(pointer)],
+						removedIds: [],
+					},
+				],
+				undefined,
+				'browser'
+			);
+			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				[{ added: [expect.objectContaining({ id: 's1' })], removedIds: [] }],
+				undefined,
+				'cli'
+			);
+			mockSessionsStore.get.mockReturnValue([baseSession, pointer]);
+			await expect(
+				handlers.get('sessions:getAll')!({ type: 'bridge', cli: true })
+			).resolves.toEqual([expect.objectContaining(baseSession), expect.objectContaining(pointer)]);
+			const bootstrap = handlers.get('sessions:getBootstrap')!;
+			vi.useFakeTimers();
+			try {
+				const cli = bootstrap({ type: 'bridge', cli: true });
+				const browser = bootstrap({ type: 'bridge' });
+				await vi.advanceTimersByTimeAsync(5_000);
+				await expect(cli).resolves.toEqual([expect.objectContaining({ id: 's1' })]);
+				await expect(browser).resolves.toEqual([
+					expect.objectContaining({ id: 's1' }),
+					expect.objectContaining(pointer),
+				]);
+			} finally {
+				vi.useRealTimers();
+			}
+		});
+
+		it('keeps station updates and their baselines in both browser projections only', async () => {
+			const local = { ...baseSession, createdAt: 1 };
+			const pointer = {
+				...local,
+				id: 'station-row',
+				name: 'Station before',
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'ssh-1' },
+			};
+			const stationUpdate = { ...pointer, name: 'Station after' };
+			const localUpdate = { ...local, name: 'Local after' };
+			mockSessionsStore.get.mockReturnValue([local, pointer]);
+			await handlers.get('sessions:setMany')!({}, [stationUpdate, localUpdate]);
+
+			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				[
+					{
+						added: [],
+						removedIds: [],
+						updated: [expect.objectContaining(localUpdate), expect.objectContaining(stationUpdate)],
+						baselines: [expect.objectContaining(local), expect.objectContaining(pointer)],
+					},
+				],
+				[
+					{
+						added: [],
+						removedIds: [],
+						updated: [
+							{ id: 's1', name: 'Local after' },
+							{ id: 'station-row', name: 'Station after' },
+						],
+						baselines: [
+							{ id: 's1', name: 'Session 1' },
+							{ id: 'station-row', name: 'Station before' },
+						],
+					},
+				],
+				'browser'
+			);
+			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
+				SESSION_LIFECYCLE_SYNC_CHANNEL,
+				[
+					{
+						added: [],
+						removedIds: [],
+						updated: [expect.objectContaining(localUpdate)],
+						baselines: [expect.objectContaining(local)],
+					},
+				],
+				undefined,
+				'cli'
+			);
 		});
 
 		it('omits log-only updated sessions and baselines from bridge payload even when another session is added', async () => {

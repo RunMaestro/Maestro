@@ -154,6 +154,7 @@ import {
 	federationPeers,
 	federationReconnect,
 	federationResolve,
+	federationStation,
 } from './commands/federation';
 import { createAgent, CREATE_AGENT_TYPES } from './commands/create-agent';
 import { duplicateAgent } from './commands/duplicate-agent';
@@ -3026,6 +3027,31 @@ federation
 	.option('--json', 'Output as JSON (for scripting)')
 	.action((options) => federationPeers(options));
 
+const federationStationCommand = federation
+	.command('station')
+	.description("Manage the desktop's linked station groups");
+
+federationStationCommand
+	.command('list')
+	.description('List linked stations with their SSH remote IDs and connection and collapse state')
+	.option('--json', 'Output as JSON (for scripting)')
+	.action((options) => federationStation({ action: 'stations' }, options));
+
+for (const [verb, description] of [
+	['link', "Show a reachable host's agents in a station group"],
+	['unlink', 'Remove a station group and its automatically added rows from this desktop'],
+	['collapse', "Collapse a station's group in the Left Bar"],
+	['expand', "Expand a station's group in the Left Bar"],
+] as const) {
+	federationStationCommand
+		.command(`${verb} <remote-id>`)
+		.description(description)
+		.option('--json', 'Output linked stations as JSON (for scripting)')
+		.action((remoteId: string, options) =>
+			federationStation({ action: `${verb}-station`, remoteId }, options)
+		);
+}
+
 const federationAutoCommand = federation
 	.command('auto')
 	.description(
@@ -3044,9 +3070,7 @@ federationAutoCommand
 
 federation
 	.command('agents')
-	.description(
-		'List every agent the mirrored hosts run, and which ones the Left Bar shows (a host agent shows only once added)'
-	)
+	.description('List every agent the mirrored hosts run, and which ones the Left Bar shows')
 	.option('--peer <peer>', 'Only this peer')
 	.option('--not-added', 'Only the agents the Left Bar does not show yet')
 	.option('--json', 'Output as JSON (for scripting)')
@@ -3079,7 +3103,7 @@ federation
 federation
 	.command('resolve <agent> <field>')
 	.description(
-		"Settle one settings conflict of a hosted agent (peer:agent): take the host's value, keep this machine's, or send a merged text"
+		"Settle a settings conflict using its listed target: take the host's value, keep this machine's, or send a merged text"
 	)
 	.option('--take <side>', 'host or local')
 	.option('--value <text>', 'A merged text to use instead (free-text fields only)')

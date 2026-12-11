@@ -145,7 +145,7 @@ export interface AgentRecord extends UnknownFields {
 	customEnvVars?: Record<string, string>;
 	customContextWindow?: number;
 	contextWindowSource?: string;
-	/** Federation: the agent was lifted onto its host. Read it through `readLiftedTo()`. */
+	/** Federation: local pointer to an agent on a host. Read it through `readLiftedTo()`. */
 	liftedTo?: import('../agents/lift-pointer').LiftedToPointer;
 	/** Federation: moved back from its host by the person; automatic moves leave it here. */
 	hostedOptOut?: boolean;

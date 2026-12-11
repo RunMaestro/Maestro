@@ -24,6 +24,7 @@ import {
 	federationPeers,
 	federationReconnect,
 	federationResolve,
+	federationStation,
 	formatFederationPeers,
 	formatHostedAgents,
 	formatSettingsConflicts,
@@ -86,6 +87,27 @@ describe('federation command', () => {
 		vi.spyOn(process, 'exit').mockImplementation((code) => {
 			throw new Error(`__exit__${code}`);
 		});
+	});
+
+	it('sends a station update by SSH remote ID and prints the resulting links', async () => {
+		const stations = [
+			{
+				remoteId: 'remote-1',
+				name: 'buildbox',
+				collapsed: false,
+				connection: 'connected' as const,
+			},
+		];
+		const sent = mockDesktop({ success: true, stations });
+		await federationStation({ action: 'link-station', remoteId: 'remote-1' }, { json: true });
+
+		expect(sent).toEqual([
+			{
+				payload: { type: 'federation_command', action: 'link-station', remoteId: 'remote-1' },
+				responseType: 'federation_command_result',
+			},
+		]);
+		expect(lastJson()).toEqual(stations);
 	});
 
 	describe('federation peers', () => {

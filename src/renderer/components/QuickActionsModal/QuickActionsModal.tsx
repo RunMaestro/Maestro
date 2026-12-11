@@ -67,6 +67,7 @@ import { buildAgentSwitcherCommands } from './commands/agentSwitcherCommands';
 import { buildMediaPlayerCommands } from './commands/mediaPlayerCommands';
 import { buildQuickChatCommands } from './commands/quickChatCommands';
 import { isWebDesktop } from '../../utils/runtimeContext';
+import { describeLinkedStations } from '../../hooks/federation/useStationSidebar';
 import { buildStatsIndexingCommands } from './commands/statsIndexingCommands';
 import { selectCanOpenMediaPlayer, useMediaPlaybackStore } from '../../stores/mediaPlaybackStore';
 import { selectStatsIndexingActive, useStatsIndexingStore } from '../../stores/statsIndexingStore';
@@ -94,6 +95,8 @@ import {
 } from './commands/sessionCommands';
 import { buildStarredSessionCommands } from './commands/starredSessionCommands';
 import { buildFederationCommands } from './commands/federationCommands';
+import { requestUnlinkStation } from '../LinkStationModal';
+import { useFederationStationStore } from '../../services/federationStations';
 import { usePeerMirrorStore } from '../../stores/peerMirrorStore';
 import {
 	selectHostedConflictCount,
@@ -609,6 +612,8 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 	const hostedAgentsOn = useSettingsStore((s) => s.federationHostedAgents === true);
 	const hasHostedAgents = sessions.some((session) => !!session.liftedTo);
 	const addableHostedAgentCount = useAddableHostedAgentCount();
+	const stationLinks = useFederationStationStore((s) => s.links);
+	const linkedStations = describeLinkedStations(stationLinks, Object.values(mirrorPeers));
 	const settingsConflictCount = useHostedAgentSettingsStore(selectHostedConflictCount);
 	const federationActions = buildFederationCommands({
 		// Only remotes that run a host: every other SSH remote was probed and is plain SSH.
@@ -647,6 +652,10 @@ export const QuickActionsModal = memo(function QuickActionsModal(props: QuickAct
 		openSettingsConflicts: () => useHostedAgentSettingsStore.getState().setConflictsOpen(true),
 		addableHostedAgentCount,
 		openAddHostedAgent: () => openModal('addHostedAgent'),
+		openLinkStation: hostedAgentsOn && !isWebDesktop() ? () => openModal('linkStation') : undefined,
+		linkStationShortcut: shortcuts.linkFederationStation,
+		linkedStations: linkedStations.map(({ remoteId, label }) => ({ remoteId, name: label })),
+		requestUnlinkStation,
 		setQuickActionOpen,
 	});
 

@@ -64,6 +64,7 @@ import {
 } from '../../../../main/web-server/handlers/bridgeDenyList';
 import { createWebApi } from '../../../../main/preload/web';
 import { setRemoteSpawnSessionsProvider } from '../../../../main/web-server/handlers/remoteSpawnEnv';
+import { BroadcastService } from '../../../../main/web-server/services/broadcastService';
 import type { StoredSession } from '../../../../main/stores/types';
 
 const storedSessions: StoredSession[] = [];
@@ -490,6 +491,65 @@ describe('broadcastBridgeEvent', () => {
 		expect(typeof payload.timestamp).toBe('number');
 
 		uninstallWebContentsBridgeHook();
+	});
+
+	it('delivers and replays the right lifecycle projection for each client', () => {
+		const service = new BroadcastService();
+		const legacyBrowser = makeClient();
+		const sparseBrowser = { ...makeClient(), bridgeClient: true, sparseLifecycle: true };
+		const cli = { ...makeClient(), cliAuthenticated: true };
+		service.setGetWebClientsCallback(
+			() =>
+				new Map([
+					['legacy', legacyBrowser],
+					['sparse', sparseBrowser],
+					['cli', cli],
+				])
+		);
+		installWebContentsBridgeHook(service);
+		try {
+			const channel = 'sessions:lifecycleSync';
+			const hostArgs = [{ updated: [{ id: 'local', name: 'Local', toolType: 'codex' }] }];
+			const browserArgs = [
+				{
+					updated: [...hostArgs[0].updated, { id: 'station', name: 'Station', toolType: 'codex' }],
+				},
+			];
+			const sparseArgs = [
+				{
+					updated: [
+						{ id: 'local', name: 'Local' },
+						{ id: 'station', name: 'Station' },
+					],
+				},
+			];
+			broadcastBridgeEvent(channel, browserArgs, sparseArgs, 'browser');
+			broadcastBridgeEvent(channel, hostArgs, undefined, 'cli');
+
+			expect(legacyBrowser.socket.send).toHaveBeenCalledOnce();
+			expect(sparseBrowser.socket.send).toHaveBeenCalledOnce();
+			expect(cli.socket.send).toHaveBeenCalledOnce();
+			const epoch = service.bridgeEpoch;
+			for (const { client, args, replay } of [
+				{ client: legacyBrowser, args: browserArgs, replay: service.resumeBridgeClient(epoch, 0) },
+				{
+					client: sparseBrowser,
+					args: sparseArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, false, false, true, true),
+				},
+				{
+					client: cli,
+					args: hostArgs,
+					replay: service.resumeBridgeClient(epoch, 0, undefined, true),
+				},
+			]) {
+				const frame = lastSend(client);
+				expect(frame).toMatchObject({ channel, args });
+				expect(replay?.map((message) => JSON.parse(message))).toEqual([frame]);
+			}
+		} finally {
+			uninstallWebContentsBridgeHook();
+		}
 	});
 
 	it('targets private interactions to session subscribers and checks the same owner scope', () => {

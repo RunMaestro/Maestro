@@ -72,7 +72,8 @@ import { steerHostedSentMessage, steerQueuedItemOrExplain } from '../../services
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { notifyToast } from '../../stores/notificationStore';
 import { admitGrokNativeCommand } from '../../slashCommands';
-import { hostedTargetOf, sendHostedTurn } from '../../services/hostedTurns';
+import { hostedTargetOf, hostingEnabled, sendHostedTurn } from '../../services/hostedTurns';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { inHostTabOrder, keepTurnForHost } from '../../services/hostedQueuedTurn';
 import { hostedTabHoldsLine } from '../../utils/hostedTabLine';
 
@@ -462,6 +463,20 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 					: ((resolvedSessionId
 							? sessionsRef.current.find((s) => s.id === resolvedSessionId)
 							: undefined) ?? selectActiveSession(useSessionStore.getState()));
+
+			if (
+				activeSession?.inputMode === 'ai' &&
+				isStationPointer(activeSession.liftedTo) &&
+				!hostingEnabled()
+			) {
+				notifyToast({
+					flashWhenToastsOff: true,
+					color: 'red',
+					title: 'Message not sent',
+					message: 'Enable hosted agents to send to this linked Federation station.',
+				});
+				return;
+			}
 
 			// Pin the target tab before any async work. The user can switch tabs while
 			// process reconciliation or agent configuration is in flight, but this send

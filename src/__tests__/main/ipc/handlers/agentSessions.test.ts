@@ -1256,6 +1256,33 @@ describe('agentSessions IPC handlers', () => {
 			}
 		);
 
+		it('resolves a relative Grok account in the owning agent’s launch directory', async () => {
+			owner.customEnvVars = { GROK_HOME: 'account-relative' };
+			vi.mocked(realFs.realpath).mockImplementation(async (value) => {
+				if (value === path.join(project, 'account-relative')) return account;
+				if (value === project) return cwd;
+				throw new Error('Unexpected local path');
+			});
+			expect(await invoke(binding)).toEqual(result);
+			expect(read).toHaveBeenCalledWith(
+				cwd,
+				'native-collision',
+				expect.objectContaining({ configDir: account, nativeSessionBinding: binding }),
+				undefined
+			);
+		});
+
+		it('verifies retained Grok History in the launch cwd when the saved project root differs', async () => {
+			owner.projectRoot = path.join(root, 'saved-project');
+			expect(await invoke(binding)).toEqual(result);
+			expect(read).toHaveBeenCalledExactlyOnceWith(
+				cwd,
+				'native-collision',
+				expect.objectContaining({ configDir: account, nativeSessionBinding: binding }),
+				undefined
+			);
+		});
+
 		it.each([
 			null,
 			{},

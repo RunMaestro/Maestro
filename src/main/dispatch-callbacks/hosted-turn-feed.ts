@@ -22,12 +22,13 @@ export type DispatchCallbackFeed = Pick<
 export function feedHostedTurnToDispatchCallbacks(
 	push: MirrorPush,
 	readAgents: () => readonly { id: string; liftedTo?: unknown }[],
-	registry: DispatchCallbackFeed | null
+	registry: DispatchCallbackFeed | null,
+	remoteId?: string
 ): void {
 	if (!registry || push.event.type !== 'turn') return;
 	const { agentId, tabId, event } = push.event;
 	if (event.kind !== 'started' && event.kind !== 'text' && event.kind !== 'outcome') return;
-	const local = findLiftedAgent(readAgents(), push.peerId, agentId);
+	const local = findLiftedAgent(readAgents(), push.peerId, agentId, remoteId);
 	if (!local) return;
 	const processSessionId = buildProcessSessionId(local.id, tabId);
 	if (event.kind === 'started') registry.noteSpawn(processSessionId);

@@ -89,6 +89,23 @@ beforeEach(() => {
 });
 
 describe('maestro:remoteUpdateSessionCwd', () => {
+	it('refuses to relocate a station pointer even when idle', () => {
+		const { setSessions } = setup([
+			{
+				...oldLocation(),
+				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'remote-1' },
+			},
+		]);
+
+		dispatchCwd('session-1', '/projects/new');
+
+		expect(setSessions).not.toHaveBeenCalled();
+		expect(ack).toHaveBeenCalledWith('ch', {
+			success: false,
+			error: expect.stringContaining('Federation station'),
+		});
+	});
+
 	it('moves projectRoot and the Auto Run folder along with cwd', () => {
 		const sessions = [oldLocation()];
 		const { setSessions } = setup(sessions);

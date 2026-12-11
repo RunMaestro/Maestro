@@ -125,6 +125,20 @@ describe('federation_command handler', () => {
 		});
 	});
 
+	it('only lets the CLI change local links and allows unlinking with Federation off', async () => {
+		running.on = false;
+		const request = { action: 'unlink-station', remoteId: 'remote-2' };
+		expect(await send(client(false), request)).toMatchObject({ success: false });
+		expect(await send(client(true), { action: 'unlink-station' })).toMatchObject({
+			success: false,
+			error: 'Name the station by its SSH remote ID',
+		});
+		expect(hosted.request).not.toHaveBeenCalled();
+		expect(await send(client(true), request)).toMatchObject({ success: true });
+		expect(hosted.request).toHaveBeenCalledWith(request);
+		expect(service.reconnect).not.toHaveBeenCalled();
+	});
+
 	it('resolves the peer ref, then reconnects through the service', async () => {
 		expect(await send(client(true), { action: 'reconnect', peer: 'BUILDBOX' })).toMatchObject({
 			success: true,

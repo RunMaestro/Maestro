@@ -464,6 +464,27 @@ describe('exportCueBundle - pipeline', () => {
 });
 
 describe('exportCueBundle - single agent', () => {
+	it('refuses to write a bundle of a station pointer', async () => {
+		const outputPath = path.join(tmp, 'station.zip');
+		await expect(
+			exportCueBundle({
+				dataDir,
+				agentId: 'station-row',
+				outputPath,
+				sessions: [
+					{
+						id: 'station-row',
+						name: 'Docs',
+						toolType: 'codex',
+						cwd: '/remote',
+						projectRoot: '/remote',
+						liftedTo: { peer: 'box', agentId: 'docs', at: 1, stationRemoteId: 'remote-box' },
+					},
+				],
+			})
+		).rejects.toThrow('Export it from its host.');
+		expect(fs.existsSync(outputPath)).toBe(false);
+	});
 	it('exports the agent, its playbooks, every Auto Run document, and only its own subscriptions', async () => {
 		const out = path.join(tmp, 'alpha.zip');
 		const result = await exportCueBundle({
