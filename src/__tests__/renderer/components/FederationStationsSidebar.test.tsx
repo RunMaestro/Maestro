@@ -1,12 +1,15 @@
+import type { PropsWithChildren } from 'react';
 import { act, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import {
 	LinkStationModalHost,
 	requestUnlinkStation,
 } from '../../../renderer/components/LinkStationModal';
+import { EditAgentModal } from '../../../renderer/components/NewInstanceModal/EditAgentModal';
 import { SessionList } from '../../../renderer/components/SessionList/SessionList';
 import { buildFederationCommands } from '../../../renderer/components/QuickActionsModal/commands/federationCommands';
 import { LayerStackProvider } from '../../../renderer/contexts/LayerStackContext';
+import { useKeyboardNavigation } from '../../../renderer/hooks/keyboard/useKeyboardNavigation';
 import { SidebarNavSync } from '../../../renderer/hooks/session/SidebarNavSync';
 import { hostedTargetOf } from '../../../renderer/services/hostedTurns';
 import {
@@ -37,7 +40,56 @@ vi.mock('../../../renderer/contexts/InlineWizardContext', () => ({
 	useInlineWizardContext: () => ({ wizardActiveTabs: new Map() }),
 }));
 
+vi.mock('../../../renderer/hooks/usePluginGroupings', () => {
+	const groupings = [
+		{ id: 'test-plugin:grouping', pluginId: 'test-plugin', label: 'Test Grouping' },
+	];
+	return { usePluginGroupings: () => groupings };
+});
+
 const noop = () => {};
+
+function SidebarKeys({ children }: PropsWithChildren) {
+	const ui = useUIStore();
+	const session = useSessionStore();
+	const settings = useSettingsStore();
+	const keys = useKeyboardNavigation({
+		selectedSidebarIndex: ui.selectedSidebarIndex,
+		setSelectedSidebarIndex: ui.setSelectedSidebarIndex,
+		sidebarExtraSelection: ui.sidebarExtraSelection,
+		setSidebarExtraSelection: ui.setSidebarExtraSelection,
+		activeSessionId: session.activeSessionId,
+		setActiveSessionId: session.setActiveSessionId,
+		activeFocus: ui.activeFocus,
+		setActiveFocus: ui.setActiveFocus,
+		groups: session.groups,
+		setGroups: session.setGroups,
+		bookmarksCollapsed: ui.bookmarksCollapsed,
+		setBookmarksCollapsed: ui.setBookmarksCollapsed,
+		inputRef: { current: null },
+		terminalOutputRef: { current: null },
+		starredSectionCollapsed: settings.starredSessionsCollapsed,
+		setStarredSectionCollapsed: settings.setStarredSessionsCollapsed,
+		groupChats: [],
+		handleOpenGroupChat: noop,
+		groupChatsExpanded: false,
+		setGroupChatsExpanded: noop,
+		groupChatSortAlphabetical: false,
+		showUnreadAgentsOnly: false,
+		ungroupedCollapsed: false,
+		setUngroupedCollapsed: noop,
+	});
+	return (
+		<div
+			onKeyDown={(event) => {
+				keys.handleSidebarNavigation(event.nativeEvent);
+				keys.handleEnterToActivate(event.nativeEvent);
+			}}
+		>
+			{children}
+		</div>
+	);
+}
 const agent: AgentRecord = {
 	id: 'same-host-id',
 	name: 'Same agent',
@@ -77,9 +129,17 @@ it('shows local agents beside two stations and restores the original group on un
 		sessionSshRemoteConfig: { enabled: true, remoteId: first.remoteId },
 	});
 	const local = createMockSession({ id: 'local-id', name: 'Local agent', groupId: 'original' });
+	const earlyLocal = createMockSession({
+		id: 'early-local',
+		name: 'Early agent',
+		groupId: 'early',
+	});
 	useSessionStore.setState({
-		sessions: [saved, local],
-		groups: [{ id: 'original', name: 'Original Group', emoji: '', collapsed: false }],
+		sessions: [saved, local, earlyLocal],
+		groups: [
+			{ id: 'original', name: 'Original Group', emoji: '', collapsed: false },
+			{ id: 'early', name: 'Aardvark Group', emoji: '', collapsed: false },
+		],
 		sessionsLoaded: true,
 		sessionsReadOk: true,
 	});
@@ -96,29 +156,31 @@ it('shows local agents beside two stations and restores the original group on un
 	render(
 		<LayerStackProvider>
 			<SidebarNavSync />
-			<SessionList
-				theme={mockTheme}
-				isLiveMode={false}
-				webInterfaceUrl={null}
-				toggleGlobalLive={async () => {}}
-				restartWebServer={async () => null}
-				toggleGroup={noop}
-				toggleGroupHidden={noop}
-				handleDragStart={noop}
-				handleDragOver={noop}
-				handleDropOnGroup={noop}
-				handleDropOnUngrouped={noop}
-				finishRenamingGroup={noop}
-				finishRenamingSession={noop}
-				startRenamingGroup={noop}
-				startRenamingSession={noop}
-				showConfirmation={noop}
-				createNewGroup={noop}
-				setGroupParent={noop}
-				addNewSession={noop}
-				onEditAgent={noop}
-				onNewAgentSession={noop}
-			/>
+			<SidebarKeys>
+				<SessionList
+					theme={mockTheme}
+					isLiveMode={false}
+					webInterfaceUrl={null}
+					toggleGlobalLive={async () => {}}
+					restartWebServer={async () => null}
+					toggleGroup={noop}
+					toggleGroupHidden={noop}
+					handleDragStart={noop}
+					handleDragOver={noop}
+					handleDropOnGroup={noop}
+					handleDropOnUngrouped={noop}
+					finishRenamingGroup={noop}
+					finishRenamingSession={noop}
+					startRenamingGroup={noop}
+					startRenamingSession={noop}
+					showConfirmation={noop}
+					createNewGroup={noop}
+					setGroupParent={noop}
+					addNewSession={noop}
+					onEditAgent={noop}
+					onNewAgentSession={noop}
+				/>
+			</SidebarKeys>
 			<LinkStationModalHost theme={mockTheme} />
 		</LayerStackProvider>
 	);
@@ -150,7 +212,7 @@ it('shows local agents beside two stations and restores the original group on un
 			.visibleRows?.flatMap((row) => (row.type === 'session' ? [row.id] : []));
 	expect(screen.getByRole('button', { name: 'Lab · ssh-two, Connected' })).toBeInTheDocument();
 	expect(screen.getAllByText('Same agent')).toHaveLength(1);
-	expect(navIds()?.sort()).toEqual([local.id, saved.id].sort());
+	expect(navIds()?.sort()).toEqual([earlyLocal.id, local.id, saved.id].sort());
 	fireEvent.click(screen.getByText(local.name));
 	expect(useSessionStore.getState().activeSessionId).toBe(local.id);
 	expect(hostedTargetOf(local)).toBeUndefined();
@@ -171,7 +233,7 @@ it('shows local agents beside two stations and restores the original group on un
 		agentId: agent.id,
 		address: { remoteId: empty.remoteId },
 	});
-	expect(navIds()?.sort()).toEqual([local.id, saved.id, secondRow.id].sort());
+	expect(navIds()?.sort()).toEqual([earlyLocal.id, local.id, saved.id, secondRow.id].sort());
 	await act(async () =>
 		usePeerMirrorStore
 			.getState()
@@ -180,8 +242,41 @@ it('shows local agents beside two stations and restores the original group on un
 	const firstHeader = screen.getByRole('button', { name: 'Lab · ssh-one, Offline' });
 	fireEvent.click(firstHeader);
 	expect(firstHeader).toHaveAttribute('aria-expanded', 'false');
-	expect(navIds()?.sort()).toEqual([local.id, secondRow.id].sort());
+	expect(navIds()?.sort()).toEqual([earlyLocal.id, local.id, secondRow.id].sort());
 	fireEvent.click(firstHeader);
+
+	// SessionList draws plugin groups first even if a station sorts before a saved group.
+	const grouping = screen.getByRole('combobox', { name: 'Session grouping mode' });
+	fireEvent.change(grouping, { target: { value: 'test-plugin:grouping' } });
+	const localRow = screen.getByText(local.name);
+	fireEvent.click(localRow);
+	act(() => useUIStore.setState({ activeFocus: 'sidebar' }));
+	const localIndex = useSidebarNavStore.getState().navIndexMap.get('group:original:local-id');
+	expect(localRow.closest('[data-nav-key]')).toHaveAttribute('data-nav-key', `idx:${localIndex}`);
+	expect(navIds()).toEqual([earlyLocal.id, local.id, saved.id, secondRow.id]);
+	const selectedId = () =>
+		useSidebarNavStore.getState().navSessions[useUIStore.getState().selectedSidebarIndex]?.id;
+
+	fireEvent.click(firstHeader);
+	const write = vi.spyOn(Storage.prototype, 'setItem').mockImplementationOnce(() => {
+		throw new Error('Station storage is full');
+	});
+	try {
+		fireEvent.keyDown(localRow, { key: 'ArrowDown' });
+		expect(write).toHaveBeenCalled();
+		expect(firstHeader).toHaveAttribute('aria-expanded', 'false');
+		expect(selectedId()).toBe(local.id);
+		fireEvent.keyDown(localRow, { key: 'Enter' });
+		expect(useSessionStore.getState().activeSessionId).toBe(local.id);
+	} finally {
+		write.mockRestore();
+	}
+	fireEvent.keyDown(localRow, { key: 'ArrowDown' });
+	expect(firstHeader).toHaveAttribute('aria-expanded', 'true');
+	expect(selectedId()).toBe(saved.id);
+	fireEvent.keyDown(localRow, { key: 'ArrowUp' });
+	expect(selectedId()).toBe(local.id);
+	fireEvent.change(grouping, { target: { value: 'manual' } });
 
 	fireEvent.click(screen.getByRole('button', { name: 'Unlink Station: Lab · ssh-one' }));
 	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
@@ -203,6 +298,47 @@ it('shows local agents beside two stations and restores the original group on un
 	});
 	act(() => unlinkFromPalette.action());
 	await act(async () => useModalStore.getState().getData('confirm')?.onConfirm());
-	expect(useSessionStore.getState().sessions.map((row) => row.id)).toEqual([saved.id, local.id]);
+	expect(useSessionStore.getState().sessions.map((row) => row.id)).toEqual([
+		saved.id,
+		local.id,
+		earlyLocal.id,
+	]);
 	expect(screen.queryByRole('button', { name: 'Lab, Connected' })).toBeNull();
+});
+
+it('shows read-only station ownership in Edit Agent and retains Move Back for a lifted row', async () => {
+	const lifted = createMockSession({
+		id: 'lifted',
+		liftedTo: { peer: 'Lab', agentId: agent.id, at: 1 },
+		sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-one' },
+	});
+	const station = createMockSession({
+		...lifted,
+		id: 'station',
+		liftedTo: { ...lifted.liftedTo!, stationRemoteId: 'ssh-one' },
+	});
+	const edit = (session: typeof lifted) => (
+		<LayerStackProvider>
+			<EditAgentModal
+				key={session.id}
+				isOpen
+				onClose={noop}
+				onSave={noop}
+				theme={mockTheme}
+				session={session}
+				existingSessions={[station, lifted]}
+			/>
+		</LayerStackProvider>
+	);
+	const view = render(edit(station));
+	expect(await screen.findByPlaceholderText('Select directory...')).toBeDisabled();
+	expect(screen.queryByTestId('hosted-agent-section')).toBeNull();
+	expect(screen.getByText(/Change its SSH settings there/)).toBeInTheDocument();
+
+	view.rerender(edit(lifted));
+	expect(await screen.findByPlaceholderText('Select directory...')).toBeEnabled();
+	const hosting = await screen.findByRole('switch', { name: /Run on Lab/ });
+	expect(hosting).toHaveAttribute('aria-checked', 'true');
+	fireEvent.click(hosting);
+	expect(useModalStore.getState().isOpen('confirm')).toBe(true);
 });

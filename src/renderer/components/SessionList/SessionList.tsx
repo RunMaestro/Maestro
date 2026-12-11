@@ -72,6 +72,7 @@ import { rollUpWizardActivityToSessions } from '../../utils/wizardActivity';
 import { buildSessionJumpSlotMap } from '../../utils/sessionJumpSlots';
 import { collectHiddenGroupIds, countHiddenGroups } from '../../utils/sidebarMembership';
 import { filterSessionsVisibleInSidebar } from '../../utils/sessionVisibility';
+import { refuseStationAgentRemoval } from '../../services/localAgentRemoval';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { SessionContextMenu } from './SessionContextMenu';
 import {
@@ -127,6 +128,7 @@ import {
 	sidebarWorktreeChildren,
 	sidebarWorktreesExpanded,
 	type SidebarRowVariant,
+	type SidebarNavigationSection,
 	type SidebarSessionSection,
 } from '../../utils/sidebarRowOrder';
 
@@ -940,7 +942,7 @@ function SessionListInner(props: SessionListProps) {
 		}
 		// Fallback to local delete logic
 		const session = sessions.find((s) => s.id === sessionId);
-		if (!session) return;
+		if (!session || refuseStationAgentRemoval(session)) return;
 		showConfirmation(
 			`Are you sure you want to remove "${session.name}"? This action cannot be undone.`,
 			() => {
@@ -1191,49 +1193,102 @@ function SessionListInner(props: SessionListProps) {
 			onDeleteGroupChat
 		) && liveSessions.filter((s) => s.toolType !== 'terminal').length >= 2;
 
-	const visibleRows = useMemo(() => {
+	const setSidebarGroupCollapsed = useCallback(
+		(groupId: string, collapsed: boolean) => {
+			const station = stationsByGroupId.get(groupId);
+			if (station) return setFederationStationCollapsed(station.remoteId, collapsed);
+			toggleGroup(groupId);
+			return true;
+		},
+		[stationsByGroupId, toggleGroup]
+	);
+	const setVirtualGroupCollapsed = useCallback((groupId: string, collapsed: boolean) => {
+		setVirtualCollapsed((previous) => ({ ...previous, [groupId]: collapsed }));
+		return true;
+	}, []);
+
+	const navigationSections = useMemo(() => {
 		if (!leftSidebarOpen) return null;
-		const sections: SidebarSessionSection[] = [];
+		const sections: SidebarNavigationSection[] = [];
+		const drawnWorktreeChildren = (parent: Session) =>
+			onToggleWorktreeExpanded && sidebarWorktreesExpanded(parent, showUnreadAgentsOnly)
+				? worktreeChildrenFor(parent)
+				: [];
+		const addAgentSection = (
+			id: string,
+			section: SidebarSessionSection,
+			collapsed = false,
+			setCollapsed?: SidebarNavigationSection['setCollapsed']
+		) => {
+			const rows = buildSidebarRowOrder({
+				starredItems: [],
+				sections: [section],
+				drawnWorktreeChildren,
+				groupChats: [],
+			});
+			sections.push({ id, rows, collapsed, setCollapsed });
+		};
 		if (pianolaRowDrawn && pianolaSession) {
-			sections.push({ variant: 'flat', sessions: [pianolaSession] });
+			addAgentSection('pianola', { variant: 'flat', sessions: [pianolaSession] });
 		}
-		if (bookmarksSectionDrawn && !bookmarksCollapsed) {
-			sections.push({ variant: 'bookmark', sessions: sortedBookmarkedSessions });
+		if (starredSectionDrawn) {
+			const rows = buildSidebarRowOrder({
+				starredItems,
+				sections: [],
+				drawnWorktreeChildren,
+				groupChats: [],
+			});
+			sections.push({ id: 'starred', rows, collapsed: starredSectionCollapsed });
 		}
-		if (activeVirtualGrouping) {
-			for (const layout of virtualGroupSectionLayouts) {
-				if (!layout.collapsed) sections.push({ variant: 'group', sessions: layout.sessions });
-			}
+		if (bookmarksSectionDrawn) {
+			addAgentSection(
+				'bookmarks',
+				{ variant: 'bookmark', sessions: sortedBookmarkedSessions },
+				bookmarksCollapsed
+			);
 		}
-		for (const layout of groupSectionLayouts) {
-			if (layout.expanded) {
-				sections.push({ variant: 'group', groupId: layout.group.id, sessions: layout.sessions });
-			}
+		for (const { group, collapsed, sessions } of virtualGroupSectionLayouts) {
+			addAgentSection(
+				`group:${group.id}`,
+				{ variant: 'group', useSavedGroup: true, sessions },
+				collapsed,
+				(next) => setVirtualGroupCollapsed(group.id, next)
+			);
+		}
+		for (const { group, expanded, sessions } of groupSectionLayouts) {
+			addAgentSection(
+				`group:${group.id}`,
+				{ variant: 'group', groupId: group.id, sessions },
+				!expanded,
+				(next) => setSidebarGroupCollapsed(group.id, next)
+			);
 		}
 		if (ungroupedLayout === 'flat') {
-			sections.push({ variant: 'flat', sessions: sortedFilteredSessions });
-		} else if (ungroupedLayout === 'folder' && !ungroupedCollapsed) {
-			sections.push({ variant: 'ungrouped', sessions: sortedUngroupedSessions });
+			addAgentSection('flat', { variant: 'flat', sessions: sortedFilteredSessions });
+		} else if (ungroupedLayout === 'folder') {
+			addAgentSection(
+				'ungrouped',
+				{ variant: 'ungrouped', sessions: sortedUngroupedSessions },
+				ungroupedCollapsed
+			);
 		}
-		return buildSidebarRowOrder({
-			starredItems: starredSectionDrawn && !starredSectionCollapsed ? starredItems : [],
-			sections,
-			drawnWorktreeChildren: (parent) =>
-				onToggleWorktreeExpanded && sidebarWorktreesExpanded(parent, showUnreadAgentsOnly)
-					? worktreeChildrenFor(parent)
-					: [],
-			groupChats:
-				groupChatSectionDrawn && groupChatsExpanded
-					? selectVisibleGroupChats(groupChats, {
-							sortAlphabetical: groupChatSortAlphabetical,
-							showArchived: showArchivedGroupChats,
-							showUnreadAgentsOnly,
-							activeGroupChatId,
-							isChatBusy: (id) => isGroupChatBusy(id, groupChatBusySnapshot),
-							isChatUnread: (id) => unreadGroupChatIds.has(id),
-						})
-					: [],
-		});
+		if (groupChatSectionDrawn) {
+			const rows = buildSidebarRowOrder({
+				starredItems: [],
+				sections: [],
+				drawnWorktreeChildren,
+				groupChats: selectVisibleGroupChats(groupChats, {
+					sortAlphabetical: groupChatSortAlphabetical,
+					showArchived: showArchivedGroupChats,
+					showUnreadAgentsOnly,
+					activeGroupChatId,
+					isChatBusy: (id) => isGroupChatBusy(id, groupChatBusySnapshot),
+					isChatUnread: (id) => unreadGroupChatIds.has(id),
+				}),
+			});
+			sections.push({ id: 'groupChats', rows, collapsed: !groupChatsExpanded });
+		}
+		return sections;
 	}, [
 		leftSidebarOpen,
 		pianolaRowDrawn,
@@ -1241,9 +1296,10 @@ function SessionListInner(props: SessionListProps) {
 		bookmarksSectionDrawn,
 		bookmarksCollapsed,
 		sortedBookmarkedSessions,
-		activeVirtualGrouping,
 		virtualGroupSectionLayouts,
 		groupSectionLayouts,
+		setVirtualGroupCollapsed,
+		setSidebarGroupCollapsed,
 		ungroupedLayout,
 		ungroupedCollapsed,
 		sortedFilteredSessions,
@@ -1263,13 +1319,12 @@ function SessionListInner(props: SessionListProps) {
 		groupChatBusySnapshot,
 		unreadGroupChatIds,
 	]);
-	// Layout effect: published before paint, so a Cmd+[ in the same tick as a
-	// filter or collapse change walks the list the user is about to see.
-	const setVisibleRows = useSidebarNavStore((s) => s.setVisibleRows);
+	// Publish before paint so keyboard actions see the same layout as the sidebar.
+	const setNavigationSections = useSidebarNavStore((s) => s.setNavigationSections);
 	useLayoutEffect(() => {
-		setVisibleRows(visibleRows);
-	}, [visibleRows, setVisibleRows]);
-	useLayoutEffect(() => () => setVisibleRows(null), [setVisibleRows]);
+		setNavigationSections(navigationSections);
+	}, [navigationSections, setNavigationSections]);
+	useLayoutEffect(() => () => setNavigationSections(null), [setNavigationSections]);
 
 	// PERF: Cached callback maps to prevent SessionItem re-renders.
 	// These Maps store stable function references keyed by session id. They only
@@ -1385,6 +1440,7 @@ function SessionListInner(props: SessionListProps) {
 		options: {
 			keyPrefix: string;
 			groupId?: string;
+			useSavedGroup?: boolean;
 			group?: Group;
 			onDrop?: () => void;
 		}
@@ -1396,7 +1452,8 @@ function SessionListInner(props: SessionListProps) {
 		const hasWorktrees = worktreeChildren.length > 0;
 		const worktreesExpanded = sidebarWorktreesExpanded(session, showUnreadAgentsOnly);
 		// Use navIndexMap for keyboard selection (context-aware: distinguishes bookmark vs group instances)
-		const navKey = sidebarNavKey(variant, session.id, options.groupId);
+		const navGroupId = options.useSavedGroup ? session.groupId : options.groupId;
+		const navKey = sidebarNavKey(variant, session.id, navGroupId);
 		const globalIdx = navIndexMap?.get(navKey) ?? sortedSessionIndexById.get(session.id) ?? -1;
 		// Suppressed while a Starred/Group-Chat cursor is live so only one row is highlighted.
 		const isKeyboardSelected =
@@ -1480,7 +1537,7 @@ function SessionListInner(props: SessionListProps) {
 						}
 					>
 						{worktreeChildren.map((child) => {
-							const childNavKey = sidebarChildNavKey(variant, child.id, options.groupId);
+							const childNavKey = sidebarChildNavKey(variant, child.id, navGroupId);
 							const childGlobalIdx =
 								navIndexMap?.get(childNavKey) ?? sortedSessionIndexById.get(child.id) ?? -1;
 							const isChildKeyboardSelected =
@@ -2104,9 +2161,7 @@ function SessionListInner(props: SessionListProps) {
 										className="w-full px-3 py-1.5 flex items-center gap-2 text-xs font-bold uppercase tracking-wider row-hover"
 										style={{ color: theme.colors.textDim }}
 										aria-expanded={!collapsed}
-										onClick={() =>
-											setVirtualCollapsed((previous) => ({ ...previous, [group.id]: !collapsed }))
-										}
+										onClick={() => setVirtualGroupCollapsed(group.id, !collapsed)}
 									>
 										{collapsed ? (
 											<ChevronRight className="w-3 h-3" />
@@ -2127,6 +2182,7 @@ function SessionListInner(props: SessionListProps) {
 											{groupSessions.map((session) =>
 												renderSessionWithWorktrees(session, 'group', {
 													keyPrefix: ['virtual', group.id].join('-'),
+													useSavedGroup: true,
 												})
 											)}
 										</div>
@@ -2141,10 +2197,7 @@ function SessionListInner(props: SessionListProps) {
 						groupSectionLayouts.map((layout) => {
 							const { group, sessions: groupSessions, nested: isNestedGroup, expanded } = layout;
 							const station = stationsByGroupId.get(group.id);
-							const toggle = () => {
-								if (station) setFederationStationCollapsed(station.remoteId, expanded);
-								else toggleGroup(group.id);
-							};
+							const toggle = () => setSidebarGroupCollapsed(group.id, expanded);
 							const groupCollapsedPills = groupSessions.filter(
 								(session) => !session.parentSessionId
 							);

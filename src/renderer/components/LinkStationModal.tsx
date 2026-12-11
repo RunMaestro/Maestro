@@ -15,14 +15,22 @@ import {
 import { Modal, ModalFooter } from './ui/Modal';
 import { ThemedSelect } from './shared/ThemedSelect';
 
-export function LinkStationModalHost({ theme }: { theme: Theme }) {
+interface LinkStationModalHostProps {
+	theme: Theme;
+}
+
+interface LinkStationModalProps extends LinkStationModalHostProps {
+	close: () => void;
+}
+
+export function LinkStationModalHost({ theme }: LinkStationModalHostProps) {
 	const open = useModalStore(selectModalOpen('linkStation'));
 	const closeModal = useModalStore((s) => s.closeModal);
 	if (!open) return null;
 	return <LinkStationModal theme={theme} close={() => closeModal('linkStation')} />;
 }
 
-function LinkStationModal({ theme, close }: { theme: Theme; close: () => void }) {
+function LinkStationModal({ theme, close }: LinkStationModalProps) {
 	const links = useFederationStationStore((s) => s.links);
 	const hosting = useSettingsStore((s) => s.federationHostedAgents === true);
 	const peers = useStationPeers();

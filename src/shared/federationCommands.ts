@@ -118,9 +118,18 @@ export interface FederationStationSummary {
 	collapsed: boolean;
 }
 
+interface ListFederationStationsRequest {
+	action: 'stations';
+}
+
+interface UpdateFederationStationRequest {
+	action: Exclude<FederationStationAction, 'stations'>;
+	remoteId: string;
+}
+
 export type FederationStationRequest =
-	| { action: 'stations' }
-	| { action: Exclude<FederationStationAction, 'stations'>; remoteId: string };
+	| ListFederationStationsRequest
+	| UpdateFederationStationRequest;
 
 /** The conflicts of one hosted agent, as the modal lists them. */
 export interface HostedSettingsConflictSummary {

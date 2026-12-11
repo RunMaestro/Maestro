@@ -78,6 +78,8 @@ Opening a host-owned History entry uses that host's agent ID to find the desktop
 
 A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
 
+Station-created rows show read-only SSH ownership in Edit Agent. Change their working directory on the owning station. Use **Unlink Station** to remove those rows from this desktop. Independently added or lifted rows keep their individual controls, including when a linked station displays them.
+
 ## For acappella: consult, delegation, peers, and the other branch-only settings
 
 acappella carries settings rc does not have yet: agent peers and their grants (`peerAgents`, `groupPeerAccess`, `worktreePeerAccess`), Agent Delegation, consults beyond `ask`, Local Models, Models, System One, and Ensemble. When acappella merges this Federation work, **every one of its agent and tab settings goes through the checklist above**, and these need more than a row:

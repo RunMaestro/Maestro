@@ -26,6 +26,7 @@ import type { ToolType } from '../../../shared/types';
 import {
 	useSessionStore,
 	selectActiveSession,
+	selectSessionById,
 	updateSessionWith,
 	updateAiTab,
 } from '../../stores/sessionStore';
@@ -45,9 +46,13 @@ import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/n
 import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
-import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
+import { isStationPointer, readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
-import { cleanupLocalAgent, removeLocalAgentRows } from '../../services/localAgentRemoval';
+import {
+	cleanupLocalAgent,
+	refuseStationAgentRemoval,
+	removeLocalAgentRows,
+} from '../../services/localAgentRemoval';
 import {
 	withWorkingDirectory,
 	workingDirectoryChangeBlocker,
@@ -283,7 +288,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 					customEffort,
 					customContextWindow,
 					contextWindowSource,
-					sessionSshRemoteConfig,
+					sessionSshRemoteConfig: isStationPointer(s.liftedTo)
+						? s.sessionSshRemoteConfig
+						: sessionSshRemoteConfig,
 					enableMaestroP,
 					maestroPPath,
 					maestroPMode,
@@ -498,8 +505,9 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 	}, [renameTabId]);
 
 	const performDeleteSession = useCallback(
-		async (session: Session, eraseWorkingDirectory: boolean) => {
-			const id = session.id;
+		async ({ id }: Session, eraseWorkingDirectory: boolean) => {
+			const session = selectSessionById(id)(useSessionStore.getState());
+			if (!session || refuseStationAgentRemoval(session)) return;
 
 			await cleanupLocalAgent(session);
 

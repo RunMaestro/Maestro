@@ -59,7 +59,11 @@ function readStationLinks(): StationLink[] {
 	return links;
 }
 
-export const useFederationStationStore = create<{ links: StationLink[] }>()(() => ({ links: [] }));
+interface FederationStationState {
+	links: StationLink[];
+}
+
+export const useFederationStationStore = create<FederationStationState>()(() => ({ links: [] }));
 
 /** The SSH identity of a station row, including a reused row that keeps its legacy pointer. */
 export function linkedStationRemoteId(

@@ -1,8 +1,21 @@
+import { isStationPointer } from '../../shared/maestro-lib/agents/lift-pointer';
+import { notifyToast } from '../stores/notificationStore';
 import { useSessionStore } from '../stores/sessionStore';
 import type { Session } from '../types';
 import { captureException } from '../utils/sentry';
 import { getTerminalSessionId } from '../utils/terminalTabHelpers';
 import { killAgentAiProcesses } from './process';
+
+/** Individual removal applies only to rows the desktop manages independently. */
+export function refuseStationAgentRemoval(session: Session): boolean {
+	if (!isStationPointer(session.liftedTo)) return false;
+	notifyToast({
+		color: 'yellow',
+		title: 'Station agent cannot be removed individually',
+		message: 'Use Unlink Station to remove the station and its agents from your Left Bar.',
+	});
+	return true;
+}
 
 /** Clean up resources keyed by the local agent ID. A hosted agent's checkout is on its host. */
 export async function cleanupLocalAgent(session: Session): Promise<void> {

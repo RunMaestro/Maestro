@@ -172,11 +172,16 @@ export async function addHostedAgent(
 	};
 }
 
+interface HostedAgentSessionOptions {
+	groupId?: string;
+	station?: boolean;
+}
+
 /** Build the same local row for an individually added agent or a linked station's member. */
 export function buildHostedAgentSession(
 	peer: Pick<MirroredPeer, 'peerId' | 'remoteId'>,
 	agent: AgentRecord,
-	{ groupId, station = false }: { groupId?: string; station?: boolean } = {}
+	{ groupId, station = false }: HostedAgentSessionOptions = {}
 ): Session {
 	const settings = useSettingsStore.getState();
 	const toolType = agent.toolType as ToolType;

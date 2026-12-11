@@ -129,7 +129,7 @@ export function computeSortedSessions(input: ComputeSortedSessionsInput): Sorted
 		if (session.parentSessionId) return;
 		navSessions.push(session);
 		navIndexMap.set(`${keyPrefix}:${session.id}`, idx++);
-		if (session.worktreesExpanded !== false) {
+		if (showUnreadAgentsOnly || session.worktreesExpanded !== false) {
 			const children = worktreeChildrenByParent.get(session.id);
 			if (children) {
 				for (const child of children) {

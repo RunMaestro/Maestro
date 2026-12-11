@@ -49,6 +49,7 @@ import type { EditAgentModalProps } from './types';
 import { SUPPORTED_AGENTS, NEW_SESSION_MESSAGE_MAX_LENGTH } from './types';
 import { logger } from '../../utils/logger';
 import { isAbsolutePath } from '../../../shared/formatters';
+import { isStationPointer } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { workingDirectoryChangeBlocker } from '../../utils/agentWorkingDirectory';
 import { isSameDirectory } from '../../../shared/sameDirectory';
 import { withBlankEnvVarRow } from '../../../shared/envVarCatalog';
@@ -567,6 +568,7 @@ export function EditAgentModal({
 			selectedToolTypeRef.current = undefined;
 		};
 	}, [grokDiscoveryContext, isOpen, selectedToolType]);
+	const stationOwned = isStationPointer(session?.liftedTo);
 	const workingDirBlocker = session ? workingDirectoryChangeBlocker(session) : null;
 	// A local path is typed as well as picked, so it is checked for shape here
 	// and for existence below. A remote path may start with `~`, which only the
@@ -1358,24 +1360,29 @@ export function EditAgentModal({
 					</div>
 				)}
 
-				{/* SSH Remote Execution - Top Level.
-				    Always rendered (not gated on sshRemotes.length) because the
-				    "remote-controlled" toggle inside is meaningful even when no
-				    local remotes exist - it lets a Maestro SSH'd into this
-				    machine see mirrored history for this agent. */}
-				<SshRemoteSelector
-					theme={theme}
-					sshRemotes={sshRemotes}
-					sshRemoteConfig={sshRemoteConfig}
-					onSshRemoteConfigChange={setSshRemoteConfig}
-				/>
-				{session && (
-					<HostedAgentSection
-						theme={theme}
-						session={session}
-						sshRemotes={sshRemotes}
-						draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
-					/>
+				{/* Independently managed agents can share mirrored history even if no
+				    SSH hosts are configured, so keep their selector in that case. */}
+				{stationOwned ? (
+					<p className="text-sm" style={{ color: theme.colors.textDim }}>
+						This agent runs on its Federation station. Change its SSH settings there.
+					</p>
+				) : (
+					<>
+						<SshRemoteSelector
+							theme={theme}
+							sshRemotes={sshRemotes}
+							sshRemoteConfig={sshRemoteConfig}
+							onSshRemoteConfigChange={setSshRemoteConfig}
+						/>
+						{session && (
+							<HostedAgentSection
+								theme={theme}
+								session={session}
+								sshRemotes={sshRemotes}
+								draftRemoteId={sshRemoteConfig?.enabled ? sshRemoteConfig.remoteId : null}
+							/>
+						)}
+					</>
 				)}
 			</div>
 		</Modal>

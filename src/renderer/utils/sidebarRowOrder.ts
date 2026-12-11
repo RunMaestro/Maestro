@@ -25,6 +25,13 @@ export type SidebarRow =
 	| { type: 'starred'; id: string; starredKey: string }
 	| { type: 'groupChat'; id: string };
 
+export interface SidebarNavigationSection {
+	id: string;
+	rows: SidebarRow[];
+	collapsed: boolean;
+	setCollapsed?: (collapsed: boolean) => boolean;
+}
+
 /** The render context a session row is drawn in; it decides the row's navKey. */
 export type SidebarRowVariant = 'bookmark' | 'group' | 'flat' | 'ungrouped';
 
@@ -185,6 +192,8 @@ export function layoutVirtualGroupSections<G extends VirtualGroupNode>(
 export interface SidebarSessionSection {
 	variant: SidebarRowVariant;
 	groupId?: string;
+	/** Plugin groups keep the row's saved group as its navigation key. */
+	useSavedGroup?: boolean;
 	sessions: readonly Session[];
 }
 
@@ -209,16 +218,17 @@ export function buildSidebarRowOrder(input: SidebarRowOrderInput): SidebarRow[] 
 	for (const section of input.sections) {
 		for (const session of section.sessions) {
 			if (session.parentSessionId) continue;
+			const groupId = section.useSavedGroup ? session.groupId : section.groupId;
 			rows.push({
 				type: 'session',
 				id: session.id,
-				navKey: sidebarNavKey(section.variant, session.id, section.groupId),
+				navKey: sidebarNavKey(section.variant, session.id, groupId),
 			});
 			for (const child of input.drawnWorktreeChildren(session)) {
 				rows.push({
 					type: 'session',
 					id: child.id,
-					navKey: sidebarChildNavKey(section.variant, child.id, section.groupId),
+					navKey: sidebarChildNavKey(section.variant, child.id, groupId),
 				});
 			}
 		}

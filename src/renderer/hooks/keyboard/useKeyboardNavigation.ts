@@ -4,6 +4,7 @@ import type { SidebarExtraSelection } from '../../stores/uiStore';
 import type { StarredItem } from '../session/useStarredItems';
 import type { GroupChatMessagesHandle } from '../../components/GroupChatMessages';
 import { orderGroupChatsForDisplay } from '../../utils/groupChatOrdering';
+import type { SidebarNavigationSection } from '../../utils/sidebarRowOrder';
 import { requestSidebarReveal } from '../../utils/sidebarReveal';
 import { useSidebarNavStore } from '../../stores/sidebarNavStore';
 import { isImeComposing } from '../../utils/ime';
@@ -105,10 +106,11 @@ export interface UseKeyboardNavigationReturn {
  * entries carry their navSessions index so the existing selectedSidebarIndex /
  * navIndexMap render highlight keeps working unchanged.
  */
-type VirtualEntry =
+type VirtualEntry = (
 	| { type: 'starred'; section: string; item: StarredItem }
 	| { type: 'session'; section: string; navIndex: number; session: Session }
-	| { type: 'groupChat'; section: string; id: string };
+	| { type: 'groupChat'; section: string; id: string }
+) & { layout?: SidebarNavigationSection };
 
 /**
  * Sort group chats the same way GroupChatList renders them so the keyboard
@@ -273,15 +275,34 @@ export function useKeyboardNavigation(
 	]);
 
 	/**
-	 * Build the full top-to-bottom Left Bar order. Starred rows and group chats
-	 * are included only when the unread-agents filter is off (it hides both
-	 * sections in the render, so arrow nav must skip them to stay aligned). All
-	 * agents are always included regardless of collapse state - the navigation
-	 * loop decides visibility and auto-expands sections as it crosses into them.
+	 * Walk the sections published by the Left Bar in draw order. Collapsed
+	 * sections retain their rows so the arrows can open them. Use the store's
+	 * legacy order before a Left Bar publishes its layout or for explicit fixtures.
 	 */
 	const buildVirtualOrder = useCallback((): VirtualEntry[] => {
 		const order: VirtualEntry[] = [];
 		const sessions = navSessionsRef.current;
+		const { navigationSections, navIndexMap } = useSidebarNavStore.getState();
+		if (navigationSections && navSessionsProp === undefined) {
+			const starredByKey = new Map(starredItemsRef.current.map((item) => [item.key, item]));
+			for (const layout of navigationSections) {
+				const section = layout.id;
+				for (const row of layout.rows) {
+					if (row.type === 'session') {
+						const navIndex = navIndexMap.get(row.navKey);
+						if (navIndex === undefined || sessions[navIndex]?.id !== row.id) continue;
+						order.push({ type: 'session', section, navIndex, session: sessions[navIndex], layout });
+					} else if (row.type === 'starred') {
+						const item = starredByKey.get(row.starredKey);
+						if (item) order.push({ type: 'starred', section, item, layout });
+					} else {
+						order.push({ type: 'groupChat', section, id: row.id, layout });
+					}
+				}
+			}
+			return order;
+		}
+
 		const bmNavSize = bookmarkNavSizeRef.current;
 		const includeExtras = !showUnreadAgentsOnlyRef.current;
 
@@ -310,7 +331,7 @@ export function useKeyboardNavigation(
 		}
 
 		return order;
-	}, []);
+	}, [navSessionsProp]);
 
 	const groupCollapsed = useCallback((groupId: string | undefined) => {
 		const remoteId = stationRemoteOfGroup(groupId);
@@ -324,8 +345,9 @@ export function useKeyboardNavigation(
 	const setGroupCollapsed = useCallback(
 		(groupId: string | undefined, collapsed: boolean) => {
 			const remoteId = stationRemoteOfGroup(groupId);
-			if (remoteId) setFederationStationCollapsed(remoteId, collapsed);
-			else setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, collapsed } : g)));
+			if (remoteId) return setFederationStationCollapsed(remoteId, collapsed);
+			setGroups((prev) => prev.map((g) => (g.id === groupId ? { ...g, collapsed } : g)));
+			return true;
 		},
 		[setGroups]
 	);
@@ -333,6 +355,7 @@ export function useKeyboardNavigation(
 	/** Is this entry currently visible (its section expanded)? */
 	const isEntryVisible = useCallback(
 		(entry: VirtualEntry): boolean => {
+			if (entry.layout) return !entry.layout.collapsed;
 			switch (entry.type) {
 				case 'starred':
 					return !starredSectionCollapsedRef.current;
@@ -356,7 +379,8 @@ export function useKeyboardNavigation(
 
 	/** Expand the (collapsed) section an entry belongs to, so the cursor can land on it. */
 	const expandSectionFor = useCallback(
-		(entry: VirtualEntry): void => {
+		(entry: VirtualEntry): boolean => {
+			if (entry.layout?.setCollapsed) return entry.layout.setCollapsed(false);
 			switch (entry.type) {
 				case 'starred':
 					if (starredSectionCollapsedRef.current) setStarredSectionCollapsed(false);
@@ -368,7 +392,7 @@ export function useKeyboardNavigation(
 					if (entry.section === 'bookmarks') {
 						if (bookmarksCollapsedRef.current) setBookmarksCollapsed(false);
 					} else if (entry.section.startsWith('group:')) {
-						setGroupCollapsed(entry.session.groupId, false);
+						return setGroupCollapsed(entry.session.groupId, false);
 					} else {
 						// Arrows OPEN what they cross into. Skipping on the collapse flag
 						// would make the arrows SKIP the section - which is Cmd+[ / Cmd+]
@@ -379,6 +403,7 @@ export function useKeyboardNavigation(
 					break;
 				}
 			}
+			return true;
 		},
 		[
 			setStarredSectionCollapsed,
@@ -482,7 +507,10 @@ export function useKeyboardNavigation(
 					if (!bookmarksCollapsedRef.current) setBookmarksCollapsed(true);
 				} else if (currentEntry.section.startsWith('group:')) {
 					const groupId = currentEntry.session.groupId;
-					if (groupCollapsed(groupId) === false) setGroupCollapsed(groupId, true);
+					if (isEntryVisible(currentEntry)) {
+						if (currentEntry.layout?.setCollapsed) currentEntry.layout.setCollapsed(true);
+						else setGroupCollapsed(groupId, true);
+					}
 				}
 				return true;
 			}
@@ -496,8 +524,7 @@ export function useKeyboardNavigation(
 				} else if (currentEntry.section === 'bookmarks') {
 					if (bookmarksCollapsedRef.current) setBookmarksCollapsed(false);
 				} else if (currentEntry.section.startsWith('group:')) {
-					const groupId = currentEntry.session.groupId;
-					if (groupCollapsed(groupId)) setGroupCollapsed(groupId, false);
+					if (!isEntryVisible(currentEntry)) expandSectionFor(currentEntry);
 				}
 				return true;
 			}
@@ -509,8 +536,11 @@ export function useKeyboardNavigation(
 					return true;
 				}
 				const groupId = currentEntry.session.groupId;
-				if (groupCollapsed(groupId) !== false) return true;
-				setGroupCollapsed(groupId, true);
+				if (!isEntryVisible(currentEntry)) return true;
+				const collapsed = currentEntry.layout?.setCollapsed
+					? currentEntry.layout.setCollapsed(true)
+					: setGroupCollapsed(groupId, true);
+				if (!collapsed) return true;
 
 				// Treat every entry in the group being collapsed as hidden, then find the
 				// nearest still-visible entry below, else above.
@@ -561,13 +591,8 @@ export function useKeyboardNavigation(
 				// edge entry (first when going down, last when going up).
 				if (cand.section === currentSection) continue;
 
-				expandSectionFor(cand);
-				const sectionIndices: number[] = [];
-				for (let j = 0; j < total; j++) {
-					if (order[j].section === cand.section) sectionIndices.push(j);
-				}
-				const edge = step === 1 ? sectionIndices[0] : sectionIndices[sectionIndices.length - 1];
-				selectEntry(order[edge]);
+				if (!expandSectionFor(cand)) return true;
+				selectEntry(cand);
 				return true;
 			}
 
@@ -582,7 +607,6 @@ export function useKeyboardNavigation(
 			setStarredSectionCollapsed,
 			setGroupChatsExpanded,
 			setBookmarksCollapsed,
-			groupCollapsed,
 			setGroupCollapsed,
 			setActiveSessionId,
 		]
