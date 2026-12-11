@@ -23,6 +23,8 @@ import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/provi
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { captureException } from '../../utils/sentry';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
 import { isLimitPausedSession } from '../agent/useAutoResumeCoordinator';
@@ -1900,7 +1902,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			});
 			void Promise.resolve(
 				window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode)
-			).catch(() => {});
+			).catch((error) => {
+				if (!isExpectedBridgeError(error)) {
+					captureException(error, {
+						extra: {
+							operation: 'web:broadcastUserInput',
+							sessionId: activeSession.id,
+							mode: currentMode,
+						},
+					});
+				}
+			});
 
 			// Desktop already took an AI draft; remote clients clear only the
 			// submitted draft, not input typed or selected while readiness was pending.

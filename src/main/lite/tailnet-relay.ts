@@ -164,6 +164,7 @@ async function openPairedRelay<T extends { hostname: string; port: number; local
 
 	let stopped: Promise<void> | undefined;
 	const track = (socket: Socket) => {
+		if (sockets.has(socket)) return;
 		socket.setNoDelay?.(true);
 		socket.setKeepAlive?.(true, RELAY_KEEPALIVE_MS);
 		sockets.add(socket);

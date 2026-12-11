@@ -236,4 +236,25 @@ describe('remote session wire compaction and hydration', () => {
 		// Host's concurrently appended l2 is preserved rather than erased by the stale deletion.
 		expect(merged.aiTabs[0].logs).toEqual(storedOnHost.aiTabs[0].logs);
 	});
+
+	it('compacts equal aiLogs and shellLogs even when object key order differs', () => {
+		const incoming = {
+			id: 's1',
+			aiTabs: [],
+			aiLogs: [{ text: 'hello', id: 'a1', source: 'ai', timestamp: 1 }],
+			shellLogs: [{ timestamp: 2, source: 'stdout', id: 'sh1', text: 'world' }],
+		};
+		const baseline = {
+			id: 's1',
+			aiTabs: [],
+			aiLogs: [{ id: 'a1', timestamp: 1, source: 'ai', text: 'hello' }],
+			shellLogs: [{ id: 'sh1', text: 'world', timestamp: 2, source: 'stdout' }],
+		};
+
+		const compacted = compactRemoteSessionPairForWire(incoming, baseline);
+		expect(compacted.incoming.aiLogs).toEqual([{ id: 'a1', __logStub: true }]);
+		expect(compacted.baseline?.aiLogs).toEqual([{ id: 'a1', __logStub: true }]);
+		expect(compacted.incoming.shellLogs).toEqual([{ id: 'sh1', __logStub: true }]);
+		expect(compacted.baseline?.shellLogs).toEqual([{ id: 'sh1', __logStub: true }]);
+	});
 });

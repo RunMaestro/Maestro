@@ -188,9 +188,12 @@ export class DiscoveryController {
 			row = this.selected;
 		try {
 			await client.poll();
-			this.pollFailures = 0;
-			if (this.client !== client || !row || client.snapshot().phase !== 'paired') return;
+			if (this.client !== client || !row || client.snapshot().phase !== 'paired') {
+				this.pollFailures = 0;
+				return;
+			}
 			const metadata = await client.read();
+			this.pollFailures = 0;
 			if (this.client !== client || revision !== this.revision) return;
 			if (metadata.instanceId !== row.id || metadata.connection.path !== row.connection?.path)
 				throw new Error('Host identity or connection changed');

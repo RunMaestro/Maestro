@@ -191,6 +191,7 @@ export class PairingClient {
 			return;
 		}
 		if (status.state === 'approved' && this.key && !this.grant) await this.claim();
+		else if (status.state === 'paired' && !this.grant) fail('pairing-claim-lost');
 		else if (status.state !== 'paired') this.state.phase = status.state;
 	}
 	async submit(pin: string): Promise<void> {

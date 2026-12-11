@@ -1,4 +1,5 @@
 import { isExpectedBridgeError } from '../../shared/bridgeError';
+import { canonicalJson } from '../../shared/canonicalJson';
 import {
 	getAllFolderPaths as getAllFolderPathsShared,
 	walkTreePartitioned,
@@ -281,6 +282,7 @@ type DirTreeCacheEntry = {
 };
 const webDirTreeCache = new Map<string, DirTreeCacheEntry>();
 const webDirTreeInFlight = new Map<string, Promise<DirTreeRawResult>>();
+const webDirTreeGeneration = new Map<string, number>();
 
 function getWebDirTreeCacheKey(
 	dirPath: string,
@@ -288,14 +290,17 @@ function getWebDirTreeCacheKey(
 	maxEntries: number,
 	localOptions?: LocalFileTreeOptions
 ): string {
-	return JSON.stringify([
+	return canonicalJson([
 		dirPath,
-		maxDepth,
+		Number.isFinite(maxDepth) ? maxDepth : null,
 		Number.isFinite(maxEntries) ? maxEntries : null,
 		localOptions?.ignorePatterns ?? null,
 		Boolean(localOptions?.honorGitignore),
 		localOptions?.expandedPaths ?? null,
-		localOptions?.alwaysVisibleMaxEntries ?? null,
+		localOptions?.alwaysVisibleMaxEntries !== undefined &&
+		Number.isFinite(localOptions.alwaysVisibleMaxEntries)
+			? localOptions.alwaysVisibleMaxEntries
+			: null,
 	]);
 }
 
@@ -457,10 +462,14 @@ export async function loadFileTree(
 			} else {
 				let req = !localOptions?.bypassCache ? webDirTreeInFlight.get(cacheKey) : undefined;
 				if (!req) {
+					const generation = (webDirTreeGeneration.get(cacheKey) ?? 0) + 1;
+					webDirTreeGeneration.set(cacheKey, generation);
 					req = window.maestro.fs
 						.readDirTree(dirPath, readOptions)
 						.then((fresh) => {
-							storeWebDirTreeCache(cacheKey, fresh);
+							if (webDirTreeGeneration.get(cacheKey) === generation) {
+								storeWebDirTreeCache(cacheKey, fresh);
+							}
 							return fresh;
 						})
 						.finally(() => {

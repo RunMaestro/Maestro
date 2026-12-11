@@ -13,6 +13,7 @@ import type { MentionRouting } from '../../../shared/crossAgentContext';
 import { planCrossAgentMentions } from '../../services/crossAgentMentions';
 import { cueService } from '../../services/cue';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import {
 	addAiTabToUnifiedHistory,
 	aiTabFocusFields,
@@ -380,7 +381,13 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 			session.activeTabId || session.aiTabs[0]?.id || '',
 			activeTabChanged
 		)
-	).catch(() => {});
+	).catch((error) => {
+		if (!isExpectedBridgeError(error)) {
+			captureException(error, {
+				extra: { operation: 'web:broadcastTabsChange', sessionId: session.id },
+			});
+		}
+	});
 }
 
 /**
@@ -415,7 +422,13 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	useEffect(() => {
 		if (activeSessionId && isLiveMode) {
 			void Promise.resolve(window.maestro.live.broadcastActiveSession(activeSessionId)).catch(
-				() => {}
+				(error) => {
+					if (!isExpectedBridgeError(error)) {
+						captureException(error, {
+							extra: { operation: 'live:broadcastActiveSession', sessionId: activeSessionId },
+						});
+					}
+				}
 			);
 		}
 	}, [activeSessionId, isLiveMode]);
@@ -3257,15 +3270,25 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				// This bypasses the debounced persistence which resets state to 'idle' before saving
 				const prevState = prevSessionStatesRef.current.get(session.id);
 				if (prevState !== session.state) {
+					const sentState = session.state;
+					prevSessionStatesRef.current.set(session.id, sentState);
 					void Promise.resolve(
-						window.maestro.web.broadcastSessionState(session.id, session.state, {
+						window.maestro.web.broadcastSessionState(session.id, sentState, {
 							name: session.name,
 							toolType: session.toolType,
 							inputMode: session.inputMode,
 							cwd: session.cwd,
 						})
-					).catch(() => {});
-					prevSessionStatesRef.current.set(session.id, session.state);
+					).catch((error) => {
+						if (prevSessionStatesRef.current.get(session.id) === sentState) {
+							prevSessionStatesRef.current.delete(session.id);
+						}
+						if (!isExpectedBridgeError(error)) {
+							captureException(error, {
+								extra: { operation: 'web:broadcastSessionState', sessionId: session.id },
+							});
+						}
+					});
 				}
 
 				const activeTabChanged = consumeDesktopAiTabSelection(

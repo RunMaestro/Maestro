@@ -60,13 +60,20 @@ async function fixture() {
 	let now = Date.now();
 	const origin = 'https://aster.example.test';
 	const directory = mkdtempSync(path.join(tmpdir(), 'lite-device-routes-'));
+	let requestPolicyResult: true | false | 'unavailable' = true;
 	let host = await PairingHost.create(
 		'Aster',
 		'aster-id',
 		[origin],
 		() => now,
 		true,
-		new PairedDevices(directory)
+		new PairedDevices(directory),
+		(authority, remote) =>
+			requestPolicyResult === 'unavailable'
+				? 'unavailable'
+				: requestPolicyResult &&
+					authority === new URL(origin).host &&
+					['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remote ?? '')
 	);
 	const server = Fastify();
 	await server.register(websocket);
@@ -178,6 +185,9 @@ async function fixture() {
 		setTemporarilyUnavailable: (value: boolean) => {
 			temporarilyUnavailable = value;
 			hostAvailable = !value;
+		},
+		setHostPolicy: (policy: true | false | 'unavailable') => {
+			requestPolicyResult = policy;
 		},
 		client,
 		id,
@@ -342,6 +352,25 @@ describe('code-only paired-device authorization on production application routes
 		socket.send(JSON.stringify({ type: 'ping' }));
 		expect((await closed)[0]).toBe(1012);
 		f.setTemporarilyUnavailable(false);
+		expect(
+			(await f.server.inject({ url: CONNECT_PATH + '/api/sessions', headers: f.headers }))
+				.statusCode
+		).toBe(200);
+
+		// Also exercise a present PairingHost returning 'unavailable' and a fresh WS upgrade getting 1012.
+		f.setHostPolicy('unavailable');
+		const hostUnavailableHttp = await f.server.inject({
+			url: CONNECT_PATH + '/api/lite/handshake',
+			headers: f.headers,
+		});
+		expect(hostUnavailableHttp.statusCode).toBe(503);
+		const reconnectSocket = await f.server.injectWS(CONNECT_PATH + '/ws', {
+			headers: { ...f.headers, origin: 'https://aster.example.test' },
+			socket: { remoteAddress: '127.0.0.1' },
+		});
+		const reconnectClosed = once(reconnectSocket, 'close');
+		expect((await reconnectClosed)[0]).toBe(1012);
+		f.setHostPolicy(true);
 		expect(
 			(await f.server.inject({ url: CONNECT_PATH + '/api/sessions', headers: f.headers }))
 				.statusCode

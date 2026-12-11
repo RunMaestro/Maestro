@@ -65,13 +65,13 @@ function appendVaryAcceptEncoding(existing: string | number | string[] | undefin
  */
 export function registerAssetCompression(scope: FastifyInstance): void {
 	scope.addHook('onSend', async (request, reply, payload) => {
+		// Always advertise Vary: Accept-Encoding in this static-asset scope (including 304 responses
+		// where @fastify/send strips Content-Type) so shared caches never mix representations.
+		reply.header('Vary', appendVaryAcceptEncoding(reply.getHeader('vary')));
 		const contentType = reply.getHeader('content-type');
 		if (typeof contentType !== 'string' || !COMPRESSIBLE_CONTENT_TYPE.test(contentType)) {
 			return payload;
 		}
-		// Always advertise Vary: Accept-Encoding on compressible assets (including identity, HEAD,
-		// and 304 responses) so shared caches never mix compressed and uncompressed representations.
-		reply.header('Vary', appendVaryAcceptEncoding(reply.getHeader('vary')));
 		if (request.method !== 'GET' || reply.statusCode !== 200) return payload;
 		if (request.headers.range || reply.getHeader('content-encoding')) return payload;
 		const contentLengthHeader = reply.getHeader('content-length');
@@ -123,6 +123,10 @@ export function registerAssetCompression(scope: FastifyInstance): void {
 		}
 
 		source.on('error', (err) => {
+			if (!reply.raw.headersSent) {
+				reply.removeHeader('content-encoding');
+				reply.removeHeader('etag');
+			}
 			if (!compressor.destroyed) compressor.destroy(err);
 		});
 		compressor.on('close', () => {

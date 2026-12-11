@@ -165,13 +165,18 @@ export class PairingHost {
 		this.guesses = this.guesses.filter((t) => t > now - 60000);
 		for (const [nonce, until] of this.nonces) if (until <= now) this.nonces.delete(nonce);
 		for (const [id, r] of this.requests) {
-			if ((r.grant?.expiresAt ?? r.confirmExpiresAt ?? r.challenge.expiresAt) <= now)
-				this.close(r, 'expired');
+			const activeDeadline = r.grant?.expiresAt ?? r.confirmExpiresAt ?? r.challenge.expiresAt;
+			if (activeDeadline <= now) this.close(r, 'expired');
 			if (r.attempt && r.attempt.expiresAt <= now) {
 				r.attempt = undefined;
 				if (r.guesses >= 5) this.close(r, 'locked');
 			}
-			if (now > r.challenge.expiresAt + GRANT_TTL) this.requests.delete(id);
+			const retentionDeadline = Math.max(
+				r.challenge.expiresAt + GRANT_TTL,
+				r.grant?.expiresAt ?? 0,
+				r.confirmExpiresAt ?? 0
+			);
+			if (now > retentionDeadline) this.requests.delete(id);
 		}
 	}
 	private get(id: string, capability?: string): Request {

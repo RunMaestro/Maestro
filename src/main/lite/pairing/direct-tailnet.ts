@@ -189,7 +189,8 @@ export class DirectTailnetHost {
 				)
 					throw new Error('Saved direct access belongs to another host or is invalid.');
 				this.consent = value;
-				if (value.port !== undefined) this.activePort = value.port;
+				// Portless legacy consent files were bound to TAILNET_PORT (56036); keep that origin.
+				this.activePort = value.port ?? TAILNET_PORT;
 				this.state.enabled = value.enabled;
 				if (value.enabled) await this.refresh();
 			}
@@ -365,6 +366,18 @@ export class DirectTailnetHost {
 		host.onRequest((id) => this.onRequest?.(host, id));
 		this.currentHost = host;
 		this.state.ready = true;
+		if (this.consent?.enabled && (this.consent.port ?? TAILNET_PORT) !== boundPort) {
+			void this.controls
+				.enqueue(this.file, async () => {
+					if (revision !== this.revision || !this.consent?.enabled) return;
+					if ((this.consent.port ?? TAILNET_PORT) === boundPort) return;
+					const nextConsent: Consent = { ...this.consent };
+					if (boundPort !== TAILNET_PORT) nextConsent.port = boundPort;
+					else delete nextConsent.port;
+					await this.save(nextConsent);
+				})
+				.catch(() => {});
+		}
 	}
 	async enable(consent: boolean): Promise<void> {
 		if (consent !== true)

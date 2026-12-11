@@ -290,11 +290,14 @@ window.addEventListener('DOMContentLoaded', () => {
 			const saved = await action('save', profile);
 			pending = false;
 			saving = false;
-			refresh();
-			if (!saved) return;
+			if (!saved) {
+				refresh();
+				return;
+			}
 			selected = id;
 			element<HTMLSelectElement>('profiles').value = id;
 			element('profile').hidden = true;
+			refresh();
 			element('notice').textContent = connectAfterSave ? '' : 'Connection saved.';
 			element('connect').focus();
 			if (connectAfterSave) await connect('connect', id);

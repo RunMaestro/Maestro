@@ -43,13 +43,20 @@ export class DeviceCredentials {
 				try {
 					text = await readFile(this.file, 'utf8');
 				} catch (error) {
-					if ((error as NodeJS.ErrnoException).code === 'ENOENT') return;
+					if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+						this.rows = new Map();
+						return;
+					}
 					throw error;
 				}
 				if (text.length > 1024 * 1024) throw new Error('Saved device credentials are invalid.');
 				const rows = parseJsonWithBom<unknown>(text);
 				if (!Array.isArray(rows) || rows.length > 128)
 					throw new Error('Saved device credentials are invalid.');
+				const loadedRows = new Map<
+					string,
+					{ instanceId: string; origin: string; encrypted: string }
+				>();
 				for (const row of rows) {
 					if (
 						!row ||
@@ -59,8 +66,9 @@ export class DeviceCredentials {
 						!/^[A-Za-z0-9+/=]+$/.test(row.encrypted)
 					)
 						throw new Error('Saved device credentials are invalid.');
-					this.rows.set(this.key(row.instanceId, connectionOrigin(row.origin)), row);
+					loadedRows.set(this.key(row.instanceId, connectionOrigin(row.origin)), row);
 				}
+				this.rows = loadedRows;
 			})().catch((error) => {
 				if (this.loaded === loading) this.loaded = undefined;
 				throw error;

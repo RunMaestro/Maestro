@@ -2403,15 +2403,13 @@ export class WebServer {
 
 	async stop(): Promise<void> {
 		await this.litePairing.close();
+		this.addressWatcher?.stop();
+		this.addressWatcher = null;
+		this.unsubscribeWebUsers?.();
+		this.unsubscribeWebUsers = null;
 		if (!this.isRunning) {
 			return;
 		}
-
-		this.addressWatcher?.stop();
-		this.addressWatcher = null;
-
-		this.unsubscribeWebUsers?.();
-		this.unsubscribeWebUsers = null;
 
 		// Clear all session state (handles live sessions and autorun states)
 		this.liveSessionManager.clearAll();

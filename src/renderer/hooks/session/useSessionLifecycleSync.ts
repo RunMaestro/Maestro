@@ -28,7 +28,10 @@ import type { Session } from '../../types';
 import { useSessionStore } from '../../stores/sessionStore';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
-import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import {
+	mergeSessionPersistenceChanges,
+	samePersistedValue,
+} from '../../../shared/sessionPersistenceMerge';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getValidTabSelection } from '../../utils/tabHelpers';
 import {
@@ -53,7 +56,7 @@ function sessionChanged(a: Session, b: Session): boolean {
 		const av = aRec[key];
 		const bv = bRec[key];
 		if (av === bv) continue;
-		if (JSON.stringify(av) !== JSON.stringify(bv)) return true;
+		if (!samePersistedValue(av, bv)) return true;
 	}
 	return false;
 }
@@ -107,78 +110,54 @@ export function useSessionLifecycleSync(
 		// the agent the user just closed.
 		let queue: Promise<void> = Promise.resolve();
 		let queueGeneration = useSessionStore.getState().sessionReconciliationGeneration;
-		const pendingPayloads: SessionLifecycleSyncPayload[] = [];
+		interface QueuedLifecycleEntry {
+			payload: SessionLifecycleSyncPayload;
+			resolve: () => void;
+			reject: (err: unknown) => void;
+		}
+		const pendingPayloads: QueuedLifecycleEntry[] = [];
 		let drainingGeneration = -1;
 		const isUpdateOnlyPayload = (p: SessionLifecycleSyncPayload): boolean =>
 			!p.added?.length && !p.removedIds?.length && Boolean(p.updated?.length);
-		const coalescePendingBatch = (): SessionLifecycleSyncPayload | undefined => {
+		const coalescePendingBatch = ():
+			| { payload: SessionLifecycleSyncPayload; entries: QueuedLifecycleEntry[] }
+			| undefined => {
 			const first = pendingPayloads.shift();
 			if (!first) return undefined;
-			if (!isUpdateOnlyPayload(first)) return first;
+			if (!isUpdateOnlyPayload(first.payload)) {
+				return { payload: first.payload, entries: [first] };
+			}
+			const entries: QueuedLifecycleEntry[] = [first];
 			const updateById = new Map<string, Session>();
 			const baselineById = new Map<string, Session>();
-			// Keys that were explicitly absent (undefined) in the earliest baseline when an
-			// earlier update introduced them must never be backfilled by a later payload's baseline.
-			const absentInBaseline = new Map<string, Set<string>>();
 			const absorb = (p: SessionLifecycleSyncPayload) => {
-				const pBaseById = new Map<string, Record<string, unknown>>();
 				for (const base of p.baselines ?? []) {
-					pBaseById.set(base.id, base as unknown as Record<string, unknown>);
-					const existingBase = baselineById.get(base.id) as unknown as
-						| Record<string, unknown>
-						| undefined;
-					if (!existingBase) {
-						baselineById.set(base.id, { ...base });
-					} else {
-						const absent = absentInBaseline.get(base.id);
-						for (const [key, val] of Object.entries(base)) {
-							if (!(key in existingBase) && !absent?.has(key)) {
-								existingBase[key] = val;
-							}
-						}
-					}
+					baselineById.set(base.id, { ...base });
 				}
 				for (const upd of p.updated ?? []) {
-					const pBase = pBaseById.get(upd.id);
-					const existingBase = baselineById.get(upd.id) as unknown as
-						| Record<string, unknown>
-						| undefined;
-					if (pBase) {
-						let absent = absentInBaseline.get(upd.id);
-						for (const key of Object.keys(upd)) {
-							if (!(key in pBase) && (!existingBase || !(key in existingBase))) {
-								if (!absent) {
-									absent = new Set<string>();
-									absentInBaseline.set(upd.id, absent);
-								}
-								absent.add(key);
-							}
-						}
-					}
-					const existingUpd = updateById.get(upd.id) as unknown as
-						| Record<string, unknown>
-						| undefined;
-					if (!existingUpd) {
-						updateById.set(upd.id, { ...upd });
-					} else {
-						if (pBase) {
-							for (const key of Object.keys(pBase)) {
-								if (!(key in upd)) delete existingUpd[key];
-							}
-						}
-						Object.assign(existingUpd, upd);
-					}
+					updateById.set(upd.id, { ...upd });
 				}
 			};
-			absorb(first);
-			while (pendingPayloads.length > 0 && isUpdateOnlyPayload(pendingPayloads[0])) {
-				absorb(pendingPayloads.shift()!);
+			absorb(first.payload);
+			// Only batch updates to distinct session IDs so repeated updates to the same session
+			// keep their exact intermediate baselines during three-way merge.
+			while (
+				pendingPayloads.length > 0 &&
+				isUpdateOnlyPayload(pendingPayloads[0].payload) &&
+				!(pendingPayloads[0].payload.updated ?? []).some((u) => updateById.has(u.id))
+			) {
+				const next = pendingPayloads.shift()!;
+				entries.push(next);
+				absorb(next.payload);
 			}
 			return {
-				added: [],
-				removedIds: [],
-				updated: [...updateById.values()],
-				baselines: [...baselineById.values()],
+				payload: {
+					added: [],
+					removedIds: [],
+					updated: [...updateById.values()],
+					baselines: [...baselineById.values()],
+				},
+				entries,
 			};
 		};
 		void whenSessionsLoaded().then(() => {
@@ -305,16 +284,19 @@ export function useSessionLifecycleSync(
 						disposed ||
 						generation !== useSessionStore.getState().sessionReconciliationGeneration
 					) {
+						for (const entry of pendingPayloads.splice(0)) entry.resolve();
 						return;
 					}
 					const batch = coalescePendingBatch();
 					if (!batch) return;
 					try {
-						await applyDelta(batch, generation);
+						await applyDelta(batch.payload, generation);
+						for (const entry of batch.entries) entry.resolve();
 					} catch (err) {
 						captureException(err instanceof Error ? err : new Error(String(err)), {
 							extra: { operation: 'useSessionLifecycleSync.applyDelta' },
 						});
+						for (const entry of batch.entries) entry.reject(err);
 					}
 				}
 			} finally {
@@ -326,18 +308,24 @@ export function useSessionLifecycleSync(
 			const generation = useSessionStore.getState().sessionReconciliationGeneration;
 			if (generation !== queueGeneration) {
 				queueGeneration = generation;
-				pendingPayloads.length = 0;
+				for (const stale of pendingPayloads.splice(0)) stale.resolve();
 				drainingGeneration = -1;
 				queue = Promise.resolve();
 			}
-			pendingPayloads.push(payload);
-			const applied = queue.then(() => drainQueue(generation));
-			queue = applied;
+			const applied = new Promise<void>((resolve, reject) => {
+				pendingPayloads.push({ payload, resolve, reject });
+				queue = queue.then(() => drainQueue(generation));
+			});
+			// Keep the promise observed so desktop ipcRenderer.on callers that ignore the
+			// return value never emit unhandledRejection, while bridge callers awaiting
+			// `applied` still observe the rejection and trigger authoritative recovery.
+			applied.catch(() => {});
 			return applied;
 		});
 
 		return () => {
 			disposed = true;
+			for (const entry of pendingPayloads.splice(0)) entry.resolve();
 			unsubscribe();
 		};
 	}, [restoreSession, reattachLiveTurns]);

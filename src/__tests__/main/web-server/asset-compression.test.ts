@@ -144,7 +144,7 @@ describe('registerAssetCompression', () => {
 			expect(head.headers['content-encoding']).toBeUndefined();
 			expect(head.headers['vary']).toContain('Accept-Encoding');
 
-			// Weak ETag conditional request returns 304 cleanly.
+			// Weak ETag conditional request returns 304 cleanly and keeps Vary: Accept-Encoding.
 			const etag = br.headers['etag'] as string;
 			expect(etag).toBeTruthy();
 			const notModified = await app.inject({
@@ -152,6 +152,7 @@ describe('registerAssetCompression', () => {
 				headers: { 'accept-encoding': 'br, gzip', 'if-none-match': etag },
 			});
 			expect(notModified.statusCode).toBe(304);
+			expect(notModified.headers['vary']).toContain('Accept-Encoding');
 		} finally {
 			await app.close();
 			rmSync(dir, { recursive: true, force: true });

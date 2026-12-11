@@ -2,6 +2,10 @@ import { spawn, execFile } from 'child_process';
 import type { ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { availableLocalPort, waitForLocalPort } from '../../shared/maestro-lib/client/local-port';
+import {
+	INTERACTIVE_STOP_GRACE_MS,
+	stopProcess,
+} from '../../shared/maestro-lib/control/termination';
 import { buildSshConnectionArgs, describeSshConnectionError } from '../../shared/sshConnection';
 import type { SshRemoteConfig } from '../../shared/types';
 import { HostConnectionError } from './handshake';
@@ -40,8 +44,6 @@ export function tunnelArgs(config: SshRemoteConfig, endpoint: URL, localPort: nu
 		'-o',
 		'ServerAliveCountMax=2',
 		'-o',
-		'ConnectTimeout=10',
-		'-o',
 		'TCPKeepAlive=yes',
 		'-L',
 		`127.0.0.1:${localPort}:${target}:${remotePort}`,
@@ -52,13 +54,11 @@ export function tunnelArgs(config: SshRemoteConfig, endpoint: URL, localPort: nu
 export class OwnedTunnel {
 	private stopped = false;
 	private readonly closed: Promise<void>;
-	private forceKillTimer?: NodeJS.Timeout;
 	private resolveTimer?: NodeJS.Timeout;
 	constructor(private readonly child: ChildProcess) {
 		const closed = Promise.withResolvers<void>();
 		this.closed = closed.promise;
 		const finish = () => {
-			clearTimeout(this.forceKillTimer);
 			clearTimeout(this.resolveTimer);
 			closed.resolve();
 		};
@@ -72,20 +72,14 @@ export class OwnedTunnel {
 	stop(): Promise<void> {
 		if (!this.stopped) {
 			this.stopped = true;
-			try {
-				this.child.kill();
-			} catch {
-				/* Child may already have exited. */
-			}
-			// Escalate to SIGKILL if ssh stalls on SIGTERM so teardown/reconnect can never deadlock.
-			this.forceKillTimer = setTimeout(() => {
-				try {
-					this.child.kill('SIGKILL');
-				} catch {
-					/* Already exited. */
+			stopProcess(
+				{ child: this.child },
+				{
+					from: 'terminate',
+					graceMs: INTERACTIVE_STOP_GRACE_MS,
+					label: 'lite-ssh-tunnel',
 				}
-			}, 2000);
-			this.forceKillTimer.unref?.();
+			);
 			// Bounded fallback in case an orphaned child handle never emits 'close'.
 			this.resolveTimer ??= setTimeout(() => {
 				this.child.emit('close');

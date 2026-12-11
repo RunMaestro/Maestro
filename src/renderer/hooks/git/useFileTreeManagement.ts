@@ -3,6 +3,7 @@ import {
 	isExpectedBridgeError,
 	WEB_BRIDGE_STATE_EVENT,
 } from '../../../shared/bridgeError';
+import { canonicalJson } from '../../../shared/canonicalJson';
 import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
@@ -158,6 +159,7 @@ const WEB_DIR_SIZE_CACHE_MAX_ENTRIES = 12;
 type DirSizeRawResult = Awaited<ReturnType<typeof window.maestro.fs.directorySize>>;
 const webDirSizeCache = new Map<string, { result: DirSizeRawResult; expiresAt: number }>();
 const webDirSizeInFlight = new Map<string, Promise<DirSizeRawResult>>();
+const webDirSizeGeneration = new Map<string, number>();
 
 function fetchDirectorySizeCached(
 	dirPath: string,
@@ -168,7 +170,11 @@ function fetchDirectorySizeCached(
 	if (!isWebDesktop()) {
 		return window.maestro.fs.directorySize(dirPath, sshRemoteId, ...ignoreArgs);
 	}
-	const key = JSON.stringify([dirPath, sshRemoteId ?? null, ignoreArgs]);
+	const key = canonicalJson([
+		dirPath,
+		sshRemoteId ?? null,
+		ignoreArgs.map((arg) => (arg === undefined ? null : arg)),
+	]);
 	const now = Date.now();
 	if (!bypassCache) {
 		const cached = webDirSizeCache.get(key);
@@ -180,18 +186,22 @@ function fetchDirectorySizeCached(
 		const inFlight = webDirSizeInFlight.get(key);
 		if (inFlight) return inFlight;
 	}
+	const generation = (webDirSizeGeneration.get(key) ?? 0) + 1;
+	webDirSizeGeneration.set(key, generation);
 	const req = window.maestro.fs
 		.directorySize(dirPath, sshRemoteId, ...ignoreArgs)
 		.then((fresh) => {
-			webDirSizeCache.delete(key);
-			webDirSizeCache.set(key, {
-				result: fresh,
-				expiresAt: Date.now() + WEB_DIR_SIZE_CACHE_TTL_MS,
-			});
-			while (webDirSizeCache.size > WEB_DIR_SIZE_CACHE_MAX_ENTRIES) {
-				const oldest = webDirSizeCache.keys().next().value;
-				if (oldest === undefined) break;
-				webDirSizeCache.delete(oldest);
+			if (webDirSizeGeneration.get(key) === generation) {
+				webDirSizeCache.delete(key);
+				webDirSizeCache.set(key, {
+					result: fresh,
+					expiresAt: Date.now() + WEB_DIR_SIZE_CACHE_TTL_MS,
+				});
+				while (webDirSizeCache.size > WEB_DIR_SIZE_CACHE_MAX_ENTRIES) {
+					const oldest = webDirSizeCache.keys().next().value;
+					if (oldest === undefined) break;
+					webDirSizeCache.delete(oldest);
+				}
 			}
 			return fresh;
 		})

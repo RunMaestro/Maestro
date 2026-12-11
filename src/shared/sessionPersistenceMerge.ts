@@ -1,3 +1,5 @@
+import { canonicalJson } from './canonicalJson';
+
 // Persistence deltas are based on the snapshot this client actually observed.
 // A stale full-session flush must not erase a peer's tabs, transcript or queue.
 type RecordData = Record<string, any>;
@@ -37,7 +39,19 @@ function deepEqualJson(a: unknown, b: unknown): boolean {
 		(protoA !== Object.prototype && protoA !== null) ||
 		(protoB !== Object.prototype && protoB !== null)
 	) {
-		return JSON.stringify(a) === JSON.stringify(b);
+		if (a instanceof Date && b instanceof Date) {
+			return Object.is(a.getTime(), b.getTime());
+		}
+		try {
+			const serializedA = JSON.stringify(a);
+			const serializedB = JSON.stringify(b);
+			if (serializedA === undefined || serializedB === undefined) {
+				return serializedA === serializedB;
+			}
+			return canonicalJson(JSON.parse(serializedA)) === canonicalJson(JSON.parse(serializedB));
+		} catch {
+			return false;
+		}
 	}
 	const objA = a as RecordData;
 	const objB = b as RecordData;
@@ -60,6 +74,10 @@ function deepEqualJson(a: unknown, b: unknown): boolean {
 		definedB++;
 	}
 	return definedA === definedB;
+}
+
+export function samePersistedValue(a: unknown, b: unknown): boolean {
+	return deepEqualJson(a, b);
 }
 
 const same = (a: unknown, b: unknown): boolean => deepEqualJson(a, b);

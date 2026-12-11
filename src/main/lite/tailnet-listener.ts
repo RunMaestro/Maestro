@@ -4,8 +4,17 @@ import type { Socket } from 'node:net';
 import { isTailnetPort, TAILNET_PORT, tailnetIPv4 } from './tailnet-origin';
 import { isLanPort, LAN_PORT, lanInterface } from './lan';
 import { logger } from '../utils/logger';
+import { captureException } from '../utils/sentry';
 
 const LISTENER_KEEPALIVE_MS = 15_000;
+const EXPECTED_ACCEPT_ERROR_CODES = new Set([
+	'ECONNRESET',
+	'ECONNABORTED',
+	'EMFILE',
+	'ENFILE',
+	'EPIPE',
+	'UNKNOWN',
+]);
 
 /** Reuses production Fastify routes on a private interface when the normal server uses another port. */
 export async function listenTailnet(
@@ -70,11 +79,20 @@ async function listenDirect(
 			resolve();
 		});
 	});
-	// Guard against post-listen accept errors (Windows accept UNKNOWN, EMFILE) crashing the host.
+	// Guard against expected post-listen accept errors (Windows accept UNKNOWN, EMFILE) crashing the host.
 	listener.on('error', (error: NodeJS.ErrnoException) => {
 		logger.warn(`Private Lite listener error on ${address}: ${error.message}`, 'LiteListener', {
 			code: error.code,
 		});
+		captureException(error, {
+			operation: 'lite-listener:error',
+			address,
+			port,
+			code: error.code,
+		});
+		if (!error.code || !EXPECTED_ACCEPT_ERROR_CODES.has(error.code)) {
+			throw error;
+		}
 	});
 	let stopped: Promise<void> | undefined;
 	return () =>

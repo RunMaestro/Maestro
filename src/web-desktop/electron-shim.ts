@@ -302,6 +302,7 @@ interface PendingInvoke {
 	timer: ReturnType<typeof setTimeout>;
 	timeoutMs: number;
 	startedAt: number;
+	lastProgressRefreshAt: number;
 	onTimeout: () => void;
 	recoveryController?: AbortController;
 }
@@ -373,7 +374,6 @@ class BridgeClient {
 	private recoveryController: AbortController | undefined;
 	private extendRecoveryDeadline: (() => void) | undefined;
 	private recoveryTimer: ReturnType<typeof setTimeout> | undefined;
-	private lastChunkProgressRefreshAt = -Infinity;
 	private recoveryEvents: Array<{ channel: string; args: unknown[] }> = [];
 	private recoveryEventBytes = 0;
 	private recoveryWarnings = new Map<string, number>();
@@ -398,7 +398,15 @@ class BridgeClient {
 	private wsCreatedAt = 0;
 	private networkChangedDuringConnect = false;
 	private terminalDisconnect = false;
-	private messageChunks: { parts: string[]; offset: number; total: number } | undefined;
+	private messageChunks:
+		| {
+				parts: string[];
+				offset: number;
+				total: number;
+				requestId?: string | number;
+				requestIdResolved?: boolean;
+		  }
+		| undefined;
 	constructor(private readonly config: BridgeConfig) {
 		this.ready = new Promise((r) => (this.resolveReady = r));
 		setConnectionState('connecting');
@@ -573,7 +581,7 @@ class BridgeClient {
 					socket.send(
 						JSON.stringify({ type: 'bridge.chunkAck', offset: this.messageChunks.offset })
 					);
-					this.noteChunkProgress();
+					this.noteChunkProgress(this.resolveChunkRequestId(this.messageChunks));
 					if (!final) return;
 					const assembled = this.messageChunks.parts.join('');
 					this.messageChunks = undefined;
@@ -986,34 +994,75 @@ class BridgeClient {
 	}
 
 	/**
-	 * Extend pending read and recovery stall deadlines while a large chunked transfer
-	 * is actively making progress over a slow/high-RTT link (e.g., Tailscale DERP/WAN).
+	 * Extract the target `requestId` from the prefix of a chunked `bridge.response`
+	 * message so unrelated chunked server events cannot mask stalled RPC reads.
+	 */
+	private resolveChunkRequestId(chunks: {
+		parts: string[];
+		offset: number;
+		total: number;
+		requestId?: string | number;
+		requestIdResolved?: boolean;
+	}): string | number | undefined {
+		if (chunks.requestIdResolved) return chunks.requestId;
+		const prefix =
+			chunks.parts.length === 1
+				? chunks.parts[0].slice(0, 256)
+				: chunks.parts.join('').slice(0, 256);
+		const match =
+			/^\{"type":"bridge\.response","requestId":(?:"((?:[^"\\]|\\.)*)"|(-?\d+))[,}]/.exec(prefix);
+		if (match) {
+			chunks.requestIdResolved = true;
+			if (match[1] !== undefined) {
+				try {
+					chunks.requestId = JSON.parse(`"${match[1]}"`) as string;
+				} catch {
+					chunks.requestId = undefined;
+				}
+			} else {
+				const numeric = Number(match[2]);
+				chunks.requestId = Number.isSafeInteger(numeric) ? numeric : undefined;
+			}
+			return chunks.requestId;
+		}
+		const expectedPrefix = '{"type":"bridge.response","requestId":';
+		if (
+			(prefix.length >= expectedPrefix.length && !prefix.startsWith(expectedPrefix)) ||
+			(prefix.length < expectedPrefix.length && !expectedPrefix.startsWith(prefix)) ||
+			prefix.length >= 256
+		) {
+			chunks.requestIdResolved = true;
+		}
+		return undefined;
+	}
+
+	/**
+	 * Extend only the matching pending read (and recovery deadline, if that read
+	 * belongs to active authoritative recovery) while its chunked response is
+	 * actively making progress over a slow/high-RTT link (e.g., Tailscale DERP/WAN).
 	 * Throttled to avoid timer churn on fast LAN streams and capped at 10 minutes total.
 	 */
-	private noteChunkProgress(): void {
+	private noteChunkProgress(requestId: string | number | undefined): void {
+		if (requestId === undefined) return;
+		const entry = this.pending.get(requestId);
+		if (!entry || isSubmissionChannel(entry.channel)) return;
 		const now = Date.now();
-		if (now - this.lastChunkProgressRefreshAt < CHUNK_PROGRESS_REFRESH_INTERVAL_MS) return;
-		this.lastChunkProgressRefreshAt = now;
-		let hasPendingRecoveryRead = false;
-		for (const entry of this.pending.values()) {
-			if (isSubmissionChannel(entry.channel)) continue;
-			if (
-				this.recoveryController &&
-				entry.recoveryController === this.recoveryController &&
-				RECOVERY_READ_CHANNELS.has(entry.channel)
-			) {
-				hasPendingRecoveryRead = true;
-			}
-			const maxDeadline =
-				entry.startedAt + Math.max(entry.timeoutMs, MAX_CHUNKED_TRANSFER_LIFETIME_MS);
-			const remaining = maxDeadline - now;
-			if (remaining <= 0) continue;
+		if (now - entry.lastProgressRefreshAt < CHUNK_PROGRESS_REFRESH_INTERVAL_MS) return;
+		entry.lastProgressRefreshAt = now;
+		const maxDeadline =
+			entry.startedAt + Math.max(entry.timeoutMs, MAX_CHUNKED_TRANSFER_LIFETIME_MS);
+		const remaining = maxDeadline - now;
+		if (remaining > 0) {
 			clearTimeout(entry.timer);
 			entry.timer = setTimeout(entry.onTimeout, Math.min(entry.timeoutMs, remaining));
 		}
-		// Only renew the authoritative recovery deadline while recovery is actually waiting on
-		// a host read; a locally hung recovery participant must still abort at 30s.
-		if (hasPendingRecoveryRead) {
+		// Only renew the authoritative recovery deadline while recovery's own read is
+		// actively streaming chunks; unrelated chunked traffic must never postpone it.
+		if (
+			this.recoveryController &&
+			entry.recoveryController === this.recoveryController &&
+			RECOVERY_READ_CHANNELS.has(entry.channel)
+		) {
 			this.extendRecoveryDeadline?.();
 		}
 	}
@@ -1121,6 +1170,7 @@ class BridgeClient {
 				timer,
 				timeoutMs,
 				startedAt,
+				lastProgressRefreshAt: -Infinity,
 				onTimeout,
 				recoveryController: this.invalidState ? this.recoveryController : undefined,
 			});

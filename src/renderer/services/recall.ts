@@ -9,6 +9,7 @@ import type { SshRemoteConfig } from '../../shared/types';
 import { filterLiveAgents } from '../../shared/agentVisibility';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { buildSessionDeepLink } from '../../shared/deep-link-urls';
+import { mergeDeferredLogs } from '../../shared/deferredSessionContent';
 import {
 	RECALL_DEFAULT_CLI_LIMIT,
 	type RecallCommandRequest,
@@ -76,11 +77,62 @@ export function recallHostInfoFor(session: Session): RecallHostInfo {
 	return RECALL_LOCAL_HOST;
 }
 
+/**
+ * On web-desktop/Lite, inactive or MRU-dehydrated sessions omit transcript logs
+ * (`deferredContent.tabIds`). Load the host's full session transcripts into a
+ * temporary lookup map for Recall so dehydrated sessions remain searchable
+ * without permanently inflating the live session store.
+ */
+export async function loadDeferredRecallSessions(): Promise<Map<string, Session>> {
+	if (!isWebDesktop()) return new Map();
+	const { sessions } = useSessionStore.getState();
+	const live = filterLiveAgents(sessions, useSettingsStore.getState().encoreFeatures);
+	if (!live.some((session) => (session.deferredContent?.tabIds?.length ?? 0) > 0)) {
+		return new Map();
+	}
+	try {
+		const loaded = await window.maestro.sessions.getAll();
+		if (!Array.isArray(loaded)) return new Map();
+		const byId = new Map<string, Session>();
+		for (const session of loaded) {
+			if (session?.id) byId.set(session.id, session as Session);
+		}
+		return byId;
+	} catch {
+		// Expected when the bridge is down (web-desktop reconnecting): search in-memory logs only.
+		return new Map();
+	}
+}
+
 /** The corpus as it stands right now: every live agent's searchable tabs. */
-export function gatherRecallCorpus(): RecallCorpusAgent[] {
+export function gatherRecallCorpus(
+	deferredHydrated?: ReadonlyMap<string, Session>
+): RecallCorpusAgent[] {
 	const { sessions, groups } = useSessionStore.getState();
 	const live = filterLiveAgents(sessions, useSettingsStore.getState().encoreFeatures);
-	return buildRecallCorpus(live, groups, recallHostInfoFor);
+	const merged =
+		deferredHydrated && deferredHydrated.size > 0
+			? live.map((session) => {
+					const deferredTabIds = session.deferredContent?.tabIds;
+					if (!deferredTabIds?.length) return session;
+					const stored = deferredHydrated.get(session.id);
+					if (!stored) return session;
+					const deferredSet = new Set(deferredTabIds);
+					const storedTabsById = new Map((stored.aiTabs ?? []).map((t) => [t.id, t]));
+					const aiTabs = (session.aiTabs ?? []).map((tab) => {
+						if (!deferredSet.has(tab.id)) return tab;
+						const storedTab = storedTabsById.get(tab.id);
+						if (!storedTab?.logs?.length) return tab;
+						return {
+							...tab,
+							logs:
+								tab.logs.length > 0 ? mergeDeferredLogs(storedTab.logs, tab.logs) : storedTab.logs,
+						};
+					});
+					return { ...session, aiTabs };
+				})
+			: live;
+	return buildRecallCorpus(merged, groups, recallHostInfoFor);
 }
 
 export interface RecallJumpTarget {
@@ -183,8 +235,11 @@ export async function runRemoteRecallCommand(
 	}
 
 	if (request.action === 'search') {
-		await refreshRecallHostNames();
-		const corpus = gatherRecallCorpus();
+		const [, deferredHydrated] = await Promise.all([
+			refreshRecallHostNames(),
+			loadDeferredRecallSessions(),
+		]);
+		const corpus = gatherRecallCorpus(deferredHydrated);
 		const resolved = resolveRecallWireFilters(corpus, request.filters);
 		if (!resolved.ok) return { success: false, error: resolved.error };
 		const result = searchRecall(corpus, request.query, {

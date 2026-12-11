@@ -1,3 +1,5 @@
+import { canonicalJson } from './canonicalJson';
+
 /** Content omitted from a browser bootstrap but still present in the main store. */
 export interface DeferredSessionContent {
 	tabIds: string[];
@@ -165,6 +167,14 @@ function mapSessionAiTabLogs<T extends WireSessionLike>(
 	};
 }
 
+function sameCanonicalJson(a: unknown, b: unknown): boolean {
+	try {
+		return canonicalJson(a) === canonicalJson(b);
+	} catch {
+		return false;
+	}
+}
+
 function stubKnownLogs(logs: WireLogEntry[], knownIds: ReadonlySet<string>): WireLogEntry[] {
 	return logs.map((log) =>
 		typeof log?.id === 'string' && !log.shellCommand && knownIds.has(log.id)
@@ -238,7 +248,7 @@ export function compactRemoteSessionPairForWire<T extends WireSessionLike>(
 		for (const row of incomingList) {
 			if (typeof row?.id !== 'string' || row.shellCommand) continue;
 			const prev = baseById.get(row.id);
-			if (prev && (prev === row || JSON.stringify(prev) === JSON.stringify(row))) {
+			if (prev && (prev === row || sameCanonicalJson(prev, row))) {
 				unchangedIds.add(row.id);
 			}
 		}

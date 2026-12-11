@@ -4,6 +4,8 @@ import { useBatchStore } from '../../../stores/batchStore';
 import { DEFAULT_BATCH_STATE, type BatchAction } from '../batchReducer';
 import { useSessionDebounce } from '../useSessionDebounce';
 import { logger } from '../../../utils/logger';
+import { captureException } from '../../../utils/sentry';
+import { isExpectedBridgeError } from '../../../../shared/bridgeError';
 
 const BATCH_STATE_DEBOUNCE_MS = 200;
 
@@ -82,10 +84,22 @@ export function useBatchBroadcast({ dispatch }: UseBatchBroadcastDeps): UseBatch
 					loopEnabled: state.loopEnabled,
 					loopIteration: state.loopIteration,
 				})
-			).catch(() => {});
+			).catch((err) => {
+				if (!isExpectedBridgeError(err)) {
+					captureException(err, {
+						extra: { operation: 'web:broadcastAutoRunState', sessionId },
+					});
+				}
+			});
 		} else {
 			void Promise.resolve(window.maestro.web.broadcastAutoRunState(sessionId, null)).catch(
-				() => {}
+				(err) => {
+					if (!isExpectedBridgeError(err)) {
+						captureException(err, {
+							extra: { operation: 'web:broadcastAutoRunState:clear', sessionId },
+						});
+					}
+				}
 			);
 		}
 	}, []);

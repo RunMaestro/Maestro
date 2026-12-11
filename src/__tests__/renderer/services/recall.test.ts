@@ -12,12 +12,18 @@ vi.mock('../../../renderer/services/ipcWrapper', () => ({
 vi.mock('../../../renderer/utils/desktopTabSelectionSync', () => ({
 	noteDesktopAiTabSelection: vi.fn(),
 }));
+vi.mock('../../../renderer/utils/runtimeContext', () => ({
+	isWebDesktop: vi.fn(() => false),
+}));
 
 import { jumpToAgent } from '../../../renderer/services/agentNavigation';
 import { runRemoteClosedTabCommand } from '../../../renderer/services/closedTabCommands';
 import { noteDesktopAiTabSelection } from '../../../renderer/utils/desktopTabSelectionSync';
+import { isWebDesktop } from '../../../renderer/utils/runtimeContext';
 import {
+	gatherRecallCorpus,
 	jumpToRecallHit,
+	loadDeferredRecallSessions,
 	recallHitDeepLink,
 	runRemoteRecallCommand,
 } from '../../../renderer/services/recall';
@@ -147,5 +153,45 @@ describe('recall service', () => {
 		});
 		expect(unknown.success).toBe(false);
 		expect(unknown.error).toMatch(/No group matches "No Such Group"/);
+	});
+
+	it('hydrates deferred web-desktop transcripts for Recall without mutating the live store', async () => {
+		vi.mocked(isWebDesktop).mockReturnValueOnce(true);
+		useSettingsStore.setState((s) => ({ encoreFeatures: { ...s.encoreFeatures, recall: true } }));
+		useSessionStore.setState({
+			groups: [],
+			sessions: [
+				createMockSession({
+					id: 'evicted-agent',
+					name: 'Evicted',
+					aiTabs: [createMockAITab({ id: 'evicted-tab', logs: [] })],
+					deferredContent: { tabIds: ['evicted-tab'], commands: true },
+				}),
+			],
+		});
+		const getAll = vi.fn().mockResolvedValue([
+			createMockSession({
+				id: 'evicted-agent',
+				name: 'Evicted',
+				aiTabs: [
+					createMockAITab({
+						id: 'evicted-tab',
+						logs: [log('m-old', 'archived needle from dehydrated session')],
+					}),
+				],
+			}),
+		]);
+		const prevGetAll = window.maestro.sessions.getAll;
+		window.maestro.sessions.getAll = getAll;
+		try {
+			const hydrated = await loadDeferredRecallSessions();
+			expect(getAll).toHaveBeenCalledTimes(1);
+			const corpus = gatherRecallCorpus(hydrated);
+			expect(corpus[0]?.tabs[0]?.tab.logs.map((l) => l.id)).toEqual(['m-old']);
+			// Live store remains dehydrated.
+			expect(useSessionStore.getState().sessions[0]?.aiTabs[0]?.logs).toEqual([]);
+		} finally {
+			window.maestro.sessions.getAll = prevGetAll;
+		}
 	});
 });

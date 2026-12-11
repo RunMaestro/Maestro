@@ -10,7 +10,7 @@
  */
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Check, CornerDownLeft, Minus, Regex, ScanSearch, CaseSensitive } from 'lucide-react';
-import type { Theme } from '../../types';
+import type { Session, Theme } from '../../types';
 import { Modal } from '../ui/Modal';
 import { MiniBadge } from '../ui/MiniBadge';
 import { PanelResizeHandle } from '../ui/PanelResizeHandle';
@@ -55,6 +55,7 @@ import {
 import {
 	gatherRecallCorpus,
 	jumpToRecallHit,
+	loadDeferredRecallSessions,
 	recallHitDeepLink,
 	refreshRecallHostNames,
 } from '../../services/recall';
@@ -341,6 +342,10 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	const [filters, setFilters] = useState<RecallFacetFilters>({});
 	const [expanded, setExpanded] = useState<Partial<Record<RecallFacetDimension, boolean>>>({});
 	const [hostNamesVersion, setHostNamesVersion] = useState(0);
+	const [deferredRecallSessions, setDeferredRecallSessions] = useState<ReadonlyMap<
+		string,
+		Session
+	> | null>(null);
 	const [menu, setMenu] = useState<ActionsMenuState | null>(null);
 	const inputRef = useRef<HTMLInputElement>(null);
 	const selectedRowRef = useRef<HTMLButtonElement>(null);
@@ -371,10 +376,14 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	});
 
 	// SSH remote names come over IPC; the Host facet shows ids until they land.
+	// On web-desktop/Lite, also load deferred/dehydrated transcripts into modal-local state.
 	useEffect(() => {
 		let live = true;
 		void refreshRecallHostNames().then(() => {
 			if (live) setHostNamesVersion((v) => v + 1);
+		});
+		void loadDeferredRecallSessions().then((hydrated) => {
+			if (live && hydrated.size > 0) setDeferredRecallSessions(hydrated);
 		});
 		return () => {
 			live = false;
@@ -384,8 +393,8 @@ export function RecallModal({ theme, onClose }: RecallModalProps) {
 	// The corpus is rebuilt when an agent, a group, a host or the Pianola flag
 	// changes. The store is read inside the service; the deps are what can move it.
 	const corpus = useMemo(
-		() => gatherRecallCorpus(),
-		[sessions, groups, pianola, peers, hostNamesVersion]
+		() => gatherRecallCorpus(deferredRecallSessions ?? undefined),
+		[sessions, groups, pianola, peers, hostNamesVersion, deferredRecallSessions]
 	);
 
 	// PERF: the corpus is every message of every agent, so don't scan per keystroke.

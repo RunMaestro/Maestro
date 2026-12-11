@@ -141,7 +141,8 @@ export class DirectLanHost {
 				)
 					throw new Error('Saved LAN access belongs to another host or is invalid.');
 				this.consent = value;
-				if (value.port !== undefined) this.activePort = value.port;
+				// Portless legacy consent files were bound to LAN_PORT (56036); keep that origin.
+				this.activePort = value.port ?? LAN_PORT;
 				this.state.enabled = value.enabled;
 				this.state.interfaceAddress = value.address;
 				if (value.enabled) await this.refresh();
@@ -263,6 +264,19 @@ export class DirectLanHost {
 				this.resumeGraceUntil = 0;
 				this.clearResumeTimers();
 				this.state.ready = true;
+				const boundPort = this.activePort;
+				if (this.consent?.enabled && (this.consent.port ?? LAN_PORT) !== boundPort) {
+					void this.controls
+						.enqueue(this.file, async () => {
+							if (revision !== this.revision || !this.consent?.enabled) return;
+							if ((this.consent.port ?? LAN_PORT) === boundPort) return;
+							const nextConsent: Consent = { ...this.consent };
+							if (boundPort !== LAN_PORT) nextConsent.port = boundPort;
+							else delete nextConsent.port;
+							await this.save(nextConsent);
+						})
+						.catch(() => {});
+				}
 				this.state.message = this.advertisementError
 					? this.advertisementError + '. LAN access remains enabled at ' + this.state.origin + '.'
 					: 'Direct LAN access is enabled on the selected network. New devices pair once; closing setup does not stop access.';

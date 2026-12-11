@@ -75,6 +75,10 @@ export function registerLiteConnectionRoutes(
 			reply.header('cache-control', 'no-store');
 			const status = admissionStatus(request);
 			if (status === 'unavailable') {
+				const isPairedWsUpgrade =
+					request.headers.upgrade?.toLowerCase() === 'websocket' &&
+					request.routeOptions.url === `${CONNECT_PATH}/ws`;
+				if (isPairedWsUpgrade) return;
 				return reply.code(503).send({
 					error: 'host-transport-unavailable',
 					message: 'Host private transport is temporarily refreshing. Reconnecting automatically.',

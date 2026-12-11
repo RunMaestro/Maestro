@@ -58,10 +58,14 @@ export async function startLite(): Promise<void> {
 	const deviceCredentials = new DeviceCredentials(app.getPath('userData'));
 	const lastConnections = new LiteLastConnections(app.getPath('userData'));
 	let loadError: string | undefined;
-	try {
-		await Promise.all([profiles.load(), lastConnections.load()]);
-	} catch (error) {
-		loadError = `Cannot load saved profiles: ${String(error)}`;
+	const [profilesResult, lastConnResult] = await Promise.allSettled([
+		profiles.load(),
+		lastConnections.load(),
+	]);
+	if (profilesResult.status === 'rejected') {
+		loadError = `Cannot load saved profiles: ${String(profilesResult.reason)}`;
+	} else if (lastConnResult.status === 'rejected') {
+		loadError = `Cannot load last connection: ${String(lastConnResult.reason)}`;
 	}
 	let aliases: string[] = [];
 	const window = new BrowserWindow({
@@ -114,6 +118,12 @@ export async function startLite(): Promise<void> {
 	let activeAdmission: { base: URL; credential: string; active: boolean } | undefined;
 	let userDiscoveryConfig: DiscoveryConfig | undefined;
 	const onDiscoveryChanged = () => {
+		if (
+			userDiscoveryConfig?.tailscalePeers &&
+			discovery.discovery.currentConfig().tailscalePeers === false
+		) {
+			userDiscoveryConfig = { ...userDiscoveryConfig, tailscalePeers: false };
+		}
 		publish();
 		// Reactively reconnect the moment a recovering discovered host becomes ready instead of
 		// waiting out the remaining backoff timer.
@@ -182,6 +192,9 @@ export async function startLite(): Promise<void> {
 			);
 		},
 		(reason) => {
+			if (reason === 'network-changed' && userDiscoveryConfig?.tailscalePeers) {
+				userDiscoveryConfig = { ...userDiscoveryConfig, tailscalePeers: false };
+			}
 			// A LAN interface change should not tear down an active Tailscale session.
 			if (reason === 'network-changed' && discovered?.profile.transport === 'tailscale') {
 				return;
@@ -997,7 +1010,19 @@ export async function startLite(): Promise<void> {
 							if (signal.aborted || myPollGen !== pollGeneration) return;
 							if (cause instanceof HostConnectionError && !cause.retryable) {
 								if (selectedDiscovery && /HTTP 403/.test(cause.message)) {
-									if (await confirmRevocation()) throw cause;
+									try {
+										if (await confirmRevocation()) throw cause;
+									} catch (confirmCause) {
+										if (confirmCause === cause) throw cause;
+										if (confirmCause instanceof HostConnectionError && !confirmCause.retryable) {
+											throw confirmCause;
+										}
+										consecutiveHealthFailures++;
+										if (consecutiveHealthFailures >= 3) {
+											recover(confirmCause);
+											return;
+										}
+									}
 								} else {
 									throw cause;
 								}
