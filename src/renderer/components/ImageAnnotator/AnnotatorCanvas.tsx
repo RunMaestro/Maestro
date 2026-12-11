@@ -45,6 +45,7 @@ import type {
 } from './useAnnotatorState';
 import { useSettingsStore } from '../../stores/settingsStore';
 import { useEventListener } from '../../hooks/utils/useEventListener';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 import { generateId } from '../../utils/ids';
 import { isImeComposing } from '../../utils/ime';
 import {
@@ -352,13 +353,7 @@ export const AnnotatorCanvas = forwardRef<SVGSVGElement, AnnotatorCanvasProps>(
 		// Delete/Backspace removes selected shape, Escape deselects/cancels).
 		useEventListener('keydown', (event: Event) => {
 			const e = event as KeyboardEvent;
-			if (
-				e.target instanceof HTMLInputElement ||
-				e.target instanceof HTMLTextAreaElement ||
-				(e.target instanceof HTMLElement && e.target.isContentEditable)
-			) {
-				return;
-			}
+			if (isEditingTextTarget(e.target)) return;
 			if (e.code === 'Space' && !e.repeat) {
 				setIsSpaceHeld(true);
 				e.preventDefault();

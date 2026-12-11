@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { isEditingTextTarget } from '../../utils/editableTarget';
 
 /**
  * Window-level fallback that routes Cmd+Z / Cmd+Shift+Z (and Ctrl+Y on
@@ -31,12 +32,7 @@ export function useTextEditorUndo(): void {
 			}
 			if (!command) return;
 
-			const target = e.target as HTMLElement | null;
-			const isTextField =
-				target instanceof HTMLInputElement ||
-				target instanceof HTMLTextAreaElement ||
-				(target instanceof HTMLElement && target.isContentEditable);
-			if (!isTextField) return;
+			if (!isEditingTextTarget(e.target)) return;
 
 			e.preventDefault();
 			document.execCommand(command);

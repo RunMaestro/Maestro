@@ -318,16 +318,22 @@ Consolidated tracking of all duplicate/dead code in the Maestro codebase. Grep-v
 - **REMOVE:** Confirmed copy in `batchStore.ts:86`
 - **Estimated savings:** ~8 lines (reduced from ~40)
 
-### 41. Inline "is the caret in a text field" Guards (6 redundant, 3 legitimate)
+### 41. Inline "is the caret in a text field" Guards (RESOLVED 2026-12-11)
 
 Numbered out of document order: this came from a targeted 2026-09-14 grep, not the original scan, and inserting it here keeps it under P2 without renumbering #28-40.
 
 - **Evidence:** grep-verified 2026-09-14 for `tagName === 'INPUT'` / `isContentEditable` across `src/renderer/`
 - **Why it matters more than a formatter:** this guard decides whether a surface-level shortcut steals a keystroke from whatever the user is typing into. A copy that is missing a branch does not look like a shortcut conflict, it looks like the app randomly misbehaving, which is how the Files-tree Enter bug fixed in `116feec1a` presented.
 - **KEEP:** `isTextInputTarget()` / `isTextEntryTarget()` in `renderer/utils/messageScrollNavigation.ts`; `isEditingTextTarget()` / `isEditingTextFocused()` in `renderer/utils/editableTarget.ts`. See [CANONICAL-UTILITIES.md](CANONICAL-UTILITIES.md) for which to pick.
-- **CONSOLIDATE (6 sites, all exactly equivalent to a canonical helper):** `DocumentGraphView.tsx:1618`, `useKeyboardNavigation.ts:392`, `useKeyboardNavigation.ts:604` (all three are `isTextInputTarget`); `AnnotatorCanvas.tsx:355`, `useMainKeyboardHandler.ts:120` (`isEditableTarget`), `useTextEditorUndo.ts:36` (`isTextField`) - those last three are byte-identical to `isEditingTextTarget`.
-- **DO NOT TOUCH (3 sites that differ on purpose):** `usePipelineKeyboard.ts:85` also counts `SELECT` and deliberately only suppresses for inputs INSIDE the editor container, so the AI composer behind the Cue modal cannot eat its shortcuts. `GitDiffViewer.tsx:40` (`isFormControl`) also counts `BUTTON`, `SELECT`, and `A`, which is a different question (does this element own the key) than "is the caret in text". `MediaViewer.tsx:490` tests `INPUT` only, but its handler is scoped to the player container and the only inputs in that subtree are two `type="range"` sliders, so there is no textarea or contenteditable for it to miss.
-- **Estimated savings:** ~35 lines, but the value is drift prevention rather than line count.
+- **RESOLVED 2026-12-11:** All six redundant guards call a canonical helper. `DocumentGraphView.tsx` and the two in `useKeyboardNavigation.ts` (arrow navigation and Enter) use `isTextInputTarget()`; `AnnotatorCanvas.tsx`, `useMainKeyboardHandler.ts` (`isEditableTarget`), and `useTextEditorUndo.ts` use `isEditingTextTarget()`. No behavior change: each old expression was exactly equivalent to the helper that replaced it.
+- **DO NOT TOUCH (6 sites that differ on purpose):**
+  - `usePipelineKeyboard.ts:85` also counts `SELECT` and deliberately only suppresses for inputs INSIDE the editor container, so the AI composer behind the Cue modal cannot eat its shortcuts.
+  - `GitDiffViewer.tsx:62` (`isFormControl`) also counts `BUTTON`, `SELECT`, and `A`, which is a different question (does this element own the key) than "is the caret in text".
+  - `MediaViewer.tsx:561` tests `INPUT` only, but its handler is scoped to the player container and the only inputs in that subtree are two `type="range"` sliders, so there is no textarea or contenteditable for it to miss.
+  - `usePluginKeybindings.ts:103` (`isEditableTarget`) also counts `SELECT`, so a plugin's bare key cannot steal a dropdown's own typing.
+  - `MarkdownPreviewPane.tsx:31` (Marketplace) leaves out contenteditable, so neither helper is an exact match.
+  - `pasteText.ts:10` (`isTextField`) is a type guard for a field with a selection to paste into. A contenteditable element has none, so it must stay out.
+- **Estimated savings:** ~25 lines (already realized), but the value is drift prevention rather than line count.
 
 ### 42. Per-character Text Width Estimates (3 inline copies, 3 different constants)
 
@@ -480,13 +486,13 @@ _Last validated: 2026-04-01 against origin/rc. All 40 findings re-verified. Chan
 - Port generation duplication: 5 -> 6 locations
 - keydown listeners: 38 -> 43
 
-| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                              |
-| --------- | ------ | -------- | --------------------- | --------------------------------------------------------------------------------------- |
-| P0        | 3      | 2        | ~140+                 | Dead code removal (#1 and #5 resolved; #2-#4 counts sharply reduced)                    |
-| P1        | 8      | 2        | ~2,000                | State management patterns, remaining test mocks (#10 nearly done), #13/#14 partial      |
-| P2        | 14     | 2        | ~1,200                | UI components, logging, selectors, hooks, error handling (#16, #22 resolved; #24 at 1)  |
-| P3        | 12     | 1        | ~621                  | Constants (#28 resolved), minor formatters (#33 pending #2286), CSS patterns, file size |
-| **Total** | **37** | **7**    | **~3,961+**           | 44 headings total; P0, P1, and #22-#24 refreshed 2026-12-09; P2/P3 largely April 2026   |
+| Priority  | Open   | Resolved | Estimated Lines Saved | Key Themes                                                                                  |
+| --------- | ------ | -------- | --------------------- | ------------------------------------------------------------------------------------------- |
+| P0        | 3      | 2        | ~140+                 | Dead code removal (#1 and #5 resolved; #2-#4 counts sharply reduced)                        |
+| P1        | 8      | 2        | ~2,000                | State management patterns, remaining test mocks (#10 nearly done), #13/#14 partial          |
+| P2        | 13     | 3        | ~1,200                | UI components, logging, selectors, hooks, error handling (#16, #22, #41 resolved; #24 at 1) |
+| P3        | 12     | 1        | ~621                  | Constants (#28 resolved), minor formatters (#33 pending #2286), CSS patterns, file size     |
+| **Total** | **36** | **8**    | **~3,961+**           | 44 headings total; P0, P1, and #22-#24 refreshed 2026-12-09; P2/P3 largely April 2026       |
 
 ---
 
