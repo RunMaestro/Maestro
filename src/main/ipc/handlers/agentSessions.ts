@@ -254,7 +254,9 @@ function resolveHistoryScope(
 	const ownerProjectPath = owner
 		? sshConfig
 			? owner.remoteCwd || sessionSshConfig?.workingDirOverride || owner.projectRoot
-			: owner.projectRoot
+			: requireLaunchScope
+				? owner.cwd
+				: owner.projectRoot
 		: undefined;
 	// Capture only account-affecting remote launch configuration, without ever
 	// reading the desktop's process.env or expanding a remote home locally.
@@ -824,6 +826,9 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				const { sshConfig } = scope;
 				let configDir = scope.configDir;
 				let readProjectPath = projectPath;
+				// A retained Grok binding names the launch directory. A saved project
+				// root can stay fixed when the agent's working directory changes.
+				const requestedCwd = retained ? (scope.ownerProjectPath ?? projectPath) : projectPath;
 				let observed: Awaited<ReturnType<typeof observeGrokHistoryScope>> | undefined;
 				const assertCurrentSelection = () => {
 					if (
@@ -841,7 +846,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 					}
 				};
 				if (agentId === 'grok' && options?.ownerAgentId !== undefined) {
-					observed = await observeGrokHistoryScope(scope, projectPath, sessionId);
+					observed = await observeGrokHistoryScope(scope, requestedCwd, sessionId);
 					assertCurrentSelection();
 					if (observed.binding.state !== 'bound') {
 						return {
@@ -902,7 +907,7 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				);
 				if (observed) {
 					assertCurrentSelection();
-					const rechecked = await observeGrokHistoryScope(scope, projectPath, sessionId);
+					const rechecked = await observeGrokHistoryScope(scope, requestedCwd, sessionId);
 					assertCurrentSelection();
 					if (canonicalJson(rechecked) !== canonicalJson(observed)) {
 						throw new Error('History account, host or cwd changed during the read.');

@@ -865,9 +865,9 @@ export async function sendHostedTurn(
 		return null;
 	}
 	const tab = session.aiTabs.find((candidate) => candidate.id === tabId);
-	// Creating or adopting a tab can wait for the host. Keep subsequent actions on the SSH
-	// remote that owns that new tab, even if its old peer label is reused during the wait.
-	const peer = isHostTab(target, tabId) ? (target.address ?? target.peerId) : target.tabPeer;
+	// Tab creation and context handoff can wait for the host. Keep the whole send on
+	// the owning SSH remote even if its peer label is reused during either wait.
+	const peer = target.tabPeer;
 	let hostTabId = tabId;
 	// The id of this machine's tab the message came from: the pending tab's own, or the host's once
 	// this record's tab took it (an older host, nothing keyed on the tab). Its merged context is
@@ -936,7 +936,7 @@ export async function sendHostedTurn(
 				target.peerId,
 				target.agentId,
 				hostTabId as string,
-				target.address
+				peer || undefined
 			)
 		: undefined;
 	const receipt = await sendToMirroredTab(

@@ -133,7 +133,7 @@ describe('hostedTurns', () => {
 		expect(await sendHostedTurn(session, 't1', 'hi', ['data:image/png;base64,AA'])).toEqual({
 			status: 'started',
 		});
-		expect(act$).toHaveBeenCalledWith('box', 'h1', {
+		expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', {
 			kind: 'send',
 			tabId: 't1',
 			text: 'hi',
@@ -211,7 +211,7 @@ describe('hostedTurns', () => {
 		// The receipt names the host's queue item: what a Steer acts on next.
 		expect(await sendHostedTurn(row(), 't1', 'later', [], { held: true })).toEqual(queued);
 		expect(act$).toHaveBeenCalledWith(
-			'box',
+			{ remoteId: 'r1' },
 			'h1',
 			expect.objectContaining({ kind: 'send', tabId: 't1', text: 'later', held: true })
 		);
@@ -392,6 +392,43 @@ describe('hostedTurns', () => {
 				kind: 'update-tab',
 				tabId: 'opening-through-link',
 			})
+		);
+	});
+
+	it('sends from a newly opened tab to its SSH owner after the peer label changes during context handoff', async () => {
+		hydrateHost();
+		const session = row();
+		session.sessionSshRemoteConfig = { enabled: true, remoteId: 'r1' };
+		useSessionStore.setState({ sessions: [session], activeSessionId: session.id });
+		act$
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'new-tab', tabId: 'opening-send' } })
+			.mockResolvedValueOnce({ ok: true, result: { kind: 'update-tab', tabId: 'opening-send' } });
+		expect(await openHostedTab(session)).toBe('opening-send');
+		updateAiTab(session.id, 'opening-send', (tab) => ({
+			...tab,
+			pendingMergedContext: 'Additional context',
+		}));
+
+		let answer!: (value: unknown) => void;
+		act$.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
+		const sending = sendHostedTurn(
+			useSessionStore.getState().sessions[0],
+			'opening-send',
+			'hi',
+			[]
+		);
+		await vi.waitFor(() => expect(act$).toHaveBeenCalledTimes(3), { interval: 5 });
+		const { box } = usePeerMirrorStore.getState().peers;
+		usePeerMirrorStore.getState().hydrate([
+			{ ...box, remoteId: 'r2' },
+			{ ...box, peerId: 'renamed' },
+		]);
+		answer({ ok: true, result: { kind: 'update-tab', tabId: 'opening-send' } });
+		expect(await sending).toEqual({ status: 'started' });
+		expect(act$).toHaveBeenLastCalledWith(
+			{ remoteId: 'r1' },
+			'h1',
+			expect.objectContaining({ kind: 'send', tabId: 'opening-send' })
 		);
 	});
 

@@ -488,7 +488,20 @@ export async function openHostedHistoryConversation(
 				onRefused
 			);
 			tabId = reopened?.tabId;
-		} else if (nativeSessionBinding?.state === 'bound') {
+			// A tab can age out between the list and the reopen. Confirm it disappeared
+			// before switching to durable History after a refusal.
+			if (!tabId) {
+				if (!isCurrent()) return false;
+				if (
+					nativeSessionBinding?.state !== 'bound' ||
+					(await findHostedClosedTab(host, agentSessionId, nativeSessionBinding, true))
+				) {
+					return isCurrent() && error ? { error } : false;
+				}
+			}
+		}
+		if (!tabId && nativeSessionBinding?.state === 'bound') {
+			if (!isCurrent()) return false;
 			const reopened = await reopenHostedClosedTab(
 				session,
 				{ historyEntryId: conversation.id, expectedNativeSessionBinding: nativeSessionBinding },
@@ -496,7 +509,7 @@ export async function openHostedHistoryConversation(
 				onRefused
 			);
 			tabId = reopened?.tabId;
-		} else {
+		} else if (!tabId) {
 			return {
 				error:
 					'The host has no retained tab and the History entry has no verified native ownership.',

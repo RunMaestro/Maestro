@@ -193,7 +193,11 @@ describe('hostedQueuedTurn', () => {
 				// The host has it; nothing waits here for a drain that would spawn on this machine.
 				expect(queue()).toEqual([]);
 				expect(sends()).toEqual([
-					['box', 'h1', expect.objectContaining({ kind: 'send', tabId: 't1', text: 'wake up' })],
+					[
+						{ remoteId: 'r1' },
+						'h1',
+						expect.objectContaining({ kind: 'send', tabId: 't1', text: 'wake up' }),
+					],
 				]);
 				expect(sends()[0][2].overrides).toMatchObject({ model: 'opus' });
 			} else {

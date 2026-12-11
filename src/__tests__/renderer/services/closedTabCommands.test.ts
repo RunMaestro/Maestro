@@ -261,6 +261,11 @@ describe('closedTabCommands', () => {
 			});
 			expect(current().activeTabId).toBe('open-1');
 			expect(useSessionStore.getState().activeSessionId).toBe('other-agent');
+			expect(await runRemoteClosedTabCommand(request)).toMatchObject({
+				success: true,
+				tabId: result.tabId,
+				wasDuplicate: true,
+			});
 			expect(flushSessionPersistenceNow).toHaveBeenCalledTimes(1);
 		} finally {
 			vi.unstubAllGlobals();

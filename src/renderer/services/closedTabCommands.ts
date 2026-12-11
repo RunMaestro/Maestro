@@ -26,6 +26,7 @@ import {
 } from '../../shared/maestro-lib/agents/providerSwap';
 import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
 import { createTab, getTabDisplayName } from '../utils/tabHelpers';
+import { visibleAiTabs } from '../utils/unifiedTabOrderUtils';
 import { reopenClosedTabWithTiling } from '../utils/panelLayout';
 import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import {
@@ -443,9 +444,8 @@ async function restoreHostedHistoryTab(
 		updateSessionWith(session.id, (current) => {
 			if (readLiftedTo(current.liftedTo) || resumeSelectionKey(current) !== selectionKey)
 				return current;
-			const existing = current.aiTabs.find(
+			const existing = visibleAiTabs(current.aiTabs).find(
 				(tab) =>
-					!tab.hidden &&
 					tab.agentSessionId === binding.nativeSessionId &&
 					matchesNativeSessionBinding(tab.nativeSessionBinding, binding)
 			);

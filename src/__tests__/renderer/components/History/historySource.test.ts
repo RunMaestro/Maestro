@@ -270,7 +270,7 @@ describe('historySource', () => {
 			expect.soft(useSessionStore.getState().sessions[0].activeTabId).not.toBe('old-open');
 		});
 
-		it.each(['matching', 'mismatched', 'missing', 'evicted'] as const)(
+		it.each(['matching', 'mismatched', 'missing', 'evicted', 'evicted-after-list'] as const)(
 			'uses the fresh host stack for a scoped receipt with a %s binding',
 			async (kind) => {
 				const remoteId = 'r-build';
@@ -328,7 +328,7 @@ describe('historySource', () => {
 												type: 'ai',
 												agentSessionId: 'past-session',
 												closedAt: 1,
-												...(kind === 'matching'
+												...(kind === 'matching' || kind === 'evicted-after-list'
 													? { nativeSessionBinding }
 													: kind === 'mismatched'
 														? {
@@ -348,6 +348,14 @@ describe('historySource', () => {
 							? { ok: true, result: { kind: 'reopen-tab', tabId: 'reopened-tab' } }
 							: { ok: false, error: 'The host has no matching History record.' }
 					);
+				if (kind === 'evicted-after-list') {
+					act
+						.mockResolvedValueOnce({ ok: true, result: { kind: 'closed-tabs', closedTabs: [] } })
+						.mockResolvedValueOnce({
+							ok: true,
+							result: { kind: 'reopen-tab', tabId: 'reopened-tab' },
+						});
+				}
 				federation.act = act;
 				const source = mirrorHistorySource('build', agentId, { remoteId });
 				const selected = {
@@ -358,7 +366,7 @@ describe('historySource', () => {
 				};
 				const reopened = await source.reopenHostedEntry?.(selected);
 				expect(reopened).toEqual(
-					kind === 'matching' || kind === 'evicted'
+					kind === 'matching' || kind === 'evicted' || kind === 'evicted-after-list'
 						? station.id
 						: { error: 'The host has no matching History record.' }
 				);
@@ -369,12 +377,26 @@ describe('historySource', () => {
 						agentId,
 						{
 							kind: 'reopen-tab',
-							...(kind === 'matching'
+							...(kind === 'matching' || kind === 'evicted-after-list'
 								? { tabId: 'closed-on-host' }
 								: { historyEntryId: 'history-past' }),
 							expectedNativeSessionBinding: nativeSessionBinding,
 						},
 					],
+					...(kind === 'evicted-after-list'
+						? [
+								[{ remoteId }, agentId, { kind: 'closed-tabs' }],
+								[
+									{ remoteId },
+									agentId,
+									{
+										kind: 'reopen-tab',
+										historyEntryId: 'history-past',
+										expectedNativeSessionBinding: nativeSessionBinding,
+									},
+								],
+							]
+						: []),
 				]);
 			}
 		);

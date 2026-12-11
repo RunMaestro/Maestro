@@ -38,7 +38,7 @@ It is not:
 | `windows-shell` | On Windows, the provider is installed as a `.cmd` shim that only starts through cmd.exe, and an argument cannot pass through cmd.exe intact (a line break, a `%NAME%` pair or `^`; for the prompt, only when the provider cannot read it from stdin). See [Windows](#windows). |
 | `launch`        | The launch could not be planned. The message says why.                                                                                                                                                                                                                         |
 
-What each provider supports in maestro-lib `0.6.0`:
+What each provider supports in maestro-lib `0.7.0`:
 
 | Agent id        | Name            | Runs a turn | Resume | Read-only |
 | --------------- | --------------- | ----------- | ------ | --------- |
@@ -444,6 +444,18 @@ Since `0.3.0` the entry also exports what lets Maestro run with no desktop. This
 - **Auto Run:** the playbook and goal engines the CLI and the runtime share. See `Plans/maestro-tui-autorun-engine.md`.
 - **Group chat and consults:** the group chat engine, its storage, and the cross-agent consult service.
 - **Client and discovery:** the `MaestroClient` interface with its WebSocket implementation, and the discovery file (`cli-server.json`) a client finds a running host by. See `Plans/maestro-tui-client-api.md`.
+
+Since `0.7.0`, `client.tabs.reopen(agentId, target)` accepts
+`{ historyEntryId, expectedNativeSessionBinding }` to reopen a host-owned native
+conversation after its tab leaves the retained archive. Supply a bound native session
+binding and the History entry ID as the sole selector. The host checks ownership
+against its own History and native transcript. The installed desktop and headless
+hosts support recovery for locally executed Grok sessions with verified ownership.
+Custom runtimes can supply a transcript adapter through `createMaestroRuntime({ …, readNativeHistory })`.
+
+WebSocket clients require the host to advertise `scoped-tab-reopen` before sending
+a reopen with an expected binding. An older host returns `unsupported` from the client
+for a scoped request. Unscoped reopen by tab ID or archive index still works.
 
 ## See also
 

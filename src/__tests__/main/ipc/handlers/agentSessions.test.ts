@@ -1272,6 +1272,17 @@ describe('agentSessions IPC handlers', () => {
 			);
 		});
 
+		it('verifies retained Grok History in the launch cwd when the saved project root differs', async () => {
+			owner.projectRoot = path.join(root, 'saved-project');
+			expect(await invoke(binding)).toEqual(result);
+			expect(read).toHaveBeenCalledExactlyOnceWith(
+				cwd,
+				'native-collision',
+				expect.objectContaining({ configDir: account, nativeSessionBinding: binding }),
+				undefined
+			);
+		});
+
 		it.each([
 			null,
 			{},
