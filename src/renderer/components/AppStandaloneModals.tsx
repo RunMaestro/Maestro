@@ -13,6 +13,7 @@ import { useMessageGistStore } from '../stores/messageGistStore';
 import { useActiveSession } from '../hooks/session/useActiveSession';
 import { useSessionStore } from '../stores/sessionStore';
 import { filterLiveAgents } from '../../shared/agentVisibility';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
 import { notifyToast } from '../stores/notificationStore';
 import { safeClipboardWrite } from '../utils/clipboard';
 import { THEMES } from '../constants/themes';
@@ -718,7 +719,11 @@ function AppStandaloneModalsInner({
 					agentName={deleteAgentSession.name}
 					workingDirectory={deleteAgentSession.cwd}
 					onConfirm={() => onPerformDeleteSession(deleteAgentSession, false)}
-					onConfirmAndErase={() => onPerformDeleteSession(deleteAgentSession, true)}
+					onConfirmAndErase={
+						readLiftedTo(deleteAgentSession.liftedTo)
+							? undefined
+							: () => onPerformDeleteSession(deleteAgentSession, true)
+					}
 					onClose={onCloseDeleteAgentModal}
 				/>
 			)}

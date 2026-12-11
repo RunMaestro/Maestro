@@ -27,6 +27,7 @@ interface BuildFederationCommandsArgs {
 	addableHostedAgentCount?: number;
 	openAddHostedAgent?: () => void;
 	openLinkStation?: () => void;
+	linkStationShortcut?: QuickAction['shortcut'];
 	linkedStations?: { remoteId: string; name: string }[];
 	requestUnlinkStation?: (remoteId: string, name: string) => void;
 	setQuickActionOpen: (open: boolean) => void;
@@ -51,6 +52,7 @@ export function buildFederationCommands({
 	addableHostedAgentCount = 0,
 	openAddHostedAgent,
 	openLinkStation,
+	linkStationShortcut,
 	linkedStations = [],
 	requestUnlinkStation,
 	setQuickActionOpen,
@@ -61,6 +63,7 @@ export function buildFederationCommands({
 			id: 'federation-link-station',
 			label: 'Link Station...',
 			subtext: 'Show the agents reported by a Maestro host in your Left Bar',
+			shortcut: linkStationShortcut,
 			action: () => {
 				openLinkStation();
 				setQuickActionOpen(false);

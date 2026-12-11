@@ -134,8 +134,10 @@ it('shows local agents beside two stations and restores the original group on un
 		reconnectPeer: noop,
 		requestMoveToHost: noop,
 		openLinkStation: () => useModalStore.getState().openModal('linkStation'),
+		linkStationShortcut: { id: 'linkFederationStation', label: 'Link Station', keys: ['Alt', 'L'] },
 		setQuickActionOpen: noop,
 	});
+	expect(linkFromPalette.shortcut?.keys).toEqual(['Alt', 'L']);
 	act(() => linkFromPalette.action());
 	fireEvent.click(screen.getByRole('button', { name: 'Federation host' }));
 	expect(screen.queryByRole('option', { name: /ssh-one/ })).toBeNull();

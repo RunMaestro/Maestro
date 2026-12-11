@@ -45,6 +45,7 @@ import type { HarnessControlMode } from '../../../shared/maestro-lib/providers/n
 import { setTabStarred } from '../../services/tabStar';
 import { flushGroupsToDisk } from '../../services/groupPersistence';
 import { resolveTurnProvider } from '../../../shared/maestro-lib/agents/providerSwap';
+import { readLiftedTo } from '../../../shared/maestro-lib/agents/lift-pointer';
 import { toggleTabUnreadFilter } from '../../services/unreadFilters';
 import { cleanupLocalAgent, removeLocalAgentRows } from '../../services/localAgentRemoval';
 import {
@@ -507,8 +508,8 @@ export function useSessionLifecycle(deps: SessionLifecycleDeps): SessionLifecycl
 				setRemovedWorktreePaths((prev) => new Set([...prev, session.cwd]));
 			}
 
-			// Optionally erase the working directory (move to trash)
-			if (eraseWorkingDirectory && session.cwd) {
+			// A hosted checkout belongs to its host, even if the same path exists here.
+			if (eraseWorkingDirectory && session.cwd && !readLiftedTo(session.liftedTo)) {
 				try {
 					await window.maestro.shell.trashItem(session.cwd);
 				} catch (error) {

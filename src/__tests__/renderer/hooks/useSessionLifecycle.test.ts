@@ -1415,6 +1415,30 @@ describe('useSessionLifecycle', () => {
 			expect(window.maestro.shell.trashItem).toHaveBeenCalledWith('/projects/myapp');
 		});
 
+		it.each([
+			{ row: 'station-created', stationRemoteId: 'remote-1' },
+			{ row: 'reused hosted', stationRemoteId: undefined },
+		])(
+			'removes a $row row without trashing its host-owned working directory',
+			async ({ stationRemoteId }) => {
+				const session = createMockSession({
+					id: 'station-row',
+					cwd: '/projects/myapp',
+					liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId },
+				});
+				const local = createMockSession({ id: 'local-row', cwd: session.cwd });
+				useSessionStore.setState({ sessions: [session, local], activeSessionId: session.id });
+
+				const { result } = renderHook(() => useSessionLifecycle(createDeps()));
+				await act(async () => {
+					await result.current.performDeleteSession(session, true);
+				});
+
+				expect(window.maestro.shell.trashItem).not.toHaveBeenCalled();
+				expect(useSessionStore.getState().sessions.map(({ id }) => id)).toEqual([local.id]);
+			}
+		);
+
 		it('does not trash working directory when eraseWorkingDirectory is false', async () => {
 			const session = createMockSession({ id: 'session-1', cwd: '/projects/myapp' });
 			useSessionStore.setState({ sessions: [session], activeSessionId: 'session-1' });
