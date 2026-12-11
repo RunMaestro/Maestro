@@ -493,6 +493,10 @@ export interface AgentDetectorDeps {
 export class AgentDetector {
 	private cachedAgents: AgentConfig[] | null = null;
 	private detectionInProgress: Promise<AgentConfig[]> | null = null;
+	private singleAgentCache: Map<string, AgentConfig> = new Map();
+	private singleAgentInProgress: Map<string, Promise<AgentConfig>> = new Map();
+	/** Bumped whenever customPaths or caches are invalidated so stale in-flight probes cannot publish. */
+	private detectionGeneration = 0;
 	private customPaths: Record<string, string> = {};
 	// Model discovery: provider ID, or Grok's ephemeral selected-context key.
 	private modelCache: Map<string, { models: string[]; timestamp: number }> = new Map();
@@ -523,8 +527,13 @@ export class AgentDetector {
 	 */
 	setCustomPaths(paths: Record<string, string>): void {
 		this.customPaths = paths;
-		// Clear cache when custom paths change
+		// Invalidate both completed caches and in-flight probes so a probe started
+		// before the edit cannot overwrite caches or be joined by post-edit callers.
+		this.detectionGeneration++;
 		this.cachedAgents = null;
+		this.detectionInProgress = null;
+		this.singleAgentCache.clear();
+		this.singleAgentInProgress.clear();
 		this.clearModelCache('grok');
 	}
 
@@ -549,25 +558,36 @@ export class AgentDetector {
 			return this.detectionInProgress;
 		}
 
-		// Start detection and track the promise
-		this.detectionInProgress = this.doDetectAgents();
+		// Start detection and track the promise for the current generation
+		const generation = this.detectionGeneration;
+		const run = this.doDetectAgents(generation);
+		this.detectionInProgress = run;
 		try {
-			return await this.detectionInProgress;
+			return await run;
 		} finally {
-			this.detectionInProgress = null;
+			if (this.detectionInProgress === run) {
+				this.detectionInProgress = null;
+			}
 		}
 	}
 
 	/**
-	 * Internal method that performs the actual agent detection
+	 * Probe a single agent definition and cache its result.
 	 */
-	private async doDetectAgents(): Promise<AgentConfig[]> {
-		const agents: AgentConfig[] = [];
-		const expandedEnv = getExpandedEnv();
+	private async detectSingleAgentDef(
+		agentDef: (typeof AGENT_DEFINITIONS)[number],
+		expandedEnv: NodeJS.ProcessEnv,
+		generation: number = this.detectionGeneration
+	): Promise<AgentConfig> {
+		if (this.detectionGeneration === generation) {
+			const cached = this.singleAgentCache.get(agentDef.id);
+			if (cached) return cached;
 
-		logger.info(`Agent detection starting. PATH: ${expandedEnv.PATH}`, LOG_CONTEXT);
+			const inFlight = this.singleAgentInProgress.get(agentDef.id);
+			if (inFlight) return inFlight;
+		}
 
-		for (const agentDef of AGENT_DEFINITIONS) {
+		const work = (async (): Promise<AgentConfig> => {
 			const customPath = this.customPaths[agentDef.id];
 			let detection: { exists: boolean; path?: string };
 			let resolvedCustomPath: string | undefined;
@@ -615,12 +635,6 @@ export class AgentDetector {
 			if (detection.exists && agentDef.binaryName !== 'bash') {
 				try {
 					const found = await findAllBinaryPaths(agentDef.binaryName);
-					// Always include the active path (custom or detected) so the
-					// chooser reflects what is currently in use, even if it isn't
-					// one of the auto-probed locations. Compared by canonical path, not
-					// raw string, so a symlink alias (or a Windows casing difference)
-					// that resolves to an entry already in `found` doesn't show up as a
-					// second, phantom install.
 					const active = detection.path;
 					let isActiveAlreadyFound = false;
 					if (active) {
@@ -644,29 +658,27 @@ export class AgentDetector {
 				}
 			}
 
-			agents.push({
+			const result: AgentConfig = {
 				...agentDef,
 				available: detection.exists,
 				path: detection.path,
 				customPath: resolvedCustomPath,
 				allPaths,
 				capabilities: getAgentCapabilities(agentDef.id),
-			});
+			};
+
+			// Discard stale-generation side effects (capability snapshots, OMP catalog
+			// warming, and single-agent cache) if custom paths or caches changed in flight.
+			if (this.detectionGeneration !== generation) {
+				return result;
+			}
 
 			// Mirror detection into the capability snapshot store so the
 			// renderer has a persisted readiness pill for every agent. Skip
 			// the internal `terminal` agent - it isn't user-facing.
-			//
-			// Each agent is only written when its observed state actually
-			// changed (status differs, or the detected path differs). This
-			// keeps full-detection runs (incl. reprobe-driven ones) from
-			// firing `snapshot-updated` broadcasts for every unchanged agent.
 			if (agentDef.id !== 'terminal') {
 				const existing = capabilitySnapshots.get(agentDef.id);
 				if (detection.exists) {
-					// Preserve any reactive auth_required state set by a recent
-					// spawn failure - detection alone shouldn't clear it. The
-					// next successful spawn (or explicit re-probe) flips it back.
 					if (existing?.status === 'auth_required') {
 						// no-op: leave reactive state intact
 					} else if (existing?.status !== 'ok' || existing.path !== detection.path) {
@@ -680,22 +692,46 @@ export class AgentDetector {
 			// Warm the default-identity omp context-window catalog the moment omp
 			// is detected, so a user's first prompt already has the real per-turn
 			// window resolved instead of losing a cold-start race against the
-			// spawn-time prime cap. Non-blocking: the catalog's own TTL/dedupe
-			// guards against repeated primes, and custom-path/env sessions still
-			// prime their own identity at spawn time.
+			// spawn-time prime cap.
 			if (agentDef.id === 'omp' && detection.exists && detection.path) {
-				// Prime with the same env-construction the spawn path uses
-				// (expanded PATH + the binary's own dir first) so a bun-based
-				// `omp` at ~/.bun/bin resolves its co-located runtime here too.
-				// getExpandedEnv() alone omits ~/.bun/bin, so the eager warm-up
-				// would lose the very cold-start race it exists to win.
 				primeOmpModelCatalog(
 					detection.path,
 					buildOmpPrimeEnv(detection.path),
 					computeOmpCatalogKey(detection.path, undefined)
 				);
 			}
+
+			this.singleAgentCache.set(agentDef.id, result);
+			return result;
+		})();
+
+		if (this.detectionGeneration === generation) {
+			this.singleAgentInProgress.set(agentDef.id, work);
 		}
+		try {
+			return await work;
+		} finally {
+			if (this.singleAgentInProgress.get(agentDef.id) === work) {
+				this.singleAgentInProgress.delete(agentDef.id);
+			}
+		}
+	}
+
+	/**
+	 * Internal method that performs the actual agent detection
+	 */
+	private async doDetectAgents(generation: number): Promise<AgentConfig[]> {
+		const expandedEnv = getExpandedEnv();
+
+		logger.info(`Agent detection starting. PATH: ${expandedEnv.PATH}`, LOG_CONTEXT);
+
+		// Probe all agent definitions in parallel so Windows PATH/where lookups
+		// overlap instead of serializing 14 sequential process spawns (~2.5s -> ~0.2s).
+		const agents = await Promise.all(
+			AGENT_DEFINITIONS.map((agentDef) =>
+				this.detectSingleAgentDef(agentDef, expandedEnv, generation)
+			)
+		);
 
 		const availableAgents = agents.filter((a) => a.available);
 
@@ -723,23 +759,41 @@ export class AgentDetector {
 			);
 		}
 
-		this.cachedAgents = agents;
+		if (this.detectionGeneration === generation) {
+			this.cachedAgents = agents;
+		}
 		return agents;
 	}
 
 	/**
-	 * Get a specific agent by ID
+	 * Get a specific agent by ID.
+	 * Probes only the requested agent when the full catalog is not cached yet so
+	 * startup validation of one provider does not spawn probes for unrelated CLIs.
 	 */
 	async getAgent(agentId: string): Promise<AgentConfig | null> {
-		const agents = await this.detectAgents();
-		return agents.find((a) => a.id === agentId) || null;
+		if (this.cachedAgents) {
+			return this.cachedAgents.find((a) => a.id === agentId) || null;
+		}
+		const singleCached = this.singleAgentCache.get(agentId);
+		if (singleCached) {
+			return singleCached;
+		}
+		const agentDef = AGENT_DEFINITIONS.find((a) => a.id === agentId);
+		if (!agentDef) {
+			return null;
+		}
+		return this.detectSingleAgentDef(agentDef, getExpandedEnv());
 	}
 
 	/**
 	 * Clear the cache (useful if PATH changes)
 	 */
 	clearCache(): void {
+		this.detectionGeneration++;
 		this.cachedAgents = null;
+		this.detectionInProgress = null;
+		this.singleAgentCache.clear();
+		this.singleAgentInProgress.clear();
 	}
 
 	/**

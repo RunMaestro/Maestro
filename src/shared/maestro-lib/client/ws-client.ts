@@ -205,6 +205,18 @@ function asString(value: unknown): string | undefined {
 	return typeof value === 'string' ? value : undefined;
 }
 
+/** The History entries in a host's reply, dropping any that lack an id, time, or type. */
+function historyEntriesFrom(raw: unknown): HistoryEntry[] {
+	const entries = Array.isArray(raw) ? raw : [];
+	return entries.filter(
+		(entry): entry is HistoryEntry =>
+			isObject(entry) &&
+			typeof entry.id === 'string' &&
+			typeof entry.timestamp === 'number' &&
+			typeof entry.type === 'string'
+	);
+}
+
 /** A `queue_changed` frame's `exit`, or undefined when it is not one this client can read. */
 function parseQueueExit(raw: unknown): QueueExit | undefined {
 	if (!isObject(raw)) return undefined;
@@ -2427,11 +2439,26 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ removed: sent.value.removed === true });
 	}
 
-	/** A headless host's own request: a desktop's bridge does not serve it (`unsupported`). */
+	/**
+	 * A desktop host answers History through its own IPC handlers (`history:*`, on the bridge's
+	 * remote inventory since 1.1.1-RC); `get_history` and its edits are a headless host's messages
+	 * only. The handlers take the agent id last, so they touch that agent's History alone.
+	 */
+	private desktopHost(): boolean {
+		return this.hostInfo?.kind === 'desktop';
+	}
+
 	private async historyRemove(
 		agentId: string,
 		entryId: string
 	): Promise<ClientResult<{ removed: boolean }>> {
+		if (this.desktopHost()) {
+			const removed = await this.invoke<unknown>('history.remove', 'history:delete', [
+				entryId,
+				agentId,
+			]);
+			return removed.ok ? ok({ removed: removed.value === true }) : removed;
+		}
 		const sent = await this.send(
 			'history.remove',
 			{ type: 'delete_history_entry', sessionId: agentId, entryId },
@@ -2443,12 +2470,20 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ removed: sent.value.removed === true });
 	}
 
-	/** A headless host's own request: a desktop's bridge does not serve it (`unsupported`). */
 	private async historyUpdate(
 		agentId: string,
 		entryId: string,
 		updates: HistoryEntryUpdates
 	): Promise<ClientResult<{ updated: boolean }>> {
+		if (this.desktopHost()) {
+			const fields = updates.validated !== undefined ? { validated: updates.validated } : {};
+			const updated = await this.invoke<unknown>('history.update', 'history:update', [
+				entryId,
+				fields,
+				agentId,
+			]);
+			return updated.ok ? ok({ updated: updated.value === true }) : updated;
+		}
 		const sent = await this.send(
 			'history.update',
 			{
@@ -2465,11 +2500,23 @@ class WsMaestroClient implements MaestroClient {
 		return ok({ updated: sent.value.updated === true });
 	}
 
-	/** A headless host's own request: a desktop's bridge does not serve it (`unsupported`). */
 	private async historyList(
 		agentId: string,
 		options: HistoryListOptions = {}
 	): Promise<ClientResult<HistoryEntry[]>> {
+		if (this.desktopHost()) {
+			// The project folder lets the host merge the shared History other Maestros wrote there,
+			// as the desktop's own History panel does for a local agent.
+			const agent = this.mirror.getAgent(agentId);
+			const projectPath = agent?.projectRoot || agent?.cwd || undefined;
+			const read = await this.invoke<unknown>('history.list', 'history:getAll', [
+				projectPath,
+				agentId,
+			]);
+			if (!read.ok) return read;
+			const entries = historyEntriesFrom(read.value);
+			return ok(options.limit !== undefined ? entries.slice(0, options.limit) : entries);
+		}
 		const sent = await this.send(
 			'history.list',
 			{
@@ -2482,16 +2529,7 @@ class WsMaestroClient implements MaestroClient {
 		if (!sent.ok) return sent;
 		const checked = this.checkResult('history.list', sent.value);
 		if (!checked.ok) return checked;
-		const entries = Array.isArray(sent.value.entries) ? sent.value.entries : [];
-		return ok(
-			entries.filter(
-				(entry): entry is HistoryEntry =>
-					isObject(entry) &&
-					typeof entry.id === 'string' &&
-					typeof entry.timestamp === 'number' &&
-					typeof entry.type === 'string'
-			)
-		);
+		return ok(historyEntriesFrom(sent.value.entries));
 	}
 
 	/**

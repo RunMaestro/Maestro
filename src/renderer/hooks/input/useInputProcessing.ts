@@ -23,6 +23,8 @@ import { captureQueuedTurnSettings, codifyTurnSettings } from '../../utils/provi
 import { buildQueuedMessageItem } from '../../services/queuedPrompt';
 import { prependNewSessionMessageOnFirstTurn } from '../../../shared/newSessionMessage';
 import { resolveTabPermissionMode } from '../../../shared/agentMetadata';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
+import { captureException } from '../../utils/sentry';
 import { filterYoloArgs } from '../../utils/agentArgs';
 import { hasCapabilityCached } from '../agent/useAgentCapabilities';
 import { isLimitPausedSession } from '../agent/useAutoResumeCoordinator';
@@ -1913,7 +1915,19 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 			window.maestro.process.broadcastUserInput(userInputBroadcast).catch((error) => {
 				logger.error('[processInput] Failed to broadcast user input:', undefined, error);
 			});
-			window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode);
+			void Promise.resolve(
+				window.maestro.web.broadcastUserInput(activeSession.id, effectiveInputValue, currentMode)
+			).catch((error) => {
+				if (!isExpectedBridgeError(error)) {
+					captureException(error, {
+						extra: {
+							operation: 'web:broadcastUserInput',
+							sessionId: activeSession.id,
+							mode: currentMode,
+						},
+					});
+				}
+			});
 
 			// Desktop already took an AI draft; remote clients clear only the
 			// submitted draft, not input typed or selected while readiness was pending.
@@ -2036,9 +2050,17 @@ export function useInputProcessing(deps: UseInputProcessingDeps): UseInputProces
 							throw new Error(`${activeSession.toolType} agent has no command configured`);
 						}
 
-						// If user sends only an image without text, inject the default image-only prompt
+						// If user sends only an image without text, inject the default image-only prompt.
+						// Ensure prompts are loaded if an early send beats deferred prompt initialization.
 						const hasImages = capturedImages.length > 0;
 						const hasNoText = !capturedInputValue.trim();
+						if (hasImages && hasNoText && !DEFAULT_IMAGE_ONLY_PROMPT) {
+							try {
+								await loadInputProcessingPrompts();
+							} catch {
+								// Non-fatal: fall back to current value if prompt bridge is unavailable
+							}
+						}
 						let effectivePrompt =
 							hasImages && hasNoText ? DEFAULT_IMAGE_ONLY_PROMPT : capturedInputValue;
 

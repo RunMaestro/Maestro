@@ -26,7 +26,6 @@ import os from 'os';
 import { createHash } from 'crypto';
 import fs from 'fs/promises';
 import { existsSync, createWriteStream } from 'fs';
-import archiver from 'archiver';
 import * as chokidar from 'chokidar';
 
 import { logger } from '../../utils/logger';
@@ -1538,6 +1537,7 @@ export function registerFilesystemHandlers(deps: FilesystemHandlerDependencies =
 				async (candidate) => existsSync(candidate)
 			);
 
+			const { default: archiver } = await import('archiver');
 			await new Promise<void>((resolve, reject) => {
 				const output = createWriteStream(destPath);
 				const archive = archiver('zip', { zlib: { level: 9 } });

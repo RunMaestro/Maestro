@@ -9,9 +9,16 @@
 
 import {
 	parseMarkdownLinks,
+	parseFrontMatter,
 	ExternalLink,
 	type ParseMarkdownLinksOptions,
 } from '../../utils/markdownLinkParser';
+import {
+	deriveCollectionScope,
+	parseGraphCollectionDirectives,
+	resolveCollectionFocus,
+	type GraphCollectionDirectives,
+} from './graphCollection';
 import { computeDocumentStats, DocumentStats } from '../../utils/documentStats';
 import { getRendererPerfMetrics, logger } from '../../utils/logger';
 import { PERFORMANCE_THRESHOLDS } from '../../../shared/performance-metrics';
@@ -538,6 +545,66 @@ function emptyGraph(allMarkdownFiles: string[], centerFile: string): GraphData {
 		allMarkdownFiles,
 		centerFile,
 		orphanFiles: [],
+	};
+}
+
+/**
+ * What opening the graph on one collection document resolves to. See
+ * graphCollection.ts for the front matter it reads.
+ */
+export interface GraphCollection {
+	directives: GraphCollectionDirectives;
+	/**
+	 * Files to build the graph over, set only for `graph-scope: links` with at
+	 * least one resolved link. Undefined means "build in focus mode as usual".
+	 */
+	scopeFiles?: string[];
+	/** Resolved `graph-focus`, a member of `scopeFiles`. */
+	focusFile?: string;
+}
+
+/**
+ * Read a document's graph directives and, for `graph-scope: links`, resolve
+ * the scope it stands for. Returns null for anything that is not a readable
+ * markdown file, so the caller falls back to the ordinary focus graph.
+ *
+ * Links are resolved against the whole tree with the same resolver the
+ * builder's focus mode uses, then handed to scope mode, where the cards' own
+ * links resolve against the scope alone.
+ */
+export async function loadGraphCollection(
+	rootPath: string,
+	file: string,
+	sshRemoteId?: string
+): Promise<GraphCollection | null> {
+	if (!file || !file.toLowerCase().endsWith('.md')) return null;
+
+	let content: string | null;
+	try {
+		content = await window.maestro.fs.readFile(`${rootPath}/${file}`, sshRemoteId);
+	} catch (err) {
+		logger.debug(`[DocumentGraph] Collection read failed for ${file}`, undefined, err);
+		return null;
+	}
+	if (typeof content !== 'string') return null;
+	if (content.length > LARGE_FILE_PARSE_LIMIT)
+		content = content.substring(0, LARGE_FILE_PARSE_LIMIT);
+
+	const directives = parseGraphCollectionDirectives(parseFrontMatter(content));
+	if (directives.scope !== 'links') return { directives };
+
+	const allFiles = await scanMarkdownFiles(rootPath, undefined, sshRemoteId).catch((err) => {
+		logger.warn('[DocumentGraph] Collection scan failed:', undefined, err);
+		return [] as string[];
+	});
+	const { internalLinks } = parseMarkdownLinks(content, file, { allFiles });
+	const scopeFiles = deriveCollectionScope(file, internalLinks, allFiles);
+	if (scopeFiles.length === 0) return { directives };
+
+	return {
+		directives,
+		scopeFiles,
+		focusFile: resolveCollectionFocus(directives.focus, file, allFiles, scopeFiles),
 	};
 }
 

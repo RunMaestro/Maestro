@@ -3,7 +3,9 @@ import type { DiscoverySource, ConnectionDescriptor } from '../../../shared/lite
 export const PROTOCOL = 'maestro-device-pairing/1';
 /** Explicit host approval grants full operator access to a revocable paired device. */
 export const SCOPE = 'host.control';
-export const PIN_TTL = 120000;
+export const LEGACY_PIN_TTL = 120000;
+export const PIN_TTL = 10 * 60 * 1000;
+export const CONFIRM_TTL = 10 * 60 * 1000;
 export const GRANT_TTL = 8 * 60 * 60 * 1000;
 export const CONNECT_PATH: ConnectionDescriptor['path'] = '/.well-known/maestro/connect';
 export const ADMISSION_HEADER = 'x-maestro-device-credential';
@@ -40,6 +42,7 @@ export interface Challenge extends Descriptor, Route {
 	clientNonce: string;
 	hostNonce: string;
 	clientName: string;
+	issuedAt?: number;
 	expiresAt: number;
 }
 export interface Grant {
@@ -47,6 +50,7 @@ export interface Grant {
 	requestId: string;
 	hostKey: string;
 	scope: typeof SCOPE;
+	issuedAt?: number;
 	expiresAt: number;
 	binding: string;
 }
@@ -80,6 +84,7 @@ export function identifiers(c: Challenge) {
 			c.epoch,
 			c.endpoint,
 			c.source,
+			...(c.issuedAt !== undefined ? [c.issuedAt] : []),
 			c.expiresAt,
 			c.scope,
 		]),
@@ -91,6 +96,7 @@ export const grantBody = (g: Grant) => [
 	g.requestId,
 	g.hostKey,
 	g.scope,
+	...(g.issuedAt !== undefined ? [g.issuedAt] : []),
 	g.expiresAt,
 	g.binding,
 ];
@@ -106,4 +112,27 @@ export function verifies(key: string, proof: unknown, body: unknown[]): boolean 
 }
 export interface PairingTransport {
 	call<T>(operation: string, payload: unknown, signal?: AbortSignal): Promise<T>;
+}
+
+export type OpaqueModule = typeof import('@serenity-kit/opaque');
+let opaqueLoadPromise: Promise<OpaqueModule> | undefined;
+let opaqueCached: OpaqueModule | undefined;
+
+/** Lazy-load the OPAQUE WASM library only when interactive PIN pairing is needed. */
+export async function loadOpaque(): Promise<OpaqueModule> {
+	if (opaqueCached) return opaqueCached;
+	if (!opaqueLoadPromise) {
+		const loading = import('@serenity-kit/opaque')
+			.then(async (mod) => {
+				await mod.ready;
+				opaqueCached = mod;
+				return mod;
+			})
+			.catch((error) => {
+				if (opaqueLoadPromise === loading) opaqueLoadPromise = undefined;
+				throw error;
+			});
+		opaqueLoadPromise = loading;
+	}
+	return opaqueLoadPromise;
 }

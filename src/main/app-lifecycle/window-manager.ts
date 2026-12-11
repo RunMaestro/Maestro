@@ -16,7 +16,8 @@ import type { SettingsStoreInterface, WindowState } from '../stores/types';
 import type { WindowState as SharedWindowState } from '../../shared/window-types';
 import { WINDOW_STATE_DEFAULTS } from '../stores/defaults';
 import { logger } from '../utils/logger';
-import { initAutoUpdater } from '../auto-updater';
+// `initAutoUpdater` is lazy-loaded inside setImmediate so electron-updater
+// (~100ms / 7.7MB heap) is kept off the critical BrowserWindow creation path.
 import { generateUUID } from '../../shared/uuid';
 import type { WindowRegistry } from '../window-registry';
 import { saveWindowState, WINDOW_STATE_SAVE_DEBOUNCE_MS } from '../window-state-persistence';
@@ -404,13 +405,23 @@ export function createWindowManager(deps: WindowManagerDependencies): WindowMana
 		// window - update checks/installs are a single app-wide concern).
 		if (isMain) {
 			if (!isDevelopment) {
-				initAutoUpdater(browserWindow, {
-					onBeforeQuitAndInstall: () => {
-						const confirmQuit = getConfirmQuit?.();
-						confirmQuit?.();
-					},
+				setImmediate(() => {
+					if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+					void import('../auto-updater')
+						.then(({ initAutoUpdater }) => {
+							if (browserWindow.isDestroyed() || getIsQuitting?.()) return;
+							initAutoUpdater(browserWindow, {
+								onBeforeQuitAndInstall: () => {
+									const confirmQuit = getConfirmQuit?.();
+									confirmQuit?.();
+								},
+							});
+							logger.info('Auto-updater initialized', 'Window');
+						})
+						.catch((err) => {
+							logger.error(`Failed to initialize auto-updater: ${err}`, 'Window');
+						});
 				});
-				logger.info('Auto-updater initialized', 'Window');
 			} else {
 				// Register stub handlers in development mode so users get a helpful error
 				registerDevAutoUpdaterStubs();

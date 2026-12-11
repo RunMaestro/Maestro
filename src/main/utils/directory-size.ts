@@ -192,20 +192,34 @@ export function createDirectorySizeReader(
 
 	// One write at a time, each reading the totals when its turn comes. Two
 	// writes started together could finish out of order, and the older snapshot
-	// would be the one left on disk.
-	let saving: Promise<void> = Promise.resolve();
+	// would be the one left on disk. Coalesce burst triggers into one follow-up
+	// write so rapid completions do not queue N redundant atomic writes.
+	let saving = false;
+	let savePending = false;
 	const save = (): void => {
-		saving = saving.then(async () => {
-			const slowest = slowEntries()
-				.slice(0, DIRECTORY_SIZE_PERSISTED_ENTRIES)
-				.map(([key, entry]) => [key, entry.totals!] as const);
-			const file: CacheFile = { version: 1, entries: Object.fromEntries(slowest) };
+		if (saving) {
+			savePending = true;
+			return;
+		}
+		saving = true;
+		void (async () => {
 			try {
-				await atomicWriteJson(cacheFile(), file);
-			} catch (error) {
-				void captureException(error, { operation: 'fs:directorySize:saveCache' });
+				do {
+					savePending = false;
+					const slowest = slowEntries()
+						.slice(0, DIRECTORY_SIZE_PERSISTED_ENTRIES)
+						.map(([key, entry]) => [key, entry.totals!] as const);
+					const file: CacheFile = { version: 1, entries: Object.fromEntries(slowest) };
+					try {
+						await atomicWriteJson(cacheFile(), file);
+					} catch (error) {
+						void captureException(error, { operation: 'fs:directorySize:saveCache' });
+					}
+				} while (savePending);
+			} finally {
+				saving = false;
 			}
-		});
+		})();
 	};
 
 	const start = (

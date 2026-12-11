@@ -42,6 +42,7 @@ import {
 import { runWorktreeSetupScript } from '../../utils/worktreeSetupScript';
 import { logger } from '../../utils/logger';
 import { captureException } from '../../utils/sentry';
+import { isExpectedBridgeError } from '../../../shared/bridgeError';
 import { generateId } from '../../utils/ids';
 
 // ============================================================================
@@ -1774,7 +1775,15 @@ export function useWorktreeHandlers(deps: UseWorktreeHandlersDeps = {}): Worktre
 			cleanupRemovalListener();
 			document.removeEventListener('visibilitychange', handleVisibilityChange);
 			for (const session of watchableSessions) {
-				window.maestro.git.unwatchWorktreeDirectory(session.id);
+				void Promise.resolve(window.maestro.git.unwatchWorktreeDirectory(session.id)).catch(
+					(err) => {
+						if (!isExpectedBridgeError(err)) {
+							captureException(err, {
+								extra: { operation: 'git:unwatchWorktreeDirectory', sessionId: session.id },
+							});
+						}
+					}
+				);
 			}
 		};
 	}, [isLifecycleOwner, worktreeConfigKey, defaultSaveToHistory, scanWorktreeConfigs]);

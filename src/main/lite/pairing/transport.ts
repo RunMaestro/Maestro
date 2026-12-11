@@ -54,6 +54,19 @@ export function pairingTransport(route: Route, send?: typeof request): PairingTr
 						});
 						res.on('error', () => reject(new Error('connection-lost')));
 						res.on('end', () => {
+							if (res.statusCode === 403) {
+								try {
+									const body = JSON.parse(Buffer.concat(chunks).toString('utf8')) as {
+										error?: unknown;
+									};
+									if (typeof body?.error === 'string' && body.error) {
+										reject(new Error(body.error));
+										return;
+									}
+								} catch {
+									/* Non-JSON 403 falls through to authentication-required-use-manual. */
+								}
+							}
 							if (
 								res.statusCode === 401 ||
 								res.statusCode === 403 ||

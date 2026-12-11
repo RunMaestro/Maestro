@@ -1,4 +1,3 @@
-import { pipeline, env } from '@huggingface/transformers';
 import crypto from 'node:crypto';
 import path from 'node:path';
 import type { FeatureExtractionPipeline } from '@huggingface/transformers';
@@ -47,8 +46,7 @@ export class ExtractionOutputError extends Error {
 		this.name = 'ExtractionOutputError';
 	}
 }
-// Narrow the generic pipeline overload; TypeScript cannot represent its full task union here.
-const loadEncoder = pipeline as (
+type LoadEncoderFn = (
 	task: 'feature-extraction',
 	model: string,
 	options: { revision: string; dtype: 'q8'; device: 'cpu' }
@@ -147,14 +145,11 @@ export class MemoryModels {
 	private judgmentGeneration = 0;
 	private localDispatcher: Agent | null = null;
 	constructor(
-		cacheDir: string,
+		private readonly cacheDir: string,
 		private readonly cliEnvironment: (
 			provider: MemoryCliProvider
 		) => Record<string, string> = () => ({})
-	) {
-		env.cacheDir = cacheDir;
-		env.allowLocalModels = true;
-	}
+	) {}
 	/**
 	 * Point the recall qualification gate at a configured provider and model.
 	 *
@@ -227,10 +222,14 @@ export class MemoryModels {
 	/** The encoder itself: one call for the whole batch. */
 	private async encode(texts: readonly string[], query = false): Promise<Float32Array[]> {
 		const prefix = query ? 'query: ' : 'passage: ';
-		this.encoder ??= loadEncoder('feature-extraction', 'Xenova/multilingual-e5-small', {
-			revision: EMBEDDING_REVISION,
-			dtype: 'q8',
-			device: 'cpu',
+		this.encoder ??= import('@huggingface/transformers').then(({ pipeline, env }) => {
+			env.cacheDir = this.cacheDir;
+			env.allowLocalModels = true;
+			return (pipeline as LoadEncoderFn)('feature-extraction', 'Xenova/multilingual-e5-small', {
+				revision: EMBEDDING_REVISION,
+				dtype: 'q8',
+				device: 'cpu',
+			});
 		});
 		const encoder = await this.encoder;
 		const encoded = await encoder(

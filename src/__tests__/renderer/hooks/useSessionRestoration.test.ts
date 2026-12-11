@@ -1391,10 +1391,14 @@ describe('restoreSession - Git info (local sessions)', () => {
 		expect(restored.gitRefsCacheTime).toBe(1234);
 	});
 
-	it('fetches git info synchronously for local sessions', async () => {
+	it('defers git info fetch to background for local sessions instead of blocking restore', async () => {
 		const session = createMockSession({
 			sshRemoteId: undefined,
 			sessionSshRemoteConfig: undefined,
+			isGitRepo: true,
+			gitBranches: ['persisted-main'],
+			gitTags: ['v0.1'],
+			gitRefsCacheTime: 1000,
 		});
 		const { result } = renderHook(() => useSessionRestoration());
 
@@ -1403,20 +1407,35 @@ describe('restoreSession - Git info (local sessions)', () => {
 			restored = await result.current.restoreSession(session);
 		});
 
+		// restoreSession must not spawn blocking git subprocesses during cold startup.
+		expect(mockGitService.isRepo).not.toHaveBeenCalled();
+		expect(mockGitService.getBranches).not.toHaveBeenCalled();
+		expect(mockGitService.getTags).not.toHaveBeenCalled();
+		expect(restored!.isGitRepo).toBe(true);
+		expect(restored!.gitBranches).toEqual(['persisted-main']);
+		expect(restored!.gitTags).toEqual(['v0.1']);
+
+		// Background refresh updates git state asynchronously after startup.
+		useSessionStore.setState({ sessions: [restored!] });
+		await act(async () => {
+			await result.current.fetchGitInfoInBackground(session.id, '/projects/myapp', undefined);
+		});
 		expect(mockGitService.isRepo).toHaveBeenCalledWith('/projects/myapp', undefined);
 		expect(mockGitService.getBranches).toHaveBeenCalledWith('/projects/myapp', undefined);
 		expect(mockGitService.getTags).toHaveBeenCalledWith('/projects/myapp', undefined);
-		expect(restored!.isGitRepo).toBe(true);
-		expect(restored!.gitBranches).toEqual(['main', 'feature-1']);
-		expect(restored!.gitTags).toEqual(['v1.0', 'v2.0']);
-		expect(restored!.gitRefsCacheTime).toBeGreaterThan(0);
+		const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+		expect(updated.isGitRepo).toBe(true);
+		expect(updated.gitBranches).toEqual(['main', 'feature-1']);
+		expect(updated.gitTags).toEqual(['v1.0', 'v2.0']);
+		expect(updated.gitRefsCacheTime).toBeGreaterThan(1000);
 	});
 
-	it('does not fetch branches/tags when not a git repo', async () => {
+	it('does not fetch branches/tags in background when not a git repo', async () => {
 		mockGitService.isRepo.mockResolvedValueOnce(false);
 		const session = createMockSession({
 			sshRemoteId: undefined,
 			sessionSshRemoteConfig: undefined,
+			isGitRepo: true,
 		});
 		const { result } = renderHook(() => useSessionRestoration());
 
@@ -1424,10 +1443,16 @@ describe('restoreSession - Git info (local sessions)', () => {
 		await act(async () => {
 			restored = await result.current.restoreSession(session);
 		});
+		useSessionStore.setState({ sessions: [restored!] });
+
+		await act(async () => {
+			await result.current.fetchGitInfoInBackground(session.id, '/projects/myapp', undefined);
+		});
 
 		expect(mockGitService.getBranches).not.toHaveBeenCalled();
 		expect(mockGitService.getTags).not.toHaveBeenCalled();
-		expect(restored!.isGitRepo).toBe(false);
+		const updated = useSessionStore.getState().sessions.find((s) => s.id === session.id)!;
+		expect(updated.isGitRepo).toBe(false);
 	});
 
 	it('uses persisted git info for remote SSH sessions (no sync fetch)', async () => {

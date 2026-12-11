@@ -19,24 +19,41 @@ import { safeClipboardWrite } from '../utils/clipboard';
 import { THEMES } from '../constants/themes';
 import { usePluginContributions } from '../hooks/usePluginContributions';
 import { mergePluginThemes } from '../utils/pluginThemes';
-import { DebugPackageModal } from './DebugPackageModal';
-import { DebugApplicationStatsModal } from './DebugApplicationStatsModal';
-import { DebugAgentProbeModal } from './DebugAgentProbeModal';
+const DebugPackageModal = lazy(() =>
+	import('./DebugPackageModal').then((m) => ({ default: m.DebugPackageModal }))
+);
+const DebugApplicationStatsModal = lazy(() =>
+	import('./DebugApplicationStatsModal').then((m) => ({ default: m.DebugApplicationStatsModal }))
+);
+const DebugAgentProbeModal = lazy(() =>
+	import('./DebugAgentProbeModal').then((m) => ({ default: m.DebugAgentProbeModal }))
+);
 import { WidgetGallery } from './widgets/WidgetGallery';
-import { ProfilingCaptureModal } from './ProfilingCaptureModal';
+const ProfilingCaptureModal = lazy(() =>
+	import('./ProfilingCaptureModal').then((m) => ({ default: m.ProfilingCaptureModal }))
+);
 import { useProfilingAutoStop } from '../hooks/ui/useProfilingAutoStop';
-import { WindowsWarningModal } from './WindowsWarningModal';
+const WindowsWarningModal = lazy(() =>
+	import('./WindowsWarningModal').then((m) => ({ default: m.WindowsWarningModal }))
+);
 import { OnboardingSeriesHost } from './OnboardingSeriesHost';
 import { AppOverlays } from './AppOverlays';
 import { GitPillModals } from './GitPillModals';
 import { fileOpRemoteId, pathPickerRemoteId, UnresolvedRemoteError } from '../services/pathPicker';
-import { PlaygroundPanel } from './PlaygroundPanel';
-import { GistPublishModal } from './GistPublishModal';
+const PlaygroundPanel = lazy(() =>
+	import('./PlaygroundPanel').then((m) => ({ default: m.PlaygroundPanel }))
+);
+const GistPublishModal = lazy(() =>
+	import('./GistPublishModal').then((m) => ({ default: m.GistPublishModal }))
+);
 import type { GistInfo } from './GistPublishModal';
 import { DeleteAgentConfirmModal } from './DeleteAgentConfirmModal';
 import { ImageAnnotator } from './ImageAnnotator/ImageAnnotator';
-import { MaestroWizard, WizardResumeModal } from './Wizard';
-import { TourOverlay } from './Wizard/tour';
+const MaestroWizard = lazy(() => import('./Wizard').then((m) => ({ default: m.MaestroWizard })));
+const WizardResumeModal = lazy(() =>
+	import('./Wizard').then((m) => ({ default: m.WizardResumeModal }))
+);
+const TourOverlay = lazy(() => import('./Wizard/tour').then((m) => ({ default: m.TourOverlay })));
 import type { SymphonyContributionData } from './SymphonyModal';
 import type { MindMapLayoutType } from './DocumentGraph/mindMapLayouts';
 import { HostFolderPicker } from './HostFolderPicker';
@@ -346,22 +363,30 @@ function AppStandaloneModalsInner({
 			<LinkStationModalHost theme={theme} />
 			{notificationCenterEnabled && <NotificationCenterHost theme={theme} />}
 			{/* --- DEBUG PACKAGE MODAL --- */}
-			<DebugPackageModal
-				theme={theme}
-				isOpen={debugPackageModalOpen}
-				onClose={onCloseDebugPackage}
-			/>
+			{debugPackageModalOpen && (
+				<Suspense fallback={null}>
+					<DebugPackageModal
+						theme={theme}
+						isOpen={debugPackageModalOpen}
+						onClose={onCloseDebugPackage}
+					/>
+				</Suspense>
+			)}
 
 			{/* --- WINDOWS WARNING MODAL --- */}
-			<WindowsWarningModal
-				theme={theme}
-				isOpen={windowsWarningModalOpen}
-				onClose={() => setWindowsWarningModalOpen(false)}
-				onSuppressFuture={setSuppressWindowsWarning}
-				onOpenDebugPackage={() => setDebugPackageModalOpen(true)}
-				useBetaChannel={enableBetaUpdates}
-				onSetUseBetaChannel={setEnableBetaUpdates}
-			/>
+			{windowsWarningModalOpen && (
+				<Suspense fallback={null}>
+					<WindowsWarningModal
+						theme={theme}
+						isOpen={windowsWarningModalOpen}
+						onClose={() => setWindowsWarningModalOpen(false)}
+						onSuppressFuture={setSuppressWindowsWarning}
+						onOpenDebugPackage={() => setDebugPackageModalOpen(true)}
+						useBetaChannel={enableBetaUpdates}
+						onSetUseBetaChannel={setEnableBetaUpdates}
+					/>
+				</Suspense>
+			)}
 
 			{/* --- DID YOU KNOW --- */}
 			{didYouKnowOpen && (
@@ -398,11 +423,13 @@ function AppStandaloneModalsInner({
 
 			{/* --- DEVELOPER PLAYGROUND --- */}
 			{playgroundOpen && (
-				<PlaygroundPanel
-					theme={theme}
-					themeMode={theme.mode}
-					onClose={() => setPlaygroundOpen(false)}
-				/>
+				<Suspense fallback={null}>
+					<PlaygroundPanel
+						theme={theme}
+						themeMode={theme.mode}
+						onClose={() => setPlaygroundOpen(false)}
+					/>
+				</Suspense>
 			)}
 
 			{/* --- GIT PILL: STREAMING PULL/PUSH CONSOLE + BRANCH SWITCHER --- */}
@@ -410,15 +437,19 @@ function AppStandaloneModalsInner({
 
 			{/* --- DEBUG: VIEW APPLICATION STATS --- */}
 			{debugApplicationStatsOpen && (
-				<DebugApplicationStatsModal
-					theme={theme}
-					onClose={() => setDebugApplicationStatsOpen(false)}
-				/>
+				<Suspense fallback={null}>
+					<DebugApplicationStatsModal
+						theme={theme}
+						onClose={() => setDebugApplicationStatsOpen(false)}
+					/>
+				</Suspense>
 			)}
 
 			{/* --- DEBUG: RE-PROBE AGENTS --- */}
 			{debugAgentProbeOpen && (
-				<DebugAgentProbeModal theme={theme} onClose={() => setDebugAgentProbeOpen(false)} />
+				<Suspense fallback={null}>
+					<DebugAgentProbeModal theme={theme} onClose={() => setDebugAgentProbeOpen(false)} />
+				</Suspense>
 			)}
 
 			{/* --- DEBUG: WIDGET GALLERY (self-subscribes to the widgetGallery modal) --- */}
@@ -426,7 +457,9 @@ function AppStandaloneModalsInner({
 
 			{/* --- PERFORMANCE PROFILING: STOP + BUNDLE PROGRESS --- */}
 			{profilingCaptureOpen && (
-				<ProfilingCaptureModal theme={theme} onClose={() => setProfilingCaptureOpen(false)} />
+				<Suspense fallback={null}>
+					<ProfilingCaptureModal theme={theme} onClose={() => setProfilingCaptureOpen(false)} />
+				</Suspense>
 			)}
 
 			{/* --- MARKETPLACE MODAL (lazy-loaded) --- */}
@@ -535,71 +568,63 @@ function AppStandaloneModalsInner({
 			{/* --- GIST PUBLISH MODAL --- */}
 			{/* Supports both file preview tabs and tab context gist publishing */}
 			{gistPublishModalOpen && (activeFileTab || tabGistContent) && (
-				<GistPublishModal
-					theme={theme}
-					filename={
-						tabGistContent?.filename ??
-						(activeFileTab ? activeFileTab.name + activeFileTab.extension : 'conversation.md')
-					}
-					content={tabGistContent?.content ?? activeFileTab?.content ?? ''}
-					sourceLogs={tabGistContent?.sourceLogs}
-					onClose={() => {
-						setGistPublishModalOpen(false);
-						useTabStore.getState().setTabGistContent(null);
-					}}
-					onSuccess={(gistUrl, isPublic) => {
-						const publishedAt = Date.now();
-						// Save gist URL for the file the content came from. The toolbar
-						// button publishes the active file tab directly; a file tab's
-						// overlay menu names its own path, since the tab it was opened
-						// on need not be the active one.
-						const publishedFilePath =
-							tabGistContent?.filePath ?? (tabGistContent ? undefined : activeFileTab?.path);
-						if (publishedFilePath) {
-							saveFileGistUrl(publishedFilePath, {
-								gistUrl,
-								isPublic,
-								publishedAt,
-							});
+				<Suspense fallback={null}>
+					<GistPublishModal
+						theme={theme}
+						filename={
+							tabGistContent?.filename ??
+							(activeFileTab ? activeFileTab.name + activeFileTab.extension : 'conversation.md')
 						}
-						// Save gist URL for the individual message, if the publish originated from one.
-						// In-memory only - intentionally not persisted across app restarts.
-						if (tabGistContent?.messageId) {
-							useMessageGistStore.getState().setMessageGist(tabGistContent.messageId, {
-								gistUrl,
-								isPublic,
-								publishedAt,
+						content={tabGistContent?.content ?? activeFileTab?.content ?? ''}
+						sourceLogs={tabGistContent?.sourceLogs}
+						onClose={() => {
+							setGistPublishModalOpen(false);
+							useTabStore.getState().setTabGistContent(null);
+						}}
+						onSuccess={(gistUrl, isPublic) => {
+							const publishedAt = Date.now();
+							const publishedFilePath =
+								tabGistContent?.filePath ?? (tabGistContent ? undefined : activeFileTab?.path);
+							if (publishedFilePath) {
+								saveFileGistUrl(publishedFilePath, {
+									gistUrl,
+									isPublic,
+									publishedAt,
+								});
+							}
+							if (tabGistContent?.messageId) {
+								useMessageGistStore.getState().setMessageGist(tabGistContent.messageId, {
+									gistUrl,
+									isPublic,
+									publishedAt,
+								});
+							}
+							safeClipboardWrite(gistUrl);
+							logger.info(
+								`${isPublic ? 'Public' : 'Secret'} gist published: ${gistUrl}`,
+								'GistPublish'
+							);
+							notifyToast({
+								type: 'success',
+								title: 'Gist Published',
+								message: `${isPublic ? 'Public' : 'Secret'} gist created! URL copied to clipboard.`,
+								duration: 5000,
+								actionUrl: gistUrl,
+								actionLabel: 'Open Gist',
 							});
+							useTabStore.getState().setTabGistContent(null);
+						}}
+						existingGist={
+							tabGistContent?.messageId
+								? useMessageGistStore.getState().published[tabGistContent.messageId]
+								: tabGistContent?.filePath
+									? fileGistUrls[tabGistContent.filePath]
+									: activeFileTab && !tabGistContent
+										? fileGistUrls[activeFileTab.path]
+										: undefined
 						}
-						// Copy the gist URL to clipboard
-						safeClipboardWrite(gistUrl);
-						// Record the published gist URL in the system logs
-						logger.info(
-							`${isPublic ? 'Public' : 'Secret'} gist published: ${gistUrl}`,
-							'GistPublish'
-						);
-						// Show a toast notification
-						notifyToast({
-							type: 'success',
-							title: 'Gist Published',
-							message: `${isPublic ? 'Public' : 'Secret'} gist created! URL copied to clipboard.`,
-							duration: 5000,
-							actionUrl: gistUrl,
-							actionLabel: 'Open Gist',
-						});
-						// Clear tab gist content after success
-						useTabStore.getState().setTabGistContent(null);
-					}}
-					existingGist={
-						tabGistContent?.messageId
-							? useMessageGistStore.getState().published[tabGistContent.messageId]
-							: tabGistContent?.filePath
-								? fileGistUrls[tabGistContent.filePath]
-								: activeFileTab && !tabGistContent
-									? fileGistUrls[activeFileTab.path]
-									: undefined
-					}
-				/>
+					/>
+				</Suspense>
 			)}
 
 			{/* --- DOCUMENT GRAPH VIEW (Mind Map, lazy-loaded) --- */}
@@ -749,44 +774,50 @@ function AppStandaloneModalsInner({
 
 			{/* --- WIZARD RESUME MODAL (asks if user wants to resume incomplete wizard) --- */}
 			{wizardResumeModalOpen && wizardResumeState && (
-				<WizardResumeModal
-					theme={theme}
-					resumeState={wizardResumeState}
-					onResume={onWizardResume}
-					onStartFresh={onWizardStartFresh}
-					onClose={onWizardResumeClose}
-				/>
+				<Suspense fallback={null}>
+					<WizardResumeModal
+						theme={theme}
+						resumeState={wizardResumeState}
+						onResume={onWizardResume}
+						onStartFresh={onWizardStartFresh}
+						onClose={onWizardResumeClose}
+					/>
+				</Suspense>
 			)}
 
 			{/* --- MAESTRO WIZARD (onboarding wizard for new users) --- */}
 			{/* PERF: Only mount wizard component when open to avoid running hooks/effects */}
 			{wizardIsOpen && (
-				<MaestroWizard
-					theme={theme}
-					onLaunchSession={onWizardLaunchSession}
-					onWizardStart={recordWizardStart}
-					onWizardResume={recordWizardResume}
-					onWizardAbandon={recordWizardAbandon}
-					onWizardComplete={recordWizardComplete}
-				/>
+				<Suspense fallback={null}>
+					<MaestroWizard
+						theme={theme}
+						onLaunchSession={onWizardLaunchSession}
+						onWizardStart={recordWizardStart}
+						onWizardResume={recordWizardResume}
+						onWizardAbandon={recordWizardAbandon}
+						onWizardComplete={recordWizardComplete}
+					/>
+				</Suspense>
 			)}
 
 			{/* --- TOUR OVERLAY (onboarding tour for interface guidance) --- */}
 			{/* PERF: Only mount tour component when open to avoid running hooks/effects */}
 			{tourOpen && (
-				<TourOverlay
-					theme={theme}
-					isOpen={tourOpen}
-					fromWizard={tourFromWizard}
-					shortcuts={{ ...shortcuts, ...tabShortcuts }}
-					onClose={() => {
-						setTourOpen(false);
-						setTourCompleted(true);
-					}}
-					onTourStart={recordTourStart}
-					onTourComplete={recordTourComplete}
-					onTourSkip={recordTourSkip}
-				/>
+				<Suspense fallback={null}>
+					<TourOverlay
+						theme={theme}
+						isOpen={tourOpen}
+						fromWizard={tourFromWizard}
+						shortcuts={{ ...shortcuts, ...tabShortcuts }}
+						onClose={() => {
+							setTourOpen(false);
+							setTourCompleted(true);
+						}}
+						onTourStart={recordTourStart}
+						onTourComplete={recordTourComplete}
+						onTourSkip={recordTourSkip}
+					/>
+				</Suspense>
 			)}
 
 			{/* Flash notifications now rendered globally via <CenterFlash /> in App.tsx */}

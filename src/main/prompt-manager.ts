@@ -219,18 +219,22 @@ export async function initializePrompts(): Promise<void> {
 	let backfilled = false;
 	const workingCustomizations: StoredData = customizations ?? { prompts: {} };
 
-	for (const prompt of CORE_PROMPTS) {
-		const filePath = path.join(promptsPath, prompt.filename);
+	// Read all bundled prompt files in parallel instead of 62 sequential awaits.
+	const bundledContents = await Promise.all(
+		CORE_PROMPTS.map(async (prompt) => {
+			const filePath = path.join(promptsPath, prompt.filename);
+			try {
+				return await fs.readFile(filePath, 'utf-8');
+			} catch (error) {
+				logger.error(`Failed to load prompt ${prompt.id} from ${filePath}: ${error}`, LOG_CONTEXT);
+				throw new Error(`Failed to load required prompt: ${prompt.id}`);
+			}
+		})
+	);
 
-		// Load bundled content
-		let bundledContent: string;
-		try {
-			bundledContent = await fs.readFile(filePath, 'utf-8');
-		} catch (error) {
-			logger.error(`Failed to load prompt ${prompt.id} from ${filePath}: ${error}`, LOG_CONTEXT);
-			throw new Error(`Failed to load required prompt: ${prompt.id}`);
-		}
-
+	for (let i = 0; i < CORE_PROMPTS.length; i++) {
+		const prompt = CORE_PROMPTS[i];
+		const bundledContent = bundledContents[i];
 		const bundledHash = hashContent(bundledContent);
 
 		// Check for user customization
@@ -288,6 +292,14 @@ export function getPrompt(id: string): string {
 	}
 
 	return resolveDirectives(id, cached.content);
+}
+
+/**
+ * Whether a prompt currently has a saved user customization.
+ */
+export function isPromptModified(id: string): boolean {
+	if (!initialized) return false;
+	return promptCache.get(id)?.isModified === true;
 }
 
 /**

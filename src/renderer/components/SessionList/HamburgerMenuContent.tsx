@@ -28,10 +28,12 @@ import {
 	Link2,
 	Network,
 	ScanSearch,
+	MonitorSmartphone,
 } from 'lucide-react';
 import type { Theme } from '../../types';
 import { ShortcutHint } from '../ui/ShortcutHint';
 import { useSettingsStore } from '../../stores/settingsStore';
+import { notifyToast } from '../../stores/notificationStore';
 import { getModalActions, useModalStore } from '../../stores/modalStore';
 import { useThroughputGaugeStore } from '../../stores/throughputGaugeStore';
 import { buildMaestroUrl } from '../../utils/buildMaestroUrl';
@@ -292,6 +294,34 @@ export function HamburgerMenuContent({
 						</div>
 					</div>
 					<ShortcutHint theme={theme} keys={shortcuts.help?.keys ?? []} />
+				</button>
+			)}
+			{!isWebDesktop() && (
+				<button
+					onClick={() => {
+						setMenuOpen(false);
+						void window.maestro.webserver.openLitePairing().catch((err: unknown) => {
+							notifyToast({
+								color: 'red',
+								title: 'Device Pairing Unavailable',
+								message:
+									err instanceof Error
+										? err.message
+										: 'Could not open Maestro Lite device pairing.',
+							});
+						});
+					}}
+					className="w-full flex items-center gap-3 px-3 py-2.5 rounded-md hover:bg-white/10 transition-colors text-left"
+				>
+					<MonitorSmartphone className="w-5 h-5" style={{ color: theme.colors.accent }} />
+					<div className="flex-1">
+						<div className="text-sm font-medium" style={{ color: theme.colors.textMain }}>
+							Connect Another Device
+						</div>
+						<div className="text-xs" style={{ color: theme.colors.textDim }}>
+							Pair Maestro Lite over Tailscale or LAN
+						</div>
+					</div>
 				</button>
 			)}
 			<button

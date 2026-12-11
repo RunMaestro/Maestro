@@ -7,6 +7,7 @@
 import { describe, it, expect } from 'vitest';
 import {
 	GOAL_STALL_FLAT_LIMIT,
+	goalLoopInFlight,
 	evaluateGoalExit,
 	resolveGoalIterationProgress,
 	summarizeGoalLoops,
@@ -331,6 +332,22 @@ describe('evaluateGoalExit with fractional progress', () => {
 	it('does not stall when every iteration rounds to the same whole percent but climbs', () => {
 		const history = [rec(1, 48.27), rec(2, 48.29), rec(3, 48.31)];
 		expect(evaluateGoalExit(history, config()).action).toBe('continue');
+	});
+});
+
+describe('goalLoopInFlight', () => {
+	it('is loop 1 before any loop finishes', () => {
+		expect(goalLoopInFlight(undefined, null)).toBe(1);
+		expect(goalLoopInFlight(0, 10)).toBe(1);
+	});
+
+	it('is one past the finished count', () => {
+		expect(goalLoopInFlight(3, null)).toBe(4);
+		expect(goalLoopInFlight(3, 10)).toBe(4);
+	});
+
+	it('never passes a finite limit, since the last count lands before the run exits', () => {
+		expect(goalLoopInFlight(10, 10)).toBe(10);
 	});
 });
 

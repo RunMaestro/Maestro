@@ -89,6 +89,7 @@ export function registerPairingRoutes(
 								capabilityHash: text('capabilityHash'),
 								scope: text('scope'),
 								epoch: text('epoch'),
+								...(p.supportsIssuedAt === true ? { supportsIssuedAt: true } : {}),
 							},
 							route
 						);

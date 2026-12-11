@@ -12,7 +12,7 @@
 import { ipcMain } from 'electron';
 import Store from 'electron-store';
 import type { AgentConfigsData } from '../../stores/types';
-import { v4 as uuidv4 } from 'uuid';
+import { generateUUID as uuidv4 } from '../../../shared/uuid';
 import { logger } from '../../utils/logger';
 import {
 	withIpcErrorLogging,

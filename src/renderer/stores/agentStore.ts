@@ -64,7 +64,10 @@ import {
 	expandCommandArguments,
 	withTurnAgentText,
 } from '../../shared/maestro-lib/turns/prompt';
-import { DEFAULT_IMAGE_ONLY_PROMPT } from '../hooks/input/useInputProcessing';
+import {
+	DEFAULT_IMAGE_ONLY_PROMPT,
+	loadInputProcessingPrompts,
+} from '../hooks/input/useInputProcessing';
 import { substituteTemplateVariables } from '../utils/templateVariables';
 import { gitService } from '../services/git';
 import { hostedTargetOf, openHostedTab } from '../services/hostedTurns';
@@ -742,7 +745,15 @@ export const useAgentStore = create<AgentStore>()((set, get) => ({
 			const isImageOnlyMessage = item.type === 'message' && hasImages && !hasText;
 
 			if (item.type === 'message' && (hasText || isImageOnlyMessage)) {
-				// Process a message - spawn agent with the message text
+				// Process a message - spawn agent with the message text.
+				// Ensure prompts are loaded if an early queued send beats deferred prompt init.
+				if (isImageOnlyMessage && !DEFAULT_IMAGE_ONLY_PROMPT) {
+					try {
+						await loadInputProcessingPrompts();
+					} catch {
+						// Non-fatal: fall back to current value if prompt bridge is unavailable
+					}
+				}
 				const messagePrompt = isImageOnlyMessage ? DEFAULT_IMAGE_ONLY_PROMPT : item.text!;
 				// `agentContext` is agent-only text the transcript never shows (a
 				// released consult hold carries the replies verbatim in it), and

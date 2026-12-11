@@ -680,8 +680,8 @@ export const GroupChatMessages = memo(
 													}}
 													title={
 														markdownEditMode
-															? `Show formatted${shortcutSuffix(chatRawTextKeys)}`
-															: `Show plain text${shortcutSuffix(chatRawTextKeys)}`
+															? `Show formatted in all chats${shortcutSuffix(chatRawTextKeys)}`
+															: `Show plain text in all chats${shortcutSuffix(chatRawTextKeys)}`
 													}
 												>
 													{markdownEditMode ? (

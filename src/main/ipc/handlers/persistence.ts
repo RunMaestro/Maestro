@@ -1,5 +1,4 @@
 import * as pianolaStore from '../../pianola/pianola-store-main';
-import { cancelPianolaQueueItem } from '../../pianola/pianola-new-tab-dispatch';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
 /**
  * Persistence IPC Handlers
@@ -19,11 +18,6 @@ import Store from 'electron-store';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
-import {
-	getMediaToolStatus,
-	resolveMediaRuntime,
-	resolveMediaModelDirectory,
-} from '../../plugins/plugin-media-tools';
 import { noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
@@ -64,9 +58,13 @@ import {
 	projectWebSession,
 	readDeferredContent,
 } from '../../stores/deferred-session-content';
+import { hydrateRemoteSessionLogs } from '../../../shared/deferredSessionContent';
 import { nativeCurrentTurns } from '../../pianola/current-turn';
 import type { SessionTranscriptPatch } from '../../../shared/sessionTranscript';
-import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
+import {
+	buildSparseSessionDeltaPair,
+	mergeSessionPersistenceChanges,
+} from '../../../shared/sessionPersistenceMerge';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import type {
 	ConfirmQueueItem,
@@ -253,37 +251,93 @@ export function broadcastSessionLifecycle(
 		if (!isSessionLifecycleRecipient(win)) continue;
 		win.webContents.send(SESSION_LIFECYCLE_SYNC_CHANNEL, payload);
 	}
-	const projected: SessionLifecycleSyncPayload = {
-		...payload,
-		added: payload.added.map(projectWebSession),
-		...(payload.updated?.length && {
-			updated: payload.updated.map(projectWebSession),
-			baselines: payload.baselines?.map(projectWebSession),
-		}),
-	};
-	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
-	const added = projected.added.filter(hostedHere);
-	const updated = projected.updated?.filter(hostedHere);
-	if (added.length === projected.added.length && updated?.length === projected.updated?.length) {
-		broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [projected]);
+	const projectedAdded = payload.added.map(projectWebSession);
+	let projectedUpdated: StoredSession[] | undefined;
+	let projectedBaselines: StoredSession[] | undefined;
+	let sparseUpdated: StoredSession[] | undefined;
+	let sparseBaselines: StoredSession[] | undefined;
+	if (payload.updated?.length) {
+		const baselineById = new Map(
+			(payload.baselines ?? []).map((session) => [session.id, projectWebSession(session)])
+		);
+		const changedFullUpdated: StoredSession[] = [];
+		const changedFullBaselines: StoredSession[] = [];
+		const changedSparseUpdated: StoredSession[] = [];
+		const changedSparseBaselines: StoredSession[] = [];
+		for (const session of payload.updated) {
+			const next = projectWebSession(session);
+			const prev = baselineById.get(session.id);
+			if (prev) {
+				// Skip broadcasts when only host-stripped transcript logs changed.
+				// Ship full projected records to Federation/CLI/older clients and sparse field-only
+				// delta pairs exclusively to bridge clients that advertise `?sparseLifecycle=1`.
+				const sparse = buildSparseSessionDeltaPair(next, prev);
+				if (!sparse) continue;
+				changedFullUpdated.push(next);
+				changedFullBaselines.push(prev);
+				changedSparseUpdated.push(sparse.update);
+				changedSparseBaselines.push(sparse.baseline);
+			} else {
+				changedFullUpdated.push(next);
+				changedSparseUpdated.push(next);
+			}
+		}
+		if (changedFullUpdated.length > 0) {
+			projectedUpdated = changedFullUpdated;
+			sparseUpdated = changedSparseUpdated;
+			if (payload.baselines) {
+				projectedBaselines = changedFullBaselines;
+				sparseBaselines = changedSparseBaselines;
+			}
+		}
+	}
+	if (projectedAdded.length === 0 && payload.removedIds.length === 0 && !projectedUpdated?.length) {
 		return;
 	}
-	// Browsers mirror the local desktop. A Federation peer follows the CLI host roster.
-	broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [projected], 'browser');
-	if (added.length || updated?.length || projected.removedIds.length) {
+	const fullPayload: SessionLifecycleSyncPayload = {
+		added: projectedAdded,
+		removedIds: payload.removedIds,
+		...(projectedUpdated?.length && {
+			updated: projectedUpdated,
+			...(projectedBaselines && { baselines: projectedBaselines }),
+		}),
+	};
+	const sparsePayload = sparseUpdated?.length
+		? {
+				added: projectedAdded,
+				removedIds: payload.removedIds,
+				updated: sparseUpdated,
+				...(sparseBaselines && { baselines: sparseBaselines }),
+			}
+		: undefined;
+	const sparseArgs = sparsePayload ? [sparsePayload] : undefined;
+	const hostedHere = (session: StoredSession) => !isStationPointer(session.liftedTo);
+	const added = fullPayload.added.filter(hostedHere);
+	const updated = fullPayload.updated?.filter(hostedHere);
+	if (added.length === projectedAdded.length && updated?.length === projectedUpdated?.length) {
+		broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [fullPayload], sparseArgs);
+		return;
+	}
+
+	// Browsers mirror the local desktop. Federation peers follow the CLI host roster.
+	broadcastBridgeEvent(SESSION_LIFECYCLE_SYNC_CHANNEL, [fullPayload], sparseArgs, 'browser');
+	if (added.length || updated?.length || payload.removedIds.length) {
 		const visibleIds = new Set(updated?.map((session) => session.id));
 		broadcastBridgeEvent(
 			SESSION_LIFECYCLE_SYNC_CHANNEL,
 			[
 				{
 					added,
-					removedIds: projected.removedIds,
+					removedIds: payload.removedIds,
 					...(updated?.length && {
 						updated,
-						baselines: projected.baselines?.filter((session) => visibleIds.has(session.id)),
+						...(projectedBaselines && {
+							baselines: projectedBaselines.filter((session) => visibleIds.has(session.id)),
+						}),
 					}),
 				},
 			],
+			undefined,
 			'cli'
 		);
 	}
@@ -422,9 +476,25 @@ export function registerPersistenceHandlers(
 		});
 	};
 
+	let cancelPianolaQueueItemFn:
+		| typeof import('../../pianola/pianola-new-tab-dispatch').cancelPianolaQueueItem
+		| null = null;
+	const hasPendingAdmissions = (sessions: StoredSession[]): boolean =>
+		sessions.some((agent) =>
+			agent.executionQueue?.some((item: { pendingAdmissionId?: string }) =>
+				Boolean(item.pendingAdmissionId)
+			)
+		);
+	const ensureCancelPianolaQueueItem = async (sessions: StoredSession[]): Promise<void> => {
+		if (deps.cancelQueueItem || cancelPianolaQueueItemFn || !hasPendingAdmissions(sessions)) return;
+		cancelPianolaQueueItemFn = (await import('../../pianola/pianola-new-tab-dispatch'))
+			.cancelPianolaQueueItem;
+	};
 	/**
 	 * Cancel pending admissions when their queue row or owning tab disappears. Returns the rows
 	 * cancelled, as `agentId/itemId`, so a refused save does not restore a row it can no longer release.
+	 * Synchronous so there is zero await gap between `sessionsStore.get` and `sessionsStore.set`;
+	 * callers warm `ensureCancelPianolaQueueItem` before reading `persistedBefore`.
 	 */
 	const noteQueueRemovals = (previous: StoredSession[], next: StoredSession[]): Set<string> => {
 		const cancelled = new Set<string>();
@@ -437,16 +507,17 @@ export function registerPersistenceHandlers(
 						!current?.executionQueue?.some((row: { id: string }) => row.id === item.id))
 				) {
 					cancelled.add(`${agent.id}/${item.id}`);
-					if (deps.cancelQueueItem)
+					if (deps.cancelQueueItem) {
 						deps.cancelQueueItem(agent.id, item.tabId, item.pendingAdmissionId);
-					else
-						cancelPianolaQueueItem(
+					} else if (cancelPianolaQueueItemFn) {
+						cancelPianolaQueueItemFn(
 							pianolaStore,
 							getDispatchCallbackRegistry(),
 							agent.id,
 							item.tabId,
 							item.pendingAdmissionId
 						);
+					}
 				}
 			}
 		}
@@ -697,9 +768,11 @@ export function registerPersistenceHandlers(
 		return value;
 	});
 
-	ipcMain.handle('settings:mediaStatus', async () =>
-		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
-	);
+	ipcMain.handle('settings:mediaStatus', async () => {
+		const { getMediaToolStatus, resolveMediaRuntime } =
+			await import('../../plugins/plugin-media-tools');
+		return getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')));
+	});
 
 	// Read/modify/write is synchronous in main, so different windows cannot
 	// overwrite each other's additions. Reset remains the explicit settings:set.
@@ -719,6 +792,7 @@ export function registerPersistenceHandlers(
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {
+				const { resolveMediaModelDirectory } = await import('../../plugins/plugin-media-tools');
 				value = await resolveMediaModelDirectory(value);
 			} catch {
 				return false;
@@ -924,6 +998,15 @@ export function registerPersistenceHandlers(
 		metadataOnly = false
 	): Promise<SessionTranscriptPatch> =>
 		new Promise((resolve, reject) => {
+			// Target the owning window directly when known, fall back to all live windows when owner is unknown,
+			// and fail fast if no live BrowserWindow exists instead of stalling 5s.
+			const windows = BrowserWindow.getAllWindows().filter((win) => isWebContentsAvailable(win));
+			if (windows.length === 0) {
+				reject(new Error('Owning host renderer did not provide the current transcript'));
+				return;
+			}
+			const owner = deps.getWindowForSession?.(sessionId);
+			const targets = owner && isWebContentsAvailable(owner) ? [owner] : windows;
 			const requestId = `transcript-${++nextTranscriptRequestId}`;
 			const timeout = setTimeout(() => {
 				transcriptRequests.delete(requestId);
@@ -938,14 +1021,13 @@ export function registerPersistenceHandlers(
 					resolve(logs);
 				},
 			});
-			for (const win of BrowserWindow.getAllWindows()) {
-				if (isWebContentsAvailable(win))
-					win.webContents.send('sessions:transcriptRequest', {
-						sessionId,
-						tabId,
-						requestId,
-						metadataOnly,
-					});
+			for (const win of targets) {
+				win.webContents.send('sessions:transcriptRequest', {
+					sessionId,
+					tabId,
+					requestId,
+					metadataOnly,
+				});
 			}
 		});
 	ipcMain.handle(
@@ -1160,14 +1242,20 @@ export function registerPersistenceHandlers(
 							throw new Error(
 								'Session save rejected: missing observed baseline. Reload the host view before saving.'
 							);
+						const hydratedUpdate = remote
+							? (hydrateRemoteSessionLogs(update, prev) ?? update)
+							: update;
+						const hydratedBaseline = remote
+							? hydrateRemoteSessionLogs(baselineMap.get(prev.id), prev)
+							: baselineMap.get(prev.id);
 						merged.push(
 							mergeSessionPersistenceChanges(
 								mergeDeferredSessionContent(
-									remote ? keepHostTabLogs(update, prev, baselineMap.get(prev.id)) : update,
+									remote ? keepHostTabLogs(hydratedUpdate, prev, hydratedBaseline) : hydratedUpdate,
 									prev
 								),
 								prev,
-								baselineMap.get(prev.id),
+								hydratedBaseline,
 								remote,
 								false,
 								remote
@@ -1180,9 +1268,12 @@ export function registerPersistenceHandlers(
 				}
 				for (const newSession of updateMap.values()) {
 					if (removeSet.has(newSession.id)) continue;
+					const sanitizedNew = remote
+						? (hydrateRemoteSessionLogs(newSession, undefined) ?? newSession)
+						: newSession;
 					merged.push(
 						mergeSessionPersistenceChanges(
-							mergeDeferredSessionContent(newSession, undefined),
+							mergeDeferredSessionContent(sanitizedNew, undefined),
 							undefined,
 							undefined,
 							remote,
@@ -1271,6 +1362,10 @@ export function registerPersistenceHandlers(
 				let cancelledRows = new Set<string>();
 				try {
 					await backupSessionsBeforeWipe(previousSessions, sessionsToPersist, sessionsStore.path);
+					// Warm lazy Pianola cancellation helper BEFORE reading `persistedBefore`
+					// so `sessionsStore.get -> noteQueueRemovals -> sessionsStore.set` stays
+					// strictly synchronous with no await gap.
+					await ensureCancelPianolaQueueItem(sessionsStore.get('sessions', []));
 					const persistedBefore = sessionsStore.get('sessions', []);
 					cancelledRows = noteQueueRemovals(persistedBefore, sessionsToPersist);
 					sessionsStore.set('sessions', sessionsToPersist);
@@ -1412,33 +1507,35 @@ export function registerPersistenceHandlers(
 					sessions.push(previousSession);
 				}
 			}
-			const sessionsToPersist = sessions.map((session) =>
-				incomingIds.has(session.id)
-					? withoutFileTreeCache(
-							compactSessionToolOutputs(
-								normalizeStoredClosedTabs(
-									mergeSessionPersistenceChanges(
-										mergeDeferredSessionContent(
-											remote
-												? keepHostTabLogs(
-														session,
-														previousSessionMap.get(session.id),
-														baselineMap.get(session.id)
-													)
-												: session,
-											previousSessionMap.get(session.id)
-										),
-										previousSessionMap.get(session.id),
-										baselineMap.get(session.id),
-										remote,
-										false,
-										remote
-									)
-								)
-							).session
+			const sessionsToPersist = sessions.map((session) => {
+				if (!incomingIds.has(session.id)) return session;
+				const prev = previousSessionMap.get(session.id);
+				const hydratedSession = remote
+					? (hydrateRemoteSessionLogs(session, prev) ?? session)
+					: session;
+				const hydratedBaseline = remote
+					? hydrateRemoteSessionLogs(baselineMap.get(session.id), prev)
+					: baselineMap.get(session.id);
+				return withoutFileTreeCache(
+					compactSessionToolOutputs(
+						normalizeStoredClosedTabs(
+							mergeSessionPersistenceChanges(
+								mergeDeferredSessionContent(
+									remote
+										? keepHostTabLogs(hydratedSession, prev, hydratedBaseline)
+										: hydratedSession,
+									prev
+								),
+								prev,
+								hydratedBaseline,
+								remote,
+								false,
+								remote
+							)
 						)
-					: session
-			);
+					).session
+				);
+			});
 
 			// Log session lifecycle events at DEBUG level
 			for (const session of sessionsToPersist) {
@@ -1497,6 +1594,7 @@ export function registerPersistenceHandlers(
 			}
 
 			try {
+				await ensureCancelPianolaQueueItem(sessionsStore.get('sessions', []));
 				const persistedBefore = sessionsStore.get('sessions', []);
 				noteQueueRemovals(persistedBefore, sessionsToPersist);
 				sessionsStore.set('sessions', sessionsToPersist);

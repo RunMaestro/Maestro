@@ -1,10 +1,9 @@
 import { EventEmitter } from 'events';
-import {
-	query,
-	type CanUseTool,
-	type Query,
-	type SDKUserMessage,
-	type SDKResultMessage,
+import type {
+	CanUseTool,
+	Query,
+	SDKUserMessage,
+	SDKResultMessage,
 } from '@anthropic-ai/claude-agent-sdk';
 import { logger } from '../../utils/logger';
 import { createOutputParser } from '../../parsers';
@@ -210,6 +209,7 @@ class ClaudeTurn {
 			}
 			return { behavior: 'deny', message: 'Denied by user.' };
 		};
+		const { query } = await import('@anthropic-ai/claude-agent-sdk');
 		this.query = query({
 			prompt: this.inputMessages(),
 			options: {

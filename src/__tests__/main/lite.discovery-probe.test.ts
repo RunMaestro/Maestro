@@ -36,13 +36,96 @@ describe('service compatibility before PIN selection', () => {
 		[{ version: 2 }, 'incompatible'],
 		[{ setupRevision: undefined }, 'incompatible'],
 		[{ setupRevision: 3 }, 'incompatible'],
-		[{ appVersion: '0.18.5' }, 'incompatible'],
+		[{ appVersion: 'not-a-version' }, 'incompatible'],
 		[{ protocol: 'unrelated-service' }, 'incompatible'],
 		[{ instanceId: 'substituted-id' }, 'incompatible'],
 		[{ capabilities: ['agents.execute'] }, 'incompatible'],
 		[{ pairing: { ...manifest.pairing, enabled: false } }, 'pairing-disabled'],
 	] as const)('refuses incompatible or mismatched advertisement %#', (change, expected) => {
 		expect(validateManifest(row, { ...manifest, ...change }).availability).toBe(expected);
+	});
+	it('accepts different Maestro appVersions and forward-compatible setupRevisions when protocol matches', () => {
+		expect(validateManifest(row, { ...manifest, appVersion: '0.18.5' }).availability).toBe('ready');
+		expect(
+			validateManifest(row, { ...manifest, appVersion: '2.0.0-dev.42+abc123', setupRevision: 7 })
+				.availability
+		).toBe('ready');
+	});
+	it('classifies a JSON 403 private-route-required response as unreachable instead of auth-required', async () => {
+		const send = ((_url: string, _options: unknown, callback: (res: EventEmitter) => void) => {
+			const req = Object.assign(new EventEmitter(), {
+				end: () => {
+					const res = Object.assign(new EventEmitter(), {
+						statusCode: 403,
+						headers: { 'content-type': 'application/json' },
+						destroy: () => {},
+					});
+					callback(res);
+					res.emit('data', Buffer.from(JSON.stringify({ error: 'private-route-required' })));
+					res.emit('end');
+				},
+				destroy: () => {},
+			});
+			return req;
+		}) as unknown as typeof request;
+		const result = await probeService(row, new AbortController().signal, send);
+		expect(result.availability).toBe('unreachable');
+		expect(result.detail).toMatch(/private route/i);
+	});
+	it('destroys response and request sockets on oversized or stalled JSON 403 bodies', async () => {
+		const resDestroy = vi.fn();
+		const reqDestroy = vi.fn();
+		const sendOversized = ((
+			_url: string,
+			_options: unknown,
+			callback: (res: EventEmitter) => void
+		) => {
+			const req = Object.assign(new EventEmitter(), {
+				end: () => {
+					const res = Object.assign(new EventEmitter(), {
+						statusCode: 403,
+						headers: { 'content-type': 'application/json' },
+						destroy: resDestroy,
+					});
+					callback(res);
+					res.emit('data', Buffer.alloc(5000, 'x'));
+				},
+				destroy: reqDestroy,
+			});
+			return req;
+		}) as unknown as typeof request;
+		const oversized = await probeService(row, new AbortController().signal, sendOversized);
+		expect(oversized.availability).toBe('auth-required');
+		expect(resDestroy).toHaveBeenCalledOnce();
+		expect(reqDestroy).toHaveBeenCalledOnce();
+
+		vi.useFakeTimers();
+		const stalledResDestroy = vi.fn();
+		const stalledReqDestroy = vi.fn();
+		const sendStalled = ((
+			_url: string,
+			_options: unknown,
+			callback: (res: EventEmitter) => void
+		) => {
+			const req = Object.assign(new EventEmitter(), {
+				end: () => {
+					const res = Object.assign(new EventEmitter(), {
+						statusCode: 403,
+						headers: { 'content-type': 'application/json' },
+						destroy: stalledResDestroy,
+					});
+					callback(res);
+					// Never emit 'end'
+				},
+				destroy: stalledReqDestroy,
+			});
+			return req;
+		}) as unknown as typeof request;
+		const pending = probeService(row, new AbortController().signal, sendStalled);
+		await vi.advanceTimersByTimeAsync(501);
+		expect((await pending).availability).toBe('auth-required');
+		expect(stalledResDestroy).toHaveBeenCalledOnce();
+		expect(stalledReqDestroy).toHaveBeenCalledOnce();
 	});
 	it('adopts a named Service identity only after a compatible manifest, without authorizing full access', () => {
 		const checked = validateManifest(

@@ -67,8 +67,14 @@ const FAKE_EVENT: BridgeFakeEvent = {
 
 type BridgeAudience = 'all' | 'browser' | 'cli';
 
-let broadcastSink: ((channel: string, args: unknown[], audience: BridgeAudience) => void) | null =
-	null;
+let broadcastSink:
+	| ((
+			channel: string,
+			args: unknown[],
+			sparseArgs: unknown[] | undefined,
+			audience: BridgeAudience
+	  ) => void)
+	| null = null;
 
 interface SessionBridge {
 	broadcast: (channel: string, args: unknown[], sessionId: string) => boolean;
@@ -91,16 +97,17 @@ let sessionBridge: SessionBridge | null = null;
  * fanout explicitly from `safeSend` removes that race.
  */
 export function installWebContentsBridgeHook(broadcastService: BroadcastService): void {
-	broadcastSink = (channel, args, audience) => {
+	broadcastSink = (channel, args, sparseArgs, audience) => {
 		const frame = {
 			type: 'bridge.event',
 			channel,
 			args,
 			timestamp: Date.now(),
 		};
-		if (audience === 'browser') broadcastService.broadcastToBrowsers(frame);
+		const sparseFrame = sparseArgs ? { ...frame, args: sparseArgs } : undefined;
+		if (audience === 'browser') broadcastService.broadcastToBrowsers(frame, sparseFrame);
 		else if (audience === 'cli') broadcastService.broadcastToCliClients(frame);
-		else broadcastService.broadcastToAll(frame);
+		else broadcastService.broadcastToAll(frame, sparseFrame);
 	};
 	sessionBridge = {
 		broadcast: (channel, args, sessionId) =>
@@ -141,15 +148,20 @@ export function uninstallWebContentsBridgeHook(): void {
 export function broadcastBridgeEvent(
 	channel: string,
 	args: unknown[],
+	sparseArgs?: unknown[],
 	audience: BridgeAudience = 'all'
 ): void {
 	if (!broadcastSink || !isRemoteEventAllowed(channel) || isDesktopOnlyChannel(channel)) return;
 	try {
+		const isLifecycle = channel === 'sessions:lifecycleSync';
 		broadcastSink(
 			channel,
-			channel === 'sessions:lifecycleSync'
-				? (sanitizeRemoteConfiguration(args) as unknown[])
-				: args,
+			isLifecycle ? (sanitizeRemoteConfiguration(args) as unknown[]) : args,
+			sparseArgs
+				? isLifecycle
+					? (sanitizeRemoteConfiguration(sparseArgs) as unknown[])
+					: sparseArgs
+				: undefined,
 			audience
 		);
 	} catch (err) {

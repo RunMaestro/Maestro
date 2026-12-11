@@ -32,7 +32,7 @@ import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import * as yaml from 'js-yaml';
 import type { Playbook, SessionInfo } from '../../../shared/types';
 import type { CuePipeline, PipelineLayoutState } from '../../../shared/cue-pipeline-types';
@@ -1121,6 +1121,10 @@ async function writeZip(
 	try {
 		await new Promise<void>((resolve, reject) => {
 			const output = fs.createWriteStream(tmpPath);
+			const archiverMod = require('archiver') as typeof ArchiverModule & {
+				default?: typeof ArchiverModule;
+			};
+			const archiver = archiverMod.default ?? archiverMod;
 			const archive = archiver('zip', { zlib: { level: 9 } });
 			output.on('close', () => resolve());
 			output.on('error', reject);

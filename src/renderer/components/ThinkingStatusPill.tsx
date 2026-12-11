@@ -24,6 +24,7 @@ import { StopTurnButton } from './ui/StopTurnButton';
 import { useBackgroundAutoRuns } from '../hooks/batch/useBackgroundAutoRuns';
 import { useIsMirroredBatchRun } from '../hooks/batch/useAutoRunStateMirror';
 import { useWindowContextOptional } from '../contexts/WindowContext';
+import { goalLoopInFlight } from '../../shared/goalDriven/goalExitEvaluator';
 import {
 	selectPendingSteeringNotes,
 	useAutoRunSteeringStore,
@@ -453,11 +454,13 @@ const AutoRunPill = memo(
 								<span className="font-medium" style={{ color: theme.colors.textMain }}>
 									{autoRunState.goalProgress ?? 0}%
 								</span>
-								{autoRunState.goalIteration ? (
-									<span className="opacity-70 pill-label">
-										· iteration {autoRunState.goalIteration}
-									</span>
-								) : null}
+								<span className="opacity-70 pill-label">
+									· loop{' '}
+									{goalLoopInFlight(
+										autoRunState.goalIteration,
+										autoRunState.goalLoops?.maxIterations
+									)}
+								</span>
 							</div>
 						</div>
 					) : (
@@ -990,6 +993,7 @@ export const ThinkingStatusPill = memo(ThinkingStatusPillInner, (prevProps, next
 			prevAutoRun?.goalMode !== nextAutoRun?.goalMode ||
 			prevAutoRun?.goalProgress !== nextAutoRun?.goalProgress ||
 			prevAutoRun?.goalIteration !== nextAutoRun?.goalIteration ||
+			prevAutoRun?.goalLoops !== nextAutoRun?.goalLoops ||
 			prevAutoRun?.goalRationale !== nextAutoRun?.goalRationale
 		) {
 			return false;

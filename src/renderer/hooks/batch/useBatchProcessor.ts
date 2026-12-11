@@ -68,7 +68,16 @@ export interface BatchCompleteInfo {
 	completedTasks: number;
 	totalTasks: number;
 	wasStopped: boolean;
+	/** Active time of the whole run, including any time carried across an app quit. */
 	elapsedTimeMs: number;
+	/**
+	 * Part of `elapsedTimeMs` spent before an app quit, for a run resumed after
+	 * one (`BatchRunConfig.carryOver`). The 60s achievement timer already
+	 * accrued that time to the leaderboard before the quit, and the next launch
+	 * shipped it, so the completion delta must leave it out. 0 or absent for a
+	 * run that never crossed a quit.
+	 */
+	carriedElapsedMs?: number;
 	/** Total input tokens consumed across all tasks */
 	inputTokens: number;
 	/** Total output tokens consumed across all tasks */
