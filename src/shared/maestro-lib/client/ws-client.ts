@@ -3009,14 +3009,39 @@ class WsMaestroClient implements MaestroClient {
 		target: ClosedTabTarget
 	): Promise<ClientResult<{ tabId: string; wasDuplicate?: boolean }>> {
 		const method: ClientMethod = 'tabs.reopen';
+		if (
+			target.historyEntryId !== undefined &&
+			(target.tabId !== undefined || target.index !== undefined)
+		) {
+			return this.fail(method, 'invalid', 'Name a History entry or a closed tab, not both.');
+		}
+		if (target.expectedNativeSessionBinding !== undefined || target.historyEntryId !== undefined) {
+			const pending = this.hostCapabilities(method);
+			const capabilities = await pending;
+			if (
+				!capabilities.ok ||
+				pending !== this.capabilitySupport ||
+				!capabilities.value.includes('scoped-tab-reopen')
+			) {
+				return this.fail(
+					method,
+					'unsupported',
+					'This host has not confirmed support for scoped History reopen.'
+				);
+			}
+		}
 		const sent = await this.send(
 			method,
 			{
 				type: 'closed_tab_command',
 				action: 'reopen',
 				sessionId: agentId,
-				...(target.tabId ? { tabId: target.tabId } : { index: target.index ?? 0 }),
-				...(target.expectedNativeSessionBinding
+				...(target.historyEntryId !== undefined
+					? { historyEntryId: target.historyEntryId }
+					: target.tabId
+						? { tabId: target.tabId }
+						: { index: target.index ?? 0 }),
+				...(target.expectedNativeSessionBinding !== undefined
 					? { expectedNativeSessionBinding: target.expectedNativeSessionBinding }
 					: {}),
 				background: true,

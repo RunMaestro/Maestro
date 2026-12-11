@@ -53,7 +53,7 @@ export interface HistorySourceListener {
 
 export interface HostedHistoryEntry extends Pick<
 	HistoryEntry,
-	'sessionId' | 'nativeSessionBinding'
+	'id' | 'sessionId' | 'nativeSessionBinding'
 > {
 	agentSessionId: string;
 }
@@ -68,7 +68,10 @@ export interface HistorySource {
 	): Promise<number>;
 	subscribe(listener: HistorySourceListener): () => void;
 	/** Open an entry owned by this host agent. Undefined leaves a shared entry to its local owner. */
-	reopenHostedEntry?(entry: HostedHistoryEntry): Promise<string | false | undefined>;
+	reopenHostedEntry?(
+		entry: HostedHistoryEntry,
+		isSelectionCurrent?: () => boolean
+	): Promise<string | false | { error: string } | undefined>;
 	/** Absent: entries cannot be deleted here. */
 	remove?(entryId: string): Promise<boolean>;
 	/** Absent: entries cannot be marked validated here. */
@@ -140,6 +143,7 @@ export function mirrorHistorySource(
 	address: MirroredPeerAddress = peerId
 ): HistorySource {
 	const key = mirrorKey(peerId, agentId);
+	let reopenGeneration = 0;
 	const remoteId = typeof address === 'string' ? undefined : address.remoteId;
 	const owner = () => {
 		if (!hostingEnabled()) return undefined;
@@ -160,13 +164,16 @@ export function mirrorHistorySource(
 		});
 	};
 	return {
-		reopenHostedEntry: async (entry) => {
+		reopenHostedEntry: async (entry, isSelectionCurrent = () => true) => {
+			const generation = ++reopenGeneration;
 			// Shared project History may also have entries owned by other agents.
 			if (entry.sessionId !== agentId) return undefined;
 			const session = owner();
 			if (!session) return false;
-			const isCurrent = () => owner()?.id === session.id;
-			return (await openHostedHistoryConversation(session, entry, isCurrent)) && session.id;
+			const isCurrent = () =>
+				reopenGeneration === generation && isSelectionCurrent() && owner()?.id === session.id;
+			const result = await openHostedHistoryConversation(session, entry, isCurrent);
+			return result === true ? session.id : result;
 		},
 		getPage: async (query) => {
 			const result = await window.maestro.federation.historyPage(address, agentId, {

@@ -19,6 +19,7 @@ import * as fs from 'fs/promises';
 import { mkdirSync, realpathSync, statSync } from 'fs';
 import * as os from 'os';
 
+import type { GrokLaunchScopePorts } from '../../agentAccountDir';
 import { createSleepTracker } from '../../sleepTracking';
 import { createAgentRepository } from '../agents/repository';
 import type { RepositoryLoadFailure } from '../agents/repository';
@@ -44,6 +45,7 @@ import {
 import { createBackgroundTurns, type BackgroundTurnDeps } from './background-turns';
 import { createRuntimeConsults } from './consults';
 import { createRuntimeGroupChats } from './group-chats';
+import { createNativeHistoryReader, type ReadNativeHistory } from './history-resume';
 import { createRuntimeHistory, type SharedHistoryIdentity } from './history';
 import { createProcessRegistry } from './processes';
 import { createRuntimeAutoRun, type RuntimeAutoRun } from './autorun';
@@ -88,6 +90,8 @@ export interface MaestroRuntimeOptions {
 	quarantineCorruptStores?: boolean;
 	/** What the runtime needs to run turns: the SQLite loader, the CLI script, the bundled prompts. */
 	turns?: RuntimeTurnOptions;
+	/** Scoped provider transcript reader supplied by the installed host. */
+	readNativeHistory?: ReadNativeHistory;
 	/**
 	 * Take part in the shared History of each agent's project (`.maestro/history/`) as this
 	 * identity: a host's own entries are copied there, and the other writers' are read back with
@@ -282,6 +286,39 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 	// provider spawn reads a ref back through the resolver registered here (M10).
 	const images = createRuntimeImageStore(paths);
 
+	// The host identity a Grok native session is bound to, computed as the desktop computes it.
+	const grokInstallation = grokInstallationId({
+		hostname: os.hostname(),
+		productionDataDir: paths.productionDataDir,
+	});
+	const grokLaunchScope: GrokLaunchScopePorts = options.turns?.grokLaunchScope ?? {
+		local: {
+			homedir: () => os.homedir(),
+			realpath: (directory) => fs.realpath(directory),
+			stat: (directory) => fs.stat(directory),
+			realpathSync: (directory) => {
+				const resolved = realpathSync(directory);
+				return statSync(resolved).isDirectory() ? resolved : '';
+			},
+			isExpectedError: (error) =>
+				['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EBUSY', 'EISDIR'].includes(
+					(error as NodeJS.ErrnoException | null)?.code ?? ''
+				),
+			installationId: () => grokInstallation,
+		},
+		// The headless host has no qualified SSH directory observer. Unknown
+		// scope must refuse resume; an SSH config alias is not a host identity.
+		remote: {
+			observe: async () => ({
+				success: false,
+				errorCode: 'unavailable',
+				error: 'This host cannot observe Grok SSH launch ownership.',
+			}),
+			qualify: async () => undefined,
+			isExpectedError: () => false,
+		},
+	};
+
 	const repository = createAgentRepository({
 		paths,
 		bus,
@@ -292,6 +329,9 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		context: deps.rules,
 		readTabDefaults: deps.readTabDefaults,
 		checkCwd: deps.checkCwd,
+		readNativeHistory: options.readNativeHistory
+			? createNativeHistoryReader(paths, grokLaunchScope, options.readNativeHistory)
+			: undefined,
 	});
 
 	try {
@@ -364,11 +404,6 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		onRunEnded: (agentId) => turns.drain(agentId),
 		onRunStarted: (agentId) => turns.drain(agentId),
 	});
-	// The host identity a Grok native session is bound to, computed as the desktop computes it.
-	const grokInstallation = grokInstallationId({
-		hostname: os.hostname(),
-		productionDataDir: paths.productionDataDir,
-	});
 	const turns = createRuntimeTurns({
 		paths,
 		repository,
@@ -381,33 +416,7 @@ export async function createMaestroRuntime(options: MaestroRuntimeOptions): Prom
 		autoRunHolds: (agentId) => autoRun.holds(agentId),
 		options: {
 			...options.turns,
-			grokLaunchScope: options.turns?.grokLaunchScope ?? {
-				local: {
-					homedir: () => os.homedir(),
-					realpath: (directory) => fs.realpath(directory),
-					stat: (directory) => fs.stat(directory),
-					realpathSync: (directory) => {
-						const resolved = realpathSync(directory);
-						return statSync(resolved).isDirectory() ? resolved : '';
-					},
-					isExpectedError: (error) =>
-						['ENOENT', 'ENOTDIR', 'EACCES', 'EPERM', 'EBUSY', 'EISDIR'].includes(
-							(error as NodeJS.ErrnoException | null)?.code ?? ''
-						),
-					installationId: () => grokInstallation,
-				},
-				// The headless host has no qualified SSH directory observer. Unknown
-				// scope must refuse resume; an SSH config alias is not a host identity.
-				remote: {
-					observe: async () => ({
-						success: false,
-						errorCode: 'unavailable',
-						error: 'This host cannot observe Grok SSH launch ownership.',
-					}),
-					qualify: async () => undefined,
-					isExpectedError: () => false,
-				},
-			},
+			grokLaunchScope,
 		},
 		deps: { probeBinary: deps.probeBinary, ...deps.turns },
 	});

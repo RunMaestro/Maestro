@@ -24,6 +24,12 @@ import {
 	writeCliServerInfoTo,
 } from '../../../shared/maestro-lib';
 import { BridgeConnection } from '../../../shared/maestro-lib/client/bridge-connection';
+import {
+	archiveClosedTab,
+	MAX_CLOSED_TAB_ARCHIVE,
+} from '../../../shared/maestro-lib/agents/closed-tabs';
+import { nativeAccountRef } from '../../../shared/agentAccountDir';
+import { grokInstallationId } from '../../../shared/maestro-lib/grok/host-seams';
 import { createHostTokenUsageAnswer } from '../../../cli/services/host-token-usage';
 import {
 	PROJECT_TOKEN_USAGE_REPLY,
@@ -151,6 +157,130 @@ describe('startRuntimeHost', () => {
 			version: '1.2.3',
 			cue: { state: 'disabled' },
 		});
+	});
+
+	it('rebuilds an evicted tab from the headless host’s own History and native transcript', async () => {
+		const root = fs.realpathSync(dir);
+		const cwd = path.join(root, 'project');
+		const account = path.join(root, 'account');
+		const wrongAccount = path.join(root, 'wrong-account');
+		const nativeDir = path.join(account, 'sessions', encodeURIComponent(cwd), 'native');
+		fs.mkdirSync(cwd);
+		fs.mkdirSync(wrongAccount);
+		fs.mkdirSync(nativeDir, { recursive: true });
+		fs.writeFileSync(
+			path.join(nativeDir, 'summary.json'),
+			JSON.stringify({ info: { id: 'native', cwd } })
+		);
+		fs.writeFileSync(
+			path.join(nativeDir, 'chat_history.jsonl'),
+			'{"type":"user","content":"durable transcript"}\n'
+		);
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: nativeAccountRef('grok', account),
+			host: {
+				kind: 'local',
+				identity: grokInstallationId({ hostname: os.hostname(), productionDataDir: dir }),
+			},
+			cwd,
+		} as const;
+		const historyDir = path.join(dir, 'history');
+		fs.mkdirSync(historyDir);
+		const line =
+			JSON.stringify({
+				id: 'history-native',
+				type: 'USER',
+				timestamp: 1,
+				summary: 'Past turn',
+				sessionName: 'Recorded title',
+				sessionId: 'a1',
+				projectPath: cwd,
+				agentSessionId: 'native',
+				nativeSessionBinding: binding,
+			}) + '\n';
+		fs.writeFileSync(path.join(historyDir, 'a1.jsonl'), line);
+		fs.writeFileSync(path.join(historyDir, 'other.jsonl'), line);
+		const sessionsFile = path.join(dir, 'maestro-sessions.json');
+		const agent = {
+			id: 'a1',
+			name: 'Alpha',
+			toolType: 'grok',
+			cwd,
+			projectRoot: cwd,
+			aiTabs: [{ id: 't1', logs: [] }],
+			activeTabId: 't1',
+		};
+		fs.writeFileSync(
+			sessionsFile,
+			JSON.stringify({
+				sessions: [agent, { ...agent, id: 'other', name: 'Other' }],
+			})
+		);
+		await archiveClosedTab(dir, 'a1', {
+			tab: { id: 'old', agentSessionId: 'native', nativeSessionBinding: binding },
+			index: 1,
+			closedAt: 0,
+		});
+		for (let i = 0; i < MAX_CLOSED_TAB_ARCHIVE; i++) {
+			await archiveClosedTab(dir, 'a1', { tab: { id: `new-${i}` }, index: 1, closedAt: i + 1 });
+		}
+		const setAccount = (accountDir: string) =>
+			fs.writeFileSync(
+				options().paths.settingsFile,
+				JSON.stringify({ shellEnvVars: { GROK_HOME: accountDir } })
+			);
+		setAccount(wrongAccount);
+		await start();
+		const client = createWsMaestroClient({ userDataDir: dir, reconcileIntervalMs: 0 });
+		try {
+			expect((await client.connection.connect()).ok).toBe(true);
+			const before = await client.tabs.closed?.('a1');
+			expect(before?.ok && before.value).toHaveLength(MAX_CLOSED_TAB_ARCHIVE);
+			expect(before?.ok && before.value.some((tab) => tab.tabId === 'old')).toBe(false);
+			const target = { historyEntryId: 'history-native', expectedNativeSessionBinding: binding };
+			expect(await client.tabs.reopen?.('a1', target)).toMatchObject({
+				ok: false,
+				error: { message: expect.stringContaining('selected account') },
+			});
+			setAccount(account);
+			expect(await client.tabs.reopen?.('other', target)).toMatchObject({
+				ok: false,
+				error: { message: expect.stringContaining('matching History record') },
+			});
+			expect(
+				await client.tabs.reopen?.('a1', {
+					...target,
+					expectedNativeSessionBinding: { ...binding, nativeSessionId: 'wrong-native' },
+				})
+			).toMatchObject({
+				ok: false,
+				error: { message: expect.stringContaining('matching History record') },
+			});
+			const persisted = () => JSON.parse(fs.readFileSync(sessionsFile, 'utf8')).sessions[0];
+			expect(persisted().aiTabs).toHaveLength(1);
+			const reopened = await client.tabs.reopen?.('a1', target);
+			expect(reopened).toMatchObject({ ok: true, value: { tabId: expect.any(String) } });
+			const tabId = reopened?.ok && reopened.value.tabId;
+			expect(persisted()).toMatchObject({ activeTabId: 't1' });
+			expect(persisted().aiTabs[1]).toMatchObject({
+				id: tabId,
+				name: 'Recorded title',
+				nativeSessionBinding: binding,
+				agentSessionId: 'native',
+				logs: [{ source: 'user', text: 'durable transcript' }],
+			});
+			expect(await client.tabs.closed?.('a1')).toEqual(before);
+			expect(await client.tabs.reopen?.('a1', target)).toEqual({
+				ok: true,
+				value: { tabId, wasDuplicate: true },
+			});
+		} finally {
+			await client.connection.close();
+		}
 	});
 
 	it('serves an agent History with the project shared History, skipping its own <hostname>.host file', async () => {

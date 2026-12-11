@@ -35,4 +35,37 @@ describe('closed_tab_command on a headless host', () => {
 			await handle({ type: 'closed_tab_command', action: 'list', sessionId: 'a1' })
 		).toMatchObject({ type: 'closed_tab_command_result', success: false });
 	});
+
+	it('routes a scoped History entry without defaulting to the newest archive slot', async () => {
+		const reopen = vi.fn(async () => ({ ok: true as const, value: { tabId: 'rebuilt' } }));
+		const handle = createRequestHandler({ tabs: { reopen } } as unknown as MaestroClient);
+		const request = {
+			type: 'closed_tab_command',
+			action: 'reopen',
+			sessionId: 'a1',
+			historyEntryId: 'h1',
+		};
+		const binding = {
+			version: 1,
+			state: 'bound',
+			provider: 'grok',
+			nativeSessionId: 'native',
+			accountRef: 'account',
+			cwd: '/work',
+			host: { kind: 'local', identity: 'host' },
+		};
+		expect(await handle(request)).toMatchObject({ success: false });
+		expect(
+			await handle({ ...request, index: 0, expectedNativeSessionBinding: binding })
+		).toMatchObject({ success: false });
+		expect(reopen).not.toHaveBeenCalled();
+		expect(await handle({ ...request, expectedNativeSessionBinding: binding })).toMatchObject({
+			success: true,
+			tabId: 'rebuilt',
+		});
+		expect(reopen).toHaveBeenCalledWith('a1', {
+			historyEntryId: 'h1',
+			expectedNativeSessionBinding: binding,
+		});
+	});
 });

@@ -99,7 +99,13 @@ import {
 } from '../../storage/antigravity-session-storage';
 import { resolveAgentAccountDir, getProviderAccountDirs } from '../../agents/provider-account-dirs';
 import { resolveSshLaunchTarget } from '../../utils/ssh-remote-resolver';
-import { nativeAccountRef } from '../../../shared/agentAccountDir';
+import { nativeAccountRef, resolveLocalGrokLaunchAccount } from '../../../shared/agentAccountDir';
+import { buildAgentEnvironment } from '../../../shared/maestro-lib/launch/env';
+import {
+	grokLaunchArgsProblem,
+	parseCustomArgs,
+} from '../../../shared/maestro-lib/launch/agent-args';
+import { GROK_COMPAT_ISOLATION_ENV_VARS } from '../../../shared/maestro-lib/providers/definitions';
 import { canonicalJson } from '../../../shared/canonicalJson';
 import { grokInstallationId } from '../../../shared/maestro-lib/grok/host-seams';
 import type { NativeSessionBinding } from '../../../shared/maestro-lib/agents/providerSwap';
@@ -140,7 +146,8 @@ function resolveHistoryScope(
 	agentId: string,
 	sshRemoteId?: string,
 	ownerAgentId?: string,
-	configDir?: string
+	configDir?: string,
+	requireLaunchScope = false
 ): {
 	sshConfig?: SshRemoteConfig;
 	configDir?: string;
@@ -211,9 +218,32 @@ function resolveHistoryScope(
 		);
 	}
 	if (owner) {
-		configDir = resolveAgentAccountDir(owner.id, {
-			sessions: [{ ...owner, sessionSshRemoteConfig: sessionSshConfig }],
-		});
+		if (requireLaunchScope && agentId === 'grok' && target.kind === 'local') {
+			const providerConfig = isInitialized()
+				? getAgentConfigsStore().get('configs', {}).grok
+				: undefined;
+			const args = parseCustomArgs(owner.customArgs ?? providerConfig?.customArgs, true);
+			if (grokLaunchArgsProblem(args, undefined, owner.cwd)) {
+				throw new Error('History owner uses incompatible Grok launch arguments.');
+			}
+			const env = buildAgentEnvironment({
+				surface: 'desktop',
+				defaultEnvVars: GROK_COMPAT_ISOLATION_ENV_VARS,
+				sessionCustomEnvVars: owner.customEnvVars,
+				agentCustomEnvVars: providerConfig?.customEnvVars,
+				globalShellEnvVars: isInitialized()
+					? getSettingsStore().get('shellEnvVars', {})
+					: undefined,
+			});
+			configDir =
+				owner.cwd && path.isAbsolute(owner.cwd)
+					? resolveLocalGrokLaunchAccount(owner.cwd, env, os.homedir)
+					: undefined;
+		} else {
+			configDir = resolveAgentAccountDir(owner.id, {
+				sessions: [{ ...owner, sessionSshRemoteConfig: sessionSshConfig }],
+			});
+		}
 		// Grok's remote default remains undefined (the adapter uses ~/.grok).
 		// A missing local account resolution must never revive the host default.
 		if (agentId === 'grok' && target.kind === 'local' && configDir === undefined) {
@@ -788,7 +818,8 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 					agentId,
 					sshRemoteId,
 					options?.ownerAgentId,
-					options?.configDir
+					options?.configDir,
+					retained !== undefined
 				);
 				const { sshConfig } = scope;
 				let configDir = scope.configDir;
@@ -796,8 +827,13 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				let observed: Awaited<ReturnType<typeof observeGrokHistoryScope>> | undefined;
 				const assertCurrentSelection = () => {
 					if (
-						resolveHistoryScope(agentId, sshRemoteId, options?.ownerAgentId, options?.configDir)
-							.selectionKey !== scope.selectionKey
+						resolveHistoryScope(
+							agentId,
+							sshRemoteId,
+							options?.ownerAgentId,
+							options?.configDir,
+							retained !== undefined
+						).selectionKey !== scope.selectionKey
 					) {
 						throw new Error(
 							'History owner settings changed during the read. Refresh the selection.'

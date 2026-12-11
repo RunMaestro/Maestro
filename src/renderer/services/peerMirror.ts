@@ -659,9 +659,16 @@ export async function readMirrorClosedTabs(
 export async function reopenMirrorClosedTab(
 	peerId: MirroredPeerAddress,
 	agentId: string,
-	target: ClosedTabTarget
+	target: ClosedTabTarget,
+	onRefused?: (message: string) => void
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
-	const result = await actOnMirroredAgent(peerId, agentId, { kind: 'reopen-tab', ...target });
+	const action = { kind: 'reopen-tab' as const, ...target };
+	const answer = await callMirroredAgentAction(peerId, agentId, action);
+	if (onRefused && !answer?.ok) {
+		onRefused(answer ? mirroredActionError(answer) : HOST_NO_ANSWER_REASON);
+		return null;
+	}
+	const result = settleMirroredAnswer(action, answer);
 	return result?.kind === 'reopen-tab'
 		? { tabId: result.tabId, ...(result.wasDuplicate ? { wasDuplicate: true } : {}) }
 		: null;

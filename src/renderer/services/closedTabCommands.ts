@@ -12,11 +12,12 @@
 
 import type { ClosedTabEntry, Session } from '../types';
 import type { ReopenUnifiedClosedTabResult } from '../utils/tabHelpers';
-import type {
-	ClosedTabCommandRequest,
-	ClosedTabCommandResult,
-	ClosedTabSummary,
-	ReopenedContentState,
+import {
+	ownedHistoryConversation,
+	type ClosedTabCommandRequest,
+	type ClosedTabCommandResult,
+	type ClosedTabSummary,
+	type ReopenedContentState,
 } from '../../shared/closedTabCommands';
 import { readBackgroundField } from '../../shared/focusPlacement';
 import {
@@ -24,8 +25,16 @@ import {
 	type NativeSessionBinding,
 } from '../../shared/maestro-lib/agents/providerSwap';
 import { updateSessionWith, useSessionStore } from '../stores/sessionStore';
-import { getTabDisplayName } from '../utils/tabHelpers';
+import { createTab, getTabDisplayName } from '../utils/tabHelpers';
 import { reopenClosedTabWithTiling } from '../utils/panelLayout';
+import { readLiftedTo } from '../../shared/maestro-lib/agents/lift-pointer';
+import {
+	loadResumableSession,
+	resumeSelectionKey,
+	SessionResumeRefusedError,
+} from './resumableSession';
+import { useSettingsStore } from '../stores/settingsStore';
+import { captureException } from '../utils/sentry';
 import { getParkedTabLabel } from '../utils/snoozeHelpers';
 import { noteDesktopAiTabSelection } from '../utils/desktopTabSelectionSync';
 import { loadReopenedTabContent } from './reopenedTabContent';
@@ -151,6 +160,7 @@ const pendingHostedReopens = new Set<string>();
 interface HostedClosedEntryOptions {
 	background?: boolean;
 	expectedNativeSessionBinding?: NativeSessionBinding;
+	onRefused?: (message: string) => void;
 }
 
 /**
@@ -176,7 +186,8 @@ export async function reopenHostedClosedEntry(
 					? { expectedNativeSessionBinding: options.expectedNativeSessionBinding }
 					: {}),
 			},
-			{ slot: entry.unifiedIndex, ...(options.background ? { background: true } : {}) }
+			{ slot: entry.unifiedIndex, ...(options.background ? { background: true } : {}) },
+			options.onRefused
 		);
 		if (reopened) {
 			// The draft and staged images were this machine's, as a local tab's are: they come back
@@ -278,6 +289,7 @@ export async function runRemoteClosedTabCommand(
 	if (request.action === 'list') {
 		return { success: true, closedTabs: listClosedTabs(session) };
 	}
+	if (request.historyEntryId !== undefined) return restoreHostedHistoryTab(session, request);
 
 	const history = session.unifiedClosedTabHistory ?? [];
 	const picked = resolveEntryIndex(history, request);
@@ -374,4 +386,109 @@ export async function runRemoteClosedTabCommand(
 		...(wasDuplicate ? { wasDuplicate: true } : {}),
 		content,
 	};
+}
+
+/** Rebuild a desktop host tab from its own durable History and the scoped provider reader. */
+async function restoreHostedHistoryTab(
+	session: Session,
+	request: ClosedTabCommandRequest
+): Promise<ClosedTabCommandResult> {
+	const binding = request.expectedNativeSessionBinding;
+	if (
+		readLiftedTo(session.liftedTo) ||
+		binding?.state !== 'bound' ||
+		session.toolType !== binding.provider
+	) {
+		return {
+			success: false,
+			error: 'The History conversation does not belong to this host agent and provider.',
+		};
+	}
+	if (binding.provider !== 'grok' || binding.host.kind !== 'local' || !session.cwd) {
+		return {
+			success: false,
+			error:
+				'This host cannot verify native History ownership for this provider or execution target.',
+		};
+	}
+	const selectionKey = resumeSelectionKey(session);
+	const historyMismatch = {
+		success: false,
+		error: 'The host has no matching History record for this agent and native conversation.',
+	} as const;
+	const ownEntry = async () =>
+		ownedHistoryConversation(
+			await window.maestro.history.getAll(undefined, session.id),
+			session.id,
+			request
+		);
+	try {
+		const entry = await ownEntry();
+		if (!entry) return historyMismatch;
+		const resumable = await loadResumableSession({
+			ownerAgentId: session.id,
+			nativeSessionBinding: binding,
+			toolType: binding.provider,
+			projectRoot: session.cwd,
+			agentSessionId: binding.nativeSessionId,
+			sessionName: entry.sessionName,
+		});
+		if (!resumable)
+			return { success: false, error: 'The native conversation has no displayable messages.' };
+		if (!(await ownEntry())) return historyMismatch;
+		let receipt: ClosedTabCommandResult = {
+			success: false,
+			error: 'The host agent selection changed while reading History. Try again.',
+		};
+		updateSessionWith(session.id, (current) => {
+			if (readLiftedTo(current.liftedTo) || resumeSelectionKey(current) !== selectionKey)
+				return current;
+			const existing = current.aiTabs.find(
+				(tab) =>
+					!tab.hidden &&
+					tab.agentSessionId === binding.nativeSessionId &&
+					matchesNativeSessionBinding(tab.nativeSessionBinding, binding)
+			);
+			if (existing) {
+				receipt = {
+					success: true,
+					tabId: existing.id,
+					tabType: 'ai',
+					wasDuplicate: true,
+					content: 'loaded',
+				};
+				return current;
+			}
+			const { defaultSaveToHistory, defaultShowThinking } = useSettingsStore.getState();
+			const created = createTab(current, {
+				agentSessionId: binding.nativeSessionId,
+				logs: resumable.messages,
+				name: resumable.name,
+				activate: false,
+				saveToHistory: defaultSaveToHistory,
+				showThinking: defaultShowThinking,
+			});
+			if (!created) return current;
+			receipt = { success: true, tabId: created.tab.id, tabType: 'ai', content: 'loaded' };
+			return {
+				...created.session,
+				aiTabs: created.session.aiTabs.map((tab) =>
+					tab.id === created.tab.id ? { ...tab, nativeSessionBinding: binding } : tab
+				),
+			};
+		});
+		if (receipt.success && !receipt.wasDuplicate) {
+			await flushSessionPersistenceNow(useSessionStore.getState().sessions);
+		}
+		return receipt;
+	} catch (error) {
+		if (!(error instanceof SessionResumeRefusedError)) captureException(error);
+		return {
+			success: false,
+			error:
+				error instanceof SessionResumeRefusedError
+					? error.message
+					: 'The host could not verify the native History transcript in the agent’s selected account and directory.',
+		};
+	}
 }

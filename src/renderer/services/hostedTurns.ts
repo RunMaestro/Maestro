@@ -674,11 +674,17 @@ export function createPendingHostTabs(session: Session): void {
 export async function reopenHostedClosedTab(
 	session: Pick<Session, 'id' | 'liftedTo' | 'sessionSshRemoteConfig'>,
 	target: ClosedTabTarget,
-	placement?: HostedTabPlacement
+	placement?: HostedTabPlacement,
+	onRefused?: (message: string) => void
 ): Promise<{ tabId: string; wasDuplicate?: boolean } | null> {
 	const host = hostedTargetOf(session);
 	if (!host) return null;
-	const reopened = await reopenMirrorClosedTab(host.address ?? host.peerId, host.agentId, target);
+	const reopened = await reopenMirrorClosedTab(
+		host.address ?? host.peerId,
+		host.agentId,
+		target,
+		onRefused
+	);
 	if (!reopened) return null;
 	noteHostTabOpened(host, reopened.tabId);
 	focusHostTab(session.id, reopened.tabId, placement);

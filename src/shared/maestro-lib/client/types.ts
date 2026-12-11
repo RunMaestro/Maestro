@@ -573,10 +573,14 @@ export type TurnAgentText = Pick<TurnInput, 'agentContext' | 'agentNotes'>;
  * - `import-held`: an imported agent's held queued message (`AgentImportQueuedMessage.held`)
  *   waits paused there; a host without it runs that message at once (R57).
  */
-export type HostCapability = 'turn-agent-text' | 'import-held';
+export type HostCapability = 'turn-agent-text' | 'import-held' | 'scoped-tab-reopen';
 
 /** Every capability a host of this build has: both host kinds answer `host_capabilities` with it. */
-export const HOST_CAPABILITIES: readonly HostCapability[] = ['turn-agent-text', 'import-held'];
+export const HOST_CAPABILITIES: readonly HostCapability[] = [
+	'turn-agent-text',
+	'import-held',
+	'scoped-tab-reopen',
+];
 
 /** The capabilities a host's `host_capabilities_result` names; anything this build does not know goes. */
 export function parseHostCapabilities(raw: unknown): HostCapability[] {

@@ -646,8 +646,10 @@ export const HistoryPanel = React.memo(
 
 		// Capture the selected record itself. A native ID can occur in several
 		// accounts or hosts, and shared History can belong to another agent.
+		const historySelectionGeneration = useRef(0);
 		const handleOpenHistoryEntry = useCallback(
 			async (entry: HistoryEntry): Promise<boolean> => {
+				const generation = ++historySelectionGeneration.current;
 				if (!entry.agentSessionId) {
 					notifyCenterFlash({ message: 'No session recorded for this entry', color: 'yellow' });
 					return false;
@@ -660,14 +662,25 @@ export const HistoryPanel = React.memo(
 					return false;
 				}
 				const activeSessionId = useSessionStore.getState().activeSessionId;
-				const hostedReopen = await historySource.reopenHostedEntry?.({
-					sessionId: entry.sessionId,
-					agentSessionId: entry.agentSessionId,
-					nativeSessionBinding: entry.nativeSessionBinding,
-				});
-				if (hostedReopen === false) {
+				const isCurrent = () =>
+					historySelectionGeneration.current === generation &&
+					useSessionStore.getState().activeSessionId === activeSessionId;
+				const hostedReopen = await historySource.reopenHostedEntry?.(
+					{
+						id: entry.id,
+						sessionId: entry.sessionId,
+						agentSessionId: entry.agentSessionId,
+						nativeSessionBinding: entry.nativeSessionBinding,
+					},
+					isCurrent
+				);
+				if (!isCurrent()) return false;
+				if (hostedReopen === false || typeof hostedReopen === 'object') {
 					notifyCenterFlash({
-						message: 'Cannot reopen this conversation on its Federation host',
+						message:
+							hostedReopen === false
+								? 'Cannot reopen this conversation on its Federation host'
+								: hostedReopen.error,
 						color: 'yellow',
 					});
 					return false;
@@ -676,6 +689,7 @@ export const HistoryPanel = React.memo(
 				const opts: ResumeSessionOptions = {
 					targetSessionId,
 					nativeSessionBinding: entry.nativeSessionBinding,
+					canResume: isCurrent,
 				};
 				let resumed = hostedReopen !== undefined;
 				if (hostedReopen === undefined && onOpenSessionAsTab) {
@@ -702,6 +716,7 @@ export const HistoryPanel = React.memo(
 				const state = useSessionStore.getState();
 				if (
 					resumed &&
+					isCurrent() &&
 					targetSessionId !== activeSessionId &&
 					state.activeSessionId === activeSessionId &&
 					state.sessions.some((owner) => owner.id === targetSessionId)

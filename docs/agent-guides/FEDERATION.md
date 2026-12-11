@@ -76,7 +76,9 @@ A reused row with the linked SSH remote enabled addresses settings and tab actio
 
 Settings sync waits for a current report before applying changes in either direction. For a linked station, pending settings work and conflict decisions follow the SSH ID and host agent ID through label changes. Use the target printed by `maestro-cli federation conflicts` when resolving a conflict from the CLI.
 
-Opening a host-owned History entry requires a current roster from its owning host. The History panel focuses the host's open tab or reopens a tab from the host's retained stack. A scoped conversation requires a matching native-session binding, including the account and host. The host checks a retained tab against that binding again when it reopens the tab.
+Opening a host-owned History entry requires a current roster from its owning host. The History panel focuses the host's open tab or reopens a tab from the host's retained stack. For scoped requests the client requires the `scoped-tab-reopen` host capability before dispatch, and the host checks the native-session binding again. Unscoped tab reopen remains available on older hosts.
+
+After archive eviction, a desktop or headless host can rebuild a locally executed Grok conversation when its own agent History and native transcript both verify the same provider, account, installation, working directory, and native session. An unverified entry stays in History and the panel shows the host's refusal.
 
 A disconnect or removal of the SSH configuration leaves the last known rows in place. Unlink persists the local decision first so the next startup can finish cleanup if the session write was interrupted. Only station-created rows are removed. A desktop host excludes those rows from its CLI roster and lifecycle reports so reciprocal links cannot forward pointers as new agents.
 
