@@ -334,7 +334,7 @@ function SessionListInner(props: SessionListProps) {
 	const pianolaEnabled = useSettingsStore((s) => s.encoreFeatures?.pianola);
 	const notificationCenterEnabled = useSettingsStore((s) => s.notificationCenterEnabled);
 	const groupsPlusEnabled = useSettingsStore(selectGroupsPlusEnabled);
-	const pianolaSession = useSessionStore((s) => s.sessions.find((x) => x.isPianola));
+	const pianolaSession = useMemo(() => sessions.find((x) => x.isPianola), [sessions]);
 	// The agents the Left Bar may surface: drops a dormant Pianola agent (its
 	// Encore flag is off) so header tells - busy wand, unread bell dot, the
 	// "no agents" state, the group-chat agent count - never react to it.
@@ -1430,17 +1430,16 @@ function SessionListInner(props: SessionListProps) {
 					onToggleWorktrees={onToggleWorktreeExpanded}
 				/>
 
-				{/* Worktree children with tree-connector visualization. Always rendered
-				    so maxHeight + opacity drive the expand/collapse animation. */}
-				{hasWorktrees && onToggleWorktreeExpanded && (
+				{/* Worktree children with tree-connector visualization. Only mounted when
+				    expanded so collapsed worktrees do not keep 50+ DOM nodes and Zustand
+				    subscriptions alive in the sidebar. */}
+				{hasWorktrees && onToggleWorktreeExpanded && worktreesExpanded && (
 					<div
-						className="tree-children transition-all duration-200 ease-in-out overflow-hidden"
+						className="tree-children overflow-hidden"
 						style={
 							{
 								'--tree-line-color': `${theme.colors.accent}30`,
 								'--tree-bg-color': theme.colors.bgSidebar,
-								maxHeight: worktreesExpanded ? `${worktreeChildren.length * 48}px` : '0px',
-								opacity: worktreesExpanded ? 1 : 0,
 							} as React.CSSProperties
 						}
 					>

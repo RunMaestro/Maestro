@@ -9,7 +9,7 @@
 import fs from 'fs';
 import * as path from 'path';
 import * as crypto from 'crypto';
-import archiver from 'archiver';
+import type ArchiverModule from 'archiver';
 import {
 	assertNoSymlinkOnPath,
 	readZipArchive,
@@ -352,6 +352,10 @@ export async function createCueBackup(
 		await new Promise<void>((resolve, reject) => {
 			let settled = false;
 			const output = fs.createWriteStream(tmpPath, { flags: 'wx' });
+			const archiverMod = require('archiver') as typeof ArchiverModule & {
+				default?: typeof ArchiverModule;
+			};
+			const archiver = archiverMod.default ?? archiverMod;
 			const archive = archiver('zip', { zlib: { level: 6 } });
 			const fail = (err: unknown) => {
 				if (settled) return;

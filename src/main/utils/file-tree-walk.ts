@@ -31,6 +31,7 @@ import {
 } from '../../shared/globUtils';
 import { resolveDirentType } from './dirent-utils';
 import { logger } from './logger';
+import { ConcurrencyLimiter, mapWithConcurrency } from './concurrency';
 
 /** Directories that are always loaded, whatever the ignore patterns or entry cap say. */
 const ALWAYS_VISIBLE_FILES = new Set(['.maestro']);
@@ -90,6 +91,17 @@ export interface LocalTreeScanResult {
 	directoriesScanned: number;
 }
 
+/** Maximum concurrent filesystem operations (readdir / symlink stat) across one entire scan. */
+const MAX_CONCURRENT_SCAN_OPS = 8;
+
+interface DirWalkTask {
+	node: LocalTreeNode;
+	dirPath: string;
+	relPath: string;
+	depth: number;
+	unlimitedBudget: boolean;
+}
+
 interface WalkState {
 	ignorePatterns: string[];
 	maxDepth: number;
@@ -103,6 +115,26 @@ interface WalkState {
 	directoriesScanned: number;
 	mainTruncated: boolean;
 	alwaysVisibleTruncated: boolean;
+	ioLimiter: ConcurrencyLimiter;
+}
+
+function hasRemainingBudget(state: WalkState, unlimitedBudget: boolean): boolean {
+	return unlimitedBudget
+		? state.alwaysVisibleUsed < state.alwaysVisibleMaxEntries
+		: state.budgetUsed < state.maxEntries;
+}
+
+function markBudgetTruncated(state: WalkState, unlimitedBudget: boolean): void {
+	if (unlimitedBudget) state.alwaysVisibleTruncated = true;
+	else state.mainTruncated = true;
+}
+
+function sortTreeNodes(nodes: LocalTreeNode[]): LocalTreeNode[] {
+	return nodes.sort((a, b) => {
+		if (a.type === 'folder' && b.type !== 'folder') return -1;
+		if (a.type !== 'folder' && b.type === 'folder') return 1;
+		return a.name.localeCompare(b.name);
+	});
 }
 
 /**
@@ -153,9 +185,90 @@ export async function walkLocalFileTree(
 		directoriesScanned: 0,
 		mainTruncated: false,
 		alwaysVisibleTruncated: false,
+		ioLimiter: new ConcurrencyLimiter(MAX_CONCURRENT_SCAN_OPS),
 	};
 
-	const tree = await walkDirectory(rootPath, '', 0, state, false);
+	const priorityQueue: DirWalkTask[] = [];
+	const normalQueue: DirWalkTask[] = [];
+	// Scan root first so root read failures throw directly to the caller.
+	const tree = await scanSingleDirectory(rootPath, '', 0, state, false, priorityQueue, normalQueue);
+
+	if (priorityQueue.length > 0 || normalQueue.length > 0) {
+		// Scan-wide worker pool: strictly bounds concurrent directory listings
+		// across the entire tree, re-checks the entry budget right before every
+		// listing, and falls back to single-worker draining for normal-budget
+		// folders once remaining budget gets tight.
+		let activeWorkers = 0;
+		let activeNormalWorkers = 0;
+
+		const takeNextTask = (): DirWalkTask | null => {
+			// Always-visible subtrees (e.g. .maestro) take priority in O(1) via a dedicated queue.
+			if (priorityQueue.length > 0) {
+				return priorityQueue.pop()!;
+			}
+			const tightBudget = state.maxEntries - state.budgetUsed <= 64;
+			if (tightBudget && activeNormalWorkers > 0) {
+				return null;
+			}
+			// LIFO (DFS) keeps queue memory tiny and fills one branch at a time.
+			return normalQueue.pop() ?? null;
+		};
+
+		const queuesEmpty = () => priorityQueue.length === 0 && normalQueue.length === 0;
+
+		await new Promise<void>((resolveAll) => {
+			const schedule = () => {
+				while (activeWorkers < MAX_CONCURRENT_SCAN_OPS) {
+					const task = takeNextTask();
+					if (!task) break;
+
+					if (task.depth >= state.maxDepth && !state.expandedPaths.has(task.relPath)) {
+						continue;
+					}
+					if (!hasRemainingBudget(state, task.unlimitedBudget)) {
+						markBudgetTruncated(state, task.unlimitedBudget);
+						continue;
+					}
+
+					activeWorkers++;
+					if (!task.unlimitedBudget) activeNormalWorkers++;
+
+					void (async () => {
+						try {
+							if (!hasRemainingBudget(state, task.unlimitedBudget)) {
+								markBudgetTruncated(state, task.unlimitedBudget);
+								return;
+							}
+							task.node.children = await scanSingleDirectory(
+								task.dirPath,
+								task.relPath,
+								task.depth,
+								state,
+								task.unlimitedBudget,
+								priorityQueue,
+								normalQueue
+							);
+						} catch {
+							// Unreadable subdirectory (permissions, broken mount): keep the
+							// folder visible and empty rather than failing the whole walk.
+						} finally {
+							activeWorkers--;
+							if (!task.unlimitedBudget) activeNormalWorkers--;
+							schedule();
+							if (activeWorkers === 0 && queuesEmpty()) {
+								resolveAll();
+							}
+						}
+					})();
+				}
+				if (activeWorkers === 0 && queuesEmpty()) {
+					resolveAll();
+				}
+			};
+			schedule();
+		});
+	}
+
 	const truncated = state.mainTruncated || state.alwaysVisibleTruncated;
 
 	return {
@@ -170,6 +283,8 @@ export async function walkLocalFileTree(
 }
 
 /**
+ * Scan one directory and push eligible subdirectories onto the scan-wide queue.
+ *
  * @param relPath `/`-joined path from the scan root, matched against the
  *   expanded folders. Empty for the root itself.
  * @param unlimitedBudget When true this subtree and its descendants ignore the
@@ -177,16 +292,18 @@ export async function walkLocalFileTree(
  *   contents drive Cue and Auto Run. They still stop at the hard
  *   ALWAYS_VISIBLE_MAX_ENTRIES ceiling.
  */
-async function walkDirectory(
+async function scanSingleDirectory(
 	dirPath: string,
 	relPath: string,
 	depth: number,
 	state: WalkState,
-	unlimitedBudget: boolean
+	unlimitedBudget: boolean,
+	priorityQueue: DirWalkTask[],
+	normalQueue: DirWalkTask[]
 ): Promise<LocalTreeNode[]> {
 	if (depth >= state.maxDepth && !state.expandedPaths.has(relPath)) return [];
 
-	const entries = await fs.readdir(dirPath, { withFileTypes: true });
+	const entries = await state.ioLimiter.run(() => fs.readdir(dirPath, { withFileTypes: true }));
 	state.directoriesScanned++;
 
 	// Read always-visible directories first so they are loaded before the entry
@@ -208,7 +325,8 @@ async function walkDirectory(
 
 	// Guards against an OS or filesystem edge case handing back the same entry twice.
 	const seen = new Set<string>();
-	const tree: LocalTreeNode[] = [];
+	const candidateEntries: { entry: (typeof ordered)[number]; name: string; fullPath: string }[] =
+		[];
 
 	for (const entry of ordered) {
 		const name = entry.name.normalize('NFC');
@@ -222,42 +340,47 @@ async function walkDirectory(
 			continue;
 		}
 
-		const fullPath = childPrefix + entry.name;
-		// Symlinks are classified by their target, so a linked directory is walked
-		// rather than dropped.
-		const resolved = await resolveDirentType(entry, fullPath);
+		candidateEntries.push({ entry, name, fullPath: childPrefix + entry.name });
+	}
+
+	// Resolve dirent types with a bounded worker pool so symlink-heavy folders
+	// never accumulate unbounded limiter waiters while preserving entry order.
+	const resolvedEntries = await mapWithConcurrency(
+		candidateEntries,
+		MAX_CONCURRENT_SCAN_OPS,
+		async (item) => ({
+			...item,
+			resolved: item.entry.isSymbolicLink()
+				? await state.ioLimiter.run(() => resolveDirentType(item.entry, item.fullPath))
+				: await resolveDirentType(item.entry, item.fullPath),
+		})
+	);
+
+	const tree: LocalTreeNode[] = [];
+	const childDirs: DirWalkTask[] = [];
+
+	for (const { entry, name, fullPath, resolved } of resolvedEntries) {
 		const childUnlimited =
 			unlimitedBudget || (resolved.isDirectory && ALWAYS_VISIBLE_FILES.has(entry.name));
-		const hasBudget = childUnlimited
-			? state.alwaysVisibleUsed < state.alwaysVisibleMaxEntries
-			: state.budgetUsed < state.maxEntries;
+		const hasBudget = hasRemainingBudget(state, childUnlimited);
 
 		if (resolved.isDirectory) {
-			let children: LocalTreeNode[] = [];
+			const folderNode: LocalTreeNode = { name, type: 'folder', children: [] };
+			tree.push(folderNode);
 			if (hasBudget) {
-				try {
-					children = await walkDirectory(
-						fullPath,
-						relPath ? `${relPath}/${name}` : name,
-						depth + 1,
-						state,
-						childUnlimited
-					);
-				} catch {
-					// Unreadable subdirectory (permissions, broken mount): keep the
-					// folder visible and empty rather than failing the whole walk.
-				}
+				childDirs.push({
+					node: folderNode,
+					dirPath: fullPath,
+					relPath: relPath ? `${relPath}/${name}` : name,
+					depth: depth + 1,
+					unlimitedBudget: childUnlimited,
+				});
 			} else {
-				// Cap hit before we could descend: show the folder so the user knows
-				// it exists, with nothing under it.
-				if (childUnlimited) state.alwaysVisibleTruncated = true;
-				else state.mainTruncated = true;
+				markBudgetTruncated(state, childUnlimited);
 			}
-			tree.push({ name, type: 'folder', children });
 		} else if (resolved.isFile || resolved.isBrokenSymlink) {
 			if (!hasBudget) {
-				if (childUnlimited) state.alwaysVisibleTruncated = true;
-				else state.mainTruncated = true;
+				markBudgetTruncated(state, childUnlimited);
 				continue;
 			}
 			if (childUnlimited) state.alwaysVisibleUsed++;
@@ -267,9 +390,12 @@ async function walkDirectory(
 		}
 	}
 
-	return tree.sort((a, b) => {
-		if (a.type === 'folder' && b.type !== 'folder') return -1;
-		if (a.type !== 'folder' && b.type === 'folder') return 1;
-		return a.name.localeCompare(b.name);
-	});
+	// Push in reverse order so LIFO pop visits children in deterministic order.
+	for (let i = childDirs.length - 1; i >= 0; i--) {
+		const task = childDirs[i];
+		if (task.unlimitedBudget) priorityQueue.push(task);
+		else normalQueue.push(task);
+	}
+
+	return sortTreeNodes(tree);
 }

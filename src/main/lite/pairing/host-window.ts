@@ -1,6 +1,5 @@
 import { app, BrowserWindow, clipboard, ipcMain, shell, dialog } from 'electron';
 import path from 'node:path';
-import QRCode from 'qrcode';
 import { PairedDevices } from './paired-devices';
 import { PairingHost } from './host';
 import { DirectTailnetHost, type TailnetListener } from './direct-tailnet';
@@ -335,6 +334,7 @@ export class HostPairingWindow {
 						name: payload.name ?? options.name,
 						endpoint: this.origin,
 					});
+					const { default: QRCode } = await import('qrcode');
 					const qr = await QRCode.toDataURL(text, {
 						errorCorrectionLevel: 'M',
 						margin: 2,

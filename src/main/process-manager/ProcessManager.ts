@@ -118,14 +118,18 @@ export class ProcessManager extends EventEmitter {
 		options: ProcessManagerOptions = {}
 	) {
 		super();
-		this.on('exit', (sessionId: string) => this.harnessControls.forget(sessionId));
+		// ProcessManager has ~9 legitimate permanent subsystems listening on `exit`
+		// plus transient per-operation listeners (consults, tab naming, spawns).
+		// Raise the ceiling above Node's default 10 while still warning on real leaks.
+		this.setMaxListeners(32);
 		this.on('exit', (sessionId: string) => {
-			if (!this.processes.has(sessionId)) this.steeringUnavailable.delete(sessionId);
-		});
-		// A launch receipt leaves with its process. A newer process already holding
-		// the session id keeps its own receipt.
-		this.on('exit', (sessionId: string) => {
-			if (!this.processes.has(sessionId)) this.nativeSessionLaunches.delete(sessionId);
+			this.harnessControls.forget(sessionId);
+			// A launch receipt and steering-unavailable note leave with their process.
+			// A newer process already holding the session id keeps its own records.
+			if (!this.processes.has(sessionId)) {
+				this.steeringUnavailable.delete(sessionId);
+				this.nativeSessionLaunches.delete(sessionId);
+			}
 		});
 		this.isCoworkingEnabled = options.isCoworkingEnabled ?? (() => true);
 		this.bufferManager = new DataBufferManager(this.processes, this);

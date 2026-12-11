@@ -18,7 +18,11 @@ import { AppModals } from './components/AppModals';
 import { AppStandaloneModals } from './components/AppStandaloneModals';
 import { AppShell } from './components/AppShell';
 import { initializeRendererPrompts } from './services/promptInit';
-import { useWizard, type SerializableWizardState, type WizardStep } from './components/Wizard';
+import {
+	useWizard,
+	type SerializableWizardState,
+	type WizardStep,
+} from './components/Wizard/WizardContext';
 import type { MainPanelHandle } from './components/MainPanel';
 import type { RightPanelHandle } from './components/RightPanel';
 
@@ -31,13 +35,17 @@ import { captureException } from './utils/sentry';
 
 // SymphonyContributionData type moved to useSymphonyContribution hook
 
-// Group Chat Components
-import { GroupChatPanel } from './components/GroupChatPanel';
+// Group Chat Components (lazy-loaded: only needed when a group chat is active)
+const GroupChatPanel = lazy(() =>
+	import('./components/GroupChatPanel').then((m) => ({ default: m.GroupChatPanel }))
+);
 import {
 	canModeratorReadImages,
 	flashModeratorCannotReadImages,
 } from './components/ChatComposer/capabilities';
-import { GroupChatRightPanel } from './components/GroupChatRightPanel';
+const GroupChatRightPanel = lazy(() =>
+	import('./components/GroupChatRightPanel').then((m) => ({ default: m.GroupChatRightPanel }))
+);
 
 // Import custom hooks
 import { useBatchHandlers } from './hooks/batch/useBatchHandlers';
@@ -3438,7 +3446,7 @@ function MaestroConsoleInner() {
 					activeGroupChatId &&
 					isGroupChatVisibleInWindow(groupChatInitiatorWindowId, currentWindowId) &&
 					groupChats.find((c) => c.id === activeGroupChatId) ? (
-						<>
+						<Suspense fallback={null}>
 							<div
 								className="flex-1 flex flex-col min-w-0 relative"
 								{...groupChatDropZone.dragHandlers}
@@ -3542,7 +3550,7 @@ function MaestroConsoleInner() {
 								onColorsComputed={setGroupChatParticipantColors}
 								moderatorOnly={groupChatModeratorOnly}
 							/>
-						</>
+						</Suspense>
 					) : null
 				}
 				modals={
@@ -3978,22 +3986,18 @@ function GitStatusProviderFromStore({ children }: { children: ReactNode }) {
  * InlineWizardProvider - inline /wizard command state management
  */
 export default function MaestroConsole() {
-	const [promptsReady, setPromptsReady] = useState(false);
-
 	useEffect(() => {
-		initializeRendererPrompts()
-			.then(() => setPromptsReady(true))
-			.catch((err) => {
+		// Load prompts shortly after first paint so the 19 prompt IPC round-trips
+		// never contend with settings:getAll / sessions:getAll during splash boot.
+		const timer = setTimeout(() => {
+			void initializeRendererPrompts().catch((err) => {
 				captureException(err instanceof Error ? err : new Error(String(err)), {
 					extra: { context: 'MaestroConsole.initializeRendererPrompts' },
 				});
-				setPromptsReady(true); // Allow app to render; features degrade gracefully
 			});
+		}, 150);
+		return () => clearTimeout(timer);
 	}, []);
-
-	if (!promptsReady) {
-		return null;
-	}
 
 	return (
 		<WindowProvider>

@@ -1,6 +1,6 @@
 import { EventEmitter } from 'events';
 import { acpStdioStream } from './acp-stdio';
-import * as acp from '@agentclientprotocol/sdk';
+import type * as acp from '@agentclientprotocol/sdk';
 import type {
 	ClientConnection,
 	InitializeResponse,
@@ -208,6 +208,7 @@ class AcpTurn {
 	}
 
 	private async run(): Promise<void> {
+		const acp = await import('@agentclientprotocol/sdk');
 		const { config } = this;
 		const child = this.turn.child;
 		if (!child.stdin || !child.stdout) throw new Error('ACP child requires stdin and stdout');
@@ -372,6 +373,7 @@ class AcpTurn {
 	private async cancelNative(): Promise<void> {
 		if (!this.connection || !this.providerSessionId) return;
 		try {
+			const acp = await import('@agentclientprotocol/sdk');
 			await this.connection.agent.notify(acp.methods.agent.session.cancel, {
 				sessionId: this.providerSessionId,
 			});

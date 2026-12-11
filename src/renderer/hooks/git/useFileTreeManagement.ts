@@ -3,7 +3,7 @@ import {
 	isExpectedBridgeError,
 	WEB_BRIDGE_STATE_EVENT,
 } from '../../../shared/bridgeError';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useDeferredValue, useEffect, useMemo, useRef, useState } from 'react';
 import { useEventListener } from '../utils/useEventListener';
 import { useStoreWithEqualityFn } from 'zustand/traditional';
 import type { RightPanelHandle } from '../../components/RightPanel';
@@ -15,6 +15,7 @@ import {
 	spliceMaestroIntoTree,
 	compareFileTrees,
 	isDepthCappedFolder,
+	unloadedFileTreeState,
 	FileTreeAbortError,
 	type FileTreeChanges,
 	type SshContext,
@@ -41,6 +42,15 @@ import {
  * After an error, we wait this long before attempting to reload.
  */
 const FILE_TREE_RETRY_DELAY_MS = 20000;
+
+/**
+ * Maximum number of sessions whose fileTree stays resident in renderer RAM.
+ * Older inactive sessions are evicted back to unloadedFileTreeState() (freeing
+ * cached scan results while preserving expanded folders and scroll position,
+ * and reloading automatically when revisited), capping memory on workspaces
+ * with 20-100 agents over large repositories.
+ */
+const MAX_RESIDENT_FILE_TREES = 4;
 
 /**
  * Stable, shared empty tree. Failed loads and 20s retries reuse this ONE
@@ -309,6 +319,45 @@ export function useFileTreeManagement(
 		fileTreeActiveSessionEquality
 	);
 	const activeSession = activeSessionProp !== undefined ? activeSessionProp : storeActiveSession;
+	const recentFileTreeSessionsRef = useRef<string[]>([]);
+
+	// Record `sessionId` as most-recently-used and return inactive resident session
+	// IDs to evict beyond MAX_RESIDENT_FILE_TREES, protecting active/current/loading trees.
+	const touchAndCollectEvictedFileTrees = useCallback(
+		(prev: Session[], sessionId: string): Set<string> => {
+			const lru = recentFileTreeSessionsRef.current;
+			const existingIdx = lru.indexOf(sessionId);
+			if (existingIdx !== -1) lru.splice(existingIdx, 1);
+			lru.push(sessionId);
+			const evictIds = new Set<string>();
+			const activeId = useSessionStore.getState().activeSessionId;
+			const sessionById = new Map(prev.map((s) => [s.id, s]));
+			let scanIdx = 0;
+			while (lru.length > MAX_RESIDENT_FILE_TREES && scanIdx < lru.length) {
+				const candidate = lru[scanIdx];
+				const candidateSession = sessionById.get(candidate);
+				if (
+					candidate === activeId ||
+					candidate === sessionId ||
+					candidateSession?.fileTreeLoading ||
+					inFlightRefreshes.current.has(candidate)
+				) {
+					scanIdx++;
+					continue;
+				}
+				lru.splice(scanIdx, 1);
+				if (candidateSession?.fileTree && candidateSession.fileTree.length > 0) {
+					evictIds.add(candidate);
+					// Invalidate any in-flight directorySize/migration-stats callback for
+					// the evicted session so it cannot restore stale fileTreeStats beside
+					// an empty tree.
+					loadSeqMapRef.current.set(candidate, (loadSeqMapRef.current.get(candidate) || 0) + 1);
+				}
+			}
+			return evictIds;
+		},
+		[]
+	);
 
 	// Fall back to the canonical defaults from settingsStore when deps omit these values
 	// (e.g. in tests that don't wire the full settings state through).
@@ -639,9 +688,15 @@ export function useFileTreeManagement(
 						: undefined;
 
 				const treeUnchanged = changes.totalChanges === 0;
-				setSessions((prev) =>
-					prev.map((s) => {
-						if (s.id !== sessionId) return s;
+				setSessions((prev) => {
+					const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
+					return prev.map((s) => {
+						if (s.id !== sessionId) {
+							if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
+								return { ...s, ...unloadedFileTreeState() };
+							}
+							return s;
+						}
 						// Preserve the existing fileTree reference when the structure is
 						// unchanged so buildFileTreeIndices, the remark plugin array, and
 						// every message's markdown memo stay valid - otherwise each idle
@@ -672,8 +727,8 @@ export function useFileTreeManagement(
 							fileTreeLoading: false,
 							fileTreeLoadingProgress: undefined,
 						};
-					})
-				);
+					});
+				});
 
 				return changes;
 			} catch (error) {
@@ -827,28 +882,33 @@ export function useFileTreeManagement(
 				const treeUnchanged =
 					compareFileTrees(session.fileTree || [], loadResult.tree).totalChanges === 0;
 				failedInitialLoads.current.delete(sessionId);
-				setSessions((prev) =>
-					prev.map((s) =>
-						s.id === sessionId
-							? {
-									...s,
-									// Preserve fileTree identity on no-change so a git refresh
-									// doesn't force a full markdown re-parse of the transcript (#1180).
-									fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
-									fileTreeError: undefined,
-									fileTreeTruncated: loadResult.truncated,
-									fileTreeLoadedCap: maxEntriesForRefresh,
-									fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
-										? ALWAYS_VISIBLE_MAX_ENTRIES
-										: undefined,
-									isGitRepo,
-									gitBranches,
-									gitTags,
-									gitRefsCacheTime,
-								}
-							: s
-					)
-				);
+				setSessions((prev) => {
+					const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
+					return prev.map((s) => {
+						if (s.id === sessionId) {
+							return {
+								...s,
+								// Preserve fileTree identity on no-change so a git refresh
+								// doesn't force a full markdown re-parse of the transcript (#1180).
+								fileTree: treeUnchanged ? (s.fileTree ?? loadResult.tree) : loadResult.tree,
+								fileTreeError: undefined,
+								fileTreeTruncated: loadResult.truncated,
+								fileTreeLoadedCap: maxEntriesForRefresh,
+								fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
+									? ALWAYS_VISIBLE_MAX_ENTRIES
+									: undefined,
+								isGitRepo,
+								gitBranches,
+								gitTags,
+								gitRefsCacheTime,
+							};
+						}
+						if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
+							return { ...s, ...unloadedFileTreeState() };
+						}
+						return s;
+					});
+				});
 
 				// Also refresh history panel (reload from disk first to bypass electron-store cache)
 				await window.maestro.history.reload();
@@ -1086,25 +1146,37 @@ export function useFileTreeManagement(
 					if (isStale(sessionId, seq)) return;
 					failedInitialLoads.current.delete(sessionId);
 
-					setSessions((prev) =>
-						prev.map((s) =>
-							s.id === sessionId && stillAtRoot(s)
-								? {
-										...s,
-										fileTree: loadResult.tree,
-										fileTreeTruncated: loadResult.truncated,
-										fileTreeLoadedCap: maxEntriesForLoad,
-										fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
-											? ALWAYS_VISIBLE_MAX_ENTRIES
-											: undefined,
-										fileTreeError: undefined,
-										fileTreeRetryAt: undefined,
-										fileTreeLoading: false,
-										fileTreeLoadingProgress: undefined,
-									}
-								: s
-						)
-					);
+					setSessions((prev) => {
+						// Track LRU order of resident file trees and evict oldest inactive ones
+						// beyond MAX_RESIDENT_FILE_TREES so switching across dozens of large
+						// repos does not retain millions of FileNode objects in renderer heap.
+						const evictIds = touchAndCollectEvictedFileTrees(prev, sessionId);
+
+						return prev.map((s) => {
+							if (s.id === sessionId && stillAtRoot(s)) {
+								return {
+									...s,
+									fileTree: loadResult.tree,
+									fileTreeTruncated: loadResult.truncated,
+									fileTreeLoadedCap: maxEntriesForLoad,
+									fileTreeMaestroTruncatedCap: loadResult.alwaysVisibleTruncatedOnly
+										? ALWAYS_VISIBLE_MAX_ENTRIES
+										: undefined,
+									fileTreeError: undefined,
+									fileTreeRetryAt: undefined,
+									fileTreeLoading: false,
+									fileTreeLoadingProgress: undefined,
+								};
+							}
+							if (evictIds.has(s.id) && s.fileTree && s.fileTree.length > 0 && !s.fileTreeLoading) {
+								return {
+									...s,
+									...unloadedFileTreeState(),
+								};
+							}
+							return s;
+						});
+					});
 
 					signalInitialFileTreeReady();
 				})
@@ -1289,14 +1361,16 @@ export function useFileTreeManagement(
 		// Fetch stats only (don't re-fetch tree)
 		const statsIgnore = fileTreeStatsIgnore(sshContext, localOptions);
 		const requestKey = JSON.stringify([sessionId, treeRoot, sshContext?.sshRemoteId, statsIgnore]);
+		const seqAtStart = loadSeqMapRef.current.get(sessionId);
 		statsMigrationKeyRef.current = requestKey;
 		window.maestro.fs
 			.directorySize(treeRoot, sshContext?.sshRemoteId, ...statsIgnore)
 			.then((stats) => {
 				if (statsMigrationKeyRef.current !== requestKey) return;
+				if (loadSeqMapRef.current.get(sessionId) !== seqAtStart) return;
 				setSessions((prev) =>
 					prev.map((s) =>
-						s.id === sessionId
+						s.id === sessionId && s.fileTree && s.fileTree.length > 0
 							? {
 									...s,
 									fileTreeStats: toFileTreeStats(stats),
@@ -1317,16 +1391,17 @@ export function useFileTreeManagement(
 
 	/**
 	 * Filter file tree based on search query.
-	 * Uses fuzzy matching on file/folder names.
+	 * Uses useDeferredValue so typing stays responsive on 100k-node repos.
 	 */
+	const deferredFileTreeFilter = useDeferredValue(fileTreeFilter);
 	const filteredFileTree = useMemo(() => {
-		if (!activeSession || !fileTreeFilter || !activeSession.fileTree) {
+		if (!activeSession || !deferredFileTreeFilter || !activeSession.fileTree) {
 			return activeSession?.fileTree || EMPTY_FILE_TREE;
 		}
 
 		const filterTree = (nodes: FileNode[]): FileNode[] => {
 			return nodes.reduce((acc: FileNode[], node) => {
-				const matchesFilter = fuzzyMatch(node.name, fileTreeFilter);
+				const matchesFilter = fuzzyMatch(node.name, deferredFileTreeFilter);
 
 				if (node.type === 'folder' && node.children) {
 					const filteredChildren = filterTree(node.children);
@@ -1346,7 +1421,7 @@ export function useFileTreeManagement(
 		};
 
 		return filterTree(activeSession.fileTree);
-	}, [activeSession, fileTreeFilter]);
+	}, [activeSession, deferredFileTreeFilter]);
 
 	return {
 		refreshFileTree,

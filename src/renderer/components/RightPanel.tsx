@@ -5,7 +5,9 @@ import React, {
 	forwardRef,
 	useState,
 	useCallback,
+	lazy,
 	memo,
+	Suspense,
 } from 'react';
 import {
 	PanelRightClose,
@@ -23,9 +25,18 @@ import { Spinner } from './ui/Spinner';
 import type { Session, Theme, RightPanelTab, BatchRunState } from '../types';
 import type { FileTreeChanges } from '../utils/fileExplorer';
 import { FileExplorerPanel } from './FileExplorerPanel';
-import { HistoryPanel, HistoryPanelHandle } from './HistoryPanel';
-import { AutoRun, AutoRunHandle } from './AutoRun';
-import { AutoRunExpandedModal } from './AutoRun/AutoRunExpandedModal';
+import type { HistoryPanelHandle } from './HistoryPanel';
+import type { AutoRunHandle } from './AutoRun';
+
+// Lazy-loaded RightPanel tabs & expanded modal: default tab is 'files', so
+// HistoryPanel, AutoRun, and AutoRunExpandedModal stay off the cold-start bundle.
+const HistoryPanel = lazy(() =>
+	import('./HistoryPanel').then((m) => ({ default: m.HistoryPanel }))
+);
+const AutoRun = lazy(() => import('./AutoRun').then((m) => ({ default: m.AutoRun })));
+const AutoRunExpandedModal = lazy(() =>
+	import('./AutoRun/AutoRunExpandedModal').then((m) => ({ default: m.AutoRunExpandedModal }))
+);
 import { formatShortcutKeys } from '../utils/shortcutFormatter';
 import { shortcutSuffix } from './ui/ShortcutHint';
 import { ConfirmModal } from './ConfirmModal';
@@ -265,8 +276,8 @@ export const RightPanel = memo(
 		const autoRunContent = session?.autoRunContent ?? '';
 		const autoRunContentVersion = session?.autoRunContentVersion ?? 0;
 
-		const historyPanelRef = useRef<HistoryPanelHandle>(null);
-		const autoRunRef = useRef<AutoRunHandle>(null);
+		const historyPanelRef = useRef<HistoryPanelHandle | null>(null);
+		const autoRunRef = useRef<AutoRunHandle | null>(null);
 		const {
 			panelRef,
 			onResizeStart: onRightPanelResizeStart,
@@ -444,24 +455,47 @@ export const RightPanel = memo(
 			[toggleAutoRunExpanded]
 		);
 
+		// Track pending focus when switching to a lazy-loaded right-panel tab whose
+		// chunk has not finished mounting by the time the focus animation frame runs.
+		const pendingHistoryFocusRef = useRef(false);
+		const pendingAutoRunFocusRef = useRef(false);
+
 		// Focus the history panel when switching to history tab
 		useEffect(() => {
 			if (activeRightTab === 'history' && rightPanelOpen && activeFocus === 'right') {
+				pendingHistoryFocusRef.current = true;
 				// Small delay to ensure the panel is rendered
-				requestAnimationFrame(() => {
-					historyPanelRef.current?.focus();
+				const rafId = requestAnimationFrame(() => {
+					if (historyPanelRef.current) {
+						pendingHistoryFocusRef.current = false;
+						historyPanelRef.current.focus();
+					}
 				});
+				return () => {
+					cancelAnimationFrame(rafId);
+					pendingHistoryFocusRef.current = false;
+				};
 			}
+			pendingHistoryFocusRef.current = false;
 		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
 		// Focus the auto run panel when switching to autorun tab
 		useEffect(() => {
 			if (activeRightTab === 'autorun' && rightPanelOpen && activeFocus === 'right') {
+				pendingAutoRunFocusRef.current = true;
 				// Small delay to ensure the panel is rendered
-				requestAnimationFrame(() => {
-					autoRunRef.current?.focus();
+				const rafId = requestAnimationFrame(() => {
+					if (autoRunRef.current) {
+						pendingAutoRunFocusRef.current = false;
+						autoRunRef.current.focus();
+					}
 				});
+				return () => {
+					cancelAnimationFrame(rafId);
+					pendingAutoRunFocusRef.current = false;
+				};
 			}
+			pendingAutoRunFocusRef.current = false;
 		}, [activeRightTab, rightPanelOpen, activeFocus]);
 
 		if (!session || !ownsActiveSession) return null;
@@ -684,30 +718,68 @@ export const RightPanel = memo(
 
 					{activeRightTab === 'history' && (
 						<div data-tour="history-panel" className="h-full">
-							<HistoryPanel
-								ref={historyPanelRef}
-								session={session}
-								theme={theme}
-								onJumpToAgentSession={onJumpToAgentSession}
-								onResumeSession={onResumeSession}
-								onOpenSessionAsTab={onOpenSessionAsTab}
-								onOpenAboutModal={onOpenAboutModal}
-								fileTree={filteredFileTree}
-								onFileClick={onFileClick}
-							/>
+							<Suspense fallback={null}>
+								<HistoryPanel
+									ref={(handle) => {
+										historyPanelRef.current = handle;
+										if (
+											handle &&
+											pendingHistoryFocusRef.current &&
+											activeRightTab === 'history' &&
+											rightPanelOpen &&
+											activeFocus === 'right'
+										) {
+											pendingHistoryFocusRef.current = false;
+											requestAnimationFrame(() => {
+												historyPanelRef.current?.focus();
+											});
+										}
+									}}
+									session={session}
+									theme={theme}
+									onJumpToAgentSession={onJumpToAgentSession}
+									onResumeSession={onResumeSession}
+									onOpenSessionAsTab={onOpenSessionAsTab}
+									onOpenAboutModal={onOpenAboutModal}
+									fileTree={filteredFileTree}
+									onFileClick={onFileClick}
+								/>
+							</Suspense>
 						</div>
 					)}
 
 					{activeRightTab === 'autorun' && !autoRunDisabled && (
 						<div data-tour="autorun-panel" className="h-full">
-							<AutoRun ref={autoRunRef} {...autoRunSharedProps} onExpand={handleExpandAutoRun} />
+							<Suspense fallback={null}>
+								<AutoRun
+									ref={(handle) => {
+										autoRunRef.current = handle;
+										if (
+											handle &&
+											pendingAutoRunFocusRef.current &&
+											activeRightTab === 'autorun' &&
+											rightPanelOpen &&
+											activeFocus === 'right'
+										) {
+											pendingAutoRunFocusRef.current = false;
+											requestAnimationFrame(() => {
+												autoRunRef.current?.focus();
+											});
+										}
+									}}
+									{...autoRunSharedProps}
+									onExpand={handleExpandAutoRun}
+								/>
+							</Suspense>
 						</div>
 					)}
 				</div>
 
 				{/* Auto Run Expanded Modal */}
 				{autoRunExpanded && session && !autoRunDisabled && (
-					<AutoRunExpandedModal {...autoRunSharedProps} onClose={handleCollapseAutoRun} />
+					<Suspense fallback={null}>
+						<AutoRunExpandedModal {...autoRunSharedProps} onClose={handleCollapseAutoRun} />
+					</Suspense>
 				)}
 
 				{/* Batch Run Progress - shown at bottom of all tabs (only for current session) */}

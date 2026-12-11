@@ -43,8 +43,8 @@ vi.mock('electron', () => ({
 }));
 
 // Mock uuid
-vi.mock('uuid', () => ({
-	v4: vi.fn(() => 'mock-uuid-1234'),
+vi.mock('../../../../shared/uuid', () => ({
+	generateUUID: vi.fn(() => 'mock-uuid-1234'),
 }));
 
 // Mock prompt-manager so getPrompt() returns mock content without needing disk I/O

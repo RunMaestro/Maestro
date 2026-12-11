@@ -111,8 +111,14 @@ export function getEarlySettings(syncPath: string): {
 		deserialize: parseJsonWithBom,
 	});
 
-	// Check if user has explicitly set GPU acceleration preference
-	const explicitGpuSetting = earlyStore.get('disableGpuAcceleration');
+	// Read the full store object ONCE instead of calling earlyStore.get() four
+	// separate times (uncached conf re-reads and JSON.parses the file per .get()).
+	// Fall back to .get() when a unit-test mock omits the .store getter.
+	const raw = earlyStore.store;
+	const hasRaw = raw !== undefined && raw !== null && typeof raw === 'object';
+	const explicitGpuSetting = hasRaw
+		? raw.disableGpuAcceleration
+		: earlyStore.get('disableGpuAcceleration');
 
 	// In WSL, default to disabling GPU acceleration due to common EGL/GPU issues
 	// unless the user has explicitly set a preference
@@ -120,10 +126,16 @@ export function getEarlySettings(syncPath: string): {
 	const defaultDisableGpu = isWsl ? true : false;
 
 	return {
-		crashReportingEnabled: earlyStore.get('crashReportingEnabled', true),
+		crashReportingEnabled: hasRaw
+			? (raw.crashReportingEnabled ?? true)
+			: earlyStore.get('crashReportingEnabled', true),
 		disableGpuAcceleration: explicitGpuSetting ?? defaultDisableGpu,
-		useNativeTitleBar: earlyStore.get('useNativeTitleBar') ?? isWindows(),
-		autoHideMenuBar: earlyStore.get('autoHideMenuBar', false),
+		useNativeTitleBar: hasRaw
+			? (raw.useNativeTitleBar ?? isWindows())
+			: earlyStore.get('useNativeTitleBar', isWindows()),
+		autoHideMenuBar: hasRaw
+			? (raw.autoHideMenuBar ?? false)
+			: earlyStore.get('autoHideMenuBar', false),
 	};
 }
 

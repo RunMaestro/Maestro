@@ -1,5 +1,5 @@
 import type React from 'react';
-import { useState } from 'react';
+import { memo, useState } from 'react';
 import { Bot } from 'lucide-react';
 import type { Theme } from '../../../types';
 import { ShortcutKeys } from '../../ui/ShortcutHint';
@@ -18,7 +18,7 @@ interface QuickActionRowProps {
 	onClick: (action: QuickAction) => void;
 }
 
-export function QuickActionRow({
+export const QuickActionRow = memo(function QuickActionRow({
 	action,
 	isSelected,
 	showNumber,
@@ -43,6 +43,8 @@ export function QuickActionRow({
 						? `${theme.colors.accent}1a`
 						: 'transparent',
 				color: isSelected ? theme.colors.accentForeground : theme.colors.textMain,
+				contentVisibility: 'auto',
+				containIntrinsicSize: 'auto 48px',
 			}}
 		>
 			{showNumber ? (
@@ -95,7 +97,7 @@ export function QuickActionRow({
 			) : null}
 		</button>
 	);
-}
+});
 
 /**
  * The AUTO pill, filled left to right by how far the run is. A goal-mode run

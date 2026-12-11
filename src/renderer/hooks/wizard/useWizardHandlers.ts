@@ -399,6 +399,11 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// a list restored from disk is taken as found where the agent is now, so an
 	// edit to the account or a move to another machine finds the list again.
 	const commandsFoundOnRef = useRef(new Map<string, string>());
+	// Track local Claude agent-probe completion separately from custom-command loads:
+	// custom commands arriving from .claude/commands before the deferred probe fires
+	// must not mark the agent probe complete or cancel its pending discovery.
+	const customCommandsFetchedOnRef = useRef(new Map<string, string>());
+	const agentProbeCompletedOnRef = useRef(new Map<string, string>());
 	useEffect(() => {
 		const currentSession = selectActiveSession(useSessionStore.getState());
 		if (!currentSession) return;
@@ -412,6 +417,8 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		// A list that is refreshed on focus is replaced whole. For a remote Claude
 		// agent that also drops commands an older build collected on this machine.
 		const replacesStored = refreshesStoredCommands(currentSession);
+		const isLocalClaude =
+			currentSession.toolType === 'claude-code' && !isSessionRemote(currentSession);
 		const sessionId = currentSession.id;
 		const foundOn = `${activeSshRemoteId ?? 'local'}\0${canonicalJson(
 			(currentSession.toolType === 'codex' || currentSession.toolType === 'claude-code'
@@ -419,20 +426,33 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 				: undefined) ?? {}
 		)}`;
 		const storedFoundOn = commandsFoundOnRef.current.get(sessionId);
+		const agentProbeDone = agentProbeCompletedOnRef.current.get(sessionId) === foundOn;
 		if (!replacesStored && currentSession.agentCommands?.length) {
 			if (storedFoundOn === undefined) {
 				commandsFoundOnRef.current.set(sessionId, foundOn);
+				if (!isLocalClaude || currentSession.agentCommandsProbed !== false) {
+					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					return;
+				}
+			} else if (storedFoundOn === foundOn) {
+				if (!isLocalClaude || agentProbeDone) return;
+			} else {
+				// The agent moved off the machine or the account its list was found on: drop the list.
+				// Clearing it runs this effect again, which finds the commands here.
+				commandsFoundOnRef.current.set(sessionId, foundOn);
+				customCommandsFetchedOnRef.current.delete(sessionId);
+				agentProbeCompletedOnRef.current.delete(sessionId);
+				updateSessionWith(sessionId, (s) => ({
+					...s,
+					agentCommands: [],
+					agentCommandsProbed: false,
+				}));
 				return;
 			}
-			if (storedFoundOn === foundOn) return;
-			// The agent moved off the machine or the account its list was found on: drop the list.
-			// Clearing it runs this effect again, which finds the commands here.
-			commandsFoundOnRef.current.set(sessionId, foundOn);
-			updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
-			return;
 		}
 
 		const projectRoot = currentSession.projectRoot;
+		const customCommandsKey = `${foundOn}\0${projectRoot}`;
 		let cancelled = false;
 
 		const mergeCommands = (
@@ -462,13 +482,20 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 				if (customCommandObjects.length > 0) {
 					commandsFoundOnRef.current.set(sessionId, foundOn);
+					customCommandsFetchedOnRef.current.set(sessionId, customCommandsKey);
 					updateSessionWith(sessionId, (s) => {
 						const existingCommands = s.agentCommands || [];
 						return {
 							...s,
 							agentCommands: mergeCommands(existingCommands, customCommandObjects),
+							// Keep probe-completed false unless the full CLI probe has already
+							// run so quitting before the 15s deferred probe never skips built-in
+							// slash commands on the next launch.
+							agentCommandsProbed: s.agentCommandsProbed ?? false,
 						};
 					});
+				} else {
+					customCommandsFetchedOnRef.current.set(sessionId, customCommandsKey);
 				}
 			} catch (error) {
 				if (!cancelled && !isExpectedBridgeError(error)) {
@@ -507,6 +534,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					(replacesStored && (agentSlashCommands !== null || activeSshRemoteId !== undefined))
 				) {
 					commandsFoundOnRef.current.set(sessionId, foundOn);
+					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
 					updateSessionWith(sessionId, (s) => {
 						const existingCommands = s.agentCommands || [];
 						return {
@@ -514,8 +542,14 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 							agentCommands: replacesStored
 								? agentCommandObjects
 								: mergeCommands(existingCommands, agentCommandObjects),
+							agentCommandsProbed: true,
 						};
 					});
+				} else if (agentSlashCommands !== null) {
+					agentProbeCompletedOnRef.current.set(sessionId, foundOn);
+					updateSessionWith(sessionId, (s) =>
+						s.agentCommandsProbed === true ? s : { ...s, agentCommandsProbed: true }
+					);
 				}
 			} catch (error) {
 				// A remote agent never keeps a list that was not found on its remote,
@@ -540,13 +574,32 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			}
 		};
 
+		let deferredProbeTimer: ReturnType<typeof setTimeout> | null = null;
 		const discover = () => {
 			if (!isBridgeTransportReady()) return;
 			// `claude:getCommands` reads this machine's command folders. For an agent
 			// on an SSH remote (SSH or hosted) the probe below runs on the remote and
 			// names its commands, so this machine's are never mixed in.
-			if (currentSession.toolType === 'claude-code' && !isSessionRemote(currentSession)) {
-				void fetchCustomCommands();
+			if (isLocalClaude) {
+				if (customCommandsFetchedOnRef.current.get(sessionId) !== customCommandsKey) {
+					void fetchCustomCommands();
+				}
+				if (agentProbeCompletedOnRef.current.get(sessionId) === foundOn) {
+					return;
+				}
+				// Local Claude slash command probing spawns a full `claude --print`
+				// process (~600 MB on Windows). Run immediately when the slash-command
+				// popup is open; otherwise defer until idle so startup and rapid agent
+				// switching never spawn heavy background CLIs unnecessarily.
+				if (slashCommandOpen) {
+					void discoverAgentCommands();
+				} else if (!deferredProbeTimer) {
+					deferredProbeTimer = setTimeout(() => {
+						deferredProbeTimer = null;
+						if (!cancelled) void discoverAgentCommands();
+					}, 15_000);
+				}
+				return;
 			}
 			void discoverAgentCommands();
 		};
@@ -555,6 +608,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 
 		return () => {
 			cancelled = true;
+			if (deferredProbeTimer) clearTimeout(deferredProbeTimer);
 			discoverCommandsRef.current = null;
 		};
 	}, [
@@ -567,6 +621,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		codexShellEnv,
 		activeSshRemoteId,
 		activeProjectRoot,
+		slashCommandOpen,
 	]);
 
 	// ========================================================================

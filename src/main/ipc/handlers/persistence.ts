@@ -1,5 +1,4 @@
 import * as pianolaStore from '../../pianola/pianola-store-main';
-import { cancelPianolaQueueItem } from '../../pianola/pianola-new-tab-dispatch';
 import { getDispatchCallbackRegistry } from '../../dispatch-callbacks';
 /**
  * Persistence IPC Handlers
@@ -19,11 +18,6 @@ import Store from 'electron-store';
 import * as path from 'path';
 import * as fs from 'fs/promises';
 import { logger } from '../../utils/logger';
-import {
-	getMediaToolStatus,
-	resolveMediaRuntime,
-	resolveMediaModelDirectory,
-} from '../../plugins/plugin-media-tools';
 import { noteSentryAgentInventory } from '../../utils/sentry';
 import { isWebContentsAvailable } from '../../utils/safe-send';
 import {
@@ -396,9 +390,25 @@ export function registerPersistenceHandlers(
 		});
 	};
 
+	let cancelPianolaQueueItemFn:
+		| typeof import('../../pianola/pianola-new-tab-dispatch').cancelPianolaQueueItem
+		| null = null;
+	const hasPendingAdmissions = (sessions: StoredSession[]): boolean =>
+		sessions.some((agent) =>
+			agent.executionQueue?.some((item: { pendingAdmissionId?: string }) =>
+				Boolean(item.pendingAdmissionId)
+			)
+		);
+	const ensureCancelPianolaQueueItem = async (sessions: StoredSession[]): Promise<void> => {
+		if (deps.cancelQueueItem || cancelPianolaQueueItemFn || !hasPendingAdmissions(sessions)) return;
+		cancelPianolaQueueItemFn = (await import('../../pianola/pianola-new-tab-dispatch'))
+			.cancelPianolaQueueItem;
+	};
 	/**
 	 * Cancel pending admissions when their queue row or owning tab disappears. Returns the rows
 	 * cancelled, as `agentId/itemId`, so a refused save does not restore a row it can no longer release.
+	 * Synchronous so there is zero await gap between `sessionsStore.get` and `sessionsStore.set`;
+	 * callers warm `ensureCancelPianolaQueueItem` before reading `persistedBefore`.
 	 */
 	const noteQueueRemovals = (previous: StoredSession[], next: StoredSession[]): Set<string> => {
 		const cancelled = new Set<string>();
@@ -411,16 +421,17 @@ export function registerPersistenceHandlers(
 						!current?.executionQueue?.some((row: { id: string }) => row.id === item.id))
 				) {
 					cancelled.add(`${agent.id}/${item.id}`);
-					if (deps.cancelQueueItem)
+					if (deps.cancelQueueItem) {
 						deps.cancelQueueItem(agent.id, item.tabId, item.pendingAdmissionId);
-					else
-						cancelPianolaQueueItem(
+					} else if (cancelPianolaQueueItemFn) {
+						cancelPianolaQueueItemFn(
 							pianolaStore,
 							getDispatchCallbackRegistry(),
 							agent.id,
 							item.tabId,
 							item.pendingAdmissionId
 						);
+					}
 				}
 			}
 		}
@@ -671,9 +682,11 @@ export function registerPersistenceHandlers(
 		return value;
 	});
 
-	ipcMain.handle('settings:mediaStatus', async () =>
-		getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')))
-	);
+	ipcMain.handle('settings:mediaStatus', async () => {
+		const { getMediaToolStatus, resolveMediaRuntime } =
+			await import('../../plugins/plugin-media-tools');
+		return getMediaToolStatus(await resolveMediaRuntime(settingsStore.get('mediaModelDirectory')));
+	});
 
 	// Read/modify/write is synchronous in main, so different windows cannot
 	// overwrite each other's additions. Reset remains the explicit settings:set.
@@ -693,6 +706,7 @@ export function registerPersistenceHandlers(
 		if (key.startsWith('mediaModelDirectory.')) return false;
 		if (key === 'mediaModelDirectory') {
 			try {
+				const { resolveMediaModelDirectory } = await import('../../plugins/plugin-media-tools');
 				value = await resolveMediaModelDirectory(value);
 			} catch {
 				return false;
@@ -1242,6 +1256,10 @@ export function registerPersistenceHandlers(
 				let cancelledRows = new Set<string>();
 				try {
 					await backupSessionsBeforeWipe(previousSessions, sessionsToPersist, sessionsStore.path);
+					// Warm lazy Pianola cancellation helper BEFORE reading `persistedBefore`
+					// so `sessionsStore.get -> noteQueueRemovals -> sessionsStore.set` stays
+					// strictly synchronous with no await gap.
+					await ensureCancelPianolaQueueItem(sessionsStore.get('sessions', []));
 					const persistedBefore = sessionsStore.get('sessions', []);
 					cancelledRows = noteQueueRemovals(persistedBefore, sessionsToPersist);
 					sessionsStore.set('sessions', sessionsToPersist);
@@ -1468,6 +1486,7 @@ export function registerPersistenceHandlers(
 			}
 
 			try {
+				await ensureCancelPianolaQueueItem(sessionsStore.get('sessions', []));
 				const persistedBefore = sessionsStore.get('sessions', []);
 				noteQueueRemovals(persistedBefore, sessionsToPersist);
 				sessionsStore.set('sessions', sessionsToPersist);
