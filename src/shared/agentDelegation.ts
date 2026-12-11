@@ -25,11 +25,25 @@
  * role to any agent that happens to run a watch.
  */
 
+import type { ToolType } from './types';
+
 /** The Maestro agent id a spawned agent process runs as. */
 export const CALLER_AGENT_ID_ENV_VAR = 'MAESTRO_CALLER_AGENT_ID';
 
 /** The AI tab within that agent whose turn spawned the process, when known. */
 export const CALLER_TAB_ID_ENV_VAR = 'MAESTRO_CALLER_TAB_ID';
+
+/**
+ * What an agent must do after it arms a `dispatch --notify-on-complete`
+ * callback. The callback is a new turn that waits in the caller tab's queue
+ * behind the turn that dispatched, and no provider takes it mid-turn. A turn
+ * that waits for the peer's result (a sleep loop, a poll) therefore waits for
+ * its own queued callback: a deadlock until someone interrupts it. Said in the
+ * Peer Agents block and in the `dispatch` output, where the agent reads it at
+ * the moment it decides what to do next.
+ */
+export const DISPATCH_CALLBACK_TURN_RULE =
+	'The result arrives as a new turn, queued until your current turn ends. After you dispatch, do not wait, sleep, or poll for the result in the same turn: finish the work that does not depend on it, then end your turn.';
 
 /**
  * The Auto Run a spawned agent process is a task (or goal iteration) of. Set
@@ -179,6 +193,8 @@ export interface AgentDelegationNotice {
 	targetSessionId: string;
 	/** The tab it landed in, when known (a `--new-tab`, a named `--tab`, a queue). */
 	targetTabId?: string;
+	/** Provider captured when the destination accepted the dispatch, when available. */
+	targetProvider?: ToolType;
 	/** What was handed over. The card shows a one-line subject of it. */
 	prompt: string;
 	/** The dispatch created a fresh tab on the target. */

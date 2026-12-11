@@ -219,11 +219,11 @@ export class CodexAppServerEventTranslator {
 			if (turn?.id && !this._outcome) this._activeTurnId = turn.id;
 			return [];
 		}
-		const thread = (result as { thread?: CodexAppServerThread }).thread;
+		const { thread, model } = result as { thread?: CodexAppServerThread; model?: unknown };
 		if (!thread?.id) return [];
 		// The response is authoritative for which thread this turn runs on.
 		this._threadId = thread.id;
-		return this.threadStarted(thread.id);
+		return this.threadStarted(thread.id, typeof model === 'string' ? model : thread.model);
 	}
 
 	/**
@@ -237,8 +237,10 @@ export class CodexAppServerEventTranslator {
 		// Another thread's notification (a sub-agent's) says nothing about ours.
 		if (this._threadId && threadId && threadId !== this._threadId) return [];
 		switch (notification.method) {
-			case 'thread/started':
-				return this.threadStarted((params.thread as CodexAppServerThread | undefined)?.id);
+			case 'thread/started': {
+				const thread = params.thread as CodexAppServerThread | undefined;
+				return this.threadStarted(thread?.id, thread?.model);
+			}
 
 			case 'turn/started':
 				return this.turnStarted(params.turn as CodexAppServerTurn | undefined);
@@ -286,12 +288,23 @@ export class CodexAppServerEventTranslator {
 		}
 	}
 
-	private threadStarted(threadId: string | undefined): CodexExecLine[] {
+	/**
+	 * The `thread.started` line, once per turn. It carries the thread's model
+	 * (exec's own line has none), which the parser reports as the model the turn
+	 * runs on.
+	 */
+	private threadStarted(threadId: string | undefined, model: string | undefined): CodexExecLine[] {
 		if (!threadId) return [];
 		this._threadId ??= threadId;
 		if (this.threadStartedEmitted) return [];
 		this.threadStartedEmitted = true;
-		return [{ type: 'thread.started', thread_id: threadId }];
+		return [
+			{
+				type: 'thread.started',
+				thread_id: threadId,
+				...(model?.trim() ? { model: model.trim() } : {}),
+			},
+		];
 	}
 
 	private turnStarted(turn: CodexAppServerTurn | undefined): CodexExecLine[] {

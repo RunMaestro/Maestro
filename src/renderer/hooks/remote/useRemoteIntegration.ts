@@ -1,3 +1,7 @@
+import { canonicalJson } from '../../../shared/canonicalJson';
+import { inspectTabProvider } from '../../../shared/desktopTabs';
+import { resolveTabProvider } from '../../utils/providerTabSessions';
+import { getAgentCommands } from '../../utils/agentCommands';
 import { prepareSessionForPersistence } from '../utils/useDebouncedPersistence';
 import type { PianolaNewTabControl } from '../../../shared/pianola/pianola-dispatch';
 import { dispatchToastClickAction } from '../../services/toastClickActions';
@@ -19,9 +23,9 @@ import {
 	aiTabFocusFields,
 	createTab,
 	closeTab,
+	focusAiTabInSession,
 	getActiveTab,
 	getRepairedUnifiedTabOrder,
-	focusAiTabInSession,
 	reopenClosedAiTabById,
 	hasActiveWizard,
 	isAwaitingComeHome,
@@ -29,6 +33,7 @@ import {
 	syncAgentStateToTabs,
 	visibleAiTabs,
 } from '../../utils/tabHelpers';
+import { focusAiTabWithSnooze, type FocusAiTabOutcome } from '../../utils/snoozeHelpers';
 import { logger } from '../../utils/logger';
 import {
 	buildQueuedMessageItem,
@@ -42,6 +47,7 @@ import {
 	mergeQueuedItemIntoAboveSettled,
 	moveQueuedItemSettled,
 } from '../../services/queuedPrompt';
+import { routeQueuedAutoItem } from '../../services/autoTurn';
 import {
 	queuedItemRunsReadOnly,
 	withQueuedTurnOverrides,
@@ -128,6 +134,7 @@ import {
 } from '../../utils/desktopTabSelectionSync';
 import { loadAllSettings } from '../../stores/settingsStore';
 import { useRemoteGroupChat } from './useRemoteGroupChat';
+import type { ConsultChain } from '../../../shared/consultBudget';
 import { isWebDesktop } from '../../utils/runtimeContext';
 import { getGrokSlashCommandRefusal } from '../../slashCommands';
 import { toQueuedItemSnapshot } from '../../../shared/queueSnapshot';
@@ -325,6 +332,14 @@ async function buildSessionGistBody(session: Session, agentSessionId: string): P
 		const body = formatLogsForClipboard(liveTab.logs);
 		return body ? { body } : { error: `Session has no conversation history: ${agentSessionId}` };
 	}
+	const parkedOwners = session.aiTabs.flatMap((tab) =>
+		Object.entries(tab.providerSessions ?? {})
+			.filter(([, slot]) => slot?.agentSessionId === agentSessionId)
+			.map(([provider]) => provider)
+	);
+	if (new Set(parkedOwners).size > 1)
+		return { error: `Ambiguous provider session: ${agentSessionId}` };
+	const transcriptProvider = parkedOwners[0] ?? session.toolType;
 
 	const { projectPathForSessions, sshRemoteId } = resolveSessionProjectPath(session);
 	if (!projectPathForSessions) {
@@ -334,7 +349,7 @@ async function buildSessionGistBody(session: Session, agentSessionId: string): P
 	let result: { messages: SessionMessage[]; hasMore: boolean };
 	try {
 		result = await window.maestro.agentSessions.read(
-			session.toolType,
+			transcriptProvider,
 			projectPathForSessions,
 			agentSessionId,
 			{ offset: 0, limit: GIST_SESSION_MESSAGE_LIMIT },
@@ -365,6 +380,7 @@ function broadcastTabInventory(session: Session, activeTabChanged = false): void
 	const tabsForBroadcast = session.aiTabs.map((tab) => ({
 		id: tab.id,
 		agentSessionId: tab.agentSessionId,
+		...inspectTabProvider(tab, session),
 		name: tab.name,
 		starred: tab.starred,
 		inputValue: tab.inputValue,
@@ -446,6 +462,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				force?: boolean,
 				images?: string[],
 				background?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				receiptChannel?: string,
 				pianolaDispatchId?: string
@@ -549,6 +566,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							images,
 							mentionRouting,
 							receiptChannel,
+							// The turn's place in a consult chain, when another agent's
+							// `maestro-cli dispatch` sent this command.
+							...(consultChain ? { consultChain } : {}),
 							pianolaDispatchId,
 						},
 					})
@@ -651,14 +671,47 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 				// If tabId provided, also switch to that tab
 				if (tabId) {
-					updateSessionWith(sessionId, (s) => {
-						// Check if tab exists
-						if (!s.aiTabs.some((t) => t.id === tabId)) {
-							return s;
-						}
-						return focusAiTabInSession(s, tabId);
-					});
+					// The shared jump, not a hand-rolled focus: it reveals a hidden
+					// consult tab, reopens one from the closed-tab history, and
+					// activates a tab that lives inside a tiled group as a pane. A tab
+					// that is neither open nor in that history changes nothing: the
+					// jump's own fallback would move the view to the agent's AI tab.
+					updateSessionWith(sessionId, (s) =>
+						s.aiTabs.some((t) => t.id === tabId) || reopenClosedAiTabById(s, tabId)
+							? focusAiTabInSession(s, tabId)
+							: s
+					);
 				}
+			}
+		);
+
+		// A Cappella's spoken recall: land on one AI tab and say what that took.
+		// Answers on a response channel because the caller has to know whether the
+		// tab was focused, woken out of a snooze, or reopened - it narrates the
+		// result out loud, and main cannot see any of those three states.
+		const unsubscribeFocusAiTab = window.maestro.process.onRemoteFocusAiTab(
+			(sessionId: string, tabId: string, responseChannel: string) => {
+				let outcome: FocusAiTabOutcome | null = null;
+
+				updateSessionWith(sessionId, (s) => {
+					outcome = focusAiTabWithSnooze(s, tabId);
+					return outcome.session;
+				});
+
+				const result = outcome as FocusAiTabOutcome | null;
+				if (result && result.action !== 'missing' && result.tabId) {
+					setActiveSessionId(sessionId);
+					window.maestro.process.sendRemoteFocusAiTabResponse(responseChannel, {
+						ok: true,
+						tabId: result.tabId,
+						action: result.action,
+					});
+					return;
+				}
+				window.maestro.process.sendRemoteFocusAiTabResponse(responseChannel, {
+					ok: false,
+					reason: result ? 'tab-not-found' : 'agent-not-found',
+				});
 			}
 		);
 
@@ -866,6 +919,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				responseChannel: string,
 				background?: boolean,
 				hidden?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				control?: PianolaNewTabControl
 			) => {
@@ -953,7 +1007,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						isMaestroCommand ||
 						(commandName.startsWith('/') &&
 							targetSession.toolType !== 'grok' &&
-							(targetSession.agentCommands ?? []).some(
+							// A fresh tab runs on the agent's default provider, so only that
+							// provider's discovered commands count.
+							(getAgentCommands(targetSession) ?? []).some(
 								(candidate) => candidate.command === commandName && candidate.prompt?.trim()
 							));
 					// A BUSY agent is deliberately NOT a refusal here (#1602), and no
@@ -1073,6 +1129,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 							tabId: createdTabId,
 							text: prompt,
 							slashCommand: isSlashCommand,
+							consultChain,
 							mentionRouting,
 						});
 						if (!queued) {
@@ -1112,6 +1169,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 								literalPrompt: commandName.startsWith('/'),
 								mentionRouting,
 								pianolaDispatchId: control?.dispatchId,
+								consultChain,
 							},
 						})
 					);
@@ -1302,7 +1360,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// retained after a provider switch. These metadata/History APIs
 					// cannot scope a native ID to its account and host or rename its title.
 					if (tab.agentSessionId && !isGrokTab) {
-						const agentId = session.toolType || 'claude-code';
+						const agentId = resolveTabProvider(tab, session);
 						if (agentId === 'claude-code') {
 							await window.maestro.claude.updateSessionName(
 								session.projectRoot,
@@ -1536,6 +1594,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 		const unsubscribeTransferContext = window.maestro.process.onRemoteTransferContext(
 			forwardTabContextOp(window.maestro.process.sendRemoteTransferContextResponse)
 		);
+		const unsubscribeContinuityPreview = window.maestro.process.onRemoteContinuityPreview(
+			forwardTabContextOp(window.maestro.process.sendRemoteContinuityPreviewResponse)
+		);
 
 		// `maestro-cli account` - list provider accounts, or switch the agent to one.
 		// The service decides; this only relays the answer back to the waiting caller.
@@ -1588,6 +1649,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				images?: string[],
 				background?: boolean,
 				held?: boolean,
+				consultChain?: ConsultChain,
 				mentionRouting?: MentionRouting,
 				dispatchCallback?: boolean,
 				control?: import('../../../shared/pianola/pianola-dispatch').PianolaQueueControl,
@@ -1600,7 +1662,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				agentText?: TurnAgentText,
 				// The id a Federation sender named for the message's entry (`TurnInput.entryId`): the
 				// user entry takes it when the item runs, as a headless host writes it.
-				entryId?: string
+				entryId?: string,
+				// Sent over the client protocol (a Federation conductor): the turn is a hosted
+				// agent's. It always takes the queue path, which carries the mark to the spawn.
+				hostedTurn?: boolean
 			) => {
 				const withAgentText = (item: QueuedItem): QueuedItem => ({
 					...item,
@@ -1795,27 +1860,31 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					// path do. A provider's own `/compact` stays a message, as typed.
 					const isUserSlashCommand = matchQueuedSlashCommand(session, command) !== null;
 					// The plain remote-command path spawns on the live tab's settings and the bare text, so
-					// a message carrying the sender's own chips, agent-only text or entry id goes through the
-					// queue instead and is sent at once from there (Force Send): the queued item carries them.
+					// a message carrying the sender's own chips, agent-only text or entry id (or a hosted
+					// agent's turn mark) goes through the queue instead and is sent at once from there
+					// (Force Send): the queued item carries them.
 					if (
-						(turnOverrides || agentText || entryId) &&
+						(turnOverrides || agentText || entryId || hostedTurn) &&
 						targetTab.state !== 'busy' &&
 						!lineForTab &&
 						!held
 					) {
-						const item = withAgentText(
-							withQueuedTurnOverrides(
-								buildQueuedMessageItem({
-									session,
-									tab: targetTab,
-									text: command,
-									images,
-									mentionRouting,
-									slashCommand: isUserSlashCommand,
-								}),
-								turnOverrides
-							)
-						);
+						const item: QueuedItem = {
+							...withAgentText(
+								withQueuedTurnOverrides(
+									buildQueuedMessageItem({
+										session,
+										tab: targetTab,
+										text: command,
+										images,
+										mentionRouting,
+										slashCommand: isUserSlashCommand,
+									}),
+									turnOverrides
+								)
+							),
+							...(hostedTurn && { hostedTurn: true }),
+						};
 						if (!background) {
 							setActiveSessionId(sessionId);
 						}
@@ -1853,6 +1922,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 									inputMode: 'ai',
 									tabId: resolvedTabId,
 									images,
+									...(consultChain ? { consultChain } : {}),
 									mentionRouting,
 								},
 							})
@@ -1874,6 +1944,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 									tab: targetTab,
 									text: command,
 									images,
+									consultChain,
 									mentionRouting,
 									slashCommand: isUserSlashCommand,
 								}),
@@ -1882,6 +1953,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						),
 						...(held && { paused: true }),
 						...(dispatchCallback && { dispatchCallback: true }),
+						...(hostedTurn && { hostedTurn: true }),
 					};
 
 					// Position is deterministic from the snapshot we already read: the item
@@ -1893,6 +1965,9 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						...s,
 						executionQueue: [...s.executionQueue, queuedItem],
 					}));
+					// Routed as it is queued when the agent is set to the Auto model,
+					// like a message the composer queues. A no-op on a named model.
+					routeQueuedAutoItem(sessionId, queuedItem);
 
 					reply({
 						success: true,
@@ -2122,6 +2197,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 		return () => {
 			unsubscribeSelectSession();
+			unsubscribeFocusAiTab();
 			unsubscribeSelectTab();
 			unsubscribeNewTab();
 			unsubscribeNewTabWithPrompt();
@@ -2138,6 +2214,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeSummarizeContext();
 			unsubscribeMergeContext();
 			unsubscribeTransferContext();
+			unsubscribeContinuityPreview();
 			unsubscribeAccountCommand();
 			unsubscribeReorderTab();
 			unsubscribeToggleBookmark();
@@ -2230,11 +2307,11 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 	);
 
 	// Handle a remote request to open a modal / dashboard (`maestro-cli open`).
-	// The main process has already validated the surface and tab, so this is a
-	// straight hand-off to the shared opener.
+	// The main process has already validated the surface, tab, group and agent
+	// scope, so this is a straight hand-off to the shared opener.
 	useEffect(() => {
 		const unsubscribe = window.maestro.process.onRemoteOpenModal((params) => {
-			openUiSurface(params.surface, params.tab);
+			openUiSurface(params);
 		});
 		return () => {
 			unsubscribe();
@@ -2657,6 +2734,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 					maxIterations?: number | null;
 					model?: string;
 					effort?: string;
+					runOn?: import('../../../shared/local-models/run-on').RunOnTarget;
 				},
 				responseChannel: string
 			) => {
@@ -3179,6 +3257,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			}
 		);
 
+		const unsubscribeUpdateGroupSettings = window.maestro.process.onRemoteUpdateGroupSettings(
+			(groupId, request, responseChannel) => {
+				window.dispatchEvent(
+					new CustomEvent('maestro:remoteUpdateGroupSettings', {
+						detail: { groupId, request, responseChannel },
+					})
+				);
+			}
+		);
+
 		const unsubscribeRenameGroup = window.maestro.process.onRemoteRenameGroup(
 			(groupId: string, name: string, responseChannel: string) => {
 				window.dispatchEvent(
@@ -3217,6 +3305,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 			unsubscribeCreateGroup();
 			unsubscribeRenameGroup();
 			unsubscribeUpdateGroup();
+			unsubscribeUpdateGroupSettings();
 			unsubscribeDeleteGroup();
 			unsubscribeMoveSessionToGroup();
 		};
@@ -3306,7 +3395,10 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 
 				// Create a hash of tab properties that should trigger a broadcast when changed
 				const tabsHash = session.aiTabs
-					.map((t) => `${t.id}:${t.name || ''}:${t.starred}:${t.state}:${t.hasUnread ?? false}`)
+					.map(
+						(t) =>
+							`${t.id}:${t.name || ''}:${t.starred}:${t.state}:${t.hasUnread ?? false}:${canonicalJson(inspectTabProvider(t, session))}`
+					)
 					.join('|');
 
 				const prev = prevTabsRef.current.get(session.id);
@@ -3389,6 +3481,7 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 				description: string,
 				isPublic: boolean,
 				agentSessionId: string | undefined,
+				allowSecrets: boolean,
 				responseChannel: string
 			) => {
 				try {
@@ -3445,11 +3538,16 @@ export function useRemoteIntegration(deps: UseRemoteIntegrationDeps): UseRemoteI
 						? `${safeName}_${safeSessionId}_context.md`
 						: `${safeName}_context.md`;
 
+					// No dialog on this path: a refusal from the secret screen goes
+					// back to the caller with its masked findings, and only an
+					// explicit `--allow-secrets` publishes past it.
 					const result = await window.maestro.git.createGist(
 						filename,
 						content,
 						description,
-						isPublic
+						isPublic,
+						undefined,
+						{ allowSecrets }
 					);
 					window.maestro.process.sendRemoteCreateGistResponse(responseChannel, result);
 				} catch (error) {

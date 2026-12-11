@@ -1,5 +1,5 @@
 /**
- * Tests for RecallModal (Encore: recall, Opt+Cmd+A): search across agents,
+ * Tests for RecallModal (Encore: recall, Opt+Cmd+Shift+A): search across agents,
  * facet filtering, Enter to jump, Cmd+Enter for the actions menu, the markdown
  * preview, and the resizable columns.
  */

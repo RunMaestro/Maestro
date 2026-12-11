@@ -1,3 +1,9 @@
+import {
+	VOICE_AGENT_HOTKEY_ID,
+	VOICE_CONDUCTOR_HOTKEY_ID,
+	defaultGlobalHotkeyKeys,
+	globalHotkeyLabel,
+} from '../../shared/global-hotkeys';
 // Import from the shared type module rather than `../types`: the CLI reads
 // these defaults (to print a surface's hotkey in `maestro-cli open`), and
 // `../types` drags renderer-only, DOM-dependent modules into that build.
@@ -92,6 +98,13 @@ export const DEFAULT_SHORTCUTS = {
 		id: 'toggleFilePreviewToc',
 		label: 'Toggle Table of Contents (Markdown Preview)',
 		keys: ['Meta', '\\'],
+	},
+	toggleDocumentChat: {
+		id: 'toggleDocumentChat',
+		label: 'Toggle Document Chat (File Preview)',
+		// Deliberately the Shift twin of the table of contents' Cmd+\: the two
+		// floating panels of the same preview, one on each side, one chord apart.
+		keys: ['Meta', 'Shift', '\\'],
 	},
 	toggleMarkdownMode: {
 		id: 'toggleMarkdownMode',
@@ -325,8 +338,11 @@ export const DEFAULT_SHORTCUTS = {
 		label: "Search Messages (This Agent's Tabs)",
 		keys: ['Alt', 'Meta', 'f'],
 	},
-	// Recall (Encore). Opt+Cmd+A, "A" for all agents: it sits in the same
-	// modifier pair as Opt+Cmd+F, which searches this agent's tabs.
+	// Recall (Encore). Opt+Cmd+Shift+A, "A" for all agents: it sits beside
+	// Opt+Cmd+F, which searches this agent's tabs. Not Opt+Cmd+A, which is the
+	// A Cappella global hotkey Talk to Current Agent (VOICE_AGENT_HOTKEY_ID); a
+	// global hotkey outranks an in-app one, so Recall would go dead while voice
+	// is on.
 	//
 	// NOT Cmd+Shift+/. macOS binds that chord to "Show Help menu" (symbolic hotkey
 	// 98, on by default), and Chromium never hands a system-reserved hotkey to the
@@ -335,7 +351,7 @@ export const DEFAULT_SHORTCUTS = {
 	recall: {
 		id: 'recall',
 		label: 'Recall: Search All Agents',
-		keys: ['Alt', 'Meta', 'a'],
+		keys: ['Alt', 'Meta', 'Shift', 'a'],
 	},
 	editClipboardImage: {
 		id: 'editClipboardImage',
@@ -472,6 +488,24 @@ export const DEFAULT_SHORTCUTS = {
 	// it, which is the whole point of allowing an empty `keys`.
 	showSnoozeList: { id: 'showSnoozeList', label: 'Show Snoozed Tabs', keys: [] },
 
+	// Registered unassigned for the same reason: Tab Cleanup Suggestions is an
+	// occasional chore reached from the menu or the palette, not a chord worth
+	// claiming by default.
+	tabCleanupSuggestions: {
+		id: 'tabCleanupSuggestions',
+		label: 'Tab Cleanup Suggestions',
+		keys: [],
+	},
+
+	// Registered unassigned: which chord the Delegation Graph gets is a product
+	// decision that has not been made. Listing it here lets a user bind one in
+	// Settings -> Shortcuts, and the menu and the palette then show it.
+	openDelegationGraph: {
+		id: 'openDelegationGraph',
+		label: 'Delegation Graph',
+		keys: [],
+	},
+
 	// Media player. All four ship unbound: the player is a floating widget most
 	// users reach by opening a file, so claiming four default chords for it would
 	// spend keys nobody asked for. Listing them is what puts them in
@@ -503,6 +537,12 @@ export const DEFAULT_SHORTCUTS = {
 		keys: [],
 	},
 	openThemeSettings: { id: 'openThemeSettings', label: 'Open Theme Settings', keys: [] },
+
+	// Dictation into the focused text box: tap to toggle, hold to record while
+	// held. Unbound on purpose. It has to work inside every text box in the app,
+	// so any default chord would take a key away from typing somewhere; the user
+	// picks one that suits their keyboard.
+	dictate: { id: 'dictate', label: 'Dictate into Text Box', keys: [] },
 } satisfies Record<string, Shortcut>;
 
 // Non-editable shortcuts (displayed in help but not configurable)
@@ -716,6 +756,28 @@ export const TAB_SHORTCUTS = {
 	goToTab8: { id: 'goToTab8', label: 'Go to Tab 8', keys: ['Meta', '8'] },
 	goToTab9: { id: 'goToTab9', label: 'Go to Tab 9', keys: ['Meta', '9'] },
 	goToLastTab: { id: 'goToLastTab', label: 'Go to Last Tab', keys: ['Meta', '0'] },
+	/**
+	 * The two A Cappella hotkeys. They live here so the Shortcuts tab can rebind
+	 * them like any other key, but they are SYSTEM-WIDE: the main process
+	 * registers them through the global hotkey registry, so they fire from any
+	 * application rather than only inside Maestro. Nothing in the renderer's
+	 * keyboard handler matches these ids, and nothing should - a second, in-app
+	 * handler would fire alongside the global one.
+	 *
+	 * Ids, labels, and defaults all come from `shared/global-hotkeys.ts`, which is
+	 * what main reads too: a hotkey the Settings list and the registry spelled
+	 * differently would be rebindable and inert.
+	 */
+	[VOICE_CONDUCTOR_HOTKEY_ID]: {
+		id: VOICE_CONDUCTOR_HOTKEY_ID,
+		label: `${globalHotkeyLabel(VOICE_CONDUCTOR_HOTKEY_ID)} (Global)`,
+		keys: defaultGlobalHotkeyKeys(VOICE_CONDUCTOR_HOTKEY_ID),
+	},
+	[VOICE_AGENT_HOTKEY_ID]: {
+		id: VOICE_AGENT_HOTKEY_ID,
+		label: `${globalHotkeyLabel(VOICE_AGENT_HOTKEY_ID)} (Global)`,
+		keys: defaultGlobalHotkeyKeys(VOICE_AGENT_HOTKEY_ID),
+	},
 } satisfies Record<string, Shortcut>;
 
 /**

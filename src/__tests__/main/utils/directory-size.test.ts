@@ -4,10 +4,15 @@
  *
  * The walk itself is a stand-in the test finishes by hand, and `Date.now` is
  * the test's clock, so "this walk took four seconds" costs no real time.
+ *
+ * `directoryBytes`, the plain byte total Local Models reports disk with, runs
+ * against a real temp directory: what is being tested is how the walk treats
+ * the filesystem, so mocking `fs` would test the mock.
  */
 
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'fs';
+import fsp from 'fs/promises';
 import os from 'os';
 import path from 'path';
 
@@ -54,6 +59,7 @@ vi.mock('worker_threads', async () => {
 
 import {
 	createDirectorySizeReader,
+	directoryBytes,
 	DIRECTORY_SIZE_MAX_CONCURRENT_WALKS,
 } from '../../../main/utils/directory-size';
 import type {
@@ -472,5 +478,50 @@ describe('createDirectorySizeReader', () => {
 
 			await expect(answer).rejects.toThrow('worker script missing');
 		});
+	});
+});
+
+describe('directoryBytes', () => {
+	let root: string;
+
+	beforeEach(async () => {
+		root = await fsp.mkdtemp(path.join(os.tmpdir(), 'maestro-dirsize-'));
+	});
+
+	afterEach(async () => {
+		await fsp.rm(root, { recursive: true, force: true });
+	});
+
+	it('sums every file, nested directories included', async () => {
+		await fsp.writeFile(path.join(root, 'a.bin'), Buffer.alloc(100));
+		await fsp.mkdir(path.join(root, 'nested', 'deeper'), { recursive: true });
+		await fsp.writeFile(path.join(root, 'nested', 'b.bin'), Buffer.alloc(250));
+		await fsp.writeFile(path.join(root, 'nested', 'deeper', 'c.bin'), Buffer.alloc(7));
+
+		expect(await directoryBytes(root)).toBe(357);
+	});
+
+	it('reads a missing directory as zero', async () => {
+		expect(await directoryBytes(path.join(root, 'never-installed'))).toBe(0);
+	});
+
+	it('reads a path that is a file, not a directory, as zero', async () => {
+		const file = path.join(root, 'plain.txt');
+		await fsp.writeFile(file, 'hello');
+		expect(await directoryBytes(file)).toBe(0);
+	});
+
+	it.skipIf(process.platform === 'win32')('does not follow symbolic links', async () => {
+		const outside = await fsp.mkdtemp(path.join(os.tmpdir(), 'maestro-dirsize-outside-'));
+		try {
+			await fsp.writeFile(path.join(outside, 'big.bin'), Buffer.alloc(10_000));
+			await fsp.writeFile(path.join(root, 'own.bin'), Buffer.alloc(10));
+			await fsp.symlink(path.join(outside, 'big.bin'), path.join(root, 'link.bin'));
+			await fsp.symlink(outside, path.join(root, 'linked-dir'));
+
+			expect(await directoryBytes(root)).toBe(10);
+		} finally {
+			await fsp.rm(outside, { recursive: true, force: true });
+		}
 	});
 });

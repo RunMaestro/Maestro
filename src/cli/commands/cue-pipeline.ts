@@ -8,6 +8,7 @@
 // save. Surface to the user via documentation; we don't gate here.
 
 import * as fs from 'fs';
+import { ExitCode, exitWith } from '../exit-codes';
 import {
 	renamePipelineOnDisk,
 	type RenamePipelineResult,
@@ -64,7 +65,7 @@ function reportError(message: string, options: CommonOptions): never {
 	} else {
 		console.error(`Error: ${message}`);
 	}
-	process.exit(1);
+	exitWith(ExitCode.GeneralError);
 }
 
 /**

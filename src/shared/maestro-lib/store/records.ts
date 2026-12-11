@@ -78,6 +78,8 @@ export interface AITabRecord extends UnknownFields {
 	consultOrigin?: { sourceSessionId: string; sourceTabId: string };
 	customModel?: string;
 	customEffort?: string;
+	/** Explicit harness pin. Absent follows the agent default; unknown ids survive reads. */
+	tabProvider?: string;
 	/** Composer chips: what a turn sent from this tab saves, shows, and allows. */
 	saveToHistory?: boolean;
 	showThinking?: string;
@@ -117,6 +119,9 @@ export interface AgentRecord extends UnknownFields {
 	peerAgents?: import('../../types').PeerAgent[];
 	groupPeerAccess?: import('../../types').PeerAccess;
 	worktreePeerAccess?: import('../../types').PeerAccess;
+	allPeerAccess?: import('../../types').PeerAccess;
+	leadPeerAccess?: import('../../types').PeerAccess;
+	subLeadPeerAccess?: import('../../types').PeerAccess;
 	id: string;
 	name: string;
 	/** Provider id (`claude-code`, `codex`, ...). Kept as a string on purpose. */
@@ -170,6 +175,8 @@ export interface GroupRecord extends UnknownFields {
 	collapsed?: boolean;
 	/** Parked out of the Left Bar; absent on a visible group. */
 	hidden?: boolean;
+	/** The Group Lead's agent id (`src/shared/groupLead.ts`); absent when the group has none. */
+	leadAgentId?: string;
 }
 
 /** `maestro-sessions.json`. */

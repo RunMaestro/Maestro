@@ -48,7 +48,7 @@ import { captureException } from '../../utils/sentry';
 import { compactSessionToolOutputs } from '../../../shared/toolOutput';
 import {
 	compactRemoteSessionPairForWire,
-	trimPersistedLogs,
+	trimPersistedTabLogs,
 } from '../../../shared/deferredSessionContent';
 import { closedTabHistoryContext, projectClosedTabHistory } from '../../../shared/closedTabHistory';
 import { persistClientSessionView } from '../../utils/activeSessionPersistence';
@@ -90,7 +90,8 @@ const MAX_PERSISTED_PREVIEW_CONTENT = 256 * 1024;
  * Prepare a session for persistence by:
  * 1. Filtering out tabs with active wizard state (incomplete wizards should not persist)
  * 2. Truncating logs in each AI tab to MAX_PERSISTED_SESSION_LOGS entries (tool
- *    and thinking rows go first, see trimPersistedLogs)
+ *    and thinking rows go first, see trimPersistedLogs), retaining document chat
+ *    history in full
  * 3. Resetting runtime-only state (busy state, thinking time, etc.)
  * 4. Excluding runtime-only fields (closedTabHistory, agentError, etc.)
  * 5. Reducing the closed-tab stack (`unifiedClosedTabHistory`) to its stored
@@ -160,13 +161,16 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 		tabsToProcess = [];
 	}
 
-	// Truncate logs and reset runtime state in each tab
+	// Document chat history is read directly from this saved transcript on reopen.
+	// Keep it in full; the ordinary tab log budget must not discard its earlier turns.
+	// Reset runtime state in every tab.
 	const truncatedTabs = tabsToProcess.map((tab) => ({
 		...tab,
-		logs: trimPersistedLogs(tab.logs),
+		logs: trimPersistedTabLogs(tab, tab.logs),
 		// Reset runtime-only tab state - processes don't survive app restart
 		state: 'idle' as const,
 		thinkingStartTime: undefined,
+		translatingFrom: undefined,
 		// Keep the paused tab's limit-pause error so it round-trips a restart;
 		// every other tab error is transient and stripped. Gate on the paused tab
 		// id so a stale limit error on a non-paused tab can't revive error UI.
@@ -251,7 +255,7 @@ export const prepareSessionForPersistence = (session: Session): Session => {
 					...entry,
 					tab: {
 						...entry.tab,
-						logs: trimPersistedLogs(entry.tab.logs),
+						logs: trimPersistedTabLogs(entry.tab, entry.tab.logs),
 						state: 'idle' as const,
 						thinkingStartTime: undefined,
 						agentError: undefined,

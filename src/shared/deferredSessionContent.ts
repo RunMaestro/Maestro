@@ -45,6 +45,19 @@ export function trimPersistedLogs<T extends { source?: string }>(
 	return logs.filter((_, i) => !dropped.has(i));
 }
 
+/**
+ * Cut one AI tab's transcript for storage with {@link trimPersistedLogs}. A
+ * document chat (`documentOrigin`) keeps its whole transcript: reopening the
+ * chat reads its history from this saved copy, so the ordinary tab budget must
+ * not discard its earlier turns.
+ */
+export function trimPersistedTabLogs<T extends { source?: string }>(
+	tab: { documentOrigin?: unknown },
+	logs: T[]
+): T[] {
+	return tab.documentOrigin ? logs : trimPersistedLogs(logs);
+}
+
 /** Newest composer commands kept per agent (`Session.aiCommandHistory`). */
 export const MAX_PERSISTED_AI_COMMAND_HISTORY = 50;
 

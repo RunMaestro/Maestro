@@ -327,7 +327,7 @@ function CueSafetyTabInner({
 			return {
 				value: item.value,
 				label: item.label,
-				icon: isLocked ? <Lock className="w-3 h-3" /> : undefined,
+				icon: isLocked ? Lock : undefined,
 				title: isLocked
 					? `Capped by organization policy (max preset: ${enterpriseMaxPreset})`
 					: undefined,

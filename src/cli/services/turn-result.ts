@@ -51,6 +51,8 @@ export interface CliTurnInput {
 	resultMessageSeen: boolean;
 	agentSessionId?: string;
 	usageStats?: UsageStats;
+	/** The model the provider reported the turn ran on (`TurnCapture.servedModel`). */
+	servedModel?: string;
 	/**
 	 * A clean exit that captured nothing is a failure. Claude's CLI path has
 	 * always behaved this way (`code === 0 && finalResult`); the generic
@@ -162,7 +164,11 @@ export function resolveCliTurnResult(rawInput: CliTurnInput): AgentResult {
 	// A `close` event with no signal gives `null` in Node but is easy to hand in as
 	// `undefined`; both mean "exited on its own".
 	const input = { ...rawInput, signal: rawInput.signal ?? null };
-	const carried = { agentSessionId: input.agentSessionId, usageStats: input.usageStats };
+	const carried = {
+		agentSessionId: input.agentSessionId,
+		usageStats: input.usageStats,
+		...(input.servedModel ? { servedModel: input.servedModel } : {}),
+	};
 
 	const resolved = resolveTurnOutcome(
 		{

@@ -8,7 +8,8 @@
  * per app, and the windows and sites seen (read on demand). The raw events of
  * a window are one click away in the Events tab.
  *
- * Digests are agent output summarizing screen content: they render as a
+ * Digests are model output (a local model or an agent) summarizing screen
+ * content: they render as a
  * document (no raw HTML), titles and sentences as plain text, and URLs are
  * shown as hosts, never linked.
  *
@@ -317,7 +318,8 @@ export function StoryPanel({
 				>
 					<Sparkles className="w-3.5 h-3.5 flex-shrink-0" style={{ color: theme.colors.accent }} />
 					<span className="flex-1">
-						Summaries are off. Turn on digests and an agent writes what each 15 minutes was about.
+						Summaries are off. Turn on digests and a local model or an agent writes what each 15
+						minutes was about.
 					</span>
 					<button
 						type="button"

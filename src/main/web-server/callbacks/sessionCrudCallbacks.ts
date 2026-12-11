@@ -1,4 +1,4 @@
-import type { TranslationReport } from '../../../shared/maestro-lib/translation/types';
+import type { TabConfigResult } from '../../../shared/desktopTabs';
 import { randomUUID } from 'crypto';
 import { AGENT_CREATION_REPLY_MS } from '../../../shared/agentConstants';
 import { ipcMain } from 'electron';
@@ -303,7 +303,7 @@ export function registerSessionCrudCallbacks(
 
 				const handleResponse = (
 					_event: Electron.IpcMainEvent,
-					result: TranslationReport | undefined
+					result: TabConfigResult | undefined
 				) => {
 					if (resolved) return;
 					resolved = true;
@@ -313,6 +313,7 @@ export function registerSessionCrudCallbacks(
 						error: result?.error,
 						plan: result?.plan,
 						result: result?.result,
+						tab: result?.tab,
 					});
 				};
 

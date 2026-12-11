@@ -182,6 +182,7 @@ describe('turn records', () => {
 				text: 'Fixed the login bug in the session handler. Tests pass.',
 				turnModel: 'opus',
 				turnEffort: 'high',
+				turnProvider: 'claude-code',
 				// The turn's end, as every host stamps it (R36), with its time.
 				turnEnded: true,
 				turnEndedAt: 1_700_000_004_200,
@@ -1084,4 +1085,11 @@ describe('turn records', () => {
 			expect(fs.existsSync(paths.historyDir)).toBe(false);
 		});
 	});
+});
+
+it('stamps the transcript with the assembled turn provider', () => {
+	const recorded = turn();
+	recorded.assembled.settings.provider = 'codex';
+	const entries = buildTurnTranscript(recorded, context());
+	expect(entries.find((entry) => entry.source === 'stdout')?.turnProvider).toBe('codex');
 });

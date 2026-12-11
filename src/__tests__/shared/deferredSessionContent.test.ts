@@ -6,6 +6,7 @@ import {
 	mergeDeferredItems,
 	mergeDeferredLogs,
 	trimPersistedLogs,
+	trimPersistedTabLogs,
 } from '../../shared/deferredSessionContent';
 import { mergeSessionPersistenceChanges } from '../../shared/sessionPersistenceMerge';
 
@@ -114,6 +115,21 @@ describe('trimPersistedLogs', () => {
 		expect(trimmed).toHaveLength(MAX_PERSISTED_SESSION_LOGS);
 		expect(ids(trimmed.slice(0, 20))).toEqual(ids(conversation));
 		expect(ids(trimmed.slice(20))).toEqual(ids(activity.slice(20)));
+	});
+});
+
+describe('trimPersistedTabLogs', () => {
+	const row = (id: string, source: string) => ({ id, source });
+	const logs = Array.from({ length: MAX_PERSISTED_SESSION_LOGS + 5 }, (_, i) =>
+		row(`r${i}`, i % 2 ? 'tool' : 'user')
+	);
+
+	it('caps an ordinary tab the way trimPersistedLogs does', () => {
+		expect(trimPersistedTabLogs({}, logs)).toEqual(trimPersistedLogs(logs));
+	});
+
+	it('keeps the whole transcript of a document chat', () => {
+		expect(trimPersistedTabLogs({ documentOrigin: { path: '/docs/plan.md' } }, logs)).toBe(logs);
 	});
 });
 

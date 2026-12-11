@@ -233,7 +233,7 @@ function DidYouKnowModalContent({ theme, startTipId, onClose }: DidYouKnowModalP
 		onClose();
 		// The same path as the palette and `maestro-cli open`, so a surface with its
 		// own opener (Cue, a Settings tab, the Usage Dashboard) opens as it does there.
-		const result = openUiSurface(surface.id);
+		const result = openUiSurface({ surface: surface.id });
 		if (!result.ok) {
 			notifyToast({
 				color: 'yellow',

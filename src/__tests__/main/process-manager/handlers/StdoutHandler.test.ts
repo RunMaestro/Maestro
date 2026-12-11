@@ -1433,6 +1433,33 @@ describe('StdoutHandler', () => {
 		});
 	});
 
+	describe('served model', () => {
+		it('emits the model the provider names at init, and nothing when it names none', () => {
+			const { handler, emitter, sessionId } = createTestContext({
+				isStreamJsonMode: true,
+				toolType: 'claude-code',
+				outputParser: new ClaudeOutputParser(),
+			});
+			const servedSpy = vi.fn();
+			emitter.on('served-model', servedSpy);
+
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'claude-session',
+				model: 'claude-opus-5',
+			});
+			sendJsonLine(handler, sessionId, {
+				type: 'system',
+				subtype: 'init',
+				session_id: 'claude-session',
+			});
+
+			expect(servedSpy).toHaveBeenCalledTimes(1);
+			expect(servedSpy).toHaveBeenCalledWith(sessionId, 'claude-opus-5');
+		});
+	});
+
 	describe('chat steering verdicts (maestro-p stdout)', () => {
 		function claudeContext() {
 			const ctx = createTestContext({

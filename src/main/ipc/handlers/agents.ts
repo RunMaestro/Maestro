@@ -62,6 +62,7 @@ import { shellEscapeRemotePath } from '../../utils/shell-escape';
 import {
 	discoverAgentModels,
 	discoverModelsRemote,
+	readRemoteGrokModelsCache,
 	SSH_MODEL_TIMEOUT_MS,
 } from '../../agents/model-discovery';
 import { SshRemoteConfig } from '../../../shared/types';
@@ -71,7 +72,7 @@ import type {
 	AgentDiscoveryResult,
 	AgentDiscoverySelection,
 } from '../../../shared/types';
-import type { ModelDiscoveryContext } from '../../agents/detector';
+import { grokCacheOptions, type ModelDiscoveryContext } from '../../agents/detector';
 import {
 	createSshRemoteStoreAdapter,
 	resolveSshLaunchTarget,
@@ -324,12 +325,15 @@ interface DiscoveredCommand {
  * frontmatter are omitted rather than returned as empty strings, so the renderer
  * can fall back to its built-in description table.
  */
-async function readClaudeSkillDescriptions(cwd: string): Promise<Map<string, string>> {
+async function readClaudeSkillDescriptions(
+	cwd: string,
+	configDir?: string
+): Promise<Map<string, string>> {
 	const descriptions = new Map<string, string>();
 	const homeDir = os.homedir();
 	const skillDirs = [
 		path.join(cwd, '.claude', 'skills'), // project-local (wins)
-		path.join(homeDir, '.claude', 'skills'), // user-level
+		path.join(configDir || path.join(homeDir, '.claude'), 'skills'), // user-level
 	];
 
 	// Extract the YAML frontmatter block from a file so we don't pick up a
@@ -1968,8 +1972,28 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 			);
 			if (target.kind === 'unresolved') return unavailable('remote-unresolved');
 			if (target.kind === 'remote') {
-				// The old remote command has no account/cwd/env scope. Never use it for
-				// Grok, nor silently try the local detector when a remote is unavailable.
+				// Grok on a remote answers from its account's own models_cache.json,
+				// the menu a local Grok shows without a live observation, scoped to
+				// the agent's GROK_HOME so a second account lists its own models.
+				const isEffort = ['effort', 'reasoningEffort'].includes(optionKey);
+				if (request.providerId === 'grok' && (optionKey === 'model' || isEffort)) {
+					const grokHome = selection.customEnvVars?.GROK_HOME ?? provider.customEnvVars?.GROK_HOME;
+					const values = grokCacheOptions(
+						await readRemoteGrokModelsCache(target.remote, grokHome),
+						optionKey === 'model',
+						model?.trim() || undefined
+					);
+					if (!values?.length) return unavailable('discovery-unavailable');
+					const stale = !!configuredValue && !values.includes(configuredValue);
+					return {
+						status: stale ? 'configured-fallback' : 'discovered',
+						options: [...new Set([...values, ...(configuredValue ? [configuredValue] : [])])],
+						configuredValue,
+						...(stale ? { reason: 'metadata-unavailable' as const } : {}),
+					};
+				}
+				// Every other remote command has no account/cwd/env scope, and the
+				// local detector is never a stand-in for a remote that is unavailable.
 				if (request.providerId === 'grok' || optionKey !== 'model') {
 					return unavailable('remote-unqualified');
 				}
@@ -2283,6 +2307,9 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					return found.commands;
 				}
 
+				// Every other SSH agent: only OpenCode, Claude Code and Codex have a remote
+				// discovery implementation. Never read local accounts for SSH.
+				if (sshRemoteId) return null;
 				const agent = await agentDetector.getAgent(agentId);
 				if (agentId === 'codex') {
 					let commandPath = agent?.available ? agent.path || agent.command : undefined;
@@ -2343,13 +2370,10 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 						customEnvVars,
 						agentConfigsStore.get('configs', {})['claude-code']?.customEnvVars
 					);
-					const names = Object.keys(agentEnv).length
-						? await probeClaudeSlashCommandsCached(
-								commandPath,
-								cwd,
-								buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}))
-							)
-						: await probeClaudeSlashCommandsCached(commandPath, cwd);
+					// Probed in the environment a turn gets (the shell vars too); the skill
+					// descriptions below read the same account's config dir.
+					const env = buildChildProcessEnv(agentEnv, false, settingsStore?.get('shellEnvVars', {}));
+					const names = await probeClaudeSlashCommandsCached(commandPath, cwd, env);
 					if (!names) return null;
 					logger.info(`Discovered ${names.length} slash commands for ${agentId}`, LOG_CONTEXT);
 					// Description enrichment is best-effort: a permission/IO
@@ -2358,7 +2382,7 @@ export function registerAgentsHandlers(deps: AgentsHandlerDependencies): void {
 					// Sentry and fall back to names-only.
 					let skillDescriptions = new Map<string, string>();
 					try {
-						skillDescriptions = await readClaudeSkillDescriptions(cwd);
+						skillDescriptions = await readClaudeSkillDescriptions(cwd, env.CLAUDE_CONFIG_DIR);
 					} catch (err) {
 						void captureException(err);
 						logger.warn(

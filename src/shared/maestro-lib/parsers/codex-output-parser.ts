@@ -34,6 +34,18 @@ import * as path from 'path';
 import * as os from 'os';
 
 /**
+ * Codex's notice when a resumed thread runs on a different model than the one
+ * that recorded it: "This session was recorded with model `X` but is resuming
+ * with `Y`. Consider switching back to `X` as it may affect Codex performance."
+ */
+const MODEL_SWITCH_NOTICE = /\bwas recorded with model\b.*\bbut is resuming with\b/is;
+
+/** Whether an item-level Codex notice only reports a deliberate model switch. */
+function isModelSwitchNotice(message: unknown): boolean {
+	return typeof message === 'string' && MODEL_SWITCH_NOTICE.test(message);
+}
+
+/**
  * Known OpenAI model context window sizes (in tokens)
  * Source: https://platform.openai.com/docs/models
  */
@@ -197,6 +209,8 @@ interface CodexRawMessage {
 	payload?: CodexPayload;
 	// Legacy format fields
 	thread_id?: string;
+	/** The thread's model, as the app-server reported it (see event-translator.ts). */
+	model?: string;
 	item?: CodexItem;
 	usage?: CodexUsage;
 	error?: string | { message?: string; type?: string };
@@ -596,6 +610,7 @@ export class CodexOutputParser implements AgentOutputParser {
 			}
 			return {
 				type: 'system',
+				...(msg.payload.model ? { servedModel: msg.payload.model } : {}),
 				raw: msg,
 			};
 		}
@@ -619,6 +634,7 @@ export class CodexOutputParser implements AgentOutputParser {
 			return {
 				type: 'init',
 				sessionId: msg.thread_id,
+				...(msg.model ? { servedModel: msg.model } : {}),
 				raw: msg,
 			};
 		}
@@ -1106,6 +1122,12 @@ export class CodexOutputParser implements AgentOutputParser {
 				// ignored config keys and under-development features. Unlike a
 				// top-level error or turn.failed, these do not fail the turn.
 				// Keep them visible independently of Thinking and out of the answer.
+				if (isModelSwitchNotice(item.message)) {
+					// Maestro changes a tab's model on purpose (the Auto model routes
+					// each turn, the composer's model pill). The user cannot act on
+					// this notice, so it stays out of the transcript.
+					return { type: 'system', raw: msg };
+				}
 				return {
 					type: 'warning',
 					text:

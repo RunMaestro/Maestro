@@ -2,11 +2,22 @@ import React, { memo, useRef, useCallback, useLayoutEffect } from 'react';
 import { AlertTriangle, Trash2 } from 'lucide-react';
 import type { Theme } from '../types';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
-import { Modal, ModalFooter } from './ui/Modal';
+import { Modal, ModalFooter, MODAL_BUTTON_SECONDARY_CLASS } from './ui/Modal';
+
+/**
+ * A third outcome beside Cancel and the confirm button. It is drawn between
+ * them and takes the focus when the dialog opens, so it is what Enter chooses:
+ * the safe choice of a dialog whose confirm button is a bulk write. Like the
+ * confirm button, it closes the dialog after it runs.
+ */
+export interface ConfirmModalAlternative {
+	label: string;
+	onSelect: () => void;
+}
 
 interface ConfirmModalProps {
 	theme: Theme;
-	message: string;
+	message: React.ReactNode;
 	onConfirm: (() => void) | null;
 	onClose: () => void;
 	title?: string;
@@ -27,10 +38,15 @@ interface ConfirmModalProps {
 	 * Defaults to false.
 	 */
 	ignoreHeldKeys?: boolean;
+	/** Detail drawn under the message across the full width: what the confirmation covers. */
+	children?: React.ReactNode;
 	/** Dialog width in pixels. Defaults to 450. */
 	width?: number;
-	/** Content shown under the message across the full width (a code block). */
-	children?: React.ReactNode;
+	/** Raise the dialog over a modal that sits above the default layer. */
+	zIndex?: number;
+	/** A third outcome, focused by default. See {@link ConfirmModalAlternative}. */
+	alternative?: ConfirmModalAlternative;
+	testId?: string;
 }
 
 export const ConfirmModal = memo(function ConfirmModal({
@@ -46,12 +62,21 @@ export const ConfirmModal = memo(function ConfirmModal({
 	cancelLabel,
 	initialFocus = 'confirm',
 	ignoreHeldKeys = false,
-	width = 450,
 	children,
+	width = 450,
+	zIndex = 10000,
+	alternative,
+	testId,
 }: ConfirmModalProps) {
 	const confirmButtonRef = useRef<HTMLButtonElement>(null);
+	const alternativeButtonRef = useRef<HTMLButtonElement>(null);
 	const cancelButtonRef = useRef<HTMLButtonElement>(null);
-	const initialFocusRef = initialFocus === 'cancel' ? cancelButtonRef : confirmButtonRef;
+	// A third outcome is focused by default; otherwise the caller's choice.
+	const initialFocusRef = alternative
+		? alternativeButtonRef
+		: initialFocus === 'cancel'
+			? cancelButtonRef
+			: confirmButtonRef;
 
 	// Modal focuses `initialFocusRef` a frame after mount. Claiming the same
 	// button in the commit leaves no gap for the layer stack's deferred focus
@@ -67,6 +92,11 @@ export const ConfirmModal = memo(function ConfirmModal({
 		onClose();
 	}, [onConfirm, onClose]);
 
+	const handleAlternative = useCallback(() => {
+		alternative?.onSelect();
+		onClose();
+	}, [alternative, onClose]);
+
 	const iconColor = destructive ? theme.colors.error : theme.colors.warning;
 
 	return (
@@ -77,8 +107,9 @@ export const ConfirmModal = memo(function ConfirmModal({
 			onClose={onClose}
 			headerIcon={headerIcon ?? <Trash2 className="w-4 h-4" style={{ color: iconColor }} />}
 			width={width}
-			zIndex={10000}
+			zIndex={zIndex}
 			initialFocusRef={initialFocusRef}
+			testId={testId}
 			footer={
 				<ModalFooter
 					theme={theme}
@@ -88,6 +119,24 @@ export const ConfirmModal = memo(function ConfirmModal({
 					confirmLabel={confirmLabel}
 					cancelLabel={cancelLabel}
 					confirmButtonRef={confirmButtonRef}
+					between={
+						alternative && (
+							<button
+								ref={alternativeButtonRef}
+								type="button"
+								onClick={handleAlternative}
+								// Enter activates the button itself. Stopping it here keeps a
+								// handler under the dialog from acting on the same key.
+								onKeyDown={(e) => {
+									if (e.key === 'Enter') e.stopPropagation();
+								}}
+								className={MODAL_BUTTON_SECONDARY_CLASS}
+								style={{ borderColor: theme.colors.accent, color: theme.colors.textMain }}
+							>
+								{alternative.label}
+							</button>
+						)
+					}
 					cancelButtonRef={cancelButtonRef}
 					ignoreHeldKeys={ignoreHeldKeys}
 				/>
@@ -100,11 +149,19 @@ export const ConfirmModal = memo(function ConfirmModal({
 				>
 					{icon ?? <AlertTriangle className="w-5 h-5" style={{ color: iconColor }} />}
 				</div>
-				<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
-					{message}
-				</p>
+				{children ? (
+					<div className="min-w-0 flex-1 space-y-3">
+						<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
+							{message}
+						</p>
+						{children}
+					</div>
+				) : (
+					<p className="leading-relaxed" style={{ color: theme.colors.textMain }}>
+						{message}
+					</p>
+				)}
 			</div>
-			{children}
 		</Modal>
 	);
 });

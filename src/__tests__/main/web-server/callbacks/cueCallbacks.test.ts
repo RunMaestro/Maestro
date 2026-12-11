@@ -92,6 +92,8 @@ describe('registerCueCallbacks security & parity regressions', () => {
 			setGetCueSubscriptionsCallback: vi.fn(),
 			setGetCueStatusCallback: vi.fn(),
 			setToggleCueSubscriptionCallback: vi.fn(),
+			setSetCueSubscriptionGateCallback: vi.fn(),
+			setSetCueSubscriptionInjectionScreenCallback: vi.fn(),
 			setGetCueActivityCallback: vi.fn(),
 			setTriggerCueSubscriptionCallback: vi.fn(),
 			setCueParityActionCallback: vi.fn((cb: CueParityActionCallback) => {

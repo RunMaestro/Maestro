@@ -16,7 +16,7 @@ function build(openRecall?: () => void, close = vi.fn()) {
 		recallShortcut: {
 			id: 'recall',
 			label: 'Recall: Search All Agents',
-			keys: ['Alt', 'Meta', 'a'],
+			keys: ['Alt', 'Meta', 'Shift', 'a'],
 		},
 	});
 }
@@ -31,7 +31,7 @@ describe('Recall palette entry', () => {
 		const close = vi.fn();
 		const entry = build(open, close).find((a) => a.id === 'recall')!;
 		expect(entry.label).toBe('Recall: Search All Agents');
-		expect(entry.shortcut?.keys).toEqual(['Alt', 'Meta', 'a']);
+		expect(entry.shortcut?.keys).toEqual(['Alt', 'Meta', 'Shift', 'a']);
 		entry.action();
 		expect(close).toHaveBeenCalledWith(false);
 		expect(open).toHaveBeenCalled();
