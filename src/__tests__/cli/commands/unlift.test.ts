@@ -110,7 +110,7 @@ describe('maestro-cli unlift', () => {
 		expect(deps.connect).toHaveBeenCalledWith('remote-1');
 		expect(deps.restoreInDesktop).toHaveBeenNthCalledWith(1, 'agent-1', {
 			tabs: [{ id: 'tab-1', agentSessionId: 'sess-1', logs: [] }],
-			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1, hostRemoteId: 'remote-1' },
 			hostCopyLeft: expect.objectContaining({
 				peer: 'build-box',
 				agentId: 'host-1',

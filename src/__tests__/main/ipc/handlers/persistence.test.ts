@@ -8028,15 +8028,16 @@ describe('persistence IPC handlers', () => {
 		});
 
 		it('keeps station updates and their baselines in both browser projections only', async () => {
+			const local = { ...baseSession, createdAt: 1 };
 			const pointer = {
-				...baseSession,
+				...local,
 				id: 'station-row',
 				name: 'Station before',
 				liftedTo: { peer: 'station', agentId: 'host-agent', at: 1, stationRemoteId: 'ssh-1' },
 			};
 			const stationUpdate = { ...pointer, name: 'Station after' };
-			const localUpdate = { ...baseSession, name: 'Local after' };
-			mockSessionsStore.get.mockReturnValue([baseSession, pointer]);
+			const localUpdate = { ...local, name: 'Local after' };
+			mockSessionsStore.get.mockReturnValue([local, pointer]);
 			await handlers.get('sessions:setMany')!({}, [stationUpdate, localUpdate]);
 
 			expect(broadcastBridgeEvent).toHaveBeenCalledWith(
@@ -8046,7 +8047,7 @@ describe('persistence IPC handlers', () => {
 						added: [],
 						removedIds: [],
 						updated: [expect.objectContaining(localUpdate), expect.objectContaining(stationUpdate)],
-						baselines: [expect.objectContaining(baseSession), expect.objectContaining(pointer)],
+						baselines: [expect.objectContaining(local), expect.objectContaining(pointer)],
 					},
 				],
 				[
@@ -8072,7 +8073,7 @@ describe('persistence IPC handlers', () => {
 						added: [],
 						removedIds: [],
 						updated: [expect.objectContaining(localUpdate)],
-						baselines: [expect.objectContaining(baseSession)],
+						baselines: [expect.objectContaining(local)],
 					},
 				],
 				undefined,

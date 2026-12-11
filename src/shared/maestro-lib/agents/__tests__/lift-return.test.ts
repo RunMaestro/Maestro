@@ -29,11 +29,10 @@ const fail = (code: string, message = 'nope') => ({
 
 const log = (id: string, timestamp = 1) => ({ id, timestamp, source: 'user', text: id });
 const NOW = 5_000;
+const confirmedOwner = { peer: 'build-box', agentId: 'host-1', at: 1, hostRemoteId: 'remote-1' };
 /** The marker a restore writes for the host copy still to remove. */
 const copyLeft = (fetched: boolean, carried?: string[]) => ({
-	peer: 'build-box',
-	agentId: 'host-1',
-	at: 1,
+	...confirmedOwner,
 	fetched,
 	returnedAt: NOW,
 	...(carried ? { carried } : {}),
@@ -426,7 +425,7 @@ describe('runReturnFromHost', () => {
 			],
 			activeTabId: 'tab-new',
 			// Recorded until the removal below is confirmed (harmless once the copy is gone).
-			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			leftOnHost: confirmedOwner,
 			hostCopyLeft: copyLeft(true),
 		});
 		expect(d.client.agents.remove).toHaveBeenCalledWith('host-1');
@@ -995,7 +994,7 @@ describe('runReturnFromHost', () => {
 		// Recorded until the removal is confirmed, so a later Move to Host replaces it (T5 review).
 		expect(d.restore).toHaveBeenCalledWith(
 			'agent-1',
-			expect.objectContaining({ leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 } })
+			expect.objectContaining({ leftOnHost: confirmedOwner })
 		);
 		expect(result.hostCopyRemoved).toBe(false);
 		expect(result.notices?.[0]).toMatch(/could not be removed: socket closed/);
@@ -1014,7 +1013,7 @@ describe('runReturnFromHost', () => {
 		expect(d.restore).toHaveBeenCalledWith('agent-1', {
 			tabs: [],
 			hostCopyLeft: copyLeft(false),
-			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			leftOnHost: confirmedOwner,
 		});
 		expect(result.hostCopyRemoved).toBe(false);
 		// A command run on this machine: `peer:agent` reaches a headless host too.
@@ -1039,7 +1038,7 @@ describe('runReturnFromHost', () => {
 		expect(d.restore).toHaveBeenCalledWith('agent-1', {
 			tabs: [],
 			hostCopyLeft: copyLeft(false),
-			leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 },
+			leftOnHost: confirmedOwner,
 		});
 		expect(result.hostCopyRemoved).toBe(false);
 	});
@@ -1075,10 +1074,16 @@ describe('runReturnFromHost', () => {
 			});
 			expect(home.executionQueue).toHaveLength(1);
 
+			d.value.readRemotes = () =>
+				[
+					{ id: 'remote-1', name: 'renamed-build-box' },
+					{ id: 'remote-2', name: 'build-box' },
+				] as SshRemoteConfig[];
 			// The next launch: the copy is read again, the message that came home is not held or
 			// carried a second time, and the copy is removed.
 			client.turns.queue.setPaused.mockClear();
 			const result = await runReturnFromHost('agent-1', {}, d.value);
+			expect(d.connect).toHaveBeenNthCalledWith(2, 'remote-1', 'build-box');
 			expect(client.turns.queue.setPaused).not.toHaveBeenCalled();
 			expect(client.agents.remove).toHaveBeenLastCalledWith('host-1');
 			expect(result.hostCopyRemoved).toBe(true);
@@ -1176,7 +1181,7 @@ describe('runReturnFromHost', () => {
 				keep: true,
 			});
 			// The copy is still on the host: the smaller retry marker keeps its pointer (#2199).
-			const copyOnHost = { peer: 'build-box', agentId: 'host-1', at: 1 };
+			const copyOnHost = confirmedOwner;
 			expect(home.leftOnHost).toEqual(copyOnHost);
 			// The offline return has nothing to do for it.
 			await expect(runReturnFromHost('agent-1', { offline: true }, d.value)).rejects.toThrow(
@@ -1204,7 +1209,7 @@ describe('runReturnFromHost', () => {
 				...hostedAgent(),
 				liftedTo: undefined,
 				hostCopyLeft: { ...copyLeft(true, ['q1']), keep: true },
-				leftOnHost: { peer: 'build-box', agentId: 'host-1', at: 1 },
+				leftOnHost: confirmedOwner,
 			};
 			const client = hostClient({ agent: fail('not-found') });
 			const d = stored(home as AgentRecord, client);
@@ -1231,6 +1236,24 @@ describe('runReturnFromHost', () => {
 			expect(client.agents.remove).not.toHaveBeenCalled();
 			expect(client.turns.queue.remove).toHaveBeenCalledWith('host-1', 'q1');
 			expect(d.store.get('agent-1')?.hostCopyLeft).toBeUndefined();
+		});
+
+		it('binds a legacy kept-copy marker when cleaning up its queue must be retried', async () => {
+			const home: AgentRecord = {
+				...hostedAgent(),
+				liftedTo: undefined,
+				hostCopyLeft: { ...copyLeft(true, ['q1']), hostRemoteId: undefined, keep: true },
+			};
+			const held = { itemId: 'q1', tabId: 'tab-1', queuedAt: 10, text: 'first', paused: true };
+			const client = hostClient({ queue: ok([held]) });
+			client.turns.queue.remove.mockResolvedValueOnce(fail('timeout'));
+			const d = stored(home, client);
+			await runReturnFromHost('agent-1', {}, d.value);
+			expect(d.store.get('agent-1')?.hostCopyLeft).toMatchObject({
+				hostRemoteId: 'remote-1',
+				keep: true,
+				carried: ['q1'],
+			});
 		});
 
 		it('a copy left behind that runs a turn is waited out, never removed mid-turn', async () => {
@@ -1525,11 +1548,7 @@ describe('runReturnFromHost', () => {
 			const d = storedDeps(client);
 			await runReturnFromHost('agent-1', {}, d.value);
 			expect(client.agents.remove).not.toHaveBeenCalled();
-			expect(d.store.get('agent-1')?.leftOnHost).toEqual({
-				peer: 'build-box',
-				agentId: 'host-1',
-				at: 1,
-			});
+			expect(d.store.get('agent-1')?.leftOnHost).toEqual(confirmedOwner);
 		});
 
 		it('a late message the window could not save stays held on the host, and the copy stays', async () => {

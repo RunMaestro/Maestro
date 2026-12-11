@@ -29,7 +29,7 @@ import {
 	type RouteCandidate,
 } from '../../shared/quickChatRouting';
 import { resolveSessionProjectPath } from '../components/AgentSessionsBrowser/utils/sessionProjectPath';
-import { useSessionStore, updateSessionWith } from '../stores/sessionStore';
+import { selectSessionById, useSessionStore, updateSessionWith } from '../stores/sessionStore';
 import { useSettingsStore } from '../stores/settingsStore';
 import type { AITab, Session } from '../types';
 import { logger } from '../utils/logger';
@@ -38,6 +38,7 @@ import { buildSharedHistoryContext } from '../utils/sessionHelpers';
 import { createTab, isSessionIdLabel } from '../utils/tabHelpers';
 import {
 	focusHostTab,
+	hostTabKey,
 	hostedTargetOf,
 	reopenHostedClosedTab,
 	type HostedTarget,
@@ -406,7 +407,7 @@ async function findHostedClosedTab(
 	expectedNativeSessionBinding: NativeSessionBinding | undefined,
 	requireUnboundMatch: boolean
 ): Promise<string | undefined | null> {
-	const tabs = await readMirrorClosedTabs(host.address ?? host.peerId, host.agentId);
+	const tabs = await readMirrorClosedTabs(host.tabPeer || host.peerId, host.agentId);
 	if (tabs === null) return null;
 	return tabs.find(
 		(entry) =>
@@ -448,6 +449,13 @@ interface HostedHistoryTab {
 	nativeSessionBinding?: NativeSessionBinding;
 }
 
+interface HostedHistoryReopen {
+	tabId?: string;
+	error?: string;
+}
+
+const pendingHistoryReopens = new Map<string, Promise<HostedHistoryReopen>>();
+
 /** Focus an open or retained History conversation on its owning host. */
 export async function openHostedHistoryConversation(
 	session: Session,
@@ -456,6 +464,13 @@ export async function openHostedHistoryConversation(
 ): Promise<boolean | { error: string }> {
 	const host = hostedTargetOf(session);
 	if (!host?.agent || !isCurrent()) return false;
+	const owner = hostTabKey(host, '');
+	const currentOwner = () => {
+		if (!isCurrent()) return undefined;
+		const currentSession = selectSessionById(session.id)(useSessionStore.getState());
+		const currentHost = hostedTargetOf(currentSession);
+		return currentHost && hostTabKey(currentHost, '') === owner ? currentSession : undefined;
+	};
 	const { agentSessionId, nativeSessionBinding } = conversation;
 	const scoped = requiresNativeOwnership(session.toolType, nativeSessionBinding);
 	if (
@@ -472,27 +487,44 @@ export async function openHostedHistoryConversation(
 			? matchesNativeSessionBinding(tab.nativeSessionBinding, nativeSessionBinding)
 			: tab.nativeSessionBinding === undefined);
 	let tabId = host.agent.aiTabs?.find(matches)?.id;
-	let error: string | undefined;
-	const onRefused = (message: string) => {
-		error = message;
-	};
 	if (!tabId) {
-		const closedTabId = await findHostedClosedTab(host, agentSessionId, nativeSessionBinding, true);
-		if (!isCurrent()) return false;
-		if (closedTabId === null)
-			return { error: 'Could not read the host’s retained tabs. Try again.' };
-		if (!closedTabId)
-			return { error: 'The host has no matching retained tab for this History entry.' };
-		const reopened = await reopenHostedConversationTab(
-			session,
-			closedTabId,
-			nativeSessionBinding,
-			onRefused
-		);
-		tabId = reopened?.tabId;
+		const key = canonicalJson({ rowId: session.id, owner, agentSessionId, nativeSessionBinding });
+		let pending = pendingHistoryReopens.get(key);
+		if (!pending) {
+			const closedTabId = await findHostedClosedTab(
+				host,
+				agentSessionId,
+				nativeSessionBinding,
+				true
+			);
+			const currentSession = currentOwner();
+			if (!currentSession) return false;
+			pending = pendingHistoryReopens.get(key);
+			if (!pending) {
+				if (closedTabId === null)
+					return { error: 'Could not read the host’s retained tabs. Try again.' };
+				if (!closedTabId)
+					return { error: 'The host has no matching retained tab for this History entry.' };
+				let error: string | undefined;
+				pending = reopenHostedConversationTab(
+					currentSession,
+					closedTabId,
+					nativeSessionBinding,
+					(message) => {
+						error = message;
+					}
+				)
+					.then((reopened) => ({ tabId: reopened?.tabId, error }))
+					.finally(() => pendingHistoryReopens.delete(key));
+				pendingHistoryReopens.set(key, pending);
+			}
+		}
+		const reopened = await pending;
+		if (!currentOwner()) return false;
+		if (!reopened.tabId) return reopened.error ? { error: reopened.error } : false;
+		tabId = reopened.tabId;
 	}
-	if (!isCurrent()) return false;
-	if (!tabId) return error ? { error } : false;
+	if (!currentOwner()) return false;
 	focusHostTab(session.id, tabId);
 	return true;
 }

@@ -6458,7 +6458,9 @@ describe('useRemoteIntegration', () => {
 				if (mode === 'hosted') expect(answered.tabId).toBe('tab-2');
 				const hostReopens = act$.mock.calls.filter(([, , action]) => action?.kind === 'reopen-tab');
 				expect(hostReopens).toEqual(
-					mode === 'hosted' ? [['box', 'h1', { kind: 'reopen-tab', tabId: 'tab-2' }]] : []
+					mode === 'hosted'
+						? [[{ remoteId: 'r1' }, 'h1', { kind: 'reopen-tab', tabId: 'tab-2' }]]
+						: []
 				);
 				act$.mockReset();
 			}

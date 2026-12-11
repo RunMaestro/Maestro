@@ -11,6 +11,7 @@ import {
 	mirrorHistorySource,
 	type HistorySourceQuery,
 } from '../../../../renderer/components/History/historySource';
+import { openHostedHistoryConversation } from '../../../../renderer/services/quickChatRouter';
 import { usePeerMirrorStore } from '../../../../renderer/stores/peerMirrorStore';
 import { useSessionStore } from '../../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
@@ -272,6 +273,7 @@ describe('historySource', () => {
 
 		it.each([
 			'matching',
+			'owner-renamed',
 			'mismatched',
 			'missing',
 			'evicted',
@@ -292,7 +294,12 @@ describe('historySource', () => {
 			const station = createMockSession({
 				id: 'station-row',
 				toolType: 'grok',
-				liftedTo: { peer: 'build', agentId, at: 1, stationRemoteId: remoteId },
+				liftedTo: {
+					peer: 'build',
+					agentId,
+					at: 1,
+					...(kind === 'owner-renamed' ? {} : { stationRemoteId: remoteId }),
+				},
 				unifiedClosedTabHistory: [
 					{
 						type: 'ai',
@@ -324,6 +331,7 @@ describe('historySource', () => {
 			};
 			const listed = {
 				matching: [retained],
+				'owner-renamed': [retained],
 				mismatched: [
 					{
 						...retained,
@@ -342,7 +350,7 @@ describe('historySource', () => {
 						? { ok: false, error: 'The host could not read its archive.' }
 						: { ok: true, result: { kind: 'closed-tabs', closedTabs: listed } }
 				);
-			if (kind === 'matching') {
+			if (kind === 'matching' || kind === 'owner-renamed') {
 				act.mockResolvedValueOnce({
 					ok: true,
 					result: { kind: 'reopen-tab', tabId: 'reopened-tab' },
@@ -352,6 +360,25 @@ describe('historySource', () => {
 				act.mockResolvedValueOnce({ ok: false, error: 'No closed tab with id closed-on-host' });
 			}
 			federation.act = act;
+			const entry = { agentSessionId: 'past-session', nativeSessionBinding };
+			if (kind === 'owner-renamed') {
+				const reopen = openHostedHistoryConversation(station, entry, () => true);
+				useSessionStore.getState().updateSession(station.id, {
+					liftedTo: { peer: 'renamed', agentId, at: 1, hostRemoteId: remoteId },
+				});
+				usePeerMirrorStore.getState().hydrate([
+					{ ...peer, remoteId: 'replacement-remote', connection: 'connected' },
+					{ ...peer, peerId: 'renamed', connection: 'connected' },
+				]);
+				await expect(reopen).resolves.toBe(true);
+				expect(act).toHaveBeenNthCalledWith(1, { remoteId }, agentId, { kind: 'closed-tabs' });
+				expect(act).toHaveBeenNthCalledWith(2, { remoteId }, agentId, {
+					kind: 'reopen-tab',
+					tabId: 'closed-on-host',
+					expectedNativeSessionBinding: nativeSessionBinding,
+				});
+				return;
+			}
 			const source = mirrorHistorySource('build', agentId, { remoteId });
 			const reopened = await source.reopenHostedEntry?.({
 				id: 'history-past',

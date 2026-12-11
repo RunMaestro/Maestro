@@ -9,7 +9,10 @@
 import { act } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { startHostedAgentSync } from '../../../renderer/services/hostedAgentSync';
-import { useFederationStationStore } from '../../../renderer/services/federationStations';
+import {
+	startFederationStationSync,
+	useFederationStationStore,
+} from '../../../renderer/services/federationStations';
 import {
 	HOST_TAB_EDIT_ECHO_MS,
 	pruneHostedTabBooks,
@@ -65,6 +68,7 @@ const tabOf = () => useSessionStore.getState().sessions[0].aiTabs[0];
 
 describe('a tab edited here is drawn once in every mode (L36)', () => {
 	let stop: () => void = () => {};
+	let stopStations: () => void = () => {};
 	let names: Array<string | null | undefined>;
 	let stars: Array<boolean | undefined>;
 	let writes: number;
@@ -107,6 +111,7 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 
 	afterEach(() => {
 		unsubscribe();
+		stopStations();
 		stop();
 		pruneHostedTabBooks([]);
 		vi.useRealTimers();
@@ -150,6 +155,8 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 	it('keeps a pending name edit on a reused station row through link, peer rename and unlink', async () => {
 		vi.useFakeTimers();
 		await setUp('hosted');
+		useSessionStore.setState({ sessionsLoaded: true, sessionsReadOk: true });
+		stopStations = startFederationStationSync();
 		let answer!: (value: unknown) => void;
 		act$.mockImplementationOnce(() => new Promise((resolve) => (answer = resolve)));
 		updateAiTab('row', 't1', (tab) => ({ ...tab, name: 'Named' }));
@@ -157,6 +164,8 @@ describe('a tab edited here is drawn once in every mode (L36)', () => {
 		useFederationStationStore.setState({
 			links: [{ remoteId: 'r1', peerId: 'box', name: 'Box', linked: true }],
 		});
+		await flush();
+		expect(useSessionStore.getState().sessions[0].liftedTo?.hostRemoteId).toBe('r1');
 		const { box } = usePeerMirrorStore.getState().peers;
 		const renamed = { ...box, peerId: 'new-box' };
 		const replacement = {

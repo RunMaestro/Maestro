@@ -472,6 +472,48 @@ describe('New Tab while the link is down (R15)', () => {
 		}
 	});
 
+	it.each(['before', 'during'])(
+		'settles an uncertain close when the tab was listed %s the request',
+		async (listing) => {
+			pruneHostedTabBooks([]);
+			const session = seed('hosted');
+			hydrateHost(['t1'], 'lost');
+			const tabId = (await openHostedTabOrHere(session))!;
+			const creation = Promise.withResolvers<unknown>();
+			const close = Promise.withResolvers<unknown>();
+			act$.mockImplementation((_peer, _agent, action) =>
+				action.kind === 'new-tab' ? creation.promise : close.promise
+			);
+			hydrateHost(['t1'], 'connected');
+			createPendingHostTabs(current());
+			const before = current();
+			useSessionStore.setState({ sessions: [closeTab(before, tabId)!.session] });
+			closeHostedTab(before, tabId);
+			if (listing === 'before') hydrateHost(['t1', tabId], 'connected');
+			creation.resolve({ ok: true, result: { kind: 'new-tab', tabId } });
+			await flush();
+			if (listing === 'during') {
+				hydrateHost(['t1', tabId], 'connected');
+				pruneHostedTabBooks([current()]);
+			}
+			expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
+
+			hydrateHost(['t1'], 'lost');
+			pruneHostedTabBooks([current()]);
+			expect(__hostedTabBookSizesForTests().closesOwed).toBe(1);
+			hydrateHost(['t1'], 'connected');
+			pruneHostedTabBooks([current()]);
+			expect(__hostedTabBookSizesForTests().closesOwed).toBe(0);
+
+			// A later reopen on the host uses the same tab ID.
+			hydrateHost(['t1', tabId], 'connected');
+			close.resolve({ ok: false, code: 'timeout', error: 'The close reply was lost.' });
+			await flush();
+			expect(__hostedTabBookSizesForTests().closesOwed).toBe(0);
+			expect(closingHostTabIds(hostedTargetOf(current())!).has(tabId)).toBe(false);
+		}
+	);
+
 	it.each(['host reports deletion', 'local row is removed'] as const)(
 		'forgets a close owed to a host tab when the %s',
 		async (gone) => {

@@ -462,7 +462,7 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 	it('Stop with the host connected still goes to the host', async () => {
 		act$.mockResolvedValue({ ok: true, result: { kind: 'interrupt' } });
 		await interruptTurn('row', { tabId: 't1' });
-		expect(act$).toHaveBeenCalledWith('box', 'h1', { kind: 'interrupt', tabId: 't1' });
+		expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', { kind: 'interrupt', tabId: 't1' });
 		expect(toastMock).not.toHaveBeenCalled();
 	});
 
@@ -487,7 +487,7 @@ describe('a turn cut by a lost link (Agent Resilience off: the cut draws its not
 		// Stop goes to the host, as for any running hosted turn: nothing ends here.
 		act$.mockResolvedValue({ ok: true, result: { kind: 'interrupt' } });
 		await interruptTurn('row', { tabId: 't1' });
-		expect(act$).toHaveBeenCalledWith('box', 'h1', { kind: 'interrupt', tabId: 't1' });
+		expect(act$).toHaveBeenCalledWith({ remoteId: 'r1' }, 'h1', { kind: 'interrupt', tabId: 't1' });
 		expect(toastMock).not.toHaveBeenCalled();
 
 		// The cut is settled by the host's report: nothing is kept or sent again.

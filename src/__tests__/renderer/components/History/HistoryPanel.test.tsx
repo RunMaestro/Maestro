@@ -28,9 +28,10 @@ describe('hosted History navigation', () => {
 	});
 
 	it.each([
-		{ scenario: 'the panel closes', closePanel: true },
-		{ scenario: 'another retained tab is selected', closePanel: false },
-	])('keeps an earlier reopen in the background when $scenario', async ({ closePanel }) => {
+		{ scenario: 'the panel closes', nextSelection: 'closed' },
+		{ scenario: 'another retained tab is selected', nextSelection: 'other' },
+		{ scenario: 'the same retained tab is selected again', nextSelection: 'same' },
+	])('keeps focus consistent when $scenario', async ({ nextSelection }) => {
 		const remoteId = 'r-build';
 		const agentId = 'host-agent';
 		const entries: HistoryEntry[] = ['a', 'b'].map((id, index) => ({
@@ -70,22 +71,28 @@ describe('hosted History navigation', () => {
 		usePeerMirrorStore.getState().hydrate([{ ...peer, connection: 'connected' }]);
 
 		const reply = Promise.withResolvers<unknown>();
+		let hostReopenedA = false;
 		const dispatch = vi.fn(async (_address, _agent, action) => {
 			if (action.kind === 'closed-tabs') {
 				return {
 					ok: true,
 					result: {
 						kind: 'closed-tabs',
-						closedTabs: entries.map((entry) => ({
-							tabId: `tab-${entry.id}`,
-							type: 'ai',
-							agentSessionId: entry.agentSessionId,
-							closedAt: entry.timestamp,
-						})),
+						closedTabs: entries
+							.filter((entry) => !(entry.id === 'a' && hostReopenedA))
+							.map((entry) => ({
+								tabId: `tab-${entry.id}`,
+								type: 'ai',
+								agentSessionId: entry.agentSessionId,
+								closedAt: entry.timestamp,
+							})),
 					},
 				};
 			}
-			if (action.tabId === 'tab-a') return reply.promise;
+			if (action.tabId === 'tab-a') {
+				hostReopenedA = true;
+				return reply.promise;
+			}
 			return { ok: true, result: { kind: 'reopen-tab', tabId: 'tab-b' } };
 		});
 		window.maestro = {
@@ -123,9 +130,9 @@ describe('hosted History navigation', () => {
 
 		const current = () => useSessionStore.getState().sessions[0];
 		let focusedTab = 'original';
-		if (closePanel) {
+		if (nextSelection === 'closed') {
 			view.rerender(<div>Files</div>);
-		} else {
+		} else if (nextSelection === 'other') {
 			fireEvent.keyDown(list, { key: 'ArrowDown' });
 			await act(async () => fireEvent.keyDown(list, { key: 'Enter', ctrlKey: true }));
 			expect(dispatch).toHaveBeenLastCalledWith({ remoteId }, agentId, {
@@ -134,12 +141,21 @@ describe('hosted History navigation', () => {
 			});
 			focusedTab = 'tab-b';
 			expect(current().activeTabId).toBe(focusedTab);
+		} else {
+			await act(async () => fireEvent.keyDown(list, { key: 'Enter', ctrlKey: true }));
+			expect(current().activeTabId).toBe('original');
+			focusedTab = 'tab-a';
 		}
 		await act(async () => {
 			reply.resolve({ ok: true, result: { kind: 'reopen-tab', tabId: 'tab-a' } });
 		});
 		expect(useSessionStore.getState().activeSessionId).toBe(station.id);
 		expect(current().activeTabId).toBe(focusedTab);
+		expect(
+			dispatch.mock.calls.filter(
+				([, , action]) => action.kind === 'reopen-tab' && action.tabId === 'tab-a'
+			)
+		).toHaveLength(1);
 		expect(current().aiTabs).toContainEqual(
 			expect.objectContaining({ id: 'tab-a', inputValue: 'Draft a' })
 		);

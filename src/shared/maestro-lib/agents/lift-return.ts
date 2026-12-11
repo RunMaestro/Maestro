@@ -199,12 +199,13 @@ export async function runReturnFromHost(
 	const from = peerAgentRef(pointer.peer, pointer.agentId);
 	const summary = { id: agent.id, name: agent.name };
 	const now = deps.now ?? Date.now;
+	const remoteId = returnHostRemoteId(pointer, deps.readRemotes());
 	/** The copy on the host as `leftOnHost` records it (a plain pointer, also when finishing). */
 	const leftOnHost: LiftedToPointer = {
 		peer: pointer.peer,
 		agentId: pointer.agentId,
 		at: pointer.at,
-		...(pointer.hostRemoteId ? { hostRemoteId: pointer.hostRemoteId } : {}),
+		...(remoteId ? { hostRemoteId: remoteId } : {}),
 	};
 	const copyLeft = (fetched: boolean, carried: readonly string[] = []): HostCopyLeft => {
 		const all = [...new Set([...(left?.carried ?? []), ...carried])];
@@ -252,7 +253,6 @@ export async function runReturnFromHost(
 			`"${agent.name}" has no SSH remote to reach its host through. Move it back offline, or set one in Edit Agent first.`
 		);
 	}
-	const remoteId = returnHostRemoteId(pointer, deps.readRemotes());
 	if (!remoteId) {
 		throw new LiftRunError(
 			'RETURN_NO_SSH',
@@ -311,7 +311,7 @@ export async function runReturnFromHost(
 			try {
 				await restoreOrThrow(deps, agent, {
 					tabs: [],
-					hostCopyLeft: { ...marker, carried: stuck },
+					hostCopyLeft: { ...marker, ...leftOnHost, carried: stuck },
 					// The kept copy is still there: a later Move to Host replaces it (#2199).
 					leftOnHost,
 				});
