@@ -1114,7 +1114,10 @@ export class WarmAcpSessionManager {
 						}
 					});
 				connection = app.connect(connectionStream);
-				void turn.done.then(() => finish([]));
+				void turn.done.then(() => {
+					finish([]);
+					deadlineResolve([]);
+				});
 
 				const initOk = await Promise.race([
 					connection.agent
@@ -1183,17 +1186,9 @@ export class WarmAcpSessionManager {
 					} catch {
 						// Ignore already closed stdin
 					}
-					stopProcess(
-						{ child: turn.child },
-						{
-							from: 'terminate',
-							upTo: 'kill',
-							graceMs: 1_000,
-							immediate: true,
-							sessionId: `acp-preload-${options.provider}`,
-							label: `acp-preload-cleanup-${options.provider}`,
-						}
-					);
+					if (turn.child.pid) {
+						turn.terminateNow();
+					}
 				}
 			}
 		})().finally(() => {
@@ -1233,18 +1228,20 @@ export class WarmAcpSessionManager {
 		} catch {
 			// Ignore already closed stdin
 		}
-		stopProcess(
-			{ child: lease.turn.child },
-			{
-				from: 'terminate',
-				upTo: options?.shutdown ? 'terminate' : 'kill',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				immediate: options?.shutdown,
-				blocking: options?.sync,
-				sessionId: lease.lastSessionId,
-				label: options?.reason ?? 'warm-acp-close',
-			}
-		);
+		if (lease.turn.child.pid) {
+			stopProcess(
+				{ child: lease.turn.child },
+				{
+					from: 'terminate',
+					upTo: options?.shutdown ? 'terminate' : 'kill',
+					graceMs: INTERACTIVE_STOP_GRACE_MS,
+					immediate: options?.shutdown,
+					blocking: options?.sync,
+					sessionId: lease.lastSessionId,
+					label: options?.reason ?? 'warm-acp-close',
+				}
+			);
+		}
 		lease.resolveClosed();
 	}
 

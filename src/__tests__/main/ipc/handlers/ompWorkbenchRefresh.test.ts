@@ -72,6 +72,29 @@ vi.mock('../../../../main/omp-workbench/ompConfigReader', () => ({
 	readOmpSessionTreeFromJsonl: vi.fn().mockResolvedValue(null),
 }));
 
+vi.mock('../../../../main/process-manager/spawners/OmpRpcSessionManager', () => ({
+	ompRpcSessionManager: {
+		preloadCommands: vi.fn().mockResolvedValue([]),
+		getLeaseBySessionOrTab: vi.fn(() => undefined),
+		sendRpcCommand: vi.fn(),
+		closeTab: vi.fn().mockResolvedValue(undefined),
+		closeAgent: vi.fn().mockResolvedValue(undefined),
+		closeAll: vi.fn().mockResolvedValue(undefined),
+	},
+}));
+
+vi.mock('../../../../main/process-manager/spawners/WarmAcpSessionManager', () => ({
+	buildAntigravityAcpArgs: vi.fn(() => ['--acp']),
+	warmAcpSessionManager: {
+		preloadCommands: vi.fn().mockResolvedValue([]),
+		getLeaseBySessionOrTab: vi.fn(() => undefined),
+		sendCommand: vi.fn(),
+		closeTab: vi.fn().mockResolvedValue(undefined),
+		closeAgent: vi.fn().mockResolvedValue(undefined),
+		closeAll: vi.fn().mockResolvedValue(undefined),
+	},
+}));
+
 import { registerOmpWorkbenchHandlers } from '../../../../main/ipc/handlers/ompWorkbench';
 
 function createMemoryStore<T extends Record<string, unknown>>(initial: T): Store<T> {

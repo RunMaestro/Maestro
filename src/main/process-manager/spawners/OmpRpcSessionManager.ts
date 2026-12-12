@@ -957,17 +957,9 @@ export class OmpRpcSessionManager {
 					} catch {
 						// Ignore already closed stdin
 					}
-					stopProcess(
-						{ child: turn.child },
-						{
-							from: 'terminate',
-							upTo: 'kill',
-							graceMs: 1_000,
-							immediate: true,
-							sessionId: `rpc-command-preload-${provider}`,
-							label: `rpc-command-preload-cleanup-${provider}`,
-						}
-					);
+					if (turn.child.pid) {
+						turn.terminateNow();
+					}
 				}
 			}
 		})().finally(() => {
@@ -1006,18 +998,20 @@ export class OmpRpcSessionManager {
 		} catch {
 			// Ignore already-closed stdin
 		}
-		stopProcess(
-			{ child: lease.turn.child },
-			{
-				from: 'terminate',
-				upTo: options?.shutdown ? 'terminate' : 'kill',
-				graceMs: INTERACTIVE_STOP_GRACE_MS,
-				immediate: options?.shutdown,
-				blocking: options?.sync,
-				sessionId: lease.lastSessionId,
-				label: options?.reason ?? 'omp-warm-close',
-			}
-		);
+		if (lease.turn.child.pid) {
+			stopProcess(
+				{ child: lease.turn.child },
+				{
+					from: 'terminate',
+					upTo: options?.shutdown ? 'terminate' : 'kill',
+					graceMs: INTERACTIVE_STOP_GRACE_MS,
+					immediate: options?.shutdown,
+					blocking: options?.sync,
+					sessionId: lease.lastSessionId,
+					label: options?.reason ?? 'omp-warm-close',
+				}
+			);
+		}
 		lease.resolveClosed();
 	}
 
