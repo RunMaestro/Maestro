@@ -502,21 +502,13 @@ jobs:
           # 'false' off a release tag: package unsigned, and scripts/notarize.js
           # skips notarization on the same flag.
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
-          # Off a release tag there is no Developer ID, so sign ad-hoc ('-'). A
-          # bundle with no signature at all has no code identity: the Keychain
-          # cannot bind safeStorage's item to it, so the first read raises a
-          # SecurityAgent prompt no one can answer and the main thread blocks
-          # (the x64 smoke hang under Rosetta). arm64 only looked fine because
-          # the linker ad-hoc signs arm64 binaries. hardenedRuntime + ad-hoc
-          # needs disable-library-validation, which build/entitlements.mac.plist has.
-          MAC_SIGN_ARGS: ${{ !startsWith(github.ref, 'refs/tags/') && '--config.mac.identity=-' || '' }}
           npm_config_arch: x64
           npm_config_target_arch: x64
           npm_config_build_from_source: true
           BUILD_VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
           .github/scripts/rebuild-and-verify-native.sh x64
-          npx electron-builder --mac --x64 --publish never --config.extraMetadata.version="$BUILD_VERSION" $MAC_SIGN_ARGS
+          npx electron-builder --mac --x64 --publish never --config.extraMetadata.version="$BUILD_VERSION"
 
       - name: Package for macOS arm64
         if: matrix.platform == 'mac'
@@ -528,15 +520,13 @@ jobs:
           # 'false' off a release tag: package unsigned, and scripts/notarize.js
           # skips notarization on the same flag.
           CSC_IDENTITY_AUTO_DISCOVERY: ${{ startsWith(github.ref, 'refs/tags/') && 'true' || 'false' }}
-          # See the x64 step.
-          MAC_SIGN_ARGS: ${{ !startsWith(github.ref, 'refs/tags/') && '--config.mac.identity=-' || '' }}
           npm_config_arch: arm64
           npm_config_target_arch: arm64
           npm_config_build_from_source: true
           BUILD_VERSION: ${{ steps.version.outputs.VERSION }}
         run: |
           .github/scripts/rebuild-and-verify-native.sh arm64
-          npx electron-builder --mac --arm64 --publish never --config.extraMetadata.version="$BUILD_VERSION" $MAC_SIGN_ARGS
+          npx electron-builder --mac --arm64 --publish never --config.extraMetadata.version="$BUILD_VERSION"
 
       # Prove a release build is Developer ID signed and carries a stapled
       # notarization ticket. Without this a release whose signing secrets went
