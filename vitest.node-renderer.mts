@@ -138,6 +138,7 @@ export const rendererJsdomTs: string[] = [
 	'src/__tests__/renderer/hooks/useTabHandlers.test.ts',
 	'src/__tests__/renderer/hooks/useTemplateAutocomplete.test.ts',
 	'src/__tests__/renderer/hooks/useWindowSettingsSync.test.ts',
+	'src/__tests__/renderer/hooks/useWizardHandlers.antigravitySkills.test.ts',
 	'src/__tests__/renderer/hooks/useWorktreeHandlers.test.ts',
 	'src/__tests__/renderer/hooks/useWorktreeValidation.test.ts',
 	'src/__tests__/renderer/hooks/utils/useDebouncedPersistence.test.ts',

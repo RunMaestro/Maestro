@@ -235,13 +235,22 @@ export interface UseWizardHandlersReturn {
 
 /**
  * Whether the agent's discovered command list is refreshed every time it is
- * selected and replaced whole: Codex (its skills change with its account), and
- * Claude on an SSH remote (the list comes from the remote, cached in main, and
- * must never keep commands found on this machine).
+ * selected and replaced whole: Codex (its skills change with its account),
+ * Antigravity (no turn reports its skills, so a skill added or removed would
+ * otherwise never show; the probe is cached in main), and Claude on an SSH
+ * remote (the list comes from the remote, cached in main, and must never keep
+ * commands found on this machine).
  */
+/** Whether discovery runs with the agent's own vars, as its turns do. */
+function discoversWithAgentEnv(toolType: Session['toolType']): boolean {
+	return toolType === 'codex' || toolType === 'claude-code' || toolType === 'antigravity';
+}
+
 function refreshesStoredCommands(session: Session): boolean {
 	return (
-		session.toolType === 'codex' || (session.toolType === 'claude-code' && isSessionRemote(session))
+		session.toolType === 'codex' ||
+		session.toolType === 'antigravity' ||
+		(session.toolType === 'claude-code' && isSessionRemote(session))
 	);
 }
 
@@ -271,21 +280,24 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const session = selectActiveSession(s);
 		return session && refreshesStoredCommands(session) ? undefined : session?.agentCommands;
 	});
-	// The agent's own vars pick its account (CODEX_HOME, CLAUDE_CONFIG_DIR), so
-	// discovery runs with them, on this machine or on the remote.
+	// The agent's own vars pick its account (CODEX_HOME, CLAUDE_CONFIG_DIR, or
+	// agy's config), so discovery runs with them, on this machine or on the remote.
 	const activeCodexEnv = useSessionStore((s) => {
 		const session = selectActiveSession(s);
-		return session?.toolType === 'codex' || session?.toolType === 'claude-code'
-			? session.customEnvVars
-			: undefined;
+		return session && discoversWithAgentEnv(session.toolType) ? session.customEnvVars : undefined;
 	});
-	const codexShellEnv = useSettingsStore((s) =>
-		activeToolType === 'codex' ? s.shellEnvVars : undefined
+	// The global shell vars go to a local probe too (main builds its env with them),
+	// so they can pick the account as well.
+	const discoveryShellEnv = useSettingsStore((s) =>
+		activeToolType === 'codex' || activeToolType === 'antigravity' ? s.shellEnvVars : undefined
 	);
 	const activeSshRemoteId = useSessionStore((s) => {
 		const session = selectActiveSession(s);
 		return isSessionRemote(session) ? getSessionSshRemoteId(session) : undefined;
 	});
+	// Turning SSH on before a remote is picked leaves the remote id unset, so it
+	// is watched on its own: the agent must drop a list found on this machine.
+	const activeSshEnabled = useSessionStore((s) => isSessionRemote(selectActiveSession(s)));
 	const activeProjectRoot = useSessionStore((s) => selectActiveSession(s)?.projectRoot);
 
 	// --- Store actions (stable) ---
@@ -391,13 +403,59 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 	// ========================================================================
 	// Slash command discovery effect
 	// ========================================================================
+	// The provider-level vars (set per provider, not per agent) that discovery
+	// runs with when the agent has none of its own: main uses
+	// `effectiveAgentCustomEnvVars(agentEnv, providerEnv)`, the agent's set or else
+	// the provider's. They can point the CLI at another account, so they are part
+	// of where a list was found. Read again on every selection; discovery waits for
+	// the read made for the current one (`read` matches `providerEnvReadRef`).
+	const providerEnvReadRef = useRef(0);
+	const [providerEnv, setProviderEnv] = useState<{
+		read: number;
+		env: Record<string, string>;
+	} | null>(null);
+	const providerEnvTool =
+		activeToolType && discoversWithAgentEnv(activeToolType) && activeCodexEnv === undefined
+			? activeToolType
+			: undefined;
+	useEffect(() => {
+		if (!providerEnvTool) return;
+		const read = ++providerEnvReadRef.current;
+		let cancelled = false;
+		const agents = window.maestro?.agents;
+		const pending =
+			typeof agents?.getCustomEnvVars === 'function'
+				? agents.getCustomEnvVars(providerEnvTool)
+				: Promise.resolve(null);
+		pending
+			.then((env) => {
+				if (!cancelled) setProviderEnv({ read, env: env ?? {} });
+			})
+			.catch((error) => {
+				if (cancelled) return;
+				if (!isExpectedBridgeError(error)) {
+					logger.warn(
+						'[SlashCommandDiscovery] Could not read provider env vars:',
+						undefined,
+						error
+					);
+				}
+				// Keyed as before, without them: discovery still runs.
+				setProviderEnv({ read, env: {} });
+			});
+		return () => {
+			cancelled = true;
+		};
+	}, [activeSessionId, providerEnvTool]);
+
 	// Keep reconnects on the current effect's cancellable discovery operation.
 	const discoverCommandsRef = useRef<(() => void) | null>(null);
 	useEventListener(WEB_BRIDGE_STATE_EVENT, () => discoverCommandsRef.current?.());
 	// Where each agent's stored command list was found: the machine ('local', or
-	// the SSH remote's id) and the agent's own vars (its account). In memory only:
-	// a list restored from disk is taken as found where the agent is now, so an
-	// edit to the account or a move to another machine finds the list again.
+	// the SSH remote's id), the folder (project skills and commands live in it),
+	// and the agent's own vars (its account). In memory only: a list restored from
+	// disk is taken as found where the agent is now, so an edit to the account or
+	// a move to another machine or folder finds the list again.
 	const commandsFoundOnRef = useRef(new Map<string, string>());
 	// Track local Claude agent-probe completion separately from custom-command loads:
 	// custom commands arriving from .claude/commands before the deferred probe fires
@@ -411,7 +469,8 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 			currentSession.toolType !== 'claude-code' &&
 			currentSession.toolType !== 'opencode' &&
 			currentSession.toolType !== 'copilot-cli' &&
-			currentSession.toolType !== 'codex'
+			currentSession.toolType !== 'codex' &&
+			currentSession.toolType !== 'antigravity'
 		)
 			return;
 		// A list that is refreshed on focus is replaced whole. For a remote Claude
@@ -420,12 +479,57 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		const isLocalClaude =
 			currentSession.toolType === 'claude-code' && !isSessionRemote(currentSession);
 		const sessionId = currentSession.id;
-		const foundOn = `${activeSshRemoteId ?? 'local'}\0${canonicalJson(
-			(currentSession.toolType === 'codex' || currentSession.toolType === 'claude-code'
-				? currentSession.customEnvVars
+		// SSH is on but no remote is picked: there is nowhere to ask, and this
+		// machine is the wrong place. Keep no list that was found anywhere else.
+		// Needs neither the origin nor the provider vars, so it does not wait.
+		if (replacesStored && isSessionRemote(currentSession) && activeSshRemoteId === undefined) {
+			commandsFoundOnRef.current.delete(sessionId);
+			if (currentSession.agentCommands?.length) {
+				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
+			}
+			return;
+		}
+		const usesProviderEnv =
+			discoversWithAgentEnv(currentSession.toolType) && currentSession.customEnvVars === undefined;
+		// Wait for this selection's read of the provider vars, or the list's origin
+		// would be taken under the wrong vars.
+		if (usesProviderEnv && providerEnv?.read !== providerEnvReadRef.current) return;
+		const foundOn = `${activeSshRemoteId ?? 'local'}\0${currentSession.cwd}\0${canonicalJson(
+			(discoversWithAgentEnv(currentSession.toolType)
+				? (currentSession.customEnvVars ?? providerEnv?.env)
 				: undefined) ?? {}
-		)}`;
+		)}${
+			// A probe on this machine gets the global shell vars, and so does an
+			// Antigravity probe on a remote, as its turns there do. Claude and Codex
+			// probes on a remote run with the remote's own env.
+			(activeSshRemoteId === undefined || currentSession.toolType === 'antigravity') &&
+			discoveryShellEnv
+				? `\0${canonicalJson(discoveryShellEnv)}`
+				: ''
+		}`;
 		const storedFoundOn = commandsFoundOnRef.current.get(sessionId);
+		if (replacesStored) {
+			// A list found on another machine or account goes now, even if asking
+			// here comes back empty-handed: its prompts point at that machine's files.
+			if (
+				storedFoundOn !== undefined &&
+				storedFoundOn !== foundOn &&
+				currentSession.agentCommands?.length
+			) {
+				commandsFoundOnRef.current.set(sessionId, foundOn);
+				updateSessionWith(sessionId, (s) => ({ ...s, agentCommands: [] }));
+			}
+			// A list restored from disk is taken as found where the agent is now (as
+			// below), so a failed first probe still leaves an origin to compare with.
+			// Local only: on a remote, the failure path clears a restored list instead.
+			if (
+				storedFoundOn === undefined &&
+				activeSshRemoteId === undefined &&
+				currentSession.agentCommands?.length
+			) {
+				commandsFoundOnRef.current.set(sessionId, foundOn);
+			}
+		}
 		const agentProbeDone = agentProbeCompletedOnRef.current.get(sessionId) === foundOn;
 		if (!replacesStored && currentSession.agentCommands?.length) {
 			if (storedFoundOn === undefined) {
@@ -515,7 +619,7 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 					currentSession.cwd,
 					currentSession.customPath,
 					activeSshRemoteId,
-					...((currentSession.toolType === 'codex' || currentSession.toolType === 'claude-code') &&
+					...(discoversWithAgentEnv(currentSession.toolType) &&
 					currentSession.customEnvVars !== undefined
 						? [currentSession.customEnvVars]
 						: [])
@@ -618,8 +722,10 @@ export function useWizardHandlers(deps: UseWizardHandlersDeps): UseWizardHandler
 		activeCustomPath,
 		activeAgentCommands,
 		activeCodexEnv,
-		codexShellEnv,
+		discoveryShellEnv,
+		providerEnv,
 		activeSshRemoteId,
+		activeSshEnabled,
 		activeProjectRoot,
 		slashCommandOpen,
 	]);
