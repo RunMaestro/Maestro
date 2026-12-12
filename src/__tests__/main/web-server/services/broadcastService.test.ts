@@ -31,16 +31,6 @@ import type { Theme } from '../../../../shared/theme-types';
 import { createMockTheme } from '../../../helpers/mockTheme';
 import { WEB_CLIENT_MAX_BUFFERED_BYTES } from '../../../../main/web-server/services/socket-send';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 /**
  * Create a mock WebSocket client
  */

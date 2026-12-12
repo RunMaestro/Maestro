@@ -29,10 +29,6 @@ vi.mock('../../../renderer/services/shellCommand', () => ({
 	resolveCommandCwd: vi.fn(() => '/repo'),
 }));
 
-vi.mock('../../../renderer/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 const mockDispatch = dispatchShellCommand as unknown as Mock;
 
 const SESSION_ID = 'agent-1';

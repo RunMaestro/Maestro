@@ -962,23 +962,83 @@ export async function readFileRemote(
 	}
 
 	if (exitCode !== 0) {
-		const error = result.stderr || `Failed to read file: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('No such file')
-				? `File not found: ${filePath}`
-				: error.includes('Is a directory')
-					? `Path is a directory: ${filePath}`
-					: error.includes('Permission denied')
-						? `Permission denied: ${filePath}`
-						: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			filePath,
+			`Failed to read file: ${filePath}`,
+			'file-read'
+		);
 	}
 
 	return {
 		success: true,
 		data: result.stdout,
 	};
+}
+
+type RemoteFsErrorKind =
+	| 'file-read'
+	| 'file-tail'
+	| 'stat'
+	| 'dir'
+	| 'file-write'
+	| 'permission-only'
+	| 'mkdir'
+	| 'path-mutate';
+
+const REMOTE_FS_ERROR_RULES: Record<RemoteFsErrorKind, ReadonlyArray<readonly [string, string]>> = {
+	'file-read': [
+		['No such file', 'File not found'],
+		['Is a directory', 'Path is a directory'],
+		['Permission denied', 'Permission denied'],
+	],
+	'file-tail': [['No such file', 'File not found']],
+	stat: [
+		['No such file', 'Path not found'],
+		['Permission denied', 'Permission denied'],
+	],
+	dir: [
+		['Permission denied', 'Permission denied'],
+		['No such file', 'Directory not found'],
+	],
+	'file-write': [
+		['Permission denied', 'Permission denied'],
+		['No such file', 'Parent directory not found'],
+	],
+	'permission-only': [['Permission denied', 'Permission denied']],
+	mkdir: [
+		['Permission denied', 'Permission denied'],
+		['File exists', 'Directory already exists'],
+	],
+	'path-mutate': [
+		['Permission denied', 'Permission denied'],
+		['No such file', 'Path not found'],
+	],
+};
+
+/**
+ * Normalize common remote shell stderr strings into consistent user-facing errors.
+ */
+function classifyRemoteFsError(
+	stderr: string,
+	targetPath: string,
+	fallback: string,
+	kind: RemoteFsErrorKind
+): string {
+	const error = stderr || fallback;
+	for (const [needle, label] of REMOTE_FS_ERROR_RULES[kind]) {
+		if (error.includes(needle)) return `${label}: ${targetPath}`;
+	}
+	return error;
+}
+
+function remoteFsFailure(
+	stderr: string,
+	targetPath: string,
+	fallback: string,
+	kind: RemoteFsErrorKind
+): { success: false; error: string } {
+	return { success: false, error: classifyRemoteFsError(stderr, targetPath, fallback, kind) };
 }
 
 /** Exit codes of the {@link readFileInRootRemote} script, past the ones `sh` and ssh use for themselves. */
@@ -1076,17 +1136,12 @@ export async function readBinaryFileRemoteAsBase64(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to read file: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('No such file')
-				? `File not found: ${filePath}`
-				: error.includes('Is a directory')
-					? `Path is a directory: ${filePath}`
-					: error.includes('Permission denied')
-						? `Permission denied: ${filePath}`
-						: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			filePath,
+			`Failed to read file: ${filePath}`,
+			'file-read'
+		);
 	}
 
 	return {
@@ -1144,17 +1199,12 @@ export async function readBinaryFileBlockRemoteAsBase64(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to read file: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('No such file')
-				? `File not found: ${filePath}`
-				: error.includes('Is a directory')
-					? `Path is a directory: ${filePath}`
-					: error.includes('Permission denied')
-						? `Permission denied: ${filePath}`
-						: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			filePath,
+			`Failed to read file: ${filePath}`,
+			'file-read'
+		);
 	}
 
 	return {
@@ -1197,11 +1247,12 @@ export async function readFileTailRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to read file: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('No such file') ? `File not found: ${filePath}` : error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			filePath,
+			`Failed to read file: ${filePath}`,
+			'file-tail'
+		);
 	}
 
 	return {
@@ -1283,17 +1334,9 @@ export async function readFileRemoteAbortable(
 				}
 				noteSshExit(sshRemote, code);
 				if (code !== 0) {
-					const err = stderr || `Failed to read file: ${filePath}`;
-					resolve({
-						success: false,
-						error: err.includes('No such file')
-							? `File not found: ${filePath}`
-							: err.includes('Is a directory')
-								? `Path is a directory: ${filePath}`
-								: err.includes('Permission denied')
-									? `Permission denied: ${filePath}`
-									: err,
-					});
+					resolve(
+						remoteFsFailure(stderr, filePath, `Failed to read file: ${filePath}`, 'file-read')
+					);
 					return;
 				}
 				resolve({ success: true, data: stdout });
@@ -1337,15 +1380,7 @@ export async function statRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to stat: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('No such file')
-				? `Path not found: ${filePath}`
-				: error.includes('Permission denied')
-					? `Permission denied: ${filePath}`
-					: error,
-		};
+		return remoteFsFailure(result.stderr, filePath, `Failed to stat: ${filePath}`, 'stat');
 	}
 
 	const lines = result.stdout.trim().split('\n');
@@ -1460,15 +1495,12 @@ export async function directorySizeRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to get directory size: ${dirPath}`;
-		return {
-			success: false,
-			error: error.includes('No such file')
-				? `Directory not found: ${dirPath}`
-				: error.includes('Permission denied')
-					? `Permission denied: ${dirPath}`
-					: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			dirPath,
+			`Failed to get directory size: ${dirPath}`,
+			'dir'
+		);
 	}
 
 	// Parse the size from the output (first field)
@@ -1538,15 +1570,12 @@ export async function writeFileRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps, base64Content);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to write file: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('Permission denied')
-				? `Permission denied: ${filePath}`
-				: error.includes('No such file')
-					? `Parent directory not found: ${filePath}`
-					: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			filePath,
+			`Failed to write file: ${filePath}`,
+			'file-write'
+		);
 	}
 
 	return { success: true };
@@ -1609,11 +1638,12 @@ export async function sha256FileRemote(
 		return { success: false, error: noRemoteSha256Message(filePath) };
 	}
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to read file: ${filePath}`;
-		return {
-			success: false,
-			error: error.includes('Permission denied') ? `Permission denied: ${filePath}` : error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			filePath,
+			`Failed to read file: ${filePath}`,
+			'permission-only'
+		);
 	}
 	const digest = result.stdout.trim();
 	if (digest === '') return { success: true, data: null };
@@ -1706,11 +1736,12 @@ export async function replaceFileRemoteIfUnchanged(
 	if (result.exitCode === REMOTE_SHA256_NO_TOOL) {
 		return { success: false, error: `${noRemoteSha256Message(filePath)} before writing` };
 	}
-	const error = result.stderr || `Failed to write file: ${filePath}`;
-	return {
-		success: false,
-		error: error.includes('Permission denied') ? `Permission denied: ${filePath}` : error,
-	};
+	return remoteFsFailure(
+		result.stderr,
+		filePath,
+		`Failed to write file: ${filePath}`,
+		'permission-only'
+	);
 }
 
 /**
@@ -1766,15 +1797,12 @@ export async function mkdirRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to create directory: ${dirPath}`;
-		return {
-			success: false,
-			error: error.includes('Permission denied')
-				? `Permission denied: ${dirPath}`
-				: error.includes('File exists')
-					? `Directory already exists: ${dirPath}`
-					: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			dirPath,
+			`Failed to create directory: ${dirPath}`,
+			'mkdir'
+		);
 	}
 
 	return { success: true };
@@ -1802,15 +1830,7 @@ export async function renameRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to rename: ${oldPath}`;
-		return {
-			success: false,
-			error: error.includes('Permission denied')
-				? `Permission denied: ${oldPath}`
-				: error.includes('No such file')
-					? `Path not found: ${oldPath}`
-					: error,
-		};
+		return remoteFsFailure(result.stderr, oldPath, `Failed to rename: ${oldPath}`, 'path-mutate');
 	}
 
 	return { success: true };
@@ -1840,15 +1860,12 @@ export async function deleteRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to delete: ${targetPath}`;
-		return {
-			success: false,
-			error: error.includes('Permission denied')
-				? `Permission denied: ${targetPath}`
-				: error.includes('No such file')
-					? `Path not found: ${targetPath}`
-					: error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			targetPath,
+			`Failed to delete: ${targetPath}`,
+			'path-mutate'
+		);
 	}
 
 	return { success: true };
@@ -2000,10 +2017,12 @@ export async function compressFolderRemote(
 				error: 'The remote host does not have the `zip` command installed',
 			};
 		}
-		return {
-			success: false,
-			error: error.includes('Permission denied') ? `Permission denied: ${destZipPath}` : error,
-		};
+		return remoteFsFailure(
+			result.stderr,
+			destZipPath,
+			`Failed to compress: ${folderPath}`,
+			'permission-only'
+		);
 	}
 
 	return { success: true };
@@ -2030,15 +2049,7 @@ export async function countItemsRemote(
 	const result = await execRemoteCommand(sshRemote, remoteCommand, deps);
 
 	if (result.exitCode !== 0) {
-		const error = result.stderr || `Failed to count items: ${dirPath}`;
-		return {
-			success: false,
-			error: error.includes('Permission denied')
-				? `Permission denied: ${dirPath}`
-				: error.includes('No such file')
-					? `Directory not found: ${dirPath}`
-					: error,
-		};
+		return remoteFsFailure(result.stderr, dirPath, `Failed to count items: ${dirPath}`, 'dir');
 	}
 
 	// Parse output like:

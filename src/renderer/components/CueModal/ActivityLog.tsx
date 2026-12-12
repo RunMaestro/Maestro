@@ -11,14 +11,14 @@ import {
 	ChevronRight,
 	Clock,
 	PauseCircle,
-	Search,
 	ShieldAlert,
-	X,
 	Zap,
 	ChevronsDownUp,
 	ChevronsUpDown,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { FilterInput } from '../ui/FilterInput';
+import { useExpandableSet } from './shared';
 import type { CueRunResult } from '../../hooks/useCue';
 import { CUE_COLOR } from '../../../shared/cue-pipeline-types';
 import {
@@ -103,7 +103,12 @@ export function ActivityLog({
 	onOpenPolicyReceipt,
 }: ActivityLogProps) {
 	const [visibleCount, setVisibleCount] = useState(100);
-	const [expandedRunIds, setExpandedRunIds] = useState<Set<string>>(new Set());
+	const {
+		expanded: expandedRunIds,
+		toggle: toggleOne,
+		toggleMany,
+		areAllExpanded,
+	} = useExpandableSet();
 
 	// Retention is a global user setting, not modal state - the Cue engine
 	// prunes `cue_events` by it at startup. Read it from the store rather than
@@ -147,29 +152,9 @@ export function ActivityLog({
 
 	const visible = filtered.slice(0, visibleCount);
 
-	// Expand-all toggles only the currently visible rows so it remains
-	// predictable when "Load more" hasn't been pressed yet.
-	const allVisibleExpanded =
-		visible.length > 0 && visible.every((e) => expandedRunIds.has(e.runId));
-	const toggleAll = () => {
-		setExpandedRunIds((prev) => {
-			const next = new Set(prev);
-			if (allVisibleExpanded) {
-				for (const e of visible) next.delete(e.runId);
-			} else {
-				for (const e of visible) next.add(e.runId);
-			}
-			return next;
-		});
-	};
-	const toggleOne = (runId: string) => {
-		setExpandedRunIds((prev) => {
-			const next = new Set(prev);
-			if (next.has(runId)) next.delete(runId);
-			else next.add(runId);
-			return next;
-		});
-	};
+	const visibleIds = useMemo(() => visible.map((e) => e.runId), [visible]);
+	const allVisibleExpanded = areAllExpanded(visibleIds);
+	const toggleAll = () => toggleMany(visibleIds);
 
 	const now = new Date();
 
@@ -194,31 +179,15 @@ export function ActivityLog({
 					)}
 				</h3>
 				<div className="flex items-center gap-2">
-					<div
-						className="flex items-center gap-1.5 px-2 py-1 rounded"
-						style={{ backgroundColor: theme.colors.bgActivity, minWidth: 220 }}
-					>
-						<Search className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-						<input
+					<div className={log.length === 0 ? 'opacity-50 pointer-events-none' : undefined}>
+						<FilterInput
 							ref={searchInputRef}
-							type="text"
+							theme={theme}
 							value={searchQuery}
-							onChange={(e) => setSearchQuery(e.target.value)}
+							onChange={setSearchQuery}
 							placeholder="Search activity..."
-							className="flex-1 bg-transparent outline-none text-xs"
-							style={{ color: theme.colors.textMain }}
-							disabled={log.length === 0}
+							width={220}
 						/>
-						{searchQuery && (
-							<button
-								onClick={() => setSearchQuery('')}
-								className="flex-shrink-0 opacity-60 hover:opacity-100"
-								style={{ color: theme.colors.textDim }}
-								aria-label="Clear search"
-							>
-								<X className="w-3 h-3" />
-							</button>
-						)}
 					</div>
 					<button
 						onClick={toggleAll}

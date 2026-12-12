@@ -20,10 +20,6 @@ vi.mock('../../../../main/group-chat/spawn-config', () => ({
 	toSpawnGroupChatAgentConfig: () => ({}),
 }));
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 vi.mock('../../../../main/agents', () => ({ getAgentCapabilities: () => ({}) }));
 vi.mock('../../../../main/agents/definitions', () => ({ getAgentDefinition: () => undefined }));
 vi.mock('../../../../main/process-manager/utils/envBuilder', () => ({

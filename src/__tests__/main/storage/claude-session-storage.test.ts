@@ -42,19 +42,7 @@ vi.mock('electron-store', () => {
 // Mock fs/promises. Both shapes are needed: the storage imports the default
 // export, while the session-info cache it now lists through uses a namespace
 // import, which only sees the named ones.
-vi.mock('fs/promises', () => {
-	const fsMock = {
-		access: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		rename: vi.fn(),
-		unlink: vi.fn(),
-	};
-	return { default: fsMock, ...fsMock };
-});
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../../main/utils/jsonl-stream', async () =>
@@ -87,12 +75,6 @@ vi.mock('../../../main/utils/statsCache', () => ({
 // Mock pricing
 vi.mock('../../../main/utils/pricing', () => ({
 	calculateClaudeCost: vi.fn(() => 0.05),
-}));
-
-// Mock Sentry so transcript-read noise assertions can inspect the reporter
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
 }));
 
 // Listing routes through the shared session-info parse cache, which resolves

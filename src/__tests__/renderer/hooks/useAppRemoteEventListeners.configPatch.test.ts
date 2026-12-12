@@ -7,12 +7,15 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import { renderHook, act, cleanup } from '@testing-library/react';
-import { useAppRemoteEventListeners } from '../../../renderer/hooks/remote/useAppRemoteEventListeners';
+import { act, cleanup } from '@testing-library/react';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import type { Session } from '../../../renderer/types';
 import { mergeSessionPersistenceChanges } from '../../../shared/sessionPersistenceMerge';
 import { createMockSession } from '../../helpers/mockSession';
+import {
+	dispatchRemoteEvent,
+	mountRemoteEventListeners,
+} from './remote/remoteEventListenersHarness';
 
 const RESPONSE_CHANNEL = 'remote:updateSessionConfig:response:test';
 
@@ -25,39 +28,20 @@ const makeSession = (overrides: Partial<Session> = {}): Session =>
 		...overrides,
 	});
 
-/** Only the deps this branch actually touches; the rest are inert spies. */
-function makeDeps(session: Session) {
-	return {
-		sessionsRef: { current: [session] },
-		setActiveSessionId: vi.fn(),
-		setSessions: vi.fn(),
-		setGroups: vi.fn(),
-		handleOpenFileTab: vi.fn(),
-		refreshFileTree: vi.fn(),
-		handleAutoRunRefresh: vi.fn(),
-		startBatchRun: vi.fn().mockResolvedValue(undefined),
-		stopBatchRun: vi.fn(),
-		resumeAfterError: vi.fn(),
-		skipCurrentDocument: vi.fn(),
-		abortBatchOnError: vi.fn(),
-	} as unknown as Parameters<typeof useAppRemoteEventListeners>[0];
-}
-
 /** Dispatch a config patch and return what was written onto the session. */
 async function applyPatch(
 	session: Session,
 	configPatch: Record<string, unknown>
 ): Promise<Partial<Session>> {
 	useSessionStore.setState({ sessions: [session] });
-	const deps = makeDeps(session);
-	renderHook(() => useAppRemoteEventListeners(deps));
+	mountRemoteEventListeners([session], { startBatchRun: vi.fn().mockResolvedValue(undefined) });
 
 	await act(async () => {
-		window.dispatchEvent(
-			new CustomEvent('maestro:remoteUpdateSessionConfig', {
-				detail: { sessionId: session.id, configPatch, responseChannel: RESPONSE_CHANNEL },
-			})
-		);
+		dispatchRemoteEvent('maestro:remoteUpdateSessionConfig', {
+			sessionId: session.id,
+			configPatch,
+			responseChannel: RESPONSE_CHANNEL,
+		});
 		// Let the handler's awaited persist call settle.
 		await Promise.resolve();
 	});
@@ -128,14 +112,15 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 	beforeEach(() => vi.mocked(window.maestro.sessions.setMany).mockClear());
 
 	async function dispatchRestore(session: Session, configPatch: Record<string, unknown>) {
-		const deps = makeDeps(session);
-		renderHook(() => useAppRemoteEventListeners(deps));
+		const { setSessions } = mountRemoteEventListeners([session], {
+			startBatchRun: vi.fn().mockResolvedValue(undefined),
+		});
 		await act(async () => {
-			window.dispatchEvent(
-				new CustomEvent('maestro:remoteUpdateSessionConfig', {
-					detail: { sessionId: session.id, configPatch, responseChannel: RESPONSE_CHANNEL },
-				})
-			);
+			dispatchRemoteEvent('maestro:remoteUpdateSessionConfig', {
+				sessionId: session.id,
+				configPatch,
+				responseChannel: RESPONSE_CHANNEL,
+			});
 			await Promise.resolve();
 			await Promise.resolve();
 		});
@@ -145,7 +130,7 @@ describe('remoteUpdateSessionConfig - a Move Back restore (#2195)', () => {
 			}
 		).sendRemoteUpdateSessionConfigResponse;
 		return {
-			setSessions: (deps as unknown as { setSessions: ReturnType<typeof vi.fn> }).setSessions,
+			setSessions,
 			reply: respond.mock.calls.at(-1)?.[1] as { success: boolean; error?: string },
 		};
 	}
@@ -222,13 +207,13 @@ describe('remoteRenameSession during a Move Back restore (#2199)', () => {
 		const moved = makeSession({
 			liftedTo: { peer: 'build-box', agentId: 'host-1', at: 1 },
 		} as unknown as Partial<Session>);
-		renderHook(() => useAppRemoteEventListeners(makeDeps(moved)));
+		mountRemoteEventListeners([moved], { startBatchRun: vi.fn().mockResolvedValue(undefined) });
 		await act(async () => {
-			window.dispatchEvent(
-				new CustomEvent('maestro:remoteRenameSession', {
-					detail: { sessionId: moved.id, newName: 'Renamed', responseChannel: 'rename:test' },
-				})
-			);
+			dispatchRemoteEvent('maestro:remoteRenameSession', {
+				sessionId: moved.id,
+				newName: 'Renamed',
+				responseChannel: 'rename:test',
+			});
 			await Promise.resolve();
 		});
 		const [updates, removeIds, baselines] = vi

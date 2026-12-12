@@ -22,10 +22,6 @@ import {
 	deleteConversationRecord,
 	unarchiveConversation,
 } from '../../../renderer/services/studioProviderSwitch';
-vi.mock('../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 
 // ============================================================================
 // Mocks

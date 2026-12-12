@@ -13,10 +13,6 @@ vi.mock('../../../main/utils/app-user-data', () => ({
 	getAppUserDataDir: vi.fn().mockReturnValue('/should-be-overridden'),
 }));
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 import {
 	SessionInfoCache,
 	fileFingerprint,

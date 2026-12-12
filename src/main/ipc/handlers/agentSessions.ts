@@ -1349,6 +1349,56 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 		)
 	);
 
+	type GenericSessionOriginEntry = {
+		origin?: 'user' | 'auto' | 'relay';
+		sessionName?: string;
+		starred?: boolean;
+		pinnedMessages?: ReturnType<typeof normalizeMessagePins>;
+	};
+
+	const updateGenericSessionOrigin = <K extends 'sessionName' | 'starred' | 'pinnedMessages'>(
+		agentId: string,
+		projectPath: string,
+		sessionId: string,
+		field: K,
+		value: GenericSessionOriginEntry[K] | null | undefined,
+		options?: { warnContext?: string; skipIfMissingOnClear?: boolean }
+	): GenericSessionOriginEntry | undefined => {
+		if (!originsStore) {
+			logger.warn(
+				options?.warnContext
+					? `Origins store not available for ${options.warnContext}`
+					: 'Origins store not available',
+				LOG_CONTEXT
+			);
+			return undefined;
+		}
+		const allOrigins = originsStore.get('origins', {});
+		const projectOrigins: Record<string, GenericSessionOriginEntry> = {
+			...(allOrigins[agentId]?.[projectPath] ?? {}),
+		};
+		const existing = projectOrigins[sessionId];
+		const isSet = value !== null && value !== undefined && value !== false && value !== '';
+
+		if (isSet) {
+			projectOrigins[sessionId] = { ...existing, [field]: value };
+		} else if (existing) {
+			const next = { ...existing };
+			delete next[field];
+			if (next.origin || next.sessionName || next.starred || next.pinnedMessages?.length) {
+				projectOrigins[sessionId] = next;
+			} else {
+				delete projectOrigins[sessionId];
+			}
+		} else if (options?.skipIfMissingOnClear) {
+			return undefined;
+		}
+
+		allOrigins[agentId] = { ...allOrigins[agentId], [projectPath]: projectOrigins };
+		originsStore.set('origins', allOrigins);
+		return projectOrigins[sessionId];
+	};
+
 	ipcMain.handle(
 		'agentSessions:setSessionName',
 		withIpcErrorLogging(
@@ -1368,32 +1418,16 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 						'Grok history rename is unsupported in Maestro: this request has no account/host ownership, and native title changes have no verified transport. Rename the Maestro tab for a local label, or change the native title in Grok CLI and refresh history.'
 					);
 				}
-				if (!originsStore) {
-					logger.warn('Origins store not available', LOG_CONTEXT);
-					return;
+				updateGenericSessionOrigin(
+					agentId,
+					projectPath,
+					sessionId,
+					'sessionName',
+					sessionName || undefined
+				);
+				if (originsStore) {
+					logger.info(`Set session name for ${agentId}/${sessionId}: ${sessionName}`, LOG_CONTEXT);
 				}
-				const allOrigins = originsStore.get('origins', {});
-				if (!allOrigins[agentId]) allOrigins[agentId] = {};
-				if (!allOrigins[agentId][projectPath]) allOrigins[agentId][projectPath] = {};
-
-				if (sessionName) {
-					allOrigins[agentId][projectPath][sessionId] = {
-						...allOrigins[agentId][projectPath][sessionId],
-						sessionName,
-					};
-				} else {
-					// Remove sessionName
-					const existing = allOrigins[agentId][projectPath][sessionId];
-					if (existing) {
-						delete existing.sessionName;
-						// Clean up if empty
-						if (!existing.starred && !existing.origin) {
-							delete allOrigins[agentId][projectPath][sessionId];
-						}
-					}
-				}
-				originsStore.set('origins', allOrigins);
-				logger.info(`Set session name for ${agentId}/${sessionId}: ${sessionName}`, LOG_CONTEXT);
 			}
 		)
 	);
@@ -1408,31 +1442,14 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				sessionId: string,
 				starred: boolean
 			): Promise<void> => {
-				if (!originsStore) {
-					logger.warn('Origins store not available', LOG_CONTEXT);
-					return;
-				}
-				const allOrigins = originsStore.get('origins', {});
-				if (!allOrigins[agentId]) allOrigins[agentId] = {};
-				if (!allOrigins[agentId][projectPath]) allOrigins[agentId][projectPath] = {};
-
-				if (starred) {
-					allOrigins[agentId][projectPath][sessionId] = {
-						...allOrigins[agentId][projectPath][sessionId],
-						starred: true,
-					};
-				} else {
-					// Remove starred
-					const existing = allOrigins[agentId][projectPath][sessionId];
-					if (existing) {
-						delete existing.starred;
-						// Clean up if empty
-						if (!existing.sessionName && !existing.origin) {
-							delete allOrigins[agentId][projectPath][sessionId];
-						}
-					}
-				}
-				originsStore.set('origins', allOrigins);
+				const updated = updateGenericSessionOrigin(
+					agentId,
+					projectPath,
+					sessionId,
+					'starred',
+					starred ? true : undefined
+				);
+				if (!originsStore) return;
 				logger.info(`Set session starred for ${agentId}/${sessionId}: ${starred}`, LOG_CONTEXT);
 
 				// Keep Maestro's own transcript mirror in sync with the star: snapshot
@@ -1440,8 +1457,12 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 				// mirror on unstar so it ages out naturally again. Fire-and-forget - the
 				// star toggle must not block on disk I/O.
 				if (starred) {
-					const sessionName = allOrigins[agentId]?.[projectPath]?.[sessionId]?.sessionName;
-					void snapshotStarredTranscript({ agentId, projectPath, sessionId, sessionName });
+					void snapshotStarredTranscript({
+						agentId,
+						projectPath,
+						sessionId,
+						sessionName: updated?.sessionName,
+					});
 				} else {
 					void releaseTranscriptMirror({ agentId, sessionId });
 				}
@@ -1479,24 +1500,17 @@ export function registerAgentSessionsHandlers(deps?: AgentSessionsHandlerDepende
 					return;
 				}
 
-				if (!originsStore) {
-					logger.warn('Origins store not available for setSessionPins', LOG_CONTEXT);
-					return;
-				}
-				const allOrigins = originsStore.get('origins', {});
-				const projectOrigins = allOrigins[agentId]?.[projectPath] ?? {};
-				const existing = projectOrigins[sessionId];
-				if (pinnedMessages) {
-					projectOrigins[sessionId] = { ...existing, pinnedMessages };
-				} else if (existing) {
-					const { pinnedMessages: _removed, ...rest } = existing;
-					if (rest.origin || rest.sessionName || rest.starred) projectOrigins[sessionId] = rest;
-					else delete projectOrigins[sessionId];
-				} else {
-					return;
-				}
-				allOrigins[agentId] = { ...allOrigins[agentId], [projectPath]: projectOrigins };
-				originsStore.set('origins', allOrigins);
+				updateGenericSessionOrigin(
+					agentId,
+					projectPath,
+					sessionId,
+					'pinnedMessages',
+					pinnedMessages,
+					{
+						warnContext: 'setSessionPins',
+						skipIfMissingOnClear: true,
+					}
+				);
 			}
 		)
 	);

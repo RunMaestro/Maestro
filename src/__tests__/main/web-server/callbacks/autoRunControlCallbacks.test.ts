@@ -6,12 +6,9 @@ import type {
 } from '../../../../shared/autoRunRemote';
 import type { BatchRunConfig } from '../../../../shared/types';
 
-vi.mock('electron', () => ({
-	ipcMain: { on: vi.fn(), removeListener: vi.fn() },
-}));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: () => true,
 }));

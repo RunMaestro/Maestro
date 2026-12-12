@@ -508,6 +508,13 @@ export function getSessionAiTab(
 }
 
 /**
+ * Patch a session by ID with a shallow `Partial<Session>` update outside React.
+ */
+export function updateSession(sessionId: string, updates: Partial<Session>): void {
+	useSessionStore.getState().updateSession(sessionId, updates);
+}
+
+/**
  * Update a session by ID using a mapper function.
  * Convenience helper for call sites that need a full session → session transform
  * rather than just a Partial<Session> update.

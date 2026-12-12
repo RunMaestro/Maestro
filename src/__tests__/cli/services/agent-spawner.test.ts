@@ -81,17 +81,11 @@ vi.mock('../../../shared/maestro-lib/launch/path-prober', async (importOriginal)
 });
 
 // Mock child_process before imports
-vi.mock('child_process', async (importOriginal) => {
-	const actual = await importOriginal<typeof import('child_process')>();
-	return {
-		...actual,
+vi.mock('child_process', async (importOriginal) =>
+	(await import('../../helpers/mockChildProcess')).createPartialChildProcessMock(importOriginal, {
 		spawn: (...args: unknown[]) => mockSpawn(...args),
-		default: {
-			...actual,
-			spawn: (...args: unknown[]) => mockSpawn(...args),
-		},
-	};
-});
+	})
+);
 
 // Mock fs module
 vi.mock('fs', async () => {

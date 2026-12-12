@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEventListener } from './useEventListener';
 
 export interface UseBracketTabCycleParams<T> {
 	/** When false the shortcut is inert (e.g. modal closed or a nested overlay is up). */
@@ -29,9 +29,10 @@ export function useBracketTabCycle<T>({
 	active,
 	onChange,
 }: UseBracketTabCycleParams<T>): void {
-	useEffect(() => {
-		if (!enabled) return;
-		const handle = (e: KeyboardEvent) => {
+	useEventListener(
+		'keydown',
+		(event) => {
+			const e = event as KeyboardEvent;
 			if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === '[' || e.key === ']')) {
 				e.preventDefault();
 				e.stopPropagation();
@@ -41,8 +42,7 @@ export function useBracketTabCycle<T>({
 				const newIndex = (currentIndex + delta + values.length) % values.length;
 				onChange(values[newIndex]);
 			}
-		};
-		window.addEventListener('keydown', handle);
-		return () => window.removeEventListener('keydown', handle);
-	}, [enabled, values, active, onChange]);
+		},
+		{ enabled }
+	);
 }

@@ -4,6 +4,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 
 vi.mock('../../../cli/services/maestro-client', () => ({
 	withMaestroClient: vi.fn(),
@@ -104,8 +109,9 @@ function mockTab(result: Record<string, unknown>) {
 }
 
 describe('tab commands', () => {
-	let consoleSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
@@ -145,9 +151,7 @@ describe('tab commands', () => {
 			.fn()
 			.mockResolvedValueOnce({ success: true, agents: [{ id: 'fresh-id', name: 'fresh' }] })
 			.mockResolvedValueOnce({ success: true, tabId: 'new-tab' });
-		vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-			action({ sendCommand } as never)
-		);
+		mockMaestroClientWith(withMaestroClient, sendCommand);
 		await tabNew({ agent: 'fresh', background: true, json: true });
 		expect(resolveAgentId).toHaveBeenCalledWith('fresh', [{ id: 'fresh-id', name: 'fresh' }]);
 		expect(sendCommand).toHaveBeenLastCalledWith(

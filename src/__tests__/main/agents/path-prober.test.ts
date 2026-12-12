@@ -19,10 +19,6 @@ vi.mock('../../../shared/pathUtils', () => ({
 	detectNodeVersionManagerBinPaths: vi.fn(() => []),
 }));
 
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 // Import after mocking
 import {
 	getExpandedEnv,

@@ -13,10 +13,6 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { DatabaseSync } from 'node:sqlite';
 import type Database from 'better-sqlite3';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 import { runMigrations } from '../../../main/stats/migrations';
 import {
 	insertAutoRunSession,

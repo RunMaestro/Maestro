@@ -42,6 +42,7 @@ import { EscCloseButton } from './EscCloseButton';
 import type { Theme } from '../../types';
 import { useModalLayer, type UseModalLayerOptions } from '../../hooks/ui/useModalLayer';
 import { useResizableModal, type ModalResizeDirection } from '../../hooks/ui/useResizableModal';
+import { usePhoneLayout } from '../../hooks/ui/useViewportBreakpoint';
 import type { ModalResizeKey, ModalSize } from '../../utils/modalSizing';
 import { ResizeHandles } from './ResizeHandles';
 
@@ -218,12 +219,27 @@ export interface ModalProps {
 	maxSize?: Partial<ModalSize>;
 	/** Dialog ARIA role. Defaults to 'dialog'. Use 'alertdialog' for security/critical consent modals. */
 	role?: 'dialog' | 'alertdialog';
+	/** Optional element ID labeling the modal (wired to aria-labelledby; omits aria-label when set). */
+	ariaLabelledBy?: string;
 	/** Optional element ID describing the modal body (wired to aria-describedby). */
 	ariaDescribedBy?: string;
 	/** Render as a floating, non-blocking window instead of a centered dialog.
 	 * See ModalFloatingConfig. Pass `null`/omit for the normal docked dialog.
 	 */
 	floating?: ModalFloatingConfig | null;
+	/**
+	 * Fill the visible viewport edge-to-edge on phone layouts (`usePhoneLayout()`),
+	 * disabling resize handles and applying iOS safe-area insets. Defaults to false.
+	 */
+	phoneFullscreen?: boolean;
+	/** Theme surface token for the modal card background. Defaults to 'bgSidebar'. */
+	surfaceColor?: 'bgSidebar' | 'bgActivity' | 'bgMain';
+	/** Extra class names appended to the inner modal card. */
+	cardClassName?: string;
+	/** Optional data-testid placed on the inner modal card. */
+	cardTestId?: string;
+	/** Optional keydown handler invoked on the modal container (in addition to Tab focus-trap). */
+	onKeyDown?: (e: React.KeyboardEvent<HTMLDivElement>) => void;
 }
 
 /**
@@ -291,19 +307,28 @@ export function Modal({
 	minSize,
 	maxSize,
 	role = 'dialog',
+	ariaLabelledBy,
 	ariaDescribedBy,
 	floating = null,
+	phoneFullscreen = false,
+	surfaceColor = 'bgSidebar',
+	cardClassName = '',
+	cardTestId,
+	onKeyDown,
 }: ModalProps) {
 	const isFloating = floating !== null;
+	const isPhone = usePhoneLayout();
+	const isPhoneFullscreen = phoneFullscreen && isPhone && !isFloating;
 	const isSurfaceHeader = headerVariant === 'surface';
 	const containerRef = useRef<HTMLDivElement>(null);
 	const cardElementRef = useRef<HTMLDivElement | null>(null);
+	const mousedownInsideCardRef = useRef(false);
 	// Resizing requires a caller-supplied resizeKey. A title-derived fallback key
 	// is not stable across unrelated dialogs (e.g. every default-titled ConfirmModal
 	// would collide on the same persisted size), so without an explicit key we fall
 	// back to the legacy fixed-size rendering below instead of enabling resize.
 	const effectiveResizeKey = resizeKey ?? getDefaultResizeKey(priority, title);
-	const resizingEnabled = resizable && resizeKey !== undefined;
+	const resizingEnabled = resizable && resizeKey !== undefined && !isPhoneFullscreen;
 	const resizableModal = useResizableModal({
 		resizeKey: effectiveResizeKey,
 		defaultSize: {
@@ -352,12 +377,15 @@ export function Modal({
 	}, [hidden, isFloating, initialFocusRef]);
 
 	const handleBackdropClick = (e: React.MouseEvent) => {
-		// Only close if clicking directly on backdrop, not on modal content.
+		const startedInsideCard = mousedownInsideCardRef.current;
+		mousedownInsideCardRef.current = false;
+		// Only close if clicking directly on backdrop, not on modal content (or a
+		// drag selection that started inside the card and released on the backdrop).
 		// Stop propagation so a parent modal's backdrop handler doesn't also
 		// fire, which matters when a Modal renders nested inside another modal
 		// (e.g. AgentDetailModal inside UsageDashboardModal); without this
 		// the outer modal would close too.
-		if (closeOnBackdropClick && e.target === e.currentTarget) {
+		if (closeOnBackdropClick && !startedInsideCard && e.target === e.currentTarget) {
 			e.stopPropagation();
 			onClose();
 		}
@@ -383,12 +411,15 @@ export function Modal({
 			className={
 				isFloating
 					? 'fixed inset-0 pointer-events-none outline-none'
-					: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
+					: isPhoneFullscreen
+						? 'fixed inset-0 animate-in fade-in duration-100 outline-none'
+						: 'fixed inset-0 modal-overlay flex items-center justify-center animate-in fade-in duration-200 outline-none'
 			}
 			style={{ zIndex, ...(hidden ? { display: 'none' } : null) }}
 			role={role}
 			aria-modal={isFloating ? undefined : 'true'}
-			aria-label={title}
+			aria-label={ariaLabelledBy ? undefined : title}
+			aria-labelledby={ariaLabelledBy}
 			aria-describedby={ariaDescribedBy}
 			aria-hidden={hidden || undefined}
 			data-floating={isFloating || undefined}
@@ -396,6 +427,8 @@ export function Modal({
 			onClick={isFloating ? undefined : handleBackdropClick}
 			onKeyDown={(e) => {
 				e.stopPropagation();
+				onKeyDown?.(e);
+				if (e.defaultPrevented) return;
 				if (e.key === 'Tab' && !isFloating && !hidden && containerRef.current) {
 					const focusables = Array.from(
 						containerRef.current.querySelectorAll<HTMLElement>(
@@ -424,24 +457,41 @@ export function Modal({
 		>
 			<div
 				ref={setCardRef}
-				className={`relative border rounded-lg shadow-2xl flex flex-col ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
-					isFloating ? 'pointer-events-auto absolute' : ''
-				}`}
-				style={{
-					...(resizingEnabled
-						? resizableModal.style
+				className={
+					isPhoneFullscreen
+						? `relative w-full flex flex-col outline-none ${cardClassName}`
+						: `relative border rounded-lg shadow-2xl flex flex-col ${allowOverflow ? 'overflow-visible' : 'overflow-hidden'} ${
+								isFloating ? 'pointer-events-auto absolute' : ''
+							} ${cardClassName}`
+				}
+				style={
+					isPhoneFullscreen
+						? {
+								backgroundColor: theme.colors[surfaceColor],
+								paddingTop: 'var(--maestro-top-inset, 0px)',
+								paddingBottom: 'env(safe-area-inset-bottom)',
+								height: 'var(--maestro-viewport-height, 100dvh)',
+							}
 						: {
-								width: scaleWidthWithFont
-									? `min(calc(${width}px * var(--font-scale, 1)), ${maxWidthCss})`
-									: `${width}px`,
-								maxHeight,
-							}),
-					...(floating ? { left: floating.position.x, top: floating.position.y } : null),
-					backgroundColor: theme.colors.bgSidebar,
-					borderColor: theme.colors.border,
+								...(resizingEnabled
+									? resizableModal.style
+									: {
+											width: scaleWidthWithFont
+												? `min(calc(${width}px * var(--font-scale, 1)), ${maxWidthCss})`
+												: `${width}px`,
+											maxHeight,
+										}),
+								...(floating ? { left: floating.position.x, top: floating.position.y } : null),
+								backgroundColor: theme.colors[surfaceColor],
+								borderColor: theme.colors.border,
+							}
+				}
+				onMouseDown={() => {
+					mousedownInsideCardRef.current = true;
 				}}
 				onClick={(e) => e.stopPropagation()}
 				data-modal-resize-key={resizingEnabled ? effectiveResizeKey : undefined}
+				data-testid={cardTestId}
 			>
 				{resizingEnabled && (
 					<ResizeHandles

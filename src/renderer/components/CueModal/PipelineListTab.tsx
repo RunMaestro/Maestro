@@ -25,12 +25,12 @@ import {
 	GitFork,
 	Pencil,
 	Play,
-	Search,
 	Terminal,
-	X,
 	Zap,
 } from 'lucide-react';
 import type { Theme } from '../../types';
+import { FilterInput } from '../ui/FilterInput';
+import { CueStatusBanner, useExpandableSet } from './shared';
 import type { CuePipeline, CueGraphSession } from '../../../shared/cue-pipeline-types';
 import type { CueRunResult } from '../../../shared/cue/contracts';
 import {
@@ -129,19 +129,11 @@ export function PipelineListTab({
 	const [sortMode, setSortMode] = useState<SortMode>('health');
 	// Which rows are expanded. A Set of ids (not a single id) because comparing
 	// two pipelines side by side is the common reason to expand at all.
-	const [expandedIds, setExpandedIds] = useState<ReadonlySet<string>>(() => new Set());
+	const { expanded: expandedIds, toggle: toggleExpanded } = useExpandableSet();
 
 	// At most one row is being renamed at a time - a rename is a short,
 	// committed interaction, unlike expansion which is a comparison aid.
 	const [renamingId, setRenamingId] = useState<string | null>(null);
-
-	const toggleExpanded = useCallback((pipelineId: string) => {
-		setExpandedIds((prev) => {
-			const next = new Set(prev);
-			if (!next.delete(pipelineId)) next.add(pipelineId);
-			return next;
-		});
-	}, []);
 
 	const cancelRename = useCallback(() => setRenamingId(null), []);
 
@@ -320,24 +312,23 @@ export function PipelineListTab({
 	return (
 		<div className="flex-1 min-h-0 flex flex-col px-5 py-4">
 			{error && (
-				<div
-					className="flex items-center gap-2 px-3 py-2 rounded-md text-xs mb-3"
-					style={{
-						backgroundColor: `${theme.colors.error}15`,
-						border: `1px solid ${theme.colors.error}40`,
-						color: theme.colors.error,
-					}}
+				<CueStatusBanner
+					theme={theme}
+					tone="error"
+					icon={<AlertTriangle className="w-3.5 h-3.5" />}
+					className="mb-3"
+					action={
+						<button
+							onClick={onRetry}
+							className="px-2 py-0.5 rounded text-xs hover:opacity-80"
+							style={{ color: theme.colors.textMain }}
+						>
+							Retry
+						</button>
+					}
 				>
-					<AlertTriangle className="w-3.5 h-3.5 flex-shrink-0" />
-					<span className="flex-1">{error}</span>
-					<button
-						onClick={onRetry}
-						className="px-2 py-0.5 rounded text-xs hover:opacity-80"
-						style={{ color: theme.colors.textMain }}
-					>
-						Retry
-					</button>
-				</div>
+					{error}
+				</CueStatusBanner>
 			)}
 
 			{/* Toolbar */}
@@ -359,30 +350,14 @@ export function PipelineListTab({
 					)}
 				</h3>
 				<div className="flex items-center gap-2 flex-wrap">
-					<div
-						className="flex items-center gap-1.5 px-2 py-1 rounded"
-						style={{ backgroundColor: theme.colors.bgActivity, minWidth: 200 }}
-					>
-						<Search className="w-3 h-3 flex-shrink-0" style={{ color: theme.colors.textDim }} />
-						<input
-							type="text"
+					<div className={pipelines.length === 0 ? 'opacity-50 pointer-events-none' : undefined}>
+						<FilterInput
+							theme={theme}
 							value={query}
-							onChange={(e) => setQuery(e.target.value)}
+							onChange={setQuery}
 							placeholder="Search pipelines..."
-							className="flex-1 bg-transparent outline-none text-xs"
-							style={{ color: theme.colors.textMain }}
-							disabled={pipelines.length === 0}
+							width={200}
 						/>
-						{query && (
-							<button
-								onClick={() => setQuery('')}
-								className="flex-shrink-0 opacity-60 hover:opacity-100"
-								style={{ color: theme.colors.textDim }}
-								aria-label="Clear search"
-							>
-								<X className="w-3 h-3" />
-							</button>
-						)}
 					</div>
 					<SegmentedControl
 						value={statusFilter}

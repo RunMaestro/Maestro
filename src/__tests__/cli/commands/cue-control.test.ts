@@ -213,11 +213,7 @@ describe('cue enable/disable/activity', () => {
 
 		it('prints the same lines as the app, with a note on stderr', async () => {
 			appNotRunning();
-			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
-				ok: true,
-				records,
-				source: 'live',
-			});
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({ ok: true, records, source: 'live' });
 
 			await cueActivity({});
 
@@ -470,15 +466,8 @@ describe('cue enable/disable/activity', () => {
 
 		it('keeps a run in flight as running when another engine holds the Cue lock (host Cue `held`)', async () => {
 			hostBridge(['get_cue_activity']);
-			vi.mocked(readCueEngineLock).mockReturnValueOnce({
-				pid: 4242,
-				mode: 'standalone',
-			} as never);
-			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({
-				ok: true,
-				records,
-				source: 'live',
-			});
+			vi.mocked(readCueEngineLock).mockReturnValueOnce({ pid: 4242, mode: 'standalone' } as never);
+			vi.mocked(readRecentCueEventsReadOnly).mockReturnValue({ ok: true, records, source: 'live' });
 
 			await cueActivity({ json: true });
 

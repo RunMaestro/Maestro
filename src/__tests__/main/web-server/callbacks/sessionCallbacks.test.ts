@@ -1,9 +1,5 @@
 import { describe, it, expect, vi } from 'vitest';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 import { registerSessionCallbacks } from '../../../../main/web-server/callbacks/sessionCallbacks';
 import type { GetSessionsCallback } from '../../../../main/web-server/types';
 import {

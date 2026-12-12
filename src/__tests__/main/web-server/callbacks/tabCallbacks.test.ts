@@ -1,17 +1,9 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ipcMain } from 'electron';
 
-vi.mock('electron', () => ({
-	ipcMain: {
-		on: vi.fn(),
-		once: vi.fn(),
-		removeListener: vi.fn(),
-	},
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
+vi.mock('electron', async () =>
+	(await import('../../../helpers/mockElectron')).createMockElectron()
+);
 
 vi.mock('../../../../main/utils/safe-send', () => ({
 	isWebContentsAvailable: vi.fn(() => true),

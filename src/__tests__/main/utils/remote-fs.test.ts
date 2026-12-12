@@ -89,181 +89,119 @@ describe('remote-fs', () => {
 		};
 	}
 
+	const depsOk = (stdout = '', stderr = '') => createMockDeps({ stdout, stderr, exitCode: 0 });
+	const depsFail = (stderr: string, exitCode = 1, stdout = '') =>
+		createMockDeps({ stdout, stderr, exitCode });
+	const lastRemoteCmd = (deps: RemoteFsDeps, callIndex = 0): string => {
+		const args = (deps.execSsh as any).mock.calls[callIndex][1] as string[];
+		return args[args.length - 1];
+	};
+
 	describe('readDirRemote', () => {
-		it('parses ls output correctly for regular files and directories', async () => {
-			const deps = createMockDeps({
-				stdout: 'file1.txt\nfile2.js\nsrc/\nnode_modules/\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await readDirRemote('/home/user/project', baseConfig, deps);
-
+		it.each<
+			[string, string, string, Array<{ name: string; isDirectory: boolean; isSymlink: boolean }>]
+		>([
+			[
+				'parses ls output correctly for regular files and directories',
+				'/home/user/project',
+				'file1.txt\nfile2.js\nsrc/\nnode_modules/\n',
+				[
+					{ name: 'file1.txt', isDirectory: false, isSymlink: false },
+					{ name: 'file2.js', isDirectory: false, isSymlink: false },
+					{ name: 'src', isDirectory: true, isSymlink: false },
+					{ name: 'node_modules', isDirectory: true, isSymlink: false },
+				],
+			],
+			[
+				'identifies symbolic links from ls -F output',
+				'/home/user',
+				'link-to-dir@\nlink-to-file@\nregular.txt\n',
+				[
+					{ name: 'link-to-dir', isDirectory: false, isSymlink: true },
+					{ name: 'link-to-file', isDirectory: false, isSymlink: true },
+					{ name: 'regular.txt', isDirectory: false, isSymlink: false },
+				],
+			],
+			[
+				'strips executable indicator (*) from files',
+				'/scripts',
+				'run.sh*\nscript.py*\ndata.txt\n',
+				[
+					{ name: 'run.sh', isDirectory: false, isSymlink: false },
+					{ name: 'script.py', isDirectory: false, isSymlink: false },
+					{ name: 'data.txt', isDirectory: false, isSymlink: false },
+				],
+			],
+			['handles empty directory', '/empty-dir', '', []],
+		])('%s', async (_label, dir, stdout, expected) => {
+			const result = await readDirRemote(dir, baseConfig, depsOk(stdout));
 			expect(result.success).toBe(true);
-			expect(result.data).toEqual([
-				{ name: 'file1.txt', isDirectory: false, isSymlink: false },
-				{ name: 'file2.js', isDirectory: false, isSymlink: false },
-				{ name: 'src', isDirectory: true, isSymlink: false },
-				{ name: 'node_modules', isDirectory: true, isSymlink: false },
-			]);
-		});
-
-		it('identifies symbolic links from ls -F output', async () => {
-			const deps = createMockDeps({
-				stdout: 'link-to-dir@\nlink-to-file@\nregular.txt\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await readDirRemote('/home/user', baseConfig, deps);
-
-			expect(result.success).toBe(true);
-			expect(result.data).toEqual([
-				{ name: 'link-to-dir', isDirectory: false, isSymlink: true },
-				{ name: 'link-to-file', isDirectory: false, isSymlink: true },
-				{ name: 'regular.txt', isDirectory: false, isSymlink: false },
-			]);
+			expect(result.data).toEqual(expected);
 		});
 
 		it('handles hidden files (from -A flag)', async () => {
-			const deps = createMockDeps({
-				stdout: '.gitignore\n.env\npackage.json\nsrc/\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await readDirRemote('/project', baseConfig, deps);
-
+			const result = await readDirRemote(
+				'/project',
+				baseConfig,
+				depsOk('.gitignore\n.env\npackage.json\nsrc/\n')
+			);
 			expect(result.success).toBe(true);
 			expect(result.data?.map((e) => e.name)).toContain('.gitignore');
 			expect(result.data?.map((e) => e.name)).toContain('.env');
 		});
 
-		it('strips executable indicator (*) from files', async () => {
-			const deps = createMockDeps({
-				stdout: 'run.sh*\nscript.py*\ndata.txt\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await readDirRemote('/scripts', baseConfig, deps);
-
-			expect(result.success).toBe(true);
-			expect(result.data).toEqual([
-				{ name: 'run.sh', isDirectory: false, isSymlink: false },
-				{ name: 'script.py', isDirectory: false, isSymlink: false },
-				{ name: 'data.txt', isDirectory: false, isSymlink: false },
-			]);
-		});
-
-		it('returns error when directory does not exist', async () => {
-			const deps = createMockDeps({
-				stdout: '__LS_ERROR__\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await readDirRemote('/nonexistent', baseConfig, deps);
-
+		it.each<[string, string, RemoteFsDeps, string]>([
+			[
+				'returns error when directory does not exist',
+				'/nonexistent',
+				depsOk('__LS_ERROR__\n'),
+				'not found or not accessible',
+			],
+			[
+				'returns error on SSH failure',
+				'/protected',
+				depsFail('Permission denied'),
+				'Permission denied',
+			],
+		])('%s', async (_label, dir, deps, expectedErr) => {
+			const result = await readDirRemote(dir, baseConfig, deps);
 			expect(result.success).toBe(false);
-			expect(result.error).toContain('not found or not accessible');
-		});
-
-		it('returns error on SSH failure', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'Permission denied',
-				exitCode: 1,
-			});
-
-			const result = await readDirRemote('/protected', baseConfig, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Permission denied');
-		});
-
-		it('handles empty directory', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await readDirRemote('/empty-dir', baseConfig, deps);
-
-			expect(result.success).toBe(true);
-			expect(result.data).toEqual([]);
+			expect(result.error).toContain(expectedErr);
 		});
 
 		it('builds correct SSH command with escaped path', async () => {
-			const deps = createMockDeps({
-				stdout: 'file.txt\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			const deps = depsOk('file.txt\n');
 			await readDirRemote("/path/with spaces/and'quotes", baseConfig, deps);
-
-			// Accept full SSH binary path (e.g., /usr/bin/ssh or C:\Windows\System32\OpenSSH\ssh.exe) for cross-platform compatibility.
-			// readDir streams no stdin payload, so the optional `input` arg is undefined.
 			expect(deps.execSsh).toHaveBeenCalledWith(
 				expect.stringMatching(/ssh(\.exe)?$/),
 				expect.any(Array),
 				undefined
 			);
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			// Path should be properly escaped in the command
-			expect(remoteCommand).toContain("'/path/with spaces/and'\\''quotes'");
+			expect(lastRemoteCmd(deps)).toContain("'/path/with spaces/and'\\''quotes'");
 		});
 
 		it('uses find rather than shell globs so zsh NOMATCH cannot fail the command', async () => {
-			// Regression: an earlier implementation scanned for symlinks with
-			// `for f in <path>/* <path>/.[!.]* <path>/..?*; do ...; done`, which
-			// aborts with exit 1 under zsh (the default shell on macOS) whenever
-			// any pattern has no match - common for directories without dotfiles.
-			// Using `find -type l` avoids shell glob expansion entirely.
-			const deps = createMockDeps({ stdout: 'file.txt\n', stderr: '', exitCode: 0 });
-
+			const deps = depsOk('file.txt\n');
 			await readDirRemote('/some/dir', baseConfig, deps);
-
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			expect(remoteCommand).toMatch(/find .* -type l/);
-			expect(remoteCommand).not.toMatch(/\.\[!\.\]\*/);
-			expect(remoteCommand).not.toMatch(/\.\.\?\*/);
+			const cmd = lastRemoteCmd(deps);
+			expect(cmd).toMatch(/find .* -type l/);
+			expect(cmd).not.toMatch(/\.\[!\.\]\*/);
+			expect(cmd).not.toMatch(/\.\.\?\*/);
 		});
 
 		it('uses find -exec for the symlink scan so a pipeline does not leak [ -d ] exit status', async () => {
-			// Regression: a `find … | while read f; do [ -d "$f" ] && basename "$f"; done`
-			// pipeline exits with the status of its last body command, so any directory
-			// containing a symlink whose target was NOT a directory (common - e.g. a
-			// file-symlink in a project root) made the whole SSH command exit 1 and
-			// `readDirRemote` report failure even though `ls` succeeded. Seen in the
-			// field on a remote checkout with a single file-symlink.
-			const deps = createMockDeps({ stdout: 'file.txt\n', stderr: '', exitCode: 0 });
-
+			const deps = depsOk('file.txt\n');
 			await readDirRemote('/some/dir', baseConfig, deps);
-
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			expect(remoteCommand).toMatch(/-exec test -d \{\} \\;/);
-			expect(remoteCommand).toMatch(/-exec basename \{\} \\;/);
-			expect(remoteCommand).not.toMatch(/while IFS= read/);
+			const cmd = lastRemoteCmd(deps);
+			expect(cmd).toMatch(/-exec test -d \{\} \\;/);
+			expect(cmd).toMatch(/-exec basename \{\} \\;/);
+			expect(cmd).not.toMatch(/while IFS= read/);
 		});
 
 		it('expands remote home-relative paths before executing over SSH', async () => {
-			const deps = createMockDeps({
-				stdout: 'file.txt\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			const deps = depsOk('file.txt\n');
 			await readDirRemote('~/.copilot/session-state', baseConfig, deps);
-
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			expect(remoteCommand).toContain('"$HOME/.copilot/session-state"');
+			expect(lastRemoteCmd(deps)).toContain('"$HOME/.copilot/session-state"');
 		});
 	});
 
@@ -304,7 +242,7 @@ describe('remote-fs', () => {
 		// subfolder the walk cannot read, naming it, and still lists a symlink loop once.
 		describe('strict', () => {
 			const runStrict = (root: string) => {
-				const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+				const deps = depsOk();
 				return { deps, list: () => listTreeRemote(root, { strict: true }, baseConfig, deps) };
 			};
 
@@ -326,11 +264,7 @@ describe('remote-fs', () => {
 								-1
 							) as string;
 							const out = spawnSync('sh', ['-c', command], { encoding: 'utf8' });
-							const replay = createMockDeps({
-								stdout: out.stdout,
-								stderr: out.stderr,
-								exitCode: 0,
-							});
+							const replay = depsOk(out.stdout, out.stderr);
 							return listTreeRemote(dir, { strict: true }, baseConfig, replay);
 						};
 
@@ -361,7 +295,7 @@ describe('remote-fs', () => {
 						fs.mkdirSync(path.join(base, 'sub'));
 						fs.writeFileSync(path.join(base, 'a b.md'), 'hello');
 						fs.writeFileSync(path.join(base, 'sub', 'c.bin'), Buffer.alloc(1234));
-						const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+						const deps = depsOk();
 						await listTreeRemote(base, { strict: true, withSizes: true }, baseConfig, deps);
 						const command = (deps.execSsh as ReturnType<typeof vi.fn>).mock.calls[0][1].at(
 							-1
@@ -371,7 +305,7 @@ describe('remote-fs', () => {
 							base,
 							{ strict: true, withSizes: true },
 							baseConfig,
-							createMockDeps({ stdout: out.stdout, stderr: '', exitCode: 0 })
+							depsOk(out.stdout)
 						);
 						expect(result.success).toBe(true);
 						const sizeOf = Object.fromEntries(
@@ -409,7 +343,7 @@ describe('remote-fs', () => {
 					'/project',
 					{ strict: true },
 					baseConfig,
-					createMockDeps({ stdout: '__TMP_ERROR__\n', stderr: '', exitCode: 0 })
+					depsOk('__TMP_ERROR__\n')
 				);
 				expect(result).toEqual({
 					success: false,
@@ -451,7 +385,7 @@ describe('remote-fs', () => {
 		});
 
 		it('reports CD failure as a missing directory error', async () => {
-			const deps = createMockDeps({ stdout: '__CD_ERROR__\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('__CD_ERROR__\n');
 
 			const result = await listTreeRemote('/missing', { maxDepth: 5 }, baseConfig, deps);
 
@@ -460,7 +394,7 @@ describe('remote-fs', () => {
 		});
 
 		it('builds a single SSH command containing both find invocations and a head cap', async () => {
-			const deps = createMockDeps({ stdout: `${SEP}\n`, stderr: '', exitCode: 0 });
+			const deps = depsOk(`${SEP}\n`);
 
 			await listTreeRemote(
 				'/project',
@@ -494,7 +428,7 @@ describe('remote-fs', () => {
 		});
 
 		it('skips ignore patterns containing slashes (find -name matches base names only)', async () => {
-			const deps = createMockDeps({ stdout: `${SEP}\n`, stderr: '', exitCode: 0 });
+			const deps = depsOk(`${SEP}\n`);
 
 			await listTreeRemote(
 				'/project',
@@ -522,11 +456,7 @@ describe('remote-fs', () => {
 		const FILES = '__MAESTRO_TREE_FILES__';
 
 		it('reads the folder count, file count, and byte total the remote prints', async () => {
-			const deps = createMockDeps({
-				stdout: `${DIRS} 1234\n${FILES} 222345 7000000000123\n`,
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(`${DIRS} 1234\n${FILES} 222345 7000000000123\n`);
 
 			const result = await treeTotalsRemote('/project', { maxDepth: 10 }, baseConfig, deps);
 
@@ -537,11 +467,7 @@ describe('remote-fs', () => {
 		});
 
 		it('builds ONE ssh command that prunes case-insensitively and sends no paths', async () => {
-			const deps = createMockDeps({
-				stdout: `${DIRS} 0\n${FILES} 0 0\n`,
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(`${DIRS} 0\n${FILES} 0 0\n`);
 
 			await treeTotalsRemote(
 				'/srv/my project',
@@ -569,7 +495,7 @@ describe('remote-fs', () => {
 		});
 
 		it('reports a root that cannot be entered', async () => {
-			const deps = createMockDeps({ stdout: '__CD_ERROR__\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('__CD_ERROR__\n');
 
 			const result = await treeTotalsRemote('/missing', {}, baseConfig, deps);
 
@@ -580,7 +506,7 @@ describe('remote-fs', () => {
 		});
 
 		it('fails, never answering zero, when the totals are missing', async () => {
-			const deps = createMockDeps({ stdout: `${DIRS} 3\n`, stderr: '', exitCode: 0 });
+			const deps = depsOk(`${DIRS} 3\n`);
 
 			const result = await treeTotalsRemote('/project', {}, baseConfig, deps);
 
@@ -589,7 +515,7 @@ describe('remote-fs', () => {
 		});
 
 		it('fails with the remote error when the command fails', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: 'ssh: timed out', exitCode: 1 });
+			const deps = depsFail('ssh: timed out');
 
 			const result = await treeTotalsRemote('/project', {}, baseConfig, deps);
 
@@ -696,7 +622,7 @@ describe('remote-fs', () => {
 				expectedPaths: [{ path: guard, identity }],
 			})),
 		])('rejects invalid requested identity/guards %# before transport', async (patch) => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 			const options = { maxBytes: 8, expectedIdentity: identity, ...patch };
 			expect(
 				await readFileRemote(
@@ -714,7 +640,7 @@ describe('remote-fs', () => {
 			'observes a physical %s without inventing endpoint identity',
 			async (kind) => {
 				const data = { ...identity, kind };
-				const deps = createMockDeps({ stdout: JSON.stringify(data), stderr: '', exitCode: 0 });
+				const deps = depsOk(JSON.stringify(data));
 				expect(await observePathRemote('~/account-alias', baseConfig, deps)).toEqual({
 					success: true,
 					data,
@@ -772,7 +698,7 @@ describe('remote-fs', () => {
 
 		it.each(['HOME', 'GROK_HOME', 'nativeCwd'])('rejects invalid %s before SSH', async (key) => {
 			for (const value of ['bad\nroot', 'bad\0root', 'x'.repeat(16385)]) {
-				const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+				const deps = depsOk();
 				const options =
 					key === 'nativeCwd' ? { env: {}, nativeCwd: value } : { env: { [key]: value } };
 				expect(await observePathRemote('/alias', baseConfig, deps, options)).toMatchObject({
@@ -812,7 +738,7 @@ describe('remote-fs', () => {
 					...launchReceipt,
 					[section]: { ...launchReceipt[section], [key]: '/' + 'a'.repeat(size - 1) },
 				};
-				const deps = createMockDeps({ stdout: JSON.stringify(receipt), stderr: '', exitCode: 0 });
+				const deps = depsOk(JSON.stringify(receipt));
 				const result = await observePathRemote('/alias', baseConfig, deps, { env: {} });
 				if (size === 16384) expect(result).toEqual({ success: true, data: receipt });
 				else {
@@ -873,7 +799,7 @@ describe('remote-fs', () => {
 		it.each(['', '/bad\npath', '/bad\0path', 'a'.repeat(16385)])(
 			'rejects invalid observer path %# before SSH',
 			async (filePath) => {
-				const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+				const deps = depsOk();
 				expect(await observePathRemote(filePath, baseConfig, deps)).toMatchObject({
 					success: false,
 					errorCode: 'identity-unavailable',
@@ -965,7 +891,7 @@ describe('remote-fs', () => {
 		])(
 			'never exposes content from malformed or mismatched descriptor header %#',
 			async (header) => {
-				const deps = createMockDeps({ stdout: header + '\neAow', stderr: '', exitCode: 0 });
+				const deps = depsOk(header + '\neAow');
 				expect(
 					await readFileRemote('/alias', baseConfig, deps, {
 						maxBytes: 8,
@@ -985,7 +911,7 @@ describe('remote-fs', () => {
 			['-n', "'-n'"],
 			['/a/$(whoami);`id`', "'/a/$(whoami);`id`'"],
 		])('quotes observer/read path %s and every guarded alias', async (filePath, escaped) => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 70 });
+			const deps = depsFail('', 70);
 			vi.mocked(deps.buildSshArgs).mockImplementation(() => ['testuser@dev.example.com']);
 			await observePathRemote(filePath, baseConfig, deps);
 			await readFileRemote(filePath, baseConfig, deps, {
@@ -1186,7 +1112,7 @@ finally:
 			fault = '';
 			inherited = { PATH: process.env.PATH, HOME: root, GROK_HOME: account };
 			passwdHome = null;
-			deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			deps = depsOk();
 			vi.mocked(deps.buildSshArgs).mockImplementation(() => ['inert-fixture-host']);
 			vi.mocked(deps.execSsh).mockImplementation(async (_ssh, args) => {
 				const result = spawnSync('python3', ['-I', '-S', '-B', '-c', instrument], {
@@ -1602,7 +1528,7 @@ finally:
 		it.each([0, -1, 0.5, NaN, Infinity, -Infinity, Number.MAX_SAFE_INTEGER, 104857600, 104857601])(
 			'rejects invalid byte budget %s before transport or argument construction',
 			async (maxBytes) => {
-				const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+				const deps = depsOk();
 				await expect(readFileRemote('/file', baseConfig, deps, { maxBytes })).rejects.toThrow(
 					RangeError
 				);
@@ -1624,11 +1550,7 @@ finally:
 			['a'.repeat(65535) + '😀', 65539],
 			['small', 104857599],
 		] as const)('round-trips bounded UTF-8 case %#', async (content, maxBytes) => {
-			const deps = createMockDeps({
-				stdout: Buffer.from(content + '\n0').toString('base64'),
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(Buffer.from(content + '\n0').toString('base64'));
 			expect(await readFileRemote('/file', baseConfig, deps, { maxBytes })).toEqual({
 				success: true,
 				data: content,
@@ -1641,11 +1563,7 @@ finally:
 			async (newline) => {
 				const content = 'x'.repeat(56) + '😀雪\uFFFD\n0\n';
 				const encoded = Buffer.from(content + '\n0').toString('base64');
-				const deps = createMockDeps({
-					stdout: encoded.match(/.{1,76}/g)!.join(newline) + newline,
-					stderr: '',
-					exitCode: 0,
-				});
+				const deps = depsOk(encoded.match(/.{1,76}/g)!.join(newline) + newline);
 				expect(
 					await readFileRemote('/file', baseConfig, deps, { maxBytes: Buffer.byteLength(content) })
 				).toEqual({ success: true, data: content });
@@ -1660,11 +1578,7 @@ finally:
 			[0xf4, 0x90, 0x80, 0x80],
 			[0xe2, 0x82],
 		])('rejects malformed UTF-8 case %# without returning replacement text', async (...bytes) => {
-			const deps = createMockDeps({
-				stdout: Buffer.from([...bytes, 0x0a, 0x30]).toString('base64'),
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(Buffer.from([...bytes, 0x0a, 0x30]).toString('base64'));
 			expect(await readFileRemote('/file', baseConfig, deps, { maxBytes: bytes.length })).toEqual({
 				success: false,
 				error: 'File is not valid UTF-8: /file',
@@ -1679,11 +1593,7 @@ finally:
 			// An oversized peer response is rejected before decoding its allocation.
 			{ bytes: Buffer.alloc(1024, 0x61), maxBytes: 3 },
 		])('rejects sentinel or transport overflow case %#', async ({ bytes, maxBytes }) => {
-			const deps = createMockDeps({
-				stdout: Buffer.concat([bytes, Buffer.from('\n0')]).toString('base64'),
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(Buffer.concat([bytes, Buffer.from('\n0')]).toString('base64'));
 			expect(await readFileRemote('/file', baseConfig, deps, { maxBytes })).toEqual({
 				success: false,
 				error: `File exceeds the ${maxBytes} byte read limit: /file`,
@@ -1692,7 +1602,7 @@ finally:
 		});
 
 		it('keeps a growing remote file bounded to one sentinel without rereading', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 			const grownFile = Buffer.alloc(1024 * 1024, 0x61);
 			vi.mocked(deps.execSsh).mockImplementation(async (_ssh, args) => {
 				const command = args[args.length - 1];
@@ -1736,11 +1646,7 @@ finally:
 			'body\n0\n',
 			'body\n0\r',
 		])('rejects missing or malformed head status %j', async (frame) => {
-			const deps = createMockDeps({
-				stdout: Buffer.from(frame).toString('base64'),
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(Buffer.from(frame).toString('base64'));
 			expect(await readFileRemote('/file', baseConfig, deps, { maxBytes: 16 })).toEqual({
 				success: false,
 				error: 'Missing remote file read status: /file',
@@ -1758,7 +1664,7 @@ finally:
 		])(
 			'guards and escapes remote path %j before bounded redirection',
 			async (filePath, escaped) => {
-				const deps = createMockDeps({ stdout: 'eAow', stderr: '', exitCode: 0 });
+				const deps = depsOk('eAow');
 				// Fixed wire fixture is x + newline + status 0, independent of command assembly.
 				expect(await readFileRemote(filePath, baseConfig, deps, { maxBytes: 1 })).toEqual({
 					success: true,
@@ -1785,11 +1691,7 @@ finally:
 		it.each(['directory', 'fifo', 'device', 'missing', 'dangling-symlink'])(
 			'discloses a rejected %s path with no partial content',
 			async (kind) => {
-				const deps = createMockDeps({
-					stdout: '',
-					stderr: 'File not found or not a regular file\n',
-					exitCode: 1,
-				});
+				const deps = depsFail('File not found or not a regular file\n');
 				expect(
 					await readFileRemote(`/fixture/${kind}`, baseConfig, deps, { maxBytes: 16 })
 				).toEqual({
@@ -1864,11 +1766,7 @@ finally:
 			'bounds disconnect retries and discards failed output (recovers: %s)',
 			async (recovers) => {
 				vi.useFakeTimers();
-				const deps = createMockDeps({
-					stdout: 'cGFydGlhbAow',
-					stderr: 'Connection reset by peer',
-					exitCode: 255,
-				});
+				const deps = depsFail('Connection reset by peer', 255, 'cGFydGlhbAow');
 				vi.mocked(deps.buildSshArgs).mockImplementation(() => ['testuser@dev.example.com']);
 				if (recovers)
 					vi.mocked(deps.execSsh)
@@ -1894,18 +1792,14 @@ finally:
 
 		it('propagates unexpected transport exceptions without falling back to a real read', async () => {
 			const fault = new Error('inert transport fault');
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 			vi.mocked(deps.execSsh).mockRejectedValue(fault);
 			await expect(readFileRemote('/file', baseConfig, deps, { maxBytes: 16 })).rejects.toBe(fault);
 			expect(deps.execSsh).toHaveBeenCalledTimes(1);
 		});
 
 		it('returns file contents successfully', async () => {
-			const deps = createMockDeps({
-				stdout: '# README\n\nThis is my project.\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('# README\n\nThis is my project.\n');
 
 			const result = await readFileRemote('/project/README.md', baseConfig, deps);
 
@@ -1914,11 +1808,7 @@ finally:
 		});
 
 		it('handles file not found error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'cat: /missing.txt: No such file or directory',
-				exitCode: 1,
-			});
+			const deps = depsFail('cat: /missing.txt: No such file or directory');
 
 			const result = await readFileRemote('/missing.txt', baseConfig, deps);
 
@@ -1927,11 +1817,7 @@ finally:
 		});
 
 		it('handles permission denied error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'cat: /etc/shadow: Permission denied',
-				exitCode: 1,
-			});
+			const deps = depsFail('cat: /etc/shadow: Permission denied');
 
 			const result = await readFileRemote('/etc/shadow', baseConfig, deps);
 
@@ -1940,11 +1826,7 @@ finally:
 		});
 
 		it('handles reading directory error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'cat: /etc/: Is a directory',
-				exitCode: 1,
-			});
+			const deps = depsFail('cat: /etc/: Is a directory');
 
 			const result = await readFileRemote('/etc/', baseConfig, deps);
 
@@ -1953,11 +1835,7 @@ finally:
 		});
 
 		it('handles empty file', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk();
 
 			const result = await readFileRemote('/empty.txt', baseConfig, deps);
 
@@ -1966,11 +1844,7 @@ finally:
 		});
 
 		it('preserves binary-safe content (within UTF-8)', async () => {
-			const deps = createMockDeps({
-				stdout: 'Line 1\nLine 2\r\nLine 3\tTabbed',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('Line 1\nLine 2\r\nLine 3\tTabbed');
 
 			const result = await readFileRemote('/file.txt', baseConfig, deps);
 
@@ -1982,11 +1856,7 @@ finally:
 	describe('readBinaryFileRemoteAsBase64', () => {
 		it('runs base64 on the remote and returns a whitespace-free payload', async () => {
 			// GNU base64 wraps at 76 cols; the result must be stripped to one line.
-			const deps = createMockDeps({
-				stdout: 'iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAQAAAC1\nHAwCAAAAC0lEQVR42mNk\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('iVBORw0KGgoAAAANSUhEUg\nAAAAEAAAABCAQAAAC1\nHAwCAAAAC0lEQVR42mNk\n');
 
 			const result = await readBinaryFileRemoteAsBase64('/project/logo.png', baseConfig, deps);
 
@@ -2001,11 +1871,7 @@ finally:
 		});
 
 		it('maps a missing remote image to a file-not-found error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'base64: /missing.png: No such file or directory',
-				exitCode: 1,
-			});
+			const deps = depsFail('base64: /missing.png: No such file or directory');
 
 			const result = await readBinaryFileRemoteAsBase64('/missing.png', baseConfig, deps);
 
@@ -2016,7 +1882,7 @@ finally:
 
 	describe('readBinaryFileBlockRemoteAsBase64', () => {
 		it('seeks with dd by block index rather than reading and discarding', async () => {
-			const deps = createMockDeps({ stdout: 'YWJj\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('YWJj\n');
 
 			const result = await readBinaryFileBlockRemoteAsBase64(
 				'/data/events.parquet',
@@ -2043,7 +1909,7 @@ finally:
 		});
 
 		it('strips the line wrapping GNU base64 adds', async () => {
-			const deps = createMockDeps({ stdout: 'aVBO\nRw0K\nGgoA\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('aVBO\nRw0K\nGgoA\n');
 
 			const result = await readBinaryFileBlockRemoteAsBase64(
 				'/f.parquet',
@@ -2059,7 +1925,7 @@ finally:
 		it('returns empty data past EOF instead of erroring', async () => {
 			// dd past the end exits 0 with nothing on stdout. The caller uses
 			// that to detect a file that shrank mid-transfer.
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			const result = await readBinaryFileBlockRemoteAsBase64(
 				'/f.parquet',
@@ -2074,11 +1940,7 @@ finally:
 		});
 
 		it('maps a missing file to a file-not-found error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'dd: /missing.parquet: No such file or directory',
-				exitCode: 1,
-			});
+			const deps = depsFail('dd: /missing.parquet: No such file or directory');
 
 			const result = await readBinaryFileBlockRemoteAsBase64(
 				'/missing.parquet',
@@ -2093,7 +1955,7 @@ finally:
 		});
 
 		it('rejects a nonsensical block index or size without touching the network', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			expect(
 				(await readBinaryFileBlockRemoteAsBase64('/f', baseConfig, -1, 1024, deps)).success
@@ -2110,7 +1972,7 @@ finally:
 
 	describe('readFileTailRemote', () => {
 		it('reads the whole file from offset 0 (tail -c +1)', async () => {
-			const deps = createMockDeps({ stdout: 'a\nb\nc\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('a\nb\nc\n');
 
 			const result = await readFileTailRemote('/log/events.jsonl', baseConfig, 0, deps);
 
@@ -2122,7 +1984,7 @@ finally:
 		});
 
 		it('starts at offset+1 so already-consumed bytes are skipped', async () => {
-			const deps = createMockDeps({ stdout: 'new tail\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('new tail\n');
 
 			const result = await readFileTailRemote('/log/events.jsonl', baseConfig, 42, deps);
 
@@ -2133,18 +1995,18 @@ finally:
 		});
 
 		it('floors and clamps a fractional or negative offset', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			await readFileTailRemote('/log/events.jsonl', baseConfig, 10.9, deps);
 			expect((deps.execSsh as any).mock.calls[0][1].at(-1)).toMatch(/tail -c \+11 /);
 
-			const deps2 = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps2 = depsOk();
 			await readFileTailRemote('/log/events.jsonl', baseConfig, -5, deps2);
 			expect((deps2.execSsh as any).mock.calls[0][1].at(-1)).toMatch(/tail -c \+1 /);
 		});
 
 		it('shell-escapes the remote path', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			await readFileTailRemote("/log/with spaces/events'.jsonl", baseConfig, 0, deps);
 
@@ -2153,11 +2015,7 @@ finally:
 		});
 
 		it('maps a missing file to a "File not found" error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'tail: cannot open /gone.jsonl: No such file or directory',
-				exitCode: 1,
-			});
+			const deps = depsFail('tail: cannot open /gone.jsonl: No such file or directory');
 
 			const result = await readFileTailRemote('/gone.jsonl', baseConfig, 0, deps);
 
@@ -2166,7 +2024,7 @@ finally:
 		});
 
 		it('returns an empty string when nothing new is past the offset', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			const result = await readFileTailRemote('/log/events.jsonl', baseConfig, 100, deps);
 
@@ -2176,117 +2034,65 @@ finally:
 	});
 
 	describe('statRemote', () => {
-		it('parses GNU stat output for regular file', async () => {
-			const deps = createMockDeps({
-				stdout: '1234\nregular file\n1703836800\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await statRemote('/project/package.json', baseConfig, deps);
-
+		it.each<[string, string, string, { size: number; isDirectory: boolean; mtime: number }]>([
+			[
+				'parses GNU stat output for regular file',
+				'/project/package.json',
+				'1234\nregular file\n1703836800\n',
+				{ size: 1234, isDirectory: false, mtime: 1703836800000 },
+			],
+			[
+				'parses GNU stat output for directory',
+				'/project/src',
+				'4096\ndirectory\n1703836800\n',
+				{ size: 4096, isDirectory: true, mtime: 1703836800000 },
+			],
+			[
+				'parses BSD stat output format',
+				'/project/file.txt',
+				'5678\nRegular File\n1703836800\n',
+				{ size: 5678, isDirectory: false, mtime: 1703836800000 },
+			],
+		])('%s', async (_label, p, stdout, expected) => {
+			const result = await statRemote(p, baseConfig, depsOk(stdout));
 			expect(result.success).toBe(true);
-			expect(result.data).toEqual({
-				size: 1234,
-				isDirectory: false,
-				mtime: 1703836800000, // Converted to milliseconds
-			});
+			expect(result.data).toEqual(expected);
 		});
 
-		it('parses GNU stat output for directory', async () => {
-			const deps = createMockDeps({
-				stdout: '4096\ndirectory\n1703836800\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await statRemote('/project/src', baseConfig, deps);
-
-			expect(result.success).toBe(true);
-			expect(result.data?.isDirectory).toBe(true);
-		});
-
-		it('parses BSD stat output format', async () => {
-			// BSD stat -f '%z\n%HT\n%m' format
-			const deps = createMockDeps({
-				stdout: '5678\nRegular File\n1703836800\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await statRemote('/project/file.txt', baseConfig, deps);
-
-			expect(result.success).toBe(true);
-			expect(result.data).toEqual({
-				size: 5678,
-				isDirectory: false,
-				mtime: 1703836800000,
-			});
-		});
-
-		it('handles file not found', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: "stat: cannot stat '/missing': No such file or directory",
-				exitCode: 1,
-			});
-
-			const result = await statRemote('/missing', baseConfig, deps);
-
+		it.each<[string, string, RemoteFsDeps, string]>([
+			[
+				'handles file not found',
+				'/missing',
+				depsFail("stat: cannot stat '/missing': No such file or directory"),
+				'not found',
+			],
+			[
+				'handles permission denied',
+				'/protected',
+				depsFail("stat: cannot stat '/protected': Permission denied"),
+				'Permission denied',
+			],
+			['handles invalid output format', '/file', depsOk('invalid\n'), 'Invalid stat output'],
+			[
+				'handles non-numeric values in output',
+				'/file',
+				depsOk('notanumber\nregular file\nalsonotanumber\n'),
+				'Failed to parse stat output',
+			],
+		])('%s', async (_label, p, deps, expectedErr) => {
+			const result = await statRemote(p, baseConfig, deps);
 			expect(result.success).toBe(false);
-			expect(result.error).toContain('not found');
-		});
-
-		it('handles permission denied', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: "stat: cannot stat '/protected': Permission denied",
-				exitCode: 1,
-			});
-
-			const result = await statRemote('/protected', baseConfig, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Permission denied');
-		});
-
-		it('handles invalid output format', async () => {
-			const deps = createMockDeps({
-				stdout: 'invalid\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await statRemote('/file', baseConfig, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Invalid stat output');
-		});
-
-		it('handles non-numeric values in output', async () => {
-			const deps = createMockDeps({
-				stdout: 'notanumber\nregular file\nalsonotanumber\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await statRemote('/file', baseConfig, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Failed to parse stat output');
+			expect(result.error).toContain(expectedErr);
 		});
 	});
 
 	describe('listDirWithStatsRemote', () => {
 		it('parses pipe-separated stat output into entries with ms-resolution mtime', async () => {
-			const deps = createMockDeps({
-				stdout:
-					'56943|1776365005|0196d5fb.jsonl\n' +
+			const deps = depsOk(
+				'56943|1776365005|0196d5fb.jsonl\n' +
 					'524327|1776179531|019e42cb.jsonl\n' +
-					'1024|1776000000|partial.jsonl\n',
-				stderr: '',
-				exitCode: 0,
-			});
+					'1024|1776000000|partial.jsonl\n'
+			);
 
 			const result = await listDirWithStatsRemote(
 				'/remote/project/sessions',
@@ -2311,11 +2117,7 @@ finally:
 			for (let i = 0; i < 300; i++) {
 				lines.push(`${1000 + i}|${1_776_000_000 + i}|session-${i}.jsonl`);
 			}
-			const deps = createMockDeps({
-				stdout: lines.join('\n') + '\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(lines.join('\n') + '\n');
 
 			const result = await listDirWithStatsRemote(
 				'/remote/sessions',
@@ -2330,32 +2132,20 @@ finally:
 		});
 
 		it('applies the nameSuffix filter to the remote glob', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk();
 
 			await listDirWithStatsRemote('/remote/sessions', baseConfig, { nameSuffix: '.jsonl' }, deps);
 
-			const execMock = deps.execSsh as ReturnType<typeof vi.fn>;
-			const sshArgs: string[] = execMock.mock.calls[0][1];
-			const remoteCommand = sshArgs[sshArgs.length - 1];
+			const remoteCommand = lastRemoteCmd(deps);
 			expect(remoteCommand).toContain('*.jsonl');
 		});
 
 		it('falls back to matching all files when nameSuffix is not provided', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk();
 
 			await listDirWithStatsRemote('/remote/sessions', baseConfig, undefined, deps);
 
-			const execMock = deps.execSsh as ReturnType<typeof vi.fn>;
-			const sshArgs: string[] = execMock.mock.calls[0][1];
-			const remoteCommand = sshArgs[sshArgs.length - 1];
+			const remoteCommand = lastRemoteCmd(deps);
 			// Glob is just `*` (no suffix) and the command should not contain
 			// a stray `*.` token that would restrict matches.
 			expect(remoteCommand).toMatch(/\s\*\s/);
@@ -2364,11 +2154,7 @@ finally:
 		it('returns an empty array when the remote directory is missing', async () => {
 			// The shell wrapper uses `cd ... || exit 0`, so the command exits cleanly
 			// with no output when the directory doesn't exist.
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk();
 
 			const result = await listDirWithStatsRemote('/nonexistent', baseConfig, undefined, deps);
 
@@ -2401,11 +2187,7 @@ finally:
 		it('preserves pipe characters that appear inside a filename', async () => {
 			// Names are split on only the first two `|` separators so a pipe in
 			// the filename itself does not corrupt the entry.
-			const deps = createMockDeps({
-				stdout: '42|1700|weird|name.jsonl\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('42|1700|weird|name.jsonl\n');
 
 			const result = await listDirWithStatsRemote(
 				'/remote',
@@ -2419,11 +2201,7 @@ finally:
 		});
 
 		it('returns an error result when the SSH command itself fails', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'ssh: connection refused',
-				exitCode: 255,
-			});
+			const deps = depsFail('ssh: connection refused', 255);
 
 			const result = await listDirWithStatsRemote(
 				'/remote',
@@ -2442,11 +2220,7 @@ finally:
 			// Regression: shellEscape() single-quotes the path, which prevents
 			// tilde expansion and silently sends the stat loop to the wrong
 			// cwd - the bug that broke Claude/Copilot remote session listing.
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk();
 
 			await listDirWithStatsRemote(
 				'~/.claude/projects',
@@ -2455,8 +2229,7 @@ finally:
 				deps
 			);
 
-			const sshArgs = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = sshArgs[sshArgs.length - 1];
+			const remoteCommand = lastRemoteCmd(deps);
 			expect(remoteCommand).toContain('cd "$HOME/.claude/projects"');
 			expect(remoteCommand).not.toContain("cd '~/");
 		});
@@ -2464,14 +2237,11 @@ finally:
 
 	describe('bulkStatFileInSubdirsRemote', () => {
 		it('returns one entry per matching subdirectory file with size + mtime', async () => {
-			const deps = createMockDeps({
-				stdout:
-					'1024|1700000000|sess-a/events.jsonl\n' +
+			const deps = depsOk(
+				'1024|1700000000|sess-a/events.jsonl\n' +
 					'2048|1700000010|sess-b/events.jsonl\n' +
-					'4096|1700000020|sess-c/events.jsonl\n',
-				stderr: '',
-				exitCode: 0,
-			});
+					'4096|1700000020|sess-c/events.jsonl\n'
+			);
 
 			const result = await bulkStatFileInSubdirsRemote(
 				'/remote/sessions',
@@ -2493,11 +2263,7 @@ finally:
 			for (let i = 0; i < 200; i++) {
 				lines.push(`${1000 + i}|${1_700_000_000 + i}|sess-${i}/events.jsonl`);
 			}
-			const deps = createMockDeps({
-				stdout: lines.join('\n') + '\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk(lines.join('\n') + '\n');
 
 			const result = await bulkStatFileInSubdirsRemote(
 				'/remote/sessions',
@@ -2514,11 +2280,7 @@ finally:
 		it('expands a home-relative parentDir via $HOME so the cd lands in the right directory', async () => {
 			// Regression: same single-quote tilde bug as listDirWithStatsRemote.
 			// `~/.copilot/session-state` must turn into `cd "$HOME/.copilot/session-state"`.
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk();
 
 			await bulkStatFileInSubdirsRemote(
 				'~/.copilot/session-state',
@@ -2527,14 +2289,13 @@ finally:
 				deps
 			);
 
-			const sshArgs = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = sshArgs[sshArgs.length - 1];
+			const remoteCommand = lastRemoteCmd(deps);
 			expect(remoteCommand).toContain('cd "$HOME/.copilot/session-state"');
 			expect(remoteCommand).not.toContain("cd '~/");
 		});
 
 		it('rejects fileNames containing shell metacharacters to prevent injection', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			const result = await bulkStatFileInSubdirsRemote(
 				'/remote/sessions',
@@ -2552,14 +2313,11 @@ finally:
 		it('drops rows that do not end with the requested fileName suffix', async () => {
 			// Defensive: if stat ever returns an unexpected line shape, we skip
 			// it instead of producing a session id that's actually a sibling path.
-			const deps = createMockDeps({
-				stdout:
-					'100|1000|sess-good/events.jsonl\n' +
+			const deps = depsOk(
+				'100|1000|sess-good/events.jsonl\n' +
 					'200|2000|something-else/other.txt\n' +
-					'300|3000|sess-also-good/events.jsonl\n',
-				stderr: '',
-				exitCode: 0,
-			});
+					'300|3000|sess-also-good/events.jsonl\n'
+			);
 
 			const result = await bulkStatFileInSubdirsRemote(
 				'/remote/sessions',
@@ -2578,7 +2336,7 @@ finally:
 
 	describe('findAncestorWithDirRemote', () => {
 		it('returns the ancestor the remote loop printed', async () => {
-			const deps = createMockDeps({ stdout: '/home/u/vault', stderr: '', exitCode: 0 });
+			const deps = depsOk('/home/u/vault');
 
 			const result = await findAncestorWithDirRemote(
 				'/home/u/vault/notes',
@@ -2591,7 +2349,7 @@ finally:
 		});
 
 		it('walks every ancestor in ONE ssh command', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			await findAncestorWithDirRemote('/home/u/vault/notes', '.obsidian', baseConfig, deps);
 
@@ -2604,7 +2362,7 @@ finally:
 		});
 
 		it('returns null when no ancestor has the marker', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			const result = await findAncestorWithDirRemote('/srv/notes', '.obsidian', baseConfig, deps);
 
@@ -2612,7 +2370,7 @@ finally:
 		});
 
 		it('keeps a trailing space in the printed path', async () => {
-			const deps = createMockDeps({ stdout: '/srv/vault \n', stderr: '', exitCode: 0 });
+			const deps = depsOk('/srv/vault \n');
 
 			const result = await findAncestorWithDirRemote(
 				'/srv/vault /a',
@@ -2625,7 +2383,7 @@ finally:
 		});
 
 		it('reports a failed command', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: 'Permission denied', exitCode: 1 });
+			const deps = depsFail('Permission denied');
 
 			const result = await findAncestorWithDirRemote('/srv/notes', '.obsidian', baseConfig, deps);
 
@@ -2636,15 +2394,12 @@ finally:
 
 	describe('listFilesWithStatsRemote', () => {
 		it('parses size, mtime, birth time, and change time per file, keeping spaces in paths', async () => {
-			const deps = createMockDeps({
-				stdout:
-					'120 1700000000 1690000000 1700000100 ./People/Pedram Amini.md\n' +
+			const deps = depsOk(
+				'120 1700000000 1690000000 1700000100 ./People/Pedram Amini.md\n' +
 					'5 1700000001 0 1700000200 ./data/people.csv\r\n' +
 					'9 1700000002 - 1700000300 ./No Birth.md\n' +
-					'garbage line\n',
-				stderr: '',
-				exitCode: 0,
-			});
+					'garbage line\n'
+			);
 
 			const result = await listFilesWithStatsRemote('/srv/vault', ['.*'], baseConfig, deps);
 
@@ -2677,7 +2432,7 @@ finally:
 		});
 
 		it('lists and stats the whole tree in ONE ssh command, GNU first then BSD', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			await listFilesWithStatsRemote('/srv/my vault', ['.*', 'node_modules'], baseConfig, deps);
 
@@ -2693,7 +2448,7 @@ finally:
 		});
 
 		it('reports a root that cannot be entered', async () => {
-			const deps = createMockDeps({ stdout: '__CD_ERROR__\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('__CD_ERROR__\n');
 
 			const result = await listFilesWithStatsRemote('/missing', [], baseConfig, deps);
 
@@ -2706,11 +2461,7 @@ finally:
 
 	describe('directorySizeRemote', () => {
 		it('parses du -sb output (GNU)', async () => {
-			const deps = createMockDeps({
-				stdout: '123456789\t/project\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('123456789\t/project\n');
 
 			const result = await directorySizeRemote('/project', baseConfig, deps);
 
@@ -2732,11 +2483,7 @@ finally:
 		});
 
 		it('handles directory not found', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: "du: cannot access '/missing': No such file or directory",
-				exitCode: 1,
-			});
+			const deps = depsFail("du: cannot access '/missing': No such file or directory");
 
 			const result = await directorySizeRemote('/missing', baseConfig, deps);
 
@@ -2745,11 +2492,7 @@ finally:
 		});
 
 		it('handles permission denied', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: "du: cannot read directory '/protected': Permission denied",
-				exitCode: 1,
-			});
+			const deps = depsFail("du: cannot read directory '/protected': Permission denied");
 
 			const result = await directorySizeRemote('/protected', baseConfig, deps);
 
@@ -2758,11 +2501,7 @@ finally:
 		});
 
 		it('handles invalid output format', async () => {
-			const deps = createMockDeps({
-				stdout: 'invalid output\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('invalid output\n');
 
 			const result = await directorySizeRemote('/dir', baseConfig, deps);
 
@@ -2829,11 +2568,7 @@ finally:
 		);
 
 		it('says so when the remote has no hash tool', async () => {
-			const result = await sha256FileRemote(
-				'/srv/a.md',
-				baseConfig,
-				createMockDeps({ stdout: '', stderr: '', exitCode: 5 })
-			);
+			const result = await sha256FileRemote('/srv/a.md', baseConfig, depsFail('', 5));
 			expect(result).toEqual({
 				success: false,
 				error: 'The remote host has no sha256sum or shasum to check /srv/a.md',
@@ -3091,11 +2826,7 @@ finally:
 		);
 
 		it('never runs the write twice after a dropped connection', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'client_loop: send disconnect: Broken pipe',
-				exitCode: 255,
-			});
+			const deps = depsFail('client_loop: send disconnect: Broken pipe', 255);
 			const result = await replaceFileRemoteIfUnchanged(
 				'/srv/a.md',
 				Buffer.from('edited'),
@@ -3109,7 +2840,7 @@ finally:
 		});
 
 		it('streams the bytes on stdin and refuses a malformed digest', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 			await replaceFileRemoteIfUnchanged(
 				'/srv/a.md',
 				Buffer.from('edited'),
@@ -3126,146 +2857,80 @@ finally:
 
 	describe('writeFileRemote', () => {
 		it('writes content successfully using base64 encoding', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			const deps = depsOk();
 			const result = await writeFileRemote('/output.txt', 'Hello, World!', baseConfig, deps);
-
 			expect(result.success).toBe(true);
-			// The remote command decodes base64 read from stdin; the payload itself
-			// is streamed via stdin (3rd execSsh arg), not embedded in the command,
-			// to avoid the ARG_MAX "Argument list too long" failure on large files.
 			const call = (deps.execSsh as any).mock.calls[0];
-			const remoteCommand = call[1][call[1].length - 1];
-			expect(remoteCommand).toContain('base64 -d');
-			expect(remoteCommand).not.toContain('echo');
+			expect(lastRemoteCmd(deps)).toContain('base64 -d');
+			expect(lastRemoteCmd(deps)).not.toContain('echo');
 			expect(call[2]).toBe(Buffer.from('Hello, World!', 'utf-8').toString('base64'));
 		});
 
 		it('handles content with special characters', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			const deps = depsOk();
 			const content = "Line 1\nLine 2 with 'quotes' and $variables";
 			const result = await writeFileRemote('/output.txt', content, baseConfig, deps);
-
 			expect(result.success).toBe(true);
-			// base64 encoding (passed via stdin) keeps special chars safe
-			const input = (deps.execSsh as any).mock.calls[0][2];
-			expect(input).toBe(Buffer.from(content, 'utf-8').toString('base64'));
+			expect((deps.execSsh as any).mock.calls[0][2]).toBe(
+				Buffer.from(content, 'utf-8').toString('base64')
+			);
 		});
 
-		it('handles permission denied on write', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '/etc/test.txt: Permission denied',
-				exitCode: 1,
-			});
-
-			const result = await writeFileRemote('/etc/test.txt', 'test', baseConfig, deps);
-
+		it.each<[string, string, string, string]>([
+			[
+				'handles permission denied on write',
+				'/etc/test.txt',
+				'/etc/test.txt: Permission denied',
+				'Permission denied',
+			],
+			[
+				'handles parent directory not found',
+				'/nonexistent/file.txt',
+				'/nonexistent/file.txt: No such file or directory',
+				'Parent directory not found',
+			],
+		])('%s', async (_label, p, stderr, expectedErr) => {
+			const result = await writeFileRemote(p, 'test', baseConfig, depsFail(stderr));
 			expect(result.success).toBe(false);
-			expect(result.error).toContain('Permission denied');
-		});
-
-		it('handles parent directory not found', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '/nonexistent/file.txt: No such file or directory',
-				exitCode: 1,
-			});
-
-			const result = await writeFileRemote('/nonexistent/file.txt', 'test', baseConfig, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Parent directory not found');
+			expect(result.error).toContain(expectedErr);
 		});
 
 		it('handles Buffer content for binary files', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			// Create a buffer with binary content (PNG magic bytes as example)
+			const deps = depsOk();
 			const binaryContent = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
 			const result = await writeFileRemote('/output.png', binaryContent, baseConfig, deps);
-
 			expect(result.success).toBe(true);
-			// Command decodes base64 from stdin; the encoded buffer rides on stdin
-			const call = (deps.execSsh as any).mock.calls[0];
-			const remoteCommand = call[1][call[1].length - 1];
-			expect(remoteCommand).toContain('base64 -d');
-			expect(call[2]).toBe(binaryContent.toString('base64'));
+			expect(lastRemoteCmd(deps)).toContain('base64 -d');
+			expect((deps.execSsh as any).mock.calls[0][2]).toBe(binaryContent.toString('base64'));
 		});
 
 		it('correctly encodes Buffer vs string content differently', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			// Same bytes interpreted as string vs buffer should produce different base64
-			const testString = 'Hello';
-			const testBuffer = Buffer.from([0x48, 0x65, 0x6c, 0x6c, 0x6f]); // Same as 'Hello' in ASCII
-
-			await writeFileRemote('/string.txt', testString, baseConfig, deps);
-			const stringInput = (deps.execSsh as any).mock.calls[0][2];
-
-			await writeFileRemote('/buffer.txt', testBuffer, baseConfig, deps);
-			const bufferInput = (deps.execSsh as any).mock.calls[1][2];
-
-			// Both should produce the same base64 since 'Hello' === Buffer([0x48, 0x65, 0x6c, 0x6c, 0x6f])
+			const deps = depsOk();
+			await writeFileRemote('/string.txt', 'Hello', baseConfig, deps);
+			await writeFileRemote(
+				'/buffer.txt',
+				Buffer.from([0x48, 0x65, 0x6c, 0x6c, 0x6f]),
+				baseConfig,
+				deps
+			);
 			const expectedBase64 = Buffer.from('Hello', 'utf-8').toString('base64');
-			expect(stringInput).toBe(expectedBase64);
-			expect(bufferInput).toBe(expectedBase64);
+			expect((deps.execSsh as any).mock.calls[0][2]).toBe(expectedBase64);
+			expect((deps.execSsh as any).mock.calls[1][2]).toBe(expectedBase64);
 		});
 	});
 
 	describe('existsRemote', () => {
-		it('returns true when path exists', async () => {
-			const deps = createMockDeps({
-				stdout: 'EXISTS\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await existsRemote('/home/user/file.txt', baseConfig, deps);
-
+		it.each<[string, string, string, boolean]>([
+			['returns true when path exists', '/home/user/file.txt', 'EXISTS\n', true],
+			['returns false when path does not exist', '/nonexistent', 'NOT_EXISTS\n', false],
+		])('%s', async (_label, p, stdout, expected) => {
+			const result = await existsRemote(p, baseConfig, depsOk(stdout));
 			expect(result.success).toBe(true);
-			expect(result.data).toBe(true);
-		});
-
-		it('returns false when path does not exist', async () => {
-			const deps = createMockDeps({
-				stdout: 'NOT_EXISTS\n',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await existsRemote('/nonexistent', baseConfig, deps);
-
-			expect(result.success).toBe(true);
-			expect(result.data).toBe(false);
+			expect(result.data).toBe(expected);
 		});
 
 		it('handles SSH error', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'Connection refused',
-				exitCode: 1,
-			});
-
-			const result = await existsRemote('/path', baseConfig, deps);
-
+			const result = await existsRemote('/path', baseConfig, depsFail('Connection refused'));
 			expect(result.success).toBe(false);
 			expect(result.error).toBeDefined();
 		});
@@ -3273,121 +2938,80 @@ finally:
 
 	describe('mkdirRemote', () => {
 		it('creates directory successfully', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
-			const result = await mkdirRemote('/home/user/newdir', baseConfig, true, deps);
-
+			const result = await mkdirRemote('/home/user/newdir', baseConfig, true, depsOk());
 			expect(result.success).toBe(true);
 		});
 
 		it('uses -p flag for recursive creation', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			const deps = depsOk();
 			await mkdirRemote('/home/user/a/b/c', baseConfig, true, deps);
-
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			expect(remoteCommand).toContain('mkdir -p');
+			expect(lastRemoteCmd(deps)).toContain('mkdir -p');
 		});
 
 		it('omits -p flag when recursive is false', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 0,
-			});
-
+			const deps = depsOk();
 			await mkdirRemote('/home/user/newdir', baseConfig, false, deps);
-
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			expect(remoteCommand).toContain('mkdir  ');
-			expect(remoteCommand).not.toContain('-p');
+			expect(lastRemoteCmd(deps)).toContain('mkdir  ');
+			expect(lastRemoteCmd(deps)).not.toContain('-p');
 		});
 
-		it('handles permission denied', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: "mkdir: cannot create directory '/etc/test': Permission denied",
-				exitCode: 1,
-			});
-
-			const result = await mkdirRemote('/etc/test', baseConfig, true, deps);
-
+		it.each<[string, string, boolean, string, string]>([
+			[
+				'handles permission denied',
+				'/etc/test',
+				true,
+				"mkdir: cannot create directory '/etc/test': Permission denied",
+				'Permission denied',
+			],
+			[
+				'handles directory already exists',
+				'/home',
+				false,
+				"mkdir: cannot create directory '/home': File exists",
+				'already exists',
+			],
+		])('%s', async (_label, p, recursive, stderr, expectedErr) => {
+			const result = await mkdirRemote(p, baseConfig, recursive, depsFail(stderr));
 			expect(result.success).toBe(false);
-			expect(result.error).toContain('Permission denied');
-		});
-
-		it('handles directory already exists', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: "mkdir: cannot create directory '/home': File exists",
-				exitCode: 1,
-			});
-
-			const result = await mkdirRemote('/home', baseConfig, false, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('already exists');
+			expect(result.error).toContain(expectedErr);
 		});
 	});
 
 	describe('compressFolderRemote', () => {
 		it('zips from the parent dir so the folder is the archive root', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
-
+			const deps = depsOk();
 			const result = await compressFolderRemote(
 				'/home/user/project/docs',
 				'/home/user/project/docs.zip',
 				baseConfig,
 				deps
 			);
-
 			expect(result.success).toBe(true);
-			const call = (deps.execSsh as any).mock.calls[0][1];
-			const remoteCommand = call[call.length - 1];
-			expect(remoteCommand).toContain("cd '/home/user/project'");
-			expect(remoteCommand).toContain("zip -r -q -y '/home/user/project/docs.zip' 'docs'");
+			expect(lastRemoteCmd(deps)).toContain("cd '/home/user/project'");
+			expect(lastRemoteCmd(deps)).toContain("zip -r -q -y '/home/user/project/docs.zip' 'docs'");
 		});
 
-		it('reports a missing zip binary in plain language', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'bash: zip: command not found',
-				exitCode: 127,
-			});
-
-			const result = await compressFolderRemote(
+		it.each<[string, string, string, string, number, string[]]>([
+			[
+				'reports a missing zip binary in plain language',
 				'/home/user/docs',
 				'/home/user/docs.zip',
-				baseConfig,
-				deps
-			);
-
+				'bash: zip: command not found',
+				127,
+				['zip', 'installed'],
+			],
+			[
+				'handles permission denied on the destination',
+				'/srv/docs',
+				'/srv/docs.zip',
+				'zip I/O error: Permission denied',
+				1,
+				['Permission denied'],
+			],
+		])('%s', async (_label, src, dst, stderr, exitCode, expectedErrs) => {
+			const result = await compressFolderRemote(src, dst, baseConfig, depsFail(stderr, exitCode));
 			expect(result.success).toBe(false);
-			expect(result.error).toContain('zip');
-			expect(result.error).toContain('installed');
-		});
-
-		it('handles permission denied on the destination', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'zip I/O error: Permission denied',
-				exitCode: 1,
-			});
-
-			const result = await compressFolderRemote('/srv/docs', '/srv/docs.zip', baseConfig, deps);
-
-			expect(result.success).toBe(false);
-			expect(result.error).toContain('Permission denied');
+			for (const token of expectedErrs) expect(result.error).toContain(token);
 		});
 	});
 
@@ -3400,11 +3024,7 @@ finally:
 				username: 'customuser',
 			};
 
-			const deps = createMockDeps({
-				stdout: 'file.txt\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('file.txt\n');
 
 			await readDirRemote('/path', customConfig, deps);
 
@@ -3419,11 +3039,7 @@ finally:
 				username: '',
 			};
 
-			const deps = createMockDeps({
-				stdout: 'EXISTS\n',
-				stderr: '',
-				exitCode: 0,
-			});
+			const deps = depsOk('EXISTS\n');
 
 			await existsRemote('/test', sshConfigMode, deps);
 
@@ -3433,11 +3049,7 @@ finally:
 
 	describe('error handling edge cases', () => {
 		it('handles network timeout', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'Connection timed out',
-				exitCode: 255,
-			});
+			const deps = depsFail('Connection timed out', 255);
 
 			const result = await readFileRemote('/file.txt', baseConfig, deps);
 
@@ -3446,11 +3058,7 @@ finally:
 		});
 
 		it('handles SSH authentication failure', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'Permission denied (publickey)',
-				exitCode: 255,
-			});
+			const deps = depsFail('Permission denied (publickey)', 255);
 
 			const result = await statRemote('/file', baseConfig, deps);
 
@@ -3464,11 +3072,10 @@ finally:
 		it('names the remote and keeps a tunnel error verbatim when the host is unreachable', async () => {
 			// A tailcat ProxyCommand that cannot reach its relay. Not a pattern
 			// describeSshConnectionError knows, so its words are the diagnostic.
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'tailcat Ping: context deadline exceeded\nproxy exited with status 1\n',
-				exitCode: 255,
-			});
+			const deps = depsFail(
+				'tailcat Ping: context deadline exceeded\nproxy exited with status 1\n',
+				255
+			);
 
 			const result = await writeFileRemote('/Users/me/notes.txt', 'body', baseConfig, deps);
 
@@ -3479,11 +3086,7 @@ finally:
 		});
 
 		it('leaves a remote command failure (not exit 255) as the command reported it', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: 'base64: /nope/x.txt: No such file or directory',
-				exitCode: 1,
-			});
+			const deps = depsFail('base64: /nope/x.txt: No such file or directory');
 
 			const result = await writeFileRemote('/nope/x.txt', 'body', baseConfig, deps);
 
@@ -3491,11 +3094,7 @@ finally:
 		});
 
 		it('handles empty response with non-zero exit code', async () => {
-			const deps = createMockDeps({
-				stdout: '',
-				stderr: '',
-				exitCode: 1,
-			});
+			const deps = depsFail('');
 
 			const result = await readFileRemote('/file', baseConfig, deps);
 
@@ -3714,7 +3313,7 @@ finally:
 		const ROOT = '/home/u/vault';
 
 		it('runs ONE remote script that resolves the root and the file with realpath before reading', async () => {
-			const deps = createMockDeps({ stdout: 'view();\n', stderr: '', exitCode: 0 });
+			const deps = depsOk('view();\n');
 
 			const result = await readFileInRootRemote(ROOT, 'views/x/view.js', 1024, baseConfig, deps);
 
@@ -3730,7 +3329,7 @@ finally:
 		});
 
 		it('quotes a path holding shell syntax so it can never run', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+			const deps = depsOk();
 
 			await readFileInRootRemote(ROOT, "a'$(touch pwned)`id`.md", 1024, baseConfig, deps);
 
@@ -3739,7 +3338,7 @@ finally:
 		});
 
 		it('answers null for a path with no regular file behind it', async () => {
-			const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 3 });
+			const deps = depsFail('', 3);
 
 			expect(await readFileInRootRemote(ROOT, 'gone.md', 1024, baseConfig, deps)).toEqual({
 				success: true,
@@ -3753,7 +3352,7 @@ finally:
 				'escape.md',
 				1024,
 				baseConfig,
-				createMockDeps({ stdout: '', stderr: '', exitCode: 4 })
+				depsFail('', 4)
 			);
 			expect(outside.success).toBe(false);
 			expect(outside.error).toContain('outside');
@@ -3763,7 +3362,7 @@ finally:
 				'big.csv',
 				1024,
 				baseConfig,
-				createMockDeps({ stdout: '', stderr: '', exitCode: 5 })
+				depsFail('', 5)
 			);
 			expect(tooLarge.success).toBe(false);
 			expect(tooLarge.error).toContain('1024 bytes');
@@ -3773,7 +3372,7 @@ finally:
 				'a.md',
 				1024,
 				baseConfig,
-				createMockDeps({ stdout: '', stderr: '', exitCode: 6 })
+				depsFail('', 6)
 			);
 			expect(noRealpath.success).toBe(false);
 			expect(noRealpath.error).toContain('realpath');
@@ -3783,7 +3382,7 @@ finally:
 				'settings/app.json',
 				1024,
 				baseConfig,
-				createMockDeps({ stdout: '', stderr: '', exitCode: 7 })
+				depsFail('', 7)
 			);
 			expect(excluded.success).toBe(false);
 			expect(excluded.error).toContain('hidden folder or node_modules');
@@ -3808,7 +3407,7 @@ finally:
 
 					// The generated script, run by the local shell as the remote would run it.
 					const run = async (relPath: string) => {
-						const deps = createMockDeps({ stdout: '', stderr: '', exitCode: 0 });
+						const deps = depsOk();
 						await readFileInRootRemote(root, relPath, 1024, baseConfig, deps);
 						const command = (deps.execSsh as ReturnType<typeof vi.fn>).mock.calls[0][1].at(
 							-1
@@ -3834,7 +3433,7 @@ finally:
 				'a.md',
 				1024,
 				baseConfig,
-				createMockDeps({ stdout: '', stderr: 'cat: a.md: Permission denied', exitCode: 1 })
+				depsFail('cat: a.md: Permission denied')
 			);
 			expect(result).toEqual({ success: false, error: 'cat: a.md: Permission denied' });
 		});

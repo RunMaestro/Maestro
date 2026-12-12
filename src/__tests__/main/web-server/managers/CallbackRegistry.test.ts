@@ -18,10 +18,6 @@ import type {
 } from '../../../../main/web-server/types';
 import type { HistoryEntry } from '../../../../shared/types';
 
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 describe('CallbackRegistry', () => {
 	let registry: CallbackRegistry;
 

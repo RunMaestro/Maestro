@@ -16,10 +16,6 @@ import {
 } from '../../main/process-manager/steering-client';
 import { STEERING_MAX_TEXT_BYTES, STEERING_TOO_LONG_DETAIL } from '../../shared/chatSteering';
 
-vi.mock('../../main/utils/logger', () => ({
-	logger: { warn: vi.fn(), error: vi.fn(), debug: vi.fn(), info: vi.fn() },
-}));
-
 // Real platform by default, so the socket tests below bind what this OS binds;
 // individual tests pin one platform to check the path shape on the other.
 const platformMock = vi.hoisted(() => ({ windows: undefined as boolean | undefined }));

@@ -19,27 +19,9 @@ vi.mock('electron', () => ({
 	},
 }));
 
-vi.mock('fs/promises', () => ({
-	default: {
-		readFile: vi.fn(),
-		writeFile: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () => (await import('../helpers/mockFs')).createMockFsPromises());
 
-vi.mock('fs', () => ({
-	default: {
-		readFileSync: vi.fn(),
-	},
-}));
-
-vi.mock('../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('fs', async () => (await import('../helpers/mockFs')).createMockFsSync());
 
 const customizationsPath = path.join('/mock/userData', 'core-prompts-customizations.json');
 

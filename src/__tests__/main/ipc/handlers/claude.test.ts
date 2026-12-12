@@ -23,16 +23,6 @@ vi.mock('electron', async () =>
 	})
 );
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fanout. Stats updates now route through
 // safeSend, which always broadcasts to bridge clients even when the desktop
 // window is unavailable. Mocking it lets us assert web clients receive the
@@ -43,16 +33,9 @@ vi.mock('../../../../main/web-server/handlers/bridgeHandlers', () => ({
 import { broadcastBridgeEvent } from '../../../../main/web-server/handlers/bridgeHandlers';
 
 // Mock fs/promises
-vi.mock('fs/promises', () => ({
-	default: {
-		access: vi.fn(),
-		readdir: vi.fn(),
-		readFile: vi.fn(),
-		stat: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../../../main/utils/jsonl-stream', async () =>
@@ -94,12 +77,6 @@ vi.mock('../../../../shared/claudeSessionUsage', async () => {
 		computeClaudeSessionUsage: vi.fn(async (_filePath: string, content: string) => price(content)),
 	};
 });
-
-// Mock Sentry so transcript-read noise assertions can inspect the reporter
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-	captureMessage: vi.fn(),
-}));
 
 // The derivation-upgrade helpers stay real (they are pure); only disk I/O and
 // the version are pinned.

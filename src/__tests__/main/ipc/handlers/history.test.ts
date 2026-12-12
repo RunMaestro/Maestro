@@ -46,16 +46,6 @@ vi.mock('../../../../main/shared-history-manager', () => ({
 	readRemoteEntriesLocal: vi.fn(() => []),
 }));
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 describe('history IPC handlers', () => {
 	const ipc = createIpcMainHarness(ipcMain);
 	const handlers = ipc.handlers;

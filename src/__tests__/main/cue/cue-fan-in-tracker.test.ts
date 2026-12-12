@@ -5,48 +5,18 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
-import type {
-	CueSettings,
-	CueSubscription,
-	AgentCompletionData,
-} from '../../../main/cue/cue-types';
+import type { CueSubscription } from '../../../main/cue/cue-types';
 import { createCueFanInTracker, makeFanInKey } from '../../../main/cue/cue-fan-in-tracker';
+import { makeSub as makeBaseSub, makeSettings, makeCompletion } from './cue-test-helpers';
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-
-function makeSub(overrides: Partial<CueSubscription> = {}): CueSubscription {
-	return {
+const makeSub = (overrides: Partial<CueSubscription> = {}): CueSubscription =>
+	makeBaseSub({
 		name: 'fan-in-sub',
 		event: 'agent.completed',
-		enabled: true,
 		prompt: 'compile results',
 		source_sessions: ['session-a', 'session-b'],
 		...overrides,
-	};
-}
-
-function makeSettings(overrides: Partial<CueSettings> = {}): CueSettings {
-	return {
-		timeout_minutes: 30,
-		timeout_on_fail: 'break',
-		max_concurrent: 1,
-		queue_size: 10,
-		...overrides,
-	};
-}
-
-function makeCompletion(overrides: Partial<AgentCompletionData> = {}): AgentCompletionData {
-	return {
-		sessionName: 'agent-a',
-		status: 'completed',
-		exitCode: 0,
-		durationMs: 1000,
-		stdout: 'output from agent',
-		triggeredBy: 'fan-in-sub',
-		chainDepth: 0,
-		...overrides,
-	};
-}
+	});
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 

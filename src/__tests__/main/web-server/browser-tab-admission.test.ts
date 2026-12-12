@@ -4,7 +4,6 @@ import { registerBrowserTabCallbacks } from '../../../main/web-server/callbacks/
 import type { NewAITabWithPromptCallback } from '../../../shared/pianola/pianola-dispatch';
 
 vi.mock('electron', () => ({ ipcMain: { on: vi.fn(), removeListener: vi.fn() } }));
-vi.mock('../../../main/utils/logger', () => ({ logger: { warn: vi.fn() } }));
 vi.mock('../../../main/utils/safe-send', () => ({ isWebContentsAvailable: () => true }));
 
 beforeEach(() => {

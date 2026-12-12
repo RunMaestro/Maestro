@@ -10,21 +10,14 @@ import { nativeCurrentTurns } from '../../../main/pianola/current-turn';
 import { AgentRunCaptureService } from '../../../main/agent-run/capture-service';
 
 // Mock electron
-vi.mock('electron', () => ({
-	ipcMain: {
-		once: vi.fn(),
-		removeListener: vi.fn(),
-		on: vi.fn(),
-	},
-	app: {
-		getPath: vi.fn().mockReturnValue('/tmp/userData'),
-		getVersion: vi.fn().mockReturnValue('0.16.17'),
-		on: vi.fn(),
-	},
-	BrowserWindow: {
-		getAllWindows: vi.fn().mockReturnValue([]),
-	},
-}));
+vi.mock('electron', async () =>
+	(await import('../../helpers/mockElectron')).createMockElectron({
+		app: {
+			getPath: vi.fn().mockReturnValue('/tmp/userData'),
+			getVersion: vi.fn().mockReturnValue('0.16.17'),
+		},
+	})
+);
 
 // Mock WebServer - Proxy-based stub that records callbacks registered via
 // registerCallbacks() and lazily memoizes vi.fn() stubs for non-registry methods.
@@ -84,16 +77,6 @@ vi.mock('../../../main/history-manager', () => ({
 	}),
 }));
 
-// Mock logger
-vi.mock('../../../main/utils/logger', () => ({
-	logger: {
-		debug: vi.fn(),
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 // Mock marketplace-service so the import callback path is testable without
 // hitting GitHub / the local cache. Each test that exercises the callback
 // can override the per-fn return values.
@@ -107,9 +90,6 @@ vi.mock('../../../main/services/marketplace-service', () => ({
 
 // Mock Sentry - captureException is called from the import callback's
 // failure branch.
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
 
 vi.mock('../../../shared/cli-activity', () => ({
 	isSessionBusyWithCli: vi.fn().mockReturnValue(false),

@@ -4,7 +4,7 @@ import type { AITab, Session, Theme } from '../../types';
 import { getAgentDisplayName } from '../../../shared/agentMetadata';
 import type { OmpCustomAgentEntry, OmpModelRoleEntry } from '../../../shared/ompWorkbench';
 import { MODAL_PRIORITIES } from '../../constants/modalPriorities';
-import { isBridgeTransportReady, WEB_BRIDGE_STATE_EVENT } from '../../../shared/bridgeError';
+import { useBridgeReconnectRetry } from './useBridgeRecoverableQuery';
 import { Modal } from '../ui/Modal';
 import { selectOmpRuntimeForTab, useOmpWorkbenchStore } from '../../stores/ompWorkbenchStore';
 import { useSettingsStore } from '../../stores/settingsStore';
@@ -65,20 +65,9 @@ export function OmpStackModal({
 		void loadStackConfig(providerId);
 	}, [isOpen, providerId, loadStackConfig]);
 
-	useEffect(() => {
-		if (!isOpen || !stackConfigError) return;
-		if (isBridgeTransportReady()) {
-			void loadStackConfig(providerId, true);
-			return;
-		}
-		const onBridgeState = () => {
-			if (isBridgeTransportReady()) {
-				void loadStackConfig(providerId, true);
-			}
-		};
-		window.addEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-		return () => window.removeEventListener(WEB_BRIDGE_STATE_EVENT, onBridgeState);
-	}, [isOpen, stackConfigError, providerId, loadStackConfig]);
+	useBridgeReconnectRetry(isOpen && Boolean(stackConfigError), () => {
+		void loadStackConfig(providerId, true);
+	});
 
 	useEffect(() => {
 		if (isOpen && tab === 'agents') {

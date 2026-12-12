@@ -25,10 +25,6 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 	statRemote: vi.fn(),
 	readBinaryFileBlockRemoteAsBase64: vi.fn(),
 }));
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-vi.mock('../../../../main/utils/sentry', () => ({ captureException: vi.fn() }));
 
 import { FileRoutes } from '../../../../main/web-server/routes/fileRoutes';
 import { registerAttachmentsHandlers } from '../../../../main/ipc/handlers/attachments';

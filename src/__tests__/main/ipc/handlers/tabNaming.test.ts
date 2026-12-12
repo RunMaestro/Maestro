@@ -23,18 +23,6 @@ import type { ProcessManager } from '../../../../main/process-manager';
 import type { AgentDetector, AgentConfig } from '../../../../main/agents';
 
 // Mock the logger
-vi.mock('../../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
 
 // Mock electron's ipcMain
 vi.mock('electron', async () =>

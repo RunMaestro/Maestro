@@ -10,11 +10,6 @@ vi.mock('electron', () => ({
 	app: { getPath: () => '/tmp' },
 }));
 
-// Mock sentry
-vi.mock('../../../main/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 // The session cache lives under the app data folder (read with a CommonJS require of electron).
 vi.mock('../../../main/utils/app-user-data', () => ({ getAppUserDataDir: () => '/tmp' }));
 
@@ -26,19 +21,7 @@ vi.mock('../../../main/utils/remote-fs', () => ({
 }));
 
 // Mock fs (both default and named exports so SessionInfoCache & atomicWriteFile share the same mocks)
-vi.mock('fs/promises', () => {
-	const mocked = {
-		readFile: vi.fn(),
-		readdir: vi.fn(),
-		stat: vi.fn(),
-		access: vi.fn(),
-		writeFile: vi.fn(),
-		mkdir: vi.fn(),
-		rename: vi.fn(),
-		unlink: vi.fn(),
-	};
-	return { ...mocked, default: mocked };
-});
+vi.mock('fs/promises', async () => (await import('../../helpers/mockFs')).createMockFsPromises());
 
 // Transcript reads stream; feed them from the readFile stub above.
 vi.mock('../../../main/utils/jsonl-stream', async () =>

@@ -119,24 +119,9 @@ vi.mock('fs', async (importOriginal) => ({
 	fsyncSync: vi.fn(),
 }));
 
-vi.mock('fs/promises', () => ({
-	readFile: vi.fn(),
-	writeFile: vi.fn(),
-	mkdir: vi.fn(),
-	access: vi.fn(),
-	realpath: vi.fn(),
-	stat: vi.fn(),
-}));
-
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
+vi.mock('fs/promises', async () =>
+	(await import('../../../helpers/mockFs')).createMockFsPromises()
+);
 
 // The lifecycle push fans out to web-desktop clients through the bridge; mock it
 // so the tests can assert what peers were told without a live WebSocket server.

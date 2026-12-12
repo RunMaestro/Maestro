@@ -4,6 +4,11 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import {
+	installCliProcessSpies,
+	type CliProcessSpies,
+	mockMaestroClientWith,
+} from '../helpers/cliCommandHarness';
 
 // Mock maestro-client
 vi.mock('../../../cli/services/maestro-client', () => ({
@@ -31,15 +36,15 @@ import {
 } from '../../../shared/agentConstants';
 
 describe('create-agent command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		spies = installCliProcessSpies({ exitBehavior: 'noop' });
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = spies);
 	});
 
 	describe('successful creation', () => {
@@ -48,14 +53,14 @@ describe('create-agent command', () => {
 		// makes a second one. The CLI outwaits the desktop, so the desktop's own
 		// "unconfirmed" answer (with the agent id) is the one the caller reads.
 		it('waits longer than the desktop does for the new agent', async () => {
-			const sendCommand = vi.fn().mockResolvedValue({
-				type: 'create_session_result',
-				success: true,
-				sessionId: 'new-id-123',
-			});
-			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
-				action({ sendCommand } as never)
-			);
+			const sendCommand = vi
+				.fn()
+				.mockResolvedValue({
+					type: 'create_session_result',
+					success: true,
+					sessionId: 'new-id-123',
+				});
+			mockMaestroClientWith(withMaestroClient, sendCommand);
 
 			await createAgent('My Agent', { cwd: '/tmp/project', type: 'claude-code' });
 
@@ -70,11 +75,13 @@ describe('create-agent command', () => {
 		it('should create an agent with required options', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {
-					sendCommand: vi.fn().mockResolvedValue({
-						type: 'create_session_result',
-						success: true,
-						sessionId: 'new-id-123',
-					}),
+					sendCommand: vi
+						.fn()
+						.mockResolvedValue({
+							type: 'create_session_result',
+							success: true,
+							sessionId: 'new-id-123',
+						}),
 				};
 				return action(mockClient as never);
 			});
@@ -337,19 +344,20 @@ describe('create-agent command', () => {
 		it('should output JSON when --json flag is set', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {
-					sendCommand: vi.fn().mockResolvedValue({
-						type: 'create_session_result',
-						success: true,
-						sessionId: 'json-id',
-					}),
+					sendCommand: vi
+						.fn()
+						.mockResolvedValue({
+							type: 'create_session_result',
+							success: true,
+							sessionId: 'json-id',
+						}),
 				};
 				return action(mockClient as never);
 			});
 
 			await createAgent('JSON Agent', { cwd: '/tmp', type: 'claude-code', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(true);
 			expect(parsed.agentId).toBe('json-id');
 			expect(parsed.name).toBe('JSON Agent');
@@ -367,8 +375,7 @@ describe('create-agent command', () => {
 		it('should reject invalid agent type in JSON mode', async () => {
 			await createAgent('Bad Agent', { cwd: '/tmp', type: 'invalid-type', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toContain('Invalid agent type');
 		});
@@ -392,11 +399,13 @@ describe('create-agent command', () => {
 		it('should handle server returning failure', async () => {
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = {
-					sendCommand: vi.fn().mockResolvedValue({
-						type: 'create_session_result',
-						success: false,
-						error: 'Duplicate name',
-					}),
+					sendCommand: vi
+						.fn()
+						.mockResolvedValue({
+							type: 'create_session_result',
+							success: false,
+							error: 'Duplicate name',
+						}),
 				};
 				return action(mockClient as never);
 			});
@@ -421,8 +430,7 @@ describe('create-agent command', () => {
 
 			await createAgent('No App', { cwd: '/tmp', type: 'claude-code', json: true });
 
-			const output = consoleSpy.mock.calls[0][0];
-			const parsed = JSON.parse(output);
+			const parsed = spies.getJsonOutput();
 			expect(parsed.success).toBe(false);
 			expect(parsed.error).toBe('Connection refused');
 		});
@@ -545,9 +553,9 @@ describe('create-agent --codex-transport', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({ consoleSpy, consoleErrorSpy, processExitSpy } = installCliProcessSpies({
+			exitBehavior: 'noop',
+		}));
 	});
 
 	it.each([
@@ -636,11 +644,13 @@ describe('create-agent --codex-transport', () => {
 	});
 
 	it('forwards --kind conversation on create_session and rejects unknown --kind values', async () => {
-		const mockSendCommand = vi.fn().mockResolvedValue({
-			type: 'create_session_result',
-			success: true,
-			sessionId: 'thread-new-1',
-		});
+		const mockSendCommand = vi
+			.fn()
+			.mockResolvedValue({
+				type: 'create_session_result',
+				success: true,
+				sessionId: 'thread-new-1',
+			});
 		vi.mocked(withMaestroClient).mockImplementation(async (fn) =>
 			fn({ sendCommand: mockSendCommand } as any)
 		);

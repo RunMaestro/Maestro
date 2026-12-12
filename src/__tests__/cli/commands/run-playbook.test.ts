@@ -12,6 +12,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, afterEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies, type CliProcessSpies } from '../helpers/cliCommandHarness';
 import type { Playbook, SessionInfo } from '../../../shared/types';
 
 // Mock fs and path first
@@ -98,9 +99,10 @@ import {
 import { isSessionBusyWithCli, getCliActivityForSession } from '../../../shared/cli-activity';
 
 describe('run-playbook command', () => {
-	let consoleSpy: MockInstance;
-	let consoleErrorSpy: MockInstance;
-	let processExitSpy: MockInstance;
+	let spies: CliProcessSpies;
+	let consoleSpy: CliProcessSpies['consoleSpy'];
+	let consoleErrorSpy: CliProcessSpies['consoleErrorSpy'];
+	let processExitSpy: CliProcessSpies['processExitSpy'];
 
 	const mockPlaybook = (overrides: Partial<Playbook> = {}): Playbook => ({
 		id: 'pb-123',
@@ -129,19 +131,11 @@ describe('run-playbook command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
-		processExitSpy = vi
-			.spyOn(process, 'exit')
-			.mockImplementation((code?: string | number | null | undefined) => {
-				throw new Error(`process.exit(${code})`);
-			});
+		spies = installCliProcessSpies();
+		({ consoleSpy, consoleErrorSpy, processExitSpy: processExitSpy } = spies);
 
 		// Default: agent is available
-		vi.mocked(detectAgent).mockResolvedValue({
-			available: true,
-			path: '/usr/local/bin/claude',
-		});
+		vi.mocked(detectAgent).mockResolvedValue({ available: true, path: '/usr/local/bin/claude' });
 
 		// Default: agent is not busy
 		vi.mocked(isSessionBusyWithCli).mockReturnValue(false);
@@ -156,9 +150,7 @@ describe('run-playbook command', () => {
 	});
 
 	afterEach(() => {
-		consoleSpy.mockRestore();
-		consoleErrorSpy.mockRestore();
-		processExitSpy.mockRestore();
+		spies.restore();
 	});
 
 	describe('successful execution', () => {
@@ -284,9 +276,7 @@ describe('run-playbook command', () => {
 				agent,
 				playbook,
 				'/path/to/playbooks',
-				expect.objectContaining({
-					writeHistory: false,
-				})
+				expect.objectContaining({ writeHistory: false })
 			);
 		});
 
@@ -304,9 +294,7 @@ describe('run-playbook command', () => {
 				agent,
 				playbook,
 				'/path/to/playbooks',
-				expect.objectContaining({
-					debug: true,
-				})
+				expect.objectContaining({ debug: true })
 			);
 		});
 
@@ -324,9 +312,7 @@ describe('run-playbook command', () => {
 				agent,
 				playbook,
 				'/path/to/playbooks',
-				expect.objectContaining({
-					verbose: true,
-				})
+				expect.objectContaining({ verbose: true })
 			);
 		});
 
@@ -467,9 +453,7 @@ describe('run-playbook command', () => {
 			vi.mocked(isSessionBusyWithCli).mockReturnValue(false);
 			vi.mocked(getCliActivityForSession).mockReturnValue(undefined);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'agent-1', state: 'busy' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'agent-1', state: 'busy' }] })
 			);
 
 			await expect(runPlaybook('pb-123', {})).rejects.toThrow('process.exit(1)');
@@ -696,9 +680,7 @@ describe('run-playbook command', () => {
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'agent-1', state: 'busy' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'agent-1', state: 'busy' }] })
 			);
 
 			await expect(runPlaybook('pb-123', {})).rejects.toThrow('process.exit(1)');
@@ -718,9 +700,7 @@ describe('run-playbook command', () => {
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'agent-1', state: 'busy' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'agent-1', state: 'busy' }] })
 			);
 
 			await expect(runPlaybook('pb-123', {})).rejects.toThrow('process.exit(1)');
@@ -741,9 +721,7 @@ describe('run-playbook command', () => {
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'agent-1', state: 'busy' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'agent-1', state: 'busy' }] })
 			);
 
 			await expect(runPlaybook('pb-123', {})).rejects.toThrow('process.exit(1)');
@@ -771,9 +749,7 @@ describe('run-playbook command', () => {
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'agent-1', state: 'busy' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'agent-1', state: 'busy' }] })
 			);
 
 			await expect(runPlaybook('pb-123', {})).rejects.toThrow('process.exit(1)');
@@ -797,9 +773,7 @@ describe('run-playbook command', () => {
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'agent-1', state: 'idle' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'agent-1', state: 'idle' }] })
 			);
 			vi.mocked(executePlaybook).mockReturnValue(mockEventGenerator([]));
 
@@ -815,9 +789,7 @@ describe('run-playbook command', () => {
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
 			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [{ id: 'other-agent', state: 'busy' }],
-				})
+				JSON.stringify({ sessions: [{ id: 'other-agent', state: 'busy' }] })
 			);
 			vi.mocked(executePlaybook).mockReturnValue(mockEventGenerator([]));
 
@@ -832,11 +804,7 @@ describe('run-playbook command', () => {
 
 			vi.mocked(findPlaybookById).mockReturnValue({ playbook, agentId: 'agent-1' });
 			vi.mocked(getSessionById).mockReturnValue(agent);
-			vi.mocked(fs.readFileSync).mockReturnValue(
-				JSON.stringify({
-					sessions: [],
-				})
-			);
+			vi.mocked(fs.readFileSync).mockReturnValue(JSON.stringify({ sessions: [] }));
 			vi.mocked(executePlaybook).mockReturnValue(mockEventGenerator([]));
 
 			await runPlaybook('pb-123', {});

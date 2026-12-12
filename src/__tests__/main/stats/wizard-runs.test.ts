@@ -13,10 +13,6 @@ import type { WizardRun } from '../../../shared/stats-types';
 import { recordWizardRun, getWizardRuns } from '../../../main/stats/wizard-runs';
 import { clearDatabaseStatements } from '../../../main/stats/utils';
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
-}));
-
 const mockStatement = {
 	run: vi.fn(() => ({ changes: 1 })),
 	get: vi.fn(),

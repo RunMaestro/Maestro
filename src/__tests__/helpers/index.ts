@@ -20,6 +20,7 @@ export {
 	agentModeFields,
 	createMockSession,
 	createMockSessionInfo,
+	createMockSessionWithTab,
 	createModeSession,
 } from './mockSession';
 export type { AgentMode } from './mockSession';

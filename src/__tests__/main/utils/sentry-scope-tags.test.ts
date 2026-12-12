@@ -1,5 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+vi.unmock('../../../main/utils/sentry');
+
 import {
 	attachSentryScopeTags,
 	noteSentryAgentInventory,

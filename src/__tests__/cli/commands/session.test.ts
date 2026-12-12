@@ -14,6 +14,7 @@
  */
 
 import { describe, it, expect, vi, beforeEach, type MockInstance } from 'vitest';
+import { installCliProcessSpies } from '../helpers/cliCommandHarness';
 import {
 	MaestroNotRunningError,
 	MAESTRO_NOT_RUNNING_MESSAGE,
@@ -32,8 +33,10 @@ describe('session list command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({ consoleSpy: consoleSpy, processExitSpy: processExitSpy } = installCliProcessSpies({
+			exitBehavior: 'noop',
+			spyError: false,
+		}));
 	});
 
 	it('sends list_desktop_sessions and emits JSON with the desktop-supplied entries', async () => {
@@ -76,11 +79,9 @@ describe('session list command', () => {
 	});
 
 	it('returns an empty array when the desktop reports no open tabs', async () => {
-		const mockSendCommand = vi.fn().mockResolvedValue({
-			type: 'desktop_sessions_list',
-			success: true,
-			sessions: [],
-		});
+		const mockSendCommand = vi
+			.fn()
+			.mockResolvedValue({ type: 'desktop_sessions_list', success: true, sessions: [] });
 		vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 			const mockClient = { sendCommand: mockSendCommand };
 			return action(mockClient as never);
@@ -100,11 +101,9 @@ describe('session list command', () => {
 			{ tabId: 'tab-legacy', agentId: 'agent-a', agentName: 'Backend' },
 		];
 		const mockDesktop = () => {
-			const mockSendCommand = vi.fn().mockResolvedValue({
-				type: 'desktop_sessions_list',
-				success: true,
-				sessions: entries,
-			});
+			const mockSendCommand = vi
+				.fn()
+				.mockResolvedValue({ type: 'desktop_sessions_list', success: true, sessions: entries });
 			vi.mocked(withMaestroClient).mockImplementation(async (action) => {
 				const mockClient = { sendCommand: mockSendCommand };
 				return action(mockClient as never);
@@ -204,12 +203,14 @@ describe('session list command', () => {
 			visibility,
 		});
 		const mockList = (sessions: unknown[], tabs?: unknown[]) => {
-			const mockSendCommand = vi.fn().mockResolvedValue({
-				type: 'desktop_sessions_list',
-				success: true,
-				sessions,
-				...(tabs ? { tabs } : {}),
-			});
+			const mockSendCommand = vi
+				.fn()
+				.mockResolvedValue({
+					type: 'desktop_sessions_list',
+					success: true,
+					sessions,
+					...(tabs ? { tabs } : {}),
+				});
 			vi.mocked(withMaestroClient).mockImplementation(async (action) =>
 				action({ sendCommand: mockSendCommand } as never)
 			);
@@ -415,8 +416,10 @@ describe('session show command', () => {
 
 	beforeEach(() => {
 		vi.clearAllMocks();
-		consoleSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
-		processExitSpy = vi.spyOn(process, 'exit').mockImplementation(() => undefined as never);
+		({ consoleSpy: consoleSpy, processExitSpy: processExitSpy } = installCliProcessSpies({
+			exitBehavior: 'noop',
+			spyError: false,
+		}));
 	});
 
 	it('sends get_session_history with the tab id and prints JSON when --json is set', async () => {

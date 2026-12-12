@@ -16,8 +16,6 @@ import { useSettingsStore } from '../../../../renderer/stores/settingsStore';
 import { COME_HOME_RETRY_INTERVAL_MS } from '../../../../shared/federationComeHome';
 import { captureException } from '../../../../renderer/utils/sentry';
 
-vi.mock('../../../../renderer/utils/sentry', () => ({ captureException: vi.fn() }));
-
 const maestro = window.maestro as unknown as Record<string, unknown>;
 const report = { startedAt: 1, finishedAt: 2, agents: [] };
 

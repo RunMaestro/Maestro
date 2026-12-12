@@ -119,16 +119,6 @@ vi.mock('../../../../main/codex-visualization', () => ({
 }));
 import { exportCodexVisualization } from '../../../../main/codex-visualization';
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		debug: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-	},
-}));
-
 vi.mock('../../../../main/plugins/plugin-manager-singleton', () => ({
 	getActivePluginManager: vi.fn(),
 	isPluginsFeatureEnabled: vi.fn(),

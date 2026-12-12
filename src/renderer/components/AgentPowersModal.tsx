@@ -27,7 +27,7 @@ import type { EncoreFeatureFlags, Theme } from '../types';
 import { useSettingsStore } from '../stores/settingsStore';
 import { MODAL_PRIORITIES } from '../constants/modalPriorities';
 import { Modal } from './ui/Modal';
-import { ModalBackButton } from './ui/ModalBackButton';
+import { OnboardingStepFooter } from './ui/OnboardingStepFooter';
 
 export interface AgentPowersModalProps {
 	theme: Theme;
@@ -147,22 +147,15 @@ export function AgentPowersModal({
 			initialFocusRef={confirmRef}
 			testId="agent-powers-modal"
 			footer={
-				<div className="flex items-center gap-3 w-full">
-					{onBack && <ModalBackButton theme={theme} onBack={onBack} testId="agent-powers-back" />}
-					<button
-						ref={confirmRef}
-						type="button"
-						onClick={onDismiss}
-						data-testid="agent-powers-confirm"
-						className="ml-auto px-3 py-1.5 rounded text-xs font-bold"
-						style={{
-							backgroundColor: theme.colors.accent,
-							color: theme.colors.accentForeground,
-						}}
-					>
-						Got it
-					</button>
-				</div>
+				<OnboardingStepFooter
+					theme={theme}
+					onBack={onBack}
+					backTestId="agent-powers-back"
+					confirmLabel="Got it"
+					onConfirm={onDismiss}
+					confirmRef={confirmRef}
+					confirmTestId="agent-powers-confirm"
+				/>
 			}
 		>
 			<div className="space-y-4">

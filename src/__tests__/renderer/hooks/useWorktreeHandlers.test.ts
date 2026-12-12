@@ -42,7 +42,7 @@ import {
 	useWorktreeHandlers,
 	REMOTE_WORKTREE_POLL_MS,
 } from '../../../renderer/hooks/worktree/useWorktreeHandlers';
-import { AGENT_MODES, agentModeFields } from '../../helpers/mockSession';
+import { AGENT_MODES, agentModeFields, createMockSession } from '../../helpers/mockSession';
 import { useModalStore, getModalActions } from '../../../renderer/stores/modalStore';
 import { useSessionStore } from '../../../renderer/stores/sessionStore';
 import { useSettingsStore } from '../../../renderer/stores/settingsStore';
@@ -74,16 +74,13 @@ const mockGit = {
 	worktreeInfo: vi.fn().mockResolvedValue({ success: true, exists: false, isWorktree: false }),
 };
 
-const mockParentSession = {
+const mockParentSession = createMockSession({
 	id: 'parent-1',
 	name: 'Parent Agent',
 	cwd: '/projects/myapp',
 	fullPath: '/projects/myapp',
 	projectRoot: '/projects/myapp',
-	toolType: 'claude-code' as const,
 	groupId: 'group-1',
-	inputMode: 'ai' as const,
-	state: 'idle',
 	worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
 	worktreesExpanded: false,
 	customPath: '/usr/local/bin/claude',
@@ -93,31 +90,24 @@ const mockParentSession = {
 	customContextWindow: 200000,
 	nudgeMessage: 'hello',
 	autoRunFolderPath: '/auto',
-	sessionSshRemoteConfig: undefined,
-	sshRemoteId: undefined,
-	aiTabs: [],
-	activeTabId: null,
-	aiLogs: [],
-	shellLogs: [],
-	workLog: [],
-	contextUsage: 0,
-	aiPid: 0,
-	terminalPid: 0,
+	activeTabId: null as any,
 	port: 3000,
-	isLive: false,
-	changedFiles: [],
 	isGitRepo: true,
-	fileTree: [],
-	fileExplorerExpanded: [],
-	fileExplorerScrollPos: 0,
-	executionQueue: [],
-	activeTimeMs: 0,
-	closedTabHistory: [],
-	filePreviewTabs: [],
-	activeFileTabId: null,
-	unifiedTabOrder: [],
-	unifiedClosedTabHistory: [],
-} as any;
+}) as any;
+
+function makeParent(overrides: Record<string, unknown> = {}): any {
+	return { ...mockParentSession, ...overrides };
+}
+
+function makeSshParent(overrides: Record<string, unknown> = {}): any {
+	return {
+		...mockParentSession,
+		cwd: '/remote/repo',
+		worktreeConfig: { basePath: '/remote/worktrees', watchEnabled: false },
+		sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
+		...overrides,
+	};
+}
 
 function createChildSession(overrides?: Partial<Session>): any;
 function createChildSession(
@@ -130,45 +120,144 @@ function createChildSession(
 ): any {
 	const overrides = childOverrides ?? parentOrOverrides;
 	const parent = childOverrides ? parentOrOverrides : undefined;
-	return {
+	return createMockSession({
 		id: `child-${Math.random().toString(36).slice(2, 8)}`,
 		name: 'Child Worktree',
 		cwd: '/projects/worktrees/feature-1',
 		fullPath: '/projects/worktrees/feature-1',
 		projectRoot: '/projects/worktrees/feature-1',
-		toolType: 'claude-code' as const,
 		groupId: 'group-1',
-		inputMode: 'ai' as const,
-		state: 'idle',
 		parentSessionId: 'parent-1',
 		worktreeBranch: 'feature-1',
-		aiTabs: [],
-		activeTabId: null,
-		aiLogs: [],
-		shellLogs: [],
-		workLog: [],
-		contextUsage: 0,
-		aiPid: 0,
-		terminalPid: 0,
+		activeTabId: null as any,
 		port: 3000,
-		isLive: false,
-		changedFiles: [],
 		isGitRepo: true,
-		fileTree: [],
-		fileExplorerExpanded: [],
-		fileExplorerScrollPos: 0,
-		executionQueue: [],
-		activeTimeMs: 0,
-		closedTabHistory: [],
-		filePreviewTabs: [],
-		activeFileTabId: null,
-		unifiedTabOrder: [],
-		unifiedClosedTabHistory: [],
 		...(parent
 			? { parentSessionId: parent.id, sessionSshRemoteConfig: parent.sessionSshRemoteConfig }
 			: {}),
 		...overrides,
-	} as any;
+	}) as any;
+}
+
+const getChildren = (parentId = 'parent-1') =>
+	useSessionStore.getState().sessions.filter((s) => s.parentSessionId === parentId);
+
+function mountHandlers(
+	sessions?: any[],
+	activeSessionId?: string,
+	extraStore: Record<string, unknown> = {}
+) {
+	if (sessions !== undefined) {
+		useSessionStore.setState({
+			sessions,
+			...(activeSessionId !== undefined ? { activeSessionId } : {}),
+			...extraStore,
+		} as any);
+	}
+	return renderHook(() => useWorktreeHandlers());
+}
+
+async function runStartupScan(
+	sessions: any[],
+	opts: { activeSessionId?: string; useBeforeRemotePoll?: boolean } = {}
+) {
+	vi.useFakeTimers();
+	useSessionStore.setState({
+		sessions,
+		...(opts.activeSessionId !== undefined ? { activeSessionId: opts.activeSessionId } : {}),
+		sessionsLoaded: true,
+	} as any);
+	const hook = renderHook(() => useWorktreeHandlers());
+	await act(async () => {
+		if (opts.useBeforeRemotePoll) await flushTimersBeforeRemotePoll();
+		else await vi.runAllTimersAsync();
+	});
+	return hook;
+}
+
+async function runSshScan(opts: {
+	parent?: Record<string, unknown>;
+	children?: any[];
+	listResult?: unknown;
+	mode?: string;
+}) {
+	vi.useFakeTimers();
+	const parent = makeSshParent(opts.parent);
+	const children = opts.children ?? [];
+	if (opts.listResult !== undefined) {
+		mockGit.listWorktrees.mockResolvedValueOnce(opts.listResult);
+	}
+	if (opts.mode) {
+		await runConfiguredScan(opts.mode, parent, children);
+	} else {
+		await runStartupScan([parent, ...children]);
+	}
+	return { parent, children: getChildren(parent.id) };
+}
+
+function expectNoWorktreeRemovedToast(): void {
+	expect(notifyToast).not.toHaveBeenCalledWith(
+		expect.objectContaining({ title: 'Worktree Removed' })
+	);
+}
+
+async function runRefreshScan(sessions: any[], activeSessionId?: string) {
+	const hook = mountHandlers(sessions, activeSessionId);
+	await act(async () => {
+		await hook.result.current.refreshWorktreeState();
+	});
+	return hook;
+}
+
+function captureDiscoveryCallback() {
+	let cb: ((data: any) => Promise<void>) | undefined;
+	mockGit.onWorktreeDiscovered.mockImplementation((fn: any) => {
+		cb = fn;
+		return () => {};
+	});
+	return {
+		fire: async (data: any) => {
+			await act(async () => {
+				await cb!(data);
+			});
+		},
+	};
+}
+
+function subdir(
+	path: string,
+	branch: string,
+	repoRoot?: string | null,
+	name = branch
+): { path: string; branch: string; name: string; repoRoot?: string | null } {
+	return repoRoot !== undefined ? { path, branch, name, repoRoot } : { path, branch, name };
+}
+
+function repoInfo(repoRoot?: string, isWorktree = false) {
+	return {
+		success: true,
+		exists: repoRoot !== undefined,
+		isWorktree,
+		...(repoRoot !== undefined ? { repoRoot } : {}),
+	};
+}
+
+function mockWorktreeInfoByPath(
+	entries: Record<string, { isWorktree?: boolean; repoRoot?: string; exists?: boolean } | Error>
+) {
+	mockGit.worktreeInfo.mockImplementation(async (path: string) => {
+		const hit = entries[path];
+		if (hit instanceof Error) throw hit;
+		if (hit) {
+			return {
+				success: true,
+				exists: hit.exists ?? true,
+				isWorktree: hit.isWorktree ?? false,
+				repoRoot: hit.repoRoot,
+			};
+		}
+		return { success: true, exists: false, isWorktree: false };
+	});
 }
 
 type RegistryEntry = NonNullable<
@@ -273,11 +362,10 @@ describe('Quick-access handlers', () => {
 	});
 
 	it('handleOpenWorktreeConfigSession pins the target without moving the selection', () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession, { ...mockParentSession, id: 'other-1', name: 'Other' }],
-			activeSessionId: 'other-1',
-		} as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers(
+			[mockParentSession, { ...mockParentSession, id: 'other-1', name: 'Other' }],
+			'other-1'
+		);
 
 		act(() => {
 			result.current.handleOpenWorktreeConfigSession(mockParentSession);
@@ -291,11 +379,7 @@ describe('Quick-access handlers', () => {
 	});
 
 	it('handleOpenWorktreeConfig (no target) pins nothing and follows the active agent', () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'parent-1');
 
 		act(() => {
 			result.current.handleOpenWorktreeConfig();
@@ -320,11 +404,10 @@ describe('Quick-access handlers', () => {
 	it('handleToggleWorktreeExpanded toggles worktreesExpanded on session (both directions)', () => {
 		// Default worktreesExpanded is undefined, which means expanded (true).
 		// The toggle uses !(s.worktreesExpanded ?? true), so first toggle collapses.
-		useSessionStore.setState({
-			sessions: [{ ...mockParentSession, worktreesExpanded: undefined }],
-			activeSessionId: 'parent-1',
-		} as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers(
+			[{ ...mockParentSession, worktreesExpanded: undefined }],
+			'parent-1'
+		);
 
 		// Toggle from default (expanded) to collapsed
 		act(() => {
@@ -400,12 +483,10 @@ describe('Close handlers', () => {
 
 describe('handleSaveWorktreeConfig', () => {
 	it('saves config to the active session in sessionStore', async () => {
-		useSessionStore.setState({
-			sessions: [{ ...mockParentSession, worktreeConfig: undefined }],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers(
+			[{ ...mockParentSession, worktreeConfig: undefined }],
+			'parent-1'
+		);
 
 		await act(async () => {
 			await result.current.handleSaveWorktreeConfig({
@@ -518,7 +599,6 @@ describe('handleSaveWorktreeConfig', () => {
 			id: 'existing-child',
 			cwd: '/projects/worktrees/feature-1',
 			worktreeBranch: 'feature-1',
-			parentSessionId: 'parent-1',
 		});
 
 		useSessionStore.setState({
@@ -582,12 +662,7 @@ describe('handleSaveWorktreeConfig', () => {
 	});
 
 	it('does nothing when no activeSession', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'nonexistent',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'nonexistent');
 
 		await act(async () => {
 			await result.current.handleSaveWorktreeConfig({
@@ -605,37 +680,16 @@ describe('handleSaveWorktreeConfig', () => {
 		// at a basePath that contains worktrees from another repo would attach
 		// them on the spot, before any later rescan could clean up.
 		useSessionStore.setState({
-			sessions: [
-				{
-					...mockParentSession,
-					cwd: '/repos/repo-a',
-					worktreeConfig: undefined,
-				},
-			],
+			sessions: [makeParent({ cwd: '/repos/repo-a', worktreeConfig: undefined })],
 			activeSessionId: 'parent-1',
 		} as any);
 
-		mockGit.worktreeInfo.mockResolvedValueOnce({
-			success: true,
-			exists: true,
-			isWorktree: false,
-			repoRoot: '/repos/repo-a',
-		});
+		mockGit.worktreeInfo.mockResolvedValueOnce(repoInfo('/repos/repo-a'));
 
 		mockGit.scanWorktreeDirectory.mockResolvedValue({
 			gitSubdirs: [
-				{
-					path: '/shared/worktrees/feat-mine',
-					branch: 'feat-mine',
-					name: 'feat-mine',
-					repoRoot: '/repos/repo-a',
-				},
-				{
-					path: '/shared/worktrees/feat-other',
-					branch: 'feat-other',
-					name: 'feat-other',
-					repoRoot: '/repos/repo-b',
-				},
+				subdir('/shared/worktrees/feat-mine', 'feat-mine', '/repos/repo-a'),
+				subdir('/shared/worktrees/feat-other', 'feat-other', '/repos/repo-b'),
 			],
 		});
 
@@ -664,12 +718,10 @@ describe('handleDisableWorktreeConfig', () => {
 		const child2 = createChildSession({ id: 'child-2', parentSessionId: 'parent-1' });
 		const unrelatedChild = createChildSession({ id: 'child-3', parentSessionId: 'other-parent' });
 
-		useSessionStore.setState({
-			sessions: [mockParentSession, child1, child2, unrelatedChild],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers(
+			[mockParentSession, child1, child2, unrelatedChild],
+			'parent-1'
+		);
 
 		act(() => {
 			result.current.handleDisableWorktreeConfig();
@@ -682,18 +734,16 @@ describe('handleDisableWorktreeConfig', () => {
 	});
 
 	it('clears worktreeConfig and worktreeParentPath on parent', () => {
-		useSessionStore.setState({
-			sessions: [
+		const { result } = mountHandlers(
+			[
 				{
 					...mockParentSession,
 					worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
 					worktreeParentPath: '/legacy/path',
 				},
 			],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+			'parent-1'
+		);
 
 		act(() => {
 			result.current.handleDisableWorktreeConfig();
@@ -708,12 +758,7 @@ describe('handleDisableWorktreeConfig', () => {
 		const child1 = createChildSession({ id: 'child-1', parentSessionId: 'parent-1' });
 		const child2 = createChildSession({ id: 'child-2', parentSessionId: 'parent-1' });
 
-		useSessionStore.setState({
-			sessions: [mockParentSession, child1, child2],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession, child1, child2], 'parent-1');
 
 		act(() => {
 			result.current.handleDisableWorktreeConfig();
@@ -735,12 +780,7 @@ describe('handleDisableWorktreeConfig', () => {
 
 describe('handleCreateWorktreeFromConfig', () => {
 	it('calls worktreeSetup IPC, creates session, and expands parent', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'parent-1');
 
 		await act(async () => {
 			await result.current.handleCreateWorktreeFromConfig('feature-new', '/projects/worktrees');
@@ -766,12 +806,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 	});
 
 	it('auto-focuses the new worktree session after creation', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'parent-1');
 
 		await act(async () => {
 			await result.current.handleCreateWorktreeFromConfig('feature-new', '/projects/worktrees');
@@ -784,10 +819,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 	});
 
 	it('shows error toast on IPC failure and re-throws error', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
+		useSessionStore.setState({ sessions: [mockParentSession], activeSessionId: 'parent-1' } as any);
 
 		mockGit.worktreeSetup.mockResolvedValueOnce({ success: false, error: 'branch exists' });
 
@@ -811,12 +843,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 	it('marks path in recently-created set to prevent duplicate file watcher entries', async () => {
 		vi.useFakeTimers();
 
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'parent-1');
 
 		await act(async () => {
 			await result.current.handleCreateWorktreeFromConfig('feature-new', '/projects/worktrees');
@@ -832,12 +859,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 	});
 
 	it('shows error toast when no active session or basePath', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'nonexistent',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'nonexistent');
 
 		await act(async () => {
 			await result.current.handleCreateWorktreeFromConfig('feature-new', '/projects/worktrees');
@@ -853,10 +875,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 	});
 
 	it('opens existing worktree path when branch is already attached elsewhere', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
+		useSessionStore.setState({ sessions: [mockParentSession], activeSessionId: 'parent-1' } as any);
 
 		mockGit.worktreeSetup.mockResolvedValueOnce({
 			success: true,
@@ -880,10 +899,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 		// Session must point at the resolved existing path, not the requested one
 		expect(created?.cwd).toBe('/projects/other/feature-new');
 		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'info',
-				title: 'Worktree Already Existed',
-			})
+			expect.objectContaining({ type: 'info', title: 'Worktree Already Existed' })
 		);
 	});
 
@@ -919,10 +935,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 		expect(useSessionStore.getState().sessions.length).toBe(2);
 		expect(useSessionStore.getState().activeSessionId).toBe('child-existing');
 		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'info',
-				title: 'Worktree Already Open',
-			})
+			expect.objectContaining({ type: 'info', title: 'Worktree Already Open' })
 		);
 	});
 
@@ -961,10 +974,7 @@ describe('handleCreateWorktreeFromConfig', () => {
 		expect(useSessionStore.getState().sessions.length).toBe(2);
 		expect(useSessionStore.getState().activeSessionId).toBe('child-drifted');
 		expect(notifyToast).toHaveBeenCalledWith(
-			expect.objectContaining({
-				type: 'info',
-				title: 'Worktree Already Open',
-			})
+			expect.objectContaining({ type: 'info', title: 'Worktree Already Open' })
 		);
 	});
 });
@@ -1014,11 +1024,7 @@ describe('handleCreateWorktree', () => {
 	});
 
 	it('uses default basePath (parent cwd + /worktrees) when no worktreeConfig', async () => {
-		const sessionNoConfig = {
-			...mockParentSession,
-			worktreeConfig: undefined,
-			cwd: '/projects/myapp',
-		};
+		const sessionNoConfig = makeParent({ worktreeConfig: undefined, cwd: '/projects/myapp' });
 		useSessionStore.setState({ sessions: [sessionNoConfig] });
 		getModalActions().setCreateWorktreeSession(sessionNoConfig);
 
@@ -1085,12 +1091,11 @@ describe('handleCreateWorktree', () => {
 	});
 
 	it('saves worktreeConfig if not already set', async () => {
-		const sessionNoConfig = {
-			...mockParentSession,
+		const sessionNoConfig = makeParent({
 			id: 'parent-no-config',
 			worktreeConfig: undefined,
 			cwd: '/projects/myapp',
-		};
+		});
 
 		// Put the session in the session store so setSessions can find it
 		useSessionStore.setState({
@@ -1317,12 +1322,7 @@ describe('handleConfirmDeleteWorktree', () => {
 	});
 
 	it('does nothing when no deleteWorktreeSession', () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'parent-1');
 
 		act(() => {
 			result.current.handleConfirmDeleteWorktree();
@@ -1385,12 +1385,7 @@ describe('handleConfirmAndDeleteWorktreeOnDisk', () => {
 	});
 
 	it('does nothing when no deleteWorktreeSession', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([mockParentSession], 'parent-1');
 
 		await act(async () => {
 			await result.current.handleConfirmAndDeleteWorktreeOnDisk();
@@ -1406,12 +1401,10 @@ describe('handleConfirmAndDeleteWorktreeOnDisk', () => {
 
 describe('handleToggleWorktreeExpanded', () => {
 	it('toggles from default expanded (undefined, treated as true) to collapsed', () => {
-		useSessionStore.setState({
-			sessions: [{ ...mockParentSession, worktreesExpanded: undefined }],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers(
+			[{ ...mockParentSession, worktreesExpanded: undefined }],
+			'parent-1'
+		);
 
 		act(() => {
 			result.current.handleToggleWorktreeExpanded('parent-1');
@@ -1422,12 +1415,10 @@ describe('handleToggleWorktreeExpanded', () => {
 	});
 
 	it('toggles from explicitly false to true', () => {
-		useSessionStore.setState({
-			sessions: [{ ...mockParentSession, worktreesExpanded: false }],
-			activeSessionId: 'parent-1',
-		} as any);
-
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers(
+			[{ ...mockParentSession, worktreesExpanded: false }],
+			'parent-1'
+		);
 
 		act(() => {
 			result.current.handleToggleWorktreeExpanded('parent-1');
@@ -1444,10 +1435,7 @@ describe('handleToggleWorktreeExpanded', () => {
 
 describe('Session inheritance via buildWorktreeSession', () => {
 	it('created session inherits toolType, groupId, customPath, customArgs from parent', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
+		useSessionStore.setState({ sessions: [mockParentSession], activeSessionId: 'parent-1' } as any);
 
 		mockGit.scanWorktreeDirectory.mockResolvedValueOnce({
 			gitSubdirs: [
@@ -1475,10 +1463,7 @@ describe('Session inheritance via buildWorktreeSession', () => {
 	});
 
 	it('created session gets correct worktreeBranch and parentSessionId', async () => {
-		useSessionStore.setState({
-			sessions: [mockParentSession],
-			activeSessionId: 'parent-1',
-		} as any);
+		useSessionStore.setState({ sessions: [mockParentSession], activeSessionId: 'parent-1' } as any);
 
 		mockGit.scanWorktreeDirectory.mockResolvedValueOnce({
 			gitSubdirs: [
@@ -1503,31 +1488,18 @@ describe('Session inheritance via buildWorktreeSession', () => {
 	});
 
 	it('SSH config is inherited from parent', async () => {
-		const sshParent = {
-			...mockParentSession,
-			sessionSshRemoteConfig: {
-				enabled: true,
-				remoteId: 'ssh-remote-1',
-				host: 'dev.example.com',
-			},
-		};
+		const sshParent = makeParent({
+			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-remote-1', host: 'dev.example.com' },
+		});
 
-		useSessionStore.setState({
-			sessions: [sshParent],
-			activeSessionId: 'parent-1',
-		} as any);
+		useSessionStore.setState({ sessions: [sshParent], activeSessionId: 'parent-1' } as any);
 
 		mockGit.listWorktrees.mockResolvedValueOnce({
 			resolvedCwd: '/projects/myapp',
 			resolvedBasePath: '/projects/worktrees',
 			worktrees: [
 				{ path: '/projects/myapp', branch: 'main', head: 'abc', isBare: false },
-				{
-					path: '/projects/worktrees/feature-ssh',
-					branch: 'feature-ssh',
-					head: 'abc',
-					isBare: false,
-				},
+				registryEntry('/projects/worktrees/feature-ssh', 'feature-ssh'),
 			],
 		});
 
@@ -1551,12 +1523,9 @@ describe('Session inheritance via buildWorktreeSession', () => {
 	});
 
 	it('retains an aliased detached SSH child when saving its worktree configuration', async () => {
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '~/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const child = createChildSession(parent, {
 			id: 'existing-aliased-detached',
 			cwd: '~/worktrees/review',
@@ -1583,9 +1552,7 @@ describe('Session inheritance via buildWorktreeSession', () => {
 			});
 		});
 
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((session) => session.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(mockGit.listWorktrees).toHaveBeenCalledWith('/remote/repo', 'ssh-1', '~/worktrees', [
 			child.cwd,
 		]);
@@ -1596,12 +1563,9 @@ describe('Session inheritance via buildWorktreeSession', () => {
 	});
 
 	it('preserves a detached SSH chat when changing to an equivalent worktree base alias', async () => {
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/alias/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const child = createChildSession(parent, {
 			id: 'existing-detached-before-config-edit',
 			cwd: '/alias/worktrees/review',
@@ -1634,22 +1598,15 @@ describe('Session inheritance via buildWorktreeSession', () => {
 			'/physical/worktrees',
 			[child.cwd]
 		);
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((session) => session.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(children).toEqual([child]);
-		expect(notifyToast).not.toHaveBeenCalledWith(
-			expect.objectContaining({ title: 'Worktree Removed' })
-		);
+		expectNoWorktreeRemovedToast();
 	});
 
 	it('replaces a confirmed missing SSH child on the same branch when saving its configuration', async () => {
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/old/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const stale = createChildSession(parent, {
 			id: 'missing-before-config-save',
 			cwd: '/old/worktrees/obsolete',
@@ -1675,11 +1632,7 @@ describe('Session inheritance via buildWorktreeSession', () => {
 				registryEntry('/physical/worktrees/recreated', 'recreated'),
 			],
 		});
-		useSessionStore.setState({
-			sessions: [parent, stale, healthy],
-			activeSessionId: parent.id,
-		} as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([parent, stale, healthy], parent.id);
 
 		await act(async () => {
 			await result.current.handleSaveWorktreeConfig({
@@ -1688,9 +1641,7 @@ describe('Session inheritance via buildWorktreeSession', () => {
 			});
 		});
 
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((session) => session.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(children).toHaveLength(2);
 		expect(children).toContain(healthy);
 		expect(children).not.toContain(stale);
@@ -1713,19 +1664,12 @@ describe('Effects', () => {
 		it('runs when sessionsLoaded becomes true', async () => {
 			vi.useFakeTimers();
 
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/projects/worktrees/feat-startup',
-						branch: 'feat-startup',
-						name: 'feat-startup',
-					},
-				],
+				gitSubdirs: [subdir('/projects/worktrees/feat-startup', 'feat-startup')],
 			});
 
 			useSessionStore.setState({
@@ -1747,12 +1691,9 @@ describe('Effects', () => {
 		});
 
 		it('creates sessions for discovered worktrees', async () => {
-			vi.useFakeTimers();
-
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
@@ -1761,17 +1702,7 @@ describe('Effects', () => {
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentWithConfig], { activeSessionId: 'parent-1' });
 
 			const sessions = useSessionStore.getState().sessions;
 			const worktreeSessions = sessions.filter((s) => s.parentSessionId === 'parent-1');
@@ -1779,13 +1710,7 @@ describe('Effects', () => {
 		});
 
 		it('keeps an existing detached SSH child but discovers no new detached worktree', async () => {
-			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
-				worktreeConfig: { basePath: '/remote/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			const parent = makeSshParent();
 			mockGit.listWorktrees.mockResolvedValueOnce({
 				resolvedCwd: '/remote/repo',
 				resolvedBasePath: '/remote/worktrees',
@@ -1802,15 +1727,7 @@ describe('Effects', () => {
 				cwd: '/remote/worktrees/review',
 				worktreeBranch: null,
 			});
-			useSessionStore.setState({
-				sessions: [parent, existingDetached],
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parent, existingDetached]);
 
 			expect(mockGit.listWorktrees).toHaveBeenCalledWith(
 				'/remote/repo',
@@ -1819,9 +1736,7 @@ describe('Effects', () => {
 				[existingDetached.cwd]
 			);
 			expect(mockGit.scanWorktreeDirectory).not.toHaveBeenCalled();
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			// The local scan skips a detached worktree, so SSH discovers none either.
 			expect(children.map((s) => s.cwd).sort()).toEqual([
 				'/remote/worktrees/feature',
@@ -1834,12 +1749,7 @@ describe('Effects', () => {
 			'keeps an SSH child whose worktree became detached during %s',
 			async (mode) => {
 				vi.useFakeTimers();
-				const parent = {
-					...mockParentSession,
-					cwd: '/remote/repo',
-					worktreeConfig: { basePath: '/remote/worktrees', watchEnabled: false },
-					sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-				};
+				const parent = makeSshParent();
 				const child = createChildSession(parent, {
 					id: 'now-detached-chat',
 					cwd: '/remote/worktrees/feature',
@@ -1856,24 +1766,15 @@ describe('Effects', () => {
 					],
 				});
 				await runConfiguredScan(mode, parent, [child]);
-				const children = useSessionStore
-					.getState()
-					.sessions.filter((s) => s.parentSessionId === parent.id);
+				const children = getChildren(parent.id);
 				expect(children).toEqual([child]);
-				expect(notifyToast).not.toHaveBeenCalledWith(
-					expect.objectContaining({ title: 'Worktree Removed' })
-				);
+				expectNoWorktreeRemovedToast();
 			}
 		);
 
 		it('preserves an SSH child when the git listing fails', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
-				worktreeConfig: { basePath: '/remote/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			const parent = makeSshParent();
 			const child = createChildSession(parent, {
 				id: 'existing-ssh-child',
 				cwd: '/remote/worktrees/feature',
@@ -1888,9 +1789,7 @@ describe('Effects', () => {
 			});
 
 			expect(useSessionStore.getState().sessions).toContain(child);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it.each([
@@ -1906,12 +1805,7 @@ describe('Effects', () => {
 			'preserves detached SSH children under the $basePath alias',
 			async ({ basePath, resolvedBasePath }) => {
 				vi.useFakeTimers();
-				const parent = {
-					...mockParentSession,
-					cwd: '/remote/repo',
-					worktreeConfig: { basePath, watchEnabled: false },
-					sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-				};
+				const parent = makeSshParent({ worktreeConfig: { basePath, watchEnabled: false } });
 				const child = createChildSession(parent, {
 					id: 'existing-aliased-detached',
 					cwd: `${basePath}/review`,
@@ -1942,18 +1836,14 @@ describe('Effects', () => {
 				expect(mockGit.listWorktrees).toHaveBeenCalledWith('/remote/repo', 'ssh-1', basePath, [
 					child.cwd,
 				]);
-				const children = useSessionStore
-					.getState()
-					.sessions.filter((session) => session.parentSessionId === parent.id);
+				const children = getChildren(parent.id);
 				expect(children).toHaveLength(3);
 				expect(children.find((session) => session.id === child.id)?.aiTabs).toEqual(child.aiTabs);
 				expect(children.filter((session) => session.cwd.endsWith('/review'))).toHaveLength(1);
 				expect(children.some((session) => session.cwd === `${resolvedBasePath}/review-2`)).toBe(
 					true
 				);
-				expect(notifyToast).not.toHaveBeenCalledWith(
-					expect.objectContaining({ title: 'Worktree Removed' })
-				);
+				expectNoWorktreeRemovedToast();
 			}
 		);
 
@@ -1981,9 +1871,7 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toHaveLength(1);
 			expect(children[0].cwd).toBe('/physical/worktrees/review');
 			expect(mockGit.listWorktrees).toHaveBeenCalledWith(
@@ -1996,12 +1884,9 @@ describe('Effects', () => {
 
 		it('keeps home-relative SSH alias comparisons case-sensitive', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '~/Worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'different-case-detached',
 				cwd: '~/worktrees/review',
@@ -2024,9 +1909,7 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toHaveLength(1);
 			expect(children[0].cwd).toBe('/physical/Worktrees/review');
 			expect(children[0].id).not.toBe(child.id);
@@ -2034,12 +1917,9 @@ describe('Effects', () => {
 
 		it('preserves a detached SSH chat stored under an earlier equivalent base alias', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'existing-detached-old-alias',
 				cwd: '/alias/worktrees/review',
@@ -2070,19 +1950,14 @@ describe('Effects', () => {
 				[child.cwd]
 			);
 			expect(useSessionStore.getState().sessions).toEqual([parent, child]);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('preserves an SSH chat when its earlier base alias cannot be resolved safely', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'existing-detached-unresolved-alias',
 				cwd: '/alias/worktrees/review',
@@ -2103,21 +1978,15 @@ describe('Effects', () => {
 			});
 
 			expect(useSessionStore.getState().sessions).toEqual([parent, child]);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it.each(['recreated', null])(
 			'reconciles mixed healthy and missing SSH aliases while discovering a replacement on branch %s',
 			async (branch) => {
-				vi.useFakeTimers();
-				const parent = {
-					...mockParentSession,
-					cwd: '/remote/repo',
+				const parent = makeSshParent({
 					worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-					sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-				};
+				});
 				const stale = createChildSession(parent, {
 					id: 'missing-old-alias',
 					cwd: '/old/worktrees/obsolete',
@@ -2143,18 +2012,9 @@ describe('Effects', () => {
 						{ path: '/physical/worktrees/recreated', branch, head: 'ghi', isBare: false },
 					],
 				});
-				useSessionStore.setState({
-					sessions: [parent, stale, healthy],
-					sessionsLoaded: true,
-				} as any);
-				renderHook(() => useWorktreeHandlers());
-				await act(async () => {
-					await vi.runAllTimersAsync();
-				});
+				await runStartupScan([parent, stale, healthy]);
 
-				const children = useSessionStore
-					.getState()
-					.sessions.filter((session) => session.parentSessionId === parent.id);
+				const children = getChildren(parent.id);
 				// A detached replacement is not discovered, matching the local scan.
 				expect(children).toHaveLength(branch === null ? 1 : 2);
 				expect(children).toContain(healthy);
@@ -2176,12 +2036,9 @@ describe('Effects', () => {
 
 		it('removes a confirmed missing old SSH alias after a parent-only registry listing', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'missing-old-alias',
 				cwd: '/old/worktrees/feature',
@@ -2208,12 +2065,9 @@ describe('Effects', () => {
 
 		it('discovers a same-branch SSH replacement for a stale child under the current base in one scan', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const stale = createChildSession(parent, {
 				id: 'missing-current-prefix-child',
 				cwd: '/physical/worktrees/obsolete',
@@ -2233,9 +2087,7 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toHaveLength(1);
 			expect(children[0].cwd).toBe('/physical/worktrees/recreated');
 			expect(children[0].id).not.toBe(stale.id);
@@ -2246,12 +2098,9 @@ describe('Effects', () => {
 
 		it('preserves a missing SSH alias chat when its physical candidate remains registered', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'missing-alias-live-physical-child',
 				cwd: '/old/worktrees/review',
@@ -2275,19 +2124,14 @@ describe('Effects', () => {
 			});
 
 			expect(useSessionStore.getState().sessions).toEqual([parent, child]);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('preserves an unresolved vanished SSH alias even when a similarly named physical worktree is live', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'vanished-ancestor-alias',
 				cwd: '/vanished/worktrees/review',
@@ -2308,9 +2152,7 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(child);
 			expect(children.some((s) => s.cwd === '/physical/worktrees/review')).toBe(true);
 			expect(notifyToast).not.toHaveBeenCalled();
@@ -2349,12 +2191,9 @@ describe('Effects', () => {
 			},
 		])('preserves SSH chats when missing-path metadata contains $description', async (metadata) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'malformed-missing-metadata-child',
 				cwd: '/physical/worktrees/review',
@@ -2379,12 +2218,9 @@ describe('Effects', () => {
 
 		it('distinguishes literal POSIX backslashes from directory separators in SSH child paths', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'literal-backslash-child',
 				cwd: '/old/worktrees/review\\one',
@@ -2407,17 +2243,13 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toHaveLength(2);
 			expect(children).toContain(child);
 			expect(children.some((session) => session.cwd === '/physical/worktrees/review/one')).toBe(
 				true
 			);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('keeps literal POSIX backslashes distinct for children discovered under a runtime-only SSH parent', async () => {
@@ -2450,27 +2282,20 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toHaveLength(2);
 			expect(children).toContain(child);
 			expect(children.some((session) => session.cwd === '/physical/worktrees/review\\one')).toBe(
 				true
 			);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('does not include another SSH base whose name differs by a literal POSIX backslash', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/work\\trees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'literal-backslash-base-child',
 				cwd: '/physical/work\\trees/review',
@@ -2497,12 +2322,9 @@ describe('Effects', () => {
 
 		it('preserves literal POSIX backslashes when rebasing a current SSH home alias', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '~/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'current-alias-literal-backslash-child',
 				cwd: '~/worktrees/review\\one',
@@ -2524,27 +2346,20 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toHaveLength(2);
 			expect(children).toContain(child);
 			expect(children.some((session) => session.cwd === '/home/dev/worktrees/review/one')).toBe(
 				true
 			);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('preserves SSH chats when a dot-segment child lacks physical resolution metadata', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'dot-segment-child-without-resolution',
 				cwd: '/physical/worktrees/nested/../review',
@@ -2565,9 +2380,7 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(child);
 			expect(children.some((s) => s.cwd === '/physical/worktrees/review')).toBe(true);
 			expect(notifyToast).not.toHaveBeenCalled();
@@ -2584,12 +2397,7 @@ describe('Effects', () => {
 			'keeps SSH prefix comparisons valid for $basePath',
 			async ({ basePath, childPath, siblingPath }) => {
 				vi.useFakeTimers();
-				const parent = {
-					...mockParentSession,
-					cwd: '/remote/repo',
-					worktreeConfig: { basePath, watchEnabled: false },
-					sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-				};
+				const parent = makeSshParent({ worktreeConfig: { basePath, watchEnabled: false } });
 				const child = createChildSession(parent, {
 					id: 'normalized-prefix-child',
 					cwd: childPath,
@@ -2613,9 +2421,7 @@ describe('Effects', () => {
 					await vi.runAllTimersAsync();
 				});
 
-				const children = useSessionStore
-					.getState()
-					.sessions.filter((session) => session.parentSessionId === parent.id);
+				const children = getChildren(parent.id);
 				expect(children.map((session) => session.cwd).sort()).toEqual([
 					childPath,
 					`${childPath}-2`,
@@ -2631,12 +2437,7 @@ describe('Effects', () => {
 			{ resolvedCwd: '/remote/repo', resolvedBasePath: '' },
 		])('preserves SSH children when resolved path metadata is incomplete: %j', async (metadata) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
-				worktreeConfig: { basePath: '/remote/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			const parent = makeSshParent();
 			const child = createChildSession(parent, {
 				id: 'existing-ssh-child',
 				cwd: '/remote/worktrees/feature',
@@ -2655,9 +2456,7 @@ describe('Effects', () => {
 			});
 
 			expect(useSessionStore.getState().sessions).toEqual([parent, child]);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it.each([
@@ -2671,12 +2470,9 @@ describe('Effects', () => {
 			},
 		])('removes the final SSH child after $description', async ({ outsideWorktrees }) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/alias/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'removed-ssh-child',
 				cwd: '/alias/worktrees/feature',
@@ -2702,12 +2498,7 @@ describe('Effects', () => {
 
 		it('preserves an SSH child when the git listing is unexpectedly empty', async () => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
-				worktreeConfig: { basePath: '/remote/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			const parent = makeSshParent();
 			const child = createChildSession(parent, {
 				id: 'existing-ssh-child',
 				cwd: '/remote/worktrees/feature',
@@ -2721,48 +2512,28 @@ describe('Effects', () => {
 			});
 
 			expect(useSessionStore.getState().sessions).toContain(child);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('skips existing sessions on startup scan', async () => {
-			vi.useFakeTimers();
-
 			const existingChild = createChildSession({
 				id: 'existing-startup',
 				cwd: '/projects/worktrees/existing-branch',
 				worktreeBranch: 'existing-branch',
-				parentSessionId: 'parent-1',
 			});
 
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
-					{
-						path: '/projects/worktrees/existing-branch',
-						branch: 'existing-branch',
-						name: 'existing-branch',
-					},
+					subdir('/projects/worktrees/existing-branch', 'existing-branch'),
 					{ path: '/projects/worktrees/new-branch', branch: 'new-branch', name: 'new-branch' },
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig, existingChild],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentWithConfig, existingChild], { activeSessionId: 'parent-1' });
 
 			const sessions = useSessionStore.getState().sessions;
 			const worktreeSessions = sessions.filter((s) => s.parentSessionId === 'parent-1');
@@ -2772,47 +2543,28 @@ describe('Effects', () => {
 			expect(worktreeSessions.some((s) => s.worktreeBranch === 'new-branch')).toBe(true);
 		});
 		it('removes stale child sessions whose worktree no longer exists on disk', async () => {
-			vi.useFakeTimers();
-
 			const staleChild = createChildSession({
 				id: 'stale-child',
 				cwd: '/projects/worktrees/deleted-branch',
 				worktreeBranch: 'deleted-branch',
-				parentSessionId: 'parent-1',
 			});
 
 			const validChild = createChildSession({
 				id: 'valid-child',
 				cwd: '/projects/worktrees/valid-branch',
 				worktreeBranch: 'valid-branch',
-				parentSessionId: 'parent-1',
 			});
 
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/projects/worktrees/valid-branch',
-						branch: 'valid-branch',
-						name: 'valid-branch',
-					},
-				],
+				gitSubdirs: [subdir('/projects/worktrees/valid-branch', 'valid-branch')],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig, staleChild, validChild],
+			await runStartupScan([parentWithConfig, staleChild, validChild], {
 				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
 			});
 
 			const sessions = useSessionStore.getState().sessions;
@@ -2829,33 +2581,25 @@ describe('Effects', () => {
 			// main process now recurses one level so gitSubdirs includes those
 			// paths; this test pins that the renderer's stale-detection treats
 			// nested entries the same as flat ones (no spurious removal).
-			vi.useFakeTimers();
 
 			const flatChild = createChildSession({
 				id: 'flat-child',
 				cwd: '/projects/worktrees/feature-flat',
 				worktreeBranch: 'feature-flat',
-				parentSessionId: 'parent-1',
 			});
 			const nestedChild = createChildSession({
 				id: 'nested-child',
 				cwd: '/projects/worktrees/fix/worktree-removal',
 				worktreeBranch: 'fix/worktree-removal',
-				parentSessionId: 'parent-1',
 			});
 
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
-					{
-						path: '/projects/worktrees/feature-flat',
-						branch: 'feature-flat',
-						name: 'feature-flat',
-					},
+					subdir('/projects/worktrees/feature-flat', 'feature-flat'),
 					{
 						path: '/projects/worktrees/fix/worktree-removal',
 						branch: 'fix/worktree-removal',
@@ -2864,138 +2608,74 @@ describe('Effects', () => {
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig, flatChild, nestedChild],
+			await runStartupScan([parentWithConfig, flatChild, nestedChild], {
 				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			(notifyToast as any).mockClear();
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
 			});
 
 			const sessions = useSessionStore.getState().sessions;
 			expect(sessions.some((s) => s.id === 'flat-child')).toBe(true);
 			expect(sessions.some((s) => s.id === 'nested-child')).toBe(true);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('does NOT remove child sessions when scan reports scanFailed', async () => {
-			vi.useFakeTimers();
-
 			const child = createChildSession({
 				id: 'child-on-disk',
 				cwd: '/projects/worktrees/feature-branch',
 				worktreeBranch: 'feature-branch',
-				parentSessionId: 'parent-1',
 			});
 
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
-
-			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [],
-				scanFailed: true,
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig, child],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
+			mockGit.scanWorktreeDirectory.mockResolvedValue({ gitSubdirs: [], scanFailed: true });
 
-			(notifyToast as any).mockClear();
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentWithConfig, child], { activeSessionId: 'parent-1' });
 
 			const sessions = useSessionStore.getState().sessions;
 			expect(sessions.some((s) => s.id === 'child-on-disk')).toBe(true);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('does NOT remove all child sessions when scan returns zero subdirs (suspicious empty)', async () => {
-			vi.useFakeTimers();
-
 			const childA = createChildSession({
 				id: 'child-a',
 				cwd: '/projects/worktrees/feature-a',
 				worktreeBranch: 'feature-a',
-				parentSessionId: 'parent-1',
 			});
 			const childB = createChildSession({
 				id: 'child-b',
 				cwd: '/projects/worktrees/feature-b',
 				worktreeBranch: 'feature-b',
-				parentSessionId: 'parent-1',
 			});
 
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 
 			// Scan succeeded but found nothing - most commonly because of a symlinked
 			// basePath or transient filesystem hiccup. Should NOT bulk-remove sessions.
-			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [],
-			});
+			mockGit.scanWorktreeDirectory.mockResolvedValue({ gitSubdirs: [] });
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig, childA, childB],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			(notifyToast as any).mockClear();
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentWithConfig, childA, childB], { activeSessionId: 'parent-1' });
 
 			const sessions = useSessionStore.getState().sessions;
 			expect(sessions.some((s) => s.id === 'child-a')).toBe(true);
 			expect(sessions.some((s) => s.id === 'child-b')).toBe(true);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		});
 
 		it('exposes refreshWorktreeState that can be called manually', async () => {
-			const parentWithConfig = {
-				...mockParentSession,
+			const parentWithConfig = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
-
-			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/projects/worktrees/manual-branch',
-						branch: 'manual-branch',
-						name: 'manual-branch',
-					},
-				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
+			mockGit.scanWorktreeDirectory.mockResolvedValue({
+				gitSubdirs: [subdir('/projects/worktrees/manual-branch', 'manual-branch')],
+			});
 
-			const { result } = renderHook(() => useWorktreeHandlers());
+			const { result } = mountHandlers([parentWithConfig], 'parent-1', { sessionsLoaded: false });
 
 			await act(async () => {
 				await result.current.refreshWorktreeState();
@@ -3006,8 +2686,6 @@ describe('Effects', () => {
 		});
 
 		it('two SAME-repo parents each get their own child for the same worktree (rescan matches per-parent chokidar fan-out)', async () => {
-			vi.useFakeTimers();
-
 			// Both parents live in the same repo and share a basePath. On a restart /
 			// visibility rescan the single shared worktree must fan out to BOTH parents,
 			// mirroring the per-parent chokidar discovery. A global cwd dedup would let
@@ -3027,36 +2705,14 @@ describe('Effects', () => {
 			};
 
 			// Both parents resolve to the same repo root.
-			mockGit.worktreeInfo.mockResolvedValue({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				repoRoot: '/repos/repo-a',
-			});
+			mockGit.worktreeInfo.mockResolvedValue(repoInfo('/repos/repo-a'));
 
 			// One worktree, belonging to the shared repo.
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat-shared',
-						branch: 'feat-shared',
-						name: 'feat-shared',
-						repoRoot: '/repos/repo-a',
-					},
-				],
+				gitSubdirs: [subdir('/shared/worktrees/feat-shared', 'feat-shared', '/repos/repo-a')],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentA, parentB],
-				activeSessionId: 'parent-a',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentA, parentB], { activeSessionId: 'parent-a' });
 
 			const sessions = useSessionStore.getState().sessions;
 			const childrenA = sessions.filter((s) => s.parentSessionId === 'parent-a');
@@ -3074,21 +2730,9 @@ describe('Effects', () => {
 				cwd: '/repos/repo-a',
 				worktreeConfig: { basePath: '/shared/worktrees', watchEnabled: false },
 			};
-			mockGit.worktreeInfo.mockResolvedValue({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				repoRoot: '/repos/repo-a',
-			});
+			mockGit.worktreeInfo.mockResolvedValue(repoInfo('/repos/repo-a'));
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat-live',
-						branch: 'feat-live',
-						name: 'feat-live',
-						repoRoot: '/repos/repo-a',
-					},
-				],
+				gitSubdirs: [subdir('/shared/worktrees/feat-live', 'feat-live', '/repos/repo-a')],
 			});
 
 			useSessionStore.setState({
@@ -3106,9 +2750,7 @@ describe('Effects', () => {
 				await vi.runAllTimersAsync();
 			});
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === 'parent-a');
+			const children = getChildren('parent-a');
 			expect(children).toHaveLength(0);
 
 			clearRecentlyCreatedWorktreePath('/shared/worktrees/feat-live');
@@ -3165,9 +2807,7 @@ describe('Effects', () => {
 			it('appears as a child agent within one interval, without a refocus', async () => {
 				renderHook(() => useWorktreeHandlers());
 				await arrive();
-				const children = useSessionStore
-					.getState()
-					.sessions.filter((s) => s.parentSessionId === 'parent-1');
+				const children = getChildren();
 				expect(children.map((s) => [s.cwd, s.worktreeBranch])).toEqual([[newPath, 'feature-new']]);
 			});
 
@@ -3186,18 +2826,11 @@ describe('Effects', () => {
 		});
 
 		it('starts watchers for sessions with watchEnabled', () => {
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			expect(mockGit.watchWorktreeDirectory).toHaveBeenCalledWith(
 				'parent-1',
@@ -3227,10 +2860,9 @@ describe('Effects', () => {
 			const cleanupFn = vi.fn();
 			mockGit.onWorktreeDiscovered.mockReturnValue(cleanupFn);
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
 			useSessionStore.setState({
 				sessions: [parentWithWatch],
@@ -3247,18 +2879,11 @@ describe('Effects', () => {
 		});
 
 		it('does NOT restart watcher when unrelated sessions are added or removed', () => {
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			// Watcher started once on mount
 			expect(mockGit.watchWorktreeDirectory).toHaveBeenCalledTimes(1);
@@ -3281,33 +2906,27 @@ describe('Effects', () => {
 		});
 
 		it('does NOT restart watcher when worktree child sessions are added', () => {
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			expect(mockGit.watchWorktreeDirectory).toHaveBeenCalledTimes(1);
 			expect(mockGit.unwatchWorktreeDirectory).toHaveBeenCalledTimes(0);
 
 			// Add a worktree child session (has parentSessionId but no worktreeConfig)
 			act(() => {
-				useSessionStore.getState().setSessions((prev) => [
-					...prev,
-					createChildSession({
-						id: 'new-child',
-						parentSessionId: 'parent-1',
-						worktreeBranch: 'feature-2',
-						cwd: '/projects/worktrees/feature-2',
-					}),
-				]);
+				useSessionStore
+					.getState()
+					.setSessions((prev) => [
+						...prev,
+						createChildSession({
+							id: 'new-child',
+							worktreeBranch: 'feature-2',
+							cwd: '/projects/worktrees/feature-2',
+						}),
+					]);
 			});
 
 			// Watcher should NOT have been torn down and restarted
@@ -3316,18 +2935,11 @@ describe('Effects', () => {
 		});
 
 		it('DOES restart watcher when worktreeConfig changes on a parent session', () => {
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			expect(mockGit.watchWorktreeDirectory).toHaveBeenCalledTimes(1);
 
@@ -3355,18 +2967,11 @@ describe('Effects', () => {
 		});
 
 		it('DOES restart watcher when a new parent session gets worktreeConfig', () => {
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			expect(mockGit.watchWorktreeDirectory).toHaveBeenCalledTimes(1);
 
@@ -3400,18 +3005,11 @@ describe('Effects', () => {
 				error: 'Directory not found',
 			});
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			// Let the promise settle
 			await act(async () => {
@@ -3432,10 +3030,9 @@ describe('Effects', () => {
 		it('rescans worktree directories when app regains focus', async () => {
 			vi.useFakeTimers();
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
@@ -3461,11 +3058,7 @@ describe('Effects', () => {
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
 					{ path: '/projects/worktrees/cli-branch', branch: 'cli-branch', name: 'cli-branch' },
-					{
-						path: '/projects/worktrees/new-cli-branch',
-						branch: 'new-cli-branch',
-						name: 'new-cli-branch',
-					},
+					subdir('/projects/worktrees/new-cli-branch', 'new-cli-branch'),
 				],
 			});
 
@@ -3485,18 +3078,11 @@ describe('Effects', () => {
 		});
 
 		it('does NOT rescan when app is hidden', () => {
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			mockGit.scanWorktreeDirectory.mockClear();
 
@@ -3510,10 +3096,9 @@ describe('Effects', () => {
 		it('cleans up visibility listener on unmount', () => {
 			const removeListenerSpy = vi.spyOn(document, 'removeEventListener');
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
 			useSessionStore.setState({
 				sessions: [parentWithWatch],
@@ -3539,25 +3124,17 @@ describe('Effects', () => {
 				return () => {};
 			});
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
 			const child = createChildSession({
 				id: 'child-to-remove',
 				cwd: '/projects/worktrees/feature-1',
-				parentSessionId: 'parent-1',
 				worktreeBranch: 'feature-1',
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch, child],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch, child], 'parent-1', { sessionsLoaded: false });
 
 			// Simulate worktree removal from CLI
 			act(() => {
@@ -3579,25 +3156,17 @@ describe('Effects', () => {
 				return () => {};
 			});
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
 			const child = createChildSession({
 				id: 'child-stays',
 				cwd: '/projects/worktrees/feature-1',
-				parentSessionId: 'parent-1',
 				worktreeBranch: 'feature-1',
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch, child],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch, child], 'parent-1', { sessionsLoaded: false });
 
 			// Fire removal for a path that doesn't match any child
 			act(() => {
@@ -3615,10 +3184,9 @@ describe('Effects', () => {
 			const cleanupFn = vi.fn();
 			mockGit.onWorktreeRemoved.mockReturnValue(cleanupFn);
 
-			const parentWithWatch = {
-				...mockParentSession,
+			const parentWithWatch = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-			};
+			});
 
 			useSessionStore.setState({
 				sessions: [parentWithWatch],
@@ -3641,8 +3209,6 @@ describe('Effects', () => {
 		// repo entirely.
 
 		it('filters out scanned subdirs whose repoRoot does not match the parent repo', async () => {
-			vi.useFakeTimers();
-
 			const parentWithConfig = {
 				...mockParentSession,
 				cwd: '/repos/repo-a',
@@ -3650,42 +3216,17 @@ describe('Effects', () => {
 			};
 
 			// Parent's main repo
-			mockGit.worktreeInfo.mockResolvedValueOnce({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				repoRoot: '/repos/repo-a',
-			});
+			mockGit.worktreeInfo.mockResolvedValueOnce(repoInfo('/repos/repo-a'));
 
 			// Two subdirs in the basePath: one belongs to repo-a, the other to repo-b
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat-mine',
-						branch: 'feat-mine',
-						name: 'feat-mine',
-						repoRoot: '/repos/repo-a',
-					},
-					{
-						path: '/shared/worktrees/feat-other',
-						branch: 'feat-other',
-						name: 'feat-other',
-						repoRoot: '/repos/repo-b',
-					},
+					subdir('/shared/worktrees/feat-mine', 'feat-mine', '/repos/repo-a'),
+					subdir('/shared/worktrees/feat-other', 'feat-other', '/repos/repo-b'),
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentWithConfig], { activeSessionId: 'parent-1' });
 
 			const sessions = useSessionStore.getState().sessions;
 			const children = sessions.filter((s) => s.parentSessionId === 'parent-1');
@@ -3693,8 +3234,6 @@ describe('Effects', () => {
 		});
 
 		it('detaches a child whose cwd is a worktree of a different repo (self-heals wrong-agent attachment)', async () => {
-			vi.useFakeTimers();
-
 			const parentWithConfig = {
 				...mockParentSession,
 				cwd: '/repos/repo-a',
@@ -3707,50 +3246,24 @@ describe('Effects', () => {
 				id: 'wrong-agent-child',
 				cwd: '/shared/worktrees/feat-other',
 				worktreeBranch: 'feat-other',
-				parentSessionId: 'parent-1',
 			});
 			const correctChild = createChildSession({
 				id: 'correct-child',
 				cwd: '/shared/worktrees/feat-mine',
 				worktreeBranch: 'feat-mine',
-				parentSessionId: 'parent-1',
 			});
 
-			mockGit.worktreeInfo.mockResolvedValueOnce({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				repoRoot: '/repos/repo-a',
-			});
+			mockGit.worktreeInfo.mockResolvedValueOnce(repoInfo('/repos/repo-a'));
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat-mine',
-						branch: 'feat-mine',
-						name: 'feat-mine',
-						repoRoot: '/repos/repo-a',
-					},
-					{
-						path: '/shared/worktrees/feat-other',
-						branch: 'feat-other',
-						name: 'feat-other',
-						repoRoot: '/repos/repo-b',
-					},
+					subdir('/shared/worktrees/feat-mine', 'feat-mine', '/repos/repo-a'),
+					subdir('/shared/worktrees/feat-other', 'feat-other', '/repos/repo-b'),
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig, wrongAgentChild, correctChild],
+			await runStartupScan([parentWithConfig, wrongAgentChild, correctChild], {
 				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			(notifyToast as any).mockClear();
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
 			});
 
 			const sessions = useSessionStore.getState().sessions;
@@ -3759,9 +3272,7 @@ describe('Effects', () => {
 			// Wrong-agent detachments must NOT fire the misleading "Worktree Removed"
 			// toast - the worktree still exists on disk. Use "Worktree Re-assigned"
 			// (or no toast) so the user isn't told the worktree was deleted.
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 			expect(notifyToast).toHaveBeenCalledWith(
 				expect.objectContaining({ title: 'Worktree Re-assigned', message: 'feat-other' })
 			);
@@ -3772,7 +3283,6 @@ describe('Effects', () => {
 			// edge case: parent-a flags a misattached child for detachment, then
 			// parent-b's iteration must NOT skip that path because of the
 			// (about-to-be-removed) wrong-agent session still in the store.
-			vi.useFakeTimers();
 
 			const parentA = {
 				...mockParentSession,
@@ -3797,41 +3307,14 @@ describe('Effects', () => {
 
 			// First call (parent-a) → repo-a; second call (parent-b) → repo-b
 			mockGit.worktreeInfo
-				.mockResolvedValueOnce({
-					success: true,
-					exists: true,
-					isWorktree: false,
-					repoRoot: '/repos/repo-a',
-				})
-				.mockResolvedValueOnce({
-					success: true,
-					exists: true,
-					isWorktree: false,
-					repoRoot: '/repos/repo-b',
-				});
+				.mockResolvedValueOnce(repoInfo('/repos/repo-a'))
+				.mockResolvedValueOnce(repoInfo('/repos/repo-b'));
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat-b',
-						branch: 'feat-b',
-						name: 'feat-b',
-						repoRoot: '/repos/repo-b',
-					},
-				],
+				gitSubdirs: [subdir('/shared/worktrees/feat-b', 'feat-b', '/repos/repo-b')],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentA, parentB, wrongAgentChild],
-				activeSessionId: 'parent-a',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentA, parentB, wrongAgentChild], { activeSessionId: 'parent-a' });
 
 			const sessions = useSessionStore.getState().sessions;
 			// Old child gone, new child created under the correct parent in the same pass
@@ -3843,8 +3326,6 @@ describe('Effects', () => {
 		});
 
 		it('two parents sharing a basePath each receive only their own repo worktrees', async () => {
-			vi.useFakeTimers();
-
 			const parentA = {
 				...mockParentSession,
 				id: 'parent-a',
@@ -3861,48 +3342,18 @@ describe('Effects', () => {
 			// First call (parent-a's scan) → resolve parent-a's repoRoot
 			// Second call (parent-b's scan) → resolve parent-b's repoRoot
 			mockGit.worktreeInfo
-				.mockResolvedValueOnce({
-					success: true,
-					exists: true,
-					isWorktree: false,
-					repoRoot: '/repos/repo-a',
-				})
-				.mockResolvedValueOnce({
-					success: true,
-					exists: true,
-					isWorktree: false,
-					repoRoot: '/repos/repo-b',
-				});
+				.mockResolvedValueOnce(repoInfo('/repos/repo-a'))
+				.mockResolvedValueOnce(repoInfo('/repos/repo-b'));
 
 			// Both parents see the same scan result (same basePath)
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
 				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat-a',
-						branch: 'feat-a',
-						name: 'feat-a',
-						repoRoot: '/repos/repo-a',
-					},
-					{
-						path: '/shared/worktrees/feat-b',
-						branch: 'feat-b',
-						name: 'feat-b',
-						repoRoot: '/repos/repo-b',
-					},
+					subdir('/shared/worktrees/feat-a', 'feat-a', '/repos/repo-a'),
+					subdir('/shared/worktrees/feat-b', 'feat-b', '/repos/repo-b'),
 				],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentA, parentB],
-				activeSessionId: 'parent-a',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentA, parentB], { activeSessionId: 'parent-a' });
 
 			const sessions = useSessionStore.getState().sessions;
 			const childrenA = sessions.filter((s) => s.parentSessionId === 'parent-a');
@@ -3912,8 +3363,6 @@ describe('Effects', () => {
 		});
 
 		it('falls back to legacy behavior when the parent repoRoot cannot be resolved', async () => {
-			vi.useFakeTimers();
-
 			const parentWithConfig = {
 				...mockParentSession,
 				cwd: '/repos/not-a-git-repo',
@@ -3921,94 +3370,41 @@ describe('Effects', () => {
 			};
 
 			// worktreeInfo says the parent path isn't a git repo
-			mockGit.worktreeInfo.mockResolvedValueOnce({
-				success: true,
-				exists: false,
-				isWorktree: false,
-			});
+			mockGit.worktreeInfo.mockResolvedValueOnce(repoInfo());
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat',
-						branch: 'feat',
-						name: 'feat',
-						repoRoot: '/repos/repo-a',
-					},
-				],
+				gitSubdirs: [subdir('/shared/worktrees/feat', 'feat', '/repos/repo-a')],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
+			await runStartupScan([parentWithConfig], { activeSessionId: 'parent-1' });
 
 			// Fall-back path: when we can't determine the parent's repo, don't filter.
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === 'parent-1');
+			const children = getChildren();
 			expect(children).toHaveLength(1);
 			expect(children[0].worktreeBranch).toBe('feat');
 		});
 
 		it('falls back to legacy behavior when subdir.repoRoot is null', async () => {
-			vi.useFakeTimers();
-
 			const parentWithConfig = {
 				...mockParentSession,
 				cwd: '/repos/repo-a',
 				worktreeConfig: { basePath: '/shared/worktrees', watchEnabled: false },
 			};
 
-			mockGit.worktreeInfo.mockResolvedValueOnce({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				repoRoot: '/repos/repo-a',
-			});
+			mockGit.worktreeInfo.mockResolvedValueOnce(repoInfo('/repos/repo-a'));
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat',
-						branch: 'feat',
-						name: 'feat',
-						repoRoot: null,
-					},
-				],
+				gitSubdirs: [subdir('/shared/worktrees/feat', 'feat', null)],
 			});
 
-			useSessionStore.setState({
-				sessions: [parentWithConfig],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: true,
-			} as any);
+			await runStartupScan([parentWithConfig], { activeSessionId: 'parent-1' });
 
-			renderHook(() => useWorktreeHandlers());
-
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
-
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === 'parent-1');
+			const children = getChildren();
 			expect(children).toHaveLength(1);
 		});
 
 		it('chokidar onWorktreeDiscovered rejects a worktree from a different repo', async () => {
-			let discoveryCallback: ((data: any) => Promise<void>) | undefined;
-			mockGit.onWorktreeDiscovered.mockImplementation((cb: any) => {
-				discoveryCallback = cb;
-				return () => {};
-			});
+			const discovery = captureDiscoveryCallback();
 
 			const parentWithWatch = {
 				...mockParentSession,
@@ -4016,13 +3412,7 @@ describe('Effects', () => {
 				worktreeConfig: { basePath: '/shared/worktrees', watchEnabled: true },
 			};
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			// First worktreeInfo call: the discovered worktree path → repo-b
 			// Second worktreeInfo call: the parent's cwd → repo-a
@@ -4030,33 +3420,17 @@ describe('Effects', () => {
 			// matter - we just need both to resolve to non-matching repos.)
 			mockGit.worktreeInfo.mockImplementation(async (path: string) => {
 				if (path === '/shared/worktrees/feat-other') {
-					return {
-						success: true,
-						exists: true,
-						isWorktree: true,
-						repoRoot: '/repos/repo-b',
-					};
+					return repoInfo('/repos/repo-b', true);
 				}
 				if (path === '/repos/repo-a') {
-					return {
-						success: true,
-						exists: true,
-						isWorktree: false,
-						repoRoot: '/repos/repo-a',
-					};
+					return repoInfo('/repos/repo-a');
 				}
 				return { success: true, exists: false, isWorktree: false };
 			});
 
-			await act(async () => {
-				await discoveryCallback!({
-					sessionId: 'parent-1',
-					worktree: {
-						path: '/shared/worktrees/feat-other',
-						name: 'feat-other',
-						branch: 'feat-other',
-					},
-				});
+			await discovery.fire({
+				sessionId: 'parent-1',
+				worktree: subdir('/shared/worktrees/feat-other', 'feat-other'),
 			});
 
 			const sessions = useSessionStore.getState().sessions;
@@ -4065,11 +3439,7 @@ describe('Effects', () => {
 		});
 
 		it('chokidar onWorktreeDiscovered accepts a worktree from the matching repo', async () => {
-			let discoveryCallback: ((data: any) => Promise<void>) | undefined;
-			mockGit.onWorktreeDiscovered.mockImplementation((cb: any) => {
-				discoveryCallback = cb;
-				return () => {};
-			});
+			const discovery = captureDiscoveryCallback();
 
 			const parentWithWatch = {
 				...mockParentSession,
@@ -4077,43 +3447,21 @@ describe('Effects', () => {
 				worktreeConfig: { basePath: '/shared/worktrees', watchEnabled: true },
 			};
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			mockGit.worktreeInfo.mockImplementation(async (path: string) => {
 				if (path === '/shared/worktrees/feat-mine') {
-					return {
-						success: true,
-						exists: true,
-						isWorktree: true,
-						repoRoot: '/repos/repo-a',
-					};
+					return repoInfo('/repos/repo-a', true);
 				}
 				if (path === '/repos/repo-a') {
-					return {
-						success: true,
-						exists: true,
-						isWorktree: false,
-						repoRoot: '/repos/repo-a',
-					};
+					return repoInfo('/repos/repo-a');
 				}
 				return { success: true, exists: false, isWorktree: false };
 			});
 
-			await act(async () => {
-				await discoveryCallback!({
-					sessionId: 'parent-1',
-					worktree: {
-						path: '/shared/worktrees/feat-mine',
-						name: 'feat-mine',
-						branch: 'feat-mine',
-					},
-				});
+			await discovery.fire({
+				sessionId: 'parent-1',
+				worktree: subdir('/shared/worktrees/feat-mine', 'feat-mine'),
 			});
 
 			const sessions = useSessionStore.getState().sessions;
@@ -4139,14 +3487,7 @@ describe('Effects', () => {
 			mockGit.worktreeInfo.mockRejectedValueOnce(unexpectedErr);
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/shared/worktrees/feat',
-						branch: 'feat',
-						name: 'feat',
-						repoRoot: '/repos/repo-a',
-					},
-				],
+				gitSubdirs: [subdir('/shared/worktrees/feat', 'feat', '/repos/repo-a')],
 			});
 
 			useSessionStore.setState({
@@ -4178,11 +3519,7 @@ describe('Effects', () => {
 		});
 
 		it('reports unexpected worktreeInfo errors from the chokidar discovery handler', async () => {
-			let discoveryCallback: ((data: any) => Promise<void>) | undefined;
-			mockGit.onWorktreeDiscovered.mockImplementation((cb: any) => {
-				discoveryCallback = cb;
-				return () => {};
-			});
+			const discovery = captureDiscoveryCallback();
 
 			const consoleSpy = vi.spyOn(logger, 'error').mockImplementation(() => {});
 
@@ -4192,39 +3529,22 @@ describe('Effects', () => {
 				worktreeConfig: { basePath: '/shared/worktrees', watchEnabled: true },
 			};
 
-			useSessionStore.setState({
-				sessions: [parentWithWatch],
-				activeSessionId: 'parent-1',
-				sessionsLoaded: false,
-			} as any);
-
-			renderHook(() => useWorktreeHandlers());
+			mountHandlers([parentWithWatch], 'parent-1', { sessionsLoaded: false });
 
 			// Parent lookup succeeds; discovered-path lookup throws.
 			const unexpectedErr = new Error('renderer IPC bridge dropped');
 			mockGit.worktreeInfo.mockImplementation(async (path: string) => {
 				if (path === '/repos/repo-a') {
-					return {
-						success: true,
-						exists: true,
-						isWorktree: false,
-						repoRoot: '/repos/repo-a',
-					};
+					return repoInfo('/repos/repo-a');
 				}
 				throw unexpectedErr;
 			});
 
 			(captureException as any).mockClear();
 
-			await act(async () => {
-				await discoveryCallback!({
-					sessionId: 'parent-1',
-					worktree: {
-						path: '/shared/worktrees/feat',
-						name: 'feat',
-						branch: 'feat',
-					},
-				});
+			await discovery.fire({
+				sessionId: 'parent-1',
+				worktree: subdir('/shared/worktrees/feat', 'feat'),
 			});
 
 			expect(captureException).toHaveBeenCalledWith(
@@ -4244,10 +3564,8 @@ describe('Effects', () => {
 	});
 
 	describe('Non-owning renderer (isLifecycleOwner: false)', () => {
-		const parentWithWatch = () => ({
-			...mockParentSession,
-			worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-		});
+		const parentWithWatch = () =>
+			makeParent({ worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true } });
 
 		// Covers both non-owners: a secondary Electron window and a web-desktop
 		// browser client. App derives the flag from `isMainWindow` as well as the
@@ -4283,13 +3601,7 @@ describe('Effects', () => {
 			vi.useFakeTimers();
 
 			mockGit.scanWorktreeDirectory.mockResolvedValue({
-				gitSubdirs: [
-					{
-						path: '/projects/worktrees/feat-startup',
-						branch: 'feat-startup',
-						name: 'feat-startup',
-					},
-				],
+				gitSubdirs: [subdir('/projects/worktrees/feat-startup', 'feat-startup')],
 			});
 
 			useSessionStore.setState({
@@ -4352,12 +3664,10 @@ describe('SSH registry retention outside the configured base', () => {
 		'retains registered outside SSH children during %s while discovering only inside worktrees',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeSshParent({
 				cwd: '/alias/current/repo',
 				worktreeConfig: { basePath: '/alias/current', watchEnabled: mode === 'visibility' },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const oldAlias = createChildSession(parent, {
 				id: 'outside-old-alias-child',
 				cwd: '/old-alias/child',
@@ -4405,9 +3715,7 @@ describe('SSH registry retention outside the configured base', () => {
 			});
 			await runConfiguredScan(mode, parent, retained);
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			for (const child of retained) expect(children).toContain(child);
 			expect(children.find((session) => session.id === oldAlias.id)?.aiTabs).toEqual(
 				oldAlias.aiTabs
@@ -4418,9 +3726,7 @@ describe('SSH registry retention outside the configured base', () => {
 			expect(
 				children.filter((session) => !retained.includes(session)).map((session) => session.cwd)
 			).toEqual(['/physical/new/inside']);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
@@ -4428,12 +3734,9 @@ describe('SSH registry retention outside the configured base', () => {
 		'discovers an inside SSH branch during %s despite a retained outside child storing that old branch',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/new', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const retained = createChildSession(parent, {
 				id: 'outside-child-with-old-branch',
 				cwd: '/old-alias/child',
@@ -4452,9 +3755,7 @@ describe('SSH registry retention outside the configured base', () => {
 			});
 			await runConfiguredScan(mode, parent, [retained]);
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(retained);
 			expect(children.find((session) => session.cwd === '/physical/new/new-child')).toEqual(
 				expect.objectContaining({ worktreeBranch: 'shared' })
@@ -4463,9 +3764,7 @@ describe('SSH registry retention outside the configured base', () => {
 			expect(children.find((session) => session.id === retained.id)?.aiTabs).toEqual(
 				retained.aiTabs
 			);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
@@ -4474,12 +3773,9 @@ describe('SSH registry retention outside the configured base', () => {
 		{ description: 'a bare registry path', candidatePath: '/physical/old/bare', isBare: true },
 	])('removes a missing alias mapped to $description', async ({ candidatePath, isBare }) => {
 		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/new', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const child = createChildSession(parent, {
 			id: 'missing-alias-excluded-registry-path',
 			cwd: '/old-alias/removed',
@@ -4508,13 +3804,9 @@ describe('SSH registry retention outside the configured base', () => {
 	});
 
 	it('preserves an outside alias with a malformed matching registry record while removing an unrelated missing child', async () => {
-		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/new', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const uncertain = createChildSession(parent, {
 			id: 'outside-alias-malformed-record',
 			cwd: '/old-alias/uncertain',
@@ -4538,14 +3830,7 @@ describe('SSH registry retention outside the configured base', () => {
 				registryEntry('/physical/old/unrelated', 'unrelated'),
 			],
 		});
-		useSessionStore.setState({
-			sessions: [parent, uncertain, missing],
-			sessionsLoaded: true,
-		} as any);
-		renderHook(() => useWorktreeHandlers());
-		await act(async () => {
-			await vi.runAllTimersAsync();
-		});
+		await runStartupScan([parent, uncertain, missing]);
 
 		expect(useSessionStore.getState().sessions).toEqual([parent, uncertain]);
 		expect(notifyToast).toHaveBeenCalledWith(
@@ -4566,12 +3851,10 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 		'reconciles raw and physical SSH registry aliases during $mode with $metadata metadata without replacing saved chats',
 		async ({ mode, metadata }) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeSshParent({
 				cwd: '/home/alice/repo',
 				worktreeConfig: { basePath: '/home/alice/wt', watchEnabled: mode === 'visibility' },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const physicalChild = createChildSession(parent, {
 				id: 'physical-registry-alias-child',
 				cwd: '/data/home/alice/wt/feature',
@@ -4623,14 +3906,10 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 				],
 			});
 			await runConfiguredScan(mode, parent, [physicalChild, rawChild]);
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(physicalChild);
 			expect(children).toContain(rawChild);
-			expect(children.find((session) => session.id === physicalChild.id)?.aiTabs).toBe(
-				physicalChild.aiTabs
-			);
+			expect(children.find((s) => s.id === physicalChild.id)?.aiTabs).toBe(physicalChild.aiTabs);
 			expect(children.find((session) => session.id === rawChild.id)?.aiTabs).toBe(rawChild.aiTabs);
 			expect(
 				children
@@ -4638,9 +3917,7 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 					.map((session) => session.cwd)
 					.sort()
 			).toEqual(['/data/home/alice/wt/discovered-physical', '/data/home/alice/wt/discovered-raw']);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
@@ -4648,12 +3925,10 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 		'retains registered prunable SSH chats during %s and skips unowned prunable discovery',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeSshParent({
 				cwd: '/data/home/alice/repo',
 				worktreeConfig: { basePath: '/data/home/alice/wt', watchEnabled: mode === 'visibility' },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const missingLeaf = createChildSession(parent, {
 				id: 'registered-prunable-missing-leaf',
 				cwd: '/data/home/alice/wt/offline-leaf',
@@ -4711,20 +3986,14 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 				vanishedBeforePrune,
 				unregistered,
 			]);
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(missingLeaf);
 			expect(children).toContain(emptyMount);
 			expect(children).toContain(vanishedBeforePrune);
 			expect(children).not.toContain(unregistered);
-			expect(children.find((session) => session.id === missingLeaf.id)?.aiTabs).toBe(
-				missingLeaf.aiTabs
-			);
-			expect(children.find((session) => session.id === emptyMount.id)?.aiTabs).toBe(
-				emptyMount.aiTabs
-			);
-			expect(children.find((session) => session.id === vanishedBeforePrune.id)?.aiTabs).toBe(
+			expect(children.find((s) => s.id === missingLeaf.id)?.aiTabs).toBe(missingLeaf.aiTabs);
+			expect(children.find((s) => s.id === emptyMount.id)?.aiTabs).toBe(emptyMount.aiTabs);
+			expect(children.find((s) => s.id === vanishedBeforePrune.id)?.aiTabs).toBe(
 				vanishedBeforePrune.aiTabs
 			);
 			expect(
@@ -4748,12 +4017,9 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 	)(
 		'preserves SSH chats during $mode beside an unresolved registry entry with $identity',
 		async ({ mode, identity }) => {
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/wt', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const rawChild = createChildSession(parent, {
 				id: 'unresolved-registry-raw-child',
 				cwd: '/mounted/alias/uncertain',
@@ -4790,30 +4056,19 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 					}),
 				],
 			});
-			useSessionStore.setState({
-				sessions: [parent, ...retained],
-				activeSessionId: parent.id,
-				sessionsLoaded: false,
-			} as any);
-			const { result } = renderHook(() => useWorktreeHandlers());
+			const { result } = mountHandlers([parent, ...retained], parent.id, { sessionsLoaded: false });
 			await act(async () => {
 				if (mode === 'save') await result.current.handleSaveWorktreeConfig(parent.worktreeConfig);
 				else await result.current.refreshWorktreeState();
 			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			for (const child of retained) expect(children).toContain(child);
 			expect(children.find((session) => session.id === rawChild.id)?.aiTabs).toBe(rawChild.aiTabs);
-			expect(children.find((session) => session.id === physicalChild.id)?.aiTabs).toBe(
-				physicalChild.aiTabs
-			);
+			expect(children.find((s) => s.id === physicalChild.id)?.aiTabs).toBe(physicalChild.aiTabs);
 			expect(
 				children.filter((session) => !retained.includes(session)).map((session) => session.cwd)
 			).toEqual(['/physical/wt/healthy']);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
@@ -4826,12 +4081,10 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 	])(
 		'preserves a physically saved SSH chat beside malformed aliased registry metadata: %j',
 		async (malformed) => {
-			const parent = {
-				...mockParentSession,
+			const parent = makeSshParent({
 				cwd: '/home/alice/repo',
 				worktreeConfig: { basePath: '/home/alice/wt', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const affected = createChildSession(parent, {
 				id: 'malformed-aliased-registry-chat',
 				cwd: '/data/home/alice/wt/feature',
@@ -4860,14 +4113,8 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 					registryEntry('/data/home/alice/wt/healthy', 'healthy'),
 				],
 			});
-			useSessionStore.setState({ sessions: [parent, affected, missing] } as any);
-			const { result } = renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await result.current.refreshWorktreeState();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			await runRefreshScan([parent, affected, missing]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(affected);
 			expect(children.find((session) => session.id === affected.id)?.aiTabs).toBe(affected.aiTabs);
 			expect(children).not.toContain(missing);
@@ -4886,12 +4133,10 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 	it.each([17, 'relative/feature', '/data/feature\nchatter'])(
 		'preserves unproven SSH chats beside invalid registry resolvedPath %j',
 		async (resolvedPath) => {
-			const parent = {
-				...mockParentSession,
+			const parent = makeSshParent({
 				cwd: '/home/alice/repo',
 				worktreeConfig: { basePath: '/home/alice/wt', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const unproven = createChildSession(parent, {
 				id: 'invalid-registry-physical-identity-chat',
 				cwd: '/physical/old/unproven',
@@ -4914,32 +4159,21 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 					registryEntry('/data/home/alice/wt/healthy', 'healthy'),
 				],
 			});
-			useSessionStore.setState({ sessions: [parent, unproven] } as any);
-			const { result } = renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await result.current.refreshWorktreeState();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			await runRefreshScan([parent, unproven]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(unproven);
 			expect(children.find((session) => session.id === unproven.id)?.aiTabs).toBe(unproven.aiTabs);
 			expect(
 				children.filter((session) => session !== unproven).map((session) => session.cwd)
 			).toEqual(['/data/home/alice/wt/healthy']);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
 	it('preserves a fresh SSH child added while the registry snapshot is pending', async () => {
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/remote/wt', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const missing = createChildSession(parent, {
 			id: 'snapshot-missing-control',
 			cwd: '/remote/wt/oldchild',
@@ -4985,12 +4219,9 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 	it.each(['cwd', 'parent', 'SSH host'])(
 		'preserves a queued SSH removal candidate whose %s changes while discovery awaits git info',
 		async (changedField) => {
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/remote/wt', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const otherParent = { ...parent, id: 'other-parent', worktreeConfig: undefined };
 			const missing = createChildSession(parent, {
 				id: 'addition-await-missing-control',
@@ -5012,10 +4243,7 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 			mockGit.listWorktrees.mockResolvedValueOnce({
 				resolvedCwd: parent.cwd,
 				resolvedBasePath: '/remote/wt',
-				resolvedSessionPaths: {
-					[missing.cwd]: missing.cwd,
-					[candidate.cwd]: candidate.cwd,
-				},
+				resolvedSessionPaths: { [missing.cwd]: missing.cwd, [candidate.cwd]: candidate.cwd },
 				missingSessionPaths: [missing.cwd, candidate.cwd],
 				worktrees: [
 					registryEntry(parent.cwd, 'main'),
@@ -5074,12 +4302,9 @@ describe('SSH registry physical aliases, prunable entries, and scan races', () =
 
 describe('SSH reconciliation snapshot guards', () => {
 	it('preserves a retargeted SSH child during configuration save while its missing-path map is pending', async () => {
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/remote/wt', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const candidate = createChildSession(parent, {
 			id: 'save-retargeted-candidate',
 			cwd: '/remote/wt/old-target',
@@ -5095,11 +4320,7 @@ describe('SSH reconciliation snapshot guards', () => {
 		mockGit.listWorktrees.mockImplementationOnce(
 			() => new Promise((resolve) => (resolveListing = resolve))
 		);
-		useSessionStore.setState({
-			sessions: [parent, candidate, missing],
-			activeSessionId: parent.id,
-		} as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
+		const { result } = mountHandlers([parent, candidate, missing], parent.id);
 		let save!: Promise<void>;
 		await act(async () => {
 			save = result.current.handleSaveWorktreeConfig(parent.worktreeConfig);
@@ -5143,12 +4364,9 @@ describe('SSH reconciliation snapshot guards', () => {
 	)(
 		'discards an in-flight $mode reconciliation plan when the parent $changedField changes',
 		async ({ mode, changedField }) => {
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/remote/wt', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				id: 'parent-retargeted-saved-child',
 				cwd: '/remote/wt/oldchild',
@@ -5176,11 +4394,7 @@ describe('SSH reconciliation snapshot guards', () => {
 					() => new Promise((resolve) => (resolveBranches = resolve))
 				);
 			}
-			useSessionStore.setState({
-				sessions: [parent, child],
-				activeSessionId: parent.id,
-			} as any);
-			const { result } = renderHook(() => useWorktreeHandlers());
+			const { result } = mountHandlers([parent, child], parent.id);
 			let scan!: Promise<void>;
 			await act(async () => {
 				scan =
@@ -5215,9 +4429,7 @@ describe('SSH reconciliation snapshot guards', () => {
 			expect(sessions.find((session) => session.id === child.id)?.aiTabs).toBe(child.aiTabs);
 			expect(sessions.filter((session) => session.parentSessionId === parent.id)).toEqual([child]);
 			expect(sessions.find((session) => session.id === parent.id)).toBe(retargetedParent);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 			expect(notifyToast).not.toHaveBeenCalledWith(
 				expect.objectContaining({ title: 'Worktrees Discovered' })
 			);
@@ -5229,11 +4441,9 @@ describe('Worktree failure isolation', () => {
 	it.each([{ repoRoot: 123 }, { name: 123 }])(
 		'isolates malformed local directory metadata while cleaning up healthy siblings: %j',
 		async (metadata) => {
-			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 			const affected = createChildSession({
 				id: 'bad-local-metadata-child',
 				cwd: '/projects/worktrees/broken',
@@ -5242,29 +4452,15 @@ describe('Worktree failure isolation', () => {
 				id: 'valid-local-stale-child',
 				cwd: '/projects/worktrees/stale',
 			});
-			mockGit.worktreeInfo.mockResolvedValueOnce({
-				success: true,
-				exists: true,
-				isWorktree: false,
-				repoRoot: '/repo',
-			});
+			mockGit.worktreeInfo.mockResolvedValueOnce(repoInfo('/repo'));
 			mockGit.scanWorktreeDirectory.mockResolvedValueOnce({
 				gitSubdirs: [
 					{ path: affected.cwd, branch: 'broken', name: 'broken', repoRoot: '/repo', ...metadata },
 					{ path: '/projects/worktrees/new', branch: 'new', name: 'new', repoRoot: '/repo' },
 				],
 			});
-			useSessionStore.setState({
-				sessions: [parent, affected, stale],
-				sessionsLoaded: true,
-			} as any);
-			renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			await runStartupScan([parent, affected, stale]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(affected);
 			expect(children).not.toContain(stale);
 			expect(children.some((s) => s.cwd === '/projects/worktrees/new')).toBe(true);
@@ -5360,13 +4556,9 @@ describe('Worktree failure isolation', () => {
 	it.each(['constructor', 'toString', '__proto__'])(
 		'isolates an unresolved relative SSH alias named %s without inheriting dictionary properties',
 		async (cwd) => {
-			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const unresolved = createChildSession(parent, {
 				id: 'dictionary-key-child',
 				cwd,
@@ -5384,17 +4576,8 @@ describe('Worktree failure isolation', () => {
 					registryEntry('/physical/worktrees/healthy', 'healthy'),
 				],
 			});
-			useSessionStore.setState({
-				sessions: [parent, unresolved, stale],
-				sessionsLoaded: true,
-			} as any);
-			renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			await runStartupScan([parent, unresolved, stale]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(unresolved);
 			expect(children).not.toContain(stale);
 			expect(children.some((s) => s.cwd === '/physical/worktrees/healthy')).toBe(true);
@@ -5407,11 +4590,9 @@ describe('Worktree failure isolation', () => {
 	])(
 		'preserves a physical local child outside the configured alias during partial probe failure: %j',
 		async (...paths) => {
-			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeParent({
 				worktreeConfig: { basePath: '/alias/worktrees', watchEnabled: false },
-			};
+			});
 			const uncertain = createChildSession({
 				id: 'physical-child-under-local-alias',
 				cwd: '/physical/worktrees/unreachable/review',
@@ -5425,17 +4606,8 @@ describe('Worktree failure isolation', () => {
 				unresolvedPaths: paths,
 				gitSubdirs: [{ path: '/alias/worktrees/healthy', branch: 'healthy', name: 'healthy' }],
 			});
-			useSessionStore.setState({
-				sessions: [parent, uncertain, stale],
-				sessionsLoaded: true,
-			} as any);
-			renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			await runStartupScan([parent, uncertain, stale]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(uncertain);
 			expect(children).not.toContain(stale);
 			expect(children.some((s) => s.cwd === '/alias/worktrees/healthy')).toBe(true);
@@ -5444,10 +4616,9 @@ describe('Worktree failure isolation', () => {
 
 	it('preserves uncertain local children while discovering healthy entries after a null scanner record', async () => {
 		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
+		const parent = makeParent({
 			worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-		};
+		});
 		const uncertain = createChildSession({
 			id: 'uncertain-null-record-child',
 			cwd: '/projects/worktrees/uncertain',
@@ -5477,10 +4648,9 @@ describe('Worktree failure isolation', () => {
 			callback = cb;
 			return () => {};
 		});
-		const parent = {
-			...mockParentSession,
+		const parent = makeParent({
 			worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: true },
-		};
+		});
 		const unresolved = createChildSession({
 			id: 'unresolved-before-watch',
 			cwd: '/projects/worktrees/failed',
@@ -5554,12 +4724,9 @@ describe('Worktree failure isolation', () => {
 		{ path: '/physical/worktrees/broken', branch: 17, head: 'def', isBare: false },
 	])('continues healthy SSH discovery beside a malformed registry record: %j', async (record) => {
 		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const affected = createChildSession(parent, {
 			id: 'malformed-registry-record-child',
 			cwd: '/physical/worktrees/broken',
@@ -5579,21 +4746,16 @@ describe('Worktree failure isolation', () => {
 		await act(async () => {
 			await vi.runAllTimersAsync();
 		});
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(children).toContain(affected);
 		expect(children.some((s) => s.cwd === '/physical/worktrees/healthy')).toBe(true);
 	});
 
 	it('preserves a malformed child cwd without blocking healthy SSH discovery', async () => {
 		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const affected = createChildSession(parent, {
 			id: 'malformed-cwd-child',
 			cwd: null as any,
@@ -5612,21 +4774,16 @@ describe('Worktree failure isolation', () => {
 		await act(async () => {
 			await vi.runAllTimersAsync();
 		});
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(children).toContain(affected);
 		expect(children.some((s) => s.cwd === '/physical/worktrees/healthy')).toBe(true);
 	});
 
 	it('skips one malformed identifiable registry entry while reconciling healthy SSH children', async () => {
 		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const affected = createChildSession(parent, {
 			id: 'malformed-registry-child',
 			cwd: '/physical/worktrees/broken\npath',
@@ -5649,9 +4806,7 @@ describe('Worktree failure isolation', () => {
 		await act(async () => {
 			await vi.runAllTimersAsync();
 		});
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(children).toContain(affected);
 		expect(children).not.toContain(stale);
 		expect(children.some((s) => s.cwd === '/physical/worktrees/healthy')).toBe(true);
@@ -5661,12 +4816,9 @@ describe('Worktree failure isolation', () => {
 		'continues %s reconciliation while preserving an unresolved SSH child',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				cwd: '/remote/repo',
+			const parent = makeSshParent({
 				worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: mode === 'visibility' },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const unresolved = createChildSession(parent, {
 				id: 'unresolved-child',
 				cwd: '/unreachable/worktrees/review',
@@ -5690,9 +4842,7 @@ describe('Worktree failure isolation', () => {
 			});
 			await runConfiguredScan(mode, parent, [unresolved, missing]);
 
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(unresolved);
 			expect(children).not.toContain(missing);
 			expect(children.some((s) => s.cwd === '/physical/worktrees/recreated')).toBe(true);
@@ -5709,13 +4859,9 @@ describe('Worktree failure isolation', () => {
 		{ missingSessionPaths: ['/old/worktrees/review'] },
 		{},
 	])('isolates malformed or incomplete per-child SSH metadata: %j', async (metadata) => {
-		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const unresolved = createChildSession(parent, {
 			id: 'bad-child-metadata',
 			cwd: '/old/worktrees/review',
@@ -5734,30 +4880,17 @@ describe('Worktree failure isolation', () => {
 				registryEntry('/physical/worktrees/new', 'new'),
 			],
 		});
-		useSessionStore.setState({
-			sessions: [parent, unresolved, stale],
-			sessionsLoaded: true,
-		} as any);
-		renderHook(() => useWorktreeHandlers());
-		await act(async () => {
-			await vi.runAllTimersAsync();
-		});
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === parent.id);
+		await runStartupScan([parent, unresolved, stale]);
+		const children = getChildren(parent.id);
 		expect(children).toContain(unresolved);
 		expect(children).not.toContain(stale);
 		expect(children.some((s) => s.cwd === '/physical/worktrees/new')).toBe(true);
 	});
 
 	it('preserves only the unresolved SSH child after a parent-only registry listing', async () => {
-		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/physical/worktrees', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const unresolved = createChildSession(parent, {
 			id: 'inaccessible-child',
 			cwd: '/old/worktrees/review',
@@ -5772,25 +4905,16 @@ describe('Worktree failure isolation', () => {
 			unresolvedSessionPaths: [unresolved.cwd],
 			worktrees: [registryEntry('/remote/repo', 'main')],
 		});
-		useSessionStore.setState({
-			sessions: [parent, unresolved, stale],
-			sessionsLoaded: true,
-		} as any);
-		renderHook(() => useWorktreeHandlers());
-		await act(async () => {
-			await vi.runAllTimersAsync();
-		});
+		await runStartupScan([parent, unresolved, stale]);
 		expect(useSessionStore.getState().sessions).toEqual([parent, unresolved]);
 	});
 
 	it.each(['/projects/worktrees/failed', '/projects/worktrees/failed/nested'])(
 		'preserves a failed local probe child at %s while reconciling healthy local directories',
 		async (failedPath) => {
-			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeParent({
 				worktreeConfig: { basePath: '/projects/worktrees', watchEnabled: false },
-			};
+			});
 			const unresolved = createChildSession({
 				id: 'local-unresolved-child',
 				cwd: failedPath,
@@ -5806,17 +4930,8 @@ describe('Worktree failure isolation', () => {
 					{ path: '/projects/worktrees/new', branch: 'new', name: 'new', repoRoot: null },
 				],
 			});
-			useSessionStore.setState({
-				sessions: [parent, unresolved, stale],
-				sessionsLoaded: true,
-			} as any);
-			renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await vi.runAllTimersAsync();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((s) => s.parentSessionId === parent.id);
+			await runStartupScan([parent, unresolved, stale]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(unresolved);
 			expect(children).not.toContain(stale);
 			expect(children.some((s) => s.cwd === '/projects/worktrees/new')).toBe(true);
@@ -5990,9 +5105,7 @@ describe('Multi-parent scan arguments and SSH host identity', () => {
 				fresh,
 			]);
 			expect(sessions.find((session) => session.id === laterParent.id)).toBe(retargetedParent);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
@@ -6022,14 +5135,7 @@ describe('Multi-parent scan arguments and SSH host identity', () => {
 			basePath === firstParent.worktreeConfig.basePath
 				? firstScan
 				: Promise.resolve({
-						gitSubdirs: [
-							{
-								path: '/local/later/wt/obsolete-discovery',
-								branch: 'obsolete-discovery',
-								name: 'obsolete-discovery',
-								repoRoot: null,
-							},
-						],
+						gitSubdirs: [subdir('/local/later/wt/obsolete-discovery', 'obsolete-discovery', null)],
 					})
 		);
 		useSessionStore.setState({ sessions: [firstParent, laterParent] } as any);
@@ -6058,9 +5164,7 @@ describe('Multi-parent scan arguments and SSH host identity', () => {
 			fresh,
 		]);
 		expect(sessions.find((session) => session.id === laterParent.id)).toBe(retargetedParent);
-		expect(notifyToast).not.toHaveBeenCalledWith(
-			expect.objectContaining({ title: 'Worktree Removed' })
-		);
+		expectNoWorktreeRemovedToast();
 	});
 
 	it.each(
@@ -6103,13 +5207,9 @@ describe('Multi-parent scan arguments and SSH host identity', () => {
 				],
 			});
 			await runConfiguredScan(mode, parent, [oldHostChild, inheritedMissing]);
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(oldHostChild);
-			expect(children.find((session) => session.id === oldHostChild.id)?.aiTabs).toBe(
-				oldHostChild.aiTabs
-			);
+			expect(children.find((s) => s.id === oldHostChild.id)?.aiTabs).toBe(oldHostChild.aiTabs);
 			expect(children).not.toContain(inheritedMissing);
 			const discovered = children.filter((session) => session.id !== oldHostChild.id);
 			if (pathRelationship === 'same path') {
@@ -6163,10 +5263,7 @@ describe('Multi-parent scan arguments and SSH host identity', () => {
 			mockGit.listWorktrees.mockResolvedValue({
 				resolvedCwd: parent.cwd,
 				resolvedBasePath: '/remote/wt',
-				resolvedSessionPaths: {
-					[featureA.cwd]: featureA.cwd,
-					[featureB.cwd]: featureB.cwd,
-				},
+				resolvedSessionPaths: { [featureA.cwd]: featureA.cwd, [featureB.cwd]: featureB.cwd },
 				worktrees: [
 					registryEntry(parent.cwd, 'main'),
 					registryEntry(featureA.cwd, 'feature-a'),
@@ -6174,13 +5271,9 @@ describe('Multi-parent scan arguments and SSH host identity', () => {
 				],
 			});
 			await runConfiguredScan(mode, parent, [featureA, featureB]);
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toEqual([featureA, featureB]);
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 });
@@ -6214,11 +5307,7 @@ describe('Configured SSH target precedence over the previous spawn', () => {
 					registryEntry('/remote/wt/new-host', 'new-host'),
 				],
 			});
-			useSessionStore.setState({
-				sessions: [parent, oldHostChild],
-				activeSessionId: parent.id,
-			} as any);
-			const { result } = renderHook(() => useWorktreeHandlers());
+			const { result } = mountHandlers([parent, oldHostChild], parent.id);
 			await act(async () => {
 				if (mode === 'save') await result.current.handleSaveWorktreeConfig(parent.worktreeConfig);
 				else await result.current.refreshWorktreeState();
@@ -6226,13 +5315,9 @@ describe('Configured SSH target precedence over the previous spawn', () => {
 			expect(mockGit.listWorktrees).toHaveBeenCalledWith(parent.cwd, 'ssh-2', '/remote/wt', [
 				oldHostChild.cwd,
 			]);
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(oldHostChild);
-			expect(children.find((session) => session.id === oldHostChild.id)?.aiTabs).toBe(
-				oldHostChild.aiTabs
-			);
+			expect(children.find((s) => s.id === oldHostChild.id)?.aiTabs).toBe(oldHostChild.aiTabs);
 			expect(children.filter((session) => session.id !== oldHostChild.id)).toEqual([
 				expect.objectContaining({
 					cwd: '/remote/wt/new-host',
@@ -6240,9 +5325,7 @@ describe('Configured SSH target precedence over the previous spawn', () => {
 				}),
 			]);
 			expect(gitService.getBranches).toHaveBeenCalledWith('/remote/wt/new-host', 'ssh-2');
-			expect(notifyToast).not.toHaveBeenCalledWith(
-				expect.objectContaining({ title: 'Worktree Removed' })
-			);
+			expectNoWorktreeRemovedToast();
 		}
 	);
 
@@ -6326,32 +5409,21 @@ describe('Configured SSH target precedence over the previous spawn', () => {
 			missingSessionPaths: [oldHostChild.cwd],
 			worktrees: [registryEntry(parent.cwd, 'main')],
 		});
-		useSessionStore.setState({ sessions: [parent, oldHostChild] } as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
-		await act(async () => {
-			await result.current.refreshWorktreeState();
-		});
+		await runRefreshScan([parent, oldHostChild]);
 		expect(mockGit.scanWorktreeDirectory).toHaveBeenCalledWith('/local/wt', undefined);
 		expect(mockGit.listWorktrees).not.toHaveBeenCalled();
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((session) => session.parentSessionId === parent.id);
+		const children = getChildren(parent.id);
 		expect(children).toContain(oldHostChild);
-		expect(children.find((session) => session.id === oldHostChild.id)?.aiTabs).toBe(
-			oldHostChild.aiTabs
-		);
+		expect(children.find((s) => s.id === oldHostChild.id)?.aiTabs).toBe(oldHostChild.aiTabs);
 		// The retained SSH1 chat already owns this path; a second child is a duplicate.
 		expect(children.filter((session) => session.id !== oldHostChild.id)).toEqual([]);
 		expect(gitService.getBranches).not.toHaveBeenCalledWith('/local/wt/shared', undefined);
 	});
 
 	it('treats an explicitly disabled child as local despite its previous SSH1 spawn and enabled parent', async () => {
-		const parent = {
-			...mockParentSession,
-			cwd: '/remote/repo',
+		const parent = makeSshParent({
 			worktreeConfig: { basePath: '/remote/wt', watchEnabled: false },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const localChild = createChildSession({
 			id: 'explicitly-local-saved-chat',
 			cwd: '/remote/wt/shared',
@@ -6370,18 +5442,10 @@ describe('Configured SSH target precedence over the previous spawn', () => {
 				registryEntry('/remote/wt/shared', 'ssh-host'),
 			],
 		});
-		useSessionStore.setState({ sessions: [parent, localChild] } as any);
-		const { result } = renderHook(() => useWorktreeHandlers());
-		await act(async () => {
-			await result.current.refreshWorktreeState();
-		});
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((session) => session.parentSessionId === parent.id);
+		await runRefreshScan([parent, localChild]);
+		const children = getChildren(parent.id);
 		expect(children).toContain(localChild);
-		expect(children.find((session) => session.id === localChild.id)?.aiTabs).toBe(
-			localChild.aiTabs
-		);
+		expect(children.find((s) => s.id === localChild.id)?.aiTabs).toBe(localChild.aiTabs);
 		// The kept local chat already owns this path; a second child is a duplicate.
 		expect(children.filter((session) => session.id !== localChild.id)).toEqual([]);
 		expect(gitService.getBranches).not.toHaveBeenCalledWith('/remote/wt/shared', 'ssh-1');
@@ -6414,18 +5478,10 @@ describe('Local child identity and watcher targets', () => {
 				...(registryStatus === 'missing' ? { missingSessionPaths: [localChild.cwd] } : {}),
 				worktrees: [registryEntry(parent.cwd, 'main'), registryEntry(remotePath, 'ssh2-chat')],
 			});
-			useSessionStore.setState({ sessions: [parent, localChild] } as any);
-			const { result } = renderHook(() => useWorktreeHandlers());
-			await act(async () => {
-				await result.current.refreshWorktreeState();
-			});
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			await runRefreshScan([parent, localChild]);
+			const children = getChildren(parent.id);
 			expect(children).toContain(localChild);
-			expect(children.find((session) => session.id === localChild.id)?.aiTabs).toBe(
-				localChild.aiTabs
-			);
+			expect(children.find((s) => s.id === localChild.id)?.aiTabs).toBe(localChild.aiTabs);
 			expect(children.filter((session) => session.id !== localChild.id)).toEqual(
 				// The kept local chat already owns a same-path registry entry.
 				registryStatus === 'same path'
@@ -6531,9 +5587,7 @@ describe('Local child identity and watcher targets', () => {
 					await discovery;
 				});
 			}
-			const children = useSessionStore
-				.getState()
-				.sessions.filter((session) => session.parentSessionId === parent.id);
+			const children = getChildren(parent.id);
 			expect(children).toContain(sshChild);
 			expect(children.find((session) => session.id === sshChild.id)?.aiTabs).toBe(sshChild.aiTabs);
 			expect(children.filter((session) => session.id !== sshChild.id)).toEqual([
@@ -6637,12 +5691,7 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 		// Same-repo for both the parent cwd lookup (resolveRepoRoot) and the
 		// discovered path, so the repo-identity guard in onWorktreeDiscovered lets
 		// the discovery through. Individual tests override as needed.
-		mockGit.worktreeInfo.mockImplementation(async () => ({
-			success: true,
-			exists: true,
-			isWorktree: true,
-			repoRoot: '/repos/repo-a',
-		}));
+		mockGit.worktreeInfo.mockImplementation(async () => repoInfo('/repos/repo-a', true));
 	});
 
 	function watcherAgent(id: string) {
@@ -6655,20 +5704,10 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 		};
 	}
 
-	const DISCOVERED = {
-		path: '/shared/worktrees/feat-autorun',
-		name: 'feat-autorun',
-		branch: 'feat-autorun',
-	};
+	const DISCOVERED = subdir('/shared/worktrees/feat-autorun', 'feat-autorun');
 
 	it('Maestro-spawned worktree (dedup mark active) is skipped by sibling watchers; the launcher already owns it', async () => {
-		useSessionStore.setState({
-			sessions: [watcherAgent('sibling-B')],
-			activeSessionId: 'sibling-B',
-			sessionsLoaded: false,
-		} as any);
-
-		renderHook(() => useWorktreeHandlers());
+		mountHandlers([watcherAgent('sibling-B')], 'sibling-B', { sessionsLoaded: false });
 
 		// spawnWorktreeAgentAndDispatch marks the resolved path before/while it
 		// creates the worktree and builds the child under the launching agent. Any
@@ -6679,9 +5718,7 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 			await discoveryCallback!({ sessionId: 'sibling-B', worktree: DISCOVERED });
 		});
 
-		const children = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === 'sibling-B');
+		const children = getChildren('sibling-B');
 		expect(children).toHaveLength(0);
 
 		clearRecentlyCreatedWorktreePath(DISCOVERED.path);
@@ -6702,13 +5739,9 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 			worktreeBranch: DISCOVERED.branch,
 		});
 
-		useSessionStore.setState({
-			sessions: [agentA, watcherAgent('agent-B'), childUnderA],
-			activeSessionId: 'agent-A',
+		mountHandlers([agentA, watcherAgent('agent-B'), childUnderA], 'agent-A', {
 			sessionsLoaded: false,
-		} as any);
-
-		renderHook(() => useWorktreeHandlers());
+		});
 
 		await act(async () => {
 			await discoveryCallback!({ sessionId: 'agent-B', worktree: DISCOVERED });
@@ -6724,13 +5757,9 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 	});
 
 	it('each same-repo watcher independently adopts a newly discovered external worktree', async () => {
-		useSessionStore.setState({
-			sessions: [watcherAgent('agent-A'), watcherAgent('agent-B')],
-			activeSessionId: 'agent-A',
+		mountHandlers([watcherAgent('agent-A'), watcherAgent('agent-B')], 'agent-A', {
 			sessionsLoaded: false,
-		} as any);
-
-		renderHook(() => useWorktreeHandlers());
+		});
 
 		// Each agent's own watcher fires its own discovery event.
 		await act(async () => {
@@ -6744,13 +5773,7 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 	});
 
 	it('a watcher does not create a second child for a worktree it already owns (per-parent idempotency)', async () => {
-		useSessionStore.setState({
-			sessions: [watcherAgent('agent-A')],
-			activeSessionId: 'agent-A',
-			sessionsLoaded: false,
-		} as any);
-
-		renderHook(() => useWorktreeHandlers());
+		mountHandlers([watcherAgent('agent-A')], 'agent-A', { sessionsLoaded: false });
 
 		await act(async () => {
 			await discoveryCallback!({ sessionId: 'agent-A', worktree: DISCOVERED });
@@ -6759,9 +5782,7 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 			await discoveryCallback!({ sessionId: 'agent-A', worktree: DISCOVERED });
 		});
 
-		const underA = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === 'agent-A');
+		const underA = getChildren('agent-A');
 		expect(underA).toHaveLength(1);
 	});
 
@@ -6775,21 +5796,13 @@ describe('Worktree attribution across same-repo agents (PR #946)', () => {
 			return { success: true, exists: true, isWorktree: false, repoRoot: '/repos/repo-a' };
 		});
 
-		useSessionStore.setState({
-			sessions: [watcherAgent('agent-A')],
-			activeSessionId: 'agent-A',
-			sessionsLoaded: false,
-		} as any);
-
-		renderHook(() => useWorktreeHandlers());
+		mountHandlers([watcherAgent('agent-A')], 'agent-A', { sessionsLoaded: false });
 
 		await act(async () => {
 			await discoveryCallback!({ sessionId: 'agent-A', worktree: DISCOVERED });
 		});
 
-		const underA = useSessionStore
-			.getState()
-			.sessions.filter((s) => s.parentSessionId === 'agent-A');
+		const underA = getChildren('agent-A');
 		expect(underA).toHaveLength(0);
 	});
 });
@@ -6799,12 +5812,10 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 		'deduplicates a concurrent SSH alias child at %s commit time without a creation mark',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeSshParent({
 				cwd: '/repo',
 				worktreeConfig: { basePath: '~/trees', watchEnabled: mode === 'visibility' },
-				sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-			};
+			});
 			const child = createChildSession(parent, {
 				cwd: '~/trees/review',
 				projectRoot: '~/trees/review',
@@ -6827,9 +5838,7 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 				});
 			try {
 				await runConfiguredScan(mode, parent);
-				expect(
-					useSessionStore.getState().sessions.filter((s) => s.parentSessionId === parent.id)
-				).toEqual([child]);
+				expect(getChildren(parent.id)).toEqual([child]);
 			} finally {
 				buildSpy.mockRestore();
 			}
@@ -6840,10 +5849,7 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 		'retains an unresolved local child by its exact project root during %s discovery',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
-				worktreeConfig: { basePath: '/trees', watchEnabled: true },
-			};
+			const parent = makeParent({ worktreeConfig: { basePath: '/trees', watchEnabled: true } });
 			const child = createChildSession(parent, {
 				cwd: '/elsewhere',
 				projectRoot: '/trees/healthy',
@@ -6876,9 +5882,7 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 				}
 				await vi.runAllTimersAsync();
 			});
-			expect(
-				useSessionStore.getState().sessions.filter((s) => s.parentSessionId === parent.id)
-			).toEqual([child]);
+			expect(getChildren(parent.id)).toEqual([child]);
 		}
 	);
 
@@ -6888,12 +5892,10 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 		)
 	)('honors SSH creation marks during $mode via $mark paths', async ({ mode, mark }) => {
 		vi.useFakeTimers();
-		const parent = {
-			...mockParentSession,
+		const parent = makeSshParent({
 			cwd: '/repo',
 			worktreeConfig: { basePath: '~/trees', watchEnabled: mode === 'visibility' },
-			sessionSshRemoteConfig: { enabled: true, remoteId: 'ssh-1' },
-		};
+		});
 		const configuredPath = '~/trees/review';
 		const registryPath = '/alias/trees/review';
 		const physicalPath = '/physical/trees/review';
@@ -6917,9 +5919,7 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 		}
 		try {
 			await runConfiguredScan(mode, parent);
-			expect(
-				useSessionStore.getState().sessions.filter((s) => s.parentSessionId === parent.id)
-			).toHaveLength(0);
+			expect(getChildren(parent.id)).toHaveLength(0);
 		} finally {
 			buildSpy.mockRestore();
 			clearRecentlyCreatedWorktreePath(configuredPath);
@@ -6931,10 +5931,9 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 		'reuses a local project root during %s even when an unrelated error protects a drifted cwd',
 		async (mode) => {
 			vi.useFakeTimers();
-			const parent = {
-				...mockParentSession,
+			const parent = makeParent({
 				worktreeConfig: { basePath: '/trees', watchEnabled: mode === 'visibility' },
-			};
+			});
 			const child = createChildSession(parent, {
 				cwd: '/elsewhere',
 				projectRoot: '/trees/healthy',
@@ -7007,12 +6006,8 @@ describe('Per-parent discovery with SSH reconciliation', () => {
 				await flushTimersBeforeRemotePoll();
 			});
 			// Check the selected entry point before a refresh could mask its failure.
-			expect(
-				useSessionStore.getState().sessions.filter((s) => s.parentSessionId === parentA.id)
-			).toHaveLength(1);
-			expect(
-				useSessionStore.getState().sessions.filter((s) => s.parentSessionId === parentB.id)
-			).toHaveLength(1);
+			expect(getChildren(parentA.id)).toHaveLength(1);
+			expect(getChildren(parentB.id)).toHaveLength(1);
 			await act(async () => {
 				await result.current.refreshWorktreeState();
 			});

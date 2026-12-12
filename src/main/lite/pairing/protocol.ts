@@ -17,6 +17,9 @@ export const CONNECTION: ConnectionDescriptor = {
 	capabilities: CONNECTION_CAPABILITIES,
 };
 export const PAIR_PATH = '/.well-known/maestro/pairing';
+export const DEVICE_CREDENTIAL_RE = /^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{43}$/;
+export const isValidDeviceCredential = (value: unknown): value is string =>
+	typeof value === 'string' && DEVICE_CREDENTIAL_RE.test(value);
 export const token = () => randomBytes(32).toString('base64url');
 export const hash = (s: string) => createHash('sha256').update(s).digest('hex');
 export function fail(code: string): never {

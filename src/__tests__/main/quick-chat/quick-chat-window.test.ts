@@ -104,10 +104,6 @@ vi.mock('electron', async () => {
 	};
 });
 
-vi.mock('../../../main/utils/logger', () => ({
-	logger: { info: vi.fn(), warn: vi.fn(), error: vi.fn(), debug: vi.fn() },
-}));
-
 vi.mock('../../../shared/platformDetection', () => ({
 	isMacOS: () => true,
 	isWindows: () => false,

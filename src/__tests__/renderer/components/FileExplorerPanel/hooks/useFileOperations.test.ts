@@ -11,10 +11,6 @@ vi.mock('../../../../../renderer/utils/fileExplorer', () => ({
 	countNodesInTree: vi.fn(() => ({ fileCount: 0, folderCount: 0 })),
 }));
 
-vi.mock('../../../../../renderer/utils/sentry', () => ({
-	captureException: vi.fn(),
-}));
-
 vi.mock('../../../../../renderer/services/userJourney', () => ({
 	recordJourney: vi.fn(),
 }));

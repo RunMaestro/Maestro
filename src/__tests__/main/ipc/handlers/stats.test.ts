@@ -77,16 +77,6 @@ function flushBuffer(count = 1): void {
 	bufferFlush.listener?.(count);
 }
 
-// Mock the logger
-vi.mock('../../../../main/utils/logger', () => ({
-	logger: {
-		info: vi.fn(),
-		warn: vi.fn(),
-		error: vi.fn(),
-		debug: vi.fn(),
-	},
-}));
-
 // Mock the web-desktop bridge fanout. stats:updated now routes through
 // safeSend, which always broadcasts to bridge clients regardless of the
 // desktop renderer's liveness. Mocking it lets us assert web clients receive
