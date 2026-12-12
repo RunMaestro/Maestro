@@ -203,7 +203,7 @@ export const MODAL_PRIORITIES = {
 	BATCH_RUNNER: 720,
 
 	/** Crew standalone Shift Handoff / Standup drawer when Director's Notes is not open */
-	CREW_STANDALONE_STANDUP: 721,
+	CREW_STANDALONE_STANDUP: 723,
 
 	/** Document selector modal (opens from BatchRunner to add documents) */
 	DOCUMENT_SELECTOR: 725,

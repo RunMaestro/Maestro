@@ -4,7 +4,7 @@
  * - Defaults strictly to `$0` deterministic standup summary (`window.maestro.crew.getStandupDigest`).
  * - Mounts inside Director's Notes `RichOverview` as a shared `<SectionCard>` ONLY when
  *   `encoreFeatures.crew` is enabled (0px footprint when off).
- * - Also exports `CrewStandupModal` (`MODAL_PRIORITIES.CREW_STANDALONE_STANDUP = 721`)
+ * - Also exports `CrewStandupModal` (`MODAL_PRIORITIES.CREW_STANDALONE_STANDUP = 723`)
  *   for standalone launch from Crew HQ or the `Crew: Shift Handoff Standup` Command Palette entry.
  * - Opt-in `Polish (AI)` button invokes zero-tool isolated AI polish (failing closed to `$0`).
  * - Zero hardcoded hex colors (`theme.colors.*` only), strictly declarative React JSX.
@@ -472,7 +472,7 @@ export interface CrewStandupModalProps {
 }
 
 /**
- * Standalone Shift Handoff / Crew Standup drawer (`MODAL_PRIORITIES.CREW_STANDALONE_STANDUP = 721`)
+ * Standalone Shift Handoff / Crew Standup drawer (`MODAL_PRIORITIES.CREW_STANDALONE_STANDUP = 723`)
  * used when launched from Crew HQ or the Command Palette without Director's Notes open.
  */
 export function CrewStandupModal({

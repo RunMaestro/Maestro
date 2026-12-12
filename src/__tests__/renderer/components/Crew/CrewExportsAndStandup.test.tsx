@@ -467,7 +467,7 @@ describe('CP-09-03 (P8-C): Crew Phase 8 UI (Standup, Draft Playbook Review, Year
 		}
 
 		expect(MODAL_PRIORITIES.CREW_YEARBOOK).toBe(552);
-		expect(MODAL_PRIORITIES.CREW_STANDALONE_STANDUP).toBe(721);
+		expect(MODAL_PRIORITIES.CREW_STANDALONE_STANDUP).toBe(723);
 		expect(MODAL_PRIORITIES.PLAYBOOK_NAME).toBe(940);
 	});
 

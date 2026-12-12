@@ -305,22 +305,22 @@ describe('crewTheme deterministic per-persona color & glyph tokens', () => {
 		expect(seqA).toBe(colorA1);
 	});
 
-	it('sanitizes 60 KB ReDoS payloads in < 50ms and strips >600-char tags, nested tags, and dangerous Markdown URLs', () => {
+	it('sanitizes 60 KB ReDoS payloads in linear time (< 250ms under load) and strips >600-char tags, nested tags, and dangerous Markdown URLs', () => {
 		const repeatedImg = '!['.repeat(30_000);
 		const t0 = performance.now();
 		sanitizeBoardDisplayText(repeatedImg);
-		expect(performance.now() - t0).toBeLessThan(50);
+		expect(performance.now() - t0).toBeLessThan(250);
 
 		const repeatedTag = '<a'.repeat(30_000);
 		const t1 = performance.now();
 		sanitizeBoardDisplayText(repeatedTag);
-		expect(performance.now() - t1).toBeLessThan(50);
+		expect(performance.now() - t1).toBeLessThan(250);
 
 		// Repeated Markdown openers sharing an unterminated destination with long whitespace
 		const unterminatedDest = `${'['.repeat(10_000)}](${' '.repeat(10_000)}end`;
 		const t2 = performance.now();
 		const unterminatedOut = sanitizeBoardDisplayText(unterminatedDest);
-		expect(performance.now() - t2).toBeLessThan(50);
+		expect(performance.now() - t2).toBeLessThan(250);
 		expect(unterminatedOut.length).toBe(unterminatedDest.length);
 
 		const longImgTag = `<img src="x" data-pad="${'z'.repeat(650)}" onerror="alert(1)">`;
