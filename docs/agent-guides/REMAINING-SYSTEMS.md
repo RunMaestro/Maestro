@@ -264,7 +264,7 @@ Barrel file re-exporting from `cssCustomProperties` and `serviceWorker`. Does NO
 
 ---
 
-## 4. Symphony Runner (`src/main/services/symphony-runner.ts`, 443 lines)
+## 4. Symphony Contributions (`src/main/ipc/handlers/symphony/`)
 
 Orchestrates open-source contributions via Maestro Symphony. This is a main-process service that handles the git/GitHub workflow for contributing to repositories.
 

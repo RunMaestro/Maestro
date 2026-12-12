@@ -1,3 +1,4 @@
+import { isNonEmptyString, isRecord } from '../typeGuards';
 import type {
 	Campaign,
 	CampaignMetadata,
@@ -34,14 +35,6 @@ const CAMPAIGN_TASK_STATUSES = [
 ] as const;
 
 const READY_DEPENDENCY_STATUSES = new Set<CampaignTaskStatus>(['passed', 'merged']);
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function isNonEmptyString(value: unknown): value is string {
-	return typeof value === 'string' && value.length > 0;
-}
 
 function validateOptionalString(value: unknown): string | undefined {
 	return typeof value === 'string' ? value : undefined;

@@ -33,6 +33,7 @@
  */
 
 import { formatCount } from '../formatters';
+import { isRecord } from '../typeGuards';
 import { sqliteWriteChangesText } from './dryRun';
 import { parseSqliteParameterValues } from './history';
 import { sqliteIdentifierForSql } from './sql';
@@ -239,10 +240,6 @@ export function pruneSqliteStatementLogStore(
 		.sort((a, b) => store.files[b].usedAt - store.files[a].usedAt)
 		.slice(0, SQLITE_STATEMENT_LOG_MAX_FILES);
 	return { version: 1, files: Object.fromEntries(kept.map((path) => [path, store.files[path]])) };
-}
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
 function parseSchemaChanges(value: unknown): SqliteSchemaChange[] | null {

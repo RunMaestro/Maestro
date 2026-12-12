@@ -32,7 +32,7 @@ import type { CotTarget } from '../../../main/cot-export/resolve-agent';
 import { verifyAgentChain } from '../../../main/cot-export/verify';
 import { createCotWriter } from '../../../main/cot-export/writer';
 import type { ParsedEvent } from '../../../main/parsers/agent-output-parser';
-import { ClaudeOutputParser } from '../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../shared/maestro-lib/parsers/claude-output-parser';
 import { COT_GENESIS_CHAIN_SEQ, COT_GENESIS_HASH } from '../../../shared/cotExport/types';
 import type { CotChainState, CotRecord } from '../../../shared/cotExport/types';
 import { embedSystemPromptInPrompt } from '../../../shared/embeddedSystemPrompt';

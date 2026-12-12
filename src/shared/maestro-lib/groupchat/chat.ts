@@ -18,6 +18,7 @@
  */
 
 import { stripAnsiCodes } from '../../stringUtils';
+import { isRecord as isObject } from '../../typeGuards';
 
 /** The moderator's turn state, as the desktop names it. */
 export type GroupChatTurnState = 'idle' | 'moderator-thinking' | 'agent-working';
@@ -70,10 +71,6 @@ export type GroupChatEvent =
 
 /** Lines a client keeps per chat. A screen shows the last few; the rest is room to scroll. */
 export const GROUP_CHAT_MAX_LINES = 500;
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 const asString = (value: unknown): string | undefined =>
 	typeof value === 'string' ? value : undefined;

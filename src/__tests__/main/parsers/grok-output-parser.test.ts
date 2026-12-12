@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { GrokOutputParser } from '../../../main/parsers/grok-output-parser';
+import { GrokOutputParser } from '../../../shared/maestro-lib/parsers/grok-output-parser';
 import { TurnCapture } from '../../../shared/maestro-lib/run/turn-capture';
 
 // The thought/text/end/error lines below are copied verbatim from real captured

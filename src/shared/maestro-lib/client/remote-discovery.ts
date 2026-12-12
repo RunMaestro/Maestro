@@ -231,7 +231,7 @@ export function readRemoteLingerWarning(raw: string): RemoteLingerWarning {
 		: { linger: false };
 }
 
-function remoteLabel(remote: SshRemoteConfig): string {
+export function remoteLabel(remote: SshRemoteConfig): string {
 	return remote.name || remote.host;
 }
 

@@ -3,6 +3,7 @@ import type {
 	GroupChatWorkflowRun,
 } from '../../group-chat-workflow-types';
 import { generateUUID } from '../../uuid';
+import { isRecord as isObject } from '../../typeGuards';
 import type { PianolaDispatchReceipt } from '../../pianola/pianola-dispatch';
 /**
  * `createWsMaestroClient`: the `MaestroClient` interface over the running
@@ -196,10 +197,6 @@ const IMPORT_TIMEOUT_MS = 60_000;
 type Reply = Record<string, unknown>;
 
 const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function isObject(value: unknown): value is Record<string, unknown> {
-	return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
 
 function asString(value: unknown): string | undefined {
 	return typeof value === 'string' ? value : undefined;

@@ -55,7 +55,7 @@ import {
 	execSshCommand,
 	RemoteCommandOptions,
 } from '../../utils/ssh-command-builder';
-import { stripAnsi } from '../../utils/stripAnsi';
+import { stripAnsiCodes as stripAnsi } from '../../../shared/stringUtils';
 import { readDirRemote, readFileRemote } from '../../utils/remote-fs';
 import { createTtlPromiseCache } from '../../utils/ttl-promise-cache';
 import { shellEscapeRemotePath } from '../../utils/shell-escape';

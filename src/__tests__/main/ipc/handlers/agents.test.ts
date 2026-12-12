@@ -141,9 +141,10 @@ vi.mock('../../../../main/utils/ssh-command-builder', async (importOriginal) => 
 	buildSshCommandWithStdin: vi.fn(),
 }));
 
-// Mock stripAnsi (pass through by default)
-vi.mock('../../../../main/utils/stripAnsi', () => ({
-	stripAnsi: vi.fn((str: string) => str),
+// Mock stripAnsiCodes (pass through by default)
+vi.mock('../../../../shared/stringUtils', async (importOriginal) => ({
+	...(await importOriginal<typeof import('../../../../shared/stringUtils')>()),
+	stripAnsiCodes: vi.fn((str: string) => str),
 }));
 
 import { execFileNoThrow } from '../../../../main/utils/execFile';

@@ -148,7 +148,7 @@ import {
 import type { ManagedProcess, ProcessConfig } from '../../main/process-manager/types';
 import { nextSpawnGeneration } from '../../main/process-manager/generation';
 import { logger } from '../../main/utils/logger';
-import { GrokOutputParser } from '../../main/parsers/grok-output-parser';
+import { GrokOutputParser } from '../../shared/maestro-lib/parsers/grok-output-parser';
 import { StdoutHandler } from '../../main/process-manager/handlers/StdoutHandler';
 import { ExitHandler } from '../../main/process-manager/handlers/ExitHandler';
 import { DataBufferManager } from '../../main/process-manager/handlers/DataBufferManager';

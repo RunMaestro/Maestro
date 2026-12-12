@@ -22,7 +22,7 @@
 import type { SshRemoteConfig } from '../../shared/types';
 import { execFileNoThrow, type ExecResult } from '../utils/execFile';
 import { agentEnvOverRemote, buildSshCommand, execSshCommand } from '../utils/ssh-command-builder';
-import { stripAnsi } from '../utils/stripAnsi';
+import { stripAnsiCodes as stripAnsi } from '../../shared/stringUtils';
 import { logger } from '../utils/logger';
 import { createTtlPromiseCache } from '../utils/ttl-promise-cache';
 import { canonicalJson } from '../../shared/canonicalJson';

@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest';
 import { OpencodeEventTranslator } from '../../../main/opencode-server/event-translator';
-import { OpenCodeOutputParser } from '../../../main/parsers/opencode-output-parser';
+import { OpenCodeOutputParser } from '../../../shared/maestro-lib/parsers/opencode-output-parser';
 import type { Event, Part } from '@opencode-ai/sdk';
 
 const SID = 'ses_abc123';

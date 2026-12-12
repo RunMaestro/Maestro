@@ -15,6 +15,8 @@
  * plugin contracts - so it bundles into the CLI without pulling a runtime dep.
  */
 
+import { isRecord } from '../typeGuards';
+
 /** Protocol version this server implements. */
 export const MCP_PROTOCOL_VERSION = '2025-06-18';
 /** Versions we will echo back on `initialize` if the client requests them. */
@@ -62,10 +64,6 @@ export interface McpToolServer {
 }
 
 type JsonRpcId = string | number | null;
-
-function isRecord(v: unknown): v is Record<string, unknown> {
-	return typeof v === 'object' && v !== null && !Array.isArray(v);
-}
 
 // `ok`/`err` build the two JSON-RPC response envelopes; kept as helpers because
 // every method (4+ call sites) must emit byte-identical envelope shapes.

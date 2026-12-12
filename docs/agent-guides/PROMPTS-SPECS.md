@@ -16,7 +16,7 @@ Nothing type-checks a prompt and the damage is invisible in review - it just qui
 
 Prompt templates are stored as `.md` files in `src/prompts/` and stay `.md` all the way to the running app. There is no build-time compilation step: `package.json`'s `extraResources` copies `src/prompts/` to `Resources/prompts/core/`, and `src/main/prompt-manager.ts` reads them from disk once at startup.
 
-The source of truth for which prompts exist is `src/shared/promptDefinitions.ts` (`CORE_PROMPTS`, `PROMPT_IDS`); `src/prompts/index.ts` is a thin re-export of it, not a bundle of prompt text.
+The source of truth for which prompts exist is `src/shared/promptDefinitions.ts` (`CORE_PROMPTS`, `PROMPT_IDS`).
 
 ```text
 src/prompts/*.md
@@ -468,7 +468,6 @@ Registered in `src/main/ipc/handlers/openspec.ts`:
 
 | File                                                | Purpose                                             |
 | --------------------------------------------------- | --------------------------------------------------- |
-| `src/prompts/index.ts`                              | Re-export of `promptDefinitions.ts`                 |
 | `src/prompts/*.md`                                  | Raw prompt templates                                |
 | `src/prompts/speckit/*.md`                          | Bundled SpecKit prompts                             |
 | `src/prompts/openspec/*.md`                         | Bundled OpenSpec prompts                            |

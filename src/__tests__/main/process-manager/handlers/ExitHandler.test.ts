@@ -80,7 +80,7 @@ vi.mock('../../../../main/utils/remote-fs', () => ({
 
 import { ExitHandler } from '../../../../main/process-manager/handlers/ExitHandler';
 import { StdoutHandler } from '../../../../main/process-manager/handlers/StdoutHandler';
-import { ClaudeOutputParser } from '../../../../main/parsers/claude-output-parser';
+import { ClaudeOutputParser } from '../../../../shared/maestro-lib/parsers/claude-output-parser';
 import { CodexOutputParser } from '../../../../main/parsers/codex-output-parser';
 import {
 	nextSpawnGeneration,

@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll } from 'vitest';
-import { AntigravityOutputParser } from '../../../main/parsers/antigravity-output-parser';
+import { AntigravityOutputParser } from '../../../shared/maestro-lib/parsers/antigravity-output-parser';
 import { MAX_PERSISTED_TOOL_OUTPUT_CHARS } from '../../../shared/toolOutput';
 import { initializeOutputParsers } from '../../../main/parsers';
 import { classifyRetryableError } from '../../../shared/retryClassification';

@@ -77,14 +77,8 @@ import type { AutoRunRunEvent } from '../autorun/run-tracker';
 import { runPlaybook } from '../autorun/run-playbook';
 import { buildTaskSelectionBlock } from '../autorun/task-selection';
 import type { EventBus } from '../client/event-bus';
-import type {
-	AutoRunApi,
-	AutoRunOutcome,
-	ClientError,
-	ClientErrorCode,
-	ClientMethod,
-	ClientResult,
-} from '../client/types';
+import { errorText } from '../../serializeError';
+import type { AutoRunApi, AutoRunOutcome, ClientMethod, ClientResult } from '../client/types';
 import { logger } from '../host';
 import type { MaestroPaths } from '../paths/resolve';
 import { createPromptLoaderFor } from '../prompts/load';
@@ -103,6 +97,7 @@ import type { DataDirVerdict } from './data-dir-lock';
 import { commitAll, isGitRepository, readGitBranch } from './git';
 import { createLocalDocuments } from './local-documents';
 import type { ProcessRegistry } from './processes';
+import { fail, ok } from './result';
 import type { RuntimeTurnDeps, RuntimeTurnOptions } from './turns';
 
 const LOG_CONTEXT = '[RuntimeAutoRun]';
@@ -163,21 +158,6 @@ interface RunHandle {
 	documents: string[];
 	folder: string;
 	done: Promise<void>;
-}
-
-const ok = <T>(value: T): ClientResult<T> => ({ ok: true, value });
-
-function fail<T = never>(
-	method: ClientMethod,
-	code: ClientErrorCode,
-	message: string
-): ClientResult<T> {
-	const error: ClientError = { code, message, method };
-	return { ok: false, error };
-}
-
-function errorText(error: unknown): string {
-	return error instanceof Error ? error.message : String(error);
 }
 
 function noLoader(): never {

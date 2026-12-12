@@ -77,6 +77,7 @@ import type { HostEndpoint } from './discovery';
 import { availableLocalPort, waitForLocalPort } from './local-port';
 import {
 	discoverRemoteHost,
+	remoteLabel,
 	type RemoteDiscoveryError,
 	type RemoteHostDiscovery,
 } from './remote-discovery';
@@ -370,10 +371,6 @@ async function waitForControlMaster(
 		await delay.promise;
 	}
 	return false;
-}
-
-function remoteLabel(remote: SshRemoteConfig): string {
-	return remote.name || remote.host;
 }
 
 function isRunning(child: ChildProcess): boolean {

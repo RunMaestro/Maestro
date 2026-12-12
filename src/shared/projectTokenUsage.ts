@@ -29,6 +29,7 @@ import {
 import type { UsageAccounting, UsageCost } from './types';
 import { mergeUsageCost } from './maestro-lib/streaming/usage-totals';
 import { serializedJsonByteLength } from './jsonUtils';
+import { isRecord as isObject } from './typeGuards';
 
 /** The request message type. */
 export const PROJECT_TOKEN_USAGE_MESSAGE = 'get_project_token_usage';
@@ -112,9 +113,6 @@ export interface ProjectTokenUsage {
 }
 
 type Json = Record<string, unknown>;
-
-const isObject = (value: unknown): value is Json =>
-	typeof value === 'object' && value !== null && !Array.isArray(value);
 
 /** A non-empty string no longer than `max`, else undefined. */
 function boundedString(value: unknown, max: number): string | undefined {
